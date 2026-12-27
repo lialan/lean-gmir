@@ -1,3 +1,4 @@
+#include "Control.h"
 #include "Projection.h"
 #include "llvm/ADT/StringExtras.h"
 #include <optional>
@@ -207,8 +208,6 @@ V bindGMIR(const Pair &p, const O &analysis) {
        !StringRef(str(f, "triple")).starts_with("aarch64")) ||
       props(f) != props(h))
     return gap("profile");
-  if (!array(analysis, "gaps").empty())
-    return gap("incomplete coverage");
   for (auto *facts : {&f, &h}) {
     auto *frame = facts->getObject("frame");
     if (!frame || num(*frame, "objects") || str(*frame, "stackSize") != "0" ||
@@ -220,6 +219,13 @@ V bindGMIR(const Pair &p, const O &analysis) {
         return gap("unsupported frame state");
   }
   Graph old(p.old), now(p.now);
+  if (gpu && array(f, "blocks").size() > 1) {
+    auto binding = controlBinding(old, now, analysis);
+    return binding.getAsObject() ? std::move(binding)
+                                 : gap("unsupported control or effect");
+  }
+  if (!array(analysis, "gaps").empty())
+    return gap("incomplete coverage");
   Scalar s;
   s.gpu = gpu;
   s.epilog = epilog;

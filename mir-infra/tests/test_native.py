@@ -170,6 +170,55 @@ class Native(unittest.TestCase):
                     self.assertTrue(a["gaps"] or a["new"]["gaps"])
         self.assertEqual(json.loads(run("mir", "info", REAL / "file.run"))["imports"], 9)
 
+    def test_event_accounting(self):
+        for name in ("i8", "binop"):
+            full = json.loads(run("mir", "events", REAL / (name + ".run")))
+            self.assertEqual(full, json.loads(run("mir", "events", REAL / (name + ".trace"))))
+            self.assertEqual({r["pm"] for r in full}, {"legacy"} if name == "i8" else {"new"})
+        doc = json.loads(run("mir", "info", REAL / "P2400.run"))
+        self.assertFalse(doc["missing"])
+        self.assertEqual(len(doc["pairs"]), 24)
+        for fn in {p["fn"] for p in doc["pairs"]}:
+            rows = [p for p in doc["pairs"] if p["fn"] == fn]
+            self.assertEqual([p["occurrence"] for p in rows], [0, 0, 1])
+            self.assertEqual(len({p["invocation"] for p in rows}), 3)
+        self.assertEqual(len(json.loads(run("mir","info", REAL / "P2444.run"))["pairs"]), 80)
+        path = self.root / "double"
+        run("mir-llc", "-mtriple=aarch64", "-global-isel", REAL / "legalize-i8.ll", "-o", "-",
+            MIR_CAPTURE=str(path), MIR_PASSES="legalizer,legalizer")
+        doc = json.loads(run("mir", "info", path))
+        self.assertEqual(len(doc["pairs"]), 2)
+        self.assertEqual(doc["missing"], ["legalizer"])
+
+    def test_missing_or_bad_selector(self):
+        for option in ["no-such-pass", "legalizer,legalizer"]:
+            run("gmir-native", "pass", REAL / "legalize-i8.ll", "--pass", option, "--diff-only", ok=False)
+        run("gmir-native", "pass", REAL / "legalize-i8.ll", "--pass", "legalizer", "--diff-only",
+            "--run", "llc -global-isel -o unwanted %s", ok=False)
+        run("gmir-native", "pass", REAL / "legalize-i8.ll", "--capture", "paired", ok=False)
+
+    def test_strict_evidence(self):
+        out = self.root / "evidence"
+        args = ["replay", "--strict", "--evidence", out]
+        run("gmir-native", "pass", REAL / "legalize-i8.ll", "--pass", "legalizer", "--diff-only",
+            "--output", out)
+        run("gmir-native", *args)
+        for name in ("request.json", "input.ll", "input.run", "binding-1.json", "report.json", "new.mir"):
+            with self.subTest(name=name):
+                file = out / name
+                data = file.read_bytes()
+                file.write_bytes(data[:-2])
+                run("gmir-native", *args, ok=False)
+                file.write_bytes(data)
+        extra = out / "extra.json"
+        extra.write_text("{}")
+        run("gmir-native", *args, ok=False)
+        extra.unlink()
+        extra.symlink_to(out / "report.json")
+        run("gmir-native", *args, ok=False)
+        extra.unlink()
+        run("gmir-native", *args)
+
     def test_round_trip(self):
         old, new, delta = (self.root / n for n in ("old", "new", "delta"))
         old.write_bytes(run("mir", "side", REAL / "i8.run", "1", "old"))

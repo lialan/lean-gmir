@@ -1,3 +1,4 @@
+#include "Control.h"
 #include "Projection.h"
 #include "Report.h"
 #include "llvm/Support/FileSystem.h"
@@ -94,9 +95,10 @@ struct Session {
     auto expected =
         recorded ? readFile((opt.out / name).native()) : std::string();
     for (bool negative : {false, true}) {
-      if (negative && binding.getObject("slice"))
+      bool cfg = binding.getArray("blocks");
+      if (negative && (cfg || binding.getObject("slice")))
         break;
-      auto claim = leanSource(binding, negative);
+      auto claim = cfg ? controlSource(binding) : leanSource(binding, negative);
       if (recorded && claim != expected)
         continue;
       std::string response;
@@ -137,8 +139,14 @@ struct Session {
       expected.insert(o.out / "right.mir");
       expected.insert(o.out / "right.run");
     }
-    if (str(obj(req), "mode") == "offline")
+    if (str(obj(req), "mode") == "offline") {
       expected.insert(o.out / "capture.json");
+      auto manifest = json::parse(readFile((o.out / "capture.json").native()));
+      require(bool(manifest), "malformed capture");
+      auto *logs = object(obj(*manifest), "pairing").getObject("logFiles");
+      if (logs && !logs->empty())
+        expected.insert(o.out / "base.log");
+    }
     o.diffOnly = flag(obj(req), "diffOnly");
     auto report = o.out / "machine.json";
     Strings args = {(o.bin / "mir").string(), diff ? "compare" : "analyze",
@@ -184,7 +192,51 @@ struct Session {
       std::string status = kind;
       if (o.diffOnly)
         status = "GMIR_CHANGE";
-      else if (kind == "Rule") {
+      else if (kind == "Control") {
+        if (!needsModel)
+          bindModel();
+        needsModel = true;
+        auto &b = obj(binding);
+        status = prove(b, row, i);
+        row["semanticKey"] = sha(bytes(binding));
+        row["composition"] = "block-lockstep";
+        row["blocks"] = array(b, "blocks").size();
+        if (!flag(obj(req), "forward")) {
+          O reverse = b;
+          std::swap(reverse["oldConst"], reverse["newConst"]);
+          for (auto &v : *reverse.getArray("blocks")) {
+            auto &block = *v.getAsObject();
+            for (auto key : {"inputs", "carry", "outputs"})
+              for (auto &rel : *block.getArray(key)) {
+                auto &q = *rel.getAsArray();
+                std::swap(q[1], q[2]);
+              }
+            for (auto suffix : {"", "Edges", "Condition"})
+              std::swap(block[std::string("old") + suffix],
+                        block[std::string("new") + suffix]);
+            auto &d = object(block, "dag");
+            A roots;
+            for (auto &pair : array(d, "outputs"))
+              roots.push_back(A{arr(pair)[1], arr(pair)[0]});
+            auto dag =
+                Canonical{array(d, "nodes")}.dag(array(d, "inputs"), roots);
+            block["dag"] = std::move(dag);
+          }
+          O rev{{"direction", "old_refines_new"}};
+          auto back = prove(reverse, rev, i, true);
+          rev["status"] = back;
+          row["forwardStatus"] = status;
+          row["reverse"] = std::move(rev);
+          row["direction"] = "both";
+          row["comparison"] = "equivalence";
+          if (back != "PROVED")
+            status = "UNKNOWN";
+          row["conclusion"] =
+              status == "PROVED" ? "behavioral_equivalence" : "unresolved";
+          row["basis"] =
+              status == "PROVED" ? "two-function-theorems" : "incomplete";
+        }
+      } else if (kind == "Rule") {
         if (!needsModel)
           bindModel();
         needsModel = true;

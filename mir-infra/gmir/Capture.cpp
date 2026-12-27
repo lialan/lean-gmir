@@ -168,6 +168,20 @@ Run capture(const Options &o, const O &req) {
                     "37a1706d0eac1774701a0a44d9fb4fa542f56fde" &&
                 str(object(m, "trust"), "capture") == "local-files",
             "untrusted offline schema or pin");
+    auto dir = o.replay ? o.out : o.source;
+    require(!fs::exists(dir / "patch.diff") && !object(m, "trust").get("paths"),
+            "patched capture requires separate format and opcode review");
+    auto &pairing = object(m, "pairing");
+    if (auto *logs = pairing.getObject("logFiles"); logs && !logs->empty()) {
+      auto &entry = object(*logs, "base");
+      require(logs->size() == 1 && str(entry, "file") == "base.log" &&
+                  !fs::is_symlink(dir / "base.log"),
+              "unsupported log path");
+      auto log = readFile((dir / "base.log").native());
+      require(sha(log) == str(entry, "sha256"), "offline log digest");
+      if (!o.replay)
+        save(o.out / "base.log", log);
+    }
     auto &snap = object(m, "snapshots");
     require(snap.size() == 4 && !object(snap, "patched.before").get("file") &&
                 !object(snap, "patched.after").get("file"),
@@ -186,8 +200,10 @@ Run capture(const Options &o, const O &req) {
     auto input = i ? "right.mir" : file ? "input.mir" : "input.ll";
     auto name = i ? "right.run" : "input.run";
     fs::path path = o.replay ? o.out / input : (i ? o.other : o.source);
-    if (mode == "offline" && !o.replay)
+    if (mode == "offline" && !o.replay) {
       path = o.source / (i ? "base.after.mir" : "base.before.mir");
+      require(!fs::is_symlink(path), "offline snapshot is a link");
+    }
     auto data = readFile(path.native());
     if (mode == "offline")
       require(sha(data) == hashes[i], "offline snapshot digest");

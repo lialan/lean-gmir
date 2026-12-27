@@ -1,0 +1,14 @@
+#!/bin/sh
+# Run the migrated original acceptance cases through the public gmir entry.
+set -eu
+cd "$(dirname "$0")/../../tests"
+export LLC="$PWD/../.build/mir/mir-llc"
+export GMIR_MIR_ENGINE=native
+unset GMIR_TEST_LIBRARY_CACHE GMIR_TEST_LIBRARY_CACHE_REPLAY
+test -x "$LLC"
+python3 -m unittest -v \
+  test_region_capture.Directory.test_wrong_digest test_region_capture.Compiler \
+  test_region_baseline.RealInputs.test_real_changes \
+  test_region_compose.Composition.test_straight_line_branch_and_loop_are_proved \
+  test_region_compose.Composition.test_strict_replay_checks_the_theorem_again
+

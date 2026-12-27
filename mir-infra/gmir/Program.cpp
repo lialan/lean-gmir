@@ -53,12 +53,13 @@ V program(const Graph &g, const std::map<std::string, unsigned> &entry,
                             ? g.nodes.back().op
                             : "fallthrough"}};
 }
-namespace {
 void emitInstruction(raw_ostream &s, const A &mi) {
   unsigned w = integer(mi[1]), dst = integer(mi[2]);
   auto op = *mi[3].getAsString();
   s << "⟨" << w << "," << dst << ",";
-  if (op == "G_TRUNC" || op == "G_SEXT" || op == "G_ZEXT")
+  if (op == "G_ICMP:eq")
+    s << ".cmp .eq";
+  else if (op == "G_TRUNC" || op == "G_SEXT" || op == "G_ZEXT")
     s << ".resize " << (op == "G_SEXT" ? "true" : "false");
   else if (op == "G_SHL" || op == "G_ASHR" || op == "G_LSHR")
     s << "." << op.drop_front(2).lower();
@@ -73,6 +74,7 @@ void emitInstruction(raw_ostream &s, const A &mi) {
   }
   s << "⟩";
 }
+namespace {
 void emitProgram(raw_ostream &s, StringRef name, const O &p) {
   s << "def " << name << " : Program := ⟨[⟨[\n";
   bool first = true;

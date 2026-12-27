@@ -128,6 +128,20 @@ class Composition(unittest.TestCase):
     def test_straight_line_branch_and_loop_are_proved(self):
         for name, path in self.outputs.items():
             with self.subTest(name):
+                if os.environ.get("GMIR_MIR_ENGINE") != "paired":
+                    report = json.loads((path / "report.json").read_bytes())
+                    self.assertEqual(report["engine"], "llvm-cpp")
+                    row, = report["runs"][0]["functions"].values()
+                    self.assertEqual((row["status"], row["scope"], row["theorem"]),
+                                     ("PROVED", "Function", "programVerified"))
+                    claim = (path / row["claim"]).read_text()
+                    self.assertIn("beforeP.Refines afterP", claim)
+                    if name != "chain-n10":
+                        self.assertEqual((row["composition"], row["blocks"]), ("block-lockstep", 4))
+                        self.assertEqual(claim.count("theorem link"), 4)
+                        self.assertIn("Program.refines_of_blocks", claim)
+                        self.assertIn("invariantAt", claim)
+                    continue
                 row = next(r for r in rows(json.loads((path / "report.json").read_bytes())) if r["regions"])
                 self.assertEqual((row["status"], row["scope"]), ("PROVED", "Function"))
                 self.assertEqual(row["function"]["axioms"], AXIOMS)
@@ -137,6 +151,11 @@ class Composition(unittest.TestCase):
                 function = loads((evidence / "function.json").read_bytes())
                 self.assertEqual(function["graphs"], manifest["graphs"])
                 self.assertEqual(function["contractHash"], manifest["contractHash"])
+        if os.environ.get("GMIR_MIR_ENGINE") != "paired":
+            graph = json.loads((self.outputs["count-mask"] / "machine.json").read_bytes())
+            cfg = graph["pairs"][0]["analysis"]["old"]["cfg"]
+            self.assertEqual((cfg["loops"], cfg["phiReads"]), (1, 4))
+            return
         row = next(r for r in rows(json.loads((self.outputs["count-mask"] / "report.json").read_bytes())) if r["regions"])
         # The kernel-checked theorem covers the loop. The Phase 1 gap is listed as closed, not hidden.
         self.assertEqual(row["function"]["closes"], ["loop-induction", "loop-induction"])
@@ -144,6 +163,13 @@ class Composition(unittest.TestCase):
     def test_strict_replay_checks_the_theorem_again(self):
         for name in self.outputs:
             with self.subTest(name):
+                if os.environ.get("GMIR_MIR_ENGINE") != "paired":
+                    replay = gmir("replay", "--strict", "--evidence", self.outputs[name], timeout=fx.COMMAND_LIMIT)
+                    self.assertEqual(replay.returncode, 0, replay.stderr)
+                    checked = json.loads(replay.stdout)
+                    self.assertEqual((checked["status"], checked["summary"]["proven"]), ("ACCEPTED", 1))
+                    self.assertGreater(checked["libraryChecks"], 0)
+                    continue
                 answer, = region_replay.strict(self.copy(name))["manifests"]
                 self.assertEqual(answer["status"], "ACCEPTED")
                 self.assertEqual((answer["function"]["status"], answer["function"]["scope"]), ("PROVED", "Function"))

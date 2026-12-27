@@ -1,5 +1,24 @@
-#include "Binding.h"
+#include "Control.h"
 namespace mir {
+void emitValid(raw_ostream &s, const O &dag) {
+  auto &inputs = array(dag, "inputs");
+  s << R"(theorem verified : rewrite.Valid := by
+  intro e he hg o ho
+  simp only [rewrite, List.mem_cons, List.not_mem_nil, or_false] at ho
+  rcases ho with rfl)";
+  for (unsigned k = 1; k < array(dag, "outputs").size(); k++)
+    s << " | rfl";
+  s << R"(
+  all_goals simp only [rewrite, Guard.holds, Expr.eval, Pieces.eval, Op.eval] at hg ⊢
+  all_goals )";
+  for (unsigned i = 0; i < inputs.size(); ++i)
+    s << "cases h" << i << " : e.read " << integer(inputs[i]) << " " << i
+      << " <;> ";
+  s << R"(simp [*, Refines, strict, add, sub, band, bor, bxor, resizeVal, shift, choose,
+    extractBits, insertBits, requireBit, compareVal, BitVec.ofBool, BitVec.sub_eq_add_neg, BitVec.and_assoc] at hg ⊢
+  all_goals first | rfl | grind
+)";
+}
 std::string leanSource(const O &binding, bool refute) {
   auto *plan = binding.getObject("slice");
   require(!refute || !plan, "local witnesses do not refute whole programs");
@@ -16,19 +35,7 @@ set_option linter.unusedSimpArgs false
 def rewrite : Rule := gmir% r#")"
     << V(O(dag)) << "\"#\n";
   if (!refute) {
-    s << R"(theorem verified : rewrite.Valid := by
-  intro e he hg o ho
-  simp only [rewrite, List.mem_cons, List.not_mem_nil, or_false] at ho
-  rcases ho with rfl
-  simp only [rewrite, Guard.holds, Expr.eval, Pieces.eval, Op.eval] at hg ⊢
-  )";
-    for (unsigned i = 0; i < inputs.size(); ++i)
-      s << "cases h" << i << " : e.read " << integer(inputs[i]) << " " << i
-        << " <;> ";
-    s << R"(simp [*, Refines, strict, add, sub, band, bor, bxor, resizeVal, shift, choose,
-    extractBits, insertBits, requireBit, compareVal, BitVec.ofBool] at hg ⊢
-  all_goals first | rfl | grind
-)";
+    emitValid(s, dag);
   } else {
     // Search a bounded, deterministic set of assignments in Lean. The final
     // proof checks the concrete witness against the original unmodified rule.
