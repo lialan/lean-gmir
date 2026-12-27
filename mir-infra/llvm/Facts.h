@@ -1,6 +1,7 @@
 #pragma once
 #include "AMDGPUFacts.h"
 #include "Address.h"
+#include "llvm/ADT/StringExtras.h"
 #include "llvm/CodeGen/MachineFrameInfo.h"
 #include "llvm/CodeGen/MachineMemOperand.h"
 #include "llvm/CodeGen/MachineRegisterInfo.h"
@@ -172,6 +173,16 @@ llvm::json::Object machineFacts(const llvm::MachineFunction &MF) {
             Bits.toString(Text, 16, false);
             op["width"] = Bits.getBitWidth();
             op["bits"] = Text.str().lower();
+          } else if ((I.isInlineAsm() || I.isCall()) && O.isSymbol()) {
+            // Templates are arbitrary bytes, including the empty string.
+            op["symbolHex"] = toHex(O.getSymbolName(), /*LowerCase=*/true);
+            op["offset"] = std::to_string(O.getOffset());
+          } else if ((I.isInlineAsm() || I.isCall()) && O.isGlobal() &&
+                     O.getGlobal()->hasName()) {
+            const auto *Global = O.getGlobal();
+            op["globalHex"] = toHex(Global->getName(), /*LowerCase=*/true);
+            op["addressSpace"] = Global->getAddressSpace();
+            op["offset"] = std::to_string(O.getOffset());
           } else if (O.isRegMask() || O.isRegLiveOut()) {
             auto *P = O.isRegMask() ? O.getRegMask() : O.getRegLiveOut();
             json::Array Words;
@@ -243,7 +254,9 @@ llvm::json::Object machineFacts(const llvm::MachineFunction &MF) {
                      {"frameAddress", frame.isFrameAddressTaken()},
                      {"returnAddress", frame.isReturnAddressTaken()},
                      {"winCFI", MF.hasWinCFI()}};
-  return json::Object{{"format", "MachineSnapshot/v7"},
+  return json::Object{{"format", "MachineSnapshot/v8"},
+                      {"callFrameSetup", TII.getCallFrameSetupOpcode()},
+                      {"callFrameDestroy", TII.getCallFrameDestroyOpcode()},
                       {"amdgpu", mircapture::amdgpuFacts(MF)},
                       {"frame", std::move(state)},
                       {"properties", Props},

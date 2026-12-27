@@ -1,7 +1,9 @@
-#include "Infra.h"
 #include "Diagnostic.h"
+#include "Infra.h"
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/CodeGen/MachineOperand.h"
+#include "llvm/CodeGen/TargetOpcodes.h"
+#include "llvm/IR/InlineAsm.h"
 #include "llvm/Support/Endian.h"
 #include "llvm/Support/MemoryBuffer.h"
 #include "llvm/Support/SHA256.h"
@@ -141,15 +143,67 @@ static void checkAddressMode(const O &MI) {
           "address displacement");
 }
 
+static void checkSymbolOperands(const O &MI) {
+  unsigned Opcode = num(MI, "opcode");
+  bool Assembly =
+      Opcode == TargetOpcode::INLINEASM || Opcode == TargetOpcode::INLINEASM_BR;
+  if (!Assembly && !flag(MI, "call"))
+    return;
+  const auto &Ops = array(MI, "operands");
+  if (Assembly) {
+    require(Ops.size() >= InlineAsm::MIOp_FirstOperand &&
+                num(obj(Ops[InlineAsm::MIOp_AsmString]), "kind") ==
+                    MachineOperand::MO_ExternalSymbol,
+            "inline assembly template");
+    const auto &Info = obj(Ops[InlineAsm::MIOp_ExtraInfo]);
+    unsigned Flags;
+    require(num(Info, "kind") == MachineOperand::MO_Immediate &&
+                !StringRef(str(Info, "imm")).getAsInteger(10, Flags) &&
+                (!(Flags & InlineAsm::Extra_MayLoad) || flag(MI, "load")) &&
+                (!(Flags & InlineAsm::Extra_MayStore) || flag(MI, "store")) &&
+                (!(Flags & InlineAsm::Extra_HasSideEffects) ||
+                 flag(MI, "sideEffects")),
+            "inline assembly flags");
+  }
+  for (const auto &Arg : Ops) {
+    const auto &Op = obj(Arg);
+    unsigned Kind = num(Op, "kind");
+    bool Global = Kind == MachineOperand::MO_GlobalAddress;
+    if (Kind != MachineOperand::MO_ExternalSymbol &&
+        (!Global || Op.get("detail"))) {
+      require(!Op.get("symbolHex") && !Op.get("globalHex"),
+              "unexpected symbol operand");
+      continue;
+    }
+    auto Name = str(Op, Global ? "globalHex" : "symbolHex");
+    int64_t Offset;
+    require(Op.size() == (Global ? 6u : 5u) && (!Global || !Name.empty()) &&
+                !(Name.size() % 2) && llvm::all_of(Name, isHexDigit) &&
+                !StringRef(str(Op, "offset")).getAsInteger(10, Offset),
+            "symbol operand");
+    num(Op, "targetFlags");
+    if (Global)
+      num(Op, "addressSpace");
+  }
+}
+
 static void checkSnapshot(const O &S) {
   const auto &Facts = object(S, "facts");
   auto Version = str(Facts, "format");
-  bool Address = Version == "MachineSnapshot/v7";
+  bool Symbols = Version == "MachineSnapshot/v8";
+  if (Symbols) {
+    unsigned Setup = num(Facts, "callFrameSetup");
+    unsigned Destroy = num(Facts, "callFrameDestroy");
+    require(Setup != Destroy || Setup == UINT32_MAX, "call frame opcodes");
+  }
+  bool Address = Symbols || Version == "MachineSnapshot/v7";
   bool Deadness = Address || Version == "MachineSnapshot/v6";
   bool WaveMode = Deadness || Version == "MachineSnapshot/v5";
   if (Deadness)
     for (const auto &MI : array(Facts, "mi")) {
       flag(obj(MI), "wouldBeTriviallyDead");
+      if (Symbols)
+        checkSymbolOperands(obj(MI));
       if (Address)
         checkAddressMode(obj(MI));
     }

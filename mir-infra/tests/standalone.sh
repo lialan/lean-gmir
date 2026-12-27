@@ -41,6 +41,7 @@ done
 "$fc" inst-select-phi.mir -check-prefix=GCN <inst.on
 "$fc" prelegalizercombiner-prop-extends-phi.mir <prop.on
 "$fc" legalize-phi.mir <legal-phi.on
+"$fc" libcall-disable-tail-calls.ll <libcall.on
 "$fc" combine-binop-s64-with-s32-mask.mir <mask64.on
 "$fc" combine-urem-pow-2.mir --check-prefix=GCN <urem.on
 "$fc" combine-shifts.mir <shifts.on

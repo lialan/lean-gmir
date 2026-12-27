@@ -40,6 +40,34 @@ static bool isImplicitConsumer(const Graph &G, unsigned I) {
   return Reads == N.inputs.size();
 }
 
+// Only pair complete, ordered assembly events. Legacy snapshots omit the
+// template. Asm-goto also needs a relation between its outgoing edges.
+static bool isInlineAsm(const Graph &G, unsigned I) {
+  const auto &MI = G.mi(I);
+  if (G.facts.getString("format") != "MachineSnapshot/v8" ||
+      num(MI, "opcode") != TargetOpcode::INLINEASM ||
+      G.nodes[I].op != "INLINEASM" || flag(MI, "bundlePred") ||
+      flag(MI, "bundleSucc") || flag(MI, "terminator") || flag(MI, "call") ||
+      flag(MI, "branch") || num(MI, "mmoCount"))
+    return false;
+  unsigned Reads = 0;
+  for (const auto &Arg : array(MI, "operands")) {
+    const auto &Op = obj(Arg);
+    if (Op.get("detail") || Op.get("preserved") || Op.get("liveOut"))
+      return false;
+    if (!Op.get("def"))
+      continue;
+    if (flag(Op, "undef") || flag(Op, "internal") || flag(Op, "debug"))
+      return false;
+    if (flag(Op, "readsReg")) {
+      if (!Op.get("vreg"))
+        return false;
+      ++Reads;
+    }
+  }
+  return Reads == G.nodes[I].inputs.size();
+}
+
 // Observations are consumer anchors only. They never acquire a common value
 // number, and both effects or choices still need separate evidence.
 static bool isObservation(const Graph &G, unsigned I) {
@@ -277,7 +305,9 @@ static bool matchesSelectedBranch(const Graph &G, unsigned I, const Graph &H,
 static const O *selectedAccess(const Graph &G, unsigned I) {
   const auto &MI = G.mi(I);
   const auto *Mode = MI.getObject("addressMode");
-  if (!Mode || G.facts.getString("format") != "MachineSnapshot/v7" ||
+  if (!Mode ||
+      (G.facts.getString("format") != "MachineSnapshot/v7" &&
+       G.facts.getString("format") != "MachineSnapshot/v8") ||
       flag(MI, "debug") || flag(MI, "call") || flag(MI, "sideEffects") ||
       flag(MI, "convergent") || flag(MI, "terminator") || flag(MI, "phi") ||
       flag(MI, "mayRaiseFPException") || num(MI, "flags"))
@@ -571,7 +601,8 @@ Context observationPairs(const Graph &G, const Graph &H,
       L = L.drop_front();
       R = R.drop_front();
       if (!Terminators && G.nodes[I].shape == H.nodes[J].shape &&
-          isImplicitConsumer(G, I) && isImplicitConsumer(H, J)) {
+          ((isImplicitConsumer(G, I) && isImplicitConsumer(H, J)) ||
+           (isInlineAsm(G, I) && isInlineAsm(H, J)))) {
         Matched.emplace(I, J);
         continue;
       }
@@ -793,7 +824,8 @@ static BitVector unusedValues(const Graph &G, unsigned Base,
                               const BitVector &Paired, const BitVector &Live) {
   BitVector Unused(G.nodes.size());
   auto Version = str(G.facts, "format");
-  if ((Version != "MachineSnapshot/v6" && Version != "MachineSnapshot/v7") ||
+  if ((Version != "MachineSnapshot/v6" && Version != "MachineSnapshot/v7" &&
+       Version != "MachineSnapshot/v8") ||
       !flag(G.facts, "ssa"))
     return Unused;
 
@@ -905,6 +937,10 @@ V summarize(const Graph &g, const Graph &h, const Plan &p, unsigned budget,
                               {"old", describeAccess(g, I)},
                               {"new", describeAccess(h, J)}});
     }
+    if (num(g.mi(I), "opcode") == TargetOpcode::INLINEASM)
+      obligations.push_back(O{{"class", "inline-assembly"},
+                              {"old", A{I, field(g.mi(I), "operands")}},
+                              {"new", A{J, field(h.mi(J), "operands")}}});
     if (g.nodes[I].op == "S_ENDPGM" && g.nodes[I].shape != h.nodes[J].shape) {
       auto Exit = [](const Graph &Side, unsigned Index) {
         A Reads;
@@ -1077,6 +1113,18 @@ V summarize(const Graph &g, const Graph &h, const Plan &p, unsigned budget,
       work.pop_back();
       for (auto &r : graph.nodes[Def].inputs)
         Link(base + Def, r);
+      auto Frame = graph.CallFrames.find(Def);
+      if (Frame == graph.CallFrames.end())
+        continue;
+      auto [Setup, Destroy] = Frame->second;
+      LinkNode(base + Def, Setup);
+      LinkNode(base + Def, Destroy);
+      obligations.push_back(O{{"class", "call-frame"},
+                              {"side", before ? "old" : "new"},
+                              {"setup", Setup},
+                              {"call", Def},
+                              {"destroy", Destroy},
+                              {"operands", field(graph.mi(Def), "operands")}});
     }
     BitVector Unused = unusedValues(graph, base, paired, live);
     A owner;

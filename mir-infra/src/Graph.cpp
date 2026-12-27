@@ -160,6 +160,10 @@ Graph::Graph(const V &side) : facts(object(obj(side), "facts")) {
                 .second,
             "duplicate register");
   }
+  bool HasFrames = facts.getString("format") == "MachineSnapshot/v8";
+  unsigned Setup = HasFrames ? num(facts, "callFrameSetup") : UINT32_MAX;
+  unsigned Destroy = HasFrames ? num(facts, "callFrameDestroy") : UINT32_MAX;
+  unsigned Start = 0, Call = 0, Depth = 0, Calls = 0;
   nodes.resize(rows.size());
   Ids BundleStart(rows.size());
   std::map<unsigned, unsigned> position;
@@ -181,6 +185,32 @@ Graph::Graph(const V &side) : facts(object(obj(side), "facts")) {
     n.phi = flag(m, "phi");
     n.event = flag(m, "load") || flag(m, "store") || flag(m, "sideEffects") ||
               flag(m, "call");
+    // A call mask can break physical def-use chains through the stack
+    // pointer. Keep a separate relation for a single call in a flat frame.
+    unsigned Opcode = num(m, "opcode");
+    if (!i || n.bb != nodes[i - 1].bb)
+      Depth = 0;
+    if (Opcode == Setup && Setup != UINT32_MAX) {
+      n.event = true;
+      if (!Depth) {
+        Start = i;
+        Calls = 0;
+      } else {
+        Calls = 2;
+      }
+      ++Depth;
+    } else if (Opcode == Destroy && Destroy != UINT32_MAX) {
+      n.event = true;
+      if (Depth && !--Depth && Calls == 1)
+        CallFrames.emplace(Call, std::make_pair(Start, i));
+    } else if (Depth && flag(m, "call")) {
+      Call = i;
+      ++Calls;
+    }
+    // Even output-only assembly needs a relation between the two executions.
+    // Never assign equal value numbers from assembly text alone.
+    n.event |= Opcode == TargetOpcode::INLINEASM ||
+               Opcode == TargetOpcode::INLINEASM_BR;
     n.event |= m.getBoolean("mayRaiseFPException").value_or(false) ||
                m.getBoolean("convergent").value_or(false) || n.op == "G_SDIV" ||
                n.op == "G_UDIV" || n.op == "G_SREM" || n.op == "G_UREM" ||

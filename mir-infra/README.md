@@ -102,7 +102,7 @@ proof boundary.
 * `NativeRun/v1` uses four-byte big-endian byte counts and canonical UTF-8
   JSON frames. A trailer commits the preceding bytes. The events carry
   sequence, parent, invocation, occurrence, PM, function and selector. Each
-  `Side/v1` retains the printed module and MIR and a `MachineSnapshot/v7`
+  `Side/v1` retains the printed module and MIR and a `MachineSnapshot/v8`
   with ordered instruction, register, memory and CFG facts. Memory operands
   include LLVM's LLT or null for an invalid type. The snapshot also records
   intrinsic IDs and base names, AMDGPU wave size, whole-wave mode, LDS context and the
@@ -113,7 +113,10 @@ proof boundary.
   Register offsets preserve the index operand, sign and scaling bits.
   X86 supports a single base and immediate displacement with a precise
   memory descriptor. Other modes use null.
-  Structural tools still read v1 through v6 snapshots. Strict replay requires
+  Version 8 captures call frame opcodes from LLVM target instruction info.
+  Inline assembly and calls retain external symbols and named globals as
+  hex bytes with offsets, target flags and the address space for globals.
+  Structural tools still read v1 through v7 snapshots. Strict replay requires
   the original adapter. Unsupported operands refer to the raw MIR and
   block ordinary value matching.
 * Reports with function pairs use `MachineReport/v4`. Each pair's
@@ -158,6 +161,16 @@ proof boundary.
   These obligations describe what a semantic consumer still needs to establish.
   An unbundled DBG_VALUE with only debug reads, literals and metadata
   has a separate `debug` owner. The opaque event and raw MIR are retained.
+  Matching `INLINEASM` events can anchor consumers when their ordered
+  operands agree after virtual register renaming. An `inline-assembly`
+  obligation retains both operand lists, including ties and clobbers.
+  Output-only assembly still requires a relation between executions.
+  Legacy snapshots and asm-goto instructions cannot supply this anchor.
+  When a region reaches the only call in a non-nested frame within one
+  block, the region includes its setup and destroy instructions even if
+  a register mask breaks the stack pointer dependency. The `call-frame`
+  obligation records the three indices and the call operands. All three
+  instructions retain their effect and order obligations.
   Loads and independent choices retain their own obligations.
   Ordinary loads and stores can anchor consumer slots in matching ordered
   event sequences. A `memory-access` obligation retains both memory

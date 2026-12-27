@@ -18,6 +18,8 @@ struct Graph {
   const O &facts;
   std::vector<Node> nodes;
   A gaps, naturalLoops;
+  // Call index to the enclosing setup and destroy instructions.
+  std::map<unsigned, std::pair<unsigned, unsigned>> CallFrames;
   std::map<unsigned, V> RegisterAttrs;
   O cfg;
   explicit Graph(const V &side);

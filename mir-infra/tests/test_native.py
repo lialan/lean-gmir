@@ -388,7 +388,7 @@ class Native(unittest.TestCase):
         path = self.capture("loads", text)
         events = list(unpack(path))
         facts = next(e["side"]["facts"] for e in events if "side" in e)
-        self.assertEqual(facts["format"], "MachineSnapshot/v7")
+        self.assertEqual(facts["format"], "MachineSnapshot/v8")
         self.assertIsNone(facts["amdgpu"])
         facts["format"] = "MachineSnapshot/v2"
         del facts["amdgpu"]
@@ -905,6 +905,145 @@ body: |
             error = self.diagnostic("mir-check", "check-compare", self.root / f"before{i}",
                                     self.root / f"after{i}", path)
             self.assertEqual(error["reason"], "context shape")
+
+    def test_inline_asm(self):
+        source = REAL / "P2483.run"
+        data = run("mir", "analyze", source)
+        self.assertEqual(data, run("mir", "analyze", source, "--force-collisions"))
+        doc = json.loads(data)
+        pairs = {p["fn"]: p["analysis"] for p in doc["pairs"]}
+        self.assertEqual(len(pairs), 32)
+        self.assertFalse({k: v["gaps"] for k, v in pairs.items() if v["gaps"]})
+
+        def assembly(name):
+            a = pairs[name]
+            self.assertFalse(a["gaps"])
+            event, = [o for o in a["obligations"] if isinstance(o, dict)
+                      and o["class"] == "inline-assembly"]
+            for side in ("old", "new"):
+                self.assertIn([side, event[side][0], "effect-state-and-order"], a["obligations"])
+            return event["old"][1]
+
+        self.assertEqual(bytes.fromhex(assembly("test_boolean_imm_ext")[0]["symbolHex"]),
+                         b"#TEST 42 + ${0:c} - .\n\t")
+        self.assertEqual(assembly("test_immediate_constraint_sym")[3]["globalHex"], b"var".hex())
+        self.assertEqual(assembly("test_simple_register_clobber")[3]["phys"], "X10")
+        self.assertEqual(assembly("test_multiple_registers_output")[5]["defOrdinal"], 1)
+        name = "test_anyext_input_with_matching_constraint"
+        ops = assembly(name)
+        self.assertEqual((ops[3]["tiedTo"], ops[5]["tiedTo"]), (5, 3))
+        self.assertEqual([p["consumers"] for p in pairs[name]["ports"]], [[2, 1], [7, 4]])
+        report = self.root / "report"
+        ops[3]["tiedTo"] = 4
+        report.write_text(json.dumps(doc, sort_keys=True, separators=(",", ":")))
+        run("mir-check", "check", source, report, ok=False)
+
+    def test_call_frame(self):
+        source = REAL / "P2483.run"
+        name = "test_multiple_register_outputs_same"
+        doc = json.loads(run("mir", "analyze", source))
+        a = next(p["analysis"] for p in doc["pairs"] if p["fn"] == name)
+        frame, = [o for o in a["obligations"] if isinstance(o, dict) and o["class"] == "call-frame"]
+        self.assertEqual((frame["side"], frame["setup"], frame["call"], frame["destroy"]),
+                         ("new", 3, 6, 7))
+        self.assertEqual(bytes.fromhex(frame["operands"][0]["symbolHex"]), b"__addsf3")
+        self.assertTrue(frame["operands"][1]["preserved"])
+        self.assertEqual(a["regions"][0]["new"], list(range(9)))
+        for i in (3, 6, 7):
+            self.assertIn(["new", i, "effect-state-and-order"], a["obligations"])
+            self.assertIn({"kind": "effect", "node": i}, a["new"]["gaps"])
+
+        report = self.root / "report"
+        for key, changed in (("destroy", 6), ("setup", 4), ("operands", [])):
+            original = frame[key]
+            frame[key] = changed
+            report.write_text(json.dumps(doc, sort_keys=True, separators=(",", ":")))
+            run("mir-check", "check", source, report, ok=False)
+            frame[key] = original
+        a["regions"][0]["new"].remove(7)
+        report.write_text(json.dumps(doc, sort_keys=True, separators=(",", ":")))
+        run("mir-check", "check", source, report, ok=False)
+
+        frames = list(unpack(source))
+        facts = next(e["side"]["facts"] for e in frames if e.get("fn") == name
+                     and "side" in e and len(e["side"]["facts"]["mi"]) == 11)
+        path = self.root / "bad-frame"
+        setup, destroy = facts["callFrameSetup"], facts["callFrameDestroy"]
+        facts["callFrameDestroy"] = setup
+        reseal(path, frames)
+        run("mir", "info", path, ok=False)
+        facts["callFrameSetup"], facts["callFrameDestroy"] = destroy, setup
+        reseal(path, frames)
+        rows = json.loads(run("mir", "analyze", path))["pairs"]
+        a = next(p["analysis"] for p in rows if p["fn"] == name)
+        for i in (3, 7):
+            self.assertIn(["new", i, "unpaired-event"], a["gaps"])
+
+    def test_call_frame_tail(self):
+        source = REAL / "libcall.run"
+        data = run("mir", "analyze", source)
+        report = self.root / "report"
+        report.write_bytes(data)
+        run("mir-check", "check", source, report)
+        pairs = {p["fn"]: p["analysis"] for p in json.loads(data)["pairs"]}
+        self.assertEqual(len(pairs), 4)
+        normal = pairs["fadd_disable_tail_calls"]
+        self.assertFalse(normal["gaps"])
+        frame, = [o for o in normal["obligations"] if isinstance(o, dict) and o["class"] == "call-frame"]
+        self.assertEqual(bytes.fromhex(frame["operands"][0]["symbolHex"]), b"__addtf3")
+        self.assertEqual(normal["regions"][0]["new"], [2, 3, 4, 5, 6, 7])
+        # A void call has no result to pull its effects into the region.
+        copy = pairs["memcpy_disable_tail_calls"]
+        self.assertIn(["old", 3, "unpaired-event"], copy["gaps"])
+        for i in (3, 7, 8):
+            self.assertIn(["new", i, "unpaired-event"], copy["gaps"])
+            self.assertIn(["new", i, "effect-state-and-order"], copy["obligations"])
+        for name in ("fadd_tail", "memcpy_tail"):
+            self.assertTrue(any(g[-1] == "unpaired-event" for g in pairs[name]["gaps"]))
+            self.assertFalse(any(o["class"] == "call-frame" for o in pairs[name]["obligations"]
+                                 if isinstance(o, dict)))
+
+    def test_inline_asm_identity(self):
+        text = """--- |
+  target triple = "riscv32"
+  @a = external global i32
+  @b = external global i32
+  define void @test() { ret void }
+...
+---
+name: test
+body: |
+  bb.0:
+    INLINEASM &"first", sideeffect mayload attdialect, imm, @a
+    INLINEASM &"second", sideeffect attdialect
+    PseudoRET
+...
+"""
+        self.assertFalse(self.compare(text, text)["gaps"])
+        for i, changed in enumerate((text.replace("first", "other"), text.replace(", @a", ", @b"),
+                                     text.replace(", @a", ", @a + 4"),
+                                     text.replace("first", "second").replace("second\", sideeffect att", "first\", sideeffect att"))):
+            a = self.compare(text, changed, suffix=str(i))
+            self.assertIn(["old", 0, "unpaired-event"], a["gaps"])
+            self.assertNotIn([1, 1], a["context"])
+
+        path = self.root / "legacy"
+        frames = list(unpack(self.root / "before"))
+        facts = next(e["side"]["facts"] for e in frames if "side" in e)
+        template = facts["mi"][0]["operands"][0]
+        template["symbolHex"] = "xyz"
+        reseal(path, frames)
+        run("mir", "info", path, ok=False)
+        facts["format"] = "MachineSnapshot/v7"
+        for mi in facts["mi"]:
+            for op in mi["operands"]:
+                if "symbolHex" in op or "globalHex" in op:
+                    for key in ("symbolHex", "globalHex", "addressSpace", "offset"):
+                        op.pop(key, None)
+                    op["detail"] = "see-mir"
+        reseal(path, frames)
+        a = json.loads(run("mir", "compare", path, path))["pairs"][0]["analysis"]
+        self.assertIn(["old", 0, "unpaired-event"], a["gaps"])
 
     def test_implicit_consumer(self):
         old = """--- |

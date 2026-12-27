@@ -121,6 +121,11 @@ static void checkSide(const Graph &g, const Graph &other, const O &a,
       }
     }
   }
+  for (const auto &[Call, Frame] : g.CallFrames)
+    if (part[Call] != UINT32_MAX)
+      require(part[Frame.first] == part[Call] &&
+                  part[Frame.second] == part[Call],
+              "split call frame");
   // Check closure independently of the producer worklist, including uses
   // that do not appear in the graph (e.g. undef operands).
   for (const auto &Reg : array(g.facts, "vregs")) {
