@@ -140,6 +140,36 @@ class NativeBatch(unittest.TestCase):
             self.assertEqual(checked["status"], "ACCEPTED")
             self.assertEqual(checked["summary"], report["summary"])
 
+    def test_shift_folds(self):
+        from flag_cases import shift_folds
+
+        pairs = shift_folds()
+        for op, mask, expected in (("OR", -1073741821, "PROVED"), ("AND", 1073741820, "REFUTED")):
+            old = f"%a = G_USHLSAT %x, #2\n%b = G_{op} %a, #{mask}\n%r = G_USHLSAT %b, #2"
+            new = f"%a = G_USHLSAT %x, #4\n%b = G_USHLSAT #{mask}, #2\n%r = G_{op} %a, %b"
+            pairs["masked_" + op] = fx.block(old, "%r", 1), fx.block(new, "%r", 1), expected
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            out = root / "out"
+            for k, side in enumerate(("before.mir", "after.mir")):
+                (root / side).write_text(fx.module({n: pair[k] for n, pair in pairs.items()}))
+            trial = gmir("diff", root / "before.mir", root / "after.mir", "--forward",
+                         "--strict-ci", "--output", out, timeout=fx.COMMAND_LIMIT)
+            self.assertEqual(trial.returncode, 4, trial.stderr)
+            rows = json.loads(trial.stdout)["runs"][0]["functions"]
+            self.assertEqual(set(rows), set(pairs))
+            for name, (_, _, status) in pairs.items():
+                row = rows[name]
+                self.assertEqual(row["status"], status, (name, row))
+                self.assertEqual(row["scope"], "Function")
+                self.assertEqual(row["theorem"], "programVerified")
+                if status == "REFUTED":
+                    self.assertTrue(row["witness"])
+            self.assertEqual(rows["masked_AND"]["witness"], [[1 << 28], [[0, 0xfffffff0]]])
+            replay = gmir("replay", "--strict", "--evidence", out, timeout=fx.COMMAND_LIMIT)
+            self.assertEqual(replay.returncode, 0, replay.stderr)
+            self.assertEqual(json.loads(replay.stdout)["status"], "ACCEPTED")
+
     def test_bitfield_ranges(self):
         old = "%a = G_LSHR %x, #8\n%r = G_AND %a, #31"
         signed = "%a = G_ASHR %x, #4\n%r = G_SEXT_INREG %a, 16"

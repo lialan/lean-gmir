@@ -1,5 +1,7 @@
 #include "Control.h"
 #include "llvm/ADT/APInt.h"
+#include "llvm/ADT/STLExtras.h"
+#include "llvm/ADT/SmallVector.h"
 namespace mir {
 // A mask of contiguous ones can be printed as two width changes. The
 // expression is a hint only. Lean proves every concrete mask identity and
@@ -83,6 +85,13 @@ static bool wordProof(raw_ostream &s, const O &dag) {
 }
 void emitValid(raw_ostream &s, const O &dag) {
   auto &inputs = array(dag, "inputs");
+  bool Saturating = false, Modular = false;
+  for (auto &Node : array(dag, "nodes")) {
+    auto &Op = arr(Node)[0];
+    Saturating |= Op == "G_SSHLSAT" || Op == "G_USHLSAT";
+    Modular |=
+        Op == "G_ROTL" || Op == "G_ROTR" || Op == "G_FSHL" || Op == "G_FSHR";
+  }
   s << R"(theorem verified : rewrite.Valid := by
   intro e he hg o ho
   simp only [rewrite, List.mem_cons, List.not_mem_nil, or_false] at ho
@@ -90,13 +99,33 @@ void emitValid(raw_ostream &s, const O &dag) {
   for (unsigned k = 1; k < array(dag, "outputs").size(); k++)
     s << " | rfl";
   s << R"(
-  all_goals simp only [rewrite, Guard.holds, Expr.eval, Pieces.eval, Op.eval] at hg ⊢
-  all_goals )";
+  all_goals simp only [rewrite, Guard.holds, Expr.eval, Pieces.eval, Op.eval)";
+  // Keep the signed conditional intact until ShiftFolds.step can match.
+  if (Saturating)
+    s << ", -eq_self";
+  s << "] at hg ⊢\n";
+  if (Saturating || Modular)
+    s << R"(  all_goals
+    try
+      simp (disch := decide +kernel) only [↓ShiftFolds.step, ShiftFolds.chain,
+        ShiftFolds.signedCap, ShiftFolds.selfFunnel, BitVec.reduceToNat,
+        Nat.reduceLT, Nat.reduceAdd, Nat.reduceSub, ite_true, ite_false]
+      exact Refines.refl _
+)";
+  s << "  all_goals ";
   for (unsigned i = 0; i < inputs.size(); ++i)
     s << "cases h" << i << " : e.read " << integer(inputs[i]) << " " << i
       << " <;> ";
   s << R"(simp [*, Refines, strict, add, sub, band, bor, bxor, resizeVal, shift, choose,
     extractBits, insertBits, requireBit, compareVal, Overflow.eval, uaddo, BitVec.ofBool, BitVec.sub_eq_add_neg, BitVec.add_assoc, BitVec.and_assoc] at hg ⊢
+)";
+  if (Saturating)
+    s << R"(  all_goals try simp (disch := decide +kernel) only [ShiftFolds.unsignedOr,
+    ShiftFolds.unsignedMax, BitVec.or_allOnes]
+)";
+  if (Modular)
+    s << R"(  all_goals try simp [rotate, funnel, BitVec.rotateLeft_def,
+    BitVec.rotateRight_def, BitVec.or_comm]
 )";
   if (!wordProof(s, dag))
     s << "  all_goals first | rfl | grind | (split <;> simp_all [Refines, "
@@ -135,10 +164,38 @@ def rewrite : Rule := gmir% r#")"
     }
     s << "  return a\ndef samples : List (List Nat) := [";
     bool first = true;
-    for (uint64_t n :
-         {1ULL, 0ULL, 2ULL, 255ULL, 256ULL, 65535ULL, 2147483647ULL,
-          4294967295ULL, 2147483648ULL, 16777216ULL, 8388608ULL, 65536ULL,
-          32768ULL, 128ULL, 0xffffffffffffffffULL, 0x7fffffffffffffffULL}) {
+    SmallVector<uint64_t, 16> Samples = {1,
+                                         0,
+                                         2,
+                                         255,
+                                         256,
+                                         65535,
+                                         2147483647,
+                                         4294967295,
+                                         2147483648,
+                                         16777216,
+                                         8388608,
+                                         65536,
+                                         32768,
+                                         128,
+                                         0xffffffffffffffffULL,
+                                         0x7fffffffffffffffULL};
+    // Probe the first overflowing input for each constant unsigned shift.
+    for (auto &Value : array(dag, "nodes")) {
+      auto &Node = arr(Value);
+      if (Node[0] != "G_USHLSAT")
+        continue;
+      auto &Amount = arr(arr(Node[2])[1]);
+      unsigned Width = integer(arr(Node[1])[0]), Shift;
+      if (Amount[0] != "lit" ||
+          Amount[2].getAsString()->getAsInteger(16, Shift) || !Shift ||
+          Shift >= Width || Width - Shift >= 64)
+        continue;
+      uint64_t Input = uint64_t(1) << (Width - Shift);
+      if (!llvm::is_contained(Samples, Input))
+        Samples.push_back(Input);
+    }
+    for (uint64_t n : Samples) {
       for (unsigned i = 0; i <= inputs.size(); i++) {
         if (!first)
           s << ",";
