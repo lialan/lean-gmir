@@ -195,6 +195,17 @@ class NativeBatch(unittest.TestCase):
             replay = gmir("replay", "--strict", "--evidence", out, timeout=fx.COMMAND_LIMIT)
             self.assertNotEqual(replay.returncode, 0)
 
+    def test_amdgpu_median(self):
+        pairs = {}
+        for order in ("S", "U"):
+            code = (f"%lo = G_{order}MIN %x, #-1\n%hi = G_{order}MAX %x, #-1\n"
+                    f"%t = G_{order}MIN %hi, #0\n%r = G_{order}MAX %lo, %t")
+            for target in ("S", "U"):
+                med = f"%r = G_AMDGPU_{target}MED3 %x, #-1, #0"
+                status = "PROVED" if order == target else "REFUTED"
+                pairs["median_" + order + target] = fx.block(code, "%r", 1), fx.block(med, "%r", 1), status
+        self.check_scalar_pairs(pairs)
+
     def test_word_masks(self):
         pairs = {}
         for distance in (3, 17):

@@ -48,6 +48,16 @@ V appendScalar(A &nodes, StringRef tagged, const A &widths, const A &args) {
     nodes.push_back(A{code.str(), std::move(ws), std::move(values)});
     return A{"n", i, slot};
   };
+  // This is AMDGPUGMIR.median for all argument orders, including poison.
+  if (op == "G_AMDGPU_SMED3" || op == "G_AMDGPU_UMED3") {
+    bool Signed = op == "G_AMDGPU_SMED3";
+    StringRef Min = Signed ? "G_SMIN" : "G_UMIN";
+    StringRef Max = Signed ? "G_SMAX" : "G_UMAX";
+    auto Low = push(Min, A(widths), A{args[0], args[1]});
+    auto High = push(Max, A(widths), A{args[0], args[1]});
+    auto Middle = push(Min, A(widths), A{High, args[2]});
+    return push(Max, A(widths), A{Low, Middle});
+  }
   auto value = push(op, A(widths), A(args));
   if (flags.empty())
     return value;

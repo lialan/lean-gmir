@@ -362,15 +362,17 @@ struct Scalar {
         bool shift = shifts.count(n.op), inreg = n.op == "G_SEXT_INREG",
              funnel = n.op == "G_FSHL" || n.op == "G_FSHR",
              extract = n.op == "G_UBFX" || n.op == "G_SBFX";
+        bool Median = gpu && (w == 16 || w == 32) &&
+                      (n.op == "G_AMDGPU_SMED3" || n.op == "G_AMDGPU_UMED3");
         unsigned bits;
         if (inreg && (StringRef(op).split(':').second.getAsInteger(10, bits) ||
                       bits >= w))
           return fail("in-register width");
         if (!(compare || select || funnel || extract || shift || inreg ||
-              copy || trunc || ext || binary.count(n.op)) ||
-            a.size() != (compare || select || funnel || extract ? 4
-                         : trunc || ext || copy                 ? 2
-                                                                : 3) ||
+              copy || trunc || ext || Median || binary.count(n.op)) ||
+            a.size() != (compare || select || funnel || extract || Median ? 4
+                         : trunc || ext || copy                           ? 2
+                                                                      : 3) ||
             (compare && w != 1))
           return fail("unsupported " + n.op);
         A args;

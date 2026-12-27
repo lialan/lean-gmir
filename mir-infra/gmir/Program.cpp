@@ -113,6 +113,20 @@ void emitInstruction(raw_ostream &s, const A &mi) {
   unsigned w = integer(mi[1]), dst = integer(mi[2]);
   auto [op, flags] = mi[3].getAsString()->split('!');
   s << "⟨" << w << "," << dst << ",";
+  if (op == "G_AMDGPU_SMED3" || op == "G_AMDGPU_UMED3") {
+    auto &Args = arr(mi[4]);
+    StringRef Order = op == "G_AMDGPU_SMED3" ? "s" : "u";
+    auto Pair = [&] {
+      s << " (.input " << arr(Args[0])[2] << ") (.input " << arr(Args[1])[2]
+        << ")";
+    };
+    s << ".bin ." << Order << "max (.bin ." << Order << "min";
+    Pair();
+    s << ") (.bin ." << Order << "min (.bin ." << Order << "max";
+    Pair();
+    s << ") (.input " << arr(Args[2])[2] << "))⟩";
+    return;
+  }
   if (op == "G_MERGE_VALUES") {
     auto &args = arr(mi[4]);
     s << ".merge (.more (.input (n:=" << w / 2 << ") " << arr(args[0])[2]
