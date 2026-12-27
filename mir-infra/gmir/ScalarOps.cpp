@@ -20,9 +20,21 @@ std::string scalarOp(const Graph &g, unsigned i) {
       return {};
     return op + ":" + pred + (flags ? "!same" : "");
   }
+  if (op == "G_SEXT_INREG") {
+    auto &a = array(mi, "operands");
+    if (a.size() != 3 || flags || !obj(a[2]).getString("imm"))
+      return {};
+    unsigned w;
+    if (obj(a[2]).getString("imm")->getAsInteger(10, w) || !w || w > 128)
+      return {};
+    return op + ":" + std::to_string(w);
+  }
   if (!flags)
     return op;
-  if ((op != "G_ADD" && op != "G_SUB" && op != "G_MUL") ||
+  if (op == "G_LSHR" || op == "G_ASHR")
+    return flags == MachineInstr::IsExact ? op + "!e" : "";
+
+  if ((op != "G_ADD" && op != "G_SUB" && op != "G_MUL" && op != "G_SHL") ||
       flags &
           ~(unsigned(MachineInstr::NoUWrap) | unsigned(MachineInstr::NoSWrap)))
     return {};
@@ -39,6 +51,16 @@ V appendScalar(A &nodes, StringRef tagged, const A &widths, const A &args) {
   auto value = push(op, A(widths), A(args));
   if (flags.empty())
     return value;
+  if (op == "G_SHL" || op == "G_LSHR" || op == "G_ASHR") {
+    auto checked = value;
+    for (char kind : flags) {
+      auto inverse = kind == 'e' ? "G_SHL" : kind == 's' ? "G_ASHR" : "G_LSHR";
+      auto back = push(inverse, A(widths), A{value, args[1]});
+      auto cond = push("G_ICMP:eq", A{1}, A{back, args[0]});
+      checked = push("require", A(widths), A{cond, checked});
+    }
+    return checked;
+  }
   if (flags == "same") {
     auto &ref = arr(args[0]);
     auto w =

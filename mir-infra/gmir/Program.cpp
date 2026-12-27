@@ -74,7 +74,8 @@ V program(const Graph &g, const std::map<std::string, unsigned> &entry,
       observations.push_back(A{w, dst});
     }
     A args;
-    for (unsigned k = g.nodes[i].op == "G_ICMP" ? 2 : 1; k < ops.size(); k++) {
+    for (unsigned k = g.nodes[i].op == "G_ICMP" ? 2 : 1;
+         k < ops.size() - unsigned(g.nodes[i].op == "G_SEXT_INREG"); k++) {
       auto &o = obj(ops[k]);
       if (o.get("phys"))
         args.push_back(A{"read", w, first + entry.at(str(o, "phys"))});
@@ -120,7 +121,20 @@ void emitInstruction(raw_ostream &s, const A &mi) {
       s << " (.input (n:=" << x[1] << ") " << x[2] << ")";
     }
   };
-  if (flags == "same") {
+  if (op == "G_SHL" || op == "G_LSHR" || op == "G_ASHR") {
+    auto &a = arr(mi[4]);
+    for (auto it = flags.rbegin(); it != flags.rend(); ++it) {
+      s << ".requireBit (.cmp .eq (."
+        << (*it == 'e'   ? "shl"
+            : *it == 's' ? "ashr"
+                         : "lshr")
+        << " (." << op.drop_front(2).lower();
+      inputs();
+      s << ") (.input (n:=" << arr(a[1])[1] << ") " << arr(a[1])[2]
+        << ")) (.input (n:=" << arr(a[0])[1] << ") " << arr(a[0])[2] << ")) (";
+      ++close;
+    }
+  } else if (flags == "same") {
     s << ".requireBit (.cmp .sge (.bin .xor";
     inputs();
     s << ") (.lit 0)) (";
@@ -136,6 +150,14 @@ void emitInstruction(raw_ostream &s, const A &mi) {
   }
   if (op.starts_with("G_ICMP:"))
     s << ".cmp ." << op.drop_front(7);
+  else if (op.starts_with("G_SEXT_INREG:"))
+    s << ".sextInReg " << op.split(':').second;
+  else if (op == "G_USHLSAT" || op == "G_SSHLSAT")
+    s << ".shlSat " << (op == "G_SSHLSAT" ? "true" : "false");
+  else if (op == "G_ROTL" || op == "G_ROTR")
+    s << ".rotateBy " << (op == "G_ROTL" ? "true" : "false");
+  else if (op == "G_FSHL" || op == "G_FSHR")
+    s << ".funnelShift " << (op == "G_FSHL" ? "true" : "false");
   else if (op == "G_SELECT")
     s << ".select";
   else if (op == "G_TRUNC" || op == "G_SEXT" || op == "G_ZEXT")

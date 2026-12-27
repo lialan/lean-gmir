@@ -126,8 +126,8 @@ def rewrite : Rule := gmir% r#")"
     bool first = true;
     for (uint64_t n :
          {1ULL, 0ULL, 2ULL, 255ULL, 256ULL, 65535ULL, 2147483647ULL,
-          4294967295ULL, 2147483648ULL, 65536ULL, 32768ULL, 128ULL,
-          0xffffffffffffffffULL, 0x7fffffffffffffffULL}) {
+          4294967295ULL, 2147483648ULL, 16777216ULL, 8388608ULL, 65536ULL,
+          32768ULL, 128ULL, 0xffffffffffffffffULL, 0x7fffffffffffffffULL}) {
       for (unsigned i = 0; i <= inputs.size(); i++) {
         if (!first)
           s << ",";

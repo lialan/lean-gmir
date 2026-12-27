@@ -8,23 +8,38 @@ namespace {
 // introduced into the proof. Both sides are lowered from scratch.
 struct Scalar {
   bool gpu = false, epilog = false, choice = false, memory = false;
-  static bool pairReg(StringRef name) {
-    auto [lo, hi] = name.split('_');
-    unsigned a, b;
-    return vgpr(lo) && vgpr(hi) && !lo.drop_front(4).getAsInteger(10, a) &&
-           !hi.drop_front(4).getAsInteger(10, b) && b == a + 1;
+  // A tuple is one atomic value only when no other view of any of
+  // its lanes is read. The code never equates partial and whole aliases.
+  static std::set<std::string> units(StringRef name) {
+    name.consume_back("_LO16");
+    SmallVector<StringRef, 4> parts;
+    name.split(parts, '_');
+    if (parts.size() != 1 && parts.size() != 2 && parts.size() != 4)
+      return {};
+    auto file = parts.front().take_front(4);
+    if (file != "SGPR" && file != "VGPR")
+      return {};
+    unsigned next = 0;
+    std::set<std::string> result;
+    for (auto part : parts) {
+      StringRef index = part;
+      unsigned n;
+      if (!index.consume_front(file) || index.getAsInteger(10, n) || n >= 256 ||
+          index != std::to_string(n) || (!result.empty() && n != next))
+        return {};
+      result.insert(part.str());
+      next = n + 1;
+    }
+    return result;
   }
-  static bool vgpr(StringRef name) {
-    unsigned index;
-    return name.consume_front("VGPR") && !name.empty() &&
-           !name.getAsInteger(10, index) && index < 256 &&
-           name == std::to_string(index);
+  static bool pairReg(StringRef name) {
+    return name.starts_with("VGPR") && units(name).size() == 2;
   }
   static unsigned regWidth(StringRef reg) {
     if (reg.ends_with("_LO16"))
       return 16;
-    return reg.starts_with("X") || reg == "SGPR0_SGPR1" || pairReg(reg) ? 64
-                                                                        : 32;
+    auto ids = units(reg);
+    return ids.empty() ? (reg.starts_with("X") ? 64 : 32) : 32 * ids.size();
   }
   A inputs, nodes, origins;
   std::map<std::string, unsigned> ports;
@@ -42,62 +57,50 @@ struct Scalar {
     if (flag(block, "eh") || !array(block, "succ").empty() ||
         !array(block, "pred").empty())
       return fail("control-flow");
-    std::set<std::string> live;
+    std::set<std::string> live, lanes;
     for (auto &v : array(block, "live")) {
       auto &l = obj(v);
       auto reg = str(l, "reg");
-      if (str(l, "lanes") != "18446744073709551615" ||
-          !live.insert(reg).second ||
-          (epilog ? (reg != "SGPR0_SGPR1" && reg != "SGPR2" && reg != "SGPR0" &&
-                     reg != "SGPR1")
-           : gpu  ? !vgpr(reg)
-                  : (reg.size() != 2 || (reg[0] != 'W' && reg[0] != 'X') ||
-                    reg[1] < '0' || reg[1] > '7')))
-        return fail("unsupported live-in");
-      for (auto &other : live)
-        if (!gpu && other != reg && other.back() == reg.back())
-          return fail("alias");
+      if (str(l, "lanes") != "18446744073709551615" || !live.insert(reg).second)
+        return fail("live-in lanes");
+      if (gpu) {
+        auto ids = units(reg);
+        if (ids.empty() || StringRef(reg).ends_with("_LO16"))
+          return fail("unsupported GPU input");
+        for (auto &p : ids)
+          if (!lanes.insert(p).second)
+            return fail("overlapping GPU live-ins");
+      } else if (reg.size() != 2 || (reg[0] != 'W' && reg[0] != 'X') ||
+                 reg[1] < '0' || reg[1] > '7' ||
+                 !lanes.insert(reg.substr(1)).second)
+        return fail("unsupported or aliased AArch64 live-in");
     }
-    if (live.count("SGPR0_SGPR1") &&
-        (live.count("SGPR0") || live.count("SGPR1")))
-      return fail("overlapping SGPRs");
-    // The AMDGPU MIR parser expands the block live-in list to the parent
-    // VGPR. Derive the observed view from the actual physical COPY reads.
     if (gpu) {
+      // LLVM may print a tuple as one live-in or its consecutive units.
+      // Preserve the actual COPY read, and reject any inconsistent view.
       std::map<std::string, std::string> views;
-      std::set<std::string> joined;
-      for (unsigned i = 0; i < g.nodes.size(); i++) {
+      live.clear();
+      for (unsigned i = 0; i < g.nodes.size(); ++i) {
         auto &ops = array(g.mi(i), "operands");
         if (g.nodes[i].op != "COPY" || ops.size() != 2 ||
             !obj(ops[1]).get("phys"))
           continue;
         auto name = str(obj(ops[1]), "phys");
-        if (memory && pairReg(name)) {
-          auto [lo, hi] = StringRef(name).split('_');
-          if (!live.count(lo.str()) || !live.count(hi.str()))
-            return fail("unbound pointer");
-          for (auto part : {lo, hi}) {
-            auto [it, ok] = views.emplace(part.str(), name);
-            if (!ok && it->second != name)
-              return fail("aliased pointer");
-          }
-          joined.insert(name);
-          continue;
+        auto pieces = units(name);
+        if (pieces.empty())
+          return fail("unmodeled GPU register");
+        for (auto &part : pieces) {
+          if (!lanes.count(part))
+            return fail("unbound GPU register");
+          auto [it, ok] = views.emplace(part, name);
+          if (!ok && it->second != name)
+            return fail("overlapping GPU views");
         }
-        StringRef parent(name);
-        parent.consume_back("_LO16");
-        if (!live.count(parent.str()))
-          return fail("unbound VGPR");
-        auto [it, fresh] = views.emplace(parent.str(), name);
-        if (!fresh && it->second != name)
-          return fail("overlapping VGPR views");
+        live.insert(name);
       }
-      if (joined.size() > 1)
-        return fail("multiple pointer inputs");
-      for (auto &[parent, view] : views) {
-        live.erase(parent);
-        live.insert(view);
-      }
+      for (auto &part : lanes)
+        if (!views.count(part))
+          live.insert(part);
     }
     for (auto &r : live) {
       if (old) {
@@ -124,8 +127,11 @@ struct Scalar {
       }
       if (!l || !(l->consume_front("i") || l->consume_front("s")) ||
           l->getAsInteger(10, w) || !w || w > 128 ||
-          field(o, "class") != V(nullptr) || field(o, "bank") != V(nullptr))
-        return fail("requires unbanked integer LLT");
+          field(o, "class") != V(nullptr) ||
+          (field(o, "bank") != V(nullptr) &&
+           !(gpu &&
+             (o.getString("bank") == "SGPR" || o.getString("bank") == "VGPR"))))
+        return fail("requires scalar integer LLT and modeled bank");
       width[num(o, "vreg")] = w;
     }
     A source, writes;
@@ -137,7 +143,7 @@ struct Scalar {
       auto &a = array(mi, "operands");
       bool split = n.op == "G_UNMERGE_VALUES", merge = n.op == "G_MERGE_VALUES";
       bool end = gpu && n.op == "S_ENDPGM";
-      bool last = (!gpu || end) && i + 1 == g.nodes.size();
+      bool last = (!gpu || end || epilog) && i + 1 == g.nodes.size();
       auto op = scalarOp(g, i);
       bool pick = choice && n.op == "G_IMPLICIT_DEF";
       bool store = memory && n.op == "G_STORE";
@@ -164,6 +170,9 @@ struct Scalar {
               o.get("tiedTo") || bool(o.get("vreg")) == bool(o.get("phys")))
             return fail("register role");
         } else if (end && j == 0 && o.getString("imm") == "0" &&
+                   !num(o, "targetFlags")) {
+          continue;
+        } else if (n.op == "G_SEXT_INREG" && j == 2 && o.getString("imm") &&
                    !num(o, "targetFlags")) {
           continue;
         } else if (num(o, "targetFlags") ||
@@ -249,19 +258,14 @@ struct Scalar {
         auto r = num(x, "vreg");
         auto reg = str(dst, "phys");
         unsigned slot = writes.size();
-        if (epilog) {
-          if (reg == "SGPR0_SGPR1") {
-            if (slot || live.count("SGPR0") || live.count("SGPR1"))
-              return fail("aliased exit");
-          } else if (slot > 1 || reg != "SGPR" + std::to_string(slot) ||
-                     live.count("SGPR0_SGPR1") || ret == "SGPR0_SGPR1")
-            return fail("epilog register");
-        } else if (gpu) {
-          auto expected = "VGPR" + std::to_string(slot);
-          if (slot >= 4 || (reg != expected && reg != expected + "_LO16") ||
-              (reg == expected && live.count(expected + "_LO16")) ||
-              (reg != expected && live.count(expected)))
+        if (gpu) {
+          auto ids = units(reg);
+          if (slot >= 4 || ids.empty())
             return fail("output register");
+          for (auto &write : writes)
+            for (auto &part : units(*write.getAsString()))
+              if (ids.count(part))
+                return fail("overlapping output registers");
         } else if (slot || (reg != "W0" && reg != "X0"))
           return fail("AArch64 exit");
         if (width[r] != regWidth(reg) || !values.count(r))
@@ -325,6 +329,9 @@ struct Scalar {
           return fail("literal");
         ref = A{"lit", w, std::string((w + 3) / 4 - bits.size(), '0') + bits};
       } else {
+        static const std::set<std::string> shifts = {
+            "G_SHL",  "G_LSHR",    "G_ASHR",   "G_ROTL",
+            "G_ROTR", "G_SSHLSAT", "G_USHLSAT"};
         static const std::set<std::string> binary = {
             "G_ADD",      "G_SUB",       "G_MUL",      "G_AND",
             "G_OR",       "G_XOR",       "G_SHL",      "G_LSHR",
@@ -338,29 +345,36 @@ struct Scalar {
              ext = n.op == "G_ZEXT" || n.op == "G_SEXT";
         bool compare = n.op == "G_ICMP", select = n.op == "G_SELECT",
              copy = n.op == "COPY";
-        bool shift = n.op == "G_SHL" || n.op == "G_LSHR" || n.op == "G_ASHR";
-        if (!(compare || select || copy || trunc || ext ||
-              binary.count(n.op)) ||
-            a.size() != (compare || select      ? 4
-                         : trunc || ext || copy ? 2
-                                                : 3) ||
+        bool shift = shifts.count(n.op), inreg = n.op == "G_SEXT_INREG",
+             funnel = n.op == "G_FSHL" || n.op == "G_FSHR";
+        unsigned bits;
+        if (inreg && (StringRef(op).split(':').second.getAsInteger(10, bits) ||
+                      bits >= w))
+          return fail("in-register width");
+        if (!(compare || select || funnel || shift || inreg || copy || trunc ||
+              ext || binary.count(n.op)) ||
+            a.size() != (compare || select || funnel ? 4
+                         : trunc || ext || copy      ? 2
+                                                     : 3) ||
             (compare && w != 1))
           return fail("unsupported " + n.op);
         A args;
         unsigned firstWidth = 0;
-        for (unsigned k = compare ? 2 : 1; k < a.size(); k++) {
+        for (unsigned k = compare ? 2 : 1; k < a.size() - unsigned(inreg);
+             k++) {
           auto &v = obj(a[k]);
           if (!v.get("vreg"))
             return fail("source");
           unsigned r = num(v, "vreg");
           if (!firstWidth)
             firstWidth = width[r];
-          if (!values.count(r) || !(trunc              ? width[r] > w
-                                    : ext              ? width[r] < w
-                                    : compare          ? width[r] == firstWidth
-                                    : select && k == 1 ? width[r] == 1
-                                    : shift && k == 2  ? width[r] > 0
-                                                       : width[r] == w))
+          if (!values.count(r) ||
+              !(trunc              ? width[r] > w
+                : ext              ? width[r] < w
+                : compare          ? width[r] == firstWidth
+                : select && k == 1 ? width[r] == 1
+                : (shift && k == 2) || (funnel && k == 3) ? width[r] > 0
+                                                          : width[r] == w))
             return fail("width or use");
           args.push_back(values.at(r));
         }
@@ -413,14 +427,16 @@ V bindGMIR(const Pair &p, const O &analysis) {
       normalized(str(a, "mir")) == normalized(str(b, "mir")) &&
       field(a, "module") == field(b, "module"))
     return O{{"kind", "NO_GMIR_CHANGE"}};
-  bool gpu = StringRef(str(f, "triple")).starts_with("amdgcn-") &&
-             str(f, "cpu") == "gfx1250" &&
-             StringRef(str(f, "features")).contains("+wavefrontsize32");
-  bool epilog = (StringRef(str(f, "triple")).starts_with("amdgcn-") ||
-                 str(f, "triple") == "amdgpu6.00") &&
-                str(f, "cpu") == "gfx600";
-  if ((!gpu && !epilog &&
-       !StringRef(str(f, "triple")).starts_with("aarch64")) ||
+  bool wave32 = StringRef(str(f, "triple")).starts_with("amdgcn-") &&
+                str(f, "cpu") == "gfx1250" &&
+                StringRef(str(f, "features")).contains("+wavefrontsize32");
+  bool gpu = (StringRef(str(f, "triple")).starts_with("amdgcn-") ||
+              StringRef(str(f, "triple")).starts_with("amdgpu")) &&
+             StringRef(str(f, "cpu")).starts_with("gfx");
+  bool epilog =
+      gpu && !array(f, "mi").empty() &&
+      str(obj(array(f, "mi").back()), "mnemonic") == "SI_RETURN_TO_EPILOG";
+  if ((!gpu && !StringRef(str(f, "triple")).starts_with("aarch64")) ||
       props(f) != props(h))
     return gap("profile");
   for (auto *facts : {&f, &h}) {
@@ -434,7 +450,7 @@ V bindGMIR(const Pair &p, const O &analysis) {
         return gap("unsupported frame state");
   }
   Graph old(p.old), now(p.now);
-  if (gpu && array(f, "blocks").size() > 1) {
+  if (wave32 && array(f, "blocks").size() > 1) {
     auto binding = controlBinding(old, now, analysis);
     if (!binding.getAsObject())
       return gap("unsupported control or effect");
@@ -442,7 +458,7 @@ V bindGMIR(const Pair &p, const O &analysis) {
     return binding;
   }
   Scalar s;
-  if (gpu)
+  if (wave32)
     for (auto *g : {&old, &now})
       for (auto &n : g->nodes) {
         s.choice |= n.op == "G_IMPLICIT_DEF";
@@ -531,8 +547,8 @@ V bindGMIR(const Pair &p, const O &analysis) {
         return budget("local DAG limit");
   }
   return O{{"kind", "Rule"},
-           {"profile", epilog ? "gfx600-scalar-epilog/v1"
-                       : gpu  ? "gfx1250-scalar-vgpr0/v1"
+           {"profile", epilog ? "amdgpu-scalar-epilog/v2"
+                       : gpu  ? "amdgpu-scalar/v2"
                               : "aarch64-scalar-ssa/v1"},
            {"direction", "new_refines_old"},
            {"entry", std::move(inputs)},
