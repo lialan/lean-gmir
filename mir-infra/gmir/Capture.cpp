@@ -102,7 +102,7 @@ static Strings arguments(StringRef cmd, StringRef pass, bool file) {
   return args;
 }
 V request(const Options &o) {
-  bool diff = o.command == "diff";
+  bool diff = o.command != "pass";
   bool file = diff || o.source.extension() == ".mir";
   auto cmd = diff            ? "llc %s"
              : o.run.empty() ? firstRun(readFile(o.source.native()))
@@ -125,17 +125,46 @@ V request(const Options &o) {
 }
 Run capture(const Options &o, const O &req) {
   auto mode = str(req, "mode"), pass = str(req, "pass");
-  bool diff = mode == "diff", file = flag(req, "file");
+  bool diff = mode == "diff" || mode == "offline", file = flag(req, "file");
   require(str(req, "format") == "CaptureRequest/v1" && req.size() == 6 &&
               (diff ? (file && pass == "@import" && str(req, "run") == "llc %s")
                     : mode == "pass" && word(pass)),
           "invalid request");
+  std::string hashes[2];
+  if (mode == "offline") {
+    auto text =
+        readFile(((o.replay ? o.out : o.source) / "capture.json").native());
+    auto manifest = json::parse(text);
+    require(bool(manifest), "invalid capture manifest");
+    auto &m = obj(*manifest);
+    require(str(m, "schema") == "Capture/v1" && num(m, "revision") == 1 &&
+                str(m, "modelPin") ==
+                    "37a1706d0eac1774701a0a44d9fb4fa542f56fde" &&
+                str(object(m, "trust"), "capture") == "local-files",
+            "untrusted offline schema or pin");
+    auto &snap = object(m, "snapshots");
+    require(snap.size() == 4 && !object(snap, "patched.before").get("file") &&
+                !object(snap, "patched.after").get("file"),
+            "multi-build captures unsupported");
+    for (unsigned k = 0; k < 2; k++) {
+      auto &e = object(snap, k ? "base.after" : "base.before");
+      require(str(e, "file") == (k ? "base.after.mir" : "base.before.mir"),
+              "nonstandard offline path");
+      hashes[k] = str(e, "sha256");
+    }
+    if (!o.replay)
+      save(o.out / "capture.json", text);
+  }
   auto flags = arguments(str(req, "run"), diff ? "none" : pass, file);
   for (unsigned i = 0; i < (diff ? 2 : 1); i++) {
     auto input = i ? "right.mir" : file ? "input.mir" : "input.ll";
     auto name = i ? "right.run" : "input.run";
-    auto data = readFile(
-        (o.replay ? o.out / input : (i ? o.other : o.source)).native());
+    fs::path path = o.replay ? o.out / input : (i ? o.other : o.source);
+    if (mode == "offline" && !o.replay)
+      path = o.source / (i ? "base.after.mir" : "base.before.mir");
+    auto data = readFile(path.native());
+    if (mode == "offline")
+      require(sha(data) == hashes[i], "offline snapshot digest");
     save(o.tmp / input, data);
     Strings args = {(o.bin / "mir-llc").string()};
     args.insert(args.end(), flags.begin(), flags.end());

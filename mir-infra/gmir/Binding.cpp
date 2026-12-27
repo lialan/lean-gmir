@@ -1,4 +1,4 @@
-#include "Binding.h"
+#include "Projection.h"
 #include "llvm/ADT/StringExtras.h"
 #include <optional>
 namespace mir {
@@ -6,6 +6,7 @@ namespace {
 // Whole-function binding. No hypothesis about a matched instruction is
 // introduced into the proof. Both sides are lowered from scratch.
 struct Scalar {
+  bool gpu = false;
   A inputs, nodes, origins;
   std::map<std::string, unsigned> ports;
   std::string error;
@@ -26,11 +27,14 @@ struct Scalar {
       auto &l = obj(v);
       auto reg = str(l, "reg");
       if (str(l, "lanes") != "18446744073709551615" ||
-          !live.insert(reg).second || reg.size() != 2 ||
-          (reg[0] != 'W' && reg[0] != 'X') || reg[1] < '0' || reg[1] > '7')
+          !live.insert(reg).second ||
+          (gpu ? !(StringRef(reg).starts_with("VGPR") && reg.size() == 5 &&
+                   reg[4] >= '0' && reg[4] <= '7')
+               : (reg.size() != 2 || (reg[0] != 'W' && reg[0] != 'X') ||
+                  reg[1] < '0' || reg[1] > '7')))
         return fail("unsupported live-in");
       for (auto &other : live)
-        if (other != reg && other[1] == reg[1])
+        if (other != reg && other.back() == reg.back())
           return fail("alias");
     }
     if (live.size() > 4)
@@ -38,7 +42,7 @@ struct Scalar {
     for (auto &r : live) {
       if (old) {
         ports[r] = inputs.size();
-        inputs.push_back(r[0] == 'W' ? 32 : 64);
+        inputs.push_back(r[0] == 'X' ? 64 : 32);
       } else if (!ports.count(r))
         return fail("input identity");
     }
@@ -50,9 +54,9 @@ struct Scalar {
       auto &o = obj(v);
       auto l = o.getString("llt");
       unsigned w;
-      if (!l || !l->consume_front("i") || l->getAsInteger(10, w) || !w ||
-          w > 128 || field(o, "class") != V(nullptr) ||
-          field(o, "bank") != V(nullptr))
+      if (!l || !(l->consume_front("i") || l->consume_front("s")) ||
+          l->getAsInteger(10, w) || !w || w > 128 ||
+          field(o, "class") != V(nullptr) || field(o, "bank") != V(nullptr))
         return fail("requires unbanked integer LLT");
       width[num(o, "vreg")] = w;
     }
@@ -63,7 +67,7 @@ struct Scalar {
       auto &n = g.nodes[i];
       auto &mi = g.mi(i);
       auto &a = array(mi, "operands");
-      bool last = i + 1 == g.nodes.size();
+      bool last = !gpu && i + 1 == g.nodes.size();
       if (n.uncertain || num(mi, "flags") || num(mi, "mmoCount") ||
           flag(mi, "branch") || flag(mi, "return") != last ||
           flag(mi, "terminator") != last || flag(mi, "barrier") != last)
@@ -90,13 +94,13 @@ struct Scalar {
         return fail("arity");
       auto &dst = obj(a[0]), &x = obj(a[1]);
       if (dst.get("phys")) {
-        if (i + 2 != g.nodes.size() || n.op != "COPY" || a.size() != 2 ||
-            !x.get("vreg"))
+        if (i + (gpu ? 1 : 2) != g.nodes.size() || n.op != "COPY" ||
+            a.size() != 2 || !x.get("vreg"))
           return fail("physical write");
         auto r = num(x, "vreg");
         ret = str(dst, "phys");
-        if ((ret != "W0" && ret != "X0") ||
-            width[r] != (ret == "W0" ? 32 : 64) || !values.count(r))
+        if ((gpu ? ret != "VGPR0" : (ret != "W0" && ret != "X0")) ||
+            width[r] != (ret == "X0" ? 64 : 32) || !values.count(r))
           return fail("output type");
         result = values.at(r);
         source.push_back(A{i, "output", result});
@@ -187,7 +191,10 @@ V bindGMIR(const Pair &p, const O &analysis) {
       normalized(str(a, "mir")) == normalized(str(b, "mir")) &&
       field(a, "module") == field(b, "module"))
     return O{{"kind", "NO_GMIR_CHANGE"}};
-  if (!StringRef(str(f, "triple")).starts_with("aarch64") ||
+  bool gpu = StringRef(str(f, "triple")).starts_with("amdgcn-") &&
+             str(f, "cpu") == "gfx1250" &&
+             StringRef(str(f, "features")).contains("+wavefrontsize32");
+  if ((!gpu && !StringRef(str(f, "triple")).starts_with("aarch64")) ||
       props(f) != props(h))
     return gap("profile");
   if (!array(analysis, "gaps").empty())
@@ -202,6 +209,7 @@ V bindGMIR(const Pair &p, const O &analysis) {
   }
   Graph old(p.old), now(p.now);
   Scalar s;
+  s.gpu = gpu;
   V x(nullptr), y(nullptr);
   std::string left, right;
   if (!s.project(old, true, x, left) || !s.project(now, false, y, right))
@@ -211,16 +219,28 @@ V bindGMIR(const Pair &p, const O &analysis) {
   A inputs;
   for (auto &[reg, id] : s.ports)
     inputs.push_back(A{reg, id});
-  return O{{"kind", "Rule"},
-           {"profile", "aarch64-scalar-ssa/v1"},
-           {"direction", "new_refines_old"},
-           {"entry", std::move(inputs)},
-           {"exit", left},
-           {"sourceMap", std::move(s.origins)},
-           {"coverage", sha(bytes(V(O(analysis))))},
-           {"dag", O{{"guard", A{"true"}},
-                     {"inputs", std::move(s.inputs)},
-                     {"nodes", std::move(s.nodes)},
-                     {"outputs", A{A{x, y}}}}}};
+  auto locals = projectRegions(old, now, analysis, s.origins, s.nodes);
+  Canonical encoder{s.nodes};
+  auto dag = encoder.dag(s.inputs, A{A{x, y}});
+  for (auto &side : s.origins)
+    for (auto &record : *side.getAsArray()) {
+      auto &ref = (*record.getAsArray())[2];
+      if (ref.getAsArray() && arr(ref)[0] == "n") {
+        auto id = integer(arr(ref)[1]);
+        if (!encoder.seen.count(id))
+          return gap("unobserved definition");
+        ref = encoder.seen.at(id);
+      }
+    }
+  return O{
+      {"kind", "Rule"},
+      {"profile", gpu ? "gfx1250-scalar-vgpr0/v1" : "aarch64-scalar-ssa/v1"},
+      {"direction", "new_refines_old"},
+      {"entry", std::move(inputs)},
+      {"exit", left},
+      {"sourceMap", std::move(s.origins)},
+      {"coverage", sha(bytes(V(O(analysis))))},
+      {"dag", std::move(dag)},
+      {"regions", std::move(locals)}};
 }
 } // namespace mir

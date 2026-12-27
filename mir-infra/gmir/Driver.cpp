@@ -69,7 +69,7 @@ struct Session {
     V req = o.replay ? load(o.out / "request.json") : request(o);
     artifact(o, "request.json", bytes(req) + "\n");
     auto r = capture(o, obj(req));
-    bool diff = str(obj(req), "mode") == "diff";
+    bool diff = str(obj(req), "mode") != "pass";
     o.diffOnly = flag(obj(req), "diffOnly");
     auto report = o.out / "machine.json";
     Strings args = {(o.bin / "mir").string(), diff ? "compare" : "analyze",
@@ -104,17 +104,46 @@ struct Session {
       }
       O row{{"pairCheck", diff ? "not-run" : "pass"},
             {"captureSource", diff ? "supplied" : "native"},
-            {"comparison",
-             diff ? "after_refines_before" : "base.after_refines_base.before"},
+            {"comparison", "base.after_refines_base.before"},
             {"direction", "new_refines_old"},
             {"index", i},
             {"binding", sha(bytes(binding))}};
       std::string status = kind;
       if (o.diffOnly)
         status = "CHANGED";
-      else if (kind == "Rule")
-        status = prove(obj(binding), row, i);
-      else
+      else if (kind == "Rule") {
+        auto &b = obj(binding);
+        status = prove(b, row, i);
+        row["semanticKey"] = sha(
+            bytes(A{field(b, "profile"), field(b, "entry"), field(b, "exit"),
+                    field(b, "direction"), field(b, "dag")}));
+        A results;
+        for (auto &v : array(b, "regions")) {
+          auto &local = obj(v);
+          O item{{"id", num(local, "region")}, {"status", "UNSUPPORTED"}};
+          if (auto *d = local.get("dag")) {
+            auto key = sha(bytes(*d));
+            item["statementKey"] = key;
+            if (*d == field(b, "dag") && status == "PROVED") {
+              item["status"] = "REGION_PROVED";
+              item["claim"] = field(row, "claim");
+            } else if (status == "PROVED") {
+              auto src = leanSource(local, false);
+              std::string reply;
+              if (kernel(src, reply)) {
+                auto name = "local-" + std::to_string(i) + "-" +
+                            std::to_string(num(local, "region")) + ".lean";
+                artifact(o, name, src);
+                item["status"] = "REGION_PROVED";
+                item["claim"] = name;
+              } else
+                item["status"] = "UNKNOWN";
+            }
+          }
+          results.push_back(std::move(item));
+        }
+        row["regions"] = std::move(results);
+      } else
         row["reason"] = str(obj(binding), "reason");
       if (status == "PROVED")
         ++proven;
@@ -160,6 +189,9 @@ struct Session {
                  {"runs", A{std::move(run)}},
                  {"libraryChecks", unsigned(audited)},
                  {"summary", summary}};
+    if (str(obj(req), "mode") == "offline")
+      (*result.getAsObject())["offlineManifest"] =
+          sha(readFile((o.out / "capture.json").native()));
     artifact(o, "report.json", bytes(result) + "\n");
     if (o.replay) {
       outs() << V(O{{"status", "ACCEPTED"},
@@ -179,7 +211,8 @@ int mainImpl(int argc, char **argv) {
   o.root = o.bin.parent_path().parent_path();
   o.command = argv[1];
   o.replay = o.command == "replay";
-  require(o.command == "pass" || o.command == "diff" || o.replay,
+  require(o.command == "pass" || o.command == "diff" ||
+              o.command == "offline" || o.replay,
           "unsupported native command");
   Strings files;
   for (int i = 2; i < argc; i++) {

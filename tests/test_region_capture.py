@@ -516,6 +516,7 @@ define i64 @sub(i64 %x, i64 %y) {
             self.assertEqual(report["summary"]["verdict"], "EMPTY")
             self.assertEqual(report["summary"]["proven"], 0)
 
+    @real_library_check
     def test_three_entries_agree(self):
         with tempfile.TemporaryDirectory() as tmp:
             root, found, claims = Path(tmp), [], []
@@ -526,6 +527,25 @@ define i64 @sub(i64 %x, i64 %y) {
             for k, args in enumerate(runs):
                 run = gmir(*args, "--output", root / f"o{k}")
                 self.assertEqual(run.returncode, 0, run.stderr)
+                if Path(LLC).resolve().name == "mir-llc" and os.environ.get("GMIR_MIR_ENGINE") != "paired":
+                    directory = root / f"o{k}"
+                    report = json.loads((directory / "report.json").read_text())
+                    self.assertEqual(report["engine"], "llvm-cpp")
+                    row = report["runs"][0]["functions"]["long_chain"]
+                    self.assertEqual((row["scope"], row["basis"], row["status"]),
+                                     ("Function", "function-theorem", "PROVED"))
+                    self.assertEqual(row["direction"], "new_refines_old")
+                    self.assertEqual(row["captureSource"], "native" if k == 0 else "supplied")
+                    self.assertEqual(row["pairCheck"], "pass" if k == 0 else "not-run")
+                    binding = json.loads((directory / "binding-0.json").read_text())
+                    local, = binding["regions"]
+                    self.assertTrue(local["dag"]["nodes"] and local["dag"]["outputs"])
+                    self.assertEqual(row["regions"][0]["status"], "REGION_PROVED")
+                    self.assertTrue((directory / row["claim"]).is_file())
+                    self.assertTrue((directory / row["regions"][0]["claim"]).is_file())
+                    found.append(local)
+                    claims.append((row["semanticKey"], binding["dag"], row["regions"]))
+                    continue
                 path, = (root / f"o{k}").glob("evidence/*/regions.json")
                 rows = copy.deepcopy(json.loads(path.read_text())["regions"])
                 found.append([(r["source"]["coveredIds"], r["target"]["coveredIds"], r["entry"], r["exits"]) for r in rows])

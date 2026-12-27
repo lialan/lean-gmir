@@ -226,7 +226,7 @@ def mainWith (hw : Hardware) (args : List String) : IO UInt32 := do
   let installed ← native.pathExists
   let selected := engine == some "native" || args.contains "--capture" ||
     (installed && engine != some "paired")
-  if replay || (selected && (cmd == "pass" || cmd == "diff")) then
+  if replay || (selected && (cmd == "pass" || cmd == "diff" || cmd == "offline")) then
     let child ← IO.Process.spawn { cmd := native.toString, args := args.toArray }
     return ← child.wait
   let child ← IO.Process.spawn {

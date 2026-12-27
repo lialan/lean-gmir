@@ -55,12 +55,12 @@ def rewrite : Rule := gmir% r#")"
       }
     }
     s << R"(]
-def chosen : List Nat := (samples.find? fun xs =>
+def nativeWitnessInputs : List Nat := (samples.find? fun xs =>
   (rewrite.observations (sample xs)).any fun (x,y) => x.isSome && x != y).getD []
-def witness := sample chosen
+def witness := sample nativeWitnessInputs
 theorem verified : ¬rewrite.Valid :=
   witness.refute rewrite 0 (by decide) (by decide) (by decide)
-#eval IO.println ("WITNESS " ++ (Lean.toJson (chosen, rewrite.observations witness)).compress)
+#eval IO.println ("WITNESS " ++ (Lean.toJson (nativeWitnessInputs, rewrite.observations witness)).compress)
 )";
   }
   s << R"(open Lean
