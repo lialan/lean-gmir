@@ -747,8 +747,7 @@ def pipeline(run, text="", *, definitions=None):
     big_arm = {"arm64eb", "aarch64_be"}
     machine = arch or embedded
     if embedded and arch:
-        require(embedded == arch or {arch, embedded} in (little_arm, big_arm) or
-                (not fields["layout"] and embedded in little_arm and arch in big_arm),
+        require(embedded == arch or {arch, embedded} in (little_arm, big_arm),
                 "conflicting target architectures")
         for index, (left, right) in enumerate(zip(command.split("-"), fields["triple"].split("-"))):
             if index == 0 or left in ("", "unknown") or right in ("", "unknown") or left == right:

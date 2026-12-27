@@ -1170,7 +1170,12 @@ class TargetConsistency(unittest.TestCase):
 
     def test_p539_big_endian_alias(self):
         self.assertEqual(self.pipeline("arm64eb", "aarch64_be", "E")[1], "arm64eb")
+        self.assertEqual(self.pipeline("arm64", "aarch64")[2], "e")
+        self.assertEqual(self.pipeline("aarch64_be")[2], "E")
         self.rejects("arm64eb", "aarch64")
+        self.rejects("aarch64_be", "arm64")
+        self.rejects("arm64", "aarch64_be")
+        self.rejects("aarch64", "arm64eb")
 
     def test_p540_apple_version_conflict(self):
         self.pipeline("aarch64-apple-macosx13.0", "arm64-apple-macosx")
