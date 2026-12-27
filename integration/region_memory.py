@@ -456,7 +456,7 @@ def described(profiles):
     """
     machines = {(m["datalayout"], m["triple"]) for m in (p["provenance"]["machine"] for p in profiles)}
     layout, triple = machines.pop() if len(machines) == 1 else ("", "")
-    order = {True: "little-endian", False: "big-endian", None: "unknown"}[byte_order(layout)]
+    order = {True: LAYOUT, False: BIG, None: "unknown"}[byte_order(layout)]
     return dict(MODEL, layout=order, addressSpaces=interpretation(layout, triple))
 
 

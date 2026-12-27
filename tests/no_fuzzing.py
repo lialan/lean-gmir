@@ -2330,7 +2330,8 @@ def audit_spawn(event, args):
                      if os.access(p := Path(os.fsdecode(cwd or ".")) / d / command, os.X_OK)), None)
     kind = PROGRAMS.get(path.resolve()) if path else None
     shell = sys._getframe(1).f_locals.get("shell")
-    if (not shell and path and path.resolve() == Path("/usr/bin/ps") and
+    system_ps = Path("/bin/ps" if sys.platform == "darwin" else "/usr/bin/ps")
+    if (not shell and path and path.resolve() == system_ps and
             list(argv) == ["ps", "-A", "-o", "pid=,ppid="]):
         frame = sys._getframe(1)
         while frame:

@@ -5,6 +5,7 @@ The production classes write these pairs with `store_cases.module`, `legal_pairs
 and each function declares its input registers. The other case tables with memory have a class `Verifier` in their own test module.
 """
 import re
+import subprocess
 import types
 import unittest
 
@@ -83,7 +84,16 @@ class Forms(unittest.TestCase):
                 text = store_cases.module({"f": tables[name][side]})
                 if legal_pairs.TRACKED not in text:
                     text = text.replace(legal_pairs.SSA, legal_pairs.SSA + legal_pairs.TRACKED)
-                self.assertIn(reason, legal_mir.errors(fx.LLC, text) or "")
+                errors = legal_mir.errors(fx.LLC, text) or ""
+                if reason == "unknown LocationSize" and reason not in errors:
+                    # LocationSize::getValue asserts first in CI. Without assertions
+                    # MachineVerifier instead diagnoses the size of this G_LOAD.
+                    version = subprocess.check_output([fx.LLC, "--version"], text=True)
+                    self.assertNotIn("with assertions", version)
+                    self.assertIn("G_LOAD", errors)
+                    self.assertIn("load unknown-size", errors)
+                    reason = "Bad machine code: load memory size cannot exceed result size"
+                self.assertIn(reason, errors)
 
 
 class Writers(unittest.TestCase):
