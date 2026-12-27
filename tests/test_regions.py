@@ -1033,6 +1033,63 @@ class NativeBatch(unittest.TestCase):
             binding.write_text(json.dumps(task, sort_keys=True, separators=(",", ":")) + "\n")
             self.assertNotEqual(gmir("replay", "--strict", "--evidence", out).returncode, 0)
 
+    def test_narrow_stores(self):
+        ptr = "%0:_(p1) = COPY $vgpr0_vgpr1"
+        arg = "%1:_(i32) = COPY $vgpr2"
+
+        def store(reg, width, bits):
+            return f"G_STORE %{reg}(s{width}), %0(p1) :: (store (s{bits}), addrspace 1)"
+
+        def narrow(bits):
+            return [ptr, arg, f"%2:_(s{bits}) = G_TRUNC %1(i32)", store(2, bits, bits)]
+
+        def masked(bits):
+            return [ptr, arg, f"%2:_(i32) = G_CONSTANT i32 {(1 << bits) - 1}",
+                    "%3:_(i32) = G_AND %1, %2", store(3, 32, (bits + 7) // 8 * 8)]
+
+        def constant(bits):
+            return [ptr, "%1:_(s32) = G_CONSTANT i32 -1", store(1, 32, bits)]
+
+        pairs = {f"padded{bits}": (narrow(bits), masked(bits)) for bits in (1, 7, 23, 31)}
+        pairs["byte"] = narrow(8), [ptr, arg, store(1, 32, 8)]
+        pairs["wrong_padding"] = constant(7), constant(8)
+        pairs["wrong_high_byte"] = constant(23), constant(24)
+        pairs["extra_store"] = constant(7), [*constant(7), store(1, 32, 8)]
+        pairs["different_exit"] = narrow(7), [*masked(7), "S_ENDPGM 0"]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            out = root / "out"
+            paths = [root / name for name in ("old.mir", "new.mir")]
+            for k, path in enumerate(paths):
+                path.write_text(fx.module({n: pair[k] for n, pair in pairs.items()}))
+            run = gmir("diff", *paths, "--strict-ci", "--output", out, timeout=fx.COMMAND_LIMIT)
+            self.assertEqual(run.returncode, 4, run.stderr)
+            rows = json.loads(run.stdout)["runs"][0]["functions"]
+            self.assertEqual(set(rows), set(pairs))
+            for name in ("byte", "padded1", "padded7", "padded23", "padded31"):
+                row = rows[name]
+                self.assertEqual((row["forwardStatus"], row["reverse"]["status"]), ("PROVED", "PROVED"), row)
+                self.assertEqual(row["scope"], "Function")
+            for name, addr in (("wrong_padding", 4096), ("wrong_high_byte", 4098)):
+                row = rows[name]
+                self.assertEqual((row["forwardStatus"], row["reverse"]["status"]), ("REFUTED", "REFUTED"), row)
+                self.assertEqual(row["ends"], {"old": "returns", "new": "returns"})
+                self.assertIn([[0, addr], [127, 255]], row["witness"][1])
+                self.assertIn([[0, addr], [255, 127]], row["reverse"]["witness"][1])
+            for name in ("extra_store", "different_exit"):
+                self.assertEqual(rows[name]["status"], "UNSUPPORTED", rows[name])
+            replay = gmir("replay", "--strict", "--evidence", out, timeout=fx.COMMAND_LIMIT)
+            self.assertEqual(replay.returncode, 0, replay.stderr)
+            self.assertEqual(json.loads(replay.stdout)["status"], "ACCEPTED")
+            path = out / f"binding-{rows['wrong_padding']['index']}.json"
+            binding = json.loads(path.read_bytes())
+            before = binding["effects"][0]
+            self.assertEqual(before["terminal"], "fallthrough")
+            self.assertEqual([i[3] for i in before["insts"][-3:]], ["G_TRUNC", "G_ZEXT", "G_STORE"])
+            before["insts"][-2][3] = "G_SEXT"
+            path.write_text(json.dumps(binding))
+            self.assertNotEqual(gmir("replay", "--strict", "--evidence", out).returncode, 0)
+
     def test_terminal_stores(self):
         def flat(address, value, volatile=False):
             return ["%0:_(i32) = COPY $vgpr0", "%1:_(i32) = COPY $vgpr1",

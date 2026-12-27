@@ -117,9 +117,23 @@ V program(const Graph &g, const std::map<std::string, unsigned> &entry,
                   width.at(p)};
         continue;
       }
-      insts.push_back(A{i, width.at(v), reg.at(v), "G_STORE", reg.at(p),
-                        str(obj(array(mi, "memory")[0]), "align"),
-                        num(obj(array(mi, "memory")[0]), "addressSpace")});
+      const auto &Mem = obj(array(mi, "memory")[0]);
+      unsigned Bits = integerShape(str(Mem, "llt")).Width;
+      unsigned Bytes;
+      require(!StringRef(str(Mem, "bytes")).getAsInteger(10, Bytes),
+              "store size");
+      unsigned Payload = reg.at(v);
+      auto Convert = [&](StringRef Op, unsigned From, unsigned To) {
+        unsigned Dst = insts.size();
+        insts.push_back(A{i, To, Dst, Op, A{V(A{"read", From, Payload})}});
+        Payload = Dst;
+      };
+      if (width.at(v) > Bits)
+        Convert("G_TRUNC", width.at(v), Bits);
+      if (Bytes * 8 > Bits)
+        Convert("G_ZEXT", Bits, Bytes * 8);
+      insts.push_back(A{i, Bytes * 8, Payload, "G_STORE", reg.at(p),
+                        str(Mem, "align"), num(Mem, "addressSpace")});
       continue;
     }
     if (g.nodes[i].op == "G_UNMERGE_VALUES") {
@@ -322,7 +336,8 @@ V program(const Graph &g, const std::map<std::string, unsigned> &entry,
                 arr(insts.back())[3] == "G_STORE",
             "missing terminal store");
     O Result{{"insts", std::move(insts)},
-             {"terminal", g.nodes.back().op},
+             {"terminal", g.nodes.back().op == "G_STORE" ? "fallthrough"
+                                                         : g.nodes.back().op},
              {"observations", A{}}};
     if (!Loads.empty())
       Result["loads"] = std::move(Loads);

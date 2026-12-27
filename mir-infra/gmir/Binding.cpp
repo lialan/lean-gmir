@@ -476,23 +476,29 @@ struct Scalar {
         continue;
       }
       if (Store) {
-        if (FinalStore && i + 2 != g.nodes.size())
+        bool Fallthrough = i + 1 == g.nodes.size();
+        if (FinalStore &&
+            (SawStore || (!Fallthrough && i + 2 != g.nodes.size())))
           return fail("multiple or nonterminal stores");
         if (a.size() != 2 || !obj(a[0]).get("vreg") || !obj(a[1]).get("vreg") ||
             !writes.empty() || array(mi, "memory").size() != 1)
           return fail("store role");
         unsigned v = num(obj(a[0]), "vreg"), ptr = num(obj(a[1]), "vreg");
         auto &m = obj(array(mi, "memory")[0]);
+        auto Type = integerShape(m.getString("llt").value_or(""));
+        unsigned Storage = alignTo(Type.Width, 8u);
         unsigned align;
         if (!values.count(v) || !values.count(ptr) || !pointers.count(ptr) ||
-            pointers.count(v) || width[v] % 8 || width[v] > 64 ||
+            pointers.count(v) || !Type.Width || Type.Count != 1 ||
+            Type.Width > width[v] || Storage > 64 ||
+            (!FinalStore &&
+             (Type.Width != width[v] || Storage != Type.Width)) ||
             num(m, "addressSpace") != pointers.at(ptr) ||
             !StringRef(str(f, "layout")).starts_with("e-") ||
-            integerShape(m.getString("llt").value_or("")).Width != width[v] ||
-            integerShape(m.getString("llt").value_or("")).Count != 1 ||
-            num(m, "flags") != 2 || num(m, "success") || num(m, "failure") ||
-            !flag(m, "precise") || flag(m, "scalable") || !PlainObject(m) ||
-            str(m, "bytes") != std::to_string(width[v] / 8) ||
+            num(m, "flags") != MachineMemOperand::MOStore ||
+            num(m, "success") || num(m, "failure") || !flag(m, "precise") ||
+            flag(m, "scalable") || !PlainObject(m) ||
+            str(m, "bytes") != std::to_string(Storage / 8) ||
             StringRef(str(m, "align")).getAsInteger(10, align) || !align ||
             (align & (align - 1)))
           return fail("unsupported store");
@@ -502,7 +508,16 @@ struct Scalar {
         SawStore = true;
         if (FinalStore) {
           results.push_back(values.at(ptr));
-          results.push_back(values.at(v));
+          // G_STORE truncates to the MMO type. Unused bits of the last
+          // byte are zero, even if the input register is wider.
+          V Payload = values.at(v);
+          if (Type.Width < width[v])
+            Payload = appendScalar(nodes, "G_TRUNC", A{Type.Width}, A{Payload});
+          if (Storage != Type.Width)
+            Payload = appendScalar(nodes, "G_ZEXT", A{Storage}, A{Payload});
+          results.push_back(std::move(Payload));
+          if (Fallthrough)
+            ret = "memory";
         }
         source.push_back(A{i, "store", v, ptr});
         continue;
@@ -1045,6 +1060,8 @@ V bindGMIR(const Pair &p, const O &analysis, O &Location) {
       }
     }
   auto EndsWithStore = [](const Graph &G) {
+    if (!G.nodes.empty() && G.nodes.back().op == "G_STORE")
+      return true;
     return G.nodes.size() >= 2 && G.nodes[G.nodes.size() - 2].op == "G_STORE" &&
            (G.nodes.back().op == "SI_RETURN" ||
             G.nodes.back().op == "S_ENDPGM");
