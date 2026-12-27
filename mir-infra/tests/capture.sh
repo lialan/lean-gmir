@@ -74,3 +74,4 @@ sample mask64 AMDGPU/GlobalISel/combine-binop-s64-with-s32-mask.mir amdgpu-prele
 sample urem AMDGPU/GlobalISel/combine-urem-pow-2.mir amdgpu-prelegalizer-combiner -mtriple=amdgpu6.00-mesa-mesa3d -run-pass=amdgpu-prelegalizer-combiner
 sample known AMDGPU/GlobalISel/known-fpclass-phi.mir legalizer -mtriple=amdgpu9.00-amd-amdhsa -run-pass=legalizer
 sample legal-phi AArch64/GlobalISel/legalize-phi.mir legalizer -O0 -mtriple=aarch64-unknown-unknown -global-isel-abort=0 -run-pass=legalizer
+sample prop AArch64/GlobalISel/prelegalizercombiner-prop-extends-phi.mir aarch64-prelegalizer-combiner -mtriple aarch64-apple-darwin -debugify-and-strip-all-safe -run-pass=aarch64-prelegalizer-combiner -global-isel -verify-machineinstrs

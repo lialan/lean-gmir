@@ -140,8 +140,12 @@ proof boundary.
   Unpaired well-formed PHIs stay in the slice, including backedges.
   Each `phi-transfer` obligation lists the predecessor, operand, definition
   and result slot of each incoming value. A `branch-guard` port retains
-  both register types when legalization changes a condition. These
-  obligations describe what a semantic consumer still needs to establish.
+  both register types when legalization changes a condition. A reversal of
+  the explicit G_BRCOND and G_BR targets requires a complementary predicate.
+  Its port keeps both destination orders even for an unchanged condition.
+  These obligations describe what a semantic consumer still needs to establish.
+  An unbundled DBG_VALUE with only debug reads, literals and metadata
+  has a separate `debug` owner. The opaque event and raw MIR are retained.
   Loads and independent choices retain their own obligations.
   Corresponding ordinary G_STORE instructions and AMDGPU returns with
   an undef SGPR address can anchor consumer slots when the block's ordered

@@ -93,8 +93,13 @@ static void checkSide(const Graph &g, const Graph &other, const O &a,
       auto &r = user.inputs[k];
       if (peer[i] != UINT32_MAX) {
         auto &mate = other.nodes[peer[i]].inputs[k];
-        if (peer[r.def] == mate.def && r.slot == mate.slot)
-          continue;
+        if (peer[r.def] == mate.def && r.slot == mate.slot) {
+          if (user.op != "G_BRCOND" ||
+              field(obj(array(g.mi(i), "operands").back()), "block") ==
+                  field(obj(array(other.mi(peer[i]), "operands").back()),
+                        "block"))
+            continue;
+        }
         auto it = consumed.find({i, r.operand, r.def, r.slot, r.location});
         require(it != consumed.end(), "uncertified live-out");
         consumed.erase(it);

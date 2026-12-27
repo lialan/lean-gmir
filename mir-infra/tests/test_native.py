@@ -539,6 +539,70 @@ body: |
         self.assertNotIn([6, 6], b["context"])
         self.assertIn(["new", 6, "unresolved"], b["gaps"])
 
+    def test_swapped_guard_same_value(self):
+        left = (ROOT / "tests/gmir/fixtures/24.0.0git/diamond/before.mir").read_text()
+        right = left.replace("%5(i1), %bb.2\n    G_BR %bb.1", "%5(i1), %bb.1\n    G_BR %bb.2")
+        a = self.compare(left, right)
+        self.assertIn([5, 5], a["context"])
+        self.assertEqual(a["ports"], [{"old": [5, 0], "new": [5, 0], "consumers": [6, 6],
+                                       "operand": 0, "location": ""}])
+        self.assertEqual(a["obligations"][0]["relation"], "complement")
+        path = self.root / "report"
+        doc = json.loads(path.read_bytes())
+        doc["pairs"][0]["analysis"]["context"].remove([7, 7])
+        path.write_text(json.dumps(doc, sort_keys=True, separators=(",", ":")) + "\n")
+        failure = self.diagnostic("mir-check", "check-compare", self.root / "before",
+                                  self.root / "after", path)
+        self.assertEqual(failure["reason"], "incomplete branch reversal")
+
+    def test_propagate_extensions(self):
+        source = REAL / "prop.run"
+        report = self.root / "report"
+        data = run("mir", "analyze", source)
+        self.assertEqual(data, run("mir", "analyze", source, "--force-collisions"))
+        report.write_bytes(data)
+        run("mir-check", "check", source, report)
+        rows = json.loads(data)["pairs"]
+        self.assertEqual(len(rows), 9)
+        debug = 0
+        for row in rows:
+            a = row["analysis"]
+            self.assertFalse(a["gaps"], row["fn"])
+            self.assertIn({"class": "branch-guard", "port": 0, "old": ["i1", None, None],
+                           "new": ["i1", None, None], "relation": "complement",
+                           "oldTargets": [1, 2], "newTargets": [2, 1]}, a["obligations"])
+            for side in ("old", "new"):
+                markers = [i for i, _, _, op in a[side]["events"] if op == "DBG_VALUE"]
+                self.assertEqual(markers, [i for i, owner in enumerate(a[side]["owner"])
+                                           if owner == "debug"])
+                debug += len(markers)
+        self.assertEqual(debug, 200)
+        self.assertEqual(rows[0]["analysis"]["ports"][0]["consumers"], [10, 8])
+        for change in ("relation", "newTargets", "debug"):
+            doc = json.loads(data)
+            a = doc["pairs"][0]["analysis"]
+            if change == "debug":
+                a["old"]["owner"][1] = "unused"
+            else:
+                del a["obligations"][0][change]
+            report.write_text(json.dumps(doc, sort_keys=True, separators=(",", ":")) + "\n")
+            failure = self.diagnostic("mir-check", "check", source, report)
+            self.assertEqual(failure["reason"], "region or coverage mismatch")
+
+    def test_debug_effects(self):
+        frames = list(unpack(REAL / "prop.run"))
+        facts = next(f["side"]["facts"] for f in frames if "side" in f)
+        facts["mi"][1]["sideEffects"] = True
+        facts["mi"][3]["operands"][1].update({"def": True, "defOrdinal": 0})
+        path = self.root / "changed.run"
+        reseal(path, frames)
+        data = run("mir", "analyze", path)
+        a = json.loads(data)["pairs"][0]["analysis"]
+        self.assertIn(["old", 1, "unpaired-event"], a["gaps"])
+        self.assertIn(["old", 1, "effect-state-and-order"], a["obligations"])
+        self.assertIn(["old", 3, "unresolved"], a["gaps"])
+        self.assertEqual(a["old"]["owner"][5], "debug")
+
     def test_phi_edge_order(self):
         left = (ROOT / "tests/gmir/fixtures/24.0.0git/diamond/before.mir").read_text()
         incoming = "%8(i32), %bb.1, %9(i32), %bb.2"

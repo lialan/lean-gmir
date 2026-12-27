@@ -2,6 +2,7 @@
 #include "llvm/ADT/BitVector.h"
 #include "llvm/ADT/IntEqClasses.h"
 #include "llvm/CodeGen/MachineMemOperand.h"
+#include "llvm/CodeGen/MachineOperand.h"
 #include "llvm/CodeGen/TargetOpcodes.h"
 namespace mir {
 // Observations are consumer anchors only. They never acquire a common value
@@ -45,6 +46,40 @@ static bool isObservation(const Graph &G, unsigned I) {
          field(Mem, "object") == nullptr;
 }
 
+// LLVM excludes debug reads from usesNoDbg. Keep the location in the
+// snapshot and account for the marker separately from executable effects.
+static bool isDebugValue(const Graph &G, unsigned I) {
+  const auto &N = G.nodes[I];
+  const auto &MI = G.mi(I);
+  if (N.op != "DBG_VALUE" || num(MI, "opcode") != TargetOpcode::DBG_VALUE ||
+      !flag(MI, "debug") || N.event || !N.inputs.empty() || !N.defs.empty() ||
+      flag(MI, "bundlePred") || flag(MI, "bundleSucc") || flag(MI, "phi") ||
+      flag(MI, "terminator") || flag(MI, "branch") || flag(MI, "return") ||
+      flag(MI, "barrier") || num(MI, "flags") || num(MI, "mmoCount") ||
+      !array(MI, "memory").empty())
+    return false;
+  const auto &Ops = array(MI, "operands");
+  if (Ops.size() != 4)
+    return false;
+  for (unsigned K = 0; K < Ops.size(); ++K) {
+    const auto &Op = obj(Ops[K]);
+    auto Kind = num(Op, "kind");
+    if (Op.get("preserved") || Op.get("liveOut"))
+      return false;
+    if (Kind == MachineOperand::MO_Register) {
+      if (K >= 2 || !flag(Op, "debug") || flag(Op, "def") ||
+          flag(Op, "implicit") || Op.get("tiedTo"))
+        return false;
+    } else if (Op.get("def") ||
+               (K >= 2 ? Kind != MachineOperand::MO_Metadata
+                       : Kind != MachineOperand::MO_Immediate &&
+                             Kind != MachineOperand::MO_CImmediate &&
+                             Kind != MachineOperand::MO_FPImmediate))
+      return false;
+  }
+  return true;
+}
+
 // Legalization can change the type of the branch condition. Anchor the
 // observation only when the routes and all other operand details agree.
 // The port still requires a proof about both typed predicates.
@@ -74,6 +109,46 @@ static bool matchesGuard(const Graph &G, unsigned I, const Graph &H,
   return Left != nullptr && Left == Branch(H, J);
 }
 
+// A pair of explicit exits can reverse the polarity of the condition.
+// Preserve both destinations and demand the complementary predicate, even
+// when both branches happen to read the same aligned value.
+static bool reversedExits(const Graph &G, const Ids &Left, const Graph &H,
+                          const Ids &Right) {
+  if (Left.size() != 2 || Right.size() != 2)
+    return false;
+  auto Routes = [](const Graph &Side, const Ids &Terms) -> V {
+    const auto &Cond = Side.nodes[Terms[0]];
+    const auto &Jump = Side.nodes[Terms[1]];
+    if (Cond.uncertain || Jump.uncertain || Cond.inputs.size() != 1 ||
+        !Jump.inputs.empty() ||
+        num(Side.mi(Terms[0]), "opcode") != TargetOpcode::G_BRCOND ||
+        num(Side.mi(Terms[1]), "opcode") != TargetOpcode::G_BR)
+      return nullptr;
+    const auto &Test = array(Side.mi(Terms[0]), "operands");
+    const auto &Exit = array(Side.mi(Terms[1]), "operands");
+    if (Test.size() != 2 || Exit.size() != 1 || !obj(Test[0]).get("vreg") ||
+        !obj(Test[1]).get("block") || !obj(Exit[0]).get("block"))
+      return nullptr;
+    unsigned T = num(obj(Test[1]), "block"), F = num(obj(Exit[0]), "block");
+    if (T == F)
+      return nullptr;
+    return A{T, F};
+  };
+  V Old = Routes(G, Left), New = Routes(H, Right);
+  if (Old == nullptr || New == nullptr || arr(Old)[0] != arr(New)[1] ||
+      arr(Old)[1] != arr(New)[0])
+    return false;
+  for (unsigned K : {0u, 1u}) {
+    // Compare the full normalized shapes except for the swapped target.
+    V Key = parse(H.nodes[Right[K]].shape);
+    auto &Target = Key.getAsObject()->getArray("operands")->back();
+    (*Target.getAsObject())["block"] = arr(Old)[K];
+    if (bytes(Key) != G.nodes[Left[K]].shape)
+      return false;
+  }
+  return true;
+}
+
 Context observationPairs(const Graph &G, const Graph &H) {
   auto Events = [](const Graph &Side) {
     // Branches observe the ordered terminators. Splitting a preceding
@@ -94,6 +169,11 @@ Context observationPairs(const Graph &G, const Graph &H) {
   for (const auto &[Key, Left] : Events(G)) {
     bool Terminators = Key.second;
     const auto &Other = Right[Key];
+    if (Terminators && SameBlocks && reversedExits(G, Left, H, Other)) {
+      Result.emplace(Left[0], Other[0]);
+      Result.emplace(Left[1], Other[1]);
+      continue;
+    }
     if (Left.size() != Other.size() ||
         !std::equal(Left.begin(), Left.end(), Other.begin(),
                     [&](unsigned I, unsigned J) {
@@ -147,6 +227,7 @@ Plan demands(const Graph &g, const Graph &h, Context pairs, const A &joints) {
   const auto Observations =
       p.pairs.empty() ? Context() : observationPairs(g, h);
   std::set<unsigned> taken;
+  std::map<unsigned, unsigned> Reversed;
   for (auto [i, j] : p.pairs) {
     require(i < g.nodes.size() && j < h.nodes.size() && taken.insert(j).second,
             "bad correspondence");
@@ -155,6 +236,14 @@ Plan demands(const Graph &g, const Graph &h, Context pairs, const A &joints) {
                 ((a.shape == b.shape && !a.uncertain && !b.uncertain) ||
                  (Observations.count(i) && Observations.at(i) == j)),
             "context shape");
+    bool Swapped = false;
+    if (a.shape != b.shape && flag(g.mi(i), "branch")) {
+      const auto &Dest = obj(array(g.mi(i), "operands").back());
+      const auto &Mate = obj(array(h.mi(j), "operands").back());
+      Swapped = num(Dest, "block") != num(Mate, "block");
+      if (Swapped)
+        ++Reversed[a.bb];
+    }
     for (unsigned k = 0; k < a.inputs.size(); k++) {
       auto &x = a.inputs[k], &y = b.inputs[k];
       if (a.phi) {
@@ -167,12 +256,15 @@ Plan demands(const Graph &g, const Graph &h, Context pairs, const A &joints) {
         require(x.operand == y.operand && x.location == y.location,
                 "context read");
       }
-      if (auto it = p.pairs.find(x.def);
-          it != p.pairs.end() && it->second == y.def && x.slot == y.slot)
+      if (auto It = p.pairs.find(x.def); !Swapped && It != p.pairs.end() &&
+                                         It->second == y.def &&
+                                         x.slot == y.slot)
         continue;
       p.ports.push_back({x, y, i, j});
     }
   }
+  for (const auto &Entry : Reversed)
+    require(Entry.second == 2, "incomplete branch reversal");
   std::set<unsigned> lhs, rhs;
   for (auto &v : joints) {
     auto &a = arr(v);
@@ -415,10 +507,22 @@ V summarize(const Graph &g, const Graph &h, const Plan &p, unsigned budget,
           return Side.RegisterAttrs.at(num(Arg, "vreg"));
         return field(Arg, "phys");
       };
-      obligations.push_back(O{{"class", "branch-guard"},
-                              {"port", ports.size()},
-                              {"old", Guard(g, q.user, q.old)},
-                              {"new", Guard(h, q.mate, q.now)}});
+      O Predicate{{"class", "branch-guard"},
+                  {"port", ports.size()},
+                  {"old", Guard(g, q.user, q.old)},
+                  {"new", Guard(h, q.mate, q.now)}};
+      if (g.nodes[q.user].shape != h.nodes[q.mate].shape) {
+        unsigned Old =
+            num(obj(array(g.mi(q.user), "operands").back()), "block");
+        unsigned New =
+            num(obj(array(h.mi(q.mate), "operands").back()), "block");
+        if (Old != New) {
+          Predicate["relation"] = "complement";
+          Predicate["oldTargets"] = A{Old, New};
+          Predicate["newTargets"] = A{New, Old};
+        }
+      }
+      obligations.push_back(std::move(Predicate));
     }
     ports.push_back(std::move(Output));
     if (!q.old.location.empty())
@@ -511,6 +615,8 @@ V summarize(const Graph &g, const Graph &h, const Plan &p, unsigned budget,
         owner.push_back("constant");
       else if (Unused[i])
         owner.push_back("unused");
+      else if (isDebugValue(graph, i))
+        owner.push_back("debug");
       else {
         owner.push_back("gap");
         gaps.push_back(A{before ? "old" : "new", i,
