@@ -1,4 +1,5 @@
 #include "Binding.h"
+#include "llvm/ADT/APInt.h"
 #include "llvm/CodeGen/MachineInstr.h"
 namespace mir {
 // Only use predicates and flag combinations with an explicit Lean encoding.
@@ -20,12 +21,13 @@ std::string scalarOp(const Graph &g, unsigned i) {
       return {};
     return op + ":" + pred + (flags ? "!same" : "");
   }
-  if (op == "G_SEXT_INREG") {
+  if (op == "G_SEXT_INREG" || isAssertion(op)) {
     auto &a = array(mi, "operands");
     if (a.size() != 3 || flags || !obj(a[2]).getString("imm"))
       return {};
-    unsigned w;
-    if (obj(a[2]).getString("imm")->getAsInteger(10, w) || !w || w > 128)
+    uint64_t w;
+    if (obj(a[2]).getString("imm")->getAsInteger(10, w) || !w ||
+        (op == "G_ASSERT_ALIGN" ? !isPowerOf2_64(w) || w > INT64_MAX : w > 128))
       return {};
     return op + ":" + std::to_string(w);
   }
@@ -57,6 +59,29 @@ V appendScalar(A &nodes, StringRef tagged, const A &widths, const A &args) {
     auto High = push(Max, A(widths), A{args[0], args[1]});
     auto Middle = push(Min, A(widths), A{High, args[2]});
     return push(Max, A(widths), A{Low, Middle});
+  }
+  // An invalid promise poisons only the result. It cannot constrain the
+  // source register or the execution of other instructions.
+  auto [Name, Imm] = op.split(':');
+  if (isAssertion(Name)) {
+    V Back(nullptr);
+    if (Name == "G_ASSERT_SEXT")
+      Back = push("G_SEXT_INREG:" + Imm.str(), A(widths), A(args));
+    else {
+      unsigned W = integer(widths[0]);
+      uint64_t K;
+      require(!Imm.getAsInteger(10, K), "invalid assertion immediate");
+      APInt Mask =
+          Name == "G_ASSERT_ZEXT" ? APInt::getLowBitsSet(W, K) : -APInt(W, K);
+      SmallString<32> Bits;
+      Mask.toStringUnsigned(Bits, 16);
+      V Lit =
+          A{"lit", W,
+            std::string((W + 3) / 4 - Bits.size(), '0') + Bits.str().lower()};
+      Back = push("G_AND", A(widths), A{args[0], std::move(Lit)});
+    }
+    auto Valid = push("G_ICMP:eq", A{1}, A{args[0], std::move(Back)});
+    return push("require", A(widths), A{std::move(Valid), args[0]});
   }
   auto value = push(op, A(widths), A(args));
   if (flags.empty())

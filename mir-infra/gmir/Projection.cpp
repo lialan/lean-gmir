@@ -142,7 +142,8 @@ static A project(const Graph &old, const Graph &now, const O &plan,
         for (auto &r : graph.nodes[i].inputs)
           args.push_back(lookup(side, r.def, r.slot));
         auto &Op = graph.nodes[i].op;
-        unsigned Arity = Op == "G_AMDGPU_SMED3" || Op == "G_AMDGPU_UMED3"
+        unsigned Arity = isAssertion(Op) ? 1
+                         : Op == "G_AMDGPU_SMED3" || Op == "G_AMDGPU_UMED3"
                              ? 3
                              : arr(raw[2]).size();
         if (!ok || Op == "COPY" || args.size() != Arity) {

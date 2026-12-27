@@ -76,7 +76,9 @@ V program(const Graph &g, const std::map<std::string, unsigned> &entry,
     }
     A args;
     for (unsigned k = g.nodes[i].op == "G_ICMP" ? 2 : 1;
-         k < ops.size() - unsigned(g.nodes[i].op == "G_SEXT_INREG"); k++) {
+         k < ops.size() - unsigned(g.nodes[i].op == "G_SEXT_INREG" ||
+                                   isAssertion(g.nodes[i].op));
+         k++) {
       auto &o = obj(ops[k]);
       if (o.get("phys"))
         args.push_back(A{"read", w, first + entry.at(str(o, "phys"))});
@@ -157,6 +159,28 @@ void emitInstruction(raw_ostream &s, const A &mi) {
       s << " (.input (n:=" << x[1] << ") " << x[2] << ")";
     }
   };
+  auto [Name, Imm] = op.split(':');
+  if (isAssertion(Name)) {
+    s << ".requireBit (.cmp .eq";
+    inputs();
+    if (Name == "G_ASSERT_SEXT") {
+      s << " (.sextInReg " << Imm;
+      inputs();
+    } else {
+      s << " (.bin .and";
+      inputs();
+      s << " (.lit (BitVec.ofNat " << w << " (";
+      if (Name == "G_ASSERT_ZEXT")
+        s << "2^" << Imm << " - 1";
+      else
+        s << "2^" << w << " - " << Imm;
+      s << ")))";
+    }
+    s << "))";
+    inputs();
+    s << "⟩";
+    return;
+  }
   if (op == "G_SHL" || op == "G_LSHR" || op == "G_ASHR") {
     auto &a = arr(mi[4]);
     for (auto it = flags.rbegin(); it != flags.rend(); ++it) {

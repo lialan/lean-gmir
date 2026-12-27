@@ -4,6 +4,10 @@ namespace mir {
 inline bool isDivision(StringRef Op) {
   return Op == "G_UDIV" || Op == "G_UREM" || Op == "G_SDIV" || Op == "G_SREM";
 }
+inline bool isAssertion(StringRef Op) {
+  return Op == "G_ASSERT_SEXT" || Op == "G_ASSERT_ZEXT" ||
+         Op == "G_ASSERT_ALIGN";
+}
 std::string scalarOp(const Graph &, unsigned);
 V appendScalar(A &, StringRef, const A &, const A &);
 V program(const Graph &, const std::map<std::string, unsigned> &, StringRef);

@@ -167,6 +167,7 @@ struct Scalar {
     if (ports.size() != live.size())
       return fail("input arity");
     std::map<unsigned, unsigned> width;
+    std::map<unsigned, StringRef> Banks;
     std::set<unsigned> pointers;
     std::map<unsigned, V> values;
     for (auto &v : array(f, "vregs")) {
@@ -188,6 +189,8 @@ struct Scalar {
              (o.getString("bank") == "SGPR" || o.getString("bank") == "VGPR"))))
         return fail("requires scalar integer LLT and modeled bank");
       width[num(o, "vreg")] = w;
+      if (auto Bank = o.getString("bank"))
+        Banks.emplace(num(o, "vreg"), *Bank);
     }
     A source, writes;
     if (g.nodes.size() > 16384 || g.nodes.size() < 2)
@@ -230,8 +233,8 @@ struct Scalar {
         } else if (end && j == 0 && o.getString("imm") == "0" &&
                    !num(o, "targetFlags")) {
           continue;
-        } else if (n.op == "G_SEXT_INREG" && j == 2 && o.getString("imm") &&
-                   !num(o, "targetFlags")) {
+        } else if ((n.op == "G_SEXT_INREG" || isAssertion(n.op)) && j == 2 &&
+                   o.getString("imm") && !num(o, "targetFlags")) {
           continue;
         } else if (num(o, "targetFlags") ||
                    (n.op != "G_CONSTANT" && n.op != "G_ICMP") || j != 1)
@@ -415,14 +418,16 @@ struct Scalar {
              ext = n.op == "G_ZEXT" || n.op == "G_SEXT";
         bool compare = n.op == "G_ICMP", select = n.op == "G_SELECT",
              copy = n.op == "COPY";
-        bool shift = shifts.count(n.op), inreg = n.op == "G_SEXT_INREG",
+        bool shift = shifts.count(n.op),
+             inreg = n.op == "G_SEXT_INREG" || isAssertion(n.op),
              funnel = n.op == "G_FSHL" || n.op == "G_FSHR",
              extract = n.op == "G_UBFX" || n.op == "G_SBFX";
         bool Median = gpu && (w == 16 || w == 32) &&
                       (n.op == "G_AMDGPU_SMED3" || n.op == "G_AMDGPU_UMED3");
-        unsigned bits;
-        if (inreg && (StringRef(op).split(':').second.getAsInteger(10, bits) ||
-                      bits >= w))
+        uint64_t bits;
+        if (inreg &&
+            (StringRef(op).split(':').second.getAsInteger(10, bits) ||
+             (n.op == "G_ASSERT_ALIGN" ? Log2_64(bits) > w : bits >= w)))
           return fail("in-register width");
         if (!(compare || select || funnel || extract || shift || inreg ||
               copy || trunc || ext || Median || Div || binary.count(n.op)) ||
@@ -439,6 +444,9 @@ struct Scalar {
           if (!v.get("vreg"))
             return fail("source");
           unsigned r = num(v, "vreg");
+          if ((n.op == "G_ASSERT_SEXT" || n.op == "G_ASSERT_ZEXT") &&
+              Banks.count(d) && Banks.at(d) != Banks[r])
+            return fail("assertion bank");
           if (!firstWidth)
             firstWidth = width[r];
           if (!values.count(r) ||
@@ -561,13 +569,15 @@ V bindGMIR(const Pair &p, const O &analysis) {
     return gap("mixed effects");
   if (!s.choice && !s.memory)
     for (auto &Gap : array(analysis, "gaps")) {
-      // A division without a value consumer still has a program obligation.
-      // Leave its structural gap visible and discharge it via InstsSim.traps.
+      // Keep structural gaps visible. The full program checks unused
+      // assertions and discharges division traps even for dead results.
       auto *Item = Gap.getAsArray();
-      if (!s.Division || !Item || Item->size() != 3 ||
-          (*Item)[2] != "unpaired-event" ||
-          !isDivision(
-              ((*Item)[0] == "old" ? old : now).nodes[integer((*Item)[1])].op))
+      if (!Item || Item->size() != 3)
+        return gap("incomplete coverage");
+      auto &G = (*Item)[0] == "old" ? old : now;
+      auto &Op = G.nodes[integer((*Item)[1])].op;
+      if (!(((*Item)[2] == "unpaired-event" && isDivision(Op)) ||
+            ((*Item)[2] == "unresolved" && isAssertion(Op))))
         return gap("incomplete coverage");
     }
   s.gpu = gpu;

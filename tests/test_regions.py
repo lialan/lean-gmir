@@ -244,6 +244,39 @@ class NativeBatch(unittest.TestCase):
             replay = gmir("replay", "--strict", "--evidence", out, timeout=fx.COMMAND_LIMIT)
             self.assertNotEqual(replay.returncode, 0)
 
+    def test_integer_assertions(self):
+        pairs = {}
+        for kind, amount, use in (("SEXT", 8, "G_SEXT_INREG %a, 8"),
+                                  ("ZEXT", 8, "G_AND %a, #255"),
+                                  ("ALIGN", 16, "G_AND %a, #-16")):
+            promise = f"%a = G_ASSERT_{kind} %x, {amount}"
+            pairs[f"fold_{kind}"] = (fx.block(f"{promise}\n%r = {use}", "%r", entry=1),
+                                     fx.block(promise, "%a", entry=1))
+            pairs[f"added_{kind}"] = (fx.block("", "%x", entry=1), fx.block(promise, "%a", entry=1))
+        # The source stays defined even when the unused assertion fails.
+        pairs["unused"] = (fx.block("%a = G_ASSERT_ZEXT %x, 8", "%x", entry=1),
+                           fx.block("%r = G_AND %x, #255", "%r", entry=1))
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            out = root / "out"
+            for k, side in enumerate(("before.mir", "after.mir")):
+                (root / side).write_text(fx.module({n: pair[k] for n, pair in pairs.items()}))
+            trial = gmir("diff", root / "before.mir", root / "after.mir", "--strict-ci",
+                         "--output", out, timeout=fx.COMMAND_LIMIT)
+            self.assertEqual(trial.returncode, 4, trial.stderr)
+            rows = json.loads(trial.stdout)["runs"][0]["functions"]
+            self.assertEqual(set(rows), set(pairs))
+            for name, row in rows.items():
+                expected = "PROVED" if name.startswith("fold_") else "REFUTED"
+                self.assertEqual(row["forwardStatus"], expected, row)
+                self.assertEqual(row["reverse"]["status"], "REFUTED" if name == "unused" else "PROVED", row)
+                for result in (row, row["reverse"]):
+                    self.assertEqual(result["scope"], "Function")
+                    self.assertEqual(result["theorem"], "programVerified")
+            replay = gmir("replay", "--strict", "--evidence", out, timeout=fx.COMMAND_LIMIT)
+            self.assertEqual(replay.returncode, 0, replay.stderr)
+            self.assertEqual(json.loads(replay.stdout)["status"], "ACCEPTED")
+
     def test_amdgpu_median(self):
         pairs = {}
         for order in ("S", "U"):
