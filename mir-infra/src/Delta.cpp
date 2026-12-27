@@ -136,9 +136,9 @@ void Diagnostic::checkDigest(StringRef Expected, const V &Endpoint,
   walk(Path, &New, &Endpoint,
        [&](const A &Location, const V *Want, const V *Got) {
          locateValue(Location, Want, Got);
-         if (Want && Want->getAsString())
+         if (Want)
            Current->locateFileValue(
-               New, "new", Location, *Want->getAsString(),
+               New, "new", Location, Want->getAsString(),
                Record.getInteger("valueOffset").value_or(0));
          // An omitted edit has no index. For repeated writes use the last one.
          for (size_t I = Edits->size(); I > 0; --I) {

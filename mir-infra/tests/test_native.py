@@ -2081,6 +2081,27 @@ body: |
         error = self.diagnostic("mir-check", "check-mir", old, delta, new)
         self.assertEqual((error["edit"], error["path"]), (1, edit["path"]))
 
+    def test_mir_file_missing_insertion(self):
+        old, new, delta = (self.root / n for n in ("old.mir", "new.mir", "delta"))
+        text = fixture(OLD)
+        new.write_text(text.replace("body: |", "regBankSelected: true\nbody: |"))
+        for before, key, path in (
+                (text, b"regBankSelected:", ["functions", "test", "regBankSelected"]),
+                (text.split("---\nname:")[0], b"name:", ["functions", "test"])):
+            with self.subTest(path=path):
+                old.write_text(before)
+                doc = json.loads(run("mir", "diff-mir", old, new))
+                self.assertEqual(doc["edits"].pop(0)["path"], path)
+                delta.write_text(json.dumps(doc, sort_keys=True, separators=(",", ":")))
+                error = self.diagnostic("mir-check", "check-mir", old, delta, new)
+                self.assertEqual(error["path"], path)
+                self.assertNotIn("edit", error)
+                prefix = new.read_bytes().split(key)[0]
+                self.assertEqual(error["newOffset"], len(prefix))
+                self.assertEqual((error["newLine"], error["newColumn"]), (prefix.count(b"\n") + 1, 1))
+                self.assertNotIn("expectedByte", error)
+                self.assertNotIn("actualByte", error)
+
     def test_mir_file_inserted_function(self):
         old, new, delta = (self.root / n for n in ("old.mir", "new.mir", "delta"))
         old.write_text(fixture(OLD).split("---\nname:")[0])

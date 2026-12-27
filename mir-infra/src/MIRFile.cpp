@@ -274,13 +274,17 @@ static void visitMIRFile(const V &Endpoint, StringRef File,
 // An earlier edit can change the value at the same path. Only attribute
 // a mismatch to the old file when the original bytes agree at that path.
 void Diagnostic::locateFileValue(const V &Layout, StringRef Side, const A &Path,
-                                 StringRef Value, size_t ValueOffset) {
+                                 std::optional<StringRef> Value,
+                                 size_t ValueOffset) {
   size_t Offset = 0, Line = 1, LineStart = 0;
   bool Found = false;
   auto Advance = [&](StringRef Part, const A &Key) {
     if (Found)
       return;
-    Found = Key == Path && Part == Value;
+    // A missing field or function starts at its first line in file order.
+    Found = Value ? Key == Path && Part == *Value
+                  : Key.size() > Path.size() &&
+                        std::equal(Path.begin(), Path.end(), Key.begin());
     if (Found)
       Part = Part.take_front(ValueOffset);
     if (auto Last = Part.rfind('\n'); Last != StringRef::npos) {

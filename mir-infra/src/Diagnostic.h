@@ -10,6 +10,7 @@
 #define MIR_INFRA_SRC_DIAGNOSTIC_H
 
 #include "Infra.h"
+#include <optional>
 
 namespace mir {
 /// Keep diagnostic metadata out of canonical evidence. A nested operation
@@ -22,7 +23,7 @@ class Diagnostic {
   const V *ActiveEdit = nullptr;
   unsigned EditIndex = 0;
   void locateFileValue(const V &Layout, StringRef Side, const A &Path,
-                       StringRef Value, size_t ValueOffset);
+                       std::optional<StringRef> Value, size_t ValueOffset);
 
 public:
   O Fields;
