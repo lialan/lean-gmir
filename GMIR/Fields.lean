@@ -217,6 +217,40 @@ theorem narrowXorFlag (a b : Value w) :
     resizeVal (w := 1) false (bxor a b) = bxor (resizeVal false a) (resizeVal false b) := by
   cases a <;> cases b <;> simp [resizeVal, bxor, strict]
 
+theorem narrowResizeFlag (a : Value v) (hw : 0 < w) :
+    resizeVal (w := 1) false (resizeVal (w := w) false a) = resizeVal false a := by
+  cases a with
+  | poison => rfl
+  | val x =>
+    simp only [resizeVal, Bool.false_eq_true, ↓reduceIte, Value.val.injEq]
+    apply BitVec.eq_of_getLsbD_eq
+    intro i hi
+    simp [hi, show i < w by omega]
+
+theorem narrowSelectFlag (c : Value 1) (a b : Value w) :
+    resizeVal (w := 1) false (choose c a b) =
+      choose c (resizeVal false a) (resizeVal false b) := by
+  cases c with
+  | poison => rfl
+  | val x => simp only [choose]; split <;> rfl
+
+/-- The high bits of a defined choice cannot affect bit zero. -/
+theorem narrowCoinFlag (a coin : Value w) (mask : BitVec w)
+    (hc : (coin != .poison) = true) (hm : mask.getLsbD 0 = false) :
+    resizeVal (w := 1) false (bor a (band coin (.val mask))) = resizeVal false a := by
+  cases coin with
+  | poison => contradiction
+  | val x =>
+    cases a with
+    | poison => rfl
+    | val y =>
+      simp only [resizeVal, bor, band, strict, Bool.false_eq_true, ↓reduceIte, Value.val.injEq]
+      apply BitVec.eq_of_getLsbD_eq
+      intro i hi
+      have hi0 : i = 0 := by omega
+      subst i
+      simp [hm]
+
 /-- Both halves must use the same condition and the same two source words. -/
 theorem joinSelect {m n : Nat} (c : Value 1) (a b : Value n) (h : n = m + m) :
     mergeStep m (choose c (extractBits (0 * m) a) (extractBits (0 * m) b))

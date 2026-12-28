@@ -424,7 +424,7 @@ static void emitChoicePlan(raw_ostream &S, const O &Binding, unsigned Kill) {
       V Zero = A{"lit", W, std::string((W + 3) / 4, '0')};
       auto Masked = appendScalar(Nodes, "G_AND", A{W}, A{Witness, Zero});
       Claims.push_back(A{Zero, std::move(Masked)});
-    } else if (!Freeze && MI[3] == "G_ANYEXT") {
+    } else if (!Sites.empty() && MI[3] == "G_ANYEXT") {
       auto *It = llvm::find_if(
           Sites, [&](const auto &Site) { return Site.Site == &MI; });
       require(It != Sites.end(), "missing returned extension");
@@ -459,19 +459,28 @@ static void emitChoicePlan(raw_ostream &S, const O &Binding, unsigned Kill) {
   emitValid(S, obj(Plan), Coins);
   emitInputs(S, obj(Plan), Widths);
   S << "def post : Rel := {kill := 2^" << Kill << " - 1}\n";
-  if (Freeze) {
+  // Internal extensions need no target word as a witness. Specialize
+  // the source and keep every target choice universally quantified.
+  if (Freeze || (Paired && !Picks && Sites.empty())) {
     emitSourceFixes(S, Binding);
     S << R"(def planned := before.map Planned.det
 def outs := obs.map fun p => (0, false, p.1, p.2, p.2)
 theorem link : planRule planned target ins [] [] outs = rewrite := rfl
-theorem body : ChoicesSim {} beforeSites middle post :=
+theorem body : ChoicesSim {} beforeSites )"
+      << (Freeze ? "middle" : "afterSites") << R"( post :=
   ChoicesSim.fixSource (fs:=fixes) (A':=before) (by rfl)
     (ChoicesSim.planned (ps:=planned) (bs:=target) (ins:=ins) (ca:=[]) (cb:=[]) (outs:=outs)
       (link ▸ verified) (by decide +kernel))
-theorem intermediate : beforeP.Refines middleP :=
+theorem )"
+      << (Freeze                      ? "intermediate"
+          : Binding.getObject("wave") ? "sourceVerified"
+                                      : "programVerified")
+      << " : beforeP.Refines " << (Freeze ? "middleP" : "afterP") << R"( :=
   ChoiceProgram.refines_of_blocks (fun _ => {}) (by decide +kernel)
     (.cons (.mk body (by decide +kernel)) (.nil 1))
-theorem frozen : middleP.Refines afterP :=
+)";
+    if (Freeze)
+      S << R"(theorem frozen : middleP.Refines afterP :=
   ChoiceProgram.refines_of_blocks (fun _ => {}) (by decide +kernel)
     (.cons (.mk (ChoicesSim.insertFreezes (code:=afterSites) (by decide +kernel)) (by decide +kernel)) (.nil 1))
 theorem programVerified : beforeP.Refines afterP := intermediate.trans frozen
@@ -1565,7 +1574,7 @@ V effectBinding(bool choice, A &streams, const A &inputs, const A &widths,
       if (HasPick(l) && !hasAnyExt(r) &&
           (!hasAnyExt(l) || !returnedExtensions(l).empty()))
         b["fixChoices"] = "paired";
-      else if (!HasPick(l) && !returnedExtensions(l).empty())
+      else if (!HasPick(l) && (!HasPick(r) || !returnedExtensions(l).empty()))
         b["fixExtensions"] = "paired";
       else
         return nullptr;

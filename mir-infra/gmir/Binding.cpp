@@ -2064,8 +2064,9 @@ V bindGMIR(const Pair &p, const O &analysis, O &Location, StringRef Profile,
       return Count;
     };
     // Preserve the common-tail cut for matching single-site choices.
+    unsigned Before = Extensions(old), After = Extensions(now);
     s.FixChoices = s.PairedChoices =
-        Extensions(old) == 1 && Extensions(now) > 1;
+        Before && After && (Before > 1 || After > 1);
   }
   if (s.choice && !s.Wave) {
     auto IsSite = [](const auto &N) {
@@ -2287,10 +2288,12 @@ V bindGMIR(const Pair &p, const O &analysis, O &Location, StringRef Profile,
              {"dag", Canonical{s.nodes}.dag(s.inputs, Roots)}};
   }
   if (s.choice || s.memory) {
+    bool WidePlan = (s.Vector && (s.FinalStore || s.FixChoices)) ||
+                    (s.Wave && s.PairedChoices);
     if ((s.memory && !s.Reads && !s.FinalStore &&
          (x.size() != 1 || left != "VGPR0")) ||
-        inputs.size() > (s.Vector && (s.FinalStore || s.FixChoices) ? 16 : 4) ||
-        old.nodes.size() > 128 || now.nodes.size() > 128)
+        inputs.size() > (WidePlan ? 16 : 4) || old.nodes.size() > 128 ||
+        now.nodes.size() > 128)
       return gap("effect profile");
     A streams{program(old, s.ports, left, s.Mixed),
               program(now, s.ports, right, s.Mixed)};
@@ -2362,7 +2365,7 @@ V bindGMIR(const Pair &p, const O &analysis, O &Location, StringRef Profile,
         Limit = 32;
       if (Widths.size() > (s.PairedChoices ? 32 : 16) || x.size() > 64 ||
           array(obj(Dag), "nodes").size() >
-              (s.FixChoices && s.Vector ? 128 : 64) ||
+              (s.FixChoices && WidePlan ? 128 : 64) ||
           referencedInputs(obj(Dag)).size() > Limit)
         return gap(s.FixChoices ? "choice rule budget" : "memory rule budget");
       (*binding.getAsObject())["dag"] = std::move(Dag);

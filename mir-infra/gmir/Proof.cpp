@@ -439,14 +439,19 @@ void emitValid(raw_ostream &S, const O &Dag, bool Coins) {
   }
   // Reassemble the complete word before expanding its producers. This
   // keeps a shared condition intact and avoids splitting on carry inputs.
-  if ((Repack && SplitWord) || Carry)
-    S << R"(
-  all_goals try
-    simp only [rewrite, Expr.eval, Pieces.eval_more, Pieces.eval_last]
-    simp (disch := decide) only [joinSign, joinSelect, Op.eval, selectBit, testLowBit,
-      narrowFlag, narrowMaskedFlag, narrowXorFlag, Nat.reduceAdd]
+  if ((Repack && SplitWord) || Carry || (Coins && SplitWord)) {
+    S << "\n  all_goals try\n";
+    if (Coins)
+      S << R"(    simp only [rewrite, Guard.holds, Bool.and_eq_true] at hg
+    repeat' obtain ⟨hcoin, hg⟩ := hg
+)";
+    S << R"(    simp only [rewrite, Expr.eval, Pieces.eval_more, Pieces.eval_last]
+    simp (disch := first | assumption | decide) only [joinSign, joinSelect, Op.eval, selectBit,
+      testLowBit, narrowFlag, narrowMaskedFlag, narrowXorFlag, narrowResizeFlag, narrowCoinFlag,
+      narrowSelectFlag, Nat.reduceAdd]
     exact Refines.refl _
 )";
+  }
   // Discharge dropped address and offset checks compositionally. Keep
   // Op.eval folded for refineBin, and never strip a target-only check.
   if (llvm::any_of(array(Dag, "nodes"),
