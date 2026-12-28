@@ -1963,6 +1963,53 @@ body: |
         self.assertEqual(json.loads((out / "binding-1.json").read_bytes())["kind"], "UNSUPPORTED")
         run("gmir-native", "replay", "--strict", "--evidence", out)
 
+    def test_quoted_machine_pipeline(self):
+        path = self.root / "bank.mir"
+        path.write_text("""---
+name: transfer
+legalized: true
+body: |
+  bb.0:
+    liveins: $sgpr0
+    %0:_(i32) = COPY $sgpr0
+    %1:_(i64) = G_ANYEXT %0
+...
+""")
+        passes = "amdgpu-reg-bank-select,amdgpu-reg-bank-legalize"
+        base = "llc -mtriple=amdgpu8.03 -run-pass"
+        cases = (
+            ("-run-pass", f'="{passes}"', ["-regbankselect-fast"]),
+            ("-run-pass", f"\t'{passes}'", ["-regbankselect-greedy"]),
+            ("-passes", f"='{passes}'", ["-verify-each", "-amdgpu-mfma-vgpr-form=0"]),
+        )
+        for index, (key, option, flags) in enumerate(cases):
+            out = self.root / str(index)
+            command = f"llc -mtriple=amdgpu8.03 {key}{option} {' '.join(flags)} -o - %s | FileCheck %s"
+            result = json.loads(run("gmir-native", "pass", path, "--run", command,
+                                    "--diff-only", "--output", out))
+            self.assertEqual(json.loads((out / "request.json").read_bytes())["run"], command)
+            header = result["runs"][0]["native"]
+            self.assertEqual(header["passes"], passes)
+            self.assertEqual(header["argv"], ["-mtriple=amdgpu8.03", key + "=" + passes, *flags,
+                                             "input.mir", "-o", "-"])
+            pairs = json.loads((out / "machine.json").read_bytes())["pairs"]
+            self.assertEqual([p["canon"] for p in pairs], passes.split(","))
+            self.assertEqual({p["pm"] for p in pairs}, {"new" if key == "-passes" else "legacy"})
+            self.assertFalse((out / "old.mir").exists())
+            self.assertFalse((out / "new.mir").exists())
+            self.assertEqual([p["fn"] for p in pairs], ["transfer", "transfer"])
+            self.assertEqual(result["summary"]["discovered"], 2)
+            run("gmir-native", "replay", "--strict", "--evidence", out)
+            req = out / "request.json"
+            req.write_text(req.read_text().replace(passes, passes.split(",")[0], 1))
+            run("gmir-native", "replay", "--strict", "--evidence", out, ok=False)
+        for suffix in ('="legalizer', "='legalizer\"", "='legalizer;echo'", '=""',
+                       '="legalizer" -run-pass=legalizer', '="instruction-select"',
+                       '=legalizer -regbankselect-fast=1', '=legalizer -amdgpu-mfma-vgpr-form=2'):
+            error = self.diagnostic("gmir-native", "pass", path, "--pass", "legalizer",
+                                    "--run", base + suffix + " %s", "--diff-only")
+            self.assertEqual(error["code"], "INVALID_REQUEST")
+
     def test_missing_or_bad_selector(self):
         for option in ["no-such-pass", "legalizer,legalizer"]:
             run("gmir-native", "pass", REAL / "legalize-i8.ll", "--pass", option, "--diff-only", ok=False)

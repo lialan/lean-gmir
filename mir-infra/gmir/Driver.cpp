@@ -817,10 +817,12 @@ struct Session {
     // No cache entry discharges a whole-program or interface obligation.
     std::map<std::string, O> localClaims;
     std::set<std::string> seen;
+    bool RepeatedFunction = false;
     for (unsigned i = 0; i < pairs.size(); i++) {
       auto &p = r.pairs[i];
       auto fn = str(p.identity, "fn");
       if (!seen.insert(fn).second) {
+        RepeatedFunction = true;
         fn += "@" + str(p.identity, "id") + "#" +
               std::to_string(num(p.identity, "occurrence"));
         require(seen.insert(fn).second, "duplicate identity");
@@ -1179,8 +1181,11 @@ struct Session {
       }
       run["modules"] = std::move(Modules);
     }
-    if (!diff) {
+    if (!diff)
       run["native"] = O(r.header);
+    // A single MIR module cannot contain multiple versions of a function.
+    // Each invocation still has both complete sides in the checked run.
+    if (!diff && !RepeatedFunction) {
       for (auto side : {"old", "new"}) {
         auto path = o.tmp / "dump";
         auto name = std::string(side) + ".mir";

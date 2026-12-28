@@ -74,14 +74,30 @@ static bool word(StringRef s) {
     return isAlnum(c) || StringRef("+-_=.,").contains(c);
   });
 }
+
+// lit quotes comma-separated pipelines. Strip only a matched pair around
+// the complete value and keep the original RUN for evidence and replay.
+static StringRef passArgument(ArrayRef<StringRef> Parts, unsigned &Index) {
+  auto [Key, Value] = Parts[Index].split('=');
+  if (Key != "-run-pass" && Key != "--run-pass" && Key != "-passes" &&
+      Key != "--passes")
+    return {};
+  if (!Parts[Index].contains('=')) {
+    require(++Index < Parts.size(), "missing machine pass");
+    Value = Parts[Index];
+  }
+  if (Value.starts_with("'") || Value.starts_with("\"")) {
+    auto Quote = Value.take_front();
+    Value = Value.drop_front();
+    require(Value.consume_back(Quote), "unterminated machine pass");
+  }
+  require(word(Value), "invalid machine pass");
+  return Value;
+}
+
 Strings compilerArguments(StringRef Command, StringRef Pass, bool File) {
-  std::string Normalized = Command.str();
-  for (auto &C : Normalized)
-    if (C == '\t')
-      C = ' ';
-  Command = Normalized;
   SmallVector<StringRef> parts;
-  Command.split('|').first.trim().split(parts, ' ', -1, false);
+  SplitString(Command.split('|').first.trim(), parts, " \t");
   require(!parts.empty() && parts.front() == "llc" && parts.size() < 64,
           "expected llc RUN or --run");
   Strings args;
@@ -104,10 +120,12 @@ Strings compilerArguments(StringRef Command, StringRef Pass, bool File) {
       Redirected = true;
       continue;
     }
-    if (s == "-run-pass" || s == "--run-pass" || s == "-passes") {
-      require(File && !run && ++i < parts.size() && parts[i] == Pass,
-              "pass mismatch");
-      args.push_back(s.str() + "=" + Pass.str());
+    if (auto Value = passArgument(parts, i); !Value.empty()) {
+      require(File && !run && Value == Pass, "pass mismatch");
+      auto Key = s.split('=').first;
+      if (Key.starts_with("--") && s.contains('='))
+        Key = Key.drop_front();
+      args.push_back((Key + "=" + Value).str());
       run = true;
       continue;
     }
@@ -124,6 +142,12 @@ Strings compilerArguments(StringRef Command, StringRef Pass, bool File) {
       args.push_back((s + "=" + parts[i]).str());
       continue;
     }
+    if (s == "-verify-each" || s == "-regbankselect-fast" ||
+        s == "-regbankselect-greedy" || s == "-amdgpu-mfma-vgpr-form=0" ||
+        s == "-amdgpu-mfma-vgpr-form=1") {
+      args.push_back(s.str());
+      continue;
+    }
     if (s.consume_front("-pass-remarks-missed=")) {
       if (s.consume_front("'"))
         require(s.consume_back("'"), "unterminated remark filter");
@@ -134,11 +158,7 @@ Strings compilerArguments(StringRef Command, StringRef Pass, bool File) {
     }
     require(word(s), "illegal token");
     auto [k, value] = s.split('=');
-    if (k == "-passes" || k == "-run-pass") {
-      require(File && !run && value == Pass,
-              "single matching machine pass required");
-      run = true;
-    } else if (k == "-amdgpupostlegalizercombiner-only-enable-rule") {
+    if (k == "-amdgpupostlegalizercombiner-only-enable-rule") {
       // TableGen's string matcher is debug-only. The fixed LLVM pin maps
       // this AMDGPU postlegalizer rule to 361. Keep the name in the request
       // and the translated argv in NativeRun so both are checked on replay.
@@ -307,11 +327,13 @@ V request(const Options &o) {
   auto Command = diff && o.command != "expectation" ? "llc %s" : o.run;
   std::string pass = diff ? "@import" : o.pass;
   if (file && pass.empty()) {
-    for (StringRef key : {"-run-pass=", "-passes=", "-run-pass ", "-passes "}) {
-      auto Value = StringRef(Command).split(key).second.split(' ').first;
-      if (!Value.empty())
+    SmallVector<StringRef> Parts;
+    SplitString(StringRef(Command).split('|').first.trim(), Parts, " \t");
+    for (unsigned I = 1; I < Parts.size(); ++I)
+      if (auto Value = passArgument(Parts, I); !Value.empty()) {
         pass = Value.str();
-    }
+        break;
+      }
   }
   require(diff || word(pass), "--pass required");
   require(!o.FileDiff || diff || o.source.extension() == ".ll",
