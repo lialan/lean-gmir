@@ -58,7 +58,7 @@ if sys.argv[1] == "prove":
     high = (low + ((x + y) >> 32)) % 2**32
     assert outputs == [[int(high < low), int(high >= low)]]
     for name, reason in (("high", "paired operand shape"),
-                         ("varying", "requires uniform VCC comparison before wave read")):
+                         ("varying", "requires uniform VCC comparison")):
         row = rows[name]
         assert row["status"] == "UNSUPPORTED" and row["reason"] == reason, row
 else:

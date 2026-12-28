@@ -506,6 +506,7 @@ struct Scalar {
     };
     std::set<unsigned> Broadcast, Constants, NumericBounds, Canonicalized;
     std::set<unsigned> Uniform, SingleReadExtensions, MaskedFlags;
+    bool NeedsActiveLane = false;
     auto IsScalarWord = [&](unsigned Reg) {
       return Banked && Banks.count(Reg) && Banks.at(Reg) == "SGPR" &&
              IntegerOperands.count(Reg) && Shapes.at(Reg).Count == 1 &&
@@ -1098,7 +1099,7 @@ struct Scalar {
                (!pointers.count(d) || pointers.at(d) == pointers.at(Src));
       };
       V ref(nullptr);
-      if (Wave && n.op == "COPY" && x.get("phys") &&
+      if ((Wave || HasVCC) && n.op == "COPY" && x.get("phys") &&
           StringRef(str(x, "phys")).starts_with("SGPR") && Count == 1 &&
           w == 32)
         ScalarInputs.emplace(d, str(x, "phys"));
@@ -1107,7 +1108,7 @@ struct Scalar {
       // READANYLANE permits any active lane. Only project the operand at
       // the common wave selector when all active lanes agree. Seed this
       // fact from scalar live-ins and constants, never from a bank alone.
-      if (Wave && Banked && (ScalarInputs.count(d) || n.constant))
+      if (Banked && (ScalarInputs.count(d) || n.constant))
         Uniform.insert(d);
       if (ReadAny) {
         auto Src = x.getInteger("vreg");
@@ -1153,16 +1154,26 @@ struct Scalar {
       }
       bool UniformOp = merge || split || isOverflowPair(n.op);
       if (CopySCC) {
-        // The comparison mask must be EXEC or zero. At a successful
-        // wave read EXEC is nonempty, so testing the mask for nonzero
-        // gives the comparison bit at the selected active lane.
+        // A uniform comparison produces EXEC or zero. A successful wave
+        // read or an observed active VGPR lane establishes nonempty EXEC,
+        // so a nonzero mask gives that lane's comparison bit.
         auto Src = x.getInteger("vreg");
-        if (!Wave || !IsScalarWord(d) || a.size() != 2 || !Src ||
+        if (!IsScalarWord(d) || a.size() != 2 || !Src ||
             Banks.at(*Src) != "VCC" || !Uniform.count(*Src) ||
             n.inputs.size() != 1 || n.inputs[0].def >= g.nodes.size() ||
             g.nodes[n.inputs[0].def].op != "G_ICMP")
-          return fail("requires uniform VCC comparison before wave read");
+          return fail("requires uniform VCC comparison");
+        NeedsActiveLane = !Wave;
         ref = appendScalar(nodes, "G_ZEXT", A{32}, A{values.at(*Src)});
+        Uniform.insert(d);
+      } else if (n.op == "G_AMDGPU_COPY_VCC_SCC") {
+        // S_CSELECT broadcasts the scalar predicate to active lanes.
+        // Only a Boolean word permits replacing the nonzero test by bit 0.
+        auto Src = x.getInteger("vreg");
+        if (a.size() != 2 || !Src || !MaskedFlags.count(*Src) ||
+            !Uniform.count(*Src) || !Banks.count(d) || Banks.at(d) != "VCC")
+          return fail("requires masked uniform SCC predicate");
+        ref = appendScalar(nodes, "G_TRUNC", A{1}, A{values.at(*Src)});
         Uniform.insert(d);
       } else if (Part) {
         ref =
@@ -1772,7 +1783,7 @@ struct Scalar {
       }
       // Propagate uniformity through deterministic operations only.
       // Every register input must be known uniform, including carry-in.
-      if (Wave && Banked && Count == 1 && UniformOp &&
+      if (Banked && Count == 1 && UniformOp &&
           llvm::all_of(ArrayRef<V>(a).drop_front(DefCount), [&](const V &Arg) {
             auto &Operand = obj(Arg);
             auto Src = Operand.getInteger("vreg");
@@ -1804,6 +1815,11 @@ struct Scalar {
         return fail("different convergent reads");
       Selectors = std::move(ReadsFrom);
     }
+    if (NeedsActiveLane && (memory || Division || writes.empty() ||
+                            llvm::any_of(writes, [](const V &Reg) {
+                              return !Reg.getAsString()->starts_with("VGPR");
+                            })))
+      return fail("requires active VGPR observations");
     if (Mixed && !SawStore)
       return fail("missing corresponding store");
     if (!OneSidedRead && !RepeatedRead && Loaded != LoadedWidths.size())

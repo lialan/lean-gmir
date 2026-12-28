@@ -789,7 +789,7 @@ void emitInstruction(raw_ostream &s, const A &mi) {
   else if (op == "G_SELECT")
     s << ".select";
   else if (op == "G_TRUNC" || op == "G_SEXT" || op == "G_ZEXT" ||
-           op == "G_AMDGPU_COPY_SCC_VCC")
+           op == "G_AMDGPU_COPY_SCC_VCC" || op == "G_AMDGPU_COPY_VCC_SCC")
     s << ".resize " << (op == "G_SEXT" ? "true" : "false");
   else if (op == "G_SHL" || op == "G_ASHR" || op == "G_LSHR")
     s << "." << op.drop_front(2).lower();

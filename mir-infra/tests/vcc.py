@@ -24,7 +24,34 @@ def scalar_condition(name, after):
     return f"---\nname: {name}\n{props}body: |\n  bb.0:\n    " + "\n    ".join(lines) + "\n...\n"
 
 
+def broadcast(name, after):
+    lines = ["liveins: $sgpr0, $vgpr0", "%0:sgpr(i32) = COPY $sgpr0",
+             "%1:vgpr(i32) = COPY $vgpr0", "%2:sgpr(i32) = G_CONSTANT i32 0"]
+    if after:
+        pred = "ne" if name == "broadcast_wrong" else "eq"
+        src = "%1" if name == "broadcast_varying" else "%3"
+        mask = 2 if name == "broadcast_high" else 1
+        lines += ["%3:vgpr(i32) = COPY %0(i32)", "%4:vgpr(i32) = COPY %2(i32)",
+                  f"%5:vcc(i1) = G_ICMP intpred({pred}), {src}(i32), %4",
+                  "%6:sgpr(i32) = G_AMDGPU_COPY_SCC_VCC %5(i1)",
+                  f"%7:sgpr(i32) = G_CONSTANT i32 {mask}",
+                  "%8:sgpr(i32) = G_AND %6, %7",
+                  "%9:vcc(i1) = G_AMDGPU_COPY_VCC_SCC %8(i32)"]
+    else:
+        lines += ["%9:sgpr(i1) = G_ICMP intpred(eq), %0(i32), %2",
+                  "%6:sgpr(i32) = G_ZEXT %9(i1)"]
+    lines += ["%10:vgpr(i32) = G_SELECT %9(i1), %1, %2", "$vgpr0 = COPY %10(i32)"]
+    if name == "broadcast_scalar":
+        lines += ["$sgpr0 = COPY %6(i32)", "SI_RETURN implicit $vgpr0, implicit $sgpr0"]
+    else:
+        lines.append("SI_RETURN implicit $vgpr0")
+    props = "legalized: true\nregBankSelected: true\n"
+    return f"---\nname: {name}\n{props}body: |\n  bb.0:\n    " + "\n    ".join(lines) + "\n...\n"
+
+
 def body(name, after):
+    if name.startswith("broadcast"):
+        return broadcast(name, after)
     if name.startswith("scc_"):
         return scalar_condition(name, after)
     lines = ["liveins: $vgpr0, $sgpr0", "%0:vgpr(i32) = COPY $vgpr0",
@@ -45,7 +72,9 @@ def body(name, after):
 gm = ".lake/build/bin/gmir"
 out = Path("vcc")
 if sys.argv[1] == "prove":
-    names = ("copied", "changed", "scalar", "scc_mask", "scc_wrong", "scc_high")
+    names = ("copied", "changed", "scalar", "scc_mask", "scc_wrong", "scc_high",
+             "broadcast", "broadcast_wrong", "broadcast_high", "broadcast_varying",
+             "broadcast_scalar")
     header = '--- |\n  target triple = "amdgpu9.00"\n'
     header += "".join(f"  define void @{name}() {{ ret void }}\n" for name in names) + "...\n"
     paths = Path("vcc-old.mir"), Path("vcc-new.mir")
@@ -56,10 +85,17 @@ if sys.argv[1] == "prove":
     assert result.returncode == 4, result.stdout
     rows = json.loads(result.stdout)["runs"][0]["functions"]
     for name, status in (("copied", "PROVED"), ("changed", "REFUTED"),
-                         ("scc_mask", "PROVED"), ("scc_wrong", "REFUTED")):
+                         ("scc_mask", "PROVED"), ("scc_wrong", "REFUTED"),
+                         ("broadcast", "PROVED"), ("broadcast_wrong", "REFUTED")):
         row = rows[name]
         assert row["status"] == status and row["scope"] == "Function", row
         assert row["direction"] == "new_refines_old" and row["theorem"] == "programVerified"
+    for name, reason in (("broadcast_high", "requires masked uniform SCC predicate"),
+                         ("broadcast_varying", "requires uniform VCC comparison"),
+                         ("broadcast_scalar", "requires active VGPR observations")):
+        assert rows[name]["status"] == "UNSUPPORTED" and rows[name]["reason"] == reason, rows[name]
+    (x, y), outputs = rows["broadcast_wrong"]["witness"]
+    assert y != 0 and outputs == [[y if x == 0 else 0, y if x != 0 else 0]]
     (x, y), outputs = rows["scc_wrong"]["witness"]
     assert x != y and outputs == [[min(x, y), max(x, y)]]
     assert rows["scc_high"]["status"] == "UNSUPPORTED", rows["scc_high"]
@@ -71,4 +107,4 @@ if sys.argv[1] == "prove":
 else:
     replay = json.loads(subprocess.check_output([gm, "replay", "--strict", "--evidence", out]))
     assert replay["status"] == "ACCEPTED" and replay["libraryChecks"] == 1
-    assert replay["summary"]["proven"] == replay["summary"]["refuted"] == 2
+    assert replay["summary"]["proven"] == replay["summary"]["refuted"] == 3
