@@ -226,7 +226,9 @@ def mainWith (hw : Hardware) (args : List String) : IO UInt32 := do
     (cmd == "replay" && args.contains "--evidence")
   let isExpectation := cmd == "verify" && (args.contains "--mir-checks" ||
     (args.contains "--pr" && engine != some "paired"))
-  if isExpectation || (isRegion && (engine != some "paired" || args.contains "--capture")) then
+  let isTracking := cmd == "analyze" && engine != some "paired" &&
+    args.any (fun a => a == "--llc" || a.startsWith "--llc=")
+  if isTracking || isExpectation || (isRegion && (engine != some "paired" || args.contains "--capture")) then
     unless ← native.pathExists do
       throw (IO.userError "build the LLVM backend with sh mir-infra/bootstrap.sh")
     let child ← IO.Process.spawn { cmd := native.toString, args := args.toArray }

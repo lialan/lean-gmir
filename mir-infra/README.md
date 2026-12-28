@@ -22,7 +22,7 @@ The bootstrap extracts upstream sources under `.build/llvm/src`, builds
 static LLVM libraries, llc and FileCheck under `.build/llvm/out`, and runs
 `build.sh`. For an existing matching static Ninja build in this layout,
 use `LLVM_ROOT=/path/to/tree sh mir-infra/build.sh`. The build checks the
-three hook sites against the pin, patches private copies, and relinks the
+four hook files against the pin, patches private copies, and relinks the
 driver. Use a clean build directory when changing compiler, LLVM tree, or
 ABI. The relink recipe consumes the pinned Ninja link command. It has
 not been ported to shared-library builds or Windows.
@@ -502,8 +502,30 @@ gm=.lake/build/bin/gmir
 `pass`, `diff`, `offline` and directory `replay` dispatch to C++ by default.
 `GMIR_MIR_ENGINE=native` makes that selection explicit. Missing binaries and
 unsupported options fail closed. `GMIR_MIR_ENGINE=paired` selects the old
-implementation for comparisons and old evidence. Standalone rewrites and ValueTracking
-still use the historical CLI.
+implementation for comparisons and old evidence.
+
+### Check GISelValueTracking against the pinned compiler
+
+```sh
+gmir-native analyze examples/value-tracking.mir --llc .build/llvm/out/bin/llc \
+  --mtriple aarch64 --function test --rewrite examples/ctlz-nonzero.mir
+python3 mir-infra/tests/value-tracking.py
+```
+
+The public `gmir analyze FILE --llc TOOL` command uses the same C++ path.
+It binds source register and block IDs while LLVM's MIR parser still has
+the slot maps. It checks canonical MIR and the complete printer stream
+against the requested tool. A mismatch, missing definition or printer
+failure stops the request. Pass `--integer-only` explicitly to omit the FP
+printer. Both invocations use the same target flags and optimization level.
+
+Without `--rewrite`, the JSON body contains instructions only. Block starts,
+definitions and uses index that array. Use the function's `index` to recover
+module order. With `--rewrite`, the output includes conditional assumptions
+for the matching live-ins. Lean assumes these facts when proving the rewrite.
+The comparison checks agreement with LLVM and does not prove its analysis.
+Analysis without `--llc` and standalone rewrite verification still use the
+historical CLI.
 
 ### Verify an LLVM pull request
 

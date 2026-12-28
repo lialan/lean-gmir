@@ -1,0 +1,73 @@
+"""Check the native report against every pinned GISelValueTracking MIR RUN."""
+import json
+import os
+from pathlib import Path
+import re
+import shlex
+import subprocess
+
+root = Path(__file__).resolve().parents[2]
+llvm = root / ".build/llvm"
+codegen = llvm / "src/llvm/test/CodeGen"
+llc = llvm / "out/bin/llc"
+filecheck = llvm / "out/bin/FileCheck"
+native = Path(os.environ.get("MIR_BUILD", root / ".build/mir")).resolve() / "gmir-native"
+
+
+def check(source, line):
+    # Accept only the pinned printer flags. Never execute a RUN line.
+    tokens = shlex.split(line.split("RUN:", 1)[1])
+    assert tokens.pop(0) == "llc"
+    args = [native, "analyze", source, "--llc", llc]
+    fields = None
+    while tokens[0] != "|":
+        flag = tokens.pop(0)
+        if flag == "-mtriple":
+            args.extend(["--mtriple", tokens.pop(0)])
+        elif flag.startswith(("-mtriple=", "-mattr=")):
+            args.append("-" + flag)
+        elif flag == "-O0":
+            args.append(flag)
+        elif flag == "-passes=print<gisel-value-tracking>":
+            args.append("--integer-only")
+            fields = ("KnownBits", "SignBits", "IsKnownNeverZero")
+        elif flag == "-passes=print<gisel-value-tracking-fpclass>":
+            fields = ("FPClasses", "SignBitKnown")
+        elif flag == "-o":
+            assert tokens.pop(0) == "-"
+        else:
+            assert flag in ("%s", "-filetype=null", "2>&1"), flag
+    assert fields and tokens[:3] == ["|", "FileCheck", "%s"]
+    assert all(re.fullmatch("--check-prefix=CHECK-(DEFAULT|O0)", s) for s in tokens[3:])
+    report = json.loads(subprocess.check_output(args, env={"PATH": "/missing"}, timeout=120))
+    assert report["status"] == "ANALYZED"
+    functions = report["functions"]
+    lines = []
+    count = 0
+    for function in sorted(functions.values(), key=lambda f: f["index"]):
+        lines.append("name: " + function["symbol"])
+        for mi in function["body"]:
+            for reg in mi["defs"]:
+                facts = function["registers"][reg]
+                if "printedOperand" in facts:
+                    lines.append("  " + facts["printedOperand"] + "".join(
+                        f" {field}:{facts[field]}" for field in fields))
+                    count += 1
+    subprocess.run([filecheck, source, *tokens[3:]], input="\n".join(lines) + "\n",
+                   text=True, check=True, timeout=30)
+    return len(functions), count
+
+
+runs = functions = registers = 0
+files = set()
+for source in sorted(codegen.rglob("*.mir")):
+    for line in source.read_text(errors="replace").splitlines():
+        if "RUN:" in line and "print<gisel-value-tracking" in line:
+            print(source.relative_to(codegen), line, flush=True)
+            n, m = check(source, line)
+            files.add(source)
+            runs += 1
+            functions += n
+            registers += m
+print(f"{len(files)} files, {runs} runs, {functions} functions, {registers} definitions")
+assert (len(files), runs) == (53, 54)

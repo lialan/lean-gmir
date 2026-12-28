@@ -24,13 +24,13 @@ esac
 if [ "${1:-all}" != tools ]; then
   hash=$(cat llvm/*.h llvm/hooks.patch build.sh | shasum -a 256 | cut -d' ' -f1)
   objs=""
-  for file in lib/CodeGen/MachineFunctionPass.cpp tools/llc/lib/NewPMDriver.cpp tools/llc/lib/llcdriver.cpp; do
+  for file in lib/CodeGen/MIRParser/MIRParser.cpp lib/CodeGen/MachineFunctionPass.cpp tools/llc/lib/NewPMDriver.cpp tools/llc/lib/llcdriver.cpp; do
     mkdir -p "$build/$(dirname "$file")"
     git --git-dir="$repo" cat-file blob "$pin:llvm/$file" > "$build/$file"
     cmp "$src/$file" "$build/$file"
   done
   patch -s -d "$build" -p1 < llvm/hooks.patch
-  for file in "$build"/lib/CodeGen/MachineFunctionPass.cpp "$build"/tools/llc/lib/NewPMDriver.cpp "$build"/tools/llc/lib/llcdriver.cpp; do
+  for file in "$build"/lib/CodeGen/MIRParser/MIRParser.cpp "$build"/lib/CodeGen/MachineFunctionPass.cpp "$build"/tools/llc/lib/NewPMDriver.cpp "$build"/tools/llc/lib/llcdriver.cpp; do
     compile -I"$src/lib/Target/AMDGPU" -I"$out/lib/Target/AMDGPU" -I"$src/lib/Target/AArch64" -I"$out/lib/Target/AArch64" "-DMIR_LLVM_PIN=\"$pin\"" "-DMIR_ADAPTER_HASH=\"$hash\"" -c "$file" -o "$file.o" &
     objs="$objs $!"
   done
@@ -38,7 +38,7 @@ if [ "${1:-all}" != tools ]; then
   if [ "${1:-all}" = prepare ]; then exit 0; fi
   ninja -C "$out" -t commands bin/llc | grep ' -o bin/llc ' | sed 's/.* -o bin\/llc //;s/ \&\& :$//' > "$build/libs.rsp"
   test -s "$build/libs.rsp"
-  (cd "$out" && "$cxx" tools/llc/CMakeFiles/llc.dir/llc.cpp.o "$build"/lib/CodeGen/*.cpp.o "$build"/tools/llc/lib/*.cpp.o @"$build/libs.rsp" -o "$build/mir-llc.new" && mv "$build/mir-llc.new" "$build/mir-llc")
+  (cd "$out" && "$cxx" tools/llc/CMakeFiles/llc.dir/llc.cpp.o "$build"/lib/CodeGen/MIRParser/MIRParser.cpp.o "$build"/lib/CodeGen/*.cpp.o "$build"/tools/llc/lib/*.cpp.o @"$build/libs.rsp" -o "$build/mir-llc.new" && mv "$build/mir-llc.new" "$build/mir-llc")
 fi
 if [ "${1:-all}" != capture ]; then
   objs=""

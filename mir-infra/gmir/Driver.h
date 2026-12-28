@@ -27,6 +27,7 @@ struct Options {
   bool Total = false;
   bool forward = false, replay = false, diffOnly = false, strict = false;
 };
+int analyzeTracking(const Options &Opt, ArrayRef<char *> Args);
 void save(fs::path path, StringRef text);
 int execute(Strings args, fs::path output, fs::path input = {},
             unsigned timeout = 180);

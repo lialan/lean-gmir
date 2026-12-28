@@ -78,6 +78,85 @@ class Native(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
 
+    def test_value_tracking(self):
+        source = self.root / "analysis.mir"
+        source.write_text("""
+--- |
+  target triple = "aarch64"
+  define void @first(ptr %p) { ret void }
+  define void @second() { ret void }
+  !0 = !{i8 -4, i8 9, i8 32, i8 40}
+...
+---
+name: first
+body: |
+  bb.4:
+    liveins: $x0
+    %1:_(p0) = COPY $x0
+    %0:_(i8) = G_LOAD %1 :: (load (i8) from %ir.p, !range !0)
+    %sum:_(i8) = G_ADD %0, %0
+    %2:_(i8) = G_ASSERT_ZEXT %sum, 4
+    G_BR %bb.9
+  bb.9:
+    RET_ReallyLR
+...
+---
+name: second
+body: |
+  bb.3:
+    %0:_(i8) = G_CONSTANT i8 7
+    RET_ReallyLR
+...
+""")
+        args = ("analyze", source, "--llc", BIN / "mir-llc")
+        f = json.loads(run("gmir-native", *args))["functions"]["first"]
+        self.assertEqual(f["blocks"][0]["successors"], ["%bb.9"])
+        self.assertEqual(f["blocks"][1]["predecessors"], ["%bb.4"])
+        regs = f["registers"]
+        self.assertEqual(regs["%0"]["printedRegister"], "%1")
+        self.assertEqual(regs["%1"]["printedRegister"], "%0")
+        self.assertEqual(regs["%0"]["uses"], [2, 2])
+        self.assertEqual(f["body"][2]["uses"], ["%0", "%0"])
+        self.assertEqual(regs["%sum"]["definitions"], [2])
+        self.assertEqual(regs["%0"]["range"]["halfOpen"], [[252, 9], [32, 40]])
+        self.assertEqual(regs["%2"]["assertion"], "urange(%2, 0, 15)")
+        self.assertEqual(regs["%2"]["KnownBits"], "0000????")
+        rewrite = self.root / "rule.mir"
+        rule = "inputs %0:_(i8), %2:_(i8)\nret %0, %2\n=>\nret %0, %2\n"
+        rewrite.write_text(rule)
+        run("gmir-native", *args, "--rewrite", rewrite, ok=False)
+        select = (*args, "--function=@first", "--integer-only", "--rewrite", rewrite)
+        text = run("gmir-native", *select).decode()
+        self.assertTrue(text.startswith(rule.splitlines()[0] + "\npre %0 KnownBits:????????"))
+        self.assertIn("pre ranges(%0, 252, 9, 32, 40)\n", text)
+        self.assertTrue(text.endswith("pre urange(%2, 0, 15)\nret %0, %2\n=>\nret %0, %2\n"))
+        self.assertNotIn("FPClasses", text)
+        for bad in [rule.replace("i8", "i16"), rule.replace("%2", "%3"),
+                    rule.replace("ret %0, %2", "ret %other, %2")]:
+            rewrite.write_text(bad)
+            run("gmir-native", *select, ok=False)
+
+    def test_value_tracking_rejects_mismatched_printer(self):
+        tool = self.root / "llc"
+        source = ROOT / "examples/value-tracking.mir"
+        for mutation, error in [
+            ("sed -i 's/IsKnownNeverZero:1/IsKnownNeverZero:0/' log", "report differs"),
+            ("echo '# changed' >> \"$5\"", "canonical MIR differs"),
+        ]:
+            tool.write_text(f"""#!/bin/sh
+set -eu
+"{BIN / 'mir-llc'}" "$@" 2>log
+{mutation}
+cat log >&2
+""")
+            tool.chmod(0o755)
+            result = subprocess.run([BIN / "gmir-native", "analyze", source, "--llc", tool,
+                                     "--mtriple=aarch64"], cwd=self.root, text=True,
+                                    capture_output=True, timeout=90)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn(error, result.stderr)
+            self.assertEqual(result.stdout, "")
+
     def capture(self, name, text):
         path = self.root / name
         path.with_suffix(".mir").write_text(text)

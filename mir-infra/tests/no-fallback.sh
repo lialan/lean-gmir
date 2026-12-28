@@ -16,6 +16,9 @@ grep -q 'build the LLVM backend' missing.err
 for tool in mir-llc mir mir-check gmir-native; do
   cp "$bin/$tool" .build/mir/
 done
+PATH=/missing "$gm" analyze "$root/examples/value-tracking.mir" --llc=.build/mir/mir-llc \
+  --mtriple aarch64 --rewrite "$root/examples/ctlz-nonzero.mir" >annotated
+grep -q '^pre %5 KnownBits:.*IsKnownNeverZero:1' annotated
 PATH=/missing "$gm" pass "$sample" --pass legalizer --diff-only --output evidence >result
 grep -q '"engine":"llvm-cpp"' result
 grep -q '"GMIR_CHANGE":2' result

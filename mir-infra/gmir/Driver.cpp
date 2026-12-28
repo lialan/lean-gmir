@@ -875,6 +875,14 @@ int mainImpl(int argc, char **argv) {
   o.bin = fs::path(Executable).parent_path();
   o.root = o.bin.parent_path().parent_path();
   o.command = argv[1];
+  SmallString<256> TempPath;
+  require(!sys::fs::createUniqueDirectory("gmir-native", TempPath),
+          "temporary directory");
+  o.tmp = TempPath.str().str();
+  scratch = o.tmp;
+  std::atexit(cleanup);
+  if (o.command == "analyze")
+    return analyzeTracking(o, ArrayRef(argv + 2, argc - 2));
   o.replay = o.command == "replay";
   require(o.command == "pass" || o.command == "diff" ||
               o.command == "offline" || o.command == "verify" || o.replay,
@@ -953,12 +961,6 @@ int mainImpl(int argc, char **argv) {
                                : o.command == "diff" ? 2
                                                      : 1),
           "one local pass input or two MIR files");
-  SmallString<256> path;
-  require(!sys::fs::createUniqueDirectory("gmir-native", path),
-          "temporary directory");
-  o.tmp = path.str().str();
-  scratch = o.tmp;
-  std::atexit(cleanup);
   if (o.replay)
     require(o.strict && !o.Total && !o.out.empty() && fs::is_directory(o.out),
             "strict evidence required");

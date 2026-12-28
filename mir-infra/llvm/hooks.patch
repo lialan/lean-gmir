@@ -104,3 +104,15 @@
  
    ModulePassManager MPM;
  
+--- a/lib/CodeGen/MIRParser/MIRParser.cpp
++++ b/lib/CodeGen/MIRParser/MIRParser.cpp
+@@ -13,3 +13,4 @@
+ #include "llvm/CodeGen/MIRParser/MIRParser.h"
++#include "Tracking.h"
+ #include "llvm/ADT/DenseMap.h"
+ #include "llvm/ADT/StringRef.h"
+@@ -693,3 +694,4 @@
+   MF.verify(nullptr, nullptr, &errs());
++  mircapture::printTracking(PFS);
+   return false;
+ }
