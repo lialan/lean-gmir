@@ -9,6 +9,7 @@
 #include "Diagnostic.h"
 #include "Driver.h"
 #include "llvm/ADT/StringExtras.h"
+#include "llvm/Support/FileSystem.h"
 #include <cstdlib>
 
 namespace mir {
@@ -138,6 +139,46 @@ static Strings isolated(const fs::path &Binary) {
           "/llc"};
 }
 
+namespace {
+// Only an explicit caller-supplied manifest may name local executables.
+// Bind replay to the revision, backend and binary content, never a saved path.
+struct TrustedTools {
+  O Manifest;
+  const O *Recorded = nullptr;
+  std::map<std::string, fs::path> Used;
+
+  fs::path lookup(const Options &Opt, StringRef ID, StringRef Target,
+                  O &Compilers) {
+    auto Key = (ID + "/" + Target).str();
+    if (auto It = Used.find(Key); It != Used.end())
+      return It->second;
+    const auto &Entry = object(object(Manifest, ID), Target);
+    fs::path Binary = str(Entry, "path");
+    require(Binary.is_absolute() && fs::is_regular_file(Binary) &&
+                fs::file_size(Binary) &&
+                sys::fs::can_execute(Binary.string()) &&
+                (!Entry.get("rules") || Entry.getObject("rules")),
+            "invalid trusted tool entry");
+    auto Digest = sha(readFile(Binary.native()));
+    require(str(Entry, "sha256") == Digest, "trusted tool hash mismatch");
+    require(!Recorded || Recorded->getString(Key) == Digest,
+            "PR compiler digest mismatch");
+    auto Version = Opt.tmp / "version";
+    require(!execute({Binary.string(), "--version"}, Version, {}, 15),
+            "cannot query trusted compiler version");
+    auto Text = readFile(Version.native());
+    StringRef Output(Text);
+    auto Token = Output.split("LLVM version ").second.take_until(llvm::isSpace);
+    require(Output.count("LLVM version ") == 1 &&
+                Token.ends_with("-gmir-" + ID.str()),
+            "trusted compiler revision mismatch");
+    Compilers[Key] = Digest;
+    Used.emplace(Key, Binary);
+    return Binary;
+  }
+};
+} // namespace
+
 static fs::path compiler(const Options &Opt, const fs::path &Repo, StringRef ID,
                          StringRef Target, O &Compilers) {
   auto Dir = Repo.parent_path() / "native-tools" / ID.str() / Target.str();
@@ -187,8 +228,9 @@ static std::string backend(StringRef Triple) {
 
 static unsigned compareCompilers(const Options &Opt, const fs::path &Repo,
                                  const O &Pins, StringRef Tree, O Test,
-                                 StringRef Data, O &Compilers, A &Inputs,
-                                 A &Skipped, std::vector<Options> &Jobs) {
+                                 StringRef Data, TrustedTools &Tools,
+                                 O &Compilers, A &Inputs, A &Skipped,
+                                 std::vector<Options> &Jobs) {
   auto Run = str(Test, "run");
   auto Skip = [&](StringRef Reason) {
     Test["reason"] = Reason.str();
@@ -223,6 +265,8 @@ static unsigned compareCompilers(const Options &Opt, const fs::path &Repo,
       Common.push_back(Flag.str());
     }
   }
+  if (!Opt.PRTools.empty() && Target.empty())
+    return Skip("expected a supported explicit compiler target");
   if (MIR) {
     if (Stops.size() != 1)
       return Skip("expected a portable MIR pass pipeline");
@@ -253,21 +297,24 @@ static unsigned compareCompilers(const Options &Opt, const fs::path &Repo,
     }
   }
 
-  auto Main = Review
-                  ? Opt.BaseLLC
-                  : compiler(Opt, Repo, str(Pins, "main"), Target, Compilers);
-  auto Patched =
-      Review ? Opt.HeadLLC : compiler(Opt, Repo, Tree, Target, Compilers);
+  auto GetCompiler = [&](StringRef ID) {
+    if (!Opt.PRTools.empty())
+      return Tools.lookup(Opt, ID, Target, Compilers);
+    return compiler(Opt, Repo, ID, Target, Compilers);
+  };
+  auto Main = Review ? Opt.BaseLLC : GetCompiler(str(Pins, "main"));
+  auto Patched = Review ? Opt.HeadLLC : GetCompiler(Tree);
   auto Dir = Opt.tmp / ("ir-" + std::to_string(Inputs.size() + Skipped.size()));
   require(fs::create_directory(Dir), "IR comparison workspace");
   auto Input = Dir / (MIR ? "input.mir" : "input.ll");
   save(Input, Data);
   Test["target"] = Target;
-  Test["scope"] = Review
+  Test["scope"] = Review || MIR
                       ? "all emitted MachineFunctions in both compiler outputs"
                       : "all emitted MachineFunctions in changed IR file";
   auto Compile = [&](const fs::path &Binary, StringRef Stop, fs::path Output) {
-    auto Args = Review ? Strings{Binary.string()} : isolated(Binary);
+    auto Args = Review || !Opt.PRTools.empty() ? Strings{Binary.string()}
+                                               : isolated(Binary);
     Args.insert(Args.end(), Common.begin(), Common.end());
     // LLVM can accept a stop even when the pass was never scheduled.
     // Bank selection and bank legalization have identical stage properties.
@@ -398,6 +445,18 @@ V prepareComparison(const Options &Opt, const O *Saved,
   unsigned Number = Saved ? num(*Saved, "pr") : Opt.PR;
   bool Review = !Opt.BaseLLC.empty();
   require(Number || Review, "expected a positive LLVM PR number");
+  TrustedTools Tools;
+  if (Saved)
+    require(Saved->getBoolean("trustedLocal").value_or(false) ==
+                !Opt.PRTools.empty(),
+            "supply --pr-tools only for a trusted PR replay");
+  if (!Opt.PRTools.empty()) {
+    auto Manifest = json::parse(readFile(Opt.PRTools.native()));
+    require(bool(Manifest), "invalid trusted tool manifest");
+    Tools.Manifest = obj(*Manifest);
+    if (Saved)
+      Tools.Recorded = &object(*Saved, "compilers");
+  }
   O Pins, Compilers;
   auto Patch = Opt.tmp / "patch.diff";
   std::string Tree;
@@ -434,10 +493,12 @@ V prepareComparison(const Options &Opt, const O *Saved,
     }
     for (const auto &Run : Runs) {
       Test["run"] = Run;
-      if (Review || !MIR) {
+      if (Review || !MIR || !Opt.PRTools.empty()) {
         Missing += compareCompilers(Base, Source.Repo, Pins, Tree, Test, Data,
-                                    Compilers, Inputs, Skipped, Jobs);
-        continue;
+                                    Tools, Compilers, Inputs, Skipped, Jobs);
+        // The compiler comparison supplements the FileCheck obligation.
+        if (Review || !MIR)
+          continue;
       }
       Strings Args, Prefixes;
       auto Error = parseExpectation(Run, Args, Prefixes);
@@ -527,6 +588,13 @@ V prepareComparison(const Options &Opt, const O *Saved,
            {"inputs", std::move(Inputs)},
            {"skipped", std::move(Skipped)},
            {"unsupportedTests", Missing}};
+  if (!Opt.PRTools.empty()) {
+    Result["trustedLocal"] = true;
+    for (const auto &[Key, Path] : Tools.Used)
+      require(str(object(Result, "compilers"), Key) ==
+                  sha(readFile(Path.native())),
+              "trusted compiler changed during compilation");
+  }
   if (Number) {
     Result["pins"] = std::move(Pins);
     Result["patchedTree"] = Tree;

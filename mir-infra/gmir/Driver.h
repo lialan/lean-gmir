@@ -16,7 +16,7 @@ std::vector<OfflineInput> offlineInputs(StringRef Manifest,
                                         const fs::path &Dir);
 struct Options {
   fs::path bin, root, out, tmp, source, other;
-  fs::path Delta, BaseLLC, HeadLLC, TranslationSource;
+  fs::path Delta, BaseLLC, HeadLLC, TranslationSource, PRTools;
   unsigned PR = 0;
   std::string Comparison, SourceStop, Stop;
   A Completed[2];

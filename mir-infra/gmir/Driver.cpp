@@ -1416,6 +1416,8 @@ struct Session {
       auto Format = str(obj(index), "format");
       require((Format == "NativeReviewRequest/v1") == !base.BaseLLC.empty(),
               "supply both trusted compilers only for review replay");
+      require(base.PRTools.empty() || Format == "NativePRRequest/v1",
+              "--pr-tools requires PR evidence");
       if (Format == "NativeTranslationRequest/v1")
         return validate();
       if (Format == "NativePRRequest/v1" || Format == "NativeReviewRequest/v1")
@@ -1629,7 +1631,8 @@ int mainImpl(int argc, char **argv) {
   if (o.command == "verify" && argc == 3 && StringRef(argv[2]) == "--help") {
     outs() << "usage: gmir verify FILE... [--equiv] [--explain]\n"
               "       gmir verify --mir-checks TEST.mir [--diff-only]\n"
-              "       gmir verify --pr NUMBER [--base-llc FILE --head-llc "
+              "       gmir verify --pr NUMBER [--pr-tools FILE | --base-llc "
+              "FILE --head-llc "
               "FILE] [--diff-only]\n"
               "All forms accept --output DIR and --strict-ci.\n";
     return 0;
@@ -1707,7 +1710,11 @@ int mainImpl(int argc, char **argv) {
       o.pass = next();
     else if (arg == "--run")
       o.run = next();
-    else if (arg == "--base-llc" || arg == "--head-llc") {
+    else if (arg == "--pr-tools") {
+      require(o.PRTools.empty(), "duplicate --pr-tools");
+      o.PRTools = fs::absolute(next());
+      require(fs::is_regular_file(o.PRTools), "missing trusted tool manifest");
+    } else if (arg == "--base-llc" || arg == "--head-llc") {
       auto &Binary = arg == "--base-llc" ? o.BaseLLC : o.HeadLLC;
       require(Binary.empty(), "duplicate compiler");
       Binary = fs::absolute(next());
@@ -1742,6 +1749,9 @@ int mainImpl(int argc, char **argv) {
   require(o.BaseLLC.empty() == o.HeadLLC.empty() &&
               (o.replay || o.PR || Review == !o.BaseLLC.empty()),
           "review requires --base-llc and --head-llc");
+  require(
+      o.PRTools.empty() || ((o.PR || o.replay) && o.BaseLLC.empty()),
+      "--pr-tools requires --pr or replay without --base-llc or --head-llc");
   require(o.BaseLLC.empty() || !o.forward, "review requires both directions");
   if (Review) {
     require(!files.empty() && files.size() <= 256,

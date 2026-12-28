@@ -67,19 +67,63 @@ reject() {
   reason=$1
   shift
   if "$gm" "$@" >out 2>err; then exit 1; fi
-  grep -Fq "$reason" err
+  grep -Fq -- "$reason" err
 }
 # Trusted builds compare compiler outputs independently of FileCheck text.
 "$gm" verify --pr 42 --base-llc "$llc" --head-llc "$llc" --output comparison >review
 grep -q '"format":"NativeReview/v1"' review
 grep -q '"NO_GMIR_CHANGE":3' review
 grep -Fq "\"main\":\"$main\"" review
+# Synthetic revision banners, real llc pipelines and FileCheck obligations.
+tree=$(sed -n 's/.*"patchedTree":"\([^"]*\)".*/\1/p' evidence/request.json)
+test "${#tree}" = 40
+for rev in "$main" "$tree"; do
+  cat >"$rev" <<EOF
+#!/bin/sh
+if test "\$1" = --version; then
+  echo "LLVM version 24.0.0-gmir-$rev"
+  exit 0
+fi
+exec "$llc" "\$@"
+EOF
+  chmod +x "$rev"
+done
+manifest() {
+  python3 -I -S - "$main" "$tree" <<'PY'
+from pathlib import Path
+import hashlib, json, sys
+print(json.dumps({rev: {"AMDGPU": {"path": str(Path(rev).resolve()),
+                                  "sha256": hashlib.sha256(Path(rev).read_bytes()).hexdigest()}}
+                  for rev in sys.argv[1:]}))
+PY
+}
+manifest >tools
+reject '--pr-tools requires' verify --pr 42 --pr-tools tools --base-llc "$llc" --head-llc "$llc"
+echo '{}' >empty
+reject "missing $main" verify --pr 42 --pr-tools empty
+cp "$tree" original
+cp "$main" "$tree"
+reject 'trusted tool hash mismatch' verify --pr 42 --pr-tools tools
+manifest >wrong
+reject 'trusted compiler revision mismatch' verify --pr 42 --pr-tools wrong
+mv original "$tree"
+rc=0
+"$gm" verify --pr 42 --pr-tools tools --output pinned --strict-ci >trusted || rc=$?
+test "$rc" = 4
+grep -q '"trustedLocal":true' trusted
+grep -q '"comparison":"patched_refines_main"' trusted
+grep -q '"NO_GMIR_CHANGE":3' trusted
+grep -q '"REFUTED":2' trusted
+grep -q '"UNSUPPORTED":1' trusted
+if grep -Fq "$PWD" pinned/request.json; then exit 1; fi
 export count=3
 reject 'incomplete PR file list' verify --pr 43 --diff-only
 unset count
 echo conflict >repo/implementation.cpp
+(
 main=$(commit conflict)
 reject PATCH_CONFLICT verify --pr 44 --diff-only
+)
 # Remove the remote and API. Replay must reapply the entire original patch.
 mv repo offline
 echo 'exit 1' >>gh.disabled
@@ -90,6 +134,14 @@ grep -q '"status":"ACCEPTED"' accepted
 grep -q '"libraryChecks":1' accepted
 "$gm" replay --strict --evidence comparison --base-llc "$llc" --head-llc "$llc" >accepted
 grep -q '"status":"ACCEPTED"' accepted
+reject 'supply --pr-tools' replay --strict --evidence pinned
+reject 'supply --pr-tools' replay --strict --evidence evidence --pr-tools tools
+"$gm" replay --strict --evidence pinned --pr-tools tools >accepted
+grep -q '"status":"ACCEPTED"' accepted
+grep -q '"refuted":2' accepted
+echo '# modified' >>"$tree"
+manifest >changed
+reject 'PR compiler digest mismatch' replay --strict --evidence pinned --pr-tools changed
 sed 's/G_SUB/G_ADD/' evidence/run-0/input.mir >forged
 mv forged evidence/run-0/input.mir
 reject 'PR input differs' replay --strict --evidence evidence
