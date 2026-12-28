@@ -6,7 +6,11 @@ import sys
 
 gm = ".lake/build/bin/gmir"
 source = Path(__file__).resolve().parents[2] / ".build/llvm/src/llvm/test/CodeGen/AArch64/GlobalISel"
-passes = {"prelegalizer-combiner-addo-zero": 4, "postlegalizer-lowering-shuf-to-ins": 18}
+passes = {
+    "prelegalizer-combiner-addo-zero": 4,
+    "prelegalizer-combiner-mulo-zero": 4,
+    "postlegalizer-lowering-shuf-to-ins": 18,
+}
 negative = "aarch64-output-errors"
 
 if sys.argv[1] == "prove":
@@ -25,6 +29,7 @@ if sys.argv[1] == "prove":
   target triple = "aarch64"
   define void @second() { ret void }
   define void @high_bits() { ret void }
+  define void @signed_overflow() { ret void }
 ...
 ---
 name: second
@@ -48,9 +53,22 @@ body: |
     $w0 = COPY %2
     RET_ReallyLR implicit $w0
 ...
+---
+name: signed_overflow
+body: |
+  bb.0:
+    %0:_(i32) = G_CONSTANT i32 -2147483648
+    %1:_(i32) = G_CONSTANT i32 -1
+    %2:_(i32), %3:_(i1) = G_SMULO %0, %1
+    %4:_(i32) = G_ZEXT %3
+    $w0 = COPY %2
+    $w1 = COPY %4
+    RET_ReallyLR implicit $w0
+...
 """
     before.write_text(text)
-    after.write_text(text.replace("i32 0", "i32 1").replace("i64 0", "i64 4294967296"))
+    changed = text.replace("i32 0", "i32 1").replace("i64 0", "i64 4294967296")
+    after.write_text(changed.replace("G_ZEXT %3", "G_CONSTANT i32 0"))
     check = subprocess.run([gm, "diff", before, after, "--forward", "--strict-ci",
                             "--output", negative], stdout=subprocess.PIPE)
     assert check.returncode == 4, check.stdout
@@ -62,12 +80,14 @@ body: |
     assert outputs == [[value, value], [0, 1]]
     inputs, outputs = rows["high_bits"]["witness"]
     assert inputs[0] is not None and outputs == [[inputs[0], None]]
+    inputs, outputs = rows["signed_overflow"]["witness"]
+    assert inputs == [] and outputs == [[2**31, 2**31], [1, 0]]
 else:
     for path in [*passes, negative]:
         replay = json.loads(subprocess.check_output([gm, "replay", "--strict", "--evidence", path]))
         assert replay["status"] == "ACCEPTED" and replay["libraryChecks"] == 1
         summary = replay["summary"]
         if path == negative:
-            assert summary["refuted"] == 2
+            assert summary["refuted"] == 3
         else:
             assert summary["proven"] == passes[path]

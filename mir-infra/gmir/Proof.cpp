@@ -582,7 +582,7 @@ void emitValid(raw_ostream &S, const O &Dag, bool Coins) {
     S << "BitVec.and_assoc, ";
   S << R"(strict, add, sub, band, bor, bxor, resizeVal, shift, choose,
     extractBits, insertBits, requireBit, compareVal, Overflow.eval, uaddo, uaddOverflow_zero,
-    saddOverflow_zero, BitVec.ofBool, BitVec.sub_eq_add_neg, BitVec.add_assoc] at hg ⊢
+    saddOverflow_zero, smulOverflow_zero, BitVec.ofBool, BitVec.sub_eq_add_neg, BitVec.add_assoc] at hg ⊢
 )";
   if (ClassTest && SignedMinMax)
     S << "  all_goals try simp [BitVec.slt] <;> grind [BitVec.toInt_inj]\n";

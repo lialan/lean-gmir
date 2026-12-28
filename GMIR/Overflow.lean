@@ -33,6 +33,10 @@ theorem uaddOverflow_zero (x : BitVec w) : x.uaddOverflow 0#w = false := by
 theorem saddOverflow_zero (x : BitVec w) : x.saddOverflow 0#w = false := by
   simp [BitVec.saddOverflow, Int.not_le.mpr (BitVec.toInt_lt (x := x)), Int.not_lt.mpr x.le_toInt]
 
+theorem smulOverflow_zero (x : BitVec w) : x.smulOverflow 0#w = false := by
+  have h : (0 : Int) < 2 ^ (w - 1) := Int.pow_pos (by decide)
+  simp [BitVec.smulOverflow, Int.not_le.mpr h, Int.le_of_lt h]
+
 theorem Overflow.poison (op : Overflow) (x : Value w) :
     op.eval .poison x = (.poison,.poison) ∧ op.eval x .poison = (.poison,.poison) := by
   cases op <;> cases x <;> exact ⟨rfl,rfl⟩
