@@ -293,12 +293,7 @@ struct Scalar {
         }
         auto r = num(o, "vreg");
         pointers.emplace(r, AS);
-        // The pinned AMDGPU layout omits the optional fields when
-        // the index is as wide as the address. Require the exact entry.
-        std::string Bits = std::to_string(PtrWidth);
-        auto Entry = "-p" + (AS ? std::to_string(AS) : "") + ":" + Bits + ":" +
-                     Bits + "-";
-        if (PointerBits && Ptr && StringRef(str(f, "layout")).contains(Entry))
+        if (PointerBits && Ptr && Ptr->getInteger("indexWidth") == PtrWidth)
           FullIndexPointers.insert(r);
         unsigned Count = Ptr && Ptr->get("lanes") ? num(*Ptr, "lanes") : 1;
         if (Count != 1) {

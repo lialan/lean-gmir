@@ -589,12 +589,21 @@ cat log >&2
         reg, = [r for r in facts["vregs"] if r["llt"] == "<2 x p0>"]
         info = reg["pointer"]
         self.assertEqual(info, {"addressSpace": 0, "width": 64, "layoutWidth": 64,
-                                "integral": True, "lanes": 2})
+                                "indexWidth": 64, "integral": True, "lanes": 2})
         run("mir", "info", path)
         for key, value in (("lanes", 1), ("lanes", 3), ("addressSpace", 4)):
             reg["pointer"] = dict(info, **{key: value})
             reseal(path, events)
             run("mir", "info", path, ok=False)
+        reg["pointer"] = info
+        for entry in facts["vregs"]:
+            if "pointer" in entry:
+                del entry["pointer"]["indexWidth"]
+        reseal(path, events)
+        run("mir", "info", path, ok=False)
+        facts["format"] = "MachineSnapshot/v11"
+        reseal(path, events)
+        run("mir", "info", path)
         del reg["pointer"]
         reseal(path, events)
         run("mir", "info", path, ok=False)
@@ -611,13 +620,13 @@ cat log >&2
         path = self.capture("loads", text)
         events = list(unpack(path))
         facts = next(e["side"]["facts"] for e in events if "side" in e)
-        self.assertEqual(facts["format"], "MachineSnapshot/v11")
+        self.assertEqual(facts["format"], "MachineSnapshot/v12")
         ptr, = [reg for reg in facts["vregs"] if reg["llt"] == "p0"]
         info = ptr["pointer"]
         self.assertEqual(info, {"addressSpace": 0, "width": 64, "layoutWidth": 64,
-                                "integral": True})
+                                "indexWidth": 64, "integral": True})
         for key, value in (("addressSpace", 1), ("width", 0), ("layoutWidth", -1),
-                           ("integral", 1), ("extra", False)):
+                           ("indexWidth", 0), ("indexWidth", 65), ("integral", 1), ("extra", False)):
             ptr["pointer"] = dict(info, **{key: value})
             reseal(path, events)
             run("mir", "info", path, ok=False)
@@ -629,7 +638,7 @@ cat log >&2
         del ptr["pointer"]
         reseal(path, events)
         run("mir", "info", path, ok=False)
-        for version in ("09", "0", "12", "10x"):
+        for version in ("09", "0", "13", "10x"):
             facts["format"] = "MachineSnapshot/v" + version
             reseal(path, events)
             run("mir", "info", path, ok=False)
@@ -980,7 +989,8 @@ body: |
             if name == "P2444":
                 access, exit_regs = objects
                 self.assertEqual(access["class"], "memory-access")
-                pointer = {"addressSpace": 4, "integral": True, "width": 64, "layoutWidth": 64}
+                pointer = {"addressSpace": 4, "integral": True, "width": 64,
+                           "layoutWidth": 64, "indexWidth": 64}
                 self.assertEqual(access["old"]["address"], ["p4", None, None, pointer])
                 self.assertEqual(access["new"]["address"], ["p4", None, "SGPR", pointer])
                 self.assertEqual(exit_regs["class"], "exit-registers")

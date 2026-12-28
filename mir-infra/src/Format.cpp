@@ -242,7 +242,7 @@ unsigned snapshotVersion(const O &Facts) {
   unsigned Number;
   require(Version.consume_front("MachineSnapshot/v") &&
               !Version.starts_with("0") && !Version.getAsInteger(10, Number) &&
-              Number >= 1 && Number <= 11,
+              Number >= 1 && Number <= 12,
           "snapshot version");
   return Number;
 }
@@ -266,7 +266,12 @@ static void checkSnapshot(const O &S) {
       require(Count, "pointer vector length");
       Expected = "<" + std::to_string(Count) + " x " + Expected + ">";
     }
-    require(Ptr.size() == 4 + unsigned(Vector) && Type == Expected &&
+    if (Version >= 12)
+      require(num(Ptr, "indexWidth") &&
+                  num(Ptr, "indexWidth") <= num(Ptr, "layoutWidth"),
+              "pointer index width");
+    require(Ptr.size() == 4 + unsigned(Vector) + unsigned(Version >= 12) &&
+                Type == Expected &&
                 num(Ptr, "width") && num(Ptr, "layoutWidth"),
             "pointer LLT");
     flag(Ptr, "integral");

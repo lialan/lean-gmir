@@ -235,6 +235,7 @@ llvm::json::Object machineFacts(const llvm::MachineFunction &MF) {
         json::Object Pointer{{"addressSpace", AS},
                              {"width", T.getScalarSizeInBits()},
                              {"layoutWidth", DL.getPointerSizeInBits(AS)},
+                             {"indexWidth", DL.getIndexSizeInBits(AS)},
                              {"integral", !DL.isNonIntegralAddressSpace(AS)}};
         if (T.isVector())
           Pointer["lanes"] = T.getNumElements();
@@ -270,7 +271,7 @@ llvm::json::Object machineFacts(const llvm::MachineFunction &MF) {
                      {"frameAddress", frame.isFrameAddressTaken()},
                      {"returnAddress", frame.isReturnAddressTaken()},
                      {"winCFI", MF.hasWinCFI()}};
-  return json::Object{{"format", "MachineSnapshot/v11"},
+  return json::Object{{"format", "MachineSnapshot/v12"},
                       {"callFrameSetup", TII.getCallFrameSetupOpcode()},
                       {"callFrameDestroy", TII.getCallFrameDestroyOpcode()},
                       {"amdgpu", mircapture::amdgpuFacts(MF)},
