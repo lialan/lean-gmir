@@ -58,7 +58,14 @@ static A expectedBody(StringRef Name, const A &Lines, const Strings &Prefixes) {
         auto Block = Line;
         unsigned Number;
         require(Block.consume_front("bb.") && Block.consume_back(":") &&
-                    !Block.getAsInteger(10, Number),
+                    !Block.consumeInteger(10, Number) &&
+                    (Block.empty() ||
+                     (Block.consume_front(".") && !Block.empty() &&
+                      llvm::all_of(Block,
+                                   [](char C) {
+                                     return isAlnum(C) ||
+                                            StringRef("_-.").contains(C);
+                                   }))),
                 "expected single entry block");
         Body.push_back(Value);
       } else if (Line.starts_with("liveins:")) {
@@ -81,6 +88,17 @@ static A expectedBody(StringRef Name, const A &Lines, const Strings &Prefixes) {
     Line = Line.drop_front(Prefix.size());
     if (!Line.empty() && (isAlnum(Line.front()) || Line.front() == '_'))
       continue;
+    // A different RUN may use CHECK-CSSC alongside CHECK. FileCheck
+    // ignores a prefix unless the remainder is a directive suffix.
+    // Keep unsupported directives on the rejection path below.
+    if (Line.starts_with("-")) {
+      StringRef Suffix =
+          Line.take_until([](char C) { return C == ':' || C == '{'; });
+      if (Suffix != "-LABEL" && Suffix != "-NEXT" && Suffix != "-NOT" &&
+          Suffix != "-DAG" && Suffix != "-SAME" && Suffix != "-EMPTY" &&
+          !Suffix.starts_with("-COUNT-"))
+        continue;
+    }
     if (Line.consume_front("-LABEL:")) {
       require(!Label && Body.size() == 2 &&
                   Line.trim() == ("name: " + Name).str(),
@@ -178,6 +196,12 @@ StringRef parseExpectation(StringRef Run, Strings &Args, Strings &Prefixes) {
     if (Token == "-verify-each" || Token == "-verify-machineinstrs" ||
         Token == "-debugify-and-strip-all-safe")
       continue;
+    if (Token == "-O0" || Token == "-O1" || Token == "-O2" || Token == "-O3" ||
+        Token == "-global-isel" || Token == "-global-isel-abort=0" ||
+        Token == "-global-isel-abort=1" || Token == "-global-isel-abort=2") {
+      Args.push_back(Token.str());
+      continue;
+    }
     auto [Key, Value] = Token.split('=');
     if (!Token.contains('=') && I + 1 < Tokens.size() &&
         !Tokens[I + 1].starts_with("-"))

@@ -73,6 +73,8 @@ prove)
   reject '/CHECK-NEXT: RET_ReallyLR/d' 'matching explicit returns'
   reject '/CHECK-NEXT: \$x1/s/\$x1/\$x2/' 'matching explicit returns'
   input=$runs
+  reject 's/CHECK-NEXT: /CHECK-DAG: /' 'contiguous CHECK-NEXT'
+  reject 's/-global-isel-abort=1/-global-isel-abort=3/' 'unsupported MIR expectation option'
   reject 's/CHECK,ADD/CHECK,CHECK/' 'duplicate FileCheck prefix'
   reject 's/CHECK,ADD/CHECK,/' 'invalid or duplicate FileCheck prefix'
   reject '2s/llc/not llc/' 'expected llc RUN directives'

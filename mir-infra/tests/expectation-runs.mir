@@ -1,5 +1,5 @@
-# RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx1100 -run-pass=regbankselect %s -o - | FileCheck %s --check-prefixes=CHECK,ADD
-# RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx1100 -passes='regbankselect' -verify-each %s -o - | FileCheck -check-prefix CHECK --check-prefix=SUB %s
+# RUN: llc -O0 -global-isel -mtriple=amdgcn-amd-amdhsa -mcpu=gfx1100 -run-pass=regbankselect %s -o - | FileCheck %s --check-prefixes=CHECK,ADD
+# RUN: llc -global-isel-abort=1 -mtriple=amdgcn-amd-amdhsa -mcpu=gfx1100 -passes='regbankselect' -verify-each %s -o - | FileCheck -check-prefix CHECK --check-prefix=CHECK-SUB %s
 ---
 name: check_each_run
 legalized: true
@@ -10,7 +10,7 @@ body: |
     ; CHECK: [[X:%[0-9]+]]:sgpr(i32) = G_CONSTANT i32 7
     ; CHECK-NEXT: [[Y:%[0-9]+]]:sgpr(i32) = G_CONSTANT i32 2
     ; ADD-NEXT: [[Z:%[0-9]+]]:sgpr(i32) = G_ADD [[Y]], [[X]]
-    ; SUB-NEXT: [[Z:%[0-9]+]]:sgpr(i32) = G_SUB [[Y]], [[X]]
+    ; CHECK-SUB-NEXT: [[Z:%[0-9]+]]:sgpr(i32) = G_SUB [[Y]], [[X]]
     ; CHECK-NEXT: S_ENDPGM 0, implicit [[Z]](i32)
     %0:_(i32) = G_CONSTANT i32 7
     %1:_(i32) = G_CONSTANT i32 2
