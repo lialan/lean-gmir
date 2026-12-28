@@ -86,6 +86,7 @@ struct Scalar {
   bool FixChoices = false, PairedChoices = false;
   bool NopExit = false;
   A CoinWidths, PickWidths;
+  unsigned WidePick = 0;
   bool Reads = false, FinalStore = false, OneSidedRead = false;
   bool Mixed = false;
   bool LoadChoice = false, SignWitness = false, RepeatedRead = false;
@@ -583,9 +584,15 @@ struct Scalar {
             // The plan must prove that each reused target coin is defined.
             bool SourcePick = PairedChoices && old && pick;
             auto &Widths = SourcePick ? PickWidths : CoinWidths;
-            V Coin = A{"in", inputs.size() + Widths.size(), W};
+            unsigned CoinWidth = SourcePick && WidePick ? WidePick : W;
+            V Coin = A{"in", inputs.size() + Widths.size(), CoinWidth};
             if (Coined || SourcePick)
-              Widths.push_back(W);
+              Widths.push_back(CoinWidth);
+            if (CoinWidth != W) {
+              if (CoinWidth < W)
+                return fail("narrow target choice");
+              Coin = appendScalar(nodes, "G_TRUNC", A{W}, A{Coin});
+            }
             if (pick) {
               if (Coined || SourcePick)
                 Lanes.push_back(std::move(Coin));
@@ -1630,18 +1637,32 @@ V bindGMIR(const Pair &p, const O &analysis, O &Location, StringRef Profile,
       return gap("unsupported wave width");
   }
   if (s.choice && !s.Wave) {
-    auto HasSite = [](const Graph &G) {
-      return llvm::any_of(G.nodes, [](const auto &N) {
-        return N.op == "G_ANYEXT" || N.op == "G_IMPLICIT_DEF";
-      });
+    auto IsSite = [](const auto &N) {
+      return N.op == "G_ANYEXT" || N.op == "G_IMPLICIT_DEF";
     };
-    // Vector extensions and undef padding can introduce choices on
-    // both sides. Preserve the existing single-site scalar cut.
+    auto Src = llvm::find_if(old.nodes, IsSite);
+    auto Dst = llvm::find_if(now.nodes, IsSite);
+    bool Before = Src != old.nodes.end(), After = Dst != now.nodes.end();
     bool Vector = llvm::any_of(array(f, "vregs"), [](const V &Reg) {
       return obj(Reg).getString("llt").value_or("").starts_with("<");
     });
-    bool Before = HasSite(old), After = HasSite(now);
-    s.PairedChoices = (Vector || Frexp) && Before && After;
+    // Keep the scalar single-site cut for matching tails. When a returned
+    // extension moves across the computation, plan its low bits instead.
+    bool Moved = Before && After && Src->op == "G_ANYEXT" &&
+                 old.nodes.end() - Src != now.nodes.end() - Dst;
+    // A widened implicit definition can supply a narrower source pick.
+    // Require one target coin and check its width again after projection.
+    if (!Vector && AnyExt && Before && After && Src->op == "G_IMPLICIT_DEF" &&
+        Dst->op == "G_IMPLICIT_DEF" && llvm::count_if(now.nodes, IsSite) == 1) {
+      const auto &Args = array(now.mi(Dst - now.nodes.begin()), "operands");
+      if (Args.size() == 1)
+        for (const auto &Reg : array(h, "vregs"))
+          if (obj(Args[0]).getInteger("vreg") == obj(Reg).getInteger("vreg"))
+            s.WidePick =
+                integerShape(obj(Reg).getString("llt").value_or("")).Width;
+    }
+    s.PairedChoices =
+        (Vector || Frexp || Moved || s.WidePick) && Before && After;
     s.FixChoices = Before != After || s.PairedChoices;
     for (auto *G : {&old, &now})
       for (const auto &N : G->nodes)
@@ -1722,7 +1743,8 @@ V bindGMIR(const Pair &p, const O &analysis, O &Location, StringRef Profile,
       Locate(OldOK ? now : old, *s.CurrentMI);
     return gap(s.error);
   }
-  if (!s.PickWidths.empty() && (AnyExt || s.PickWidths != s.CoinWidths))
+  if (!s.PickWidths.empty() &&
+      ((AnyExt && !s.WidePick) || s.PickWidths != s.CoinWidths))
     return gap("incompatible choice sites");
   if (left != right || x.size() != y.size())
     return gap("return register");

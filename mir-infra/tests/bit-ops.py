@@ -18,11 +18,11 @@ def check_proofs():
     assert set(report["counts"]) == {"PROVED", "UNSUPPORTED"}
     expected = [
         "ctlz_constant_zero_no_combine ctlz_or_with_one cttz_select_both_nonzero cttz_shl_one_nuw",
-        "s128_narrow s8_widen v2s32 v2s64 v4s32 v8s16",
+        "s128_narrow s3_widen s8_widen v2s32 v2s64 v4s32 v8s16",
         "bswap_s16",
         "", "different_sizes widen_s3 widen_s8 widen_s16",
-        "s32 s35 s64", "s35",
-        "s32 s64", "s32 s64",
+        "s8 s16 s32 s35 s64", "s8 s16 s35",
+        "s8 s16 s32 s64", "s8 s16 s32 s64",
     ]
     for run, names in zip(report["runs"], expected, strict=True):
         for name in names.split():
@@ -30,6 +30,17 @@ def check_proofs():
             assert row["status"] == "PROVED" and row["basis"] == "function-theorem", row
             assert row["direction"] == "new_refines_old" and row["scope"] == "Function"
             assert row["pairCheck"] == "pass"
+    for index in range(5, 9):
+        evidence = Path("bit-ops") / f"run-{index}"
+        for width in (8, 16):
+            row = report["runs"][index]["functions"][f"s{width}"]
+            binding = json.loads((evidence / f"binding-{row['index']}.json").read_bytes())
+            assert binding["fixChoices"] == "paired"
+            assert binding["dag"]["inputs"] == [32, 32]
+            assert binding["effects"][0]["width"] == binding["effects"][1]["width"] == 32
+            claim = (evidence / row["claim"]).read_text()
+            assert "theorem link : planRule" in claim and "ChoicesSim.planned" in claim
+            assert f".pick {width} " in claim and ".resize false (.input (n:=32)" in claim
     # The source writes D0 but returns Q0. Do not discard the upper half.
     assert report["runs"][1]["functions"]["v4s16"]["reason"] == "exit observation"
 

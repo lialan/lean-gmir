@@ -21,7 +21,7 @@ bool emitWordProof(raw_ostream &S, const O &Dag, const A &Target) {
         continue;
       auto bits = a[2].getAsString()->str();
       auto w = integer(a[1]);
-      if (w != 16 && w != 32 && w != 64)
+      if (w != 8 && w != 16 && w != 32 && w != 64)
         return false;
       masks.emplace(w, bits);
       if (w == 16)
@@ -33,7 +33,7 @@ bool emitWordProof(raw_ostream &S, const O &Dag, const A &Target) {
   for (auto &Node : array(Dag, "nodes")) {
     auto &Inst = arr(Node);
     Population |= Inst[0] == "G_CTPOP";
-    Trailing |= Inst[0] == "G_CTTZ";
+    Trailing |= Inst[0] == "G_CTTZ" || Inst[0] == "G_CTTZ_ZERO_POISON";
     Reverse |= Inst[0] == "G_BITREVERSE" || Inst[0] == "G_BSWAP";
     UnsignedMin |= Inst[0] == "G_UMIN";
     UnsignedLess |= Inst[0] == "G_ICMP:ult";
@@ -310,13 +310,14 @@ bool hasPackedOutputs(const O &Dag) {
 void emitValid(raw_ostream &S, const O &Dag, bool Coins) {
   auto &Inputs = array(Dag, "inputs");
   bool Saturating = false, Modular = false, Division = false;
-  bool UnsignedMinMax = false, BitOps = false;
+  bool UnsignedMinMax = false, BitOps = false, TrailingPoison = false;
   bool Intrinsic = false, Orc = false, Scale = false, Split = false;
   bool Sign = false, CopySign = false, ClassTest = false, ToInt = false,
        FromInt = false, Normal = false, UnsignedField = false;
   for (auto &Node : array(Dag, "nodes")) {
     auto &Op = arr(Node)[0];
     Orc |= Op == "G_ORC_B";
+    TrailingPoison |= Coins && Op == "G_CTTZ_ZERO_POISON";
     BitOps |= !countKind(*Op.getAsString()).empty() || Op == "G_BITREVERSE" ||
               Op == "G_BSWAP";
     Split |= Op.getAsString()->starts_with(FrexpPrefix);
@@ -519,7 +520,7 @@ void emitValid(raw_ostream &S, const O &Dag, bool Coins) {
     return;
   }
   S << (CopySign || Scale ? "simp (disch := decide +kernel)" : "simp");
-  S << " [*, Refines, ";
+  S << (TrailingPoison ? " [*, refines_iff, " : " [*, Refines, ");
   if (Split)
     S << "AMDGCN.splitExponent, ";
   if (Scale)
@@ -539,6 +540,9 @@ void emitValid(raw_ostream &S, const O &Dag, bool Coins) {
   S << R"(strict, add, sub, band, bor, bxor, resizeVal, shift, choose,
     extractBits, insertBits, requireBit, compareVal, Overflow.eval, uaddo, BitVec.ofBool, BitVec.sub_eq_add_neg, BitVec.add_assoc] at hg ⊢
 )";
+  // Split the zero-poison branch before normalizing a widened count.
+  if (TrailingPoison)
+    S << "  all_goals try split <;> simp [*]\n";
   // Expose both true and false unsigned comparisons in nested clamps.
   if (UnsignedMinMax)
     S << R"(  all_goals try simp only [BitVec.ult, BitVec.reduceToNat, decide_eq_true_eq, decide_eq_false_iff_not]

@@ -338,25 +338,32 @@ static void emitChoicePlan(raw_ostream &S, const O &Binding, unsigned Kill) {
   } else {
     S << "def target := after.map fun i => (ChoiceInst.det i, 0)\n";
   }
-  // planRule orders the low-bit obligations by instruction, followed by
-  // the complete observations in their original return order.
-  for (const auto &[Site, Slot, Location] : Sites) {
-    const auto &Root = arr(Outputs[Slot]);
-    const auto &Extension = arr(Nodes[integer(arr(Root[0])[1])]);
-    require(Extension[0] == "G_ZEXT", "missing extension candidate");
-    V Low = arr(Extension[2])[0];
-    auto Trunc = appendScalar(Nodes, "G_TRUNC", A{arr(arr((*Site)[4])[0])[1]},
-                              A{Root[1]});
-    Claims.push_back(A{Low, Trunc});
-  }
-  // Mirror Planned.owed for each source pick. The guard establishes
-  // that the target coin is a value even when all live-ins are poison.
-  if (Picks) {
-    for (unsigned I = Widths.size(); I < Inputs.size(); ++I) {
-      unsigned W = integer(Inputs[I]);
+  // planRule orders obligations by source instruction. A pick before
+  // a returned extension must establish definedness before the low bits.
+  unsigned Pick = Widths.size();
+  for (const auto &Item : array(Old, "insts")) {
+    const auto &MI = arr(Item);
+    if (Picks && MI[3] == "G_IMPLICIT_DEF") {
+      unsigned W = integer(MI[1]);
+      require(Pick < Inputs.size(), "missing target choice");
+      V Witness = A{"in", Pick, Inputs[Pick]};
+      if (Inputs[Pick] != W)
+        Witness = appendScalar(Nodes, "G_TRUNC", A{W}, A{Witness});
+      ++Pick;
       V Zero = A{"lit", W, std::string((W + 3) / 4, '0')};
-      auto Masked = appendScalar(Nodes, "G_AND", A{W}, A{A{"in", I, W}, Zero});
+      auto Masked = appendScalar(Nodes, "G_AND", A{W}, A{Witness, Zero});
       Claims.push_back(A{Zero, std::move(Masked)});
+    } else if (MI[3] == "G_ANYEXT") {
+      auto *It = llvm::find_if(
+          Sites, [&](const auto &Site) { return Site.Site == &MI; });
+      require(It != Sites.end(), "missing returned extension");
+      const auto &Root = arr(Outputs[It->Slot]);
+      const auto &Extension = arr(Nodes[integer(arr(Root[0])[1])]);
+      require(Extension[0] == "G_ZEXT", "missing extension candidate");
+      V Low = arr(Extension[2])[0];
+      auto Trunc =
+          appendScalar(Nodes, "G_TRUNC", A{arr(arr(MI[4])[0])[1]}, A{Root[1]});
+      Claims.push_back(A{Low, Trunc});
     }
   }
   // Only a planned extension takes the target word as its witness.
@@ -389,9 +396,17 @@ static void emitChoicePlan(raw_ostream &S, const O &Binding, unsigned Kill) {
     unsigned I = 0;
     for (const auto &Item : array(Old, "insts")) {
       const auto &MI = arr(Item);
-      if (MI[3] == "G_IMPLICIT_DEF")
-        S << "  | .pick w " << MI[2] << " => some (.pick w " << MI[2]
-          << " (.input " << first + 512 + I++ << "))\n";
+      if (MI[3] != "G_IMPLICIT_DEF")
+        continue;
+      const auto &W = Inputs[Widths.size() + I];
+      S << "  | .pick w " << MI[2] << " => some (.pick w " << MI[2];
+      if (W != MI[1])
+        S << " (.resize false (.input (n:=" << W << ") " << first + 512 + I
+          << "))";
+      else
+        S << " (.input " << first + 512 + I << ")";
+      S << ")\n";
+      ++I;
     }
   }
   S << R"(  | .det i => some (.det i)
@@ -1436,7 +1451,8 @@ V effectBinding(bool choice, A &streams, const A &inputs, const A &widths,
       });
     };
     if ((HasPick(l) || hasAnyExt(l)) && (HasPick(r) || hasAnyExt(r))) {
-      if (HasPick(l) && !hasAnyExt(l) && !hasAnyExt(r))
+      if (HasPick(l) && !hasAnyExt(r) &&
+          (!hasAnyExt(l) || !returnedExtensions(l).empty()))
         b["fixChoices"] = "paired";
       else if (!HasPick(l) && !returnedExtensions(l).empty())
         b["fixExtensions"] = "paired";
