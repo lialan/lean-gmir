@@ -219,6 +219,16 @@ struct Session {
                    o.replay ? "REPLAY_FAILED" : "INVALID_REQUEST",
                    (o.replay ? o.out : o.source).native());
     V req = o.replay ? load(o.out / "request.json") : request(o);
+    if (o.replay && o.PR) {
+      require(req == request(o), "PR child request mismatch");
+      require(readFile((o.out / "input.mir").native()) ==
+                  readFile(o.source.native()),
+              "PR input differs from fresh extraction");
+      if (!o.other.empty())
+        require(readFile((o.out / "right.mir").native()) ==
+                    readFile(o.other.native()),
+                "PR output differs from fresh compilation");
+    }
     artifact(o, "request.json", bytes(req) + "\n");
     Job.Fields["pass"] = str(obj(req), "pass");
     Job.Fields["run"] = str(obj(req), "run");
@@ -283,6 +293,38 @@ struct Session {
       Comparison = Build + ".after_refines_" + Build + ".before";
       run["comparison"] = Comparison;
       run["build"] = Build;
+    }
+    if (!o.Comparison.empty()) {
+      Comparison = o.Comparison;
+      run["comparison"] = Comparison;
+      run["run"] = o.run;
+      run["stop"] = o.Stop;
+      for (unsigned I = 0; I < 2; ++I) {
+        StringRef Stop = I ? o.Stop : o.SourceStop;
+        A Names;
+        for (const auto &Pair : r.pairs) {
+          Names.push_back(str(Pair.identity, "fn"));
+          const V *Side = I ? &Pair.now : &Pair.old;
+          auto Properties = str(object(obj(*Side), "facts"), "properties");
+          StringRef Props = Properties;
+          require(!Props.contains("FailedISel") &&
+                      !Props.contains("FailsVerification") &&
+                      !Props.starts_with("Selected") &&
+                      !Props.contains(", Selected") &&
+                      !Props.contains("NoVRegs"),
+                  "failed GlobalISel compilation");
+          bool Banked =
+              Stop == "-stop-before=amdgpu-reg-bank-legalize" ||
+              (Stop.starts_with("-stop-after=") && Stop.contains("bank-"));
+          bool Legalized = Stop != "-stop-before=legalizer" &&
+                           Stop != "-stop-after=ir-translator";
+          require(Props.contains("Legalized") == Legalized &&
+                      Props.contains("RegBankSelected") == Banked,
+                  "compiler output stage mismatch");
+        }
+        if (Stop.starts_with("-stop-after="))
+          require(Names == o.Completed[I], "incomplete compiler pass trace");
+      }
     }
     if (str(obj(req), "mode") == "expectation") {
       Comparison = "expected_mir_refines_input";
@@ -357,10 +399,10 @@ struct Session {
         continue;
       }
       O row{{"pairCheck", diff && !Logged ? "not-run" : "pass"},
-            {"captureSource", FromIR   ? "llvm-stops"
-                              : Logged ? "paired-replay"
-                              : diff   ? "supplied"
-                                       : "native"},
+            {"captureSource", FromIR || !o.Comparison.empty() ? "llvm-stops"
+                              : Logged                        ? "paired-replay"
+                              : diff                          ? "supplied"
+                                                              : "native"},
             {"comparison", Comparison},
             {"direction", "new_refines_old"},
             {"index", i},
@@ -625,7 +667,8 @@ struct Session {
       functions[fn] = std::move(row);
       counts[status] = counts.getInteger(status).value_or(0) + 1;
     }
-    if (functions.empty() && r.Modules.empty())
+    if ((functions.empty() || (o.PR && !unchanged.empty())) &&
+        r.Modules.empty())
       counts["NO_GMIR_CHANGE"] = unchanged.size();
     if (!r.Modules.empty()) {
       A Modules;
@@ -689,14 +732,19 @@ struct Session {
     if (base.replay)
       inventory(base.out);
     std::vector<Options> jobs;
+    V Pull(nullptr);
     if (base.replay) {
       auto index = load(base.out / "request.json");
-      if (str(obj(index), "format") == "RequestList/v1") {
+      if (str(obj(index), "format") == "NativePRRequest/v1")
+        Pull = preparePullRequest(base, &obj(index), jobs);
+      else if (str(obj(index), "format") == "RequestList/v1") {
         auto n = num(obj(index), "count");
         require(n > 1 && n <= 256, "batch length");
         jobs.resize(n, base);
       } else
         jobs.push_back(base);
+    } else if (base.PR) {
+      Pull = preparePullRequest(base, nullptr, jobs);
     } else if (base.command == "pass") {
       for (auto &file : base.sources) {
         auto src = fs::absolute(file);
@@ -716,9 +764,10 @@ struct Session {
     // Derive the ordered job list from a single manifest on both paths.
     // Each child must carry the same manifest, even during strict replay.
     auto First = jobs.size() == 1 ? base.out : base.out / "run-0";
-    bool Offline = base.replay ? str(obj(load(First / "request.json")),
-                                     "mode") == "offline"
-                               : base.command == "offline";
+    bool Offline = !Pull.getAsObject() &&
+                   (base.replay ? str(obj(load(First / "request.json")),
+                                      "mode") == "offline"
+                                : base.command == "offline");
     if (Offline) {
       auto Dir = base.replay ? First : base.source;
       require(!fs::is_symlink(Dir / "capture.json"),
@@ -744,13 +793,20 @@ struct Session {
       }
     }
     V result(nullptr);
-    if (jobs.size() == 1) {
+    const auto *PR = Pull.getAsObject();
+    if (!PR && jobs.size() == 1) {
       opt = jobs.front();
       result = runOne();
     } else {
-      V index = O{{"format", "RequestList/v1"}, {"count", jobs.size()}};
-      artifact(base, "request.json", bytes(index) + "\n");
+      V Index = PR ? Pull
+                   : V(O{{"format", "RequestList/v1"}, {"count", jobs.size()}});
+      artifact(base, "request.json", bytes(Index) + "\n");
       O counts;
+      if (PR) {
+        unsigned Missing = num(*PR, "unsupportedTests");
+        if (Missing || jobs.empty())
+          counts["UNSUPPORTED"] = std::max(1u, Missing);
+      }
       A runs, digests;
       unsigned i = 0;
       for (auto &job : jobs) {
@@ -774,6 +830,8 @@ struct Session {
               counts.getInteger(name).value_or(0) + integer(kv.second);
         }
         auto r = obj(array(row, "runs")[0]);
+        if (PR)
+          r["test"] = array(*PR, "inputs")[i - 1];
         r["directory"] = dir;
         runs.push_back(std::move(r));
         digests.push_back(sha(bytes(sub)));
@@ -785,6 +843,11 @@ struct Session {
           {"runs", std::move(runs)},           {"digests", std::move(digests)},
           {"counts", std::move(counts)},       {"summary", v.summary()},
           {"libraryChecks", unsigned(audited)}};
+      if (PR) {
+        auto &Report = *result.getAsObject();
+        Report["format"] = "NativePR/v1";
+        Report["pullRequest"] = Pull;
+      }
       artifact(base, "report.json", bytes(result) + "\n");
     }
     require(inventory(base.out) == expected, "unexpected evidence entries");
@@ -826,7 +889,11 @@ int mainImpl(int argc, char **argv) {
     };
     if (arg == "--mir-checks" && o.command == "verify")
       o.command = "expectation";
-    else if (arg == "--output" || arg == "--evidence")
+    else if (arg == "--pr" && o.command == "verify") {
+      require(!StringRef(next()).getAsInteger(10, o.PR) && o.PR,
+              "expected a positive LLVM PR number");
+      o.command = "pr";
+    } else if (arg == "--output" || arg == "--evidence")
       o.out = fs::absolute(next());
     else if (arg == "--strict" || arg == "--strict-ci")
       o.strict = true;
@@ -867,7 +934,10 @@ int mainImpl(int argc, char **argv) {
     else
       files.push_back(arg.str());
   }
-  require(o.command != "verify", "expected --mir-checks");
+  require(o.command != "verify", "expected --mir-checks or --pr");
+  if (o.PR)
+    require(o.run.empty() && o.pass.empty() && !o.Total,
+            "PR uses test RUN lines");
   if (o.command == "expectation")
     require(o.run.empty() && o.pass.empty(),
             "MIR expectations use the source RUN");
@@ -880,7 +950,7 @@ int mainImpl(int argc, char **argv) {
   }
   o.sources = files;
   require((o.command == "pass" && !files.empty()) ||
-              files.size() == (o.replay              ? 0
+              files.size() == (o.replay || o.PR      ? 0
                                : o.command == "diff" ? 2
                                                      : 1),
           "one local pass input or two MIR files");
@@ -894,7 +964,8 @@ int mainImpl(int argc, char **argv) {
     require(o.strict && !o.Total && !o.out.empty() && fs::is_directory(o.out),
             "strict evidence required");
   else {
-    o.source = fs::absolute(files[0]);
+    if (!o.PR)
+      o.source = fs::absolute(files[0]);
     if (o.command == "expectation") {
       auto Runs = commands(readFile(o.source.native()));
       require(Runs.size() == 1, "expected one MIR pipeline");

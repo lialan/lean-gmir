@@ -11,8 +11,8 @@ void save(fs::path p, StringRef text) {
   out.close();
   require(out.good(), "write error");
 }
-static int runCommand(const Strings &Args, fs::path Output, fs::path Input,
-                      unsigned Timeout, fs::path Log, std::string &Error) {
+int runCommand(const Strings &Args, fs::path Output, fs::path Input,
+               unsigned Timeout, fs::path Log, std::string &Error) {
   // LLVM redirects through open(2) without O_TRUNC on Darwin. Reusing a
   // longer failure log must not append stale diagnostics to a later proof.
   if (!Output.empty()) {
@@ -37,31 +37,35 @@ int execute(Strings Args, fs::path Output, fs::path Input, unsigned Timeout) {
   require(Status >= 0, "subprocess failed: " + Error);
   return Status;
 }
-Strings commands(StringRef text) {
-  Strings result;
-  std::string cmd;
-  while (!text.empty()) {
-    auto [line, next] = text.split('\n');
-    text = next;
-    line = line.trim();
-    if (!(line.consume_front(";") || line.consume_front("#")))
+Strings commands(StringRef Text, unsigned *RunCount) {
+  Strings Result;
+  std::string Command;
+  unsigned Count = 0;
+  while (!Text.empty()) {
+    auto [Line, Next] = Text.split('\n');
+    Text = Next;
+    Line = Line.trim();
+    if (!(Line.consume_front(";") || Line.consume_front("#")))
       continue;
-    line = line.trim();
-    if (!line.consume_front("RUN:"))
+    Line = Line.trim();
+    if (!Line.consume_front("RUN:"))
       continue;
-    line = line.trim();
-    if (cmd.empty() && !line.starts_with("llc "))
+    Line = Line.trim();
+    bool More = Line.consume_back("\\");
+    Command += " " + Line.str();
+    if (More)
       continue;
-    bool more = line.consume_back("\\");
-    cmd += " " + line.str();
-    if (!more) {
-      result.push_back(StringRef(cmd).trim().str());
-      cmd.clear();
-    }
+    ++Count;
+    auto Run = StringRef(Command).trim();
+    if (Run.starts_with("llc "))
+      Result.push_back(Run.str());
+    Command.clear();
   }
-  require(cmd.empty() && !result.empty(),
+  require(Command.empty() && (RunCount || !Result.empty()),
           "missing or incomplete llc RUN: use --run");
-  return result;
+  if (RunCount)
+    *RunCount = Count;
+  return Result;
 }
 // No shell expansion, file-producing switches, response files, plugins or
 // arguments supplied by an evidence package outside this restricted grammar.
@@ -70,14 +74,14 @@ static bool word(StringRef s) {
     return isAlnum(c) || StringRef("+-_=.,").contains(c);
   });
 }
-static Strings arguments(StringRef cmd, StringRef pass, bool file) {
-  std::string normalized = cmd.str();
-  for (auto &c : normalized)
-    if (c == '\t')
-      c = ' ';
-  cmd = normalized;
+Strings compilerArguments(StringRef Command, StringRef Pass, bool File) {
+  std::string Normalized = Command.str();
+  for (auto &C : Normalized)
+    if (C == '\t')
+      C = ' ';
+  Command = Normalized;
   SmallVector<StringRef> parts;
-  cmd.split('|').first.trim().split(parts, ' ', -1, false);
+  Command.split('|').first.trim().split(parts, ' ', -1, false);
   require(!parts.empty() && parts.front() == "llc" && parts.size() < 64,
           "expected llc RUN or --run");
   Strings args;
@@ -101,9 +105,9 @@ static Strings arguments(StringRef cmd, StringRef pass, bool file) {
       continue;
     }
     if (s == "-run-pass" || s == "--run-pass" || s == "-passes") {
-      require(file && !run && ++i < parts.size() && parts[i] == pass,
+      require(File && !run && ++i < parts.size() && parts[i] == Pass,
               "pass mismatch");
-      args.push_back(s.str() + "=" + pass.str());
+      args.push_back(s.str() + "=" + Pass.str());
       run = true;
       continue;
     }
@@ -124,14 +128,14 @@ static Strings arguments(StringRef cmd, StringRef pass, bool file) {
     require(word(s), "illegal token");
     auto [k, value] = s.split('=');
     if (k == "-passes" || k == "-run-pass") {
-      require(file && !run && value == pass,
+      require(File && !run && value == Pass,
               "single matching machine pass required");
       run = true;
     } else if (k == "-amdgpupostlegalizercombiner-only-enable-rule") {
       // TableGen's string matcher is debug-only. The fixed LLVM pin maps
       // this AMDGPU postlegalizer rule to 361. Keep the name in the request
       // and the translated argv in NativeRun so both are checked on replay.
-      require(pass == "amdgpu-postlegalizer-combiner" &&
+      require(Pass == "amdgpu-postlegalizer-combiner" &&
                   value == "simplify_demanded_bits",
               "unsupported combiner rule");
       args.push_back("-amdgpupostlegalizercombiner-only-enable-rule=361");
@@ -162,8 +166,8 @@ static Strings arguments(StringRef cmd, StringRef pass, bool file) {
     }
     args.push_back(s.str());
   }
-  if (file && !run)
-    args.push_back("-run-pass=" + pass.str());
+  if (File && !run)
+    args.push_back("-run-pass=" + Pass.str());
   return args;
 }
 std::vector<OfflineInput> offlineInputs(StringRef Manifest,
@@ -463,15 +467,15 @@ Run capture(const Options &o, const O &req) {
   require((mode == "offline") == !Input.Build.empty(), "mixed capture modes");
   bool CheckLog = !Input.Log.empty();
   std::string Dumps[2];
-  auto Flags = Expectation
-                   ? prepareExpectation(o, str(req, "run"))
-                   : arguments(str(req, "run"), Diff ? "none" : pass, File);
+  auto Flags = Expectation ? prepareExpectation(o, str(req, "run"))
+                           : compilerArguments(str(req, "run"),
+                                               Diff ? "none" : pass, File);
   std::set<std::string> Completed;
   if (FileDiff) {
     Completed = prepareFileDiff(o, pass, Flags, !Diff);
     Diff = File = true;
     pass = "@import";
-    Flags = arguments("llc %s", "none", true);
+    Flags = compilerArguments("llc %s", "none", true);
   }
   if (CheckLog)
     Flags.push_back("-print-before=machineverifier");

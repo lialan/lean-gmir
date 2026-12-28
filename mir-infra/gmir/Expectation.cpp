@@ -106,8 +106,8 @@ Strings prepareExpectation(const Options &Opt, StringRef Run) {
   auto Text =
       readFile((Opt.replay ? Opt.out / "input.mir" : Opt.source).native());
   save(Input, Text);
-  require(commands(Text) == Strings{Run.str()} &&
-              StringRef(Text).count("RUN:") == 1,
+  unsigned RunCount;
+  require(commands(Text, &RunCount) == Strings{Run.str()} && RunCount == 1,
           "expected one llc RUN");
   auto [Left, Right] = Run.split('|');
   require(Right.trim() == "FileCheck %s", "unsupported FileCheck pipeline");

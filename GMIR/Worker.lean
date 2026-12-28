@@ -224,7 +224,8 @@ def mainWith (hw : Hardware) (args : List String) : IO UInt32 := do
       throw (IO.userError "GMIR_MIR_ENGINE must be native or paired")
   let isRegion := ["pass", "diff", "offline"].contains cmd ||
     (cmd == "replay" && args.contains "--evidence")
-  let isExpectation := cmd == "verify" && args.contains "--mir-checks"
+  let isExpectation := cmd == "verify" && (args.contains "--mir-checks" ||
+    (args.contains "--pr" && engine != some "paired"))
   if isExpectation || (isRegion && (engine != some "paired" || args.contains "--capture")) then
     unless ← native.pathExists do
       throw (IO.userError "build the LLVM backend with sh mir-infra/bootstrap.sh")

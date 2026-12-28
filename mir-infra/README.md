@@ -502,8 +502,32 @@ gm=.lake/build/bin/gmir
 `pass`, `diff`, `offline` and directory `replay` dispatch to C++ by default.
 `GMIR_MIR_ENGINE=native` makes that selection explicit. Missing binaries and
 unsupported options fail closed. `GMIR_MIR_ENGINE=paired` selects the old
-implementation for comparisons and old evidence. Existing standalone rewrite,
-PR and ValueTracking commands retain their own routes.
+implementation for comparisons and old evidence. Standalone rewrites and ValueTracking
+still use the historical CLI.
+
+### Verify an LLVM pull request
+
+```sh
+gm=.lake/build/bin/gmir
+"$gm" verify --pr "$number" --strict-ci --output review
+"$gm" replay --strict --evidence review
+```
+
+The default native path accepts one number. It uses Git and an authenticated
+`gh` to pin current main and the head, check the complete file list and apply
+the full diff to a private index. Conflicts stop the run. Only changed CodeGen
+tests supply obligations. Implementation files are listed for separate review.
+MIR uses the FileCheck workflow below. IR requires explicit GlobalISel and
+target flags. On Linux, it builds target-specific llc binaries from main and
+the patched tree with CMake, Ninja, Clang, LLD and bubblewrap. The pinned
+importer reads their MIR at the reported stops. A comparison of two stages
+of the patched compiler is labeled separately. A missing main endpoint
+remains unsupported. An unchanged pair supplies no Lean proof.
+
+Retain `native-llvm.git` and `native-tools` under `GMIR_CACHE` (default
+`.build` for PRs). Strict replay rederives the patch and endpoints with these
+local objects and binaries. It needs neither a live API nor a new build.
+Use `GMIR_MIR_ENGINE=paired` explicitly for historical comparisons.
 
 ### Verify a MIR FileCheck expectation
 

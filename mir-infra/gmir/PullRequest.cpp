@@ -1,0 +1,454 @@
+//===- PullRequest.cpp - LLVM CodeGen inputs from patched main ------------===//
+//
+// Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
+// See https://llvm.org/LICENSE.txt for license information.
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+//
+//===----------------------------------------------------------------------===//
+
+#include "Diagnostic.h"
+#include "Driver.h"
+#include "llvm/ADT/StringExtras.h"
+#include <cstdlib>
+
+namespace mir {
+static std::string revision(StringRef ID) {
+  require(ID.size() == 40 && llvm::all_of(ID, isHexDigit),
+          "expected a Git object ID");
+  return ID.str();
+}
+
+namespace {
+struct Checkout {
+  fs::path Repo, Temp;
+
+  std::string git(Strings Args, fs::path Input = {}) const {
+    auto Output = Temp / "git.stdout";
+    auto Command = Args.front();
+    Args.insert(Args.begin(), {"git", "--git-dir=" + Repo.string(), "-c",
+                               "gc.auto=0", "-c", "apply.ignoreWhitespace=no"});
+    require(!execute(Args, Output, Input, 900), "git " + Command + " failed");
+    return readFile(Output.native());
+  }
+
+  V github(StringRef API, bool Paginate = false) const {
+    auto Output = Temp / "gh.stdout";
+    Strings Args{"gh", "api", "repos/llvm/llvm-project/" + API.str()};
+    if (Paginate)
+      Args.insert(Args.end(), {"--paginate", "--slurp"});
+    require(!execute(Args, Output), "GitHub API request failed");
+    auto Result = json::parse(readFile(Output.native()));
+    require(bool(Result), "invalid GitHub response");
+    return std::move(*Result);
+  }
+
+  O fetch(unsigned Number) const {
+    auto Pull = "pulls/" + std::to_string(Number);
+    auto Main = revision(str(obj(github("commits/main")), "sha"));
+    auto Meta = github(Pull);
+    auto Head = revision(str(object(obj(Meta), "head"), "sha"));
+    auto Base = revision(str(object(obj(Meta), "base"), "sha"));
+    auto Compare = github("compare/" + Base + "..." + Head + "?per_page=1");
+    auto Ancestor =
+        revision(str(object(obj(Compare), "merge_base_commit"), "sha"));
+    auto Files = github(Pull + "/files?per_page=100", /*Paginate=*/true);
+    require(str(object(obj(github(Pull)), "head"), "sha") == Head,
+            "PR head changed during retrieval");
+    std::set<std::string> Paths;
+    unsigned Count = 0;
+    for (const auto &Page : arr(Files))
+      for (const auto &File : arr(Page)) {
+        ++Count;
+        Paths.insert(str(obj(File), "filename"));
+        if (str(obj(File), "status") == "renamed")
+          Paths.insert(str(obj(File), "previous_filename"));
+      }
+    require(Count == num(obj(Meta), "changed_files"),
+            "incomplete PR file list");
+    if (!fs::exists(Repo / "HEAD"))
+      require(!execute({"git", "init", "--quiet", "--bare", Repo.string()}, {}),
+              "cannot initialize LLVM object cache");
+    Strings Args{"fetch",     "--quiet",
+                 "--no-tags", "--no-write-fetch-head",
+                 "--depth=1", "https://github.com/llvm/llvm-project.git"};
+    for (const auto &ID : std::set<std::string>{Main, Head, Ancestor})
+      Args.push_back(ID + ":refs/native/" + ID);
+    git(Args);
+    return O{{"main", Main},
+             {"head", Head},
+             {"mergeBase", Ancestor},
+             {"paths", A(Paths)}};
+  }
+
+  std::string patch(const O &Pins, fs::path Patch) const {
+    auto Main = revision(str(Pins, "main"));
+    auto Head = revision(str(Pins, "head"));
+    auto Ancestor = revision(str(Pins, "mergeBase"));
+    auto Names =
+        git({"diff", "--no-renames", "--name-only", "-z", Ancestor, Head});
+    std::set<std::string> Paths;
+    StringRef Rest = Names;
+    while (!Rest.empty()) {
+      auto [Name, Tail] = Rest.split('\0');
+      require(!Name.empty() && Name.size() < Rest.size(), "malformed Git path");
+      Paths.insert(Name.str());
+      Rest = Tail;
+    }
+    require(!Paths.empty() && A(Paths) == array(Pins, "paths"),
+            "empty or incomplete PR diff");
+    save(Patch,
+         git({"diff", "--no-color", "-U3", "--no-ext-diff", "--no-textconv",
+              "--no-renames", "--binary", "--full-index", "--src-prefix=a/",
+              "--dst-prefix=b/", Ancestor, Head}));
+    // The caller's working tree and index are never part of the comparison.
+    auto *Index = std::getenv("GIT_INDEX_FILE");
+    std::string Original = Index ? Index : "";
+    require(!setenv("GIT_INDEX_FILE", (Temp / "index").c_str(), 1),
+            "private Git index");
+    git({"read-tree", Main});
+    {
+      Diagnostic Check("patch", "PATCH_CONFLICT", Patch.native());
+      Check.Fields["main"] = Main;
+      Check.Fields["head"] = Head;
+      git({"apply", "--cached", "--whitespace=nowarn", "--check"}, Patch);
+    }
+    git({"apply", "--cached", "--whitespace=nowarn"}, Patch);
+    auto Tree = git({"write-tree"});
+    if (Index)
+      setenv("GIT_INDEX_FILE", Original.c_str(), 1);
+    else
+      unsetenv("GIT_INDEX_FILE");
+    return revision(StringRef(Tree).trim());
+  }
+};
+} // namespace
+
+// The Git object and target determine the build directory. Never accept a
+// compiler path, command line or build script from a replay manifest.
+static Strings isolated(const fs::path &Binary) {
+  return {"bwrap",         "--unshare-all", "--die-with-parent",
+          "--new-session", "--clearenv",    "--ro-bind",
+          "/usr/lib",      "/usr/lib",      "--ro-bind",
+          "/usr/lib64",    "/usr/lib64",    "--symlink",
+          "usr/lib",       "/lib",          "--symlink",
+          "usr/lib64",     "/lib64",        "--proc",
+          "/proc",         "--dev",         "/dev",
+          "--tmpfs",       "/tmp",          "--ro-bind",
+          Binary.string(), "/llc",          "--",
+          "/llc"};
+}
+
+static fs::path compiler(const Options &Opt, const fs::path &Repo, StringRef ID,
+                         StringRef Target, O &Compilers) {
+  auto Dir = Repo.parent_path() / "native-tools" / ID.str() / Target.str();
+  auto Binary = Dir / "llc";
+  auto Key = (ID + "/" + Target).str();
+  if (Compilers.get(Key))
+    return Binary;
+  if (!fs::exists(Binary)) {
+    require(!Opt.replay, "missing pinned PR compiler");
+    auto Log = Opt.tmp / "build.log";
+    int Status = execute({"sh", (Opt.root / "mir-infra/build-pr.sh").string(),
+                          Repo.string(), ID.str(), Target.str(), Dir.string()},
+                         Log, {}, 14400);
+    if (Status)
+      errs() << readFile(Log.native());
+    require(!Status, "isolated LLVM build failed");
+  }
+  require(fs::is_regular_file(Binary) && !fs::is_symlink(Binary),
+          "invalid PR compiler");
+  auto Args = isolated(Binary);
+  Args.push_back("--version");
+  auto Version = Opt.tmp / "version";
+  require(
+      !execute(Args, Version) &&
+          StringRef(readFile(Version.native())).contains("-gmir-" + ID.str()),
+      "PR compiler revision mismatch");
+  Compilers[Key] = sha(readFile(Binary.native()));
+  return Binary;
+}
+
+static std::string backend(StringRef Triple) {
+  auto Arch = Triple.split('-').first;
+  if (Arch == "amdgcn" || Arch.starts_with("amdgpu"))
+    return "AMDGPU";
+  if (Arch == "aarch64" || Arch == "arm64" || Arch == "aarch64_be")
+    return "AArch64";
+  if (Arch.starts_with("arm") || Arch.starts_with("thumb"))
+    return "ARM";
+  if (Arch == "riscv32" || Arch == "riscv64")
+    return "RISCV";
+  if (Arch == "x86_64" || Arch == "i386" || Arch == "i686")
+    return "X86";
+  if (Arch.starts_with("mips"))
+    return "Mips";
+  return {};
+}
+
+static unsigned compareIR(const Options &Opt, const fs::path &Repo,
+                          const O &Pins, StringRef Tree, O Test, StringRef Data,
+                          O &Compilers, A &Inputs, A &Skipped,
+                          std::vector<Options> &Jobs) {
+  auto Run = str(Test, "run");
+  auto Skip = [&](StringRef Reason) {
+    Test["reason"] = Reason;
+    Skipped.push_back(std::move(Test));
+    return 1u;
+  };
+  auto Left = StringRef(Run).split('|').first;
+  if (Left.count("%s") != 1 || !Left.contains("-global-isel"))
+    return Skip("expected an explicit GlobalISel llc input");
+  auto Flags = compilerArguments(Run, "", false);
+  bool Enabled = false;
+  std::string Target, Explicit;
+  Strings Common;
+  for (StringRef Flag : Flags) {
+    auto [Key, Value] = Flag.split('=');
+    if (Key == "-global-isel")
+      Enabled = Value.empty() || Value == "1" || Value == "true";
+    if (Key == "-mtriple")
+      Target = backend(Value);
+    if (Key == "-stop-before" || Key == "-stop-after") {
+      if (!Explicit.empty())
+        return Skip("ambiguous LLVM stops");
+      Explicit = Flag.str();
+    } else {
+      Common.push_back(Flag.str());
+    }
+  }
+  if (!Enabled || Target.empty())
+    return Skip("expected GlobalISel and a supported explicit target triple");
+  bool AMD = Target == "AMDGPU";
+  Strings Stops{"-stop-before=legalizer", "-stop-after=legalizer",
+                AMD ? "-stop-before=amdgpu-reg-bank-select"
+                    : "-stop-before=reg-bank-select"};
+  if (AMD)
+    Stops.insert(Stops.end(), {"-stop-after=amdgpu-reg-bank-select",
+                               "-stop-after=amdgpu-reg-bank-legalize"});
+  if (!Explicit.empty()) {
+    if (!llvm::is_contained(Stops, Explicit) &&
+        Explicit != "-stop-after=ir-translator")
+      return Skip("unsupported explicit LLVM stop");
+    Stops = {Explicit};
+  }
+
+  auto Main = compiler(Opt, Repo, str(Pins, "main"), Target, Compilers);
+  auto Patched = compiler(Opt, Repo, Tree, Target, Compilers);
+  auto Dir = Opt.tmp / ("ir-" + std::to_string(Inputs.size() + Skipped.size()));
+  require(fs::create_directory(Dir), "IR comparison workspace");
+  save(Dir / "input.ll", Data);
+  Test["target"] = Target;
+  Test["scope"] = "all emitted MachineFunctions in changed IR file";
+  auto Compile = [&](const fs::path &Binary, StringRef Stop, fs::path Output) {
+    auto Args = isolated(Binary);
+    Args.insert(Args.end(), Common.begin(), Common.end());
+    // LLVM can accept a stop even when the pass was never scheduled.
+    // Bank selection and bank legalization have identical stage properties.
+    bool Trace = Stop.starts_with("-stop-after=");
+    auto Pass = Stop.split('=').second;
+    if (Trace)
+      Args.push_back(("-print-after=" + Pass).str());
+    Args.insert(Args.end(), {Stop.str(), "-o", "-", "-"});
+    std::string Error;
+    int Status =
+        runCommand(Args, Output, Dir / "input.ll", 180, Dir / "stderr", Error);
+    O Result{{"stop", Stop.str()},
+             {"exit", Status},
+             {"sha256", sha(readFile(Output.native()))}};
+    auto Log = readFile((Dir / "stderr").native());
+    if (!Status && Trace) {
+      A Completed;
+      auto Marker = (" (" + Pass + ") ***:").str();
+      StringRef Lines = Log;
+      while (!Lines.empty()) {
+        auto [Header, Tail] = Lines.split('\n');
+        Lines = Tail;
+        if (!Header.starts_with("# *** IR Dump After ") ||
+            !Header.ends_with(Marker))
+          continue;
+        auto Name = Tail.split('\n').first;
+        require(Name.consume_front("# Machine code for function ") &&
+                    Name.contains(':'),
+                "invalid compiler pass trace");
+        Completed.push_back(Name.split(':').first.str());
+      }
+      Result["completed"] = std::move(Completed);
+    }
+    if (Status) {
+      auto Message = StringRef(Log).split('\n').first;
+      Result["error"] = Message.empty() ? Error : Message.str();
+      errs() << Stop << ": " << Message << "\n";
+    }
+    return Result;
+  };
+
+  unsigned Missing = 0;
+  for (const auto &Stop : Stops) {
+    auto Old = Dir / (Stop + ".main.mir");
+    auto New = Dir / (Stop + ".patched.mir");
+    auto Before = Compile(Main, Stop, Old);
+    const auto After = Compile(Patched, Stop, New);
+    auto Compare = [&](StringRef Comparison, const O &Source, fs::path File) {
+      O Row = Test;
+      Row["comparison"] = Comparison;
+      Row["old"] = O(Source);
+      Row["new"] = O(After);
+      if (Source.getInteger("exit") != 0 || After.getInteger("exit") != 0) {
+        Row["reason"] = "missing compiler endpoint";
+        Skipped.push_back(std::move(Row));
+        ++Missing;
+        return;
+      }
+      for (auto *Side : {&Source, &After}) {
+        if (auto *Names = Side->getArray("completed");
+            Names && Names->empty()) {
+          Row["reason"] = "pass did not execute";
+          Skipped.push_back(std::move(Row));
+          ++Missing;
+          return;
+        }
+      }
+      auto Job = Opt;
+      Job.source = File;
+      Job.other = New;
+      Job.command = "diff";
+      Job.forward = true;
+      Job.run = Run;
+      Job.Stop = Stop;
+      Job.SourceStop = str(Source, "stop");
+      if (const auto *Names = Source.getArray("completed"))
+        Job.Completed[0] = *Names;
+      if (const auto *Names = After.getArray("completed"))
+        Job.Completed[1] = *Names;
+      Job.Comparison = Comparison.str();
+      Jobs.push_back(std::move(Job));
+      Inputs.push_back(std::move(Row));
+      require(Jobs.size() <= 256, "too many PR inputs");
+    };
+    Compare("patched_refines_main", Before, Old);
+    // Keep a failed main compilation visible even when the patched pass
+    // admits an independent check against its own input.
+    if (After.getInteger("exit") == 0 &&
+        (Stop == "-stop-after=amdgpu-reg-bank-legalize" ||
+         (Stop == "-stop-after=legalizer" && Before.getInteger("exit") != 0))) {
+      auto Reference = Dir / (Stop + ".before.mir");
+      auto Entry = Compile(
+          Patched, "-stop-before=" + StringRef(Stop).split('=').second.str(),
+          Reference);
+      Compare("patched.after_refines_patched.before", Entry, Reference);
+    }
+  }
+  return Missing;
+}
+
+// Replay uses only the pinned Git objects. Regenerate the full patch, tree,
+// ordered list of jobs and every source file before checking any child claim.
+V preparePullRequest(const Options &Opt, const O *Saved,
+                     std::vector<Options> &Jobs) {
+  const char *Cache = std::getenv("GMIR_CACHE");
+  Checkout Source{(Cache ? fs::absolute(Cache) : Opt.root / ".build") /
+                      "native-llvm.git",
+                  Opt.tmp};
+  unsigned Number = Saved ? num(*Saved, "pr") : Opt.PR;
+  require(Number, "expected a positive LLVM PR number");
+  auto Pins = Saved ? object(*Saved, "pins") : Source.fetch(Number);
+  auto Patch = Opt.tmp / "patch.diff";
+  auto Tree = Source.patch(Pins, Patch);
+  auto Base = Opt;
+  Base.PR = Number;
+  if (Saved) {
+    Base.diffOnly = flag(*Saved, "diffOnly");
+    Base.Profile = str(*Saved, "semanticProfile");
+    Base.LeanSeconds = num(*Saved, "leanSeconds");
+    require(Base.LeanSeconds && Base.LeanSeconds <= Options::MaxLeanSeconds,
+            "invalid PR proof budget");
+  }
+  require(Pins.size() == 4, "unexpected PR metadata");
+  A Inputs, Skipped;
+  O Compilers;
+  unsigned Missing = 0;
+  for (const auto &Entry : array(Pins, "paths")) {
+    auto Path = Entry.getAsString().value_or("");
+    bool MIR = Path.ends_with(".mir");
+    if (!Path.starts_with("llvm/test/CodeGen/") ||
+        (!MIR && !Path.ends_with(".ll"))) {
+      Skipped.push_back(
+          O{{"path", Path.str()}, {"reason", "outside CodeGen tests"}});
+      continue;
+    }
+    auto Item =
+        Source.git({"ls-tree", "-z", Tree, "--", ":(literal)" + Path.str()});
+    if (Item.empty()) {
+      Skipped.push_back(O{{"path", Path.str()}, {"reason", "deleted test"}});
+      ++Missing;
+      continue;
+    }
+    require(StringRef(Item).starts_with("100644 blob ") ||
+                StringRef(Item).starts_with("100755 blob "),
+            "expected a regular test file");
+    auto Data = Source.git({"cat-file", "blob", Tree + ":" + Path.str()});
+    auto Diff = Source.git({"diff", "--no-ext-diff", "--no-textconv",
+                            "--no-renames", "-U0", str(Pins, "main"), Tree,
+                            "--", ":(literal)" + Path.str()});
+    A Hunks;
+    StringRef Lines = Diff;
+    while (!Lines.empty()) {
+      auto [Line, Rest] = Lines.split('\n');
+      if (Line.starts_with("@@ "))
+        Hunks.push_back(Line.split(" @@").first.str());
+      Lines = Rest;
+    }
+    O Test{{"path", Path.str()},
+           {"sha256", sha(Data)},
+           {"hunks", std::move(Hunks)}};
+    unsigned RunCount;
+    auto Runs = commands(Data, &RunCount);
+    if (!MIR) {
+      size_t Recognized = Runs.size();
+      if (Recognized && Recognized < RunCount) {
+        O Gap = Test;
+        Gap["reason"] = "unhandled RUN directives";
+        Skipped.push_back(std::move(Gap));
+        ++Missing;
+      }
+    }
+    if (Runs.empty() ||
+        (MIR && (Runs.size() != 1 || RunCount != 1))) {
+      Test["reason"] = "unsupported or missing llc pipeline";
+      Skipped.push_back(std::move(Test));
+      ++Missing;
+      continue;
+    }
+    if (!MIR) {
+      for (const auto &Run : Runs) {
+        Test["run"] = Run;
+        Missing += compareIR(Base, Source.Repo, Pins, Tree, Test, Data,
+                             Compilers, Inputs, Skipped, Jobs);
+      }
+      continue;
+    }
+    auto Job = Base;
+    Job.source = Opt.tmp / ("test-" + std::to_string(Jobs.size()) + ".mir");
+    save(Job.source, Data);
+    Job.command = "expectation";
+    Job.run = Runs.front();
+    Test["run"] = Job.run;
+    Test["scope"] = "all functions in changed MIR file";
+    Inputs.push_back(std::move(Test));
+    Jobs.push_back(std::move(Job));
+    require(Jobs.size() <= 256, "too many PR inputs");
+  }
+  return O{{"format", "NativePRRequest/v1"},
+           {"pr", Number},
+           {"pins", std::move(Pins)},
+           {"patchedTree", Tree},
+           {"patchSHA256", sha(readFile(Patch.native()))},
+           {"diffOnly", Base.diffOnly},
+           {"semanticProfile", Base.Profile},
+           {"leanSeconds", Base.LeanSeconds},
+           {"compilers", std::move(Compilers)},
+           {"inputs", std::move(Inputs)},
+           {"skipped", std::move(Skipped)},
+           {"unsupportedTests", Missing}};
+}
+} // namespace mir

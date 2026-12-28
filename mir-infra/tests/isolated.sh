@@ -34,6 +34,7 @@ grep -q '"prefix":102' evidence/binding-0.json
 grep -q 'theorem programVerified' evidence/reverse-0.lean
 python3 -I -S "$root/mir-infra/tests/file-diff.py" prove
 sh "$root/mir-infra/tests/expectation.sh" prove
+sh "$root/mir-infra/tests/pull-request.sh" "$target/pr"
 mv .build/mir/mir disabled-search
 python3 -I -S "$root/mir-infra/tests/file-diff.py" replay
 sh "$root/mir-infra/tests/expectation.sh" replay
