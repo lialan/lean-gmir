@@ -17,7 +17,7 @@ cases = {
 
 def run(*args, code=0):
     p = subprocess.run([".lake/build/bin/gmir", *args], capture_output=True, text=True,
-                       env=dict(os.environ, GMIR_MIR_ENGINE="native"))
+                       env={k: v for k, v in os.environ.items() if k != "GMIR_MIR_ENGINE"})
     assert p.returncode == code, (args, p.returncode, p.stderr[-1200:])
     return json.loads(p.stdout) if code != 2 else p.stderr
 
@@ -50,18 +50,33 @@ def check_pass(name):
 
 def check_models():
     files = [examples / (name + ".mir") for name in
-             ("sqadd-mixed", "uqadd-gpr", "neon-rdm", "neon-facge")]
+             ("sqadd-mixed", "uqadd-gpr", "neon-rdm", "neon-facge", "sqadd-gpr")]
     for index, old, new in [(2, "%5, %6, %7", "%6, %5, %7"),
                             (2, "SQRDMLAH", "SQRDMLSH"),
                             (2, "COPY %4", "COPY %5"),
-                            (3, "nofpexcept ", "")]:
+                            (3, "nofpexcept ", ""),
+                            (4, "fpr64", "gpr64all"),
+                            (4, "COPY %y", "COPY %x"),
+                            (4, "%a, %b", "%b, %a"),
+                            (4, "SQADD", "UQADD"),
+                            (4, "gpr64all", "fpr64"),
+                            (4, "%x, %y", "%y, %x"),
+                            (4, "%r:_(i64)", "pre nonzero(%x)\n%r:_(i64)")]:
         invalid = Path("wrong-transfer.mir")
         text = files[index].read_text()
         assert old in text
         invalid.write_text(text.replace(old, new))
         assert run("check", invalid, code=3)["status"] == "UNSUPPORTED"
+    narrow = Path("narrow-neon.mir")
+    narrow.write_text(files[4].read_text().replace("i64", "i32").replace("fpr64", "fpr32")
+                      .replace("gpr64", "gpr32").replace("%sum", "%narrow"))
+    files.append(narrow.resolve())
     report = run("verify", *files, "--equiv", "--strict-ci", "--output", models)
     assert len(report["results"]) == len(files)
+    for row, reg in zip(report["results"][-2:], ("X0", "W0"), strict=True):
+        side = row["forward"]
+        assert side["returns"] == [reg] and side["entry"] == [reg, reg[0] + "1"]
+        assert side["observations"]["lowBits"] == (64 if reg == "X0" else 32)
     for row in report["results"]:
         assert row["scope"] == "ValueSlice" and row["status"] == "PROVED"
         for direction in ("forward", "reverse"):

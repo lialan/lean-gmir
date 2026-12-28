@@ -7,7 +7,8 @@ import sys
 
 examples = Path(__file__).resolve().parents[2] / "examples"
 gmir = Path(".lake/build/bin/gmir").resolve()
-env = dict(os.environ, GMIR_MIR_ENGINE="native")
+env = os.environ.copy()
+env.pop("GMIR_MIR_ENGINE", None)
 directory = Path("batch")
 drop = examples / "drop-nuw.mir"
 

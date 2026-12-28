@@ -596,9 +596,222 @@ static Policy mipsWord(Lines L) {
                               Bits, Little, Offset, Delta, Left, Right)};
 }
 
+static Policy captureStack(Lines L) {
+  unsigned Shift = L[0] == "stack wave32" ? 5 : L[0] == "stack wave64" ? 6 : 0;
+  if ((!Shift && L[0] != "stack flat") || L.size() != (Shift ? 6u : 5u))
+    mismatch();
+  auto Defs = definitions(L.slice(1, Shift ? 2 : 1));
+  if (llvm::is_contained(Defs, "%after") ||
+      L[1] != formatv("{0}:_(p5) = COPY $sp", Defs[0]).str() ||
+      (Shift && L[2] != formatv("{0}:_(p5) = G_AMDGPU_WAVE_ADDRESS {1}",
+                                Defs[1], Defs[0])
+                            .str()))
+    mismatch();
+  auto Tail = L.take_back(3);
+  if (Tail[0] != "$sp = COPY %after" ||
+      Tail[1] != formatv("$sp = COPY {0}", Defs[0]).str() ||
+      Tail[2] != formatv("=> restore {0}", Defs.back()).str())
+    mismatch();
+  return {"stackCapture", formatv("AMDGPU.stackCapture {0}", Shift)};
+}
+
+static Policy forbidWiden(Lines L) {
+  Fields F;
+  if (L.size() != 2 ||
+      !Regex("^volatile load <([1-9][0-9]{0,3}) x i(8|16|32|64)> align "
+             "([1-9][0-9]{0,5})$")
+           .match(L[0], &F))
+    mismatch();
+  unsigned Count = number(F[1]), Width = number(F[2]), Align = number(F[3]);
+  unsigned Size = Count * (Width / 8);
+  unsigned Wide = NextPowerOf2(Count);
+  if (isPowerOf2_32(Count) || !isPowerOf2_32(Align) || Align <= Size ||
+      L[1] != formatv("=> forbid widening to <{0} x i{1}>", Wide, Width).str())
+    mismatch();
+  return {"forbidWiden",
+          formatv("Legalizer.forbidWiden {0} {1} {2} (by decide)", Size,
+                  Wide * (Width / 8), Align)};
+}
+
+// The explicit target contract, not alignment alone, permits three events.
+static Policy volatileHalfwords(Lines L) {
+  if (L.size() != 19 || L[0] != "volatile aarch64 v3i16-as-halfwords" ||
+      L[6] != "=>")
+    mismatch();
+  for (auto Block : {L.slice(1, 5), L.drop_front(7)}) {
+    auto Defs = definitions(Block.drop_front().drop_back(2));
+    if (Block.front() != "bb.0:" ||
+        Block.back() != "RET_ReallyLR implicit $d0" ||
+        Block[1] != formatv("{0}:_(p0) = COPY $x0", Defs[0]).str() ||
+        Block[Block.size() - 2] !=
+            formatv("$d0 = COPY {0}(<3 x i16>)", Defs.back()).str())
+      mismatch();
+    if (Defs.size() == 2) {
+      if (Block[2] != formatv("{0}:_(<3 x i16>) = G_LOAD {1}(p0) :: "
+                              "(volatile load (<3 x i16>), align 8)",
+                              Defs[1], Defs[0])
+                          .str())
+        mismatch();
+      continue;
+    }
+    constexpr unsigned Align[] = {8, 2, 4};
+    for (unsigned I = 0; I < 3; ++I) {
+      unsigned P = 3 * I;
+      if (I && (Block[P] != formatv("{0}:_(i64) = G_CONSTANT i64 {1}",
+                                    Defs[P - 1], 2 * I)
+                                .str() ||
+                Block[P + 1] != formatv("{0}:_(p0) = G_PTR_ADD {1}, {2}(i64)",
+                                        Defs[P], Defs[0], Defs[P - 1])
+                                    .str()))
+        mismatch();
+      if (Block[P + 2] != formatv("{0}:_(i16) = G_LOAD {1}(p0) :: "
+                                  "(volatile load (i16), align {2})",
+                                  Defs[P + 1], Defs[P], Align[I])
+                              .str())
+        mismatch();
+    }
+    if (Block[9] != formatv("{0}:_(<3 x i16>) = G_BUILD_VECTOR {1}(i16), "
+                            "{2}(i16), {3}(i16)",
+                            Defs[8], Defs[1], Defs[4], Defs[7])
+                        .str())
+      mismatch();
+  }
+  return {"volatileResult", "AArch64.volatileResult"};
+}
+
+static Policy asmGlue(Lines L) {
+  Fields F;
+  if (L.size() != 9 ||
+      !Regex(R"re(^asm (bf16|f16) "=v,v" sideeffect (&"[^"\\]+")$)re")
+           .match(L[0], &F) ||
+      L[1] != "=>" ||
+      L[2] != formatv("%bits:_(i16) = G_BITCAST %x({0})", F[1]).str() ||
+      L[3] != "%wide:_(i32) = G_ANYEXT %bits(i16)" ||
+      L[4] != "%arg:vgpr_32_lo256 = COPY %wide(i32)" ||
+      L[5] !=
+          formatv("INLINEASM {0}, sideeffect attdialect, regdef:VGPR_32_Lo256, "
+                  "def %15, reguse:VGPR_32_Lo256, %arg",
+                  F[2])
+              .str() ||
+      L[6] != "%copy:_(i32) = COPY %15" ||
+      L[7] != "%low:_(i16) = G_TRUNC %copy(i32)" ||
+      L[8] != formatv("%result:_({0}) = G_BITCAST %low(i16)", F[1]).str())
+    mismatch();
+  return {"asmGlue", "@InlineAsm.glue"};
+}
+
+// Match the mask recurrence, including the precise backedge and exit uses.
+// Only copies of this iteration's if.break result can drive those edges.
+static Policy waveExit(Lines L) {
+  Fields H;
+  if (L.size() < 14 || L.size() > 64 ||
+      !Regex("^wave (32|64) breaks (.+)$").match(L[0], &H) || !reg(H[2]))
+    mismatch();
+  bool Counted = L[3].starts_with("%");
+  if (Counted && L.size() < 19)
+    mismatch();
+  auto W = H[1], Cond = H[2];
+  auto Tail = L.take_back(7 + Counted);
+  auto Entry = L[1], Header = L[3 + Counted], Exit = Tail[2];
+  for (auto *Block : {&Entry, &Header, &Exit})
+    if (!Block->consume_back(":") ||
+        !Regex("^bb\\.(0|[1-9][0-9]*)$").match(*Block))
+      mismatch();
+  if (Entry == Header || Header == Exit || Exit == Entry ||
+      (L[4 + Counted] !=
+           formatv("successors: %{0}, %{1}", Exit, Header).str() &&
+       L[4 + Counted] !=
+           formatv("successors: %{0}, %{1}", Header, Exit).str()) ||
+      Tail[1] != formatv("G_BR %{0}", Exit).str())
+    mismatch();
+
+  std::set<StringRef> Defs{Cond};
+  auto Define = [&](StringRef Line) {
+    auto Name = Line.split(':').first;
+    if (!reg(Name) || !Defs.insert(Name).second)
+      mismatch();
+    return Name;
+  };
+  auto Zero = Define(L[2]);
+  auto Phi = L[5 + Counted];
+  auto Acc = Define(Phi);
+  unsigned Start = 6 + 2 * Counted;
+  auto Step = Define(L[Start]);
+  if (L[2] != formatv("{0}:_(i{1}) = G_CONSTANT i{1} 0", Zero, W).str() ||
+      L[Start] !=
+          formatv("{0}:sreg_{1}_xexec(i{1}) = G_INTRINSIC "
+                  "intrinsic(@llvm.amdgcn.if.break), {2}(i1), {3}(i{1})",
+                  Step, W, Cond, Acc)
+              .str())
+    mismatch();
+  Fields Masks{Step};
+  for (auto Line : L.drop_front(Start + 1).drop_back(7 + 3 * Counted)) {
+    auto Dst = Define(Line);
+    auto Src = Line.rsplit(' ').second.split('(').first;
+    if (!llvm::is_contained(Masks, Src) ||
+        Line != formatv("{0}:_(i{1}) = COPY {2}(i{1})", Dst, W, Src).str())
+      mismatch();
+    Masks.push_back(Dst);
+  }
+  auto Out = Define(Tail[3]);
+  auto Backedge = [&](StringRef Mask) {
+    auto Init = formatv("{0}(i{1}), %{2}", Zero, W, Entry).str();
+    auto Back = formatv("{0}(i{1}), %{2}", Mask, W, Header).str();
+    return Phi == formatv("{0}:_(i{1}) = G_PHI {2}, {3}", Acc, W, Init, Back)
+                      .str() ||
+           Phi == formatv("{0}:_(i{1}) = G_PHI {2}, {3}", Acc, W, Back, Init)
+                      .str();
+  };
+  auto LoopMask = Tail[0].split(' ').second.split('(').first;
+  auto ExitMask = Tail[3].split("G_PHI ").second.split('(').first;
+  if (!llvm::any_of(Masks, Backedge) || !llvm::is_contained(Masks, LoopMask) ||
+      !llvm::is_contained(Masks, ExitMask) ||
+      Tail[0] != formatv("SI_LOOP {0}(i{1}), %{2}, implicit-def $exec, "
+                         "implicit-def $scc, implicit $exec",
+                         LoopMask, W, Header)
+                     .str() ||
+      Tail[3] != formatv("{0}:_(i{1}) = G_PHI {2}(i{1}), %{3}", Out, W,
+                         ExitMask, Header)
+                     .str() ||
+      Tail[4 + Counted] != formatv("G_INTRINSIC_W_SIDE_EFFECTS "
+                                   "intrinsic(@llvm.amdgcn.end.cf), {0}(i{1})",
+                                   Out, W)
+                               .str() ||
+      Tail[5 + Counted] != "S_ENDPGM 0")
+    mismatch();
+
+  if (Counted) {
+    auto Init = Define(L[3]), Counter = Define(L[7]);
+    auto Updates = L.take_back(10);
+    auto One = Define(Updates[0]), Next = Define(Updates[1]);
+    auto Final = Define(Tail[4]);
+    if (L[3] != formatv("{0}:_(i32) = G_CONSTANT i32 0", Init).str() ||
+        L[7] != formatv("{0}:_(i32) = G_PHI {1}(i32), %{2}, {3}(i32), %{4}",
+                        Counter, Next, Header, Init, Entry)
+                    .str() ||
+        Updates[0] != formatv("{0}:_(i32) = G_CONSTANT i32 1", One).str() ||
+        Updates[1] !=
+            formatv("{0}:_(i32) = G_ADD {1}, {2}", Next, Counter, One).str() ||
+        Tail[4] !=
+            formatv("{0}:_(i32) = G_PHI {1}(i32), %{2}", Final, Next, Header)
+                .str())
+      mismatch();
+    if (L.back() == formatv("=> uniform {0}, temporal {1}", Out, Final).str())
+      return {"classifyExit",
+              formatv("Legalizer.classifyExit {0} (by decide)", W)};
+  }
+  if (L.back() != formatv("=> uniform {0}", Out).str())
+    mismatch();
+  if (Counted)
+    return {"countedMask", formatv("Legalizer.countedMask {0}", W)};
+  return {"waveExit", formatv("Legalizer.waveExit {0}", W)};
+}
+
 bool isPolicyRewrite(StringRef Text) {
   Text = Text.ltrim();
   return Text.starts_with("policy ") || Text.starts_with("banks amdgpu ") ||
+         Text.starts_with("wave ") || Text.starts_with("stack ") ||
+         Text.starts_with("volatile ") || Text.starts_with("asm ") ||
          Text.starts_with("mips ") || Text.starts_with("ds ") ||
          Text.starts_with("x86 ") || Text.starts_with("select x86 ");
 }
@@ -609,6 +822,14 @@ static Policy project(const A &Source) {
     L.push_back(*Line.getAsString());
   if (L.empty())
     mismatch();
+  if (L[0].starts_with("wave "))
+    return waveExit(L);
+  if (L[0].starts_with("stack "))
+    return captureStack(L);
+  if (L[0].starts_with("volatile "))
+    return L.size() == 2 ? forbidWiden(L) : volatileHalfwords(L);
+  if (L[0].starts_with("asm "))
+    return asmGlue(L);
   if (L[0].starts_with("mips "))
     return mipsWord(L);
   if (L[0].starts_with("ds "))

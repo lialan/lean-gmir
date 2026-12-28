@@ -8,7 +8,8 @@ import sys
 
 examples = Path(__file__).resolve().parents[2] / "examples"
 gmir = Path(".lake/build/bin/gmir").resolve()
-env = dict(os.environ, GMIR_MIR_ENGINE="native")
+env = os.environ.copy()
+env.pop("GMIR_MIR_ENGINE", None)
 
 
 def run(*args, code=0):
@@ -27,7 +28,7 @@ def import_tracking():
                         "-passes=print<gisel-value-tracking>", examples / "value-tracking.mir",
                         "-o", "canonical.mir"], check=True, stderr=stream)
     guarded = subprocess.check_output([gmir, "analyze", "canonical.mir", facts,
-                                       "--rewrite", source], env=env)
+                                       "--rewrite", source], env=dict(env, GMIR_MIR_ENGINE="native"))
     assert b"IsKnownNeverZero:1" in guarded
     Path("tracked.mir").write_bytes(guarded)
 

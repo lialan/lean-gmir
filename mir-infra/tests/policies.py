@@ -9,9 +9,17 @@ import sys
 
 examples = Path(__file__).resolve().parents[2] / "examples"
 gmir = Path(".lake/build/bin/gmir").resolve()
-env = dict(os.environ, GMIR_MIR_ENGINE="native")
+env = os.environ.copy()
+env.pop("GMIR_MIR_ENGINE", None)
 out = Path("policies")
 targets = {
+    "wave-counter": "countedMask",
+    "wave-exit": "waveExit",
+    "wave-temporal": "classifyExit",
+    "asm-half": "asmGlue",
+    "stack-capture": "stackCapture",
+    "volatile-no-widen": "forbidWiden",
+    "volatile-v3i16": "volatileResult",
     "ds-constant": "constantGDS",
     "ds-gds": "gds",
     "ds-lds": "lds",
@@ -52,6 +60,54 @@ def source(name):
 
 def invalid():
     for name, before, after in (
+        ("wave-counter", "uniform %8", "uniform %9"),
+        ("wave-counter", "G_ADD %2", "G_ADD %1"),
+        ("wave-counter", "SI_LOOP %3", "SI_LOOP %4"),
+        ("wave-counter", "%10", "%0"),
+        ("wave-counter", "wave 64", "wave 32"),
+        ("wave-counter", "i32 1", "i32 2"),
+        ("wave-counter", "G_PHI %4(i32), %bb.1", "G_PHI %4(i32), %bb.2"),
+        ("wave-temporal", "temporal %9", "temporal %8"),
+        ("wave-temporal", "G_PHI %6", "G_PHI %1"),
+        ("wave-exit", "bb.0", "bb.1"),
+        ("wave-exit", "G_BR %bb.2", "G_BR %bb.0"),
+        ("wave-exit", "G_PHI %copy", "G_PHI %counter"),
+        ("wave-exit", "SI_LOOP %next", "SI_LOOP %acc"),
+        ("wave-exit", "COPY %next", "COPY %zero"),
+        ("wave-exit", "%bb.1, %zero", "%bb.2, %zero"),
+        ("wave-exit", "uniform %exit", "uniform %acc"),
+        ("wave-exit", "i64 0", "i64 1"),
+        ("wave-exit", "%copy:", "%next:"),
+        ("wave-exit", "implicit-def $scc, ", ""),
+        ("wave-exit", "%next(i64), %bb.1", "%acc(i64), %bb.1"),
+        ("asm-half", "INLINEASM", "INLINEASM_BR"),
+        ("asm-half", "=v,v", "=s,v"),
+        ("asm-half", "VGPR", "SGPR"),
+        ("asm-half", "sideeffect attdialect", "attdialect"),
+        ("asm-half", "COPY %15", "COPY %14"),
+        ("asm-half", "G_ANYEXT", "G_ZEXT"),
+        ("asm-half", "%bits(i16)", "%x(f16)"),
+        ("asm-half", "%low:_(i16)", "%low:_(f16)"),
+        ("asm-half", "%x(f16)", "%x(bf16)"),
+        ("asm-half", "G_TRUNC", "G_FPTRUNC"),
+        ("stack-capture", "COPY %captured", "COPY $sp"),
+        ("stack-capture", "ADDRESS %captured", "ADDRESS %after"),
+        ("stack-capture", "%captured", "%after"),
+        ("stack-capture", "%saved", "%captured"),
+        ("stack-capture", "%saved", "%after"),
+        ("volatile-no-widen", "forbid", "allow"),
+        ("volatile-no-widen", "align 8", "align 4"),
+        ("volatile-no-widen", "align 8", "align 7"),
+        ("volatile-no-widen", "4 x", "3 x"),
+        ("volatile-no-widen", "3 x", "4 x"),
+        ("volatile-no-widen", "4 x i16", "4 x i8"),
+        ("volatile-v3i16", "v3i16-as-halfwords", "v3i16"),
+        ("volatile-v3i16", "align 2", "align 4"),
+        ("volatile-v3i16", "i64 4", "i64 6"),
+        ("volatile-v3i16", "<3 x", "<4 x"),
+        ("volatile-v3i16", "%2(i16), %5(i16)", "%5(i16), %2(i16)"),
+        ("volatile-v3i16", "G_LOAD %4", "G_LOAD %0"),
+        ("volatile-v3i16", "%8", "%2"),
         ("ds-constant", "1052672", "16"),
         ("ds-constant", "p2 16", "p2 65552"),
         ("ds-gds", "0, 1", "4, 1"),
@@ -121,6 +177,29 @@ def invalid():
         bad = Path("bad-policy.mir")
         bad.write_text(text.replace(before, after))
         assert run("check", bad, code=3)["status"] == "UNSUPPORTED", (name, after)
+    asm = source("asm-half").read_text()
+    bad.write_text(asm.replace("; use", "; other", 1))
+    assert run("check", bad, code=3)["status"] == "UNSUPPORTED"
+    capture = source("stack-capture").read_text()
+    flat = capture.replace("wave64", "flat").replace("restore %saved", "restore %captured")
+    loop = source("wave-exit").read_text().replace("64", "32")
+    renamed = loop.replace("bb.0", "bb.8").replace("bb.1", "bb.11").replace("bb.2", "bb.23")
+    renamed = renamed.replace("%next(i32), %bb.11, %zero(i32), %bb.8",
+                              "%zero(i32), %bb.8, %copy(i32), %bb.11")
+    for text in (
+        source("wave-temporal").read_text().replace("64", "32"),
+        renamed.replace("%bb.23, %bb.11", "%bb.11, %bb.23"),
+        loop.replace("SI_LOOP %next", "SI_LOOP %copy"),
+        loop.replace("  %copy:_(i32) = COPY %next(i32)\n", "").replace("%copy", "%next"),
+        asm.replace("f16", "bf16"),
+        asm.replace("; use", "; other"),
+        capture.replace("wave64", "wave32"),
+        "\n".join(line for line in flat.splitlines() if "WAVE_ADDRESS" not in line),
+        "volatile load <7 x i8> align 8\n=> forbid widening to <8 x i8>",
+        source("volatile-v3i16").read_text().replace("%5", "%middle"),
+    ):
+        bad.write_text(text)
+        assert run("check", bad)["status"] == "CHECKED"
     for width, x, k, result in (
         (8, -128, -128, True),
         (8, 255, -1, True),

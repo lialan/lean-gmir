@@ -144,7 +144,7 @@ struct Rewrite {
   StringRef Target;
   std::set<std::string> IndexNames;
   size_t Insert = StringRef::npos;
-  bool Explicit = false, Frozen = false;
+  bool Explicit = false, Frozen = false, Selected = false;
 
   void declare(StringRef Name, StringRef Type, unsigned Side, bool Input) {
     StringRef ID = Name;
@@ -160,13 +160,27 @@ struct Rewrite {
     }
   }
 
-  void declarations(StringRef List, unsigned Side, bool Input) {
+  void declarations(StringRef List, unsigned Side, bool Input,
+                    StringRef Opcode = {}) {
     SmallVector<StringRef> Items;
     List.split(Items, ',');
     StringRef First;
     for (auto Item : Items) {
       auto [Name, Type] = Item.trim().split(":_(");
-      require(Type.consume_back(")"), "expected typed register");
+      if (Side && Target == "aarch64-unknown-linux-gnu generic ieee-preserve" &&
+          Type.empty()) {
+        auto [Reg, Class] = Item.trim().split(':');
+        require(Class == "fpr64" || Class == "gpr64all" || Class == "fpr32" ||
+                    Class == "gpr32all",
+                "expected AArch64 scalar register class");
+        if (Class.starts_with("gpr") && Opcode != "COPY")
+          unsupportedRewrite("expected a GPR copy");
+        Selected = true;
+        Name = Reg;
+        Type = Class.contains("64") ? "i64" : "i32";
+      } else {
+        require(Type.consume_back(")"), "expected typed register");
+      }
       declare(Name, Type, Side, Input);
       if (!Input) {
         if (First.empty()) {
@@ -265,7 +279,7 @@ struct Rewrite {
       Frozen |= Opcode == "G_FREEZE";
       Part.InsertsElement |= Opcode == "G_INSERT_VECTOR_ELT";
       uses(RHS, Side, false);
-      declarations(LHS, Side, false);
+      declarations(LHS, Side, false, Opcode);
       Part.Body += ("    " + Line + "\n").str();
     }
     require(Side && Sides[0].Outputs.size() == Sides[1].Outputs.size(),
@@ -2133,6 +2147,53 @@ static O importAArch64(const Options &Opt, StringRef Text, bool Reverse) {
   return std::move(*Store);
 }
 
+// Materialize the GPR interface of a scalar selection fragment. Let LLVM
+// resolve the classes and opcode, then check each operand and returned byte
+// with the same transfer model as a complete register-bank selection.
+static O importSelection(const Options &Opt, const Rewrite &Rule,
+                         bool Reverse) {
+  const auto &Source = Rule.Sides[0];
+  if (!Rule.Conditions.empty() || Rule.Inputs.empty() ||
+      Rule.Inputs.size() > 3 || Source.Returns.size() != 1 ||
+      (Source.Outputs.front() != "i64" && Source.Outputs.front() != "i32"))
+    unsupportedRewrite("unsupported scalar selection interface");
+  auto Type = Source.Outputs.front();
+  bool Wide = Type == "i64";
+  StringRef Class = Wide ? ":gpr64all" : ":gpr32all";
+  StringRef Bank = Wide ? ":gpr(i64)" : ":gpr(i32)";
+  SmallVector<std::string> Live;
+  for (auto [I, Name] : llvm::enumerate(Rule.Inputs)) {
+    if (Source.Types.at(Name) != Type)
+      unsupportedRewrite("mixed scalar selection types");
+    Live.push_back((Wide ? "$x" : "$w") + utostr(I));
+  }
+  std::string Text = "banks aarch64\n";
+  for (auto [I, Side] : llvm::enumerate(Rule.Sides)) {
+    if (I)
+      Text += "=>\n";
+    Text += "bb.0:\nliveins: " + join(Live, ", ") + "\n";
+    for (auto [Name, Reg] : llvm::zip_equal(Rule.Inputs, Live))
+      Text += (Name + (I ? Class : Bank) + " = COPY " + Reg + "\n").str();
+    if (I) {
+      Text += Side.Body;
+    } else {
+      StringRef Body = Side.Body;
+      auto [Def, Rest] = Body.split(":_(");
+      require(!Rest.empty() && Def.trim() == Side.Returns.front() &&
+                  Rest.trim().count('\n') == 0,
+              "expected one generic result");
+      Text += (Def + ":gpr(" + Rest).str();
+    }
+    Text += (Live.front() + " = COPY " + Side.Returns.front() +
+             "\nRET_ReallyLR implicit " + Live.front() + "\n")
+                .str();
+  }
+  auto Binding = importAArch64(Opt, Text, Reverse);
+  if (object(Binding, "dag").getString("model") != "neonTransfer")
+    unsupportedRewrite("expected scalar NEON transfer");
+  return Binding;
+}
+
 O bindRewrite(const Options &Opt, StringRef Text, bool Reverse) {
   require(Text.size() <= 262144 && !Text.contains('\0'),
           "invalid rewrite size or encoding");
@@ -2148,6 +2209,8 @@ O bindRewrite(const Options &Opt, StringRef Text, bool Reverse) {
   auto Expanded = expandLiterals(Text, Facts);
   Rewrite Rule(Expanded);
   Rule.Conditions.append(Facts);
+  if (Rule.Selected)
+    return importSelection(Opt, Rule, Reverse);
   bool GFX1100 = Rule.Target == "amdgcn-amd-amdhsa gfx1100 ieee-preserve";
   bool Arm = Rule.Target == "aarch64-unknown-linux-gnu generic ieee-preserve";
   bool BFloatResult = Rule.Sides[0].Outputs.size() == 1 &&
