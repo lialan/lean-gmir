@@ -178,9 +178,13 @@ V program(const Graph &g, const std::map<std::string, unsigned> &entry,
         unsigned Result = num(obj(ops[Slot]), "vreg");
         auto Shape = Shapes.at(Result);
         reg.emplace(Result, insts.size());
-        if (Shapes.at(Src).Count == 1) {
+        if (Shapes.at(Src).Count == 1 || width.at(Src) > Shape.Width) {
+          // Split each lane independently, low word first.
+          unsigned Words = width.at(Src) / Shape.Width;
+          unsigned Lane = reg.at(Src) + Slot / Words;
           insts.push_back(A{i, Shape.Width, insts.size(), "G_UNMERGE_VALUES",
-                            A{V(A{"read", width.at(Src), reg.at(Src)})}, Slot});
+                            A{V(A{"read", width.at(Src), Lane})},
+                            Slot % Words});
           continue;
         }
         unsigned Base = reg.at(Src) + Slot * Shape.Count;
@@ -387,6 +391,8 @@ V program(const Graph &g, const std::map<std::string, unsigned> &entry,
       continue;
     }
     auto Opcode = scalarOp(g, i);
+    if (Opcode == "G_FCONSTANT")
+      Opcode = "G_CONSTANT";
     if (Opcode == "G_INTRINSIC") {
       if (obj(ops[1]).getString("intrinsic") == "llvm.amdgcn.workitem.id.x") {
         const auto &X = object(object(g.facts, "amdgpu"), "workitemX");
@@ -654,6 +660,8 @@ void emitInstruction(raw_ostream &s, const A &mi) {
     s << ".funnelShift " << (op == "G_FSHL" ? "true" : "false");
   else if (op == "G_FNEG" || op == "G_FABS")
     s << ".fpSign " << (op == "G_FNEG" ? "true" : "false");
+  else if (op == "G_FLDEXP")
+    s << ".ldexp";
   else if (op == "G_FCOPYSIGN")
     s << ".copySign";
   else if (op == "G_SELECT")

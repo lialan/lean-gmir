@@ -481,6 +481,7 @@ void emitValid(raw_ostream &S, const O &Dag, bool Coins) {
   S << " [*, Refines, ";
   if (Scale)
     S << "FloatingFold.sextExponent, FloatingFold.truncExponent, "
+         "-BitVec.toInt_setWidth, FloatingFold.ldexpNarrow, "
          "BitVec.toInt_signExtend_of_le, ";
   if (Sign)
     S << "FPBits.signOp, ";

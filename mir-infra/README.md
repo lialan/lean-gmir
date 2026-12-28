@@ -725,6 +725,12 @@ instructions the renderer breaks the common parts into blocks of at most
 and time limits still apply. The test suite exercises the 5,000-step
 chain in each half. The optional 50,000-step stress case exceeds the limit.
 
+AMDGPU `G_FLDEXP` requires IEEE mode and preserved input and output
+denormals at the operand precision. The legalizer proof checks signed
+exponent clamping before narrowing. For padded three-lane returns the
+source can reuse a target padding choice only through a checked choice
+plan covering all returned bits.
+
 For little-endian bitcasts between fixed vectors and scalars, the DAG
 and the program split or merge only lanes with overlapping bits. A poison
 input affects each result lane it contributes to. On AMDGPU a register-only

@@ -3,6 +3,7 @@
 #include "llvm/ADT/APInt.h"
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/CodeGen/MachineMemOperand.h"
+#include "llvm/CodeGen/MachineOperand.h"
 #include "llvm/IR/IntrinsicsAMDGPU.h"
 #include <array>
 #include <optional>
@@ -74,7 +75,7 @@ struct Scalar {
   bool gpu = false, choice = false, memory = false;
   bool FixChoices = false, PairedChoices = false;
   bool NopExit = false;
-  A CoinWidths;
+  A CoinWidths, PickWidths;
   bool Reads = false, FinalStore = false, OneSidedRead = false;
   bool Mixed = false;
   bool LoadChoice = false, SignWitness = false, RepeatedRead = false;
@@ -490,7 +491,9 @@ struct Scalar {
                    !num(o, "targetFlags")) {
           continue;
         } else if (num(o, "targetFlags") ||
-                   (n.op != "G_CONSTANT" && n.op != "G_ICMP") || j != 1)
+                   (n.op != "G_CONSTANT" && n.op != "G_FCONSTANT" &&
+                    n.op != "G_ICMP") ||
+                   j != 1)
           return fail("non-register");
       }
       if (Site) {
@@ -531,11 +534,15 @@ struct Scalar {
             // the high bits. Keep these separate from physical live-ins.
             unsigned W = width[d];
             bool Coined = PairedChoices && !old;
-            V Coin = A{"in", inputs.size() + CoinWidths.size(), W};
-            if (Coined)
-              CoinWidths.push_back(W);
+            // Match independent source picks to target picks in order.
+            // The plan must prove that each reused target coin is defined.
+            bool SourcePick = PairedChoices && old && pick;
+            auto &Widths = SourcePick ? PickWidths : CoinWidths;
+            V Coin = A{"in", inputs.size() + Widths.size(), W};
+            if (Coined || SourcePick)
+              Widths.push_back(W);
             if (pick) {
-              if (Coined)
+              if (Coined || SourcePick)
                 Lanes.push_back(std::move(Coin));
               else
                 Lanes.push_back(A{"lit", W, std::string((W + 3) / 4, '0')});
@@ -1049,10 +1056,14 @@ struct Scalar {
         // Split consecutive lanes directly. Packing first would spread a
         // single poison lane to every result of the unmerge.
         unsigned Src = num(obj(a.back()), "vreg"), Parts = a.size() - 1;
-        if (Parts < 2 || !values.count(Src) || width[Src] != w ||
-            Shapes.at(Src).Count != Parts * Count || !SameElementType(Src))
+        unsigned Bits = width.at(Src);
+        if (Parts < 2 || !values.count(Src) || Bits % w ||
+            Shapes.at(Src).Count * (Bits / w) != Parts * Count ||
+            !SameElementType(Src) ||
+            (Bits != w && (pointers.count(Src) || Count != 1 ||
+                           !StringRef(str(f, "layout")).starts_with("e-"))))
           return fail("vector unmerge shape");
-        const auto &Lanes = arr(arr(values.at(Src))[1]);
+        auto Lanes = regroupLanes(nodes, arr(arr(values.at(Src))[1]), Bits, w);
         for (unsigned J = 0; J < Parts; ++J) {
           auto Dst = obj(a[J]).getInteger("vreg");
           if (!Dst || (J && *Dst == d) || values.count(*Dst) ||
@@ -1143,8 +1154,12 @@ struct Scalar {
           Lanes.push_back(A{"in", ports.at(Name), w});
         }
         ref = Count == 1 ? Lanes[0] : V(A{"lanes", std::move(Lanes)});
-      } else if (Count == 1 && n.constant && a.size() == 2 && x.get("bits") &&
-                 num(x, "kind") == 2 && num(x, "width") == w) {
+      } else if (Count == 1 && a.size() == 2 && x.get("bits") &&
+                 num(x, "width") == w &&
+                 ((n.constant &&
+                   num(x, "kind") == MachineOperand::MO_CImmediate) ||
+                  (n.op == "G_FCONSTANT" && IEEERegisters.count(d) &&
+                   num(x, "kind") == MachineOperand::MO_FPImmediate))) {
         auto bits = str(x, "bits");
         if (bits.empty() || bits.size() > (w + 3) / 4 ||
             !llvm::all_of(bits, [](char c) { return isHexDigit(c); }) ||
@@ -1189,7 +1204,18 @@ struct Scalar {
         auto IsFPWidth = [](unsigned Width) {
           return Width == 16 || Width == 32 || Width == 64;
         };
-        if ((Sign || CopySign) && !IsFPWidth(w))
+        bool Scale = n.op == "G_FLDEXP";
+        if (Scale) {
+          const auto *Mode = f.getObject("amdgpu");
+          if (!gpu || snapshotVersion(f) < 13 || !Mode ||
+              !flag(*Mode, "ieee") ||
+              Mode->getString(w == 32 ? "fp32Input" : "fp64FP16Input") !=
+                  "ieee" ||
+              Mode->getString(w == 32 ? "fp32Output" : "fp64FP16Output") !=
+                  "ieee")
+            return fail("requires IEEE ldexp with preserved denormals");
+        }
+        if ((Sign || CopySign || Scale) && !IsFPWidth(w))
           return fail("unsupported floating width");
         bool Median = gpu && (w == 16 || w == 32) &&
                       (n.op == "G_AMDGPU_SMED3" || n.op == "G_AMDGPU_UMED3");
@@ -1199,8 +1225,8 @@ struct Scalar {
              (n.op == "G_ASSERT_ALIGN" ? Log2_64(bits) > w : bits >= w)))
           return fail("in-register width");
         if (!(compare || select || funnel || extract || shift || inreg ||
-              copy || Truncate || Extend || Median || Sign || CopySign || Div ||
-              n.op == "G_PTR_ADD" || binary.count(n.op)) ||
+              copy || Truncate || Extend || Median || Sign || CopySign ||
+              Scale || Div || n.op == "G_PTR_ADD" || binary.count(n.op)) ||
             a.size() != (compare || select || funnel || extract || Median ? 4
                          : Truncate || Extend || copy || Sign ? 2
                                                               : 3) ||
@@ -1218,6 +1244,10 @@ struct Scalar {
           if (!v.get("vreg"))
             return fail("source");
           unsigned r = num(v, "vreg");
+          if (Scale &&
+              (!IEEERegisters.count(d) ||
+               (k == 1 ? !IEEERegisters.count(r) : !IntegerOperands.count(r))))
+            return fail("requires floating value and integer exponent");
           // Class tests distinguish IEEE half from bfloat16. Width alone
           // cannot establish the exponent layout of a sign operand.
           if (StringRef(op).ends_with("!nnan") &&
@@ -1236,6 +1266,7 @@ struct Scalar {
                 : Extend             ? width[r] < w
                 : compare            ? width[r] == firstWidth
                 : select && k == 1   ? width[r] == 1
+                : Scale && k == 2    ? width[r] > 0
                 : CopySign && k == 2 ? IsFPWidth(width[r])
                 : extract && k > 1   ? width[r] > 0
                 : (shift && k == 2) || (funnel && k == 3) ? width[r] > 0
@@ -1493,13 +1524,13 @@ V bindGMIR(const Pair &p, const O &analysis, O &Location, StringRef Profile,
         return N.op == "G_ANYEXT" || N.op == "G_IMPLICIT_DEF";
       });
     };
-    // Multiple returned vector extensions can choose their high bits on
+    // Vector extensions and undef padding can introduce choices on
     // both sides. Preserve the existing single-site scalar cut.
     bool Vector = llvm::any_of(array(f, "vregs"), [](const V &Reg) {
       return obj(Reg).getString("llt").value_or("").starts_with("<");
     });
     bool Before = HasSite(old), After = HasSite(now);
-    s.PairedChoices = Vector && AnyExt && Before && After;
+    s.PairedChoices = Vector && Before && After;
     s.FixChoices = Before != After || s.PairedChoices;
     for (auto *G : {&old, &now})
       for (const auto &N : G->nodes)
@@ -1568,6 +1599,8 @@ V bindGMIR(const Pair &p, const O &analysis, O &Location, StringRef Profile,
       Locate(OldOK ? now : old, *s.CurrentMI);
     return gap(s.error);
   }
+  if (!s.PickWidths.empty() && (AnyExt || s.PickWidths != s.CoinWidths))
+    return gap("incompatible choice sites");
   if (left != right || x.size() != y.size())
     return gap("return register");
   auto AttachWorkitem = [&](O &Binding) {

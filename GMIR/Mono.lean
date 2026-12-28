@@ -140,7 +140,7 @@ def Expr.monoOn (ok : Nat → Nat → Bool) : {w : Nat} → Expr w → Bool
   | _, .wrapped _ x y => x.monoOn ok && y.monoOn ok
   | _, .carryLow _ x y z => x.monoOn ok && y.monoOn ok && z.monoOn ok
   | _, .carryOut _ x y z => x.monoOn ok && y.monoOn ok && z.monoOn ok
-  | _, .copySign x y => x.monoOn ok && y.monoOn ok
+  | _, .ldexp x y | _, .copySign x y => x.monoOn ok && y.monoOn ok
   | _, .fpClass _ x => x.monoOn ok
   | _, .fcmp _ x y => x.monoOn ok && y.monoOn ok
   | _, .fromFPSat _ x => x.monoOn ok
@@ -319,6 +319,11 @@ theorem Expr.eval_mono : {w : Nat} → (x : Expr w) → x.monoOn ok = true →
     exact mono3 (f := fun u v c => (op.eval u v c).2) (fun v c => by simp only [Carry.eval_poison1])
       (fun u c => by simp only [Carry.eval_poison2]) (fun u v => by simp only [Carry.eval_poison3])
       (Expr.eval_mono x m.1.1) (Expr.eval_mono y m.1.2) (Expr.eval_mono z m.2)
+  | _, .ldexp x y, m => by
+    simp only [Expr.monoOn, Bool.and_eq_true] at m
+    rcases refines_iff.mp (Expr.eval_mono x m.1) with a | a <;>
+      rcases refines_iff.mp (Expr.eval_mono y m.2) with b | b <;>
+      simp only [Expr.eval, a, b] <;> first | exact .refl _ | trivial | (cases x.eval e' <;> trivial)
   | _, .copySign x y, m => by
     simp only [Expr.monoOn, Bool.and_eq_true] at m
     simp only [Expr.eval]
@@ -348,7 +353,7 @@ theorem Expr.eval_mono : {w : Nat} → (x : Expr w) → x.monoOn ok = true →
     simp only [Expr.eval]
     exact mono1 rfl (Expr.eval_mono x m)
   | _, .within .., m | _, .mulLow .., m | _, .maskedField .., m
-  | _, .frexpMant .., m | _, .frexpExp .., m | _, .ldexp .., m
+  | _, .frexpMant .., m | _, .frexpExp .., m
   | _, .classMask .., m | _, .fraction .., m | _, .exponent .., m | _, .scaledNibble .., m
   | _, .fpResize .., m => by
     simp [Expr.monoOn] at m
@@ -406,6 +411,7 @@ theorem Expr.traps_mono : {w : Nat} → (x : Expr w) → x.monoOn ok = true →
     simp only [Expr.monoOn, Bool.and_eq_true] at m
     simp only [Expr.traps] at t ⊢
     exact Expr.traps_mono x m.2 t
+  | _, .ldexp .., _, _
   | _, .input _, _, _ | _, .lit _, _, _ | _, .bin .., _, _ | _, .orc _, _, _
   | _, .rotateBy .., _, _ | _, .shlSat .., _, _ | _, .cmp3 .., _, _ | _, .shl .., _, _
   | _, .lshr .., _, _ | _, .ashr .., _, _ | _, .sextInReg .., _, _ | _, .resize .., _, _
@@ -418,7 +424,7 @@ theorem Expr.traps_mono : {w : Nat} → (x : Expr w) → x.monoOn ok = true →
   | _, .fromFP .., _, _ | _, .toFP .., _, _ => rfl
   | _, .within .., m, _ | _, .mulLow .., m, _
   | _, .maskedField .., m, _ | _, .classMask .., m, _ | _, .fraction .., m, _
-  | _, .frexpMant .., m, _ | _, .frexpExp .., m, _ | _, .ldexp .., m, _
+  | _, .frexpMant .., m, _ | _, .frexpExp .., m, _
   | _, .exponent .., m, _ | _, .scaledNibble .., m, _
   | _, .fpResize .., m, _ => by
     simp [Expr.monoOn] at m

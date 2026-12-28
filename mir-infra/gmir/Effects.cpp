@@ -309,8 +309,7 @@ static SmallVector<ReturnedExtension> returnedExtensions(const O &Stream) {
 // A widened result can supply all the bits of a returned ANYEXT. The
 // plan owes a refinement of the low bits as well as the full observation.
 // Lean reconstructs both obligations from the original instruction streams.
-static void emitReturnExtension(raw_ostream &S, const O &Binding,
-                                unsigned Kill) {
+static void emitChoicePlan(raw_ostream &S, const O &Binding, unsigned Kill) {
   const auto &Old = obj(array(Binding, "effects")[0]);
   auto Sites = returnedExtensions(Old);
   const auto &Dag = object(Binding, "dag");
@@ -318,7 +317,8 @@ static void emitReturnExtension(raw_ostream &S, const O &Binding,
   const auto &Inputs = array(Dag, "inputs");
   const auto &Widths = array(Binding, "widths");
   A Nodes(array(Dag, "nodes")), Claims;
-  bool Paired = Binding.getString("fixExtensions") == "paired";
+  bool Picks = Binding.getString("fixChoices") == "paired";
+  bool Paired = Picks || Binding.getString("fixExtensions") == "paired";
   if (Paired) {
     const auto &New = obj(array(Binding, "effects")[1]);
     S << "def target := afterSites.map fun i => (i, match i with\n";
@@ -349,8 +349,18 @@ static void emitReturnExtension(raw_ostream &S, const O &Binding,
                               A{Root[1]});
     Claims.push_back(A{Low, Trunc});
   }
+  // Mirror Planned.owed for each source pick. The guard establishes
+  // that the target coin is a value even when all live-ins are poison.
+  if (Picks) {
+    for (unsigned I = Widths.size(); I < Inputs.size(); ++I) {
+      unsigned W = integer(Inputs[I]);
+      V Zero = A{"lit", W, std::string((W + 3) / 4, '0')};
+      auto Masked = appendScalar(Nodes, "G_AND", A{W}, A{A{"in", I, W}, Zero});
+      Claims.push_back(A{Zero, std::move(Masked)});
+    }
+  }
   for (const auto &Pair : Outputs)
-    Claims.push_back(A{arr(Pair)[1], arr(Pair)[1]});
+    Claims.push_back(A{arr(Pair)[Picks ? 0 : 1], arr(Pair)[1]});
   auto Plan = Canonical{Nodes}.dag(Inputs, Claims);
   V Guard = nullptr;
   for (unsigned I = Inputs.size(); I-- > Widths.size();) {
@@ -368,6 +378,15 @@ static void emitReturnExtension(raw_ostream &S, const O &Binding,
     S << "  | .anyext v w " << (*Site)[2] << " r => some (.anyext v w "
       << (*Site)[2] << " r (symExec after (fun _ j => .input j) w " << Location
       << ") 0)\n";
+  if (Picks) {
+    unsigned I = 0;
+    for (const auto &Item : array(Old, "insts")) {
+      const auto &MI = arr(Item);
+      if (MI[3] == "G_IMPLICIT_DEF")
+        S << "  | .pick w " << MI[2] << " => some (.pick w " << MI[2]
+          << " (.input " << first + 512 + I++ << "))\n";
+    }
+  }
   S << R"(  | .det i => some (.det i)
   | _ => none
 def planned := (beforeSites.mapM plan).get (by decide +kernel)
@@ -392,7 +411,8 @@ static bool emitFixedProof(raw_ostream &S, const O &Binding, bool Negative) {
   bool SourceChoice = llvm::any_of(Before, [](const V &I) {
     return arr(I)[3] == "G_ANYEXT" || arr(I)[3] == "G_IMPLICIT_DEF";
   });
-  bool Paired = Binding.getString("fixExtensions") == "paired";
+  bool Picks = Binding.getString("fixChoices") == "paired";
+  bool Paired = Picks || Binding.getString("fixExtensions") == "paired";
   if (SourceChoice && Negative && !Paired &&
       Binding.getString("fixExtensions") != "return")
     return false;
@@ -527,7 +547,7 @@ theorem verified : ChoiceValid (before.map ChoiceInst.det) afterSites ins outs :
     return true;
   }
   if (Paired || Binding.getString("fixExtensions") == "return") {
-    emitReturnExtension(S, Binding, Kill);
+    emitChoicePlan(S, Binding, Kill);
     return true;
   }
   S << R"(def fixes := beforeSites.map fun i => match i with
@@ -1406,9 +1426,12 @@ V effectBinding(bool choice, A &streams, const A &inputs, const A &widths,
       });
     };
     if ((HasPick(l) || hasAnyExt(l)) && (HasPick(r) || hasAnyExt(r))) {
-      if (HasPick(l) || returnedExtensions(l).empty())
+      if (HasPick(l) && !hasAnyExt(l) && !hasAnyExt(r))
+        b["fixChoices"] = "paired";
+      else if (!HasPick(l) && !returnedExtensions(l).empty())
+        b["fixExtensions"] = "paired";
+      else
         return nullptr;
-      b["fixExtensions"] = "paired";
     } else if (HasPick(l) || HasPick(r)) {
       b["fixChoices"] = "zero";
     } else {

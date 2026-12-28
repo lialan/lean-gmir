@@ -50,7 +50,7 @@ theorem frexpChoice {w mid dst : Nat} (hw : w = 16 ∨ w = 32 ∨ w = 64)
     frexpResult x mant payload (choice.signExtend dst) =
       Prod.map id (BitVec.signExtend dst) (frexpResult x mant payload choice) := by
   simp only [frexpResult, Prod.map, id_eq]
-  by_cases h : infinity w ≤ FPBits.magnitude x <;> simp only [h, if_true, if_false]
+  by_cases h : infinity w ≤ FPBits.magnitude x <;> simp only [h, ite_true, ite_false]
   exact frexpResize w mid dst hw hm x _
 
 theorem sextExponent {w mid dst : Nat} (x : BitVec w)
@@ -69,4 +69,28 @@ theorem extendScale (w k dst : Nat) (hk : k ≤ dst) (x : BitVec w) (e : BitVec 
     ldexp 0 x (e.signExtend dst).toInt = ldexp 0 x e.toInt := by
   rw [BitVec.toInt_signExtend_of_le hk]
 
+/-- The model saturates the magnitude of the shift at 4096. Bounding
+    the signed exponent to the i16 range leaves both the shift and sign intact. -/
+private theorem ldexpClamp (rm : Nat) (x : BitVec w) (e : Int) :
+    ldexp rm x (max (-32768) (min 32767 e)) = ldexp rm x e := by
+  have mag : min 4096 (max (-32768) (min 32767 e)).natAbs = min 4096 e.natAbs := by omega
+  have sign : max (-32768) (min 32767 e) < 0 ↔ e < 0 := by omega
+  simp only [ldexp, mag, sign]
+
+theorem ldexpNarrow (rm : Nat) (x : BitVec w) (e : BitVec 32) :
+    ldexp rm x ((if (if e.slt 0xffff8000#32 then 0xffff8000#32 else e).slt 32767#32 then
+      (if e.slt 0xffff8000#32 then 0xffff8000#32 else e) else 32767#32).setWidth 16).toInt =
+      ldexp rm x e.toInt := by
+  rw [← ldexpClamp rm x e.toInt]
+  congr 1
+  simp only [BitVec.slt, decide_eq_true_eq]
+  split
+  · simp_all
+    omega
+  · simp only [BitVec.reduceToInt] at *
+    split
+    · rw [← BitVec.signExtend_eq_setWidth_of_le _ (by decide), BitVec.toInt_signExtend_eq_toInt_bmod_of_le _ (by decide),
+        Int.bmod_eq_of_le] <;> omega
+    · simp
+      omega
 end GMIR.FloatingFold
