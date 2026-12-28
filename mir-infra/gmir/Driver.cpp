@@ -265,13 +265,22 @@ struct Session {
                   str(obj(Saved), "rewriteHash") == sha(Text) &&
                   field(obj(Saved), "model") == Model,
               "rewrite binding, source or model mismatch");
-    O Row{
-        {"scope", "Rewrite"},
-        {"direction", Reverse ? "old_refines_new" : "new_refines_old"},
-        {"assumptions",
-         O{{"inputs", field(Binding, "inputs")},
-           {"guard", field(Dag, "guard")},
-           {"scope", "Input facts are assumed. LLVM analysis is unchecked."}}}};
+    O Row;
+    if (Dag.get("mir")) {
+      // A policy can even prove why selection must reject a mask. It makes
+      // no machine-program refinement claim.
+      Row = O{{"scope", "Policy"},
+              {"model", field(Dag, "model")},
+              {"direction", "forward"}};
+    } else {
+      Row = O{{"scope", "Rewrite"},
+              {"direction", Reverse ? "old_refines_new" : "new_refines_old"},
+              {"assumptions",
+               O{{"inputs", field(Binding, "inputs")},
+                 {"guard", field(Dag, "guard")},
+                 {"scope",
+                  "Input facts are assumed. LLVM analysis is unchecked."}}}};
+    }
     if (auto *Layout = Binding.get("layout"))
       Row["layout"] = *Layout;
     // A certificate selects a theorem, never a program to execute. Regenerate
@@ -389,14 +398,22 @@ struct Session {
                 bool Explain) {
     if (!Equiv)
       return rewriteDirection(Text, false, Saved, Certificate, Explain);
+    bool Policy = Text.ltrim().starts_with("policy ");
     const bool Replay = Saved != V(nullptr);
     O Pair{{"format", "NativeEquivalence/v1"}, {"rewrite", Text}};
-    O Row{{"scope", "Rewrite"}, {"goal", "equivalence"}};
+    O Row{{"scope", Policy ? "Policy" : "Rewrite"}, {"goal", "equivalence"}};
     bool Checked = false, Refuted = false, Unknown = false;
     for (bool Reverse : {false, true}) {
       StringRef Name = Reverse ? "reverse" : "forward";
       const V Empty(nullptr);
       const auto &Proof = Replay ? field(obj(Saved), Name) : Empty;
+      if (Policy && Reverse) {
+        Row[Name] = O{{"status", "UNSUPPORTED"},
+                      {"direction", "reverse"},
+                      {"reason", "directional policy projection"}};
+        Pair[Name] = nullptr;
+        continue;
+      }
       V Result(nullptr);
       // A missing direction makes no claim. Never repeat search on replay.
       O Side = Replay && Proof == Empty
@@ -408,7 +425,10 @@ struct Session {
       Row[Name] = std::move(Side);
       Pair[Name] = std::move(Result);
     }
-    const char *Status = Refuted ? "REFUTED" : Unknown ? "UNKNOWN" : "PROVED";
+    const char *Status = Policy    ? "UNSUPPORTED"
+                         : Refuted ? "REFUTED"
+                         : Unknown ? "UNKNOWN"
+                                   : "PROVED";
     Row["status"] = Status;
     Pair["status"] = Status;
     if (Checked)
@@ -624,8 +644,9 @@ struct Session {
     Verdict Summary;
     Summary.add(O{{str(Row, "status"), 1}});
     Row["summary"] = Summary.summary();
+    bool Unsupported = Row.getString("status") == "UNSUPPORTED";
     outs() << V(std::move(Row)) << '\n';
-    return opt.strict ? Summary.status() : 0;
+    return opt.strict || (!Replay && Unsupported) ? Summary.status() : 0;
   }
   V runOne() {
     auto &o = opt;

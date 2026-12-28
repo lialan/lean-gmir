@@ -57,6 +57,8 @@ static std::string rotateTerm(const O &Dag) {
 std::string closedRewriteTerm(const O &Dag) {
   if (Dag.get("fixedDivision"))
     return fixedDivisionTerm(Dag);
+  if (Dag.get("mir"))
+    return policyTerm(Dag);
   return rotateTerm(Dag);
 }
 } // namespace mir

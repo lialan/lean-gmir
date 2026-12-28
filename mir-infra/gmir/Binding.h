@@ -35,6 +35,8 @@ inline bool isFixedDivision(StringRef Op) {
   return Op == "G_SDIVFIX" || Op == "G_SDIVFIXSAT" || Op == "G_UDIVFIX" ||
          Op == "G_UDIVFIXSAT";
 }
+O bindPolicy(StringRef Text);
+std::string policyTerm(const O &Dag);
 std::string closedRewriteTerm(const O &Dag);
 std::string fixedDivisionTerm(const O &Dag);
 StringRef countKind(StringRef Op);

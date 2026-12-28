@@ -704,7 +704,6 @@ std::string leanSource(const O &Binding, bool Refute, const A *Witness) {
   if (Plan && Plan->getArray("segments"))
     return sequenceSource(Binding);
   auto &Dag = object(Plan ? *Plan : Binding, "dag");
-  auto &Inputs = array(Dag, "inputs");
   std::string source;
   raw_string_ostream s(source);
   bool GFX1100 =
@@ -762,6 +761,7 @@ set_option linter.unusedSimpArgs false
     s << R"(def sample (xs : List Nat) : Assignment := Id.run do
   let a := Assignment.empty
 )";
+    const auto &Inputs = array(Dag, "inputs");
     bool Guarded = array(Dag, "guard")[0] != "true";
     for (unsigned I = 0; I < Inputs.size(); ++I) {
       auto W = integer(Inputs[I]);
@@ -968,7 +968,7 @@ def laneInputs := rewrite.inputs.zipIdx.map fun (w,i) => bitsOf (witness.env.rea
   }
   auto *Programs = Binding.getArray("programs");
   if (Programs)
-    linkProgram(s, *Programs, Inputs, Refute, Plan,
+    linkProgram(s, *Programs, array(Dag, "inputs"), Refute, Plan,
                 Binding.getObject("reverseDag"), Binding.getObject("wave"));
   unsigned Numbers = emitNumberChoices(s, Binding, Refute);
   unsigned Expansions = Programs ? emitExpansions(s, Binding, *Programs) : 0;

@@ -1787,6 +1787,11 @@ static O frozenRule(const A &Widths, const A &Roots) {
 O bindRewrite(const Options &Opt, StringRef Text, bool Reverse) {
   require(Text.size() <= 262144 && !Text.contains('\0'),
           "invalid rewrite size or encoding");
+  if (Text.ltrim().starts_with("policy ")) {
+    if (Reverse)
+      unsupportedRewrite("directional policy projection");
+    return bindPolicy(Text);
+  }
   SmallVector<StringRef> Facts;
   auto Expanded = expandLiterals(Text, Facts);
   Rewrite Rule(Expanded);
