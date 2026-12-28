@@ -302,6 +302,8 @@ V request(const Options &o) {
     }
   }
   require(diff || word(pass), "--pass required");
+  require(!o.FileDiff || diff || o.source.extension() == ".ll",
+          "--file-diff requires LLVM IR (.ll)");
   O Request{{"format", "CaptureRequest/v1"},
             {"mode", o.command},
             {"file", file},
@@ -328,8 +330,93 @@ V request(const Options &o) {
         o.Offline.Build.empty() ? "CaptureRequest/v4" : "OfflineRequest/v4";
     Request["semanticProfile"] = o.Profile;
   }
+  if (o.FileDiff) {
+    Request["format"] = "CaptureRequest/v5";
+    Request["fileDiff"] = true;
+  }
   return Request;
 }
+
+// Freeze both endpoints before LLVM import. For an IR input, regenerate
+// both stops on replay with the same basename and restricted RUN grammar.
+static std::set<std::string> prepareFileDiff(const Options &Opt, StringRef Pass,
+                                             const Strings &Flags,
+                                             bool FromIR) {
+  std::set<std::string> Completed;
+  auto Dir = Opt.tmp / "stops";
+  require(fs::create_directory(Dir), "file diff workspace");
+  auto Before = Dir / "before.mir", After = Dir / "after.mir";
+  auto Delta = Dir / "delta.json";
+  auto Rebuilt = Dir / "rebuilt.mir";
+  if (FromIR) {
+    for (StringRef Flag : Flags)
+      require(Flag.split('=').first != "-stop-before" &&
+                  Flag.split('=').first != "-stop-after",
+              "--file-diff selects both pass stops");
+    auto Source = Opt.replay ? Opt.out / "input.ll" : Opt.source;
+    auto IR = readFile(Source.native());
+    save(Dir / "input.ll", IR);
+    if (!Opt.replay)
+      save(Opt.out / "input.ll", IR);
+    auto Cwd = fs::current_path();
+    fs::current_path(Dir);
+    for (StringRef Side : {"before", "after"}) {
+      Strings Args = {(Opt.bin / "mir-llc").string()};
+      Args.insert(Args.end(), Flags.begin(), Flags.end());
+      Args.insert(Args.end(), {("-stop-" + Side + "=" + Pass).str(), "input.ll",
+                               "-o", (Side + ".mir").str()});
+      // LLVM can emit two identical files when the target never schedules
+      // the requested pass. Check the actual callbacks at both stops.
+      auto Trace = (Side + ".run").str();
+      require(!setenv("MIR_CAPTURE", Trace.c_str(), 1) &&
+                  !setenv("MIR_PASSES", "@trace", 1),
+              "capture environment");
+      int Status = execute(Args, {});
+      unsetenv("MIR_CAPTURE");
+      unsetenv("MIR_PASSES");
+      require(!Status, "LLVM stop-" + Side + " failed");
+      auto Events = decode(Trace);
+      require(str(Events.header, "inputHash") == sha(IR),
+              "stop source binding");
+      for (const auto &Event : Events.timeline) {
+        const auto &E = obj(Event);
+        if (str(E, "phase") != "exit" ||
+            (str(E, "id") != Pass && str(E, "canon") != Pass))
+          continue;
+        require(Side == "after" && Completed.insert(str(E, "fn")).second,
+                "ambiguous pass at LLVM stops");
+      }
+    }
+    fs::current_path(Cwd);
+    require(!Completed.empty(), "missing pass at LLVM stops");
+    // File deltas are canonical and require no alignment search.
+    require(!execute({(Opt.bin / "mir-check").string(), "diff-mir",
+                      Before.string(), After.string()},
+                     Delta),
+            "MIR file diff failed");
+  } else {
+    save(Before,
+         readFile((Opt.replay ? Opt.out / "input.mir" : Opt.source).native()));
+    save(After,
+         readFile((Opt.replay ? Opt.out / "right.mir" : Opt.other).native()));
+    Delta = Opt.replay ? Opt.out / "delta.json" : Opt.Delta;
+  }
+
+  auto Saved = Opt.out / "delta.json";
+  if (!Opt.replay)
+    save(Saved, readFile(Delta.native()));
+  else if (FromIR)
+    require(readFile(Delta.native()) == readFile(Saved.native()),
+            "MIR file diff replay mismatch");
+  require(!execute({(Opt.bin / "mir-check").string(), "apply-mir",
+                    Before.string(), Saved.string()},
+                   Rebuilt),
+          "invalid MIR file diff");
+  require(readFile(Rebuilt.native()) == readFile(After.native()),
+          "reconstructed MIR differs from new file");
+  return Completed;
+}
+
 Run capture(const Options &o, const O &req) {
   auto mode = str(req, "mode"), pass = str(req, "pass");
   bool diff = mode == "diff" || mode == "offline", file = flag(req, "file");
@@ -344,16 +431,23 @@ Run capture(const Options &o, const O &req) {
                 Profile == "machine",
             "invalid semantic profile");
   }
-  Schema += Explicit ? "/v4" : Limited ? "/v3" : Total ? "/v2" : "/v1";
+  bool FileDiff = req.get("fileDiff") && flag(req, "fileDiff");
+  Schema += FileDiff   ? "/v5"
+            : Explicit ? "/v4"
+            : Limited  ? "/v3"
+            : Total    ? "/v2"
+                       : "/v1";
   if (Limited) {
     unsigned Seconds = num(req, "leanSeconds");
     require(!flag(req, "diffOnly") && Seconds > 0 &&
                 Seconds < Options::MaxLeanSeconds,
             "invalid Lean budget");
   }
-  bool ValidRequest = str(req, "format") == Schema &&
-                      req.size() == 7u + Offline + Total + Limited + Explicit &&
-                      (!Offline || str(req, "build") == o.Offline.Build);
+  bool ValidRequest =
+      str(req, "format") == Schema &&
+      req.size() == 7u + Offline + Total + Limited + Explicit + FileDiff &&
+      (!FileDiff || (!Offline && (diff || !file))) &&
+      (!Offline || str(req, "build") == o.Offline.Build);
   require(ValidRequest && !(Total && flag(req, "diffOnly")) &&
               (mode == "diff" || flag(req, "forward")) &&
               (diff ? (file && pass == "@import" && str(req, "run") == "llc %s")
@@ -364,6 +458,13 @@ Run capture(const Options &o, const O &req) {
   bool CheckLog = !Input.Log.empty();
   std::string Dumps[2];
   auto flags = arguments(str(req, "run"), diff ? "none" : pass, file);
+  std::set<std::string> Completed;
+  if (FileDiff) {
+    Completed = prepareFileDiff(o, pass, flags, !diff);
+    diff = file = true;
+    pass = "@import";
+    flags = arguments("llc %s", "none", true);
+  }
   if (CheckLog)
     flags.push_back("-print-before=machineverifier");
   for (unsigned i = 0; i < (diff ? 2 : 1); i++) {
@@ -374,11 +475,16 @@ Run capture(const Options &o, const O &req) {
       path = o.source / (Input.Build + (i ? ".after.mir" : ".before.mir"));
       require(!fs::is_symlink(path), "offline snapshot is a link");
     }
+    if (FileDiff)
+      path = o.tmp / "stops" / (i ? "rebuilt.mir" : "before.mir");
     Diagnostic Context("capture", "LLVM_CAPTURE", path.native());
     Context.Fields["side"] = diff ? (i ? "new" : "old") : "input";
     Context.Fields["pass"] = pass;
     Context.Fields["run"] = str(req, "run");
     auto data = readFile(path.native());
+    if (FileDiff && o.replay)
+      require(data == readFile((o.out / input).native()),
+              "MIR file endpoint replay mismatch");
     if (mode == "offline")
       require(sha(data) == Input.Hashes[i], "offline snapshot digest");
     // The parser derives ModuleID and an omitted source_filename from argv.
@@ -455,6 +561,12 @@ Run capture(const Options &o, const O &req) {
       diff ? supplied(left, (o.out / "right.run").string()) : decode(left);
   require(!result.pairs.empty() || !result.Modules.empty(),
           "no requested invocation");
+  if (!Completed.empty()) {
+    for (const auto &P : result.pairs)
+      require(Completed.erase(str(P.identity, "fn")),
+              "missing function at LLVM stops");
+    require(Completed.empty(), "unpaired function at LLVM stops");
+  }
   if (CheckLog)
     checkOfflineLog(Input, Dumps, result);
   return result;

@@ -239,7 +239,13 @@ struct Session {
     auto r = capture(o, obj(req));
     if (obj(req).get("leanSeconds"))
       o.LeanSeconds = std::min(o.LeanSeconds, num(obj(req), "leanSeconds"));
-    bool diff = str(obj(req), "mode") != "pass";
+    bool FileDiff = obj(req).getBoolean("fileDiff").value_or(false);
+    bool FromIR = FileDiff && !flag(obj(req), "file");
+    bool diff = FileDiff || str(obj(req), "mode") != "pass";
+    if (FileDiff) {
+      expected.insert(o.out / "delta.json");
+      expected.insert(o.out / "input.mir");
+    }
     expected.insert(o.out /
                     (flag(obj(req), "file") ? "input.mir" : "input.ll"));
     expected.insert(o.out / "input.run");
@@ -278,6 +284,15 @@ struct Session {
       run["comparison"] = Comparison;
       run["build"] = Build;
     }
+    if (FileDiff) {
+      O Delta{{"sha256", sha(readFile((o.out / "delta.json").native()))},
+              {"byteExact", true}};
+      if (FromIR) {
+        Delta["inputSHA256"] = sha(readFile((o.out / "input.ll").native()));
+        Delta["pass"] = str(obj(req), "pass");
+      }
+      run["fileDiff"] = std::move(Delta);
+    }
     bool needsModel = false;
     A unchanged;
 
@@ -297,14 +312,16 @@ struct Session {
       Function = fn;
       O Location;
       auto Profile = obj(req).getString("semanticProfile").value_or("auto");
-      auto binding = bindGMIR(p, analysis, Location, Profile);
+      auto binding = bindGMIR(p, analysis, Location, Profile, FileDiff);
       auto kind = str(obj(binding), "kind");
       artifact(o, "binding-" + std::to_string(i) + ".json",
                bytes(binding) + "\n");
       if (kind == "UNSUPPORTED" || kind == "UNKNOWN") {
         bool Right = Location.getString("side") == "new";
         auto File = o.source;
-        if (o.replay)
+        if (FileDiff)
+          File = o.out / (Right ? "right.mir" : "input.mir");
+        else if (o.replay)
           File = o.out / (diff && Right            ? "right.mir"
                           : flag(obj(req), "file") ? "input.mir"
                                                    : "input.ll");
@@ -334,9 +351,10 @@ struct Session {
         continue;
       }
       O row{{"pairCheck", diff && !Logged ? "not-run" : "pass"},
-            {"captureSource", Logged ? "paired-replay"
-                              : diff ? "supplied"
-                                     : "native"},
+            {"captureSource", FromIR   ? "llvm-stops"
+                              : Logged ? "paired-replay"
+                              : diff   ? "supplied"
+                                       : "native"},
             {"comparison", Comparison},
             {"direction", "new_refines_old"},
             {"index", i},
@@ -459,6 +477,15 @@ struct Session {
         needsModel = true;
         auto &b = obj(binding);
         status = prove(b, row, i);
+        if (FileDiff) {
+          auto *Plan = b.getObject("slice");
+          if (Plan && Plan->getArray("segments")) {
+            row["proofPlan"] = "region-sequence";
+            row["segments"] = array(*Plan, "segments").size();
+          } else {
+            row["proofPlan"] = Plan ? "single-region" : "whole-program";
+          }
+        }
         row["semanticKey"] = sha(
             bytes(A{field(b, "profile"), field(b, "entry"), field(b, "exit"),
                     field(b, "direction"), field(b, "dag")}));
@@ -774,7 +801,10 @@ struct Session {
 int mainImpl(int argc, char **argv) {
   require(argc >= 3, "pass|diff|replay");
   Options o;
-  o.bin = fs::canonical(argv[0]).parent_path();
+  auto Executable =
+      sys::fs::getMainExecutable(argv[0], reinterpret_cast<void *>(&mainImpl));
+  require(!Executable.empty(), "cannot locate native executable");
+  o.bin = fs::path(Executable).parent_path();
   o.root = o.bin.parent_path().parent_path();
   o.command = argv[1];
   o.replay = o.command == "replay";
@@ -794,7 +824,14 @@ int mainImpl(int argc, char **argv) {
       o.strict = true;
     else if (arg == "--diff-only")
       o.diffOnly = true;
-    else if (arg == "--pass")
+    else if (arg == "--file-diff") {
+      require(o.command == "pass" && !o.FileDiff, "--file-diff requires pass");
+      o.FileDiff = true;
+    } else if (arg == "--delta") {
+      require(o.command == "diff" && !o.FileDiff, "--delta requires diff");
+      o.FileDiff = true;
+      o.Delta = fs::absolute(next());
+    } else if (arg == "--pass")
       o.pass = next();
     else if (arg == "--run")
       o.run = next();

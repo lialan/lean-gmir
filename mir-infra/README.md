@@ -505,6 +505,61 @@ unsupported options fail closed. `GMIR_MIR_ENGINE=paired` selects the old
 implementation for comparisons and old evidence. Existing standalone rewrite,
 PR and ValueTracking commands retain their own routes.
 
+### Prove a MIR file diff from LLVM IR
+
+Use `--file-diff` to stop LLVM on both sides of a machine pass.
+This example checks two legalization regions in one function.
+
+```sh
+gm=.lake/build/bin/gmir
+"$gm" pass mir-infra/tests/file-diff.ll --pass legalizer --file-diff \
+  --strict-ci --output legalized
+"$gm" replay --strict --evidence legalized
+```
+
+The driver checks the pass callbacks for the two separate invocations.
+It records `captureSource: llvm-stops` and leaves the same-invocation
+`pairCheck` at `not-run`.
+Use a RUN line without stop options, or provide one with `--run`.
+Strict replay regenerates both MIR files and the canonical delta from
+`input.ll` with the pinned compiler.
+
+For a saved `mir diff-mir` delta, supply both endpoints for comparison.
+This example requests both proof directions.
+
+```sh
+"$gm" diff legalized/input.mir legalized/right.mir --delta legalized/delta.json \
+  --strict-ci --output compared
+"$gm" replay --strict --evidence compared
+```
+
+Both routes require `mir-check apply-mir` to reproduce the new file
+byte for byte before LLVM imports the old and reconstructed functions.
+Inspect `delta.json` for the file edits and `machine.json` for the SSA
+regions derived from the imported endpoints. In the example, the seven
+edits include register declarations and a property change. The two
+value rewrites in `binding-0.json` replace truncation and zero extension
+with masks of 255 and 65535. In `claim-0.lean`, the first result feeds
+the second rewrite through an unchanged addition.
+
+The scalar proof plan `region-sequence` checks each closed rewrite and
+composes it with the unchanged instructions and return in Lean.
+Only the resulting function theorem establishes refinement.
+A local counterexample can disappear at a later use.
+For example, changing the first mask to 65791 preserves bit 16,
+which the second mask discards after the addition.
+The first region is refuted and the function remains `UNKNOWN` unless
+Lean checks a complete proof or a function counterexample.
+For small functions without separable cuts, `whole-program` checks the
+complete computation directly.
+Review the scope, direction and verdict for each function.
+For example, the pinned AArch64 `shift-logic.ll` with
+`--run 'llc -mtriple=aarch64-linux-gnu -global-isel -global-isel-abort=1 %s'`
+at the legalizer includes both composed proofs and unsupported functions.
+Strict CI reports `PARTIAL` and exits with code 6.
+
+### Capture and replay constraints
+
 The native driver runs local llc RUN lines using a restricted argument list,
 with no shell evaluation. FileCheck is run separately by the test suite.
 `--llc` must identify the local `mir-llc`. `--diff-only` skips Lean entirely.

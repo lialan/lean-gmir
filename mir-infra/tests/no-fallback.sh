@@ -19,9 +19,17 @@ done
 PATH=/missing "$gm" pass "$sample" --pass legalizer --diff-only --output evidence >result
 grep -q '"engine":"llvm-cpp"' result
 grep -q '"GMIR_CHANGE":2' result
+PATH=/missing "$gm" pass "$sample" --pass legalizer --file-diff --diff-only --output stops >delta
+grep -q '"GMIR_CHANGE":2' delta
+grep -q '"byteExact":true' delta
 mv .build/mir/mir disabled-search
+PATH=/missing "$gm" replay --strict --evidence stops >reconstructed
+grep -q '"status":"ACCEPTED"' reconstructed
+grep -q '"libraryChecks":0' reconstructed
 PATH=/missing "$gm" replay --strict --evidence evidence >checked
 grep -q '"status":"ACCEPTED"' checked
+PATH="$PWD/.build/mir" gmir-native replay --strict --evidence evidence >direct
+cmp checked direct
 if PATH=/missing "$gm" pass "$sample" --pass legalizer --diff-only >search.out 2>search.err; then exit 1; fi
 grep -Eq 'executable not found|subprocess failed: .*No such file or directory' search.err
 echo 'Public dispatch, missing backend, missing search and isolated structural replay passed'

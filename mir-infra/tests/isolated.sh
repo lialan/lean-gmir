@@ -30,7 +30,9 @@ grep -q '"PROVED":1' report
 grep -q '"basis":"two-function-theorems"' report
 grep -q '"prefix":102' evidence/binding-0.json
 grep -q 'theorem programVerified' evidence/reverse-0.lean
+python3 -I -S "$root/mir-infra/tests/file-diff.py" prove
 mv .build/mir/mir disabled-search
+python3 -I -S "$root/mir-infra/tests/file-diff.py" replay
 "$gmir" replay --strict --evidence evidence >replayed
 grep -q '"status":"ACCEPTED"' replayed
 mv evidence/request.json request

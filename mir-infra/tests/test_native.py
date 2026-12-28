@@ -1528,6 +1528,63 @@ body: |
         self.assertEqual(len(doc["pairs"]), 2)
         self.assertEqual(doc["missing"], ["legalizer"])
 
+    def test_file_diff_replay(self):
+        source = REAL / "legalize-i8.ll"
+        out = self.root / "proof"
+        report = json.loads(run("gmir-native", "pass", source, "--pass", "legalizer",
+                                "--file-diff", "--diff-only", "--output", out))
+        self.assertEqual(report["counts"], {"GMIR_CHANGE": 2})
+        self.assertEqual(report["libraryChecks"], 0)
+        self.assertEqual(json.loads((out / "request.json").read_bytes())["format"], "CaptureRequest/v5")
+        delta = out / "delta.json"
+        before, after = out / "input.mir", out / "right.mir"
+        self.assertEqual(delta.read_bytes(), run("mir", "diff-mir", before, after))
+        self.assertEqual(run("mir-check", "apply-mir", before, delta), after.read_bytes())
+        self.assertEqual(report["runs"][0]["fileDiff"], {
+            "byteExact": True, "pass": "legalizer",
+            "inputSHA256": hashlib.sha256(source.read_bytes()).hexdigest(),
+            "sha256": hashlib.sha256(delta.read_bytes()).hexdigest(),
+        })
+        replay = ("gmir-native", "replay", "--strict", "--evidence", out)
+        self.assertEqual(json.loads(run(*replay))["status"], "ACCEPTED")
+        for path in (before, after, delta, out / "input.ll", out / "request.json"):
+            with self.subTest(path=path):
+                original = path.read_bytes()
+                if path.name == "request.json":
+                    path.write_bytes(original.replace(b"Request/v5", b"Request/v4"))
+                else:
+                    path.write_bytes(original + b"\n")
+                run(*replay, ok=False)
+                path.write_bytes(original)
+
+        args = ("gmir-native", "diff", before, after, "--delta", delta, "--diff-only")
+        supplied = json.loads(run(*args))
+        self.assertEqual(supplied["counts"], report["counts"])
+        self.assertNotIn("inputSHA256", supplied["runs"][0]["fileDiff"])
+        delta.write_bytes(run("mir", "diff-mir", before, before))
+        self.assertIn("reconstructed MIR differs", self.diagnostic(*args)["reason"])
+        delta.write_text("{}")
+        run(*args, ok=False)
+
+    def test_file_diff_requires_lean(self):
+        source = ROOT / "mir-infra/tests/file-diff.ll"
+        result = self.diagnostic("gmir-native", "pass", source, "--pass", "legalizer", "--file-diff")
+        self.assertEqual((result["code"], result["function"], result["claim"]),
+                         ("LEAN_BRIDGE", "chain", "claim-0.lean"))
+        self.assertIn("python3", result["reason"])
+
+    def test_file_diff_rejects_conflicting_options(self):
+        args = ("gmir-native", "pass", REAL / "legalize-i8.ll", "--pass", "legalizer",
+                "--file-diff", "--diff-only")
+        for flag in ("-stop-before=legalizer", "--stop-after=legalizer"):
+            error = self.diagnostic(*args, "--run", "llc -global-isel " + flag + " %s")
+            self.assertIn("selects both pass stops", error["reason"])
+        error = self.diagnostic(*args, "--run", "llc -mtriple=aarch64 -global-isel=0 %s")
+        self.assertIn("missing pass at LLVM stops", error["reason"])
+        run(*args, "--delta", "delta.json", ok=False)
+        run("gmir-native", "pass", REAL / "legalize-uaddo.mir", "--pass", "legalizer",
+            "--file-diff", "--diff-only", ok=False)
+
     def test_remark_capture(self):
         base = "llc -mtriple=aarch64 -global-isel %s -o - "
         for index, redirect in enumerate(("2> %t", "2>%t", "2> %t.err", "2>&1")):

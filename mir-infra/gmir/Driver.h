@@ -13,6 +13,8 @@ std::vector<OfflineInput> offlineInputs(StringRef Manifest,
                                         const fs::path &Dir);
 struct Options {
   fs::path bin, root, out, tmp, source, other;
+  fs::path Delta;
+  bool FileDiff = false;
   std::string command, run, pass;
   std::string Profile = "auto";
   Strings sources;

@@ -1056,7 +1056,8 @@ std::string normalized(StringRef text) {
   return s;
 }
 } // namespace
-V bindGMIR(const Pair &p, const O &analysis, O &Location, StringRef Profile) {
+V bindGMIR(const Pair &p, const O &analysis, O &Location, StringRef Profile,
+           bool ComposeRegions) {
   auto &a = obj(p.old), &b = obj(p.now);
   auto &f = object(a, "facts"), &h = object(b, "facts");
   auto gap = [](StringRef why) -> V {
@@ -1424,15 +1425,26 @@ V bindGMIR(const Pair &p, const O &analysis, O &Location, StringRef Profile) {
     if (array(obj(P), "insts").size() >= (1u << 20))
       return budget("program register limit");
   V slice = nullptr;
-  if (array(obj(dag), "nodes").size() > 64) {
+  // Prefer checked composition even for small file diffs. If the regions
+  // cannot be separated, the complete DAG still needs a function theorem.
+  bool Large = array(obj(dag), "nodes").size() > 64;
+  auto SingleDef = [](const Graph &G) {
+    return llvm::all_of(G.nodes,
+                        [](const auto &N) { return N.defs.size() <= 1; });
+  };
+  if (!Large && ComposeRegions && locals.size() > 1 && !s.Vector && !s.Wave &&
+      !s.Group && !s.Workitem && !s.Division && x.size() == 1 &&
+      SingleDef(old) && SingleDef(now) &&
+      !obj(programs[0]).get("observations") &&
+      !obj(programs[1]).get("observations"))
+    slice = splicePlan(programs, analysis, locals);
+  if (Large) {
     if (s.Vector || s.Wave || s.Group || s.Workitem)
       return budget("vector or intrinsic DAG limit");
     if (x.size() > 1)
       return gap("multi-output composition limit");
-    for (auto *g : {&old, &now})
-      for (auto &n : g->nodes)
-        if (n.defs.size() > 1)
-          return gap("multi-result composition limit");
+    if (!SingleDef(old) || !SingleDef(now))
+      return gap("multi-result composition limit");
     slice = splicePlan(programs, analysis, locals);
     if (!slice.getAsObject())
       return budget("large DAG without closed cuts");

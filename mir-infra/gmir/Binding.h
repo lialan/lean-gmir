@@ -39,7 +39,8 @@ void emitBadReturn(raw_ostream &, const O *, StringRef);
 void linkProgram(raw_ostream &, const A &, const A &, bool, const O *, bool,
                  const O *);
 void emitWaveProof(raw_ostream &, const O &, bool);
-V bindGMIR(const Pair &p, const O &analysis, O &Location, StringRef Profile);
+V bindGMIR(const Pair &p, const O &analysis, O &Location, StringRef Profile,
+           bool ComposeRegions);
 V bindSelected(const O &Old, const O &New, bool Cross, O &Location);
 std::string selectedSource(const O &Binding, bool Refute);
 std::string leanSource(const O &binding, bool refute);
