@@ -323,6 +323,19 @@ static bool isPointer(StringRef Type) {
   return Type == "p0" || Type == "p8" || Type.ends_with(" x p0>");
 }
 
+// Keep scalable LLTs intact for MIRParser. A pointwise rule has one DAG
+// lane regardless of its minimum length. Check the factor independently.
+static unsigned scalableFactor(StringRef Type) {
+  if (!Type.consume_front("<vscale x "))
+    return 0;
+  unsigned Factor;
+  require(!Type.split(" x ").first.getAsInteger(10, Factor) && Factor,
+          "invalid scalable factor");
+  if (Factor > 64)
+    unsupportedRewrite("scalable factor exceeds 64");
+  return Factor;
+}
+
 static IntegerShape rewriteShape(StringRef Type, unsigned MaxWidth = 256) {
   // The target-independent rewrite model uses integral 64-bit p0.
   if (Type == "p0")
@@ -333,6 +346,11 @@ static IntegerShape rewriteShape(StringRef Type, unsigned MaxWidth = 256) {
     unsupportedRewrite("unsupported pointer address space");
   if (!Type.starts_with("<"))
     return {1, rewriteWidth(Type, MaxWidth)};
+  if (scalableFactor(Type)) {
+    auto Element = Type.rsplit(" x ").second;
+    require(Element.consume_back(">"), "invalid scalable element");
+    return {1, Element == "p0" ? 64 : rewriteWidth(Element, MaxWidth)};
+  }
   auto Shape = isPointer(Type)
                    ? integerShape((Type.drop_back(3) + "i64>").str())
                    : integerShape(Type, MaxWidth);
@@ -463,6 +481,11 @@ static std::string expandLiterals(StringRef Text,
       Body += I ? ", " : " ";
       Item = Item.trim();
       auto [Type, Value] = Item.split(' ');
+      if (Item.starts_with("%") && Item.contains(") ")) {
+        auto End = Item.find(") ") + 1;
+        Type = Item.take_front(End);
+        Value = Item.drop_front(End).ltrim();
+      }
       if (Type.starts_with("%") && !Value.empty() && Value.contains(':')) {
         require(Source, "analysis requires a source live-in");
         Facts.push_back(Item);
@@ -509,13 +532,14 @@ std::string hexBits(const APInt &Bits) {
 
 // Use Lean's existing framed worker for decoding and evaluation. Certificates
 // go through the separate kernel and library checks in the proof driver.
-static V runWorker(const Options &Opt, StringRef Method, O Item) {
+static V workerBatch(const Options &Opt, StringRef Method, A Items) {
+  size_t Count = Items.size();
   bool Catalog = Method == "capabilities";
   auto Request = bytes(O{{"protocol", 2},
                          {"llvm", "37a1706d0eac1774701a0a44d9fb4fa542f56fde"},
                          {"profile", "pure-stable-scalar-v1"},
                          {"method", Method},
-                         {"items", Catalog ? A{} : A{std::move(Item)}}});
+                         {"items", std::move(Items)}});
   require(Request.size() <= 262144, "oversized Lean worker request");
   auto In = Opt.tmp / (Method + ".in").str();
   auto Out = Opt.tmp / "worker.out";
@@ -532,16 +556,22 @@ static V runWorker(const Options &Opt, StringRef Method, O Item) {
   auto Batch = parse(StringRef(Reply).drop_front(4), false, 264);
   if (Catalog)
     return Batch;
-  require(arr(Batch).size() == 1, "expected one Lean response");
-  auto &Row = arr(Batch)[0];
-  if (Row.getAsObject() && obj(Row).get("diagnostic")) {
+  require(arr(Batch).size() == Count, "unexpected Lean response count");
+  for (const auto &Row : arr(Batch)) {
+    if (!Row.getAsObject() || !obj(Row).get("diagnostic"))
+      continue;
     bool Unsupported = obj(Row).getString("diagnostic") == "unsupported";
     outs() << V(O{{"status", Unsupported ? "UNSUPPORTED" : "INVALID_INPUT"},
                   {"reason", str(obj(Row), "reason")}})
            << '\n';
     std::exit(Unsupported ? 3 : 2);
   }
-  return Row;
+  return Batch;
+}
+
+static V runWorker(const Options &Opt, StringRef Method, O Item) {
+  auto Batch = workerBatch(Opt, Method, A{std::move(Item)});
+  return arr(Batch).front();
 }
 
 static A knownMasks(unsigned W, StringRef Pattern) {
@@ -585,45 +615,100 @@ O inspectRewrite(const Options &Opt, const O &Binding, StringRef Inputs) {
   require(obj(*Data).size() == Names.size() &&
               StringRef(Text).count(':') == Names.size(),
           "missing, duplicate or extra bindings");
-  A Row;
-  auto Add = [&](const V &Arg) {
-    auto W = integer(array(Dag, "inputs")[Row.size()]);
-    if (Arg.getAsString()) {
-      std::string Empty((W + 3) / 4, '0');
-      Row.push_back(A{Arg, Empty, Empty});
-    } else if (arr(Arg).size() == 2) {
-      auto Pattern = arr(Arg)[1].getAsString();
-      require(Pattern.has_value(), "expected known bits");
-      auto Masks = knownMasks(W, *Pattern);
-      Row.push_back(A{arr(Arg)[0], Masks[0], Masks[1]});
-    } else {
-      require(arr(Arg).size() == 3, "expected value and two masks");
-      Row.push_back(Arg);
-    }
-  };
   const auto *Layout = Binding.getObject("layout");
-  for (auto [I, Name] : llvm::enumerate(Names)) {
-    const auto &Arg = field(obj(*Data), *Name.getAsString());
-    unsigned Count = Layout ? integer(arr(array(*Layout, "inputs")[I])[1]) : 1;
-    if (Count == 1) {
-      Add(Arg);
-      continue;
+  unsigned Factor = Layout ? Layout->getInteger("scalable").value_or(0) : 0;
+  auto Count = [&](unsigned I) -> const V & {
+    return arr(array(*Layout, "inputs")[I])[1];
+  };
+  unsigned Lanes = 0;
+  if (Factor) {
+    for (auto [I, Name] : llvm::enumerate(Names)) {
+      if (!Count(I).getAsString())
+        continue;
+      const auto &Values = array(obj(*Data), *Name.getAsString());
+      require(!Values.empty() && Values.size() % Factor == 0 &&
+                  (!Lanes || Lanes == Values.size()),
+              "expected a common positive multiple of the scalable factor");
+      if (Values.size() > 256)
+        unsupportedRewrite("more than 256 evaluation lanes");
+      Lanes = Values.size();
     }
-    require(Arg.getAsArray() && arr(Arg).size() == Count,
-            "vector input length");
-    for (const auto &Lane : arr(Arg))
-      Add(Lane);
   }
-  Item["purpose"] = "user-eval";
-  Item["inputs"] = std::move(Row);
-  auto Result = runWorker(Opt, "eval", std::move(Item));
-  require(Result.getAsObject() && obj(Result).getArray("outputs"),
-          "expected evaluation result");
-  auto &RowResult = *Result.getAsObject();
+  if (!Lanes)
+    Lanes = Factor ? Factor : 1;
+  A Results, Items;
+  size_t Size = 0;
+  auto Flush = [&]() {
+    auto Batch = workerBatch(Opt, "eval", std::move(Items));
+    for (const auto &Result : arr(Batch)) {
+      require(array(obj(Result), "outputs").size() ==
+                  array(Dag, "outputs").size(),
+              "expected evaluation outputs");
+      Results.push_back(Result);
+    }
+    Items.clear();
+    Size = 0;
+  };
+  for (unsigned K = 0; K < Lanes; ++K) {
+    A Row;
+    auto Add = [&](const V &Arg) {
+      auto W = integer(array(Dag, "inputs")[Row.size()]);
+      if (Arg.getAsString()) {
+        std::string Empty((W + 3) / 4, '0');
+        Row.push_back(A{Arg, Empty, Empty});
+      } else if (arr(Arg).size() == 2) {
+        auto Pattern = arr(Arg)[1].getAsString();
+        require(Pattern.has_value(), "expected known bits");
+        auto Masks = knownMasks(W, *Pattern);
+        Row.push_back(A{arr(Arg)[0], Masks[0], Masks[1]});
+      } else {
+        require(arr(Arg).size() == 3, "expected value and two masks");
+        Row.push_back(Arg);
+      }
+    };
+    for (auto [I, Name] : llvm::enumerate(Names)) {
+      const auto &Arg = field(obj(*Data), *Name.getAsString());
+      if (Factor && Count(I).getAsString()) {
+        Add(arr(Arg)[K]);
+      } else if (!Layout || Count(I) == 1) {
+        Add(Arg);
+      } else {
+        require(arr(Arg).size() == integer(Count(I)), "vector input length");
+        for (const auto &Lane : arr(Arg))
+          Add(Lane);
+      }
+    }
+    Item["purpose"] = "user-eval";
+    Item["inputs"] = std::move(Row);
+    size_t Length = bytes(O(Item)).size() + 1;
+    if (!Items.empty() && (Items.size() == 128 || Size + Length > 250000))
+      Flush();
+    Items.push_back(O(Item));
+    Size += Length;
+  }
+  Flush();
+  // A scalable DAG describes one lane. Flatten in output-major order so
+  // that evaluation and the kernel's failing output use the same indices.
+  O Result(obj(Results.front()));
+  if (Factor) {
+    bool Guard = true, Refines = true;
+    A Outputs;
+    for (const auto &Lane : Results) {
+      Guard &= flag(obj(Lane), "guard");
+      Refines &= flag(obj(Lane), "refines");
+    }
+    for (unsigned I = 0; I < array(Dag, "outputs").size(); ++I)
+      for (const auto &Lane : Results)
+        Outputs.push_back(array(obj(Lane), "outputs")[I]);
+    Result = O{{"vscale", Lanes / Factor},
+               {"outputs", std::move(Outputs)},
+               {"guard", Guard},
+               {"refines", Refines}};
+  }
   if (Layout)
-    RowResult["layout"] = O(*Layout);
-  RowResult["status"] = "EVALUATED";
-  return std::move(RowResult);
+    Result["layout"] = O(*Layout);
+  Result["status"] = "EVALUATED";
+  return Result;
 }
 
 static unsigned parseClasses(StringRef Value) {
@@ -679,7 +764,13 @@ static V rewriteGuard(const Rewrite &Rule) {
     SmallVector<StringRef> Args;
     StringRef Op;
     if (Line.starts_with("%")) {
-      std::tie(Name, Fields) = Line.split(' ');
+      if (Line.contains(") ")) {
+        auto End = Line.find(") ") + 1;
+        Name = Line.take_front(End);
+        Fields = Line.drop_front(End);
+      } else {
+        std::tie(Name, Fields) = Line.split(' ');
+      }
       Fields = Fields.trim();
       auto [Reg, Type] = Name.split('(');
       if (Reg != Name) {
@@ -1059,7 +1150,7 @@ struct RewritePointers {
     if (Checks.empty())
       return;
     unsigned First = 0;
-    for (auto Name : Rule.Inputs) {
+    for (auto [I, Name] : llvm::enumerate(Rule.Inputs)) {
       auto Type = Rule.Sides[0].Types.at(Name);
       unsigned Count = rewriteShape(Type).Count;
       unsigned Start = Widths.size();
@@ -1071,7 +1162,7 @@ struct RewritePointers {
         if (Start == Widths.size())
           for (StringRef Suffix : {".lo", ".hi"}) {
             Names.push_back((Name + Suffix).str());
-            Inputs.push_back(A{Names.back(), Count, 64});
+            Inputs.push_back(A{Names.back(), arr(Inputs[I])[1], 64});
             for (unsigned K = 0; K < Count; ++K)
               Widths.push_back(64);
           }
@@ -1320,6 +1411,53 @@ static A lowerRewrite(const O &Function, const RewriteSide &Side,
       return Type == "bf16" || Type.ends_with(" x bf16>");
     };
     auto Out = Side.Types.at(*Defs.front().getAsString());
+    if (scalableFactor(Out) || llvm::any_of(ArgTypes, scalableFactor)) {
+      // A scalar select condition is shared. No instruction may read
+      // another lane or collapse a vector to a scalar.
+      if (!scalableFactor(Out) || Defs.size() != 1)
+        unsupportedRewrite("non-pointwise scalable result");
+      if (Op == "G_SPLAT_VECTOR") {
+        require(!num(MI, "flags") && ArgTypes.size() == 1 &&
+                    !scalableFactor(ArgTypes[0]) &&
+                    isPointer(Out) == isPointer(ArgTypes[0]),
+                "invalid scalable splat");
+        unsigned W = rewriteShape(ArgTypes[0]).Width;
+        require(W >= Result.Width, "narrow splat operand");
+        auto Lane = W == Result.Width
+                        ? Args[0]
+                        : appendScalar(Nodes, "G_TRUNC", Widths, Args);
+        Values.emplace(*Defs.front().getAsString(), A{Lane});
+        continue;
+      }
+      for (auto [K, Type] : llvm::enumerate(ArgTypes))
+        if (!scalableFactor(Type) && !(K == 0 && Op == "G_SELECT"))
+          unsupportedRewrite("non-pointwise scalable operand");
+      static const std::set<StringRef> Pointwise{
+          "COPY",         "G_CONSTANT_FOLD_BARRIER",
+          "G_BITCAST",    "G_PTR_ADD",
+          "G_PTRMASK",    "G_PTRTOINT",
+          "G_INTTOPTR",   "G_ADD",
+          "G_SUB",        "G_MUL",
+          "G_AND",        "G_OR",
+          "G_XOR",        "G_LSHR",
+          "G_ASHR",       "G_SHL",
+          "G_FSHL",       "G_FSHR",
+          "G_ROTL",       "G_ROTR",
+          "G_SEXT",       "G_ZEXT",
+          "G_TRUNC",      "G_SEXT_INREG",
+          "G_SELECT",     "G_ICMP",
+          "G_IS_FPCLASS", "G_ABS",
+          "G_SMIN",       "G_SMAX",
+          "G_UMIN",       "G_UMAX",
+          "G_BSWAP",      "G_BITREVERSE",
+          "G_CTPOP",      "G_CTLZ",
+          "G_CTTZ",       "G_UADDSAT",
+          "G_USUBSAT",    "G_SADDSAT",
+          "G_SSUBSAT",    "G_SMULH",
+          "G_UMULH"};
+      if (!Pointwise.count(Op))
+        unsupportedRewrite("non-pointwise or unmodeled scalable operation");
+    }
     if (BFloatResult && Defs.size() == 1 && ArgTypes.size() == 1 &&
         !num(MI, "flags") &&
         ((Op == "G_FPEXT" && ArgTypes[0] == "bf16" && Out == "f32") ||
@@ -1587,7 +1725,8 @@ static A lowerRewrite(const O &Function, const RewriteSide &Side,
       // A 16-bit float must name its format. In particular s16 cannot
       // distinguish IEEE half from bfloat16.
       auto CheckFormat = [](StringRef Type) {
-        require(rewriteWidth(Type) != 16 || Type == "f16",
+        require(rewriteShape(Type).Width != 16 || Type == "f16" ||
+                    Type.ends_with(" x f16>"),
                 "ambiguous 16-bit floating-point format");
       };
       bool FP =
@@ -1958,6 +2097,25 @@ O bindRewrite(const Options &Opt, StringRef Text, bool Reverse) {
   if (Rule.Frozen && (!Rule.Conditions.empty() || !Rule.Target.empty()))
     unsupportedRewrite("guarded or target-dependent freeze");
   unsigned MaxWidth = Rule.Frozen ? 1024 : 256;
+  unsigned Factor = 0;
+  bool Fixed = false;
+  for (const auto &Side : Rule.Sides)
+    for (auto [Name, Type] : Side.Types) {
+      if (auto N = scalableFactor(Type)) {
+        if (Factor && Factor != N)
+          unsupportedRewrite("mixed scalable factors");
+        Factor = N;
+      } else if (Type.starts_with("<"))
+        Fixed = true;
+    }
+  if (Factor && (Fixed || Rule.Frozen || !Rule.Target.empty() ||
+                 !llvm::all_of(Rule.Sides[0].Outputs, scalableFactor)))
+    unsupportedRewrite("expected pointwise scalable results");
+  auto Count = [](StringRef Type, unsigned Lanes) -> V {
+    if (auto N = scalableFactor(Type))
+      return "vscale x " + utostr(N);
+    return Lanes;
+  };
   A Widths, Names, Nodes, Roots, Inputs, Outputs;
   bool Vector = false, Buffer = false;
   A PointerInputs, PointerOutputs;
@@ -1967,7 +2125,9 @@ O bindRewrite(const Options &Opt, StringRef Text, bool Reverse) {
       PointerInputs.push_back(Name.str());
     Names.push_back(Name.str());
     auto Shape = rewriteShape(Rule.Sides[0].Types.at(Name), MaxWidth);
-    Inputs.push_back(A{Name.str(), Shape.Count, Shape.Width});
+    Inputs.push_back(A{Name.str(),
+                       Count(Rule.Sides[0].Types.at(Name), Shape.Count),
+                       Shape.Width});
     for (unsigned K = 0; K < Shape.Count; ++K)
       Widths.push_back(Shape.Width);
   }
@@ -1975,7 +2135,7 @@ O bindRewrite(const Options &Opt, StringRef Text, bool Reverse) {
     auto Shape = rewriteShape(Type, MaxWidth);
     if (isPointer(Type))
       PointerOutputs.push_back(Outputs.size());
-    Outputs.push_back(A{Shape.Count, Shape.Width});
+    Outputs.push_back(A{Count(Type, Shape.Count), Shape.Width});
   }
   for (const auto &Side : Rule.Sides)
     for (auto [Name, Type] : Side.Types) {
@@ -2115,7 +2275,7 @@ O bindRewrite(const Options &Opt, StringRef Text, bool Reverse) {
       })) {
     // Every node must belong to the checked lowering. Neither arbitrary
     // fills nor trapping fixed-point operations have scalar Rule semantics.
-    if (Graph.seen.size() != Nodes.size() || GFX1100 ||
+    if (Factor || Graph.seen.size() != Nodes.size() || GFX1100 ||
         !Rule.Conditions.empty() || Reverse)
       unsupportedRewrite("expected a forward, unguarded lowering");
     auto &Closed = *Binding.getObject("dag");
@@ -2143,18 +2303,25 @@ O bindRewrite(const Options &Opt, StringRef Text, bool Reverse) {
     closedRewriteTerm(Closed);
     return Binding;
   }
-  if (Vector || Buffer || !PointerInputs.empty() || !PointerOutputs.empty()) {
+  if (Factor || Vector || Buffer || !PointerInputs.empty() ||
+      !PointerOutputs.empty()) {
     O Layout{{"inputs", std::move(Inputs)}, {"outputs", std::move(Outputs)}};
     if (!PointerInputs.empty() || !PointerOutputs.empty()) {
       Layout["pointer_inputs"] = std::move(PointerInputs);
       Layout["pointer_outputs"] = std::move(PointerOutputs);
     }
+    if (Factor)
+      Layout["scalable"] = Factor;
     if (Buffer)
       Layout["pointer_layout"] = BufferLayout.str();
     Binding["layout"] = std::move(Layout);
   }
   if (GFX1100)
     Binding["target"] = Rule.Target.str();
+  if (Factor && llvm::any_of(Nodes, [](const V &Node) {
+        return arr(Node)[0] == "G_FPTRUNC" || arr(Node)[0] == "G_FPEXT";
+      }))
+    unsupportedRewrite("shared scalable conversion choices");
   bindConversionChoices(Binding, Nodes, Roots);
   // A worker result only selects a library lemma. The generated proof checks
   // the same predicate on the complete decoded statement in the kernel.
@@ -2164,7 +2331,7 @@ O bindRewrite(const Options &Opt, StringRef Text, bool Reverse) {
     if (Kind.getAsString()) {
       Binding["wordSym"] = std::move(Kind);
     } else {
-      auto Catalog = runWorker(Opt, "capabilities", {});
+      auto Catalog = workerBatch(Opt, "capabilities", {});
       for (auto [Index, Candidate] :
            llvm::enumerate(array(obj(Catalog), "checked")))
         if (Candidate == field(Binding, "dag")) {

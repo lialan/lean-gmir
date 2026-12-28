@@ -437,7 +437,47 @@ ret %e
         assert run("check", bad, code=2)["status"] == "INVALID_INPUT"
 
 
+def scalable_inputs():
+    args = Path("scalable.json")
+    source = examples / "scalable.mir"
+    data = json.loads((examples / "scalable-inputs.json").read_text())
+    args.write_text(json.dumps(data))
+    result = run("eval", source, "--inputs", args)
+    assert result["vscale"] == 2 and result["refines"] and result["guard"]
+    assert result["layout"]["inputs"] == [
+        ["%stride", 1, 64], ["%index", "vscale x 2", 64], ["%base", "vscale x 2", 64]]
+    assert result["outputs"] == [["0000000000001000"] * 2, ["0000000000002004"] * 2,
+                                 ["poison", "0000000000002ffc"], ["poison"] * 2]
+    for n in (0, 2, 3):
+        args.write_text(json.dumps(dict(data, **{"%index": data["%index"][:n]})))
+        assert run("eval", source, "--inputs", args, code=2)["status"] == "INVALID_INPUT"
+    guarded = Path("scalable-guard.mir")
+    guarded.write_text("""%r:_(<vscale x 1 x s8>) = G_XOR %x(<vscale x 1 x s8>), %y(<vscale x 1 x s8>) KnownBits:00000000
+ret %r
+=>
+ret %x
+""")
+    args.write_text(json.dumps({"%x": ["02"] * 129, "%y": [["00", "00000000"]] * 128 + ["01"]}))
+    result = run("eval", guarded, "--inputs", args)
+    assert result["vscale"] == 129 and not result["guard"] and not result["refines"]
+    assert result["outputs"] == [["02", "02"]] * 128 + [["03", "02"]]
+    multi = Path("scalable-overflow.mir")
+    multi.write_text("""%r:_(<vscale x 2 x i8>) = G_ADD %a(<vscale x 2 x i8>), %b(<vscale x 2 x i8>)
+ret %a, %r
+=>
+%r:_(<vscale x 2 x i8>) = nuw G_ADD %a, %b
+ret %a, %r
+""")
+    args.write_text(json.dumps({"%a": ["ff", "00"], "%b": ["01", "01"]}))
+    result = run("eval", multi, "--inputs", args)
+    assert result["outputs"] == [["ff", "ff"], ["00", "00"], ["00", "poison"], ["01", "01"]]
+    bad = Path("mixed-scale.mir")
+    bad.write_text(multi.read_text().replace("%b(<vscale x 2", "%b(<vscale x 4"))
+    assert run("check", bad, code=3)["reason"] == "mixed scalable factors"
+
+
 if sys.argv[1] == "prove":
+    scalable_inputs()
     import_tracking()
     check_inputs()
     rotate_inputs()
@@ -476,7 +516,7 @@ if sys.argv[1] == "prove":
 def check_case(case):
     name, slot, witness = case
     source = Path(name + ".mir")
-    if name not in ("packed-bf8", "ui32-bf16", "truncate-rotl", "small-quotient", "signed-clamp", "unsigned-clamp", "zero-expanded",
+    if name not in ("scalable-overflow", "scalable-guard", "packed-bf8", "ui32-bf16", "truncate-rotl", "small-quotient", "signed-clamp", "unsigned-clamp", "zero-expanded",
                     "added", "bad-mask", "changed", "reverse", "mixed-nan", "merged", "wrong-sign",
                     "guard", "dynamic", "flipped", "pack", "swapped", "tracked", "wrong-byte",
                     "bad-exp", "bad-scale", "bad-slot", "wrong-lane", "split-choice"):
@@ -506,6 +546,11 @@ def check_case(case):
         assert amdgpu_terms[name] in json.loads(cert.read_bytes())["claim"]
     if name in bfloat_terms:
         assert bfloat_terms[name] in json.loads(cert.read_bytes())["claim"]
+    if "scalable" in result.get("layout", {}):
+        factor = result["layout"]["scalable"]
+        assert f"rewrite.ScalableValid {factor}" in json.loads(cert.read_bytes())["claim"]
+        if witness:
+            assert result["vscale"] == 1
     if name == "split-choice":
         assert result["indices"] == [0, 1]
     if name == "wrong-lane":
@@ -516,6 +561,11 @@ def check_case(case):
 
 
 cases = [
+    ("scalable", None, None),
+    ("scalable-gep", None, None),
+    ("splat-class", None, None),
+    ("scalable-guard", None, None),
+    ("scalable-overflow", 2, [[[255, 255]] * 2, [[255, 255]] * 2 + [[254, None]] * 2]),
     *((name, None, None) for name in amdgpu_terms),
     *((name, None, None) for name in bfloat_terms),
     ("pack-bf16", None, None),
@@ -579,6 +629,12 @@ cases = [
 with ThreadPoolExecutor(max_workers=5) as pool:
     list(pool.map(check_case, cases))
 if sys.argv[1] == "replay":
+    tamper(Path("scalable.cert"), ["binding", "layout", "scalable"], 4)
+    tamper(Path("scalable-gep.cert"), ["claim"], json.loads(Path("scalable.cert").read_bytes())["claim"])
+    tamper(Path("scalable-overflow.cert"), ["result", "witness", 0, 0, 1], 0)
+    tamper(Path("scalable-overflow.cert"), ["result", "witness", 1, 3, 1], 254)
+    tamper(Path("scalable-overflow.cert"), ["result", "output"], 1)
+    tamper(Path("scalable-overflow.cert"), ["result", "vscale"], 2)
     tamper(Path("readanylane.cert"), ["binding", "dag", "guard"], ["true"])
     tamper(Path("packed-fp8.cert"), ["binding", "dag", "nodes", 1, 2, 3, 2], "00000001")
     tamper(Path("packed-bf8.cert"), ["claim"], json.loads(Path("packed-fp8.cert").read_bytes())["claim"])

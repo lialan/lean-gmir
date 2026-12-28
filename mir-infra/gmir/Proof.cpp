@@ -721,6 +721,10 @@ set_option linter.unusedSimpArgs false
   bool Closed = Dag.get("fixedDivision") || Dag.get("model");
   if (!Dag.get("freeze") && !Closed)
     emitRewrite(s, Dag, GFX1100);
+  const auto *Layout = Binding.getObject("layout");
+  unsigned Factor = Layout ? Layout->getInteger("scalable").value_or(0) : 0;
+  if (Factor)
+    s << "namespace Pointwise\n";
   unsigned Choices = 0;
   if (Dag.getString("model") == "storeInterleave") {
     if (Refute != storeMismatch(Dag).has_value())
@@ -973,6 +977,16 @@ def laneInputs := rewrite.inputs.zipIdx.map fun (w,i) => bitsOf (witness.env.rea
     if (Binding.getArray("inputs"))
       s << "#eval IO.println (\"OUTPUT \" ++ toString "
         << (Many || Probes ? "failingSlot" : "(0 : Nat)") << ")\n";
+  }
+  if (Factor) {
+    s << "end Pointwise\ndef proposition : Prop := rewrite.ScalableValid "
+      << Factor << "\ntheorem verified : " << (Refute ? "¬" : "")
+      << "proposition :=\n  ";
+    if (Refute)
+      s << "fun h => Pointwise.verified ((scalableValid_iff (by decide)).mp "
+           "h)\n";
+    else
+      s << "(scalableValid_iff (by decide)).mpr Pointwise.verified\n";
   }
   auto *Programs = Binding.getArray("programs");
   if (Programs)

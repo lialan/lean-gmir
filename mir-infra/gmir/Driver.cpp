@@ -304,8 +304,10 @@ struct Session {
                  {"scope",
                   "Input facts are assumed. LLVM analysis is unchecked."}}}};
     }
-    if (auto *Layout = Binding.get("layout"))
-      Row["layout"] = *Layout;
+    const auto *Layout = Binding.getObject("layout");
+    unsigned Factor = Layout ? Layout->getInteger("scalable").value_or(0) : 0;
+    if (Layout)
+      Row["layout"] = O(*Layout);
     // A certificate selects a theorem, never a program to execute. Regenerate
     // its exact source from LLVM and check it against the local Lean model.
     std::string Status = "UNKNOWN";
@@ -323,6 +325,7 @@ struct Session {
               {"response", "target NaN choices are not covered"}});
         continue;
       }
+      A Projection;
       const A *InputsToReplay = nullptr;
       if (Negative && Replay && !Frozen && !Store && !Registers) {
         const auto &Result = object(obj(Saved), "result");
@@ -331,6 +334,21 @@ struct Session {
         const auto &Witness = array(Result, "witness");
         require(Witness.size() == 2, "invalid witness");
         InputsToReplay = &arr(Witness[0]);
+        if (Factor) {
+          // Project one lane. The full regenerated evidence must also match
+          // every repeated lane, observation and output index below.
+          const auto &Inputs = array(*Layout, "inputs");
+          require(InputsToReplay->size() == Inputs.size(), "witness arity");
+          for (auto [Input, Value] : llvm::zip_equal(Inputs, *InputsToReplay)) {
+            if (arr(Input)[1].getAsString()) {
+              require(arr(Value).size() == Factor, "witness lane count");
+              Projection.push_back(arr(Value).front());
+            } else {
+              Projection.push_back(Value);
+            }
+          }
+          InputsToReplay = &Projection;
+        }
       }
       auto Claim = leanSource(Binding, Negative, InputsToReplay);
       if (Replay && str(obj(Saved), "claim") != Claim)
@@ -391,6 +409,26 @@ struct Session {
                         .first.getAsInteger(10, Slot) &&
                     Slot < array(Dag, "outputs").size(),
                 "missing refuted output");
+        if (Factor) {
+          // A constant environment witnesses failure at vscale = 1. Share
+          // scalars and repeat only the scalable operands and observations.
+          const auto &Inputs = array(*Layout, "inputs");
+          const auto &Values = arr(arr(*Witness)[0]);
+          require(Inputs.size() == Values.size(), "witness arity");
+          A Expanded, Outputs;
+          for (auto [Input, Value] : llvm::zip_equal(Inputs, Values)) {
+            if (arr(Input)[1].getAsString())
+              Expanded.push_back(A(std::vector<V>(Factor, Value)));
+            else
+              Expanded.push_back(Value);
+          }
+          for (const auto &Pair : arr(arr(*Witness)[1]))
+            for (unsigned I = 0; I < Factor; ++I)
+              Outputs.push_back(Pair);
+          *Witness = A{std::move(Expanded), std::move(Outputs)};
+          Row["vscale"] = 1;
+          Slot *= Factor;
+        }
         Row["output"] = Slot;
         Row["witness"] = std::move(*Witness);
       }
