@@ -11,7 +11,15 @@ examples = Path(__file__).resolve().parents[2] / "examples"
 gmir = Path(".lake/build/bin/gmir").resolve()
 env = dict(os.environ, GMIR_MIR_ENGINE="native")
 out = Path("policies")
+targets = {
+    "phi-users": "constantBank",
+    "pinsrb": "buildBytes",
+    "pinsrb-undef": "buildBytes",
+    "x86-abs": "x86Vector",
+    "x86-mulh": "x86Vector",
+}
 models = {
+    **targets,
     "debug-be": "salvage",
     "debug-le": "salvage",
     "mips-load": "mipsBank",
@@ -32,11 +40,30 @@ def run(*args, code=0):
 
 
 def source(name):
-    return examples / f"policy-{name}.mir"
+    prefix = "" if name in targets else "policy-"
+    return examples / f"{prefix}{name}.mir"
 
 
 def invalid():
     for name, before, after in (
+        ("phi-users", "vgpr", "sgpr"),
+        ("phi-users", "uses %c", "uses %missing"),
+        ("phi-users", "i32 1", "bits32 1"),
+        ("phi-users", "i32 1", "i32 4294967296"),
+        ("phi-users", "i32 1", "i32 -2147483649"),
+        ("phi-users", "divergent G_PHI,", "uniform G_PHI,"),
+        ("phi-users", "divergent G_PHI,", "other,"),
+        ("pinsrb", "base 0", "base %x"),
+        ("pinsrb", "base 0", "base 1"),
+        ("pinsrb", "PINSRB anyext %x, 1", "G_PINSR anyext %y, 1"),
+        ("pinsrb", "15", "256"),
+        ("pinsrb-undef", "anyext %x, 1", "anyext %x, 16"),
+        ("pinsrb-undef", "PINSRB anyext %x, 1", ""),
+        ("x86-abs", "avx512vl", "avx512f"),
+        ("x86-abs", "avx512vl", "avx512bw"),
+        ("x86-abs", "legal", "pad"),
+        ("x86-mulh", "16 x", "8 x"),
+        ("x86-mulh", "s16", "s32"),
         ("debug-be", "24, 16", "8, 16"),
         ("debug-le", "24, 5", "24, 16"),
         ("debug-le", "LE", "BE"),
@@ -100,9 +127,12 @@ def replay(row):
     elif row["model"] == "maskPhi":
         assert "[.loop, .savedElse]" in saved["claim"]
         saved["claim"] = saved["claim"].replace(".loop", ".savedIf")
+    elif row["model"] in targets.values():
+        lines = next(iter(saved["binding"]["dag"]["mir"].values()))
+        lines[-1] += " extra"
     else:
         return
-    forged = out / (row["model"] + ".bad")
+    forged = out / (cert.name + ".bad")
     forged.write_text(
         json.dumps(saved, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
         + "\n"

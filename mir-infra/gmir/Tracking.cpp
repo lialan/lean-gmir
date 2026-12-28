@@ -1933,7 +1933,7 @@ O bindRewrite(const Options &Opt, StringRef Text, bool Reverse) {
   if (Text.ltrim().starts_with("interleave ") ||
       Text.ltrim().starts_with("banks aarch64"))
     return importAArch64(Opt, Text, Reverse);
-  if (Text.ltrim().starts_with("policy ")) {
+  if (isPolicyRewrite(Text)) {
     if (Reverse)
       unsupportedRewrite("directional policy projection");
     return bindPolicy(Text);

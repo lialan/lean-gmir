@@ -427,7 +427,7 @@ struct Session {
                 bool Explain) {
     if (!Equiv)
       return rewriteDirection(Text, false, Saved, Certificate, Explain);
-    bool Policy = Text.ltrim().starts_with("policy ");
+    bool Policy = isPolicyRewrite(Text);
     const bool Replay = Saved != V(nullptr);
     O Pair{{"format", "NativeEquivalence/v1"}, {"rewrite", Text}};
     O Row{{"scope", Policy ? "Policy" : "Rewrite"}, {"goal", "equivalence"}};

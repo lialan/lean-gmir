@@ -43,6 +43,7 @@ std::optional<O> bindInterleave(const O &Old, const O &New, bool Standalone);
 std::optional<unsigned> storeMismatch(const O &Dag);
 A storeWitness(const O &Dag);
 void emitInterleave(raw_ostream &OS, const O &Dag);
+bool isPolicyRewrite(StringRef Text);
 O bindPolicy(StringRef Text);
 std::string policyTerm(const O &Dag);
 std::string closedRewriteTerm(const O &Dag);

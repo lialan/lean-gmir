@@ -11,6 +11,7 @@
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/Support/FormatVariadic.h"
 #include "llvm/Support/Regex.h"
+#include <algorithm>
 #include <numeric>
 
 namespace mir {
@@ -323,12 +324,150 @@ static Policy maskPhi(Lines L) {
                              join(Masks, ", "))};
 }
 
+static Policy constantBank(Lines L) {
+  Fields F;
+  if (L.size() != 4 || L[0] != "banks amdgpu ordinary" ||
+      !Regex(
+           R"(^([^:]+):_\(s(16|32|64)\) = (G_F?CONSTANT) (bits|i)(16|32|64) (-?[0-9]{1,20})$)")
+           .match(L[1], &F) ||
+      !reg(F[1]) || F[2] != F[5] || (F[3] == "G_FCONSTANT") != (F[4] == "bits"))
+    mismatch();
+  unsigned Width = number(F[2]);
+  auto Digits = F[6];
+  bool Negative = Digits.consume_front("-");
+  uint64_t Magnitude;
+  if (Digits.getAsInteger(10, Magnitude) || !isUIntN(Width, Magnitude) ||
+      (Negative && Magnitude > (uint64_t(1) << (Width - 1))))
+    mismatch();
+  auto Uses = L[2];
+  if (!Uses.consume_front(("uses " + F[1] + " = ").str()))
+    mismatch();
+  Fields Users;
+  if (Uses != "none")
+    Uses.split(Users, ", ");
+  if (Users.size() > 64)
+    mismatch();
+  Strings Kinds;
+  for (auto User : Users) {
+    if (User == "divergent G_PHI")
+      Kinds.emplace_back(".divergentPhi");
+    else if (User == "uniform G_PHI")
+      Kinds.emplace_back(".uniformPhi");
+    else if (User == "other")
+      Kinds.emplace_back(".other");
+    else
+      mismatch();
+  }
+  bool Vector = !Users.empty() && llvm::all_of(Users, [](StringRef User) {
+    return User == "divergent G_PHI";
+  });
+  if (L[3] != formatv("=> {0} {1}", Vector ? "vgpr" : "sgpr", F[1]).str())
+    mismatch();
+  return {"constantBank",
+          formatv("Legalizer.constantBank {0} [{1}] {2} (by decide)", Width,
+                  join(Kinds, ", "), Vector)};
+}
+
+static Policy x86Vector(Lines L) {
+  Fields F;
+  if (L.size() != 4 || L[2] != "=>" ||
+      !Regex("^x86 (sse2|ssse3|avx|avx2|avx512f|avx512vl|avx512bw)$")
+           .match(L[0]) ||
+      !Regex("^G_(ABS|SMULH|UMULH) <([1-9][0-9]{0,3}) x s(8|16|32|64)>$")
+           .match(L[1], &F))
+    mismatch();
+  auto CPU = L[0].drop_front(4);
+  unsigned N = number(F[2]), W = number(F[3]);
+  bool AVX512 = CPU.starts_with("avx512");
+  bool AVX2 = AVX512 || CPU == "avx2";
+  if (F[1] == "ABS" ? CPU == "sse2" || (W == 64 && !AVX512) : W != 16)
+    mismatch();
+  bool Wide = W >= 32 ? AVX512 : CPU == "avx512bw";
+  unsigned Bits = Wide ? 512 : AVX2 ? 256 : 128;
+  unsigned Size = std::clamp(N, 128 / W, Bits / W);
+  if (!isPowerOf2_32(Size) || (W == 64 && Size < 8 && CPU != "avx512vl"))
+    mismatch();
+  StringRef Action = N == Size ? "legal" : N < Size ? "pad" : "split";
+  if (L[3] != formatv("{0} G_{1} <{2} x s{3}>", Action, F[1], Size, W).str())
+    mismatch();
+  return {"x86Vector",
+          formatv("X86.vector .{0} .{1} {2} {3} {4} (by decide) (by decide)",
+                  CPU, F[1].lower(), W, N, Size)};
+}
+
+static Policy buildBytes(Lines L) {
+  if (L.size() < 5 || L.size() > 20 || L[0] != "select x86 sse4.1 v16i8" ||
+      L[2] != "=>")
+    mismatch();
+  auto Source = L[1], Base = L[3];
+  if (!Source.consume_front("G_BUILD_VECTOR ") || !Base.consume_front("base "))
+    mismatch();
+  Fields Lanes, Initial;
+  Source.split(Lanes, ", ");
+  if (Base == "undef")
+    Initial.assign(16, Base);
+  else
+    Base.split(Initial, ", ");
+  if (Lanes.size() != 16 || Initial.size() != 16)
+    mismatch();
+
+  // Quantify over a byte for every distinct input or literal. Keep undef
+  // as a wildcard only on the source side of the coverage check.
+  std::map<StringRef, unsigned> IDs;
+  auto Encode = [&](Lines Values, bool Pool) {
+    Strings Terms;
+    for (auto Value : Values) {
+      if (Value == "undef") {
+        Terms.emplace_back("none");
+        continue;
+      }
+      if ((Pool || !reg(Value)) && (Value.size() > 3 || number(Value) > 255))
+        mismatch();
+      unsigned ID = IDs.try_emplace(Value, IDs.size()).first->second;
+      Terms.push_back("some " + utostr(ID));
+    }
+    return join(Terms, ", ");
+  };
+  auto Inputs = Encode(Lanes, false);
+  auto Constants = Encode(Initial, true);
+  Regex Insert("^(G_PINSR|PINSRB) anyext ([^,]+), ([0-9]|1[0-5])$");
+  Strings Writes;
+  for (auto Line : L.drop_front(4)) {
+    Fields F;
+    if (!Insert.match(Line, &F))
+      mismatch();
+    unsigned Index = number(F[3]);
+    if (F[2] == "undef" || Lanes[Index] != F[2])
+      mismatch();
+    Initial[Index] = F[2];
+    Writes.push_back(formatv("({0}, {1})", Index, IDs.at(F[2])));
+  }
+  for (auto [Old, New] : llvm::zip_equal(Lanes, Initial))
+    if (Old != "undef" && Old != New)
+      mismatch();
+  return {"buildBytes",
+          formatv("Selection.buildBytes [{0}] [{1}] [{2}] (by decide)", Inputs,
+                  Constants, join(Writes, ", "))};
+}
+
+bool isPolicyRewrite(StringRef Text) {
+  Text = Text.ltrim();
+  return Text.starts_with("policy ") || Text.starts_with("banks amdgpu ") ||
+         Text.starts_with("x86 ") || Text.starts_with("select x86 ");
+}
+
 static Policy project(const A &Source) {
   Fields L;
   for (const auto &Line : Source)
     L.push_back(*Line.getAsString());
   if (L.empty())
     mismatch();
+  if (L[0].starts_with("banks "))
+    return constantBank(L);
+  if (L[0].starts_with("x86 "))
+    return x86Vector(L);
+  if (L[0].starts_with("select "))
+    return buildBytes(L);
   auto Kind = L[0].split(' ').second.split(' ').first;
   if (Kind == "splat")
     return splat(L);
@@ -353,12 +492,15 @@ O bindPolicy(StringRef Text) {
     if (!Line.trim().empty())
       Source.push_back(Line.trim().str());
   auto P = project(Source);
-  return O{{"dag",
-            O{{"model", P.Model}, {"mir", O{{"policy", std::move(Source)}}}}}};
+  auto Kind = Text.ltrim().split(' ').first.str();
+  return O{
+      {"dag", O{{"model", P.Model}, {"mir", O{{Kind, std::move(Source)}}}}}};
 }
 
 std::string policyTerm(const O &Dag) {
-  auto P = project(array(object(Dag, "mir"), "policy"));
+  const auto &Input = object(Dag, "mir");
+  require(Input.size() == 1, "expected a single policy");
+  auto P = project(arr(Input.begin()->second));
   require(Dag.getString("model") == P.Model, "policy model mismatch");
   return P.Term;
 }
