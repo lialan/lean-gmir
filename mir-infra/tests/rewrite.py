@@ -120,6 +120,40 @@ ret %r
         assert run("check", bad, code=3)["status"] == "UNSUPPORTED"
 
 
+def bfloat_inputs():
+    generic = (examples / "bf16-add.mir").read_text()
+    arm = (examples / "bf16-aarch64.mir").read_text()
+    signed = (examples / "itobf16.mir").read_text()
+    wide = (examples / "si64-bf16.mir").read_text()
+    unsigned = signed.replace("G_SITOFP", "G_UITOFP").replace(
+        "%mag:_(i32) = G_ADD %x, i32 16777216\n", "").replace("%mag, i32 33554431", "%x, i32 16777215")
+    Path("ui32-bf16.mir").write_text(unsigned)
+    path = Path("binary-bf16.mir")
+    for op in ("G_FADD", "G_FSUB", "G_FMUL", "G_FDIV"):
+        for text, guard in ((generic, ["quietpayload", 0, 1]), (arm, ["true"])):
+            path.write_text(text.replace("G_FADD", op).replace("%x", "%lhs"))
+            assert run("check", path)["dag"]["guard"] == guard
+    for text in (generic.replace("pre quietpayload(%x, %y)\n", ""),
+                 generic.replace("quietpayload(%x, %y)", "quietpayload(%x, %x)"),
+                 generic.replace("32767", "32768"), arm.replace("G_FADD", "G_FSUB", 1),
+                 arm.replace("ieee-preserve", "flush"), signed.replace("33554431", "33554432"),
+                 signed.replace("G_SITOFP", "G_UITOFP", 1), wide.replace("gfx1100", "gfx900"),
+                 wide.replace("G_UMIN i32 1", "G_UMIN i32 2"),
+                 wide.replace("G_SUB i32 32", "G_SUB i32 31")):
+        path.write_text(text)
+        assert run("check", path, code=3)["status"] == "UNSUPPORTED"
+
+
+bfloat_terms = {
+    "itobf16": "BFloat.roundToOdd32 true",
+    "ui32-bf16": "BFloat.roundToOdd32 false",
+    "si64-bf16": "BFloat.roundToOdd64 true",
+    "ui64-bf16": "BFloat.roundToOdd64 false",
+    "bf16-add": "BFloat.arithmeticBits",
+    "bf16-aarch64": 'AArch64.roundBinary "FADD"',
+}
+
+
 def half_inputs():
     three = (examples / "pack-bf16.mir").read_text()
     five = (examples / "pack-f16.mir").read_text()
@@ -370,6 +404,7 @@ if sys.argv[1] == "prove":
     import_tracking()
     check_inputs()
     rotate_inputs()
+    bfloat_inputs()
     half_inputs()
     fixed_inputs()
     pointer_inputs()
@@ -403,7 +438,7 @@ if sys.argv[1] == "prove":
 def check_case(case):
     name, slot, witness = case
     source = Path(name + ".mir")
-    if name not in ("truncate-rotl", "small-quotient", "signed-clamp", "unsigned-clamp", "zero-expanded",
+    if name not in ("ui32-bf16", "truncate-rotl", "small-quotient", "signed-clamp", "unsigned-clamp", "zero-expanded",
                     "added", "bad-mask", "changed", "reverse", "mixed-nan", "merged", "wrong-sign",
                     "guard", "dynamic", "flipped", "pack", "swapped", "tracked", "wrong-byte",
                     "bad-exp", "bad-scale", "bad-slot", "wrong-lane", "split-choice"):
@@ -429,6 +464,8 @@ def check_case(case):
     if name in ("pack-bf16", "pack-f16"):
         term = "HalfPack.three" if name == "pack-bf16" else "HalfPack.five"
         assert term in json.loads(cert.read_bytes())["claim"]
+    if name in bfloat_terms:
+        assert bfloat_terms[name] in json.loads(cert.read_bytes())["claim"]
     if name == "split-choice":
         assert result["indices"] == [0, 1]
     if name == "wrong-lane":
@@ -439,6 +476,7 @@ def check_case(case):
 
 
 cases = [
+    *((name, None, None) for name in bfloat_terms),
     ("pack-bf16", None, None),
     ("pack-f16", None, None),
     ("bitcast-bf16", None, None),
@@ -500,6 +538,9 @@ cases = [
 with ThreadPoolExecutor(max_workers=5) as pool:
     list(pool.map(check_case, cases))
 if sys.argv[1] == "replay":
+    tamper(Path("bf16-add.cert"), ["binding", "dag", "guard"], ["true"])
+    tamper(Path("bf16-aarch64.cert"), ["binding", "dag", "model"], "quietPayload")
+    tamper(Path("si64-bf16.cert"), ["claim"], json.loads(Path("ui64-bf16.cert").read_bytes())["claim"])
     tamper(Path("pack-bf16.cert"), ["binding", "layout", "inputs", 0, 1], 5)
     tamper(Path("pack-f16.cert"), ["binding", "dag", "nodes", 21, 0], "G_CONSTANT")
     tamper(Path("widen-rotr.cert"), ["binding", "dag", "model"], "truncateRotate")

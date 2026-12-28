@@ -92,7 +92,102 @@ static std::string halfPackTerm(const O &Dag) {
   return Three ? "HalfPack.three" : "HalfPack.five";
 }
 
+// Keep the integer normalization, rounding and final conversion in one
+// obligation. The high word determines the normalization distance, while
+// every discarded nonzero low word contributes a sticky bit.
+static std::string integerBFloatTerm(const O &Dag) {
+  bool Wide = Dag.getString("model") == "roundToOdd64";
+  unsigned W = Wide ? 64 : 32;
+  for (bool Signed : {false, true}) {
+    A Nodes;
+    auto Lit = [](unsigned N) { return A{"lit", 32, hexBits(APInt(32, N))}; };
+    auto Op = [&](StringRef Code, A Args, unsigned Width = 32) {
+      return appendScalar(Nodes, Code, A{Width}, Args);
+    };
+    StringRef Convert = Signed ? "G_SITOFP" : "G_UITOFP";
+    V X = A{"in", 0, W};
+    auto Source = Op((Convert + ":bf16").str(), A{X}, 16);
+    V Word = X, Shift(nullptr);
+    if (Wide) {
+      auto Split = [&](V Value) {
+        auto Lo = appendScalar(Nodes, "G_UNMERGE_VALUES", A{32, 32}, A{Value});
+        V Hi = Lo;
+        (*Hi.getAsArray())[2] = 1;
+        return std::make_pair(Lo, Hi);
+      };
+      auto [Lo, Hi] = Split(X);
+      if (Signed) {
+        auto Bits = Op("G_XOR", A{Lo, Hi});
+        auto Sign = Op("G_ASHR", A{Bits, Lit(31)});
+        auto Cap = Op("G_ADD", A{Lit(32), Sign});
+        auto Count = Op("G_INTRINSIC:amdgcn-amd-amdhsa:gfx1100:ieee-preserve:"
+                        "llvm.amdgcn.sffbh",
+                        A{Hi});
+        Shift = Op("G_UMIN", A{Op("G_SUB", A{Count, Lit(1)}), Cap});
+      } else
+        Shift = Op("G_CTLZ", A{Hi});
+      auto [Low, High] = Split(Op("G_SHL", A{X, Shift}, 64));
+      Word = Op("G_OR", A{High, Op("G_UMIN", A{Lit(1), Low})});
+    }
+    auto Byte = Op("G_AND", A{Word, Lit(255)});
+    auto Sticky = Op("G_ADD", A{Byte, Lit(255)});
+    auto Bits = Op("G_OR", A{Word, Sticky});
+    auto Odd = Op("G_AND", A{Bits, Lit(0xffffff00)});
+    auto Biased = Signed ? Op("G_ADD", A{Word, Lit(1 << 24)}) : Word;
+    V Limit = Lit((1 << (Signed ? 25 : 24)) - 1);
+    auto Round = Op("G_ICMP:ugt", A{Biased, Limit}, 1);
+    auto Selected = Op("G_SELECT", A{Round, Odd, Word});
+    auto Value = Op(Convert, A{Selected});
+    if (Wide)
+      Value = Op("G_FLDEXP", A{Value, Op("G_SUB", A{Lit(32), Shift})});
+    auto Target = Op("G_FPTRUNC:bf16", A{Value}, 16);
+    auto Expected = Canonical{Nodes}.dag(A{W}, A{V(A{Source, Target})});
+    (*Expected.getAsObject())["model"] = str(Dag, "model");
+    if (Expected == V(O(Dag)))
+      return formatv("BFloat.roundToOdd{0} {1}", W, Signed);
+  }
+  unsupportedRewrite("invalid integer to bfloat rounding");
+}
+
+// The generic theorem assumes a quiet NaN payload. Only the AArch64
+// arithmetic model discharges that premise for all rounding modes.
+static std::string binaryBFloatTerm(const O &Dag) {
+  bool Arm = Dag.getString("model") == "aarch64Binary";
+  for (StringRef Code : {"G_FADD", "G_FSUB", "G_FMUL", "G_FDIV"}) {
+    A Nodes;
+    auto Op = [&](StringRef Name, A Args, unsigned Width = 32) {
+      return appendScalar(Nodes, Name, A{Width}, Args);
+    };
+    auto X = Op("G_FPEXT:bf16", A{V(A{"in", 0, 16})});
+    auto Y = Op("G_FPEXT:bf16", A{V(A{"in", 1, 16})});
+    auto Z = Op(Code, A{X, Y});
+    auto Source = Op("G_FPTRUNC:bf16", A{Z}, 16);
+    V Shift = A{"lit", 32, "00000010"};
+    auto Hi = Op("G_LSHR", A{Z, Shift});
+    auto Bit = Op("G_AND", A{Hi, A{"lit", 32, "00000001"}});
+    auto Bias = Op("G_ADD", A{Z, A{"lit", 32, "00007fff"}});
+    auto Sum = Op("G_ADD", A{Bias, Bit});
+    auto Target = Op("G_TRUNC", A{Op("G_LSHR", A{Sum, Shift})}, 16);
+    auto Expected = Canonical{Nodes}.dag(A{16, 16}, A{V(A{Source, Target})});
+    (*Expected.getAsObject())["model"] = str(Dag, "model");
+    if (!Arm)
+      (*Expected.getAsObject())["guard"] = A{"quietpayload", 0, 1};
+    if (Expected == V(O(Dag))) {
+      if (Arm)
+        return ("AArch64.roundBinary \"" + Code.drop_front(2) + "\"").str();
+      return "BFloat.arithmeticBits";
+    }
+  }
+  unsupportedRewrite("invalid bfloat binary rounding or payload premise");
+}
+
 std::string closedRewriteTerm(const O &Dag) {
+  if (Dag.getString("model") == "roundToOdd32" ||
+      Dag.getString("model") == "roundToOdd64")
+    return integerBFloatTerm(Dag);
+  if (Dag.getString("model") == "aarch64Binary" ||
+      Dag.getString("model") == "quietPayload")
+    return binaryBFloatTerm(Dag);
   if (Dag.getString("model") == "packThree" ||
       Dag.getString("model") == "packFive")
     return halfPackTerm(Dag);

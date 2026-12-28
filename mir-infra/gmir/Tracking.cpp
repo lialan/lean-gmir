@@ -1226,7 +1226,8 @@ static bool checksNaN(const A &Nodes, const A &Source, const V &Input) {
 
 static A lowerRewrite(const O &Function, const RewriteSide &Side,
                       ArrayRef<StringRef> Inputs, bool GFX1100, A &Nodes,
-                      RewritePointers &Pointers, bool Frozen, const A &Source) {
+                      RewritePointers &Pointers, bool Frozen, bool BFloatResult,
+                      const A &Source) {
   FrozenLanes LanesByChoice;
   unsigned MaxWidth = Frozen ? 1024 : 256;
   const auto &Regs = object(Function, "registers");
@@ -1309,11 +1310,23 @@ static A lowerRewrite(const O &Function, const RewriteSide &Side,
       Values.emplace(Inputs[I], std::move(Lanes));
       continue;
     }
-    // Bfloat lanes here are raw payloads. Do not route a conversion or
-    // arithmetic operation through the binary16 decoder.
+    // Preserve the conversion format until both roots are checked. Other
+    // uses of bfloat are restricted to raw payload transfers.
     auto BFloat = [](StringRef Type) {
       return Type == "bf16" || Type.ends_with(" x bf16>");
     };
+    auto Out = Side.Types.at(*Defs.front().getAsString());
+    if (BFloatResult && Defs.size() == 1 && ArgTypes.size() == 1 &&
+        !num(MI, "flags") &&
+        ((Op == "G_FPEXT" && ArgTypes[0] == "bf16" && Out == "f32") ||
+         (Op == "G_FPTRUNC" && ArgTypes[0] == "f32" && Out == "bf16") ||
+         ((Op == "G_SITOFP" || Op == "G_UITOFP") && Out == "bf16" &&
+          (ArgTypes[0] == "i32" || ArgTypes[0] == "i64")))) {
+      Ref = appendScalar(Nodes, Op + ":bf16", Widths, Args);
+      require(Values.emplace(*Defs.front().getAsString(), A{Ref}).second,
+              "duplicate definition");
+      continue;
+    }
     if (Op != "G_BITCAST" && Op != "G_UNMERGE_VALUES" && Op != "COPY" &&
         (llvm::any_of(ArgTypes, BFloat) ||
          llvm::any_of(Defs, [&](const V &Def) {
@@ -1337,7 +1350,6 @@ static A lowerRewrite(const O &Function, const RewriteSide &Side,
           !(Op == "G_ZEXT" && Args.size() == 1 && arr(Args[0])[0] == "lit"))
         unsupportedRewrite("unsupported operation in freeze region");
     }
-    auto Out = Side.Types.at(*Defs.front().getAsString());
     if (UsesMaskExtension &&
         (Args.size() != 2 || Args[1] != V(A{"lit", 64, "ffff000000000000"})))
       unsupportedRewrite("observable G_ANYEXT");
@@ -1908,7 +1920,10 @@ O bindRewrite(const Options &Opt, StringRef Text, bool Reverse) {
   Rewrite Rule(Expanded);
   Rule.Conditions.append(Facts);
   bool GFX1100 = Rule.Target == "amdgcn-amd-amdhsa gfx1100 ieee-preserve";
-  if (!Rule.Target.empty() && !GFX1100) {
+  bool Arm = Rule.Target == "aarch64-unknown-linux-gnu generic ieee-preserve";
+  bool BFloatResult = Rule.Sides[0].Outputs.size() == 1 &&
+                      Rule.Sides[0].Outputs.front() == "bf16";
+  if (!Rule.Target.empty() && !GFX1100 && !(Arm && BFloatResult)) {
     require(Opt.command != "replay", "unsupported certificate target");
     outs() << V(O{{"status", "UNSUPPORTED"},
                   {"reason", ("target " + Rule.Target).str()}})
@@ -1950,7 +1965,22 @@ O bindRewrite(const Options &Opt, StringRef Text, bool Reverse) {
     }
   if (Widths.size() > 16)
     unsupportedRewrite("scalar input budget");
-  auto Guard = rewriteGuard(Rule);
+  V Guard = A{"true"};
+  if (BFloatResult) {
+    if (Reverse || Vector || Rule.Frozen || !PointerInputs.empty() ||
+        !PointerOutputs.empty())
+      unsupportedRewrite("expected a forward scalar bfloat lowering");
+    if (!Rule.Conditions.empty()) {
+      auto [Name, Args] = Rule.Conditions.front().split('(');
+      auto [First, Second] = Args.split(',');
+      if (Rule.Conditions.size() != 1 || Name != "quietpayload" ||
+          !Second.consume_back(")") || Rule.Inputs.size() != 2 ||
+          First.trim() != Rule.Inputs[0] || Second.trim() != Rule.Inputs[1])
+        unsupportedRewrite("invalid bfloat payload premise");
+      Guard = A{"quietpayload", 0, 1};
+    }
+  } else
+    Guard = rewriteGuard(Rule);
   auto Path = Opt.tmp / "sides";
   bool AMD = GFX1100 || StringRef(Expanded).contains("G_AMDGPU_");
   for (auto &Side : Rule.Sides)
@@ -1975,8 +2005,9 @@ O bindRewrite(const Options &Opt, StringRef Text, bool Reverse) {
       require(StringRef(Layout).contains(("-" + BufferLayout + "-").str()),
               "unexpected LLVM buffer layout");
     }
-    Results[I] = lowerRewrite(obj(Side), Rule.Sides[I], Rule.Inputs, GFX1100,
-                              Nodes, Pointers, Rule.Frozen, Results[Reverse]);
+    Results[I] =
+        lowerRewrite(obj(Side), Rule.Sides[I], Rule.Inputs, GFX1100, Nodes,
+                     Pointers, Rule.Frozen, BFloatResult, Results[Reverse]);
   }
   require(Rest.empty(), "unexpected rewrite side");
   Pointers.bind(Nodes, Inputs, Names, Widths, Rule);
@@ -2004,6 +2035,26 @@ O bindRewrite(const Options &Opt, StringRef Text, bool Reverse) {
   require(array(obj(Dag), "nodes").size() <= 64, "rewrite node limit");
   (*Dag.getAsObject())["guard"] = std::move(Guard);
   O Binding{{"dag", std::move(Dag)}, {"inputs", std::move(Names)}};
+  if (BFloatResult) {
+    if (Graph.seen.size() != Nodes.size())
+      unsupportedRewrite("unused bfloat operation");
+    auto &Closed = *Binding.getObject("dag");
+    if (Widths.size() == 2 && !GFX1100 &&
+        llvm::all_of(Rule.Inputs, [&](StringRef Name) {
+          return Rule.Sides[0].Types.at(Name) == "bf16";
+        }))
+      Closed["model"] = Arm ? "aarch64Binary" : "quietPayload";
+    else if (!Arm && Widths.size() == 1 &&
+             Rule.Sides[0].Types.at(Rule.Inputs.front()) ==
+                 (GFX1100 ? "i64" : "i32"))
+      Closed["model"] = GFX1100 ? "roundToOdd64" : "roundToOdd32";
+    else
+      unsupportedRewrite("unsupported bfloat inputs or target");
+    if (!Rule.Target.empty())
+      Binding["target"] = Rule.Target.str();
+    closedRewriteTerm(Closed);
+    return Binding;
+  }
   bool HasChoice = llvm::any_of(Nodes, [](const V &Node) {
     return arr(Node)[0] == "G_ANYEXT" || arr(Node)[0] == "G_IMPLICIT_DEF";
   });
