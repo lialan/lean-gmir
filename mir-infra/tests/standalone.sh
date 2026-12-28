@@ -53,6 +53,12 @@ done
 "$fc" legalize-shuffle-vector.mir <shuffle.on
 "$fc" finalizebundle.mir <bundle.on
 "$fc" machine-outliner-create-lr-livein.mir <P2143.on
+"$fc" phi-mir-debugify.mir <debug-phi.on
+"$fc" all.mir <strip-debug.on
+"$fc" prelegalizercombiner-copy-prop-disabled.mir --check-prefix=DISABLED <copy-off.on
+"$fc" prelegalizer-combiner-addo-zero.mir <add-zero.on
+"$fc" postlegalizer-lowering-shuf-to-ins.mir <shuffle-ins.on
+"$fc" combine-ctlz-cttz-zero-poison-disable-rule.ll --check-prefix=GCN-NOCOMBINE <ctlz-off.on
 tool mir dump P2143.run new >checked/outlined.mir
 cmp checked/outlined.mir P2143.on
 tool mir module P2143.run 0 old >checked/before-module.json

@@ -22,7 +22,7 @@ sample(){
   cmp "$name.off" "$name.on"
   cmp "$name.off.err" "$name.on.err"
   case "$name" in
-    i8|binop|P2143)
+    i8|binop|P2143|debug-phi|strip-debug)
       PATH=/missing MIR_CAPTURE="$name.trace" MIR_PASSES=@trace "$bin/mir-llc" "$@" "$input" -o - > "$name.baseline" 2> "$name.baseline.err"
       cmp "$name.off" "$name.baseline"
       cmp "$name.off.err" "$name.baseline.err"
@@ -80,3 +80,9 @@ sample legal-phi AArch64/GlobalISel/legalize-phi.mir legalizer -O0 -mtriple=aarc
 sample prop AArch64/GlobalISel/prelegalizercombiner-prop-extends-phi.mir aarch64-prelegalizer-combiner -mtriple aarch64-apple-darwin -debugify-and-strip-all-safe -run-pass=aarch64-prelegalizer-combiner -global-isel -verify-machineinstrs
 sample select AArch64/GlobalISel/select-phi.mir instruction-select -mtriple=aarch64-unknown-unknown -run-pass=instruction-select -global-isel-abort=1
 sample inst AMDGPU/GlobalISel/inst-select-phi.mir instruction-select -mtriple=amdgpu6.00 -run-pass=instruction-select
+sample debug-phi AArch64/GlobalISel/phi-mir-debugify.mir mir-debugify -debugify-and-strip-all-safe=0 -passes=mir-debugify
+sample strip-debug Generic/MIRStripDebug/all.mir mir-strip-debug,mir-debugify,mir-strip-debug -passes=mir-strip-debug,mir-debugify,mir-strip-debug
+sample copy-off AArch64/GlobalISel/prelegalizercombiner-copy-prop-disabled.mir aarch64-prelegalizer-combiner -run-pass=aarch64-prelegalizer-combiner -global-isel -aarch64prelegalizercombiner-disable-rule=19
+sample add-zero AArch64/GlobalISel/prelegalizer-combiner-addo-zero.mir aarch64-prelegalizer-combiner -mtriple=aarch64 -debugify-and-strip-all-safe -run-pass=aarch64-prelegalizer-combiner -aarch64prelegalizercombiner-only-enable-rule=310,311 -global-isel -verify-machineinstrs
+sample shuffle-ins AArch64/GlobalISel/postlegalizer-lowering-shuf-to-ins.mir aarch64-postlegalizer-lowering -mtriple=aarch64 -passes=aarch64-postlegalizer-lowering -aarch64postlegalizerlowering-only-enable-rule=7
+sample ctlz-off AMDGPU/GlobalISel/combine-ctlz-cttz-zero-poison-disable-rule.ll amdgpu-prelegalizer-combiner -mtriple=amdgpu9.00-amd-amdhsa -global-isel -amdgpuprelegalizercombiner-disable-rule=321,322 -amdgpupostlegalizercombiner-disable-rule=321,322

@@ -105,7 +105,8 @@ struct Recorder {
   }
   template <typename Manager>
   void event(Manager &M, const MachineFunction *MF, StringRef PM, StringRef ID,
-             StringRef Canon, StringRef Phase) {
+             StringRef Canon, StringRef Phase,
+             std::optional<json::Object> Snapshot = std::nullopt) {
     if (!stream)
       return;
     bool close = Phase == "exit" || Phase == "invalidated";
@@ -145,6 +146,8 @@ struct Recorder {
                                {"mir", std::move(text)},
                                {"facts", machineFacts(*MF)}};
     }
+    if (Snapshot)
+      E["module"] = std::move(*Snapshot);
     emit(std::move(E));
   }
   void finish() {

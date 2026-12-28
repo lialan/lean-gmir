@@ -482,7 +482,18 @@ Run decode(StringRef file) {
     for (auto k : {"seq", "phase", "invocation", "parent", "occurrence", "fn",
                    "id", "pm", "canon", "number"})
       meta[k] = field(o, k);
-    require(meta.size() + unsigned(o.get("side") != nullptr) == o.size(),
+    bool HasModule = o.get("module") != nullptr;
+    if (HasModule) {
+      require(pm == "new" && fn.empty() && !num(o, "number") &&
+                  (phase == "enter" || phase == "exit") &&
+                  (is_contained(passes, StringRef(id)) ||
+                   is_contained(passes, StringRef(canon))),
+              "unexpected module snapshot");
+      checkModule(object(o, "module"));
+    }
+    require(meta.size() + unsigned(o.get("side") != nullptr) +
+                    unsigned(HasModule) ==
+                o.size(),
             "unexpected event fields");
     r.timeline.push_back(std::move(meta));
     if (phase == "import") {
@@ -524,9 +535,20 @@ Run decode(StringRef file) {
     for (auto k : {"pm", "fn", "number", "id", "canon", "invocation", "parent",
                    "occurrence"})
       require(field(a, k) == field(o, k), Twine("pair mismatch: ") + k);
-    if (phase == "invalidated")
+    require(HasModule == bool(a.get("module")), "unpaired module snapshot");
+    if (HasModule) {
+      O Identity{{"pm", pm},          {"id", id},    {"canon", canon},
+                 {"invocation", inv}, {"exit", seq}, {"occurrence", occ}};
+      ++matched[id];
+      if (id != canon && !canon.empty())
+        ++matched[canon];
+      r.Modules.push_back(
+          {std::move(Identity),
+           std::move(*stack.back().getAsObject()->get("module")),
+           std::move(*val.getAsObject()->get("module"))});
+    } else if (phase == "invalidated") {
       r.skips.push_back(val);
-    else if (take) {
+    } else if (take) {
       O identity = a;
       identity.erase("side");
       identity.erase("phase");

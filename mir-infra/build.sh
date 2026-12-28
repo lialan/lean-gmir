@@ -44,6 +44,28 @@ if [ "${1:-all}" != tools ]; then
   (cd "$out" && "$cxx" tools/llc/CMakeFiles/llc.dir/llc.cpp.o "$build"/lib/CodeGen/MIRParser/*.cpp.o "$build"/lib/CodeGen/*.cpp.o "$build"/tools/llc/lib/*.cpp.o @"$build/libs.rsp" -o "$build/mir-llc.new" && mv "$build/mir-llc.new" "$build/mir-llc")
 fi
 if [ "${1:-all}" != capture ]; then
+  # Release llc accepts numeric combiner rule IDs. Reuse TableGen's name
+  # matchers from the very same LLVM build without registering its options.
+  rules="$build/CombinerRules.inc"
+  matcher() {
+    table="$out/lib/Target/$1/${1}Gen${2}.inc"
+    sed -n '/^static std::optional<uint64_t> getRuleIdxForIdentifier(/,/^}/p' "$table" |
+      sed -e '/^#ifndef NDEBUG$/d' -e '/^#endif .*ifndef NDEBUG$/d' \
+          -e "s/getRuleIdxForIdentifier/$3/"
+  }
+  {
+    matcher AArch64 PreLegalizeGICombiner aarch64PreRule
+    matcher AArch64 PostLegalizeGICombiner aarch64PostRule
+    matcher AArch64 PostLegalizeGILowering aarch64LoweringRule
+    matcher AMDGPU PreLegalizeGICombiner amdgpuPreRule
+    matcher AMDGPU PostLegalizeGICombiner amdgpuPostRule
+  } > "$rules.new"
+  test "$(grep -c '^  switch (RuleIdentifier.size())' "$rules.new")" -eq 5
+  if ! cmp -s "$rules.new" "$rules"; then
+    mv "$rules.new" "$rules"
+  else
+    rm "$rules.new"
+  fi
   objs=""
   bridge=""
   pids=""
@@ -59,9 +81,11 @@ if [ "${1:-all}" != capture ]; then
       *) objs="$objs $obj" ;;
     esac
     obj="$build/$obj"
-    for dep in "$file" src/*.h gmir/*.h build.sh; do
+    generated=""
+    if [ "$file" = gmir/Capture.cpp ]; then generated=$rules; fi
+    for dep in "$file" src/*.h gmir/*.h build.sh "${generated:-$file}"; do
       if [ ! -f "$obj" ] || [ "$dep" -nt "$obj" ]; then
-        compile $extra -I"$out/lib/Target/AArch64" -I"$here/src" -c "$file" -o "$obj" &
+        compile $extra -I"$build" -I"$out/lib/Target/AArch64" -I"$here/src" -c "$file" -o "$obj" &
         pids="$pids $!"
         count=$((count+1))
         if [ "$count" -ge "${JOBS:-3}" ]; then

@@ -1418,18 +1418,28 @@ struct Session {
     }
     if (!diff)
       run["native"] = O(r.header);
-    // A single MIR module cannot contain multiple versions of a function.
-    // Each invocation still has both complete sides in the checked run.
-    if (!diff && !RepeatedFunction) {
-      for (auto side : {"old", "new"}) {
-        auto path = o.tmp / "dump";
-        auto name = std::string(side) + ".mir";
-        if (!execute({(o.bin / "mir-check").string(), "dump",
-                      (o.out / "input.run").string(), side},
-                     path)) {
-          artifact(o, name, readFile(path.native()));
-          run[StringRef(side) == "old" ? "base" : "head"] = O{{"dump", name}};
+    // Emit a combined dump only when it represents one coherent module.
+    // Otherwise each invocation still has both endpoints in the checked run.
+    if (!diff && !RepeatedFunction &&
+        (r.Modules.empty() || (r.Modules.size() == 1 && r.pairs.empty()))) {
+      for (bool Old : {true, false}) {
+        if (!r.pairs.empty()) {
+          auto Module = [Old](const Pair &P) -> const V & {
+            return field(obj(Old ? P.old : P.now), "module");
+          };
+          if (llvm::any_of(r.pairs, [&](const Pair &P) {
+                return Module(P) != Module(r.pairs.front());
+              }))
+            continue;
         }
+        auto Path = o.tmp / "dump";
+        const auto *Name = Old ? "old.mir" : "new.mir";
+        require(!execute({(o.bin / "mir-check").string(), "dump",
+                          (o.out / "input.run").string(), Old ? "old" : "new"},
+                         Path),
+                "cannot dump captured module");
+        artifact(o, Name, readFile(Path.native()));
+        run[Old ? "base" : "head"] = O{{"dump", Name}};
       }
     }
     run["functions"] = std::move(functions);

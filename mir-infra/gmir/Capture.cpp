@@ -101,6 +101,66 @@ static StringRef passArgument(ArrayRef<StringRef> Parts, unsigned &Index,
   return {};
 }
 
+#include "CombinerRules.inc"
+
+// Rule numbers are local to a particular pass and LLVM revision. Never
+// translate selectors for an external compiler (no pinned pass supplied).
+static std::string selectRules(StringRef Pass, bool File, StringRef Key,
+                               StringRef Names, Strings &Args) {
+  StringRef Prefix = Key;
+  bool Disable = Prefix.consume_back("-disable-rule");
+  if (!Disable && !Prefix.consume_back("-only-enable-rule"))
+    return "unsupported combiner option";
+
+  // MIR requests name the actual pass. An IR pipeline can configure
+  // multiple combiners even when only one boundary is captured.
+  static constexpr struct {
+    StringLiteral PassName;
+    StringLiteral Option;
+    decltype(&aarch64PreRule) Lookup;
+  } Tables[] = {{"aarch64-prelegalizer-combiner",
+                 "-aarch64prelegalizercombiner", aarch64PreRule},
+                {"aarch64-postlegalizer-combiner",
+                 "-aarch64postlegalizercombiner", aarch64PostRule},
+                {"aarch64-postlegalizer-lowering",
+                 "-aarch64postlegalizerlowering", aarch64LoweringRule},
+                {"amdgpu-prelegalizer-combiner", "-amdgpuprelegalizercombiner",
+                 amdgpuPreRule},
+                {"amdgpu-postlegalizer-combiner",
+                 "-amdgpupostlegalizercombiner", amdgpuPostRule}};
+  const auto *Table = llvm::find_if(Tables, [&](const auto &Entry) {
+    return Prefix == Entry.Option && (!File || Pass == Entry.PassName);
+  });
+  if (Pass.empty() || Table == std::end(Tables))
+    return "unsupported combiner rule or pass";
+  if (Names.starts_with("'") || Names.starts_with("\"")) {
+    auto Quote = Names.take_front();
+    Names = Names.drop_front();
+    if (!Names.consume_back(Quote))
+      return "unterminated combiner rule list";
+  }
+  if (Names.empty() || Names.size() > 512)
+    return "invalid combiner rule list";
+  SmallVector<StringRef> Rules;
+  Names.split(Rules, ',');
+  Strings Numbers;
+  for (StringRef Rule : Rules) {
+    bool Reenable = Disable && Rule.consume_front("!");
+    if (Disable && Rule == "*") {
+      Numbers.push_back(Reenable ? "!*" : "*");
+      continue;
+    }
+    if (Rule.empty() || !isAlpha(Rule.front()))
+      return "expected a combiner rule name";
+    auto ID = Table->Lookup(Rule);
+    if (!ID)
+      return "unknown combiner rule";
+    Numbers.push_back((Reenable ? "!" : "") + std::to_string(*ID));
+  }
+  Args.push_back((Key + "=" + llvm::join(Numbers, ",")).str());
+  return {};
+}
+
 // Batch comparisons must keep an unsupported RUN visible without discarding
 // its siblings. A capture request additionally requires an exact pass match.
 std::string parseCompilerArguments(StringRef Command, StringRef Pass, bool File,
@@ -163,8 +223,11 @@ std::string parseCompilerArguments(StringRef Command, StringRef Pass, bool File,
       continue;
     }
     if (s == "-verify-each" || s == "-debugify-and-strip-all-safe" ||
-        s == "-regbankselect-fast" || s == "-regbankselect-greedy" ||
-        s == "-amdgpu-mfma-vgpr-form=0" || s == "-amdgpu-mfma-vgpr-form=1") {
+        s == "-debugify-and-strip-all-safe=0" ||
+        s == "-debugify-and-strip-all-safe=1" ||
+        s == "-debugify-level=locations" || s == "-regbankselect-fast" ||
+        s == "-regbankselect-greedy" || s == "-amdgpu-mfma-vgpr-form=0" ||
+        s == "-amdgpu-mfma-vgpr-form=1") {
       Args.push_back(s.str());
       continue;
     }
@@ -176,44 +239,39 @@ std::string parseCompilerArguments(StringRef Command, StringRef Pass, bool File,
       Args.push_back("-pass-remarks-missed=" + s.str());
       continue;
     }
+    auto [Key, Names] = s.split('=');
+    if (Key.ends_with("-only-enable-rule") || Key.ends_with("-disable-rule")) {
+      if (auto Error = selectRules(Pass, File, Key, Names, Args);
+          !Error.empty())
+        return Error;
+      continue;
+    }
     if (!word(s))
       return "illegal token";
-    auto [k, value] = s.split('=');
-    if (k == "-amdgpupostlegalizercombiner-only-enable-rule") {
-      // TableGen's string matcher is debug-only. The fixed LLVM pin maps
-      // this AMDGPU postlegalizer rule to 361. Keep the name in the request
-      // and the translated argv in NativeRun so both are checked on replay.
-      if (Pass != "amdgpu-postlegalizer-combiner" ||
-          value != "simplify_demanded_bits")
-        return "unsupported combiner rule";
-      Args.push_back("-amdgpupostlegalizercombiner-only-enable-rule=361");
-      continue;
-    } else {
-      static const std::set<std::string> allowed = {
-          "-mtriple",
-          "-trap-unreachable",
-          "-amdgpu-global-isel-new-legality",
-          "-amdgpu-ir-lower-kernel-arguments",
-          "-mcpu",
-          "-mattr",
-          "-enable-new-pm",
-          "-global-isel",
-          "-global-isel-abort",
-          "-lower-interleaved-accesses",
-          "-verify-machineinstrs",
-          "-O0",
-          "-O1",
-          "-O2",
-          "-O3",
-          "-stop-after",
-          "-stop-before",
-          "-aarch64-stress-ccmp",
-          "-aarch64-enable-sink-fold",
-          "-hoist-const-stores",
-          "-sink-insts-to-avoid-spills"};
-      if (!allowed.count(k.str()))
-        return ("unsupported RUN option " + k).str();
-    }
+    static const std::set<std::string> Allowed = {
+        "-mtriple",
+        "-trap-unreachable",
+        "-amdgpu-global-isel-new-legality",
+        "-amdgpu-ir-lower-kernel-arguments",
+        "-mcpu",
+        "-mattr",
+        "-enable-new-pm",
+        "-global-isel",
+        "-global-isel-abort",
+        "-lower-interleaved-accesses",
+        "-verify-machineinstrs",
+        "-O0",
+        "-O1",
+        "-O2",
+        "-O3",
+        "-stop-after",
+        "-stop-before",
+        "-aarch64-stress-ccmp",
+        "-aarch64-enable-sink-fold",
+        "-hoist-const-stores",
+        "-sink-insts-to-avoid-spills"};
+    if (!Allowed.count(Key.str()))
+      return ("unsupported RUN option " + Key).str();
     Args.push_back(s.str());
   }
   if (File && !run && !Pass.empty())

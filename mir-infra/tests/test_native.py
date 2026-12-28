@@ -1939,6 +1939,15 @@ body: |
         self.assertEqual((error["producer"], error["producerOpcode"], error["producerOperand"]),
                          (2, "G_ADD", 0))
 
+        # A load through a pointer defined later in the block is invalid
+        # even when the combiner happens to remove the premature read.
+        body = "%1:_(i32) = G_ZEXTLOAD %2(p0) :: (load (i16))\n%2:_(p0) = G_INTTOPTR %0"
+        text = fixture(body + "\n%5:_(i32) = COPY %1\n%6:_(i32) = COPY %0")
+        source = self.capture("forward", text)
+        error = self.diagnostic("mir", "compare", source, source)
+        self.assertEqual((error["reason"], error["opcode"], error["producerOpcode"]),
+                         ("dominance", "G_ZEXTLOAD", "G_INTTOPTR"))
+
     def test_module_capture(self):
         source = REAL / "P2143.run"
         info = json.loads(run("mir", "info", source))
@@ -1986,6 +1995,49 @@ body: |
                 exit_frame["phase"] = "module-enter"
             reseal(path, frames)
             run("mir", "info", path, ok=False)
+
+    def test_new_pm_module_capture(self):
+        source = REAL / "debug-phi.run"
+        info = json.loads(run("mir", "info", source))
+        self.assertEqual(info["missing"], [])
+        module, = info["modules"]
+        self.assertEqual((module["pm"], module["canon"]), ("new", "mir-debugify"))
+        for side in ("old", "new"):
+            snapshot = json.loads(run("mir", "module", source, "0", side))
+            self.assertEqual(snapshot["order"], ["legalize_phi"])
+            text = snapshot["functions"]["legalize_phi"]["mir"]
+            self.assertEqual("DBG_VALUE" in text, side == "new")
+        strip = json.loads(run("mir", "info", REAL / "strip-debug.run"))
+        self.assertEqual([(m["canon"], m["occurrence"]) for m in strip["modules"]],
+                         [("mir-strip-debug", 0), ("mir-debugify", 0), ("mir-strip-debug", 1)])
+        for mutation in ("payload", "selector", "number", "order", "occurrence"):
+            frames = list(unpack(source))
+            end = next(e for e in frames if e["phase"] == "exit" and "module" in e)
+            if mutation == "payload":
+                del end["module"]
+            elif mutation == "selector":
+                frames[0]["passes"] = "debugify"
+            elif mutation == "order":
+                end["module"]["order"].clear()
+            else:
+                end[mutation] += 1
+            bad = self.root / mutation
+            reseal(bad, frames)
+            run("mir", "info", bad, ok=False)
+
+    def test_debugify_replay(self):
+        out = self.root / "debugify"
+        result = json.loads(run("gmir-native", "pass", REAL / "phi-mir-debugify.mir", "--output", out))
+        self.assertEqual(result["counts"], {"UNSUPPORTED": 2})
+        self.assertEqual([r["modules"][0]["pm"] for r in result["runs"]], ["legacy", "new"])
+        replay = ("gmir-native", "replay", "--strict", "--evidence", out)
+        self.assertEqual(json.loads(run(*replay))["status"], "ACCEPTED")
+        path = out / "run-1" / "input.run"
+        frames = list(unpack(path))
+        end = next(e for e in frames if e["phase"] == "exit" and "module" in e)
+        end["module"]["functions"]["legalize_phi"]["mir"] += " "
+        reseal(path, frames)
+        self.assertEqual(self.diagnostic(*replay)["reason"], "endpoint replay mismatch")
 
     def test_module_replay(self):
         source = REAL / "machine-outliner-create-lr-livein.mir"
@@ -2202,6 +2254,65 @@ body: |
         right.write_text(target.replace("%2:vgpr", "%2:_"))
         error = self.diagnostic("gmir-native", "diff", left, right, "--forward", "--diff-only")
         self.assertIn("Generic virtual register must have a bank", error["stderr"])
+
+    def test_combiner_selectors(self):
+        option = "-aarch64prelegalizercombiner-"
+        out = self.root / "copy"
+        result = json.loads(run("gmir-native", "pass", REAL / "prelegalizercombiner-copy-prop-disabled.mir",
+                                "--diff-only", "--output", out))
+        self.assertEqual(result["counts"], {"GMIR_CHANGE": 3, "NO_GMIR_CHANGE": 2})
+        runs = result["runs"]
+        self.assertEqual([r["unchangedFunctions"] for r in runs], [[], ["test_copy"], ["test_copy"], [], []])
+        for row, suffix in zip(runs[1:], ("disable-rule=19", "disable-rule=*",
+                                         "disable-rule=*,!19", "only-enable-rule=19"), strict=True):
+            self.assertIn(option + suffix, row["native"]["argv"])
+        run("gmir-native", "replay", "--strict", "--evidence", out)
+
+        path = REAL / "prelegalizer-combiner-addo-zero.mir"
+        out = self.root / "add"
+        result = json.loads(run("gmir-native", "pass", path, "--diff-only", "--output", out))
+        self.assertIn(option + "only-enable-rule=310,311", result["runs"][0]["native"]["argv"])
+        request = out / "request.json"
+        self.assertIn('"match_addos_saddo,match_addos_uaddo"', json.loads(request.read_text())["run"])
+        replay = ("gmir-native", "replay", "--strict", "--evidence", out)
+        run(*replay)
+        request.write_text(request.read_text().replace("match_addos_saddo", "copy_prop"))
+        run(*replay, ok=False)
+        base = "llc -run-pass=aarch64-prelegalizer-combiner %s "
+        for suffix in ("only-enable-rule=not_a_rule", "only-enable-rule=19",
+                       "only-enable-rule=copy_prop,", "only-enable-rule=!copy_prop",
+                       "disable-rule='copy_prop", "disable-rule=*,!!copy_prop",
+                       "disable-rule=copy_prop;echo", "disable-rule=@file",
+                       "only-enable-rule=copy_prop*"):
+            error = self.diagnostic("gmir-native", "pass", path, "--run", base + option + suffix,
+                                    "--diff-only")
+            self.assertEqual(error["code"], "INVALID_REQUEST")
+        wrong = "-aarch64postlegalizercombiner-only-enable-rule=copy_prop"
+        error = self.diagnostic("gmir-native", "pass", path, "--run", base + wrong, "--diff-only")
+        self.assertEqual(error["code"], "INVALID_REQUEST")
+
+    def test_pipeline_selectors(self):
+        out = self.root / "lower"
+        result = json.loads(run("gmir-native", "pass", REAL / "postlegalizer-lowering-shuf-to-ins.mir",
+                                "--diff-only", "--output", out))
+        self.assertEqual(result["counts"], {"GMIR_CHANGE": 18})
+        for row in result["runs"]:
+            self.assertIn("-aarch64postlegalizerlowering-only-enable-rule=7", row["native"]["argv"])
+        run("gmir-native", "replay", "--strict", "--evidence", out)
+
+        source = REAL / "combine-ctlz-cttz-zero-poison-disable-rule.ll"
+        out = self.root / "pipeline"
+        result = json.loads(run("gmir-native", "pass", source, "--pass", "amdgpu-prelegalizer-combiner",
+                                "--diff-only", "--output", out))
+        self.assertEqual(result["counts"], {"NO_GMIR_CHANGE": 5})
+        for stage in ("pre", "post"):
+            self.assertIn(f"-amdgpu{stage}legalizercombiner-disable-rule=321,322",
+                          result["runs"][0]["native"]["argv"])
+        run("gmir-native", "replay", "--strict", "--evidence", out)
+        result = json.loads(run("gmir-native", "review", source, "--base-llc", "/bin/false",
+                                "--head-llc", "/bin/false", "--diff-only"))
+        self.assertEqual(result["counts"], {"UNSUPPORTED": 1})
+        self.assertEqual(result["review"]["skipped"][0]["reason"], "unsupported combiner rule or pass")
 
     def test_quoted_machine_pipeline(self):
         path = self.root / "bank.mir"
