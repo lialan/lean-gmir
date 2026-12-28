@@ -1990,6 +1990,7 @@ V bindGMIR(const Pair &p, const O &analysis, O &Location, StringRef Profile,
   };
   if (BankSelection && (s.memory || OldLoads || NewLoads || s.Workitem))
     return gap("unsupported bank selection context");
+  bool WaveExtensions = s.Wave && AnyExt && !s.choice;
   s.Reads = OldLoads || NewLoads;
   s.FinalStore =
       gpu && EndsWithStore(old, OldEnd) && EndsWithStore(now, NewEnd);
@@ -2053,20 +2054,16 @@ V bindGMIR(const Pair &p, const O &analysis, O &Location, StringRef Profile,
     if (s.Wave && num(*GPU, "waveSize") != 32 && num(*GPU, "waveSize") != 64)
       return gap("unsupported wave width");
   }
-  if (s.Wave && AnyExt) {
+  if (WaveExtensions) {
     auto Extensions = [](const Graph &G) {
-      unsigned Count = 0;
-      for (const auto &N : G.nodes) {
-        if (N.op == "G_FREEZE" || N.op == "G_IMPLICIT_DEF")
-          return 0u;
-        Count += N.op == "G_ANYEXT";
-      }
-      return Count;
+      return llvm::count_if(G.nodes,
+                            [](const Node &N) { return N.op == "G_ANYEXT"; });
     };
-    // Preserve the common-tail cut for matching single-site choices.
+    // Keep the common-tail cut for matching single-site choices. When
+    // only the target extends, plan every target site against the
+    // deterministic source.
     unsigned Before = Extensions(old), After = Extensions(now);
-    s.FixChoices = s.PairedChoices =
-        Before && After && (Before > 1 || After > 1);
+    s.FixChoices = s.PairedChoices = After && (Before != 1 || After != 1);
   }
   if (s.choice && !s.Wave) {
     auto IsSite = [](const auto &N) {
@@ -2325,6 +2322,7 @@ V bindGMIR(const Pair &p, const O &analysis, O &Location, StringRef Profile,
       AttachWave(*binding.getAsObject());
       if (!s.FixChoices)
         return binding;
+      (*binding.getAsObject())["fixExtensions"] = "paired";
     }
     // Different access requirements need separate memory programs, even
     // when the loaded values have the same width.

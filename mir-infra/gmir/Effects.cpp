@@ -635,7 +635,7 @@ theorem programVerified : ¬beforeP.Refines afterP := )";
 )";
     return true;
   }
-  if (Freeze) {
+  if (Paired) {
     emitChoicePlan(S, Binding, Kill);
     return true;
   }
@@ -693,7 +693,7 @@ theorem verified : ChoiceValid (before.map ChoiceInst.det) afterSites ins outs :
 )";
     return true;
   }
-  if (Paired || Binding.getString("fixExtensions") == "return") {
+  if (Binding.getString("fixExtensions") == "return") {
     emitChoicePlan(S, Binding, Kill);
     return true;
   }
