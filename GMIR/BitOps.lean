@@ -46,13 +46,29 @@ theorem Count.dropZeroPoison (x : Value w) :
   | poison => exact ⟨trivial,trivial⟩
   | val b => by_cases h : b = 0#w <;> simp [Count.eval,h,Refines]
 
+/-- Reverse the low n bytes, starting with the least significant byte. -/
+def swapBytes (x : BitVec w) (n : Nat) : BitVec w :=
+  (List.range n).foldl (fun b i => (b <<< 8) ||| ((x >>> (8*i)) &&& 255)) 0
+
+theorem getLsbD_swapBytes {w : Nat} (x : BitVec w) (n i : Nat) (h : 8 * n ≤ w) :
+    (swapBytes x n).getLsbD i =
+      (decide (i < 8 * n) && x.getLsbD (8 * (n - 1 - i / 8) + i % 8)) := by
+  unfold swapBytes
+  induction n generalizing i with
+  | zero => simp
+  | succ n ih =>
+    have mask : (255 : BitVec w) = (BitVec.allOnes 8).setWidth w := by
+      apply BitVec.eq_of_toNat_eq
+      rw [BitVec.toNat_setWidth]
+      rfl
+    simp only [List.range_succ, List.foldl_append, List.foldl_cons, List.foldl_nil,
+      BitVec.getLsbD_or, BitVec.getLsbD_shiftLeft, BitVec.getLsbD_and, BitVec.getLsbD_ushiftRight,
+      mask, BitVec.getLsbD_setWidth, BitVec.getLsbD_allOnes]
+    grind
+
 def reverseVal (bytes : Bool) : Value w → Value w
   | .poison => .poison
-  | .val x =>
-    if bytes then
-      .val ((List.range (w / 8)).foldl (fun b i =>
-        (b <<< 8) ||| ((x >>> (8*i)) &&& 255)) (0 : BitVec w))
-    else .val x.reverse
+  | .val x => if bytes then .val (swapBytes x (w / 8)) else .val x.reverse
 
 def funnel (left : Bool) : Value w → Value w → Value v → Value w
   | .val x, .val y, .val z =>

@@ -5,6 +5,7 @@
 #include "llvm/CodeGen/MachineMemOperand.h"
 #include "llvm/CodeGen/MachineOperand.h"
 #include "llvm/IR/IntrinsicsAMDGPU.h"
+#include "llvm/Support/MathExtras.h"
 #include <array>
 #include <optional>
 namespace mir {
@@ -1284,6 +1285,10 @@ struct Scalar {
              extract = n.op == "G_UBFX" || n.op == "G_SBFX";
         bool Sign = n.op == "G_FABS" || n.op == "G_FNEG";
         bool CopySign = n.op == "G_FCOPYSIGN";
+        bool BitCount = !countKind(op).empty();
+        bool Reverse = op == "G_BITREVERSE" || op == "G_BSWAP";
+        if (op == "G_BSWAP" && w % 16)
+          return fail("byte swap width");
         auto IsFPWidth = [](unsigned Width) {
           return Width == 16 || Width == 32 || Width == 64;
         };
@@ -1301,10 +1306,13 @@ struct Scalar {
           return fail("in-register width");
         if (!(compare || select || funnel || extract || shift || inreg ||
               copy || Truncate || Extend || Median || Sign || CopySign ||
-              Scale || Div || n.op == "G_PTR_ADD" || binary.count(n.op)) ||
-            a.size() != (compare || select || funnel || extract || Median ? 4
-                         : Truncate || Extend || copy || Sign ? 2
-                                                              : 3) ||
+              Scale || Div || BitCount || Reverse || n.op == "G_PTR_ADD" ||
+              binary.count(n.op)) ||
+            a.size() !=
+                (compare || select || funnel || extract || Median ? 4
+                 : Truncate || Extend || copy || Sign || BitCount || Reverse
+                     ? 2
+                     : 3) ||
             (compare && w != 1 &&
              (!ScalarBooleans.count(d) || num(mi, "flags"))))
           return fail("unsupported " + n.op);
@@ -1319,6 +1327,19 @@ struct Scalar {
           if (!v.get("vreg"))
             return fail("source");
           unsigned r = num(v, "vreg");
+          if (BitCount || Reverse) {
+            if (!IntegerOperands.count(d) || !IntegerOperands.count(r))
+              return fail("requires integer bit operands");
+            // Zero-poison counts exclude the all-zero input. CTLS
+            // excludes the sign bit from its result.
+            if (BitCount) {
+              unsigned Largest = width.at(r);
+              if (StringRef(op).ends_with("_ZERO_POISON") || op == "G_CTLS")
+                --Largest;
+              if (!isUIntN(w, Largest))
+                return fail("count result too narrow");
+            }
+          }
           if (Scale &&
               (!IEEERegisters.count(d) ||
                (k == 1 ? !IEEERegisters.count(r) : !IntegerOperands.count(r))))
@@ -1339,6 +1360,7 @@ struct Scalar {
           if (!values.count(r) ||
               !(Truncate             ? width[r] > w
                 : Extend             ? width[r] < w
+                : BitCount           ? true
                 : compare            ? width[r] == firstWidth
                 : select && k == 1   ? width[r] == 1
                 : Scale && k == 2    ? width[r] > 0

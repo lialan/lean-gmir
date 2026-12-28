@@ -13,6 +13,7 @@ bool emitWordProof(raw_ostream &S, const O &Dag, const A &Target) {
   std::set<std::pair<unsigned, std::string>> masks;
   bool merge = false, extract = false, Bitwise = false, ShiftLeft = false;
   bool UnsignedMin = false, UnsignedLess = false, ArithmeticShift = false;
+  bool Population = false, Trailing = false, Reverse = false;
   auto collect = [&](const A &args) {
     for (auto &arg : args) {
       auto &a = arr(arg);
@@ -31,6 +32,9 @@ bool emitWordProof(raw_ostream &S, const O &Dag, const A &Target) {
   };
   for (auto &Node : array(Dag, "nodes")) {
     auto &Inst = arr(Node);
+    Population |= Inst[0] == "G_CTPOP";
+    Trailing |= Inst[0] == "G_CTTZ";
+    Reverse |= Inst[0] == "G_BITREVERSE" || Inst[0] == "G_BSWAP";
     UnsignedMin |= Inst[0] == "G_UMIN";
     UnsignedLess |= Inst[0] == "G_ICMP:ult";
     Bitwise |= Inst[0] == "G_AND" || Inst[0] == "G_OR" || Inst[0] == "G_XOR";
@@ -92,10 +96,34 @@ bool emitWordProof(raw_ostream &S, const O &Dag, const A &Target) {
     done
 )";
   if (!merge && !extract) {
-    if (!Bitwise || masks.empty())
+    if (!Reverse && (!Bitwise || masks.empty()))
       return false;
     // Preserve the scalar proofs before splitting a remaining mask equality.
     S << "  all_goals try\n    " << ScalarProof << "\n    done\n";
+  }
+  if (Population || Trailing) {
+    // Normalize low masks and sentinel bits before comparing the counts.
+    // A truncation can be narrower than the wide operand's bit count.
+    S << R"(  all_goals try
+    apply BitVec.eq_of_toNat_eq
+    simp (disch := decide) only [← BitVec.ctz_eq_reverse_clz, BitVec.toNat_setWidth,
+      Count.masked, Count.trailingSentinel, BitVec.toNat_cpop_setWidth_eq_of_le)";
+    for (const auto &[Width, Bits] : masks) {
+      APInt Mask(Width, Bits, 16);
+      if (Trailing && Mask.isPowerOf2())
+        S << ",\n      show 0x" << Bits << "#" << Width << " = BitVec.twoPow "
+          << Width << " " << Mask.logBase2() << " by decide";
+      else if (Population && Mask.isMask())
+        S << ",\n      show 0x" << Bits << "#" << Width << " = (BitVec.allOnes "
+          << Mask.popcount() << ").setWidth " << Width << " by decide";
+    }
+    S << R"(]
+    all_goals
+      symm
+      apply Nat.mod_eq_of_lt
+      first | exact BitVec.isLt _ | exact Nat.lt_of_le_of_lt (BitVec.toNat_cpop_le _) (by decide)
+    done
+)";
   }
   if (UnsignedMin && Bitwise) {
     // A low mask is reduction modulo a power of two. Keep both orders
@@ -123,7 +151,12 @@ bool emitWordProof(raw_ostream &S, const O &Dag, const A &Target) {
   S << R"(  all_goals
     apply BitVec.eq_of_getLsbD_eq
     intro i hi
-    simp only [)";
+    simp )";
+  if (Reverse)
+    S << "(disch := decide) only [getLsbD_swapBytes, BitVec.getLsbD_reverse, "
+         "BitVec.getMsbD_eq_getLsbD, ";
+  else
+    S << "only [";
   std::set<unsigned> splits;
   for (auto &[w, bits] : masks) {
     APInt m(w, bits, 16);
@@ -148,7 +181,7 @@ bool emitWordProof(raw_ostream &S, const O &Dag, const A &Target) {
       BitVec.getLsbD_xor, BitVec.getLsbD_zero, hi,
       BitVec.getLsbD_extractLsb', BitVec.getLsbD_ushiftRight]
 )";
-  if (!merge || extract) {
+  if (!merge || extract || Reverse) {
     S << "    grind\n";
     return true;
   }
@@ -277,13 +310,15 @@ bool hasPackedOutputs(const O &Dag) {
 void emitValid(raw_ostream &S, const O &Dag, bool Coins) {
   auto &Inputs = array(Dag, "inputs");
   bool Saturating = false, Modular = false, Division = false;
-  bool UnsignedMinMax = false;
+  bool UnsignedMinMax = false, BitOps = false;
   bool Intrinsic = false, Orc = false, Scale = false, Split = false;
   bool Sign = false, CopySign = false, ClassTest = false, ToInt = false,
        FromInt = false, Normal = false, UnsignedField = false;
   for (auto &Node : array(Dag, "nodes")) {
     auto &Op = arr(Node)[0];
     Orc |= Op == "G_ORC_B";
+    BitOps |= !countKind(*Op.getAsString()).empty() || Op == "G_BITREVERSE" ||
+              Op == "G_BSWAP";
     Split |= Op.getAsString()->starts_with(FrexpPrefix);
     Scale |= Op == "G_FFREXP" || Op == "G_FLDEXP" || Split;
     Intrinsic |= Op.getAsString()->starts_with("G_INTRINSIC:");
@@ -493,6 +528,9 @@ void emitValid(raw_ostream &S, const O &Dag, bool Coins) {
          "BitVec.toInt_signExtend_of_le, ";
   if (Sign)
     S << "FPBits.signOp, ";
+  if (BitOps)
+    S << "Count.eval, reverseVal, BitVec.ctz_eq_reverse_clz, "
+         "BitVec.reverse_reverse_eq, BitVec.cpop_reverse, ";
   // Reassociating the ANDs first would hide the two masked operands.
   if (CopySign)
     S << "FPBits.copySign, Flags.maskedDisjoint, ";

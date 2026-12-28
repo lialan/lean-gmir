@@ -671,6 +671,10 @@ void emitInstruction(raw_ostream &s, const A &mi) {
       << (op.ends_with("REM") ? "true" : "false");
   else if (op.starts_with("G_ICMP:"))
     s << ".cmp ." << op.drop_front(7);
+  else if (auto Kind = countKind(op); !Kind.empty())
+    s << ".count ." << Kind;
+  else if (op == "G_BITREVERSE" || op == "G_BSWAP")
+    s << ".reverse " << (op == "G_BSWAP" ? "true" : "false");
   else if (op == "G_ORC_B")
     s << ".orc";
   else if (op.starts_with("G_SEXT_INREG:"))

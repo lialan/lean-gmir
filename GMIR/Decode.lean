@@ -218,7 +218,10 @@ def instruction (_ : Guard) (op : String) (ws : List Nat) (args : List Term) : R
       if w ≥ a.w || i + w > a.w then throw "extract range"
       return [⟨w,.extract i a.term,cost⟩]
     if let some f := Count.all.find? (·.name == op) then
-      if 2^w ≤ a.w then
+      let largest := match f with
+        | .leadingNZ | .trailingNZ | .sign => a.w - 1
+        | _ => a.w
+      if 2^w ≤ largest then
         let .lit x := a.term | throw "count result too narrow"
         if !f.fits w x then throw "count result too narrow"
       return [⟨w,.count f a.term,cost⟩]

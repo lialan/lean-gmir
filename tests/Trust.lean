@@ -51,6 +51,7 @@ run_cmd do
                  ``Legalizer.slideRV32, ``Legalizer.insertSelf, ``Freeze.matchChoices, ``Freeze.wrongInput, ``Freeze.splitChoice,
                  ``widenRotate, ``truncateRotate, ``Transfer.minMax3, ``Transfer.orcKnown,
                  ``Transfer.preserve, ``Transfer.signRoundTrip, ``Transfer.orcMask,
+                 ``Count.trailingSentinel, ``getLsbD_swapBytes,
                  ``dropCheck, ``refineCheck, ``refineBin, ``liftLanes, ``scalableValid_iff, ``Overflow.poison, ``Carry.poison, ``extractInsert, ``extractMerge, ``mergeParts, ``Count.dropZeroPoison, ``FPBits.doubleNeg, ``FPBits.absNeg, ``boundedOnesImpossible, ``xorFill, ``badFill, ``swapFill, ``sharedFill, ``sharedSwap, ``sharedXor, ``andSubNSW, ``extendTruncated,
                  ``maskZero, ``xorZero, ``xorObservations, ``xorCancel, ``orXor, ``absorb,
                  ``orDist, ``xorDist, ``maskedAnd, ``weakenedMask, ``subtractMask, ``andSub,

@@ -31,6 +31,7 @@ inline bool isAssertion(StringRef Op) {
   return Op == "G_ASSERT_SEXT" || Op == "G_ASSERT_ZEXT" ||
          Op == "G_ASSERT_ALIGN";
 }
+StringRef countKind(StringRef Op);
 bool hasPackedOutputs(const O &Dag);
 bool isModularSum(const A &Nodes);
 std::set<unsigned> referencedInputs(const O &Dag);

@@ -117,6 +117,13 @@ Strings compilerArguments(StringRef Command, StringRef Pass, bool File) {
     }
     if (s.consume_front("--"))
       s = parts[i].drop_front();
+    if (s == "-mtriple" || s == "-mcpu" || s == "-mattr") {
+      require(++i < parts.size() && word(parts[i]) && !parts[i].contains('=') &&
+                  !parts[i].starts_with("-"),
+              "missing or invalid target option value");
+      args.push_back((s + "=" + parts[i]).str());
+      continue;
+    }
     if (s.consume_front("-pass-remarks-missed=")) {
       if (s.consume_front("'"))
         require(s.consume_back("'"), "unterminated remark filter");

@@ -65,7 +65,7 @@ theorem sharedFill (a b c : BitVec 8) :
 private theorem readHighByte (x : BitVec 16) :
     (resizeVal false (reverseVal true (.val x)) : Value 8) =
       .val ((x >>> 8).setWidth 8) := by
-  simp only [reverseVal, show List.range (16 / 8) = [0, 1] by decide, ↓reduceIte,
+  simp only [reverseVal, swapBytes, show List.range (16 / 8) = [0, 1] by decide, ↓reduceIte,
     List.foldl_cons, List.foldl_nil, resizeVal, Value.val.injEq]
   apply BitVec.eq_of_getLsbD_eq
   intro i hi

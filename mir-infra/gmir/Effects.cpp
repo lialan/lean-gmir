@@ -531,6 +531,7 @@ theorem verified : ChoiceValid (before.map ChoiceInst.det) afterSites ins outs :
     S << R"(simp [*, ins, List.forall_mem_cons, refines_iff, eq_comm (a := Value.val _)] at hin
   all_goals simp (disch := decide +kernel) [*, shift, Refines, FPBits.copySign, FPBits.signOp,
     Op.eval, strict, add, extractBits, band, bor, compareVal, requireBit, resizeVal, choose, anyext,
+    reverseVal, Count.eval,
     Flags.maskedDisjoint, BitVec.ofBool, BitVec.setWidth_add, BitVec.setWidth_setWidth_of_le]
 )";
     if (llvm::any_of(Before, [](const V &MI) {
@@ -544,8 +545,10 @@ theorem verified : ChoiceValid (before.map ChoiceInst.det) afterSites ins outs :
     if (llvm::any_of(Before,
                      [](const V &MI) { return arr(MI)[3] == "G_FCOPYSIGN"; }))
       emitSignBits(S);
-    else if (llvm::any_of(Before,
-                          [](const V &MI) { return arr(MI)[3] == "G_AND"; }))
+    else if (llvm::any_of(Before, [](const V &MI) {
+               const auto &Op = arr(MI)[3];
+               return Op == "G_AND" || Op == "G_BITREVERSE" || Op == "G_BSWAP";
+             }))
       emitWordProof(S, object(Binding, "dag"), array(obj(Streams[1]), "insts"));
     S << R"(theorem programVerified : beforeP.Refines afterP :=
   ChoiceProgram.refines_of_blocks (fun _ => {}) (by decide +kernel)

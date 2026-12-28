@@ -1,9 +1,21 @@
 #include "Binding.h"
 #include "llvm/ADT/APInt.h"
+#include "llvm/ADT/StringSwitch.h"
 #include "llvm/CodeGen/MachineInstr.h"
 #include "llvm/IR/IntrinsicsAMDGPU.h"
 #include "llvm/IR/IntrinsicsRISCV.h"
 namespace mir {
+StringRef countKind(StringRef Op) {
+  return StringSwitch<StringRef>(Op)
+      .Case("G_CTPOP", "population")
+      .Case("G_CTLS", "sign")
+      .Case("G_CTLZ", "leading")
+      .Case("G_CTTZ", "trailing")
+      .Case("G_CTLZ_ZERO_POISON", "leadingNZ")
+      .Case("G_CTTZ_ZERO_POISON", "trailingNZ")
+      .Default({});
+}
+
 // Only use predicates and flag combinations with an explicit Lean encoding.
 // Keep flags on the program instruction. The expression graph below gives
 // them an equivalent representation in GMIR's existing Rule grammar.
