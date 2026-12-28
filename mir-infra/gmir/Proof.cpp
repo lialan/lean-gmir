@@ -328,6 +328,20 @@ void emitValid(raw_ostream &S, const O &Dag, bool Coins) {
       << (Guard[0] == "sdivfits" ? " true" : " false")
       << " _ _ _ (by decide) hg\n";
   }
+  // Discharge dropped address and offset checks compositionally. Keep
+  // Op.eval folded for refineBin, and never strip a target-only check.
+  if (llvm::any_of(array(Dag, "nodes"),
+                   [](const V &Node) { return arr(Node)[0] == "within"; }))
+    S << R"(
+  all_goals try
+    simp only [rewrite, Expr.eval, Pieces.eval]
+    repeat' first
+      | exact Refines.refl _
+      | apply refineCheck
+      | apply dropCheck
+      | apply refineBin
+    done
+)";
   S << R"(
   all_goals simp only [rewrite, Guard.holds, Expr.eval, Pieces.eval, Op.eval)";
   if (Sign)

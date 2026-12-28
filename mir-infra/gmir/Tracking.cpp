@@ -314,10 +314,21 @@ static unsigned rewriteWidth(StringRef Type) {
   std::exit(3);
 }
 
+static bool isPointer(StringRef Type) {
+  return Type == "p0" || Type.ends_with(" x p0>");
+}
+
 static IntegerShape rewriteShape(StringRef Type) {
+  // The target-independent rewrite model uses integral 64-bit p0.
+  if (Type == "p0")
+    return {1, 64};
+  if (Type.starts_with("p") || (Type.contains(" x p") && !isPointer(Type)))
+    unsupportedRewrite("unsupported pointer address space");
   if (!Type.starts_with("<"))
     return {1, rewriteWidth(Type)};
-  auto Shape = integerShape(Type);
+  auto Shape = isPointer(Type)
+                   ? integerShape((Type.drop_back(3) + "i64>").str())
+                   : integerShape(Type);
   if (!Shape.Width || Shape.Count > 8)
     unsupportedRewrite("unsupported vector type");
   return Shape;
@@ -350,7 +361,7 @@ static void materializeIndices(RewriteSide &Side, std::set<std::string> &Names,
     if (Insert) {
       auto Def = LHS.trim().split(":_(").first;
       require(Side.Types.count(Def), "invalid insert definition");
-      auto Count = integerShape(Side.Types.at(Def)).Count;
+      auto Count = rewriteShape(Side.Types.at(Def)).Count;
       if (!isUIntN(IW, Count - 1))
         unsupportedRewrite("index type cannot represent every lane");
     }
@@ -825,7 +836,7 @@ static A lowerVector(const O &MI, IntegerShape Result, const A &Widths,
     const auto &Operands = array(MI, "operands");
     require(Plain && Count > 1 && Groups.size() == 2 && Operands.size() == 4 &&
                 Types[0] == Types[1] && Lanes(0).size() > 1 &&
-                integerShape(Types[0]).Width == W,
+                rewriteShape(Types[0]).Width == W,
             "invalid shuffle");
     const auto &Mask = array(obj(Operands.back()), "shuffleMask");
     require(Mask.size() == Count, "shuffle length");
@@ -864,10 +875,10 @@ static A lowerVector(const O &MI, IntegerShape Result, const A &Widths,
   } else if (Op == "G_EXTRACT_VECTOR_ELT" || Op == "G_INSERT_VECTOR_ELT") {
     bool Insert = Op == "G_INSERT_VECTOR_ELT";
     require(Plain && Groups.size() == (Insert ? 3u : 2u) &&
-                Lanes(0).size() > 1 && integerShape(Types[0]).Width == W &&
+                Lanes(0).size() > 1 && rewriteShape(Types[0]).Width == W &&
                 Lanes(Groups.size() - 1).size() == 1 &&
                 (Insert ? Count == Lanes(0).size() && Lanes(1).size() == 1 &&
-                              rewriteWidth(Types[1]) == W
+                              rewriteShape(Types[1]).Width == W
                         : Count == 1),
             "invalid indexed element");
     const auto &Index = arr(Groups.back())[0];
@@ -922,7 +933,7 @@ static A lowerVector(const O &MI, IntegerShape Result, const A &Widths,
             "invalid lane operation");
     bool Copy = Op == "COPY" || Op == "G_CONSTANT_FOLD_BARRIER";
     if (Copy) {
-      require(Plain && Groups.size() == 1 && integerShape(Types[0]).Width == W,
+      require(Plain && Groups.size() == 1 && rewriteShape(Types[0]).Width == W,
               "invalid vector copy");
     } else {
       require(Op.starts_with("G_") && Op != "G_UBFX" && Op != "G_SBFX",
@@ -957,8 +968,126 @@ static A lowerVector(const O &MI, IntegerShape Result, const A &Widths,
   return Values;
 }
 
+namespace {
+// Track the original live-in lane before interning. Splat, shuffle and
+// build reuse scalar references. A computed address inherits its base's
+// object, while a pointer synthesized from integer bits has no bounds.
+struct RewritePointers {
+  std::map<unsigned, unsigned> Origins;
+  std::map<unsigned, unsigned> Checks;
+
+  V address(A &Nodes, const V &Base, const V &Offset, bool Mask,
+            unsigned Flags) {
+    using MI = MachineInstr;
+    require(Mask ? !Flags
+                 : !(Flags & ~(unsigned(MI::NoUWrap) | unsigned(MI::NoUSWrap) |
+                               unsigned(MI::InBounds))),
+            "invalid pointer flags");
+    auto Value =
+        appendScalar(Nodes, Mask ? "G_AND" : "G_ADD", A{64}, A{Base, Offset});
+    auto Result = Value;
+    auto Check = [&](const V &OK) {
+      Result = appendScalar(Nodes, "require", A{64}, A{OK, Result});
+    };
+    if (Flags) {
+      auto Carry = appendScalar(Nodes, "G_UADDO", A{64, 1}, A{Base, Offset});
+      (*Carry.getAsArray())[2] = 1;
+      if (Flags & MI::NoUWrap)
+        Check(
+            appendScalar(Nodes, "G_ICMP:eq", A{1}, A{Carry, A{"lit", 1, "0"}}));
+      if (Flags & (unsigned(MI::NoUSWrap) | unsigned(MI::InBounds))) {
+        // A negative signed displacement requires unsigned carry.
+        auto Sign = appendScalar(Nodes, "G_ICMP:slt", A{1},
+                                 A{Offset, A{"lit", 64, "0000000000000000"}});
+        Check(appendScalar(Nodes, "G_ICMP:eq", A{1}, A{Carry, Sign}));
+      }
+    }
+    std::optional<unsigned> Origin;
+    const auto &Ref = arr(Base);
+    if (Ref[0] == "in")
+      Origin = integer(Ref[1]);
+    else if (Ref[0] == "n" && Origins.count(integer(Ref[1])))
+      Origin = Origins.at(integer(Ref[1]));
+    if (Flags & MI::InBounds) {
+      if (!Origin)
+        unsupportedRewrite("inbounds needs a tracked pointer live-in");
+      Checks.emplace(Nodes.size(), *Origin);
+      Check(appendScalar(Nodes, "within", A{1}, A{Base, Value}));
+    }
+    if (Origin)
+      Origins.emplace(integer(arr(Result)[1]), *Origin);
+    return Result;
+  }
+
+  // Allocate one pair of bounds per object, in live-in order, shared
+  // across both sides. Preserve separate bounds for distinct vector lanes.
+  void bind(A &Nodes, A &Inputs, A &Names, A &Widths, const Rewrite &Rule) {
+    unsigned First = 0;
+    for (auto Name : Rule.Inputs) {
+      auto Type = Rule.Sides[0].Types.at(Name);
+      unsigned Count = rewriteShape(Type).Count;
+      unsigned Start = Widths.size();
+      for (auto [Index, Origin] : Checks) {
+        if (Origin < First || Origin >= First + Count)
+          continue;
+        if (!isPointer(Type))
+          unsupportedRewrite("inbounds needs a tracked pointer live-in");
+        if (Start == Widths.size())
+          for (StringRef Suffix : {".lo", ".hi"}) {
+            Names.push_back((Name + Suffix).str());
+            Inputs.push_back(A{Names.back(), Count, 64});
+            for (unsigned K = 0; K < Count; ++K)
+              Widths.push_back(64);
+          }
+        auto &Args = *(*Nodes[Index].getAsArray())[2].getAsArray();
+        unsigned Lane = Origin - First;
+        Args.push_back(A{"in", Start + Lane, 64});
+        Args.push_back(A{"in", Start + Count + Lane, 64});
+      }
+      First += Count;
+    }
+  }
+};
+} // namespace
+
+static void checkPointerTypes(StringRef Op, StringRef Out,
+                              ArrayRef<StringRef> Types) {
+  bool Ptr = isPointer(Out);
+  auto Integer = [](StringRef Type) {
+    return Type.starts_with("i") || Type.starts_with("s") ||
+           Type.contains(" x i") || Type.contains(" x s");
+  };
+  bool Valid = false;
+  if (Op == "G_PTR_ADD" || Op == "G_PTRMASK")
+    Valid = Ptr && Types.size() == 2 && Types[0] == Out && Integer(Types[1]) &&
+            rewriteShape(Types[1]).Width == 64;
+  else if (Op == "G_INTTOPTR" || Op == "G_PTRTOINT" || Op == "G_BITCAST")
+    Valid = Types.size() == 1 && Ptr != isPointer(Types[0]) &&
+            Integer(Ptr ? Types[0] : Out) &&
+            (Op == "G_BITCAST"
+                 ? rewriteShape(Out).Count > 1 &&
+                       rewriteShape(Types[0]).Width == rewriteShape(Out).Width
+                 : Ptr == (Op == "G_INTTOPTR"));
+  else if (Op == "G_ICMP")
+    Valid = Integer(Out) && Types.size() == 2 && isPointer(Types[0]) &&
+            Types[0] == Types[1];
+  else if (Op == "G_SELECT")
+    Valid = Ptr && Types.size() == 3 && Integer(Types[0]) && Types[1] == Out &&
+            Types[2] == Out;
+  else if (Op == "G_INSERT_VECTOR_ELT" || Op == "G_EXTRACT_VECTOR_ELT")
+    Valid = Ptr && !Types.empty() && Integer(Types.back()) &&
+            llvm::all_of(Types.drop_back(), isPointer);
+  else if (Op == "COPY" || Op == "G_CONSTANT_FOLD_BARRIER" ||
+           Op == "G_BUILD_VECTOR" || Op == "G_CONCAT_VECTORS" ||
+           Op == "G_SPLAT_VECTOR" || Op == "G_SHUFFLE_VECTOR" ||
+           Op == "G_ASSERT_ALIGN")
+    Valid = Ptr && llvm::all_of(Types, isPointer);
+  require(Valid, "invalid pointer signature for " + Op);
+}
+
 static A lowerRewrite(const O &Function, const RewriteSide &Side,
-                      ArrayRef<StringRef> Inputs, bool GFX1100, A &Nodes) {
+                      ArrayRef<StringRef> Inputs, bool GFX1100, A &Nodes,
+                      RewritePointers &Pointers) {
   const auto &Regs = object(Function, "registers");
   std::map<StringRef, A> Values;
   unsigned Input = 0;
@@ -973,12 +1102,14 @@ static A lowerRewrite(const O &Function, const RewriteSide &Side,
     A Widths, Args, Groups;
     auto Result = rewriteShape(Side.Types.at(*Defs.front().getAsString()));
     SmallVector<StringRef> ArgTypes;
+    bool HasPointerResult = false;
     for (const auto &Def : Defs) {
       StringRef Name = *Def.getAsString();
       auto It = Side.Types.find(Name);
       require(It != Side.Types.end() &&
                   object(Regs, Name).getString("type") == It->second,
               "rewrite definition type mismatch " + Name);
+      HasPointerResult |= isPointer(It->second);
       auto Shape = rewriteShape(It->second);
       require(Shape.Count == Result.Count, "inconsistent definition lanes");
       Widths.push_back(Shape.Width);
@@ -1024,6 +1155,40 @@ static A lowerRewrite(const O &Function, const RewriteSide &Side,
         Lanes.push_back(A{"in", Input++, Widths[0]});
       Values.emplace(Inputs[I], std::move(Lanes));
       continue;
+    }
+    auto Out = Side.Types.at(*Defs.front().getAsString());
+    if (HasPointerResult || llvm::any_of(ArgTypes, isPointer) ||
+        Op == "G_PTR_ADD" || Op == "G_PTRMASK" || Op == "G_INTTOPTR" ||
+        Op == "G_PTRTOINT") {
+      require(Defs.size() == 1, "invalid pointer result count");
+      checkPointerTypes(Op, Out, ArgTypes);
+      if (Op == "G_PTR_ADD" || Op == "G_PTRMASK" || Op == "G_INTTOPTR" ||
+          Op == "G_PTRTOINT") {
+        A Lanes;
+        for (const auto &Group : Groups)
+          require(arr(Group).size() == Result.Count, "pointer lane count");
+        unsigned W = rewriteShape(ArgTypes[0]).Width;
+        for (unsigned K = 0; K < Result.Count; ++K) {
+          const auto &Base = arr(Groups[0])[K];
+          if (Groups.size() == 2)
+            Lanes.push_back(Pointers.address(Nodes, Base, arr(Groups[1])[K],
+                                             Op == "G_PTRMASK",
+                                             num(MI, "flags")));
+          else {
+            require(!num(MI, "flags"), "invalid pointer cast flags");
+            Lanes.push_back(
+                W == Result.Width
+                    ? Base
+                    : appendScalar(Nodes,
+                                   W < Result.Width ? "G_ZEXT" : "G_TRUNC",
+                                   Widths, A{Base}));
+          }
+        }
+        require(Values.emplace(*Defs.front().getAsString(), std::move(Lanes))
+                    .second,
+                "duplicate definition");
+        continue;
+      }
     }
     if (Result.Count > 1 || llvm::any_of(Groups, [](const V &Group) {
           return arr(Group).size() > 1;
@@ -1087,7 +1252,7 @@ static A lowerRewrite(const O &Function, const RewriteSide &Side,
                Op == "G_CONSTANT_FOLD_BARRIER") {
       auto ResultType = Side.Types.at(*Defs.front().getAsString());
       require(!num(MI, "flags") && Defs.size() == 1 && Args.size() == 1 &&
-                  rewriteWidth(ArgTypes[0]) == integer(Widths[0]) &&
+                  rewriteShape(ArgTypes[0]).Width == integer(Widths[0]) &&
                   ((Op == "G_BITCAST") == (ArgTypes[0] != ResultType)),
               "invalid scalar copy or bitcast");
       Ref = Args[0];
@@ -1280,7 +1445,11 @@ O bindRewrite(const Options &Opt, StringRef Text, bool Reverse) {
           "unsupported rewrite size");
   A Widths, Names, Nodes, Roots, Inputs, Outputs;
   bool Vector = false;
+  A PointerInputs, PointerOutputs;
+  RewritePointers Pointers;
   for (auto Name : Rule.Inputs) {
+    if (isPointer(Rule.Sides[0].Types.at(Name)))
+      PointerInputs.push_back(Name.str());
     Names.push_back(Name.str());
     auto Shape = rewriteShape(Rule.Sides[0].Types.at(Name));
     Inputs.push_back(A{Name.str(), Shape.Count, Shape.Width});
@@ -1289,11 +1458,16 @@ O bindRewrite(const Options &Opt, StringRef Text, bool Reverse) {
   }
   for (auto Type : Rule.Sides[0].Outputs) {
     auto Shape = rewriteShape(Type);
+    if (isPointer(Type))
+      PointerOutputs.push_back(Outputs.size());
     Outputs.push_back(A{Shape.Count, Shape.Width});
   }
   for (const auto &Side : Rule.Sides)
-    for (auto [Name, Type] : Side.Types)
+    for (auto [Name, Type] : Side.Types) {
       Vector |= rewriteShape(Type).Count > 1;
+      if (isPointer(Type) && GFX1100)
+        unsupportedRewrite("unsupported target pointer profile");
+    }
   if (Widths.size() > 16)
     unsupportedRewrite("scalar input budget");
   auto Guard = rewriteGuard(Rule);
@@ -1315,10 +1489,13 @@ O bindRewrite(const Options &Opt, StringRef Text, bool Reverse) {
     auto Side = parse(Line);
     require(str(obj(Side), "name") == "side" + std::to_string(I),
             "rewrite side mismatch");
-    Results[I] =
-        lowerRewrite(obj(Side), Rule.Sides[I], Rule.Inputs, GFX1100, Nodes);
+    Results[I] = lowerRewrite(obj(Side), Rule.Sides[I], Rule.Inputs, GFX1100,
+                              Nodes, Pointers);
   }
   require(Rest.empty(), "unexpected rewrite side");
+  Pointers.bind(Nodes, Inputs, Names, Widths, Rule);
+  if (Widths.size() > 16)
+    unsupportedRewrite("scalar input budget");
   // Change the ordered roots before computing conversion partners. Swapping
   // the canonical DAG afterwards would lose independent NaN choices.
   require(Results[0].size() == Results[1].size() && Results[0].size() <= 64,
@@ -1331,9 +1508,14 @@ O bindRewrite(const Options &Opt, StringRef Text, bool Reverse) {
   require(array(obj(Dag), "nodes").size() <= 64, "rewrite node limit");
   (*Dag.getAsObject())["guard"] = std::move(Guard);
   O Binding{{"dag", std::move(Dag)}, {"inputs", std::move(Names)}};
-  if (Vector)
-    Binding["layout"] =
-        O{{"inputs", std::move(Inputs)}, {"outputs", std::move(Outputs)}};
+  if (Vector || !PointerInputs.empty() || !PointerOutputs.empty()) {
+    O Layout{{"inputs", std::move(Inputs)}, {"outputs", std::move(Outputs)}};
+    if (!PointerInputs.empty() || !PointerOutputs.empty()) {
+      Layout["pointer_inputs"] = std::move(PointerInputs);
+      Layout["pointer_outputs"] = std::move(PointerOutputs);
+    }
+    Binding["layout"] = std::move(Layout);
+  }
   if (GFX1100)
     Binding["target"] = Rule.Target.str();
   bindConversionChoices(Binding, Nodes, Roots);

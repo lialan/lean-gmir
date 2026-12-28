@@ -84,6 +84,21 @@ def tamper(original, path, replacement):
     assert "REPLAY_REJECTED" in run("replay", "--strict", bad, code=2)
 
 
+def pointer_inputs():
+    result = run("eval", examples / "ptr.mir", "--inputs", examples / "ptr-inputs.json")
+    assert result["outputs"] == [["0000000000001010"] * 2, ["poison", "0000000000001014"]]
+    side = "%r:_(p0) = G_PTR_ADD %p(p0), i64 1\nret %r\n"
+    Path("added.mir").write_text(side + "=>\n" + side.replace("G_PTR", "inbounds G_PTR"))
+    path = Path("bad-pointer.mir")
+    split = "%a:_(i64), %b:_(p0) = G_UNMERGE_VALUES %x(i128)\nret %a, %b\n"
+    path.write_text(split + "=>\n" + split)
+    assert run("check", path, code=2)["status"] == "INVALID_INPUT"
+    path.write_text("inputs %i:_(i64)\n%p:_(p0) = G_INTTOPTR %i\n"
+                    "%r:_(p0) = inbounds G_PTR_ADD %p, i64 1\nret %r\n"
+                    "=>\n%p:_(p0) = G_INTTOPTR %i\nret %p\n")
+    assert run("check", path, code=3)["status"] == "UNSUPPORTED"
+
+
 def vector_inputs():
     args = Path("inputs.json")
     guard = Path("guard.mir")
@@ -144,6 +159,7 @@ ret %e
 if sys.argv[1] == "prove":
     import_tracking()
     check_inputs()
+    pointer_inputs()
     vector_inputs()
     Path("changed.mir").write_text((examples / "convert.mir").read_text().replace(
         "ret %signed, %unsigned,", "ret %signed, %signed,"))
@@ -169,7 +185,7 @@ if sys.argv[1] == "prove":
 def check_case(case):
     name, slot, witness = case
     source = Path(name + ".mir")
-    if name not in ("changed", "reverse", "mixed-nan", "merged", "wrong-sign",
+    if name not in ("added", "changed", "reverse", "mixed-nan", "merged", "wrong-sign",
                     "guard", "dynamic", "flipped", "pack", "swapped", "tracked"):
         source = examples / source
     cert = Path(name + ".cert")
@@ -187,6 +203,8 @@ def check_case(case):
 
 
 cases = [
+    ("ptr", None, None),
+    ("added", 0, [[1, 0, 0], [[2, None]]]),
     ("tracked", None, None),
     ("ctlz-nonzero", 0, [[0], [[32, None]]]),
     ("pack", None, None),
@@ -213,6 +231,8 @@ cases = [
 with ThreadPoolExecutor(max_workers=5) as pool:
     list(pool.map(check_case, cases))
 if sys.argv[1] == "replay":
+    tamper(Path("ptr.cert"), ["binding", "layout", "pointer_outputs"], [])
+    tamper(Path("added.cert"), ["binding", "dag", "nodes", 1, 2, 2], ["in", 2, 64])
     tamper(Path("swapped.cert"), ["result", "witness", 0, 3], 1)
     tamper(Path("shuffle.cert"), ["binding", "layout", "outputs"], [[2, 8], [2, 8]])
     tamper(Path("guard.cert"), ["binding", "dag", "guard", 2], ["true"])
