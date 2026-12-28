@@ -259,6 +259,29 @@ bool isModularSum(const A &Nodes) {
     return arr(Node)[0] == "G_ADD";
   });
 }
+// Literal indices lower to closed comparisons and a poison sentinel.
+// Lean reduces the selectors without case splitting on the lane values.
+bool isConstantSelection(const A &Nodes) {
+  bool HasSelect = false;
+  for (const auto &Node : Nodes) {
+    const auto &N = arr(Node);
+    const auto &Args = arr(N[2]);
+    if (N[0] == "G_SELECT") {
+      const auto &Cond = arr(Args[0]);
+      if (Cond[0] != "n")
+        return false;
+      const auto &Op = arr(Nodes[integer(Cond[1])])[0];
+      if (Op != "G_ICMP:eq" && Op != "G_ICMP:ult")
+        return false;
+      HasSelect = true;
+      continue;
+    }
+    if ((N[0] != "G_ICMP:eq" && N[0] != "G_ICMP:ult" && N[0] != "G_SHL") ||
+        arr(Args[0])[0] != "lit" || arr(Args[1])[0] != "lit")
+      return false;
+  }
+  return HasSelect;
+}
 // Keep every declared input in the entry relation and witness. Only inputs
 // reached from the canonical roots need a poison split in the value proof.
 std::set<unsigned> referencedInputs(const O &Dag) {
@@ -486,6 +509,11 @@ void emitValid(raw_ostream &S, const O &Dag, bool Coins) {
         Nat.reduceLT, Nat.reduceAdd, Nat.reduceSub, ite_true, ite_false]
       exact Refines.refl _
 )";
+  if (isConstantSelection(array(Dag, "nodes"))) {
+    S << "  all_goals first | exact Refines.refl _ | exact True.intro | "
+         "simp [compareVal, choose, BitVec.ofBool, shift, Refines]\n";
+    return;
+  }
   // Unchanged outputs can contain a select with poison alternatives.
   // Close them before reducing Refines to cases on individual bits.
   if (array(Dag, "outputs").size() > 1)
@@ -553,7 +581,8 @@ void emitValid(raw_ostream &S, const O &Dag, bool Coins) {
   else
     S << "BitVec.and_assoc, ";
   S << R"(strict, add, sub, band, bor, bxor, resizeVal, shift, choose,
-    extractBits, insertBits, requireBit, compareVal, Overflow.eval, uaddo, BitVec.ofBool, BitVec.sub_eq_add_neg, BitVec.add_assoc] at hg ⊢
+    extractBits, insertBits, requireBit, compareVal, Overflow.eval, uaddo, uaddOverflow_zero,
+    saddOverflow_zero, BitVec.ofBool, BitVec.sub_eq_add_neg, BitVec.add_assoc] at hg ⊢
 )";
   if (ClassTest && SignedMinMax)
     S << "  all_goals try simp [BitVec.slt] <;> grind [BitVec.toInt_inj]\n";

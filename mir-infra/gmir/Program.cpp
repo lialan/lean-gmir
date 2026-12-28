@@ -29,6 +29,7 @@ V program(const Graph &g, const std::map<std::string, unsigned> &entry,
   unsigned NextLoad = first + 512;
   std::map<unsigned, V> Addresses;
   std::string names;
+  std::set<std::string> Writes;
   unsigned End = g.executableEnd();
   require(End, "missing executable instruction");
   const auto &Last = g.nodes[End - 1];
@@ -42,11 +43,7 @@ V program(const Graph &g, const std::map<std::string, unsigned> &entry,
         const auto &Args = array(mi, "operands");
         if (Args.size() == 1) {
           auto Reg = str(obj(Args.front()), "phys");
-          unsigned Prev = g.skipDebugValues(i);
-          require(Prev, "missing physical write");
-          auto Write =
-              str(obj(array(g.mi(Prev - 1), "operands").front()), "phys");
-          if (Reg != Write) {
+          if (!Writes.count(Reg)) {
             names += "," + Reg;
             observations.push_back(A{aarch64Width(Reg), first + entry.at(Reg)});
           }
@@ -230,6 +227,8 @@ V program(const Graph &g, const std::map<std::string, unsigned> &entry,
     // A vector occupies consecutive locations. Each lane keeps its own
     // poison, including when only a single element overflows.
     bool Output = d.get("phys") != nullptr;
+    if (Output)
+      Writes.insert(str(d, "phys"));
     auto Reg = num(Output ? obj(ops[1]) : d, "vreg");
     auto Shape = Shapes.at(Reg);
     if (g.nodes[i].op == "G_PTRMASK") {
@@ -348,7 +347,8 @@ V program(const Graph &g, const std::map<std::string, unsigned> &entry,
         g.nodes[i].op == "G_INSERT_VECTOR_ELT") {
       unsigned Src = num(obj(ops[1]), "vreg"),
                Index = num(obj(ops.back()), "vreg");
-      unsigned W = Shape.Width;
+      unsigned W = Shape.Width, IndexWidth = width.at(Index);
+      V Idx = A{"read", IndexWidth, reg.at(Index)};
       auto Emit = [&](unsigned Bits, StringRef Op, A Args) -> V {
         unsigned Loc = insts.size();
         insts.push_back(A{i, Bits, Loc, Op.str(), std::move(Args)});
@@ -362,11 +362,11 @@ V program(const Graph &g, const std::map<std::string, unsigned> &entry,
       auto Value = Emit(W, "G_SHL", A{Zero, Amount});
       if (g.nodes[i].op == "G_INSERT_VECTOR_ELT") {
         unsigned Elt = num(obj(ops[2]), "vreg");
-        V Idx = A{"read", 32, reg.at(Index)};
-        auto Valid = Emit(1, "G_ICMP:ult", A{Idx, Lit(32, Shape.Count)});
+        auto Valid =
+            Emit(1, "G_ICMP:ult", A{Idx, Lit(IndexWidth, Shape.Count)});
         A Results;
         for (unsigned K = 0; K < Shape.Count; ++K) {
-          auto Test = Emit(1, "G_ICMP:eq", A{Idx, Lit(32, K)});
+          auto Test = Emit(1, "G_ICMP:eq", A{Idx, Lit(IndexWidth, K)});
           auto Updated = Emit(W, "G_SELECT",
                               A{Test, A{"read", W, reg.at(Elt)},
                                 A{"read", W, reg.at(Src) + K}});
@@ -379,8 +379,8 @@ V program(const Graph &g, const std::map<std::string, unsigned> &entry,
         continue;
       }
       for (unsigned K = Shapes.at(Src).Count; K--;) {
-        auto Lane = Lit(32, K);
-        auto Test = Emit(1, "G_ICMP:eq", A{A{"read", 32, reg.at(Index)}, Lane});
+        auto Lane = Lit(IndexWidth, K);
+        auto Test = Emit(1, "G_ICMP:eq", A{Idx, Lane});
         Value =
             Emit(W, "G_SELECT", A{Test, A{"read", W, reg.at(Src) + K}, Value});
       }

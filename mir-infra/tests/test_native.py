@@ -784,6 +784,22 @@ body: |
             diag = self.diagnostic("gmir-native", "diff", left, right, "--diff-only", status=0)
             self.assertEqual(diag["reason"], "exit observation")
 
+    def test_aarch64_output_contract(self):
+        left, right = self.root / "a.mir", self.root / "b.mir"
+        left.write_text(fixture(OLD))
+        prefix = fixture(PAIRED).replace(", implicit $w1", "")
+        right.write_text(prefix)
+        diag = self.diagnostic("gmir-native", "diff", left, right, "--diff-only", status=0)
+        self.assertEqual(diag["reason"], "incomplete coverage")
+
+        # An X write clobbers the earlier W result even with no implicit X use.
+        alias = prefix.replace("$w0 = COPY", "%7:_(i64) = G_ZEXT %6\n    $w0 = COPY")
+        alias = alias.replace("$w1 = COPY %6(i32)", "$x0 = COPY %7")
+        left.write_text(alias.replace("G_SUB", "G_ADD"))
+        right.write_text(alias)
+        diag = self.diagnostic("gmir-native", "diff", left, right, "--diff-only", status=0)
+        self.assertEqual(diag["reason"], "overlapping output registers")
+
     def test_pointer_vector_facts(self):
         text = fixture("""%1:_(p0) = COPY $x2
 %2:_(<2 x p0>) = G_BUILD_VECTOR %1, %1

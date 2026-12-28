@@ -58,6 +58,7 @@ unsigned positiveNormal(unsigned Width, const V &Arg);
 bool validFPBound(StringRef Op, unsigned Width, const A &Args);
 bool hasPackedOutputs(const O &Dag);
 bool isModularSum(const A &Nodes);
+bool isConstantSelection(const A &Nodes);
 std::set<unsigned> referencedInputs(const O &Dag);
 std::string scalarOp(const O &MI);
 std::string scalarOp(const Graph &, unsigned);

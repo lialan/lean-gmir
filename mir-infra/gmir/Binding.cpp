@@ -216,6 +216,7 @@ struct Scalar {
   }
   std::map<std::string, unsigned> ports;
   std::map<std::string, std::array<std::optional<unsigned>, 2>> EntryReads;
+  std::map<std::string, IntegerShape> EntryViews;
   std::string error;
   std::optional<unsigned> CurrentMI;
   bool fail(StringRef reason) {
@@ -449,7 +450,6 @@ struct Scalar {
       if (auto Bank = o.getString("bank"))
         Banks.emplace(num(o, "vreg"), *Bank);
     }
-    std::map<std::string, IntegerShape> Views;
     for (unsigned I = 0; I < g.nodes.size(); ++I) {
       CurrentMI = I;
       auto &Ops = array(g.mi(I), "operands");
@@ -461,15 +461,15 @@ struct Scalar {
         return fail("unsupported vector live-in");
       auto Shape = Shapes.at(num(obj(Ops[0]), "vreg"));
       if (Shape.Width * Shape.Count != regWidth(Reg) ||
-          Views.emplace(Reg, Shape).first->second.Count != Shape.Count)
+          EntryViews.emplace(Reg, Shape).first->second.Count != Shape.Count)
         return fail("inconsistent input view");
     }
     CurrentMI.reset();
     unsigned InputCount = 0;
     for (auto &Reg : live) {
-      auto Shape =
-          Views.count(Reg) ? Views.at(Reg) : IntegerShape{1, regWidth(Reg)};
-      if (Shape.Width > 256 && (!TupleOnly || !Views.count(Reg)))
+      auto Shape = EntryViews.count(Reg) ? EntryViews.at(Reg)
+                                         : IntegerShape{1, regWidth(Reg)};
+      if (Shape.Width > 256 && (!TupleOnly || !EntryViews.count(Reg)))
         return fail("untyped wide tuple");
       for (unsigned K = 0; K < Shape.Count; ++K) {
         auto Name = Shape.location(Reg, K);
@@ -952,8 +952,11 @@ struct Scalar {
         continue;
       }
       if (IsReturn) {
-        if (n.op != ReturnOp || a.size() != writes.size() + unsigned(SetPC) ||
-            writes.empty())
+        // Some AArch64 tests return only a prefix of the terminal writes.
+        // Keep every write observable and check the implicit uses separately.
+        bool Prefix = AArch64 && !a.empty() && a.size() < writes.size();
+        if (n.op != ReturnOp || writes.empty() ||
+            (!Prefix && a.size() != writes.size() + unsigned(SetPC)))
           return fail("exit arity");
         for (unsigned J = SetPC; J < a.size(); ++J) {
           auto Reg = obj(a[J]).getString("phys");
@@ -964,8 +967,8 @@ struct Scalar {
             continue;
           // A return may observe a preserved scalar in addition to the
           // explicit physical write. Keep both in the program contract.
-          if (!AArch64 || !aarch64Width(*Reg) || Alias(*Reg) == Alias(Write) ||
-              !ports.count(Reg->str()))
+          if (!AArch64 || writes.size() != 1 || !aarch64Width(*Reg) ||
+              Alias(*Reg) == Alias(Write) || !ports.count(Reg->str()))
             return fail("exit observation");
           unsigned Port = ports.at(Reg->str());
           ret += "," + Reg->str();
@@ -996,9 +999,13 @@ struct Scalar {
         } else if (XLen) {
           if (slot || reg != "X10")
             return fail("RISC-V exit");
-        } else if (slot || !aarch64Width(reg) ||
-                   (!AArch64 && reg[0] != 'W' && reg[0] != 'X')) {
-          return fail("AArch64 exit");
+        } else {
+          if (!aarch64Width(reg) ||
+              (!AArch64 && (slot || (reg[0] != 'W' && reg[0] != 'X'))))
+            return fail("AArch64 exit");
+          for (const auto &Write : writes)
+            if (Alias(*Write.getAsString()) == Alias(reg))
+              return fail("overlapping output registers");
         }
         auto Shape = Shapes.at(r);
         if (Shape.Width * Shape.Count != regWidth(reg) || !values.count(r))
@@ -1285,9 +1292,11 @@ struct Scalar {
           return fail("vector element operands");
         unsigned Src = num(x, "vreg"), Index = num(obj(a.back()), "vreg");
         auto Input = Shapes.at(Src);
+        unsigned IndexWidth = width.at(Index);
         if (!values.count(Src) || !values.count(Index) || Input.Count < 2 ||
             Input.Width != w || Shapes.at(Index).Count != 1 ||
-            width[Index] != 32 || Count != (Insert ? Input.Count : 1))
+            (IndexWidth != 32 && IndexWidth != 64) ||
+            Count != (Insert ? Input.Count : 1))
           return fail("vector element shape or index");
         // As in VectorOp.lower, an invalid index poisons the whole result.
         ref = appendScalar(nodes, "G_SHL", A{w},
@@ -1298,12 +1307,14 @@ struct Scalar {
           if (!values.count(Elt) || Shapes.at(Elt).Count != 1 ||
               width[Elt] != w)
             return fail("inserted element shape");
-          auto Valid = appendScalar(nodes, "G_ICMP:ult", A{1},
-                                    A{values.at(Index), Literal(32, Count)});
+          auto Valid =
+              appendScalar(nodes, "G_ICMP:ult", A{1},
+                           A{values.at(Index), Literal(IndexWidth, Count)});
           A Result;
           for (unsigned K = 0; K < Count; ++K) {
-            auto Match = appendScalar(nodes, "G_ICMP:eq", A{1},
-                                      A{values.at(Index), Literal(32, K)});
+            auto Match =
+                appendScalar(nodes, "G_ICMP:eq", A{1},
+                             A{values.at(Index), Literal(IndexWidth, K)});
             auto Lane = appendScalar(nodes, "G_SELECT", A{w},
                                      A{Match, values.at(Elt), Lanes[K]});
             Result.push_back(
@@ -1312,8 +1323,9 @@ struct Scalar {
           ref = A{"lanes", std::move(Result)};
         } else {
           for (unsigned K = Input.Count; K--;) {
-            auto Match = appendScalar(nodes, "G_ICMP:eq", A{1},
-                                      A{values.at(Index), Literal(32, K)});
+            auto Match =
+                appendScalar(nodes, "G_ICMP:eq", A{1},
+                             A{values.at(Index), Literal(IndexWidth, K)});
             ref =
                 appendScalar(nodes, "G_SELECT", A{w}, A{Match, Lanes[K], ref});
           }
@@ -1832,8 +1844,19 @@ V bindGMIR(const Pair &p, const O &analysis, O &Location, StringRef Profile,
       }
       if ((gpu || AArch64) && N.op == "COPY") {
         const auto &Ops = array(G->mi(I), "operands");
-        if (Ops.size() == 2 && obj(Ops[1]).get("phys"))
-          s.EntryReads[str(obj(Ops[1]), "phys")][G == &old] = I;
+        if (Ops.size() == 2 && obj(Ops[1]).get("phys")) {
+          auto Name = str(obj(Ops[1]), "phys");
+          s.EntryReads[Name][G == &old] = I;
+          // A dead entry COPY can be absent on either side. Seed the common
+          // lane layout before projecting the source, then validate every
+          // actual read against that layout in project().
+          if (auto Reg = obj(Ops[0]).getInteger("vreg")) {
+            const auto &Attrs = arr(G->RegisterAttrs.at(*Reg));
+            auto Shape = integerShape(Attrs[0].getAsString().value_or(""));
+            if (Shape.Count > 1 && Shape.Width)
+              s.EntryViews.emplace(Name, Shape);
+          }
+        }
       }
     }
   unsigned OldEnd = old.executableEnd(), NewEnd = now.executableEnd();
@@ -2067,6 +2090,8 @@ V bindGMIR(const Pair &p, const O &analysis, O &Location, StringRef Profile,
   if (!s.PickWidths.empty() &&
       ((AnyExt && !s.WidePick) || s.PickWidths != s.CoinWidths))
     return gap("incompatible choice sites");
+  if (AArch64 && !s.ReturnOp.empty() && OldLast.shape != NewLast.shape)
+    return gap("different return operands");
   if (left != right || x.size() != y.size())
     return gap("return register");
   auto AttachFrexp = [&](O &Binding) {
@@ -2249,7 +2274,8 @@ V bindGMIR(const Pair &p, const O &analysis, O &Location, StringRef Profile,
   bool Packed = VectorProgram && hasPackedOutputs(obj(dag));
   if (inputs.size() > (Sum || Same || Packed ? 32 : 16) || roots.size() > 64)
     return budget("rule interface limit");
-  if (!Sum && !Same && referencedInputs(obj(dag)).size() > 4) {
+  if (!Sum && !Same && referencedInputs(obj(dag)).size() > 4 &&
+      !(VectorProgram && isConstantSelection(array(obj(dag), "nodes")))) {
     // Each output is a separate refinement goal. Bound its dependencies
     // without dropping any entry, output or cross-lane use from the rule.
     if (s.Division || (!Packed && roots.size() == 1) ||
