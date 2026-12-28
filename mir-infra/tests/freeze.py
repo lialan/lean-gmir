@@ -5,7 +5,31 @@ import subprocess
 import sys
 
 
+def wide_body(name, after):
+    # Eight independent outputs, with more than 128 scalar instructions.
+    regs = [f"$vgpr{i}" for i in range(8)]
+    code = ["liveins: " + ", ".join(regs), "%0:vgpr(i32) = G_CONSTANT i32 1"]
+    writes = []
+    for i, reg in enumerate(regs):
+        src = 1 + 19 * i
+        code.append(f"%{src}:vgpr(i32) = COPY {reg}")
+        if after:
+            code.append(f"%{src+1}:vgpr(i32) = G_FREEZE %{src}")
+            src += 1
+        for _ in range(17):
+            code.append(f"%{src+1}:vgpr(i32) = G_ADD %{src}, %0")
+            src += 1
+        if after and i == 7 and name == "wrong_last":
+            src -= 1
+        writes.append(f"{reg} = COPY %{src}(i32)")
+    code.extend(writes)
+    code.append("SI_RETURN " + ", ".join("implicit " + reg for reg in regs))
+    return f"---\nname: {name}\nbody: |\n  bb.0:\n    " + "\n    ".join(code) + "\n...\n"
+
+
 def body(name, after):
+    if name in ("wide", "wrong_last"):
+        return wide_body(name, after)
     code = ["liveins: $vgpr0", "%0:vgpr(i32) = COPY $vgpr0"]
     value = "%0"
     if after:
@@ -29,7 +53,7 @@ def body(name, after):
 gm = ".lake/build/bin/gmir"
 out = Path("freeze")
 if sys.argv[1] == "prove":
-    names = ("shared", "signed", "wrong")
+    names = ("shared", "signed", "wrong", "wide", "wrong_last")
     header = '--- |\n  target triple = "amdgcn-amd-amdhsa"\n'
     header += "".join(f"  define void @{name}() #0 {{ ret void }}\n" for name in names)
     header += '  attributes #0 = { "target-cpu"="gfx1100" }\n...\n'
@@ -40,15 +64,17 @@ if sys.argv[1] == "prove":
                             stdout=subprocess.PIPE)
     assert result.returncode == 4, result.stdout
     rows = json.loads(result.stdout)["runs"][0]["functions"]
-    for name, status in zip(names, ("PROVED", "PROVED", "REFUTED")):
+    for name, status in zip(names, ("PROVED", "PROVED", "REFUTED", "PROVED", "REFUTED"), strict=True):
         row = rows[name]
         assert row["composition"] == "choice-freeze" and row["status"] == status, row
         assert row["scope"] == "Function" and row["theorem"] == "programVerified"
     assert "ChoicesSim.insertFreezes" in (out / rows["shared"]["claim"]).read_text()
     assert "Fix.extend true" in (out / rows["signed"]["claim"]).read_text()
+    before, after = rows["wrong_last"]["witness"][1]
+    assert before[2] == [17] * 8 and after[2] == [17] * 7 + [16]
     assert rows["wrong"]["witness"][1] == [
         ["returns", "SI_RETURN", [0, 1]], ["returns", "SI_RETURN", [0, 0]]]
 else:
     replay = json.loads(subprocess.check_output([gm, "replay", "--strict", "--evidence", out]))
     assert replay["status"] == "ACCEPTED" and replay["libraryChecks"] == 1
-    assert replay["summary"]["proven"] == 2 and replay["summary"]["refuted"] == 1
+    assert replay["summary"]["proven"] == 3 and replay["summary"]["refuted"] == 2

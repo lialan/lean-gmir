@@ -2305,12 +2305,15 @@ V bindGMIR(const Pair &p, const O &analysis, O &Location, StringRef Profile,
              {"dag", Canonical{s.nodes}.dag(s.inputs, Roots)}};
   }
   if (s.choice || s.memory) {
-    bool WidePlan = (s.Vector && (s.FinalStore || s.FixChoices)) ||
-                    (s.Wave && s.PairedChoices);
+    // planRule discharges paired choices per output, including split
+    // scalar selects that no longer carry a vector LLT.
+    unsigned ProgramLimit = s.PairedChoices ? 256 : 128;
+    bool WidePlan =
+        (s.Vector && (s.FinalStore || s.FixChoices)) || s.PairedChoices;
     if ((s.memory && !s.Reads && !s.FinalStore &&
          (x.size() != 1 || left != "VGPR0")) ||
-        inputs.size() > (WidePlan ? 16 : 4) || old.nodes.size() > 128 ||
-        now.nodes.size() > 128)
+        inputs.size() > (WidePlan ? 16 : 4) ||
+        old.nodes.size() > ProgramLimit || now.nodes.size() > ProgramLimit)
       return gap("effect profile");
     A streams{program(old, s.ports, left, s.Mixed),
               program(now, s.ports, right, s.Mixed)};
@@ -2386,9 +2389,19 @@ V bindGMIR(const Pair &p, const O &analysis, O &Location, StringRef Profile,
       unsigned NodeLimit = s.FixChoices && WidePlan ? 128 : 64;
       if (s.Wave && s.PairedChoices)
         NodeLimit += 3 * s.CoinWidths.size();
+      // Keep the original bound on each output's dependency cone. Two
+      // independent cones can share one program and entry relation.
+      const auto &Nodes = array(obj(Dag), "nodes");
+      if (s.PairedChoices && Nodes.size() > NodeLimit && Nodes.size() <= 256 &&
+          x.size() <= 64 && llvm::all_of(Roots, [&](const V &Root) {
+            Canonical Cone{s.nodes};
+            Cone.visit(arr(Root)[0]);
+            Cone.visit(arr(Root)[1]);
+            return Cone.nodes.size() <= NodeLimit;
+          }))
+        NodeLimit = 256;
       if (Widths.size() > (s.PairedChoices ? 32 : 16) || x.size() > 64 ||
-          array(obj(Dag), "nodes").size() > NodeLimit ||
-          referencedInputs(obj(Dag)).size() > Limit)
+          Nodes.size() > NodeLimit || referencedInputs(obj(Dag)).size() > Limit)
         return gap(s.FixChoices ? "choice rule budget" : "memory rule budget");
       (*binding.getAsObject())["dag"] = std::move(Dag);
       if (s.FinalStore || s.Mixed || s.Vector || s.FixChoices || s.LoadChoice ||
