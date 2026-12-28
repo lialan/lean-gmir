@@ -643,14 +643,14 @@ theorem verified : ChoiceValid (before.map ChoiceInst.det) afterSites ins outs :
     Bool.false_eq_true, ↓reduceIte]
   refine ⟨_, rfl, ?_⟩
   simp (config := { maxSteps := 200000 }) (disch := decide) only [outs, obs, List.map,
-    List.forall_mem_cons, List.not_mem_nil, and_true, ↓Regs.set_same, ↓Regs.set_other, Regs.env, Expr.eval]
+    List.forall_mem_cons, List.not_mem_nil, and_true, ↓Regs.set_same, ↓Regs.set_other, Regs.env, Expr.eval, Pieces.eval]
   all_goals )";
     for (unsigned I : referencedInputs(object(Binding, "dag")))
       S << "cases h" << I << " : so " << Widths[I] << " " << first + I
         << " <;> ";
     S << R"(simp [*, ins, List.forall_mem_cons, refines_iff, eq_comm (a := Value.val _)] at hin
   all_goals simp (disch := decide +kernel) [*, shift, Refines, FPBits.copySign, FPBits.signOp,
-    Op.eval, strict, add, extractBits, band, bor, compareVal, requireBit, resizeVal, choose, anyext,
+    Op.eval, strict, add, sub, extractBits, band, bor, compareVal, requireBit, resizeVal, choose, anyext,
     reverseVal, Count.eval,
     Flags.maskedDisjoint, BitVec.ofBool, BitVec.setWidth_add, BitVec.setWidth_setWidth_of_le]
 )";
@@ -667,7 +667,8 @@ theorem verified : ChoiceValid (before.map ChoiceInst.det) afterSites ins outs :
       emitSignBits(S);
     else if (llvm::any_of(Before, [](const V &MI) {
                const auto &Op = arr(MI)[3];
-               return Op == "G_AND" || Op == "G_BITREVERSE" || Op == "G_BSWAP";
+               return Op == "G_AND" || Op == "G_BITREVERSE" || Op == "G_BSWAP" ||
+                      Op == "G_SMIN" || Op == "G_SMAX";
              }))
       emitWordProof(S, object(Binding, "dag"), array(obj(Streams[1]), "insts"));
     S << R"(theorem programVerified : beforeP.Refines afterP :=

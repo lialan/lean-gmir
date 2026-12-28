@@ -14,7 +14,7 @@ bool emitWordProof(raw_ostream &S, const O &Dag, const A &Target) {
   bool merge = false, extract = false, Bitwise = false, ShiftLeft = false;
   bool UnsignedMin = false, UnsignedLess = false, ArithmeticShift = false;
   bool Population = false, Trailing = false, Reverse = false;
-  bool LogicalRightShift = false, SignExtend = false;
+  bool LogicalRightShift = false, SignExtend = false, SignedMinMax = false;
   auto collect = [&](const A &args) {
     for (auto &arg : args) {
       auto &a = arr(arg);
@@ -36,6 +36,7 @@ bool emitWordProof(raw_ostream &S, const O &Dag, const A &Target) {
     Population |= Inst[0] == "G_CTPOP";
     Trailing |= Inst[0] == "G_CTTZ" || Inst[0] == "G_CTTZ_ZERO_POISON";
     Reverse |= Inst[0] == "G_BITREVERSE" || Inst[0] == "G_BSWAP";
+    SignedMinMax |= Inst[0] == "G_SMIN" || Inst[0] == "G_SMAX";
     UnsignedMin |= Inst[0] == "G_UMIN";
     UnsignedLess |= Inst[0] == "G_ICMP:ult";
     Bitwise |= Inst[0] == "G_AND" || Inst[0] == "G_OR" || Inst[0] == "G_XOR";
@@ -76,6 +77,15 @@ bool emitWordProof(raw_ostream &S, const O &Dag, const A &Target) {
                         toString(APInt(Width, Bits, 16).trunc(W), 16, false));
     }
   }
+  // Signed comparisons survive sign extension. Push truncation through the
+  // selected value and subtraction to discard arbitrary high bits.
+  if (SignedMinMax && SignExtend)
+    S << R"(  all_goals try
+    simp (disch := decide) [BitVec.sub_eq_add_neg, BitVec.neg_eq_not_add,
+      BitVec.setWidth_add, BitVec.setWidth_not, BitVec.setWidth_setWidth_of_le,
+      apply_ite (BitVec.setWidth _), BitVec.slt, BitVec.toInt_signExtend_of_le, MaskedCasts.lowSigned]
+    done
+)";
   if (UnsignedLess && !Bitwise)
     S << R"(  all_goals try
     split <;> simp_all [BitVec.ult, BitVec.toNat_setWidth, BitVec.reduceToNat] <;> omega
