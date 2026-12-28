@@ -25,6 +25,7 @@ struct ABIPort {
 
 struct Translation {
   std::map<std::string, ABIPort> Inputs;
+  std::map<std::string, std::string> Globals;
   ABIPort Output;
   std::string ReturnType;
   std::string Header, Reference, Actual;
@@ -105,6 +106,16 @@ static ABIPort abiPort(Type *Ty, unsigned Index) {
 // Only unflagged offsets may be reassociated modulo the p0 index width.
 bool Translation::gep(const GetElementPtrInst &G, const DataLayout &DL) {
   auto Ptr = operand(G.getPointerOperand());
+  // Give each named p0 object one symbolic address and one set of bounds,
+  // shared by both sides. Global addresses are independent of the ABI.
+  if (auto *GV = dyn_cast<GlobalVariable>(G.getPointerOperand())) {
+    if (!GV->hasName() || GV->isThreadLocal() || GV->getAddressSpace())
+      return false;
+    auto Key = toHex(GV->getName(), /*LowerCase=*/true);
+    Ptr = "%global" + Key;
+    if (Globals.emplace(Key, Ptr).second)
+      Header += (Header.empty() ? "inputs " : ", ") + Ptr + ":_(p0)";
+  }
   if (isa<ConstantPointerNull>(G.getPointerOperand()) &&
       !G.getPointerAddressSpace())
     Ptr = emit("p0",
@@ -119,6 +130,7 @@ bool Translation::gep(const GetElementPtrInst &G, const DataLayout &DL) {
   };
   if (Vector && !G.getPointerOperandType()->isVectorTy())
     Ptr = emit(Ty, "G_SPLAT_VECTOR " + Ptr);
+  auto Flags = G.getNoWrapFlags();
   uint64_t Offset = 0, Scale = 0;
   const Value *Variable = nullptr;
   for (auto It = gep_type_begin(G); It != gep_type_end(G); ++It) {
@@ -127,7 +139,9 @@ bool Translation::gep(const GetElementPtrInst &G, const DataLayout &DL) {
       if (Index->getType()->isVectorTy())
         C = C->getSplatValue();
       auto *Int = dyn_cast_or_null<ConstantInt>(C);
-      if (!Int)
+      // Ignore only literal zero steps of a flagged GEP. A zero sum
+      // could conceal intermediate overflow or an out-of-bounds address.
+      if (!Int || (Flags != GEPNoWrapFlags::none() && !Int->isZero()))
         return false;
       if (auto *ST = It.getStructTypeOrNull()) {
         Offset += DL.getStructLayout(ST)->getElementOffset(Int->getZExtValue());
@@ -150,10 +164,8 @@ bool Translation::gep(const GetElementPtrInst &G, const DataLayout &DL) {
     Variable = Index;
     Scale = Stride.getFixedValue();
   }
-  auto Flags = G.getNoWrapFlags();
   if (Flags != GEPNoWrapFlags::none() &&
-      (!Variable || G.getNumIndices() != 1 ||
-       !Variable->getType()->getScalarType()->isIntegerTy(64)))
+      (!Variable || !Variable->getType()->getScalarType()->isIntegerTy(64)))
     return false;
   if (Offset || !Variable)
     Ptr = emit(Ty,
@@ -388,6 +400,18 @@ StringRef Translation::bind(const O &MF) {
         return "unexpected ABI input";
       Values[Def] = It->second.Reg;
       Live.erase(It);
+      continue;
+    }
+    if (Op == "G_GLOBAL_VALUE") {
+      if (Flags || Ty != "p0" || Operands.size() != 2)
+        return "unexpected global address";
+      const auto &MO = obj(Operands[1]);
+      auto Key = MO.getString("globalHex");
+      if (!Key || MO.getInteger("addressSpace") != 0 ||
+          MO.getString("offset") != "0" || MO.getInteger("targetFlags") != 0 ||
+          !Globals.count(Key->str()))
+        return "unmatched global address";
+      Values[Def] = Globals.at(Key->str());
       continue;
     }
     if (!llvm::is_contained(ArrayRef<StringRef>{"COPY",

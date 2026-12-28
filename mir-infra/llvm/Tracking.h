@@ -19,6 +19,7 @@
 #include "llvm/CodeGen/MIRYamlMapping.h"
 #include "llvm/CodeGen/MachineBranchProbabilityInfo.h"
 #include "llvm/IR/Function.h"
+#include "llvm/IR/GlobalVariable.h"
 #include "llvm/IR/Metadata.h"
 #include "llvm/IR/ModuleSlotTracker.h"
 #include "llvm/MC/MCInstrInfo.h"
@@ -383,6 +384,14 @@ static void printTracking(PerFunctionMIParsingState &PFS,
       for (const auto &MO : MI.operands()) {
         unsigned Pos = MO.getOperandNo();
         auto &Operand = *Operands[Pos].getAsObject();
+        if (MO.isGlobal()) {
+          auto *GV = dyn_cast<GlobalVariable>(MO.getGlobal());
+          if (GV && GV->hasName() && !GV->isThreadLocal()) {
+            Operand["globalHex"] = toHex(GV->getName(), /*LowerCase=*/true);
+            Operand["addressSpace"] = GV->getAddressSpace();
+            Operand["offset"] = std::to_string(MO.getOffset());
+          }
+        }
         if (MO.isFI())
           FrameIndices.push_back(FrameNames.at(MO.getIndex()));
         if (MO.isMBB()) {

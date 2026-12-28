@@ -77,14 +77,40 @@ define i32 @plain(i64 %input) {
 
     gep = SOURCE.with_name("translate-gep.ll")
     translate(gep, dump)
-    report = run("validate", gep, dump, "--output", "gep")
-    assert report["functions"]["translate_element_size1"]["status"] == "PROVED"
-    assert report["summary"]["discovered"] == 9 and report["summary"]["proven"] >= 8
+    report = run("validate", gep, dump, "--strict-ci", "--output", "gep")
+    assert report["counts"] == {"PROVED": 9}, report
+    for row in report["functions"].values():
+        for direction in ("forward", "reverse"):
+            assert row[direction]["status"] == "PROVED" and row[direction]["replay"] == "ACCEPTED"
+    row = report["functions"]["vec_gep_scalar_base"]
+    text = (Path("gep") / row["rewrite"]).read_text()
+    assert text.count("nusw inbounds G_PTR_ADD") == text.count("nsw G_MUL") == 2
+    for direction in ("forward", "reverse"):
+        layout = row[direction]["layout"]
+        base, = layout["pointer_inputs"]
+        assert layout["inputs"][1:] == [[base + suffix, 1, 64] for suffix in ("", ".lo", ".hi")]
     row = report["functions"]["vector_gep_v4i32"]
     for direction in ("forward", "reverse"):
         check = row[direction]
         assert check["status"] == "PROVED" and check["replay"] == "ACCEPTED"
         assert check["layout"]["outputs"] == [[4, 64]]
+
+    source = Path("global.ll")
+    source.write_text("@base = external global [8 x i32]\n@other = external global [8 x i32]\n" + "".join(
+        f"""define ptr @{name}(i64 %x) {{
+  %p = getelementptr inbounds [8 x i32], ptr @base, i64 {index}, i64 %x
+  ret ptr %p
+}}
+""" for name, index in (("different", 0), ("offset", 0), ("nonzero", 1))))
+    translate(source, dump)
+    text = dump.read_text().replace("G_GLOBAL_VALUE @base", "G_GLOBAL_VALUE @other", 1)
+    dump.write_text(text.replace("G_GLOBAL_VALUE @base", "G_GLOBAL_VALUE @base + 4", 1))
+    report = run("validate", source, dump, "--strict-ci", "--output", "bad-global", code=3)
+    assert report["counts"] == {"UNSUPPORTED": 3}, report
+    for name in ("different", "offset"):
+        assert report["functions"][name]["reason"] == "unmatched global address"
+    assert report["functions"]["nonzero"]["reason"] == "unsupported GEP"
+    source.unlink()
 
     source = Path("split.ll")
     source.write_text("""define <4 x i64> @wide(<4 x i64> %x, <4 x i64> %y) {
@@ -154,6 +180,9 @@ def replay():
         args = ["replay", "--strict", "--evidence", name]
         report = run(*args)
         assert report["status"] == "ACCEPTED" and report["libraryChecks"] == 1
+    report = run("replay", "--strict", "--evidence", "bad-global")
+    assert report["status"] == "ACCEPTED" and report["summary"]["unsupported"] == 3
+    assert report["libraryChecks"] == 0
     path = Path("bad-stride/target.mir")
     original = path.read_text()
     path.write_text(original.replace("i64 12", "i64 16"))
