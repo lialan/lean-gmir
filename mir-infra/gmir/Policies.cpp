@@ -13,6 +13,7 @@
 #include "llvm/Support/Regex.h"
 #include <algorithm>
 #include <numeric>
+#include <set>
 
 namespace mir {
 namespace {
@@ -450,9 +451,155 @@ static Policy buildBytes(Lines L) {
                   Constants, join(Writes, ", "))};
 }
 
+// Project one opaque DS event. M0 and SCC are dead after selection.
+static Policy dsEvent(Lines L) {
+  Fields F;
+  if (L.size() < 4 || L[2] != "=>" ||
+      !Regex("^([^:]+):vgpr\\(s32\\) = G_INTRINSIC_W_SIDE_EFFECTS "
+             "intrinsic\\(@llvm\\.amdgcn\\.ds\\.(append|consume)\\), "
+             "p([23]) ([0-9]{1,5}|%[^:]+:sgpr\\(aligned-u16\\))$")
+           .match(L[1], &F) ||
+      !reg(F[1]))
+    mismatch();
+  bool Append = F[2] == "append";
+  auto Op = formatv("{0}:vgpr_32 = DS_{1} ", F[1], F[2].upper()).str();
+  bool Dynamic = F[4].starts_with("%");
+  unsigned Address = Dynamic ? 0 : number(F[4]);
+  if (Address >= 65536 || Address % 4)
+    mismatch();
+  if (F[3] == "3") {
+    bool Init = L[0] == "ds lds init-m0";
+    if (Dynamic || (!Init && L[0] != "ds lds") || L.size() != 4u + Init ||
+        (Init && L[3] != "$m0 = S_MOV_B32 -1") ||
+        L.back() != Op + utostr(Address) + ", 0")
+      mismatch();
+    return {"lds", formatv("AMDGPU.lds {0} {1} {2} {2} (by decide)", Append,
+                           Init, Address)};
+  }
+  Fields Header;
+  if (!Regex("^ds gds size ([0-9]{1,5})$").match(L[0], &Header) ||
+      L.back() != Op + "0, 1")
+    mismatch();
+  unsigned Size = number(Header[1]);
+  if (!Size || Size >= 65536)
+    mismatch();
+  if (!Dynamic) {
+    unsigned Packed = (Address << 16) | Size;
+    if (L.size() != 5 || L[3] != "$m0 = S_MOV_B32 " + utostr(Packed))
+      mismatch();
+    return {"constantGDS", formatv("AMDGPU.constantGDS {0} {1} {2} {3} "
+                                   "(by decide)",
+                                   Append, Size, Address, Packed)};
+  }
+  if (L.size() != 7)
+    mismatch();
+  auto Addr = F[4].split(':').first;
+  auto High = L[3].split(':').first;
+  auto M0 = L[4].split(':').first;
+  if (!reg(Addr) || !reg(High) || !reg(M0) ||
+      std::set<StringRef>{Addr, High, M0, F[1]}.size() != 4 ||
+      L[3] != formatv("{0}:sreg_32 = S_LSHL_B32 {1}, 16", High, Addr).str() ||
+      L[4] !=
+          formatv("{0}:sreg_32 = S_OR_B32 {1}, {2}", M0, High, Size).str() ||
+      L[5] != formatv("$m0 = COPY {0}", M0).str())
+    mismatch();
+  return {"gds", formatv("AMDGPU.gds {0} {1}", Append, Size)};
+}
+
+// Names are local to a side. Duplicate definitions would make matching the
+// partial load and its passthrough value ambiguous.
+static Fields definitions(Lines Code) {
+  Fields Names;
+  for (auto Line : Code) {
+    auto Name = Line.split(':').first;
+    if (!reg(Name) || llvm::is_contained(Names, Name))
+      mismatch();
+    Names.push_back(Name);
+  }
+  return Names;
+}
+
+// Check a single ordinary, non-wrapping word access. Both displacements
+// must fit the selected encoding, including the high byte of the word.
+static Policy mipsWord(Lines L) {
+  Fields Header, Constant;
+  if (L.size() < 17 || !Regex("^mips (micro )?(LE|BE)$").match(L[0], &Header) ||
+      L[1] != "bb.0:" || L[9] != "=>" || L[10] != L[1] || L[11] != L[2] ||
+      !Regex("^([^:]+):gprb\\(s32\\) = G_CONSTANT i32 (-?[0-9]{1,5})$")
+           .match(L[4], &Constant))
+    mismatch();
+  bool Little = Header[2] == "LE", Load = L[2] == "liveins: $r4";
+  unsigned Bits = Header[1].empty() ? 16 : 12;
+  int Limit = 1 << (Bits - 1);
+  int Offset;
+  if (Constant[2].getAsInteger(10, Offset))
+    mismatch();
+  bool Fold = Offset >= -Limit && Offset + 3 < Limit;
+  if ((!Fold && (Offset < 0 || Offset > 65535)) ||
+      (!Load && L[2] != "liveins: $r4, $r5") ||
+      L.size() != 17u + Load + 2 * !Fold)
+    mismatch();
+  auto Src = definitions(L.slice(3, 4));
+  auto Dst = definitions(L.slice(12, 2 + 2 * Load + 2 * !Fold));
+  if (L[3] != formatv("{0}:gprb(p0) = COPY $r4", Src[0]).str() ||
+      L[5] !=
+          formatv("{0}:gprb(p0) = G_PTR_ADD {1}, {2}", Src[2], Src[0], Src[1])
+              .str() ||
+      L[12] != formatv("{0}:gpr32 = COPY $r4", Dst[0]).str())
+    mismatch();
+  auto Base = Dst[0];
+  if (!Fold) {
+    Base = Dst[2];
+    if (L[13] != formatv("{0}:gpr32 = ORi $r0, {1}", Dst[1], Offset).str() ||
+        L[14] !=
+            formatv("{0}:gpr32 = ADDu {1}, {2}", Base, Dst[0], Dst[1]).str())
+      mismatch();
+  }
+  int Delta = Fold ? 0 : Offset;
+  int Left = Offset - Delta + (Little ? 3 : 0);
+  int Right = Offset - Delta + (Little ? 0 : 3);
+  auto Tail = L.take_back(Load ? 5 : 4);
+  if (Load) {
+    auto Undef = Dst[Dst.size() - 3], Partial = Dst[Dst.size() - 2];
+    if (L[6] != formatv("{0}:gprb(s32) = G_LOAD {1} :: (load (s32), align 1)",
+                        Src[3], Src[2])
+                    .str() ||
+        L[7] != formatv("$r2 = COPY {0}", Src[3]).str() ||
+        L[8] != "RetRA implicit $r2" || Tail[4] != L[8] ||
+        Tail[0] != formatv("{0}:gpr32 = IMPLICIT_DEF", Undef).str() ||
+        Tail[1] !=
+            formatv("{0}:gpr32 = LWL {1}, {2}, {3} :: (load (s32), align 1)",
+                    Partial, Base, Left, Undef)
+                .str() ||
+        Tail[2] !=
+            formatv("{0}:gpr32 = LWR {1}, {2}, {3} :: (load (s32), align 1)",
+                    Dst.back(), Base, Right, Partial)
+                .str() ||
+        Tail[3] != formatv("$r2 = COPY {0}", Dst.back()).str())
+      mismatch();
+  } else if (L[6] != formatv("{0}:gprb(s32) = COPY $r5", Src[3]).str() ||
+             L[7] != formatv("G_STORE {0}, {1} :: (store (s32), align 1)",
+                             Src[3], Src[2])
+                         .str() ||
+             L[8] != "RetRA" || Tail[3] != L[8] ||
+             Tail[0] != formatv("{0}:gpr32 = COPY $r5", Dst.back()).str() ||
+             Tail[1] != formatv("SWL {0}, {1}, {2} :: (store (s32), align 1)",
+                                Dst.back(), Base, Left)
+                            .str() ||
+             Tail[2] != formatv("SWR {0}, {1}, {2} :: (store (s32), align 1)",
+                                Dst.back(), Base, Right)
+                            .str()) {
+    mismatch();
+  }
+  return {"mipsWord", formatv("Mips.word {0} {1} ({2}) {3} ({4}) ({5}) "
+                              "(by decide) (by decide) (by decide)",
+                              Bits, Little, Offset, Delta, Left, Right)};
+}
+
 bool isPolicyRewrite(StringRef Text) {
   Text = Text.ltrim();
   return Text.starts_with("policy ") || Text.starts_with("banks amdgpu ") ||
+         Text.starts_with("mips ") || Text.starts_with("ds ") ||
          Text.starts_with("x86 ") || Text.starts_with("select x86 ");
 }
 
@@ -462,6 +609,10 @@ static Policy project(const A &Source) {
     L.push_back(*Line.getAsString());
   if (L.empty())
     mismatch();
+  if (L[0].starts_with("mips "))
+    return mipsWord(L);
+  if (L[0].starts_with("ds "))
+    return dsEvent(L);
   if (L[0].starts_with("banks "))
     return constantBank(L);
   if (L[0].starts_with("x86 "))

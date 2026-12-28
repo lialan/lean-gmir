@@ -12,6 +12,12 @@ gmir = Path(".lake/build/bin/gmir").resolve()
 env = dict(os.environ, GMIR_MIR_ENGINE="native")
 out = Path("policies")
 targets = {
+    "ds-constant": "constantGDS",
+    "ds-gds": "gds",
+    "ds-lds": "lds",
+    "mips-fold": "mipsWord",
+    "mips-load": "mipsWord",
+    "mips-store": "mipsWord",
     "phi-users": "constantBank",
     "pinsrb": "buildBytes",
     "pinsrb-undef": "buildBytes",
@@ -22,8 +28,8 @@ models = {
     **targets,
     "debug-be": "salvage",
     "debug-le": "salvage",
-    "mips-load": "mipsBank",
-    "mips-store": "mipsBank",
+    "policy-mips-load": "mipsBank",
+    "policy-mips-store": "mipsBank",
     "splat": "splat",
     "stack": "stack",
     "st2": "shuffleMismatch",
@@ -40,12 +46,36 @@ def run(*args, code=0):
 
 
 def source(name):
-    prefix = "" if name in targets else "policy-"
+    prefix = "" if name in targets or name.startswith("policy-") else "policy-"
     return examples / f"{prefix}{name}.mir"
 
 
 def invalid():
     for name, before, after in (
+        ("ds-constant", "1052672", "16"),
+        ("ds-constant", "p2 16", "p2 65552"),
+        ("ds-gds", "0, 1", "4, 1"),
+        ("ds-gds", "0, 1", "0, 0"),
+        ("ds-gds", "addr, 16", "addr, 15"),
+        ("ds-gds", "4096", "65536"),
+        ("ds-gds", "aligned-u16", "s32"),
+        ("ds-gds", "%packed", "%hi"),
+        ("ds-gds", "COPY %packed", "COPY %hi"),
+        ("ds-lds", "65532", "6"),
+        ("ds-lds", " init-m0", ""),
+        ("ds-lds", "p3", "p2"),
+        ("ds-lds", "65532, 0", "0, 0"),
+        ("ds-lds", "APPEND", "CONSUME"),
+        ("mips-load", "3, %DEF", "3, %LWL"),
+        ("mips-load", "%addr, 0", "%p, 0"),
+        ("mips-load", "48019", "32764"),
+        ("mips-load", "%LWL:", "%DEF:"),
+        ("mips-load", "COPY %v", "COPY %LWL"),
+        ("mips-store", "BE", "LE"),
+        ("mips-store", "SWL", "SWR"),
+        ("mips-store", "-872", "-32769"),
+        ("mips-fold", "159", "160"),
+        ("mips-fold", "align 1", "align 4"),
         ("phi-users", "vgpr", "sgpr"),
         ("phi-users", "uses %c", "uses %missing"),
         ("phi-users", "i32 1", "bits32 1"),
@@ -67,13 +97,13 @@ def invalid():
         ("debug-be", "24, 16", "8, 16"),
         ("debug-le", "24, 5", "24, 16"),
         ("debug-le", "LE", "BE"),
-        ("mips-load", "COPY %hint", "COPY %copy"),
-        ("mips-load", "use %copy gpr", "use %copy fpr"),
-        ("mips-load", "use %copy gpr", "use %hint gpr"),
-        ("mips-load", "48", "64"),
-        ("mips-store", "ALIGN %in, 4", "ALIGN %in, 3"),
-        ("mips-store", "=> gpr", "=> fpr"),
-        ("mips-store", "def %in", "def %other"),
+        ("policy-mips-load", "COPY %hint", "COPY %copy"),
+        ("policy-mips-load", "use %copy gpr", "use %copy fpr"),
+        ("policy-mips-load", "use %copy gpr", "use %hint gpr"),
+        ("policy-mips-load", "48", "64"),
+        ("policy-mips-store", "ALIGN %in, 4", "ALIGN %in, 3"),
+        ("policy-mips-store", "=> gpr", "=> fpr"),
+        ("policy-mips-store", "def %in", "def %other"),
         ("splat", "false", "true"),
         ("stack", "access 4", "access 8"),
         ("st2", "reject", "compatible"),
