@@ -16,12 +16,13 @@ def check_proofs():
     assert result.returncode == 6, result.stdout
     report = json.loads(result.stdout)
     assert set(report["counts"]) == {"PROVED", "UNSUPPORTED"}
+    paired = "custom_2x32 custom_2x64 custom_4x16 custom_4x32 custom_8x16"
     expected = [
         "ctlz_constant_zero_no_combine ctlz_or_with_one cttz_select_both_nonzero cttz_shl_one_nuw",
         "s128_narrow s3_widen s8_widen v2s32 v2s64 v4s32 v8s16",
         "bswap_s16",
-        "", "different_sizes widen_s3 widen_s8 widen_s16",
-        "s8 s16 s32 s35 s64", "s8 s16 s35",
+        paired, paired + " different_sizes widen_s3 widen_s8 widen_s16",
+        "s8 s16 s32 s35 s64 v4s32", "s8 s16 s35 v4s32",
         "s8 s16 s32 s64", "s8 s16 s32 s64",
     ]
     for run, names in zip(report["runs"], expected, strict=True):
@@ -53,11 +54,14 @@ def check_counterexamples():
         "permute": ("G_BSWAP", "G_BITREVERSE", 32, [[1], [[1 << 24, 1 << 31]]]),
         "narrow": ("G_CTPOP", "G_CTLZ", 5, None),
     }
+    pairs = {"signed_pair": ("G_SEXT", "G_SADDLP"), "wrong_pair": ("G_SEXT", "G_UADDLP")}
     paths = [Path("bit-old.mir"), Path("bit-new.mir")]
     for side, path in enumerate(paths):
         text = '--- |\n  target triple = "aarch64"\n'
         for name in cases:
             text += f"  define i32 @{name}(i32 %x) {{ ret i32 %x }}\n"
+        for name in pairs:
+            text += f"  define i64 @{name}(<2 x i32> %x) {{ ret i64 0 }}\n"
         text += "...\n"
         for name, case in cases.items():
             extend = "COPY" if case[2] == 32 else "G_ZEXT"
@@ -73,11 +77,33 @@ body: |
     RET_ReallyLR implicit $w0
 ...
 """
+        for name, (extend, pair) in pairs.items():
+            body = f"%r:_(i64) = {pair} %x" if side else f"""%a:_(i32), %b:_(i32) = G_UNMERGE_VALUES %x
+    %lo:_(i64) = {extend} %a
+    %hi:_(i64) = {extend} %b
+    %r:_(i64) = G_ADD %lo, %hi"""
+            text += f"""---
+name: {name}
+body: |
+  bb.0:
+    liveins: $d0
+    %x:_(<2 x i32>) = COPY $d0
+    {body}
+    $x0 = COPY %r
+    RET_ReallyLR implicit $x0
+...
+"""
         path.write_text(text)
     result = subprocess.run([gm, "diff", *paths, "--forward", "--strict-ci",
                              "--output", "bit-negative"], stdout=subprocess.PIPE)
     assert result.returncode == 4, result.stdout
     rows = json.loads(result.stdout)["runs"][0]["functions"]
+    assert rows["signed_pair"]["status"] == "PROVED"
+    assert rows["signed_pair"]["basis"] == "function-theorem"
+    wrong = rows["wrong_pair"]
+    assert wrong["status"] == "REFUTED" and wrong["basis"] == "function-refutation"
+    assert wrong["scope"] == "Function"
+    assert wrong["witness"] == [[2**32 - 1, 0], [[2**64 - 1, 2**32 - 1]]]
     for name, (_, _, _, witness) in cases.items():
         row = rows[name]
         if witness is None:

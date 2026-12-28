@@ -310,6 +310,7 @@ bool hasPackedOutputs(const O &Dag) {
 void emitValid(raw_ostream &S, const O &Dag, bool Coins) {
   auto &Inputs = array(Dag, "inputs");
   bool Saturating = false, Modular = false, Division = false;
+  bool Population = false, Unmerge = false;
   bool UnsignedMinMax = false, BitOps = false, TrailingPoison = false;
   bool Intrinsic = false, Orc = false, Scale = false, Split = false;
   bool Sign = false, CopySign = false, ClassTest = false, ToInt = false,
@@ -317,6 +318,8 @@ void emitValid(raw_ostream &S, const O &Dag, bool Coins) {
   for (auto &Node : array(Dag, "nodes")) {
     auto &Op = arr(Node)[0];
     Orc |= Op == "G_ORC_B";
+    Population |= Op == "G_CTPOP";
+    Unmerge |= Op == "G_UNMERGE_VALUES";
     TrailingPoison |= Coins && Op == "G_CTTZ_ZERO_POISON";
     BitOps |= !countKind(*Op.getAsString()).empty() || Op == "G_BITREVERSE" ||
               Op == "G_BSWAP";
@@ -337,11 +340,7 @@ void emitValid(raw_ostream &S, const O &Dag, bool Coins) {
     Modular |=
         Op == "G_ROTL" || Op == "G_ROTR" || Op == "G_FSHL" || Op == "G_FSHR";
   }
-  bool Repack = llvm::any_of(array(Dag, "nodes"),
-                             [](const V &Node) {
-                               return arr(Node)[0] == "G_UNMERGE_VALUES";
-                             }) &&
-                llvm::any_of(array(Dag, "nodes"), [](const V &Node) {
+  bool Repack = Unmerge && llvm::any_of(array(Dag, "nodes"), [](const V &Node) {
                   return arr(Node)[0] == "G_MERGE_VALUES";
                 });
   if (Repack)
@@ -532,6 +531,9 @@ void emitValid(raw_ostream &S, const O &Dag, bool Coins) {
   if (BitOps)
     S << "Count.eval, reverseVal, BitVec.ctz_eq_reverse_clz, "
          "BitVec.reverse_reverse_eq, BitVec.cpop_reverse, ";
+  // Keep the low byte of a trailing-zero mask intact for the pair lemma.
+  if (Population && Unmerge)
+    S << "-BitVec.setWidth_and, ";
   // Reassociating the ANDs first would hide the two masked operands.
   if (CopySign)
     S << "FPBits.copySign, Flags.maskedDisjoint, ";
@@ -539,6 +541,10 @@ void emitValid(raw_ostream &S, const O &Dag, bool Coins) {
     S << "BitVec.and_assoc, ";
   S << R"(strict, add, sub, band, bor, bxor, resizeVal, shift, choose,
     extractBits, insertBits, requireBit, compareVal, Overflow.eval, uaddo, BitVec.ofBool, BitVec.sub_eq_add_neg, BitVec.add_assoc] at hg ⊢
+)";
+  if (Population && Unmerge)
+    S << R"(  all_goals try simp (disch := decide) only [Count.pairedShift, Count.paired,
+    BitVec.setWidth_eq, Count.trailingMask, ← BitVec.ctz_eq_reverse_clz]
 )";
   // Split the zero-poison branch before normalizing a widened count.
   if (TrailingPoison)

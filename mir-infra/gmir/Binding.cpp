@@ -1067,6 +1067,24 @@ struct Scalar {
           }
           ref = Count == 1 ? Lanes[0] : V(A{"lanes", std::move(Lanes)});
         }
+      } else if (n.op == "G_UADDLP" || n.op == "G_SADDLP") {
+        auto Src = x.getInteger("vreg");
+        if (!AArch64 || a.size() != 2 || num(mi, "flags") || !Src ||
+            !values.count(*Src) || !IntegerOperands.count(*Src) ||
+            !IntegerOperands.count(d) || Shapes.at(*Src).Count != 2 * Count ||
+            width.at(*Src) * 2 != w || (w != 16 && w != 32 && w != 64) ||
+            (w * Count != 64 && w * Count != 128))
+          return fail("invalid AArch64 pairwise widening add");
+        const auto &Input = arr(arr(values.at(*Src))[1]);
+        auto Extend = [&](unsigned K) {
+          return appendScalar(nodes, n.op == "G_UADDLP" ? "G_ZEXT" : "G_SEXT",
+                              A{w}, A{Input[K]});
+        };
+        A Lanes;
+        for (unsigned K = 0; K < Count; ++K)
+          Lanes.push_back(appendScalar(nodes, "G_ADD", A{w},
+                                       A{Extend(2 * K), Extend(2 * K + 1)}));
+        ref = Count == 1 ? Lanes[0] : V(A{"lanes", std::move(Lanes)});
       } else if (n.op == "G_BITCAST") {
         auto Src = x.getInteger("vreg");
         if (a.size() != 2 || !Src || !values.count(*Src) ||
@@ -1887,15 +1905,18 @@ V bindGMIR(const Pair &p, const O &analysis, O &Location, StringRef Profile,
   bool Same = llvm::all_of(array(obj(dag), "outputs"), [](const V &Pair) {
     return arr(Pair)[0] == arr(Pair)[1];
   });
-  bool Packed = s.Vector && !s.Division && hasPackedOutputs(obj(dag)) &&
-                array(obj(dag), "nodes").size() <= 256;
+  // The program decoder accepts larger vector DAGs. Each observation
+  // still needs a bounded poison split and a link to the complete program.
+  bool VectorProgram =
+      s.Vector && !s.Division && array(obj(dag), "nodes").size() <= 256;
+  bool Packed = VectorProgram && hasPackedOutputs(obj(dag));
   if (inputs.size() > (Sum || Same || Packed ? 32 : 16) || roots.size() > 64)
     return budget("rule interface limit");
   if (!Sum && !Same && referencedInputs(obj(dag)).size() > 4) {
     // Each output is a separate refinement goal. Bound its dependencies
     // without dropping any entry, output or cross-lane use from the rule.
-    if (s.Division || (!Packed && (roots.size() == 1 ||
-                                   array(obj(dag), "nodes").size() > 64)))
+    if (s.Division || (!Packed && roots.size() == 1) ||
+        (!VectorProgram && array(obj(dag), "nodes").size() > 64))
       return budget("poison case split limit");
     for (const auto &Root : roots) {
       auto Pair = Canonical{s.nodes}.dag(s.inputs, A{Root});
@@ -1943,7 +1964,7 @@ V bindGMIR(const Pair &p, const O &analysis, O &Location, StringRef Profile,
       !obj(programs[0]).get("observations") &&
       !obj(programs[1]).get("observations"))
     slice = splicePlan(programs, analysis, LocalRegions);
-  if (Large && !Packed) {
+  if (Large && !VectorProgram) {
     if (s.Vector || s.Wave || s.Group || s.Workitem)
       return budget("vector or intrinsic DAG limit");
     if (x.size() > 1)

@@ -287,6 +287,20 @@ V program(const Graph &g, const std::map<std::string, unsigned> &entry,
                           A{V(A{"read", W, reg.at(Src) + K})}});
       continue;
     }
+    if (g.nodes[i].op == "G_UADDLP" || g.nodes[i].op == "G_SADDLP") {
+      // Widen every input first so the pair sums occupy consecutive locations.
+      unsigned Src = num(obj(ops[1]), "vreg"), Base = insts.size();
+      unsigned W = Shape.Width;
+      const auto *Extend = g.nodes[i].op == "G_UADDLP" ? "G_ZEXT" : "G_SEXT";
+      for (unsigned K = 0; K < Shapes.at(Src).Count; ++K)
+        insts.push_back(A{i, W, insts.size(), Extend,
+                          A{V(A{"read", width.at(Src), reg.at(Src) + K})}});
+      reg.emplace(Reg, insts.size());
+      for (unsigned K = Base; K < Base + Shapes.at(Src).Count; K += 2)
+        insts.push_back(A{i, W, insts.size(), "G_ADD",
+                          A{A{"read", W, K}, A{"read", W, K + 1}}});
+      continue;
+    }
     if (g.nodes[i].op == "G_BITCAST") {
       unsigned Src = num(obj(ops[1]), "vreg"), Base = reg.at(Src);
       unsigned W = width.at(Src);
