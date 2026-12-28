@@ -10,6 +10,7 @@ V program(const Graph &g, const std::map<std::string, unsigned> &entry,
   constexpr unsigned first = 1 << 20;
   std::map<unsigned, unsigned> width, reg;
   std::map<unsigned, V> literals;
+  std::set<unsigned> UsedPicks;
   std::map<unsigned, IntegerShape> Shapes;
   for (auto &v : array(g.facts, "vregs")) {
     auto &o = obj(v);
@@ -196,6 +197,55 @@ V program(const Graph &g, const std::map<std::string, unsigned> &entry,
     bool Output = d.get("phys") != nullptr;
     auto Reg = num(Output ? obj(ops[1]) : d, "vreg");
     auto Shape = Shapes.at(Reg);
+    if (g.nodes[i].op == "G_SHUFFLE_VECTOR") {
+      unsigned Left = num(obj(ops[1]), "vreg"),
+               Right = num(obj(ops[2]), "vreg");
+      unsigned N = Shapes.at(Left).Count, W = Shape.Width;
+      const auto &Mask = array(obj(ops[3]), "shuffleMask");
+      // Materialize the overshift before assigning contiguous lane locations.
+      unsigned Poison = insts.size();
+      if (llvm::any_of(Mask,
+                       [](const V &K) { return K.getAsInteger() == -1; })) {
+        insts.push_back(A{i, W, Poison, "G_CONSTANT", A{V(A{"lit", W, "0"})}});
+        insts.push_back(A{i, 32, Poison + 1, "G_CONSTANT",
+                          A{V(A{"lit", 32, utohexstr(W)})}});
+        insts.push_back(A{i, W, Poison + 2, "G_SHL",
+                          A{A{"read", W, Poison}, A{"read", 32, Poison + 1}}});
+      }
+      reg.emplace(Reg, insts.size());
+      for (const auto &Entry : Mask) {
+        auto K = *Entry.getAsInteger();
+        unsigned Loc =
+            K < 0 ? Poison + 2 : reg.at(K < N ? Left : Right) + K % N;
+        insts.push_back(A{i, W, insts.size(), "COPY", A{V(A{"read", W, Loc})}});
+      }
+      continue;
+    }
+    if (g.nodes[i].op == "G_EXTRACT" || g.nodes[i].op == "G_INSERT" ||
+        g.nodes[i].op == "G_EXTRACT_SUBVECTOR" ||
+        g.nodes[i].op == "G_INSERT_SUBVECTOR") {
+      unsigned Start;
+      require(!obj(ops.back()).getString("imm")->getAsInteger(10, Start),
+              "vector offset");
+      if (g.nodes[i].op == "G_EXTRACT" || g.nodes[i].op == "G_INSERT")
+        Start /= Shape.Width;
+      unsigned Base = reg.at(num(obj(ops[1]), "vreg"));
+      bool Insert = ops.size() == 4;
+      if (!Insert)
+        Base += Start;
+      reg.emplace(Reg, insts.size());
+      for (unsigned K = 0; K < Shape.Count; ++K) {
+        unsigned Loc = Base + K;
+        if (Insert && K >= Start) {
+          unsigned Part = num(obj(ops[2]), "vreg");
+          if (K - Start < Shapes.at(Part).Count)
+            Loc = reg.at(Part) + K - Start;
+        }
+        insts.push_back(A{i, Shape.Width, insts.size(), "COPY",
+                          A{V(A{"read", Shape.Width, Loc})}});
+      }
+      continue;
+    }
     if (g.nodes[i].op == "G_BITCAST") {
       unsigned Src = num(obj(ops[1]), "vreg"), Base = reg.at(Src);
       unsigned W = width.at(Src);
@@ -288,6 +338,17 @@ V program(const Graph &g, const std::map<std::string, unsigned> &entry,
             unsigned Src = num(Arg, "vreg");
             unsigned Loc = reg.at(Src) + (Shapes.at(Src).Count == 1 ? 0 : K);
             Args.push_back(A{"read", width.at(Src), Loc});
+          }
+        }
+        // A repeated target undef must also refine the source when each
+        // operand chooses independently. The negative proof uses identical
+        // coins, so its witness is valid under either sharing convention.
+        if (Op == "G_BUILD_VECTOR") {
+          unsigned Loc = integer(arr(Args[0])[2]);
+          if (arr(insts[Loc])[3] == "G_IMPLICIT_DEF" &&
+              !UsedPicks.insert(Loc).second) {
+            insts.push_back(A{i, Shape.Width, Dst, "G_IMPLICIT_DEF", A{}});
+            continue;
           }
         }
         if (Build || Splat)

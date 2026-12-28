@@ -36,6 +36,7 @@ grep -q '"prefix":102' evidence/binding-0.json
 grep -q 'theorem programVerified' evidence/reverse-0.lean
 python3 -I -S "$root/mir-infra/tests/file-diff.py" prove
 python3 -I -S "$root/mir-infra/tests/store-choice.py" prove
+python3 -I -S "$root/mir-infra/tests/shuffle.py" prove
 python3 -I -S "$root/mir-infra/tests/store-context.py" prove
 python3 -I -S "$root/mir-infra/tests/rewrite.py" prove
 python3 -I -S "$root/mir-infra/tests/rewrite-batch.py" prove
@@ -44,6 +45,7 @@ sh "$root/mir-infra/tests/pull-request.sh" "$target/pr"
 mv .build/mir/mir disabled-search
 python3 -I -S "$root/mir-infra/tests/file-diff.py" replay
 python3 -I -S "$root/mir-infra/tests/store-choice.py" replay
+python3 -I -S "$root/mir-infra/tests/shuffle.py" replay
 python3 -I -S "$root/mir-infra/tests/store-context.py" replay
 python3 -I -S "$root/mir-infra/tests/rewrite.py" replay
 python3 -I -S "$root/mir-infra/tests/rewrite-batch.py" replay

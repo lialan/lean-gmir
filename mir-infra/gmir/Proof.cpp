@@ -407,9 +407,8 @@ void emitValid(raw_ostream &s, const O &dag) {
     s << R"(  all_goals try simp [rotate, funnel, BitVec.rotateLeft_def,
     BitVec.rotateRight_def, BitVec.or_comm]
 )";
-  if (llvm::any_of(array(dag, "nodes"), [](const V &Node) {
-        return arr(Node)[0] == "require";
-      }))
+  if (llvm::any_of(array(dag, "nodes"),
+                   [](const V &Node) { return arr(Node)[0] == "require"; }))
     s << R"(  all_goals try
     simp only [BitVec.ult_iff_toNat_lt, BitVec.reduceToNat] at *
     repeat' (split at * <;> simp_all [Refines] <;> try omega)
@@ -655,7 +654,23 @@ def firstFailure (a : Assignment) : Nat :=
         s << R"(  (rewrite.observations (sample xs)).any fun (x,y) => x.isSome && x != y).getD []
 )";
     }
-    s << "def witness := sample nativeWitnessInputs\n";
+    // A packed scalar operation can propagate poison from a different
+    // input lane. Retain every lane (including poison) in the witness.
+    bool Vector = Binding.getString("profile") == "amdgpu-fixed-vector/v1";
+    if (Vector) {
+      s << R"(def poisonLane (i : Nat) : Assignment := fun w j =>
+  if i == j then Assignment.empty w j else sample [] w j
+def witness : Assignment :=
+  if nativeWitnessInputs.isEmpty then
+    let i := (List.range rewrite.inputs.length).find? fun i =>
+      (rewrite.observations (poisonLane i)).any fun (x,y) => x.isSome && x != y
+    poisonLane (i.getD rewrite.inputs.length)
+  else sample nativeWitnessInputs
+def laneInputs := rewrite.inputs.zipIdx.map fun (w,i) => bitsOf (witness.env.read w i)
+)";
+    } else {
+      s << "def witness := sample nativeWitnessInputs\n";
+    }
     bool Many = array(Dag, "outputs").size() > 1;
     if (Probes)
       s << "def failingSlot := firstFailure witness\n";
@@ -665,7 +680,9 @@ def firstFailure (a : Assignment) : Nat :=
     s << "theorem verified : ¬rewrite.Valid :=\n  witness.refute rewrite "
       << (Many || Probes ? "failingSlot" : "0")
       << R"( (by decide) (by decide) (by decide)
-#eval IO.println ("WITNESS " ++ (GMIR.witnessJson (nativeWitnessInputs, rewrite.observations witness)).compress)
+#eval IO.println ("WITNESS " ++ (GMIR.witnessJson ()"
+      << (Vector ? "laneInputs" : "nativeWitnessInputs")
+      << R"(, rewrite.observations witness)).compress)
 )";
     if (Binding.getArray("inputs"))
       s << "#eval IO.println (\"OUTPUT \" ++ toString "

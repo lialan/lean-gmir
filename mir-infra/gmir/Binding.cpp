@@ -370,6 +370,15 @@ struct Scalar {
         } else if ((n.op == "G_SEXT_INREG" || isAssertion(n.op)) && j == 2 &&
                    o.getString("imm") && !num(o, "targetFlags")) {
           continue;
+        } else if (n.op == "G_SHUFFLE_VECTOR" && j == 3 &&
+                   o.getArray("shuffleMask") && !num(o, "targetFlags")) {
+          continue;
+        } else if ((n.op == "G_EXTRACT" || n.op == "G_INSERT" ||
+                    n.op == "G_EXTRACT_SUBVECTOR" ||
+                    n.op == "G_INSERT_SUBVECTOR") &&
+                   j + 1 == a.size() && o.getString("imm") &&
+                   !num(o, "targetFlags")) {
+          continue;
         } else if ((Context || Lane) && j == 1 && o.getString("intrinsic") &&
                    o.getInteger("intrinsicID") && !num(o, "targetFlags")) {
           continue;
@@ -385,12 +394,15 @@ struct Scalar {
         if (!width[d] || values.count(d))
           return fail("choice definition");
         if (pick) {
-          unsigned uses = 0;
-          for (unsigned k = 0; k < g.nodes.size(); ++k)
-            for (auto &arg : array(g.mi(k), "operands"))
-              if (obj(arg).getInteger("vreg") == d && !flag(obj(arg), "def"))
-                ++uses;
-          if (uses != 1)
+          unsigned Uses = 0;
+          bool IndependentLanes = FixChoices && !old && Shapes.at(d).Count == 1;
+          for (unsigned K = 0; K < g.nodes.size(); ++K)
+            for (const auto &Arg : array(g.mi(K), "operands"))
+              if (obj(Arg).getInteger("vreg") == d && !flag(obj(Arg), "def")) {
+                ++Uses;
+                IndependentLanes &= g.nodes[K].op == "G_BUILD_VECTOR";
+              }
+          if (!Uses || (Uses > 1 && !IndependentLanes))
             return fail("choice use count");
         } else {
           auto Src = obj(a[1]).getInteger("vreg");
@@ -648,6 +660,11 @@ struct Scalar {
             return fail("pointer use");
       }
       unsigned Count = Shapes.at(d).Count;
+      auto Literal = [](unsigned Width, unsigned Value) -> V {
+        auto Bits = utohexstr(Value, true);
+        return A{"lit", Width,
+                 std::string((Width + 3) / 4 - Bits.size(), '0') + Bits};
+      };
       V ref(nullptr);
       if (Wave && n.op == "COPY" && x.get("phys") &&
           StringRef(str(x, "phys")).starts_with("SGPR") && w == 32)
@@ -710,6 +727,66 @@ struct Scalar {
         ReadsFrom.push_back(Selector);
         Broadcast.insert(d);
         ref = values.at(*Src);
+      } else if (n.op == "G_SHUFFLE_VECTOR") {
+        if (Count < 2 || a.size() != 4 || !x.get("vreg") ||
+            !obj(a[2]).get("vreg") || !obj(a[3]).getArray("shuffleMask"))
+          return fail("shuffle operands");
+        unsigned Left = num(x, "vreg"), Right = num(obj(a[2]), "vreg");
+        unsigned N = Shapes.at(Left).Count;
+        const auto &Mask = array(obj(a[3]), "shuffleMask");
+        if (N < 2 || Shapes.at(Right).Count != N || width[Left] != w ||
+            width[Right] != w || !values.count(Left) || !values.count(Right) ||
+            Mask.size() != Count)
+          return fail("shuffle shape");
+        A Lanes;
+        for (const auto &Entry : Mask) {
+          auto K = Entry.getAsInteger();
+          if (!K || *K < -1 || *K >= 2 * N)
+            return fail("shuffle index");
+          if (*K == -1) {
+            // A mask hole creates poison, independent of both input vectors.
+            Lanes.push_back(appendScalar(nodes, "G_SHL", A{w},
+                                         A{Literal(w, 0), Literal(32, w)}));
+            continue;
+          }
+          const auto &Src = values.at(*K < N ? Left : Right);
+          Lanes.push_back(arr(arr(Src)[1])[*K % N]);
+        }
+        ref = A{"lanes", std::move(Lanes)};
+      } else if (n.op == "G_EXTRACT" || n.op == "G_INSERT" ||
+                 n.op == "G_EXTRACT_SUBVECTOR" ||
+                 n.op == "G_INSERT_SUBVECTOR") {
+        bool Insert = n.op == "G_INSERT" || n.op == "G_INSERT_SUBVECTOR";
+        bool Bits = n.op == "G_INSERT" || n.op == "G_EXTRACT";
+        unsigned Start;
+        auto Offset = obj(a.back()).getString("imm");
+        if (a.size() != (Insert ? 4 : 3) || !x.get("vreg") ||
+            (Insert && !obj(a[2]).get("vreg")) || !Offset ||
+            Offset->getAsInteger(10, Start) ||
+            (Bits &&
+             (Start % w || !StringRef(str(f, "layout")).starts_with("e-"))))
+          return fail("unaligned vector field or byte order");
+        if (Bits)
+          Start /= w;
+        unsigned Src = num(x, "vreg"),
+                 Part = Insert ? num(obj(a[2]), "vreg") : d;
+        unsigned N = Shapes.at(Src).Count, Size = Shapes.at(Part).Count;
+        if (!values.count(Src) || width[Src] != w || width[Part] != w ||
+            Size >= N || Start > N - Size ||
+            (!Bits && (Size < 2 || Start % Size)) ||
+            (Insert && (Count != N || !values.count(Part))))
+          return fail("vector field shape or range");
+        const auto &Source = arr(arr(values.at(Src))[1]);
+        A Lanes;
+        for (unsigned K = 0; K < Count; ++K) {
+          if (!Insert || K < Start || K >= Start + Size) {
+            Lanes.push_back(Source[Insert ? K : Start + K]);
+            continue;
+          }
+          const auto &Value = values.at(Part);
+          Lanes.push_back(Size == 1 ? Value : arr(arr(Value)[1])[K - Start]);
+        }
+        ref = Count == 1 ? Lanes[0] : V(A{"lanes", std::move(Lanes)});
       } else if (n.op == "G_BUILD_VECTOR" || n.op == "G_BUILD_VECTOR_TRUNC" ||
                  n.op == "G_SPLAT_VECTOR") {
         bool Splat = n.op == "G_SPLAT_VECTOR";
@@ -762,11 +839,6 @@ struct Scalar {
             width[Index] != 32 || Count != (Insert ? Input.Count : 1))
           return fail("vector element shape or index");
         // As in VectorOp.lower, an invalid index poisons the whole result.
-        auto Literal = [](unsigned Width, unsigned Value) -> V {
-          auto Bits = utohexstr(Value, true);
-          return A{"lit", Width,
-                   std::string((Width + 3) / 4 - Bits.size(), '0') + Bits};
-        };
         ref = appendScalar(nodes, "G_SHL", A{w},
                            A{Literal(w, 0), Literal(32, w)});
         auto &Lanes = arr(arr(values.at(Src))[1]);
