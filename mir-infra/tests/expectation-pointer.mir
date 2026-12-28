@@ -1,0 +1,52 @@
+# RUN: llc -debugify-and-strip-all-safe -run-pass=aarch64-prelegalizer-combiner -mtriple aarch64-unknown-unknown %s -o - | FileCheck %s
+---
+name: widen_address
+body: |
+  bb.0:
+    liveins: $w0
+    ; CHECK-LABEL: name: widen_address
+    ; CHECK: liveins: $w0
+    ; CHECK-NEXT: {{  $}}
+    ; CHECK-NEXT: [[X:%[0-9]+]]:_(i32) = COPY $w0
+    ; CHECK-NEXT: [[R:%[0-9]+]]:_(i64) = G_ZEXT [[X]](i32)
+    ; CHECK-NEXT: $x1 = COPY [[R]](i64)
+    %0:_(i32) = COPY $w0
+    %1:_(p0) = G_INTTOPTR %0
+    %2:_(i64) = G_PTRTOINT %1
+    $x1 = COPY %2
+...
+---
+name: second_lane
+body: |
+  bb.0:
+    ; CHECK-LABEL: name: second_lane
+    ; CHECK: [[A:%[0-9]+]]:_(i64) = G_CONSTANT i64 7
+    ; CHECK-NEXT: [[B:%[0-9]+]]:_(i64) = G_CONSTANT i64 9
+    ; CHECK-NEXT: [[V:%[0-9]+]]:_(<2 x i64>) = G_BUILD_VECTOR [[A]](i64), [[B]](i64)
+    ; CHECK-NEXT: $q0 = COPY [[V]](<2 x i64>)
+    ; CHECK-NEXT: RET_ReallyLR implicit $q0
+    %0:_(p0) = G_CONSTANT i64 7
+    %1:_(p0) = G_CONSTANT i64 8
+    %2:_(<2 x p0>) = G_BUILD_VECTOR %0, %1
+    %3:_(<2 x i64>) = G_PTRTOINT %2
+    $q0 = COPY %3
+    RET_ReallyLR implicit $q0
+...
+---
+name: narrow_address
+body: |
+  bb.0:
+    liveins: $x0
+    ; CHECK-LABEL: name: narrow_address
+    ; CHECK: liveins: $x0
+    ; CHECK-NEXT: {{  $}}
+    ; CHECK-NEXT: [[P:%[0-9]+]]:_(p0) = COPY $x0
+    ; CHECK-NEXT: [[I:%[0-9]+]]:_(i64) = G_PTRTOINT [[P]](p0)
+    ; CHECK-NEXT: [[R:%[0-9]+]]:_(i32) = G_TRUNC [[I]](i64)
+    ; CHECK-NEXT: $w0 = COPY [[R]](i32)
+    ; CHECK-NEXT: RET_ReallyLR implicit $w0
+    %0:_(p0) = COPY $x0
+    %1:_(i32) = G_PTRTOINT %0
+    $w0 = COPY %1
+    RET_ReallyLR implicit $w0
+...

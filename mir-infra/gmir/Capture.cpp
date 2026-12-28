@@ -588,16 +588,27 @@ Run capture(const Options &o, const O &req) {
   require(!result.pairs.empty() || !result.Modules.empty(),
           "no requested invocation");
   if (Expectation) {
-    // A contiguous prefix is insufficient. Do not infer a missing tail
-    // or a block exit from the last register definition.
+    // A partial expectation cannot drop a return. For straight-line MIR
+    // fragments require the same terminal physical write on both sides.
+    // Binding also checks all preceding writes and the complete body.
+    auto Exit = [](const V &Side) -> StringRef {
+      const auto &Facts = object(obj(Side), "facts");
+      const auto &Instructions = array(Facts, "mi");
+      require(array(Facts, "blocks").size() == 1 && !Instructions.empty(),
+              "expected a nonempty single block");
+      const auto &Last = obj(Instructions.back());
+      if (flag(Last, "return"))
+        return {};
+      const auto &Ops = array(Last, "operands");
+      require(Last.getString("mnemonic") == "COPY" && Ops.size() == 2 &&
+                  obj(Ops[0]).getString("phys") && flag(obj(Ops[0]), "def") &&
+                  obj(Ops[1]).getInteger("vreg"),
+              "expected an explicit return or terminal physical copy");
+      return *obj(Ops[0]).getString("phys");
+    };
     for (const auto &Pair : result.pairs)
-      for (const V *Side : {&Pair.old, &Pair.now}) {
-        const auto &Facts = object(obj(*Side), "facts");
-        const auto &Instructions = array(Facts, "mi");
-        require(array(Facts, "blocks").size() == 1 && !Instructions.empty() &&
-                    flag(obj(Instructions.back()), "return"),
-                "expected a single block with an explicit return");
-      }
+      require(Exit(Pair.old) == Exit(Pair.now),
+              "expected matching explicit returns or terminal writes");
   }
   if (!Completed.empty()) {
     for (const auto &P : result.pairs)

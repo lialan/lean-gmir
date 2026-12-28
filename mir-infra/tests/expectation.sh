@@ -39,6 +39,21 @@ prove)
   grep -q '"basis":"function-refutation"' changed.json
   grep -Fq '["returns","S_SETPC_B64_return",[0,3,0]],["returns","S_SETPC_B64_return",[0,4,0]]' changed.json
 
+  # Check both directions of unsigned resizing and the second vector lane.
+  pointers=$(dirname "$0")/expectation-pointer.mir
+  rc=0
+  "$gm" verify --mir-checks "$pointers" --strict-ci --output pointers >pointers.json || rc=$?
+  test "$rc" = 4
+  grep -q '"PROVED":2' pointers.json
+  grep -q '"REFUTED":1' pointers.json
+  test "$(grep -o '"REGION_PROVED"' pointers.json | wc -l)" -eq 2
+  grep -q '"REGION_REFUTED"' pointers.json
+  grep -q '"basis":"function-refutation"' pointers.json
+  grep -Fq '"witness":[[],[[7,7],[8,9]]]' pointers.json
+  grep -Fq '"terminal":"fallthrough"' pointers/binding-0.json
+  grep -Fq '"profile":"aarch64-fixed-vector/v1"' pointers/binding-1.json
+  grep -Fq '"G_TRUNC"' pointers/binding-2.json
+
   # A defined register cannot be replaced by a fresh choice.
   sed 's/liveins: $vgpr0$/liveins: $vgpr0, $sgpr30_sgpr31/; s/return undef /return /' "$clamp" >defined.mir
   "$gm" verify --mir-checks defined.mir --diff-only --output defined >defined.json
@@ -54,13 +69,16 @@ prove)
   reject 's/| FileCheck %s/| FileCheck %s || false/' 'unsupported FileCheck pipeline'
   reject '/CHECK-NEXT.*G_ADD/s/G_ADD/G_ADD {{.*}}/' 'nonliteral FileCheck'
   reject '/CHECK-NEXT: {{/d' 'FileCheck rejected'
+  input=$pointers
+  reject '/CHECK-NEXT: RET_ReallyLR/d' 'matching explicit returns'
+  reject '/CHECK-NEXT: \$x1/s/\$x1/\$x2/' 'matching explicit returns'
   input=$runs
   reject 's/CHECK,ADD/CHECK,CHECK/' 'duplicate FileCheck prefix'
   reject 's/CHECK,ADD/CHECK,/' 'invalid or duplicate FileCheck prefix'
   reject '2s/llc/not llc/' 'expected llc RUN directives'
   ;;
 replay)
-  for dir in exchange subtract both clamp changed; do
+  for dir in exchange subtract both clamp changed pointers; do
     "$gm" replay --strict --evidence "$dir" >accepted
     grep -q '"status":"ACCEPTED"' accepted
     grep -q '"libraryChecks":1' accepted

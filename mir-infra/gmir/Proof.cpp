@@ -778,7 +778,8 @@ def firstFailure (a : Assignment) : Nat :=
     }
     // A packed scalar operation can propagate poison from a different
     // input lane. Retain every lane (including poison) in the witness.
-    bool Vector = Binding.getString("profile") == "amdgpu-fixed-vector/v1";
+    bool Vector = Binding.getString("profile") == "amdgpu-fixed-vector/v1" ||
+                  Binding.getString("profile") == "aarch64-fixed-vector/v1";
     if (Vector) {
       s << R"(def poisonLane (i : Nat) : Assignment := fun w j =>
   if i == j then Assignment.empty w j else sample [] w j

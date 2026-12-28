@@ -173,9 +173,15 @@ StringRef parseExpectation(StringRef Run, Strings &Args, Strings &Prefixes) {
       Source = true;
       continue;
     }
-    if (Token == "-verify-each" || Token == "-verify-machineinstrs")
+    // Verification and debug instrumentation belong to the named pass
+    // pipeline. Only the target configuration affects endpoint import.
+    if (Token == "-verify-each" || Token == "-verify-machineinstrs" ||
+        Token == "-debugify-and-strip-all-safe")
       continue;
     auto [Key, Value] = Token.split('=');
+    if (!Token.contains('=') && I + 1 < Tokens.size() &&
+        !Tokens[I + 1].starts_with("-"))
+      Value = Tokens[++I];
     if (Value.starts_with("\"") || Value.starts_with("'")) {
       if (Value.size() < 2 || Value.front() != Value.back())
         return "missing closing quote";

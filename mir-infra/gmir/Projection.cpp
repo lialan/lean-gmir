@@ -85,6 +85,7 @@ static A project(const Graph &old, const Graph &now, const O &plan,
     using Site = std::pair<unsigned, unsigned>;
     std::map<Site, unsigned> ports;
     std::map<Site, V> values[2];
+    std::map<Site, A> Vectors[2];
     bool ok = true;
     auto lookup = [&](unsigned side, unsigned i, unsigned slot) -> V {
       auto &row = arr(arr(origins[side])[i]);
@@ -135,6 +136,36 @@ static A project(const Graph &old, const Graph &now, const O &plan,
           break;
         }
         auto &src = arr(source);
+        auto &Op = graph.nodes[i].op;
+        bool Cast = Op == "G_INTTOPTR" || Op == "G_PTRTOINT";
+        if (Op == "G_BUILD_VECTOR" && src[0] == "lanes") {
+          A Lanes;
+          for (const auto &Use : graph.nodes[i].inputs)
+            Lanes.push_back(lookup(side, Use.def, Use.slot));
+          if (Lanes.size() != arr(src[1]).size())
+            ok = false;
+          Vectors[side].emplace(Site{i, 0}, std::move(Lanes));
+          continue;
+        }
+        if (Cast && graph.nodes[i].inputs.size() == 1) {
+          // A same-width integral cast aliases its operand. At a cut the
+          // operand may be a fresh input, independent of its original node.
+          auto &Use = graph.nodes[i].inputs.front();
+          auto &Input = arr(arr(origins[side])[Use.def])[2 + 2 * Use.slot];
+          if (source == Input && src[0] == "lanes") {
+            auto It = Vectors[side].find({Use.def, Use.slot});
+            if (It == Vectors[side].end()) {
+              ok = false;
+              break;
+            }
+            Vectors[side].emplace(Site{i, 0}, It->second);
+            continue;
+          }
+          if (source == Input) {
+            values[side].emplace(Site{i, 0}, lookup(side, Use.def, Use.slot));
+            continue;
+          }
+        }
         if (src[0] != "n") {
           ok = false;
           break;
@@ -143,7 +174,6 @@ static A project(const Graph &old, const Graph &now, const O &plan,
         A args;
         for (auto &r : graph.nodes[i].inputs)
           args.push_back(lookup(side, r.def, r.slot));
-        auto &Op = graph.nodes[i].op;
         unsigned Arity = isAssertion(Op) ? 1
                          : Op == "G_AMDGPU_SMED3" || Op == "G_AMDGPU_UMED3"
                              ? 3
@@ -152,9 +182,12 @@ static A project(const Graph &old, const Graph &now, const O &plan,
           ok = false;
           break;
         }
-        auto id = appendScalar(local, scalarOp(graph, i), arr(raw[1]), args);
+        // Width-changing casts were lowered to an unsigned resize in
+        // the checked scalar binding. Rebuild it over the local operands.
+        auto Code = Cast ? raw[0].getAsString()->str() : scalarOp(graph, i);
+        auto ID = appendScalar(local, Code, arr(raw[1]), args);
         for (unsigned z = 0; z < arr(raw[1]).size(); z++)
-          values[side].emplace(Site{i, z}, A{"n", arr(id)[1], z});
+          values[side].emplace(Site{i, z}, A{"n", arr(ID)[1], z});
       }
     }
     for (auto &id : array(region, "ports")) {
@@ -163,11 +196,26 @@ static A project(const Graph &old, const Graph &now, const O &plan,
         ok = false;
         continue;
       }
-      auto l = lookup(0, integer(array(port, "old")[0]),
-                      integer(array(port, "old")[1]));
-      auto r = lookup(1, integer(array(port, "new")[0]),
-                      integer(array(port, "new")[1]));
-      outputs.push_back(A{l, r});
+      // One structural port can carry several independent observations.
+      // Only expand vectors built inside this cut on both sides.
+      auto GetSite = [&](StringRef Side) {
+        auto &Ref = array(port, Side);
+        return Site{integer(Ref[0]), integer(Ref[1])};
+      };
+      auto Left = GetSite("old"), Right = GetSite("new");
+      auto L = Vectors[0].find(Left), R = Vectors[1].find(Right);
+      if (L == Vectors[0].end() && R == Vectors[1].end()) {
+        outputs.push_back(A{lookup(0, Left.first, Left.second),
+                            lookup(1, Right.first, Right.second)});
+        continue;
+      }
+      if (L == Vectors[0].end() || R == Vectors[1].end() ||
+          L->second.size() != R->second.size()) {
+        ok = false;
+        continue;
+      }
+      for (unsigned K = 0; K < L->second.size(); ++K)
+        outputs.push_back(A{L->second[K], R->second[K]});
     }
     A exits;
     for (auto &id : array(region, "ports"))

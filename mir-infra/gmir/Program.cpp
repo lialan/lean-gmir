@@ -276,7 +276,18 @@ V program(const Graph &g, const std::map<std::string, unsigned> &entry,
       }
       continue;
     }
-    if (g.nodes[i].op == "G_BITCAST" || g.nodes[i].op == "G_PTRTOINT") {
+    if (g.nodes[i].op == "G_INTTOPTR" || g.nodes[i].op == "G_PTRTOINT") {
+      unsigned Src = num(obj(ops[1]), "vreg"), W = width.at(Src);
+      const auto *Op = W == Shape.Width  ? "COPY"
+                       : W > Shape.Width ? "G_TRUNC"
+                                         : "G_ZEXT";
+      reg.emplace(Reg, insts.size());
+      for (unsigned K = 0; K < Shape.Count; ++K)
+        insts.push_back(A{i, Shape.Width, insts.size(), Op,
+                          A{V(A{"read", W, reg.at(Src) + K})}});
+      continue;
+    }
+    if (g.nodes[i].op == "G_BITCAST") {
       unsigned Src = num(obj(ops[1]), "vreg"), Base = reg.at(Src);
       unsigned W = width.at(Src);
       reg.emplace(Reg, insts.size());

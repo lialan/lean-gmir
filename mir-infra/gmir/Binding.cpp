@@ -123,6 +123,8 @@ struct Scalar {
   unsigned regWidth(StringRef Reg) const {
     if (XLen)
       return XLen;
+    if (!gpu && Reg.starts_with("Q"))
+      return 128;
     if (Reg.ends_with("_LO16"))
       return 16;
     auto IDs = units(Reg);
@@ -263,6 +265,8 @@ struct Scalar {
     std::map<unsigned, StringRef> Banks;
     std::map<unsigned, unsigned> pointers;
     std::set<unsigned> FullIndexPointers, IntegerOperands;
+    bool AArch64 =
+        !gpu && !XLen && StringRef(str(f, "layout")).starts_with("e-");
     bool PointerBits = !memory && snapshotVersion(f) >= 10;
     std::set<unsigned> ScalarBooleans, EntryCopies, IEEERegisters;
     // The MMO offset describes provenance, not an addition to the address
@@ -285,10 +289,11 @@ struct Scalar {
       auto l = o.getString("llt");
       unsigned PtrWidth = pointerWidth(l.value_or(""));
       const auto *Ptr = o.getObject("pointer");
-      if (gpu && (!choice || (FixChoices && PointerBits)) &&
+      if ((!choice || (FixChoices && PointerBits)) &&
           ((PointerBits && Ptr) ||
-           (PtrWidth && (l == "p1" || (FinalStore && !Reads && l == "p0") ||
-                         (Reads && !FinalStore)))) &&
+           (gpu && PtrWidth &&
+            (l == "p1" || (FinalStore && !Reads && l == "p0") ||
+             (Reads && !FinalStore)))) &&
           field(o, "class") == V(nullptr) &&
           (field(o, "bank") == V(nullptr) ||
            (FinalStore && o.getString("bank") == "SGPR"))) {
@@ -314,7 +319,8 @@ struct Scalar {
           FullIndexPointers.insert(r);
         unsigned Count = Ptr && Ptr->get("lanes") ? num(*Ptr, "lanes") : 1;
         if (Count != 1) {
-          if (memory || Wave || Group || Workitem || Count > 64)
+          if ((!gpu && !AArch64) || memory || Wave || Group || Workitem ||
+              Count > 64)
             return fail("unsupported pointer vector");
           Vector = true;
         }
@@ -339,7 +345,7 @@ struct Scalar {
                           o.getString("bank") == "VGPR"))))
         return fail("requires integer LLT and modeled bank");
       if (Shape.Count > 1) {
-        if (!gpu || Wave || Group || Workitem || Mixed ||
+        if ((!gpu && !AArch64) || Wave || Group || Workitem || Mixed ||
             (choice && !FixChoices) || (memory && !Reads && !FinalStore))
           return fail("unsupported vector profile");
         Vector = true;
@@ -458,6 +464,7 @@ struct Scalar {
                  Shapes.at(num(obj(a.back()), "vreg")).Count > 1)) ||
                n.op == "G_PTR_ADD" || n.op == "G_BUILD_VECTOR" ||
                n.op == "G_CONCAT_VECTORS" || n.op == "G_PTRTOINT" ||
+               n.op == "G_INTTOPTR" || n.op == "G_CONSTANT" ||
                n.op == "G_PTRMASK");
           if (!memory && !RawPointer && o.get("vreg") &&
               pointers.count(num(o, "vreg"))) {
@@ -777,7 +784,9 @@ struct Scalar {
         } else if (XLen) {
           if (slot || reg != "X10")
             return fail("RISC-V exit");
-        } else if (slot || (reg != "W0" && reg != "X0")) {
+        } else if (slot || reg.size() != 2 || reg[1] < '0' || reg[1] > '7' ||
+                   (reg[0] != 'W' && reg[0] != 'X' &&
+                    (!AArch64 || reg[0] != 'Q'))) {
           return fail("AArch64 exit");
         }
         auto Shape = Shapes.at(r);
@@ -1005,19 +1014,33 @@ struct Scalar {
             !values.count(Mask))
           return fail("pointer mask types or layout");
         ref = appendScalar(nodes, op, A{w}, A{values.at(Ptr), values.at(Mask)});
-      } else if (n.op == "G_BITCAST" || n.op == "G_PTRTOINT") {
+      } else if (n.op == "G_INTTOPTR" || n.op == "G_PTRTOINT") {
+        auto Src = x.getInteger("vreg");
+        bool ToPtr = n.op == "G_INTTOPTR";
+        if (!PointerBits || a.size() != 2 || !Src || !values.count(*Src) ||
+            !pointers.count(ToPtr ? d : *Src) ||
+            !IntegerOperands.count(ToPtr ? *Src : d) ||
+            Shapes.at(*Src).Count != Count)
+          return fail("pointer conversion shape");
+        // Integral pointer casts resize each lane as an unsigned value.
+        // No memory operation may consume this representation.
+        unsigned W = width.at(*Src);
+        ref = values.at(*Src);
+        if (W != w) {
+          A Lanes;
+          for (unsigned K = 0; K < Count; ++K) {
+            const auto &Lane = Count == 1 ? ref : arr(arr(ref)[1])[K];
+            Lanes.push_back(appendScalar(nodes, W < w ? "G_ZEXT" : "G_TRUNC",
+                                         A{w}, A{Lane}));
+          }
+          ref = Count == 1 ? Lanes[0] : V(A{"lanes", std::move(Lanes)});
+        }
+      } else if (n.op == "G_BITCAST") {
         auto Src = x.getInteger("vreg");
         if (a.size() != 2 || !Src || !values.count(*Src) ||
             !StringRef(str(f, "layout")).starts_with("e-"))
           return fail("bitcast operands or byte order");
         auto Input = Shapes.at(*Src);
-        // Only a same-width conversion of an integral pointer preserves
-        // its register representation without arithmetic or truncation.
-        if (n.op == "G_PTRTOINT" &&
-            (!PointerBits || !pointers.count(*Src) || pointers.count(d) ||
-             Input.Count != Count || Input.Width != w ||
-             IEEERegisters.count(d)))
-          return fail("pointer conversion shape");
         if (Input.Width * Input.Count != w * Count ||
             (Input.Width % w && w % Input.Width))
           return fail("unsupported bitcast shape");
@@ -1627,14 +1650,18 @@ V bindGMIR(const Pair &p, const O &analysis, O &Location, StringRef Profile,
     s.choice = s.FixChoices = s.PairedChoices = true;
   s.gpu = gpu;
   s.XLen = XLen;
-  if (!gpu)
-    s.ReturnOp = XLen ? "PseudoRET" : "RET_ReallyLR";
-  else if (!old.nodes.empty() &&
-           (old.nodes.back().op == "SI_RETURN_TO_EPILOG" ||
-            old.nodes.back().op == "SI_RETURN" ||
-            (s.choice && !s.Wave &&
-             old.nodes.back().op == "S_SETPC_B64_return")))
+  if (!gpu) {
+    // Only paired terminal COPYs can use the physical fallthrough boundary.
+    if (old.nodes.empty() || now.nodes.empty() ||
+        old.nodes.back().op != "COPY" || now.nodes.back().op != "COPY")
+      s.ReturnOp = XLen ? "PseudoRET" : "RET_ReallyLR";
+  } else if (!old.nodes.empty() &&
+             (old.nodes.back().op == "SI_RETURN_TO_EPILOG" ||
+              old.nodes.back().op == "SI_RETURN" ||
+              (s.choice && !s.Wave &&
+               old.nodes.back().op == "S_SETPC_B64_return"))) {
     s.ReturnOp = old.nodes.back().op;
+  }
   if (gpu && !old.nodes.empty() && !now.nodes.empty() &&
       (flag(old.mi(old.nodes.size() - 1), "return") ||
        flag(now.mi(now.nodes.size() - 1), "return")) &&
@@ -1864,12 +1891,13 @@ V bindGMIR(const Pair &p, const O &analysis, O &Location, StringRef Profile,
         return budget("local DAG limit");
   }
   O Result{{"kind", "Rule"},
-           {"profile", s.Vector ? "amdgpu-fixed-vector/v1"
-                       : s.ReturnOp == "SI_RETURN_TO_EPILOG"
-                           ? "amdgpu-scalar-epilog/v2"
-                       : XLen ? "riscv-scalar-ssa/v1"
-                       : gpu  ? "amdgpu-scalar/v2"
-                              : "aarch64-scalar-ssa/v1"},
+           {"profile",
+            s.Vector
+                ? (gpu ? "amdgpu-fixed-vector/v1" : "aarch64-fixed-vector/v1")
+            : s.ReturnOp == "SI_RETURN_TO_EPILOG" ? "amdgpu-scalar-epilog/v2"
+            : XLen                                ? "riscv-scalar-ssa/v1"
+            : gpu                                 ? "amdgpu-scalar/v2"
+                                                  : "aarch64-scalar-ssa/v1"},
            {"direction", "new_refines_old"},
            {"entry", std::move(inputs)},
            {"exit", left},
