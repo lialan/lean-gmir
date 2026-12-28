@@ -1,6 +1,7 @@
 """Check IRTranslator output without analysis Python or search on replay."""
 import json
 from pathlib import Path
+import re
 import subprocess
 import sys
 
@@ -78,7 +79,42 @@ define i32 @plain(i64 %input) {
     translate(gep, dump)
     report = run("validate", gep, dump, "--output", "gep")
     assert report["functions"]["translate_element_size1"]["status"] == "PROVED"
-    assert report["summary"]["discovered"] == 9 and report["summary"]["proven"] >= 7
+    assert report["summary"]["discovered"] == 9 and report["summary"]["proven"] >= 8
+    row = report["functions"]["vector_gep_v4i32"]
+    for direction in ("forward", "reverse"):
+        check = row[direction]
+        assert check["status"] == "PROVED" and check["replay"] == "ACCEPTED"
+        assert check["layout"]["outputs"] == [[4, 64]]
+
+    source = Path("split.ll")
+    source.write_text("""define <4 x i64> @wide(<4 x i64> %x, <4 x i64> %y) {
+  %val = xor <4 x i64> %x, %y
+  ret <4 x i64> %val
+}
+define <8 x i32> @words(<8 x i32> %x) {
+  ret <8 x i32> %x
+}
+""")
+    translate(source, dump)
+    text, changed = re.subn(
+        r"(\$q0 = COPY )(%[0-9]+)(\(<2 x i64>\)\s+\$q1 = COPY )(%[0-9]+)",
+        r"\1\4\3\2", dump.read_text())
+    assert changed == 1
+    dump.write_text(text)
+    report = run("validate", source, dump, "--output", "bad-split", "--strict-ci", code=4)
+    assert report["counts"] == {"REFUTED": 1, "PROVED": 1}, report
+    for direction in ("forward", "reverse"):
+        assert report["functions"]["words"][direction]["status"] == "PROVED"
+        check = report["functions"]["wide"][direction]
+        assert check["status"] == "REFUTED" and check["replay"] == "ACCEPTED"
+        inputs, outputs = check["witness"]
+        lanes = [x ^ y for x, y in zip(inputs[:4], inputs[4:])]
+        swapped = lanes[2:] + lanes[:2]
+        assert lanes != swapped
+        if direction == "reverse":
+            lanes, swapped = swapped, lanes
+        assert outputs == [[x, y] for x, y in zip(lanes, swapped)]
+    source.unlink()
 
     source = Path("stride.ll")
     source.write_text("""define <vscale x 2 x ptr> @stride(<vscale x 2 x ptr> %p) {
@@ -114,7 +150,7 @@ body: |
 
 def replay():
     assert not Path(".build/mir/mir").exists()
-    for name in ("translated", "trunc", "bad-trunc", "gep", "bad-stride"):
+    for name in ("translated", "trunc", "bad-trunc", "gep", "bad-split", "bad-stride"):
         args = ["replay", "--strict", "--evidence", name]
         report = run(*args)
         assert report["status"] == "ACCEPTED" and report["libraryChecks"] == 1

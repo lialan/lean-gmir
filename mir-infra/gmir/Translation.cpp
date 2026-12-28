@@ -20,12 +20,13 @@
 namespace mir {
 namespace {
 struct ABIPort {
-  std::string Reg, Type;
+  std::string Reg, Type, HighReg;
 };
 
 struct Translation {
   std::map<std::string, ABIPort> Inputs;
   ABIPort Output;
+  std::string ReturnType;
   std::string Header, Reference, Actual;
   DenseMap<const Value *, std::string> Values;
   unsigned Next = 0;
@@ -86,8 +87,15 @@ static ABIPort abiPort(Type *Ty, unsigned Index) {
       return {};
     return {"$z" + Suffix, Elt->isIntegerTy(32) ? "<vscale x 2 x i64>" : Name};
   }
-  unsigned Bits = EC.getFixedValue() *
+  uint64_t Bits = uint64_t(EC.getFixedValue()) *
                   (Elt->isPointerTy() ? 64 : Elt->getIntegerBitWidth());
+  if (Bits == 256 && Index + 1 < 8) {
+    // The ABI carries each half in a Q register, using integer lanes
+    // for split pointer vectors.
+    unsigned Lanes = EC.getFixedValue() / 2;
+    auto Half = "<" + utostr(Lanes) + " x i" + utostr(128 / Lanes) + ">";
+    return {"$q" + Suffix, Half, "$q" + utostr(Index + 1)};
+  }
   if (Bits != 64 && Bits != 128)
     return {};
   return {(Bits == 64 ? "$d" : "$q") + Suffix, Name};
@@ -173,8 +181,10 @@ bool Translation::gep(const GetElementPtrInst &G, const DataLayout &DL) {
 StringRef Translation::lower(const Function &F, const DataLayout &DL,
                              const Triple &Target) {
   Output = abiPort(F.getReturnType(), 0);
-  if (Output.Reg.empty() || Output.Type != llt(F.getReturnType()) ||
-      F.size() != 1 || F.isVarArg() || F.getCallingConv() != CallingConv::C ||
+  ReturnType = llt(F.getReturnType());
+  if (Output.Reg.empty() ||
+      (Output.HighReg.empty() && Output.Type != ReturnType) || F.size() != 1 ||
+      F.isVarArg() || F.getCallingConv() != CallingConv::C ||
       !F.getAttributes().isEmpty())
     return "unsupported definition or return ABI";
   unsigned GP = 0, Vector = 0;
@@ -189,12 +199,24 @@ StringRef Translation::lower(const Function &F, const DataLayout &DL,
                         Ty->isVectorTy() ? Vector++ : GP++);
     if (Port.Reg.empty())
       return "unsupported argument ABI";
+    auto Input = [&](const std::string &Reg, const std::string &Name) {
+      Header +=
+          (Header.empty() ? "inputs " : ", ") + Name + ":_(" + Port.Type + ")";
+      Inputs[Reg] = {Name, Port.Type};
+    };
     auto Name = "%in" + utostr(Arg.getArgNo());
-    Header +=
-        (Header.empty() ? "inputs " : ", ") + Name + ":_(" + Port.Type + ")";
-    Inputs[Port.Reg] = {Name, Port.Type};
-    Values[&Arg] =
-        Port.Type == llt(Ty) ? Name : emit(llt(Ty), "G_TRUNC " + Name);
+    Input(Port.Reg, Name);
+    if (Port.HighReg.empty()) {
+      Values[&Arg] =
+          Port.Type == llt(Ty) ? Name : emit(llt(Ty), "G_TRUNC " + Name);
+      continue;
+    }
+    ++Vector;
+    Input(Port.HighReg, Name + "hi");
+    bool Pointers = Ty->isPtrOrPtrVectorTy();
+    auto Full = emit(Pointers ? "<4 x i64>" : llt(Ty),
+                     "G_CONCAT_VECTORS " + Name + ", " + Name + "hi");
+    Values[&Arg] = Pointers ? emit(llt(Ty), "G_BITCAST " + Full) : Full;
   }
   for (const auto &I : F.front()) {
     if (I.hasMetadataOtherThanDebugLoc())
@@ -258,7 +280,7 @@ StringRef Translation::lower(const Function &F, const DataLayout &DL,
 }
 
 // Consume the MachineInstr operands in order. Only the ABI reads and the
-// single final write may touch physical registers.
+// final result writes may touch physical registers.
 StringRef Translation::bind(const O &MF) {
   const auto &Machine = object(MF, "machine");
   const auto &Body = array(MF, "body");
@@ -272,7 +294,8 @@ StringRef Translation::bind(const O &MF) {
     return "expected an SSA IRTranslator function";
   std::map<std::string, std::string> Values;
   auto Live = Inputs;
-  std::string Result;
+  bool Split = !Output.HighReg.empty();
+  Strings Results;
   for (auto [I, Item] : llvm::enumerate(Body)) {
     const auto &MI = obj(Item);
     auto Op = str(MI, "opcode");
@@ -292,27 +315,68 @@ StringRef Translation::bind(const O &MF) {
         return "unsupported register operand";
     }
     if (Return) {
-      if (Op != "RET_ReallyLR" || Flags || Operands.size() != 1 ||
-          obj(Operands[0]).getString("register") != Output.Reg ||
-          flag(obj(Operands[0]), "def") || Result.empty() || !Live.empty())
+      if (Op != "RET_ReallyLR" || Flags || !Live.empty() ||
+          Operands.size() != (Split ? 2u : 1u) ||
+          Results.size() != Operands.size())
         return "unexpected return or argument ABI";
-      Actual += "ret " + Result + "\n";
+      for (auto [J, MO] : llvm::enumerate(Operands))
+        if (obj(MO).getString("register") !=
+                (J ? Output.HighReg : Output.Reg) ||
+            flag(obj(MO), "def"))
+          return "unexpected return register";
+      if (!Split) {
+        Actual += "ret " + Results.front() + "\n";
+        return {};
+      }
+      bool Pointers = ReturnType == "<4 x p0>";
+      Actual += "%joined:_(" + (Pointers ? "<4 x i64>" : ReturnType) +
+                ") = G_CONCAT_VECTORS " + Results[0] + ", " + Results[1] + "\n";
+      Actual +=
+          Pointers
+              ? "%returned:_(<4 x p0>) = G_BITCAST %joined\nret %returned\n"
+              : "ret %joined\n";
       return {};
+    }
+    if (Op == "G_UNMERGE_VALUES" && !Flags && Operands.size() == 3 &&
+        array(MI, "defs").size() == 2 && obj(Operands[2]).get("vreg")) {
+      auto Src = str(obj(Operands[2]), "register");
+      if (!Values.count(Src))
+        return "unexpected split input";
+      auto Input = Values.at(Src);
+      auto Ty = str(object(Regs, Src), "type");
+      if (Ty == "<4 x p0>") {
+        auto Bits = "%bits" + utostr(I);
+        Actual += Bits + ":_(<4 x i64>) = G_BITCAST " + Input + "\n";
+        Input = Bits;
+      }
+      for (unsigned J = 0; J < 2; ++J) {
+        const auto &MO = obj(Operands[J]);
+        if (!MO.get("vreg") || !flag(MO, "def"))
+          return "unexpected split definition";
+        auto Def = str(MO, "register");
+        auto Name = "%part" + utostr(I) + (J ? "hi" : "lo");
+        if (!Values.emplace(Def, Name).second)
+          return "duplicate split definition";
+        Actual += (J ? ", " : "") + Name + ":_(" +
+                  str(object(Regs, Def), "type") + ")";
+      }
+      Actual += " = G_UNMERGE_VALUES " + Input + "\n";
+      continue;
     }
     if (array(MI, "defs").size() != 1 || Operands.empty() ||
         !obj(Operands[0]).getString("register") ||
         !flag(obj(Operands[0]), "def"))
       return "expected a single definition";
     auto Def = str(obj(Operands[0]), "register");
-    if (I + 2 == Body.size()) {
-      if (Def != Output.Reg || Flags || Op != "COPY" || Operands.size() != 2 ||
-          !obj(Operands[1]).get("vreg"))
+    if (I + (Split ? 3 : 2) >= Body.size()) {
+      if (Def != (Results.empty() ? Output.Reg : Output.HighReg) || Flags ||
+          Op != "COPY" || Operands.size() != 2 || !obj(Operands[1]).get("vreg"))
         return "unexpected physical result";
       auto Src = str(obj(Operands[1]), "register");
       if (!Values.count(Src) ||
           object(Regs, Src).getString("type") != Output.Type)
         return "mistyped return register";
-      Result = Values.at(Src);
+      Results.push_back(Values.at(Src));
       continue;
     }
     if (!obj(Operands[0]).get("vreg") || Values.count(Def))
@@ -328,6 +392,8 @@ StringRef Translation::bind(const O &MF) {
     }
     if (!llvm::is_contained(ArrayRef<StringRef>{"COPY",
                                                 "G_CONSTANT",
+                                                "G_BITCAST",
+                                                "G_CONCAT_VECTORS",
                                                 "G_TRUNC",
                                                 "G_ZEXT",
                                                 "G_SEXT",
