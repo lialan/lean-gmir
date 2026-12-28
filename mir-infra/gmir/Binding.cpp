@@ -224,9 +224,17 @@ struct Scalar {
   }
   bool project(const Graph &g, bool old, A &results, std::string &ret) {
     auto &f = g.facts;
+    unsigned End = g.executableEnd();
+    auto HasGap = [&](const V &Gap) {
+      const auto *Item = Gap.getAsObject();
+      if (!Item)
+        return true;
+      unsigned Index = num(*Item, "node");
+      return !(NopExit && Index + 1 == End) && !isDebugValue(g, Index);
+    };
     if (!flag(f, "ssa") || array(f, "blocks").size() != 1 ||
-        (g.gaps.size() > unsigned(NopExit) && !choice && !memory && !Division &&
-         !Wave))
+        (!choice && !memory && !Division && !Wave &&
+         llvm::any_of(g.gaps, HasGap)))
       return fail("requires single-block effect-free SSA");
     auto &block = obj(array(f, "blocks")[0]);
     if (flag(block, "eh") || !array(block, "succ").empty() ||
@@ -497,6 +505,11 @@ struct Scalar {
       return fail("size");
     for (unsigned i = 0; i < g.nodes.size(); i++) {
       CurrentMI = i;
+      // Region origins are indexed by the original instruction number.
+      if (isDebugValue(g, i)) {
+        source.push_back(A{i, "debug"});
+        continue;
+      }
       auto &n = g.nodes[i];
       auto &mi = g.mi(i);
       auto &a = array(mi, "operands");
@@ -505,8 +518,8 @@ struct Scalar {
       bool Pair = isOverflowPair(n.op) || Frexp;
       unsigned DefCount = Pair ? 2 : split && !a.empty() ? a.size() - 1 : 1;
       bool end = gpu && n.op == "S_ENDPGM";
-      bool Nop = NopExit && i + 1 == g.nodes.size();
-      bool last = (!ReturnOp.empty() || end) && i + 1 == g.nodes.size();
+      bool Nop = NopExit && i + 1 == End;
+      bool IsReturn = (!ReturnOp.empty() || end) && i + 1 == End;
       if (Nop &&
           (!writes.empty() || !flag(mi, "pseudo") || !flag(mi, "sideEffects") ||
            flag(mi, "bundlePred") || flag(mi, "bundleSucc") ||
@@ -525,7 +538,7 @@ struct Scalar {
       bool Part = StringRef(op).starts_with(FrexpPrefix);
       bool Context = !Part && (Group || Workitem) && n.op == "G_INTRINSIC";
       bool Orc = XLen && op == "G_ORC_B";
-      bool SetPC = last && n.op == "S_SETPC_B64_return";
+      bool SetPC = IsReturn && n.op == "S_SETPC_B64_return";
       if ((Site || Store || Load || Div || Lane || Context || Part || Frexp ||
            Orc || SetPC) &&
           (flag(mi, "bundlePred") || flag(mi, "bundleSucc") ||
@@ -537,8 +550,8 @@ struct Scalar {
       if ((n.uncertain && !Site && !Store && !Load && !Div && !Lane && !SetPC &&
            !Nop) ||
           op.empty() || num(mi, "mmoCount") != unsigned(Store || Load) ||
-          flag(mi, "branch") || flag(mi, "return") != last ||
-          flag(mi, "terminator") != last || flag(mi, "barrier") != last)
+          flag(mi, "branch") || flag(mi, "return") != IsReturn ||
+          flag(mi, "terminator") != IsReturn || flag(mi, "barrier") != IsReturn)
         return fail("effects or flags");
       for (unsigned j = 0; j < a.size(); ++j) {
         auto &o = obj(a[j]);
@@ -583,8 +596,8 @@ struct Scalar {
               return fail("pointer register");
             }
           }
-          if (flag(o, "def") != (j < DefCount && !last && !Nop && !Store) ||
-              flag(o, "debug") || flag(o, "implicit") != (last || Nop) ||
+          if (flag(o, "def") != (j < DefCount && !IsReturn && !Nop && !Store) ||
+              flag(o, "debug") || flag(o, "implicit") != (IsReturn || Nop) ||
               flag(o, "undef") || flag(o, "readsReg") == flag(o, "def") ||
               flag(o, "internal") || flag(o, "earlyClobber") || num(o, "sub") ||
               o.get("tiedTo") || bool(o.get("vreg")) == bool(o.get("phys")))
@@ -614,7 +627,7 @@ struct Scalar {
                    j != 1)
           return fail("non-register");
       }
-      if (InsertReturn && !last) {
+      if (InsertReturn && !IsReturn) {
         // Keep the vector choice outside the scalar DAG. Only the returned
         // insert can consume it, and its two scalar operands are ordered.
         if (a.empty() || !writes.empty())
@@ -843,9 +856,9 @@ struct Scalar {
         continue;
       }
       if (Store) {
-        bool Fallthrough = i + 1 == g.nodes.size();
+        bool Fallthrough = i + 1 == End;
         if (FinalStore &&
-            (SawStore || (!Fallthrough && i + 2 != g.nodes.size())))
+            (SawStore || (!Fallthrough && i + 1 != g.skipDebugValues(End - 1))))
           return fail("multiple or nonterminal stores");
         if (a.size() != 2 || !obj(a[0]).get("vreg") || !obj(a[1]).get("vreg") ||
             !writes.empty() || array(mi, "memory").size() != 1)
@@ -897,7 +910,7 @@ struct Scalar {
         source.push_back(A{i, "store", v, ptr});
         continue;
       }
-      if (FinalStore && last) {
+      if (FinalStore && IsReturn) {
         if (!SawStore || !writes.empty() ||
             (end ? a.size() != 1 || obj(a[0]).getString("imm") != "0"
                  : n.op != ReturnOp || !a.empty()))
@@ -907,7 +920,7 @@ struct Scalar {
         continue;
       }
       if (end || Nop) {
-        if ((!last && !Nop) || a.size() < 2 || a.size() > 5 ||
+        if ((!IsReturn && !Nop) || a.size() < 2 || a.size() > 5 ||
             obj(a[0]).getString("imm") != "0")
           return fail("no observable output");
         if (writes.empty()) {
@@ -938,7 +951,7 @@ struct Scalar {
         source.push_back(A{i, "exit", ret});
         continue;
       }
-      if (last) {
+      if (IsReturn) {
         if (n.op != ReturnOp || a.size() != writes.size() + unsigned(SetPC) ||
             writes.empty())
           return fail("exit arity");
@@ -1823,18 +1836,23 @@ V bindGMIR(const Pair &p, const O &analysis, O &Location, StringRef Profile,
           s.EntryReads[str(obj(Ops[1]), "phys")][G == &old] = I;
       }
     }
-  auto EndsWithStore = [](const Graph &G) {
-    if (!G.nodes.empty() && G.nodes.back().op == "G_STORE")
-      return true;
-    return G.nodes.size() >= 2 && G.nodes[G.nodes.size() - 2].op == "G_STORE" &&
-           (G.nodes.back().op == "SI_RETURN" ||
-            G.nodes.back().op == "S_ENDPGM");
+  unsigned OldEnd = old.executableEnd(), NewEnd = now.executableEnd();
+  if (!OldEnd || !NewEnd)
+    return gap("missing executable instruction");
+  const auto &OldLast = old.nodes[OldEnd - 1], &NewLast = now.nodes[NewEnd - 1];
+  auto EndsWithStore = [](const Graph &G, unsigned End) {
+    const auto &Op = G.nodes[End - 1].op;
+    if (Op != "SI_RETURN" && Op != "S_ENDPGM")
+      return Op == "G_STORE";
+    unsigned Prev = G.skipDebugValues(End - 1);
+    return Prev && G.nodes[Prev - 1].op == "G_STORE";
   };
   s.BankSelection = BankSelection;
   if (BankSelection && (s.memory || OldLoads || NewLoads || s.Workitem))
     return gap("unsupported bank selection context");
   s.Reads = OldLoads || NewLoads;
-  s.FinalStore = gpu && EndsWithStore(old) && EndsWithStore(now);
+  s.FinalStore =
+      gpu && EndsWithStore(old, OldEnd) && EndsWithStore(now, NewEnd);
   if (s.FinalStore && s.Reads && AnyExt &&
       field(a, "module") == field(b, "module")) {
     auto Context = bindStoreContext(old, now);
@@ -1983,11 +2001,9 @@ V bindGMIR(const Pair &p, const O &analysis, O &Location, StringRef Profile,
   // Some MIR tests end in a side-effecting S_NOP with implicit uses.
   // Retain the final event and all of its inputs. No other instruction
   // may follow it or depend on unmodeled state from it.
-  if (gpu && !old.nodes.empty() && !now.nodes.empty() &&
-      (old.nodes.back().op == "S_NOP" || now.nodes.back().op == "S_NOP")) {
-    if (s.memory || s.Wave || old.nodes.back().op != "S_NOP" ||
-        now.nodes.back().op != "S_NOP" ||
-        old.nodes.back().shape != now.nodes.back().shape)
+  if (gpu && (OldLast.op == "S_NOP" || NewLast.op == "S_NOP")) {
+    if (s.memory || s.Wave || OldLast.op != "S_NOP" || NewLast.op != "S_NOP" ||
+        OldLast.shape != NewLast.shape)
       return gap("different or unsupported implicit observation");
     s.NopExit = true;
   }
@@ -1995,8 +2011,8 @@ V bindGMIR(const Pair &p, const O &analysis, O &Location, StringRef Profile,
   // choice on both sides. Check the deterministic body and the arbitrary
   // target PC together, retaining the usual structural coverage checks.
   bool ReturnChoice = gpu && !s.choice && !s.memory && !s.Division && !s.Wave &&
-                      !s.Workitem && !s.Group && !old.nodes.empty() &&
-                      old.nodes.back().op == "S_SETPC_B64_return";
+                      !s.Workitem && !s.Group &&
+                      OldLast.op == "S_SETPC_B64_return";
   if (ReturnChoice)
     s.choice = s.FixChoices = s.PairedChoices = true;
   auto CanonicalCode = [](const Graph &G) {
@@ -2025,20 +2041,16 @@ V bindGMIR(const Pair &p, const O &analysis, O &Location, StringRef Profile,
     return gap("unsupported scalable insert context");
   if (!gpu) {
     // Only paired terminal COPYs can use the physical fallthrough boundary.
-    if (old.nodes.empty() || now.nodes.empty() ||
-        old.nodes.back().op != "COPY" || now.nodes.back().op != "COPY")
+    if (OldLast.op != "COPY" || NewLast.op != "COPY")
       s.ReturnOp = XLen ? "PseudoRET" : "RET_ReallyLR";
-  } else if (!old.nodes.empty() &&
-             (old.nodes.back().op == "SI_RETURN_TO_EPILOG" ||
-              old.nodes.back().op == "SI_RETURN" ||
-              (s.choice && !s.Wave &&
-               old.nodes.back().op == "S_SETPC_B64_return"))) {
-    s.ReturnOp = old.nodes.back().op;
+  } else if (OldLast.op == "SI_RETURN_TO_EPILOG" || OldLast.op == "SI_RETURN" ||
+             (s.choice && !s.Wave && OldLast.op == "S_SETPC_B64_return")) {
+    s.ReturnOp = OldLast.op;
   }
-  if (gpu && !old.nodes.empty() && !now.nodes.empty() &&
-      (flag(old.mi(old.nodes.size() - 1), "return") ||
-       flag(now.mi(now.nodes.size() - 1), "return")) &&
-      old.nodes.back().op != now.nodes.back().op)
+  if (gpu &&
+      (flag(old.mi(OldEnd - 1), "return") ||
+       flag(now.mi(NewEnd - 1), "return")) &&
+      OldLast.op != NewLast.op)
     return gap("different return instruction");
   A x, y;
   std::string left, right;

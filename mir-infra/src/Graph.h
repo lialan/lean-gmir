@@ -24,8 +24,11 @@ struct Graph {
   O cfg;
   explicit Graph(const V &side);
   V flow() const;
+  unsigned skipDebugValues(unsigned End) const;
+  unsigned executableEnd() const { return skipDebugValues(nodes.size()); }
   const O &mi(unsigned i) const { return obj(array(facts, "mi")[i]); }
 };
+bool isDebugValue(const Graph &G, unsigned I);
 using Context = std::map<unsigned, unsigned>;
 struct AccessGroup {
   Ids Old, New;

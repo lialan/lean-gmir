@@ -29,15 +29,23 @@ V program(const Graph &g, const std::map<std::string, unsigned> &entry,
   unsigned NextLoad = first + 512;
   std::map<unsigned, V> Addresses;
   std::string names;
+  unsigned End = g.executableEnd();
+  require(End, "missing executable instruction");
+  const auto &Last = g.nodes[End - 1];
   for (unsigned i = 0; i < g.nodes.size(); i++) {
+    if (isDebugValue(g, i))
+      continue;
     auto &mi = g.mi(i);
-    bool Nop = g.nodes[i].op == "S_NOP" && i + 1 == g.nodes.size();
+    bool Nop = g.nodes[i].op == "S_NOP" && i + 1 == End;
     if (flag(mi, "return") || Nop) {
       if (g.nodes[i].op == "RET_ReallyLR") {
         const auto &Args = array(mi, "operands");
         if (Args.size() == 1) {
           auto Reg = str(obj(Args.front()), "phys");
-          auto Write = str(obj(array(g.mi(i - 1), "operands").front()), "phys");
+          unsigned Prev = g.skipDebugValues(i);
+          require(Prev, "missing physical write");
+          auto Write =
+              str(obj(array(g.mi(Prev - 1), "operands").front()), "phys");
           if (Reg != Write) {
             names += "," + Reg;
             observations.push_back(A{aarch64Width(Reg), first + entry.at(Reg)});
@@ -519,8 +527,7 @@ V program(const Graph &g, const std::map<std::string, unsigned> &entry,
                 arr(insts.back())[3] == "G_STORE",
             "missing terminal store");
     O Result{{"insts", std::move(insts)},
-             {"terminal", g.nodes.back().op == "G_STORE" ? "fallthrough"
-                                                         : g.nodes.back().op},
+             {"terminal", Last.op == "G_STORE" ? "fallthrough" : Last.op},
              {"observations", A{}}};
     if (!Loads.empty())
       Result["loads"] = std::move(Loads);
@@ -530,18 +537,17 @@ V program(const Graph &g, const std::map<std::string, unsigned> &entry,
   O result{{"insts", std::move(insts)},
            {"width", arr(observations[0])[0]},
            {"location", arr(observations[0])[1]},
-           {"terminal", g.nodes.back().op == "S_NOP" ? "S_NOP 0 fallthrough"
-                        : flag(g.mi(g.nodes.size() - 1), "return")
-                            ? g.nodes.back().op
-                            : "fallthrough"}};
+           {"terminal", Last.op == "S_NOP"              ? "S_NOP 0 fallthrough"
+                        : flag(g.mi(End - 1), "return") ? Last.op
+                                                        : "fallthrough"}};
   if (Mixed)
     result["store"] = std::move(Store);
   if (!Loads.empty())
     result["loads"] = std::move(Loads);
-  if (g.nodes.back().op == "S_SETPC_B64_return") {
+  if (Last.op == "S_SETPC_B64_return") {
     // The explicit undef operand is a fresh choice at the return. Preserve
     // the jump target as an observation alongside the implicit register uses.
-    const auto &Args = array(g.mi(g.nodes.size() - 1), "operands");
+    const auto &Args = array(g.mi(End - 1), "operands");
     result["undefPC"] = str(obj(Args.front()), "phys");
     observations.push_back(A{64, first + 255});
   }

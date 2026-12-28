@@ -157,7 +157,7 @@ static bool matchesObservation(const Graph &G, unsigned I, const Graph &H,
 
 // LLVM excludes debug reads from usesNoDbg. Keep the location in the
 // snapshot and account for the marker separately from executable effects.
-static bool isDebugValue(const Graph &G, unsigned I) {
+bool isDebugValue(const Graph &G, unsigned I) {
   const auto &N = G.nodes[I];
   const auto &MI = G.mi(I);
   if (N.op != "DBG_VALUE" || num(MI, "opcode") != TargetOpcode::DBG_VALUE ||
@@ -187,6 +187,12 @@ static bool isDebugValue(const Graph &G, unsigned I) {
       return false;
   }
   return true;
+}
+
+unsigned Graph::skipDebugValues(unsigned End) const {
+  while (End && isDebugValue(*this, End - 1))
+    --End;
+  return End;
 }
 
 // Legalization can change the type of the branch condition. Anchor the
