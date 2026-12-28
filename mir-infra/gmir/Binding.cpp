@@ -919,7 +919,7 @@ struct Scalar {
             "G_UAVGCEIL", "G_SAVGFLOOR", "G_SAVGCEIL", "G_ABDS",
             "G_ABDU",     "G_CLMUL",     "G_CLMULH",   "G_CLMULR",
             "G_PEXT",     "G_PDEP"};
-        if (Reads && LoadChoice && n.op == "G_ANYEXT")
+        if (LoadChoice && n.op == "G_ANYEXT")
           op = old && SignWitness ? "G_SEXT" : "G_ZEXT";
         bool Truncate = n.op == "G_TRUNC",
              Extend = op == "G_ZEXT" || op == "G_SEXT";
@@ -1189,6 +1189,10 @@ V bindGMIR(const Pair &p, const O &analysis, O &Location, StringRef Profile,
     s.SignWitness = NewLoads == 1 && llvm::any_of(now.nodes, [](const auto &N) {
                       return N.op == "G_SEXTLOAD";
                     });
+  } else if (s.FinalStore) {
+    // The candidate DAG tracks dependencies only. The store simulation
+    // checks both original choice streams, including arbitrary high bits.
+    s.LoadChoice = AnyExt;
   } else {
     s.choice |= AnyExt;
   }
@@ -1339,7 +1343,7 @@ V bindGMIR(const Pair &p, const O &analysis, O &Location, StringRef Profile,
       // A read-modify-write can depend on both pairs of address words
       // plus the loaded value. Keep the poison case split bounded.
       unsigned Limit = s.Reads && s.FinalStore ? 5 : 4;
-      if (s.Vector && s.FinalStore)
+      if (s.Vector && s.FinalStore && !s.LoadChoice)
         Limit = 16;
       if (Widths.size() > 16 || x.size() > 64 ||
           array(obj(Dag), "nodes").size() > 64 ||

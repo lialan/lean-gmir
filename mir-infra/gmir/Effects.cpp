@@ -224,9 +224,7 @@ static void emitReads(raw_ostream &S, const O &Old) {
 }
 // The pure computation receives raw loaded values immediately after
 // the physical inputs, in the same locations as the ordered reads.
-static void emitBodyRule(raw_ostream &S, const O &Dag, const A &Widths) {
-  S << "def rewrite : Rule := gmir% r#\"" << V(O(Dag)) << "\"#\n";
-  emitValid(S, Dag);
+static void emitInputs(raw_ostream &S, const O &Dag, const A &Widths) {
   S << "def ins : List (Nat × Nat × Nat) := [";
   unsigned I = 0;
   for (auto &W : array(Dag, "inputs")) {
@@ -237,6 +235,11 @@ static void emitBodyRule(raw_ostream &S, const O &Dag, const A &Widths) {
     ++I;
   }
   S << "]\n";
+}
+static void emitBodyRule(raw_ostream &S, const O &Dag, const A &Widths) {
+  S << "def rewrite : Rule := gmir% r#\"" << V(O(Dag)) << "\"#\n";
+  emitValid(S, Dag);
+  emitInputs(S, Dag, Widths);
 }
 static void emitObservations(raw_ostream &S, const O &Old) {
   S << "def obs : List (Nat × Nat) := [";
@@ -593,6 +596,28 @@ static unsigned paddedWidth(const O &P) {
   return 0;
 }
 
+static void emitExtensions(raw_ostream &S, StringRef Name, ArrayRef<V> Code,
+                           bool Sites) {
+  S << "def " << Name << (Sites ? "Sites : List ChoiceInst" : " : List Inst")
+    << " := [";
+  unsigned I = 0;
+  for (const auto &MI : Code) {
+    if (I++)
+      S << ",\n";
+    const auto &Inst = arr(MI);
+    if (Inst[3] == "G_ANYEXT") {
+      const auto &Src = arr(arr(Inst[4])[0]);
+      S << ".anyext " << Src[1] << " " << Inst[1] << " " << Inst[2] << " "
+        << Src[2];
+    } else {
+      if (Sites)
+        S << ".det ";
+      emitInstruction(S, Inst);
+    }
+  }
+  S << "]\n";
+}
+
 // Common reads share a prefix. Keep distinct accesses in their respective
 // programs so the kernel checks both permissions and returned values.
 static bool emitReadProof(raw_ostream &S, const O &Binding, bool Negative) {
@@ -657,25 +682,9 @@ static bool emitReadProof(raw_ostream &S, const O &Binding, bool Negative) {
     const auto &P = obj(Streams[K]);
     const auto *Name = K ? "after" : "before";
     bool Sites = K ? TargetChoice : SourceChoice;
-    S << "def " << Name << (Sites ? "Sites : List ChoiceInst" : " : List Inst")
-      << " := [";
-    unsigned I = 0;
-    for (auto &MI : array(P, "insts")) {
-      if (I++)
-        S << ",\n";
-      const auto &Inst = arr(MI);
-      if (Inst[3] == "G_ANYEXT") {
-        const auto &Src = arr(arr(Inst[4])[0]);
-        S << ".anyext " << Src[1] << " " << Inst[1] << " " << Inst[2] << " "
-          << Src[2];
-      } else {
-        if (Sites)
-          S << ".det ";
-        emitInstruction(S, Inst);
-      }
-    }
-    Kill = std::max(Kill, I);
-    S << "]\n";
+    const auto &CodeInsts = array(P, "insts");
+    emitExtensions(S, Name, CodeInsts, Sites);
+    Kill = std::max<unsigned>(Kill, CodeInsts.size());
     if (Sites && !K && !TargetChoice && !Negative && !Repeated)
       S << "def fixes := beforeSites.map fun i => match i with\n"
         << "  | .anyext .. => Fix.extend "
@@ -1033,20 +1042,16 @@ static void emitFinalStore(raw_ostream &S, const O &Binding, bool Negative) {
   const auto &Write = arr(array(obj(Streams[0]), "insts").back());
   unsigned Count = Write.size() == 8 ? integer(Write[7]) : 1;
   unsigned LaneBits = integer(Write[1]) / Count;
+  bool Choices = hasAnyExt(obj(Streams[0])) || hasAnyExt(obj(Streams[1]));
   unsigned Kill = 0;
   for (unsigned Side : {0u, 1u}) {
     const auto &P = obj(Streams[Side]);
     const auto &Code = array(P, "insts");
     const auto &Store = arr(Code.back());
     const auto *Name = Side ? "after" : "before";
-    S << "def " << Name << " : List Inst := [";
-    for (unsigned K = 0; K + 1 < Code.size(); ++K) {
-      if (K)
-        S << ",\n";
-      emitInstruction(S, arr(Code[K]));
-    }
+    emitExtensions(S, Name, ArrayRef<V>(Code).drop_back(), Choices);
     Kill = std::max<unsigned>(Kill, Code.size() - 1);
-    S << "]\ndef " << Name
+    S << "def " << Name
       << "Store : MemoryEffect := {kind := .store, place := .space " << Store[6]
       << ", aw := 64, addr := " << Store[4]
       << ", size := " << integer(Store[1]) / 8
@@ -1065,23 +1070,55 @@ static void emitFinalStore(raw_ostream &S, const O &Binding, bool Negative) {
       S << "def " << Name << "Writes : List MemoryInst := [.access " << Name
         << "Store]\n";
     S << "def " << Name << "P : MemoryProgram := ⟨[⟨reads ++ ((" << Name
-      << ".map ChoiceInst.det).map MemoryInst.pure ++ " << Name
-      << "Writes), .ret \"" << str(P, "terminal")
+      << (Choices ? "Sites" : ".map ChoiceInst.det")
+      << ").map MemoryInst.pure ++ " << Name << "Writes), .ret \""
+      << str(P, "terminal")
       << "\" []⟩], by decide +kernel, by decide +kernel⟩\n";
   }
   if (Negative)
     return;
   S << "def contract : MemoryContract := ⟨[]⟩\n";
-  emitBodyRule(S, object(Binding, "dag"), array(Binding, "widths"));
+  const auto &Dag = object(Binding, "dag");
+  const auto &Widths = array(Binding, "widths");
+  if (Choices)
+    emitInputs(S, Dag, Widths);
+  else
+    emitBodyRule(S, Dag, Widths);
   S << "def outs : List (Nat × Nat × Nat) := [(64, beforeStore.addr, "
        "afterStore.addr)] ++ (List.range "
     << Count << ").map fun k => (" << LaneBits
     << ", beforeStore.reg + k, afterStore.reg + k)\n"
-    << "def post : Rel := {kill := 2^" << Kill << " - 1, pairs := outs}\n"
-    << R"(theorem link : regionRule before after ins [] [] outs = rewrite := rfl
+    << "def post : Rel := {kill := 2^" << Kill << " - 1, pairs := outs}\n";
+  if (Choices) {
+    // A single source execution must match the address and every lane.
+    // Only source coins are fixed. Target coins range over every run.
+    S << R"(theorem verified : ChoiceValid beforeSites afterSites ins outs := by
+  apply ChoiceValid.of_coins
+  intro so sn hin _ _ ns
+  refine ⟨[], ?_⟩
+  simp only [beforeSites, afterSites, runWith, ChoiceInst.run, Inst.exec,
+    Expr.traps, Bool.false_eq_true, ↓reduceIte]
+  refine ⟨_, rfl, ?_⟩
+  simp [outs, beforeStore, afterStore, List.range_succ, Regs.set, Regs.env, Expr.eval, Op.eval]
+  all_goals )";
+    for (unsigned I : referencedInputs(Dag)) {
+      unsigned Loc = first + (I < Widths.size() ? I : 512 + I - Widths.size());
+      S << "cases h" << I << " : so " << array(Dag, "inputs")[I] << " " << Loc
+        << " <;> ";
+    }
+    S << R"(simp [*, ins, List.forall_mem_cons, refines_iff, eq_comm (a := Value.val _)] at hin
+  all_goals simp [*, refines_iff, add, sub, strict, resizeVal, anyext]
+  all_goals simp +decide [BitVec.setWidth_add, BitVec.setWidth_mul]
+theorem front : ChoicesSim {} beforeSites afterSites post :=
+  ChoicesSim.region verified (by decide +kernel)
+)";
+  } else {
+    S << R"(theorem link : regionRule before after ins [] [] outs = rewrite := rfl
 theorem front : InstsSim {} before after post :=
   InstsSim.region (ins:=ins) (ca:=[]) (cb:=[]) (outs:=outs) (link ▸ verified) (by decide +kernel)
-theorem writes : MemorySim post {} beforeWrites afterWrites post {} :=
+)";
+  }
+  S << R"(theorem writes : MemorySim post {} beforeWrites afterWrites post {} :=
 )";
   if (Count == 1)
     S << "  MemorySim.store (eo:=beforeStore) (en:=afterStore) (by decide "
@@ -1098,7 +1135,9 @@ theorem writes : MemorySim post {} beforeWrites afterWrites post {} :=
   S << R"(theorem programVerified : beforeP.Refines contract afterP :=
   MemoryProgram.refines_of_blocks (fun _ => {}) (fun _ => {}) (by decide +kernel)
     (.cons (.mk ((MemorySim.sameReads (xs:=reads) (by decide +kernel)).append
-      ((MemorySim.pure (J':={}) (.det front) (by decide +kernel)).append writes))
+      ((MemorySim.pure (J':={}) )"
+    << (Choices ? "front" : "(.det front)")
+    << R"( (by decide +kernel)).append writes))
       (by decide +kernel)) (.nil 1))
 )";
 }
@@ -1157,8 +1196,14 @@ static void emitStoreWitness(raw_ostream &S, const O &Binding) {
     Bytes = std::max<unsigned>(Bytes, integer(arr(Code.back())[1]) / 8);
   }
   S << "],[(0,4096," << Bytes << ",2)],"
-    << (Reads ? "[(0,4096,128),(0,4100,128)]" : "[]") << ",1,[[]],(List.range "
-    << Bytes << R"().map (fun i => (0,4096+i))⟩
+    << (Reads ? "[(0,4096,128),(0,4100,128)]" : "[]") << ",1,";
+  bool TargetChoice = hasAnyExt(obj(array(Binding, "effects")[1]));
+  if (TargetChoice)
+    S << "[reads.map (fun _ => 0) ++ afterSites.map (fun i => match i with "
+         "| .anyext v .. => 2^v | _ => 0)]";
+  else
+    S << "[[]]";
+  S << ",(List.range " << Bytes << R"().map (fun i => (0,4096+i))⟩
 theorem returnsNormally : MemoryProgram.traps contract afterP witness = false := by decide +kernel
 theorem programVerified : ¬beforeP.Refines contract afterP :=
   MemoryProgram.not_refines_of_refutes (w:=witness) (by decide +kernel)
@@ -1166,7 +1211,7 @@ theorem programVerified : ¬beforeP.Refines contract afterP :=
   emitProbes(S);
   S << R"(#eval IO.println ("WITNESS " ++ (GMIR.witnessJson ()"
     << (Reads ? "(witness.regs, witness.rows, witness.cells)" : "witness.regs")
-    << R"(, probed)).compress)
+    << (TargetChoice ? ", witness.coins" : "") << R"(, probed)).compress)
 )";
 }
 V effectBinding(bool choice, A &streams, const A &inputs, const A &widths,
@@ -1308,6 +1353,8 @@ std::string effectSource(const O &b, bool negative) {
     if (!emitReadProof(s, b, negative))
       return {};
   } else if (memory) {
+    if (FinalStore && negative && hasAnyExt(obj(array(b, "effects")[0])))
+      return {};
     if (FinalStore)
       emitFinalStore(s, b, negative);
     else
