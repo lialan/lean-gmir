@@ -1,0 +1,20 @@
+# RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx1100 -run-pass=regbankselect %s -o - | FileCheck %s
+---
+name: exchange_inputs
+legalized: true
+tracksRegLiveness: true
+body: |
+  bb.0:
+    liveins: $vgpr0, $vgpr1
+    ; CHECK-LABEL: name: exchange_inputs
+    ; CHECK: liveins: $vgpr0, $vgpr1
+    ; CHECK-NEXT: {{  $}}
+    ; CHECK-NEXT: [[X:%[0-9]+]]:vgpr(i32) = COPY $vgpr0
+    ; CHECK-NEXT: [[Y:%[0-9]+]]:vgpr(i32) = COPY $vgpr1
+    ; CHECK-NEXT: [[Z:%[0-9]+]]:vgpr(i32) = G_ADD [[Y]], [[X]]
+    ; CHECK-NEXT: S_ENDPGM 0, implicit [[Z]](i32)
+    %0:_(i32) = COPY $vgpr0
+    %1:_(i32) = COPY $vgpr1
+    %2:_(i32) = G_ADD %0, %1
+    S_ENDPGM 0, implicit %2
+...

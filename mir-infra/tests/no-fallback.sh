@@ -22,7 +22,19 @@ grep -q '"GMIR_CHANGE":2' result
 PATH=/missing "$gm" pass "$sample" --pass legalizer --file-diff --diff-only --output stops >delta
 grep -q '"GMIR_CHANGE":2' delta
 grep -q '"byteExact":true' delta
+checks=$root/mir-infra/tests/expectation.mir
+if PATH=/missing "$gm" verify --mir-checks "$checks" --diff-only >out 2>err; then exit 1; fi
+grep -q FileCheck err
+mkdir -p .build/llvm/out/bin
+cp "$root"/.build/llvm/out/bin/FileCheck .build/llvm/out/bin/
+PATH=/missing "$gm" verify --mir-checks "$checks" --diff-only --output expectation >result
+grep -q '"fileCheck":"passed"' result
 mv .build/mir/mir disabled-search
+PATH=/missing "$gm" replay --strict --evidence expectation >checked
+grep -q '"status":"ACCEPTED"' checked
+mv .build/llvm/out/bin/FileCheck disabled-filecheck
+if PATH=/missing "$gm" replay --strict --evidence expectation >out 2>err; then exit 1; fi
+grep -q FileCheck err
 PATH=/missing "$gm" replay --strict --evidence stops >reconstructed
 grep -q '"status":"ACCEPTED"' reconstructed
 grep -q '"libraryChecks":0' reconstructed

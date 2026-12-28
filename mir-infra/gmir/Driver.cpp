@@ -284,6 +284,12 @@ struct Session {
       run["comparison"] = Comparison;
       run["build"] = Build;
     }
+    if (str(obj(req), "mode") == "expectation") {
+      Comparison = "expected_mir_refines_input";
+      run["comparison"] = Comparison;
+      run["run"] = str(obj(req), "run");
+      run["fileCheck"] = "passed";
+    }
     if (FileDiff) {
       O Delta{{"sha256", sha(readFile((o.out / "delta.json").native()))},
               {"byteExact", true}};
@@ -319,7 +325,7 @@ struct Session {
       if (kind == "UNSUPPORTED" || kind == "UNKNOWN") {
         bool Right = Location.getString("side") == "new";
         auto File = o.source;
-        if (FileDiff)
+        if (FileDiff || str(obj(req), "mode") == "expectation")
           File = o.out / (Right ? "right.mir" : "input.mir");
         else if (o.replay)
           File = o.out / (diff && Right            ? "right.mir"
@@ -809,7 +815,7 @@ int mainImpl(int argc, char **argv) {
   o.command = argv[1];
   o.replay = o.command == "replay";
   require(o.command == "pass" || o.command == "diff" ||
-              o.command == "offline" || o.replay,
+              o.command == "offline" || o.command == "verify" || o.replay,
           "unsupported native command");
   Strings files;
   for (int i = 2; i < argc; i++) {
@@ -818,7 +824,9 @@ int mainImpl(int argc, char **argv) {
       require(++i < argc, "missing argument");
       return std::string(argv[i]);
     };
-    if (arg == "--output" || arg == "--evidence")
+    if (arg == "--mir-checks" && o.command == "verify")
+      o.command = "expectation";
+    else if (arg == "--output" || arg == "--evidence")
       o.out = fs::absolute(next());
     else if (arg == "--strict" || arg == "--strict-ci")
       o.strict = true;
@@ -859,6 +867,10 @@ int mainImpl(int argc, char **argv) {
     else
       files.push_back(arg.str());
   }
+  require(o.command != "verify", "expected --mir-checks");
+  if (o.command == "expectation")
+    require(o.run.empty() && o.pass.empty(),
+            "MIR expectations use the source RUN");
   require(!o.Total || !o.diffOnly, "--total requires proof mode");
   if (const char *Limit = std::getenv("GMIR_LEAN_SECONDS")) {
     unsigned Seconds;
@@ -883,6 +895,11 @@ int mainImpl(int argc, char **argv) {
             "strict evidence required");
   else {
     o.source = fs::absolute(files[0]);
+    if (o.command == "expectation") {
+      auto Runs = commands(readFile(o.source.native()));
+      require(Runs.size() == 1, "expected one MIR pipeline");
+      o.run = Runs.front();
+    }
     if (files.size() == 2)
       o.other = fs::absolute(files[1]);
     if (o.out.empty())

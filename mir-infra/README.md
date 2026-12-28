@@ -505,6 +505,27 @@ unsupported options fail closed. `GMIR_MIR_ENGINE=paired` selects the old
 implementation for comparisons and old evidence. Existing standalone rewrite,
 PR and ValueTracking commands retain their own routes.
 
+### Verify a MIR FileCheck expectation
+
+```sh
+gm=.lake/build/bin/gmir
+"$gm" verify --mir-checks mir-infra/tests/expectation.mir --strict-ci --output expected
+"$gm" replay --strict --evidence expected
+```
+
+This checks forward refinement of a concrete expected body against the input.
+It accepts one llc RUN with a machine pass list and a plain FileCheck pipe.
+Each function needs one entry block, a matching CHECK-LABEL, an exact live-in
+anchor, contiguous CHECK-NEXT lines with literal instructions and fresh
+virtual register captures, and an explicit return. The driver imports both
+endpoints with the specified target options and checks the printed expected
+MIR with LLVM FileCheck. Both steps run again during strict replay.
+
+The report uses `expected_mir_refines_input` and `pairCheck: not-run`.
+The theorem concerns these two bodies under the selected semantic profile.
+The named passes do not run. A successful proof gives no guarantee that a
+compiler build produces the expected MIR or that register allocation succeeds.
+
 ### Prove a MIR file diff from LLVM IR
 
 Use `--file-diff` to stop LLVM on both sides of a machine pass.

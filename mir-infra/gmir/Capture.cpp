@@ -292,13 +292,13 @@ static void checkOfflineLog(const OfflineInput &Input,
 V request(const Options &o) {
   bool diff = o.command != "pass";
   bool file = diff || o.source.extension() == ".mir";
-  auto cmd = diff ? "llc %s" : o.run;
+  auto Command = diff && o.command != "expectation" ? "llc %s" : o.run;
   std::string pass = diff ? "@import" : o.pass;
   if (file && pass.empty()) {
     for (StringRef key : {"-run-pass=", "-passes=", "-run-pass ", "-passes "}) {
-      auto val = StringRef(cmd).split(key).second.split(' ').first;
-      if (!val.empty())
-        pass = val.str();
+      auto Value = StringRef(Command).split(key).second.split(' ').first;
+      if (!Value.empty())
+        pass = Value.str();
     }
   }
   require(diff || word(pass), "--pass required");
@@ -307,7 +307,7 @@ V request(const Options &o) {
   O Request{{"format", "CaptureRequest/v1"},
             {"mode", o.command},
             {"file", file},
-            {"run", cmd},
+            {"run", Command},
             {"pass", pass},
             {"diffOnly", o.diffOnly},
             {"forward", o.command != "diff" || o.forward}};
@@ -334,6 +334,8 @@ V request(const Options &o) {
     Request["format"] = "CaptureRequest/v5";
     Request["fileDiff"] = true;
   }
+  if (o.command == "expectation")
+    Request["format"] = "CaptureRequest/v6";
   return Request;
 }
 
@@ -419,7 +421,9 @@ static std::set<std::string> prepareFileDiff(const Options &Opt, StringRef Pass,
 
 Run capture(const Options &o, const O &req) {
   auto mode = str(req, "mode"), pass = str(req, "pass");
-  bool diff = mode == "diff" || mode == "offline", file = flag(req, "file");
+  bool Expectation = mode == "expectation";
+  bool Diff = mode == "diff" || mode == "offline" || Expectation;
+  bool File = flag(req, "file");
   bool Total = req.get("total") && flag(req, "total");
   bool Offline = mode == "offline";
   std::string Schema = Offline ? "OfflineRequest" : "CaptureRequest";
@@ -432,11 +436,12 @@ Run capture(const Options &o, const O &req) {
             "invalid semantic profile");
   }
   bool FileDiff = req.get("fileDiff") && flag(req, "fileDiff");
-  Schema += FileDiff   ? "/v5"
-            : Explicit ? "/v4"
-            : Limited  ? "/v3"
-            : Total    ? "/v2"
-                       : "/v1";
+  Schema += Expectation ? "/v6"
+            : FileDiff  ? "/v5"
+            : Explicit  ? "/v4"
+            : Limited   ? "/v3"
+            : Total     ? "/v2"
+                        : "/v1";
   if (Limited) {
     unsigned Seconds = num(req, "leanSeconds");
     require(!flag(req, "diffOnly") && Seconds > 0 &&
@@ -446,101 +451,115 @@ Run capture(const Options &o, const O &req) {
   bool ValidRequest =
       str(req, "format") == Schema &&
       req.size() == 7u + Offline + Total + Limited + Explicit + FileDiff &&
-      (!FileDiff || (!Offline && (diff || !file))) &&
+      (!FileDiff || (!Offline && !Expectation && (Diff || !File))) &&
       (!Offline || str(req, "build") == o.Offline.Build);
   require(ValidRequest && !(Total && flag(req, "diffOnly")) &&
               (mode == "diff" || flag(req, "forward")) &&
-              (diff ? (file && pass == "@import" && str(req, "run") == "llc %s")
+              (Diff ? (File && pass == "@import" &&
+                       (Expectation || str(req, "run") == "llc %s"))
                     : mode == "pass" && word(pass)),
           "invalid request");
   const auto &Input = o.Offline;
   require((mode == "offline") == !Input.Build.empty(), "mixed capture modes");
   bool CheckLog = !Input.Log.empty();
   std::string Dumps[2];
-  auto flags = arguments(str(req, "run"), diff ? "none" : pass, file);
+  auto Flags = Expectation
+                   ? prepareExpectation(o, str(req, "run"))
+                   : arguments(str(req, "run"), Diff ? "none" : pass, File);
   std::set<std::string> Completed;
   if (FileDiff) {
-    Completed = prepareFileDiff(o, pass, flags, !diff);
-    diff = file = true;
+    Completed = prepareFileDiff(o, pass, Flags, !Diff);
+    Diff = File = true;
     pass = "@import";
-    flags = arguments("llc %s", "none", true);
+    Flags = arguments("llc %s", "none", true);
   }
   if (CheckLog)
-    flags.push_back("-print-before=machineverifier");
-  for (unsigned i = 0; i < (diff ? 2 : 1); i++) {
-    auto input = i ? "right.mir" : file ? "input.mir" : "input.ll";
-    auto name = i ? "right.run" : "input.run";
-    fs::path path = o.replay ? o.out / input : (i ? o.other : o.source);
+    Flags.push_back("-print-before=machineverifier");
+  for (unsigned I = 0; I < (Diff ? 2 : 1); ++I) {
+    const auto *FileName = I ? "right.mir" : File ? "input.mir" : "input.ll";
+    const auto *RunName = I ? "right.run" : "input.run";
+    fs::path Path = o.replay ? o.out / FileName : (I ? o.other : o.source);
+    if (Expectation)
+      Path = o.tmp / (I ? "expected.mir" : "source.mir");
     if (mode == "offline" && !o.replay) {
-      path = o.source / (Input.Build + (i ? ".after.mir" : ".before.mir"));
-      require(!fs::is_symlink(path), "offline snapshot is a link");
+      Path = o.source / (Input.Build + (I ? ".after.mir" : ".before.mir"));
+      require(!fs::is_symlink(Path), "offline snapshot is a link");
     }
     if (FileDiff)
-      path = o.tmp / "stops" / (i ? "rebuilt.mir" : "before.mir");
-    Diagnostic Context("capture", "LLVM_CAPTURE", path.native());
-    Context.Fields["side"] = diff ? (i ? "new" : "old") : "input";
+      Path = o.tmp / "stops" / (I ? "rebuilt.mir" : "before.mir");
+    Diagnostic Context("capture", "LLVM_CAPTURE", Path.native());
+    Context.Fields["side"] = Diff ? (I ? "new" : "old") : "input";
     Context.Fields["pass"] = pass;
     Context.Fields["run"] = str(req, "run");
-    auto data = readFile(path.native());
+    auto Data = readFile(Path.native());
     if (FileDiff && o.replay)
-      require(data == readFile((o.out / input).native()),
+      require(Data == readFile((o.out / FileName).native()),
               "MIR file endpoint replay mismatch");
     if (mode == "offline")
-      require(sha(data) == Input.Hashes[i], "offline snapshot digest");
+      require(sha(Data) == Input.Hashes[I], "offline snapshot digest");
     // The parser derives ModuleID and an omitted source_filename from argv.
     // Use identical basenames for both imports, without rewriting explicit
     // metadata or conflating the two files in the evidence directory.
-    auto dir = i ? o.tmp / "right" : o.tmp;
-    if (i)
-      require(fs::create_directory(dir), "right import directory");
-    auto arg = i ? "input.mir" : input;
-    save(dir / arg, data);
+    auto Dir = I ? o.tmp / "right" : o.tmp;
+    if (I)
+      require(fs::create_directory(Dir), "right import directory");
+    const auto *Argument = I ? "input.mir" : FileName;
+    save(Dir / Argument, Data);
     Strings args = {(o.bin / "mir-llc").string()};
-    args.insert(args.end(), flags.begin(), flags.end());
-    args.insert(args.end(), {arg, "-o", "-"});
+    args.insert(args.end(), Flags.begin(), Flags.end());
+    args.insert(args.end(), {Argument, "-o", "-"});
     auto cwd = fs::current_path();
-    fs::current_path(dir);
-    require(!setenv("MIR_CAPTURE", name, 1) &&
+    fs::current_path(Dir);
+    require(!setenv("MIR_CAPTURE", RunName, 1) &&
                 !setenv("MIR_PASSES", pass.c_str(), 1),
             "capture environment");
-    auto Log = dir / "llc.stderr";
+    auto Log = Dir / "llc.stderr";
     std::string Error;
-    int Status = runCommand(args, {}, {}, 180, Log, Error);
+    auto Printed = Dir / "printed.mir";
+    int Status = runCommand(args, Expectation && I ? Printed : fs::path(), {},
+                            180, Log, Error);
     unsetenv("MIR_CAPTURE");
     unsetenv("MIR_PASSES");
     fs::current_path(cwd);
     auto Messages = fs::exists(Log) ? readFile(Log.native()) : std::string();
     if (CheckLog && !Status)
-      Dumps[i] = std::move(Messages);
+      Dumps[I] = std::move(Messages);
     else
       errs() << Messages;
     if (Status) {
       if (!Messages.empty() && Messages.back() != '\n')
         errs() << '\n';
       // Expose a direct invocation with the caller's input, outside scratch.
-      args[args.size() - 3] = path.string();
+      args[args.size() - 3] = Path.string();
       Context.Fields["argv"] = A(args);
       Context.Fields["exit"] = Status;
-      Context.locateLLVM(data, arg, Messages);
+      Context.locateLLVM(Data, Argument, Messages);
       auto Reason = Context.Fields.getString("message").value_or(
           Error.empty() ? StringRef("llc failed") : StringRef(Error));
       require(false, Reason);
     }
+    if (Expectation && I) {
+      auto Tool = o.root / ".build/llvm/out/bin/FileCheck";
+      require(!execute({Tool.string(), "--match-full-lines",
+                        (o.out / "input.mir").string()},
+                       {}, Printed),
+              "LLVM FileCheck rejected the MIR expectation");
+    }
     Context.Fields["code"] = "CAPTURE_MISMATCH";
-    auto frozen = decode((dir / name).native());
-    require(frozen.missing.empty(), "missing pass or occurrence");
-    require(str(frozen.header, "inputHash") == sha(data) &&
-                str(frozen.header, "passes") == pass,
+    auto Frozen = decode((Dir / RunName).native());
+    require(Frozen.missing.empty(), "missing pass or occurrence");
+    require(str(Frozen.header, "inputHash") == sha(Data) &&
+                str(Frozen.header, "passes") == pass,
             "source binding");
     if (o.replay) {
-      auto saved = decode((o.out / name).native());
-      frozen.header.erase("cwd");
-      saved.header.erase("cwd");
-      require(frozen.header == saved.header && frozen.skips == saved.skips &&
-                  frozen.timeline == saved.timeline &&
-                  frozen.imports == saved.imports &&
-                  frozen.Modules.size() == saved.Modules.size() &&
-                  frozen.pairs.size() == saved.pairs.size(),
+      auto Stored = decode((o.out / RunName).native());
+      Frozen.header.erase("cwd");
+      Stored.header.erase("cwd");
+      require(Frozen.header == Stored.header && Frozen.skips == Stored.skips &&
+                  Frozen.timeline == Stored.timeline &&
+                  Frozen.imports == Stored.imports &&
+                  Frozen.Modules.size() == Stored.Modules.size() &&
+                  Frozen.pairs.size() == Stored.pairs.size(),
               "capture replay mismatch");
       auto CheckEndpoints = [](const auto &Fresh, const auto &Saved) {
         for (unsigned I = 0; I < Fresh.size(); ++I)
@@ -549,18 +568,30 @@ Run capture(const Options &o, const O &req) {
                       Fresh[I].now == Saved[I].now,
                   "endpoint replay mismatch");
       };
-      CheckEndpoints(frozen.pairs, saved.pairs);
-      CheckEndpoints(frozen.Modules, saved.Modules);
+      CheckEndpoints(Frozen.pairs, Stored.pairs);
+      CheckEndpoints(Frozen.Modules, Stored.Modules);
     } else {
-      fs::copy_file(dir / arg, o.out / input);
-      fs::copy_file(dir / name, o.out / name);
+      fs::copy_file(Dir / Argument, o.out / FileName);
+      fs::copy_file(Dir / RunName, o.out / RunName);
     }
   }
   auto left = (o.out / "input.run").string();
   auto result =
-      diff ? supplied(left, (o.out / "right.run").string()) : decode(left);
+      Diff ? supplied(left, (o.out / "right.run").string()) : decode(left);
   require(!result.pairs.empty() || !result.Modules.empty(),
           "no requested invocation");
+  if (Expectation) {
+    // A contiguous prefix is insufficient. Do not infer a missing tail
+    // or a block exit from the last register definition.
+    for (const auto &Pair : result.pairs)
+      for (const V *Side : {&Pair.old, &Pair.now}) {
+        const auto &Facts = object(obj(*Side), "facts");
+        const auto &Instructions = array(Facts, "mi");
+        require(array(Facts, "blocks").size() == 1 && !Instructions.empty() &&
+                    flag(obj(Instructions.back()), "return"),
+                "expected a single block with an explicit return");
+      }
+  }
   if (!Completed.empty()) {
     for (const auto &P : result.pairs)
       require(Completed.erase(str(P.identity, "fn")),

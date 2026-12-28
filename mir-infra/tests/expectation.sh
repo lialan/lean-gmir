@@ -1,0 +1,46 @@
+#!/bin/sh
+# Run in the bridge-only installation. Replay must re-extract the endpoint
+# and repeat FileCheck without access to alignment search.
+set -eu
+gm=.lake/build/bin/gmir
+case "$1" in
+prove)
+  input=$(dirname "$0")/expectation.mir
+  sed 's/exchange_inputs/renamed/g; /CHECK-NEXT/s/G_ADD/G_SUB/' "$input" >subtract.mir
+  "$gm" verify --mir-checks "$input" --strict-ci --output exchange >exchange.json
+  grep -q '"fileCheck":"passed"' exchange.json
+  grep -q '"comparison":"expected_mir_refines_input"' exchange.json
+  grep -q '"PROVED":1' exchange.json
+  grep -q '"scope":"Function"' exchange.json
+  rc=0
+  "$gm" verify --mir-checks subtract.mir --strict-ci --output subtract >subtract.json || rc=$?
+  test "$rc" = 4
+  grep -q '"REFUTED":1' subtract.json
+  grep -q '"renamed":' subtract.json
+  grep -q '"scope":"Function"' subtract.json
+  grep -Fq '"witness":[[1,0],[[1,4294967295]]]' subtract.json
+  reject() {
+    sed "$1" "$input" >invalid.mir
+    if "$gm" verify --mir-checks invalid.mir --diff-only >out 2>err; then exit 1; fi
+    grep -q "$2" err
+  }
+  reject '/CHECK-NEXT: S_ENDPGM/d' 'explicit return'
+  reject '/CHECK-NEXT: S_ENDPGM/s/Z/Q/' 'undefined FileCheck register'
+  reject '/CHECK-NEXT: S_ENDPGM/s/-NEXT//' 'exact live-in anchor'
+  reject 's/| FileCheck %s/| FileCheck %s || false/' 'unsupported FileCheck pipeline'
+  reject '/CHECK-NEXT.*G_ADD/s/G_ADD/G_ADD {{.*}}/' 'nonliteral FileCheck'
+  reject '/CHECK-NEXT: {{/d' 'FileCheck rejected'
+  ;;
+replay)
+  for dir in exchange subtract; do
+    "$gm" replay --strict --evidence "$dir" >accepted
+    grep -q '"status":"ACCEPTED"' accepted
+    grep -q '"libraryChecks":1' accepted
+  done
+  sed 's/G_SUB/G_ADD/' subtract/right.mir >forged
+  mv forged subtract/right.mir
+  if "$gm" replay --strict --evidence subtract >out 2>err; then exit 1; fi
+  grep -q 'FileCheck endpoint replay mismatch' err
+  ;;
+*) exit 2 ;;
+esac

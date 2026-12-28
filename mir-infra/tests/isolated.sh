@@ -9,6 +9,8 @@ mkdir "$target"
 target=$(cd "$target" && pwd)
 mkdir -p "$target"/.lake/build/bin "$target"/.build/mir "$target"/integration \
          "$target"/tests "$target"/region-core
+mkdir -p "$target"/.build/llvm/out/bin
+cp .build/llvm/out/bin/FileCheck "$target"/.build/llvm/out/bin/
 cp lean-toolchain lakefile.toml lake-manifest.json GMIR.lean "$target/"
 cp -R GMIR "$target/"
 cp -R region-core/lean "$target/region-core/"
@@ -31,8 +33,10 @@ grep -q '"basis":"two-function-theorems"' report
 grep -q '"prefix":102' evidence/binding-0.json
 grep -q 'theorem programVerified' evidence/reverse-0.lean
 python3 -I -S "$root/mir-infra/tests/file-diff.py" prove
+sh "$root/mir-infra/tests/expectation.sh" prove
 mv .build/mir/mir disabled-search
 python3 -I -S "$root/mir-infra/tests/file-diff.py" replay
+sh "$root/mir-infra/tests/expectation.sh" replay
 "$gmir" replay --strict --evidence evidence >replayed
 grep -q '"status":"ACCEPTED"' replayed
 mv evidence/request.json request

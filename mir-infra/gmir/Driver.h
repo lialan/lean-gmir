@@ -28,6 +28,7 @@ void save(fs::path path, StringRef text);
 int execute(Strings args, fs::path output, fs::path input = {},
             unsigned timeout = 180);
 Strings commands(StringRef text);
+Strings prepareExpectation(const Options &Opt, StringRef Run);
 V request(const Options &opt);
 Run capture(const Options &opt, const O &req);
 } // namespace mir
