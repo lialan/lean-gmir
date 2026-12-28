@@ -6,7 +6,8 @@ import Lean.Elab.Command
 open Lean GMIR
 
 run_cmd do
-  let proofs := [``MemorySim.storeLanes, ``MemorySim.sameReads, ``BankLegalize.widenFreeze, ``BankLegalize.splitFreeze, ``BankLegalize.scalarFreeze,
+  let proofs := [``ChoicesSim.insertFreezes, ``ChoicesSim.fixSource,
+                 ``MemorySim.storeLanes, ``MemorySim.sameReads, ``BankLegalize.widenFreeze, ``BankLegalize.splitFreeze, ``BankLegalize.scalarFreeze,
                  ``BankLegalize.addStore, ``BankLegalize.mulStore, ``BankLegalize.maskReturn,
                  ``testField, ``AMDGPU.packedMask, ``AMDGPU.stackCapture, ``AMDGPU.staleRead,
                  ``WordSym.norm_sound, ``WordSym.same_sound, ``WordSym.check_sound,

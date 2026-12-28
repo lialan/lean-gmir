@@ -333,22 +333,42 @@ static SmallVector<ReturnedExtension> returnedExtensions(const O &Stream) {
     return {};
   return Sites;
 }
+
+static void emitSourceFixes(raw_ostream &S, const O &Binding) {
+  S << R"(def fixes := beforeSites.map fun i => match i with
+  | .pick .. => Fix.lit 0
+  | .anyext .. => Fix.extend )"
+    << (Binding.getString("fixExtensions") == "sign" ? "true" : "false") << R"(
+  | _ => Fix.keep
+def before := (fixAll beforeSites fixes).get (by decide +kernel)
+)";
+}
+
 // A widened result can supply all the bits of a returned ANYEXT. The
 // plan owes a refinement of the low bits as well as the full observation.
 // Lean reconstructs both obligations from the original instruction streams.
 static void emitChoicePlan(raw_ostream &S, const O &Binding, unsigned Kill) {
   const auto &Old = obj(array(Binding, "effects")[0]);
-  auto Sites = returnedExtensions(Old);
+  bool Freeze = Binding.getString("fixChoices") == "freeze";
+  auto Sites =
+      Freeze ? SmallVector<ReturnedExtension>() : returnedExtensions(Old);
   const auto &Dag = object(Binding, "dag");
   const auto &Outputs = array(Dag, "outputs");
   const auto &Inputs = array(Dag, "inputs");
   const auto &Widths = array(Binding, "widths");
   A Nodes(array(Dag, "nodes")), Claims;
   bool Picks = Binding.getString("fixChoices") == "paired";
-  bool Paired = Picks || Binding.getString("fixExtensions") == "paired";
+  bool Paired =
+      Freeze || Picks || Binding.getString("fixExtensions") == "paired";
   if (Paired) {
     const auto &New = obj(array(Binding, "effects")[1]);
-    S << "def target := afterSites.map fun i => (i, match i with\n";
+    if (Freeze) {
+      S << "def middle := afterSites.map ChoiceInst.beforeFreeze\n"
+        << "def middleP : ChoiceProgram := ⟨[⟨middle, ";
+      emitReturn(S, New);
+    }
+    S << "def target := " << (Freeze ? "middle" : "afterSites")
+      << ".map fun i => (i, match i with\n";
     unsigned I = 0;
     for (const auto &Item : array(New, "insts")) {
       const auto &MI = arr(Item);
@@ -403,7 +423,7 @@ static void emitChoicePlan(raw_ostream &S, const O &Binding, unsigned Kill) {
       V Zero = A{"lit", W, std::string((W + 3) / 4, '0')};
       auto Masked = appendScalar(Nodes, "G_AND", A{W}, A{Witness, Zero});
       Claims.push_back(A{Zero, std::move(Masked)});
-    } else if (MI[3] == "G_ANYEXT") {
+    } else if (!Freeze && MI[3] == "G_ANYEXT") {
       auto *It = llvm::find_if(
           Sites, [&](const auto &Site) { return Site.Site == &MI; });
       require(It != Sites.end(), "missing returned extension");
@@ -431,13 +451,33 @@ static void emitChoicePlan(raw_ostream &S, const O &Binding, unsigned Kill) {
     V Atom = A{"defined", Inputs[I], I};
     Guard = Guard.getAsArray() ? V(A{"and", Atom, Guard}) : Atom;
   }
-  if (Paired)
+  bool Coins = Inputs.size() > Widths.size();
+  if (Coins)
     (*Plan.getAsObject())["guard"] = std::move(Guard);
   emitRewrite(S, obj(Plan), Binding.get("frexp"));
-  emitValid(S, obj(Plan), Paired);
+  emitValid(S, obj(Plan), Coins);
   emitInputs(S, obj(Plan), Widths);
-  S << "def post : Rel := {kill := 2^" << Kill << " - 1}\n"
-    << "def plan : ChoiceInst → Option Planned\n";
+  S << "def post : Rel := {kill := 2^" << Kill << " - 1}\n";
+  if (Freeze) {
+    emitSourceFixes(S, Binding);
+    S << R"(def planned := before.map Planned.det
+def outs := obs.map fun p => (0, false, p.1, p.2, p.2)
+theorem link : planRule planned target ins [] [] outs = rewrite := rfl
+theorem body : ChoicesSim {} beforeSites middle post :=
+  ChoicesSim.fixSource (fs:=fixes) (A':=before) (by rfl)
+    (ChoicesSim.planned (ps:=planned) (bs:=target) (ins:=ins) (ca:=[]) (cb:=[]) (outs:=outs)
+      (link ▸ verified) (by decide +kernel))
+theorem intermediate : beforeP.Refines middleP :=
+  ChoiceProgram.refines_of_blocks (fun _ => {}) (by decide +kernel)
+    (.cons (.mk body (by decide +kernel)) (.nil 1))
+theorem frozen : middleP.Refines afterP :=
+  ChoiceProgram.refines_of_blocks (fun _ => {}) (by decide +kernel)
+    (.cons (.mk (ChoicesSim.insertFreezes (code:=afterSites) (by decide +kernel)) (by decide +kernel)) (.nil 1))
+theorem programVerified : beforeP.Refines afterP := intermediate.trans frozen
+)";
+    return;
+  }
+  S << "def plan : ChoiceInst → Option Planned\n";
   for (const auto &Site : Sites) {
     S << "  | .anyext v w " << (*Site.Site)[2] << " r => some (.anyext v w "
       << (*Site.Site)[2] << " r ";
@@ -490,7 +530,9 @@ static bool emitFixedProof(raw_ostream &S, const O &Binding, bool Negative) {
     return arr(I)[3] == "G_ANYEXT" || arr(I)[3] == "G_IMPLICIT_DEF";
   });
   bool Picks = Binding.getString("fixChoices") == "paired";
-  bool Paired = Picks || Binding.getString("fixExtensions") == "paired";
+  bool Freeze = Binding.getString("fixChoices") == "freeze";
+  bool Paired =
+      Freeze || Picks || Binding.getString("fixExtensions") == "paired";
   if (SourceChoice && Negative && !Paired &&
       Binding.getString("fixExtensions") != "return")
     return false;
@@ -511,6 +553,9 @@ static bool emitFixedProof(raw_ostream &S, const O &Binding, bool Negative) {
         S << ",\n";
       if (MI[3] == "G_IMPLICIT_DEF") {
         S << ".pick " << MI[1] << " " << MI[2];
+      } else if (MI[3] == "G_FREEZE") {
+        S << ".freeze " << MI[1] << " " << MI[2] << " "
+          << arr(arr(MI[4])[0])[2];
       } else if (MI[3] == "G_ANYEXT") {
         const auto &Src = arr(arr(MI[4])[0]);
         S << ".anyext " << Src[1] << " " << MI[1] << " " << MI[2] << " "
@@ -574,6 +619,10 @@ theorem programVerified : ¬beforeP.Refines afterP := )";
 )";
     return true;
   }
+  if (Freeze) {
+    emitChoicePlan(S, Binding, Kill);
+    return true;
+  }
   if (!SourceChoice) {
     // An old poison result allows every target value. Keep the target
     // coins universally quantified and check every output in the frame.
@@ -631,13 +680,7 @@ theorem verified : ChoiceValid (before.map ChoiceInst.det) afterSites ins outs :
     emitChoicePlan(S, Binding, Kill);
     return true;
   }
-  S << R"(def fixes := beforeSites.map fun i => match i with
-  | .pick .. => Fix.lit 0
-  | .anyext .. => Fix.extend )"
-    << (Binding.getString("fixExtensions") == "sign" ? "true" : "false") << R"(
-  | _ => Fix.keep
-def before := (fixAll beforeSites fixes).get (by decide +kernel)
-)";
+  emitSourceFixes(S, Binding);
   emitBodySimulation(S, Binding, Kill);
   S << R"(theorem programVerified : beforeP.Refines afterP :=
   ChoiceProgram.refines_of_blocks (fun _ => {}) (by decide +kernel)
@@ -1507,7 +1550,10 @@ V effectBinding(bool choice, A &streams, const A &inputs, const A &widths,
         return arr(I)[3] == "G_IMPLICIT_DEF";
       });
     };
-    if ((HasPick(l) || hasAnyExt(l)) && (HasPick(r) || hasAnyExt(r))) {
+    if (llvm::any_of(array(r, "insts"),
+                     [](const V &I) { return arr(I)[3] == "G_FREEZE"; })) {
+      b["fixChoices"] = "freeze";
+    } else if ((HasPick(l) || hasAnyExt(l)) && (HasPick(r) || hasAnyExt(r))) {
       if (HasPick(l) && !hasAnyExt(r) &&
           (!hasAnyExt(l) || !returnedExtensions(l).empty()))
         b["fixChoices"] = "paired";

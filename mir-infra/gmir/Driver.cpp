@@ -1185,16 +1185,19 @@ struct Session {
           for (const auto *Key : {"profile", "entry", "exit", "insert"})
             row[Key] = field(b, Key);
         } else {
-          row["composition"] = b.get("fixExtensions") ? "choice-extension"
-                               : b.get("fixChoices")  ? "choice-value"
-                                                      : "choice-lockstep";
+          row["composition"] = b.getString("fixChoices") == "freeze"
+                                   ? "choice-freeze"
+                               : b.get("fixExtensions") ? "choice-extension"
+                               : b.get("fixChoices")    ? "choice-value"
+                                                        : "choice-lockstep";
           row["coverage"] = "partial";
           row["gaps"] = A{O{{"name", "nondeterministic-value"}}};
         }
         if (!flag(obj(req), "forward")) {
           O reverse = b;
           if (b.getString("fixExtensions") == "paired" ||
-              b.getString("fixChoices") == "paired") {
+              b.getString("fixChoices") == "paired" ||
+              b.getString("fixChoices") == "freeze") {
             // Target coins and source witnesses are directional. Rebuild the
             // whole choice program, which uses no matched regions or cuts.
             O ReverseLocation;

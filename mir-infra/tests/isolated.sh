@@ -7,7 +7,7 @@ root=$PWD
 target=${1:?fresh test directory}
 shift
 # Use the same suite list and the same checks for focused and full runs.
-suites="chain review translation file-diff store-choice shuffle bitcast ptrmask
+suites="chain review translation file-diff store-choice freeze shuffle bitcast ptrmask
 ptr-add debug-value aarch64-outputs orc scalable-insert insert-return bit-ops trunc-shift canonicalize ldexp med3 regbank wave-copy
 frexp build-vector store-context rewrite rewrite-batch policies interleave
 register-bytes neon-transfer expectation pull-request"

@@ -735,6 +735,13 @@ struct Scalar {
                                   : width[*Src] != width[d]))
             return fail("choice source");
         }
+        // Only the intermediate target uses the unfrozen operand. The
+        // original stream retains the site for ChoicesSim.insertFreezes.
+        if (FixChoices && n.op == "G_FREEZE") {
+          values.emplace(d, values.at(num(obj(a[1]), "vreg")));
+          source.push_back(A{i, d, values.at(d)});
+          continue;
+        }
         // These are candidate source witnesses. The independent program
         // retains each lane's choice and Lean checks all fixes together.
         if (FixChoices) {
@@ -1983,10 +1990,21 @@ V bindGMIR(const Pair &p, const O &analysis, O &Location, StringRef Profile,
     s.PairedChoices =
         (Vector || Frexp || Moved || s.WidePick) && Before && After;
     s.FixChoices = Before != After || s.PairedChoices;
-    for (auto *G : {&old, &now})
-      for (const auto &N : G->nodes)
-        if (N.op == "G_FREEZE" || N.op == "S_SETPC_B64_return")
-          s.FixChoices = false;
+    auto HasFreeze = [](const Graph &G) {
+      return llvm::any_of(G.nodes,
+                          [](const Node &N) { return N.op == "G_FREEZE"; });
+    };
+    if (HasFreeze(old) || HasFreeze(now)) {
+      // Keep the common-tail cut for existing freezes. For insertion,
+      // quantify target coins and specialize source extensions only.
+      s.FixChoices = s.PairedChoices =
+          !HasFreeze(old) && llvm::none_of(old.nodes, [](const Node &N) {
+            return N.op == "G_IMPLICIT_DEF";
+          });
+    }
+    if (OldLast.op == "S_SETPC_B64_return" ||
+        NewLast.op == "S_SETPC_B64_return")
+      s.FixChoices = false;
     // Propagate a signed observation back through a single source choice.
     // A nonnegative promise also observes the sign bit. The kernel must
     // still prove the complete program with the chosen extension.
@@ -2212,7 +2230,8 @@ V bindGMIR(const Pair &p, const O &analysis, O &Location, StringRef Profile,
     }
     if (s.Workitem)
       AttachWorkitem(*binding.getAsObject());
-    if (s.SignWitness && obj(binding).getString("fixExtensions") == "zero")
+    if (s.SignWitness && (obj(binding).getString("fixExtensions") == "zero" ||
+                          obj(binding).getString("fixChoices") == "freeze"))
       (*binding.getAsObject())["fixExtensions"] = "sign";
     if (s.LoadChoice && s.SignWitness)
       (*binding.getAsObject())["loadFix"] = "sign";
