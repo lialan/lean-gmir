@@ -14,7 +14,7 @@ bool emitWordProof(raw_ostream &S, const O &Dag, const A &Target) {
   bool merge = false, extract = false, Bitwise = false, ShiftLeft = false;
   bool UnsignedMin = false, UnsignedLess = false, ArithmeticShift = false;
   bool Population = false, Trailing = false, Reverse = false;
-  bool LogicalRightShift = false;
+  bool LogicalRightShift = false, SignExtend = false;
   auto collect = [&](const A &args) {
     for (auto &arg : args) {
       auto &a = arr(arg);
@@ -40,6 +40,8 @@ bool emitWordProof(raw_ostream &S, const O &Dag, const A &Target) {
     UnsignedLess |= Inst[0] == "G_ICMP:ult";
     Bitwise |= Inst[0] == "G_AND" || Inst[0] == "G_OR" || Inst[0] == "G_XOR";
     ArithmeticShift |= Inst[0] == "G_ASHR";
+    SignExtend |= Inst[0] == "G_SEXT" ||
+                  Inst[0].getAsString()->starts_with("G_SEXT_INREG:");
     LogicalRightShift |= Inst[0] == "G_LSHR";
     ShiftLeft |= Inst[0] == "G_SHL";
     merge |= Inst[0] == "G_MERGE_VALUES";
@@ -175,7 +177,7 @@ bool emitWordProof(raw_ostream &S, const O &Dag, const A &Target) {
       S << "BitVec.allOnes " << end;
     S << ").setWidth " << w << " by decide,\n      ";
   }
-  if (extract || ArithmeticShift)
+  if (extract || ArithmeticShift || SignExtend)
     S << "BitVec.getLsbD_sshiftRight, BitVec.getLsbD_signExtend, "
          "BitVec.msb_eq_getLsbD_last, ";
   S << R"(BitVec.getLsbD_and, BitVec.getLsbD_or, BitVec.getLsbD_shiftLeft,
@@ -193,7 +195,7 @@ bool emitWordProof(raw_ostream &S, const O &Dag, const A &Target) {
 )";
     return true;
   }
-  if (ShiftLeft || LogicalRightShift || ArithmeticShift)
+  if (ShiftLeft || LogicalRightShift || ArithmeticShift || SignExtend)
     S << "    try grind\n  all_goals\n";
   S << R"(    by_cases low : i < 32
     · simp [hi, low, show ¬32 ≤ i by omega, show 32+i < 64 by omega, show ¬32+i < 32 by omega)";
