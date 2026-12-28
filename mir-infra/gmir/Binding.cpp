@@ -245,7 +245,7 @@ struct Scalar {
     std::map<unsigned, IntegerShape> Shapes;
     std::map<unsigned, StringRef> Banks;
     std::map<unsigned, unsigned> pointers;
-    std::set<unsigned> FullIndexPointers, IntegerMasks;
+    std::set<unsigned> FullIndexPointers, IntegerOperands;
     bool PointerBits = !memory && snapshotVersion(f) >= 10;
     std::set<unsigned> ScalarBooleans, EntryCopies, IEEERegisters;
     // The MMO offset describes provenance, not an addition to the address
@@ -327,9 +327,8 @@ struct Scalar {
           return fail("unsupported vector profile");
         Vector = true;
       }
-      if (Shape.Count == 1 &&
-          (Element.starts_with("s") || Element.starts_with("i")))
-        IntegerMasks.insert(num(o, "vreg"));
+      if (Element.starts_with("s") || Element.starts_with("i"))
+        IntegerOperands.insert(num(o, "vreg"));
       Shapes.emplace(num(o, "vreg"), Shape);
       width[num(o, "vreg")] = Shape.Width;
       if (auto Bank = o.getString("bank"))
@@ -433,10 +432,12 @@ struct Scalar {
           bool RawPointer =
               PointerBits &&
               (Nop || (merge && !j) ||
-               (split && j == DefCount && o.get("vreg") &&
-                Shapes.at(num(o, "vreg")).Count == 1) ||
-               n.op == "G_BUILD_VECTOR" || n.op == "G_CONCAT_VECTORS" ||
-               n.op == "G_PTRTOINT" || n.op == "G_PTRMASK");
+               (split && obj(a.back()).get("vreg") &&
+                (j == DefCount ||
+                 Shapes.at(num(obj(a.back()), "vreg")).Count > 1)) ||
+               n.op == "G_PTR_ADD" || n.op == "G_BUILD_VECTOR" ||
+               n.op == "G_CONCAT_VECTORS" || n.op == "G_PTRTOINT" ||
+               n.op == "G_PTRMASK");
           if (!memory && !RawPointer && o.get("vreg") &&
               pointers.count(num(o, "vreg"))) {
             if (a.size() != 2 || (n.op != "COPY" && n.op != "G_BITCAST"))
@@ -942,8 +943,9 @@ struct Scalar {
         unsigned Ptr = num(x, "vreg"), Mask = num(obj(a[2]), "vreg");
         if (Count != 1 || Shapes.at(Ptr).Count != 1 ||
             !FullIndexPointers.count(d) || !FullIndexPointers.count(Ptr) ||
-            !SameElementType(Ptr) || !IntegerMasks.count(Mask) ||
-            !values.count(Ptr) || !values.count(Mask))
+            !SameElementType(Ptr) || !IntegerOperands.count(Mask) ||
+            Shapes.at(Mask).Count != 1 || !values.count(Ptr) ||
+            !values.count(Mask))
           return fail("pointer mask types or layout");
         ref = appendScalar(nodes, op, A{w}, A{values.at(Ptr), values.at(Mask)});
       } else if (n.op == "G_BITCAST" || n.op == "G_PTRTOINT") {
@@ -1027,13 +1029,14 @@ struct Scalar {
         // single poison lane to every result of the unmerge.
         unsigned Src = num(obj(a.back()), "vreg"), Parts = a.size() - 1;
         if (Parts < 2 || !values.count(Src) || width[Src] != w ||
-            Shapes.at(Src).Count != Parts * Count)
+            Shapes.at(Src).Count != Parts * Count || !SameElementType(Src))
           return fail("vector unmerge shape");
         const auto &Lanes = arr(arr(values.at(Src))[1]);
         for (unsigned J = 0; J < Parts; ++J) {
           auto Dst = obj(a[J]).getInteger("vreg");
           if (!Dst || (J && *Dst == d) || values.count(*Dst) ||
-              width[*Dst] != w || Shapes.at(*Dst).Count != Count)
+              width[*Dst] != w || Shapes.at(*Dst).Count != Count ||
+              !SameElementType(*Dst))
             return fail("vector unmerge result");
           V Result = Lanes[J * Count];
           if (Count > 1) {
@@ -1141,6 +1144,15 @@ struct Scalar {
             "G_UAVGCEIL", "G_SAVGFLOOR", "G_SAVGCEIL", "G_ABDS",
             "G_ABDU",     "G_CLMUL",     "G_CLMULH",   "G_CLMULR",
             "G_PEXT",     "G_PDEP"};
+        if (n.op == "G_PTR_ADD") {
+          auto Base = x.getInteger("vreg");
+          auto Offset =
+              a.size() == 3 ? obj(a[2]).getInteger("vreg") : std::nullopt;
+          if (!Base || !Offset || !FullIndexPointers.count(d) ||
+              !FullIndexPointers.count(*Base) || !SameElementType(*Base) ||
+              !IntegerOperands.count(*Offset))
+            return fail("pointer addition types or layout");
+        }
         if (LoadChoice && n.op == "G_ANYEXT")
           op = old && SignWitness ? "G_SEXT" : "G_ZEXT";
         bool Truncate = n.op == "G_TRUNC",
@@ -1167,7 +1179,7 @@ struct Scalar {
           return fail("in-register width");
         if (!(compare || select || funnel || extract || shift || inreg ||
               copy || Truncate || Extend || Median || Sign || CopySign || Div ||
-              binary.count(n.op)) ||
+              n.op == "G_PTR_ADD" || binary.count(n.op)) ||
             a.size() != (compare || select || funnel || extract || Median ? 4
                          : Truncate || Extend || copy || Sign ? 2
                                                               : 3) ||

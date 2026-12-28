@@ -5,7 +5,12 @@ namespace mir {
 // Only use predicates and flag combinations with an explicit Lean encoding.
 // Keep flags on the program instruction. The expression graph below gives
 // them an equivalent representation in GMIR's existing Rule grammar.
-std::string scalarOp(const Graph &G, unsigned I) { return scalarOp(G.mi(I)); }
+std::string scalarOp(const Graph &G, unsigned I) {
+  // Binding requires integral pointers and equal index and register widths.
+  // Keep flagged additions outside this representation-only profile.
+  auto Op = scalarOp(G.mi(I));
+  return Op == "G_PTR_ADD" ? "G_ADD" : Op;
+}
 std::string scalarOp(const O &MI) {
   auto Op = str(MI, "mnemonic");
   unsigned Flags = num(MI, "flags");
