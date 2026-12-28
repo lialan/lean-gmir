@@ -1,5 +1,6 @@
 #include "Diagnostic.h"
 #include "Infra.h"
+#include "llvm/ADT/FloatingPointMode.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/CodeGen/MachineOperand.h"
@@ -242,7 +243,7 @@ unsigned snapshotVersion(const O &Facts) {
   unsigned Number;
   require(Version.consume_front("MachineSnapshot/v") &&
               !Version.starts_with("0") && !Version.getAsInteger(10, Number) &&
-              Number >= 1 && Number <= 12,
+              Number >= 1 && Number <= 13,
           "snapshot version");
   return Number;
 }
@@ -299,6 +300,17 @@ static void checkSnapshot(const O &S) {
     const auto &Target = field(Facts, "amdgpu");
     if (Target != V(nullptr)) {
       const auto &GPU = obj(Target);
+      if (Version >= 13) {
+        flag(GPU, "ieee");
+        for (auto *Key :
+             {"fp32Input", "fp32Output", "fp64FP16Input", "fp64FP16Output"}) {
+          auto Name = str(GPU, Key);
+          require(!Name.empty() &&
+                      denormalModeKindName(
+                          parseDenormalFPAttributeComponent(Name)) == Name,
+                  "AMDGPU denormal mode");
+        }
+      }
       if (WaveMode) {
         flag(GPU, "wholeWave");
         flag(GPU, "initWholeWave");

@@ -620,7 +620,7 @@ cat log >&2
         path = self.capture("loads", text)
         events = list(unpack(path))
         facts = next(e["side"]["facts"] for e in events if "side" in e)
-        self.assertEqual(facts["format"], "MachineSnapshot/v12")
+        self.assertEqual(facts["format"], "MachineSnapshot/v13")
         ptr, = [reg for reg in facts["vregs"] if reg["llt"] == "p0"]
         info = ptr["pointer"]
         self.assertEqual(info, {"addressSpace": 0, "width": 64, "layoutWidth": 64,
@@ -638,7 +638,7 @@ cat log >&2
         del ptr["pointer"]
         reseal(path, events)
         run("mir", "info", path, ok=False)
-        for version in ("09", "0", "13", "10x"):
+        for version in ("09", "0", "14", "10x"):
             facts["format"] = "MachineSnapshot/v" + version
             reseal(path, events)
             run("mir", "info", path, ok=False)
@@ -658,6 +658,42 @@ cat log >&2
         reseal(path, events)
         run("mir", "info", path, ok=False)
         facts["format"] = "MachineSnapshot/v1"
+        reseal(path, events)
+        run("mir", "info", path)
+
+    def test_amdgpu_fp_mode(self):
+        path = self.capture("fp-mode", """--- |
+  target triple = "amdgpu11.00"
+  define void @test() { ret void }
+...
+---
+name: test
+machineFunctionInfo:
+  mode:
+    ieee: false
+    fp32-input-denormals: false
+    fp64-fp16-output-denormals: false
+body: |
+  bb.0:
+    SI_RETURN
+...
+""")
+        events = list(unpack(path))
+        facts = next(e["side"]["facts"] for e in events if "side" in e)
+        gpu = facts["amdgpu"]
+        self.assertIs(gpu["ieee"], False)
+        self.assertEqual([gpu["fp32Input"], gpu["fp32Output"],
+                          gpu["fp64FP16Input"], gpu["fp64FP16Output"]],
+                         ["preserve-sign", "ieee", "ieee", "preserve-sign"])
+        for bad in ("", "flushed", 1):
+            gpu["fp32Input"] = bad
+            reseal(path, events)
+            run("mir", "info", path, ok=False)
+        for key in ("ieee", "fp32Input", "fp32Output", "fp64FP16Input", "fp64FP16Output"):
+            del gpu[key]
+        reseal(path, events)
+        run("mir", "info", path, ok=False)
+        facts["format"] = "MachineSnapshot/v12"
         reseal(path, events)
         run("mir", "info", path)
 

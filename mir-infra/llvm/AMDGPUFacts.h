@@ -10,6 +10,7 @@
 #define LLVM_AMDGPUFACTS_H
 
 #include "SIMachineFunctionInfo.h"
+#include "llvm/ADT/FloatingPointMode.h"
 #include "llvm/IR/Module.h"
 #include "llvm/Support/AMDGPUAddrSpace.h"
 #include "llvm/Support/JSON.h"
@@ -36,7 +37,13 @@ inline llvm::json::Value amdgpuFacts(const llvm::MachineFunction &MF) {
         json::Object{{"reg", ST.getRegisterInfo()->getName(X.getRegister())},
                      {"mask", X.getMask()},
                      {"max", ST.getMaxWorkitemID(F, 0)}};
+  const auto Mode = Info->getMode();
   return json::Object{
+      {"ieee", bool(Mode.IEEE)},
+      {"fp32Input", denormalModeKindName(Mode.FP32Denormals.Input)},
+      {"fp32Output", denormalModeKindName(Mode.FP32Denormals.Output)},
+      {"fp64FP16Input", denormalModeKindName(Mode.FP64FP16Denormals.Input)},
+      {"fp64FP16Output", denormalModeKindName(Mode.FP64FP16Denormals.Output)},
       {"workitemX", std::move(Preload)},
       {"waveSize", ST.getWavefrontSize()},
       {"wholeWave", Info->isWholeWaveFunction()},
