@@ -593,12 +593,17 @@ gm=.lake/build/bin/gmir
 ```
 
 This checks forward refinement of a concrete expected body against the input.
-It accepts one llc RUN with a machine pass list and a plain FileCheck pipe.
-Each function needs one entry block, a matching CHECK-LABEL, an exact live-in
-anchor, contiguous CHECK-NEXT lines with literal instructions and fresh
-virtual register captures, and an explicit return. The driver imports both
-endpoints with the specified target options and checks the printed expected
-MIR with LLVM FileCheck. Both steps run again during strict replay.
+Each llc RUN supplies a machine pass list, target options and a FileCheck
+pipe. The driver checks every pipeline in order, using its own check prefixes
+(`--check-prefix` or `--check-prefixes`, default `CHECK`). Direct verification
+rejects unrecognized commands. PR discovery records unsupported pipelines and
+continues with recognized ones.
+
+Each function needs one entry block, a matching label, an exact live-in
+anchor (or the first instruction when there are no live-ins), contiguous
+`-NEXT` lines with literal instructions and fresh virtual register captures,
+and an explicit return. Strict replay recovers the ordered commands, imports
+both endpoints again and runs LLVM FileCheck on each printed expectation.
 
 The report uses `expected_mir_refines_input` and `pairCheck: not-run`.
 The theorem concerns these two bodies under the selected semantic profile.

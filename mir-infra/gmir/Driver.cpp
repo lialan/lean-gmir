@@ -613,6 +613,9 @@ struct Session {
                     readFile(o.other.native()),
                 "PR output differs from fresh compilation");
     }
+    if (!o.PR && str(obj(req), "mode") == "expectation")
+      require(o.command == "expectation" && o.run == str(obj(req), "run"),
+              "unexpected MIR expectation");
     artifact(o, "request.json", bytes(req) + "\n");
     Job.Fields["pass"] = str(obj(req), "pass");
     Job.Fields["run"] = str(obj(req), "run");
@@ -1148,10 +1151,40 @@ struct Session {
     // Derive the ordered job list from a single manifest on both paths.
     // Each child must carry the same manifest, even during strict replay.
     auto First = jobs.size() == 1 ? base.out : base.out / "run-0";
-    bool Offline = !Pull.getAsObject() &&
-                   (base.replay ? str(obj(load(First / "request.json")),
-                                      "mode") == "offline"
-                                : base.command == "offline");
+    std::string Mode = base.command;
+    if (!Pull.getAsObject() && base.replay)
+      Mode = str(obj(load(First / "request.json")), "mode");
+    if (!Pull.getAsObject() && Mode == "expectation") {
+      auto Source = base.replay ? First / "input.mir" : base.source;
+      auto Text = readFile(Source.native());
+      unsigned Count;
+      auto Runs = commands(Text, &Count);
+      require(Count && Count <= 256 && Runs.size() == Count,
+              "expected llc RUN directives");
+      require(!base.replay || Count == jobs.size(), "MIR RUN count mismatch");
+      jobs.resize(Count, base);
+      O Common;
+      for (unsigned I = 0; I < Count; ++I) {
+        auto &Job = jobs[I];
+        Job.command = "expectation";
+        Job.run = Runs[I];
+        if (!base.replay)
+          continue;
+        auto Dir = Count == 1 ? First : base.out / ("run-" + std::to_string(I));
+        auto Child = load(Dir / "request.json");
+        require(str(obj(Child), "mode") == Mode &&
+                    str(obj(Child), "run") == Job.run &&
+                    readFile((Dir / "input.mir").native()) == Text,
+                "MIR RUN replay mismatch");
+        auto &Fields = *Child.getAsObject();
+        Fields.erase("run");
+        if (!I)
+          Common = Fields;
+        else
+          require(Common == Fields, "mixed MIR proof modes");
+      }
+    }
+    bool Offline = !Pull.getAsObject() && Mode == "offline";
     if (Offline) {
       auto Dir = base.replay ? First : base.source;
       require(!fs::is_symlink(Dir / "capture.json"),
@@ -1362,11 +1395,6 @@ int mainImpl(int argc, char **argv) {
   else {
     if (!o.PR)
       o.source = fs::absolute(files[0]);
-    if (o.command == "expectation") {
-      auto Runs = commands(readFile(o.source.native()));
-      require(Runs.size() == 1, "expected one MIR pipeline");
-      o.run = Runs.front();
-    }
     if (files.size() == 2)
       o.other = fs::absolute(files[1]);
     if (o.out.empty())

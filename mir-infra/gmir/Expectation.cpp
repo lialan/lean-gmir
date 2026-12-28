@@ -40,7 +40,7 @@ static std::string expandRegisters(StringRef Text,
   return Result;
 }
 
-static A expectedBody(StringRef Name, const A &Lines) {
+static A expectedBody(StringRef Name, const A &Lines, const Strings &Prefixes) {
   A Body;
   std::map<std::string, unsigned> Registers;
   std::string Live;
@@ -55,8 +55,12 @@ static A expectedBody(StringRef Name, const A &Lines) {
                 "expected literal MIR body");
         Body.push_back(Value);
       } else if (Body.size() == 1) {
-        require(Line == "bb.0:", "expected single entry block");
-        Body.push_back("  bb.0:\n");
+        auto Block = Line;
+        unsigned Number;
+        require(Block.consume_front("bb.") && Block.consume_back(":") &&
+                    !Block.getAsInteger(10, Number),
+                "expected single entry block");
+        Body.push_back(Value);
       } else if (Line.starts_with("liveins:")) {
         require(!Label && Live.empty(), "unexpected live-ins");
         Live = Line.str();
@@ -67,24 +71,37 @@ static A expectedBody(StringRef Name, const A &Lines) {
       continue;
     }
     Line = Line.ltrim();
-    if (!Line.starts_with("CHECK"))
+    // FileCheck commits to the longest prefix before reading the suffix.
+    StringRef Prefix;
+    for (const auto &Candidate : Prefixes)
+      if (Candidate.size() > Prefix.size() && Line.starts_with(Candidate))
+        Prefix = Candidate;
+    if (Prefix.empty())
       continue;
-    if (Line.consume_front("CHECK-LABEL:")) {
+    Line = Line.drop_front(Prefix.size());
+    if (!Line.empty() && (isAlnum(Line.front()) || Line.front() == '_'))
+      continue;
+    if (Line.consume_front("-LABEL:")) {
       require(!Label && Body.size() == 2 &&
                   Line.trim() == ("name: " + Name).str(),
               "mismatched function label");
       Label = true;
       continue;
     }
-    if (Line.consume_front("CHECK:")) {
-      require(Label && !Anchor && !Live.empty() && Line.trim() == Live,
+    if (Line.consume_front(":")) {
+      require(Label && !Anchor && (Live.empty() || Line.trim() == Live),
               "expected an exact live-in anchor");
-      Body.push_back("    " + Live + "\n");
       Anchor = true;
-      continue;
+      if (!Live.empty()) {
+        Body.push_back("    " + Live + "\n");
+        continue;
+      }
+      // With no live-ins the first literal instruction is the anchor.
+      require(Line.trim() != "{{  $}}", "expected a first instruction");
+    } else {
+      require(Anchor && Line.consume_front("-NEXT:"),
+              "expected contiguous CHECK-NEXT instructions");
     }
-    require(Anchor && Line.consume_front("CHECK-NEXT:"),
-            "expected contiguous CHECK-NEXT instructions");
     Line = Line.trim();
     if (Line == "{{  $}}")
       continue;
@@ -99,61 +116,108 @@ static A expectedBody(StringRef Name, const A &Lines) {
   return Body;
 }
 
-// The expectation describes one test pipeline. Import with the exact target
-// options, without scheduling any of its passes or executing a RUN line.
-Strings prepareExpectation(const Options &Opt, StringRef Run) {
+// Parse only literal options. Rebuild both argv lists without a shell.
+// PR discovery records unsupported siblings before dispatching valid tests.
+StringRef parseExpectation(StringRef Run, Strings &Args, Strings &Prefixes) {
+  auto [Left, Right] = Run.split('|');
+  SmallVector<StringRef> Tokens;
+  Right.trim().split(Tokens, ' ', -1, false);
+  if (Tokens.empty() || Tokens.front() != "FileCheck")
+    return "unsupported FileCheck pipeline";
+  bool CheckFile = false;
+  for (unsigned I = 1; I < Tokens.size(); ++I) {
+    StringRef Token = Tokens[I];
+    if (Token == "%s" && !CheckFile) {
+      CheckFile = true;
+      continue;
+    }
+    if (!Token.consume_front("-"))
+      return "unsupported FileCheck pipeline";
+    Token.consume_front("-");
+    auto [Key, Value] = Token.split('=');
+    if (Key != "check-prefix" && Key != "check-prefixes")
+      return "unsupported FileCheck pipeline";
+    if (!Token.contains('=') && I + 1 < Tokens.size())
+      Value = Tokens[++I];
+    SmallVector<StringRef> Names;
+    Value.split(Names, ',');
+    for (StringRef Name : Names) {
+      if (Name.empty() || Name.starts_with("-") || Name == "RUN" ||
+          Name == "COM" || llvm::is_contained(Prefixes, Name) ||
+          !llvm::all_of(
+              Name, [](char C) { return isAlnum(C) || C == '-' || C == '_'; }))
+        return "invalid or duplicate FileCheck prefix";
+      Prefixes.push_back(Name.str());
+    }
+  }
+  if (!CheckFile)
+    return "unsupported FileCheck pipeline";
+  if (Prefixes.empty())
+    Prefixes.push_back("CHECK");
+
+  Tokens.clear();
+  Left.trim().split(Tokens, ' ', -1, false);
+  if (Tokens.empty() || Tokens.front() != "llc")
+    return "missing llc";
+  bool Pass = false, Source = false;
+  for (unsigned I = 1; I < Tokens.size(); ++I) {
+    StringRef Token = Tokens[I];
+    if (Token == "-o") {
+      if (++I == Tokens.size() || Tokens[I] != "-")
+        return "expected stdout";
+      continue;
+    }
+    if (Token == "%s") {
+      if (Source)
+        return "multiple inputs";
+      Source = true;
+      continue;
+    }
+    if (Token == "-verify-each" || Token == "-verify-machineinstrs")
+      continue;
+    auto [Key, Value] = Token.split('=');
+    if (Value.starts_with("\"") || Value.starts_with("'")) {
+      if (Value.size() < 2 || Value.front() != Value.back())
+        return "missing closing quote";
+      Value = Value.drop_front().drop_back();
+    }
+    if (Key == "-run-pass" || Key == "-passes") {
+      if (Pass)
+        return "multiple pass lists";
+      Pass = true;
+    } else {
+      if (Key != "-mtriple" && Key != "-mcpu" && Key != "-mattr")
+        return "unsupported MIR expectation option";
+      Args.push_back((Key + "=" + Value).str());
+    }
+    if (Value.empty() || !llvm::all_of(Value, [](char C) {
+          return isAlnum(C) || StringRef("+-_.,").contains(C);
+        }))
+      return "invalid MIR option";
+  }
+  if (!Pass || !Source)
+    return "expected MIR pass and source";
+  Args.push_back("-run-pass=none");
+  return {};
+}
+
+Strings prepareExpectation(const Options &Opt, StringRef Run,
+                           Strings &FileCheckArgs) {
   auto Input = Opt.tmp / "source.mir";
   auto Text =
       readFile((Opt.replay ? Opt.out / "input.mir" : Opt.source).native());
   save(Input, Text);
-  unsigned RunCount;
-  require(commands(Text, &RunCount) == Strings{Run.str()} && RunCount == 1,
-          "expected one llc RUN");
-  auto [Left, Right] = Run.split('|');
-  require(Right.trim() == "FileCheck %s", "unsupported FileCheck pipeline");
-  SmallVector<StringRef> Tokens;
-  Left.trim().split(Tokens, ' ', -1, false);
-  require(!Tokens.empty() && Tokens[0] == "llc", "missing llc");
-  bool Pass = false, Source = false;
-  Strings Args;
-  for (unsigned I = 1; I < Tokens.size(); ++I) {
-    StringRef Token = Tokens[I];
-    if (Token == "-o") {
-      require(++I < Tokens.size() && Tokens[I] == "-", "expected stdout");
-      continue;
-    }
-    if (Token == "%s") {
-      require(!Source, "multiple inputs");
-      Source = true;
-      continue;
-    }
-    auto [Key, Value] = Token.split('=');
-    if (Key == "-run-pass") {
-      require(!Pass, "multiple pass lists");
-      Pass = true;
-      if (Value.consume_front("\""))
-        require(Value.consume_back("\""), "missing closing quote");
-    } else {
-      require(Key == "-mtriple" || Key == "-mcpu" || Key == "-mattr",
-              "unsupported MIR expectation option");
-      Args.push_back(Token.str());
-    }
-    require(!Value.empty() &&
-                llvm::all_of(Value,
-                             [](char C) {
-                               return isAlnum(C) ||
-                                      StringRef("+-_.,").contains(C);
-                             }),
-            "invalid MIR option");
-  }
-  require(Pass && Source, "expected MIR pass and source");
-  Args.push_back("-run-pass=none");
+  Strings Args, Prefixes;
+  auto Error = parseExpectation(Run, Args, Prefixes);
+  require(Error.empty(), Error);
+  for (const auto &Prefix : Prefixes)
+    FileCheckArgs.push_back("--check-prefix=" + Prefix);
   auto File = loadMIRFile(Input.native(), "input");
   auto &Functions = *File.getAsObject()->getObject("functions");
   require(!Functions.empty(), "no MIR functions");
   for (auto &Entry : Functions) {
     auto &Fields = *Entry.second.getAsObject();
-    Fields["body"] = expectedBody(Entry.first, array(Fields, "body"));
+    Fields["body"] = expectedBody(Entry.first, array(Fields, "body"), Prefixes);
   }
   auto Expected = renderMIRFile(File, Input.native());
   if (Opt.replay)

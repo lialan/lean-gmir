@@ -403,40 +403,39 @@ V preparePullRequest(const Options &Opt, const O *Saved,
            {"hunks", std::move(Hunks)}};
     unsigned RunCount;
     auto Runs = commands(Data, &RunCount);
-    if (!MIR) {
-      size_t Recognized = Runs.size();
-      if (Recognized && Recognized < RunCount) {
-        O Gap = Test;
-        Gap["reason"] = "unhandled RUN directives";
-        Skipped.push_back(std::move(Gap));
-        ++Missing;
-      }
-    }
-    if (Runs.empty() ||
-        (MIR && (Runs.size() != 1 || RunCount != 1))) {
-      Test["reason"] = "unsupported or missing llc pipeline";
-      Skipped.push_back(std::move(Test));
+    if (Runs.empty() || Runs.size() < RunCount) {
+      O Gap = Test;
+      Gap["reason"] = Runs.empty() ? "unsupported or missing llc pipeline"
+                                   : "unhandled RUN directives";
+      Skipped.push_back(std::move(Gap));
       ++Missing;
-      continue;
     }
-    if (!MIR) {
-      for (const auto &Run : Runs) {
-        Test["run"] = Run;
+    for (const auto &Run : Runs) {
+      Test["run"] = Run;
+      if (!MIR) {
         Missing += compareIR(Base, Source.Repo, Pins, Tree, Test, Data,
                              Compilers, Inputs, Skipped, Jobs);
+        continue;
       }
-      continue;
+      Strings Args, Prefixes;
+      auto Error = parseExpectation(Run, Args, Prefixes);
+      if (!Error.empty()) {
+        O Gap = Test;
+        Gap["reason"] = Error.str();
+        Skipped.push_back(std::move(Gap));
+        ++Missing;
+        continue;
+      }
+      auto Job = Base;
+      Job.source = Opt.tmp / ("test-" + std::to_string(Jobs.size()) + ".mir");
+      save(Job.source, Data);
+      Job.command = "expectation";
+      Job.run = Run;
+      Test["scope"] = "all functions in changed MIR file";
+      Inputs.push_back(O(Test));
+      Jobs.push_back(std::move(Job));
+      require(Jobs.size() <= 256, "too many PR inputs");
     }
-    auto Job = Base;
-    Job.source = Opt.tmp / ("test-" + std::to_string(Jobs.size()) + ".mir");
-    save(Job.source, Data);
-    Job.command = "expectation";
-    Job.run = Runs.front();
-    Test["run"] = Job.run;
-    Test["scope"] = "all functions in changed MIR file";
-    Inputs.push_back(std::move(Test));
-    Jobs.push_back(std::move(Job));
-    require(Jobs.size() <= 256, "too many PR inputs");
   }
   return O{{"format", "NativePRRequest/v1"},
            {"pr", Number},

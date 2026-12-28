@@ -467,9 +467,11 @@ Run capture(const Options &o, const O &req) {
   require((mode == "offline") == !Input.Build.empty(), "mixed capture modes");
   bool CheckLog = !Input.Log.empty();
   std::string Dumps[2];
-  auto Flags = Expectation ? prepareExpectation(o, str(req, "run"))
-                           : compilerArguments(str(req, "run"),
-                                               Diff ? "none" : pass, File);
+  Strings FileCheckArgs;
+  auto Flags =
+      Expectation
+          ? prepareExpectation(o, str(req, "run"), FileCheckArgs)
+          : compilerArguments(str(req, "run"), Diff ? "none" : pass, File);
   std::set<std::string> Completed;
   if (FileDiff) {
     Completed = prepareFileDiff(o, pass, Flags, !Diff);
@@ -544,9 +546,10 @@ Run capture(const Options &o, const O &req) {
     }
     if (Expectation && I) {
       auto Tool = o.root / ".build/llvm/out/bin/FileCheck";
-      require(!execute({Tool.string(), "--match-full-lines",
-                        (o.out / "input.mir").string()},
-                       {}, Printed),
+      FileCheckArgs.insert(FileCheckArgs.begin(), Tool.string());
+      FileCheckArgs.push_back("--match-full-lines");
+      FileCheckArgs.push_back((o.out / "input.mir").string());
+      require(!execute(FileCheckArgs, {}, Printed),
               "LLVM FileCheck rejected the MIR expectation");
     }
     Context.Fields["code"] = "CAPTURE_MISMATCH";

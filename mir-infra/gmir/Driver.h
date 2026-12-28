@@ -37,7 +37,9 @@ Strings commands(StringRef Text, unsigned *RunCount = nullptr);
 Strings compilerArguments(StringRef Run, StringRef Pass, bool File);
 int runCommand(const Strings &Args, fs::path Output, fs::path Input,
                unsigned Timeout, fs::path Log, std::string &Error);
-Strings prepareExpectation(const Options &Opt, StringRef Run);
+StringRef parseExpectation(StringRef Run, Strings &Args, Strings &Prefixes);
+Strings prepareExpectation(const Options &Opt, StringRef Run,
+                           Strings &FileCheckArgs);
 V preparePullRequest(const Options &Opt, const O *Saved,
                      std::vector<Options> &Jobs);
 V request(const Options &opt);

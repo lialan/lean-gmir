@@ -25,6 +25,8 @@ base=$(commit base)
 echo changed >repo/implementation.cpp
 sed 's/exchange_inputs/renamed/g; /CHECK-NEXT/s/G_ADD/G_SUB/' "$root/expectation.mir" >"repo/$path/change.mir"
 sed -i '1s/ -run-pass/ \\\n# RUN: -run-pass/' "repo/$path/change.mir"
+# Preserve valid sibling pipelines when another RUN is unsupported.
+sed -n '1s/ -run-pass/ -passes/p; 1s/FileCheck %s/FileCheck %s --unknown/p' "$root/expectation.mir" >>"repo/$path/change.mir"
 head=$(commit head)
 git -C repo checkout -q --detach "$base"
 echo unrelated >repo/separate
@@ -49,7 +51,10 @@ chmod +x gh
 rc=0
 "$gm" verify --pr 42 --output evidence --strict-ci >result || rc=$?
 test "$rc" = 4
-grep -q '"REFUTED":1' result
+grep -q '"REFUTED":2' result
+grep -q '"UNSUPPORTED":1' result
+grep -q '"unsupportedTests":1' result
+grep -q 'unsupported FileCheck pipeline' result
 grep -q '"renamed":' result
 grep -q '"comparison":"expected_mir_refines_input"' result
 grep -q '"scope":"Function"' result
