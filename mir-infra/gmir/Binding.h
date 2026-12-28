@@ -31,6 +31,11 @@ inline bool isAssertion(StringRef Op) {
   return Op == "G_ASSERT_SEXT" || Op == "G_ASSERT_ZEXT" ||
          Op == "G_ASSERT_ALIGN";
 }
+inline bool isFixedDivision(StringRef Op) {
+  return Op == "G_SDIVFIX" || Op == "G_SDIVFIXSAT" || Op == "G_UDIVFIX" ||
+         Op == "G_UDIVFIXSAT";
+}
+std::string fixedDivisionTerm(const O &Dag);
 StringRef countKind(StringRef Op);
 bool hasPackedOutputs(const O &Dag);
 bool isModularSum(const A &Nodes);

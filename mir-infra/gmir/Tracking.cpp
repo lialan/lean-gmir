@@ -311,7 +311,7 @@ static unsigned rewriteWidth(StringRef Type, unsigned MaxWidth = 256) {
   return W;
 }
 
-[[noreturn]] static void unsupportedRewrite(StringRef Reason) {
+[[noreturn]] void unsupportedRewrite(StringRef Reason) {
   outs() << V(O{{"status", "UNSUPPORTED"}, {"reason", Reason.str()}}) << '\n';
   std::exit(3);
 }
@@ -489,7 +489,7 @@ static std::string expandLiterals(StringRef Text,
   return Result;
 }
 
-static std::string hexBits(const APInt &Bits) {
+std::string hexBits(const APInt &Bits) {
   auto Hex = toString(Bits, 16, false);
   return std::string((Bits.getBitWidth() + 3) / 4 - Hex.size(), '0') +
          StringRef(Hex).lower();
@@ -546,6 +546,11 @@ static A knownMasks(unsigned W, StringRef Pattern) {
 O inspectRewrite(const Options &Opt, const O &Binding, StringRef Inputs) {
   const auto &Dag = object(Binding, "dag");
   O Item{{"dag", O(Dag)}};
+  if (Dag.get("fixedDivision")) {
+    if (Opt.command != "check")
+      unsupportedRewrite("evaluation requires an explicit rounding choice");
+    return O{{"status", "CHECKED"}, {"dag", O(Dag)}};
+  }
   if (Dag.get("freeze")) {
     if (Opt.command != "check")
       unsupportedRewrite("evaluation requires explicit freeze choices");
@@ -1245,18 +1250,18 @@ static A lowerRewrite(const O &Function, const RewriteSide &Side,
           Args.push_back(Values.at(*Name).front());
         }
       } else {
-        require(
-            (Op == "G_SHUFFLE_VECTOR" && MO.getArray("shuffleMask") &&
-             num(MO, "operand") == 3 && !num(MO, "targetFlags")) ||
-                (Op == "G_INTRINSIC" && MO.getString("intrinsic") &&
-                 MO.getInteger("intrinsicID") && !num(MO, "targetFlags") &&
-                 num(MO, "operand") == 1) ||
-                (Op == "G_CONSTANT" && MO.getString("bits")) ||
-                (Op == "G_ICMP" && MO.getString("integerPredicate")) ||
-                (Op == "G_FCMP" && MO.getInteger("predicate")) ||
-                ((Op == "G_SEXT_INREG" || isAssertion(Op) || HasImmediate) &&
-                 MO.getString("imm")),
-            "unsupported rewrite operand " + Op);
+        require((Op == "G_SHUFFLE_VECTOR" && MO.getArray("shuffleMask") &&
+                 num(MO, "operand") == 3 && !num(MO, "targetFlags")) ||
+                    (Op == "G_INTRINSIC" && MO.getString("intrinsic") &&
+                     MO.getInteger("intrinsicID") && !num(MO, "targetFlags") &&
+                     num(MO, "operand") == 1) ||
+                    (Op == "G_CONSTANT" && MO.getString("bits")) ||
+                    (Op == "G_ICMP" && MO.getString("integerPredicate")) ||
+                    (Op == "G_FCMP" && MO.getInteger("predicate")) ||
+                    ((Op == "G_SEXT_INREG" || isAssertion(Op) || HasImmediate ||
+                      isFixedDivision(Op)) &&
+                     MO.getString("imm")),
+                "unsupported rewrite operand " + Op);
       }
     }
     V Ref(nullptr);
@@ -1330,6 +1335,18 @@ static A lowerRewrite(const O &Function, const RewriteSide &Side,
                 "duplicate definition");
         continue;
       }
+    }
+    if (isFixedDivision(Op)) {
+      unsigned Scale;
+      if (num(MI, "flags") || Result.Count != 1 || Defs.size() != 1 ||
+          Operands.size() != 4 || ArgTypes.size() != 2 || ArgTypes[0] != Out ||
+          ArgTypes[1] != Out || !obj(Operands[3]).getString("imm") ||
+          num(obj(Operands[3]), "targetFlags") ||
+          str(obj(Operands[3]), "imm").empty() ||
+          StringRef(str(obj(Operands[3]), "imm")).getAsInteger(10, Scale) ||
+          Scale > Result.Width - unsigned(StringRef(Op).starts_with("G_S")))
+        unsupportedRewrite("invalid fixed-point division");
+      Args.push_back(A{"lit", 32, hexBits(APInt(32, Scale))});
     }
     if (Result.Count > 1 || llvm::any_of(Groups, [](const V &Group) {
           return arr(Group).size() > 1;
@@ -1793,10 +1810,28 @@ O bindRewrite(const Options &Opt, StringRef Text, bool Reverse) {
              {"layout", O{{"inputs", std::move(Inputs)},
                           {"outputs", std::move(Outputs)}}}};
   }
-  auto Dag = Canonical{Nodes}.dag(Widths, Roots);
+  Canonical Graph{Nodes};
+  auto Dag = Graph.dag(Widths, Roots);
   require(array(obj(Dag), "nodes").size() <= 64, "rewrite node limit");
   (*Dag.getAsObject())["guard"] = std::move(Guard);
   O Binding{{"dag", std::move(Dag)}, {"inputs", std::move(Names)}};
+  if (llvm::any_of(Nodes, [](const V &Node) {
+        return isFixedDivision(*arr(Node)[0].getAsString());
+      })) {
+    // No unchecked dead divisions. The ordinary scalar decoder excludes
+    // trapping fixed-point operations and cannot validate this profile.
+    if (Graph.seen.size() != Nodes.size() || GFX1100 || Vector ||
+        !Rule.Conditions.empty() || Reverse)
+      unsupportedRewrite("expected an unguarded scalar fixed-point lowering");
+    for (const auto &Side : Rule.Sides)
+      for (const auto &[Name, Type] : Side.Types)
+        if (!Type.starts_with("i") && !Type.starts_with("s"))
+          unsupportedRewrite("non-integer fixed-point operand");
+    auto &Fixed = *Binding.getObject("dag");
+    Fixed["fixedDivision"] = true;
+    fixedDivisionTerm(Fixed);
+    return Binding;
+  }
   if (Vector || Buffer || !PointerInputs.empty() || !PointerOutputs.empty()) {
     O Layout{{"inputs", std::move(Inputs)}, {"outputs", std::move(Outputs)}};
     if (!PointerInputs.empty() || !PointerOutputs.empty()) {

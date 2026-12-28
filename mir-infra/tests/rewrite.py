@@ -89,6 +89,53 @@ def tamper(original, path, replacement):
     assert "REPLAY_REJECTED" in run("replay", "--strict", bad, code=2)
 
 
+def fixed_inputs():
+    signed = (examples / "sdivfix.mir").read_text()
+    short = (examples / "sdivfix16.mir").read_text()
+    sext = (examples / "sdivfix-sext.mir").read_text()
+    constant = (examples / "sdivfix-constant.mir").read_text()
+    unsigned = (examples / "udivfixsat.mir").read_text().replace("i32", "i8").replace("i64", "i16")
+    plain = unsigned.replace("G_UDIVFIXSAT", "G_UDIVFIX").replace("G_TRUNC_USAT_U", "G_TRUNC")
+    small = plain.replace(" 8\n", " 3\n").replace("%x", "%v").replace("inputs %v", "inputs %x")
+    mask = "%v:_(i8) = G_AND %x, i8 31\n"
+    small = small.replace("\n", "\n" + mask, 1).replace("=>\n", "=>\n" + mask)
+    Path("small-quotient.mir").write_text(small)
+    clamped = short.replace("G_TRUNC_SSAT_S %floor", "G_TRUNC %bounded").replace(
+        "%r:_(i16) = G_TRUNC", """%low:_(i1) = G_ICMP intpred(slt), %floor, i32 32767
+%upper:_(i32) = G_SELECT %low, %floor, i32 32767
+%high:_(i1) = G_ICMP intpred(sgt), %upper, i32 -32768
+%bounded:_(i32) = G_SELECT %high, %upper, i32 -32768
+%r:_(i16) = G_TRUNC""")
+    Path("signed-clamp.mir").write_text(clamped)
+    capped = unsigned.replace("%r:_(i8) = G_TRUNC_USAT_U %q", """%low:_(i1) = G_ICMP intpred(ult), %q, i16 255
+%bounded:_(i16) = G_SELECT %low, %q, i16 255
+%r:_(i8) = G_TRUNC %bounded""")
+    Path("unsigned-clamp.mir").write_text(capped)
+    zero = short.replace("%x, %y, 15", "%x, %y, 0").replace(
+        "%n:_(i32) = G_SHL %a, i32 15\n", "").replace("%n,", "%a,").replace(
+        "%rem:_(i32) = G_SREM %a, %b",
+        "%prod:_(i32) = G_MUL %q, %b\n%rem:_(i32) = G_SUB %a, %prod")
+    Path("zero-expanded.mir").write_text(zero)
+    bad = Path("bad-quotient.mir")
+    for text in (plain, small.replace("i8 31", "i8 32"),
+                 short.replace("DIVFIXSAT", "DIVFIX").replace("G_TRUNC_SSAT_S", "G_TRUNC"),
+                 signed.replace("8388607", "16777215"), sext.replace("%x, 16", "%x, 24"),
+                 constant.replace("i32 768", "i32 -256").replace("i32 3", "i32 -1")):
+        bad.write_text(text)
+        result = run("prove", bad, "--certificate", "bad-quotient.cert", code=3)
+        assert "unspecified-result" in result["reason"] and not Path("bad-quotient.cert").exists(), result
+    for text in (short.replace("i32", "i31"), short.replace("G_SEXT", "G_ZEXT"),
+                 unsigned.replace("i16", "i15"), unsigned.replace("G_TRUNC_USAT_U", "G_TRUNC"),
+                 signed.replace("i64 8", "i64 7"), signed.replace("intpred(slt)", "intpred(sgt)"),
+                 signed.replace("G_SDIV %n", "exact G_SDIV %n"),
+                 signed.replace("G_SREM %n, %b", "G_SREM %b, %n"),
+                 zero.replace("G_MUL %q, %b", "G_MUL %q, %a"),
+                 clamped.replace("-32768", "-32767"), capped.replace("ult", "slt"),
+                 constant.replace("i32 768", "i32 769"), constant.replace("i32 3", "i32 4")):
+        bad.write_text(text)
+        assert run("check", bad, code=3)["status"] == "UNSUPPORTED", text
+
+
 def pointer_inputs():
     result = run("eval", examples / "ptr.mir", "--inputs", examples / "ptr-inputs.json")
     assert result["outputs"] == [["0000000000001010"] * 2, ["poison", "0000000000001014"]]
@@ -242,6 +289,7 @@ ret %e
 if sys.argv[1] == "prove":
     import_tracking()
     check_inputs()
+    fixed_inputs()
     pointer_inputs()
     buffer_inputs()
     vector_inputs()
@@ -272,7 +320,8 @@ if sys.argv[1] == "prove":
 def check_case(case):
     name, slot, witness = case
     source = Path(name + ".mir")
-    if name not in ("added", "bad-mask", "changed", "reverse", "mixed-nan", "merged", "wrong-sign",
+    if name not in ("small-quotient", "signed-clamp", "unsigned-clamp", "zero-expanded",
+                    "added", "bad-mask", "changed", "reverse", "mixed-nan", "merged", "wrong-sign",
                     "guard", "dynamic", "flipped", "pack", "swapped", "tracked", "wrong-byte",
                     "bad-exp", "bad-scale", "bad-slot", "wrong-lane", "split-choice"):
         source = examples / source
@@ -287,6 +336,10 @@ def check_case(case):
     assert result["status"] == ("REFUTED" if witness else "PROVED"), result
     assert result["scope"] == "Rewrite" and result["direction"] == "new_refines_old"
     assert result.get("output") == slot and result.get("witness") == witness, result
+    if name in ("sdivfix", "sdivfix-zero", "sdivfix-constant", "sdivfix-sext", "udivfix-zero", "small-quotient"):
+        assert "Both " in json.loads(cert.read_bytes())["claim"]
+    if name in ("signed-clamp", "unsigned-clamp"):
+        assert "Clamp " in json.loads(cert.read_bytes())["claim"]
     if name == "split-choice":
         assert result["indices"] == [0, 1]
     if name == "wrong-lane":
@@ -297,6 +350,17 @@ def check_case(case):
 
 
 cases = [
+    ("sdivfix", None, None),
+    ("sdivfix-zero", None, None),
+    ("sdivfix16", None, None),
+    ("sdivfix-sext", None, None),
+    ("sdivfix-constant", None, None),
+    ("udivfix-zero", None, None),
+    ("udivfixsat", None, None),
+    ("small-quotient", None, None),
+    ("signed-clamp", None, None),
+    ("unsigned-clamp", None, None),
+    ("zero-expanded", None, None),
     ("freeze-lanes", None, None),
     ("freeze-trunc", None, None),
     ("freeze-shuffle", None, None),
@@ -341,6 +405,8 @@ cases = [
 with ThreadPoolExecutor(max_workers=5) as pool:
     list(pool.map(check_case, cases))
 if sys.argv[1] == "replay":
+    tamper(Path("sdivfix.cert"), ["binding", "dag", "nodes", 1, 2, 2, 2], "00000007")
+    tamper(Path("sdivfix.cert"), ["claim"], json.loads(Path("sdivfix16.cert").read_bytes())["claim"])
     tamper(Path("freeze-shuffle.cert"), ["binding", "dag", "outputs", 1, 1, 1], 1)
     tamper(Path("freeze-trunc.cert"), ["binding", "dag", "low"], 31)
     tamper(Path("split-choice.cert"), ["result", "indices"], [0])

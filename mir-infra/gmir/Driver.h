@@ -1,6 +1,9 @@
 #pragma once
 #include "Binding.h"
 #include <filesystem>
+namespace llvm {
+class APInt;
+} // namespace llvm
 namespace mir {
 namespace fs = std::filesystem;
 using Strings = std::vector<std::string>;
@@ -27,6 +30,8 @@ struct Options {
   bool Total = false;
   bool forward = false, replay = false, diffOnly = false, strict = false;
 };
+std::string hexBits(const APInt &Bits);
+[[noreturn]] void unsupportedRewrite(StringRef Reason);
 O inspectRewrite(const Options &Opt, const O &Binding, StringRef Inputs);
 O bindRewrite(const Options &Opt, StringRef Text, bool Reverse = false);
 int analyzeTracking(const Options &Opt, ArrayRef<char *> Args);

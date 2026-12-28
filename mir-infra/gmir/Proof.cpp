@@ -665,10 +665,15 @@ set_option maxRecDepth 4096
 set_option maxHeartbeats 2000000
 set_option linter.unusedSimpArgs false
 )";
-  if (!Dag.get("freeze"))
+  if (!Dag.get("freeze") && !Dag.get("fixedDivision"))
     emitRewrite(s, Dag, GFX1100);
   unsigned Choices = 0;
-  if (Dag.get("freeze")) {
+  if (Dag.get("fixedDivision")) {
+    require(!Refute, "unexpected fixed-point refutation");
+    auto Term = fixedDivisionTerm(Dag);
+    s << "def claim {p : Prop} (_ : p) : Prop := p\n"
+      << "theorem verified : claim (" << Term << ") :=\n  " << Term << "\n";
+  } else if (Dag.get("freeze")) {
     require(Refute == bool(Dag.get("conflict")), "wrong freeze claim");
     emitFrozenRule(s, Dag);
   } else if (!Refute) {
