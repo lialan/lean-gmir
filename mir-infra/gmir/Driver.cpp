@@ -983,8 +983,17 @@ struct Session {
         }
         if (!flag(obj(req), "forward")) {
           O reverse = b;
-          if (kind == "Memory" && object(b, "memory").getString("model") ==
-                                      "aarch64-neon-interleave") {
+          if (b.getString("fixExtensions") == "paired" ||
+              b.getString("fixChoices") == "paired") {
+            // Target coins and source witnesses are directional. Rebuild the
+            // whole choice program, which uses no matched regions or cuts.
+            O ReverseLocation;
+            auto Back = bindGMIR({p.identity, p.now, p.old}, analysis,
+                                 ReverseLocation, Profile, FileDiff);
+            reverse = std::move(*Back.getAsObject());
+          } else if (kind == "Memory" &&
+                     object(b, "memory").getString("model") ==
+                         "aarch64-neon-interleave") {
             (*reverse.getObject("dag"))["reverse"] = true;
           } else if (kind != "Control") {
             auto &e = *reverse.getArray("effects");
@@ -1031,15 +1040,22 @@ struct Session {
             }
           }
           O rev{{"direction", "old_refines_new"}};
-          auto back = prove(reverse, rev, i, true);
-          rev["status"] = back;
+          std::string ReverseStatus;
+          if (reverse.getString("kind") == kind) {
+            ReverseStatus = prove(reverse, rev, i, true);
+          } else {
+            ReverseStatus = "UNKNOWN";
+            rev["reason"] = reverse.getString("reason").value_or(
+                "unresolved reverse choice binding");
+          }
+          rev["status"] = ReverseStatus;
           row["forwardStatus"] = status;
           row["reverse"] = std::move(rev);
           row["direction"] = "both";
           row["comparison"] = "equivalence";
-          if (back == "REFUTED" || status == "REFUTED")
+          if (ReverseStatus == "REFUTED" || status == "REFUTED")
             status = "REFUTED";
-          else if (back != "PROVED" || status != "PROVED")
+          else if (ReverseStatus != "PROVED" || status != "PROVED")
             status = "UNKNOWN";
           row["conclusion"] = o.Total ? "total_on_admissible_inputs"
                               : status == "PROVED"  ? "behavioral_equivalence"

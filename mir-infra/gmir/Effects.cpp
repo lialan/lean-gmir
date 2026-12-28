@@ -269,7 +269,9 @@ namespace {
 // its own witness. Never select two different high words for a shared site.
 struct ReturnedExtension {
   const A *Site;
-  unsigned Slot, Location;
+  unsigned Slot, Location, ReturnWidth;
+  const A *Outer = nullptr;
+  SmallVector<StringRef, 2> Assertions;
 };
 } // namespace
 static SmallVector<ReturnedExtension> returnedExtensions(const O &Stream) {
@@ -286,24 +288,49 @@ static SmallVector<ReturnedExtension> returnedExtensions(const O &Stream) {
     unsigned Loc = num(Stream, "location");
     Live.emplace(Loc, std::make_pair(0, Loc));
   }
-  for (const auto &Item : llvm::reverse(array(Stream, "insts"))) {
+  const auto &Code = array(Stream, "insts");
+  std::set<const A *> Seen;
+  for (const auto &Item : llvm::reverse(Code)) {
     const auto &MI = arr(Item);
     auto It = Live.find(integer(MI[2]));
-    if (MI[3] == "G_ANYEXT" && It == Live.end())
-      return {};
     if (It == Live.end())
       continue;
     auto Output = It->second;
     Live.erase(It);
-    if (MI[3] == "G_ANYEXT")
-      Sites.push_back({&MI, Output.first, Output.second});
-    else if (MI[3] == "COPY" &&
-             !Live.emplace(integer(arr(arr(MI[4])[0])[2]), Output).second)
+    if (MI[3] == "COPY" &&
+        !Live.emplace(integer(arr(arr(MI[4])[0])[2]), Output).second)
       return {};
+    if (MI[3] != "G_ANYEXT")
+      continue;
+    // Follow SSA reads through nested extensions. A shared choice cannot
+    // take independent witnesses from two different observations.
+    ReturnedExtension Site{&MI, Output.first, Output.second, integer(MI[1])};
+    const A *Def = &MI;
+    while (true) {
+      if ((*Def)[3] == "G_ANYEXT") {
+        if (!Seen.insert(Def).second)
+          return {};
+        Site.Site = Def;
+        Sites.push_back(Site);
+        Site.Outer = Def;
+        Site.Assertions.clear();
+      } else if (isAssertion((*Def)[3].getAsString()->split(':').first)) {
+        Site.Assertions.push_back(*(*Def)[3].getAsString());
+      } else if ((*Def)[3] != "COPY") {
+        break;
+      }
+      unsigned Src = integer(arr(arr((*Def)[4])[0])[2]);
+      if (Src >= integer((*Def)[2]) || Src >= Code.size())
+        break;
+      Def = &arr(Code[Src]);
+      if ((*Def)[2] != Src)
+        return {};
+    }
   }
-  if (!Live.empty())
+  if (!Live.empty() || llvm::any_of(Code, [&](const V &Item) {
+        return arr(Item)[3] == "G_ANYEXT" && !Seen.count(&arr(Item));
+      }))
     return {};
-  std::reverse(Sites.begin(), Sites.end());
   return Sites;
 }
 // A widened result can supply all the bits of a returned ANYEXT. The
@@ -338,6 +365,29 @@ static void emitChoicePlan(raw_ostream &S, const O &Binding, unsigned Kill) {
   } else {
     S << "def target := after.map fun i => (ChoiceInst.det i, 0)\n";
   }
+  // Work from each returned word down to its narrowest source. Each
+  // intermediate witness is a truncation of the same target word. Replay
+  // intervening assertions on that witness, preserving their poison.
+  std::map<const A *, V> LowBits;
+  for (const auto &Site : Sites) {
+    const auto &Root = arr(Outputs[Site.Slot]);
+    V Ref = Site.Outer ? LowBits.at(Site.Outer) : Root[0];
+    auto Operand = [&](StringRef Op, unsigned Index) -> V {
+      const auto &Node = arr(Nodes[integer(arr(Ref)[1])]);
+      require(Node[0] == Op, "missing extension candidate");
+      return arr(Node[2])[Index];
+    };
+    for (unsigned I = 0; I < Site.Assertions.size(); ++I)
+      Ref = Operand("require", 1);
+    LowBits.emplace(Site.Site, Operand("G_ZEXT", 0));
+    if (Site.Outer) {
+      A Width{(*Site.Site)[1]};
+      V Witness = appendScalar(Nodes, "G_TRUNC", Width, A{Root[1]});
+      for (StringRef Op : llvm::reverse(Site.Assertions))
+        Witness = appendScalar(Nodes, Op, Width, A{Witness});
+      LowBits.at(Site.Outer) = std::move(Witness);
+    }
+  }
   // planRule orders obligations by source instruction. A pick before
   // a returned extension must establish definedness before the low bits.
   unsigned Pick = Widths.size();
@@ -358,12 +408,12 @@ static void emitChoicePlan(raw_ostream &S, const O &Binding, unsigned Kill) {
           Sites, [&](const auto &Site) { return Site.Site == &MI; });
       require(It != Sites.end(), "missing returned extension");
       const auto &Root = arr(Outputs[It->Slot]);
-      const auto &Extension = arr(Nodes[integer(arr(Root[0])[1])]);
-      require(Extension[0] == "G_ZEXT", "missing extension candidate");
-      V Low = arr(Extension[2])[0];
+      V Witness = Root[1];
+      if (It->Outer)
+        Witness = appendScalar(Nodes, "G_TRUNC", A{MI[1]}, A{Witness});
       auto Trunc =
-          appendScalar(Nodes, "G_TRUNC", A{arr(arr(MI[4])[0])[1]}, A{Root[1]});
-      Claims.push_back(A{Low, Trunc});
+          appendScalar(Nodes, "G_TRUNC", A{arr(arr(MI[4])[0])[1]}, A{Witness});
+      Claims.push_back(A{LowBits.at(&MI), Trunc});
     }
   }
   // Only a planned extension takes the target word as its witness.
@@ -388,10 +438,16 @@ static void emitChoicePlan(raw_ostream &S, const O &Binding, unsigned Kill) {
   emitInputs(S, obj(Plan), Widths);
   S << "def post : Rel := {kill := 2^" << Kill << " - 1}\n"
     << "def plan : ChoiceInst → Option Planned\n";
-  for (const auto &[Site, Slot, Location] : Sites)
-    S << "  | .anyext v w " << (*Site)[2] << " r => some (.anyext v w "
-      << (*Site)[2] << " r (symExec after (fun _ j => .input j) w " << Location
-      << ") 0)\n";
+  for (const auto &Site : Sites) {
+    S << "  | .anyext v w " << (*Site.Site)[2] << " r => some (.anyext v w "
+      << (*Site.Site)[2] << " r ";
+    if (Site.Outer)
+      S << "(.resize false (symExec after (fun _ j => .input j) "
+        << Site.ReturnWidth << " " << Site.Location << "))";
+    else
+      S << "(symExec after (fun _ j => .input j) w " << Site.Location << ")";
+    S << " 0)\n";
+  }
   if (Picks) {
     unsigned I = 0;
     for (const auto &Item : array(Old, "insts")) {

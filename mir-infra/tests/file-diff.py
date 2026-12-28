@@ -105,6 +105,7 @@ def prove():
     check_masked_change(before, after)
     check_return_extension()
     check_signed_extension()
+    check_extension_chain()
 
 
 def check_return_extension():
@@ -165,6 +166,44 @@ body: |
         (_, _), (narrow, wide) = reverse["witness"]
         assert narrow == ["returns", "RET_ReallyLR", [0]]
         assert wide == ["returns", "RET_ReallyLR", [1 << 16]]
+
+
+def check_extension_chain():
+    before, after = Path("nested-before.mir"), Path("nested-after.mir")
+    body = """--- |
+  target triple = "aarch64"
+  define i64 @nested(i8 %x) { ret i64 0 }
+...
+---
+name: nested
+tracksRegLiveness: true
+body: |
+  bb.0:
+    liveins: $b0
+    %0:_(i8) = COPY $b0
+    %1:_(i16) = G_ANYEXT %0
+    %2:_(i32) = G_ANYEXT %1
+    %3:_(i64) = G_ANYEXT %2
+    $x0 = COPY %3
+    RET_ReallyLR implicit $x0
+...
+"""
+    before.write_text(body)
+    after.write_text(body[:body.index("    %1:")] +
+                     "    %3:_(i64) = G_ANYEXT %0\n" + body[body.index("    $x0 ="):])
+    report = check(GMIR, "diff", before, after, "--strict-ci", "--output", "chains")
+    row = report["runs"][0]["functions"]["nested"]
+    assert row["basis"] == "two-function-theorems"
+    assert row["forwardStatus"] == row["reverse"]["status"] == "PROVED"
+    claim = (Path("chains") / row["claim"]).read_text()
+    assert claim.count("(.resize false (symExec after") == 2
+    assert "ChoicesSim.planned" in claim and "theorem programVerified" in claim
+
+
+def check_chain_tampering():
+    claim = Path("chains/claim-0.lean")
+    changed = claim.read_bytes().replace(b"(.resize false (symExec after", b"(.resize true (symExec after")
+    reject_change("chains", claim, changed, b"claim rejected")
 
 
 def check_masked_change(before, after):
@@ -238,4 +277,6 @@ if __name__ == "__main__":
         binding = Path("signed/binding-0.json")
         changed = binding.read_bytes().replace(b'"fixExtensions":"sign"', b'"fixExtensions":"zero"')
         reject_change("signed", binding, changed, b"mismatched binding-0.json")
+        replay("chains", "PROVED")
+        check_chain_tampering()
         check_tampering()
