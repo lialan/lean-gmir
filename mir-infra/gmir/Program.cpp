@@ -575,7 +575,9 @@ void emitInstruction(raw_ostream &s, const A &mi) {
   s << "⟨" << w << "," << dst << ",";
   // Inside the selected source program the read extracts its operand.
   // WaveRead.observe selects the entry from the complete input wave.
-  if (op == "llvm.amdgcn.readfirstlane" || op == "llvm.amdgcn.readlane") {
+  // Binding checks uniformity before allowing READANYLANE here.
+  if (op == "llvm.amdgcn.readfirstlane" || op == "llvm.amdgcn.readlane" ||
+      op == "G_AMDGPU_READANYLANE") {
     s << ".input " << arr(arr(mi[4])[0])[2] << "⟩";
     return;
   }

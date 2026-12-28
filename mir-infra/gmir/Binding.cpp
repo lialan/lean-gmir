@@ -505,6 +505,7 @@ struct Scalar {
       return IEEERegisters.count(R) || (RawFP.count(R) && width.at(R) != 16);
     };
     std::set<unsigned> Broadcast, Constants, NumericBounds, Canonicalized;
+    std::set<unsigned> Uniform;
     unsigned Loaded = 0;
     bool SawStore = false;
     if (g.nodes.size() > 16384 || g.nodes.size() < 2)
@@ -692,7 +693,8 @@ struct Scalar {
       // A lane-local program cannot justify collapsing a varying value
       // into a scalar register. Check every result, including physical
       // writes. The wave model checks explicit lane reads separately.
-      if ((BankSelection && !old) || HasVCC) {
+      bool ReadAny = n.op == "G_AMDGPU_READANYLANE";
+      if ((BankSelection && !old) || HasVCC || ReadAny) {
         bool ScalarDef = false, VectorUse = false;
         for (const auto &Operand : a) {
           const auto &Op = obj(Operand);
@@ -711,7 +713,7 @@ struct Scalar {
           else
             VectorUse |= Bank == "VGPR" || Bank == "VCC";
         }
-        if (ScalarDef && VectorUse && !Lane)
+        if (ScalarDef && VectorUse && !Lane && !ReadAny)
           return fail("lane-varying input to scalar bank");
       }
       if (Site) {
@@ -1078,6 +1080,19 @@ struct Scalar {
         ScalarInputs.emplace(d, str(x, "phys"));
       if (Wave && n.constant)
         Constants.insert(d);
+      // READANYLANE permits any active lane. Only project the operand at
+      // the common wave selector when all active lanes agree. Seed this
+      // fact from scalar live-ins and constants, never from a bank alone.
+      if (Wave && Banked && (ScalarInputs.count(d) || n.constant))
+        Uniform.insert(d);
+      if (ReadAny) {
+        auto Src = x.getInteger("vreg");
+        if (!Wave || !Banked || !ReadsFrom.empty() || !Src ||
+            !Uniform.count(*Src) || Banks.at(*Src) != "VGPR" ||
+            Banks.at(d) != "SGPR" || w != 32 || Count != 1 ||
+            !IntegerOperands.count(d) || !IntegerOperands.count(*Src))
+          return fail("requires uniform VGPR word before wave read");
+      }
       // All post-read arithmetic must commute with broadcasting the
       // selected lane. Never substitute the consumer's local VGPR.
       if (WaveTransfer) {
@@ -1532,7 +1547,7 @@ struct Scalar {
              Extend = n.op == "G_ZEXT" || n.op == "G_SEXT" ||
                       (LoadChoice && n.op == "G_ANYEXT");
         bool compare = n.op == "G_ICMP", select = n.op == "G_SELECT",
-             copy = n.op == "COPY";
+             Copy = n.op == "COPY" || ReadAny;
         bool shift = shifts.count(n.op),
              inreg = n.op == "G_SEXT_INREG" || isAssertion(n.op),
              funnel = n.op == "G_FSHL" || n.op == "G_FSHR",
@@ -1571,11 +1586,11 @@ struct Scalar {
              (n.op == "G_ASSERT_ALIGN" ? Log2_64(bits) > w : bits >= w)))
           return fail("in-register width");
         if (!(compare || select || funnel || extract || shift || inreg ||
-              copy || Truncate || Extend || Median || Sign || CopySign ||
+              Copy || Truncate || Extend || Median || Sign || CopySign ||
               Scale || Bound || Canon || Div || BitCount || Reverse ||
               n.op == "G_PTR_ADD" || binary.count(n.op)) ||
             a.size() != (compare || select || funnel || extract || Median ? 4
-                         : Truncate || Extend || copy || Sign || BitCount ||
+                         : Truncate || Extend || Copy || Sign || BitCount ||
                                  Reverse || Canon
                              ? 2
                              : 3) ||
@@ -1642,6 +1657,12 @@ struct Scalar {
           for (unsigned K = 0; K < Count; ++K)
             Arguments[K].push_back(N == 1 ? Value : arr(arr(Value)[1])[K]);
         }
+        if (Wave && Banked && Count == 1 &&
+            (Copy || Truncate || Extend || binary.count(n.op)) &&
+            llvm::all_of(ArrayRef<V>(a).drop_front(), [&](const V &Arg) {
+              return Uniform.count(num(obj(Arg), "vreg"));
+            }))
+          Uniform.insert(d);
         auto &args = Arguments.front();
         if (Canon)
           Canonicalized.insert(d);
@@ -1693,7 +1714,7 @@ struct Scalar {
           // its quotient is unused or only another lane is returned.
           if (Div)
             recordDivision(old, n.op, w, Args);
-          Lanes.push_back(copy || Canon ? Args[0]
+          Lanes.push_back(Copy || Canon ? Args[0]
                                         : appendScalar(nodes, op, A{w}, Args));
         }
         ref = Count == 1 ? Lanes[0] : V(A{"lanes", std::move(Lanes)});

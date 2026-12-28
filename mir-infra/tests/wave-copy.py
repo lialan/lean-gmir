@@ -5,7 +5,26 @@ import subprocess
 import sys
 
 
+def read_any(name, after):
+    varying = name == "any_varying"
+    reg = "$vgpr0" if varying else "$sgpr0"
+    bank = "vgpr" if varying else "sgpr"
+    op = "G_SUB" if after and name == "any_changed" else "G_ADD"
+    lines = [f"liveins: {reg}, $sgpr1", f"%0:{bank}(i32) = COPY {reg}",
+             "%1:sgpr(i32) = COPY $sgpr1", "%2:vgpr(i32) = COPY %0(i32)",
+             "%3:vgpr(i32) = COPY %1(i32)", f"%4:vgpr(i32) = {op} %2, %3"]
+    if after:
+        lines += ["%5:sgpr(i32) = G_AMDGPU_READANYLANE %4", "%6:vgpr(i32) = COPY %5(i32)"]
+    src = "%6" if after else "%4"
+    lines += [f"%7:sgpr(i32) = G_INTRINSIC_CONVERGENT intrinsic(@llvm.amdgcn.readfirstlane), {src}(i32)",
+              "$sgpr0 = COPY %7(i32)", "SI_RETURN_TO_EPILOG implicit $sgpr0"]
+    props = "legalized: true\nregBankSelected: true\n" if name != "any_unbanked" else ""
+    return f"---\nname: {name}\n{props}body: |\n  bb.0:\n    " + "\n    ".join(lines) + "\n...\n"
+
+
 def body(name, copy=False, last="%0"):
+    if name.startswith("any_"):
+        return read_any(name, copy)
     lines = ["liveins: $vgpr0, $vgpr1", "%0:vgpr(i32) = COPY $vgpr0",
              "%1:vgpr(i32) = COPY $vgpr1"]
     if name.startswith("packed"):
@@ -50,7 +69,8 @@ gm = ".lake/build/bin/gmir"
 out = Path("wave-copy")
 if sys.argv[1] == "prove":
     cases = {"interleaved": "%0", "wrong_last": "%1", "clobbered": "$sgpr0", "broadcast": "%2",
-             "large": "%0", "packed": "%7", "packed_wrong": "%8", "wide_shift": "%16"}
+             "large": "%0", "packed": "%7", "packed_wrong": "%8", "wide_shift": "%16",
+             "any_uniform": None, "any_changed": None, "any_varying": None, "any_unbanked": None}
     header = '--- |\n  target triple = "amdgcn-amd-amdhsa"\n'
     header += "".join(f"  define void @{name}() #0 {{ ret void }}\n" for name in cases)
     header += '  attributes #0 = { "target-cpu"="gfx1100" }\n...\n'
@@ -61,6 +81,19 @@ if sys.argv[1] == "prove":
                             stdout=subprocess.PIPE)
     assert result.returncode == 4, result.stdout
     rows = json.loads(result.stdout)["runs"][0]["functions"]
+    for name in ("any_varying", "any_unbanked"):
+        row = rows[name]
+        assert row["status"] == "UNSUPPORTED", row
+        assert row["reason"] == "requires uniform VGPR word before wave read", row
+    for name, status in (("any_uniform", "PROVED"), ("any_changed", "REFUTED")):
+        row = rows[name]
+        assert row["scope"] == "Function" and row["status"] == status, row
+        assert row["direction"] == "new_refines_old" and row["theorem"] == "programVerified"
+        assert row["wave"]["selectors"] == [None]
+        binding = json.loads((out / f"binding-{row['index']}.json").read_bytes())
+        assert "G_AMDGPU_READANYLANE" in [mi[3] for mi in binding["programs"][1]["insts"]]
+    (a, b), outputs = rows["any_changed"]["witness"]
+    assert outputs == [[(a + b) % 2**32, (a - b) % 2**32]]
     good = rows["interleaved"]
     assert good["status"] == "PROVED" and good["theorem"] == "programVerified"
     assert good["wave"]["selectors"] == [None] * 5
@@ -87,4 +120,4 @@ if sys.argv[1] == "prove":
 else:
     result = json.loads(subprocess.check_output([gm, "replay", "--strict", "--evidence", out]))
     assert result["status"] == "ACCEPTED" and result["libraryChecks"] == 1
-    assert result["summary"]["proven"] == 3 and result["summary"]["refuted"] == 3
+    assert result["summary"]["proven"] == 4 and result["summary"]["refuted"] == 4
