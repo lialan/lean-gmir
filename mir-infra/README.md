@@ -594,6 +594,13 @@ importer reads their MIR at the reported stops. A comparison of two stages
 of the patched compiler is labeled separately. A missing main endpoint
 remains unsupported. An unchanged pair supplies no Lean proof.
 
+Use `--equiv` with `verify --pr` or `verify --mir-checks` to require
+both directions for each changed function. The report keeps
+`forwardStatus` and the reverse result, including any counterexample.
+A refutation in either direction refutes equivalence. A missing reverse
+proof prevents an equivalence claim. Strict replay reconstructs both
+directions. This option is incompatible with `--diff-only` and `--forward`.
+
 Retain `native-llvm.git` and `native-tools` under `GMIR_CACHE` (default
 `.build` for PRs). Strict replay rederives the patch and endpoints with these
 local objects and binaries. It needs neither a live API nor a new build.

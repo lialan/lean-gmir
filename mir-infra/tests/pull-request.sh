@@ -69,6 +69,25 @@ reject() {
   if "$gm" "$@" >out 2>err; then exit 1; fi
   grep -Fq -- "$reason" err
 }
+reject '--equiv requires' verify --pr 42 --equiv --diff-only
+reject '--equiv requires' verify --pr 42 --equiv --forward
+# Removing nuw admits an additional defined result on overflow. Only the
+# reverse direction has a counterexample.
+(
+  git -C repo checkout -q --detach "$head"
+  sed 's/= G_ADD %0/= nuw G_ADD %0/' "$root/expectation.mir" >"repo/$path/change.mir"
+  head=$(commit overflow)
+  git -C repo checkout -q --detach "$main"
+  rc=0
+  "$gm" verify --pr 45 --equiv --strict-ci --output equiv >both || rc=$?
+  test "$rc" = 4
+  grep -q '"REFUTED":1' both
+  grep -q '"forwardStatus":"PROVED"' both
+  grep -q '"direction":"both"' both
+  grep -q '"direction":"old_refines_new"' both
+  grep -Fq '"witness":[[4294967295,4294967295],[[4294967294,null]]]' both
+  grep -q '"equivalence":true' equiv/request.json
+)
 # Trusted builds compare compiler outputs independently of FileCheck text.
 "$gm" verify --pr 42 --base-llc "$llc" --head-llc "$llc" --output comparison >review
 grep -q '"format":"NativeReview/v1"' review
@@ -144,6 +163,13 @@ chmod +x gh
 "$gm" replay --strict --evidence evidence >accepted
 grep -q '"status":"ACCEPTED"' accepted
 grep -q '"libraryChecks":1' accepted
+"$gm" replay --strict --evidence equiv >accepted
+grep -q '"status":"ACCEPTED"' accepted
+grep -q '"refuted":1' accepted
+# A valid forward-only request cannot stand in for the reverse proof.
+sed 's/v7/v6/;s/"forward":false/"forward":true/' equiv/run-0/request.json >forged
+mv forged equiv/run-0/request.json
+reject 'comparison child request mismatch' replay --strict --evidence equiv
 "$gm" replay --strict --evidence comparison --base-llc "$llc" --head-llc "$llc" >accepted
 grep -q '"status":"ACCEPTED"' accepted
 reject 'supply --pr-tools' replay --strict --evidence pinned

@@ -1043,6 +1043,24 @@ struct Session {
       if (Profile != "auto")
         row["requestedProfile"] = Profile.str();
       std::string status = kind;
+      auto RecordReverse = [&](O Reverse, const std::string &ReverseStatus) {
+        Reverse["status"] = ReverseStatus;
+        row["forwardStatus"] = status;
+        row["reverse"] = std::move(Reverse);
+        row["direction"] = "both";
+        row["comparison"] = "equivalence";
+        if (ReverseStatus == "REFUTED" || status == "REFUTED")
+          status = "REFUTED";
+        else if (ReverseStatus != "PROVED" || status != "PROVED")
+          status = "UNKNOWN";
+        row["conclusion"] = o.Total               ? "total_on_admissible_inputs"
+                            : status == "PROVED"  ? "behavioral_equivalence"
+                            : status == "REFUTED" ? "counterexample"
+                                                  : "unresolved";
+        row["basis"] = status == "PROVED"    ? "two-function-theorems"
+                       : status == "REFUTED" ? "function-refutation"
+                                             : "incomplete";
+      };
       if (o.diffOnly)
         status = "GMIR_CHANGE";
       else if (o.Total &&
@@ -1080,6 +1098,25 @@ struct Session {
           row["waveSize"] = field(B, "waveSize");
         row["semanticKey"] = sha(bytes(binding));
         status = prove(B, row, i);
+        if (!flag(obj(req), "forward") &&
+            (str(obj(req), "mode") == "expectation" || !o.Comparison.empty())) {
+          O Reverse{{"direction", "old_refines_new"}};
+          std::string Back = "UNKNOWN";
+          if (B.getString("selected") == "machine-v1") {
+            O Swapped = B;
+            std::swap(Swapped["old"], Swapped["new"]);
+            Back = prove(Swapped, Reverse, i, true);
+          } else if (B.getObject("dag")) {
+            // Recompute byte choices and the witness in the other direction.
+            auto Swapped = bindRegisterBytes(object(obj(p.old), "facts"),
+                                             object(obj(p.now), "facts"), true);
+            require(Swapped.has_value(), "missing reverse byte binding");
+            Back = prove(*Swapped, Reverse, i, true);
+          } else {
+            Reverse["reason"] = "instruction lowering has no reverse theorem";
+          }
+          RecordReverse(std::move(Reverse), Back);
+        }
       } else if (kind == "Control" || kind == "Memory" || kind == "Choice") {
         if (!needsModel)
           bindModel();
@@ -1173,22 +1210,7 @@ struct Session {
             rev["reason"] = reverse.getString("reason").value_or(
                 "unresolved reverse choice binding");
           }
-          rev["status"] = ReverseStatus;
-          row["forwardStatus"] = status;
-          row["reverse"] = std::move(rev);
-          row["direction"] = "both";
-          row["comparison"] = "equivalence";
-          if (ReverseStatus == "REFUTED" || status == "REFUTED")
-            status = "REFUTED";
-          else if (ReverseStatus != "PROVED" || status != "PROVED")
-            status = "UNKNOWN";
-          row["conclusion"] = o.Total ? "total_on_admissible_inputs"
-                              : status == "PROVED"  ? "behavioral_equivalence"
-                              : status == "REFUTED" ? "counterexample"
-                                                    : "unresolved";
-          row["basis"] = status == "PROVED"    ? "two-function-theorems"
-                         : status == "REFUTED" ? "function-refutation"
-                                               : "incomplete";
+          RecordReverse(std::move(rev), ReverseStatus);
         }
       } else if (kind == "Rule") {
         if (!needsModel)
@@ -1247,22 +1269,7 @@ struct Session {
           }
           O rev{{"direction", "old_refines_new"}};
           auto back = prove(reverse, rev, i, true);
-          rev["status"] = back;
-          row["forwardStatus"] = status;
-          row["reverse"] = std::move(rev);
-          row["direction"] = "both";
-          row["comparison"] = "equivalence";
-          if (back == "REFUTED" || status == "REFUTED")
-            status = "REFUTED";
-          else if (back != "PROVED" || status != "PROVED")
-            status = "UNKNOWN";
-          row["conclusion"] = o.Total ? "total_on_admissible_inputs"
-                              : status == "PROVED"  ? "behavioral_equivalence"
-                              : status == "REFUTED" ? "counterexample"
-                                                    : "unresolved";
-          row["basis"] = status == "PROVED"    ? "two-function-theorems"
-                         : status == "REFUTED" ? "function-refutation"
-                                               : "incomplete";
+          RecordReverse(std::move(rev), back);
         }
       } else
         row["reason"] = str(obj(binding), "reason");
@@ -1416,11 +1423,13 @@ struct Session {
       auto Format = str(obj(index), "format");
       require((Format == "NativeReviewRequest/v1") == !base.BaseLLC.empty(),
               "supply both trusted compilers only for review replay");
-      require(base.PRTools.empty() || Format == "NativePRRequest/v1",
+      bool PRRequest =
+          Format == "NativePRRequest/v1" || Format == "NativePRRequest/v2";
+      require(base.PRTools.empty() || PRRequest,
               "--pr-tools requires PR evidence");
       if (Format == "NativeTranslationRequest/v1")
         return validate();
-      if (Format == "NativePRRequest/v1" || Format == "NativeReviewRequest/v1")
+      if (PRRequest || Format == "NativeReviewRequest/v1")
         Pull = prepareComparison(base, &obj(index), jobs);
       else if (str(obj(index), "format") == "RequestList/v1") {
         auto n = num(obj(index), "count");
@@ -1629,12 +1638,13 @@ int mainImpl(int argc, char **argv) {
   o.root = o.bin.parent_path().parent_path();
   o.command = argv[1];
   if (o.command == "verify" && argc == 3 && StringRef(argv[2]) == "--help") {
-    outs() << "usage: gmir verify FILE... [--equiv] [--explain]\n"
-              "       gmir verify --mir-checks TEST.mir [--diff-only]\n"
-              "       gmir verify --pr NUMBER [--pr-tools FILE | --base-llc "
-              "FILE --head-llc "
-              "FILE] [--diff-only]\n"
-              "All forms accept --output DIR and --strict-ci.\n";
+    outs()
+        << "usage: gmir verify FILE... [--equiv] [--explain]\n"
+           "       gmir verify --mir-checks TEST.mir [--equiv | --diff-only]\n"
+           "       gmir verify --pr NUMBER [--pr-tools FILE | --base-llc "
+           "FILE --head-llc "
+           "FILE] [--equiv | --diff-only]\n"
+           "All forms accept --output DIR and --strict-ci.\n";
     return 0;
   }
   if (o.command == "validate" && argc == 3 && StringRef(argv[2]) == "--help") {
@@ -1678,6 +1688,7 @@ int mainImpl(int argc, char **argv) {
               o.command == "review" || o.command == "validate" || o.replay,
           "unsupported native command");
   Strings files;
+  bool Equiv = false;
   for (int i = 2; i < argc; i++) {
     StringRef arg = argv[i];
     auto next = [&]() {
@@ -1729,6 +1740,8 @@ int mainImpl(int argc, char **argv) {
       require(next() == "native", "unsupported capture");
     else if (arg == "--total")
       o.Total = true;
+    else if (arg == "--equiv")
+      Equiv = true;
     else if (arg == "--forward")
       o.forward = true;
     else if (arg == "--semantic-profile") {
@@ -1745,6 +1758,9 @@ int mainImpl(int argc, char **argv) {
       files.push_back(arg.str());
   }
   require(o.command != "verify", "expected --mir-checks or --pr");
+  require(!Equiv || ((o.PR || o.command == "expectation") && !o.forward &&
+                     !o.diffOnly),
+          "--equiv requires verify proof mode without --forward");
   bool Review = o.command == "review";
   require(o.BaseLLC.empty() == o.HeadLLC.empty() &&
               (o.replay || o.PR || Review == !o.BaseLLC.empty()),
@@ -1753,6 +1769,8 @@ int mainImpl(int argc, char **argv) {
       o.PRTools.empty() || ((o.PR || o.replay) && o.BaseLLC.empty()),
       "--pr-tools requires --pr or replay without --base-llc or --head-llc");
   require(o.BaseLLC.empty() || !o.forward, "review requires both directions");
+  if (o.command == "expectation" || o.PR)
+    o.forward = !Equiv && o.BaseLLC.empty();
   if (Review) {
     require(!files.empty() && files.size() <= 256,
             "expected review inputs and both directions");

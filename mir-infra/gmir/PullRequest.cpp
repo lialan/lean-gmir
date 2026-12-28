@@ -395,7 +395,7 @@ static unsigned compareCompilers(const Options &Opt, const fs::path &Repo,
       Job.command = MissingPair ? "validate" : "diff";
       if (Validate)
         Job.TranslationSource = Input;
-      Job.forward = !Review;
+      Job.forward = !Review && Opt.forward;
       Job.run = Run;
       Job.Stop = Stop;
       Job.SourceStop = str(Source, "stop");
@@ -488,6 +488,9 @@ V prepareComparison(const Options &Opt, const O *Saved,
   Base.PR = Number;
   if (Saved) {
     Base.diffOnly = flag(*Saved, "diffOnly");
+    Base.forward = str(*Saved, "format") == "NativePRRequest/v1";
+    require(Review || Base.forward || !Base.diffOnly,
+            "equivalence requires proof mode");
     Base.Profile = str(*Saved, "semanticProfile");
     Base.LeanSeconds = num(*Saved, "leanSeconds");
     require(Base.LeanSeconds && Base.LeanSeconds <= Options::MaxLeanSeconds,
@@ -602,6 +605,10 @@ V prepareComparison(const Options &Opt, const O *Saved,
            {"inputs", std::move(Inputs)},
            {"skipped", std::move(Skipped)},
            {"unsupportedTests", Missing}};
+  if (!Review && !Base.forward) {
+    Result["format"] = "NativePRRequest/v2";
+    Result["equivalence"] = true;
+  }
   if (!Opt.PRTools.empty()) {
     Result["trustedLocal"] = true;
     for (const auto &[Key, Path] : Tools.Used)

@@ -375,7 +375,8 @@ V request(const Options &o) {
             {"run", Command},
             {"pass", pass},
             {"diffOnly", o.diffOnly},
-            {"forward", o.command != "diff" || o.forward}};
+            {"forward",
+             (o.command != "diff" && o.command != "expectation") || o.forward}};
   if (!o.Offline.Build.empty()) {
     Request["format"] = "OfflineRequest/v1";
     Request["build"] = o.Offline.Build;
@@ -400,7 +401,7 @@ V request(const Options &o) {
     Request["fileDiff"] = true;
   }
   if (o.command == "expectation")
-    Request["format"] = "CaptureRequest/v6";
+    Request["format"] = o.forward ? "CaptureRequest/v6" : "CaptureRequest/v7";
   return Request;
 }
 
@@ -501,7 +502,7 @@ Run capture(const Options &o, const O &req) {
             "invalid semantic profile");
   }
   bool FileDiff = req.get("fileDiff") && flag(req, "fileDiff");
-  Schema += Expectation ? "/v6"
+  Schema += Expectation ? (flag(req, "forward") ? "/v6" : "/v7")
             : FileDiff  ? "/v5"
             : Explicit  ? "/v4"
             : Limited   ? "/v3"
@@ -519,7 +520,8 @@ Run capture(const Options &o, const O &req) {
       (!FileDiff || (!Offline && !Expectation && (Diff || !File))) &&
       (!Offline || str(req, "build") == o.Offline.Build);
   require(ValidRequest && !(Total && flag(req, "diffOnly")) &&
-              (mode == "diff" || flag(req, "forward")) &&
+              (mode == "diff" || flag(req, "forward") ||
+               (Expectation && !flag(req, "diffOnly"))) &&
               (Diff ? (File && pass == "@import" &&
                        (Expectation || str(req, "run") == "llc %s"))
                     : mode == "pass" && word(pass)),

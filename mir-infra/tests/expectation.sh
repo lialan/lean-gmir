@@ -12,6 +12,10 @@ prove)
   grep -q '"comparison":"expected_mir_refines_input"' exchange.json
   grep -q '"PROVED":1' exchange.json
   grep -q '"scope":"Function"' exchange.json
+  "$gm" verify --mir-checks "$input" --equiv --strict-ci --output equivalent >equivalent.json
+  grep -q '"basis":"two-function-theorems"' equivalent.json
+  grep -q '"direction":"both"' equivalent.json
+  grep -q '"PROVED":1' equivalent.json
   rc=0
   "$gm" verify --mir-checks subtract.mir --strict-ci --output subtract >subtract.json || rc=$?
   test "$rc" = 4
@@ -80,11 +84,14 @@ prove)
   reject '2s/llc/not llc/' 'expected llc RUN directives'
   ;;
 replay)
-  for dir in exchange subtract both clamp changed pointers; do
+  for dir in exchange equivalent subtract both clamp changed pointers; do
     "$gm" replay --strict --evidence "$dir" >accepted
     grep -q '"status":"ACCEPTED"' accepted
     grep -q '"libraryChecks":1' accepted
   done
+  cp equivalent/claim-0.lean equivalent/reverse-0.lean
+  if "$gm" replay --strict --evidence equivalent >out 2>err; then exit 1; fi
+  grep -q 'claim rejected' err
   # Strict replay must recover all directives in source order.
   if "$gm" replay --strict --evidence both/run-0 >out 2>err; then exit 1; fi
   grep -q 'MIR RUN count mismatch' err
