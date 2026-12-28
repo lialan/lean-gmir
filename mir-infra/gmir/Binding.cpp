@@ -965,10 +965,12 @@ struct Scalar {
           auto Write = *writes[J - SetPC].getAsString();
           if (*Reg == Write)
             continue;
-          // A return may observe a preserved scalar in addition to the
-          // explicit physical write. Keep both in the program contract.
-          if (!AArch64 || writes.size() != 1 || !aarch64Width(*Reg) ||
-              Alias(*Reg) == Alias(Write) || !ports.count(Reg->str()))
+          // A single return operand may be a preserved input. Check every
+          // terminal write for aliases before reading its entry value.
+          if (!AArch64 || a.size() != 1 || !aarch64Width(*Reg) ||
+              !ports.count(Reg->str()) || llvm::any_of(writes, [&](const V &W) {
+                return Alias(*Reg) == Alias(*W.getAsString());
+              }))
             return fail("exit observation");
           unsigned Port = ports.at(Reg->str());
           ret += "," + Reg->str();
@@ -1384,9 +1386,12 @@ struct Scalar {
             Shapes.at(*Second).Count != Count)
           return fail("paired result shape");
         unsigned Bits = width.at(*Second);
-        if (Frexp
-                ? !IntegerOperands.count(*Second) || (Bits != 16 && Bits != 32)
-                : Bits != 1)
+        bool WideFlag = !Frexp && Bits != 1;
+        if (Frexp &&
+            (!IntegerOperands.count(*Second) || (Bits != 16 && Bits != 32)))
+          return fail("paired result width");
+        if (WideFlag && (!AArch64 || !IntegerOperands.count(*Second) ||
+                         !StringRef(n.op).ends_with("O")))
           return fail("paired result width");
         for (unsigned J = 2; J < a.size(); ++J) {
           auto Src = obj(a[J]).getInteger("vreg");
@@ -1403,7 +1408,12 @@ struct Scalar {
           }
           Words.push_back(A{"n", nodes.size(), 0});
           Extra.push_back(A{"n", nodes.size(), 1});
-          nodes.push_back(A{n.op, A{w, Bits}, std::move(Args)});
+          nodes.push_back(A{n.op, A{w, WideFlag ? 1u : Bits}, std::move(Args)});
+          // AArch64 represents true as one for scalars and all ones in
+          // each vector lane. Extend before any use of the flag.
+          if (WideFlag)
+            Extra.back() = appendScalar(nodes, Count == 1 ? "G_ZEXT" : "G_SEXT",
+                                        A{Bits}, A{Extra.back()});
         }
         ref = Count == 1 ? Words[0] : V(A{"lanes", std::move(Words)});
         values.emplace(*Second,

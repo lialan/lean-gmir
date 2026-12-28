@@ -175,19 +175,33 @@ V program(const Graph &g, const std::map<std::string, unsigned> &entry,
       for (unsigned Slot : {0u, 1u}) {
         unsigned Result = num(obj(ops[Slot]), "vreg");
         auto Shape = Shapes.at(Result);
-        reg.emplace(Result, insts.size());
+        bool WideFlag =
+            Slot && Shape.Width != 1 && isOverflowPair(g.nodes[i].op);
+        unsigned Base = insts.size();
+        reg.emplace(Result, Base + (WideFlag ? Shape.Count : 0));
         for (unsigned K = 0; K < Shape.Count; ++K) {
           A Args;
           for (unsigned J = 2; J < ops.size(); ++J) {
             unsigned Src = num(obj(ops[J]), "vreg");
             Args.push_back(A{"read", width.at(Src), reg.at(Src) + K});
           }
-          A MI{i,   Shape.Width, insts.size(), g.nodes[i].op, std::move(Args),
+          A MI{i,
+               WideFlag ? 1u : Shape.Width,
+               insts.size(),
+               g.nodes[i].op,
+               std::move(Args),
                Slot};
           if (g.nodes[i].op == "G_FFREXP" && !Slot)
             MI.push_back(width.at(num(obj(ops[1]), "vreg")));
           insts.push_back(std::move(MI));
         }
+        // Keep the flag lanes contiguous after applying the AArch64
+        // boolean extension to the complete range of single-bit results.
+        if (WideFlag)
+          for (unsigned K = 0; K < Shape.Count; ++K)
+            insts.push_back(A{i, Shape.Width, insts.size(),
+                              Shape.Count == 1 ? "G_ZEXT" : "G_SEXT",
+                              A{V(A{"read", 1, Base + K})}});
       }
       continue;
     }

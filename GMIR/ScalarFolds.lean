@@ -15,6 +15,31 @@ namespace GMIR.ScalarFolds
 
 variable {w : Nat}
 
+/-- Undo a signed no-wrap addition. The inverse must exist as a signed
+    integer, since negating the minimum integer wraps at the same width. -/
+theorem cancelSignedAdd (x : Value w) (a b : BitVec w)
+    (h : a.toInt + b.toInt = 0) :
+    Overflow.sadd.eval
+      (requireBit (compareVal .eq (Overflow.sadd.eval x (.val a)).2 (.val 0#1)) (add x (.val a)))
+      (.val b) =
+    if (Overflow.sadd.eval x (.val a)).2 = .val 0 then (x, .val 0) else (.poison, .poison) := by
+  cases x with
+  | poison => rfl
+  | val x =>
+    have hab : a + b = 0#w := by
+      have H := congrArg (BitVec.ofInt w) h
+      simpa [BitVec.ofInt_add] using H
+    by_cases ho : x.saddOverflow a
+    · simp [ho, Overflow.eval, requireBit, compareVal, choose, BitVec.ofBool, strict]
+    · have hz : (x + a).saddOverflow b = false := by
+        have hl := x.le_toInt
+        have hu := BitVec.toInt_lt (x := x)
+        simp only [BitVec.saddOverflow, BitVec.toInt_add_of_not_saddOverflow ho,
+          Bool.or_eq_false_iff, decide_eq_false_iff_not]
+        omega
+      simp [ho, hz, Overflow.eval, requireBit, compareVal, choose, BitVec.ofBool,
+        add, strict, BitVec.add_assoc, hab]
+
 theorem val_ite (p : Prop) [Decidable p] (a b : BitVec w) :
     (if p then Value.val a else .val b) = .val (if p then a else b) := by split <;> rfl
 

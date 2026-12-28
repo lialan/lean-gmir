@@ -335,7 +335,7 @@ bool hasPackedOutputs(const O &Dag) {
 void emitValid(raw_ostream &S, const O &Dag, bool Coins) {
   auto &Inputs = array(Dag, "inputs");
   bool Saturating = false, Modular = false, Division = false;
-  bool Population = false, Unmerge = false;
+  bool Population = false, Unmerge = false, MultiplyOverflow = false;
   std::set<unsigned> RotateWidths;
   bool SignedMinMax = false, UnsignedMinMax = false, BitOps = false,
        TrailingPoison = false;
@@ -346,6 +346,7 @@ void emitValid(raw_ostream &S, const O &Dag, bool Coins) {
     auto &Op = arr(Node)[0];
     Orc |= Op == "G_ORC_B";
     Population |= Op == "G_CTPOP";
+    MultiplyOverflow |= Op == "G_SMULO" || Op == "G_UMULO";
     Unmerge |= Op == "G_UNMERGE_VALUES";
     TrailingPoison |= Coins && Op == "G_CTTZ_ZERO_POISON";
     BitOps |= !countKind(*Op.getAsString()).empty() || Op == "G_BITREVERSE" ||
@@ -518,6 +519,13 @@ void emitValid(raw_ostream &S, const O &Dag, bool Coins) {
   // Close them before reducing Refines to cases on individual bits.
   if (array(Dag, "outputs").size() > 1)
     S << "  all_goals try exact Refines.refl _\n";
+  if (llvm::any_of(array(Dag, "nodes"),
+                   [](const V &Node) { return arr(Node)[0] == "G_SADDO"; }))
+    S << R"(  all_goals try
+    simp (disch := decide +kernel) only [ScalarFolds.cancelSignedAdd]
+    split <;> simp [resizeVal, Refines] <;> exact Refines.refl _
+    done
+)";
   // A source poison check can be discharged by proving the stronger
   // unguarded refinement. Never remove a target check.
   // A median may check the input directly where the source checks
@@ -557,8 +565,11 @@ void emitValid(raw_ostream &S, const O &Dag, bool Coins) {
     divisionProof(S, Dag);
     return;
   }
-  S << (CopySign || Scale ? "simp (disch := decide +kernel)" : "simp");
+  S << (CopySign || Scale || MultiplyOverflow ? "simp (disch := decide +kernel)"
+                                              : "simp");
   S << (TrailingPoison ? " [*, refines_iff, " : " [*, Refines, ");
+  if (MultiplyOverflow)
+    S << "smulOverflow_two, umulOverflow_two, BitVec.mul_two, ";
   if (ClassTest && SignedMinMax)
     S << "FPBits.classify, ";
   if (Split)
@@ -581,8 +592,9 @@ void emitValid(raw_ostream &S, const O &Dag, bool Coins) {
   else
     S << "BitVec.and_assoc, ";
   S << R"(strict, add, sub, band, bor, bxor, resizeVal, shift, choose,
-    extractBits, insertBits, requireBit, compareVal, Overflow.eval, uaddo, uaddOverflow_zero,
-    saddOverflow_zero, smulOverflow_zero, BitVec.ofBool, BitVec.sub_eq_add_neg, BitVec.add_assoc] at hg ⊢
+    extractBits, insertBits, requireBit, compareVal, Carry.zero, Overflow.eval, uaddo,
+    uaddOverflow_zero, saddOverflow_zero, smulOverflow_zero, saddOverflow_comm,
+    BitVec.ofBool, BitVec.sub_eq_add_neg, BitVec.add_assoc] at hg ⊢
 )";
   if (ClassTest && SignedMinMax)
     S << "  all_goals try simp [BitVec.slt] <;> grind [BitVec.toInt_inj]\n";
