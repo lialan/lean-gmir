@@ -132,6 +132,7 @@ struct Rewrite {
   RewriteSide Sides[2];
   SmallVector<StringRef> Inputs, Conditions;
   StringRef Target;
+  std::set<std::string> IndexNames;
   size_t Insert = StringRef::npos;
   bool Explicit = false;
 
@@ -301,6 +302,67 @@ static unsigned rewriteWidth(StringRef Type) {
   return W;
 }
 
+[[noreturn]] static void unsupportedRewrite(StringRef Reason) {
+  outs() << V(O{{"status", "UNSUPPORTED"}, {"reason", Reason.str()}}) << '\n';
+  std::exit(3);
+}
+
+static IntegerShape rewriteShape(StringRef Type) {
+  if (!Type.starts_with("<"))
+    return {1, rewriteWidth(Type)};
+  auto Shape = integerShape(Type);
+  if (!Shape.Width || Shape.Count > 8)
+    unsupportedRewrite("unsupported vector type");
+  return Shape;
+}
+
+// LLVM verifies element indices against the parser target. The standalone
+// dialect permits narrower unsigned indices. Express the extension in MIR
+// so LLVM checks it and the proof sees the same poison-preserving operation.
+static void materializeIndices(RewriteSide &Side, std::set<std::string> &Names,
+                               StringRef IndexType) {
+  std::string Body;
+  StringRef Rest = Side.Body;
+  unsigned Width = rewriteWidth(IndexType);
+  unsigned Next = 0;
+  while (!Rest.empty()) {
+    auto [Line, Tail] = Rest.split('\n');
+    Rest = Tail;
+    auto [LHS, RHS] = Line.split('=');
+    bool Insert = RHS.ltrim().starts_with("G_INSERT_VECTOR_ELT ");
+    if (!Insert && !RHS.ltrim().starts_with("G_EXTRACT_VECTOR_ELT ")) {
+      Body += Line.str() + "\n";
+      continue;
+    }
+    auto [Prefix, Last] = Line.rsplit(',');
+    auto Reg = Last.trim().split('(').first;
+    require(Side.Types.count(Reg), "missing vector index register");
+    unsigned IW = rewriteWidth(Side.Types.at(Reg));
+    if (IW > Width)
+      unsupportedRewrite("incompatible vector index width");
+    if (Insert) {
+      auto Def = LHS.trim().split(":_(").first;
+      require(Side.Types.count(Def), "invalid insert definition");
+      auto Count = integerShape(Side.Types.at(Def)).Count;
+      if (!isUIntN(IW, Count - 1))
+        unsupportedRewrite("index type cannot represent every lane");
+    }
+    if (IW == Width) {
+      Body += Line.str() + "\n";
+      continue;
+    }
+    std::string Name;
+    do {
+      Name = "%gmirindex" + std::to_string(Next++);
+    } while (Side.Types.count(Name));
+    Side.Types.emplace(*Names.insert(Name).first, IndexType);
+    Body += ("    " + Name + ":_(" + IndexType + ") = G_ZEXT " + Last.trim() +
+             "\n" + Prefix + ", " + Name + "\n")
+                .str();
+  }
+  Side.Body = std::move(Body);
+}
+
 static APInt parseInteger(unsigned W, StringRef Value) {
   Value = Value.trim();
   if (W == 1 && (Value == "true" || Value == "false"))
@@ -459,7 +521,10 @@ O inspectRewrite(const Options &Opt, const O &Binding, StringRef Inputs) {
     auto Result = runWorker(Opt, "validate", std::move(Item));
     require(obj(Result).getString("status") == "valid",
             "expected validated rule");
-    return O{{"status", "CHECKED"}, {"dag", O(Dag)}};
+    O Row{{"status", "CHECKED"}, {"dag", O(Dag)}};
+    if (auto *Layout = Binding.get("layout"))
+      Row["layout"] = *Layout;
+    return Row;
   }
   require(!Inputs.empty(), "eval requires --inputs");
   auto Text = readFile(Inputs);
@@ -472,9 +537,8 @@ O inspectRewrite(const Options &Opt, const O &Binding, StringRef Inputs) {
               StringRef(Text).count(':') == Names.size(),
           "missing, duplicate or extra bindings");
   A Row;
-  for (auto [I, Name] : llvm::enumerate(Names)) {
-    const auto &Arg = field(obj(*Data), *Name.getAsString());
-    auto W = integer(array(Dag, "inputs")[I]);
+  auto Add = [&](const V &Arg) {
+    auto W = integer(array(Dag, "inputs")[Row.size()]);
     if (Arg.getAsString()) {
       std::string Empty((W + 3) / 4, '0');
       Row.push_back(A{Arg, Empty, Empty});
@@ -487,6 +551,19 @@ O inspectRewrite(const Options &Opt, const O &Binding, StringRef Inputs) {
       require(arr(Arg).size() == 3, "expected value and two masks");
       Row.push_back(Arg);
     }
+  };
+  const auto *Layout = Binding.getObject("layout");
+  for (auto [I, Name] : llvm::enumerate(Names)) {
+    const auto &Arg = field(obj(*Data), *Name.getAsString());
+    unsigned Count = Layout ? integer(arr(array(*Layout, "inputs")[I])[1]) : 1;
+    if (Count == 1) {
+      Add(Arg);
+      continue;
+    }
+    require(Arg.getAsArray() && arr(Arg).size() == Count,
+            "vector input length");
+    for (const auto &Lane : arr(Arg))
+      Add(Lane);
   }
   Item["purpose"] = "user-eval";
   Item["inputs"] = std::move(Row);
@@ -494,6 +571,8 @@ O inspectRewrite(const Options &Opt, const O &Binding, StringRef Inputs) {
   require(Result.getAsObject() && obj(Result).getArray("outputs"),
           "expected evaluation result");
   auto &RowResult = *Result.getAsObject();
+  if (Layout)
+    RowResult["layout"] = O(*Layout);
   RowResult["status"] = "EVALUATED";
   return std::move(RowResult);
 }
@@ -541,7 +620,10 @@ static V rewriteGuard(const Rewrite &Rule) {
   auto InputIndex = [&](StringRef Name) -> unsigned {
     const auto *It = llvm::find(Rule.Inputs, Name);
     require(It != Rule.Inputs.end(), "unknown guard input " + Name);
-    return It - Rule.Inputs.begin();
+    unsigned First = 0;
+    for (const auto *I = Rule.Inputs.begin(); I != It; ++I)
+      First += rewriteShape(Rule.Sides[0].Types.at(*I)).Count;
+    return First;
   };
   for (auto Line : Rule.Conditions) {
     StringRef Name, Fields;
@@ -574,7 +656,16 @@ static V rewriteGuard(const Rewrite &Rule) {
       Args.erase(Args.begin());
     }
     unsigned Index = InputIndex(Name);
-    unsigned W = rewriteWidth(Rule.Sides[0].Types.at(Name));
+    auto Shape = rewriteShape(Rule.Sides[0].Types.at(Name));
+    unsigned W = Shape.Width;
+    if (Shape.Count > 1) {
+      if (Op != "zero" && Op != "ones" && Op != "defined" && Op != "nonzero")
+        unsupportedRewrite("unsupported vector guard");
+      require(Args.empty(), "unexpected vector guard arguments");
+      for (unsigned K = 0; K < Shape.Count; ++K)
+        Atoms.push_back(A{Op.str(), W, Index + K});
+      continue;
+    }
     auto KnownBits = [&](StringRef Pattern) {
       auto [It, Fresh] = Patterns.emplace(Name, Pattern);
       require(It->second == Pattern, "inconsistent known bits");
@@ -706,10 +797,158 @@ static V rewriteGuard(const Rewrite &Rule) {
   return Guard;
 }
 
+// Keep lane groups until the return boundary. An unmerge has several
+// distinct definitions, while a build has several lanes of one definition.
+static A lowerVector(const O &MI, IntegerShape Result, const A &Widths,
+                     const A &Groups, ArrayRef<StringRef> Types, A &Nodes) {
+  StringRef Op = *MI.getString("opcode");
+  auto Code = scalarOp(MI);
+  auto Lanes = [&](unsigned I) -> const A & { return arr(Groups[I]); };
+  unsigned Count = Result.Count, W = Result.Width;
+  bool Plain = Widths.size() == 1 && !num(MI, "flags");
+  A Values;
+  if (Op == "G_SHUFFLE_VECTOR") {
+    const auto &Operands = array(MI, "operands");
+    require(Plain && Count > 1 && Groups.size() == 2 && Operands.size() == 4 &&
+                Types[0] == Types[1] && Lanes(0).size() > 1 &&
+                integerShape(Types[0]).Width == W,
+            "invalid shuffle");
+    const auto &Mask = array(obj(Operands.back()), "shuffleMask");
+    require(Mask.size() == Count, "shuffle length");
+    unsigned N = Lanes(0).size();
+    for (const auto &Lane : Mask) {
+      auto K = Lane.getAsInteger();
+      require(K && *K >= -1 && *K < 2 * N, "invalid shuffle lane");
+      if (*K == -1)
+        Values.push_back(appendScalar(
+            Nodes, "require", Widths,
+            A{A{"lit", 1, "0"}, A{"lit", W, hexBits(APInt(W, 0))}}));
+      else
+        Values.push_back(Lanes(*K / N)[*K % N]);
+    }
+  } else if (Op == "G_BUILD_VECTOR" || Op == "G_BUILD_VECTOR_TRUNC" ||
+             Op == "G_CONCAT_VECTORS" || Op == "G_SPLAT_VECTOR") {
+    bool Splat = Op == "G_SPLAT_VECTOR", Concat = Op == "G_CONCAT_VECTORS";
+    require(Plain && Count > 1 &&
+                (Splat ? Groups.size() == 1 : Groups.size() >= 2),
+            "invalid vector build");
+    for (auto [I, Type] : llvm::enumerate(Types)) {
+      auto Src = rewriteShape(Type);
+      require(Concat == (Src.Count > 1) && Type == Types.front() &&
+                  (Splat                          ? Src.Width >= W
+                   : Op == "G_BUILD_VECTOR_TRUNC" ? Src.Width > W
+                                                  : Src.Width == W),
+              "invalid vector element");
+      for (const auto &Value : Lanes(I))
+        Values.push_back(
+            Src.Width == W ? Value
+                           : appendScalar(Nodes, "G_TRUNC", Widths, A{Value}));
+    }
+    if (Splat)
+      while (Values.size() < Count)
+        Values.push_back(V(Values.front()));
+  } else if (Op == "G_EXTRACT_VECTOR_ELT" || Op == "G_INSERT_VECTOR_ELT") {
+    bool Insert = Op == "G_INSERT_VECTOR_ELT";
+    require(Plain && Groups.size() == (Insert ? 3u : 2u) &&
+                Lanes(0).size() > 1 && integerShape(Types[0]).Width == W &&
+                Lanes(Groups.size() - 1).size() == 1 &&
+                (Insert ? Count == Lanes(0).size() && Lanes(1).size() == 1 &&
+                              rewriteWidth(Types[1]) == W
+                        : Count == 1),
+            "invalid indexed element");
+    const auto &Index = arr(Groups.back())[0];
+    unsigned IW = rewriteWidth(Types.back()), N = Lanes(0).size();
+    if (arr(Index)[0] == "lit") {
+      auto K = APInt(IW, *arr(Index)[2].getAsString(), 16).getLimitedValue();
+      if (K >= N)
+        unsupportedRewrite("out-of-range vector index");
+      if (!Insert)
+        return A{Lanes(0)[K]};
+      Values = A(Lanes(0));
+      Values[K] = Lanes(1)[0];
+      return Values;
+    }
+    // A poison or out-of-range index poisons the entire result.
+    auto Test = [&](StringRef Pred, unsigned K) {
+      return appendScalar(Nodes, Pred, A{1},
+                          A{Index, A{"lit", IW, hexBits(APInt(IW, K))}});
+    };
+    auto Valid = Test("G_ICMP:ult", N);
+    auto Check = [&](V Value) {
+      return appendScalar(Nodes, "require", Widths, A{Valid, Value});
+    };
+    if (Insert) {
+      for (unsigned K = 0; K < N; ++K)
+        Values.push_back(Check(
+            appendScalar(Nodes, "G_SELECT", Widths,
+                         A{Test("G_ICMP:eq", K), Lanes(1)[0], Lanes(0)[K]})));
+    } else {
+      V Value = Lanes(0)[N - 1];
+      for (unsigned K = N - 1; K--;)
+        Value = appendScalar(Nodes, "G_SELECT", Widths,
+                             A{Test("G_ICMP:eq", K), Lanes(0)[K], Value});
+      Values.push_back(Check(Value));
+    }
+  } else if (Op.consume_front("G_VECREDUCE_")) {
+    require(Plain && Count == 1 && Groups.size() == 1 && Lanes(0).size() > 1 &&
+                integerShape(Types[0]).Width == W &&
+                (Op == "ADD" || Op == "MUL" || Op == "AND" || Op == "OR" ||
+                 Op == "XOR" || Op == "SMIN" || Op == "SMAX" || Op == "UMIN" ||
+                 Op == "UMAX"),
+            "unsupported vector reduction");
+    V Acc = Lanes(0)[0];
+    for (const auto &Value : llvm::drop_begin(Lanes(0)))
+      Acc = appendScalar(Nodes, ("G_" + Op).str(), Widths, A{Acc, Value});
+    Values.push_back(std::move(Acc));
+  } else {
+    require(Count > 1 && !Code.empty() && !Groups.empty() &&
+                (Widths.size() == 1 ||
+                 (Widths.size() == 2 && isOverflowPair(Op))) &&
+                (Op != "G_OR" || !(num(MI, "flags") & MachineInstr::FmNoNans)),
+            "invalid lane operation");
+    bool Copy =
+        Op == "COPY" || Op == "G_BITCAST" || Op == "G_CONSTANT_FOLD_BARRIER";
+    if (Copy) {
+      require(Plain && Groups.size() == 1 && integerShape(Types[0]).Width == W,
+              "invalid vector copy");
+    } else {
+      require(Op.starts_with("G_") && Op != "G_UBFX" && Op != "G_SBFX",
+              "invalid vector opcode");
+      if ((Op.starts_with("G_F") && Op != "G_FSHL" && Op != "G_FSHR") ||
+          Op == "G_ANYEXT" || Op == "G_INTRINSIC" || Op == "G_MERGE_VALUES" ||
+          Op == "G_UNMERGE_VALUES")
+        unsupportedRewrite("unsupported vector operation");
+    }
+    for (unsigned K = 0; K < Count; ++K) {
+      A Args;
+      for (auto [I, Group] : llvm::enumerate(Groups)) {
+        bool Broadcast = Op == "G_SELECT" && !I && arr(Group).size() == 1;
+        require(Broadcast || arr(Group).size() == Count, "vector lane count");
+        Args.push_back(arr(Group)[Broadcast ? 0 : K]);
+      }
+      if (isDivision(Op)) {
+        // Canonicalization may discard an unused lane. It must not hide a
+        // trapping divisor, even if the result is never extracted.
+        const auto &Divisor = arr(Args[1]);
+        if (Divisor[0] != "lit")
+          unsupportedRewrite("unsupported divisor");
+        APInt Bits(W, *Divisor[2].getAsString(), 16);
+        if (Bits.isZero() || (Op.starts_with("G_S") && Bits.isAllOnes()))
+          unsupportedRewrite("unsupported divisor");
+      }
+      Values.push_back(Copy ? Args[0]
+                            : appendScalar(Nodes, Code, Widths, Args));
+    }
+  }
+  require(Values.size() == Count, "vector result length");
+  return Values;
+}
+
 static A lowerRewrite(const O &Function, const RewriteSide &Side,
                       ArrayRef<StringRef> Inputs, bool GFX1100, A &Nodes) {
   const auto &Regs = object(Function, "registers");
-  std::map<StringRef, V> Values;
+  std::map<StringRef, A> Values;
+  unsigned Input = 0;
   for (const auto &[I, Item] : llvm::enumerate(array(Function, "body"))) {
     const auto &MI = obj(Item);
     const auto &Defs = array(MI, "defs");
@@ -718,7 +957,8 @@ static A lowerRewrite(const O &Function, const RewriteSide &Side,
                 !flag(MI, "sideEffects") && !flag(MI, "convergent") &&
                 !flag(MI, "bundlePred") && !flag(MI, "bundleSucc"),
             "unsupported rewrite effect " + Op);
-    A Widths, Args;
+    A Widths, Args, Groups;
+    auto Result = rewriteShape(Side.Types.at(*Defs.front().getAsString()));
     SmallVector<StringRef> ArgTypes;
     for (const auto &Def : Defs) {
       StringRef Name = *Def.getAsString();
@@ -726,7 +966,9 @@ static A lowerRewrite(const O &Function, const RewriteSide &Side,
       require(It != Side.Types.end() &&
                   object(Regs, Name).getString("type") == It->second,
               "rewrite definition type mismatch " + Name);
-      Widths.push_back(rewriteWidth(It->second));
+      auto Shape = rewriteShape(It->second);
+      require(Shape.Count == Result.Count, "inconsistent definition lanes");
+      Widths.push_back(Shape.Width);
     }
     const auto &Operands = array(MI, "operands");
     bool HasImmediate =
@@ -741,13 +983,16 @@ static A lowerRewrite(const O &Function, const RewriteSide &Side,
         if (!flag(MO, "def")) {
           require(Values.count(*Name), "unbound rewrite operand " + *Name);
           ArgTypes.push_back(Side.Types.at(*Name));
-          Args.push_back(Values.at(*Name));
+          Groups.push_back(A(Values.at(*Name)));
+          Args.push_back(Values.at(*Name).front());
         }
       } else {
         require(
-            (Op == "G_INTRINSIC" && MO.getString("intrinsic") &&
-             MO.getInteger("intrinsicID") && !num(MO, "targetFlags") &&
-             num(MO, "operand") == 1) ||
+            (Op == "G_SHUFFLE_VECTOR" && MO.getArray("shuffleMask") &&
+             num(MO, "operand") == 3 && !num(MO, "targetFlags")) ||
+                (Op == "G_INTRINSIC" && MO.getString("intrinsic") &&
+                 MO.getInteger("intrinsicID") && !num(MO, "targetFlags") &&
+                 num(MO, "operand") == 1) ||
                 (Op == "G_CONSTANT" && MO.getString("bits")) ||
                 (Op == "G_ICMP" && MO.getString("integerPredicate")) ||
                 (Op == "G_FCMP" && MO.getInteger("predicate")) ||
@@ -761,7 +1006,46 @@ static A lowerRewrite(const O &Function, const RewriteSide &Side,
       require(Op == "G_IMPLICIT_DEF" && Defs.size() == 1 &&
                   Defs[0] == Inputs[I],
               "missing rewrite input");
-      Ref = A{"in", I, Widths[0]};
+      A Lanes;
+      for (unsigned K = 0; K < Result.Count; ++K)
+        Lanes.push_back(A{"in", Input++, Widths[0]});
+      Values.emplace(Inputs[I], std::move(Lanes));
+      continue;
+    }
+    if (Result.Count > 1 || llvm::any_of(Groups, [](const V &Group) {
+          return arr(Group).size() > 1;
+        })) {
+      if (Op == "G_UNMERGE_VALUES") {
+        require(!num(MI, "flags") && Groups.size() == 1 &&
+                    arr(Groups[0]).size() == Defs.size() * Result.Count &&
+                    integerShape(ArgTypes[0]).Width == Result.Width,
+                "invalid vector unmerge");
+        unsigned K = 0;
+        for (auto [I, Def] : llvm::enumerate(Defs)) {
+          require(Widths[I] == Widths[0], "unmerge element width");
+          A Lanes;
+          for (unsigned J = 0; J < Result.Count; ++J)
+            Lanes.push_back(arr(Groups[0])[K++]);
+          Values.emplace(*Def.getAsString(), std::move(Lanes));
+        }
+        continue;
+      }
+      auto Lanes = lowerVector(MI, Result, Widths, Groups, ArgTypes, Nodes);
+      for (auto [Slot, Def] : llvm::enumerate(Defs)) {
+        if (Slot)
+          for (auto &Lane : Lanes)
+            (*Lane.getAsArray())[2] = Slot;
+        require(Values.emplace(*Def.getAsString(), Lanes).second,
+                "duplicate definition");
+      }
+      continue;
+    }
+    if (Op == "G_ZEXT" && !num(MI, "flags") && Args.size() == 1 &&
+        arr(Args[0])[0] == "lit") {
+      const auto &Lit = arr(Args[0]);
+      APInt Bits(integer(Lit[1]), *Lit[2].getAsString(), 16);
+      require(Bits.getBitWidth() < Result.Width, "invalid constant extension");
+      Ref = A{"lit", Result.Width, hexBits(Bits.zext(Result.Width))};
     } else if (Op == "G_CONSTANT") {
       require(!num(MI, "flags") && Operands.size() == 2 &&
                   num(obj(Operands[1]), "width") == integer(Widths[0]),
@@ -842,14 +1126,15 @@ static A lowerRewrite(const O &Function, const RewriteSide &Side,
     for (const auto &[Slot, Def] : llvm::enumerate(Defs)) {
       if (Slot)
         (*Ref.getAsArray())[2] = Slot;
-      require(Values.emplace(*Def.getAsString(), Ref).second,
+      require(Values.emplace(*Def.getAsString(), A{Ref}).second,
               "duplicate definition");
     }
   }
   A Results;
   for (auto Name : Side.Returns) {
     require(Values.count(Name), "unbound return value " + Name);
-    Results.push_back(Values.at(Name));
+    for (const auto &Lane : Values.at(Name))
+      Results.push_back(Lane);
   }
   return Results;
 }
@@ -976,17 +1261,30 @@ O bindRewrite(const Options &Opt, StringRef Text, bool Reverse) {
   }
   require(Rule.Inputs.size() <= 16 && Rule.Sides[0].Returns.size() <= 64,
           "unsupported rewrite size");
-  A Widths, Names, Nodes, Roots;
+  A Widths, Names, Nodes, Roots, Inputs, Outputs;
+  bool Vector = false;
   for (auto Name : Rule.Inputs) {
     Names.push_back(Name.str());
-    Widths.push_back(rewriteWidth(Rule.Sides[0].Types.at(Name)));
+    auto Shape = rewriteShape(Rule.Sides[0].Types.at(Name));
+    Inputs.push_back(A{Name.str(), Shape.Count, Shape.Width});
+    for (unsigned K = 0; K < Shape.Count; ++K)
+      Widths.push_back(Shape.Width);
+  }
+  for (auto Type : Rule.Sides[0].Outputs) {
+    auto Shape = rewriteShape(Type);
+    Outputs.push_back(A{Shape.Count, Shape.Width});
   }
   for (const auto &Side : Rule.Sides)
     for (auto [Name, Type] : Side.Types)
-      rewriteWidth(Type);
+      Vector |= rewriteShape(Type).Count > 1;
+  if (Widths.size() > 16)
+    unsupportedRewrite("scalar input budget");
   auto Guard = rewriteGuard(Rule);
   auto Path = Opt.tmp / "sides";
-  if (GFX1100 || StringRef(Expanded).contains("G_AMDGPU_"))
+  bool AMD = GFX1100 || StringRef(Expanded).contains("G_AMDGPU_");
+  for (auto &Side : Rule.Sides)
+    materializeIndices(Side, Rule.IndexNames, AMD ? "i32" : "i64");
+  if (AMD)
     importRewrite(Opt, Rule, {"-mtriple=amdgcn-amd-amdhsa", "-mcpu=gfx1100"},
                   Path);
   else
@@ -1006,6 +1304,8 @@ O bindRewrite(const Options &Opt, StringRef Text, bool Reverse) {
   require(Rest.empty(), "unexpected rewrite side");
   // Change the ordered roots before computing conversion partners. Swapping
   // the canonical DAG afterwards would lose independent NaN choices.
+  require(Results[0].size() == Results[1].size() && Results[0].size() <= 64,
+          "rewrite output size");
   if (Reverse)
     std::swap(Results[0], Results[1]);
   for (const auto &[Old, New] : llvm::zip_equal(Results[0], Results[1]))
@@ -1014,6 +1314,9 @@ O bindRewrite(const Options &Opt, StringRef Text, bool Reverse) {
   require(array(obj(Dag), "nodes").size() <= 64, "rewrite node limit");
   (*Dag.getAsObject())["guard"] = std::move(Guard);
   O Binding{{"dag", std::move(Dag)}, {"inputs", std::move(Names)}};
+  if (Vector)
+    Binding["layout"] =
+        O{{"inputs", std::move(Inputs)}, {"outputs", std::move(Outputs)}};
   if (GFX1100)
     Binding["target"] = Rule.Target.str();
   bindConversionChoices(Binding, Nodes, Roots);

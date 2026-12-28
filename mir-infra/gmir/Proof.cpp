@@ -322,7 +322,15 @@ void emitValid(raw_ostream &s, const O &dag) {
 )";
   if (ToInt)
     s << "  all_goals try exact FPBits.narrowHalf _ _\n";
-  if (array(dag, "guard")[0] != "true" && inputs.size() <= 4) {
+  if (Guard[0] == "and" && inputs.size() > 4)
+    s << R"(  all_goals try
+    simp only [Bool.and_eq_true, beq_iff_eq] at hg
+    repeat' obtain ⟨hz, hg⟩ := hg
+    first
+    | exact (xorZero _ _ _ (he _ _) (by assumption)).1
+    | exact (xorZero _ _ _ (he _ _) (by assumption)).2
+)";
+  if (Guard[0] != "true" && inputs.size() <= 4) {
     for (unsigned I = 0; I < inputs.size(); ++I)
       s << "  all_goals have hs" << I << " := he " << integer(inputs[I]) << " "
         << I << "\n";
@@ -398,6 +406,15 @@ void emitValid(raw_ostream &s, const O &dag) {
   if (Modular)
     s << R"(  all_goals try simp [rotate, funnel, BitVec.rotateLeft_def,
     BitVec.rotateRight_def, BitVec.or_comm]
+)";
+  if (llvm::any_of(array(dag, "nodes"), [](const V &Node) {
+        return arr(Node)[0] == "require";
+      }))
+    s << R"(  all_goals try
+    simp only [BitVec.ult_iff_toNat_lt, BitVec.reduceToNat] at *
+    repeat' (split at * <;> simp_all [Refines] <;> try omega)
+    all_goals grind
+    done
 )";
   if (CopySign)
     emitSignBits(s);

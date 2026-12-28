@@ -27,7 +27,8 @@ def check_inputs():
     assert result["outputs"] == [["00", "poison"]] and not result["refines"]
     for bad in ('{"%x":"ff","%x":"00"}', '{}', '{"%x":"00","%y":"00"}'):
         args.write_text(bad)
-        assert "bindings" in run("eval", rule, "--inputs", args, code=2)
+        result = run("eval", rule, "--inputs", args, code=2)
+        assert result["status"] == "INVALID_INPUT" and "bindings" in result["reason"]
     assert run("check", examples / "knownbits.mir")["dag"]["guard"] == [
         "knownbits", 8, 0, "84", "48"]
     intrinsic = (examples / "amdgcn.mir").read_text()
@@ -54,7 +55,8 @@ def check_inputs():
         ((examples / "nan.mir").read_text().replace("f16", "s16"), "ambiguous"),
     ):
         malformed.write_text(text)
-        assert reason in run("check", malformed, code=2), text
+        result = run("check", malformed, code=2)
+        assert result["status"] == "INVALID_INPUT" and reason in result["reason"], text
 
 
 def tamper(original, path, replacement):
@@ -69,8 +71,41 @@ def tamper(original, path, replacement):
     assert "REPLAY_REJECTED" in run("replay", "--strict", bad, code=2)
 
 
+def vector_inputs():
+    args = Path("inputs.json")
+    guard = Path("guard.mir")
+    guard.write_text((examples / "xor.mir").read_text().replace("i8", "<4 x i8>"))
+    for last in ("00", "01"):
+        masks = [["00", "ff", "00"]] * 3 + [[last, "ff" if last == "00" else "fe", last]]
+        args.write_text(json.dumps({"%x": ["01"] * 4, "%y": masks}))
+        assert run("eval", guard, "--inputs", args)["guard"] == (last == "00")
+    Path("dynamic.mir").write_text("""inputs %x:_(<2 x i8>), %y:_(i8), %i:_(i64)
+%v:_(<2 x i8>) = G_INSERT_VECTOR_ELT %x, %y, %i
+%a:_(i8) = G_EXTRACT_VECTOR_ELT %v, %i
+ret %v, %a
+=>
+%v:_(<2 x i8>) = G_INSERT_VECTOR_ELT %x, %y, %i
+ret %v, %y
+""")
+    for index in ("0000000100000000", "poison"):
+        args.write_text(json.dumps({"%x": ["01", "02"], "%y": "fe", "%i": index}))
+        result = run("eval", "dynamic.mir", "--inputs", args)
+        assert result["outputs"] == [["poison", "poison"]] * 2 + [["poison", "fe"]]
+    shuffle = (examples / "shuffle.mir").read_text()
+    Path("flipped.mir").write_text(shuffle.replace("5, 3)", "4, 3)"))
+    bad = Path("bad-shuffle.mir")
+    bad.write_text(shuffle.replace("5, 3)", "undef, 3)"))
+    args.write_text(json.dumps({"%x": ["00"] * 4, "%y": ["01"] * 4}))
+    result = run("eval", bad, "--inputs", args)
+    assert result["outputs"][2] == ["01", "poison"] and not result["refines"]
+    for mask in ("8, 3)", "5)"):
+        bad.write_text(shuffle.replace("5, 3)", mask))
+        assert run("check", bad, code=2)["status"] == "INVALID_INPUT"
+
+
 if sys.argv[1] == "prove":
     check_inputs()
+    vector_inputs()
     Path("changed.mir").write_text((examples / "convert.mir").read_text().replace(
         "ret %signed, %unsigned,", "ret %signed, %signed,"))
     head, body = (examples / "nan.mir").read_text().split("\n", 1)
@@ -95,7 +130,8 @@ if sys.argv[1] == "prove":
 def check_case(case):
     name, slot, witness = case
     source = Path(name + ".mir")
-    if name not in ("changed", "reverse", "mixed-nan", "merged", "wrong-sign"):
+    if name not in ("changed", "reverse", "mixed-nan", "merged", "wrong-sign",
+                    "guard", "dynamic", "flipped"):
         source = examples / source
     cert = Path(name + ".cert")
     if sys.argv[1] == "prove":
@@ -112,6 +148,11 @@ def check_case(case):
 
 
 cases = [
+    ("shuffle", None, None),
+    ("vector", None, None),
+    ("guard", None, None),
+    ("dynamic", None, None),
+    ("flipped", 2, [[0, 0, 0, 0, 1, 0, 0, 0], [[0, 0], [0, 0], [0, 1], [0, 0]]]),
     ("amdgcn", None, None),
     ("mulhi", None, None),
     ("bfe-width", None, None),
@@ -129,6 +170,9 @@ cases = [
 with ThreadPoolExecutor(max_workers=5) as pool:
     list(pool.map(check_case, cases))
 if sys.argv[1] == "replay":
+    tamper(Path("shuffle.cert"), ["binding", "layout", "outputs"], [[2, 8], [2, 8]])
+    tamper(Path("guard.cert"), ["binding", "dag", "guard", 2], ["true"])
+    tamper(Path("flipped.cert"), ["result", "output"], 1)
     tamper(Path("amdgcn.cert"), ["model", "sources", "AMDGCN.lean"], "0")
     tamper(Path("amdgcn.cert"), ["binding", "target"], "amdgcn-amd-amdhsa gfx900 ieee-preserve")
     tamper(Path("amdgcn.cert"), ["binding", "dag", "nodes", 0, 0], "G_MUL")

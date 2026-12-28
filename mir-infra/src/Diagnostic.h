@@ -27,6 +27,7 @@ class Diagnostic {
 
 public:
   O Fields;
+  void (*OnError)(StringRef Reason) = nullptr;
   // Borrow the original layout only during file delta application.
   const V *OldMIR = nullptr;
   Diagnostic(StringRef Stage, StringRef Code, StringRef File);

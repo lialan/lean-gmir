@@ -254,6 +254,8 @@ struct Session {
          O{{"inputs", field(Binding, "inputs")},
            {"guard", field(Dag, "guard")},
            {"scope", "Input facts are assumed. LLVM analysis is unchecked."}}}};
+    if (auto *Layout = Binding.get("layout"))
+      Row["layout"] = *Layout;
     // A certificate selects a theorem, never a program to execute. Regenerate
     // its exact source from LLVM and check it against the local Lean model.
     std::string Status = "UNKNOWN";
@@ -544,6 +546,11 @@ struct Session {
     opt.source = File.str();
     Diagnostic Context("rewrite", Replay ? "REPLAY_REJECTED" : "INVALID_INPUT",
                        File);
+    if (!Replay)
+      Context.OnError = [](StringRef Reason) {
+        outs() << V(O{{"status", "INVALID_INPUT"}, {"reason", Reason.str()}})
+               << '\n';
+      };
     O Row;
     if (Replay) {
       // Conjunctions may contain 256 right-nested atoms.
