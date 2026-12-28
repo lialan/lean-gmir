@@ -112,10 +112,22 @@ rc=0
 test "$rc" = 4
 grep -q '"trustedLocal":true' trusted
 grep -q '"comparison":"patched_refines_main"' trusted
+grep -q '"comparison":"main_refines_input"' trusted
+grep -q '"comparison":"patched_refines_input"' trusted
+grep -q '"PROVED":6' trusted
 grep -q '"NO_GMIR_CHANGE":3' trusted
 grep -q '"REFUTED":2' trusted
 grep -q '"UNSUPPORTED":1' trusted
 if grep -Fq "$PWD" pinned/request.json; then exit 1; fi
+# A failed compiler must not erase the other input-to-output checks.
+cp "$main" good
+sed -i '/^exec /c echo "pipeline failed" >&2; exit 1' "$main"
+manifest >broken
+"$gm" verify --pr 42 --pr-tools broken --diff-only --output partial >failure
+mv good "$main"
+grep -q '"unsupportedTests":4' failure
+grep -q '"comparison":"patched_refines_input"' failure
+if grep -q '"comparison":"main_refines_input"' failure; then exit 1; fi
 export count=3
 reject 'incomplete PR file list' verify --pr 43 --diff-only
 unset count
@@ -139,6 +151,7 @@ reject 'supply --pr-tools' replay --strict --evidence evidence --pr-tools tools
 "$gm" replay --strict --evidence pinned --pr-tools tools >accepted
 grep -q '"status":"ACCEPTED"' accepted
 grep -q '"refuted":2' accepted
+grep -q '"proven":6' accepted
 echo '# modified' >>"$tree"
 manifest >changed
 reject 'PR compiler digest mismatch' replay --strict --evidence pinned --pr-tools changed

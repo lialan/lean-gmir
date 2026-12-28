@@ -599,6 +599,20 @@ Retain `native-llvm.git` and `native-tools` under `GMIR_CACHE` (default
 local objects and binaries. It needs neither a live API nor a new build.
 Use `GMIR_MIR_ENGINE=paired` explicitly for historical comparisons.
 
+For trusted local builds, pass `--pr-tools tools.json` to both
+`verify --pr` and `replay --strict`. The manifest maps each full Git ID
+(main commit and patched tree) to backend names such as `AMDGPU`.
+Each backend entry supplies an absolute executable `path` and its
+`sha256`. These binaries run outside bubblewrap. The driver checks the
+digest and the `-gmir-<ID>` suffix of the LLVM version before compilation.
+Replay requires the same binary contents and can use different paths.
+
+For MIR, this option adds three comparisons to the FileCheck obligations.
+The driver checks each compiler output against the raw input and compares
+the patched output against main. If one compiler fails, the report keeps
+the missing comparison and still checks the successful output against
+the input. Counts include separate obligations for the same function.
+
 ### Check LLVM IR against an IRTranslator dump
 
 ```sh

@@ -573,6 +573,14 @@ Run capture(const Options &o, const O &req) {
     const auto *Argument = I ? "input.mir" : FileName;
     save(Dir / Argument, Data);
     Strings args = {(o.bin / "mir-llc").string()};
+    // A raw MIR fixture can omit the IR module and target entirely. Use
+    // only target options from the freshly reconstructed PR pipeline.
+    // Leave the actual compiler dump's embedded target intact.
+    if (!I && o.SourceStop == "@input")
+      for (StringRef Flag : compilerArguments(o.run, {}, true))
+        if (Flag.starts_with("-mtriple=") || Flag.starts_with("-mcpu=") ||
+            Flag.starts_with("-mattr="))
+          args.push_back(Flag.str());
     args.insert(args.end(), Flags.begin(), Flags.end());
     args.insert(args.end(), {Argument, "-o", "-"});
     auto cwd = fs::current_path();

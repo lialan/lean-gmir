@@ -362,20 +362,22 @@ static unsigned compareCompilers(const Options &Opt, const fs::path &Repo,
     auto New = Dir / (Stem + ".patched.mir");
     auto Before = Compile(Main, Stop, Old);
     const auto After = Compile(Patched, Stop, New);
-    auto Compare = [&](StringRef Comparison, const O &Source, fs::path File) {
+    auto Compare = [&](StringRef Comparison, const O &Source,
+                       const fs::path &LeftFile, const O &Result,
+                       const fs::path &RightFile) {
       O Row = Test;
       Row["comparison"] = Comparison;
       Row["old"] = O(Source);
-      Row["new"] = O(After);
+      Row["new"] = O(Result);
       bool Validate = Review && !Opt.diffOnly &&
                       Stop == "-stop-after=ir-translator" &&
-                      After.getInteger("exit") == 0;
-      if (Source.getInteger("exit") != 0 || After.getInteger("exit") != 0) {
+                      Result.getInteger("exit") == 0;
+      if (Source.getInteger("exit") != 0 || Result.getInteger("exit") != 0) {
         if (Review)
           Row["status"] = "COMPILATION_FAILURE";
         Row["reason"] = "missing compiler endpoint";
       } else {
-        for (auto *Side : {&Source, &After})
+        for (auto *Side : {&Source, &Result})
           if (auto *Names = Side->getArray("completed");
               Names && Names->empty())
             Row["reason"] = "pass did not execute";
@@ -388,8 +390,8 @@ static unsigned compareCompilers(const Options &Opt, const fs::path &Repo,
           return;
       }
       auto Job = Opt;
-      Job.source = File;
-      Job.other = New;
+      Job.source = LeftFile;
+      Job.other = RightFile;
       Job.command = MissingPair ? "validate" : "diff";
       if (Validate)
         Job.TranslationSource = Input;
@@ -399,7 +401,7 @@ static unsigned compareCompilers(const Options &Opt, const fs::path &Repo,
       Job.SourceStop = str(Source, "stop");
       if (const auto *Names = Source.getArray("completed"))
         Job.Completed[0] = *Names;
-      if (const auto *Names = After.getArray("completed"))
+      if (const auto *Names = Result.getArray("completed"))
         Job.Completed[1] = *Names;
       Job.Comparison = Comparison.str();
       Jobs.push_back(std::move(Job));
@@ -407,10 +409,21 @@ static unsigned compareCompilers(const Options &Opt, const fs::path &Repo,
       require(Jobs.size() <= 256, "too many PR inputs");
     };
     if (Review) {
-      Compare("patched.after_refines_base.after", Before, Old);
+      Compare("patched.after_refines_base.after", Before, Old, After, New);
       continue;
     }
-    Compare("patched_refines_main", Before, Old);
+    Compare("patched_refines_main", Before, Old, After, New);
+    if (MIR) {
+      // Compare each successful dump with the actual test input. A failed
+      // sibling is already counted once in the cross-compiler comparison.
+      O Original{{"stop", "@input"}, {"sha256", sha(Data)}, {"exit", 0}};
+      Test["scope"] = "all MachineFunctions in MIR input and compiler output";
+      if (Before.getInteger("exit") == 0)
+        Compare("main_refines_input", Original, Input, Before, Old);
+      if (After.getInteger("exit") == 0)
+        Compare("patched_refines_input", Original, Input, After, New);
+      continue;
+    }
     // Keep a failed main compilation visible even when the patched pass
     // admits an independent check against its own input.
     if (After.getInteger("exit") == 0 &&
@@ -420,7 +433,8 @@ static unsigned compareCompilers(const Options &Opt, const fs::path &Repo,
       auto Entry = Compile(
           Patched, "-stop-before=" + StringRef(Stop).split('=').second.str(),
           Reference);
-      Compare("patched.after_refines_patched.before", Entry, Reference);
+      Compare("patched.after_refines_patched.before", Entry, Reference, After,
+              New);
     }
   }
   return Missing;
