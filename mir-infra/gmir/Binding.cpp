@@ -336,6 +336,7 @@ struct Scalar {
         !gpu && !XLen && StringRef(str(f, "layout")).starts_with("e-");
     bool PointerBits = !memory && snapshotVersion(f) >= 10;
     std::set<unsigned> ScalarBooleans, EntryCopies, IEEERegisters, RawFP;
+    std::set<unsigned> BFloatRegisters;
     // The MMO offset describes provenance, not an addition to the address
     // operand. LLVM already accounts for it in getAlign(). Do not infer
     // permissions or disjointness from IR objects. Exclude frame objects.
@@ -433,6 +434,8 @@ struct Scalar {
         RawFP.insert(num(o, "vreg"));
       if (Element == "f16" || Element == "f32" || Element == "f64")
         IEEERegisters.insert(num(o, "vreg"));
+      if (Element == "bf16")
+        BFloatRegisters.insert(num(o, "vreg"));
       auto Shape = integerShape(l.value_or(""), TupleOnly ? 1024 : 256);
       // A virtual VCC condition represents one bit per execution lane.
       // Physical wave masks are outside the lane-local model.
@@ -1055,7 +1058,7 @@ struct Scalar {
         unsigned slot = writes.size();
         if (gpu) {
           auto ids = units(reg);
-          if (slot >= (memory ? 4u : 16u) || ids.empty())
+          if (slot >= (memory ? 4u : 64u) || ids.empty())
             return fail("output register");
           for (auto &write : writes)
             for (auto &part : units(*write.getAsString()))
@@ -1616,7 +1619,8 @@ struct Scalar {
                  ((n.constant &&
                    num(x, "kind") == MachineOperand::MO_CImmediate) ||
                   (n.op == "G_FCONSTANT" &&
-                   (IEEERegisters.count(d) || RawFP.count(d)) &&
+                   (IEEERegisters.count(d) || BFloatRegisters.count(d) ||
+                    RawFP.count(d)) &&
                    num(x, "kind") == MachineOperand::MO_FPImmediate))) {
         auto bits = str(x, "bits");
         if (bits.empty() || bits.size() > (w + 3) / 4 ||
