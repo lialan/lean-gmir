@@ -1784,9 +1784,95 @@ static O frozenRule(const A &Widths, const A &Roots) {
   return Dag;
 }
 
+// The standalone form supplies two MIR bodies. Use the same LLVM facts as
+// pass capture, including the physical register reads and intrinsic ID.
+static O importInterleave(const Options &Opt, StringRef Text, bool Reverse) {
+  SmallVector<StringRef> Lines;
+  Text.trim().split(Lines, '\n');
+  require(Lines.front().trim() == "interleave aarch64", "expected AArch64");
+  SmallVector<StringRef> Bodies[2];
+  unsigned Side = 0;
+  bool ExplicitLive = false;
+  for (auto Line : ArrayRef(Lines).drop_front()) {
+    Line = Line.trim();
+    if (Line == "=>") {
+      require(!Side, "expected two MIR bodies");
+      ++Side;
+    } else if (!Line.empty()) {
+      ExplicitLive |= Line.starts_with("liveins:");
+      Bodies[Side].push_back(Line);
+    }
+  }
+  // Pass dumps refer to an IR argument and the unnamed entry block.
+  // Declare the same argument on both sides so LLVM resolves the MMO
+  // against it and rejects a different pointer name.
+  StringRef Pointer = "ptr";
+  if (Text.contains(" into %ir.")) {
+    Pointer = Text.split(" into %ir.").second.take_while([](char C) {
+      return isAlnum(C) || C == '_' || C == '.';
+    });
+    require(!Pointer.empty() && !isDigit(Pointer.front()),
+            "invalid IR argument");
+  }
+  std::string YAML = "--- |\n";
+  for (unsigned I : {0u, 1u})
+    YAML += ("  define void @side" + utostr(I) + "(ptr %" + Pointer +
+             ") { ret void }\n")
+                .str();
+  YAML += "...\n";
+  for (auto [I, Body] : llvm::enumerate(Bodies)) {
+    require(!Body.empty() && Body.front().starts_with("bb."),
+            "expected MIR block");
+    YAML += "---\nname: side" + utostr(I) + "\nbody: |\n    " +
+            Body.front().str() + "\n";
+    if (!ExplicitLive) {
+      // The short form declares physical inputs through its entry copies.
+      SmallVector<StringRef> Live;
+      for (auto Line : Body) {
+        auto Reg = Line.split(" = COPY ").second;
+        if (Reg.starts_with("$"))
+          Live.push_back(Reg);
+      }
+      require(!Live.empty(), "missing physical inputs");
+      YAML += "      liveins: " + join(Live, ", ") + "\n";
+    }
+    for (auto Line : ArrayRef(Body).drop_front())
+      YAML += ("    " + Line + "\n").str();
+    YAML += "...\n";
+  }
+  auto Path = Opt.tmp / "interleave.mir";
+  auto Log = Opt.tmp / "interleave.run";
+  fs::remove(Path);
+  fs::remove(Log);
+  save(Path, YAML);
+  require(!setenv("MIR_CAPTURE", Log.c_str(), 1) &&
+              !setenv("MIR_PASSES", "@import", 1),
+          "capture environment");
+  int Status = execute({(Opt.bin / "mir-llc").string(), "-mtriple=aarch64",
+                        "-run-pass=none", "-verify-machineinstrs",
+                        Path.string(), "-o", "/dev/null"},
+                       {});
+  unsetenv("MIR_CAPTURE");
+  unsetenv("MIR_PASSES");
+  require(!Status, "invalid interleaved store MIR");
+  auto Run = decode(Log.native());
+  require(Run.imports.size() == 2 && str(Run.header, "inputHash") == sha(YAML),
+          "interleaved store import mismatch");
+  auto Facts = [&](unsigned I) -> const O & {
+    return object(object(obj(Run.imports[I]), "side"), "facts");
+  };
+  auto Store = bindInterleave(Facts(0), Facts(1), !ExplicitLive);
+  if (!Store)
+    unsupportedRewrite("unsupported AArch64 structure store");
+  (*Store->getObject("dag"))["reverse"] = Reverse;
+  return std::move(*Store);
+}
+
 O bindRewrite(const Options &Opt, StringRef Text, bool Reverse) {
   require(Text.size() <= 262144 && !Text.contains('\0'),
           "invalid rewrite size or encoding");
+  if (Text.ltrim().starts_with("interleave "))
+    return importInterleave(Opt, Text, Reverse);
   if (Text.ltrim().starts_with("policy ")) {
     if (Reverse)
       unsupportedRewrite("directional policy projection");

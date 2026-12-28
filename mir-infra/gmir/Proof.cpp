@@ -722,7 +722,11 @@ set_option linter.unusedSimpArgs false
   if (!Dag.get("freeze") && !Closed)
     emitRewrite(s, Dag, GFX1100);
   unsigned Choices = 0;
-  if (Closed) {
+  if (Dag.getString("model") == "storeInterleave") {
+    if (Refute != storeMismatch(Dag).has_value())
+      return {};
+    emitInterleave(s, Dag);
+  } else if (Closed) {
     require(!Refute, "unexpected closed theorem refutation");
     auto Term = closedRewriteTerm(Dag);
     s << "def claim {p : Prop} (_ : p) : Prop := p\n"

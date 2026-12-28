@@ -158,6 +158,7 @@ Strings compilerArguments(StringRef Command, StringRef Pass, bool File) {
           "-enable-new-pm",
           "-global-isel",
           "-global-isel-abort",
+          "-lower-interleaved-accesses",
           "-verify-machineinstrs",
           "-O0",
           "-O1",

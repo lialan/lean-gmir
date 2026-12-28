@@ -127,6 +127,8 @@ struct Session {
       row["reason"] = "unconstrained target frexp results";
       return "UNKNOWN";
     }
+    auto *Dag = binding.getObject("dag");
+    bool Store = Dag && Dag->getString("model") == "storeInterleave";
     bool CFG = binding.getArray("blocks");
     bool Total = opt.Total && !local;
     // The composition budget does not apply to independent value claims.
@@ -179,13 +181,18 @@ struct Session {
         row["theorem"] = "verified";
       } else {
         row["scope"] = "Function";
-        row["theorem"] = Total ? "totalVerified" : "programVerified";
+        row["theorem"] = Total   ? "totalVerified"
+                         : Store ? "verified"
+                                 : "programVerified";
         row["basis"] = Negative ? "function-refutation" : "function-theorem";
         if (!Total)
           row["conclusion"] =
               Negative ? "counterexample" : "behavioral_refinement";
       }
-      if (Negative) {
+      if (Negative && Store) {
+        row["witness"] = storeWitness(*Dag);
+        row["ends"] = O{{"old", "returns"}, {"new", "returns"}};
+      } else if (Negative) {
         auto value =
             StringRef(response).split("WITNESS ").second.split('\n').first;
         auto w = json::parse(value);
@@ -266,7 +273,12 @@ struct Session {
                   field(obj(Saved), "model") == Model,
               "rewrite binding, source or model mismatch");
     O Row;
-    if (Dag.get("mir")) {
+    bool Store = Dag.getString("model") == "storeInterleave";
+    if (Store) {
+      Row = O{{"scope", "Rewrite"},
+              {"direction", Reverse ? "old_refines_new" : "new_refines_old"},
+              {"memory", field(Binding, "memory")}};
+    } else if (Dag.get("mir")) {
       // A policy can even prove why selection must reject a mask. It makes
       // no machine-program refinement claim.
       Row = O{{"scope", "Policy"},
@@ -288,7 +300,8 @@ struct Session {
     std::string Status = "UNKNOWN";
     A Failures;
     for (bool Negative : {false, true}) {
-      if (Negative && Closed)
+      if (Store ? Negative != storeMismatch(Dag).has_value()
+                : Negative && Closed)
         continue;
       if (Frozen && Negative != bool(Dag.get("conflict")))
         continue;
@@ -299,7 +312,7 @@ struct Session {
         continue;
       }
       const A *InputsToReplay = nullptr;
-      if (Negative && Replay && !Frozen) {
+      if (Negative && Replay && !Frozen && !Store) {
         const auto &Result = object(obj(Saved), "result");
         if (str(Result, "status") != "REFUTED")
           continue;
@@ -324,7 +337,9 @@ struct Session {
       require(Model == model(opt), "model changed during rewrite");
       Status = Negative ? "REFUTED" : "PROVED";
       Row["status"] = Status;
-      if (Negative && Frozen) {
+      if (Negative && Store) {
+        Row["witness"] = storeWitness(Dag);
+      } else if (Negative && Frozen) {
         // A split refutes the tuple jointly. Neither output alone
         // contradicts the source's existential choice.
         const auto &Slots = array(Dag, "conflict");
@@ -895,7 +910,10 @@ struct Session {
         }
         if (!flag(obj(req), "forward")) {
           O reverse = b;
-          if (kind != "Control") {
+          if (kind == "Memory" && object(b, "memory").getString("model") ==
+                                      "aarch64-neon-interleave") {
+            (*reverse.getObject("dag"))["reverse"] = true;
+          } else if (kind != "Control") {
             auto &e = *reverse.getArray("effects");
             std::swap(e[0], e[1]);
             if (auto *Cuts = reverse.getArray("cuts"))

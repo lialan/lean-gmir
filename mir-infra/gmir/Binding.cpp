@@ -1588,6 +1588,9 @@ V bindGMIR(const Pair &p, const O &analysis, O &Location, StringRef Profile,
   }
   if (ToMachine)
     return bindSelected(f, h, !FromMachine, Location);
+  if (Arch == "aarch64" || Arch == "arm64")
+    if (auto Store = bindInterleave(f, h, false))
+      return std::move(*Store);
   Graph old(p.old), now(p.now);
   auto Locate = [&](const Graph &G, unsigned I) {
     Location["side"] = &G == &old ? "old" : "new";

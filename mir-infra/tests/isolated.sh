@@ -50,6 +50,7 @@ python3 -I -S "$root/mir-infra/tests/store-context.py" prove
 python3 -I -S "$root/mir-infra/tests/rewrite.py" prove
 python3 -I -S "$root/mir-infra/tests/rewrite-batch.py" prove
 python3 -I -S "$root/mir-infra/tests/policies.py" prove
+python3 -I -S "$root/mir-infra/tests/interleave.py" prove
 sh "$root/mir-infra/tests/expectation.sh" prove
 sh "$root/mir-infra/tests/pull-request.sh" "$target/pr"
 mv .build/mir/mir disabled-search
@@ -69,6 +70,7 @@ python3 -I -S "$root/mir-infra/tests/store-context.py" replay
 python3 -I -S "$root/mir-infra/tests/rewrite.py" replay
 python3 -I -S "$root/mir-infra/tests/rewrite-batch.py" replay
 python3 -I -S "$root/mir-infra/tests/policies.py" replay
+python3 -I -S "$root/mir-infra/tests/interleave.py" replay
 sh "$root/mir-infra/tests/expectation.sh" replay
 "$gmir" replay --strict --evidence evidence >replayed
 grep -q '"status":"ACCEPTED"' replayed

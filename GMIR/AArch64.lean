@@ -163,6 +163,38 @@ def storeWords (mem : Nat → BitVec 8) (ptr : Nat) (input : Nat → BitVec 32)
 def interleave (lanes : Nat) (parts : List Nat) : List Nat :=
   (List.range lanes).flatMap fun i => parts.map fun p => p * lanes + i
 
+/-- One ordinary, non-wrapping store of little-endian vector elements.
+    Input lanes are numbered in physical register order. Only an explicit
+    undef in the final shuffle may choose an independent output value. -/
+def vectorStore (bytes : Nat) (mem : Nat → BitVec 8) (ptr : Nat)
+    (values : List (BitVec (bytes * 8))) (addr : Nat) : BitVec 8 :=
+  if ptr ≤ addr then
+    match values[(addr - ptr) / bytes]? with
+    | none => mem addr
+    | some v => v.extractLsb' (((addr - ptr) % bytes) * 8) 8
+  else mem addr
+
+def shuffleValues {w : Nat} (mask : List (Option Nat))
+    (input choice : Nat → BitVec w) : List (BitVec w) :=
+  mask.zipIdx.map fun (lane, i) => (lane.map input).getD (choice i)
+
+/-- The source shuffle may choose a different value at each undefined
+    output. In the reverse direction all such choices must be covered. -/
+def storeRefines (bytes lanes : Nat) (parts : List Nat) (mask : List (Option Nat))
+    (reverse : Bool) : Prop :=
+  ∀ (mem : Nat → BitVec 8) (ptr : Nat) (input : Nat → BitVec (bytes * 8)),
+    let result := fun choice => vectorStore bytes mem ptr (shuffleValues mask input choice)
+    let target := vectorStore bytes mem ptr ((interleave lanes parts).map input)
+    if reverse then ∀ choice, result choice = target else ∃ choice, result choice = target
+
+theorem storeInterleave (bytes lanes : Nat) (parts : List Nat) (mask : List (Option Nat))
+    (h : ∀ input : Nat → BitVec (bytes * 8),
+      shuffleValues mask input (fun i => input ((interleave lanes parts)[i]?.getD 0)) =
+      (interleave lanes parts).map input) :
+    storeRefines bytes lanes parts mask false := by
+  intro mem ptr input
+  exact Exists.intro _ (congrArg (vectorStore bytes mem ptr) (h input))
+
 theorem interleavedStore (lanes : Nat) (parts mask : List Nat)
     (h : mask = interleave lanes parts)
     (mem : Nat → BitVec 8) (ptr : Nat) (input : Nat → BitVec 32) :

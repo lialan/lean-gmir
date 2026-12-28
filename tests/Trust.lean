@@ -32,7 +32,7 @@ run_cmd do
                  ``Legalizer.countedExit, ``Legalizer.countedMask, ``Legalizer.countedDivergence,
                  ``Legalizer.readAnyLane, ``Legalizer.readFirstUniform, ``Legalizer.divergentReads,
                  ``AArch64.volatileResult, ``AArch64.neonCopies,
-                 ``AArch64.interleavedStore, ``AArch64.swappedStore,
+                 ``AArch64.interleavedStore, ``AArch64.storeInterleave, ``AArch64.swappedStore,
                  ``Legalizer.forbidWiden, ``Mips.word, ``Mips.boundaries,
                  ``Legalizer.classifyExit, ``Legalizer.constantBank,
                  ``AMDGPU.lds, ``AMDGPU.gds, ``AMDGPU.constantGDS,
