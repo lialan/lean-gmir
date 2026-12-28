@@ -57,6 +57,7 @@ noncomputable def Expr.reads (ok : Nat → Nat → Bool) {w : Nat} (x : Expr w) 
   | wrapped => rename_i a b; exact a && b
   | carryLow => rename_i a b c; exact a && b && c
   | carryOut => rename_i a b c; exact a && b && c
+  | fraction | exponent | frexpMant | frexpExp => rename_i a; exact a
   | ldexp => rename_i a b; exact a && b
   | copySign => rename_i a b; exact a && b
   | fpClass => rename_i a; exact a

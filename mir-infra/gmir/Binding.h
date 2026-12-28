@@ -16,6 +16,8 @@ inline unsigned pointerWidth(StringRef Type) {
 inline bool isPlainLoad(StringRef Op) {
   return Op == "G_LOAD" || Op == "G_SEXTLOAD" || Op == "G_ZEXTLOAD";
 }
+inline constexpr StringLiteral FrexpPrefix =
+    "G_INTRINSIC:amdgcn-amd-amdhsa:gfx1100:ieee-preserve:llvm.amdgcn.frexp.";
 inline bool isOverflowPair(StringRef Op) {
   return Op == "G_UADDO" || Op == "G_SADDO" || Op == "G_USUBO" ||
          Op == "G_SSUBO" || Op == "G_UMULO" || Op == "G_SMULO" ||

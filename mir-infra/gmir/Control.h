@@ -19,7 +19,7 @@ std::string programRefutation(const O &, bool Cycles, bool Total);
 std::string totalClaim(const O &Binding, bool Negative, bool Cycles);
 void emitInstruction(raw_ostream &, const A &);
 unsigned emitExpansions(raw_ostream &, const O &, const A &);
-void emitRewrite(raw_ostream &, const O &);
+void emitRewrite(raw_ostream &, const O &, bool GFX1100 = false);
 bool emitWordProof(raw_ostream &, const O &, const A &Target = {});
 void emitSignBits(raw_ostream &);
 void emitValid(raw_ostream &, const O &, bool Coins = false);

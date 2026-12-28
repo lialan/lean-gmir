@@ -116,6 +116,12 @@ struct Session {
     bool recorded = opt.replay && fs::exists(opt.out / name);
     auto expected =
         recorded ? readFile((opt.out / name).native()) : std::string();
+    bool Specialized = binding.getString("frexp") == "source-specialization";
+    if (Specialized && reverse) {
+      require(!recorded, "cannot replay a specialized target frexp");
+      row["reason"] = "unconstrained target frexp results";
+      return "UNKNOWN";
+    }
     bool CFG = binding.getArray("blocks");
     bool Total = opt.Total && !local;
     // The composition budget does not apply to independent value claims.
@@ -130,6 +136,10 @@ struct Session {
     }
     for (unsigned Attempt = 0; Attempt < (CFG ? 3u : 2u); ++Attempt) {
       bool Negative = Attempt != 0;
+      // A counterexample to one permitted source choice cannot exclude
+      // the other non-finite results.
+      if (Negative && Specialized)
+        continue;
       bool Cycles = Attempt == 2;
       auto Claim = binding.get("selected") ? selectedSource(binding, Negative)
                    : binding.getArray("effects")
@@ -791,7 +801,8 @@ struct Session {
         status = "GMIR_CHANGE";
       else if (o.Total &&
                (kind == "Selected" || kind == "Memory" || kind == "Choice" ||
-                obj(binding).getObject("wave"))) {
+                obj(binding).getObject("wave") ||
+                obj(binding).getString("frexp") == "source-specialization")) {
         status = "UNSUPPORTED";
         row["reason"] = "totality requires a deterministic scalar program";
       } else if (kind == "Selected") {
@@ -921,7 +932,7 @@ struct Session {
             reverse["dag"] = O(*Back);
             reverse["reverseDag"] = O(dag);
           }
-          for (const auto *Key : {"wave", "ldsSize", "workitemX"})
+          for (const auto *Key : {"wave", "ldsSize", "workitemX", "frexp"})
             if (const auto *Context = b.get(Key))
               reverse[Key] = *Context;
           auto &programs = array(b, "programs");
@@ -967,7 +978,7 @@ struct Session {
         }
       } else
         row["reason"] = str(obj(binding), "reason");
-      for (const auto *Key : {"ldsSize", "workitemX"})
+      for (const auto *Key : {"ldsSize", "workitemX", "frexp"})
         if (const auto *Context = obj(binding).get(Key))
           row[Key] = *Context;
       if (const auto *Wave = obj(binding).getObject("wave")) {

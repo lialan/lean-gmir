@@ -239,13 +239,16 @@ std::set<unsigned> referencedInputs(const O &Dag) {
     Collect(arr(Pair));
   return IDs;
 }
-void emitRewrite(raw_ostream &S, const O &Dag) {
+void emitRewrite(raw_ostream &S, const O &Dag, bool GFX1100) {
   const auto &Inputs = array(Dag, "inputs");
   bool Large =
       Inputs.size() > 16 || array(Dag, "nodes").size() > 64 ||
       llvm::any_of(Inputs, [](const V &W) { return integer(W) > 256; });
-  S << "def rewrite : Rule := " << (Large ? "gmirProgram%" : "gmir%") << " r#\""
-    << V(O(Dag)) << "\"#\n";
+  S << "def rewrite : Rule := "
+    << (GFX1100 ? "gfx1100%"
+        : Large ? "gmirProgram%"
+                : "gmir%")
+    << " r#\"" << V(O(Dag)) << "\"#\n";
 }
 // Legalization may build a packed mask and then extract a lane. Prove
 // the masks at the lane width even when no such literal occurs in the DAG.
@@ -274,13 +277,14 @@ bool hasPackedOutputs(const O &Dag) {
 void emitValid(raw_ostream &S, const O &Dag, bool Coins) {
   auto &Inputs = array(Dag, "inputs");
   bool Saturating = false, Modular = false, Division = false;
-  bool Intrinsic = false, Orc = false, Scale = false;
+  bool Intrinsic = false, Orc = false, Scale = false, Split = false;
   bool Sign = false, CopySign = false, ClassTest = false, ToInt = false,
        FromInt = false, Normal = false, UnsignedField = false;
   for (auto &Node : array(Dag, "nodes")) {
     auto &Op = arr(Node)[0];
     Orc |= Op == "G_ORC_B";
-    Scale |= Op == "G_FFREXP" || Op == "G_FLDEXP";
+    Split |= Op.getAsString()->starts_with(FrexpPrefix);
+    Scale |= Op == "G_FFREXP" || Op == "G_FLDEXP" || Split;
     Intrinsic |= Op.getAsString()->starts_with("G_INTRINSIC:");
     FromInt |= Op == "G_SITOFP" || Op == "G_UITOFP";
     ToInt |= Op == "G_FPTOSI" || Op == "G_FPTOUI";
@@ -479,6 +483,8 @@ void emitValid(raw_ostream &S, const O &Dag, bool Coins) {
   }
   S << (CopySign || Scale ? "simp (disch := decide +kernel)" : "simp");
   S << " [*, Refines, ";
+  if (Split)
+    S << "AMDGCN.splitExponent, ";
   if (Scale)
     S << "FloatingFold.sextExponent, FloatingFold.truncExponent, "
          "-BitVec.toInt_setWidth, FloatingFold.ldexpNarrow, "
@@ -556,6 +562,7 @@ std::string leanSource(const O &Binding, bool Refute, const A *Witness) {
   std::string source;
   raw_string_ostream s(source);
   bool GFX1100 =
+      Binding.get("frexp") ||
       Binding.getString("target") == "amdgcn-amd-amdhsa gfx1100 ieee-preserve";
   if (GFX1100)
     s << "import AMDGCN\n";
@@ -566,10 +573,7 @@ set_option maxRecDepth 4096
 set_option maxHeartbeats 2000000
 set_option linter.unusedSimpArgs false
 )";
-  if (GFX1100)
-    s << "def rewrite : Rule := gfx1100% r#\"" << V(O(Dag)) << "\"#\n";
-  else
-    emitRewrite(s, Dag);
+  emitRewrite(s, Dag, GFX1100);
   unsigned Choices = 0;
   if (!Refute) {
     if (auto *Resizes = Binding.getArray("frexpResizes"))
@@ -811,6 +815,8 @@ def laneInputs := rewrite.inputs.zipIdx.map fun (w,i) => bitsOf (witness.env.rea
                 Binding.getObject("reverseDag"), Binding.getObject("wave"));
   unsigned Expansions = Programs ? emitExpansions(s, Binding, *Programs) : 0;
   s << "open Lean\nrun_cmd do\n  for theoremName in [``verified";
+  if (Binding.getString("frexp") == "source-specialization")
+    s << ", ``AMDGCN.frexpSpecialize";
   for (unsigned I = 0; I < Choices; ++I)
     s << ", ``frexpChoice" << I;
   for (unsigned I = 0; I < Expansions; ++I)

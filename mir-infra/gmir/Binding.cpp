@@ -67,6 +67,15 @@ A regroupLanes(A &Nodes, const A &Source, unsigned InputWidth,
   return Lanes;
 }
 
+static bool preservesIEEE(const O &Facts, unsigned Width) {
+  const auto *Mode = Facts.getObject("amdgpu");
+  return snapshotVersion(Facts) >= 13 && Mode && flag(*Mode, "ieee") &&
+         Mode->getString(Width == 32 ? "fp32Input" : "fp64FP16Input") ==
+             "ieee" &&
+         Mode->getString(Width == 32 ? "fp32Output" : "fp64FP16Output") ==
+             "ieee";
+}
+
 namespace {
 // Whole-function binding. No hypothesis about a matched instruction is
 // introduced into the proof. Both sides are lowered from scratch.
@@ -387,7 +396,8 @@ struct Scalar {
       auto &mi = g.mi(i);
       auto &a = array(mi, "operands");
       bool split = n.op == "G_UNMERGE_VALUES", merge = n.op == "G_MERGE_VALUES";
-      bool Pair = isOverflowPair(n.op);
+      bool Frexp = n.op == "G_FFREXP";
+      bool Pair = isOverflowPair(n.op) || Frexp;
       unsigned DefCount = Pair ? 2 : split && !a.empty() ? a.size() - 1 : 1;
       bool end = gpu && n.op == "S_ENDPGM";
       bool Nop = NopExit && i + 1 == g.nodes.size();
@@ -407,10 +417,12 @@ struct Scalar {
       bool Load = Reads && isPlainLoad(n.op);
       bool Div = isDivision(n.op);
       bool Lane = Wave && n.op == "G_INTRINSIC_CONVERGENT";
-      bool Context = (Group || Workitem) && n.op == "G_INTRINSIC";
+      bool Part = StringRef(op).starts_with(FrexpPrefix);
+      bool Context = !Part && (Group || Workitem) && n.op == "G_INTRINSIC";
       bool Orc = XLen && op == "G_ORC_B";
       bool SetPC = last && n.op == "S_SETPC_B64_return";
-      if ((Site || Store || Load || Div || Lane || Context || Orc || SetPC) &&
+      if ((Site || Store || Load || Div || Lane || Context || Part || Frexp ||
+           Orc || SetPC) &&
           (flag(mi, "bundlePred") || flag(mi, "bundleSucc") ||
            flag(mi, "debug") || flag(mi, "load") != Load ||
            flag(mi, "store") != Store || flag(mi, "call") ||
@@ -486,7 +498,7 @@ struct Scalar {
                    j + 1 == a.size() && o.getString("imm") &&
                    !num(o, "targetFlags")) {
           continue;
-        } else if ((Context || Lane || Orc) && j == 1 &&
+        } else if ((Context || Lane || Part || Orc) && j == 1 &&
                    o.getString("intrinsic") && o.getInteger("intrinsicID") &&
                    !num(o, "targetFlags")) {
           continue;
@@ -832,7 +844,24 @@ struct Scalar {
         }
         Broadcast.insert(d);
       }
-      if (Orc) {
+      if (Part || Frexp) {
+        if (a.size() != 3 || !obj(a[2]).get("vreg"))
+          return fail("frexp operands");
+        unsigned Src = num(obj(a[2]), "vreg");
+        if (!gpu || str(f, "cpu") != "gfx1100" || !values.count(Src) ||
+            !IEEERegisters.count(Src) || !preservesIEEE(f, width.at(Src)))
+          return fail("requires gfx1100 IEEE frexp with preserved denormals");
+        bool Exp = Part && StringRef(op).ends_with(".exp");
+        if (Shapes.at(Src).Count != Count || (Part && Count != 1) ||
+            (Exp ? !IntegerOperands.count(d) ||
+                       w != std::min(width.at(Src), 32u)
+                 : !IEEERegisters.count(d) || w != width.at(Src)))
+          return fail("frexp result type");
+      }
+      if (Part) {
+        ref =
+            appendScalar(nodes, op, A{w}, A{values.at(num(obj(a[2]), "vreg"))});
+      } else if (Orc) {
         auto Src = obj(a[2]).getInteger("vreg");
         if (!Src || !values.count(*Src) || !IntegerOperands.count(*Src) ||
             !IntegerOperands.count(d) || Count != 1 ||
@@ -1083,18 +1112,25 @@ struct Scalar {
             ref = std::move(Result);
         }
       } else if (Pair) {
-        auto Flag = x.getInteger("vreg");
-        if (a.size() != (StringRef(n.op).ends_with("E") ? 5 : 4) || !Flag ||
-            *Flag == d || values.count(*Flag) || width[*Flag] != 1 ||
-            Shapes.at(*Flag).Count != Count)
-          return fail("overflow result shape");
+        auto Second = x.getInteger("vreg");
+        if (a.size() != (Frexp                            ? 3
+                         : StringRef(n.op).ends_with("E") ? 5
+                                                          : 4) ||
+            !Second || *Second == d || values.count(*Second) ||
+            Shapes.at(*Second).Count != Count)
+          return fail("paired result shape");
+        unsigned Bits = width.at(*Second);
+        if (Frexp
+                ? !IntegerOperands.count(*Second) || (Bits != 16 && Bits != 32)
+                : Bits != 1)
+          return fail("paired result width");
         for (unsigned J = 2; J < a.size(); ++J) {
           auto Src = obj(a[J]).getInteger("vreg");
           if (!Src || !values.count(*Src) || width[*Src] != (J == 4 ? 1 : w) ||
               Shapes.at(*Src).Count != Count)
-            return fail("overflow operand shape");
+            return fail("paired operand shape");
         }
-        A Words, Flags;
+        A Words, Extra;
         for (unsigned K = 0; K < Count; ++K) {
           A Args;
           for (unsigned J = 2; J < a.size(); ++J) {
@@ -1102,12 +1138,12 @@ struct Scalar {
             Args.push_back(Count == 1 ? Value : arr(arr(Value)[1])[K]);
           }
           Words.push_back(A{"n", nodes.size(), 0});
-          Flags.push_back(A{"n", nodes.size(), 1});
-          nodes.push_back(A{n.op, A{w, 1}, std::move(Args)});
+          Extra.push_back(A{"n", nodes.size(), 1});
+          nodes.push_back(A{n.op, A{w, Bits}, std::move(Args)});
         }
         ref = Count == 1 ? Words[0] : V(A{"lanes", std::move(Words)});
-        values.emplace(*Flag,
-                       Count == 1 ? Flags[0] : V(A{"lanes", std::move(Flags)}));
+        values.emplace(*Second,
+                       Count == 1 ? Extra[0] : V(A{"lanes", std::move(Extra)}));
       } else if (split || merge) {
         unsigned Parts = a.size() - 1;
         if (Parts < 2 || Parts > 64 || Count != 1)
@@ -1205,16 +1241,8 @@ struct Scalar {
           return Width == 16 || Width == 32 || Width == 64;
         };
         bool Scale = n.op == "G_FLDEXP";
-        if (Scale) {
-          const auto *Mode = f.getObject("amdgpu");
-          if (!gpu || snapshotVersion(f) < 13 || !Mode ||
-              !flag(*Mode, "ieee") ||
-              Mode->getString(w == 32 ? "fp32Input" : "fp64FP16Input") !=
-                  "ieee" ||
-              Mode->getString(w == 32 ? "fp32Output" : "fp64FP16Output") !=
-                  "ieee")
-            return fail("requires IEEE ldexp with preserved denormals");
-        }
+        if (Scale && (!gpu || !preservesIEEE(f, w)))
+          return fail("requires IEEE ldexp with preserved denormals");
         if ((Sign || CopySign || Scale) && !IsFPWidth(w))
           return fail("unsupported floating width");
         bool Median = gpu && (w == 16 || w == 32) &&
@@ -1421,7 +1449,7 @@ V bindGMIR(const Pair &p, const O &analysis, O &Location, StringRef Profile,
     return binding;
   }
   Scalar s;
-  bool AnyExt = false;
+  bool AnyExt = false, Frexp = false, SourceFrexp = false;
   unsigned OldLoads = 0, NewLoads = 0;
   if (gpu)
     for (auto *g : {&old, &now})
@@ -1437,13 +1465,25 @@ V bindGMIR(const Pair &p, const O &analysis, O &Location, StringRef Profile,
       const auto &N = G->nodes[I];
       AnyExt |= N.op == "G_ANYEXT";
       s.Division |= isDivision(N.op);
+      if (N.op == "G_FFREXP") {
+        // The source may specialize unspecified non-finite results. A
+        // target choice would require quantifying over every exponent.
+        if (G == &now)
+          return gap("unconstrained target frexp results");
+        Frexp = SourceFrexp = true;
+      }
       if (gpu && N.op == "G_INTRINSIC") {
         const auto &Ops = array(G->mi(I), "operands");
         if (Ops.size() == 2 && obj(Ops[1]).getInteger("intrinsicID") ==
                                    Intrinsic::amdgcn_workitem_id_x)
           s.Workitem = true;
-        else
+        else if (Ops.size() == 2 && obj(Ops[1]).getInteger("intrinsicID") ==
+                                        Intrinsic::amdgcn_groupstaticsize)
           s.Group = true;
+        else if (StringRef(scalarOp(*G, I)).starts_with(FrexpPrefix))
+          Frexp = true;
+        else
+          return gap("unsupported AMDGPU intrinsic");
       }
       if (gpu && N.op == "COPY") {
         const auto &Ops = array(G->mi(I), "operands");
@@ -1494,6 +1534,8 @@ V bindGMIR(const Pair &p, const O &analysis, O &Location, StringRef Profile,
   s.memory |= s.Reads;
   if ((s.choice && s.memory) || (s.Division && (s.choice || s.memory)))
     return gap("mixed effects");
+  if (Frexp && (s.memory || s.Wave || s.Group || s.Workitem || s.Division))
+    return gap("unsupported frexp context");
   if (s.Wave || s.Group || s.Workitem) {
     const auto *GPU = f.getObject("amdgpu");
     if (!GPU || !h.getObject("amdgpu") || *GPU != object(h, "amdgpu") ||
@@ -1530,7 +1572,7 @@ V bindGMIR(const Pair &p, const O &analysis, O &Location, StringRef Profile,
       return obj(Reg).getString("llt").value_or("").starts_with("<");
     });
     bool Before = HasSite(old), After = HasSite(now);
-    s.PairedChoices = Vector && Before && After;
+    s.PairedChoices = (Vector || Frexp) && Before && After;
     s.FixChoices = Before != After || s.PairedChoices;
     for (auto *G : {&old, &now})
       for (const auto &N : G->nodes)
@@ -1603,6 +1645,9 @@ V bindGMIR(const Pair &p, const O &analysis, O &Location, StringRef Profile,
     return gap("incompatible choice sites");
   if (left != right || x.size() != y.size())
     return gap("return register");
+  auto AttachFrexp = [&](O &Binding) {
+    Binding["frexp"] = SourceFrexp ? "source-specialization" : "intrinsics";
+  };
   auto AttachWorkitem = [&](O &Binding) {
     auto Info = object(object(f, "amdgpu"), "workitemX");
     Info["input"] = s.ports.at(s.Preload);
@@ -1630,6 +1675,11 @@ V bindGMIR(const Pair &p, const O &analysis, O &Location, StringRef Profile,
                                  s.nodes, left, s.FixChoices);
     if (!binding.getAsObject())
       return gap("unresolved effect");
+    if (Frexp) {
+      if (!s.FixChoices)
+        return gap("unresolved frexp choices");
+      AttachFrexp(*binding.getAsObject());
+    }
     if (s.Wave) {
       AttachWave(*binding.getAsObject());
       return binding;
@@ -1700,14 +1750,15 @@ V bindGMIR(const Pair &p, const O &analysis, O &Location, StringRef Profile,
       roots.push_back(A{x[i], y[i]});
   }
   auto dag = encoder.dag(s.inputs, roots);
-  auto locals = s.Wave || s.Group || s.Workitem
-                    ? A{}
-                    : projectRegions(old, now, analysis, s.origins, s.nodes,
-                                     array(obj(dag), "nodes").size() <= 64);
+  auto LocalRegions =
+      Frexp || s.Wave || s.Group || s.Workitem
+          ? A{}
+          : projectRegions(old, now, analysis, s.origins, s.nodes,
+                           array(obj(dag), "nodes").size() <= 64);
   auto budget = [&](StringRef why) -> V {
     return O{{"kind", "UNKNOWN"},  {"reason", why.str()},
              {"entry", A(inputs)}, {"exit", left},
-             {"dag", dag},         {"regions", A(locals)}};
+             {"dag", dag},         {"regions", A(LocalRegions)}};
   };
   if (s.Division && (array(obj(dag), "nodes").size() > 64 ||
                      array(obj(Reverse), "nodes").size() > 64))
@@ -1768,12 +1819,12 @@ V bindGMIR(const Pair &p, const O &analysis, O &Location, StringRef Profile,
     return llvm::all_of(G.nodes,
                         [](const auto &N) { return N.defs.size() <= 1; });
   };
-  if (!Large && ComposeRegions && locals.size() > 1 && !s.Vector && !s.Wave &&
-      !s.Group && !s.Workitem && !s.Division && x.size() == 1 &&
+  if (!Large && ComposeRegions && LocalRegions.size() > 1 && !s.Vector &&
+      !s.Wave && !s.Group && !s.Workitem && !s.Division && x.size() == 1 &&
       SingleDef(old) && SingleDef(now) &&
       !obj(programs[0]).get("observations") &&
       !obj(programs[1]).get("observations"))
-    slice = splicePlan(programs, analysis, locals);
+    slice = splicePlan(programs, analysis, LocalRegions);
   if (Large && !Packed) {
     if (s.Vector || s.Wave || s.Group || s.Workitem)
       return budget("vector or intrinsic DAG limit");
@@ -1781,7 +1832,7 @@ V bindGMIR(const Pair &p, const O &analysis, O &Location, StringRef Profile,
       return gap("multi-output composition limit");
     if (!SingleDef(old) || !SingleDef(now))
       return gap("multi-result composition limit");
-    slice = splicePlan(programs, analysis, locals);
+    slice = splicePlan(programs, analysis, LocalRegions);
     if (!slice.getAsObject())
       return budget("large DAG without closed cuts");
     auto &plan = obj(slice);
@@ -1804,7 +1855,7 @@ V bindGMIR(const Pair &p, const O &analysis, O &Location, StringRef Profile,
            {"sourceMap", std::move(s.origins)},
            {"coverage", sha(bytes(V(O(analysis))))},
            {"dag", std::move(dag)},
-           {"regions", std::move(locals)}};
+           {"regions", std::move(LocalRegions)}};
   if (s.Wave) {
     Result["profile"] = "amdgpu-converged-read/v1";
     AttachWave(Result);
@@ -1817,6 +1868,8 @@ V bindGMIR(const Pair &p, const O &analysis, O &Location, StringRef Profile,
     Result["profile"] = "amdgpu-static-lds/v1";
     Result["ldsSize"] = num(object(f, "amdgpu"), "ldsSize");
   }
+  if (Frexp)
+    AttachFrexp(Result);
   if (s.Division)
     Result["reverseDag"] = std::move(Reverse);
   return Result;

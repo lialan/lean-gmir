@@ -297,7 +297,7 @@ static SmallVector<ReturnedExtension> returnedExtensions(const O &Stream) {
     Live.erase(It);
     if (MI[3] == "G_ANYEXT")
       Sites.push_back({&MI, Output.first, Output.second});
-    else if (MI[3] != "COPY" ||
+    else if (MI[3] == "COPY" &&
              !Live.emplace(integer(arr(arr(MI[4])[0])[2]), Output).second)
       return {};
   }
@@ -359,8 +359,15 @@ static void emitChoicePlan(raw_ostream &S, const O &Binding, unsigned Kill) {
       Claims.push_back(A{Zero, std::move(Masked)});
     }
   }
-  for (const auto &Pair : Outputs)
-    Claims.push_back(A{arr(Pair)[Picks ? 0 : 1], arr(Pair)[1]});
+  // Only a planned extension takes the target word as its witness.
+  // Other outputs still owe the original source-to-target refinement.
+  for (unsigned Slot = 0; Slot < Outputs.size(); ++Slot) {
+    const auto &Pair = Outputs[Slot];
+    bool Extended = llvm::any_of(Sites, [&](const ReturnedExtension &Site) {
+      return Site.Slot == Slot;
+    });
+    Claims.push_back(A{arr(Pair)[Extended ? 1 : 0], arr(Pair)[1]});
+  }
   auto Plan = Canonical{Nodes}.dag(Inputs, Claims);
   V Guard = nullptr;
   for (unsigned I = Inputs.size(); I-- > Widths.size();) {
@@ -369,7 +376,7 @@ static void emitChoicePlan(raw_ostream &S, const O &Binding, unsigned Kill) {
   }
   if (Paired)
     (*Plan.getAsObject())["guard"] = std::move(Guard);
-  emitRewrite(S, obj(Plan));
+  emitRewrite(S, obj(Plan), Binding.get("frexp"));
   emitValid(S, obj(Plan), Paired);
   emitInputs(S, obj(Plan), Widths);
   S << "def post : Rel := {kill := 2^" << Kill << " - 1}\n"
@@ -1476,6 +1483,8 @@ std::string effectSource(const O &b, bool negative) {
     return {};
   std::string source;
   raw_string_ostream s(source);
+  if (b.get("frexp"))
+    s << "import AMDGCN\n";
   s << "import GMIR\nopen GMIR RegionCore\nset_option maxRecDepth "
        "4096\nset_option maxHeartbeats 2000000\nset_option "
        "linter.unusedSimpArgs false\n";
@@ -1506,6 +1515,8 @@ std::string effectSource(const O &b, bool negative) {
     << (negative
             ? (b.get("separateReads") ? "``targetEnding" : "``returnsNormally")
             : "``verified");
+  if (b.getString("frexp") == "source-specialization")
+    s << ", ``AMDGCN.frexpSpecialize";
   for (unsigned I = 0; I < Expansions; ++I)
     s << ", ``expansion" << I;
   s << R"(] do

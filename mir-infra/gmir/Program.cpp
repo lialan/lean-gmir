@@ -153,7 +153,7 @@ V program(const Graph &g, const std::map<std::string, unsigned> &entry,
                         str(Mem, "align"), num(Mem, "addressSpace")});
       continue;
     }
-    if (isOverflowPair(g.nodes[i].op)) {
+    if (isOverflowPair(g.nodes[i].op) || g.nodes[i].op == "G_FFREXP") {
       // Keep each result in its own contiguous lane range. Both projections
       // read the original operands, including the incoming carry or borrow.
       for (unsigned Slot : {0u, 1u}) {
@@ -166,8 +166,11 @@ V program(const Graph &g, const std::map<std::string, unsigned> &entry,
             unsigned Src = num(obj(ops[J]), "vreg");
             Args.push_back(A{"read", width.at(Src), reg.at(Src) + K});
           }
-          insts.push_back(A{i, Shape.Width, insts.size(), g.nodes[i].op,
-                            std::move(Args), Slot});
+          A MI{i,   Shape.Width, insts.size(), g.nodes[i].op, std::move(Args),
+               Slot};
+          if (g.nodes[i].op == "G_FFREXP" && !Slot)
+            MI.push_back(width.at(num(obj(ops[1]), "vreg")));
+          insts.push_back(std::move(MI));
         }
       }
       continue;
@@ -440,8 +443,10 @@ V program(const Graph &g, const std::map<std::string, unsigned> &entry,
       observations.push_back(A{w, dst});
     }
     A args;
-    unsigned FirstArg =
-        g.nodes[i].op == "G_ICMP" || Opcode == "G_ORC_B" ? 2 : 1;
+    unsigned FirstArg = g.nodes[i].op == "G_ICMP" || Opcode == "G_ORC_B" ||
+                                StringRef(Opcode).starts_with(FrexpPrefix)
+                            ? 2
+                            : 1;
     for (unsigned K = FirstArg;
          K < ops.size() - unsigned(g.nodes[i].op == "G_SEXT_INREG" ||
                                    isAssertion(g.nodes[i].op));
@@ -636,7 +641,14 @@ void emitInstruction(raw_ostream &s, const A &mi) {
       ++close;
     }
   }
-  if (isOverflowPair(op)) {
+  if (op == "G_FFREXP") {
+    if (integer(mi[5]))
+      s << ".frexpExp";
+    else
+      s << ".frexpMant " << mi[6];
+  } else if (op.starts_with(FrexpPrefix)) {
+    s << (op.ends_with(".exp") ? ".exponent " : ".fraction ") << mi[3];
+  } else if (isOverflowPair(op)) {
     bool Flag = integer(mi[5]);
     if (op.ends_with("E"))
       s << (Flag ? ".carryOut ." : ".carryLow .");
