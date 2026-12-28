@@ -340,7 +340,8 @@ bool hasPackedOutputs(const O &Dag) {
     return Src[0] == "n" && arr(Nodes[integer(Src[1])])[0] == "G_MERGE_VALUES";
   });
 }
-void emitValid(raw_ostream &S, const O &Dag, bool Coins) {
+void emitValid(raw_ostream &S, const O &Dag, unsigned CoinCount) {
+  bool Coins = CoinCount != 0;
   auto &Inputs = array(Dag, "inputs");
   bool Saturating = false, Modular = false, Division = false;
   bool Population = false, Unmerge = false, MultiplyOverflow = false;
@@ -399,6 +400,9 @@ void emitValid(raw_ostream &S, const O &Dag, bool Coins) {
 )";
   if (Division)
     S << "open GMIR.DivisionFolds\n";
+  bool WideSigned = Coins && SignedMinMax && Inputs.size() > 4;
+  if (WideSigned)
+    S << "set_option maxRecDepth 8192 in\n";
   S << R"(theorem verified : rewrite.Valid := by
   intro e he hg o ho
   simp only [rewrite, List.mem_cons, List.not_mem_nil, or_false] at ho
@@ -570,13 +574,18 @@ void emitValid(raw_ostream &S, const O &Dag, bool Coins) {
     // After splitting on output membership, case-split only reads still
     // present in that goal. A missing pattern leaves the goal untouched.
     bool Packed = hasPackedOutputs(Dag);
+    // planRule places all target choices after the ordinary live-ins.
+    // Their definedness guard rules out poison before the next split.
+    unsigned FirstCoin = Inputs.size() - CoinCount;
     for (unsigned I : Used) {
       S << "  all_goals try\n    conv => pattern e.read " << integer(Inputs[I])
         << " " << I << "\n    cases h" << I << " : e.read "
         << integer(Inputs[I]) << " " << I << "\n";
       // For a strict source merge, close poison immediately. A target-only
       // input may affect the result, so keep both branches in that case.
-      if (Packed)
+      if (I >= FirstCoin)
+        S << "    case poison => simp [h" << I << "] at hg\n";
+      else if (Packed)
         S << R"(    case poison =>
       try simp [Refines, strict, resizeVal, bor, shift, band, extractBits]
 )";
@@ -592,6 +601,17 @@ void emitValid(raw_ostream &S, const O &Dag, bool Coins) {
     divisionProof(S, Dag);
     return;
   }
+  // Simplify the widened operations and their truncations together,
+  // before expanding the arithmetic into individual bit obligations.
+  if (WideSigned)
+    S << R"(try
+    simp (disch := decide) [*, Refines, strict, add, sub, band, bor, resizeVal, shift,
+      BitVec.sub_eq_add_neg, BitVec.setWidth_neg_of_le, BitVec.setWidth_add,
+      BitVec.setWidth_setWidth_of_le, apply_ite (BitVec.setWidth _),
+      BitVec.slt, BitVec.toInt_signExtend_of_le, MaskedCasts.lowSigned,
+      MaskedCasts.narrowAShr, MaskedCasts.logical]
+    done
+  all_goals )";
   S << (CopySign || Scale || MultiplyOverflow ? "simp (disch := decide +kernel)"
                                               : "simp");
   S << (TrailingPoison ? " [*, refines_iff, " : " [*, Refines, ");

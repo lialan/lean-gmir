@@ -24,5 +24,5 @@ unsigned emitExpansions(raw_ostream &, const O &, const A &);
 void emitRewrite(raw_ostream &, const O &, bool GFX1100 = false);
 bool emitWordProof(raw_ostream &, const O &, const A &Target = {});
 void emitSignBits(raw_ostream &);
-void emitValid(raw_ostream &, const O &, bool Coins = false);
+void emitValid(raw_ostream &, const O &, unsigned CoinCount = 0);
 } // namespace mir

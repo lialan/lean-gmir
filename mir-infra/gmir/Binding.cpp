@@ -2363,9 +2363,13 @@ V bindGMIR(const Pair &p, const O &analysis, O &Location, StringRef Profile,
         Limit = 16;
       if (s.PairedChoices)
         Limit = 32;
+      // Each independent wide target extension adds a resize, a mask
+      // and an OR to the projected DAG.
+      unsigned NodeLimit = s.FixChoices && WidePlan ? 128 : 64;
+      if (s.Wave && s.PairedChoices)
+        NodeLimit += 3 * s.CoinWidths.size();
       if (Widths.size() > (s.PairedChoices ? 32 : 16) || x.size() > 64 ||
-          array(obj(Dag), "nodes").size() >
-              (s.FixChoices && WidePlan ? 128 : 64) ||
+          array(obj(Dag), "nodes").size() > NodeLimit ||
           referencedInputs(obj(Dag)).size() > Limit)
         return gap(s.FixChoices ? "choice rule budget" : "memory rule budget");
       (*binding.getAsObject())["dag"] = std::move(Dag);

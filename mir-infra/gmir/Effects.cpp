@@ -452,11 +452,11 @@ static void emitChoicePlan(raw_ostream &S, const O &Binding, unsigned Kill) {
     V Atom = A{"defined", Inputs[I], I};
     Guard = Guard.getAsArray() ? V(A{"and", Atom, Guard}) : Atom;
   }
-  bool Coins = Inputs.size() > Widths.size();
-  if (Coins)
+  unsigned CoinCount = Inputs.size() - Widths.size();
+  if (CoinCount)
     (*Plan.getAsObject())["guard"] = std::move(Guard);
   emitRewrite(S, obj(Plan), Binding.get("frexp"));
-  emitValid(S, obj(Plan), Coins);
+  emitValid(S, obj(Plan), CoinCount);
   emitInputs(S, obj(Plan), Widths);
   S << "def post : Rel := {kill := 2^" << Kill << " - 1}\n";
   // Internal extensions need no target word as a witness. Specialize
