@@ -26,6 +26,23 @@ prove)
   grep -q '"PROVED":1' both/run-0/report.json
   grep -q '"REFUTED":1' both/run-1/report.json
   grep -q '"scope":"Function"' both/run-1/report.json
+  # Check both value outputs and the arbitrary return address.
+  clamp=$(dirname "$0")/expectation-return.mir
+  "$gm" verify --mir-checks "$clamp" --strict-ci --output clamp >clamp.json
+  grep -q '"PROVED":1' clamp.json
+  grep -q '"scope":"Function"' clamp.json
+  grep -Fq '[["in",1,64],["in",1,64]]' clamp/binding-0.json
+  sed '/CHECK-NEXT/s/i32 3$/i32 4/' "$clamp" >changed.mir
+  rc=0
+  "$gm" verify --mir-checks changed.mir --strict-ci --output changed >changed.json || rc=$?
+  test "$rc" = 4
+  grep -q '"basis":"function-refutation"' changed.json
+  grep -Fq '["returns","S_SETPC_B64_return",[0,3,0]],["returns","S_SETPC_B64_return",[0,4,0]]' changed.json
+
+  # A defined register cannot be replaced by a fresh choice.
+  sed 's/liveins: $vgpr0$/liveins: $vgpr0, $sgpr30_sgpr31/; s/return undef /return /' "$clamp" >defined.mir
+  "$gm" verify --mir-checks defined.mir --diff-only --output defined >defined.json
+  grep -q '"reason":"unsupported return address"' defined/binding-0.json
   reject() {
     sed "$1" "$input" >invalid.mir
     if "$gm" verify --mir-checks invalid.mir --diff-only >out 2>err; then exit 1; fi
@@ -43,7 +60,7 @@ prove)
   reject '2s/llc/not llc/' 'expected llc RUN directives'
   ;;
 replay)
-  for dir in exchange subtract both; do
+  for dir in exchange subtract both clamp changed; do
     "$gm" replay --strict --evidence "$dir" >accepted
     grep -q '"status":"ACCEPTED"' accepted
     grep -q '"libraryChecks":1' accepted

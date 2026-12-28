@@ -1617,6 +1617,14 @@ V bindGMIR(const Pair &p, const O &analysis, O &Location, StringRef Profile,
       return gap("different or unsupported implicit observation");
     s.NopExit = true;
   }
+  // With no earlier choice the undef jump address is itself the sole
+  // choice on both sides. Check the deterministic body and the arbitrary
+  // target PC together, retaining the usual structural coverage checks.
+  bool ReturnChoice = gpu && !s.choice && !s.memory && !s.Division && !s.Wave &&
+                      !s.Workitem && !s.Group && !old.nodes.empty() &&
+                      old.nodes.back().op == "S_SETPC_B64_return";
+  if (ReturnChoice)
+    s.choice = s.FixChoices = s.PairedChoices = true;
   s.gpu = gpu;
   s.XLen = XLen;
   if (!gpu)
@@ -1671,6 +1679,21 @@ V bindGMIR(const Pair &p, const O &analysis, O &Location, StringRef Profile,
       return gap("effect profile");
     A streams{program(old, s.ports, left, s.Mixed),
               program(now, s.ports, right, s.Mixed)};
+    if (ReturnChoice) {
+      // The final observation in each independently lowered program is
+      // the return address. Pair its source pick with the target coin.
+      for (unsigned Side : {0u, 1u}) {
+        auto &P = *streams[Side].getAsObject();
+        const auto &PC = arr(array(P, "observations").back());
+        auto Index = (Side ? now : old).nodes.size() - 1;
+        P.getArray("insts")->push_back(
+            A{Index, PC[0], PC[1], "G_IMPLICIT_DEF", A{}});
+      }
+      V PC = A{"in", s.inputs.size(), 64};
+      x.push_back(PC);
+      y.push_back(PC);
+      s.CoinWidths.push_back(64);
+    }
     auto binding = effectBinding(s.choice, streams, inputs, s.inputs, s.origins,
                                  s.nodes, left, s.FixChoices);
     if (!binding.getAsObject())

@@ -277,6 +277,7 @@ bool hasPackedOutputs(const O &Dag) {
 void emitValid(raw_ostream &S, const O &Dag, bool Coins) {
   auto &Inputs = array(Dag, "inputs");
   bool Saturating = false, Modular = false, Division = false;
+  bool UnsignedMinMax = false;
   bool Intrinsic = false, Orc = false, Scale = false, Split = false;
   bool Sign = false, CopySign = false, ClassTest = false, ToInt = false,
        FromInt = false, Normal = false, UnsignedField = false;
@@ -293,6 +294,7 @@ void emitValid(raw_ostream &S, const O &Dag, bool Coins) {
     ClassTest |= Op == "G_IS_FPCLASS:1020";
     Normal |= Op == "G_IS_FPCLASS:256";
     UnsignedField |= Op == "G_UBFX";
+    UnsignedMinMax |= Op == "G_UMIN" || Op == "G_UMAX";
     Division |=
         isDivision(*Op.getAsString()) || Op == "G_UDIVREM" || Op == "G_SDIVREM";
     Saturating |= Op == "G_SSHLSAT" || Op == "G_USHLSAT";
@@ -498,6 +500,10 @@ void emitValid(raw_ostream &S, const O &Dag, bool Coins) {
     S << "BitVec.and_assoc, ";
   S << R"(strict, add, sub, band, bor, bxor, resizeVal, shift, choose,
     extractBits, insertBits, requireBit, compareVal, Overflow.eval, uaddo, BitVec.ofBool, BitVec.sub_eq_add_neg, BitVec.add_assoc] at hg ⊢
+)";
+  // Expose both true and false unsigned comparisons in nested clamps.
+  if (UnsignedMinMax)
+    S << R"(  all_goals try simp only [BitVec.ult, BitVec.reduceToNat, decide_eq_true_eq, decide_eq_false_iff_not]
 )";
   if (Repack)
     S << "  all_goals try simp (disch := decide) only [repack]\n";
