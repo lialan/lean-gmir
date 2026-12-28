@@ -18,6 +18,7 @@
 #include "llvm/IR/IntrinsicsAMDGPU.h"
 #include "llvm/IR/IntrinsicsRISCV.h"
 #include "llvm/Support/Endian.h"
+#include "llvm/Support/Regex.h"
 
 namespace mir {
 static std::string printFields(const O &Reg, bool FP) {
@@ -56,11 +57,11 @@ static std::string expectedReport(const O &Function, bool IntegerOnly) {
   return Text;
 }
 
-static O readTracking(const Options &Opt, StringRef Source, StringRef LLC,
-                      ArrayRef<std::string> TargetArgs, bool IntegerOnly) {
-  Diagnostic Context("analysis", "VALUE_TRACKING", Source);
+static O readTracking(Diagnostic &Context, const Options &Opt, StringRef Text,
+                      StringRef LLC, ArrayRef<std::string> TargetArgs,
+                      bool IntegerOnly, bool Dump = false) {
   auto Input = Opt.tmp / "input.mir";
-  save(Input, readFile(Source));
+  save(Input, Text);
   std::string Passes = "-passes=print<gisel-value-tracking>";
   if (!IntegerOnly)
     Passes += ",print<gisel-value-tracking-fpclass>";
@@ -74,11 +75,18 @@ static O readTracking(const Options &Opt, StringRef Source, StringRef LLC,
                  Path.string() + ".mir"};
     Args.insert(Args.end(), TargetArgs.begin(), TargetArgs.end());
     Args.push_back(Local ? "-run-pass=none" : Passes);
-    if (Local && LLC.empty())
+    if (Local && LLC.empty()) {
       Args.push_back("-mir-value-tracking=index");
-    else if (Local)
+      if (Dump)
+        Args.push_back("-mir-index-dump");
+      if (llvm::none_of(TargetArgs, [](StringRef Arg) {
+            return Arg.starts_with("-mtriple=");
+          }))
+        Args.push_back("-mir-infer-index-target");
+    } else if (Local) {
       Args.push_back(IntegerOnly ? "-mir-value-tracking=integer"
                                  : "-mir-value-tracking=all");
+    }
     std::string Error;
     auto Log = Path.string() + ".log";
     int Status = runCommand(Args, Path, {}, 120, Log, Error);
@@ -91,8 +99,10 @@ static O readTracking(const Options &Opt, StringRef Source, StringRef LLC,
     }
   };
   Run(true);
+  auto OnError = Context.OnError;
   if (!LLC.empty()) {
     Run(false);
+    Context.OnError = nullptr;
     require(readFile((Opt.tmp / "native.mir").native()) ==
                 readFile((Opt.tmp / "printer.mir").native()),
             "llc canonical MIR differs from the native import");
@@ -122,6 +132,7 @@ static O readTracking(const Options &Opt, StringRef Source, StringRef LLC,
         Context.locateMismatch(Expected, Actual, "actualByte");
     require(false, "llc ValueTracking report differs from native analysis");
   }
+  Context.OnError = OnError;
   return Functions;
 }
 
@@ -799,8 +810,11 @@ static V rewriteGuard(const Rewrite &Rule) {
     SmallVector<StringRef> Args;
     StringRef Op;
     if (Line.starts_with("%")) {
-      if (Line.contains(") ")) {
-        auto End = Line.find(") ") + 1;
+      // Parenthesized FP classes are facts, not a type on the input.
+      if (Line.find('(') < Line.find(' ')) {
+        auto Close = Line.find(") ");
+        require(Close != StringRef::npos, "unterminated guard type");
+        auto End = Close + 1;
         Name = Line.take_front(End);
         Fields = Line.drop_front(End);
       } else {
@@ -833,20 +847,22 @@ static V rewriteGuard(const Rewrite &Rule) {
     unsigned Index = InputIndex(Name);
     auto Shape = rewriteShape(Rule.Sides[0].Types.at(Name));
     unsigned W = Shape.Width;
-    if (Shape.Count > 1) {
-      if (Op != "zero" && Op != "ones" && Op != "defined" && Op != "nonzero")
-        unsupportedRewrite("unsupported vector guard");
-      require(Args.empty(), "unexpected vector guard arguments");
-      for (unsigned K = 0; K < Shape.Count; ++K)
-        Atoms.push_back(A{Op.str(), W, Index + K});
-      continue;
-    }
+    // The worker numbers inputs by lane. Apply each unary fact to all
+    // lanes of its input, without constraining a poison lane to be defined.
+    auto Add = [&](A Atom) {
+      if (Atoms.size() + Shape.Count > 256)
+        unsupportedRewrite("too many guards");
+      for (unsigned K = 0; K < Shape.Count; ++K) {
+        Atom[2] = Index + K;
+        Atoms.push_back(A(Atom));
+      }
+    };
     auto KnownBits = [&](StringRef Pattern) {
       auto [It, Fresh] = Patterns.emplace(Name, Pattern);
       require(It->second == Pattern, "inconsistent known bits");
       if (Fresh) {
         auto Masks = knownMasks(W, Pattern);
-        Atoms.push_back(A{"knownbits", W, Index, Masks[0], Masks[1]});
+        Add(A{"knownbits", W, Index, Masks[0], Masks[1]});
       }
     };
     auto Number = [](StringRef Value) {
@@ -857,6 +873,9 @@ static V rewriteGuard(const Rewrite &Rule) {
     if (!Op.empty()) {
       if (Op == "isPowerOf2")
         Op = "powerof2";
+      if (Shape.Count > 1 && (Op == "ult" || Op == "masks" ||
+                              Op == "sdivfits" || Op == "udivfits"))
+        unsupportedRewrite("unsupported binary vector guard");
       A Atom{Op.str(), W, Index};
       if (Op == "nonzero" || Op == "powerof2" || Op == "defined" ||
           Op == "zero" || Op == "ones") {
@@ -926,7 +945,7 @@ static V rewriteGuard(const Rewrite &Rule) {
         } else
           require(false, "unsupported guard " + Op);
       }
-      Atoms.push_back(std::move(Atom));
+      Add(std::move(Atom));
       continue;
     }
     std::set<StringRef> Seen;
@@ -948,22 +967,21 @@ static V rewriteGuard(const Rewrite &Rule) {
       if (Key == "KnownBits")
         KnownBits(Value);
       else if (Key == "SignBits")
-        Atoms.push_back(A{"signbits", W, Index, Number(Value)});
+        Add(A{"signbits", W, Index, Number(Value)});
       else if (Key == "IsKnownNeverZero" && Value == "1")
-        Atoms.push_back(A{"nonzero", W, Index});
+        Add(A{"nonzero", W, Index});
       else if (Key == "SignBitKnown" && (Value == "1" || Value == "0"))
-        Atoms.push_back(A{"signbit", W, Index, Value == "1"});
+        Add(A{"signbit", W, Index, Value == "1"});
       else if (Key == "FPClasses") {
         unsigned Mask = parseClasses(Value);
         if (Mask != fcAllFlags)
-          Atoms.push_back(A{"fpclasses", W, Index, Mask});
+          Add(A{"fpclasses", W, Index, Mask});
       } else
         require((Key == "IsKnownNeverZero" && Value == "0") ||
                     (Key == "SignBitKnown" && Value == "?"),
                 "unsupported value fact " + Key);
     }
   }
-  require(Atoms.size() <= 256, "too many guards");
   if (Atoms.empty())
     return A{"true"};
   V Guard = Atoms.back();
@@ -1752,6 +1770,14 @@ static A lowerRewrite(const O &Function, const RewriteSide &Side,
       Ref = Args[0];
     } else {
       auto Code = scalarOp(MI);
+      unsigned Flags = num(MI, "flags");
+      bool CheckInf = false;
+      if (Op == "G_FABS" || Op == "G_FNEG") {
+        if (Flags & ~(MachineInstr::FmNoNans | MachineInstr::FmNoInfs))
+          unsupportedRewrite("unsupported floating sign flags");
+        CheckInf = Flags & MachineInstr::FmNoInfs;
+        Code = Op + (Flags & MachineInstr::FmNoNans ? "!nnan" : "");
+      }
       require(!Code.empty() && StringRef(Op).starts_with("G_") &&
                   Op != "G_IMPLICIT_DEF" && Op != "G_FREEZE",
               "unsupported standalone operation " + Op);
@@ -1833,6 +1859,12 @@ static A lowerRewrite(const O &Function, const RewriteSide &Side,
                     arr(Args[2])[0] == "lit",
                 "standalone bitfield requires constant bounds");
       Ref = appendScalar(Nodes, Code, Widths, Args);
+      // Both sign operations preserve infinity. Keep this promise local
+      // to the result, including when the same input has other uses.
+      if (CheckInf) {
+        auto FiniteOrNaN = appendScalar(Nodes, "G_IS_FPCLASS:507", A{1}, Args);
+        Ref = appendScalar(Nodes, "require", Widths, A{FiniteOrNaN, Ref});
+      }
     }
     for (const auto &[Slot, Def] : llvm::enumerate(Defs)) {
       if (Slot)
@@ -2513,9 +2545,18 @@ static void annotateRewrite(const Options &Opt, const O &Function,
   for (auto Name : Rule.Inputs) {
     auto Type = Rule.Sides[0].Types.at(Name);
     const auto *Reg = object(Function, "registers").getObject(Name);
-    require(Reg && Reg->getString("type") == Type &&
-                array(*Reg, "definitions").size() == 1,
-            "missing or mismatched analysis for " + Name);
+    require(Reg, "missing analysis for " + Name);
+    if (Function.getBoolean("reportOnly").value_or(false)) {
+      if (auto Printed = Reg->getString("type"))
+        require(*Printed == Type, "report type mismatch for " + Name);
+      if (auto Bits = Reg->getString("KnownBits"))
+        require(Bits->size() == rewriteShape(Type, 1024).Width,
+                "report width mismatch for " + Name);
+    } else {
+      require(Reg->getString("type") == Type &&
+                  array(*Reg, "definitions").size() == 1,
+              "mismatched analysis for " + Name);
+    }
     if (Reg->get("KnownBits") || Reg->get("FPClasses")) {
       Guards += ("pre " + Name).str();
       if (Reg->get("KnownBits"))
@@ -2541,10 +2582,78 @@ static void annotateRewrite(const Options &Opt, const O &Function,
          << Text.drop_front(Rule.Insert).rtrim('\n') << "\n";
 }
 
+// With no MIR there are no definitions to bind. Keep the spelling from
+// both printers and expose only the supplied facts as conditional guards.
+static O &reportRegister(O &Registers, StringRef Operand) {
+  SmallVector<StringRef> Parts;
+  static const Regex Pattern(
+      R"(^((internal|dead|undef|early-clobber|renamable) )*)"
+      R"((%[a-zA-Z0-9_]+):[a-zA-Z0-9_.]+(\(([^()]+)\))?$)");
+  require(Pattern.match(Operand, &Parts), "invalid printer operand");
+  auto [It, New] = Registers.try_emplace(Parts[3], O{});
+  auto &Reg = *It->second.getAsObject();
+  if (New) {
+    Reg["printedOperand"] = Operand.str();
+    if (!Parts[5].empty()) {
+      Reg["type"] = Parts[5].str();
+      Reg["scalarWidth"] = rewriteShape(Parts[5], 1024).Width;
+    }
+  } else {
+    require(Reg.getString("printedOperand") == Operand,
+            "conflicting printer operands");
+  }
+  return Reg;
+}
+
+// Keep the same keys as MIRParser, distinguishing unnamed slots from
+// quoted numeric names. Require the printer spelling to round-trip.
+static std::string printerName(StringRef Symbol) {
+  require(Symbol.consume_front("@") && !Symbol.empty(),
+          "invalid printer function");
+  StringRef Text = Symbol;
+  if (!Text.consume_front("\"")) {
+    require(llvm::all_of(Text,
+                         [](char C) {
+                           return isAlnum(C) || C == '_' || C == '.' ||
+                                  C == '-';
+                         }) &&
+                (!isDigit(Text.front()) || llvm::all_of(Text, isDigit)),
+            "invalid printer function");
+    return Text.str();
+  }
+  require(Text.consume_back("\"") && !Text.empty(), "invalid quoted function");
+  std::string Name;
+  while (!Text.empty()) {
+    if (Text.consume_front("\\\\")) {
+      Name += '\\';
+    } else if (Text.consume_front("\\")) {
+      uint8_t Byte;
+      require(Text.size() >= 2 && tryGetHexFromNibbles(Text[0], Text[1], Byte),
+              "invalid printer escape");
+      Name += static_cast<char>(Byte);
+      Text = Text.drop_front(2);
+    } else {
+      Name += Text.front();
+      Text = Text.drop_front();
+    }
+  }
+  std::string Escaped;
+  raw_string_ostream OS(Escaped);
+  printEscapedString(Name, OS);
+  require(Escaped == Symbol.drop_front().drop_back() && json::isUTF8(Name) &&
+              !StringRef(Name).contains('\0'),
+          "invalid printer name");
+  if (Name.front() == '"' || llvm::all_of(Name, isDigit))
+    return Symbol.str();
+  return Name;
+}
+
 // Saved printer reports can contain a subset of the definitions. Match the
 // complete operand printed by LLVM, including the bank and any flags. Never
 // fill a missing fact with an answer computed by a different compiler.
-static void importReports(O &Functions, ArrayRef<StringRef> Reports) {
+static void importReports(Diagnostic &Context, O &Functions,
+                          ArrayRef<StringRef> Reports, StringRef FirstReport) {
+  bool ReportOnly = Functions.empty();
   using Operands = std::map<std::string, O *>;
   std::map<std::string, Operands> Symbols;
   for (auto &Entry : Functions) {
@@ -2567,10 +2676,16 @@ static void importReports(O &Functions, ArrayRef<StringRef> Reports) {
     }
   }
   for (auto Path : Reports) {
-    Diagnostic Context("analysis", "VALUE_TRACKING", Path);
-    auto Text = readFile(Path);
-    StringRef Rest = Text;
+    Context.Fields["file"] = Path.str();
+    std::string Text;
+    StringRef Rest = FirstReport;
+    if (Rest.empty()) {
+      Text = readFile(Path);
+      Rest = Text;
+    }
+    FirstReport = {};
     const Operands *Defs = nullptr;
+    O *Registers = nullptr;
     while (!Rest.empty()) {
       StringRef Line;
       std::tie(Line, Rest) = Rest.split('\n');
@@ -2578,20 +2693,38 @@ static void importReports(O &Functions, ArrayRef<StringRef> Reports) {
       if (Line.empty())
         continue;
       if (Line.consume_front("name: ")) {
+        if (ReportOnly) {
+          auto Name = printerName(Line);
+          auto It = Functions
+                        .try_emplace(Name, O{{"symbol", Line.str()},
+                                             {"reportOnly", true},
+                                             {"registers", O{}}})
+                        .first;
+          require(obj(It->second).getString("symbol") == Line,
+                  "ambiguous printer function");
+          Registers = It->second.getAsObject()->getObject("registers");
+          continue;
+        }
         auto It = Symbols.find(Line.str());
         require(It != Symbols.end(), "unknown printer function " + Line);
         Defs = &It->second;
         continue;
       }
-      require(Defs, "missing printer function");
+      require(Defs || Registers, "missing printer function");
       size_t Pos = Line.find(" KnownBits:");
       bool FP = Pos == StringRef::npos;
       if (FP)
         Pos = Line.find(" FPClasses:");
       require(Pos != StringRef::npos, "expected LLVM printer fields");
-      auto It = Defs->find(Line.take_front(Pos).str());
-      require(It != Defs->end(), "unmatched printer operand");
-      auto &Reg = *It->second;
+      auto Operand = Line.take_front(Pos);
+      auto Lookup = [&]() -> O & {
+        if (Registers)
+          return reportRegister(*Registers, Operand);
+        auto It = Defs->find(Operand.str());
+        require(It != Defs->end(), "unmatched printer operand");
+        return *It->second;
+      };
+      auto &Reg = Lookup();
       auto Fields = Line.drop_front(Pos);
       auto Take = [&](StringRef Key) {
         require(Fields.consume_front(" ") && Fields.consume_front(Key) &&
@@ -2615,7 +2748,8 @@ static void importReports(O &Functions, ArrayRef<StringRef> Reports) {
         require(Sign == "0" || Sign == "1" || Sign == "?", "invalid sign bit");
       } else {
         auto Bits = Take("KnownBits");
-        require(Bits.size() == num(Reg, "scalarWidth") &&
+        require((!Reg.get("scalarWidth") ||
+                 Bits.size() == num(Reg, "scalarWidth")) &&
                     Bits.find_first_not_of("01?") == StringRef::npos,
                 "invalid known bits");
         unsigned N;
@@ -2628,12 +2762,157 @@ static void importReports(O &Functions, ArrayRef<StringRef> Reports) {
       }
       require(Fields.empty(), "unexpected printer fields");
     }
-    require(Defs, "empty printer report");
+    require(Defs || Registers, "empty printer report");
   }
 }
 
+// A new PM printer writes to the gap after its Before frame or before its
+// After frame. When both are present, they must describe the same snapshot.
+namespace {
+struct TrackingFrame {
+  StringRef Position, Pass, Subject, Properties, Body, Report;
+};
+} // namespace
+
+static SmallVector<TrackingFrame> splitTrackingFrames(StringRef Text) {
+  SmallVector<TrackingFrame> Frames;
+  auto Attach = [&](StringRef Gap, TrackingFrame *Next) {
+    Gap = Gap.trim();
+    if (Gap.empty())
+      return;
+    require(Gap.starts_with("name: @") && !Gap.contains("\nname: "),
+            "expected one adjacent printer report");
+    TrackingFrame *Before =
+        !Frames.empty() && Frames.back().Position == "Before" ? &Frames.back()
+                                                              : nullptr;
+    TrackingFrame *After = Next && Next->Position == "After" ? Next : nullptr;
+    require(Before || After, "orphan printer report");
+    if (Before && After)
+      require(Before->Pass == After->Pass &&
+                  Before->Subject == After->Subject &&
+                  Before->Properties == After->Properties &&
+                  Before->Body == After->Body,
+              "inconsistent printer snapshots");
+    auto &Frame = Before ? *Before : *After;
+    bool FP = Frame.Pass == "GISelValueTrackingFPClassPrinterPass";
+    require((FP || Frame.Pass == "GISelValueTrackingPrinterPass") &&
+                !Gap.contains(FP ? " KnownBits:" : " FPClasses:"),
+            "wrong ValueTracking pass");
+    if (Before)
+      Before->Report = Gap;
+    if (After)
+      After->Report = Gap;
+  };
+  constexpr StringLiteral Marker = "; *** IR Dump ";
+  while (true) {
+    auto [Gap, Rest] = Text.split(Marker);
+    if (Rest.empty()) {
+      require(!Text.contains(Marker), "truncated dump header");
+      Attach(Gap, nullptr);
+      break;
+    }
+    require(Gap.empty() || Gap.ends_with("\n"), "invalid pass delimiter");
+    auto [Header, Machine] = Rest.split('\n');
+    TrackingFrame Frame;
+    std::tie(Frame.Position, Header) = Header.split(' ');
+    require((Frame.Position == "Before" || Frame.Position == "After") &&
+                Header.consume_back(" ***") && Header.contains(" on "),
+            "invalid dump header");
+    std::tie(Frame.Pass, Frame.Subject) = Header.split(" on ");
+    require(!Frame.Pass.empty() && !Frame.Pass.contains(' '),
+            "invalid pass name");
+    auto [Title, Body] = Machine.split('\n');
+    require(Title.consume_front("# Machine code for function ") &&
+                Title.consume_front(Frame.Subject) && Title.consume_front(": "),
+            "machine function mismatch");
+    Frame.Properties = Title;
+    auto [Instructions, Trailer] =
+        Body.split("\n# End machine code for function ");
+    require(!Instructions.contains(Marker) &&
+                !Instructions.contains("# Machine code for function ") &&
+                Trailer.consume_front(Frame.Subject) &&
+                Trailer.consume_front(".") &&
+                (Trailer.empty() || Trailer.starts_with("\n")),
+            "invalid machine function trailer");
+    Frame.Body = Instructions.trim("\n");
+    Attach(Gap, &Frame);
+    Frames.push_back(Frame);
+    Text = Trailer;
+  }
+  return Frames;
+}
+
+// Only adapt the framing. MIRParser resolves the operands, definitions,
+// register classes and widths in each independent machine function.
+static O readTrackingFrames(Diagnostic &Context, const Options &Opt,
+                            StringRef Text, ArrayRef<std::string> TargetArgs,
+                            StringRef Pass, StringRef Function, O &Snapshots) {
+  auto Frames = splitTrackingFrames(Text);
+  bool Repeated = false;
+  for (auto [I, Frame] : llvm::enumerate(Frames)) {
+    Options Local = Opt;
+    Local.tmp /= utostr(I);
+    require(fs::create_directory(Local.tmp), "dump directory");
+    std::string YAML =
+        "---\nname: " +
+        bytes(Frame.Subject.empty() ? "anonymous" : Frame.Subject.str()) + "\n";
+    SmallVector<StringRef> Properties;
+    Frame.Properties.split(Properties, ", ");
+    YAML += llvm::is_contained(Properties, "TracksLiveness")
+                ? "tracksRegLiveness: true\n"
+                : "tracksRegLiveness: false\n";
+    YAML += "body: |\n";
+    StringRef Body = Frame.Body;
+    while (!Body.empty()) {
+      auto [Line, Rest] = Body.split('\n');
+      YAML += ("  " + Line + "\n").str();
+      Body = Rest;
+    }
+    auto Imported = readTracking(Context, Local, YAML, {}, TargetArgs,
+                                 /*IntegerOnly=*/false, /*Dump=*/true);
+    require(Imported.size() == 1, "expected one machine function");
+    auto &Result = *Imported.begin()->second.getAsObject();
+    if (Frame.Subject.empty()) {
+      auto Slot = Frame.Report.split('\n').first;
+      require(Slot.consume_front("name: @") && !Slot.empty() &&
+                  llvm::all_of(Slot, isDigit),
+              "expected anonymous function slot");
+      Result["name"] = Slot.str();
+      Result["symbol"] = ("@" + Slot).str();
+    }
+    if (!Frame.Report.empty())
+      importReports(Context, Imported, {str(Context.Fields, "file")},
+                    Frame.Report);
+    const auto *Key = Function.starts_with("@") ? "symbol" : "name";
+    if ((!Pass.empty() && Pass != Frame.Pass) ||
+        (!Function.empty() && Function != str(Result, Key)))
+      continue;
+    Result["index"] = I;
+    Result["pass"] = O{
+        {"position", Frame.Position}, {"name", Frame.Pass}, {"id", Frame.Pass}};
+    auto &Group = *Snapshots.try_emplace(str(Result, "name"), A{})
+                       .first->second.getAsArray();
+    Repeated |= !Group.empty();
+    Group.push_back(std::move(Result));
+  }
+  require(!Snapshots.empty(), "no matching machine snapshots");
+  O Functions;
+  if (!Repeated) {
+    for (auto &Entry : Snapshots)
+      Functions.try_emplace(Entry.first,
+                            std::move(Entry.second.getAsArray()->front()));
+    Snapshots.clear();
+  }
+  return Functions;
+}
+
 int analyzeTracking(const Options &Opt, ArrayRef<char *> Args) {
-  StringRef Source, LLC, Function, Rewrite;
+  Diagnostic Context("analysis", "VALUE_TRACKING", "");
+  Context.OnError = [](StringRef Reason) {
+    outs() << V(O{{"status", "INVALID_INPUT"}, {"reason", Reason.str()}})
+           << '\n';
+  };
+  StringRef Source, LLC, Function, Rewrite, Pass;
   SmallVector<StringRef> Reports;
   Strings TargetArgs;
   bool IntegerOnly = false;
@@ -2657,6 +2936,8 @@ int analyzeTracking(const Options &Opt, ArrayRef<char *> Args) {
       TargetArgs.push_back((Key.drop_front() + "=" + Take()).str());
     else if (Arg == "-O0" || Arg == "-O1" || Arg == "-O2" || Arg == "-O3")
       TargetArgs.push_back(Arg.str());
+    else if (Key == "--pass")
+      Pass = Take();
     else if (Key == "--function")
       Function = Take();
     else if (Key == "--rewrite")
@@ -2671,13 +2952,42 @@ int analyzeTracking(const Options &Opt, ArrayRef<char *> Args) {
         Reports.push_back(Arg);
     }
   }
-  require(!Source.empty(), "expected YAML MIR input");
+  require(!Source.empty(), "expected MIR or printer input");
   require(LLC.empty() || Reports.empty(), "saved reports conflict with --llc");
   require(!IntegerOnly || !LLC.empty(), "--integer-only requires --llc");
-  auto Functions = readTracking(Opt, Source, LLC, TargetArgs, IntegerOnly);
-  if (!Reports.empty())
-    importReports(Functions, Reports);
-  if (!Function.empty()) {
+  Context.Fields["file"] = Source.str();
+  auto Text = readFile(Source);
+  bool ReportOnly = StringRef(Text).ltrim().starts_with("name: @");
+  O Functions, Snapshots;
+  bool Dump = StringRef(Text).starts_with("; *** IR Dump ") ||
+              (ReportOnly && StringRef(Text).contains("\n; *** IR Dump "));
+  require(Dump || Pass.empty(), "expected a named machine pass");
+  if (Dump) {
+    require(LLC.empty() && Reports.empty(), "expected one machine dump");
+    Functions = readTrackingFrames(Context, Opt, Text, TargetArgs, Pass,
+                                   Function, Snapshots);
+    if (!Snapshots.empty()) {
+      require(Rewrite.empty(), "ambiguous machine snapshots");
+      outs() << V(O{{"status", "ANALYZED"},
+                    {"assumptions", "Imported value facts are conditional on "
+                                    "the supplied LLVM analysis."},
+                    {"snapshots", std::move(Snapshots)}})
+             << "\n";
+      return 0;
+    }
+    ReportOnly = false;
+  } else if (ReportOnly) {
+    require(LLC.empty() && TargetArgs.empty(), "expected MIR for LLVM options");
+    Reports.insert(Reports.begin(), Source);
+  } else {
+    Functions = readTracking(Context, Opt, Text, LLC, TargetArgs, IntegerOnly);
+  }
+  if (!Reports.empty()) {
+    importReports(Context, Functions, Reports,
+                  ReportOnly ? StringRef(Text) : StringRef());
+    Context.Fields["file"] = Source.str();
+  }
+  if (!Dump && !Function.empty()) {
     O Selected;
     for (auto &Entry : Functions)
       if (Function.starts_with("@")
@@ -2691,9 +3001,13 @@ int analyzeTracking(const Options &Opt, ArrayRef<char *> Args) {
     require(Functions.size() == 1, "select one function with --function");
     const auto &Selected = obj(Functions.begin()->second);
     if (llvm::none_of(TargetArgs,
-                      [](StringRef A) { return A.starts_with("-mtriple="); }))
-      TargetArgs.push_back("-mtriple=" +
-                           str(object(Selected, "target"), "triple"));
+                      [](StringRef A) { return A.starts_with("-mtriple="); })) {
+      const auto *Target = Selected.getObject("target");
+      auto Triple = Target && !Target->get("parserOnly")
+                        ? str(*Target, "triple")
+                        : "aarch64";
+      TargetArgs.push_back("-mtriple=" + Triple);
+    }
     annotateRewrite(Opt, Selected, readFile(Rewrite), TargetArgs);
     return 0;
   }

@@ -10,21 +10,151 @@
 #define LLVM_TRACKING_H
 
 #include "Facts.h"
+#include "MILexer.h"
 #include "SourceBlocks.h"
+#include "llvm/ADT/StringMap.h"
+#include "llvm/ADT/StringSet.h"
 #include "llvm/CodeGen/GlobalISel/GISelValueTracking.h"
 #include "llvm/CodeGen/MIRParser/MIParser.h"
+#include "llvm/CodeGen/MIRYamlMapping.h"
 #include "llvm/CodeGen/MachineBranchProbabilityInfo.h"
 #include "llvm/IR/Function.h"
 #include "llvm/IR/Metadata.h"
 #include "llvm/IR/ModuleSlotTracker.h"
+#include "llvm/MC/MCInstrInfo.h"
+#include "llvm/MC/MCRegisterInfo.h"
+#include "llvm/MC/TargetRegistry.h"
 #include "llvm/Support/CommandLine.h"
 #include "llvm/Support/KnownBits.h"
 #include "llvm/Support/KnownFPClass.h"
+#include "llvm/Support/MathExtras.h"
+#include "llvm/Support/YAMLParser.h"
 
 namespace mircapture {
 using namespace llvm;
 
 static cl::opt<std::string> Tracking("mir-value-tracking", cl::Hidden);
+
+// Targetless YAML has no type or opcode interpretation until a target is
+// selected. For indexing only, intersect register and opcode sets of the pinned
+// backends. Let MIRParser check the entire file under the unique match.
+static cl::opt<bool> InferIndexTarget("mir-infer-index-target", cl::Hidden);
+static cl::opt<bool> IndexDump("mir-index-dump", cl::Hidden);
+static bool InferredTarget;
+static bool GenericDump;
+static std::optional<DataLayout> DeclaredLayout;
+
+static StringRef inferIndexTarget(StringRef Text, StringRef Layout) {
+  if (!Layout.empty()) {
+    auto Parsed = DataLayout::parse(Layout);
+    if (!Parsed)
+      report_fatal_error(Twine(toString(Parsed.takeError())), false);
+    DeclaredLayout = std::move(*Parsed);
+  }
+  StringSet<> Registers;
+  StringMap<unsigned> CopyWidths;
+  StringMap<unsigned> Opcodes;
+  SourceMgr Sources;
+  yaml::Stream Stream(Text, Sources);
+  for (auto &Doc : Stream) {
+    auto *Mapping = dyn_cast_or_null<yaml::MappingNode>(Doc.getRoot());
+    if (!Mapping)
+      continue;
+    for (auto &Entry : *Mapping) {
+      auto *Key = dyn_cast_or_null<yaml::ScalarNode>(Entry.getKey());
+      SmallString<32> Storage;
+      if (!Key || Key->getValue(Storage) != "body")
+        continue;
+      auto *Body = dyn_cast_or_null<yaml::BlockScalarNode>(Entry.getValue());
+      if (!Body)
+        continue;
+      StringRef Rest = Body->getValue();
+      MIToken Token;
+      SmallVector<StringRef> Line;
+      while (!Rest.empty()) {
+        Rest = lexMIToken(Rest, Token, [](const char *, const Twine &Message) {
+          report_fatal_error(Message, false);
+        });
+        if (Token.is(MIToken::NamedRegister) && Token.stringValue() != "noreg")
+          Registers.insert(Token.stringValue().upper());
+        // A dump omits the triple. For a plain scalar COPY the destination
+        // constrains the physical register class (e.g. W0 on MIPS vs AArch64).
+        if (IndexDump && Token.is(MIToken::NamedRegister) && Line.size() >= 5 &&
+            Line.back() == "COPY") {
+          auto Tail = ArrayRef(Line).take_back(5);
+          auto Ty = Tail[1];
+          unsigned Width;
+          if (Tail[0] == "(" && Tail[2] == ")" && Tail[3] == "=" &&
+              (Ty.consume_front("i") || Ty.consume_front("s") ||
+               Ty.consume_front("f")) &&
+              !Ty.getAsInteger(10, Width) && Width) {
+            auto [It, Added] =
+                CopyWidths.try_emplace(Token.stringValue().upper(), Width);
+            if (!Added && It->second != Width)
+              report_fatal_error(
+                  "conflicting register widths, supply --mtriple", false);
+          }
+        }
+        if (Token.isNewlineOrEOF())
+          Line.clear();
+        else if (IndexDump)
+          Line.push_back(Token.range());
+        if (Token.is(MIToken::Identifier))
+          Opcodes.try_emplace(Token.range(), 0);
+      }
+    }
+  }
+  if (Stream.failed())
+    report_fatal_error("invalid MIR YAML", false);
+  constexpr StringLiteral Targets[] = {"aarch64", "amdgcn",  "arm",
+                                       "mips",    "riscv64", "x86_64"};
+  unsigned Candidates = 0;
+  for (auto [Index, Arch] : llvm::enumerate(Targets)) {
+    Triple TT(Arch);
+    std::string Error;
+    const auto *Target = TargetRegistry::lookupTarget(TT, Error);
+    if (!Target)
+      report_fatal_error(Twine(Error), false);
+    std::unique_ptr<MCRegisterInfo> MRI(Target->createMCRegInfo(TT));
+    unsigned Found = 0;
+    for (unsigned I = 1, E = MRI->getNumRegs(); I < E; ++I) {
+      StringRef Name = MRI->getName(I);
+      if (!Registers.contains(Name))
+        continue;
+      unsigned Width = CopyWidths.lookup(Name);
+      if (!Width || llvm::any_of(MRI->regclasses(), [&](const auto &RC) {
+            return RC.contains(I) &&
+                   (!RC.getSizeInBits() || RC.getSizeInBits() == Width);
+          }))
+        ++Found;
+    }
+    if (Found == Registers.size())
+      Candidates |= 1u << Index;
+    std::unique_ptr<MCInstrInfo> MII(Target->createMCInstrInfo());
+    for (unsigned I = 0, E = MII->getNumOpcodes(); I < E; ++I)
+      if (auto It = Opcodes.find(MII->getName(I)); It != Opcodes.end())
+        It->second |= 1u << Index;
+  }
+  // A bare identifier can also be a class or a bank. Only constrain the
+  // candidates for spellings known to at least one instruction table.
+  for (const auto &Entry : Opcodes)
+    if (Entry.second)
+      Candidates &= Entry.second;
+  if (!Candidates)
+    report_fatal_error("unknown MIR target, supply --mtriple", false);
+  // LLVM requires a TargetMachine even for a target-independent constant.
+  // Use a typed LLT parser and check the restricted operand set below. Its
+  // layout, register file and machine properties are not source facts.
+  if (IndexDump && Registers.empty() &&
+      Candidates == (1u << std::size(Targets)) - 1) {
+    GenericDump = true;
+    return "aarch64";
+  }
+  if (!isPowerOf2_32(Candidates))
+    report_fatal_error("ambiguous MIR target, supply --mtriple", false);
+  InferredTarget = true;
+  return Targets[llvm::countr_zero(Candidates)];
+}
 
 static void addGuards(json::Object &Facts, const MachineInstr &MI, LLT Ty,
                       StringRef Name) {
@@ -84,8 +214,63 @@ static void addGuards(json::Object &Facts, const MachineInstr &MI, LLT Ty,
       json::Object{{"width", Width}, {"halfOpen", std::move(Pairs)}};
 }
 
+// Preserve source IDs even if LLVM coalesces pool entries or renumbers frame
+// indices. The YAML objects are available only during MIR initialization.
+static void addHeader(json::Object &Result,
+                      const yaml::MachineFunction &Header) {
+  json::Object Frames, Constants, Tables;
+  auto Frame = [&](StringRef Prefix, const auto &Object, bool Variable) {
+    json::Object Entry{{"id", Object.ID.Value},
+                       {"offset", Object.Offset},
+                       {"size", Object.Size}};
+    if (Variable)
+      Entry["size"] = nullptr;
+    if (Object.Alignment)
+      Entry["align"] = Object.Alignment->value();
+    Frames[(Prefix + Twine(Object.ID.Value)).str()] = std::move(Entry);
+  };
+  for (const auto &Object : Header.FixedStackObjects)
+    Frame("%fixed-stack.", Object, false);
+  for (const auto &Object : Header.StackObjects)
+    Frame("%stack.", Object,
+          Object.Type == yaml::MachineStackObject::VariableSized);
+  for (const auto &Constant : Header.Constants) {
+    json::Object Entry{{"value", Constant.Value.Value}};
+    if (Constant.Alignment)
+      Entry["align"] = Constant.Alignment->value();
+    Constants["%const." + std::to_string(Constant.ID.Value)] = std::move(Entry);
+  }
+  for (const auto &Table : Header.JumpTableInfo.Entries) {
+    json::Array Blocks;
+    for (const auto &Block : Table.Blocks)
+      Blocks.push_back(Block.Value);
+    Tables["%jump-table." + std::to_string(Table.ID.Value)] = std::move(Blocks);
+  }
+  if (!Frames.empty())
+    Result["frameObjects"] = std::move(Frames);
+  if (!Constants.empty())
+    Result["constantPool"] = std::move(Constants);
+  if (!Tables.empty())
+    Result["jumpTables"] = std::move(Tables);
+
+  auto Spelling = [](const yaml::StringValue &Field) {
+    auto Range = Field.SourceRange;
+    return std::string(Range.Start.getPointer(), Range.End.getPointer());
+  };
+  json::Array LiveIns;
+  for (const auto &Live : Header.LiveIns) {
+    json::Object Entry{{"reg", Spelling(Live.Register)}};
+    if (Live.VirtualRegister.SourceRange.isValid())
+      Entry["virtual-reg"] = Spelling(Live.VirtualRegister);
+    LiveIns.push_back(std::move(Entry));
+  }
+  if (!LiveIns.empty())
+    Result["properties"] = json::Object{{"liveins", std::move(LiveIns)}};
+}
+
 static void printTracking(PerFunctionMIParsingState &PFS,
-                          const SourceBlocks &Source) {
+                          const SourceBlocks &Source,
+                          const yaml::MachineFunction &Header) {
   if (Tracking.empty())
     return;
   if (Tracking != "all" && Tracking != "integer" && Tracking != "types" &&
@@ -107,6 +292,12 @@ static void printTracking(PerFunctionMIParsingState &PFS,
   DenseMap<const MachineBasicBlock *, std::string> Labels;
   for (const auto &[Slot, Block] : PFS.MBBSlots)
     Labels[Block] = "%bb." + std::to_string(Slot);
+
+  DenseMap<int, std::string> FrameNames;
+  for (auto [Slot, FI] : PFS.FixedStackObjectSlots)
+    FrameNames[FI] = "%fixed-stack." + std::to_string(Slot);
+  for (auto [Slot, FI] : PFS.StackObjectSlots)
+    FrameNames[FI] = "%stack." + std::to_string(Slot);
 
   // Use the same query depth and explicit definitions as the new PM printers.
   unsigned Depth =
@@ -171,15 +362,29 @@ static void printTracking(PerFunctionMIParsingState &PFS,
     if (auto Weight = Block.getIrrLoopHeaderWeight())
       Info["loopHeaderWeight"] = *Weight;
     for (const auto &MI : Block.instrs()) {
+      if (GenericDump &&
+          (isTargetSpecificOpcode(MI.getOpcode()) || MI.mayLoadOrStore() ||
+           !llvm::all_of(MI.operands(), [&](const MachineOperand &MO) {
+             if (!MO.isReg())
+               return MO.isImm() || MO.isCImm() || MO.isFPImm() || MO.isMBB();
+             auto R = MO.getReg();
+             return R.isVirtual() && !MO.getSubReg() &&
+                    !MRI.getRegClassOrNull(R) && !MRI.getRegBankOrNull(R) &&
+                    MRI.getType(R).isValid() &&
+                    !MRI.getType(R).isPointerOrPointerVector();
+           })))
+        report_fatal_error("ambiguous MIR target, supply --mtriple", false);
       auto &Row = *Body[Index].getAsObject();
       Row["opcodeID"] = MI.getOpcode();
       Row["opcode"] = Row.getString("mnemonic")->str();
       Row["block"] = Labels.at(&Block).substr(1);
-      json::Array Defs, Uses, BlockOperands, Incoming;
+      json::Array Defs, Uses, BlockOperands, Incoming, FrameIndices;
       auto &Operands = *Row.getArray("operands");
       for (const auto &MO : MI.operands()) {
         unsigned Pos = MO.getOperandNo();
         auto &Operand = *Operands[Pos].getAsObject();
+        if (MO.isFI())
+          FrameIndices.push_back(FrameNames.at(MO.getIndex()));
         if (MO.isMBB()) {
           const auto &Label = Labels.at(MO.getMBB());
           Operand["blockRef"] = Label;
@@ -219,6 +424,8 @@ static void printTracking(PerFunctionMIParsingState &PFS,
         // A register may supply several distinct operands of one MI.
         Sites.getAsArray()->push_back(Index);
       }
+      if (!FrameIndices.empty())
+        Row["frameIndices"] = std::move(FrameIndices);
       if (!BlockOperands.empty())
         Row["blockOperands"] = std::move(BlockOperands);
       if (!Incoming.empty())
@@ -228,11 +435,29 @@ static void printTracking(PerFunctionMIParsingState &PFS,
       auto &Memory = *Row.getArray("memory");
       for (const auto &[I, MMO] : llvm::enumerate(MI.memoperands())) {
         auto &Access = *Memory[I].getAsObject();
+        if (auto Type = Access.getString("llt"))
+          Access["type"] = Type->str();
+        else
+          Access["type"] = "unknown-size";
+        // Inferring the instruction set does not determine a pointer ABI.
+        auto Ty = MMO->getMemoryType();
+        if (InferredTarget && Ty.isPointerOrPointerVector()) {
+          if (!DeclaredLayout) {
+            Access.erase("bytes");
+            Access.erase("align");
+            continue;
+          }
+          if (DeclaredLayout->getPointerSizeInBits(Ty.getAddressSpace()) !=
+              Ty.getScalarSizeInBits())
+            report_fatal_error("pointer layout differs from inferred target",
+                               false);
+        }
         Access["effectiveAlign"] = MMO->getAlign().value();
         Access["align"] = MMO->getAlign().value();
         auto Size = MMO->getSize();
-        if (Size.isPrecise() && !Size.isScalable())
-          Access["sizeBytes"] = Size.getValue().getFixedValue();
+        if (Size.isPrecise())
+          Access[Size.isScalable() ? "minSizeBytes" : "sizeBytes"] =
+              Size.getValue().getKnownMinValue();
       }
       ++Index;
       // The printer visits the bundle header only.
@@ -306,6 +531,14 @@ static void printTracking(PerFunctionMIParsingState &PFS,
        json::Object{
            {"datalayout", MF.getDataLayout().getStringRepresentation()},
            {"triple", MF.getTarget().getTargetTriple().str()}}}};
+  addHeader(Result, Header);
+  if (GenericDump) {
+    Result["target"] = json::Object{{"parserOnly", "aarch64"}};
+    outs() << json::Value(std::move(Result)) << '\n';
+    return;
+  }
+  if (InferredTarget)
+    (*Result.getObject("target"))["inferredFromBody"] = true;
   Machine.erase("mi");
   Result["machine"] = std::move(Machine);
   outs() << json::Value(std::move(Result)) << '\n';

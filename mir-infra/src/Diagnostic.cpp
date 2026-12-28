@@ -119,9 +119,9 @@ void Diagnostic::clearEdit() {
 
 void Diagnostic::reportError(StringRef Reason) {
   if (Current) {
-    Current->emit(Reason);
     if (Current->OnError)
       Current->OnError(Reason);
+    Current->emit(Reason);
   } else
     errs() << "mir: " << Reason << '\n';
 }

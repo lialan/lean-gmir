@@ -222,13 +222,11 @@ def mainWith (hw : Hardware) (args : List String) : IO UInt32 := do
   if let some e := engine then
     unless e == "native" || e == "paired" do
       throw (IO.userError "GMIR_MIR_ENGINE must be native or paired")
-  let nativeCommand := ["pass", "diff", "offline", "check", "eval", "prove",
+  let nativeCommand := ["pass", "diff", "offline", "analyze", "check", "eval", "prove",
     "export-lean", "replay", "verify"].contains cmd
   let nativeOnly := (cmd == "verify" && args.contains "--mir-checks") ||
     (["pass", "diff", "offline"].contains cmd && args.contains "--capture")
-  let isTracking := cmd == "analyze" && (engine == some "native" || args.any (fun a =>
-    a == "--llc" || a.startsWith "--llc=" || a == "--mtriple" || a.startsWith "--mtriple="))
-  if nativeOnly || (engine != some "paired" && (nativeCommand || isTracking)) then
+  if nativeOnly || (engine != some "paired" && nativeCommand) then
     unless ← native.pathExists do
       throw (IO.userError "build the LLVM backend with sh mir-infra/bootstrap.sh")
     let child ← IO.Process.spawn { cmd := native.toString, args := args.toArray }

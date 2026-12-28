@@ -178,6 +178,126 @@ body: |
             integer.write_text(value)
             run("gmir-native", *args, integer, ok=False)
 
+    def test_index_assertions(self):
+        source = self.root / "assertions.mir"
+        rule = self.root / "rule"
+        source.write_text("""---
+name: f
+body: |
+  bb.0:
+    liveins: $w0, $x1
+    %a:_(i32) = COPY $w0
+    %b:_(i32) = G_ASSERT_SEXT %a, 8
+    %c:_(i32) = G_ASSERT_ZEXT %a, 8
+    %p:_(p0) = COPY $x1
+    %q:_(p0) = G_ASSERT_ALIGN %p, 16
+    %x:_(i32) = G_LOAD %q :: (load (i32), align 16)
+...
+""")
+        args = ("analyze", source)
+        result = json.loads(run("gmir-native", *args))["functions"]["f"]
+        self.assertTrue(result["target"]["inferredFromBody"])
+        self.assertTrue(result["target"]["triple"].startswith("aarch64"))
+        for reg, ty, term in [("%b", "i32", "signbits(%b, 25)"),
+                              ("%c", "i32", "urange(%c, 0, 255)"),
+                              ("%q", "p0", "align(%q, 16)")]:
+            rule.write_text(f"ret {reg}({ty})\n=>\nret {reg}\n")
+            self.assertEqual(run("gmir-native", *args, "--rewrite", rule).decode(),
+                             f"pre {term}\n" + rule.read_text())
+        for reg, ty in [("%a", "i32"), ("%p", "p0"), ("%x", "i32"), ("%c", "i16")]:
+            rule.write_text(f"ret {reg}({ty})\n=>\nret {reg}\n")
+            run("gmir-native", *args, "--rewrite", rule, ok=False)
+        source.write_text(source.read_text().replace("    liveins: $w0, $x1\n", ""))
+        self.assertIn(b"undefined physical register", run("gmir-native", *args, ok=False))
+
+    def test_tracking_symbols(self):
+        # LLVM YAML quotes apostrophes, while ValueTracking escapes bytes.
+        names = [
+            ("'a''b'", '"a\'b"', "a'b"),
+            ("'a\"b'", r'"a\22b"', 'a"b'),
+            (r"'a\b'", r'"a\\b"', "a\\b"),
+            ('"中文"', r'"\E4\B8\AD\E6\96\87"', "中文"),
+            (r'"\x01sym"', r'"\01sym"', "\x01sym"),
+            ("'@f'", '"@f"', "@f"),
+            ("'2'", '"2"', '"2"'),
+            ("'\"2\"'", r'"\222\22"', r'"\222\22"'),
+        ]
+        source = self.root / "names.mir"
+        report = self.root / "names.txt"
+        source.write_text("".join(f"---\nname: {yaml}\nbody: |\n  bb.0:\n"
+                                  "    liveins: $w0\n    %0:_(i32) = COPY $w0\n...\n"
+                                  for yaml, _, _ in names))
+        self.assertIn(b"ambiguous MIR target", run("gmir-native", "analyze", source, ok=False))
+        report.write_text("".join(f"name: @{ir}\n  %0:_ KnownBits:{i:032b} SignBits:1 "
+                                  "IsKnownNeverZero:0\n" for i, (_, ir, _) in enumerate(names)))
+        for args in [(source, report, "--mtriple=aarch64"), (report,)]:
+            data = json.loads(run("gmir-native", "analyze", *args))
+            self.assertEqual({k: f["registers"]["%0"]["KnownBits"]
+                              for k, f in data["functions"].items()},
+                             {k: f"{i:032b}" for i, (_, _, k) in enumerate(names)})
+            one = json.loads(run("gmir-native", "analyze", *args, "--function", r'@"a\22b"'))
+            self.assertEqual(list(one["functions"]), ['a"b'])
+        for bad in [r'@"\0"', r'@"\GG"', r'@"\FF"', r'@"a"b"', '@x\nname: @"x"']:
+            report.write_text(f"name: {bad}\n")
+            run("gmir-native", "analyze", report, ok=False)
+
+    def test_tracking_pass_frames(self):
+        source = self.root / "dump"
+        integer = "GISelValueTrackingPrinterPass"
+        fp = "GISelValueTrackingFPClassPrinterPass"
+        mir = ROOT / "examples/value-tracking.mir"
+        args = ("analyze", source)
+        log = subprocess.run([BIN / "mir-llc", mir, "-mtriple=aarch64",
+                              "-passes=print<gisel-value-tracking>,print<gisel-value-tracking-fpclass>",
+                              "-print-before-all", "-print-after-all", "-o", os.devnull],
+                             capture_output=True, check=True, text=True, timeout=90).stderr
+        source.write_text(log)
+        frames = json.loads(run("gmir-native", *args))["snapshots"]["test"]
+        self.assertEqual([f["pass"]["id"] for f in frames], [integer, integer, fp, fp])
+        for i, frame in enumerate(frames):
+            self.assertEqual(frame["index"], i)
+            self.assertEqual(frame["pass"]["position"], ("Before", "After")[i % 2])
+            reg = frame["registers"]["%5"]
+            self.assertEqual("FPClasses" in reg, i >= 2)
+            self.assertEqual("KnownBits" in reg, i < 2)
+        rule = ROOT / "examples/ctlz-nonzero.mir"
+        run("gmir-native", *args, "--pass", integer, "--rewrite", rule, ok=False)
+        first = log.split("; *** IR Dump After", 1)[0]
+        source.write_text(first)
+        result = run("gmir-native", *args, "--pass", integer, "--rewrite", rule)
+        self.assertIn(b"IsKnownNeverZero:1", result)
+        self.assertNotIn(b"FPClasses", result)
+        for bad in [first.replace(integer, fp), first.replace("name: @test", "name: @other"),
+                    first.replace("%5:_ KnownBits", "%99:_ KnownBits"),
+                    log.replace("G_CONSTANT i32 31", "G_CONSTANT i32 30", 1),
+                    log.replace("After " + integer, "After " + fp, 1),
+                    log.replace("function test.", "function other.", 1),
+                    first.replace("COPY $w0", "COPY $w0\n  %10:_(i128) = COPY $w0")]:
+            source.write_text(bad)
+            data = json.loads(run("gmir-native", *args, ok=False))
+            self.assertEqual(data["status"], "INVALID_INPUT")
+
+    def test_tracking_anonymous_dump(self):
+        source = self.root / "anonymous"
+        dump = """name: @1
+  %0:_ KnownBits:00000001 SignBits:7 IsKnownNeverZero:1
+; *** IR Dump After GISelValueTrackingPrinterPass on  ***
+# Machine code for function : IsSSA
+bb.0:
+  %0:_(i8) = G_CONSTANT i8 1
+# End machine code for function .
+"""
+        source.write_text(dump)
+        args = ("analyze", source)
+        result = json.loads(run("gmir-native", *args, "--function", "@1"))["functions"]["1"]
+        self.assertEqual(result["target"], {"parserOnly": "aarch64"})
+        self.assertNotIn("machine", result)
+        self.assertEqual(result["registers"]["%0"]["KnownBits"], "00000001")
+        for bad in [dump.replace("@1", '@"1"'), dump.replace("@1", "@other"),
+                    dump.replace("i8 1", "i8 1\n  %1:_(p0) = G_IMPLICIT_DEF")]:
+            source.write_text(bad)
+            run("gmir-native", *args, ok=False)
+
     def test_tracking_phi_source_slots(self):
         source = self.root / "phi.mir"
         source.write_text("""--- |

@@ -646,7 +646,7 @@ struct Session {
   }
   int rewrite(ArrayRef<char *> Args) {
     const bool Replay = opt.command == "replay";
-    bool Equiv = false, Explain = false;
+    bool Equiv = false, Explain = false, StrictReplay = false;
     bool Verify = opt.command == "verify";
     bool Proof = Verify || opt.command == "prove";
     StringRef File, Original, Certificate, Inputs;
@@ -672,7 +672,9 @@ struct Session {
         Explain = true;
       } else if (Arg == "--strict-ci" && Proof) {
         opt.strict = true;
-      } else if (Arg != "--strict" || !Replay) {
+      } else if (Arg == "--strict" && Replay) {
+        StrictReplay = true;
+      } else {
         require(!Arg.starts_with("-") && (Verify || File.empty()),
                 "unexpected argument " + Arg);
         File = Arg;
@@ -686,11 +688,21 @@ struct Session {
     opt.source = File.str();
     Diagnostic Context("rewrite", Replay ? "REPLAY_REJECTED" : "INVALID_INPUT",
                        File);
-    if (!Replay)
+    if (Replay && !StrictReplay) {
+      // The original certificate CLI reports rejections as a single JSON
+      // diagnostic. Both modes rebuild and check the same evidence.
+      Context.OnError = [](StringRef Reason) {
+        errs() << V(O{{"diagnostic", "REPLAY_REJECTED"},
+                      {"reason", Reason.str()}})
+               << '\n';
+        std::exit(1);
+      };
+    } else if (!Replay) {
       Context.OnError = [](StringRef Reason) {
         outs() << V(O{{"status", "INVALID_INPUT"}, {"reason", Reason.str()}})
                << '\n';
       };
+    }
     O Row;
     if (Replay) {
       // Conjunctions may contain 256 right-nested atoms.

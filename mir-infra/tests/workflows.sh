@@ -4,9 +4,23 @@ set -eu
 cd "$(dirname "$0")/../../tests"
 export LLC="$PWD/../.build/mir/mir-llc"
 export GMIR_MIR_ENGINE=native
+export GMIR_LLC="$PWD/../.build/llvm/out/bin/llc"
 unset GMIR_TEST_LIBRARY_CACHE GMIR_TEST_LIBRARY_CACHE_REPLAY
 test -x "$LLC"
 python3 -m unittest -v \
+  test_analysis.Analysis.test_access_size_and_alignment \
+  test_analysis.Analysis.test_anonymous_pass_reports \
+  test_analysis.Analysis.test_canonical_successors \
+  test_analysis.Analysis.test_fp_classes \
+  test_analysis.Analysis.test_header_layout \
+  test_analysis.Analysis.test_llc \
+  test_analysis.Analysis.test_local_poison \
+  test_analysis.Analysis.test_new_pm_reports \
+  test_analysis.Analysis.test_pointer_layout \
+  test_analysis.Analysis.test_printer_import \
+  test_analysis.Analysis.test_replay \
+  test_analysis.Analysis.test_value_facts \
+  test_analysis.Analysis.test_vectors \
   test_region_alignment.Compiler.test_machine_loops test_region_alignment.Compiler.test_long_inputs \
   test_region_loop_mutants.NativeLoopMutants test_regions.NativeBatch test_memory_kernel.NativeCompute test_native_selected \
   test_region_capture.Directory.test_verdict_follows_the_output test_region_capture.Directory.test_offline_strict_pairing \

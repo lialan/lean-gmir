@@ -508,7 +508,8 @@ gm=.lake/build/bin/gmir
 "$gm" diff "$dir/before.mir" "$dir/after.mir" --forward --output sample/diff
 ```
 
-`pass`, `diff`, `offline` and directory `replay` dispatch to C++ by default.
+`pass`, `diff`, `offline`, `analyze`, `check`, `eval`, `prove`, `export-lean`,
+`verify` and both forms of `replay` dispatch to C++ by default.
 `GMIR_MIR_ENGINE=native` makes that selection explicit. Missing binaries and
 unsupported options fail closed. `GMIR_MIR_ENGINE=paired` selects the old
 implementation for comparisons and old evidence.
@@ -555,10 +556,24 @@ FP reports can be separate files and may omit definitions. The importer
 checks operand identity, fields and widths, and leaves absent fields unset.
 The caller is responsible for the provenance of saved facts.
 
-`analyze` selects C++ with `--llc`, `--mtriple` or `GMIR_MIR_ENGINE=native`.
-Without any of these, the historical CLI still handles targetless inputs
-and textual pass dumps. Standalone rewrites also require explicit native
-selection.
+Without `--llc`, the native index uses the embedded triple or an explicit
+`--mtriple`. For targetless MIR it looks for a unique match among the six
+pinned targets using physical registers and instruction names. An ambiguous
+match requires an explicit triple. LLVM still verifies the machine function.
+An inferred triple does not establish the pointer layout of the source.
+
+For a new pass manager dump, each printer report must match the adjacent
+machine snapshot. When both sides surround a report, they must agree.
+Repeated functions appear in `snapshots` in input order. Select a unique
+snapshot with `--pass` and `--function` before using `--rewrite`.
+A target-independent dump with only typed virtual registers can use LLVM
+as a parser alone. Its `parserOnly` tag supplies no target or ABI facts.
+
+A saved printer report alone supplies conditional facts, without a machine
+function or definition checks. These records carry `reportOnly: true`.
+Use the matching YAML MIR to check the binding. The historical importer
+remains available with `GMIR_MIR_ENGINE=paired` for comparison, including
+text dumps and incomplete snippets rejected by LLVM.
 
 ### Verify an LLVM pull request
 

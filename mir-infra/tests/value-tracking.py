@@ -57,7 +57,16 @@ def check(source, line):
             [native, "analyze", canonical, facts, *(arg for arg in args[5:]
                                                     if arg != "--integer-only")],
             env={"PATH": "/missing"}, timeout=120))["functions"]
-    assert functions.keys() == saved.keys()
+        standalone = json.loads(subprocess.check_output(
+            [native, "analyze", facts], env={"PATH": "/missing"}, timeout=120))["functions"]
+        dump = Path(tmp) / "dump"
+        with dump.open("wb") as stream:
+            subprocess.run([llc, source, printer, *target, "-print-after-all", "-o", os.devnull],
+                           stderr=stream, check=True, timeout=120)
+        frames = json.loads(subprocess.check_output(
+            [native, "analyze", dump, *(arg for arg in args[5:] if arg != "--integer-only")],
+            env={"PATH": "/missing"}, timeout=120))["functions"]
+    assert functions.keys() == saved.keys() == standalone.keys() == frames.keys()
     lines = []
     count = 0
     for function in sorted(functions.values(), key=lambda f: f["index"]):
@@ -67,7 +76,18 @@ def check(source, line):
                 facts = function["registers"][reg]
                 if "printedOperand" in facts:
                     imported = saved[function["name"]]["registers"][facts.get("printedRegister", reg)]
+                    frame = frames[function["name"]]
+                    assert frame["pass"]["position"] == "After"
+                    bound = frame["registers"][facts.get("printedRegister", reg)]
+                    assert len(bound["definitions"]) == 1 and bound["type"] == facts["type"]
+                    unbound = standalone[function["name"]]
+                    assert unbound["reportOnly"] and "body" not in unbound
+                    supplied = unbound["registers"][facts.get("printedRegister", reg)]
+                    assert supplied["printedOperand"] == facts["printedOperand"]
+                    assert "definitions" not in supplied
                     for field in fields:
+                        assert bound[field] == imported[field], (reg, field, bound, imported)
+                        assert supplied[field] == imported[field], (reg, field, supplied, imported)
                         assert facts[field] == imported[field], (reg, field, facts, imported)
                     lines.append("  " + facts["printedOperand"] + "".join(
                         f" {field}:{facts[field]}" for field in fields))

@@ -25,9 +25,13 @@ PATH=/missing .build/mir/mir-llc -mtriple=aarch64 \
 PATH=/missing "$gm" analyze canonical.mir facts --mtriple=aarch64 \
   --rewrite "$root/examples/ctlz-nonzero.mir" >imported
 cmp annotated imported
-GMIR_MIR_ENGINE=native PATH=/missing "$gm" analyze canonical.mir facts \
+PATH=/missing "$gm" analyze canonical.mir facts \
   --rewrite "$root/examples/ctlz-nonzero.mir" >saved
 cmp annotated saved
+PATH=/missing "$gm" analyze facts --rewrite "$root/examples/ctlz-nonzero.mir" >unbound
+cmp annotated unbound
+PATH=/missing "$gm" analyze "$root/examples/value-tracking.mir" >indexed
+grep -q '"assertion":"align(%7, 8)"' indexed
 PATH=/missing "$gm" pass "$sample" --pass legalizer --diff-only --output evidence >result
 grep -q '"engine":"llvm-cpp"' result
 grep -q '"GMIR_CHANGE":2' result

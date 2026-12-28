@@ -110,7 +110,21 @@
  #include "llvm/CodeGen/MIRParser/MIRParser.h"
 +#include "Tracking.h"
  #include "llvm/ADT/DenseMap.h"
-@@ -620,3 +621,6 @@
+@@ -256,3 +257,12 @@
+-MIRParserImpl::parseIRModule(DataLayoutCallbackTy DataLayoutCallback) {
++MIRParserImpl::parseIRModule(DataLayoutCallbackTy SetLayout) {
++  auto DataLayoutCallback = [&](StringRef Triple, StringRef Layout) {
++    if (Triple.empty() && mircapture::Tracking == "index" &&
++        mircapture::InferIndexTarget) {
++      auto *Buffer = SM.getMemoryBuffer(SM.getMainFileID());
++      Triple = mircapture::inferIndexTarget(Buffer->getBuffer(), Layout);
++    }
++    return SetLayout(Triple, Layout);
++  };
++
+   if (!In.setCurrentDocument()) {
+     if (In.error())
+@@ -620,3 +630,6 @@
    PFS.SM = &BlockSM;
 -  if (parseMachineBasicBlockDefinitions(PFS, BlockStr, Error)) {
 +  mircapture::SourceBlocks Blocks;
@@ -118,16 +132,16 @@
 +          ? parseMachineBasicBlockDefinitions(PFS, BlockStr, Error)
 +          : Blocks.parseDefinitions(PFS, BlockStr, Error)) {
      reportDiagnostic(
-@@ -648,3 +652,5 @@
+@@ -648,3 +661,5 @@
    PFS.SM = &InsnSM;
 -  if (parseMachineInstructions(PFS, InsnStr, Error)) {
 +  if (mircapture::Tracking.empty()
 +          ? parseMachineInstructions(PFS, InsnStr, Error)
 +          : Blocks.parseInstructions(PFS, InsnStr, Error)) {
      reportDiagnostic(
-@@ -696,2 +702,3 @@
+@@ -696,2 +711,3 @@
    MF.verify(nullptr, nullptr, &errs());
-+  mircapture::printTracking(PFS, Blocks);
++  mircapture::printTracking(PFS, Blocks, YamlMF);
    return false;
 --- a/lib/CodeGen/MIRParser/MIParser.cpp
 +++ b/lib/CodeGen/MIRParser/MIParser.cpp
