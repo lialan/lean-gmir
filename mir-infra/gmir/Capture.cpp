@@ -38,6 +38,7 @@ int execute(Strings Args, fs::path Output, fs::path Input, unsigned Timeout) {
   return Status;
 }
 Strings commands(StringRef Text, unsigned *RunCount) {
+  Text.consume_front("\xEF\xBB\xBF"); // Ignore a leading UTF-8 BOM in MIR.
   Strings Result;
   std::string Command;
   unsigned Count = 0;
@@ -57,7 +58,7 @@ Strings commands(StringRef Text, unsigned *RunCount) {
       continue;
     ++Count;
     auto Run = StringRef(Command).trim();
-    if (Run.starts_with("llc "))
+    if (Run.starts_with("llc ") || Run.starts_with("llc\t"))
       Result.push_back(Run.str());
     Command.clear();
   }

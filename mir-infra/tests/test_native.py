@@ -2085,6 +2085,24 @@ body: |
         run("gmir-native", "pass", REAL / "legalize-uaddo.mir", "--pass", "legalizer",
             "--file-diff", "--diff-only", ok=False)
 
+    def test_pass_run_discovery(self):
+        path = self.root / "runs.mir"
+        source = Path(__file__).with_name("expectation.mir").read_text()
+        line, body = source.split("\n", 1)
+        command = line.removeprefix("# RUN: ").replace("regbankselect", "reg-bank-select")
+        commands = [command, command.replace("llc ", "llc\t"), command]
+        path.write_text("".join(f"# RUN: {cmd}\n" for cmd in commands) + body, encoding="utf-8-sig")
+        out = self.root / "evidence"
+        result = json.loads(run("gmir-native", "pass", path, "--diff-only", "--output", out))
+        self.assertEqual(len(result["runs"]), len(commands))
+        for index, cmd in enumerate(commands):
+            request = out / f"run-{index}" / "request.json"
+            self.assertEqual(json.loads(request.read_bytes())["run"], cmd)
+        run("gmir-native", "replay", "--strict", "--evidence", out)
+        request = out / "run-1" / "request.json"
+        request.write_bytes(request.read_bytes().replace(b"llc\\t", b"llc "))
+        run("gmir-native", "replay", "--strict", "--evidence", out, ok=False)
+
     def test_remark_capture(self):
         base = "llc -mtriple=aarch64 -global-isel %s -o - "
         for index, redirect in enumerate(("2> %t", "2>%t", "2> %t.err", "2>&1")):
