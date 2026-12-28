@@ -414,14 +414,17 @@ static void emitChoicePlan(raw_ostream &S, const O &Binding, unsigned Kill) {
   unsigned Pick = Widths.size();
   for (const auto &Item : array(Old, "insts")) {
     const auto &MI = arr(Item);
-    if (Picks && MI[3] == "G_IMPLICIT_DEF") {
+    if ((Picks || !Paired) && MI[3] == "G_IMPLICIT_DEF") {
       unsigned W = integer(MI[1]);
-      require(Pick < Inputs.size(), "missing target choice");
-      V Witness = A{"in", Pick, Inputs[Pick]};
-      if (Inputs[Pick] != W)
-        Witness = appendScalar(Nodes, "G_TRUNC", A{W}, A{Witness});
-      ++Pick;
       V Zero = A{"lit", W, std::string((W + 3) / 4, '0')};
+      V Witness = Zero;
+      if (Picks) {
+        require(Pick < Inputs.size(), "missing target choice");
+        Witness = A{"in", Pick, Inputs[Pick]};
+        if (Inputs[Pick] != W)
+          Witness = appendScalar(Nodes, "G_TRUNC", A{W}, A{Witness});
+        ++Pick;
+      }
       auto Masked = appendScalar(Nodes, "G_AND", A{W}, A{Witness, Zero});
       Claims.push_back(A{Zero, std::move(Masked)});
     } else if (!Sites.empty() && MI[3] == "G_ANYEXT") {
@@ -498,6 +501,8 @@ theorem programVerified : beforeP.Refines afterP := intermediate.trans frozen
       S << "(symExec after (fun _ j => .input j) w " << Site.Location << ")";
     S << " 0)\n";
   }
+  if (!Paired && Binding.getString("fixChoices") == "zero")
+    S << "  | .pick w d => some (.pick w d (.lit 0))\n";
   if (Picks) {
     unsigned I = 0;
     for (const auto &Item : array(Old, "insts")) {
@@ -1635,6 +1640,10 @@ V effectBinding(bool choice, A &streams, const A &inputs, const A &widths,
         return nullptr;
     } else if (HasPick(l) || HasPick(r)) {
       b["fixChoices"] = "zero";
+      // A zero source pick does not force the high bits of a later
+      // extension. Choose them from the corresponding target output.
+      if (hasAnyExt(l) && !returnedExtensions(l).empty())
+        b["fixExtensions"] = "return";
     } else {
       b["fixExtensions"] =
           returnedExtensions(hasAnyExt(l) ? l : r).empty() ? "zero" : "return";

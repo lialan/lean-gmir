@@ -42,7 +42,7 @@ if sys.argv[1] == "prove":
         path.write_text(header + "".join(body(name, path == after) for name in names))
     result = subprocess.run([gm, "diff", before, after, "--forward", "--strict-ci", "--output", out],
                             stdout=subprocess.PIPE)
-    assert result.returncode == 6, result.stdout
+    assert result.returncode == 4, result.stdout
     rows = json.loads(result.stdout)["runs"][0]["functions"]
     for prefix, sites in (("", 2), ("target_", 0)):
         row = rows[prefix + "low_bit"]
@@ -52,8 +52,16 @@ if sys.argv[1] == "prove":
         assert binding["fixExtensions"] == "paired"
         assert [sum(i[3] == "G_ANYEXT" for i in p["insts"]) for p in binding["effects"]] == [sites, 1]
         high = rows[prefix + "high_bit"]
-        assert high["status"] == "UNKNOWN", high
+        if not prefix:
+            assert high["status"] == "UNKNOWN", high
+            continue
+        assert high["status"] == "REFUTED" and high["scope"] == "Function", high
+        (inputs, coins), returns = high["witness"]
+        assert [reg[1][1] for reg in inputs] == [1, 0, 0]
+        assert [coin for coin in coins[0] if coin] == [1 << 16]
+        assert returns == [["returns", "SI_RETURN_TO_EPILOG", [x]] for x in (1, 0)]
 else:
     result = json.loads(subprocess.check_output([gm, "replay", "--strict", "--evidence", out]))
     assert result["status"] == "ACCEPTED" and result["libraryChecks"] == 1
-    assert result["summary"]["proven"] == 2 and result["summary"]["unknown"] == 2
+    assert result["summary"]["proven"] == 2 and result["summary"]["unknown"] == 1
+    assert result["summary"]["refuted"] == 1

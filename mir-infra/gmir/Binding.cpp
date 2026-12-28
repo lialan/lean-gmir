@@ -356,7 +356,7 @@ struct Scalar {
                   StringRef(Properties).contains("RegBankSelected");
     std::set<unsigned> ScalarClass, ConstantWords;
     std::map<unsigned, V> values;
-    std::set<unsigned> Scalable;
+    std::set<unsigned> Scalable, RepeatedPicks, UsedPicks;
     std::optional<unsigned> Base, Inserted;
     for (auto &v : array(f, "vregs")) {
       auto &o = obj(v);
@@ -759,8 +759,7 @@ struct Scalar {
           return fail("choice definition");
         if (pick) {
           unsigned Uses = 0;
-          bool IndependentLanes =
-              FixChoices && !PairedChoices && !old && Shapes.at(d).Count == 1;
+          bool IndependentLanes = FixChoices && !old && Shapes.at(d).Count == 1;
           for (unsigned K = 0; K < g.nodes.size(); ++K)
             for (const auto &Arg : array(g.mi(K), "operands"))
               if (obj(Arg).getInteger("vreg") == d && !flag(obj(Arg), "def")) {
@@ -769,6 +768,8 @@ struct Scalar {
               }
           if (!Uses || (Uses > 1 && !IndependentLanes))
             return fail("choice use count");
+          if (Uses > 1 && PairedChoices)
+            RepeatedPicks.insert(d);
         } else {
           auto Src = obj(a[1]).getInteger("vreg");
           if (!Src || !values.count(*Src) ||
@@ -1373,6 +1374,13 @@ struct Scalar {
             return fail("vector element");
           if (!SameElementType(*Src))
             return fail("pointer element mismatch");
+          // Mirror the independent target sites in the instruction stream.
+          // Only the first use reads the original implicit definition.
+          if (RepeatedPicks.count(*Src) && !UsedPicks.insert(*Src).second) {
+            Lanes.push_back(A{"in", inputs.size() + CoinWidths.size(), w});
+            CoinWidths.push_back(w);
+            continue;
+          }
           auto &Value = values.at(*Src);
           Lanes.push_back(width[*Src] == w ? Value
                                            : appendScalar(nodes, "G_TRUNC",
@@ -2369,8 +2377,12 @@ V bindGMIR(const Pair &p, const O &analysis, O &Location, StringRef Profile,
   if (!s.NumberChoices.empty() &&
       (s.choice || s.memory || s.Division || s.Wave || s.Vector || Frexp))
     return gap("unsupported minnum choice context");
+  // Each source pick can use one target coin. Extra target coins (e.g.
+  // padding lanes) remain universally quantified in the complete rule.
   if (!s.PickWidths.empty() &&
-      ((AnyExt && !s.WidePick) || s.PickWidths != s.CoinWidths))
+      (s.PickWidths.size() > s.CoinWidths.size() ||
+       !std::equal(s.PickWidths.begin(), s.PickWidths.end(),
+                   s.CoinWidths.begin())))
     return gap("incompatible choice sites");
   if (AArch64 && !s.ReturnOp.empty() && OldLast.shape != NewLast.shape)
     return gap("different return operands");
