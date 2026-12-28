@@ -8,7 +8,10 @@ V effectBinding(bool, A &, const A &, const A &, const A &, const A &,
 bool hasIEEEEnvironment(StringRef ModuleText, StringRef Name);
 void emitCanonicalization(raw_ostream &S, const O &Binding, bool Negative);
 std::string effectSource(const O &, bool);
-V controlBinding(const Graph &, const Graph &, const O &);
+V controlBinding(const Graph &, const Graph &, const O &, bool FP);
+void emitJump(raw_ostream &OS, const A &Edges, unsigned Condition,
+              const A *Order, const A *Observations);
+bool emitFPControl(raw_ostream &OS, const O &Binding, bool Negative);
 std::string sequenceSource(const O &);
 std::string controlSource(const O &);
 void emitContext(raw_ostream &, StringRef, StringRef, const A &, unsigned,

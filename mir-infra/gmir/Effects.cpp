@@ -1671,7 +1671,9 @@ std::string effectSource(const O &b, bool negative) {
   bool Reads =
       memory && !FinalStore && (b.getObject("dag") || b.get("separateReads"));
   bool Fixed = b.get("fixExtensions") || b.get("fixChoices");
-  bool Canon = b.getString("profile") == "amdgpu-canonicalize/v1" ||
+  bool FPControl = b.getString("profile") == "amdgpu-fp-cfg/v1";
+  bool Canon = FPControl ||
+               b.getString("profile") == "amdgpu-canonicalize/v1" ||
                b.getString("profile") == "amdgpu-fp-choice/v1";
   if (negative && (Context || (b.getObject("wave") && !Fixed)))
     return {};
@@ -1685,7 +1687,12 @@ std::string effectSource(const O &b, bool negative) {
        "4096\nset_option maxHeartbeats 2000000\nset_option "
        "linter.unusedSimpArgs false\n";
   if (Canon) {
-    emitCanonicalization(s, b, negative);
+    if (FPControl) {
+      if (!emitFPControl(s, b, negative))
+        return {};
+    } else {
+      emitCanonicalization(s, b, negative);
+    }
   } else if (Context) {
     emitStoreContext(s, b);
   } else if (Fixed) {

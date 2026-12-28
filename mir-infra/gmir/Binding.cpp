@@ -2026,11 +2026,24 @@ V bindGMIR(const Pair &p, const O &analysis, O &Location, StringRef Profile,
     Location["instruction"] = O(G.mi(I));
   };
   if (wave32 && array(f, "blocks").size() > 1) {
-    auto binding = controlBinding(old, now, analysis);
-    if (!binding.getAsObject())
+    bool FP = false;
+    for (const auto *G : {&old, &now})
+      for (const auto &N : G->nodes)
+        FP |= N.op == "G_FPEXT" || N.op == "G_FPTRUNC";
+    if (FP)
+      for (const auto *Side : {&a, &b}) {
+        const auto &Facts = object(*Side, "facts");
+        if (!preservesIEEE(Facts, 16) || !preservesIEEE(Facts, 32) ||
+            !hasIEEEEnvironment(str(*Side, "module"), str(p.identity, "fn")))
+          return gap("unsupported floating-point environment");
+      }
+    auto Binding = controlBinding(old, now, analysis, FP);
+    if (!Binding.getAsObject())
       return gap("unsupported control or effect");
-    (*binding.getAsObject())["regions"] = controlRegions(old, now, analysis);
-    return binding;
+    if (FP)
+      return Binding;
+    (*Binding.getAsObject())["regions"] = controlRegions(old, now, analysis);
+    return Binding;
   }
   Scalar s;
   bool AnyExt = false, Frexp = false, SourceFrexp = false;

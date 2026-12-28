@@ -55,6 +55,122 @@ static StringRef formatName(const A &MI, unsigned Width) {
   return Width == 32 ? "single" : "double";
 }
 
+static void emitCast(raw_ostream &OS, const A &MI) {
+  const auto &Arg = arr(arr(MI[4])[0]);
+  OS << ".cast ." << formatName(MI, integer(Arg[1])) << " ."
+     << formatName(MI, integer(MI[1])) << " " << MI[2] << " " << Arg[2];
+}
+
+// A block proof relates the result of the round trip to its operand until
+// the outgoing PHI copies run. The kernel checks both complete instruction
+// lists, the branch condition, and every successor's entry relation.
+bool emitFPControl(raw_ostream &OS, const O &Binding, bool Negative) {
+  const auto &Sides = array(Binding, "effects");
+  const auto &Old = arr(Sides[0]);
+  const auto &New = arr(Sides[1]);
+  SmallVector<unsigned> Kill;
+  StringRef Narrow;
+  for (auto [Side, Blocks] : enumerate(Sides)) {
+    OS << "def " << (Side ? "afterP" : "beforeP") << " : FPProgram := ⟨[";
+    interleaveComma(arr(Blocks), OS, [&](const V &Value) {
+      const auto &B = obj(Value);
+      OS << "⟨[";
+      interleaveComma(array(B, "insts"), OS, [&](const V &Step) {
+        const auto &MI = arr(Step);
+        if (isCast(MI)) {
+          emitCast(OS, MI);
+          Kill.push_back(integer(MI[2]));
+          if (MI[3] == "G_FPEXT")
+            Narrow = formatName(MI, integer(arr(arr(MI[4])[0])[1]));
+        } else {
+          OS << ".base (.det ";
+          emitInstruction(OS, MI);
+          OS << ")";
+        }
+      });
+      OS << "]";
+      emitJump(OS, array(B, "edges"), num(B, "condition"), nullptr,
+               &array(Binding, "observations"));
+      OS << "⟩";
+    });
+    OS << "],by decide,by decide⟩\n";
+  }
+  if (Negative) {
+    OS << "def regs : List (Nat × Nat × Nat) := [";
+    interleaveComma(array(Binding, "entry"), OS, [&](const V &Port) {
+      unsigned I = integer(arr(Port)[1]);
+      OS << "(32," << (1048576 + I) << ","
+         << (I                    ? "0"
+             : Narrow == "bfloat" ? "0x7f81"
+             : Narrow == "half"   ? "0x7c01"
+                                  : "0x7f800001")
+         << ")";
+    });
+    OS << "]\ndef coins : List (List Nat) := List.replicate " << New.size()
+       << " []\ntheorem programVerified : beforeP.Refuted afterP :=\n"
+       << "  FPProgram.refuted_of_refutes (z:=regs) (fuel:=" << Old.size()
+       << R"() (coins:=coins) (by decide +kernel)
+#eval IO.println ("WITNESS " ++ (GMIR.witnessJson (regs,
+  ((beforeP.at .none).traceEnd coins (entryRegs regs), (afterP.at .none).traceEnd coins (entryRegs regs)))).compress)
+)";
+    return true;
+  }
+  OS << "def D : Rel := { kill := killSet [";
+  interleaveComma(Kill, OS);
+  OS << R"(] }
+def liftB (c : List Inst) := (c.map ChoiceInst.det).map FPInst.base
+theorem stepD (d : Rel) (c : List Inst) (ok : chunkOK d c = true) :
+    FPSim d [] (liftB c) (liftB c) d (keepFacts (liftB c) []) :=
+  .base (.det (.same ok))
+theorem programVerified : beforeP.Refines afterP := by
+  apply FPProgram.refines_of_blocks (fun _ => D) (by decide)
+)";
+  auto Same = [&](ArrayRef<V> Code, StringRef Relation) {
+    OS << "(stepD " << Relation << " [";
+    interleaveComma(Code, OS,
+                    [&](const V &MI) { emitInstruction(OS, arr(MI)); });
+    OS << "] (by decide))";
+  };
+  for (auto [I, Block] : enumerate(Old)) {
+    const auto &Code = array(obj(Block), "insts");
+    SmallVector<unsigned> Sites;
+    for (auto [J, MI] : enumerate(Code))
+      if (isCast(arr(MI)))
+        Sites.push_back(J);
+    if (Sites.empty()) {
+      OS << "  refine .cons (.mk ";
+      Same(Code, "D");
+    } else {
+      if (Sites.size() != 2 || Sites[0] + 1 != Sites[1])
+        return false;
+      const auto &Ext = arr(Code[Sites[0]]);
+      const auto &Trunc = arr(Code[Sites[1]]);
+      if (Ext[3] != "G_FPEXT" || Trunc[3] != "G_FPTRUNC")
+        return false;
+      const auto &Arg = arr(arr(Ext[4])[0]);
+      OS << "  let e" << I << " : Rel := {D with pairs := [(" << Arg[1] << ","
+         << Trunc[2] << "," << Arg[2] << ")]}\n"
+         << "  have h" << I << " : FPSim D [] [";
+      emitCast(OS, Ext);
+      OS << ",";
+      emitCast(OS, Trunc);
+      OS << "] [] e" << I << " [] :=\n    .region (FPConvert.trip_region (a:=."
+         << formatName(Ext, integer(Arg[1])) << ") (b:=."
+         << formatName(Ext, integer(Ext[1])) << ") (by decide) " << Arg[2]
+         << " " << Arg[2] << " " << Ext[2] << " " << Trunc[2]
+         << ") (by decide)\n"
+         << "  refine .cons (.mk ((";
+      Same(ArrayRef<V>(Code).take_front(Sites[0]), "D");
+      OS << ".append h" << I << ").append ";
+      Same(ArrayRef<V>(Code).drop_front(Sites[1] + 1), "e" + std::to_string(I));
+      OS << ")";
+    }
+    OS << " (by decide)) ?_\n";
+  }
+  OS << "  exact .nil _\n";
+  return true;
+}
+
 static std::map<unsigned, StringRef> literals(const A &Code) {
   std::map<unsigned, StringRef> Values;
   for (const auto &Step : Code) {
@@ -86,10 +202,10 @@ static std::map<unsigned, unsigned> emitBlock(raw_ostream &OS, StringRef Name,
       OS << ",\n";
     if (isCast(MI) || MI[3] == "G_FCANONICALIZE") {
       if (isCast(MI))
-        OS << ".cast ." << formatName(MI, integer(Arg[1]));
+        emitCast(OS, MI);
       else
-        OS << ".canon";
-      OS << " ." << formatName(MI, Width) << " " << Dst << " " << Arg[2];
+        OS << ".canon ." << formatName(MI, Width) << " " << Dst << " "
+           << Arg[2];
       Sites[Dst] = I;
     } else if (MI[3] == "G_FMA") {
       OS << ".wide (.fma ." << formatName(MI, Width) << ") " << Dst;

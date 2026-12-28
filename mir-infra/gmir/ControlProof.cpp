@@ -29,24 +29,38 @@ void code(raw_ostream &s, const A &body) {
 }
 } // namespace
 
-static void emitBlock(raw_ostream &OS, const O &B, bool Old,
-                      const A *Order = nullptr) {
-  OS << "⟨";
-  code(OS, array(B, Old ? "old" : "new"));
-  auto &Edges = array(B, Old ? "oldEdges" : "newEdges");
+void emitJump(raw_ostream &OS, const A &Edges, unsigned Condition,
+              const A *Order, const A *Observations) {
+  if (Edges.empty() && Observations) {
+    OS << ",.ret \"S_ENDPGM 0\" [";
+    interleaveComma(*Observations, OS, [&](const V &Item) {
+      OS << "(" << arr(Item)[0] << "," << arr(Item)[1] << ")";
+    });
+    OS << "]";
+    return;
+  }
   if (Edges.empty())
     OS << ",.ret \"S_ENDPGM 0\" [(32,1048576)]";
   else {
     if (Edges.size() == 1)
       OS << ",.br";
     else
-      OS << ",.brcond " << num(B, Old ? "oldCondition" : "newCondition");
+      OS << ",.brcond " << Condition;
     for (auto &Edge : Edges) {
       const auto &Target = arr(Edge)[0];
       OS << " " << (Order ? (*Order)[integer(Target)] : Target) << " ";
       code(OS, arr(arr(Edge)[1]));
     }
   }
+}
+
+static void emitBlock(raw_ostream &OS, const O &B, bool Old,
+                      const A *Order = nullptr) {
+  OS << "⟨";
+  code(OS, array(B, Old ? "old" : "new"));
+  auto &Edges = array(B, Old ? "oldEdges" : "newEdges");
+  emitJump(OS, Edges, num(B, Old ? "oldCondition" : "newCondition"), Order,
+           nullptr);
   OS << "⟩";
 }
 

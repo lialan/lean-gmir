@@ -941,6 +941,15 @@ witness records its entry values, probes and resulting bytes. This path
 can return UNKNOWN when the bounded witness does not distinguish the sides.
 It cannot conclude equivalence from a failed search.
 
+The AMDGPU floating-point profiles check sign operations, constants,
+canonicalization and typed conversions. In IEEE mode with preserved
+denormals, `amdgpu-fp-cfg/v1` can prove removal of a widening and narrowing
+pair in a branch, including when the arm becomes empty. Its block proof
+checks the branch condition and parallel PHI assignments on each edge.
+Each exit observes every physical register written on either path. The
+model distinguishes half and bfloat conversions and rejects ambiguous
+16-bit casts. A signaling NaN can refute the reverse direction.
+
 The scalar profiles are deliberately bounded. General memory, vector,
 floating point, arbitrary flags, register aliases, changed control flow,
 multiple compiler builds, patched inputs and arbitrary target instructions

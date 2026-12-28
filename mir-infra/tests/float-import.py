@@ -7,9 +7,14 @@ import sys
 
 gm = ".lake/build/bin/gmir"
 fixtures = runpy.run_path(str(Path(__file__).resolve().parents[2] / "tests/float_cases.py"))
-# The undef operand is invalid MIR. Exercise valid straight-line pairs here.
-cases = {k: v for k, v in fixtures["build"]().items()
-         if k != "undef_operand" and "branch" not in k}
+# The undef operand is invalid MIR. Exercise all valid pairs here.
+base = fixtures["build"]()
+_, folded, kept, _ = base["trip_in_branch"]
+cases = {}
+cases["branch_write"] = (), folded, kept.replace("i32 7", "i32 9"), "REFUTED"
+cases["branch_bfloat"] = (), folded.replace("f16", "bf16"), kept.replace("f16", "bf16"), "PROVED"
+cases["branch_untyped"] = (), folded.replace("f16", "s16"), kept.replace("f16", "s16"), "fp-format-unknown"
+cases.update((k, v) for k, v in base.items() if k != "undef_operand")
 
 
 def module(side):
@@ -18,7 +23,7 @@ def module(side):
         text += f'  define void @{name}() "target-cpu"="gfx1250" "target-features"="+wavefrontsize32" {{ ret void }}\n'
     for name, case in cases.items():
         text += f"...\n---\nname: {name}\nbody: |\n"
-        lines = case[side]
+        lines = case[side].splitlines() if isinstance(case[side], str) else case[side]
         if not lines[0].startswith("bb."):
             lines = ["bb.0:", *lines]
         text += "".join(("  " if line.startswith("bb.") else "    ") + line + "\n" for line in lines)
@@ -35,6 +40,9 @@ if sys.argv[1] == "prove":
     assert rows.keys() == cases.keys()
     for name, row in rows.items():
         want = cases[name][-1]
+        if name == "trip_to_empty_branch":
+            # The edge proof also works when no instructions remain in the arm.
+            want = "PROVED"
         if name == "neg_s16":
             # Negating the sign bit twice works for either 16-bit format.
             want = "PROVED"
@@ -49,10 +57,30 @@ if sys.argv[1] == "prove":
             quiet = 1 << (fixtures["FRACTION"][ty] - 1)
             pairs = [[x, x | quiet if i == 14 else x] for i, x in enumerate(bits)]
             assert row["witness"] == [[], pairs], row
+    for name in ("trip_in_branch", "reverse_in_branch", "branch_bfloat", "branch_write"):
+        assert rows[name]["profile"] == "amdgpu-fp-cfg/v1" and rows[name]["blocks"] == 3
+        assert rows[name]["exit"] == "VGPR0,VGPR3"
+    assert rows["branch_write"]["ends"] == {"old": "returns", "new": "returns"}
+    assert rows["trip_to_empty_branch"]["exit"] == "VGPR0"
+    assert rows["reverse_in_branch"]["witness"][1] == [
+        ["returns", "S_ENDPGM 0", [0x7c01, 7]], ["returns", "S_ENDPGM 0", [0x7e00, 7]]]
+    assert [end[2][1] for end in rows["branch_write"]["witness"][1]] == [7, 9]
     assert rows["vector_f16"]["exit"] == "VGPR0[0:2xi16],VGPR0[1:2xi16]"
     assert rows["fused"]["profile"] == "amdgpu-fp-choice/v1"
     before, after = rows["split"]["witness"][1]
     assert before[2][0] == before[2][1] and after[2][0] != after[2][1]
 else:
+    # Removing a physical write from the observation set must invalidate replay.
+    path = Path("float-import/binding-0.json")
+    original = path.read_bytes()
+    binding = json.loads(original)
+    assert binding["observations"].pop() == [32, 1048579]
+    try:
+        path.write_text(json.dumps(binding, separators=(",", ":"), sort_keys=True) + "\n")
+        bad = subprocess.run([gm, "replay", "--strict", "--evidence", "float-import"],
+                             text=True, capture_output=True)
+        assert bad.returncode and "mismatched binding-0.json" in bad.stderr, bad
+    finally:
+        path.write_bytes(original)
     replay = json.loads(subprocess.check_output([gm, "replay", "--strict", "--evidence", "float-import"]))
     assert replay["status"] == "ACCEPTED" and replay["libraryChecks"] == 1

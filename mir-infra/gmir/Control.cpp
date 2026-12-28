@@ -19,13 +19,14 @@ struct Layout {
   std::map<unsigned, unsigned> id, width;
   std::set<std::string> live;
   std::string bank;
+  std::set<unsigned> Writes;
   unsigned reg(const V &operand) const {
     auto *v = obj(operand).get("vreg");
     if (!v || !id.count(integer(*v)))
       return UINT32_MAX;
     return id.at(integer(*v));
   }
-  bool build() {
+  bool build(bool FP) {
     auto &bbs = array(g.facts, "blocks");
     if (!flag(g.facts, "ssa") || bbs.size() < 2 || bbs.size() > 512 ||
         g.nodes.size() > 4096 || !array(obj(bbs[0]), "pred").empty())
@@ -47,10 +48,21 @@ struct Layout {
     }
     if (live.empty())
       return false;
+    // Keep ordinary definitions aligned across a folded conversion.
+    // Casts occupy a disjoint range, including when both sides have casts.
+    std::vector<unsigned> Locations;
+    unsigned Next = 0;
+    for (auto [I, N] : enumerate(g.nodes))
+      Locations.push_back(
+          FP && (N.op == "G_FPEXT" || N.op == "G_FPTRUNC") ? 4096 + I : Next++);
+    std::map<unsigned, StringRef> Formats;
     for (auto &v : array(g.facts, "vregs")) {
       auto &o = obj(v);
       auto t = o.getString("llt");
-      if (!t || (*t != "s32" && *t != "i32" && *t != "s1" && *t != "i1") ||
+      bool Float = FP && t &&
+                   (*t == "f16" || *t == "bf16" || *t == "f32" || *t == "f64");
+      if (!t ||
+          (!Float && *t != "s32" && *t != "i32" && *t != "s1" && *t != "i1") ||
           o.getString("class") || o.getString("bank") ||
           !o.getInteger("uniqueMI"))
         return false;
@@ -59,7 +71,10 @@ struct Layout {
         return false;
       // Each instruction defines at most one virtual register. Pair PHIs
       // explicitly across snapshots, just like ordinary definitions.
-      if (!width.emplace(i, t->ends_with("1") ? 1 : 32).second)
+      i = Locations[i];
+      if (Float)
+        Formats.emplace(i, *t);
+      if (!width.emplace(i, integerShape(*t).Width).second)
         return false;
       id.emplace(num(o, "vreg"), i);
     }
@@ -117,18 +132,27 @@ struct Layout {
         return false;
       auto d = reg(a[0]);
       if (d == UINT32_MAX) {
-        if (n.op != "COPY" || a.size() != 2 ||
-            obj(a[0]).getString("phys") != bank + "0" ||
-            i + 1 >= g.nodes.size() || g.nodes[i + 1].op != "S_ENDPGM" ||
-            g.nodes[i + 1].bb != n.bb)
+        if (n.op != "COPY" || a.size() != 2 || !obj(a[0]).getString("phys"))
           return false;
-        d = phys;
+        auto Name = str(obj(a[0]), "phys");
+        StringRef Number(Name);
+        unsigned Index;
+        if (!Number.consume_front(bank) || Number.getAsInteger(10, Index) ||
+            Index >= 32 || Name != bank + std::to_string(Index))
+          return false;
+        if (!FP &&
+            (Index || i + 1 >= g.nodes.size() ||
+             g.nodes[i + 1].op != "S_ENDPGM" || g.nodes[i + 1].bb != n.bb))
+          return false;
+        d = phys + Index;
+        width[d] = 32;
+        Writes.insert(d);
       }
       auto w = width.at(d);
       A args;
       std::string op = n.op;
       if (op == "G_PHI") {
-        if (!block.body.empty() || !(a.size() & 1) || w != 32 ||
+        if (!block.body.empty() || !(a.size() & 1) || (!FP && w != 32) ||
             block.phiDefs.size() >= 8)
           return false;
         // Register enumeration follows first use, which can change when an
@@ -165,6 +189,21 @@ struct Layout {
         auto src = phys + unsigned(r == bank + "1");
         args.push_back(A{"read", 32, src});
         block.copies.push_back(A{src, d});
+      } else if (FP && (op == "G_TRUNC" || op == "G_ZEXT" || op == "G_FPEXT" ||
+                        op == "G_FPTRUNC")) {
+        unsigned Src = reg(a[1]);
+        bool Cast = op == "G_FPEXT" || op == "G_FPTRUNC";
+        bool Ext = op == "G_FPEXT" || op == "G_ZEXT";
+        if (a.size() != 2 || !width.count(Src) ||
+            (Ext ? width.at(Src) >= w : width.at(Src) <= w) ||
+            (Cast && (!Formats.count(Src) || !Formats.count(d))))
+          return false;
+        args.push_back(A{"read", width.at(Src), Src});
+        if (Cast) {
+          block.body.push_back(
+              A{i, w, d, op, std::move(args), Formats.at(Ext ? Src : d)});
+          continue;
+        }
       } else {
         bool cmp = op == "G_ICMP";
         if (cmp) {
@@ -172,7 +211,7 @@ struct Layout {
           if (op.empty() || w != 1)
             return false;
         } else if (op == "COPY") {
-          if (a.size() != 2 || d != phys)
+          if (a.size() != 2 || d < phys)
             return false;
         } else if ((op != "G_ADD" && op != "G_SUB" && op != "G_AND" &&
                     op != "G_XOR" && op != "G_OR") ||
@@ -388,37 +427,71 @@ static bool buildInterfaces(const Layout &Old, const Layout &New,
   return true;
 }
 
-V controlBinding(const Graph &g, const Graph &h, const O &analysis) {
-  Layout x{g}, y{h};
-  if (!x.build() || !y.build() || x.live != y.live ||
-      x.blocks.size() != y.blocks.size())
+static V bindFPControl(const Layout &Old, const Layout &New) {
+  if (Old.Writes != New.Writes || Old.Writes.empty() || Old.blocks.size() > 64)
     return nullptr;
+  A Entry, Effects, Observations;
+  std::string Exit;
+  for (const auto &Name : Old.live)
+    Entry.push_back(A{Name, unsigned(Name == Old.bank + "1")});
+  for (unsigned Loc : Old.Writes) {
+    if (!Exit.empty())
+      Exit += ",";
+    Exit += Old.bank + std::to_string(Loc - phys);
+    Observations.push_back(A{32, Loc});
+  }
+  for (const auto *Side : {&Old, &New}) {
+    A Blocks;
+    for (auto [I, Block] : enumerate(Side->blocks))
+      Blocks.push_back(O{{"insts", A(Block.body)},
+                         {"edges", emitEdges(*Side, I)},
+                         {"condition", Block.cond}});
+    Effects.push_back(std::move(Blocks));
+  }
+  return O{{"kind", "Choice"},
+           {"profile", "amdgpu-fp-cfg/v1"},
+           {"environment", "ieee-preserve"},
+           {"entry", std::move(Entry)},
+           {"exit", Exit},
+           {"observations", std::move(Observations)},
+           {"effects", std::move(Effects)},
+           {"regions", A{}}};
+}
+
+V controlBinding(const Graph &Old, const Graph &New, const O &Analysis,
+                 bool FP) {
+  Layout Before{Old}, After{New};
+  if (!Before.build(FP) || !After.build(FP) || Before.live != After.live ||
+      Before.blocks.size() != After.blocks.size())
+    return nullptr;
+  if (FP)
+    return bindFPControl(Before, After);
   std::vector<unsigned> Positions;
   A Order;
-  if (!matchBlocks(x, y, Positions, Order))
+  if (!matchBlocks(Before, After, Positions, Order))
     return nullptr;
-  auto &a = x.blocks[0], &b = y.blocks[0];
-  if (a.copies.size() != b.copies.size())
+  auto &OldEntry = Before.blocks[0], &NewEntry = After.blocks[0];
+  if (OldEntry.copies.size() != NewEntry.copies.size())
     return nullptr;
   A entry, physical, steps;
-  for (unsigned i = 0; i < a.copies.size(); i++) {
-    auto &l = arr(a.copies[i]), &r = arr(b.copies[i]);
-    if (l[0] != r[0])
+  for (unsigned I = 0; I < OldEntry.copies.size(); ++I) {
+    auto &Left = arr(OldEntry.copies[I]), &Right = arr(NewEntry.copies[I]);
+    if (Left[0] != Right[0])
       return nullptr;
-    entry.push_back(A{32, l[1], r[1]});
-    physical.push_back(A{32, l[0], r[0]});
+    entry.push_back(A{32, Left[1], Right[1]});
+    physical.push_back(A{32, Left[0], Right[0]});
   }
   std::vector<BlockInterface> Interfaces(Positions.size());
-  if (!buildInterfaces(x, y, Positions, Interfaces))
+  if (!buildInterfaces(Before, After, Positions, Interfaces))
     return nullptr;
-  for (unsigned i = 0; i < x.blocks.size(); i++) {
-    auto &OldBlock = x.blocks[i], &NewBlock = y.blocks[Positions[i]];
-    A Inputs = i ? entry : physical, Outputs;
-    if (!i)
+  for (unsigned I = 0; I < Before.blocks.size(); ++I) {
+    auto &OldBlock = Before.blocks[I], &NewBlock = After.blocks[Positions[I]];
+    A Inputs = I ? entry : physical, Outputs;
+    if (!I)
       Outputs = entry;
-    for (const auto &Pair : Interfaces[i].Inputs)
+    for (const auto &Pair : Interfaces[I].Inputs)
       Inputs.push_back(Pair);
-    for (const auto &Pair : Interfaces[i].Outputs)
+    for (const auto &Pair : Interfaces[I].Outputs)
       Outputs.push_back(Pair);
     if (OldBlock.cond != UINT32_MAX) {
       A Condition{1, OldBlock.cond, NewBlock.cond};
@@ -428,8 +501,8 @@ V controlBinding(const Graph &g, const Graph &h, const O &analysis) {
     if (OldBlock.targets.empty())
       Outputs.push_back(A{32, phys, phys});
     for (auto Target : OldBlock.targets) {
-      auto OldPHIs = reads(x.blocks[Target], i);
-      auto NewPHIs = reads(y.blocks[Positions[Target]], Positions[i]);
+      auto OldPHIs = reads(Before.blocks[Target], I);
+      auto NewPHIs = reads(After.blocks[Positions[Target]], Positions[I]);
       if (OldPHIs.size() != NewPHIs.size())
         return nullptr;
       for (unsigned K = 0; K < OldPHIs.size(); K++) {
@@ -452,11 +525,11 @@ V controlBinding(const Graph &g, const Graph &h, const O &analysis) {
       before.emplace(integer(Pair[1]), Ref);
       after.emplace(integer(Pair[2]), Ref);
     }
-    if (i) {
-      for (auto &v : a.literals)
-        before.emplace(integer(arr(v)[1]), lit(arr(v)[2]));
-      for (auto &v : b.literals)
-        after.emplace(integer(arr(v)[1]), lit(arr(v)[2]));
+    if (I) {
+      for (auto &Literal : OldEntry.literals)
+        before.emplace(integer(arr(Literal)[1]), lit(arr(Literal)[2]));
+      for (auto &Literal : NewEntry.literals)
+        after.emplace(integer(arr(Literal)[1]), lit(arr(Literal)[2]));
     }
     if (!lower(before, raw, OldBlock.body) || !lower(after, raw, NewBlock.body))
       return nullptr;
@@ -473,16 +546,19 @@ V controlBinding(const Graph &g, const Graph &h, const O &analysis) {
                       {"outputs", std::move(Outputs)},
                       {"old", A(OldBlock.body)},
                       {"new", A(NewBlock.body)},
-                      {"oldEdges", emitEdges(x, i)},
-                      {"newEdges", emitEdges(y, Positions[i])},
+                      {"oldEdges", emitEdges(Before, I)},
+                      {"newEdges", emitEdges(After, Positions[I])},
                       {"oldCondition", OldBlock.cond},
                       {"newCondition", NewBlock.cond}});
   }
-  O Binding{
-      {"kind", "Control"},          {"profile", "gfx1250-scalar-cfg/v3"},
-      {"registerBank", x.bank},     {"direction", "new_refines_old"},
-      {"blocks", std::move(steps)}, {"oldConst", A(a.literals)},
-      {"newConst", A(b.literals)},  {"coverage", sha(bytes(V(O(analysis))))}};
+  O Binding{{"kind", "Control"},
+            {"profile", "gfx1250-scalar-cfg/v3"},
+            {"registerBank", Before.bank},
+            {"direction", "new_refines_old"},
+            {"blocks", std::move(steps)},
+            {"oldConst", A(OldEntry.literals)},
+            {"newConst", A(NewEntry.literals)},
+            {"coverage", sha(bytes(V(O(Analysis))))}};
   if (!Order.empty())
     Binding["blockOrder"] = std::move(Order);
   return Binding;
