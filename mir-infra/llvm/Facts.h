@@ -160,6 +160,11 @@ llvm::json::Object machineFacts(const llvm::MachineFunction &MF) {
             op["predicate"] = O.getPredicate();
             if (CmpInst::isIntPredicate(pred))
               op["integerPredicate"] = CmpInst::getPredicateName(pred);
+          } else if (O.isShuffleMask()) {
+            json::Array Mask;
+            for (int Lane : O.getShuffleMask())
+              Mask.push_back(Lane);
+            op["shuffleMask"] = std::move(Mask);
           } else if (O.isIntrinsicID()) {
             op["intrinsic"] = Intrinsic::getBaseName(O.getIntrinsicID());
             op["intrinsicID"] = unsigned(O.getIntrinsicID());
@@ -254,7 +259,7 @@ llvm::json::Object machineFacts(const llvm::MachineFunction &MF) {
                      {"frameAddress", frame.isFrameAddressTaken()},
                      {"returnAddress", frame.isReturnAddressTaken()},
                      {"winCFI", MF.hasWinCFI()}};
-  return json::Object{{"format", "MachineSnapshot/v8"},
+  return json::Object{{"format", "MachineSnapshot/v9"},
                       {"callFrameSetup", TII.getCallFrameSetupOpcode()},
                       {"callFrameDestroy", TII.getCallFrameDestroyOpcode()},
                       {"amdgpu", mircapture::amdgpuFacts(MF)},

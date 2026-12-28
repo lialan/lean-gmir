@@ -44,7 +44,8 @@ static bool isImplicitConsumer(const Graph &G, unsigned I) {
 // template. Asm-goto also needs a relation between its outgoing edges.
 static bool isInlineAsm(const Graph &G, unsigned I) {
   const auto &MI = G.mi(I);
-  if (G.facts.getString("format") != "MachineSnapshot/v8" ||
+  if ((G.facts.getString("format") != "MachineSnapshot/v8" &&
+       G.facts.getString("format") != "MachineSnapshot/v9") ||
       num(MI, "opcode") != TargetOpcode::INLINEASM ||
       G.nodes[I].op != "INLINEASM" || flag(MI, "bundlePred") ||
       flag(MI, "bundleSucc") || flag(MI, "terminator") || flag(MI, "call") ||
@@ -307,7 +308,8 @@ static const O *selectedAccess(const Graph &G, unsigned I) {
   const auto *Mode = MI.getObject("addressMode");
   if (!Mode ||
       (G.facts.getString("format") != "MachineSnapshot/v7" &&
-       G.facts.getString("format") != "MachineSnapshot/v8") ||
+       G.facts.getString("format") != "MachineSnapshot/v8" &&
+       G.facts.getString("format") != "MachineSnapshot/v9") ||
       flag(MI, "debug") || flag(MI, "call") || flag(MI, "sideEffects") ||
       flag(MI, "convergent") || flag(MI, "terminator") || flag(MI, "phi") ||
       flag(MI, "mayRaiseFPException") || num(MI, "flags"))
@@ -825,7 +827,7 @@ static BitVector unusedValues(const Graph &G, unsigned Base,
   BitVector Unused(G.nodes.size());
   auto Version = str(G.facts, "format");
   if ((Version != "MachineSnapshot/v6" && Version != "MachineSnapshot/v7" &&
-       Version != "MachineSnapshot/v8") ||
+       Version != "MachineSnapshot/v8" && Version != "MachineSnapshot/v9") ||
       !flag(G.facts, "ssa"))
     return Unused;
 

@@ -240,7 +240,8 @@ static void checkSymbolOperands(const O &MI) {
 static void checkSnapshot(const O &S) {
   const auto &Facts = object(S, "facts");
   auto Version = str(Facts, "format");
-  bool Symbols = Version == "MachineSnapshot/v8";
+  bool Masks = Version == "MachineSnapshot/v9";
+  bool Symbols = Masks || Version == "MachineSnapshot/v8";
   if (Symbols) {
     unsigned Setup = num(Facts, "callFrameSetup");
     unsigned Destroy = num(Facts, "callFrameDestroy");
@@ -287,6 +288,18 @@ static void checkSnapshot(const O &S) {
     for (const auto &MI : array(Facts, "mi"))
       for (const auto &Arg : array(obj(MI), "operands")) {
         const auto &Op = obj(Arg);
+        if (Masks && num(Op, "kind") == MachineOperand::MO_ShuffleMask) {
+          const auto &Mask = array(Op, "shuffleMask");
+          require(Op.size() == 4 && !Mask.empty(), "shuffle mask operand");
+          num(Op, "targetFlags");
+          for (const auto &Lane : Mask) {
+            auto Index = Lane.getAsInteger();
+            require(Index && *Index >= -1 && *Index <= INT32_MAX,
+                    "shuffle mask index");
+          }
+        } else {
+          require(!Op.get("shuffleMask"), "unexpected shuffle mask");
+        }
         if (num(Op, "kind") == MachineOperand::MO_IntrinsicID)
           require(num(Op, "intrinsicID") && !str(Op, "intrinsic").empty(),
                   "intrinsic identity");

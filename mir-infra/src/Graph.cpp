@@ -160,7 +160,8 @@ Graph::Graph(const V &side) : facts(object(obj(side), "facts")) {
                 .second,
             "duplicate register");
   }
-  bool HasFrames = facts.getString("format") == "MachineSnapshot/v8";
+  bool HasFrames = facts.getString("format") == "MachineSnapshot/v8" ||
+                   facts.getString("format") == "MachineSnapshot/v9";
   unsigned Setup = HasFrames ? num(facts, "callFrameSetup") : UINT32_MAX;
   unsigned Destroy = HasFrames ? num(facts, "callFrameDestroy") : UINT32_MAX;
   unsigned Start = 0, Call = 0, Depth = 0, Calls = 0;

@@ -513,6 +513,29 @@ cat log >&2
         self.assertIn([11, 1, 10, 1, ""], a["old"]["dependencies"])
         self.assertEqual(len(a["ports"]), 3)
 
+    def test_shuffle_masks(self):
+        text = fixture("""%1:_(<2 x i32>) = G_BUILD_VECTOR %0, %0
+%2:_(<2 x i32>) = G_SHUFFLE_VECTOR %1, %1, shufflemask(3, undef)
+%5:_(i32), %6:_(i32) = G_UNMERGE_VALUES %2""")
+        analysis = self.compare(text, text.replace("(3, undef)", "(1, undef)"))
+        self.assertTrue(analysis["regions"])
+        path = self.root / "before"
+        events = list(unpack(path))
+        facts = next(e["side"]["facts"] for e in events if "side" in e)
+        mask, = [op for mi in facts["mi"] for op in mi["operands"] if "shuffleMask" in op]
+        self.assertEqual(mask["shuffleMask"], [3, -1])
+        for bad in ([], [0, -2], ["1"], [1 << 31]):
+            mask["shuffleMask"] = bad
+            reseal(path, events)
+            run("mir", "info", path, ok=False)
+        del mask["shuffleMask"]
+        mask["detail"] = "see-mir"
+        reseal(path, events)
+        run("mir", "info", path, ok=False)
+        facts["format"] = "MachineSnapshot/v8"
+        reseal(path, events)
+        run("mir", "info", path)
+
     def test_memory_types(self):
         text = fixture("""%1:_(p0) = COPY $x2
 %2:_(<2 x i8>) = G_LOAD %1 :: (load (<2 x i8>))
@@ -522,7 +545,7 @@ cat log >&2
         path = self.capture("loads", text)
         events = list(unpack(path))
         facts = next(e["side"]["facts"] for e in events if "side" in e)
-        self.assertEqual(facts["format"], "MachineSnapshot/v8")
+        self.assertEqual(facts["format"], "MachineSnapshot/v9")
         self.assertIsNone(facts["amdgpu"])
         facts["format"] = "MachineSnapshot/v2"
         del facts["amdgpu"]

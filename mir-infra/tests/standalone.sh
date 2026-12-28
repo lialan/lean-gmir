@@ -50,6 +50,7 @@ done
 "$fc" legalize-load-constant.mir --check-prefix=VI <loads.on
 "$fc" legalize-uaddo.mir <overflow.on
 "$fc" legalize-umulo.mir --check-prefix=GFX8 <mul-overflow.on
+"$fc" legalize-shuffle-vector.mir <shuffle.on
 "$fc" finalizebundle.mir <bundle.on
 "$fc" machine-outliner-create-lr-livein.mir <P2143.on
 tool mir dump P2143.run new >checked/outlined.mir
