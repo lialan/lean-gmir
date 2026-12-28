@@ -227,7 +227,8 @@ def mainWith (hw : Hardware) (args : List String) : IO UInt32 := do
   let isExpectation := cmd == "verify" && (args.contains "--mir-checks" ||
     (args.contains "--pr" && engine != some "paired"))
   let isTracking := cmd == "analyze" && engine != some "paired" &&
-    args.any (fun a => a == "--llc" || a.startsWith "--llc=")
+    (engine == some "native" || args.any (fun a =>
+      a == "--llc" || a.startsWith "--llc=" || a == "--mtriple" || a.startsWith "--mtriple="))
   -- Standalone rewrites still have dialects outside the native scalar profile.
   let isRewrite := engine == some "native" &&
     ["check", "eval", "prove", "export-lean", "replay", "verify"].contains cmd

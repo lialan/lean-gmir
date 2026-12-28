@@ -88,7 +88,8 @@ static void printTracking(PerFunctionMIParsingState &PFS,
                           const SourceBlocks &Source) {
   if (Tracking.empty())
     return;
-  if (Tracking != "all" && Tracking != "integer" && Tracking != "types")
+  if (Tracking != "all" && Tracking != "integer" && Tracking != "types" &&
+      Tracking != "index")
     report_fatal_error("invalid MIR tracking mode", false);
 
   auto &MF = PFS.MF;
@@ -256,10 +257,6 @@ static void printTracking(PerFunctionMIParsingState &PFS,
         // intrinsic arity, so do not query value tracking before decoding.
         if (Tracking == "types")
           continue;
-        raw_string_ostream(Bits) << VTA.getKnownBits(R);
-        Facts["KnownBits"] = Bits;
-        Facts["SignBits"] = std::to_string(VTA.computeNumSignBits(R));
-        Facts["IsKnownNeverZero"] = VTA.isKnownNeverZero(R) ? "1" : "0";
         std::string Operand;
         raw_string_ostream(Operand) << MO;
         Facts["printedOperand"] = std::move(Operand);
@@ -269,6 +266,16 @@ static void printTracking(PerFunctionMIParsingState &PFS,
           if (Printed != Names.at(R))
             Facts["printedRegister"] = std::move(Printed);
         }
+        // A saved report supplies conditional facts. Index only the
+        // original MIR definitions, widths and printer spellings here.
+        if (Tracking == "index") {
+          Facts["scalarWidth"] = Ty.getScalarSizeInBits();
+          continue;
+        }
+        raw_string_ostream(Bits) << VTA.getKnownBits(R);
+        Facts["KnownBits"] = Bits;
+        Facts["SignBits"] = std::to_string(VTA.computeNumSignBits(R));
+        Facts["IsKnownNeverZero"] = VTA.isKnownNeverZero(R) ? "1" : "0";
         if (Tracking == "all") {
           auto FP = VTA.computeKnownFPClass(R);
           std::string Classes;

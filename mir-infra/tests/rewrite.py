@@ -19,6 +19,19 @@ def run(*args, code=0):
     return p.stderr
 
 
+def import_tracking():
+    facts = Path("tracking.txt")
+    source = examples / "ctlz-nonzero.mir"
+    with facts.open("wb") as stream:
+        subprocess.run([".build/mir/mir-llc", "-mtriple=aarch64",
+                        "-passes=print<gisel-value-tracking>", examples / "value-tracking.mir",
+                        "-o", "canonical.mir"], check=True, stderr=stream)
+    guarded = subprocess.check_output([gmir, "analyze", "canonical.mir", facts,
+                                       "--rewrite", source], env=env)
+    assert b"IsKnownNeverZero:1" in guarded
+    Path("tracked.mir").write_bytes(guarded)
+
+
 def check_inputs():
     rule = examples / "add-nuw.mir"
     args = Path("inputs.json")
@@ -129,6 +142,7 @@ ret %e
 
 
 if sys.argv[1] == "prove":
+    import_tracking()
     check_inputs()
     vector_inputs()
     Path("changed.mir").write_text((examples / "convert.mir").read_text().replace(
@@ -156,7 +170,7 @@ def check_case(case):
     name, slot, witness = case
     source = Path(name + ".mir")
     if name not in ("changed", "reverse", "mixed-nan", "merged", "wrong-sign",
-                    "guard", "dynamic", "flipped", "pack", "swapped"):
+                    "guard", "dynamic", "flipped", "pack", "swapped", "tracked"):
         source = examples / source
     cert = Path(name + ".cert")
     if sys.argv[1] == "prove":
@@ -173,6 +187,8 @@ def check_case(case):
 
 
 cases = [
+    ("tracked", None, None),
+    ("ctlz-nonzero", 0, [[0], [[32, None]]]),
     ("pack", None, None),
     ("swapped", 0, [[0, 0, 1, 0], [[1, 256], [0, 0]]]),
     ("shuffle", None, None),

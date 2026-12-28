@@ -136,6 +136,48 @@ body: |
             rewrite.write_text(bad)
             run("gmir-native", *select, ok=False)
 
+    def test_saved_value_tracking(self):
+        source = self.root / "saved.mir"
+        text = (ROOT / "examples/value-tracking.mir").read_text()
+        source.write_text(text.replace("%5:", "%15:"))
+        integer, fp = self.root / "integer", self.root / "fp"
+        rule = self.root / "rewrite"
+        rule.write_text((ROOT / "examples/ctlz-nonzero.mir").read_text().replace("%5", "%15"))
+        args = ("analyze", source, "--mtriple=aarch64")
+        bits = "?" * 32
+        fields = f"KnownBits:{bits} SignBits:1 IsKnownNeverZero:0"
+        header = "name: @test\n  %15:_ "
+        integer.write_text(header + fields + "\n")
+        classes = "FPClasses:(nan pinf pzero psub pnorm) SignBitKnown:0"
+        fp.write_text(header + classes + "\n")
+        for files, guard in [([integer], fields), ([fp], classes),
+                             ([fp, integer], fields + " " + classes)]:
+            data = json.loads(run("gmir-native", *args, *files))
+            regs = data["functions"]["test"]["registers"]
+            self.assertEqual(regs["%15"]["printedRegister"], "%5")
+            self.assertNotIn("KnownBits", regs["%2"])
+            self.assertNotIn("FPClasses", regs["%9"])
+            self.assertEqual(run("gmir-native", *args, *files, "--rewrite", rule).decode(),
+                             f"pre %15 {guard}\n" + rule.read_text())
+        run("gmir-native", *args, "--rewrite", rule, ok=False)
+        rule.write_text("ret %7(p0)\n=>\nret %7\n")
+        self.assertEqual(run("gmir-native", *args, "--rewrite", rule).decode(),
+                         "pre align(%7, 8)\n" + rule.read_text())
+        for extra in [(integer, integer), (fp, fp), (integer, "--integer-only"),
+                      (integer, "--llc", BIN / "mir-llc")]:
+            run("gmir-native", *args, *extra, ok=False)
+        for value in ["", fields, header + fields + " junk", header + "KnownBits:?",
+                      header + fields.replace(bits, "?" * 31),
+                      header + fields.replace("SignBits:1", "SignBits:33"),
+                      header + fields.replace("Zero:0", "Zero:2"),
+                      header + classes.replace("nan", "qnan nan"),
+                      header + classes.replace("Known:0", "Known:2"),
+                      header.replace("@test", "@other") + fields,
+                      header.replace("%15", "%5") + fields,
+                      header.replace(":_", ":gpr") + fields]:
+            integer.write_text(value)
+            run("gmir-native", *args, integer, ok=False)
+
     def test_tracking_phi_source_slots(self):
         source = self.root / "phi.mir"
         source.write_text("""--- |

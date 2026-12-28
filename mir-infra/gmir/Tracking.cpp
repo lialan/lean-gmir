@@ -72,7 +72,9 @@ static O readTracking(const Options &Opt, StringRef Source, StringRef LLC,
                  Path.string() + ".mir"};
     Args.insert(Args.end(), TargetArgs.begin(), TargetArgs.end());
     Args.push_back(Local ? "-run-pass=none" : Passes);
-    if (Local)
+    if (Local && LLC.empty())
+      Args.push_back("-mir-value-tracking=index");
+    else if (Local)
       Args.push_back(IntegerOnly ? "-mir-value-tracking=integer"
                                  : "-mir-value-tracking=all");
     std::string Error;
@@ -87,10 +89,12 @@ static O readTracking(const Options &Opt, StringRef Source, StringRef LLC,
     }
   };
   Run(true);
-  Run(false);
-  require(readFile((Opt.tmp / "native.mir").native()) ==
-              readFile((Opt.tmp / "printer.mir").native()),
-          "llc canonical MIR differs from the native import");
+  if (!LLC.empty()) {
+    Run(false);
+    require(readFile((Opt.tmp / "native.mir").native()) ==
+                readFile((Opt.tmp / "printer.mir").native()),
+            "llc canonical MIR differs from the native import");
+  }
   auto Records = readFile((Opt.tmp / "native").native());
   StringRef Remaining = Records;
   O Functions;
@@ -100,13 +104,16 @@ static O readTracking(const Options &Opt, StringRef Source, StringRef LLC,
     auto Record = parse(Line);
     const auto &F = obj(Record);
     (*Record.getAsObject())["index"] = Functions.size();
-    Expected += expectedReport(F, IntegerOnly);
+    if (!LLC.empty())
+      Expected += expectedReport(F, IntegerOnly);
     auto Name = str(F, "name");
     require(Functions.try_emplace(Name, std::move(Record)).second,
             "duplicate machine function " + Name);
     Remaining = Rest;
   }
   require(!Functions.empty(), "no machine functions");
+  if (LLC.empty())
+    return Functions;
   auto Actual = readFile((Opt.tmp / "printer.log").native());
   if (Actual != Expected) {
     Context.Fields["offset"] =
@@ -1360,10 +1367,14 @@ static void annotateRewrite(const Options &Opt, const O &Function,
     require(Reg && Reg->getString("type") == Type &&
                 array(*Reg, "definitions").size() == 1,
             "missing or mismatched analysis for " + Name);
-    Guards += ("pre " + Name + printFields(*Reg, false)).str();
-    if (Reg->get("FPClasses"))
-      Guards += printFields(*Reg, true);
-    Guards += "\n";
+    if (Reg->get("KnownBits") || Reg->get("FPClasses")) {
+      Guards += ("pre " + Name).str();
+      if (Reg->get("KnownBits"))
+        Guards += printFields(*Reg, false);
+      if (Reg->get("FPClasses"))
+        Guards += printFields(*Reg, true);
+      Guards += "\n";
+    }
     if (auto Assertion = Reg->getString("assertion"))
       Guards += ("pre " + *Assertion + "\n").str();
     if (const auto *Ranges = Reg->getObject("range")) {
@@ -1381,8 +1392,100 @@ static void annotateRewrite(const Options &Opt, const O &Function,
          << Text.drop_front(Rule.Insert).rtrim('\n') << "\n";
 }
 
+// Saved printer reports can contain a subset of the definitions. Match the
+// complete operand printed by LLVM, including the bank and any flags. Never
+// fill a missing fact with an answer computed by a different compiler.
+static void importReports(O &Functions, ArrayRef<StringRef> Reports) {
+  using Operands = std::map<std::string, O *>;
+  std::map<std::string, Operands> Symbols;
+  for (auto &Entry : Functions) {
+    auto &F = *Entry.second.getAsObject();
+    auto &Defs = Symbols[str(F, "symbol")];
+    for (auto &Item : *F.getObject("registers")) {
+      auto &Reg = *Item.second.getAsObject();
+      auto Name = Reg.getString("printedOperand");
+      if (!Name)
+        continue;
+      // A saved report names slots in the supplied MIR. Reimporting that
+      // file can assign a different virtual register number.
+      std::string Operand = Name->str();
+      if (auto Printed = Reg.getString("printedRegister")) {
+        size_t Pos = Name->find(*Printed);
+        require(Pos != StringRef::npos, "missing printed register");
+        Operand.replace(Pos, Printed->size(), StringRef(Item.first).str());
+      }
+      require(Defs.emplace(Operand, &Reg).second, "ambiguous printer operand");
+    }
+  }
+  for (auto Path : Reports) {
+    Diagnostic Context("analysis", "VALUE_TRACKING", Path);
+    auto Text = readFile(Path);
+    StringRef Rest = Text;
+    const Operands *Defs = nullptr;
+    while (!Rest.empty()) {
+      StringRef Line;
+      std::tie(Line, Rest) = Rest.split('\n');
+      Line = Line.trim();
+      if (Line.empty())
+        continue;
+      if (Line.consume_front("name: ")) {
+        auto It = Symbols.find(Line.str());
+        require(It != Symbols.end(), "unknown printer function " + Line);
+        Defs = &It->second;
+        continue;
+      }
+      require(Defs, "missing printer function");
+      size_t Pos = Line.find(" KnownBits:");
+      bool FP = Pos == StringRef::npos;
+      if (FP)
+        Pos = Line.find(" FPClasses:");
+      require(Pos != StringRef::npos, "expected LLVM printer fields");
+      auto It = Defs->find(Line.take_front(Pos).str());
+      require(It != Defs->end(), "unmatched printer operand");
+      auto &Reg = *It->second;
+      auto Fields = Line.drop_front(Pos);
+      auto Take = [&](StringRef Key) {
+        require(Fields.consume_front(" ") && Fields.consume_front(Key) &&
+                    Fields.consume_front(":"),
+                "missing printer field " + Key);
+        size_t End = Fields.find(' ');
+        if (Fields.starts_with("(")) {
+          End = Fields.find(')');
+          require(End != StringRef::npos, "unterminated printer field");
+          ++End;
+        }
+        auto Value = Fields.take_front(End);
+        Fields = Fields.drop_front(Value.size());
+        require(!Value.empty() && Reg.try_emplace(Key, Value.str()).second,
+                "empty or duplicate printer field " + Key);
+        return Value;
+      };
+      if (FP) {
+        parseClasses(Take("FPClasses"));
+        auto Sign = Take("SignBitKnown");
+        require(Sign == "0" || Sign == "1" || Sign == "?", "invalid sign bit");
+      } else {
+        auto Bits = Take("KnownBits");
+        require(Bits.size() == num(Reg, "scalarWidth") &&
+                    Bits.find_first_not_of("01?") == StringRef::npos,
+                "invalid known bits");
+        unsigned N;
+        auto Sign = Take("SignBits");
+        require(!Sign.starts_with("0") && !Sign.getAsInteger(10, N) && N &&
+                    N <= Bits.size(),
+                "invalid sign bit count");
+        auto Nonzero = Take("IsKnownNeverZero");
+        require(Nonzero == "0" || Nonzero == "1", "invalid nonzero fact");
+      }
+      require(Fields.empty(), "unexpected printer fields");
+    }
+    require(Defs, "empty printer report");
+  }
+}
+
 int analyzeTracking(const Options &Opt, ArrayRef<char *> Args) {
   StringRef Source, LLC, Function, Rewrite;
+  SmallVector<StringRef> Reports;
   Strings TargetArgs;
   bool IntegerOnly = false;
   while (!Args.empty()) {
@@ -1412,13 +1515,19 @@ int analyzeTracking(const Options &Opt, ArrayRef<char *> Args) {
     else if (Arg == "--integer-only")
       IntegerOnly = true;
     else {
-      require(!Arg.starts_with("-") && Source.empty(),
-              "expected one YAML MIR file, got " + Arg);
-      Source = Arg;
+      require(!Arg.starts_with("-"), "unexpected argument " + Arg);
+      if (Source.empty())
+        Source = Arg;
+      else
+        Reports.push_back(Arg);
     }
   }
-  require(!Source.empty() && !LLC.empty(), "analyze FILE --llc TOOL");
+  require(!Source.empty(), "expected YAML MIR input");
+  require(LLC.empty() || Reports.empty(), "saved reports conflict with --llc");
+  require(!IntegerOnly || !LLC.empty(), "--integer-only requires --llc");
   auto Functions = readTracking(Opt, Source, LLC, TargetArgs, IntegerOnly);
+  if (!Reports.empty())
+    importReports(Functions, Reports);
   if (!Function.empty()) {
     O Selected;
     for (auto &Entry : Functions)

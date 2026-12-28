@@ -5,6 +5,7 @@ from pathlib import Path
 import re
 import shlex
 import subprocess
+import tempfile
 
 root = Path(__file__).resolve().parents[2]
 llvm = root / ".build/llvm"
@@ -42,6 +43,21 @@ def check(source, line):
     report = json.loads(subprocess.check_output(args, env={"PATH": "/missing"}, timeout=120))
     assert report["status"] == "ANALYZED"
     functions = report["functions"]
+    # Import the actual saved output separately. Use the register spelling in
+    # canonical MIR, which may differ from both the source and the next parse.
+    with tempfile.TemporaryDirectory() as tmp:
+        canonical = Path(tmp) / "canonical.mir"
+        facts = Path(tmp) / "facts"
+        target = [arg.replace("--", "-", 1) for arg in args[5:] if arg != "--integer-only"]
+        printer = next(t for t in shlex.split(line) if t.startswith("-passes="))
+        with facts.open("wb") as stream:
+            subprocess.run([llc, source, printer, *target, "-o", canonical],
+                           stderr=stream, check=True, timeout=120)
+        saved = json.loads(subprocess.check_output(
+            [native, "analyze", canonical, facts, *(arg for arg in args[5:]
+                                                    if arg != "--integer-only")],
+            env={"PATH": "/missing"}, timeout=120))["functions"]
+    assert functions.keys() == saved.keys()
     lines = []
     count = 0
     for function in sorted(functions.values(), key=lambda f: f["index"]):
@@ -50,6 +66,9 @@ def check(source, line):
             for reg in mi["defs"]:
                 facts = function["registers"][reg]
                 if "printedOperand" in facts:
+                    imported = saved[function["name"]]["registers"][facts.get("printedRegister", reg)]
+                    for field in fields:
+                        assert facts[field] == imported[field], (reg, field, facts, imported)
                     lines.append("  " + facts["printedOperand"] + "".join(
                         f" {field}:{facts[field]}" for field in fields))
                     count += 1

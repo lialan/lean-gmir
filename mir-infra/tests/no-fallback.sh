@@ -19,6 +19,15 @@ done
 PATH=/missing "$gm" analyze "$root/examples/value-tracking.mir" --llc=.build/mir/mir-llc \
   --mtriple aarch64 --rewrite "$root/examples/ctlz-nonzero.mir" >annotated
 grep -q '^pre %5 KnownBits:.*IsKnownNeverZero:1' annotated
+PATH=/missing .build/mir/mir-llc -mtriple=aarch64 \
+  '-passes=print<gisel-value-tracking>,print<gisel-value-tracking-fpclass>' \
+  "$root/examples/value-tracking.mir" -o canonical.mir 2>facts
+PATH=/missing "$gm" analyze canonical.mir facts --mtriple=aarch64 \
+  --rewrite "$root/examples/ctlz-nonzero.mir" >imported
+cmp annotated imported
+GMIR_MIR_ENGINE=native PATH=/missing "$gm" analyze canonical.mir facts \
+  --rewrite "$root/examples/ctlz-nonzero.mir" >saved
+cmp annotated saved
 PATH=/missing "$gm" pass "$sample" --pass legalizer --diff-only --output evidence >result
 grep -q '"engine":"llvm-cpp"' result
 grep -q '"GMIR_CHANGE":2' result

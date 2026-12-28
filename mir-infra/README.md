@@ -536,8 +536,25 @@ alongside the internal block number.
 With `--rewrite`, the output includes conditional assumptions
 for the matching live-ins. Lean assumes these facts when proving the rewrite.
 The comparison checks agreement with LLVM and does not prove its analysis.
-Analysis without `--llc` and standalone rewrite verification still use the
-historical CLI.
+For saved printer output, supply the matching YAML MIR and target. For example,
+
+```sh
+.build/llvm/out/bin/llc -mtriple=aarch64 -passes='print<gisel-value-tracking>' \
+  examples/value-tracking.mir -o canonical.mir 2>facts
+.lake/build/bin/gmir analyze canonical.mir facts --mtriple aarch64 \
+  --rewrite examples/ctlz-nonzero.mir
+```
+
+Saved reports use the register names in the supplied MIR. Use the canonical
+file emitted alongside the report if LLVM renumbered the input. Integer and
+FP reports can be separate files and may omit definitions. The importer
+checks operand identity, fields and widths, and leaves absent fields unset.
+The caller is responsible for the provenance of saved facts.
+
+`analyze` selects C++ with `--llc`, `--mtriple` or `GMIR_MIR_ENGINE=native`.
+Without any of these, the historical CLI still handles targetless inputs
+and textual pass dumps. Standalone rewrites also require explicit native
+selection.
 
 ### Verify an LLVM pull request
 
