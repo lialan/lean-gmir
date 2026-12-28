@@ -14,6 +14,7 @@ bool emitWordProof(raw_ostream &S, const O &Dag, const A &Target) {
   bool merge = false, extract = false, Bitwise = false, ShiftLeft = false;
   bool UnsignedMin = false, UnsignedLess = false, ArithmeticShift = false;
   bool Population = false, Trailing = false, Reverse = false;
+  bool LogicalRightShift = false;
   auto collect = [&](const A &args) {
     for (auto &arg : args) {
       auto &a = arr(arg);
@@ -39,6 +40,7 @@ bool emitWordProof(raw_ostream &S, const O &Dag, const A &Target) {
     UnsignedLess |= Inst[0] == "G_ICMP:ult";
     Bitwise |= Inst[0] == "G_AND" || Inst[0] == "G_OR" || Inst[0] == "G_XOR";
     ArithmeticShift |= Inst[0] == "G_ASHR";
+    LogicalRightShift |= Inst[0] == "G_LSHR";
     ShiftLeft |= Inst[0] == "G_SHL";
     merge |= Inst[0] == "G_MERGE_VALUES";
     extract |= Inst[0] == "G_UBFX" || Inst[0] == "G_SBFX";
@@ -191,7 +193,7 @@ bool emitWordProof(raw_ostream &S, const O &Dag, const A &Target) {
 )";
     return true;
   }
-  if (ShiftLeft || ArithmeticShift)
+  if (ShiftLeft || LogicalRightShift || ArithmeticShift)
     S << "    try grind\n  all_goals\n";
   S << R"(    by_cases low : i < 32
     · simp [hi, low, show ¬32 ≤ i by omega, show 32+i < 64 by omega, show ¬32+i < 32 by omega)";
