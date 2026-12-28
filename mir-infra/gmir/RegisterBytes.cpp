@@ -9,7 +9,8 @@
 #include "Binding.h"
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/StringExtras.h"
-#include "llvm/CodeGen/MachineOperand.h"
+#include "llvm/CodeGen/MachineInstr.h"
+#include "llvm/IR/IntrinsicsAArch64.h"
 
 #include "AArch64GenRegisterInfoEnums.inc"
 
@@ -45,8 +46,104 @@ static std::string physical(unsigned Size, bool GP, unsigned Index) {
 }
 
 namespace {
+// A bank-transfer claim compares the low result only. The
+// instruction and operand order must match before applying the shared
+// arithmetic theorem. FACGE and FACGT quantify over the common operation
+// with a fixed FP environment.
+struct Transfer {
+  unsigned ID;
+  StringLiteral Opcode;
+  unsigned Width, Arity;
+  StringLiteral Term;
+  bool Accumulate = false, FP = false;
+};
+
+constexpr Transfer Transfers[] = {
+    {Intrinsic::aarch64_neon_sqadd, "SQADDv1i32", 32, 2,
+     "AArch64.neonCopies 32 true false"},
+    {Intrinsic::aarch64_neon_uqadd, "UQADDv1i32", 32, 2,
+     "AArch64.neonCopies 32 false false"},
+    {Intrinsic::aarch64_neon_sqsub, "SQSUBv1i32", 32, 2,
+     "AArch64.neonCopies 32 true true"},
+    {Intrinsic::aarch64_neon_uqsub, "UQSUBv1i32", 32, 2,
+     "AArch64.neonCopies 32 false true"},
+    {Intrinsic::aarch64_neon_sqadd, "SQADDv1i64", 64, 2,
+     "AArch64.neonCopies 64 true false"},
+    {Intrinsic::aarch64_neon_uqadd, "UQADDv1i64", 64, 2,
+     "AArch64.neonCopies 64 false false"},
+    {Intrinsic::aarch64_neon_sqsub, "SQSUBv1i64", 64, 2,
+     "AArch64.neonCopies 64 true true"},
+    {Intrinsic::aarch64_neon_uqsub, "UQSUBv1i64", 64, 2,
+     "AArch64.neonCopies 64 false true"},
+    {Intrinsic::aarch64_neon_sqneg, "SQNEGv1i32", 32, 1,
+     "Selection.bankTransfer 32 32 1 (fun x => sat 32 true (-(x 0).toInt))"},
+    {Intrinsic::aarch64_neon_sqabs, "SQABSv1i32", 32, 1,
+     "Selection.bankTransfer 32 32 1 (fun x => sat 32 true (Int.natAbs (x "
+     "0).toInt))"},
+    {Intrinsic::aarch64_neon_sqdmulh, "SQDMULHv1i32", 32, 2,
+     "Selection.bankTransfer 32 32 2 (fun x => Selection.mulHigh false false 0 "
+     "(x 0) (x 1))"},
+    {Intrinsic::aarch64_neon_sqrdmulh, "SQRDMULHv1i32", 32, 2,
+     "Selection.bankTransfer 32 32 2 (fun x => Selection.mulHigh false true 0 "
+     "(x 0) (x 1))"},
+    {Intrinsic::aarch64_neon_sqrdmlah, "SQRDMLAHv1i32", 32, 3,
+     "Selection.bankTransfer 32 32 3 (fun x => Selection.mulHigh false true (x "
+     "0) (x 1) (x 2))",
+     true},
+    {Intrinsic::aarch64_neon_sqrdmlsh, "SQRDMLSHv1i32", 32, 3,
+     "Selection.bankTransfer 32 32 3 (fun x => Selection.mulHigh true true (x "
+     "0) (x 1) (x 2))",
+     true},
+    {Intrinsic::aarch64_neon_suqadd, "SUQADDv1i32", 32, 2,
+     "Selection.bankTransfer 32 32 2 (fun x => sat 32 true ((x 0).toInt + (x "
+     "1).toNat))",
+     true},
+    {Intrinsic::aarch64_neon_usqadd, "USQADDv1i32", 32, 2,
+     "Selection.bankTransfer 32 32 2 (fun x => sat 32 false ((x 0).toNat + (x "
+     "1).toInt))",
+     true},
+    {Intrinsic::aarch64_neon_sshl, "SSHLv1i64", 64, 2,
+     "Selection.bankTransfer 64 64 2 (fun x => Selection.variableShift true "
+     "false false (x 0) (x 1))"},
+    {Intrinsic::aarch64_neon_ushl, "USHLv1i64", 64, 2,
+     "Selection.bankTransfer 64 64 2 (fun x => Selection.variableShift false "
+     "false false (x 0) (x 1))"},
+    {Intrinsic::aarch64_neon_srshl, "SRSHLv1i64", 64, 2,
+     "Selection.bankTransfer 64 64 2 (fun x => Selection.variableShift true "
+     "false true (x 0) (x 1))"},
+    {Intrinsic::aarch64_neon_urshl, "URSHLv1i64", 64, 2,
+     "Selection.bankTransfer 64 64 2 (fun x => Selection.variableShift false "
+     "false true (x 0) (x 1))"},
+    {Intrinsic::aarch64_neon_sqshl, "SQSHLv1i32", 32, 2,
+     "Selection.bankTransfer 32 32 2 (fun x => Selection.variableShift true "
+     "true false (x 0) (x 1))"},
+    {Intrinsic::aarch64_neon_uqshl, "UQSHLv1i32", 32, 2,
+     "Selection.bankTransfer 32 32 2 (fun x => Selection.variableShift false "
+     "true false (x 0) (x 1))"},
+    {Intrinsic::aarch64_neon_sqrshl, "SQRSHLv1i32", 32, 2,
+     "Selection.bankTransfer 32 32 2 (fun x => Selection.variableShift true "
+     "true true (x 0) (x 1))"},
+    {Intrinsic::aarch64_neon_uqrshl, "UQRSHLv1i32", 32, 2,
+     "Selection.bankTransfer 32 32 2 (fun x => Selection.variableShift false "
+     "true true (x 0) (x 1))"},
+    {Intrinsic::aarch64_neon_facge, "FACGE32", 32, 2,
+     "Selection.bankTransfer 32 32 2", false, true},
+    {Intrinsic::aarch64_neon_facgt, "FACGT64", 64, 2,
+     "Selection.bankTransfer 64 64 2", false, true},
+    {Intrinsic::aarch64_neon_facge, "FACGE64", 64, 2,
+     "Selection.bankTransfer 64 64 2", false, true},
+    {Intrinsic::aarch64_neon_facgt, "FACGT32", 32, 2,
+     "Selection.bankTransfer 32 32 2", false, true},
+};
+
 struct Block {
   std::map<unsigned, unsigned> Sizes, Lanes;
+  std::map<unsigned, StringRef> Types;
+  const Transfer *Operation = nullptr;
+  bool CrossBankReturn = false;
+  // Input byte IDs start at one. Reserve a disjoint range for the result
+  // of the single NEON instruction, so a bypassing COPY cannot match it.
+  static constexpr int ResultBase = 16 * 16 + 1;
   std::set<unsigned> GPR;
   std::map<unsigned, Bytes> Values;
   A Inputs, Writes, Returns, Result, Outputs;
@@ -75,6 +172,7 @@ struct Block {
       } else {
         if (Class || !Type || (Bank != "GPR" && Bank != "FPR"))
           return false;
+        Types.emplace(ID, *Type);
         auto Shape = integerShape(*Type);
         if (!Shape.Width || Shape.Width % 8)
           return false;
@@ -90,7 +188,7 @@ struct Block {
     return true;
   }
 
-  bool decode(const O &Facts, bool Machine, bool Slice) {
+  bool decode(const O &Facts, bool Machine, bool Slice, bool AllowTransfer) {
     auto Props = str(Facts, "properties");
     const auto &Code = array(Facts, "mi");
     if (!flag(Facts, "ssa") || array(Facts, "blocks").size() != 1 ||
@@ -117,15 +215,32 @@ struct Block {
       const auto &Ops = array(MI, "operands");
       auto Op = str(MI, "mnemonic");
       bool Ret = !Slice && I + 1 == Code.size();
-      if (num(MI, "flags") || flag(MI, "bundlePred") ||
-          flag(MI, "bundleSucc") || !array(MI, "memory").empty() || Ops.empty())
-        return false;
-      bool Tied = Op == "INSERT_SUBREG" || Op == "BFMWri" ||
-                  StringRef(Op).starts_with("INSvi");
-      unsigned Defs = Ret ? 0 : Op == "G_UNMERGE_VALUES" ? Ops.size() - 1 : 1;
       auto Reg = [&](unsigned J) -> unsigned {
         return obj(Ops[J]).getInteger("vreg").value_or(0);
       };
+      const Transfer *T = nullptr;
+      if (AllowTransfer && !Ret && !Operation && !Ops.empty()) {
+        for (const auto &Candidate : Transfers) {
+          if (Machine
+                  ? Op == Candidate.Opcode
+                  : Op == "G_INTRINSIC" && Ops.size() >= 2 &&
+                        obj(Ops[1]).getInteger("intrinsicID") == Candidate.ID &&
+                        Reg(0) && Sizes.count(Reg(0)) &&
+                        Sizes.at(Reg(0)) * 8 == Candidate.Width) {
+            T = &Candidate;
+            break;
+          }
+        }
+      }
+      bool FPCR = Machine && T && T->FP;
+      if (num(MI, "flags") !=
+              (FPCR ? unsigned(MachineInstr::NoFPExcept) : 0u) ||
+          flag(MI, "bundlePred") || flag(MI, "bundleSucc") ||
+          !array(MI, "memory").empty() || Ops.empty())
+        return false;
+      bool Tied = (T && Machine && T->Accumulate) || Op == "INSERT_SUBREG" ||
+                  Op == "BFMWri" || StringRef(Op).starts_with("INSvi");
+      unsigned Defs = Ret ? 0 : Op == "G_UNMERGE_VALUES" ? Ops.size() - 1 : 1;
       auto Imm = [&](unsigned J) {
         unsigned Value;
         auto Text = obj(Ops[J]).getString("imm");
@@ -133,6 +248,15 @@ struct Block {
       };
       for (auto [J, Operand] : llvm::enumerate(Ops)) {
         const auto &Arg = obj(Operand);
+        if (T && !Machine && J == 1) {
+          if (num(Arg, "kind") != MachineOperand::MO_IntrinsicID ||
+              num(Arg, "targetFlags"))
+            return false;
+          continue;
+        }
+        bool Control = FPCR && J + 1 == Ops.size();
+        if (Control && Arg.getString("phys") != "FPCR")
+          return false;
         if (num(Arg, "kind") == MachineOperand::MO_Immediate) {
           if (num(Arg, "targetFlags") || Ret || J < Defs)
             return false;
@@ -141,7 +265,7 @@ struct Block {
         if (num(Arg, "kind") != MachineOperand::MO_Register ||
             flag(Arg, "def") != (J < Defs) ||
             flag(Arg, "readsReg") == (J < Defs) ||
-            flag(Arg, "implicit") != Ret || flag(Arg, "undef") ||
+            flag(Arg, "implicit") != (Ret || Control) || flag(Arg, "undef") ||
             flag(Arg, "internal") || flag(Arg, "earlyClobber") ||
             flag(Arg, "debug") ||
             (num(Arg, "sub") && !(Machine && Op == "COPY" && J == 1)) ||
@@ -157,7 +281,8 @@ struct Block {
             else
               Used.insert(Reg(J));
           }
-        } else if (!Arg.getString("phys") || (!Ret && Op != "COPY")) {
+        } else if (!Arg.getString("phys") ||
+                   (!Ret && !Control && Op != "COPY")) {
           return false;
         }
       }
@@ -176,10 +301,17 @@ struct Block {
       unsigned Dst = Reg(0);
       if (Op == "COPY" && Ops.size() == 2 && !Dst) {
         unsigned Src = Reg(1);
-        if (Slice || !Src || num(obj(Ops[1]), "sub") || Writes.size() >= 16 ||
-            obj(Ops[0]).getString("phys") !=
-                physical(Sizes[Src], GPR.count(Src), Writes.size()))
+        if (Slice || !Src || num(obj(Ops[1]), "sub") || Writes.size() >= 16)
           return false;
+        auto Name = obj(Ops[0]).getString("phys");
+        if (Name != physical(Sizes[Src], GPR.count(Src), Writes.size())) {
+          // GlobalISel can copy the FPR result straight to the integer
+          // return register on both sides, without an intermediate GPR.
+          if (!Operation || GPR.count(Src) ||
+              Name != physical(Sizes[Src], true, Writes.size()))
+            return false;
+          CrossBankReturn = true;
+        }
         Writes.push_back(field(obj(Ops[0]), "phys"));
         for (int B : Values.at(Src))
           Result.push_back(B);
@@ -189,7 +321,28 @@ struct Block {
         return false;
       unsigned N = Sizes[Dst];
       Bytes V;
-      if (Op == "COPY" && Ops.size() == 2 && !Reg(1)) {
+      if (T) {
+        unsigned Start = Machine ? 1 : 2;
+        if (N * 8 != T->Width || Inputs.size() != T->Arity ||
+            Ops.size() != Start + T->Arity + FPCR ||
+            (Machine ? GPR.count(Dst) != 0
+                     : Types.at(Dst) != "i" + utostr(T->Width)))
+          return false;
+        for (unsigned J = 0; J < T->Arity; ++J) {
+          unsigned Src = Reg(Start + J);
+          if (!Src || Sizes.at(Src) != N || (T->FP && GPR.count(Src)) ||
+              (Machine
+                   ? GPR.count(Src) != 0
+                   : Types.at(Src) != (T->FP ? "f" : "i") + utostr(T->Width)))
+            return false;
+          for (unsigned K = 0; K < N; ++K)
+            if (Values.at(Src)[K] != int(1 + J * N + K))
+              return false;
+        }
+        Operation = T;
+        for (unsigned J = 0; J < N; ++J)
+          V.push_back(ResultBase + J);
+      } else if (Op == "COPY" && Ops.size() == 2 && !Reg(1)) {
         auto Name = physical(N, GPR.count(Dst), Inputs.size());
         if (I != Inputs.size() || I >= 16 || num(obj(Ops[1]), "sub") ||
             obj(Ops[1]).getString("phys") != Name ||
@@ -334,10 +487,40 @@ std::optional<O> bindRegisterBytes(const O &Old, const O &New, bool Reverse,
                str(obj(Code[0]), "mnemonic") == "COPY" &&
                str(obj(Code[1]), "mnemonic") == "G_UNMERGE_VALUES";
   if (!StringRef(str(Old, "layout")).starts_with("e-") ||
-      !L.decode(Old, false, Slice) || !R.decode(New, true, Slice) ||
+      !L.decode(Old, false, Slice, !Slice) ||
+      !R.decode(New, true, Slice, L.Operation != nullptr) ||
+      L.Operation != R.Operation || L.CrossBankReturn != R.CrossBankReturn ||
       L.Inputs != R.Inputs || L.Outputs != R.Outputs || L.Writes != R.Writes ||
       L.Returns != R.Returns || L.Result.size() != R.Result.size())
     return std::nullopt;
+  if (const Transfer *T = L.Operation) {
+    // The bank theorem permits copies around exactly one operation.
+    for (const O *Side : {&Old, &New})
+      for (const auto &Item : array(*Side, "mi")) {
+        auto Op = str(obj(Item), "mnemonic");
+        if (Op != "COPY" && Op != "RET_ReallyLR" &&
+            Op != (Side == &Old ? StringRef("G_INTRINSIC")
+                                : StringRef(T->Opcode)))
+          return std::nullopt;
+      }
+    if (L.Writes.size() != 1 || L.Returns != L.Writes || L.Result != R.Result ||
+        L.Result.size() != T->Width / 8)
+      return std::nullopt;
+    for (auto [I, Byte] : llvm::enumerate(L.Result))
+      if (*Byte.getAsInteger() != int(Block::ResultBase + I))
+        return std::nullopt;
+    return O{{"kind", "ValueSlice"},
+             {"entry", std::move(L.Inputs)},
+             {"returns", std::move(L.Returns)},
+             {"observations", O{{"lowBits", T->Width},
+                                {"statusFlags", false},
+                                {"sharedFPCR", T->FP}}},
+             {"dag", O{{"model", "neonTransfer"},
+                       {"opcode", T->Opcode},
+                       {"intrinsicID", T->ID},
+                       {"width", T->Width},
+                       {"arity", T->Arity}}}};
+  }
   if (Reverse)
     std::swap(L.Result, R.Result);
   O Dag{{"model", "registerBytes"},
@@ -385,6 +568,16 @@ std::optional<O> bindRegisterBytes(const O &Old, const O &New, bool Reverse,
                               {"byteOrder", "little-endian"}}},
            {"assumptions", A{"defined physical live-ins", "normal return"}},
            {"dag", std::move(Dag)}};
+}
+
+std::string transferTerm(const O &Dag) {
+  for (const auto &T : Transfers)
+    if (Dag.getString("opcode") == T.Opcode &&
+        num(Dag, "intrinsicID") == T.ID && num(Dag, "width") == T.Width &&
+        num(Dag, "arity") == T.Arity)
+      return T.Term.str();
+  require(false, "invalid NEON transfer");
+  return {};
 }
 
 static void emitByte(raw_ostream &OS, int N) {

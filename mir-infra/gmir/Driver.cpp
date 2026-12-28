@@ -104,7 +104,7 @@ struct Session {
                             : reverse ? "reverse-"
                                       : "claim-") +
                 std::to_string(i);
-    if (local)
+    if (local && binding.get("region"))
       name += "-" + std::to_string(num(binding, "region"));
     name += ".lean";
     Diagnostic Proof("proof", "LEAN_BRIDGE",
@@ -146,7 +146,8 @@ struct Session {
       bool Negative = Attempt != 0;
       // A counterexample to one permitted source choice cannot exclude
       // the other non-finite results.
-      if (Negative && Specialized)
+      if (Negative &&
+          (Specialized || (Dag && Dag->getString("model") == "neonTransfer")))
         continue;
       bool Cycles = Attempt == 2;
       auto Claim = binding.get("selected") && !Registers
@@ -277,7 +278,7 @@ struct Session {
     O Row;
     bool Store = Dag.getString("model") == "storeInterleave";
     bool Registers = Dag.getString("model") == "registerBytes";
-    if (Registers) {
+    if (Registers || Dag.getString("model") == "neonTransfer") {
       bool Slice = Binding.getString("kind") == "ValueSlice";
       Row = O{{"scope", Slice ? "ValueSlice" : "Rewrite"},
               {"direction", Reverse ? "old_refines_new" : "new_refines_old"},
@@ -890,6 +891,21 @@ struct Session {
                 obj(binding).getString("frexp") == "source-specialization")) {
         status = "UNSUPPORTED";
         row["reason"] = "totality requires a deterministic scalar program";
+      } else if (kind == "ValueSlice") {
+        // The low scalar result alone does not model the architectural
+        // status flags. Keep the function unresolved even on success.
+        status = "UNSUPPORTED";
+        row["reason"] = "NEON status and exceptional state outside value slice";
+        auto &B = obj(binding);
+        O Slice{{"direction", "new_refines_old"},
+                {"entry", field(B, "entry")},
+                {"returns", field(B, "returns")},
+                {"observations", field(B, "observations")}};
+        if (!needsModel)
+          bindModel();
+        needsModel = true;
+        Slice["status"] = prove(B, Slice, i, false, true);
+        row["valueSlice"] = std::move(Slice);
       } else if (kind == "Selected") {
         if (!needsModel)
           bindModel();

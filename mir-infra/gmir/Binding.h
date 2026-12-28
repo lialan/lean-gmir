@@ -37,6 +37,7 @@ inline bool isFixedDivision(StringRef Op) {
 }
 std::optional<O> bindRegisterBytes(const O &Old, const O &New, bool Reverse,
                                    bool Standalone = false);
+std::string transferTerm(const O &Dag);
 void emitRegisterBytes(raw_ostream &OS, const O &Dag);
 std::optional<O> bindInterleave(const O &Old, const O &New, bool Standalone);
 std::optional<unsigned> storeMismatch(const O &Dag);
