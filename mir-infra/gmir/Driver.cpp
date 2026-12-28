@@ -551,9 +551,7 @@ struct Session {
 
   // A malformed rewrite must not discard other rows in the batch. Isolate
   // LLVM diagnostics and validate the decoded statement before proof search.
-  O verifyRewrite(StringRef Text, StringRef Stem, bool Equiv, bool Explain) {
-    auto Source = opt.out / (Stem + ".mir").str();
-    save(Source, Text);
+  O checkRewrite(const fs::path &Source) {
     auto Output = opt.tmp / "check.json";
     auto Log = opt.tmp / "check.log";
     std::string Error;
@@ -579,11 +577,93 @@ struct Session {
       }
       return O{{"status", "TOOL_ERROR"}, {"reason", Error + Messages}};
     }
+    return {};
+  }
+
+  O verifyRewrite(StringRef Text, StringRef Stem, bool Equiv, bool Explain) {
+    auto Source = opt.out / (Stem + ".mir").str();
+    save(Source, Text);
+    if (auto Error = checkRewrite(Source); !Error.empty())
+      return Error;
     auto Cert = (Stem + ".gmir").str();
     auto Row = proveRewrite(Text, Equiv, Explain, opt.out / Cert);
     if (Row.get("certificate"))
       Row["certificate"] = Cert;
     return Row;
+  }
+
+  O translationGoal(StringRef Text, StringRef Stem) {
+    auto File = (Stem + ".mir").str();
+    artifact(opt, File, Text);
+    if (auto Error = checkRewrite(opt.out / File); !Error.empty()) {
+      require(Error.getString("status") != "TOOL_ERROR", str(Error, "reason"));
+      Error["status"] = "UNSUPPORTED";
+      return Error;
+    }
+    auto Cert = (Stem + ".gmir").str();
+    auto Path = opt.out / Cert;
+    if (!opt.replay) {
+      V Evidence(nullptr);
+      opt.command = "prove";
+      rewriteGoal(Text, true, nullptr, Evidence, false);
+      save(Path, bytes(Evidence) + "\n");
+    }
+    // Reconstruct both directions even on the producing run. An unchecked
+    // direction stays UNKNOWN and has no replay claim.
+    expected.insert(Path);
+    auto Saved = parse(readFile(Path.native()), true, 264);
+    if (Saved == V(nullptr))
+      return O{{"status", "UNKNOWN"}, {"reason", "no checked evidence"}};
+    V Rebuilt(nullptr);
+    auto Row = rewriteGoal(Text, true, Saved, Rebuilt, false);
+    Row["certificate"] = Cert;
+    return Row;
+  }
+
+  int validate() {
+    auto IR =
+        readFile((opt.replay ? opt.out / "source.ll" : opt.source).native());
+    auto Dump =
+        readFile((opt.replay ? opt.out / "target.mir" : opt.other).native());
+    artifact(opt, "source.ll", IR);
+    artifact(opt, "target.mir", Dump);
+    O Request{{"format", "NativeTranslationRequest/v1"},
+              {"source", O{{"sha256", sha(IR)}}},
+              {"target", O{{"sha256", sha(Dump)}}}};
+    artifact(opt, "request.json", bytes(O(Request)) + "\n");
+    auto Rows = translationRules(opt, IR, Dump);
+    O Counts;
+    for (auto &[Name, Item] : Rows) {
+      if (auto Text = obj(Item).getString("rewrite")) {
+        auto Stem = sha(Name);
+        auto Row = translationGoal(*Text, Stem);
+        Row["model"] = "AArch64 integral p0";
+        Row["rewrite"] = Stem + ".mir";
+        Item = std::move(Row);
+      }
+      auto Status = str(obj(Item), "status");
+      Counts[Status] = Counts.getInteger(Status).value_or(0) + 1;
+    }
+    Verdict Summary;
+    Summary.add(Counts);
+    Request["format"] = "NativeTranslation/v1";
+    Request["functions"] = std::move(Rows);
+    Request["counts"] = std::move(Counts);
+    Request["summary"] = Summary.summary();
+    Request["libraryChecks"] = unsigned(audited);
+    artifact(opt, "report.json", bytes(O(Request)) + "\n");
+    require(inventory(opt.out) == expected, "unexpected evidence entries");
+    if (audited)
+      require(identity == model(opt), "model changed during proof");
+    if (opt.replay) {
+      outs() << V(O{{"status", "ACCEPTED"},
+                    {"summary", Summary.summary()},
+                    {"libraryChecks", unsigned(audited)}})
+             << '\n';
+      return 0;
+    }
+    outs() << V(std::move(Request)) << '\n';
+    return opt.strict ? Summary.status() : 0;
   }
 
   int verifyRewrites(bool Equiv, bool Explain) {
@@ -1316,6 +1396,8 @@ struct Session {
                        (base.replay ? base.out : base.source).native());
     if (base.replay)
       inventory(base.out);
+    if (base.command == "validate")
+      return validate();
     std::vector<Options> jobs;
     V Pull(nullptr);
     if (base.replay) {
@@ -1323,6 +1405,8 @@ struct Session {
       auto Format = str(obj(index), "format");
       require((Format == "NativeReviewRequest/v1") == !base.BaseLLC.empty(),
               "supply both trusted compilers only for review replay");
+      if (Format == "NativeTranslationRequest/v1")
+        return validate();
       if (Format == "NativePRRequest/v1" || Format == "NativeReviewRequest/v1")
         Pull = prepareComparison(base, &obj(index), jobs);
       else if (str(obj(index), "format") == "RequestList/v1") {
@@ -1493,7 +1577,14 @@ struct Session {
 };
 
 int mainImpl(int argc, char **argv) {
-  require(argc >= 3, "pass|diff|replay");
+  if (argc == 2 &&
+      (StringRef(argv[1]) == "--help" || StringRef(argv[1]) == "-h")) {
+    outs() << "usage: gmir COMMAND [OPTIONS]\n"
+              "  analyze, check, eval, prove, export-lean, verify, review, "
+              "validate, pass, diff, offline, replay\n";
+    return 0;
+  }
+  require(argc >= 3, "expected a command and arguments (see gmir --help)");
   Options o;
   auto Executable =
       sys::fs::getMainExecutable(argv[0], reinterpret_cast<void *>(&mainImpl));
@@ -1507,6 +1598,11 @@ int mainImpl(int argc, char **argv) {
               "       gmir verify --pr NUMBER [--base-llc FILE --head-llc "
               "FILE] [--diff-only]\n"
               "All forms accept --output DIR and --strict-ci.\n";
+    return 0;
+  }
+  if (o.command == "validate" && argc == 3 && StringRef(argv[2]) == "--help") {
+    outs() << "usage: gmir validate SOURCE.ll TARGET.mir [--output DIR] "
+              "[--strict-ci]\n";
     return 0;
   }
   if (o.command == "review" && argc == 3 && StringRef(argv[2]) == "--help") {
@@ -1542,7 +1638,7 @@ int mainImpl(int argc, char **argv) {
   o.replay = o.command == "replay";
   require(o.command == "pass" || o.command == "diff" ||
               o.command == "offline" || o.command == "verify" ||
-              o.command == "review" || o.replay,
+              o.command == "review" || o.command == "validate" || o.replay,
           "unsupported native command");
   Strings files;
   for (int i = 2; i < argc; i++) {
@@ -1551,6 +1647,9 @@ int mainImpl(int argc, char **argv) {
       require(++i < argc, "missing argument");
       return std::string(argv[i]);
     };
+    if (o.command == "validate" && arg.starts_with("-"))
+      require(arg == "--output" || arg == "--strict-ci",
+              "unexpected argument " + arg);
     if (arg == "--mir-checks" && o.command == "verify")
       o.command = "expectation";
     else if (arg == "--pr" && o.command == "verify") {
@@ -1629,9 +1728,10 @@ int mainImpl(int argc, char **argv) {
   require(!o.Total || !o.diffOnly, "--total requires proof mode");
   o.sources = files;
   require(Review || (o.command == "pass" && !files.empty()) ||
-              files.size() == (o.replay || o.PR      ? 0
-                               : o.command == "diff" ? 2
-                                                     : 1),
+              files.size() ==
+                  (o.replay || o.PR                                   ? 0
+                   : (o.command == "diff" || o.command == "validate") ? 2
+                                                                      : 1),
           "one local pass input or two MIR files");
   if (o.replay)
     require(o.strict && !o.Total && !o.out.empty() && fs::is_directory(o.out),

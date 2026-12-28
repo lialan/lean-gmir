@@ -77,5 +77,11 @@ if [ "${1:-all}" != capture ]; then
   cd "$build"
   compile "$main" "$search" $objs "$out/lib/libLLVMSupport.a" "$out/lib/libLLVMDemangle.a" -o "$build/mir"
   compile "$checker" $objs "$out/lib/libLLVMSupport.a" "$out/lib/libLLVMDemangle.a" -o "$build/mir-check"
-  compile $bridge $objs "$out/lib/libLLVMSupport.a" "$out/lib/libLLVMDemangle.a" -o "$build/gmir-native"
+  libs=""
+  for lib in AsmParser Core Remarks BitstreamReader Option BinaryFormat TargetParser Support Demangle; do
+    libs="$libs $out/lib/libLLVM$lib.a"
+  done
+  # AsmParser pulls in compression support and its platform dependencies.
+  ninja -C "$out" -t commands bin/llc | grep ' -o bin/llc ' | sed 's/.*libLLVMDemangle.a //;s/ && :$//' > "$build/system.rsp"
+  compile $bridge $objs $libs @"$build/system.rsp" -o "$build/gmir-native"
 fi

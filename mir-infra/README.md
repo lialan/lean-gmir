@@ -599,6 +599,25 @@ Retain `native-llvm.git` and `native-tools` under `GMIR_CACHE` (default
 local objects and binaries. It needs neither a live API nor a new build.
 Use `GMIR_MIR_ENGINE=paired` explicitly for historical comparisons.
 
+### Check LLVM IR against an IRTranslator dump
+
+```sh
+gm=.lake/build/bin/gmir
+"$gm" validate input.ll translated.mir --output translation --strict-ci
+"$gm" replay --strict --evidence translation
+```
+
+LLVM parses both modules and verifies the machine instructions.
+The native driver uses the declared data layout for GEP offsets and
+derives argument and return registers from the source signature.
+It checks single-block integer and integral p0 computations on
+little-endian AArch64, including supported fixed and scalable vectors.
+The report records both refinement directions for the extracted rewrite.
+The IR lowering and ABI mapping are trusted parts of this check.
+Unsupported operations, effects and ABIs stay visible, as do functions
+missing from either input. Strict replay regenerates the rewrite from
+the two saved inputs and checks each claimed direction in Lean.
+
 ### Compare two trusted compilers
 
 ```sh

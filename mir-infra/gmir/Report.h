@@ -13,7 +13,8 @@ struct Verdict {
     refuted += count("REFUTED");
     unknown += count("UNKNOWN");
     unsupported += count("UNSUPPORTED");
-    skipped += count("NO_GMIR_CHANGE") + count("GMIR_CHANGE");
+    skipped += count("NO_GMIR_CHANGE") + count("GMIR_CHANGE") +
+               count("NO_COMPARABLE_GMIR");
   }
   int status() const {
     if (Errors)
