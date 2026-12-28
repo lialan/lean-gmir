@@ -1,6 +1,8 @@
 #pragma once
 #include "Binding.h"
 namespace mir {
+V bindStoreContext(const Graph &Old, const Graph &New);
+void emitStoreContext(raw_ostream &S, const O &Binding);
 V effectBinding(bool, A &, const A &, const A &, const A &, const A &,
                 StringRef, bool);
 std::string effectSource(const O &, bool);

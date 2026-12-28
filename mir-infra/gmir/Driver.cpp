@@ -442,10 +442,9 @@ struct Session {
           row["composition"] = "block-lockstep";
           row["blocks"] = array(b, "blocks").size();
         } else if (kind == "Memory") {
+          auto Model = str(object(b, "memory"), "model");
           row["composition"] =
-              str(object(b, "memory"), "model") == "volatile-read"
-                  ? "volatile-read"
-                  : "sequential-memory";
+              Model == "sequential" ? "sequential-memory" : Model;
           row["memory"] = field(b, "memory");
         } else {
           row["composition"] = b.get("fixExtensions") ? "choice-extension"

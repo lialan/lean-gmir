@@ -1171,6 +1171,12 @@ V bindGMIR(const Pair &p, const O &analysis, O &Location, StringRef Profile,
   };
   s.Reads = OldLoads || NewLoads;
   s.FinalStore = gpu && EndsWithStore(old) && EndsWithStore(now);
+  if (s.FinalStore && s.Reads && AnyExt &&
+      field(a, "module") == field(b, "module")) {
+    auto Context = bindStoreContext(old, now);
+    if (Context.getAsObject())
+      return Context;
+  }
   if (s.memory && !wave32 && !s.FinalStore)
     return gap("unsupported store profile");
   s.Mixed = s.Reads && s.memory && !s.FinalStore;

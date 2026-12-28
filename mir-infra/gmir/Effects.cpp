@@ -1335,7 +1335,10 @@ V effectBinding(bool choice, A &streams, const A &inputs, const A &widths,
 }
 std::string effectSource(const O &b, bool negative) {
   bool memory = str(b, "kind") == "Memory";
-  bool FinalStore = memory && str(b, "exit") == "memory";
+  bool Context = b.getArray("commonPrefix");
+  if (Context && negative)
+    return {};
+  bool FinalStore = memory && (Context || str(b, "exit") == "memory");
   bool Reads =
       memory && !FinalStore && (b.getObject("dag") || b.get("separateReads"));
   bool Fixed = b.get("fixExtensions") || b.get("fixChoices");
@@ -1346,7 +1349,9 @@ std::string effectSource(const O &b, bool negative) {
   s << "import GMIR\nopen GMIR RegionCore\nset_option maxRecDepth "
        "4096\nset_option maxHeartbeats 2000000\nset_option "
        "linter.unusedSimpArgs false\n";
-  if (Fixed) {
+  if (Context) {
+    emitStoreContext(s, b);
+  } else if (Fixed) {
     if (!emitFixedProof(s, b, negative))
       return {};
   } else if (Reads) {
@@ -1366,7 +1371,7 @@ std::string effectSource(const O &b, bool negative) {
     if (const auto *Wave = b.getObject("wave"))
       emitWaveProof(s, *Wave, true);
   }
-  unsigned Expansions = emitExpansions(s, b, array(b, "effects"));
+  unsigned Expansions = Context ? 0 : emitExpansions(s, b, array(b, "effects"));
   s << "open Lean\nrun_cmd do\n  for theoremName in [``programVerified, "
     << (negative
             ? (b.get("separateReads") ? "``targetEnding" : "``returnsNormally")
