@@ -214,38 +214,15 @@ struct Session {
     row["reason"] = Reason;
     return "UNKNOWN";
   }
-  int rewrite(ArrayRef<char *> Args) {
-    const bool Replay = opt.command == "replay";
-    StringRef File, Original, Certificate, Inputs;
-    while (!Args.empty()) {
-      StringRef Arg = Args.front();
-      Args = Args.drop_front();
-      if ((Arg == "--inputs" && opt.command == "eval") ||
-          (Arg == "--rewrite" && Replay) ||
-          (Arg == "--certificate" && opt.command == "prove")) {
-        auto &Path = Replay              ? Original
-                     : Arg == "--inputs" ? Inputs
-                                         : Certificate;
-        require(!Args.empty() && Path.empty(), "expected one path for " + Arg);
-        Path = Args.front();
-        Args = Args.drop_front();
-      } else if (Arg == "--strict-ci" && opt.command == "prove") {
-        opt.strict = true;
-      } else if (Arg != "--strict" || !Replay) {
-        require(!Arg.starts_with("-") && File.empty(),
-                "unexpected argument " + Arg);
-        File = Arg;
-      }
-    }
-    require(!File.empty(), "expected a rewrite or certificate");
-    // Conjunctions in NativeRewrite may contain 256 right-nested atoms.
-    V Saved = Replay ? parse(readFile(File), true, 264) : V(nullptr);
-    auto Text = Replay ? str(obj(Saved), "rewrite") : readFile(File);
-    if (!Original.empty())
-      require(readFile(Original) == Text, "rewrite differs from certificate");
+  O rewriteDirection(StringRef Text, bool Reverse, const V &Saved,
+                     V &Certificate, bool Explain) {
+    bool Replay = Saved != V(nullptr);
     Diagnostic Context("rewrite", Replay ? "REPLAY_REJECTED" : "INVALID_INPUT",
-                       File);
-    auto Binding = bindRewrite(opt, Text);
+                       opt.source.native());
+    Options Request = opt;
+    if (Replay)
+      Request.command = "replay";
+    auto Binding = bindRewrite(Request, Text, Reverse);
     // Replay does not run the word solver or search the theorem catalog.
     // Accept only a typed proof selector. The regenerated proof must inhabit
     // the exact rule decoded from the source.
@@ -259,13 +236,11 @@ struct Session {
       }
     }
     const auto &Dag = object(Binding, "dag");
-    if (opt.command == "check" || opt.command == "eval") {
-      outs() << V(inspectRewrite(opt, Binding, Inputs)) << '\n';
-      return 0;
-    }
     if (!Replay)
       Context.Fields["code"] = "LEAN_BRIDGE";
-    auto Model = model(opt);
+    if (identity == V(nullptr))
+      identity = model(opt);
+    const auto &Model = identity;
     if (Replay)
       require(field(obj(Saved), "binding") == V(O(Binding)) &&
                   str(obj(Saved), "rewriteHash") == sha(Text) &&
@@ -273,7 +248,7 @@ struct Session {
               "rewrite binding, source or model mismatch");
     O Row{
         {"scope", "Rewrite"},
-        {"direction", "new_refines_old"},
+        {"direction", Reverse ? "old_refines_new" : "new_refines_old"},
         {"assumptions",
          O{{"inputs", field(Binding, "inputs")},
            {"guard", field(Dag, "guard")},
@@ -348,29 +323,260 @@ struct Session {
       if (Replay) {
         require(Saved == Evidence, "rewrite certificate mismatch");
         Row["replay"] = "ACCEPTED";
-      } else if (opt.command == "export-lean") {
-        outs() << Claim;
-        return 0;
-      } else if (!Certificate.empty()) {
-        save(Certificate.str(), bytes(Evidence) + "\n");
-        Row["certificate"] = Certificate.str();
-      } else {
-        Row["certificate"] = std::move(Evidence);
       }
+      Certificate = std::move(Evidence);
       break;
     }
     require(!Replay || Status != "UNKNOWN", "rewrite claim rejected");
+    if (Explain) {
+      A Trace(Failures);
+      if (Status != "UNKNOWN")
+        Trace.push_back(O{{"stage", "kernel"}, {"outcome", Status}});
+      Row["explain"] = std::move(Trace);
+    }
     if (Status == "UNKNOWN") {
       Row["failures"] = std::move(Failures);
       Row["reason"] = "neither proof nor counterexample checked";
     }
     Row["status"] = Status;
+    return Row;
+  }
+
+  O rewriteGoal(StringRef Text, bool Equiv, const V &Saved, V &Certificate,
+                bool Explain) {
+    if (!Equiv)
+      return rewriteDirection(Text, false, Saved, Certificate, Explain);
+    const bool Replay = Saved != V(nullptr);
+    O Pair{{"format", "NativeEquivalence/v1"}, {"rewrite", Text}};
+    O Row{{"scope", "Rewrite"}, {"goal", "equivalence"}};
+    bool Checked = false, Refuted = false, Unknown = false;
+    for (bool Reverse : {false, true}) {
+      StringRef Name = Reverse ? "reverse" : "forward";
+      const V Empty(nullptr);
+      const auto &Proof = Replay ? field(obj(Saved), Name) : Empty;
+      V Result(nullptr);
+      // A missing direction makes no claim. Never repeat search on replay.
+      O Side = Replay && Proof == Empty
+                   ? O{{"status", "UNKNOWN"}, {"reason", "no checked evidence"}}
+                   : rewriteDirection(Text, Reverse, Proof, Result, Explain);
+      Checked |= Result != Empty;
+      Refuted |= Side.getString("status") == "REFUTED";
+      Unknown |= Side.getString("status") == "UNKNOWN";
+      Row[Name] = std::move(Side);
+      Pair[Name] = std::move(Result);
+    }
+    const char *Status = Refuted ? "REFUTED" : Unknown ? "UNKNOWN" : "PROVED";
+    Row["status"] = Status;
+    Pair["status"] = Status;
+    if (Checked)
+      Certificate = std::move(Pair);
+    if (Replay) {
+      require(Checked && Saved == Certificate,
+              "equivalence certificate mismatch");
+      Row["replay"] = "ACCEPTED";
+    }
+    return Row;
+  }
+
+  O proveRewrite(StringRef Text, bool Equiv, bool Explain,
+                 const fs::path &Path) {
+    V Certificate(nullptr);
+    auto Row = rewriteGoal(Text, Equiv, nullptr, Certificate, Explain);
+    if (Certificate == V(nullptr))
+      return Row;
+    if (!Path.empty())
+      save(Path, bytes(Certificate) + "\n");
+    // Rebuild the binding and check the exact evidence that will be returned.
+    V Saved = Path.empty() ? std::move(Certificate)
+                           : parse(readFile(Path.native()), true, 264);
+    V Rebuilt(nullptr);
+    auto Checked = rewriteGoal(Text, Equiv, Saved, Rebuilt, false);
+    require(str(Checked, "status") == str(Row, "status"),
+            "replay status mismatch");
+    Row["replay"] = "ACCEPTED";
+    if (Equiv)
+      for (StringRef Name : {"forward", "reverse"})
+        if (object(Checked, Name).get("replay"))
+          (*Row.getObject(Name))["replay"] = "ACCEPTED";
+    if (Path.empty())
+      Row["certificate"] = std::move(Saved);
+    else
+      Row["certificate"] = Path.string();
+    return Row;
+  }
+
+  // A malformed rewrite must not discard other rows in the batch. Isolate
+  // LLVM diagnostics and validate the decoded statement before proof search.
+  O verifyRewrite(StringRef Text, StringRef Stem, bool Equiv, bool Explain) {
+    auto Source = opt.out / (Stem + ".mir").str();
+    save(Source, Text);
+    auto Output = opt.tmp / "check.json";
+    auto Log = opt.tmp / "check.log";
+    std::string Error;
+    fs::remove(Log);
+    int Code = runCommand(
+        {(opt.bin / "gmir-native").string(), "check", Source.string()}, Output,
+        {}, 180, Log, Error);
+    if (Code) {
+      auto Data = readFile(Output.native());
+      if ((Code == 2 || Code == 3) && !Data.empty()) {
+        auto Reply = parse(Data, true);
+        if (obj(Reply).getString("status") ==
+            (Code == 2 ? "INVALID_INPUT" : "UNSUPPORTED"))
+          return obj(Reply);
+      }
+      auto Messages = readFile(Log.native());
+      auto Detail = StringRef(Messages).rsplit("mir-diagnostic: ").second;
+      if (Code == 2 && !Detail.empty()) {
+        auto Record = parse(Detail, true);
+        if (obj(Record).getString("code") == "INVALID_INPUT")
+          return O{{"status", "INVALID_INPUT"},
+                   {"reason", str(obj(Record), "reason")}};
+      }
+      return O{{"status", "TOOL_ERROR"}, {"reason", Error + Messages}};
+    }
+    auto Cert = (Stem + ".gmir").str();
+    auto Row = proveRewrite(Text, Equiv, Explain, opt.out / Cert);
+    if (Row.get("certificate"))
+      Row["certificate"] = Cert;
+    return Row;
+  }
+
+  int verifyRewrites(bool Equiv, bool Explain) {
+    if (opt.out.empty()) {
+      SmallString<256> Output;
+      require(!sys::fs::createUniqueDirectory("gmir-rewrites", Output),
+              "temporary output directory");
+      opt.out = Output.str().str();
+    } else {
+      std::error_code Error;
+      require(fs::create_directories(opt.out, Error),
+              "new output directory required");
+    }
+    A Rows;
     Verdict Summary;
-    Summary.add(O{{Status, 1}});
+    unsigned Invalid = 0, Errors = 0;
+    std::map<std::string, O> Cache;
+    for (const auto &File : opt.sources) {
+      opt.source = File;
+      auto Text = readFile(File);
+      auto Stem = sha(Text);
+      auto [It, Fresh] = Cache.try_emplace(Stem);
+      if (Fresh)
+        It->second = verifyRewrite(Text, Stem, Equiv, Explain);
+      else
+        require(readFile((opt.out / (Stem + ".mir")).native()) == Text,
+                "rewrite digest collision");
+      O Row(It->second);
+      if (Explain && Row.get("reason") && !Row.get("explain"))
+        Row["explain"] = A{O{{"stage", "decode"},
+                             {"outcome", "unavailable"},
+                             {"reason", field(Row, "reason")}}};
+      Row["file"] = File;
+      Row["rewrite"] = Stem + ".mir";
+      auto Status = str(Row, "status");
+      Invalid += Status == "INVALID_INPUT";
+      Errors += Status == "TOOL_ERROR";
+      Summary.add(O{{Status, 1}});
+      Rows.push_back(std::move(Row));
+    }
+    auto Totals = Summary.summary();
+    auto &Counts = *Totals.getAsObject();
+    Counts["requestedScope"] = "supplied rewrites";
+    Counts["coverage"] = double(num(Counts, "attempted")) / Rows.size();
+    Counts["invalid"] = Invalid;
+    Counts["errors"] = Errors;
+    Counts["discovered"] = Rows.size();
+    if (Invalid || Errors)
+      Counts["verdict"] = Errors ? "TOOL_ERROR" : "INVALID_INPUT";
+    auto Status = str(Counts, "verdict");
+    O Report{{"status", Status},
+             {"results", std::move(Rows)},
+             {"summary", std::move(Totals)},
+             {"libraryChecks", unsigned(audited)}};
+    save(opt.out / "report.json", bytes(O(Report)) + "\n");
+    Report["output"] = opt.out.string();
+    outs() << V(std::move(Report)) << '\n';
+    if (Errors || Invalid)
+      return Errors ? 1 : 2;
+    return opt.strict || Status == "UNSUPPORTED" ? Summary.status() : 0;
+  }
+  int rewrite(ArrayRef<char *> Args) {
+    const bool Replay = opt.command == "replay";
+    bool Equiv = false, Explain = false;
+    bool Verify = opt.command == "verify";
+    bool Proof = Verify || opt.command == "prove";
+    StringRef File, Original, Certificate, Inputs;
+    while (!Args.empty()) {
+      StringRef Arg = Args.front();
+      Args = Args.drop_front();
+      if ((Arg == "--inputs" && opt.command == "eval") ||
+          (Arg == "--rewrite" && Replay) ||
+          (Arg == "--certificate" && opt.command == "prove")) {
+        auto &Path = Replay              ? Original
+                     : Arg == "--inputs" ? Inputs
+                                         : Certificate;
+        require(!Args.empty() && Path.empty(), "expected one path for " + Arg);
+        Path = Args.front();
+        Args = Args.drop_front();
+      } else if (Arg == "--output" && Verify) {
+        require(!Args.empty() && opt.out.empty(), "expected one output path");
+        opt.out = fs::absolute(Args.front());
+        Args = Args.drop_front();
+      } else if (Arg == "--equiv" && Proof) {
+        Equiv = true;
+      } else if (Arg == "--explain" && Proof) {
+        Explain = true;
+      } else if (Arg == "--strict-ci" && Proof) {
+        opt.strict = true;
+      } else if (Arg != "--strict" || !Replay) {
+        require(!Arg.starts_with("-") && (Verify || File.empty()),
+                "unexpected argument " + Arg);
+        File = Arg;
+        if (Verify)
+          opt.sources.push_back(Arg.str());
+      }
+    }
+    require(!File.empty(), "expected a rewrite or certificate");
+    if (Verify)
+      return verifyRewrites(Equiv, Explain);
+    opt.source = File.str();
+    Diagnostic Context("rewrite", Replay ? "REPLAY_REJECTED" : "INVALID_INPUT",
+                       File);
+    O Row;
+    if (Replay) {
+      // Conjunctions may contain 256 right-nested atoms.
+      auto Saved = parse(readFile(File), true, 264);
+      auto Text = str(obj(Saved), "rewrite");
+      if (!Original.empty())
+        require(readFile(Original) == Text, "rewrite differs from certificate");
+      V Rebuilt(nullptr);
+      Row =
+          rewriteGoal(Text, str(obj(Saved), "format") == "NativeEquivalence/v1",
+                      Saved, Rebuilt, false);
+    } else {
+      auto Text = readFile(File);
+      if (opt.command == "check" || opt.command == "eval") {
+        outs() << V(inspectRewrite(opt, bindRewrite(opt, Text), Inputs))
+               << '\n';
+        return 0;
+      }
+      if (opt.command == "export-lean") {
+        V Evidence(nullptr);
+        Row = rewriteGoal(Text, false, nullptr, Evidence, false);
+        if (Evidence != V(nullptr)) {
+          outs() << str(obj(Evidence), "claim");
+          return 0;
+        }
+        opt.strict = true;
+      } else {
+        Row = proveRewrite(Text, Equiv, Explain, Certificate.str());
+      }
+    }
+    Verdict Summary;
+    Summary.add(O{{str(Row, "status"), 1}});
     Row["summary"] = Summary.summary();
     outs() << V(std::move(Row)) << '\n';
-    if (opt.command == "export-lean")
-      return Summary.status();
     return opt.strict ? Summary.status() : 0;
   }
   V runOne() {
@@ -1049,12 +1255,16 @@ int mainImpl(int argc, char **argv) {
             "GMIR_LEAN_SECONDS must be a positive integer");
     o.LeanSeconds = std::min(Seconds, Options::MaxLeanSeconds);
   }
+  ArrayRef<char *> Args(argv + 2, argc - 2);
+  bool VerifyFiles =
+      o.command == "verify" && llvm::none_of(Args, [](StringRef Arg) {
+        return Arg == "--pr" || Arg == "--mir-checks";
+      });
   if (o.command == "prove" || o.command == "check" || o.command == "eval" ||
-      o.command == "export-lean" ||
+      o.command == "export-lean" || VerifyFiles ||
       (o.command == "replay" &&
-       llvm::none_of(ArrayRef(argv + 2, argc - 2),
-                     [](StringRef Arg) { return Arg == "--evidence"; })))
-    return Session{o}.rewrite(ArrayRef(argv + 2, argc - 2));
+       llvm::none_of(Args, [](StringRef Arg) { return Arg == "--evidence"; })))
+    return Session{o}.rewrite(Args);
   o.replay = o.command == "replay";
   require(o.command == "pass" || o.command == "diff" ||
               o.command == "offline" || o.command == "verify" || o.replay,

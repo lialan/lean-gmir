@@ -230,7 +230,7 @@ def mainWith (hw : Hardware) (args : List String) : IO UInt32 := do
     args.any (fun a => a == "--llc" || a.startsWith "--llc=")
   -- Standalone rewrites still have dialects outside the native scalar profile.
   let isRewrite := engine == some "native" &&
-    ["check", "eval", "prove", "export-lean", "replay"].contains cmd
+    ["check", "eval", "prove", "export-lean", "replay", "verify"].contains cmd
   if isRewrite || isTracking || isExpectation ||
       (isRegion && (engine != some "paired" || args.contains "--capture")) then
     unless ← native.pathExists do

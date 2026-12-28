@@ -1,0 +1,54 @@
+"""Check native equivalence, batch accounting and search-free replay."""
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+
+examples = Path(__file__).resolve().parents[2] / "examples"
+gmir = Path(".lake/build/bin/gmir").resolve()
+env = dict(os.environ, GMIR_MIR_ENGINE="native")
+directory = Path("batch")
+drop = examples / "drop-nuw.mir"
+
+
+def run(*args, code=0):
+    p = subprocess.run([gmir, *args], capture_output=True, text=True, env=env)
+    assert p.returncode == code, (args, p.returncode, p.stdout, p.stderr)
+    return p
+
+
+if sys.argv[1] == "prove":
+    Path("invalid.mir").write_text("missing\n")
+    result = run("verify", "invalid.mir", examples / "add-zero.mir", drop, drop,
+                 examples / "nan.mir", "--equiv", "--explain", "--strict-ci",
+                 "--output", directory, code=2)
+    report = json.loads(result.stdout)
+    assert Path(report.pop("output")) == directory.resolve()
+    assert report == json.loads((directory / "report.json").read_bytes())
+    assert report["libraryChecks"] == 1
+    counts = report["summary"]
+    assert counts["verdict"] == "INVALID_INPUT" and counts["invalid"] == 1
+    assert counts["discovered"] == 5 and counts["attempted"] == 4 and counts["coverage"] == 0.8
+    assert counts["refuted"] == 3 and counts["proven"] == 1
+    bad, same, less, again, nan = report["results"]
+    assert bad["explain"][0]["stage"] == "decode" and "certificate" not in bad
+    assert same["forward"]["status"] == same["reverse"]["status"] == same["status"] == "PROVED"
+    assert less == again and len(list(directory.glob("*.gmir"))) == 3
+    assert less["forward"]["status"] == "PROVED" and less["reverse"]["status"] == "REFUTED"
+    assert less["reverse"]["witness"] == [[255], [[0, None]]]
+    assert less["status"] == "REFUTED" and less["replay"] == "ACCEPTED"
+    assert nan["forward"]["status"] == "UNKNOWN" and nan["reverse"]["status"] == "REFUTED"
+    assert "replay" not in nan["forward"] and nan["reverse"]["replay"] == "ACCEPTED"
+else:
+    rows = json.loads((directory / "report.json").read_bytes())["results"]
+    cert = directory / rows[2]["certificate"]
+    result = json.loads(run("replay", "--strict", "--rewrite", drop, cert).stdout)
+    assert result["replay"] == "ACCEPTED" and result["status"] == "REFUTED"
+    assert result["reverse"]["direction"] == "old_refines_new"
+    assert result["forward"]["direction"] == "new_refines_old"
+    saved = json.loads(cert.read_bytes())
+    saved["forward"] = saved["reverse"]
+    forged = Path("wrong-direction.gmir")
+    forged.write_text(json.dumps(saved, sort_keys=True, separators=(",", ":")) + "\n")
+    assert "REPLAY_REJECTED" in run("replay", "--strict", forged, code=2).stderr

@@ -274,6 +274,7 @@ static void importRewrite(const Options &Opt, const Rewrite &Rule,
   for (unsigned I : {0u, 1u})
     YAML += "---\nname: side" + std::to_string(I) + "\nbody: |\n  bb.0:\n" +
             Definitions + Rule.Sides[I].Body + "...\n";
+  fs::remove(Path);
   save(Path, YAML);
   Strings Args{(Opt.bin / "mir-llc").string(),
                "-run-pass=none",
@@ -415,6 +416,7 @@ static V runWorker(const Options &Opt, StringRef Method, O Item) {
   auto Out = Opt.tmp / "worker.out";
   std::string Header(4, 0);
   support::endian::write32be(Header.data(), Request.size());
+  fs::remove(In);
   save(In, Header + Request);
   require(!execute({(Opt.root / ".lake/build/bin/gmir").string()}, Out, In),
           "Lean worker failed");
@@ -939,7 +941,7 @@ static void bindConversionChoices(O &Binding, const A &Nodes, const A &Roots) {
   Binding["conversionGroups"] = std::move(Groups);
 }
 
-O bindRewrite(const Options &Opt, StringRef Text) {
+O bindRewrite(const Options &Opt, StringRef Text, bool Reverse) {
   require(Text.size() <= 262144 && !Text.contains('\0'),
           "invalid rewrite size or encoding");
   SmallVector<StringRef> Facts;
@@ -976,6 +978,10 @@ O bindRewrite(const Options &Opt, StringRef Text) {
     Results[I] = lowerRewrite(obj(Side), Rule.Sides[I], Rule.Inputs, Nodes);
   }
   require(Rest.empty(), "unexpected rewrite side");
+  // Change the ordered roots before computing conversion partners. Swapping
+  // the canonical DAG afterwards would lose independent NaN choices.
+  if (Reverse)
+    std::swap(Results[0], Results[1]);
   for (const auto &[Old, New] : llvm::zip_equal(Results[0], Results[1]))
     Roots.push_back(A{Old, New});
   auto Dag = Canonical{Nodes}.dag(Widths, Roots);
@@ -985,7 +991,8 @@ O bindRewrite(const Options &Opt, StringRef Text) {
   bindConversionChoices(Binding, Nodes, Roots);
   // A worker result only selects a library lemma. The generated proof checks
   // the same predicate on the complete decoded statement in the kernel.
-  if (Opt.command == "prove" || Opt.command == "export-lean") {
+  if (Opt.command == "prove" || Opt.command == "verify" ||
+      Opt.command == "export-lean") {
     auto Kind = runWorker(Opt, "wordSymKind", O(object(Binding, "dag")));
     if (Kind.getAsString()) {
       Binding["wordSym"] = std::move(Kind);
