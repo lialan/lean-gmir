@@ -120,11 +120,31 @@ struct Scalar {
   static bool pairReg(StringRef name) {
     return name.starts_with("VGPR") && units(name).size() == 2;
   }
+  static unsigned aarch64Width(StringRef Reg) {
+    if (Reg.size() != 2 || Reg[1] < '0' || Reg[1] > '7')
+      return 0;
+    switch (Reg[0]) {
+    case 'B':
+      return 8;
+    case 'H':
+      return 16;
+    case 'S':
+    case 'W':
+      return 32;
+    case 'D':
+    case 'X':
+      return 64;
+    case 'Q':
+      return 128;
+    default:
+      return 0;
+    }
+  }
   unsigned regWidth(StringRef Reg) const {
     if (XLen)
       return XLen;
-    if (!gpu && Reg.starts_with("Q"))
-      return 128;
+    if (!gpu)
+      return aarch64Width(Reg);
     if (Reg.ends_with("_LO16"))
       return 16;
     auto IDs = units(Reg);
@@ -223,10 +243,15 @@ struct Scalar {
         if (reg.size() != 3 || !StringRef(reg).starts_with("X1") ||
             reg[2] < '0' || reg[2] > '7')
           return fail("unsupported RISC-V live-in");
-      } else if (reg.size() != 2 || (reg[0] != 'W' && reg[0] != 'X') ||
-                 reg[1] < '0' || reg[1] > '7' ||
-                 !lanes.insert(reg.substr(1)).second)
-        return fail("unsupported or aliased AArch64 live-in");
+      } else {
+        // W and X alias each other. B, H, S, D and Q are views of a
+        // separate register file, even when the register number matches.
+        bool GPR =
+            StringRef(reg).starts_with("W") || StringRef(reg).starts_with("X");
+        if (!aarch64Width(reg) ||
+            !lanes.insert((GPR ? "X" : "Q") + reg.substr(1)).second)
+          return fail("unsupported or aliased AArch64 live-in");
+      }
     }
     if (gpu) {
       // LLVM may print a tuple as one live-in or its consecutive units.
@@ -784,9 +809,8 @@ struct Scalar {
         } else if (XLen) {
           if (slot || reg != "X10")
             return fail("RISC-V exit");
-        } else if (slot || reg.size() != 2 || reg[1] < '0' || reg[1] > '7' ||
-                   (reg[0] != 'W' && reg[0] != 'X' &&
-                    (!AArch64 || reg[0] != 'Q'))) {
+        } else if (slot || !aarch64Width(reg) ||
+                   (!AArch64 && reg[0] != 'W' && reg[0] != 'X')) {
           return fail("AArch64 exit");
         }
         auto Shape = Shapes.at(r);

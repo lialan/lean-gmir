@@ -578,6 +578,39 @@ cat log >&2
         reseal(path, events)
         run("mir", "info", path)
 
+    def test_aarch64_register_views(self):
+        left, right = self.root / "a.mir", self.root / "b.mir"
+        for reg, bits in (("b", 8), ("h", 16), ("s", 32), ("d", 64), ("q", 128)):
+            out = self.root / reg
+            text = f"""--- |
+  target triple = "aarch64"
+  define void @views() {{ ret void }}
+...
+---
+name: views
+body: |
+  bb.0:
+    liveins: $x2, ${reg}2
+    %0:_(i{bits}) = COPY ${reg}2
+    %1:_(i{bits}) = G_CONSTANT i{bits} 0
+    %2:_(i{bits}) = G_ADD %0, %1
+    ${reg}2 = COPY %2
+    RET_ReallyLR implicit ${reg}2
+...
+"""
+            left.write_text(text)
+            right.write_text(text.replace("G_ADD", "G_SUB"))
+            run("gmir-native", "diff", left, right, "--diff-only", "--output", out)
+            rule = json.loads((out / "binding-0.json").read_text())
+            self.assertEqual(rule["kind"], "Rule", rule)
+            self.assertEqual(rule["exit"], reg.upper() + "2")
+            self.assertEqual(rule["dag"]["inputs"], [bits, 64])
+            self.assertEqual([p["width"] for p in rule["programs"]], [bits, bits])
+        for alias in ("$b2", "$w2"):
+            left.write_text(text.replace("liveins: $x2", f"liveins: {alias}, $x2"))
+            diag = self.diagnostic("gmir-native", "diff", left, right, "--diff-only", status=0)
+            self.assertEqual(diag["reason"], "unsupported or aliased AArch64 live-in")
+
     def test_pointer_vector_facts(self):
         text = fixture("""%1:_(p0) = COPY $x2
 %2:_(<2 x p0>) = G_BUILD_VECTOR %1, %1
