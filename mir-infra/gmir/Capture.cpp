@@ -227,7 +227,8 @@ std::string parseCompilerArguments(StringRef Command, StringRef Pass, bool File,
         s == "-debugify-and-strip-all-safe=1" ||
         s == "-debugify-level=locations" || s == "-regbankselect-fast" ||
         s == "-regbankselect-greedy" || s == "-amdgpu-mfma-vgpr-form=0" ||
-        s == "-amdgpu-mfma-vgpr-form=1") {
+        s == "-amdgpu-mfma-vgpr-form=1" || s == "-amdgpu-enable-delay-alu=0" ||
+        s == "-amdgpu-enable-delay-alu=1") {
       Args.push_back(s.str());
       continue;
     }

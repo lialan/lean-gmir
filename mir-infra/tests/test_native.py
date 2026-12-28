@@ -2345,8 +2345,8 @@ body: |
         passes = "amdgpu-reg-bank-select,amdgpu-reg-bank-legalize"
         base = "llc -mtriple=amdgpu8.03 -run-pass"
         cases = (
-            ("-run-pass", f'="{passes}"', ["-regbankselect-fast"]),
-            ("-run-pass", f"\t'{passes}'", ["-regbankselect-greedy"]),
+            ("-run-pass", f'="{passes}"', ["-regbankselect-fast", "-amdgpu-enable-delay-alu=0"]),
+            ("-run-pass", f"\t'{passes}'", ["-regbankselect-greedy", "-amdgpu-enable-delay-alu=1"]),
             ("-passes", f"='{passes}'", ["-verify-each", "-amdgpu-mfma-vgpr-form=0"]),
         )
         for index, (key, option, flags) in enumerate(cases):
@@ -2372,7 +2372,8 @@ body: |
             run("gmir-native", "replay", "--strict", "--evidence", out, ok=False)
         for suffix in ('="legalizer', "='legalizer\"", "='legalizer;echo'", '=""',
                        '="legalizer" -run-pass=legalizer', '="instruction-select"',
-                       '=legalizer -regbankselect-fast=1', '=legalizer -amdgpu-mfma-vgpr-form=2'):
+                       '=legalizer -regbankselect-fast=1', '=legalizer -amdgpu-mfma-vgpr-form=2',
+                       '=legalizer -amdgpu-enable-delay-alu=2'):
             error = self.diagnostic("gmir-native", "pass", path, "--pass", "legalizer",
                                     "--run", base + suffix + " %s", "--diff-only")
             self.assertEqual(error["code"], "INVALID_REQUEST")
