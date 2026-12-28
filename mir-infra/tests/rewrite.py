@@ -91,6 +91,31 @@ ret %v, %y
         args.write_text(json.dumps({"%x": ["01", "02"], "%y": "fe", "%i": index}))
         result = run("eval", "dynamic.mir", "--inputs", args)
         assert result["outputs"] == [["poison", "poison"]] * 2 + [["poison", "fe"]]
+    pack = """inputs %v:_(<2 x i16>), %x:_(i16), %i:_(i32)
+%a:_(<2 x i16>) = G_INSERT_VECTOR_ELT %v, %x, %i
+ret %a
+=>
+%b:_(<4 x i8>) = G_BITCAST %v
+%lo:_(i8), %hi:_(i8) = G_UNMERGE_VALUES %x
+%j:_(i32) = G_MUL %i, i32 2
+%k:_(i32) = G_ADD %j, i32 1
+%c:_(<4 x i8>) = G_INSERT_VECTOR_ELT %b, %lo, %j
+%d:_(<4 x i8>) = G_INSERT_VECTOR_ELT %c, %hi, %k
+%e:_(<2 x i16>) = G_BITCAST %d
+ret %e
+"""
+    Path("pack.mir").write_text(pack)
+    Path("swapped.mir").write_text(pack.replace("%lo, %j", "%hi, %j").replace("%hi, %k", "%lo, %k"))
+    for index, expected in (
+        ("80000000", [["poison", "4321"], ["poison", "ffff"]]),
+        ("00000001", [["0000", "0000"], ["4321", "4321"]]),
+    ):
+        args.write_text(json.dumps({"%v": ["0000", "ffff"], "%x": "4321", "%i": index}))
+        assert run("eval", "pack.mir", "--inputs", args)["outputs"] == expected
+    for ty in ("<2 x i16>", "<3 x i8>"):
+        side = f"%a:_({ty}) = G_BITCAST %v\nret %a\n"
+        Path("invalid-cast.mir").write_text("inputs %v:_(<2 x i16>)\n" + side + "=>\n" + side)
+        assert run("check", "invalid-cast.mir", code=2)["status"] == "INVALID_INPUT"
     shuffle = (examples / "shuffle.mir").read_text()
     Path("flipped.mir").write_text(shuffle.replace("5, 3)", "4, 3)"))
     bad = Path("bad-shuffle.mir")
@@ -131,7 +156,7 @@ def check_case(case):
     name, slot, witness = case
     source = Path(name + ".mir")
     if name not in ("changed", "reverse", "mixed-nan", "merged", "wrong-sign",
-                    "guard", "dynamic", "flipped"):
+                    "guard", "dynamic", "flipped", "pack", "swapped"):
         source = examples / source
     cert = Path(name + ".cert")
     if sys.argv[1] == "prove":
@@ -148,6 +173,8 @@ def check_case(case):
 
 
 cases = [
+    ("pack", None, None),
+    ("swapped", 0, [[0, 0, 1, 0], [[1, 256], [0, 0]]]),
     ("shuffle", None, None),
     ("vector", None, None),
     ("guard", None, None),
@@ -170,6 +197,7 @@ cases = [
 with ThreadPoolExecutor(max_workers=5) as pool:
     list(pool.map(check_case, cases))
 if sys.argv[1] == "replay":
+    tamper(Path("swapped.cert"), ["result", "witness", 0, 3], 1)
     tamper(Path("shuffle.cert"), ["binding", "layout", "outputs"], [[2, 8], [2, 8]])
     tamper(Path("guard.cert"), ["binding", "dag", "guard", 2], ["true"])
     tamper(Path("flipped.cert"), ["result", "output"], 1)

@@ -35,6 +35,37 @@ std::string IntegerShape::location(StringRef Reg, unsigned Lane) const {
   return Reg.str() + "[" + std::to_string(Lane) + ":" + std::to_string(Count) +
          "xi" + std::to_string(Width) + "]";
 }
+
+// Both callers supply lanes in little-endian order. A poison lane affects
+// only the result lanes whose bits overlap it.
+A regroupLanes(A &Nodes, const A &Source, unsigned InputWidth,
+               unsigned OutputWidth) {
+  if (InputWidth == OutputWidth)
+    return Source;
+  A Lanes;
+  if (InputWidth < OutputWidth) {
+    unsigned Parts = OutputWidth / InputWidth;
+    for (unsigned K = 0; K < Source.size(); K += Parts) {
+      A Args;
+      for (unsigned J = 0; J < Parts; ++J)
+        Args.push_back(Source[K + J]);
+      Lanes.push_back(
+          appendScalar(Nodes, "G_MERGE_VALUES", A{OutputWidth}, Args));
+    }
+  } else {
+    unsigned Parts = InputWidth / OutputWidth;
+    for (const auto &Lane : Source) {
+      A Widths;
+      for (unsigned J = 0; J < Parts; ++J) {
+        Widths.push_back(OutputWidth);
+        Lanes.push_back(A{"n", Nodes.size(), J});
+      }
+      Nodes.push_back(A{"G_UNMERGE_VALUES", std::move(Widths), A{Lane}});
+    }
+  }
+  return Lanes;
+}
+
 namespace {
 // Whole-function binding. No hypothesis about a matched instruction is
 // introduced into the proof. Both sides are lowered from scratch.
@@ -874,35 +905,10 @@ struct Scalar {
         if (Input.Width * Input.Count != w * Count ||
             (Input.Width % w && w % Input.Width))
           return fail("unsupported bitcast shape");
-        // Little-endian bitcasts only propagate poison within a group
-        // of overlapping lanes. Never pack unrelated groups together.
         const auto &Value = values.at(*Src);
-        A Lanes;
-        if (Input.Width == w) {
-          ref = Value;
-        } else if (Input.Width < w) {
-          unsigned Parts = w / Input.Width;
-          const auto &Source = arr(arr(Value)[1]);
-          for (unsigned K = 0; K < Count; ++K) {
-            A Args;
-            for (unsigned J = 0; J < Parts; ++J)
-              Args.push_back(Source[K * Parts + J]);
-            Lanes.push_back(appendScalar(nodes, "G_MERGE_VALUES", A{w}, Args));
-          }
-          ref = Count == 1 ? Lanes[0] : V(A{"lanes", std::move(Lanes)});
-        } else {
-          unsigned Parts = Input.Width / w;
-          for (unsigned K = 0; K < Input.Count; ++K) {
-            const auto &Lane = Input.Count == 1 ? Value : arr(arr(Value)[1])[K];
-            A Widths;
-            for (unsigned J = 0; J < Parts; ++J) {
-              Widths.push_back(w);
-              Lanes.push_back(A{"n", nodes.size(), J});
-            }
-            nodes.push_back(A{"G_UNMERGE_VALUES", std::move(Widths), A{Lane}});
-          }
-          ref = A{"lanes", std::move(Lanes)};
-        }
+        const auto &Source = Input.Count == 1 ? A{Value} : arr(arr(Value)[1]);
+        auto Lanes = regroupLanes(nodes, Source, Input.Width, w);
+        ref = Count == 1 ? Lanes[0] : V(A{"lanes", std::move(Lanes)});
       } else if (n.op == "G_EXTRACT_VECTOR_ELT" ||
                  n.op == "G_INSERT_VECTOR_ELT") {
         bool Insert = n.op == "G_INSERT_VECTOR_ELT";

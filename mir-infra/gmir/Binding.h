@@ -6,6 +6,8 @@ struct IntegerShape {
   std::string location(StringRef Reg, unsigned Lane) const;
 };
 IntegerShape integerShape(StringRef Type);
+A regroupLanes(A &Nodes, const A &Source, unsigned InputWidth,
+               unsigned OutputWidth);
 inline unsigned pointerWidth(StringRef Type) {
   if (Type == "p0" || Type == "p1" || Type == "p4")
     return 64;

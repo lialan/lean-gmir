@@ -807,7 +807,14 @@ static A lowerVector(const O &MI, IntegerShape Result, const A &Widths,
   unsigned Count = Result.Count, W = Result.Width;
   bool Plain = Widths.size() == 1 && !num(MI, "flags");
   A Values;
-  if (Op == "G_SHUFFLE_VECTOR") {
+  if (Op == "G_BITCAST") {
+    require(Plain && Groups.size() == 1, "invalid vector bitcast");
+    auto Input = rewriteShape(Types[0]);
+    require(Input.Count * Input.Width == Count * W, "bitcast size mismatch");
+    if (Input.Width % W && W % Input.Width)
+      unsupportedRewrite("unsupported bitcast shape");
+    Values = regroupLanes(Nodes, Lanes(0), Input.Width, W);
+  } else if (Op == "G_SHUFFLE_VECTOR") {
     const auto &Operands = array(MI, "operands");
     require(Plain && Count > 1 && Groups.size() == 2 && Operands.size() == 4 &&
                 Types[0] == Types[1] && Lanes(0).size() > 1 &&
@@ -906,8 +913,7 @@ static A lowerVector(const O &MI, IntegerShape Result, const A &Widths,
                  (Widths.size() == 2 && isOverflowPair(Op))) &&
                 (Op != "G_OR" || !(num(MI, "flags") & MachineInstr::FmNoNans)),
             "invalid lane operation");
-    bool Copy =
-        Op == "COPY" || Op == "G_BITCAST" || Op == "G_CONSTANT_FOLD_BARRIER";
+    bool Copy = Op == "COPY" || Op == "G_CONSTANT_FOLD_BARRIER";
     if (Copy) {
       require(Plain && Groups.size() == 1 && integerShape(Types[0]).Width == W,
               "invalid vector copy");
@@ -1015,6 +1021,10 @@ static A lowerRewrite(const O &Function, const RewriteSide &Side,
     if (Result.Count > 1 || llvm::any_of(Groups, [](const V &Group) {
           return arr(Group).size() > 1;
         })) {
+      if (Op == "G_BITCAST")
+        require(ArgTypes.size() == 1 &&
+                    ArgTypes[0] != Side.Types.at(*Defs.front().getAsString()),
+                "bitcast must change the type");
       if (Op == "G_UNMERGE_VALUES") {
         require(!num(MI, "flags") && Groups.size() == 1 &&
                     arr(Groups[0]).size() == Defs.size() * Result.Count &&
