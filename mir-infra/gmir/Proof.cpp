@@ -988,6 +988,30 @@ def laneInputs := rewrite.inputs.zipIdx.map fun (w,i) => bitsOf (witness.env.rea
     else
       s << "(scalableValid_iff (by decide)).mpr Pointwise.verified\n";
   }
+  auto *Insert = Binding.getObject("insert");
+  if (Insert) {
+    s << R"(def element := rewrite.outputs[0]'(by decide)
+def indexOutput := rewrite.outputs[1]'(by decide)
+def returned := Legalizer.insertReturns )"
+      << num(*Insert, "factor") << " element indexOutput\n";
+    if (Refute)
+      s << R"(def lane := (bitsOf (indexOutput.src.eval witness.env)).getD 0
+theorem programVerified : ¬ returned :=
+  Legalizer.insertReturns_mismatch _ element indexOutput witness.env
+    (fun w i => (witness w i).sound) 2 (by decide)
+    (BitVec.ofNat indexOutput.width lane) (by decide) (by decide) (by decide)
+    (by
+      have bad : (element.src.eval witness.env != .poison &&
+        element.src.eval witness.env != element.dst.eval witness.env) = true := by decide
+      cases hs : element.src.eval witness.env <;>
+        cases ht : element.dst.eval witness.env <;> simp_all [Refines])
+#eval IO.println ("LANE " ++ toString lane)
+)";
+    else
+      s << R"(theorem programVerified : returned :=
+  Legalizer.insertReturns_of_valid _ element indexOutput rewrite.inputs verified
+)";
+  }
   auto *Programs = Binding.getArray("programs");
   if (Programs)
     linkProgram(s, *Programs, array(Dag, "inputs"), Refute, Plan,
@@ -1003,7 +1027,7 @@ def laneInputs := rewrite.inputs.zipIdx.map fun (w,i) => bitsOf (witness.env.rea
     s << ", ``numberChoice" << I;
   for (unsigned I = 0; I < Expansions; ++I)
     s << ", ``expansion" << I;
-  if (Programs)
+  if (Programs || Insert)
     s << ", ``programVerified";
   s << R"(] do
     for ax in (← collectAxioms theoremName) do

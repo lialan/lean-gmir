@@ -223,6 +223,17 @@ struct Session {
             }
             row["cycles"] = std::move(Cyclic);
           }
+        } else if (binding.get("insert")) {
+          uint64_t Lane;
+          require(!StringRef(response)
+                       .split("LANE ")
+                       .second.split('\n')
+                       .first.getAsInteger(10, Lane),
+                  "missing scalable insert witness");
+          // The V extension requires at least two 64-bit blocks.
+          row["vscale"] = 2;
+          row["lane"] = Lane;
+          row["ends"] = O{{"old", "returns"}, {"new", "returns"}};
         } else if (binding.getObject("memory") || binding.get("selected")) {
           row["ends"] = O{{"old", "returns"}, {"new", "returns"}};
         }
@@ -974,6 +985,10 @@ struct Session {
           row["composition"] =
               Model == "sequential" ? "sequential-memory" : Model;
           row["memory"] = field(b, "memory");
+        } else if (b.get("insert")) {
+          row["composition"] = "scalable-insert";
+          for (const auto *Key : {"profile", "entry", "exit", "insert"})
+            row[Key] = field(b, Key);
         } else {
           row["composition"] = b.get("fixExtensions") ? "choice-extension"
                                : b.get("fixChoices")  ? "choice-value"

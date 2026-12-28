@@ -42,6 +42,7 @@ python3 -I -S "$root/mir-infra/tests/ptrmask.py" prove
 python3 -I -S "$root/mir-infra/tests/ptr-add.py" prove
 python3 -I -S "$root/mir-infra/tests/orc.py" prove
 python3 -I -S "$root/mir-infra/tests/scalable-insert.py" prove
+python3 -I -S "$root/mir-infra/tests/insert-return.py" prove
 python3 -I -S "$root/mir-infra/tests/bit-ops.py" prove
 python3 -I -S "$root/mir-infra/tests/ldexp.py" prove
 python3 -I -S "$root/mir-infra/tests/med3.py" prove
@@ -66,6 +67,7 @@ python3 -I -S "$root/mir-infra/tests/ptrmask.py" replay
 python3 -I -S "$root/mir-infra/tests/ptr-add.py" replay
 python3 -I -S "$root/mir-infra/tests/orc.py" replay
 python3 -I -S "$root/mir-infra/tests/scalable-insert.py" replay
+python3 -I -S "$root/mir-infra/tests/insert-return.py" replay
 python3 -I -S "$root/mir-infra/tests/bit-ops.py" replay
 python3 -I -S "$root/mir-infra/tests/ldexp.py" replay
 python3 -I -S "$root/mir-infra/tests/med3.py" replay

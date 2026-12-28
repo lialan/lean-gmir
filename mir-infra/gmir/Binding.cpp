@@ -107,6 +107,8 @@ namespace {
 // introduced into the proof. Both sides are lowered from scratch.
 struct Scalar {
   unsigned XLen = 0;
+  bool InsertReturn = false;
+  unsigned InsertFactor = 0, InsertWidth = 0;
   bool gpu = false, choice = false, memory = false;
   bool FixChoices = false, PairedChoices = false;
   bool NopExit = false, BankSelection = false;
@@ -339,9 +341,33 @@ struct Scalar {
                        return N.op == "COPY" || N.op == "G_UNMERGE_VALUES";
                      });
     std::map<unsigned, V> values;
+    std::set<unsigned> Scalable;
+    std::optional<unsigned> Base, Inserted;
     for (auto &v : array(f, "vregs")) {
       auto &o = obj(v);
       auto l = o.getString("llt");
+      if (InsertReturn) {
+        StringRef Type = l.value_or("");
+        if (Type.consume_front("<vscale x ")) {
+          auto [Count, Element] = Type.split(" x ");
+          unsigned Factor;
+          if (Count.getAsInteger(10, Factor) || !isPowerOf2_32(Factor) ||
+              Factor > 64 || !Element.consume_back(">") ||
+              !Element.starts_with("s") || field(o, "bank") != V(nullptr) ||
+              field(o, "class") != V(nullptr))
+            return fail("invalid scalable register");
+          unsigned W = integerShape(Element, 64).Width;
+          if (!isPowerOf2_32(W) || (W != 1 && W < 8) || Factor * W > 512 ||
+              (InsertFactor && (Factor != InsertFactor || W != InsertWidth)))
+            return fail("inconsistent scalable shape");
+          InsertFactor = Factor;
+          InsertWidth = W;
+          Scalable.insert(num(o, "vreg"));
+          continue;
+        }
+        if (!Type.starts_with("s"))
+          return fail("expected scalar integer");
+      }
       unsigned PtrWidth = pointerWidth(l.value_or(""));
       const auto *Ptr = o.getObject("pointer");
       if ((!choice || (FixChoices && PointerBits)) &&
@@ -422,6 +448,8 @@ struct Scalar {
           !obj(Ops[1]).get("phys") || !obj(Ops[0]).get("vreg"))
         continue;
       auto Reg = str(obj(Ops[1]), "phys");
+      if (Scalable.count(num(obj(Ops[0]), "vreg")))
+        return fail("unsupported vector live-in");
       auto Shape = Shapes.at(num(obj(Ops[0]), "vreg"));
       if (Shape.Width * Shape.Count != regWidth(Reg) ||
           Views.emplace(Reg, Shape).first->second.Count != Shape.Count)
@@ -579,6 +607,62 @@ struct Scalar {
                     n.op != "G_ICMP") ||
                    j != 1)
           return fail("non-register");
+      }
+      if (InsertReturn && !last) {
+        // Keep the vector choice outside the scalar DAG. Only the returned
+        // insert can consume it, and its two scalar operands are ordered.
+        if (a.empty() || !writes.empty())
+          return fail("invalid scalable return sequence");
+        auto Dst = obj(a[0]).getInteger("vreg");
+        if (pick) {
+          if (Base || a.size() != 1 || !Dst || !Scalable.count(*Dst))
+            return fail("expected one scalable implicit def");
+          Base = *Dst;
+          source.push_back(A{i, *Base, "implicit"});
+          continue;
+        }
+        if (n.op == "G_INSERT_VECTOR_ELT") {
+          if (!Base || Inserted || !Dst || !Scalable.count(*Dst) ||
+              *Dst == *Base || a.size() != 4 ||
+              obj(a[1]).getInteger("vreg") != *Base)
+            return fail("expected insert into scalable implicit def");
+          for (unsigned K : {2u, 3u}) {
+            auto Reg = obj(a[K]).getInteger("vreg");
+            if (!Reg || !values.count(*Reg) ||
+                width.at(*Reg) != (K == 2 ? InsertWidth : XLen))
+              return fail("invalid insert element or index");
+            results.push_back(values.at(*Reg));
+          }
+          Inserted = *Dst;
+          source.push_back(A{i, *Inserted, *Base, A(results)});
+          continue;
+        }
+        if (!Dst) {
+          if (n.op != "COPY" || !Inserted || a.size() != 2 ||
+              obj(a[1]).getInteger("vreg") != *Inserted ||
+              !obj(a[0]).get("phys"))
+            return fail("expected scalable return copy");
+          auto Reg = str(obj(a[0]), "phys");
+          unsigned GroupSize = std::max(1u, InsertWidth * InsertFactor / 64);
+          if (Reg != (InsertWidth == 1 ? "V0"
+                      : GroupSize == 1 ? "V8"
+                                       : "V8M" + std::to_string(GroupSize)))
+            return fail("inconsistent vector return register");
+          ret = Reg;
+          writes.push_back(Reg);
+          source.push_back(A{i, "output", *Inserted});
+          continue;
+        }
+        // No traps or other choices may be lost when projecting the pure
+        // element and index expressions.
+        if ((n.op != "G_CONSTANT" && n.op != "COPY" && !merge &&
+             n.op != "G_TRUNC" && n.op != "G_ZEXT" && n.op != "G_SEXT" &&
+             n.op != "G_AND" && n.op != "G_OR" && n.op != "G_XOR") ||
+            llvm::any_of(a, [&](const V &Arg) {
+              auto Reg = obj(Arg).getInteger("vreg");
+              return Reg && Scalable.count(*Reg);
+            }))
+          return fail("unsupported scalable insert operand");
       }
       // A lane-local program cannot justify collapsing a varying value
       // into a scalar register. Check every result, including physical
@@ -1573,19 +1657,22 @@ struct Scalar {
     return !ret.empty() || fail("no observable output");
   }
 };
-std::string normalized(StringRef text) {
-  std::string s;
-  while (!text.empty()) {
-    auto [line, rest] = text.split('\n');
-    if (!line.starts_with("legalized:")) {
-      s += line.str();
-      s += '\n';
-    }
-    text = rest;
-  }
-  return s;
-}
 } // namespace
+
+static std::string normalizeMIR(StringRef Text, bool NoPhis) {
+  std::string Result;
+  while (!Text.empty()) {
+    auto [Line, Rest] = Text.split('\n');
+    if (!Line.starts_with("legalized:") &&
+        !(NoPhis && Line.starts_with("noPhis:"))) {
+      Result += Line.str();
+      Result += '\n';
+    }
+    Text = Rest;
+  }
+  return Result;
+}
+
 V bindGMIR(const Pair &p, const O &analysis, O &Location, StringRef Profile,
            bool ComposeRegions) {
   auto &a = obj(p.old), &b = obj(p.now);
@@ -1607,7 +1694,10 @@ V bindGMIR(const Pair &p, const O &analysis, O &Location, StringRef Profile,
   O l = f, r = h;
   l.erase("properties");
   r.erase("properties");
-  auto props = [](const O &Facts) {
+  auto HasPhi = [](const V &MI) { return flag(obj(MI), "phi"); };
+  bool NoPhis = llvm::none_of(array(f, "mi"), HasPhi) &&
+                llvm::none_of(array(h, "mi"), HasPhi);
+  auto PropertiesOf = [&](const O &Facts) {
     auto Properties = str(Facts, "properties");
     auto Legalized = Properties.find(", Legalized");
     if (Legalized != std::string::npos)
@@ -1615,14 +1705,13 @@ V bindGMIR(const Pair &p, const O &analysis, O &Location, StringRef Profile,
     // Legalizer clears NoPHIs even when it inserts no PHI. Check the
     // actual instructions before disregarding that bookkeeping change.
     auto NoPHIs = Properties.find(", NoPHIs");
-    if (NoPHIs != std::string::npos &&
-        llvm::none_of(array(Facts, "mi"),
-                      [](const V &MI) { return flag(obj(MI), "phi"); }))
+    if (NoPHIs != std::string::npos && NoPhis)
       Properties.erase(NoPHIs, StringRef(", NoPHIs").size());
     return Properties;
   };
-  if (!ToMachine && l == r && props(f) == props(h) &&
-      normalized(str(a, "mir")) == normalized(str(b, "mir")) &&
+  if (!ToMachine && l == r && PropertiesOf(f) == PropertiesOf(h) &&
+      normalizeMIR(str(a, "mir"), NoPhis) ==
+          normalizeMIR(str(b, "mir"), NoPhis) &&
       field(a, "module") == field(b, "module"))
     return O{{"kind", "NO_GMIR_CHANGE"}};
   bool wave32 = StringRef(str(f, "triple")).starts_with("amdgcn-") &&
@@ -1639,10 +1728,10 @@ V bindGMIR(const Pair &p, const O &analysis, O &Location, StringRef Profile,
       gpu && !ToMachine &&
       StringRef(str(f, "properties")).contains(", Legalized") &&
       StringRef(str(h, "properties")).contains(", Legalized") &&
-      props(h) == props(f) + ", RegBankSelected" &&
+      PropertiesOf(h) == PropertiesOf(f) + ", RegBankSelected" &&
       array(f, "blocks").size() == 1 && array(h, "blocks").size() == 1;
   if ((!gpu && (!XLen || ToMachine) && !AArch64) ||
-      (!ToMachine && !BankSelection && props(f) != props(h)))
+      (!ToMachine && !BankSelection && PropertiesOf(f) != PropertiesOf(h)))
     return gap("profile");
   for (auto *facts : {&f, &h}) {
     auto *frame = facts->getObject("frame");
@@ -1900,6 +1989,16 @@ V bindGMIR(const Pair &p, const O &analysis, O &Location, StringRef Profile,
     s.choice = s.FixChoices = s.PairedChoices = true;
   s.gpu = gpu;
   s.XLen = XLen;
+  s.InsertReturn = XLen && s.choice && f.getString("features") == "+v" &&
+                   llvm::any_of(old.nodes, [](const Node &N) {
+                     return N.op == "G_INSERT_VECTOR_ELT";
+                   });
+  if (s.InsertReturn && (field(a, "module") != field(b, "module") ||
+                         !StringRef(str(f, "layout")).starts_with("e-") ||
+                         !str(f, "cpu").empty() ||
+                         StringRef(str(a, "module")).contains("vscale_range") ||
+                         old.nodes.size() > 128 || now.nodes.size() > 128))
+    return gap("unsupported scalable insert context");
   if (!gpu) {
     // Only paired terminal COPYs can use the physical fallthrough boundary.
     if (old.nodes.empty() || now.nodes.empty() ||
@@ -1952,6 +2051,21 @@ V bindGMIR(const Pair &p, const O &analysis, O &Location, StringRef Profile,
   A inputs;
   for (auto &[reg, id] : s.ports)
     inputs.push_back(A{reg, id});
+  if (s.InsertReturn) {
+    if (s.ReturnOp != "PseudoRET" || x.size() != 2)
+      return gap("missing scalable return");
+    A Roots{A{x[0], y[0]}, A{x[1], y[1]}};
+    return O{{"kind", "Choice"},
+             {"profile", "riscv-scalable-insert/v1"},
+             {"fixChoices", "paired"},
+             {"entry", std::move(inputs)},
+             {"exit", left},
+             {"insert", O{{"factor", s.InsertFactor},
+                          {"element", s.InsertWidth},
+                          {"index", XLen}}},
+             {"sourceMap", std::move(s.origins)},
+             {"dag", Canonical{s.nodes}.dag(s.inputs, Roots)}};
+  }
   if (s.choice || s.memory) {
     if ((s.memory && !s.Reads && !s.FinalStore &&
          (x.size() != 1 || left != "VGPR0")) ||

@@ -89,4 +89,53 @@ theorem insertSelf {w n : Nat} (v : Fin n → Value w) (x : Value w) (idx : Nat)
     Refines (insertLane v x idx i) (insertLane v x idx i) :=
   selfRefines _
 
+/-- A poison index poisons the entire result, including the untouched lanes. -/
+def insertResult {w iw n : Nat} (v : Fin n → BitVec w) (x : Value w) (idx : Value iw)
+    (i : Fin n) : Value w :=
+  match idx with
+  | .poison => .poison
+  | .val k => insertLane (fun j => .val (v j)) x k.toNat i
+
+/-- The return observes every lane of the insert into a single implicit def.
+    Match a whole source vector to each target choice before observing any lane. -/
+def insertReturns (factor : Nat) (elt idx : Output) : Prop :=
+  ∀ (e : Env), e.Sound → ∀ (scale : Nat), 0 < scale →
+    ∀ dst : Fin (scale * factor) → BitVec elt.width,
+    ∃ src : Fin (scale * factor) → BitVec elt.width, ∀ i,
+      Refines (insertResult src (elt.src.eval e) (idx.src.eval e) i)
+        (insertResult dst (elt.dst.eval e) (idx.dst.eval e) i)
+
+theorem insertReturns_of_valid (factor : Nat) (elt idx : Output) (inputs : List Nat)
+    (h : (Rule.mk inputs .always [elt, idx]).Valid) : insertReturns factor elt idx := by
+  intro e he scale _ dst
+  refine ⟨dst, fun i => ?_⟩
+  have hx := h e he rfl elt (by simp)
+  have hk := h e he rfl idx (by simp)
+  cases hs : idx.src.eval e with
+  | poison => trivial
+  | val k =>
+    rw [hs] at hk
+    cases ht : idx.dst.eval e with
+    | poison => rw [ht] at hk; exact False.elim hk
+    | val j =>
+      rw [ht] at hk
+      change k = j at hk
+      subst j
+      simp only [insertResult, insertLane]
+      split
+      · split
+        · exact hx
+        · exact selfRefines _
+      · exact selfRefines _
+
+/-- A mismatch at the inserted lane is independent of every possible source choice. -/
+theorem insertReturns_mismatch (factor : Nat) (elt idx : Output) (e : Env) (he : e.Sound)
+    (scale : Nat) (hs : 0 < scale) (k : BitVec idx.width) (hk : k.toNat < scale * factor)
+    (ha : idx.src.eval e = .val k) (hb : idx.dst.eval e = .val k)
+    (bad : ¬ Refines (elt.src.eval e) (elt.dst.eval e)) : ¬ insertReturns factor elt idx := by
+  intro h
+  obtain ⟨src, hr⟩ := h e he scale hs (fun _ => 0)
+  apply bad
+  simpa [ha, hb, insertResult, insertLane, hk] using hr ⟨k.toNat, hk⟩
+
 end GMIR.Legalizer
