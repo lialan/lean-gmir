@@ -400,7 +400,8 @@ static std::unique_ptr<Module> readModule(StringRef Text,
   return M;
 }
 
-O translationRules(const Options &Opt, StringRef IR, StringRef Dump) {
+O translationRules(const Options &Opt, StringRef IR, StringRef Dump,
+                   StringRef &Error) {
   LLVMContext Context;
   auto Source = readModule(IR, Context);
   SourceMgr SM;
@@ -413,18 +414,21 @@ O translationRules(const Options &Opt, StringRef IR, StringRef Dump) {
   auto Target = readModule(Block->getValue(), TargetContext);
   const auto &DL = Target->getDataLayout();
   auto Triple = Target->getTargetTriple().str();
-  require((Source->getTargetTriple().empty() ||
-           Source->getTargetTriple() == Target->getTargetTriple()) &&
-              (Source->getDataLayoutStr().empty() ||
-               Source->getDataLayoutStr() == Target->getDataLayoutStr()),
-          "incompatible IR and MIR targets");
-  require(Target->getTargetTriple().getArch() == Triple::aarch64 &&
-              !Target->getDataLayoutStr().empty() && DL.isLittleEndian() &&
-              DL.getPointerSizeInBits(0) == 64 &&
-              DL.getIndexSizeInBits(0) == 64 &&
-              DL.getPointerABIAlignment(0).value() == 8 &&
-              !DL.isNonIntegralAddressSpace(0),
-          "expected little-endian AArch64 with integral p0");
+  if ((!Source->getTargetTriple().empty() &&
+       Source->getTargetTriple() != Target->getTargetTriple()) ||
+      (!Source->getDataLayoutStr().empty() &&
+       Source->getDataLayoutStr() != Target->getDataLayoutStr())) {
+    Error = "incompatible IR and MIR targets";
+    return {};
+  }
+  if (Target->getTargetTriple().getArch() != Triple::aarch64 ||
+      Target->getDataLayoutStr().empty() || !DL.isLittleEndian() ||
+      DL.getPointerSizeInBits(0) != 64 || DL.getIndexSizeInBits(0) != 64 ||
+      DL.getPointerABIAlignment(0).value() != 8 ||
+      DL.isNonIntegralAddressSpace(0)) {
+    Error = "expected little-endian AArch64 with integral p0";
+    return {};
+  }
   std::map<std::string, Translation> Rules;
   O Rows;
   std::map<std::string, StringRef> Reasons;

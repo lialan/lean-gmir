@@ -635,6 +635,11 @@ MIR comparisons use the specified machine pipeline.
 IR comparisons use explicit stops or the inputs to legalization and bank selection.
 The report retains unsupported RUNs and compilation failures alongside
 the results for successful runs. Unchanged endpoints count as skipped.
+For an explicit IRTranslator stop, review also checks the head output
+against the source IR, even if the base compiler failed. The separate
+`validationCounts` contribute to the strict verdict. A successful
+validation does not clear a compilation failure. Use `--diff-only`
+to skip the independent check.
 
 ### Verify a MIR FileCheck expectation
 

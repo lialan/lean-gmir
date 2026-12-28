@@ -16,7 +16,7 @@ std::vector<OfflineInput> offlineInputs(StringRef Manifest,
                                         const fs::path &Dir);
 struct Options {
   fs::path bin, root, out, tmp, source, other;
-  fs::path Delta, BaseLLC, HeadLLC;
+  fs::path Delta, BaseLLC, HeadLLC, TranslationSource;
   unsigned PR = 0;
   std::string Comparison, SourceStop, Stop;
   A Completed[2];
@@ -34,7 +34,8 @@ std::string hexBits(const APInt &Bits);
 [[noreturn]] void unsupportedRewrite(StringRef Reason);
 O inspectRewrite(const Options &Opt, const O &Binding, StringRef Inputs);
 O bindRewrite(const Options &Opt, StringRef Text, bool Reverse = false);
-O translationRules(const Options &Opt, StringRef IR, StringRef Dump);
+O translationRules(const Options &Opt, StringRef IR, StringRef Dump,
+                   StringRef &Error);
 int analyzeTracking(const Options &Opt, ArrayRef<char *> Args);
 void save(fs::path path, StringRef text);
 int execute(Strings args, fs::path output, fs::path input = {},

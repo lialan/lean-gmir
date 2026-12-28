@@ -620,19 +620,15 @@ struct Session {
     return Row;
   }
 
-  int validate() {
-    auto IR =
-        readFile((opt.replay ? opt.out / "source.ll" : opt.source).native());
-    auto Dump =
-        readFile((opt.replay ? opt.out / "target.mir" : opt.other).native());
-    artifact(opt, "source.ll", IR);
-    artifact(opt, "target.mir", Dump);
-    O Request{{"format", "NativeTranslationRequest/v1"},
-              {"source", O{{"sha256", sha(IR)}}},
-              {"target", O{{"sha256", sha(Dump)}}}};
-    artifact(opt, "request.json", bytes(O(Request)) + "\n");
-    auto Rows = translationRules(opt, IR, Dump);
-    O Counts;
+  void checkTranslation(StringRef IR, StringRef Dump, O &Report, O &Counts) {
+    StringRef Error;
+    auto Rows = translationRules(opt, IR, Dump, Error);
+    if (!Error.empty()) {
+      require(!opt.BaseLLC.empty(), Error);
+      Report["validationError"] = Error;
+      Counts["UNSUPPORTED"] = Counts.getInteger("UNSUPPORTED").value_or(0) + 1;
+      return;
+    }
     for (auto &[Name, Item] : Rows) {
       if (auto Text = obj(Item).getString("rewrite")) {
         auto Stem = sha(Name);
@@ -644,10 +640,25 @@ struct Session {
       auto Status = str(obj(Item), "status");
       Counts[Status] = Counts.getInteger(Status).value_or(0) + 1;
     }
+    Report[opt.BaseLLC.empty() ? "functions" : "validation"] = std::move(Rows);
+  }
+
+  int validate() {
+    auto IR =
+        readFile((opt.replay ? opt.out / "source.ll" : opt.source).native());
+    auto Dump =
+        readFile((opt.replay ? opt.out / "target.mir" : opt.other).native());
+    artifact(opt, "source.ll", IR);
+    artifact(opt, "target.mir", Dump);
+    O Request{{"format", "NativeTranslationRequest/v1"},
+              {"source", O{{"sha256", sha(IR)}}},
+              {"target", O{{"sha256", sha(Dump)}}}};
+    artifact(opt, "request.json", bytes(O(Request)) + "\n");
+    O Counts;
+    checkTranslation(IR, Dump, Request, Counts);
     Verdict Summary;
     Summary.add(Counts);
     Request["format"] = "NativeTranslation/v1";
-    Request["functions"] = std::move(Rows);
     Request["counts"] = std::move(Counts);
     Request["summary"] = Summary.summary();
     Request["libraryChecks"] = unsigned(audited);
@@ -1515,6 +1526,7 @@ struct Session {
         if (Missing || (!Failures && jobs.empty()))
           counts["UNSUPPORTED"] = std::max(1u, Missing);
       }
+      O ValidationCounts;
       A runs, digests;
       unsigned i = 0;
       for (auto &job : jobs) {
@@ -1529,23 +1541,41 @@ struct Session {
         else
           require(!fs::is_symlink(opt.out) && fs::is_directory(opt.out),
                   "batch entry");
-        auto sub = runOne();
-        auto &row = obj(sub);
-        auto &items = object(row, "counts");
-        for (auto &kv : items) {
-          auto name = StringRef(kv.first).str();
-          counts[name] =
-              counts.getInteger(name).value_or(0) + integer(kv.second);
+        O Run;
+        std::string Digest;
+        if (job.command == "validate") {
+          const auto &Test = obj(array(*PR, "inputs")[i - 1]);
+          Run["status"] = Test.getString("status").value_or("UNSUPPORTED");
+          Run["reason"] = str(Test, "reason");
+          Run["functions"] = O{};
+          Run["stop"] = job.Stop;
+          // Only the head dump is available for this independent check.
+          artifact(opt, "right.mir", readFile(job.other.native()));
+        } else {
+          auto Child = runOne();
+          Digest = sha(bytes(Child));
+          const auto &Row = obj(Child);
+          for (const auto &KV : object(Row, "counts")) {
+            auto Name = StringRef(KV.first).str();
+            counts[Name] =
+                counts.getInteger(Name).value_or(0) + integer(KV.second);
+          }
+          Run = obj(array(Row, "runs")[0]);
         }
-        auto r = obj(array(row, "runs")[0]);
+        if (!job.TranslationSource.empty()) {
+          Run["validationScope"] = "source IR vs head output";
+          checkTranslation(readFile(job.TranslationSource.native()),
+                           readFile(job.other.native()), Run, ValidationCounts);
+        }
         if (PR)
-          r["test"] = array(*PR, "inputs")[i - 1];
-        r["directory"] = dir;
-        runs.push_back(std::move(r));
-        digests.push_back(sha(bytes(sub)));
+          Run["test"] = array(*PR, "inputs")[i - 1];
+        Run["directory"] = dir;
+        digests.push_back(Digest.empty() ? sha(bytes(O(Run))) : Digest);
+        runs.push_back(std::move(Run));
       }
       Verdict v;
       v.add(counts);
+      v.add(ValidationCounts);
       result = O{
           {"format", "NativeBatch/v1"},        {"engine", "llvm-cpp"},
           {"runs", std::move(runs)},           {"digests", std::move(digests)},
@@ -1556,6 +1586,8 @@ struct Session {
         bool Review = !base.BaseLLC.empty();
         Report["format"] = Review ? "NativeReview/v1" : "NativePR/v1";
         Report[Review ? "review" : "pullRequest"] = Pull;
+        if (!ValidationCounts.empty())
+          Report["validationCounts"] = std::move(ValidationCounts);
       }
       artifact(base, "report.json", bytes(result) + "\n");
     }
@@ -1572,6 +1604,8 @@ struct Session {
     outs() << result << "\n";
     Verdict v;
     v.add(object(obj(result), "counts"));
+    if (const auto *Validation = obj(result).getObject("validationCounts"))
+      v.add(*Validation);
     return base.strict ? v.status() : v.refuted ? 4 : 0;
   }
 };

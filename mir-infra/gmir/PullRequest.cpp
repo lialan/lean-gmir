@@ -228,7 +228,13 @@ static unsigned compareCompilers(const Options &Opt, const fs::path &Repo,
       return Skip("expected a portable MIR pass pipeline");
     Common.insert(Common.end(), {"-x", "mir"});
   } else {
-    if (!Enabled || Target.empty())
+    // A caller-supplied compiler can infer the triple from the input.
+    // The independent check uses the target in its actual output.
+    bool Translator = Review && Explicit == "-stop-after=ir-translator" &&
+                      llvm::none_of(Flags, [](StringRef Flag) {
+                        return Flag.starts_with("-mtriple=");
+                      });
+    if (!Enabled || (Target.empty() && !Translator))
       return Skip("expected GlobalISel and a supported explicit target triple");
     bool AMD = Target == "AMDGPU";
     Stops = {"-stop-before=legalizer", "-stop-after=legalizer",
@@ -314,27 +320,32 @@ static unsigned compareCompilers(const Options &Opt, const fs::path &Repo,
       Row["comparison"] = Comparison;
       Row["old"] = O(Source);
       Row["new"] = O(After);
+      bool Validate = Review && !Opt.diffOnly &&
+                      Stop == "-stop-after=ir-translator" &&
+                      After.getInteger("exit") == 0;
       if (Source.getInteger("exit") != 0 || After.getInteger("exit") != 0) {
         if (Review)
           Row["status"] = "COMPILATION_FAILURE";
         Row["reason"] = "missing compiler endpoint";
-        Skipped.push_back(std::move(Row));
-        ++Missing;
-        return;
+      } else {
+        for (auto *Side : {&Source, &After})
+          if (auto *Names = Side->getArray("completed");
+              Names && Names->empty())
+            Row["reason"] = "pass did not execute";
       }
-      for (auto *Side : {&Source, &After}) {
-        if (auto *Names = Side->getArray("completed");
-            Names && Names->empty()) {
-          Row["reason"] = "pass did not execute";
-          Skipped.push_back(std::move(Row));
-          ++Missing;
+      bool MissingPair = Row.get("reason");
+      if (MissingPair) {
+        Skipped.push_back(O(Row));
+        ++Missing;
+        if (!Validate)
           return;
-        }
       }
       auto Job = Opt;
       Job.source = File;
       Job.other = New;
-      Job.command = "diff";
+      Job.command = MissingPair ? "validate" : "diff";
+      if (Validate)
+        Job.TranslationSource = Input;
       Job.forward = !Review;
       Job.run = Run;
       Job.Stop = Stop;
