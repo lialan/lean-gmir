@@ -965,6 +965,24 @@ sh mir-infra/tests/workflows.sh
 sh mir-infra/tests/isolated.sh .build/isolated
 ```
 
+During development, select affected tests by name. Omit the selectors above
+for full runs. Use a fresh directory for each isolation or census run.
+
+```sh
+MIR_SAMPLES="$PWD/.build/samples" python3 mir-infra/tests/test_native.py -v Native.test_pass_run_discovery
+sh mir-infra/tests/workflows.sh test_analysis.Analysis.test_header_layout
+sh mir-infra/tests/isolated.sh .build/check-chain chain
+python3 mir-infra/tests/census.py .build/check-ubfx --file postlegalizercombiner-ubfx.mir
+```
+
+Isolation accepts one or more suite names (Python filename stems, `chain`,
+`expectation`, or `pull-request`). Each selected suite still runs its replay
+checks. The PR suite replays with its remote and API removed. All other
+suites replay with the search executable removed. Repeat `--file` to check several complete LLVM
+inputs, and pass `--historical "$CONTROL_MIR"` when selecting the historical
+control. The summary marks these runs as focused. Add `--proof` to include
+Lean and strict proof replay.
+
 The first three paths are relative to `mir-infra`. Capture compares compiler
 output and diagnostics with capture off and on. The core tools are run with
 `PATH=/missing`. The Python black-box suite is a test harness only. The

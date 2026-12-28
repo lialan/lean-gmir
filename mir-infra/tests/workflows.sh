@@ -7,6 +7,9 @@ export GMIR_MIR_ENGINE=native
 export GMIR_LLC="$PWD/../.build/llvm/out/bin/llc"
 unset GMIR_TEST_LIBRARY_CACHE GMIR_TEST_LIBRARY_CACHE_REPLAY
 test -x "$LLC"
+if [ "$#" -gt 0 ]; then
+  exec python3 -m unittest -v "$@"
+fi
 python3 -m unittest -v \
   test_analysis.Analysis.test_access_size_and_alignment \
   test_analysis.Analysis.test_anonymous_pass_reports \

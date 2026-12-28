@@ -23,12 +23,20 @@ def main():
     parser.add_argument("--proof", action="store_true")
     parser.add_argument("--llvm", type=Path, default=ROOT / ".build/llvm/src")
     parser.add_argument("--historical", type=Path, help="LLVM PR 241191 fix input with the missing control")
+    parser.add_argument("--file", action="append", metavar="NAME",
+                        help="run one LLVM filename, including its suffix (repeatable)")
     args = parser.parse_args()
     cases = collections.defaultdict(set)
     for row in json.loads(CENSUS.read_text())["supported"]:
         cases[row["file"]].add(row["function"])
     if len(cases) != 35 or sum(map(len, cases.values())) != 152:
         raise ValueError("different frozen census")
+    if args.file:
+        selected = set(args.file)
+        unknown = selected - {Path(path).name for path in cases}
+        if unknown:
+            parser.error(f"unknown census files: {sorted(unknown)}")
+        cases = {path: names for path, names in cases.items() if Path(path).name in selected}
     # The LLVM release build accepts numeric rule IDs only. Verify that
     # the generated table agrees with the driver's pin before any capture.
     table = ROOT / ".build/llvm/out/lib/Target/AMDGPU/AMDGPUGenPostLegalizeGICombiner.inc"
@@ -51,11 +59,11 @@ def main():
                 diagnostics.append(dict(record, phase=phase))
 
     jobs = [(path, names.copy(), args.llvm / path, "pin") for path, names in sorted(cases.items())]
-    if args.historical:
+    control = "shl_and_positive_control"
+    if args.historical and any(control in names for names in cases.values()):
         meta = json.loads((ROOT / "tests/gmir/fixtures/pr-241191/fix.json").read_text())
         if hashlib.sha256(args.historical.read_bytes()).hexdigest() != meta["files"]["input.mir"]:
             raise ValueError("wrong historical MIR")
-        control = "shl_and_positive_control"
         (source, selected, _, _), = [job for job in jobs if control in job[1]]
         selected.remove(control)
         jobs.append((source, {control}, args.historical.resolve(), meta["inputRevision"]))
@@ -105,7 +113,8 @@ def main():
         if names != seen:
             errors.append([path, "missing changes", sorted(names - seen)])
         print(src.stem, len(seen), "/", len(names), flush=True)
-    summary = dict(selected=sum(map(len, cases.values())), files=len(cases),
+    summary = dict(scope="focused" if args.file else "full",
+                   selected=sum(map(len, cases.values())), files=len(cases),
                    diagnosticCodes=collections.Counter(r["code"] for r in diagnostics),
                    regions=sum(r["structural"]["regions"] for r in rows),
                    ports=sum(r["structural"]["ports"] for r in rows),
