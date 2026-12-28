@@ -22,20 +22,22 @@ structure Term where
 def Term.atWidth (t : Term) (w : Nat) : Result (Expr w) :=
   if h : t.w = w then .ok (h ▸ t.term) else .error "operand width"
 
-def width (j : Json) : Result Nat := do
+def boundedWidth (limit : Nat) (j : Json) : Result Nat := do
   let w ← j.getNat?
-  if w == 0 || w > 256 then throw "width"
+  if w == 0 || w > limit then throw "width"
   return w
 
-def ref (ws : Array Nat) (ns : Array (List Term)) (j : Json) : Result Term := do
+def width := boundedWidth 256
+
+def ref (limit : Nat) (ws : Array Nat) (ns : Array (List Term)) (j : Json) : Result Term := do
   match (← j.getArr?).toList with
   | [.str "in", i, w] =>
     let k ← i.getNat?
-    let n ← width w
+    let n ← boundedWidth limit w
     if ws[k]? != some n then throw "input"
     return ⟨n, .input k, 1⟩
   | [.str "lit", w, .str x] =>
-    let n ← width w
+    let n ← boundedWidth limit w
     return ⟨n, .lit (← hex n x), 1⟩
   | [.str "n", i, slot] =>
     let some results := ns[← i.getNat?]? | throw "forward reference"
@@ -454,10 +456,10 @@ def decodeGuard (ws : Array Nat) (g : Json) (limit : Nat := 256) : Result Guard 
   | 0, _ => throw "too many guards"
   | _, _ => decodeAtom ws g
 
-def decodeBounded (maxInputs maxNodes : Nat)
+def decodeBounded (maxInputs maxNodes maxWidth : Nat)
     (decodeNode : Guard → String → List Nat → List Term → Result (List Term))
     (j : Json) : Result Rule := do
-  let ws ← (← (← j.getObjVal? "inputs").getArr?).mapM width
+  let ws ← (← (← j.getObjVal? "inputs").getArr?).mapM (boundedWidth maxWidth)
   let nodes ← (← j.getObjVal? "nodes").getArr?
   let outputs ← (← j.getObjVal? "outputs").getArr?
   if ws.size > maxInputs || nodes.size > maxNodes || outputs.isEmpty || outputs.size > 64 then throw "size"
@@ -465,15 +467,16 @@ def decodeBounded (maxInputs maxNodes : Nat)
   let mut ns := #[]
   for n in nodes do
     let [.str op, .arr widths, .arr args] := (← n.getArr?).toList | throw "node"
-    let ts ← decodeNode g op (← widths.toList.mapM width) (← args.toList.mapM (ref ws ns))
+    let ts ← decodeNode g op (← widths.toList.mapM (boundedWidth maxWidth))
+      (← args.toList.mapM (ref maxWidth ws ns))
     ns := ns.push ts
   let mut os := []
   -- Preserve the previous worst case of eight pairs of 256-term expressions.
   let mut cost := 0
   for o in outputs do
     let [s,t] := (← o.getArr?).toList | throw "output"
-    let x ← ref ws ns s
-    let y ← ref ws ns t
+    let x ← ref maxWidth ws ns s
+    let y ← ref maxWidth ws ns t
     cost := cost + x.cost + y.cost
     if cost > 4096 then throw "expression budget"
     os := os ++ [Output.mk x.w x.term (← y.atWidth x.w)]
@@ -487,7 +490,7 @@ def decodeBounded (maxInputs maxNodes : Nat)
   if r.json != j then throw "noncanonical DAG"
   return r
 
-def decodeWith := decodeBounded 16 64
+def decodeWith := decodeBounded 16 64 256
 def decode := decodeWith instruction
 
 end GMIR

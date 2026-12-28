@@ -9,7 +9,7 @@
 namespace mir {
 // LLT is printed by LLVM in the capture. Preserve the view in both the
 // entry and exit contract so a vector can never alias an independent scalar.
-IntegerShape integerShape(StringRef Type) {
+IntegerShape integerShape(StringRef Type, unsigned MaxWidth) {
   IntegerShape Shape;
   if (Type.consume_front("<")) {
     auto [Lanes, Element] = Type.split(" x ");
@@ -25,7 +25,7 @@ IntegerShape integerShape(StringRef Type) {
   if (Type == "f32" || Type == "f64")
     return {Shape.Count, Type == "f32" ? 32u : 64u};
   if (!(Type.consume_front("s") || Type.consume_front("i")) ||
-      Type.getAsInteger(10, Shape.Width) || Shape.Width > 256)
+      Type.getAsInteger(10, Shape.Width) || Shape.Width > MaxWidth)
     return {};
   return Shape;
 }
@@ -256,6 +256,11 @@ struct Scalar {
              (Object.getAsObject() &&
               Object.getAsObject()->getString("kind") == "ir");
     };
+    // A wide GPU tuple is one scalar, including its poison state. Only
+    // copies and splits can exceed the ordinary scalar decoder's budget.
+    bool TupleOnly = gpu && llvm::all_of(g.nodes, [](const auto &N) {
+                       return N.op == "COPY" || N.op == "G_UNMERGE_VALUES";
+                     });
     std::map<unsigned, V> values;
     for (auto &v : array(f, "vregs")) {
       auto &o = obj(v);
@@ -304,7 +309,7 @@ struct Scalar {
       }
       if (Element == "f16" || Element == "f32" || Element == "f64")
         IEEERegisters.insert(num(o, "vreg"));
-      auto Shape = integerShape(l.value_or(""));
+      auto Shape = integerShape(l.value_or(""), TupleOnly ? 1024 : 256);
       if (FinalStore && o.getString("class") == "SReg_32" && Shape.Count == 1 &&
           Shape.Width == 32 && field(o, "bank") == V(nullptr))
         ScalarBooleans.insert(num(o, "vreg"));
@@ -342,7 +347,7 @@ struct Scalar {
     for (auto &Reg : live) {
       auto Shape =
           Views.count(Reg) ? Views.at(Reg) : IntegerShape{1, regWidth(Reg)};
-      if (Shape.Width > 256)
+      if (Shape.Width > 256 && (!TupleOnly || !Views.count(Reg)))
         return fail("untyped wide tuple");
       for (unsigned K = 0; K < Shape.Count; ++K) {
         auto Name = Shape.location(Reg, K);

@@ -5,7 +5,7 @@ struct IntegerShape {
   unsigned Count = 1, Width = 0;
   std::string location(StringRef Reg, unsigned Lane) const;
 };
-IntegerShape integerShape(StringRef Type);
+IntegerShape integerShape(StringRef Type, unsigned MaxWidth = 256);
 A regroupLanes(A &Nodes, const A &Source, unsigned InputWidth,
                unsigned OutputWidth);
 inline unsigned pointerWidth(StringRef Type) {

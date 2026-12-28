@@ -53,6 +53,20 @@ def unmerge():
     rows = run["functions"]
     assert len(rows) == 37
     assert rows["test_unmerge_s16_v6s16"]["reason"] == "unbound GPU register"
+    for width in (512, 1024):
+        half = width // 2
+        row = rows[f"test_unmerge_s{half}_s{width}"]
+        assert row["scope"] == "Function" and row["status"] == "PROVED"
+        assert row["direction"] == "new_refines_old"
+        binding = json.loads((Path(name) / f"binding-{row['index']}.json").read_text())
+        assert binding["dag"]["inputs"] == [width]
+        assert binding["dag"]["nodes"] == [
+            ["G_UNMERGE_VALUES", [half, half], [["in", 0, width]]]
+        ]
+        for program in binding["programs"]:
+            assert [w for w, _ in program["observations"]] == [half, half]
+        claim = (Path(name) / row["claim"]).read_text()
+        assert "theorem link" in claim and "theorem programVerified" in claim
     for bits in (8, 32):
         row = rows[f"test_unmerge_v3s{bits}_v12s{bits}"]
         assert row["scope"] == "Function" and row["status"] == "PROVED"
@@ -81,6 +95,33 @@ def unmerge():
             for program in binding.get("effects", binding.get("programs")):
                 outputs = program["observations"]
                 assert len({loc for _, loc in outputs}) == len(outputs) == width // bits
+
+
+def wide_split():
+    def reg(begin, end):
+        return "$" + "_".join(f"vgpr{i}" for i in range(begin, end))
+
+    for name, low, high in (("split", 1, 2), ("reversed", 2, 1)):
+        Path(f"{name}.mir").write_text(f"""--- |
+  target triple = "amdgpu8.03"
+  define void @split() {{ ret void }}
+...
+---
+name: split
+body: |
+  bb.0:
+    liveins: {reg(0, 16)}
+    %0:_(s512) = COPY {reg(0, 16)}
+    %1:_(s256), %2:_(s256) = G_UNMERGE_VALUES %0
+    {reg(0, 8)} = COPY %{low}
+    {reg(8, 16)} = COPY %{high}
+...
+""")
+    run, = check("wide", "diff", "split.mir", "reversed.mir", "--forward", code=4)
+    row = run["functions"]["split"]
+    assert row["scope"] == "Function" and row["status"] == "REFUTED"
+    assert row["direction"] == "new_refines_old"
+    assert row["witness"] == [[1], [[1, 0], [0, 1]]]
 
 
 def diff():
@@ -120,9 +161,10 @@ if sys.argv[1] == "prove":
     for name, count in cases.items():
         legalize(name, count)
     unmerge()
+    wide_split()
     diff()
 else:
-    for name in [*cases, "unmerge-values", "swapped"]:
+    for name in [*cases, "unmerge-values", "wide", "swapped"]:
         cmd = [gm, "replay", "--strict", "--evidence", name]
         replay = json.loads(subprocess.check_output(cmd))
         assert replay["status"] == "ACCEPTED" and replay["libraryChecks"] == 1

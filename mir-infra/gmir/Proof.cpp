@@ -230,8 +230,10 @@ std::set<unsigned> referencedInputs(const O &Dag) {
   return IDs;
 }
 void emitRewrite(raw_ostream &S, const O &Dag) {
+  const auto &Inputs = array(Dag, "inputs");
   bool Large =
-      array(Dag, "inputs").size() > 16 || array(Dag, "nodes").size() > 64;
+      Inputs.size() > 16 || array(Dag, "nodes").size() > 64 ||
+      llvm::any_of(Inputs, [](const V &W) { return integer(W) > 256; });
   S << "def rewrite : Rule := " << (Large ? "gmirProgram%" : "gmir%") << " r#\""
     << V(O(Dag)) << "\"#\n";
 }
