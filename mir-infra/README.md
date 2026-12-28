@@ -599,6 +599,24 @@ Retain `native-llvm.git` and `native-tools` under `GMIR_CACHE` (default
 local objects and binaries. It needs neither a live API nor a new build.
 Use `GMIR_MIR_ENGINE=paired` explicitly for historical comparisons.
 
+### Compare two trusted compilers
+
+```sh
+gm=.lake/build/bin/gmir
+"$gm" review test.ll test.mir --base-llc "$base" --head-llc "$head" --output pair
+"$gm" replay --strict --evidence pair --base-llc "$base" --head-llc "$head"
+```
+
+Use a PR number in place of the files, or pass both compilers to
+`verify --pr`, to compare their outputs on the patched tests.
+The supplied executables are caller-trusted and identified by content.
+Their association with the revisions is the caller's responsibility.
+Replay requires both executables again and checks their digests.
+MIR comparisons use the specified machine pipeline.
+IR comparisons use explicit stops or the inputs to legalization and bank selection.
+The report retains unsupported RUNs and compilation failures alongside
+the results for successful runs. Unchanged endpoints count as skipped.
+
 ### Verify a MIR FileCheck expectation
 
 ```sh

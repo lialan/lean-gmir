@@ -185,62 +185,83 @@ static std::string backend(StringRef Triple) {
   return {};
 }
 
-static unsigned compareIR(const Options &Opt, const fs::path &Repo,
-                          const O &Pins, StringRef Tree, O Test, StringRef Data,
-                          O &Compilers, A &Inputs, A &Skipped,
-                          std::vector<Options> &Jobs) {
+static unsigned compareCompilers(const Options &Opt, const fs::path &Repo,
+                                 const O &Pins, StringRef Tree, O Test,
+                                 StringRef Data, O &Compilers, A &Inputs,
+                                 A &Skipped, std::vector<Options> &Jobs) {
   auto Run = str(Test, "run");
   auto Skip = [&](StringRef Reason) {
-    Test["reason"] = Reason;
+    Test["reason"] = Reason.str();
     Skipped.push_back(std::move(Test));
     return 1u;
   };
+  bool Review = !Opt.BaseLLC.empty();
+  bool MIR = StringRef(str(Test, "path")).ends_with(".mir");
   auto Left = StringRef(Run).split('|').first;
-  if (Left.count("%s") != 1 || !Left.contains("-global-isel"))
-    return Skip("expected an explicit GlobalISel llc input");
-  auto Flags = compilerArguments(Run, "", false);
+  if (Left.count("%s") != 1)
+    return Skip("expected a single llc input");
+  Strings Flags;
+  auto Error = parseCompilerArguments(Run, {}, MIR, Flags);
+  if (!Error.empty())
+    return Skip(Error);
   bool Enabled = false;
   std::string Target, Explicit;
-  Strings Common;
+  Strings Common, Stops;
   for (StringRef Flag : Flags) {
     auto [Key, Value] = Flag.split('=');
     if (Key == "-global-isel")
       Enabled = Value.empty() || Value == "1" || Value == "true";
     if (Key == "-mtriple")
       Target = backend(Value);
-    if (Key == "-stop-before" || Key == "-stop-after") {
-      if (!Explicit.empty())
+    if (Key == "-run-pass" || Key == "-passes") {
+      Stops.push_back(Flag.str());
+    } else if (Key == "-stop-before" || Key == "-stop-after") {
+      if (MIR || !Explicit.empty())
         return Skip("ambiguous LLVM stops");
       Explicit = Flag.str();
     } else {
       Common.push_back(Flag.str());
     }
   }
-  if (!Enabled || Target.empty())
-    return Skip("expected GlobalISel and a supported explicit target triple");
-  bool AMD = Target == "AMDGPU";
-  Strings Stops{"-stop-before=legalizer", "-stop-after=legalizer",
-                AMD ? "-stop-before=amdgpu-reg-bank-select"
-                    : "-stop-before=reg-bank-select"};
-  if (AMD)
-    Stops.insert(Stops.end(), {"-stop-after=amdgpu-reg-bank-select",
-                               "-stop-after=amdgpu-reg-bank-legalize"});
-  if (!Explicit.empty()) {
-    if (!llvm::is_contained(Stops, Explicit) &&
-        Explicit != "-stop-after=ir-translator")
-      return Skip("unsupported explicit LLVM stop");
-    Stops = {Explicit};
+  if (MIR) {
+    if (Stops.size() != 1)
+      return Skip("expected a portable MIR pass pipeline");
+    Common.insert(Common.end(), {"-x", "mir"});
+  } else {
+    if (!Enabled || Target.empty())
+      return Skip("expected GlobalISel and a supported explicit target triple");
+    bool AMD = Target == "AMDGPU";
+    Stops = {"-stop-before=legalizer", "-stop-after=legalizer",
+             AMD ? "-stop-before=amdgpu-reg-bank-select"
+                 : "-stop-before=reg-bank-select"};
+    if (AMD)
+      Stops.insert(Stops.end(), {"-stop-after=amdgpu-reg-bank-select",
+                                 "-stop-after=amdgpu-reg-bank-legalize"});
+    if (!Explicit.empty()) {
+      if (!llvm::is_contained(Stops, Explicit) &&
+          Explicit != "-stop-after=ir-translator")
+        return Skip("unsupported explicit LLVM stop");
+      Stops = {Explicit};
+    } else if (Review) {
+      Stops = {Stops.front(), Stops[2]};
+    }
   }
 
-  auto Main = compiler(Opt, Repo, str(Pins, "main"), Target, Compilers);
-  auto Patched = compiler(Opt, Repo, Tree, Target, Compilers);
+  auto Main = Review
+                  ? Opt.BaseLLC
+                  : compiler(Opt, Repo, str(Pins, "main"), Target, Compilers);
+  auto Patched =
+      Review ? Opt.HeadLLC : compiler(Opt, Repo, Tree, Target, Compilers);
   auto Dir = Opt.tmp / ("ir-" + std::to_string(Inputs.size() + Skipped.size()));
   require(fs::create_directory(Dir), "IR comparison workspace");
-  save(Dir / "input.ll", Data);
+  auto Input = Dir / (MIR ? "input.mir" : "input.ll");
+  save(Input, Data);
   Test["target"] = Target;
-  Test["scope"] = "all emitted MachineFunctions in changed IR file";
+  Test["scope"] = Review
+                      ? "all emitted MachineFunctions in both compiler outputs"
+                      : "all emitted MachineFunctions in changed IR file";
   auto Compile = [&](const fs::path &Binary, StringRef Stop, fs::path Output) {
-    auto Args = isolated(Binary);
+    auto Args = Review ? Strings{Binary.string()} : isolated(Binary);
     Args.insert(Args.end(), Common.begin(), Common.end());
     // LLVM can accept a stop even when the pass was never scheduled.
     // Bank selection and bank legalization have identical stage properties.
@@ -250,8 +271,7 @@ static unsigned compareIR(const Options &Opt, const fs::path &Repo,
       Args.push_back(("-print-after=" + Pass).str());
     Args.insert(Args.end(), {Stop.str(), "-o", "-", "-"});
     std::string Error;
-    int Status =
-        runCommand(Args, Output, Dir / "input.ll", 180, Dir / "stderr", Error);
+    int Status = runCommand(Args, Output, Input, 180, Dir / "stderr", Error);
     O Result{{"stop", Stop.str()},
              {"exit", Status},
              {"sha256", sha(readFile(Output.native()))}};
@@ -284,8 +304,9 @@ static unsigned compareIR(const Options &Opt, const fs::path &Repo,
 
   unsigned Missing = 0;
   for (const auto &Stop : Stops) {
-    auto Old = Dir / (Stop + ".main.mir");
-    auto New = Dir / (Stop + ".patched.mir");
+    auto Stem = MIR ? "pipeline" : Stop;
+    auto Old = Dir / (Stem + ".main.mir");
+    auto New = Dir / (Stem + ".patched.mir");
     auto Before = Compile(Main, Stop, Old);
     const auto After = Compile(Patched, Stop, New);
     auto Compare = [&](StringRef Comparison, const O &Source, fs::path File) {
@@ -294,6 +315,8 @@ static unsigned compareIR(const Options &Opt, const fs::path &Repo,
       Row["old"] = O(Source);
       Row["new"] = O(After);
       if (Source.getInteger("exit") != 0 || After.getInteger("exit") != 0) {
+        if (Review)
+          Row["status"] = "COMPILATION_FAILURE";
         Row["reason"] = "missing compiler endpoint";
         Skipped.push_back(std::move(Row));
         ++Missing;
@@ -312,7 +335,7 @@ static unsigned compareIR(const Options &Opt, const fs::path &Repo,
       Job.source = File;
       Job.other = New;
       Job.command = "diff";
-      Job.forward = true;
+      Job.forward = !Review;
       Job.run = Run;
       Job.Stop = Stop;
       Job.SourceStop = str(Source, "stop");
@@ -325,6 +348,10 @@ static unsigned compareIR(const Options &Opt, const fs::path &Repo,
       Inputs.push_back(std::move(Row));
       require(Jobs.size() <= 256, "too many PR inputs");
     };
+    if (Review) {
+      Compare("patched.after_refines_base.after", Before, Old);
+      continue;
+    }
     Compare("patched_refines_main", Before, Old);
     // Keep a failed main compilation visible even when the patched pass
     // admits an independent check against its own input.
@@ -341,19 +368,38 @@ static unsigned compareIR(const Options &Opt, const fs::path &Repo,
   return Missing;
 }
 
-// Replay uses only the pinned Git objects. Regenerate the full patch, tree,
-// ordered list of jobs and every source file before checking any child claim.
-V preparePullRequest(const Options &Opt, const O *Saved,
-                     std::vector<Options> &Jobs) {
+// Compiler paths always come from the caller. The package supplies only
+// content identities, never an executable or a command to run on replay.
+static O reviewCompilers(const Options &Opt) {
+  auto Base = sha(readFile(Opt.BaseLLC.native()));
+  auto Head =
+      Opt.BaseLLC == Opt.HeadLLC ? Base : sha(readFile(Opt.HeadLLC.native()));
+  return O{{"base", Base}, {"head", Head}};
+}
+
+// Reconstruct the entire ordered job list before checking any child claim.
+V prepareComparison(const Options &Opt, const O *Saved,
+                    std::vector<Options> &Jobs) {
   const char *Cache = std::getenv("GMIR_CACHE");
   Checkout Source{(Cache ? fs::absolute(Cache) : Opt.root / ".build") /
                       "native-llvm.git",
                   Opt.tmp};
   unsigned Number = Saved ? num(*Saved, "pr") : Opt.PR;
-  require(Number, "expected a positive LLVM PR number");
-  auto Pins = Saved ? object(*Saved, "pins") : Source.fetch(Number);
+  bool Review = !Opt.BaseLLC.empty();
+  require(Number || Review, "expected a positive LLVM PR number");
+  O Pins, Compilers;
   auto Patch = Opt.tmp / "patch.diff";
-  auto Tree = Source.patch(Pins, Patch);
+  std::string Tree;
+  if (Number) {
+    Pins = Saved ? object(*Saved, "pins") : Source.fetch(Number);
+    Tree = Source.patch(Pins, Patch);
+    require(Pins.size() == 4, "unexpected PR metadata");
+  }
+  if (Review) {
+    Compilers = reviewCompilers(Opt);
+    require(!Saved || object(*Saved, "compilers") == Compilers,
+            "review compiler digest mismatch");
+  }
   auto Base = Opt;
   Base.PR = Number;
   if (Saved) {
@@ -363,44 +409,9 @@ V preparePullRequest(const Options &Opt, const O *Saved,
     require(Base.LeanSeconds && Base.LeanSeconds <= Options::MaxLeanSeconds,
             "invalid PR proof budget");
   }
-  require(Pins.size() == 4, "unexpected PR metadata");
-  A Inputs, Skipped;
-  O Compilers;
+  A Inputs, Skipped, Tests;
   unsigned Missing = 0;
-  for (const auto &Entry : array(Pins, "paths")) {
-    auto Path = Entry.getAsString().value_or("");
-    bool MIR = Path.ends_with(".mir");
-    if (!Path.starts_with("llvm/test/CodeGen/") ||
-        (!MIR && !Path.ends_with(".ll"))) {
-      Skipped.push_back(
-          O{{"path", Path.str()}, {"reason", "outside CodeGen tests"}});
-      continue;
-    }
-    auto Item =
-        Source.git({"ls-tree", "-z", Tree, "--", ":(literal)" + Path.str()});
-    if (Item.empty()) {
-      Skipped.push_back(O{{"path", Path.str()}, {"reason", "deleted test"}});
-      ++Missing;
-      continue;
-    }
-    require(StringRef(Item).starts_with("100644 blob ") ||
-                StringRef(Item).starts_with("100755 blob "),
-            "expected a regular test file");
-    auto Data = Source.git({"cat-file", "blob", Tree + ":" + Path.str()});
-    auto Diff = Source.git({"diff", "--no-ext-diff", "--no-textconv",
-                            "--no-renames", "-U0", str(Pins, "main"), Tree,
-                            "--", ":(literal)" + Path.str()});
-    A Hunks;
-    StringRef Lines = Diff;
-    while (!Lines.empty()) {
-      auto [Line, Rest] = Lines.split('\n');
-      if (Line.starts_with("@@ "))
-        Hunks.push_back(Line.split(" @@").first.str());
-      Lines = Rest;
-    }
-    O Test{{"path", Path.str()},
-           {"sha256", sha(Data)},
-           {"hunks", std::move(Hunks)}};
+  auto AddTest = [&](O Test, StringRef Data, bool MIR) {
     unsigned RunCount;
     auto Runs = commands(Data, &RunCount);
     if (Runs.empty() || Runs.size() < RunCount) {
@@ -412,9 +423,9 @@ V preparePullRequest(const Options &Opt, const O *Saved,
     }
     for (const auto &Run : Runs) {
       Test["run"] = Run;
-      if (!MIR) {
-        Missing += compareIR(Base, Source.Repo, Pins, Tree, Test, Data,
-                             Compilers, Inputs, Skipped, Jobs);
+      if (Review || !MIR) {
+        Missing += compareCompilers(Base, Source.Repo, Pins, Tree, Test, Data,
+                                    Compilers, Inputs, Skipped, Jobs);
         continue;
       }
       Strings Args, Prefixes;
@@ -436,12 +447,68 @@ V preparePullRequest(const Options &Opt, const O *Saved,
       Jobs.push_back(std::move(Job));
       require(Jobs.size() <= 256, "too many PR inputs");
     }
+  };
+  if (!Number) {
+    unsigned Count = Saved ? array(*Saved, "tests").size() : Opt.sources.size();
+    require(Count && Count <= 256, "invalid review test count");
+    for (unsigned I = 0; I < Count; ++I) {
+      auto Name =
+          Saved ? str(obj(array(*Saved, "tests")[I]), "path") : Opt.sources[I];
+      bool MIR = StringRef(Name).ends_with(".mir");
+      require(MIR || StringRef(Name).ends_with(".ll"),
+              "expected a .ll or .mir test");
+      auto File = "test-" + std::to_string(I) + (MIR ? ".mir" : ".ll");
+      auto Input = Opt.out / File;
+      auto Data = readFile(Saved ? Input.native() : Name);
+      O Test{{"path", Name}, {"file", File}, {"sha256", sha(Data)}};
+      if (Saved)
+        require(Test == obj(array(*Saved, "tests")[I]),
+                "review test digest mismatch");
+      else
+        save(Input, Data);
+      Tests.push_back(O(Test));
+      AddTest(std::move(Test), Data, MIR);
+    }
+  } else {
+    for (const auto &Entry : array(Pins, "paths")) {
+      auto Path = Entry.getAsString().value_or("");
+      bool MIR = Path.ends_with(".mir");
+      if (!Path.starts_with("llvm/test/CodeGen/") ||
+          (!MIR && !Path.ends_with(".ll"))) {
+        Skipped.push_back(
+            O{{"path", Path.str()}, {"reason", "outside CodeGen tests"}});
+        continue;
+      }
+      auto Item =
+          Source.git({"ls-tree", "-z", Tree, "--", ":(literal)" + Path.str()});
+      if (Item.empty()) {
+        Skipped.push_back(O{{"path", Path.str()}, {"reason", "deleted test"}});
+        ++Missing;
+        continue;
+      }
+      require(StringRef(Item).starts_with("100644 blob ") ||
+                  StringRef(Item).starts_with("100755 blob "),
+              "expected a regular test file");
+      auto Data = Source.git({"cat-file", "blob", Tree + ":" + Path.str()});
+      auto Diff = Source.git({"diff", "--no-ext-diff", "--no-textconv",
+                              "--no-renames", "-U0", str(Pins, "main"), Tree,
+                              "--", ":(literal)" + Path.str()});
+      A Hunks;
+      StringRef Lines = Diff;
+      while (!Lines.empty()) {
+        auto [Line, Rest] = Lines.split('\n');
+        if (Line.starts_with("@@ "))
+          Hunks.push_back(Line.split(" @@").first.str());
+        Lines = Rest;
+      }
+      O Test{{"path", Path.str()},
+             {"sha256", sha(Data)},
+             {"hunks", std::move(Hunks)}};
+      AddTest(std::move(Test), Data, MIR);
+    }
   }
-  return O{{"format", "NativePRRequest/v1"},
+  O Result{{"format", Review ? "NativeReviewRequest/v1" : "NativePRRequest/v1"},
            {"pr", Number},
-           {"pins", std::move(Pins)},
-           {"patchedTree", Tree},
-           {"patchSHA256", sha(readFile(Patch.native()))},
            {"diffOnly", Base.diffOnly},
            {"semanticProfile", Base.Profile},
            {"leanSeconds", Base.LeanSeconds},
@@ -449,5 +516,23 @@ V preparePullRequest(const Options &Opt, const O *Saved,
            {"inputs", std::move(Inputs)},
            {"skipped", std::move(Skipped)},
            {"unsupportedTests", Missing}};
+  if (Number) {
+    Result["pins"] = std::move(Pins);
+    Result["patchedTree"] = Tree;
+    Result["patchSHA256"] = sha(readFile(Patch.native()));
+  } else {
+    Result["tests"] = std::move(Tests);
+  }
+  if (Review) {
+    require(reviewCompilers(Opt) == object(Result, "compilers"),
+            "review compiler changed during compilation");
+    unsigned Failures =
+        llvm::count_if(array(Result, "skipped"), [](const V &Row) {
+          return obj(Row).getString("status") == "COMPILATION_FAILURE";
+        });
+    Result["compilationFailures"] = Failures;
+    Result["unsupportedTests"] = Missing - Failures;
+  }
+  return Result;
 }
 } // namespace mir

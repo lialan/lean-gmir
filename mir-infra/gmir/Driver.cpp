@@ -2,6 +2,7 @@
 #include "Diagnostic.h"
 #include "Projection.h"
 #include "Report.h"
+#include "llvm/ADT/StringExtras.h"
 #include "llvm/Support/FileSystem.h"
 #include <cstdlib>
 namespace mir {
@@ -746,8 +747,8 @@ struct Session {
                    o.replay ? "REPLAY_FAILED" : "INVALID_REQUEST",
                    (o.replay ? o.out : o.source).native());
     V req = o.replay ? load(o.out / "request.json") : request(o);
-    if (o.replay && o.PR) {
-      require(req == request(o), "PR child request mismatch");
+    if (o.replay && (o.PR || !o.BaseLLC.empty())) {
+      require(req == request(o), "comparison child request mismatch");
       require(readFile((o.out / "input.mir").native()) ==
                   readFile(o.source.native()),
               "PR input differs from fresh extraction");
@@ -824,6 +825,8 @@ struct Session {
       run["comparison"] = Comparison;
       run["build"] = Build;
     }
+    bool Pipeline = StringRef(o.Stop).starts_with("-run-pass=") ||
+                    StringRef(o.Stop).starts_with("-passes=");
     if (!o.Comparison.empty()) {
       Comparison = o.Comparison;
       run["comparison"] = Comparison;
@@ -838,8 +841,11 @@ struct Session {
           auto Properties = str(object(obj(*Side), "facts"), "properties");
           StringRef Props = Properties;
           require(!Props.contains("FailedISel") &&
-                      !Props.contains("FailsVerification") &&
-                      !Props.starts_with("Selected") &&
+                      !Props.contains("FailsVerification"),
+                  "failed GlobalISel compilation");
+          if (Pipeline)
+            continue;
+          require(!Props.starts_with("Selected") &&
                       !Props.contains(", Selected") &&
                       !Props.contains("NoVRegs"),
                   "failed GlobalISel compilation");
@@ -931,10 +937,11 @@ struct Session {
         continue;
       }
       O row{{"pairCheck", diff && !Logged ? "not-run" : "pass"},
-            {"captureSource", FromIR || !o.Comparison.empty() ? "llvm-stops"
-                              : Logged                        ? "paired-replay"
-                              : diff                          ? "supplied"
-                                                              : "native"},
+            {"captureSource", Pipeline ? "llvm-pipeline"
+                              : FromIR || !o.Comparison.empty() ? "llvm-stops"
+                              : Logged ? "paired-replay"
+                              : diff   ? "supplied"
+                                       : "native"},
             {"comparison", Comparison},
             {"direction", "new_refines_old"},
             {"index", i},
@@ -1241,7 +1248,8 @@ struct Session {
       functions[fn] = std::move(row);
       counts[status] = counts.getInteger(status).value_or(0) + 1;
     }
-    if ((functions.empty() || (o.PR && !unchanged.empty())) &&
+    if ((functions.empty() ||
+         ((o.PR || !o.BaseLLC.empty()) && !unchanged.empty())) &&
         r.Modules.empty())
       counts["NO_GMIR_CHANGE"] = unchanged.size();
     if (!r.Modules.empty()) {
@@ -1312,16 +1320,19 @@ struct Session {
     V Pull(nullptr);
     if (base.replay) {
       auto index = load(base.out / "request.json");
-      if (str(obj(index), "format") == "NativePRRequest/v1")
-        Pull = preparePullRequest(base, &obj(index), jobs);
+      auto Format = str(obj(index), "format");
+      require((Format == "NativeReviewRequest/v1") == !base.BaseLLC.empty(),
+              "supply both trusted compilers only for review replay");
+      if (Format == "NativePRRequest/v1" || Format == "NativeReviewRequest/v1")
+        Pull = prepareComparison(base, &obj(index), jobs);
       else if (str(obj(index), "format") == "RequestList/v1") {
         auto n = num(obj(index), "count");
         require(n > 1 && n <= 256, "batch length");
         jobs.resize(n, base);
       } else
         jobs.push_back(base);
-    } else if (base.PR) {
-      Pull = preparePullRequest(base, nullptr, jobs);
+    } else if (base.PR || base.command == "review") {
+      Pull = prepareComparison(base, nullptr, jobs);
     } else if (base.command == "pass") {
       for (auto &file : base.sources) {
         auto src = fs::absolute(file);
@@ -1410,8 +1421,14 @@ struct Session {
       artifact(base, "request.json", bytes(Index) + "\n");
       O counts;
       if (PR) {
+        if (auto *Tests = PR->getArray("tests"))
+          for (const auto &Test : *Tests)
+            expected.insert(base.out / str(obj(Test), "file"));
         unsigned Missing = num(*PR, "unsupportedTests");
-        if (Missing || jobs.empty())
+        unsigned Failures = PR->getInteger("compilationFailures").value_or(0);
+        if (Failures)
+          counts["COMPILATION_FAILURE"] = Failures;
+        if (Missing || (!Failures && jobs.empty()))
           counts["UNSUPPORTED"] = std::max(1u, Missing);
       }
       A runs, digests;
@@ -1452,8 +1469,9 @@ struct Session {
           {"libraryChecks", unsigned(audited)}};
       if (PR) {
         auto &Report = *result.getAsObject();
-        Report["format"] = "NativePR/v1";
-        Report["pullRequest"] = Pull;
+        bool Review = !base.BaseLLC.empty();
+        Report["format"] = Review ? "NativeReview/v1" : "NativePR/v1";
+        Report[Review ? "review" : "pullRequest"] = Pull;
       }
       artifact(base, "report.json", bytes(result) + "\n");
     }
@@ -1483,6 +1501,20 @@ int mainImpl(int argc, char **argv) {
   o.bin = fs::path(Executable).parent_path();
   o.root = o.bin.parent_path().parent_path();
   o.command = argv[1];
+  if (o.command == "verify" && argc == 3 && StringRef(argv[2]) == "--help") {
+    outs() << "usage: gmir verify FILE... [--equiv] [--explain]\n"
+              "       gmir verify --mir-checks TEST.mir [--diff-only]\n"
+              "       gmir verify --pr NUMBER [--base-llc FILE --head-llc "
+              "FILE] [--diff-only]\n"
+              "All forms accept --output DIR and --strict-ci.\n";
+    return 0;
+  }
+  if (o.command == "review" && argc == 3 && StringRef(argv[2]) == "--help") {
+    outs() << "usage: gmir review (NUMBER | TEST...) --base-llc FILE "
+              "--head-llc FILE "
+              "[--diff-only] [--output DIR] [--strict-ci]\n";
+    return 0;
+  }
   SmallString<256> TempPath;
   require(!sys::fs::createUniqueDirectory("gmir-native", TempPath),
           "temporary directory");
@@ -1509,7 +1541,8 @@ int mainImpl(int argc, char **argv) {
     return Session{o}.rewrite(Args);
   o.replay = o.command == "replay";
   require(o.command == "pass" || o.command == "diff" ||
-              o.command == "offline" || o.command == "verify" || o.replay,
+              o.command == "offline" || o.command == "verify" ||
+              o.command == "review" || o.replay,
           "unsupported native command");
   Strings files;
   for (int i = 2; i < argc; i++) {
@@ -1541,7 +1574,13 @@ int mainImpl(int argc, char **argv) {
       o.pass = next();
     else if (arg == "--run")
       o.run = next();
-    else if (arg == "--llc") {
+    else if (arg == "--base-llc" || arg == "--head-llc") {
+      auto &Binary = arg == "--base-llc" ? o.BaseLLC : o.HeadLLC;
+      require(Binary.empty(), "duplicate compiler");
+      Binary = fs::absolute(next());
+      require(fs::is_regular_file(Binary), "missing trusted compiler");
+    } else if (arg == "--llc") {
+      require(o.command != "review", "review requires two compilers");
       auto given = next();
       std::error_code ec;
       require(fs::equivalent(given, o.bin / "mir-llc", ec) && !ec,
@@ -1566,15 +1605,30 @@ int mainImpl(int argc, char **argv) {
       files.push_back(arg.str());
   }
   require(o.command != "verify", "expected --mir-checks or --pr");
-  if (o.PR)
+  bool Review = o.command == "review";
+  require(o.BaseLLC.empty() == o.HeadLLC.empty() &&
+              (o.replay || o.PR || Review == !o.BaseLLC.empty()),
+          "review requires --base-llc and --head-llc");
+  require(o.BaseLLC.empty() || !o.forward, "review requires both directions");
+  if (Review) {
+    require(!files.empty() && files.size() <= 256,
+            "expected review inputs and both directions");
+    if (files.size() == 1 &&
+        llvm::all_of(files.front(), [](char C) { return isDigit(C); })) {
+      require(!StringRef(files.front()).getAsInteger(10, o.PR) && o.PR,
+              "expected a positive PR number");
+      files.clear();
+    }
+  }
+  if (o.PR || Review)
     require(o.run.empty() && o.pass.empty() && !o.Total,
-            "PR uses test RUN lines");
+            "compiler comparisons use test RUN lines");
   if (o.command == "expectation")
     require(o.run.empty() && o.pass.empty(),
             "MIR expectations use the source RUN");
   require(!o.Total || !o.diffOnly, "--total requires proof mode");
   o.sources = files;
-  require((o.command == "pass" && !files.empty()) ||
+  require(Review || (o.command == "pass" && !files.empty()) ||
               files.size() == (o.replay || o.PR      ? 0
                                : o.command == "diff" ? 2
                                                      : 1),

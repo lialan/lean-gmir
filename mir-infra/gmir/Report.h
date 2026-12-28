@@ -5,8 +5,10 @@ namespace mir {
 // follow the original gmir strict-ci contract.
 struct Verdict {
   unsigned proven = 0, refuted = 0, unknown = 0, unsupported = 0, skipped = 0;
+  unsigned Errors = 0;
   void add(const O &counts) {
     auto count = [&](StringRef k) { return counts.getInteger(k).value_or(0); };
+    Errors += count("COMPILATION_FAILURE");
     proven += count("PROVED");
     refuted += count("REFUTED");
     unknown += count("UNKNOWN");
@@ -14,6 +16,8 @@ struct Verdict {
     skipped += count("NO_GMIR_CHANGE") + count("GMIR_CHANGE");
   }
   int status() const {
+    if (Errors)
+      return 1;
     if (refuted)
       return 4;
     if (proven)
@@ -25,14 +29,17 @@ struct Verdict {
                                    "UNSUPPORTED", "REFUTED",    "UNKNOWN",
                                    "PARTIAL",     "EMPTY"};
     unsigned tried = proven + refuted + unknown;
-    return O{{"verdict", labels[status()]},
+    O Result{{"verdict", labels[status()]},
              {"proven", proven},
              {"refuted", refuted},
              {"unknown", unknown},
              {"unsupported", unsupported},
              {"skipped", skipped},
              {"attempted", tried},
-             {"discovered", tried + unsupported + skipped}};
+             {"discovered", tried + unsupported + skipped + Errors}};
+    if (Errors)
+      Result["errors"] = Errors;
+    return Result;
   }
 };
 } // namespace mir

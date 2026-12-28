@@ -77,95 +77,115 @@ static bool word(StringRef s) {
 
 // lit quotes comma-separated pipelines. Strip only a matched pair around
 // the complete value and keep the original RUN for evidence and replay.
-static StringRef passArgument(ArrayRef<StringRef> Parts, unsigned &Index) {
-  auto [Key, Value] = Parts[Index].split('=');
+static StringRef passArgument(ArrayRef<StringRef> Parts, unsigned &Index,
+                              StringRef &Value) {
+  auto [Key, Arg] = Parts[Index].split('=');
   if (Key != "-run-pass" && Key != "--run-pass" && Key != "-passes" &&
       Key != "--passes")
     return {};
+  Value = Arg;
   if (!Parts[Index].contains('=')) {
-    require(++Index < Parts.size(), "missing machine pass");
+    if (++Index >= Parts.size())
+      return "missing machine pass";
     Value = Parts[Index];
   }
   if (Value.starts_with("'") || Value.starts_with("\"")) {
     auto Quote = Value.take_front();
     Value = Value.drop_front();
-    require(Value.consume_back(Quote), "unterminated machine pass");
+    if (!Value.consume_back(Quote))
+      return "unterminated machine pass";
   }
-  require(word(Value), "invalid machine pass");
-  return Value;
+  if (!word(Value))
+    return "invalid machine pass";
+  return {};
 }
 
-Strings compilerArguments(StringRef Command, StringRef Pass, bool File) {
+// Batch comparisons must keep an unsupported RUN visible without discarding
+// its siblings. A capture request additionally requires an exact pass match.
+std::string parseCompilerArguments(StringRef Command, StringRef Pass, bool File,
+                                   Strings &Args) {
   SmallVector<StringRef> parts;
   SplitString(Command.split('|').first.trim(), parts, " \t");
-  require(!parts.empty() && parts.front() == "llc" && parts.size() < 64,
-          "expected llc RUN or --run");
-  Strings args;
+  if (parts.empty() || parts.front() != "llc" || parts.size() >= 64)
+    return "expected llc RUN or --run";
   bool run = false;
   bool Redirected = false;
   for (unsigned i = 1; i < parts.size(); ++i) {
     StringRef s = parts[i];
-    if (s == "%s" || s == "<")
+    if (s == "%s")
       continue;
+    if (s == "<") {
+      if (++i == parts.size() || parts[i] != "%s")
+        return "expected stdin from %s";
+      continue;
+    }
     // lit redirects diagnostics to a temporary file for FileCheck. Capture
     // already collects stderr privately. Never open a path from a RUN line.
     if (s.consume_front("2>")) {
       bool Merged = s == "&1";
       if (s.empty()) {
-        require(++i < parts.size(), "missing diagnostic destination");
+        if (++i >= parts.size())
+          return "missing diagnostic destination";
         s = parts[i];
       }
-      require(!Redirected && (Merged || s == "%t" || s == "%t.err"),
-              "unsupported diagnostic redirection");
+      if (Redirected || (!Merged && s != "%t" && s != "%t.err"))
+        return "unsupported diagnostic redirection";
       Redirected = true;
       continue;
     }
-    if (auto Value = passArgument(parts, i); !Value.empty()) {
-      require(File && !run && Value == Pass, "pass mismatch");
+    StringRef Value;
+    if (auto Error = passArgument(parts, i, Value); !Error.empty())
+      return Error.str();
+    if (!Value.empty()) {
+      if (!File || run || (!Pass.empty() && Value != Pass))
+        return "pass mismatch";
       auto Key = s.split('=').first;
-      if (Key.starts_with("--") && s.contains('='))
+      if (Key.starts_with("--"))
         Key = Key.drop_front();
-      args.push_back((Key + "=" + Value).str());
+      Args.push_back((Key + "=" + Value).str());
       run = true;
       continue;
     }
     if (s == "-o") {
-      require(++i < parts.size() && parts[i] == "-", "only -o - supported");
+      if (++i >= parts.size() || (parts[i] != "-" && parts[i] != "/dev/null"))
+        return "unsupported output destination";
       continue;
     }
     if (s.consume_front("--"))
       s = parts[i].drop_front();
-    if (s == "-mtriple" || s == "-mcpu" || s == "-mattr") {
-      require(++i < parts.size() && word(parts[i]) && !parts[i].contains('=') &&
-                  !parts[i].starts_with("-"),
-              "missing or invalid target option value");
-      args.push_back((s + "=" + parts[i]).str());
+    if (s == "-mtriple" || s == "-mcpu" || s == "-mattr" ||
+        s == "-stop-before" || s == "-stop-after") {
+      if (++i >= parts.size() || !word(parts[i]) || parts[i].contains('=') ||
+          parts[i].starts_with("-"))
+        return "missing or invalid target option value";
+      Args.push_back((s + "=" + parts[i]).str());
       continue;
     }
     if (s == "-verify-each" || s == "-regbankselect-fast" ||
         s == "-regbankselect-greedy" || s == "-amdgpu-mfma-vgpr-form=0" ||
         s == "-amdgpu-mfma-vgpr-form=1") {
-      args.push_back(s.str());
+      Args.push_back(s.str());
       continue;
     }
     if (s.consume_front("-pass-remarks-missed=")) {
-      if (s.consume_front("'"))
-        require(s.consume_back("'"), "unterminated remark filter");
-      require(s == "gisel" || s == "gisel*" || s == "gisel.*",
-              "unsupported remark filter");
-      args.push_back("-pass-remarks-missed=" + s.str());
+      if (s.consume_front("'") && !s.consume_back("'"))
+        return "unterminated remark filter";
+      if (s != "gisel" && s != "gisel*" && s != "gisel.*")
+        return "unsupported remark filter";
+      Args.push_back("-pass-remarks-missed=" + s.str());
       continue;
     }
-    require(word(s), "illegal token");
+    if (!word(s))
+      return "illegal token";
     auto [k, value] = s.split('=');
     if (k == "-amdgpupostlegalizercombiner-only-enable-rule") {
       // TableGen's string matcher is debug-only. The fixed LLVM pin maps
       // this AMDGPU postlegalizer rule to 361. Keep the name in the request
       // and the translated argv in NativeRun so both are checked on replay.
-      require(Pass == "amdgpu-postlegalizer-combiner" &&
-                  value == "simplify_demanded_bits",
-              "unsupported combiner rule");
-      args.push_back("-amdgpupostlegalizercombiner-only-enable-rule=361");
+      if (Pass != "amdgpu-postlegalizer-combiner" ||
+          value != "simplify_demanded_bits")
+        return "unsupported combiner rule";
+      Args.push_back("-amdgpupostlegalizercombiner-only-enable-rule=361");
       continue;
     } else {
       static const std::set<std::string> allowed = {
@@ -190,13 +210,20 @@ Strings compilerArguments(StringRef Command, StringRef Pass, bool File) {
           "-aarch64-enable-sink-fold",
           "-hoist-const-stores",
           "-sink-insts-to-avoid-spills"};
-      require(allowed.count(k.str()), "unsupported RUN option " + k);
+      if (!allowed.count(k.str()))
+        return ("unsupported RUN option " + k).str();
     }
-    args.push_back(s.str());
+    Args.push_back(s.str());
   }
-  if (File && !run)
-    args.push_back("-run-pass=" + Pass.str());
-  return args;
+  if (File && !run && !Pass.empty())
+    Args.push_back("-run-pass=" + Pass.str());
+  return {};
+}
+static Strings compilerArguments(StringRef Command, StringRef Pass, bool File) {
+  Strings Args;
+  auto Error = parseCompilerArguments(Command, Pass, File, Args);
+  require(Error.empty(), Error);
+  return Args;
 }
 std::vector<OfflineInput> offlineInputs(StringRef Manifest,
                                         const fs::path &Dir) {
@@ -329,11 +356,15 @@ V request(const Options &o) {
   if (file && pass.empty()) {
     SmallVector<StringRef> Parts;
     SplitString(StringRef(Command).split('|').first.trim(), Parts, " \t");
-    for (unsigned I = 1; I < Parts.size(); ++I)
-      if (auto Value = passArgument(Parts, I); !Value.empty()) {
+    for (unsigned I = 1; I < Parts.size(); ++I) {
+      StringRef Value;
+      auto Error = passArgument(Parts, I, Value);
+      require(Error.empty(), Error);
+      if (!Value.empty()) {
         pass = Value.str();
         break;
       }
+    }
   }
   require(diff || word(pass), "--pass required");
   require(!o.FileDiff || diff || o.source.extension() == ".ll",

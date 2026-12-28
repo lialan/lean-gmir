@@ -4,6 +4,7 @@
 set -eu
 root=$(cd "$(dirname "$0")" && pwd)
 gm=$PWD/.lake/build/bin/gmir
+llc=$PWD/.build/mir/mir-llc
 mkdir "$1"
 cd "$1"
 unset GMIR_MIR_ENGINE
@@ -23,10 +24,10 @@ commit() {
 }
 base=$(commit base)
 echo changed >repo/implementation.cpp
-sed 's/exchange_inputs/renamed/g; /CHECK-NEXT/s/G_ADD/G_SUB/' "$root/expectation.mir" >"repo/$path/change.mir"
+sed 's/exchange_inputs/renamed/g; s/regbankselect/reg-bank-select/; /CHECK-NEXT/s/G_ADD/G_SUB/' "$root/expectation.mir" >"repo/$path/change.mir"
 sed -i '1s/ -run-pass/ \\\n# RUN: -run-pass/' "repo/$path/change.mir"
 # Preserve valid sibling pipelines when another RUN is unsupported.
-sed -n '1s/ -run-pass/ -passes/p; 1s/FileCheck %s/FileCheck %s --unknown/p' "$root/expectation.mir" >>"repo/$path/change.mir"
+sed -n '1s/regbankselect/reg-bank-select/; 1s/ -run-pass/ -passes/p; 1s/FileCheck %s/FileCheck %s --unknown/p' "$root/expectation.mir" >>"repo/$path/change.mir"
 head=$(commit head)
 git -C repo checkout -q --detach "$base"
 echo unrelated >repo/separate
@@ -68,6 +69,11 @@ reject() {
   if "$gm" "$@" >out 2>err; then exit 1; fi
   grep -Fq "$reason" err
 }
+# Trusted builds compare compiler outputs independently of FileCheck text.
+"$gm" verify --pr 42 --base-llc "$llc" --head-llc "$llc" --output comparison >review
+grep -q '"format":"NativeReview/v1"' review
+grep -q '"NO_GMIR_CHANGE":3' review
+grep -Fq "\"main\":\"$main\"" review
 export count=3
 reject 'incomplete PR file list' verify --pr 43 --diff-only
 unset count
@@ -82,6 +88,8 @@ chmod +x gh
 "$gm" replay --strict --evidence evidence >accepted
 grep -q '"status":"ACCEPTED"' accepted
 grep -q '"libraryChecks":1' accepted
+"$gm" replay --strict --evidence comparison --base-llc "$llc" --head-llc "$llc" >accepted
+grep -q '"status":"ACCEPTED"' accepted
 sed 's/G_SUB/G_ADD/' evidence/run-0/input.mir >forged
 mv forged evidence/run-0/input.mir
 reject 'PR input differs' replay --strict --evidence evidence

@@ -223,7 +223,7 @@ def mainWith (hw : Hardware) (args : List String) : IO UInt32 := do
     unless e == "native" || e == "paired" do
       throw (IO.userError "GMIR_MIR_ENGINE must be native or paired")
   let nativeCommand := ["pass", "diff", "offline", "analyze", "check", "eval", "prove",
-    "export-lean", "replay", "verify"].contains cmd
+    "export-lean", "replay", "verify", "review"].contains cmd
   let nativeOnly := (cmd == "verify" && args.contains "--mir-checks") ||
     (["pass", "diff", "offline"].contains cmd && args.contains "--capture")
   if nativeOnly || (engine != some "paired" && nativeCommand) then

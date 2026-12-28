@@ -16,7 +16,7 @@ std::vector<OfflineInput> offlineInputs(StringRef Manifest,
                                         const fs::path &Dir);
 struct Options {
   fs::path bin, root, out, tmp, source, other;
-  fs::path Delta;
+  fs::path Delta, BaseLLC, HeadLLC;
   unsigned PR = 0;
   std::string Comparison, SourceStop, Stop;
   A Completed[2];
@@ -39,15 +39,16 @@ void save(fs::path path, StringRef text);
 int execute(Strings args, fs::path output, fs::path input = {},
             unsigned timeout = 180);
 Strings commands(StringRef Text, unsigned *RunCount = nullptr);
-Strings compilerArguments(StringRef Run, StringRef Pass, bool File);
+std::string parseCompilerArguments(StringRef Run, StringRef Pass, bool File,
+                                   Strings &Args);
 int runCommand(const Strings &Args, fs::path Output, fs::path Input,
                unsigned Timeout, fs::path Log, std::string &Error);
 StringRef parseExpectation(StringRef Run, Strings &Args, Strings &Prefixes,
                            bool *Selects = nullptr);
 Strings prepareExpectation(const Options &Opt, StringRef Run,
                            Strings &FileCheckArgs);
-V preparePullRequest(const Options &Opt, const O *Saved,
-                     std::vector<Options> &Jobs);
+V prepareComparison(const Options &Opt, const O *Saved,
+                    std::vector<Options> &Jobs);
 V request(const Options &opt);
 Run capture(const Options &opt, const O &req);
 } // namespace mir
