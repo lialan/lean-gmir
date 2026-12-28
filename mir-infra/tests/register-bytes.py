@@ -10,6 +10,8 @@ root = Path(__file__).resolve().parents[2]
 source = root / ".build/llvm/src/llvm/test/CodeGen/AArch64/GlobalISel/select-unmerge.mir"
 models = Path("register-models")
 evidence = Path("register-pass")
+expected = Path("register-expected")
+corrupt = Path("register-corrupt")
 
 
 def run(*args, code=0):
@@ -26,9 +28,10 @@ def check_pass():
                  "--output", evidence)
     rows = report["runs"][0]["functions"]
     assert len(rows) == 15
-    # This return reads D0 after a write to B0. The high bytes are unmodelled.
-    alias = rows.pop("test_v8s8_unmerge")
-    assert alias["status"] == "UNSUPPORTED" and "claim" not in alias
+    alias = rows["test_v8s8_unmerge"]
+    assert alias["returns"] == ["D0"]
+    assert alias["observations"]["physicalWrites"] == [f"B{i}" for i in range(8)]
+    assert "byteRefinesWithReturn 64" in (evidence / alias["claim"]).read_text()
     for row in rows.values():
         assert row["status"] == "PROVED" and row["scope"] == "Function", row
         assert row["pairCheck"] == "pass" and row["direction"] == "new_refines_old"
@@ -37,6 +40,34 @@ def check_pass():
     split = rows["test_vecsplit_2v2s32_v4s32"]
     assert split["returns"] == ["D0"]
     assert split["observations"]["physicalWrites"] == ["D0", "D1"]
+
+
+def check_expectation():
+    report = run("verify", "--mir-checks", source, "--output", expected)
+    assert report["runs"][0]["fileCheck"] == "passed"
+    assert report["counts"] == {"PROVED": 15}
+    assert (expected / "input.mir").read_bytes() == source.read_bytes()
+    # Exercise both a missing selected property and an explicit false value.
+    text = source.read_text()
+    first = text.split("\n...", 1)[0] + "\n...\n"
+    wide = next(body for body in text.split("\n---\n") if "test_v8s8_unmerge" in body)
+    wrong = Path("corrupt-lane.mir")
+    wrong.write_text(first.replace("test_v2s64_unmerge", "swapped")
+                     .replace("legalized:", "selected: false\nlegalized:")
+                     .replace("DUPi64 [[COPY]], 1", "DUPi64 [[COPY]], 0")
+                     + "---\n" + wide.replace("test_v8s8_unmerge", "alias")
+                     .replace("DUPi8 [[INSERT_SUBREG]], 1", "DUPi8 [[INSERT_SUBREG]], 0"))
+    report = run("verify", "--mir-checks", wrong, "--strict-ci", "--output", corrupt, code=4)
+    assert report["runs"][0]["fileCheck"] == "passed"
+    assert report["counts"] == {"REFUTED": 2}
+    alias = report["runs"][0]["functions"]["alias"]
+    assert alias["returns"] == ["D0"] and alias["scope"] == "Function"
+    assert alias["witness"][1] == {"first": 1, "second": 1, "expected": 0, "actual": 1}
+    row = report["runs"][0]["functions"]["swapped"]
+    assert row["comparison"] == "expected_mir_refines_input"
+    assert row["status"] == "REFUTED" and row["scope"] == "Function"
+    assert row["witness"][0]["inputByte"] == 0
+    assert row["witness"][1] == {"first": 8, "second": 8, "expected": 0, "actual": 1}
 
 
 def check_models():
@@ -92,6 +123,9 @@ liveins: $d0
     rows = report["results"]
     assert all(r["replay"] == "ACCEPTED" for r in rows)
     assert [r["scope"] for r in rows] == ["Rewrite"] * 5 + ["ValueSlice"] * 2
+    for side in ("forward", "reverse"):
+        assert rows[0][side]["returns"] == ["W0"]
+        assert rows[1][side]["returns"] == ["W0", "W1", "W2", "W3"]
     for row in rows[5:]:
         for key in ("forward", "reverse"):
             assert row[key]["scope"] == "ValueSlice" and not row[key]["returns"]
@@ -122,14 +156,25 @@ def replay(row):
 
 
 if sys.argv[1] == "prove":
-    with ThreadPoolExecutor(max_workers=2) as pool:
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        checks = pool.submit(check_expectation)
         job = pool.submit(check_pass)
         check_models()
         job.result()
+        checks.result()
+    for index in range(15):
+        binding = f"binding-{index}.json"
+        assert (expected / binding).read_bytes() == (evidence / binding).read_bytes()
 else:
     rows = json.loads((models / "report.json").read_bytes())["results"]
     with ThreadPoolExecutor(max_workers=4) as pool:
-        job = pool.submit(run, "replay", "--strict", "--evidence", evidence)
+        jobs = [pool.submit(run, "replay", "--strict", "--evidence", path)
+                for path in (evidence, expected, corrupt)]
         list(pool.map(replay, rows))
-        result = job.result()
-        assert result["status"] == "ACCEPTED" and result["libraryChecks"] == 1
+        for job in jobs:
+            result = job.result()
+            assert result["status"] == "ACCEPTED" and result["libraryChecks"] == 1
+    endpoint = corrupt / "right.mir"
+    endpoint.write_text(endpoint.read_text().replace("selected: true", "selected: false"))
+    error = run("replay", "--strict", "--evidence", corrupt, code=2)
+    assert "FileCheck endpoint replay mismatch" in error, error

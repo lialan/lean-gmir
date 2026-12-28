@@ -136,7 +136,8 @@ static A expectedBody(StringRef Name, const A &Lines, const Strings &Prefixes) {
 
 // Parse only literal options. Rebuild both argv lists without a shell.
 // PR discovery records unsupported siblings before dispatching valid tests.
-StringRef parseExpectation(StringRef Run, Strings &Args, Strings &Prefixes) {
+StringRef parseExpectation(StringRef Run, Strings &Args, Strings &Prefixes,
+                           bool *Selects) {
   auto [Left, Right] = Run.split('|');
   SmallVector<StringRef> Tokens;
   Right.trim().split(Tokens, ' ', -1, false);
@@ -215,6 +216,8 @@ StringRef parseExpectation(StringRef Run, Strings &Args, Strings &Prefixes) {
       if (Pass)
         return "multiple pass lists";
       Pass = true;
+      if (Selects)
+        *Selects = Value == "instruction-select";
     } else {
       if (Key != "-mtriple" && Key != "-mcpu" && Key != "-mattr")
         return "unsupported MIR expectation option";
@@ -238,16 +241,28 @@ Strings prepareExpectation(const Options &Opt, StringRef Run,
       readFile((Opt.replay ? Opt.out / "input.mir" : Opt.source).native());
   save(Input, Text);
   Strings Args, Prefixes;
-  auto Error = parseExpectation(Run, Args, Prefixes);
+  bool Selects = false;
+  auto Error = parseExpectation(Run, Args, Prefixes, &Selects);
   require(Error.empty(), Error);
   for (const auto &Prefix : Prefixes)
     FileCheckArgs.push_back("--check-prefix=" + Prefix);
   auto File = loadMIRFile(Input.native(), "input");
   auto &Functions = *File.getAsObject()->getObject("functions");
   require(!Functions.empty(), "no MIR functions");
-  for (auto &Entry : Functions) {
-    auto &Fields = *Entry.second.getAsObject();
-    Fields["body"] = expectedBody(Entry.first, array(Fields, "body"), Prefixes);
+  for (auto &Entry : *File.getAsObject()->getArray("order")) {
+    auto &Item = *Entry.getAsArray();
+    StringRef Name = *Item[0].getAsString();
+    auto &Fields = *Functions.getObject(Name);
+    Fields["body"] = expectedBody(Name, array(Fields, "body"), Prefixes);
+    if (Selects) {
+      // The captures name fresh vregs with inline classes. Input bank
+      // declarations refer to a different numbering before selection.
+      if (Fields.get("registers"))
+        Fields["registers"] = A{"registers: []\n"};
+      if (!Fields.get("selected"))
+        Item[1].getAsArray()->push_back("selected");
+      Fields["selected"] = A{"selected: true\n"};
+    }
   }
   auto Expected = renderMIRFile(File, Input.native());
   if (Opt.replay)

@@ -45,6 +45,13 @@ static std::string physical(unsigned Size, bool GP, unsigned Index) {
          utostr(Index);
 }
 
+static unsigned firstFPRWidth(StringRef Name) {
+  for (unsigned Size : {1u, 2u, 4u, 8u, 16u})
+    if (Name == physical(Size, false, 0))
+      return Size * 8;
+  return 0;
+}
+
 namespace {
 // A bank-transfer claim compares the low result only. The
 // instruction and operand order must match before applying the shared
@@ -148,6 +155,7 @@ struct Block {
   std::map<unsigned, Bytes> Values;
   A Inputs, Writes, Returns, Result, Outputs;
   int NextInput = 1, NextChoice = -1;
+  unsigned WiderReturnBits = 0;
 
   bool registers(const O &Facts, bool Machine) {
     for (const auto &Item : array(Facts, "vregs")) {
@@ -291,10 +299,21 @@ struct Block {
             Ops.size() > Writes.size())
           return false;
         for (auto [J, Operand] : llvm::enumerate(Ops)) {
-          if (!obj(Operand).getString("phys") ||
-              field(obj(Operand), "phys") != Writes[J])
+          auto Name = obj(Operand).getString("phys");
+          if (!Name)
             return false;
-          Returns.push_back(Writes[J]);
+          if (*Name != Writes[J]) {
+            // A wider live-in can also be returned after a narrow write.
+            // Both sides must execute the same physical COPY sequence.
+            // Leave the effect on the other bits to the common suffix.
+            if (Ops.size() != 1 || Operation || *Name != Inputs.front())
+              return false;
+            unsigned Written = firstFPRWidth(*Writes.front().getAsString());
+            WiderReturnBits = firstFPRWidth(*Name);
+            if (!Written || Written >= WiderReturnBits)
+              return false;
+          }
+          Returns.push_back(Name->str());
         }
         return true;
       }
@@ -526,6 +545,8 @@ std::optional<O> bindRegisterBytes(const O &Old, const O &New, bool Reverse,
   O Dag{{"model", "registerBytes"},
         {"source", std::move(L.Result)},
         {"target", std::move(R.Result)}};
+  if (L.WiderReturnBits)
+    Dag["widerReturnBits"] = L.WiderReturnBits;
   // Each source choice has to match every occurrence. Two distinct
   // target bytes can be separated with one nonzero input or choice.
   const auto &Source = array(Dag, "source"), &Target = array(Dag, "target");
@@ -594,6 +615,9 @@ void emitRegisterBytes(raw_ostream &OS, const O &Dag) {
   const auto *Witness = Dag.getArray("witness");
   OS << "theorem verified : " << (Witness ? "¬" : "")
      << "Selection.byteRefines";
+  auto Width = Dag.getInteger("widerReturnBits");
+  if (Width)
+    OS << "WithReturn " << *Width;
   for (auto *List : {&Source, &Target}) {
     OS << " [";
     interleaveComma(*List, OS,
@@ -602,6 +626,8 @@ void emitRegisterBytes(raw_ostream &OS, const O &Dag) {
   }
   OS << " := by\n";
   if (!Witness) {
+    if (Width)
+      OS << "  apply Selection.throughReturn\n";
     OS << "  refine Selection.substituteBytes _ _ (fun i => ";
     std::set<int> Seen;
     for (auto [I, Item] : llvm::enumerate(Source)) {
@@ -624,6 +650,8 @@ void emitRegisterBytes(raw_ostream &OS, const O &Dag) {
       OS << " (fun _ => 0)";
   }
   unsigned I = num(Conflict, "first"), J = num(Conflict, "second");
+  if (Width)
+    OS << "\n  replace eq := eq.1";
   OS << "\n  have h1 := congrArg (fun xs => xs[" << I << "]?) eq\n";
   if (I != J)
     OS << "  have h2 := congrArg (fun xs => xs[" << J

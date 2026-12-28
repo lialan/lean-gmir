@@ -179,4 +179,24 @@ theorem substituteBytes (src dst : List RegisterByte) (pick : Nat → RegisterBy
         dst.map (RegisterByte.read input target)) :
     byteRefines src dst := fun input target => ⟨_, h input target⟩
 
+/-- When a narrow physical COPY is followed by a wider return, the
+    untouched bits can depend on the incoming register state. Quantify
+    over the entire common writeback and return relation, including any
+    choices about those bits. Every physical write remains observable. -/
+def byteRefinesWithReturn (width : Nat) (src dst : List RegisterByte) : Prop :=
+  ∀ input target, ∃ source,
+    let before := src.map (RegisterByte.read input source)
+    let after := dst.map (RegisterByte.read input target)
+    before = after ∧
+      ∀ finish : List (BitVec 8) → BitVec width → Prop, ∀ result,
+        finish after result → finish before result
+
+theorem throughReturn (width : Nat) (src dst : List RegisterByte)
+    (h : byteRefines src dst) : byteRefinesWithReturn width src dst := by
+  intro input target
+  obtain ⟨source, eq⟩ := h input target
+  refine ⟨source, eq, ?_⟩
+  intro finish result hresult
+  exact eq.symm ▸ hresult
+
 end GMIR.Selection
