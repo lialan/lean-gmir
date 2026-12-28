@@ -120,6 +120,43 @@ ret %r
         assert run("check", bad, code=3)["status"] == "UNSUPPORTED"
 
 
+def amdgpu_inputs():
+    lane = (examples / "readanylane.mir").read_text()
+    packed = (examples / "packed-fp8.mir").read_text()
+    path = Path("amdgpu.mir")
+    path.write_text(lane.replace("%x", "%src"))
+    assert run("check", path)["dag"]["guard"] == ["uniform", 0]
+    for fmt in ("fp8", "bf8"):
+        for sel in (0, 1, -1):
+            for old in (0, -1):
+                mask = 65535 if bool(sel) != bool(old) else -65536
+                text = packed.replace("fp8", fmt).replace("i32 0, i32 0", f"i32 {old}, i32 {sel}")
+                if old:
+                    text = text.replace("G_AND", "G_OR").replace("G_OR %z, i32", "G_AND %z, i32")
+                path.write_text(text.replace("-65536", str(mask)))
+                assert run("check", path)["dag"]["model"] == "packedMask"
+    Path("packed-bf8.mir").write_text(path.read_text())
+    for text in (lane.replace("pre uniform(%x)\n", ""),
+                 lane.replace("uniform(%x)", "uniform(%y)"),
+                 lane.replace("readfirstlane", "readlane"),
+                 lane.replace("gfx1100", "gfx1101"),
+                 packed.replace("fp8", "bf8", 1),
+                 packed.replace("-65536", "-65535"),
+                 packed.replace("i32 0, i32 0", "i32 0, i32 1"),
+                 packed.replace("i32 0, i32 0", "i32 0, i32 2"),
+                 packed.replace("%x, %y", "%y, %x", 1),
+                 packed.replace("%x:_(f32)", "%x:_(i32)")):
+        path.write_text(text)
+        assert run("check", path, code=3)["status"] == "UNSUPPORTED"
+
+
+amdgpu_terms = {
+    "readanylane": "Legalizer.readFirstUniform",
+    "packed-fp8": "AMDGPU.packedMask false false",
+    "packed-bf8": "AMDGPU.packedMask true true",
+}
+
+
 def bfloat_inputs():
     generic = (examples / "bf16-add.mir").read_text()
     arm = (examples / "bf16-aarch64.mir").read_text()
@@ -404,6 +441,7 @@ if sys.argv[1] == "prove":
     import_tracking()
     check_inputs()
     rotate_inputs()
+    amdgpu_inputs()
     bfloat_inputs()
     half_inputs()
     fixed_inputs()
@@ -438,7 +476,7 @@ if sys.argv[1] == "prove":
 def check_case(case):
     name, slot, witness = case
     source = Path(name + ".mir")
-    if name not in ("ui32-bf16", "truncate-rotl", "small-quotient", "signed-clamp", "unsigned-clamp", "zero-expanded",
+    if name not in ("packed-bf8", "ui32-bf16", "truncate-rotl", "small-quotient", "signed-clamp", "unsigned-clamp", "zero-expanded",
                     "added", "bad-mask", "changed", "reverse", "mixed-nan", "merged", "wrong-sign",
                     "guard", "dynamic", "flipped", "pack", "swapped", "tracked", "wrong-byte",
                     "bad-exp", "bad-scale", "bad-slot", "wrong-lane", "split-choice"):
@@ -464,6 +502,8 @@ def check_case(case):
     if name in ("pack-bf16", "pack-f16"):
         term = "HalfPack.three" if name == "pack-bf16" else "HalfPack.five"
         assert term in json.loads(cert.read_bytes())["claim"]
+    if name in amdgpu_terms:
+        assert amdgpu_terms[name] in json.loads(cert.read_bytes())["claim"]
     if name in bfloat_terms:
         assert bfloat_terms[name] in json.loads(cert.read_bytes())["claim"]
     if name == "split-choice":
@@ -476,6 +516,7 @@ def check_case(case):
 
 
 cases = [
+    *((name, None, None) for name in amdgpu_terms),
     *((name, None, None) for name in bfloat_terms),
     ("pack-bf16", None, None),
     ("pack-f16", None, None),
@@ -538,6 +579,9 @@ cases = [
 with ThreadPoolExecutor(max_workers=5) as pool:
     list(pool.map(check_case, cases))
 if sys.argv[1] == "replay":
+    tamper(Path("readanylane.cert"), ["binding", "dag", "guard"], ["true"])
+    tamper(Path("packed-fp8.cert"), ["binding", "dag", "nodes", 1, 2, 3, 2], "00000001")
+    tamper(Path("packed-bf8.cert"), ["claim"], json.loads(Path("packed-fp8.cert").read_bytes())["claim"])
     tamper(Path("bf16-add.cert"), ["binding", "dag", "guard"], ["true"])
     tamper(Path("bf16-aarch64.cert"), ["binding", "dag", "model"], "quietPayload")
     tamper(Path("si64-bf16.cert"), ["claim"], json.loads(Path("ui64-bf16.cert").read_bytes())["claim"])

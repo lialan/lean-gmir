@@ -15,6 +15,7 @@
 #include "llvm/ADT/StringSwitch.h"
 #include "llvm/CodeGen/MachineInstr.h"
 #include "llvm/IR/InstrTypes.h"
+#include "llvm/IR/IntrinsicsAMDGPU.h"
 #include "llvm/Support/Endian.h"
 
 namespace mir {
@@ -1238,9 +1239,11 @@ static A lowerRewrite(const O &Function, const RewriteSide &Side,
     const auto &MI = obj(Item);
     const auto &Defs = array(MI, "defs");
     auto Op = str(MI, "opcode");
+    bool LaneRead = GFX1100 && Op == "G_INTRINSIC_CONVERGENT";
     require(!Defs.empty() && !flag(MI, "load") && !flag(MI, "store") &&
-                !flag(MI, "sideEffects") && !flag(MI, "convergent") &&
-                !flag(MI, "bundlePred") && !flag(MI, "bundleSucc"),
+                !flag(MI, "sideEffects") &&
+                flag(MI, "convergent") == LaneRead && !flag(MI, "bundlePred") &&
+                !flag(MI, "bundleSucc"),
             "unsupported rewrite effect " + Op);
     A Widths, Args, Groups;
     auto Result =
@@ -1287,7 +1290,8 @@ static A lowerRewrite(const O &Function, const RewriteSide &Side,
       } else {
         require((Op == "G_SHUFFLE_VECTOR" && MO.getArray("shuffleMask") &&
                  num(MO, "operand") == 3 && !num(MO, "targetFlags")) ||
-                    (Op == "G_INTRINSIC" && MO.getString("intrinsic") &&
+                    ((Op == "G_INTRINSIC" || LaneRead) &&
+                     MO.getString("intrinsic") &&
                      MO.getInteger("intrinsicID") && !num(MO, "targetFlags") &&
                      num(MO, "operand") == 1) ||
                     (Op == "G_CONSTANT" && MO.getString("bits")) ||
@@ -1477,6 +1481,20 @@ static A lowerRewrite(const O &Function, const RewriteSide &Side,
       Ref = A{"lit", Widths[0],
               hexBits(APInt(integer(Widths[0]), str(obj(Operands[1]), "bits"),
                             16))};
+    } else if (LaneRead || Op == "G_AMDGPU_READANYLANE") {
+      if (!GFX1100 || Defs.size() != 1 || num(MI, "flags") || Out != "i32" ||
+          ArgTypes.size() != 1 || ArgTypes.front() != "i32" ||
+          Operands.size() != (LaneRead ? 3 : 2))
+        unsupportedRewrite("invalid lane read");
+      if (LaneRead && (obj(Operands[1]).getInteger("intrinsicID") !=
+                           Intrinsic::amdgcn_readfirstlane ||
+                       obj(Operands[1]).getString("intrinsic") !=
+                           "llvm.amdgcn.readfirstlane"))
+        unsupportedRewrite("unsupported convergent intrinsic");
+      Ref = appendScalar(
+          Nodes,
+          LaneRead ? "G_INTRINSIC_CONVERGENT:llvm.amdgcn.readfirstlane" : Op,
+          Widths, Args);
     } else if (Op == "G_INTRINSIC" && scalarOp(MI) == "G_ORC_B") {
       require(
           !GFX1100 && Defs.size() == 1 && Args.size() == 1 &&
@@ -1494,6 +1512,11 @@ static A lowerRewrite(const O &Function, const RewriteSide &Side,
       // MIRParser resolves the intrinsic ID. The hook records LLVM's base
       // name for that ID. AMDGCN.decode checks the overload and signature.
       auto Name = str(obj(Operands[1]), "intrinsic");
+      if ((Name == "llvm.amdgcn.cvt.pk.fp8.f32" ||
+           Name == "llvm.amdgcn.cvt.pk.bf8.f32") &&
+          (Out != "i32" ||
+           ArgTypes != ArrayRef<StringRef>({"f32", "f32", "i32", "i32"})))
+        unsupportedRewrite("invalid packed conversion signature");
       if (!ArgTypes.empty() && rewriteWidth(ArgTypes.front()) == 16)
         require(ArgTypes.front() == "f16", "ambiguous intrinsic format");
       Ref = appendScalar(
@@ -1979,8 +2002,16 @@ O bindRewrite(const Options &Opt, StringRef Text, bool Reverse) {
         unsupportedRewrite("invalid bfloat payload premise");
       Guard = A{"quietpayload", 0, 1};
     }
-  } else
+  } else if (GFX1100 && Rule.Conditions.size() == 1 &&
+             Rule.Conditions.front().starts_with("uniform(")) {
+    auto Argument = Rule.Conditions.front().drop_front(8);
+    if (!Argument.consume_back(")") || Rule.Inputs.size() != 1 ||
+        Argument.trim() != Rule.Inputs.front())
+      unsupportedRewrite("expected uniform input");
+    Guard = A{"uniform", 0};
+  } else {
     Guard = rewriteGuard(Rule);
+  }
   auto Path = Opt.tmp / "sides";
   bool AMD = GFX1100 || StringRef(Expanded).contains("G_AMDGPU_");
   for (auto &Side : Rule.Sides)
@@ -2035,6 +2066,27 @@ O bindRewrite(const Options &Opt, StringRef Text, bool Reverse) {
   require(array(obj(Dag), "nodes").size() <= 64, "rewrite node limit");
   (*Dag.getAsObject())["guard"] = std::move(Guard);
   O Binding{{"dag", std::move(Dag)}, {"inputs", std::move(Names)}};
+  bool Lane = false, Packed = false;
+  for (const auto &Node : Nodes) {
+    auto Code = *arr(Node)[0].getAsString();
+    Lane |= Code == "G_INTRINSIC_CONVERGENT:llvm.amdgcn.readfirstlane" ||
+            Code == "G_AMDGPU_READANYLANE";
+    Packed |= Code.ends_with(":llvm.amdgcn.cvt.pk.fp8.f32") ||
+              Code.ends_with(":llvm.amdgcn.cvt.pk.bf8.f32");
+  }
+  if (Lane || Packed) {
+    if (!GFX1100 || Reverse || Vector || Buffer || BFloatResult ||
+        !PointerInputs.empty() || !PointerOutputs.empty() ||
+        Graph.seen.size() != Nodes.size())
+      unsupportedRewrite("expected a forward scalar AMDGPU rewrite");
+    auto &Closed = *Binding.getObject("dag");
+    Closed["model"] = Lane ? "readFirstUniform" : "packedMask";
+    Binding["target"] = Rule.Target.str();
+    closedRewriteTerm(Closed);
+    return Binding;
+  }
+  if (arr(field(object(Binding, "dag"), "guard"))[0] == "uniform")
+    unsupportedRewrite("uniformity requires a lane read");
   if (BFloatResult) {
     if (Graph.seen.size() != Nodes.size())
       unsupportedRewrite("unused bfloat operation");

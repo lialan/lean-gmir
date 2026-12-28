@@ -181,7 +181,62 @@ static std::string binaryBFloatTerm(const O &Dag) {
   unsupportedRewrite("invalid bfloat binary rounding or payload premise");
 }
 
+// Uniformity is an explicit premise over active lanes. The theorem is
+// quantified over the wave width, active mask and selected active lane.
+static std::string uniformLaneTerm(const O &Dag) {
+  A Nodes;
+  V X = A{"in", 0, 32};
+  auto First = appendScalar(
+      Nodes, "G_INTRINSIC_CONVERGENT:llvm.amdgcn.readfirstlane", A{32}, A{X});
+  auto Any = appendScalar(Nodes, "G_AMDGPU_READANYLANE", A{32}, A{X});
+  auto Expected = Canonical{Nodes}.dag(A{32}, A{V(A{First, Any})});
+  (*Expected.getAsObject())["model"] = "readFirstUniform";
+  (*Expected.getAsObject())["guard"] = A{"uniform", 0};
+  if (Expected != V(O(Dag)))
+    unsupportedRewrite("expected uniform active lanes and matching reads");
+  return "Legalizer.readFirstUniform";
+}
+
+// The converted bytes are arbitrary. Both sides must use the same
+// conversion, including the preserved word and the destination selector.
+static std::string packedMaskTerm(const O &Dag) {
+  for (StringRef Format : {"fp8", "bf8"}) {
+    for (unsigned Select : {0u, 1u, ~0u}) {
+      for (bool Ones : {false, true}) {
+        bool High = Select != 0;
+        A Nodes;
+        auto Lit = [](unsigned N) {
+          return V(A{"lit", 32, hexBits(APInt(32, N))});
+        };
+        V X = A{"in", 0, 32}, Y = A{"in", 1, 32}, Z = A{"in", 2, 32};
+        auto Code = ("G_INTRINSIC:amdgcn-amd-amdhsa:gfx1100:ieee-preserve:llvm."
+                     "amdgcn.cvt.pk." +
+                     Format + ".f32")
+                        .str();
+        auto Packed = appendScalar(Nodes, Code, A{32},
+                                   A{X, Y, Lit(Ones ? ~0u : 0u), Lit(Select)});
+        StringRef Outer = Ones ? "G_OR" : "G_AND";
+        unsigned Mask = High ? 0xffff : 0xffff0000;
+        auto Changed = appendScalar(Nodes, Ones ? "G_AND" : "G_OR", A{32},
+                                    A{Z, Lit(Ones ? ~Mask : Mask)});
+        auto Source = appendScalar(Nodes, Outer, A{32}, A{Changed, Packed});
+        auto Target = appendScalar(Nodes, Outer, A{32}, A{Z, Packed});
+        auto Expected =
+            Canonical{Nodes}.dag(A{32, 32, 32}, A{V(A{Source, Target})});
+        (*Expected.getAsObject())["model"] = "packedMask";
+        if (Expected == V(O(Dag)))
+          return formatv("AMDGPU.packedMask {0} {1}", High, Ones);
+      }
+    }
+  }
+  unsupportedRewrite("inconsistent packed conversion or word mask");
+}
+
 std::string closedRewriteTerm(const O &Dag) {
+  if (Dag.getString("model") == "readFirstUniform")
+    return uniformLaneTerm(Dag);
+  if (Dag.getString("model") == "packedMask")
+    return packedMaskTerm(Dag);
   if (Dag.getString("model") == "roundToOdd32" ||
       Dag.getString("model") == "roundToOdd64")
     return integerBFloatTerm(Dag);
