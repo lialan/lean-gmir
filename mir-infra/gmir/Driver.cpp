@@ -117,6 +117,11 @@ struct Session {
     auto expected =
         recorded ? readFile((opt.out / name).native()) : std::string();
     bool Specialized = binding.getString("frexp") == "source-specialization";
+    if (reverse && binding.get("sourceNumberChoices")) {
+      require(!recorded, "cannot replay a specialized target minnum");
+      row["reason"] = "unconstrained target minnum results";
+      return "UNKNOWN";
+    }
     if (Specialized && reverse) {
       require(!recorded, "cannot replay a specialized target frexp");
       row["reason"] = "unconstrained target frexp results";
@@ -829,6 +834,7 @@ struct Session {
       else if (o.Total &&
                (kind == "Selected" || kind == "Memory" || kind == "Choice" ||
                 obj(binding).getObject("wave") ||
+                obj(binding).get("sourceNumberChoices") ||
                 obj(binding).getString("frexp") == "source-specialization")) {
         status = "UNSUPPORTED";
         row["reason"] = "totality requires a deterministic scalar program";
@@ -959,7 +965,8 @@ struct Session {
             reverse["dag"] = O(*Back);
             reverse["reverseDag"] = O(dag);
           }
-          for (const auto *Key : {"wave", "ldsSize", "workitemX", "frexp"})
+          for (const auto *Key :
+               {"wave", "ldsSize", "workitemX", "frexp", "sourceNumberChoices"})
             if (const auto *Context = b.get(Key))
               reverse[Key] = *Context;
           auto &programs = array(b, "programs");

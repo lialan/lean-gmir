@@ -137,6 +137,12 @@ static A project(const Graph &old, const Graph &now, const O &plan,
         }
         auto &src = arr(source);
         auto &Op = graph.nodes[i].op;
+        // A cut may abstract away a bound's literal or NaN contract.
+        // Keep these comparisons in the complete program obligation.
+        if (isFPBound(Op) || Op == "G_FCANONICALIZE") {
+          ok = false;
+          break;
+        }
         bool Cast = Op == "G_INTTOPTR" || Op == "G_PTRTOINT";
         if (Op == "G_BUILD_VECTOR" && src[0] == "lanes") {
           A Lanes;

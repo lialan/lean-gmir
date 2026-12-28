@@ -5,6 +5,29 @@
 #include "llvm/IR/IntrinsicsAMDGPU.h"
 #include "llvm/IR/IntrinsicsRISCV.h"
 namespace mir {
+unsigned positiveNormal(unsigned Width, const V &Arg) {
+  const auto &Ref = arr(Arg);
+  unsigned Bits;
+  if ((Width != 32 && Width != 16) || Ref[0] != "lit" || Ref[1] != Width ||
+      Ref[2].getAsString()->getAsInteger(16, Bits))
+    return 0;
+  unsigned Exponent = Bits >> (Width == 32 ? 23 : 10);
+  return Exponent && Exponent < (Width == 32 ? 255u : 31u) ? Bits : 0;
+}
+
+// With a positive normal bound, signed integer order agrees with FP
+// order for this comparison, including both zeros and negative inputs.
+// The caller separately discharges the NaN and denormal requirements.
+bool validFPBound(StringRef Op, unsigned Width, const A &Args) {
+  if (Op != "G_AMDGPU_FMED3")
+    return Args.size() == 2 &&
+           (positiveNormal(Width, Args[0]) || positiveNormal(Width, Args[1]));
+  if (Args.size() != 3)
+    return false;
+  unsigned Low = positiveNormal(Width, Args[1]);
+  return Low && Low <= positiveNormal(Width, Args[2]);
+}
+
 StringRef countKind(StringRef Op) {
   return StringSwitch<StringRef>(Op)
       .Case("G_CTPOP", "population")
@@ -35,6 +58,17 @@ std::string scalarOp(const Graph &G, unsigned I) {
         return FrexpPrefix.str() + "exp";
     }
   }
+  if (isFPBound(Op) && Op != "G_AMDGPU_FMED3")
+    for (const auto &Input : G.nodes[I].inputs) {
+      if (Input.def >= G.nodes.size())
+        continue;
+      auto &Producer = G.nodes[Input.def];
+      const auto &Args = array(G.mi(Input.def), "operands");
+      if (Producer.op == "G_FCANONICALIZE" ||
+          (Producer.op == "COPY" && Args.size() == 2 &&
+           obj(Args[1]).get("phys")))
+        return Op + (Input.operand == 1 ? "!number0" : "!number1");
+    }
   return Op == "G_PTR_ADD" ? "G_ADD" : Op;
 }
 std::string scalarOp(const O &MI) {
@@ -71,8 +105,8 @@ std::string scalarOp(const O &MI) {
       return {};
     return Op + ":" + std::to_string(Width);
   }
-  if (Flags == MachineInstr::FmNoNans &&
-      (Op == "G_FABS" || Op == "G_FNEG" || Op == "G_FCOPYSIGN"))
+  if (Flags == MachineInstr::FmNoNans && (Op == "G_FABS" || Op == "G_FNEG" ||
+                                          Op == "G_FCOPYSIGN" || isFPBound(Op)))
     return Op + "!nnan";
   // Legalization propagates fast-math flags onto integer bit operations.
   // An integer OR has no floating arguments or result. Keep disjoint.
@@ -155,41 +189,61 @@ V appendScalar(A &nodes, StringRef tagged, const A &widths, const A &args) {
     auto Valid = push("G_ICMP:eq", A{1}, A{args[0], std::move(Back)});
     return push("require", A(widths), A{std::move(Valid), args[0]});
   }
-  auto value = push(op, A(widths), A(args));
+  V Result(nullptr);
+  if (op == "G_AMDGPU_FMED3") {
+    auto Upper = push("G_SMIN", A(widths), A{args[0], args[2]});
+    Result = push("G_SMAX", A(widths), A{Upper, args[1]});
+    if (flags.empty()) {
+      // The standalone Med3 model selects the lower bound for NaN.
+      auto Number = push("G_IS_FPCLASS:1020", A{1}, A{args[0]});
+      Result = push("G_SELECT", A(widths), A{Number, Result, args[1]});
+    }
+  } else if (isFPBound(op)) {
+    Result = push(op.starts_with("G_FMIN") ? "G_SMIN" : "G_SMAX", A(widths),
+                  A(args));
+  } else {
+    Result = push(op, A(widths), A(args));
+  }
+  // Select the number for a quiet NaN or a checked source choice.
+  if (flags == "number0" || flags == "number1") {
+    unsigned I = flags == "number1";
+    auto Number = push("G_IS_FPCLASS:1020", A{1}, A{args[I]});
+    return push("G_SELECT", A(widths), A{Number, Result, args[1 - I]});
+  }
   if (flags.empty())
-    return value;
+    return Result;
   if (op == "G_SHL" || op == "G_LSHR" || op == "G_ASHR") {
-    auto checked = value;
+    auto Checked = Result;
     for (char kind : flags) {
       auto inverse = kind == 'e' ? "G_SHL" : kind == 's' ? "G_ASHR" : "G_LSHR";
-      auto back = push(inverse, A(widths), A{value, args[1]});
-      auto cond = push("G_ICMP:eq", A{1}, A{back, args[0]});
-      checked = push("require", A(widths), A{cond, checked});
+      auto Back = push(inverse, A(widths), A{Result, args[1]});
+      auto Cond = push("G_ICMP:eq", A{1}, A{Back, args[0]});
+      Checked = push("require", A(widths), A{Cond, Checked});
     }
-    return checked;
+    return Checked;
   }
   if (isDivision(op)) {
     auto Rem = push(op == "G_SDIV" ? "G_SREM" : "G_UREM", A(widths), A(args));
     auto Zero =
         A{"lit", widths[0], std::string((integer(widths[0]) + 3) / 4, '0')};
     auto Exact = push("G_ICMP:eq", A{1}, A{Rem, std::move(Zero)});
-    return push("require", A(widths), A{Exact, value});
+    return push("require", A(widths), A{Exact, Result});
   }
   if (flags == "nnan") {
     // Sign operations preserve the magnitude operand's NaN status.
     // Mask 1020 includes every class except signaling and quiet NaNs.
     for (const auto &Arg : args) {
       auto Valid = push("G_IS_FPCLASS:1020", A{1}, A{Arg});
-      value = push("require", A(widths), A{Valid, value});
+      Result = push("require", A(widths), A{Valid, Result});
     }
-    return value;
+    return Result;
   }
   if (flags == "disjoint") {
     auto Common = push("G_AND", A(widths), A(args));
     auto Zero =
         A{"lit", widths[0], std::string((integer(widths[0]) + 3) / 4, '0')};
     auto Valid = push("G_ICMP:eq", A{1}, A{Common, std::move(Zero)});
-    return push("require", A(widths), A{Valid, value});
+    return push("require", A(widths), A{Valid, Result});
   }
   if (flags == "same") {
     auto &ref = arr(args[0]);
@@ -201,15 +255,15 @@ V appendScalar(A &nodes, StringRef tagged, const A &widths, const A &args) {
     auto bits = push("G_XOR", A{w}, A(args));
     auto cond = push("G_ICMP:sge", A{1},
                      A{bits, A{"lit", w, std::string((w + 3) / 4, '0')}});
-    return push("require", A(widths), A{cond, value});
+    return push("require", A(widths), A{cond, Result});
   }
   for (char kind : flags) {
     auto name =
         std::string(kind == 'u' ? "G_U" : "G_S") + op.drop_front(2).str() + "O";
     auto overflow = push(name, A{widths[0], 1}, A(args), 1);
     auto cond = push("G_ICMP:eq", A{1}, A{overflow, A{"lit", 1, "0"}});
-    value = push("require", A(widths), A{cond, value});
+    Result = push("require", A(widths), A{cond, Result});
   }
-  return value;
+  return Result;
 }
 } // namespace mir

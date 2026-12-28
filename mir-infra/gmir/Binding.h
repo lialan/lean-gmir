@@ -37,6 +37,12 @@ inline bool isFixedDivision(StringRef Op) {
 }
 std::string fixedDivisionTerm(const O &Dag);
 StringRef countKind(StringRef Op);
+inline bool isFPBound(StringRef Op) {
+  return Op == "G_FMINNUM" || Op == "G_FMAXNUM" || Op == "G_FMINNUM_IEEE" ||
+         Op == "G_FMAXNUM_IEEE" || Op == "G_AMDGPU_FMED3";
+}
+unsigned positiveNormal(unsigned Width, const V &Arg);
+bool validFPBound(StringRef Op, unsigned Width, const A &Args);
 bool hasPackedOutputs(const O &Dag);
 bool isModularSum(const A &Nodes);
 std::set<unsigned> referencedInputs(const O &Dag);

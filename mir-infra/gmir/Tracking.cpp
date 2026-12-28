@@ -482,6 +482,15 @@ static std::string expandLiterals(StringRef Text,
       // Returned literals carry raw bits and have no integer or FP kind.
       auto RegType = Return ? ("s" + Type.drop_front()).str() : Type.str();
       Result += Name + ":_(" + RegType + ") = G_CONSTANT " + Literal + "\n";
+      // LLVM checks the kind of typed FP operands. The standalone
+      // literal denotes an exact bit pattern, including NaN payloads.
+      if (isFPBound(Head.rsplit(' ').second)) {
+        require(W == 16 || W == 32, "unsupported floating bound width");
+        auto Cast = Name + "fp";
+        Result +=
+            Cast + ":_(f" + std::to_string(W) + ") = G_BITCAST " + Name + "\n";
+        Name = Cast;
+      }
       Body += Name;
     }
     Result += Body + "\n";
@@ -965,8 +974,8 @@ static A lowerVector(const O &MI, IntegerShape Result, const A &Widths,
       require(Op.starts_with("G_") && Op != "G_UBFX" && Op != "G_SBFX",
               "invalid vector opcode");
       if ((Op.starts_with("G_F") && Op != "G_FSHL" && Op != "G_FSHR") ||
-          Op == "G_ANYEXT" || Op == "G_INTRINSIC" || Op == "G_MERGE_VALUES" ||
-          Op == "G_UNMERGE_VALUES")
+          Op == "G_AMDGPU_FMED3" || Op == "G_ANYEXT" || Op == "G_INTRINSIC" ||
+          Op == "G_MERGE_VALUES" || Op == "G_UNMERGE_VALUES")
         unsupportedRewrite("unsupported vector operation");
     }
     for (unsigned K = 0; K < Count; ++K) {
@@ -1190,14 +1199,41 @@ struct FrozenLanes {
 };
 } // namespace
 
+// Standalone MIR lacks the machine mode. For an unflagged median the
+// signaling NaN case is immaterial only if the source observation is
+// already poison there. Follow strict min/max and nnan checks only.
+static bool checksNaN(const A &Nodes, const A &Source, const V &Input) {
+  if (Source.size() != 1 || arr(Input)[0] != "in")
+    return false;
+  const V *Ref = &Source.front();
+  while (arr(*Ref)[0] == "n") {
+    const auto &Node = arr(Nodes[integer(arr(*Ref)[1])]);
+    const auto &Args = arr(Node[2]);
+    if (Node[0] == "require") {
+      const auto &Test = arr(Args[0]);
+      if (Test[0] != "n")
+        return false;
+      const auto &Pred = arr(Nodes[integer(Test[1])]);
+      if (Pred[0] == "G_IS_FPCLASS:1020" && arr(Pred[2])[0] == Input)
+        return true;
+      Ref = &Args[1];
+    } else if (Node[0] == "G_SMIN" || Node[0] == "G_SMAX") {
+      Ref = &Args[arr(Args[0])[0] == "lit"];
+    } else {
+      return false;
+    }
+  }
+  return false;
+}
+
 static A lowerRewrite(const O &Function, const RewriteSide &Side,
                       ArrayRef<StringRef> Inputs, bool GFX1100, A &Nodes,
-                      RewritePointers &Pointers, bool Frozen) {
+                      RewritePointers &Pointers, bool Frozen, const A &Source) {
   FrozenLanes LanesByChoice;
   unsigned MaxWidth = Frozen ? 1024 : 256;
   const auto &Regs = object(Function, "registers");
   std::map<StringRef, A> Values;
-  std::set<StringRef> MaskExtensions;
+  std::set<StringRef> MaskExtensions, NumericBounds;
   unsigned Input = 0;
   for (const auto &[I, Item] : llvm::enumerate(array(Function, "body"))) {
     const auto &MI = obj(Item);
@@ -1448,6 +1484,31 @@ static A lowerRewrite(const O &Function, const RewriteSide &Side,
       // Standalone rewrites do not inherit legalization flags.
       require(Op != "G_OR" || !(num(MI, "flags") & MachineInstr::FmNoNans),
               "invalid floating-point flag on integer OR");
+      if (isFPBound(Op)) {
+        if (Defs.size() != 1 || !validFPBound(Op, Result.Width, Args) ||
+            !Out.starts_with("f") ||
+            !llvm::all_of(ArgTypes,
+                          [&](StringRef Type) { return Type == Out; }))
+          unsupportedRewrite("expected positive normal floating bounds");
+        if (!num(MI, "flags")) {
+          if (Op == "G_AMDGPU_FMED3") {
+            auto Reg = str(obj(Operands[1]), "register");
+            if (!NumericBounds.count(Reg) &&
+                !positiveNormal(Result.Width, Args[0]) &&
+                !checksNaN(Nodes, Source, Args[0]))
+              unsupportedRewrite("unresolved signaling NaN mode");
+          } else {
+            // A previous checked bound cannot produce a defined NaN.
+            for (auto [Index, Arg] : llvm::enumerate(Args)) {
+              auto Reg = str(obj(Operands[Index + 1]), "register");
+              if (!NumericBounds.count(Reg) &&
+                  !positiveNormal(Result.Width, Arg))
+                unsupportedRewrite("unresolved signaling NaN input");
+            }
+          }
+        }
+        NumericBounds.insert(*Defs.front().getAsString());
+      }
       if (HasImmediate) {
         require(Operands.size() == (Op == "G_INSERT" ? 4 : 3) &&
                     obj(Operands.back()).getString("imm"),
@@ -1787,7 +1848,7 @@ O bindRewrite(const Options &Opt, StringRef Text, bool Reverse) {
               "unexpected LLVM buffer layout");
     }
     Results[I] = lowerRewrite(obj(Side), Rule.Sides[I], Rule.Inputs, GFX1100,
-                              Nodes, Pointers, Rule.Frozen);
+                              Nodes, Pointers, Rule.Frozen, Results[Reverse]);
   }
   require(Rest.empty(), "unexpected rewrite side");
   Pointers.bind(Nodes, Inputs, Names, Widths, Rule);

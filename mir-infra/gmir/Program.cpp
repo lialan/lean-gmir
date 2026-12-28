@@ -640,6 +640,12 @@ void emitInstruction(raw_ostream &s, const A &mi) {
     inputs();
     s << ") (.lit 0)) (";
     ++close;
+  } else if (flags == "number0" || flags == "number1" ||
+             (op == "G_AMDGPU_FMED3" && flags.empty())) {
+    unsigned I = flags == "number1";
+    const auto &Args = arr(mi[4]);
+    s << ".select (.fpClass 1020 (.input (n:=" << w << ") " << arr(Args[I])[2]
+      << ")) (";
   } else if (flags == "nnan") {
     for (const V &Arg : reverse(arr(mi[4]))) {
       const auto &Read = arr(Arg);
@@ -666,7 +672,18 @@ void emitInstruction(raw_ostream &s, const A &mi) {
       ++close;
     }
   }
-  if (op == "G_FFREXP") {
+  if (op == "G_AMDGPU_FMED3") {
+    const auto &Args = arr(mi[4]);
+    s << ".bin .smax (.bin .smin (.input " << arr(Args[0])[2] << ") (.input "
+      << arr(Args[2])[2] << ")) (.input " << arr(Args[1])[2] << ")";
+    if (flags.empty())
+      s << ") (.input " << arr(Args[1])[2] << ")";
+    s << std::string(close, ')') << "⟩";
+    return;
+  }
+  if (isFPBound(op)) {
+    s << (op.starts_with("G_FMIN") ? ".bin .smin" : ".bin .smax");
+  } else if (op == "G_FFREXP") {
     if (integer(mi[5]))
       s << ".frexpExp";
     else
@@ -711,7 +728,7 @@ void emitInstruction(raw_ostream &s, const A &mi) {
     s << ".resize " << (op == "G_SEXT" ? "true" : "false");
   else if (op == "G_SHL" || op == "G_ASHR" || op == "G_LSHR")
     s << "." << op.drop_front(2).lower();
-  else if (op != "COPY" && op != "G_CONSTANT")
+  else if (op != "COPY" && op != "G_CONSTANT" && op != "G_FCANONICALIZE")
     s << ".bin ." << op.drop_front(2).lower();
   for (auto &v : arr(mi[4])) {
     auto &a = arr(v);
@@ -720,6 +737,8 @@ void emitInstruction(raw_ostream &s, const A &mi) {
     else
       s << " (.input (n:=" << integer(a[1]) << ") " << integer(a[2]) << ")";
   }
+  if (flags == "number0" || flags == "number1")
+    s << ") (.input " << arr(arr(mi[4])[flags == "number0"])[2] << ")";
   s << std::string(close, ')') << "⟩";
 }
 void emitProgram(raw_ostream &s, StringRef name, const O &p) {

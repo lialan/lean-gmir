@@ -311,7 +311,8 @@ void emitValid(raw_ostream &S, const O &Dag, bool Coins) {
   auto &Inputs = array(Dag, "inputs");
   bool Saturating = false, Modular = false, Division = false;
   bool Population = false, Unmerge = false;
-  bool UnsignedMinMax = false, BitOps = false, TrailingPoison = false;
+  bool SignedMinMax = false, UnsignedMinMax = false, BitOps = false,
+       TrailingPoison = false;
   bool Intrinsic = false, Orc = false, Scale = false, Split = false;
   bool Sign = false, CopySign = false, ClassTest = false, ToInt = false,
        FromInt = false, Normal = false, UnsignedField = false;
@@ -333,6 +334,7 @@ void emitValid(raw_ostream &S, const O &Dag, bool Coins) {
     ClassTest |= Op == "G_IS_FPCLASS:1020";
     Normal |= Op == "G_IS_FPCLASS:256";
     UnsignedField |= Op == "G_UBFX";
+    SignedMinMax |= Op == "G_SMIN" || Op == "G_SMAX";
     UnsignedMinMax |= Op == "G_UMIN" || Op == "G_UMAX";
     Division |=
         isDivision(*Op.getAsString()) || Op == "G_UDIVREM" || Op == "G_SDIVREM";
@@ -483,7 +485,9 @@ void emitValid(raw_ostream &S, const O &Dag, bool Coins) {
     S << "  all_goals try exact Refines.refl _\n";
   // A source poison check can be discharged by proving the stronger
   // unguarded refinement. Never remove a target check.
-  if (ClassTest)
+  // A median may check the input directly where the source checks
+  // an intermediate result. Preserve the source NaN conditions.
+  if (ClassTest && !SignedMinMax)
     S << "  all_goals repeat apply dropCheck\n";
   auto Used = referencedInputs(Dag);
   if (Used.size() > 4 && array(Dag, "outputs").size() == 1 &&
@@ -520,6 +524,8 @@ void emitValid(raw_ostream &S, const O &Dag, bool Coins) {
   }
   S << (CopySign || Scale ? "simp (disch := decide +kernel)" : "simp");
   S << (TrailingPoison ? " [*, refines_iff, " : " [*, Refines, ");
+  if (ClassTest && SignedMinMax)
+    S << "FPBits.classify, ";
   if (Split)
     S << "AMDGCN.splitExponent, ";
   if (Scale)
@@ -542,6 +548,8 @@ void emitValid(raw_ostream &S, const O &Dag, bool Coins) {
   S << R"(strict, add, sub, band, bor, bxor, resizeVal, shift, choose,
     extractBits, insertBits, requireBit, compareVal, Overflow.eval, uaddo, BitVec.ofBool, BitVec.sub_eq_add_neg, BitVec.add_assoc] at hg ⊢
 )";
+  if (ClassTest && SignedMinMax)
+    S << "  all_goals try simp [BitVec.slt] <;> grind [BitVec.toInt_inj]\n";
   if (Population && Unmerge)
     S << R"(  all_goals try simp (disch := decide) only [Count.pairedShift, Count.paired,
     BitVec.setWidth_eq, Count.trailingMask, ← BitVec.ctz_eq_reverse_clz]
@@ -642,6 +650,40 @@ static void emitFrozenRule(raw_ostream &S, const O &Dag) {
   else
     S << "Valid " << Width << " outputs :=\n  ";
   S << "(matchChoices outputs " << field(Dag, "choices") << " (by decide))\n";
+}
+
+// For a single NaN, the zero coin selects the number in every FPEnv.
+// A counterexample must instead pin the witness and check all coins.
+static unsigned emitNumberChoices(raw_ostream &S, const O &Binding,
+                                  bool Refute) {
+  auto *Choices = Binding.getArray("sourceNumberChoices");
+  if (!Choices)
+    return 0;
+  for (auto [I, Choice] : llvm::enumerate(*Choices)) {
+    const auto &Row = arr(Choice);
+    auto &Input = arr(Row[1]);
+    const auto *Op = Row[0] == "G_FMINNUM" ? ".minnum" : ".maxnum";
+    const auto *Format = Input[2] == 32 ? ".single" : ".half";
+    auto Bound = "0x" + arr(Row[2])[2].getAsString()->str();
+    S << "theorem numberChoice" << I << " (env : FPEnv)";
+    if (Refute)
+      S << " (n : Nat) :\n    let m := (BitVec.ofNat " << Input[2]
+        << " (nativeWitnessInputs[" << Input[1] << "]?.getD 0)).toNat\n";
+    else
+      S << " (m : Nat) (h : FPFormat" << Format << ".isNaN m = true) :\n";
+    const auto *Coin = Refute ? " n" : " 0";
+    S << "    extremeRun env " << Op << " " << Format << " m " << Bound << Coin
+      << " = " << Bound << " ∧\n    extremeRun env " << Op << " " << Format
+      << " " << Bound << " m" << Coin << " = " << Bound << " := by\n";
+    if (Refute)
+      S << "  exact (extremeRun_one (by decide) (by decide) n).2.1 "
+           "(.inr rfl) (by decide)\n";
+    else
+      S << "  have hv : FPFormat" << Format << ".isNaN " << Bound
+        << " = false := by decide\n  simp [extremeRun, FPExtreme.rule, h, "
+           "hv]\n";
+  }
+  return Choices->size();
 }
 
 std::string leanSource(const O &Binding, bool Refute, const A *Witness) {
@@ -915,12 +957,15 @@ def laneInputs := rewrite.inputs.zipIdx.map fun (w,i) => bitsOf (witness.env.rea
   if (Programs)
     linkProgram(s, *Programs, Inputs, Refute, Plan,
                 Binding.getObject("reverseDag"), Binding.getObject("wave"));
+  unsigned Numbers = emitNumberChoices(s, Binding, Refute);
   unsigned Expansions = Programs ? emitExpansions(s, Binding, *Programs) : 0;
   s << "open Lean\nrun_cmd do\n  for theoremName in [``verified";
   if (Binding.getString("frexp") == "source-specialization")
     s << ", ``AMDGCN.frexpSpecialize";
   for (unsigned I = 0; I < Choices; ++I)
     s << ", ``frexpChoice" << I;
+  for (unsigned I = 0; I < Numbers; ++I)
+    s << ", ``numberChoice" << I;
   for (unsigned I = 0; I < Expansions; ++I)
     s << ", ``expansion" << I;
   if (Programs)

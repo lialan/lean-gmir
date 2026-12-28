@@ -194,6 +194,32 @@ def freeze_inputs():
     assert "truncation" in run("check", invalid, code=3)["reason"]
 
 
+def median_inputs():
+    rule = examples / "med3-nnan.mir"
+    args = Path("inputs.json")
+    for bits, expected in (("7fc00000", ["poison", "40000000"]),
+                           ("80000000", ["40000000"] * 2),
+                           ("00000001", ["40000000"] * 2),
+                           ("40400000", ["40400000"] * 2),
+                           ("7f800000", ["40800000"] * 2)):
+        args.write_text(json.dumps({"%x": bits}))
+        assert run("eval", rule, "--inputs", args)["outputs"] == [expected]
+    bad = Path("bad-median.mir")
+    for text, reason in (
+        (rule.read_text().replace("nnan ", ""), "unresolved signaling NaN input"),
+        (rule.read_text().replace("0x40000000", "0x80000000"), "expected positive normal floating bounds"),
+        (rule.read_text().replace("0x40000000", "0x41000000"), "expected positive normal floating bounds"),
+        ("""inputs %x:_(<2 x f16>), %y:_(<2 x f16>), %z:_(<2 x f16>)
+ret %x
+=>
+%a:_(<2 x f16>) = G_AMDGPU_FMED3 %x, %y, %z
+ret %a
+""", "unsupported vector operation"),
+    ):
+        bad.write_text(text)
+        assert run("check", bad, code=3)["reason"] == reason
+
+
 def scale_inputs():
     split = (examples / "frexp-sext.mir").read_text()
     scale = (examples / "ldexp-sext.mir").read_text()
@@ -294,6 +320,7 @@ if sys.argv[1] == "prove":
     buffer_inputs()
     vector_inputs()
     freeze_inputs()
+    median_inputs()
     scale_inputs()
     Path("changed.mir").write_text((examples / "convert.mir").read_text().replace(
         "ret %signed, %unsigned,", "ret %signed, %signed,"))
@@ -395,6 +422,7 @@ cases = [
     ("frexp-sext", None, None),
     ("frexp-trunc", None, None),
     ("ldexp-sext", None, None),
+    ("med3-nnan", None, None),
     ("bad-exp", 1, [[1], [[0x3800, 0x3800], [0xffffffffffffffe9, 0xffe9]]]),
     ("bad-slot", 1, [[1], [[0x3800, 0x3800], [0xffffffffffffffe9, 0x3800]]]),
     ("bad-scale", 0, [[0xffff, 0xffff], [[0x8000, 0x7f800000]]]),

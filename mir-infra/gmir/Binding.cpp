@@ -68,13 +68,18 @@ A regroupLanes(A &Nodes, const A &Source, unsigned InputWidth,
   return Lanes;
 }
 
-static bool preservesIEEE(const O &Facts, unsigned Width) {
+static bool preservesDenormals(const O &Facts, unsigned Width) {
   const auto *Mode = Facts.getObject("amdgpu");
-  return snapshotVersion(Facts) >= 13 && Mode && flag(*Mode, "ieee") &&
+  return snapshotVersion(Facts) >= 13 && Mode &&
          Mode->getString(Width == 32 ? "fp32Input" : "fp64FP16Input") ==
              "ieee" &&
          Mode->getString(Width == 32 ? "fp32Output" : "fp64FP16Output") ==
              "ieee";
+}
+
+static bool preservesIEEE(const O &Facts, unsigned Width) {
+  return preservesDenormals(Facts, Width) &&
+         flag(object(Facts, "amdgpu"), "ieee");
 }
 
 namespace {
@@ -85,7 +90,7 @@ struct Scalar {
   bool gpu = false, choice = false, memory = false;
   bool FixChoices = false, PairedChoices = false;
   bool NopExit = false;
-  A CoinWidths, PickWidths;
+  A CoinWidths, PickWidths, NumberChoices;
   unsigned WidePick = 0;
   bool Reads = false, FinalStore = false, OneSidedRead = false;
   bool Mixed = false;
@@ -295,7 +300,7 @@ struct Scalar {
     bool AArch64 =
         !gpu && !XLen && StringRef(str(f, "layout")).starts_with("e-");
     bool PointerBits = !memory && snapshotVersion(f) >= 10;
-    std::set<unsigned> ScalarBooleans, EntryCopies, IEEERegisters;
+    std::set<unsigned> ScalarBooleans, EntryCopies, IEEERegisters, RawFP;
     // The MMO offset describes provenance, not an addition to the address
     // operand. LLVM already accounts for it in getAlign(). Do not infer
     // permissions or disjointness from IR objects. Exclude frame objects.
@@ -360,6 +365,8 @@ struct Scalar {
         Element = Element.split(" x ").second;
         Element.consume_back(">");
       }
+      if (Element == "s32" || Element == "s16")
+        RawFP.insert(num(o, "vreg"));
       if (Element == "f16" || Element == "f32" || Element == "f64")
         IEEERegisters.insert(num(o, "vreg"));
       auto Shape = integerShape(l.value_or(""), TupleOnly ? 1024 : 256);
@@ -418,7 +425,15 @@ struct Scalar {
       return fail("input arity");
     A source, writes, ReadsFrom;
     std::map<unsigned, std::string> ScalarInputs;
-    std::set<unsigned> Broadcast, Constants;
+    // At the AMDGPU register-bank stage scalar min/max and med3 have
+    // half instructions for s16. BF16 is widened or packed by legalization.
+    auto Properties = str(f, "properties");
+    bool Banked = gpu && StringRef(Properties).contains("Legalized") &&
+                  StringRef(Properties).contains("RegBankSelected");
+    auto BoundType = [&](unsigned R) {
+      return IEEERegisters.count(R) || (Banked && RawFP.count(R));
+    };
+    std::set<unsigned> Broadcast, Constants, NumericBounds, Canonicalized;
     unsigned Loaded = 0;
     bool SawStore = false;
     if (g.nodes.size() > 16384 || g.nodes.size() < 2)
@@ -1267,7 +1282,8 @@ struct Scalar {
                  num(x, "width") == w &&
                  ((n.constant &&
                    num(x, "kind") == MachineOperand::MO_CImmediate) ||
-                  (n.op == "G_FCONSTANT" && IEEERegisters.count(d) &&
+                  (n.op == "G_FCONSTANT" &&
+                   (IEEERegisters.count(d) || RawFP.count(d)) &&
                    num(x, "kind") == MachineOperand::MO_FPImmediate))) {
         auto bits = str(x, "bits");
         if (bits.empty() || bits.size() > (w + 3) / 4 ||
@@ -1322,8 +1338,15 @@ struct Scalar {
           return fail("requires IEEE ldexp with preserved denormals");
         if ((Sign || CopySign || Scale) && !IsFPWidth(w))
           return fail("unsupported floating width");
+        bool Bound = isFPBound(n.op);
+        bool Canon = n.op == "G_FCANONICALIZE";
+        if ((Bound || Canon) &&
+            (!gpu || Count != 1 || !BoundType(d) || (w != 32 && w != 16) ||
+             !preservesDenormals(f, w)))
+          return fail("requires scalar FP bounds with preserved denormals");
         bool Median = gpu && (w == 16 || w == 32) &&
-                      (n.op == "G_AMDGPU_SMED3" || n.op == "G_AMDGPU_UMED3");
+                      (n.op == "G_AMDGPU_SMED3" || n.op == "G_AMDGPU_UMED3" ||
+                       n.op == "G_AMDGPU_FMED3");
         uint64_t bits;
         if (inreg &&
             (StringRef(op).split(':').second.getAsInteger(10, bits) ||
@@ -1331,13 +1354,13 @@ struct Scalar {
           return fail("in-register width");
         if (!(compare || select || funnel || extract || shift || inreg ||
               copy || Truncate || Extend || Median || Sign || CopySign ||
-              Scale || Div || BitCount || Reverse || n.op == "G_PTR_ADD" ||
-              binary.count(n.op)) ||
-            a.size() !=
-                (compare || select || funnel || extract || Median ? 4
-                 : Truncate || Extend || copy || Sign || BitCount || Reverse
-                     ? 2
-                     : 3) ||
+              Scale || Bound || Canon || Div || BitCount || Reverse ||
+              n.op == "G_PTR_ADD" || binary.count(n.op)) ||
+            a.size() != (compare || select || funnel || extract || Median ? 4
+                         : Truncate || Extend || copy || Sign || BitCount ||
+                                 Reverse || Canon
+                             ? 2
+                             : 3) ||
             (compare && w != 1 &&
              (!ScalarBooleans.count(d) || num(mi, "flags"))))
           return fail("unsupported " + n.op);
@@ -1371,8 +1394,10 @@ struct Scalar {
             return fail("requires floating value and integer exponent");
           // Class tests distinguish IEEE half from bfloat16. Width alone
           // cannot establish the exponent layout of a sign operand.
-          if (StringRef(op).ends_with("!nnan") &&
-              (!IEEERegisters.count(d) || !IEEERegisters.count(r)))
+          if ((Bound || Canon)
+                  ? !BoundType(r)
+                  : StringRef(op).ends_with("!nnan") &&
+                        (!IEEERegisters.count(r) || !IEEERegisters.count(d)))
             return fail("requires IEEE floating LLT");
           if ((n.op == "G_ASSERT_SEXT" || n.op == "G_ASSERT_ZEXT") &&
               Banks.count(d) && Banks.at(d) != Banks[r])
@@ -1399,6 +1424,31 @@ struct Scalar {
             Arguments[K].push_back(N == 1 ? Value : arr(arr(Value)[1])[K]);
         }
         auto &args = Arguments.front();
+        if (Canon)
+          Canonicalized.insert(d);
+        if (Bound) {
+          if (!validFPBound(n.op, w, args))
+            return fail("expected positive normal floating bounds");
+          if (!num(mi, "flags"))
+            for (unsigned K = 1; K < a.size(); ++K) {
+              unsigned R = num(obj(a[K]), "vreg");
+              if (NumericBounds.count(R) || Canonicalized.count(R) ||
+                  positiveNormal(w, args[K - 1]))
+                continue;
+              // Non-IEEE med3 selects the lower bound even for an sNaN.
+              if (n.op == "G_AMDGPU_FMED3" && !preservesIEEE(f, w))
+                continue;
+              // G_FMINNUM and G_FMAXNUM permit the number in every
+              // FPEnv. Specialize only a source choice on a direct input.
+              // On refutation Lean must exclude all other outcomes.
+              if (!old || (n.op != "G_FMINNUM" && n.op != "G_FMAXNUM") ||
+                  arr(args[K - 1])[0] != "in" ||
+                  !StringRef(op).ends_with(K == 1 ? "!number0" : "!number1"))
+                return fail("unresolved signaling NaN input");
+              NumberChoices.push_back(A{n.op, args[K - 1], args[2 - K]});
+            }
+          NumericBounds.insert(d);
+        }
         if (extract) {
           // The pin gives no result outside this range. Do not assume
           // that a dynamic field is in bounds, even for a dead result.
@@ -1424,7 +1474,8 @@ struct Scalar {
           // its quotient is unused or only another lane is returned.
           if (Div)
             recordDivision(old, n.op, w, Args);
-          Lanes.push_back(copy ? Args[0] : appendScalar(nodes, op, A{w}, Args));
+          Lanes.push_back(copy || Canon ? Args[0]
+                                        : appendScalar(nodes, op, A{w}, Args));
         }
         ref = Count == 1 ? Lanes[0] : V(A{"lanes", std::move(Lanes)});
       }
@@ -1437,6 +1488,15 @@ struct Scalar {
       }
       source.push_back(std::move(Row));
     }
+    // With denormals preserved, canonicalization can change a NaN's
+    // payload and signaling bit. Only direct numeric comparisons that
+    // discard the payload may consume this abstract value.
+    if (!Canonicalized.empty())
+      for (const auto &User : g.nodes)
+        for (const auto &Input : User.inputs)
+          if (Input.def < g.nodes.size() &&
+              g.nodes[Input.def].op == "G_FCANONICALIZE" && !isFPBound(User.op))
+            return fail("observable canonical NaN payload");
     CurrentMI.reset();
     if (Wave) {
       if (ReadsFrom.empty() || (!old && Selectors != ReadsFrom))
@@ -1761,6 +1821,9 @@ V bindGMIR(const Pair &p, const O &analysis, O &Location, StringRef Profile,
       Locate(OldOK ? now : old, *s.CurrentMI);
     return gap(s.error);
   }
+  if (!s.NumberChoices.empty() &&
+      (s.choice || s.memory || s.Division || s.Wave || s.Vector || Frexp))
+    return gap("unsupported minnum choice context");
   if (!s.PickWidths.empty() &&
       ((AnyExt && !s.WidePick) || s.PickWidths != s.CoinWidths))
     return gap("incompatible choice sites");
@@ -2007,6 +2070,11 @@ V bindGMIR(const Pair &p, const O &analysis, O &Location, StringRef Profile,
   if (s.Group) {
     Result["profile"] = "amdgpu-static-lds/v1";
     Result["ldsSize"] = num(object(f, "amdgpu"), "ldsSize");
+  }
+  if (!s.NumberChoices.empty()) {
+    if (Result.getObject("slice"))
+      return gap("minnum choice requires whole program");
+    Result["sourceNumberChoices"] = std::move(s.NumberChoices);
   }
   if (Frexp)
     AttachFrexp(Result);
