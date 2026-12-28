@@ -831,8 +831,7 @@ void emitReturn(raw_ostream &s, const O &p) {
     s << "(" << num(p, "width") << "," << num(p, "location") << ")";
   s << "]⟩], by decide⟩\n";
 }
-static void emitWaveClaim(raw_ostream &S, const O &Wave, bool Choice,
-                          bool Negative) {
+void emitWaveClaim(raw_ostream &S, const O &Wave, bool Choice, bool Negative) {
   const auto &Selector = array(Wave, "selectors").front();
   S << "def selector : Option Nat := ";
   if (Selector == V(nullptr))

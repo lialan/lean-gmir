@@ -49,7 +49,40 @@ def extended_read(name, after):
     return f"---\nname: {name}\n{props}body: |\n  bb.0:\n    " + "\n    ".join(lines) + "\n...\n"
 
 
+def packed_read(name, after):
+    varying = name == "pair_varying"
+    reg = "$vgpr0" if varying else "$sgpr0"
+    bank = "vgpr" if varying else "sgpr"
+    lines = [f"liveins: {reg}", f"%0:{bank}(i32) = COPY {reg}",
+             "%1:vgpr(i32) = COPY %0(i32)", "%2:vgpr(i16) = G_TRUNC %1(i32)",
+             "%3:vgpr(i16) = G_CONSTANT i16 3",
+             "%4:vgpr(<2 x i16>) = G_BUILD_VECTOR %3(i16), %2(i16)"]
+    # Only the second element can vary across active lanes.
+    if after:
+        lines += ["%5:sgpr(<2 x i16>) = G_AMDGPU_READANYLANE %4",
+                  "%6:vgpr(<2 x i16>) = COPY %5(<2 x i16>)"]
+    src = "%6" if after else "%4"
+    lines += [f"%7:vgpr(i32) = G_BITCAST {src}(<2 x i16>)"]
+    if name == "pair_poison":
+        lines += ["%8:vgpr(i16) = G_CONSTANT i16 1",
+                  "%9:vgpr(<2 x i16>) = G_BUILD_VECTOR %3(i16), %8(i16)",
+                  "%10:vgpr(i32) = G_BITCAST %9(<2 x i16>)",
+                  "%11:vgpr(i32) = G_ZEXT %3(i16)",
+                  f"%12:vgpr(i32) = G_SHL %7, {'%10' if after else '%11'}(i32)",
+                  "%13:vgpr(i16) = G_TRUNC %12(i32)"]
+        if after:
+            lines += ["%14:vgpr(i32) = G_ANYEXT %13(i16)", "%15:vgpr(i16) = G_TRUNC %14(i32)"]
+        lines += [f"%16:vgpr(i32) = G_ANYEXT {'%15' if after else '%13'}(i16)"]
+    word = "%16" if name == "pair_poison" else "%7"
+    lines += [f"%17:sgpr(i32) = G_INTRINSIC_CONVERGENT intrinsic(@llvm.amdgcn.readfirstlane), {word}(i32)",
+              "$sgpr0 = COPY %17(i32)", "SI_RETURN_TO_EPILOG implicit $sgpr0"]
+    props = "legalized: true\nregBankSelected: true\n"
+    return f"---\nname: {name}\n{props}body: |\n  bb.0:\n    " + "\n    ".join(lines) + "\n...\n"
+
+
 def body(name, copy=False, last="%0"):
+    if name.startswith("pair_"):
+        return packed_read(name, copy)
     if name.endswith("_word"):
         return extended_read(name, copy)
     if name.startswith("any_"):
@@ -99,6 +132,7 @@ out = Path("wave-copy")
 if sys.argv[1] == "prove":
     cases = {"interleaved": "%0", "wrong_last": "%1", "clobbered": "$sgpr0", "broadcast": "%2",
              "large": "%0", "packed": "%7", "packed_wrong": "%8", "wide_shift": "%16",
+             "pair_ok": None, "pair_varying": None, "pair_poison": None,
              "low_word": None, "high_word": None, "shared_word": None,
              "any_uniform": None, "any_changed": None, "any_varying": None, "any_unbanked": None}
     header = '--- |\n  target triple = "amdgcn-amd-amdhsa"\n'
@@ -118,7 +152,16 @@ if sys.argv[1] == "prove":
     assert "ChoicesSim.planned" in claim and "AMDGPU.WaveRead.lift" in claim
     # The target can expose arbitrary high bits. A low-word proof cannot apply.
     assert rows["high_word"]["status"] == "UNKNOWN", rows["high_word"]
-    for name in ("any_varying", "any_unbanked", "shared_word"):
+    assert rows["pair_ok"]["status"] == "PROVED", rows["pair_ok"]
+    bad = rows["pair_poison"]
+    assert bad["status"] == "REFUTED" and bad["scope"] == "Function", bad
+    assert bad["wave"]["witnessEntry"] == "all active, replicated inputs"
+    claim = (out / bad["claim"]).read_text()
+    assert "¬AMDGPU.WaveRead.Refines" in claim and "WaveRead.onSplat" in claim
+    assert "ChoiceProgram.not_refinesOn_of_returns" in claim
+    assert bad["witness"][1] == [["returns", "SI_RETURN_TO_EPILOG", [24]],
+                                 ["returns", "SI_RETURN_TO_EPILOG", [None]]]
+    for name in ("pair_varying", "any_varying", "any_unbanked", "shared_word"):
         row = rows[name]
         assert row["status"] == "UNSUPPORTED", row
         assert row["reason"] == "requires uniform VGPR word before wave read", row
@@ -157,4 +200,4 @@ if sys.argv[1] == "prove":
 else:
     result = json.loads(subprocess.check_output([gm, "replay", "--strict", "--evidence", out]))
     assert result["status"] == "ACCEPTED" and result["libraryChecks"] == 1
-    assert result["summary"]["proven"] == 5 and result["summary"]["refuted"] == 4
+    assert result["summary"]["proven"] == 6 and result["summary"]["refuted"] == 5

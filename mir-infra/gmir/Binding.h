@@ -70,6 +70,7 @@ void refuteTuple(raw_ostream &, const O &, const O *);
 void emitBadReturn(raw_ostream &, const O *, StringRef);
 void linkProgram(raw_ostream &, const A &, const A &, bool, const O *, bool,
                  const O *);
+void emitWaveClaim(raw_ostream &, const O &, bool Choice, bool Negative);
 void emitWaveProof(raw_ostream &, const O &, bool);
 V bindGMIR(const Pair &p, const O &analysis, O &Location, StringRef Profile,
            bool ComposeRegions);

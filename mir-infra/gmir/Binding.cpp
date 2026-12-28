@@ -1099,23 +1099,24 @@ struct Scalar {
                (!pointers.count(d) || pointers.at(d) == pointers.at(Src));
       };
       V ref(nullptr);
-      if ((Wave || HasVCC) && n.op == "COPY" && x.get("phys") &&
-          StringRef(str(x, "phys")).starts_with("SGPR") && Count == 1 &&
-          w == 32)
+      bool ScalarInput = (Wave || HasVCC) && n.op == "COPY" && x.get("phys") &&
+                         StringRef(str(x, "phys")).starts_with("SGPR") &&
+                         Count * w == 32;
+      if (ScalarInput && Count == 1)
         ScalarInputs.emplace(d, str(x, "phys"));
       if (Wave && n.constant)
         Constants.insert(d);
       // READANYLANE permits any active lane. Only project the operand at
       // the common wave selector when all active lanes agree. Seed this
       // fact from scalar live-ins and constants, never from a bank alone.
-      if (Banked && (ScalarInputs.count(d) || n.constant))
+      if (Banked && (ScalarInput || n.constant))
         Uniform.insert(d);
       if (ReadAny) {
         auto Src = x.getInteger("vreg");
         if (!Wave || !Banked || !ReadsFrom.empty() || !Src ||
             (!Uniform.count(*Src) && !SingleReadExtensions.count(*Src)) ||
-            Banks.at(*Src) != "VGPR" || Banks.at(d) != "SGPR" || w != 32 ||
-            Count != 1 || !IntegerOperands.count(d) ||
+            Banks.at(*Src) != "VGPR" || Banks.at(d) != "SGPR" ||
+            Count * w != 32 || !IntegerOperands.count(d) ||
             !IntegerOperands.count(*Src))
           return fail("requires uniform VGPR word before wave read");
       }
@@ -1293,6 +1294,7 @@ struct Scalar {
         ref = Count == 1 ? Lanes[0] : V(A{"lanes", std::move(Lanes)});
       } else if (n.op == "G_BUILD_VECTOR" || n.op == "G_BUILD_VECTOR_TRUNC" ||
                  n.op == "G_SPLAT_VECTOR") {
+        UniformOp = true;
         bool Splat = n.op == "G_SPLAT_VECTOR";
         if (Count == 1 || a.size() != (Splat ? 2 : Count + 1))
           return fail("vector construction arity");
@@ -1364,6 +1366,7 @@ struct Scalar {
                                        A{Extend(2 * K), Extend(2 * K + 1)}));
         ref = Count == 1 ? Lanes[0] : V(A{"lanes", std::move(Lanes)});
       } else if (n.op == "G_BITCAST") {
+        UniformOp = true;
         auto Src = x.getInteger("vreg");
         if (a.size() != 2 || !Src || !values.count(*Src) ||
             !StringRef(str(f, "layout")).starts_with("e-"))
@@ -1781,9 +1784,10 @@ struct Scalar {
         }
         ref = Count == 1 ? Lanes[0] : V(A{"lanes", std::move(Lanes)});
       }
-      // Propagate uniformity through deterministic operations only.
+      // Uniformity compares active execution lanes. The elements of a
+      // packed word can differ from each other.
       // Every register input must be known uniform, including carry-in.
-      if (Banked && Count == 1 && UniformOp &&
+      if (Banked && UniformOp &&
           llvm::all_of(ArrayRef<V>(a).drop_front(DefCount), [&](const V &Arg) {
             auto &Operand = obj(Arg);
             auto Src = Operand.getInteger("vreg");

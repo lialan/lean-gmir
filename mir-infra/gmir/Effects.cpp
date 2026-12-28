@@ -583,6 +583,7 @@ static bool emitFixedProof(raw_ostream &S, const O &Binding, bool Negative) {
     emitReturn(S, P);
   }
   if (Negative) {
+    const auto *Wave = Binding.getObject("wave");
     S << "def entries : List (Nat × Nat × Nat) := [";
     unsigned Index = 0;
     for (const auto &Width : array(Binding, "widths")) {
@@ -619,17 +620,33 @@ def regs := (entries :: entries.map fun (_, r, _) =>
     S << R"(def input := entryRegs regs
 theorem returnsNormally : (match afterP.follow coins (Program.init input) with
     | .done _ => true | _ => false) = true := by decide +kernel
-theorem programVerified : ¬beforeP.Refines afterP := )";
-    if (SourceChoice)
-      S << R"(by
+)";
+    if (Wave) {
+      // A local mismatch refutes a wave claim only when the same entry
+      // selects an active lane and excludes every source choice.
+      emitWaveClaim(S, *Wave, /*Choice=*/true, /*Negative=*/true);
+      S << R"( by
+  intro h
+  have hr := AMDGPU.WaveRead.onSplat h (by decide) input (by decide +kernel)
+  refine ChoiceProgram.not_refinesOn_of_returns (p:=beforeP) (q:=afterP)
+    (A:=fun z => z = input) (z:=input) (coins:=coins) rfl ?_ ?_
+  · intro ns
+    exact Bool.false_ne_true
+  · rintro z rfl
+    exact hr
+)";
+    } else if (SourceChoice) {
+      S << R"(theorem programVerified : ¬beforeP.Refines afterP := by
   apply ChoiceProgram.not_refinesOn_of_returns (A:=fun _ => True) (z:=input) (coins:=coins) trivial
   intro ns
   exact Bool.false_ne_true
 )";
-    else
-      S << R"(
+    } else {
+      S << "theorem programVerified : ¬beforeP.Refines afterP := "
+        << R"(
   ChoiceProgram.not_refines_of_refutes (z:=input) (fuel:=1) (coins:=coins) (by decide +kernel)
 )";
+    }
     S << R"(#eval IO.println ("WITNESS " ++ (GMIR.witnessJson ((regs, coins),
   (beforeP.traceEnd [[]] input, afterP.traceEnd coins input))).compress)
 )";
@@ -1612,13 +1629,13 @@ V effectBinding(bool choice, A &streams, const A &inputs, const A &widths,
 std::string effectSource(const O &b, bool negative) {
   bool memory = str(b, "kind") == "Memory";
   bool Context = b.getArray("commonPrefix");
-  if ((Context || b.getObject("wave")) && negative)
-    return {};
   bool FinalStore = memory && (Context || str(b, "exit") == "memory");
   bool Reads =
       memory && !FinalStore && (b.getObject("dag") || b.get("separateReads"));
   bool Fixed = b.get("fixExtensions") || b.get("fixChoices");
   bool Canon = b.getString("profile") == "amdgpu-canonicalize/v1";
+  if (negative && (Context || (b.getObject("wave") && !Fixed)))
+    return {};
   if (!Canon && !Fixed && !Reads && !FinalStore && negative != memory)
     return {};
   std::string source;
@@ -1650,7 +1667,7 @@ std::string effectSource(const O &b, bool negative) {
   } else {
     choiceProof(s, b);
   }
-  if (const auto *Wave = b.getObject("wave"))
+  if (const auto *Wave = b.getObject("wave"); Wave && !negative)
     emitWaveProof(s, *Wave, true);
   unsigned Expansions = Context ? 0 : emitExpansions(s, b, array(b, "effects"));
   s << "open Lean\nrun_cmd do\n  for theoremName in [``programVerified";
