@@ -505,7 +505,7 @@ struct Scalar {
       return IEEERegisters.count(R) || (RawFP.count(R) && width.at(R) != 16);
     };
     std::set<unsigned> Broadcast, Constants, NumericBounds, Canonicalized;
-    std::set<unsigned> Uniform;
+    std::set<unsigned> Uniform, SingleReadExtensions;
     unsigned Loaded = 0;
     bool SawStore = false;
     if (g.nodes.size() > 16384 || g.nodes.size() < 2)
@@ -742,6 +742,24 @@ struct Scalar {
               (n.op == "G_ANYEXT" ? width[*Src] >= width[d]
                                   : width[*Src] != width[d]))
             return fail("choice source");
+        }
+        // A scalar extension chooses one word for the wave. A vector
+        // extension chooses independently per lane. If its only use is
+        // READANYLANE, quantify the chosen lane's high bits once, without
+        // identifying them with any other lane's choice.
+        if (Wave && Banked && PairedChoices && !old && n.op == "G_ANYEXT" &&
+            Shapes.at(d).Count == 1 && Banks.count(d) &&
+            Uniform.count(num(obj(a[1]), "vreg"))) {
+          if (Banks.at(d) == "SGPR")
+            Uniform.insert(d);
+          else if (Banks.at(d) == "VGPR") {
+            unsigned Uses = 0;
+            for (const auto &User : g.nodes)
+              for (const auto &Input : User.inputs)
+                Uses += Input.def == i;
+            if (Uses == 1)
+              SingleReadExtensions.insert(d);
+          }
         }
         // Only the intermediate target uses the unfrozen operand. The
         // original stream retains the site for ChoicesSim.insertFreezes.
@@ -1088,9 +1106,10 @@ struct Scalar {
       if (ReadAny) {
         auto Src = x.getInteger("vreg");
         if (!Wave || !Banked || !ReadsFrom.empty() || !Src ||
-            !Uniform.count(*Src) || Banks.at(*Src) != "VGPR" ||
-            Banks.at(d) != "SGPR" || w != 32 || Count != 1 ||
-            !IntegerOperands.count(d) || !IntegerOperands.count(*Src))
+            (!Uniform.count(*Src) && !SingleReadExtensions.count(*Src)) ||
+            Banks.at(*Src) != "VGPR" || Banks.at(d) != "SGPR" || w != 32 ||
+            Count != 1 || !IntegerOperands.count(d) ||
+            !IntegerOperands.count(*Src))
           return fail("requires uniform VGPR word before wave read");
       }
       // All post-read arithmetic must commute with broadcasting the
@@ -1993,6 +2012,20 @@ V bindGMIR(const Pair &p, const O &analysis, O &Location, StringRef Profile,
     if (s.Wave && num(*GPU, "waveSize") != 32 && num(*GPU, "waveSize") != 64)
       return gap("unsupported wave width");
   }
+  if (s.Wave && AnyExt) {
+    auto Extensions = [](const Graph &G) {
+      unsigned Count = 0;
+      for (const auto &N : G.nodes) {
+        if (N.op == "G_FREEZE" || N.op == "G_IMPLICIT_DEF")
+          return 0u;
+        Count += N.op == "G_ANYEXT";
+      }
+      return Count;
+    };
+    // Preserve the common-tail cut for matching single-site choices.
+    s.FixChoices = s.PairedChoices =
+        Extensions(old) == 1 && Extensions(now) > 1;
+  }
   if (s.choice && !s.Wave) {
     auto IsSite = [](const auto &N) {
       return N.op == "G_ANYEXT" || N.op == "G_IMPLICIT_DEF";
@@ -2246,7 +2279,8 @@ V bindGMIR(const Pair &p, const O &analysis, O &Location, StringRef Profile,
     }
     if (s.Wave) {
       AttachWave(*binding.getAsObject());
-      return binding;
+      if (!s.FixChoices)
+        return binding;
     }
     // Different access requirements need separate memory programs, even
     // when the loaded values have the same width.

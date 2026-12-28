@@ -100,6 +100,9 @@ bool emitWordProof(raw_ostream &S, const O &Dag, const A &Target) {
     omega
     done
 )";
+  if (ArithmeticShift && SignExtend)
+    S << "  all_goals try simp (disch := decide) only "
+         "[MaskedCasts.narrowAShr]\n";
   if (ShiftLeft && ArithmeticShift && !merge && !extract && !Bitwise)
     S << R"(  all_goals try
     apply BitVec.eq_of_getLsbD_eq

@@ -297,7 +297,8 @@ static SmallVector<ReturnedExtension> returnedExtensions(const O &Stream) {
       continue;
     auto Output = It->second;
     Live.erase(It);
-    if (MI[3] == "COPY" &&
+    if ((MI[3] == "COPY" || MI[3] == "llvm.amdgcn.readfirstlane" ||
+         MI[3] == "llvm.amdgcn.readlane") &&
         !Live.emplace(integer(arr(arr(MI[4])[0])[2]), Output).second)
       return {};
     if (MI[3] != "G_ANYEXT")
@@ -514,7 +515,9 @@ theorem body : ChoicesSim {} beforeSites )"
     << (Paired ? "afterSites" : "(after.map ChoiceInst.det)") << R"( post :=
   ChoicesSim.planned (ps:=planned) (bs:=target) (ins:=ins) (ca:=[]) (cb:=[]) (outs:=outs)
     (link ▸ verified) (by decide +kernel)
-theorem programVerified : beforeP.Refines afterP :=
+theorem )"
+    << (Binding.getObject("wave") ? "sourceVerified" : "programVerified")
+    << R"( : beforeP.Refines afterP :=
   ChoiceProgram.refines_of_blocks (fun _ => {}) (by decide +kernel)
     (.cons (.mk body (by decide +kernel)) (.nil 1))
 )";
@@ -1600,7 +1603,7 @@ V effectBinding(bool choice, A &streams, const A &inputs, const A &widths,
 std::string effectSource(const O &b, bool negative) {
   bool memory = str(b, "kind") == "Memory";
   bool Context = b.getArray("commonPrefix");
-  if (Context && negative)
+  if ((Context || b.getObject("wave")) && negative)
     return {};
   bool FinalStore = memory && (Context || str(b, "exit") == "memory");
   bool Reads =
@@ -1637,9 +1640,9 @@ std::string effectSource(const O &b, bool negative) {
       emitStoreWitness(s, b);
   } else {
     choiceProof(s, b);
-    if (const auto *Wave = b.getObject("wave"))
-      emitWaveProof(s, *Wave, true);
   }
+  if (const auto *Wave = b.getObject("wave"))
+    emitWaveProof(s, *Wave, true);
   unsigned Expansions = Context ? 0 : emitExpansions(s, b, array(b, "effects"));
   s << "open Lean\nrun_cmd do\n  for theoremName in [``programVerified";
   if (!Canon)

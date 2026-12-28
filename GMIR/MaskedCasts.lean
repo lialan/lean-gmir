@@ -32,4 +32,8 @@ theorem signed (x : BitVec w) (n : Nat) (h : w ≤ v) (hv : v ≤ u) :
     BitVec.getLsbD_signExtend]
   grind
 
+theorem narrowAShr (x : BitVec w) (n : Nat) (h : w ≤ v) :
+    ((x.signExtend v).sshiftRight n).setWidth w = x.sshiftRight n := by
+  simpa only [BitVec.setWidth_eq] using signed x n h (Nat.le_refl v)
+
 end GMIR.MaskedCasts

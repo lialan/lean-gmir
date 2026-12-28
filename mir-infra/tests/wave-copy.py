@@ -22,7 +22,36 @@ def read_any(name, after):
     return f"---\nname: {name}\n{props}body: |\n  bb.0:\n    " + "\n    ".join(lines) + "\n...\n"
 
 
+def extended_read(name, after):
+    lines = ["liveins: $sgpr0", "%0:sgpr(i32) = COPY $sgpr0",
+             "%1:sgpr(i16) = G_TRUNC %0(i32)"]
+    if after:
+        lines += ["%2:vgpr(i16) = COPY %1(i16)", "%3:vgpr(i32) = G_ANYEXT %2(i16)",
+                  "%4:sgpr(i32) = G_AMDGPU_READANYLANE %3"]
+        if name == "shared_word":
+            lines += ["%5:sgpr(i32) = G_AMDGPU_READANYLANE %3",
+                      "%6:sgpr(i32) = G_OR %4, %5"]
+        else:
+            lines += ["%6:sgpr(i32) = COPY %4(i32)"]
+        if name == "high_word":
+            lines += ["%7:sgpr(i32) = G_CONSTANT i32 16",
+                      "%8:sgpr(i32) = G_LSHR %6, %7(i32)"]
+        else:
+            lines += ["%7:sgpr(i32) = G_CONSTANT i32 3", "%9:sgpr(i16) = G_TRUNC %6(i32)",
+                      "%10:sgpr(i32) = G_SEXT %9(i16)", "%8:sgpr(i32) = G_ASHR %10, %7(i32)"]
+        lines += ["%11:sgpr(i16) = G_TRUNC %8(i32)"]
+    else:
+        lines += ["%7:sgpr(i16) = G_CONSTANT i16 3", "%11:sgpr(i16) = G_ASHR %1, %7(i16)"]
+    lines += ["%12:sgpr(i32) = G_ANYEXT %11(i16)", "%13:vgpr(i32) = COPY %12(i32)",
+              "%14:sgpr(i32) = G_INTRINSIC_CONVERGENT intrinsic(@llvm.amdgcn.readfirstlane), %13(i32)",
+              "$sgpr0 = COPY %14(i32)", "SI_RETURN_TO_EPILOG implicit $sgpr0"]
+    props = "legalized: true\nregBankSelected: true\n"
+    return f"---\nname: {name}\n{props}body: |\n  bb.0:\n    " + "\n    ".join(lines) + "\n...\n"
+
+
 def body(name, copy=False, last="%0"):
+    if name.endswith("_word"):
+        return extended_read(name, copy)
     if name.startswith("any_"):
         return read_any(name, copy)
     lines = ["liveins: $vgpr0, $vgpr1", "%0:vgpr(i32) = COPY $vgpr0",
@@ -70,6 +99,7 @@ out = Path("wave-copy")
 if sys.argv[1] == "prove":
     cases = {"interleaved": "%0", "wrong_last": "%1", "clobbered": "$sgpr0", "broadcast": "%2",
              "large": "%0", "packed": "%7", "packed_wrong": "%8", "wide_shift": "%16",
+             "low_word": None, "high_word": None, "shared_word": None,
              "any_uniform": None, "any_changed": None, "any_varying": None, "any_unbanked": None}
     header = '--- |\n  target triple = "amdgcn-amd-amdhsa"\n'
     header += "".join(f"  define void @{name}() #0 {{ ret void }}\n" for name in cases)
@@ -81,7 +111,14 @@ if sys.argv[1] == "prove":
                             stdout=subprocess.PIPE)
     assert result.returncode == 4, result.stdout
     rows = json.loads(result.stdout)["runs"][0]["functions"]
-    for name in ("any_varying", "any_unbanked"):
+    low = rows["low_word"]
+    assert low["status"] == "PROVED" and low["scope"] == "Function", low
+    assert low["direction"] == "new_refines_old" and low["wave"]["selectors"] == [None]
+    claim = (out / low["claim"]).read_text()
+    assert "ChoicesSim.planned" in claim and "AMDGPU.WaveRead.lift" in claim
+    # The target can expose arbitrary high bits. A low-word proof cannot apply.
+    assert rows["high_word"]["status"] == "UNKNOWN", rows["high_word"]
+    for name in ("any_varying", "any_unbanked", "shared_word"):
         row = rows[name]
         assert row["status"] == "UNSUPPORTED", row
         assert row["reason"] == "requires uniform VGPR word before wave read", row
@@ -120,4 +157,4 @@ if sys.argv[1] == "prove":
 else:
     result = json.loads(subprocess.check_output([gm, "replay", "--strict", "--evidence", out]))
     assert result["status"] == "ACCEPTED" and result["libraryChecks"] == 1
-    assert result["summary"]["proven"] == 4 and result["summary"]["refuted"] == 4
+    assert result["summary"]["proven"] == 5 and result["summary"]["refuted"] == 4
