@@ -350,6 +350,10 @@ struct Scalar {
     bool TupleOnly = gpu && llvm::all_of(g.nodes, [](const auto &N) {
                        return N.op == "COPY" || N.op == "G_UNMERGE_VALUES";
                      });
+    auto Properties = str(f, "properties");
+    bool Banked = gpu && StringRef(Properties).contains("Legalized") &&
+                  StringRef(Properties).contains("RegBankSelected");
+    std::set<unsigned> ScalarClass, ConstantWords;
     std::map<unsigned, V> values;
     std::set<unsigned> Scalable;
     std::optional<unsigned> Base, Inserted;
@@ -436,13 +440,19 @@ struct Scalar {
                        Shape.Count == 1 && Shape.Width == 1;
       HasVCC |= Predicate;
       if (FinalStore && o.getString("class") == "SReg_32" && Shape.Count == 1 &&
-          Shape.Width == 32 && field(o, "bank") == V(nullptr))
+          Shape.Width == 32 && field(o, "bank") == V(nullptr)) {
         ScalarBooleans.insert(num(o, "vreg"));
-      else if (!Shape.Width || field(o, "class") != V(nullptr) ||
-               (field(o, "bank") != V(nullptr) && !Predicate &&
-                !(gpu && (o.getString("bank") == "SGPR" ||
-                          o.getString("bank") == "VGPR"))))
+      } else if (Banked && !choice && !memory && !ReturnOp.empty() &&
+                 o.getString("class") == "SReg_32" && l == "i32" &&
+                 field(o, "bank") == V(nullptr)) {
+        ScalarClass.insert(num(o, "vreg"));
+        Banks.emplace(num(o, "vreg"), "SGPR");
+      } else if (!Shape.Width || field(o, "class") != V(nullptr) ||
+                 (field(o, "bank") != V(nullptr) && !Predicate &&
+                  !(gpu && (o.getString("bank") == "SGPR" ||
+                            o.getString("bank") == "VGPR")))) {
         return fail("requires integer LLT and modeled bank");
+      }
       if (Shape.Count > 1) {
         if ((!gpu && !AArch64) || Group || Workitem || Mixed ||
             (choice && !FixChoices) || (memory && !Reads && !FinalStore))
@@ -493,9 +503,6 @@ struct Scalar {
     std::map<unsigned, std::string> ScalarInputs;
     // At the AMDGPU register-bank stage scalar min/max and med3 have
     // half instructions for s16. BF16 is widened or packed by legalization.
-    auto Properties = str(f, "properties");
-    bool Banked = gpu && StringRef(Properties).contains("Legalized") &&
-                  StringRef(Properties).contains("RegBankSelected");
     auto BoundType = [&](unsigned R) {
       return IEEERegisters.count(R) || (Banked && RawFP.count(R));
     };
@@ -551,9 +558,10 @@ struct Scalar {
       bool Part = StringRef(op).starts_with(FrexpPrefix);
       bool Context = !Part && (Group || Workitem) && n.op == "G_INTRINSIC";
       bool Orc = XLen && op == "G_ORC_B";
+      bool ScalarBFE = Banked && (n.op == "S_BFE_I32" || n.op == "S_BFE_U32");
       bool SetPC = IsReturn && n.op == "S_SETPC_B64_return";
       if ((Site || Store || Load || Div || Lane || Context || Part || Frexp ||
-           Orc || SetPC) &&
+           Orc || SetPC || ScalarBFE) &&
           (flag(mi, "bundlePred") || flag(mi, "bundleSucc") ||
            flag(mi, "debug") || flag(mi, "load") != Load ||
            flag(mi, "store") != Store || flag(mi, "call") ||
@@ -561,7 +569,7 @@ struct Scalar {
            flag(mi, "mayRaiseFPException")))
         return fail("unexpected effect");
       if ((n.uncertain && !Site && !Store && !Load && !Div && !Lane && !SetPC &&
-           !Nop) ||
+           !Nop && !ScalarBFE) ||
           op.empty() || num(mi, "mmoCount") != unsigned(Store || Load) ||
           flag(mi, "branch") || flag(mi, "return") != IsReturn ||
           flag(mi, "terminator") != IsReturn || flag(mi, "barrier") != IsReturn)
@@ -569,6 +577,21 @@ struct Scalar {
       for (unsigned j = 0; j < a.size(); ++j) {
         auto &o = obj(a[j]);
         if (o.get("def")) {
+          // The scalar extract defines SCC even when the MIR lacks a dead
+          // flag. In this single exit block no other operand may observe it.
+          if (ScalarBFE && j == 3) {
+            if (o.getString("phys") != "SCC" || !flag(o, "def") ||
+                !flag(o, "implicit") || flag(o, "readsReg") ||
+                flag(o, "debug") || flag(o, "undef") || flag(o, "internal") ||
+                flag(o, "earlyClobber") || num(o, "sub") || o.get("tiedTo"))
+              return fail("expected implicit SCC definition");
+            continue;
+          }
+          if (!ScalarClass.empty() && o.getString("phys") == "SCC")
+            return fail("observable SCC");
+          if (auto Reg = o.getInteger("vreg"))
+            if (ScalarClass.count(*Reg) && !ScalarBFE && n.op != "COPY")
+              return fail("unsupported scalar class use");
           if (SetPC && j == 0) {
             auto Reg = o.getString("phys");
             if (!Reg || !Reg->starts_with("SGPR") || units(*Reg).size() != 2 ||
@@ -1154,7 +1177,30 @@ struct Scalar {
           return fail("frexp result type");
       }
       bool UniformOp = merge || split || isOverflowPair(n.op);
-      if (CopySCC) {
+      if (ScalarBFE) {
+        if (a.size() != 4 ||
+            !llvm::all_of(ArrayRef<V>(a).take_front(3), [&](const V &Arg) {
+              auto Reg = obj(Arg).getInteger("vreg");
+              return Reg && ScalarClass.count(*Reg);
+            }))
+          return fail("scalar bitfield operands");
+        unsigned Src = num(x, "vreg"), Control = num(obj(a[2]), "vreg");
+        if (!values.count(Src) || !ConstantWords.count(Control))
+          return fail("requires constant scalar bitfield control");
+        // Accept only canonical packed offset and width, both in range.
+        // Reserved control bits and hardware corner cases stay unsupported.
+        unsigned Packed;
+        if (arr(values.at(Control))[2].getAsString()->getAsInteger(16, Packed))
+          return fail("invalid scalar bitfield control");
+        unsigned Offset = Packed & 0xffff, Size = Packed >> 16;
+        if (!Size || Offset >= 32 || Size > 32 - Offset)
+          return fail("scalar bitfield range");
+        ref = appendScalar(
+            nodes, n.op == "S_BFE_I32" ? "G_SBFX" : "G_UBFX", A{32},
+            A{values.at(Src), Literal(32, Offset), Literal(32, Size)});
+        if (Uniform.count(Src))
+          Uniform.insert(d);
+      } else if (CopySCC) {
         // A uniform comparison produces EXEC or zero. A successful wave
         // read or an observed active VGPR lane establishes nonempty EXEC,
         // so a nonzero mask gives that lane's comparison bit.
@@ -1795,6 +1841,10 @@ struct Scalar {
           }))
         for (unsigned J = 0; J < DefCount; ++J)
           Uniform.insert(num(obj(a[J]), "vreg"));
+      if (IsScalarWord(d) &&
+          (n.op == "G_CONSTANT" || (n.op == "COPY" && x.get("vreg") &&
+                                    ConstantWords.count(num(x, "vreg")))))
+        ConstantWords.insert(d);
       values.emplace(d, ref);
       A Row{i, d, ref};
       for (unsigned J = 1; J < DefCount; ++J) {

@@ -463,6 +463,22 @@ V program(const Graph &g, const std::map<std::string, unsigned> &entry,
       continue;
     }
     auto Opcode = scalarOp(g, i);
+    if (Opcode == "S_BFE_I32" || Opcode == "S_BFE_U32") {
+      // Decode the two hardware fields from the copied control word,
+      // independently of the expression projection.
+      unsigned Src = reg.at(num(obj(ops[1]), "vreg"));
+      unsigned Control = reg.at(num(obj(ops[2]), "vreg"));
+      unsigned Packed;
+      require(
+          !arr(literals.at(Control))[2].getAsString()->getAsInteger(16, Packed),
+          "scalar bitfield control");
+      reg.emplace(Reg, insts.size());
+      insts.push_back(
+          A{i, 32, insts.size(), Opcode == "S_BFE_I32" ? "G_SBFX" : "G_UBFX",
+            A{A{"read", 32, Src}, A{"lit", 32, utohexstr(Packed & 63)},
+              A{"lit", 32, utohexstr((Packed >> 16) & 127)}}});
+      continue;
+    }
     if (Opcode == "G_FCONSTANT")
       Opcode = "G_CONSTANT";
     if (Opcode == "G_INTRINSIC") {
