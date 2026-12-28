@@ -89,7 +89,7 @@ struct Scalar {
   unsigned XLen = 0;
   bool gpu = false, choice = false, memory = false;
   bool FixChoices = false, PairedChoices = false;
-  bool NopExit = false;
+  bool NopExit = false, BankSelection = false;
   A CoinWidths, PickWidths, NumberChoices;
   unsigned WidePick = 0;
   bool Reads = false, FinalStore = false, OneSidedRead = false;
@@ -556,6 +556,31 @@ struct Scalar {
                     n.op != "G_ICMP") ||
                    j != 1)
           return fail("non-register");
+      }
+      // A lane-local program cannot justify collapsing a varying value
+      // into a scalar register. Check every result, including physical
+      // writes. The wave model checks explicit lane reads separately.
+      if (BankSelection && !old) {
+        bool ScalarDef = false, VectorUse = false;
+        for (const auto &Operand : a) {
+          const auto &Op = obj(Operand);
+          if (!Op.get("def"))
+            continue;
+          StringRef Bank;
+          if (auto Reg = Op.getInteger("vreg")) {
+            if (!Banks.count(*Reg))
+              return fail("missing register bank");
+            Bank = Banks.at(*Reg);
+          } else {
+            Bank = Op.getString("phys").value_or("").take_front(4);
+          }
+          if (flag(Op, "def"))
+            ScalarDef |= Bank == "SGPR";
+          else
+            VectorUse |= Bank == "VGPR";
+        }
+        if (ScalarDef && VectorUse && !Lane)
+          return fail("lane-varying input to scalar bank");
       }
       if (Site) {
         if (!ReadsFrom.empty() || a.size() != (pick ? 1 : 2) ||
@@ -1508,7 +1533,7 @@ struct Scalar {
     if (!OneSidedRead && !RepeatedRead && Loaded != LoadedWidths.size())
       return fail("different load count");
     origins.push_back(std::move(source));
-    return !ret.empty();
+    return !ret.empty() || fail("no observable output");
   }
 };
 std::string normalized(StringRef text) {
@@ -1573,8 +1598,14 @@ V bindGMIR(const Pair &p, const O &analysis, O &Location, StringRef Profile,
   auto Arch = StringRef(Triple).split('-').first;
   unsigned XLen = Arch == "riscv64" ? 64 : Arch == "riscv32" ? 32 : 0;
   bool AArch64 = Arch.starts_with("aarch64") || Arch == "arm64";
+  bool BankSelection =
+      gpu && !ToMachine &&
+      StringRef(str(f, "properties")).contains(", Legalized") &&
+      StringRef(str(h, "properties")).contains(", Legalized") &&
+      props(h) == props(f) + ", RegBankSelected" &&
+      array(f, "blocks").size() == 1 && array(h, "blocks").size() == 1;
   if ((!gpu && (!XLen || ToMachine) && !AArch64) ||
-      (!ToMachine && props(f) != props(h)))
+      (!ToMachine && !BankSelection && props(f) != props(h)))
     return gap("profile");
   for (auto *facts : {&f, &h}) {
     auto *frame = facts->getObject("frame");
@@ -1661,6 +1692,9 @@ V bindGMIR(const Pair &p, const O &analysis, O &Location, StringRef Profile,
            (G.nodes.back().op == "SI_RETURN" ||
             G.nodes.back().op == "S_ENDPGM");
   };
+  s.BankSelection = BankSelection;
+  if (BankSelection && (s.memory || OldLoads || NewLoads || s.Workitem))
+    return gap("unsupported bank selection context");
   s.Reads = OldLoads || NewLoads;
   s.FinalStore = gpu && EndsWithStore(old) && EndsWithStore(now);
   if (s.FinalStore && s.Reads && AnyExt &&

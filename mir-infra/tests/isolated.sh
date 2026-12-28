@@ -44,6 +44,7 @@ python3 -I -S "$root/mir-infra/tests/orc.py" prove
 python3 -I -S "$root/mir-infra/tests/bit-ops.py" prove
 python3 -I -S "$root/mir-infra/tests/ldexp.py" prove
 python3 -I -S "$root/mir-infra/tests/med3.py" prove
+python3 -I -S "$root/mir-infra/tests/regbank.py" prove
 python3 -I -S "$root/mir-infra/tests/frexp.py" prove
 python3 -I -S "$root/mir-infra/tests/build-vector.py" prove
 python3 -I -S "$root/mir-infra/tests/store-context.py" prove
@@ -66,6 +67,7 @@ python3 -I -S "$root/mir-infra/tests/orc.py" replay
 python3 -I -S "$root/mir-infra/tests/bit-ops.py" replay
 python3 -I -S "$root/mir-infra/tests/ldexp.py" replay
 python3 -I -S "$root/mir-infra/tests/med3.py" replay
+python3 -I -S "$root/mir-infra/tests/regbank.py" replay
 python3 -I -S "$root/mir-infra/tests/frexp.py" replay
 python3 -I -S "$root/mir-infra/tests/build-vector.py" replay
 python3 -I -S "$root/mir-infra/tests/store-context.py" replay

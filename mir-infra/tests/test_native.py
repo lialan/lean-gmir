@@ -1963,6 +1963,55 @@ body: |
         self.assertEqual(json.loads((out / "binding-1.json").read_bytes())["kind"], "UNSUPPORTED")
         run("gmir-native", "replay", "--strict", "--evidence", out)
 
+    def test_register_bank_selection(self):
+        # Reduced from AMDGPU/GlobalISel/regbankselect-smin.mir.
+        source = """--- |
+  target triple = "amdgpu9.00"
+  define void @min() { ret void }
+...
+---
+name: min
+legalized: true
+body: |
+  bb.0:
+    liveins: $sgpr0, $vgpr0
+    %0:_(s32) = COPY $sgpr0
+    %1:_(s32) = COPY $vgpr0
+    %2:_(s32) = G_SMIN %0, %1
+    $vgpr0 = COPY %2
+...
+"""
+        target = (source.replace("body:", "regBankSelected: true\nbody:")
+                  .replace("%0:_", "%0:sgpr").replace(":_", ":vgpr"))
+        left, right = self.root / "before.mir", self.root / "after.mir"
+        for i, (before, after, reason) in enumerate((
+            (source, target, None),
+            (source, target.replace("%1:vgpr", "%1:sgpr"), "lane-varying input to scalar bank"),
+            (source, target.replace("%2:vgpr", "%2:sgpr"), "lane-varying input to scalar bank"),
+            (source.replace("$vgpr0 = COPY", "$sgpr0 = COPY"),
+             target.replace("$vgpr0 = COPY", "$sgpr0 = COPY"), "lane-varying input to scalar bank"),
+            (target, source, "profile"),
+            (source.replace("legalized: true", "legalized: false"), target, "profile"),
+        )):
+            with self.subTest(case=i):
+                left.write_text(before)
+                right.write_text(after)
+                out = self.root / str(i)
+                run("gmir-native", "diff", left, right, "--forward", "--diff-only", "--output", out)
+                binding = json.loads((out / "binding-0.json").read_bytes())
+                if reason:
+                    self.assertEqual(binding, {"kind": "UNSUPPORTED", "reason": reason})
+                else:
+                    self.assertEqual(binding["kind"], "Rule")
+                    self.assertEqual(binding["exit"], "VGPR0")
+                    self.assertEqual(binding["entry"], [["SGPR0", 0], ["VGPR0", 1]])
+                    run("gmir-native", "replay", "--strict", "--evidence", out)
+
+        left.write_text(source)
+        right.write_text(target.replace("%2:vgpr", "%2:_"))
+        error = self.diagnostic("gmir-native", "diff", left, right, "--forward", "--diff-only")
+        self.assertIn("Generic virtual register must have a bank", error["stderr"])
+
     def test_quoted_machine_pipeline(self):
         path = self.root / "bank.mir"
         path.write_text("""---
