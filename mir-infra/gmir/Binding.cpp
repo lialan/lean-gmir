@@ -25,7 +25,7 @@ IntegerShape integerShape(StringRef Type) {
   if (Type == "f32" || Type == "f64")
     return {Shape.Count, Type == "f32" ? 32u : 64u};
   if (!(Type.consume_front("s") || Type.consume_front("i")) ||
-      Type.getAsInteger(10, Shape.Width) || Shape.Width > 128)
+      Type.getAsInteger(10, Shape.Width) || Shape.Width > 256)
     return {};
   return Shape;
 }
@@ -72,6 +72,7 @@ namespace {
 struct Scalar {
   bool gpu = false, choice = false, memory = false;
   bool FixChoices = false, PairedChoices = false;
+  bool NopExit = false;
   A CoinWidths;
   bool Reads = false, FinalStore = false, OneSidedRead = false;
   bool Mixed = false;
@@ -180,7 +181,8 @@ struct Scalar {
   bool project(const Graph &g, bool old, A &results, std::string &ret) {
     auto &f = g.facts;
     if (!flag(f, "ssa") || array(f, "blocks").size() != 1 ||
-        (!g.gaps.empty() && !choice && !memory && !Division && !Wave))
+        (g.gaps.size() > unsigned(NopExit) && !choice && !memory && !Division &&
+         !Wave))
       return fail("requires single-block effect-free SSA");
     auto &block = obj(array(f, "blocks")[0]);
     if (flag(block, "eh") || !array(block, "succ").empty() ||
@@ -260,7 +262,7 @@ struct Scalar {
       auto l = o.getString("llt");
       unsigned PtrWidth = pointerWidth(l.value_or(""));
       const auto *Ptr = o.getObject("pointer");
-      if (gpu && !choice &&
+      if (gpu && (!choice || (FixChoices && PointerBits)) &&
           ((PointerBits && Ptr) ||
            (PtrWidth && (l == "p1" || (FinalStore && !Reads && l == "p0") ||
                          (Reads && !FinalStore)))) &&
@@ -285,7 +287,13 @@ struct Scalar {
         }
         auto r = num(o, "vreg");
         pointers.emplace(r, AS);
-        Shapes[r] = {1, PtrWidth};
+        unsigned Count = Ptr && Ptr->get("lanes") ? num(*Ptr, "lanes") : 1;
+        if (Count != 1) {
+          if (memory || Wave || Group || Workitem || Count > 64)
+            return fail("unsupported pointer vector");
+          Vector = true;
+        }
+        Shapes[r] = {Count, PtrWidth};
         width[r] = PtrWidth;
         continue;
       }
@@ -334,7 +342,7 @@ struct Scalar {
     for (auto &Reg : live) {
       auto Shape =
           Views.count(Reg) ? Views.at(Reg) : IntegerShape{1, regWidth(Reg)};
-      if (Shape.Width > 128)
+      if (Shape.Width > 256)
         return fail("untyped wide tuple");
       for (unsigned K = 0; K < Shape.Count; ++K) {
         auto Name = Shape.location(Reg, K);
@@ -364,7 +372,15 @@ struct Scalar {
       bool Pair = isOverflowPair(n.op);
       unsigned DefCount = Pair ? 2 : split && !a.empty() ? a.size() - 1 : 1;
       bool end = gpu && n.op == "S_ENDPGM";
+      bool Nop = NopExit && i + 1 == g.nodes.size();
       bool last = (!ReturnOp.empty() || end) && i + 1 == g.nodes.size();
+      if (Nop &&
+          (!writes.empty() || !flag(mi, "pseudo") || !flag(mi, "sideEffects") ||
+           flag(mi, "bundlePred") || flag(mi, "bundleSucc") ||
+           flag(mi, "debug") || flag(mi, "load") || flag(mi, "store") ||
+           flag(mi, "call") || flag(mi, "convergent") ||
+           flag(mi, "mayRaiseFPException") || n.inputs.size() + 1 != a.size()))
+        return fail("unsupported implicit observation");
       auto op = scalarOp(g, i);
       bool pick = choice && n.op == "G_IMPLICIT_DEF";
       bool Site =
@@ -382,8 +398,8 @@ struct Scalar {
            flag(mi, "sideEffects") || flag(mi, "convergent") != Lane ||
            flag(mi, "mayRaiseFPException")))
         return fail("unexpected effect");
-      if ((n.uncertain && !Site && !Store && !Load && !Div && !Lane &&
-           !SetPC) ||
+      if ((n.uncertain && !Site && !Store && !Load && !Div && !Lane && !SetPC &&
+           !Nop) ||
           op.empty() || num(mi, "mmoCount") != unsigned(Store || Load) ||
           flag(mi, "branch") || flag(mi, "return") != last ||
           flag(mi, "terminator") != last || flag(mi, "barrier") != last)
@@ -401,10 +417,17 @@ struct Scalar {
               return fail("unsupported return address");
             continue;
           }
-          // Observe the raw representation only at physical registers.
-          // No pointer arithmetic, address translation or memory access
-          // follows from a proof about these bits.
-          if (!memory && o.get("vreg") && pointers.count(num(o, "vreg"))) {
+          // Register-only packing preserves the representation of integral
+          // pointers. Lane operations check the address spaces below.
+          bool RawPointer =
+              PointerBits &&
+              (Nop || (merge && !j) ||
+               (split && j == DefCount && o.get("vreg") &&
+                Shapes.at(num(o, "vreg")).Count == 1) ||
+               n.op == "G_BUILD_VECTOR" || n.op == "G_CONCAT_VECTORS" ||
+               n.op == "G_PTRTOINT");
+          if (!memory && !RawPointer && o.get("vreg") &&
+              pointers.count(num(o, "vreg"))) {
             if (a.size() != 2 || (n.op != "COPY" && n.op != "G_BITCAST"))
               return fail("unsupported pointer use");
             const auto &Other = obj(a[1 - j]);
@@ -421,13 +444,13 @@ struct Scalar {
               return fail("pointer register");
             }
           }
-          if (flag(o, "def") != (j < DefCount && !last && !Store) ||
-              flag(o, "debug") || flag(o, "implicit") != last ||
+          if (flag(o, "def") != (j < DefCount && !last && !Nop && !Store) ||
+              flag(o, "debug") || flag(o, "implicit") != (last || Nop) ||
               flag(o, "undef") || flag(o, "readsReg") == flag(o, "def") ||
               flag(o, "internal") || flag(o, "earlyClobber") || num(o, "sub") ||
               o.get("tiedTo") || bool(o.get("vreg")) == bool(o.get("phys")))
             return fail("register role");
-        } else if (end && j == 0 && o.getString("imm") == "0" &&
+        } else if ((end || Nop) && j == 0 && o.getString("imm") == "0" &&
                    !num(o, "targetFlags")) {
           continue;
         } else if ((n.op == "G_SEXT_INREG" || isAssertion(n.op)) && j == 2 &&
@@ -649,8 +672,8 @@ struct Scalar {
         source.push_back(A{i, "exit", ret});
         continue;
       }
-      if (end) {
-        if (!last || a.size() < 2 || a.size() > 5 ||
+      if (end || Nop) {
+        if ((!last && !Nop) || a.size() < 2 || a.size() > 5 ||
             obj(a[0]).getString("imm") != "0")
           return fail("no observable output");
         if (writes.empty()) {
@@ -705,7 +728,7 @@ struct Scalar {
         unsigned slot = writes.size();
         if (gpu) {
           auto ids = units(reg);
-          if (slot >= 4 || ids.empty())
+          if (slot >= (memory || Wave ? 4u : 16u) || ids.empty())
             return fail("output register");
           for (auto &write : writes)
             for (auto &part : units(*write.getAsString()))
@@ -753,6 +776,10 @@ struct Scalar {
         auto Bits = utohexstr(Value, true);
         return A{"lit", Width,
                  std::string((Width + 3) / 4 - Bits.size(), '0') + Bits};
+      };
+      auto SameElementType = [&](unsigned Src) {
+        return pointers.count(d) == pointers.count(Src) &&
+               (!pointers.count(d) || pointers.at(d) == pointers.at(Src));
       };
       V ref(nullptr);
       if (Wave && n.op == "COPY" && x.get("phys") &&
@@ -890,18 +917,27 @@ struct Scalar {
               (n.op == "G_BUILD_VECTOR_TRUNC" && width[*Src] == w) ||
               (!Splat && K && width[*Src] != width.at(num(x, "vreg"))))
             return fail("vector element");
+          if (!SameElementType(*Src))
+            return fail("pointer element mismatch");
           auto &Value = values.at(*Src);
           Lanes.push_back(width[*Src] == w ? Value
                                            : appendScalar(nodes, "G_TRUNC",
                                                           A{w}, A{V(Value)}));
         }
         ref = A{"lanes", std::move(Lanes)};
-      } else if (n.op == "G_BITCAST") {
+      } else if (n.op == "G_BITCAST" || n.op == "G_PTRTOINT") {
         auto Src = x.getInteger("vreg");
         if (a.size() != 2 || !Src || !values.count(*Src) ||
             !StringRef(str(f, "layout")).starts_with("e-"))
           return fail("bitcast operands or byte order");
         auto Input = Shapes.at(*Src);
+        // Only a same-width conversion of an integral pointer preserves
+        // its register representation without arithmetic or truncation.
+        if (n.op == "G_PTRTOINT" &&
+            (!PointerBits || !pointers.count(*Src) || pointers.count(d) ||
+             Input.Count != Count || Input.Width != w ||
+             IEEERegisters.count(d)))
+          return fail("pointer conversion shape");
         if (Input.Width * Input.Count != w * Count ||
             (Input.Width % w && w % Input.Width))
           return fail("unsupported bitcast shape");
@@ -958,7 +994,7 @@ struct Scalar {
         for (unsigned J = 1; J < a.size(); ++J) {
           auto Src = obj(a[J]).getInteger("vreg");
           if (!Src || !values.count(*Src) || width[*Src] != w ||
-              Shapes.at(*Src).Count != Count / Parts)
+              Shapes.at(*Src).Count != Count / Parts || !SameElementType(*Src))
             return fail("vector concatenation operand");
           for (auto &Lane : arr(arr(values.at(*Src))[1]))
             Lanes.push_back(Lane);
@@ -1440,6 +1476,17 @@ V bindGMIR(const Pair &p, const O &analysis, O &Location, StringRef Profile,
         return gap("incomplete coverage");
       }
     }
+  // Some MIR tests end in a side-effecting S_NOP with implicit uses.
+  // Retain the final event and all of its inputs. No other instruction
+  // may follow it or depend on unmodeled state from it.
+  if (gpu && !old.nodes.empty() && !now.nodes.empty() &&
+      (old.nodes.back().op == "S_NOP" || now.nodes.back().op == "S_NOP")) {
+    if (s.memory || s.Wave || old.nodes.back().op != "S_NOP" ||
+        now.nodes.back().op != "S_NOP" ||
+        old.nodes.back().shape != now.nodes.back().shape)
+      return gap("different or unsupported implicit observation");
+    s.NopExit = true;
+  }
   s.gpu = gpu;
   if (!gpu)
     s.ReturnOp = "RET_ReallyLR";

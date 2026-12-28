@@ -242,7 +242,7 @@ unsigned snapshotVersion(const O &Facts) {
   unsigned Number;
   require(Version.consume_front("MachineSnapshot/v") &&
               !Version.starts_with("0") && !Version.getAsInteger(10, Number) &&
-              Number >= 1 && Number <= 10,
+              Number >= 1 && Number <= 11,
           "snapshot version");
   return Number;
 }
@@ -253,13 +253,20 @@ static void checkSnapshot(const O &S) {
   for (const auto &Entry : array(Facts, "vregs")) {
     const auto &Reg = obj(Entry);
     auto Type = Reg.getString("llt").value_or("");
-    if (Version < 10 || !Type.starts_with("p")) {
+    bool Vector = Version >= 11 && Type.starts_with("<") &&
+                  !Type.starts_with("<vscale x ") && Type.contains(" x p");
+    if (Version < 10 || (!Type.starts_with("p") && !Vector)) {
       require(!Reg.get("pointer"), "unexpected pointer facts");
       continue;
     }
     const auto &Ptr = object(Reg, "pointer");
-    require(Ptr.size() == 4 &&
-                Type == "p" + std::to_string(num(Ptr, "addressSpace")) &&
+    std::string Expected = "p" + std::to_string(num(Ptr, "addressSpace"));
+    if (Vector) {
+      unsigned Count = num(Ptr, "lanes");
+      require(Count, "pointer vector length");
+      Expected = "<" + std::to_string(Count) + " x " + Expected + ">";
+    }
+    require(Ptr.size() == 4 + unsigned(Vector) && Type == Expected &&
                 num(Ptr, "width") && num(Ptr, "layoutWidth"),
             "pointer LLT");
     flag(Ptr, "integral");

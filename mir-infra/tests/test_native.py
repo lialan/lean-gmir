@@ -536,6 +536,30 @@ cat log >&2
         reseal(path, events)
         run("mir", "info", path)
 
+    def test_pointer_vector_facts(self):
+        text = fixture("""%1:_(p0) = COPY $x2
+%2:_(<2 x p0>) = G_BUILD_VECTOR %1, %1
+%5:_(i32) = COPY %0
+%6:_(i32) = COPY %0""").replace("liveins: $w0", "liveins: $w0, $x2")
+        path = self.capture("vector", text)
+        events = list(unpack(path))
+        facts = next(e["side"]["facts"] for e in events if "side" in e)
+        reg, = [r for r in facts["vregs"] if r["llt"] == "<2 x p0>"]
+        info = reg["pointer"]
+        self.assertEqual(info, {"addressSpace": 0, "width": 64, "layoutWidth": 64,
+                                "integral": True, "lanes": 2})
+        run("mir", "info", path)
+        for key, value in (("lanes", 1), ("lanes", 3), ("addressSpace", 4)):
+            reg["pointer"] = dict(info, **{key: value})
+            reseal(path, events)
+            run("mir", "info", path, ok=False)
+        del reg["pointer"]
+        reseal(path, events)
+        run("mir", "info", path, ok=False)
+        facts["format"] = "MachineSnapshot/v10"
+        reseal(path, events)
+        run("mir", "info", path)
+
     def test_memory_types(self):
         text = fixture("""%1:_(p0) = COPY $x2
 %2:_(<2 x i8>) = G_LOAD %1 :: (load (<2 x i8>))
@@ -545,7 +569,7 @@ cat log >&2
         path = self.capture("loads", text)
         events = list(unpack(path))
         facts = next(e["side"]["facts"] for e in events if "side" in e)
-        self.assertEqual(facts["format"], "MachineSnapshot/v10")
+        self.assertEqual(facts["format"], "MachineSnapshot/v11")
         ptr, = [reg for reg in facts["vregs"] if reg["llt"] == "p0"]
         info = ptr["pointer"]
         self.assertEqual(info, {"addressSpace": 0, "width": 64, "layoutWidth": 64,
@@ -563,7 +587,7 @@ cat log >&2
         del ptr["pointer"]
         reseal(path, events)
         run("mir", "info", path, ok=False)
-        for version in ("09", "0", "11", "10x"):
+        for version in ("09", "0", "12", "10x"):
             facts["format"] = "MachineSnapshot/v" + version
             reseal(path, events)
             run("mir", "info", path, ok=False)

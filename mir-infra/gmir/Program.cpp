@@ -17,7 +17,8 @@ V program(const Graph &g, const std::map<std::string, unsigned> &entry,
     auto Type = str(o, "llt");
     const auto *Ptr = o.getObject("pointer");
     unsigned PtrWidth = Ptr ? num(*Ptr, "width") : pointerWidth(Type);
-    auto Shape = PtrWidth ? IntegerShape{1, PtrWidth} : integerShape(Type);
+    unsigned Count = Ptr && Ptr->get("lanes") ? num(*Ptr, "lanes") : 1;
+    auto Shape = PtrWidth ? IntegerShape{Count, PtrWidth} : integerShape(Type);
     require(Shape.Width, "register width");
     Shapes.emplace(num(o, "vreg"), Shape);
     width.emplace(num(o, "vreg"), Shape.Width);
@@ -29,8 +30,9 @@ V program(const Graph &g, const std::map<std::string, unsigned> &entry,
   std::string names;
   for (unsigned i = 0; i < g.nodes.size(); i++) {
     auto &mi = g.mi(i);
-    if (flag(mi, "return")) {
-      if (g.nodes[i].op == "S_ENDPGM" && observations.empty()) {
+    bool Nop = g.nodes[i].op == "S_NOP" && i + 1 == g.nodes.size();
+    if (flag(mi, "return") || Nop) {
+      if ((g.nodes[i].op == "S_ENDPGM" || Nop) && observations.empty()) {
         // Copy each virtual value into a distinct observation register.
         // Observation locations are disjoint from both SSA and live-ins.
         auto &args = array(mi, "operands");
@@ -252,7 +254,7 @@ V program(const Graph &g, const std::map<std::string, unsigned> &entry,
       }
       continue;
     }
-    if (g.nodes[i].op == "G_BITCAST") {
+    if (g.nodes[i].op == "G_BITCAST" || g.nodes[i].op == "G_PTRTOINT") {
       unsigned Src = num(obj(ops[1]), "vreg"), Base = reg.at(Src);
       unsigned W = width.at(Src);
       reg.emplace(Reg, insts.size());
@@ -463,7 +465,8 @@ V program(const Graph &g, const std::map<std::string, unsigned> &entry,
   O result{{"insts", std::move(insts)},
            {"width", arr(observations[0])[0]},
            {"location", arr(observations[0])[1]},
-           {"terminal", flag(g.mi(g.nodes.size() - 1), "return")
+           {"terminal", g.nodes.back().op == "S_NOP" ? "S_NOP 0 fallthrough"
+                        : flag(g.mi(g.nodes.size() - 1), "return")
                             ? g.nodes.back().op
                             : "fallthrough"}};
   if (Mixed)

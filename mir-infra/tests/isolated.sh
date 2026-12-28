@@ -38,6 +38,7 @@ python3 -I -S "$root/mir-infra/tests/file-diff.py" prove
 python3 -I -S "$root/mir-infra/tests/store-choice.py" prove
 python3 -I -S "$root/mir-infra/tests/shuffle.py" prove
 python3 -I -S "$root/mir-infra/tests/bitcast.py" prove
+python3 -I -S "$root/mir-infra/tests/build-vector.py" prove
 python3 -I -S "$root/mir-infra/tests/store-context.py" prove
 python3 -I -S "$root/mir-infra/tests/rewrite.py" prove
 python3 -I -S "$root/mir-infra/tests/rewrite-batch.py" prove
@@ -48,6 +49,7 @@ python3 -I -S "$root/mir-infra/tests/file-diff.py" replay
 python3 -I -S "$root/mir-infra/tests/store-choice.py" replay
 python3 -I -S "$root/mir-infra/tests/shuffle.py" replay
 python3 -I -S "$root/mir-infra/tests/bitcast.py" replay
+python3 -I -S "$root/mir-infra/tests/build-vector.py" replay
 python3 -I -S "$root/mir-infra/tests/store-context.py" replay
 python3 -I -S "$root/mir-infra/tests/rewrite.py" replay
 python3 -I -S "$root/mir-infra/tests/rewrite-batch.py" replay

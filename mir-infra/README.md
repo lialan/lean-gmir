@@ -385,7 +385,7 @@ one RISC-V combiner run and four default-selector configurations of
 * `NativeRun/v1` uses four-byte big-endian byte counts and canonical UTF-8
   JSON frames. A trailer commits the preceding bytes. The events carry
   sequence, parent, invocation, occurrence, PM, function and selector. Each
-  `Side/v1` retains the printed module and MIR and a `MachineSnapshot/v10`
+  `Side/v1` retains the printed module and MIR and a `MachineSnapshot/v11`
   with ordered instruction, register, memory and CFG facts. Memory operands
   include LLVM's LLT or null for an invalid type. The snapshot also records
   intrinsic IDs and base names, AMDGPU wave size, whole-wave mode, LDS context and the
@@ -403,7 +403,8 @@ one RISC-V combiner run and four default-selector configurations of
   the negative sentinel for an undefined lane.
   Version 10 includes the scalar pointer address space, LLT width, data
   layout width and integral representation flag in register identity.
-  Structural tools still read v1 through v9 snapshots. Strict replay requires
+  Version 11 extends these facts to fixed pointer vectors and records
+  the lane count. Structural tools still read v1 through v10 snapshots. Strict replay requires
   the original adapter. Unsupported operands refer to the raw MIR and
   block ordinary value matching.
 * Reports with function pairs use `MachineReport/v4`. Each pair's
