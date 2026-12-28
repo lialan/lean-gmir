@@ -50,7 +50,7 @@ StringRef parseExpectation(StringRef Run, Strings &Args, Strings &Prefixes,
 Strings prepareExpectation(const Options &Opt, StringRef Run,
                            Strings &FileCheckArgs);
 V prepareComparison(const Options &Opt, const O *Saved,
-                    std::vector<Options> &Jobs);
+                    std::vector<Options> &Jobs, StringRef Main = {});
 V request(const Options &opt);
 Run capture(const Options &opt, const O &req);
 } // namespace mir

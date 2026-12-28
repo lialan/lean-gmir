@@ -1407,7 +1407,7 @@ struct Session {
     return result;
   }
 
-  int run() {
+  int run(std::vector<unsigned> Numbers) {
     const Options base = opt;
     Diagnostic Context(base.replay ? "replay" : "request",
                        base.replay ? "REPLAY_FAILED" : "INVALID_REQUEST",
@@ -1423,6 +1423,11 @@ struct Session {
       auto Format = str(obj(index), "format");
       require((Format == "NativeReviewRequest/v1") == !base.BaseLLC.empty(),
               "supply both trusted compilers only for review replay");
+      if (Format == "NativePRList/v1") {
+        for (const auto &Number : array(obj(index), "prs"))
+          Numbers.push_back(integer(Number));
+        return finish(base, verifyPulls(base, Numbers));
+      }
       bool PRRequest =
           Format == "NativePRRequest/v1" || Format == "NativePRRequest/v2";
       require(base.PRTools.empty() || PRRequest,
@@ -1437,6 +1442,8 @@ struct Session {
         jobs.resize(n, base);
       } else
         jobs.push_back(base);
+    } else if (Numbers.size() > 1) {
+      return finish(base, verifyPulls(base, Numbers));
     } else if (base.PR || base.command == "review") {
       Pull = prepareComparison(base, nullptr, jobs);
     } else if (base.command == "pass") {
@@ -1516,67 +1523,148 @@ struct Session {
                 "mixed offline proof modes");
       }
     }
+    return finish(base, runJobs(base, Pull, jobs));
+  }
+
+  V verifyPulls(const Options &Base, ArrayRef<unsigned> Numbers) {
+    require(Numbers.size() > 1 && Numbers.size() <= 256 && Base.BaseLLC.empty(),
+            "expected 2 to 256 PRs without a fixed compiler pair");
+    std::string Main;
+    O Counts, Mode;
+    A Reports;
+    unsigned Checks = 0;
+    std::set<unsigned> Seen;
+    for (unsigned Number : Numbers) {
+      require(Number && Seen.insert(Number).second, "invalid PR list");
+      Options Child = Base;
+      Child.PR = Number;
+      auto Dir = "pr-" + std::to_string(Number);
+      Child.out /= Dir;
+      Child.tmp /= Dir;
+      expected.insert(Child.out);
+      require(fs::create_directory(Child.tmp) &&
+                  (Base.replay ? fs::is_directory(Child.out)
+                               : fs::create_directory(Child.out)),
+              "missing or invalid PR directory");
+      V Saved = Base.replay ? load(Child.out / "request.json") : V(nullptr);
+      if (Base.replay) {
+        auto Format = str(obj(Saved), "format");
+        require((Format == "NativePRRequest/v1" ||
+                 Format == "NativePRRequest/v2") &&
+                    num(obj(Saved), "pr") == Number,
+                "PR list entry mismatch");
+      }
+      std::vector<Options> Jobs;
+      auto Pull = prepareComparison(Child, Saved.getAsObject(), Jobs, Main);
+      const auto &Request = obj(Pull);
+      O Settings;
+      for (const auto *Key :
+           {"format", "diffOnly", "semanticProfile", "leanSeconds"})
+        Settings[Key] = field(Request, Key);
+      if (Main.empty()) {
+        Main = str(object(Request, "pins"), "main");
+        Mode = std::move(Settings);
+      } else {
+        require(Mode == Settings, "mixed PR verification modes");
+      }
+      // Each directory remains independently replayable.
+      Session Check{Child};
+      auto Report = Check.runJobs(Child, Pull, Jobs);
+      if (Check.audited) {
+        if (identity == V(nullptr))
+          identity = std::move(Check.identity);
+        else
+          require(identity == Check.identity, "model changed between PRs");
+        audited = true;
+        ++Checks;
+      }
+      addCounts(Counts, object(obj(Report), "counts"));
+      Reports.push_back(std::move(Report));
+    }
+    O Index{{"format", "NativePRList/v1"},
+            {"main", Main},
+            {"prs", A(Numbers)},
+            {"mode", std::move(Mode)}};
+    artifact(Base, "request.json", bytes(O(Index)) + "\n");
+    Verdict Summary;
+    Summary.add(Counts);
+    V Result = O{{"format", "NativePRBatch/v1"},
+                 {"engine", "llvm-cpp"},
+                 {"main", Main},
+                 {"prs", std::move(Reports)},
+                 {"counts", std::move(Counts)},
+                 {"summary", Summary.summary()},
+                 {"libraryChecks", Checks}};
+    artifact(Base, "report.json", bytes(Result) + "\n");
+    return Result;
+  }
+
+  static void addCounts(O &Counts, const O &More) {
+    for (const auto &KV : More) {
+      // Child reports can be destroyed before the parent is serialized.
+      auto Name = StringRef(KV.first).str();
+      Counts[Name] = Counts.getInteger(Name).value_or(0) + integer(KV.second);
+    }
+  }
+
+  V runJobs(const Options &Base, const V &Pull, std::vector<Options> &Jobs) {
     V result(nullptr);
     const auto *PR = Pull.getAsObject();
-    if (!PR && jobs.size() == 1) {
-      opt = jobs.front();
+    if (!PR && Jobs.size() == 1) {
+      opt = Jobs.front();
       result = runOne();
     } else {
       V Index = PR ? Pull
-                   : V(O{{"format", "RequestList/v1"}, {"count", jobs.size()}});
-      artifact(base, "request.json", bytes(Index) + "\n");
+                   : V(O{{"format", "RequestList/v1"}, {"count", Jobs.size()}});
+      artifact(Base, "request.json", bytes(Index) + "\n");
       O counts;
       if (PR) {
         if (auto *Tests = PR->getArray("tests"))
           for (const auto &Test : *Tests)
-            expected.insert(base.out / str(obj(Test), "file"));
+            expected.insert(Base.out / str(obj(Test), "file"));
         unsigned Missing = num(*PR, "unsupportedTests");
         unsigned Failures = PR->getInteger("compilationFailures").value_or(0);
         if (Failures)
           counts["COMPILATION_FAILURE"] = Failures;
-        if (Missing || (!Failures && jobs.empty()))
+        if (Missing || (!Failures && Jobs.empty()))
           counts["UNSUPPORTED"] = std::max(1u, Missing);
       }
       O ValidationCounts;
       A runs, digests;
       unsigned i = 0;
-      for (auto &job : jobs) {
-        opt = job;
+      for (auto &Job : Jobs) {
+        opt = Job;
         std::string dir = "run-" + std::to_string(i++);
         opt.out /= dir;
         expected.insert(opt.out);
         opt.tmp /= dir;
         require(fs::create_directory(opt.tmp), "batch workspace");
-        if (!base.replay)
+        if (!Base.replay)
           require(fs::create_directory(opt.out), "batch output");
         else
           require(!fs::is_symlink(opt.out) && fs::is_directory(opt.out),
                   "batch entry");
         O Run;
         std::string Digest;
-        if (job.command == "validate") {
+        if (Job.command == "validate") {
           const auto &Test = obj(array(*PR, "inputs")[i - 1]);
           Run["status"] = Test.getString("status").value_or("UNSUPPORTED");
           Run["reason"] = str(Test, "reason");
           Run["functions"] = O{};
-          Run["stop"] = job.Stop;
+          Run["stop"] = Job.Stop;
           // Only the head dump is available for this independent check.
-          artifact(opt, "right.mir", readFile(job.other.native()));
+          artifact(opt, "right.mir", readFile(Job.other.native()));
         } else {
           auto Child = runOne();
           Digest = sha(bytes(Child));
           const auto &Row = obj(Child);
-          for (const auto &KV : object(Row, "counts")) {
-            auto Name = StringRef(KV.first).str();
-            counts[Name] =
-                counts.getInteger(Name).value_or(0) + integer(KV.second);
-          }
+          addCounts(counts, object(Row, "counts"));
           Run = obj(array(Row, "runs")[0]);
         }
-        if (!job.TranslationSource.empty()) {
+        if (!Job.TranslationSource.empty()) {
           Run["validationScope"] = "source IR vs head output";
-          checkTranslation(readFile(job.TranslationSource.native()),
-                           readFile(job.other.native()), Run, ValidationCounts);
+          checkTranslation(readFile(Job.TranslationSource.native()),
+                           readFile(Job.other.native()), Run, ValidationCounts);
         }
         if (PR)
           Run["test"] = array(*PR, "inputs")[i - 1];
@@ -1594,30 +1682,34 @@ struct Session {
           {"libraryChecks", unsigned(audited)}};
       if (PR) {
         auto &Report = *result.getAsObject();
-        bool Review = !base.BaseLLC.empty();
+        bool Review = !Base.BaseLLC.empty();
         Report["format"] = Review ? "NativeReview/v1" : "NativePR/v1";
         Report[Review ? "review" : "pullRequest"] = Pull;
         if (!ValidationCounts.empty())
           Report["validationCounts"] = std::move(ValidationCounts);
       }
-      artifact(base, "report.json", bytes(result) + "\n");
+      artifact(Base, "report.json", bytes(result) + "\n");
     }
-    require(inventory(base.out) == expected, "unexpected evidence entries");
+    return result;
+  }
+
+  int finish(const Options &Base, const V &Result) {
+    require(inventory(Base.out) == expected, "unexpected evidence entries");
     if (audited)
-      require(identity == model(base), "model changed during proof");
-    if (base.replay) {
+      require(identity == model(Base), "model changed during proof");
+    if (Base.replay) {
       outs() << V(O{{"status", "ACCEPTED"},
-                    {"summary", field(obj(result), "summary")},
-                    {"libraryChecks", unsigned(audited)}})
+                    {"summary", field(obj(Result), "summary")},
+                    {"libraryChecks", field(obj(Result), "libraryChecks")}})
              << "\n";
       return 0;
     }
-    outs() << result << "\n";
+    outs() << Result << "\n";
     Verdict v;
-    v.add(object(obj(result), "counts"));
-    if (const auto *Validation = obj(result).getObject("validationCounts"))
+    v.add(object(obj(Result), "counts"));
+    if (const auto *Validation = obj(Result).getObject("validationCounts"))
       v.add(*Validation);
-    return base.strict ? v.status() : v.refuted ? 4 : 0;
+    return Base.strict ? v.status() : v.refuted ? 4 : 0;
   }
 };
 
@@ -1641,7 +1733,7 @@ int mainImpl(int argc, char **argv) {
     outs()
         << "usage: gmir verify FILE... [--equiv] [--explain]\n"
            "       gmir verify --mir-checks TEST.mir [--equiv | --diff-only]\n"
-           "       gmir verify --pr NUMBER [--pr-tools FILE | --base-llc "
+           "       gmir verify --pr NUMBER... [--pr-tools FILE | --base-llc "
            "FILE --head-llc "
            "FILE] [--equiv | --diff-only]\n"
            "All forms accept --output DIR and --strict-ci.\n";
@@ -1689,6 +1781,7 @@ int mainImpl(int argc, char **argv) {
           "unsupported native command");
   Strings files;
   bool Equiv = false;
+  std::vector<unsigned> Numbers;
   for (int i = 2; i < argc; i++) {
     StringRef arg = argv[i];
     auto next = [&]() {
@@ -1701,8 +1794,17 @@ int mainImpl(int argc, char **argv) {
     if (arg == "--mir-checks" && o.command == "verify")
       o.command = "expectation";
     else if (arg == "--pr" && o.command == "verify") {
-      require(!StringRef(next()).getAsInteger(10, o.PR) && o.PR,
-              "expected a positive LLVM PR number");
+      do {
+        unsigned Number;
+        auto Text = next();
+        require(!StringRef(Text).starts_with("0") &&
+                    !StringRef(Text).getAsInteger(10, Number) && Number,
+                "expected a positive LLVM PR number");
+        if (!llvm::is_contained(Numbers, Number))
+          Numbers.push_back(Number);
+        require(Numbers.size() <= 256, "too many PRs");
+      } while (i + 1 < argc && !StringRef(argv[i + 1]).starts_with("-"));
+      o.PR = Numbers.front();
       o.command = "pr";
     } else if (arg == "--output" || arg == "--evidence")
       o.out = fs::absolute(next());
@@ -1807,10 +1909,10 @@ int mainImpl(int argc, char **argv) {
       o.out = o.tmp / "evidence";
     require(fs::create_directory(o.out), "new output directory required");
   }
-  int status = Session{o}.run();
+  int Status = Session{o}.run(std::move(Numbers));
   cleanup();
   scratch.clear();
-  return status;
+  return Status;
 }
 } // namespace
 } // namespace mir

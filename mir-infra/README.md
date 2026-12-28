@@ -583,7 +583,7 @@ gm=.lake/build/bin/gmir
 "$gm" replay --strict --evidence review
 ```
 
-The default native path accepts one number. It uses Git and an authenticated
+The default native path uses Git and an authenticated
 `gh` to pin current main and the head, check the complete file list and apply
 the full diff to a private index. Conflicts stop the run. Only changed CodeGen
 tests supply obligations. Implementation files are listed for separate review.
@@ -593,6 +593,13 @@ the patched tree with CMake, Ninja, Clang, LLD and bubblewrap. The pinned
 importer reads their MIR at the reported stops. A comparison of two stages
 of the patched compiler is labeled separately. A missing main endpoint
 remains unsupported. An unchanged pair supplies no Lean proof.
+
+Pass multiple numbers after `--pr` to check patches independently on one
+pinned main. The driver preserves the first occurrence of each number.
+A batch accepts up to 256 distinct PRs and produces a combined report
+with one replayable `pr-NUMBER` directory per PR. Replay the parent
+directory to check the shared baseline, proof settings and totals.
+A fixed `--base-llc` and `--head-llc` pair applies to a single PR only.
 
 Use `--equiv` with `verify --pr` or `verify --mir-checks` to require
 both directions for each changed function. The report keeps

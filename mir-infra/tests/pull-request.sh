@@ -39,7 +39,9 @@ cat >gh <<'API'
 #!/bin/sh
 set -eu
 case "$2" in
-  */commits/main) echo "{\"sha\":\"$main\"}" ;;
+  */commits/main)
+    echo main >>"$GMIR_CACHE.requests"
+    echo "{\"sha\":\"$main\"}" ;;
   */compare/*) echo "{\"merge_base_commit\":{\"sha\":\"$base\"}}" ;;
   */pulls/*/files*)
     echo '[[{"filename":"implementation.cpp","status":"modified"},{"filename":"llvm/test/CodeGen/AMDGPU/change.mir","status":"added"}]]' ;;
@@ -71,6 +73,23 @@ reject() {
 }
 reject '--equiv requires' verify --pr 42 --equiv --diff-only
 reject '--equiv requires' verify --pr 42 --equiv --forward
+reject 'expected a positive LLVM PR number' verify --pr 42 043
+reject 'without a fixed compiler pair' verify --pr 42 43 --base-llc "$llc" --head-llc "$llc"
+# A duplicate must neither fetch main twice nor duplicate any obligations.
+: >"$GMIR_CACHE.requests"
+rc=0
+"$gm" verify --pr 43 42 43 --diff-only --strict-ci --output batch >combined || rc=$?
+test "$rc" = 3
+test "$(cat "$GMIR_CACHE.requests")" = main
+grep -Fq '"prs":[43,42]' batch/request.json
+grep -q '"GMIR_CHANGE":4' combined
+grep -q '"UNSUPPORTED":2' combined
+# Refutations must take precedence over unsupported pipelines in the parent.
+rc=0
+"$gm" verify --pr 43 42 --strict-ci --output proofs >proved || rc=$?
+test "$rc" = 4
+grep -q '"REFUTED":4' proved
+grep -q '"libraryChecks":2' proved
 # Removing nuw admits an additional defined result on overflow. Only the
 # reverse direction has a counterexample.
 (
@@ -160,6 +179,25 @@ mv repo offline
 echo 'exit 1' >>gh.disabled
 mv gh.disabled gh
 chmod +x gh
+"$gm" replay --strict --evidence proofs >accepted
+grep -q '"status":"ACCEPTED"' accepted
+grep -q '"refuted":4' accepted
+grep -q '"libraryChecks":2' accepted
+"$gm" replay --strict --evidence batch >accepted
+grep -q '"status":"ACCEPTED"' accepted
+grep -q '"unsupported":2' accepted
+grep -q '"skipped":4' accepted
+cp batch/pr-42/request.json saved
+sed "s/$main/$base/" saved >batch/pr-42/request.json
+reject 'PR main revision mismatch' replay --strict --evidence batch
+sed 's/"leanSeconds":90/"leanSeconds":5/' saved >batch/pr-42/request.json
+reject 'mixed PR verification modes' replay --strict --evidence batch
+mv saved batch/pr-42/request.json
+mv batch/pr-42 missing
+reject 'missing or invalid PR directory' replay --strict --evidence batch
+mv missing batch/pr-42
+echo '{}' >batch/report.json
+reject 'mismatched report.json' replay --strict --evidence batch
 "$gm" replay --strict --evidence evidence >accepted
 grep -q '"status":"ACCEPTED"' accepted
 grep -q '"libraryChecks":1' accepted

@@ -43,9 +43,11 @@ struct Checkout {
     return std::move(*Result);
   }
 
-  O fetch(unsigned Number) const {
+  O fetch(unsigned Number, StringRef PinnedMain) const {
     auto Pull = "pulls/" + std::to_string(Number);
-    auto Main = revision(str(obj(github("commits/main")), "sha"));
+    auto Main = PinnedMain.empty()
+                    ? revision(str(obj(github("commits/main")), "sha"))
+                    : PinnedMain.str();
     auto Meta = github(Pull);
     auto Head = revision(str(object(obj(Meta), "head"), "sha"));
     auto Base = revision(str(object(obj(Meta), "base"), "sha"));
@@ -451,7 +453,7 @@ static O reviewCompilers(const Options &Opt) {
 
 // Reconstruct the entire ordered job list before checking any child claim.
 V prepareComparison(const Options &Opt, const O *Saved,
-                    std::vector<Options> &Jobs) {
+                    std::vector<Options> &Jobs, StringRef Main) {
   const char *Cache = std::getenv("GMIR_CACHE");
   Checkout Source{(Cache ? fs::absolute(Cache) : Opt.root / ".build") /
                       "native-llvm.git",
@@ -475,7 +477,9 @@ V prepareComparison(const Options &Opt, const O *Saved,
   auto Patch = Opt.tmp / "patch.diff";
   std::string Tree;
   if (Number) {
-    Pins = Saved ? object(*Saved, "pins") : Source.fetch(Number);
+    Pins = Saved ? object(*Saved, "pins") : Source.fetch(Number, Main);
+    require(Main.empty() || Main == str(Pins, "main"),
+            "PR main revision mismatch");
     Tree = Source.patch(Pins, Patch);
     require(Pins.size() == 4, "unexpected PR metadata");
   }
