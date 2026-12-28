@@ -627,10 +627,42 @@ body: |
         right.write_text(single_output().replace("tracksRegLiveness: true", "tracksRegLiveness: false"))
         diag = self.diagnostic("gmir-native", "diff", left, right, "--diff-only", status=0)
         self.assertEqual(diag["reason"], "unsupported or aliased AArch64 input")
-        left.write_text(text.replace("tracksRegLiveness: false", "tracksRegLiveness: true"))
+        tracked = text.replace("tracksRegLiveness: false", "tracksRegLiveness: true")
+        left.write_text(tracked)
+        right.write_text(tracked.replace("G_ADD", "G_SUB"))
+        out = self.root / "tracked"
+        run("gmir-native", "diff", left, right, "--diff-only", "--output", out)
+        rule = json.loads((out / "binding-0.json").read_text())
+        self.assertEqual(rule["entry"], [["X0", 0]])
+        self.assertEqual(rule["dag"]["inputs"], [64])
+        # A subregister declaration does not justify an arbitrary wider view.
+        narrow = tracked.replace("$w0", "$s0").replace("$x0", "$d0")
+        left.write_text(narrow)
         right.write_text(left.read_text().replace("G_ADD", "G_SUB"))
         diag = self.diagnostic("gmir-native", "diff", left, right, "--diff-only", status=0)
         self.assertEqual(diag["reason"], "unbound input")
+
+    def test_aarch64_preserved_return(self):
+        left, right = self.root / "a.mir", self.root / "b.mir"
+        text = single_output().replace("$w0 = COPY", "$s0 = COPY")
+        left.write_text(text)
+        right.write_text(text.replace("G_ADD", "G_SUB"))
+        out = self.root / "out"
+        run("gmir-native", "diff", left, right, "--diff-only", "--output", out)
+        rule = json.loads((out / "binding-0.json").read_text())
+        self.assertEqual(rule["exit"], "S0,W0")
+        self.assertEqual(rule["dag"]["outputs"][-1], [["in", 0, 32]] * 2)
+        for program in rule["programs"]:
+            self.assertEqual(program["observations"], [[32, 1048577], [32, 1048576]])
+        for returned in ("$w1", "$d0"):
+            source = text.replace("implicit $w0", f"implicit {returned}")
+            source = source.replace("tracksRegLiveness: true", "tracksRegLiveness: false")
+            if returned == "$d0":
+                source = source.replace("liveins: $w0", "liveins: $w0, $d0")
+            left.write_text(source)
+            right.write_text(source.replace("G_ADD", "G_SUB"))
+            diag = self.diagnostic("gmir-native", "diff", left, right, "--diff-only", status=0)
+            self.assertEqual(diag["reason"], "exit observation")
 
     def test_pointer_vector_facts(self):
         text = fixture("""%1:_(p0) = COPY $x2

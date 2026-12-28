@@ -82,6 +82,26 @@ static bool preservesIEEE(const O &Facts, unsigned Width) {
          flag(object(Facts, "amdgpu"), "ieee");
 }
 
+unsigned aarch64Width(StringRef Reg) {
+  if (Reg.size() != 2 || Reg[1] < '0' || Reg[1] > '7')
+    return 0;
+  switch (Reg[0]) {
+  case 'B':
+    return 8;
+  case 'H':
+    return 16;
+  case 'S':
+  case 'W':
+    return 32;
+  case 'D':
+  case 'X':
+    return 64;
+  case 'Q':
+    return 128;
+  default:
+    return 0;
+  }
+}
 namespace {
 // Whole-function binding. No hypothesis about a matched instruction is
 // introduced into the proof. Both sides are lowered from scratch.
@@ -126,26 +146,6 @@ struct Scalar {
   }
   static bool pairReg(StringRef name) {
     return name.starts_with("VGPR") && units(name).size() == 2;
-  }
-  static unsigned aarch64Width(StringRef Reg) {
-    if (Reg.size() != 2 || Reg[1] < '0' || Reg[1] > '7')
-      return 0;
-    switch (Reg[0]) {
-    case 'B':
-      return 8;
-    case 'H':
-      return 16;
-    case 'S':
-    case 'W':
-      return 32;
-    case 'D':
-    case 'X':
-      return 64;
-    case 'Q':
-      return 128;
-    default:
-      return 0;
-    }
   }
   unsigned regWidth(StringRef Reg) const {
     if (XLen)
@@ -261,11 +261,11 @@ struct Scalar {
           return fail("unsupported or aliased AArch64 live-in");
       }
     }
-    if (!gpu && !XLen &&
-        !StringRef(str(f, "properties")).contains("TracksLiveness")) {
-      // Without tracked liveness the block list can be incomplete or name
-      // only a subregister. Quantify the full COPY source on both sides,
-      // including reads removed by the pass. Never split overlapping views.
+    if (!gpu && !XLen) {
+      // A tracked W live-in can accompany an X read. Quantify the entire
+      // read, leaving the upper bits unconstrained. Untracked lists can
+      // also omit inputs. Never split overlapping views into two ports.
+      bool Tracked = StringRef(str(f, "properties")).contains("TracksLiveness");
       auto Declared = std::move(live);
       live.clear();
       lanes.clear();
@@ -273,6 +273,9 @@ struct Scalar {
         CurrentMI = Sites[old];
         if (!aarch64Width(Name) || !lanes.insert(Alias(Name)).second)
           return fail("unsupported or aliased AArch64 input");
+        if (Tracked && !Declared.count(Name) &&
+            (Name[0] != 'X' || !Declared.count("W" + Name.substr(1))))
+          return fail("unbound input");
         live.insert(Name);
       }
       for (const auto &Name : Declared)
@@ -849,10 +852,22 @@ struct Scalar {
         if (n.op != ReturnOp || a.size() != writes.size() + unsigned(SetPC) ||
             writes.empty())
           return fail("exit arity");
-        for (unsigned J = SetPC; J < a.size(); J++)
-          if (!obj(a[J]).get("phys") ||
-              field(obj(a[J]), "phys") != writes[J - SetPC])
+        for (unsigned J = SetPC; J < a.size(); ++J) {
+          auto Reg = obj(a[J]).getString("phys");
+          if (!Reg)
             return fail("exit observation");
+          auto Write = *writes[J - SetPC].getAsString();
+          if (*Reg == Write)
+            continue;
+          // A return may observe a preserved scalar in addition to the
+          // explicit physical write. Keep both in the program contract.
+          if (!AArch64 || !aarch64Width(*Reg) || Alias(*Reg) == Alias(Write) ||
+              !ports.count(Reg->str()))
+            return fail("exit observation");
+          unsigned Port = ports.at(Reg->str());
+          ret += "," + Reg->str();
+          results.push_back(A{"in", Port, aarch64Width(*Reg)});
+        }
         source.push_back(A{i, "exit", ret});
         continue;
       }

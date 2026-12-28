@@ -106,6 +106,36 @@ def prove():
     check_return_extension()
     check_signed_extension()
     check_extension_chain()
+    check_preserved_return()
+
+
+def check_preserved_return():
+    before, after = Path("high-before.mir"), Path("high-after.mir")
+    body = """--- |
+  target triple = "aarch64"
+  define void @high() { ret void }
+...
+---
+name: high
+tracksRegLiveness: true
+body: |
+  bb.0:
+    liveins: $w0, $w1
+    %0:_(i64) = COPY $x0
+    %1:_(i32) = G_TRUNC %0
+    %2:_(i64) = G_ZEXT %1
+    $x2 = COPY %2
+    RET_ReallyLR implicit $w1
+...
+"""
+    before.write_text(body)
+    after.write_text(body[:body.index("    %1:")] + body[body.index("    $x2 ="):].replace("%2", "%0"))
+    report = check(GMIR, "diff", before, after, "--forward", "--strict-ci", "--output", "high", code=4)
+    row = report["runs"][0]["functions"]["high"]
+    assert row["basis"] == "function-refutation" and row["scope"] == "Function"
+    (w1, x0), [(old, new), preserved] = row["witness"]
+    assert old == x0 & 0xffffffff and new == x0 and old != new
+    assert preserved == [w1, w1]
 
 
 def check_return_extension():
@@ -277,6 +307,7 @@ if __name__ == "__main__":
         binding = Path("signed/binding-0.json")
         changed = binding.read_bytes().replace(b'"fixExtensions":"sign"', b'"fixExtensions":"zero"')
         reject_change("signed", binding, changed, b"mismatched binding-0.json")
+        replay("high", "REFUTED")
         replay("chains", "PROVED")
         check_chain_tampering()
         check_tampering()

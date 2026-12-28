@@ -33,6 +33,17 @@ V program(const Graph &g, const std::map<std::string, unsigned> &entry,
     auto &mi = g.mi(i);
     bool Nop = g.nodes[i].op == "S_NOP" && i + 1 == g.nodes.size();
     if (flag(mi, "return") || Nop) {
+      if (g.nodes[i].op == "RET_ReallyLR") {
+        const auto &Args = array(mi, "operands");
+        if (Args.size() == 1) {
+          auto Reg = str(obj(Args.front()), "phys");
+          auto Write = str(obj(array(g.mi(i - 1), "operands").front()), "phys");
+          if (Reg != Write) {
+            names += "," + Reg;
+            observations.push_back(A{aarch64Width(Reg), first + entry.at(Reg)});
+          }
+        }
+      }
       if ((g.nodes[i].op == "S_ENDPGM" || Nop) && observations.empty()) {
         // Copy each virtual value into a distinct observation register.
         // Observation locations are disjoint from both SSA and live-ins.
