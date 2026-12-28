@@ -172,6 +172,15 @@ V program(const Graph &g, const std::map<std::string, unsigned> &entry,
     if (isOverflowPair(g.nodes[i].op) || g.nodes[i].op == "G_FFREXP") {
       // Keep each result in its own contiguous lane range. Both projections
       // read the original operands, including the incoming carry or borrow.
+      std::optional<unsigned> Carry;
+      if (ops.size() == 5) {
+        unsigned Src = num(obj(ops[4]), "vreg");
+        if (width.at(Src) == 32) {
+          Carry = insts.size();
+          insts.push_back(
+              A{i, 1, *Carry, "G_TRUNC", A{V(A{"read", 32, reg.at(Src)})}});
+        }
+      }
       for (unsigned Slot : {0u, 1u}) {
         unsigned Result = num(obj(ops[Slot]), "vreg");
         auto Shape = Shapes.at(Result);
@@ -183,7 +192,10 @@ V program(const Graph &g, const std::map<std::string, unsigned> &entry,
           A Args;
           for (unsigned J = 2; J < ops.size(); ++J) {
             unsigned Src = num(obj(ops[J]), "vreg");
-            Args.push_back(A{"read", width.at(Src), reg.at(Src) + K});
+            if (J == 4 && Carry)
+              Args.push_back(A{"read", 1, *Carry});
+            else
+              Args.push_back(A{"read", width.at(Src), reg.at(Src) + K});
           }
           A MI{i,
                WideFlag ? 1u : Shape.Width,
@@ -195,8 +207,7 @@ V program(const Graph &g, const std::map<std::string, unsigned> &entry,
             MI.push_back(width.at(num(obj(ops[1]), "vreg")));
           insts.push_back(std::move(MI));
         }
-        // Keep the flag lanes contiguous after applying the AArch64
-        // boolean extension to the complete range of single-bit results.
+        // Keep the flag lanes contiguous after extending every bit.
         if (WideFlag)
           for (unsigned K = 0; K < Shape.Count; ++K)
             insts.push_back(A{i, Shape.Width, insts.size(),
@@ -777,7 +788,8 @@ void emitInstruction(raw_ostream &s, const A &mi) {
     s << ".copySign";
   else if (op == "G_SELECT")
     s << ".select";
-  else if (op == "G_TRUNC" || op == "G_SEXT" || op == "G_ZEXT")
+  else if (op == "G_TRUNC" || op == "G_SEXT" || op == "G_ZEXT" ||
+           op == "G_AMDGPU_COPY_SCC_VCC")
     s << ".resize " << (op == "G_SEXT" ? "true" : "false");
   else if (op == "G_SHL" || op == "G_ASHR" || op == "G_LSHR")
     s << "." << op.drop_front(2).lower();

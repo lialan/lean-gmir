@@ -186,6 +186,37 @@ theorem testLowBit {w : Nat} (a : Value w) (hw : 0 < w) :
     rw [hz]
     simp
 
+/-- A word carrying a zero-extended flag can be narrowed without inspecting it. -/
+theorem narrowFlag {w : Nat} (a : Value 1) (hw : 0 < w) :
+    resizeVal false (resizeVal (w := w) false a) = a := by
+  cases a with
+  | poison => rfl
+  | val x =>
+    simp only [resizeVal, Bool.false_eq_true, ↓reduceIte, Value.val.injEq]
+    apply BitVec.eq_of_getLsbD_eq
+    intro i hi
+    simp [hi, show i < w by omega]
+
+theorem narrowMaskedFlag (a : Value w) :
+    resizeVal (w := 1) false (band a (.val 1#w)) = resizeVal false a := by
+  cases a with
+  | poison => rfl
+  | val x =>
+    simp only [resizeVal, band, strict, Bool.false_eq_true, ↓reduceIte, Value.val.injEq]
+    apply BitVec.eq_of_getLsbD_eq
+    intro i hi
+    have hi0 : i = 0 := by omega
+    subst i
+    by_cases h : 0 < w
+    · simp [h]
+    · have : w = 0 := by omega
+      subst w
+      simp
+
+theorem narrowXorFlag (a b : Value w) :
+    resizeVal (w := 1) false (bxor a b) = bxor (resizeVal false a) (resizeVal false b) := by
+  cases a <;> cases b <;> simp [resizeVal, bxor, strict]
+
 /-- Both halves must use the same condition and the same two source words. -/
 theorem joinSelect {m n : Nat} (c : Value 1) (a b : Value n) (h : n = m + m) :
     mergeStep m (choose c (extractBits (0 * m) a) (extractBits (0 * m) b))

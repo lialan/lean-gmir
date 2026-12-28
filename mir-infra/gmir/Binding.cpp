@@ -699,7 +699,8 @@ struct Scalar {
       // into a scalar register. Check every result, including physical
       // writes. The wave model checks explicit lane reads separately.
       bool ReadAny = n.op == "G_AMDGPU_READANYLANE";
-      if (Banked || HasVCC || ReadAny) {
+      bool CopySCC = n.op == "G_AMDGPU_COPY_SCC_VCC";
+      if (Banked || HasVCC || ReadAny || CopySCC) {
         bool ScalarDef = false, VectorUse = false;
         for (const auto &Operand : a) {
           const auto &Op = obj(Operand);
@@ -718,7 +719,7 @@ struct Scalar {
           else
             VectorUse |= Bank == "VGPR" || Bank == "VCC";
         }
-        if (ScalarDef && VectorUse && !Lane && !ReadAny)
+        if (ScalarDef && VectorUse && !Lane && !ReadAny && !CopySCC)
           return fail("lane-varying input to scalar bank");
       }
       if (Site) {
@@ -1150,7 +1151,20 @@ struct Scalar {
                  : !IEEERegisters.count(d) || w != width.at(Src)))
           return fail("frexp result type");
       }
-      if (Part) {
+      bool UniformOp = merge || split || isOverflowPair(n.op);
+      if (CopySCC) {
+        // The comparison mask must be EXEC or zero. At a successful
+        // wave read EXEC is nonempty, so testing the mask for nonzero
+        // gives the comparison bit at the selected active lane.
+        auto Src = x.getInteger("vreg");
+        if (!Wave || !IsScalarWord(d) || a.size() != 2 || !Src ||
+            Banks.at(*Src) != "VCC" || !Uniform.count(*Src) ||
+            n.inputs.size() != 1 || n.inputs[0].def >= g.nodes.size() ||
+            g.nodes[n.inputs[0].def].op != "G_ICMP")
+          return fail("requires uniform VCC comparison before wave read");
+        ref = appendScalar(nodes, "G_ZEXT", A{32}, A{values.at(*Src)});
+        Uniform.insert(d);
+      } else if (Part) {
         ref =
             appendScalar(nodes, op, A{w}, A{values.at(num(obj(a[2]), "vreg"))});
       } else if (Orc) {
@@ -1455,13 +1469,19 @@ struct Scalar {
         if (Frexp &&
             (!IntegerOperands.count(*Second) || (Bits != 16 && Bits != 32)))
           return fail("paired result width");
-        if (WideFlag && (!AArch64 || !IntegerOperands.count(*Second) ||
-                         !StringRef(n.op).ends_with("O")))
+        bool ScalarCarry = IsScalarWord(d) && IsScalarWord(*Second) &&
+                           (n.op == "G_UADDO" || n.op == "G_USUBO" ||
+                            n.op == "G_UADDE" || n.op == "G_USUBE");
+        if (WideFlag && !ScalarCarry &&
+            (!AArch64 || !IntegerOperands.count(*Second) ||
+             !StringRef(n.op).ends_with("O")))
           return fail("paired result width");
         for (unsigned J = 2; J < a.size(); ++J) {
           auto Src = obj(a[J]).getInteger("vreg");
-          if (!Src || !values.count(*Src) || width[*Src] != (J == 4 ? 1 : w) ||
-              Shapes.at(*Src).Count != Count)
+          if (!Src || !values.count(*Src) || Shapes.at(*Src).Count != Count ||
+              (ScalarCarry
+                   ? !IsScalarWord(*Src) || (J == 4 && !MaskedFlags.count(*Src))
+                   : width[*Src] != (J == 4 ? 1 : w)))
             return fail("paired operand shape");
         }
         A Words, Extra;
@@ -1471,11 +1491,13 @@ struct Scalar {
             const auto &Value = values.at(num(obj(a[J]), "vreg"));
             Args.push_back(Count == 1 ? Value : arr(arr(Value)[1])[K]);
           }
+          if (ScalarCarry && Args.size() == 3)
+            Args[2] = appendScalar(nodes, "G_TRUNC", A{1}, A{Args[2]});
           Words.push_back(A{"n", nodes.size(), 0});
           Extra.push_back(A{"n", nodes.size(), 1});
           nodes.push_back(A{n.op, A{w, WideFlag ? 1u : Bits}, std::move(Args)});
-          // AArch64 represents true as one for scalars and all ones in
-          // each vector lane. Extend before any use of the flag.
+          // SCC and AArch64 scalar flags use one for true. AArch64
+          // vector flags use all ones in each true lane.
           if (WideFlag)
             Extra.back() = appendScalar(nodes, Count == 1 ? "G_ZEXT" : "G_SEXT",
                                         A{Bits}, A{Extra.back()});
@@ -1683,12 +1705,8 @@ struct Scalar {
           for (unsigned K = 0; K < Count; ++K)
             Arguments[K].push_back(N == 1 ? Value : arr(arr(Value)[1])[K]);
         }
-        if (Wave && Banked && Count == 1 &&
-            (Copy || Truncate || Extend || binary.count(n.op)) &&
-            llvm::all_of(ArrayRef<V>(a).drop_front(), [&](const V &Arg) {
-              return Uniform.count(num(obj(Arg), "vreg"));
-            }))
-          Uniform.insert(d);
+        UniformOp = Copy || ReadAny || Truncate || Extend || compare ||
+                    n.op == "G_SEXT_INREG" || binary.count(n.op);
         auto &args = Arguments.front();
         // Copies to SCC test for nonzero. Truncation is equivalent only
         // when the widened condition has no bits set above bit zero.
@@ -1752,6 +1770,16 @@ struct Scalar {
         }
         ref = Count == 1 ? Lanes[0] : V(A{"lanes", std::move(Lanes)});
       }
+      // Propagate uniformity through deterministic operations only.
+      // Every register input must be known uniform, including carry-in.
+      if (Wave && Banked && Count == 1 && UniformOp &&
+          llvm::all_of(ArrayRef<V>(a).drop_front(DefCount), [&](const V &Arg) {
+            auto &Operand = obj(Arg);
+            auto Src = Operand.getInteger("vreg");
+            return Src ? Uniform.count(*Src) != 0 : !Operand.get("phys");
+          }))
+        for (unsigned J = 0; J < DefCount; ++J)
+          Uniform.insert(num(obj(a[J]), "vreg"));
       values.emplace(d, ref);
       A Row{i, d, ref};
       for (unsigned J = 1; J < DefCount; ++J) {
