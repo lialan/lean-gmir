@@ -148,6 +148,44 @@ theorem merge_parts (a : Expr (2 * w)) (e : Env) :
   simp only [Expr.eval, Pieces.eval_more, Pieces.eval_last]
   exact joinParts _ (Nat.two_mul w)
 
+/-- Encoding a predicate as zero or one preserves poison. -/
+theorem selectBit {w : Nat} (c : Value 1) :
+    choose c (.val 1#w) (.val 0#w) = resizeVal false c := by
+  cases c with
+  | poison => rfl
+  | val x =>
+    have h : x = 0 ∨ x = 1 := by revert x; decide +kernel
+    rcases h with rfl | rfl <;> simp [choose, resizeVal]
+    apply BitVec.eq_of_getLsbD_eq
+    intro i hi
+    simp [hi, BitVec.getLsbD_one]
+
+/-- A nonzero test of the masked low bit implements truncation to i1. -/
+theorem testLowBit {w : Nat} (a : Value w) (hw : 0 < w) :
+    compareVal .ne (band a (.val 1#w)) (.val 0#w) = resizeVal false a := by
+  cases a with
+  | poison => rfl
+  | val x =>
+    simp only [compareVal, band, strict, resizeVal, Bool.false_eq_true, ↓reduceIte, Value.val.injEq]
+    apply BitVec.eq_of_getLsbD_eq
+    intro i hi
+    have hi0 : i = 0 := by omega
+    subst i
+    have hz : x &&& 1#w = 0#w ↔ x.getLsbD 0 = false := by
+      constructor
+      · intro h
+        have hh := congrArg (fun y : BitVec w => y.getLsbD 0) h
+        simpa [hw] using hh
+      · intro h
+        apply BitVec.eq_of_getLsbD_eq
+        intro j hj
+        by_cases j = 0 <;> simp_all
+    simp
+    apply Bool.eq_iff_iff.mpr
+    simp only [bne_iff_ne, ne_eq]
+    rw [hz]
+    simp
+
 /-- Both halves must use the same condition and the same two source words. -/
 theorem joinSelect {m n : Nat} (c : Value 1) (a b : Value n) (h : n = m + m) :
     mergeStep m (choose c (extractBits (0 * m) a) (extractBits (0 * m) b))

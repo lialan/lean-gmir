@@ -24,10 +24,10 @@ private def quoteRule (decodeRule : Json → Result Rule) (input : String) :
     resulting Rule constructor term, including its guard and output order. -/
 elab "gmir% " input:str : term => quoteRule decode input.getString
 
-/-- Native program proofs can use larger cuts and 32-register GPU tuples. Keep the worker limits and
-    the per-expression and total expansion budgets unchanged. -/
+/-- Program cuts may expand a shared carry chain under multiple selects. Allow up to
+    1024 terms per expression within the same 4096-term total. Worker limits are unchanged. -/
 elab "gmirProgram% " input:str : term =>
-  quoteRule (decodeBounded 32 256 1024 instruction) input.getString
+  quoteRule (decodeBounded 32 256 1024 (instructionBounded 1024)) input.getString
 
 namespace GMIR
 

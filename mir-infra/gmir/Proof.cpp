@@ -310,14 +310,7 @@ std::set<unsigned> referencedInputs(const O &Dag) {
   return IDs;
 }
 void emitRewrite(raw_ostream &S, const O &Dag, bool GFX1100) {
-  const auto &Inputs = array(Dag, "inputs");
-  bool Large =
-      Inputs.size() > 16 || array(Dag, "nodes").size() > 64 ||
-      llvm::any_of(Inputs, [](const V &W) { return integer(W) > 256; });
-  S << "def rewrite : Rule := "
-    << (GFX1100 ? "gfx1100%"
-        : Large ? "gmirProgram%"
-                : "gmir%")
+  S << "def rewrite : Rule := " << (GFX1100 ? "gfx1100%" : "gmirProgram%")
     << " r#\"" << V(O(Dag)) << "\"#\n";
 }
 // Legalization may build a packed mask and then extract a lane. Prove
@@ -446,7 +439,7 @@ void emitValid(raw_ostream &S, const O &Dag, bool Coins) {
     S << R"(
   all_goals try
     simp only [rewrite, Expr.eval, Pieces.eval_more, Pieces.eval_last]
-    simp (disch := decide) only [joinSign, joinSelect, Nat.reduceAdd]
+    simp (disch := decide) only [joinSign, joinSelect, Op.eval, selectBit, testLowBit, Nat.reduceAdd]
     exact Refines.refl _
 )";
   // Discharge dropped address and offset checks compositionally. Keep

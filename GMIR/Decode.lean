@@ -133,9 +133,9 @@ def fixOf (op : String) : Option (FixOp × Nat × Bool) := do
   | ["edge"] => some (f, n, true)
   | _ => none
 
-def instruction (_ : Guard) (op : String) (ws : List Nat) (args : List Term) : Result (List Term) := do
+def instructionBounded (maxCost : Nat) (_ : Guard) (op : String) (ws : List Nat) (args : List Term) : Result (List Term) := do
   let cost := 1 + (args.map Term.cost).sum
-  if cost > 256 then throw "expression budget"
+  if cost > maxCost then throw "expression budget"
   if ["G_SDIV","G_UDIV","G_SREM","G_UREM","G_SDIVREM","G_UDIVREM"].contains op then
     let [a,b] := args | throw "division arity"
     let paired := op.endsWith "DIVREM"
@@ -289,6 +289,8 @@ def instruction (_ : Guard) (op : String) (ws : List Nat) (args : List Term) : R
     if op != "G_SELECT" then throw "select"
     return [⟨w,.select (← c.atWidth 1) (← a.atWidth w) (← b.atWidth w),cost⟩]
   | _, _ => throw "arity"
+
+def instruction := instructionBounded 256
 
 def decodeAtom (ws : Array Nat) (g : Json) : Result Guard := do
   match (← g.getArr?).toList with
