@@ -54,7 +54,48 @@ static std::string rotateTerm(const O &Dag) {
   unsupportedRewrite("observable G_ANYEXT");
 }
 
+// Reconstruct both sides of HalfPack in little-endian lane order. The
+// source ANYEXT takes zero high bits. The target pad remains arbitrary.
+static std::string halfPackTerm(const O &Dag) {
+  bool Three = Dag.getString("model") == "packThree";
+  unsigned Count = Three ? 3 : 5;
+  A Nodes, Widths, Halves, Lanes;
+  auto Op = [&](StringRef Code, unsigned Width, A Args) {
+    return appendScalar(Nodes, Code, A{Width}, Args);
+  };
+  for (unsigned I = 0; I < Count; ++I) {
+    V Lane = A{"in", I, 32};
+    Widths.push_back(32);
+    Halves.push_back(Op("G_TRUNC", 16, A{Lane}));
+    Lanes.push_back(Op("G_AND", 32, A{Lane, A{"lit", 32, "0000ffff"}}));
+  }
+  auto Packed = Op("G_MERGE_VALUES", 16 * Count, std::move(Halves));
+  auto Source = Op("G_ANYEXT", 16 * (Count + 1), A{Packed});
+  while (Lanes.size() % 4)
+    Lanes.push_back(A{"lit", 32, "00000000"});
+  A Words;
+  for (unsigned I = 0; I < Lanes.size(); I += 2) {
+    auto High = Op("G_SHL", 32, A{Lanes[I + 1], A{"lit", 32, "00000010"}});
+    Words.push_back(Op("G_OR", 32, A{Lanes[I], High}));
+  }
+  auto Target = Op("G_MERGE_VALUES", 64, A{Words[0], Words[1]});
+  if (!Three) {
+    auto High = Op("G_MERGE_VALUES", 64, A{Words[2], Words[3]});
+    auto Pad = Op("G_IMPLICIT_DEF", 64, {});
+    auto Wide = Op("G_MERGE_VALUES", 192, A{Target, High, Pad});
+    Target = Op("G_TRUNC", 96, A{Wide});
+  }
+  auto Expected = Canonical{Nodes}.dag(Widths, A{V(A{Source, Target})});
+  (*Expected.getAsObject())["model"] = str(Dag, "model");
+  if (Expected != V(O(Dag)))
+    unsupportedRewrite("unsupported halfword packing");
+  return Three ? "HalfPack.three" : "HalfPack.five";
+}
+
 std::string closedRewriteTerm(const O &Dag) {
+  if (Dag.getString("model") == "packThree" ||
+      Dag.getString("model") == "packFive")
+    return halfPackTerm(Dag);
   if (Dag.getString("model") == "neonTransfer")
     return transferTerm(Dag);
   if (Dag.get("fixedDivision"))

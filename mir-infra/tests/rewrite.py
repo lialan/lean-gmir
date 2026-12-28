@@ -120,6 +120,29 @@ ret %r
         assert run("check", bad, code=3)["status"] == "UNSUPPORTED"
 
 
+def half_inputs():
+    three = (examples / "pack-bf16.mir").read_text()
+    five = (examples / "pack-f16.mir").read_text()
+    cast = (examples / "bitcast-bf16.mir").read_text()
+    path = Path("half.mir")
+    for text, count, model in ((three, 3, "packThree"), (five, 5, "packFive")):
+        path.write_text(text.replace("%in0", "%payload"))
+        checked = run("check", path)
+        assert checked["layout"] == {"inputs": [["%payload", count, 32]],
+                                     "outputs": [[1, 16 * (count + 1)]]}
+        assert checked["dag"]["model"] == model
+    for text in (three.replace("i32 65535", "i32 65534"),
+                 three.replace("G_SHL %vAND1", "G_SHL %vAND").replace(
+                     "G_OR %vAND,", "G_OR %vAND1,"),
+                 three.replace("i32 16", "i32 17"),
+                 five.replace("%vMV1(i64), %vDEF(i64)", "%vDEF(i64), %vMV1(i64)"),
+                 five.replace("ret %v4", "ret %v4, %in0").replace(
+                     "ret %vTRUNC", "ret %vTRUNC, %in0"),
+                 cast.replace("G_BITCAST %a0", "G_FPTOSI %a0")):
+        path.write_text(text)
+        assert run("check", path, code=3)["status"] == "UNSUPPORTED"
+
+
 def fixed_inputs():
     signed = (examples / "sdivfix.mir").read_text()
     short = (examples / "sdivfix16.mir").read_text()
@@ -347,6 +370,7 @@ if sys.argv[1] == "prove":
     import_tracking()
     check_inputs()
     rotate_inputs()
+    half_inputs()
     fixed_inputs()
     pointer_inputs()
     buffer_inputs()
@@ -402,6 +426,9 @@ def check_case(case):
     if name in ("widen-rotr", "truncate-rotl"):
         term = "widenRotate 16 (by decide) false" if name == "widen-rotr" else "truncateRotate 8 (by decide) true"
         assert term in json.loads(cert.read_bytes())["claim"]
+    if name in ("pack-bf16", "pack-f16"):
+        term = "HalfPack.three" if name == "pack-bf16" else "HalfPack.five"
+        assert term in json.loads(cert.read_bytes())["claim"]
     if name == "split-choice":
         assert result["indices"] == [0, 1]
     if name == "wrong-lane":
@@ -412,6 +439,9 @@ def check_case(case):
 
 
 cases = [
+    ("pack-bf16", None, None),
+    ("pack-f16", None, None),
+    ("bitcast-bf16", None, None),
     ("widen-rotr", None, None),
     ("truncate-rotl", None, None),
     ("sdivfix", None, None),
@@ -470,6 +500,8 @@ cases = [
 with ThreadPoolExecutor(max_workers=5) as pool:
     list(pool.map(check_case, cases))
 if sys.argv[1] == "replay":
+    tamper(Path("pack-bf16.cert"), ["binding", "layout", "inputs", 0, 1], 5)
+    tamper(Path("pack-f16.cert"), ["binding", "dag", "nodes", 21, 0], "G_CONSTANT")
     tamper(Path("widen-rotr.cert"), ["binding", "dag", "model"], "truncateRotate")
     tamper(Path("truncate-rotl.cert"), ["claim"], json.loads(Path("widen-rotr.cert").read_bytes())["claim"])
     tamper(Path("sdivfix.cert"), ["binding", "dag", "nodes", 1, 2, 2, 2], "00000007")

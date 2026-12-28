@@ -300,6 +300,8 @@ static void importRewrite(const Options &Opt, const Rewrite &Rule,
 }
 
 static unsigned rewriteWidth(StringRef Type, unsigned MaxWidth = 256) {
+  if (Type == "bf16")
+    return 16;
   if (Type == "f16" || Type == "f32" || Type == "f64")
     Type = Type.drop_front();
   else
@@ -555,32 +557,23 @@ static A knownMasks(unsigned W, StringRef Pattern) {
 O inspectRewrite(const Options &Opt, const O &Binding, StringRef Inputs) {
   const auto &Dag = object(Binding, "dag");
   O Item{{"dag", O(Dag)}};
-  if (Dag.get("model")) {
-    if (Opt.command != "check")
-      unsupportedRewrite("no scalar evaluator for quantified rewrites");
-    return O{{"status", "CHECKED"}, {"dag", O(Dag)}};
-  }
-  if (Dag.get("fixedDivision")) {
-    if (Opt.command != "check")
-      unsupportedRewrite("evaluation requires an explicit rounding choice");
-    return O{{"status", "CHECKED"}, {"dag", O(Dag)}};
-  }
-  if (Dag.get("freeze")) {
-    if (Opt.command != "check")
-      unsupportedRewrite("evaluation requires explicit freeze choices");
-    return O{{"status", "CHECKED"},
-             {"dag", O(Dag)},
-             {"layout", field(Binding, "layout")}};
-  }
   if (Opt.command == "check") {
-    auto Result = runWorker(Opt, "validate", std::move(Item));
-    require(obj(Result).getString("status") == "valid",
-            "expected validated rule");
+    if (!Dag.get("model") && !Dag.get("fixedDivision") && !Dag.get("freeze")) {
+      auto Result = runWorker(Opt, "validate", std::move(Item));
+      require(obj(Result).getString("status") == "valid",
+              "expected validated rule");
+    }
     O Row{{"status", "CHECKED"}, {"dag", O(Dag)}};
     if (auto *Layout = Binding.get("layout"))
       Row["layout"] = *Layout;
     return Row;
   }
+  if (Dag.get("model"))
+    unsupportedRewrite("no scalar evaluator for quantified rewrites");
+  if (Dag.get("fixedDivision"))
+    unsupportedRewrite("evaluation requires an explicit rounding choice");
+  if (Dag.get("freeze"))
+    unsupportedRewrite("evaluation requires explicit freeze choices");
   require(!Inputs.empty(), "eval requires --inputs");
   auto Text = readFile(Inputs);
   auto Data = json::parse(Text);
@@ -1316,6 +1309,17 @@ static A lowerRewrite(const O &Function, const RewriteSide &Side,
       Values.emplace(Inputs[I], std::move(Lanes));
       continue;
     }
+    // Bfloat lanes here are raw payloads. Do not route a conversion or
+    // arithmetic operation through the binary16 decoder.
+    auto BFloat = [](StringRef Type) {
+      return Type == "bf16" || Type.ends_with(" x bf16>");
+    };
+    if (Op != "G_BITCAST" && Op != "G_UNMERGE_VALUES" && Op != "COPY" &&
+        (llvm::any_of(ArgTypes, BFloat) ||
+         llvm::any_of(Defs, [&](const V &Def) {
+           return BFloat(Side.Types.at(*Def.getAsString()));
+         })))
+      unsupportedRewrite("unsupported bfloat operation");
     if (Frozen) {
       if (num(MI, "flags"))
         unsupportedRewrite("flags in freeze region");
@@ -1426,6 +1430,10 @@ static A lowerRewrite(const O &Function, const RewriteSide &Side,
       require(!num(MI, "flags") && (Op != "G_UNMERGE_VALUES" || WordResults),
               "invalid buffer result or flags");
       Ref = lowerBuffer(Op, Out, ArgTypes, Widths, Args, Nodes);
+    } else if (Op == "G_IMPLICIT_DEF" && !GFX1100) {
+      if (num(MI, "flags") || Defs.size() != 1 || !Args.empty())
+        unsupportedRewrite("invalid implicit definition");
+      Ref = appendScalar(Nodes, Op, Widths, Args);
     } else if (Op == "G_ANYEXT" && !GFX1100) {
       // Keep the choice visible until a quantified theorem matches both
       // complete roots. Never pass this node to the deterministic decoder.
@@ -1996,21 +2004,34 @@ O bindRewrite(const Options &Opt, StringRef Text, bool Reverse) {
   require(array(obj(Dag), "nodes").size() <= 64, "rewrite node limit");
   (*Dag.getAsObject())["guard"] = std::move(Guard);
   O Binding{{"dag", std::move(Dag)}, {"inputs", std::move(Names)}};
-  bool HasChoice = llvm::any_of(
-      Nodes, [](const V &Node) { return arr(Node)[0] == "G_ANYEXT"; });
+  bool HasChoice = llvm::any_of(Nodes, [](const V &Node) {
+    return arr(Node)[0] == "G_ANYEXT" || arr(Node)[0] == "G_IMPLICIT_DEF";
+  });
   if (HasChoice || llvm::any_of(Nodes, [](const V &Node) {
         return isFixedDivision(*arr(Node)[0].getAsString());
       })) {
     // Every node must belong to the checked lowering. Neither arbitrary
     // fills nor trapping fixed-point operations have scalar Rule semantics.
-    if (Graph.seen.size() != Nodes.size() || GFX1100 || Vector ||
+    if (Graph.seen.size() != Nodes.size() || GFX1100 ||
         !Rule.Conditions.empty() || Reverse)
-      unsupportedRewrite("expected a forward, unguarded scalar lowering");
+      unsupportedRewrite("expected a forward, unguarded lowering");
+    auto &Closed = *Binding.getObject("dag");
+    if (Vector) {
+      if (!HasChoice || (Widths.size() != 3 && Widths.size() != 5) ||
+          Inputs.size() != 1 || Outputs.size() != 1 || !PointerInputs.empty() ||
+          !PointerOutputs.empty() || arr(Inputs.front())[1] != Widths.size() ||
+          arr(Outputs.front())[0] != 1)
+        unsupportedRewrite("unsupported vector lowering");
+      Closed["model"] = Widths.size() == 3 ? "packThree" : "packFive";
+      closedRewriteTerm(Closed);
+      Binding["layout"] =
+          O{{"inputs", std::move(Inputs)}, {"outputs", std::move(Outputs)}};
+      return Binding;
+    }
     for (const auto &Side : Rule.Sides)
       for (const auto &[Name, Type] : Side.Types)
         if (!Type.starts_with("i") && !Type.starts_with("s"))
           unsupportedRewrite("non-integer lowering operand");
-    auto &Closed = *Binding.getObject("dag");
     if (HasChoice)
       Closed["model"] =
           arr(Outputs.front())[1] == 32 ? "widenRotate" : "truncateRotate";
