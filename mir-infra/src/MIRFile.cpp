@@ -131,12 +131,19 @@ static V readMIRFile(StringRef Text, StringRef File, StringRef Side) {
       Sources.PrintMessage(Loc, SourceMgr::DK_Error, Reason);
   };
   unsigned Document = 0;
+  bool First = true;
   for (auto &Doc : Stream) {
     Context.Fields["document"] = ++Document;
     Context.Fields.erase("function");
     Context.Fields.erase("field");
     yaml::Node *Root = Doc.getRoot();
-    if (Document == 1 && isa_and_nonnull<yaml::BlockScalarNode>(Root))
+    // Match yaml::Input::setCurrentDocument. Empty documents do not
+    // consume the optional IR module slot. Keep their bytes in the layout.
+    if (isa_and_nonnull<yaml::NullNode>(Root))
+      continue;
+    bool Module = First && isa_and_nonnull<yaml::BlockScalarNode>(Root);
+    First = false;
+    if (Module)
       continue;
     auto *Mapping = dyn_cast_or_null<yaml::MappingNode>(Root);
     SMLoc StartLoc =
@@ -192,7 +199,7 @@ static V readMIRFile(StringRef Text, StringRef File, StringRef Side) {
     Order.push_back(A{Name, std::move(Keys)});
     Functions[Name] = std::move(Fields);
   }
-  require(!Stream.failed() && Document, "empty or invalid MIR stream");
+  require(!Stream.failed() && !First, "empty or invalid MIR stream");
   Starts.push_back(Text.size());
   A Prefix = splitLines(Text.take_front(Starts.front()));
   size_t Index = 0;

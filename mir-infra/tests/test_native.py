@@ -2051,6 +2051,17 @@ body: |
                 self.assertFalse(any("name" in e["path"] for e in edits))
             self.assertEqual(run("mir-check", "apply-mir", a, delta), b.read_bytes())
 
+    def test_mir_empty_documents(self):
+        old, new, delta = (self.root / n for n in ("old.mir", "new.mir", "delta"))
+        # LLVM skips empty documents even before the optional IR module.
+        old.write_text("# preamble\n...\n" + fixture(OLD))
+        new.write_text("---\n...\n" + fixture(PAIRED).replace("...\n---", "...\n---\n...\n---"))
+        delta.write_bytes(run("mir", "diff-mir", old, new))
+        self.assertEqual(run("mir-check", "apply-mir", old, delta), new.read_bytes())
+        new.write_text("---\n[invalid]\n...\n" + fixture(PAIRED))
+        error = self.diagnostic("mir", "diff-mir", old, new)
+        self.assertEqual(error["reason"], "expected a machine function mapping")
+
     def test_mir_file_fields(self):
         old, new, delta = (self.root / n for n in ("old.mir", "new.mir", "delta"))
         old.write_text(fixture(OLD))
