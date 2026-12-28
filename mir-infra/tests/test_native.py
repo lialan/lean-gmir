@@ -611,6 +611,27 @@ body: |
             diag = self.diagnostic("gmir-native", "diff", left, right, "--diff-only", status=0)
             self.assertEqual(diag["reason"], "unsupported or aliased AArch64 live-in")
 
+    def test_aarch64_untracked_input_views(self):
+        left, right = self.root / "a.mir", self.root / "b.mir"
+        text = single_output().replace("tracksRegLiveness: true", "tracksRegLiveness: false")
+        text = text.replace("%0:_(i32) = COPY $w0",
+                            "%7:_(i64) = COPY $x0\n    %0:_(i32) = G_TRUNC %7")
+        for name, declaration in (("partial", "liveins: $w0"), ("absent", "")):
+            source = text.replace("liveins: $w0", declaration)
+            left.write_text(source)
+            right.write_text(source.replace("G_ADD", "G_SUB"))
+            out = self.root / name
+            run("gmir-native", "diff", left, right, "--diff-only", "--output", out)
+            rule = json.loads((out / "binding-0.json").read_text())
+            self.assertEqual(rule["dag"]["inputs"], [64])
+        right.write_text(single_output().replace("tracksRegLiveness: true", "tracksRegLiveness: false"))
+        diag = self.diagnostic("gmir-native", "diff", left, right, "--diff-only", status=0)
+        self.assertEqual(diag["reason"], "unsupported or aliased AArch64 input")
+        left.write_text(text.replace("tracksRegLiveness: false", "tracksRegLiveness: true"))
+        right.write_text(left.read_text().replace("G_ADD", "G_SUB"))
+        diag = self.diagnostic("gmir-native", "diff", left, right, "--diff-only", status=0)
+        self.assertEqual(diag["reason"], "unbound input")
+
     def test_pointer_vector_facts(self):
         text = fixture("""%1:_(p0) = COPY $x2
 %2:_(<2 x p0>) = G_BUILD_VECTOR %1, %1

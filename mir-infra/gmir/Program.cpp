@@ -621,7 +621,22 @@ void emitInstruction(raw_ostream &s, const A &mi) {
     s << "⟩";
     return;
   }
-  if (op == "G_SHL" || op == "G_LSHR" || op == "G_ASHR") {
+  if (op == "G_TRUNC") {
+    for (char Kind : reverse(flags)) {
+      s << ".requireBit (.cmp .eq";
+      inputs();
+      s << " (.resize " << (Kind == 's' ? "true" : "false")
+        << " (.resize (n:=" << w << ") false";
+      inputs();
+      s << "))) (";
+      ++close;
+    }
+  } else if (flags == "nneg") {
+    s << ".requireBit (.cmp .sge";
+    inputs();
+    s << " (.lit 0)) (";
+    ++close;
+  } else if (op == "G_SHL" || op == "G_LSHR" || op == "G_ASHR") {
     auto &a = arr(mi[4]);
     for (auto it = flags.rbegin(); it != flags.rend(); ++it) {
       s << ".requireBit (.cmp .eq (."

@@ -230,6 +230,10 @@ struct Scalar {
     if (flag(block, "eh") || !array(block, "succ").empty() ||
         !array(block, "pred").empty())
       return fail("control-flow");
+    auto Alias = [](StringRef Reg) {
+      bool GPR = Reg.starts_with("W") || Reg.starts_with("X");
+      return ((GPR ? "X" : "Q") + Reg.drop_front()).str();
+    };
     std::set<std::string> live, lanes;
     for (auto &v : array(block, "live")) {
       auto &l = obj(v);
@@ -253,12 +257,28 @@ struct Scalar {
       } else {
         // W and X alias each other. B, H, S, D and Q are views of a
         // separate register file, even when the register number matches.
-        bool GPR =
-            StringRef(reg).starts_with("W") || StringRef(reg).starts_with("X");
-        if (!aarch64Width(reg) ||
-            !lanes.insert((GPR ? "X" : "Q") + reg.substr(1)).second)
+        if (!aarch64Width(reg) || !lanes.insert(Alias(reg)).second)
           return fail("unsupported or aliased AArch64 live-in");
       }
+    }
+    if (!gpu && !XLen &&
+        !StringRef(str(f, "properties")).contains("TracksLiveness")) {
+      // Without tracked liveness the block list can be incomplete or name
+      // only a subregister. Quantify the full COPY source on both sides,
+      // including reads removed by the pass. Never split overlapping views.
+      auto Declared = std::move(live);
+      live.clear();
+      lanes.clear();
+      for (const auto &[Name, Sites] : EntryReads) {
+        CurrentMI = Sites[old];
+        if (!aarch64Width(Name) || !lanes.insert(Alias(Name)).second)
+          return fail("unsupported or aliased AArch64 input");
+        live.insert(Name);
+      }
+      for (const auto &Name : Declared)
+        if (!lanes.count(Alias(Name)))
+          live.insert(Name);
+      CurrentMI.reset();
     }
     if (gpu) {
       // LLVM may print a tuple as one live-in or its consecutive units.
@@ -1342,7 +1362,8 @@ struct Scalar {
         if (LoadChoice && n.op == "G_ANYEXT")
           op = old && SignWitness ? "G_SEXT" : "G_ZEXT";
         bool Truncate = n.op == "G_TRUNC",
-             Extend = op == "G_ZEXT" || op == "G_SEXT";
+             Extend = n.op == "G_ZEXT" || n.op == "G_SEXT" ||
+                      (LoadChoice && n.op == "G_ANYEXT");
         bool compare = n.op == "G_ICMP", select = n.op == "G_SELECT",
              copy = n.op == "COPY";
         bool shift = shifts.count(n.op),
@@ -1679,7 +1700,7 @@ V bindGMIR(const Pair &p, const O &analysis, O &Location, StringRef Profile,
         else
           return gap("unsupported AMDGPU intrinsic");
       }
-      if (gpu && N.op == "COPY") {
+      if ((gpu || AArch64) && N.op == "COPY") {
         const auto &Ops = array(G->mi(I), "operands");
         if (Ops.size() == 2 && obj(Ops[1]).get("phys"))
           s.EntryReads[str(obj(Ops[1]), "phys")][G == &old] = I;

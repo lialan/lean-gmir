@@ -114,12 +114,15 @@ std::string scalarOp(const O &MI) {
     Flags &= ~unsigned(MachineInstr::FmNoNans);
   if (!Flags)
     return Op;
+  if (Op == "G_ZEXT" || Op == "G_UITOFP")
+    return Flags == MachineInstr::NonNeg ? Op + "!nneg" : "";
   if (Op == "G_OR")
     return Flags == MachineInstr::Disjoint ? Op + "!disjoint" : "";
   if (Op == "G_LSHR" || Op == "G_ASHR" || Op == "G_SDIV" || Op == "G_UDIV")
     return Flags == MachineInstr::IsExact ? Op + "!e" : "";
 
-  if ((Op != "G_ADD" && Op != "G_SUB" && Op != "G_MUL" && Op != "G_SHL") ||
+  if ((Op != "G_ADD" && Op != "G_SUB" && Op != "G_MUL" && Op != "G_SHL" &&
+       Op != "G_TRUNC") ||
       Flags &
           ~(unsigned(MachineInstr::NoUWrap) | unsigned(MachineInstr::NoSWrap)))
     return {};
@@ -133,16 +136,18 @@ V appendScalar(A &nodes, StringRef tagged, const A &widths, const A &args) {
     nodes.push_back(A{code.str(), std::move(ws), std::move(values)});
     return A{"n", i, slot};
   };
+  auto Width = [&](const V &Value) -> unsigned {
+    const auto &Ref = arr(Value);
+    if (Ref[0] == "n")
+      return integer(arr(arr(nodes[integer(Ref[1])])[1])[integer(Ref[2])]);
+    return integer(Ref[Ref[0] == "in" || Ref[0] == "pick" ? 2 : 1]);
+  };
   // The pointer profile has a full-width index. Use the mask's local
   // width at both the region cut and the whole-function boundary.
   if (op == "G_PTRMASK") {
     require(widths.size() == 1 && args.size() == 2, "invalid pointer mask");
-    const auto &Mask = arr(args[1]);
     unsigned W = integer(widths[0]);
-    unsigned M =
-        Mask[0] == "n"
-            ? integer(arr(arr(nodes[integer(Mask[1])])[1])[integer(Mask[2])])
-            : integer(Mask[Mask[0] == "in" ? 2 : 1]);
+    unsigned M = Width(args[1]);
     V Bits = args[1];
     if (M != W)
       Bits = push(M < W ? "G_ZEXT" : "G_TRUNC", A{W}, A{Bits});
@@ -245,17 +250,23 @@ V appendScalar(A &nodes, StringRef tagged, const A &widths, const A &args) {
     auto Valid = push("G_ICMP:eq", A{1}, A{Common, std::move(Zero)});
     return push("require", A(widths), A{Valid, Result});
   }
-  if (flags == "same") {
-    auto &ref = arr(args[0]);
-    auto w =
-        ref[0] == "lit" ? integer(ref[1])
-        : ref[0] == "in" || ref[0] == "pick"
-            ? integer(ref[2])
-            : integer(arr(arr(nodes[integer(ref[1])])[1])[integer(ref[2])]);
-    auto bits = push("G_XOR", A{w}, A(args));
-    auto cond = push("G_ICMP:sge", A{1},
-                     A{bits, A{"lit", w, std::string((w + 3) / 4, '0')}});
-    return push("require", A(widths), A{cond, Result});
+  if (op == "G_TRUNC") {
+    // Each flag checks the original value, independently of the other flag.
+    unsigned W = Width(args[0]);
+    V Checked = Result;
+    for (char Kind : flags) {
+      auto Back = push(Kind == 's' ? "G_SEXT" : "G_ZEXT", A{W}, A{Result});
+      auto Fits = push("G_ICMP:eq", A{1}, A{args[0], Back});
+      Checked = push("require", A(widths), A{Fits, Checked});
+    }
+    return Checked;
+  }
+  if (flags == "same" || flags == "nneg") {
+    auto W = Width(args[0]);
+    auto Bits = flags == "same" ? push("G_XOR", A{W}, A(args)) : args[0];
+    auto Cond = push("G_ICMP:sge", A{1},
+                     A{Bits, A{"lit", W, std::string((W + 3) / 4, '0')}});
+    return push("require", A(widths), A{Cond, Result});
   }
   for (char kind : flags) {
     auto name =

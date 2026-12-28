@@ -476,7 +476,32 @@ ret %a, %r
     assert run("check", bad, code=3)["reason"] == "mixed scalable factors"
 
 
+flag_cases = [
+    ("nuw G_TRUNC", "i4", 255, 15),
+    ("nsw G_TRUNC", "i4", 128, 0),
+    ("nsw nuw G_TRUNC", "i4", 255, 15),
+    ("nneg G_ZEXT", "i16", 255, 255),
+    ("nneg G_UITOFP", "f32", 255, 0x437f0000),
+]
+
+
+def flag_inputs():
+    args = Path("flag-inputs.json")
+    for op, ty, _, _ in flag_cases:
+        rule = Path(op.replace(" ", "-") + ".mir")
+        rule.write_text(f"%r:_({ty}) = {op.split()[-1]} %x(i8)\nret %r\n=>\n"
+                        f"%r:_({ty}) = {op} %x(i8)\nret %r\n")
+        for x in (0, 7, 8, 15, 16, 127, 128, 248, 255):
+            args.write_text(json.dumps({"%x": f"{x:02x}"}))
+            result = run("eval", rule, "--inputs", args)
+            fits = (("nuw" not in op or x < 16) and ("nsw" not in op or x < 8 or x >= 248)
+                    and ("nneg" not in op or x < 128))
+            (old, new), = result["outputs"]
+            assert new == (old if fits else "poison") and result["refines"] == fits, (op, x, result)
+
+
 if sys.argv[1] == "prove":
+    flag_inputs()
     scalable_inputs()
     import_tracking()
     check_inputs()
@@ -516,7 +541,8 @@ if sys.argv[1] == "prove":
 def check_case(case):
     name, slot, witness = case
     source = Path(name + ".mir")
-    if name not in ("scalable-overflow", "scalable-guard", "packed-bf8", "ui32-bf16", "truncate-rotl", "small-quotient", "signed-clamp", "unsigned-clamp", "zero-expanded",
+    if not name.endswith(("-G_TRUNC", "-G_ZEXT", "-G_UITOFP")) and name not in (
+                    "scalable-overflow", "scalable-guard", "packed-bf8", "ui32-bf16", "truncate-rotl", "small-quotient", "signed-clamp", "unsigned-clamp", "zero-expanded",
                     "added", "bad-mask", "changed", "reverse", "mixed-nan", "merged", "wrong-sign",
                     "guard", "dynamic", "flipped", "pack", "swapped", "tracked", "wrong-byte",
                     "bad-exp", "bad-scale", "bad-slot", "wrong-lane", "split-choice"):
@@ -561,6 +587,7 @@ def check_case(case):
 
 
 cases = [
+    *((op.replace(" ", "-"), 0, [[x], [[old, None]]]) for op, _, x, old in flag_cases),
     ("scalable", None, None),
     ("scalable-gep", None, None),
     ("splat-class", None, None),
@@ -629,6 +656,7 @@ cases = [
 with ThreadPoolExecutor(max_workers=5) as pool:
     list(pool.map(check_case, cases))
 if sys.argv[1] == "replay":
+    tamper(Path("nsw-G_TRUNC.cert"), ["binding", "dag", "nodes", 1, 0], "G_ZEXT")
     tamper(Path("scalable.cert"), ["binding", "layout", "scalable"], 4)
     tamper(Path("scalable-gep.cert"), ["claim"], json.loads(Path("scalable.cert").read_bytes())["claim"])
     tamper(Path("scalable-overflow.cert"), ["result", "witness", 0, 0, 1], 0)
