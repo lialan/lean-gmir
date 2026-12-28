@@ -35,7 +35,7 @@ def prove():
                    "--run", "llc -mtriple=aarch64-linux-gnu -global-isel -global-isel-abort=1 %s",
                    "--strict-ci", "--output", "batch", code=6)
     assert report["libraryChecks"] == 1 and report["summary"]["verdict"] == "PARTIAL"
-    assert report["counts"] == {"PROVED": 9, "UNSUPPORTED": 4}
+    assert report["counts"] == {"PROVED": 11, "UNSUPPORTED": 2}
     example, llvm, shift, shared, longer = report["runs"]
     row = longer["functions"]["three"]
     assert row["status"] == "PROVED" and row["basis"] == "function-theorem"
@@ -53,7 +53,12 @@ def prove():
 
     functions = shift["functions"]
     assert {name for name, row in functions.items() if row["status"] == "UNSUPPORTED"} == {
-        "apint_type_mismatch", "lshr_or_extra_use", "shl_and", "shl_or"}
+        "apint_type_mismatch", "lshr_or_extra_use"}
+    for name in ("shl_and", "shl_or"):
+        row = functions[name]
+        assert row["status"] == "PROVED" and row["composition"] == "choice-extension"
+        assert row["direction"] == "new_refines_old" and row["scope"] == "Function"
+        assert row["theorem"] == "programVerified" and row["basis"] == "function-theorem"
     for name in ("shl_xor", "ashr_xor", "shr_mismatch_xor", "ashr_overshift_xor"):
         row = functions[name]
         assert row["status"] == "PROVED" and row["scope"] == "Function"
@@ -98,6 +103,26 @@ def prove():
     assert new == ((value | 65535) + y) % 2**32 and old != new
 
     check_masked_change(before, after)
+    check_return_extension()
+
+
+def check_return_extension():
+    fixtures = ROOT / "mir-infra/tests"
+    report = check(GMIR, "diff", fixtures / "return-anyext.mir", fixtures / "return-wide.mir",
+                   "--strict-ci", "--output", "choices", code=4)
+    rows = report["runs"][0]["functions"]
+    row = rows["copy_chain"]
+    assert row["forwardStatus"] == "PROVED" and row["status"] == "REFUTED"
+    assert "ChoicesSim.planned" in (Path("choices") / row["claim"]).read_text()
+    reverse = row["reverse"]
+    assert reverse["direction"] == "old_refines_new" and reverse["status"] == "REFUTED"
+    (regs, _), (wide, extended) = reverse["witness"]
+    assert regs == [[32, [1048576, 0]]]
+    assert wide == ["returns", "RET_ReallyLR", [0]]
+    assert extended == ["returns", "RET_ReallyLR", [1 << 16]]
+    # Choosing the high bits cannot justify changing the low bit.
+    assert rows["changed_low"]["forwardStatus"] in {"UNKNOWN", "REFUTED"}
+    assert "claim" not in rows["changed_low"] or rows["changed_low"]["forwardStatus"] == "REFUTED"
 
 
 def check_masked_change(before, after):
@@ -166,4 +191,5 @@ if __name__ == "__main__":
         replay("both", "PROVED")
         replay("negative", "REFUTED")
         replay("masked", "UNKNOWN")
+        replay("choices", "REFUTED")
         check_tampering()

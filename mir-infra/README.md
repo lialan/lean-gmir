@@ -555,7 +555,11 @@ complete computation directly.
 Review the scope, direction and verdict for each function.
 For example, the pinned AArch64 `shift-logic.ll` with
 `--run 'llc -mtriple=aarch64-linux-gnu -global-isel -global-isel-abort=1 %s'`
-at the legalizer includes both composed proofs and unsupported functions.
+at the legalizer yields four composed proofs and two proofs of forward
+refinement for returned `G_ANYEXT` values. For the latter, Lean checks
+that the widened target agrees on the low bits and supplies a valid
+choice of the high bits. The reverse direction has counterexamples for
+both functions. Two further functions remain unsupported.
 Strict CI reports `PARTIAL` and exits with code 6.
 
 ### Capture and replay constraints

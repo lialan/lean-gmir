@@ -224,9 +224,7 @@ static void emitReads(raw_ostream &S, const O &Old) {
 }
 // The pure computation receives raw loaded values immediately after
 // the physical inputs, in the same locations as the ordered reads.
-static void emitBodyRule(raw_ostream &S, const O &Binding) {
-  const auto &Dag = object(Binding, "dag");
-  const auto &Widths = array(Binding, "widths");
+static void emitBodyRule(raw_ostream &S, const O &Dag, const A &Widths) {
   S << "def rewrite : Rule := gmir% r#\"" << V(O(Dag)) << "\"#\n";
   emitValid(S, Dag);
   S << "def ins : List (Nat × Nat × Nat) := [";
@@ -255,12 +253,67 @@ static void emitObservations(raw_ostream &S, const O &Old) {
 }
 static void emitBodySimulation(raw_ostream &S, const O &Binding,
                                unsigned Kill) {
-  emitBodyRule(S, Binding);
+  emitBodyRule(S, object(Binding, "dag"), array(Binding, "widths"));
   S << "def post : Rel := {kill := 2^" << Kill << " - 1}\n"
     << R"(def outs := obs.map fun p => (p.1, p.2, p.2)
 theorem link : regionRule before after ins [] [] outs = rewrite := rfl
 theorem tailSim : InstsSim {} before after post :=
   InstsSim.region (ins:=ins) (ca:=[]) (cb:=[]) (outs:=outs) (link ▸ verified) (by decide +kernel)
+)";
+}
+// Follow the single physical write back through copies. Independent
+// instructions may appear between the extension and its use.
+static const A *findReturnedExtension(const O &Stream) {
+  if (Stream.get("observations"))
+    return nullptr;
+  const A *Site = nullptr;
+  unsigned Reg = num(Stream, "location");
+  for (const auto &Item : llvm::reverse(array(Stream, "insts"))) {
+    const auto &MI = arr(Item);
+    if (MI[3] == "G_ANYEXT") {
+      if (Site || MI[2] != Reg)
+        return nullptr;
+      Site = &MI;
+    } else if (MI[2] == Reg && MI[3] == "COPY") {
+      Reg = integer(arr(arr(MI[4])[0])[2]);
+    }
+  }
+  return Site;
+}
+// A widened result can supply all the bits of a returned ANYEXT. The
+// plan owes a refinement of the low bits as well as the full observation.
+// Lean reconstructs both obligations from the original instruction streams.
+static void emitReturnExtension(raw_ostream &S, const O &Binding,
+                                unsigned Kill) {
+  const auto &Old = obj(array(Binding, "effects")[0]);
+  const auto &Site = *findReturnedExtension(Old);
+  const auto &Dag = object(Binding, "dag");
+  const auto &Root = arr(array(Dag, "outputs")[0]);
+  A Nodes(array(Dag, "nodes"));
+  const auto &Extension = arr(Nodes[integer(arr(Root[0])[1])]);
+  require(Extension[0] == "G_ZEXT", "missing extension candidate");
+  V Low = arr(Extension[2])[0];
+  auto Trunc =
+      appendScalar(Nodes, "G_TRUNC", A{arr(arr(Site[4])[0])[1]}, A{Root[1]});
+  auto Plan = Canonical{Nodes}.dag(array(Dag, "inputs"),
+                                   A{A{Low, Trunc}, A{Root[1], Root[1]}});
+  emitBodyRule(S, obj(Plan), array(Binding, "widths"));
+  S << "def post : Rel := {kill := 2^" << Kill << " - 1}\n"
+    << R"(def plan : ChoiceInst → Option Planned
+  | .anyext v w d r => some (.anyext v w d r (symExec after (fun _ j => .input j) w )"
+    << num(Old, "location") << R"() 0)
+  | .det i => some (.det i)
+  | _ => none
+def planned := (beforeSites.mapM plan).get (by decide +kernel)
+def target := after.map fun i => (ChoiceInst.det i, 0)
+def outs := obs.map fun p => (0, false, p.1, p.2, p.2)
+theorem link : planRule planned target ins [] [] outs = rewrite := rfl
+theorem body : ChoicesSim {} beforeSites (after.map ChoiceInst.det) post :=
+  ChoicesSim.planned (ps:=planned) (bs:=target) (ins:=ins) (ca:=[]) (cb:=[]) (outs:=outs)
+    (link ▸ verified) (by decide +kernel)
+theorem programVerified : beforeP.Refines afterP :=
+  ChoiceProgram.refines_of_blocks (fun _ => {}) (by decide +kernel)
+    (.cons (.mk body (by decide +kernel)) (.nil 1))
 )";
 }
 // Only the source can be specialized to a particular choice. In the
@@ -366,6 +419,10 @@ theorem verified : ChoiceValid (before.map ChoiceInst.det) afterSites ins outs :
   ChoiceProgram.refines_of_blocks (fun _ => {}) (by decide +kernel)
     (.cons (.mk (ChoicesSim.region (D':=post) verified (by decide +kernel)) (by decide +kernel)) (.nil 1))
 )";
+    return true;
+  }
+  if (Binding.getString("fixExtensions") == "return") {
+    emitReturnExtension(S, Binding, Kill);
     return true;
   }
   S << R"(def fixes := beforeSites.map fun i => match i with
@@ -1015,7 +1072,7 @@ static void emitFinalStore(raw_ostream &S, const O &Binding, bool Negative) {
   if (Negative)
     return;
   S << "def contract : MemoryContract := ⟨[]⟩\n";
-  emitBodyRule(S, Binding);
+  emitBodyRule(S, object(Binding, "dag"), array(Binding, "widths"));
   S << "def outs : List (Nat × Nat × Nat) := [(64, beforeStore.addr, "
        "afterStore.addr)] ++ (List.range "
     << Count << ").map fun k => (" << LaneBits
@@ -1201,7 +1258,11 @@ V effectBinding(bool choice, A &streams, const A &inputs, const A &widths,
         return arr(I)[3] == "G_IMPLICIT_DEF";
       });
     };
-    b[HasPick(l) || HasPick(r) ? "fixChoices" : "fixExtensions"] = "zero";
+    if (HasPick(l) || HasPick(r))
+      b["fixChoices"] = "zero";
+    else
+      b["fixExtensions"] =
+          findReturnedExtension(hasAnyExt(l) ? l : r) ? "return" : "zero";
   } else if (choice) {
     if (!cutChoice(b, streams, widths, Origins, Nodes))
       return nullptr;

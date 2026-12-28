@@ -1137,7 +1137,6 @@ V bindGMIR(const Pair &p, const O &analysis, O &Location, StringRef Profile,
   if (gpu)
     for (auto *g : {&old, &now})
       for (auto &n : g->nodes) {
-        AnyExt |= n.op == "G_ANYEXT";
         s.choice |= n.op == "G_IMPLICIT_DEF" || n.op == "G_FREEZE";
         s.Wave |= n.op == "G_INTRINSIC_CONVERGENT";
         if (isPlainLoad(n.op))
@@ -1147,6 +1146,7 @@ V bindGMIR(const Pair &p, const O &analysis, O &Location, StringRef Profile,
   for (auto *G : {&old, &now})
     for (unsigned I = 0; I < G->nodes.size(); ++I) {
       const auto &N = G->nodes[I];
+      AnyExt |= N.op == "G_ANYEXT";
       s.Division |= isDivision(N.op);
       if (gpu && N.op == "G_INTRINSIC") {
         const auto &Ops = array(G->mi(I), "operands");
