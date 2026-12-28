@@ -35,6 +35,9 @@ inline bool isFixedDivision(StringRef Op) {
   return Op == "G_SDIVFIX" || Op == "G_SDIVFIXSAT" || Op == "G_UDIVFIX" ||
          Op == "G_UDIVFIXSAT";
 }
+std::optional<O> bindRegisterBytes(const O &Old, const O &New, bool Reverse,
+                                   bool Standalone = false);
+void emitRegisterBytes(raw_ostream &OS, const O &Dag);
 std::optional<O> bindInterleave(const O &Old, const O &New, bool Standalone);
 std::optional<unsigned> storeMismatch(const O &Dag);
 A storeWitness(const O &Dag);

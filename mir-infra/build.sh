@@ -61,7 +61,7 @@ if [ "${1:-all}" != capture ]; then
     obj="$build/$obj"
     for dep in "$file" src/*.h gmir/*.h build.sh; do
       if [ ! -f "$obj" ] || [ "$dep" -nt "$obj" ]; then
-        compile $extra -I"$here/src" -c "$file" -o "$obj" &
+        compile $extra -I"$out/lib/Target/AArch64" -I"$here/src" -c "$file" -o "$obj" &
         pids="$pids $!"
         count=$((count+1))
         if [ "$count" -ge "${JOBS:-3}" ]; then

@@ -1786,10 +1786,12 @@ static O frozenRule(const A &Widths, const A &Roots) {
 
 // The standalone form supplies two MIR bodies. Use the same LLVM facts as
 // pass capture, including the physical register reads and intrinsic ID.
-static O importInterleave(const Options &Opt, StringRef Text, bool Reverse) {
+static O importAArch64(const Options &Opt, StringRef Text, bool Reverse) {
   SmallVector<StringRef> Lines;
   Text.trim().split(Lines, '\n');
-  require(Lines.front().trim() == "interleave aarch64", "expected AArch64");
+  bool Banks = Lines.front().trim() == "banks aarch64";
+  require(Banks || Lines.front().trim() == "interleave aarch64",
+          "expected AArch64");
   SmallVector<StringRef> Bodies[2];
   unsigned Side = 0;
   bool ExplicitLive = false;
@@ -1823,8 +1825,15 @@ static O importInterleave(const Options &Opt, StringRef Text, bool Reverse) {
   for (auto [I, Body] : llvm::enumerate(Bodies)) {
     require(!Body.empty() && Body.front().starts_with("bb."),
             "expected MIR block");
-    YAML += "---\nname: side" + utostr(I) + "\nbody: |\n    " +
-            Body.front().str() + "\n";
+    YAML += "---\nname: side" + utostr(I) + "\n";
+    if (Banks) {
+      require(ExplicitLive, "missing selection live-ins");
+      YAML +=
+          "legalized: true\nregBankSelected: true\ntracksRegLiveness: true\n";
+      if (I)
+        YAML += "selected: true\n";
+    }
+    YAML += "body: |\n    " + Body.front().str() + "\n";
     if (!ExplicitLive) {
       // The short form declares physical inputs through its entry copies.
       SmallVector<StringRef> Live;
@@ -1854,13 +1863,20 @@ static O importInterleave(const Options &Opt, StringRef Text, bool Reverse) {
                        {});
   unsetenv("MIR_CAPTURE");
   unsetenv("MIR_PASSES");
-  require(!Status, "invalid interleaved store MIR");
+  require(!Status, "invalid AArch64 MIR");
   auto Run = decode(Log.native());
   require(Run.imports.size() == 2 && str(Run.header, "inputHash") == sha(YAML),
-          "interleaved store import mismatch");
+          "AArch64 import mismatch");
   auto Facts = [&](unsigned I) -> const O & {
     return object(object(obj(Run.imports[I]), "side"), "facts");
   };
+  if (Banks) {
+    if (auto Selection =
+            bindRegisterBytes(Facts(0), Facts(1), Reverse, /*Standalone=*/true))
+      return std::move(*Selection);
+    unsupportedRewrite(
+        "unsupported AArch64 selection or physical register boundary");
+  }
   auto Store = bindInterleave(Facts(0), Facts(1), !ExplicitLive);
   if (!Store)
     unsupportedRewrite("unsupported AArch64 structure store");
@@ -1871,8 +1887,9 @@ static O importInterleave(const Options &Opt, StringRef Text, bool Reverse) {
 O bindRewrite(const Options &Opt, StringRef Text, bool Reverse) {
   require(Text.size() <= 262144 && !Text.contains('\0'),
           "invalid rewrite size or encoding");
-  if (Text.ltrim().starts_with("interleave "))
-    return importInterleave(Opt, Text, Reverse);
+  if (Text.ltrim().starts_with("interleave ") ||
+      Text.ltrim().starts_with("banks aarch64"))
+    return importAArch64(Opt, Text, Reverse);
   if (Text.ltrim().starts_with("policy ")) {
     if (Reverse)
       unsupportedRewrite("directional policy projection");

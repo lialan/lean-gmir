@@ -1586,6 +1586,11 @@ V bindGMIR(const Pair &p, const O &analysis, O &Location, StringRef Profile,
       if (flag(*frame, role))
         return gap("unsupported frame state");
   }
+  if (ToMachine && !FromMachine && (Arch == "aarch64" || Arch == "arm64")) {
+    if (auto Selection = bindRegisterBytes(f, h, false))
+      return std::move(*Selection);
+    return gap("unsupported AArch64 selection or physical register boundary");
+  }
   if (ToMachine)
     return bindSelected(f, h, !FromMachine, Location);
   if (Arch == "aarch64" || Arch == "arm64")

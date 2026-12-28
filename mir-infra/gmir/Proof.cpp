@@ -726,6 +726,10 @@ set_option linter.unusedSimpArgs false
     if (Refute != storeMismatch(Dag).has_value())
       return {};
     emitInterleave(s, Dag);
+  } else if (Dag.getString("model") == "registerBytes") {
+    if (Refute != bool(Dag.get("witness")))
+      return {};
+    emitRegisterBytes(s, Dag);
   } else if (Closed) {
     require(!Refute, "unexpected closed theorem refutation");
     auto Term = closedRewriteTerm(Dag);

@@ -155,4 +155,28 @@ theorem shuffleMismatch (lanes : Nat) (parts : List Nat) (mask : Lanes)
       (AArch64.interleave lanes parts)[i]?.map input := by
   exact ⟨BitVec.ofNat 32, by simp [h.1, h.2.1, h.2.2]⟩
 
+/-- A byte at a physical register boundary. An SSA choice shared by
+    several observations has one index throughout the tuple. -/
+inductive RegisterByte where
+  | zero
+  | input (i : Nat)
+  | choice (i : Nat)
+
+def RegisterByte.read (input choice : Nat → BitVec 8) : RegisterByte → BitVec 8
+  | .zero => 0
+  | .input i => input i
+  | .choice i => choice i
+
+/-- Compare the ordered bytes of all physical writes. Target padding and
+    source ANYEXT results are quantified in refinement order. -/
+def byteRefines (src dst : List RegisterByte) : Prop :=
+  ∀ input target, ∃ source,
+    src.map (RegisterByte.read input source) = dst.map (RegisterByte.read input target)
+
+theorem substituteBytes (src dst : List RegisterByte) (pick : Nat → RegisterByte)
+    (h : ∀ input target,
+      src.map (RegisterByte.read input (RegisterByte.read input target ∘ pick)) =
+        dst.map (RegisterByte.read input target)) :
+    byteRefines src dst := fun input target => ⟨_, h input target⟩
+
 end GMIR.Selection

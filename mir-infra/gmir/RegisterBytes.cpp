@@ -1,0 +1,446 @@
+//===- RegisterBytes.cpp - Check AArch64 register transfers ---------------===//
+//
+// Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
+// See https://llvm.org/LICENSE.txt for license information.
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+//
+//===----------------------------------------------------------------------===//
+
+#include "Binding.h"
+#include "llvm/ADT/DenseSet.h"
+#include "llvm/ADT/StringExtras.h"
+#include "llvm/CodeGen/MachineOperand.h"
+
+#include "AArch64GenRegisterInfoEnums.inc"
+
+namespace mir {
+// Positive indices name input bytes, zero is a literal, and negative
+// indices identify independent choices. COPY preserves choice identity.
+using Bytes = SmallVector<int, 16>;
+
+static unsigned lowBytes(unsigned Sub) {
+  switch (Sub) {
+  case AArch64::bsub:
+    return 1;
+  case AArch64::hsub:
+    return 2;
+  case AArch64::ssub:
+    return 4;
+  case AArch64::dsub:
+    return 8;
+  default:
+    return 0;
+  }
+}
+
+static std::string physical(unsigned Size, bool GP, unsigned Index) {
+  if (GP && Size != 4 && Size != 8)
+    return {};
+  return (Size == 1   ? "B"
+          : Size == 2 ? "H"
+          : Size == 4 ? (GP ? "W" : "S")
+          : Size == 8 ? (GP ? "X" : "D")
+                      : "Q") +
+         utostr(Index);
+}
+
+namespace {
+struct Block {
+  std::map<unsigned, unsigned> Sizes, Lanes;
+  std::set<unsigned> GPR;
+  std::map<unsigned, Bytes> Values;
+  A Inputs, Writes, Returns, Result, Outputs;
+  int NextInput = 1, NextChoice = -1;
+
+  bool registers(const O &Facts, bool Machine) {
+    for (const auto &Item : array(Facts, "vregs")) {
+      const auto &R = obj(Item);
+      unsigned ID = num(R, "vreg"), Size;
+      auto Class = R.getString("class"), Bank = R.getString("bank");
+      auto Type = R.getString("llt");
+      if (Machine) {
+        if (!Class || Bank || Type)
+          return false;
+        StringRef RC = *Class;
+        if (RC == "GPR32all" || RC == "GPR32" || RC == "GPR64all" ||
+            RC == "GPR64") {
+          GPR.insert(ID);
+          Size = RC.starts_with("GPR32") ? 4 : 8;
+        } else {
+          unsigned Bits;
+          if (!RC.consume_front("FPR") || RC.getAsInteger(10, Bits) || Bits % 8)
+            return false;
+          Size = Bits / 8;
+        }
+      } else {
+        if (Class || !Type || (Bank != "GPR" && Bank != "FPR"))
+          return false;
+        auto Shape = integerShape(*Type);
+        if (!Shape.Width || Shape.Width % 8)
+          return false;
+        Size = Shape.Width / 8 * Shape.Count;
+        Lanes[ID] = Shape.Count;
+        if (Bank == "GPR")
+          GPR.insert(ID);
+      }
+      if ((Size != 1 && Size != 2 && Size != 4 && Size != 8 && Size != 16) ||
+          !Sizes.emplace(ID, Size).second)
+        return false;
+    }
+    return true;
+  }
+
+  bool decode(const O &Facts, bool Machine, bool Slice) {
+    auto Props = str(Facts, "properties");
+    const auto &Code = array(Facts, "mi");
+    if (!flag(Facts, "ssa") || array(Facts, "blocks").size() != 1 ||
+        Code.empty() || Code.size() > 128 || !registers(Facts, Machine) ||
+        !StringRef(Props).contains("Legalized, RegBankSelected") ||
+        StringRef(Props).contains(", Selected") != Machine ||
+        StringRef(Props).contains("FailsVerification"))
+      return false;
+    const auto &BB = obj(array(Facts, "blocks")[0]);
+    if (flag(BB, "eh") || !array(BB, "pred").empty() ||
+        !array(BB, "succ").empty())
+      return false;
+    std::set<std::string> Live;
+    for (const auto &Item : array(BB, "live"))
+      if (str(obj(Item), "lanes") != "18446744073709551615" ||
+          !Live.insert(str(obj(Item), "reg")).second)
+        return false;
+    // A standalone fragment observes all terminal SSA definitions in
+    // program order. A function must instead have a checked return.
+    SmallVector<unsigned> Definitions;
+    DenseSet<unsigned> Used;
+    for (auto [I, Item] : llvm::enumerate(Code)) {
+      const auto &MI = obj(Item);
+      const auto &Ops = array(MI, "operands");
+      auto Op = str(MI, "mnemonic");
+      bool Ret = !Slice && I + 1 == Code.size();
+      if (num(MI, "flags") || flag(MI, "bundlePred") ||
+          flag(MI, "bundleSucc") || !array(MI, "memory").empty() || Ops.empty())
+        return false;
+      bool Tied = Op == "INSERT_SUBREG" || Op == "BFMWri" ||
+                  StringRef(Op).starts_with("INSvi");
+      unsigned Defs = Ret ? 0 : Op == "G_UNMERGE_VALUES" ? Ops.size() - 1 : 1;
+      auto Reg = [&](unsigned J) -> unsigned {
+        return obj(Ops[J]).getInteger("vreg").value_or(0);
+      };
+      auto Imm = [&](unsigned J) {
+        unsigned Value;
+        auto Text = obj(Ops[J]).getString("imm");
+        return Text && !Text->getAsInteger(10, Value) ? Value : ~0u;
+      };
+      for (auto [J, Operand] : llvm::enumerate(Ops)) {
+        const auto &Arg = obj(Operand);
+        if (num(Arg, "kind") == MachineOperand::MO_Immediate) {
+          if (num(Arg, "targetFlags") || Ret || J < Defs)
+            return false;
+          continue;
+        }
+        if (num(Arg, "kind") != MachineOperand::MO_Register ||
+            flag(Arg, "def") != (J < Defs) ||
+            flag(Arg, "readsReg") == (J < Defs) ||
+            flag(Arg, "implicit") != Ret || flag(Arg, "undef") ||
+            flag(Arg, "internal") || flag(Arg, "earlyClobber") ||
+            flag(Arg, "debug") ||
+            (num(Arg, "sub") && !(Machine && Op == "COPY" && J == 1)) ||
+            Arg.getInteger("tiedTo").value_or(-1) !=
+                (Tied && J < 2 ? 1 - int(J) : -1))
+          return false;
+        if (Reg(J)) {
+          if (!Sizes.count(Reg(J)) || Values.count(Reg(J)) != (J >= Defs))
+            return false;
+          if (Slice) {
+            if (J < Defs)
+              Definitions.push_back(Reg(J));
+            else
+              Used.insert(Reg(J));
+          }
+        } else if (!Arg.getString("phys") || (!Ret && Op != "COPY")) {
+          return false;
+        }
+      }
+      if (Ret) {
+        if (Op != "RET_ReallyLR" || !Live.empty() || Inputs.empty() ||
+            Ops.size() > Writes.size())
+          return false;
+        for (auto [J, Operand] : llvm::enumerate(Ops)) {
+          if (!obj(Operand).getString("phys") ||
+              field(obj(Operand), "phys") != Writes[J])
+            return false;
+          Returns.push_back(Writes[J]);
+        }
+        return true;
+      }
+      unsigned Dst = Reg(0);
+      if (Op == "COPY" && Ops.size() == 2 && !Dst) {
+        unsigned Src = Reg(1);
+        if (Slice || !Src || num(obj(Ops[1]), "sub") || Writes.size() >= 16 ||
+            obj(Ops[0]).getString("phys") !=
+                physical(Sizes[Src], GPR.count(Src), Writes.size()))
+          return false;
+        Writes.push_back(field(obj(Ops[0]), "phys"));
+        for (int B : Values.at(Src))
+          Result.push_back(B);
+        continue;
+      }
+      if (!Dst || !Writes.empty())
+        return false;
+      unsigned N = Sizes[Dst];
+      Bytes V;
+      if (Op == "COPY" && Ops.size() == 2 && !Reg(1)) {
+        auto Name = physical(N, GPR.count(Dst), Inputs.size());
+        if (I != Inputs.size() || I >= 16 || num(obj(Ops[1]), "sub") ||
+            obj(Ops[1]).getString("phys") != Name ||
+            (!Live.erase(Name) &&
+             (GPR.count(Dst) || !Live.erase("Q" + utostr(I)))))
+          return false;
+        Inputs.push_back(Name);
+        for (unsigned J = 0; J < N; ++J)
+          V.push_back(NextInput++);
+      } else if (Op == "G_UNMERGE_VALUES" && !Machine) {
+        if (Defs < 2 || !Reg(Defs) || Sizes[Reg(Defs)] != N * Defs)
+          return false;
+        ArrayRef<int> Source = Values.at(Reg(Defs));
+        for (unsigned J = 0; J < Defs; ++J) {
+          if (Sizes[Reg(J)] != N ||
+              !Values.emplace(Reg(J), Bytes(Source.slice(J * N, N))).second)
+            return false;
+        }
+        continue;
+      } else {
+        auto Read = [&](unsigned J) -> ArrayRef<int> {
+          return Reg(J) ? ArrayRef<int>(Values.at(Reg(J))) : ArrayRef<int>();
+        };
+        if (Op == "COPY" && Ops.size() == 2 && Reg(1)) {
+          unsigned Sub = num(obj(Ops[1]), "sub");
+          if (Sub ? lowBytes(Sub) != N || GPR.count(Reg(1)) ||
+                        N >= Read(1).size()
+                  : N != Read(1).size())
+            return false;
+          V = Bytes(Read(1).take_front(N));
+        } else if (!Machine) {
+          if ((Op == "G_TRUNC" || Op == "G_ANYEXT") &&
+              (Ops.size() != 2 || !Reg(1) || Lanes.at(Reg(1)) != Lanes.at(Dst)))
+            return false;
+          if (!generic(Op, Ops.size(), Dst, Read, V))
+            return false;
+        } else if (!selected(Op, Ops.size(), N, GPR.count(Dst), Read, Imm, V)) {
+          return false;
+        }
+      }
+      if (V.size() != N || !Values.emplace(Dst, std::move(V)).second)
+        return false;
+    }
+    if (!Slice || !Live.empty() || Inputs.size() != 1)
+      return false;
+    for (unsigned ID : Definitions) {
+      if (Used.count(ID))
+        continue;
+      if (GPR.count(ID))
+        return false;
+      Outputs.push_back(Sizes.at(ID));
+      for (int B : Values.at(ID))
+        Result.push_back(B);
+    }
+    return Outputs.size() >= 2;
+  }
+
+  bool generic(StringRef Op, unsigned Count, unsigned Dst,
+               function_ref<ArrayRef<int>(unsigned)> Read, Bytes &V) {
+    if (Op == "G_BUILD_VECTOR" || Op == "G_MERGE_VALUES") {
+      if (Count < 3)
+        return false;
+      for (unsigned J = 1; J < Count; ++J) {
+        if (Read(J).empty() || Read(J).size() != Read(1).size())
+          return false;
+        V.append(Read(J).begin(), Read(J).end());
+      }
+      return true;
+    }
+    if (Count != 2 || Read(1).empty())
+      return false;
+    if (Op == "G_BITCAST") {
+      V = Bytes(Read(1));
+      return true;
+    }
+    // Extension and truncation preserve lane boundaries even when the
+    // vector occupies a single physical register.
+    unsigned N = Sizes.at(Dst), NumLanes = Lanes.at(Dst);
+    ArrayRef<int> Src = Read(1);
+    if (Src.size() % NumLanes || !((Op == "G_TRUNC" && N < Src.size()) ||
+                                   (Op == "G_ANYEXT" && N > Src.size())))
+      return false;
+    unsigned In = Src.size() / NumLanes, Out = N / NumLanes;
+    for (unsigned I = 0; I < NumLanes; ++I) {
+      auto Lane = Src.slice(I * In, std::min(In, Out));
+      V.append(Lane.begin(), Lane.end());
+      for (unsigned J = In; J < Out; ++J)
+        V.push_back(NextChoice--);
+    }
+    return true;
+  }
+
+  bool selected(StringRef Op, unsigned Count, unsigned N, bool GP,
+                function_ref<ArrayRef<int>(unsigned)> Read,
+                function_ref<unsigned(unsigned)> Imm, Bytes &V) {
+    if (Op == "IMPLICIT_DEF" && Count == 1 && N == 16) {
+      for (unsigned J = 0; J < N; ++J)
+        V.push_back(NextChoice--);
+      return true;
+    }
+    if (Op == "INSERT_SUBREG" && Count == 4 && N == 16 && Read(1).size() == N &&
+        !Read(2).empty() && lowBytes(Imm(3)) == Read(2).size()) {
+      V = Bytes(Read(1));
+      llvm::copy(Read(2), V.begin());
+      return true;
+    }
+    // BFM with immr=16 and imms=15 inserts the low half at bit 16.
+    if (Op == "BFMWri" && Count == 5 && N == 4 && Read(1).size() == 4 &&
+        Read(2).size() == 4 && Imm(3) == 16 && Imm(4) == 15) {
+      V = Bytes(Read(1).take_front(2));
+      V.append(Read(2).begin(), Read(2).begin() + 2);
+      return true;
+    }
+    for (unsigned Size : {1u, 2u, 4u, 8u}) {
+      auto Bits = utostr(8 * Size);
+      if (Count == 3 && Op == (GP ? "UMOVvi" : "DUPi") + Bits &&
+          N == (GP ? std::max(Size, 4u) : Size) && Read(1).size() == 16 &&
+          Imm(2) < 16 / Size) {
+        V = Bytes(Read(1).slice(Size * Imm(2), Size));
+        V.resize(N, 0);
+        return true;
+      }
+      if (Count == 5 && Op == "INSvi" + Bits + "lane" && N == 16 &&
+          Read(1).size() == N && Read(3).size() == N && Imm(2) < 16 / Size &&
+          Imm(4) < 16 / Size) {
+        V = Bytes(Read(1));
+        llvm::copy(Read(3).slice(Size * Imm(4), Size),
+                   V.begin() + Size * Imm(2));
+        return true;
+      }
+    }
+    return false;
+  }
+};
+} // namespace
+
+std::optional<O> bindRegisterBytes(const O &Old, const O &New, bool Reverse,
+                                   bool Standalone) {
+  Block L, R;
+  const auto &Code = array(Old, "mi");
+  bool Slice = Standalone && Code.size() == 2 &&
+               str(obj(Code[0]), "mnemonic") == "COPY" &&
+               str(obj(Code[1]), "mnemonic") == "G_UNMERGE_VALUES";
+  if (!StringRef(str(Old, "layout")).starts_with("e-") ||
+      !L.decode(Old, false, Slice) || !R.decode(New, true, Slice) ||
+      L.Inputs != R.Inputs || L.Outputs != R.Outputs || L.Writes != R.Writes ||
+      L.Returns != R.Returns || L.Result.size() != R.Result.size())
+    return std::nullopt;
+  if (Reverse)
+    std::swap(L.Result, R.Result);
+  O Dag{{"model", "registerBytes"},
+        {"source", std::move(L.Result)},
+        {"target", std::move(R.Result)}};
+  // Each source choice has to match every occurrence. Two distinct
+  // target bytes can be separated with one nonzero input or choice.
+  const auto &Source = array(Dag, "source"), &Target = array(Dag, "target");
+  std::map<int, unsigned> First;
+  for (auto [I, Item] : llvm::enumerate(Source)) {
+    int S = *Item.getAsInteger(), T = *Target[I].getAsInteger();
+    int Other = S;
+    unsigned J = I;
+    if (S < 0) {
+      J = First.emplace(S, I).first->second;
+      Other = *Target[J].getAsInteger();
+    }
+    if (Other != T) {
+      int One = T ? T : Other;
+      Dag["witness"] = A{O{{"inputByte", One > 0 ? V(One - 1) : V(nullptr)},
+                           {"targetChoice", One < 0 ? V(-One) : V(nullptr)},
+                           {"default", 0},
+                           {"value", 1}},
+                         O{{"first", J},
+                           {"second", I},
+                           {"expected", unsigned(One == Other)},
+                           {"actual", unsigned(One == T)}}};
+      break;
+    }
+  }
+  if (Slice)
+    return O{{"kind", "ValueSlice"},
+             {"entry", std::move(L.Inputs)},
+             {"returns", A{}},
+             {"observations", O{{"terminalFPRBytes", std::move(L.Outputs)},
+                                {"byteOrder", "little-endian"}}},
+             {"dag", std::move(Dag)}};
+  return O{{"kind", "Selected"},
+           {"selected", "gmir-to-machine-v1"},
+           {"target", str(Old, "triple")},
+           {"features", str(Old, "features")},
+           {"entry", std::move(L.Inputs)},
+           {"returns", std::move(L.Returns)},
+           {"observations", O{{"physicalWrites", std::move(L.Writes)},
+                              {"byteOrder", "little-endian"}}},
+           {"assumptions", A{"defined physical live-ins", "normal return"}},
+           {"dag", std::move(Dag)}};
+}
+
+static void emitByte(raw_ostream &OS, int N) {
+  if (N < 0)
+    OS << ".choice " << -N;
+  else if (N > 0)
+    OS << ".input " << N - 1;
+  else
+    OS << ".zero";
+}
+
+void emitRegisterBytes(raw_ostream &OS, const O &Dag) {
+  const auto &Source = array(Dag, "source"), &Target = array(Dag, "target");
+  const auto *Witness = Dag.getArray("witness");
+  OS << "theorem verified : " << (Witness ? "¬" : "")
+     << "Selection.byteRefines";
+  for (auto *List : {&Source, &Target}) {
+    OS << " [";
+    interleaveComma(*List, OS,
+                    [&](const V &Item) { emitByte(OS, *Item.getAsInteger()); });
+    OS << "]";
+  }
+  OS << " := by\n";
+  if (!Witness) {
+    OS << "  refine Selection.substituteBytes _ _ (fun i => ";
+    std::set<int> Seen;
+    for (auto [I, Item] : llvm::enumerate(Source)) {
+      int S = *Item.getAsInteger();
+      if (S < 0 && Seen.insert(S).second) {
+        OS << "if i = " << -S << " then ";
+        emitByte(OS, *Target[I].getAsInteger());
+        OS << " else ";
+      }
+    }
+    OS << ".zero) ?_\n  intro input target\n  rfl\n";
+    return;
+  }
+  const auto &Values = obj((*Witness)[0]), &Conflict = obj((*Witness)[1]);
+  OS << "  intro h\n  obtain ⟨_, eq⟩ := h";
+  for (const auto *Key : {"inputByte", "targetChoice"}) {
+    if (auto Index = Values.getInteger(Key))
+      OS << " (fun i => if i = " << *Index << " then 1 else 0)";
+    else
+      OS << " (fun _ => 0)";
+  }
+  unsigned I = num(Conflict, "first"), J = num(Conflict, "second");
+  OS << "\n  have h1 := congrArg (fun xs => xs[" << I << "]?) eq\n";
+  if (I != J)
+    OS << "  have h2 := congrArg (fun xs => xs[" << J
+       << "]?) eq\n"
+          "  replace h1 := h1.symm.trans h2\n";
+  OS << "  change some (" << num(Conflict, "expected") << " : BitVec 8) = some "
+     << num(Conflict, "actual")
+     << " at h1\n"
+        "  exact (by decide : some ("
+     << num(Conflict, "expected") << " : BitVec 8) ≠ some "
+     << num(Conflict, "actual") << ") h1\n";
+}
+} // namespace mir

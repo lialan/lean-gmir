@@ -129,6 +129,7 @@ struct Session {
     }
     auto *Dag = binding.getObject("dag");
     bool Store = Dag && Dag->getString("model") == "storeInterleave";
+    bool Registers = Dag && Dag->getString("model") == "registerBytes";
     bool CFG = binding.getArray("blocks");
     bool Total = opt.Total && !local;
     // The composition budget does not apply to independent value claims.
@@ -148,7 +149,8 @@ struct Session {
       if (Negative && Specialized)
         continue;
       bool Cycles = Attempt == 2;
-      auto Claim = binding.get("selected") ? selectedSource(binding, Negative)
+      auto Claim = binding.get("selected") && !Registers
+                       ? selectedSource(binding, Negative)
                    : binding.getArray("effects")
                        ? effectSource(binding, Negative)
                    : Negative && (Total || CFG || binding.getObject("slice") ||
@@ -181,16 +183,16 @@ struct Session {
         row["theorem"] = "verified";
       } else {
         row["scope"] = "Function";
-        row["theorem"] = Total   ? "totalVerified"
-                         : Store ? "verified"
-                                 : "programVerified";
+        row["theorem"] = Total                ? "totalVerified"
+                         : Store || Registers ? "verified"
+                                              : "programVerified";
         row["basis"] = Negative ? "function-refutation" : "function-theorem";
         if (!Total)
           row["conclusion"] =
               Negative ? "counterexample" : "behavioral_refinement";
       }
-      if (Negative && Store) {
-        row["witness"] = storeWitness(*Dag);
+      if (Negative && (Store || Registers)) {
+        row["witness"] = Store ? V(storeWitness(*Dag)) : field(*Dag, "witness");
         row["ends"] = O{{"old", "returns"}, {"new", "returns"}};
       } else if (Negative) {
         auto value =
@@ -274,7 +276,15 @@ struct Session {
               "rewrite binding, source or model mismatch");
     O Row;
     bool Store = Dag.getString("model") == "storeInterleave";
-    if (Store) {
+    bool Registers = Dag.getString("model") == "registerBytes";
+    if (Registers) {
+      bool Slice = Binding.getString("kind") == "ValueSlice";
+      Row = O{{"scope", Slice ? "ValueSlice" : "Rewrite"},
+              {"direction", Reverse ? "old_refines_new" : "new_refines_old"},
+              {"entry", field(Binding, "entry")},
+              {"observations", field(Binding, "observations")},
+              {"returns", field(Binding, "returns")}};
+    } else if (Store) {
       Row = O{{"scope", "Rewrite"},
               {"direction", Reverse ? "old_refines_new" : "new_refines_old"},
               {"memory", field(Binding, "memory")}};
@@ -300,8 +310,9 @@ struct Session {
     std::string Status = "UNKNOWN";
     A Failures;
     for (bool Negative : {false, true}) {
-      if (Store ? Negative != storeMismatch(Dag).has_value()
-                : Negative && Closed)
+      if (Store       ? Negative != storeMismatch(Dag).has_value()
+          : Registers ? Negative != bool(Dag.get("witness"))
+                      : Negative && Closed)
         continue;
       if (Frozen && Negative != bool(Dag.get("conflict")))
         continue;
@@ -312,7 +323,7 @@ struct Session {
         continue;
       }
       const A *InputsToReplay = nullptr;
-      if (Negative && Replay && !Frozen && !Store) {
+      if (Negative && Replay && !Frozen && !Store && !Registers) {
         const auto &Result = object(obj(Saved), "result");
         if (str(Result, "status") != "REFUTED")
           continue;
@@ -337,7 +348,9 @@ struct Session {
       require(Model == model(opt), "model changed during rewrite");
       Status = Negative ? "REFUTED" : "PROVED";
       Row["status"] = Status;
-      if (Negative && Store) {
+      if (Negative && Registers) {
+        Row["witness"] = field(Dag, "witness");
+      } else if (Negative && Store) {
         Row["witness"] = storeWitness(Dag);
       } else if (Negative && Frozen) {
         // A split refutes the tuple jointly. Neither output alone
@@ -434,6 +447,8 @@ struct Session {
       O Side = Replay && Proof == Empty
                    ? O{{"status", "UNKNOWN"}, {"reason", "no checked evidence"}}
                    : rewriteDirection(Text, Reverse, Proof, Result, Explain);
+      if (Side.getString("scope") == "ValueSlice")
+        Row["scope"] = "ValueSlice";
       Checked |= Result != Empty;
       Refuted |= Side.getString("status") == "REFUTED";
       Unknown |= Side.getString("status") == "UNKNOWN";
@@ -881,9 +896,11 @@ struct Session {
         needsModel = true;
         auto &B = obj(binding);
         row["semanticProfile"] = field(B, "selected");
-        for (auto Key : {"target", "features", "waveSize", "entry", "returns",
-                         "observations", "assumptions"})
+        for (const auto *Key : {"target", "features", "entry", "returns",
+                                "observations", "assumptions"})
           row[Key] = field(B, Key);
+        if (B.get("waveSize"))
+          row["waveSize"] = field(B, "waveSize");
         row["semanticKey"] = sha(bytes(binding));
         status = prove(B, row, i);
       } else if (kind == "Control" || kind == "Memory" || kind == "Choice") {
