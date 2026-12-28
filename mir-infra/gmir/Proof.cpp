@@ -348,6 +348,7 @@ void emitValid(raw_ostream &S, const O &Dag, bool Coins) {
   auto &Inputs = array(Dag, "inputs");
   bool Saturating = false, Modular = false, Division = false;
   bool Population = false, Unmerge = false, MultiplyOverflow = false;
+  bool SplitWord = false;
   std::set<unsigned> RotateWidths;
   bool SignedMinMax = false, UnsignedMinMax = false, BitOps = false,
        TrailingPoison = false;
@@ -360,6 +361,8 @@ void emitValid(raw_ostream &S, const O &Dag, bool Coins) {
     Population |= Op == "G_CTPOP";
     MultiplyOverflow |= Op == "G_SMULO" || Op == "G_UMULO";
     Unmerge |= Op == "G_UNMERGE_VALUES";
+    SplitWord |=
+        Op == "G_SELECT" || Op.getAsString()->starts_with("G_SEXT_INREG:");
     TrailingPoison |= Coins && Op == "G_CTTZ_ZERO_POISON";
     BitOps |= !countKind(*Op.getAsString()).empty() || Op == "G_BITREVERSE" ||
               Op == "G_BSWAP";
@@ -437,6 +440,15 @@ void emitValid(raw_ostream &S, const O &Dag, bool Coins) {
       << (Guard[0] == "sdivfits" ? " true" : " false")
       << " _ _ _ (by decide) hg\n";
   }
+  // Reassemble the complete word before expanding its producers. This
+  // keeps a shared condition intact and avoids splitting on carry inputs.
+  if (Repack && SplitWord)
+    S << R"(
+  all_goals try
+    simp only [rewrite, Expr.eval, Pieces.eval_more, Pieces.eval_last]
+    simp (disch := decide) only [joinSign, joinSelect, Nat.reduceAdd]
+    exact Refines.refl _
+)";
   // Discharge dropped address and offset checks compositionally. Keep
   // Op.eval folded for refineBin, and never strip a target-only check.
   if (llvm::any_of(array(Dag, "nodes"),

@@ -8,7 +8,7 @@ target=${1:?fresh test directory}
 shift
 # Use the same suite list and the same checks for focused and full runs.
 suites="chain review translation file-diff store-choice freeze shuffle bitcast ptrmask
-ptr-add debug-value aarch64-outputs orc scalable-insert insert-return bit-ops widen-min merge-sign trunc-shift canonicalize ldexp med3 regbank vcc wave-copy
+ptr-add debug-value aarch64-outputs orc scalable-insert insert-return bit-ops widen-min merge-sign split-select trunc-shift canonicalize ldexp med3 regbank vcc wave-copy
 frexp build-vector store-context rewrite rewrite-batch policies interleave
 register-bytes neon-transfer expectation pull-request"
 if [ "$#" -eq 0 ]; then

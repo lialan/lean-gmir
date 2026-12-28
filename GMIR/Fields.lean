@@ -128,23 +128,53 @@ theorem extract_insert_outside (i j : Nat) (x : Value w) (y : Value v)
   have h1 : ¬ (i ≤ j + k ∧ j + k < i + v) := by omega
   simp [h1]
 
+/-- Reassemble both halves of one value, preserving poison. -/
+theorem joinParts {m n : Nat} (a : Value n) (h : n = m + m) :
+    mergeStep m (extractBits (0 * m) a) (resizeVal false (extractBits (v := m) (1 * m) a)) = a := by
+  cases a with
+  | poison => rfl
+  | val x =>
+    simp only [extractBits_val, resizeVal, mergeStep_val, Bool.false_eq_true, ↓reduceIte,
+      Nat.zero_mul, Nat.one_mul, BitVec.ushiftRight_zero, Value.val.injEq]
+    apply BitVec.eq_of_getLsbD_eq
+    intro i hi
+    simp only [BitVec.getLsbD_or, BitVec.getLsbD_shiftLeft, BitVec.getLsbD_setWidth,
+      BitVec.getLsbD_ushiftRight, hi]
+    grind
+
 /-- D11: the parts of an unmerge, merged again, give the value. -/
 theorem merge_parts (a : Expr (2 * w)) (e : Env) :
     (Expr.merge (.more (.part a 0 : Expr w) (.last (.part a 1))) : Expr (2 * w)).eval e = a.eval e := by
-  simp only [Expr.eval, Pieces.eval]
-  cases a.eval e with
+  simp only [Expr.eval, Pieces.eval_more, Pieces.eval_last]
+  exact joinParts _ (Nat.two_mul w)
+
+/-- Both halves must use the same condition and the same two source words. -/
+theorem joinSelect {m n : Nat} (c : Value 1) (a b : Value n) (h : n = m + m) :
+    mergeStep m (choose c (extractBits (0 * m) a) (extractBits (0 * m) b))
+      (resizeVal false (choose c (extractBits (v := m) (1 * m) a) (extractBits (1 * m) b))) =
+    choose c a b := by
+  cases c with
   | poison => rfl
   | val x =>
-    simp only [extractBits_val, resizeVal, Value.val.injEq]
+    simp only [choose]
+    split <;> exact joinParts _ h
+
+/-- A sign bit in the upper half leaves the low half unchanged. -/
+theorem joinSign {m n k : Nat} (a : Value n) (h : n = m + m) (hk : 0 < k) (hl : k ≤ m) :
+    mergeStep m (extractBits (0 * m) a)
+      (resizeVal (w := n) false (resizeVal (w := m) true
+        (resizeVal (w := k) false (extractBits (v := m) (1 * m) a)))) =
+    resizeVal true (resizeVal (w := m + k) false a) := by
+  cases a with
+  | poison => rfl
+  | val x =>
+    simp only [extractBits_val, resizeVal, mergeStep_val, Bool.false_eq_true, ↓reduceIte,
+      Nat.zero_mul, Nat.one_mul, BitVec.ushiftRight_zero, Value.val.injEq]
     apply BitVec.eq_of_getLsbD_eq
-    intro k hk
-    simp only [BitVec.getLsbD_or, BitVec.getLsbD_setWidth, BitVec.getLsbD_ushiftRight, BitVec.getLsbD_shiftLeft]
-    by_cases h : k < w
-    · simp [h, hk]
-    · have h1 : k - w < w := by omega
-      have h2 : w + (k - w) = k := by omega
-      have h3 : k - w < 2 * w := by omega
-      simp [h, hk, h1, h2, h3]
+    intro i hi
+    simp only [BitVec.getLsbD_or, BitVec.getLsbD_shiftLeft, BitVec.getLsbD_setWidth,
+      BitVec.getLsbD_ushiftRight, BitVec.getLsbD_signExtend, BitVec.msb_eq_getLsbD_last, hi]
+    grind
 
 /-- D12 and D18: a part of a merge gives the operand, or poison if another operand is poison. -/
 theorem part_merge (a b : Expr w) (e : Env) (k : Nat) (hk : k < 2) :

@@ -571,8 +571,7 @@ static bool emitFixedProof(raw_ostream &S, const O &Binding, bool Negative) {
     emitReturn(S, P);
   }
   if (Negative) {
-    S << "def " << (SourceChoice ? "entries" : "regs")
-      << " : List (Nat × Nat × Nat) := [";
+    S << "def entries : List (Nat × Nat × Nat) := [";
     unsigned Index = 0;
     for (const auto &Width : array(Binding, "widths")) {
       if (Index)
@@ -594,11 +593,16 @@ def regs := ((List.range entries.length).findSome? fun i =>
   | _, _ => none).getD entries
 )";
     else
+      // Equal inputs can hide a swapped operand. Try zero first, then set
+      // one register at a time. Recheck the chosen execution in the kernel.
       S << R"(]
 def coins := [afterSites.map fun i => match i with
   | .pick .. => 1
   | .anyext v _ _ _ => 2^v
   | _ => 0]
+def regs := (entries :: entries.map fun (_, r, _) =>
+    entries.map fun (w, i, _) => (w, i, if i = r then 1 else 0)).find? (fun xs =>
+      beforeP.refutes afterP (entryRegs xs) 1 coins) |>.getD entries
 )";
     S << R"(def input := entryRegs regs
 theorem returnsNormally : (match afterP.follow coins (Program.init input) with
