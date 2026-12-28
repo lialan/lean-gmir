@@ -315,13 +315,15 @@ static unsigned rewriteWidth(StringRef Type) {
 }
 
 static bool isPointer(StringRef Type) {
-  return Type == "p0" || Type.ends_with(" x p0>");
+  return Type == "p0" || Type == "p8" || Type.ends_with(" x p0>");
 }
 
 static IntegerShape rewriteShape(StringRef Type) {
   // The target-independent rewrite model uses integral 64-bit p0.
   if (Type == "p0")
     return {1, 64};
+  if (Type == "p8")
+    return {1, 128};
   if (Type.starts_with("p") || (Type.contains(" x p") && !isPointer(Type)))
     unsupportedRewrite("unsupported pointer address space");
   if (!Type.starts_with("<"))
@@ -1085,11 +1087,45 @@ static void checkPointerTypes(StringRef Op, StringRef Out,
   require(Valid, "invalid pointer signature for " + Op);
 }
 
+// A buffer resource is a descriptor. Only the low index bits participate
+// in G_PTRMASK. Splitting and reassembling it must retain every other bit.
+static V lowerBuffer(StringRef Op, StringRef Out, ArrayRef<StringRef> Types,
+                     const A &Widths, const A &Args, A &Nodes) {
+  auto Word = [](StringRef T) { return T == "i64" || T == "s64"; };
+  if (Op == "G_PTRMASK") {
+    require(Out == "p8" && Widths.size() == 1 && Types.size() == 2 &&
+                Types[0] == "p8" && (Types[1] == "i48" || Types[1] == "s48"),
+            "invalid buffer mask");
+    auto Ext = appendScalar(Nodes, "G_ZEXT", A{128}, A{Args[1]});
+    auto Pad = hexBits(APInt::getHighBitsSet(128, 128 - 48));
+    auto Mask = appendScalar(Nodes, "G_OR", A{128}, A{Ext, A{"lit", 128, Pad}});
+    return appendScalar(Nodes, "G_AND", A{128}, A{Args[0], Mask});
+  }
+  if (Op == "COPY") {
+    require(Out == "p8" && Widths.size() == 1 && Types.size() == 1 &&
+                Types[0] == "p8",
+            "invalid buffer copy");
+    return Args[0];
+  }
+  if (Op == "G_MERGE_VALUES")
+    require(Out == "p8" && Widths.size() == 1 && Types.size() == 2 &&
+                llvm::all_of(Types, Word),
+            "invalid buffer merge");
+  else if (Op == "G_UNMERGE_VALUES")
+    require(Word(Out) && Widths == A{64, 64} && Types.size() == 1 &&
+                Types[0] == "p8",
+            "invalid buffer split");
+  else
+    unsupportedRewrite("unsupported buffer operation");
+  return appendScalar(Nodes, Op, Widths, Args);
+}
+
 static A lowerRewrite(const O &Function, const RewriteSide &Side,
                       ArrayRef<StringRef> Inputs, bool GFX1100, A &Nodes,
                       RewritePointers &Pointers) {
   const auto &Regs = object(Function, "registers");
   std::map<StringRef, A> Values;
+  std::set<StringRef> MaskExtensions;
   unsigned Input = 0;
   for (const auto &[I, Item] : llvm::enumerate(array(Function, "body"))) {
     const auto &MI = obj(Item);
@@ -1102,7 +1138,10 @@ static A lowerRewrite(const O &Function, const RewriteSide &Side,
     A Widths, Args, Groups;
     auto Result = rewriteShape(Side.Types.at(*Defs.front().getAsString()));
     SmallVector<StringRef> ArgTypes;
+    bool UsesMaskExtension = false;
     bool HasPointerResult = false;
+    bool Buffer = false;
+    bool WordResults = true;
     for (const auto &Def : Defs) {
       StringRef Name = *Def.getAsString();
       auto It = Side.Types.find(Name);
@@ -1110,6 +1149,8 @@ static A lowerRewrite(const O &Function, const RewriteSide &Side,
                   object(Regs, Name).getString("type") == It->second,
               "rewrite definition type mismatch " + Name);
       HasPointerResult |= isPointer(It->second);
+      Buffer |= It->second == "p8";
+      WordResults &= It->second == "i64" || It->second == "s64";
       auto Shape = rewriteShape(It->second);
       require(Shape.Count == Result.Count, "inconsistent definition lanes");
       Widths.push_back(Shape.Width);
@@ -1126,6 +1167,11 @@ static A lowerRewrite(const O &Function, const RewriteSide &Side,
                 "unsupported register operand");
         if (!flag(MO, "def")) {
           require(Values.count(*Name), "unbound rewrite operand " + *Name);
+          if (MaskExtensions.count(*Name)) {
+            if (Op != "G_OR" || !Args.empty() || num(MI, "flags"))
+              unsupportedRewrite("observable G_ANYEXT");
+            UsesMaskExtension = true;
+          }
           ArgTypes.push_back(Side.Types.at(*Name));
           Groups.push_back(A(Values.at(*Name)));
           Args.push_back(Values.at(*Name).front());
@@ -1157,9 +1203,19 @@ static A lowerRewrite(const O &Function, const RewriteSide &Side,
       continue;
     }
     auto Out = Side.Types.at(*Defs.front().getAsString());
-    if (HasPointerResult || llvm::any_of(ArgTypes, isPointer) ||
-        Op == "G_PTR_ADD" || Op == "G_PTRMASK" || Op == "G_INTTOPTR" ||
-        Op == "G_PTRTOINT") {
+    if (UsesMaskExtension &&
+        (Args.size() != 2 || Args[1] != V(A{"lit", 64, "ffff000000000000"})))
+      unsupportedRewrite("observable G_ANYEXT");
+    Buffer |= llvm::is_contained(ArgTypes, "p8");
+    if (Buffer)
+      require(Result.Count == 1 && llvm::all_of(Groups,
+                                                [](const V &Group) {
+                                                  return arr(Group).size() == 1;
+                                                }),
+              "unsupported buffer vector");
+    if (!Buffer && (HasPointerResult || llvm::any_of(ArgTypes, isPointer) ||
+                    Op == "G_PTR_ADD" || Op == "G_PTRMASK" ||
+                    Op == "G_INTTOPTR" || Op == "G_PTRTOINT")) {
       require(Defs.size() == 1, "invalid pointer result count");
       checkPointerTypes(Op, Out, ArgTypes);
       if (Op == "G_PTR_ADD" || Op == "G_PTRMASK" || Op == "G_INTTOPTR" ||
@@ -1222,8 +1278,23 @@ static A lowerRewrite(const O &Function, const RewriteSide &Side,
       }
       continue;
     }
-    if (Op == "G_ZEXT" && !num(MI, "flags") && Args.size() == 1 &&
-        arr(Args[0])[0] == "lit") {
+    if (Buffer) {
+      require(!num(MI, "flags") && (Op != "G_UNMERGE_VALUES" || WordResults),
+              "invalid buffer result or flags");
+      Ref = lowerBuffer(Op, Out, ArgTypes, Widths, Args, Nodes);
+    } else if (Op == "G_ANYEXT") {
+      // GMIR.paddedMask allows a zero fill only if every use overwrites
+      // the upper 16 bits. A return is an independent observable use.
+      StringRef Name = *Defs.front().getAsString();
+      if (!GFX1100 || num(MI, "flags") || Defs.size() != 1 ||
+          (Out != "i64" && Out != "s64") || ArgTypes.size() != 1 ||
+          (ArgTypes[0] != "i48" && ArgTypes[0] != "s48") ||
+          llvm::is_contained(Side.Returns, Name))
+        unsupportedRewrite("observable G_ANYEXT");
+      MaskExtensions.insert(Name);
+      Ref = appendScalar(Nodes, "G_ZEXT", Widths, Args);
+    } else if (Op == "G_ZEXT" && !num(MI, "flags") && Args.size() == 1 &&
+               arr(Args[0])[0] == "lit") {
       const auto &Lit = arr(Args[0]);
       APInt Bits(integer(Lit[1]), *Lit[2].getAsString(), 16);
       require(Bits.getBitWidth() < Result.Width, "invalid constant extension");
@@ -1259,8 +1330,7 @@ static A lowerRewrite(const O &Function, const RewriteSide &Side,
     } else {
       auto Code = scalarOp(MI);
       require(!Code.empty() && StringRef(Op).starts_with("G_") &&
-                  Op != "G_IMPLICIT_DEF" && Op != "G_FREEZE" &&
-                  Op != "G_ANYEXT",
+                  Op != "G_IMPLICIT_DEF" && Op != "G_FREEZE",
               "unsupported standalone operation " + Op);
       // Standalone rewrites do not inherit legalization flags.
       require(Op != "G_OR" || !(num(MI, "flags") & MachineInstr::FmNoNans),
@@ -1444,7 +1514,7 @@ O bindRewrite(const Options &Opt, StringRef Text, bool Reverse) {
   require(Rule.Inputs.size() <= 16 && Rule.Sides[0].Returns.size() <= 64,
           "unsupported rewrite size");
   A Widths, Names, Nodes, Roots, Inputs, Outputs;
-  bool Vector = false;
+  bool Vector = false, Buffer = false;
   A PointerInputs, PointerOutputs;
   RewritePointers Pointers;
   for (auto Name : Rule.Inputs) {
@@ -1465,7 +1535,8 @@ O bindRewrite(const Options &Opt, StringRef Text, bool Reverse) {
   for (const auto &Side : Rule.Sides)
     for (auto [Name, Type] : Side.Types) {
       Vector |= rewriteShape(Type).Count > 1;
-      if (isPointer(Type) && GFX1100)
+      Buffer |= Type == "p8";
+      if (isPointer(Type) && (Type == "p8") != GFX1100)
         unsupportedRewrite("unsupported target pointer profile");
     }
   if (Widths.size() > 16)
@@ -1480,6 +1551,7 @@ O bindRewrite(const Options &Opt, StringRef Text, bool Reverse) {
                   Path);
   else
     importRewrite(Opt, Rule, {"-mtriple=aarch64"}, Path);
+  constexpr StringLiteral BufferLayout = "p8:128:128:128:48";
   auto Data = readFile(Path.native());
   StringRef Rest = Data;
   A Results[2];
@@ -1489,6 +1561,11 @@ O bindRewrite(const Options &Opt, StringRef Text, bool Reverse) {
     auto Side = parse(Line);
     require(str(obj(Side), "name") == "side" + std::to_string(I),
             "rewrite side mismatch");
+    if (Buffer) {
+      auto Layout = str(object(obj(Side), "target"), "datalayout");
+      require(StringRef(Layout).contains(("-" + BufferLayout + "-").str()),
+              "unexpected LLVM buffer layout");
+    }
     Results[I] = lowerRewrite(obj(Side), Rule.Sides[I], Rule.Inputs, GFX1100,
                               Nodes, Pointers);
   }
@@ -1508,12 +1585,14 @@ O bindRewrite(const Options &Opt, StringRef Text, bool Reverse) {
   require(array(obj(Dag), "nodes").size() <= 64, "rewrite node limit");
   (*Dag.getAsObject())["guard"] = std::move(Guard);
   O Binding{{"dag", std::move(Dag)}, {"inputs", std::move(Names)}};
-  if (Vector || !PointerInputs.empty() || !PointerOutputs.empty()) {
+  if (Vector || Buffer || !PointerInputs.empty() || !PointerOutputs.empty()) {
     O Layout{{"inputs", std::move(Inputs)}, {"outputs", std::move(Outputs)}};
     if (!PointerInputs.empty() || !PointerOutputs.empty()) {
       Layout["pointer_inputs"] = std::move(PointerInputs);
       Layout["pointer_outputs"] = std::move(PointerOutputs);
     }
+    if (Buffer)
+      Layout["pointer_layout"] = BufferLayout.str();
     Binding["layout"] = std::move(Layout);
   }
   if (GFX1100)

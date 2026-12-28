@@ -308,6 +308,13 @@ void emitValid(raw_ostream &S, const O &Dag, bool Coins) {
   for (unsigned K = 1; K < array(Dag, "outputs").size(); K++)
     S << " | rfl";
   const auto &Guard = array(Dag, "guard");
+  if (Repack && llvm::is_contained(array(Dag, "inputs"), V(128)))
+    S << R"(
+  all_goals try
+    first
+    | exact bufferMask e (.input _) (.input _)
+    | exact bufferIndexMask e (.input _) (.input _)
+)";
   if (Guard[0] == "knownbits")
     S << R"(
   all_goals try

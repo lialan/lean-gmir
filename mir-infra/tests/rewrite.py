@@ -99,6 +99,29 @@ def pointer_inputs():
     assert run("check", path, code=3)["status"] == "UNSUPPORTED"
 
 
+def buffer_inputs():
+    text = (examples / "ptrmask-index.mir").read_text()
+    bad = Path("bad-buffer.mir")
+    for unsupported in (
+        text.split("\n", 1)[1],
+        text.replace("-281474976710656", "0"),
+        text.replace("ret %r\n=>", "ret %r, i64 0\n=>").rstrip() + ", %ext",
+        text.replace("G_AND %lo, %mask", "G_AND %ext, %mask"),
+    ):
+        bad.write_text(unsupported)
+        assert run("check", bad, code=3)["status"] == "UNSUPPORTED"
+    bad.write_text(text.replace("i48", "i47"))
+    assert run("check", bad, code=2)["status"] == "INVALID_INPUT"
+    wide = (examples / "ptrmask-p8.mir").read_text()
+    Path("bad-mask.mir").write_text(wide.replace("-281474976710656", "0"))
+    args = Path("inputs.json")
+    descriptor = "123456789abcdef0fedcba9876543210"
+    args.write_text(json.dumps({"%p": descriptor, "%m": "000000000000"}))
+    masked = descriptor[:20] + "0" * 12
+    result = run("eval", examples / "ptrmask-index.mir", "--inputs", args)
+    assert result["outputs"] == [[masked, masked]]
+
+
 def vector_inputs():
     args = Path("inputs.json")
     guard = Path("guard.mir")
@@ -160,6 +183,7 @@ if sys.argv[1] == "prove":
     import_tracking()
     check_inputs()
     pointer_inputs()
+    buffer_inputs()
     vector_inputs()
     Path("changed.mir").write_text((examples / "convert.mir").read_text().replace(
         "ret %signed, %unsigned,", "ret %signed, %signed,"))
@@ -185,7 +209,7 @@ if sys.argv[1] == "prove":
 def check_case(case):
     name, slot, witness = case
     source = Path(name + ".mir")
-    if name not in ("added", "changed", "reverse", "mixed-nan", "merged", "wrong-sign",
+    if name not in ("added", "bad-mask", "changed", "reverse", "mixed-nan", "merged", "wrong-sign",
                     "guard", "dynamic", "flipped", "pack", "swapped", "tracked"):
         source = examples / source
     cert = Path(name + ".cert")
@@ -204,6 +228,9 @@ def check_case(case):
 
 cases = [
     ("ptr", None, None),
+    ("ptrmask-p8", None, None),
+    ("ptrmask-index", None, None),
+    ("bad-mask", 0, [[0xffffffffffffffff, 0], [[0xffff000000000000, 0]]]),
     ("added", 0, [[1, 0, 0], [[2, None]]]),
     ("tracked", None, None),
     ("ctlz-nonzero", 0, [[0], [[32, None]]]),
@@ -231,6 +258,7 @@ cases = [
 with ThreadPoolExecutor(max_workers=5) as pool:
     list(pool.map(check_case, cases))
 if sys.argv[1] == "replay":
+    tamper(Path("ptrmask-index.cert"), ["binding", "layout", "pointer_layout"], "p8:128:128:128:64")
     tamper(Path("ptr.cert"), ["binding", "layout", "pointer_outputs"], [])
     tamper(Path("added.cert"), ["binding", "dag", "nodes", 1, 2, 2], ["in", 2, 64])
     tamper(Path("swapped.cert"), ["result", "witness", 0, 3], 1)
