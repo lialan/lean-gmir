@@ -154,14 +154,13 @@ Graph::Graph(const V &side) : facts(object(obj(side), "facts")) {
   std::map<unsigned, std::vector<Site>> defs, uses;
   for (auto &v : array(facts, "vregs")) {
     auto &o = obj(v);
-    require(RegisterAttrs
-                .emplace(num(o, "vreg"), A{field(o, "llt"), field(o, "class"),
-                                           field(o, "bank")})
-                .second,
+    A Attrs{field(o, "llt"), field(o, "class"), field(o, "bank")};
+    if (const auto *Ptr = o.get("pointer"))
+      Attrs.push_back(*Ptr);
+    require(RegisterAttrs.emplace(num(o, "vreg"), std::move(Attrs)).second,
             "duplicate register");
   }
-  bool HasFrames = facts.getString("format") == "MachineSnapshot/v8" ||
-                   facts.getString("format") == "MachineSnapshot/v9";
+  bool HasFrames = snapshotVersion(facts) >= 8;
   unsigned Setup = HasFrames ? num(facts, "callFrameSetup") : UINT32_MAX;
   unsigned Destroy = HasFrames ? num(facts, "callFrameDestroy") : UINT32_MAX;
   unsigned Start = 0, Call = 0, Depth = 0, Calls = 0;

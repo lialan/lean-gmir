@@ -46,13 +46,10 @@ struct Block {
     const auto *GPU = Facts.getObject("amdgpu");
     auto Properties = str(Facts, "properties");
     StringRef Props(Properties);
-    auto Version = str(Facts, "format");
-    if ((Version != "MachineSnapshot/v5" && Version != "MachineSnapshot/v6" &&
-         Version != "MachineSnapshot/v7" && Version != "MachineSnapshot/v8" &&
-         Version != "MachineSnapshot/v9") ||
-        !GPU || num(*GPU, "waveSize") != 32 || flag(*GPU, "wholeWave") ||
-        flag(*GPU, "initWholeWave") || !flag(Facts, "ssa") ||
-        Props.contains("FailsVerification") || Props.contains("NoVRegs") ||
+    if (snapshotVersion(Facts) < 5 || !GPU || num(*GPU, "waveSize") != 32 ||
+        flag(*GPU, "wholeWave") || flag(*GPU, "initWholeWave") ||
+        !flag(Facts, "ssa") || Props.contains("FailsVerification") ||
+        Props.contains("NoVRegs") ||
         (Machine && !Props.contains("RegBankSelected")) ||
         (Props.contains("RegBankSelected") && !Props.contains("Legalized")) ||
         array(Facts, "blocks").size() != 1)

@@ -212,6 +212,7 @@ struct Scalar {
     std::map<unsigned, IntegerShape> Shapes;
     std::map<unsigned, StringRef> Banks;
     std::map<unsigned, unsigned> pointers;
+    bool PointerBits = !memory && snapshotVersion(f) >= 10;
     std::set<unsigned> ScalarBooleans, EntryCopies, IEEERegisters;
     // The MMO offset describes provenance, not an addition to the address
     // operand. LLVM already accounts for it in getAlign(). Do not infer
@@ -227,18 +228,32 @@ struct Scalar {
       auto &o = obj(v);
       auto l = o.getString("llt");
       unsigned PtrWidth = pointerWidth(l.value_or(""));
-      if (gpu && !choice && PtrWidth &&
-          (l == "p1" || (FinalStore && !Reads && l == "p0") ||
-           (Reads && !FinalStore)) &&
+      const auto *Ptr = o.getObject("pointer");
+      if (gpu && !choice &&
+          ((PointerBits && Ptr) ||
+           (PtrWidth && (l == "p1" || (FinalStore && !Reads && l == "p0") ||
+                         (Reads && !FinalStore)))) &&
           field(o, "class") == V(nullptr) &&
           (field(o, "bank") == V(nullptr) ||
            (FinalStore && o.getString("bank") == "SGPR"))) {
-        std::string Layout = l == "p0" ? "-p:" : "-" + l->str() + ":";
-        if (!StringRef(str(f, "layout"))
-                 .contains(Layout + std::to_string(PtrWidth) + ":"))
-          return fail("pointer layout");
+        unsigned AS;
+        if (Ptr) {
+          AS = num(*Ptr, "addressSpace");
+          unsigned Bits = num(*Ptr, "width");
+          if (!flag(*Ptr, "integral") || Bits != num(*Ptr, "layoutWidth") ||
+              (Bits != 32 && Bits != 64) || (memory && Bits != PtrWidth))
+            return fail("pointer layout");
+          PtrWidth = Bits;
+        } else {
+          // Older captures only support the original fixed address spaces.
+          AS = l->back() - '0';
+          std::string Layout = l == "p0" ? "-p:" : "-" + l->str() + ":";
+          if (!StringRef(str(f, "layout"))
+                   .contains(Layout + std::to_string(PtrWidth) + ":"))
+            return fail("pointer layout");
+        }
         auto r = num(o, "vreg");
-        pointers.emplace(r, l->back() - '0');
+        pointers.emplace(r, AS);
         Shapes[r] = {1, PtrWidth};
         width[r] = PtrWidth;
         continue;
@@ -355,12 +370,26 @@ struct Scalar {
               return fail("unsupported return address");
             continue;
           }
-          // A dead pointer COPY still reads the full physical input. No
-          // integer operation or return may consume that pointer as bits.
-          if (!memory && o.get("vreg") && pointers.count(num(o, "vreg")) &&
-              (j != 0 || n.op != "COPY" || a.size() != 2 ||
-               !obj(a[1]).get("phys") || !pairReg(str(obj(a[1]), "phys"))))
-            return fail("unsupported pointer use");
+          // Observe the raw representation only at physical registers.
+          // No pointer arithmetic, address translation or memory access
+          // follows from a proof about these bits.
+          if (!memory && o.get("vreg") && pointers.count(num(o, "vreg"))) {
+            if (a.size() != 2 || (n.op != "COPY" && n.op != "G_BITCAST"))
+              return fail("unsupported pointer use");
+            const auto &Other = obj(a[1 - j]);
+            if (!PointerBits) {
+              if (j || n.op != "COPY" || !Other.get("phys") ||
+                  !pairReg(str(Other, "phys")))
+                return fail("unsupported pointer use");
+            } else if (auto Reg = Other.getInteger("vreg")) {
+              if (!pointers.count(*Reg) ||
+                  (n.op == "COPY" &&
+                   pointers.at(*Reg) != pointers.at(num(o, "vreg"))))
+                return fail("pointer type mismatch");
+            } else if (n.op != "COPY" || !Other.get("phys")) {
+              return fail("pointer register");
+            }
+          }
           if (flag(o, "def") != (j < DefCount && !last && !Store) ||
               flag(o, "debug") || flag(o, "implicit") != last ||
               flag(o, "undef") || flag(o, "readsReg") == flag(o, "def") ||

@@ -13,13 +13,14 @@ if sys.argv[1] == "prove":
                           "--output", evidence], stdout=subprocess.PIPE)
     assert run.returncode == 4, run.stdout
     report = json.loads(run.stdout)
-    assert report["counts"] == {"PROVED": 47, "REFUTED": 8, "UNSUPPORTED": 5}
+    assert report["counts"] == {"PROVED": 51, "REFUTED": 8, "UNSUPPORTED": 1}
     rows = report["runs"][0]["functions"]
     assert len(rows) == 60
     for row in rows.values():
         if row["status"] != "UNSUPPORTED":
             assert row["scope"] == "Function" and row["direction"] == "new_refines_old"
-    for shape in ("v24s8_to_v3s64", "v3s64_to_v24s8", "v2s32_to_v16s4"):
+    for shape in ("v24s8_to_v3s64", "v3s64_to_v24s8", "v2s32_to_v16s4",
+                  "p0_to_p1", "p1_to_p0", "p999_to_p0", "p123_to_p999"):
         row = rows["test_bitcast_" + shape]
         assert row["status"] == "PROVED"
         claim = (evidence / row["claim"]).read_text()
@@ -48,8 +49,37 @@ if sys.argv[1] == "prove":
     old, new = row["witness"][1]
     assert old == ["returns", "S_ENDPGM", [None] * 2 + [0] * 6]
     assert new == ["returns", "S_ENDPGM", [None] * 4 + [0] * 4]
+    # The source declares four VGPRs but reads eight. Keep the gap visible.
     assert rows["test_bitcast_v8s4_to_v2s16"]["reason"] == "unbound GPU register"
+
+    before = Path("pointer-before.mir")
+    before.write_text("""--- |
+  target triple = "amdgpu8.03-mesa-mesa3d"
+  define void @swap_pointer() { ret void }
+...
+---
+name: swap_pointer
+body: |
+  bb.0:
+    liveins: $vgpr0_vgpr1, $vgpr2_vgpr3
+    %0:_(p999) = COPY $vgpr0_vgpr1
+    %1:_(p999) = COPY $vgpr2_vgpr3
+    %2:_(p1) = G_BITCAST %0
+    $vgpr4_vgpr5 = COPY %2
+...
+""")
+    after = Path("pointer-after.mir")
+    after.write_text(before.read_text().replace("G_BITCAST %0", "G_BITCAST %1"))
+    run = subprocess.run([gm, "diff", before, after, "--forward", "--strict-ci",
+                          "--output", "pointer-diff"], stdout=subprocess.PIPE)
+    assert run.returncode == 4, run.stdout
+    row = json.loads(run.stdout)["runs"][0]["functions"]["swap_pointer"]
+    assert row["scope"] == "Function" and row["status"] == "REFUTED"
+    assert row["witness"] == [[1, 0], [[1, 0]]]
 else:
+    replay = json.loads(subprocess.check_output(
+        [gm, "replay", "--strict", "--evidence", "pointer-diff"]))
+    assert replay["status"] == "ACCEPTED" and replay["libraryChecks"] == 1
     cmd = [gm, "replay", "--strict", "--evidence", evidence]
     replay = json.loads(subprocess.check_output(cmd))
     assert replay["status"] == "ACCEPTED" and replay["libraryChecks"] == 1

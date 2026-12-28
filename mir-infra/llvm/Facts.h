@@ -229,6 +229,15 @@ llvm::json::Object machineFacts(const llvm::MachineFunction &MF) {
       raw_string_ostream OS(S);
       T.print(OS);
       v["llt"] = S;
+      if (T.isPointer()) {
+        unsigned AS = T.getAddressSpace();
+        const auto &DL = MF.getDataLayout();
+        v["pointer"] =
+            json::Object{{"addressSpace", AS},
+                         {"width", T.getScalarSizeInBits()},
+                         {"layoutWidth", DL.getPointerSizeInBits(AS)},
+                         {"integral", !DL.isNonIntegralAddressSpace(AS)}};
+      }
     } else
       v["llt"] = nullptr;
     json::Array defs, uses;
@@ -259,7 +268,7 @@ llvm::json::Object machineFacts(const llvm::MachineFunction &MF) {
                      {"frameAddress", frame.isFrameAddressTaken()},
                      {"returnAddress", frame.isReturnAddressTaken()},
                      {"winCFI", MF.hasWinCFI()}};
-  return json::Object{{"format", "MachineSnapshot/v9"},
+  return json::Object{{"format", "MachineSnapshot/v10"},
                       {"callFrameSetup", TII.getCallFrameSetupOpcode()},
                       {"callFrameDestroy", TII.getCallFrameDestroyOpcode()},
                       {"amdgpu", mircapture::amdgpuFacts(MF)},

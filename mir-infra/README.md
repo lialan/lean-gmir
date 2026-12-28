@@ -385,7 +385,7 @@ one RISC-V combiner run and four default-selector configurations of
 * `NativeRun/v1` uses four-byte big-endian byte counts and canonical UTF-8
   JSON frames. A trailer commits the preceding bytes. The events carry
   sequence, parent, invocation, occurrence, PM, function and selector. Each
-  `Side/v1` retains the printed module and MIR and a `MachineSnapshot/v9`
+  `Side/v1` retains the printed module and MIR and a `MachineSnapshot/v10`
   with ordered instruction, register, memory and CFG facts. Memory operands
   include LLVM's LLT or null for an invalid type. The snapshot also records
   intrinsic IDs and base names, AMDGPU wave size, whole-wave mode, LDS context and the
@@ -401,7 +401,9 @@ one RISC-V combiner run and four default-selector configurations of
   hex bytes with offsets, target flags and the address space for globals.
   Version 9 records each shuffle mask in LLVM operand order, including
   the negative sentinel for an undefined lane.
-  Structural tools still read v1 through v8 snapshots. Strict replay requires
+  Version 10 includes the scalar pointer address space, LLT width, data
+  layout width and integral representation flag in register identity.
+  Structural tools still read v1 through v9 snapshots. Strict replay requires
   the original adapter. Unsupported operands refer to the raw MIR and
   block ordinary value matching.
 * Reports with function pairs use `MachineReport/v4`. Each pair's
@@ -699,6 +701,15 @@ instructions the renderer breaks the common parts into blocks of at most
 192 instructions and uses a parametric terminal proof. Size, source byte
 and time limits still apply. The test suite exercises the 5,000-step
 chain in each half. The optional 50,000-step stress case exceeds the limit.
+
+For little-endian bitcasts between fixed vectors and scalars, the DAG
+and the program split or merge only lanes with overlapping bits. A poison
+input affects each result lane it contributes to. On AMDGPU a register-only
+sequence of COPYs and equal-width pointer bitcasts can also preserve the
+raw bits of integral 32- or 64-bit pointers. This claim observes physical
+registers and covers neither address translation nor dereferencing.
+The pinned legalize-bitcast.mir test has one case that reads eight VGPRs
+with only four declared live-ins. The missing units remain unsupported.
 
 The matcher can synchronize repeated consumers along a verified def-use
 chain. A sequence of up to 512 closed cuts uses one local theorem per

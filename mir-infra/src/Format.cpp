@@ -237,19 +237,43 @@ static void checkSymbolOperands(const O &MI) {
   }
 }
 
+unsigned snapshotVersion(const O &Facts) {
+  StringRef Version = Facts.getString("format").value_or("");
+  unsigned Number;
+  require(Version.consume_front("MachineSnapshot/v") &&
+              !Version.starts_with("0") && !Version.getAsInteger(10, Number) &&
+              Number >= 1 && Number <= 10,
+          "snapshot version");
+  return Number;
+}
+
 static void checkSnapshot(const O &S) {
   const auto &Facts = object(S, "facts");
-  auto Version = str(Facts, "format");
-  bool Masks = Version == "MachineSnapshot/v9";
-  bool Symbols = Masks || Version == "MachineSnapshot/v8";
+  unsigned Version = snapshotVersion(Facts);
+  for (const auto &Entry : array(Facts, "vregs")) {
+    const auto &Reg = obj(Entry);
+    auto Type = Reg.getString("llt").value_or("");
+    if (Version < 10 || !Type.starts_with("p")) {
+      require(!Reg.get("pointer"), "unexpected pointer facts");
+      continue;
+    }
+    const auto &Ptr = object(Reg, "pointer");
+    require(Ptr.size() == 4 &&
+                Type == "p" + std::to_string(num(Ptr, "addressSpace")) &&
+                num(Ptr, "width") && num(Ptr, "layoutWidth"),
+            "pointer LLT");
+    flag(Ptr, "integral");
+  }
+  bool Masks = Version >= 9;
+  bool Symbols = Version >= 8;
   if (Symbols) {
     unsigned Setup = num(Facts, "callFrameSetup");
     unsigned Destroy = num(Facts, "callFrameDestroy");
     require(Setup != Destroy || Setup == UINT32_MAX, "call frame opcodes");
   }
-  bool Address = Symbols || Version == "MachineSnapshot/v7";
-  bool Deadness = Address || Version == "MachineSnapshot/v6";
-  bool WaveMode = Deadness || Version == "MachineSnapshot/v5";
+  bool Address = Version >= 7;
+  bool Deadness = Version >= 6;
+  bool WaveMode = Version >= 5;
   if (Deadness)
     for (const auto &MI : array(Facts, "mi")) {
       flag(obj(MI), "wouldBeTriviallyDead");
@@ -258,11 +282,8 @@ static void checkSnapshot(const O &S) {
       if (Address)
         checkAddressMode(obj(MI));
     }
-  bool Preload = WaveMode || Version == "MachineSnapshot/v4";
-  require(Version == "MachineSnapshot/v1" || Version == "MachineSnapshot/v2" ||
-              Version == "MachineSnapshot/v3" || Preload,
-          "snapshot version");
-  if (Version == "MachineSnapshot/v3" || Preload) {
+  bool Preload = Version >= 4;
+  if (Version >= 3) {
     const auto &Target = field(Facts, "amdgpu");
     if (Target != V(nullptr)) {
       const auto &GPU = obj(Target);
@@ -308,7 +329,7 @@ static void checkSnapshot(const O &S) {
                   "unexpected intrinsic identity");
       }
   }
-  if (Version != "MachineSnapshot/v1")
+  if (Version >= 2)
     for (auto &MI : array(Facts, "mi"))
       for (auto &Mem : array(obj(MI), "memory")) {
         const auto &Type = field(obj(Mem), "llt");

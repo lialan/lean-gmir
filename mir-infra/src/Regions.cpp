@@ -44,8 +44,7 @@ static bool isImplicitConsumer(const Graph &G, unsigned I) {
 // template. Asm-goto also needs a relation between its outgoing edges.
 static bool isInlineAsm(const Graph &G, unsigned I) {
   const auto &MI = G.mi(I);
-  if ((G.facts.getString("format") != "MachineSnapshot/v8" &&
-       G.facts.getString("format") != "MachineSnapshot/v9") ||
+  if (snapshotVersion(G.facts) < 8 ||
       num(MI, "opcode") != TargetOpcode::INLINEASM ||
       G.nodes[I].op != "INLINEASM" || flag(MI, "bundlePred") ||
       flag(MI, "bundleSucc") || flag(MI, "terminator") || flag(MI, "call") ||
@@ -306,12 +305,9 @@ static bool matchesSelectedBranch(const Graph &G, unsigned I, const Graph &H,
 static const O *selectedAccess(const Graph &G, unsigned I) {
   const auto &MI = G.mi(I);
   const auto *Mode = MI.getObject("addressMode");
-  if (!Mode ||
-      (G.facts.getString("format") != "MachineSnapshot/v7" &&
-       G.facts.getString("format") != "MachineSnapshot/v8" &&
-       G.facts.getString("format") != "MachineSnapshot/v9") ||
-      flag(MI, "debug") || flag(MI, "call") || flag(MI, "sideEffects") ||
-      flag(MI, "convergent") || flag(MI, "terminator") || flag(MI, "phi") ||
+  if (!Mode || snapshotVersion(G.facts) < 7 || flag(MI, "debug") ||
+      flag(MI, "call") || flag(MI, "sideEffects") || flag(MI, "convergent") ||
+      flag(MI, "terminator") || flag(MI, "phi") ||
       flag(MI, "mayRaiseFPException") || num(MI, "flags"))
     return nullptr;
   const auto &Args = array(MI, "operands");
@@ -825,10 +821,7 @@ static A groups(unsigned n, unsigned m, const Edges &edges,
 static BitVector unusedValues(const Graph &G, unsigned Base,
                               const BitVector &Paired, const BitVector &Live) {
   BitVector Unused(G.nodes.size());
-  auto Version = str(G.facts, "format");
-  if ((Version != "MachineSnapshot/v6" && Version != "MachineSnapshot/v7" &&
-       Version != "MachineSnapshot/v8" && Version != "MachineSnapshot/v9") ||
-      !flag(G.facts, "ssa"))
+  if (snapshotVersion(G.facts) < 6 || !flag(G.facts, "ssa"))
     return Unused;
 
   Ids Uses(G.nodes.size()), Work;

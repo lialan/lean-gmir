@@ -545,7 +545,31 @@ cat log >&2
         path = self.capture("loads", text)
         events = list(unpack(path))
         facts = next(e["side"]["facts"] for e in events if "side" in e)
-        self.assertEqual(facts["format"], "MachineSnapshot/v9")
+        self.assertEqual(facts["format"], "MachineSnapshot/v10")
+        ptr, = [reg for reg in facts["vregs"] if reg["llt"] == "p0"]
+        info = ptr["pointer"]
+        self.assertEqual(info, {"addressSpace": 0, "width": 64, "layoutWidth": 64,
+                                "integral": True})
+        for key, value in (("addressSpace", 1), ("width", 0), ("layoutWidth", -1),
+                           ("integral", 1), ("extra", False)):
+            ptr["pointer"] = dict(info, **{key: value})
+            reseal(path, events)
+            run("mir", "info", path, ok=False)
+        ptr["pointer"] = info
+        facts["format"] = "MachineSnapshot/v9"
+        reseal(path, events)
+        run("mir", "info", path, ok=False)
+        facts["format"] = "MachineSnapshot/v10"
+        del ptr["pointer"]
+        reseal(path, events)
+        run("mir", "info", path, ok=False)
+        for version in ("09", "0", "11", "10x"):
+            facts["format"] = "MachineSnapshot/v" + version
+            reseal(path, events)
+            run("mir", "info", path, ok=False)
+        facts["format"] = "MachineSnapshot/v9"
+        reseal(path, events)
+        run("mir", "info", path)
         self.assertIsNone(facts["amdgpu"])
         facts["format"] = "MachineSnapshot/v2"
         del facts["amdgpu"]
@@ -890,8 +914,9 @@ body: |
             if name == "P2444":
                 access, exit_regs = objects
                 self.assertEqual(access["class"], "memory-access")
-                self.assertEqual(access["old"]["address"], ["p4", None, None])
-                self.assertEqual(access["new"]["address"], ["p4", None, "SGPR"])
+                pointer = {"addressSpace": 4, "integral": True, "width": 64, "layoutWidth": 64}
+                self.assertEqual(access["old"]["address"], ["p4", None, None, pointer])
+                self.assertEqual(access["new"]["address"], ["p4", None, "SGPR", pointer])
                 self.assertEqual(exit_regs["class"], "exit-registers")
                 for side in ("old", "new"):
                     self.assertEqual(exit_regs[side], [2, [[1, access[side]["value"]]]])

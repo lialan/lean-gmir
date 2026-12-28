@@ -40,6 +40,7 @@ struct Run {
   A skips, imports, timeline, missing;
   std::string digest;
 };
+unsigned snapshotVersion(const O &Facts);
 Run decode(StringRef file);
 Run supplied(StringRef left, StringRef right);
 void requireEqual(const V &Expected, const V &Actual, StringRef Reason);
