@@ -1,6 +1,7 @@
 #include "Binding.h"
 #include "llvm/ADT/APInt.h"
 #include "llvm/CodeGen/MachineInstr.h"
+#include "llvm/IR/IntrinsicsRISCV.h"
 namespace mir {
 // Only use predicates and flag combinations with an explicit Lean encoding.
 // Keep flags on the program instruction. The expression graph below gives
@@ -9,6 +10,13 @@ std::string scalarOp(const Graph &G, unsigned I) {
   // Binding requires integral pointers and equal index and register widths.
   // Keep flagged additions outside this representation-only profile.
   auto Op = scalarOp(G.mi(I));
+  if (Op == "G_INTRINSIC") {
+    auto &Ops = array(G.mi(I), "operands");
+    if (Ops.size() == 3 &&
+        obj(Ops[1]).getString("intrinsic") == "llvm.riscv.orc.b" &&
+        obj(Ops[1]).getInteger("intrinsicID") == Intrinsic::riscv_orc_b)
+      return "G_ORC_B";
+  }
   return Op == "G_PTR_ADD" ? "G_ADD" : Op;
 }
 std::string scalarOp(const O &MI) {

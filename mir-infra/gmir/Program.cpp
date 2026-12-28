@@ -386,7 +386,8 @@ V program(const Graph &g, const std::map<std::string, unsigned> &entry,
       }
       continue;
     }
-    if (g.nodes[i].op == "G_INTRINSIC") {
+    auto Opcode = scalarOp(g, i);
+    if (Opcode == "G_INTRINSIC") {
       if (obj(ops[1]).getString("intrinsic") == "llvm.amdgcn.workitem.id.x") {
         const auto &X = object(object(g.facts, "amdgpu"), "workitemX");
         unsigned Input = first + entry.at(str(X, "reg"));
@@ -433,18 +434,20 @@ V program(const Graph &g, const std::map<std::string, unsigned> &entry,
       observations.push_back(A{w, dst});
     }
     A args;
-    for (unsigned k = g.nodes[i].op == "G_ICMP" ? 2 : 1;
-         k < ops.size() - unsigned(g.nodes[i].op == "G_SEXT_INREG" ||
+    unsigned FirstArg =
+        g.nodes[i].op == "G_ICMP" || Opcode == "G_ORC_B" ? 2 : 1;
+    for (unsigned K = FirstArg;
+         K < ops.size() - unsigned(g.nodes[i].op == "G_SEXT_INREG" ||
                                    isAssertion(g.nodes[i].op));
-         k++) {
-      auto &o = obj(ops[k]);
-      if (o.get("phys"))
-        args.push_back(A{"read", w, first + entry.at(str(o, "phys"))});
-      else if (o.get("vreg")) {
-        unsigned v = num(o, "vreg");
-        args.push_back(A{"read", width.at(v), reg.at(v)});
+         K++) {
+      auto &Operand = obj(ops[K]);
+      if (Operand.get("phys"))
+        args.push_back(A{"read", w, first + entry.at(str(Operand, "phys"))});
+      else if (Operand.get("vreg")) {
+        unsigned VReg = num(Operand, "vreg");
+        args.push_back(A{"read", width.at(VReg), reg.at(VReg)});
       } else
-        args.push_back(A{"lit", w, str(o, "bits")});
+        args.push_back(A{"lit", w, str(Operand, "bits")});
     }
     // Resolve the two constant register reads independently of the DAG.
     // Keep the defining instructions, including any intervening copies.
@@ -457,12 +460,12 @@ V program(const Graph &g, const std::map<std::string, unsigned> &entry,
       for (unsigned k : {1u, 2u})
         args[k] = literals.at(integer(arr(args[k])[2]));
     if (op == "G_ICMP" && w == 32) {
-      insts.push_back(A{i, 1, dst, scalarOp(g, i), std::move(args)});
+      insts.push_back(A{i, 1, dst, Opcode, std::move(args)});
       reg.at(num(d, "vreg")) = insts.size();
       insts.push_back(A{i, w, insts.size(), "G_ZEXT", A{V(A{"read", 1, dst})}});
       continue;
     }
-    insts.push_back(A{i, w, dst, scalarOp(g, i), std::move(args)});
+    insts.push_back(A{i, w, dst, Opcode, std::move(args)});
   }
   if (exit == "memory") {
     require(observations.empty() && !insts.empty() &&
@@ -639,6 +642,8 @@ void emitInstruction(raw_ostream &s, const A &mi) {
       << (op.ends_with("REM") ? "true" : "false");
   else if (op.starts_with("G_ICMP:"))
     s << ".cmp ." << op.drop_front(7);
+  else if (op == "G_ORC_B")
+    s << ".orc";
   else if (op.starts_with("G_SEXT_INREG:"))
     s << ".sextInReg " << op.split(':').second;
   else if (op == "G_USHLSAT" || op == "G_SSHLSAT")

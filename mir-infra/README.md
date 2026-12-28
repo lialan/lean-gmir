@@ -711,6 +711,7 @@ blocks even with EXEC zero. Lean checks every reported counterexample.
 Unsupported stages or effects remain explicit gaps.
 
 The supported straight-line profiles include a scalar AArch64 W0/X0 return,
+a scalar RV32 or RV64 X10 return with X10 through X17 inputs and ORC.B,
 gfx1250 fallthrough or S_ENDPGM with up to four consecutive VGPR outputs
 or ordered virtual observations, and gfx600 SGPR0_SGPR1 epilog. The C++ generator
 renders the actual instruction lists separately from the expression DAG.

@@ -274,11 +274,12 @@ bool hasPackedOutputs(const O &Dag) {
 void emitValid(raw_ostream &S, const O &Dag, bool Coins) {
   auto &Inputs = array(Dag, "inputs");
   bool Saturating = false, Modular = false, Division = false;
-  bool Intrinsic = false;
+  bool Intrinsic = false, Orc = false;
   bool Sign = false, CopySign = false, ClassTest = false, ToInt = false,
        FromInt = false, Normal = false, UnsignedField = false;
   for (auto &Node : array(Dag, "nodes")) {
     auto &Op = arr(Node)[0];
+    Orc |= Op == "G_ORC_B";
     Intrinsic |= Op.getAsString()->starts_with("G_INTRINSIC:");
     FromInt |= Op == "G_SITOFP" || Op == "G_UITOFP";
     ToInt |= Op == "G_FPTOSI" || Op == "G_FPTOUI";
@@ -367,6 +368,11 @@ void emitValid(raw_ostream &S, const O &Dag, bool Coins) {
   if (Saturating)
     S << ", -eq_self";
   S << "] at hg ⊢\n";
+  if (Orc)
+    S << R"(  all_goals try
+    simp only [RISCV.orcTrunc]
+    exact Refines.refl _
+)";
   if (Intrinsic)
     S << R"(  all_goals try
     first

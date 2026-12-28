@@ -70,6 +70,7 @@ namespace {
 // Whole-function binding. No hypothesis about a matched instruction is
 // introduced into the proof. Both sides are lowered from scratch.
 struct Scalar {
+  unsigned XLen = 0;
   bool gpu = false, choice = false, memory = false;
   bool FixChoices = false, PairedChoices = false;
   bool NopExit = false;
@@ -109,11 +110,13 @@ struct Scalar {
   static bool pairReg(StringRef name) {
     return name.starts_with("VGPR") && units(name).size() == 2;
   }
-  static unsigned regWidth(StringRef reg) {
-    if (reg.ends_with("_LO16"))
+  unsigned regWidth(StringRef Reg) const {
+    if (XLen)
+      return XLen;
+    if (Reg.ends_with("_LO16"))
       return 16;
-    auto ids = units(reg);
-    return ids.empty() ? (reg.starts_with("X") ? 64 : 32) : 32 * ids.size();
+    auto IDs = units(Reg);
+    return IDs.empty() ? (Reg.starts_with("X") ? 64 : 32) : 32 * IDs.size();
   }
   A inputs, nodes, origins;
   bool Division = false, Vector = false;
@@ -204,6 +207,10 @@ struct Scalar {
         for (auto &p : ids)
           if (!lanes.insert(p).second)
             return fail("overlapping GPU live-ins");
+      } else if (XLen) {
+        if (reg.size() != 3 || !StringRef(reg).starts_with("X1") ||
+            reg[2] < '0' || reg[2] > '7')
+          return fail("unsupported RISC-V live-in");
       } else if (reg.size() != 2 || (reg[0] != 'W' && reg[0] != 'X') ||
                  reg[1] < '0' || reg[1] > '7' ||
                  !lanes.insert(reg.substr(1)).second)
@@ -400,8 +407,9 @@ struct Scalar {
       bool Div = isDivision(n.op);
       bool Lane = Wave && n.op == "G_INTRINSIC_CONVERGENT";
       bool Context = (Group || Workitem) && n.op == "G_INTRINSIC";
+      bool Orc = XLen && op == "G_ORC_B";
       bool SetPC = last && n.op == "S_SETPC_B64_return";
-      if ((Site || Store || Load || Div || Lane || Context || SetPC) &&
+      if ((Site || Store || Load || Div || Lane || Context || Orc || SetPC) &&
           (flag(mi, "bundlePred") || flag(mi, "bundleSucc") ||
            flag(mi, "debug") || flag(mi, "load") != Load ||
            flag(mi, "store") != Store || flag(mi, "call") ||
@@ -477,8 +485,9 @@ struct Scalar {
                    j + 1 == a.size() && o.getString("imm") &&
                    !num(o, "targetFlags")) {
           continue;
-        } else if ((Context || Lane) && j == 1 && o.getString("intrinsic") &&
-                   o.getInteger("intrinsicID") && !num(o, "targetFlags")) {
+        } else if ((Context || Lane || Orc) && j == 1 &&
+                   o.getString("intrinsic") && o.getInteger("intrinsicID") &&
+                   !num(o, "targetFlags")) {
           continue;
         } else if (num(o, "targetFlags") ||
                    (n.op != "G_CONSTANT" && n.op != "G_ICMP") || j != 1)
@@ -746,8 +755,12 @@ struct Scalar {
             for (auto &part : units(*write.getAsString()))
               if (ids.count(part))
                 return fail("overlapping output registers");
-        } else if (slot || (reg != "W0" && reg != "X0"))
+        } else if (XLen) {
+          if (slot || reg != "X10")
+            return fail("RISC-V exit");
+        } else if (slot || (reg != "W0" && reg != "X0")) {
           return fail("AArch64 exit");
+        }
         auto Shape = Shapes.at(r);
         if (Shape.Width * Shape.Count != regWidth(reg) || !values.count(r))
           return fail("output type");
@@ -812,7 +825,15 @@ struct Scalar {
         }
         Broadcast.insert(d);
       }
-      if (Context && Workitem) {
+      if (Orc) {
+        auto Src = obj(a[2]).getInteger("vreg");
+        if (!Src || !values.count(*Src) || !IntegerOperands.count(*Src) ||
+            !IntegerOperands.count(d) || Count != 1 ||
+            Shapes.at(*Src).Count != 1 || width.at(*Src) != w ||
+            (w != 32 && w != 64) || w > XLen)
+          return fail("unsupported RISC-V intrinsic or type");
+        ref = appendScalar(nodes, op, A{w}, A{values.at(*Src)});
+      } else if (Context && Workitem) {
         if (Count != 1 || w != 32 || a.size() != 2 ||
             x.getString("intrinsic") != "llvm.amdgcn.workitem.id.x" ||
             x.getInteger("intrinsicID") != Intrinsic::amdgcn_workitem_id_x ||
@@ -1335,7 +1356,10 @@ V bindGMIR(const Pair &p, const O &analysis, O &Location, StringRef Profile,
   bool gpu = (StringRef(str(f, "triple")).starts_with("amdgcn-") ||
               StringRef(str(f, "triple")).starts_with("amdgpu")) &&
              StringRef(str(f, "cpu")).starts_with("gfx");
-  if ((!gpu && !StringRef(str(f, "triple")).starts_with("aarch64")) ||
+  auto Triple = str(f, "triple");
+  auto Arch = StringRef(Triple).split('-').first;
+  unsigned XLen = Arch == "riscv64" ? 64 : Arch == "riscv32" ? 32 : 0;
+  if ((!gpu && (!XLen || ToMachine) && !Arch.starts_with("aarch64")) ||
       (!ToMachine && props(f) != props(h)))
     return gap("profile");
   for (auto *facts : {&f, &h}) {
@@ -1521,8 +1545,9 @@ V bindGMIR(const Pair &p, const O &analysis, O &Location, StringRef Profile,
     s.NopExit = true;
   }
   s.gpu = gpu;
+  s.XLen = XLen;
   if (!gpu)
-    s.ReturnOp = "RET_ReallyLR";
+    s.ReturnOp = XLen ? "PseudoRET" : "RET_ReallyLR";
   else if (!old.nodes.empty() &&
            (old.nodes.back().op == "SI_RETURN_TO_EPILOG" ||
             old.nodes.back().op == "SI_RETURN" ||
@@ -1735,8 +1760,9 @@ V bindGMIR(const Pair &p, const O &analysis, O &Location, StringRef Profile,
            {"profile", s.Vector ? "amdgpu-fixed-vector/v1"
                        : s.ReturnOp == "SI_RETURN_TO_EPILOG"
                            ? "amdgpu-scalar-epilog/v2"
-                       : gpu ? "amdgpu-scalar/v2"
-                             : "aarch64-scalar-ssa/v1"},
+                       : XLen ? "riscv-scalar-ssa/v1"
+                       : gpu  ? "amdgpu-scalar/v2"
+                              : "aarch64-scalar-ssa/v1"},
            {"direction", "new_refines_old"},
            {"entry", std::move(inputs)},
            {"exit", left},
