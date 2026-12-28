@@ -25,7 +25,7 @@ def run():
             cmd = ["lake", "env", "lean", "tests/Trust.lean"]
             limit = 120
         elif sys.argv[1:] == ["library"]:
-            cmd = ["lake", "env", "leanchecker", "GMIR", "RegionCore"]
+            cmd = ["lake", "env", "leanchecker", "GMIR", "RegionCore", "AMDGCN"]
             limit = 1800
         else:
             return 2

@@ -88,7 +88,7 @@ static void printTracking(PerFunctionMIParsingState &PFS,
                           const SourceBlocks &Source) {
   if (Tracking.empty())
     return;
-  if (Tracking != "all" && Tracking != "integer")
+  if (Tracking != "all" && Tracking != "integer" && Tracking != "types")
     report_fatal_error("invalid MIR tracking mode", false);
 
   auto &MF = PFS.MF;
@@ -245,14 +245,18 @@ static void printTracking(PerFunctionMIParsingState &PFS,
         if (!Ty.isValid())
           continue;
         if (MRI.getUniqueVRegDef(R) != &MI ||
-            Registers.getObject(Names.at(R))->get("KnownBits"))
+            Registers.getObject(Names.at(R))->get("type"))
           report_fatal_error("ambiguous value tracking definition", false);
         std::string Type, Bits;
         raw_string_ostream TypeOS(Type);
         Ty.print(TypeOS);
-        raw_string_ostream(Bits) << VTA.getKnownBits(R);
         auto &Facts = *Registers.getObject(Names.at(R));
         Facts["type"] = Type;
+        // Rewrite import needs only types. MachineVerifier does not check
+        // intrinsic arity, so do not query value tracking before decoding.
+        if (Tracking == "types")
+          continue;
+        raw_string_ostream(Bits) << VTA.getKnownBits(R);
         Facts["KnownBits"] = Bits;
         Facts["SignBits"] = std::to_string(VTA.computeNumSignBits(R));
         Facts["IsKnownNeverZero"] = VTA.isKnownNeverZero(R) ? "1" : "0";

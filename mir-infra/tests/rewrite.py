@@ -14,7 +14,7 @@ env = dict(os.environ, GMIR_MIR_ENGINE="native")
 def run(*args, code=0):
     p = subprocess.run([gmir, *args], capture_output=True, env=env, text=True)
     assert p.returncode == code, (args, p.returncode, p.stdout, p.stderr)
-    if code in (0, 4, 5):
+    if code in (0, 3, 4, 5) or (code == 2 and p.stdout):
         return json.loads(p.stdout)
     return p.stderr
 
@@ -30,8 +30,22 @@ def check_inputs():
         assert "bindings" in run("eval", rule, "--inputs", args, code=2)
     assert run("check", examples / "knownbits.mir")["dag"]["guard"] == [
         "knownbits", 8, 0, "84", "48"]
+    intrinsic = (examples / "amdgcn.mir").read_text()
     malformed = Path("bad-input.mir")
+    for bad in ("gfx900", "gfx1101"):
+        malformed.write_text(intrinsic.replace("gfx1100", bad))
+        assert run("check", malformed, code=3)["status"] == "UNSUPPORTED"
+    malformed.write_text(intrinsic.replace("ieee-preserve", "flush"))
+    assert run("check", malformed, code=3)["status"] == "UNSUPPORTED"
+    malformed.write_text(intrinsic.replace("mulhi.i24), %x, %y", "rcp), %x"))
+    assert run("check", malformed, code=3)["reason"] == "unsupported intrinsic"
+    malformed.write_text(intrinsic.replace("), %x, %y", "), %x"))
+    assert run("check", malformed, code=2) == {
+        "status": "INVALID_INPUT", "reason": "intrinsic signature"}
+    Path("wrong-sign.mir").write_text(intrinsic.replace("mulhi.i24", "mulhi.u24"))
     for text, reason in (
+        (intrinsic.split("\n", 1)[1], "missing target"),
+        (intrinsic.replace("target ", "target x\ntarget "), "invalid target"),
         (rule.read_text().replace("nuw", "nuw nuw"), "duplicate"),
         (rule.read_text().replace("ret %r", "ret %x"), "dead definition"),
         (rule.read_text().replace("i8 1", "i8 256"), "literal"),
@@ -81,7 +95,7 @@ if sys.argv[1] == "prove":
 def check_case(case):
     name, slot, witness = case
     source = Path(name + ".mir")
-    if name not in ("changed", "reverse", "mixed-nan", "merged"):
+    if name not in ("changed", "reverse", "mixed-nan", "merged", "wrong-sign"):
         source = examples / source
     cert = Path(name + ".cert")
     if sys.argv[1] == "prove":
@@ -98,6 +112,10 @@ def check_case(case):
 
 
 cases = [
+    ("amdgcn", None, None),
+    ("mulhi", None, None),
+    ("bfe-width", None, None),
+    ("wrong-sign", 0, [[2147483647, 2147483647], [[0, 65535]]]),
     ("convert", None, None),
     ("changed", 1, [[255], [[48128, 48128], [23544, 48128], [23544, 23544]]]),
     ("reverse", 0, [[31745], [[31745, 32257]]]),
@@ -111,6 +129,9 @@ cases = [
 with ThreadPoolExecutor(max_workers=5) as pool:
     list(pool.map(check_case, cases))
 if sys.argv[1] == "replay":
+    tamper(Path("amdgcn.cert"), ["model", "sources", "AMDGCN.lean"], "0")
+    tamper(Path("amdgcn.cert"), ["binding", "target"], "amdgcn-amd-amdhsa gfx900 ieee-preserve")
+    tamper(Path("amdgcn.cert"), ["binding", "dag", "nodes", 0, 0], "G_MUL")
     tamper(Path("mixed-nan.cert"), ["binding", "conversionGroups", 0], [])
     tamper(Path("mixed-nan.cert"), ["result", "output"], 0)
     tamper(Path("changed.cert"), ["result", "witness", 0, 0], 0)

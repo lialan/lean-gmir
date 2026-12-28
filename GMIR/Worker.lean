@@ -104,7 +104,7 @@ def resultOf (hw : Hardware) (method : String) (j : Json) : Result Json := do
   -- Candidate selection only. Certificates reduce the check again in the kernel.
   if method == "wordSym" then return toJson (WordSym.check (← GMIR.decode j))
   if method == "wordSymKind" then
-    let r ← GMIR.decode j
+    let r ← hw.decode j
     if WordSym.check r then return .str "eq-v1"
     if WordSym.checkRefine r then return .str "refine-v1"
     if WordSym.checkGuard r then return .str "guard-v1"
@@ -158,7 +158,7 @@ def request (hw : Hardware) (j : Json) : Result Json := do
   if items.isEmpty then throw "empty"
   return .arr (items.map fun i => match resultOf hw method i with
     | .ok j => j
-    | .error msg => Json.mkObj [("diagnostic", .str (if msg == "unsupported" || msg == "unsupported divisor" then "unsupported" else "malformed")),
+    | .error msg => Json.mkObj [("diagnostic", .str (if msg == "unsupported" || msg == "unsupported divisor" || msg == "unsupported intrinsic" then "unsupported" else "malformed")),
                                ("reason", .str msg)])
 
 def readBytes (s : IO.FS.Stream) (n : Nat) : IO ByteArray := do

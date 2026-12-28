@@ -242,10 +242,12 @@ void emitSignBits(raw_ostream &S) {
 void emitValid(raw_ostream &s, const O &dag) {
   auto &inputs = array(dag, "inputs");
   bool Saturating = false, Modular = false, Division = false;
+  bool Intrinsic = false;
   bool Sign = false, CopySign = false, ClassTest = false, ToInt = false,
        FromInt = false, Normal = false, UnsignedField = false;
   for (auto &Node : array(dag, "nodes")) {
     auto &Op = arr(Node)[0];
+    Intrinsic |= Op.getAsString()->starts_with("G_INTRINSIC:");
     FromInt |= Op == "G_SITOFP" || Op == "G_UITOFP";
     ToInt |= Op == "G_FPTOSI" || Op == "G_FPTOUI";
     Sign |= Op == "G_FNEG" || Op == "G_FABS";
@@ -296,6 +298,13 @@ void emitValid(raw_ostream &s, const O &dag) {
   if (Saturating)
     s << ", -eq_self";
   s << "] at hg ⊢\n";
+  if (Intrinsic)
+    s << R"(  all_goals try
+    first
+    | exact Refines.refl _
+    | exact fullBitField _ _
+    | exact zeroMaskedField _ _ _ _ (by intro v hv; cases hv; decide)
+)";
   // The mask may itself be a constant expression. Let the kernel
   // check its value against the width of the extracted field.
   if (UnsignedField)
@@ -434,6 +443,10 @@ std::string leanSource(const O &Binding, bool Refute, const A *Witness) {
   auto &Inputs = array(Dag, "inputs");
   std::string source;
   raw_string_ostream s(source);
+  bool GFX1100 =
+      Binding.getString("target") == "amdgcn-amd-amdhsa gfx1100 ieee-preserve";
+  if (GFX1100)
+    s << "import AMDGCN\n";
   s << R"(import GMIR
 import GMIR.Simulation
 open GMIR
@@ -441,7 +454,10 @@ set_option maxRecDepth 4096
 set_option maxHeartbeats 2000000
 set_option linter.unusedSimpArgs false
 )";
-  emitRewrite(s, Dag);
+  if (GFX1100)
+    s << "def rewrite : Rule := gfx1100% r#\"" << V(O(Dag)) << "\"#\n";
+  else
+    emitRewrite(s, Dag);
   if (!Refute) {
     if (auto Index = Binding.getInteger("registry")) {
       s << "theorem verified : rewrite.Valid := (checkedRules[" << *Index
@@ -482,7 +498,8 @@ set_option linter.unusedSimpArgs false
     if (Probes) {
       // Inspect the original operands in Lean. A NaN conversion can produce
       // other payloads, so a mismatch in a dependent output is inconclusive.
-      s << "def operands : Rule := gmir% r#\"" << V(O(*Probes)) << "\"#\n"
+      s << "def operands : Rule := " << (GFX1100 ? "gfx1100%" : "gmir%")
+        << " r#\"" << V(O(*Probes)) << "\"#\n"
         << "def groups : List (List Nat) := "
         << field(Binding, "conversionGroups") << R"(
 def failsAt (a : Assignment) (i : Nat) : Bool := Id.run do

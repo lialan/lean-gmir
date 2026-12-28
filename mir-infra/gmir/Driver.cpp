@@ -20,10 +20,11 @@ V model(const Options &o) {
     files[file.lexically_relative(o.root).string()] =
         sha(readFile(file.native()));
   };
-  for (auto path : {"lean-toolchain", "lakefile.toml", "lake-manifest.json",
-                    "GMIR.lean", "region-core/lean/RegionCore.lean",
-                    "integration/lean_bridge.py", "tests/Trust.lean"})
-    add(o.root / path);
+  for (const auto *Path :
+       {"lean-toolchain", "lakefile.toml", "lake-manifest.json", "GMIR.lean",
+        "AMDGCN.lean", "region-core/lean/RegionCore.lean",
+        "integration/lean_bridge.py", "tests/Trust.lean"})
+    add(o.root / Path);
   for (auto dir : {"GMIR", "region-core/lean/RegionCore"})
     for (auto &e : fs::recursive_directory_iterator(o.root / dir))
       if (e.path().extension() == ".lean")

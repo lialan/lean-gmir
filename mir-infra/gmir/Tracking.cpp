@@ -131,7 +131,7 @@ struct RewriteSide {
 struct Rewrite {
   RewriteSide Sides[2];
   SmallVector<StringRef> Inputs, Conditions;
-  bool HasTarget = false;
+  StringRef Target;
   size_t Insert = StringRef::npos;
   bool Explicit = false;
 
@@ -212,7 +212,9 @@ struct Rewrite {
         continue;
       if (Header && Line.consume_front("target ")) {
         require(!Explicit, "target must precede inputs");
-        HasTarget = true;
+        require(Target.empty() && !Line.trim().empty(),
+                "invalid target declaration");
+        Target = Line.trim();
         continue;
       }
       if (Header && Line.consume_front("inputs ")) {
@@ -284,7 +286,7 @@ static void importRewrite(const Options &Opt, const Rewrite &Rule,
                "/dev/null"};
   Args.insert(Args.end(), TargetArgs.begin(), TargetArgs.end());
   if (!Output.empty())
-    Args.push_back("-mir-value-tracking=integer");
+    Args.push_back("-mir-value-tracking=types");
   require(!execute(Args, Output), "invalid MIR rewrite");
 }
 
@@ -705,7 +707,7 @@ static V rewriteGuard(const Rewrite &Rule) {
 }
 
 static A lowerRewrite(const O &Function, const RewriteSide &Side,
-                      ArrayRef<StringRef> Inputs, A &Nodes) {
+                      ArrayRef<StringRef> Inputs, bool GFX1100, A &Nodes) {
   const auto &Regs = object(Function, "registers");
   std::map<StringRef, V> Values;
   for (const auto &[I, Item] : llvm::enumerate(array(Function, "body"))) {
@@ -743,7 +745,10 @@ static A lowerRewrite(const O &Function, const RewriteSide &Side,
         }
       } else {
         require(
-            (Op == "G_CONSTANT" && MO.getString("bits")) ||
+            (Op == "G_INTRINSIC" && MO.getString("intrinsic") &&
+             MO.getInteger("intrinsicID") && !num(MO, "targetFlags") &&
+             num(MO, "operand") == 1) ||
+                (Op == "G_CONSTANT" && MO.getString("bits")) ||
                 (Op == "G_ICMP" && MO.getString("integerPredicate")) ||
                 (Op == "G_FCMP" && MO.getInteger("predicate")) ||
                 ((Op == "G_SEXT_INREG" || isAssertion(Op) || HasImmediate) &&
@@ -764,6 +769,19 @@ static A lowerRewrite(const O &Function, const RewriteSide &Side,
       Ref = A{"lit", Widths[0],
               hexBits(APInt(integer(Widths[0]), str(obj(Operands[1]), "bits"),
                             16))};
+    } else if (Op == "G_INTRINSIC") {
+      require(GFX1100, "missing target declaration for intrinsic");
+      require(Defs.size() == 1 && !num(MI, "flags") &&
+                  Operands.size() == Args.size() + 2,
+              "invalid intrinsic operands or flags");
+      // MIRParser resolves the intrinsic ID. The hook records LLVM's base
+      // name for that ID. AMDGCN.decode checks the overload and signature.
+      auto Name = str(obj(Operands[1]), "intrinsic");
+      if (!ArgTypes.empty() && rewriteWidth(ArgTypes.front()) == 16)
+        require(ArgTypes.front() == "f16", "ambiguous intrinsic format");
+      Ref = appendScalar(
+          Nodes, "G_INTRINSIC:amdgcn-amd-amdhsa:gfx1100:ieee-preserve:" + Name,
+          Widths, Args);
     } else if (Op == "G_BITCAST" || Op == "COPY" ||
                Op == "G_CONSTANT_FOLD_BARRIER") {
       auto ResultType = Side.Types.at(*Defs.front().getAsString());
@@ -948,9 +966,16 @@ O bindRewrite(const Options &Opt, StringRef Text, bool Reverse) {
   auto Expanded = expandLiterals(Text, Facts);
   Rewrite Rule(Expanded);
   Rule.Conditions.append(Facts);
-  require(!Rule.HasTarget && Rule.Inputs.size() <= 16 &&
-              Rule.Sides[0].Returns.size() <= 64,
-          "unsupported rewrite target or size");
+  bool GFX1100 = Rule.Target == "amdgcn-amd-amdhsa gfx1100 ieee-preserve";
+  if (!Rule.Target.empty() && !GFX1100) {
+    require(Opt.command != "replay", "unsupported certificate target");
+    outs() << V(O{{"status", "UNSUPPORTED"},
+                  {"reason", ("target " + Rule.Target).str()}})
+           << '\n';
+    std::exit(3);
+  }
+  require(Rule.Inputs.size() <= 16 && Rule.Sides[0].Returns.size() <= 64,
+          "unsupported rewrite size");
   A Widths, Names, Nodes, Roots;
   for (auto Name : Rule.Inputs) {
     Names.push_back(Name.str());
@@ -961,7 +986,7 @@ O bindRewrite(const Options &Opt, StringRef Text, bool Reverse) {
       rewriteWidth(Type);
   auto Guard = rewriteGuard(Rule);
   auto Path = Opt.tmp / "sides";
-  if (StringRef(Expanded).contains("G_AMDGPU_"))
+  if (GFX1100 || StringRef(Expanded).contains("G_AMDGPU_"))
     importRewrite(Opt, Rule, {"-mtriple=amdgcn-amd-amdhsa", "-mcpu=gfx1100"},
                   Path);
   else
@@ -975,7 +1000,8 @@ O bindRewrite(const Options &Opt, StringRef Text, bool Reverse) {
     auto Side = parse(Line);
     require(str(obj(Side), "name") == "side" + std::to_string(I),
             "rewrite side mismatch");
-    Results[I] = lowerRewrite(obj(Side), Rule.Sides[I], Rule.Inputs, Nodes);
+    Results[I] =
+        lowerRewrite(obj(Side), Rule.Sides[I], Rule.Inputs, GFX1100, Nodes);
   }
   require(Rest.empty(), "unexpected rewrite side");
   // Change the ordered roots before computing conversion partners. Swapping
@@ -988,6 +1014,8 @@ O bindRewrite(const Options &Opt, StringRef Text, bool Reverse) {
   require(array(obj(Dag), "nodes").size() <= 64, "rewrite node limit");
   (*Dag.getAsObject())["guard"] = std::move(Guard);
   O Binding{{"dag", std::move(Dag)}, {"inputs", std::move(Names)}};
+  if (GFX1100)
+    Binding["target"] = Rule.Target.str();
   bindConversionChoices(Binding, Nodes, Roots);
   // A worker result only selects a library lemma. The generated proof checks
   // the same predicate on the complete decoded statement in the kernel.
