@@ -1555,7 +1555,8 @@ std::string effectSource(const O &b, bool negative) {
   bool Reads =
       memory && !FinalStore && (b.getObject("dag") || b.get("separateReads"));
   bool Fixed = b.get("fixExtensions") || b.get("fixChoices");
-  if (!Fixed && !Reads && !FinalStore && negative != memory)
+  bool Canon = b.getString("profile") == "amdgpu-canonicalize/v1";
+  if (!Canon && !Fixed && !Reads && !FinalStore && negative != memory)
     return {};
   std::string source;
   raw_string_ostream s(source);
@@ -1564,7 +1565,9 @@ std::string effectSource(const O &b, bool negative) {
   s << "import GMIR\nopen GMIR RegionCore\nset_option maxRecDepth "
        "4096\nset_option maxHeartbeats 2000000\nset_option "
        "linter.unusedSimpArgs false\n";
-  if (Context) {
+  if (Canon) {
+    emitCanonicalization(s, b, negative);
+  } else if (Context) {
     emitStoreContext(s, b);
   } else if (Fixed) {
     if (!emitFixedProof(s, b, negative))
@@ -1587,10 +1590,12 @@ std::string effectSource(const O &b, bool negative) {
       emitWaveProof(s, *Wave, true);
   }
   unsigned Expansions = Context ? 0 : emitExpansions(s, b, array(b, "effects"));
-  s << "open Lean\nrun_cmd do\n  for theoremName in [``programVerified, "
-    << (negative
-            ? (b.get("separateReads") ? "``targetEnding" : "``returnsNormally")
-            : "``verified");
+  s << "open Lean\nrun_cmd do\n  for theoremName in [``programVerified";
+  if (!Canon)
+    s << ", "
+      << (negative ? (b.get("separateReads") ? "``targetEnding"
+                                             : "``returnsNormally")
+                   : "``verified");
   if (b.getString("frexp") == "source-specialization")
     s << ", ``AMDGCN.frexpSpecialize";
   for (unsigned I = 0; I < Expansions; ++I)

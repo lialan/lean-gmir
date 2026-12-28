@@ -160,7 +160,7 @@ struct Scalar {
     return IDs.empty() ? (Reg.starts_with("X") ? 64 : 32) : 32 * IDs.size();
   }
   A inputs, nodes, origins;
-  bool Division = false, Vector = false;
+  bool Division = false, Vector = false, CanonicalProgram = false;
   A Conditions[2];
 
   // Mirror Expr.safeAt and Expr.runs, including divisions with dead results.
@@ -414,7 +414,8 @@ struct Scalar {
         Element = Element.split(" x ").second;
         Element.consume_back(">");
       }
-      if (Element == "s32" || Element == "s16")
+      if (Element == "s32" || Element == "s16" ||
+          (CanonicalProgram && Element == "s64"))
         RawFP.insert(num(o, "vreg"));
       if (Element == "f16" || Element == "f32" || Element == "f64")
         IEEERegisters.insert(num(o, "vreg"));
@@ -483,6 +484,11 @@ struct Scalar {
                   StringRef(Properties).contains("RegBankSelected");
     auto BoundType = [&](unsigned R) {
       return IEEERegisters.count(R) || (Banked && RawFP.count(R));
+    };
+    // An untyped s16 cannot distinguish half from bfloat. A canonical
+    // site in this profile must have an unambiguous IEEE format.
+    auto CanonType = [&](unsigned R) {
+      return IEEERegisters.count(R) || (RawFP.count(R) && width.at(R) != 16);
     };
     std::set<unsigned> Broadcast, Constants, NumericBounds, Canonicalized;
     unsigned Loaded = 0;
@@ -1486,10 +1492,15 @@ struct Scalar {
           return fail("unsupported floating width");
         bool Bound = isFPBound(n.op);
         bool Canon = n.op == "G_FCANONICALIZE";
-        if ((Bound || Canon) &&
-            (!gpu || Count != 1 || !BoundType(d) || (w != 32 && w != 16) ||
-             !preservesDenormals(f, w)))
+        if (Canon && CanonicalProgram) {
+          if (Count != 1 || !CanonType(d) || !preservesIEEE(f, w))
+            return fail("requires scalar IEEE canonicalization with preserved "
+                        "denormals");
+        } else if ((Bound || Canon) &&
+                   (!gpu || Count != 1 || !BoundType(d) ||
+                    (w != 32 && w != 16) || !preservesDenormals(f, w))) {
           return fail("requires scalar FP bounds with preserved denormals");
+        }
         bool Median = gpu && (w == 16 || w == 32) &&
                       (n.op == "G_AMDGPU_SMED3" || n.op == "G_AMDGPU_UMED3" ||
                        n.op == "G_AMDGPU_FMED3");
@@ -1540,7 +1551,8 @@ struct Scalar {
             return fail("requires floating value and integer exponent");
           // Class tests distinguish IEEE half from bfloat16. Width alone
           // cannot establish the exponent layout of a sign operand.
-          if ((Bound || Canon)
+          if (Canon && CanonicalProgram ? !CanonType(r)
+              : (Bound || Canon)
                   ? !BoundType(r)
                   : StringRef(op).ends_with("!nnan") &&
                         (!IEEERegisters.count(r) || !IEEERegisters.count(d)))
@@ -1637,7 +1649,7 @@ struct Scalar {
     // With denormals preserved, canonicalization can change a NaN's
     // payload and signaling bit. Only direct numeric comparisons that
     // discard the payload may consume this abstract value.
-    if (!Canonicalized.empty())
+    if (!CanonicalProgram && !Canonicalized.empty())
       for (const auto &User : g.nodes)
         for (const auto &Input : User.inputs)
           if (Input.def < g.nodes.size() &&
@@ -1987,6 +1999,18 @@ V bindGMIR(const Pair &p, const O &analysis, O &Location, StringRef Profile,
                       old.nodes.back().op == "S_SETPC_B64_return";
   if (ReturnChoice)
     s.choice = s.FixChoices = s.PairedChoices = true;
+  auto CanonicalCode = [](const Graph &G) {
+    return llvm::all_of(G.nodes, [](const Node &N) {
+      return N.op == "COPY" || N.op == "G_FCONSTANT" ||
+             N.op == "G_FCANONICALIZE";
+    });
+  };
+  auto HasCanon = [](const Graph &G) {
+    return llvm::any_of(
+        G.nodes, [](const Node &N) { return N.op == "G_FCANONICALIZE"; });
+  };
+  s.CanonicalProgram = gpu && CanonicalCode(old) && CanonicalCode(now) &&
+                       (HasCanon(old) || HasCanon(now));
   s.gpu = gpu;
   s.XLen = XLen;
   s.InsertReturn = XLen && s.choice && f.getString("features") == "+v" &&
@@ -2051,6 +2075,23 @@ V bindGMIR(const Pair &p, const O &analysis, O &Location, StringRef Profile,
   A inputs;
   for (auto &[reg, id] : s.ports)
     inputs.push_back(A{reg, id});
+  if (s.CanonicalProgram) {
+    if (s.Vector || old.nodes.size() > 64 || now.nodes.size() > 64)
+      return gap("canonicalization program limit");
+    // The scalar projection validates the interface only. Keep every
+    // canonicalization in the independently lowered choice programs.
+    A Programs{program(old, s.ports, left), program(now, s.ports, right)};
+    for (const auto *Side : {&a, &b})
+      if (!hasIEEEEnvironment(str(*Side, "module"), str(p.identity, "fn")))
+        return gap("unsupported floating-point environment");
+    return O{{"kind", "Choice"},
+             {"profile", "amdgpu-canonicalize/v1"},
+             {"environment", "ieee-preserve"},
+             {"entry", std::move(inputs)},
+             {"widths", std::move(s.inputs)},
+             {"exit", left},
+             {"effects", std::move(Programs)}};
+  }
   if (s.InsertReturn) {
     if (s.ReturnOp != "PseudoRET" || x.size() != 2)
       return gap("missing scalable return");
