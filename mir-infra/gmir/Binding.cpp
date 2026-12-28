@@ -438,7 +438,7 @@ struct Scalar {
                           o.getString("bank") == "VGPR"))))
         return fail("requires integer LLT and modeled bank");
       if (Shape.Count > 1) {
-        if ((!gpu && !AArch64) || Wave || Group || Workitem || Mixed ||
+        if ((!gpu && !AArch64) || Group || Workitem || Mixed ||
             (choice && !FixChoices) || (memory && !Reads && !FinalStore))
           return fail("unsupported vector profile");
         Vector = true;
@@ -1030,10 +1030,11 @@ struct Scalar {
         source.push_back(A{i, "output", Value});
         continue;
       }
-      // Bank legalization can copy a later lane source into a VGPR
-      // between SGPR writes. Only virtual copies avoid physical clobbers.
-      bool WaveCopy = Wave && n.op == "COPY" && a.size() == 2 && x.get("vreg");
-      if (!writes.empty() && !Lane && !WaveCopy)
+      // Bank legalization can move or repack the next lane source
+      // between SGPR writes. Neither operation may read physical state.
+      bool WaveTransfer = Wave && (n.op == "COPY" || n.op == "G_BITCAST") &&
+                          a.size() == 2 && x.get("vreg");
+      if (!writes.empty() && !Lane && !WaveTransfer)
         return fail("nonterminal physical write");
       unsigned d = num(dst, "vreg"), w = width[d];
       if (!w || values.count(d))
@@ -1066,13 +1067,14 @@ struct Scalar {
       };
       V ref(nullptr);
       if (Wave && n.op == "COPY" && x.get("phys") &&
-          StringRef(str(x, "phys")).starts_with("SGPR") && w == 32)
+          StringRef(str(x, "phys")).starts_with("SGPR") && Count == 1 &&
+          w == 32)
         ScalarInputs.emplace(d, str(x, "phys"));
       if (Wave && n.constant)
         Constants.insert(d);
       // All post-read arithmetic must commute with broadcasting the
       // selected lane. Never substitute the consumer's local VGPR.
-      if (WaveCopy) {
+      if (WaveTransfer) {
         unsigned Src = num(x, "vreg");
         if (Broadcast.count(Src))
           Broadcast.insert(d);
@@ -1142,8 +1144,10 @@ struct Scalar {
             a.size() != (First ? 3 : 4))
           return fail("unsupported convergent intrinsic");
         auto Src = obj(a[2]).getInteger("vreg");
-        if (!Src || !values.count(*Src) || width.at(*Src) != 32 ||
-            Broadcast.count(*Src))
+        // Packed computation may precede a read, but the wave selects
+        // exactly one scalar word per intrinsic.
+        if (!Src || !values.count(*Src) || Shapes.at(*Src).Count != 1 ||
+            width.at(*Src) != 32 || Broadcast.count(*Src))
           return fail("wave source");
         V Selector(nullptr);
         if (Indexed) {

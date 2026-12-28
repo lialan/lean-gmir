@@ -8,6 +8,19 @@ import sys
 def body(name, copy=False, last="%0"):
     lines = ["liveins: $vgpr0, $vgpr1", "%0:vgpr(i32) = COPY $vgpr0",
              "%1:vgpr(i32) = COPY $vgpr1"]
+    if name.startswith("packed"):
+        lines.extend(["%7:vgpr(<2 x i16>) = G_BITCAST %0(i32)",
+                      "%8:vgpr(<2 x i16>) = G_BITCAST %1(i32)"])
+        if not copy:
+            lines.extend(["%15:vgpr(i32) = G_BITCAST %7(<2 x i16>)",
+                          "%16:vgpr(i32) = G_BITCAST %8(<2 x i16>)"])
+    if name == "wide_shift":
+        # A packed amount still counts as a full i32 for generic G_SHL.
+        lines.extend(["%7:vgpr(i16) = G_CONSTANT i16 3",
+                      "%8:vgpr(<2 x i16>) = G_BUILD_VECTOR %7(i16), %7(i16)",
+                      "%9:vgpr(i32) = G_BITCAST %8(<2 x i16>)",
+                      "%15:vgpr(i32) = G_ZEXT %7(i16)",
+                      f"%16:vgpr(i32) = G_SHL %0, {'%9' if copy else '%15'}(i32)"])
     if name == "clobbered":
         lines[0] += ", $sgpr0"
     if name == "large":
@@ -16,7 +29,15 @@ def body(name, copy=False, last="%0"):
             lines.append(f"%{i + 20}:vgpr(i32) = G_ADD {src}, %1")
     for i in range(5):
         src = "%84" if name == "large" and i == 0 else f"%{i % 2}"
-        if copy:
+        if name.startswith("packed"):
+            src = f"%{15 + i % 2}"
+        if name == "wide_shift" and i == 4:
+            src = "%16"
+        if copy and name.startswith("packed"):
+            vector = last if i == 4 else f"%{7 + i % 2}"
+            lines.append(f"%{10+i}:vgpr(i32) = G_BITCAST {vector}(<2 x i16>)")
+            src = f"%{10+i}"
+        elif copy:
             lines.append(f"%{10+i}:vgpr(i32) = COPY {last if i == 4 else src}")
             src = f"%{10+i}"
         lines.append(f"%{2+i}:sgpr(i32) = G_INTRINSIC_CONVERGENT intrinsic(@llvm.amdgcn.readfirstlane), {src}(i32)")
@@ -29,7 +50,7 @@ gm = ".lake/build/bin/gmir"
 out = Path("wave-copy")
 if sys.argv[1] == "prove":
     cases = {"interleaved": "%0", "wrong_last": "%1", "clobbered": "$sgpr0", "broadcast": "%2",
-             "large": "%0"}
+             "large": "%0", "packed": "%7", "packed_wrong": "%8", "wide_shift": "%16"}
     header = '--- |\n  target triple = "amdgcn-amd-amdhsa"\n'
     header += "".join(f"  define void @{name}() #0 {{ ret void }}\n" for name in cases)
     header += '  attributes #0 = { "target-cpu"="gfx1100" }\n...\n'
@@ -49,13 +70,21 @@ if sys.argv[1] == "prove":
     assert large["status"] == "PROVED" and large["theorem"] == "programVerified"
     binding = json.loads((out / f"binding-{large['index']}.json").read_bytes())
     assert len(binding["dag"]["nodes"]) == 65
-    bad = rows["wrong_last"]
-    assert bad["status"] == "REFUTED" and bad["scope"] == "Function"
-    (x, y), outputs = bad["witness"]
-    assert x != y and outputs == [[x, x], [y, y], [x, x], [y, y], [x, y]]
+    packed = rows["packed"]
+    assert packed["status"] == "PROVED" and packed["theorem"] == "programVerified", packed
+    assert packed["wave"]["selectors"] == [None] * 5
+    for name in ("wrong_last", "packed_wrong"):
+        bad = rows[name]
+        assert bad["status"] == "REFUTED" and bad["scope"] == "Function", bad
+        (x, y), outputs = bad["witness"]
+        assert x != y and outputs == [[x, x], [y, y], [x, x], [y, y], [x, y]]
+    shift = rows["wide_shift"]
+    assert shift["status"] == "REFUTED" and shift["scope"] == "Function", shift
+    (x, y), outputs = shift["witness"]
+    assert outputs == [[x, x], [y, y], [x, x], [y, y], [(x << 3) & 0xffffffff, None]]
     for name, reason in (("clobbered", "nonterminal physical write"), ("broadcast", "wave source")):
         assert rows[name]["status"] == "UNSUPPORTED" and rows[name]["reason"] == reason, rows[name]
 else:
     result = json.loads(subprocess.check_output([gm, "replay", "--strict", "--evidence", out]))
     assert result["status"] == "ACCEPTED" and result["libraryChecks"] == 1
-    assert result["summary"]["proven"] == 2 and result["summary"]["refuted"] == 1
+    assert result["summary"]["proven"] == 3 and result["summary"]["refuted"] == 3
