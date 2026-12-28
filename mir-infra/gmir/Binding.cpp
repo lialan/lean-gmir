@@ -1732,12 +1732,11 @@ struct Scalar {
 };
 } // namespace
 
-static std::string normalizeMIR(StringRef Text, bool NoPhis) {
+static std::string normalizeMIR(StringRef Text) {
   std::string Result;
   while (!Text.empty()) {
     auto [Line, Rest] = Text.split('\n');
-    if (!Line.starts_with("legalized:") &&
-        !(NoPhis && Line.starts_with("noPhis:"))) {
+    if (!Line.starts_with("legalized:")) {
       Result += Line.str();
       Result += '\n';
     }
@@ -1782,9 +1781,10 @@ V bindGMIR(const Pair &p, const O &analysis, O &Location, StringRef Profile,
       Properties.erase(NoPHIs, StringRef(", NoPHIs").size());
     return Properties;
   };
+  // A NoPHIs transition is compatible with the model above, but still
+  // changes the captured MIR. Keep its function proof obligation.
   if (!ToMachine && l == r && PropertiesOf(f) == PropertiesOf(h) &&
-      normalizeMIR(str(a, "mir"), NoPhis) ==
-          normalizeMIR(str(b, "mir"), NoPhis) &&
+      normalizeMIR(str(a, "mir")) == normalizeMIR(str(b, "mir")) &&
       field(a, "module") == field(b, "module"))
     return O{{"kind", "NO_GMIR_CHANGE"}};
   bool wave32 = StringRef(str(f, "triple")).starts_with("amdgcn-") &&

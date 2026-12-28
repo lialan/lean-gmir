@@ -2222,6 +2222,18 @@ body: |
         self.assertEqual(json.loads((out / "binding-1.json").read_bytes())["kind"], "UNSUPPORTED")
         run("gmir-native", "replay", "--strict", "--evidence", out)
 
+    def test_no_phis_transition(self):
+        left, right = self.root / "old.mir", self.root / "new.mir"
+        source = single_output()
+        right.write_text(source.replace("body:", "legalized: true\nnoPhis: false\nbody:"))
+        for legalized, no_phis, kind in (("false", "false", "NO_GMIR_CHANGE"),
+                                         ("false", "true", "Rule"), ("true", "true", "Rule")):
+            left.write_text(source.replace("body:", f"legalized: {legalized}\nnoPhis: {no_phis}\nbody:"))
+            out = self.root / f"{legalized}-{no_phis}"
+            run("gmir-native", "diff", left, right, "--forward", "--diff-only", "--output", out)
+            self.assertEqual(json.loads((out / "binding-0.json").read_bytes())["kind"], kind)
+            run("gmir-native", "replay", "--strict", "--evidence", out)
+
     def test_register_bank_selection(self):
         # Reduced from AMDGPU/GlobalISel/regbankselect-smin.mir.
         source = """--- |
