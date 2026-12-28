@@ -53,8 +53,18 @@ def unmerge():
     rows = run["functions"]
     assert len(rows) == 37
     assert rows["test_unmerge_s16_v6s16"]["reason"] == "unbound GPU register"
-    for lanes in (2, 4):
-        row = rows[f"test_unmerge_s16_v{lanes}s16"]
+    for bits in (8, 32):
+        row = rows[f"test_unmerge_v3s{bits}_v12s{bits}"]
+        assert row["scope"] == "Function" and row["status"] == "PROVED"
+        assert row["direction"] == "new_refines_old"
+        binding = json.loads((Path(name) / f"binding-{row['index']}.json").read_text())
+        assert len(binding["dag"]["outputs"]) == 12
+        for program in binding.get("effects", binding.get("programs")):
+            assert len({loc for _, loc in program["observations"]}) == 12
+    for lanes in (2, 4, 12):
+        group = "v3s16" if lanes == 12 else "s16"
+        row = rows[f"test_unmerge_{group}_v{lanes}s16"]
+        assert row["direction"] == "new_refines_old"
         assert row["scope"] == "Function" and row["status"] == "REFUTED"
         old, new = row["witness"][1]
         assert old == ["returns", "fallthrough", [None] + [0] * (lanes - 1)]

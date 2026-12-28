@@ -1570,7 +1570,10 @@ V bindGMIR(const Pair &p, const O &analysis, O &Location, StringRef Profile,
       // A read-modify-write can depend on both pairs of address words
       // plus the loaded value. Keep the poison case split bounded.
       unsigned Limit = s.Reads && s.FinalStore ? 5 : 4;
-      if (s.Vector && s.FinalStore && !s.LoadChoice)
+      // Returned extensions use planRule, which splits poison cases per
+      // output. A target-only choice still splits on every input at once.
+      if (s.Vector && ((s.FinalStore && !s.LoadChoice) ||
+                       obj(binding).getString("fixExtensions") == "return"))
         Limit = 16;
       if (s.PairedChoices)
         Limit = 32;
