@@ -232,7 +232,97 @@ static std::string packedMaskTerm(const O &Dag) {
   unsupportedRewrite("inconsistent packed conversion or word mask");
 }
 
+// Match the entire typed insert. A mask insert observes only the low bit
+// of the arbitrary extension. A slide inserts the two words in little-endian
+// order and never reads a temporary tail on the slide-up path.
+static std::string insertTerm(const O &Dag) {
+  const auto &Inputs = array(Dag, "inputs");
+  const auto &Nodes = array(Dag, "nodes");
+  unsigned Factor = num(Dag, "factor");
+  if (Nodes.empty() || arr(Nodes.front()).size() != 3 ||
+      arr(arr(Nodes.front())[2]).size() != 3 ||
+      (Inputs.size() != 2 && Inputs.size() != 3) || Inputs[0] != Inputs[1])
+    unsupportedRewrite("expected vector, element and index");
+  unsigned Width = integer(Inputs[0]);
+  const auto &Index = arr(arr(Nodes.front())[2])[2];
+  bool Variable = Inputs.size() == 3;
+  if (arr(Index).size() != 3 ||
+      (Variable ? Index != A{"in", 2, Inputs[2]} : arr(Index)[0] != "lit"))
+    unsupportedRewrite("expected an integer insert index");
+  unsigned XLEN = integer(Variable ? Inputs[2] : arr(Index)[1]);
+  if (XLEN != 32 && XLEN != 64)
+    unsupportedRewrite("expected a 32-bit or 64-bit insert index");
+  A Raw;
+  auto Op = [&](StringRef Code, unsigned N, unsigned W, A Args) {
+    auto Name = Code.str();
+    if (N)
+      Name += ":nxv" + std::to_string(N);
+    return appendScalar(Raw, Name, A{W}, Args);
+  };
+  auto Lit = [](unsigned W, unsigned Value) {
+    return V(A{"lit", W, hexBits(APInt(W, Value))});
+  };
+  V Vec = A{"in", 0, Width}, Element = A{"in", 1, Width};
+  auto Source =
+      Op("G_INSERT_VECTOR_ELT", Factor, Width, A{Vec, Element, Index});
+  auto Matches = [&](V Target) {
+    auto Expected = Canonical{Raw}.dag(Inputs, A{V(A{Source, Target})});
+    (*Expected.getAsObject())["model"] = "scalableInsert";
+    (*Expected.getAsObject())["factor"] = Factor;
+    return Expected == V(O(Dag));
+  };
+  if (Matches(Source))
+    return "@Legalizer.insertSelf";
+  if (Width == 1) {
+    auto Wide = Op("G_ZEXT", Factor, 8, A{Vec});
+    auto Byte = Op("G_ANYEXT", 0, 8, A{Element});
+    auto Insert = Op("G_INSERT_VECTOR_ELT", Factor, 8, A{Wide, Byte, Index});
+    auto Ones = Op("G_SPLAT_VECTOR", Factor, 8, A{Lit(8, 1)});
+    auto Low = Op("G_AND", Factor, 8, A{Insert, Ones});
+    auto Zero = Op("G_SPLAT_VECTOR", Factor, 8, A{Lit(8, 0)});
+    if (Matches(Op("G_ICMP:ne", Factor, 1, A{Low, Zero})))
+      return "@Legalizer.insertMask";
+  }
+  if (Width != 64 || XLEN != 32)
+    unsupportedRewrite("invalid scalable insert lowering");
+
+  unsigned Words = 2 * Factor;
+  auto Lo = appendScalar(Raw, "G_UNMERGE_VALUES", A{32, 32}, A{Element});
+  V Hi = Lo;
+  (*Hi.getAsArray())[2] = 1;
+  auto Bits = Op("G_BITCAST", Words, 32, A{Vec});
+  auto Two = Lit(32, 2);
+  bool Zero = Index == Lit(32, 0);
+  for (bool Active : {false, true}) {
+    auto Mask = [&](unsigned N, V Length) {
+      return Active ? Op("G_VMSET_VL", N, 1, A{Length})
+                    : Op("G_SPLAT_VECTOR", N, 1, A{Lit(1, 1)});
+    };
+    auto Both = Mask(Words, Two);
+    auto Tail = Op("G_IMPLICIT_DEF", Words, 32, {});
+    auto Down = [&](V Input, V Word) {
+      return Op("G_VSLIDE1DOWN_VL", Words, 32,
+                A{Active && !Zero ? Tail : Input, Input, Word, Both, Two});
+    };
+    auto Tmp = Op("G_BITCAST", Factor, 64, A{Down(Down(Bits, Lo), Hi)});
+    if (Zero && Matches(Tmp))
+      return "Legalizer.slideZero";
+    auto VL = Op("G_ADD", 0, 32, A{Index, Lit(32, 1)});
+    if (Active && !Variable) {
+      APInt Idx(32, *arr(Index)[2].getAsString(), 16);
+      VL = Lit(32, (Idx + 1).getZExtValue());
+    }
+    auto Up = Op("G_VSLIDEUP_VL", Factor, 64,
+                 A{Vec, Tmp, Index, Mask(Factor, VL), VL});
+    if (Matches(Up))
+      return "@Legalizer.slideRV32";
+  }
+  unsupportedRewrite("invalid RV32 insert lowering");
+}
+
 std::string closedRewriteTerm(const O &Dag) {
+  if (Dag.getString("model") == "scalableInsert")
+    return insertTerm(Dag);
   if (Dag.getString("model") == "readFirstUniform")
     return uniformLaneTerm(Dag);
   if (Dag.getString("model") == "packedMask")

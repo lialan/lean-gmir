@@ -16,6 +16,7 @@
 #include "llvm/CodeGen/MachineInstr.h"
 #include "llvm/IR/InstrTypes.h"
 #include "llvm/IR/IntrinsicsAMDGPU.h"
+#include "llvm/IR/IntrinsicsRISCV.h"
 #include "llvm/Support/Endian.h"
 
 namespace mir {
@@ -134,6 +135,7 @@ struct RewriteSide {
   std::set<StringRef> Unused;
   SmallVector<StringRef> Outputs, Returns;
   std::string Body;
+  bool InsertsElement = false;
 };
 
 struct Rewrite {
@@ -259,7 +261,9 @@ struct Rewrite {
       }
       auto [LHS, RHS] = Line.split('=');
       require(!RHS.empty(), "expected assignment or ret");
-      Frozen |= RHS.ltrim().take_until(llvm::isSpace) == "G_FREEZE";
+      auto Opcode = RHS.ltrim().take_until(llvm::isSpace);
+      Frozen |= Opcode == "G_FREEZE";
+      Part.InsertsElement |= Opcode == "G_INSERT_VECTOR_ELT";
       uses(RHS, Side, false);
       declarations(LHS, Side, false);
       Part.Body += ("    " + Line + "\n").str();
@@ -477,6 +481,19 @@ static std::string expandLiterals(StringRef Text,
       Body = (Head.drop_back(Orc.size()) +
               "G_INTRINSIC intrinsic(@llvm.riscv.orc.b),")
                  .str();
+    // The standalone slide aliases predate the target opcode for slide-up.
+    // Both preserve the tail. Slide-down uses the masked LLVM intrinsic.
+    auto Opcode = Head.split('=').second.trim();
+    bool Down = Opcode == "G_VSLIDE1DOWN_VL";
+    bool Up = Opcode == "G_VSLIDEUP_VL";
+    if (Down) {
+      require(Items.size() == 5, "invalid slide-down operands");
+      Body = (Head.split('=').first +
+              "= G_INTRINSIC intrinsic(@llvm.riscv.vslide1down.mask),")
+                 .str();
+    }
+    if (Up && Items.size() == 6 && Items.back().trim() == "i32 2")
+      Items.back() = "2";
     for (auto [I, Item] : llvm::enumerate(Items)) {
       Body += I ? ", " : " ";
       Item = Item.trim();
@@ -519,6 +536,10 @@ static std::string expandLiterals(StringRef Text,
       }
       Body += Name;
     }
+    if (Down)
+      Body += ", 0";
+    if (Up && Items.size() == 5)
+      Body += ", 2";
     Result += Body + "\n";
   }
   return Result;
@@ -1316,10 +1337,22 @@ static bool checksNaN(const A &Nodes, const A &Source, const V &Input) {
   return false;
 }
 
+// RISC-V uses untyped LLTs. Check the original integer spelling before
+// comparing with MIRParser's normalized type.
+static std::string integerLLT(StringRef Type) {
+  auto Element =
+      scalableFactor(Type) ? Type.rsplit(" x ").second.drop_back() : Type;
+  if (!Element.starts_with("s") && !Element.starts_with("i"))
+    unsupportedRewrite("expected integer insert operands");
+  return (Type.take_front(Element.data() - Type.data()) + "s" +
+          Element.drop_front() + (Element == Type ? "" : ">"))
+      .str();
+}
+
 static A lowerRewrite(const O &Function, const RewriteSide &Side,
                       ArrayRef<StringRef> Inputs, bool GFX1100, A &Nodes,
                       RewritePointers &Pointers, bool Frozen, bool BFloatResult,
-                      const A &Source) {
+                      const A &Source, bool Insert) {
   FrozenLanes LanesByChoice;
   unsigned MaxWidth = Frozen ? 1024 : 256;
   const auto &Regs = object(Function, "registers");
@@ -1347,8 +1380,9 @@ static A lowerRewrite(const O &Function, const RewriteSide &Side,
     for (const auto &Def : Defs) {
       StringRef Name = *Def.getAsString();
       auto It = Side.Types.find(Name);
-      require(It != Side.Types.end() &&
-                  object(Regs, Name).getString("type") == It->second,
+      auto Type = object(Regs, Name).getString("type");
+      require(It != Side.Types.end() && (Insert ? Type == integerLLT(It->second)
+                                                : Type == It->second),
               "rewrite definition type mismatch " + Name);
       HasPointerResult |= isPointer(It->second);
       Buffer |= It->second == "p8";
@@ -1358,8 +1392,9 @@ static A lowerRewrite(const O &Function, const RewriteSide &Side,
       Widths.push_back(Shape.Width);
     }
     const auto &Operands = array(MI, "operands");
+    bool Slide = Insert && (Op == "G_INTRINSIC" || Op == "G_VSLIDEUP_VL");
     bool HasImmediate =
-        Op == "G_IS_FPCLASS" || Op == "G_EXTRACT" || Op == "G_INSERT";
+        Slide || Op == "G_IS_FPCLASS" || Op == "G_EXTRACT" || Op == "G_INSERT";
     for (const auto &Operand : Operands) {
       const auto &MO = obj(Operand);
       if (auto Name = MO.getString("register")) {
@@ -1411,6 +1446,38 @@ static A lowerRewrite(const O &Function, const RewriteSide &Side,
       return Type == "bf16" || Type.ends_with(" x bf16>");
     };
     auto Out = Side.Types.at(*Defs.front().getAsString());
+    if (Insert && Op != "G_CONSTANT") {
+      // Keep cross-lane operations intact. The closed theorem checks all
+      // operand slots and scalable factors, including the word bitcasts.
+      if (num(MI, "flags") || (Defs.size() != 1 && Op != "G_UNMERGE_VALUES") ||
+          (Defs.size() > 1 && llvm::any_of(Defs, [&](const V &Def) {
+             return Side.Types.at(*Def.getAsString()) != Out;
+           })))
+        unsupportedRewrite("invalid insert flags or results");
+      auto Code = Op;
+      if (Op == "G_ICMP")
+        Code = scalarOp(MI);
+      if (Slide) {
+        bool Down = Op == "G_INTRINSIC";
+        if (Operands.size() != (Down ? 8u : 7u) ||
+            obj(Operands.back()).getString("imm") != (Down ? "0" : "2") ||
+            num(obj(Operands.back()), "targetFlags") ||
+            (Down && obj(Operands[1]).getInteger("intrinsicID") !=
+                         Intrinsic::riscv_vslide1down_mask))
+          unsupportedRewrite("invalid slide intrinsic or policy");
+        if (Down)
+          Code = "G_VSLIDE1DOWN_VL";
+      }
+      if (auto N = scalableFactor(Out))
+        Code += ":nxv" + utostr(N);
+      for (auto [Slot, Def] : llvm::enumerate(Defs))
+        require(
+            Values.emplace(*Def.getAsString(), A{V(A{"n", Nodes.size(), Slot})})
+                .second,
+            "duplicate insert definition");
+      Nodes.push_back(A{Code, std::move(Widths), std::move(Args)});
+      continue;
+    }
     if (scalableFactor(Out) || llvm::any_of(ArgTypes, scalableFactor)) {
       // A scalar select condition is shared. No instruction may read
       // another lane or collapse a vector to a scalar.
@@ -2097,12 +2164,14 @@ O bindRewrite(const Options &Opt, StringRef Text, bool Reverse) {
   if (Rule.Frozen && (!Rule.Conditions.empty() || !Rule.Target.empty()))
     unsupportedRewrite("guarded or target-dependent freeze");
   unsigned MaxWidth = Rule.Frozen ? 1024 : 256;
+  bool Insert = scalableFactor(Rule.Sides[0].Outputs.front()) &&
+                Rule.Sides[0].InsertsElement;
   unsigned Factor = 0;
   bool Fixed = false;
   for (const auto &Side : Rule.Sides)
     for (auto [Name, Type] : Side.Types) {
       if (auto N = scalableFactor(Type)) {
-        if (Factor && Factor != N)
+        if (!Insert && Factor && Factor != N)
           unsupportedRewrite("mixed scalable factors");
         Factor = N;
       } else if (Type.starts_with("<"))
@@ -2174,9 +2243,27 @@ O bindRewrite(const Options &Opt, StringRef Text, bool Reverse) {
   }
   auto Path = Opt.tmp / "sides";
   bool AMD = GFX1100 || StringRef(Expanded).contains("G_AMDGPU_");
-  for (auto &Side : Rule.Sides)
-    materializeIndices(Side, Rule.IndexNames, AMD ? "i32" : "i64", MaxWidth);
-  if (AMD)
+  if (!Insert)
+    for (auto &Side : Rule.Sides)
+      materializeIndices(Side, Rule.IndexNames, AMD ? "i32" : "i64", MaxWidth);
+  if (Insert) {
+    const auto &Source = Rule.Sides[0];
+    Factor = scalableFactor(Source.Outputs.front());
+    if (Reverse || !Rule.Conditions.empty() || Source.Outputs.size() != 1 ||
+        (Rule.Inputs.size() != 2 && Rule.Inputs.size() != 3) ||
+        scalableFactor(Source.Types.at(Rule.Inputs[0])) != Factor ||
+        llvm::any_of(ArrayRef(Rule.Inputs).drop_front(), [&](StringRef Name) {
+          return scalableFactor(Source.Types.at(Name));
+        }))
+      unsupportedRewrite("expected a forward scalable insert");
+    bool Wide = llvm::any_of(Source.Types, [&](const auto &Item) {
+      return Item.first != Rule.Inputs[1] &&
+             (Item.second == "i64" || Item.second == "s64");
+    });
+    importRewrite(Opt, Rule,
+                  {Wide ? "-mtriple=riscv64" : "-mtriple=riscv32", "-mattr=+v"},
+                  Path);
+  } else if (AMD)
     importRewrite(Opt, Rule, {"-mtriple=amdgcn-amd-amdhsa", "-mcpu=gfx1100"},
                   Path);
   else
@@ -2196,9 +2283,9 @@ O bindRewrite(const Options &Opt, StringRef Text, bool Reverse) {
       require(StringRef(Layout).contains(("-" + BufferLayout + "-").str()),
               "unexpected LLVM buffer layout");
     }
-    Results[I] =
-        lowerRewrite(obj(Side), Rule.Sides[I], Rule.Inputs, GFX1100, Nodes,
-                     Pointers, Rule.Frozen, BFloatResult, Results[Reverse]);
+    Results[I] = lowerRewrite(obj(Side), Rule.Sides[I], Rule.Inputs, GFX1100,
+                              Nodes, Pointers, Rule.Frozen, BFloatResult,
+                              Results[Reverse], Insert);
   }
   require(Rest.empty(), "unexpected rewrite side");
   Pointers.bind(Nodes, Inputs, Names, Widths, Rule);
@@ -2226,6 +2313,19 @@ O bindRewrite(const Options &Opt, StringRef Text, bool Reverse) {
   require(array(obj(Dag), "nodes").size() <= 64, "rewrite node limit");
   (*Dag.getAsObject())["guard"] = std::move(Guard);
   O Binding{{"dag", std::move(Dag)}, {"inputs", std::move(Names)}};
+  if (Insert) {
+    if (Graph.seen.size() != Nodes.size())
+      unsupportedRewrite("unused insert operation");
+    auto &Closed = *Binding.getObject("dag");
+    Closed["model"] = "scalableInsert";
+    Closed["factor"] = Factor;
+    auto Term = closedRewriteTerm(Closed);
+    O Layout{{"inputs", std::move(Inputs)}, {"outputs", std::move(Outputs)}};
+    if (Term == "@Legalizer.slideRV32")
+      Layout["laneCountLessThan"] = "2^32";
+    Binding["layout"] = std::move(Layout);
+    return Binding;
+  }
   bool Lane = false, Packed = false;
   for (const auto &Node : Nodes) {
     auto Code = *arr(Node)[0].getAsString();
