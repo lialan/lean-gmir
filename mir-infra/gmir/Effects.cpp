@@ -517,6 +517,9 @@ theorem verified : ChoiceValid (before.map ChoiceInst.det) afterSites ins outs :
     if (llvm::any_of(Before,
                      [](const V &MI) { return arr(MI)[3] == "G_FCOPYSIGN"; }))
       emitSignBits(S);
+    else if (llvm::any_of(Before,
+                          [](const V &MI) { return arr(MI)[3] == "G_AND"; }))
+      emitWordProof(S, object(Binding, "dag"), array(obj(Streams[1]), "insts"));
     S << R"(theorem programVerified : beforeP.Refines afterP :=
   ChoiceProgram.refines_of_blocks (fun _ => {}) (by decide +kernel)
     (.cons (.mk (ChoicesSim.region (D':=post) verified (by decide +kernel)) (by decide +kernel)) (.nil 1))

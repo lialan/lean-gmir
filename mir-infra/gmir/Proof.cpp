@@ -9,7 +9,7 @@ static constexpr StringLiteral ScalarProof =
 // A mask of contiguous ones can be printed as two width changes. The
 // expression is a hint only. Lean proves every concrete mask identity and
 // checks extensional equality on both halves of a 64-bit merge.
-static bool wordProof(raw_ostream &s, const O &dag) {
+bool emitWordProof(raw_ostream &S, const O &Dag, const A &Target) {
   std::set<std::pair<unsigned, std::string>> masks;
   bool merge = false, extract = false, Bitwise = false, ShiftLeft = false;
   bool UnsignedMin = false, UnsignedLess = false, ArithmeticShift = false;
@@ -29,26 +29,36 @@ static bool wordProof(raw_ostream &s, const O &dag) {
     }
     return true;
   };
-  for (auto &node : array(dag, "nodes")) {
-    auto &n = arr(node);
-    UnsignedMin |= n[0] == "G_UMIN";
-    UnsignedLess |= n[0] == "G_ICMP:ult";
-    Bitwise |= n[0] == "G_AND" || n[0] == "G_OR" || n[0] == "G_XOR";
-    ArithmeticShift |= n[0] == "G_ASHR";
-    ShiftLeft |= n[0] == "G_SHL";
-    merge |= n[0] == "G_MERGE_VALUES";
-    extract |= n[0] == "G_UBFX" || n[0] == "G_SBFX";
-    if (!collect(arr(n[2])))
+  for (auto &Node : array(Dag, "nodes")) {
+    auto &Inst = arr(Node);
+    UnsignedMin |= Inst[0] == "G_UMIN";
+    UnsignedLess |= Inst[0] == "G_ICMP:ult";
+    Bitwise |= Inst[0] == "G_AND" || Inst[0] == "G_OR" || Inst[0] == "G_XOR";
+    ArithmeticShift |= Inst[0] == "G_ASHR";
+    ShiftLeft |= Inst[0] == "G_SHL";
+    merge |= Inst[0] == "G_MERGE_VALUES";
+    extract |= Inst[0] == "G_UBFX" || Inst[0] == "G_SBFX";
+    if (!collect(arr(Inst[2])))
       return false;
   }
-  for (auto &pair : array(dag, "outputs"))
-    if (!collect(arr(pair)))
+  for (auto &Pair : array(Dag, "outputs"))
+    if (!collect(arr(Pair)))
       return false;
+  // The target program keeps every ANYEXT coin. Its high mask only
+  // appears after unfolding the choice semantics in Lean.
+  for (const auto &Item : Target) {
+    const auto &MI = arr(Item);
+    if (MI[3] != "G_ANYEXT")
+      continue;
+    unsigned W = integer(MI[1]), Src = integer(arr(arr(MI[4])[0])[1]);
+    if (Src < W)
+      masks.emplace(W, toString(APInt::getHighBitsSet(W, W - Src), 16, false));
+  }
   // Simplification can push a final truncation through an AND, changing
   // the width of a constant mask before bit extensionality.
   if (merge) {
     auto Original = masks;
-    for (const auto &Node : array(dag, "nodes")) {
+    for (const auto &Node : array(Dag, "nodes")) {
       if (arr(Node)[0] != "G_TRUNC")
         continue;
       unsigned W = integer(arr(arr(Node)[1])[0]);
@@ -59,12 +69,12 @@ static bool wordProof(raw_ostream &s, const O &dag) {
     }
   }
   if (UnsignedLess && !Bitwise)
-    s << R"(  all_goals try
+    S << R"(  all_goals try
     split <;> simp_all [BitVec.ult, BitVec.toNat_setWidth, BitVec.reduceToNat] <;> omega
     done
 )";
   if (UnsignedMin && !Bitwise)
-    s << R"(  all_goals try
+    S << R"(  all_goals try
     simp only [BitVec.ult, decide_eq_false_iff_not, BitVec.toNat_setWidth, BitVec.reduceToNat]
     intro h
     apply BitVec.eq_of_toNat_eq
@@ -73,7 +83,7 @@ static bool wordProof(raw_ostream &s, const O &dag) {
     done
 )";
   if (ShiftLeft && ArithmeticShift && !merge && !extract && !Bitwise)
-    s << R"(  all_goals try
+    S << R"(  all_goals try
     apply BitVec.eq_of_getLsbD_eq
     intro i hi
     simp only [BitVec.getLsbD_sshiftRight, BitVec.getLsbD_signExtend,
@@ -85,12 +95,12 @@ static bool wordProof(raw_ostream &s, const O &dag) {
     if (!Bitwise || masks.empty())
       return false;
     // Preserve the scalar proofs before splitting a remaining mask equality.
-    s << "  all_goals try\n    " << ScalarProof << "\n    done\n";
+    S << "  all_goals try\n    " << ScalarProof << "\n    done\n";
   }
   if (UnsignedMin && Bitwise) {
     // A low mask is reduction modulo a power of two. Keep both orders
     // of the unsigned comparison so Lean can check the boundary case.
-    s << R"(  all_goals try
+    S << R"(  all_goals try
     apply BitVec.eq_of_toNat_eq
     simp only [BitVec.toNat_and, apply_ite BitVec.toNat, BitVec.ult, BitVec.reduceToNat]
     simp only [decide_eq_true_eq, Nat.and_two_pow_sub_one_eq_mod)";
@@ -98,19 +108,19 @@ static bool wordProof(raw_ostream &s, const O &dag) {
     for (auto &[Width, Bits] : masks) {
       APInt Mask(Width, Bits, 16);
       if (Mask.isMask() && Seen.insert(Mask.getZExtValue()).second)
-        s << ", show " << Mask.getZExtValue() << " = 2^" << Mask.popcount()
+        S << ", show " << Mask.getZExtValue() << " = 2^" << Mask.popcount()
           << " - 1 by decide";
     }
-    s << "]\n    split <;> (try split) <;> omega\n    done\n";
+    S << "]\n    split <;> (try split) <;> omega\n    done\n";
   }
   if (extract)
-    s << "  all_goals simp [bitField]\n";
+    S << "  all_goals simp [bitField]\n";
   // Compare widened additions at a common width before inspecting bits.
-  if (llvm::any_of(array(dag, "nodes"),
+  if (llvm::any_of(array(Dag, "nodes"),
                    [](const V &Node) { return arr(Node)[0] == "G_ADD"; }))
-    s << "  all_goals try simp (disch := decide) only [← "
+    S << "  all_goals try simp (disch := decide) only [← "
          "BitVec.setWidth_add]\n";
-  s << R"(  all_goals
+  S << R"(  all_goals
     apply BitVec.eq_of_getLsbD_eq
     intro i hi
     simp only [)";
@@ -123,46 +133,46 @@ static bool wordProof(raw_ostream &s, const O &dag) {
     auto end = start + len;
     splits.insert(start);
     splits.insert(end);
-    s << "show (0x" << bits << "#" << w << ") = (";
+    S << "show (0x" << bits << "#" << w << ") = (";
     if (start)
-      s << "~~~((BitVec.allOnes " << start << ").setWidth " << end << ")";
+      S << "~~~((BitVec.allOnes " << start << ").setWidth " << end << ")";
     else
-      s << "BitVec.allOnes " << end;
-    s << ").setWidth " << w << " by decide,\n      ";
+      S << "BitVec.allOnes " << end;
+    S << ").setWidth " << w << " by decide,\n      ";
   }
   if (extract || ArithmeticShift)
-    s << "BitVec.getLsbD_sshiftRight, BitVec.getLsbD_signExtend, "
+    S << "BitVec.getLsbD_sshiftRight, BitVec.getLsbD_signExtend, "
          "BitVec.msb_eq_getLsbD_last, ";
-  s << R"(BitVec.getLsbD_and, BitVec.getLsbD_or, BitVec.getLsbD_shiftLeft,
+  S << R"(BitVec.getLsbD_and, BitVec.getLsbD_or, BitVec.getLsbD_shiftLeft,
       BitVec.getLsbD_not, BitVec.getLsbD_setWidth, BitVec.getLsbD_allOnes,
       BitVec.getLsbD_xor, BitVec.getLsbD_zero, hi,
       BitVec.getLsbD_extractLsb', BitVec.getLsbD_ushiftRight]
 )";
   if (!merge || extract) {
-    s << "    grind\n";
+    S << "    grind\n";
     return true;
   }
-  if (hasPackedOutputs(dag) && referencedInputs(dag).size() > 4) {
-    s << R"(    try simp only [Nat.sub_sub, Nat.reduceAdd, decide_true, Bool.true_and]
+  if (hasPackedOutputs(Dag) && referencedInputs(Dag).size() > 4) {
+    S << R"(    try simp only [Nat.sub_sub, Nat.reduceAdd, decide_true, Bool.true_and]
     grind (branches := 32)
 )";
     return true;
   }
   if (ShiftLeft || ArithmeticShift)
-    s << "    try grind\n  all_goals\n";
-  s << R"(    by_cases low : i < 32
+    S << "    try grind\n  all_goals\n";
+  S << R"(    by_cases low : i < 32
     · simp [hi, low, show ¬32 ≤ i by omega, show 32+i < 64 by omega, show ¬32+i < 32 by omega)";
   for (auto k : splits)
     if (k > 32)
-      s << ", show i < " << k << " by omega";
-  s << R"(]
+      S << ", show i < " << k << " by omega";
+  S << R"(]
     · first | exact False.elim (low hi) | simp [hi, low, show 32 ≤ i by omega, show i - 32 < 32 by omega,
         show i - 32 < 64 by omega, show 32 + (i-32) = i by omega)";
   for (auto k : splits)
     if (k > 0 && k < 32)
-      s << ", show ¬i < " << k << " by omega, show (i-32 < " << k << ") ↔ (i < "
+      S << ", show ¬i < " << k << " by omega, show (i-32 < " << k << ") ↔ (i < "
         << 32 + k << ") by omega";
-  s << "]\n";
+  S << "]\n";
   return true;
 }
 // Normalize powers of two only when the source execution conditions
@@ -488,7 +498,7 @@ void emitValid(raw_ostream &S, const O &Dag, bool Coins) {
 )";
   if (CopySign)
     emitSignBits(S);
-  else if (!wordProof(S, Dag))
+  else if (!emitWordProof(S, Dag))
     S << "  all_goals " << ScalarProof << "\n";
 }
 // Check the actual instructions emitted for each context read, including

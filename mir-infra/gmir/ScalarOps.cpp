@@ -61,6 +61,21 @@ V appendScalar(A &nodes, StringRef tagged, const A &widths, const A &args) {
     nodes.push_back(A{code.str(), std::move(ws), std::move(values)});
     return A{"n", i, slot};
   };
+  // The pointer profile has a full-width index. Use the mask's local
+  // width at both the region cut and the whole-function boundary.
+  if (op == "G_PTRMASK") {
+    require(widths.size() == 1 && args.size() == 2, "invalid pointer mask");
+    const auto &Mask = arr(args[1]);
+    unsigned W = integer(widths[0]);
+    unsigned M =
+        Mask[0] == "n"
+            ? integer(arr(arr(nodes[integer(Mask[1])])[1])[integer(Mask[2])])
+            : integer(Mask[Mask[0] == "in" ? 2 : 1]);
+    V Bits = args[1];
+    if (M != W)
+      Bits = push(M < W ? "G_ZEXT" : "G_TRUNC", A{W}, A{Bits});
+    return push("G_AND", A{W}, A{args[0], Bits});
+  }
   if (op == "G_AMDGPU_SMIN3" || op == "G_AMDGPU_UMIN3" ||
       op == "G_AMDGPU_SMAX3" || op == "G_AMDGPU_UMAX3") {
     require(args.size() == 3 && widths.size() == 1,

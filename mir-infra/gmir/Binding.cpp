@@ -245,6 +245,7 @@ struct Scalar {
     std::map<unsigned, IntegerShape> Shapes;
     std::map<unsigned, StringRef> Banks;
     std::map<unsigned, unsigned> pointers;
+    std::set<unsigned> FullIndexPointers, IntegerMasks;
     bool PointerBits = !memory && snapshotVersion(f) >= 10;
     std::set<unsigned> ScalarBooleans, EntryCopies, IEEERegisters;
     // The MMO offset describes provenance, not an addition to the address
@@ -292,6 +293,13 @@ struct Scalar {
         }
         auto r = num(o, "vreg");
         pointers.emplace(r, AS);
+        // The pinned AMDGPU layout omits the optional fields when
+        // the index is as wide as the address. Require the exact entry.
+        std::string Bits = std::to_string(PtrWidth);
+        auto Entry = "-p" + (AS ? std::to_string(AS) : "") + ":" + Bits + ":" +
+                     Bits + "-";
+        if (PointerBits && Ptr && StringRef(str(f, "layout")).contains(Entry))
+          FullIndexPointers.insert(r);
         unsigned Count = Ptr && Ptr->get("lanes") ? num(*Ptr, "lanes") : 1;
         if (Count != 1) {
           if (memory || Wave || Group || Workitem || Count > 64)
@@ -324,6 +332,9 @@ struct Scalar {
           return fail("unsupported vector profile");
         Vector = true;
       }
+      if (Shape.Count == 1 &&
+          (Element.starts_with("s") || Element.starts_with("i")))
+        IntegerMasks.insert(num(o, "vreg"));
       Shapes.emplace(num(o, "vreg"), Shape);
       width[num(o, "vreg")] = Shape.Width;
       if (auto Bank = o.getString("bank"))
@@ -430,7 +441,7 @@ struct Scalar {
                (split && j == DefCount && o.get("vreg") &&
                 Shapes.at(num(o, "vreg")).Count == 1) ||
                n.op == "G_BUILD_VECTOR" || n.op == "G_CONCAT_VECTORS" ||
-               n.op == "G_PTRTOINT");
+               n.op == "G_PTRTOINT" || n.op == "G_PTRMASK");
           if (!memory && !RawPointer && o.get("vreg") &&
               pointers.count(num(o, "vreg"))) {
             if (a.size() != 2 || (n.op != "COPY" && n.op != "G_BITCAST"))
@@ -930,6 +941,16 @@ struct Scalar {
                                                           A{w}, A{V(Value)}));
         }
         ref = A{"lanes", std::move(Lanes)};
+      } else if (n.op == "G_PTRMASK") {
+        if (a.size() != 3 || !x.get("vreg") || !obj(a[2]).get("vreg"))
+          return fail("pointer mask operands");
+        unsigned Ptr = num(x, "vreg"), Mask = num(obj(a[2]), "vreg");
+        if (Count != 1 || Shapes.at(Ptr).Count != 1 ||
+            !FullIndexPointers.count(d) || !FullIndexPointers.count(Ptr) ||
+            !SameElementType(Ptr) || !IntegerMasks.count(Mask) ||
+            !values.count(Ptr) || !values.count(Mask))
+          return fail("pointer mask types or layout");
+        ref = appendScalar(nodes, op, A{w}, A{values.at(Ptr), values.at(Mask)});
       } else if (n.op == "G_BITCAST" || n.op == "G_PTRTOINT") {
         auto Src = x.getInteger("vreg");
         if (a.size() != 2 || !Src || !values.count(*Src) ||

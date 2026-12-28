@@ -206,6 +206,20 @@ V program(const Graph &g, const std::map<std::string, unsigned> &entry,
     bool Output = d.get("phys") != nullptr;
     auto Reg = num(Output ? obj(ops[1]) : d, "vreg");
     auto Shape = Shapes.at(Reg);
+    if (g.nodes[i].op == "G_PTRMASK") {
+      unsigned Ptr = num(obj(ops[1]), "vreg"), Mask = num(obj(ops[2]), "vreg");
+      unsigned W = Shape.Width, M = width.at(Mask);
+      unsigned Bits = reg.at(Mask);
+      if (M != W) {
+        Bits = insts.size();
+        insts.push_back(A{i, W, Bits, M < W ? "G_ZEXT" : "G_TRUNC",
+                          A{V(A{"read", M, reg.at(Mask)})}});
+      }
+      reg.emplace(Reg, insts.size());
+      insts.push_back(A{i, W, insts.size(), "G_AND",
+                        A{A{"read", W, reg.at(Ptr)}, A{"read", W, Bits}}});
+      continue;
+    }
     if (g.nodes[i].op == "G_SHUFFLE_VECTOR") {
       unsigned Left = num(obj(ops[1]), "vreg"),
                Right = num(obj(ops[2]), "vreg");
