@@ -73,7 +73,7 @@ def check_expectation():
 def check_models():
     files = [root / f"examples/{name}.mir" for name in ("bfm", "umov")]
     umov = files[1].read_text()
-    wrong = Path("wrong-lane.mir")
+    wrong = Path("wrong-umov-lane.mir")
     wrong.write_text(umov.replace("UMOVvi8 %13, 1", "UMOVvi8 %13, 2"))
     # Both low bytes match. A single ANYEXT cannot choose both the original
     # high bytes of W0 and the zeros introduced by UMOV.
