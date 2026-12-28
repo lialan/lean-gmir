@@ -21,14 +21,14 @@ function sample(broken) {
     b.hidden = false;
     b.setAttribute('aria-pressed', String((b.dataset.sample === 'mutant') === broken));
   }
-  one('#operand').textContent = broken ? '%1' : '%6';
+  one('#operand').textContent = broken ? '127' : '255';
   one('#verdict').classList.toggle('bad', broken);
-  one('#verdict').textContent = broken ? '× REFUTED' : '✓ PROVED';
+  one('#verdict').textContent = broken ? local('× Counterexample', '× 反例') : '✓ PROVED · Function';
   one('#explain').textContent = broken
-    ? local('At %0 = 100 and %1 = 64, the return value changes from 100 to 36.',
-            '当 %0 = 100、%1 = 64 时，返回值从 100 变成了 36。')
-    : local('Both PHI inputs already fit in six bits. The last mask is redundant.',
-            'PHI 两条入边的值都已限制在低六位，最后的掩码可以去掉。');
+    ? local('With inputs 127 and 1, the original returns 128. Masking with 127 returns 0. This is a simulated edit.',
+            '输入 127 和 1 时，原程序返回 128。将掩码改成 127 后返回 0。这是模拟的改动。')
+    : local('Forward refinement holds. The low eight bits of the wide sum match the original byte addition.',
+            '正向精化成立。32 位加法结果的低八位与原来的 8 位加法结果一致。');
 }
 
 function evaluateBranch() {

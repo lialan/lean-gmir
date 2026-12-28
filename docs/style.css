@@ -173,6 +173,7 @@ output.bad { color:#b73340 }
 @media(max-width:445px) {
   nav { display:grid; grid-template-columns:repeat(3,1fr); gap:0 }
   nav a { justify-content:center; padding:5px 0 }
-  .listing { font-size:11px }
+  .listing { font-size:clamp(11px,3.35vw,14px) }
+  .listing code>span { padding-right:8px }
 }
 .doc h3 { margin:32px 0 12px; font-size:22px; letter-spacing:-.015em }
