@@ -1317,7 +1317,14 @@ class NativeBatch(unittest.TestCase):
             self.assertEqual(row["forwardStatus"], "PROVED", row)
             self.assertEqual(row["reverse"]["status"], "PROVED")
             self.assertEqual(row["scope"], "Function")
-            self.assertTrue(row["structural"]["gaps"])
+            # Only the unused COPY disappears. Both physical inputs still
+            # belong to the function contract, including the 64-bit tuple.
+            self.assertEqual(row["structural"], {"regions": 0, "ports": 0, "gaps": []})
+            machine = json.loads((out / "machine.json").read_text())
+            analysis = machine["pairs"][row["index"]]["analysis"]
+            self.assertEqual(analysis["old"]["owner"], ["unused", "context", "context"])
+            self.assertEqual(analysis["new"]["owner"], ["context", "context"])
+            self.assertEqual(rows["missing"]["reason"], "unbound GPU register")
             task = json.loads((out / f"binding-{row['index']}.json").read_text())
             self.assertEqual(task["entry"], [["VGPR0", 0], ["VGPR2_VGPR3", 1]])
             self.assertEqual(task["dag"]["inputs"], [32, 64])
