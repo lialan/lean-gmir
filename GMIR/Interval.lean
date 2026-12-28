@@ -539,6 +539,7 @@ theorem Expr.span_sound {r : (w i : Nat) → ValueSpan} {e : Env} (h : ∀ w i, 
         · exact fieldSpan_has (by omega) g
         · cases g
   | _, .within .. | _, .mulLow .. | _, .maskedField .. | _, .classMask ..
+  | _, .frexpMant .. | _, .frexpExp .. | _, .ldexp ..
   | _, .fraction .. | _, .exponent .. | _, .scaledNibble .. | _, .orc .. | _, .rotateBy ..
   | _, .shlSat .. | _, .cmp3 .. | _, .fpSign ..
   | _, .copySign .. | _, .fpClass .. | _, .truth .. | _, .fcmp .. | _, .fpResize .. | _, .fromFPSat ..

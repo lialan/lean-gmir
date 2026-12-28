@@ -28,7 +28,7 @@ run_cmd do
                  ``paddedMask, ``bufferMask, ``bufferIndexMask, ``fullBitField, ``zeroMaskedField,
                  ``BFloat.arithmetic, ``BFloat.unguarded, ``BFloat.convert32, ``BFloat.convert64,
                  ``AArch64.sqaddCopies, ``AArch64.volatileSplit, ``AArch64.roundArithmetic, ``AArch64.roundBinary,
-                 ``FloatingFold.frexpResize, ``FloatingFold.extendScale,
+                 ``FloatingFold.frexpChoice, ``FloatingFold.frexpResize, ``FloatingFold.extendScale,
                  ``Legalizer.countedExit, ``Legalizer.countedMask, ``Legalizer.countedDivergence,
                  ``Legalizer.readAnyLane, ``Legalizer.readFirstUniform, ``Legalizer.divergentReads,
                  ``AArch64.volatileResult, ``AArch64.neonCopies,

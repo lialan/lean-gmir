@@ -532,6 +532,7 @@ theorem Expr.weave_sound {up : Bool} {look : Nat → Nat → Option Weave} {s t 
     rw [Expr.eval]
     exact (Expr.weave_sound ok a g eg).slice w (k * w)
   | _, .requireBit .., _, h | _, .within .., _, h | _, .mulLow .., _, h | _, .maskedField .., _, h
+  | _, .frexpMant .., _, h | _, .frexpExp .., _, h | _, .ldexp .., _, h
   | _, .classMask .., _, h | _, .fraction .., _, h | _, .exponent .., _, h | _, .scaledNibble .., _, h
   | _, .orc .., _, h | _, .division .., _, h | _, .rotateBy .., _, h | _, .shlSat .., _, h | _, .cmp3 .., _, h
   | _, .fpSign .., _, h | _, .copySign .., _, h | _, .fpClass .., _, h | _, .truth .., _, h | _, .fcmp .., _, h | _, .fpResize .., _, h

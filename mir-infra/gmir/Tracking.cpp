@@ -1379,7 +1379,17 @@ static A lowerRewrite(const O &Function, const RewriteSide &Side,
       };
       bool FP =
           StringRef(Op).starts_with("G_F") && Op != "G_FSHL" && Op != "G_FSHR";
-      if (FP || Op == "G_IS_FPCLASS")
+      if (Op == "G_FLDEXP" || Op == "G_FFREXP") {
+        bool Split = Op == "G_FFREXP";
+        require(ArgTypes.size() == (Split ? 1 : 2) &&
+                    Defs.size() == (Split ? 2 : 1),
+                "invalid floating scale arity");
+        CheckFormat(ArgTypes.front());
+        auto Exponent =
+            Split ? Side.Types.at(*Defs[1].getAsString()) : ArgTypes[1];
+        require(Exponent.starts_with("i") || Exponent.starts_with("s"),
+                "expected integer exponent");
+      } else if (FP || Op == "G_IS_FPCLASS")
         for (auto Type : ArgTypes)
           CheckFormat(Type);
       if ((FP && !StringRef(Op).starts_with("G_FPTO") && Op != "G_FCMP") ||
@@ -1417,6 +1427,11 @@ static void bindConversionChoices(O &Binding, const A &Nodes, const A &Roots) {
     const auto &Node = arr(Raw);
     if (Node[0] == "G_SITOFP" || Node[0] == "G_UITOFP")
       NeverNaN.insert(I);
+    // Even infinity has an unspecified frexp exponent.
+    if (Node[0] == "G_FFREXP") {
+      Choices.insert(I);
+      continue;
+    }
     if (Node[0] != "G_FPEXT" && Node[0] != "G_FPTRUNC")
       continue;
     const auto &Args = arr(Node[2]);
@@ -1454,17 +1469,43 @@ static void bindConversionChoices(O &Binding, const A &Nodes, const A &Roots) {
     return Sites;
   };
   std::map<unsigned, unsigned> Partners;
+  A Resizes;
   std::set<std::pair<unsigned, unsigned>> Matched;
   auto Match = [&](auto &&Self, const V &Old, const V &New) -> bool {
     const auto &L = arr(Old), &R = arr(New);
     if (L[0] != "n" || R[0] != "n")
       return Old == New;
     unsigned I = integer(L[1]), J = integer(R[1]);
+    const auto &Left = arr(Nodes[I]), &Right = arr(Nodes[J]);
+    // Bind both projections to one target site before interning. For an
+    // unspecified exponent choose the resized target bits at the source.
+    if (Left[0] == "G_FFREXP") {
+      bool Cast = Right[0] == "G_TRUNC" || Right[0] == "G_SEXT";
+      if (Cast && (arr(Right[2]).size() != 1 || arr(Right[1]).size() != 1))
+        return false;
+      const auto &Ref = Cast ? arr(arr(Right[2])[0]) : R;
+      if (Ref[0] != "n" || L[2] != Ref[2] || (Cast && L[2] != 1))
+        return false;
+      unsigned Site = integer(Ref[1]);
+      const auto &Split = arr(Nodes[Site]);
+      if (Split[0] != Left[0] || arr(Left[1])[0] != arr(Split[1])[0] ||
+          Partners.emplace(I, Site).first->second != Site)
+        return false;
+      unsigned Dst = integer(arr(Left[1])[1]), Mid = integer(arr(Split[1])[1]);
+      if (Cast) {
+        if ((Mid != 16 && Mid != 32) || integer(arr(Right[1])[0]) != Dst ||
+            (Right[0] == "G_TRUNC" ? Dst >= Mid : Dst <= Mid))
+          return false;
+        Resizes.push_back(A{arr(Left[1])[0], Mid, Dst});
+      } else if (L[2] == 1 && Mid != Dst)
+        return false;
+      return !Matched.emplace(I, Site).second ||
+             Self(Self, arr(Left[2])[0], arr(Split[2])[0]);
+    }
     if (L[2] != R[2])
       return false;
     if (!Matched.emplace(I, J).second)
       return true;
-    const auto &Left = arr(Nodes[I]), &Right = arr(Nodes[J]);
     if (Left[0] != Right[0] || Left[1] != Right[1] ||
         arr(Left[2]).size() != arr(Right[2]).size())
       return false;
@@ -1478,7 +1519,7 @@ static void bindConversionChoices(O &Binding, const A &Nodes, const A &Roots) {
 
   bool Covered = true;
   std::set<unsigned> FixedOutputs;
-  A Probes, Groups;
+  A Probes, Groups, Finite;
   std::map<unsigned, unsigned> Indices;
   for (const auto &Pair : Roots) {
     const auto &Old = arr(Pair)[0], &New = arr(Pair)[1];
@@ -1494,6 +1535,8 @@ static void bindConversionChoices(O &Binding, const A &Nodes, const A &Roots) {
       auto [It, Fresh] = Indices.emplace(I, Probes.size());
       if (Fresh) {
         const auto &Arg = arr(arr(Nodes[I])[2])[0];
+        if (arr(Nodes[I])[0] == "G_FFREXP")
+          Finite.push_back(Probes.size());
         Probes.push_back(A{Arg, Arg});
       }
       Group.push_back(It->second);
@@ -1503,6 +1546,10 @@ static void bindConversionChoices(O &Binding, const A &Nodes, const A &Roots) {
   if (!Covered ||
       llvm::any_of(FixedOutputs, [&](unsigned I) { return Partners.count(I); }))
     Binding["unmatchedNaN"] = true;
+  if (!Resizes.empty())
+    Binding["frexpResizes"] = std::move(Resizes);
+  if (!Finite.empty())
+    Binding["finiteOperands"] = std::move(Finite);
   if (Probes.empty())
     return;
   const auto &Dag = object(Binding, "dag");

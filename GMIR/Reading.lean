@@ -63,6 +63,7 @@ theorem Expr.flagInduction {P : {w : Nat} → Expr w → Prop} (flag : ∀ {w : 
     (other : ∀ {w : Nat} (x : Expr w), (∀ c a, x ≠ .requireBit c a) → P x) : {w : Nat} → (x : Expr w) → P x
   | _, .requireBit c a => flag c a (Expr.flagInduction flag other a)
   | _, .input _ | _, .lit _ | _, .within .. | _, .bin .. | _, .mulLow .. | _, .maskedField .. | _, .classMask ..
+  | _, .frexpMant .. | _, .frexpExp .. | _, .ldexp ..
   | _, .fraction .. | _, .exponent .. | _, .scaledNibble .. | _, .orc .. | _, .division .. | _, .rotateBy ..
   | _, .shlSat .. | _, .cmp3 .. | _, .shl .. | _, .lshr .. | _, .ashr .. | _, .fpSign ..
   | _, .copySign .. | _, .fpClass .. | _, .truth .. | _, .fcmp .. | _, .fpResize .. | _, .fromFPSat ..

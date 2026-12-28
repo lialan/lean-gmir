@@ -127,6 +127,41 @@ def buffer_inputs():
     assert result["outputs"] == [[masked, masked]]
 
 
+def scale_inputs():
+    split = (examples / "frexp-sext.mir").read_text()
+    scale = (examples / "ldexp-sext.mir").read_text()
+    Path("bad-exp.mir").write_text(split.replace("G_SEXT", "G_ZEXT"))
+    Path("bad-slot.mir").write_text(split.replace("G_SEXT %wide", "G_SEXT %r"))
+    Path("bad-scale.mir").write_text(scale.replace("G_SEXT", "G_ZEXT"))
+    args = Path("inputs.json")
+    for bits, mantissa, exponent in (
+        ("8000", "8000", "0000000000000000"),
+        ("0001", "3800", "ffffffffffffffe9"),
+        ("bc00", "b800", "0000000000000001"),
+        ("poison", "poison", "poison"),
+    ):
+        args.write_text(json.dumps({"%x": bits}))
+        result = run("eval", examples / "frexp-sext.mir", "--inputs", args)
+        assert result["outputs"] == [[mantissa] * 2, [exponent] * 2], result
+    args.write_text(json.dumps({"%x": "ff800001", "%s": "ffff"}))
+    result = run("eval", examples / "ldexp-sext.mir", "--inputs", args)
+    assert result["outputs"] == [["ff800001"] * 2], result
+    for invalid in (scale.replace("i16", "f16"), split.replace("f16", "s16")):
+        Path("invalid-scale.mir").write_text(invalid)
+        assert run("check", "invalid-scale.mir", code=2)["status"] == "INVALID_INPUT"
+
+    # Two independent target choices cannot both match a repeated exponent.
+    site = "%m:_(f16), %e:_(i16) = G_FFREXP %x"
+    Path("split-exp.mir").write_text(
+        f"inputs %x:_(f16)\n{site}\nret %e, %e\n=>\n{site}\n"
+        "%n:_(f16), %f:_(i16) = G_FFREXP %x\nret %e, %f\n")
+    # The evaluator's representative zero cannot refute another permitted
+    # exponent on infinity or NaN.
+    for name, bits in (("inf-exp", "0111110000000000"), ("nan-exp", "0111110000000001")):
+        Path(name + ".mir").write_text(
+            f"inputs %x:_(f16)\npre %x KnownBits:{bits}\n{site}\nret %e\n=>\nret i16 1\n")
+
+
 def vector_inputs():
     args = Path("inputs.json")
     guard = Path("guard.mir")
@@ -190,6 +225,7 @@ if sys.argv[1] == "prove":
     pointer_inputs()
     buffer_inputs()
     vector_inputs()
+    scale_inputs()
     Path("changed.mir").write_text((examples / "convert.mir").read_text().replace(
         "ret %signed, %unsigned,", "ret %signed, %signed,"))
     head, body = (examples / "nan.mir").read_text().split("\n", 1)
@@ -203,11 +239,12 @@ if sys.argv[1] == "prove":
     split = "%a:_(f32) = G_FPEXT %x\n%b:_(f32) = G_FPEXT %x\nret %a, %b"
     Path("merged.mir").write_text(f"{head}\n{split}\n=>\n{shared}\n")
     Path("split.mir").write_text(f"{head}\n{shared}\n=>\n{split}\n")
-    for path in (examples / "nan.mir", Path("split.mir")):
+    for path in (examples / "nan.mir", Path("split.mir"), Path("split-exp.mir"),
+                 Path("inf-exp.mir"), Path("nan-exp.mir")):
         cert = path.with_suffix(".unknown").name
         result = run("prove", path, "--strict-ci", "--certificate", cert, code=5)
         assert result["status"] == "UNKNOWN" and not Path(cert).exists(), result
-        if path.stem == "split":
+        if path.stem in ("split", "split-exp"):
             assert "target NaN choices" in result["failures"][0]["response"]
 
 
@@ -215,7 +252,8 @@ def check_case(case):
     name, slot, witness = case
     source = Path(name + ".mir")
     if name not in ("added", "bad-mask", "changed", "reverse", "mixed-nan", "merged", "wrong-sign",
-                    "guard", "dynamic", "flipped", "pack", "swapped", "tracked", "wrong-byte"):
+                    "guard", "dynamic", "flipped", "pack", "swapped", "tracked", "wrong-byte",
+                    "bad-exp", "bad-scale", "bad-slot"):
         source = examples / source
     cert = Path(name + ".cert")
     if sys.argv[1] == "prove":
@@ -258,6 +296,12 @@ cases = [
     ("knownbits", None, None),
     ("orc-b", None, None),
     ("wrong-byte", 0, [[1024], [[65280, 0]]]),
+    ("frexp-sext", None, None),
+    ("frexp-trunc", None, None),
+    ("ldexp-sext", None, None),
+    ("bad-exp", 1, [[1], [[0x3800, 0x3800], [0xffffffffffffffe9, 0xffe9]]]),
+    ("bad-slot", 1, [[1], [[0x3800, 0x3800], [0xffffffffffffffe9, 0x3800]]]),
+    ("bad-scale", 0, [[0xffff, 0xffff], [[0x8000, 0x7f800000]]]),
     ("normal-bits", None, None),
     ("ubfx-mask", None, None),
     ("wordsym-guard", None, None),
@@ -277,6 +321,9 @@ if sys.argv[1] == "replay":
     tamper(Path("amdgcn.cert"), ["binding", "dag", "nodes", 0, 0], "G_MUL")
     tamper(Path("mixed-nan.cert"), ["binding", "conversionGroups", 0], [])
     tamper(Path("mixed-nan.cert"), ["result", "output"], 0)
+    tamper(Path("frexp-sext.cert"), ["binding", "frexpResizes", 0, 1], 32)
+    tamper(Path("bad-exp.cert"), ["binding", "finiteOperands"], [])
+    tamper(Path("bad-slot.cert"), ["result", "output"], 0)
     tamper(Path("changed.cert"), ["result", "witness", 0, 0], 0)
     tamper(Path("knownbits.cert"), ["binding", "dag", "guard"], ["true"])
     tamper(Path("convert.cert"), ["claim"], "theorem forged : False := by sorry")

@@ -156,6 +156,7 @@ theorem Expr.runs_iff (e : Env) : {w : Nat} → (x : Expr w) →
     simp only [Expr.runs, Expr.traps]
     exact Expr.runs_iff e a
   | _, .input _ | _, .lit _ | _, .within .. | _, .bin .. | _, .mulLow .. | _, .maskedField ..
+  | _, .frexpMant .. | _, .frexpExp .. | _, .ldexp ..
   | _, .classMask .. | _, .fraction .. | _, .exponent .. | _, .scaledNibble .. | _, .orc ..
   | _, .rotateBy .. | _, .shlSat .. | _, .cmp3 .. | _, .shl .. | _, .lshr .. | _, .ashr ..
   | _, .fpSign .. | _, .copySign .. | _, .fpClass .. | _, .truth .. | _, .fcmp .. | _, .fpResize ..

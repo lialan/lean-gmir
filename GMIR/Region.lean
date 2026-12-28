@@ -1,5 +1,5 @@
 import GMIR.Conversion
-import GMIR.FloatingFold
+import GMIR.FloatScale
 import GMIR.BitOps
 import GMIR.BitRange
 import GMIR.FixedPoint
@@ -124,6 +124,9 @@ inductive Expr : Nat → Type where
   | fraction (name : String) (a : Expr n) : Expr n
   | exponent (name : String) (a : Expr m) : Expr n
   | scaledNibble (name : String) (a : Expr 32) : Expr 32
+  | frexpMant (k : Nat) (a : Expr n) : Expr n
+  | frexpExp (a : Expr m) : Expr n
+  | ldexp (a : Expr n) (e : Expr m) : Expr n
   | orc (a : Expr n) : Expr n
   | division (signed paired remainder : Bool) (a b : Expr n) : Expr n
   | rotateBy (left : Bool) (a : Expr n) (b : Expr m) : Expr n
@@ -278,6 +281,22 @@ def Expr.eval (e : Env) : {w : Nat} → Expr w → Value w
     match a.eval e with
     | .val x => .val (FloatingFold.ldexp 1 (fromInteger 32 (x.setWidth 4).toInt) (-4)).1
     | .poison => .poison
+  -- The scalar evaluator picks one permitted non-finite result. The
+  -- legalization proof also checks arbitrary non-finite choices.
+  | _, .frexpMant _ a =>
+    match a.eval e with
+    | .val x => .val (splitFP x).1
+    | .poison => .poison
+  | w, .frexpExp a =>
+    match a.eval e with
+    | .val x => .val (BitVec.ofInt w (FloatingFold.frexpExp x))
+    | .poison => .poison
+  | _, .ldexp a b =>
+    match a.eval e, b.eval e with
+    | .val x, .val y =>
+      -- llvm.ldexp preserves its NaN operand, including the sign and payload.
+      .val (if FloatingFold.nan x then x else (FloatingFold.ldexp 1 x y.toInt).1)
+    | _, _ => .poison
   | _, .orc a => orcVal (a.eval e)
   | _, .division signed _ rem a b =>
     strict (fun x y => let qr := divRem signed x y; if rem then qr.2 else qr.1)
@@ -357,6 +376,9 @@ def Expr.emit : {w : Nat} → Expr w → Graph
   | w, .fraction op a => do node op [w] [← a.emit]
   | w, .exponent op a => do node op [w] [← a.emit]
   | _, .scaledNibble op a => do node op [32] [← a.emit]
+  | w, .frexpMant k a => do node "G_FFREXP" [w,k] [← a.emit]
+  | k, @Expr.frexpExp w _ a => do node "G_FFREXP" [w,k] [← a.emit] 1
+  | w, .ldexp a b => do node "G_FLDEXP" [w] [← a.emit, ← b.emit]
   | w, .orc a => do node "G_ORC_B" [w] [← a.emit]
   | w, .division signed paired rem a b => do
     let op := (if signed then "G_S" else "G_U") ++

@@ -282,6 +282,7 @@ theorem Expr.defd_eval {ok : Nat → Nat → Bool} {e : Env}
     simp only [Expr.eval]
     exact Pieces.defd_eval h xs d
   | _, .requireBit .., d | _, .within .., d | _, .mulLow .., d | _, .maskedField .., d
+  | _, .frexpMant .., d | _, .frexpExp .., d | _, .ldexp .., d
   | _, .classMask .., d | _, .fraction .., d | _, .exponent .., d | _, .scaledNibble .., d
   | _, .orc .., d | _, .division .., d | _, .rotateBy .., d | _, .shlSat .., d
   | _, .shl .., d | _, .lshr .., d | _, .ashr .., d | _, .fpSign .., d

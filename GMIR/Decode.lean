@@ -144,6 +144,12 @@ def instruction (_ : Guard) (op : String) (ws : List Nat) (args : List Term) : R
     let d ← b.atWidth a.w
     let term := fun rem => Term.mk a.w (.division signed paired rem a.term d) cost
     return if paired then [term false, term true] else [term (op.endsWith "REM")]
+  if op == "G_FFREXP" then
+    let [w,k] := ws | throw "frexp results"
+    let [a] := args | throw "frexp operand"
+    if !FPBits.supported w then throw "floating width"
+    let x ← a.atWidth w
+    return [⟨w,.frexpMant k x,cost⟩, ⟨k,.frexpExp x,cost⟩]
   if op == "G_MERGE_VALUES" then
     let [w] := ws | throw "merge result"
     let a :: rest := args.reverse | throw "missing pieces"
@@ -177,6 +183,9 @@ def instruction (_ : Guard) (op : String) (ws : List Nat) (args : List Term) : R
       let i ← offsetOf op
       if b.w ≥ w || i + b.w > w then throw "insert range"
       return [⟨w,.insert i (← a.atWidth w) b.term,cost⟩]
+    if op == "G_FLDEXP" then
+      if !FPBits.supported w then throw "floating width"
+      return [⟨w,.ldexp (← a.atWidth w) b.term,cost⟩]
     if op == "G_FCOPYSIGN" then
       if !FPBits.supported w || !FPBits.supported b.w then throw "floating width"
       return [⟨w,.copySign (← a.atWidth w) b.term,cost⟩]

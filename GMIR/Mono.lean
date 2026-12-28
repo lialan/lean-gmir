@@ -348,6 +348,7 @@ theorem Expr.eval_mono : {w : Nat} → (x : Expr w) → x.monoOn ok = true →
     simp only [Expr.eval]
     exact mono1 rfl (Expr.eval_mono x m)
   | _, .within .., m | _, .mulLow .., m | _, .maskedField .., m
+  | _, .frexpMant .., m | _, .frexpExp .., m | _, .ldexp .., m
   | _, .classMask .., m | _, .fraction .., m | _, .exponent .., m | _, .scaledNibble .., m
   | _, .fpResize .., m => by
     simp [Expr.monoOn] at m
@@ -417,6 +418,7 @@ theorem Expr.traps_mono : {w : Nat} → (x : Expr w) → x.monoOn ok = true →
   | _, .fromFP .., _, _ | _, .toFP .., _, _ => rfl
   | _, .within .., m, _ | _, .mulLow .., m, _
   | _, .maskedField .., m, _ | _, .classMask .., m, _ | _, .fraction .., m, _
+  | _, .frexpMant .., m, _ | _, .frexpExp .., m, _ | _, .ldexp .., m, _
   | _, .exponent .., m, _ | _, .scaledNibble .., m, _
   | _, .fpResize .., m, _ => by
     simp [Expr.monoOn] at m
@@ -440,6 +442,9 @@ def Expr.subst (σ : Sym) : {w : Nat} → Expr w → Expr w
   | _, .fraction n x => .fraction n (x.subst σ)
   | _, .exponent n x => .exponent n (x.subst σ)
   | _, .scaledNibble n x => .scaledNibble n (x.subst σ)
+  | _, .frexpMant k x => .frexpMant k (x.subst σ)
+  | _, .frexpExp x => .frexpExp (x.subst σ)
+  | _, .ldexp x y => .ldexp (x.subst σ) (y.subst σ)
   | _, .orc x => .orc (x.subst σ)
   | _, .division s p r x y => .division s p r (x.subst σ) (y.subst σ)
   | _, .rotateBy l x y => .rotateBy l (x.subst σ) (y.subst σ)
@@ -504,6 +509,9 @@ theorem Expr.eval_subst (σ : Sym) (e : Env) : {w : Nat} → (x : Expr w) →
   | _, .fraction _ x => by simp only [Expr.subst, Expr.eval, Expr.eval_subst σ e x]
   | _, .exponent _ x => by simp only [Expr.subst, Expr.eval, Expr.eval_subst σ e x]
   | _, .scaledNibble _ x => by simp only [Expr.subst, Expr.eval, Expr.eval_subst σ e x]
+  | _, .frexpMant _ x => by simp only [Expr.subst, Expr.eval, Expr.eval_subst σ e x]
+  | _, .frexpExp x => by simp only [Expr.subst, Expr.eval, Expr.eval_subst σ e x]
+  | _, .ldexp x y => by simp only [Expr.subst, Expr.eval, Expr.eval_subst σ e x, Expr.eval_subst σ e y]
   | _, .orc x => by simp only [Expr.subst, Expr.eval, Expr.eval_subst σ e x]
   | _, .division _ _ _ x y => by simp only [Expr.subst, Expr.eval, Expr.eval_subst σ e x, Expr.eval_subst σ e y]
   | _, .rotateBy _ x y => by simp only [Expr.subst, Expr.eval, Expr.eval_subst σ e x, Expr.eval_subst σ e y]

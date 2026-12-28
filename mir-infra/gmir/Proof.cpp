@@ -274,12 +274,13 @@ bool hasPackedOutputs(const O &Dag) {
 void emitValid(raw_ostream &S, const O &Dag, bool Coins) {
   auto &Inputs = array(Dag, "inputs");
   bool Saturating = false, Modular = false, Division = false;
-  bool Intrinsic = false, Orc = false;
+  bool Intrinsic = false, Orc = false, Scale = false;
   bool Sign = false, CopySign = false, ClassTest = false, ToInt = false,
        FromInt = false, Normal = false, UnsignedField = false;
   for (auto &Node : array(Dag, "nodes")) {
     auto &Op = arr(Node)[0];
     Orc |= Op == "G_ORC_B";
+    Scale |= Op == "G_FFREXP" || Op == "G_FLDEXP";
     Intrinsic |= Op.getAsString()->starts_with("G_INTRINSIC:");
     FromInt |= Op == "G_SITOFP" || Op == "G_UITOFP";
     ToInt |= Op == "G_FPTOSI" || Op == "G_FPTOUI";
@@ -476,8 +477,11 @@ void emitValid(raw_ostream &S, const O &Dag, bool Coins) {
     divisionProof(S, Dag);
     return;
   }
-  S << (CopySign ? "simp (disch := decide +kernel)" : "simp");
+  S << (CopySign || Scale ? "simp (disch := decide +kernel)" : "simp");
   S << " [*, Refines, ";
+  if (Scale)
+    S << "FloatingFold.sextExponent, FloatingFold.truncExponent, "
+         "BitVec.toInt_signExtend_of_le, ";
   if (Sign)
     S << "FPBits.signOp, ";
   // Reassociating the ANDs first would hide the two masked operands.
@@ -565,7 +569,18 @@ set_option linter.unusedSimpArgs false
     s << "def rewrite : Rule := gfx1100% r#\"" << V(O(Dag)) << "\"#\n";
   else
     emitRewrite(s, Dag);
+  unsigned Choices = 0;
   if (!Refute) {
+    if (auto *Resizes = Binding.getArray("frexpResizes"))
+      for (const auto &Resize : *Resizes) {
+        auto &Widths = arr(Resize);
+        s << "theorem frexpChoice" << Choices++ << " (x m p : BitVec "
+          << Widths[0] << ") (e : BitVec " << Widths[1]
+          << ") : FloatingFold.frexpResult x m p (e.signExtend " << Widths[2]
+          << ") = Prod.map id (BitVec.signExtend " << Widths[2]
+          << ") (FloatingFold.frexpResult x m p e) :=\n"
+             "  FloatingFold.frexpChoice (by decide) (by decide) x m p e\n";
+      }
     if (auto Index = Binding.getInteger("registry")) {
       s << "theorem verified : rewrite.Valid := (checkedRules[" << *Index
         << "]'(by decide)).proof\n";
@@ -607,7 +622,10 @@ set_option linter.unusedSimpArgs false
       // other payloads, so a mismatch in a dependent output is inconclusive.
       s << "def operands : Rule := " << (GFX1100 ? "gfx1100%" : "gmir%")
         << " r#\"" << V(O(*Probes)) << "\"#\n"
-        << "def groups : List (List Nat) := "
+        << "def finiteOperands : List Nat := "
+        << (Binding.get("finiteOperands") ? field(Binding, "finiteOperands")
+                                          : V(A{}))
+        << "\ndef groups : List (List Nat) := "
         << field(Binding, "conversionGroups") << R"(
 def failsAt (a : Assignment) (i : Nat) : Bool := Id.run do
   let some (some x, y) := (rewrite.observations a)[i]? | return false
@@ -617,7 +635,9 @@ def failsAt (a : Assignment) (i : Nat) : Bool := Id.run do
     | none => false
     | some o => match o.src.eval a.env with
       | .poison => true
-      | .val v => decide (FPBits.classBit v > 2)
+      | .val v =>
+        if finiteOperands.contains j then decide (FPBits.magnitude v < FloatingFold.infinity o.width)
+        else decide (FPBits.classBit v > 2)
 def firstFailure (a : Assignment) : Nat :=
   (List.range rewrite.outputs.length).findIdx (failsAt a)
 )";
@@ -768,9 +788,14 @@ def laneInputs := rewrite.inputs.zipIdx.map fun (w,i) => bitsOf (witness.env.rea
     else if (Many)
       s << "def failingSlot := (rewrite.observations witness).findIdx fun "
            "(x,y) => x.isSome && x != y\n";
+    // Reducing a large power of two in ldexp exceeds the elaborator's
+    // recursion budget. Use the kernel's natural number evaluator directly.
+    bool Scale = llvm::any_of(array(Dag, "nodes"), [](const V &Node) {
+      return arr(Node)[0] == "G_FLDEXP";
+    });
     s << "theorem verified : ¬rewrite.Valid :=\n  witness.refute rewrite "
-      << (Many || Probes ? "failingSlot" : "0")
-      << R"( (by decide) (by decide) (by decide)
+      << (Many || Probes ? "failingSlot" : "0") << " (by decide) (by decide) "
+      << (Scale ? "(by decide +kernel)" : "(by decide)") << R"(
 #eval IO.println ("WITNESS " ++ (GMIR.witnessJson ()"
       << (Vector ? "laneInputs" : "nativeWitnessInputs")
       << R"(, rewrite.observations witness)).compress)
@@ -785,6 +810,8 @@ def laneInputs := rewrite.inputs.zipIdx.map fun (w,i) => bitsOf (witness.env.rea
                 Binding.getObject("reverseDag"), Binding.getObject("wave"));
   unsigned Expansions = Programs ? emitExpansions(s, Binding, *Programs) : 0;
   s << "open Lean\nrun_cmd do\n  for theoremName in [``verified";
+  for (unsigned I = 0; I < Choices; ++I)
+    s << ", ``frexpChoice" << I;
   for (unsigned I = 0; I < Expansions; ++I)
     s << ", ``expansion" << I;
   if (Programs)

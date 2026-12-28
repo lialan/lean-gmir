@@ -38,6 +38,31 @@ theorem frexpResize (w mid dst : Nat) (hw : w = 16 ∨ w = 32 ∨ w = 64)
   · rcases hm with rfl|rfl <;> omega
   · rcases hm with rfl|rfl <;> omega
 
+/-- Non-finite inputs allow any exponent. A target NaN payload can be
+    reused by the source, independently of the integer result width. -/
+def frexpResult {w k : Nat} (x mant payload : BitVec w) (choice : BitVec k) :=
+  (if nan x then payload else mant,
+   if infinity w ≤ FPBits.magnitude x then choice else BitVec.ofInt k (frexpExp x))
+
+theorem frexpChoice {w mid dst : Nat} (hw : w = 16 ∨ w = 32 ∨ w = 64)
+    (hm : mid = dst ∨ mid = 16 ∨ mid = 32)
+    (x mant payload : BitVec w) (choice : BitVec mid) :
+    frexpResult x mant payload (choice.signExtend dst) =
+      Prod.map id (BitVec.signExtend dst) (frexpResult x mant payload choice) := by
+  simp only [frexpResult, Prod.map, id_eq]
+  by_cases h : infinity w ≤ FPBits.magnitude x <;> simp only [h, if_true, if_false]
+  exact frexpResize w mid dst hw hm x _
+
+theorem sextExponent {w mid dst : Nat} (x : BitVec w)
+    (hw : w = 16 ∨ w = 32 ∨ w = 64) (hm : mid = 16 ∨ mid = 32) :
+    (BitVec.ofInt mid (frexpExp x)).signExtend dst = BitVec.ofInt dst (frexpExp x) :=
+  (congrArg Prod.snd (frexpResize w mid dst hw (.inr hm) x x)).symm
+
+theorem truncExponent {w mid dst : Nat} (x : BitVec w)
+    (hw : w = 16 ∨ w = 32 ∨ w = 64) (hm : mid = 16 ∨ mid = 32) (h : dst ≤ mid) :
+    (BitVec.ofInt mid (frexpExp x)).setWidth dst = BitVec.ofInt dst (frexpExp x) := by
+  rw [← BitVec.signExtend_eq_setWidth_of_le _ h, sextExponent x hw hm]
+
 /-- Scaling depends on the signed value of the exponent. This includes
     NaNs, signed zeros, subnormals and the overflow paths of pack. -/
 theorem extendScale (w k dst : Nat) (hk : k ≤ dst) (x : BitVec w) (e : BitVec k) :
