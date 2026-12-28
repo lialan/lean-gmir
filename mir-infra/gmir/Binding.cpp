@@ -992,7 +992,7 @@ struct Scalar {
         unsigned slot = writes.size();
         if (gpu) {
           auto ids = units(reg);
-          if (slot >= (memory || Wave ? 4u : 16u) || ids.empty())
+          if (slot >= (memory ? 4u : 16u) || ids.empty())
             return fail("output register");
           for (auto &write : writes)
             for (auto &part : units(*write.getAsString()))
@@ -1023,7 +1023,10 @@ struct Scalar {
         source.push_back(A{i, "output", Value});
         continue;
       }
-      if (!writes.empty() && !Lane)
+      // Bank legalization can copy a later lane source into a VGPR
+      // between SGPR writes. Only virtual copies avoid physical clobbers.
+      bool WaveCopy = Wave && n.op == "COPY" && a.size() == 2 && x.get("vreg");
+      if (!writes.empty() && !Lane && !WaveCopy)
         return fail("nonterminal physical write");
       unsigned d = num(dst, "vreg"), w = width[d];
       if (!w || values.count(d))
@@ -1062,7 +1065,13 @@ struct Scalar {
         Constants.insert(d);
       // All post-read arithmetic must commute with broadcasting the
       // selected lane. Never substitute the consumer's local VGPR.
-      if (Wave && !ReadsFrom.empty() && !Lane) {
+      if (WaveCopy) {
+        unsigned Src = num(x, "vreg");
+        if (Broadcast.count(Src))
+          Broadcast.insert(d);
+        if (Constants.count(Src))
+          Constants.insert(d);
+      } else if (Wave && !ReadsFrom.empty() && !Lane) {
         if ((n.op != "G_AND" && n.op != "G_OR" && n.op != "G_XOR") ||
             a.size() != 3)
           return fail("unsupported wave continuation");
@@ -2337,7 +2346,10 @@ V bindGMIR(const Pair &p, const O &analysis, O &Location, StringRef Profile,
       !obj(programs[0]).get("observations") &&
       !obj(programs[1]).get("observations"))
     slice = splicePlan(programs, analysis, LocalRegions);
-  if (Large && !VectorProgram) {
+  // Identical wave projections also fit the larger program decoder.
+  // The program theorem still checks every read and output.
+  bool SameWave = s.Wave && Same && array(obj(dag), "nodes").size() <= 256;
+  if (Large && !VectorProgram && !SameWave) {
     if (s.Vector || s.Wave || s.Group || s.Workitem)
       return budget("vector or intrinsic DAG limit");
     if (x.size() > 1)
