@@ -54,6 +54,20 @@ theorem trailingSentinel {w : Nat} (n : Nat) (h : n < w) (x : BitVec w) :
     simp [bound] at t
     simp [BitVec.getLsbD_twoPow, Nat.ne_of_gt bound, t]
 
+/-- The full count fits in the low word when the two widths sum to less
+than the number of values representable by one word. -/
+theorem merged {w n : Nat} (x y : BitVec w) (j : Nat) (hn : n = w + w)
+    (hj : j = w) (h : n < 2^w) :
+    (x.setWidth n ||| y.setWidth n <<< j).cpop = (x.cpop + y.cpop).setWidth n := by
+  subst n j
+  rw [BitVec.or_comm, ← BitVec.setWidth_append_eq_shiftLeft_setWidth_or, BitVec.setWidth_eq]
+  apply BitVec.eq_of_toNat_eq
+  have hx := x.toNat_cpop_le
+  have hy := y.toNat_cpop_le
+  rw [BitVec.toNat_cpop_append, BitVec.toNat_setWidth_of_le (by omega), BitVec.toNat_add,
+      Nat.mod_eq_of_lt (by omega),
+      Nat.add_comm]
+
 /-- Assemble adjacent byte counts through successive pairwise widening sums. -/
 theorem pairedShift {w m n : Nat} (x : BitVec w) (i j : Nat) (hn : n = m + m)
     (hj : j = i + m) :

@@ -21,7 +21,7 @@ def check_proofs():
         "ctlz_constant_zero_no_combine ctlz_or_with_one cttz_select_both_nonzero cttz_shl_one_nuw",
         "s128_narrow s3_widen s8_widen v2s32 v2s64 v4s32 v8s16",
         "bswap_s16",
-        paired, paired + " different_sizes widen_s3 widen_s8 widen_s16",
+        paired, paired + " s128_lower different_sizes widen_s3 widen_s8 widen_s16",
         "s8 s16 s32 s35 s64 v4s32", "s8 s16 s35 v4s32",
         "s8 s16 s32 s64", "s8 s16 s32 s64",
     ]
@@ -82,6 +82,7 @@ def check_counterexamples():
         text = '--- |\n  target triple = "aarch64"\n'
         for name in cases:
             text += f"  define i32 @{name}(i32 %x) {{ ret i32 %x }}\n"
+        text += "  define i128 @bad_high(i128 %x) { ret i128 %x }\n"
         for name in pairs:
             text += f"  define i64 @{name}(<2 x i32> %x) {{ ret i64 0 }}\n"
         text += "...\n"
@@ -115,6 +116,25 @@ body: |
     RET_ReallyLR implicit $x0
 ...
 """
+        body = """%left:_(i64) = G_CTPOP %x
+    %right:_(i64) = G_CTPOP %y
+    %lo:_(i64) = G_ADD %left, %right
+    %hi:_(i64) = G_CONSTANT i64 1""" if side else """%wide:_(i128) = G_MERGE_VALUES %x, %y
+    %count:_(i128) = G_CTPOP %wide
+    %lo:_(i64), %hi:_(i64) = G_UNMERGE_VALUES %count"""
+        text += f"""---
+name: bad_high
+body: |
+  bb.0:
+    liveins: $x0, $x1
+    %x:_(i64) = COPY $x0
+    %y:_(i64) = COPY $x1
+    {body}
+    $x0 = COPY %lo
+    $x1 = COPY %hi
+    RET_ReallyLR implicit $x0, implicit $x1
+...
+"""
         path.write_text(text)
     result = subprocess.run([gm, "diff", *paths, "--forward", "--strict-ci",
                              "--output", "bit-negative"], stdout=subprocess.PIPE)
@@ -122,6 +142,9 @@ body: |
     rows = json.loads(result.stdout)["runs"][0]["functions"]
     assert rows["signed_pair"]["status"] == "PROVED"
     assert rows["signed_pair"]["basis"] == "function-theorem"
+    high = rows["bad_high"]
+    assert high["status"] == "REFUTED" and high["scope"] == "Function", high
+    assert high["witness"] == [[1, 0], [[1, 1], [0, 1]]], high
     wrong = rows["wrong_pair"]
     assert wrong["status"] == "REFUTED" and wrong["basis"] == "function-refutation"
     assert wrong["scope"] == "Function"

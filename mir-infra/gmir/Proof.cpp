@@ -620,7 +620,8 @@ void emitValid(raw_ostream &S, const O &Dag, bool Coins) {
     S << "  all_goals try simp [BitVec.slt] <;> grind [BitVec.toInt_inj]\n";
   if (Population && Unmerge)
     S << R"(  all_goals try simp (disch := decide) only [Count.pairedShift, Count.paired,
-    BitVec.setWidth_eq, Count.trailingMask, ← BitVec.ctz_eq_reverse_clz]
+    Count.merged, BitVec.setWidth_setWidth_of_le, BitVec.setWidth_eq,
+    Count.trailingMask, ← BitVec.ctz_eq_reverse_clz]
 )";
   // Split the zero-poison branch before normalizing a widened count.
   if (TrailingPoison)
