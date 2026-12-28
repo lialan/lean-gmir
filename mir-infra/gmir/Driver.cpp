@@ -237,7 +237,8 @@ struct Session {
     // Replay does not run the word solver or search the theorem catalog.
     // Accept only a typed proof selector. The regenerated proof must inhabit
     // the exact rule decoded from the source.
-    if (Replay) {
+    bool Frozen = object(Binding, "dag").get("freeze") != nullptr;
+    if (Replay && !Frozen) {
       const auto &Selection = object(obj(Saved), "binding");
       if (auto Index = Selection.getInteger("registry")) {
         require(*Index >= 0 && *Index < 1000000, "invalid registry index");
@@ -271,6 +272,8 @@ struct Session {
     std::string Status = "UNKNOWN";
     A Failures;
     for (bool Negative : {false, true}) {
+      if (Frozen && Negative != bool(Dag.get("conflict")))
+        continue;
       if (!Negative && Binding.getBoolean("unmatchedNaN").value_or(false)) {
         Failures.push_back(
             O{{"refutation", false},
@@ -278,7 +281,7 @@ struct Session {
         continue;
       }
       const A *InputsToReplay = nullptr;
-      if (Negative && Replay) {
+      if (Negative && Replay && !Frozen) {
         const auto &Result = object(obj(Saved), "result");
         if (str(Result, "status") != "REFUTED")
           continue;
@@ -303,7 +306,25 @@ struct Session {
       require(Model == model(opt), "model changed during rewrite");
       Status = Negative ? "REFUTED" : "PROVED";
       Row["status"] = Status;
-      if (Negative) {
+      if (Negative && Frozen) {
+        // A split refutes the tuple jointly. Neither output alone
+        // contradicts the source's existential choice.
+        const auto &Slots = array(Dag, "conflict");
+        const auto &Source =
+            arr(arr(array(Dag, "outputs")[integer(Slots[0])])[0]);
+        A Values, Observations;
+        for (unsigned I = 0; I < array(Dag, "inputs").size(); ++I)
+          Values.push_back(Slots.size() == 1 ? V(unsigned(Source[0] == I))
+                                             : V("poison"));
+        if (Slots.size() == 1) {
+          Observations.push_back(A{1, 0});
+        } else {
+          for (unsigned Bit : {0u, 1u})
+            Observations.push_back(A{O{{"choice", Source[1]}}, Bit});
+        }
+        Row["indices"] = A(Slots);
+        Row["witness"] = A{std::move(Values), std::move(Observations)};
+      } else if (Negative) {
         auto Witness = json::parse(
             StringRef(Response).split("WITNESS ").second.split('\n').first);
         require(bool(Witness) && arr(*Witness).size() == 2,

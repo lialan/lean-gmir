@@ -127,6 +127,26 @@ def buffer_inputs():
     assert result["outputs"] == [[masked, masked]]
 
 
+def freeze_inputs():
+    text = (examples / "freeze-shuffle.mir").read_text()
+    Path("wrong-lane.mir").write_text(text.replace("%v, i32 1", "%v, i32 0"))
+    Path("split-choice.mir").write_text(text.replace("G_FREEZE %a", "G_FREEZE %x"))
+    wide = Path("wide.mir")
+    wide.write_text(text.replace("i32)", "i1024)").replace("x i32>", "x i1024>"))
+    dag = run("check", wide)["dag"]
+    assert dag["freeze"] == 1024 and dag["outputs"] == [[[1, 1], [1, 0]]] * 2
+
+    invalid = Path("invalid-freeze.mir")
+    lanes = (examples / "freeze-lanes.mir").read_text()
+    invalid.write_text(lanes.replace("%y:_(s1024) = G_IMPLICIT_DEF\n", "").replace(
+        "G_FREEZE %y", "G_FREEZE %x"))
+    assert "ambiguous-undefined-value" in run("check", invalid, code=3)["reason"]
+    trunc = (examples / "freeze-trunc.mir").read_text()
+    invalid.write_text(trunc.replace("%a:_(i96) = G_FREEZE %x\n%t:_(i32) = G_TRUNC %a",
+                                     "%t:_(i32) = G_TRUNC %x"))
+    assert "truncation" in run("check", invalid, code=3)["reason"]
+
+
 def scale_inputs():
     split = (examples / "frexp-sext.mir").read_text()
     scale = (examples / "ldexp-sext.mir").read_text()
@@ -225,6 +245,7 @@ if sys.argv[1] == "prove":
     pointer_inputs()
     buffer_inputs()
     vector_inputs()
+    freeze_inputs()
     scale_inputs()
     Path("changed.mir").write_text((examples / "convert.mir").read_text().replace(
         "ret %signed, %unsigned,", "ret %signed, %signed,"))
@@ -253,7 +274,7 @@ def check_case(case):
     source = Path(name + ".mir")
     if name not in ("added", "bad-mask", "changed", "reverse", "mixed-nan", "merged", "wrong-sign",
                     "guard", "dynamic", "flipped", "pack", "swapped", "tracked", "wrong-byte",
-                    "bad-exp", "bad-scale", "bad-slot"):
+                    "bad-exp", "bad-scale", "bad-slot", "wrong-lane", "split-choice"):
         source = examples / source
     cert = Path(name + ".cert")
     if sys.argv[1] == "prove":
@@ -266,10 +287,21 @@ def check_case(case):
     assert result["status"] == ("REFUTED" if witness else "PROVED"), result
     assert result["scope"] == "Rewrite" and result["direction"] == "new_refines_old"
     assert result.get("output") == slot and result.get("witness") == witness, result
+    if name == "split-choice":
+        assert result["indices"] == [0, 1]
+    if name == "wrong-lane":
+        assert result["indices"] == [0]
+    if name == "freeze-trunc":
+        assert "Projected 96 32 outputs" in json.loads(cert.read_bytes())["claim"]
     print(name, result["status"], result.get("replay", ""), flush=True)
 
 
 cases = [
+    ("freeze-lanes", None, None),
+    ("freeze-trunc", None, None),
+    ("freeze-shuffle", None, None),
+    ("wrong-lane", None, [[0, 1], [[1, 0]]]),
+    ("split-choice", None, [["poison", "poison"], [[{"choice": 1}, 0], [{"choice": 1}, 1]]]),
     ("ptr", None, None),
     ("ptrmask-p8", None, None),
     ("ptrmask-index", None, None),
@@ -309,6 +341,9 @@ cases = [
 with ThreadPoolExecutor(max_workers=5) as pool:
     list(pool.map(check_case, cases))
 if sys.argv[1] == "replay":
+    tamper(Path("freeze-shuffle.cert"), ["binding", "dag", "outputs", 1, 1, 1], 1)
+    tamper(Path("freeze-trunc.cert"), ["binding", "dag", "low"], 31)
+    tamper(Path("split-choice.cert"), ["result", "indices"], [0])
     tamper(Path("ptrmask-index.cert"), ["binding", "layout", "pointer_layout"], "p8:128:128:128:64")
     tamper(Path("ptr.cert"), ["binding", "layout", "pointer_outputs"], [])
     tamper(Path("added.cert"), ["binding", "dag", "nodes", 1, 2, 2], ["in", 2, 64])

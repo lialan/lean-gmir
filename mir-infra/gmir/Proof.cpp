@@ -600,6 +600,44 @@ unsigned emitExpansions(raw_ostream &S, const O &Binding, const A &Programs) {
   require(Count, "missing intrinsic expansion");
   return Count;
 }
+
+// Each read carries its original lane and the identity of the freeze.
+static void emitFrozenRule(raw_ostream &S, const O &Dag) {
+  S << "open GMIR.Freeze\ndef outputs : List (Read × Read) := [";
+  for (auto [I, Root] : llvm::enumerate(array(Dag, "outputs"))) {
+    S << (I ? ", (" : "(");
+    for (auto [Side, Item] : llvm::enumerate(arr(Root))) {
+      const auto &Lane = arr(Item);
+      S << (Side ? ", ⟨" : "⟨");
+      if (Lane[0] == V(nullptr))
+        S << "none";
+      else
+        S << "some " << Lane[0];
+      S << ", " << Lane[1] << "⟩";
+    }
+    S << ")";
+  }
+  S << "]\ntheorem verified : ";
+  unsigned Width = num(Dag, "freeze");
+  if (const auto *Conflict = Dag.getArray("conflict")) {
+    bool Split = Conflict->size() == 2;
+    S << "¬ Valid " << Width << " outputs :=\n  "
+      << (Split ? "splitChoice" : "wrongInput") << " outputs (by decide)";
+    for (const auto &Slot : *Conflict)
+      S << " (outputs.get ⟨" << Slot << ", by decide⟩)";
+    S << " (by decide) (by decide) (by decide)" << (Split ? " (by decide)" : "")
+      << "\n";
+    return;
+  }
+  auto Low = Dag.getInteger("low");
+  if (Low)
+    S << "Projected " << Width << " " << *Low << " outputs :=\n  project "
+      << *Low << " outputs ";
+  else
+    S << "Valid " << Width << " outputs :=\n  ";
+  S << "(matchChoices outputs " << field(Dag, "choices") << " (by decide))\n";
+}
+
 std::string leanSource(const O &Binding, bool Refute, const A *Witness) {
   auto *Plan = Binding.getObject("slice");
   require(!Refute || !Plan, "local witnesses do not refute whole programs");
@@ -621,9 +659,13 @@ set_option maxRecDepth 4096
 set_option maxHeartbeats 2000000
 set_option linter.unusedSimpArgs false
 )";
-  emitRewrite(s, Dag, GFX1100);
+  if (!Dag.get("freeze"))
+    emitRewrite(s, Dag, GFX1100);
   unsigned Choices = 0;
-  if (!Refute) {
+  if (Dag.get("freeze")) {
+    require(Refute == bool(Dag.get("conflict")), "wrong freeze claim");
+    emitFrozenRule(s, Dag);
+  } else if (!Refute) {
     if (auto *Resizes = Binding.getArray("frexpResizes"))
       for (const auto &Resize : *Resizes) {
         auto &Widths = arr(Resize);

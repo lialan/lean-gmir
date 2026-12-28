@@ -141,7 +141,7 @@ struct Rewrite {
   StringRef Target;
   std::set<std::string> IndexNames;
   size_t Insert = StringRef::npos;
-  bool Explicit = false;
+  bool Explicit = false, Frozen = false;
 
   void declare(StringRef Name, StringRef Type, unsigned Side, bool Input) {
     StringRef ID = Name;
@@ -258,6 +258,7 @@ struct Rewrite {
       }
       auto [LHS, RHS] = Line.split('=');
       require(!RHS.empty(), "expected assignment or ret");
+      Frozen |= RHS.ltrim().take_until(llvm::isSpace) == "G_FREEZE";
       uses(RHS, Side, false);
       declarations(LHS, Side, false);
       Part.Body += ("    " + Line + "\n").str();
@@ -298,14 +299,15 @@ static void importRewrite(const Options &Opt, const Rewrite &Rule,
   require(!execute(Args, Output), "invalid MIR rewrite");
 }
 
-static unsigned rewriteWidth(StringRef Type) {
+static unsigned rewriteWidth(StringRef Type, unsigned MaxWidth = 256) {
   if (Type == "f16" || Type == "f32" || Type == "f64")
     Type = Type.drop_front();
   else
     require(Type.consume_front("i") || Type.consume_front("s"),
             "expected scalar rewrite type");
   unsigned W;
-  require(!Type.getAsInteger(10, W) && W && W <= 256, "invalid scalar width");
+  require(!Type.getAsInteger(10, W) && W && W <= MaxWidth,
+          "invalid scalar width");
   return W;
 }
 
@@ -318,7 +320,7 @@ static bool isPointer(StringRef Type) {
   return Type == "p0" || Type == "p8" || Type.ends_with(" x p0>");
 }
 
-static IntegerShape rewriteShape(StringRef Type) {
+static IntegerShape rewriteShape(StringRef Type, unsigned MaxWidth = 256) {
   // The target-independent rewrite model uses integral 64-bit p0.
   if (Type == "p0")
     return {1, 64};
@@ -327,10 +329,10 @@ static IntegerShape rewriteShape(StringRef Type) {
   if (Type.starts_with("p") || (Type.contains(" x p") && !isPointer(Type)))
     unsupportedRewrite("unsupported pointer address space");
   if (!Type.starts_with("<"))
-    return {1, rewriteWidth(Type)};
+    return {1, rewriteWidth(Type, MaxWidth)};
   auto Shape = isPointer(Type)
                    ? integerShape((Type.drop_back(3) + "i64>").str())
-                   : integerShape(Type);
+                   : integerShape(Type, MaxWidth);
   if (!Shape.Width || Shape.Count > 8)
     unsupportedRewrite("unsupported vector type");
   return Shape;
@@ -340,7 +342,7 @@ static IntegerShape rewriteShape(StringRef Type) {
 // dialect permits narrower unsigned indices. Express the extension in MIR
 // so LLVM checks it and the proof sees the same poison-preserving operation.
 static void materializeIndices(RewriteSide &Side, std::set<std::string> &Names,
-                               StringRef IndexType) {
+                               StringRef IndexType, unsigned MaxWidth) {
   std::string Body;
   StringRef Rest = Side.Body;
   unsigned Width = rewriteWidth(IndexType);
@@ -363,7 +365,7 @@ static void materializeIndices(RewriteSide &Side, std::set<std::string> &Names,
     if (Insert) {
       auto Def = LHS.trim().split(":_(").first;
       require(Side.Types.count(Def), "invalid insert definition");
-      auto Count = rewriteShape(Side.Types.at(Def)).Count;
+      auto Count = rewriteShape(Side.Types.at(Def), MaxWidth).Count;
       if (!isUIntN(IW, Count - 1))
         unsupportedRewrite("index type cannot represent every lane");
     }
@@ -544,6 +546,13 @@ static A knownMasks(unsigned W, StringRef Pattern) {
 O inspectRewrite(const Options &Opt, const O &Binding, StringRef Inputs) {
   const auto &Dag = object(Binding, "dag");
   O Item{{"dag", O(Dag)}};
+  if (Dag.get("freeze")) {
+    if (Opt.command != "check")
+      unsupportedRewrite("evaluation requires explicit freeze choices");
+    return O{{"status", "CHECKED"},
+             {"dag", O(Dag)},
+             {"layout", field(Binding, "layout")}};
+  }
   if (Opt.command == "check") {
     auto Result = runWorker(Opt, "validate", std::move(Item));
     require(obj(Result).getString("status") == "valid",
@@ -827,7 +836,8 @@ static V rewriteGuard(const Rewrite &Rule) {
 // Keep lane groups until the return boundary. An unmerge has several
 // distinct definitions, while a build has several lanes of one definition.
 static A lowerVector(const O &MI, IntegerShape Result, const A &Widths,
-                     const A &Groups, ArrayRef<StringRef> Types, A &Nodes) {
+                     const A &Groups, ArrayRef<StringRef> Types, A &Nodes,
+                     unsigned MaxWidth) {
   StringRef Op = *MI.getString("opcode");
   auto Code = scalarOp(MI);
   auto Lanes = [&](unsigned I) -> const A & { return arr(Groups[I]); };
@@ -836,7 +846,7 @@ static A lowerVector(const O &MI, IntegerShape Result, const A &Widths,
   A Values;
   if (Op == "G_BITCAST") {
     require(Plain && Groups.size() == 1, "invalid vector bitcast");
-    auto Input = rewriteShape(Types[0]);
+    auto Input = rewriteShape(Types[0], MaxWidth);
     require(Input.Count * Input.Width == Count * W, "bitcast size mismatch");
     if (Input.Width % W && W % Input.Width)
       unsupportedRewrite("unsupported bitcast shape");
@@ -845,7 +855,7 @@ static A lowerVector(const O &MI, IntegerShape Result, const A &Widths,
     const auto &Operands = array(MI, "operands");
     require(Plain && Count > 1 && Groups.size() == 2 && Operands.size() == 4 &&
                 Types[0] == Types[1] && Lanes(0).size() > 1 &&
-                rewriteShape(Types[0]).Width == W,
+                rewriteShape(Types[0], MaxWidth).Width == W,
             "invalid shuffle");
     const auto &Mask = array(obj(Operands.back()), "shuffleMask");
     require(Mask.size() == Count, "shuffle length");
@@ -867,7 +877,7 @@ static A lowerVector(const O &MI, IntegerShape Result, const A &Widths,
                 (Splat ? Groups.size() == 1 : Groups.size() >= 2),
             "invalid vector build");
     for (auto [I, Type] : llvm::enumerate(Types)) {
-      auto Src = rewriteShape(Type);
+      auto Src = rewriteShape(Type, MaxWidth);
       require(Concat == (Src.Count > 1) && Type == Types.front() &&
                   (Splat                          ? Src.Width >= W
                    : Op == "G_BUILD_VECTOR_TRUNC" ? Src.Width > W
@@ -884,10 +894,11 @@ static A lowerVector(const O &MI, IntegerShape Result, const A &Widths,
   } else if (Op == "G_EXTRACT_VECTOR_ELT" || Op == "G_INSERT_VECTOR_ELT") {
     bool Insert = Op == "G_INSERT_VECTOR_ELT";
     require(Plain && Groups.size() == (Insert ? 3u : 2u) &&
-                Lanes(0).size() > 1 && rewriteShape(Types[0]).Width == W &&
+                Lanes(0).size() > 1 &&
+                rewriteShape(Types[0], MaxWidth).Width == W &&
                 Lanes(Groups.size() - 1).size() == 1 &&
                 (Insert ? Count == Lanes(0).size() && Lanes(1).size() == 1 &&
-                              rewriteShape(Types[1]).Width == W
+                              rewriteShape(Types[1], MaxWidth).Width == W
                         : Count == 1),
             "invalid indexed element");
     const auto &Index = arr(Groups.back())[0];
@@ -942,7 +953,8 @@ static A lowerVector(const O &MI, IntegerShape Result, const A &Widths,
             "invalid lane operation");
     bool Copy = Op == "COPY" || Op == "G_CONSTANT_FOLD_BARRIER";
     if (Copy) {
-      require(Plain && Groups.size() == 1 && rewriteShape(Types[0]).Width == W,
+      require(Plain && Groups.size() == 1 &&
+                  rewriteShape(Types[0], MaxWidth).Width == W,
               "invalid vector copy");
     } else {
       require(Op.starts_with("G_") && Op != "G_UBFX" && Op != "G_SBFX",
@@ -1031,6 +1043,8 @@ struct RewritePointers {
   // Allocate one pair of bounds per object, in live-in order, shared
   // across both sides. Preserve separate bounds for distinct vector lanes.
   void bind(A &Nodes, A &Inputs, A &Names, A &Widths, const Rewrite &Rule) {
+    if (Checks.empty())
+      return;
     unsigned First = 0;
     for (auto Name : Rule.Inputs) {
       auto Type = Rule.Sides[0].Types.at(Name);
@@ -1127,9 +1141,55 @@ static V lowerBuffer(StringRef Op, StringRef Out, ArrayRef<StringRef> Types,
   return appendScalar(Nodes, Op, Widths, Args);
 }
 
+namespace {
+// Preserve identity before DAG interning. An undef lane may feed one
+// independent freeze. Re-freezing the resulting value reuses its choice.
+struct FrozenLanes {
+  unsigned Definitions = 0, Choices = 0;
+  std::set<unsigned> Used;
+
+  A lower(StringRef Op, IntegerShape Result, const A &Groups) {
+    A Values;
+    if (Op == "G_IMPLICIT_DEF") {
+      require(Groups.empty(), "unexpected undef operand");
+      for (unsigned I = 0; I < Result.Count; ++I)
+        Values.push_back(A{"undef", Definitions++, Result.Width});
+      return Values;
+    }
+    require(Groups.size() == 1 && arr(Groups[0]).size() == Result.Count,
+            "invalid freeze lane count");
+    for (const auto &Item : arr(Groups[0])) {
+      const auto &Lane = arr(Item);
+      if (Op == "G_TRUNC") {
+        if (Lane[0] != "frozen")
+          unsupportedRewrite("expected truncation of a frozen value");
+        require(Result.Width < integer(Lane[4]), "invalid frozen truncation");
+        Values.push_back(A{"frozen", Lane[1], Lane[2], Lane[3], Result.Width});
+      } else if (Lane[0] == "frozen") {
+        require(Lane[4] == Result.Width, "inconsistent freeze width");
+        Values.push_back(Item);
+      } else {
+        if (Lane[0] != "in" && Lane[0] != "undef")
+          unsupportedRewrite("expected a live-in or implicit definition");
+        require(Lane[2] == Result.Width, "invalid freeze width");
+        bool Undef = Lane[0] == "undef";
+        if (Undef && !Used.insert(integer(Lane[1])).second)
+          unsupportedRewrite(
+              "ambiguous-undefined-value: shared implicit definition");
+        Values.push_back(A{"frozen", Undef ? V(nullptr) : Lane[1], Choices++,
+                           Result.Width, Result.Width});
+      }
+    }
+    return Values;
+  }
+};
+} // namespace
+
 static A lowerRewrite(const O &Function, const RewriteSide &Side,
                       ArrayRef<StringRef> Inputs, bool GFX1100, A &Nodes,
-                      RewritePointers &Pointers) {
+                      RewritePointers &Pointers, bool Frozen) {
+  FrozenLanes LanesByChoice;
+  unsigned MaxWidth = Frozen ? 1024 : 256;
   const auto &Regs = object(Function, "registers");
   std::map<StringRef, A> Values;
   std::set<StringRef> MaskExtensions;
@@ -1143,7 +1203,8 @@ static A lowerRewrite(const O &Function, const RewriteSide &Side,
                 !flag(MI, "bundlePred") && !flag(MI, "bundleSucc"),
             "unsupported rewrite effect " + Op);
     A Widths, Args, Groups;
-    auto Result = rewriteShape(Side.Types.at(*Defs.front().getAsString()));
+    auto Result =
+        rewriteShape(Side.Types.at(*Defs.front().getAsString()), MaxWidth);
     SmallVector<StringRef> ArgTypes;
     bool UsesMaskExtension = false;
     bool HasPointerResult = false;
@@ -1158,7 +1219,7 @@ static A lowerRewrite(const O &Function, const RewriteSide &Side,
       HasPointerResult |= isPointer(It->second);
       Buffer |= It->second == "p8";
       WordResults &= It->second == "i64" || It->second == "s64";
-      auto Shape = rewriteShape(It->second);
+      auto Shape = rewriteShape(It->second, MaxWidth);
       require(Shape.Count == Result.Count, "inconsistent definition lanes");
       Widths.push_back(Shape.Width);
     }
@@ -1208,6 +1269,23 @@ static A lowerRewrite(const O &Function, const RewriteSide &Side,
         Lanes.push_back(A{"in", Input++, Widths[0]});
       Values.emplace(Inputs[I], std::move(Lanes));
       continue;
+    }
+    if (Frozen) {
+      if (num(MI, "flags"))
+        unsupportedRewrite("flags in freeze region");
+      if (Op == "G_FREEZE" || Op == "G_IMPLICIT_DEF" || Op == "G_TRUNC") {
+        require(Defs.size() == 1, "invalid frozen definition");
+        Values.emplace(*Defs.front().getAsString(),
+                       LanesByChoice.lower(Op, Result, Groups));
+        continue;
+      }
+      // Permit only lane routing and materialized constant indices.
+      if (Op != "COPY" && Op != "G_BUILD_VECTOR" && Op != "G_SPLAT_VECTOR" &&
+          Op != "G_UNMERGE_VALUES" && Op != "G_CONCAT_VECTORS" &&
+          Op != "G_SHUFFLE_VECTOR" && Op != "G_EXTRACT_VECTOR_ELT" &&
+          Op != "G_INSERT_VECTOR_ELT" && Op != "G_CONSTANT" &&
+          !(Op == "G_ZEXT" && Args.size() == 1 && arr(Args[0])[0] == "lit"))
+        unsupportedRewrite("unsupported operation in freeze region");
     }
     auto Out = Side.Types.at(*Defs.front().getAsString());
     if (UsesMaskExtension &&
@@ -1263,7 +1341,7 @@ static A lowerRewrite(const O &Function, const RewriteSide &Side,
       if (Op == "G_UNMERGE_VALUES") {
         require(!num(MI, "flags") && Groups.size() == 1 &&
                     arr(Groups[0]).size() == Defs.size() * Result.Count &&
-                    integerShape(ArgTypes[0]).Width == Result.Width,
+                    integerShape(ArgTypes[0], MaxWidth).Width == Result.Width,
                 "invalid vector unmerge");
         unsigned K = 0;
         for (auto [I, Def] : llvm::enumerate(Defs)) {
@@ -1275,7 +1353,8 @@ static A lowerRewrite(const O &Function, const RewriteSide &Side,
         }
         continue;
       }
-      auto Lanes = lowerVector(MI, Result, Widths, Groups, ArgTypes, Nodes);
+      auto Lanes =
+          lowerVector(MI, Result, Widths, Groups, ArgTypes, Nodes, MaxWidth);
       for (auto [Slot, Def] : llvm::enumerate(Defs)) {
         if (Slot)
           for (auto &Lane : Lanes)
@@ -1339,7 +1418,8 @@ static A lowerRewrite(const O &Function, const RewriteSide &Side,
                Op == "G_CONSTANT_FOLD_BARRIER") {
       auto ResultType = Side.Types.at(*Defs.front().getAsString());
       require(!num(MI, "flags") && Defs.size() == 1 && Args.size() == 1 &&
-                  rewriteShape(ArgTypes[0]).Width == integer(Widths[0]) &&
+                  rewriteShape(ArgTypes[0], MaxWidth).Width ==
+                      integer(Widths[0]) &&
                   ((Op == "G_BITCAST") == (ArgTypes[0] != ResultType)),
               "invalid scalar copy or bitcast");
       Ref = Args[0];
@@ -1559,6 +1639,61 @@ static void bindConversionChoices(O &Binding, const A &Nodes, const A &Roots) {
   Binding["conversionGroups"] = std::move(Groups);
 }
 
+// Freeze.Valid quantifies over all target choices before selecting one
+// source assignment for the entire tuple. A conflict needs at most two slots.
+static O frozenRule(const A &Widths, const A &Roots) {
+  unsigned Width = 0, Low = 0;
+  A Outputs, Mapping, Conflict;
+  for (const auto &Root : Roots) {
+    A Pair;
+    for (const auto &Item : arr(Root)) {
+      const auto &Lane = arr(Item);
+      if (Lane[0] != "frozen")
+        unsupportedRewrite("expected frozen live-outs");
+      if (Width && (Lane[3] != Width || Lane[4] != Low))
+        unsupportedRewrite("mixed frozen lane widths");
+      Width = integer(Lane[3]);
+      Low = integer(Lane[4]);
+      Pair.push_back(A{Lane[1], Lane[2]});
+    }
+    const auto &Source = arr(Pair[0]);
+    const auto &Target = arr(Pair[1]);
+    unsigned Choice = integer(Source[1]);
+    if (Choice >= 64)
+      unsupportedRewrite("too many source choices");
+    while (Mapping.size() <= Choice)
+      Mapping.push_back(nullptr);
+    auto &Slot = Mapping[Choice];
+    if (Conflict.empty()) {
+      if (Source[0] != V(nullptr) && Source[0] != Target[0])
+        Conflict.push_back(Outputs.size());
+      else if (Slot != V(nullptr) && arr(Outputs[integer(Slot)])[1] != Pair[1])
+        Conflict = A{Slot, Outputs.size()};
+    }
+    Slot = Outputs.size();
+    Outputs.push_back(std::move(Pair));
+  }
+  require(Width, "missing frozen output");
+  O Dag{{"freeze", Width},
+        {"inputs", A(Widths)},
+        {"outputs", std::move(Outputs)},
+        {"guard", A{"true"}}};
+  if (Width != Low) {
+    if (!Conflict.empty())
+      unsupportedRewrite("unmatched projected freeze choices");
+    Dag["low"] = Low;
+  }
+  if (Conflict.empty()) {
+    for (auto &Slot : Mapping)
+      if (Slot == V(nullptr))
+        Slot = 0;
+    Dag["choices"] = std::move(Mapping);
+  } else {
+    Dag["conflict"] = std::move(Conflict);
+  }
+  return Dag;
+}
+
 O bindRewrite(const Options &Opt, StringRef Text, bool Reverse) {
   require(Text.size() <= 262144 && !Text.contains('\0'),
           "invalid rewrite size or encoding");
@@ -1576,6 +1711,9 @@ O bindRewrite(const Options &Opt, StringRef Text, bool Reverse) {
   }
   require(Rule.Inputs.size() <= 16 && Rule.Sides[0].Returns.size() <= 64,
           "unsupported rewrite size");
+  if (Rule.Frozen && (!Rule.Conditions.empty() || !Rule.Target.empty()))
+    unsupportedRewrite("guarded or target-dependent freeze");
+  unsigned MaxWidth = Rule.Frozen ? 1024 : 256;
   A Widths, Names, Nodes, Roots, Inputs, Outputs;
   bool Vector = false, Buffer = false;
   A PointerInputs, PointerOutputs;
@@ -1584,20 +1722,22 @@ O bindRewrite(const Options &Opt, StringRef Text, bool Reverse) {
     if (isPointer(Rule.Sides[0].Types.at(Name)))
       PointerInputs.push_back(Name.str());
     Names.push_back(Name.str());
-    auto Shape = rewriteShape(Rule.Sides[0].Types.at(Name));
+    auto Shape = rewriteShape(Rule.Sides[0].Types.at(Name), MaxWidth);
     Inputs.push_back(A{Name.str(), Shape.Count, Shape.Width});
     for (unsigned K = 0; K < Shape.Count; ++K)
       Widths.push_back(Shape.Width);
   }
   for (auto Type : Rule.Sides[0].Outputs) {
-    auto Shape = rewriteShape(Type);
+    auto Shape = rewriteShape(Type, MaxWidth);
     if (isPointer(Type))
       PointerOutputs.push_back(Outputs.size());
     Outputs.push_back(A{Shape.Count, Shape.Width});
   }
   for (const auto &Side : Rule.Sides)
     for (auto [Name, Type] : Side.Types) {
-      Vector |= rewriteShape(Type).Count > 1;
+      if (Rule.Frozen && isPointer(Type))
+        unsupportedRewrite("pointer in freeze region");
+      Vector |= rewriteShape(Type, MaxWidth).Count > 1;
       Buffer |= Type == "p8";
       if (isPointer(Type) && (Type == "p8") != GFX1100)
         unsupportedRewrite("unsupported target pointer profile");
@@ -1608,7 +1748,7 @@ O bindRewrite(const Options &Opt, StringRef Text, bool Reverse) {
   auto Path = Opt.tmp / "sides";
   bool AMD = GFX1100 || StringRef(Expanded).contains("G_AMDGPU_");
   for (auto &Side : Rule.Sides)
-    materializeIndices(Side, Rule.IndexNames, AMD ? "i32" : "i64");
+    materializeIndices(Side, Rule.IndexNames, AMD ? "i32" : "i64", MaxWidth);
   if (AMD)
     importRewrite(Opt, Rule, {"-mtriple=amdgcn-amd-amdhsa", "-mcpu=gfx1100"},
                   Path);
@@ -1630,7 +1770,7 @@ O bindRewrite(const Options &Opt, StringRef Text, bool Reverse) {
               "unexpected LLVM buffer layout");
     }
     Results[I] = lowerRewrite(obj(Side), Rule.Sides[I], Rule.Inputs, GFX1100,
-                              Nodes, Pointers);
+                              Nodes, Pointers, Rule.Frozen);
   }
   require(Rest.empty(), "unexpected rewrite side");
   Pointers.bind(Nodes, Inputs, Names, Widths, Rule);
@@ -1644,6 +1784,15 @@ O bindRewrite(const Options &Opt, StringRef Text, bool Reverse) {
     std::swap(Results[0], Results[1]);
   for (const auto &[Old, New] : llvm::zip_equal(Results[0], Results[1]))
     Roots.push_back(A{Old, New});
+  if (Rule.Frozen) {
+    if (!Nodes.empty())
+      unsupportedRewrite("nonconstant routing in freeze region");
+    auto Dag = frozenRule(Widths, Roots);
+    return O{{"dag", std::move(Dag)},
+             {"inputs", std::move(Names)},
+             {"layout", O{{"inputs", std::move(Inputs)},
+                          {"outputs", std::move(Outputs)}}}};
+  }
   auto Dag = Canonical{Nodes}.dag(Widths, Roots);
   require(array(obj(Dag), "nodes").size() <= 64, "rewrite node limit");
   (*Dag.getAsObject())["guard"] = std::move(Guard);
