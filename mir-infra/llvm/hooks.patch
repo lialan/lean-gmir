@@ -106,13 +106,71 @@
  
 --- a/lib/CodeGen/MIRParser/MIRParser.cpp
 +++ b/lib/CodeGen/MIRParser/MIRParser.cpp
-@@ -13,3 +13,4 @@
+@@ -14,2 +14,3 @@
  #include "llvm/CodeGen/MIRParser/MIRParser.h"
 +#include "Tracking.h"
  #include "llvm/ADT/DenseMap.h"
- #include "llvm/ADT/StringRef.h"
-@@ -693,3 +694,4 @@
+@@ -620,3 +621,6 @@
+   PFS.SM = &BlockSM;
+-  if (parseMachineBasicBlockDefinitions(PFS, BlockStr, Error)) {
++  mircapture::SourceBlocks Blocks;
++  if (mircapture::Tracking.empty()
++          ? parseMachineBasicBlockDefinitions(PFS, BlockStr, Error)
++          : Blocks.parseDefinitions(PFS, BlockStr, Error)) {
+     reportDiagnostic(
+@@ -648,3 +652,5 @@
+   PFS.SM = &InsnSM;
+-  if (parseMachineInstructions(PFS, InsnStr, Error)) {
++  if (mircapture::Tracking.empty()
++          ? parseMachineInstructions(PFS, InsnStr, Error)
++          : Blocks.parseInstructions(PFS, InsnStr, Error)) {
+     reportDiagnostic(
+@@ -696,2 +702,3 @@
    MF.verify(nullptr, nullptr, &errs());
-+  mircapture::printTracking(PFS);
++  mircapture::printTracking(PFS, Blocks);
    return false;
- }
+--- a/lib/CodeGen/MIRParser/MIParser.cpp
++++ b/lib/CodeGen/MIRParser/MIParser.cpp
+@@ -14,2 +14,3 @@
+ #include "MILexer.h"
++#include "SourceBlocks.h"
+ #include "llvm/ADT/APInt.h"
+@@ -409,2 +410,4 @@
+ public:
++  mircapture::SourceBlocks *Blocks = nullptr;
++
+   MIParser(PerFunctionMIParsingState &PFS, SMDiagnostic &Error,
+@@ -841,2 +844,4 @@
+   auto *MBB = MF.CreateMachineBasicBlock(BB, BBID);
++  if (Blocks && BBID)
++    Blocks->IDs.try_emplace(MBB, *BBID);
+   MF.insert(MF.end(), MBB);
+@@ -950,2 +955,4 @@
+   assert(Token.is(MIToken::kw_successors));
++  if (Blocks)
++    Blocks->Weights.try_emplace(&MBB);
+   lex();
+@@ -969,2 +976,4 @@
+         return true;
++      if (Blocks)
++        Blocks->Weights[&MBB][SuccMBB] = Weight;
+       lex();
+@@ -3927,2 +3936,18 @@
+ 
++bool mircapture::SourceBlocks::parseDefinitions(PerFunctionMIParsingState &PFS,
++                                                StringRef Source,
++                                                SMDiagnostic &Error) {
++  MIParser Parser(PFS, Error, Source);
++  Parser.Blocks = this;
++  return Parser.parseBasicBlockDefinitions(PFS.MBBSlots);
++}
++
++bool mircapture::SourceBlocks::parseInstructions(PerFunctionMIParsingState &PFS,
++                                                 StringRef Source,
++                                                 SMDiagnostic &Error) {
++  MIParser Parser(PFS, Error, Source);
++  Parser.Blocks = this;
++  return Parser.parseBasicBlocks();
++}
++
+ bool llvm::parseMachineBasicBlockDefinitions(PerFunctionMIParsingState &PFS,

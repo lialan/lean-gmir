@@ -521,7 +521,14 @@ printer. Both invocations use the same target flags and optimization level.
 
 Without `--rewrite`, the JSON body contains instructions only. Block starts,
 definitions and uses index that array. Use the function's `index` to recover
-module order. With `--rewrite`, the output includes conditional assumptions
+module order. A block's `weights` preserve explicitly written successor
+weights, while `probabilityNumerators` use LLVM's denominator of 2^31.
+Explicit `bbId`, non-default `liveInMasks` and IR block references are
+reported when present. A PHI's `incoming` pairs follow MIR operand order,
+independent of predecessor order. Each `blockRef` names the source block
+alongside the internal block number.
+
+With `--rewrite`, the output includes conditional assumptions
 for the matching live-ins. Lean assumes these facts when proving the rewrite.
 The comparison checks agreement with LLVM and does not prove its analysis.
 Analysis without `--llc` and standalone rewrite verification still use the

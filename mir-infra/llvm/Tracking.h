@@ -10,10 +10,13 @@
 #define LLVM_TRACKING_H
 
 #include "Facts.h"
+#include "SourceBlocks.h"
 #include "llvm/CodeGen/GlobalISel/GISelValueTracking.h"
 #include "llvm/CodeGen/MIRParser/MIParser.h"
+#include "llvm/CodeGen/MachineBranchProbabilityInfo.h"
 #include "llvm/IR/Function.h"
 #include "llvm/IR/Metadata.h"
+#include "llvm/IR/ModuleSlotTracker.h"
 #include "llvm/Support/CommandLine.h"
 #include "llvm/Support/KnownBits.h"
 #include "llvm/Support/KnownFPClass.h"
@@ -81,7 +84,8 @@ static void addGuards(json::Object &Facts, const MachineInstr &MI, LLT Ty,
       json::Object{{"width", Width}, {"halfOpen", std::move(Pairs)}};
 }
 
-static void printTracking(PerFunctionMIParsingState &PFS) {
+static void printTracking(PerFunctionMIParsingState &PFS,
+                          const SourceBlocks &Source) {
   if (Tracking.empty())
     return;
   if (Tracking != "all" && Tracking != "integer")
@@ -112,24 +116,86 @@ static void printTracking(PerFunctionMIParsingState &PFS) {
   auto Machine = machineFacts(MF);
   auto &Body = *Machine.getArray("mi");
   unsigned Index = 0;
+  MachineBranchProbabilityInfo Probabilities;
+  ModuleSlotTracker Slots(MF.getFunction().getParent());
+  Slots.incorporateFunction(MF.getFunction());
+  const auto &TRI = *MF.getSubtarget().getRegisterInfo();
+  auto PhysName = [&](Register R) {
+    return "$" + StringRef(TRI.getName(R)).lower();
+  };
   for (const auto &Block : MF) {
-    json::Array Preds, Succs;
+    json::Array Preds, Succs, Targets;
+    json::Object Numerators;
     for (const auto *Pred : Block.predecessors())
       Preds.push_back(Labels.at(Pred));
-    for (const auto *Succ : Block.successors())
-      Succs.push_back(Labels.at(Succ));
-    Blocks.push_back(json::Object{{"name", Labels.at(&Block).substr(1)},
-                                  {"start", Index},
-                                  {"predecessors", std::move(Preds)},
-                                  {"successors", std::move(Succs)},
-                                  {"successorSource", "llc"}});
+    for (const auto &[I, Succ] : llvm::enumerate(Block.successors())) {
+      const auto &Label = Labels.at(Succ);
+      Succs.push_back(Label);
+      Numerators[Label] =
+          Probabilities.getEdgeProbability(&Block, I).getNumerator();
+    }
+    json::Object Info{{"name", Labels.at(&Block).substr(1)},
+                      {"start", Index},
+                      {"alignment", Block.getAlignment().value()},
+                      {"maxBytesForAlignment", Block.getMaxBytesForAlignment()},
+                      {"predecessors", std::move(Preds)},
+                      {"successors", std::move(Succs)},
+                      {"probabilityNumerators", std::move(Numerators)},
+                      {"successorSource", "llc"}};
+    if (auto It = Source.Weights.find(&Block); It != Source.Weights.end()) {
+      Info["successorSource"] = "printed";
+      json::Object Weights;
+      for (const auto &[Succ, Weight] : It->second)
+        Weights[Labels.at(Succ)] = Weight;
+      if (!Weights.empty())
+        Info["weights"] = std::move(Weights);
+    }
+    if (auto It = Source.IDs.find(&Block); It != Source.IDs.end()) {
+      const auto &ID = It->second;
+      Info["bbId"] =
+          json::Object{{"baseId", ID.BaseID}, {"cloneId", ID.CloneID}};
+    }
+    if (const auto *BB = Block.getBasicBlock()) {
+      std::string Ref;
+      raw_string_ostream Stream(Ref);
+      BB->printAsOperand(Stream, /*PrintType=*/false, Slots);
+      Info["irBlock"] = ("%ir-block." + StringRef(Ref).drop_front()).str();
+    }
+    json::Object Masks;
+    for (const auto &Live : Block.liveins())
+      if (!Live.LaneMask.all())
+        Masks[PhysName(Live.PhysReg)] = Live.LaneMask.getAsInteger();
+    if (!Masks.empty())
+      Info["liveInMasks"] = std::move(Masks);
+    if (auto Weight = Block.getIrrLoopHeaderWeight())
+      Info["loopHeaderWeight"] = *Weight;
     for (const auto &MI : Block.instrs()) {
       auto &Row = *Body[Index].getAsObject();
       Row["opcodeID"] = MI.getOpcode();
       Row["opcode"] = Row.getString("mnemonic")->str();
       Row["block"] = Labels.at(&Block).substr(1);
-      json::Array Defs, Uses;
+      json::Array Defs, Uses, BlockOperands, Incoming;
+      auto &Operands = *Row.getArray("operands");
       for (const auto &MO : MI.operands()) {
+        unsigned Pos = MO.getOperandNo();
+        auto &Operand = *Operands[Pos].getAsObject();
+        if (MO.isMBB()) {
+          const auto &Label = Labels.at(MO.getMBB());
+          Operand["blockRef"] = Label;
+          BlockOperands.push_back(Label);
+          if (MI.isBranch())
+            Targets.push_back(Label);
+          // PHI pairs follow operand order, which may differ from the
+          // block's predecessor list even when the CFG is unchanged.
+          if (MI.isPHI()) {
+            auto Value = Operands[Pos - 1].getAsObject()->getString("register");
+            if (!Value)
+              report_fatal_error("missing PHI incoming register", false);
+            Incoming.push_back(
+                json::Object{{"block", Label}, {"value", *Value}});
+          }
+          continue;
+        }
         if (!MO.isReg() || !MO.getReg())
           continue;
         Register R = MO.getReg();
@@ -140,10 +206,9 @@ static void printTracking(PerFunctionMIParsingState &PFS) {
             report_fatal_error("register has no MIR source slot", false);
           Name = It->second;
         } else {
-          Name =
-              "$" + StringRef(MF.getSubtarget().getRegisterInfo()->getName(R))
-                        .lower();
+          Name = PhysName(R);
         }
+        Operand["register"] = Name;
         (MO.isDef() ? Defs : Uses).push_back(Name);
         auto &Entry = Registers.try_emplace(Name, json::Object{}).first->second;
         auto &Sites = Entry.getAsObject()
@@ -153,6 +218,10 @@ static void printTracking(PerFunctionMIParsingState &PFS) {
         // A register may supply several distinct operands of one MI.
         Sites.getAsArray()->push_back(Index);
       }
+      if (!BlockOperands.empty())
+        Row["blockOperands"] = std::move(BlockOperands);
+      if (!Incoming.empty())
+        Row["incoming"] = std::move(Incoming);
       Row["defs"] = std::move(Defs);
       Row["uses"] = std::move(Uses);
       auto &Memory = *Row.getArray("memory");
@@ -206,6 +275,9 @@ static void printTracking(PerFunctionMIParsingState &PFS) {
         }
       }
     }
+    if (!Targets.empty())
+      Info["branchTargets"] = std::move(Targets);
+    Blocks.push_back(std::move(Info));
   }
   std::string Symbol;
   raw_string_ostream OS(Symbol);

@@ -136,6 +136,61 @@ body: |
             rewrite.write_text(bad)
             run("gmir-native", *select, ok=False)
 
+    def test_tracking_phi_source_slots(self):
+        source = self.root / "phi.mir"
+        source.write_text("""--- |
+  target triple = "aarch64"
+  define void @join() { entry: ret void }
+...
+---
+name: join
+body: |
+  bb.4.entry (align 16, max-bytes-for-alignment 7, bb_id 17 3):
+    successors: %bb.12(3), %bb.7(0x1)
+    liveins: $w0:0x1, $x1:0x2
+    %8:_(i32) = COPY $w0
+    %0:_(i1) = G_TRUNC %8
+    G_BRCOND %0, %bb.12
+    G_BR %bb.7
+  bb.7:
+    %inc:_(i32) = G_CONSTANT i32 42
+    G_BR %bb.12
+  bb.12:
+    %3:_(i32) = G_PHI %inc, %bb.7, %8, %bb.4
+    $w0 = COPY %3
+    RET_ReallyLR implicit $w0
+...
+""")
+        args = ("analyze", source, "--llc", BIN / "mir-llc")
+        f = json.loads(run("gmir-native", *args))["functions"]["join"]
+        entry, other, join = f["blocks"]
+        self.assertEqual(entry["irBlock"], "%ir-block.entry")
+        self.assertEqual(entry["liveInMasks"], {"$w0": 1, "$x1": 2})
+        self.assertEqual(entry["alignment"], 16)
+        self.assertEqual(entry["maxBytesForAlignment"], 7)
+        self.assertEqual(entry["bbId"], {"baseId": 17, "cloneId": 3})
+        self.assertEqual(entry["branchTargets"], ["%bb.12", "%bb.7"])
+        self.assertEqual(entry["successorSource"], "printed")
+        self.assertEqual(entry["weights"], {"%bb.12": 3, "%bb.7": 1})
+        self.assertEqual(entry["probabilityNumerators"],
+                         {"%bb.12": 0x60000000, "%bb.7": 0x20000000})
+        self.assertEqual(other["successorSource"], "llc")
+        self.assertNotIn("bbId", other)
+        self.assertNotIn("weights", other)
+        self.assertEqual(other["probabilityNumerators"], {"%bb.12": 0x80000000})
+        self.assertEqual(join["predecessors"], ["%bb.4", "%bb.7"])
+        self.assertNotIn("branchTargets", join)
+        phi = f["body"][join["start"]]
+        self.assertEqual(phi["blockOperands"], ["%bb.7", "%bb.4"])
+        self.assertEqual(phi["incoming"], [{"value": "%inc", "block": "%bb.7"},
+                                           {"value": "%8", "block": "%bb.4"}])
+        self.assertEqual(phi["operands"][3]["register"], "%8")
+        self.assertEqual(phi["operands"][4]["block"], 0)
+        self.assertEqual(phi["operands"][4]["blockRef"], "%bb.4")
+        self.assertEqual(f["registers"]["%8"]["uses"], [1, 6])
+        source.write_text(source.read_text().replace("%inc, %bb.7", "%inc, %bb.4"))
+        run("gmir-native", *args, ok=False)
+
     def test_value_tracking_rejects_mismatched_printer(self):
         tool = self.root / "llc"
         source = ROOT / "examples/value-tracking.mir"
