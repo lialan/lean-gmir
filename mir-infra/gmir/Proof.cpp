@@ -311,6 +311,7 @@ void emitValid(raw_ostream &S, const O &Dag, bool Coins) {
   auto &Inputs = array(Dag, "inputs");
   bool Saturating = false, Modular = false, Division = false;
   bool Population = false, Unmerge = false;
+  std::set<unsigned> RotateWidths;
   bool SignedMinMax = false, UnsignedMinMax = false, BitOps = false,
        TrailingPoison = false;
   bool Intrinsic = false, Orc = false, Scale = false, Split = false;
@@ -339,8 +340,12 @@ void emitValid(raw_ostream &S, const O &Dag, bool Coins) {
     Division |=
         isDivision(*Op.getAsString()) || Op == "G_UDIVREM" || Op == "G_SDIVREM";
     Saturating |= Op == "G_SSHLSAT" || Op == "G_USHLSAT";
-    Modular |=
-        Op == "G_ROTL" || Op == "G_ROTR" || Op == "G_FSHL" || Op == "G_FSHR";
+    if (Op == "G_ROTL" || Op == "G_ROTR" || Op == "G_FSHL" || Op == "G_FSHR") {
+      Modular = true;
+      unsigned W = integer(arr(arr(Node)[1])[0]);
+      if (W > 1 && isPowerOf2_32(W))
+        RotateWidths.insert(W);
+    }
   }
   bool Repack = Unmerge && llvm::any_of(array(Dag, "nodes"), [](const V &Node) {
                   return arr(Node)[0] == "G_MERGE_VALUES";
@@ -571,6 +576,13 @@ void emitValid(raw_ostream &S, const O &Dag, bool Coins) {
     S << R"(  all_goals try simp [rotate, funnel, BitVec.rotateLeft_def,
     BitVec.rotateRight_def, BitVec.or_comm]
 )";
+  // A legalized rotate masks both shift amounts, including the negated
+  // count. Expose the remainder before splitting on the shift bounds.
+  for (unsigned W : RotateWidths)
+    S << "  all_goals try simp only [show ∀ n : Nat, n &&& " << W - 1
+      << " = n % " << W << " from fun n => Nat.and_two_pow_sub_one_eq_mod n "
+      << Log2_32(W) << ", ite_eq_left (Nat.mod_lt _ (by decide : 0 < " << W
+      << "))]\n";
   if (llvm::any_of(array(Dag, "nodes"),
                    [](const V &Node) { return arr(Node)[0] == "require"; }))
     S << R"(  all_goals try

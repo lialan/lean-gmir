@@ -1572,7 +1572,8 @@ V bindGMIR(const Pair &p, const O &analysis, O &Location, StringRef Profile,
   auto Triple = str(f, "triple");
   auto Arch = StringRef(Triple).split('-').first;
   unsigned XLen = Arch == "riscv64" ? 64 : Arch == "riscv32" ? 32 : 0;
-  if ((!gpu && (!XLen || ToMachine) && !Arch.starts_with("aarch64")) ||
+  bool AArch64 = Arch.starts_with("aarch64") || Arch == "arm64";
+  if ((!gpu && (!XLen || ToMachine) && !AArch64) ||
       (!ToMachine && props(f) != props(h)))
     return gap("profile");
   for (auto *facts : {&f, &h}) {
@@ -1608,7 +1609,6 @@ V bindGMIR(const Pair &p, const O &analysis, O &Location, StringRef Profile,
   if (gpu)
     for (auto *g : {&old, &now})
       for (auto &n : g->nodes) {
-        s.choice |= n.op == "G_IMPLICIT_DEF" || n.op == "G_FREEZE";
         s.Wave |= n.op == "G_INTRINSIC_CONVERGENT";
         if (isPlainLoad(n.op))
           ++(g == &old ? OldLoads : NewLoads);
@@ -1617,6 +1617,7 @@ V bindGMIR(const Pair &p, const O &analysis, O &Location, StringRef Profile,
   for (auto *G : {&old, &now})
     for (unsigned I = 0; I < G->nodes.size(); ++I) {
       const auto &N = G->nodes[I];
+      s.choice |= N.op == "G_IMPLICIT_DEF" || N.op == "G_FREEZE";
       AnyExt |= N.op == "G_ANYEXT";
       s.Division |= isDivision(N.op);
       if (N.op == "G_FFREXP") {
