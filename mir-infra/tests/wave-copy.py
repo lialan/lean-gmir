@@ -181,7 +181,12 @@ if sys.argv[1] == "prove":
     claim = (out / low["claim"]).read_text()
     assert "ChoicesSim.planned" in claim and "AMDGPU.WaveRead.lift" in claim
     # The target can expose arbitrary high bits. A low-word proof cannot apply.
-    assert rows["high_word"]["status"] == "UNKNOWN", rows["high_word"]
+    high = rows["high_word"]
+    assert high["status"] == "REFUTED" and high["scope"] == "Function", high
+    (_, coins), traces = high["witness"]
+    assert coins[0][3] == 1 << 16 and coins[0][9] == 1 << 16
+    assert traces == [["returns", "SI_RETURN_TO_EPILOG", [0]],
+                      ["returns", "SI_RETURN_TO_EPILOG", [65537]]]
     assert rows["pair_ok"]["status"] == "PROVED", rows["pair_ok"]
     bad = rows["pair_poison"]
     assert bad["status"] == "REFUTED" and bad["scope"] == "Function", bad
@@ -230,4 +235,4 @@ if sys.argv[1] == "prove":
 else:
     result = json.loads(subprocess.check_output([gm, "replay", "--strict", "--evidence", out]))
     assert result["status"] == "ACCEPTED" and result["libraryChecks"] == 1
-    assert result["summary"]["proven"] == 7 and result["summary"]["refuted"] == 6
+    assert result["summary"]["proven"] == 7 and result["summary"]["refuted"] == 7

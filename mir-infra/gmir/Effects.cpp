@@ -592,19 +592,31 @@ static bool emitFixedProof(raw_ostream &S, const O &Binding, bool Negative) {
       S << "(" << Width << "," << first + Index << ",0)";
       ++Index;
     }
-    // For a merge replacing an extension, try a nonzero target word.
-    // The source high bits remain symbolic in the separation proof.
+    // Try a nonzero pick or the first arbitrary bit of a word read
+    // from a VGPR. The source high bits remain symbolic below.
     const auto &After = array(obj(Streams[1]), "insts");
-    bool TargetPick = Wave && Binding.getString("fixExtensions") == "paired" &&
-                      llvm::any_of(After, [](const V &I) {
-                        return arr(I)[3] == "G_IMPLICIT_DEF";
-                      });
-    if (TargetPick) {
-      A Coins;
-      for (const auto &I : After)
-        Coins.push_back(arr(I)[3] == "G_IMPLICIT_DEF" ? 1 : 0);
-      S << "]\ndef coins : List (List Nat) := [" << V(std::move(Coins))
-        << "]\ndef regs := entries\n";
+    bool ProbeHigh = false;
+    if (Wave && Binding.getString("fixExtensions") == "paired") {
+      std::set<unsigned> Extensions;
+      for (const auto &I : After) {
+        const auto &MI = arr(I);
+        if (MI[3] == "G_ANYEXT")
+          Extensions.insert(integer(MI[2]));
+        if (MI[3] == "G_IMPLICIT_DEF" ||
+            (MI[3] == "G_AMDGPU_READANYLANE" &&
+             Extensions.count(integer(arr(arr(MI[4])[0])[2]))))
+          ProbeHigh = true;
+      }
+    }
+    if (ProbeHigh || !SourceChoice)
+      S << R"(]
+def coins := [afterSites.map fun i => match i with
+  | .pick .. => 1
+  | .anyext v _ _ _ => 2^v
+  | _ => 0]
+)";
+    if (ProbeHigh) {
+      S << "def regs := entries\n";
     } else if (SourceChoice) {
       // Removing a single entry makes that lane poison. The concrete
       // source trace only selects a candidate. The proof below must rule
@@ -621,12 +633,7 @@ def regs := ((List.range entries.length).findSome? fun i =>
     } else {
       // Equal inputs can hide a swapped operand. Try zero first, then set
       // one register at a time. Recheck the chosen execution in the kernel.
-      S << R"(]
-def coins := [afterSites.map fun i => match i with
-  | .pick .. => 1
-  | .anyext v _ _ _ => 2^v
-  | _ => 0]
-def regs := (entries :: entries.map fun (_, r, _) =>
+      S << R"(def regs := (entries :: entries.map fun (_, r, _) =>
     entries.map fun (w, i, _) => (w, i, if i = r then 1 else 0)).find? (fun xs =>
       beforeP.refutes afterP (entryRegs xs) 1 coins) |>.getD entries
 )";
@@ -646,7 +653,7 @@ theorem returnsNormally : (match afterP.follow coins (Program.init input) with
     (A:=fun z => z = input) (z:=input) (coins:=coins) rfl ?_ ?_
   · intro ns
 )";
-      if (TargetPick)
+      if (ProbeHigh)
         S << R"(    simp (disch := decide) only [beforeP, afterP, beforeSites, afterSites, input, regs, entries, coins,
       ChoiceProgram.next, ChoiceProgram.follow, Program.init, List.getElem?_cons_zero,
       Jump.after, Jump.exec, ↓runWith_det, runWith, ChoiceInst.run, Inst.exec, Expr.traps,
@@ -656,6 +663,10 @@ theorem returnsNormally : (match afterP.follow coins (Program.init input) with
       Op.eval, strict, resizeVal, ChoiceProgram.separateReturns, Obs.refinesB, seenAllB,
       Seen.refinesB, Bool.and_eq_true, Value.refinesB, GMIR.anyext, extractBits]
     all_goals simp +ground -failIfUnchanged [BitVec.setWidth_and]
+    all_goals
+      intro he
+      have := congrArg (fun x => x.getLsbD 0) he
+      simp at this
 )";
       else
         S << "    exact Bool.false_ne_true\n";
