@@ -577,7 +577,8 @@ theorem verified : ChoiceValid (before.map ChoiceInst.det) afterSites ins outs :
   }
   S << R"(def fixes := beforeSites.map fun i => match i with
   | .pick .. => Fix.lit 0
-  | .anyext .. => Fix.extend false
+  | .anyext .. => Fix.extend )"
+    << (Binding.getString("fixExtensions") == "sign" ? "true" : "false") << R"(
   | _ => Fix.keep
 def before := (fixAll beforeSites fixes).get (by decide +kernel)
 )";

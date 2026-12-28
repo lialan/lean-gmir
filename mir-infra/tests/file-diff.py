@@ -104,6 +104,7 @@ def prove():
 
     check_masked_change(before, after)
     check_return_extension()
+    check_signed_extension()
 
 
 def check_return_extension():
@@ -123,6 +124,47 @@ def check_return_extension():
     # Choosing the high bits cannot justify changing the low bit.
     assert rows["changed_low"]["forwardStatus"] in {"UNKNOWN", "REFUTED"}
     assert "claim" not in rows["changed_low"] or rows["changed_low"]["forwardStatus"] == "REFUTED"
+
+
+def check_signed_extension():
+    before, after = Path("signed-before.mir"), Path("signed-after.mir")
+    source = """--- |
+  target triple = "aarch64"
+  define i64 @signed(i16 %x) { ret i64 0 }
+  define i64 @promise(i16 %x) { ret i64 0 }
+  define i64 @unsigned(i16 %x) { ret i64 0 }
+...
+"""
+    for name, op in (("signed", "G_SEXT"), ("promise", "nneg G_ZEXT"), ("unsigned", "G_SEXT")):
+        source += f"""---
+name: {name}
+tracksRegLiveness: true
+body: |
+  bb.0:
+    liveins: $h0
+    %0:_(i16) = COPY $h0
+    %1:_(i32) = G_ANYEXT %0
+    %2:_(i64) = {op} %1
+    $x0 = COPY %2
+    RET_ReallyLR implicit $x0
+...
+"""
+    before.write_text(source)
+    target = source.replace("    %1:_(i32) = G_ANYEXT %0\n", "").replace("EXT %1", "EXT %0")
+    prefix, _, suffix = target.rpartition("G_SEXT")
+    after.write_text(prefix + "G_ZEXT" + suffix)
+    report = check(GMIR, "diff", before, after, "--strict-ci", "--output", "signed", code=4)
+    rows = report["runs"][0]["functions"]
+    assert set(rows) == {"signed", "promise", "unsigned"}
+    for name, row in rows.items():
+        assert row["forwardStatus"] == "PROVED" and row["scope"] == "Function"
+        fix = "Fix.extend false" if name == "unsigned" else "Fix.extend true"
+        assert fix in (Path("signed") / row["claim"]).read_text()
+        reverse = row["reverse"]
+        assert reverse["status"] == "REFUTED"
+        (_, _), (narrow, wide) = reverse["witness"]
+        assert narrow == ["returns", "RET_ReallyLR", [0]]
+        assert wide == ["returns", "RET_ReallyLR", [1 << 16]]
 
 
 def check_masked_change(before, after):
@@ -192,4 +234,8 @@ if __name__ == "__main__":
         replay("negative", "REFUTED")
         replay("masked", "UNKNOWN")
         replay("choices", "REFUTED")
+        replay("signed", "REFUTED")
+        binding = Path("signed/binding-0.json")
+        changed = binding.read_bytes().replace(b'"fixExtensions":"sign"', b'"fixExtensions":"zero"')
+        reject_change("signed", binding, changed, b"mismatched binding-0.json")
         check_tampering()

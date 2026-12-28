@@ -662,7 +662,8 @@ struct Scalar {
             }
             auto &Input = values.at(num(obj(a[1]), "vreg"));
             auto &Arg = Count == 1 ? Input : arr(arr(Input)[1])[K];
-            auto Result = appendScalar(nodes, "G_ZEXT", A{W}, A{Arg});
+            auto Result = appendScalar(
+                nodes, old && SignWitness ? "G_SEXT" : "G_ZEXT", A{W}, A{Arg});
             if (Coined) {
               unsigned Low = width.at(num(obj(a[1]), "vreg"));
               SmallString<32> Mask;
@@ -1810,6 +1811,31 @@ V bindGMIR(const Pair &p, const O &analysis, O &Location, StringRef Profile,
       for (const auto &N : G->nodes)
         if (N.op == "G_FREEZE" || N.op == "S_SETPC_B64_return")
           s.FixChoices = false;
+    // Propagate a signed observation back through a single source choice.
+    // A nonnegative promise also observes the sign bit. The kernel must
+    // still prove the complete program with the chosen extension.
+    if (s.FixChoices && Before && !After && Src->op == "G_ANYEXT" &&
+        llvm::count_if(old.nodes, IsSite) == 1) {
+      // A plain target ZEXT still needs the zero witness even when the
+      // source sign-extends the intermediate word.
+      auto Target = llvm::find_if(now.nodes, [](const Node &N) {
+        return N.op == "G_SEXT" || N.op == "G_ZEXT";
+      });
+      unsigned Index = Src - old.nodes.begin();
+      for (auto [I, User] : llvm::enumerate(old.nodes)) {
+        if (!llvm::any_of(User.inputs,
+                          [&](const Read &R) { return R.def == Index; }))
+          continue;
+        auto Op = scalarOp(old.mi(I));
+        if ((Op != "G_SEXT" && Op != "G_ZEXT!nneg") ||
+            Target == now.nodes.end() ||
+            scalarOp(now.mi(Target - now.nodes.begin())) != Op) {
+          s.SignWitness = false;
+          break;
+        }
+        s.SignWitness = true;
+      }
+    }
   }
   if (!s.choice && !s.memory)
     for (auto &Gap : array(analysis, "gaps")) {
@@ -1960,6 +1986,8 @@ V bindGMIR(const Pair &p, const O &analysis, O &Location, StringRef Profile,
     }
     if (s.Workitem)
       AttachWorkitem(*binding.getAsObject());
+    if (s.SignWitness && obj(binding).getString("fixExtensions") == "zero")
+      (*binding.getAsObject())["fixExtensions"] = "sign";
     if (s.LoadChoice && s.SignWitness)
       (*binding.getAsObject())["loadFix"] = "sign";
     if (s.Reads || s.FinalStore || s.FixChoices) {
