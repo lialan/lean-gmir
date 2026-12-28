@@ -20,9 +20,11 @@ static bool wordProof(raw_ostream &s, const O &dag) {
         continue;
       auto bits = a[2].getAsString()->str();
       auto w = integer(a[1]);
-      if (w != 32 && w != 64)
+      if (w != 16 && w != 32 && w != 64)
         return false;
       masks.emplace(w, bits);
+      if (w == 16)
+        masks.emplace(32, bits);
       masks.emplace(64, bits);
     }
     return true;
@@ -103,6 +105,11 @@ static bool wordProof(raw_ostream &s, const O &dag) {
   }
   if (extract)
     s << "  all_goals simp [bitField]\n";
+  // Compare widened additions at a common width before inspecting bits.
+  if (llvm::any_of(array(dag, "nodes"),
+                   [](const V &Node) { return arr(Node)[0] == "G_ADD"; }))
+    s << "  all_goals try simp (disch := decide) only [← "
+         "BitVec.setWidth_add]\n";
   s << R"(  all_goals
     apply BitVec.eq_of_getLsbD_eq
     intro i hi
@@ -133,6 +140,12 @@ static bool wordProof(raw_ostream &s, const O &dag) {
 )";
   if (!merge || extract) {
     s << "    grind\n";
+    return true;
+  }
+  if (hasPackedOutputs(dag) && referencedInputs(dag).size() > 4) {
+    s << R"(    try simp only [Nat.sub_sub, Nat.reduceAdd, decide_true, Bool.true_and]
+    grind (branches := 32)
+)";
     return true;
   }
   if (ShiftLeft || ArithmeticShift)
@@ -239,13 +252,20 @@ void emitSignBits(raw_ostream &S) {
   }
   S << "      hi, BitVec.reduceToNat]\n    grind\n";
 }
-void emitValid(raw_ostream &s, const O &dag) {
-  auto &inputs = array(dag, "inputs");
+bool hasPackedOutputs(const O &Dag) {
+  const auto &Nodes = array(Dag, "nodes");
+  return llvm::all_of(array(Dag, "outputs"), [&](const V &Pair) {
+    const auto &Src = arr(arr(Pair)[0]);
+    return Src[0] == "n" && arr(Nodes[integer(Src[1])])[0] == "G_MERGE_VALUES";
+  });
+}
+void emitValid(raw_ostream &S, const O &Dag, bool Coins) {
+  auto &Inputs = array(Dag, "inputs");
   bool Saturating = false, Modular = false, Division = false;
   bool Intrinsic = false;
   bool Sign = false, CopySign = false, ClassTest = false, ToInt = false,
        FromInt = false, Normal = false, UnsignedField = false;
-  for (auto &Node : array(dag, "nodes")) {
+  for (auto &Node : array(Dag, "nodes")) {
     auto &Op = arr(Node)[0];
     Intrinsic |= Op.getAsString()->starts_with("G_INTRINSIC:");
     FromInt |= Op == "G_SITOFP" || Op == "G_UITOFP";
@@ -261,17 +281,33 @@ void emitValid(raw_ostream &s, const O &dag) {
     Modular |=
         Op == "G_ROTL" || Op == "G_ROTR" || Op == "G_FSHL" || Op == "G_FSHR";
   }
+  bool Repack = llvm::any_of(array(Dag, "nodes"),
+                             [](const V &Node) {
+                               return arr(Node)[0] == "G_UNMERGE_VALUES";
+                             }) &&
+                llvm::any_of(array(Dag, "nodes"), [](const V &Node) {
+                  return arr(Node)[0] == "G_MERGE_VALUES";
+                });
+  if (Repack)
+    S << R"(theorem repack {m n : Nat} (x : BitVec n) (h : n = m + m) :
+    (x.setWidth m).setWidth n ||| (((x >>> m).setWidth m).setWidth n <<< m) = x := by
+  apply BitVec.eq_of_getLsbD_eq
+  intro i hi
+  simp only [BitVec.getLsbD_or, BitVec.getLsbD_shiftLeft, BitVec.getLsbD_setWidth,
+    BitVec.getLsbD_ushiftRight, hi]
+  grind
+)";
   if (Division)
-    s << "open GMIR.DivisionFolds\n";
-  s << R"(theorem verified : rewrite.Valid := by
+    S << "open GMIR.DivisionFolds\n";
+  S << R"(theorem verified : rewrite.Valid := by
   intro e he hg o ho
   simp only [rewrite, List.mem_cons, List.not_mem_nil, or_false] at ho
   rcases ho with rfl)";
-  for (unsigned k = 1; k < array(dag, "outputs").size(); k++)
-    s << " | rfl";
-  const auto &Guard = array(dag, "guard");
+  for (unsigned K = 1; K < array(Dag, "outputs").size(); K++)
+    S << " | rfl";
+  const auto &Guard = array(Dag, "guard");
   if (Guard[0] == "knownbits")
-    s << R"(
+    S << R"(
   all_goals try
     first
     | exact knownAnd e _ _ _ _ _ _ (he _ _) hg (by decide) (by decide)
@@ -280,26 +316,26 @@ void emitValid(raw_ostream &s, const O &dag) {
   if (Guard[0] == "sdivfits" || Guard[0] == "udivfits") {
     // Let unification check the operand order, narrowing, result slots and
     // extension against the library theorem for each observation.
-    s << "\n  all_goals try\n    first\n";
+    S << "\n  all_goals try\n    first\n";
     if (Guard[0] == "udivfits" && integer(Guard[1]) == 64 &&
         integer(Guard[4]) == 32)
-      s << "    | exact unsignedHalves e " << Guard[2] << " " << Guard[3]
+      S << "    | exact unsignedHalves e " << Guard[2] << " " << Guard[3]
         << " _ _ _ hg\n";
-    s << "    | exact narrowDiv e " << Guard[1] << " " << Guard[4] << " "
+    S << "    | exact narrowDiv e " << Guard[1] << " " << Guard[4] << " "
       << Guard[2] << " " << Guard[3]
       << (Guard[0] == "sdivfits" ? " true" : " false")
       << " _ _ _ (by decide) hg\n";
   }
-  s << R"(
+  S << R"(
   all_goals simp only [rewrite, Guard.holds, Expr.eval, Pieces.eval, Op.eval)";
   if (Sign)
-    s << ", FPBits.absNeg, FPBits.doubleNeg";
+    S << ", FPBits.absNeg, FPBits.doubleNeg";
   // Keep the signed conditional intact until ShiftFolds.step can match.
   if (Saturating)
-    s << ", -eq_self";
-  s << "] at hg ⊢\n";
+    S << ", -eq_self";
+  S << "] at hg ⊢\n";
   if (Intrinsic)
-    s << R"(  all_goals try
+    S << R"(  all_goals try
     first
     | exact Refines.refl _
     | exact fullBitField _ _
@@ -308,37 +344,39 @@ void emitValid(raw_ostream &s, const O &dag) {
   // The mask may itself be a constant expression. Let the kernel
   // check its value against the width of the extracted field.
   if (UnsignedField)
-    s << R"(  all_goals try
+    S << R"(  all_goals try
     first
     | exact refineEq (lowField _ _ _ (by decide))
     | exact refineEq (Eq.symm (lowField _ _ _ (by decide)))
 )";
   if (Normal)
-    s << "  all_goals try exact FPBits.normalBits _ _\n";
+    S << "  all_goals try exact FPBits.normalBits _ _\n";
   if (FromInt)
-    s << R"(  all_goals try
+    S << R"(  all_goals try
     simp (disch := decide) only [convertExtended, convertZeroExtended]
     exact Refines.refl _
 )";
   if (ToInt)
-    s << "  all_goals try exact FPBits.narrowHalf _ _\n";
-  if (Guard[0] == "and" && inputs.size() > 4)
-    s << R"(  all_goals try
+    S << "  all_goals try exact FPBits.narrowHalf _ _\n";
+  // Planned choices have a definedness guard on the extra inputs.
+  // Split only on the reads of the current output, as for unguarded DAGs.
+  if (!Coins && Guard[0] == "and" && Inputs.size() > 4)
+    S << R"(  all_goals try
     simp only [Bool.and_eq_true, beq_iff_eq] at hg
     repeat' obtain ⟨hz, hg⟩ := hg
     first
     | exact (xorZero _ _ _ (he _ _) (by assumption)).1
     | exact (xorZero _ _ _ (he _ _) (by assumption)).2
 )";
-  if (Guard[0] != "true" && inputs.size() <= 4) {
-    for (unsigned I = 0; I < inputs.size(); ++I)
-      s << "  all_goals have hs" << I << " := he " << integer(inputs[I]) << " "
+  if (!Coins && Guard[0] != "true" && Inputs.size() <= 4) {
+    for (unsigned I = 0; I < Inputs.size(); ++I)
+      S << "  all_goals have hs" << I << " := he " << integer(Inputs[I]) << " "
         << I << "\n";
-    s << "  all_goals ";
-    for (unsigned I = 0; I < inputs.size(); ++I)
-      s << "cases h" << I << " : e.read " << integer(inputs[I]) << " " << I
+    S << "  all_goals ";
+    for (unsigned I = 0; I < Inputs.size(); ++I)
+      S << "cases h" << I << " : e.read " << integer(Inputs[I]) << " " << I
         << " <;> ";
-    s << R"(simp [*, Facts.Contains, ValueFact.holds, ValueFact.test, resizeVal,
+    S << R"(simp [*, Facts.Contains, ValueFact.holds, ValueFact.test, resizeVal,
       band, bor, bxor, add, sub, strict, choose, shift, compareVal, requireBit,
       Count.eval, Refines] at *
   all_goals repeat' (split <;> try simp [Refines, strict, compareVal, choose])
@@ -347,7 +385,7 @@ void emitValid(raw_ostream &s, const O &dag) {
     return;
   }
   if (Saturating || Modular)
-    s << R"(  all_goals
+    S << R"(  all_goals
     try
       simp (disch := decide +kernel) only [↓ShiftFolds.step, ShiftFolds.chain,
         ShiftFolds.signedCap, ShiftFolds.selfFunnel, BitVec.reduceToNat,
@@ -356,69 +394,79 @@ void emitValid(raw_ostream &s, const O &dag) {
 )";
   // Unchanged outputs can contain a select with poison alternatives.
   // Close them before reducing Refines to cases on individual bits.
-  if (array(dag, "outputs").size() > 1)
-    s << "  all_goals try exact Refines.refl _\n";
+  if (array(Dag, "outputs").size() > 1)
+    S << "  all_goals try exact Refines.refl _\n";
   // A source poison check can be discharged by proving the stronger
   // unguarded refinement. Never remove a target check.
   if (ClassTest)
-    s << "  all_goals repeat apply dropCheck\n";
-  auto Used = referencedInputs(dag);
-  if (Used.size() > 4 && array(dag, "outputs").size() == 1 &&
-      isModularSum(array(dag, "nodes"))) {
-    s << "  all_goals apply refineEq\n"
+    S << "  all_goals repeat apply dropCheck\n";
+  auto Used = referencedInputs(Dag);
+  if (Used.size() > 4 && array(Dag, "outputs").size() == 1 &&
+      isModularSum(array(Dag, "nodes"))) {
+    S << "  all_goals apply refineEq\n"
          "  all_goals simp only [addAssoc, addLeftComm, addComm]\n";
     return;
   }
   if (Used.size() > 4 && !Division) {
     // After splitting on output membership, case-split only reads still
     // present in that goal. A missing pattern leaves the goal untouched.
-    for (unsigned I : Used)
-      s << "  all_goals try\n    conv => pattern e.read " << integer(inputs[I])
+    bool Packed = hasPackedOutputs(Dag);
+    for (unsigned I : Used) {
+      S << "  all_goals try\n    conv => pattern e.read " << integer(Inputs[I])
         << " " << I << "\n    cases h" << I << " : e.read "
-        << integer(inputs[I]) << " " << I << "\n";
-    s << "  all_goals ";
+        << integer(Inputs[I]) << " " << I << "\n";
+      // For a strict source merge, close poison immediately. A target-only
+      // input may affect the result, so keep both branches in that case.
+      if (Packed)
+        S << R"(    case poison =>
+      try simp [Refines, strict, resizeVal, bor, shift, band, extractBits]
+)";
+    }
+    S << "  all_goals ";
   } else {
-    s << "  all_goals ";
+    S << "  all_goals ";
     for (unsigned I : Used)
-      s << "cases h" << I << " : e.read " << integer(inputs[I]) << " " << I
+      S << "cases h" << I << " : e.read " << integer(Inputs[I]) << " " << I
         << " <;> ";
   }
   if (Division) {
-    divisionProof(s, dag);
+    divisionProof(S, Dag);
     return;
   }
-  s << (CopySign ? "simp (disch := decide +kernel)" : "simp");
-  s << " [*, Refines, ";
+  S << (CopySign ? "simp (disch := decide +kernel)" : "simp");
+  S << " [*, Refines, ";
   if (Sign)
-    s << "FPBits.signOp, ";
+    S << "FPBits.signOp, ";
   // Reassociating the ANDs first would hide the two masked operands.
   if (CopySign)
-    s << "FPBits.copySign, Flags.maskedDisjoint, ";
+    S << "FPBits.copySign, Flags.maskedDisjoint, ";
   else
-    s << "BitVec.and_assoc, ";
-  s << R"(strict, add, sub, band, bor, bxor, resizeVal, shift, choose,
+    S << "BitVec.and_assoc, ";
+  S << R"(strict, add, sub, band, bor, bxor, resizeVal, shift, choose,
     extractBits, insertBits, requireBit, compareVal, Overflow.eval, uaddo, BitVec.ofBool, BitVec.sub_eq_add_neg, BitVec.add_assoc] at hg ⊢
 )";
+  if (Repack)
+    S << "  all_goals try simp (disch := decide) only [repack]\n";
   if (Saturating)
-    s << R"(  all_goals try simp (disch := decide +kernel) only [ShiftFolds.unsignedOr,
+    S << R"(  all_goals try simp (disch := decide +kernel) only [ShiftFolds.unsignedOr,
     ShiftFolds.unsignedMax, BitVec.or_allOnes]
 )";
   if (Modular)
-    s << R"(  all_goals try simp [rotate, funnel, BitVec.rotateLeft_def,
+    S << R"(  all_goals try simp [rotate, funnel, BitVec.rotateLeft_def,
     BitVec.rotateRight_def, BitVec.or_comm]
 )";
-  if (llvm::any_of(array(dag, "nodes"),
+  if (llvm::any_of(array(Dag, "nodes"),
                    [](const V &Node) { return arr(Node)[0] == "require"; }))
-    s << R"(  all_goals try
+    S << R"(  all_goals try
     simp only [BitVec.ult_iff_toNat_lt, BitVec.reduceToNat] at *
     repeat' (split at * <;> simp_all [Refines] <;> try omega)
     all_goals grind
     done
 )";
   if (CopySign)
-    emitSignBits(s);
-  else if (!wordProof(s, dag))
-    s << "  all_goals " << ScalarProof << "\n";
+    emitSignBits(S);
+  else if (!wordProof(S, Dag))
+    S << "  all_goals " << ScalarProof << "\n";
 }
 // Check the actual instructions emitted for each context read, including
 // the input register and temporary freshness, in both proof directions.
@@ -661,11 +709,11 @@ def firstFailure (a : Assignment) : Nat :=
       s << R"(def poisonLane (i : Nat) : Assignment := fun w j =>
   if i == j then Assignment.empty w j else sample [] w j
 def witness : Assignment :=
-  if nativeWitnessInputs.isEmpty then
-    let i := (List.range rewrite.inputs.length).find? fun i =>
-      (rewrite.observations (poisonLane i)).any fun (x,y) => x.isSome && x != y
-    poisonLane (i.getD rewrite.inputs.length)
-  else sample nativeWitnessInputs
+  let i := (List.range rewrite.inputs.length).find? fun i =>
+    (rewrite.observations (poisonLane i)).any fun (x,y) => x.isSome && x != y
+  match i with
+  | some j => poisonLane j
+  | none => sample nativeWitnessInputs
 def laneInputs := rewrite.inputs.zipIdx.map fun (w,i) => bitsOf (witness.env.read w i)
 )";
     } else {

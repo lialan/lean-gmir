@@ -237,7 +237,7 @@ static void emitInputs(raw_ostream &S, const O &Dag, const A &Widths) {
   S << "]\n";
 }
 static void emitBodyRule(raw_ostream &S, const O &Dag, const A &Widths) {
-  S << "def rewrite : Rule := gmir% r#\"" << V(O(Dag)) << "\"#\n";
+  emitRewrite(S, Dag);
   emitValid(S, Dag);
   emitInputs(S, Dag, Widths);
 }
@@ -264,24 +264,47 @@ theorem tailSim : InstsSim {} before after post :=
   InstsSim.region (ins:=ins) (ca:=[]) (cb:=[]) (outs:=outs) (link ▸ verified) (by decide +kernel)
 )";
 }
-// Follow the single physical write back through copies. Independent
-// instructions may appear between the extension and its use.
-static const A *findReturnedExtension(const O &Stream) {
-  if (Stream.get("observations"))
-    return nullptr;
-  const A *Site = nullptr;
-  unsigned Reg = num(Stream, "location");
+namespace {
+// Track the returned lanes backwards through copies. Each extension needs
+// its own witness. Never select two different high words for a shared site.
+struct ReturnedExtension {
+  const A *Site;
+  unsigned Slot, Location;
+};
+} // namespace
+static SmallVector<ReturnedExtension> returnedExtensions(const O &Stream) {
+  SmallVector<ReturnedExtension> Sites;
+  std::map<unsigned, std::pair<unsigned, unsigned>> Live;
+  if (const auto *Obs = Stream.getArray("observations")) {
+    if (Obs->size() > 32)
+      return {};
+    for (auto [Slot, Entry] : llvm::enumerate(*Obs)) {
+      unsigned Loc = integer(arr(Entry)[1]);
+      Live.emplace(Loc, std::make_pair(Slot, Loc));
+    }
+  } else {
+    unsigned Loc = num(Stream, "location");
+    Live.emplace(Loc, std::make_pair(0, Loc));
+  }
   for (const auto &Item : llvm::reverse(array(Stream, "insts"))) {
     const auto &MI = arr(Item);
-    if (MI[3] == "G_ANYEXT") {
-      if (Site || MI[2] != Reg)
-        return nullptr;
-      Site = &MI;
-    } else if (MI[2] == Reg && MI[3] == "COPY") {
-      Reg = integer(arr(arr(MI[4])[0])[2]);
-    }
+    auto It = Live.find(integer(MI[2]));
+    if (MI[3] == "G_ANYEXT" && It == Live.end())
+      return {};
+    if (It == Live.end())
+      continue;
+    auto Output = It->second;
+    Live.erase(It);
+    if (MI[3] == "G_ANYEXT")
+      Sites.push_back({&MI, Output.first, Output.second});
+    else if (MI[3] != "COPY" ||
+             !Live.emplace(integer(arr(arr(MI[4])[0])[2]), Output).second)
+      return {};
   }
-  return Site;
+  if (!Live.empty())
+    return {};
+  std::reverse(Sites.begin(), Sites.end());
+  return Sites;
 }
 // A widened result can supply all the bits of a returned ANYEXT. The
 // plan owes a refinement of the low bits as well as the full observation.
@@ -289,29 +312,69 @@ static const A *findReturnedExtension(const O &Stream) {
 static void emitReturnExtension(raw_ostream &S, const O &Binding,
                                 unsigned Kill) {
   const auto &Old = obj(array(Binding, "effects")[0]);
-  const auto &Site = *findReturnedExtension(Old);
+  auto Sites = returnedExtensions(Old);
   const auto &Dag = object(Binding, "dag");
-  const auto &Root = arr(array(Dag, "outputs")[0]);
-  A Nodes(array(Dag, "nodes"));
-  const auto &Extension = arr(Nodes[integer(arr(Root[0])[1])]);
-  require(Extension[0] == "G_ZEXT", "missing extension candidate");
-  V Low = arr(Extension[2])[0];
-  auto Trunc =
-      appendScalar(Nodes, "G_TRUNC", A{arr(arr(Site[4])[0])[1]}, A{Root[1]});
-  auto Plan = Canonical{Nodes}.dag(array(Dag, "inputs"),
-                                   A{A{Low, Trunc}, A{Root[1], Root[1]}});
-  emitBodyRule(S, obj(Plan), array(Binding, "widths"));
+  const auto &Outputs = array(Dag, "outputs");
+  const auto &Inputs = array(Dag, "inputs");
+  const auto &Widths = array(Binding, "widths");
+  A Nodes(array(Dag, "nodes")), Claims;
+  bool Paired = Binding.getString("fixExtensions") == "paired";
+  if (Paired) {
+    const auto &New = obj(array(Binding, "effects")[1]);
+    S << "def target := afterSites.map fun i => (i, match i with\n";
+    unsigned I = 0;
+    for (const auto &Item : array(New, "insts")) {
+      const auto &MI = arr(Item);
+      if (MI[3] == "G_ANYEXT")
+        S << "  | .anyext _ _ " << MI[2] << " _";
+      else if (MI[3] == "G_IMPLICIT_DEF")
+        S << "  | .pick _ " << MI[2];
+      else
+        continue;
+      S << " => " << first + 512 + I++ << "\n";
+    }
+    require(Widths.size() + I == Inputs.size(), "target choice count");
+    S << "  | _ => 0)\ndef after := target.map coined\n";
+  } else {
+    S << "def target := after.map fun i => (ChoiceInst.det i, 0)\n";
+  }
+  // planRule orders the low-bit obligations by instruction, followed by
+  // the complete observations in their original return order.
+  for (const auto &[Site, Slot, Location] : Sites) {
+    const auto &Root = arr(Outputs[Slot]);
+    const auto &Extension = arr(Nodes[integer(arr(Root[0])[1])]);
+    require(Extension[0] == "G_ZEXT", "missing extension candidate");
+    V Low = arr(Extension[2])[0];
+    auto Trunc = appendScalar(Nodes, "G_TRUNC", A{arr(arr((*Site)[4])[0])[1]},
+                              A{Root[1]});
+    Claims.push_back(A{Low, Trunc});
+  }
+  for (const auto &Pair : Outputs)
+    Claims.push_back(A{arr(Pair)[1], arr(Pair)[1]});
+  auto Plan = Canonical{Nodes}.dag(Inputs, Claims);
+  V Guard = nullptr;
+  for (unsigned I = Inputs.size(); I-- > Widths.size();) {
+    V Atom = A{"defined", Inputs[I], I};
+    Guard = Guard.getAsArray() ? V(A{"and", Atom, Guard}) : Atom;
+  }
+  if (Paired)
+    (*Plan.getAsObject())["guard"] = std::move(Guard);
+  emitRewrite(S, obj(Plan));
+  emitValid(S, obj(Plan), Paired);
+  emitInputs(S, obj(Plan), Widths);
   S << "def post : Rel := {kill := 2^" << Kill << " - 1}\n"
-    << R"(def plan : ChoiceInst → Option Planned
-  | .anyext v w d r => some (.anyext v w d r (symExec after (fun _ j => .input j) w )"
-    << num(Old, "location") << R"() 0)
-  | .det i => some (.det i)
+    << "def plan : ChoiceInst → Option Planned\n";
+  for (const auto &[Site, Slot, Location] : Sites)
+    S << "  | .anyext v w " << (*Site)[2] << " r => some (.anyext v w "
+      << (*Site)[2] << " r (symExec after (fun _ j => .input j) w " << Location
+      << ") 0)\n";
+  S << R"(  | .det i => some (.det i)
   | _ => none
 def planned := (beforeSites.mapM plan).get (by decide +kernel)
-def target := after.map fun i => (ChoiceInst.det i, 0)
 def outs := obs.map fun p => (0, false, p.1, p.2, p.2)
 theorem link : planRule planned target ins [] [] outs = rewrite := rfl
-theorem body : ChoicesSim {} beforeSites (after.map ChoiceInst.det) post :=
+theorem body : ChoicesSim {} beforeSites )"
+    << (Paired ? "afterSites" : "(after.map ChoiceInst.det)") << R"( post :=
   ChoicesSim.planned (ps:=planned) (bs:=target) (ins:=ins) (ca:=[]) (cb:=[]) (outs:=outs)
     (link ▸ verified) (by decide +kernel)
 theorem programVerified : beforeP.Refines afterP :=
@@ -329,7 +392,9 @@ static bool emitFixedProof(raw_ostream &S, const O &Binding, bool Negative) {
   bool SourceChoice = llvm::any_of(Before, [](const V &I) {
     return arr(I)[3] == "G_ANYEXT" || arr(I)[3] == "G_IMPLICIT_DEF";
   });
-  if (SourceChoice && Negative)
+  bool Paired = Binding.getString("fixExtensions") == "paired";
+  if (SourceChoice && Negative && !Paired &&
+      Binding.getString("fixExtensions") != "return")
     return false;
   emitObservations(S, Old);
   unsigned Kill = 0;
@@ -337,7 +402,7 @@ static bool emitFixedProof(raw_ostream &S, const O &Binding, bool Negative) {
     const auto &P = obj(Streams[Side]);
     const auto &Code = array(P, "insts");
     Kill = std::max<unsigned>(Kill, Code.size());
-    bool HasSites = Side == unsigned(!SourceChoice);
+    bool HasSites = Paired || Side == unsigned(!SourceChoice);
     StringRef Name = Side ? "after" : "before";
     S << "def " << Name
       << (HasSites ? "Sites : List ChoiceInst" : " : List Inst") << " := [";
@@ -363,7 +428,8 @@ static bool emitFixedProof(raw_ostream &S, const O &Binding, bool Negative) {
     emitReturn(S, P);
   }
   if (Negative) {
-    S << "def regs : List (Nat × Nat × Nat) := [";
+    S << "def " << (SourceChoice ? "entries" : "regs")
+      << " : List (Nat × Nat × Nat) := [";
     unsigned Index = 0;
     for (const auto &Width : array(Binding, "widths")) {
       if (Index)
@@ -371,17 +437,41 @@ static bool emitFixedProof(raw_ostream &S, const O &Binding, bool Negative) {
       S << "(" << Width << "," << first + Index << ",0)";
       ++Index;
     }
-    S << R"(]
+    // Removing a single entry makes that lane poison. The concrete
+    // source trace only selects a candidate. The proof below must rule
+    // out every possible choice of the source extension bits.
+    if (SourceChoice)
+      S << R"(]
+def coins : List (List Nat) := [[]]
+def regs := ((List.range entries.length).findSome? fun i =>
+  let xs := entries.eraseIdx i
+  let z := entryRegs xs
+  match beforeP.next [] (Program.init z), afterP.follow coins (Program.init z) with
+  | .done a, .done b => if a.refinesB b then none else some xs
+  | _, _ => none).getD entries
+)";
+    else
+      S << R"(]
 def coins := [afterSites.map fun i => match i with
   | .pick .. => 1
   | .anyext v _ _ _ => 2^v
   | _ => 0]
-def input := entryRegs regs
+)";
+    S << R"(def input := entryRegs regs
 theorem returnsNormally : (match afterP.follow coins (Program.init input) with
     | .done _ => true | _ => false) = true := by decide +kernel
-theorem programVerified : ¬beforeP.Refines afterP :=
+theorem programVerified : ¬beforeP.Refines afterP := )";
+    if (SourceChoice)
+      S << R"(by
+  apply ChoiceProgram.not_refinesOn_of_returns (A:=fun _ => True) (z:=input) (coins:=coins) trivial
+  intro ns
+  exact Bool.false_ne_true
+)";
+    else
+      S << R"(
   ChoiceProgram.not_refines_of_refutes (z:=input) (fuel:=1) (coins:=coins) (by decide +kernel)
-#eval IO.println ("WITNESS " ++ (GMIR.witnessJson ((regs, coins),
+)";
+    S << R"(#eval IO.println ("WITNESS " ++ (GMIR.witnessJson ((regs, coins),
   (beforeP.traceEnd [[]] input, afterP.traceEnd coins input))).compress)
 )";
     return true;
@@ -402,18 +492,27 @@ theorem verified : ChoiceValid (before.map ChoiceInst.det) afterSites ins outs :
   apply ChoiceValid.of_coins
   intro so sn hin _ _ ns
   refine ⟨[], ?_⟩
-  simp only [before, afterSites, List.map, runWith, ChoiceInst.run, Inst.exec, Expr.traps,
+  simp only [↓runWith_det, before, afterSites, List.map, runWith, ChoiceInst.run, Inst.exec, Expr.traps,
     Bool.false_eq_true, ↓reduceIte]
   refine ⟨_, rfl, ?_⟩
-  simp [outs, obs, Regs.set, Regs.env, Expr.eval]
+  simp (config := { maxSteps := 200000 }) (disch := decide) only [outs, obs, List.map,
+    List.forall_mem_cons, List.not_mem_nil, and_true, ↓Regs.set_same, ↓Regs.set_other, Regs.env, Expr.eval]
   all_goals )";
     for (unsigned I : referencedInputs(object(Binding, "dag")))
       S << "cases h" << I << " : so " << Widths[I] << " " << first + I
         << " <;> ";
     S << R"(simp [*, ins, List.forall_mem_cons, refines_iff, eq_comm (a := Value.val _)] at hin
   all_goals simp (disch := decide +kernel) [*, shift, Refines, FPBits.copySign, FPBits.signOp,
-    Op.eval, strict, band, bor, compareVal, requireBit, resizeVal, choose, anyext,
-    Flags.maskedDisjoint, BitVec.ofBool]
+    Op.eval, strict, add, extractBits, band, bor, compareVal, requireBit, resizeVal, choose, anyext,
+    Flags.maskedDisjoint, BitVec.ofBool, BitVec.setWidth_add, BitVec.setWidth_setWidth_of_le]
+)";
+    if (llvm::any_of(Before, [](const V &MI) {
+          return arr(MI)[3] == "G_UNMERGE_VALUES";
+        }))
+      S << R"(  all_goals repeat' apply And.intro
+  all_goals
+    congr 1 <;> apply BitVec.eq_of_getLsbD_eq <;> intro i hi <;>
+      simp only [BitVec.getLsbD_setWidth, BitVec.getLsbD_ushiftRight, hi] <;> grind
 )";
     if (llvm::any_of(Before,
                      [](const V &MI) { return arr(MI)[3] == "G_FCOPYSIGN"; }))
@@ -424,7 +523,7 @@ theorem verified : ChoiceValid (before.map ChoiceInst.det) afterSites ins outs :
 )";
     return true;
   }
-  if (Binding.getString("fixExtensions") == "return") {
+  if (Paired || Binding.getString("fixExtensions") == "return") {
     emitReturnExtension(S, Binding, Kill);
     return true;
   }
@@ -1303,11 +1402,16 @@ V effectBinding(bool choice, A &streams, const A &inputs, const A &widths,
         return arr(I)[3] == "G_IMPLICIT_DEF";
       });
     };
-    if (HasPick(l) || HasPick(r))
+    if ((HasPick(l) || hasAnyExt(l)) && (HasPick(r) || hasAnyExt(r))) {
+      if (HasPick(l) || returnedExtensions(l).empty())
+        return nullptr;
+      b["fixExtensions"] = "paired";
+    } else if (HasPick(l) || HasPick(r)) {
       b["fixChoices"] = "zero";
-    else
+    } else {
       b["fixExtensions"] =
-          findReturnedExtension(hasAnyExt(l) ? l : r) ? "return" : "zero";
+          returnedExtensions(hasAnyExt(l) ? l : r).empty() ? "zero" : "return";
+    }
   } else if (choice) {
     if (!cutChoice(b, streams, widths, Origins, Nodes))
       return nullptr;

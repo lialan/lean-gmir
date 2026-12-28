@@ -5,10 +5,6 @@ namespace mir {
 void refuteTuple(raw_ostream &s, const O &p, const O *Wave) {
   auto &obs = array(p, "observations");
   s << R"(def argsOf (z : Regs) : Env := Regs.env (fun w i => z w (1048576+i))
-def violation {w : Nat} (a b : Value w) := a != .poison && a != b
-theorem noViolation {w : Nat} {a b : Value w} (h : Refines a b) :
-    violation a b = false := by
-  cases a <;> cases b <;> simp_all [Refines, violation]
 )";
   for (bool old : {true, false}) {
     auto name = old ? "lhs" : "rhs";
@@ -31,26 +27,8 @@ theorem noViolation {w : Nat} {a b : Value w} (h : Refines a b) :
   }
   emitBadReturn(s, Wave, "lhsReturns");
   s << R"(  cases Machine.Returns.unique hx (rhsReturns zbad)
-  obtain ⟨_,rest0⟩ := rel
+  have bad : (lhsObs zbad).refinesB (rhsObs zbad) = false := by decide +kernel
+  exact Bool.false_ne_true (bad.symm.trans (Obs.refinesB_of rel))
 )";
-  for (unsigned i = 0; i < obs.size(); i++) {
-    s << "  obtain ⟨⟨_,⟨_,h" << i << "⟩⟩,rest" << i + 1 << "⟩ := rest" << i
-      << "\n"
-      << "  change Refines (lhs" << i << " zbad) (rhs" << i << " zbad) at h"
-      << i << "\n";
-  }
-  s << "  have bad : (";
-  for (unsigned i = 0; i < obs.size(); i++) {
-    if (i)
-      s << " || ";
-    s << "violation (lhs" << i << " zbad) (rhs" << i << " zbad)";
-  }
-  s << ") = true := by decide\n  simp only [";
-  for (unsigned i = 0; i < obs.size(); i++) {
-    if (i)
-      s << ",";
-    s << "noViolation h" << i;
-  }
-  s << ", Bool.false_or, Bool.false_eq_true] at bad\n";
 }
 } // namespace mir

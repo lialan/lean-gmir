@@ -34,13 +34,18 @@ V program(const Graph &g, const std::map<std::string, unsigned> &entry,
         // Observation locations are disjoint from both SSA and live-ins.
         auto &args = array(mi, "operands");
         for (unsigned j = 1; j < args.size(); j++) {
-          auto v = num(obj(args[j]), "vreg"), w = width.at(v),
-               loc = first + 256 + j;
-          if (j > 1)
-            names += ",";
-          names += "virtual" + std::to_string(j - 1);
-          insts.push_back(A{i, w, loc, "COPY", A{V(A{"read", w, reg.at(v)})}});
-          observations.push_back(A{w, loc});
+          unsigned Src = num(obj(args[j]), "vreg");
+          auto Shape = Shapes.at(Src);
+          auto Name = "virtual" + std::to_string(j - 1);
+          for (unsigned K = 0; K < Shape.Count; ++K) {
+            unsigned Loc = first + 257 + observations.size();
+            if (!names.empty())
+              names += ",";
+            names += Shape.location(Name, K);
+            insts.push_back(A{i, Shape.Width, Loc, "COPY",
+                              A{V(A{"read", Shape.Width, reg.at(Src) + K})}});
+            observations.push_back(A{Shape.Width, Loc});
+          }
         }
       }
       continue;
@@ -54,7 +59,7 @@ V program(const Graph &g, const std::map<std::string, unsigned> &entry,
         Shapes.at(num(d, "vreg")).Count == 1)
       Addresses.emplace(num(d, "vreg"),
                         first + entry.at(str(obj(ops[1]), "phys")));
-    if (g.nodes[i].op == "G_MERGE_VALUES") {
+    if (g.nodes[i].op == "G_MERGE_VALUES" && ops.size() == 3) {
       unsigned Lo = num(obj(ops[1]), "vreg"), Hi = num(obj(ops[2]), "vreg");
       if (Addresses.count(Lo) && Addresses.count(Hi))
         Addresses.emplace(num(d, "vreg"),
@@ -250,17 +255,23 @@ V program(const Graph &g, const std::map<std::string, unsigned> &entry,
       unsigned Src = num(obj(ops[1]), "vreg"), Base = reg.at(Src);
       unsigned W = width.at(Src);
       reg.emplace(Reg, insts.size());
-      if (Shape.Count == Shapes.at(Src).Count) {
-        for (unsigned K = 0; K < Shape.Count; ++K)
+      for (unsigned K = 0; K < Shape.Count; ++K) {
+        unsigned Offset = K * Shape.Width;
+        unsigned First = Base + Offset / W;
+        if (W == Shape.Width) {
           insts.push_back(
-              A{i, W, insts.size(), "COPY", A{V(A{"read", W, Base + K})}});
-      } else if (Shape.Count == 1) {
-        insts.push_back(A{i, Shape.Width, insts.size(), "G_MERGE_VALUES",
-                          A{A{"read", W, Base}, A{"read", W, Base + 1}}});
-      } else {
-        for (unsigned K = 0; K < 2; ++K)
+              A{i, W, insts.size(), "COPY", A{V(A{"read", W, First})}});
+        } else if (W < Shape.Width) {
+          A Args;
+          for (unsigned J = 0; J < Shape.Width / W; ++J)
+            Args.push_back(A{"read", W, First + J});
+          insts.push_back(A{i, Shape.Width, insts.size(), "G_MERGE_VALUES",
+                            std::move(Args)});
+        } else {
           insts.push_back(A{i, Shape.Width, insts.size(), "G_UNMERGE_VALUES",
-                            A{V(A{"read", W, Base})}, K});
+                            A{V(A{"read", W, First})},
+                            (Offset % W) / Shape.Width});
+        }
       }
       continue;
     }
@@ -494,14 +505,21 @@ void emitInstruction(raw_ostream &s, const A &mi) {
     return;
   }
   if (op == "G_MERGE_VALUES") {
-    auto &args = arr(mi[4]);
-    s << ".merge (.more (.input (n:=" << w / 2 << ") " << arr(args[0])[2]
-      << ") (.last (.input (n:=" << w / 2 << ") " << arr(args[1])[2] << ")))⟩";
+    const auto &Args = arr(mi[4]);
+    s << ".merge ";
+    for (unsigned J = 0; J < Args.size(); ++J) {
+      s << (J + 1 == Args.size() ? "(.last " : "(.more ")
+        << "(.input (n:=" << arr(Args[J])[1] << ") " << arr(Args[J])[2] << ")";
+      if (J + 1 != Args.size())
+        s << " ";
+    }
+    s << std::string(Args.size(), ')') << "⟩";
     return;
   }
   if (op == "G_UNMERGE_VALUES") {
-    s << ".part (.input (n:=" << 2 * w << ") " << arr(arr(mi[4])[0])[2] << ") "
-      << mi[5] << "⟩";
+    const auto &Src = arr(arr(mi[4])[0]);
+    s << ".part (.input (n:=" << Src[1] << ") " << Src[2] << ") " << mi[5]
+      << "⟩";
     return;
   }
   unsigned close = 0;

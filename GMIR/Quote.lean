@@ -27,7 +27,7 @@ elab "gmir% " input:str : term => quoteRule decode input.getString
 /-- Native program proofs can use larger cuts. Keep the worker limits and
     the per-expression and total expansion budgets unchanged. -/
 elab "gmirProgram% " input:str : term =>
-  quoteRule (decodeBounded 32 128 instruction) input.getString
+  quoteRule (decodeBounded 32 256 instruction) input.getString
 
 namespace GMIR
 

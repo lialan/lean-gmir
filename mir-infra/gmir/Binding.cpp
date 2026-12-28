@@ -40,7 +40,8 @@ namespace {
 // introduced into the proof. Both sides are lowered from scratch.
 struct Scalar {
   bool gpu = false, choice = false, memory = false;
-  bool FixChoices = false;
+  bool FixChoices = false, PairedChoices = false;
+  A CoinWidths;
   bool Reads = false, FinalStore = false, OneSidedRead = false;
   bool Mixed = false;
   bool LoadChoice = false, SignWitness = false, RepeatedRead = false;
@@ -55,7 +56,7 @@ struct Scalar {
     name.consume_back("_LO16");
     SmallVector<StringRef, 4> parts;
     name.split(parts, '_');
-    if (parts.empty() || parts.size() > 4)
+    if (parts.empty() || parts.size() > 32)
       return {};
     auto file = parts.front().take_front(4);
     if (file != "SGPR" && file != "VGPR")
@@ -287,6 +288,8 @@ struct Scalar {
     for (auto &Reg : live) {
       auto Shape =
           Views.count(Reg) ? Views.at(Reg) : IntegerShape{1, regWidth(Reg)};
+      if (Shape.Width > 128)
+        return fail("untyped wide tuple");
       for (unsigned K = 0; K < Shape.Count; ++K) {
         auto Name = Shape.location(Reg, K);
         if (old) {
@@ -395,7 +398,8 @@ struct Scalar {
           return fail("choice definition");
         if (pick) {
           unsigned Uses = 0;
-          bool IndependentLanes = FixChoices && !old && Shapes.at(d).Count == 1;
+          bool IndependentLanes =
+              FixChoices && !PairedChoices && !old && Shapes.at(d).Count == 1;
           for (unsigned K = 0; K < g.nodes.size(); ++K)
             for (const auto &Arg : array(g.mi(K), "operands"))
               if (obj(Arg).getInteger("vreg") == d && !flag(obj(Arg), "def")) {
@@ -418,14 +422,34 @@ struct Scalar {
           unsigned Count = Shapes.at(d).Count;
           A Lanes;
           for (unsigned K = 0; K < Count; ++K) {
+            // Mirror ChoiceRegion.coined in instruction and lane order.
+            // A target pick contributes its whole word, an extension only
+            // the high bits. Keep these separate from physical live-ins.
+            unsigned W = width[d];
+            bool Coined = PairedChoices && !old;
+            V Coin = A{"in", inputs.size() + CoinWidths.size(), W};
+            if (Coined)
+              CoinWidths.push_back(W);
             if (pick) {
-              Lanes.push_back(
-                  A{"lit", width[d], std::string((width[d] + 3) / 4, '0')});
+              if (Coined)
+                Lanes.push_back(std::move(Coin));
+              else
+                Lanes.push_back(A{"lit", W, std::string((W + 3) / 4, '0')});
               continue;
             }
             auto &Input = values.at(num(obj(a[1]), "vreg"));
             auto &Arg = Count == 1 ? Input : arr(arr(Input)[1])[K];
-            Lanes.push_back(appendScalar(nodes, "G_ZEXT", A{width[d]}, A{Arg}));
+            auto Result = appendScalar(nodes, "G_ZEXT", A{W}, A{Arg});
+            if (Coined) {
+              unsigned Low = width.at(num(obj(a[1]), "vreg"));
+              SmallString<32> Mask;
+              APInt::getHighBitsSet(W, W - Low).toStringUnsigned(Mask, 16);
+              auto High =
+                  appendScalar(nodes, "G_AND", A{W},
+                               A{Coin, A{"lit", W, Mask.str().lower()}});
+              Result = appendScalar(nodes, "G_OR", A{W}, A{Result, High});
+            }
+            Lanes.push_back(std::move(Result));
           }
           values.emplace(d, Count == 1 ? Lanes[0]
                                        : V(A{"lanes", std::move(Lanes)}));
@@ -573,13 +597,18 @@ struct Scalar {
           // Observations are indexed by slot, independent of local vreg IDs.
           for (unsigned j = 1; j < a.size(); j++) {
             auto id = obj(a[j]).getInteger("vreg");
-            if (!id || !values.count(*id) || Shapes.at(*id).Count != 1 ||
-                (Wave && !Broadcast.count(*id)))
+            if (!id || !values.count(*id) || (Wave && !Broadcast.count(*id)))
               return fail("virtual observation");
-            if (j > 1)
-              ret += ",";
-            ret += "virtual" + std::to_string(j - 1);
-            results.push_back(values.at(*id));
+            auto Shape = Shapes.at(*id);
+            auto Name = "virtual" + std::to_string(j - 1);
+            const auto &Value = values.at(*id);
+            for (unsigned K = 0; K < Shape.Count; ++K) {
+              if (!ret.empty())
+                ret += ",";
+              ret += Shape.location(Name, K);
+              results.push_back(Shape.Count == 1 ? Value
+                                                 : arr(arr(Value)[1])[K]);
+            }
           }
         } else {
           if (a.size() != 1 + writes.size())
@@ -813,19 +842,38 @@ struct Scalar {
             !StringRef(str(f, "layout")).starts_with("e-"))
           return fail("bitcast operands or byte order");
         auto Input = Shapes.at(*Src);
-        if (Count == Input.Count && w == Input.Width) {
-          ref = values.at(*Src);
-        } else if (Count == 1 && Input.Count == 2 && w == 2 * Input.Width) {
-          // Low lane first. Packing is strict in both lanes.
-          ref = appendScalar(nodes, "G_MERGE_VALUES", A{w},
-                             arr(arr(values.at(*Src))[1]));
-        } else if (Count == 2 && Input.Count == 1 && Input.Width == 2 * w) {
-          auto Id = nodes.size();
-          nodes.push_back(
-              A{"G_UNMERGE_VALUES", A{w, w}, A{V(values.at(*Src))}});
-          ref = A{"lanes", A{A{"n", Id, 0}, A{"n", Id, 1}}};
-        } else
+        if (Input.Width * Input.Count != w * Count ||
+            (Input.Width % w && w % Input.Width))
           return fail("unsupported bitcast shape");
+        // Little-endian bitcasts only propagate poison within a group
+        // of overlapping lanes. Never pack unrelated groups together.
+        const auto &Value = values.at(*Src);
+        A Lanes;
+        if (Input.Width == w) {
+          ref = Value;
+        } else if (Input.Width < w) {
+          unsigned Parts = w / Input.Width;
+          const auto &Source = arr(arr(Value)[1]);
+          for (unsigned K = 0; K < Count; ++K) {
+            A Args;
+            for (unsigned J = 0; J < Parts; ++J)
+              Args.push_back(Source[K * Parts + J]);
+            Lanes.push_back(appendScalar(nodes, "G_MERGE_VALUES", A{w}, Args));
+          }
+          ref = Count == 1 ? Lanes[0] : V(A{"lanes", std::move(Lanes)});
+        } else {
+          unsigned Parts = Input.Width / w;
+          for (unsigned K = 0; K < Input.Count; ++K) {
+            const auto &Lane = Input.Count == 1 ? Value : arr(arr(Value)[1])[K];
+            A Widths;
+            for (unsigned J = 0; J < Parts; ++J) {
+              Widths.push_back(w);
+              Lanes.push_back(A{"n", nodes.size(), J});
+            }
+            nodes.push_back(A{"G_UNMERGE_VALUES", std::move(Widths), A{Lane}});
+          }
+          ref = A{"lanes", std::move(Lanes)};
+        }
       } else if (n.op == "G_EXTRACT_VECTOR_ELT" ||
                  n.op == "G_INSERT_VECTOR_ELT") {
         bool Insert = n.op == "G_INSERT_VECTOR_ELT";
@@ -934,28 +982,38 @@ struct Scalar {
         values.emplace(*Flag,
                        Count == 1 ? Flags[0] : V(A{"lanes", std::move(Flags)}));
       } else if (split || merge) {
-        if (a.size() != 3 || !x.get("vreg") || !obj(a[2]).get("vreg"))
+        unsigned Parts = a.size() - 1;
+        if (Parts < 2 || Parts > 64 || Count != 1)
           return fail("word operands");
-        unsigned lo = num(x, "vreg"), hi = num(obj(a[2]), "vreg");
-        if (Count != 1 || Shapes.at(lo).Count != 1 || Shapes.at(hi).Count != 1)
-          return fail("vector word operands");
         ref = A{"n", nodes.size(), 0};
         if (split) {
-          if (width[lo] != w || width[hi] != 2 * w || !values.count(hi) ||
-              values.count(lo) || lo == d)
+          auto Src = obj(a.back()).getInteger("vreg");
+          if (!Src || width[*Src] != Parts * w || !values.count(*Src))
             return fail("unmerge shape");
-          values.emplace(lo, A{"n", nodes.size(), 1});
-          nodes.push_back(A{n.op, A{w, w}, A{values.at(hi)}});
+          A Widths{w};
+          for (unsigned J = 1; J < Parts; ++J) {
+            auto Dst = obj(a[J]).getInteger("vreg");
+            if (!Dst || *Dst == d || width[*Dst] != w ||
+                Shapes.at(*Dst).Count != 1 ||
+                !values.emplace(*Dst, A{"n", nodes.size(), J}).second)
+              return fail("unmerge result");
+            Widths.push_back(w);
+          }
+          nodes.push_back(A{n.op, std::move(Widths), A{values.at(*Src)}});
         } else {
-          if (w != 2 * width[lo] || width[hi] != width[lo] ||
-              !values.count(lo) || !values.count(hi))
-            return fail("merge shape");
-          // Only address construction is hoisted ahead of the load prefix.
-          // Data merges may depend on both loads and later computations.
-          if (Reads && pointers.count(d) &&
-              (!EntryCopies.count(lo) || !EntryCopies.count(hi)))
-            return fail("load address requires two entry words");
-          nodes.push_back(A{n.op, A{w}, A{values.at(lo), values.at(hi)}});
+          A Args;
+          for (unsigned J = 1; J <= Parts; ++J) {
+            auto Src = obj(a[J]).getInteger("vreg");
+            if (!Src || !values.count(*Src) || Shapes.at(*Src).Count != 1 ||
+                Parts * width[*Src] != w)
+              return fail("merge shape");
+            // Only two entry words can be hoisted as a load address.
+            if (Reads && pointers.count(d) &&
+                (Parts != 2 || !EntryCopies.count(*Src)))
+              return fail("load address requires two entry words");
+            Args.push_back(values.at(*Src));
+          }
+          nodes.push_back(A{n.op, A{w}, std::move(Args)});
         }
       } else if (n.op == "COPY" && a.size() == 2 && x.get("phys")) {
         auto r = str(x, "phys");
@@ -1307,7 +1365,14 @@ V bindGMIR(const Pair &p, const O &analysis, O &Location, StringRef Profile,
         return N.op == "G_ANYEXT" || N.op == "G_IMPLICIT_DEF";
       });
     };
-    s.FixChoices = HasSite(old) != HasSite(now);
+    // Multiple returned vector extensions can choose their high bits on
+    // both sides. Preserve the existing single-site scalar cut.
+    bool Vector = llvm::any_of(array(f, "vregs"), [](const V &Reg) {
+      return obj(Reg).getString("llt").value_or("").starts_with("<");
+    });
+    bool Before = HasSite(old), After = HasSite(now);
+    s.PairedChoices = Vector && AnyExt && Before && After;
+    s.FixChoices = Before != After || s.PairedChoices;
     for (auto *G : {&old, &now})
       for (const auto &N : G->nodes)
         if (N.op == "G_FREEZE" || N.op == "S_SETPC_B64_return")
@@ -1383,7 +1448,7 @@ V bindGMIR(const Pair &p, const O &analysis, O &Location, StringRef Profile,
   if (s.choice || s.memory) {
     if ((s.memory && !s.Reads && !s.FinalStore &&
          (x.size() != 1 || left != "VGPR0")) ||
-        inputs.size() > (s.FinalStore && s.Vector ? 16 : 4) ||
+        inputs.size() > (s.Vector && (s.FinalStore || s.FixChoices) ? 16 : 4) ||
         old.nodes.size() > 128 || now.nodes.size() > 128)
       return gap("effect profile");
     A streams{program(old, s.ports, left, s.Mixed),
@@ -1415,6 +1480,8 @@ V bindGMIR(const Pair &p, const O &analysis, O &Location, StringRef Profile,
       A Widths(s.inputs), Roots;
       for (auto &W : s.LoadedWidths)
         Widths.push_back(W);
+      for (const auto &W : s.CoinWidths)
+        Widths.push_back(W);
       for (unsigned Slot = 0; Slot < x.size(); ++Slot)
         Roots.push_back(A{x[Slot], y[Slot]});
       auto Dag = Canonical{s.nodes}.dag(Widths, Roots);
@@ -1423,8 +1490,11 @@ V bindGMIR(const Pair &p, const O &analysis, O &Location, StringRef Profile,
       unsigned Limit = s.Reads && s.FinalStore ? 5 : 4;
       if (s.Vector && s.FinalStore && !s.LoadChoice)
         Limit = 16;
-      if (Widths.size() > 16 || x.size() > 64 ||
-          array(obj(Dag), "nodes").size() > 64 ||
+      if (s.PairedChoices)
+        Limit = 32;
+      if (Widths.size() > (s.PairedChoices ? 32 : 16) || x.size() > 64 ||
+          array(obj(Dag), "nodes").size() >
+              (s.FixChoices && s.Vector ? 128 : 64) ||
           referencedInputs(obj(Dag)).size() > Limit)
         return gap(s.FixChoices ? "choice rule budget" : "memory rule budget");
       (*binding.getAsObject())["dag"] = std::move(Dag);
@@ -1467,16 +1537,24 @@ V bindGMIR(const Pair &p, const O &analysis, O &Location, StringRef Profile,
                      array(obj(Reverse), "nodes").size() > 64))
     return budget("division DAG limit");
   bool Sum = roots.size() == 1 && isModularSum(array(obj(dag), "nodes"));
-  if (inputs.size() > (Sum ? 32 : 16) || roots.size() > 64)
+  // Equal projections need no poison case split. The larger program
+  // decoder still checks every input and the full regionRule link.
+  bool Same = llvm::all_of(array(obj(dag), "outputs"), [](const V &Pair) {
+    return arr(Pair)[0] == arr(Pair)[1];
+  });
+  bool Packed = s.Vector && !s.Division && hasPackedOutputs(obj(dag)) &&
+                array(obj(dag), "nodes").size() <= 256;
+  if (inputs.size() > (Sum || Same || Packed ? 32 : 16) || roots.size() > 64)
     return budget("rule interface limit");
-  if (!Sum && referencedInputs(obj(dag)).size() > 4) {
+  if (!Sum && !Same && referencedInputs(obj(dag)).size() > 4) {
     // Each output is a separate refinement goal. Bound its dependencies
     // without dropping any entry, output or cross-lane use from the rule.
-    if (s.Division || roots.size() == 1 || array(obj(dag), "nodes").size() > 64)
+    if (s.Division || (!Packed && (roots.size() == 1 ||
+                                   array(obj(dag), "nodes").size() > 64)))
       return budget("poison case split limit");
     for (const auto &Root : roots) {
       auto Pair = Canonical{s.nodes}.dag(s.inputs, A{Root});
-      if (referencedInputs(obj(Pair)).size() > 4)
+      if (referencedInputs(obj(Pair)).size() > (Packed ? 8 : 4))
         return budget("poison case split limit");
     }
   }
@@ -1520,7 +1598,7 @@ V bindGMIR(const Pair &p, const O &analysis, O &Location, StringRef Profile,
       !obj(programs[0]).get("observations") &&
       !obj(programs[1]).get("observations"))
     slice = splicePlan(programs, analysis, locals);
-  if (Large) {
+  if (Large && !Packed) {
     if (s.Vector || s.Wave || s.Group || s.Workitem)
       return budget("vector or intrinsic DAG limit");
     if (x.size() > 1)
