@@ -2,6 +2,7 @@
 #include "llvm/ADT/APInt.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallVector.h"
+#include "llvm/ADT/StringExtras.h"
 namespace mir {
 static constexpr StringLiteral ScalarProof =
     "first | rfl | grind | (split <;> simp_all [Refines, choose])";
@@ -41,6 +42,20 @@ static bool wordProof(raw_ostream &s, const O &dag) {
   for (auto &pair : array(dag, "outputs"))
     if (!collect(arr(pair)))
       return false;
+  // Simplification can push a final truncation through an AND, changing
+  // the width of a constant mask before bit extensionality.
+  if (merge) {
+    auto Original = masks;
+    for (const auto &Node : array(dag, "nodes")) {
+      if (arr(Node)[0] != "G_TRUNC")
+        continue;
+      unsigned W = integer(arr(arr(Node)[1])[0]);
+      for (const auto &[Width, Bits] : Original)
+        if (W < Width)
+          masks.emplace(W,
+                        toString(APInt(Width, Bits, 16).trunc(W), 16, false));
+    }
+  }
   if (UnsignedLess && !Bitwise)
     s << R"(  all_goals try
     split <;> simp_all [BitVec.ult, BitVec.toNat_setWidth, BitVec.reduceToNat] <;> omega
@@ -204,8 +219,8 @@ std::set<unsigned> referencedInputs(const O &Dag) {
 void emitRewrite(raw_ostream &S, const O &Dag) {
   bool Large =
       array(Dag, "inputs").size() > 16 || array(Dag, "nodes").size() > 64;
-  S << "def rewrite : Rule := " << (Large ? "gmirProgram%" : "gmir%")
-    << " r#\"" << V(O(Dag)) << "\"#\n";
+  S << "def rewrite : Rule := " << (Large ? "gmirProgram%" : "gmir%") << " r#\""
+    << V(O(Dag)) << "\"#\n";
 }
 // Legalization may build a packed mask and then extract a lane. Prove
 // the masks at the lane width even when no such literal occurs in the DAG.
@@ -227,13 +242,19 @@ void emitSignBits(raw_ostream &S) {
 void emitValid(raw_ostream &s, const O &dag) {
   auto &inputs = array(dag, "inputs");
   bool Saturating = false, Modular = false, Division = false;
-  bool Sign = false, CopySign = false, ClassTest = false;
+  bool Sign = false, CopySign = false, ClassTest = false, ToInt = false,
+       FromInt = false, Normal = false, UnsignedField = false;
   for (auto &Node : array(dag, "nodes")) {
     auto &Op = arr(Node)[0];
+    FromInt |= Op == "G_SITOFP" || Op == "G_UITOFP";
+    ToInt |= Op == "G_FPTOSI" || Op == "G_FPTOUI";
     Sign |= Op == "G_FNEG" || Op == "G_FABS";
     CopySign |= Op == "G_FCOPYSIGN";
     ClassTest |= Op == "G_IS_FPCLASS:1020";
-    Division |= isDivision(*Op.getAsString());
+    Normal |= Op == "G_IS_FPCLASS:256";
+    UnsignedField |= Op == "G_UBFX";
+    Division |=
+        isDivision(*Op.getAsString()) || Op == "G_UDIVREM" || Op == "G_SDIVREM";
     Saturating |= Op == "G_SSHLSAT" || Op == "G_USHLSAT";
     Modular |=
         Op == "G_ROTL" || Op == "G_ROTR" || Op == "G_FSHL" || Op == "G_FSHR";
@@ -246,6 +267,27 @@ void emitValid(raw_ostream &s, const O &dag) {
   rcases ho with rfl)";
   for (unsigned k = 1; k < array(dag, "outputs").size(); k++)
     s << " | rfl";
+  const auto &Guard = array(dag, "guard");
+  if (Guard[0] == "knownbits")
+    s << R"(
+  all_goals try
+    first
+    | exact knownAnd e _ _ _ _ _ _ (he _ _) hg (by decide) (by decide)
+    | exact knownAndLeft e _ _ _ _ _ _ (he _ _) hg (by decide) (by decide)
+)";
+  if (Guard[0] == "sdivfits" || Guard[0] == "udivfits") {
+    // Let unification check the operand order, narrowing, result slots and
+    // extension against the library theorem for each observation.
+    s << "\n  all_goals try\n    first\n";
+    if (Guard[0] == "udivfits" && integer(Guard[1]) == 64 &&
+        integer(Guard[4]) == 32)
+      s << "    | exact unsignedHalves e " << Guard[2] << " " << Guard[3]
+        << " _ _ _ hg\n";
+    s << "    | exact narrowDiv e " << Guard[1] << " " << Guard[4] << " "
+      << Guard[2] << " " << Guard[3]
+      << (Guard[0] == "sdivfits" ? " true" : " false")
+      << " _ _ _ (by decide) hg\n";
+  }
   s << R"(
   all_goals simp only [rewrite, Guard.holds, Expr.eval, Pieces.eval, Op.eval)";
   if (Sign)
@@ -254,6 +296,39 @@ void emitValid(raw_ostream &s, const O &dag) {
   if (Saturating)
     s << ", -eq_self";
   s << "] at hg ⊢\n";
+  // The mask may itself be a constant expression. Let the kernel
+  // check its value against the width of the extracted field.
+  if (UnsignedField)
+    s << R"(  all_goals try
+    first
+    | exact refineEq (lowField _ _ _ (by decide))
+    | exact refineEq (Eq.symm (lowField _ _ _ (by decide)))
+)";
+  if (Normal)
+    s << "  all_goals try exact FPBits.normalBits _ _\n";
+  if (FromInt)
+    s << R"(  all_goals try
+    simp (disch := decide) only [convertExtended, convertZeroExtended]
+    exact Refines.refl _
+)";
+  if (ToInt)
+    s << "  all_goals try exact FPBits.narrowHalf _ _\n";
+  if (array(dag, "guard")[0] != "true" && inputs.size() <= 4) {
+    for (unsigned I = 0; I < inputs.size(); ++I)
+      s << "  all_goals have hs" << I << " := he " << integer(inputs[I]) << " "
+        << I << "\n";
+    s << "  all_goals ";
+    for (unsigned I = 0; I < inputs.size(); ++I)
+      s << "cases h" << I << " : e.read " << integer(inputs[I]) << " " << I
+        << " <;> ";
+    s << R"(simp [*, Facts.Contains, ValueFact.holds, ValueFact.test, resizeVal,
+      band, bor, bxor, add, sub, strict, choose, shift, compareVal, requireBit,
+      Count.eval, Refines] at *
+  all_goals repeat' (split <;> try simp [Refines, strict, compareVal, choose])
+  all_goals grind
+)";
+    return;
+  }
   if (Saturating || Modular)
     s << R"(  all_goals
     try
@@ -350,13 +425,13 @@ unsigned emitExpansions(raw_ostream &S, const O &Binding, const A &Programs) {
   require(Count, "missing intrinsic expansion");
   return Count;
 }
-std::string leanSource(const O &binding, bool refute) {
-  auto *plan = binding.getObject("slice");
-  require(!refute || !plan, "local witnesses do not refute whole programs");
-  if (plan && plan->getArray("segments"))
-    return sequenceSource(binding);
-  auto &dag = object(plan ? *plan : binding, "dag");
-  auto &inputs = array(dag, "inputs");
+std::string leanSource(const O &Binding, bool Refute, const A *Witness) {
+  auto *Plan = Binding.getObject("slice");
+  require(!Refute || !Plan, "local witnesses do not refute whole programs");
+  if (Plan && Plan->getArray("segments"))
+    return sequenceSource(Binding);
+  auto &Dag = object(Plan ? *Plan : Binding, "dag");
+  auto &Inputs = array(Dag, "inputs");
   std::string source;
   raw_string_ostream s(source);
   s << R"(import GMIR
@@ -366,106 +441,211 @@ set_option maxRecDepth 4096
 set_option maxHeartbeats 2000000
 set_option linter.unusedSimpArgs false
 )";
-  emitRewrite(s, dag);
-  if (!refute) {
-    emitValid(s, dag);
+  emitRewrite(s, Dag);
+  if (!Refute) {
+    if (auto Index = Binding.getInteger("registry")) {
+      s << "theorem verified : rewrite.Valid := (checkedRules[" << *Index
+        << "]'(by decide)).proof\n";
+    } else if (auto Kind = Binding.getString("wordSym")) {
+      require(*Kind == "eq-v1" || *Kind == "refine-v1" || *Kind == "guard-v1",
+              "unexpected word proof");
+      StringRef Lemma = *Kind == "eq-v1"       ? "check_sound"
+                        : *Kind == "refine-v1" ? "checkRefine_sound"
+                                               : "checkGuard_sound";
+      s << "theorem verified : rewrite.Valid := WordSym." << Lemma
+        << " rewrite (by decide)\n";
+    } else {
+      emitValid(s, Dag);
+    }
   } else {
     // Search a bounded, deterministic set of assignments in Lean. The final
     // proof checks the concrete witness against the original unmodified rule.
     s << R"(def sample (xs : List Nat) : Assignment := Id.run do
   let a := Assignment.empty
 )";
-    for (unsigned i = 0; i < inputs.size(); ++i) {
-      auto w = integer(inputs[i]);
-      s << "  let a := Assignment.bind a " << w << " " << i
-        << " ⟨.val (BitVec.ofNat " << w << " (xs[" << i
+    bool Guarded = array(Dag, "guard")[0] != "true";
+    for (unsigned I = 0; I < Inputs.size(); ++I) {
+      auto W = integer(Inputs[I]);
+      if (Guarded) {
+        s << "  let x" << I << " := BitVec.ofNat " << W << " (xs[" << I
+          << "]?.getD 0)\n"
+          << "  let a := Assignment.bind a " << W << " " << I << " ⟨.val x" << I
+          << ", ⟨~~~x" << I << ", x" << I << "⟩, by simp [Facts.Contains]⟩\n";
+        continue;
+      }
+      s << "  let a := Assignment.bind a " << W << " " << I
+        << " ⟨.val (BitVec.ofNat " << W << " (xs[" << I
         << "]?.getD 0)), ⟨0,0⟩, by simp [Facts.Contains]⟩\n";
     }
-    s << "  return a\ndef samples : List (List Nat) := [";
-    bool first = true;
-    SmallVector<uint64_t, 16> Samples = {1,
-                                         0,
-                                         2,
-                                         255,
-                                         256,
-                                         65535,
-                                         2147483647,
-                                         4294967295,
-                                         2147483648,
-                                         16777216,
-                                         8388608,
-                                         65536,
-                                         32768,
-                                         128,
-                                         0xffffffffffffffffULL,
-                                         0x7fffffffffffffffULL};
-    // Probe the first overflowing input for each constant unsigned shift.
-    for (auto &Value : array(dag, "nodes")) {
-      auto &Node = arr(Value);
-      if (Node[0] != "G_USHLSAT")
-        continue;
-      auto &Amount = arr(arr(Node[2])[1]);
-      unsigned Width = integer(arr(Node[1])[0]), Shift;
-      if (Amount[0] != "lit" ||
-          Amount[2].getAsString()->getAsInteger(16, Shift) || !Shift ||
-          Shift >= Width || Width - Shift >= 64)
-        continue;
-      uint64_t Input = uint64_t(1) << (Width - Shift);
-      if (!llvm::is_contained(Samples, Input))
-        Samples.push_back(Input);
-    }
-    // A zero shift can make the expanded funnel poison, while equal
-    // operands hide a swap. Change one input with all other inputs nonzero.
-    if (llvm::any_of(array(dag, "nodes"), [](const V &Node) {
-          return arr(Node)[0] == "G_FSHL" || arr(Node)[0] == "G_FSHR";
-        })) {
-      for (unsigned I : referencedInputs(dag)) {
-        if (!first)
-          s << ",";
-        first = false;
-        s << "[";
-        for (unsigned J = 0; J < inputs.size(); ++J)
-          s << (J ? "," : "") << (I == J ? 0 : 1);
-        s << "]";
-      }
-    }
-    for (uint64_t n : Samples) {
-      for (unsigned i = 0; i <= inputs.size(); i++) {
-        if (!first)
-          s << ",";
-        first = false;
-        s << "[";
-        for (unsigned j = 0; j < inputs.size(); j++) {
-          if (j)
-            s << ",";
-          s << ((i == j || i == inputs.size()) ? n : 0);
-        }
-        s << "]";
-      }
-    }
-    s << R"(]
-def nativeWitnessInputs : List Nat := (samples.find? fun xs =>
-  (rewrite.observations (sample xs)).any fun (x,y) => x.isSome && x != y).getD []
-def witness := sample nativeWitnessInputs
+    s << "  return a\n";
+    auto *Probes = Binding.getObject("conversionOperands");
+    if (Probes) {
+      // Inspect the original operands in Lean. A NaN conversion can produce
+      // other payloads, so a mismatch in a dependent output is inconclusive.
+      s << "def operands : Rule := gmir% r#\"" << V(O(*Probes)) << "\"#\n"
+        << "def groups : List (List Nat) := "
+        << field(Binding, "conversionGroups") << R"(
+def failsAt (a : Assignment) (i : Nat) : Bool := Id.run do
+  let some (some x, y) := (rewrite.observations a)[i]? | return false
+  let some group := groups[i]? | return false
+  return some x != y && group.all fun j =>
+    match operands.outputs[j]? with
+    | none => false
+    | some o => match o.src.eval a.env with
+      | .poison => true
+      | .val v => decide (FPBits.classBit v > 2)
+def firstFailure (a : Assignment) : Nat :=
+  (List.range rewrite.outputs.length).findIdx (failsAt a)
 )";
-    bool many = array(dag, "outputs").size() > 1;
-    if (many)
+    }
+    if (Witness) {
+      // Only decimal naturals enter the regenerated proof. The kernel checks
+      // the precondition and actual observation again without sample search.
+      require(Witness->size() == Inputs.size(), "wrong witness arity");
+      s << "def nativeWitnessInputs : List Nat := [";
+      for (auto [I, Value] : llvm::enumerate(*Witness)) {
+        auto Digits =
+            Value.getAsString() ? Value.getAsString()->str() : bytes(Value);
+        require(!Digits.empty() && Digits.size() <= 78 &&
+                    llvm::all_of(Digits, [](char C) { return isDigit(C); }),
+                "invalid witness input");
+        s << (I ? "," : "") << Digits;
+      }
+      s << "]\n";
+    } else {
+      s << "def samples : List (List Nat) := [";
+      bool First = true;
+      // Include the least and greatest assignments allowed by the known bits.
+      // The guard is still checked on every candidate, including combined
+      // facts.
+      if (Guarded) {
+        std::map<unsigned, std::pair<std::string, std::string>> Bounds;
+        auto *Rest = &array(Dag, "guard");
+        while (Rest) {
+          auto &Atom = (*Rest)[0] == "and" ? arr((*Rest)[1]) : *Rest;
+          if (Atom[0] == "knownbits") {
+            auto W = integer(Atom[1]);
+            APInt Zero(W, *Atom[3].getAsString(), 16);
+            Bounds[integer(Atom[2])] = {Atom[4].getAsString()->str(),
+                                        toString(~Zero, 16, false)};
+          }
+          Rest = (*Rest)[0] == "and" ? &arr((*Rest)[2]) : nullptr;
+        }
+        if (!Bounds.empty()) {
+          for (bool High : {false, true}) {
+            s << (High ? ",[" : "[");
+            for (unsigned I = 0; I < Inputs.size(); ++I) {
+              auto It = Bounds.find(I);
+              s << (I ? ",0x" : "0x")
+                << (It == Bounds.end() ? "0"
+                    : High             ? It->second.second
+                                       : It->second.first);
+            }
+            s << "]";
+          }
+          First = false;
+        }
+      }
+      SmallVector<uint64_t, 16> Samples = {1,
+                                           0,
+                                           2,
+                                           255,
+                                           256,
+                                           65535,
+                                           2147483647,
+                                           4294967295,
+                                           2147483648,
+                                           16777216,
+                                           8388608,
+                                           65536,
+                                           32768,
+                                           128,
+                                           0xffffffffffffffffULL,
+                                           0x7fffffffffffffffULL};
+      // A signalling NaN may be quieted even by an exact round trip.
+      if (llvm::any_of(array(Dag, "nodes"), [](const V &Node) {
+            return arr(Node)[0] == "G_FPEXT" || arr(Node)[0] == "G_FPTRUNC";
+          }))
+        Samples.append({0x7c01, 0x7f800001, 0x7ff0000000000001ULL});
+      // Probe the first overflowing input for each constant unsigned shift.
+      for (auto &Value : array(Dag, "nodes")) {
+        auto &Node = arr(Value);
+        if (Node[0] != "G_USHLSAT")
+          continue;
+        auto &Amount = arr(arr(Node[2])[1]);
+        unsigned Width = integer(arr(Node[1])[0]), Shift;
+        if (Amount[0] != "lit" ||
+            Amount[2].getAsString()->getAsInteger(16, Shift) || !Shift ||
+            Shift >= Width || Width - Shift >= 64)
+          continue;
+        uint64_t Input = uint64_t(1) << (Width - Shift);
+        if (!llvm::is_contained(Samples, Input))
+          Samples.push_back(Input);
+      }
+      // A zero shift can make the expanded funnel poison, while equal
+      // operands hide a swap. Change one input with all other Inputs nonzero.
+      if (llvm::any_of(array(Dag, "nodes"), [](const V &Node) {
+            return arr(Node)[0] == "G_FSHL" || arr(Node)[0] == "G_FSHR";
+          })) {
+        for (unsigned I : referencedInputs(Dag)) {
+          if (!First)
+            s << ",";
+          First = false;
+          s << "[";
+          for (unsigned J = 0; J < Inputs.size(); ++J)
+            s << (J ? "," : "") << (I == J ? 0 : 1);
+          s << "]";
+        }
+      }
+      for (uint64_t Sample : Samples) {
+        for (unsigned I = 0; I <= Inputs.size(); I++) {
+          if (!First)
+            s << ",";
+          First = false;
+          s << "[";
+          for (unsigned J = 0; J < Inputs.size(); J++) {
+            if (J)
+              s << ",";
+            s << ((I == J || I == Inputs.size()) ? Sample : 0);
+          }
+          s << "]";
+        }
+      }
+      s << "]\ndef nativeWitnessInputs : List Nat := (samples.find? fun xs "
+           "=>\n";
+      if (Guarded)
+        s << "  rewrite.guard.holds (sample xs).env &&\n";
+      if (Probes)
+        s << "  firstFailure (sample xs) < rewrite.outputs.length).getD []\n";
+      else
+        s << R"(  (rewrite.observations (sample xs)).any fun (x,y) => x.isSome && x != y).getD []
+)";
+    }
+    s << "def witness := sample nativeWitnessInputs\n";
+    bool Many = array(Dag, "outputs").size() > 1;
+    if (Probes)
+      s << "def failingSlot := firstFailure witness\n";
+    else if (Many)
       s << "def failingSlot := (rewrite.observations witness).findIdx fun "
            "(x,y) => x.isSome && x != y\n";
     s << "theorem verified : ¬rewrite.Valid :=\n  witness.refute rewrite "
-      << (many ? "failingSlot" : "0") << R"( (by decide) (by decide) (by decide)
+      << (Many || Probes ? "failingSlot" : "0")
+      << R"( (by decide) (by decide) (by decide)
 #eval IO.println ("WITNESS " ++ (GMIR.witnessJson (nativeWitnessInputs, rewrite.observations witness)).compress)
 )";
+    if (Binding.getArray("inputs"))
+      s << "#eval IO.println (\"OUTPUT \" ++ toString "
+        << (Many || Probes ? "failingSlot" : "(0 : Nat)") << ")\n";
   }
-  auto *programs = binding.getArray("programs");
-  if (programs)
-    linkProgram(s, *programs, inputs, refute, plan,
-                binding.getObject("reverseDag"), binding.getObject("wave"));
-  unsigned Expansions = programs ? emitExpansions(s, binding, *programs) : 0;
+  auto *Programs = Binding.getArray("programs");
+  if (Programs)
+    linkProgram(s, *Programs, Inputs, Refute, Plan,
+                Binding.getObject("reverseDag"), Binding.getObject("wave"));
+  unsigned Expansions = Programs ? emitExpansions(s, Binding, *Programs) : 0;
   s << "open Lean\nrun_cmd do\n  for theoremName in [``verified";
   for (unsigned I = 0; I < Expansions; ++I)
     s << ", ``expansion" << I;
-  if (programs)
+  if (Programs)
     s << ", ``programVerified";
   s << R"(] do
     for ax in (← collectAxioms theoremName) do

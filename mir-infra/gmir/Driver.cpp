@@ -153,7 +153,8 @@ struct Session {
       }
       Proof.Fields["code"] = "LEAN_AUDIT";
       audit();
-      Proof.Fields["code"] = opt.replay ? "LEAN_REPLAY_REJECTED" : "LEAN_RESULT";
+      Proof.Fields["code"] =
+          opt.replay ? "LEAN_REPLAY_REJECTED" : "LEAN_RESULT";
       artifact(opt, name, Claim);
       row["claim"] = name;
       row["digest"] = sha(Claim);
@@ -212,6 +213,165 @@ struct Session {
     Proof.emit(Reason);
     row["reason"] = Reason;
     return "UNKNOWN";
+  }
+  int rewrite(ArrayRef<char *> Args) {
+    const bool Replay = opt.command == "replay";
+    StringRef File, Original, Certificate, Inputs;
+    while (!Args.empty()) {
+      StringRef Arg = Args.front();
+      Args = Args.drop_front();
+      if ((Arg == "--inputs" && opt.command == "eval") ||
+          (Arg == "--rewrite" && Replay) ||
+          (Arg == "--certificate" && opt.command == "prove")) {
+        auto &Path = Replay              ? Original
+                     : Arg == "--inputs" ? Inputs
+                                         : Certificate;
+        require(!Args.empty() && Path.empty(), "expected one path for " + Arg);
+        Path = Args.front();
+        Args = Args.drop_front();
+      } else if (Arg == "--strict-ci" && opt.command == "prove") {
+        opt.strict = true;
+      } else if (Arg != "--strict" || !Replay) {
+        require(!Arg.starts_with("-") && File.empty(),
+                "unexpected argument " + Arg);
+        File = Arg;
+      }
+    }
+    require(!File.empty(), "expected a rewrite or certificate");
+    // Conjunctions in NativeRewrite may contain 256 right-nested atoms.
+    V Saved = Replay ? parse(readFile(File), true, 264) : V(nullptr);
+    auto Text = Replay ? str(obj(Saved), "rewrite") : readFile(File);
+    if (!Original.empty())
+      require(readFile(Original) == Text, "rewrite differs from certificate");
+    Diagnostic Context("rewrite", Replay ? "REPLAY_REJECTED" : "INVALID_INPUT",
+                       File);
+    auto Binding = bindRewrite(opt, Text);
+    // Replay does not run the word solver or search the theorem catalog.
+    // Accept only a typed proof selector. The regenerated proof must inhabit
+    // the exact rule decoded from the source.
+    if (Replay) {
+      const auto &Selection = object(obj(Saved), "binding");
+      if (auto Index = Selection.getInteger("registry")) {
+        require(*Index >= 0 && *Index < 1000000, "invalid registry index");
+        Binding["registry"] = *Index;
+      } else if (auto Kind = Selection.getString("wordSym")) {
+        Binding["wordSym"] = Kind->str();
+      }
+    }
+    const auto &Dag = object(Binding, "dag");
+    if (opt.command == "check" || opt.command == "eval") {
+      outs() << V(inspectRewrite(opt, Binding, Inputs)) << '\n';
+      return 0;
+    }
+    if (!Replay)
+      Context.Fields["code"] = "LEAN_BRIDGE";
+    auto Model = model(opt);
+    if (Replay)
+      require(field(obj(Saved), "binding") == V(O(Binding)) &&
+                  str(obj(Saved), "rewriteHash") == sha(Text) &&
+                  field(obj(Saved), "model") == Model,
+              "rewrite binding, source or model mismatch");
+    O Row{
+        {"scope", "Rewrite"},
+        {"direction", "new_refines_old"},
+        {"assumptions",
+         O{{"inputs", field(Binding, "inputs")},
+           {"guard", field(Dag, "guard")},
+           {"scope", "Input facts are assumed. LLVM analysis is unchecked."}}}};
+    // A certificate selects a theorem, never a program to execute. Regenerate
+    // its exact source from LLVM and check it against the local Lean model.
+    std::string Status = "UNKNOWN";
+    A Failures;
+    for (bool Negative : {false, true}) {
+      if (!Negative && Binding.getBoolean("unmatchedNaN").value_or(false)) {
+        Failures.push_back(
+            O{{"refutation", false},
+              {"response", "target NaN choices are not covered"}});
+        continue;
+      }
+      const A *InputsToReplay = nullptr;
+      if (Negative && Replay) {
+        const auto &Result = object(obj(Saved), "result");
+        if (str(Result, "status") != "REFUTED")
+          continue;
+        const auto &Witness = array(Result, "witness");
+        require(Witness.size() == 2, "invalid witness");
+        InputsToReplay = &arr(Witness[0]);
+      }
+      auto Claim = leanSource(Binding, Negative, InputsToReplay);
+      if (Replay && str(obj(Saved), "claim") != Claim)
+        continue;
+      std::string Response;
+      auto Check = kernel(Claim, Response, false, opt.LeanSeconds);
+      if (Check != KernelResult::Checked) {
+        require(Check == KernelResult::Timeout || !Response.empty(),
+                "Lean bridge failed without diagnostics");
+        Failures.push_back(O{{"refutation", Negative},
+                             {"timeout", Check == KernelResult::Timeout},
+                             {"response", Response}});
+        continue;
+      }
+      audit();
+      require(Model == model(opt), "model changed during rewrite");
+      Status = Negative ? "REFUTED" : "PROVED";
+      Row["status"] = Status;
+      if (Negative) {
+        auto Witness = json::parse(
+            StringRef(Response).split("WITNESS ").second.split('\n').first);
+        require(bool(Witness) && arr(*Witness).size() == 2,
+                "invalid rewrite witness");
+        if (!Replay) {
+          Claim = leanSource(Binding, true, &arr(arr(*Witness)[0]));
+          require(kernel(Claim, Response, false, opt.LeanSeconds) ==
+                          KernelResult::Checked &&
+                      StringRef(Response).contains("WITNESS " +
+                                                   bytes(*Witness) + "\n"),
+                  "concrete witness check failed");
+        }
+        unsigned Slot;
+        require(!StringRef(Response)
+                        .split("OUTPUT ")
+                        .second.split('\n')
+                        .first.getAsInteger(10, Slot) &&
+                    Slot < array(Dag, "outputs").size(),
+                "missing refuted output");
+        Row["output"] = Slot;
+        Row["witness"] = std::move(*Witness);
+      }
+      V Evidence = O{{"format", "NativeRewrite/v1"},
+                     {"rewrite", Text},
+                     {"rewriteHash", sha(Text)},
+                     {"binding", O(Binding)},
+                     {"claim", Claim},
+                     {"model", Model},
+                     {"result", O(Row)}};
+      if (Replay) {
+        require(Saved == Evidence, "rewrite certificate mismatch");
+        Row["replay"] = "ACCEPTED";
+      } else if (opt.command == "export-lean") {
+        outs() << Claim;
+        return 0;
+      } else if (!Certificate.empty()) {
+        save(Certificate.str(), bytes(Evidence) + "\n");
+        Row["certificate"] = Certificate.str();
+      } else {
+        Row["certificate"] = std::move(Evidence);
+      }
+      break;
+    }
+    require(!Replay || Status != "UNKNOWN", "rewrite claim rejected");
+    if (Status == "UNKNOWN") {
+      Row["failures"] = std::move(Failures);
+      Row["reason"] = "neither proof nor counterexample checked";
+    }
+    Row["status"] = Status;
+    Verdict Summary;
+    Summary.add(O{{Status, 1}});
+    Row["summary"] = Summary.summary();
+    outs() << V(std::move(Row)) << '\n';
+    if (opt.command == "export-lean")
+      return Summary.status();
+    return opt.strict ? Summary.status() : 0;
   }
   V runOne() {
     auto &o = opt;
@@ -883,6 +1043,18 @@ int mainImpl(int argc, char **argv) {
   std::atexit(cleanup);
   if (o.command == "analyze")
     return analyzeTracking(o, ArrayRef(argv + 2, argc - 2));
+  if (const char *Limit = std::getenv("GMIR_LEAN_SECONDS")) {
+    unsigned Seconds;
+    require(!StringRef(Limit).getAsInteger(10, Seconds) && Seconds > 0,
+            "GMIR_LEAN_SECONDS must be a positive integer");
+    o.LeanSeconds = std::min(Seconds, Options::MaxLeanSeconds);
+  }
+  if (o.command == "prove" || o.command == "check" || o.command == "eval" ||
+      o.command == "export-lean" ||
+      (o.command == "replay" &&
+       llvm::none_of(ArrayRef(argv + 2, argc - 2),
+                     [](StringRef Arg) { return Arg == "--evidence"; })))
+    return Session{o}.rewrite(ArrayRef(argv + 2, argc - 2));
   o.replay = o.command == "replay";
   require(o.command == "pass" || o.command == "diff" ||
               o.command == "offline" || o.command == "verify" || o.replay,
@@ -949,12 +1121,6 @@ int mainImpl(int argc, char **argv) {
     require(o.run.empty() && o.pass.empty(),
             "MIR expectations use the source RUN");
   require(!o.Total || !o.diffOnly, "--total requires proof mode");
-  if (const char *Limit = std::getenv("GMIR_LEAN_SECONDS")) {
-    unsigned Seconds;
-    require(!StringRef(Limit).getAsInteger(10, Seconds) && Seconds > 0,
-            "GMIR_LEAN_SECONDS must be a positive integer");
-    o.LeanSeconds = std::min(Seconds, Options::MaxLeanSeconds);
-  }
   o.sources = files;
   require((o.command == "pass" && !files.empty()) ||
               files.size() == (o.replay || o.PR      ? 0

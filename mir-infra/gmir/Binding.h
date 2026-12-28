@@ -29,6 +29,7 @@ inline bool isAssertion(StringRef Op) {
 }
 bool isModularSum(const A &Nodes);
 std::set<unsigned> referencedInputs(const O &Dag);
+std::string scalarOp(const O &MI);
 std::string scalarOp(const Graph &, unsigned);
 V appendScalar(A &, StringRef, const A &, const A &);
 V program(const Graph &, const std::map<std::string, unsigned> &, StringRef,
@@ -43,5 +44,6 @@ V bindGMIR(const Pair &p, const O &analysis, O &Location, StringRef Profile,
            bool ComposeRegions);
 V bindSelected(const O &Old, const O &New, bool Cross, O &Location);
 std::string selectedSource(const O &Binding, bool Refute);
-std::string leanSource(const O &binding, bool refute);
+std::string leanSource(const O &Binding, bool Refute,
+                       const A *Witness = nullptr);
 } // namespace mir

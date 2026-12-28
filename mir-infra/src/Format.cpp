@@ -35,7 +35,7 @@ std::string readFile(StringRef path) {
   require((*b)->getBufferSize() <= MaxFileBytes, "file too large");
   return (*b)->getBuffer().str();
 }
-V parse(StringRef Data, bool AllowTrailingNewlines) {
+V parse(StringRef Data, bool AllowTrailingNewlines, int MaxDepth) {
   int Depth = 0;
   bool Quoted = false, Escape = false;
   for (auto [Index, Ch] : llvm::enumerate(Data)) {
@@ -57,7 +57,7 @@ V parse(StringRef Data, bool AllowTrailingNewlines) {
       --Depth;
     if (Depth < 0)
       break;
-    if (Depth > 96) {
+    if (Depth > MaxDepth) {
       Diagnostic::locateJSON(Data, Index);
       require(false, "nesting");
     }

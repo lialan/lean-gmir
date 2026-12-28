@@ -8,7 +8,14 @@
 
 #include "Diagnostic.h"
 #include "Driver.h"
+#include "Projection.h"
+#include "llvm/ADT/APInt.h"
+#include "llvm/ADT/FloatingPointMode.h"
 #include "llvm/ADT/StringExtras.h"
+#include "llvm/ADT/StringSwitch.h"
+#include "llvm/CodeGen/MachineInstr.h"
+#include "llvm/IR/InstrTypes.h"
+#include "llvm/Support/Endian.h"
 
 namespace mir {
 static std::string printFields(const O &Reg, bool FP) {
@@ -114,14 +121,17 @@ namespace {
 // instruction sequences. Keep the instructions intact for LLVM's parser.
 struct RewriteSide {
   std::map<StringRef, StringRef> Types;
+  // A multi-result definition is live if any of its slots is used.
+  std::map<StringRef, StringRef> Producer;
   std::set<StringRef> Unused;
-  SmallVector<StringRef> Outputs;
+  SmallVector<StringRef> Outputs, Returns;
   std::string Body;
 };
 
 struct Rewrite {
   RewriteSide Sides[2];
-  SmallVector<StringRef> Inputs;
+  SmallVector<StringRef> Inputs, Conditions;
+  bool HasTarget = false;
   size_t Insert = StringRef::npos;
   bool Explicit = false;
 
@@ -136,18 +146,24 @@ struct Rewrite {
     if (Input) {
       Inputs.push_back(Name);
       Sides[1].Types.emplace(Name, Type);
-    } else {
-      Sides[Side].Unused.insert(Name);
     }
   }
 
   void declarations(StringRef List, unsigned Side, bool Input) {
     SmallVector<StringRef> Items;
     List.split(Items, ',');
+    StringRef First;
     for (auto Item : Items) {
       auto [Name, Type] = Item.trim().split(":_(");
       require(Type.consume_back(")"), "expected typed register");
       declare(Name, Type, Side, Input);
+      if (!Input) {
+        if (First.empty()) {
+          First = Name;
+          Sides[Side].Unused.insert(Name);
+        }
+        Sides[Side].Producer.emplace(Name, First);
+      }
     }
   }
 
@@ -169,9 +185,11 @@ struct Rewrite {
       }
       auto Known = Part.Types.at(Name);
       require(Type.empty() || Type == Known, "inconsistent type for " + Name);
-      Part.Unused.erase(Name);
+      if (auto It = Part.Producer.find(Name); It != Part.Producer.end())
+        Part.Unused.erase(It->second);
       if (Return) {
         Part.Outputs.push_back(Known);
+        Part.Returns.push_back(Name);
         Text = Text.trim();
         if (!Text.empty()) {
           require(Text.consume_front(",") && Text.ltrim().starts_with("%"),
@@ -194,6 +212,7 @@ struct Rewrite {
         continue;
       if (Header && Line.consume_front("target ")) {
         require(!Explicit, "target must precede inputs");
+        HasTarget = true;
         continue;
       }
       if (Header && Line.consume_front("inputs ")) {
@@ -208,8 +227,13 @@ struct Rewrite {
       }
       auto &Part = Sides[Side];
       if (!Side && Part.Body.empty() && Part.Outputs.empty() &&
-          Line.starts_with("pre "))
+          Line.consume_front("pre ")) {
+        SmallVector<StringRef> Terms;
+        Line.split(Terms, "&&");
+        for (auto Term : Terms)
+          Conditions.push_back(Term.trim());
         continue;
+      }
       if (!Part.Outputs.empty()) {
         require(!Side && Line == "=>", "expected => after source return");
         Side = 1;
@@ -228,24 +252,766 @@ struct Rewrite {
       declarations(LHS, Side, false);
       Part.Body += ("    " + Line + "\n").str();
     }
-    require(Side && Sides[0].Outputs == Sides[1].Outputs,
+    require(Side && Sides[0].Outputs.size() == Sides[1].Outputs.size(),
             "rewrite result mismatch");
+    for (auto [Old, New] : llvm::zip_equal(Sides[0].Outputs, Sides[1].Outputs))
+      require(Old == New || ((Old.starts_with("s") || New.starts_with("s")) &&
+                             Old.drop_front() == New.drop_front()),
+              "rewrite result mismatch");
   }
 };
 } // namespace
 
+static void importRewrite(const Options &Opt, const Rewrite &Rule,
+                          ArrayRef<std::string> TargetArgs, fs::path Output) {
+  std::string Definitions;
+  for (auto Name : Rule.Inputs)
+    Definitions += ("    " + Name + ":_(" + Rule.Sides[0].Types.at(Name) +
+                    ") = G_IMPLICIT_DEF\n")
+                       .str();
+  auto Path = Opt.tmp / "rewrite.mir";
+  std::string YAML;
+  for (unsigned I : {0u, 1u})
+    YAML += "---\nname: side" + std::to_string(I) + "\nbody: |\n  bb.0:\n" +
+            Definitions + Rule.Sides[I].Body + "...\n";
+  save(Path, YAML);
+  Strings Args{(Opt.bin / "mir-llc").string(),
+               "-run-pass=none",
+               "-verify-machineinstrs",
+               Path.string(),
+               "-o",
+               "/dev/null"};
+  Args.insert(Args.end(), TargetArgs.begin(), TargetArgs.end());
+  if (!Output.empty())
+    Args.push_back("-mir-value-tracking=integer");
+  require(!execute(Args, Output), "invalid MIR rewrite");
+}
+
+static unsigned rewriteWidth(StringRef Type) {
+  if (Type == "f16" || Type == "f32" || Type == "f64")
+    Type = Type.drop_front();
+  else
+    require(Type.consume_front("i") || Type.consume_front("s"),
+            "expected scalar rewrite type");
+  unsigned W;
+  require(!Type.getAsInteger(10, W) && W && W <= 256, "invalid scalar width");
+  return W;
+}
+
+static APInt parseInteger(unsigned W, StringRef Value) {
+  Value = Value.trim();
+  if (W == 1 && (Value == "true" || Value == "false"))
+    Value = Value == "true" ? "1" : "0";
+  bool Hex = Value.consume_front("0x");
+  bool Negative = !Hex && Value.consume_front("-");
+  APInt Bits;
+  require(!Value.empty() && Value.size() <= (Hex ? 64u : 78u) &&
+              llvm::all_of(
+                  Value,
+                  [Hex](char C) { return Hex ? isHexDigit(C) : isDigit(C); }) &&
+              !Value.getAsInteger(Hex ? 16 : 10, Bits) && Bits.isIntN(W),
+          "invalid integer literal");
+  Bits = Bits.zextOrTrunc(W);
+  if (Negative) {
+    Bits.negate();
+    require(Bits.isNonPositive(), "negative literal out of range");
+  }
+  return Bits;
+}
+
+// The standalone dialect permits typed literals where LLVM requires a
+// register. Materialize each literal in its own SSA definition before
+// MIRParser sees the instructions. Keep literal returns in the same order.
+static std::string expandLiterals(StringRef Text,
+                                  SmallVectorImpl<StringRef> &Facts) {
+  std::string Result;
+  std::string Prefix = "%gmirliteral";
+  while (Text.contains(Prefix))
+    Prefix += "x";
+  unsigned Count = 0;
+  bool Source = true;
+  while (!Text.empty()) {
+    auto [Raw, Rest] = Text.split('\n');
+    Text = Rest;
+    auto Line = Raw.split(';').first.trim();
+    auto [Head, Args] = Line.split('=');
+    if (Line == "=>")
+      Source = false;
+    bool Return = Line.starts_with("ret ");
+    if (Return) {
+      Head = "ret";
+      Args = Line.drop_front(4);
+    } else if (Args.contains("G_") && Line != "=>") {
+      // MIRParser folds repeated flags into a bitmask. Diagnose them before
+      // that distinction disappears from the MachineInstr.
+      auto Flags = Args.split("G_").first;
+      SmallVector<StringRef> Words;
+      Flags.split(Words, ' ', -1, false);
+      std::set<StringRef> Seen;
+      for (auto Flag : Words)
+        require(Seen.insert(Flag).second && Flag.find('\t') == StringRef::npos,
+                "duplicate or malformed flag " + Flag);
+
+      auto End = Line.find_first_of(" \t", Line.find("G_", Head.size()));
+      Head = Line.take_front(End);
+      Args = Line.drop_front(Head.size());
+    } else {
+      Result += Line.str() + "\n";
+      continue;
+    }
+    SmallVector<StringRef> Items;
+    Args.split(Items, ',');
+    std::string Body = Head.str();
+    for (auto [I, Item] : llvm::enumerate(Items)) {
+      Body += I ? ", " : " ";
+      Item = Item.trim();
+      auto [Type, Value] = Item.split(' ');
+      if (Type.starts_with("%") && !Value.empty() && Value.contains(':')) {
+        require(Source, "analysis requires a source live-in");
+        Facts.push_back(Item);
+        Body += Type;
+        continue;
+      }
+      if (Type.size() < 2 || !Type.starts_with("i") || !isDigit(Type[1]) ||
+          Value.empty()) {
+        Body += Item;
+        continue;
+      }
+      unsigned W = rewriteWidth(Type);
+      APInt Bits = parseInteger(W, Value);
+      std::string Literal = (Type + " " + toString(Bits, 10, true)).str();
+      if (Head.ends_with("G_CONSTANT")) {
+        Body += Literal;
+        continue;
+      }
+      auto Name = Prefix + std::to_string(Count++);
+      // Returned literals carry raw bits and have no integer or FP kind.
+      auto RegType = Return ? ("s" + Type.drop_front()).str() : Type.str();
+      Result += Name + ":_(" + RegType + ") = G_CONSTANT " + Literal + "\n";
+      Body += Name;
+    }
+    Result += Body + "\n";
+  }
+  return Result;
+}
+
+static std::string hexBits(const APInt &Bits) {
+  auto Hex = toString(Bits, 16, false);
+  return std::string((Bits.getBitWidth() + 3) / 4 - Hex.size(), '0') +
+         StringRef(Hex).lower();
+}
+
+// Use Lean's existing framed worker for decoding and evaluation. Certificates
+// go through the separate kernel and library checks in the proof driver.
+static V runWorker(const Options &Opt, StringRef Method, O Item) {
+  bool Catalog = Method == "capabilities";
+  auto Request = bytes(O{{"protocol", 2},
+                         {"llvm", "37a1706d0eac1774701a0a44d9fb4fa542f56fde"},
+                         {"profile", "pure-stable-scalar-v1"},
+                         {"method", Method},
+                         {"items", Catalog ? A{} : A{std::move(Item)}}});
+  require(Request.size() <= 262144, "oversized Lean worker request");
+  auto In = Opt.tmp / (Method + ".in").str();
+  auto Out = Opt.tmp / "worker.out";
+  std::string Header(4, 0);
+  support::endian::write32be(Header.data(), Request.size());
+  save(In, Header + Request);
+  require(!execute({(Opt.root / ".lake/build/bin/gmir").string()}, Out, In),
+          "Lean worker failed");
+  auto Reply = readFile(Out.native());
+  require(Reply.size() >= 4 &&
+              support::endian::read32be(Reply.data()) == Reply.size() - 4,
+          "invalid Lean worker frame");
+  auto Batch = parse(StringRef(Reply).drop_front(4), false, 264);
+  if (Catalog)
+    return Batch;
+  require(arr(Batch).size() == 1, "expected one Lean response");
+  auto &Row = arr(Batch)[0];
+  if (Row.getAsObject() && obj(Row).get("diagnostic")) {
+    bool Unsupported = obj(Row).getString("diagnostic") == "unsupported";
+    outs() << V(O{{"status", Unsupported ? "UNSUPPORTED" : "INVALID_INPUT"},
+                  {"reason", str(obj(Row), "reason")}})
+           << '\n';
+    std::exit(Unsupported ? 3 : 2);
+  }
+  return Row;
+}
+
+static A knownMasks(unsigned W, StringRef Pattern) {
+  require(Pattern.size() == W &&
+              Pattern.find_first_not_of("01?") == StringRef::npos,
+          "invalid known bits");
+  APInt Zero(W, 0), One(W, 0);
+  for (auto [I, Bit] : llvm::enumerate(Pattern))
+    if (Bit != '?')
+      (Bit == '0' ? Zero : One).setBit(W - 1 - I);
+  return A{hexBits(Zero), hexBits(One)};
+}
+
+O inspectRewrite(const Options &Opt, const O &Binding, StringRef Inputs) {
+  const auto &Dag = object(Binding, "dag");
+  O Item{{"dag", O(Dag)}};
+  if (Opt.command == "check") {
+    auto Result = runWorker(Opt, "validate", std::move(Item));
+    require(obj(Result).getString("status") == "valid",
+            "expected validated rule");
+    return O{{"status", "CHECKED"}, {"dag", O(Dag)}};
+  }
+  require(!Inputs.empty(), "eval requires --inputs");
+  auto Text = readFile(Inputs);
+  auto Data = json::parse(Text);
+  require(bool(Data), "invalid evaluation inputs");
+  const auto &Names = array(Binding, "inputs");
+  // Each binding is a bit string or an array of bit strings. The only
+  // colons in this grammar separate a key from its value.
+  require(obj(*Data).size() == Names.size() &&
+              StringRef(Text).count(':') == Names.size(),
+          "missing, duplicate or extra bindings");
+  A Row;
+  for (auto [I, Name] : llvm::enumerate(Names)) {
+    const auto &Arg = field(obj(*Data), *Name.getAsString());
+    auto W = integer(array(Dag, "inputs")[I]);
+    if (Arg.getAsString()) {
+      std::string Empty((W + 3) / 4, '0');
+      Row.push_back(A{Arg, Empty, Empty});
+    } else if (arr(Arg).size() == 2) {
+      auto Pattern = arr(Arg)[1].getAsString();
+      require(Pattern.has_value(), "expected known bits");
+      auto Masks = knownMasks(W, *Pattern);
+      Row.push_back(A{arr(Arg)[0], Masks[0], Masks[1]});
+    } else {
+      require(arr(Arg).size() == 3, "expected value and two masks");
+      Row.push_back(Arg);
+    }
+  }
+  Item["purpose"] = "user-eval";
+  Item["inputs"] = std::move(Row);
+  auto Result = runWorker(Opt, "eval", std::move(Item));
+  require(Result.getAsObject() && obj(Result).getArray("outputs"),
+          "expected evaluation result");
+  auto &RowResult = *Result.getAsObject();
+  RowResult["status"] = "EVALUATED";
+  return std::move(RowResult);
+}
+
+static unsigned parseClasses(StringRef Value) {
+  require(Value.consume_front("(") && Value.consume_back(")"),
+          "expected FPClasses list");
+  SmallVector<StringRef> Classes;
+  Value.split(Classes, ' ', -1, false);
+  require(!Classes.empty(), "empty FPClasses list");
+  unsigned Mask = fcNone;
+  for (auto Name : Classes) {
+    unsigned Bits = StringSwitch<unsigned>(Name)
+                        .Case("snan", fcSNan)
+                        .Case("qnan", fcQNan)
+                        .Case("nan", fcNan)
+                        .Case("ninf", fcNegInf)
+                        .Case("pinf", fcPosInf)
+                        .Case("inf", fcInf)
+                        .Case("nnorm", fcNegNormal)
+                        .Case("pnorm", fcPosNormal)
+                        .Case("norm", fcNormal)
+                        .Case("nsub", fcNegSubnormal)
+                        .Case("psub", fcPosSubnormal)
+                        .Case("sub", fcSubnormal)
+                        .Case("nzero", fcNegZero)
+                        .Case("pzero", fcPosZero)
+                        .Case("zero", fcZero)
+                        .Case("all", fcAllFlags)
+                        .Case("none", fcNone)
+                        .Default(~0u);
+    require(Bits <= fcAllFlags && !(Mask & Bits) &&
+                (Bits || Classes.size() == 1),
+            "invalid or overlapping FP class " + Name);
+    Mask |= Bits;
+  }
+  return Mask;
+}
+
+// ValueTracking prints bits most significant first. Even all-unknown masks
+// belong to the submitted assumptions and must survive certificate replay.
+static V rewriteGuard(const Rewrite &Rule) {
+  A Atoms;
+  std::map<StringRef, StringRef> Patterns;
+  auto InputIndex = [&](StringRef Name) -> unsigned {
+    const auto *It = llvm::find(Rule.Inputs, Name);
+    require(It != Rule.Inputs.end(), "unknown guard input " + Name);
+    return It - Rule.Inputs.begin();
+  };
+  for (auto Line : Rule.Conditions) {
+    StringRef Name, Fields;
+    SmallVector<StringRef> Args;
+    StringRef Op;
+    if (Line.starts_with("%")) {
+      std::tie(Name, Fields) = Line.split(' ');
+      Fields = Fields.trim();
+      auto [Reg, Type] = Name.split('(');
+      if (Reg != Name) {
+        require(Type.consume_back(")") && Rule.Sides[0].Types.count(Reg) &&
+                    Rule.Sides[0].Types.at(Reg) == Type,
+                "guard type mismatch");
+        Name = Reg;
+      }
+      if (!Fields.contains(':')) {
+        Fields.split(Args, ' ', -1, false);
+        require(!Args.empty(), "missing value facts");
+        Op = Args.front();
+        Args.erase(Args.begin());
+      }
+    } else {
+      std::tie(Op, Line) = Line.split('(');
+      require(!Op.empty() && Line.consume_back(")"), "invalid predicate");
+      Line.split(Args, ',');
+      for (auto &Arg : Args)
+        Arg = Arg.trim();
+      require(!Args.empty(), "missing guard input");
+      Name = Args.front();
+      Args.erase(Args.begin());
+    }
+    unsigned Index = InputIndex(Name);
+    unsigned W = rewriteWidth(Rule.Sides[0].Types.at(Name));
+    auto KnownBits = [&](StringRef Pattern) {
+      auto [It, Fresh] = Patterns.emplace(Name, Pattern);
+      require(It->second == Pattern, "inconsistent known bits");
+      if (Fresh) {
+        auto Masks = knownMasks(W, Pattern);
+        Atoms.push_back(A{"knownbits", W, Index, Masks[0], Masks[1]});
+      }
+    };
+    auto Number = [](StringRef Value) {
+      unsigned N;
+      require(!Value.getAsInteger(10, N), "invalid numeric guard argument");
+      return N;
+    };
+    if (!Op.empty()) {
+      if (Op == "isPowerOf2")
+        Op = "powerof2";
+      A Atom{Op.str(), W, Index};
+      if (Op == "nonzero" || Op == "powerof2" || Op == "defined" ||
+          Op == "zero" || Op == "ones") {
+        require(Args.empty(), "unexpected guard arguments");
+      } else if (Op == "ult") {
+        require(Args.size() == 1 && Rule.Sides[0].Types.count(Args[0]) &&
+                    rewriteWidth(Rule.Sides[0].Types.at(Args[0])) == W,
+                "expected two comparison operands");
+        Atom.push_back(InputIndex(Args.front()));
+      } else if (Op == "masks" || Op == "sdivfits" || Op == "udivfits") {
+        require(Args.size() == 2 && Rule.Sides[0].Types.count(Args[0]) &&
+                    rewriteWidth(Rule.Sides[0].Types.at(Args[0])) == W,
+                "invalid binary guard");
+        Atom.push_back(InputIndex(Args[0]));
+        if (Op == "masks") {
+          require(Args[1] == "true" || Args[1] == "false",
+                  "invalid mask polarity");
+          Atom.push_back(Args[1] == "true");
+        } else {
+          unsigned K = Number(Args[1]);
+          require(K && K <= W, "invalid division width");
+          Atom.push_back(K);
+        }
+      } else if (Op == "urange" || Op == "srange" || Op == "ranges") {
+        require(!Args.empty() && Args.size() % 2 == 0,
+                "expected pairs of bounds");
+        A Bounds;
+        for (auto Arg : Args) {
+          auto Bits = parseInteger(W, Arg);
+          require(Op != "urange" || !Arg.starts_with("-"),
+                  "negative unsigned bound");
+          require(Op != "srange" || Arg.starts_with("0x") ||
+                      Arg.starts_with("-") || !Bits.isNegative(),
+                  "signed bound out of range");
+          Bounds.push_back(hexBits(Bits));
+        }
+        if (Op == "ranges")
+          Atom.push_back(std::move(Bounds));
+        else {
+          require(Bounds.size() == 2, "expected one pair of bounds");
+          auto Low = parseInteger(W, Args[0]);
+          auto High = parseInteger(W, Args[1]);
+          require(Op == "urange" ? Low.ule(High) : Low.sle(High),
+                  "empty range");
+          Atom.push_back(Bounds[0]);
+          Atom.push_back(Bounds[1]);
+        }
+      } else {
+        require(Args.size() == 1, "expected one guard argument");
+        auto Arg = Args.front();
+        if (Op == "knownbits") {
+          KnownBits(Arg);
+          continue;
+        }
+        if (Op == "required")
+          Atom.push_back(hexBits(parseInteger(W, Arg)));
+        else if (Op == "align") {
+          auto Align = parseInteger(W + 1, Arg);
+          require(!Arg.starts_with("-") && Align.isPowerOf2(),
+                  "invalid alignment");
+          Atom.push_back(hexBits((Align - 1).trunc(W)));
+        } else if (Op == "signbits" || Op == "fpclasses")
+          Atom.push_back(Number(Arg));
+        else if (Op == "signbit") {
+          require(Arg == "0" || Arg == "1", "invalid sign bit");
+          Atom.push_back(Arg == "1");
+        } else
+          require(false, "unsupported guard " + Op);
+      }
+      Atoms.push_back(std::move(Atom));
+      continue;
+    }
+    std::set<StringRef> Seen;
+    while (!Fields.empty()) {
+      auto [Key, Tail] = Fields.split(':');
+      Tail = Tail.ltrim();
+      size_t End = Tail.find(' ');
+      if (Tail.starts_with("(")) {
+        End = Tail.find(')');
+        require(End != StringRef::npos, "unterminated class list");
+        ++End;
+      }
+      auto Value = Tail.take_front(End);
+      Fields = Tail.drop_front(Value.size());
+      require(Fields.empty() || Fields.starts_with(" "),
+              "missing fact separator");
+      Fields = Fields.ltrim();
+      require(Seen.insert(Key).second, "duplicate value fact " + Key);
+      if (Key == "KnownBits")
+        KnownBits(Value);
+      else if (Key == "SignBits")
+        Atoms.push_back(A{"signbits", W, Index, Number(Value)});
+      else if (Key == "IsKnownNeverZero" && Value == "1")
+        Atoms.push_back(A{"nonzero", W, Index});
+      else if (Key == "SignBitKnown" && (Value == "1" || Value == "0"))
+        Atoms.push_back(A{"signbit", W, Index, Value == "1"});
+      else if (Key == "FPClasses") {
+        unsigned Mask = parseClasses(Value);
+        if (Mask != fcAllFlags)
+          Atoms.push_back(A{"fpclasses", W, Index, Mask});
+      } else
+        require((Key == "IsKnownNeverZero" && Value == "0") ||
+                    (Key == "SignBitKnown" && Value == "?"),
+                "unsupported value fact " + Key);
+    }
+  }
+  require(Atoms.size() <= 256, "too many guards");
+  if (Atoms.empty())
+    return A{"true"};
+  V Guard = Atoms.back();
+  for (size_t I = Atoms.size() - 1; I; --I)
+    Guard = A{"and", Atoms[I - 1], std::move(Guard)};
+  return Guard;
+}
+
+static A lowerRewrite(const O &Function, const RewriteSide &Side,
+                      ArrayRef<StringRef> Inputs, A &Nodes) {
+  const auto &Regs = object(Function, "registers");
+  std::map<StringRef, V> Values;
+  for (const auto &[I, Item] : llvm::enumerate(array(Function, "body"))) {
+    const auto &MI = obj(Item);
+    const auto &Defs = array(MI, "defs");
+    auto Op = str(MI, "opcode");
+    require(!Defs.empty() && !flag(MI, "load") && !flag(MI, "store") &&
+                !flag(MI, "sideEffects") && !flag(MI, "convergent") &&
+                !flag(MI, "bundlePred") && !flag(MI, "bundleSucc"),
+            "unsupported rewrite effect " + Op);
+    A Widths, Args;
+    SmallVector<StringRef> ArgTypes;
+    for (const auto &Def : Defs) {
+      StringRef Name = *Def.getAsString();
+      auto It = Side.Types.find(Name);
+      require(It != Side.Types.end() &&
+                  object(Regs, Name).getString("type") == It->second,
+              "rewrite definition type mismatch " + Name);
+      Widths.push_back(rewriteWidth(It->second));
+    }
+    const auto &Operands = array(MI, "operands");
+    bool HasImmediate =
+        Op == "G_IS_FPCLASS" || Op == "G_EXTRACT" || Op == "G_INSERT";
+    for (const auto &Operand : Operands) {
+      const auto &MO = obj(Operand);
+      if (auto Name = MO.getString("register")) {
+        require(!flag(MO, "implicit") && !flag(MO, "undef") &&
+                    !num(MO, "sub") && !flag(MO, "internal") &&
+                    !MO.get("tiedTo"),
+                "unsupported register operand");
+        if (!flag(MO, "def")) {
+          require(Values.count(*Name), "unbound rewrite operand " + *Name);
+          ArgTypes.push_back(Side.Types.at(*Name));
+          Args.push_back(Values.at(*Name));
+        }
+      } else {
+        require(
+            (Op == "G_CONSTANT" && MO.getString("bits")) ||
+                (Op == "G_ICMP" && MO.getString("integerPredicate")) ||
+                (Op == "G_FCMP" && MO.getInteger("predicate")) ||
+                ((Op == "G_SEXT_INREG" || isAssertion(Op) || HasImmediate) &&
+                 MO.getString("imm")),
+            "unsupported rewrite operand " + Op);
+      }
+    }
+    V Ref(nullptr);
+    if (I < Inputs.size()) {
+      require(Op == "G_IMPLICIT_DEF" && Defs.size() == 1 &&
+                  Defs[0] == Inputs[I],
+              "missing rewrite input");
+      Ref = A{"in", I, Widths[0]};
+    } else if (Op == "G_CONSTANT") {
+      require(!num(MI, "flags") && Operands.size() == 2 &&
+                  num(obj(Operands[1]), "width") == integer(Widths[0]),
+              "invalid rewrite constant");
+      Ref = A{"lit", Widths[0],
+              hexBits(APInt(integer(Widths[0]), str(obj(Operands[1]), "bits"),
+                            16))};
+    } else if (Op == "G_BITCAST" || Op == "COPY" ||
+               Op == "G_CONSTANT_FOLD_BARRIER") {
+      auto ResultType = Side.Types.at(*Defs.front().getAsString());
+      require(!num(MI, "flags") && Defs.size() == 1 && Args.size() == 1 &&
+                  rewriteWidth(ArgTypes[0]) == integer(Widths[0]) &&
+                  ((Op == "G_BITCAST") == (ArgTypes[0] != ResultType)),
+              "invalid scalar copy or bitcast");
+      Ref = Args[0];
+    } else {
+      auto Code = scalarOp(MI);
+      require(!Code.empty() && StringRef(Op).starts_with("G_") &&
+                  Op != "G_IMPLICIT_DEF" && Op != "G_FREEZE" &&
+                  Op != "G_ANYEXT",
+              "unsupported standalone operation " + Op);
+      // Standalone rewrites do not inherit legalization flags.
+      require(Op != "G_OR" || !(num(MI, "flags") & MachineInstr::FmNoNans),
+              "invalid floating-point flag on integer OR");
+      if (HasImmediate) {
+        require(Operands.size() == (Op == "G_INSERT" ? 4 : 3) &&
+                    obj(Operands.back()).getString("imm"),
+                "invalid immediate on " + Op);
+        Code += ":" + str(obj(Operands.back()), "imm");
+      }
+      if (Op == "G_FCMP") {
+        // The support-only binary does not link LLVMCore. Use the predicate
+        // numbers from MIRParser in the same order as FPBits.predicates.
+        static constexpr StringLiteral Names[] = {
+            "false", "oeq", "ogt", "oge", "olt", "ole", "one", "ord",
+            "uno",   "ueq", "ugt", "uge", "ult", "ule", "une", "true"};
+        static_assert(std::size(Names) == CmpInst::LAST_FCMP_PREDICATE + 1);
+        require(Operands.size() == 4 &&
+                    obj(Operands[1]).getInteger("predicate"),
+                "invalid floating predicate");
+        unsigned Pred = num(obj(Operands[1]), "predicate");
+        require(Pred < std::size(Names), "invalid floating predicate");
+        Code += (":" + Names[Pred]).str();
+      }
+      // A 16-bit float must name its format. In particular s16 cannot
+      // distinguish IEEE half from bfloat16.
+      auto CheckFormat = [](StringRef Type) {
+        require(rewriteWidth(Type) != 16 || Type == "f16",
+                "ambiguous 16-bit floating-point format");
+      };
+      bool FP =
+          StringRef(Op).starts_with("G_F") && Op != "G_FSHL" && Op != "G_FSHR";
+      if (FP || Op == "G_IS_FPCLASS")
+        for (auto Type : ArgTypes)
+          CheckFormat(Type);
+      if ((FP && !StringRef(Op).starts_with("G_FPTO") && Op != "G_FCMP") ||
+          Op == "G_SITOFP" || Op == "G_UITOFP")
+        CheckFormat(Side.Types.at(*Defs.front().getAsString()));
+      if (Op == "G_UBFX" || Op == "G_SBFX")
+        require(Args.size() == 3 && arr(Args[1])[0] == "lit" &&
+                    arr(Args[2])[0] == "lit",
+                "standalone bitfield requires constant bounds");
+      Ref = appendScalar(Nodes, Code, Widths, Args);
+    }
+    for (const auto &[Slot, Def] : llvm::enumerate(Defs)) {
+      if (Slot)
+        (*Ref.getAsArray())[2] = Slot;
+      require(Values.emplace(*Def.getAsString(), Ref).second,
+              "duplicate definition");
+    }
+  }
+  A Results;
+  for (auto Name : Side.Returns) {
+    require(Values.count(Name), "unbound return value " + Name);
+    Results.push_back(Values.at(Name));
+  }
+  return Results;
+}
+
+// The scalar evaluator chooses one permitted payload. Before structural
+// interning, distinguish two conversion sites from two uses of one site.
+// A proof can share a target choice among several source sites, but it
+// cannot make one source site follow two independent target choices.
+static void bindConversionChoices(O &Binding, const A &Nodes, const A &Roots) {
+  std::set<unsigned> Choices, NeverNaN;
+  for (auto [I, Raw] : llvm::enumerate(Nodes)) {
+    const auto &Node = arr(Raw);
+    if (Node[0] == "G_SITOFP" || Node[0] == "G_UITOFP")
+      NeverNaN.insert(I);
+    if (Node[0] != "G_FPEXT" && Node[0] != "G_FPTRUNC")
+      continue;
+    const auto &Args = arr(Node[2]);
+    require(Args.size() == 1, "invalid floating conversion");
+    const auto &Arg = arr(Args[0]);
+    bool Fixed = Arg[0] == "n" && NeverNaN.count(integer(Arg[1]));
+    if (Arg[0] == "lit") {
+      unsigned W = integer(Arg[1]);
+      require(W == 16 || W == 32 || W == 64, "invalid floating literal");
+      APInt Bits(W, *Arg[2].getAsString(), 16);
+      unsigned Fraction = W == 16 ? 10 : W == 32 ? 23 : 52;
+      Bits.clearSignBit();
+      Fixed = Bits.ule(APInt::getBitsSet(W, Fraction, W - 1));
+    }
+    (Fixed ? NeverNaN : Choices).insert(I);
+  }
+  if (Choices.empty())
+    return;
+
+  auto Reach = [&](const V &Root) {
+    SmallVector<const V *> Work{&Root};
+    std::set<unsigned> Seen, Sites;
+    while (!Work.empty()) {
+      const auto &Ref = arr(*Work.pop_back_val());
+      if (Ref[0] != "n")
+        continue;
+      unsigned I = integer(Ref[1]);
+      if (!Seen.insert(I).second)
+        continue;
+      if (Choices.count(I))
+        Sites.insert(I);
+      for (const auto &Arg : arr(arr(Nodes[I])[2]))
+        Work.push_back(&Arg);
+    }
+    return Sites;
+  };
+  std::map<unsigned, unsigned> Partners;
+  std::set<std::pair<unsigned, unsigned>> Matched;
+  auto Match = [&](auto &&Self, const V &Old, const V &New) -> bool {
+    const auto &L = arr(Old), &R = arr(New);
+    if (L[0] != "n" || R[0] != "n")
+      return Old == New;
+    unsigned I = integer(L[1]), J = integer(R[1]);
+    if (L[2] != R[2])
+      return false;
+    if (!Matched.emplace(I, J).second)
+      return true;
+    const auto &Left = arr(Nodes[I]), &Right = arr(Nodes[J]);
+    if (Left[0] != Right[0] || Left[1] != Right[1] ||
+        arr(Left[2]).size() != arr(Right[2]).size())
+      return false;
+    if (Choices.count(I) && Partners.emplace(I, J).first->second != J)
+      return false;
+    for (auto [X, Y] : llvm::zip_equal(arr(Left[2]), arr(Right[2])))
+      if (!Self(Self, X, Y))
+        return false;
+    return true;
+  };
+
+  bool Covered = true;
+  std::set<unsigned> FixedOutputs;
+  A Probes, Groups;
+  std::map<unsigned, unsigned> Indices;
+  for (const auto &Pair : Roots) {
+    const auto &Old = arr(Pair)[0], &New = arr(Pair)[1];
+    auto Source = Reach(Old);
+    if (Reach(New).empty())
+      FixedOutputs.insert(Source.begin(), Source.end());
+    else
+      Covered &= Match(Match, Old, New);
+    // A discrepancy refutes a slot only if every source conversion that
+    // reaches it is deterministic on the concrete witness.
+    A Group;
+    for (unsigned I : Source) {
+      auto [It, Fresh] = Indices.emplace(I, Probes.size());
+      if (Fresh) {
+        const auto &Arg = arr(arr(Nodes[I])[2])[0];
+        Probes.push_back(A{Arg, Arg});
+      }
+      Group.push_back(It->second);
+    }
+    Groups.push_back(std::move(Group));
+  }
+  if (!Covered ||
+      llvm::any_of(FixedOutputs, [&](unsigned I) { return Partners.count(I); }))
+    Binding["unmatchedNaN"] = true;
+  if (Probes.empty())
+    return;
+  const auto &Dag = object(Binding, "dag");
+  auto Probe = Canonical{Nodes}.dag(array(Dag, "inputs"), Probes);
+  (*Probe.getAsObject())["guard"] = field(Dag, "guard");
+  Binding["conversionOperands"] = std::move(Probe);
+  Binding["conversionGroups"] = std::move(Groups);
+}
+
+O bindRewrite(const Options &Opt, StringRef Text) {
+  require(Text.size() <= 262144 && !Text.contains('\0'),
+          "invalid rewrite size or encoding");
+  SmallVector<StringRef> Facts;
+  auto Expanded = expandLiterals(Text, Facts);
+  Rewrite Rule(Expanded);
+  Rule.Conditions.append(Facts);
+  require(!Rule.HasTarget && Rule.Inputs.size() <= 16 &&
+              Rule.Sides[0].Returns.size() <= 64,
+          "unsupported rewrite target or size");
+  A Widths, Names, Nodes, Roots;
+  for (auto Name : Rule.Inputs) {
+    Names.push_back(Name.str());
+    Widths.push_back(rewriteWidth(Rule.Sides[0].Types.at(Name)));
+  }
+  for (const auto &Side : Rule.Sides)
+    for (auto [Name, Type] : Side.Types)
+      rewriteWidth(Type);
+  auto Guard = rewriteGuard(Rule);
+  auto Path = Opt.tmp / "sides";
+  if (StringRef(Expanded).contains("G_AMDGPU_"))
+    importRewrite(Opt, Rule, {"-mtriple=amdgcn-amd-amdhsa", "-mcpu=gfx1100"},
+                  Path);
+  else
+    importRewrite(Opt, Rule, {"-mtriple=aarch64"}, Path);
+  auto Data = readFile(Path.native());
+  StringRef Rest = Data;
+  A Results[2];
+  for (unsigned I : {0u, 1u}) {
+    auto [Line, Tail] = Rest.split('\n');
+    Rest = Tail;
+    auto Side = parse(Line);
+    require(str(obj(Side), "name") == "side" + std::to_string(I),
+            "rewrite side mismatch");
+    Results[I] = lowerRewrite(obj(Side), Rule.Sides[I], Rule.Inputs, Nodes);
+  }
+  require(Rest.empty(), "unexpected rewrite side");
+  for (const auto &[Old, New] : llvm::zip_equal(Results[0], Results[1]))
+    Roots.push_back(A{Old, New});
+  auto Dag = Canonical{Nodes}.dag(Widths, Roots);
+  require(array(obj(Dag), "nodes").size() <= 64, "rewrite node limit");
+  (*Dag.getAsObject())["guard"] = std::move(Guard);
+  O Binding{{"dag", std::move(Dag)}, {"inputs", std::move(Names)}};
+  bindConversionChoices(Binding, Nodes, Roots);
+  // A worker result only selects a library lemma. The generated proof checks
+  // the same predicate on the complete decoded statement in the kernel.
+  if (Opt.command == "prove" || Opt.command == "export-lean") {
+    auto Kind = runWorker(Opt, "wordSymKind", O(object(Binding, "dag")));
+    if (Kind.getAsString()) {
+      Binding["wordSym"] = std::move(Kind);
+    } else {
+      auto Catalog = runWorker(Opt, "capabilities", {});
+      for (auto [Index, Candidate] :
+           llvm::enumerate(array(obj(Catalog), "checked")))
+        if (Candidate == field(Binding, "dag")) {
+          Binding["registry"] = Index;
+          break;
+        }
+    }
+  }
+  return Binding;
+}
+
 static void annotateRewrite(const Options &Opt, const O &Function,
                             StringRef Text, ArrayRef<std::string> TargetArgs) {
   Rewrite Rule(Text);
-  std::string Guards, Definitions;
+  std::string Guards;
   for (auto Name : Rule.Inputs) {
     auto Type = Rule.Sides[0].Types.at(Name);
     const auto *Reg = object(Function, "registers").getObject(Name);
     require(Reg && Reg->getString("type") == Type &&
                 array(*Reg, "definitions").size() == 1,
             "missing or mismatched analysis for " + Name);
-    Definitions +=
-        ("    " + Name + ":_(" + Type + ") = G_IMPLICIT_DEF\n").str();
     Guards += ("pre " + Name + printFields(*Reg, false)).str();
     if (Reg->get("FPClasses"))
       Guards += printFields(*Reg, true);
@@ -262,20 +1028,7 @@ static void annotateRewrite(const Options &Opt, const O &Function,
     }
   }
   require(!Guards.empty(), "no matching analysis facts");
-  auto Path = Opt.tmp / "rewrite.mir";
-  std::string YAML;
-  for (unsigned I : {0u, 1u})
-    YAML += "---\nname: side" + std::to_string(I) + "\nbody: |\n  bb.0:\n" +
-            Definitions + Rule.Sides[I].Body + "...\n";
-  save(Path, YAML);
-  Strings Args{(Opt.bin / "mir-llc").string(),
-               "-run-pass=none",
-               "-verify-machineinstrs",
-               Path.string(),
-               "-o",
-               "/dev/null"};
-  Args.insert(Args.end(), TargetArgs.begin(), TargetArgs.end());
-  require(!execute(Args, {}), "invalid MIR rewrite");
+  importRewrite(Opt, Rule, TargetArgs, {});
   outs() << Text.take_front(Rule.Insert) << Guards
          << Text.drop_front(Rule.Insert).rtrim('\n') << "\n";
 }

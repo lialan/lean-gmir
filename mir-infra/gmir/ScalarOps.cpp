@@ -5,52 +5,54 @@ namespace mir {
 // Only use predicates and flag combinations with an explicit Lean encoding.
 // Keep flags on the program instruction. The expression graph below gives
 // them an equivalent representation in GMIR's existing Rule grammar.
-std::string scalarOp(const Graph &g, unsigned i) {
-  auto op = g.nodes[i].op;
-  auto &mi = g.mi(i);
-  unsigned flags = num(mi, "flags");
-  if (op == "G_ICMP") {
-    auto &a = array(mi, "operands");
-    if (a.size() != 4 || !obj(a[1]).getString("integerPredicate") ||
-        (flags & ~unsigned(MachineInstr::SameSign)))
+std::string scalarOp(const Graph &G, unsigned I) { return scalarOp(G.mi(I)); }
+std::string scalarOp(const O &MI) {
+  auto Op = str(MI, "mnemonic");
+  unsigned Flags = num(MI, "flags");
+  if (Op == "G_ICMP") {
+    auto &Operands = array(MI, "operands");
+    if (Operands.size() != 4 ||
+        !obj(Operands[1]).getString("integerPredicate") ||
+        (Flags & ~unsigned(MachineInstr::SameSign)))
       return {};
-    auto pred = str(obj(a[1]), "integerPredicate");
-    static const std::set<std::string> predicates{
+    auto Predicate = str(obj(Operands[1]), "integerPredicate");
+    static const std::set<std::string> Predicates{
         "eq", "ne", "slt", "sgt", "sle", "sge", "ult", "ugt", "ule", "uge"};
-    if (!predicates.count(pred))
+    if (!Predicates.count(Predicate))
       return {};
-    return op + ":" + pred + (flags ? "!same" : "");
+    return Op + ":" + Predicate + (Flags ? "!same" : "");
   }
-  if (op == "G_SEXT_INREG" || isAssertion(op)) {
-    auto &a = array(mi, "operands");
-    if (a.size() != 3 || flags || !obj(a[2]).getString("imm"))
+  if (Op == "G_SEXT_INREG" || isAssertion(Op)) {
+    auto &Operands = array(MI, "operands");
+    if (Operands.size() != 3 || Flags || !obj(Operands[2]).getString("imm"))
       return {};
-    uint64_t w;
-    if (obj(a[2]).getString("imm")->getAsInteger(10, w) || !w ||
-        (op == "G_ASSERT_ALIGN" ? !isPowerOf2_64(w) || w > INT64_MAX : w > 128))
+    uint64_t Width;
+    if (obj(Operands[2]).getString("imm")->getAsInteger(10, Width) || !Width ||
+        (Op == "G_ASSERT_ALIGN" ? !isPowerOf2_64(Width) || Width > INT64_MAX
+                                : Width > 128))
       return {};
-    return op + ":" + std::to_string(w);
+    return Op + ":" + std::to_string(Width);
   }
-  if (flags == MachineInstr::FmNoNans &&
-      (op == "G_FABS" || op == "G_FNEG" || op == "G_FCOPYSIGN"))
-    return op + "!nnan";
+  if (Flags == MachineInstr::FmNoNans &&
+      (Op == "G_FABS" || Op == "G_FNEG" || Op == "G_FCOPYSIGN"))
+    return Op + "!nnan";
   // Legalization propagates fast-math flags onto integer bit operations.
   // An integer OR has no floating arguments or result. Keep disjoint.
-  if (op == "G_OR")
-    flags &= ~unsigned(MachineInstr::FmNoNans);
-  if (!flags)
-    return op;
-  if (op == "G_OR")
-    return flags == MachineInstr::Disjoint ? op + "!disjoint" : "";
-  if (op == "G_LSHR" || op == "G_ASHR" || op == "G_SDIV" || op == "G_UDIV")
-    return flags == MachineInstr::IsExact ? op + "!e" : "";
+  if (Op == "G_OR")
+    Flags &= ~unsigned(MachineInstr::FmNoNans);
+  if (!Flags)
+    return Op;
+  if (Op == "G_OR")
+    return Flags == MachineInstr::Disjoint ? Op + "!disjoint" : "";
+  if (Op == "G_LSHR" || Op == "G_ASHR" || Op == "G_SDIV" || Op == "G_UDIV")
+    return Flags == MachineInstr::IsExact ? Op + "!e" : "";
 
-  if ((op != "G_ADD" && op != "G_SUB" && op != "G_MUL" && op != "G_SHL") ||
-      flags &
+  if ((Op != "G_ADD" && Op != "G_SUB" && Op != "G_MUL" && Op != "G_SHL") ||
+      Flags &
           ~(unsigned(MachineInstr::NoUWrap) | unsigned(MachineInstr::NoSWrap)))
     return {};
-  return op + "!" + (flags & MachineInstr::NoUWrap ? "u" : "") +
-         (flags & MachineInstr::NoSWrap ? "s" : "");
+  return Op + "!" + (Flags & MachineInstr::NoUWrap ? "u" : "") +
+         (Flags & MachineInstr::NoSWrap ? "s" : "");
 }
 V appendScalar(A &nodes, StringRef tagged, const A &widths, const A &args) {
   auto [op, flags] = tagged.split('!');
@@ -59,6 +61,14 @@ V appendScalar(A &nodes, StringRef tagged, const A &widths, const A &args) {
     nodes.push_back(A{code.str(), std::move(ws), std::move(values)});
     return A{"n", i, slot};
   };
+  if (op == "G_AMDGPU_SMIN3" || op == "G_AMDGPU_UMIN3" ||
+      op == "G_AMDGPU_SMAX3" || op == "G_AMDGPU_UMAX3") {
+    require(args.size() == 3 && widths.size() == 1,
+            "invalid three-input min/max");
+    auto Binary = ("G_" + op.drop_front(9).drop_back()).str();
+    auto Pair = push(Binary, A(widths), A{args[0], args[1]});
+    return push(Binary, A(widths), A{Pair, args[2]});
+  }
   // This is AMDGPUGMIR.median for all argument orders, including poison.
   if (op == "G_AMDGPU_SMED3" || op == "G_AMDGPU_UMED3") {
     bool Signed = op == "G_AMDGPU_SMED3";

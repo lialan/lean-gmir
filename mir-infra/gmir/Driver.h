@@ -27,6 +27,8 @@ struct Options {
   bool Total = false;
   bool forward = false, replay = false, diffOnly = false, strict = false;
 };
+O inspectRewrite(const Options &Opt, const O &Binding, StringRef Inputs);
+O bindRewrite(const Options &Opt, StringRef Text);
 int analyzeTracking(const Options &Opt, ArrayRef<char *> Args);
 void save(fs::path path, StringRef text);
 int execute(Strings args, fs::path output, fs::path input = {},

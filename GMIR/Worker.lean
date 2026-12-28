@@ -228,7 +228,11 @@ def mainWith (hw : Hardware) (args : List String) : IO UInt32 := do
     (args.contains "--pr" && engine != some "paired"))
   let isTracking := cmd == "analyze" && engine != some "paired" &&
     args.any (fun a => a == "--llc" || a.startsWith "--llc=")
-  if isTracking || isExpectation || (isRegion && (engine != some "paired" || args.contains "--capture")) then
+  -- Standalone rewrites still have dialects outside the native scalar profile.
+  let isRewrite := engine == some "native" &&
+    ["check", "eval", "prove", "export-lean", "replay"].contains cmd
+  if isRewrite || isTracking || isExpectation ||
+      (isRegion && (engine != some "paired" || args.contains "--capture")) then
     unless ← native.pathExists do
       throw (IO.userError "build the LLVM backend with sh mir-infra/bootstrap.sh")
     let child ← IO.Process.spawn { cmd := native.toString, args := args.toArray }
