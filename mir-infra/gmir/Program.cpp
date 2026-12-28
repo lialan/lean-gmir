@@ -528,6 +528,11 @@ V program(const Graph &g, const std::map<std::string, unsigned> &entry,
     else if (op == "G_UBFX" || op == "G_SBFX")
       for (unsigned k : {1u, 2u})
         args[k] = literals.at(integer(arr(args[k])[2]));
+    if (op == "G_SELECT" && integer(arr(args[0])[1]) == 32) {
+      insts.push_back(A{i, 1, dst, "G_TRUNC", A{args[0]}});
+      args[0] = A{"read", 1, dst};
+      reg.at(Reg) = dst = insts.size();
+    }
     if (op == "G_ICMP" && w == 32) {
       insts.push_back(A{i, 1, dst, Opcode, std::move(args)});
       reg.at(num(d, "vreg")) = insts.size();

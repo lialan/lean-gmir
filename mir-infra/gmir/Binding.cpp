@@ -111,7 +111,7 @@ struct Scalar {
   unsigned InsertFactor = 0, InsertWidth = 0;
   bool gpu = false, choice = false, memory = false;
   bool FixChoices = false, PairedChoices = false;
-  bool NopExit = false, BankSelection = false;
+  bool NopExit = false;
   A CoinWidths, PickWidths, NumberChoices;
   unsigned WidePick = 0;
   bool Reads = false, FinalStore = false, OneSidedRead = false;
@@ -505,7 +505,12 @@ struct Scalar {
       return IEEERegisters.count(R) || (RawFP.count(R) && width.at(R) != 16);
     };
     std::set<unsigned> Broadcast, Constants, NumericBounds, Canonicalized;
-    std::set<unsigned> Uniform, SingleReadExtensions;
+    std::set<unsigned> Uniform, SingleReadExtensions, MaskedFlags;
+    auto IsScalarWord = [&](unsigned Reg) {
+      return Banked && Banks.count(Reg) && Banks.at(Reg) == "SGPR" &&
+             IntegerOperands.count(Reg) && Shapes.at(Reg).Count == 1 &&
+             width.at(Reg) == 32;
+    };
     unsigned Loaded = 0;
     bool SawStore = false;
     if (g.nodes.size() > 16384 || g.nodes.size() < 2)
@@ -694,7 +699,7 @@ struct Scalar {
       // into a scalar register. Check every result, including physical
       // writes. The wave model checks explicit lane reads separately.
       bool ReadAny = n.op == "G_AMDGPU_READANYLANE";
-      if ((BankSelection && !old) || HasVCC || ReadAny) {
+      if (Banked || HasVCC || ReadAny) {
         bool ScalarDef = false, VectorUse = false;
         for (const auto &Operand : a) {
           const auto &Op = obj(Operand);
@@ -1614,7 +1619,8 @@ struct Scalar {
                              ? 2
                              : 3) ||
             (compare && w != 1 &&
-             (!ScalarBooleans.count(d) || num(mi, "flags"))))
+             ((!ScalarBooleans.count(d) && !IsScalarWord(d)) ||
+              num(mi, "flags"))))
           return fail("unsupported " + n.op);
         if (Count > 1 && (extract || Median || isAssertion(n.op) ||
                           n.op == "G_PEXT" || n.op == "G_PDEP"))
@@ -1661,14 +1667,15 @@ struct Scalar {
           if (!firstWidth)
             firstWidth = width[r];
           if (!values.count(r) ||
-              !(Truncate             ? width[r] > w
-                : Extend             ? width[r] < w
-                : BitCount           ? true
-                : compare            ? width[r] == firstWidth
-                : select && k == 1   ? width[r] == 1
-                : Scale && k == 2    ? width[r] > 0
-                : CopySign && k == 2 ? IsFPWidth(width[r])
-                : extract && k > 1   ? width[r] > 0
+              !(Truncate   ? width[r] > w
+                : Extend   ? width[r] < w
+                : BitCount ? true
+                : compare  ? width[r] == firstWidth
+                : select && k == 1
+                    ? width[r] == 1 || (Count == 1 && MaskedFlags.count(r))
+                : Scale && k == 2                         ? width[r] > 0
+                : CopySign && k == 2                      ? IsFPWidth(width[r])
+                : extract && k > 1                        ? width[r] > 0
                 : (shift && k == 2) || (funnel && k == 3) ? width[r] > 0
                                                           : width[r] == w))
             return fail("width or use");
@@ -1683,6 +1690,13 @@ struct Scalar {
             }))
           Uniform.insert(d);
         auto &args = Arguments.front();
+        // Copies to SCC test for nonzero. Truncation is equivalent only
+        // when the widened condition has no bits set above bit zero.
+        if (n.op == "G_AND" && IsScalarWord(d) &&
+            llvm::is_contained(args, Literal(32, 1)))
+          MaskedFlags.insert(d);
+        if (select && firstWidth == 32)
+          args[0] = appendScalar(nodes, "G_TRUNC", A{1}, A{args[0]});
         if (Canon)
           Canonicalized.insert(d);
         if (Bound) {
@@ -1946,7 +1960,6 @@ V bindGMIR(const Pair &p, const O &analysis, O &Location, StringRef Profile,
     unsigned Prev = G.skipDebugValues(End - 1);
     return Prev && G.nodes[Prev - 1].op == "G_STORE";
   };
-  s.BankSelection = BankSelection;
   if (BankSelection && (s.memory || OldLoads || NewLoads || s.Workitem))
     return gap("unsupported bank selection context");
   s.Reads = OldLoads || NewLoads;
