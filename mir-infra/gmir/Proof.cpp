@@ -333,6 +333,10 @@ void emitValid(raw_ostream &S, const O &Dag, bool Coins) {
     | exact knownAnd e _ _ _ _ _ _ (he _ _) hg (by decide) (by decide)
     | exact knownAndLeft e _ _ _ _ _ _ (he _ _) hg (by decide) (by decide)
 )";
+  if (Orc && Guard[0] == "knownbits")
+    S << R"(  all_goals try
+    exact Transfer.orcMask e _ _ _ _ _ _ (he _ _) hg (by decide)
+)";
   if (Guard[0] == "sdivfits" || Guard[0] == "udivfits") {
     // Let unification check the operand order, narrowing, result slots and
     // extension against the library theorem for each observation.

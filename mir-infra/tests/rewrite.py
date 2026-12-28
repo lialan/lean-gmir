@@ -56,8 +56,13 @@ def check_inputs():
     malformed.write_text(intrinsic.replace("), %x, %y", "), %x"))
     assert run("check", malformed, code=2) == {
         "status": "INVALID_INPUT", "reason": "intrinsic signature"}
+    orc = (examples / "orc-b.mir").read_text()
+    assert run("check", examples / "orc-b.mir")["dag"]["nodes"][0] == [
+        "G_ORC_B", [32], [["in", 0, 32]]]
+    Path("wrong-byte.mir").write_text(orc.replace("0000ff00", "00000000"))
     Path("wrong-sign.mir").write_text(intrinsic.replace("mulhi.i24", "mulhi.u24"))
     for text, reason in (
+        (intrinsic.split("\n", 1)[0] + "\n" + orc, "invalid ORC.B type or target"),
         (intrinsic.split("\n", 1)[1], "missing target"),
         (intrinsic.replace("target ", "target x\ntarget "), "invalid target"),
         (rule.read_text().replace("nuw", "nuw nuw"), "duplicate"),
@@ -210,7 +215,7 @@ def check_case(case):
     name, slot, witness = case
     source = Path(name + ".mir")
     if name not in ("added", "bad-mask", "changed", "reverse", "mixed-nan", "merged", "wrong-sign",
-                    "guard", "dynamic", "flipped", "pack", "swapped", "tracked"):
+                    "guard", "dynamic", "flipped", "pack", "swapped", "tracked", "wrong-byte"):
         source = examples / source
     cert = Path(name + ".cert")
     if sys.argv[1] == "prove":
@@ -251,6 +256,8 @@ cases = [
     ("mixed-nan", 1, [[31745], [[32257, 31745], [31745, 0]]]),
     ("merged", None, None),
     ("knownbits", None, None),
+    ("orc-b", None, None),
+    ("wrong-byte", 0, [[1024], [[65280, 0]]]),
     ("normal-bits", None, None),
     ("ubfx-mask", None, None),
     ("wordsym-guard", None, None),

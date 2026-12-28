@@ -447,6 +447,13 @@ static std::string expandLiterals(StringRef Text,
     SmallVector<StringRef> Items;
     Args.split(Items, ',');
     std::string Body = Head.str();
+    // Expand the standalone alias before MIRParser resolves the intrinsic.
+    constexpr StringLiteral Orc = "G_ORC_B";
+    if (Head.ends_with(Orc) &&
+        Head.drop_back(Orc.size()).rtrim().ends_with("="))
+      Body = (Head.drop_back(Orc.size()) +
+              "G_INTRINSIC intrinsic(@llvm.riscv.orc.b),")
+                 .str();
     for (auto [I, Item] : llvm::enumerate(Items)) {
       Body += I ? ", " : " ";
       Item = Item.trim();
@@ -1306,6 +1313,15 @@ static A lowerRewrite(const O &Function, const RewriteSide &Side,
       Ref = A{"lit", Widths[0],
               hexBits(APInt(integer(Widths[0]), str(obj(Operands[1]), "bits"),
                             16))};
+    } else if (Op == "G_INTRINSIC" && scalarOp(MI) == "G_ORC_B") {
+      require(
+          !GFX1100 && Defs.size() == 1 && Args.size() == 1 &&
+              (Out == "i32" || Out == "s32" || Out == "i64" || Out == "s64") &&
+              (ArgTypes.front().starts_with("i") ||
+               ArgTypes.front().starts_with("s")) &&
+              ArgTypes.front().drop_front() == Out.drop_front(),
+          "invalid ORC.B type or target");
+      Ref = appendScalar(Nodes, "G_ORC_B", Widths, Args);
     } else if (Op == "G_INTRINSIC") {
       require(GFX1100, "missing target declaration for intrinsic");
       require(Defs.size() == 1 && !num(MI, "flags") &&
