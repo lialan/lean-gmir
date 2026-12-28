@@ -592,10 +592,23 @@ static bool emitFixedProof(raw_ostream &S, const O &Binding, bool Negative) {
       S << "(" << Width << "," << first + Index << ",0)";
       ++Index;
     }
-    // Removing a single entry makes that lane poison. The concrete
-    // source trace only selects a candidate. The proof below must rule
-    // out every possible choice of the source extension bits.
-    if (SourceChoice)
+    // For a merge replacing an extension, try a nonzero target word.
+    // The source high bits remain symbolic in the separation proof.
+    const auto &After = array(obj(Streams[1]), "insts");
+    bool TargetPick = Wave && Binding.getString("fixExtensions") == "paired" &&
+                      llvm::any_of(After, [](const V &I) {
+                        return arr(I)[3] == "G_IMPLICIT_DEF";
+                      });
+    if (TargetPick) {
+      A Coins;
+      for (const auto &I : After)
+        Coins.push_back(arr(I)[3] == "G_IMPLICIT_DEF" ? 1 : 0);
+      S << "]\ndef coins : List (List Nat) := [" << V(std::move(Coins))
+        << "]\ndef regs := entries\n";
+    } else if (SourceChoice) {
+      // Removing a single entry makes that lane poison. The concrete
+      // source trace only selects a candidate. The proof below must rule
+      // out every possible choice of the source extension bits.
       S << R"(]
 def coins : List (List Nat) := [[]]
 def regs := ((List.range entries.length).findSome? fun i =>
@@ -605,7 +618,7 @@ def regs := ((List.range entries.length).findSome? fun i =>
   | .done a, .done b => if a.refinesB b then none else some xs
   | _, _ => none).getD entries
 )";
-    else
+    } else {
       // Equal inputs can hide a swapped operand. Try zero first, then set
       // one register at a time. Recheck the chosen execution in the kernel.
       S << R"(]
@@ -617,6 +630,7 @@ def regs := (entries :: entries.map fun (_, r, _) =>
     entries.map fun (w, i, _) => (w, i, if i = r then 1 else 0)).find? (fun xs =>
       beforeP.refutes afterP (entryRegs xs) 1 coins) |>.getD entries
 )";
+    }
     S << R"(def input := entryRegs regs
 theorem returnsNormally : (match afterP.follow coins (Program.init input) with
     | .done _ => true | _ => false) = true := by decide +kernel
@@ -631,8 +645,21 @@ theorem returnsNormally : (match afterP.follow coins (Program.init input) with
   refine ChoiceProgram.not_refinesOn_of_returns (p:=beforeP) (q:=afterP)
     (A:=fun z => z = input) (z:=input) (coins:=coins) rfl ?_ ?_
   · intro ns
-    exact Bool.false_ne_true
-  · rintro z rfl
+)";
+      if (TargetPick)
+        S << R"(    simp (disch := decide) only [beforeP, afterP, beforeSites, afterSites, input, regs, entries, coins,
+      ChoiceProgram.next, ChoiceProgram.follow, Program.init, List.getElem?_cons_zero,
+      Jump.after, Jump.exec, ↓runWith_det, runWith, ChoiceInst.run, Inst.exec, Expr.traps,
+      Expr.eval, Pieces.eval, Regs.env, Regs.set_same, Regs.set_other, Nat.reduceBEq,
+      ↓reduceDIte, ↓reduceIte, Bool.false_eq_true, entryRegs, List.find?, List.headD, List.tail,
+      Bool.and_self, Bool.false_and, Bool.and_false, List.map_cons, List.map_nil,
+      Op.eval, strict, resizeVal, ChoiceProgram.separateReturns, Obs.refinesB, seenAllB,
+      Seen.refinesB, Bool.and_eq_true, Value.refinesB, GMIR.anyext, extractBits]
+    all_goals simp +ground -failIfUnchanged [BitVec.setWidth_and]
+)";
+      else
+        S << "    exact Bool.false_ne_true\n";
+      S << R"(  · rintro z rfl
     exact hr
 )";
     } else if (SourceChoice) {
@@ -1591,7 +1618,7 @@ V effectBinding(bool choice, A &streams, const A &inputs, const A &widths,
       if (HasPick(l) && !hasAnyExt(r) &&
           (!hasAnyExt(l) || !returnedExtensions(l).empty()))
         b["fixChoices"] = "paired";
-      else if (!HasPick(l) && (!HasPick(r) || !returnedExtensions(l).empty()))
+      else if (!HasPick(l))
         b["fixExtensions"] = "paired";
       else
         return nullptr;

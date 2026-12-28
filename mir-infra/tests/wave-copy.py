@@ -80,7 +80,25 @@ def packed_read(name, after):
     return f"---\nname: {name}\n{props}body: |\n  bb.0:\n    " + "\n    ".join(lines) + "\n...\n"
 
 
+def merged_read(name, after):
+    lines = ["liveins: $sgpr0", "%0:sgpr(i32) = COPY $sgpr0"]
+    if after:
+        lines += ["%1:sgpr(i32) = G_IMPLICIT_DEF",
+                  "%2:sgpr(i64) = G_MERGE_VALUES %0(i32), %1(i32)"]
+    else:
+        lines += ["%2:sgpr(i64) = G_ANYEXT %0(i32)"]
+    lines += ["%3:sgpr(i32), %4:sgpr(i32) = G_UNMERGE_VALUES %2(i64)"]
+    src = "%4" if after and name == "merge_high" else "%3"
+    lines += [f"%5:vgpr(i32) = COPY {src}(i32)",
+              "%6:sgpr(i32) = G_INTRINSIC_CONVERGENT intrinsic(@llvm.amdgcn.readfirstlane), %5(i32)",
+              "$sgpr0 = COPY %6(i32)", "SI_RETURN_TO_EPILOG implicit $sgpr0"]
+    props = "legalized: true\nregBankSelected: true\n"
+    return f"---\nname: {name}\n{props}body: |\n  bb.0:\n    " + "\n    ".join(lines) + "\n...\n"
+
+
 def body(name, copy=False, last="%0"):
+    if name.startswith("merge_"):
+        return merged_read(name, copy)
     if name.startswith("pair_"):
         return packed_read(name, copy)
     if name.endswith("_word"):
@@ -132,6 +150,7 @@ out = Path("wave-copy")
 if sys.argv[1] == "prove":
     cases = {"interleaved": "%0", "wrong_last": "%1", "clobbered": "$sgpr0", "broadcast": "%2",
              "large": "%0", "packed": "%7", "packed_wrong": "%8", "wide_shift": "%16",
+             "merge_low": None, "merge_high": None,
              "pair_ok": None, "pair_varying": None, "pair_poison": None,
              "low_word": None, "high_word": None, "shared_word": None,
              "any_uniform": None, "any_changed": None, "any_varying": None, "any_unbanked": None}
@@ -145,6 +164,17 @@ if sys.argv[1] == "prove":
                             stdout=subprocess.PIPE)
     assert result.returncode == 4, result.stdout
     rows = json.loads(result.stdout)["runs"][0]["functions"]
+    merged = rows["merge_low"]
+    assert merged["status"] == "PROVED" and merged["scope"] == "Function", merged
+    binding = json.loads((out / f"binding-{merged['index']}.json").read_bytes())
+    assert binding["fixExtensions"] == "paired" and binding["dag"]["inputs"] == [32, 32]
+    assert "ChoicesSim.planned" in (out / merged["claim"]).read_text()
+    exposed = rows["merge_high"]
+    assert exposed["status"] == "REFUTED" and exposed["scope"] == "Function", exposed
+    (_, coins), traces = exposed["witness"]
+    assert coins[0][1] == 1
+    assert traces == [["returns", "SI_RETURN_TO_EPILOG", [0]],
+                      ["returns", "SI_RETURN_TO_EPILOG", [1]]]
     low = rows["low_word"]
     assert low["status"] == "PROVED" and low["scope"] == "Function", low
     assert low["direction"] == "new_refines_old" and low["wave"]["selectors"] == [None]
@@ -200,4 +230,4 @@ if sys.argv[1] == "prove":
 else:
     result = json.loads(subprocess.check_output([gm, "replay", "--strict", "--evidence", out]))
     assert result["status"] == "ACCEPTED" and result["libraryChecks"] == 1
-    assert result["summary"]["proven"] == 6 and result["summary"]["refuted"] == 5
+    assert result["summary"]["proven"] == 7 and result["summary"]["refuted"] == 6

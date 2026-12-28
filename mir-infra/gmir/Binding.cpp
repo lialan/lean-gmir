@@ -2074,7 +2074,7 @@ V bindGMIR(const Pair &p, const O &analysis, O &Location, StringRef Profile,
     if (s.Wave && num(*GPU, "waveSize") != 32 && num(*GPU, "waveSize") != 64)
       return gap("unsupported wave width");
   }
-  if (WaveExtensions) {
+  if (s.Wave && AnyExt) {
     auto Extensions = [](const Graph &G) {
       return llvm::count_if(G.nodes,
                             [](const Node &N) { return N.op == "G_ANYEXT"; });
@@ -2083,7 +2083,17 @@ V bindGMIR(const Pair &p, const O &analysis, O &Location, StringRef Profile,
     // only the target extends, plan every target site against the
     // deterministic source.
     unsigned Before = Extensions(old), After = Extensions(now);
-    s.FixChoices = s.PairedChoices = After && (Before != 1 || After != 1);
+    // Bank legalization may replace an extension with a merge whose
+    // high word is an independent target pick. Quantify that word too.
+    auto HasSite = [](const Graph &G, StringRef Opcode) {
+      return llvm::any_of(G.nodes,
+                          [&](const Node &N) { return N.op == Opcode; });
+    };
+    bool TargetPick = Before && HasSite(now, "G_IMPLICIT_DEF") &&
+                      !HasSite(old, "G_IMPLICIT_DEF") &&
+                      !HasSite(old, "G_FREEZE") && !HasSite(now, "G_FREEZE");
+    s.FixChoices = s.PairedChoices =
+        TargetPick || (WaveExtensions && After && (Before != 1 || After != 1));
   }
   if (s.choice && !s.Wave) {
     auto IsSite = [](const auto &N) {
