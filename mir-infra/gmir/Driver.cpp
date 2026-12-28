@@ -278,7 +278,8 @@ struct Session {
           row["lane"] = Lane;
           row["ends"] = O{{"old", "returns"}, {"new", "returns"}};
         } else if (binding.getObject("memory") || binding.get("selected") ||
-                   binding.getString("profile") == "amdgpu-canonicalize/v1") {
+                   binding.getString("profile") == "amdgpu-canonicalize/v1" ||
+                   binding.getString("profile") == "amdgpu-fp-choice/v1") {
           row["ends"] = O{{"old", "returns"}, {"new", "returns"}};
         }
       }
@@ -1176,7 +1177,8 @@ struct Session {
           row["composition"] =
               Model == "sequential" ? "sequential-memory" : Model;
           row["memory"] = field(b, "memory");
-        } else if (b.getString("profile") == "amdgpu-canonicalize/v1") {
+        } else if (b.getString("profile") == "amdgpu-canonicalize/v1" ||
+                   b.getString("profile") == "amdgpu-fp-choice/v1") {
           row["composition"] = "fp-choice";
           for (const auto *Key : {"profile", "entry", "exit", "environment"})
             row[Key] = field(b, Key);

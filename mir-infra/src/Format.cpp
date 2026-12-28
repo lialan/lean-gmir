@@ -243,7 +243,7 @@ unsigned snapshotVersion(const O &Facts) {
   unsigned Number;
   require(Version.consume_front("MachineSnapshot/v") &&
               !Version.starts_with("0") && !Version.getAsInteger(10, Number) &&
-              Number >= 1 && Number <= 13,
+              Number >= 1 && Number <= 14,
           "snapshot version");
   return Number;
 }
@@ -333,6 +333,10 @@ static void checkSnapshot(const O &S) {
     for (const auto &MI : array(Facts, "mi"))
       for (const auto &Arg : array(obj(MI), "operands")) {
         const auto &Op = obj(Arg);
+        if (Version >= 14 && num(Op, "kind") == MachineOperand::MO_FPImmediate)
+          require(!str(Op, "fpFormat").empty(), "floating immediate format");
+        else
+          require(!Op.get("fpFormat"), "unexpected floating immediate format");
         if (Masks && num(Op, "kind") == MachineOperand::MO_ShuffleMask) {
           const auto &Mask = array(Op, "shuffleMask");
           require(Op.size() == 4 && !Mask.empty(), "shuffle mask operand");

@@ -143,7 +143,8 @@ static A project(const Graph &old, const Graph &now, const O &plan,
           ok = false;
           break;
         }
-        bool Cast = Op == "G_INTTOPTR" || Op == "G_PTRTOINT";
+        bool Cast =
+            Op == "G_INTTOPTR" || Op == "G_PTRTOINT" || Op == "G_BITCAST";
         if (Op == "G_BUILD_VECTOR" && src[0] == "lanes") {
           A Lanes;
           for (const auto &Use : graph.nodes[i].inputs)
@@ -172,7 +173,7 @@ static A project(const Graph &old, const Graph &now, const O &plan,
             continue;
           }
         }
-        if (src[0] != "n") {
+        if (src[0] != "n" || Op == "G_BITCAST") {
           ok = false;
           break;
         }

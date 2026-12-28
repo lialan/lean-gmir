@@ -205,36 +205,33 @@ theorem trip_pairs {a b : FPFormat} (h : (a, b) ∈ tripPairs) : Trip a b := by
   · exact Trip.bfloatDouble
   · exact Trip.singleDouble
 
+/-- Choose both conversions together. All readers of either result see that same choice. -/
+theorem trip_site {a b : FPFormat} (h : (a, b) ∈ tripPairs) (env : FPEnv) (v : Value a.width) :
+    ∃ n m, siteValue a.width (castRun env b a) (m % 2 ^ a.coins)
+      (siteValue b.width (castRun env a b) (n % 2 ^ b.coins) v) = v := by
+  obtain ⟨_, c1, c2, trip⟩ := trip_pairs h
+  cases v with
+  | poison => exact ⟨0, 0, rfl⟩
+  | val y =>
+    have ok := trip y.toNat y.isLt
+    simp only [tripOK, Bool.and_eq_true] at ok
+    obtain ⟨lt, n, hn, en⟩ := stepOK_run ok.1 c2
+    obtain ⟨_, m, hm, em⟩ := stepOK_run ok.2 c1
+    refine ⟨n, m, ?_⟩
+    simp only [siteValue, Nat.mod_eq_of_lt hn, Nat.mod_eq_of_lt hm, en env, BitVec.toNat_ofNat,
+      Nat.mod_eq_of_lt lt, em env, BitVec.ofNat_toNat, BitVec.setWidth_eq]
+
 /-- 29C01: the region of the fold `G_FPTRUNC (G_FPEXT x) => x` for each pair of `tripPairs`. -/
 theorem trip_region {a b : FPFormat} (h : (a, b) ∈ tripPairs) (x x' y z : Nat) :
     FPValid [.cast a b y x, .cast b a z y] [] [(a.width, x, x')] [(a.width, z, x')] := by
-  obtain ⟨_, c1, c2, trip⟩ := trip_pairs h
   refine FPValid.of_coins ?_
-  · intro env so sn hin ns
-    have r : GMIR.Refines (so a.width x) (sn a.width x') := hin (a.width, x, x') (List.mem_singleton.2 rfl)
-    cases e : so a.width x with
-    | poison =>
-      refine ⟨[], ?_⟩
-      show ∃ tn, _ ∧ _
-      refine ⟨sn, rfl, fun o ho => ?_⟩
-      obtain rfl := List.mem_singleton.1 ho
-      simp only [siteRegs, Regs.set_same]
-      rw [e]
-      exact True.intro
-    | val v =>
-      have ok := trip v.toNat v.isLt
-      simp only [tripOK, Bool.and_eq_true] at ok
-      obtain ⟨lt, n, hn, en⟩ := stepOK_run ok.1 c2
-      obtain ⟨_, m, hm, em⟩ := stepOK_run ok.2 c1
-      refine ⟨[n, m], ?_⟩
-      show ∃ tn, _ ∧ _
-      refine ⟨sn, rfl, fun o ho => ?_⟩
-      obtain rfl := List.mem_singleton.1 ho
-      rw [e] at r
-      simp only [siteRegs, Regs.set_same, List.headD_cons, List.tail_cons, Nat.mod_eq_of_lt hn, Nat.mod_eq_of_lt hm]
-      rw [e]
-      simp only [siteValue, en env, BitVec.toNat_ofNat, Nat.mod_eq_of_lt lt, em env, BitVec.ofNat_toNat,
-        BitVec.setWidth_eq]
-      exact r
+  intro env so sn hin ns
+  obtain ⟨n, m, eq⟩ := trip_site h env (so a.width x)
+  refine ⟨[n, m], ?_⟩
+  show ∃ tn, _ ∧ _
+  refine ⟨sn, rfl, fun o ho => ?_⟩
+  obtain rfl := List.mem_singleton.1 ho
+  simp only [siteRegs, Regs.set_same, List.headD_cons, List.tail_cons, eq]
+  exact hin (a.width, x, x') (List.mem_singleton.2 rfl)
 
 end GMIR.FPConvert

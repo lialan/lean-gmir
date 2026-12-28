@@ -1671,7 +1671,8 @@ std::string effectSource(const O &b, bool negative) {
   bool Reads =
       memory && !FinalStore && (b.getObject("dag") || b.get("separateReads"));
   bool Fixed = b.get("fixExtensions") || b.get("fixChoices");
-  bool Canon = b.getString("profile") == "amdgpu-canonicalize/v1";
+  bool Canon = b.getString("profile") == "amdgpu-canonicalize/v1" ||
+               b.getString("profile") == "amdgpu-fp-choice/v1";
   if (negative && (Context || (b.getObject("wave") && !Fixed)))
     return {};
   if (!Canon && !Fixed && !Reads && !FinalStore && negative != memory)

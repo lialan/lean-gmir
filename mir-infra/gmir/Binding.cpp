@@ -160,7 +160,7 @@ struct Scalar {
     return IDs.empty() ? (Reg.starts_with("X") ? 64 : 32) : 32 * IDs.size();
   }
   A inputs, nodes, origins;
-  bool Division = false, Vector = false, CanonicalProgram = false;
+  bool Division = false, Vector = false, FPProgram = false;
   A Conditions[2];
 
   // Mirror Expr.safeAt and Expr.runs, including divisions with dead results.
@@ -430,7 +430,7 @@ struct Scalar {
         Element.consume_back(">");
       }
       if (Element == "s32" || Element == "s16" ||
-          (CanonicalProgram && Element == "s64"))
+          (FPProgram && Element == "s64"))
         RawFP.insert(num(o, "vreg"));
       if (Element == "f16" || Element == "f32" || Element == "f64")
         IEEERegisters.insert(num(o, "vreg"));
@@ -511,8 +511,9 @@ struct Scalar {
     };
     // An untyped s16 cannot distinguish half from bfloat. A canonical
     // site in this profile must have an unambiguous IEEE format.
-    auto CanonType = [&](unsigned R) {
-      return IEEERegisters.count(R) || (RawFP.count(R) && width.at(R) != 16);
+    auto FPType = [&](unsigned R) {
+      return IEEERegisters.count(R) || BFloatRegisters.count(R) ||
+             (RawFP.count(R) && width.at(R) != 16);
     };
     std::set<unsigned> Broadcast, Constants, NumericBounds, Canonicalized;
     std::set<unsigned> Uniform, SingleReadExtensions, MaskedFlags;
@@ -1056,14 +1057,19 @@ struct Scalar {
         if (Wave && !Broadcast.count(r))
           return fail("lane-local exit");
         unsigned slot = writes.size();
+        bool Overwrite =
+            FPProgram && !Vector && llvm::is_contained(writes, V(reg));
         if (gpu) {
           auto ids = units(reg);
           if (slot >= (memory ? 4u : 64u) || ids.empty())
             return fail("output register");
-          for (auto &write : writes)
-            for (auto &part : units(*write.getAsString()))
-              if (ids.count(part))
+          for (const auto &Write : writes) {
+            if (Overwrite && Write == reg)
+              continue;
+            for (auto &Part : units(*Write.getAsString()))
+              if (ids.count(Part))
                 return fail("overlapping output registers");
+          }
         } else if (XLen) {
           if (slot || reg != "X10")
             return fail("RISC-V exit");
@@ -1078,8 +1084,14 @@ struct Scalar {
         auto Shape = Shapes.at(r);
         if (Shape.Width * Shape.Count != regWidth(reg) || !values.count(r))
           return fail("output type");
-        writes.push_back(reg);
         auto &Value = values.at(r);
+        // FP programs execute every write. Repeated writes to exactly
+        // the same location contribute one final observation.
+        if (Overwrite) {
+          source.push_back(A{i, "output", Value});
+          continue;
+        }
+        writes.push_back(reg);
         for (unsigned K = 0; K < Shape.Count; ++K) {
           if (!ret.empty())
             ret += ",";
@@ -1093,7 +1105,10 @@ struct Scalar {
       // between SGPR writes. Neither operation may read physical state.
       bool WaveTransfer = Wave && (n.op == "COPY" || n.op == "G_BITCAST") &&
                           a.size() == 2 && x.get("vreg");
-      if (!writes.empty() && !Lane && !WaveTransfer)
+      // The FP program can interleave pure virtual computations with
+      // output copies. Physical reads still belong to the entry prefix.
+      if (!writes.empty() && !Lane && !WaveTransfer &&
+          (!FPProgram || x.get("phys")))
         return fail("nonterminal physical write");
       unsigned d = num(dst, "vreg"), w = width[d];
       if (!w || values.count(d))
@@ -1622,6 +1637,16 @@ struct Scalar {
                    (IEEERegisters.count(d) || BFloatRegisters.count(d) ||
                     RawFP.count(d)) &&
                    num(x, "kind") == MachineOperand::MO_FPImmediate))) {
+        if (n.op == "G_FCONSTANT") {
+          if (!FPType(d))
+            return fail("ambiguous floating constant type");
+          StringRef Expected = BFloatRegisters.count(d) ? "bfloat"
+                               : w == 16                ? "half"
+                               : w == 32                ? "float"
+                                                        : "double";
+          if (x.getString("fpFormat") != Expected)
+            return fail("missing or mismatched floating constant format");
+        }
         auto bits = str(x, "bits");
         if (bits.empty() || bits.size() > (w + 3) / 4 ||
             !llvm::all_of(bits, [](char c) { return isHexDigit(c); }) ||
@@ -1653,9 +1678,10 @@ struct Scalar {
         }
         if (LoadChoice && n.op == "G_ANYEXT")
           op = old && SignWitness ? "G_SEXT" : "G_ZEXT";
-        bool Truncate = n.op == "G_TRUNC",
-             Extend = n.op == "G_ZEXT" || n.op == "G_SEXT" ||
-                      (LoadChoice && n.op == "G_ANYEXT");
+        bool Cast = FPProgram && (n.op == "G_FPEXT" || n.op == "G_FPTRUNC");
+        bool Truncate = n.op == "G_TRUNC" || (Cast && n.op == "G_FPTRUNC"),
+             Extend = (Cast && n.op == "G_FPEXT") || n.op == "G_ZEXT" ||
+                      n.op == "G_SEXT" || (LoadChoice && n.op == "G_ANYEXT");
         bool compare = n.op == "G_ICMP", select = n.op == "G_SELECT",
              Copy = n.op == "COPY" || ReadAny;
         bool shift = shifts.count(n.op),
@@ -1678,8 +1704,11 @@ struct Scalar {
           return fail("unsupported floating width");
         bool Bound = isFPBound(n.op);
         bool Canon = n.op == "G_FCANONICALIZE";
-        if (Canon && CanonicalProgram) {
-          if (Count != 1 || !CanonType(d) || !preservesIEEE(f, w))
+        bool FMA = FPProgram && n.op == "G_FMA";
+        if ((Cast || FMA) && (!FPType(d) || !preservesIEEE(f, w)))
+          return fail("requires typed IEEE operation with preserved denormals");
+        if (Canon && FPProgram) {
+          if (Count != 1 || !FPType(d) || !preservesIEEE(f, w))
             return fail("requires scalar IEEE canonicalization with preserved "
                         "denormals");
         } else if ((Bound || Canon) &&
@@ -1697,9 +1726,10 @@ struct Scalar {
           return fail("in-register width");
         if (!(compare || select || funnel || extract || shift || inreg ||
               Copy || Truncate || Extend || Median || Sign || CopySign ||
-              Scale || Bound || Canon || Div || BitCount || Reverse ||
+              Scale || Bound || Canon || FMA || Div || BitCount || Reverse ||
               n.op == "G_PTR_ADD" || binary.count(n.op)) ||
-            a.size() != (compare || select || funnel || extract || Median ? 4
+            a.size() != (compare || select || funnel || extract || Median || FMA
+                             ? 4
                          : Truncate || Extend || Copy || Sign || BitCount ||
                                  Reverse || Canon
                              ? 2
@@ -1738,7 +1768,12 @@ struct Scalar {
             return fail("requires floating value and integer exponent");
           // Class tests distinguish IEEE half from bfloat16. Width alone
           // cannot establish the exponent layout of a sign operand.
-          if (Canon && CanonicalProgram ? !CanonType(r)
+          if ((Cast || FMA) && (!FPType(r) || !preservesIEEE(f, width.at(r))))
+            return fail(
+                "requires typed IEEE operation with preserved denormals");
+          if ((Canon && FPProgram) || FMA
+                  ? !FPType(r) ||
+                        BFloatRegisters.count(d) != BFloatRegisters.count(r)
               : (Bound || Canon)
                   ? !BoundType(r)
                   : StringRef(op).ends_with("!nnan") &&
@@ -1861,7 +1896,7 @@ struct Scalar {
     // With denormals preserved, canonicalization can change a NaN's
     // payload and signaling bit. Only direct numeric comparisons that
     // discard the payload may consume this abstract value.
-    if (!CanonicalProgram && !Canonicalized.empty())
+    if (!FPProgram && !Canonicalized.empty())
       for (const auto &User : g.nodes)
         for (const auto &Input : User.inputs)
           if (Input.def < g.nodes.size() &&
@@ -2262,9 +2297,13 @@ V bindGMIR(const Pair &p, const O &analysis, O &Location, StringRef Profile,
                       OldLast.op == "S_SETPC_B64_return";
   if (ReturnChoice)
     s.choice = s.FixChoices = s.PairedChoices = true;
-  auto CanonicalCode = [](const Graph &G) {
+  auto FPCode = [](const Graph &G) {
     return llvm::all_of(G.nodes, [](const Node &N) {
-      return N.op == "COPY" || N.op == "G_FCONSTANT" ||
+      return N.op == "COPY" || N.op == "G_FCONSTANT" || N.op == "G_CONSTANT" ||
+             N.op == "G_BITCAST" || N.op == "G_TRUNC" || N.op == "G_ZEXT" ||
+             N.op == "G_ANYEXT" || N.op == "G_XOR" || N.op == "G_AND" ||
+             N.op == "G_FMA" || N.op == "G_FNEG" || N.op == "G_FABS" ||
+             N.op == "G_FPEXT" || N.op == "G_FPTRUNC" ||
              N.op == "G_FCANONICALIZE";
     });
   };
@@ -2272,8 +2311,14 @@ V bindGMIR(const Pair &p, const O &analysis, O &Location, StringRef Profile,
     return llvm::any_of(
         G.nodes, [](const Node &N) { return N.op == "G_FCANONICALIZE"; });
   };
-  s.CanonicalProgram = gpu && CanonicalCode(old) && CanonicalCode(now) &&
-                       (HasCanon(old) || HasCanon(now));
+  auto HasFP = [](const Graph &G) {
+    return llvm::any_of(G.nodes, [](const Node &N) {
+      return N.op == "G_FPEXT" || N.op == "G_FPTRUNC" || N.op == "G_FMA";
+    });
+  };
+  bool HasOperation = HasFP(old) || HasFP(now);
+  s.FPProgram = gpu && FPCode(old) && FPCode(now) &&
+                (HasOperation || HasCanon(old) || HasCanon(now));
   s.gpu = gpu;
   s.XLen = XLen;
   s.InsertReturn = XLen && s.choice && f.getString("features") == "+v" &&
@@ -2336,17 +2381,21 @@ V bindGMIR(const Pair &p, const O &analysis, O &Location, StringRef Profile,
   A inputs;
   for (auto &[reg, id] : s.ports)
     inputs.push_back(A{reg, id});
-  if (s.CanonicalProgram) {
-    if (s.Vector || old.nodes.size() > 64 || now.nodes.size() > 64)
-      return gap("canonicalization program limit");
+  if (s.FPProgram) {
+    if (old.nodes.size() > 64 || now.nodes.size() > 64)
+      return gap("floating-point program limit");
     // The scalar projection validates the interface only. Keep every
-    // canonicalization in the independently lowered choice programs.
+    // floating-point site in the independently lowered choice programs.
     A Programs{program(old, s.ports, left), program(now, s.ports, right)};
+    for (const auto &P : Programs)
+      if (array(obj(P), "insts").size() > 128)
+        return gap("floating-point lane limit");
     for (const auto *Side : {&a, &b})
       if (!hasIEEEEnvironment(str(*Side, "module"), str(p.identity, "fn")))
         return gap("unsupported floating-point environment");
     return O{{"kind", "Choice"},
-             {"profile", "amdgpu-canonicalize/v1"},
+             {"profile",
+              HasOperation ? "amdgpu-fp-choice/v1" : "amdgpu-canonicalize/v1"},
              {"environment", "ieee-preserve"},
              {"entry", std::move(inputs)},
              {"widths", std::move(s.inputs)},

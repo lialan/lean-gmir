@@ -833,6 +833,27 @@ body: |
         reseal(path, events)
         run("mir", "info", path)
 
+    def test_floating_immediate_formats(self):
+        path = self.capture("floating", fixture("""%1:_(f16) = G_FCONSTANT half f0x3C00
+%2:_(bf16) = G_FCONSTANT bfloat f0x3C00
+%5:_(i32) = G_ZEXT %1
+%6:_(i32) = G_ZEXT %2"""))
+        events = list(unpack(path))
+        facts = next(e["side"]["facts"] for e in events if "side" in e)
+        half, bfloat = [mi["operands"][1] for mi in facts["mi"] if mi["mnemonic"] == "G_FCONSTANT"]
+        self.assertEqual((half["bits"], bfloat["bits"]), ("3c00", "3c00"))
+        self.assertEqual((half["fpFormat"], bfloat["fpFormat"]), ("half", "bfloat"))
+        run("mir", "info", path)
+        del half["fpFormat"]
+        reseal(path, events)
+        run("mir", "info", path, ok=False)
+        facts["format"] = "MachineSnapshot/v13"
+        reseal(path, events)
+        run("mir", "info", path, ok=False)
+        del bfloat["fpFormat"]
+        reseal(path, events)
+        run("mir", "info", path)
+
     def test_memory_types(self):
         text = fixture("""%1:_(p0) = COPY $x2
 %2:_(<2 x i8>) = G_LOAD %1 :: (load (<2 x i8>))
@@ -842,7 +863,7 @@ body: |
         path = self.capture("loads", text)
         events = list(unpack(path))
         facts = next(e["side"]["facts"] for e in events if "side" in e)
-        self.assertEqual(facts["format"], "MachineSnapshot/v13")
+        self.assertEqual(facts["format"], "MachineSnapshot/v14")
         ptr, = [reg for reg in facts["vregs"] if reg["llt"] == "p0"]
         info = ptr["pointer"]
         self.assertEqual(info, {"addressSpace": 0, "width": 64, "layoutWidth": 64,
@@ -860,7 +881,7 @@ body: |
         del ptr["pointer"]
         reseal(path, events)
         run("mir", "info", path, ok=False)
-        for version in ("09", "0", "14", "10x"):
+        for version in ("09", "0", "15", "10x"):
             facts["format"] = "MachineSnapshot/v" + version
             reseal(path, events)
             run("mir", "info", path, ok=False)

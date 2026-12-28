@@ -178,6 +178,12 @@ llvm::json::Object machineFacts(const llvm::MachineFunction &MF) {
             Bits.toString(Text, 16, false);
             op["width"] = Bits.getBitWidth();
             op["bits"] = Text.str().lower();
+            if (O.isFPImm()) {
+              std::string Format;
+              raw_string_ostream Stream(Format);
+              O.getFPImm()->getType()->print(Stream);
+              op["fpFormat"] = Format;
+            }
           } else if ((I.isInlineAsm() || I.isCall()) && O.isSymbol()) {
             // Templates are arbitrary bytes, including the empty string.
             op["symbolHex"] = toHex(O.getSymbolName(), /*LowerCase=*/true);
@@ -271,7 +277,7 @@ llvm::json::Object machineFacts(const llvm::MachineFunction &MF) {
                      {"frameAddress", frame.isFrameAddressTaken()},
                      {"returnAddress", frame.isReturnAddressTaken()},
                      {"winCFI", MF.hasWinCFI()}};
-  return json::Object{{"format", "MachineSnapshot/v13"},
+  return json::Object{{"format", "MachineSnapshot/v14"},
                       {"callFrameSetup", TII.getCallFrameSetupOpcode()},
                       {"callFrameDestroy", TII.getCallFrameDestroyOpcode()},
                       {"amdgpu", mircapture::amdgpuFacts(MF)},

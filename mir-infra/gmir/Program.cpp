@@ -10,11 +10,13 @@ V program(const Graph &g, const std::map<std::string, unsigned> &entry,
   constexpr unsigned first = 1 << 20;
   std::map<unsigned, unsigned> width, reg;
   std::map<unsigned, V> literals;
-  std::set<unsigned> UsedPicks;
+  std::set<unsigned> UsedPicks, BFloatRegisters;
   std::map<unsigned, IntegerShape> Shapes;
   for (auto &v : array(g.facts, "vregs")) {
     auto &o = obj(v);
     auto Type = str(o, "llt");
+    if (Type == "bf16" || StringRef(Type).ends_with(" x bf16>"))
+      BFloatRegisters.insert(num(o, "vreg"));
     const auto *Ptr = o.getObject("pointer");
     unsigned PtrWidth = Ptr ? num(*Ptr, "width") : pointerWidth(Type);
     unsigned Count = Ptr && Ptr->get("lanes") ? num(*Ptr, "lanes") : 1;
@@ -29,7 +31,7 @@ V program(const Graph &g, const std::map<std::string, unsigned> &entry,
   unsigned NextLoad = first + 512;
   std::map<unsigned, V> Addresses;
   std::string names;
-  std::set<std::string> Writes;
+  std::map<std::string, unsigned> Writes;
   unsigned End = g.executableEnd();
   require(End, "missing executable instruction");
   const auto &Last = g.nodes[End - 1];
@@ -252,8 +254,6 @@ V program(const Graph &g, const std::map<std::string, unsigned> &entry,
     // A vector occupies consecutive locations. Each lane keeps its own
     // poison, including when only a single element overflows.
     bool Output = d.get("phys") != nullptr;
-    if (Output)
-      Writes.insert(str(d, "phys"));
     auto Reg = num(Output ? obj(ops[1]) : d, "vreg");
     auto Shape = Shapes.at(Reg);
     if (g.nodes[i].op == "G_PTRMASK") {
@@ -412,9 +412,23 @@ V program(const Graph &g, const std::map<std::string, unsigned> &entry,
       reg.emplace(Reg, insts.size() - 1);
       continue;
     }
+    // The narrower type selects the format for a conversion. Equal
+    // widths at an arithmetic site were checked by the binding.
+    auto Append = [&](unsigned Width, unsigned Dst, StringRef Op, A Args) {
+      A Inst{i, Width, Dst, Op.str(), std::move(Args)};
+      if ((Op == "G_FPEXT" || Op == "G_FPTRUNC" || Op == "G_FMA" ||
+           Op == "G_FCANONICALIZE") &&
+          (BFloatRegisters.count(Reg) ||
+           BFloatRegisters.count(num(obj(ops[1]), "vreg"))))
+        Inst.push_back("bf16");
+      insts.push_back(std::move(Inst));
+    };
     if (Shape.Count > 1) {
       if (!Output)
         reg.emplace(Reg, insts.size());
+      else
+        Writes.emplace(str(d, "phys"),
+                       first + entry.size() + observations.size());
       for (unsigned K = 0; K < Shape.Count; ++K) {
         unsigned Dst = insts.size();
         if (Output) {
@@ -458,7 +472,7 @@ V program(const Graph &g, const std::map<std::string, unsigned> &entry,
         }
         if (Build || Splat)
           Op = integer(arr(Args[0])[1]) == Shape.Width ? "COPY" : "G_TRUNC";
-        insts.push_back(A{i, Shape.Width, Dst, Op, std::move(Args)});
+        Append(Shape.Width, Dst, Op, std::move(Args));
       }
       continue;
     }
@@ -520,12 +534,17 @@ V program(const Graph &g, const std::map<std::string, unsigned> &entry,
     } else {
       w = width.at(num(obj(ops[1]), "vreg"));
       auto name = str(d, "phys");
-      if (!names.empty())
-        names += ",";
-      names += name;
-      dst = first + (entry.count(name) ? entry.at(name)
-                                       : entry.size() + observations.size());
-      observations.push_back(A{w, dst});
+      auto [It, Inserted] = Writes.try_emplace(
+          name,
+          first + (entry.count(name) ? entry.at(name)
+                                     : entry.size() + observations.size()));
+      dst = It->second;
+      if (Inserted) {
+        if (!names.empty())
+          names += ",";
+        names += name;
+        observations.push_back(A{w, dst});
+      }
     }
     A args;
     unsigned FirstArg = g.nodes[i].op == "G_ICMP" || Opcode == "G_ORC_B" ||
@@ -566,7 +585,7 @@ V program(const Graph &g, const std::map<std::string, unsigned> &entry,
       insts.push_back(A{i, w, insts.size(), "G_ZEXT", A{V(A{"read", 1, dst})}});
       continue;
     }
-    insts.push_back(A{i, w, dst, Opcode, std::move(args)});
+    Append(w, dst, Opcode, std::move(args));
   }
   if (exit == "memory") {
     require(observations.empty() && !insts.empty() &&

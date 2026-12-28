@@ -91,6 +91,7 @@ static bool lowerBody(const Graph &G, unsigned Start, A &Code) {
                                        : MachineOperand::MO_FPImmediate;
         auto Bits = Operand.getString("bits");
         if (num(Operand, "kind") != Kind || num(Operand, "targetFlags") ||
+            (Op == "G_FCONSTANT" && Operand.getString("fpFormat") != "half") ||
             num(Operand, "width") != 16 || !Bits || Bits->empty() ||
             Bits->size() > 4 || !llvm::all_of(*Bits, isHexDigit))
           return false;
