@@ -2,6 +2,7 @@
 #include "Diagnostic.h"
 #include "Projection.h"
 #include "Report.h"
+#include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/Support/FileSystem.h"
 #include <cstdlib>
@@ -99,6 +100,42 @@ struct Session {
             "model trust check failed");
     audited = true;
   }
+  // An unsuccessful search has no theorem to recheck. Keep its diagnostic
+  // only for the same unresolved obligation. All other fields, including
+  // the binding, are regenerated and compared with the complete report.
+  V SavedReport = nullptr;
+  std::string unresolvedReason(const O &Binding, bool Reverse, bool Local) {
+    if (SavedReport == V(nullptr))
+      SavedReport = load(opt.out / "report.json");
+    const auto &Runs = array(obj(SavedReport), "runs");
+    require(Runs.size() == 1, "expected one replay run");
+    const auto &Functions = object(obj(Runs[0]), "functions");
+    const auto *Entry = &object(Functions, Function);
+    if (Reverse) {
+      Entry = &object(*Entry, "reverse");
+    } else if (Local && Binding.get("region")) {
+      unsigned Index = num(Binding, "region");
+      const auto &Regions = array(*Entry, "regions");
+      // Projection can omit regions without a DAG, leaving gaps in the IDs.
+      auto It =
+          llvm::lower_bound(Regions, Index, [](const V &Region, unsigned ID) {
+            return num(obj(Region), "id") < ID;
+          });
+      require(It != Regions.end() && num(obj(*It), "id") == Index,
+              "missing replay region");
+      Entry = &obj(*It);
+    } else if (Local) {
+      Entry = &object(*Entry, "valueSlice");
+    }
+    StringRef Key = Entry->get("forwardStatus") ? "forwardStatus" : "status";
+    require(Entry->getString(Key) == "UNKNOWN" && !Entry->get("claim"),
+            "missing recorded claim");
+    auto Reason = str(*Entry, "reason");
+    require(Reason == "verifier-timeout" ||
+                Reason == "kernel did not discharge the complete claim",
+            "invalid unresolved proof diagnostic");
+    return Reason;
+  }
   std::string prove(const O &binding, O &row, unsigned i, bool reverse = false,
                     bool local = false) {
     auto name = std::string(local     ? "local-"
@@ -142,6 +179,11 @@ struct Session {
       for (auto [Width, Index] : entryRegisters(binding, true))
         Inputs.push_back(A{Width, Index});
       row["admissible"] = O{{"definedOn", std::move(Inputs)}};
+    }
+    if (opt.replay && !recorded) {
+      Proof.Fields["code"] = "LEAN_REPLAY_REJECTED";
+      row["reason"] = unresolvedReason(binding, reverse, local);
+      return "UNKNOWN";
     }
     for (unsigned Attempt = 0; Attempt < (CFG ? 3u : 2u); ++Attempt) {
       bool Negative = Attempt != 0;
@@ -833,6 +875,7 @@ struct Session {
     return opt.strict || (!Replay && Unsupported) ? Summary.status() : 0;
   }
   V runOne() {
+    SavedReport = nullptr;
     auto &o = opt;
     Diagnostic Job(o.replay ? "replay" : "request",
                    o.replay ? "REPLAY_FAILED" : "INVALID_REQUEST",

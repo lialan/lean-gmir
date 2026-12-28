@@ -783,7 +783,10 @@ Lean attempt. A reduced limit is recorded in v3 capture and offline
 requests and applied again on strict replay. A timeout without a checked
 claim yields UNKNOWN with reason `verifier-timeout`. Independent local
 claims retain their own budget. Strict replay rejects a timed-out check
-of a recorded theorem. The bridge source is part of the model identity,
+of a recorded theorem. An unresolved function, direction or value slice
+without a claim stays UNKNOWN. Replay retains its search diagnostic without
+retrying the search. A missing proof or counterexample fails replay.
+The bridge source is part of the model identity,
 so proof packages from before this bridge change require regeneration.
 
 Native witness arrays use JSON integers through `2^64 - 1` and decimal

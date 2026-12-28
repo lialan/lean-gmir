@@ -34,6 +34,7 @@ grep -q '"PROVED":1' report
 grep -q '"basis":"two-function-theorems"' report
 grep -q '"prefix":102' evidence/binding-0.json
 grep -q 'theorem programVerified' evidence/reverse-0.lean
+python3 -I -S "$root/mir-infra/tests/replay-claims.py" evidence
 python3 -I -S "$root/mir-infra/tests/review.py" prove
 python3 -I -S "$root/mir-infra/tests/translation.py" prove
 python3 -I -S "$root/mir-infra/tests/file-diff.py" prove
