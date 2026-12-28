@@ -460,6 +460,8 @@ V prepareComparison(const Options &Opt, const O *Saved,
                   Opt.tmp};
   unsigned Number = Saved ? num(*Saved, "pr") : Opt.PR;
   bool Review = !Opt.BaseLLC.empty();
+  bool Pass = Saved ? str(*Saved, "format") == "NativePassRequest/v1"
+                    : Opt.command == "pass";
   require(Number || Review, "expected a positive LLVM PR number");
   TrustedTools Tools;
   if (Saved)
@@ -492,7 +494,7 @@ V prepareComparison(const Options &Opt, const O *Saved,
   Base.PR = Number;
   if (Saved) {
     Base.diffOnly = flag(*Saved, "diffOnly");
-    Base.forward = str(*Saved, "format") == "NativePRRequest/v1";
+    Base.forward = Pass || str(*Saved, "format") == "NativePRRequest/v1";
     require(Review || Base.forward || !Base.diffOnly,
             "equivalence requires proof mode");
     Base.Profile = str(*Saved, "semanticProfile");
@@ -500,11 +502,24 @@ V prepareComparison(const Options &Opt, const O *Saved,
     require(Base.LeanSeconds && Base.LeanSeconds <= Options::MaxLeanSeconds,
             "invalid PR proof budget");
   }
+  if (Pass) {
+    Base.command = "pass";
+    if (Saved) {
+      Base.pass = str(*Saved, "pass");
+      Base.run = str(*Saved, "run");
+      Base.Total = flag(*Saved, "total");
+      Base.FileDiff = flag(*Saved, "fileDiff");
+    }
+    require(!Base.Total || !Base.diffOnly, "--total requires proof mode");
+  }
   A Inputs, Skipped, Tests;
   unsigned Missing = 0;
   auto AddTest = [&](O Test, StringRef Data, bool MIR) {
-    unsigned RunCount;
-    auto Runs = commands(Data, &RunCount);
+    unsigned RunCount = 1;
+    auto Runs = Pass && !Base.run.empty() ? Strings{Base.run}
+                                          : commands(Data, &RunCount);
+    if (Pass && !MIR && !RunCount)
+      Runs.push_back("llc -global-isel %s");
     if (Runs.empty() || Runs.size() < RunCount) {
       O Gap = Test;
       Gap["reason"] = Runs.empty() ? "unsupported or missing llc pipeline"
@@ -514,6 +529,27 @@ V prepareComparison(const Options &Opt, const O *Saved,
     }
     for (const auto &Run : Runs) {
       Test["run"] = Run;
+      if (Pass) {
+        auto Job = Base;
+        Job.run = Run;
+        auto Error = preparePassRun(Job, MIR, Data);
+        if (!Error.empty()) {
+          O Gap = Test;
+          Gap["reason"] = std::move(Error);
+          Skipped.push_back(std::move(Gap));
+          ++Missing;
+          continue;
+        }
+        Job.source = Opt.tmp / ("test-" + std::to_string(Jobs.size()) +
+                                (MIR ? ".mir" : ".ll"));
+        save(Job.source, Data);
+        O Input = Test;
+        Input["scope"] = "local compiler before and after the requested pass";
+        Inputs.push_back(std::move(Input));
+        Jobs.push_back(std::move(Job));
+        require(Jobs.size() <= 256, "too many PR inputs");
+        continue;
+      }
       if (Review || !MIR || !Opt.PRTools.empty()) {
         Missing += compareCompilers(Base, Source.Repo, Pins, Tree, Test, Data,
                                     Tools, Compilers, Inputs, Skipped, Jobs);
@@ -563,6 +599,10 @@ V prepareComparison(const Options &Opt, const O *Saved,
       AddTest(std::move(Test), Data, MIR);
     }
   } else {
+    // Like local file inputs, pass reads the submitted test verbatim. The
+    // patch check above still applies to the complete PR against pinned main.
+    auto TestTree = Pass ? str(Pins, "head") : Tree;
+    auto TestBase = str(Pins, Pass ? "mergeBase" : "main");
     for (const auto &Entry : array(Pins, "paths")) {
       auto Path = Entry.getAsString().value_or("");
       bool MIR = Path.ends_with(".mir");
@@ -572,8 +612,8 @@ V prepareComparison(const Options &Opt, const O *Saved,
             O{{"path", Path.str()}, {"reason", "outside CodeGen tests"}});
         continue;
       }
-      auto Item =
-          Source.git({"ls-tree", "-z", Tree, "--", ":(literal)" + Path.str()});
+      auto Item = Source.git(
+          {"ls-tree", "-z", TestTree, "--", ":(literal)" + Path.str()});
       if (Item.empty()) {
         Skipped.push_back(O{{"path", Path.str()}, {"reason", "deleted test"}});
         ++Missing;
@@ -582,10 +622,10 @@ V prepareComparison(const Options &Opt, const O *Saved,
       require(StringRef(Item).starts_with("100644 blob ") ||
                   StringRef(Item).starts_with("100755 blob "),
               "expected a regular test file");
-      auto Data = Source.git({"cat-file", "blob", Tree + ":" + Path.str()});
+      auto Data = Source.git({"cat-file", "blob", TestTree + ":" + Path.str()});
       auto Diff = Source.git({"diff", "--no-ext-diff", "--no-textconv",
-                              "--no-renames", "-U0", str(Pins, "main"), Tree,
-                              "--", ":(literal)" + Path.str()});
+                              "--no-renames", "-U0", TestBase, TestTree, "--",
+                              ":(literal)" + Path.str()});
       A Hunks;
       StringRef Lines = Diff;
       while (!Lines.empty()) {
@@ -609,7 +649,14 @@ V prepareComparison(const Options &Opt, const O *Saved,
            {"inputs", std::move(Inputs)},
            {"skipped", std::move(Skipped)},
            {"unsupportedTests", Missing}};
-  if (!Review && !Base.forward) {
+  if (Pass) {
+    Result["format"] = "NativePassRequest/v1";
+    Result["testRevision"] = str(Pins, "head");
+    Result["pass"] = Base.pass;
+    Result["run"] = Base.run;
+    Result["total"] = Base.Total;
+    Result["fileDiff"] = Base.FileDiff;
+  } else if (!Review && !Base.forward) {
     Result["format"] = "NativePRRequest/v2";
     Result["equivalence"] = true;
   }

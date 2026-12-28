@@ -646,6 +646,27 @@ Unsupported operations, effects and ABIs stay visible, as do functions
 missing from either input. Strict replay regenerates the rewrite from
 the two saved inputs and checks each claimed direction in Lean.
 
+### Check one pass on tests from a pull request
+
+```sh
+gm=.lake/build/bin/gmir
+"$gm" pass "$number" --strict-ci --output mir-pass
+"$gm" pass "$number" --pass legalizer --strict-ci --output ir-pass
+"$gm" replay --strict --evidence mir-pass
+```
+
+Both commands check that the complete patch applies to pinned main.
+They read changed CodeGen tests from the submitted head and run the
+local instrumented compiler on each input.
+The first command follows MIR pass pipelines.
+The second selects a pass on GlobalISel IR inputs.
+Use `--run` to supply one explicit llc command.
+An IR file without RUN lines needs an embedded target triple.
+A matching stop-before becomes stop-after to capture both pass callbacks.
+The report records the original RUN, test revision and unsupported inputs.
+The forward claim covers the pass in this compiler.
+Use `verify --pr` for FileCheck expectations or patched compiler comparisons.
+
 ### Compare two trusted compilers
 
 ```sh

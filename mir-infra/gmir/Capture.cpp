@@ -113,7 +113,7 @@ std::string parseCompilerArguments(StringRef Command, StringRef Pass, bool File,
   bool Redirected = false;
   for (unsigned i = 1; i < parts.size(); ++i) {
     StringRef s = parts[i];
-    if (s == "%s")
+    if (s == "%s" || s == "<%s")
       continue;
     if (s == "<") {
       if (++i == parts.size() || parts[i] != "%s")
@@ -162,9 +162,9 @@ std::string parseCompilerArguments(StringRef Command, StringRef Pass, bool File,
       Args.push_back((s + "=" + parts[i]).str());
       continue;
     }
-    if (s == "-verify-each" || s == "-regbankselect-fast" ||
-        s == "-regbankselect-greedy" || s == "-amdgpu-mfma-vgpr-form=0" ||
-        s == "-amdgpu-mfma-vgpr-form=1") {
+    if (s == "-verify-each" || s == "-debugify-and-strip-all-safe" ||
+        s == "-regbankselect-fast" || s == "-regbankselect-greedy" ||
+        s == "-amdgpu-mfma-vgpr-form=0" || s == "-amdgpu-mfma-vgpr-form=1") {
       Args.push_back(s.str());
       continue;
     }
@@ -349,23 +349,63 @@ static void checkOfflineLog(const OfflineInput &Input,
             "snapshot differs from its dump frame");
   }
 }
+static StringRef inferPipeline(StringRef Command, std::string &Pass) {
+  SmallVector<StringRef> Parts;
+  SplitString(Command.split('|').first.trim(), Parts, " \t");
+  for (unsigned I = 1; I < Parts.size(); ++I) {
+    StringRef Value;
+    if (auto Error = passArgument(Parts, I, Value); !Error.empty())
+      return Error;
+    if (!Value.empty()) {
+      Pass = Value.str();
+      return {};
+    }
+  }
+  return "missing MIR pass pipeline";
+}
+
+// Diagnose unsupported PR pipelines before running any of their siblings.
+std::string preparePassRun(Options &Job, bool MIR, StringRef Data) {
+  if (StringRef(Job.run).split('|').first.count("%s") != 1)
+    return "expected a single llc input";
+  if (MIR) {
+    if (!Job.pass.empty() || Job.FileDiff)
+      return "--pass and --file-diff require LLVM IR";
+    if (auto Error = inferPipeline(Job.run, Job.pass); !Error.empty())
+      return Error.str();
+  } else if (!word(Job.pass)) {
+    return "specify --pass for LLVM IR";
+  }
+  Strings Flags;
+  auto Error = parseCompilerArguments(Job.run, Job.pass, MIR, Flags);
+  if (!Error.empty())
+    return Error;
+  bool GlobalISel = false, HasTarget = false;
+  for (StringRef Flag : Flags) {
+    auto [Key, Value] = Flag.split('=');
+    if (Key == "-global-isel")
+      GlobalISel = Value.empty() || Value == "true" || Value == "1";
+    if (Key == "-mtriple")
+      HasTarget = !Value.empty();
+    if ((Key == "-stop-before" || Key == "-stop-after") &&
+        (MIR || Value != Job.pass))
+      return "RUN boundary conflicts with requested pass";
+  }
+  if (!MIR && !GlobalISel)
+    return "expected a GlobalISel RUN";
+  if (!MIR && !HasTarget && !hasIRTarget(Data))
+    return "expected an explicit target triple";
+  return {};
+}
+
 V request(const Options &o) {
   bool diff = o.command != "pass";
   bool file = diff || o.source.extension() == ".mir";
   auto Command = diff && o.command != "expectation" ? "llc %s" : o.run;
   std::string pass = diff ? "@import" : o.pass;
   if (file && pass.empty()) {
-    SmallVector<StringRef> Parts;
-    SplitString(StringRef(Command).split('|').first.trim(), Parts, " \t");
-    for (unsigned I = 1; I < Parts.size(); ++I) {
-      StringRef Value;
-      auto Error = passArgument(Parts, I, Value);
-      require(Error.empty(), Error);
-      if (!Value.empty()) {
-        pass = Value.str();
-        break;
-      }
-    }
+    auto Error = inferPipeline(Command, pass);
+    require(Error.empty(), Error);
   }
   require(diff || word(pass), "--pass required");
   require(!o.FileDiff || diff || o.source.extension() == ".ll",
@@ -536,6 +576,17 @@ Run capture(const Options &o, const O &req) {
       Expectation
           ? prepareExpectation(o, str(req, "run"), FileCheckArgs)
           : compilerArguments(str(req, "run"), Diff ? "none" : pass, File);
+  // A PR test can stop just before the requested pass. Capture both callbacks
+  // in one invocation, or let file diff set its own two stops.
+  if (o.PR && mode == "pass" && !File) {
+    auto Size = Flags.size();
+    llvm::erase_if(Flags, [](StringRef Flag) {
+      return Flag.starts_with("-stop-before=") ||
+             Flag.starts_with("-stop-after=");
+    });
+    if (Size != Flags.size() && !FileDiff)
+      Flags.push_back("-stop-after=" + pass);
+  }
   std::set<std::string> Completed;
   if (FileDiff) {
     Completed = prepareFileDiff(o, pass, Flags, !Diff);

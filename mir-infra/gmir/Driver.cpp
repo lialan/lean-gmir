@@ -884,8 +884,8 @@ struct Session {
     V req = o.replay ? load(o.out / "request.json") : request(o);
     if (o.replay && (o.PR || !o.BaseLLC.empty())) {
       require(req == request(o), "comparison child request mismatch");
-      require(readFile((o.out / "input.mir").native()) ==
-                  readFile(o.source.native()),
+      const auto *Input = flag(obj(req), "file") ? "input.mir" : "input.ll";
+      require(readFile((o.out / Input).native()) == readFile(o.source.native()),
               "PR input differs from fresh extraction");
       if (!o.other.empty())
         require(readFile((o.out / "right.mir").native()) ==
@@ -1482,7 +1482,8 @@ struct Session {
               "--pr-tools requires PR evidence");
       if (Format == "NativeTranslationRequest/v1")
         return validate();
-      if (PRRequest || Format == "NativeReviewRequest/v1")
+      if (PRRequest || Format == "NativeReviewRequest/v1" ||
+          Format == "NativePassRequest/v1")
         Pull = prepareComparison(base, &obj(index), jobs);
       else if (str(obj(index), "format") == "RequestList/v1") {
         auto n = num(obj(index), "count");
@@ -1731,7 +1732,10 @@ struct Session {
       if (PR) {
         auto &Report = *result.getAsObject();
         bool Review = !Base.BaseLLC.empty();
-        Report["format"] = Review ? "NativeReview/v1" : "NativePR/v1";
+        Report["format"] = Review ? "NativeReview/v1"
+                           : str(*PR, "format") == "NativePassRequest/v1"
+                               ? "NativePass/v1"
+                               : "NativePR/v1";
         Report[Review ? "review" : "pullRequest"] = Pull;
         if (!ValidationCounts.empty())
           Report["validationCounts"] = std::move(ValidationCounts);
@@ -1921,17 +1925,17 @@ int mainImpl(int argc, char **argv) {
   require(o.BaseLLC.empty() || !o.forward, "review requires both directions");
   if (o.command == "expectation" || o.PR)
     o.forward = !Equiv && o.BaseLLC.empty();
-  if (Review) {
-    require(!files.empty() && files.size() <= 256,
-            "expected review inputs and both directions");
-    if (files.size() == 1 &&
+  if (Review || o.command == "pass") {
+    require(!files.empty() && files.size() <= 256, "expected 1 to 256 inputs");
+    if (files.size() == 1 && !files.front().empty() &&
         llvm::all_of(files.front(), [](char C) { return isDigit(C); })) {
-      require(!StringRef(files.front()).getAsInteger(10, o.PR) && o.PR,
+      require(files.front().front() != '0' &&
+                  !StringRef(files.front()).getAsInteger(10, o.PR) && o.PR,
               "expected a positive PR number");
       files.clear();
     }
   }
-  if (o.PR || Review)
+  if ((o.PR && o.command != "pass") || Review)
     require(o.run.empty() && o.pass.empty() && !o.Total,
             "compiler comparisons use test RUN lines");
   if (o.command == "expectation")

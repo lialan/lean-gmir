@@ -488,6 +488,13 @@ StringRef Translation::bind(const O &MF) {
   return "missing return";
 }
 
+bool hasIRTarget(StringRef Text) {
+  LLVMContext Context;
+  SMDiagnostic Error;
+  auto M = parseAssemblyString(Text, Error, Context);
+  return M && !M->getTargetTriple().empty();
+}
+
 static std::unique_ptr<Module> readModule(StringRef Text,
                                           LLVMContext &Context) {
   SMDiagnostic Error;

@@ -44,13 +44,46 @@ case "$2" in
     echo "{\"sha\":\"$main\"}" ;;
   */compare/*) echo "{\"merge_base_commit\":{\"sha\":\"$base\"}}" ;;
   */pulls/*/files*)
-    echo '[[{"filename":"implementation.cpp","status":"modified"},{"filename":"llvm/test/CodeGen/AMDGPU/change.mir","status":"added"}]]' ;;
+    printf '[[{"filename":"implementation.cpp","status":"modified"},{"filename":"llvm/test/CodeGen/AMDGPU/change.%s","status":"added"}]]\n' "${ext:-mir}" ;;
   */pulls/*)
     echo "{\"head\":{\"sha\":\"$head\"},\"base\":{\"sha\":\"$base\"},\"changed_files\":${count:-2}}" ;;
   *) exit 1 ;;
 esac
 API
 chmod +x gh
+# Pass checks the submitted input with one compiler, ignoring FileCheck
+# expectations. Exercise both pass managers and a conflicting IR boundary.
+(
+  "$gm" pass 42 --diff-only --output pass-mir >captured
+  grep -q '"format":"NativePass/v1"' captured
+  grep -q "\"testRevision\":\"$head\"" captured
+  grep -q '"GMIR_CHANGE":3' captured
+  grep -q '"unsupportedTests":0' captured
+  git -C repo checkout -q --detach "$head"
+  mv "repo/$path/change.mir" "repo/$path/change.ll"
+  cat >"repo/$path/change.ll" <<'IR'
+; RUN: llc -global-isel -stop-before=legalizer <%s
+; RUN: llc -global-isel -stop-after=instruction-select %s
+; RUN: llc -global-isel %s %s
+target triple = "amdgcn-amd-amdhsa"
+define i32 @narrow(i32 %x) {
+  %lo = trunc i32 %x to i8
+  %v = zext i8 %lo to i32
+  ret i32 %v
+}
+IR
+  head=$(commit ir)
+  export ext=ll
+  git -C repo checkout -q --detach "$main"
+  "$gm" pass 43 --pass legalizer --diff-only --output pass-ir >captured
+  grep -q '"GMIR_CHANGE":1' captured
+  grep -q '"UNSUPPORTED":2' captured
+  grep -q 'RUN boundary conflicts' captured
+  grep -q 'expected a single llc input' captured
+  "$gm" pass 43 --run 'llc -global-isel %s' --pass legalizer --diff-only --output override >captured
+  grep -q '"unsupportedTests":0' captured
+  grep -q '"GMIR_CHANGE":1' captured
+)
 rc=0
 "$gm" verify --pr 42 --output evidence --strict-ci >result || rc=$?
 test "$rc" = 4
@@ -179,6 +212,14 @@ mv repo offline
 echo 'exit 1' >>gh.disabled
 mv gh.disabled gh
 chmod +x gh
+for output in pass-mir pass-ir override; do
+  "$gm" replay --strict --evidence "$output" >accepted
+  grep -q '"status":"ACCEPTED"' accepted
+done
+echo '; modified' >>pass-ir/run-0/input.ll
+reject 'PR input differs' replay --strict --evidence pass-ir
+sed -i 's/reg-bank-select/other/g' pass-mir/run-0/request.json
+reject 'comparison child request mismatch' replay --strict --evidence pass-mir
 "$gm" replay --strict --evidence proofs >accepted
 grep -q '"status":"ACCEPTED"' accepted
 grep -q '"refuted":4' accepted
