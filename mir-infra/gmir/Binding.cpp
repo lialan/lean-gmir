@@ -329,6 +329,7 @@ struct Scalar {
     std::map<unsigned, unsigned> width;
     std::map<unsigned, IntegerShape> Shapes;
     std::map<unsigned, StringRef> Banks;
+    bool HasVCC = false;
     std::map<unsigned, unsigned> pointers;
     std::set<unsigned> FullIndexPointers, IntegerOperands;
     bool AArch64 =
@@ -429,11 +430,16 @@ struct Scalar {
       if (Element == "f16" || Element == "f32" || Element == "f64")
         IEEERegisters.insert(num(o, "vreg"));
       auto Shape = integerShape(l.value_or(""), TupleOnly ? 1024 : 256);
+      // A virtual VCC condition represents one bit per execution lane.
+      // Physical wave masks are outside the lane-local model.
+      bool Predicate = gpu && o.getString("bank") == "VCC" &&
+                       Shape.Count == 1 && Shape.Width == 1;
+      HasVCC |= Predicate;
       if (FinalStore && o.getString("class") == "SReg_32" && Shape.Count == 1 &&
           Shape.Width == 32 && field(o, "bank") == V(nullptr))
         ScalarBooleans.insert(num(o, "vreg"));
       else if (!Shape.Width || field(o, "class") != V(nullptr) ||
-               (field(o, "bank") != V(nullptr) &&
+               (field(o, "bank") != V(nullptr) && !Predicate &&
                 !(gpu && (o.getString("bank") == "SGPR" ||
                           o.getString("bank") == "VGPR"))))
         return fail("requires integer LLT and modeled bank");
@@ -686,7 +692,7 @@ struct Scalar {
       // A lane-local program cannot justify collapsing a varying value
       // into a scalar register. Check every result, including physical
       // writes. The wave model checks explicit lane reads separately.
-      if (BankSelection && !old) {
+      if ((BankSelection && !old) || HasVCC) {
         bool ScalarDef = false, VectorUse = false;
         for (const auto &Operand : a) {
           const auto &Op = obj(Operand);
@@ -703,7 +709,7 @@ struct Scalar {
           if (flag(Op, "def"))
             ScalarDef |= Bank == "SGPR";
           else
-            VectorUse |= Bank == "VGPR";
+            VectorUse |= Bank == "VGPR" || Bank == "VCC";
         }
         if (ScalarDef && VectorUse && !Lane)
           return fail("lane-varying input to scalar bank");
