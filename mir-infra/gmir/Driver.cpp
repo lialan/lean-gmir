@@ -243,8 +243,9 @@ struct Session {
     // Accept only a typed proof selector. The regenerated proof must inhabit
     // the exact rule decoded from the source.
     bool Frozen = object(Binding, "dag").get("freeze") != nullptr;
-    bool Division = object(Binding, "dag").get("fixedDivision") != nullptr;
-    if (Replay && !Frozen && !Division) {
+    bool Closed = object(Binding, "dag").get("fixedDivision") ||
+                  object(Binding, "dag").get("model");
+    if (Replay && !Frozen && !Closed) {
       const auto &Selection = object(obj(Saved), "binding");
       if (auto Index = Selection.getInteger("registry")) {
         require(*Index >= 0 && *Index < 1000000, "invalid registry index");
@@ -278,7 +279,7 @@ struct Session {
     std::string Status = "UNKNOWN";
     A Failures;
     for (bool Negative : {false, true}) {
-      if (Negative && Division)
+      if (Negative && Closed)
         continue;
       if (Frozen && Negative != bool(Dag.get("conflict")))
         continue;

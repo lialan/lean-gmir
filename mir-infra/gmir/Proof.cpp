@@ -719,12 +719,13 @@ set_option maxRecDepth 4096
 set_option maxHeartbeats 2000000
 set_option linter.unusedSimpArgs false
 )";
-  if (!Dag.get("freeze") && !Dag.get("fixedDivision"))
+  bool Closed = Dag.get("fixedDivision") || Dag.get("model");
+  if (!Dag.get("freeze") && !Closed)
     emitRewrite(s, Dag, GFX1100);
   unsigned Choices = 0;
-  if (Dag.get("fixedDivision")) {
-    require(!Refute, "unexpected fixed-point refutation");
-    auto Term = fixedDivisionTerm(Dag);
+  if (Closed) {
+    require(!Refute, "unexpected closed theorem refutation");
+    auto Term = closedRewriteTerm(Dag);
     s << "def claim {p : Prop} (_ : p) : Prop := p\n"
       << "theorem verified : claim (" << Term << ") :=\n  " << Term << "\n";
   } else if (Dag.get("freeze")) {

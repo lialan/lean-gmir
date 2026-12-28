@@ -555,6 +555,11 @@ static A knownMasks(unsigned W, StringRef Pattern) {
 O inspectRewrite(const Options &Opt, const O &Binding, StringRef Inputs) {
   const auto &Dag = object(Binding, "dag");
   O Item{{"dag", O(Dag)}};
+  if (Dag.get("model")) {
+    if (Opt.command != "check")
+      unsupportedRewrite("no scalar evaluator for quantified rewrites");
+    return O{{"status", "CHECKED"}, {"dag", O(Dag)}};
+  }
   if (Dag.get("fixedDivision")) {
     if (Opt.command != "check")
       unsupportedRewrite("evaluation requires an explicit rounding choice");
@@ -1421,6 +1426,13 @@ static A lowerRewrite(const O &Function, const RewriteSide &Side,
       require(!num(MI, "flags") && (Op != "G_UNMERGE_VALUES" || WordResults),
               "invalid buffer result or flags");
       Ref = lowerBuffer(Op, Out, ArgTypes, Widths, Args, Nodes);
+    } else if (Op == "G_ANYEXT" && !GFX1100) {
+      // Keep the choice visible until a quantified theorem matches both
+      // complete roots. Never pass this node to the deterministic decoder.
+      if (num(MI, "flags") || Defs.size() != 1 || ArgTypes.size() != 1 ||
+          rewriteWidth(ArgTypes.front()) >= Result.Width)
+        unsupportedRewrite("invalid G_ANYEXT");
+      Ref = appendScalar(Nodes, Op, Widths, Args);
     } else if (Op == "G_ANYEXT") {
       // GMIR.paddedMask allows a zero fill only if every use overwrites
       // the upper 16 bits. A return is an independent observable use.
@@ -1876,21 +1888,27 @@ O bindRewrite(const Options &Opt, StringRef Text, bool Reverse) {
   require(array(obj(Dag), "nodes").size() <= 64, "rewrite node limit");
   (*Dag.getAsObject())["guard"] = std::move(Guard);
   O Binding{{"dag", std::move(Dag)}, {"inputs", std::move(Names)}};
-  if (llvm::any_of(Nodes, [](const V &Node) {
+  bool HasChoice = llvm::any_of(
+      Nodes, [](const V &Node) { return arr(Node)[0] == "G_ANYEXT"; });
+  if (HasChoice || llvm::any_of(Nodes, [](const V &Node) {
         return isFixedDivision(*arr(Node)[0].getAsString());
       })) {
-    // No unchecked dead divisions. The ordinary scalar decoder excludes
-    // trapping fixed-point operations and cannot validate this profile.
+    // Every node must belong to the checked lowering. Neither arbitrary
+    // fills nor trapping fixed-point operations have scalar Rule semantics.
     if (Graph.seen.size() != Nodes.size() || GFX1100 || Vector ||
         !Rule.Conditions.empty() || Reverse)
-      unsupportedRewrite("expected an unguarded scalar fixed-point lowering");
+      unsupportedRewrite("expected a forward, unguarded scalar lowering");
     for (const auto &Side : Rule.Sides)
       for (const auto &[Name, Type] : Side.Types)
         if (!Type.starts_with("i") && !Type.starts_with("s"))
-          unsupportedRewrite("non-integer fixed-point operand");
-    auto &Fixed = *Binding.getObject("dag");
-    Fixed["fixedDivision"] = true;
-    fixedDivisionTerm(Fixed);
+          unsupportedRewrite("non-integer lowering operand");
+    auto &Closed = *Binding.getObject("dag");
+    if (HasChoice)
+      Closed["model"] =
+          arr(Outputs.front())[1] == 32 ? "widenRotate" : "truncateRotate";
+    else
+      Closed["fixedDivision"] = true;
+    closedRewriteTerm(Closed);
     return Binding;
   }
   if (Vector || Buffer || !PointerInputs.empty() || !PointerOutputs.empty()) {

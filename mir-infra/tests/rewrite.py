@@ -89,6 +89,37 @@ def tamper(original, path, replacement):
     assert "REPLAY_REJECTED" in run("replay", "--strict", bad, code=2)
 
 
+def rotate_inputs():
+    rtl = (examples / "widen-rotr.mir").read_text()
+    left = """inputs %word:_(i32), %count:_(i32)
+%v:_(i8) = G_TRUNC %word
+%amt:_(i8) = G_TRUNC %count
+%r:_(i8) = G_ROTL %v, %amt
+ret %r
+=>
+%lo:_(i32) = G_AND %word, i32 255
+%hi:_(i32) = G_SHL %word, i64 8
+%pair:_(i32) = G_OR %lo, %hi
+%low:_(i32) = G_AND %pair, i32 65535
+%high:_(i32) = G_SHL %pair, i64 16
+%rep:_(i32) = G_OR %low, %high
+%neg:_(i32) = G_SUB i32 0, %count
+%ext:_(i64) = G_ANYEXT %neg
+%rot:_(i32) = G_ROTR %rep, %ext
+%r:_(i8) = G_TRUNC %rot
+ret %r
+"""
+    Path("truncate-rotl.mir").write_text(left)
+    bad = Path("bad-rotate.mir")
+    for text in (rtl.replace("65535", "65534"), rtl.replace("G_ANYEXT %a", "G_ANYEXT %x"),
+                 rtl.replace("ret %r", "ret %r, %x"), left.replace("i64 8", "i64 9"),
+                 left.replace("G_ANYEXT %neg", "G_ANYEXT %count").replace(
+                     "%neg:_(i32) = G_SUB i32 0, %count\n", ""),
+                 left.replace("G_SHL %pair", "G_SHL %word")):
+        bad.write_text(text)
+        assert run("check", bad, code=3)["status"] == "UNSUPPORTED"
+
+
 def fixed_inputs():
     signed = (examples / "sdivfix.mir").read_text()
     short = (examples / "sdivfix16.mir").read_text()
@@ -315,6 +346,7 @@ ret %e
 if sys.argv[1] == "prove":
     import_tracking()
     check_inputs()
+    rotate_inputs()
     fixed_inputs()
     pointer_inputs()
     buffer_inputs()
@@ -347,7 +379,7 @@ if sys.argv[1] == "prove":
 def check_case(case):
     name, slot, witness = case
     source = Path(name + ".mir")
-    if name not in ("small-quotient", "signed-clamp", "unsigned-clamp", "zero-expanded",
+    if name not in ("truncate-rotl", "small-quotient", "signed-clamp", "unsigned-clamp", "zero-expanded",
                     "added", "bad-mask", "changed", "reverse", "mixed-nan", "merged", "wrong-sign",
                     "guard", "dynamic", "flipped", "pack", "swapped", "tracked", "wrong-byte",
                     "bad-exp", "bad-scale", "bad-slot", "wrong-lane", "split-choice"):
@@ -367,6 +399,9 @@ def check_case(case):
         assert "Both " in json.loads(cert.read_bytes())["claim"]
     if name in ("signed-clamp", "unsigned-clamp"):
         assert "Clamp " in json.loads(cert.read_bytes())["claim"]
+    if name in ("widen-rotr", "truncate-rotl"):
+        term = "widenRotate 16 (by decide) false" if name == "widen-rotr" else "truncateRotate 8 (by decide) true"
+        assert term in json.loads(cert.read_bytes())["claim"]
     if name == "split-choice":
         assert result["indices"] == [0, 1]
     if name == "wrong-lane":
@@ -377,6 +412,8 @@ def check_case(case):
 
 
 cases = [
+    ("widen-rotr", None, None),
+    ("truncate-rotl", None, None),
     ("sdivfix", None, None),
     ("sdivfix-zero", None, None),
     ("sdivfix16", None, None),
@@ -433,6 +470,8 @@ cases = [
 with ThreadPoolExecutor(max_workers=5) as pool:
     list(pool.map(check_case, cases))
 if sys.argv[1] == "replay":
+    tamper(Path("widen-rotr.cert"), ["binding", "dag", "model"], "truncateRotate")
+    tamper(Path("truncate-rotl.cert"), ["claim"], json.loads(Path("widen-rotr.cert").read_bytes())["claim"])
     tamper(Path("sdivfix.cert"), ["binding", "dag", "nodes", 1, 2, 2, 2], "00000007")
     tamper(Path("sdivfix.cert"), ["claim"], json.loads(Path("sdivfix16.cert").read_bytes())["claim"])
     tamper(Path("freeze-shuffle.cert"), ["binding", "dag", "outputs", 1, 1, 1], 1)
