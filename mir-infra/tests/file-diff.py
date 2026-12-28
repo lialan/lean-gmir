@@ -24,18 +24,26 @@ def replay(path, verdict):
 
 def prove():
     source = ROOT / "mir-infra/tests/file-diff.ll"
+    three = ROOT / "mir-infra/tests/file-diff-three.ll"
     codegen = ROOT / ".build/llvm/src/llvm/test/CodeGen"
     real = codegen / "Generic/BasicInstrs.ll"
     shifts = codegen / "AArch64/shift-logic.ll"
     # The two sites now share a mask constant and a single local theorem.
     repeat = Path("repeat.ll")
     repeat.write_text(source.read_text().replace("@chain", "@repeat_mask").replace("i16", "i8"))
-    report = check(GMIR, "pass", source, real, shifts, repeat, "--pass", "legalizer", "--file-diff",
+    report = check(GMIR, "pass", source, real, shifts, repeat, three, "--pass", "legalizer", "--file-diff",
                    "--run", "llc -mtriple=aarch64-linux-gnu -global-isel -global-isel-abort=1 %s",
                    "--strict-ci", "--output", "batch", code=6)
     assert report["libraryChecks"] == 1 and report["summary"]["verdict"] == "PARTIAL"
-    assert report["counts"] == {"PROVED": 8, "UNSUPPORTED": 4}
-    example, llvm, shift, shared = report["runs"]
+    assert report["counts"] == {"PROVED": 9, "UNSUPPORTED": 4}
+    example, llvm, shift, shared, longer = report["runs"]
+    row = longer["functions"]["three"]
+    assert row["status"] == "PROVED" and row["basis"] == "function-theorem"
+    assert row["proofPlan"] == "region-sequence" and row["segments"] == row["uniqueGoals"] == 3
+    assert [r["status"] for r in row["regions"]] == ["REGION_PROVED"] * 3
+    claim = (Path("batch") / longer["directory"] / row["claim"]).read_text()
+    check_composition(claim)
+
     row = shared["functions"]["repeat_mask"]
     assert row["basis"] == "function-theorem" and row["segments"] == 2 and row["uniqueGoals"] == 1
     first, second = row["regions"]
@@ -110,6 +118,45 @@ def check_masked_change(before, after):
     assert row["status"] == "UNKNOWN" and "witness" not in row and "claim" not in row
 
 
+def check_composition(claim):
+    # Keep the three rewrite proofs intact and swap only their uses.
+    ordered = "InstsSim.append (InstsSim.append t0 t1) (InstsSim.append t2 tailOK)"
+    swapped = "InstsSim.append (InstsSim.append t0 t2) (InstsSim.append t1 tailOK)"
+    assert claim.count(ordered) == 1
+    bad = Path("Swapped.lean")
+    bad.write_text(claim.replace(ordered, swapped))
+    result = subprocess.run(["lake", "env", "lean", bad], capture_output=True, timeout=2400)
+    assert result.returncode and b"type mismatch" in result.stdout, result
+    assert b"InstsSim.append t0 t2" in result.stdout, result.stdout
+
+
+def reject_change(evidence, path, changed, reason):
+    original = path.read_bytes()
+    assert changed != original
+    try:
+        path.write_bytes(changed)
+        rejected = subprocess.run([GMIR, "replay", "--strict", "--evidence", evidence],
+                                  capture_output=True, timeout=2400)
+        assert rejected.returncode and reason in rejected.stderr, rejected.stderr[-2000:]
+    finally:
+        path.write_bytes(original)
+
+
+def check_tampering():
+    claim = Path("batch/run-0/claim-0.lean")
+    changed = claim.read_bytes().replace(b"InstsSim.append t0", b"InstsSim.append t1")
+    reject_change("batch", claim, changed, b"claim rejected")
+
+    # Keep all three valid local rules but change their order in the plan.
+    binding = Path("batch/run-4/binding-0.json")
+    data = json.loads(binding.read_bytes())
+    cuts = data["slice"]["segments"]
+    assert [cut["dag"] for cut in cuts] == [region["dag"] for region in data["regions"]]
+    cuts[1], cuts[2] = cuts[2], cuts[1]
+    changed = json.dumps(data, sort_keys=True, separators=(",", ":")).encode() + b"\n"
+    reject_change(binding.parent, binding, changed, b"mismatched binding-0.json")
+
+
 if __name__ == "__main__":
     assert sys.argv[1:] in (["prove"], ["replay"])
     if sys.argv[1] == "prove":
@@ -119,10 +166,4 @@ if __name__ == "__main__":
         replay("both", "PROVED")
         replay("negative", "REFUTED")
         replay("masked", "UNKNOWN")
-        claim = Path("batch/run-0/claim-0.lean")
-        original = claim.read_bytes()
-        claim.write_bytes(original.replace(b"InstsSim.append t0", b"InstsSim.append t1"))
-        rejected = subprocess.run([GMIR, "replay", "--strict", "--evidence", "batch"],
-                                  capture_output=True, timeout=2400)
-        assert rejected.returncode and b"claim rejected" in rejected.stderr
-        claim.write_bytes(original)
+        check_tampering()
