@@ -17,10 +17,14 @@ def run(*args, code=0, error=None):
     return json.loads(result.stdout)
 
 
+def translate(source, dump):
+    subprocess.run([LLVM / "out/bin/llc", "-mtriple=aarch64-linux-gnu", "-O0",
+                    "-stop-after=ir-translator", "-global-isel", source, "-o", dump], check=True)
+
+
 def prove():
     dump = Path("translated.mir")
-    subprocess.run([LLVM / "out/bin/llc", "-mtriple=aarch64-linux-gnu", "-O0",
-                    "-stop-after=ir-translator", "-global-isel", SOURCE, "-o", dump], check=True)
+    translate(SOURCE, dump)
     report = run("validate", SOURCE, dump, "--strict-ci", "--output", "translated")
     assert report["counts"] == {"PROVED": 9}, report
     names = {"call_add"} | {"call_" + neg + flag + suffix
@@ -34,9 +38,44 @@ def prove():
         for flag in ("disjoint", "nneg"):
             assert text.count(flag + " ") == (2 if name.startswith("call_" + flag) else 0)
 
+    trunc = SOURCE.with_name("irtranslator-trunc.ll")
+    translate(trunc, dump)
+    report = run("validate", trunc, dump, "--strict-ci", "--output", "trunc")
+    assert report["counts"] == {"PROVED": 6}, report
+    for name, flags in {"no_flags": "", "nsw_flags": "nsw ", "nuw_flags": "nuw ",
+                        "all_flags": "nuw nsw ", "noop_signed_vector": "nsw ",
+                        "noop_unsigned_vector": "nuw "}.items():
+        row = report["functions"]["call_trunc_" + name]
+        text = (Path("trunc") / row["rewrite"]).read_text()
+        assert text.count(" = " + flags + "G_TRUNC ") == 2, text
+        for direction in ("forward", "reverse"):
+            assert row[direction]["status"] == "PROVED" and row[direction]["replay"] == "ACCEPTED"
+
+    source = Path("promise.ll")
+    source.write_text("""define i32 @unsigned(i64 %input) {
+  %result = trunc nuw i64 %input to i32
+  ret i32 %result
+}
+define i32 @plain(i64 %input) {
+  %result = trunc i64 %input to i32
+  ret i32 %result
+}
+""")
+    translate(source, dump)
+    text = dump.read_text().replace(" = G_TRUNC ", " = nsw G_TRUNC ")
+    dump.write_text(text.replace(" = nuw G_TRUNC ", " = G_TRUNC "))
+    report = run("validate", source, dump, "--output", "bad-trunc", "--strict-ci", code=4)
+    assert report["counts"] == {"REFUTED": 2}, report
+    for name, proved, refuted in (("unsigned", "forward", "reverse"), ("plain", "reverse", "forward")):
+        row = report["functions"][name]
+        assert row[proved]["status"] == "PROVED" and row[refuted]["status"] == "REFUTED"
+        assert row[proved]["replay"] == row[refuted]["replay"] == "ACCEPTED"
+        inputs, outputs = row[refuted]["witness"]
+        assert outputs == [[inputs[0] & 0xffffffff, None]]
+    source.unlink()
+
     gep = SOURCE.with_name("translate-gep.ll")
-    subprocess.run([LLVM / "out/bin/llc", "-mtriple=aarch64-linux-gnu", "-O0",
-                    "-stop-after=ir-translator", "-global-isel", gep, "-o", dump], check=True)
+    translate(gep, dump)
     report = run("validate", gep, dump, "--output", "gep")
     assert report["functions"]["translate_element_size1"]["status"] == "PROVED"
     assert report["summary"]["discovered"] == 9 and report["summary"]["proven"] >= 7
@@ -75,7 +114,7 @@ body: |
 
 def replay():
     assert not Path(".build/mir/mir").exists()
-    for name in ("translated", "gep", "bad-stride"):
+    for name in ("translated", "trunc", "bad-trunc", "gep", "bad-stride"):
         args = ["replay", "--strict", "--evidence", name]
         report = run(*args)
         assert report["status"] == "ACCEPTED" and report["libraryChecks"] == 1

@@ -214,13 +214,21 @@ StringRef Translation::lower(const Function &F, const DataLayout &DL,
         return "unsupported GEP";
       continue;
     }
+    std::string Flags;
     if (isa<SExtInst, ZExtInst, TruncInst>(I)) {
       auto X = operand(I.getOperand(0));
-      if (X.empty() || (!isa<ZExtInst>(I) && I.hasPoisonGeneratingFlags()))
+      if (X.empty())
         return "unsupported integer cast";
-      Values[&I] =
-          emit(Ty, Twine(isa<ZExtInst>(I) && I.hasNonNeg() ? "nneg " : "") +
-                       "G_" + StringRef(I.getOpcodeName()).upper() + " " + X);
+      if (auto *Trunc = dyn_cast<TruncInst>(&I)) {
+        if (Trunc->hasNoUnsignedWrap())
+          Flags += "nuw ";
+        if (Trunc->hasNoSignedWrap())
+          Flags += "nsw ";
+      } else if (isa<ZExtInst>(I) && I.hasNonNeg()) {
+        Flags += "nneg ";
+      }
+      Values[&I] = emit(Ty, Flags + "G_" +
+                                StringRef(I.getOpcodeName()).upper() + " " + X);
       continue;
     }
     if (!isa<BinaryOperator>(I) || I.getOpcode() < Instruction::Add ||
@@ -233,7 +241,6 @@ StringRef Translation::lower(const Function &F, const DataLayout &DL,
     auto L = operand(I.getOperand(0)), R = operand(I.getOperand(1));
     if (L.empty() || R.empty())
       return "unsupported IR operand";
-    std::string Flags;
     if (isa<OverflowingBinaryOperator>(I)) {
       if (I.hasNoUnsignedWrap())
         Flags += "nuw ";
