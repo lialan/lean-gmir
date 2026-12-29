@@ -68,6 +68,7 @@ def neutral (f : FPFormat) (op : FPArithOp) (left : Bool) (c : Nat) : Bool :=
   | .sub => !left && c == 0
   | .mul => c == f.oneBits
   | .div => !left && c == f.oneBits
+  | .rem => false
 
 /-- The result of an operation that is not a NaN. -/
 def arithExact (f : FPFormat) (op : FPArithOp) (x y : Nat) : Option Nat :=
@@ -79,6 +80,21 @@ theorem arithExact_run {f : FPFormat} {op : FPArithOp} {x y c : Nat} (h : f.arit
     (n : Nat) : arithRun env op f x y n = c := by
   unfold FPFormat.arithExact at h
   simp only [arithRun, h]
+
+/-- A closed arithmetic site can use a fixed result in every floating-point environment. -/
+theorem fixed_arith_site {f : FPFormat} {op : FPArithOp} {x y z : BitVec f.width} {n : Nat} {env : FPEnv}
+    (h : nanFixed f (f.arithExact op x.toNat y.toNat) [x.toNat, y.toNat] n = some z.toNat) :
+    siteValue₂ f.width (arithRun env op f) n (.val x) (.val y) = .val z := by
+  rw [siteValue₂]
+  have he : arithRun env op f x.toNat y.toNat n = z.toNat := nanFixed_run h _
+  rw [he, BitVec.ofNat_toNat, BitVec.setWidth_eq]
+
+theorem fixed_root_site {f : FPFormat} {x z : BitVec f.width} {n : Nat} {env : FPEnv}
+    (h : (FPOp.root f).fixed x.toNat n = some z.toNat) :
+    siteValue f.width (rootRun env f) n (.val x) = .val z := by
+  rw [siteValue]
+  have he : rootRun env f x.toNat n = z.toNat := FPOp.fixed_run h env
+  rw [he, BitVec.ofNat_toNat, BitVec.setWidth_eq]
 
 /-- An operation with a NaN operand has a choice that returns this operand: "unchanged NaN propagation". -/
 theorem arithRun_nan (env : FPEnv) {op : FPArithOp} {f : FPFormat} (h : f ∈ FPFormat.all) {x y z : Nat}
@@ -132,6 +148,20 @@ theorem neutral_mod {op : FPArithOp} {f : FPFormat} (h : f ∈ FPFormat.all) {le
   cases op <;> cases left <;>
     simp only [FPFormat.neutral, Bool.not_true, Bool.not_false, Bool.true_and, Bool.false_and, beq_iff_eq,
       Bool.false_eq_true] at value <;> subst value <;> omega
+
+/-- Choose a neutral operation's result from the actual prefix state, before any later uses. -/
+theorem neutral_site (env : FPEnv) {op : FPArithOp} {f : FPFormat} (h : f ∈ FPFormat.all)
+    {left : Bool} {c : Nat} (value : f.neutral op left c = true) (x : Value f.width) :
+    ∃ n, let k := Value.val (BitVec.ofNat f.width c)
+         siteValue₂ f.width (arithRun env op f) (n % 2 ^ f.coins)
+           (if left then k else x) (if left then x else k) = x := by
+  cases x with
+  | poison => exact ⟨0, by cases left <;> rfl⟩
+  | val b =>
+    obtain ⟨n, lt, keep⟩ := neutral_keeps env h value b.isLt
+    refine ⟨n, ?_⟩
+    cases left <;> simp [siteValue₂, Nat.mod_eq_of_lt lt, neutral_mod h value] at keep ⊢ <;>
+      rw [keep, BitVec.ofNat_toNat, BitVec.setWidth_eq]
 
 /-! ## Steps -/
 

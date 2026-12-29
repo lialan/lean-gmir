@@ -128,23 +128,156 @@ theorem extract_insert_outside (i j : Nat) (x : Value w) (y : Value v)
   have h1 : ¬ (i ≤ j + k ∧ j + k < i + v) := by omega
   simp [h1]
 
+/-- Reassemble both halves of one value, preserving poison. -/
+theorem joinParts {m n : Nat} (a : Value n) (h : n = m + m) :
+    mergeStep m (extractBits (0 * m) a) (resizeVal false (extractBits (v := m) (1 * m) a)) = a := by
+  cases a with
+  | poison => rfl
+  | val x =>
+    simp only [extractBits_val, resizeVal, mergeStep_val, Bool.false_eq_true, ↓reduceIte,
+      Nat.zero_mul, Nat.one_mul, BitVec.ushiftRight_zero, Value.val.injEq]
+    apply BitVec.eq_of_getLsbD_eq
+    intro i hi
+    simp only [BitVec.getLsbD_or, BitVec.getLsbD_shiftLeft, BitVec.getLsbD_setWidth,
+      BitVec.getLsbD_ushiftRight, hi]
+    grind
+
 /-- D11: the parts of an unmerge, merged again, give the value. -/
 theorem merge_parts (a : Expr (2 * w)) (e : Env) :
     (Expr.merge (.more (.part a 0 : Expr w) (.last (.part a 1))) : Expr (2 * w)).eval e = a.eval e := by
-  simp only [Expr.eval, Pieces.eval]
-  cases a.eval e with
+  simp only [Expr.eval, Pieces.eval_more, Pieces.eval_last]
+  exact joinParts _ (Nat.two_mul w)
+
+/-- Encoding a predicate as zero or one preserves poison. -/
+theorem selectBit {w : Nat} (c : Value 1) :
+    choose c (.val 1#w) (.val 0#w) = resizeVal false c := by
+  cases c with
   | poison => rfl
   | val x =>
-    simp only [extractBits_val, resizeVal, Value.val.injEq]
+    have h : x = 0 ∨ x = 1 := by revert x; decide +kernel
+    rcases h with rfl | rfl <;> simp [choose, resizeVal]
     apply BitVec.eq_of_getLsbD_eq
-    intro k hk
-    simp only [BitVec.getLsbD_or, BitVec.getLsbD_setWidth, BitVec.getLsbD_ushiftRight, BitVec.getLsbD_shiftLeft]
-    by_cases h : k < w
-    · simp [h, hk]
-    · have h1 : k - w < w := by omega
-      have h2 : w + (k - w) = k := by omega
-      have h3 : k - w < 2 * w := by omega
-      simp [h, hk, h1, h2, h3]
+    intro i hi
+    simp [hi, BitVec.getLsbD_one]
+
+/-- A nonzero test of the masked low bit implements truncation to i1. -/
+theorem testLowBit {w : Nat} (a : Value w) (hw : 0 < w) :
+    compareVal .ne (band a (.val 1#w)) (.val 0#w) = resizeVal false a := by
+  cases a with
+  | poison => rfl
+  | val x =>
+    simp only [compareVal, band, strict, resizeVal, Bool.false_eq_true, ↓reduceIte, Value.val.injEq]
+    apply BitVec.eq_of_getLsbD_eq
+    intro i hi
+    have hi0 : i = 0 := by omega
+    subst i
+    have hz : x &&& 1#w = 0#w ↔ x.getLsbD 0 = false := by
+      constructor
+      · intro h
+        have hh := congrArg (fun y : BitVec w => y.getLsbD 0) h
+        simpa [hw] using hh
+      · intro h
+        apply BitVec.eq_of_getLsbD_eq
+        intro j hj
+        by_cases j = 0 <;> simp_all
+    simp
+    apply Bool.eq_iff_iff.mpr
+    simp only [bne_iff_ne, ne_eq]
+    rw [hz]
+    simp
+
+/-- A word carrying a zero-extended flag can be narrowed without inspecting it. -/
+theorem narrowFlag {w : Nat} (a : Value 1) (hw : 0 < w) :
+    resizeVal false (resizeVal (w := w) false a) = a := by
+  cases a with
+  | poison => rfl
+  | val x =>
+    simp only [resizeVal, Bool.false_eq_true, ↓reduceIte, Value.val.injEq]
+    apply BitVec.eq_of_getLsbD_eq
+    intro i hi
+    simp [hi, show i < w by omega]
+
+theorem narrowMaskedFlag (a : Value w) :
+    resizeVal (w := 1) false (band a (.val 1#w)) = resizeVal false a := by
+  cases a with
+  | poison => rfl
+  | val x =>
+    simp only [resizeVal, band, strict, Bool.false_eq_true, ↓reduceIte, Value.val.injEq]
+    apply BitVec.eq_of_getLsbD_eq
+    intro i hi
+    have hi0 : i = 0 := by omega
+    subst i
+    by_cases h : 0 < w
+    · simp [h]
+    · have : w = 0 := by omega
+      subst w
+      simp
+
+theorem narrowXorFlag (a b : Value w) :
+    resizeVal (w := 1) false (bxor a b) = bxor (resizeVal false a) (resizeVal false b) := by
+  cases a <;> cases b <;> simp [resizeVal, bxor, strict]
+
+theorem narrowResizeFlag (a : Value v) (hw : 0 < w) :
+    resizeVal (w := 1) false (resizeVal (w := w) false a) = resizeVal false a := by
+  cases a with
+  | poison => rfl
+  | val x =>
+    simp only [resizeVal, Bool.false_eq_true, ↓reduceIte, Value.val.injEq]
+    apply BitVec.eq_of_getLsbD_eq
+    intro i hi
+    simp [hi, show i < w by omega]
+
+theorem narrowSelectFlag (c : Value 1) (a b : Value w) :
+    resizeVal (w := 1) false (choose c a b) =
+      choose c (resizeVal false a) (resizeVal false b) := by
+  cases c with
+  | poison => rfl
+  | val x => simp only [choose]; split <;> rfl
+
+/-- The high bits of a defined choice cannot affect bit zero. -/
+theorem narrowCoinFlag (a coin : Value w) (mask : BitVec w)
+    (hc : (coin != .poison) = true) (hm : mask.getLsbD 0 = false) :
+    resizeVal (w := 1) false (bor a (band coin (.val mask))) = resizeVal false a := by
+  cases coin with
+  | poison => contradiction
+  | val x =>
+    cases a with
+    | poison => rfl
+    | val y =>
+      simp only [resizeVal, bor, band, strict, Bool.false_eq_true, ↓reduceIte, Value.val.injEq]
+      apply BitVec.eq_of_getLsbD_eq
+      intro i hi
+      have hi0 : i = 0 := by omega
+      subst i
+      simp [hm]
+
+/-- Both halves must use the same condition and the same two source words. -/
+theorem joinSelect {m n : Nat} (c : Value 1) (a b : Value n) (h : n = m + m) :
+    mergeStep m (choose c (extractBits (0 * m) a) (extractBits (0 * m) b))
+      (resizeVal false (choose c (extractBits (v := m) (1 * m) a) (extractBits (1 * m) b))) =
+    choose c a b := by
+  cases c with
+  | poison => rfl
+  | val x =>
+    simp only [choose]
+    split <;> exact joinParts _ h
+
+/-- A sign bit in the upper half leaves the low half unchanged. -/
+theorem joinSign {m n k : Nat} (a : Value n) (h : n = m + m) (hk : 0 < k) (hl : k ≤ m) :
+    mergeStep m (extractBits (0 * m) a)
+      (resizeVal (w := n) false (resizeVal (w := m) true
+        (resizeVal (w := k) false (extractBits (v := m) (1 * m) a)))) =
+    resizeVal true (resizeVal (w := m + k) false a) := by
+  cases a with
+  | poison => rfl
+  | val x =>
+    simp only [extractBits_val, resizeVal, mergeStep_val, Bool.false_eq_true, ↓reduceIte,
+      Nat.zero_mul, Nat.one_mul, BitVec.ushiftRight_zero, Value.val.injEq]
+    apply BitVec.eq_of_getLsbD_eq
+    intro i hi
+    simp only [BitVec.getLsbD_or, BitVec.getLsbD_shiftLeft, BitVec.getLsbD_setWidth,
+      BitVec.getLsbD_ushiftRight, BitVec.getLsbD_signExtend, BitVec.msb_eq_getLsbD_last, hi]
+    grind
 
 /-- D12 and D18: a part of a merge gives the operand, or poison if another operand is poison. -/
 theorem part_merge (a b : Expr w) (e : Env) (k : Nat) (hk : k < 2) :

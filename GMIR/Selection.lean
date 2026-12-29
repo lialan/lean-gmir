@@ -155,4 +155,48 @@ theorem shuffleMismatch (lanes : Nat) (parts : List Nat) (mask : Lanes)
       (AArch64.interleave lanes parts)[i]?.map input := by
   exact ⟨BitVec.ofNat 32, by simp [h.1, h.2.1, h.2.2]⟩
 
+/-- A byte at a physical register boundary. An SSA choice shared by
+    several observations has one index throughout the tuple. -/
+inductive RegisterByte where
+  | zero
+  | input (i : Nat)
+  | choice (i : Nat)
+
+def RegisterByte.read (input choice : Nat → BitVec 8) : RegisterByte → BitVec 8
+  | .zero => 0
+  | .input i => input i
+  | .choice i => choice i
+
+/-- Compare the ordered bytes of all physical writes. Target padding and
+    source ANYEXT results are quantified in refinement order. -/
+def byteRefines (src dst : List RegisterByte) : Prop :=
+  ∀ input target, ∃ source,
+    src.map (RegisterByte.read input source) = dst.map (RegisterByte.read input target)
+
+theorem substituteBytes (src dst : List RegisterByte) (pick : Nat → RegisterByte)
+    (h : ∀ input target,
+      src.map (RegisterByte.read input (RegisterByte.read input target ∘ pick)) =
+        dst.map (RegisterByte.read input target)) :
+    byteRefines src dst := fun input target => ⟨_, h input target⟩
+
+/-- When a narrow physical COPY is followed by a wider return, the
+    untouched bits can depend on the incoming register state. Quantify
+    over the entire common writeback and return relation, including any
+    choices about those bits. Every physical write remains observable. -/
+def byteRefinesWithReturn (width : Nat) (src dst : List RegisterByte) : Prop :=
+  ∀ input target, ∃ source,
+    let before := src.map (RegisterByte.read input source)
+    let after := dst.map (RegisterByte.read input target)
+    before = after ∧
+      ∀ finish : List (BitVec 8) → BitVec width → Prop, ∀ result,
+        finish after result → finish before result
+
+theorem throughReturn (width : Nat) (src dst : List RegisterByte)
+    (h : byteRefines src dst) : byteRefinesWithReturn width src dst := by
+  intro input target
+  obtain ⟨source, eq⟩ := h input target
+  refine ⟨source, eq, ?_⟩
+  intro finish result hresult
+  exact eq.symm ▸ hresult
+
 end GMIR.Selection

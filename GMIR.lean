@@ -2,6 +2,7 @@ import GMIR.BankLegalize
 import GMIR.FPSelect
 import GMIR.Policies
 import GMIR.Selection
+import GMIR.Machine.Conditions
 import GMIR.AArch64
 import GMIR.InlineAsm
 import GMIR.X86
@@ -11,6 +12,7 @@ import GMIR.BitTest
 import GMIR.AMDGPUState
 import GMIR.AMDGPUGMIR
 import GMIR.AMDGPUIntrinsics
+import GMIR.WaveRead
 import GMIR.AMDGPUMed3
 import GMIR.AMDGPUScan
 import GMIR.AMDGPUUByte
@@ -109,6 +111,7 @@ import GMIR.ChoiceGhost
 import GMIR.Indexed
 import GMIR.FPCanonical
 import GMIR.FPCompare
+import GMIR.FPCompareCast
 import GMIR.FPFold
 import GMIR.FPArith
 import GMIR.FPArithRules
@@ -122,6 +125,8 @@ import GMIR.FPFused
 import GMIR.FPIntegral
 import GMIR.FPWide
 import GMIR.FPWideRules
+import GMIR.FPValueFlags
+import GMIR.FPSubtract
 import GMIR.AMDGPUFloat
 import GMIR.FPInteger
 import GMIR.ChoiceFacts
@@ -130,6 +135,8 @@ import GMIR.MemoryEffect
 import GMIR.MemoryProgram
 import GMIR.MemoryProjection
 import GMIR.MemorySim
+import GMIR.MemoryReads
+import GMIR.PickedRead
 import GMIR.MemoryAlias
 import GMIR.MemoryMerge
 import GMIR.MemoryFlow
@@ -140,9 +147,11 @@ import GMIR.LoadFacts
 import GMIR.MemoryLoad
 import GMIR.MemoryStore
 import GMIR.MemoryForms
+import GMIR.MemoryFixed
 import GMIR.FPRefute
 import GMIR.MemoryModel
 import GMIR.MemoryVector
+import GMIR.MemoryVectorSim
 import GMIR.PackedStore
 import GMIR.MemoryWeave
 import GMIR.MemoryOrigin
@@ -171,3 +180,13 @@ def GMIR.checkedRules := GMIR.catalog ++ GMIR.integers ++ GMIR.tuples ++
   [8,16,32,64].flatMap GMIR.coverFolds ++ GMIR.combined ++ GMIR.trailingRules ++ GMIR.selectRules ++
   GMIR.bitAdds ++ GMIR.bitXors ++ GMIR.Binary32.roundTrips ++ [1,8,16,32,64].flatMap GMIR.countRules ++
   [1,8,16,32,64,128].flatMap GMIR.fieldRules
+
+/-- LLVM JSON stores integers wider than 64 bits as doubles. Preserve the
+    exact decimal digits of such values in native witness arrays. -/
+def GMIR.witnessJson {α : Type} [Lean.ToJson α] (x : α) : Lean.Json :=
+  encode (Lean.toJson x)
+where
+  encode : Lean.Json → Lean.Json
+    | .arr xs => .arr (xs.map encode)
+    | .num n => if n.mantissa ≥ 2^64 then .str (toString n.mantissa) else .num n
+    | j => j

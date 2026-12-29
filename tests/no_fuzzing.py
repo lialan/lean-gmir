@@ -28,6 +28,59 @@ GENERATORS = set("random _random secrets urandom getrandom rand randbits randbyt
 # One normalized statement per entry. Only the concrete site (or a data
 # field with a forbidden spelling) can match, never an import or generator.
 EXCEPTIONS = {
+    ("GMIR/MemoryReads.lean", "resume", "d6bddb2a10f5c44810ab6f8e"): "write each reply lane of a supplied volatile read",
+    ("GMIR/MemoryReads.lean", "RefinesWith", "9b155a1c99afa56ed97d01f8"): "quantify both continuations over matching volatile read requests",
+    ("GMIR/PickedRead.lean", "Refines", "5aaa9d373e05368679b9e0bc"): "quantify over target and source choices of the supplied read",
+    ("GMIR/WaveRead.lean", "source", "4478cfe14bab028e6d27fc1a"): "select the requested active lane from EXEC",
+    ("GMIR/WaveRead.lean", "observe", "e15383b356d74cce5fdcedaf"): "execute the continuation of the supplied lane read",
+    ("mir-infra/build.sh", "", "6c574e63f1049f25bde67db0"): "fingerprint the LLVM adapter sources for capture provenance",
+    ("mir-infra/tests/capture.sh", "", "b01f9d8e389cb43526682062"): "capture the pinned AArch64 shuffle-to-insert MIR file",
+    ("mir-infra/tests/census.py", "main", "b88bbeea7bab2f578f6ebed7"): "run the compiler pass on a frozen census file",
+    ("mir-infra/tests/census.py", "main", "29a345ed17d3fcad10bf1060"): "strictly replay the evidence for that census file",
+    ("mir-infra/tests/census.py", "main", "bb19ef37a209bd609d90a325"): "serialize coverage and diagnostics for the frozen function names",
+    ("mir-infra/tests/file-diff.py", "", "1bbe018e1b4c0775e2f25455"): "strict replay of recorded file differences and verdicts",
+    ("mir-infra/tests/file-diff.py", "", "7e14b978164dc0ef7f15839a"): "strict replay of recorded file differences and verdicts",
+    ("mir-infra/tests/file-diff.py", "", "2af5b1e5d8ffc08c2100f2ea"): "strict replay of recorded file differences and verdicts",
+    ("mir-infra/tests/file-diff.py", "", "f79a63c7f0e9987305532639"): "strict replay of recorded file differences and verdicts",
+    ("mir-infra/tests/file-diff.py", "", "97e11b8dad175b535ca7803b"): "strict replay of recorded file differences and verdicts",
+    ("mir-infra/tests/file-diff.py", "", "7e84b527ae7e30c07974ee9c"): "strict replay of recorded file differences and verdicts",
+    ("mir-infra/tests/file-diff.py", "", "85637ea5b9d4d98844f8095b"): "strict replay of recorded file differences and verdicts",
+    ("mir-infra/tests/file-diff.py", "", "52c8592b855c8c0bebdca01b"): "strict replay of recorded file differences and verdicts",
+    ("mir-infra/tests/float-flags.py", "", "048944747eddcbf4a35ec7b2"): "strict replay of the recorded floating flag proofs",
+    ("mir-infra/tests/float-subtract.py", "check_pairs", "33b8145bff09ffa284006fa6"): "construct a typed MIR instruction list for a subtraction regression",
+    ("mir-infra/tests/float-subtract.py", "check_pairs", "c34d59e510b5d62a320b37b8"): "construct a typed MIR instruction list for a subtraction regression",
+    ("mir-infra/tests/float-subtract.py", "check_pairs", "17b9f8fb35755ae75656ae72"): "construct a typed MIR instruction list for a subtraction regression",
+    ("mir-infra/tests/replay-claims.py", "", "7d4049d0efe989c9ea919943"): "strict replay of a fixed long-chain claim or its malformed variant",
+    ("mir-infra/tests/replay-claims.py", "", "8213ae40e6d8d7416daf430c"): "strict replay of a fixed long-chain claim or its malformed variant",
+    ("mir-infra/tests/replay-claims.py", "", "7a9578aa69a158bc3087ed90"): "strict replay of a fixed long-chain claim or its malformed variant",
+    ("mir-infra/tests/review.py", "", "048944747eddcbf4a35ec7b2"): "strict replay of recorded review evidence",
+    ("mir-infra/tests/rewrite-witness.py", "", "aed725c136369191635c6c26"): "evaluate the recorded certificate counterexample",
+    ("mir-infra/tests/rewrite.py", "json_inputs", "ac22562d0216509b36028469"): "explicit carry and sum regression",
+    ("mir-infra/tests/rewrite.py", "lane_inputs", "99b1dc324a5678de69b12a5f"): "explicit vector lane and extension regressions",
+    ("mir-infra/tests/rewrite.py", "widening_inputs", "4b44e786e821954aa11dd6bc"): "explicit widening product regression",
+    ("mir-infra/tests/rewrite.py", "check_inputs", "5977032db8c3667cb7e588a5"): "explicit input decoding and malformed input regressions",
+    ("mir-infra/tests/rewrite.py", "check_inputs", "962a0d4e914ad9869fb1392e"): "explicit input decoding and malformed input regressions",
+    ("mir-infra/tests/rewrite.py", "pointer_inputs", "aa336c023aee8b903c5e9e82"): "evaluate the checked-in pointer input file",
+    ("mir-infra/tests/rewrite.py", "buffer_inputs", "b74ac8bfaffd166e5a641e12"): "explicit masked buffer index regression",
+    ("mir-infra/tests/rewrite.py", "median_inputs", "df651dac3cfcf741e7317b35"): "explicit median NaN and poison expectations",
+    ("mir-infra/tests/rewrite.py", "scale_inputs", "209a0f81d73c90589c79e368"): "explicit frexp and ldexp bit pattern expectations",
+    ("mir-infra/tests/rewrite.py", "scale_inputs", "ef50a6f8d12325e44bf223dc"): "explicit frexp and ldexp bit pattern expectations",
+    ("mir-infra/tests/rewrite.py", "vector_inputs", "3104fe2aed02cbccfef3c75a"): "explicit vector guard, index and packing expectations",
+    ("mir-infra/tests/rewrite.py", "vector_inputs", "8c20ab54ef24e827ba08b0ee"): "explicit vector guard, index and packing expectations",
+    ("mir-infra/tests/rewrite.py", "vector_inputs", "86cbf9d397f9b21f74fc211a"): "explicit vector guard, index and packing expectations",
+    ("mir-infra/tests/rewrite.py", "vector_inputs", "5c99c5aa83c0c73685a3e024"): "explicit vector guard, index and packing expectations",
+    ("mir-infra/tests/rewrite.py", "scalable_inputs", "2d0a54a94e652f2a4a3530ce"): "scalable vector layout and invalid vscale regressions",
+    ("mir-infra/tests/rewrite.py", "scalable_inputs", "c36c3da9f11aa92834627d5c"): "scalable vector layout and invalid vscale regressions",
+    ("mir-infra/tests/rewrite.py", "scalable_inputs", "72bd7381f4faa4f9c815f06d"): "scalable vector layout and invalid vscale regressions",
+    ("mir-infra/tests/rewrite.py", "scalable_inputs", "d1b88a07ecc7aecce1306b22"): "scalable vector layout and invalid vscale regressions",
+    ("mir-infra/tests/rewrite.py", "flag_inputs", "be66b5f3c272f665ab0b2fc6"): "explicit signed, unsigned and nonnegative poison expectations",
+    ("mir-infra/tests/rewrite.py", "check_case", "5bb9a6de720ade0c9c1d5ab7"): "evaluate the counterexample returned by proof or replay",
+    ("mir-infra/tests/standalone.sh", "", "a100bd96ad767d0599ccfed2"): "FileCheck the pinned AArch64 shuffle-to-insert MIR file",
+    ("mir-infra/tests/translation.py", "", "048944747eddcbf4a35ec7b2"): "strict replay of recorded translation evidence",
+    ("mir-infra/tests/wordsym.py", "", "93843f8541a65f0541a01ddd"): "evaluate the recorded guarded word counterexample",
+    ("tests/test_region_compose.py", "Composition.test_past_the_budget_the_kernel_mode_reports_unknown", "e4c34b097da7b1e2bf4bbd02"): "strict replay of the kernel budget regression and modified claims",
+    ("tests/test_region_compose.py", "Composition.test_past_the_budget_the_kernel_mode_reports_unknown", "c6252b16914633e390b8552c"): "strict replay of the kernel budget regression and modified claims",
+    ("tests/test_region_compose.py", "Composition.test_past_the_budget_the_kernel_mode_reports_unknown", "54c761b6653e812c2173752a"): "strict replay of the kernel budget regression and modified claims",
     ("GMIR/BankLegalize.lean", "writes", "37a2ba52ecc7826fd54909b3"): "assign one byte offset to each supplied 64-bit word in order",
     ("integration/reduction_slice.py", "summary", "b70bd375e7284e04ee7c1fa7"): "track the lane indices and width of the supplied reduction instruction",
     ("tests/test_pr_boundaries.py", "Boundaries.test_undefined_mask_and_index", "44684d0e1b1d04ea07e1d670"): "check the fixed out-of-range index and undefined shuffle lane for poison",
@@ -44,7 +97,7 @@ EXCEPTIONS = {
     ("AMDGCN.lean", "request", "d99ad2f830b2248241a3f8e6"): "dispatch user-supplied protocol operands or certificate rows",
     ("GMIR.lean", "checkedRules", "c45def559d896b261e38be47"): "registered theorem certificate schemas for checkedRules at their declared widths",
     ("GMIR/BitOps.lean", "fits", "ae60dc0b14630ac10756f2a6"): "count predicate on a supplied user operand",
-    ("GMIR/BitOps.lean", "reverseVal", "c84f45ab08f52b952e7129c8"): "reverse bytes of the user operand",
+    ("GMIR/BitOps.lean", "swapBytes", "f05690b5df0bec1d9af74a62"): "reverse bytes of the user operand",
     ("GMIR/BitShift.lean", "bitAdds", "012832efd8c0849f11c27fe0"): "registered theorem certificate schemas for bitAdds at their declared widths",
     ("GMIR/BitShift.lean", "bitXors", "4ca7c9270f481b7d5c31ec09"): "registered theorem certificate schemas for bitXors at their declared widths",
     ("GMIR/Catalog.lean", "catalog", "6dbc050322c16a68c2229db5"): "registered theorem certificate schemas for catalog at their declared widths",
@@ -70,8 +123,8 @@ EXCEPTIONS = {
     ("GMIR/Decode.lean", "trapNeed", "4749629850e29aed9bf98874"): "extract the trap condition of the supplied user expression",
     ("GMIR/Decode.lean", "usedNodes", "965f501984d56a3732dec768"): "mark dependencies of outputs in the supplied user DAG",
     ("GMIR/Decode.lean", "coversTraps", "f65b9c511a974b6bcfdb7972"): "compare trap requirements of the supplied user rule",
-    ("GMIR/Decode.lean", "instruction", "90083098d3ab8092aa2c5244"): "validate opcode and type widths from the user DAG",
-    ("GMIR/Decode.lean", "decodeWith", "bb60f27adaef17c5a6929dc6"): "compute dependencies of outputs in the user DAG",
+    ("GMIR/Decode.lean", "instructionBounded", "0b546c734333e8e61d9b2438"): "validate opcode and type widths from the user DAG",
+    ("GMIR/Decode.lean", "decodeBounded", "61a326588fdc3a170206ed74"): "compute dependencies of outputs in the user DAG",
     ("GMIR/Extended.lean", "extended", "f03ab0f26d9adc3cc6bf01a2"): "registered theorem certificate schemas at their declared width pairs",
     ("GMIR/FPArithSite.lean", "siteRegs\u2082", "5c16252b282ddb7885dd7ce8"): "apply floating semantics to the certificate registers and choice",
     ("GMIR/FPBits.lean", "supported", "2620c8b6574224a00c27544f"): "supported type widths of a user operation",
@@ -162,7 +215,7 @@ EXCEPTIONS = {
     ("GMIR/Refute.lean", "fate", "5a2dc89c3979205c4c9c1775"): "validate the certificate ending at its entry registers and period",
     ("GMIR/Region.lean", "splitFP", "6ae07ab15d640daecb418b90"): "decompose the supplied floating operand in the identity monad",
     ("GMIR/Region.lean", "mulLow24", "ad116bee07c75b4f11476e13"): "low-bit operation on the supplied user operands",
-    ("GMIR/Region.lean", "eval", "eb25292bf3afa10b761e69a8"): "expression semantics in the user or certificate environment",
+    ("GMIR/Region.lean", "eval", "46efca7f64e62a0c6b0b9b96"): "expression semantics in the user or certificate environment",
     ("GMIR/Region.lean", "json", "a3a2984f91b3cd444b432d86"): "serialize the supplied instruction or rule in the state monad",
     ("GMIR/Region.lean", "Valid", "7c0fd22a762582c5e28f5c23"): "quantified refinement of the supplied rule over all sound environments",
     ("GMIR/Region.lean", "eval", "e8dadc9088c2c3f345950a36"): "evaluate expression pieces in the certificate environment",
@@ -190,9 +243,9 @@ EXCEPTIONS = {
     ("GMIR/WordSym.lean", "eval", "c1af8e9159ac8958c9f71a43"): "evaluate normalized expressions in the certificate environment",
     ("GMIR/Worker.lean", "Hardware", "01db843fd000ded59fd7f0fc"): "interface for user-supplied intrinsic requests",
     ("GMIR/Worker.lean", "evaluate", "c5dcf03f050d495ae0f80b81"): "decode one user input, solver model or certificate witness",
-    ("GMIR/Worker.lean", "resultOf", "0f5b4fd9569eb8acb1774eb1"): "dispatch a user query, certificate row or solver witness",
-    ("GMIR/Worker.lean", "request", "b2441ff9fbee7e59e84ce0fd"): "dispatch user-supplied protocol operands or certificate rows",
-    ("GMIR/Worker.lean", "parse", "5a3b9e6fd9f5326d08303304"): "decode a user-supplied protocol frame",
+    ("GMIR/Worker.lean", "resultOf", "29ffdb2b155f04143aa87ddd"): "dispatch a user query, certificate row or solver witness",
+    ("GMIR/Worker.lean", "request", "96e277a01d5d43f8ae01269f"): "dispatch user-supplied protocol operands or certificate rows",
+    ("GMIR/Worker.lean", "parse", "85d466e5b2f9e674f99195b6"): "decode a user-supplied protocol frame",
     ("GMIR/X86.lean", "lane", "9fdad89bafeb2d964ec1dc80"): "single lane arithmetic on the supplied user operands",
     ("Main.lean", "main", "d85413e268d2a02cff75f1a0"): "dispatch user-supplied worker commands",
     ("docs/google-reuse/CountMaskB.lean", "run", "ebc5559bf082b83349429832"): "bounded transition relation on the supplied state in the example",
@@ -2006,17 +2059,21 @@ def inspect_file(path, lean_sources, errors, details, launchers):
             if not lean:
                 if line.lstrip().startswith("#"):
                     continue
+                statement = line.strip()
                 line = line.replace("'", "").replace('"', "")
                 if re.search(r"\b(?:for +\w+ +in +|\w+=\( *)-?\d+ +-?\d+ +-?\d+", line):
                     report(i, "fixed shell input table")
                 if re.search(r"\b(?:sha\d*sum|md5sum|cksum)\b.*\|.*(?:cut|head|awk)", line):
-                    report(i, "hash-derived value")
+                    sites.check("", statement, i, "hash-derived value")
             if (re.search(r"\b(?:IO\.(?:rand\w*|getRandomBytes)|Random|randNat|mkRand|RandGen|StdGen|mkStdGen|randNat|random|urandom|RANDOM|SRANDOM|shuf|srand|rand|secrets|xorshift\w*|splitmix\w*|lcg)\b", line)
                     or re.search(r"\b(?:" + "|".join(ENTRIES) + r")\b", line)
                     or re.search(r"\b(?:\w+\s*\*\s*\d+|\d+\s*\*\s*\w+)\s*\+\s*\d+\s*\)+\s*& |\^{1,3}=?\s*\(?\w+\s*(?:<<|>>)", line)
                     or re.search(r"\b(?:hash|sha\d+sum)\b.*(?:%|&&&|\|\s*cut)", line)
                     or not lean and re.search(r"\b(?:for (?:x|v|value|point|input|seed) |(?:trials?|points|values|inputs)\s*(?::=|=\()).*(?:[\[(]\s*|in )-?\d+[, ]+\s*-?\d+[, ]", line)):
-                report(i, line.strip())
+                if not lean and re.search(r"\b(?:shuf|shasum)\b", line):
+                    sites.check("", statement, i, line.strip())
+                else:
+                    report(i, line.strip())
     return sites
 
 
@@ -2438,6 +2495,8 @@ def audited(command, env):
 
 def runtime(root):
     env = interpreter(root)
+    # The subprocess audit traces the Python analyzer and its Lean worker.
+    env["GMIR_MIR_ENGINE"] = "paired"
     sys.path.insert(0, str(ROOT / "integration"))
     try:
         import target

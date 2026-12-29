@@ -938,25 +938,25 @@ theorem transfer_get {xs : List Inst} (s : Regs) (once : (xs.map Inst.def).Nodup
       · exact ih _ once.2 m
   exact go xs s once m
 
-/-- The PHIs of one edge in any order, matched by their register. A PHI that has no partner
-    makes no claim, so `D'` must kill its register. -/
-def phiPartner (D : Rel) (pn : List Inst) (a : Inst) : Bool :=
-  pn.any fun b => a.w == b.w && a.dst == b.dst && phiValue D a b
+/-- Each pair of PHI operands related before the edge establishes a pair of
+    destinations after its parallel assignment. The registers and the order
+    of definitions can differ between the snapshots. -/
+def phiPairs (D : Rel) (po pn : List Inst) : List (Nat × Nat × Nat) :=
+  po.flatMap fun a =>
+    (pn.filter fun b => a.w == b.w && phiValue D a b).map fun b => (a.w, a.dst, b.dst)
 
 def edgeAnyOK (D : Rel) (po pn : List Inst) (D' : Rel) : Bool :=
   decide (po.map Inst.def).Nodup && decide (pn.map Inst.def).Nodup &&
-  frameOK D (po.map Inst.def) (pn.map Inst.def)
-    ((po.filter (phiPartner D pn)).map fun i => (i.w, i.dst, i.dst)) [] [] D'
+  frameOK D (po.map Inst.def) (pn.map Inst.def) (phiPairs D po pn) [] [] D'
 
 theorem edgeAny_sound {D D' : Rel} {po pn : List Inst} {so sn : Regs} (h : D.Holds so sn)
     (ok : edgeAnyOK D po pn D' = true) : D'.Holds (transfer po so) (transfer pn sn) := by
   simp only [edgeAnyOK, Bool.and_eq_true, decide_eq_true_eq] at ok
   refine h.frame ok.2 (transfer_keep po so) (transfer_keep pn sn) ?_ (by simp) (by simp)
   intro w a b m
-  simp only [List.mem_map, List.mem_filter, Prod.mk.injEq] at m
-  obtain ⟨⟨iw, id, ie⟩, ⟨mi, partner⟩, rfl, rfl, rfl⟩ := m
-  simp only [phiPartner, List.any_eq_true, Bool.and_eq_true, beq_iff_eq] at partner
-  obtain ⟨⟨jw, jd, je⟩, mj, ⟨rfl, rfl⟩, v⟩ := partner
+  simp only [phiPairs, List.mem_flatMap, List.mem_map, List.mem_filter, Bool.and_eq_true,
+    beq_iff_eq, Prod.mk.injEq] at m
+  obtain ⟨⟨iw, id, ie⟩, mi, ⟨jw, jd, je⟩, ⟨mj, rfl, v⟩, rfl, rfl, rfl⟩ := m
   have x := transfer_get so ok.1.1 mi
   have y := transfer_get sn ok.1.2 mj
   simp only at x y

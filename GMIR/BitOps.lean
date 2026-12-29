@@ -46,13 +46,29 @@ theorem Count.dropZeroPoison (x : Value w) :
   | poison => exact ⟨trivial,trivial⟩
   | val b => by_cases h : b = 0#w <;> simp [Count.eval,h,Refines]
 
+/-- Reverse the low n bytes, starting with the least significant byte. -/
+def swapBytes (x : BitVec w) (n : Nat) : BitVec w :=
+  (List.range n).foldl (fun b i => (b <<< 8) ||| ((x >>> (8*i)) &&& 255)) 0
+
+theorem getLsbD_swapBytes {w : Nat} (x : BitVec w) (n i : Nat) (h : 8 * n ≤ w) :
+    (swapBytes x n).getLsbD i =
+      (decide (i < 8 * n) && x.getLsbD (8 * (n - 1 - i / 8) + i % 8)) := by
+  unfold swapBytes
+  induction n generalizing i with
+  | zero => simp
+  | succ n ih =>
+    have mask : (255 : BitVec w) = (BitVec.allOnes 8).setWidth w := by
+      apply BitVec.eq_of_toNat_eq
+      rw [BitVec.toNat_setWidth]
+      rfl
+    simp only [List.range_succ, List.foldl_append, List.foldl_cons, List.foldl_nil,
+      BitVec.getLsbD_or, BitVec.getLsbD_shiftLeft, BitVec.getLsbD_and, BitVec.getLsbD_ushiftRight,
+      mask, BitVec.getLsbD_setWidth, BitVec.getLsbD_allOnes]
+    grind
+
 def reverseVal (bytes : Bool) : Value w → Value w
   | .poison => .poison
-  | .val x =>
-    if bytes then
-      .val ((List.range (w / 8)).foldl (fun b i =>
-        (b <<< 8) ||| ((x >>> (8*i)) &&& 255)) (0 : BitVec w))
-    else .val x.reverse
+  | .val x => if bytes then .val (swapBytes x (w / 8)) else .val x.reverse
 
 def funnel (left : Bool) : Value w → Value w → Value v → Value w
   | .val x, .val y, .val z =>
@@ -90,6 +106,53 @@ theorem Carry.poison (op : Carry) (x y : Value w) (c : Value 1) :
     op.eval x .poison c = (.poison,.poison) ∧
     op.eval x y .poison = (.poison,.poison) := by
   cases x <;> cases y <;> exact ⟨rfl,rfl,rfl⟩
+
+/-- A zero carry or borrow preserves both results, including poison. -/
+theorem Carry.zero (op : Carry) (x y : Value w) :
+    op.eval x y (.val 0#1) =
+      (match op with
+       | .uadd => Overflow.uadd | .sadd => Overflow.sadd
+       | .usub => Overflow.usub | .ssub => Overflow.ssub).eval x y := by
+  cases x with
+  | poison => cases op <;> rfl
+  | val x =>
+    cases y with
+    | poison => cases op <;> rfl
+    | val y =>
+      cases op <;> simp only [Carry.eval, Overflow.eval, uaddo, add, strict,
+        BitVec.toNat_zero, Int.natCast_zero, Int.add_zero, Int.sub_eq_add_neg,
+        BitVec.ofInt_add, BitVec.ofInt_neg, BitVec.ofInt_toInt,
+        BitVec.ofInt_natCast, BitVec.ofNat_toNat, BitVec.setWidth_eq, ← BitVec.sub_eq_add_neg]
+      all_goals
+        apply congrArg (fun b => (_, Value.val (BitVec.ofBool b)))
+        apply Bool.eq_iff_iff.mpr
+        simp only [bne_iff_ne, ← Int.sub_eq_add_neg]
+      · by_cases h : x.uaddOverflow y
+        · have hl := (x + y).isLt
+          simp only [BitVec.uaddOverflow, decide_eq_true_eq] at h ⊢
+          omega
+        · rw [BitVec.toNat_add_of_not_uaddOverflow h]
+          simp [h]
+      · by_cases h : x.saddOverflow y
+        · have hl := (x + y).le_toInt
+          have hu := BitVec.toInt_lt (x := x + y)
+          simp only [BitVec.saddOverflow, Bool.or_eq_true, decide_eq_true_eq] at h ⊢
+          omega
+        · rw [BitVec.toInt_add_of_not_saddOverflow h]
+          simp [h]
+      · by_cases h : x.usubOverflow y
+        · simp only [BitVec.usubOverflow, decide_eq_true_eq] at h ⊢
+          omega
+        · rw [BitVec.toNat_sub_of_not_usubOverflow h]
+          simp only [BitVec.usubOverflow, decide_eq_true_eq] at h ⊢
+          omega
+      · by_cases h : x.ssubOverflow y
+        · have hl := (x - y).le_toInt
+          have hu := BitVec.toInt_lt (x := x - y)
+          simp only [BitVec.ssubOverflow, Bool.or_eq_true, decide_eq_true_eq] at h ⊢
+          omega
+        · rw [BitVec.toInt_sub_of_not_ssubOverflow h]
+          simp [h]
 
 inductive SaturatingTrunc where
   | signed | signedToUnsigned | unsigned

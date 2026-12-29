@@ -199,6 +199,21 @@ class Protocol(unittest.TestCase):
         self.assertTrue(all("diagnostic" in r for r in call("verifyBatch", jobs)))
         self.assertEqual(call("verifyBatch", [xor(24)])[0]["status"], "unknown")
 
+    def test_worker_size_limits(self):
+        def chain(inputs, count):
+            x = ["in", 0, 8]
+            nodes = []
+            for i in range(count):
+                prev = ["n", i - 1, 0] if i else x
+                nodes.append(["G_ADD", [8], [prev, x]])
+            return dict(dag=dict(inputs=[8] * inputs, nodes=nodes, guard=["true"],
+                                 outputs=[[["n", count - 1, 0], x]]))
+
+        valid, wide, long = call("validate", [chain(16, 64), chain(17, 64), chain(16, 65)])
+        self.assertEqual(valid, {"status": "valid"})
+        for reply in (wide, long):
+            self.assertEqual(reply, {"diagnostic": "malformed", "reason": "size"})
+
     def test_sext_inreg(self):
         a = ["in",0,8]
         def job(k):

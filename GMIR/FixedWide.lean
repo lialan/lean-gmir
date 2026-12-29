@@ -1,4 +1,5 @@
 import GMIR.FixedDivision
+import GMIR.SpecialFolds
 
 namespace GMIR.FixedDivision
 
@@ -120,6 +121,30 @@ theorem lowerWide (w wide scale : Nat) (s saturate expanded : Bool) (dividend : 
   split at defined
   · contradiction
   · cases saturate <;> simp at defined ⊢ <;> grind
+
+/-- A pair of signed selects clamps before the final truncation. -/
+theorem signedClamp (w wide : Nat) (lo hi : BitVec wide)
+    (bounds : w ≤ wide ∧ lo.toInt = -2^(w-1) ∧ hi.toInt = 2^(w-1) - 1)
+    (q : BitVec wide) :
+    let t := if q.toInt < hi.toInt then q else hi
+    (if t.toInt > lo.toInt then t else lo).setWidth w = sat w true q.toInt := by
+  obtain ⟨h, low, high⟩ := bounds
+  simp only [sat, ite_true]
+  rw [SpecialFolds.truncInt h, ← low, ← high]
+  congr 1
+  split <;> split <;> omega
+
+/-- Unsigned division only needs an upper bound. -/
+theorem unsignedClamp (w wide : Nat) (hi : BitVec wide)
+    (bound : (hi.toNat : Int) = 2 * 2^(w-1) - 1) (q : BitVec wide) :
+    (if q.toNat < hi.toNat then q else hi).setWidth w = sat w false q.toNat := by
+  have trunc (v : BitVec wide) : v.setWidth w = BitVec.ofInt w v.toNat := by
+    apply BitVec.eq_of_toNat_eq
+    rw [BitVec.toNat_setWidth, BitVec.toNat_ofInt, ← Int.natCast_emod, Int.toNat_natCast]
+  simp only [sat, Bool.false_eq_true, ite_false, ← bound]
+  rw [trunc]
+  congr 1
+  split <;> omega
 
 /-- The narrow path splits the scale between an exact left shift and
     an exact right shift. The caller must also ensure the machine

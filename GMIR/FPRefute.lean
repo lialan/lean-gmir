@@ -931,7 +931,7 @@ def resultAlts (f : FPFormat) (value : Option Nat) (next : Nat) (coin : Option N
       | none => [quiet]
     | none => quiet :: ((f.nans xs).filter (·.1 == 0)).map fun q => .bits (pattern next f.width (signalBits f q.2))
 
-/-- The results of G_FADD, G_FSUB, G_FMUL or G_FDIV. -/
+/-- The results of G_FADD, G_FSUB, G_FMUL, G_FDIV or G_FREM. -/
 def arithAlts (op : FPArithOp) (f : FPFormat) (next : Nat) (coin : Option Nat) (a b : SVal) : List SVal :=
   match a, b with
   | .poison, _ => [.poison]

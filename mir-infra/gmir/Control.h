@@ -1,0 +1,41 @@
+#pragma once
+#include "Binding.h"
+namespace mir {
+unsigned commonVolatilePrefix(const Graph &Old, const Graph &New);
+V bindStoreContext(const Graph &Old, const Graph &New);
+void emitStoreContext(raw_ostream &S, const O &Binding);
+V effectBinding(bool, A &, const A &, const A &, const A &, const A &,
+                StringRef, bool);
+std::optional<V> fpEnvironment(const O &Side, StringRef Name,
+                               bool Selection = false);
+inline bool isFPChoiceProgram(const O &Binding) {
+  auto Profile = Binding.getString("profile");
+  return Profile == "amdgpu-canonicalize/v1" ||
+         Profile == "amdgpu-fp-choice/v1" || Profile == "aarch64-fp-choice/v1";
+}
+void emitCanonicalization(raw_ostream &S, const O &Binding, bool Negative,
+                          const A *WitnessInputs);
+std::string effectSource(const O &, bool, const A *Inputs = nullptr);
+V controlBinding(const Graph &, const Graph &, const O &, bool FP);
+void emitJump(raw_ostream &OS, const A &Edges, unsigned Condition,
+              const A *Order, const A *Observations);
+bool emitFPControl(raw_ostream &OS, const O &Binding, bool Negative);
+std::string sequenceSource(const O &);
+std::string controlSource(const O &);
+void emitContext(raw_ostream &, StringRef, StringRef, const A &, unsigned,
+                 unsigned);
+void emitReturnJump(raw_ostream &, const O &);
+void emitReturn(raw_ostream &, const O &);
+void emitProgram(raw_ostream &, StringRef, const O &);
+using EntryRegisters = std::set<std::pair<unsigned, unsigned>>;
+EntryRegisters entryRegisters(const O &Binding, bool Total);
+std::string programRefutation(const O &, bool Cycles, bool Total);
+std::string totalClaim(const O &Binding, bool Negative, bool Cycles);
+void emitInstruction(raw_ostream &, const A &);
+unsigned emitExpansions(raw_ostream &, const O &, const A &);
+void emitRewrite(raw_ostream &, const O &, bool GFX1100 = false);
+bool emitWordProof(raw_ostream &, const O &, const A &Target = {});
+void emitSignBits(raw_ostream &);
+void emitValid(raw_ostream &, const O &, unsigned CoinCount = 0,
+               const A *FreezeInputs = nullptr);
+} // namespace mir

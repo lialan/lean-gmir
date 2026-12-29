@@ -22,20 +22,22 @@ structure Term where
 def Term.atWidth (t : Term) (w : Nat) : Result (Expr w) :=
   if h : t.w = w then .ok (h ▸ t.term) else .error "operand width"
 
-def width (j : Json) : Result Nat := do
+def boundedWidth (limit : Nat) (j : Json) : Result Nat := do
   let w ← j.getNat?
-  if w == 0 || w > 256 then throw "width"
+  if w == 0 || w > limit then throw "width"
   return w
 
-def ref (ws : Array Nat) (ns : Array (List Term)) (j : Json) : Result Term := do
+def width := boundedWidth 256
+
+def ref (limit : Nat) (ws : Array Nat) (ns : Array (List Term)) (j : Json) : Result Term := do
   match (← j.getArr?).toList with
   | [.str "in", i, w] =>
     let k ← i.getNat?
-    let n ← width w
+    let n ← boundedWidth limit w
     if ws[k]? != some n then throw "input"
     return ⟨n, .input k, 1⟩
   | [.str "lit", w, .str x] =>
-    let n ← width w
+    let n ← boundedWidth limit w
     return ⟨n, .lit (← hex n x), 1⟩
   | [.str "n", i, slot] =>
     let some results := ns[← i.getNat?]? | throw "forward reference"
@@ -131,9 +133,9 @@ def fixOf (op : String) : Option (FixOp × Nat × Bool) := do
   | ["edge"] => some (f, n, true)
   | _ => none
 
-def instruction (_ : Guard) (op : String) (ws : List Nat) (args : List Term) : Result (List Term) := do
+def instructionBounded (maxCost : Nat) (_ : Guard) (op : String) (ws : List Nat) (args : List Term) : Result (List Term) := do
   let cost := 1 + (args.map Term.cost).sum
-  if cost > 256 then throw "expression budget"
+  if cost > maxCost then throw "expression budget"
   if ["G_SDIV","G_UDIV","G_SREM","G_UREM","G_SDIVREM","G_UDIVREM"].contains op then
     let [a,b] := args | throw "division arity"
     let paired := op.endsWith "DIVREM"
@@ -142,6 +144,12 @@ def instruction (_ : Guard) (op : String) (ws : List Nat) (args : List Term) : R
     let d ← b.atWidth a.w
     let term := fun rem => Term.mk a.w (.division signed paired rem a.term d) cost
     return if paired then [term false, term true] else [term (op.endsWith "REM")]
+  if op == "G_FFREXP" then
+    let [w,k] := ws | throw "frexp results"
+    let [a] := args | throw "frexp operand"
+    if !FPBits.supported w then throw "floating width"
+    let x ← a.atWidth w
+    return [⟨w,.frexpMant k x,cost⟩, ⟨k,.frexpExp x,cost⟩]
   if op == "G_MERGE_VALUES" then
     let [w] := ws | throw "merge result"
     let a :: rest := args.reverse | throw "missing pieces"
@@ -175,6 +183,9 @@ def instruction (_ : Guard) (op : String) (ws : List Nat) (args : List Term) : R
       let i ← offsetOf op
       if b.w ≥ w || i + b.w > w then throw "insert range"
       return [⟨w,.insert i (← a.atWidth w) b.term,cost⟩]
+    if op == "G_FLDEXP" then
+      if !FPBits.supported w then throw "floating width"
+      return [⟨w,.ldexp (← a.atWidth w) b.term,cost⟩]
     if op == "G_FCOPYSIGN" then
       if !FPBits.supported w || !FPBits.supported b.w then throw "floating width"
       return [⟨w,.copySign (← a.atWidth w) b.term,cost⟩]
@@ -207,7 +218,10 @@ def instruction (_ : Guard) (op : String) (ws : List Nat) (args : List Term) : R
       if w ≥ a.w || i + w > a.w then throw "extract range"
       return [⟨w,.extract i a.term,cost⟩]
     if let some f := Count.all.find? (·.name == op) then
-      if 2^w ≤ a.w then
+      let largest := match f with
+        | .leadingNZ | .trailingNZ | .sign => a.w - 1
+        | _ => a.w
+      if 2^w ≤ largest then
         let .lit x := a.term | throw "count result too narrow"
         if !f.fits w x then throw "count result too narrow"
       return [⟨w,.count f a.term,cost⟩]
@@ -275,6 +289,8 @@ def instruction (_ : Guard) (op : String) (ws : List Nat) (args : List Term) : R
     if op != "G_SELECT" then throw "select"
     return [⟨w,.select (← c.atWidth 1) (← a.atWidth w) (← b.atWidth w),cost⟩]
   | _, _ => throw "arity"
+
+def instruction := instructionBounded 256
 
 def decodeAtom (ws : Array Nat) (g : Json) : Result Guard := do
   match (← g.getArr?).toList with
@@ -454,25 +470,27 @@ def decodeGuard (ws : Array Nat) (g : Json) (limit : Nat := 256) : Result Guard 
   | 0, _ => throw "too many guards"
   | _, _ => decodeAtom ws g
 
-def decodeWith (decodeNode : Guard → String → List Nat → List Term → Result (List Term))
+def decodeBounded (maxInputs maxNodes maxWidth : Nat)
+    (decodeNode : Guard → String → List Nat → List Term → Result (List Term))
     (j : Json) : Result Rule := do
-  let ws ← (← (← j.getObjVal? "inputs").getArr?).mapM width
+  let ws ← (← (← j.getObjVal? "inputs").getArr?).mapM (boundedWidth maxWidth)
   let nodes ← (← j.getObjVal? "nodes").getArr?
   let outputs ← (← j.getObjVal? "outputs").getArr?
-  if ws.size > 16 || nodes.size > 64 || outputs.isEmpty || outputs.size > 64 then throw "size"
+  if ws.size > maxInputs || nodes.size > maxNodes || outputs.isEmpty || outputs.size > 64 then throw "size"
   let g ← decodeGuard ws (← j.getObjVal? "guard")
   let mut ns := #[]
   for n in nodes do
     let [.str op, .arr widths, .arr args] := (← n.getArr?).toList | throw "node"
-    let ts ← decodeNode g op (← widths.toList.mapM width) (← args.toList.mapM (ref ws ns))
+    let ts ← decodeNode g op (← widths.toList.mapM (boundedWidth maxWidth))
+      (← args.toList.mapM (ref maxWidth ws ns))
     ns := ns.push ts
   let mut os := []
   -- Preserve the previous worst case of eight pairs of 256-term expressions.
   let mut cost := 0
   for o in outputs do
     let [s,t] := (← o.getArr?).toList | throw "output"
-    let x ← ref ws ns s
-    let y ← ref ws ns t
+    let x ← ref maxWidth ws ns s
+    let y ← ref maxWidth ws ns t
     cost := cost + x.cost + y.cost
     if cost > 4096 then throw "expression budget"
     os := os ++ [Output.mk x.w x.term (← y.atWidth x.w)]
@@ -486,6 +504,7 @@ def decodeWith (decodeNode : Guard → String → List Nat → List Term → Res
   if r.json != j then throw "noncanonical DAG"
   return r
 
+def decodeWith := decodeBounded 16 64 256
 def decode := decodeWith instruction
 
 end GMIR

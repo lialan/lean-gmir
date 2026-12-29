@@ -4,6 +4,27 @@ import GMIR.Quote
 namespace AMDGCN
 open Lean GMIR
 
+open GMIR.FloatingFold
+
+/-- The machine exponent agrees with the source specialization, including subnormals. -/
+theorem splitExponent (x : BitVec w) (hw : w = 16 ∨ w = 32 ∨ w = 64) :
+    (splitFP x).2 = frexpExp x := by
+  have bound := Nat.mod_lt x.toNat (Nat.two_pow_pos (w - 1))
+  change FPBits.magnitude x < _ at bound
+  have sub : FPBits.magnitude x ≠ 0 → FPBits.magnitude x < hidden w → (FPBits.magnitude x).log2 < fraction w :=
+    fun h nz => (Nat.log2_lt h).mpr nz
+  rcases hw with rfl|rfl|rfl <;>
+    simp [splitFP, frexpExp, fraction, infinity, hidden, Nat.shiftRight_eq_div_pow] at * <;>
+    repeat' (first | omega | split | simp_all)
+
+/-- Choose the quieted mantissa payload and zero exponent for non-finite inputs. -/
+theorem frexpSpecialize (x : BitVec w) (k : Nat) :
+    frexpResult x (splitFP x).1 (splitFP x).1 (0 : BitVec k) =
+      ((splitFP x).1, BitVec.ofInt k (frexpExp x)) := by
+  by_cases h : infinity w ≤ FPBits.magnitude x
+  · simp [frexpResult, frexpExp, h]
+  · simp [frexpResult, h]
+
 def names := ["mul.u24","mul.i24","mulhi.u24","mulhi.i24","ubfe","sbfe",
               "class","frexp.mant","frexp.exp","cvt.off.f32.i4"]
 

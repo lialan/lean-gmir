@@ -278,6 +278,37 @@ theorem power_div (k : Nat) (p : BitVec w) (hp : p = 1#w <<< k) (x : BitVec w) (
     (h : k + s < w) : x / (p <<< s) = x >>> (k + s) := by
   rw [hp, ← BitVec.shiftLeft_add, udiv_shl _ _ h]
 
+theorem power_left (k : Nat) (p : BitVec w) (hp : p = 1#w <<< k) (s : Nat) :
+    p <<< s = 1#w <<< (k + s) := by
+  rw [hp, ← BitVec.shiftLeft_add]
+
+theorem power_exact (k : Nat) (p : BitVec w) (hp : p = 1#w <<< k) (x : BitVec w) (s : Nat)
+    (h : k + s < w) : x % (p <<< s) = 0#w ↔ x >>> (k + s) <<< (k + s) = x := by
+  rw [umod_eq, power_div k p hp x s h, hp, ← BitVec.shiftLeft_add]
+  rw [BitVec.shiftLeft_eq_mul_twoPow (1#w), BitVec.one_mul, BitVec.mul_twoPow_eq_shiftLeft]
+  exact (eq_comm.trans BitVec.eq_sub_iff_add_eq).trans (by rw [BitVec.zero_add])
+
+theorem power_mask (x d m : BitVec w) (h : d ≠ 0#w) (ones : m = BitVec.allOnes w)
+    (power : ∃ s : Nat, d = 1#w <<< s) : x % d = x &&& (d + m) := by
+  obtain ⟨s, rfl⟩ := power
+  exact umod_shl_add _ _ s (Nat.lt_of_not_le fun ge => h (BitVec.shiftLeft_eq_zero ge)) ones
+
+theorem power_right (k : Nat) (p : BitVec w) (hp : p = 1#w <<< k) (s : Nat)
+    (h : p >>> s ≠ 0#w) : p >>> s = 1#w <<< (k - s) := by
+  have bounds : s ≤ k ∧ k < w := by
+    apply Classical.byContradiction
+    intro hn
+    apply h
+    rw [hp]
+    ext i
+    simp [BitVec.getLsbD_shiftLeft, BitVec.getLsbD_one]
+    omega
+  rw [hp]
+  ext i
+  apply Bool.eq_iff_iff.mpr
+  simp [BitVec.getLsbD_shiftLeft, BitVec.getLsbD_one]
+  omega
+
 /-- Close one goal of `divisionCases`. -/
 macro "divisionFold" : tactic => `(tactic| first
   | done

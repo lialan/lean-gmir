@@ -13,8 +13,11 @@ The dependency structure comes from the evidence: regions.json (entry inputs and
 and graph.old.json / graph.new.json (the operands of each instruction). The module of each region comes from
 composition.json, instances.json and the module texts of `region_chunks.split`.
 """
+import json
 import os
+from pathlib import Path
 import re
+import tempfile
 import unittest
 
 import region_fixtures as fx
@@ -22,6 +25,7 @@ import region_chunks
 import region_program
 import region_replay
 from region_core.canon import loads
+from test_regions import gmir
 from test_region_chunks import SIZE, ChunkRun
 
 NAME = "f"
@@ -66,6 +70,90 @@ def fan(mask=15, new_mask=None, consumers=(1, 3, 29), others=(9, 11)):
 
 def instruction(value):
     return value.partition("#")[0]
+
+
+@fx.real_library_check
+@unittest.skipIf(os.environ.get("GMIR_MIR_ENGINE") == "paired", "native reports")
+class NativeIncremental(unittest.TestCase):
+    def test_one_cut_with_two_returns(self):
+        def chain(count, mask):
+            # The first result is independent of the cut. Only the second
+            # can reveal a bad mask, even across several context chunks.
+            rest = ["%v0 = G_XOR %c, %y", *(f"%v{i+1} = G_XOR %v{i}, %y" for i in range(count))]
+            return [fx.block("\n".join([code, *rest]), f"%y %v{count}")
+                    for code in (fx.MASK.format(x="%x"), f"%c = G_AND %x, #{mask}")]
+
+        pairs = {"medium": chain(80, 15), "huge": chain(530, 15), "wrong": chain(80, 14)}
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            left, right, out = root / "left.mir", root / "right.mir", root / "evidence"
+            for side, path in enumerate((left, right)):
+                path.write_text(fx.module({name: pair[side] for name, pair in pairs.items()}))
+            run = gmir("diff", left, right, "--no-cache", "--strict-ci", "--output", out,
+                       timeout=fx.COMMAND_LIMIT)
+            self.assertEqual(run.returncode, 4, run.stderr)
+            report = json.loads(run.stdout)
+            self.assertEqual(report["engine"], "llvm-cpp")
+            rows = report["runs"][0]["functions"]
+            for name in pairs:
+                row = rows[name]
+                status = "REFUTED" if name == "wrong" else "PROVED"
+                self.assertEqual(row["forwardStatus"], status)
+                self.assertEqual(row["reverse"]["status"], status)
+                self.assertEqual(row["scope"], "Function")
+                binding = json.loads((out / f"binding-{row['index']}.json").read_bytes())
+                self.assertEqual(binding["slice"]["suffix"] > 512, name == "huge")
+                for program in binding["programs"]:
+                    self.assertEqual(len(program["observations"]), 2)
+                if name == "huge":
+                    claim = (out / row["claim"]).read_text()
+                    self.assertIn("theorem closeProgram", claim)
+                    self.assertEqual(claim.count('.ret "fallthrough" [(32,1048576),(32,1048577)]'), 4)
+            self.assertEqual(rows["wrong"]["witness"], [[1, 2], [[2, 2], [3, 2]]])
+            self.assertEqual(rows["wrong"]["reverse"]["witness"], [[1, 2], [[2, 2], [2, 3]]])
+            replay = gmir("replay", "--strict", "--evidence", out, timeout=fx.COMMAND_LIMIT)
+            self.assertEqual(replay.returncode, 0, replay.stderr)
+            checked = json.loads(replay.stdout)
+            self.assertEqual(checked["status"], "ACCEPTED")
+            self.assertEqual(checked["summary"], report["summary"])
+
+    def test_all_outputs(self):
+        pair = independent([2 * i + 1 for i in range(COUNT)])
+        changed = [s.replace("G_CONSTANT i32 63", "G_CONSTANT i32 62") for s in pair[1]]
+        self.assertNotEqual(changed, pair[1])
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            left, right, out = root / "left.mir", root / "right.mir", root / "evidence"
+            left.write_text(fx.module({"many": pair[0], "last": pair[0]}))
+            right.write_text(fx.module({"many": pair[1], "last": changed}))
+            run = gmir("diff", left, right, "--no-cache", "--strict-ci", "--output", out,
+                       timeout=fx.COMMAND_LIMIT)
+            self.assertEqual(run.returncode, 4, run.stderr)
+            report = json.loads(run.stdout)
+            self.assertEqual(report["engine"], "llvm-cpp")
+            rows = report["runs"][0]["functions"]
+            for name, status in (("many", "PROVED"), ("last", "REFUTED")):
+                row = rows[name]
+                self.assertEqual(row["forwardStatus"], status)
+                self.assertEqual(row["reverse"]["status"], status)
+                self.assertEqual(row["scope"], "Function")
+                self.assertEqual(row["uniqueGoals"], COUNT)
+                binding = json.loads((out / f"binding-{row['index']}.json").read_bytes())
+                self.assertEqual(len(binding["slice"]["segments"]), COUNT)
+                for program in binding["programs"]:
+                    self.assertEqual(len(program["observations"]), COUNT)
+                expected = ["REGION_PROVED"] * COUNT
+                if name == "last":
+                    expected[-1] = "REGION_REFUTED"
+                self.assertEqual([r["status"] for r in row["regions"]], expected)
+            self.assertEqual(rows["many"]["basis"], "two-function-theorems")
+            self.assertEqual(rows["last"]["witness"], [[1, 2], [[3, 3]] * 31 + [[3, 2]]])
+            self.assertEqual(rows["last"]["reverse"]["witness"], [[1, 2], [[3, 3]] * 31 + [[2, 3]]])
+            replay = gmir("replay", "--strict", "--evidence", out, timeout=fx.COMMAND_LIMIT)
+            self.assertEqual(replay.returncode, 0, replay.stderr)
+            checked = json.loads(replay.stdout)
+            self.assertEqual(checked["status"], "ACCEPTED")
+            self.assertEqual(checked["summary"], report["summary"])
 
 
 @fx.real_library_check

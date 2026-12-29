@@ -14,12 +14,21 @@ deriving instance ToExpr for GMIR.Guard
 deriving instance ToExpr for GMIR.Output
 deriving instance ToExpr for GMIR.Rule
 
+private def quoteRule (decodeRule : Json → Result Rule) (input : String) :
+    Elab.Term.TermElabM Lean.Expr := do
+  let .ok j := Json.parse input | throwError "invalid GMIR JSON"
+  let .ok r := decodeRule j | throwError "invalid GMIR DAG"
+  return toExpr r
+
 /-- Elaborate only a canonical, well-typed DAG. The proposition uses the
     resulting Rule constructor term, including its guard and output order. -/
-elab "gmir% " input:str : term => do
-  let .ok j := Json.parse input.getString | throwError "invalid GMIR JSON"
-  let .ok r := decode j | throwError "invalid GMIR DAG"
-  return toExpr r
+elab "gmir% " input:str : term => quoteRule decode input.getString
+
+/-- Program cuts may expand a shared carry chain under multiple selects. Allow up to
+    1024 terms per expression within the same 4096-term total. A choice plan can
+    have 32 entry lanes plus 32 target choices. Worker limits are unchanged. -/
+elab "gmirProgram% " input:str : term =>
+  quoteRule (decodeBounded 64 256 1024 (instructionBounded 1024)) input.getString
 
 namespace GMIR
 
@@ -59,6 +68,16 @@ theorem Assignment.refute (a : Assignment) (r : Rule) (i : Nat)
     simp_all [Refines]
 
 theorem sameValue (x : Value w) : Refines x x := by cases x <;> simp [Refines]
+
+-- Reassociate modular additions directly on values, including poison.
+theorem addAssoc (x y z : Value w) : add (add x y) z = add x (add y z) := by
+  cases x <;> cases y <;> cases z <;> simp [add, strict, BitVec.add_assoc]
+
+theorem addComm (x y : Value w) : add x y = add y x := by
+  cases x <;> cases y <;> simp [add, strict, BitVec.add_comm]
+
+theorem addLeftComm (x y z : Value w) : add x (add y z) = add y (add x z) := by
+  rw [← addAssoc, addComm x y, addAssoc]
 
 theorem dropCheck {a b : Value w} (c : Value 1) (h : Refines a b) :
     Refines (requireBit c a) b := by

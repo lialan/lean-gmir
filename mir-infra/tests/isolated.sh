@@ -1,0 +1,94 @@
+#!/bin/sh
+# Build a runtime tree with the public executable, models and *only* the
+# process bridge. No analysis Python, search on replay, or installed package.
+set -eu
+cd "$(dirname "$0")/../.."
+root=$PWD
+target=${1:?fresh test directory}
+shift
+# Use the same suite list and the same checks for focused and full runs.
+suites="chain review translation file-diff store-address store-choice freeze select-freeze shared-pick shuffle bitcast ptrmask
+ptr-add debug-value aarch64-store aarch64-outputs aarch64-elements aarch64-icmp aarch64-conditions aarch64-select aarch64-extrema aarch64-unmerge orc scalable-insert insert-return bit-ops widen-min widen-sat merge-sign split-select fold-select trunc-shift float-import float-legalize float-compare float-predicates float-arith float-flags float-subtract float-negate float-round float-fused float-extrema float-modes float-conversion-modes float-joined float-extend float-pack float-padding float-vector float-sign canonicalize ldexp med3 regbank vcc scalar-carry scalar-bfe choice-flag wave-copy
+frexp build-vector store-context rewrite rewrite-batch rewrite-witness wordsym policies interleave
+register-bytes neon-transfer neon-shuffle neon-splat expectation expectation-blocks branch pull-request"
+if [ "$#" -eq 0 ]; then
+  set -- $suites
+fi
+for name do
+  found=false
+  for suite in $suites; do
+    if [ "$suite" = "$name" ]; then
+      found=true
+      break
+    fi
+  done
+  if ! "$found"; then
+    echo "unknown isolated suite '$name', choose from $suites" >&2
+    exit 2
+  fi
+done
+mkdir "$target"
+target=$(cd "$target" && pwd)
+mkdir -p "$target"/.lake/build/bin "$target"/.build/mir "$target"/integration \
+         "$target"/tests "$target"/region-core
+mkdir -p "$target"/.build/llvm/out/bin
+mkdir "$target"/mir-infra
+cp mir-infra/build-pr.sh "$target"/mir-infra/
+cp .build/llvm/out/bin/FileCheck "$target"/.build/llvm/out/bin/
+cp lean-toolchain lakefile.toml lake-manifest.json GMIR.lean AMDGCN.lean "$target/"
+cp -R GMIR "$target/"
+cp -R region-core/lean "$target/region-core/"
+cp tests/Trust.lean "$target/tests/"
+cp integration/lean_bridge.py "$target/integration/"
+ln -s "$root/.lake/build/lib" "$target/.lake/build/lib"
+cp .lake/build/bin/gmir "$target/.lake/build/bin/"
+for exe in mir mir-check gmir-native mir-llc; do
+  cp "${MIR_BUILD:-.build/mir}/$exe" "$target/.build/mir/"
+done
+cd "$target"
+unset GMIR_MIR_ENGINE PYTHONPATH GMIR_TEST_LIBRARY_CACHE GMIR_TEST_LIBRARY_CACHE_REPLAY
+test ! -e region-core/python
+test ! -e integration/cli.py
+gmir=$target/.lake/build/bin/gmir
+prove_chain() {
+  fixture=$root/tests/gmir/fixtures/24.0.0git/chain-n100
+  "$gmir" diff "$fixture/before.mir" "$fixture/after.mir" --strict-ci --output evidence >report
+  grep -q '"PROVED":1' report
+  grep -q '"basis":"two-function-theorems"' report
+  grep -q '"prefix":102' evidence/binding-0.json
+  grep -q 'theorem programVerified' evidence/reverse-0.lean
+  python3 -I -S "$root/mir-infra/tests/replay-claims.py" evidence
+}
+replay_chain() {
+  "$gmir" replay --strict --evidence evidence >replayed
+  grep -q '"status":"ACCEPTED"' replayed
+  mv evidence/request.json request
+  if "$gmir" replay --strict --evidence evidence >lost.out 2>lost.err; then exit 1; fi
+  grep -q 'cannot open .*request.json' lost.err
+  mv request evidence/request.json
+  mv evidence/claim-0.lean original
+  printf 'theorem forged : False := by sorry\n' >evidence/claim-0.lean
+  if "$gmir" replay --strict --evidence evidence >bad.out 2>bad.err; then exit 1; fi
+  grep -q 'claim rejected' bad.err
+  mv original evidence/claim-0.lean
+  echo 'Native bidirectional long-chain proof and strict replay passed in isolation'
+}
+
+for phase in prove replay; do
+  if [ "$phase" = replay ]; then
+    mv .build/mir/mir disabled-search
+  fi
+  for name do
+    case "$name" in
+      chain) "${phase}_chain" ;;
+      expectation) sh "$root/mir-infra/tests/expectation.sh" "$phase" ;;
+      pull-request)
+        # This suite runs both phases in one offline Git fixture.
+        if [ "$phase" = prove ]; then
+          sh "$root/mir-infra/tests/pull-request.sh" "$target/pr"
+        fi
+        ;;
+      *) python3 -I -S "$root/mir-infra/tests/$name.py" "$phase" ;;
+    esac
+  done
+done

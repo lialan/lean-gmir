@@ -1,0 +1,28 @@
+# RUN: llc -mtriple=amdgpu9.00-amd-mesa3d -run-pass=amdgpu-regbank-combiner %s -o - | FileCheck %s
+---
+name: clamp_and_input
+legalized: true
+regBankSelected: true
+tracksRegLiveness: true
+body: |
+  bb.0:
+    liveins: $vgpr0
+    ; CHECK-LABEL: name: clamp_and_input
+    ; CHECK: liveins: $vgpr0
+    ; CHECK-NEXT: {{  $}}
+    ; CHECK-NEXT: [[X:%[0-9]+]]:vgpr(i32) = COPY $vgpr0
+    ; CHECK-NEXT: [[L:%[0-9]+]]:vgpr(i32) = G_CONSTANT i32 3
+    ; CHECK-NEXT: [[H:%[0-9]+]]:vgpr(i32) = G_CONSTANT i32 11
+    ; CHECK-NEXT: [[Z:%[0-9]+]]:vgpr(i32) = G_AMDGPU_UMED3 [[X]], [[L]], [[H]]
+    ; CHECK-NEXT: $vgpr1 = COPY [[X]](i32)
+    ; CHECK-NEXT: $vgpr0 = COPY [[Z]](i32)
+    ; CHECK-NEXT: S_SETPC_B64_return undef $sgpr30_sgpr31, implicit $vgpr1, implicit $vgpr0
+    %0:vgpr(i32) = COPY $vgpr0
+    %1:vgpr(i32) = G_CONSTANT i32 3
+    %2:vgpr(i32) = G_CONSTANT i32 11
+    %3:vgpr(i32) = G_UMAX %0, %1
+    %4:vgpr(i32) = G_UMIN %3, %2
+    $vgpr1 = COPY %0(i32)
+    $vgpr0 = COPY %4(i32)
+    S_SETPC_B64_return undef $sgpr30_sgpr31, implicit $vgpr1, implicit $vgpr0
+...

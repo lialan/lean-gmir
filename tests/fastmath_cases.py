@@ -4,8 +4,7 @@
 CASES has the form of `float_cases.CASES`: name -> (acceptance ids, old, new, expected). The fourth field of a pair without a
 verdict is the start of its reason. GAPS has one function for each form without a meaning.
 """
-from float_cases import live
-from float_verdicts import PROVED, REFUTED
+from float_cases import PROVED, REFUTED, live
 
 KEYWORD = {"f16": "half", "bf16": "bfloat", "f32": "float", "f64": "double"}
 FAST = "nnan ninf nsz arcp contract afn reassoc "

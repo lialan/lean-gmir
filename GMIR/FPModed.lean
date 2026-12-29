@@ -2,7 +2,7 @@ import GMIR.FPExtremeMode
 import GMIR.FPFused
 
 /-!
-G_FADD, G_FSUB, G_FMUL, G_FDIV, G_FSQRT, G_FMA and the operand of G_FCMP in a denormal mode (Phase 2.9, D).
+G_FADD, G_FSUB, G_FMUL, G_FDIV, G_FREM, G_FSQRT, G_FMA and the operand of G_FCMP in a denormal mode (Phase 2.9, D).
 
 LangRef.md, "denormal_fpenv": an operation reads a subnormal operand as a zero, and it can flush a subnormal result. The flush of
 a result is a permission, so it is a choice (`Flush.output`). The pin has no text that says if each instruction in the expansion of

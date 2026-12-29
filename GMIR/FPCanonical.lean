@@ -14,6 +14,33 @@ private theorem quietFields {f : FPFormat} (hf : f ∈ FPFormat.all) {s p : Nat}
     simp [FPFormat.nan, FPFormat.encode, FPFormat.isNaN, FPFormat.exponent, FPFormat.fraction,
       FPFormat.payload, FPFormat.top, FPFormat.half, FPFormat.bfloat, FPFormat.single, FPFormat.double] at * <;> omega
 
+/-- With IEEE denormals, only the last choice controls the sign of an
+    observed canonicalization. Earlier observations retain their own choices. -/
+theorem canonSite_last {f : FPFormat} (hf : f ∈ FPFormat.all) (env : FPEnv)
+    (n m : Nat) (x : Value f.width) :
+    siteValue f.width (canonRun env f) n (siteValue f.width (canonRun env f) m x) =
+      siteValue f.width (canonRun env f) n x := by
+  cases x with
+  | poison => rfl
+  | val v =>
+    simp only [siteValue, BitVec.toNat_ofNat]
+    by_cases nan : f.isNaN v.toNat = true
+    · cases h : env.canonical f with
+      | some sp =>
+        obtain ⟨s, p⟩ := sp
+        have ⟨lt, hn, _⟩ := quietFields hf (Nat.mod_lt s (by decide)) (Nat.mod_lt p (Nat.pow_pos (by decide)))
+        simp only [canonRun, nan, ite_true, h, Nat.mod_eq_of_lt lt, hn]
+      | none =>
+        have hp : f.payload v.toNat < 2 ^ (f.frac - 1) := Nat.mod_lt _ (Nat.pow_pos (by decide))
+        have ⟨lt, hn, payload⟩ := quietFields hf (Nat.mod_lt m (by decide)) hp
+        simp only [canonRun, nan, ite_true, h, Nat.mod_eq_of_lt lt, hn, payload]
+    · simp only [canonRun, ite_eq_right nan, Nat.mod_eq_of_lt v.isLt]
+
+theorem canonSite_number {f : FPFormat} {x : BitVec f.width} (h : f.isNaN x.toNat = false)
+    (env : FPEnv) (n : Nat) :
+    siteValue f.width (canonRun env f) n (.val x) = Value.val x := by
+  simp [siteValue, canonRun, h]
+
 private theorem canonZero {f : FPFormat} (hf : f ∈ FPFormat.all) (env : FPEnv) (i o m : Flush) (x n : Nat) :
     canonIn env i o f (m.zero f x % 2 ^ f.width) n = m.zero f x := by
   have signs : f.sign x = 0 ∨ f.sign x = 1 := by unfold FPFormat.sign; omega

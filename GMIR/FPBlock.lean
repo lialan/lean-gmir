@@ -43,13 +43,16 @@ theorem related_seen {to tn : Regs} : ∀ {os : List (Nat × Nat)}, (∀ o ∈ o
   | _ :: _, h => ⟨⟨rfl, rfl, h _ (.head _)⟩, related_seen fun o m => h o (.tail _ m)⟩
 
 /-- Both functions start from one register file `s`. The old function can have undefined behavior there. -/
-theorem refines_of_entry {tag : String} {obs : List (Nat × Nat)} {A B : List FPInst}
+theorem refines_of_entry_on {P : Regs → Prop} {tag : String} {obs : List (Nat × Nat)} {A B : List FPInst}
     {da : A.all FPInst.direct = true} {db : B.all FPInst.direct = true}
-    (H : ∀ env (s : Regs) (ns : List Nat), ∃ ms, fpRun env A ms s = none ∨ ∃ to tn, fpRun env A ms s = some to ∧
+    (H : ∀ env (s : Regs), P s → ∀ ns : List Nat, ∃ ms, fpRun env A ms s = none ∨ ∃ to tn, fpRun env A ms s = some to ∧
       fpRun env B ns s = some tn ∧ ∀ o ∈ obs, GMIR.Refines (to o.1 o.2) (tn o.1 o.2)) :
-    (oneBlock tag obs A da).Refines (oneBlock tag obs B db) := by
-  intro env
-  refine ChoiceProgram.refines_of_steps (fun c c' => c' = c) (fun _ => rfl) fun {c c'} e u r' st => ?_
+    (oneBlock tag obs A da).RefinesOn (oneBlock tag obs B db) P := by
+  intro env z hz
+  refine ChoiceProgram.refines_of_steps (old := (oneBlock tag obs A da).at env)
+    (new := (oneBlock tag obs B db).at env) (io := fun _ => Program.init z) (inw := fun _ => Program.init z)
+    (fun c c' => c' = c ∧ P c'.regs) (fun _ => ⟨rfl, hz⟩) ?_ z trivial
+  rintro c c' ⟨e, hp⟩ u r' st
   subst e
   rcases st with ⟨g, _⟩ | ⟨b, m, g, run, rfl⟩
   · refine absurd (.inl ⟨?_, rfl⟩) u
@@ -62,11 +65,18 @@ theorem refines_of_entry {tag : String} {obs : List (Nat × Nat)} {A B : List FP
       rw [h] at g
       cases g
       obtain ⟨ns, e⟩ := (runs_fpRun (env := env) (A := B)).1 run
-      obtain ⟨ms, bad | ⟨to, tn, ra, rb, ok⟩⟩ := H env c'.regs ns
+      obtain ⟨ms, bad | ⟨to, tn, ra, rb, ok⟩⟩ := H env c'.regs hp ns
       · exact absurd (.inr ⟨_, none, by rw [h]; rfl, (runs_fpRun (env := env) (A := A)).2 ⟨ms, bad⟩, rfl⟩) u
       · refine ⟨_, .inr ⟨_, some to, by rw [h]; rfl, (runs_fpRun (env := env) (A := A)).2 ⟨ms, ra⟩, rfl⟩, ?_⟩
         rw [← e, rb]
         exact ⟨_, rfl, rfl, related_seen ok⟩
+
+theorem refines_of_entry {tag : String} {obs : List (Nat × Nat)} {A B : List FPInst}
+    {da : A.all FPInst.direct = true} {db : B.all FPInst.direct = true}
+    (H : ∀ env (s : Regs) (ns : List Nat), ∃ ms, fpRun env A ms s = none ∨ ∃ to tn, fpRun env A ms s = some to ∧
+      fpRun env B ns s = some tn ∧ ∀ o ∈ obs, GMIR.Refines (to o.1 o.2) (tn o.1 o.2)) :
+    (oneBlock tag obs A da).Refines (oneBlock tag obs B db) := by
+  exact refines_of_entry_on (P := fun _ => True) fun env s _ => H env s
 
 theorem seen_related {to tn : Regs} : ∀ {os : List (Nat × Nat)},
     SeenAll (os.map fun (w, r) => ⟨w, r, to w r⟩) (os.map fun (w, r) => ⟨w, r, tn w r⟩) →

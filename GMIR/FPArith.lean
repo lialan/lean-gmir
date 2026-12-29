@@ -1,7 +1,7 @@
 import GMIR.FPExact
 
 /-!
-G_FADD, G_FSUB, G_FMUL, G_FDIV and G_FSQRT (Phase 2.9, B2, 29B05 to 29B09).
+G_FADD, G_FSUB, G_FMUL, G_FDIV, G_FREM and G_FSQRT (Phase 2.9, B2, 29B05 to 29B09).
 
 Model pin: LLVM 37a1706d0eac1774701a0a44d9fb4fa542f56fde, LangRef.md: "Floating-Point
 Environment" (round to nearest even, subnormals preserved), "Behavior of Floating-Point
@@ -236,13 +236,13 @@ theorem rootProxy_order (n c : Nat) :
 /-! ## Operations -/
 
 inductive FPArithOp where
-  | add | sub | mul | div
+  | add | sub | mul | div | rem
   deriving DecidableEq, Repr
 
 def FPArithOp.name : FPArithOp → String
-  | .add => "add" | .sub => "sub" | .mul => "mul" | .div => "div"
+  | .add => "add" | .sub => "sub" | .mul => "mul" | .div => "div" | .rem => "rem"
 def FPArithOp.key : FPArithOp → String
-  | .add => "G_FADD" | .sub => "G_FSUB" | .mul => "G_FMUL" | .div => "G_FDIV"
+  | .add => "G_FADD" | .sub => "G_FSUB" | .mul => "G_FMUL" | .div => "G_FDIV" | .rem => "G_FREM"
 
 namespace FPFormat
 variable (f : FPFormat)
@@ -271,6 +271,12 @@ def arith (op : FPArithOp) (x y : Nat) : Option Nat :=
     else if f.isInf x || f.isZero y then some (f.inf s)
     else if f.isInf y then some (f.zero s)
     else some (f.roundSign s (f.units x * f.one) (f.units y))
+  | .rem =>
+    -- Truncate the quotient toward zero. In common subnormal units the
+    -- magnitudes are integers and even an exact zero keeps the dividend sign.
+    if f.isInf x || f.isZero y then none
+    else if f.isInf y then some x
+    else some (f.roundSign (f.sign x) (f.units x % f.units y) 1)
 
 /-- The square root of a value that is not a NaN. The root of -0 is -0. The magnitude in units is the root
     of `units x * one`. The factor 4 gives half units, because a limit between two results can be one. -/
@@ -287,7 +293,7 @@ end FPFormat
 
 def arithKey (op : FPArithOp) (f : FPFormat) : String := op.key ++ ":" ++ f.name
 
-/-- G_FADD, G_FSUB, G_FMUL and G_FDIV. -/
+/-- G_FADD, G_FSUB, G_FMUL, G_FDIV and G_FREM. -/
 def arithRun (env : FPEnv) (op : FPArithOp) (f : FPFormat) (x y n : Nat) : Nat :=
   match if f.isNaN x || f.isNaN y then none else f.arith op x y with
   | some r => r
@@ -470,6 +476,18 @@ theorem mul_values :
     FPFormat.single.arith .mul 0x3f800001 0x3f800001 = some 0x3f800002 ∧
     FPFormat.single.arith .mul 0x7f7fffff 0x40000000 = some 0x7f800000 ∧
     FPFormat.double.arith .mul 1 0x3fe0000000000000 = some 0 := by decide +kernel
+
+/-- Remainders preserve the dividend sign even for zero and subnormal results. -/
+theorem rem_values :
+    FPFormat.half.arith .rem 0x4780 0x4000 = some 0x3e00 ∧
+    FPFormat.half.arith .rem 0xc780 0xc000 = some 0xbe00 ∧
+    FPFormat.half.arith .rem 0xc400 0x4000 = some 0x8000 ∧
+    FPFormat.half.arith .rem 0x8003 2 = some 0x8001 ∧
+    FPFormat.half.arith .rem 0x8000 0x7c00 = some 0x8000 ∧
+    FPFormat.half.arith .rem 0x7c00 0x4000 = none ∧
+    FPFormat.half.arith .rem 0x4000 0x8000 = none ∧
+    FPFormat.single.arith .rem 0x40b00000 0xc0000000 = some 0x3fc00000 ∧
+    FPFormat.double.arith .rem 0x7fefffffffffffff 1 = some 0 := by decide +kernel
 
 /-- A division by zero gives an infinity. 0/0 and inf/inf are invalid. 1/3 is rounded. -/
 theorem div_values :

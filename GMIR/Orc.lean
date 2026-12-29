@@ -77,9 +77,27 @@ theorem orcKnown32 (z o x : BitVec 32) (i : Fin 4)
   rw [narrowByte, narrowByte, ← extendByte x i]
   exact orcKnown64 (z.setWidth 64) (o.setWidth 64) (x.setWidth 64) ⟨i.val, by omega⟩ input
 
+/-- Widening the operand cannot affect any complete low byte, even on poison. -/
+theorem orcTrunc (x : Value 64) :
+    orcVal (resizeVal false x : Value 32) = resizeVal false (orcVal x) := by
+  cases x with
+  | poison => rfl
+  | val v =>
+    change Value.val (orcWord (v.setWidth 32)) = Value.val ((orcWord v).setWidth 32)
+    congr 1
+    apply BitVec.eq_of_getLsbD_eq
+    intro i hi
+    rw [Transfer.orcBit _ i hi, BitVec.getLsbD_setWidth, Transfer.orcBit _ i (by omega),
+      decide_eq_true hi, Bool.true_and]
+    have h : (v.setWidth 32).extractLsb' (i / 8 * 8) 8 = v.extractLsb' (i / 8 * 8) 8 := by
+      apply BitVec.eq_of_getLsbD_eq
+      intro j hj
+      simp [hj, show i / 8 * 8 + j < 32 by omega]
+    rw [h]
+
 open Lean in
 run_cmd do
-  for lemmaName in [``orcKnown32, ``orcKnown64] do
+  for lemmaName in [``orcKnown32, ``orcKnown64, ``orcTrunc] do
     for ax in ← collectAxioms lemmaName do
       unless [``propext, ``Classical.choice, ``Quot.sound].contains ax do
         throwError "untrusted axiom {ax}"

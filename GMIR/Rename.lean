@@ -65,6 +65,7 @@ theorem Expr.traps_subst (σ : Sym) (inputs : ∀ w i, ∃ j, σ w i = .input j)
     exact Expr.traps_subst σ inputs e a
   | _, .division _ _ _ _ _ | _, .fix .. | _, .field .. => by simp only [Expr.subst, Expr.traps, Expr.eval_subst]
   | _, .lit _ | _, .within .. | _, .bin .. | _, .mulLow .. | _, .maskedField .. | _, .classMask ..
+  | _, .frexpMant .. | _, .frexpExp .. | _, .ldexp ..
   | _, .fraction .. | _, .exponent .. | _, .scaledNibble .. | _, .orc .. | _, .rotateBy ..
   | _, .shlSat .. | _, .cmp3 .. | _, .shl .. | _, .lshr .. | _, .ashr .. | _, .fpSign ..
   | _, .copySign .. | _, .fpClass .. | _, .truth .. | _, .fcmp .. | _, .fpResize .. | _, .fromFPSat ..

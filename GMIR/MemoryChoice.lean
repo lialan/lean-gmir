@@ -78,6 +78,7 @@ theorem Expr.dead_sound {look : Nat → Nat → Bool} {s : Regs} (h : ∀ w q, l
     show choose (c.eval s.env) (x.eval s.env) (y.eval s.env) = .poison
     rw [Expr.dead_sound h c k]; rfl
   | _, .lit _, k | _, .requireBit _ _, k | _, .within _ _ _ _, k | _, .mulLow _ _ _ _ _, k | _, .maskedField _ _ _ _ _, k
+  | _, .frexpMant .., k | _, .frexpExp .., k | _, .ldexp .., k
   | _, .classMask _ _ _, k | _, .fraction _ _, k | _, .exponent _ _, k | _, .scaledNibble _ _, k | _, .orc _, k
   | _, .division _ _ _ _ _, k | _, .rotateBy _ _ _, k | _, .shlSat _ _ _, k | _, .cmp3 _ _ _, k | _, .fpSign _ _, k
   | _, .copySign _ _, k | _, .fpClass _ _, k | _, .fcmp _ _ _, k | _, .fpResize _, k | _, .fromFPSat _ _, k

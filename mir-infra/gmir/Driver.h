@@ -1,0 +1,61 @@
+#pragma once
+#include "Binding.h"
+#include <filesystem>
+namespace llvm {
+class APInt;
+} // namespace llvm
+namespace mir {
+namespace fs = std::filesystem;
+using Strings = std::vector<std::string>;
+struct OfflineInput {
+  std::string Build, Hashes[2], LogHash, Log, Pass;
+  unsigned Occurrence = 0;
+  bool NewPM = false;
+};
+std::vector<OfflineInput> offlineInputs(StringRef Manifest,
+                                        const fs::path &Dir);
+struct Options {
+  fs::path bin, root, out, tmp, source, other;
+  fs::path Delta, BaseLLC, HeadLLC, TranslationSource, PRTools;
+  unsigned PR = 0;
+  std::string Comparison, SourceStop, Stop;
+  A Completed[2];
+  bool FileDiff = false;
+  std::string command, run, pass;
+  std::string Profile = "auto";
+  Strings sources;
+  OfflineInput Offline;
+  static constexpr unsigned MaxLeanSeconds = 90;
+  unsigned LeanSeconds = MaxLeanSeconds;
+  bool Total = false;
+  bool forward = false, replay = false, diffOnly = false, strict = false;
+};
+std::string hexBits(const APInt &Bits);
+[[noreturn]] void unsupportedRewrite(StringRef Reason);
+A findRewriteWitness(const Options &Opt, const O &Dag);
+O inspectRewrite(const Options &Opt, const O &Binding, StringRef Inputs);
+O bindRewrite(const Options &Opt, StringRef Text, bool Reverse = false);
+O translationRules(const Options &Opt, StringRef IR, StringRef Dump,
+                   StringRef &Error);
+int analyzeTracking(const Options &Opt, ArrayRef<char *> Args);
+void save(fs::path path, StringRef text);
+int execute(Strings args, fs::path output, fs::path input = {},
+            unsigned timeout = 180);
+Strings commands(StringRef Text, unsigned *RunCount = nullptr);
+bool hasIRTarget(StringRef Text);
+std::string preparePassRun(Options &Job, bool MIR, StringRef Data);
+std::string selectCombinerRules(StringRef Pass, bool File, StringRef Key,
+                                StringRef Names, Strings &Args);
+std::string parseCompilerArguments(StringRef Run, StringRef Pass, bool File,
+                                   Strings &Args);
+int runCommand(const Strings &Args, fs::path Output, fs::path Input,
+               unsigned Timeout, fs::path Log, std::string &Error);
+StringRef parseExpectation(StringRef Run, Strings &Args, Strings &Prefixes,
+                           bool *Selects = nullptr);
+Strings prepareExpectation(const Options &Opt, StringRef Run,
+                           Strings &FileCheckArgs);
+V prepareComparison(const Options &Opt, const O *Saved,
+                    std::vector<Options> &Jobs, StringRef Main = {});
+V request(const Options &opt);
+Run capture(const Options &opt, const O &req);
+} // namespace mir

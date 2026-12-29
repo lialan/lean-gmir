@@ -19,8 +19,23 @@ under the assumption `pre zero(%y)`. The JSON field `output` points to a
 directory with `report.json`, the inputs and any proof certificates.
 
 Try `gmir verify examples/weak.mir`. It leaves the lowest bit of `y`
-unconstrained. Lean refutes the rewrite with `x = y = 1`. The original
-returns `0` and the replacement returns `1`.
+unconstrained. For example, with `x = 0` and `y = 1`, the original
+returns `1` and the replacement returns `0`.
+
+## LLVM Machine IR workflows
+
+All `gmir` commands use the **C++ backend by default**. The
+[installation steps](docs/install.md) build the pinned LLVM tools.
+Set `GMIR_MIR_ENGINE=paired` to use Python for a command, including
+replay of Python evidence. Neither driver falls back to the other.
+
+```sh
+gmir verify examples/xor.mir
+GMIR_MIR_ENGINE=paired gmir verify examples/xor.mir
+```
+
+The standalone comparator and structural replay run without Python or Lean.
+The native and legacy evidence formats and semantic coverage differ.
 
 ## Equivalence and refinement
 

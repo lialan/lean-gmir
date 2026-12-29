@@ -1,0 +1,1285 @@
+#include "Control.h"
+#include "llvm/ADT/SmallSet.h"
+#include "llvm/ADT/StringExtras.h"
+#include "llvm/CodeGen/MachineMemOperand.h"
+namespace mir {
+// A second lowering retains all instruction boundaries and physical writes.
+// Do not read the expression DAG here. Lean checks that executing this code
+// returns the result of the DAG, via definitional equality on both sides.
+V program(const Graph &g, const std::map<std::string, unsigned> &entry,
+          StringRef Exit, bool Mixed, bool PickAddress, bool FP,
+          unsigned VolatilePrefix, bool SharePicks) {
+  constexpr unsigned first = 1 << 20;
+  std::map<unsigned, unsigned> width, reg;
+  std::map<unsigned, unsigned> PointerSpaces;
+  std::map<unsigned, V> literals;
+  std::set<unsigned> UsedPicks, BFloatRegisters, Implicit;
+  std::map<unsigned, IntegerShape> Shapes;
+  for (auto &v : array(g.facts, "vregs")) {
+    auto &o = obj(v);
+    auto Type = str(o, "llt");
+    if (Type == "bf16" || StringRef(Type).ends_with(" x bf16>"))
+      BFloatRegisters.insert(num(o, "vreg"));
+    const auto *Ptr = o.getObject("pointer");
+    if (Ptr)
+      PointerSpaces.emplace(num(o, "vreg"), num(*Ptr, "addressSpace"));
+    unsigned PtrWidth = Ptr ? num(*Ptr, "width") : pointerWidth(Type);
+    unsigned Count = Ptr && Ptr->get("lanes") ? num(*Ptr, "lanes") : 1;
+    auto Shape =
+        PtrWidth ? IntegerShape{Count, PtrWidth} : integerShape(Type, 1024);
+    require(Shape.Width, "register width");
+    Shapes.emplace(num(o, "vreg"), Shape);
+    width.emplace(num(o, "vreg"), Shape.Width);
+  }
+  A insts, observations;
+  A Loads, Store;
+  unsigned NextLoad = first + 512;
+  std::map<unsigned, V> Addresses;
+  std::string names;
+  std::map<std::string, unsigned> Writes;
+  unsigned End = g.executableEnd();
+  require(End, "missing executable instruction");
+  const auto &Last = g.nodes[End - 1];
+  for (unsigned i = 0; i < g.nodes.size(); i++) {
+    // The COPYs bind the continuation inputs after the shared prefix.
+    if ((i < VolatilePrefix && g.nodes[i].op != "COPY") || isDebugValue(g, i))
+      continue;
+    auto &mi = g.mi(i);
+    bool Nop = g.nodes[i].op == "S_NOP" && i + 1 == End;
+    if (flag(mi, "return") || Nop) {
+      if (g.nodes[i].op == "RET_ReallyLR") {
+        const auto &Args = array(mi, "operands");
+        if (Args.size() == 1) {
+          auto Reg = str(obj(Args.front()), "phys");
+          if (!Writes.count(Reg)) {
+            names += "," + Reg;
+            auto Word = Writes.find("W" + Reg.substr(1));
+            if (Reg[0] == 'X' && Word != Writes.end()) {
+              unsigned Loc = first + entry.size() + observations.size();
+              insts.push_back(
+                  A{i, 64, Loc, "G_ZEXT", A{V(A{"read", 32, Word->second})}});
+              observations.push_back(A{64, Loc});
+            } else {
+              observations.push_back(
+                  A{aarch64Width(Reg), first + entry.at(Reg)});
+            }
+          }
+        }
+      }
+      if ((g.nodes[i].op == "S_ENDPGM" || Nop) && observations.empty()) {
+        // Copy each virtual value into a distinct observation register.
+        // Observation locations are disjoint from both SSA and live-ins.
+        auto &args = array(mi, "operands");
+        for (unsigned j = 1; j < args.size(); j++) {
+          unsigned Src = num(obj(args[j]), "vreg");
+          auto Shape = Shapes.at(Src);
+          auto Name = "virtual" + std::to_string(j - 1);
+          if (PointerSpaces.count(Src))
+            Name += ".p" + std::to_string(PointerSpaces.at(Src));
+          for (unsigned K = 0; K < Shape.Count; ++K) {
+            unsigned Loc = first + 257 + observations.size();
+            if (!names.empty())
+              names += ",";
+            names += Shape.location(Name, K);
+            insts.push_back(A{i, Shape.Width, Loc, "COPY",
+                              A{V(A{"read", Shape.Width, reg.at(Src) + K})}});
+            observations.push_back(A{Shape.Width, Loc});
+          }
+        }
+      }
+      continue;
+    }
+    auto &ops = array(mi, "operands");
+    auto &d = obj(ops[0]);
+    if (FP && g.nodes[i].op == "IMPLICIT_DEF") {
+      Implicit.insert(num(d, "vreg"));
+      continue;
+    }
+    if (!Implicit.empty()) {
+      // A register without a value is read once per original instruction,
+      // even when G_FMAD expands into a multiply followed by an add.
+      SmallSet<unsigned, 4> Seen;
+      for (const auto &Arg : ops)
+        if (auto R = obj(Arg).getInteger("vreg"))
+          if (Implicit.count(*R) && Seen.insert(*R).second) {
+            reg[*R] = insts.size();
+            for (unsigned K = 0; K < Shapes.at(*R).Count; ++K)
+              insts.push_back(
+                  A{i, width.at(*R), insts.size(), "G_IMPLICIT_DEF", A{}});
+          }
+    }
+    // The volatile transaction consumes this choice before the FP block.
+    // The pointer has no other uses in the continuation.
+    if (PickAddress && !i) {
+      Addresses.emplace(num(d, "vreg"), "pick64");
+      continue;
+    }
+    // Move accesses across nontrapping pure instructions only when all
+    // operands come from entry registers. Record the exact store position
+    // among the reads, even when their address registers differ.
+    if (g.nodes[i].op == "COPY" && d.get("vreg") && obj(ops[1]).get("phys") &&
+        Shapes.at(num(d, "vreg")).Count == 1)
+      Addresses.emplace(num(d, "vreg"),
+                        first + entry.at(str(obj(ops[1]), "phys")));
+    if (g.nodes[i].op == "G_MERGE_VALUES" && ops.size() == 3) {
+      unsigned Lo = num(obj(ops[1]), "vreg"), Hi = num(obj(ops[2]), "vreg");
+      if (Addresses.count(Lo) && Addresses.count(Hi))
+        Addresses.emplace(num(d, "vreg"),
+                          A{Addresses.at(Lo), Addresses.at(Hi)});
+    }
+    if (isPlainLoad(g.nodes[i].op)) {
+      unsigned Dst = num(d, "vreg"), Ptr = num(obj(ops[1]), "vreg");
+      const auto &Mem = obj(array(mi, "memory")[0]);
+      auto Type = integerShape(str(Mem, "llt"));
+      unsigned Bytes;
+      require(!StringRef(str(Mem, "bytes")).getAsInteger(10, Bytes),
+              "load size");
+      unsigned LaneBits = Bytes * 8 / Type.Count;
+      A Load{i,
+             Addresses.at(Ptr),
+             NextLoad,
+             LaneBits,
+             Type.Count,
+             str(Mem, "align"),
+             num(Mem, "addressSpace"),
+             width.at(Ptr)};
+      if (num(Mem, "flags") & MachineMemOperand::MOVolatile)
+        Load.push_back("volatile");
+      Loads.push_back(std::move(Load));
+      unsigned Raw = NextLoad;
+      NextLoad += Type.Count;
+      if (LaneBits != Type.Width) {
+        // Preserve poison from nonzero padding even for an unextended load.
+        unsigned Check = insts.size();
+        insts.push_back(A{i, LaneBits, Check,
+                          "G_ASSERT_ZEXT:" + std::to_string(Type.Width),
+                          A{V(A{"read", LaneBits, Raw})}});
+        Raw = insts.size();
+        insts.push_back(
+            A{i, Type.Width, Raw, "G_TRUNC", A{V(A{"read", LaneBits, Check})}});
+      }
+      if (Type.Width == width.at(Dst)) {
+        reg.emplace(Dst, Raw);
+        continue;
+      }
+      reg.emplace(Dst, insts.size());
+      const auto *Op = g.nodes[i].op == "G_LOAD"       ? "G_ANYEXT"
+                       : g.nodes[i].op == "G_SEXTLOAD" ? "G_SEXT"
+                                                       : "G_ZEXT";
+      for (unsigned K = 0; K < Type.Count; ++K)
+        insts.push_back(A{i, width.at(Dst), insts.size(), Op,
+                          A{V(A{"read", Type.Width, Raw + K})}});
+      continue;
+    }
+    if (g.nodes[i].op == "G_STORE") {
+      unsigned v = num(d, "vreg"), p = num(obj(ops[1]), "vreg");
+      if (Mixed) {
+        const auto &Mem = obj(array(mi, "memory")[0]);
+        Store = A{i,
+                  Addresses.at(p),
+                  Addresses.at(v),
+                  width.at(v),
+                  Loads.size(),
+                  str(Mem, "align"),
+                  num(Mem, "addressSpace"),
+                  width.at(p)};
+        continue;
+      }
+      const auto &Mem = obj(array(mi, "memory")[0]);
+      unsigned Bits = integerShape(str(Mem, "llt")).Width;
+      unsigned Bytes;
+      require(!StringRef(str(Mem, "bytes")).getAsInteger(10, Bytes),
+              "store size");
+      unsigned Payload = reg.at(v);
+      auto Count = Shapes.at(v).Count;
+      if (Count > 1) {
+        // Each lane occupies its own register, starting at Payload.
+        insts.push_back(A{i, Bytes * 8, Payload, "G_STORE", reg.at(p),
+                          str(Mem, "align"), num(Mem, "addressSpace"), Count});
+        continue;
+      }
+      auto Convert = [&](StringRef Op, unsigned From, unsigned To) {
+        unsigned Dst = insts.size();
+        insts.push_back(A{i, To, Dst, Op, A{V(A{"read", From, Payload})}});
+        Payload = Dst;
+      };
+      if (width.at(v) > Bits)
+        Convert("G_TRUNC", width.at(v), Bits);
+      if (Bytes * 8 > Bits)
+        Convert("G_ZEXT", Bits, Bytes * 8);
+      insts.push_back(A{i, Bytes * 8, Payload, "G_STORE", reg.at(p),
+                        str(Mem, "align"), num(Mem, "addressSpace")});
+      continue;
+    }
+    if (isOverflowPair(g.nodes[i].op) || isDivRem(g.nodes[i].op) ||
+        g.nodes[i].op == "G_FFREXP") {
+      // Keep each result in its own contiguous lane range. Both projections
+      // read the original operands, including the incoming carry or borrow.
+      std::optional<unsigned> Carry;
+      if (ops.size() == 5) {
+        unsigned Src = num(obj(ops[4]), "vreg");
+        if (width.at(Src) == 32) {
+          Carry = insts.size();
+          insts.push_back(
+              A{i, 1, *Carry, "G_TRUNC", A{V(A{"read", 32, reg.at(Src)})}});
+        }
+      }
+      for (unsigned Slot : {0u, 1u}) {
+        unsigned Result = num(obj(ops[Slot]), "vreg");
+        auto Shape = Shapes.at(Result);
+        bool WideFlag =
+            Slot && Shape.Width != 1 && isOverflowPair(g.nodes[i].op);
+        unsigned Base = insts.size();
+        reg.emplace(Result, Base + (WideFlag ? Shape.Count : 0));
+        for (unsigned K = 0; K < Shape.Count; ++K) {
+          A Args;
+          for (unsigned J = 2; J < ops.size(); ++J) {
+            unsigned Src = num(obj(ops[J]), "vreg");
+            if (J == 4 && Carry)
+              Args.push_back(A{"read", 1, *Carry});
+            else
+              Args.push_back(A{"read", width.at(Src), reg.at(Src) + K});
+          }
+          A MI{i,
+               WideFlag ? 1u : Shape.Width,
+               insts.size(),
+               g.nodes[i].op,
+               std::move(Args),
+               Slot};
+          if (g.nodes[i].op == "G_FFREXP" && !Slot)
+            MI.push_back(width.at(num(obj(ops[1]), "vreg")));
+          insts.push_back(std::move(MI));
+        }
+        // Keep the flag lanes contiguous after extending every bit.
+        if (WideFlag)
+          for (unsigned K = 0; K < Shape.Count; ++K)
+            insts.push_back(A{i, Shape.Width, insts.size(),
+                              Shape.Count == 1 ? "G_ZEXT" : "G_SEXT",
+                              A{V(A{"read", 1, Base + K})}});
+      }
+      continue;
+    }
+    if (g.nodes[i].op == "G_UNMERGE_VALUES") {
+      unsigned Src = num(obj(ops.back()), "vreg");
+      for (unsigned Slot = 0; Slot + 1 < ops.size(); ++Slot) {
+        unsigned Result = num(obj(ops[Slot]), "vreg");
+        auto Shape = Shapes.at(Result);
+        reg.emplace(Result, insts.size());
+        if (Shapes.at(Src).Count == 1 || width.at(Src) > Shape.Width) {
+          // Split each lane independently, low word first.
+          unsigned Words = width.at(Src) / Shape.Width;
+          unsigned Lane = reg.at(Src) + Slot / Words;
+          insts.push_back(A{i, Shape.Width, insts.size(), "G_UNMERGE_VALUES",
+                            A{V(A{"read", width.at(Src), Lane})},
+                            Slot % Words});
+          continue;
+        }
+        unsigned Base = reg.at(Src) + Slot * Shape.Count;
+        for (unsigned K = 0; K < Shape.Count; ++K)
+          insts.push_back(A{i, Shape.Width, insts.size(), "COPY",
+                            A{V(A{"read", Shape.Width, Base + K})}});
+      }
+      continue;
+    }
+    if (g.nodes[i].op == "G_CONCAT_VECTORS") {
+      reg.emplace(num(d, "vreg"), insts.size());
+      for (unsigned J = 1; J < ops.size(); ++J) {
+        unsigned Src = num(obj(ops[J]), "vreg");
+        auto Shape = Shapes.at(Src);
+        for (unsigned K = 0; K < Shape.Count; ++K)
+          insts.push_back(A{i, Shape.Width, insts.size(), "COPY",
+                            A{V(A{"read", Shape.Width, reg.at(Src) + K})}});
+      }
+      continue;
+    }
+    // A vector occupies consecutive locations. Each lane keeps its own
+    // poison, including when only a single element overflows.
+    bool Output = d.get("phys") != nullptr;
+    auto Reg = num(Output ? obj(ops[1]) : d, "vreg");
+    auto Shape = Shapes.at(Reg);
+    if (g.nodes[i].op == "G_PTRMASK") {
+      unsigned Ptr = num(obj(ops[1]), "vreg"), Mask = num(obj(ops[2]), "vreg");
+      unsigned W = Shape.Width, M = width.at(Mask);
+      unsigned Bits = reg.at(Mask);
+      if (M != W) {
+        Bits = insts.size();
+        insts.push_back(A{i, W, Bits, M < W ? "G_ZEXT" : "G_TRUNC",
+                          A{V(A{"read", M, reg.at(Mask)})}});
+      }
+      reg.emplace(Reg, insts.size());
+      insts.push_back(A{i, W, insts.size(), "G_AND",
+                        A{A{"read", W, reg.at(Ptr)}, A{"read", W, Bits}}});
+      continue;
+    }
+    if (isNEONPermutation(g.nodes[i].op)) {
+      StringRef Op = g.nodes[i].op;
+      reg.emplace(Reg, insts.size());
+      auto CopyLane = [&](unsigned Operand, unsigned Lane) {
+        unsigned Src = reg.at(num(obj(ops[Operand]), "vreg"));
+        insts.push_back(A{i, Shape.Width, insts.size(), "COPY",
+                          A{V(A{"read", Shape.Width, Src + Lane})}});
+      };
+      unsigned Part = Op.ends_with("2");
+      if (Op.starts_with("G_REV")) {
+        unsigned Group = (Op == "G_REV32" ? 32 : 64) / Shape.Width;
+        for (unsigned Base = 0; Base < Shape.Count; Base += Group)
+          for (unsigned K = Group; K; --K)
+            CopyLane(1, Base + K - 1);
+      } else if (Op.starts_with("G_UZP")) {
+        for (unsigned Operand : {1u, 2u})
+          for (unsigned K = Part; K < Shape.Count; K += 2)
+            CopyLane(Operand, K);
+      } else {
+        unsigned Half = Shape.Count / 2;
+        for (unsigned K = 0; K < Half; ++K) {
+          unsigned Lane =
+              Op.starts_with("G_ZIP") ? Part * Half + K : 2 * K + Part;
+          CopyLane(1, Lane);
+          CopyLane(2, Lane);
+        }
+      }
+      continue;
+    }
+    if (g.nodes[i].op == "G_EXT" ||
+        StringRef(g.nodes[i].op).starts_with("G_DUPLANE")) {
+      unsigned Control = reg.at(num(obj(ops.back()), "vreg"));
+      unsigned Index;
+      require(
+          !arr(literals.at(Control))[2].getAsString()->getAsInteger(16, Index),
+          "AArch64 shuffle control");
+      reg.emplace(Reg, insts.size());
+      for (unsigned K = 0; K < Shape.Count; ++K) {
+        unsigned Operand = 1, Lane = Index;
+        if (g.nodes[i].op == "G_EXT") {
+          unsigned Bit = Index * 8 + K * Shape.Width;
+          Operand += Bit / (Shape.Count * Shape.Width);
+          Lane = Bit / Shape.Width % Shape.Count;
+        }
+        unsigned Src = reg.at(num(obj(ops[Operand]), "vreg"));
+        insts.push_back(A{i, Shape.Width, insts.size(), "COPY",
+                          A{V(A{"read", Shape.Width, Src + Lane})}});
+      }
+      continue;
+    }
+    if (g.nodes[i].op == "G_SHUFFLE_VECTOR") {
+      unsigned Left = num(obj(ops[1]), "vreg"),
+               Right = num(obj(ops[2]), "vreg");
+      unsigned N = Shapes.at(Left).Count, W = Shape.Width;
+      const auto &Mask = array(obj(ops[3]), "shuffleMask");
+      // Materialize the overshift before assigning contiguous lane locations.
+      unsigned Poison = insts.size();
+      if (llvm::any_of(Mask,
+                       [](const V &K) { return K.getAsInteger() == -1; })) {
+        insts.push_back(A{i, W, Poison, "G_CONSTANT", A{V(A{"lit", W, "0"})}});
+        insts.push_back(A{i, 32, Poison + 1, "G_CONSTANT",
+                          A{V(A{"lit", 32, utohexstr(W)})}});
+        insts.push_back(A{i, W, Poison + 2, "G_SHL",
+                          A{A{"read", W, Poison}, A{"read", 32, Poison + 1}}});
+      }
+      reg.emplace(Reg, insts.size());
+      for (const auto &Entry : Mask) {
+        auto K = *Entry.getAsInteger();
+        unsigned Loc =
+            K < 0 ? Poison + 2 : reg.at(K < N ? Left : Right) + K % N;
+        insts.push_back(A{i, W, insts.size(), "COPY", A{V(A{"read", W, Loc})}});
+      }
+      continue;
+    }
+    if (g.nodes[i].op == "G_EXTRACT" || g.nodes[i].op == "G_INSERT" ||
+        g.nodes[i].op == "G_EXTRACT_SUBVECTOR" ||
+        g.nodes[i].op == "G_INSERT_SUBVECTOR") {
+      unsigned Start;
+      require(!obj(ops.back()).getString("imm")->getAsInteger(10, Start),
+              "vector offset");
+      if (g.nodes[i].op == "G_EXTRACT" || g.nodes[i].op == "G_INSERT")
+        Start /= Shape.Width;
+      unsigned Base = reg.at(num(obj(ops[1]), "vreg"));
+      bool Insert = ops.size() == 4;
+      if (!Insert)
+        Base += Start;
+      reg.emplace(Reg, insts.size());
+      for (unsigned K = 0; K < Shape.Count; ++K) {
+        unsigned Loc = Base + K;
+        if (Insert && K >= Start) {
+          unsigned Part = num(obj(ops[2]), "vreg");
+          if (K - Start < Shapes.at(Part).Count)
+            Loc = reg.at(Part) + K - Start;
+        }
+        insts.push_back(A{i, Shape.Width, insts.size(), "COPY",
+                          A{V(A{"read", Shape.Width, Loc})}});
+      }
+      continue;
+    }
+    if (g.nodes[i].op == "G_INTTOPTR" || g.nodes[i].op == "G_PTRTOINT") {
+      unsigned Src = num(obj(ops[1]), "vreg"), W = width.at(Src);
+      const auto *Op = W == Shape.Width  ? "COPY"
+                       : W > Shape.Width ? "G_TRUNC"
+                                         : "G_ZEXT";
+      reg.emplace(Reg, insts.size());
+      for (unsigned K = 0; K < Shape.Count; ++K)
+        insts.push_back(A{i, Shape.Width, insts.size(), Op,
+                          A{V(A{"read", W, reg.at(Src) + K})}});
+      continue;
+    }
+    if (g.nodes[i].op == "G_UADDLP" || g.nodes[i].op == "G_SADDLP") {
+      // Widen every input first so the pair sums occupy consecutive locations.
+      unsigned Src = num(obj(ops[1]), "vreg"), Base = insts.size();
+      unsigned W = Shape.Width;
+      const auto *Extend = g.nodes[i].op == "G_UADDLP" ? "G_ZEXT" : "G_SEXT";
+      for (unsigned K = 0; K < Shapes.at(Src).Count; ++K)
+        insts.push_back(A{i, W, insts.size(), Extend,
+                          A{V(A{"read", width.at(Src), reg.at(Src) + K})}});
+      reg.emplace(Reg, insts.size());
+      for (unsigned K = Base; K < Base + Shapes.at(Src).Count; K += 2)
+        insts.push_back(A{i, W, insts.size(), "G_ADD",
+                          A{A{"read", W, K}, A{"read", W, K + 1}}});
+      continue;
+    }
+    if (g.nodes[i].op == "G_BITCAST") {
+      unsigned Src = num(obj(ops[1]), "vreg"), Base = reg.at(Src);
+      unsigned W = width.at(Src);
+      reg.emplace(Reg, insts.size());
+      for (unsigned K = 0; K < Shape.Count; ++K) {
+        unsigned Offset = K * Shape.Width;
+        unsigned First = Base + Offset / W;
+        if (W == Shape.Width) {
+          insts.push_back(
+              A{i, W, insts.size(), "COPY", A{V(A{"read", W, First})}});
+        } else if (W < Shape.Width) {
+          A Args;
+          for (unsigned J = 0; J < Shape.Width / W; ++J)
+            Args.push_back(A{"read", W, First + J});
+          insts.push_back(A{i, Shape.Width, insts.size(), "G_MERGE_VALUES",
+                            std::move(Args)});
+        } else {
+          insts.push_back(A{i, Shape.Width, insts.size(), "G_UNMERGE_VALUES",
+                            A{V(A{"read", W, First})},
+                            (Offset % W) / Shape.Width});
+        }
+      }
+      continue;
+    }
+    if (g.nodes[i].op == "G_EXTRACT_VECTOR_ELT" ||
+        g.nodes[i].op == "G_INSERT_VECTOR_ELT") {
+      unsigned Src = num(obj(ops[1]), "vreg"),
+               Index = num(obj(ops.back()), "vreg");
+      unsigned W = Shape.Width, IndexWidth = width.at(Index);
+      V Idx = A{"read", IndexWidth, reg.at(Index)};
+      auto Emit = [&](unsigned Bits, StringRef Op, A Args) -> V {
+        unsigned Loc = insts.size();
+        insts.push_back(A{i, Bits, Loc, Op.str(), std::move(Args)});
+        return A{"read", Bits, Loc};
+      };
+      auto Lit = [&](unsigned Bits, unsigned X) {
+        return Emit(Bits, "G_CONSTANT", A{V(A{"lit", Bits, utohexstr(X)})});
+      };
+      auto Zero = Lit(W, 0);
+      auto Amount = Lit(32, W);
+      auto Value = Emit(W, "G_SHL", A{Zero, Amount});
+      if (g.nodes[i].op == "G_INSERT_VECTOR_ELT") {
+        unsigned Elt = num(obj(ops[2]), "vreg");
+        V Element = A{"read", width.at(Elt), reg.at(Elt)};
+        if (width.at(Elt) > W)
+          Element = Emit(W, "G_TRUNC", A{Element});
+        auto Valid =
+            Emit(1, "G_ICMP:ult", A{Idx, Lit(IndexWidth, Shape.Count)});
+        A Results;
+        for (unsigned K = 0; K < Shape.Count; ++K) {
+          auto Test = Emit(1, "G_ICMP:eq", A{Idx, Lit(IndexWidth, K)});
+          auto Updated = Emit(W, "G_SELECT",
+                              A{Test, Element, A{"read", W, reg.at(Src) + K}});
+          Results.push_back(Emit(W, "G_SELECT", A{Valid, Updated, Value}));
+        }
+        // Keep the same consecutive layout as other vector definitions.
+        reg.emplace(Reg, insts.size());
+        for (auto &Lane : Results)
+          Emit(W, "COPY", A{Lane});
+        continue;
+      }
+      for (unsigned K = Shapes.at(Src).Count; K--;) {
+        auto Lane = Lit(IndexWidth, K);
+        auto Test = Emit(1, "G_ICMP:eq", A{Idx, Lane});
+        Value =
+            Emit(W, "G_SELECT", A{Test, A{"read", W, reg.at(Src) + K}, Value});
+      }
+      reg.emplace(Reg, insts.size() - 1);
+      continue;
+    }
+    // The narrower type selects the format for a conversion. Equal
+    // widths at an arithmetic site were checked by the binding.
+    bool Compare = g.nodes[i].op == "G_ICMP" || g.nodes[i].op == "G_FCMP";
+    auto NEONPred = neonFPredicate(g.nodes[i].op);
+    bool Immediate = g.nodes[i].op == "G_SEXT_INREG" ||
+                     g.nodes[i].op == "G_IS_FPCLASS" ||
+                     isAssertion(g.nodes[i].op);
+    // Keep both operands of an FP choice. The number-only specialization
+    // is justified separately for the restricted median profile.
+    auto Opcode = FP ? fpProgramOp(mi) : scalarOp(g, i);
+    if (NEONPred)
+      Opcode = "G_FCMP:" + std::to_string(*NEONPred);
+    auto Append = [&](unsigned Width, unsigned Dst, StringRef Op, A Args) {
+      A Inst{i, Width, Dst, Op.str(), std::move(Args)};
+      if (Op.starts_with("G_FCMP:") || Op.starts_with("G_IS_FPCLASS:") ||
+          Op.starts_with("G_FNEG!") || Op.starts_with("G_FABS!")) {
+        if (BFloatRegisters.count(num(obj(ops[Compare ? 2 : 1]), "vreg")))
+          Inst.push_back("bf16");
+      } else if ((Op == "G_FPEXT" || Op == "G_FPTRUNC" || Op == "G_FMA" ||
+                  Op == "G_FCANONICALIZE" || Op == "G_FSQRT" ||
+                  !fpRounding(Op).empty() || isIntToFP(Op.split('!').first) ||
+                  isFPToInt(Op) || !fpArithmetic(Op).empty() ||
+                  !fpExtreme(Op).empty()) &&
+                 (BFloatRegisters.count(Reg) ||
+                  BFloatRegisters.count(num(obj(ops[1]), "vreg"))))
+        Inst.push_back("bf16");
+      insts.push_back(std::move(Inst));
+    };
+    if (g.nodes[i].op == "G_FMAD") {
+      // fmad_steps gives two separately rounded sites. Keep each group
+      // contiguous and give every lane a fresh product register.
+      auto Read = [&](unsigned Operand, unsigned Lane) {
+        unsigned Src = num(obj(ops[Operand]), "vreg");
+        return A{"read", Shape.Width, reg.at(Src) + Lane};
+      };
+      unsigned First = insts.size();
+      for (unsigned K = 0; K < Shape.Count; ++K)
+        Append(Shape.Width, insts.size(), "G_FMUL", A{Read(1, K), Read(2, K)});
+      reg.emplace(Reg, insts.size());
+      for (unsigned K = 0; K < Shape.Count; ++K)
+        Append(Shape.Width, insts.size(), "G_FADD",
+               A{A{"read", Shape.Width, First + K}, Read(3, K)});
+      continue;
+    }
+    if (Shape.Count > 1) {
+      // AArch64 true lanes are all ones. AMDGPU FP programs use zero
+      // extension. Keep predicates and masks in separate contiguous groups.
+      bool WideMask =
+          NEONPred ||
+          (Compare && Shape.Width != 1 &&
+           (!FP || !g.facts.getObject("amdgpu") || g.nodes[i].op == "G_ICMP"));
+      // Define the conditions first to keep the selected lanes contiguous.
+      std::optional<unsigned> Conditions;
+      if (g.nodes[i].op == "G_SELECT") {
+        unsigned Cond = num(obj(ops[1]), "vreg");
+        unsigned Bits = width.at(Cond);
+        if (Bits != 1) {
+          unsigned Zero = insts.size();
+          Append(Bits, Zero, "G_CONSTANT", A{V(A{"lit", Bits, "0"})});
+          Conditions = insts.size();
+          for (unsigned K = 0; K < Shape.Count; ++K)
+            Append(1, insts.size(), "G_ICMP:ne",
+                   A{A{"read", Bits, reg.at(Cond) + K}, A{"read", Bits, Zero}});
+        }
+      }
+      if (!Output)
+        reg.emplace(Reg, insts.size());
+      else
+        Writes.emplace(str(d, "phys"),
+                       first + entry.size() + observations.size());
+      for (unsigned K = 0; K < Shape.Count; ++K) {
+        unsigned Dst = insts.size();
+        if (Output) {
+          auto Name = Shape.location(str(d, "phys"), K);
+          if (!names.empty())
+            names += ",";
+          names += Name;
+          Dst =
+              first + (entry.count(Name) ? entry.at(Name)
+                                         : entry.size() + observations.size());
+          observations.push_back(A{Shape.Width, Dst});
+        }
+        auto Op = Opcode;
+        bool Build = Op == "G_BUILD_VECTOR" || Op == "G_BUILD_VECTOR_TRUNC";
+        bool Splat = Op == "G_SPLAT_VECTOR";
+        unsigned Begin = Build ? 1 + K : Compare ? 2 : 1;
+        unsigned End = Build ? Begin + 1 : ops.size() - Immediate;
+        A Args;
+        for (unsigned J = Begin; J < End; ++J) {
+          auto &Arg = obj(ops[J]);
+          if (auto Phys = Arg.getString("phys")) {
+            auto Loc = first + entry.at(Shape.location(*Phys, K));
+            Args.push_back(A{"read", Shape.Width, Loc});
+          } else {
+            unsigned Src = num(Arg, "vreg");
+            unsigned Loc = reg.at(Src) + (Shapes.at(Src).Count == 1 ? 0 : K);
+            Args.push_back(A{"read", width.at(Src), Loc});
+          }
+        }
+        if (Conditions)
+          Args[0] = A{"read", 1, *Conditions + K};
+        // The per-use program lets each undef operand choose independently.
+        // The shared program keeps the COPY from the original definition.
+        if (!SharePicks && Op == "G_BUILD_VECTOR") {
+          unsigned Loc = integer(arr(Args[0])[2]);
+          if (Loc < insts.size() && arr(insts[Loc])[3] == "G_IMPLICIT_DEF" &&
+              !UsedPicks.insert(Loc).second) {
+            insts.push_back(A{i, Shape.Width, Dst, "G_IMPLICIT_DEF", A{}});
+            continue;
+          }
+        }
+        if (Build || Splat)
+          Op = integer(arr(Args[0])[1]) == Shape.Width ? "COPY" : "G_TRUNC";
+        Append(WideMask ? 1 : Shape.Width, Dst, Op, std::move(Args));
+      }
+      if (WideMask) {
+        unsigned First = reg.at(Reg);
+        reg.at(Reg) = insts.size();
+        for (unsigned K = 0; K < Shape.Count; ++K)
+          Append(Shape.Width, insts.size(), "G_SEXT",
+                 A{V(A{"read", 1, First + K})});
+      }
+      continue;
+    }
+    if (Opcode == "S_BFE_I32" || Opcode == "S_BFE_U32") {
+      // Decode the two hardware fields from the copied control word,
+      // independently of the expression projection.
+      unsigned Src = reg.at(num(obj(ops[1]), "vreg"));
+      unsigned Control = reg.at(num(obj(ops[2]), "vreg"));
+      unsigned Packed;
+      require(
+          !arr(literals.at(Control))[2].getAsString()->getAsInteger(16, Packed),
+          "scalar bitfield control");
+      reg.emplace(Reg, insts.size());
+      insts.push_back(
+          A{i, 32, insts.size(), Opcode == "S_BFE_I32" ? "G_SBFX" : "G_UBFX",
+            A{A{"read", 32, Src}, A{"lit", 32, utohexstr(Packed & 63)},
+              A{"lit", 32, utohexstr((Packed >> 16) & 127)}}});
+      continue;
+    }
+    if (Opcode == "G_FCONSTANT")
+      Opcode = "G_CONSTANT";
+    if (Opcode == "G_INTRINSIC") {
+      if (obj(ops[1]).getString("intrinsic") == "llvm.amdgcn.workitem.id.x") {
+        const auto &X = object(object(g.facts, "amdgpu"), "workitemX");
+        unsigned Input = first + entry.at(str(X, "reg"));
+        unsigned Temp = insts.size();
+        insts.push_back(A{i, 32, Temp, "COPY", A{V(A{"read", 32, Input})}});
+        reg.emplace(Reg, Temp + 1);
+        insts.push_back(
+            A{i, 32, Temp + 1, "G_AND",
+              A{A{"read", 32, Temp}, A{"lit", 32, utohexstr(num(X, "mask"))}}});
+        continue;
+      }
+      require(obj(ops[1]).getString("intrinsic") ==
+                  "llvm.amdgcn.groupstaticsize",
+              "unbound context read");
+      auto Bytes = num(object(g.facts, "amdgpu"), "ldsSize");
+      auto Temp = insts.size();
+      insts.push_back(
+          A{i, 32, Temp, "G_CONSTANT", A{V(A{"lit", 32, utohexstr(Bytes)})}});
+      reg.emplace(Reg, Temp + 1);
+      insts.push_back(A{i, 32, Temp + 1, "COPY", A{V(A{"read", 32, Temp})}});
+      continue;
+    }
+    if (g.nodes[i].op == "G_INTRINSIC_CONVERGENT") {
+      auto Src = num(obj(ops[2]), "vreg");
+      reg.emplace(Reg, insts.size());
+      insts.push_back(A{i, 32, insts.size(), str(obj(ops[1]), "intrinsic"),
+                        A{V(A{"read", 32, reg.at(Src)})}});
+      continue;
+    }
+    unsigned dst = 0, w = 0;
+    if (d.get("vreg")) {
+      unsigned v = num(d, "vreg");
+      dst = insts.size();
+      w = width.at(v);
+      reg.emplace(v, dst);
+    } else {
+      w = width.at(num(obj(ops[1]), "vreg"));
+      auto name = str(d, "phys");
+      auto [It, Inserted] = Writes.try_emplace(
+          name,
+          first + (entry.count(name) ? entry.at(name)
+                                     : entry.size() + observations.size()));
+      dst = It->second;
+      if (Inserted) {
+        if (!names.empty())
+          names += ",";
+        names += name;
+        observations.push_back(A{w, dst});
+      }
+    }
+    A args;
+    unsigned FirstArg = Compare || Opcode == "G_ORC_B" ||
+                                StringRef(Opcode).starts_with(FrexpPrefix)
+                            ? 2
+                            : 1;
+    for (unsigned K = FirstArg; K < ops.size() - Immediate; K++) {
+      auto &Operand = obj(ops[K]);
+      if (Operand.get("phys"))
+        args.push_back(A{"read", w, first + entry.at(str(Operand, "phys"))});
+      else if (Operand.get("vreg")) {
+        unsigned VReg = num(Operand, "vreg");
+        unsigned Loc = reg.at(VReg);
+        // Scalarization may reuse one undef in several lane operations.
+        // Let every use choose independently, just as each vector lane can.
+        if ((g.nodes[i].op == "G_FCMP" || g.nodes[i].op == "G_FPEXT" ||
+             g.nodes[i].op == "G_FPTRUNC" || g.nodes[i].op == "G_FSQRT" ||
+             !fpRounding(g.nodes[i].op).empty()) &&
+            Loc < insts.size() && arr(insts[Loc])[3] == "G_IMPLICIT_DEF" &&
+            !Implicit.count(VReg) && !UsedPicks.insert(Loc).second) {
+          Loc = insts.size();
+          insts.push_back(A{i, width.at(VReg), Loc, "G_IMPLICIT_DEF", A{}});
+          reg.at(Reg) = dst = insts.size();
+        }
+        args.push_back(A{"read", width.at(VReg), Loc});
+      } else
+        args.push_back(A{"lit", w, str(Operand, "bits")});
+    }
+    // Resolve the two constant register reads independently of the DAG.
+    // Keep the defining instructions, including any intervening copies.
+    auto &op = g.nodes[i].op;
+    if (op == "G_CONSTANT")
+      literals.emplace(dst, args[0]);
+    else if (op == "COPY" && literals.count(integer(arr(args[0])[2])))
+      literals.emplace(dst, literals.at(integer(arr(args[0])[2])));
+    else if (op == "G_UBFX" || op == "G_SBFX")
+      for (unsigned k : {1u, 2u})
+        args[k] = literals.at(integer(arr(args[k])[2]));
+    if (op == "G_SELECT" && integer(arr(args[0])[1]) != 1) {
+      unsigned Bits = integer(arr(args[0])[1]);
+      if (g.facts.getObject("amdgpu")) {
+        // The binding restricts widened scalar conditions to masked flags.
+        Append(1, dst, "G_TRUNC", A{args[0]});
+      } else {
+        unsigned Zero = insts.size();
+        Append(Bits, Zero, "G_CONSTANT", A{V(A{"lit", Bits, "0"})});
+        dst = insts.size();
+        Append(1, dst, "G_ICMP:ne", A{args[0], A{"read", Bits, Zero}});
+      }
+      args[0] = A{"read", 1, dst};
+      reg.at(Reg) = dst = insts.size();
+    }
+    if (w != 1 && (op == "G_ICMP" || (op == "G_FCMP" && !FP))) {
+      insts.push_back(A{i, 1, dst, Opcode, std::move(args)});
+      reg.at(num(d, "vreg")) = insts.size();
+      insts.push_back(A{i, w, insts.size(), "G_ZEXT", A{V(A{"read", 1, dst})}});
+      continue;
+    }
+    Append(w, dst, Opcode, std::move(args));
+  }
+  if (Exit == "memory") {
+    require(observations.empty() && !insts.empty() &&
+                arr(insts.back())[3] == "G_STORE",
+            "missing terminal store");
+    O Result{{"insts", std::move(insts)},
+             {"terminal", Last.op == "G_STORE" ? "fallthrough" : Last.op},
+             {"observations", A{}}};
+    if (!Loads.empty())
+      Result["loads"] = std::move(Loads);
+    return Result;
+  }
+  require(!observations.empty() && names == Exit, "physical write mismatch");
+  O result{{"insts", std::move(insts)},
+           {"width", arr(observations[0])[0]},
+           {"location", arr(observations[0])[1]},
+           {"terminal", Last.op == "S_NOP"              ? "S_NOP 0 fallthrough"
+                        : flag(g.mi(End - 1), "return") ? Last.op
+                                                        : "fallthrough"}};
+  if (Mixed)
+    result["store"] = std::move(Store);
+  if (!Loads.empty())
+    result["loads"] = std::move(Loads);
+  if (Last.op == "S_SETPC_B64_return") {
+    // The explicit undef operand is a fresh choice at the return. Preserve
+    // the jump target as an observation alongside the implicit register uses.
+    const auto &Args = array(g.mi(End - 1), "operands");
+    result["undefPC"] = str(obj(Args.front()), "phys");
+    observations.push_back(A{64, first + 255});
+  }
+  if (observations.size() > 1)
+    result["observations"] = std::move(observations);
+  return result;
+}
+void emitInstruction(raw_ostream &s, const A &mi) {
+  unsigned w = integer(mi[1]), dst = integer(mi[2]);
+  auto [op, flags] = mi[3].getAsString()->split('!');
+  s << "⟨" << w << "," << dst << ",";
+  // Inside the selected source program the read extracts its operand.
+  // WaveRead.observe selects the entry from the complete input wave.
+  // Binding checks uniformity before allowing READANYLANE here.
+  if (op == "llvm.amdgcn.readfirstlane" || op == "llvm.amdgcn.readlane" ||
+      op == "G_AMDGPU_READANYLANE") {
+    s << ".input " << arr(arr(mi[4])[0])[2] << "⟩";
+    return;
+  }
+  if (op == "G_AMDGPU_SMED3" || op == "G_AMDGPU_UMED3") {
+    auto &Args = arr(mi[4]);
+    StringRef Order = op == "G_AMDGPU_SMED3" ? "s" : "u";
+    auto Pair = [&] {
+      s << " (.input " << arr(Args[0])[2] << ") (.input " << arr(Args[1])[2]
+        << ")";
+    };
+    s << ".bin ." << Order << "max (.bin ." << Order << "min";
+    Pair();
+    s << ") (.bin ." << Order << "min (.bin ." << Order << "max";
+    Pair();
+    s << ") (.input " << arr(Args[2])[2] << "))⟩";
+    return;
+  }
+  if (op == "G_MERGE_VALUES") {
+    const auto &Args = arr(mi[4]);
+    s << ".merge ";
+    for (unsigned J = 0; J < Args.size(); ++J) {
+      s << (J + 1 == Args.size() ? "(.last " : "(.more ")
+        << "(.input (n:=" << arr(Args[J])[1] << ") " << arr(Args[J])[2] << ")";
+      if (J + 1 != Args.size())
+        s << " ";
+    }
+    s << std::string(Args.size(), ')') << "⟩";
+    return;
+  }
+  if (op == "G_UNMERGE_VALUES") {
+    const auto &Src = arr(arr(mi[4])[0]);
+    s << ".part (.input (n:=" << Src[1] << ") " << Src[2] << ") " << mi[5]
+      << "⟩";
+    return;
+  }
+  unsigned close = 0;
+  if (op == "G_UBFX" || op == "G_SBFX") {
+    auto &args = arr(mi[4]);
+    s << ".bfx " << (op == "G_SBFX" ? "true" : "false") << " (.input (n:=" << w
+      << ") " << arr(args[0])[2] << ")";
+    for (unsigned k : {1u, 2u}) {
+      auto &lit = arr(args[k]);
+      s << " (0x" << *lit[2].getAsString() << "#" << lit[1] << ")";
+    }
+    s << "⟩";
+    return;
+  }
+  auto inputs = [&]() {
+    for (auto &v : arr(mi[4])) {
+      auto &x = arr(v);
+      require(x[0] == "read", "expected flag operand");
+      s << " (.input (n:=" << x[1] << ") " << x[2] << ")";
+    }
+  };
+  auto [Name, Imm] = op.split(':');
+  // A bf16 pattern in the high half of a binary32 word preserves its
+  // class and ordering, including signaling NaNs. Use the same bits for
+  // the nnan precondition as for the predicate (GMIR/FPCompare.lean).
+  bool BFloat = mi.size() > 5 && mi[5] == "bf16";
+  bool Test = Name == "G_FCMP" || Name == "G_IS_FPCLASS";
+  auto EmitRead = [&](const A &Read, bool Guard = false) {
+    bool Widen = BFloat && (Guard || Test);
+    if (Widen)
+      s << "(.shl (.resize (n:=32) false ";
+    s << "(.input (n:=" << Read[1] << ") " << Read[2] << ")";
+    if (Widen)
+      s << ") (.lit 16#32))";
+  };
+  if (isAssertion(Name)) {
+    s << ".requireBit (.cmp .eq";
+    inputs();
+    if (Name == "G_ASSERT_SEXT") {
+      s << " (.sextInReg " << Imm;
+      inputs();
+    } else {
+      s << " (.bin .and";
+      inputs();
+      s << " (.lit (BitVec.ofNat " << w << " (";
+      if (Name == "G_ASSERT_ZEXT")
+        s << "2^" << Imm << " - 1";
+      else
+        s << "2^" << w << " - " << Imm;
+      s << ")))";
+    }
+    s << "))";
+    inputs();
+    s << "⟩";
+    return;
+  }
+  if (op == "G_TRUNC") {
+    for (char Kind : reverse(flags)) {
+      s << ".requireBit (.cmp .eq";
+      inputs();
+      s << " (.resize " << (Kind == 's' ? "true" : "false")
+        << " (.resize (n:=" << w << ") false";
+      inputs();
+      s << "))) (";
+      ++close;
+    }
+  } else if (flags == "nneg") {
+    s << ".requireBit (.cmp .sge";
+    inputs();
+    s << " (.lit 0)) (";
+    ++close;
+  } else if (op == "G_SHL" || op == "G_LSHR" || op == "G_ASHR") {
+    auto &a = arr(mi[4]);
+    for (auto it = flags.rbegin(); it != flags.rend(); ++it) {
+      s << ".requireBit (.cmp .eq (."
+        << (*it == 'e'   ? "shl"
+            : *it == 's' ? "ashr"
+                         : "lshr")
+        << " (." << op.drop_front(2).lower();
+      inputs();
+      s << ") (.input (n:=" << arr(a[1])[1] << ") " << arr(a[1])[2]
+        << ")) (.input (n:=" << arr(a[0])[1] << ") " << arr(a[0])[2] << ")) (";
+      ++close;
+    }
+  } else if (isDivision(op) && flags == "e") {
+    s << ".requireBit (.cmp .eq (.division "
+      << (op == "G_SDIV" ? "true" : "false") << " false true";
+    inputs();
+    s << ") (.lit 0)) (";
+    ++close;
+  } else if (flags == "number0" || flags == "number1" ||
+             (op == "G_AMDGPU_FMED3" && flags.empty())) {
+    unsigned I = flags == "number1";
+    const auto &Args = arr(mi[4]);
+    s << ".select (.fpClass 1020 (.input (n:=" << w << ") " << arr(Args[I])[2]
+      << ")) (";
+  } else if (unsigned Mask = allowedFPClasses(flags)) {
+    for (const V &Arg : reverse(arr(mi[4]))) {
+      s << ".requireBit (.fpClass " << Mask << " ";
+      EmitRead(arr(Arg), true);
+      s << ") (";
+      ++close;
+    }
+  } else if (flags == "disjoint") {
+    s << ".requireBit (.cmp .eq (.bin .and";
+    inputs();
+    s << ") (.lit 0)) (";
+    ++close;
+  } else if (flags == "same") {
+    s << ".requireBit (.cmp .sge (.bin .xor";
+    inputs();
+    s << ") (.lit 0)) (";
+    ++close;
+  } else {
+    for (auto it = flags.rbegin(); it != flags.rend(); ++it) {
+      s << ".requireBit (.cmp .eq (.overflow ." << *it
+        << op.drop_front(2).lower();
+      inputs();
+      s << ") (.lit 0)) (";
+      ++close;
+    }
+  }
+  if (op == "G_AMDGPU_FMED3") {
+    const auto &Args = arr(mi[4]);
+    s << ".bin .smax (.bin .smin (.input " << arr(Args[0])[2] << ") (.input "
+      << arr(Args[2])[2] << ")) (.input " << arr(Args[1])[2] << ")";
+    if (flags.empty())
+      s << ") (.input " << arr(Args[1])[2] << ")";
+    s << std::string(close, ')') << "⟩";
+    return;
+  }
+  if (isFPBound(op)) {
+    s << (op.starts_with("G_FMIN") ? ".bin .smin" : ".bin .smax");
+  } else if (op == "G_FFREXP") {
+    if (integer(mi[5]))
+      s << ".frexpExp";
+    else
+      s << ".frexpMant " << mi[6];
+  } else if (op.starts_with(FrexpPrefix)) {
+    s << (op.ends_with(".exp") ? ".exponent " : ".fraction ") << mi[3];
+  } else if (isOverflowPair(op)) {
+    bool Flag = integer(mi[5]);
+    if (op.ends_with("E"))
+      s << (Flag ? ".carryOut ." : ".carryLow .");
+    else
+      s << (Flag ? ".overflow ." : ".wrapped .");
+    s << op.drop_front(2).drop_back().lower();
+  } else if (isDivRem(op)) {
+    s << ".division " << (op.starts_with("G_S") ? "true" : "false") << " true "
+      << (integer(mi[5]) ? "true" : "false");
+  } else if (isDivision(op))
+    s << ".division " << (op.starts_with("G_S") ? "true" : "false") << " false "
+      << (op.ends_with("REM") ? "true" : "false");
+  else if (Name == "G_FCMP" || Name == "G_IS_FPCLASS") {
+    // Keep the widening inside each instruction so vector lanes retain
+    // their consecutive register locations.
+    if (w == 32) {
+      s << ".resize false (";
+      ++close;
+    }
+    s << (Name == "G_FCMP" ? ".fcmp " : ".fpClass ") << Imm;
+  } else if (op.starts_with("G_ICMP:"))
+    s << ".cmp ." << op.drop_front(7);
+  else if (auto Kind = countKind(op); !Kind.empty())
+    s << ".count ." << Kind;
+  else if (op == "G_BITREVERSE" || op == "G_BSWAP")
+    s << ".reverse " << (op == "G_BSWAP" ? "true" : "false");
+  else if (op == "G_ORC_B")
+    s << ".orc";
+  else if (op.starts_with("G_SEXT_INREG:"))
+    s << ".sextInReg " << op.split(':').second;
+  else if (op == "G_USHLSAT" || op == "G_SSHLSAT")
+    s << ".shlSat " << (op == "G_SSHLSAT" ? "true" : "false");
+  else if (op == "G_ROTL" || op == "G_ROTR")
+    s << ".rotateBy " << (op == "G_ROTL" ? "true" : "false");
+  else if (op == "G_FSHL" || op == "G_FSHR")
+    s << ".funnelShift " << (op == "G_FSHL" ? "true" : "false");
+  else if (op == "G_FNEG" || op == "G_FABS")
+    s << ".fpSign " << (op == "G_FNEG" ? "true" : "false");
+  else if (op == "G_FLDEXP")
+    s << ".ldexp";
+  else if (op == "G_FCOPYSIGN")
+    s << ".copySign";
+  else if (op == "G_SELECT")
+    s << ".select";
+  else if (op == "G_TRUNC" || op == "G_SEXT" || op == "G_ZEXT" ||
+           op == "G_AMDGPU_COPY_SCC_VCC" || op == "G_AMDGPU_COPY_VCC_SCC")
+    s << ".resize " << (op == "G_SEXT" ? "true" : "false");
+  else if (op == "G_SHL" || op == "G_ASHR" || op == "G_LSHR")
+    s << "." << op.drop_front(2).lower();
+  else if (op != "COPY" && op != "G_CONSTANT" && op != "G_FCANONICALIZE")
+    s << ".bin ." << op.drop_front(2).lower();
+  for (auto &v : arr(mi[4])) {
+    auto &a = arr(v);
+    s << " ";
+    if (a[0] == "lit")
+      s << "(.lit 0x" << *a[2].getAsString() << ")";
+    else
+      EmitRead(a);
+  }
+  if (flags == "number0" || flags == "number1")
+    s << ") (.input " << arr(arr(mi[4])[flags == "number0"])[2] << ")";
+  s << std::string(close, ')') << "⟩";
+}
+void emitProgram(raw_ostream &s, StringRef name, const O &p) {
+  s << "def " << name << " : Program := ⟨[⟨[\n";
+  bool first = true;
+  for (auto &v : array(p, "insts")) {
+    if (!first)
+      s << ",\n";
+    first = false;
+    emitInstruction(s, arr(v));
+  }
+  s << "], ";
+  emitReturn(s, p);
+}
+void emitReturnJump(raw_ostream &OS, const O &Program) {
+  OS << ".ret \"" << str(Program, "terminal") << "\" [";
+  if (auto *list = Program.getArray("observations")) {
+    unsigned k = 0;
+    for (auto &v : *list) {
+      if (k++)
+        OS << ",";
+      OS << "(" << arr(v)[0] << "," << arr(v)[1] << ")";
+    }
+  } else
+    OS << "(" << num(Program, "width") << "," << num(Program, "location") << ")";
+  OS << "]";
+}
+void emitReturn(raw_ostream &OS, const O &Program) {
+  emitReturnJump(OS, Program);
+  OS << "⟩], by decide⟩\n";
+}
+void emitWaveClaim(raw_ostream &S, const O &Wave, bool Choice, bool Negative) {
+  const auto &Selector = array(Wave, "selectors").front();
+  S << "def selector : Option Nat := ";
+  if (Selector == V(nullptr))
+    S << "none";
+  else
+    S << "some " << 1048576 + integer(Selector);
+  StringRef Machine = Choice ? ".machine" : ".machine.nondet";
+  S << "\ntheorem programVerified : " << (Negative ? "¬" : "")
+    << "AMDGPU.WaveRead.Refines " << num(Wave, "width") << " selector beforeP"
+    << Machine << " afterP" << Machine
+    << " Program.init Program.init ObsRefines :=";
+}
+void emitWaveProof(raw_ostream &S, const O &Wave, bool Choice) {
+  emitWaveClaim(S, Wave, Choice, /*Negative=*/false);
+  S << "\n  AMDGPU.WaveRead.lift _ _ sourceVerified\n";
+}
+void emitBadReturn(raw_ostream &S, const O *Wave, StringRef Returns) {
+  S << "def zbad : Regs := fun w i => witness.env.read w (i - 1048576)\n";
+  if (Wave) {
+    emitWaveClaim(S, *Wave, /*Choice=*/false, /*Negative=*/true);
+    S << R"( by
+  intro h
+  have hr := AMDGPU.WaveRead.onSplat h (by decide) zbad (by decide +kernel)
+  obtain ⟨x,hx,rel⟩ := (refines_nondet_iff.mp hr).1 _ ()";
+  } else {
+    S << R"(theorem programVerified : ¬beforeP.Refines afterP := by
+  intro h
+  obtain ⟨x,hx,rel⟩ := h.returns zbad trivial _ ()";
+  }
+  S << Returns << " zbad)\n";
+}
+void linkProgram(raw_ostream &s, const A &pair, const A &inputs, bool refute,
+                 const O *plan, bool Division, const O *Wave) {
+  auto &a = obj(pair[0]), &b = obj(pair[1]);
+  for (auto key : {"width", "location", "terminal"})
+    require(field(a, key) == field(b, key), "incompatible observation");
+  auto w = num(a, "width");
+  s << "\nopen RegionCore\n";
+  bool large = plan && std::max(array(a, "insts").size(),
+                                array(b, "insts").size()) > 512;
+  if (!large) {
+    emitProgram(s, "beforeP", a);
+    emitProgram(s, "afterP", b);
+  }
+  if (plan) {
+    auto first = num(*plan, "prefix"), last = num(*plan, "suffix");
+    auto chunk = [&](StringRef name, const O &p, unsigned start, unsigned end) {
+      auto &insts = array(p, "insts");
+      s << "def " << name << " : List Inst := [\n";
+      for (unsigned i = start; i < end; i++) {
+        if (i > start)
+          s << ",\n";
+        emitInstruction(s, arr(insts[i]));
+      }
+      s << "]\n";
+    };
+    auto n = array(a, "insts").size(), m = array(b, "insts").size();
+    if (!large)
+      chunk("prefixCode", a, 0, first);
+    chunk("oldBody", a, first, n - last);
+    chunk("newBody", b, first, m - last);
+    if (!large)
+      chunk("suffixCode", a, n - last, n);
+    s << "def ins : List (Nat × Nat × Nat) := [";
+    unsigned k = 0;
+    for (auto &v : array(*plan, "inputs")) {
+      if (k++)
+        s << ",";
+      auto &t = arr(v);
+      s << "(" << t[0] << "," << t[1] << "," << t[2] << ")";
+    }
+    auto &out = array(*plan, "output");
+    s << "]\ndef outs : List (Nat × Nat × Nat) := [(" << out[0] << "," << out[1]
+      << "," << out[2] << ")]\n"
+      << "def pre : Rel := {}\ndef post : Rel := {kill := 0";
+    for (auto &i : array(*plan, "kill"))
+      s << " + 2^" << i;
+    s << ", pairs := outs}\n";
+    if (large) {
+      auto &l = array(a, "insts"), &r = array(b, "insts");
+      auto equal = [&](unsigned i, unsigned j) {
+        auto &x = arr(l[i]), &y = arr(r[j]);
+        require(x.size() == y.size() &&
+                    std::equal(x.begin() + 1, x.end(), y.begin() + 1),
+                "mismatched context");
+      };
+      for (unsigned k = 0; k < first; k++)
+        equal(k, k);
+      for (unsigned k = 0; k < last; k++)
+        equal(n - k - 1, m - k - 1);
+      emitContext(s, "prefix", "pre", l, 0, first);
+      emitContext(s, "suffix", "post", l, n - last, n);
+      for (bool Old : {true, false}) {
+        s << "def " << (Old ? "beforeP" : "afterP")
+          << " : Program := ⟨[⟨prefixCode ++ (" << (Old ? "oldBody" : "newBody")
+          << " ++ suffixCode),";
+        emitReturnJump(s, Old ? a : b);
+        s << "⟩],by decide⟩\n";
+      }
+    }
+    s << R"(theorem link : regionRule oldBody newBody ins [] [] outs = rewrite := rfl
+)";
+    if (!large)
+      s << "theorem prefixSim : InstsSim pre prefixCode prefixCode pre :=\n  "
+           "InstsSim.same (by decide +kernel)\n";
+    s << R"(theorem bodySim : InstsSim pre oldBody newBody post :=
+  InstsSim.region (ins:=ins) (ca:=[]) (cb:=[]) (outs:=outs) (link ▸ verified) (by decide +kernel)
+)";
+    if (!large)
+      s << "theorem suffixSim : InstsSim post suffixCode suffixCode post :=\n  "
+           "InstsSim.same (by decide +kernel)\n";
+    if (large) {
+      // Keep the final block proof parametric so Lean does not unfold a
+      // multi-thousand instruction list while checking the terminal jump.
+      s << "theorem closeProgram {a b : List Inst} (ok : InstsSim pre a b "
+           "post) :\n";
+      for (bool Old : {true, false}) {
+        s << (Old ? "    Program.Refines " : "                    ") << "⟨[⟨"
+          << (Old ? "a" : "b") << ",";
+        emitReturnJump(s, Old ? a : b);
+        s << "⟩],by rfl⟩" << (Old ? "\n" : " :=\n");
+      }
+      s << R"(  Program.refines_of_blocks (fun _ => pre) (by decide)
+    (.cons (.mk ok (by decide +kernel)) (.nil 1))
+theorem programVerified : beforeP.Refines afterP :=
+  closeProgram (a := prefixCode ++ (oldBody ++ suffixCode))
+    (b := prefixCode ++ (newBody ++ suffixCode))
+    (prefixSim.append (bodySim.append suffixSim))
+)";
+      return;
+    }
+    s << R"(theorem programVerified : beforeP.Refines afterP :=
+  Program.refines_of_blocks (fun _ => pre) (by decide)
+    (.cons (.mk (prefixSim.append (bodySim.append suffixSim)) (by decide +kernel)) (.nil 1))
+)";
+    return;
+  }
+
+  if (!refute) {
+    // Use GMIR's proved symbolic execution and lockstep composition. One
+    // checked equality binds the complete instruction lists to the rule.
+    s << R"(def beforeInsts := (beforeP.blocks[0]'(by decide)).insts
+def afterInsts := (afterP.blocks[0]'(by decide)).insts
+def ins : List (Nat × Nat × Nat) := [)";
+    for (unsigned i = 0; i < inputs.size(); ++i) {
+      if (i)
+        s << ",";
+      s << "(" << integer(inputs[i]) << "," << 1048576 + i << "," << 1048576 + i
+        << ")";
+    }
+    s << "]\ndef outs : List (Nat × Nat × Nat) := [";
+    if (auto *list = a.getArray("observations")) {
+      require(field(a, "observations") == field(b, "observations"),
+              "different return locations");
+      unsigned k = 0;
+      for (auto &v : *list) {
+        if (k++)
+          s << ",";
+        s << "(" << arr(v)[0] << "," << arr(v)[1] << "," << arr(v)[1] << ")";
+      }
+    } else
+      s << "(" << w << "," << num(a, "location") << "," << num(a, "location")
+        << ")";
+    s << "]\n"
+      << "def pre : Rel := {}\ndef post : Rel := {kill := 2^"
+      << std::max(array(a, "insts").size(), array(b, "insts").size())
+      << "-1, pairs := outs}\n";
+    if (Division)
+      s << R"(def cs := oldConds beforeInsts ins []
+def ct := newConds afterInsts ins []
+theorem link : guardRule (pick cs (List.range cs.length)) ct
+    (regionRule beforeInsts afterInsts ins [] [] outs) = rewrite := rfl
+theorem bodySim : InstsSim pre beforeInsts afterInsts post :=
+  InstsSim.traps (ins:=ins) (ca:=[]) (cb:=[]) (outs:=outs) (ct:=ct)
+    (is:=List.range cs.length) (us:=[]) (ks:=List.range ct.length)
+    (guardRule_valid.mp (link ▸ verified)) rfl (by decide +kernel)
+)";
+    else
+      s << R"(theorem link : regionRule beforeInsts afterInsts ins [] [] outs = rewrite := rfl
+theorem bodySim : InstsSim pre beforeInsts afterInsts post :=
+  InstsSim.region (ins:=ins) (ca:=[]) (cb:=[]) (outs:=outs) (link ▸ verified) (by decide +kernel)
+)";
+    s << "theorem " << (Wave ? "sourceVerified" : "programVerified")
+      << R"( : beforeP.Refines afterP :=
+  Program.refines_of_blocks (fun _ => pre) (by decide)
+    (.cons (.mk bodySim (by decide +kernel)) (.nil 1))
+)";
+    if (Wave)
+      emitWaveProof(s, *Wave, false);
+    return;
+  }
+  if (a.getArray("observations"))
+    return refuteTuple(s, a, Wave);
+  s << "def observation (x : Value " << w << ") : Obs := ⟨\""
+    << str(a, "terminal") << "\", [⟨" << w << "," << num(a, "location")
+    << ",x⟩]⟩\n"
+    << "def argsOf (z : Regs) : Env := Regs.env (fun w i => z w (1048576+i))\n"
+    << "def output := rewrite.outputs[0]'(by decide)\n"
+    << "def lhs (z : Regs) : Value " << w << " := output.src.eval (argsOf z)\n"
+    << "def rhs (z : Regs) : Value " << w << " := output.dst.eval (argsOf z)\n"
+    << R"(theorem leftReturns (z : Regs) :
+    beforeP.machine.Returns (Program.init z) (observation (lhs z)) :=
+  Machine.Returns.of_step (M := beforeP.machine) rfl
+theorem rightReturns (z : Regs) :
+    afterP.machine.Returns (Program.init z) (observation (rhs z)) :=
+  Machine.Returns.of_step (M := afterP.machine) rfl
+)";
+  emitBadReturn(s, Wave, "leftReturns");
+  s << R"(  cases Machine.Returns.unique hx (rightReturns zbad)
+  obtain ⟨_, ⟨_, ⟨_, hval⟩⟩, _⟩ := rel
+  change Refines (lhs zbad) (rhs zbad) at hval
+  have bad : ((lhs zbad) != .poison && (lhs zbad) != (rhs zbad)) = true := by decide
+  generalize lhs zbad = a, rhs zbad = b at hval bad
+  cases a <;> cases b <;> simp_all [Refines]
+)";
+}
+} // namespace mir

@@ -1,0 +1,127 @@
+#pragma once
+#include "Graph.h"
+namespace mir {
+struct IntegerShape {
+  unsigned Count = 1, Width = 0;
+  std::string location(StringRef Reg, unsigned Lane) const;
+};
+unsigned aarch64Width(StringRef Reg);
+IntegerShape integerShape(StringRef Type, unsigned MaxWidth = 256);
+A regroupLanes(A &Nodes, const A &Source, unsigned InputWidth,
+               unsigned OutputWidth);
+inline unsigned pointerWidth(StringRef Type) {
+  if (Type == "p0" || Type == "p1" || Type == "p4")
+    return 64;
+  return Type == "p3" || Type == "p5" ? 32 : 0;
+}
+inline bool isNEONPermutation(StringRef Op) {
+  return Op == "G_REV32" || Op == "G_REV64" || Op == "G_ZIP1" ||
+         Op == "G_ZIP2" || Op == "G_UZP1" || Op == "G_UZP2" || Op == "G_TRN1" ||
+         Op == "G_TRN2";
+}
+inline bool isPlainLoad(StringRef Op) {
+  return Op == "G_LOAD" || Op == "G_SEXTLOAD" || Op == "G_ZEXTLOAD";
+}
+inline constexpr StringLiteral FrexpPrefix =
+    "G_INTRINSIC:amdgcn-amd-amdhsa:gfx1100:ieee-preserve:llvm.amdgcn.frexp.";
+inline bool isOverflowPair(StringRef Op) {
+  return Op == "G_UADDO" || Op == "G_SADDO" || Op == "G_USUBO" ||
+         Op == "G_SSUBO" || Op == "G_UMULO" || Op == "G_SMULO" ||
+         Op == "G_UADDE" || Op == "G_SADDE" || Op == "G_USUBE" ||
+         Op == "G_SSUBE";
+}
+inline bool isDivRem(StringRef Op) {
+  return Op == "G_SDIVREM" || Op == "G_UDIVREM";
+}
+inline bool isDivision(StringRef Op) {
+  return Op == "G_UDIV" || Op == "G_UREM" || Op == "G_SDIV" || Op == "G_SREM";
+}
+inline bool isAssertion(StringRef Op) {
+  return Op == "G_ASSERT_SEXT" || Op == "G_ASSERT_ZEXT" ||
+         Op == "G_ASSERT_ALIGN";
+}
+inline bool isFixedDivision(StringRef Op) {
+  return Op == "G_SDIVFIX" || Op == "G_SDIVFIXSAT" || Op == "G_UDIVFIX" ||
+         Op == "G_UDIVFIXSAT";
+}
+std::optional<O> bindRegisterBytes(const O &Old, const O &New, bool Reverse,
+                                   bool Standalone = false);
+std::string transferTerm(const O &Dag);
+void emitRegisterBytes(raw_ostream &OS, const O &Dag);
+std::optional<O> bindInterleave(const O &Old, const O &New, bool Standalone);
+std::optional<unsigned> storeMismatch(const O &Dag);
+A storeWitness(const O &Dag);
+void emitInterleave(raw_ostream &OS, const O &Dag);
+bool isPolicyRewrite(StringRef Text);
+O bindPolicy(StringRef Text);
+std::string policyTerm(const O &Dag);
+std::string closedRewriteTerm(const O &Dag);
+std::string fixedDivisionTerm(const O &Dag);
+StringRef countKind(StringRef Op);
+inline bool isFPSelection(StringRef Op) {
+  return Op == "G_AMDGPU_FMED3" || Op == "G_AMDGPU_CLAMP";
+}
+StringRef fpRounding(StringRef Op);
+StringRef fpExtreme(StringRef Op);
+inline StringRef fpArithmetic(StringRef Op) {
+  if (Op == "G_FADD")
+    return "add";
+  if (Op == "G_FSUB")
+    return "sub";
+  if (Op == "G_FMUL")
+    return "mul";
+  if (Op == "G_FDIV")
+    return "div";
+  if (Op == "G_FREM")
+    return "rem";
+  return {};
+}
+inline bool isIntToFP(StringRef Op) {
+  return Op == "G_SITOFP" || Op == "G_UITOFP";
+}
+inline bool isFPToInt(StringRef Op) {
+  return Op == "G_FPTOSI" || Op == "G_FPTOUI" || Op == "G_FPTOSI_SAT" ||
+         Op == "G_FPTOUI_SAT";
+}
+inline bool isFPBound(StringRef Op) {
+  return Op == "G_FMINNUM" || Op == "G_FMAXNUM" || Op == "G_FMINNUM_IEEE" ||
+         Op == "G_FMAXNUM_IEEE" || Op == "G_AMDGPU_FMED3";
+}
+unsigned positiveNormal(unsigned Width, const V &Arg);
+bool validFPBound(StringRef Op, unsigned Width, const A &Args);
+bool hasPackedOutputs(const O &Dag);
+bool isModularSum(const A &Nodes);
+bool isConstantSelection(const A &Nodes);
+std::set<unsigned> referencedInputs(const O &Dag);
+StringRef fpPredicateName(unsigned Pred);
+std::optional<unsigned> neonFPredicate(StringRef Op);
+std::string scalarOp(const O &MI);
+std::string fpProgramOp(const O &MI);
+unsigned allowedFPClasses(StringRef Flags);
+std::string scalarOp(const Graph &, unsigned);
+V appendScalar(A &, StringRef, const A &, const A &);
+struct DivisionGuards {
+  A Conditions[2];
+  void record(A &, bool, StringRef, unsigned, const A &);
+  A roots(A &, const A &, const A &, bool);
+};
+V program(const Graph &, const std::map<std::string, unsigned> &, StringRef,
+          bool Mixed = false, bool PickAddress = false, bool FP = false,
+          unsigned VolatilePrefix = 0, bool SharePicks = false);
+V splicePlan(A &, const O &, const A &);
+void refuteTuple(raw_ostream &, const O &, const O *);
+void emitBadReturn(raw_ostream &, const O *, StringRef);
+void linkProgram(raw_ostream &, const A &, const A &, bool, const O *, bool,
+                 const O *);
+void emitWaveClaim(raw_ostream &, const O &, bool Choice, bool Negative);
+void emitWaveProof(raw_ostream &, const O &, bool);
+V bindGMIR(const Pair &P, const O &Analysis, O &Location, StringRef Profile,
+           bool ComposeRegions);
+std::optional<O> bindConditions(const O &Old, const O &New);
+void emitConditions(raw_ostream &OS, const O &Binding, bool Refute,
+                    const A *Inputs);
+V bindSelected(const O &Old, const O &New, bool Cross, O &Location);
+std::string selectedSource(const O &Binding, bool Refute, const A *Inputs);
+std::string leanSource(const O &Binding, bool Refute,
+                       const A *Witness = nullptr);
+} // namespace mir

@@ -1,0 +1,126 @@
+legalizer Generic/2002-04-14-UnexpectedUnsignedType -mtriple=riscv32-linux-gnu -mattr=+m,+a,+f,+d
+legalizer Generic/2003-05-27-phifcmpd -mtriple=aarch64-linux-gnu
+legalizer Generic/2003-05-27-useboolinotherbb -mtriple=aarch64-linux-gnu
+legalizer Generic/2003-05-27-usefsubasbool -mtriple=aarch64-linux-gnu
+legalizer Generic/2003-05-28-ManyArgs -mtriple=x86_64-linux-gnu
+legalizer Generic/2003-05-30-BadFoldGEP -mtriple=aarch64-linux-gnu
+legalizer Generic/2003-05-30-BadPreselectPhi -mtriple=aarch64-linux-gnu
+legalizer Generic/2003-07-06-BadIntCmp -mtriple=aarch64-linux-gnu
+legalizer Generic/2003-07-07-BadLongConst -mtriple=aarch64-linux-gnu
+legalizer Generic/2003-07-08-BadCastToBool -mtriple=aarch64-linux-gnu
+legalizer Generic/2003-07-29-BadConstSbyte -mtriple=aarch64-linux-gnu
+legalizer Generic/2004-05-09-LiveVarPartialRegister -mtriple=aarch64-linux-gnu
+legalizer Generic/2005-01-18-SetUO-InfLoop -mtriple=aarch64-linux-gnu
+legalizer Generic/2005-04-09-GlobalInPHI -mtriple=x86_64-linux-gnu
+legalizer Generic/2005-10-18-ZeroSizeStackObject -mtriple=arm-linux-gnueabi -mattr=+vfp2,+v4t
+legalizer Generic/2005-10-21-longlonggtu -mtriple=aarch64-linux-gnu
+legalizer Generic/2005-12-01-Crash -mtriple=x86_64-linux-gnu
+legalizer Generic/2005-12-12-ExpandSextInreg -mtriple=x86_64-linux-gnu
+legalizer Generic/2006-01-12-BadSetCCFold -mtriple=aarch64-linux-gnu
+legalizer Generic/2006-01-18-InvalidBranchOpcodeAssert -mtriple=aarch64-linux-gnu
+legalizer Generic/2006-02-12-InsertLibcall -mtriple=x86_64-linux-gnu
+legalizer Generic/2006-03-01-dagcombineinfloop -mtriple=aarch64-linux-gnu
+legalizer Generic/2006-04-28-Sign-extend-bool -mtriple=x86_64-linux-gnu
+legalizer Generic/2006-05-06-GEP-Cast-Sink-Crash -mtriple=arm-linux-gnueabi -mattr=+vfp2,+v4t
+legalizer Generic/2006-06-13-ComputeMaskedBitsCrash -mtriple=aarch64-linux-gnu
+legalizer Generic/2006-06-28-SimplifySetCCCrash -mtriple=aarch64-linux-gnu
+legalizer Generic/2006-07-03-schedulers -mtriple=aarch64-linux-gnu
+legalizer Generic/2006-08-30-CoalescerCrash -mtriple=x86_64-linux-gnu
+legalizer Generic/2006-10-29-Crash -mtriple=x86_64-linux-gnu
+legalizer Generic/2007-01-15-LoadSelectCycle -mtriple=aarch64-linux-gnu
+legalizer Generic/2007-02-25-invoke -mtriple=aarch64-linux-gnu
+legalizer Generic/2007-04-17-lsr-crash -mtriple=aarch64-linux-gnu
+legalizer Generic/2007-04-30-LandingPadBranchFolding -mtriple=aarch64-linux-gnu
+legalizer Generic/2007-05-03-EHTypeInfo -mtriple=arm-linux-gnueabi -mattr=+vfp2,+v4t
+legalizer Generic/2007-12-31-UnusedSelector -mtriple=x86_64-linux-gnu
+legalizer Generic/2008-01-25-dag-combine-mul -mtriple=x86_64-linux-gnu
+legalizer Generic/2008-01-30-LoadCrash -mtriple=x86_64-linux-gnu
+legalizer Generic/2008-02-04-Ctlz -mtriple=aarch64-linux-gnu
+legalizer Generic/2008-02-04-ExtractSubvector -mtriple=arm-linux-gnueabi -mattr=+vfp2,+v4t
+legalizer Generic/2009-03-17-LSR-APInt -mtriple=x86_64-linux-gnu
+legalizer Generic/2009-04-10-SinkCrash -mtriple=arm-linux-gnueabi -mattr=+vfp2,+v4t
+legalizer Generic/2011-01-06-BigNumberCrash -mtriple=aarch64-linux-gnu
+legalizer Generic/2011-07-07-ScheduleDAGCrash -mtriple=aarch64-linux-gnu
+legalizer Generic/2012-06-08-APIntCrash -mtriple=aarch64-linux-gnu
+legalizer Generic/2013-03-20-APFloatCrash -mtriple=aarch64-linux-gnu
+legalizer Generic/2014-02-05-OpaqueConstants -mtriple=x86_64-linux-gnu
+legalizer Generic/APIntParam -mtriple=aarch64-linux-gnu
+legalizer Generic/APIntSextParam -mtriple=aarch64-linux-gnu
+legalizer Generic/APIntZextParam -mtriple=aarch64-linux-gnu
+legalizer Generic/BasicInstrs -mtriple=aarch64-linux-gnu
+legalizer Generic/ConstantExprLowering -mtriple=aarch64-linux-gnu
+legalizer Generic/DbgValueAggregate -mtriple=x86_64-linux-gnu -O0
+legalizer Generic/ForceStackAlign -mtriple=aarch64-linux-gnu
+legalizer Generic/GlobalISel/irtranslator-byte-type -mtriple=aarch64-linux-gnu -O0
+legalizer Generic/MIRDebugify/check-line-and-variables -mtriple=aarch64-linux-gnu
+legalizer Generic/MachineBranchProb -mtriple=aarch64-linux-gnu
+legalizer Generic/add-with-overflow-128 -mtriple=aarch64-linux-gnu
+legalizer Generic/add-with-overflow-24 -mtriple=aarch64-linux-gnu
+legalizer Generic/add-with-overflow -mtriple=aarch64-linux-gnu
+legalizer Generic/addr-sink-call-multi-arg -mtriple=aarch64-linux-gnu
+legalizer Generic/allow-check -mtriple=x86_64-linux-gnu
+legalizer Generic/badCallArgLRLLVM -mtriple=aarch64-linux-gnu
+legalizer Generic/badFoldGEP -mtriple=x86_64-linux-gnu
+legalizer Generic/badarg6 -mtriple=aarch64-linux-gnu
+legalizer Generic/bfloat-op -mtriple=aarch64-linux-gnu
+legalizer Generic/bool-to-double -mtriple=aarch64-linux-gnu
+legalizer Generic/builtin-expect -mtriple=aarch64-linux-gnu
+legalizer Generic/cast-fp -mtriple=aarch64-linux-gnu
+legalizer Generic/constindices -mtriple=aarch64-linux-gnu
+legalizer Generic/crash -mtriple=riscv32-linux-gnu -mattr=+m,+a,+f,+d
+legalizer Generic/csw-debug-assert -mtriple=x86_64-unknown-linux-gnu
+legalizer Generic/dag-combine-crash -mtriple=x86_64-linux-gnu
+legalizer Generic/dbg_value -mtriple=arm-linux-gnueabi -mattr=+vfp2,+v4t
+legalizer Generic/div-neg-power-2 -mtriple=aarch64-linux-gnu
+legalizer Generic/edge-bundles-blockIDs -mtriple=x86_64-linux-gnu
+legalizer Generic/empty-load-store -mtriple=arm-linux-gnueabi -mattr=+vfp2,+v4t
+legalizer Generic/empty-phi -mtriple=x86_64-linux-gnu
+legalizer Generic/exception-handling -mtriple=aarch64-linux-gnu
+legalizer Generic/fastcall -mtriple=x86_64-linux-gnu
+legalizer Generic/fneg-fabs -mtriple=x86_64-linux-gnu
+legalizer Generic/fp-to-int-invalid -mtriple=aarch64-linux-gnu
+legalizer Generic/fp128-exp10-libcall -mtriple=aarch64-linux-gnu
+legalizer Generic/fp_to_int -mtriple=aarch64-linux-gnu
+legalizer Generic/fpoperations -mtriple=x86_64-linux-gnu
+legalizer Generic/fwdtwice -mtriple=aarch64-linux-gnu
+legalizer Generic/gc-lowering -mtriple=aarch64-linux-gnu
+legalizer Generic/global-ret0 -mtriple=x86_64-linux-gnu
+legalizer Generic/half-op -mtriple=aarch64-linux-gnu
+legalizer Generic/hello -mtriple=aarch64-linux-gnu
+legalizer Generic/i128-addsub -mtriple=aarch64-linux-gnu
+legalizer Generic/i128-arith -mtriple=aarch64-linux-gnu
+legalizer Generic/icmp-illegal -mtriple=aarch64-linux-gnu
+legalizer Generic/invalid-memcpy -mtriple=x86_64-linux-gnu
+legalizer Generic/isunord -mtriple=aarch64-linux-gnu
+legalizer Generic/live-debug-label -mtriple=aarch64-linux-gnu
+legalizer Generic/llvm-ct-intrinsics -mtriple=aarch64-linux-gnu
+legalizer Generic/machine-function-splitter-optnone -mtriple=aarch64-linux-gnu
+legalizer Generic/negintconst -mtriple=aarch64-linux-gnu
+legalizer Generic/nested-select -mtriple=x86_64-linux-gnu
+legalizer Generic/overflow -mtriple=aarch64-linux-gnu
+legalizer Generic/pr12507 -mtriple=aarch64-linux-gnu
+legalizer Generic/pr24662 -mtriple=x86_64-linux-gnu
+legalizer Generic/pr3288 -mtriple=arm-linux-gnueabi -mattr=+vfp2,+v4t
+legalizer Generic/pr33094 -mtriple=aarch64-linux-gnu
+legalizer Generic/pr49872 -mtriple=arm-linux-gnueabi -mattr=+vfp2,+v4t
+legalizer Generic/print-add -mtriple=aarch64-linux-gnu
+legalizer Generic/print-arith-fp -mtriple=aarch64-linux-gnu
+legalizer Generic/print-arith-int -mtriple=aarch64-linux-gnu
+legalizer Generic/print-int -mtriple=aarch64-linux-gnu
+legalizer Generic/print-mul-exp -mtriple=aarch64-linux-gnu
+legalizer Generic/print-mul -mtriple=aarch64-linux-gnu
+legalizer Generic/print-shift -mtriple=aarch64-linux-gnu
+legalizer Generic/ptr-annotate -mtriple=arm-linux-gnueabi -mattr=+vfp2,+v4t
+legalizer Generic/replace-intrinsics-with-veclib-darwin-libsystem-m -mtriple=aarch64-linux-gnu
+legalizer Generic/replace-intrinsics-with-veclib -mtriple=aarch64-linux-gnu
+legalizer Generic/select-cc -mtriple=aarch64-linux-gnu
+legalizer Generic/select -mtriple=aarch64-linux-gnu
+legalizer Generic/selection-dag-determinism -mtriple=aarch64-linux-gnu
+legalizer Generic/shadow-stack-gc-lowering -mtriple=aarch64-linux-gnu
+legalizer Generic/shift-int64 -mtriple=aarch64-linux-gnu
+legalizer Generic/stacksave-restore -mtriple=aarch64-linux-gnu
+legalizer Generic/switch-lower-feature -mtriple=aarch64-linux-gnu
+legalizer Generic/undef-phi -mtriple=aarch64-linux-gnu
+legalizer Generic/v-split -mtriple=aarch64-linux-gnu
+legalizer Generic/vector-casts -mtriple=aarch64-linux-gnu
+legalizer Generic/vector -mtriple=aarch64-linux-gnu

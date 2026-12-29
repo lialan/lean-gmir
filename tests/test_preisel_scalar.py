@@ -10,33 +10,11 @@ import legal_pairs
 import region_fixtures as fx
 import region_replay
 import test_flags
-from flag_cases import PROVED, REFUTED, add
+from flag_cases import PROVED, REFUTED, shift_folds as cases
 from region_core.canon import RegionError
 from test_choice_production import run_texts
 from test_preisel import preisel
 from test_region_replay import edit, reseal
-
-
-def cases():
-    out = {}
-    # The intervening instruction has its own live result on both sides.
-    separate = "%a = G_USHLSAT %x, #9\n%b = G_XOR %y, #13\n%s = G_USHLSAT %a, #7"
-    combined = "%b = G_XOR %y, #13\n%s = G_USHLSAT %x, #16"
-    add(out, "separated", separate, combined, PROVED, "%s %b")
-    add(out, "wrong_exponent", separate, combined.replace("#16", "#15"), REFUTED, "%s %b")
-    add(out, "wrong_live_result", separate, combined.replace("#13", "#12"), REFUTED, "%s %b")
-    chain = "%a = G_SSHLSAT %x, #20\n%s = G_SSHLSAT %a, #20"
-    add(out, "signed_endpoint", chain, "%s = G_SSHLSAT %x, #31", PROVED)
-    add(out, "illegal_sum", chain, "%s = G_SSHLSAT %x, #40", REFUTED)
-    add(out, "wrong_saturation", chain, "%s = G_USHLSAT %x, #31", REFUTED)
-    add(out, "left_funnel", "%s = G_FSHL %x, %x, %y", "%s = G_ROTL %x, %y", PROVED)
-    add(out, "right_funnel", "%s = G_FSHR %x, %x, %y", "%s = G_ROTR %x, %y", PROVED)
-    # The self-funnel lemma alone leaves a goal for the general scalar strategies.
-    add(out, "split_funnel", "%s = G_FSHL %x, %x, #8",
-        "%a = G_SHL %x, #8\n%b = G_LSHR %x, #24\n%s = G_OR %a, %b", PROVED)
-    add(out, "wrong_rotation", "%s = G_FSHR %x, %x, %y", "%s = G_ROTL %x, %y", REFUTED)
-    add(out, "invented_exact", "%s = G_LSHR %x, #4", "%s = exact G_LSHR %x, #4", REFUTED)
-    return out
 
 
 @fx.real_library_check

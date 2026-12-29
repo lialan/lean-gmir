@@ -75,6 +75,25 @@ theorem signedCap (a : Value w) (n : Nat) (h : w - 1 < n) :
       have := Int.mul_le_mul_of_nonneg_right (show 1 ≤ x.toInt by omega) (Int.le_of_lt pos)
       omega
 
+/-- Unsigned saturation reaches the maximum whenever the input exceeds the range. -/
+theorem unsignedMax (x : Int) (hw : 0 < w) (h : 2^w - 1 ≤ x) :
+    sat w false x = BitVec.allOnes w := by
+  have top : (2 : Int)^w = 2 * 2^(w - 1) := by
+    conv => lhs; rw [show w = w - 1 + 1 by omega, Int.pow_succ, Int.mul_comm]
+  have pos : 0 < (2 : Int)^w := Int.pow_pos (by decide)
+  have topNat : ((2^w : Nat) : Int) = 2^w := by simp
+  apply BitVec.eq_of_toNat_eq
+  simp only [sat, Bool.false_eq_true, ite_false, BitVec.toNat_ofInt, BitVec.toNat_allOnes]
+  rw [Int.emod_eq_of_lt (by omega) (by omega)]
+  omega
+
+/-- The mask alone can force saturation, independently of the other operand. -/
+theorem unsignedOr (x m : Nat) (k : Int) (hw : 0 < w) (hk : 0 ≤ k)
+    (h : 2^w - 1 ≤ (m : Int) * k) :
+    sat w false ((↑(x ||| m) : Int) * k) = BitVec.allOnes w := by
+  apply unsignedMax _ hw
+  exact Int.le_trans h (Int.mul_le_mul_of_nonneg_right (Int.ofNat_le.mpr Nat.right_le_or) hk)
+
 theorem selfFunnel (left : Bool) (x : Value w) (n : Value v) :
     funnel left x x n = rotate left x n := by
   cases x <;> cases n <;> cases left <;>

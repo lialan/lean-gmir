@@ -5,7 +5,10 @@ through `gmir diff` and strict replay, and compares the verdicts with `run`, an 
 text that uses nothing of the pipeline.
 """
 import json
+import os
+from pathlib import Path
 import re
+import tempfile
 import unittest
 
 import control_cases
@@ -19,6 +22,7 @@ from flag_cases import OPEN, PROVED, REFUTED
 from region_core.canon import RegionError
 from test_flags import TRAP, allowed, observed, registers, seen, signed
 from test_region_replay import edit, reseal
+from test_regions import gmir
 if __package__:  # loaded as tests.<module> (python -m unittest tests.<module>)
     from .library_isolation import real_library_check
 else:
@@ -127,6 +131,146 @@ class Meaning(test_flags.Comparison, unittest.TestCase):
         for lines in (source, target):
             self.assertEqual(observed(run(lines, registers((0, 7)))), {"$vgpr0": 0})
             self.assertEqual(observed(run(lines, registers((1, 7)))), {"$vgpr0": 1})
+
+
+@real_library_check
+@unittest.skipIf(os.environ.get("GMIR_MIR_ENGINE") == "paired", "native reports")
+class NativeBranches(unittest.TestCase):
+    def check_pair(self, source, target, out, code):
+        result = gmir("diff", source, target, "--strict-ci", "--output", out, timeout=fx.COMMAND_LIMIT)
+        self.assertEqual(result.returncode, code, result.stderr)
+        report = json.loads(result.stdout)
+        self.assertEqual(report["engine"], "llvm-cpp")
+        replay = gmir("replay", "--strict", "--evidence", out, timeout=fx.COMMAND_LIMIT)
+        self.assertEqual(replay.returncode, 0, replay.stderr)
+        self.assertEqual(json.loads(replay.stdout)["status"], "ACCEPTED")
+        return report["runs"][0]
+
+    def test_llvm_inverted_branches(self):
+        fixture = fx.ROOT / "tests/gmir/fixtures/23.1.4/branches"
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "out"
+            result = self.check_pair(fixture / "before.mir", fixture / "after.mir", out, 0)
+            rows = result["functions"]
+            self.assertEqual(set(rows), {"two_jump", "two_inverted"})
+            self.assertEqual(len(result["unchangedFunctions"]), 6)
+            for row in rows.values():
+                self.assertEqual(row["basis"], "two-function-theorems")
+                self.assertEqual(row["composition"], "block-lockstep")
+            # The compared bits disagree locally. The destinations agree only after inversion.
+            jump = rows["two_jump"]
+            self.assertEqual(jump["regions"][0]["status"], "REGION_REFUTED")
+            binding = out / f"binding-{jump['index']}.json"
+            doc = json.loads(binding.read_text())
+            self.assertTrue(doc["blocks"][0].pop("flip"))
+            binding.write_text(json.dumps(doc))
+            bad = gmir("replay", "--strict", "--evidence", out, timeout=fx.COMMAND_LIMIT)
+            self.assertNotEqual(bad.returncode, 0)
+            self.assertIn(binding.name, bad.stderr)
+
+    def test_loop_accumulator_overflow(self):
+        cases = {}
+        control_cases.loops(cases)
+        old, new, _ = cases["loop_sum_nuw"]
+        with tempfile.TemporaryDirectory() as tmp:
+            source, target, out = (Path(tmp) / n for n in ("old.mir", "new.mir", "out"))
+            for path, body in ((source, old), (target, new)):
+                # Exchange the trip count and the summand in the second loop.
+                swapped = [line.replace("$vgpr0", "$tmp").replace("$vgpr1", "$vgpr0").replace("$tmp", "$vgpr1")
+                           if "COPY $vgpr" in line else line
+                           for line in body]
+                path.write_text(fx.module({"sum": body, "swapped": swapped}))
+            rows = self.check_pair(source, target, out, 4)["functions"]
+            self.assertEqual(set(rows), {"sum", "swapped"})
+            for name, row in rows.items():
+                with self.subTest(name):
+                    self.assertEqual(row["forwardStatus"], PROVED)
+                    back = row["reverse"]
+                    self.assertEqual((back["scope"], back["status"]), ("Function", REFUTED))
+                    self.assertEqual(back["ends"], {"old": "returns", "new": "returns"})
+                    values, outputs = back["witness"]
+                    inputs = registers(values if name == "sum" else values[::-1])
+                    before, after = run(new, inputs), run(old, inputs)
+                    self.assertFalse(allowed(before, after))
+                    self.assertEqual(outputs, [[observed(before)["$vgpr0"], None]])
+
+    def test_parallel_phis(self):
+        cases = {}
+        control_cases.merges(cases)
+        control_cases.loops(cases)
+        names = ("phi_order", "phi_correlated", "loop_phi_order", "loop_parallel_phis")
+        with tempfile.TemporaryDirectory() as tmp:
+            source, target, out = (Path(tmp) / n for n in ("old.mir", "new.mir", "out"))
+            for i, file in enumerate((source, target)):
+                bodies = {n: cases[n][i] for n in names}
+                lines = list(bodies["phi_order"])
+                if i:
+                    lines[-3], lines[-2] = lines[-2], lines[-3]
+                bodies["reordered_copies"] = lines
+                file.write_text(fx.module(bodies))
+            rows = self.check_pair(source, target, out, 4)["functions"]
+            self.assertEqual(set(rows), set(bodies))
+            for name, row in rows.items():
+                with self.subTest(name):
+                    expected = PROVED if name == "reordered_copies" else cases[name][2]
+                    self.assertEqual(row["scope"], "Function")
+                    self.assertEqual((row["forwardStatus"], row["reverse"]["status"]), (expected, expected))
+                    if expected == REFUTED:
+                        old, new, _ = cases[name]
+                        inputs = registers(row["witness"][0])
+                        self.assertFalse(allowed(run(old, inputs), run(new, inputs)))
+            first, second = rows["phi_correlated"]["witness"][1]
+            self.assertEqual(first[0], first[1])
+            self.assertNotEqual(second[0], second[1])
+            binding = out / f"binding-{rows['reordered_copies']['index']}.json"
+            doc = json.loads(binding.read_text())
+            observed = doc["blocks"][-1]["observations"]
+            self.assertEqual(observed, [[32, 1048576], [32, 1048577]])
+            observed.pop()
+            binding.write_text(json.dumps(doc))
+            bad = gmir("replay", "--strict", "--evidence", out, timeout=fx.COMMAND_LIMIT)
+            self.assertNotEqual(bad.returncode, 0)
+            self.assertIn(binding.name, bad.stderr)
+
+    def test_diamonds(self):
+        cases = {}
+        control_cases.branches(cases)
+        # A dead quotient still traps on the path that executes it.
+        left = "%a:_(i32) = G_ADD %x, %one\n"
+        right = "%b:_(i32) = COPY %y(i32)\n"
+        extra = "%dead:_(i32) = G_UDIV %x, %y\n"
+        control_cases.both(cases, "extra_div", control_cases.diamond(left, right),
+                           control_cases.diamond(extra + left, right), REFUTED, PROVED)
+        names = ("invert_nsw", "invert_add_nsw", "invert_remainder", "invert_remainder_wrong",
+                 "extra_div", "invert_ult", "invert_xor", "invert_two_branches", "invert_two_branches_wrong",
+                 "invert_successors_only", "invert_signedness")
+        with tempfile.TemporaryDirectory() as tmp:
+            source, target, out = (Path(tmp) / n for n in ("old.mir", "new.mir", "out"))
+            for i, file in enumerate((source, target)):
+                file.write_text(fx.module({n: cases[n][i] for n in names}))
+            rows = self.check_pair(source, target, out, 4)["functions"]
+            self.assertEqual(set(rows), set(names))
+            for name, row in rows.items():
+                with self.subTest(name):
+                    old, new, expected = cases[name]
+                    self.assertEqual(row["scope"], "Function")
+                    self.assertEqual(row["forwardStatus"], expected)
+                    self.assertEqual(row["reverse"]["status"], cases[name + "_back"][2])
+                    if expected == REFUTED:
+                        inputs = registers(row["witness"][0])
+                        self.assertFalse(allowed(run(old, inputs), run(new, inputs)))
+            self.assertEqual(rows["extra_div"]["ends"], {"old": "returns", "new": "undefined"})
+            self.assertEqual(rows["extra_div"]["witness"][0][1], 0)
+            binding = out / f"binding-{rows['invert_remainder']['index']}.json"
+            doc = json.loads(binding.read_text())
+            step = doc["blocks"][0]
+            self.assertTrue(step["flip"])
+            self.assertEqual(len(step["reverseDag"]["outputs"]), len(step["outputs"]) + 1)
+            step["reverseDag"]["outputs"].pop()
+            binding.write_text(json.dumps(doc))
+            bad = gmir("replay", "--strict", "--evidence", out, timeout=fx.COMMAND_LIMIT)
+            self.assertNotEqual(bad.returncode, 0)
+            self.assertIn(binding.name, bad.stderr)
 
 
 @real_library_check

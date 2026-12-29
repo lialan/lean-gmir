@@ -48,14 +48,18 @@ def text(lines):
 
 def swap_exit_and_latch(lines):
     """List the exit block before the latch and renumber both. The CFG stays the same."""
+    return reorder_blocks(lines, (0, 1, 3, 2))
+
+
+def reorder_blocks(lines, order):
+    positions = {b: i for i, b in enumerate(order)}
     blocks, cur = {}, None
     for s in lines:
         if m := re.match(r"bb\.(\d+)", s):
             cur = int(m[1])
             blocks[cur] = []
-        blocks[cur].append(s)
-    out = text(s for b in (0, 1, 3, 2) for s in blocks[b])
-    return out.replace("bb.2", "bb.X").replace("bb.3", "bb.2").replace("bb.X", "bb.3").splitlines()
+        blocks[cur].append(re.sub(r"bb\.(\d+)", lambda m: f"bb.{positions[int(m[1])]}", s))
+    return [line for b in order for line in blocks[b]]
 
 
 def count_mask_variants():

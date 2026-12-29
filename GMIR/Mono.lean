@@ -134,13 +134,17 @@ def Expr.monoOn (ok : Nat → Nat → Bool) : {w : Nat} → Expr w → Bool
   | _, .fixRuns _ _ _ x y z => x.monoOn ok && y.monoOn ok && z.monoOn ok
   | _, .merge xs => xs.monoOn ok
   | _, .count _ x => x.monoOn ok
-  | _, .reverse _ x => x.monoOn ok
+  | _, .reverse _ x | _, .fpSign _ x => x.monoOn ok
   | _, .funnelShift _ x y z => x.monoOn ok && y.monoOn ok && z.monoOn ok
   | _, .overflow _ x y => x.monoOn ok && y.monoOn ok
   | _, .wrapped _ x y => x.monoOn ok && y.monoOn ok
   | _, .carryLow _ x y z => x.monoOn ok && y.monoOn ok && z.monoOn ok
   | _, .carryOut _ x y z => x.monoOn ok && y.monoOn ok && z.monoOn ok
-  | _, .copySign x y => x.monoOn ok && y.monoOn ok
+  | _, .ldexp x y | _, .copySign x y => x.monoOn ok && y.monoOn ok
+  | _, .fraction _ x => x.monoOn ok
+  | _, .exponent _ x => x.monoOn ok
+  | _, .frexpMant _ x => x.monoOn ok
+  | _, .frexpExp x => x.monoOn ok
   | _, .fpClass _ x => x.monoOn ok
   | _, .fcmp _ x y => x.monoOn ok && y.monoOn ok
   | _, .fromFPSat _ x => x.monoOn ok
@@ -287,7 +291,7 @@ theorem Expr.eval_mono : {w : Nat} → (x : Expr w) → x.monoOn ok = true →
     simp only [Expr.monoOn] at m
     simp only [Expr.eval]
     exact mono1 rfl (Expr.eval_mono x m)
-  | _, .reverse _ x, m => by
+  | _, .reverse _ x, m | _, .fpSign _ x, m => by
     simp only [Expr.monoOn] at m
     simp only [Expr.eval]
     exact mono1 rfl (Expr.eval_mono x m)
@@ -319,11 +323,21 @@ theorem Expr.eval_mono : {w : Nat} → (x : Expr w) → x.monoOn ok = true →
     exact mono3 (f := fun u v c => (op.eval u v c).2) (fun v c => by simp only [Carry.eval_poison1])
       (fun u c => by simp only [Carry.eval_poison2]) (fun u v => by simp only [Carry.eval_poison3])
       (Expr.eval_mono x m.1.1) (Expr.eval_mono y m.1.2) (Expr.eval_mono z m.2)
+  | _, .ldexp x y, m => by
+    simp only [Expr.monoOn, Bool.and_eq_true] at m
+    rcases refines_iff.mp (Expr.eval_mono x m.1) with a | a <;>
+      rcases refines_iff.mp (Expr.eval_mono y m.2) with b | b <;>
+      simp only [Expr.eval, a, b] <;> first | exact .refl _ | trivial | (cases x.eval e' <;> trivial)
   | _, .copySign x y, m => by
     simp only [Expr.monoOn, Bool.and_eq_true] at m
     simp only [Expr.eval]
     exact mono2 (fun u => by cases u <;> rfl) (fun u => by cases u <;> rfl)
       (Expr.eval_mono x m.1) (Expr.eval_mono y m.2)
+  | _, .fraction _ x, m | _, .exponent _ x, m
+  | _, .frexpMant _ x, m | _, .frexpExp x, m => by
+    simp only [Expr.monoOn] at m
+    rcases refines_iff.mp (Expr.eval_mono x m) with h | h <;>
+      simp only [Expr.eval, h] <;> first | exact .refl _ | trivial
   | _, .fpClass _ x, m => by
     simp only [Expr.monoOn] at m
     simp only [Expr.eval]
@@ -348,8 +362,7 @@ theorem Expr.eval_mono : {w : Nat} → (x : Expr w) → x.monoOn ok = true →
     simp only [Expr.eval]
     exact mono1 rfl (Expr.eval_mono x m)
   | _, .within .., m | _, .mulLow .., m | _, .maskedField .., m
-  | _, .classMask .., m | _, .fraction .., m | _, .exponent .., m | _, .scaledNibble .., m
-  | _, .fpSign .., m
+  | _, .classMask .., m | _, .scaledNibble .., m
   | _, .fpResize .., m => by
     simp [Expr.monoOn] at m
 
@@ -406,6 +419,11 @@ theorem Expr.traps_mono : {w : Nat} → (x : Expr w) → x.monoOn ok = true →
     simp only [Expr.monoOn, Bool.and_eq_true] at m
     simp only [Expr.traps] at t ⊢
     exact Expr.traps_mono x m.2 t
+  | _, .fraction .., _, _
+  | _, .exponent .., _, _
+  | _, .frexpMant .., _, _
+  | _, .frexpExp .., _, _
+  | _, .ldexp .., _, _
   | _, .input _, _, _ | _, .lit _, _, _ | _, .bin .., _, _ | _, .orc _, _, _
   | _, .rotateBy .., _, _ | _, .shlSat .., _, _ | _, .cmp3 .., _, _ | _, .shl .., _, _
   | _, .lshr .., _, _ | _, .ashr .., _, _ | _, .sextInReg .., _, _ | _, .resize .., _, _
@@ -413,12 +431,12 @@ theorem Expr.traps_mono : {w : Nat} → (x : Expr w) → x.monoOn ok = true →
   | _, .bfx .., _, _ | _, .fixRuns .., _, _ | _, .merge _, _, _ | _, .count .., _, _ | _, .reverse .., _, _
   | _, .extract .., _, _ | _, .insert .., _, _ | _, .part .., _, _
   | _, .funnelShift .., _, _ | _, .overflow .., _, _ | _, .wrapped .., _, _
-  | _, .carryLow .., _, _ | _, .carryOut .., _, _ | _, .copySign .., _, _
+  | _, .carryLow .., _, _ | _, .carryOut .., _, _ | _, .fpSign .., _, _ | _, .copySign .., _, _
   | _, .fpClass .., _, _ | _, .truth .., _, _ | _, .fcmp .., _, _ | _, .fromFPSat .., _, _
   | _, .fromFP .., _, _ | _, .toFP .., _, _ => rfl
   | _, .within .., m, _ | _, .mulLow .., m, _
-  | _, .maskedField .., m, _ | _, .classMask .., m, _ | _, .fraction .., m, _
-  | _, .exponent .., m, _ | _, .scaledNibble .., m, _ | _, .fpSign .., m, _
+  | _, .maskedField .., m, _ | _, .classMask .., m, _
+  | _, .scaledNibble .., m, _
   | _, .fpResize .., m, _ => by
     simp [Expr.monoOn] at m
 end
@@ -441,6 +459,9 @@ def Expr.subst (σ : Sym) : {w : Nat} → Expr w → Expr w
   | _, .fraction n x => .fraction n (x.subst σ)
   | _, .exponent n x => .exponent n (x.subst σ)
   | _, .scaledNibble n x => .scaledNibble n (x.subst σ)
+  | _, .frexpMant k x => .frexpMant k (x.subst σ)
+  | _, .frexpExp x => .frexpExp (x.subst σ)
+  | _, .ldexp x y => .ldexp (x.subst σ) (y.subst σ)
   | _, .orc x => .orc (x.subst σ)
   | _, .division s p r x y => .division s p r (x.subst σ) (y.subst σ)
   | _, .rotateBy l x y => .rotateBy l (x.subst σ) (y.subst σ)
@@ -505,6 +526,9 @@ theorem Expr.eval_subst (σ : Sym) (e : Env) : {w : Nat} → (x : Expr w) →
   | _, .fraction _ x => by simp only [Expr.subst, Expr.eval, Expr.eval_subst σ e x]
   | _, .exponent _ x => by simp only [Expr.subst, Expr.eval, Expr.eval_subst σ e x]
   | _, .scaledNibble _ x => by simp only [Expr.subst, Expr.eval, Expr.eval_subst σ e x]
+  | _, .frexpMant _ x => by simp only [Expr.subst, Expr.eval, Expr.eval_subst σ e x]
+  | _, .frexpExp x => by simp only [Expr.subst, Expr.eval, Expr.eval_subst σ e x]
+  | _, .ldexp x y => by simp only [Expr.subst, Expr.eval, Expr.eval_subst σ e x, Expr.eval_subst σ e y]
   | _, .orc x => by simp only [Expr.subst, Expr.eval, Expr.eval_subst σ e x]
   | _, .division _ _ _ x y => by simp only [Expr.subst, Expr.eval, Expr.eval_subst σ e x, Expr.eval_subst σ e y]
   | _, .rotateBy _ x y => by simp only [Expr.subst, Expr.eval, Expr.eval_subst σ e x, Expr.eval_subst σ e y]

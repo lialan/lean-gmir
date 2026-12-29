@@ -587,6 +587,47 @@ theorem ChoicesSim.anyext {D D' : Rel} {v w d a b : Nat} (rel : D.related v a b 
   · rw [p]; exact True.intro
   · rw [p]; exact Refines.refl _
 
+/-- An intermediate program can leave a target freeze's operand unchanged.
+    This only proves refinement towards the frozen program. A poison operand
+    allows every target choice, while a defined operand fixes the result. -/
+def ChoiceInst.beforeFreeze : ChoiceInst → ChoiceInst
+  | .freeze w d a => .det ⟨w, d, .input a⟩
+  | i => i
+
+def ChoiceInst.freezeOK : ChoiceInst → Bool
+  | .det i => sameOK {} i {}
+  | .freeze .. | .pick .. | .anyext .. => true
+  | _ => false
+
+theorem ChoicesSim.insertFreezes {code : List ChoiceInst} (ok : code.all ChoiceInst.freezeOK = true) :
+    ChoicesSim {} (code.map ChoiceInst.beforeFreeze) code {} := by
+  have frame (w d : Nat) : frameOK {} [(w, d)] [(w, d)] [(w, d, d)] [] [] {} = true := by
+    simp [frameOK, Rel.keeps]
+  have rel (w a : Nat) : Rel.related {} w a a = true := by simp [Rel.related]
+  induction code with
+  | nil => exact .nil {}
+  | cons i is ih =>
+    simp only [List.all_cons, Bool.and_eq_true] at ok
+    have step : ChoicesSim {} [i.beforeFreeze] [i] {} := by
+      cases i with
+      | det j => exact ChoicesSim.det (InstsSim.step (i:=j) ok.1)
+      | pick w d => exact .pick (frame w d)
+      | anyext v w d a => exact .anyext (rel v a) (frame w d)
+      | freeze w d a =>
+        refine .write (f := fun s _ => s w a)
+          (g := fun s n => GMIR.freeze (s w a) (BitVec.ofNat w n))
+          (fun _ _ => rfl) (fun _ _ => rfl) ?_ (frame w d)
+        intro so sn h n
+        have r := h.related (rel w a)
+        refine ⟨0, ?_⟩
+        rcases refines_iff.mp r with e | e
+        · rw [e]
+          trivial
+        · rw [e]
+          cases sn w a <;> simp [GMIR.freeze, Refines]
+      | use | call | call₂ | call₃ => simp [ChoiceInst.freezeOK] at ok
+    exact step.append (ih ok.2)
+
 /-- Zero is a permitted value of the unspecified high bits. -/
 theorem ChoicesSim.anyextZext {D D' : Rel} {v w d a b : Nat} (rel : D.related v a b = true)
     (ok : frameOK D [(w, d)] [(w, d)] [(w, d, d)] [] [] D' = true) :
@@ -726,19 +767,22 @@ theorem runs_fixAll : ∀ {A : List ChoiceInst} {fs : List Fix} {A' : List Inst}
         | none => exact .trap (e.trans r)
         | some t => exact .cons (e.trans r) (runs_fixAll ea t)
 
+/-- Specialize the source only. The target still ranges over all choices. -/
+theorem ChoicesSim.fixSource {D D' : Rel} {A B : List ChoiceInst} {fs : List Fix} {A' : List Inst}
+    (fixed : fixAll A fs = some A') (h : ChoicesSim D (A'.map ChoiceInst.det) B D') :
+    ChoicesSim D A B D' := by
+  intro so sn hd rn run
+  have lift {r} (a : Runs (A'.map ChoiceInst.det) so r) : Runs A so r :=
+    runs_det_iff.mp a ▸ runs_fixAll fixed so
+  rcases h so sn hd rn run with u | ⟨to, tn, a, e, ht⟩
+  · exact .inl (lift u)
+  · exact .inr ⟨to, tn, lift a, e, ht⟩
+
 /-- A new region without sites. The proof fixes each source choice. -/
 theorem ChoicesSim.fixed {D D' : Rel} {A : List ChoiceInst} {fs : List Fix} {A' B : List Inst}
     (fixed : fixAll A fs = some A') (h : InstsSim D A' B D') :
-    ChoicesSim D A (B.map ChoiceInst.det) D' := by
-  intro so sn hd rn run
-  have eb := runs_det_iff.mp run
-  have ra := runs_fixAll fixed so
-  cases ea : execInsts A' so with
-  | none => rw [ea] at ra; exact .inl ra
-  | some to =>
-    rw [ea] at ra
-    obtain ⟨tn, en, ht⟩ := h so sn hd to ea
-    exact .inr ⟨to, tn, ra, eb.symm.trans en, ht⟩
+    ChoicesSim D A (B.map ChoiceInst.det) D' :=
+  .fixSource fixed (.det h)
 
 /-- The registers hold the listed defined values. -/
 def ConstsHold (cs : List (Nat × Nat × Nat)) (s : Regs) : Prop :=
