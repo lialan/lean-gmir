@@ -1,4 +1,5 @@
 #include "Control.h"
+#include "llvm/ADT/SmallSet.h"
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/CodeGen/MachineMemOperand.h"
 namespace mir {
@@ -10,7 +11,7 @@ V program(const Graph &g, const std::map<std::string, unsigned> &entry,
   constexpr unsigned first = 1 << 20;
   std::map<unsigned, unsigned> width, reg;
   std::map<unsigned, V> literals;
-  std::set<unsigned> UsedPicks, BFloatRegisters;
+  std::set<unsigned> UsedPicks, BFloatRegisters, Implicit;
   std::map<unsigned, IntegerShape> Shapes;
   for (auto &v : array(g.facts, "vregs")) {
     auto &o = obj(v);
@@ -74,6 +75,23 @@ V program(const Graph &g, const std::map<std::string, unsigned> &entry,
     }
     auto &ops = array(mi, "operands");
     auto &d = obj(ops[0]);
+    if (FP && g.nodes[i].op == "IMPLICIT_DEF") {
+      Implicit.insert(num(d, "vreg"));
+      continue;
+    }
+    if (!Implicit.empty()) {
+      // A register without a value is read once per original instruction,
+      // even when G_FMAD expands into a multiply followed by an add.
+      SmallSet<unsigned, 4> Seen;
+      for (const auto &Arg : ops)
+        if (auto R = obj(Arg).getInteger("vreg"))
+          if (Implicit.count(*R) && Seen.insert(*R).second) {
+            reg[*R] = insts.size();
+            for (unsigned K = 0; K < Shapes.at(*R).Count; ++K)
+              insts.push_back(
+                  A{i, width.at(*R), insts.size(), "G_IMPLICIT_DEF", A{}});
+          }
+    }
     // The volatile transaction consumes this choice before the FP block.
     // The pointer has no other uses in the continuation.
     if (PickAddress && !i) {
@@ -596,7 +614,7 @@ V program(const Graph &g, const std::map<std::string, unsigned> &entry,
         if ((g.nodes[i].op == "G_FCMP" || g.nodes[i].op == "G_FPEXT" ||
              g.nodes[i].op == "G_FPTRUNC" || g.nodes[i].op == "G_FSQRT") &&
             Loc < insts.size() && arr(insts[Loc])[3] == "G_IMPLICIT_DEF" &&
-            !UsedPicks.insert(Loc).second) {
+            !Implicit.count(VReg) && !UsedPicks.insert(Loc).second) {
           Loc = insts.size();
           insts.push_back(A{i, width.at(VReg), Loc, "G_IMPLICIT_DEF", A{}});
           reg.at(Reg) = dst = insts.size();

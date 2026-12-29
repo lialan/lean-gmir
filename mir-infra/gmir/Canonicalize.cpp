@@ -15,24 +15,28 @@
 
 namespace mir {
 // Check the IR contract independently of the machine's denormal controls.
-bool hasIEEEEnvironment(StringRef ModuleText, StringRef Name) {
+std::optional<V> fpEnvironment(const O &Side, StringRef Name) {
+  const auto &Facts = object(Side, "facts");
+  auto *GPU = Facts.getObject("amdgpu");
+  if (snapshotVersion(Facts) < 13 || !GPU || !flag(*GPU, "ieee"))
+    return std::nullopt;
+  auto ModuleText = str(Side, "module");
   SourceMgr SM;
   yaml::Stream Docs(ModuleText, SM);
   auto Doc = Docs.begin();
   if (Doc == Docs.end())
-    return false;
+    return std::nullopt;
   auto *IR = dyn_cast_or_null<yaml::BlockScalarNode>(Doc->getRoot());
   if (!IR)
-    return false;
+    return std::nullopt;
   LLVMContext Context;
   SMDiagnostic Error;
   auto M = parseAssemblyString(IR->getValue(), Error, Context);
   auto *F = M ? M->getFunction(Name) : nullptr;
   if (!F || F->isDeclaration() || F->hasFnAttribute(Attribute::StrictFP) ||
-      F->getDenormalFPEnv() != DenormalFPEnv::getDefault() ||
       (F->getCallingConv() != CallingConv::C &&
        F->getCallingConv() != CallingConv::AMDGPU_KERNEL))
-    return false;
+    return std::nullopt;
   for (Attribute Attr : F->getAttributes().getFnAttrs()) {
     if (!Attr.isStringAttribute())
       continue;
@@ -40,9 +44,30 @@ bool hasIEEEEnvironment(StringRef ModuleText, StringRef Name) {
     if (Key.starts_with("denormal-fp-math") ||
         (Key.ends_with("-fp-math") && Attr.getValueAsString() != "false") ||
         (Key == "amdgpu-ieee" && Attr.getValueAsString() != "true"))
-      return false;
+      return std::nullopt;
   }
-  return true;
+  // SIMode serializes only whether each mode is PreserveSign. In
+  // particular a true bit cannot distinguish IEEE from PositiveZero.
+  auto Env = F->getDenormalFPEnv();
+  O Modes;
+  auto Check = [&](StringRef Key, DenormalMode::DenormalModeKind Mode) {
+    if (Mode == DenormalMode::Invalid || Mode == DenormalMode::Dynamic)
+      return false;
+    const auto *Serialized =
+        Mode == DenormalMode::PreserveSign ? "preserve-sign" : "ieee";
+    if (GPU->getString(Key) != Serialized)
+      return false;
+    Modes[Key] = denormalModeKindName(Mode, false).str();
+    return true;
+  };
+  if (!Check("fp32Input", Env.F32Mode.Input) ||
+      !Check("fp32Output", Env.F32Mode.Output) ||
+      !Check("fp64FP16Input", Env.DefaultMode.Input) ||
+      !Check("fp64FP16Output", Env.DefaultMode.Output))
+    return std::nullopt;
+  if (Env == DenormalFPEnv::getDefault())
+    return V("ieee-preserve");
+  return V(std::move(Modes));
 }
 
 static bool isCast(const A &MI) {
@@ -349,15 +374,79 @@ static void emitConversion(raw_ostream &OS, const A &MI) {
   OS << "⟩)";
 }
 
+static StringRef flushMode(const O &Env, unsigned Width, bool Input) {
+  auto Mode =
+      str(Env, Width == 32 ? (Input ? "fp32Input" : "fp32Output")
+                           : (Input ? "fp64FP16Input" : "fp64FP16Output"));
+  if (Mode == "preservesign")
+    return ".preserveSign";
+  if (Mode == "positivezero")
+    return ".positiveZero";
+  assert(Mode == "ieee");
+  return ".ieee";
+}
+
+static std::string flushModes(const O *Env, unsigned Width) {
+  if (!Env)
+    return {};
+  auto Input = flushMode(*Env, Width, true);
+  auto Output = flushMode(*Env, Width, false);
+  if (Input == ".ieee" && Output == ".ieee")
+    return {};
+  return (Input + " " + Output).str();
+}
+
+// The direct and lowered operations need not read the same format.
+// Integer lowerings read the original bits. Narrowing double to bfloat
+// can also flush an intermediate single independently of the final result.
+static std::string unaryOperation(const O &Env, const A &MI) {
+  unsigned Src = integer(arr(arr(MI[4])[0])[1]), Dst = integer(MI[1]);
+  auto From = formatName(MI, Src), To = formatName(MI, Dst);
+  auto Input = flushMode(Env, Src, true), Output = flushMode(Env, Dst, false);
+  if (!isCast(MI))
+    return ("canonIn " + Input + " " + Output + " ." + To).str();
+  bool BFloat = From == "bfloat" || To == "bfloat";
+  bool Integer =
+      (BFloat && (Src == 32 || Dst == 32)) || (Src == 64 && To == "half");
+  StringRef Wide = Integer  ? ".ieee"
+                   : BFloat ? flushMode(Env, 32, true)
+                            : Input;
+  StringRef Mid =
+      Src == 64 && To == "bfloat" ? flushMode(Env, 32, false) : ".ieee";
+  return ("castIn " + Input + " " + Wide + " " + Mid + " " + Output + " ." +
+          From + " ." + To)
+      .str();
+}
+
 // Expand value promises before matching choice indices. A non-NaN pair
 // can still produce a NaN (for instance, infinity times zero). Check the
 // actual result of the site as well as its operands, separately per lane.
-static A expandFlags(const O &P) {
+static A expandSites(const O &P, const O *Env) {
   A Code;
+  // Temporaries are above the 128 program slots and below the entry registers.
+  unsigned Next = 128;
   for (const auto &Step : array(P, "insts")) {
     const auto &MI = arr(Step);
     auto [Op, Flags] = MI[3].getAsString()->split('!');
-    if (Flags != "nnan" ||
+    if (Env && Op.starts_with("G_FCMP:")) {
+      auto Width = integer(arr(arr(MI[4])[0])[1]);
+      if (str(*Env, Width == 32 ? "fp32Input" : "fp64FP16Input") != "ieee") {
+        // A comparison has no floating result. Read each distinct operand
+        // in its input mode, retaining aliases within the instruction.
+        A Compare = MI;
+        std::map<unsigned, unsigned> Reads;
+        for (auto &Operand : *Compare[4].getAsArray()) {
+          auto &Arg = *Operand.getAsArray();
+          auto [It, Fresh] = Reads.emplace(integer(Arg[2]), Next);
+          if (Fresh)
+            Code.push_back(A{MI[0], Width, Next++, "readFP", A{Operand}});
+          Arg[2] = It->second;
+        }
+        Code.push_back(std::move(Compare));
+        continue;
+      }
+    }
+    if ((Flags != "nnan" && Flags != "ninf") ||
         (Op != "G_FPEXT" && Op != "G_FPTRUNC" && Op != "G_FSQRT" &&
          fpArithmetic(Op).empty() && fpExtreme(Op).empty())) {
       Code.push_back(Step);
@@ -366,16 +455,34 @@ static A expandFlags(const O &P) {
     Code.push_back(A{MI[0], MI[1], MI[2], Op.str(), MI[4]});
     A Reads = arr(MI[4]);
     Reads.push_back(A{"read", MI[1], MI[2]});
-    Code.push_back(A{MI[0], MI[1], MI[2], "guard", std::move(Reads)});
+    Code.push_back(A{MI[0], MI[1], MI[2],
+                     Flags == "nnan" ? "guard" : "guardInf", std::move(Reads)});
   }
   return Code;
+}
+
+static std::string wideOperation(StringRef Op, StringRef Modes) {
+  auto Extreme = fpExtreme(Op);
+  if (!Extreme.empty())
+    return Modes.empty() ? ("extreme ." + Extreme).str()
+                         : ("extremeIn " + Modes + " ." + Extreme).str();
+  if (Modes.empty())
+    return Op == "G_FMA" ? "fma" : "";
+  if (Op == "readFP")
+    return ("moded " + Modes.split(' ').first + " .ieee .read").str();
+  if (Op == "G_FMA" || Op == "G_FSQRT")
+    return ("moded " + Modes + (Op == "G_FMA" ? " .fma" : " .root")).str();
+  if (auto Arithmetic = fpArithmetic(Op); !Arithmetic.empty())
+    return ("moded " + Modes + " (.arith ." + Arithmetic + ")").str();
+  return {};
 }
 
 // Track the last choice reaching each output through unary operations.
 // This map only proposes witnesses. Lean executes the full instructions,
 // including earlier choices and all intermediate register writes.
 static std::map<unsigned, unsigned> emitBlock(raw_ostream &OS, StringRef Name,
-                                              const O &P, const A &Code) {
+                                              const O &P, const A &Code,
+                                              const O *Env) {
   std::map<unsigned, unsigned> Sites;
   OS << "def " << Name << "A : List FPInst := [";
   for (auto [I, Value] : llvm::enumerate(Code)) {
@@ -390,21 +497,33 @@ static std::map<unsigned, unsigned> emitBlock(raw_ostream &OS, StringRef Name,
     }
     const auto &Arg = arr(arr(MI[4])[0]);
     auto Op = MI[3].getAsString()->split('!').first;
-    if (Op == "guard") {
+    if (Op == "guard" || Op == "guardInf") {
       OS << ".base (.det ⟨" << Width << "," << Dst << ",";
       for (const auto &Read : arr(MI[4]))
-        OS << ".requireBit (.fpClass 1020 (.input (n:=" << arr(Read)[1] << ") "
-           << arr(Read)[2] << ")) (";
+        OS << ".requireBit (.fpClass " << (Op == "guard" ? 1020 : 507)
+           << " (.input (n:=" << arr(Read)[1] << ") " << arr(Read)[2] << ")) (";
       OS << ".input " << Dst << std::string(arr(MI[4]).size(), ')') << "⟩)";
     } else if (isIntToFP(Op) || isFPToInt(Op)) {
       emitConversion(OS, MI);
       Sites.erase(Dst);
     } else if (isCast(MI) || MI[3] == "G_FCANONICALIZE") {
-      if (isCast(MI))
+      if (Env)
+        OS << "." << unaryOperation(*Env, MI) << " " << Dst << " " << Arg[2];
+      else if (isCast(MI))
         emitCast(OS, MI);
       else
         OS << ".canon ." << formatName(MI, Width) << " " << Dst << " "
            << Arg[2];
+      Sites[Dst] = I;
+    } else if (auto Wide = wideOperation(Op, flushModes(Env, Width));
+               !Wide.empty()) {
+      OS << ".wide (" << (Env ? "FPWide." : ".") << Wide << " ."
+         << formatName(MI, Width) << ") " << Dst;
+      // Reuse the first operand for unused slots without introducing
+      // a new poison dependency or choice.
+      const auto &Args = arr(MI[4]);
+      for (unsigned J = 0; J < 3; ++J)
+        OS << " " << arr(Args[J < Args.size() ? J : 0])[2];
       Sites[Dst] = I;
     } else if (Op == "G_FSQRT") {
       OS << ".root ." << formatName(MI, Width) << " " << Dst << " " << Arg[2];
@@ -413,17 +532,8 @@ static std::map<unsigned, unsigned> emitBlock(raw_ostream &OS, StringRef Name,
       OS << ".arith ." << fpArithmetic(Op) << " ." << formatName(MI, Width)
          << " " << Dst << " " << Arg[2] << " " << arr(arr(MI[4])[1])[2];
       Sites[Dst] = I;
-    } else if (auto Extreme = fpExtreme(Op); !Extreme.empty()) {
-      // The binary operation ignores the third value. Repeating its first
-      // register preserves poison without an extra input or choice.
-      OS << ".wide (.extreme ." << Extreme << " ." << formatName(MI, Width)
-         << ") " << Dst << " " << Arg[2] << " " << arr(arr(MI[4])[1])[2] << " "
-         << Arg[2];
-      Sites[Dst] = I;
-    } else if (MI[3] == "G_FMA") {
-      OS << ".wide (.fma ." << formatName(MI, Width) << ") " << Dst;
-      for (const auto &Input : arr(MI[4]))
-        OS << " " << arr(Input)[2];
+    } else if (Op == "G_FREEZE") {
+      OS << ".base (.freeze " << Width << " " << Dst << " " << Arg[2] << ")";
       Sites[Dst] = I;
     } else if (MI[3] == "G_ANYEXT") {
       OS << ".base (.anyext " << Arg[1] << " " << Width << " " << Dst << " "
@@ -464,10 +574,11 @@ void emitCanonicalization(raw_ostream &OS, const O &Binding, bool Negative) {
   const auto &Programs = array(Binding, "effects");
   const auto &Old = obj(Programs[0]);
   const auto &New = obj(Programs[1]);
-  const auto Source = expandFlags(Old);
-  const auto Target = expandFlags(New);
-  auto Before = emitBlock(OS, "before", Old, Source);
-  auto After = emitBlock(OS, "after", New, Target);
+  const auto *Env = Binding.getObject("environment");
+  const auto Source = expandSites(Old, Env);
+  const auto Target = expandSites(New, Env);
+  auto Before = emitBlock(OS, "before", Old, Source, Env);
+  auto After = emitBlock(OS, "after", New, Target, Env);
   const auto &Widths = array(Binding, "widths");
   bool Defined = Binding.getString("entryPolicy") == "gmir-entry-v2";
   if (Defined) {
@@ -485,7 +596,7 @@ void emitCanonicalization(raw_ostream &OS, const O &Binding, bool Negative) {
   for (const auto *Code : {&Source, &Target})
     for (const auto &Step : *Code) {
       auto Op = arr(Step)[3].getAsString()->split('!').first;
-      Guarded |= Op == "guard";
+      Guarded |= Op == "guard" || Op == "guardInf";
       Compare |= Op.starts_with("G_FCMP:") || Op.starts_with("G_IS_FPCLASS:");
       HasExtreme |= !fpExtreme(Op).empty();
       Arithmetic |= Op == "G_FSQRT" || !fpArithmetic(Op).empty();
@@ -531,7 +642,7 @@ void emitCanonicalization(raw_ostream &OS, const O &Binding, bool Negative) {
     bool Products = llvm::count_if(Target, [](const V &Step) {
                       return arr(Step)[3] == "G_FMUL";
                     }) > 1;
-    unsigned Choices = 0;
+    unsigned Choices = 0, FlushChoices = 0;
     for (auto [I, Step] : llvm::enumerate(Target)) {
       if (I)
         OS << ",";
@@ -539,7 +650,15 @@ void emitCanonicalization(raw_ostream &OS, const O &Binding, bool Negative) {
       bool Choice = isCast(MI) || MI[3] == "G_FSQRT" || MI[3] == "G_FMA" ||
                     !fpArithmetic(*MI[3].getAsString()).empty() ||
                     !fpExtreme(*MI[3].getAsString()).empty();
-      if (Products && Choice)
+      if (MI[3] == "G_IMPLICIT_DEF" && Arithmetic)
+        OS << (MI[1] == 16   ? "0x3c00"
+               : MI[1] == 32 ? "0x3f800000"
+                             : "0x3ff0000000000000");
+      else if (Env && (isCast(MI) || MI[3] == "G_FCANONICALIZE") &&
+               flushMode(*Env, integer(MI[1]), false) != ".ieee")
+        // Split sites may flush independently even with identical inputs.
+        OS << (1 - FlushChoices++ % 2);
+      else if (Products && Choice)
         OS << (Choices++ ? 4 : 2);
       else
         OS << (Choice ? Choices++ % 2 : 0);
@@ -567,6 +686,8 @@ void emitCanonicalization(raw_ostream &OS, const O &Binding, bool Negative) {
       }
       if (Products)
         OS << "0x7f800001, 0x7c01, 0x7f81, 0x7ff0000000000001, ";
+      if (Guarded)
+        OS << "0x7c00, 0x7f800000, 0x7ff0000000000000, ";
       if (Arithmetic || !Fused.empty())
         // Include binary16 one and neighbors of binary32 one to expose
         // format changes and rounding after reciprocal multiplication.
@@ -627,8 +748,8 @@ void emitCanonicalization(raw_ostream &OS, const O &Binding, bool Negative) {
   // A binary consumer may hide the correspondence from the output map.
   // Multiple old sites can use the same target choice after CSE.
   for (StringRef Op :
-       {"G_FPEXT", "G_FPTRUNC", "G_ANYEXT", "G_IMPLICIT_DEF", "G_FMA", "G_FADD",
-        "G_FSUB", "G_FMUL", "G_FDIV", "G_FSQRT"}) {
+       {"G_FPEXT", "G_FPTRUNC", "G_ANYEXT", "G_IMPLICIT_DEF", "G_FREEZE",
+        "readFP", "G_FMA", "G_FADD", "G_FSUB", "G_FMUL", "G_FDIV", "G_FSQRT"}) {
     SmallVector<unsigned> Sites;
     for (auto [I, Step] : llvm::enumerate(Target))
       if (arr(Step)[3] == Op)
@@ -643,7 +764,7 @@ void emitCanonicalization(raw_ostream &OS, const O &Binding, bool Negative) {
           ++Next;
       }
   }
-  bool FixedArithmetic = false;
+  bool FixedArithmetic = false, FixedMad = false;
   auto Inputs = literals(Source);
   auto Outputs = literals(Target);
   for (auto [Loc, I] : Before) {
@@ -654,11 +775,32 @@ void emitCanonicalization(raw_ostream &OS, const O &Binding, bool Negative) {
     const auto &MI = arr(Source[I]);
     auto Op = fpArithmetic(*MI[3].getAsString());
     auto Extreme = fpExtreme(*MI[3].getAsString());
-    if (!isCast(MI) && MI[3] != "G_FSQRT" && MI[3] != "G_FMA" &&
+    bool Unary = Env && (isCast(MI) || MI[3] == "G_FCANONICALIZE");
+    if (!Unary && !isCast(MI) && MI[3] != "G_FSQRT" && MI[3] != "G_FMA" &&
         Extreme.empty() && Op.empty())
       continue;
     const auto &Arg = arr(arr(MI[4])[0]);
     unsigned R = integer(Arg[2]);
+    // The multiply and add may flush independently. Let Lean pick both
+    // coins from the constant inputs and the observed result.
+    auto Modes = flushModes(Env, integer(MI[1]));
+    if (Op == "add" && !Modes.empty() && Outputs.count(Loc) && R < I &&
+        arr(Source[R])[3] == "G_FMUL") {
+      const auto &Mul = arr(arr(Source[R])[4]);
+      unsigned X = integer(arr(Mul[0])[2]), Y = integer(arr(Mul[1])[2]);
+      unsigned Z = integer(arr(arr(MI[4])[1])[2]);
+      if (Inputs.count(X) && Inputs.count(Y) && Inputs.count(Z)) {
+        auto Pair = ("(FPWide.madChoices " + Modes + " ." +
+                     formatName(MI, integer(MI[1])) + " 0x" + Inputs.at(X) +
+                     " 0x" + Inputs.at(Y) + " 0x" + Inputs.at(Z) + " 0x" +
+                     Outputs.at(Loc) + ")")
+                        .str();
+        Coins[R] = Pair + ".1";
+        Coins[I] = Pair + ".2";
+        FixedMad = true;
+        continue;
+      }
+    }
     if (!Inputs.count(R) || !Outputs.count(Loc))
       continue;
     // Test preferred, quieted and unchanged NaNs with either sign.
@@ -667,19 +809,21 @@ void emitCanonicalization(raw_ostream &OS, const O &Binding, bool Negative) {
     StringRef Format = formatName(MI, integer(MI[1]));
     std::string Candidate;
     raw_string_ostream Witness(Candidate);
-    if (MI[3] == "G_FMA" || !Extreme.empty()) {
-      unsigned S = integer(arr(arr(MI[4])[1])[2]);
-      unsigned T = Extreme.empty() ? integer(arr(arr(MI[4])[2])[2]) : R;
+    auto Wide =
+        wideOperation(*MI[3].getAsString(), flushModes(Env, integer(MI[1])));
+    if (Unary) {
+      Witness << "([0,1,2,3,4,5].find? (fun k => (FPOp."
+              << unaryOperation(*Env, MI) << ").fixed 0x" << Inputs.at(R);
+    } else if (!Wide.empty()) {
+      const auto &Args = arr(MI[4]);
+      unsigned S = Args.size() > 1 ? integer(arr(Args[1])[2]) : R;
+      unsigned T = Args.size() > 2 ? integer(arr(Args[2])[2]) : R;
       if (!Inputs.count(S) || !Inputs.count(T))
         continue;
       Witness << "([0,1,2,3,4,5,10,11,12,13,18,19,20,21].find? (fun k => "
-                 "(FPWide.";
-      if (Extreme.empty())
-        Witness << "fma .";
-      else
-        Witness << "extreme ." << Extreme << " .";
-      Witness << Format << ").fixed 0x" << Inputs.at(R) << " 0x" << Inputs.at(S)
-              << " 0x" << Inputs.at(T);
+                 "(FPWide."
+              << Wide << " ." << Format << ").fixed 0x" << Inputs.at(R) << " 0x"
+              << Inputs.at(S) << " 0x" << Inputs.at(T);
     } else if (Op.empty()) {
       Witness << "([0,1,2,3,4,5].find? (fun k => (FPOp.";
       if (isCast(MI))
@@ -697,7 +841,7 @@ void emitCanonicalization(raw_ostream &OS, const O &Binding, bool Negative) {
               << Inputs.at(R) << ",0x" << Inputs.at(S) << "]";
     }
     Witness << " k == some 0x" << Outputs.at(Loc) << ")).getD 0";
-    FixedArithmetic |= !isCast(MI);
+    FixedArithmetic |= !Unary && !isCast(MI);
     Coins[I] = std::move(Candidate);
   }
   if (Old.get("loads")) {
@@ -784,9 +928,12 @@ void emitCanonicalization(raw_ostream &OS, const O &Binding, bool Negative) {
         if (J + 1 < Sites.size())
           ++J;
         if (To != Extreme) {
-          OS << "  obtain ⟨n" << I << ",hExtreme" << I
-             << "⟩ := relaxed_extreme_site env (op:=." << Extreme << ") (op':=."
-             << To << ") (by decide) (f:=." << formatName(MI, integer(MI[1]))
+          auto Modes = flushModes(Env, integer(MI[1]));
+          OS << "  obtain ⟨n" << I << ",hExtreme" << I << "⟩ := "
+             << (Modes.empty() ? "relaxed_extreme_site env"
+                               : "relaxed_extreme_in_site env " + Modes)
+             << " (op:=." << Extreme << ") (op':=." << To
+             << ") (by decide) (f:=." << formatName(MI, integer(MI[1]))
              << ") (by decide) (" << Coins[I] << ") ";
           EmitPrefix(I, X, "hExtreme", I, &Y);
           Coins[I] = "n" + std::to_string(I);
@@ -871,9 +1018,30 @@ void emitCanonicalization(raw_ostream &OS, const O &Binding, bool Negative) {
     if (Coins[J] != "0" || W != integer(MI[1]) ||
         formatName(Ext, W) != formatName(MI, W))
       continue;
-    OS << "  obtain ⟨n" << I << ",m" << I << ",hTrip" << I
-       << "⟩ := FPConvert.trip_site (a:=." << formatName(Ext, W) << ") (b:=."
-       << formatName(Ext, integer(Ext[1])) << ") (by decide) env ";
+    unsigned B = integer(Ext[1]);
+    auto AName = formatName(Ext, W);
+    if (Env && (flushMode(*Env, W, true) != ".ieee" ||
+                (flushMode(*Env, B, true) != ".ieee" &&
+                 (B != 32 || AName != "half")) ||
+                (AName == "bfloat" && B == 64 &&
+                 flushMode(*Env, 32, true) != ".ieee")))
+      continue;
+    OS << "  obtain ⟨n" << I << ",m" << I << ",hTrip" << I << "⟩ := ";
+    if (Env) {
+      auto Input = flushMode(*Env, B, true);
+      const auto *Keeps =
+          Input == ".ieee" ? "(Keeps.ieee _ _)" : "(Keeps.half _)";
+      OS << "tripIn_site (a:=." << AName << ") (b:=." << formatName(Ext, B)
+         << ") (p:=" << flushMode(*Env, B, false) << ") (i:=" << Input
+         << ") (w:=" << Input << ") (u:="
+         << (AName == "bfloat" && B == 64 ? flushMode(*Env, 32, false)
+                                          : ".ieee")
+         << ") (o:=" << flushMode(*Env, W, false)
+         << ") (FPConvert.trip_pairs (by decide)) " << Keeps << " " << Keeps
+         << " (by decide) env ";
+    } else
+      OS << "FPConvert.trip_site (a:=." << formatName(Ext, W) << ") (b:=."
+         << formatName(Ext, integer(Ext[1])) << ") (by decide) env ";
     EmitPrefix(J, Arg, "hTrip", I);
     Coins[J] = "n" + std::to_string(I);
     Coins[I] = "m" + std::to_string(I);
@@ -981,6 +1149,23 @@ void emitCanonicalization(raw_ostream &OS, const O &Binding, bool Negative) {
        << " (op:=." << From << ") (ieee:=." << To << ") rfl rfl _ _ _ _)."
        << (Keep ? 1 : 2) << "\n";
   }
+  if (Guarded)
+    OS << "    | repeat' apply drop_requirement\n      exact Refines.refl _\n";
+  if (FixedMad)
+    OS << R"(    | erw [chosen_wide_site (o:=.moded _ _ (.arith .mul) _)]
+      · apply refines_iff.mpr
+        right
+        apply fixed_wide_site
+        decide +kernel
+      · decide +kernel
+)";
+  if (Env)
+    OS << R"(    | first | erw [chosen_cast_site] | erw [chosen_canon_site]
+      · apply refines_iff.mpr
+        right
+        decide +kernel
+      · decide +kernel
+)";
   if (FixedArithmetic)
     OS << R"(    | try apply mono1 (f:=resizeVal false) rfl
       apply refines_iff.mpr
@@ -1033,7 +1218,13 @@ void emitCanonicalization(raw_ostream &OS, const O &Binding, bool Negative) {
     OS << "    | exact refines_iff.mpr (.inr (FPConvert.extend_half_nnan _ _ _ "
           "_ _))\n";
   if (Compare)
-    OS << R"(    | have promoted := @FPConvert.compare_half
+    OS << R"(    | have xorZero {w : Nat} (x : Value w) : bxor x (.val (BitVec.ofNat w 0)) = x := by
+        cases x <;> simp [bxor, strict]
+      have orZero {w : Nat} (x : Value w) : bor x (.val (BitVec.ofNat w 0)) = x := by
+        cases x <;> simp [bor, strict]
+      simp only [xorZero, orZero]
+      exact Refines.refl _
+    | have promoted := @FPConvert.compare_half
       simp only [FPFormat.half, FPFormat.single] at promoted
       simp only [promoted, FPConvert.unpack_low, FPConvert.unpack_high]
       exact Refines.refl _

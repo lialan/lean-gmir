@@ -278,6 +278,33 @@ theorem exact_wide_site {o : FPWide} {x y z : BitVec o.format.width} {n : Nat} {
   | none => simp [e] at h
   | some v => rw [siteValue₃, FPWide.exact_run mem e]; rfl
 
+/-- An intermediate value fixed by one particular choice in every environment. -/
+theorem chosen_wide_site {o : FPWide} {x y z : BitVec o.format.width} {n : Nat} {env : FPEnv}
+    (h : (o.fixed x.toNat y.toNat z.toNat n).isSome = true) :
+    siteValue₃ o.format.width (o.run env) (n % 2 ^ o.coins) (.val x) (.val y) (.val z) =
+      .val (BitVec.ofNat o.format.width ((o.fixed x.toNat y.toNat z.toNat n).getD 0)) := by
+  cases e : o.fixed x.toNat y.toNat z.toNat n with
+  | none => simp [e] at h
+  | some v => rw [siteValue₃, FPWide.fixed_run e]; rfl
+
+/-- Search both independent flush decisions for a separately rounded multiply and add.
+    The site lemmas check the chosen pair against the original program. -/
+def FPWide.madChoices (i o : Flush) (f : FPFormat) (x y z result : Nat) : Nat × Nat :=
+  let mul := FPWide.moded i o (.arith .mul) f
+  let add := FPWide.moded i o (.arith .add) f
+  let flush := 2 ^ FPExtreme.coins f
+  ([(0, 0), (flush, 0), (0, flush), (flush, flush)].find? fun (m, a) =>
+    match mul.fixed x y x m with
+    | some p => add.fixed p z p a == some result
+    | none => false).getD (0, 0)
+
+/-- Dropping a source promise can only define previously poisoned values. -/
+theorem drop_requirement {w : Nat} {c : Value 1} {x y : Value w} (h : Refines x y) :
+    Refines (requireBit c x) y := by
+  cases c with
+  | poison => exact True.intro
+  | val b => simp only [requireBit, choose]; split <;> first | exact h | exact True.intro
+
 /-- Select one permitted constant, including its exact NaN payload. -/
 theorem fixed_wide_site {o : FPWide} {x y z r : BitVec o.format.width} {n : Nat} {env : FPEnv}
     (h : o.fixed x.toNat y.toNat z.toNat n = some r.toNat) :
@@ -595,6 +622,20 @@ theorem relaxed_extreme_site (env : FPEnv) {op op' : FPExtreme} (pair : op.relax
     | poison => exact ⟨0, rfl⟩
     | val b =>
       obtain ⟨k, lt, e⟩ := relax_results pair h env a.toNat b.toNat (n % 2 ^ FPExtreme.coins f)
+      exact ⟨k, by simp only [siteValue₃, FPWide.run, FPWide.coins, Nat.mod_eq_of_lt lt, e]⟩
+
+/-- Use the same reading of the denormal environment for both operations. -/
+theorem relaxed_extreme_in_site (env : FPEnv) (i o : Flush) {op op' : FPExtreme} (pair : op.relaxes op' = true)
+    {f : FPFormat} (h : f ∈ FPFormat.all) (n : Nat) (x y : Value f.width) :
+    ∃ k, siteValue₃ f.width ((FPWide.extremeIn i o op f).run env) (k % 2 ^ (FPWide.extremeIn i o op f).coins) x y x =
+      siteValue₃ f.width ((FPWide.extremeIn i o op' f).run env) (n % 2 ^ (FPWide.extremeIn i o op' f).coins) x y x := by
+  cases x with
+  | poison => exact ⟨0, rfl⟩
+  | val a =>
+    cases y with
+    | poison => exact ⟨0, rfl⟩
+    | val b =>
+      obtain ⟨k, lt, e⟩ := relaxIn_results pair h env i o a.toNat b.toNat (n % 2 ^ FPExtreme.coinsIn f)
       exact ⟨k, by simp only [siteValue₃, FPWide.run, FPWide.coins, Nat.mod_eq_of_lt lt, e]⟩
 
 /-- With equal operands a non-IEEE extreme may choose the original bits, even for a signaling NaN. -/

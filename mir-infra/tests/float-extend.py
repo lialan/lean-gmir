@@ -70,8 +70,29 @@ if sys.argv[1] == "prove":
     undef = rows["test_fpext_v4f16_to_v4f32"]
     before, after = Path("fpext", undef["claim"]).read_text().split("def afterA")
     assert before.count(".pick 16 ") == after.count(".pick 16 ") == 4
+
+    source = source.with_name("legalize-fptrunc.mir")
+    result = subprocess.run([gm, "pass", source, "--forward", "--strict-ci", "--no-cache",
+                             "--output", "fptrunc"], capture_output=True)
+    assert result.returncode == 6, (result.stdout, result.stderr)
+    report = json.loads(result.stdout)
+    assert report["counts"] == {"PROVED": 4, "UNKNOWN": 2, "UNSUPPORTED": 2}
+    for name, row in report["runs"][0]["functions"].items():
+        assert row["pairCheck"] == "pass" and row["direction"] == "new_refines_old"
+        if name.endswith("_afn"):
+            assert row["status"] == "UNSUPPORTED" and "flags" in row["reason"]
+        elif name.endswith(("s64_to_s16", "v2s64_to_v2s16")):
+            # Keep the full integer rounding computation in the obligation.
+            assert row["status"] == "UNKNOWN" and "claim" not in row
+            path = Path("fptrunc", f"binding-{row['index']}.json")
+            old, new = json.loads(path.read_bytes())["effects"]
+            assert any(mi[3] == "G_FPTRUNC" for mi in old["insts"])
+            assert {"G_ADD", "G_SUB", "G_SMIN", "G_SMAX"} <= {mi[3] for mi in new["insts"]}
+        else:
+            assert row["status"] == "PROVED" and row["scope"] == "Function"
+            assert row["theorem"] == "programVerified"
 else:
-    for directory in ("nan-flags", "fpext"):
+    for directory in ("nan-flags", "fpext", "fptrunc"):
         result = json.loads(subprocess.check_output([gm, "replay", "--strict", "--evidence", directory]))
         assert result["status"] == "ACCEPTED" and result["libraryChecks"] == 1
         assert result["summary"] == json.loads(Path(directory, "report.json").read_bytes())["summary"]

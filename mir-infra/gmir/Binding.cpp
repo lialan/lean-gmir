@@ -232,6 +232,9 @@ struct Scalar {
       if (!Item)
         return true;
       unsigned Index = num(*Item, "node");
+      if (FPProgram && Index < g.nodes.size() &&
+          g.nodes[Index].op == "IMPLICIT_DEF")
+        return false;
       return !(NopExit && Index + 1 == End) && !isDebugValue(g, Index);
     };
     if (!flag(f, "ssa") || array(f, "blocks").size() != 1 ||
@@ -446,6 +449,14 @@ struct Scalar {
       if (FinalStore && o.getString("class") == "SReg_32" && Shape.Count == 1 &&
           Shape.Width == 32 && field(o, "bank") == V(nullptr)) {
         ScalarBooleans.insert(num(o, "vreg"));
+      } else if (FPProgram && o.getString("class") == "VGPR_32" &&
+                 (l == "f32" || l == "<2 x f16>") &&
+                 field(o, "bank") == V(nullptr)) {
+        auto Def = o.getInteger("uniqueMI");
+        if (!Def || uint64_t(*Def) >= g.nodes.size() ||
+            g.nodes[*Def].op != "IMPLICIT_DEF")
+          return fail("expected implicit VGPR definition");
+        Banks.emplace(num(o, "vreg"), "VGPR");
       } else if (Banked && !choice && !memory && !ReturnOp.empty() &&
                  o.getString("class") == "SReg_32" && l == "i32" &&
                  field(o, "bank") == V(nullptr)) {
@@ -553,9 +564,10 @@ struct Scalar {
            flag(mi, "mayRaiseFPException") || n.inputs.size() + 1 != a.size()))
         return fail("unsupported implicit observation");
       auto op = scalarOp(g, i);
-      bool pick = choice && n.op == "G_IMPLICIT_DEF";
+      bool Implicit = FPProgram && n.op == "IMPLICIT_DEF";
+      bool Pick = Implicit || (choice && n.op == "G_IMPLICIT_DEF");
       bool Site =
-          pick || (choice && (n.op == "G_ANYEXT" || n.op == "G_FREEZE"));
+          Pick || (choice && (n.op == "G_ANYEXT" || n.op == "G_FREEZE"));
       bool Store = memory && n.op == "G_STORE";
       bool Load = Reads && isPlainLoad(n.op);
       bool Div = isDivision(n.op);
@@ -675,7 +687,7 @@ struct Scalar {
         if (a.empty() || !writes.empty())
           return fail("invalid scalable return sequence");
         auto Dst = obj(a[0]).getInteger("vreg");
-        if (pick) {
+        if (Pick) {
           if (Base || a.size() != 1 || !Dst || !Scalable.count(*Dst))
             return fail("expected one scalable implicit def");
           Base = *Dst;
@@ -753,13 +765,32 @@ struct Scalar {
           return fail("lane-varying input to scalar bank");
       }
       if (Site) {
-        if (!ReadsFrom.empty() || a.size() != (pick ? 1 : 2) ||
+        if (!ReadsFrom.empty() || a.size() != (Pick ? 1 : 2) ||
             !obj(a[0]).get("vreg") || !writes.empty())
           return fail("choice role");
         unsigned d = num(obj(a[0]), "vreg");
         if (!width[d] || values.count(d))
           return fail("choice definition");
-        if (pick) {
+        if (Implicit) {
+          // Only the interface is projected here. The FP program chooses
+          // a new value for each consuming instruction.
+          if (!IEEERegisters.count(d))
+            return fail("unsupported implicit FP register");
+          for (const auto &User : g.nodes)
+            if (llvm::any_of(User.inputs,
+                             [&](const Read &R) { return R.def == i; }) &&
+                User.op != "G_FMAD" && User.op != "G_FMA" &&
+                User.op != "G_FCMP" && fpArithmetic(User.op).empty())
+              return fail("unsupported implicit FP use");
+          A Lanes;
+          for (unsigned K = 0; K < Shapes.at(d).Count; ++K)
+            Lanes.push_back(A{"pick", i, width[d]});
+          values.emplace(d, Lanes.size() == 1
+                                ? Lanes[0]
+                                : V(A{"lanes", std::move(Lanes)}));
+          continue;
+        }
+        if (Pick) {
           unsigned Uses = 0;
           bool IndependentLanes = FixChoices && !old && Shapes.at(d).Count == 1;
           for (unsigned K = 0; K < g.nodes.size(); ++K)
@@ -823,7 +854,7 @@ struct Scalar {
             bool Coined = PairedChoices && !old;
             // Match independent source picks to target picks in order.
             // The plan must prove that each reused target coin is defined.
-            bool SourcePick = PairedChoices && old && pick;
+            bool SourcePick = PairedChoices && old && Pick;
             auto &Widths = SourcePick ? PickWidths : CoinWidths;
             unsigned CoinWidth = SourcePick && WidePick ? WidePick : W;
             V Coin = A{"in", inputs.size() + Widths.size(), CoinWidth};
@@ -834,7 +865,7 @@ struct Scalar {
                 return fail("narrow target choice");
               Coin = appendScalar(nodes, "G_TRUNC", A{W}, A{Coin});
             }
-            if (pick) {
+            if (Pick) {
               if (Coined || SourcePick)
                 Lanes.push_back(std::move(Coin));
               else
@@ -1736,12 +1767,11 @@ struct Scalar {
         if (Extreme && BFloatRegisters.count(d) &&
             StringRef(n.op).ends_with("_IEEE"))
           return fail("unsupported bfloat IEEE minimum or maximum");
-        if ((Cast || FMA || Arithmetic) && (!FPType(d) || !preservesIEEE(f, w)))
-          return fail("requires typed IEEE operation with preserved denormals");
+        if ((Cast || FMA || Arithmetic) && !FPType(d))
+          return fail("requires typed floating-point operation");
         if (Canon && FPProgram) {
-          if (!FPType(d) || !preservesIEEE(f, w))
-            return fail("requires IEEE canonicalization with preserved "
-                        "denormals");
+          if (!FPType(d))
+            return fail("requires typed floating-point canonicalization");
         } else if ((Bound || Canon) &&
                    (!gpu || Count != 1 || !BoundType(d) ||
                     (w != 32 && w != 16) || !preservesDenormals(f, w))) {
@@ -1788,7 +1818,7 @@ struct Scalar {
                (FPCompare &&
                 BFloatRegisters.count(Reg) !=
                     BFloatRegisters.count(num(obj(a[2]), "vreg"))) ||
-               !preservesIEEE(f, width.at(Reg))))
+               (!FPCompare && !preservesIEEE(f, width.at(Reg)))))
             return fail("requires IEEE test with preserved denormals and "
                         "i1 or i32 result");
           if (Convert) {
@@ -1822,13 +1852,11 @@ struct Scalar {
             return fail("requires floating value and integer exponent");
           // Class tests distinguish IEEE half from bfloat16. Width alone
           // cannot establish the exponent layout of a sign operand.
-          if (Arithmetic && StringRef(op).ends_with("!nnan") &&
+          if (Arithmetic && num(mi, "flags") &&
               (!IEEERegisters.count(Reg) || !IEEERegisters.count(d)))
             return fail("requires IEEE floating LLT");
-          if ((Cast || FMA) &&
-              (!FPType(Reg) || !preservesIEEE(f, width.at(Reg))))
-            return fail(
-                "requires typed IEEE operation with preserved denormals");
+          if ((Cast || FMA) && !FPType(Reg))
+            return fail("requires typed floating-point operand");
           if ((Canon && FPProgram) || FMA || Arithmetic
                   ? !FPType(Reg) ||
                         BFloatRegisters.count(d) != BFloatRegisters.count(Reg)
@@ -2099,7 +2127,7 @@ V bindGMIR(const Pair &p, const O &analysis, O &Location, StringRef Profile,
       for (const auto *Side : {&a, &b}) {
         const auto &Facts = object(*Side, "facts");
         if (!preservesIEEE(Facts, 16) || !preservesIEEE(Facts, 32) ||
-            !hasIEEEEnvironment(str(*Side, "module"), str(p.identity, "fn")))
+            fpEnvironment(*Side, str(p.identity, "fn")) != V("ieee-preserve"))
           return gap("unsupported floating-point environment");
       }
     auto Binding = controlBinding(old, now, analysis, FP);
@@ -2416,11 +2444,14 @@ V bindGMIR(const Pair &p, const O &analysis, O &Location, StringRef Profile,
              !fpArithmetic(N.op).empty() || isFPToInt(N.op) ||
              N.op == "G_SELECT" || N.op == "G_SEXT" || N.op == "G_SEXT_INREG" ||
              N.op == "G_LSHR" || N.op == "G_SHL" || N.op == "G_OR" ||
-             N.op == "G_UNMERGE_VALUES" || N.op == "G_BUILD_VECTOR" ||
-             N.op == "G_CONCAT_VECTORS" || N.op == "S_ENDPGM" ||
-             N.op == "SI_RETURN" || N.op == "G_EXTRACT_VECTOR_ELT" ||
-             N.op == "G_IS_FPCLASS" || N.op == "G_FCMP" || N.op == "G_ICMP" ||
-             N.op == "S_NOP" || N.op == "G_IMPLICIT_DEF";
+             N.op == "G_ADD" || N.op == "G_SUB" || N.op == "G_SMIN" ||
+             N.op == "G_SMAX" || N.op == "G_UNMERGE_VALUES" ||
+             N.op == "G_BUILD_VECTOR" || N.op == "G_CONCAT_VECTORS" ||
+             N.op == "S_ENDPGM" || N.op == "SI_RETURN" ||
+             N.op == "G_EXTRACT_VECTOR_ELT" || N.op == "G_IS_FPCLASS" ||
+             N.op == "G_FCMP" || N.op == "G_ICMP" || N.op == "S_NOP" ||
+             N.op == "G_IMPLICIT_DEF" || N.op == "IMPLICIT_DEF" ||
+             N.op == "G_FREEZE";
     });
   };
   auto HasCanon = [](const Graph &G) {
@@ -2438,6 +2469,8 @@ V bindGMIR(const Pair &p, const O &analysis, O &Location, StringRef Profile,
   bool HasOperation = HasFP(old) || HasFP(now);
   s.FPProgram = gpu && FPCode(old) && FPCode(now) &&
                 (HasOperation || HasCanon(old) || HasCanon(now));
+  if (s.FPProgram && s.choice)
+    s.FixChoices = true;
   if (ReadFP && !s.FPProgram)
     return gap("unsupported volatile continuation");
   s.gpu = gpu;
@@ -2528,14 +2561,26 @@ V bindGMIR(const Pair &p, const O &analysis, O &Location, StringRef Profile,
     for (const auto &P : Programs)
       if (array(obj(P), "insts").size() > 128)
         return gap("floating-point lane limit");
-    for (const auto *Side : {&a, &b})
-      if (!hasIEEEEnvironment(str(*Side, "module"), str(p.identity, "fn")))
-        return gap("unsupported floating-point environment");
+    auto Env = fpEnvironment(a, str(p.identity, "fn"));
+    if (!Env || Env != fpEnvironment(b, str(p.identity, "fn")))
+      return gap("unsupported floating-point environment");
+    if (Env->getAsObject()) {
+      for (const auto &P : Programs)
+        for (const auto &Step : array(obj(P), "insts")) {
+          const auto &MI = arr(Step);
+          auto Op = MI[3].getAsString()->split('!').first;
+          if ((MI.size() > 5 && MI[5] == "bf16" && Op != "G_FPEXT" &&
+               Op != "G_FPTRUNC") ||
+              isIntToFP(Op) || isFPToInt(Op))
+            return gap(
+                "requires preserved denormals for floating-point operation");
+        }
+    }
     O Binding{{"kind", "Choice"},
               {"profile", HasOperation || PackedSign
                               ? "amdgpu-fp-choice/v1"
                               : "amdgpu-canonicalize/v1"},
-              {"environment", "ieee-preserve"},
+              {"environment", std::move(*Env)},
               {"entry", std::move(inputs)},
               {"widths", std::move(s.inputs)},
               {"exit", left},

@@ -155,4 +155,67 @@ theorem FPSim.truncateIn {D D' : Rel} {F : List OldFact} {a b : FPFormat} (t : T
   rw [Regs.set_same, hn]
   exact hd.related rel
 
+/-- A constant result must be available under every reading of the lowering. -/
+private theorem fixed_unary_site {op : FPOp} {x : BitVec op.src} {n : Nat} {env : FPEnv}
+    (h : (op.fixed x.toNat n).isSome = true) :
+    siteValue op.dst (op.run env) n (.val x) =
+      .val (BitVec.ofNat op.dst ((op.fixed x.toNat n).getD 0)) := by
+  cases e : op.fixed x.toNat n with
+  | none => simp [e] at h
+  | some v => rw [siteValue, FPOp.fixed_run e]; rfl
+
+theorem chosen_cast_site {i w u o : Flush} {a b : FPFormat} {x : BitVec a.width} {n : Nat} {env : FPEnv}
+    (h : ((FPOp.castIn i w u o a b).fixed x.toNat n).isSome = true) :
+    siteValue b.width (castIn env i w u o a b) n (.val x) =
+      .val (BitVec.ofNat b.width (((FPOp.castIn i w u o a b).fixed x.toNat n).getD 0)) :=
+  fixed_unary_site (op:=.castIn i w u o a b) h
+
+theorem chosen_canon_site {i o : Flush} {f : FPFormat} {x : BitVec f.width} {n : Nat} {env : FPEnv}
+    (h : ((FPOp.canonIn i o f).fixed x.toNat n).isSome = true) :
+    siteValue f.width (canonIn env i o f) n (.val x) =
+      .val (BitVec.ofNat f.width (((FPOp.canonIn i o f).fixed x.toNat n).getD 0)) :=
+  fixed_unary_site (op:=.canonIn i o f) h
+
+/-- Keep the intermediate value on both output writes. The wide input mode must
+    preserve that value, including on a path through an intermediate single. -/
+theorem tripIn_site {a b : FPFormat} (t : Trip a b) {i w u o p : Flush}
+    (keeps : Keeps i a b) (wide : Keeps w a b)
+    (mid : decide (b = .double ∧ a = .bfloat → i = .ieee ∧ w = .ieee) = true)
+    (env : FPEnv) (v : Value a.width) :
+    ∃ n m, siteValue a.width (castIn env i w u o b a) (m % 2 ^ a.coins)
+      (siteValue b.width (castIn env .ieee .ieee .ieee p a b) (n % 2 ^ b.coins) v) = v := by
+  cases v with
+  | poison => exact ⟨0, 0, rfl⟩
+  | val y =>
+    have ok := t.2.2.2 y.toNat y.isLt
+    simp only [tripOK, Bool.and_eq_true] at ok
+    obtain ⟨lt, n, hn, en⟩ := stepOK_run ok.1 t.2.2.1
+    obtain ⟨_, m, hm, em⟩ := stepOK_run ok.2 t.2.1
+    have first : ∃ k, castIn env .ieee .ieee .ieee p a b y.toNat (k % 2 ^ b.coins) = tripVia a b y.toNat := by
+      cases nan : a.isNaN y.toNat with
+      | true => exact ⟨n, by rw [Nat.mod_eq_of_lt hn, castIn_nan nan, en]⟩
+      | false =>
+        exact ⟨0, by simp only [Nat.zero_mod, castIn, nan, Bool.false_eq_true, ite_false, tripVia,
+          castAt_even _ _ _ _ _ _ _ (n := 0) rfl]⟩
+    obtain ⟨k, hk⟩ := first
+    refine ⟨k, ?_⟩
+    simp only [siteValue, hk, BitVec.toNat_ofNat, Nat.mod_eq_of_lt lt]
+    have hi := keeps y.toNat y.isLt
+    have hw := wide y.toNat y.isLt
+    generalize tripVia a b y.toNat = z at hi hw em ⊢
+    cases nan : b.isNaN z with
+    | true => exact ⟨m, by rw [Nat.mod_eq_of_lt hm, castIn_nan nan, em, BitVec.ofNat_toNat, BitVec.setWidth_eq]⟩
+    | false =>
+      have e := em env
+      rw [castRun_value nan] at e
+      have kept : castAt env.widened env.stepped i w u o b a z 0 = castValue b a z := by
+        by_cases h : ViaSingle env.widened b a
+        · obtain ⟨rfl, rfl⟩ := of_decide_eq_true mid h.2
+          exact castAt_even _ _ _ _ _ _ _ rfl
+        · simp only [castAt, h, ite_false,
+            Flush.output_even o a _ (n := 0) rfl]
+          cases env.widened <;> simp [hi, hw]
+      exact ⟨0, by simp only [Nat.zero_mod, castIn, nan, Bool.false_eq_true, ite_false, kept, e,
+        BitVec.ofNat_toNat, BitVec.setWidth_eq]⟩
+
 end GMIR

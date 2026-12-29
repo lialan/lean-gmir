@@ -139,6 +139,8 @@ std::string scalarOp(const O &MI) {
       return {};
     return Op + ":" + std::to_string(Width);
   }
+  if (Flags == MachineInstr::FmNoInfs && !fpArithmetic(Op).empty())
+    return Op + "!ninf";
   if (Flags == MachineInstr::FmNoNans &&
       (Op == "G_FABS" || Op == "G_FNEG" || Op == "G_FCOPYSIGN" ||
        isFPBound(Op) || !fpExtreme(Op).empty() || Op == "G_FPEXT" ||
@@ -274,14 +276,16 @@ V appendScalar(A &nodes, StringRef tagged, const A &widths, const A &args) {
     auto Exact = push("G_ICMP:eq", A{1}, A{Rem, std::move(Zero)});
     return push("require", A(widths), A{Exact, Result});
   }
-  if (flags == "nnan") {
+  if (flags == "nnan" || flags == "ninf") {
+    const auto *Test =
+        flags == "nnan" ? "G_IS_FPCLASS:1020" : "G_IS_FPCLASS:507";
     if (!fpArithmetic(op).empty()) {
-      auto Valid = push("G_IS_FPCLASS:1020", A{1}, A{Result});
+      auto Valid = push(Test, A{1}, A{Result});
       Result = push("require", A(widths), A{Valid, Result});
     }
-    // Mask 1020 includes every class except signaling and quiet NaNs.
+    // Check each input as well as the rounded result.
     for (const auto &Arg : args) {
-      auto Valid = push("G_IS_FPCLASS:1020", A{1}, A{Arg});
+      auto Valid = push(Test, A{1}, A{Arg});
       Result = push("require", A(widths), A{Valid, Result});
     }
     return Result;

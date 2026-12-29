@@ -76,7 +76,10 @@ def check_pass(width, runs, functions):
         for name, row in run["functions"].items():
             assert row["pairCheck"] == "pass" and row["direction"] == "new_refines_old"
             if "flags" in name or "flush" in name:
-                reason = "effects or flags" if "flags" in name else "preserved denormals"
+                # The flush cases set machine controls without matching IR attributes.
+                reason = "unsupported floating-point environment"
+                if "flags" in name:
+                    reason = "effects or flags"
                 assert row["status"] == "UNSUPPORTED" and reason in row["reason"], row
                 continue
             binding = json.loads(Path(directory, run["directory"], f"binding-{row['index']}.json").read_bytes())

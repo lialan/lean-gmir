@@ -63,8 +63,9 @@ if sys.argv[1] == "prove":
     assert raw["witness"] == [[[32, [1048576, 0x7f800001]]],
                               [["returns", "fallthrough", [0x7fc00001] * 2],
                                ["returns", "fallthrough", [0x7f800001] * 2]]]
-    for name, reason in (("flush", "preserved denormals"), ("strict", "floating-point environment")):
-        assert rows[name]["status"] == "UNSUPPORTED" and reason in rows[name]["reason"], rows[name]
+    # The flush bit disagrees with the IR attribute. Strict FP is also out of scope.
+    for name in ("flush", "strict"):
+        assert rows[name]["status"] == "UNSUPPORTED" and "floating-point environment" in rows[name]["reason"], rows[name]
     report = run("pass", source, "--forward", "--output", "canonical-pass")
     assert len(report["runs"]) == 2
     for result in report["runs"]:
