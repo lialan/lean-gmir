@@ -195,7 +195,8 @@ V program(const Graph &g, const std::map<std::string, unsigned> &entry,
                         str(Mem, "align"), num(Mem, "addressSpace")});
       continue;
     }
-    if (isOverflowPair(g.nodes[i].op) || g.nodes[i].op == "G_FFREXP") {
+    if (isOverflowPair(g.nodes[i].op) || isDivRem(g.nodes[i].op) ||
+        g.nodes[i].op == "G_FFREXP") {
       // Keep each result in its own contiguous lane range. Both projections
       // read the original operands, including the incoming carry or borrow.
       std::optional<unsigned> Carry;
@@ -867,6 +868,9 @@ void emitInstruction(raw_ostream &s, const A &mi) {
     else
       s << (Flag ? ".overflow ." : ".wrapped .");
     s << op.drop_front(2).drop_back().lower();
+  } else if (isDivRem(op)) {
+    s << ".division " << (op.starts_with("G_S") ? "true" : "false") << " true "
+      << (integer(mi[5]) ? "true" : "false");
   } else if (isDivision(op))
     s << ".division " << (op.starts_with("G_S") ? "true" : "false") << " false "
       << (op.ends_with("REM") ? "true" : "false");

@@ -144,6 +144,7 @@ import GMIR.LoadFacts
 import GMIR.MemoryLoad
 import GMIR.MemoryStore
 import GMIR.MemoryForms
+import GMIR.MemoryFixed
 import GMIR.FPRefute
 import GMIR.MemoryModel
 import GMIR.MemoryVector

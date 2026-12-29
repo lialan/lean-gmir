@@ -257,6 +257,49 @@ class Compute(unittest.TestCase):
 @fx.real_library_check
 @unittest.skipIf(os.environ.get("GMIR_MIR_ENGINE") == "paired", "native reports")
 class NativeCompute(unittest.TestCase):
+    def test_ordered_divrem_stores(self):
+        def pair(op, ty, swap=False):
+            inputs = ("$vgpr0", "$vgpr1") if ty == "i32" else ("$vgpr0_vgpr1", "$vgpr2_vgpr3")
+            entry = [f"%0:_({ty}) = COPY {inputs[0]}", f"%1:_({ty}) = COPY {inputs[1]}",
+                     "%2:_(p1) = COPY $vgpr4_vgpr5", "%3:_(p1) = COPY $vgpr6_vgpr7"]
+            writes = [f"G_STORE %{i + 4}({ty}), %{i + 2}(p1) :: (store ({ty}), align 4, addrspace 1)"
+                      for i in range(2)]
+            before = entry + [f"%4:_({ty}) = G_{op}DIV %0, %1", writes[0],
+                              f"%5:_({ty}) = G_{op}REM %0, %1", writes[1]]
+            after = entry + [f"%4:_({ty}), %5:_({ty}) = G_{op}DIVREM %0, %1"]
+            return before, after + (writes[::-1] if swap else writes)
+
+        pairs = {"signed_lanes": pair("S", "<2 x i32>"), "unsigned": pair("U", "i32"),
+                 "alias": pair("U", "i32", swap=True)}
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            out = root / "out"
+            for k, side in enumerate(("before.mir", "after.mir")):
+                (root / side).write_text(fx.module({n: sides[k] for n, sides in pairs.items()}))
+            run = gmir("diff", root / "before.mir", root / "after.mir", "--forward",
+                       "--strict-ci", "--output", out, timeout=fx.COMMAND_LIMIT)
+            self.assertEqual(run.returncode, 4, run.stderr + run.stdout)
+            rows = json.loads(run.stdout)["runs"][0]["functions"]
+            self.assertEqual(set(rows), set(pairs))
+            for name, row in rows.items():
+                self.assertEqual(row["status"], "REFUTED" if name == "alias" else "PROVED", row)
+                self.assertEqual((row["scope"], row["theorem"]), ("Function", "programVerified"))
+                self.assertEqual(row["memory"]["spaces"], [1])
+            alias = rows["alias"]
+            self.assertEqual(alias["ends"], {"old": "returns", "new": "returns"})
+            self.assertIn([[0, 4096], [1, 0]], alias["witness"][1])
+            replay = gmir("replay", "--strict", "--evidence", out, timeout=fx.COMMAND_LIMIT)
+            self.assertEqual(replay.returncode, 0, replay.stderr)
+            self.assertEqual(json.loads(replay.stdout)["status"], "ACCEPTED")
+            binding = out / f"binding-{alias['index']}.json"
+            task = json.loads(binding.read_text())
+            self.assertEqual(task["storeFormat"], "OrderedStores/v1")
+            code = task["effects"][1]["insts"]
+            self.assertEqual([inst[3] for inst in code[-2:]], ["G_STORE", "G_STORE"])
+            code[-2], code[-1] = code[-1], code[-2]
+            binding.write_text(json.dumps(task))
+            self.assertNotEqual(gmir("replay", "--strict", "--evidence", out).returncode, 0)
+
     def test_load_compute_store(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)

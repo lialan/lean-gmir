@@ -1393,6 +1393,76 @@ def observed (p : MemoryProgram) : List (Option Nat) :=
 )";
   return true;
 }
+static void emitWrite(raw_ostream &S, StringRef Name, const A &Store) {
+  unsigned Count = Store.size() == 8 ? integer(Store[7]) : 1;
+  unsigned LaneBits = integer(Store[1]) / Count;
+  S << "def " << Name
+    << "Store : MemoryEffect := {kind := .store, place := .space " << Store[6]
+    << ", aw := 64, addr := " << Store[4]
+    << ", size := " << integer(Store[1]) / 8
+    << ", align := " << *Store[5].getAsString() << ", w := " << Store[1]
+    << ", reg := " << Store[2] << ", origin := " << Store[0]
+    << ", lanes := " << Count << "}\n";
+  if (Count > 1) {
+    // Use the same fresh address temporary on both sides. The trailing
+    // range check rejects wrapping even when the access is underaligned.
+    S << "def " << Name << "Lanes : List (Nat × Nat) := (List.range " << Count
+      << ").map fun k => (" << first + 2048 << ", " << Name
+      << "Store.reg + k)\ndef " << Name << "Writes := (" << Name
+      << "Store.vector " << LaneBits / 8 << " " << Name << "Lanes (some "
+      << first + 2049 << ")).get (by decide +kernel)\n";
+  } else
+    S << "def " << Name << "Writes : List MemoryInst := [.access " << Name
+      << "Store]\n";
+}
+
+// Preserve the exact positions of all stores. In particular a division
+// between two writes can still trap, and the two pointers can alias.
+static void emitOrderedStores(raw_ostream &S, const O &Binding, bool Negative) {
+  std::string Definitions;
+  for (unsigned Side : {0u, 1u}) {
+    auto &P = obj(array(Binding, "effects")[Side]);
+    StringRef Name = Side ? "after" : "before";
+    std::string Body;
+    raw_string_ostream Code(Body);
+    for (auto [I, Item] : llvm::enumerate(array(P, "insts"))) {
+      auto &MI = arr(Item);
+      if (MI[3] == "G_STORE") {
+        auto Prefix = (Name + Twine(I)).str();
+        emitWrite(S, Prefix, MI);
+        Definitions += ", " + Prefix + "Writes, " + Prefix + "Store";
+        if (MI.size() == 8)
+          Definitions += ", " + Prefix + "Lanes";
+        Code << Prefix << "Writes ++ ";
+      } else {
+        Code << ".pure (.det ";
+        emitInstruction(Code, MI);
+        Code << ") :: ";
+      }
+    }
+    S << "def " << Name << "Code : List MemoryInst := " << Body << "[]\n"
+      << "def " << Name << "P : MemoryProgram := ⟨[⟨" << Name << "Code, .ret \""
+      << str(P, "terminal")
+      << "\" []⟩], by decide +kernel, by decide +kernel⟩\n";
+  }
+  if (Negative)
+    return;
+  S << R"(def contract : MemoryContract := ⟨[]⟩
+theorem verified (s : Regs) (m : MemoryState) :
+    finalMemory beforeCode s m = finalMemory afterCode s m := by
+  simp (config := {maxSteps := 500000}) [beforeCode, afterCode)"
+    << Definitions
+    << R"(, finalMemory.nil, finalMemory.det, finalMemory.access, finalMemory.repeatStore,
+    MemoryEffect.spaceCell, MemoryEffect.level, MemoryEffect.vector, MemoryEffect.laneInsts,
+    MemoryEffect.lane, MemoryEffect.rangeInsts, MemoryEffect.range, List.range_succ,
+    Regs.set, Regs.env, Expr.traps, Expr.eval] <;>
+    (repeat apply finalMemory.sameGuard <;> intro) <;> simp [*]
+theorem programVerified : beforeP.Refines contract afterP :=
+  MemoryProgram.refines_of_finalMemory (A:=beforeCode) (B:=afterCode)
+    (by decide +kernel) (by decide +kernel) verified
+)";
+}
+
 // The pure prefix must refine both the address and the stored value.
 // The final store still executes, even when the exit has no register slots.
 static void emitFinalStore(raw_ostream &S, const O &Binding, bool Negative) {
@@ -1410,24 +1480,7 @@ static void emitFinalStore(raw_ostream &S, const O &Binding, bool Negative) {
     const auto *Name = Side ? "after" : "before";
     emitExtensions(S, Name, ArrayRef<V>(Code).drop_back(), Choices);
     Kill = std::max<unsigned>(Kill, Code.size() - 1);
-    S << "def " << Name
-      << "Store : MemoryEffect := {kind := .store, place := .space " << Store[6]
-      << ", aw := 64, addr := " << Store[4]
-      << ", size := " << integer(Store[1]) / 8
-      << ", align := " << *Store[5].getAsString() << ", w := " << Store[1]
-      << ", reg := " << Store[2] << ", origin := " << Store[0]
-      << ", lanes := " << Count << "}\n";
-    if (Count > 1) {
-      // Use the same fresh address temporary on both sides. The trailing
-      // range check rejects wrapping even when the access is underaligned.
-      S << "def " << Name << "Lanes : List (Nat × Nat) := (List.range " << Count
-        << ").map fun k => (" << first + 2048 << ", " << Name
-        << "Store.reg + k)\ndef " << Name << "Writes := (" << Name
-        << "Store.vector " << LaneBits / 8 << " " << Name << "Lanes (some "
-        << first + 2049 << ")).get (by decide +kernel)\n";
-    } else
-      S << "def " << Name << "Writes : List MemoryInst := [.access " << Name
-        << "Store]\n";
+    emitWrite(S, Name, Store);
     S << "def " << Name << "P : MemoryProgram := ⟨[⟨reads ++ ((" << Name
       << (Choices ? "Sites" : ".map ChoiceInst.det")
       << ").map MemoryInst.pure ++ " << Name << "Writes), .ret \""
@@ -1751,7 +1804,9 @@ std::string effectSource(const O &b, bool negative) {
   } else if (memory) {
     if (FinalStore && negative && hasAnyExt(obj(array(b, "effects")[0])))
       return {};
-    if (FinalStore)
+    if (b.getString("storeFormat") == "OrderedStores/v1")
+      emitOrderedStores(s, b, negative);
+    else if (FinalStore)
       emitFinalStore(s, b, negative);
     else
       emitStorePrograms(s, b);

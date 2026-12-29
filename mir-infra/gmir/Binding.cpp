@@ -118,6 +118,7 @@ struct Scalar {
   A SourceFreezes;
   std::map<unsigned, V> FrozenOperands;
   unsigned WidePick = 0;
+  bool OrderedStores = false;
   bool Reads = false, FinalStore = false, OneSidedRead = false;
   bool Mixed = false;
   bool LoadChoice = false, SignWitness = false, RepeatedRead = false;
@@ -508,7 +509,8 @@ struct Scalar {
       auto &a = array(mi, "operands");
       bool split = n.op == "G_UNMERGE_VALUES", merge = n.op == "G_MERGE_VALUES";
       bool Frexp = n.op == "G_FFREXP";
-      bool Pair = isOverflowPair(n.op) || Frexp;
+      bool DivRem = OrderedStores && isDivRem(n.op);
+      bool Pair = isOverflowPair(n.op) || Frexp || DivRem;
       unsigned DefCount = Pair ? 2 : split && !a.empty() ? a.size() - 1 : 1;
       bool end = gpu && n.op == "S_ENDPGM";
       bool Nop = NopExit && i + 1 == End;
@@ -527,7 +529,7 @@ struct Scalar {
           Pick || (choice && (n.op == "G_ANYEXT" || n.op == "G_FREEZE"));
       bool Store = memory && n.op == "G_STORE";
       bool Load = Reads && isPlainLoad(n.op);
-      bool Div = isDivision(n.op);
+      bool Div = isDivision(n.op) || DivRem;
       bool Lane = Wave && n.op == "G_INTRINSIC_CONVERGENT";
       bool Part = StringRef(op).starts_with(FrexpPrefix);
       bool Context = !Part && (Group || Workitem) && n.op == "G_INTRINSIC";
@@ -941,7 +943,7 @@ struct Scalar {
       }
       if (Store) {
         bool Fallthrough = i + 1 == End;
-        if (FinalStore &&
+        if (FinalStore && !OrderedStores &&
             (SawStore || (!Fallthrough && i + 1 != g.skipDebugValues(End - 1))))
           return fail("multiple or nonterminal stores");
         if (a.size() != 2 || !obj(a[0]).get("vreg") || !obj(a[1]).get("vreg") ||
@@ -1568,7 +1570,10 @@ struct Scalar {
             Shapes.at(*Second).Count != Count)
           return fail("paired result shape");
         unsigned Bits = width.at(*Second);
-        bool WideFlag = !Frexp && Bits != 1;
+        if (DivRem && (Bits != w || !IntegerOperands.count(*Second) ||
+                       !IntegerOperands.count(d)))
+          return fail("division result shape");
+        bool WideFlag = !Frexp && !DivRem && Bits != 1;
         if (Frexp &&
             (!IntegerOperands.count(*Second) || (Bits != 16 && Bits != 32)))
           return fail("paired result width");
@@ -2256,7 +2261,7 @@ V bindGMIR(const Pair &p, const O &analysis, O &Location, StringRef Profile,
       const auto &N = G->nodes[I];
       s.choice |= N.op == "G_IMPLICIT_DEF" || N.op == "G_FREEZE";
       AnyExt |= N.op == "G_ANYEXT";
-      s.Division |= isDivision(N.op);
+      s.Division |= isDivision(N.op) || isDivRem(N.op);
       if (N.op == "G_FFREXP") {
         // The source may specialize unspecified non-finite results. A
         // target choice would require quantifying over every exponent.
@@ -2311,6 +2316,15 @@ V bindGMIR(const Pair &p, const O &analysis, O &Location, StringRef Profile,
   s.Reads = OldLoads || NewLoads;
   s.FinalStore =
       gpu && EndsWithStore(old, OldEnd) && EndsWithStore(now, NewEnd);
+  // Keep interleaved stores and trapping arithmetic in execution order.
+  // The single-store proof may only move a total computation into its prefix.
+  auto MultipleStores = [](const Graph &G) {
+    return llvm::count_if(G.nodes,
+                          [](const Node &N) { return N.op == "G_STORE"; }) > 1;
+  };
+  s.OrderedStores = s.FinalStore && !s.Reads && !s.choice && !AnyExt &&
+                    !s.Workitem &&
+                    (s.Division || MultipleStores(old) || MultipleStores(now));
   if (s.FinalStore && s.Reads && AnyExt &&
       field(a, "module") == field(b, "module")) {
     auto Context = bindStoreContext(old, now);
@@ -2367,7 +2381,7 @@ V bindGMIR(const Pair &p, const O &analysis, O &Location, StringRef Profile,
                 field(old.mi(1), "memory") == field(now.mi(1), "memory");
   s.memory |= s.Reads;
   if ((s.choice && s.memory && !ReadFP) ||
-      (s.Division && (s.choice || s.memory)))
+      (s.Division && (s.choice || (s.memory && !s.OrderedStores))))
     return gap("mixed effects");
   if (Frexp && (s.memory || s.Wave || s.Group || s.Workitem || s.Division))
     return gap("unsupported frexp context");
@@ -2633,7 +2647,7 @@ V bindGMIR(const Pair &p, const O &analysis, O &Location, StringRef Profile,
     return gap("incompatible choice sites");
   if (AArch64 && !s.ReturnOp.empty() && OldLast.shape != NewLast.shape)
     return gap("different return operands");
-  if (left != right || x.size() != y.size())
+  if (left != right || (!s.OrderedStores && x.size() != y.size()))
     return gap("return register");
   auto AttachFrexp = [&](O &Binding) {
     Binding["frexp"] = SourceFrexp ? "source-specialization" : "intrinsics";
@@ -2730,8 +2744,9 @@ V bindGMIR(const Pair &p, const O &analysis, O &Location, StringRef Profile,
     // planRule discharges paired choices per output, including split
     // scalar selects that no longer carry a vector LLT.
     unsigned ProgramLimit = s.PairedChoices ? 256 : 128;
-    bool WidePlan =
-        (s.Vector && (s.FinalStore || s.FixChoices)) || s.PairedChoices;
+    bool WidePlan = s.OrderedStores ||
+                    (s.Vector && (s.FinalStore || s.FixChoices)) ||
+                    s.PairedChoices;
     if ((s.memory && !s.Reads && !s.FinalStore &&
          (x.size() != 1 || left != "VGPR0")) ||
         inputs.size() > (WidePlan ? 16 : 4) ||
@@ -2758,6 +2773,12 @@ V bindGMIR(const Pair &p, const O &analysis, O &Location, StringRef Profile,
                                  s.nodes, left, s.FixChoices);
     if (!binding.getAsObject())
       return gap("unresolved effect");
+    if (s.OrderedStores) {
+      auto &B = *binding.getAsObject();
+      B["storeFormat"] = "OrderedStores/v1";
+      B["regions"] = A{};
+      return binding;
+    }
     if (Frexp) {
       if (!s.FixChoices)
         return gap("unresolved frexp choices");

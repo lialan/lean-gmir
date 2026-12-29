@@ -25,6 +25,9 @@ inline bool isOverflowPair(StringRef Op) {
          Op == "G_UADDE" || Op == "G_SADDE" || Op == "G_USUBE" ||
          Op == "G_SSUBE";
 }
+inline bool isDivRem(StringRef Op) {
+  return Op == "G_SDIVREM" || Op == "G_UDIVREM";
+}
 inline bool isDivision(StringRef Op) {
   return Op == "G_UDIV" || Op == "G_UREM" || Op == "G_SDIV" || Op == "G_SREM";
 }
