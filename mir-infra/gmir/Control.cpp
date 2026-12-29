@@ -15,7 +15,9 @@ namespace {
 constexpr unsigned phys = 1u << 20;
 struct BlockData {
   A body, copies, phiDefs, literals;
+  A Observations;
   std::map<unsigned, A> from;
+  std::map<std::string, unsigned> Writebacks;
   std::vector<unsigned> targets;
   unsigned cond = UINT32_MAX;
   bool terminal = false;
@@ -125,6 +127,28 @@ struct Layout {
             flag(o, "earlyClobber"))
           return false;
       }
+      if (!FP && !block.Writebacks.empty() && !end &&
+          (n.op != "COPY" || !obj(a[0]).getString("phys")))
+        return false;
+      if (end && !FP) {
+        if (obj(a[0]).getString("imm") != "0" || a.size() < 2 ||
+            a.size() != block.Writebacks.size() + 1)
+          return false;
+        // Match every implicit use to a distinct final write. The register
+        // identity determines the observation, independently of copy order.
+        for (unsigned K = 1; K < a.size(); ++K) {
+          auto Name = obj(a[K]).getString("phys");
+          if (!Name)
+            return false;
+          auto It = block.Writebacks.find(Name->str());
+          if (It == block.Writebacks.end())
+            return false;
+          block.Observations.push_back(A{32, It->second});
+          block.Writebacks.erase(It);
+        }
+        block.terminal = true;
+        continue;
+      }
       if (end) {
         if (a.size() != 2 || obj(a[0]).getString("imm") != "0" ||
             obj(a[1]).getString("phys") != bank + "0" || block.body.empty() ||
@@ -157,11 +181,10 @@ struct Layout {
         if (!Number.consume_front(bank) || Number.getAsInteger(10, Index) ||
             Index >= 32 || Name != bank + std::to_string(Index))
           return false;
-        if (!FP &&
-            (Index || i + 1 >= g.nodes.size() ||
-             g.nodes[i + 1].op != "S_ENDPGM" || g.nodes[i + 1].bb != n.bb))
-          return false;
         d = phys + Index;
+        if (!FP && (block.Writebacks.size() >= 6 ||
+                    !block.Writebacks.emplace(Name, d).second))
+          return false;
         width[d] = 32;
         Writes.insert(d);
       }
@@ -377,6 +400,7 @@ static bool matchBlocks(const Layout &Old, const Layout &New,
 namespace {
 struct BlockInterface {
   A Inputs, Outputs;
+  Ids PHIOrder;
 };
 } // namespace
 
@@ -418,6 +442,56 @@ static Ids liveResults(const BlockData &Block, unsigned I, Readers &Uses) {
       Results.push_back(Reg);
   }
   return Results;
+}
+
+static unsigned phiSource(const V &Copy) {
+  return integer(arr(arr(arr(Copy)[4])[0])[2]);
+}
+
+// A preheader or a diamond arm can distinguish PHIs by the entry values
+// they read. Only propose a permutation for a bijection. Keep the captured
+// transfers in their original order for the kernel check on every edge.
+static Ids matchPHIs(const Layout &Old, const Layout &New, const Ids &Positions,
+                     unsigned I) {
+  const auto &Left = Old.blocks[I], &Right = New.blocks[Positions[I]];
+  Ids Order;
+  for (unsigned K = 0; K < Left.phiDefs.size(); ++K)
+    Order.push_back(K);
+  if (Order.size() < 2)
+    return Order;
+  auto Incoming = [](const BlockData &Entry, const A &Copies) {
+    std::map<std::string, unsigned> Index;
+    for (auto [K, Copy] : enumerate(Copies)) {
+      unsigned Src = phiSource(Copy);
+      std::string Key;
+      for (const auto &Read : Entry.copies)
+        if (integer(arr(Read)[1]) == Src)
+          Key = bytes(arr(Read)[0]);
+      for (const auto &Lit : Entry.literals)
+        if (integer(arr(Lit)[1]) == Src)
+          Key = bytes(arr(Lit)[2]);
+      if (Key.empty() || !Index.emplace(Key, K).second)
+        return decltype(Index){};
+    }
+    return Index;
+  };
+  for (const auto &[Pred, Copies] : Left.from) {
+    auto It = Right.from.find(Positions[Pred]);
+    if (It == Right.from.end())
+      continue;
+    auto Sources = Incoming(Old.blocks.front(), Copies);
+    if (Sources.size() != Order.size())
+      continue;
+    auto Targets = Incoming(New.blocks.front(), It->second);
+    if (!llvm::all_of(Sources, [&](const auto &Item) {
+          return Targets.count(Item.first);
+        }))
+      continue;
+    for (const auto &[Key, K] : Sources)
+      Order[K] = Targets.at(Key);
+    break;
+  }
+  return Order;
 }
 
 // Pair escaping definitions in producer order. The union of the two live
@@ -465,8 +539,10 @@ static bool buildInterfaces(const Layout &Old, const Layout &New,
     };
     if (Before.phiDefs.size() != After.phiDefs.size())
       return false;
-    for (auto [L, R] : llvm::zip_equal(Before.phiDefs, After.phiDefs))
-      if (!Carry(integer(L), integer(R), true))
+    auto &Order = Interfaces[I].PHIOrder;
+    Order = matchPHIs(Old, New, Positions, I);
+    for (auto [K, J] : enumerate(Order))
+      if (!Carry(integer(Before.phiDefs[K]), integer(After.phiDefs[J]), true))
         return false;
     auto ADefs = liveResults(Before, I, Left);
     auto BDefs = liveResults(After, J, Right);
@@ -551,18 +627,18 @@ V controlBinding(const Graph &Old, const Graph &New, const O &Analysis,
       if (!is_contained(Outputs, V(A(Condition))))
         Outputs.push_back(std::move(Condition));
     }
-    if (OldBlock.targets.empty())
-      Outputs.push_back(A{32, phys, phys});
+    if (OldBlock.Observations != NewBlock.Observations)
+      return nullptr;
+    for (const auto &Item : OldBlock.Observations)
+      Outputs.push_back(A{32, arr(Item)[1], arr(Item)[1]});
     for (auto Target : OldBlock.targets) {
       auto OldPHIs = reads(Before.blocks[Target], I);
       auto NewPHIs = reads(After.blocks[Positions[Target]], Positions[I]);
-      if (OldPHIs.size() != NewPHIs.size())
+      const auto &Order = Interfaces[Target].PHIOrder;
+      if (OldPHIs.size() != Order.size() || NewPHIs.size() != Order.size())
         return nullptr;
-      for (unsigned K = 0; K < OldPHIs.size(); K++) {
-        auto Source = [&](const A &Copies) {
-          return arr(arr(arr(Copies[K])[4])[0])[2];
-        };
-        A Claim{32, Source(OldPHIs), Source(NewPHIs)};
+      for (auto [K, J] : enumerate(Order)) {
+        A Claim{32, phiSource(OldPHIs[K]), phiSource(NewPHIs[J])};
         if (!is_contained(Outputs, V(A(Claim))))
           Outputs.push_back(std::move(Claim));
       }
@@ -628,13 +704,15 @@ V controlBinding(const Graph &Old, const Graph &New, const O &Analysis,
                       {"newEdges", emitEdges(After, Positions[I])},
                       {"oldCondition", OldBlock.cond},
                       {"newCondition", NewBlock.cond}});
+    if (OldBlock.targets.empty())
+      (*steps.back().getAsObject())["observations"] = A(OldBlock.Observations);
     if (Guarded)
       (*steps.back().getAsObject())["reverseDag"] = Build(true);
     if (Flips.count(I))
       (*steps.back().getAsObject())["flip"] = true;
   }
   O Binding{{"kind", "Control"},
-            {"profile", "gfx1250-scalar-cfg/v4"},
+            {"profile", "gfx1250-scalar-cfg/v5"},
             {"registerBank", Before.bank},
             {"direction", "new_refines_old"},
             {"blocks", std::move(steps)},

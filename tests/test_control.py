@@ -166,6 +166,44 @@ class NativeBranches(unittest.TestCase):
             self.assertNotEqual(bad.returncode, 0)
             self.assertIn(binding.name, bad.stderr)
 
+    def test_parallel_phis(self):
+        cases = {}
+        control_cases.merges(cases)
+        control_cases.loops(cases)
+        names = ("phi_order", "phi_correlated", "loop_phi_order", "loop_parallel_phis")
+        with tempfile.TemporaryDirectory() as tmp:
+            source, target, out = (Path(tmp) / n for n in ("old.mir", "new.mir", "out"))
+            for i, file in enumerate((source, target)):
+                bodies = {n: cases[n][i] for n in names}
+                lines = list(bodies["phi_order"])
+                if i:
+                    lines[-3], lines[-2] = lines[-2], lines[-3]
+                bodies["reordered_copies"] = lines
+                file.write_text(fx.module(bodies))
+            rows = self.check_pair(source, target, out, 4)["functions"]
+            self.assertEqual(set(rows), set(bodies))
+            for name, row in rows.items():
+                with self.subTest(name):
+                    expected = PROVED if name == "reordered_copies" else cases[name][2]
+                    self.assertEqual(row["scope"], "Function")
+                    self.assertEqual((row["forwardStatus"], row["reverse"]["status"]), (expected, expected))
+                    if expected == REFUTED:
+                        old, new, _ = cases[name]
+                        inputs = registers(row["witness"][0])
+                        self.assertFalse(allowed(run(old, inputs), run(new, inputs)))
+            first, second = rows["phi_correlated"]["witness"][1]
+            self.assertEqual(first[0], first[1])
+            self.assertNotEqual(second[0], second[1])
+            binding = out / f"binding-{rows['reordered_copies']['index']}.json"
+            doc = json.loads(binding.read_text())
+            observed = doc["blocks"][-1]["observations"]
+            self.assertEqual(observed, [[32, 1048576], [32, 1048577]])
+            observed.pop()
+            binding.write_text(json.dumps(doc))
+            bad = gmir("replay", "--strict", "--evidence", out, timeout=fx.COMMAND_LIMIT)
+            self.assertNotEqual(bad.returncode, 0)
+            self.assertIn(binding.name, bad.stderr)
+
     def test_diamonds(self):
         cases = {}
         control_cases.branches(cases)
