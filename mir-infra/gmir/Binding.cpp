@@ -84,7 +84,11 @@ static bool preservesIEEE(const O &Facts, unsigned Width) {
 }
 
 unsigned aarch64Width(StringRef Reg) {
-  if (Reg.size() != 2 || Reg[1] < '0' || Reg[1] > '7')
+  unsigned Index;
+  if (Reg.size() < 2 || Reg.drop_front().getAsInteger(10, Index) ||
+      Index >= 32 || Reg.drop_front() != std::to_string(Index))
+    return 0;
+  if ((Reg[0] == 'W' || Reg[0] == 'X') && Index >= 8)
     return 0;
   switch (Reg[0]) {
   case 'B':
@@ -1789,11 +1793,13 @@ struct Scalar {
                  ((n.constant &&
                    num(x, "kind") == MachineOperand::MO_CImmediate) ||
                   (n.op == "G_FCONSTANT" &&
-                   (IEEERegisters.count(d) || BFloatRegisters.count(d) ||
-                    RawFP.count(d)) &&
                    num(x, "kind") == MachineOperand::MO_FPImmediate))) {
         if (n.op == "G_FCONSTANT") {
-          if (!FPType(d) && (FPProgram || !BoundType(d)))
+          // An integer LLT can carry the exact bits of a floating immediate
+          // through an unmerge. This does not give the register an FP type.
+          bool RawBits = AArch64 && !FPProgram && IntegerOperands.count(d) &&
+                         (w == 16 || w == 32 || w == 64);
+          if (!RawBits && !FPType(d) && (FPProgram || !BoundType(d)))
             return fail("ambiguous floating constant type");
           StringRef Expected = BFloatRegisters.count(d) ? "bfloat"
                                : w == 16                ? "half"

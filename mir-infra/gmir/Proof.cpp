@@ -202,7 +202,13 @@ bool emitWordProof(raw_ostream &S, const O &Dag, const A &Target) {
     S << "    grind\n";
     return true;
   }
-  if (hasPackedOutputs(Dag) && referencedInputs(Dag).size() > 4) {
+  // A merge with more than two parts can cross several lane boundaries.
+  // Normalize the nested offsets before reasoning about the bit index.
+  bool MultiPart = llvm::any_of(array(Dag, "nodes"), [](const V &Node) {
+    return arr(Node)[0] == "G_MERGE_VALUES" && arr(arr(Node)[2]).size() > 2;
+  });
+  if (MultiPart ||
+      (hasPackedOutputs(Dag) && referencedInputs(Dag).size() > 4)) {
     S << R"(    try simp only [Nat.sub_sub, Nat.reduceAdd, decide_true, Bool.true_and]
     grind (branches := 32)
 )";
