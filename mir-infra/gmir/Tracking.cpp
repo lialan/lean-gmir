@@ -153,9 +153,18 @@ struct Rewrite {
   RewriteSide Sides[2];
   SmallVector<StringRef> Inputs, Conditions;
   StringRef Target;
-  std::set<std::string> IndexNames;
+  std::set<std::string> Storage;
   size_t Insert = StringRef::npos;
   bool Explicit = false, Frozen = false, Selected = false;
+
+  // Compare vector types using the spacing emitted by LLVM's LLT printer.
+  StringRef canonicalType(StringRef Type) {
+    if (!Type.starts_with("<"))
+      return Type;
+    SmallVector<StringRef> Words;
+    SplitString(Type, Words);
+    return *Storage.insert(join(Words, " ")).first;
+  }
 
   void declare(StringRef Name, StringRef Type, unsigned Side, bool Input) {
     StringRef ID = Name;
@@ -192,7 +201,7 @@ struct Rewrite {
       } else {
         require(Type.consume_back(")"), "expected typed register");
       }
-      declare(Name, Type, Side, Input);
+      declare(Name, canonicalType(Type), Side, Input);
       if (!Input) {
         if (First.empty()) {
           First = Name;
@@ -214,6 +223,7 @@ struct Rewrite {
       if (Text.consume_front("(")) {
         require(Text.contains(')'), "missing type delimiter");
         std::tie(Type, Text) = Text.split(')');
+        Type = canonicalType(Type);
       }
       if (!Part.Types.count(Name)) {
         require(!Side && !Explicit && !Type.empty(), "unknown live-in " + Name);
@@ -391,19 +401,67 @@ static IntegerShape rewriteShape(StringRef Type, unsigned MaxWidth = 256) {
   return Shape;
 }
 
-// LLVM verifies element indices against the parser target. The standalone
-// dialect permits narrower unsigned indices. Express the extension in MIR
-// so LLVM checks it and the proof sees the same poison-preserving operation.
-static void materializeIndices(RewriteSide &Side, std::set<std::string> &Names,
-                               StringRef IndexType, unsigned MaxWidth) {
+// Express standalone operands as ordinary SSA instructions for MIRParser
+// and MachineVerifier. The proof consumes the same expanded instructions.
+static void materializeOperands(RewriteSide &Side, std::set<std::string> &Names,
+                                StringRef IndexType, unsigned MaxWidth) {
   std::string Body;
   StringRef Rest = Side.Body;
   unsigned Width = rewriteWidth(IndexType);
   unsigned Next = 0;
+  auto Extend = [&](StringRef Arg, StringRef Type, StringRef Op) {
+    std::string Name;
+    do {
+      Name = "%gmirext" + std::to_string(Next++);
+    } while (Side.Types.count(Name));
+    Side.Types.emplace(*Names.insert(Name).first, Type);
+    Body +=
+        ("    " + Name + ":_(" + Type + ") = " + Op + " " + Arg.trim() + "\n")
+            .str();
+    return Name;
+  };
   while (!Rest.empty()) {
     auto [Line, Tail] = Rest.split('\n');
     Rest = Tail;
     auto [LHS, RHS] = Line.split('=');
+    // The pinned LLVM has no generic widening multiply. Check the operand
+    // kinds before expansion, since an extension may also accept an sN.
+    auto [Op, Args] = RHS.ltrim().split(' ');
+    if (Op == "G_UMULL" || Op == "G_SMULL") {
+      auto Def = LHS.trim().split(":_(").first;
+      require(!LHS.contains(',') && Side.Types.count(Def),
+              "expected one widening multiply result");
+      auto Out = Side.Types.at(Def);
+      auto Result = rewriteShape(Out, MaxWidth);
+      auto Element = [](StringRef Type) {
+        return Type.starts_with("<") ? Type.drop_back().rsplit(' ').second
+                                     : Type;
+      };
+      require(Element(Out).starts_with("i"), "expected integer product");
+      SmallVector<StringRef> Inputs;
+      Args.split(Inputs, ',');
+      require(Inputs.size() == 2, "expected two widening multiply operands");
+      SmallVector<std::string> Extended;
+      for (auto [I, Arg] : llvm::enumerate(Inputs)) {
+        auto Name = Arg.trim().split('(').first;
+        require(Side.Types.count(Name), "expected widening multiply register");
+        auto Type = Side.Types.at(Name);
+        auto Shape = rewriteShape(Type, MaxWidth);
+        require((Element(Type).starts_with("i") ||
+                 (I && Element(Type).starts_with("s"))) &&
+                    Shape.Count == Result.Count &&
+                    scalableFactor(Type) == scalableFactor(Out) &&
+                    2 * Shape.Width == Result.Width,
+                "invalid widening multiply type");
+        Extended.push_back(
+            Extend(Arg, Out, Op == "G_UMULL" ? "G_ZEXT" : "G_SEXT"));
+      }
+      Body +=
+          (LHS + "= G_MUL " + Extended[0] + ", " + Extended[1] + "\n").str();
+      continue;
+    }
+    // LLVM verifies indices against the parser target. The standalone
+    // dialect also permits narrower unsigned indices.
     bool Insert = RHS.ltrim().starts_with("G_INSERT_VECTOR_ELT ");
     if (!Insert && !RHS.ltrim().starts_with("G_EXTRACT_VECTOR_ELT ")) {
       Body += Line.str() + "\n";
@@ -426,14 +484,8 @@ static void materializeIndices(RewriteSide &Side, std::set<std::string> &Names,
       Body += Line.str() + "\n";
       continue;
     }
-    std::string Name;
-    do {
-      Name = "%gmirindex" + std::to_string(Next++);
-    } while (Side.Types.count(Name));
-    Side.Types.emplace(*Names.insert(Name).first, IndexType);
-    Body += ("    " + Name + ":_(" + IndexType + ") = G_ZEXT " + Last.trim() +
-             "\n" + Prefix + ", " + Name + "\n")
-                .str();
+    auto Name = Extend(Last, IndexType, "G_ZEXT");
+    Body += (Prefix + ", " + Name + "\n").str();
   }
   Side.Body = std::move(Body);
 }
@@ -2579,7 +2631,7 @@ O bindRewrite(const Options &Opt, StringRef Text, bool Reverse) {
   bool AMD = GFX1100 || StringRef(Expanded).contains("G_AMDGPU_");
   if (!Insert)
     for (auto &Side : Rule.Sides)
-      materializeIndices(Side, Rule.IndexNames, AMD ? "i32" : "i64", MaxWidth);
+      materializeOperands(Side, Rule.Storage, AMD ? "i32" : "i64", MaxWidth);
   if (Insert) {
     const auto &Source = Rule.Sides[0];
     Factor = scalableFactor(Source.Outputs.front());

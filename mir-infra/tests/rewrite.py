@@ -56,6 +56,33 @@ def json_inputs():
         ["00000000", "00000000"], ["1", "1"]]
 
 
+def widening_inputs():
+    text = """%r:_(<2 x i16>) = G_UMULL %x(<2 x i8>), %x
+ret %r
+=>
+%r:_(<2 x i16>) = G_SMULL %x, %x
+ret %r
+"""
+    rule = Path("wrong-product.mir")
+    rule.write_text(text)
+    args = Path("product-inputs.json")
+    args.write_text('{"%x":["ff","poison"]}')
+    assert run("eval", rule, "--inputs", args)["outputs"] == [
+        ["fe01", "0001"], ["poison", "poison"]]
+    bad = Path("invalid-product.mir")
+    for before, after in (("i16", "i32"), ("2 x i8", "4 x i8"),
+                          ("i8", "s8"), ("i16", "s16"), (", %x", "")):
+        bad.write_text(text.replace(before, after))
+        assert run("check", bad, code=2)["status"] == "INVALID_INPUT"
+    Path("signed-product.mir").write_text("""%r:_(i16) = G_SMULL i8 -2, %gmirext0(s8)
+ret %r
+=>
+%a:_(i16) = G_SEXT %gmirext0
+%r:_(i16) = G_MUL i16 -2, %a
+ret %r
+""")
+
+
 def check_inputs():
     rule = examples / "add-nuw.mir"
     args = Path("inputs.json")
@@ -526,6 +553,7 @@ def flag_inputs():
 
 if sys.argv[1] == "prove":
     json_inputs()
+    widening_inputs()
     flag_inputs()
     scalable_inputs()
     import_tracking()
@@ -570,7 +598,8 @@ def check_case(case):
                     "scalable-overflow", "scalable-guard", "packed-bf8", "ui32-bf16", "truncate-rotl", "small-quotient", "signed-clamp", "unsigned-clamp", "zero-expanded",
                     "added", "bad-mask", "changed", "reverse", "mixed-nan", "merged", "wrong-sign",
                     "guard", "dynamic", "flipped", "pack", "swapped", "tracked", "wrong-byte",
-                    "bad-exp", "bad-scale", "bad-slot", "wrong-lane", "split-choice", "carry-json"):
+                    "bad-exp", "bad-scale", "bad-slot", "wrong-lane", "split-choice", "carry-json",
+                    "signed-product", "wrong-product"):
         source = examples / source
     cert = Path(name + ".cert")
     if sys.argv[1] == "prove" and name == "split-choice":
@@ -619,6 +648,8 @@ def check_case(case):
 cases = [
     *((op.replace(" ", "-"), 0, [[x], [[old, None]]]) for op, _, x, old in flag_cases),
     ("carry-json", None, None),
+    ("signed-product", None, None),
+    ("wrong-product", 0, [[255, 0], [[65025, 1], [0, 0]]]),
     ("scalable", None, None),
     ("scalable-gep", None, None),
     ("splat-class", None, None),
@@ -687,6 +718,7 @@ cases = [
 with ThreadPoolExecutor(max_workers=5) as pool:
     list(pool.map(check_case, cases))
 if sys.argv[1] == "replay":
+    tamper(Path("wrong-product.cert"), ["binding", "dag", "nodes", 2, 0], "G_ZEXT")
     tamper(Path("carry-json.cert"), ["binding", "dag", "outputs", 1, 1, 2], 0)
     tamper(Path("nsw-G_TRUNC.cert"), ["binding", "dag", "nodes", 1, 0], "G_ZEXT")
     tamper(Path("scalable.cert"), ["binding", "layout", "scalable"], 4)
