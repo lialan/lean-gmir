@@ -1,4 +1,5 @@
 import json
+import os
 from pathlib import Path
 import subprocess
 import tempfile
@@ -1649,18 +1650,65 @@ ret i16 0
     def test_interleave_replay(self):
         self.check_replay((EX/"st2.mir").read_text(), "PROVED")
 
+    def check_invalid_mir(self, text, old, new):
+        self.assertIn(old, text)
+        self.path.write_text(text.replace(old, new))
+        if os.environ.get("GMIR_MIR_ENGINE") == "paired":
+            self.assertEqual(self.cli("check", self.path, code=3)["status"], "UNSUPPORTED")
+        else:
+            self.assertEqual(self.cli("check", self.path, code=2)["status"], "INVALID_INPUT")
+
     def test_interleave(self):
         for k in (2, 3, 4):
             text = (EX/f"st{k}.mir").read_text()
             self.path.write_text(text)
             self.assertEqual(self.cli("check", self.path)["status"], "CHECKED")
-            for old, new in [("store (", "volatile store ("), (", %p\n", ", %v\n"),
-                             ("align 4", "align 1"), ("shufflemask(", "shufflemask(1, "),
-                             (("%y, %x" if k == 2 else f"st{k}), %a, %b"),
-                              ("%x, %y" if k == 2 else f"st{k}), %b, %a"))]:
+            self.check_invalid_mir(text, ", %p\n", ", %v\n")
+            self.check_invalid_mir(text, "shufflemask(", "shufflemask(1, ")
+            for old, new in [("store (", "volatile store ("), ("align 4", "align 1")]:
                 self.assertIn(old, text)
                 self.path.write_text(text.replace(old, new))
                 self.assertEqual(self.cli("check", self.path, code=3)["status"], "UNSUPPORTED")
+
+    @real_library_check
+    def test_rewrite_counterexamples(self):
+        # These rewrites are well-formed. The paired importer rejects their
+        # shape, while the native importer can expose the changed observations.
+        cases = [
+            ("frexp-sext", "G_SEXT", "G_ZEXT", [[1], [[14336, 14336], [2**64 - 23, 65513]]]),
+            ("frexp-sext", "G_SEXT %wide", "G_SEXT %r", [[1], [[14336, 14336], [2**64 - 23, 14336]]]),
+            ("ldexp-sext", "G_SEXT", "G_ZEXT", [[65535, 65535], [[0x8000, 0x7F800000]]]),
+        ]
+        for k in (2, 3, 4):
+            old, new = ("%y, %x", "%x, %y") if k == 2 else (f"st{k}), %a, %b", f"st{k}), %b, %a")
+            lanes = [0, 0, 1, 0] if k == 2 else [1] + [0] * (4*k - 1)
+            cases.append((f"st{k}", old, new, [
+                {"X0": 4096, "initialByte": 0, "lanes": lanes, "shuffleChoice": "arbitrary"},
+                {"address": 4096, "intrinsic": 0, "shuffle": 1},
+            ]))
+        paths = []
+        for i, (name, old, new, _) in enumerate(cases):
+            text = (EX/(name+".mir")).read_text()
+            self.assertIn(old, text)
+            path = self.work / f"{name}-{i}.mir"
+            path.write_text(text.replace(old, new))
+            paths.append(path)
+        if os.environ.get("GMIR_MIR_ENGINE") == "paired":
+            for path in paths:
+                self.assertEqual(self.cli("check", path, code=3)["status"], "UNSUPPORTED")
+            return
+        batch = self.work / "batch"
+        report = self.cli("verify", *paths, "--strict-ci", "--output", batch, code=4)
+        self.assertEqual(report["libraryChecks"], 1)
+        for path, case, row in zip(paths, cases, report["results"], strict=True):
+            with self.subTest(path=path.name):
+                replay = self.cli("replay", "--strict", "--rewrite", path, batch / row["certificate"])
+                for result in (row, replay):
+                    self.assertEqual(result["scope"], "Rewrite")
+                    self.assertEqual(result["direction"], "new_refines_old")
+                    self.assertEqual(result["status"], "REFUTED")
+                    self.assertEqual(result["replay"], "ACCEPTED")
+                    self.assertEqual(result["witness"], case[3])
 
     @real_library_check
     def test_pack_three(self):
@@ -1730,6 +1778,8 @@ ret i16 0
         self.assertFalse(cert.exists())
 
     def test_legalizer_limits(self):
+        self.check_invalid_mir((EX/"frexp-trunc.mir").read_text(), "i16", "i4")
+        self.check_invalid_mir((EX/"uqadd-gpr.mir").read_text(), "fpr32", "fpr64")
         for name, old, new in [
                 ("udivfix-zero", "%y, 0", "%y, 1"),
                 ("sdivfix-zero", "G_SDIVFIX", "G_SDIVFIXSAT"),
@@ -1741,10 +1791,6 @@ ret i16 0
                 ("sdivfix-constant", "intpred(slt)", "intpred(sgt)"),
                 ("freeze-trunc", "%a:_(i96) = G_FREEZE %x\n%t:_(i32) = G_TRUNC %a",
                  "%t:_(i32) = G_TRUNC %x"),
-                ("frexp-sext", "G_SEXT", "G_ZEXT"),
-                ("frexp-sext", "G_SEXT %wide", "G_SEXT %r"),
-                ("frexp-trunc", "i16", "i4"),
-                ("ldexp-sext", "G_SEXT", "G_ZEXT"),
                 ("si64-bf16", "G_SUB %ls, i32 1", "G_SUB %ls, i32 0"),
                 ("si64-bf16", "G_ASHR", "G_LSHR"),
                 ("ui64-bf16", "G_UMIN i32 1", "G_UMIN i32 2"),
@@ -1766,7 +1812,6 @@ ret i16 0
                 ("sqadd-mixed", "SQADDv1i64", "UQADDv1i64"),
                 ("sqadd-mixed", "%lhs, %tmp", "%tmp, %lhs"),
                 ("uqadd-gpr", "COPY %sum", "COPY %a"),
-                ("uqadd-gpr", "fpr32", "fpr64"),
                 ("uqadd-gpr", "gpr32all = COPY %sum", "fpr32 = COPY %sum"),
                 ("volatile-v3i16", "v3i16-as-halfwords", "v3i16"),
                 ("volatile-v3i16", "align 2", "align 4"),
