@@ -574,6 +574,25 @@ def regs := (entries :: probes.map fun x => entries.map fun (w, r, _) =>
     Coins[J] = "n" + std::to_string(I);
     Coins[I] = "m" + std::to_string(I);
   }
+  // Widening may replace an observed undef with the result of an extra
+  // arithmetic lane. Its choice number alone does not give its value.
+  std::string Picks;
+  std::set<unsigned> Picked;
+  for (auto [Loc, I] : Before) {
+    const auto &MI = arr(Source[I]);
+    if (MI[3] != "G_IMPLICIT_DEF" || !After.count(Loc) ||
+        arr(Target[After.at(Loc)])[3] == "G_IMPLICIT_DEF" ||
+        !Picked.insert(I).second)
+      continue;
+    Coins[I] = "nPick" + std::to_string(I);
+    std::string Fact = "hPick" + std::to_string(I);
+    Picks += " " + Fact;
+    Facts += ", " + Fact;
+    OS << "  obtain ⟨" << Coins[I] << "," << Fact
+       << "⟩ := FPConvert.pick_output " << MI[1] << " " << Loc
+       << " (fpRun env afterA ns s) rfl\n";
+  }
+  std::string At = Picks.empty() ? "" : " at" + Picks + " ⊢";
   bool Packed =
       Defined && llvm::any_of(Target, [](const V &Step) {
         return arr(Step)[3] == "G_OR" || arr(Step)[3] == "G_MERGE_VALUES";
@@ -614,10 +633,14 @@ def regs := (entries :: probes.map fun x => entries.map fun (w, r, _) =>
   -- Resolve concrete reads before splitting the outputs. Expanding the entire
   -- register file per lane also repeatedly normalizes long lists of choices.
   simp (disch := decide) only [FPFormat.bfloat, FPFormat.half, FPFormat.single, FPFormat.double,
-    siteRegs, siteRegs₂, Expr.eval, Regs.env, ↓Regs.set_same, ↓Regs.set_other, Pieces.eval_more, Pieces.eval_last]
+    siteRegs, siteRegs₂, Expr.eval, Regs.env, ↓Regs.set_same, ↓Regs.set_other, Pieces.eval_more, Pieces.eval_last])"
+     << At << R"(
   try simp only [List.tail_cons, List.headD_cons, List.headD_eq_head?_getD, List.head?_tail, List.getElem?_tail,
-    Nat.reduceAdd, BitVec.ofNat_eq_ofNat]
-  repeat' apply And.intro
+    Nat.reduceAdd, BitVec.ofNat_eq_ofNat])"
+     << At << "\n";
+  if (!Picks.empty())
+    OS << "  simp [siteValue, siteValue₂] at" << Picks << "\n";
+  OS << R"(  repeat' apply And.intro
   all_goals
     try simp [FPBits.doubleNeg)"
      << Facts << R"(]

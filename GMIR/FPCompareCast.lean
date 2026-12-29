@@ -157,6 +157,14 @@ theorem part_high (x y : BitVec 16) :
       .val y :=
   unpack_high x y
 
+/-- A source undef can choose a computed padding lane. The caller must
+    discharge the poison case before using the equality. -/
+theorem pick_output (w loc : Nat) (r : Option Regs) {t : Regs} (_ : r = some t) :
+    ∃ n, t w loc = .poison ∨ Value.val (BitVec.ofNat w n) = t w loc := by
+  cases t w loc with
+  | poison => exact ⟨0, .inl rfl⟩
+  | val x => exact ⟨x.toNat, .inr (by rw [BitVec.ofNat_toNat, BitVec.setWidth_eq])⟩
+
 /-- Choose the entire target word for an old ANYEXT. The caller still has
     to prove that the low part is the actual source operand. -/
 theorem anyext_output {v w : Nat} (h : v ≤ w) (loc : Nat) (r : Option Regs) {t : Regs}
