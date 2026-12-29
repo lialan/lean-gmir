@@ -174,11 +174,8 @@ struct Session {
             "model trust check failed");
     audited = true;
   }
-  // An unsuccessful search has no theorem to recheck. Keep its diagnostic
-  // only for the same unresolved obligation. All other fields, including
-  // the binding, are regenerated and compared with the complete report.
   V SavedReport = nullptr;
-  std::string unresolvedReason(const O &Binding, bool Reverse, bool Local) {
+  const O &savedEntry(const O &Binding, bool Reverse, bool Local) {
     if (SavedReport == V(nullptr))
       SavedReport = load(opt.out / "report.json");
     const auto &Runs = array(obj(SavedReport), "runs");
@@ -201,6 +198,13 @@ struct Session {
     } else if (Local) {
       Entry = &object(*Entry, "valueSlice");
     }
+    return *Entry;
+  }
+  // An unsuccessful search has no theorem to recheck. Keep its diagnostic
+  // only for the same unresolved obligation. All other fields, including
+  // the binding, are regenerated and compared with the complete report.
+  std::string unresolvedReason(const O &Binding, bool Reverse, bool Local) {
+    const auto *Entry = &savedEntry(Binding, Reverse, Local);
     StringRef Key = Entry->get("forwardStatus") ? "forwardStatus" : "status";
     require(Entry->getString(Key) == "UNKNOWN" && !Entry->get("claim"),
             "missing recorded claim");
@@ -268,10 +272,21 @@ struct Session {
                        (Dag && Dag->getString("model") == "neonTransfer")))
         continue;
       bool Cycles = Attempt == 2;
+      bool FPWitness =
+          Negative &&
+          (binding.getString("profile") == "amdgpu-canonicalize/v1" ||
+           binding.getString("profile") == "amdgpu-fp-choice/v1");
+      const A *Inputs = nullptr;
+      if (recorded && FPWitness) {
+        const auto &Witness =
+            array(savedEntry(binding, reverse, local), "witness");
+        require(Witness.size() == 2, "invalid floating witness");
+        Inputs = &arr(Witness[0]);
+      }
       auto Claim = binding.get("selected") && !Registers
                        ? selectedSource(binding, Negative)
                    : binding.getArray("effects")
-                       ? effectSource(binding, Negative)
+                       ? effectSource(binding, Negative, Inputs)
                    : Negative && (Total || CFG || binding.getObject("slice") ||
                                   binding.getObject("reverseDag"))
                        ? programRefutation(binding, Cycles, Total)
@@ -289,6 +304,21 @@ struct Session {
                              {"timeout", Result == KernelResult::Timeout},
                              {"response", response}});
         continue;
+      }
+      if (FPWitness && !recorded) {
+        // Save a concrete theorem so strict replay checks the assignment
+        // without running the probe list or depending on its order.
+        auto Value =
+            StringRef(response).split("WITNESS ").second.split('\n').first;
+        auto Witness = json::parse(Value);
+        require(bool(Witness) && arr(*Witness).size() == 2,
+                "invalid floating witness");
+        Claim = effectSource(binding, true, &arr(arr(*Witness)[0]));
+        require(kernel(Claim, response, Total, Seconds) ==
+                        KernelResult::Checked &&
+                    StringRef(response).contains("WITNESS " + bytes(*Witness) +
+                                                 "\n"),
+                "concrete floating witness check failed");
       }
       Proof.Fields["code"] = "LEAN_AUDIT";
       audit();

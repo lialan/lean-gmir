@@ -1,4 +1,5 @@
 """Check signed zero after folding a negation into a flagged operation."""
+import hashlib
 import json
 from pathlib import Path
 import subprocess
@@ -24,7 +25,7 @@ def check_pass():
     runs = verify("negate", "pass", source)
     assert len(runs) == 2
     one, minus = 0x3f800000, 0xbf800000
-    for run in runs:
+    for index, run in enumerate(runs):
         rows = run["functions"]
         assert len(rows) == 27
         for name, values in (("test_fadd", [one, minus]), ("test_fsub", [one, one]),
@@ -33,11 +34,16 @@ def check_pass():
             assert row["pairCheck"] == "pass" and row["direction"] == "new_refines_old"
             assert row["status"] == "REFUTED" and row["scope"] == "Function", row
             assert row["theorem"] == "programVerified" and row["environment"] == "ieee-preserve"
+            claim = Path("negate", f"run-{index}", row["claim"]).read_text()
+            assert "def regs := entries" in claim and "find?" not in claim
             inputs, (old, new) = row["witness"]
             assert [x[1][1] for x in inputs] == values
             assert old == ["returns", "fallthrough", [1 << 31]] and new == ["returns", "fallthrough", [0]]
         # The flags on the intermediate product of a non-fused MAD are unresolved.
         assert rows["test_fmad"]["status"] == "UNSUPPORTED"
+        # The s16 source of the extension does not specify half or bfloat.
+        assert rows["test_fpext"]["status"] == "UNSUPPORTED"
+        assert rows["test_fpext"]["reason"] == "requires typed floating-point operand"
 
 
 def check_formats():
@@ -67,3 +73,23 @@ else:
         result = json.loads(subprocess.check_output([gm, "replay", "--strict", "--evidence", directory]))
         assert result["status"] == "ACCEPTED" and result["libraryChecks"] == 1
         assert result["summary"] == json.loads(Path(directory, "report.json").read_bytes())["summary"]
+
+    # A forged assignment must fail even with a matching claim and digest.
+    report = Path("negate-formats/report.json")
+    original = report.read_bytes()
+    data = json.loads(original)
+    row = data["runs"][0]["functions"]["s64"]
+    path = report.parent / row["claim"]
+    source = path.read_text()
+    forged = source.replace("(64,1048576,0)", "(64,1048576,1)")
+    assert source != forged
+    row["witness"][0][0][1][1] = 1
+    row["digest"] = hashlib.sha256(forged.encode()).hexdigest()
+    try:
+        path.write_text(forged)
+        report.write_text(json.dumps(data, sort_keys=True, separators=(",", ":")) + "\n")
+        result = subprocess.run([gm, "replay", "--strict", "--evidence", report.parent], capture_output=True)
+        assert result.returncode == 2 and b"claim rejected" in result.stderr, result.stderr
+    finally:
+        path.write_text(source)
+        report.write_bytes(original)

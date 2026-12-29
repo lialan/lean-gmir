@@ -8,8 +8,9 @@ V effectBinding(bool, A &, const A &, const A &, const A &, const A &,
                 StringRef, bool);
 std::optional<V> fpEnvironment(const O &Side, StringRef Name,
                                bool Selection = false);
-void emitCanonicalization(raw_ostream &S, const O &Binding, bool Negative);
-std::string effectSource(const O &, bool);
+void emitCanonicalization(raw_ostream &S, const O &Binding, bool Negative,
+                          const A *WitnessInputs);
+std::string effectSource(const O &, bool, const A *Inputs = nullptr);
 V controlBinding(const Graph &, const Graph &, const O &, bool FP);
 void emitJump(raw_ostream &OS, const A &Edges, unsigned Condition,
               const A *Order, const A *Observations);

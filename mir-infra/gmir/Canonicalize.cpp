@@ -608,7 +608,8 @@ static std::map<unsigned, unsigned> emitBlock(raw_ostream &OS, StringRef Name,
   return Outputs;
 }
 
-void emitCanonicalization(raw_ostream &OS, const O &Binding, bool Negative) {
+void emitCanonicalization(raw_ostream &OS, const O &Binding, bool Negative,
+                          const A *WitnessInputs) {
   const auto &Programs = array(Binding, "effects");
   const auto &Old = obj(Programs[0]);
   const auto &New = obj(Programs[1]);
@@ -666,11 +667,28 @@ void emitCanonicalization(raw_ostream &OS, const O &Binding, bool Negative) {
           Narrow.insert(formatName(MI, 16));
       }
     OS << "def entries : List (Nat × Nat × Nat) := [";
-    for (auto [I, W] : llvm::enumerate(array(Binding, "widths"))) {
+    if (WitnessInputs)
+      require(WitnessInputs->size() == Widths.size(), "floating witness arity");
+    for (auto [I, W] : llvm::enumerate(Widths)) {
       if (I)
         OS << ",";
-      OS << "(" << W << "," << (1048576 + I) << ","
-         << (Narrow.size() > 1 ? "0x3c00"
+      OS << "(" << W << "," << (1048576 + I) << ",";
+      if (WitnessInputs) {
+        // Only the bits come from the certificate. Reconstruct the register
+        // and width from the independently checked program.
+        const auto &Entry = arr((*WitnessInputs)[I]);
+        require(Entry.size() == 2 && Entry[0] == W, "floating witness width");
+        const auto &Reg = arr(Entry[1]);
+        require(Reg.size() == 2 && Reg[0] == 1048576 + I,
+                "floating witness register");
+        auto Bits = Reg[1].getAsUINT64();
+        unsigned Width = integer(W);
+        require(Bits && (Width >= 64 || (*Bits >> Width) == 0),
+                "floating witness bits");
+        OS << *Bits << ")";
+        continue;
+      }
+      OS << (Narrow.size() > 1 ? "0x3c00"
              : !Narrow.empty() && integer(W) >= 16
                  ? (Narrow.count("half") ? "0x7c0f" : "0x7f8f")
              : W == 16 ? "0x7c01"
@@ -711,8 +729,9 @@ void emitCanonicalization(raw_ostream &OS, const O &Binding, bool Negative) {
         OS << (Choice ? Choices++ % 2 : 0);
     }
     OS << "]]\n";
-    if (FromInt || ToInt || Trunc || !Formats.empty() || !Fused.empty() ||
-        ((Arithmetic || Flip) && !Widths.empty())) {
+    if (!WitnessInputs &&
+        (FromInt || ToInt || Trunc || !Formats.empty() || !Fused.empty() ||
+         ((Arithmetic || Flip) && !Widths.empty()))) {
       // Probe the first inexact integer for each precision, the neighbors
       // of rounding midpoints and values outside the destination range.
       OS << "def probes : List Nat := [";

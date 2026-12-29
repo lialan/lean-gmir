@@ -1771,7 +1771,7 @@ V effectBinding(bool choice, A &streams, const A &inputs, const A &widths,
   b["effects"] = std::move(streams);
   return b;
 }
-std::string effectSource(const O &b, bool negative) {
+std::string effectSource(const O &b, bool negative, const A *Inputs) {
   bool memory = str(b, "kind") == "Memory";
   bool Context = b.getArray("commonPrefix");
   bool FinalStore = memory && (Context || str(b, "exit") == "memory");
@@ -1803,7 +1803,7 @@ std::string effectSource(const O &b, bool negative) {
       if (!emitFPControl(s, b, negative))
         return {};
     } else {
-      emitCanonicalization(s, b, negative);
+      emitCanonicalization(s, b, negative, Inputs);
     }
   } else if (Context) {
     emitStoreContext(s, b);
