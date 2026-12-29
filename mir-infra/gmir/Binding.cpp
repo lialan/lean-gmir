@@ -2015,7 +2015,10 @@ struct Scalar {
                 : BitCount || Convert || ClassTest ? true
                 : Compare                          ? width[Reg] == firstWidth
                 : Select && Index == 1
-                    ? width[Reg] == 1 || (Count == 1 && MaskedFlags.count(Reg))
+                    ? width[Reg] == 1 ||
+                          (Count == 1 && MaskedFlags.count(Reg)) ||
+                          (AArch64 && Count > 1 && N == Count &&
+                           IntegerOperands.count(Reg))
                 : Scale && Index == 2    ? width[Reg] > 0
                 : CopySign && Index == 2 ? IsFPWidth(width[Reg])
                 : extract && Index > 1   ? width[Reg] > 0
@@ -2041,8 +2044,15 @@ struct Scalar {
         if (n.op == "G_AND" && IsScalarWord(d) &&
             llvm::is_contained(args, Literal(32, 1)))
           MaskedFlags.insert(d);
-        if (Select && firstWidth == 32)
+        // G_SELECT tests zero versus nonzero, even for a lane whose
+        // least significant bit is clear.
+        if (Select && Count > 1 && firstWidth != 1) {
+          for (auto &Lane : Arguments)
+            Lane[0] = appendScalar(nodes, "G_ICMP:ne", A{1},
+                                   A{Lane[0], Literal(firstWidth, 0)});
+        } else if (Select && firstWidth == 32) {
           args[0] = appendScalar(nodes, "G_TRUNC", A{1}, A{args[0]});
+        }
         if (Canon)
           Canonicalized.insert(d);
         if (Bound) {

@@ -541,6 +541,20 @@ V program(const Graph &g, const std::map<std::string, unsigned> &entry,
           NEONPred ||
           (Compare && Shape.Width != 1 &&
            (!FP || !g.facts.getObject("amdgpu") || g.nodes[i].op == "G_ICMP"));
+      // Define the conditions first to keep the selected lanes contiguous.
+      std::optional<unsigned> Conditions;
+      if (Opcode == "G_SELECT") {
+        unsigned Cond = num(obj(ops[1]), "vreg");
+        unsigned Bits = width.at(Cond);
+        if (Bits != 1) {
+          unsigned Zero = insts.size();
+          Append(Bits, Zero, "G_CONSTANT", A{V(A{"lit", Bits, "0"})});
+          Conditions = insts.size();
+          for (unsigned K = 0; K < Shape.Count; ++K)
+            Append(1, insts.size(), "G_ICMP:ne",
+                   A{A{"read", Bits, reg.at(Cond) + K}, A{"read", Bits, Zero}});
+        }
+      }
       if (!Output)
         reg.emplace(Reg, insts.size());
       else
@@ -575,6 +589,8 @@ V program(const Graph &g, const std::map<std::string, unsigned> &entry,
             Args.push_back(A{"read", width.at(Src), Loc});
           }
         }
+        if (Conditions)
+          Args[0] = A{"read", 1, *Conditions + K};
         // A repeated target undef must also refine the source when each
         // operand chooses independently. The negative proof uses identical
         // coins, so its witness is valid under either sharing convention.

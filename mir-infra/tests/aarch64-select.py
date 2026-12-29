@@ -38,6 +38,43 @@ if sys.argv[1] == "prove":
     subprocess.check_call([gm, "verify", "--mir-checks", test, "--diff-only",
                            "--output", "select-fpr"], stdout=subprocess.DEVNULL)
     assert json.loads(Path("select-fpr/binding-0.json").read_text())["kind"] == "UNSUPPORTED"
+    path = source.with_name("combine-select-zero.mir")
+    command, = [line[7:] for line in path.read_text().splitlines() if line.startswith("# RUN: ")]
+    report = json.loads(subprocess.check_output(
+        [gm, "pass", path, "--run", command, "--strict-ci", "--no-cache", "--output", "zero"]))
+    assert report["counts"] == {"PROVED": 3}
+    for row in report["runs"][0]["functions"].values():
+        assert row["pairCheck"] == "pass" and row["scope"] == "Function"
+        assert row["direction"] == "new_refines_old" and row["theorem"] == "programVerified"
+
+    # A nonzero lane with bit zero clear still selects the true arm.
+    paths = Path("before.mir"), Path("after.mir")
+    for after, path in enumerate(paths):
+        path.write_text(f"""--- |
+  target triple = "aarch64"
+  define void @nonzero() {{ ret void }}
+...
+---
+name: nonzero
+body: |
+  bb.0:
+    %zero:_(i32) = G_CONSTANT i32 0
+    %two:_(i32) = G_CONSTANT i32 2
+    %mask:_(<2 x i32>) = G_BUILD_VECTOR %zero, %two
+    %true:_(<2 x i32>) = G_SPLAT_VECTOR %two
+    %false:_(<2 x i32>) = G_SPLAT_VECTOR %zero
+    %r:_(<2 x i32>) = {'COPY %false' if after else 'G_SELECT %mask, %true, %false'}
+    $d0 = COPY %r
+    RET_ReallyLR implicit $d0
+...
+""")
+    run = subprocess.run([gm, "diff", *paths, "--forward", "--strict-ci", "--no-cache",
+                          "--output", "nonzero"], stdout=subprocess.PIPE)
+    assert run.returncode == 4, run.stdout
+    row = json.loads(run.stdout)["runs"][0]["functions"]["nonzero"]
+    assert row["status"] == "REFUTED" and row["witness"] == [[], [[0, 0], [2, 0]]], row
 else:
-    result = json.loads(subprocess.check_output([gm, "replay", "--strict", "--evidence", output]))
-    assert result["status"] == "ACCEPTED" and result["libraryChecks"] == 1
+    for name in (output, "zero", "nonzero"):
+        result = json.loads(subprocess.check_output([gm, "replay", "--strict", "--evidence", name]))
+        assert result["status"] == "ACCEPTED" and result["libraryChecks"] == 1
+        assert result["summary"] == json.loads(Path(name, "report.json").read_bytes())["summary"]
