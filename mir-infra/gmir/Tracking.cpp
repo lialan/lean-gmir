@@ -609,7 +609,8 @@ static V workerBatch(const Options &Opt, StringRef Method, A Items) {
   for (const auto &Row : arr(Batch)) {
     if (!Row.getAsObject() || !obj(Row).get("diagnostic"))
       continue;
-    bool Unsupported = obj(Row).getString("diagnostic") == "unsupported";
+    bool Unsupported = obj(Row).getString("diagnostic") == "unsupported" ||
+                       obj(Row).getString("reason") == "expression budget";
     outs() << V(O{{"status", Unsupported ? "UNSUPPORTED" : "INVALID_INPUT"},
                   {"reason", str(obj(Row), "reason")}})
            << '\n';
@@ -2234,9 +2235,239 @@ static O importSelection(const Options &Opt, const Rewrite &Rule,
   return Binding;
 }
 
+static O selectRewriteProof(const Options &Opt, O Binding) {
+  // A worker result only selects a library lemma. The generated proof checks
+  // the same predicate on the complete decoded statement in the kernel.
+  if (Opt.command == "prove" || Opt.command == "verify" ||
+      Opt.command == "export-lean") {
+    auto Kind = runWorker(Opt, "wordSymKind", O(object(Binding, "dag")));
+    if (Kind.getAsString()) {
+      Binding["wordSym"] = std::move(Kind);
+    } else {
+      auto Catalog = workerBatch(Opt, "capabilities", {});
+      for (auto [Index, Candidate] :
+           llvm::enumerate(array(obj(Catalog), "checked")))
+        if (Candidate == field(Binding, "dag")) {
+          Binding["registry"] = Index;
+          break;
+        }
+    }
+  }
+  return Binding;
+}
+
+// Numeric JSON is a named scalar SSA dialect. Resolve references separately
+// for each side before interning the observable DAG, just as for MIR input.
+static O bindJSONRewrite(StringRef Text, bool Reverse) {
+  require(Text.size() <= 65536, "rewrite too large");
+  // LLVM JSON retains only the last duplicate member. This grammar contains
+  // exactly one object. Count its separators outside quoted opcode strings.
+  bool Quoted = false, Escaped = false;
+  unsigned Members = 0, Depth = 0;
+  for (auto [I, C] : llvm::enumerate(Text)) {
+    if (Escaped) {
+      Escaped = false;
+      continue;
+    }
+    if (Quoted && C == '\\') {
+      Escaped = true;
+    } else if (C == '"') {
+      Quoted = !Quoted;
+    } else if (!Quoted) {
+      if (C == '[' || C == '{')
+        require(++Depth <= 264, "rewrite nesting");
+      if (C == ']' || C == '}')
+        require(Depth-- != 0, "rewrite delimiters");
+      if (C == ':')
+        ++Members;
+      // JSON floating numbers, including integral doubles, are not widths.
+      if (isDigit(C)) {
+        if (C == '0' && (I == 0 || !isDigit(Text[I - 1])))
+          require(I + 1 == Text.size() || !isDigit(Text[I + 1]),
+                  "leading zero");
+      } else {
+        require(C != '.' && C != 'E' && C != '+' &&
+                    !(C == 'e' && I && isDigit(Text[I - 1])),
+                "invalid JSON number");
+      }
+    }
+  }
+  auto Parsed = json::parse(Text);
+  if (!Parsed)
+    require(false, toString(Parsed.takeError()));
+  const auto &Rule = obj(*Parsed);
+  require(Members == 5 && Rule.size() == 5, "duplicate or unexpected member");
+  const auto &Inputs = array(Rule, "inputs");
+  const auto &Outputs = array(Rule, "outputs");
+  if (Inputs.size() > 16 || Outputs.size() > 64)
+    unsupportedRewrite("too many inputs or outputs");
+  require(!Outputs.empty(), "missing live-outs");
+
+  auto String = [](const V &Value) {
+    auto S = Value.getAsString();
+    require(S.has_value(), "expected string");
+    return *S;
+  };
+  auto Width = [](const V &Value) {
+    unsigned W = integer(Value);
+    require(W, "expected positive width");
+    if (W > 256)
+      unsupportedRewrite("width above 256");
+    return W;
+  };
+  Regex Register("^%([a-zA-Z_][a-zA-Z_0-9]*|0|[1-9][0-9]*)$");
+  A Names, Widths, Nodes, Roots;
+  std::map<StringRef, unsigned> LiveIns, Defs[2];
+  for (const auto &Entry : Inputs) {
+    const auto &Pair = arr(Entry);
+    require(Pair.size() == 2, "input shape");
+    auto Name = String(Pair[0]);
+    require(Register.match(Name) && LiveIns.emplace(Name, Names.size()).second,
+            "invalid or duplicate input");
+    Names.push_back(Pair[0]);
+    Widths.push_back(Width(Pair[1]));
+  }
+  auto Ref = [&](const V &Value, unsigned Side) -> V {
+    if (auto *Lit = Value.getAsArray()) {
+      require(Lit->size() == 3 && Lit->front() == "lit", "expected literal");
+      unsigned W = Width((*Lit)[1]);
+      auto Bits = String((*Lit)[2]);
+      require(Bits.size() == (W + 3) / 4 &&
+                  Bits.find_first_not_of("0123456789abcdef") ==
+                      StringRef::npos &&
+                  APInt(Bits.size() * 4, Bits, 16).isIntN(W),
+              "invalid hexadecimal literal");
+      return Value;
+    }
+    auto Name = String(Value);
+    auto In = LiveIns.find(Name);
+    if (In != LiveIns.end())
+      return A{"in", In->second, Widths[In->second]};
+    auto [Base, Suffix] = Name.split('.');
+    auto It = Defs[Side].find(Base);
+    require(It != Defs[Side].end(), "undefined or forward reference");
+    unsigned Slot = 0;
+    if (Base != Name)
+      require(Suffix.size() <= 2 && !Suffix.getAsInteger(10, Slot) &&
+                  Suffix == utostr(Slot),
+              "invalid result slot");
+    require(Slot < arr(arr(Nodes[It->second])[1]).size(), "result slot range");
+    return A{"n", It->second, Slot};
+  };
+  for (unsigned Side : {0u, 1u}) {
+    const auto &Rows = array(Rule, Side ? "target" : "source");
+    if (Rows.size() > 64)
+      unsupportedRewrite("too many instructions");
+    for (const auto &Row : Rows) {
+      const auto &Stmt = arr(Row);
+      require(Stmt.size() == 4, "statement shape");
+      auto Name = String(Stmt[0]), Op = String(Stmt[1]);
+      const auto &Results = arr(Stmt[2]);
+      require(!Results.empty() && Results.size() <= 64 &&
+                  arr(Stmt[3]).size() <= (Op == "G_MERGE_VALUES" ? 64 : 8),
+              "instruction shape");
+      for (const auto &W : Results)
+        Width(W);
+      if (!Op.starts_with("G_") || Op == "G_LOAD" || Op == "G_STORE")
+        unsupportedRewrite(Op);
+      A Args;
+      for (const auto &Arg : arr(Stmt[3]))
+        Args.push_back(Ref(Arg, Side));
+      if (Op.contains("FIX")) {
+        if (Op != "G_SMULFIXSAT:0" && Op != "G_UMULFIXSAT:0")
+          unsupportedRewrite("fixed-point choice or partial result");
+        require(Args.size() == 3 && Args[2] == V(A{"lit", 1, "0"}),
+                "invalid fixed-point rounding operand");
+      }
+      if (Op == "G_SBFX" || Op == "G_UBFX") {
+        require(Args.size() == 3, "invalid bitfield operands");
+        if (arr(Args[1])[0] != "lit" || arr(Args[2])[0] != "lit")
+          unsupportedRewrite("variable bitfield range");
+      }
+      if (Op == "G_FPEXT" || Op == "G_FPTRUNC") {
+        require(Results.size() == 1 && Args.size() == 1,
+                "conversion signature");
+        const auto &Arg = arr(Args.front());
+        unsigned Src =
+            Arg[0] == "n"
+                ? integer(arr(arr(Nodes[integer(Arg[1])])[1])[integer(Arg[2])])
+                : integer(Arg[Arg[0] == "lit" ? 1 : 2]);
+        unsigned Dst = integer(Results.front());
+        require(Op == "G_FPEXT" ? Src < Dst : Src > Dst, "floating cast");
+        if (Src == 16 || Dst == 16)
+          unsupportedRewrite(
+              "fp-format-unknown: JSON does not distinguish f16 from bf16");
+      }
+      require(Register.match(Name) && !LiveIns.count(Name) &&
+                  Defs[Side].emplace(Name, Nodes.size()).second,
+              "invalid or duplicate definition");
+      Nodes.push_back(A{Stmt[1], Stmt[2], std::move(Args)});
+    }
+  }
+  for (const auto &Entry : Outputs) {
+    const auto &Pair = arr(Entry);
+    require(Pair.size() == 2, "output shape");
+    Roots.push_back(
+        A{Ref(Pair[Reverse], Reverse), Ref(Pair[!Reverse], !Reverse)});
+  }
+  Canonical Graph{Nodes};
+  V Dag = Graph.dag(Widths, Roots);
+  require(Graph.seen.size() == Nodes.size(), "dead definition");
+  if (array(obj(Dag), "nodes").size() > 64)
+    unsupportedRewrite("too many nodes");
+  auto Input = [&](const V &Name) {
+    auto It = LiveIns.find(String(Name));
+    require(It != LiveIns.end(), "unknown guard input");
+    return It->second;
+  };
+  auto Guard = [&](auto &Self, const A &G, unsigned Limit) -> V {
+    require(!G.empty(), "missing guard");
+    auto Op = String(G[0]);
+    if (Op == "true" && G.size() == 1)
+      return A{"true"};
+    if (Op == "and" && Limit > 1 && G.size() == 3)
+      return A{"and", Self(Self, arr(G[1]), 1),
+               Self(Self, arr(G[2]), Limit - 1)};
+    // Only public guard names can be translated to input indices. The Lean
+    // decoder also has internal guards with different operand positions.
+    unsigned Size =
+        StringSwitch<unsigned>(Op)
+            .Cases({"defined", "zero", "ones", "nonzero", "powerof2"}, 2)
+            .Cases({"ranges", "signbits", "signbit", "fpclasses", "align",
+                    "required", "knownbits", "ult"},
+                   3)
+            .Cases({"masks", "srange", "urange", "udivfits", "sdivfits"}, 4)
+            .Default(0);
+    if (!Size)
+      unsupportedRewrite("unsupported guard");
+    require(G.size() == Size, "guard shape");
+    unsigned I = Input(G[1]);
+    A Atom{G[0], Widths[I], I};
+    if (Op == "knownbits") {
+      for (const auto &Mask : knownMasks(integer(Widths[I]), String(G[2])))
+        Atom.push_back(Mask);
+    } else {
+      for (unsigned K = 2; K < G.size(); ++K) {
+        if (K == 2 && (Op == "masks" || Op == "ult" || Op == "udivfits" ||
+                       Op == "sdivfits"))
+          Atom.push_back(Input(G[K]));
+        else
+          Atom.push_back(G[K]);
+      }
+    }
+    return Atom;
+  };
+  (*Dag.getAsObject())["guard"] = Guard(Guard, array(Rule, "guard"), 256);
+  O Binding{{"dag", std::move(Dag)}, {"inputs", std::move(Names)}};
+  bindConversionChoices(Binding, Nodes, Roots);
+  return Binding;
+}
+
 O bindRewrite(const Options &Opt, StringRef Text, bool Reverse) {
   require(Text.size() <= 262144 && !Text.contains('\0'),
           "invalid rewrite size or encoding");
+  if (Text.ltrim().starts_with("{"))
+    return selectRewriteProof(Opt, bindJSONRewrite(Text, Reverse));
   if (Text.ltrim().starts_with("interleave ") ||
       Text.ltrim().starts_with("banks aarch64"))
     return importAArch64(Opt, Text, Reverse);
@@ -2526,24 +2757,7 @@ O bindRewrite(const Options &Opt, StringRef Text, bool Reverse) {
       }))
     unsupportedRewrite("shared scalable conversion choices");
   bindConversionChoices(Binding, Nodes, Roots);
-  // A worker result only selects a library lemma. The generated proof checks
-  // the same predicate on the complete decoded statement in the kernel.
-  if (Opt.command == "prove" || Opt.command == "verify" ||
-      Opt.command == "export-lean") {
-    auto Kind = runWorker(Opt, "wordSymKind", O(object(Binding, "dag")));
-    if (Kind.getAsString()) {
-      Binding["wordSym"] = std::move(Kind);
-    } else {
-      auto Catalog = workerBatch(Opt, "capabilities", {});
-      for (auto [Index, Candidate] :
-           llvm::enumerate(array(obj(Catalog), "checked")))
-        if (Candidate == field(Binding, "dag")) {
-          Binding["registry"] = Index;
-          break;
-        }
-    }
-  }
-  return Binding;
+  return selectRewriteProof(Opt, std::move(Binding));
 }
 
 static void annotateRewrite(const Options &Opt, const O &Function,

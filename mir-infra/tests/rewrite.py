@@ -33,6 +33,29 @@ def import_tracking():
     Path("tracked.mir").write_bytes(guarded)
 
 
+def json_inputs():
+    rule = Path("carry-json.mir")
+    original = json.dumps(dict(
+        inputs=[["%x", 32], ["%y", 32]], guard=["true"],
+        source=[["%s", "G_ADD", [32], ["%x", "%y"]],
+                ["%c", "G_ICMP:ult", [1], ["%s", "%x"]]],
+        target=[["%pair", "G_UADDO", [32, 1], ["%x", "%y"]]],
+        outputs=[["%s", "%pair.0"], ["%c", "%pair.1"]]))
+    bad = Path("invalid-json.mir")
+    for before, after in [('"inputs":', '"inputs": [], "inputs":'),
+                          ("[32]", "[32.0]"), ("[32]", "[032]"),
+                          ("%pair.1", "%pair.01"), ("%pair.1", "%pair.2"),
+                          ("%pair.0", "%s"), ('"%s", "%x"', '"%c", "%x"')]:
+        bad.write_text(original.replace(before, after))
+        assert run("check", bad, code=2)["status"] == "INVALID_INPUT"
+    rule.write_text(original)
+    assert run("check", rule) == run("check", examples / "carry.mir")
+    args = Path("carry-inputs.json")
+    args.write_text(json.dumps({"%x": "ffffffff", "%y": "00000001"}))
+    assert run("eval", rule, "--inputs", args)["outputs"] == [
+        ["00000000", "00000000"], ["1", "1"]]
+
+
 def check_inputs():
     rule = examples / "add-nuw.mir"
     args = Path("inputs.json")
@@ -502,6 +525,7 @@ def flag_inputs():
 
 
 if sys.argv[1] == "prove":
+    json_inputs()
     flag_inputs()
     scalable_inputs()
     import_tracking()
@@ -546,7 +570,7 @@ def check_case(case):
                     "scalable-overflow", "scalable-guard", "packed-bf8", "ui32-bf16", "truncate-rotl", "small-quotient", "signed-clamp", "unsigned-clamp", "zero-expanded",
                     "added", "bad-mask", "changed", "reverse", "mixed-nan", "merged", "wrong-sign",
                     "guard", "dynamic", "flipped", "pack", "swapped", "tracked", "wrong-byte",
-                    "bad-exp", "bad-scale", "bad-slot", "wrong-lane", "split-choice"):
+                    "bad-exp", "bad-scale", "bad-slot", "wrong-lane", "split-choice", "carry-json"):
         source = examples / source
     cert = Path(name + ".cert")
     if sys.argv[1] == "prove" and name == "split-choice":
@@ -594,6 +618,7 @@ def check_case(case):
 
 cases = [
     *((op.replace(" ", "-"), 0, [[x], [[old, None]]]) for op, _, x, old in flag_cases),
+    ("carry-json", None, None),
     ("scalable", None, None),
     ("scalable-gep", None, None),
     ("splat-class", None, None),
@@ -662,6 +687,7 @@ cases = [
 with ThreadPoolExecutor(max_workers=5) as pool:
     list(pool.map(check_case, cases))
 if sys.argv[1] == "replay":
+    tamper(Path("carry-json.cert"), ["binding", "dag", "outputs", 1, 1, 2], 0)
     tamper(Path("nsw-G_TRUNC.cert"), ["binding", "dag", "nodes", 1, 0], "G_ZEXT")
     tamper(Path("scalable.cert"), ["binding", "layout", "scalable"], 4)
     tamper(Path("scalable-gep.cert"), ["claim"], json.loads(Path("scalable.cert").read_bytes())["claim"])
