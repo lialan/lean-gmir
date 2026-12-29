@@ -50,6 +50,7 @@ std::string policyTerm(const O &Dag);
 std::string closedRewriteTerm(const O &Dag);
 std::string fixedDivisionTerm(const O &Dag);
 StringRef countKind(StringRef Op);
+StringRef fpExtreme(StringRef Op);
 inline StringRef fpArithmetic(StringRef Op) {
   if (Op == "G_FADD")
     return "add";
@@ -82,7 +83,7 @@ std::string scalarOp(const O &MI);
 std::string scalarOp(const Graph &, unsigned);
 V appendScalar(A &, StringRef, const A &, const A &);
 V program(const Graph &, const std::map<std::string, unsigned> &, StringRef,
-          bool Mixed = false, bool PickAddress = false);
+          bool Mixed = false, bool PickAddress = false, bool FP = false);
 V splicePlan(A &, const O &, const A &);
 void refuteTuple(raw_ostream &, const O &, const O *);
 void emitBadReturn(raw_ostream &, const O *, StringRef);

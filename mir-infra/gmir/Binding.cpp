@@ -1658,7 +1658,7 @@ struct Scalar {
                     RawFP.count(d)) &&
                    num(x, "kind") == MachineOperand::MO_FPImmediate))) {
         if (n.op == "G_FCONSTANT") {
-          if (!FPType(d))
+          if (!FPType(d) && (FPProgram || !BoundType(d)))
             return fail("ambiguous floating constant type");
           StringRef Expected = BFloatRegisters.count(d) ? "bfloat"
                                : w == 16                ? "half"
@@ -1726,16 +1726,21 @@ struct Scalar {
           return fail("requires IEEE ldexp with preserved denormals");
         if ((Sign || CopySign || Scale) && !IsFPWidth(w))
           return fail("unsupported floating width");
-        bool Bound = isFPBound(n.op);
+        bool Extreme = FPProgram && !fpExtreme(n.op).empty();
+        bool Bound = !Extreme && isFPBound(n.op);
         bool Canon = n.op == "G_FCANONICALIZE";
         bool FMA = FPProgram && (n.op == "G_FMA" || n.op == "G_FMAD");
         bool Root = FPProgram && n.op == "G_FSQRT";
-        bool Arithmetic = Root || (FPProgram && !fpArithmetic(n.op).empty());
+        bool Arithmetic =
+            Root || Extreme || (FPProgram && !fpArithmetic(n.op).empty());
+        if (Extreme && BFloatRegisters.count(d) &&
+            StringRef(n.op).ends_with("_IEEE"))
+          return fail("unsupported bfloat IEEE minimum or maximum");
         if ((Cast || FMA || Arithmetic) && (!FPType(d) || !preservesIEEE(f, w)))
           return fail("requires typed IEEE operation with preserved denormals");
         if (Canon && FPProgram) {
-          if (Count != 1 || !FPType(d) || !preservesIEEE(f, w))
-            return fail("requires scalar IEEE canonicalization with preserved "
+          if (!FPType(d) || !preservesIEEE(f, w))
+            return fail("requires IEEE canonicalization with preserved "
                         "denormals");
         } else if ((Bound || Canon) &&
                    (!gpu || Count != 1 || !BoundType(d) ||
@@ -2395,7 +2400,10 @@ V bindGMIR(const Pair &p, const O &analysis, O &Location, StringRef Profile,
   if (ReturnChoice)
     s.choice = s.FixChoices = s.PairedChoices = true;
   auto FPCode = [ReadFP](const Graph &G) {
-    return llvm::all_of(G.nodes, [ReadFP](const Node &N) {
+    return llvm::all_of(G.nodes, [ReadFP, &G](const Node &N) {
+      if (!fpExtreme(N.op).empty())
+        return G.facts.getObject("amdgpu") &&
+               flag(object(G.facts, "amdgpu"), "ieee");
       if (ReadFP && N.op == "G_LOAD")
         return true;
       return isDivision(N.op) || N.op == "COPY" || N.op == "G_FCONSTANT" ||
@@ -2410,9 +2418,9 @@ V bindGMIR(const Pair &p, const O &analysis, O &Location, StringRef Profile,
              N.op == "G_LSHR" || N.op == "G_SHL" || N.op == "G_OR" ||
              N.op == "G_UNMERGE_VALUES" || N.op == "G_BUILD_VECTOR" ||
              N.op == "G_CONCAT_VECTORS" || N.op == "S_ENDPGM" ||
-             N.op == "G_EXTRACT_VECTOR_ELT" || N.op == "G_IS_FPCLASS" ||
-             N.op == "G_FCMP" || N.op == "G_ICMP" || N.op == "S_NOP" ||
-             N.op == "G_IMPLICIT_DEF";
+             N.op == "SI_RETURN" || N.op == "G_EXTRACT_VECTOR_ELT" ||
+             N.op == "G_IS_FPCLASS" || N.op == "G_FCMP" || N.op == "G_ICMP" ||
+             N.op == "S_NOP" || N.op == "G_IMPLICIT_DEF";
     });
   };
   auto HasCanon = [](const Graph &G) {
@@ -2424,7 +2432,7 @@ V bindGMIR(const Pair &p, const O &analysis, O &Location, StringRef Profile,
       return N.op == "G_FPEXT" || N.op == "G_FPTRUNC" || N.op == "G_FMA" ||
              N.op == "G_FMAD" || N.op == "G_FCMP" || N.op == "G_IS_FPCLASS" ||
              N.op == "G_FSQRT" || isIntToFP(N.op) || isFPToInt(N.op) ||
-             !fpArithmetic(N.op).empty();
+             !fpArithmetic(N.op).empty() || !fpExtreme(N.op).empty();
     });
   };
   bool HasOperation = HasFP(old) || HasFP(now);
@@ -2515,8 +2523,8 @@ V bindGMIR(const Pair &p, const O &analysis, O &Location, StringRef Profile,
     // floating-point site in the independently lowered choice programs.
     if (ReadFP && s.PacksLanes)
       return gap("packed inputs after volatile read");
-    A Programs{program(old, s.ports, left, false, ReadFP),
-               program(now, s.ports, right, false, ReadFP)};
+    A Programs{program(old, s.ports, left, false, ReadFP, true),
+               program(now, s.ports, right, false, ReadFP, true)};
     for (const auto &P : Programs)
       if (array(obj(P), "insts").size() > 128)
         return gap("floating-point lane limit");

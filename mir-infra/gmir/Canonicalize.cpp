@@ -357,8 +357,9 @@ static A expandFlags(const O &P) {
   for (const auto &Step : array(P, "insts")) {
     const auto &MI = arr(Step);
     auto [Op, Flags] = MI[3].getAsString()->split('!');
-    if (Flags != "nnan" || (Op != "G_FPEXT" && Op != "G_FPTRUNC" &&
-                            Op != "G_FSQRT" && fpArithmetic(Op).empty())) {
+    if (Flags != "nnan" ||
+        (Op != "G_FPEXT" && Op != "G_FPTRUNC" && Op != "G_FSQRT" &&
+         fpArithmetic(Op).empty() && fpExtreme(Op).empty())) {
       Code.push_back(Step);
       continue;
     }
@@ -411,6 +412,13 @@ static std::map<unsigned, unsigned> emitBlock(raw_ostream &OS, StringRef Name,
     } else if (!fpArithmetic(Op).empty()) {
       OS << ".arith ." << fpArithmetic(Op) << " ." << formatName(MI, Width)
          << " " << Dst << " " << Arg[2] << " " << arr(arr(MI[4])[1])[2];
+      Sites[Dst] = I;
+    } else if (auto Extreme = fpExtreme(Op); !Extreme.empty()) {
+      // The binary operation ignores the third value. Repeating its first
+      // register preserves poison without an extra input or choice.
+      OS << ".wide (.extreme ." << Extreme << " ." << formatName(MI, Width)
+         << ") " << Dst << " " << Arg[2] << " " << arr(arr(MI[4])[1])[2] << " "
+         << Arg[2];
       Sites[Dst] = I;
     } else if (MI[3] == "G_FMA") {
       OS << ".wide (.fma ." << formatName(MI, Width) << ") " << Dst;
@@ -472,24 +480,26 @@ void emitCanonicalization(raw_ostream &OS, const O &Binding, bool Negative) {
     OS << "]⟩\n";
   }
   bool FromInt = false, ToInt = false, Trunc = false;
-  bool Guarded = false, Arithmetic = false;
+  bool Guarded = false, Arithmetic = false, HasExtreme = false, Compare = false;
   std::set<StringRef> Formats, Fused;
   for (const auto *Code : {&Source, &Target})
     for (const auto &Step : *Code) {
       auto Op = arr(Step)[3].getAsString()->split('!').first;
       Guarded |= Op == "guard";
+      Compare |= Op.starts_with("G_FCMP:") || Op.starts_with("G_IS_FPCLASS:");
+      HasExtreme |= !fpExtreme(Op).empty();
       Arithmetic |= Op == "G_FSQRT" || !fpArithmetic(Op).empty();
       if (Op == "G_FMA" || Op == "G_FMUL")
         Fused.insert(formatName(arr(Step), integer(arr(Step)[1])));
       FromInt |= isIntToFP(Op);
       ToInt |= isFPToInt(Op);
       Trunc |= Op == "G_FPTRUNC";
-      if (Op.starts_with("G_FCMP:") || Op.starts_with("G_IS_FPCLASS:")) {
+      if (Op.starts_with("G_FCMP:") || Op.starts_with("G_IS_FPCLASS:") ||
+          (!Widths.empty() && !fpExtreme(Op).empty())) {
         const auto &MI = arr(Step);
         Formats.insert(formatName(MI, integer(arr(arr(MI[4])[0])[1])));
       }
     }
-  bool Compare = !Formats.empty();
   if (Negative) {
     // A signaling NaN distinguishes a raw copy from every quiet result.
     std::set<StringRef> Narrow;
@@ -527,19 +537,20 @@ void emitCanonicalization(raw_ostream &OS, const O &Binding, bool Negative) {
         OS << ",";
       const auto &MI = arr(Step);
       bool Choice = isCast(MI) || MI[3] == "G_FSQRT" || MI[3] == "G_FMA" ||
-                    !fpArithmetic(*MI[3].getAsString()).empty();
+                    !fpArithmetic(*MI[3].getAsString()).empty() ||
+                    !fpExtreme(*MI[3].getAsString()).empty();
       if (Products && Choice)
         OS << (Choices++ ? 4 : 2);
       else
         OS << (Choice ? Choices++ % 2 : 0);
     }
     OS << "]]\n";
-    if (FromInt || ToInt || Trunc || Compare || !Fused.empty() ||
+    if (FromInt || ToInt || Trunc || !Formats.empty() || !Fused.empty() ||
         (Arithmetic && !Widths.empty())) {
       // Probe the first inexact integer for each precision, the neighbors
       // of rounding midpoints and values outside the destination range.
       OS << "def probes : List Nat := [";
-      if (Compare) {
+      if (!Formats.empty()) {
         OS << "0, 0x8000000000000000, 0x80000000, 0x8000, ";
         // Try both signs of each finite class and infinity, then both
         // kinds of NaN, in the formats actually tested by the programs.
@@ -582,6 +593,12 @@ void emitCanonicalization(raw_ostream &OS, const O &Binding, bool Negative) {
            << ",1048577," << One - 2 << "),(" << Widths[2] << ",1048578,"
            << Sign + One << ")] :: ";
       }
+      // A chain of min/max may differ only for inverted bounds. Probe
+      // each input in turn with the smallest positive subnormal.
+      if (HasExtreme)
+        for (unsigned I = 1; I < Widths.size(); ++I)
+          OS << "(entries.map fun (w,r,_) => (w,r,if r = " << (1048576 + I)
+             << " then 1 else 0)) :: ";
       OS << R"(probes.map fun x => entries.map fun (w, r, _) =>
     (w, r, if r = 1048576 then x % 2^w else 0)).find? (fun xs =>
       beforeP.refutes afterP xs 1 targetCoins) |>.getD entries
@@ -636,7 +653,9 @@ void emitCanonicalization(raw_ostream &OS, const O &Binding, bool Negative) {
     }
     const auto &MI = arr(Source[I]);
     auto Op = fpArithmetic(*MI[3].getAsString());
-    if (!isCast(MI) && MI[3] != "G_FSQRT" && MI[3] != "G_FMA" && Op.empty())
+    auto Extreme = fpExtreme(*MI[3].getAsString());
+    if (!isCast(MI) && MI[3] != "G_FSQRT" && MI[3] != "G_FMA" &&
+        Extreme.empty() && Op.empty())
       continue;
     const auto &Arg = arr(arr(MI[4])[0]);
     unsigned R = integer(Arg[2]);
@@ -648,14 +667,18 @@ void emitCanonicalization(raw_ostream &OS, const O &Binding, bool Negative) {
     StringRef Format = formatName(MI, integer(MI[1]));
     std::string Candidate;
     raw_string_ostream Witness(Candidate);
-    if (MI[3] == "G_FMA") {
+    if (MI[3] == "G_FMA" || !Extreme.empty()) {
       unsigned S = integer(arr(arr(MI[4])[1])[2]);
-      unsigned T = integer(arr(arr(MI[4])[2])[2]);
+      unsigned T = Extreme.empty() ? integer(arr(arr(MI[4])[2])[2]) : R;
       if (!Inputs.count(S) || !Inputs.count(T))
         continue;
       Witness << "([0,1,2,3,4,5,10,11,12,13,18,19,20,21].find? (fun k => "
-                 "(FPWide.fma ."
-              << Format << ").fixed 0x" << Inputs.at(R) << " 0x" << Inputs.at(S)
+                 "(FPWide.";
+      if (Extreme.empty())
+        Witness << "fma .";
+      else
+        Witness << "extreme ." << Extreme << " .";
+      Witness << Format << ").fixed 0x" << Inputs.at(R) << " 0x" << Inputs.at(S)
               << " 0x" << Inputs.at(T);
     } else if (Op.empty()) {
       Witness << "([0,1,2,3,4,5].find? (fun k => (FPOp.";
@@ -713,22 +736,82 @@ void emitCanonicalization(raw_ostream &OS, const O &Binding, bool Negative) {
   }
   // Use the actual prefix state, including its earlier choices. Reuse
   // the same coins for every reader, even if the round trip is folded.
-  auto EmitPrefix = [&](unsigned End, const A &Arg, StringRef Fact,
-                        unsigned I) {
-    OS << "(((fpRun env (beforeA.take " << End << ") [";
-    llvm::interleaveComma(ArrayRef(Coins).take_front(End), OS);
-    OS << "] s).getD s) " << Arg[1] << " " << Arg[2] << ")\n"
-       << "  simp [beforeA, fpRun, FPInst.step, ChoiceInst.run, Inst.exec, "
+  auto EmitPrefix = [&](unsigned End, const A &Arg, StringRef Fact, unsigned I,
+                        const A *Other = nullptr) {
+    auto Read = [&](const A &Reg) {
+      OS << "(((fpRun env (beforeA.take " << End << ") [";
+      llvm::interleaveComma(ArrayRef(Coins).take_front(End), OS);
+      OS << "] s).getD s) " << Reg[1] << " " << Reg[2] << ")";
+    };
+    Read(Arg);
+    if (Other) {
+      OS << " ";
+      Read(*Other);
+    }
+    OS << "\n  simp [beforeA, fpRun, FPInst.step, ChoiceInst.run, Inst.exec, "
           "Expr.traps, Regs.env, Regs.set, siteRegs, siteRegs₂, siteRegs₃, "
           "FPWide.format, Expr.eval, "
           "FPFormat.bfloat, FPFormat.half, FPFormat.single, FPFormat.double"
        << Facts << "] at " << Fact << I << "\n";
     Facts += ", " + Fact.str() + std::to_string(I);
   };
+  // An extreme feeding another operation need not be a live-out. Match
+  // in program order and let Lean check the complete dependency chain.
+  std::map<StringRef, SmallVector<unsigned>> Extremes;
+  for (auto [J, Step] : llvm::enumerate(Target)) {
+    auto Op = fpExtreme(*arr(Step)[3].getAsString());
+    if (!Op.empty())
+      Extremes[Op].push_back(J);
+  }
+  std::set<std::pair<StringRef, StringRef>> GuardedExtremes;
+  std::map<StringRef, unsigned> Next;
+  std::set<StringRef> NumberFormats;
   std::map<unsigned, bool> Integers;
   std::map<unsigned, unsigned> Extensions;
   for (auto [I, Step] : llvm::enumerate(Source)) {
     const auto &MI = arr(Step);
+    auto Extreme = fpExtreme(*MI[3].getAsString());
+    if (!Extreme.empty() && !Widths.empty()) {
+      const auto &X = arr(arr(MI[4])[0]);
+      const auto &Y = arr(arr(MI[4])[1]);
+      StringRef To = Extreme;
+      if (!Extremes.count(To) && (Extreme == "minnum" || Extreme == "maxnum"))
+        To = Extreme == "minnum" ? "minimumnum" : "maximumnum";
+      if (Extremes.count(To)) {
+        auto &Sites = Extremes.at(To);
+        auto &J = Next[To];
+        Match(I, Sites[J]);
+        if (J + 1 < Sites.size())
+          ++J;
+        if (To != Extreme) {
+          OS << "  obtain ⟨n" << I << ",hExtreme" << I
+             << "⟩ := relaxed_extreme_site env (op:=." << Extreme << ") (op':=."
+             << To << ") (by decide) (f:=." << formatName(MI, integer(MI[1]))
+             << ") (by decide) (" << Coins[I] << ") ";
+          EmitPrefix(I, X, "hExtreme", I, &Y);
+          Coins[I] = "n" + std::to_string(I);
+        }
+      } else if (I + 1 < Source.size() && arr(Source[I + 1])[3] == "guard") {
+        GuardedExtremes.emplace(Extreme, formatName(MI, integer(MI[1])));
+        // For nnan legalization the IEEE ordering is the zero-coin choice.
+        Coins[I] = "0";
+      } else if (!Inputs.empty() &&
+                 (Extreme == "minnum" || Extreme == "maxnum") &&
+                 Extremes.count(Extreme == "minnum" ? "minnum_ieee"
+                                                    : "maxnum_ieee")) {
+        // Lean must establish a numeric operand at every step, including
+        // intermediate results. Neither input is assumed to exclude NaNs.
+        NumberFormats.insert(formatName(MI, integer(MI[1])));
+        Coins[I] = "0";
+      } else if (X == Y && !Extreme.ends_with("_ieee") && Coins[I] == "0") {
+        OS << "  obtain ⟨n" << I << ",hSame" << I
+           << "⟩ := same_extreme_site env (op:=." << Extreme
+           << ") (by decide) (f:=." << formatName(MI, integer(MI[1]))
+           << ") (by decide) ";
+        EmitPrefix(I, X, "hSame", I);
+        Coins[I] = "n" + std::to_string(I);
+      }
+    }
     if (MI[3] == "G_FPTOSI" || MI[3] == "G_FPTOUI")
       Integers[integer(MI[2])] = MI[3] == "G_FPTOSI";
     if (MI[3] == "G_ANYEXT" && Coins[I] == "0") {
@@ -869,6 +952,35 @@ void emitCanonicalization(raw_ostream &OS, const O &Binding, bool Negative) {
     try simp only [Op.eval, band, strict_assoc BitVec.and_assoc]
     first
 )";
+  for (StringRef Format : NumberFormats) {
+    OS << "    | have hmin := number_extreme_site (f:=." << Format
+       << ") (by decide) (op:=.minnum) (ieee:=.minnum_ieee) rfl rfl rfl env\n"
+          "      have hmax := number_extreme_site (f:=."
+       << Format
+       << ") (by decide) (op:=.maxnum) (ieee:=.maxnum_ieee) rfl rfl rfl env\n"
+          "      simp only [FPFormat.half, FPFormat.single, FPFormat.double] "
+          "at hmin hmax\n";
+    if (Packed)
+      OS << "      try simp only [FPConvert.unpack_low, FPConvert.unpack_high, "
+            "Op.eval]\n";
+    OS << "      try simp (disch := decide) only [k16, k32, k64]\n"
+          "      simp (disch := first | decide | simp (disch := decide) only "
+          "[hmin, hmax]) only [hmin, hmax]\n";
+    if (Packed)
+      OS << "      try simp [siteValue₃, FPConvert.pack_or, "
+            "FPConvert.part_low, FPConvert.part_high, Op.eval]\n";
+    OS << "      exact Refines.refl _\n";
+  }
+  for (auto [From, Format] : GuardedExtremes) {
+    StringRef To = From.starts_with("min") ? "minnum_ieee" : "maxnum_ieee";
+    if (!Extremes.count(To))
+      continue;
+    unsigned J = Extremes.at(To).front();
+    bool Keep = J + 1 < Target.size() && arr(Target[J + 1])[3] == "guard";
+    OS << "    | exact (nnan_extreme_site (f:=." << Format << ") nan_" << Format
+       << " (op:=." << From << ") (ieee:=." << To << ") rfl rfl _ _ _ _)."
+       << (Keep ? 1 : 2) << "\n";
+  }
   if (FixedArithmetic)
     OS << R"(    | try apply mono1 (f:=resizeVal false) rfl
       apply refines_iff.mpr
@@ -897,6 +1009,24 @@ void emitCanonicalization(raw_ostream &OS, const O &Binding, bool Negative) {
 )";
   OS << R"(    | exact refines_iff.mpr (.inl rfl)
 )";
+  // The IEEE result is observed only on ordered inputs. The source can
+  // choose a canonical NaN on the other path with zero choice bits.
+  for (StringRef Op : {"minnum_ieee", "maxnum_ieee"}) {
+    if (!Extremes.count(Op))
+      continue;
+    for (StringRef Format : Formats) {
+      if (Format == "bfloat")
+        continue;
+      OS << "    | ";
+      if (Packed)
+        OS << "try simp only [siteValue₃, FPConvert.unpack_low, "
+              "FPConvert.unpack_high, Op.eval]\n      ";
+      OS << "erw [ordered_extreme_site (f:=." << Format << ") classBit_"
+         << Format << " (op:=." << (Op == "minnum_ieee" ? "minimum" : "maximum")
+         << ") (ieee:=." << Op
+         << ") rfl rfl rfl]\n      exact Refines.refl _\n";
+    }
+  }
   if (Packed)
     OS << "    | simp [" << PackFacts << "]\n      exact Refines.refl _\n";
   if (Guarded)

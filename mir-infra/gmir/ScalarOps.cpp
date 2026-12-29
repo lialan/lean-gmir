@@ -7,6 +7,19 @@
 #include "llvm/IR/IntrinsicsAMDGPU.h"
 #include "llvm/IR/IntrinsicsRISCV.h"
 namespace mir {
+StringRef fpExtreme(StringRef Op) {
+  return llvm::StringSwitch<StringRef>(Op)
+      .Case("G_FMINNUM", "minnum")
+      .Case("G_FMAXNUM", "maxnum")
+      .Case("G_FMINNUM_IEEE", "minnum_ieee")
+      .Case("G_FMAXNUM_IEEE", "maxnum_ieee")
+      .Case("G_FMINIMUM", "minimum")
+      .Case("G_FMAXIMUM", "maximum")
+      .Case("G_FMINIMUMNUM", "minimumnum")
+      .Case("G_FMAXIMUMNUM", "maximumnum")
+      .Default({});
+}
+
 unsigned positiveNormal(unsigned Width, const V &Arg) {
   const auto &Ref = arr(Arg);
   unsigned Bits;
@@ -128,8 +141,8 @@ std::string scalarOp(const O &MI) {
   }
   if (Flags == MachineInstr::FmNoNans &&
       (Op == "G_FABS" || Op == "G_FNEG" || Op == "G_FCOPYSIGN" ||
-       isFPBound(Op) || Op == "G_FPEXT" || Op == "G_FPTRUNC" ||
-       Op == "G_FSQRT" || !fpArithmetic(Op).empty()))
+       isFPBound(Op) || !fpExtreme(Op).empty() || Op == "G_FPEXT" ||
+       Op == "G_FPTRUNC" || Op == "G_FSQRT" || !fpArithmetic(Op).empty()))
     return Op + "!nnan";
   // Legalization propagates fast-math flags onto integer bit operations.
   // An integer OR has no floating arguments or result. Keep disjoint.

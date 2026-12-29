@@ -1,4 +1,6 @@
 import GMIR.FPArithRules
+import GMIR.FPCompareCast
+import GMIR.Quote
 import GMIR.FPRoundTrip
 
 /-!
@@ -472,6 +474,139 @@ theorem extremeRun_self (env : FPEnv) {op : FPExtreme} (r : op.rule ≠ .ieee) {
     refine (extremeRun_both_iff h n n).2 ?_
     rw [ite_eq_right r]
     exact unchanged_nan h lt n (by simp)
+
+/-- The ordered path uses the IEEE operation. On unordered inputs the
+    canonical quiet NaN is one permitted choice of the propagating operation. -/
+theorem ordered_extreme_site {f : FPFormat}
+    (classes : ∀ x : BitVec f.width, FPBits.classBit x = f.classBit x.toNat)
+    {op ieee : FPExtreme} (prop : op.rule = .propagate) (rule : ieee.rule = .ieee)
+    (dir : ieee.isMax = op.isMax) (env : FPEnv) (n : Nat) (x y : Value f.width) :
+    choose (FPBits.compare 7 x y)
+      (siteValue₃ f.width ((FPWide.extreme ieee f).run env) n x y x)
+      (.val (BitVec.ofNat f.width (f.nan 0 1 0))) =
+    siteValue₃ f.width ((FPWide.extreme op f).run env) 0 x y x := by
+  cases x with
+  | poison => rfl
+  | val a =>
+    cases y with
+    | poison => rfl
+    | val b =>
+      have ord : (FPBits.orderBit a b &&& 7 != 0) = !(f.isNaN a.toNat || f.isNaN b.toNat) := by
+        rw [isNaN_class, isNaN_class, ← classes, ← classes]
+        rcases FPBits.order_cases a b with ⟨e, _, ha, hb⟩ | ⟨e, _, ha, hb⟩ | ⟨e, _, ha, hb⟩ | ⟨e, _, h⟩
+        all_goals simp [e] <;> omega
+      simp only [FPBits.compare, ord, choose, siteValue₃, FPWide.run]
+      cases ha : f.isNaN a.toNat <;> cases hb : f.isNaN b.toNat
+      · rw [extremeRun_numbers env ieee f ha hb (by simp [rule]),
+            extremeRun_numbers env op f ha hb (by simp [prop]), dir]
+        rfl
+      all_goals simp only [extremeRun, prop, ha, hb, Nat.zero_mod, Bool.false_eq_true, ite_false, ite_true] <;> rfl
+
+/-- A defined value here must be a number. Poison is propagated separately. -/
+def fpNumber (f : FPFormat) : Value f.width → Bool
+  | .poison => true
+  | .val v => !f.isNaN v.toNat
+
+/-- When one operand is numeric, canonicalizing the other makes the IEEE
+    operation select exactly the zero-coin result. The result is itself
+    numeric when defined, so it can be used as a bound in the next step. -/
+theorem number_extreme_site {f : FPFormat} (hf : f ∈ FPFormat.all)
+    {op ieee : FPExtreme} (num : op.rule = .num) (rule : ieee.rule = .ieee)
+    (dir : ieee.isMax = op.isMax) (env : FPEnv) (x y : Value f.width)
+    (hy : fpNumber f y = true) :
+    let a := siteValue₃ f.width ((FPWide.extreme op f).run env) 0 x y x
+    let b := siteValue₃ f.width ((FPWide.extreme op f).run env) 0 y x y
+    fpNumber f a = true ∧ fpNumber f b = true ∧ ∀ m n,
+      let c := siteValue f.width (canonRun env f) m x
+      siteValue₃ f.width ((FPWide.extreme ieee f).run env) n c y c = a ∧
+      siteValue₃ f.width ((FPWide.extreme ieee f).run env) n y c y = b := by
+  cases y with
+  | poison => cases x <;> exact ⟨rfl, rfl, fun _ _ => ⟨rfl, rfl⟩⟩
+  | val v =>
+    simp only [fpNumber, Bool.not_eq_true'] at hy
+    cases x with
+    | poison => exact ⟨rfl, rfl, fun _ _ => ⟨rfl, rfl⟩⟩
+    | val u =>
+      simp only [siteValue₃, siteValue, FPWide.run, BitVec.toNat_ofNat]
+      cases hu : f.isNaN u.toNat
+      · simp only [extremeRun_zero env op f hu hy, extremeRun_zero env op f hy hu,
+          canonRun, hu, Bool.false_eq_true, ite_false, Nat.mod_eq_of_lt u.isLt,
+          extremeRun_numbers env ieee f hu hy (by simp [rule]),
+          extremeRun_numbers env ieee f hy hu (by simp [rule]), dir]
+        constructor
+        · rcases FPFormat.pick_mem op.isMax u.toNat v.toNat (f:=f) with e | e <;>
+            simp [e, fpNumber, hu, hy]
+        · rcases FPFormat.pick_mem op.isMax v.toNat u.toNat (f:=f) with e | e <;>
+            simp [e, fpNumber, hu, hy]
+      · obtain ⟨a, b⟩ := extremeRun_num_zero env num hu hy
+        simp only [a, b, fpNumber, BitVec.toNat_ofNat, Nat.mod_eq_of_lt v.isLt, hy, Bool.not_false, true_and]
+        intro m n
+        have quiet : ∃ s < 2, ∃ p < 2 ^ (f.frac - 1), canonRun env f u.toNat m = f.nan s 1 p := by
+          cases e : env.canonical f with
+          | none => exact ⟨_, Nat.mod_lt m (by decide), f.payload u.toNat, Nat.mod_lt _ (Nat.two_pow_pos _),
+              by simp [canonRun, hu, e]⟩
+          | some sp => exact ⟨_, Nat.mod_lt sp.1 (by decide), _, Nat.mod_lt sp.2 (Nat.two_pow_pos _),
+              by simp [canonRun, hu, e]⟩
+        obtain ⟨s, hs, p, hp, e⟩ := quiet
+        obtain ⟨nan, lt, q⟩ := FPFormat.nan_isNaN hf hs (by decide : 1 < 2) hp (by simp)
+        obtain ⟨l, r⟩ := (extremeRun_one (env:=env) nan hy n).2.1 (.inl rule) q
+        simp only [e, Nat.mod_eq_of_lt lt, l, r, and_self]
+
+/-- When both arguments are numbers, zero source coins select the IEEE
+    ordering even if the source may choose either sign of zero. A target
+    can keep or drop the guards on the arguments and result. -/
+theorem nnan_extreme_site {f : FPFormat}
+    (nan : ∀ a : BitVec f.width, FloatingFold.nan a = f.isNaN a.toNat)
+    {op ieee : FPExtreme} (rule : ieee.rule = .ieee) (dir : ieee.isMax = op.isMax)
+    (env : FPEnv) (n : Nat) (x y : Value f.width) :
+    let guard := fun z => requireBit (FPBits.classify 1020 x) (requireBit (FPBits.classify 1020 y)
+      (requireBit (FPBits.classify 1020 z) z))
+    let a := siteValue₃ f.width ((FPWide.extreme op f).run env) 0 x y x
+    let b := siteValue₃ f.width ((FPWide.extreme ieee f).run env) n x y x
+    Refines (guard a) (guard b) ∧ Refines (guard a) b := by
+  intro guard a b
+  have e : guard a = guard b := by
+    unfold guard a b
+    cases x with
+    | poison => rfl
+    | val u =>
+      cases y with
+      | poison => rfl
+      | val v =>
+        rw [FPConvert.number_mask, FPConvert.number_mask v, nan, nan]
+        cases hu : f.isNaN u.toNat
+        · cases hv : f.isNaN v.toNat
+          · simp only [siteValue₃, FPWide.run, extremeRun_numbers env ieee f hu hv (by simp [rule]), dir]
+            simp [extremeRun, hu, hv]
+          · rfl
+        · rfl
+  rw [e]
+  exact ⟨Refines.refl _, dropCheck _ (dropCheck _ (dropCheck _ (Refines.refl _)))⟩
+
+/-- Match the target choice at a more deterministic minimum or maximum, including poison. -/
+theorem relaxed_extreme_site (env : FPEnv) {op op' : FPExtreme} (pair : op.relaxes op' = true)
+    {f : FPFormat} (h : f ∈ FPFormat.all) (n : Nat) (x y : Value f.width) :
+    ∃ k, siteValue₃ f.width ((FPWide.extreme op f).run env) (k % 2 ^ (FPWide.extreme op f).coins) x y x =
+      siteValue₃ f.width ((FPWide.extreme op' f).run env) (n % 2 ^ (FPWide.extreme op' f).coins) x y x := by
+  cases x with
+  | poison => exact ⟨0, rfl⟩
+  | val a =>
+    cases y with
+    | poison => exact ⟨0, rfl⟩
+    | val b =>
+      obtain ⟨k, lt, e⟩ := relax_results pair h env a.toNat b.toNat (n % 2 ^ FPExtreme.coins f)
+      exact ⟨k, by simp only [siteValue₃, FPWide.run, FPWide.coins, Nat.mod_eq_of_lt lt, e]⟩
+
+/-- With equal operands a non-IEEE extreme may choose the original bits, even for a signaling NaN. -/
+theorem same_extreme_site (env : FPEnv) {op : FPExtreme} (r : op.rule ≠ .ieee)
+    {f : FPFormat} (h : f ∈ FPFormat.all) (x : Value f.width) :
+    ∃ k, siteValue₃ f.width ((FPWide.extreme op f).run env) (k % 2 ^ (FPWide.extreme op f).coins) x x x = x := by
+  cases x with
+  | poison => exact ⟨0, rfl⟩
+  | val b =>
+    obtain ⟨k, lt, e⟩ := extremeRun_self env r h b.isLt
+    refine ⟨k, ?_⟩
+    simp only [siteValue₃, FPWide.run, FPWide.coins, Nat.mod_eq_of_lt lt, e, BitVec.ofNat_toNat, BitVec.setWidth_eq]
 
 /-- An operation that returns its operand `x`, if the other operands are the constants `cs` or `x` too. -/
 private theorem kept_wide {D : Rel} {so sn : Regs} {env : FPEnv} {o : FPWide} {a b c x y : Nat} (hd : D.Holds so sn)

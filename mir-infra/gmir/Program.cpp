@@ -6,7 +6,7 @@ namespace mir {
 // Do not read the expression DAG here. Lean checks that executing this code
 // returns the result of the DAG, via definitional equality on both sides.
 V program(const Graph &g, const std::map<std::string, unsigned> &entry,
-          StringRef Exit, bool Mixed, bool PickAddress) {
+          StringRef Exit, bool Mixed, bool PickAddress, bool FP) {
   constexpr unsigned first = 1 << 20;
   std::map<unsigned, unsigned> width, reg;
   std::map<unsigned, V> literals;
@@ -424,6 +424,10 @@ V program(const Graph &g, const std::map<std::string, unsigned> &entry,
     bool Immediate = g.nodes[i].op == "G_SEXT_INREG" ||
                      g.nodes[i].op == "G_IS_FPCLASS" ||
                      isAssertion(g.nodes[i].op);
+    // Keep both operands of an FP choice. The number-only specialization
+    // is justified separately for the restricted median profile.
+    auto Opcode =
+        FP && !fpExtreme(g.nodes[i].op).empty() ? scalarOp(mi) : scalarOp(g, i);
     auto Append = [&](unsigned Width, unsigned Dst, StringRef Op, A Args) {
       A Inst{i, Width, Dst, Op.str(), std::move(Args)};
       if (Op.starts_with("G_FCMP:") || Op.starts_with("G_IS_FPCLASS:")) {
@@ -432,7 +436,7 @@ V program(const Graph &g, const std::map<std::string, unsigned> &entry,
       } else if ((Op == "G_FPEXT" || Op == "G_FPTRUNC" || Op == "G_FMA" ||
                   Op == "G_FCANONICALIZE" || Op == "G_FSQRT" ||
                   isIntToFP(Op.split('!').first) || isFPToInt(Op) ||
-                  !fpArithmetic(Op).empty()) &&
+                  !fpArithmetic(Op).empty() || !fpExtreme(Op).empty()) &&
                  (BFloatRegisters.count(Reg) ||
                   BFloatRegisters.count(num(obj(ops[1]), "vreg"))))
         Inst.push_back("bf16");
@@ -472,7 +476,7 @@ V program(const Graph &g, const std::map<std::string, unsigned> &entry,
                                          : entry.size() + observations.size());
           observations.push_back(A{Shape.Width, Dst});
         }
-        auto Op = scalarOp(g, i);
+        auto Op = Opcode;
         bool Build = Op == "G_BUILD_VECTOR" || Op == "G_BUILD_VECTOR_TRUNC";
         bool Splat = Op == "G_SPLAT_VECTOR";
         unsigned Begin = Build ? 1 + K : Compare ? 2 : 1;
@@ -506,7 +510,6 @@ V program(const Graph &g, const std::map<std::string, unsigned> &entry,
       }
       continue;
     }
-    auto Opcode = scalarOp(g, i);
     if (Opcode == "S_BFE_I32" || Opcode == "S_BFE_U32") {
       // Decode the two hardware fields from the copied control word,
       // independently of the expression projection.

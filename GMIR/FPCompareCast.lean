@@ -194,7 +194,7 @@ private theorem via_single {x : BitVec 16} (hx : nan x = false) :
     rw [resize, hn, i, sign]
     simp [resize, hx, inf, eq]
 
-private theorem number_mask {w : Nat} (x : BitVec w) :
+theorem number_mask {w : Nat} (x : BitVec w) :
     classify 1020 (.val x) = .val (BitVec.ofBool (!nan x)) := by
   simp only [classify, nan, classBit]
   repeat' first | rfl | split
