@@ -1728,7 +1728,7 @@ struct Scalar {
           return fail("unsupported floating width");
         bool Bound = isFPBound(n.op);
         bool Canon = n.op == "G_FCANONICALIZE";
-        bool FMA = FPProgram && n.op == "G_FMA";
+        bool FMA = FPProgram && (n.op == "G_FMA" || n.op == "G_FMAD");
         bool Root = FPProgram && n.op == "G_FSQRT";
         bool Arithmetic = Root || (FPProgram && !fpArithmetic(n.op).empty());
         if ((Cast || FMA || Arithmetic) && (!FPType(d) || !preservesIEEE(f, w)))
@@ -2401,17 +2401,18 @@ V bindGMIR(const Pair &p, const O &analysis, O &Location, StringRef Profile,
       return isDivision(N.op) || N.op == "COPY" || N.op == "G_FCONSTANT" ||
              N.op == "G_CONSTANT" || N.op == "G_BITCAST" || N.op == "G_TRUNC" ||
              N.op == "G_ZEXT" || N.op == "G_ANYEXT" || N.op == "G_XOR" ||
-             N.op == "G_AND" || N.op == "G_FMA" || N.op == "G_FNEG" ||
-             N.op == "G_FABS" || N.op == "G_FPEXT" || N.op == "G_FPTRUNC" ||
-             N.op == "G_FCANONICALIZE" || N.op == "G_FSQRT" ||
-             isIntToFP(N.op) || !fpArithmetic(N.op).empty() ||
-             isFPToInt(N.op) || N.op == "G_SELECT" || N.op == "G_SEXT" ||
-             N.op == "G_SEXT_INREG" || N.op == "G_LSHR" || N.op == "G_SHL" ||
-             N.op == "G_OR" || N.op == "G_UNMERGE_VALUES" ||
-             N.op == "G_BUILD_VECTOR" || N.op == "G_CONCAT_VECTORS" ||
-             N.op == "S_ENDPGM" || N.op == "G_EXTRACT_VECTOR_ELT" ||
-             N.op == "G_IS_FPCLASS" || N.op == "G_FCMP" || N.op == "G_ICMP" ||
-             N.op == "S_NOP" || N.op == "G_IMPLICIT_DEF";
+             N.op == "G_AND" || N.op == "G_FMA" || N.op == "G_FMAD" ||
+             N.op == "G_FNEG" || N.op == "G_FABS" || N.op == "G_FPEXT" ||
+             N.op == "G_FPTRUNC" || N.op == "G_FCANONICALIZE" ||
+             N.op == "G_FSQRT" || isIntToFP(N.op) ||
+             !fpArithmetic(N.op).empty() || isFPToInt(N.op) ||
+             N.op == "G_SELECT" || N.op == "G_SEXT" || N.op == "G_SEXT_INREG" ||
+             N.op == "G_LSHR" || N.op == "G_SHL" || N.op == "G_OR" ||
+             N.op == "G_UNMERGE_VALUES" || N.op == "G_BUILD_VECTOR" ||
+             N.op == "G_CONCAT_VECTORS" || N.op == "S_ENDPGM" ||
+             N.op == "G_EXTRACT_VECTOR_ELT" || N.op == "G_IS_FPCLASS" ||
+             N.op == "G_FCMP" || N.op == "G_ICMP" || N.op == "S_NOP" ||
+             N.op == "G_IMPLICIT_DEF";
     });
   };
   auto HasCanon = [](const Graph &G) {
@@ -2421,8 +2422,9 @@ V bindGMIR(const Pair &p, const O &analysis, O &Location, StringRef Profile,
   auto HasFP = [](const Graph &G) {
     return llvm::any_of(G.nodes, [](const Node &N) {
       return N.op == "G_FPEXT" || N.op == "G_FPTRUNC" || N.op == "G_FMA" ||
-             N.op == "G_FCMP" || N.op == "G_IS_FPCLASS" || N.op == "G_FSQRT" ||
-             isIntToFP(N.op) || isFPToInt(N.op) || !fpArithmetic(N.op).empty();
+             N.op == "G_FMAD" || N.op == "G_FCMP" || N.op == "G_IS_FPCLASS" ||
+             N.op == "G_FSQRT" || isIntToFP(N.op) || isFPToInt(N.op) ||
+             !fpArithmetic(N.op).empty();
     });
   };
   bool HasOperation = HasFP(old) || HasFP(now);
@@ -2507,7 +2509,7 @@ V bindGMIR(const Pair &p, const O &analysis, O &Location, StringRef Profile,
                     (HasSign(old) || HasSign(now)) && FPCode(old) &&
                     FPCode(now);
   if (s.FPProgram || PackedSign) {
-    if (old.nodes.size() > 64 || now.nodes.size() > 64)
+    if (old.nodes.size() > 128 || now.nodes.size() > 128)
       return gap("floating-point program limit");
     // The scalar projection validates the interface only. Keep every
     // floating-point site in the independently lowered choice programs.

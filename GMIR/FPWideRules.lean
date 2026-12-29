@@ -258,6 +258,30 @@ theorem FPWide.exact_run {o : FPWide} (mem : o.format ∈ FPFormat.all) {x y z c
     · cases h
   · cases h
 
+/-- Evaluate a numeric intermediate without fixing the choice used at the site. -/
+theorem exact_arith_site {f : FPFormat} {op : FPArithOp} {x y : BitVec f.width} {n : Nat} {env : FPEnv}
+    (h : (f.arithExact op x.toNat y.toNat).isSome = true) :
+    siteValue₂ f.width (arithRun env op f) n (.val x) (.val y) =
+      .val (BitVec.ofNat f.width ((f.arithExact op x.toNat y.toNat).getD 0)) := by
+  cases e : f.arithExact op x.toNat y.toNat with
+  | none => simp [e] at h
+  | some v => rw [siteValue₂, arithExact_run e]; rfl
+
+/-- A constant wide operation has this numeric value for all choices and environments. -/
+theorem exact_wide_site {o : FPWide} {x y z : BitVec o.format.width} {n : Nat} {env : FPEnv}
+    (mem : o.format ∈ FPFormat.all) (h : (o.exact x.toNat y.toNat z.toNat).isSome = true) :
+    siteValue₃ o.format.width (o.run env) (n % 2 ^ o.coins) (.val x) (.val y) (.val z) =
+      .val (BitVec.ofNat o.format.width ((o.exact x.toNat y.toNat z.toNat).getD 0)) := by
+  cases e : o.exact x.toNat y.toNat z.toNat with
+  | none => simp [e] at h
+  | some v => rw [siteValue₃, FPWide.exact_run mem e]; rfl
+
+/-- Select one permitted constant, including its exact NaN payload. -/
+theorem fixed_wide_site {o : FPWide} {x y z r : BitVec o.format.width} {n : Nat} {env : FPEnv}
+    (h : o.fixed x.toNat y.toNat z.toNat n = some r.toNat) :
+    siteValue₃ o.format.width (o.run env) (n % 2 ^ o.coins) (.val x) (.val y) (.val z) = .val r := by
+  rw [siteValue₃, FPWide.fixed_run h, BitVec.ofNat_toNat, BitVec.setWidth_eq]
+
 /-- A new operation on constants with one number as its result. -/
 theorem FPSim.newConstant₃ {D D' : Rel} {F : List OldFact} (o : FPWide) {d a b c x y z r : Nat}
     (format : decide (o.format ∈ FPFormat.all) = true)
@@ -528,6 +552,24 @@ theorem fmaRun_one (env : FPEnv) {f : FPFormat} (h : f ∈ FPFormat.all) (left :
     | false =>
       simp only [Bool.false_eq_true, ite_false]
       exact (fmaRun_nan_iff h (by simp only [n, Bool.true_or, ite_true])).2 (unchanged_nan h lt n (by simp))
+
+/-- Choose the value of the variable operand at a neutral fused site, including poison and NaNs. -/
+theorem neutral_fma_site (env : FPEnv) {f : FPFormat} (h : f ∈ FPFormat.all) (left : Bool)
+    {one negZero : Nat} (k : one = f.oneBits) (z : negZero = f.zero 1) (x : Value f.width) :
+    ∃ n, let c := Value.val (BitVec.ofNat f.width one)
+         siteValue₃ f.width ((FPWide.fma f).run env) (n % 2 ^ (FPWide.fma f).coins)
+           (if left then c else x) (if left then x else c) (.val (BitVec.ofNat f.width negZero)) = x := by
+  subst one negZero
+  cases x with
+  | poison => exact ⟨0, by cases left <;> rfl⟩
+  | val b =>
+    have small : ∀ f ∈ FPFormat.all, f.zero 1 < 2 ^ f.width ∧ f.oneBits < 2 ^ f.width := by decide +kernel
+    obtain ⟨p, q⟩ := small f h
+    obtain ⟨n, lt, keep⟩ := fmaRun_one env h left b.isLt
+    refine ⟨n, ?_⟩
+    cases left <;> simp only [Bool.false_eq_true, ite_true, ite_false] at keep ⊢ <;>
+      simp only [siteValue₃, FPWide.coins, FPWide.run, BitVec.toNat_ofNat, Nat.mod_eq_of_lt p, Nat.mod_eq_of_lt q,
+        Nat.mod_eq_of_lt lt, keep, BitVec.ofNat_toNat, BitVec.setWidth_eq] <;> rfl
 
 /-- `fma x, 1, -0` or, with `left`, `fma 1, x, -0`: the new side uses `x`. This holds for each `x`, also for a NaN. -/
 theorem FPSim.keep₃ {D D' : Rel} {F : List OldFact} (left : Bool) {f : FPFormat} {d x k z y : Nat}

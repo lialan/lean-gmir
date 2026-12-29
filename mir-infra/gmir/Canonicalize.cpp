@@ -473,12 +473,14 @@ void emitCanonicalization(raw_ostream &OS, const O &Binding, bool Negative) {
   }
   bool FromInt = false, ToInt = false, Trunc = false;
   bool Guarded = false, Arithmetic = false;
-  std::set<StringRef> Formats;
+  std::set<StringRef> Formats, Fused;
   for (const auto *Code : {&Source, &Target})
     for (const auto &Step : *Code) {
       auto Op = arr(Step)[3].getAsString()->split('!').first;
       Guarded |= Op == "guard";
       Arithmetic |= Op == "G_FSQRT" || !fpArithmetic(Op).empty();
+      if (Op == "G_FMA" || Op == "G_FMUL")
+        Fused.insert(formatName(arr(Step), integer(arr(Step)[1])));
       FromInt |= isIntToFP(Op);
       ToInt |= isFPToInt(Op);
       Trunc |= Op == "G_FPTRUNC";
@@ -514,17 +516,25 @@ void emitCanonicalization(raw_ostream &OS, const O &Binding, bool Negative) {
     }
     // Independent operations may choose opposite NaN signs.
     OS << "]\ndef targetCoins : List (List Nat) := [[";
+    // If a product is duplicated, quiet the first NaN and propagate
+    // an unchanged signaling payload through the independent path.
+    bool Products = llvm::count_if(Target, [](const V &Step) {
+                      return arr(Step)[3] == "G_FMUL";
+                    }) > 1;
     unsigned Choices = 0;
     for (auto [I, Step] : llvm::enumerate(Target)) {
       if (I)
         OS << ",";
       const auto &MI = arr(Step);
-      bool Choice = isCast(MI) || MI[3] == "G_FSQRT" ||
+      bool Choice = isCast(MI) || MI[3] == "G_FSQRT" || MI[3] == "G_FMA" ||
                     !fpArithmetic(*MI[3].getAsString()).empty();
-      OS << (Choice ? Choices++ % 2 : 0);
+      if (Products && Choice)
+        OS << (Choices++ ? 4 : 2);
+      else
+        OS << (Choice ? Choices++ % 2 : 0);
     }
     OS << "]]\n";
-    if (FromInt || ToInt || Trunc || Compare ||
+    if (FromInt || ToInt || Trunc || Compare || !Fused.empty() ||
         (Arithmetic && !Widths.empty())) {
       // Probe the first inexact integer for each precision, the neighbors
       // of rounding midpoints and values outside the destination range.
@@ -544,7 +554,9 @@ void emitCanonicalization(raw_ostream &OS, const O &Binding, bool Negative) {
              << Sign + 1 << ", ";
         }
       }
-      if (Arithmetic)
+      if (Products)
+        OS << "0x7f800001, 0x7c01, 0x7f81, 0x7ff0000000000001, ";
+      if (Arithmetic || !Fused.empty())
         // Include binary16 one and neighbors of binary32 one to expose
         // format changes and rounding after reciprocal multiplication.
         OS << "0, 0x80000000, 0x8000, 0x8000000000000000, 0xbf800000, "
@@ -556,8 +568,21 @@ void emitCanonicalization(raw_ostream &OS, const O &Binding, bool Negative) {
         OS << "0xbf800000, 0xbc00, 0x3c00, 0x43960000, 0x3fffffff, ";
       if (Trunc)
         OS << "0x3ff0020008000000, 0x3ff0100008000000, 0x3ff0000000000001, ";
-      OS << R"(1]
-def regs := (entries :: probes.map fun x => entries.map fun (w, r, _) =>
+      OS << "1]\ndef regs := (entries :: ";
+      // (1 + u) * (1 - u) rounds to one before subtraction, while a
+      // fused operation retains -u². Test both forms at the actual precision.
+      for (StringRef F : Fused) {
+        if (Widths.size() != 3)
+          continue;
+        unsigned W = F == "double" ? 64 : F == "single" ? 32 : 16;
+        unsigned Frac = W == 64 ? 52 : W == 32 ? 23 : F == "half" ? 10 : 7;
+        uint64_t Sign = uint64_t(1) << (W - 1);
+        uint64_t One = (Sign >> 1) - (uint64_t(1) << Frac);
+        OS << "[(" << Widths[0] << ",1048576," << One + 1 << "),(" << Widths[1]
+           << ",1048577," << One - 2 << "),(" << Widths[2] << ",1048578,"
+           << Sign + One << ")] :: ";
+      }
+      OS << R"(probes.map fun x => entries.map fun (w, r, _) =>
     (w, r, if r = 1048576 then x % 2^w else 0)).find? (fun xs =>
       beforeP.refutes afterP xs 1 targetCoins) |>.getD entries
 )";
@@ -611,7 +636,7 @@ def regs := (entries :: probes.map fun x => entries.map fun (w, r, _) =>
     }
     const auto &MI = arr(Source[I]);
     auto Op = fpArithmetic(*MI[3].getAsString());
-    if (!isCast(MI) && MI[3] != "G_FSQRT" && Op.empty())
+    if (!isCast(MI) && MI[3] != "G_FSQRT" && MI[3] != "G_FMA" && Op.empty())
       continue;
     const auto &Arg = arr(arr(MI[4])[0]);
     unsigned R = integer(Arg[2]);
@@ -623,7 +648,16 @@ def regs := (entries :: probes.map fun x => entries.map fun (w, r, _) =>
     StringRef Format = formatName(MI, integer(MI[1]));
     std::string Candidate;
     raw_string_ostream Witness(Candidate);
-    if (Op.empty()) {
+    if (MI[3] == "G_FMA") {
+      unsigned S = integer(arr(arr(MI[4])[1])[2]);
+      unsigned T = integer(arr(arr(MI[4])[2])[2]);
+      if (!Inputs.count(S) || !Inputs.count(T))
+        continue;
+      Witness << "([0,1,2,3,4,5,10,11,12,13,18,19,20,21].find? (fun k => "
+                 "(FPWide.fma ."
+              << Format << ").fixed 0x" << Inputs.at(R) << " 0x" << Inputs.at(S)
+              << " 0x" << Inputs.at(T);
+    } else if (Op.empty()) {
       Witness << "([0,1,2,3,4,5].find? (fun k => (FPOp.";
       if (isCast(MI))
         Witness << "cast ." << formatName(MI, integer(Arg[1]));
@@ -685,10 +719,10 @@ def regs := (entries :: probes.map fun x => entries.map fun (w, r, _) =>
     llvm::interleaveComma(ArrayRef(Coins).take_front(End), OS);
     OS << "] s).getD s) " << Arg[1] << " " << Arg[2] << ")\n"
        << "  simp [beforeA, fpRun, FPInst.step, ChoiceInst.run, Inst.exec, "
-          "Expr.traps, Regs.env, Regs.set, siteRegs, siteRegs₂, Expr.eval, "
-          "FPFormat.bfloat, FPFormat.half, FPFormat.single, FPFormat.double] "
-          "at "
-       << Fact << I << "\n";
+          "Expr.traps, Regs.env, Regs.set, siteRegs, siteRegs₂, siteRegs₃, "
+          "FPWide.format, Expr.eval, "
+          "FPFormat.bfloat, FPFormat.half, FPFormat.single, FPFormat.double"
+       << Facts << "] at " << Fact << I << "\n";
     Facts += ", " + Fact.str() + std::to_string(I);
   };
   std::map<unsigned, bool> Integers;
@@ -711,7 +745,8 @@ def regs := (entries :: probes.map fun x => entries.map fun (w, r, _) =>
       }
     }
     auto Op = fpArithmetic(*MI[3].getAsString());
-    if (!Op.empty() && Coins[I] == "0") {
+    if (!Widths.empty() && (MI[3] == "G_FMA" || !Op.empty()) &&
+        Coins[I] == "0") {
       const auto &Args = arr(MI[4]);
       unsigned W = integer(MI[1]);
       for (unsigned K : {1u, 0u}) {
@@ -720,10 +755,20 @@ def regs := (entries :: probes.map fun x => entries.map fun (w, r, _) =>
           continue;
         // Lean checks neutrality and chooses a result using the actual
         // value of the other operand, including all earlier choices.
-        OS << "  obtain ⟨n" << I << ",hKeep" << I
-           << "⟩ := neutral_site env (op:=." << Op << ") (f:=."
-           << formatName(MI, W) << ") (left:=" << (K ? "false" : "true")
-           << ") (c:=0x" << Inputs.at(R) << ") (by decide) (by decide) ";
+        if (MI[3] == "G_FMA") {
+          unsigned Z = integer(arr(Args[2])[2]);
+          if (!Inputs.count(Z))
+            continue;
+          OS << "  obtain ⟨n" << I << ",hKeep" << I
+             << "⟩ := neutral_fma_site env (f:=." << formatName(MI, W)
+             << ") (by decide) " << (K ? "false" : "true") << " (one:=0x"
+             << Inputs.at(R) << ") (negZero:=0x" << Inputs.at(Z)
+             << ") (by decide) (by decide) ";
+        } else
+          OS << "  obtain ⟨n" << I << ",hKeep" << I
+             << "⟩ := neutral_site env (op:=." << Op << ") (f:=."
+             << formatName(MI, W) << ") (left:=" << (K ? "false" : "true")
+             << ") (c:=0x" << Inputs.at(R) << ") (by decide) (by decide) ";
         EmitPrefix(I, arr(Args[1 - K]), "hKeep", I);
         Coins[I] = "n" + std::to_string(I);
         break;
@@ -788,7 +833,8 @@ def regs := (entries :: probes.map fun x => entries.map fun (w, r, _) =>
       OS << "  obtain ⟨n" << I << ",hWord" << I
          << "⟩ := FPConvert.anyext_output (v:=" << Arg[1] << ") (w:=" << MI[1]
          << ") (by decide) " << Loc << " (fpRun env afterA ns s) rfl\n"
-         << "  simp [Regs.env, Regs.set, siteRegs, siteRegs₂, Expr.eval, "
+         << "  simp [Regs.env, Regs.set, siteRegs, siteRegs₂, siteRegs₃, "
+            "FPWide.format, Expr.eval, "
             "FPFormat.half, FPFormat.single, FPFormat.double, "
          << PackFacts << Facts << "] at hWord" << I << "\n";
       Coins[I] = "n" + std::to_string(I);
@@ -809,7 +855,7 @@ def regs := (entries :: probes.map fun x => entries.map fun (w, r, _) =>
   -- Resolve concrete reads before splitting the outputs. Expanding the entire
   -- register file per lane also repeatedly normalizes long lists of choices.
   simp (disch := decide) only [FPFormat.bfloat, FPFormat.half, FPFormat.single, FPFormat.double,
-    siteRegs, siteRegs₂, Expr.eval, Regs.env, ↓Regs.set_same, ↓Regs.set_other, Pieces.eval_more, Pieces.eval_last])"
+    siteRegs, siteRegs₂, siteRegs₃, FPWide.format, Expr.eval, Regs.env, ↓Regs.set_same, ↓Regs.set_other, Pieces.eval_more, Pieces.eval_last])"
      << At << R"(
   try simp only [List.tail_cons, List.headD_cons, List.headD_eq_head?_getD, List.head?_tail, List.getElem?_tail,
     Nat.reduceAdd, BitVec.ofNat_eq_ofNat])"
@@ -831,11 +877,25 @@ def regs := (entries :: probes.map fun x => entries.map fun (w, r, _) =>
       first
       | (conv => lhs; pattern siteValue₂ ..)
         apply fixed_arith_site
+      | (conv => lhs; pattern siteValue₃ ..)
+        apply fixed_wide_site
       | apply fixed_root_site
       decide +kernel
 )";
   OS << R"(    | exact Refines.refl _
-    | exact refines_iff.mpr (.inl rfl)
+)";
+  if (Widths.empty() && !Fused.empty())
+    OS << R"(    | erw [exact_arith_site (op:=.mul), exact_arith_site (op:=.add)]
+      try erw [exact_wide_site]
+      all_goals
+        first
+        | apply refines_iff.mpr
+          right
+          decide +kernel
+        | decide +kernel
+        | exact Refines.refl _
+)";
+  OS << R"(    | exact refines_iff.mpr (.inl rfl)
 )";
   if (Packed)
     OS << "    | simp [" << PackFacts << "]\n      exact Refines.refl _\n";

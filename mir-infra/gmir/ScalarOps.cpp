@@ -165,6 +165,10 @@ V appendScalar(A &nodes, StringRef tagged, const A &widths, const A &args) {
       return integer(arr(arr(nodes[integer(Ref[1])])[1])[integer(Ref[2])]);
     return integer(Ref[Ref[0] == "in" || Ref[0] == "pick" ? 2 : 1]);
   };
+  if (op == "G_FMAD") {
+    auto Product = push("G_FMUL", A(widths), A{args[0], args[1]});
+    return push("G_FADD", A(widths), A{Product, args[2]});
+  }
   // The pointer profile has a full-width index. Use the mask's local
   // width at both the region cut and the whole-function boundary.
   if (op == "G_PTRMASK") {

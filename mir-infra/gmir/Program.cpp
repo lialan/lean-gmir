@@ -438,6 +438,22 @@ V program(const Graph &g, const std::map<std::string, unsigned> &entry,
         Inst.push_back("bf16");
       insts.push_back(std::move(Inst));
     };
+    if (g.nodes[i].op == "G_FMAD") {
+      // fmad_steps gives two separately rounded sites. Keep each group
+      // contiguous and give every lane a fresh product register.
+      auto Read = [&](unsigned Operand, unsigned Lane) {
+        unsigned Src = num(obj(ops[Operand]), "vreg");
+        return A{"read", Shape.Width, reg.at(Src) + Lane};
+      };
+      unsigned First = insts.size();
+      for (unsigned K = 0; K < Shape.Count; ++K)
+        Append(Shape.Width, insts.size(), "G_FMUL", A{Read(1, K), Read(2, K)});
+      reg.emplace(Reg, insts.size());
+      for (unsigned K = 0; K < Shape.Count; ++K)
+        Append(Shape.Width, insts.size(), "G_FADD",
+               A{A{"read", Shape.Width, First + K}, Read(3, K)});
+      continue;
+    }
     if (Shape.Count > 1) {
       if (!Output)
         reg.emplace(Reg, insts.size());
