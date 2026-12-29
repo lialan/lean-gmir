@@ -427,8 +427,9 @@ V program(const Graph &g, const std::map<std::string, unsigned> &entry,
     auto Append = [&](unsigned Width, unsigned Dst, StringRef Op, A Args) {
       A Inst{i, Width, Dst, Op.str(), std::move(Args)};
       if ((Op == "G_FPEXT" || Op == "G_FPTRUNC" || Op == "G_FMA" ||
-           Op == "G_FCANONICALIZE" || isIntToFP(Op.split('!').first) ||
-           isFPToInt(Op) || !fpArithmetic(Op).empty()) &&
+           Op == "G_FCANONICALIZE" || Op == "G_FSQRT" ||
+           isIntToFP(Op.split('!').first) || isFPToInt(Op) ||
+           !fpArithmetic(Op).empty()) &&
           (BFloatRegisters.count(Reg) ||
            BFloatRegisters.count(num(obj(ops[1]), "vreg"))))
         Inst.push_back("bf16");
@@ -571,7 +572,7 @@ V program(const Graph &g, const std::map<std::string, unsigned> &entry,
         // Scalarization may reuse one undef in several lane operations.
         // Let every use choose independently, just as each vector lane can.
         if ((g.nodes[i].op == "G_FCMP" || g.nodes[i].op == "G_FPEXT" ||
-             g.nodes[i].op == "G_FPTRUNC") &&
+             g.nodes[i].op == "G_FPTRUNC" || g.nodes[i].op == "G_FSQRT") &&
             Loc < insts.size() && arr(insts[Loc])[3] == "G_IMPLICIT_DEF" &&
             !UsedPicks.insert(Loc).second) {
           Loc = insts.size();

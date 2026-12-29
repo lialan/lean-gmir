@@ -1,0 +1,92 @@
+"""Exercise the arithmetic ledger and the pinned AMDGPU square root legalizer."""
+import json
+from pathlib import Path
+import subprocess
+import sys
+
+root = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(root / "tests"))
+import float_arith_cases as arithmetic
+import float_cases
+import region_fixtures
+
+gm = ".lake/build/bin/gmir"
+source = root / ".build/llvm/src/llvm/test/CodeGen/AMDGPU/GlobalISel/legalize-fsqrt.mir"
+
+
+def compare(directory, cases, code):
+    paths = []
+    for side in (1, 2):
+        path = Path(f"{directory}-{side}.mir")
+        bodies = {name: pair[side] for name, pair in cases.items()}
+        path.write_text(float_cases.declared(region_fixtures.module(bodies)))
+        paths.append(path)
+    result = subprocess.run([gm, "diff", *paths, "--forward", "--strict-ci", "--no-cache",
+                             "--output", directory], capture_output=True)
+    assert result.returncode == code, (result.stdout, result.stderr)
+    return result
+
+
+def check_arithmetic():
+    cases = {}
+    arithmetic.arithmetic(cases)
+    arithmetic.functions(cases)
+    cases = {name: (ids, *float_cases.live(old, new), want)
+             for name, (ids, old, new, want) in cases.items()}
+    # A generic undef operand fails MachineVerifier before any function can be imported.
+    invalid = compare("bad-operand", {"undef_add": cases.pop("undef_add")}, 2)
+    assert b"Generic virtual register use cannot be undef" in invalid.stderr and not invalid.stdout
+    report = json.loads(compare("arithmetic", cases, 4).stdout)
+    rows = report["runs"][0]["functions"]
+    assert len(rows) == 119 and rows.keys() == cases.keys()
+    for name, row in rows.items():
+        want = cases[name][3]
+        if want not in ("PROVED", "REFUTED"):
+            assert row["status"] == ("UNKNOWN" if name in arithmetic.OPEN else "UNSUPPORTED"), row
+            assert row["reason"]
+            continue
+        assert row["status"] == want and row["scope"] == "Function", row
+        assert row["direction"] == "new_refines_old" and row["theorem"] == "programVerified"
+    trap = rows["div_new_trap"]
+    assert trap["ends"] == {"old": "returns", "new": "undefined"}
+    assert trap["witness"] == [[], [["returns", "fallthrough", [0x7f800000]], ["undefined"]]]
+    for name in ("sum_split", "root_split"):
+        old, new = rows[name]["witness"][1]
+        assert old[2][0] == old[2][1] and new[2][0] != new[2][1]
+    inputs, (old, new) = rows["div_by_reciprocal"]["witness"]
+    assert inputs[0][1][1] == 0x3f800002 and old[2] == [0x3eaaaaad] and new[2] == [0x3eaaaaae]
+    assert rows["add_plus_zero_f32"]["witness"][0][0][1][1] == 0x80000000
+
+
+def check_legalizer():
+    result = subprocess.run([gm, "pass", source, "--forward", "--strict-ci", "--no-cache",
+                             "--output", "roots"], capture_output=True)
+    assert result.returncode == 6, (result.stdout, result.stderr)
+    report = json.loads(result.stdout)
+    assert len(report["runs"]) == 6 and report["summary"]["discovered"] == 72
+    for i, run in enumerate(report["runs"][1:], 1):
+        shapes = ["f16", "v2f16", "v3f16", "v4f16"]
+        if i == 5:
+            shapes.extend(["bf16", "v2bf16"])
+        for shape in shapes:
+            row = run["functions"]["test_fsqrt_" + shape]
+            assert row["pairCheck"] == "pass" and row["direction"] == "new_refines_old"
+            assert row["status"] == "PROVED" and row["scope"] == "Function", row
+            assert row["theorem"] == "programVerified"
+        row = run["functions"]["test_fsqrt_v3f16"]
+        binding = json.loads(Path("roots", run["directory"], f"binding-{row['index']}.json").read_bytes())
+        for program in binding["effects"]:
+            assert len(program["observations"]) == 3
+            picks = {mi[2] for mi in program["insts"] if mi[3] == "G_IMPLICIT_DEF"}
+            uses = {mi[4][0][2] for mi in program["insts"] if mi[3] == "G_FSQRT"}
+            assert len(picks) == 3 and uses == picks
+
+
+if sys.argv[1] == "prove":
+    check_arithmetic()
+    check_legalizer()
+else:
+    for directory in ("arithmetic", "roots"):
+        result = json.loads(subprocess.check_output([gm, "replay", "--strict", "--evidence", directory]))
+        assert result["status"] == "ACCEPTED" and result["libraryChecks"] == 1
+        assert result["summary"] == json.loads(Path(directory, "report.json").read_bytes())["summary"]

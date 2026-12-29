@@ -183,7 +183,8 @@ static std::map<unsigned, StringRef> literals(const A &Code) {
     const auto &Arg = arr(arr(MI[4])[0]);
     if (Arg[0] == "lit")
       Values[Dst] = *Arg[2].getAsString();
-    else if (MI[3] == "COPY" && Values.count(integer(Arg[2])))
+    else if ((MI[3] == "COPY" || MI[3] == "G_ZEXT") &&
+             Values.count(integer(Arg[2])))
       Values[Dst] = Values.at(integer(Arg[2]));
     else
       Values.erase(Dst);
@@ -231,8 +232,8 @@ static A expandFlags(const O &P) {
   for (const auto &Step : array(P, "insts")) {
     const auto &MI = arr(Step);
     auto [Op, Flags] = MI[3].getAsString()->split('!');
-    if (Flags != "nnan" ||
-        (Op != "G_FPEXT" && Op != "G_FPTRUNC" && fpArithmetic(Op).empty())) {
+    if (Flags != "nnan" || (Op != "G_FPEXT" && Op != "G_FPTRUNC" &&
+                            Op != "G_FSQRT" && fpArithmetic(Op).empty())) {
       Code.push_back(Step);
       continue;
     }
@@ -278,6 +279,9 @@ static std::map<unsigned, unsigned> emitBlock(raw_ostream &OS, StringRef Name,
       else
         OS << ".canon ." << formatName(MI, Width) << " " << Dst << " "
            << Arg[2];
+      Sites[Dst] = I;
+    } else if (Op == "G_FSQRT") {
+      OS << ".root ." << formatName(MI, Width) << " " << Dst << " " << Arg[2];
       Sites[Dst] = I;
     } else if (!fpArithmetic(Op).empty()) {
       OS << ".arith ." << fpArithmetic(Op) << " ." << formatName(MI, Width)
@@ -343,11 +347,12 @@ void emitCanonicalization(raw_ostream &OS, const O &Binding, bool Negative) {
     OS << "]⟩\n";
   }
   bool FromInt = false, ToInt = false, Trunc = false, Compare = false;
-  bool Guarded = false;
+  bool Guarded = false, Arithmetic = false;
   for (const auto *Code : {&Source, &Target})
     for (const auto &Step : *Code) {
       auto Op = arr(Step)[3].getAsString()->split('!').first;
       Guarded |= Op == "guard";
+      Arithmetic |= Op == "G_FSQRT" || !fpArithmetic(Op).empty();
       FromInt |= isIntToFP(Op);
       ToInt |= isFPToInt(Op);
       Trunc |= Op == "G_FPTRUNC";
@@ -377,22 +382,31 @@ void emitCanonicalization(raw_ostream &OS, const O &Binding, bool Negative) {
                        : "0")
          << ")";
     }
-    // Independent casts may choose opposite NaN signs.
+    // Independent operations may choose opposite NaN signs.
     OS << "]\ndef targetCoins : List (List Nat) := [[";
-    unsigned Casts = 0;
+    unsigned Choices = 0;
     for (auto [I, Step] : llvm::enumerate(Target)) {
       if (I)
         OS << ",";
-      OS << (isCast(arr(Step)) ? Casts++ % 2 : 0);
+      const auto &MI = arr(Step);
+      bool Choice = isCast(MI) || MI[3] == "G_FSQRT" ||
+                    !fpArithmetic(*MI[3].getAsString()).empty();
+      OS << (Choice ? Choices++ % 2 : 0);
     }
     OS << "]]\n";
-    if (FromInt || ToInt || Trunc || Compare) {
+    if (FromInt || ToInt || Trunc || Compare ||
+        (Arithmetic && !Widths.empty())) {
       // Probe the first inexact integer for each precision, the neighbors
       // of rounding midpoints and values outside the destination range.
       OS << "def probes : List Nat := [";
       if (Compare)
         OS << "0, 0x8000000000000000, 0x80000000, 0x8000, 0x7c01, 0x7f800001, "
               "0x7ff0000000000001, ";
+      if (Arithmetic)
+        // Include binary16 one and neighbors of binary32 one to expose
+        // format changes and rounding after reciprocal multiplication.
+        OS << "0, 0x80000000, 0x8000, 0x8000000000000000, 0xbf800000, "
+              "0x3c00, 0x3f800000, 0x3f800001, 0x3f800002, ";
       if (FromInt)
         OS << "0xffffffffffffffff, 257, 2049, 16777217, 9007199254740993, "
               "0x1010001, 0x80000080, ";
@@ -428,8 +442,9 @@ def regs := (entries :: probes.map fun x => entries.map fun (w, r, _) =>
   };
   // A binary consumer may hide the correspondence from the output map.
   // Multiple old sites can use the same target choice after CSE.
-  for (StringRef Op : {"G_FPEXT", "G_FPTRUNC", "G_ANYEXT", "G_IMPLICIT_DEF",
-                       "G_FMA", "G_FADD", "G_FSUB", "G_FMUL", "G_FDIV"}) {
+  for (StringRef Op :
+       {"G_FPEXT", "G_FPTRUNC", "G_ANYEXT", "G_IMPLICIT_DEF", "G_FMA", "G_FADD",
+        "G_FSUB", "G_FMUL", "G_FDIV", "G_FSQRT"}) {
     SmallVector<unsigned> Sites;
     for (auto [I, Step] : llvm::enumerate(Target))
       if (arr(Step)[3] == Op)
@@ -444,6 +459,7 @@ def regs := (entries :: probes.map fun x => entries.map fun (w, r, _) =>
           ++Next;
       }
   }
+  bool FixedArithmetic = false;
   auto Inputs = literals(Source);
   auto Outputs = literals(Target);
   for (auto [Loc, I] : Before) {
@@ -452,20 +468,38 @@ def regs := (entries :: probes.map fun x => entries.map fun (w, r, _) =>
       continue;
     }
     const auto &MI = arr(Source[I]);
-    if (!isCast(MI))
+    auto Op = fpArithmetic(*MI[3].getAsString());
+    if (!isCast(MI) && MI[3] != "G_FSQRT" && Op.empty())
       continue;
     const auto &Arg = arr(arr(MI[4])[0]);
     unsigned R = integer(Arg[2]);
     if (!Inputs.count(R) || !Outputs.count(Loc))
       continue;
     // Test preferred, quieted and unchanged NaNs with either sign.
-    // Target-specific extra payloads cannot justify a fold for every FPEnv.
-    Coins[I].clear();
-    raw_string_ostream Witness(Coins[I]);
-    Witness << "([0,1,2,3,4,5].find? (fun k => (FPOp.cast ."
-            << formatName(MI, integer(Arg[1])) << " ."
-            << formatName(MI, integer(MI[1])) << ").fixed 0x" << Inputs.at(R)
-            << " k == some 0x" << Outputs.at(Loc) << ")).getD 0";
+    // Bits above the low three select the NaN operand. Never depend on
+    // target-specific extra payloads for a fold under every FPEnv.
+    StringRef Format = formatName(MI, integer(MI[1]));
+    std::string Candidate;
+    raw_string_ostream Witness(Candidate);
+    if (Op.empty()) {
+      Witness << "([0,1,2,3,4,5].find? (fun k => (FPOp.";
+      if (isCast(MI))
+        Witness << "cast ." << formatName(MI, integer(Arg[1]));
+      else
+        Witness << "root";
+      Witness << " ." << Format << ").fixed 0x" << Inputs.at(R);
+    } else {
+      unsigned S = integer(arr(arr(MI[4])[1])[2]);
+      if (!Inputs.count(S))
+        continue;
+      Witness << "([0,1,2,3,4,5,10,11,12,13].find? (fun k => nanFixed ."
+              << Format << " (FPFormat.arithExact ." << Format << " ." << Op
+              << " 0x" << Inputs.at(R) << " 0x" << Inputs.at(S) << ") [0x"
+              << Inputs.at(R) << ",0x" << Inputs.at(S) << "]";
+    }
+    Witness << " k == some 0x" << Outputs.at(Loc) << ")).getD 0";
+    FixedArithmetic |= !isCast(MI);
+    Coins[I] = std::move(Candidate);
   }
   if (Old.get("loads")) {
     for (auto [Side, Program] : llvm::enumerate(Programs)) {
@@ -646,7 +680,19 @@ def regs := (entries :: probes.map fun x => entries.map fun (w, r, _) =>
      << Facts << R"(]
     try simp only [Op.eval, band, strict_assoc BitVec.and_assoc]
     first
-    | exact Refines.refl _
+)";
+  if (FixedArithmetic)
+    OS << R"(    | try apply mono1 (f:=resizeVal false) rfl
+      apply refines_iff.mpr
+      right
+      -- Match the site before unification can unfold a closed square root.
+      first
+      | (conv => lhs; pattern siteValue₂ ..)
+        apply fixed_arith_site
+      | apply fixed_root_site
+      decide +kernel
+)";
+  OS << R"(    | exact Refines.refl _
     | exact refines_iff.mpr (.inl rfl)
 )";
   if (Packed)
@@ -668,6 +714,8 @@ def regs := (entries :: probes.map fun x => entries.map fun (w, r, _) =>
       OS << "      all_goals try\n        conv => pattern s " << W << " "
          << 1048576 + I << "\n        cases s " << W << " " << 1048576 + I
          << "\n";
+    if (Arithmetic)
+      OS << "      all_goals try simp only [siteValue₂, siteValue]\n";
     OS << "      all_goals fpFold\n      done\n";
   }
   OS << R"(    | have viaHalf := @FPConvert.integer_half

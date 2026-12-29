@@ -80,6 +80,21 @@ theorem arithExact_run {f : FPFormat} {op : FPArithOp} {x y c : Nat} (h : f.arit
   unfold FPFormat.arithExact at h
   simp only [arithRun, h]
 
+/-- A closed arithmetic site can use a fixed result in every floating-point environment. -/
+theorem fixed_arith_site {f : FPFormat} {op : FPArithOp} {x y z : BitVec f.width} {n : Nat} {env : FPEnv}
+    (h : nanFixed f (f.arithExact op x.toNat y.toNat) [x.toNat, y.toNat] n = some z.toNat) :
+    siteValue₂ f.width (arithRun env op f) n (.val x) (.val y) = .val z := by
+  rw [siteValue₂]
+  have he : arithRun env op f x.toNat y.toNat n = z.toNat := nanFixed_run h _
+  rw [he, BitVec.ofNat_toNat, BitVec.setWidth_eq]
+
+theorem fixed_root_site {f : FPFormat} {x z : BitVec f.width} {n : Nat} {env : FPEnv}
+    (h : (FPOp.root f).fixed x.toNat n = some z.toNat) :
+    siteValue f.width (rootRun env f) n (.val x) = .val z := by
+  rw [siteValue]
+  have he : rootRun env f x.toNat n = z.toNat := FPOp.fixed_run h env
+  rw [he, BitVec.ofNat_toNat, BitVec.setWidth_eq]
+
 /-- An operation with a NaN operand has a choice that returns this operand: "unchanged NaN propagation". -/
 theorem arithRun_nan (env : FPEnv) {op : FPArithOp} {f : FPFormat} (h : f ∈ FPFormat.all) {x y z : Nat}
     (lt : z < 2 ^ f.width) (n : f.isNaN z = true) (mem : z ∈ [x, y]) :

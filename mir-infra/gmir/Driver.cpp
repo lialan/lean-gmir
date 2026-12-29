@@ -277,12 +277,12 @@ struct Session {
           row["vscale"] = 2;
           row["lane"] = Lane;
           row["ends"] = O{{"old", "returns"}, {"new", "returns"}};
-        } else if (binding.getString("profile") == "amdgpu-fp-cfg/v1") {
-          const auto &Ends = arr(array(row, "witness")[1]);
-          row["ends"] = O{{"old", arr(Ends[0])[0]}, {"new", arr(Ends[1])[0]}};
-        } else if (binding.getObject("memory") || binding.get("selected") ||
+        } else if (binding.getString("profile") == "amdgpu-fp-cfg/v1" ||
                    binding.getString("profile") == "amdgpu-canonicalize/v1" ||
                    binding.getString("profile") == "amdgpu-fp-choice/v1") {
+          const auto &Ends = arr(array(row, "witness")[1]);
+          row["ends"] = O{{"old", arr(Ends[0])[0]}, {"new", arr(Ends[1])[0]}};
+        } else if (binding.getObject("memory") || binding.get("selected")) {
           row["ends"] = O{{"old", "returns"}, {"new", "returns"}};
         }
       }

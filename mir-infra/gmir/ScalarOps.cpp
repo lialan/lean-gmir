@@ -129,7 +129,7 @@ std::string scalarOp(const O &MI) {
   if (Flags == MachineInstr::FmNoNans &&
       (Op == "G_FABS" || Op == "G_FNEG" || Op == "G_FCOPYSIGN" ||
        isFPBound(Op) || Op == "G_FPEXT" || Op == "G_FPTRUNC" ||
-       !fpArithmetic(Op).empty()))
+       Op == "G_FSQRT" || !fpArithmetic(Op).empty()))
     return Op + "!nnan";
   // Legalization propagates fast-math flags onto integer bit operations.
   // An integer OR has no floating arguments or result. Keep disjoint.
