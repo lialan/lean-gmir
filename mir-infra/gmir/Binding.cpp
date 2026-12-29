@@ -104,6 +104,24 @@ unsigned aarch64Width(StringRef Reg) {
   }
 }
 namespace {
+// A shuffle may name an undef operand without reading any of its lanes.
+// Keep the defining choice in the program and check the full mask when
+// projecting the shuffle. Only selected operands consume the choice.
+static bool ignoresShuffleInput(const Graph &G, unsigned I, unsigned Operand,
+                                unsigned Count) {
+  if (G.nodes[I].op != "G_SHUFFLE_VECTOR" || (Operand != 1 && Operand != 2))
+    return false;
+  const auto &Ops = array(G.mi(I), "operands");
+  if (Ops.size() != 4)
+    return false;
+  const auto *Mask = obj(Ops[3]).getArray("shuffleMask");
+  return Mask && llvm::none_of(*Mask, [&](const V &Lane) {
+           auto Index = Lane.getAsInteger();
+           return !Index ||
+                  (*Index >= (Operand - 1) * Count && *Index < Operand * Count);
+         });
+}
+
 // Whole-function binding. No hypothesis about a matched instruction is
 // introduced into the proof. Both sides are lowered from scratch.
 struct Scalar {
@@ -764,10 +782,17 @@ struct Scalar {
         }
         if (Pick) {
           unsigned Uses = 0;
+          bool MaskedUse = false;
           bool IndependentLanes = FixChoices && !old && Shapes.at(d).Count == 1;
           for (unsigned K = 0; K < g.nodes.size(); ++K)
             for (const auto &Arg : array(g.mi(K), "operands"))
               if (obj(Arg).getInteger("vreg") == d && !flag(obj(Arg), "def")) {
+                if (FixChoices && Shapes.at(d).Count > 1 &&
+                    ignoresShuffleInput(g, K, num(obj(Arg), "operand"),
+                                        Shapes.at(d).Count)) {
+                  MaskedUse = true;
+                  continue;
+                }
                 ++Uses;
                 IndependentLanes &=
                     g.nodes[K].op == "G_BUILD_VECTOR" ||
@@ -777,7 +802,7 @@ struct Scalar {
                       g.nodes[K].op == "G_FSQRT" ||
                       !fpRounding(g.nodes[K].op).empty()));
               }
-          if (!Uses || (Uses > 1 && !IndependentLanes))
+          if ((!Uses && !MaskedUse) || (Uses > 1 && !IndependentLanes))
             return fail("choice use count");
           if (Uses > 1 && PairedChoices)
             RepeatedPicks.insert(d);
@@ -1561,9 +1586,15 @@ struct Scalar {
         auto &Lanes = arr(arr(values.at(Src))[1]);
         if (Insert) {
           unsigned Elt = num(obj(a[2]), "vreg");
+          // AArch64 also inserts byte and halfword elements from GPR32.
+          bool Narrow = AArch64 && (w == 8 || w == 16) && width[Elt] == 32 &&
+                        IntegerOperands.count(Elt) && IntegerOperands.count(d);
           if (!values.count(Elt) || Shapes.at(Elt).Count != 1 ||
-              width[Elt] != w)
+              (width[Elt] != w && !Narrow))
             return fail("inserted element shape");
+          V Element = values.at(Elt);
+          if (Narrow)
+            Element = appendScalar(nodes, "G_TRUNC", A{w}, A{Element});
           auto Valid =
               appendScalar(nodes, "G_ICMP:ult", A{1},
                            A{values.at(Index), Literal(IndexWidth, Count)});
@@ -1573,7 +1604,7 @@ struct Scalar {
                 appendScalar(nodes, "G_ICMP:eq", A{1},
                              A{values.at(Index), Literal(IndexWidth, K)});
             auto Lane = appendScalar(nodes, "G_SELECT", A{w},
-                                     A{Match, values.at(Elt), Lanes[K]});
+                                     A{Match, Element, Lanes[K]});
             Result.push_back(
                 appendScalar(nodes, "G_SELECT", A{w}, A{Valid, Lane, ref}));
           }

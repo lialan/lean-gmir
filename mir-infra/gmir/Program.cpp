@@ -464,14 +464,16 @@ V program(const Graph &g, const std::map<std::string, unsigned> &entry,
       auto Value = Emit(W, "G_SHL", A{Zero, Amount});
       if (g.nodes[i].op == "G_INSERT_VECTOR_ELT") {
         unsigned Elt = num(obj(ops[2]), "vreg");
+        V Element = A{"read", width.at(Elt), reg.at(Elt)};
+        if (width.at(Elt) > W)
+          Element = Emit(W, "G_TRUNC", A{Element});
         auto Valid =
             Emit(1, "G_ICMP:ult", A{Idx, Lit(IndexWidth, Shape.Count)});
         A Results;
         for (unsigned K = 0; K < Shape.Count; ++K) {
           auto Test = Emit(1, "G_ICMP:eq", A{Idx, Lit(IndexWidth, K)});
           auto Updated = Emit(W, "G_SELECT",
-                              A{Test, A{"read", W, reg.at(Elt)},
-                                A{"read", W, reg.at(Src) + K}});
+                              A{Test, Element, A{"read", W, reg.at(Src) + K}});
           Results.push_back(Emit(W, "G_SELECT", A{Valid, Updated, Value}));
         }
         // Keep the same consecutive layout as other vector definitions.
