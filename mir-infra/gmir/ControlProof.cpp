@@ -164,6 +164,13 @@ set_option maxHeartbeats 3000000
   s << R"(def candidates : List (List Nat) :=
   [(List.range arity).map (· + 1)] ++
   )";
+  // Vary a short trip count independently of an accumulator operand.
+  // Equal inputs and one-hot seeds miss overflow after repeated additions.
+  if (Binding.getArray("blocks") && Reads.size() == 2)
+    s << R"(([2,3].flatMap fun count =>
+    [2147483647,2147483648,4294967295].flatMap fun value =>
+      [[count,value],[value,count]]) ++
+  )";
   constexpr StringLiteral Seeds =
       "[1,0,2,3,15,16,255,256,65535,2147483647,2147483648,4294967295]";
   if (Total && !Binding.getArray("blocks"))
@@ -237,14 +244,15 @@ def right := describe afterP newEnd
 def bad (xs : List Nat) := beforeP.)"
       << Predicate << R"( afterP (entry xs) ending ending
 )";
-    if (Total)
+    if (Total || Binding.getArray("blocks"))
       s << R"(def inputs : List Nat := by_elab
   let some x := candidates.find? bad | throwError "no witness"
   return Lean.toExpr x
 )";
     else
-      s << R"(def inputs := (candidates.find? bad).getD []
-theorem programVerified : ¬beforeP.Refines afterP :=
+      s << "def inputs := (candidates.find? bad).getD []\n";
+    if (!Total)
+      s << R"(theorem programVerified : ¬beforeP.Refines afterP :=
   Program.not_refines_of_refutes (z:=entry inputs) (eo:=ending) (en:=ending) (by decide +kernel)
 )";
     s << R"(def endingName (p : Program) : String :=

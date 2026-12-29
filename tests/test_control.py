@@ -166,6 +166,32 @@ class NativeBranches(unittest.TestCase):
             self.assertNotEqual(bad.returncode, 0)
             self.assertIn(binding.name, bad.stderr)
 
+    def test_loop_accumulator_overflow(self):
+        cases = {}
+        control_cases.loops(cases)
+        old, new, _ = cases["loop_sum_nuw"]
+        with tempfile.TemporaryDirectory() as tmp:
+            source, target, out = (Path(tmp) / n for n in ("old.mir", "new.mir", "out"))
+            for path, body in ((source, old), (target, new)):
+                # Exchange the trip count and the summand in the second loop.
+                swapped = [line.replace("$vgpr0", "$tmp").replace("$vgpr1", "$vgpr0").replace("$tmp", "$vgpr1")
+                           if "COPY $vgpr" in line else line
+                           for line in body]
+                path.write_text(fx.module({"sum": body, "swapped": swapped}))
+            rows = self.check_pair(source, target, out, 4)["functions"]
+            self.assertEqual(set(rows), {"sum", "swapped"})
+            for name, row in rows.items():
+                with self.subTest(name):
+                    self.assertEqual(row["forwardStatus"], PROVED)
+                    back = row["reverse"]
+                    self.assertEqual((back["scope"], back["status"]), ("Function", REFUTED))
+                    self.assertEqual(back["ends"], {"old": "returns", "new": "returns"})
+                    values, outputs = back["witness"]
+                    inputs = registers(values if name == "sum" else values[::-1])
+                    before, after = run(new, inputs), run(old, inputs)
+                    self.assertFalse(allowed(before, after))
+                    self.assertEqual(outputs, [[observed(before)["$vgpr0"], None]])
+
     def test_parallel_phis(self):
         cases = {}
         control_cases.merges(cases)
