@@ -346,6 +346,7 @@ void emitValid(raw_ostream &S, const O &Dag, unsigned CoinCount) {
   auto &Inputs = array(Dag, "inputs");
   bool Saturating = false, Modular = false, Division = false;
   bool Population = false, Unmerge = false, MultiplyOverflow = false;
+  bool FPCompare = false;
   bool SplitWord = false, Carry = false, Compare = false, BooleanXor = false;
   std::set<unsigned> RotateWidths;
   bool SignedMinMax = false, UnsignedMinMax = false, BitOps = false,
@@ -356,6 +357,7 @@ void emitValid(raw_ostream &S, const O &Dag, unsigned CoinCount) {
   for (auto &Node : array(Dag, "nodes")) {
     auto &Op = arr(Node)[0];
     Compare |= Op.getAsString()->starts_with("G_ICMP:");
+    FPCompare |= Op.getAsString()->starts_with("G_FCMP:");
     BooleanXor |= Op == "G_XOR" && integer(arr(arr(Node)[1])[0]) == 1;
     Orc |= Op == "G_ORC_B";
     Population |= Op == "G_CTPOP";
@@ -573,7 +575,7 @@ void emitValid(raw_ostream &S, const O &Dag, unsigned CoinCount) {
          "  all_goals simp only [addAssoc, addLeftComm, addComm]\n";
     return;
   }
-  if (Used.size() > 4 && !Division) {
+  if ((Used.size() > 4 || FPCompare) && !Division) {
     // After splitting on output membership, case-split only reads still
     // present in that goal. A missing pattern leaves the goal untouched.
     bool Packed = hasPackedOutputs(Dag);
@@ -593,6 +595,10 @@ void emitValid(raw_ostream &S, const O &Dag, unsigned CoinCount) {
       try simp [Refines, strict, resizeVal, bor, shift, band, extractBits]
 )";
     }
+    // Keep the relation and its reverse together until fpFold can
+    // split on the four IEEE outcomes, including unordered.
+    if (FPCompare)
+      S << "  all_goals try (fpFold; done)\n";
     S << "  all_goals ";
   } else {
     S << "  all_goals ";

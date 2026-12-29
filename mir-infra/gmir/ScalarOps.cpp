@@ -7,6 +7,23 @@
 #include "llvm/IR/IntrinsicsAMDGPU.h"
 #include "llvm/IR/IntrinsicsRISCV.h"
 namespace mir {
+StringRef fpPredicateName(unsigned Pred) {
+  require(Pred <= CmpInst::LAST_FCMP_PREDICATE, "invalid floating predicate");
+  return CmpInst::getPredicateName(static_cast<CmpInst::Predicate>(Pred));
+}
+
+// These AArch64 pseudos have two vector inputs and encode the ordered
+// predicate in the opcode. Operand order is already fixed by lowering.
+std::optional<unsigned> neonFPredicate(StringRef Op) {
+  if (Op == "G_FCMEQ")
+    return CmpInst::FCMP_OEQ;
+  if (Op == "G_FCMGT")
+    return CmpInst::FCMP_OGT;
+  if (Op == "G_FCMGE")
+    return CmpInst::FCMP_OGE;
+  return std::nullopt;
+}
+
 StringRef fpRounding(StringRef Op) {
   return llvm::StringSwitch<StringRef>(Op)
       .Case("G_FCEIL", "ceil")

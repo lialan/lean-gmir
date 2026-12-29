@@ -18,9 +18,13 @@ namespace mir {
 std::optional<V> fpEnvironment(const O &Side, StringRef Name, bool Selection) {
   const auto &Facts = object(Side, "facts");
   auto *GPU = Facts.getObject("amdgpu");
-  if (snapshotVersion(Facts) < 13 || !GPU || !flag(*GPU, "ieee"))
+  auto Arch = Facts.getString("triple").value_or("").split('-').first;
+  bool AArch64 = !GPU && (Arch == "aarch64" || Arch == "arm64");
+  if (snapshotVersion(Facts) < 13 ||
+      (!AArch64 && (!GPU || !flag(*GPU, "ieee"))))
     return std::nullopt;
-  if (Selection && (snapshotVersion(Facts) < 15 || !flag(*GPU, "dx10Clamp")))
+  if (Selection &&
+      (!GPU || snapshotVersion(Facts) < 15 || !flag(*GPU, "dx10Clamp")))
     return std::nullopt;
   auto ModuleText = str(Side, "module");
   SourceMgr SM;
@@ -37,7 +41,7 @@ std::optional<V> fpEnvironment(const O &Side, StringRef Name, bool Selection) {
   auto *F = M ? M->getFunction(Name) : nullptr;
   if (!F || F->isDeclaration() || F->hasFnAttribute(Attribute::StrictFP) ||
       (F->getCallingConv() != CallingConv::C &&
-       F->getCallingConv() != CallingConv::AMDGPU_KERNEL))
+       (AArch64 || F->getCallingConv() != CallingConv::AMDGPU_KERNEL)))
     return std::nullopt;
   for (Attribute Attr : F->getAttributes().getFnAttrs()) {
     if (!Attr.isStringAttribute())
@@ -49,9 +53,14 @@ std::optional<V> fpEnvironment(const O &Side, StringRef Name, bool Selection) {
          Attr.getValueAsString() != "true"))
       return std::nullopt;
   }
+  auto Env = F->getDenormalFPEnv();
+  if (AArch64) {
+    if (Env != DenormalFPEnv::getDefault())
+      return std::nullopt;
+    return V("ieee-preserve");
+  }
   // SIMode serializes only whether each mode is PreserveSign. In
   // particular a true bit cannot distinguish IEEE from PositiveZero.
-  auto Env = F->getDenormalFPEnv();
   O Modes;
   auto Check = [&](StringRef Key, DenormalMode::DenormalModeKind Mode) {
     if (Mode == DenormalMode::Invalid || Mode == DenormalMode::Dynamic ||

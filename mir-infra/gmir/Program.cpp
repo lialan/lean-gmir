@@ -494,12 +494,15 @@ V program(const Graph &g, const std::map<std::string, unsigned> &entry,
     // The narrower type selects the format for a conversion. Equal
     // widths at an arithmetic site were checked by the binding.
     bool Compare = g.nodes[i].op == "G_ICMP" || g.nodes[i].op == "G_FCMP";
+    auto NEONPred = neonFPredicate(g.nodes[i].op);
     bool Immediate = g.nodes[i].op == "G_SEXT_INREG" ||
                      g.nodes[i].op == "G_IS_FPCLASS" ||
                      isAssertion(g.nodes[i].op);
     // Keep both operands of an FP choice. The number-only specialization
     // is justified separately for the restricted median profile.
     auto Opcode = FP ? fpProgramOp(mi) : scalarOp(g, i);
+    if (NEONPred)
+      Opcode = "G_FCMP:" + std::to_string(*NEONPred);
     auto Append = [&](unsigned Width, unsigned Dst, StringRef Op, A Args) {
       A Inst{i, Width, Dst, Op.str(), std::move(Args)};
       if (Op.starts_with("G_FCMP:") || Op.starts_with("G_IS_FPCLASS:")) {
@@ -532,9 +535,10 @@ V program(const Graph &g, const std::map<std::string, unsigned> &entry,
       continue;
     }
     if (Shape.Count > 1) {
-      // Wide vector ICMP is admitted only for AArch64. Keep the predicates
-      // and sign-extended lane results in separate contiguous groups.
-      bool WideMask = g.nodes[i].op == "G_ICMP" && Shape.Width != 1;
+      // AArch64 true lanes are all ones. AMDGPU FP programs use zero
+      // extension. Keep predicates and masks in separate contiguous groups.
+      bool WideMask = NEONPred || (Compare && Shape.Width != 1 &&
+                                   (!FP || g.nodes[i].op == "G_ICMP"));
       if (!Output)
         reg.emplace(Reg, insts.size());
       else
@@ -704,7 +708,7 @@ V program(const Graph &g, const std::map<std::string, unsigned> &entry,
       args[0] = A{"read", 1, dst};
       reg.at(Reg) = dst = insts.size();
     }
-    if (op == "G_ICMP" && w == 32) {
+    if (w == 32 && (op == "G_ICMP" || (op == "G_FCMP" && !FP))) {
       insts.push_back(A{i, 1, dst, Opcode, std::move(args)});
       reg.at(num(d, "vreg")) = insts.size();
       insts.push_back(A{i, w, insts.size(), "G_ZEXT", A{V(A{"read", 1, dst})}});

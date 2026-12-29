@@ -14,7 +14,6 @@
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/ADT/StringSwitch.h"
 #include "llvm/CodeGen/MachineInstr.h"
-#include "llvm/IR/InstrTypes.h"
 #include "llvm/IR/IntrinsicsAMDGPU.h"
 #include "llvm/IR/IntrinsicsRISCV.h"
 #include "llvm/Support/Endian.h"
@@ -1927,22 +1926,15 @@ static A lowerRewrite(const O &Function, const RewriteSide &Side,
         Code += ":" + str(obj(Operands.back()), "imm");
       }
       if (Op == "G_FCMP") {
-        // The support-only binary does not link LLVMCore. Use the predicate
-        // numbers from MIRParser in the same order as FPBits.predicates.
-        static constexpr StringLiteral Names[] = {
-            "false", "oeq", "ogt", "oge", "olt", "ole", "one", "ord",
-            "uno",   "ueq", "ugt", "uge", "ult", "ule", "une", "true"};
-        static_assert(std::size(Names) == CmpInst::LAST_FCMP_PREDICATE + 1);
         require(Operands.size() == 4 &&
                     obj(Operands[1]).getInteger("predicate"),
                 "invalid floating predicate");
         unsigned Pred = num(obj(Operands[1]), "predicate");
-        require(Pred < std::size(Names), "invalid floating predicate");
         // scalarOp encodes a numeric program predicate. Decode.instruction
         // requires a name and has no fast-math operand.
         if (Flags)
           unsupportedRewrite("unsupported floating comparison flags");
-        Code = (Op + ":" + Names[Pred]).str();
+        Code = (Op + ":" + fpPredicateName(Pred)).str();
       }
       // A 16-bit float must name its format. In particular s16 cannot
       // distinguish IEEE half from bfloat16.

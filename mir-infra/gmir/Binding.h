@@ -91,6 +91,8 @@ bool hasPackedOutputs(const O &Dag);
 bool isModularSum(const A &Nodes);
 bool isConstantSelection(const A &Nodes);
 std::set<unsigned> referencedInputs(const O &Dag);
+StringRef fpPredicateName(unsigned Pred);
+std::optional<unsigned> neonFPredicate(StringRef Op);
 std::string scalarOp(const O &MI);
 std::string fpProgramOp(const O &MI);
 std::string scalarOp(const Graph &, unsigned);

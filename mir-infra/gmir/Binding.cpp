@@ -546,6 +546,19 @@ struct Scalar {
            flag(mi, "mayRaiseFPException") || n.inputs.size() + 1 != a.size()))
         return fail("unsupported implicit observation");
       auto op = FPProgram ? fpProgramOp(mi) : scalarOp(g, i);
+      auto NEONPred = neonFPredicate(n.op);
+      if (NEONPred &&
+          (!AArch64 || a.size() != 3 || mi.getString("domain") != "target"))
+        return fail("invalid NEON comparison");
+      bool FPCompare = NEONPred || ((FPProgram || AArch64) && n.op == "G_FCMP");
+      if (FPCompare && AArch64) {
+        // The DAG uses predicate names. The independent program retains
+        // the numeric LLVM predicate for Lean's FPBits.compare.
+        if (op.empty() || num(mi, "flags"))
+          return fail("unsupported floating comparison flags or predicate");
+        unsigned Pred = NEONPred ? *NEONPred : num(obj(a[1]), "predicate");
+        op = ("G_FCMP:" + fpPredicateName(Pred)).str();
+      }
       bool Flip = StringRef(op).ends_with("!nsz");
       if (Flip)
         op.resize(op.size() - 4);
@@ -676,7 +689,7 @@ struct Scalar {
           continue;
         } else if (num(o, "targetFlags") ||
                    (n.op != "G_CONSTANT" && n.op != "G_FCONSTANT" &&
-                    n.op != "G_ICMP" && !(FPProgram && n.op == "G_FCMP")) ||
+                    n.op != "G_ICMP" && n.op != "G_FCMP") ||
                    j != 1)
           return fail("non-register");
       }
@@ -1825,7 +1838,6 @@ struct Scalar {
         bool Truncate = n.op == "G_TRUNC" || (Cast && n.op == "G_FPTRUNC"),
              Extend = (Cast && n.op == "G_FPEXT") || n.op == "G_ZEXT" ||
                       n.op == "G_SEXT" || (LoadChoice && n.op == "G_ANYEXT");
-        bool FPCompare = FPProgram && n.op == "G_FCMP";
         bool ClassTest = FPProgram && n.op == "G_IS_FPCLASS";
         bool FPTest = FPCompare || ClassTest;
         bool WideComparison = AArch64 && n.op == "G_ICMP" && w != 1 &&
@@ -1887,12 +1899,14 @@ struct Scalar {
             (StringRef(op).split(':').second.getAsInteger(10, bits) ||
              (n.op == "G_ASSERT_ALIGN" ? Log2_64(bits) > w : bits >= w)))
           return fail("in-register width");
+        bool ExplicitPredicate = Compare && !NEONPred;
         if (!(Compare || ClassTest || Select || funnel || extract || shift ||
               inreg || Copy || Truncate || Extend || Median || Sign ||
               CopySign || Scale || Bound || Canon || FMA || Arithmetic ||
               Convert || Div || BitCount || Reverse || n.op == "G_PTR_ADD" ||
               binary.count(n.op)) ||
-            a.size() != (Compare || Select || funnel || extract || Median || FMA
+            a.size() != (ExplicitPredicate || Select || funnel || extract ||
+                                 Median || FMA
                              ? 4
                          : Truncate || Extend || Copy || Sign || BitCount ||
                                  Reverse || Canon || Convert || UnaryFP
@@ -1908,7 +1922,7 @@ struct Scalar {
           return fail("scalar-only operation");
         SmallVector<A, 4> Arguments(Count);
         unsigned firstWidth = 0;
-        for (unsigned Index = Compare ? 2 : 1;
+        for (unsigned Index = ExplicitPredicate ? 2 : 1;
              Index < a.size() - unsigned(inreg || ClassTest); Index++) {
           const auto &Operand = obj(a[Index]);
           if (!Operand.get("vreg"))
@@ -1916,16 +1930,24 @@ struct Scalar {
           unsigned Reg = num(Operand, "vreg");
           if (WideComparison && !PointerEquality && !IntegerOperands.count(Reg))
             return fail("requires integer comparison operands");
-          if (FPTest &&
-              ((w != 1 && (w != 32 || BFloatRegisters.count(Reg))) ||
-               !IntegerOperands.count(d) ||
-               (!IEEERegisters.count(Reg) && !BFloatRegisters.count(Reg)) ||
-               (FPCompare &&
-                BFloatRegisters.count(Reg) !=
-                    BFloatRegisters.count(num(obj(a[2]), "vreg"))) ||
-               (!FPCompare && !preservesIEEE(f, width.at(Reg)))))
+          if (FPCompare && AArch64) {
+            if (!IEEERegisters.count(Reg) || !IntegerOperands.count(d) ||
+                (Count == 1 && w != 1 && w != 32) ||
+                (NEONPred && (Count < 2 || w != width.at(Reg) ||
+                              (Count * w != 64 && Count * w != 128))))
+              return fail("unsupported AArch64 floating comparison type");
+          } else if (FPTest &&
+                     ((w != 1 && (w != 32 || BFloatRegisters.count(Reg))) ||
+                      !IntegerOperands.count(d) ||
+                      (!IEEERegisters.count(Reg) &&
+                       !BFloatRegisters.count(Reg)) ||
+                      (FPCompare &&
+                       BFloatRegisters.count(Reg) !=
+                           BFloatRegisters.count(num(obj(a[2]), "vreg"))) ||
+                      (!FPCompare && !preservesIEEE(f, width.at(Reg))))) {
             return fail("requires IEEE test with preserved denormals and "
                         "i1 or i32 result");
+          }
           if (Convert) {
             unsigned FP = isIntToFP(n.op) ? d : Reg;
             unsigned Int = isIntToFP(n.op) ? Reg : d;
@@ -2057,7 +2079,7 @@ struct Scalar {
         if ((Compare || ClassTest) && w != 1) {
           for (auto &Lane : Arguments)
             Lane = A{appendScalar(nodes, op, A{1}, Lane)};
-          op = WideComparison && Count > 1 ? "G_SEXT" : "G_ZEXT";
+          op = AArch64 && Count > 1 ? "G_SEXT" : "G_ZEXT";
         }
         A Lanes;
         for (auto &Args : Arguments) {
@@ -2350,6 +2372,16 @@ V bindGMIR(const Pair &p, const O &analysis, O &Location, StringRef Profile,
     Location["opcode"] = G.nodes[I].op;
     Location["instruction"] = O(G.mi(I));
   };
+  if (AArch64) {
+    auto IsCompare = [](const Node &N) {
+      return N.op == "G_FCMP" || neonFPredicate(N.op);
+    };
+    if (llvm::any_of(old.nodes, IsCompare) ||
+        llvm::any_of(now.nodes, IsCompare))
+      for (const auto *Side : {&a, &b})
+        if (fpEnvironment(*Side, str(p.identity, "fn")) != V("ieee-preserve"))
+          return gap("unsupported floating-point environment");
+  }
   if (wave32 && array(f, "blocks").size() > 1) {
     bool FP = false;
     for (const auto *G : {&old, &now})
