@@ -166,59 +166,7 @@ struct Scalar {
   A inputs, nodes, origins;
   bool Division = false, Vector = false, FPProgram = false;
   bool PacksLanes = false;
-  A Conditions[2];
-
-  // Mirror Expr.safeAt and Expr.runs, including divisions with dead results.
-  void recordDivision(bool Old, StringRef Op, unsigned W, const A &Args) {
-    bool Signed = Op.starts_with("G_S");
-    auto &Divisor = arr(Args[1]);
-    if (Divisor[0] == "lit") {
-      APInt D(W, *Divisor[2].getAsString(), 16);
-      if (!D.isZero() && !(Signed && D.isAllOnes()))
-        return;
-    }
-    auto Literal = [&](const APInt &Value) {
-      SmallString<32> Bits;
-      Value.toStringUnsigned(Bits, 16);
-      return A{"lit", W,
-               std::string((W + 3) / 4 - Bits.size(), '0') +
-                   Bits.str().lower()};
-    };
-    V Runs = appendScalar(nodes, "G_ICMP:ne", A{1},
-                          A{Args[1], Literal(APInt(W, 0))});
-    if (Signed) {
-      auto MinusOne = appendScalar(nodes, "G_ICMP:eq", A{1},
-                                   A{Args[1], Literal(APInt::getAllOnes(W))});
-      auto Fits =
-          appendScalar(nodes, "G_ICMP:ne", A{1},
-                       A{Args[0], Literal(APInt::getSignedMinValue(W))});
-      Runs = appendScalar(nodes, "G_SELECT", A{1}, A{MinusOne, Fits, Runs});
-    }
-    Conditions[!Old].push_back(std::move(Runs));
-  }
-  // guardRule guards each source value and adds a separate execution
-  // obligation. Reversing refinement exchanges the conditions first.
-  A guardedRoots(const A &Before, const A &After, bool Reverse) {
-    auto Under = [&](V Value, unsigned W, const A &Checks) {
-      for (unsigned K = Checks.size(); K; --K)
-        Value = appendScalar(nodes, "require", A{W}, A{Checks[K - 1], Value});
-      return Value;
-    };
-    A Roots;
-    for (unsigned I = 0; I < Before.size(); ++I) {
-      auto &Ref = arr(Before[I]);
-      unsigned W =
-          Ref[0] == "lit" ? integer(Ref[1])
-          : Ref[0] == "in"
-              ? integer(Ref[2])
-              : integer(arr(arr(nodes[integer(Ref[1])])[1])[integer(Ref[2])]);
-      Roots.push_back(A{Under(Before[I], W, Conditions[Reverse]), After[I]});
-    }
-    V One = A{"lit", 1, "1"};
-    Roots.push_back(A{Under(One, 1, Conditions[Reverse]),
-                      Under(One, 1, Conditions[!Reverse])});
-    return Roots;
-  }
+  DivisionGuards Guards;
   std::map<std::string, unsigned> ports;
   std::map<std::string, std::array<std::optional<unsigned>, 2>> EntryReads;
   std::map<std::string, IntegerShape> EntryViews;
@@ -1982,7 +1930,7 @@ struct Scalar {
           // One trapping lane invalidates the entire execution, even if
           // its quotient is unused or only another lane is returned.
           if (Div)
-            recordDivision(old, n.op, w, Args);
+            Guards.record(nodes, old, n.op, w, Args);
           Lanes.push_back(Copy || Canon ? Args[0]
                                         : appendScalar(nodes, op, A{w}, Args));
         }
@@ -2922,8 +2870,8 @@ V bindGMIR(const Pair &p, const O &analysis, O &Location, StringRef Profile,
   A roots;
   V Reverse(nullptr);
   if (s.Division) {
-    roots = s.guardedRoots(x, y, false);
-    auto Back = s.guardedRoots(y, x, true);
+    roots = s.Guards.roots(s.nodes, x, y, false);
+    auto Back = s.Guards.roots(s.nodes, y, x, true);
     Reverse = Canonical{s.nodes}.dag(s.inputs, Back);
   } else {
     for (unsigned i = 0; i < x.size(); i++)

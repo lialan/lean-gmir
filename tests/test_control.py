@@ -169,7 +169,14 @@ class NativeBranches(unittest.TestCase):
     def test_diamonds(self):
         cases = {}
         control_cases.branches(cases)
-        names = ("invert_ult", "invert_xor", "invert_two_branches", "invert_two_branches_wrong",
+        # A dead quotient still traps on the path that executes it.
+        left = "%a:_(i32) = G_ADD %x, %one\n"
+        right = "%b:_(i32) = COPY %y(i32)\n"
+        extra = "%dead:_(i32) = G_UDIV %x, %y\n"
+        control_cases.both(cases, "extra_div", control_cases.diamond(left, right),
+                           control_cases.diamond(extra + left, right), REFUTED, PROVED)
+        names = ("invert_nsw", "invert_add_nsw", "invert_remainder", "invert_remainder_wrong",
+                 "extra_div", "invert_ult", "invert_xor", "invert_two_branches", "invert_two_branches_wrong",
                  "invert_successors_only", "invert_signedness")
         with tempfile.TemporaryDirectory() as tmp:
             source, target, out = (Path(tmp) / n for n in ("old.mir", "new.mir", "out"))
@@ -186,6 +193,18 @@ class NativeBranches(unittest.TestCase):
                     if expected == REFUTED:
                         inputs = registers(row["witness"][0])
                         self.assertFalse(allowed(run(old, inputs), run(new, inputs)))
+            self.assertEqual(rows["extra_div"]["ends"], {"old": "returns", "new": "undefined"})
+            self.assertEqual(rows["extra_div"]["witness"][0][1], 0)
+            binding = out / f"binding-{rows['invert_remainder']['index']}.json"
+            doc = json.loads(binding.read_text())
+            step = doc["blocks"][0]
+            self.assertTrue(step["flip"])
+            self.assertEqual(len(step["reverseDag"]["outputs"]), len(step["outputs"]) + 1)
+            step["reverseDag"]["outputs"].pop()
+            binding.write_text(json.dumps(doc))
+            bad = gmir("replay", "--strict", "--evidence", out, timeout=fx.COMMAND_LIMIT)
+            self.assertNotEqual(bad.returncode, 0)
+            self.assertIn(binding.name, bad.stderr)
 
 
 @real_library_check

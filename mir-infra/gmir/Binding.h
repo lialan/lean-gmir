@@ -82,6 +82,11 @@ std::set<unsigned> referencedInputs(const O &Dag);
 std::string scalarOp(const O &MI);
 std::string scalarOp(const Graph &, unsigned);
 V appendScalar(A &, StringRef, const A &, const A &);
+struct DivisionGuards {
+  A Conditions[2];
+  void record(A &, bool, StringRef, unsigned, const A &);
+  A roots(A &, const A &, const A &, bool);
+};
 V program(const Graph &, const std::map<std::string, unsigned> &, StringRef,
           bool Mixed = false, bool PickAddress = false, bool FP = false);
 V splicePlan(A &, const O &, const A &);

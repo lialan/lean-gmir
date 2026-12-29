@@ -86,6 +86,8 @@ static void emitControlSlice(raw_ostream &OS, const A &Blocks, bool Old) {
     for (const auto &Value : Body) {
       const auto &Inst = arr(Value);
       Reg Dst{integer(Inst[1]), integer(Inst[2])};
+      if (isDivision(Inst[3].getAsString()->split('!').first))
+        Keep.insert(Dst);
       for (const auto &Arg : arr(Inst[4])) {
         const auto &Operand = arr(Arg);
         if (Operand[0] == "read")
@@ -370,8 +372,9 @@ theorem checked (a b : Block) (d : Rel) (ins outs : Edges) (r : Rule)
     const auto &B = obj(blocks[I]);
     const auto &Outputs = array(B, "outputs");
     bool Flip = B.getBoolean("flip").value_or(false);
-    V Flipped = Flip ? flipCondition(object(B, "dag")) : V(nullptr);
-    const auto &DAG = Flip ? obj(Flipped) : object(B, "dag");
+    bool Guarded = B.getObject("reverseDag");
+    V Flipped = Flip && !Guarded ? flipCondition(object(B, "dag")) : V(nullptr);
+    const auto &DAG = Flip && !Guarded ? obj(Flipped) : object(B, "dag");
     s << "namespace B" << I << "\n";
     auto [It, Inserted] = Rules.emplace(bytes(V(O(DAG))), I);
     if (Inserted) {
@@ -396,20 +399,33 @@ theorem checked (a b : Block) (d : Rel) (ins outs : Edges) (r : Rule)
 def marked := (outs.dropLast.map fun o => (false, o)) ++ [(true, 1,)"
         << num(B, "oldCondition") << "," << num(B, "newCondition") << R"()]
 def result : Rel := { invariant (pre.pairs ++ plainOuts marked) with flips := flipOuts marked }
-theorem link : flipRule a.insts b.insts ins pre.oldConst pre.newConst marked = )"
-        << Prefix << R"(rewrite := rfl
-theorem body : InstsSim pre a.insts b.insts result :=
-  InstsSim.flipRegion (link ▸ )"
-        << Prefix << "verified) (by decide +kernel)\n"
-        << "end B" << I << "\n";
-      continue;
-    }
-    s << "\ntheorem link : rule a b pre ins outs = " << Prefix
-      << "rewrite := rfl\n"
-      << "theorem body : InstsSim pre a.insts b.insts (post pre outs) :=\n"
-      << "  checked a b pre ins outs _ link " << Prefix
-      << "verified (by decide +kernel)\n"
-      << "end B" << I << "\n";
+)";
+    } else
+      s << "\n";
+    if (Guarded)
+      s << R"(def cs := oldConds a.insts ins pre.oldConst
+def ct := newConds b.insts ins pre.newConst
+theorem link : guardRule (pick cs (List.range cs.length)) ct )";
+    else
+      s << "theorem link : ";
+    s << (Flip ? "(flipRule a.insts b.insts ins pre.oldConst pre.newConst "
+                 "marked)"
+               : "(rule a b pre ins outs)")
+      << " = " << Prefix << "rewrite := rfl\n"
+      << "theorem body : InstsSim pre a.insts b.insts "
+      << (Flip ? "result" : "(post pre outs)") << " :=\n";
+    if (Guarded)
+      s << "  InstsSim." << (Flip ? "flipTraps" : "traps")
+        << " (ins:=ins) (ca:=pre.oldConst) (cb:=pre.newConst) (outs:="
+        << (Flip ? "marked" : "outs") << R"() (ct:=ct)
+    (is:=List.range cs.length) (us:=[]) (ks:=List.range ct.length)
+    (guardRule_valid.mp (link ▸ )"
+        << Prefix << "verified)) rfl";
+    else if (Flip)
+      s << "  InstsSim.flipRegion (link ▸ " << Prefix << "verified)";
+    else
+      s << "  checked a b pre ins outs _ link " << Prefix << "verified";
+    s << " (by decide +kernel)\nend B" << I << "\n";
   }
   s << "def invariantAt : Nat → Rel\n";
   for (unsigned i = 0; i < blocks.size(); i++)

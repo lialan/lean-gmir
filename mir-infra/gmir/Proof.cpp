@@ -401,7 +401,7 @@ void emitValid(raw_ostream &S, const O &Dag, unsigned CoinCount) {
     BitVec.getLsbD_ushiftRight, hi]
   grind
 )";
-  if (Division)
+  if (Division || (Compare && BooleanXor))
     S << "open GMIR.DivisionFolds\n";
   bool WideSigned = Coins && SignedMinMax && Inputs.size() > 4;
   if (WideSigned)
@@ -613,6 +613,14 @@ void emitValid(raw_ostream &S, const O &Dag, unsigned CoinCount) {
       BitVec.setWidth_setWidth_of_le, apply_ite (BitVec.setWidth _),
       BitVec.slt, BitVec.toInt_signExtend_of_le, MaskedCasts.lowSigned,
       MaskedCasts.narrowAShr, MaskedCasts.logical]
+    done
+  all_goals )";
+  // Lift poison through a comparison before unfolding the matches in
+  // compareVal and strict. The same lemmas handle division guards.
+  if (Compare && BooleanXor)
+    S << R"(try
+    simp only [*, Carry.zero, Overflow.eval, uaddo] <;> divisionCases
+    all_goals divisionFold
     done
   all_goals )";
   S << (CopySign || Scale || MultiplyOverflow ? "simp (disch := decide +kernel)"

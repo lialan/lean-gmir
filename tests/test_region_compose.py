@@ -688,7 +688,7 @@ pair),
         self.assertEqual(bad["witness"], [[1, 2], [[9, 8]]])
         path = out / f"binding-{good['index']}.json"
         binding = json.loads(path.read_bytes())
-        self.assertEqual(binding["profile"], "gfx1250-scalar-cfg/v3")
+        self.assertEqual(binding["profile"], "gfx1250-scalar-cfg/v4")
         blocks = binding["blocks"]
         # The first join's sum reaches both arms and dies before the second join.
         value, = [pair for pair in blocks[3]["outputs"] if pair[0] == 32]

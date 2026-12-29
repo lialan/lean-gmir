@@ -167,6 +167,58 @@ std::string scalarOp(const O &MI) {
   return Op + "!" + (Flags & MachineInstr::NoUWrap ? "u" : "") +
          (Flags & MachineInstr::NoSWrap ? "s" : "");
 }
+// Mirror Expr.safeAt and Expr.runs, including divisions with dead results.
+void DivisionGuards::record(A &Nodes, bool Old, StringRef Op, unsigned W,
+                            const A &Args) {
+  bool Signed = Op.starts_with("G_S");
+  auto &Divisor = arr(Args[1]);
+  if (Divisor[0] == "lit") {
+    APInt D(W, *Divisor[2].getAsString(), 16);
+    if (!D.isZero() && !(Signed && D.isAllOnes()))
+      return;
+  }
+  auto Literal = [&](const APInt &Value) {
+    SmallString<32> Bits;
+    Value.toStringUnsigned(Bits, 16);
+    return A{"lit", W,
+             std::string((W + 3) / 4 - Bits.size(), '0') + Bits.str().lower()};
+  };
+  V Runs =
+      appendScalar(Nodes, "G_ICMP:ne", A{1}, A{Args[1], Literal(APInt(W, 0))});
+  if (Signed) {
+    auto MinusOne = appendScalar(Nodes, "G_ICMP:eq", A{1},
+                                 A{Args[1], Literal(APInt::getAllOnes(W))});
+    auto Fits = appendScalar(Nodes, "G_ICMP:ne", A{1},
+                             A{Args[0], Literal(APInt::getSignedMinValue(W))});
+    Runs = appendScalar(Nodes, "G_SELECT", A{1}, A{MinusOne, Fits, Runs});
+  }
+  Conditions[!Old].push_back(std::move(Runs));
+}
+// guardRule guards each source value and adds a separate execution
+// obligation. Reversing refinement exchanges the conditions first.
+A DivisionGuards::roots(A &Nodes, const A &Before, const A &After,
+                        bool Reverse) {
+  auto Under = [&](V Value, unsigned W, const A &Checks) {
+    for (unsigned K = Checks.size(); K; --K)
+      Value = appendScalar(Nodes, "require", A{W}, A{Checks[K - 1], Value});
+    return Value;
+  };
+  A Roots;
+  for (unsigned I = 0; I < Before.size(); ++I) {
+    auto &Ref = arr(Before[I]);
+    unsigned W =
+        Ref[0] == "lit" ? integer(Ref[1])
+        : Ref[0] == "in"
+            ? integer(Ref[2])
+            : integer(arr(arr(Nodes[integer(Ref[1])])[1])[integer(Ref[2])]);
+    Roots.push_back(A{Under(Before[I], W, Conditions[Reverse]), After[I]});
+  }
+  V One = A{"lit", 1, "1"};
+  Roots.push_back(A{Under(One, 1, Conditions[Reverse]),
+                    Under(One, 1, Conditions[!Reverse])});
+  return Roots;
+}
+
 V appendScalar(A &nodes, StringRef tagged, const A &widths, const A &args) {
   auto [op, flags] = tagged.split('!');
   auto push = [&](StringRef code, A ws, A values, unsigned slot = 0) -> V {

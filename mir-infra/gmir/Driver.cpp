@@ -1263,6 +1263,10 @@ struct Session {
               for (auto suffix : {"", "Edges", "Condition"})
                 std::swap(block[std::string("old") + suffix],
                           block[std::string("new") + suffix]);
+              if (block.getObject("reverseDag")) {
+                std::swap(block["dag"], block["reverseDag"]);
+                continue;
+              }
               auto &d = object(block, "dag");
               A roots;
               for (auto &pair : array(d, "outputs"))

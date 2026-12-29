@@ -93,11 +93,21 @@ struct Layout {
       auto &a = array(mi, "operands");
       bool end = n.op == "S_ENDPGM", jump = n.op == "G_BR",
            branch = n.op == "G_BRCOND";
-      if (a.empty() || num(mi, "flags") || num(mi, "mmoCount") ||
-          block.terminal || (block.cond != UINT32_MAX && !jump) ||
-          (n.uncertain && !end) ||
-          (end && (flag(mi, "load") || flag(mi, "store") || flag(mi, "call") ||
-                   flag(mi, "bundlePred") || flag(mi, "bundleSucc"))) ||
+      bool Division = !FP && isDivision(n.op);
+      bool Arithmetic =
+          !FP &&
+          (n.op == "G_ADD" || n.op == "G_SUB" || n.op == "G_MUL" ||
+           n.op == "G_SHL" || n.op == "G_LSHR" || n.op == "G_ASHR" || Division);
+      if (a.empty() || (!Arithmetic && num(mi, "flags")) ||
+          num(mi, "mmoCount") || block.terminal ||
+          (block.cond != UINT32_MAX && !jump) ||
+          (n.uncertain && !end && !Division) ||
+          (Division && (flag(mi, "sideEffects") || flag(mi, "convergent") ||
+                        flag(mi, "mayRaiseFPException") || flag(mi, "debug") ||
+                        flag(mi, "barrier"))) ||
+          ((end || Division) &&
+           (flag(mi, "load") || flag(mi, "store") || flag(mi, "call") ||
+            flag(mi, "bundlePred") || flag(mi, "bundleSucc"))) ||
           flag(mi, "return") != end || flag(mi, "branch") != (jump || branch) ||
           flag(mi, "terminator") != (end || jump || branch))
         return false;
@@ -220,7 +230,11 @@ struct Layout {
           if (op.empty() || w != 1)
             return false;
         } else if (op == "COPY") {
-          if (a.size() != 2 || d < phys)
+          if (a.size() != 2 || (FP && d < phys))
+            return false;
+        } else if (Arithmetic) {
+          op = scalarOp(g, i);
+          if (op.empty() || a.size() != 3 || w != 32)
             return false;
         } else if ((op != "G_ADD" && op != "G_SUB" && op != "G_AND" &&
                     op != "G_XOR" && op != "G_OR") ||
@@ -265,32 +279,35 @@ A emitEdges(const Layout &l, unsigned i) {
   return edges;
 }
 using Values = std::map<unsigned, V>;
-bool lower(Values &env, A &raw, const A &body) {
-  for (auto &x : body) {
-    auto &mi = arr(x);
-    A args;
-    for (auto &v : arr(mi[4])) {
-      auto &r = arr(v);
-      if (r[0] == "lit")
-        args.push_back(lit(r[1], r[2]));
+} // namespace
+
+static bool lower(Values &Env, A &Raw, const A &Body, DivisionGuards &Guards,
+                  bool Old) {
+  for (auto &X : Body) {
+    auto &MI = arr(X);
+    A Args;
+    for (auto &V : arr(MI[4])) {
+      auto &R = arr(V);
+      if (R[0] == "lit")
+        Args.push_back(lit(R[1], R[2]));
       else {
-        auto src = integer(r[2]);
-        if (!env.count(src))
+        auto Src = integer(R[2]);
+        if (!Env.count(Src))
           return false;
-        args.push_back(env.at(src));
+        Args.push_back(Env.at(Src));
       }
     }
-    unsigned dst = integer(mi[2]);
-    if (mi[3] == "COPY" || mi[3] == "G_CONSTANT")
-      env.insert_or_assign(dst, args[0]);
-    else {
-      env.insert_or_assign(dst, A{"n", raw.size(), 0});
-      raw.push_back(A{mi[3], A{mi[1]}, std::move(args)});
-    }
+    auto Op = *MI[3].getAsString();
+    if (isDivision(Op.split('!').first))
+      Guards.record(Raw, Old, Op, integer(MI[1]), Args);
+    unsigned Dst = integer(MI[2]);
+    if (MI[3] == "COPY" || MI[3] == "G_CONSTANT")
+      Env.insert_or_assign(Dst, Args[0]);
+    else
+      Env.insert_or_assign(Dst, appendScalar(Raw, Op, A{MI[1]}, Args));
   }
   return true;
 }
-} // namespace
 
 // Prefer the original destination labels for a reversed pair of jumps with
 // complementary comparisons. This only proposes a correspondence. The block
@@ -393,7 +410,8 @@ static Ids liveResults(const BlockData &Block, unsigned I, Readers &Uses) {
   for (const auto &Inst : Block.body) {
     const auto &Op = arr(Inst);
     unsigned Reg = integer(Op[2]);
-    if (Reg >= phys || (!I && (Op[3] == "COPY" || Op[3] == "G_CONSTANT")))
+    bool EntryCopy = Op[3] == "COPY" && integer(arr(arr(Op[4])[0])[2]) >= phys;
+    if (Reg >= phys || (!I && (EntryCopy || Op[3] == "G_CONSTANT")))
       continue;
     Uses[Reg].erase(I);
     if (!Uses[Reg].empty())
@@ -572,7 +590,9 @@ V controlBinding(const Graph &Old, const Graph &New, const O &Analysis,
         after.emplace(integer(arr(Literal)[1]),
                       lit(arr(Literal)[0], arr(Literal)[2]));
     }
-    if (!lower(before, raw, OldBlock.body) || !lower(after, raw, NewBlock.body))
+    DivisionGuards Guards;
+    if (!lower(before, raw, OldBlock.body, Guards, true) ||
+        !lower(after, raw, NewBlock.body, Guards, false))
       return nullptr;
     for (const auto &Output : Outputs) {
       const auto &Pair = arr(Output);
@@ -581,8 +601,25 @@ V controlBinding(const Graph &Old, const Graph &New, const O &Analysis,
         return nullptr;
       roots.push_back(A{before.at(L), after.at(R)});
     }
-    auto dag = Canonical{raw}.dag(widths, roots);
-    steps.push_back(O{{"dag", std::move(dag)},
+    bool Guarded =
+        !Guards.Conditions[0].empty() || !Guards.Conditions[1].empty();
+    auto Build = [&](bool Reverse) {
+      if (!Guarded)
+        return Canonical{raw}.dag(widths, roots);
+      A Source, Target;
+      for (const auto &Pair : roots) {
+        Source.push_back(arr(Pair)[Reverse]);
+        Target.push_back(arr(Pair)[!Reverse]);
+      }
+      // Complement the current source before requiring its trap conditions.
+      if (Flips.count(I))
+        Source.back() = appendScalar(raw, "G_XOR", A{1},
+                                     A{Source.back(), A{"lit", 1, "1"}});
+      auto Checked = Guards.roots(raw, Source, Target, Reverse);
+      return Canonical{raw}.dag(widths, Checked);
+    };
+    auto DAG = Build(false);
+    steps.push_back(O{{"dag", std::move(DAG)},
                       {"inputs", std::move(Inputs)},
                       {"outputs", std::move(Outputs)},
                       {"old", A(OldBlock.body)},
@@ -591,11 +628,13 @@ V controlBinding(const Graph &Old, const Graph &New, const O &Analysis,
                       {"newEdges", emitEdges(After, Positions[I])},
                       {"oldCondition", OldBlock.cond},
                       {"newCondition", NewBlock.cond}});
+    if (Guarded)
+      (*steps.back().getAsObject())["reverseDag"] = Build(true);
     if (Flips.count(I))
       (*steps.back().getAsObject())["flip"] = true;
   }
   O Binding{{"kind", "Control"},
-            {"profile", "gfx1250-scalar-cfg/v3"},
+            {"profile", "gfx1250-scalar-cfg/v4"},
             {"registerBank", Before.bank},
             {"direction", "new_refines_old"},
             {"blocks", std::move(steps)},
