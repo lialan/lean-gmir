@@ -574,10 +574,35 @@ def regs := (entries :: probes.map fun x => entries.map fun (w, r, _) =>
     Coins[J] = "n" + std::to_string(I);
     Coins[I] = "m" + std::to_string(I);
   }
+  bool Packed =
+      Defined && llvm::any_of(Target, [](const V &Step) {
+        return arr(Step)[3] == "G_OR" || arr(Step)[3] == "G_MERGE_VALUES";
+      });
+  std::string PackFacts =
+      "siteValue, siteValue₂, Op.eval, FPConvert.pack_or, FPConvert.part_low, "
+      "FPConvert.part_high, FPConvert.unpack_low, FPConvert.unpack_high, "
+      "show (Value.val 0#32) = resizeVal false (.val 0#16) by rfl";
+  if (Packed) {
+    // A packed result can define the upper bits of an old ANYEXT. Use
+    // one witness per source instruction, shared by all its observers.
+    for (auto [Loc, I] : Before) {
+      const auto &MI = arr(Source[I]);
+      if (MI[3] != "G_ANYEXT" || Coins[I] != "0")
+        continue;
+      const auto &Arg = arr(arr(MI[4])[0]);
+      OS << "  obtain ⟨n" << I << ",hWord" << I
+         << "⟩ := FPConvert.anyext_output (v:=" << Arg[1] << ") (w:=" << MI[1]
+         << ") (by decide) " << Loc << " (fpRun env afterA ns s) rfl\n"
+         << "  simp [Regs.env, Regs.set, siteRegs, siteRegs₂, Expr.eval, "
+            "FPFormat.half, FPFormat.single, FPFormat.double, "
+         << PackFacts << Facts << "] at hWord" << I << "\n";
+      Coins[I] = "n" + std::to_string(I);
+      PackFacts += ", hWord" + std::to_string(I);
+    }
+  }
   OS << "  refine ⟨[";
   llvm::interleaveComma(Coins, OS);
   OS << R"(], .inr ⟨_, _, rfl, rfl, ?_⟩⟩
-  intro o ho
   have h16 := canonSite_last (f:=.half) (by decide) env
   have h32 := canonSite_last (f:=.single) (by decide) env
   have h64 := canonSite_last (f:=.double) (by decide) env
@@ -585,20 +610,24 @@ def regs := (entries :: probes.map fun x => entries.map fun (w, r, _) =>
   have k32 := @canonSite_number .single
   have k64 := @canonSite_number .double
   simp only [FPFormat.half, FPFormat.single, FPFormat.double] at h16 h32 h64 k16 k32 k64
-  simp only [List.mem_cons, List.not_mem_nil, or_false] at ho
-  rcases ho with rfl)";
-  if (const auto *List = Old.getArray("observations"))
-    for (unsigned I = 1; I < List->size(); ++I)
-      OS << " | rfl";
-  OS << R"(
+  simp only [List.forall_mem_cons, List.not_mem_nil, false_implies, forall_const, and_true]
+  -- Resolve concrete reads before splitting the outputs. Expanding the entire
+  -- register file per lane also repeatedly normalizes long lists of choices.
+  simp (disch := decide) only [FPFormat.bfloat, FPFormat.half, FPFormat.single, FPFormat.double,
+    siteRegs, siteRegs₂, Expr.eval, Regs.env, ↓Regs.set_same, ↓Regs.set_other, Pieces.eval_more, Pieces.eval_last]
+  try simp only [List.tail_cons, List.headD_cons, List.headD_eq_head?_getD, List.head?_tail, List.getElem?_tail,
+    Nat.reduceAdd, BitVec.ofNat_eq_ofNat]
+  repeat' apply And.intro
   all_goals
-    simp [Expr.eval, FPBits.doubleNeg, Regs.env, siteRegs, siteRegs₂, Regs.set, FPFormat.bfloat, FPFormat.half, FPFormat.single, FPFormat.double)"
+    try simp [FPBits.doubleNeg)"
      << Facts << R"(]
     try simp only [Op.eval, band, strict_assoc BitVec.and_assoc]
     first
     | exact Refines.refl _
     | exact refines_iff.mpr (.inl rfl)
 )";
+  if (Packed)
+    OS << "    | simp [" << PackFacts << "]\n      exact Refines.refl _\n";
   if (Guarded)
     OS << "    | exact refines_iff.mpr (.inr (FPConvert.extend_half_nnan _ _ _ "
           "_ _))\n";

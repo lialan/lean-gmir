@@ -141,6 +141,34 @@ theorem unpack_high (x y : BitVec 16) :
   simp [hi]
   grind
 
+theorem pack_or (x y : Value 16) :
+    bor (resizeVal (w := 32) false x)
+      (shift (· <<< ·) (resizeVal false y) (.val 16#32)) =
+    mergeStep 16 x (resizeVal false y) := by
+  cases x <;> cases y <;> rfl
+
+theorem part_low (x y : BitVec 16) :
+    extractBits (v := 16) 0 (mergeStep (w := 32) 16 (.val x) (resizeVal false (.val y))) =
+      .val x :=
+  unpack_low x y
+
+theorem part_high (x y : BitVec 16) :
+    extractBits (v := 16) 16 (mergeStep (w := 32) 16 (.val x) (resizeVal false (.val y))) =
+      .val y :=
+  unpack_high x y
+
+/-- Choose the entire target word for an old ANYEXT. The caller still has
+    to prove that the low part is the actual source operand. -/
+theorem anyext_output {v w : Nat} (h : v ≤ w) (loc : Nat) (r : Option Regs) {t : Regs}
+    (_ : r = some t) :
+    ∃ n, anyext (resizeVal (w := v) false (t w loc)) (BitVec.ofNat w n) = t w loc := by
+  cases t w loc with
+  | poison => exact ⟨0, rfl⟩
+  | val x =>
+    refine ⟨x.toNat, ?_⟩
+    rw [BitVec.ofNat_toNat, BitVec.setWidth_eq]
+    exact anyext_of_low h x
+
 set_option exponentiation.threshold 1100 in
 private theorem via_single {x : BitVec 16} (hx : nan x = false) :
     resize 64 (resize 32 x) = resize 64 x := by
