@@ -1981,9 +1981,16 @@ struct Scalar {
           // cannot establish the exponent layout of a sign operand.
           if (Selection && !IEEERegisters.count(Reg))
             return fail("requires IEEE floating selection operand");
-          if ((Flip || (Arithmetic && num(mi, "flags"))) &&
-              (!IEEERegisters.count(Reg) || !IEEERegisters.count(d)))
-            return fail("requires IEEE floating LLT");
+          if (Flip || (Arithmetic && num(mi, "flags"))) {
+            // The flip site uses the width alone to select its IEEE format.
+            // An untyped s32 or s64 is unambiguous, unlike s16.
+            auto IsIEEE = [&](unsigned R) {
+              return Flip ? FPType(R) && !BFloatRegisters.count(R)
+                          : IEEERegisters.count(R) != 0;
+            };
+            if (!IsIEEE(Reg) || !IsIEEE(d))
+              return fail("requires IEEE floating LLT");
+          }
           if ((Cast || FMA) && !FPType(Reg))
             return fail("requires typed floating-point operand");
           if ((Canon && FPProgram) || FMA || Arithmetic

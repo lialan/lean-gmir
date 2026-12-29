@@ -632,6 +632,7 @@ void emitCanonicalization(raw_ostream &OS, const O &Binding, bool Negative) {
   bool Guarded = false, Arithmetic = false, HasExtreme = false, Compare = false;
   bool Selection = false, Flip = false;
   std::set<StringRef> Formats, Fused;
+  bool Sum = false;
   for (const auto *Code : {&Source, &Target})
     for (const auto &Step : *Code) {
       auto Op = arr(Step)[3].getAsString()->split('!').first;
@@ -642,6 +643,7 @@ void emitCanonicalization(raw_ostream &OS, const O &Binding, bool Negative) {
       HasExtreme |= !fpExtreme(Op).empty();
       Arithmetic |= Op == "G_FSQRT" || isFPSelection(Op) ||
                     !fpRounding(Op).empty() || !fpArithmetic(Op).empty();
+      Sum |= Op == "G_FADD" || Op == "G_FSUB" || Op == "G_FMA";
       if (Op == "G_FMA" || Op == "G_FMUL")
         Fused.insert(formatName(arr(Step), integer(arr(Step)[1])));
       FromInt |= isIntToFP(Op);
@@ -750,6 +752,24 @@ void emitCanonicalization(raw_ostream &OS, const O &Binding, bool Negative) {
       if (Trunc)
         OS << "0x3ff0020008000000, 0x3ff0100008000000, 0x3ff0000000000001, ";
       OS << "1]\ndef regs := (entries :: ";
+      // Exact cancellation produces +0 under round-to-nearest. Operand
+      // sign choices cannot change it when all operands are nonzero.
+      if (Flip && Sum && (Widths.size() == 2 || Widths.size() == 3) &&
+          llvm::all_equal(Widths)) {
+        unsigned W = integer(Widths.front());
+        if (W == 16 || W == 32 || W == 64) {
+          uint64_t One = W == 16   ? 0x3c00
+                         : W == 32 ? 0x3f800000
+                                   : 0x3ff0000000000000;
+          uint64_t Sign = uint64_t(1) << (W - 1);
+          for (uint64_t Last : {One, Sign + One}) {
+            OS << "[(" << W << ",1048576," << One << "),(" << W << ",1048577,";
+            if (Widths.size() == 3)
+              OS << One << "),(" << W << ",1048578,";
+            OS << Last << ")] :: ";
+          }
+        }
+      }
       // (1 + u) * (1 - u) rounds to one before subtraction, while a
       // fused operation retains -u². Test both forms at the actual precision.
       for (StringRef F : Fused) {
