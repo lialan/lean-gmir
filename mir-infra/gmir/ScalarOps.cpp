@@ -2,6 +2,7 @@
 #include "llvm/ADT/APInt.h"
 #include "llvm/ADT/StringSwitch.h"
 #include "llvm/CodeGen/MachineInstr.h"
+#include "llvm/IR/InstrTypes.h"
 #include "llvm/IR/IntrinsicsAMDGPU.h"
 #include "llvm/IR/IntrinsicsRISCV.h"
 namespace mir {
@@ -80,6 +81,16 @@ std::string scalarOp(const O &MI) {
         obj(Ops[1]).getString("intrinsic") == "llvm.riscv.orc.b" &&
         obj(Ops[1]).getInteger("intrinsicID") == Intrinsic::riscv_orc_b)
       return "G_ORC_B";
+  }
+  if (Op == "G_FCMP") {
+    const auto &Operands = array(MI, "operands");
+    if (Operands.size() != 4 || (Flags && Flags != MachineInstr::FmNoNans))
+      return {};
+    // LLVM encodes the same four outcome bits as FPBits.compare.
+    auto Pred = obj(Operands[1]).getInteger("predicate");
+    if (!Pred || *Pred < 0 || *Pred > CmpInst::LAST_FCMP_PREDICATE)
+      return {};
+    return Op + ":" + std::to_string(*Pred) + (Flags ? "!nnan" : "");
   }
   if (Op == "G_ICMP") {
     auto &Operands = array(MI, "operands");

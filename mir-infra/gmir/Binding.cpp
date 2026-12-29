@@ -386,7 +386,7 @@ struct Scalar {
       }
       unsigned PtrWidth = pointerWidth(l.value_or(""));
       const auto *Ptr = o.getObject("pointer");
-      if ((!choice || (FixChoices && PointerBits)) &&
+      if ((!choice || (FixChoices && PointerBits) || (FPProgram && Reads)) &&
           ((PointerBits && Ptr) ||
            (gpu && PtrWidth &&
             (l == "p1" || (FinalStore && !Reads && l == "p0") ||
@@ -664,7 +664,7 @@ struct Scalar {
           continue;
         } else if (num(o, "targetFlags") ||
                    (n.op != "G_CONSTANT" && n.op != "G_FCONSTANT" &&
-                    n.op != "G_ICMP") ||
+                    n.op != "G_ICMP" && !(FPProgram && n.op == "G_FCMP")) ||
                    j != 1)
           return fail("non-register");
       }
@@ -765,7 +765,8 @@ struct Scalar {
             for (const auto &Arg : array(g.mi(K), "operands"))
               if (obj(Arg).getInteger("vreg") == d && !flag(obj(Arg), "def")) {
                 ++Uses;
-                IndependentLanes &= g.nodes[K].op == "G_BUILD_VECTOR";
+                IndependentLanes &= g.nodes[K].op == "G_BUILD_VECTOR" ||
+                                    (FPProgram && g.nodes[K].op == "G_FCMP");
               }
           if (!Uses || (Uses > 1 && !IndependentLanes))
             return fail("choice use count");
@@ -873,11 +874,15 @@ struct Scalar {
             (Type.Count != 1 || num(Mem, "flags") != MachineMemOperand::MOLoad))
           return fail("unsupported padded load");
         unsigned Align;
+        if (FPProgram && (pointers.find(Ptr) == pointers.end() ||
+                          pointers.at(Ptr) != 1 || width.at(Ptr) != 64 ||
+                          Type.Width != Result.Width || Storage != Type.Width))
+          return fail("unsupported volatile FP read");
         if (!values.count(Ptr) || !pointers.count(Ptr) || pointers.count(Dst) ||
             values.count(Dst) || !Type.Width || Type.Count != Result.Count ||
             (n.op == "G_LOAD" ? Type.Width > Result.Width
                               : Type.Width >= Result.Width) ||
-            num(Mem, "addressSpace") != pointers.at(Ptr) ||
+            (!FPProgram && num(Mem, "addressSpace") != pointers.at(Ptr)) ||
             (num(Mem, "flags") != MachineMemOperand::MOLoad &&
              (FinalStore || Mixed || pointers.at(Ptr) != 1 ||
               num(Mem, "flags") != (MachineMemOperand::MOLoad |
@@ -1693,8 +1698,9 @@ struct Scalar {
         bool Truncate = n.op == "G_TRUNC" || (Cast && n.op == "G_FPTRUNC"),
              Extend = (Cast && n.op == "G_FPEXT") || n.op == "G_ZEXT" ||
                       n.op == "G_SEXT" || (LoadChoice && n.op == "G_ANYEXT");
-        bool compare = n.op == "G_ICMP", select = n.op == "G_SELECT",
-             Copy = n.op == "COPY" || ReadAny;
+        bool FPCompare = FPProgram && n.op == "G_FCMP";
+        bool Compare = n.op == "G_ICMP" || FPCompare,
+             Select = n.op == "G_SELECT", Copy = n.op == "COPY" || ReadAny;
         bool shift = shifts.count(n.op),
              inreg = n.op == "G_SEXT_INREG" || isAssertion(n.op),
              funnel = n.op == "G_FSHL" || n.op == "G_FSHR",
@@ -1736,18 +1742,18 @@ struct Scalar {
             (StringRef(op).split(':').second.getAsInteger(10, bits) ||
              (n.op == "G_ASSERT_ALIGN" ? Log2_64(bits) > w : bits >= w)))
           return fail("in-register width");
-        if (!(compare || select || funnel || extract || shift || inreg ||
+        if (!(Compare || Select || funnel || extract || shift || inreg ||
               Copy || Truncate || Extend || Median || Sign || CopySign ||
               Scale || Bound || Canon || FMA || Arithmetic || Convert || Div ||
               BitCount || Reverse || n.op == "G_PTR_ADD" ||
               binary.count(n.op)) ||
-            a.size() != (compare || select || funnel || extract || Median || FMA
+            a.size() != (Compare || Select || funnel || extract || Median || FMA
                              ? 4
                          : Truncate || Extend || Copy || Sign || BitCount ||
                                  Reverse || Canon || Convert
                              ? 2
                              : 3) ||
-            (compare && w != 1 &&
+            (Compare && w != 1 &&
              ((!ScalarBooleans.count(d) && !IsScalarWord(d)) ||
               num(mi, "flags"))))
           return fail("unsupported " + n.op);
@@ -1756,15 +1762,20 @@ struct Scalar {
           return fail("scalar-only operation");
         SmallVector<A, 4> Arguments(Count);
         unsigned firstWidth = 0;
-        for (unsigned k = compare ? 2 : 1; k < a.size() - unsigned(inreg);
-             k++) {
-          auto &v = obj(a[k]);
-          if (!v.get("vreg"))
+        for (unsigned Index = Compare ? 2 : 1;
+             Index < a.size() - unsigned(inreg); Index++) {
+          const auto &Operand = obj(a[Index]);
+          if (!Operand.get("vreg"))
             return fail("source");
-          unsigned r = num(v, "vreg");
+          unsigned Reg = num(Operand, "vreg");
+          if (FPCompare &&
+              (w != 1 || !IntegerOperands.count(d) ||
+               !IEEERegisters.count(Reg) || !preservesIEEE(f, width.at(Reg))))
+            return fail("requires IEEE comparison with preserved denormals and "
+                        "i1 result");
           if (Convert) {
-            unsigned FP = isIntToFP(n.op) ? d : r;
-            unsigned Int = isIntToFP(n.op) ? r : d;
+            unsigned FP = isIntToFP(n.op) ? d : Reg;
+            unsigned Int = isIntToFP(n.op) ? Reg : d;
             if (!FPType(FP) || !preservesIEEE(f, width.at(FP)))
               return fail(
                   "requires typed IEEE conversion with preserved denormals");
@@ -1775,61 +1786,63 @@ struct Scalar {
               return fail("unsupported wide bfloat conversion flags");
           }
           if (BitCount || Reverse) {
-            if (!IntegerOperands.count(d) || !IntegerOperands.count(r))
+            if (!IntegerOperands.count(d) || !IntegerOperands.count(Reg))
               return fail("requires integer bit operands");
             // Zero-poison counts exclude the all-zero input. CTLS
             // excludes the sign bit from its result.
             if (BitCount) {
-              unsigned Largest = width.at(r);
+              unsigned Largest = width.at(Reg);
               if (StringRef(op).ends_with("_ZERO_POISON") || op == "G_CTLS")
                 --Largest;
               if (!isUIntN(w, Largest))
                 return fail("count result too narrow");
             }
           }
-          if (Scale &&
-              (!IEEERegisters.count(d) ||
-               (k == 1 ? !IEEERegisters.count(r) : !IntegerOperands.count(r))))
+          if (Scale && (!IEEERegisters.count(d) ||
+                        (Index == 1 ? !IEEERegisters.count(Reg)
+                                    : !IntegerOperands.count(Reg))))
             return fail("requires floating value and integer exponent");
           // Class tests distinguish IEEE half from bfloat16. Width alone
           // cannot establish the exponent layout of a sign operand.
-          if ((Cast || FMA) && (!FPType(r) || !preservesIEEE(f, width.at(r))))
+          if ((Cast || FMA) &&
+              (!FPType(Reg) || !preservesIEEE(f, width.at(Reg))))
             return fail(
                 "requires typed IEEE operation with preserved denormals");
           if ((Canon && FPProgram) || FMA || Arithmetic
-                  ? !FPType(r) ||
-                        BFloatRegisters.count(d) != BFloatRegisters.count(r)
+                  ? !FPType(Reg) ||
+                        BFloatRegisters.count(d) != BFloatRegisters.count(Reg)
               : (Bound || Canon)
-                  ? !BoundType(r)
-                  : StringRef(op).ends_with("!nnan") &&
-                        (!IEEERegisters.count(r) || !IEEERegisters.count(d)))
+                  ? !BoundType(Reg)
+                  : !FPCompare && StringRef(op).ends_with("!nnan") &&
+                        (!IEEERegisters.count(Reg) || !IEEERegisters.count(d)))
             return fail("requires IEEE floating LLT");
           if ((n.op == "G_ASSERT_SEXT" || n.op == "G_ASSERT_ZEXT") &&
-              Banks.count(d) && Banks.at(d) != Banks[r])
+              Banks.count(d) && Banks.at(d) != Banks[Reg])
             return fail("assertion bank");
-          unsigned N = Shapes.at(r).Count;
-          if (N != Count && !(select && k == 1 && N == 1))
+          unsigned N = Shapes.at(Reg).Count;
+          if (N != Count && !(Select && Index == 1 && N == 1))
             return fail("inconsistent lane counts");
           if (!firstWidth)
-            firstWidth = width[r];
-          if (!values.count(r) ||
-              !(Truncate              ? width[r] > w
-                : Extend              ? width[r] < w
+            firstWidth = width[Reg];
+          if (!values.count(Reg) ||
+              !(Truncate              ? width[Reg] > w
+                : Extend              ? width[Reg] < w
                 : BitCount || Convert ? true
-                : compare             ? width[r] == firstWidth
-                : select && k == 1
-                    ? width[r] == 1 || (Count == 1 && MaskedFlags.count(r))
-                : Scale && k == 2                         ? width[r] > 0
-                : CopySign && k == 2                      ? IsFPWidth(width[r])
-                : extract && k > 1                        ? width[r] > 0
-                : (shift && k == 2) || (funnel && k == 3) ? width[r] > 0
-                                                          : width[r] == w))
+                : Compare             ? width[Reg] == firstWidth
+                : Select && Index == 1
+                    ? width[Reg] == 1 || (Count == 1 && MaskedFlags.count(Reg))
+                : Scale && Index == 2    ? width[Reg] > 0
+                : CopySign && Index == 2 ? IsFPWidth(width[Reg])
+                : extract && Index > 1   ? width[Reg] > 0
+                : (shift && Index == 2) || (funnel && Index == 3)
+                    ? width[Reg] > 0
+                    : width[Reg] == w))
             return fail("width or use");
-          auto &Value = values.at(r);
+          auto &Value = values.at(Reg);
           for (unsigned K = 0; K < Count; ++K)
             Arguments[K].push_back(N == 1 ? Value : arr(arr(Value)[1])[K]);
         }
-        UniformOp = Copy || ReadAny || Truncate || Extend || compare ||
+        UniformOp = Copy || ReadAny || Truncate || Extend || Compare ||
                     n.op == "G_SEXT_INREG" || binary.count(n.op);
         auto &args = Arguments.front();
         // Copies to SCC test for nonzero. Truncation is equivalent only
@@ -1837,7 +1850,7 @@ struct Scalar {
         if (n.op == "G_AND" && IsScalarWord(d) &&
             llvm::is_contained(args, Literal(32, 1)))
           MaskedFlags.insert(d);
-        if (select && firstWidth == 32)
+        if (Select && firstWidth == 32)
           args[0] = appendScalar(nodes, "G_TRUNC", A{1}, A{args[0]});
         if (Canon)
           Canonicalized.insert(d);
@@ -1878,7 +1891,7 @@ struct Scalar {
             return fail("bitfield range");
         }
         // SI's scalar boolean contents are ZeroOrOneBooleanContent.
-        if (compare && w == 32) {
+        if (Compare && w == 32) {
           auto Bit = appendScalar(nodes, op, A{1}, args);
           op = "G_ZEXT";
           args = A{std::move(Bit)};
@@ -2172,8 +2185,32 @@ V bindGMIR(const Pair &p, const O &analysis, O &Location, StringRef Profile,
   } else {
     s.choice |= AnyExt;
   }
+  // An unconstrained address can be matched before the volatile request.
+  // Keep the MMO space even when an anonymous MMO uses the default space.
+  // project() checks the pointer type and its single use independently.
+  auto PickedRead = [](const Graph &G) {
+    if (G.nodes.size() < 3 || G.nodes[0].op != "G_IMPLICIT_DEF" ||
+        G.nodes[1].op != "G_LOAD")
+      return false;
+    const auto &Pick = array(G.mi(0), "operands");
+    const auto &Args = array(G.mi(1), "operands");
+    const auto &Memory = array(G.mi(1), "memory");
+    if (Pick.size() != 1 || Args.size() != 2 || Memory.size() != 1 ||
+        !obj(Pick[0]).get("vreg") ||
+        obj(Pick[0]).getInteger("vreg") != obj(Args[1]).getInteger("vreg"))
+      return false;
+    const auto &Mem = obj(Memory[0]);
+    return num(Mem, "flags") ==
+               (MachineMemOperand::MOLoad | MachineMemOperand::MOVolatile) &&
+           field(Mem, "object") == V(nullptr) && str(Mem, "offset") == "0" &&
+           num(Mem, "addressSpace") <= 1;
+  };
+  bool ReadFP = !s.memory && OldLoads == 1 && NewLoads == 1 &&
+                PickedRead(old) && PickedRead(now) &&
+                field(old.mi(1), "memory") == field(now.mi(1), "memory");
   s.memory |= s.Reads;
-  if ((s.choice && s.memory) || (s.Division && (s.choice || s.memory)))
+  if ((s.choice && s.memory && !ReadFP) ||
+      (s.Division && (s.choice || s.memory)))
     return gap("mixed effects");
   if (Frexp && (s.memory || s.Wave || s.Group || s.Workitem || s.Division))
     return gap("unsupported frexp context");
@@ -2322,8 +2359,8 @@ V bindGMIR(const Pair &p, const O &analysis, O &Location, StringRef Profile,
   // Retain the final event and all of its inputs. No other instruction
   // may follow it or depend on unmodeled state from it.
   if (gpu && (OldLast.op == "S_NOP" || NewLast.op == "S_NOP")) {
-    if (s.memory || s.Wave || OldLast.op != "S_NOP" || NewLast.op != "S_NOP" ||
-        OldLast.shape != NewLast.shape)
+    if ((s.memory && !ReadFP) || s.Wave || OldLast.op != "S_NOP" ||
+        NewLast.op != "S_NOP" || OldLast.shape != NewLast.shape)
       return gap("different or unsupported implicit observation");
     s.NopExit = true;
   }
@@ -2335,8 +2372,10 @@ V bindGMIR(const Pair &p, const O &analysis, O &Location, StringRef Profile,
                       OldLast.op == "S_SETPC_B64_return";
   if (ReturnChoice)
     s.choice = s.FixChoices = s.PairedChoices = true;
-  auto FPCode = [](const Graph &G) {
-    return llvm::all_of(G.nodes, [](const Node &N) {
+  auto FPCode = [ReadFP](const Graph &G) {
+    return llvm::all_of(G.nodes, [ReadFP](const Node &N) {
+      if (ReadFP && N.op == "G_LOAD")
+        return true;
       return N.op == "COPY" || N.op == "G_FCONSTANT" || N.op == "G_CONSTANT" ||
              N.op == "G_BITCAST" || N.op == "G_TRUNC" || N.op == "G_ZEXT" ||
              N.op == "G_ANYEXT" || N.op == "G_XOR" || N.op == "G_AND" ||
@@ -2346,7 +2385,8 @@ V bindGMIR(const Pair &p, const O &analysis, O &Location, StringRef Profile,
              !fpArithmetic(N.op).empty() || isFPToInt(N.op) ||
              N.op == "G_SELECT" || N.op == "G_SEXT" || N.op == "G_SEXT_INREG" ||
              N.op == "G_LSHR" || N.op == "G_UNMERGE_VALUES" ||
-             N.op == "G_BUILD_VECTOR" || N.op == "S_ENDPGM";
+             N.op == "G_BUILD_VECTOR" || N.op == "S_ENDPGM" ||
+             N.op == "G_FCMP" || N.op == "S_NOP" || N.op == "G_IMPLICIT_DEF";
     });
   };
   auto HasCanon = [](const Graph &G) {
@@ -2356,12 +2396,15 @@ V bindGMIR(const Pair &p, const O &analysis, O &Location, StringRef Profile,
   auto HasFP = [](const Graph &G) {
     return llvm::any_of(G.nodes, [](const Node &N) {
       return N.op == "G_FPEXT" || N.op == "G_FPTRUNC" || N.op == "G_FMA" ||
-             isIntToFP(N.op) || isFPToInt(N.op) || !fpArithmetic(N.op).empty();
+             N.op == "G_FCMP" || isIntToFP(N.op) || isFPToInt(N.op) ||
+             !fpArithmetic(N.op).empty();
     });
   };
   bool HasOperation = HasFP(old) || HasFP(now);
   s.FPProgram = gpu && FPCode(old) && FPCode(now) &&
                 (HasOperation || HasCanon(old) || HasCanon(now));
+  if (ReadFP && !s.FPProgram)
+    return gap("unsupported volatile continuation");
   s.gpu = gpu;
   s.XLen = XLen;
   s.InsertReturn = XLen && s.choice && f.getString("features") == "+v" &&
@@ -2443,7 +2486,10 @@ V bindGMIR(const Pair &p, const O &analysis, O &Location, StringRef Profile,
       return gap("floating-point program limit");
     // The scalar projection validates the interface only. Keep every
     // floating-point site in the independently lowered choice programs.
-    A Programs{program(old, s.ports, left), program(now, s.ports, right)};
+    if (ReadFP && s.PacksLanes)
+      return gap("packed inputs after volatile read");
+    A Programs{program(old, s.ports, left, false, ReadFP),
+               program(now, s.ports, right, false, ReadFP)};
     for (const auto &P : Programs)
       if (array(obj(P), "insts").size() > 128)
         return gap("floating-point lane limit");
@@ -2459,6 +2505,14 @@ V bindGMIR(const Pair &p, const O &analysis, O &Location, StringRef Profile,
               {"widths", std::move(s.inputs)},
               {"exit", left},
               {"effects", std::move(Programs)}};
+    if (ReadFP) {
+      Binding["kind"] = "Memory";
+      Binding["profile"] = "amdgpu-fp-volatile/v1";
+      Binding["memory"] = O{{"model", "volatile-fp-choice"},
+                            {"address", "pick64"},
+                            {"pointerSpace", 1},
+                            {"transaction", array(old.mi(1), "memory")[0]}};
+    }
     if (s.PacksLanes)
       Binding["entryPolicy"] = "gmir-entry-v2";
     return Binding;

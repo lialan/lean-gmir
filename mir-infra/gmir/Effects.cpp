@@ -1681,7 +1681,10 @@ std::string effectSource(const O &b, bool negative) {
       memory && !FinalStore && (b.getObject("dag") || b.get("separateReads"));
   bool Fixed = b.get("fixExtensions") || b.get("fixChoices");
   bool FPControl = b.getString("profile") == "amdgpu-fp-cfg/v1";
-  bool Canon = FPControl ||
+  bool FPRead = b.getString("profile") == "amdgpu-fp-volatile/v1";
+  if (FPRead && negative)
+    return {};
+  bool Canon = FPControl || FPRead ||
                b.getString("profile") == "amdgpu-canonicalize/v1" ||
                b.getString("profile") == "amdgpu-fp-choice/v1";
   if (negative && (Context || (b.getObject("wave") && !Fixed)))

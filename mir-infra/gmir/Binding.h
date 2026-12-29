@@ -82,7 +82,7 @@ std::string scalarOp(const O &MI);
 std::string scalarOp(const Graph &, unsigned);
 V appendScalar(A &, StringRef, const A &, const A &);
 V program(const Graph &, const std::map<std::string, unsigned> &, StringRef,
-          bool Mixed = false);
+          bool Mixed = false, bool PickAddress = false);
 V splicePlan(A &, const O &, const A &);
 void refuteTuple(raw_ostream &, const O &, const O *);
 void emitBadReturn(raw_ostream &, const O *, StringRef);

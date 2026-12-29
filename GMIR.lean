@@ -110,6 +110,7 @@ import GMIR.ChoiceGhost
 import GMIR.Indexed
 import GMIR.FPCanonical
 import GMIR.FPCompare
+import GMIR.FPCompareCast
 import GMIR.FPFold
 import GMIR.FPArith
 import GMIR.FPArithRules
@@ -132,6 +133,7 @@ import GMIR.MemoryProgram
 import GMIR.MemoryProjection
 import GMIR.MemorySim
 import GMIR.MemoryReads
+import GMIR.PickedRead
 import GMIR.MemoryAlias
 import GMIR.MemoryMerge
 import GMIR.MemoryFlow

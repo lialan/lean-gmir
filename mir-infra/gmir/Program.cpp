@@ -6,7 +6,7 @@ namespace mir {
 // Do not read the expression DAG here. Lean checks that executing this code
 // returns the result of the DAG, via definitional equality on both sides.
 V program(const Graph &g, const std::map<std::string, unsigned> &entry,
-          StringRef exit, bool Mixed) {
+          StringRef Exit, bool Mixed, bool PickAddress) {
   constexpr unsigned first = 1 << 20;
   std::map<unsigned, unsigned> width, reg;
   std::map<unsigned, V> literals;
@@ -74,6 +74,12 @@ V program(const Graph &g, const std::map<std::string, unsigned> &entry,
     }
     auto &ops = array(mi, "operands");
     auto &d = obj(ops[0]);
+    // The volatile transaction consumes this choice before the FP block.
+    // The pointer has no other uses in the continuation.
+    if (PickAddress && !i) {
+      Addresses.emplace(num(d, "vreg"), "pick64");
+      continue;
+    }
     // Move accesses across nontrapping pure instructions only when all
     // operands come from entry registers. Record the exact store position
     // among the reads, even when their address registers differ.
@@ -414,6 +420,7 @@ V program(const Graph &g, const std::map<std::string, unsigned> &entry,
     }
     // The narrower type selects the format for a conversion. Equal
     // widths at an arithmetic site were checked by the binding.
+    bool Compare = g.nodes[i].op == "G_ICMP" || g.nodes[i].op == "G_FCMP";
     auto Append = [&](unsigned Width, unsigned Dst, StringRef Op, A Args) {
       A Inst{i, Width, Dst, Op.str(), std::move(Args)};
       if ((Op == "G_FPEXT" || Op == "G_FPTRUNC" || Op == "G_FMA" ||
@@ -445,7 +452,7 @@ V program(const Graph &g, const std::map<std::string, unsigned> &entry,
         auto Op = scalarOp(g, i);
         bool Build = Op == "G_BUILD_VECTOR" || Op == "G_BUILD_VECTOR_TRUNC";
         bool Splat = Op == "G_SPLAT_VECTOR";
-        unsigned Begin = Build ? 1 + K : g.nodes[i].op == "G_ICMP" ? 2 : 1;
+        unsigned Begin = Build ? 1 + K : Compare ? 2 : 1;
         unsigned End =
             Build ? Begin + 1 : ops.size() - (g.nodes[i].op == "G_SEXT_INREG");
         A Args;
@@ -465,7 +472,7 @@ V program(const Graph &g, const std::map<std::string, unsigned> &entry,
         // coins, so its witness is valid under either sharing convention.
         if (Op == "G_BUILD_VECTOR") {
           unsigned Loc = integer(arr(Args[0])[2]);
-          if (arr(insts[Loc])[3] == "G_IMPLICIT_DEF" &&
+          if (Loc < insts.size() && arr(insts[Loc])[3] == "G_IMPLICIT_DEF" &&
               !UsedPicks.insert(Loc).second) {
             insts.push_back(A{i, Shape.Width, Dst, "G_IMPLICIT_DEF", A{}});
             continue;
@@ -548,7 +555,7 @@ V program(const Graph &g, const std::map<std::string, unsigned> &entry,
       }
     }
     A args;
-    unsigned FirstArg = g.nodes[i].op == "G_ICMP" || Opcode == "G_ORC_B" ||
+    unsigned FirstArg = Compare || Opcode == "G_ORC_B" ||
                                 StringRef(Opcode).starts_with(FrexpPrefix)
                             ? 2
                             : 1;
@@ -561,7 +568,17 @@ V program(const Graph &g, const std::map<std::string, unsigned> &entry,
         args.push_back(A{"read", w, first + entry.at(str(Operand, "phys"))});
       else if (Operand.get("vreg")) {
         unsigned VReg = num(Operand, "vreg");
-        args.push_back(A{"read", width.at(VReg), reg.at(VReg)});
+        unsigned Loc = reg.at(VReg);
+        // Scalarization may reuse one undef in several comparisons.
+        // Let every use choose independently, just as each vector lane can.
+        if (g.nodes[i].op == "G_FCMP" && Loc < insts.size() &&
+            arr(insts[Loc])[3] == "G_IMPLICIT_DEF" &&
+            !UsedPicks.insert(Loc).second) {
+          Loc = insts.size();
+          insts.push_back(A{i, width.at(VReg), Loc, "G_IMPLICIT_DEF", A{}});
+          reg.at(Reg) = dst = insts.size();
+        }
+        args.push_back(A{"read", width.at(VReg), Loc});
       } else
         args.push_back(A{"lit", w, str(Operand, "bits")});
     }
@@ -588,7 +605,7 @@ V program(const Graph &g, const std::map<std::string, unsigned> &entry,
     }
     Append(w, dst, Opcode, std::move(args));
   }
-  if (exit == "memory") {
+  if (Exit == "memory") {
     require(observations.empty() && !insts.empty() &&
                 arr(insts.back())[3] == "G_STORE",
             "missing terminal store");
@@ -599,7 +616,7 @@ V program(const Graph &g, const std::map<std::string, unsigned> &entry,
       Result["loads"] = std::move(Loads);
     return Result;
   }
-  require(!observations.empty() && names == exit, "physical write mismatch");
+  require(!observations.empty() && names == Exit, "physical write mismatch");
   O result{{"insts", std::move(insts)},
            {"width", arr(observations[0])[0]},
            {"location", arr(observations[0])[1]},
@@ -800,6 +817,8 @@ void emitInstruction(raw_ostream &s, const A &mi) {
   } else if (isDivision(op))
     s << ".division " << (op.starts_with("G_S") ? "true" : "false") << " false "
       << (op.ends_with("REM") ? "true" : "false");
+  else if (op.starts_with("G_FCMP:"))
+    s << ".fcmp " << Imm;
   else if (op.starts_with("G_ICMP:"))
     s << ".cmp ." << op.drop_front(7);
   else if (auto Kind = countKind(op); !Kind.empty())

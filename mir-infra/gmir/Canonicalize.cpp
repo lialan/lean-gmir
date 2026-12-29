@@ -175,8 +175,12 @@ static std::map<unsigned, StringRef> literals(const A &Code) {
   std::map<unsigned, StringRef> Values;
   for (const auto &Step : Code) {
     const auto &MI = arr(Step);
-    const auto &Arg = arr(arr(MI[4])[0]);
     unsigned Dst = integer(MI[2]);
+    if (MI[3] == "G_IMPLICIT_DEF") {
+      Values.erase(Dst);
+      continue;
+    }
+    const auto &Arg = arr(arr(MI[4])[0]);
     if (Arg[0] == "lit")
       Values[Dst] = *Arg[2].getAsString();
     else if (MI[3] == "COPY" && Values.count(integer(Arg[2])))
@@ -229,9 +233,14 @@ static std::map<unsigned, unsigned> emitBlock(raw_ostream &OS, StringRef Name,
   for (auto [I, Value] : llvm::enumerate(array(P, "insts"))) {
     const auto &MI = arr(Value);
     unsigned Width = integer(MI[1]), Dst = integer(MI[2]);
-    const auto &Arg = arr(arr(MI[4])[0]);
     if (I)
       OS << ",\n";
+    if (MI[3] == "G_IMPLICIT_DEF") {
+      OS << ".base (.pick " << Width << " " << Dst << ")";
+      Sites[Dst] = I;
+      continue;
+    }
+    const auto &Arg = arr(arr(MI[4])[0]);
     auto Op = MI[3].getAsString()->split('!').first;
     if (isIntToFP(Op) || isFPToInt(Op)) {
       emitConversion(OS, MI);
@@ -306,13 +315,14 @@ void emitCanonicalization(raw_ostream &OS, const O &Binding, bool Negative) {
     }
     OS << "]⟩\n";
   }
-  bool FromInt = false, ToInt = false, Trunc = false;
+  bool FromInt = false, ToInt = false, Trunc = false, Compare = false;
   for (const auto *Code : {&Source, &Target})
     for (const auto &Step : *Code) {
       auto Op = arr(Step)[3].getAsString()->split('!').first;
       FromInt |= isIntToFP(Op);
       ToInt |= isFPToInt(Op);
       Trunc |= Op == "G_FPTRUNC";
+      Compare |= Op.starts_with("G_FCMP:");
     }
   if (Negative) {
     // A signaling NaN distinguishes a raw copy from every quiet result.
@@ -347,10 +357,12 @@ void emitCanonicalization(raw_ostream &OS, const O &Binding, bool Negative) {
       OS << (isCast(arr(Step)) ? Casts++ % 2 : 0);
     }
     OS << "]]\n";
-    if (FromInt || ToInt || Trunc) {
+    if (FromInt || ToInt || Trunc || Compare) {
       // Probe the first inexact integer for each precision, the neighbors
       // of rounding midpoints and values outside the destination range.
       OS << "def probes : List Nat := [";
+      if (Compare)
+        OS << "0, 0x8000000000000000, 0x80000000, 0x8000, ";
       if (FromInt)
         OS << "0xffffffffffffffff, 257, 2049, 16777217, 9007199254740993, "
               "0x1010001, 0x80000080, ";
@@ -382,12 +394,12 @@ def regs := (entries :: probes.map fun x => entries.map fun (w, r, _) =>
   }
   std::vector<std::string> Coins(Source.size(), "0");
   auto Match = [&](unsigned I, unsigned J) {
-    Coins[I] = "ns[" + std::to_string(J) + "]?.getD 0";
+    Coins[I] = J ? "ns[" + std::to_string(J) + "]?.getD 0" : "ns.head?.getD 0";
   };
   // A binary consumer may hide the correspondence from the output map.
   // Multiple old sites can use the same target choice after CSE.
-  for (StringRef Op : {"G_FPEXT", "G_FPTRUNC", "G_ANYEXT", "G_FMA", "G_FADD",
-                       "G_FSUB", "G_FMUL", "G_FDIV"}) {
+  for (StringRef Op : {"G_FPEXT", "G_FPTRUNC", "G_ANYEXT", "G_IMPLICIT_DEF",
+                       "G_FMA", "G_FADD", "G_FSUB", "G_FMUL", "G_FDIV"}) {
     SmallVector<unsigned> Sites;
     for (auto [I, Step] : llvm::enumerate(Target))
       if (arr(Step)[3] == Op)
@@ -410,9 +422,11 @@ def regs := (entries :: probes.map fun x => entries.map fun (w, r, _) =>
       continue;
     }
     const auto &MI = arr(Source[I]);
+    if (!isCast(MI))
+      continue;
     const auto &Arg = arr(arr(MI[4])[0]);
     unsigned R = integer(Arg[2]);
-    if (!isCast(MI) || !Inputs.count(R) || !Outputs.count(Loc))
+    if (!Inputs.count(R) || !Outputs.count(Loc))
       continue;
     // Test preferred, quieted and unchanged NaNs with either sign.
     // Target-specific extra payloads cannot justify a fold for every FPEnv.
@@ -422,6 +436,14 @@ def regs := (entries :: probes.map fun x => entries.map fun (w, r, _) =>
             << formatName(MI, integer(Arg[1])) << " ."
             << formatName(MI, integer(MI[1])) << ").fixed 0x" << Inputs.at(R)
             << " k == some 0x" << Outputs.at(Loc) << ")).getD 0";
+  }
+  if (Old.get("loads")) {
+    for (auto [Side, Program] : llvm::enumerate(Programs)) {
+      const auto &Read = arr(array(obj(Program), "loads")[0]);
+      OS << "def " << (Side ? "after" : "before") << "Read : PickedRead := ⟨1,"
+         << Read[6] << "," << *Read[5].getAsString() << "," << Read[3] << ","
+         << Read[4] << "," << Read[2] << "⟩\n";
+    }
   }
   std::string Facts;
   if (Defined) {
@@ -437,8 +459,13 @@ def regs := (entries :: probes.map fun x => entries.map fun (w, r, _) =>
     }
     Facts += ", Pieces.eval_more, Pieces.eval_last";
   } else {
-    OS << R"(theorem programVerified : beforeP.Refines afterP := by
-  unfold beforeP afterP
+    if (Old.get("loads"))
+      OS << R"(theorem programVerified : beforeRead.Refines afterRead beforeP afterP := by
+  apply PickedRead.same
+)";
+    else
+      OS << "theorem programVerified : beforeP.Refines afterP := by\n";
+    OS << R"(  unfold beforeP afterP
   apply refines_of_entry
   intro env s ns
 )";
@@ -540,7 +567,14 @@ def regs := (entries :: probes.map fun x => entries.map fun (w, r, _) =>
     first
     | exact Refines.refl _
     | exact refines_iff.mpr (.inl rfl)
-    | have viaHalf := @FPConvert.integer_half
+)";
+  if (Compare)
+    OS << R"(    | have promoted := @FPConvert.compare_half
+      simp only [FPFormat.half, FPFormat.single] at promoted
+      simp only [promoted, FPConvert.unpack_low, FPConvert.unpack_high]
+      exact Refines.refl _
+)";
+  OS << R"(    | have viaHalf := @FPConvert.integer_half
       simp only [FPFormat.half, FPFormat.single] at viaHalf
       simp (disch := decide) only [FPConvert.mask_integer, convertExtended, convertZeroExtended, viaHalf]
       exact Refines.refl _
