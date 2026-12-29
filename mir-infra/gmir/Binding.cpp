@@ -113,6 +113,9 @@ struct Scalar {
   bool FixChoices = false, PairedChoices = false;
   bool NopExit = false;
   A CoinWidths, PickWidths, NumberChoices;
+  bool TrackFreezes = false;
+  A SourceFreezes;
+  std::map<unsigned, V> FrozenOperands;
   unsigned WidePick = 0;
   bool Reads = false, FinalStore = false, OneSidedRead = false;
   bool Mixed = false;
@@ -836,7 +839,7 @@ struct Scalar {
         }
         // Only the intermediate target uses the unfrozen operand. The
         // original stream retains the site for ChoicesSim.insertFreezes.
-        if (FixChoices && n.op == "G_FREEZE") {
+        if (FixChoices && !TrackFreezes && n.op == "G_FREEZE") {
           values.emplace(d, values.at(num(obj(a[1]), "vreg")));
           source.push_back(A{i, d, values.at(d)});
           continue;
@@ -874,6 +877,19 @@ struct Scalar {
             }
             auto &Input = values.at(num(obj(a[1]), "vreg"));
             auto &Arg = Count == 1 ? Input : arr(arr(Input)[1])[K];
+            if (n.op == "G_FREEZE") {
+              if (old) {
+                if (arr(Arg)[0] != "in" ||
+                    integer(arr(Arg)[1]) >= inputs.size())
+                  return fail("expected a frozen input lane");
+                Coin = A{"in", inputs.size() + SourceFreezes.size(), W};
+                SourceFreezes.push_back(Arg);
+              } else {
+                FrozenOperands.emplace(integer(arr(Coin)[1]), Arg);
+              }
+              Lanes.push_back(std::move(Coin));
+              continue;
+            }
             auto Result = appendScalar(
                 nodes, old && SignWitness ? "G_SEXT" : "G_ZEXT", A{W}, A{Arg});
             if (Coined) {
@@ -2354,6 +2370,14 @@ V bindGMIR(const Pair &p, const O &analysis, O &Location, StringRef Profile,
             return N.op == "G_IMPLICIT_DEF";
           });
     }
+    // A packed shuffle reads multiple lanes even when only one reaches
+    // the result. Keep all target coins, including interleaved picks.
+    s.TrackFreezes = Vector && HasFreeze(now) && !Before &&
+                     llvm::any_of(old.nodes, [](const Node &N) {
+                       return N.op == "G_SHUFFLE_VECTOR";
+                     });
+    if (s.TrackFreezes)
+      s.FixChoices = s.PairedChoices = true;
     if (OldLast.op == "S_SETPC_B64_return" ||
         NewLast.op == "S_SETPC_B64_return")
       s.FixChoices = false;
@@ -2681,7 +2705,30 @@ V bindGMIR(const Pair &p, const O &analysis, O &Location, StringRef Profile,
         Widths.push_back(W);
       for (unsigned Slot = 0; Slot < x.size(); ++Slot)
         Roots.push_back(A{x[Slot], y[Slot]});
-      auto Dag = Canonical{s.nodes}.dag(Widths, Roots);
+      if (Widths.size() > (s.PairedChoices ? 32 : 16) || x.size() > 64)
+        return gap(s.FixChoices ? "choice rule budget" : "memory rule budget");
+      // Each source freeze chooses one matching target coin for all uses.
+      // Target instruction order can differ from source order.
+      std::map<unsigned, V> Witnesses;
+      A Sites;
+      for (const auto &Arg : s.SourceFreezes) {
+        auto It = llvm::find_if(s.FrozenOperands, [&](const auto &Site) {
+          return Site.second == Arg;
+        });
+        if (It == s.FrozenOperands.end())
+          return gap("unmatched source freeze");
+        unsigned Mask = 1u << std::distance(s.FrozenOperands.begin(), It);
+        Sites.push_back(A{It->first, Mask, Arg});
+        Witnesses.emplace(s.inputs.size() + Witnesses.size(),
+                          A{"in", It->first, Widths[It->first]});
+      }
+      if (!Sites.empty())
+        (*binding.getAsObject())["sourceFreezes"] = std::move(Sites);
+      Canonical Encoder{s.nodes};
+      auto Dag = Encoder.dag(Widths, Roots, s.FrozenOperands, Witnesses);
+      if (!Encoder.FreezeMasks.empty())
+        (*binding.getAsObject())["freezeMasks"] =
+            std::move(Encoder.FreezeMasks);
       // A read-modify-write can depend on both pairs of address words
       // plus the loaded value. Keep the poison case split bounded.
       unsigned Limit = s.Reads && s.FinalStore ? 5 : 4;
@@ -2708,8 +2755,7 @@ V bindGMIR(const Pair &p, const O &analysis, O &Location, StringRef Profile,
             return Cone.nodes.size() <= NodeLimit;
           }))
         NodeLimit = 256;
-      if (Widths.size() > (s.PairedChoices ? 32 : 16) || x.size() > 64 ||
-          Nodes.size() > NodeLimit || referencedInputs(obj(Dag)).size() > Limit)
+      if (Nodes.size() > NodeLimit || referencedInputs(obj(Dag)).size() > Limit)
         return gap(s.FixChoices ? "choice rule budget" : "memory rule budget");
       (*binding.getAsObject())["dag"] = std::move(Dag);
       if (s.FinalStore || s.Mixed || s.Vector || s.FixChoices || s.LoadChoice ||

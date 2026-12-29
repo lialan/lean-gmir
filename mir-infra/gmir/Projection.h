@@ -8,58 +8,89 @@ struct Canonical {
   A nodes;
   std::map<std::string, unsigned> keys;
   std::map<unsigned, V> seen;
+  A FreezeMasks;
   // Explicit postorder stack keeps long single-use chains off the C++
   // call stack. Arguments are still interned left-to-right.
-  V visit(const V &v) {
-    if (arr(v)[0] != "n")
-      return v;
+  V visit(const V &Root, const std::map<unsigned, V> &Inputs = {}) {
+    auto Leaf = [&](const V &Ref) -> V {
+      if (!Inputs.empty() && arr(Ref)[0] == "in") {
+        auto It = Inputs.find(integer(arr(Ref)[1]));
+        if (It != Inputs.end())
+          return It->second;
+      }
+      return Ref;
+    };
+    if (arr(Root)[0] != "n")
+      return Leaf(Root);
     auto id = [](const V &x) { return integer(arr(x)[1]); };
     auto canonical = [&](const V &x) -> V {
       if (arr(x)[0] != "n")
-        return x;
+        return Leaf(x);
       return A{"n", arr(seen.at(id(x)))[1], arr(x)[2]};
     };
-    std::vector<std::pair<unsigned, unsigned>> todo{{id(v), 0}};
-    while (!todo.empty()) {
-      auto i = todo.back().first;
-      if (seen.count(i)) {
-        todo.pop_back();
+    std::vector<std::pair<unsigned, unsigned>> Worklist{{id(Root), 0}};
+    while (!Worklist.empty()) {
+      auto Index = Worklist.back().first;
+      if (seen.count(Index)) {
+        Worklist.pop_back();
         continue;
       }
-      require(i < raw.size() && todo.size() <= raw.size(), "malformed DAG");
-      auto &node = arr(raw[i]);
-      auto &args = arr(node[2]);
-      auto &k = todo.back().second;
-      if (k < args.size()) {
-        auto &a = args[k++];
-        if (arr(a)[0] == "n" && !seen.count(id(a)))
-          todo.emplace_back(id(a), 0);
+      require(Index < raw.size() && Worklist.size() <= raw.size(),
+              "malformed DAG");
+      auto &Node = arr(raw[Index]);
+      auto &Args = arr(Node[2]);
+      auto &Next = Worklist.back().second;
+      if (Next < Args.size()) {
+        auto &Arg = Args[Next++];
+        if (arr(Arg)[0] == "n" && !seen.count(id(Arg)))
+          Worklist.emplace_back(id(Arg), 0);
         continue;
       }
-      A converted;
-      for (auto &a : args)
-        converted.push_back(canonical(a));
-      V n = A{node[0], node[1], std::move(converted)};
-      auto [where, fresh] = keys.emplace(bytes(n), nodes.size());
-      if (fresh)
-        nodes.push_back(std::move(n));
-      seen.emplace(i, A{"n", where->second, 0});
-      todo.pop_back();
+      A Converted;
+      for (auto &Arg : Args)
+        Converted.push_back(canonical(Arg));
+      V Entry = A{Node[0], Node[1], std::move(Converted)};
+      auto [Pos, Fresh] = keys.emplace(bytes(Entry), nodes.size());
+      if (Fresh)
+        nodes.push_back(std::move(Entry));
+      seen.emplace(Index, A{"n", Pos->second, 0});
+      Worklist.pop_back();
     }
-    return canonical(v);
+    return canonical(Root);
   }
-  V dag(const A &inputs, const A &roots) {
-    A outputs;
-    for (auto &v : roots) {
-      auto &pair = arr(v);
-      auto a = visit(pair[0]);
-      auto b = visit(pair[1]);
-      outputs.push_back(A{a, b});
+  V dag(const A &Inputs, const A &Roots,
+        const std::map<unsigned, V> &Frozen = {},
+        const std::map<unsigned, V> &Witnesses = {}) {
+    A Outputs;
+    for (const auto &Root : Roots) {
+      const auto &Pair = arr(Root);
+      auto Source = visit(Pair[0], Witnesses);
+      // Lean numbers tracks by freeze order, skipping all other choices.
+      // Use only freezes of the source lane observed by this output.
+      std::map<unsigned, V> Follow;
+      if (!Frozen.empty()) {
+        unsigned Mask = 0, I = 0;
+        for (const auto &[Coin, Operand] : Frozen) {
+          if (arr(Pair[0])[0] == "in" && Operand == Pair[0]) {
+            Mask |= 1u << I;
+            Follow.emplace(Coin, Operand);
+          }
+          ++I;
+        }
+        FreezeMasks.push_back(Mask);
+      }
+      // Only structural interning is independent of the substitutions.
+      if (!Follow.empty() || !Witnesses.empty())
+        seen.clear();
+      auto Target = visit(Pair[1], Follow);
+      if (!Follow.empty() || !Witnesses.empty())
+        seen.clear();
+      Outputs.push_back(A{Source, Target});
     }
     return O{{"guard", A{"true"}},
-             {"inputs", A(inputs)},
+             {"inputs", A(Inputs)},
              {"nodes", std::move(nodes)},
-             {"outputs", std::move(outputs)}};
+             {"outputs", std::move(Outputs)}};
   }
 };
 A projectRegions(const Graph &old, const Graph &now, const O &plan,

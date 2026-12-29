@@ -68,7 +68,7 @@ bool emitWordProof(raw_ostream &S, const O &Dag, const A &Target) {
   if (merge) {
     auto Original = masks;
     for (const auto &Node : array(Dag, "nodes")) {
-      if (arr(Node)[0] != "G_TRUNC")
+      if (arr(Node)[0] != "G_TRUNC" && arr(Node)[0] != "G_UNMERGE_VALUES")
         continue;
       unsigned W = integer(arr(arr(Node)[1])[0]);
       for (const auto &[Width, Bits] : Original)

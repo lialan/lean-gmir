@@ -350,7 +350,9 @@ def before := (fixAll beforeSites fixes).get (by decide +kernel)
 // Lean reconstructs both obligations from the original instruction streams.
 static void emitChoicePlan(raw_ostream &S, const O &Binding, unsigned Kill) {
   const auto &Old = obj(array(Binding, "effects")[0]);
-  bool Freeze = Binding.getString("fixChoices") == "freeze";
+  const auto *Masks = Binding.getArray("freezeMasks");
+  const auto *SourceFreezes = Binding.getArray("sourceFreezes");
+  bool Freeze = !Masks && Binding.getString("fixChoices") == "freeze";
   auto Sites =
       Freeze ? SmallVector<ReturnedExtension>() : returnedExtensions(Old);
   const auto &Dag = object(Binding, "dag");
@@ -359,8 +361,8 @@ static void emitChoicePlan(raw_ostream &S, const O &Binding, unsigned Kill) {
   const auto &Widths = array(Binding, "widths");
   A Nodes(array(Dag, "nodes")), Claims;
   bool Picks = Binding.getString("fixChoices") == "paired";
-  bool Paired =
-      Freeze || Picks || Binding.getString("fixExtensions") == "paired";
+  bool Paired = Masks || Freeze || Picks ||
+                Binding.getString("fixExtensions") == "paired";
   if (Paired) {
     const auto &New = obj(array(Binding, "effects")[1]);
     if (Freeze) {
@@ -375,6 +377,8 @@ static void emitChoicePlan(raw_ostream &S, const O &Binding, unsigned Kill) {
       const auto &MI = arr(Item);
       if (MI[3] == "G_ANYEXT")
         S << "  | .anyext _ _ " << MI[2] << " _";
+      else if (Masks && MI[3] == "G_FREEZE")
+        S << "  | .freeze _ " << MI[2] << " _";
       else if (MI[3] == "G_IMPLICIT_DEF")
         S << "  | .pick _ " << MI[2];
       else
@@ -411,10 +415,25 @@ static void emitChoicePlan(raw_ostream &S, const O &Binding, unsigned Kill) {
   }
   // planRule orders obligations by source instruction. A pick before
   // a returned extension must establish definedness before the low bits.
-  unsigned Pick = Widths.size();
+  unsigned Pick = Widths.size(), Frozen = 0;
+  std::string FreezePlan;
+  raw_string_ostream PlanText(FreezePlan);
   for (const auto &Item : array(Old, "insts")) {
     const auto &MI = arr(Item);
-    if ((Picks || !Paired) && MI[3] == "G_IMPLICIT_DEF") {
+    if (SourceFreezes && MI[3] == "G_FREEZE") {
+      // Planned.freeze needs both a defined witness and refinement of
+      // the original operand under the matching target freeze track.
+      const auto &Site = arr((*SourceFreezes)[Frozen++]);
+      unsigned Index = integer(Site[0]), W = integer(MI[1]);
+      V Zero = A{"lit", W, std::string((W + 3) / 4, '0')};
+      V Witness = A{"in", Index, W};
+      auto Masked = appendScalar(Nodes, "G_AND", A{W}, A{Witness, Zero});
+      Claims.push_back(A{Zero, std::move(Masked)});
+      Claims.push_back(A{Site[2], Site[2]});
+      PlanText << "  | .freeze w " << MI[2] << " r => some (.freeze w " << MI[2]
+               << " r (.input " << first + 512 + Index - Widths.size() << ") "
+               << Site[1] << ")\n";
+    } else if ((Picks || !Paired) && MI[3] == "G_IMPLICIT_DEF") {
       unsigned W = integer(MI[1]);
       V Zero = A{"lit", W, std::string((W + 3) / 4, '0')};
       V Witness = Zero;
@@ -464,12 +483,20 @@ static void emitChoicePlan(raw_ostream &S, const O &Binding, unsigned Kill) {
   S << "def post : Rel := {kill := 2^" << Kill << " - 1}\n";
   // Internal extensions need no target word as a witness. Specialize
   // the source and keep every target choice universally quantified.
-  if (Freeze || (Paired && !Picks && Sites.empty())) {
+  auto EmitOutputs = [&] {
+    if (Masks)
+      S << "def outs := List.zipWith (fun m p => (m, false, p.1, p.2, p.2)) "
+        << V(A(*Masks)) << " obs\n";
+    else
+      S << "def outs := obs.map fun p => (0, false, p.1, p.2, p.2)\n";
+    S << "theorem link : planRule planned target ins [] [] outs = rewrite := "
+         "rfl\n";
+  };
+  if (Freeze || (Paired && !Picks && Sites.empty() && !SourceFreezes)) {
     emitSourceFixes(S, Binding);
-    S << R"(def planned := before.map Planned.det
-def outs := obs.map fun p => (0, false, p.1, p.2, p.2)
-theorem link : planRule planned target ins [] [] outs = rewrite := rfl
-theorem body : ChoicesSim {} beforeSites )"
+    S << "def planned := before.map Planned.det\n";
+    EmitOutputs();
+    S << "theorem body : ChoicesSim {} beforeSites "
       << (Freeze ? "middle" : "afterSites") << R"( post :=
   ChoicesSim.fixSource (fs:=fixes) (A':=before) (by rfl)
     (ChoicesSim.planned (ps:=planned) (bs:=target) (ins:=ins) (ca:=[]) (cb:=[]) (outs:=outs)
@@ -490,7 +517,7 @@ theorem programVerified : beforeP.Refines afterP := intermediate.trans frozen
 )";
     return;
   }
-  S << "def plan : ChoiceInst → Option Planned\n";
+  S << "def plan : ChoiceInst → Option Planned\n" << FreezePlan;
   for (const auto &Site : Sites) {
     S << "  | .anyext v w " << (*Site.Site)[2] << " r => some (.anyext v w "
       << (*Site.Site)[2] << " r ";
@@ -523,9 +550,9 @@ theorem programVerified : beforeP.Refines afterP := intermediate.trans frozen
   S << R"(  | .det i => some (.det i)
   | _ => none
 def planned := (beforeSites.mapM plan).get (by decide +kernel)
-def outs := obs.map fun p => (0, false, p.1, p.2, p.2)
-theorem link : planRule planned target ins [] [] outs = rewrite := rfl
-theorem body : ChoicesSim {} beforeSites )"
+)";
+  EmitOutputs();
+  S << "theorem body : ChoicesSim {} beforeSites "
     << (Paired ? "afterSites" : "(after.map ChoiceInst.det)") << R"( post :=
   ChoicesSim.planned (ps:=planned) (bs:=target) (ins:=ins) (ca:=[]) (cb:=[]) (outs:=outs)
     (link ▸ verified) (by decide +kernel)
@@ -638,8 +665,13 @@ def regs := ((List.range entries.length).findSome? fun i =>
     } else {
       // Equal inputs can hide a swapped operand. Try zero first, then set
       // one register at a time. Recheck the chosen execution in the kernel.
-      S << R"(def regs := (entries :: entries.map fun (_, r, _) =>
-    entries.map fun (w, i, _) => (w, i, if i = r then 1 else 0)).find? (fun xs =>
+      S << R"(def probes := entries :: entries.map fun (_, r, _) =>
+    entries.map fun (w, i, _) => (w, i, if i = r then 1 else 0)
+def regs := (probes)";
+      // A missed freeze is visible only when a sibling lane is poison.
+      if (Binding.get("freezeMasks"))
+        S << " ++ (List.range entries.length).map entries.eraseIdx";
+      S << R"().find? (fun xs =>
       beforeP.refutes afterP (entryRegs xs) 1 coins) |>.getD entries
 )";
     }
