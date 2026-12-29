@@ -568,10 +568,11 @@ V program(const Graph &g, const std::map<std::string, unsigned> &entry,
       else if (Operand.get("vreg")) {
         unsigned VReg = num(Operand, "vreg");
         unsigned Loc = reg.at(VReg);
-        // Scalarization may reuse one undef in several comparisons.
+        // Scalarization may reuse one undef in several lane operations.
         // Let every use choose independently, just as each vector lane can.
-        if (g.nodes[i].op == "G_FCMP" && Loc < insts.size() &&
-            arr(insts[Loc])[3] == "G_IMPLICIT_DEF" &&
+        if ((g.nodes[i].op == "G_FCMP" || g.nodes[i].op == "G_FPEXT" ||
+             g.nodes[i].op == "G_FPTRUNC") &&
+            Loc < insts.size() && arr(insts[Loc])[3] == "G_IMPLICIT_DEF" &&
             !UsedPicks.insert(Loc).second) {
           Loc = insts.size();
           insts.push_back(A{i, width.at(VReg), Loc, "G_IMPLICIT_DEF", A{}});

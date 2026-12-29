@@ -766,8 +766,11 @@ struct Scalar {
             for (const auto &Arg : array(g.mi(K), "operands"))
               if (obj(Arg).getInteger("vreg") == d && !flag(obj(Arg), "def")) {
                 ++Uses;
-                IndependentLanes &= g.nodes[K].op == "G_BUILD_VECTOR" ||
-                                    (FPProgram && g.nodes[K].op == "G_FCMP");
+                IndependentLanes &=
+                    g.nodes[K].op == "G_BUILD_VECTOR" ||
+                    (FPProgram &&
+                     (g.nodes[K].op == "G_FCMP" || g.nodes[K].op == "G_FPEXT" ||
+                      g.nodes[K].op == "G_FPTRUNC"));
               }
           if (!Uses || (Uses > 1 && !IndependentLanes))
             return fail("choice use count");
@@ -1807,6 +1810,9 @@ struct Scalar {
             return fail("requires floating value and integer exponent");
           // Class tests distinguish IEEE half from bfloat16. Width alone
           // cannot establish the exponent layout of a sign operand.
+          if (Arithmetic && StringRef(op).ends_with("!nnan") &&
+              (!IEEERegisters.count(Reg) || !IEEERegisters.count(d)))
+            return fail("requires IEEE floating LLT");
           if ((Cast || FMA) &&
               (!FPType(Reg) || !preservesIEEE(f, width.at(Reg))))
             return fail(
@@ -1841,6 +1847,12 @@ struct Scalar {
                     ? width[Reg] > 0
                     : width[Reg] == w))
             return fail("width or use");
+          if (RepeatedPicks.count(Reg) && !UsedPicks.insert(Reg).second) {
+            Arguments.front().push_back(
+                A{"in", inputs.size() + CoinWidths.size(), width.at(Reg)});
+            CoinWidths.push_back(width.at(Reg));
+            continue;
+          }
           auto &Value = values.at(Reg);
           for (unsigned K = 0; K < Count; ++K)
             Arguments[K].push_back(N == 1 ? Value : arr(arr(Value)[1])[K]);

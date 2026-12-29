@@ -141,4 +141,54 @@ theorem unpack_high (x y : BitVec 16) :
   simp [hi]
   grind
 
+set_option exponentiation.threshold 1100 in
+private theorem via_single {x : BitVec 16} (hx : nan x = false) :
+    resize 64 (resize 32 x) = resize 64 x := by
+  obtain ⟨hn, sign, infEq⟩ := wide_number hx
+  by_cases fin : magnitude x < infinity 16
+  · obtain ⟨fin', _, unitsEq⟩ := wide_finite fin
+    obtain ⟨fit, lt⟩ := widen_fits (v := 64) (b := 41) (d := 1050) fin (by decide)
+      (by decide +kernel) (by decide +kernel)
+    obtain ⟨fit', lt'⟩ := widen_fits (v := 64) (b := 278) (d := 925) fin' (by decide)
+      (by decide +kernel) (by decide +kernel)
+    rw [resize_fits (by decide +kernel) fin fit lt, resize_fits (by decide +kernel) fin' fit' lt',
+      sign, unitsEq, Nat.mul_assoc, ← Nat.pow_add]
+  · have eq : magnitude x = infinity 16 := by rw [nan_iff] at hx; simp at hx; omega
+    have i : inf (resize 32 x) = true := by simp [inf, infEq.mpr eq]
+    rw [resize, hn, i, sign]
+    simp [resize, hx, inf, eq]
+
+private theorem number_mask {w : Nat} (x : BitVec w) :
+    classify 1020 (.val x) = .val (BitVec.ofBool (!nan x)) := by
+  simp only [classify, nan, classBit]
+  repeat' first | rfl | split
+
+/-- With nnan on the source and the first extension, the intermediate
+    format is exact and no NaN payload choice is observable. -/
+theorem extend_half_nnan (env : FPEnv) (n m k : Nat) (a : Value 16) :
+    let y := siteValue 32 (castRun env .half .single) m a
+    let z := siteValue 64 (castRun env .half .double) n a
+    requireBit (classify 1020 a) (requireBit (classify 1020 z) z) =
+      siteValue 64 (castRun env .single .double) k
+        (requireBit (classify 1020 a) (requireBit (classify 1020 y) y)) := by
+  cases a with
+  | poison => rfl
+  | val x =>
+    dsimp only
+    rw [number_mask]
+    cases hx : nan x
+    · have h := hx
+      rw [nan_half] at h
+      have hs := (wide_number hx).1
+      have ht := hs
+      rw [nan_single] at ht
+      have hy : siteValue 32 (castRun env .half .single) m (.val x) = .val (resize 32 x) :=
+        congrArg Value.val (promote_num env m hx)
+      rw [hy, siteValue, castRun_value h, half_double]
+      simp only [BitVec.ofNat_toNat, BitVec.setWidth_eq, number_mask, hs, (back_16_64 hx).2]
+      change Value.val (resize 64 x) = siteValue 64 (castRun env .single .double) k (.val (resize 32 x))
+      rw [siteValue, castRun_value ht, single_double]
+      simp [via_single hx]
+    · rfl
+
 end GMIR.FPConvert

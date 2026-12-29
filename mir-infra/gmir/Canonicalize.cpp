@@ -223,14 +223,35 @@ static void emitConversion(raw_ostream &OS, const A &MI) {
   OS << "⟩)";
 }
 
+// Expand value promises before matching choice indices. A non-NaN pair
+// can still produce a NaN (for instance, infinity times zero). Check the
+// actual result of the site as well as its operands, separately per lane.
+static A expandFlags(const O &P) {
+  A Code;
+  for (const auto &Step : array(P, "insts")) {
+    const auto &MI = arr(Step);
+    auto [Op, Flags] = MI[3].getAsString()->split('!');
+    if (Flags != "nnan" ||
+        (Op != "G_FPEXT" && Op != "G_FPTRUNC" && fpArithmetic(Op).empty())) {
+      Code.push_back(Step);
+      continue;
+    }
+    Code.push_back(A{MI[0], MI[1], MI[2], Op.str(), MI[4]});
+    A Reads = arr(MI[4]);
+    Reads.push_back(A{"read", MI[1], MI[2]});
+    Code.push_back(A{MI[0], MI[1], MI[2], "guard", std::move(Reads)});
+  }
+  return Code;
+}
+
 // Track the last choice reaching each output through unary operations.
 // This map only proposes witnesses. Lean executes the full instructions,
 // including earlier choices and all intermediate register writes.
 static std::map<unsigned, unsigned> emitBlock(raw_ostream &OS, StringRef Name,
-                                              const O &P) {
+                                              const O &P, const A &Code) {
   std::map<unsigned, unsigned> Sites;
   OS << "def " << Name << "A : List FPInst := [";
-  for (auto [I, Value] : llvm::enumerate(array(P, "insts"))) {
+  for (auto [I, Value] : llvm::enumerate(Code)) {
     const auto &MI = arr(Value);
     unsigned Width = integer(MI[1]), Dst = integer(MI[2]);
     if (I)
@@ -242,7 +263,13 @@ static std::map<unsigned, unsigned> emitBlock(raw_ostream &OS, StringRef Name,
     }
     const auto &Arg = arr(arr(MI[4])[0]);
     auto Op = MI[3].getAsString()->split('!').first;
-    if (isIntToFP(Op) || isFPToInt(Op)) {
+    if (Op == "guard") {
+      OS << ".base (.det ⟨" << Width << "," << Dst << ",";
+      for (const auto &Read : arr(MI[4]))
+        OS << ".requireBit (.fpClass 1020 (.input (n:=" << arr(Read)[1] << ") "
+           << arr(Read)[2] << ")) (";
+      OS << ".input " << Dst << std::string(arr(MI[4]).size(), ')') << "⟩)";
+    } else if (isIntToFP(Op) || isFPToInt(Op)) {
       emitConversion(OS, MI);
       Sites.erase(Dst);
     } else if (isCast(MI) || MI[3] == "G_FCANONICALIZE") {
@@ -299,11 +326,11 @@ static std::map<unsigned, unsigned> emitBlock(raw_ostream &OS, StringRef Name,
 void emitCanonicalization(raw_ostream &OS, const O &Binding, bool Negative) {
   const auto &Programs = array(Binding, "effects");
   const auto &Old = obj(Programs[0]);
-  auto Before = emitBlock(OS, "before", Old);
   const auto &New = obj(Programs[1]);
-  auto After = emitBlock(OS, "after", New);
-  const auto &Source = array(Old, "insts");
-  const auto &Target = array(New, "insts");
+  const auto Source = expandFlags(Old);
+  const auto Target = expandFlags(New);
+  auto Before = emitBlock(OS, "before", Old, Source);
+  auto After = emitBlock(OS, "after", New, Target);
   const auto &Widths = array(Binding, "widths");
   bool Defined = Binding.getString("entryPolicy") == "gmir-entry-v2";
   if (Defined) {
@@ -316,9 +343,11 @@ void emitCanonicalization(raw_ostream &OS, const O &Binding, bool Negative) {
     OS << "]⟩\n";
   }
   bool FromInt = false, ToInt = false, Trunc = false, Compare = false;
+  bool Guarded = false;
   for (const auto *Code : {&Source, &Target})
     for (const auto &Step : *Code) {
       auto Op = arr(Step)[3].getAsString()->split('!').first;
+      Guarded |= Op == "guard";
       FromInt |= isIntToFP(Op);
       ToInt |= isFPToInt(Op);
       Trunc |= Op == "G_FPTRUNC";
@@ -458,7 +487,8 @@ def regs := (entries :: probes.map fun x => entries.map fun (w, r, _) =>
          << (1048576 + I) << " (by decide)\n";
       Facts += ", hx" + std::to_string(I);
     }
-    Facts += ", Pieces.eval_more, Pieces.eval_last";
+    Facts += ", Pieces.eval_more, Pieces.eval_last, FPConvert.unpack_low, "
+             "FPConvert.unpack_high";
   } else {
     if (Old.get("loads"))
       OS << R"(theorem programVerified : beforeRead.Refines afterRead beforeP afterP := by
@@ -569,6 +599,9 @@ def regs := (entries :: probes.map fun x => entries.map fun (w, r, _) =>
     | exact Refines.refl _
     | exact refines_iff.mpr (.inl rfl)
 )";
+  if (Guarded)
+    OS << "    | exact refines_iff.mpr (.inr (FPConvert.extend_half_nnan _ _ _ "
+          "_ _))\n";
   if (Compare)
     OS << R"(    | have promoted := @FPConvert.compare_half
       simp only [FPFormat.half, FPFormat.single] at promoted

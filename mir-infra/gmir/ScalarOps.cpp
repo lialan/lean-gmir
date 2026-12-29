@@ -126,8 +126,10 @@ std::string scalarOp(const O &MI) {
       return {};
     return Op + ":" + std::to_string(Width);
   }
-  if (Flags == MachineInstr::FmNoNans && (Op == "G_FABS" || Op == "G_FNEG" ||
-                                          Op == "G_FCOPYSIGN" || isFPBound(Op)))
+  if (Flags == MachineInstr::FmNoNans &&
+      (Op == "G_FABS" || Op == "G_FNEG" || Op == "G_FCOPYSIGN" ||
+       isFPBound(Op) || Op == "G_FPEXT" || Op == "G_FPTRUNC" ||
+       !fpArithmetic(Op).empty()))
     return Op + "!nnan";
   // Legalization propagates fast-math flags onto integer bit operations.
   // An integer OR has no floating arguments or result. Keep disjoint.
@@ -256,7 +258,10 @@ V appendScalar(A &nodes, StringRef tagged, const A &widths, const A &args) {
     return push("require", A(widths), A{Exact, Result});
   }
   if (flags == "nnan") {
-    // Sign operations preserve the magnitude operand's NaN status.
+    if (!fpArithmetic(op).empty()) {
+      auto Valid = push("G_IS_FPCLASS:1020", A{1}, A{Result});
+      Result = push("require", A(widths), A{Valid, Result});
+    }
     // Mask 1020 includes every class except signaling and quiet NaNs.
     for (const auto &Arg : args) {
       auto Valid = push("G_IS_FPCLASS:1020", A{1}, A{Arg});
