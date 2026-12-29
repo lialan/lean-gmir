@@ -776,10 +776,11 @@ theorem verified : ChoiceValid (before.map ChoiceInst.det) afterSites ins outs :
       S << "cases h" << I << " : so " << Widths[I] << " " << first + I
         << " <;> ";
     S << R"(simp [*, ins, List.forall_mem_cons, refines_iff, eq_comm (a := Value.val _)] at hin
-  all_goals simp (disch := decide +kernel) [*, shift, Refines, FPBits.copySign, FPBits.signOp,
+  all_goals simp (disch := decide +kernel) [*, shift, Refines.refl, FPBits.copySign, FPBits.signOp,
     Op.eval, strict, add, sub, extractBits, band, bor, compareVal, requireBit, resizeVal, choose, anyext,
     reverseVal, Count.eval,
     Flags.maskedDisjoint, BitVec.ofBool, BitVec.setWidth_add, BitVec.setWidth_setWidth_of_le]
+  all_goals simp [Refines]
 )";
     if (llvm::any_of(Before, [](const V &MI) {
           return arr(MI)[3] == "G_UNMERGE_VALUES";

@@ -1,0 +1,86 @@
+"""Check AArch64 vector element operations and physical result views."""
+import json
+from pathlib import Path
+import subprocess
+import sys
+
+gm = ".lake/build/bin/gmir"
+source = Path(__file__).resolve().parents[2] / ".build/llvm/src/llvm/test/CodeGen/AArch64/GlobalISel"
+insert = "legalize-insert-vector-elt"
+extract = "combine-extract-vec-elt"
+negative = "element-errors"
+
+
+def run(name, code, *args):
+    result = subprocess.run([gm, *args, "--strict-ci", "--no-cache", "--output", name],
+                            stdout=subprocess.PIPE)
+    assert result.returncode == code, result.stdout
+    return json.loads(result.stdout)
+
+
+if sys.argv[1] == "prove":
+    paths = Path("elements-old.mir"), Path("elements-new.mir")
+    for after, path in enumerate(paths):
+        path.write_text(f"""--- |
+  target triple = "aarch64"
+  define void @pointer_lane() {{ ret void }}
+  define void @word_return() {{ ret void }}
+...
+---
+name: pointer_lane
+tracksRegLiveness: true
+body: |
+  bb.0:
+    liveins: $q0
+    %0:_(<2 x p0>) = COPY $q0
+    %1:_(i64) = G_CONSTANT i64 {after}
+    %2:_(p0) = G_EXTRACT_VECTOR_ELT %0, %1
+    $x0 = COPY %2
+    RET_ReallyLR
+...
+---
+name: word_return
+body: |
+  bb.0:
+    %0:_(i32) = G_CONSTANT i32 {after - 1}
+    $w0 = COPY %0
+    RET_ReallyLR implicit $x0
+...
+""")
+    report = run(negative, 4, "diff", *paths, "--forward")
+    assert report["counts"] == {"REFUTED": 2}
+    rows = report["runs"][0]["functions"]
+    for row in rows.values():
+        assert row["scope"] == "Function" and row["direction"] == "new_refines_old"
+    inputs, outputs = rows["pointer_lane"]["witness"]
+    assert outputs == [inputs] and inputs[0] is not None and inputs[0] != inputs[1]
+    assert rows["word_return"]["witness"] == [[], [[2**32 - 1, 0]] * 2]
+
+    report = run(insert, 6, "pass", source / (insert + ".mir"))
+    assert report["counts"] == {"PROVED": 10, "UNSUPPORTED": 1}
+    rows = report["runs"][0]["functions"]
+    assert rows["v3s8_crash"]["status"] == "UNSUPPORTED"
+    index = rows["v8s8"]["index"]
+    binding = json.loads(Path(insert, f"binding-{index}.json").read_bytes())
+    assert binding["entry"] == [[f"D0[{i}:8xi8]", i] for i in range(8)]
+    for program in binding["programs"]:
+        assert program["observations"] == [[8, 1048576 + i] for i in range(8)]
+
+    report = run(extract, 6, "pass", source / (extract + ".mir"))
+    assert report["counts"] == {"PROVED": 21, "UNKNOWN": 1}
+    rows = report["runs"][0]["functions"]
+    for row in rows.values():
+        if row["status"] == "PROVED":
+            assert row["scope"] == "Function" and row["theorem"] == "programVerified"
+            assert row["direction"] == "new_refines_old" and row["pairCheck"] == "pass"
+    index = rows["extract_from_build_vector_trunc_const2"]["index"]
+    binding = json.loads(Path(extract, f"binding-{index}.json").read_bytes())
+    assert binding["exit"] == "W0,X0"
+    for program in binding["programs"]:
+        assert [w for w, _ in program["observations"]] == [32, 64]
+        assert program["insts"][-1][3] == "G_ZEXT"
+else:
+    for name, count in [(negative, 2), (insert, 10), (extract, 21)]:
+        result = json.loads(subprocess.check_output([gm, "replay", "--strict", "--evidence", name]))
+        assert result["status"] == "ACCEPTED" and result["libraryChecks"] == 1
+        assert result["summary"]["refuted" if name == negative else "proven"] == count

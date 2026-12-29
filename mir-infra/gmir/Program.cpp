@@ -50,7 +50,16 @@ V program(const Graph &g, const std::map<std::string, unsigned> &entry,
           auto Reg = str(obj(Args.front()), "phys");
           if (!Writes.count(Reg)) {
             names += "," + Reg;
-            observations.push_back(A{aarch64Width(Reg), first + entry.at(Reg)});
+            auto Word = Writes.find("W" + Reg.substr(1));
+            if (Reg[0] == 'X' && Word != Writes.end()) {
+              unsigned Loc = first + entry.size() + observations.size();
+              insts.push_back(
+                  A{i, 64, Loc, "G_ZEXT", A{V(A{"read", 32, Word->second})}});
+              observations.push_back(A{64, Loc});
+            } else {
+              observations.push_back(
+                  A{aarch64Width(Reg), first + entry.at(Reg)});
+            }
           }
         }
       }

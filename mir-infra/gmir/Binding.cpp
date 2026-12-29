@@ -264,9 +264,17 @@ struct Scalar {
         CurrentMI = Sites[old];
         if (!aarch64Width(Name) || !lanes.insert(Alias(Name)).second)
           return fail("unsupported or aliased AArch64 input");
-        if (Tracked && !Declared.count(Name) &&
-            (Name[0] != 'X' || !Declared.count("W" + Name.substr(1))))
-          return fail("unbound input");
+        if (Tracked && !Declared.count(Name)) {
+          // A declared super-register supplies its low subregister. The
+          // entry still has a single view, shared by both sides.
+          bool Covered = false;
+          for (const auto &Reg : Declared)
+            Covered |= Alias(Reg) == Alias(Name) &&
+                       aarch64Width(Reg) > aarch64Width(Name);
+          if (!Covered &&
+              (Name[0] != 'X' || !Declared.count("W" + Name.substr(1))))
+            return fail("unbound input");
+        }
         live.insert(Name);
       }
       for (const auto &Name : Declared)
@@ -642,7 +650,9 @@ struct Scalar {
                n.op == "G_PTR_ADD" || n.op == "G_BUILD_VECTOR" ||
                n.op == "G_CONCAT_VECTORS" || n.op == "G_PTRTOINT" ||
                n.op == "G_INTTOPTR" || n.op == "G_CONSTANT" ||
-               n.op == "G_PTRMASK");
+               n.op == "G_PTRMASK" ||
+               (n.op == "G_EXTRACT_VECTOR_ELT" && j < 2) ||
+               (Pick && o.get("vreg") && Shapes.at(num(o, "vreg")).Count > 1));
           if (!memory && !RawPointer && o.get("vreg") &&
               pointers.count(num(o, "vreg"))) {
             if (a.size() != 2 || (n.op != "COPY" && n.op != "G_BITCAST"))
@@ -1100,9 +1110,9 @@ struct Scalar {
         continue;
       }
       if (IsReturn) {
-        // Some AArch64 tests return only a prefix of the terminal writes.
+        // AArch64 may list only a prefix of the terminal writes, or none.
         // Keep every write observable and check the implicit uses separately.
-        bool Prefix = AArch64 && !a.empty() && a.size() < writes.size();
+        bool Prefix = AArch64 && a.size() < writes.size();
         if (n.op != ReturnOp || writes.empty() ||
             (!Prefix && a.size() != writes.size() + unsigned(SetPC)))
           return fail("exit arity");
@@ -1113,6 +1123,16 @@ struct Scalar {
           auto Write = *writes[J - SetPC].getAsString();
           if (*Reg == Write)
             continue;
+          // A W write clears the high half of its X register. Keep both
+          // the scalar write and the full register read by the return.
+          if (AArch64 && a.size() == 1 && ret == Write &&
+              Write.starts_with("W") && Reg->starts_with("X") &&
+              Write.drop_front() == Reg->drop_front()) {
+            ret += "," + Reg->str();
+            results.push_back(
+                appendScalar(nodes, "G_ZEXT", A{64}, A{results.front()}));
+            continue;
+          }
           // A single return operand may be a preserved input. Check every
           // terminal write for aliases before reading its entry value.
           if (!AArch64 || a.size() != 1 || !aarch64Width(*Reg) ||
@@ -1603,7 +1623,8 @@ struct Scalar {
         auto Input = Shapes.at(Src);
         unsigned IndexWidth = width.at(Index);
         if (!values.count(Src) || !values.count(Index) || Input.Count < 2 ||
-            Input.Width != w || Shapes.at(Index).Count != 1 ||
+            Input.Width != w || !SameElementType(Src) ||
+            Shapes.at(Index).Count != 1 ||
             (IndexWidth != 32 && IndexWidth != 64) ||
             Count != (Insert ? Input.Count : 1))
           return fail("vector element shape or index");
