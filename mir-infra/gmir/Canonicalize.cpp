@@ -639,9 +639,16 @@ void emitCanonicalization(raw_ostream &OS, const O &Binding, bool Negative,
     }
     OS << "]⟩\n";
   }
+  auto FloatLiteral = [](StringRef Format, unsigned Width, StringRef Bits) {
+    const auto &Semantics = Format == "bfloat" ? APFloat::BFloat()
+                            : Width == 16      ? APFloat::IEEEhalf()
+                            : Width == 32      ? APFloat::IEEEsingle()
+                                               : APFloat::IEEEdouble();
+    return APFloat(Semantics, APInt(Width, Bits, 16));
+  };
   bool FromInt = false, ToInt = false, Trunc = false;
   bool Guarded = false, Arithmetic = false, HasExtreme = false, Compare = false;
-  bool Selection = false, Flip = false;
+  bool Selection = false, Flip = false, Select = false;
   std::set<StringRef> Formats, Fused, Subtractions;
   bool Sum = false;
   for (const auto *Code : {&Source, &Target})
@@ -650,6 +657,7 @@ void emitCanonicalization(raw_ostream &OS, const O &Binding, bool Negative,
       Guarded |= Op == "guard" || allowedFPClasses(Flags) != 0;
       Compare |= Op.starts_with("G_FCMP:") || Op.starts_with("G_IS_FPCLASS:");
       Selection |= isFPSelection(Op);
+      Select |= Op == "G_SELECT";
       Flip |= Op == "flip";
       HasExtreme |= !fpExtreme(Op).empty();
       Arithmetic |= Op == "G_FSQRT" || isFPSelection(Op) ||
@@ -850,7 +858,7 @@ void emitCanonicalization(raw_ostream &OS, const O &Binding, bool Negative,
   std::set<StringRef> Choices{
       "flip",     "G_FPEXT", "G_FPTRUNC", "G_ANYEXT", "G_IMPLICIT_DEF",
       "G_FREEZE", "readFP",  "G_FMA",     "G_FADD",   "G_FSUB",
-      "G_FMUL",   "G_FDIV",  "G_FSQRT"};
+      "G_FMUL",   "G_FDIV",  "G_FREM",    "G_FSQRT"};
   for (const auto &Step : Source) {
     auto Op = *arr(Step)[3].getAsString();
     if (!fpRounding(Op).empty() || isFPSelection(Op))
@@ -1108,14 +1116,10 @@ void emitCanonicalization(raw_ostream &OS, const O &Binding, bool Negative,
         // Ask Lean to construct a choice for the actual prefix value.
         unsigned Width = integer(MI[1]);
         auto Format = formatName(MI, Width);
-        const auto &Semantics = Format == "bfloat" ? APFloat::BFloat()
-                                : Width == 16      ? APFloat::IEEEhalf()
-                                : Width == 32      ? APFloat::IEEEsingle()
-                                                   : APFloat::IEEEdouble();
         for (bool Left : {false, true}) {
           auto It = Inputs.find(integer((Left ? X : Y)[2]));
           if (It == Inputs.end() ||
-              !APFloat(Semantics, APInt(Width, It->second, 16)).isNaN())
+              !FloatLiteral(Format, Width, It->second).isNaN())
             continue;
           OS << "  obtain ⟨n" << I << ",hNaN" << I
              << "⟩ := nan_extreme_site env (op:=." << Extreme
@@ -1175,11 +1179,20 @@ void emitCanonicalization(raw_ostream &OS, const O &Binding, bool Negative,
         }
         if (!Inputs.count(R))
           continue;
+        // Do not commit to a neutral witness for an arbitrary constant.
+        // Other proofs may evaluate the operation on each select arm.
+        auto C = FloatLiteral(formatName(MI, W), W, Inputs.at(R));
+        if (!((Op == "add" && C.isNegZero()) ||
+              (Op == "sub" && K && C.isPosZero()) ||
+              ((Op == "mul" || (Op == "div" && K) || MI[3] == "G_FMA") &&
+               C.isExactlyValue(1.0))))
+          continue;
         // Lean checks neutrality and chooses a result using the actual
         // value of the other operand, including all earlier choices.
         if (MI[3] == "G_FMA") {
           unsigned Z = integer(arr(Args[2])[2]);
-          if (!Inputs.count(Z))
+          if (!Inputs.count(Z) ||
+              !FloatLiteral(formatName(MI, W), W, Inputs.at(Z)).isNegZero())
             continue;
           OS << "  obtain ⟨n" << I << ",hKeep" << I
              << "⟩ := neutral_fma_site env (f:=." << formatName(MI, W)
@@ -1375,6 +1388,17 @@ void emitCanonicalization(raw_ostream &OS, const O &Binding, bool Negative,
       done
 )";
   }
+  // Split the shared condition on both sides, including poison. Only
+  // discharge closed arms when the selected payload is environment independent.
+  if (Select && (Arithmetic || HasExtreme))
+    OS << R"(    | unfold choose
+      split
+      all_goals try simp_all only
+      all_goals try split
+      all_goals try erw [chosen_arith_site (by decide +kernel)]
+      all_goals try erw [chosen_wide_site (n:=0) (by decide +kernel)]
+      all_goals first | exact refines_iff.mpr (.inl rfl) | (apply refines_iff.mpr; decide +kernel)
+)";
   if (Widths.empty() && Arithmetic && (Guarded || Flip)) {
     OS << "    | try simp only [FPMark.run, siteValue]\n";
     for (const auto &Step : Source) {

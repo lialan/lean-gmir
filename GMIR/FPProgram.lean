@@ -10,7 +10,7 @@ import GMIR.FPWide
 Programs with floating-point conversions and arithmetic (Phase 2.9, A2, A3, B2, B3 and C1).
 
 An `FPProgram` is a `ChoiceProgram` in which an instruction can also be `G_FPEXT`,
-`G_FPTRUNC`, `G_FCANONICALIZE`, `G_FADD`, `G_FSUB`, `G_FMUL`, `G_FDIV` or `G_FSQRT` with
+`G_FPTRUNC`, `G_FCANONICALIZE`, `G_FADD`, `G_FSUB`, `G_FMUL`, `G_FDIV`, `G_FREM` or `G_FSQRT` with
 named formats, or a conversion of an integer to a named format. The last one has one result. An `FPWide` is `G_FMA`, or
 a minimum or maximum operation. GMIR/FPArithRules.lean and GMIR/FPWideRules.lean have the rules for more operands. `compile` gives each of them the
 meaning of one choice site, so there is one contract, `ChoiceProgram.Refines`.
@@ -45,7 +45,7 @@ inductive FPInst where
   | cast (a b : FPFormat) (dst src : Nat)
   /-- `G_FCANONICALIZE`. -/
   | canon (f : FPFormat) (dst src : Nat)
-  /-- G_FADD, G_FSUB, G_FMUL or G_FDIV on registers `a` and `b`. -/
+  /-- G_FADD, G_FSUB, G_FMUL, G_FDIV or G_FREM on registers `a` and `b`. -/
   | arith (op : FPArithOp) (f : FPFormat) (dst a b : Nat)
   /-- G_FSQRT. -/
   | root (f : FPFormat) (dst src : Nat)

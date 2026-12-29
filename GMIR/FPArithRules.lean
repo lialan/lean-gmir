@@ -68,6 +68,7 @@ def neutral (f : FPFormat) (op : FPArithOp) (left : Bool) (c : Nat) : Bool :=
   | .sub => !left && c == 0
   | .mul => c == f.oneBits
   | .div => !left && c == f.oneBits
+  | .rem => false
 
 /-- The result of an operation that is not a NaN. -/
 def arithExact (f : FPFormat) (op : FPArithOp) (x y : Nat) : Option Nat :=

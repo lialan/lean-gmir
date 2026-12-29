@@ -222,7 +222,8 @@ std::string parseCompilerArguments(StringRef Command, StringRef Pass, bool File,
       Args.push_back((s + "=" + parts[i]).str());
       continue;
     }
-    if (s == "-verify-each" || s == "-debugify-and-strip-all-safe" ||
+    if (s == "-verify-each" || s == "-simplify-mir" ||
+        s == "-debugify-and-strip-all-safe" ||
         s == "-debugify-and-strip-all-safe=0" ||
         s == "-debugify-and-strip-all-safe=1" ||
         s == "-debugify-level=locations" || s == "-regbankselect-fast" ||

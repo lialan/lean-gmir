@@ -134,6 +134,7 @@ struct Scalar {
   unsigned InsertFactor = 0, InsertWidth = 0;
   bool gpu = false, choice = false, memory = false;
   bool FixChoices = false, PairedChoices = false;
+  bool SharePicks = false, RepeatedSource = false;
   bool NopExit = false;
   A CoinWidths, PickWidths, NumberChoices;
   std::set<unsigned> IndexPicks;
@@ -654,7 +655,8 @@ struct Scalar {
           // pointers. Lane operations check the address spaces below.
           bool RawPointer =
               PointerBits &&
-              (Nop || (PointerEquality && j >= 2) || (merge && !j) ||
+              (Nop || end || (n.op == "G_SELECT" && j != 1) ||
+               (PointerEquality && j >= 2) || (merge && !j) ||
                (split && obj(a.back()).get("vreg") &&
                 (j == DefCount ||
                  Shapes.at(num(obj(a.back()), "vreg")).Count > 1)) ||
@@ -831,7 +833,9 @@ struct Scalar {
         if (Pick) {
           unsigned Uses = 0;
           bool MaskedUse = false;
-          bool IndependentLanes = FixChoices && !old && Shapes.at(d).Count == 1;
+          bool IndependentLanes =
+              FixChoices && Shapes.at(d).Count == 1 &&
+              (!old || (PairedChoices && !FPProgram && !Wave && !InsertReturn));
           for (unsigned K = 0; K < g.nodes.size(); ++K)
             for (const auto &Arg : array(g.mi(K), "operands"))
               if (obj(Arg).getInteger("vreg") == d && !flag(obj(Arg), "def")) {
@@ -858,8 +862,11 @@ struct Scalar {
               }
           if ((!Uses && !MaskedUse) || (Uses > 1 && !IndependentLanes))
             return fail("choice use count");
-          if (Uses > 1 && PairedChoices)
-            RepeatedPicks.insert(d);
+          if (Uses > 1 && PairedChoices) {
+            RepeatedSource |= old;
+            if (!SharePicks)
+              RepeatedPicks.insert(d);
+          }
         } else {
           auto Src = obj(a[1]).getInteger("vreg");
           if (!Src || !values.count(*Src) ||
@@ -1106,6 +1113,8 @@ struct Scalar {
               return fail("virtual observation");
             auto Shape = Shapes.at(*id);
             auto Name = "virtual" + std::to_string(j - 1);
+            if (pointers.count(*id))
+              Name += ".p" + std::to_string(pointers.at(*id));
             const auto &Value = values.at(*id);
             for (unsigned K = 0; K < Shape.Count; ++K) {
               if (!ret.empty())
@@ -1557,11 +1566,12 @@ struct Scalar {
             return fail("vector element");
           if (!SameElementType(*Src))
             return fail("pointer element mismatch");
-          // Mirror the independent target sites in the instruction stream.
-          // Only the first use reads the original implicit definition.
+          // Each later operand has its own site in the per-use program.
+          // The shared program reads the original definition each time.
           if (RepeatedPicks.count(*Src) && !UsedPicks.insert(*Src).second) {
-            Lanes.push_back(A{"in", inputs.size() + CoinWidths.size(), w});
-            CoinWidths.push_back(w);
+            auto &Widths = old ? PickWidths : CoinWidths;
+            Lanes.push_back(A{"in", inputs.size() + Widths.size(), w});
+            Widths.push_back(w);
             continue;
           }
           auto &Value = values.at(*Src);
@@ -1975,6 +1985,8 @@ struct Scalar {
           if (!Operand.get("vreg"))
             return fail("source");
           unsigned Reg = num(Operand, "vreg");
+          if (Select && Index != 1 && !SameElementType(Reg))
+            return fail("select pointer type mismatch");
           if (WideComparison && !PointerEquality && !IntegerOperands.count(Reg))
             return fail("requires integer comparison operands");
           if (FPCompare && AArch64) {
@@ -2033,11 +2045,10 @@ struct Scalar {
               return fail("requires matching bfloat operands");
           } else if (Flip ||
                      (GuardedFP && !FPCompare && !(Select && Index == 1))) {
-            // The flip site uses the width alone to select its IEEE format.
-            // An untyped s32 or s64 is unambiguous, unlike s16.
+            // Both value promises and zero-sign choices use the IEEE
+            // format selected by width. Raw s16 is ambiguous with bfloat.
             auto IsIEEE = [&](unsigned R) {
-              return Flip ? FPType(R) && !BFloatRegisters.count(R)
-                          : IEEERegisters.count(R) != 0;
+              return FPType(R) && !BFloatRegisters.count(R);
             };
             if ((!isIntToFP(n.op) && !IsIEEE(Reg)) || !IsIEEE(d))
               return fail("requires IEEE floating LLT");
@@ -2350,9 +2361,9 @@ static std::optional<O> bindBranch(const Pair &P, const Graph &Old,
            {"context", sha(bytes(P.old))}};
 }
 
-V bindGMIR(const Pair &p, const O &analysis, O &Location, StringRef Profile,
-           bool ComposeRegions) {
-  auto &a = obj(p.old), &b = obj(p.now);
+static V bindPrograms(const Pair &P, const O &Analysis, O &Location,
+                      StringRef Profile, bool ComposeRegions, bool SharePicks) {
+  auto &a = obj(P.old), &b = obj(P.now);
   auto &f = object(a, "facts"), &h = object(b, "facts");
   auto gap = [](StringRef why) -> V {
     return O{{"kind", "UNSUPPORTED"}, {"reason", why.str()}};
@@ -2427,7 +2438,7 @@ V bindGMIR(const Pair &p, const O &analysis, O &Location, StringRef Profile,
     if (auto Conditions = bindConditions(f, h)) {
       if (flag(*Conditions, "comparesFP"))
         for (auto *Side : {&a, &b})
-          if (fpEnvironment(*Side, str(p.identity, "fn")) != V("ieee-preserve"))
+          if (fpEnvironment(*Side, str(P.identity, "fn")) != V("ieee-preserve"))
             return gap("unsupported scalar condition environment");
       return std::move(*Conditions);
     }
@@ -2438,7 +2449,7 @@ V bindGMIR(const Pair &p, const O &analysis, O &Location, StringRef Profile,
   if (Arch == "aarch64" || Arch == "arm64")
     if (auto Store = bindInterleave(f, h, false))
       return std::move(*Store);
-  Graph old(p.old), now(p.now);
+  Graph old(P.old), now(P.now);
   auto Locate = [&](const Graph &G, unsigned I) {
     Location["side"] = &G == &old ? "old" : "new";
     Location["mi"] = I;
@@ -2453,7 +2464,7 @@ V bindGMIR(const Pair &p, const O &analysis, O &Location, StringRef Profile,
     if (llvm::any_of(old.nodes, IsCompare) ||
         llvm::any_of(now.nodes, IsCompare))
       for (const auto *Side : {&a, &b})
-        if (fpEnvironment(*Side, str(p.identity, "fn")) != V("ieee-preserve"))
+        if (fpEnvironment(*Side, str(P.identity, "fn")) != V("ieee-preserve"))
           return gap("unsupported floating-point environment");
   }
   if (wave32 && array(f, "blocks").size() > 1) {
@@ -2465,24 +2476,25 @@ V bindGMIR(const Pair &p, const O &analysis, O &Location, StringRef Profile,
       for (const auto *Side : {&a, &b}) {
         const auto &Facts = object(*Side, "facts");
         if (!preservesIEEE(Facts, 16) || !preservesIEEE(Facts, 32) ||
-            fpEnvironment(*Side, str(p.identity, "fn")) != V("ieee-preserve"))
+            fpEnvironment(*Side, str(P.identity, "fn")) != V("ieee-preserve"))
           return gap("unsupported floating-point environment");
       }
-    auto Binding = controlBinding(old, now, analysis, FP);
+    auto Binding = controlBinding(old, now, Analysis, FP);
     if (auto *Control = Binding.getAsObject()) {
       if (!FP)
-        (*Control)["regions"] = controlRegions(old, now, analysis);
+        (*Control)["regions"] = controlRegions(old, now, Analysis);
       return Binding;
     }
   }
   if (array(f, "blocks").size() > 1) {
-    if (array(analysis, "gaps").empty())
-      if (auto Branch = bindBranch(p, old, now))
+    if (array(Analysis, "gaps").empty())
+      if (auto Branch = bindBranch(P, old, now))
         return std::move(*Branch);
     if (wave32)
       return gap("unsupported control or effect");
   }
   Scalar s;
+  s.SharePicks = SharePicks;
   bool AnyExt = false, Frexp = false, SourceFrexp = false;
   unsigned OldLoads = 0, NewLoads = 0;
   if (gpu)
@@ -2763,12 +2775,12 @@ V bindGMIR(const Pair &p, const O &analysis, O &Location, StringRef Profile,
     }
   }
   if (!s.choice && !s.memory)
-    for (auto &Gap : array(analysis, "gaps")) {
+    for (auto &Gap : array(Analysis, "gaps")) {
       // Keep structural gaps visible. The full program checks unused
       // assertions and discharges division traps even for dead results.
       auto *Item = Gap.getAsArray();
       if (!Item || Item->size() != 3) {
-        Location["gaps"] = A(array(analysis, "gaps"));
+        Location["gaps"] = A(array(Analysis, "gaps"));
         return gap("incomplete coverage");
       }
       auto &G = (*Item)[0] == "old" ? old : now;
@@ -2785,7 +2797,7 @@ V bindGMIR(const Pair &p, const O &analysis, O &Location, StringRef Profile,
             ((*Item)[2] == "unresolved" && (isAssertion(Op) || EntryCopy)))) {
         Locate(G, Index);
         Location["gap"] = (*Item)[2];
-        Location["gaps"] = A(array(analysis, "gaps"));
+        Location["gaps"] = A(array(Analysis, "gaps"));
         return gap("incomplete coverage");
       }
     }
@@ -2976,8 +2988,8 @@ V bindGMIR(const Pair &p, const O &analysis, O &Location, StringRef Profile,
     for (const auto &P : Programs)
       if (array(obj(P), "insts").size() > 128)
         return gap("floating-point lane limit");
-    auto Env = fpEnvironment(a, str(p.identity, "fn"), Selection);
-    if (!Env || Env != fpEnvironment(b, str(p.identity, "fn"), Selection))
+    auto Env = fpEnvironment(a, str(P.identity, "fn"), Selection);
+    if (!Env || Env != fpEnvironment(b, str(P.identity, "fn"), Selection))
       return gap("unsupported floating-point environment");
     if (Env->getAsObject()) {
       for (const auto &P : Programs)
@@ -3044,9 +3056,10 @@ V bindGMIR(const Pair &p, const O &analysis, O &Location, StringRef Profile,
         inputs.size() > InputLimit || old.nodes.size() > ProgramLimit ||
         now.nodes.size() > ProgramLimit)
       return gap("effect profile");
-    A Streams{
-        program(old, s.ports, left, s.Mixed, false, false, s.VolatilePrefix),
-        program(now, s.ports, right, s.Mixed, false, false, s.VolatilePrefix)};
+    A Streams{program(old, s.ports, left, s.Mixed, false, false,
+                      s.VolatilePrefix, SharePicks),
+              program(now, s.ports, right, s.Mixed, false, false,
+                      s.VolatilePrefix, SharePicks)};
     if (ReturnChoice) {
       // The final observation in each independently lowered program is
       // the return address. Pair its source pick with the target coin.
@@ -3193,13 +3206,23 @@ V bindGMIR(const Pair &p, const O &analysis, O &Location, StringRef Profile,
       if (Nodes.size() > NodeLimit || referencedInputs(obj(Dag)).size() > Limit)
         return gap(s.FixChoices ? "choice rule budget" : "memory rule budget");
       (*Binding.getAsObject())["dag"] = std::move(Dag);
+      // Expanding a repeated source pick admits more source behaviors.
+      // Require a second whole-program proof with one pick per definition.
+      if (s.RepeatedSource && !SharePicks) {
+        auto Shared = bindPrograms(P, Analysis, Location, Profile,
+                                   ComposeRegions, /*SharePicks=*/true);
+        if (obj(Shared).getString("fixChoices") != "paired" ||
+            obj(Binding).getString("fixChoices") != "paired")
+          return gap("unsupported shared source picks");
+        (*Binding.getAsObject())["sharedPicks"] = std::move(Shared);
+      }
       if (s.FinalStore || s.Mixed || s.Vector || s.FixChoices || s.LoadChoice ||
           s.OneSidedRead) {
         (*Binding.getAsObject())["regions"] = A{};
         return Binding;
       }
     }
-    auto records = projectRegions(old, now, analysis, s.origins, s.nodes, true);
+    auto records = projectRegions(old, now, Analysis, s.origins, s.nodes, true);
     A slices;
     for (auto &v : records)
       if (obj(v).getObject("dag"))
@@ -3222,7 +3245,7 @@ V bindGMIR(const Pair &p, const O &analysis, O &Location, StringRef Profile,
   auto LocalRegions =
       Frexp || s.Wave || s.Group || s.Workitem
           ? A{}
-          : projectRegions(old, now, analysis, s.origins, s.nodes,
+          : projectRegions(old, now, Analysis, s.origins, s.nodes,
                            array(obj(dag), "nodes").size() <= 64);
   auto budget = [&](StringRef why) -> V {
     return O{{"kind", "UNKNOWN"},  {"reason", why.str()},
@@ -3298,7 +3321,7 @@ V bindGMIR(const Pair &p, const O &analysis, O &Location, StringRef Profile,
       SingleDef(old) && SingleDef(now) &&
       !obj(programs[0]).get("observations") &&
       !obj(programs[1]).get("observations"))
-    slice = splicePlan(programs, analysis, LocalRegions);
+    slice = splicePlan(programs, Analysis, LocalRegions);
   // Identical wave projections also fit the larger program decoder.
   // The program theorem still checks every read and output.
   bool SameWave = s.Wave && Same && array(obj(dag), "nodes").size() <= 256;
@@ -3307,7 +3330,7 @@ V bindGMIR(const Pair &p, const O &analysis, O &Location, StringRef Profile,
       return budget("vector or intrinsic DAG limit");
     if (!SingleDef(old) || !SingleDef(now))
       return gap("multi-result composition limit");
-    slice = splicePlan(programs, analysis, LocalRegions);
+    slice = splicePlan(programs, Analysis, LocalRegions);
     if (!slice.getAsObject())
       return budget("large DAG without closed cuts");
     auto &plan = obj(slice);
@@ -3329,7 +3352,7 @@ V bindGMIR(const Pair &p, const O &analysis, O &Location, StringRef Profile,
            {"programs", std::move(programs)},
            {"slice", std::move(slice)},
            {"sourceMap", std::move(s.origins)},
-           {"coverage", sha(bytes(V(O(analysis))))},
+           {"coverage", sha(bytes(V(O(Analysis))))},
            {"dag", std::move(dag)},
            {"regions", std::move(LocalRegions)}};
   if (s.Wave) {
@@ -3354,5 +3377,11 @@ V bindGMIR(const Pair &p, const O &analysis, O &Location, StringRef Profile,
   if (s.Division)
     Result["reverseDag"] = std::move(Reverse);
   return Result;
+}
+
+V bindGMIR(const Pair &P, const O &Analysis, O &Location, StringRef Profile,
+           bool ComposeRegions) {
+  return bindPrograms(P, Analysis, Location, Profile, ComposeRegions,
+                      /*SharePicks=*/false);
 }
 } // namespace mir

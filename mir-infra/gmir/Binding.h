@@ -72,6 +72,8 @@ inline StringRef fpArithmetic(StringRef Op) {
     return "mul";
   if (Op == "G_FDIV")
     return "div";
+  if (Op == "G_FREM")
+    return "rem";
   return {};
 }
 inline bool isIntToFP(StringRef Op) {
@@ -105,7 +107,7 @@ struct DivisionGuards {
 };
 V program(const Graph &, const std::map<std::string, unsigned> &, StringRef,
           bool Mixed = false, bool PickAddress = false, bool FP = false,
-          unsigned VolatilePrefix = 0);
+          unsigned VolatilePrefix = 0, bool SharePicks = false);
 V splicePlan(A &, const O &, const A &);
 void refuteTuple(raw_ostream &, const O &, const O *);
 void emitBadReturn(raw_ostream &, const O *, StringRef);
@@ -113,7 +115,7 @@ void linkProgram(raw_ostream &, const A &, const A &, bool, const O *, bool,
                  const O *);
 void emitWaveClaim(raw_ostream &, const O &, bool Choice, bool Negative);
 void emitWaveProof(raw_ostream &, const O &, bool);
-V bindGMIR(const Pair &p, const O &analysis, O &Location, StringRef Profile,
+V bindGMIR(const Pair &P, const O &Analysis, O &Location, StringRef Profile,
            bool ComposeRegions);
 std::optional<O> bindConditions(const O &Old, const O &New);
 void emitConditions(raw_ostream &OS, const O &Binding, bool Refute,

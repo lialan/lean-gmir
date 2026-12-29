@@ -333,7 +333,7 @@ theorem FPSim.newConstant₃ {D D' : Rel} {F : List OldFact} (o : FPWide) {d a b
   obtain ⟨rfl, rfl, rfl⟩ := m
   rw [Regs.set_same, v]
 
-/-- The same for G_FADD, G_FSUB, G_FMUL and G_FDIV. -/
+/-- The same for G_FADD, G_FSUB, G_FMUL, G_FDIV and G_FREM. -/
 theorem FPSim.newConstant₂ {D D' : Rel} {F : List OldFact} (op : FPArithOp) (f : FPFormat) {d a b x y r : Nat}
     (value : (f.arithExact op (x % 2 ^ f.width) (y % 2 ^ f.width) == some r) = true)
     (ka : decide ((f.width, a, x) ∈ D.newConst) = true) (kb : decide ((f.width, b, y) ∈ D.newConst) = true)

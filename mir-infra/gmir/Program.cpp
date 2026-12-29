@@ -8,9 +8,10 @@ namespace mir {
 // returns the result of the DAG, via definitional equality on both sides.
 V program(const Graph &g, const std::map<std::string, unsigned> &entry,
           StringRef Exit, bool Mixed, bool PickAddress, bool FP,
-          unsigned VolatilePrefix) {
+          unsigned VolatilePrefix, bool SharePicks) {
   constexpr unsigned first = 1 << 20;
   std::map<unsigned, unsigned> width, reg;
+  std::map<unsigned, unsigned> PointerSpaces;
   std::map<unsigned, V> literals;
   std::set<unsigned> UsedPicks, BFloatRegisters, Implicit;
   std::map<unsigned, IntegerShape> Shapes;
@@ -20,6 +21,8 @@ V program(const Graph &g, const std::map<std::string, unsigned> &entry,
     if (Type == "bf16" || StringRef(Type).ends_with(" x bf16>"))
       BFloatRegisters.insert(num(o, "vreg"));
     const auto *Ptr = o.getObject("pointer");
+    if (Ptr)
+      PointerSpaces.emplace(num(o, "vreg"), num(*Ptr, "addressSpace"));
     unsigned PtrWidth = Ptr ? num(*Ptr, "width") : pointerWidth(Type);
     unsigned Count = Ptr && Ptr->get("lanes") ? num(*Ptr, "lanes") : 1;
     auto Shape =
@@ -71,6 +74,8 @@ V program(const Graph &g, const std::map<std::string, unsigned> &entry,
           unsigned Src = num(obj(args[j]), "vreg");
           auto Shape = Shapes.at(Src);
           auto Name = "virtual" + std::to_string(j - 1);
+          if (PointerSpaces.count(Src))
+            Name += ".p" + std::to_string(PointerSpaces.at(Src));
           for (unsigned K = 0; K < Shape.Count; ++K) {
             unsigned Loc = first + 257 + observations.size();
             if (!names.empty())
@@ -601,10 +606,9 @@ V program(const Graph &g, const std::map<std::string, unsigned> &entry,
         }
         if (Conditions)
           Args[0] = A{"read", 1, *Conditions + K};
-        // A repeated target undef must also refine the source when each
-        // operand chooses independently. The negative proof uses identical
-        // coins, so its witness is valid under either sharing convention.
-        if (Op == "G_BUILD_VECTOR") {
+        // The per-use program lets each undef operand choose independently.
+        // The shared program keeps the COPY from the original definition.
+        if (!SharePicks && Op == "G_BUILD_VECTOR") {
           unsigned Loc = integer(arr(Args[0])[2]);
           if (Loc < insts.size() && arr(insts[Loc])[3] == "G_IMPLICIT_DEF" &&
               !UsedPicks.insert(Loc).second) {
