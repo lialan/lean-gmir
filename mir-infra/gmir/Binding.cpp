@@ -1325,6 +1325,44 @@ struct Scalar {
         ReadsFrom.push_back(Selector);
         Broadcast.insert(d);
         ref = values.at(*Src);
+      } else if (n.op == "G_EXT" || n.op == "G_DUPLANE" + utostr(w)) {
+        bool Ext = n.op == "G_EXT";
+        if (!AArch64 || a.size() != (Ext ? 4 : 3) || num(mi, "flags") ||
+            Count < 2 || (w != 8 && w != 16 && w != 32 && w != 64) ||
+            (Count * w != 64 && Count * w != 128))
+          return fail("invalid AArch64 shuffle");
+        auto Index = obj(a.back()).getInteger("vreg");
+        if (!Index || !values.count(*Index) || !IntegerOperands.count(*Index) ||
+            Shapes.at(*Index).Count != 1 || width.at(*Index) != (Ext ? 32 : 64))
+          return fail("invalid shuffle control");
+        const auto &Control = arr(values.at(*Index));
+        unsigned Start;
+        if (!ConstantWords.count(*Index) || Control[0] != "lit" ||
+            Control[2].getAsString()->getAsInteger(16, Start))
+          return fail("expected constant shuffle control");
+        // EXT counts bytes in the concatenation. DUPLANE selects a lane
+        // of a 128-bit source, including for a 64-bit destination.
+        if (Ext) {
+          if (Start >= Count * w / 8 || Start % (w / 8))
+            return fail("unaligned or out-of-range EXT byte offset");
+          Start /= w / 8;
+        } else if (Start >= 128 / w) {
+          return fail("out-of-range DUPLANE index");
+        }
+        A Input;
+        for (unsigned J = 1; J + 1 < a.size(); ++J) {
+          auto Src = obj(a[J]).getInteger("vreg");
+          if (!Src || !values.count(*Src) || !SameElementType(*Src) ||
+              width.at(*Src) != w ||
+              Shapes.at(*Src).Count != (Ext ? Count : 128 / w))
+            return fail("invalid AArch64 shuffle source");
+          for (const auto &Lane : arr(arr(values.at(*Src))[1]))
+            Input.push_back(Lane);
+        }
+        A Lanes;
+        for (unsigned K = 0; K < Count; ++K)
+          Lanes.push_back(Input[Ext ? Start + K : Start]);
+        ref = A{"lanes", std::move(Lanes)};
       } else if (n.op == "G_SHUFFLE_VECTOR") {
         if (Count < 2 || a.size() != 4 || !x.get("vreg") ||
             !obj(a[2]).get("vreg") || !obj(a[3]).getArray("shuffleMask"))
@@ -1972,7 +2010,9 @@ struct Scalar {
           }))
         for (unsigned J = 0; J < DefCount; ++J)
           Uniform.insert(num(obj(a[J]), "vreg"));
-      if (IsScalarWord(d) &&
+      // Program lowering can read a control literal only through copies
+      // of G_CONSTANT. A chosen value for G_IMPLICIT_DEF is not a literal.
+      if ((AArch64 || IsScalarWord(d)) &&
           (n.op == "G_CONSTANT" || (n.op == "COPY" && x.get("vreg") &&
                                     ConstantWords.count(num(x, "vreg")))))
         ConstantWords.insert(d);
@@ -2983,7 +3023,8 @@ V bindGMIR(const Pair &p, const O &analysis, O &Location, StringRef Profile,
   bool VectorProgram =
       s.Vector && !s.Division && array(obj(dag), "nodes").size() <= 256;
   bool Packed = VectorProgram && hasPackedOutputs(obj(dag));
-  if (inputs.size() > (Sum || Same || Packed ? 32 : 16) || roots.size() > 64)
+  if (inputs.size() > (Sum || Same || VectorProgram ? 32 : 16) ||
+      roots.size() > 64)
     return budget("rule interface limit");
   if (!Sum && !Same && referencedInputs(obj(dag)).size() > 4 &&
       !(VectorProgram && isConstantSelection(array(obj(dag), "nodes")))) {

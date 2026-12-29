@@ -297,6 +297,27 @@ V program(const Graph &g, const std::map<std::string, unsigned> &entry,
                         A{A{"read", W, reg.at(Ptr)}, A{"read", W, Bits}}});
       continue;
     }
+    if (g.nodes[i].op == "G_EXT" ||
+        StringRef(g.nodes[i].op).starts_with("G_DUPLANE")) {
+      unsigned Control = reg.at(num(obj(ops.back()), "vreg"));
+      unsigned Index;
+      require(
+          !arr(literals.at(Control))[2].getAsString()->getAsInteger(16, Index),
+          "AArch64 shuffle control");
+      reg.emplace(Reg, insts.size());
+      for (unsigned K = 0; K < Shape.Count; ++K) {
+        unsigned Operand = 1, Lane = Index;
+        if (g.nodes[i].op == "G_EXT") {
+          unsigned Bit = Index * 8 + K * Shape.Width;
+          Operand += Bit / (Shape.Count * Shape.Width);
+          Lane = Bit / Shape.Width % Shape.Count;
+        }
+        unsigned Src = reg.at(num(obj(ops[Operand]), "vreg"));
+        insts.push_back(A{i, Shape.Width, insts.size(), "COPY",
+                          A{V(A{"read", Shape.Width, Src + Lane})}});
+      }
+      continue;
+    }
     if (g.nodes[i].op == "G_SHUFFLE_VECTOR") {
       unsigned Left = num(obj(ops[1]), "vreg"),
                Right = num(obj(ops[2]), "vreg");
