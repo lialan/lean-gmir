@@ -58,6 +58,25 @@ def check_arithmetic():
     assert rows["add_plus_zero_f32"]["witness"][0][0][1][1] == 0x80000000
 
 
+def check_signed_zero():
+    add = ["%0:_(f32) = G_FCONSTANT float f0x80000000", "%1:_(f32) = G_FADD %0, %0"]
+    flagged = [add[0], "%1:_(f32) = nsz G_FADD %0, %0"]
+    out = ["$vgpr0 = COPY %1(f32)"]
+    # The two reads may flip independently. All users see the same sum.
+    shared = flagged + ["%2:_(f32) = G_FNEG %1", *out, "$vgpr1 = COPY %2(f32)"]
+    same = ["%0:_(f32) = G_FCONSTANT float f0x00000000", "$vgpr0 = COPY %0(f32)", "$vgpr1 = COPY %0(f32)"]
+    cases = {"enable_nsz": ((), add + out, flagged + out), "shared_sum": ((), shared, same)}
+    rows = json.loads(compare("signed-zero", cases, 4).stdout)["runs"][0]["functions"]
+    assert rows.keys() == cases.keys()
+    for row in rows.values():
+        assert row["status"] == "REFUTED" and row["scope"] == "Function", row
+        assert row["theorem"] == "programVerified" and row["direction"] == "new_refines_old"
+        assert Path("signed-zero", row["claim"]).read_text().count(".mark (.flip .single)") == 2
+    assert [end[2] for end in rows["enable_nsz"]["witness"][1]] == [[0x80000000], [0]]
+    old, new = rows["shared_sum"]["witness"][1]
+    assert sorted(old[2]) == [0, 0x80000000] and new[2] == [0, 0]
+
+
 def check_legalizer():
     result = subprocess.run([gm, "pass", source, "--forward", "--strict-ci", "--no-cache",
                              "--output", "roots"], capture_output=True)
@@ -84,9 +103,10 @@ def check_legalizer():
 
 if sys.argv[1] == "prove":
     check_arithmetic()
+    check_signed_zero()
     check_legalizer()
 else:
-    for directory in ("arithmetic", "roots"):
+    for directory in ("arithmetic", "signed-zero", "roots"):
         result = json.loads(subprocess.check_output([gm, "replay", "--strict", "--evidence", directory]))
         assert result["status"] == "ACCEPTED" and result["libraryChecks"] == 1
         assert result["summary"] == json.loads(Path(directory, "report.json").read_bytes())["summary"]

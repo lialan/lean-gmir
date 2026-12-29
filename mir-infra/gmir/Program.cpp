@@ -447,8 +447,7 @@ V program(const Graph &g, const std::map<std::string, unsigned> &entry,
                      isAssertion(g.nodes[i].op);
     // Keep both operands of an FP choice. The number-only specialization
     // is justified separately for the restricted median profile.
-    auto Opcode =
-        FP && !fpExtreme(g.nodes[i].op).empty() ? scalarOp(mi) : scalarOp(g, i);
+    auto Opcode = FP ? fpProgramOp(mi) : scalarOp(g, i);
     auto Append = [&](unsigned Width, unsigned Dst, StringRef Op, A Args) {
       A Inst{i, Width, Dst, Op.str(), std::move(Args)};
       if (Op.starts_with("G_FCMP:") || Op.starts_with("G_IS_FPCLASS:")) {

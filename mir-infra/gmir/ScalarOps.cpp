@@ -98,6 +98,25 @@ std::string scalarOp(const Graph &G, unsigned I) {
     }
   return Op == "G_PTR_ADD" ? "G_ADD" : Op;
 }
+// Only choice programs can represent independent zero signs. Keep these
+// flags out of the deterministic DAG, tracking and control-flow paths.
+std::string fpProgramOp(const O &MI) {
+  if (num(MI, "flags") != MachineInstr::FmNsz)
+    return scalarOp(MI);
+  auto Op = str(MI, "mnemonic");
+  if (Op == "G_FCMP") {
+    // A floating comparison has the same outcome for either sign of zero.
+    O Compare = MI;
+    Compare["flags"] = 0;
+    return scalarOp(Compare);
+  }
+  if (!fpArithmetic(Op).empty() || !fpRounding(Op).empty() || Op == "G_FABS" ||
+      Op == "G_FNEG" || Op == "G_FMA" || Op == "G_FSQRT" || Op == "G_FPEXT" ||
+      Op == "G_FPTRUNC" || Op == "G_FCANONICALIZE")
+    return Op + "!nsz";
+  return {};
+}
+
 std::string scalarOp(const O &MI) {
   auto Op = str(MI, "mnemonic");
   unsigned Flags = num(MI, "flags");

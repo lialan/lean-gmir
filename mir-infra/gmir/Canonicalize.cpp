@@ -432,6 +432,18 @@ static A expandSites(const O &P, const O *Env) {
   for (const auto &Step : array(P, "insts")) {
     const auto &MI = arr(Step);
     auto [Op, Flags] = MI[3].getAsString()->split('!');
+    if (Flags == "nsz") {
+      // Even repeated uses of one register may choose different zero signs.
+      // Each execution still produces one shared result for all its users.
+      A Args = arr(MI[4]);
+      for (auto &Operand : Args) {
+        auto &Read = *Operand.getAsArray();
+        Code.push_back(A{MI[0], Read[1], Next, "flip", A{Operand}});
+        Read[2] = Next++;
+      }
+      Code.push_back(A{MI[0], MI[1], MI[2], Op.str(), std::move(Args)});
+      continue;
+    }
     if (Env && Op.starts_with("G_FCMP:")) {
       auto Width = integer(arr(arr(MI[4])[0])[1]);
       if (str(*Env, Width == 32 ? "fp32Input" : "fp64FP16Input") != "ieee") {
@@ -510,7 +522,11 @@ static std::map<unsigned, unsigned> emitBlock(raw_ostream &OS, StringRef Name,
     }
     const auto &Arg = arr(arr(MI[4])[0]);
     auto Op = MI[3].getAsString()->split('!').first;
-    if (Op == "guard" || Op == "guardInf") {
+    if (Op == "flip") {
+      OS << ".mark (.flip ." << formatName(MI, Width) << ") " << Dst << " "
+         << Arg[2];
+      Sites[Dst] = I;
+    } else if (Op == "guard" || Op == "guardInf") {
       OS << ".base (.det ⟨" << Width << "," << Dst << ",";
       for (const auto &Read : arr(MI[4]))
         OS << ".requireBit (.fpClass " << (Op == "guard" ? 1020 : 507)
@@ -605,7 +621,7 @@ void emitCanonicalization(raw_ostream &OS, const O &Binding, bool Negative) {
   }
   bool FromInt = false, ToInt = false, Trunc = false;
   bool Guarded = false, Arithmetic = false, HasExtreme = false, Compare = false;
-  bool Selection = false;
+  bool Selection = false, Flip = false;
   std::set<StringRef> Formats, Fused;
   for (const auto *Code : {&Source, &Target})
     for (const auto &Step : *Code) {
@@ -613,6 +629,7 @@ void emitCanonicalization(raw_ostream &OS, const O &Binding, bool Negative) {
       Guarded |= Op == "guard" || Op == "guardInf";
       Compare |= Op.starts_with("G_FCMP:") || Op.starts_with("G_IS_FPCLASS:");
       Selection |= isFPSelection(Op);
+      Flip |= Op == "flip";
       HasExtreme |= !fpExtreme(Op).empty();
       Arithmetic |= Op == "G_FSQRT" || isFPSelection(Op) ||
                     !fpRounding(Op).empty() || !fpArithmetic(Op).empty();
@@ -667,7 +684,9 @@ void emitCanonicalization(raw_ostream &OS, const O &Binding, bool Negative) {
                     !fpArithmetic(*MI[3].getAsString()).empty() ||
                     !fpExtreme(*MI[3].getAsString()).empty() ||
                     !fpRounding(*MI[3].getAsString()).empty();
-      if (MI[3] == "G_IMPLICIT_DEF" && Arithmetic)
+      if (MI[3] == "flip")
+        OS << "1";
+      else if (MI[3] == "G_IMPLICIT_DEF" && Arithmetic)
         OS << (MI[1] == 16   ? "0x3c00"
                : MI[1] == 32 ? "0x3f800000"
                              : "0x3ff0000000000000");
@@ -682,10 +701,14 @@ void emitCanonicalization(raw_ostream &OS, const O &Binding, bool Negative) {
     }
     OS << "]]\n";
     if (FromInt || ToInt || Trunc || !Formats.empty() || !Fused.empty() ||
-        (Arithmetic && !Widths.empty())) {
+        ((Arithmetic || Flip) && !Widths.empty())) {
       // Probe the first inexact integer for each precision, the neighbors
       // of rounding midpoints and values outside the destination range.
       OS << "def probes : List Nat := [";
+      if (Flip)
+        // A positive fraction rounds to +0. Its sign cannot flip until a
+        // later flagged operation reads that zero.
+        OS << "0x3e800000, 0x3400, 0x3fd0000000000000, 0, ";
       if (!Formats.empty()) {
         OS << "0, 0x8000000000000000, 0x80000000, 0x8000, ";
         // Try both signs of each finite class and infinity, then both
@@ -764,10 +787,10 @@ void emitCanonicalization(raw_ostream &OS, const O &Binding, bool Negative) {
   };
   // A binary consumer may hide the correspondence from the output map.
   // Multiple old sites can use the same target choice after CSE.
-  std::set<StringRef> Choices{"G_FPEXT",        "G_FPTRUNC", "G_ANYEXT",
-                              "G_IMPLICIT_DEF", "G_FREEZE",  "readFP",
-                              "G_FMA",          "G_FADD",    "G_FSUB",
-                              "G_FMUL",         "G_FDIV",    "G_FSQRT"};
+  std::set<StringRef> Choices{
+      "flip",     "G_FPEXT", "G_FPTRUNC", "G_ANYEXT", "G_IMPLICIT_DEF",
+      "G_FREEZE", "readFP",  "G_FMA",     "G_FADD",   "G_FSUB",
+      "G_FMUL",   "G_FDIV",  "G_FSQRT"};
   for (const auto &Step : Source) {
     auto Op = *arr(Step)[3].getAsString();
     if (!fpRounding(Op).empty() || isFPSelection(Op))

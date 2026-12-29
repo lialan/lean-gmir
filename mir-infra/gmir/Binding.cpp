@@ -527,7 +527,10 @@ struct Scalar {
            flag(mi, "call") || flag(mi, "convergent") ||
            flag(mi, "mayRaiseFPException") || n.inputs.size() + 1 != a.size()))
         return fail("unsupported implicit observation");
-      auto op = scalarOp(g, i);
+      auto op = FPProgram ? fpProgramOp(mi) : scalarOp(g, i);
+      bool Flip = StringRef(op).ends_with("!nsz");
+      if (Flip)
+        op.resize(op.size() - 4);
       bool Implicit = FPProgram && n.op == "IMPLICIT_DEF";
       bool Pick = Implicit || (choice && n.op == "G_IMPLICIT_DEF");
       bool Site =
@@ -1848,7 +1851,7 @@ struct Scalar {
           // cannot establish the exponent layout of a sign operand.
           if (Selection && !IEEERegisters.count(Reg))
             return fail("requires IEEE floating selection operand");
-          if (Arithmetic && num(mi, "flags") &&
+          if ((Flip || (Arithmetic && num(mi, "flags"))) &&
               (!IEEERegisters.count(Reg) || !IEEERegisters.count(d)))
             return fail("requires IEEE floating LLT");
           if ((Cast || FMA) && !FPType(Reg))
@@ -2621,6 +2624,10 @@ V bindGMIR(const Pair &p, const O &analysis, O &Location, StringRef Profile,
         G.nodes, [](const Node &N) { return N.op == "G_FCANONICALIZE"; });
   };
   auto HasFP = [](const Graph &G) {
+    for (auto [I, N] : llvm::enumerate(G.nodes))
+      if ((N.op == "G_FNEG" || N.op == "G_FABS") &&
+          StringRef(fpProgramOp(G.mi(I))).ends_with("!nsz"))
+        return true;
     return llvm::any_of(G.nodes, [](const Node &N) {
       return N.op == "G_FPEXT" || N.op == "G_FPTRUNC" || N.op == "G_FMA" ||
              N.op == "G_FMAD" || N.op == "G_FCMP" || N.op == "G_IS_FPCLASS" ||
@@ -2738,6 +2745,8 @@ V bindGMIR(const Pair &p, const O &analysis, O &Location, StringRef Profile,
         for (const auto &Step : array(obj(P), "insts")) {
           const auto &MI = arr(Step);
           auto Op = MI[3].getAsString()->split('!').first;
+          if (MI[3].getAsString()->ends_with("!nsz"))
+            return gap("requires preserved denormals for nsz");
           if ((MI.size() > 5 && MI[5] == "bf16" && Op != "G_FPEXT" &&
                Op != "G_FPTRUNC") ||
               isIntToFP(Op) || isFPToInt(Op))
