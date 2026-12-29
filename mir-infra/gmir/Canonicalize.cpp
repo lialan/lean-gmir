@@ -61,6 +61,127 @@ static void emitCast(raw_ostream &OS, const A &MI) {
      << formatName(MI, integer(MI[1])) << " " << MI[2] << " " << Arg[2];
 }
 
+// A conditional edge carries both the equation defining the condition
+// and its actual value. Do not use either fact at a join. FactFlow checks
+// their origin and preservation across the body and parallel PHI copies.
+static void emitGuardedBlocks(raw_ostream &OS, const A &Old, const A &New) {
+  struct Guard {
+    unsigned Block;
+    const A &Compare;
+    bool Taken;
+  };
+  std::map<unsigned, Guard> Incoming;
+  std::map<unsigned, unsigned> Definitions;
+  SmallVector<unsigned> Predecessors(Old.size(), 0);
+  for (const auto &B : Old)
+    for (const auto &Edge : array(obj(B), "edges"))
+      ++Predecessors[integer(arr(Edge)[0])];
+
+  OS << R"(def liftB (c : List Inst) := (c.map ChoiceInst.det).map FPInst.base
+theorem stepOn (fs gs a b : List Inst) (ok : chunkOK {} b = true)
+    (flow : FactFlow fs a none [] gs)
+    (eq : ∀ s, FactsOn s fs → execInsts a s = execInsts b s) :
+    FPSimOn fs {} [] (liftB a) (liftB b) {} (keepFacts (liftB a) []) gs := by
+  refine .base (.det (.step ?_ flow))
+  intro so sn hs hd t run
+  rw [eq so hs] at run
+  exact InstsSim.same ok so sn hd t run
+)";
+  for (auto [I, Block] : enumerate(Old)) {
+    const auto &B = obj(Block);
+    const auto &Edges = array(B, "edges");
+    if (Edges.size() != 2)
+      continue;
+    for (auto [J, Step] : enumerate(array(B, "insts"))) {
+      const auto &MI = arr(Step);
+      if (integer(MI[2]) != num(B, "condition") ||
+          !MI[3].getAsString()->starts_with("G_FCMP:"))
+        continue;
+      OS << "def g" << I << " : Inst := ";
+      emitInstruction(OS, MI);
+      OS << "\n";
+      Definitions.emplace(I, J);
+      for (auto [K, Edge] : enumerate(Edges)) {
+        unsigned Target = integer(arr(Edge)[0]);
+        if (Predecessors[Target] == 1)
+          Incoming.emplace(Target, Guard{unsigned(I), MI, K == 0});
+      }
+    }
+  }
+  OS << "def facts : Nat → List Inst\n";
+  for (const auto &[I, G] : Incoming)
+    OS << "  | " << I << " => [g" << G.Block << ",.edge " << G.Compare[2]
+       << (G.Taken ? " true" : " false") << "]\n";
+  OS << R"(  | _ => []
+theorem programVerified : beforeP.Refines afterP := by
+  apply FPProgram.refines_of_factBlocks facts (fun _ => {}) rfl (by decide)
+)";
+  for (auto [I, Block] : enumerate(Old)) {
+    const auto &B = obj(Block);
+    const auto &Edges = array(B, "edges");
+    bool Made = Definitions.count(I);
+    OS << "  refine .cons (.mk (stepOn (facts " << I << ") [";
+    if (Made)
+      OS << "g" << I;
+    OS << "]";
+    for (const auto *Body : {&B, &obj(New[I])}) {
+      OS << " [";
+      interleaveComma(array(*Body, "insts"), OS,
+                      [&](const V &Step) { emitInstruction(OS, arr(Step)); });
+      OS << "]";
+    }
+    OS << " (by decide) (.mk [";
+    if (Made)
+      OS << ".made " << Definitions.at(I);
+    bool UseGuard =
+        Incoming.count(I) && array(B, "insts") != array(obj(New[I]), "insts");
+    OS << "] (by decide) rfl) " << (UseGuard ? "?_" : "(by intros; rfl)")
+       << ") ";
+    if (Edges.empty())
+      OS << "True.intro";
+    else if (Edges.size() == 1)
+      OS << "(FactFlow.mk [] (by decide) rfl)";
+    else {
+      OS << "⟨";
+      interleaveComma(Edges, OS, [&](const V &Edge) {
+        OS << ".mk [";
+        if (Incoming.count(integer(arr(Edge)[0])))
+          OS << ".before 0,.edge";
+        OS << "] (by decide) rfl";
+      });
+      OS << "⟩";
+    }
+    OS << " (by decide)) ?_\n";
+    if (!UseGuard)
+      continue;
+    const auto &G = Incoming.at(I);
+    auto &Args = arr(G.Compare[4]);
+    const auto &X = arr(Args[0])[2];
+    const auto &Y = arr(Args[1])[2];
+    OS << "  · intro s hs\n    have h := (hs g" << G.Block
+       << " (by simp [facts])).symm.trans (Inst.edge_on.mp (hs (.edge "
+       << G.Compare[2] << (G.Taken ? " true" : " false")
+       << ") (by simp [facts])))\n    simp only [g" << G.Block
+       << ", Expr.eval, Regs.env] at h\n"
+       << "    simp only [execInsts, Inst.exec, Expr.eval, Regs.env, "
+          "Expr.traps]\n"
+       << "    cases hx : s 32 " << X;
+    if (X == Y)
+      OS << R"( <;> simp only [hx, FPBits.compare, FPBits.order_self] at h ⊢
+    · split at h <;> rename_i hc <;> simp [hc] at h ⊢
+    contradiction
+)";
+    else
+      OS << " <;> cases hy : s 32 " << Y
+         << R"( <;> simp only [hx, hy, FPBits.compare] at h ⊢
+    · rename_i x y
+      rcases FPBits.order_cases x y with ⟨a,b,_⟩|⟨a,b,_⟩|⟨a,b,_⟩|⟨a,b,_⟩ <;> simp [a,b] at h ⊢
+    all_goals contradiction
+)";
+  }
+  OS << "  exact .nil _\n";
+}
+
 // A block proof relates the result of the round trip to its operand until
 // the outgoing PHI copies run. The kernel checks both complete instruction
 // lists, the branch condition, and every successor's entry relation.
@@ -113,6 +234,10 @@ bool emitFPControl(raw_ostream &OS, const O &Binding, bool Negative) {
 #eval IO.println ("WITNESS " ++ (GMIR.witnessJson (regs,
   ((beforeP.at .none).traceEnd coins (entryRegs regs), (afterP.at .none).traceEnd coins (entryRegs regs)))).compress)
 )";
+    return true;
+  }
+  if (Kill.empty()) {
+    emitGuardedBlocks(OS, Old, New);
     return true;
   }
   OS << "def D : Rel := { kill := killSet [";
@@ -346,8 +471,9 @@ void emitCanonicalization(raw_ostream &OS, const O &Binding, bool Negative) {
     }
     OS << "]⟩\n";
   }
-  bool FromInt = false, ToInt = false, Trunc = false, Compare = false;
+  bool FromInt = false, ToInt = false, Trunc = false;
   bool Guarded = false, Arithmetic = false;
+  std::set<StringRef> Formats;
   for (const auto *Code : {&Source, &Target})
     for (const auto &Step : *Code) {
       auto Op = arr(Step)[3].getAsString()->split('!').first;
@@ -356,8 +482,12 @@ void emitCanonicalization(raw_ostream &OS, const O &Binding, bool Negative) {
       FromInt |= isIntToFP(Op);
       ToInt |= isFPToInt(Op);
       Trunc |= Op == "G_FPTRUNC";
-      Compare |= Op.starts_with("G_FCMP:") || Op.starts_with("G_IS_FPCLASS:");
+      if (Op.starts_with("G_FCMP:") || Op.starts_with("G_IS_FPCLASS:")) {
+        const auto &MI = arr(Step);
+        Formats.insert(formatName(MI, integer(arr(arr(MI[4])[0])[1])));
+      }
     }
+  bool Compare = !Formats.empty();
   if (Negative) {
     // A signaling NaN distinguishes a raw copy from every quiet result.
     std::set<StringRef> Narrow;
@@ -399,9 +529,21 @@ void emitCanonicalization(raw_ostream &OS, const O &Binding, bool Negative) {
       // Probe the first inexact integer for each precision, the neighbors
       // of rounding midpoints and values outside the destination range.
       OS << "def probes : List Nat := [";
-      if (Compare)
-        OS << "0, 0x8000000000000000, 0x80000000, 0x8000, 0x7c01, 0x7f800001, "
-              "0x7ff0000000000001, ";
+      if (Compare) {
+        OS << "0, 0x8000000000000000, 0x80000000, 0x8000, ";
+        // Try both signs of each finite class and infinity, then both
+        // kinds of NaN, in the formats actually tested by the programs.
+        for (StringRef F : Formats) {
+          unsigned W = F == "double" ? 64 : F == "single" ? 32 : 16;
+          unsigned Frac = W == 64 ? 52 : W == 32 ? 23 : F == "half" ? 10 : 7;
+          uint64_t Sign = uint64_t(1) << (W - 1);
+          uint64_t Normal = uint64_t(1) << Frac;
+          uint64_t Inf = Sign - Normal;
+          OS << Inf + 1 << ", " << Inf + Normal / 2 << ", " << Inf << ", "
+             << Sign + Inf << ", " << Normal << ", " << Sign + Normal << ", "
+             << Sign + 1 << ", ";
+        }
+      }
       if (Arithmetic)
         // Include binary16 one and neighbors of binary32 one to expose
         // format changes and rounding after reciprocal multiplication.
@@ -716,7 +858,17 @@ def regs := (entries :: probes.map fun x => entries.map fun (w, r, _) =>
          << "\n";
     if (Arithmetic)
       OS << "      all_goals try simp only [siteValue₂, siteValue]\n";
-    OS << "      all_goals fpFold\n      done\n";
+    if (Formats.count("bfloat"))
+      OS << R"(      all_goals
+        try simp only [resizeVal, show shift (· <<< ·) (.poison : Value 32) (.val 16#32) = .poison by rfl]
+        first
+        | fpEval
+          all_goals first | exact True.intro | (fpSplit <;> decide)
+        | fpFold
+)";
+    else
+      OS << "      all_goals fpFold\n";
+    OS << "      done\n";
   }
   OS << R"(    | have viaHalf := @FPConvert.integer_half
       simp only [FPFormat.half, FPFormat.single] at viaHalf

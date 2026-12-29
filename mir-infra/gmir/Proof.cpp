@@ -322,7 +322,8 @@ void emitSignBits(raw_ostream &S) {
   S << R"(  all_goals
     apply BitVec.eq_of_getLsbD_eq
     intro i hi
-    simp only [BitVec.getLsbD_or, BitVec.getLsbD_and, BitVec.getLsbD_not, BitVec.getLsbD_intMin,
+    simp only [BitVec.getLsbD_or, BitVec.getLsbD_xor, BitVec.getLsbD_and, BitVec.getLsbD_not,
+      BitVec.getLsbD_intMin,
       BitVec.getLsbD_setWidth, BitVec.getLsbD_shiftLeft, BitVec.getLsbD_ushiftRight, BitVec.msb_eq_getLsbD_last,
 )";
   for (unsigned Width : {16u, 32u, 64u}) {

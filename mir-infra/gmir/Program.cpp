@@ -426,12 +426,15 @@ V program(const Graph &g, const std::map<std::string, unsigned> &entry,
                      isAssertion(g.nodes[i].op);
     auto Append = [&](unsigned Width, unsigned Dst, StringRef Op, A Args) {
       A Inst{i, Width, Dst, Op.str(), std::move(Args)};
-      if ((Op == "G_FPEXT" || Op == "G_FPTRUNC" || Op == "G_FMA" ||
-           Op == "G_FCANONICALIZE" || Op == "G_FSQRT" ||
-           isIntToFP(Op.split('!').first) || isFPToInt(Op) ||
-           !fpArithmetic(Op).empty()) &&
-          (BFloatRegisters.count(Reg) ||
-           BFloatRegisters.count(num(obj(ops[1]), "vreg"))))
+      if (Op.starts_with("G_FCMP:") || Op.starts_with("G_IS_FPCLASS:")) {
+        if (BFloatRegisters.count(num(obj(ops[Compare ? 2 : 1]), "vreg")))
+          Inst.push_back("bf16");
+      } else if ((Op == "G_FPEXT" || Op == "G_FPTRUNC" || Op == "G_FMA" ||
+                  Op == "G_FCANONICALIZE" || Op == "G_FSQRT" ||
+                  isIntToFP(Op.split('!').first) || isFPToInt(Op) ||
+                  !fpArithmetic(Op).empty()) &&
+                 (BFloatRegisters.count(Reg) ||
+                  BFloatRegisters.count(num(obj(ops[1]), "vreg"))))
         Inst.push_back("bf16");
       insts.push_back(std::move(Inst));
     };
@@ -703,6 +706,18 @@ void emitInstruction(raw_ostream &s, const A &mi) {
     }
   };
   auto [Name, Imm] = op.split(':');
+  // A bf16 pattern in the high half of a binary32 word preserves its
+  // class and ordering, including signaling NaNs. Use the same bits for
+  // the nnan precondition as for the predicate (GMIR/FPCompare.lean).
+  bool Widen = (Name == "G_FCMP" || Name == "G_IS_FPCLASS") && mi.size() > 5 &&
+               mi[5] == "bf16";
+  auto EmitRead = [&](const A &Read) {
+    if (Widen)
+      s << "(.shl (.resize (n:=32) false ";
+    s << "(.input (n:=" << Read[1] << ") " << Read[2] << ")";
+    if (Widen)
+      s << ") (.lit 16#32))";
+  };
   if (isAssertion(Name)) {
     s << ".requireBit (.cmp .eq";
     inputs();
@@ -766,9 +781,9 @@ void emitInstruction(raw_ostream &s, const A &mi) {
       << ")) (";
   } else if (flags == "nnan") {
     for (const V &Arg : reverse(arr(mi[4]))) {
-      const auto &Read = arr(Arg);
-      s << ".requireBit (.fpClass 1020 (.input (n:=" << Read[1] << ") "
-        << Read[2] << ")) (";
+      s << ".requireBit (.fpClass 1020 ";
+      EmitRead(arr(Arg));
+      s << ") (";
       ++close;
     }
   } else if (flags == "disjoint") {
@@ -859,10 +874,11 @@ void emitInstruction(raw_ostream &s, const A &mi) {
     s << ".bin ." << op.drop_front(2).lower();
   for (auto &v : arr(mi[4])) {
     auto &a = arr(v);
+    s << " ";
     if (a[0] == "lit")
-      s << " (.lit 0x" << *a[2].getAsString() << ")";
+      s << "(.lit 0x" << *a[2].getAsString() << ")";
     else
-      s << " (.input (n:=" << integer(a[1]) << ") " << integer(a[2]) << ")";
+      EmitRead(a);
   }
   if (flags == "number0" || flags == "number1")
     s << ") (.input " << arr(arr(mi[4])[flags == "number0"])[2] << ")";

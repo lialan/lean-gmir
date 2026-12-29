@@ -1777,8 +1777,13 @@ struct Scalar {
             return fail("source");
           unsigned Reg = num(Operand, "vreg");
           if (FPTest &&
-              ((w != 1 && w != 32) || !IntegerOperands.count(d) ||
-               !IEEERegisters.count(Reg) || !preservesIEEE(f, width.at(Reg))))
+              ((w != 1 && (w != 32 || BFloatRegisters.count(Reg))) ||
+               !IntegerOperands.count(d) ||
+               (!IEEERegisters.count(Reg) && !BFloatRegisters.count(Reg)) ||
+               (FPCompare &&
+                BFloatRegisters.count(Reg) !=
+                    BFloatRegisters.count(num(obj(a[2]), "vreg"))) ||
+               !preservesIEEE(f, width.at(Reg))))
             return fail("requires IEEE test with preserved denormals and "
                         "i1 or i32 result");
           if (Convert) {
@@ -2084,7 +2089,7 @@ V bindGMIR(const Pair &p, const O &analysis, O &Location, StringRef Profile,
     bool FP = false;
     for (const auto *G : {&old, &now})
       for (const auto &N : G->nodes)
-        FP |= N.op == "G_FPEXT" || N.op == "G_FPTRUNC";
+        FP |= N.op == "G_FPEXT" || N.op == "G_FPTRUNC" || N.op == "G_FCMP";
     if (FP)
       for (const auto *Side : {&a, &b}) {
         const auto &Facts = object(*Side, "facts");
@@ -2405,8 +2410,8 @@ V bindGMIR(const Pair &p, const O &analysis, O &Location, StringRef Profile,
              N.op == "G_OR" || N.op == "G_UNMERGE_VALUES" ||
              N.op == "G_BUILD_VECTOR" || N.op == "G_CONCAT_VECTORS" ||
              N.op == "S_ENDPGM" || N.op == "G_EXTRACT_VECTOR_ELT" ||
-             N.op == "G_IS_FPCLASS" || N.op == "G_FCMP" || N.op == "S_NOP" ||
-             N.op == "G_IMPLICIT_DEF";
+             N.op == "G_IS_FPCLASS" || N.op == "G_FCMP" || N.op == "G_ICMP" ||
+             N.op == "S_NOP" || N.op == "G_IMPLICIT_DEF";
     });
   };
   auto HasCanon = [](const Graph &G) {

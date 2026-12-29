@@ -173,8 +173,9 @@ struct Layout {
       }
       if (op == "G_CONSTANT") {
         auto &x = obj(a[1]);
-        if (a.size() != 2 || num(x, "kind") != 2 || w != 32 ||
-            !x.getString("bits") || num(x, "width") != w)
+        if (a.size() != 2 || num(x, "kind") != 2 ||
+            (w != 32 && !(FP && w == 1)) || !x.getString("bits") ||
+            num(x, "width") != w)
           return false;
         auto bits = str(x, "bits");
         if (bits.empty() || bits.size() > 8 ||
@@ -205,8 +206,9 @@ struct Layout {
           continue;
         }
       } else {
-        bool cmp = op == "G_ICMP";
-        if (cmp) {
+        bool FCmp = FP && op == "G_FCMP";
+        bool Compare = op == "G_ICMP" || FCmp;
+        if (Compare) {
           op = scalarOp(g, i);
           if (op.empty() || w != 1)
             return false;
@@ -217,11 +219,11 @@ struct Layout {
                     op != "G_XOR" && op != "G_OR") ||
                    a.size() != 3 || w != 32)
           return false;
-        for (unsigned k = cmp ? 2 : 1; k < a.size(); k++) {
-          auto src = reg(a[k]);
-          if (width[src] != 32)
+        for (unsigned K = Compare ? 2 : 1; K < a.size(); ++K) {
+          auto Src = reg(a[K]);
+          if (width[Src] != 32 || (FCmp && Formats[Src] != "f32"))
             return false;
-          args.push_back(A{"read", 32, src});
+          args.push_back(A{"read", 32, Src});
         }
       }
       block.body.push_back(A{i, w, d, op, std::move(args)});
