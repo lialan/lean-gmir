@@ -26,6 +26,7 @@ python3 -m unittest -v \
   test_analysis.Analysis.test_value_facts \
   test_analysis.Analysis.test_vectors \
   test_region_alignment.Compiler.test_machine_loops test_region_alignment.Compiler.test_long_inputs \
+  test_cli.Commands.test_maximum_select \
   test_cli.Commands.test_interleave test_cli.Commands.test_legalizer_limits \
   test_cli.Commands.test_rewrite_counterexamples test_cli.Commands.test_wordsym_guard_witnesses \
   test_cli.Commands.test_wordsym_batch test_cli.Commands.test_wordsym_certificate \

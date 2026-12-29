@@ -816,6 +816,55 @@ static unsigned emitNumberChoices(raw_ostream &S, const O &Binding,
   return Choices->size();
 }
 
+// Each lane has its own choices and reads exactly one independent input.
+// A refutation projects the offending lane out of the full conjunction.
+static void emitFPSelect(raw_ostream &OS, const A &Pairs, const A *Witness) {
+  auto EmitLane = [&](const A &Lane) {
+    if (Lane.size() == 1)
+      OS << " (.maximum " << Lane[0] << "#32)";
+    else
+      OS << " (.select " << Lane[0] << "#32 " << Lane[1] << " " << Lane[2]
+         << ")";
+  };
+  OS << "def proposition : Prop := ";
+  for (auto [I, Pair] : llvm::enumerate(Pairs)) {
+    if (I)
+      OS << " ∧ ";
+    OS << "FPSelect.Refines";
+    for (const auto &Lane : arr(Pair))
+      EmitLane(arr(Lane));
+  }
+  if (Witness) {
+    require(Witness->size() == 5, "invalid binary32 witness");
+    const auto &W = *Witness;
+    unsigned Lane = integer(W[0]);
+    require(Lane < Pairs.size(), "invalid binary32 lane");
+    OS << "\ntheorem verified : ¬ proposition := by\n"
+          "  intro h\n  unfold proposition at h\n  apply FPSelect.mismatch "
+       << integer(W[1]) << "#32 " << integer(W[2]) << " _ h";
+    for (unsigned I = 0; I < Lane; ++I)
+      OS << ".2";
+    if (Lane + 1 < Pairs.size())
+      OS << ".1";
+    OS << "\n  intro m\n  change (Value.val " << integer(W[3])
+       << "#32 : Value 32) ≠ .val " << integer(W[4]) << "#32\n  decide\n";
+    return;
+  }
+  OS << "\ntheorem verified : proposition := ";
+  for (auto [I, Pair] : llvm::enumerate(Pairs)) {
+    if (I)
+      OS << ", ";
+    if (I + 1 < Pairs.size())
+      OS << "⟨";
+    OS << (arr(Pair)[0] == arr(Pair)[1]
+               ? "FPSelect.refl _"
+               : "FPSelect.keep _ _ (by decide) (by decide)");
+  }
+  for (unsigned I = 1; I < Pairs.size(); ++I)
+    OS << "⟩";
+  OS << "\n";
+}
+
 std::string leanSource(const O &Binding, bool Refute, const A *Witness) {
   auto *Plan = Binding.getObject("slice");
   require(!Refute || !Plan, "local witnesses do not refute whole programs");
@@ -852,6 +901,9 @@ set_option linter.unusedSimpArgs false
     if (Refute != bool(Dag.get("witness")))
       return {};
     emitRegisterBytes(s, Dag);
+  } else if (Dag.getString("model") == "fpSelect") {
+    require(Refute == bool(Witness), "missing binary32 witness");
+    emitFPSelect(s, array(Dag, "outputs"), Witness);
   } else if (Closed) {
     require(!Refute, "unexpected closed theorem refutation");
     auto Term = closedRewriteTerm(Dag);

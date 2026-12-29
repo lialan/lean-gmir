@@ -1461,10 +1461,66 @@ static std::string integerLLT(StringRef Type) {
       .str();
 }
 
+// Keep the tested constant and predicate together. A different true value,
+// a broadcast predicate or a rearranged input would require another theorem.
+static A lowerFPSelect(const O &MI, const A &Groups, IntegerShape Result) {
+  auto Op = str(MI, "opcode");
+  unsigned Flags = num(MI, "flags");
+  const auto &Operands = array(MI, "operands");
+  bool Select = Op == "G_SELECT";
+  bool Compare = Op == "G_FCMP";
+  if (Flags && !(Select && Flags == MachineInstr::FmNsz))
+    unsupportedRewrite("unsupported binary32 flags");
+  if (Op == "G_CONSTANT") {
+    require(Result.Count == 1 && Result.Width == 32 && Operands.size() == 2 &&
+                num(obj(Operands[1]), "width") == 32,
+            "expected binary32 constant");
+    return A{APInt(32, str(obj(Operands[1]), "bits"), 16).getZExtValue()};
+  }
+  A Lanes;
+  if (Op == "G_BUILD_VECTOR") {
+    require(Result.Width == 32 && Groups.size() == Result.Count,
+            "expected constant vector");
+    for (const auto &Group : Groups) {
+      require(arr(Group).size() == 1, "expected scalar element");
+      Lanes.push_back(integer(arr(Group).front()));
+    }
+    return Lanes;
+  }
+  if (!Select && !Compare && Op != "G_FMAXIMUM")
+    unsupportedRewrite("unsupported binary32 instruction " + Op);
+  require(Result.Width == (Compare ? 1u : 32u) &&
+              Groups.size() == (Select ? 3u : 2u) &&
+              Operands.size() == (Op == "G_FMAXIMUM" ? 3u : 4u) &&
+              llvm::all_of(Groups,
+                           [&](const V &Group) {
+                             return arr(Group).size() == Result.Count;
+                           }),
+          "invalid binary32 operands");
+  for (unsigned I = 0; I < Result.Count; ++I) {
+    const auto &Input = arr(Groups[Select ? 2 : 0])[I];
+    require(Input == V(A{"in", I, 32}), "expected corresponding input lane");
+    unsigned Bits = integer(arr(Groups[1])[I]);
+    if (Compare) {
+      unsigned Mask = num(obj(Operands[1]), "predicate");
+      require(Mask < 16, "invalid floating predicate");
+      Lanes.push_back(A{"cmp", Bits, Mask});
+    } else if (Select) {
+      const auto &Test = arr(arr(Groups[0])[I]);
+      require(Test.size() == 3 && Test[0] == "cmp" && Test[1] == Bits,
+              "select must use the compared constant");
+      Lanes.push_back(A{Bits, Test[2], bool(Flags)});
+    } else {
+      Lanes.push_back(A{Bits});
+    }
+  }
+  return Lanes;
+}
+
 static A lowerRewrite(const O &Function, const RewriteSide &Side,
                       ArrayRef<StringRef> Inputs, bool GFX1100, A &Nodes,
                       RewritePointers &Pointers, bool Frozen, bool BFloatResult,
-                      const A &Source, bool Insert) {
+                      const A &Source, bool Insert, bool FPSelect) {
   FrozenLanes LanesByChoice;
   unsigned MaxWidth = Frozen ? 1024 : 256;
   const auto &Regs = object(Function, "registers");
@@ -1551,6 +1607,12 @@ static A lowerRewrite(const O &Function, const RewriteSide &Side,
       for (unsigned K = 0; K < Result.Count; ++K)
         Lanes.push_back(A{"in", Input++, Widths[0]});
       Values.emplace(Inputs[I], std::move(Lanes));
+      continue;
+    }
+    if (FPSelect) {
+      require(Defs.size() == 1, "expected one binary32 definition");
+      Values.emplace(*Defs.front().getAsString(),
+                     lowerFPSelect(MI, Groups, Result));
       continue;
     }
     // Preserve the conversion format until both roots are checked. Other
@@ -2570,9 +2632,20 @@ O bindRewrite(const Options &Opt, StringRef Text, bool Reverse) {
     return bindPolicy(Text);
   }
   SmallVector<StringRef> Facts;
+  bool FPSelect = Text.consume_front("fp32 ieee\n");
   auto Expanded = expandLiterals(Text, Facts);
   Rewrite Rule(Expanded);
   Rule.Conditions.append(Facts);
+  if (FPSelect) {
+    const auto &Side = Rule.Sides[0];
+    if (!Rule.Target.empty() || !Rule.Conditions.empty() ||
+        Rule.Inputs.size() != 1 || Side.Returns.size() != 1)
+      unsupportedRewrite("expected one unguarded binary32 input and result");
+    auto Type = Side.Types.at(Rule.Inputs.front());
+    if (scalableFactor(Type) || !(Type == "f32" || Type.ends_with(" x f32>")) ||
+        Side.Outputs.front() != Type)
+      unsupportedRewrite("expected fixed binary32 input and matching result");
+  }
   if (Rule.Selected)
     return importSelection(Opt, Rule, Reverse);
   bool GFX1100 = Rule.Target == "amdgcn-amd-amdhsa gfx1100 ieee-preserve";
@@ -2712,7 +2785,7 @@ O bindRewrite(const Options &Opt, StringRef Text, bool Reverse) {
     }
     Results[I] = lowerRewrite(obj(Side), Rule.Sides[I], Rule.Inputs, GFX1100,
                               Nodes, Pointers, Rule.Frozen, BFloatResult,
-                              Results[Reverse], Insert);
+                              Results[Reverse], Insert, FPSelect);
   }
   require(Rest.empty(), "unexpected rewrite side");
   Pointers.bind(Nodes, Inputs, Names, Widths, Rule);
@@ -2726,6 +2799,20 @@ O bindRewrite(const Options &Opt, StringRef Text, bool Reverse) {
     std::swap(Results[0], Results[1]);
   for (const auto &[Old, New] : llvm::zip_equal(Results[0], Results[1]))
     Roots.push_back(A{Old, New});
+  if (FPSelect) {
+    for (const auto &Pair : Roots)
+      for (const auto &Lane : arr(Pair))
+        require(Lane.getAsArray() &&
+                    (arr(Lane).size() == 1 || arr(Lane).size() == 3) &&
+                    arr(Lane)[0].getAsInteger(),
+                "expected maximum or select result");
+    return O{{"dag", O{{"model", "fpSelect"},
+                       {"guard", std::move(Guard)},
+                       {"outputs", std::move(Roots)}}},
+             {"inputs", std::move(Names)},
+             {"layout", O{{"inputs", std::move(Inputs)},
+                          {"outputs", std::move(Outputs)}}}};
+  }
   if (Rule.Frozen) {
     if (!Nodes.empty())
       unsupportedRewrite("nonconstant routing in freeze region");

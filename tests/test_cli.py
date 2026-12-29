@@ -32,28 +32,53 @@ ret %r
 ret %r
 """
         header = "fp32 ieee\ninputs %x:_(f32)\n"
+        paired = os.environ.get("GMIR_MIR_ENGINE") == "paired"
+
+        def check(text, status):
+            self.path.write_text(text)
+            evidence = self.cli("prove", self.path)["certificate"]
+            if paired:
+                body = evidence["body"]
+                self.assertEqual(body["status"], status)
+                self.package(body)
+                dag, proof = body["dag"], body["proof"]
+            else:
+                self.assertEqual(evidence["rewrite"], text)
+                dag, proof = evidence["binding"]["dag"], evidence["result"]
+                self.assertEqual(dag["model"], "fpSelect")
+                self.assertEqual(proof["status"], status)
+                self.write_certificate(evidence)
+            self.assertEqual(self.cli("replay", self.path)["status"], status)
+            if not paired and proof.get("lane") == 1:
+                for index in (0, 3, 4):
+                    proof["witness"][index] ^= 1
+                    self.write_certificate(evidence)
+                    self.assertEqual(self.cli("replay", self.path, code=1)["diagnostic"], "REPLAY_REJECTED")
+                    proof["witness"][index] ^= 1
+            dag["outputs"][0][0][0] ^= 1
+            if paired:
+                self.reject(body)
+            else:
+                self.write_certificate(evidence)
+                self.assertEqual(self.cli("replay", self.path, code=1)["diagnostic"], "REPLAY_REJECTED")
+            return proof
+
         for old, new, status in [
                 (maximum, select.replace("olt", "ole"), "PROVED"),
                 (select.replace("olt", "ole"), maximum, "REFUTED"),
                 (select, maximum, "REFUTED"),
                 (select.replace("G_SELECT", "nsz G_SELECT"), maximum, "REFUTED"),
                 (select.replace("olt", "ult"), maximum, "REFUTED")]:
-            self.path.write_text(header + old + "=>\n" + new)
-            body = self.cli("prove", self.path)["certificate"]["body"]
-            self.assertEqual(body["status"], status)
-            self.package(body)
-            self.assertEqual(self.cli("replay", self.path)["status"], status)
+            proof = check(header + old + "=>\n" + new, status)
             if old == select:
-                self.assertEqual(body["proof"]["witness"][1], 0x80000000)
+                self.assertEqual(proof["witness"][1], 0x80000000)
             if old == select.replace("olt", "ole"):
                 # An unordered input passes through SELECT, but maximum quiets it.
-                _, x, _, lhs, rhs = body["proof"]["witness"]
+                _, x, _, lhs, rhs = proof["witness"]
                 self.assertEqual(lhs, x)
                 self.assertEqual(x & 0x7fc00000, 0x7f800000)
                 self.assertNotEqual(x & 0x003fffff, 0)
                 self.assertTrue(rhs & 0x00400000)
-            body["dag"]["outputs"][0][0][0] = 1
-            self.reject(body)
 
         vector = """%a:_(f32) = G_CONSTANT i32 0
 %b:_(f32) = G_CONSTANT i32 0x3f800000
@@ -61,12 +86,8 @@ ret %r
 %r:_(<2 x f32>) = G_FMAXIMUM %x, %c
 ret %r
 """
-        self.path.write_text(header.replace("f32)", "<2 x f32>)") + vector + "=>\n" +
-                             vector.replace("0x3f800000", "0x40000000"))
-        body = self.cli("prove", self.path)["certificate"]["body"]
-        self.assertEqual(body["proof"]["witness"][0], 1)
-        self.package(body)
-        self.assertEqual(self.cli("replay", self.path)["status"], "REFUTED")
+        text = header.replace("f32)", "<2 x f32>)") + vector + "=>\n" + vector.replace("0x3f800000", "0x40000000")
+        self.assertEqual(check(text, "REFUTED")["witness"][0], 1)
 
     @real_library_check
     def test_split_insert(self):

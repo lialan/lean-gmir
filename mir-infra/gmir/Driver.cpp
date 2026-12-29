@@ -81,6 +81,37 @@ static O counterexample(const O &Binding, const A &Witness, unsigned Slot) {
            {"output", Slot * (Factor ? Factor : 1)}};
 }
 
+// Choose exact separating inputs. Lean checks the target result against
+// every possible source choice, including when the select permits both zeros.
+static A fpSelectWitness(const A &Pairs) {
+  constexpr unsigned Sign = 0x80000000, Infinity = 0x7f800000;
+  for (auto [I, Pair] : llvm::enumerate(Pairs)) {
+    const auto &Old = arr(arr(Pair)[0]);
+    const auto &New = arr(arr(Pair)[1]);
+    unsigned X = integer(Old[0]), Y = integer(New[0]);
+    if (Old == New || (X & ~Sign) > Infinity || (Y & ~Sign) > Infinity)
+      continue;
+    if (Old.size() == 1 && New.size() == 1)
+      return A{I, Sign | Infinity, 0, X, Y};
+    if (Old.size() == 3 && New.size() == 1) {
+      unsigned Mask = integer(Old[1]);
+      bool Loose = *Old[2].getAsBoolean();
+      if (!X && !Y && !(Mask & 1) && !Loose)
+        return A{I, Sign, 0, Sign, 0};
+      if (!(Mask & 8) || !Loose || (X & ~Sign)) {
+        constexpr unsigned Signaling = 0x7f800001;
+        return A{I, Signaling, 0, Mask & 8 ? X : Signaling, 0x7fc00000};
+      }
+    }
+    if (Old.size() == 1 && New.size() == 3 && !X && !Y) {
+      unsigned Tie = integer(New[1]) & 1;
+      if (!Tie || *New[2].getAsBoolean())
+        return A{I, Sign, Tie, 0, Sign};
+    }
+  }
+  return {};
+}
+
 namespace {
 // The paths below are created by this process only. Never execute a source
 // file from the evidence directory, even following a successful comparison.
@@ -443,6 +474,14 @@ struct Session {
                   field(obj(Saved), "model") == Model,
               "rewrite binding, source or model mismatch");
     O Row;
+    bool FPSelect = Dag.getString("model") == "fpSelect";
+    A LaneWitness;
+    if (FPSelect) {
+      if (!Replay)
+        LaneWitness = fpSelectWitness(array(Dag, "outputs"));
+      else if (object(obj(Saved), "result").getString("status") == "REFUTED")
+        LaneWitness = A(array(object(obj(Saved), "result"), "witness"));
+    }
     bool Store = Dag.getString("model") == "storeInterleave";
     bool Registers = Dag.getString("model") == "registerBytes";
     if (Registers || Dag.getString("model") == "neonTransfer") {
@@ -480,7 +519,8 @@ struct Session {
     std::string Status = "UNKNOWN";
     A Failures;
     for (bool Negative : {false, true}) {
-      if (Store       ? Negative != storeMismatch(Dag).has_value()
+      if (FPSelect    ? Negative != !LaneWitness.empty()
+          : Store     ? Negative != storeMismatch(Dag).has_value()
           : Registers ? Negative != bool(Dag.get("witness"))
                       : Negative && Closed)
         continue;
@@ -494,7 +534,9 @@ struct Session {
       }
       A Projection;
       const A *InputsToReplay = nullptr;
-      if (Negative && Replay && !Frozen && !Store && !Registers) {
+      if (Negative && FPSelect) {
+        InputsToReplay = &LaneWitness;
+      } else if (Negative && Replay && !Frozen && !Store && !Registers) {
         const auto &Result = object(obj(Saved), "result");
         if (str(Result, "status") != "REFUTED")
           continue;
@@ -535,7 +577,10 @@ struct Session {
       Status = Negative ? "REFUTED" : "PROVED";
       Row["status"] = Status;
       O Counter;
-      if (Negative && Registers) {
+      if (Negative && FPSelect) {
+        Row["lane"] = LaneWitness[0];
+        Row["witness"] = std::move(LaneWitness);
+      } else if (Negative && Registers) {
         Row["witness"] = field(Dag, "witness");
       } else if (Negative && Store) {
         Row["witness"] = storeWitness(Dag);
