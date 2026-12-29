@@ -311,7 +311,7 @@ class Compiler(unittest.TestCase):
                     rows = re.findall(r"%(bb\.\d+)[^<,]*((?:<\w+>)*)", line)
                     llvm.add((next(b for b, t in rows if "<header>" in t), frozenset(b for b, t in rows if "<latch>" in t),
                               frozenset(b for b, _ in rows)))
-                if Path(LLC).name == "mir-llc" and os.environ.get("GMIR_MIR_ENGINE") != "paired":
+                if Path(LLC).name == "mir-llc":
                     capture = Path(tmp) / "input.run"
                     subprocess.run([LLC, *self.FLAGS, "-run-pass=none", path, "-o", "/dev/null"],
                                    env=dict(os.environ, MIR_CAPTURE=str(capture), MIR_PASSES="@import", PATH="/missing"),
@@ -353,7 +353,7 @@ class Compiler(unittest.TestCase):
         identity = json.loads((fx.FROZEN / "identity.json").read_text())
         same = hashlib.sha256(Path(LLC).resolve().read_bytes()).hexdigest() == identity["llc"]["sha256"]
         sizes = (5000, 50000) if os.environ.get("GMIR_LONG") else (5000,)
-        native = Path(LLC).name == "mir-llc" and os.environ.get("GMIR_MIR_ENGINE") != "paired"
+        native = Path(LLC).name == "mir-llc"
         if native:
             base = fx.FROZEN / "chain-n10"
             with tempfile.TemporaryDirectory() as root:

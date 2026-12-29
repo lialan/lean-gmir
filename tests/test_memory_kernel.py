@@ -255,7 +255,6 @@ class Compute(unittest.TestCase):
 
 
 @fx.real_library_check
-@unittest.skipIf(os.environ.get("GMIR_MIR_ENGINE") == "paired", "native reports")
 class NativeCompute(unittest.TestCase):
     def test_volatile_store_prefix(self):
         entry = ["%0:_(i32) = COPY $vgpr0", "%1:_(i32) = COPY $vgpr1",

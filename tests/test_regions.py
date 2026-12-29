@@ -1,6 +1,5 @@
 """Region path from snapshots to replayed evidence. One Lean batch covers it."""
 import json
-import os
 from pathlib import Path
 import re
 import subprocess
@@ -74,7 +73,6 @@ def gmir(*args, **kw):
 
 
 @real_library_check
-@unittest.skipIf(os.environ.get("GMIR_MIR_ENGINE") == "paired", "native reports")
 class NativeBatch(unittest.TestCase):
     def test_native_composition(self):
         corpus = cases()

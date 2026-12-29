@@ -5,7 +5,6 @@ text edit. Each pair goes through `gmir diff --forward`, in the default mode and
 and strict replay checks each output directory again.
 """
 import json
-import os
 from pathlib import Path
 import tempfile
 import unittest
@@ -76,7 +75,6 @@ def observed_output(text, side, n):
     return value
 
 
-@unittest.skipIf(os.environ.get("GMIR_MIR_ENGINE") == "paired", "native reports")
 class NativeLoopMutants(unittest.TestCase):
     @staticmethod
     def loop_pairs():

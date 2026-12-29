@@ -1,6 +1,5 @@
 """Local statements that the region path must not change, and real inputs."""
 import json
-import os
 from pathlib import Path
 import tempfile
 import unittest
@@ -62,7 +61,6 @@ class RealInputs(unittest.TestCase):
             self.assertRegex(head, rf"(?m)^name: +{r['function']}$")
 
     @fx.real_library_check
-    @unittest.skipIf(os.environ.get("GMIR_MIR_ENGINE") == "paired", "native observations")
     def test_second_return_refuted(self):
         # Keep the low result and perturb only the high word in an actual
         # AMDGPU combine. Keep the complete original embedded LLVM module.
@@ -102,19 +100,13 @@ class RealInputs(unittest.TestCase):
             run = gmir("diff", base / "before.mir", base / "after.mir", "--forward", "--output", out)
             self.assertEqual(run.returncode, 0, run.stderr)
             report = json.loads((out / "report.json").read_text())
-            native = os.environ.get("GMIR_MIR_ENGINE") != "paired"
-            if native:
-                self.assertEqual(report["engine"], "llvm-cpp")
-                rows = report["runs"][0]["functions"]
-                self.assertEqual(len(rows) + len(report["runs"][0]["unchangedFunctions"]), 17)
-            else:
-                rows = report["functions"]
+            self.assertEqual(report["engine"], "llvm-cpp")
+            rows = report["runs"][0]["functions"]
+            self.assertEqual(len(rows) + len(report["runs"][0]["unchangedFunctions"]), 17)
             for name in ("test_and_both_constants", "test_and_mask_lo_lhs"):
                 with self.subTest(name=name):
-                    if native:
-                        self.assertEqual(rows[name]["status"], "PROVED")
-                        self.assertEqual(rows[name]["theorem"], "programVerified")
-                    self.assertIn(rows[name]["status"], ("PROVED", "REGIONS_PROVED"), rows[name])
+                    self.assertEqual(rows[name]["status"], "PROVED")
+                    self.assertEqual(rows[name]["theorem"], "programVerified")
                     self.assertTrue(rows[name]["regions"])
                     self.assertEqual({r["status"] for r in rows[name]["regions"]}, {"REGION_PROVED"})
             for name, row in rows.items():

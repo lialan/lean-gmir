@@ -275,27 +275,24 @@ class Directory(unittest.TestCase):
         self.assertNotEqual(bad["after"], good["after"])
         bad.pop("log")
         sides = dict(base=good, patched=bad)
-        if os.environ.get("GMIR_MIR_ENGINE") == "paired":
-            report = self.check(sides)
-        else:
-            source = fx.offline(self.root / "in", sides)
-            out = self.root / "out"
-            run = gmir("offline", source, "--strict-ci", "--output", out)
-            self.assertEqual(run.returncode, 4, run.stderr)
-            report = json.loads((out / "report.json").read_text())
-            self.assertEqual(report["engine"], "llvm-cpp")
-            self.assertEqual(report["counts"], {"PROVED": 1, "REFUTED": 1})
-            self.assertEqual(report["libraryChecks"], 1)
-            self.assertEqual([r["build"] for r in report["runs"]], ["base", "patched"])
-            for r in report["runs"]:
-                row = r["functions"]["long_chain"]
-                self.assertEqual(row["scope"], "Function")
-                self.assertEqual(row["comparison"], r["comparison"])
-            shutil.rmtree(source)
-            replay = gmir("replay", "--strict", "--evidence", out)
-            self.assertEqual(replay.returncode, 0, replay.stderr)
-            self.assertEqual(json.loads(replay.stdout), dict(status="ACCEPTED", summary=report["summary"],
-                                                           libraryChecks=1))
+        source = fx.offline(self.root / "in", sides)
+        out = self.root / "out"
+        run = gmir("offline", source, "--strict-ci", "--output", out)
+        self.assertEqual(run.returncode, 4, run.stderr)
+        report = json.loads((out / "report.json").read_text())
+        self.assertEqual(report["engine"], "llvm-cpp")
+        self.assertEqual(report["counts"], {"PROVED": 1, "REFUTED": 1})
+        self.assertEqual(report["libraryChecks"], 1)
+        self.assertEqual([r["build"] for r in report["runs"]], ["base", "patched"])
+        for r in report["runs"]:
+            row = r["functions"]["long_chain"]
+            self.assertEqual(row["scope"], "Function")
+            self.assertEqual(row["comparison"], r["comparison"])
+        shutil.rmtree(source)
+        replay = gmir("replay", "--strict", "--evidence", out)
+        self.assertEqual(replay.returncode, 0, replay.stderr)
+        self.assertEqual(json.loads(replay.stdout), dict(status="ACCEPTED", summary=report["summary"],
+                                                       libraryChecks=1))
         rows = [r["functions"]["long_chain"] for r in report["runs"]]
         self.assertEqual([r["status"] for r in rows], ["PROVED", "REFUTED"])
         self.assertEqual([(r["captureSource"], r["pairCheck"]) for r in rows],
@@ -305,7 +302,6 @@ class Directory(unittest.TestCase):
         self.assertEqual([r["regions"][0]["status"] for r in rows], ["REGION_PROVED", "REGION_REFUTED"])
 
     @real_library_check
-    @unittest.skipIf(os.environ.get("GMIR_MIR_ENGINE") == "paired", "native offline evidence")
     def test_offline_strict_pairing(self):
         saved = fx.saved("chain-n10")
         source = fx.offline(self.root / "in", dict(base=saved, patched=fx.saved("count-mask")))
@@ -331,7 +327,6 @@ class Directory(unittest.TestCase):
         self.assertNotEqual(replay.returncode, 0)
         self.assertIn("offline batch length", replay.stderr)
 
-    @unittest.skipIf(os.environ.get("GMIR_MIR_ENGINE") == "paired", "native offline evidence")
     def test_offline_dump_frames(self):
         saved = fx.saved("chain-n10")
         wrong = saved["log"].replace("G_CONSTANT i32 15", "G_CONSTANT i32 14")
@@ -499,7 +494,7 @@ class Compiler(unittest.TestCase):
             self.assertEqual(report["counts"], {"PROVED": 2})
             run, = report["runs"]
             self.assertEqual(set(run["functions"]), {"and_zext", "narrow"})
-            native = Path(LLC).resolve().name == "mir-llc" and os.environ.get("GMIR_MIR_ENGINE") != "paired"
+            native = Path(LLC).resolve().name == "mir-llc"
             if native:
                 self.assertEqual(report["engine"], "llvm-cpp")
                 self.assertEqual(run["native"]["passes"], "legalizer")
@@ -609,7 +604,7 @@ define i64 @sub(i64 %x, i64 %y) {
             for k, args in enumerate(runs):
                 run = gmir(*args, "--output", root / f"o{k}")
                 self.assertEqual(run.returncode, 0, run.stderr)
-                if Path(LLC).resolve().name == "mir-llc" and os.environ.get("GMIR_MIR_ENGINE") != "paired":
+                if Path(LLC).resolve().name == "mir-llc":
                     directory = root / f"o{k}"
                     report = json.loads((directory / "report.json").read_text())
                     self.assertEqual(report["engine"], "llvm-cpp")

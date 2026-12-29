@@ -245,7 +245,7 @@ EXCEPTIONS = {
     ("GMIR/Worker.lean", "evaluate", "c5dcf03f050d495ae0f80b81"): "decode one user input, solver model or certificate witness",
     ("GMIR/Worker.lean", "resultOf", "29ffdb2b155f04143aa87ddd"): "dispatch a user query, certificate row or solver witness",
     ("GMIR/Worker.lean", "request", "96e277a01d5d43f8ae01269f"): "dispatch user-supplied protocol operands or certificate rows",
-    ("GMIR/Worker.lean", "parse", "85d466e5b2f9e674f99195b6"): "decode a user-supplied protocol frame",
+    ("GMIR/Worker.lean", "parse", "0ec03f5aadae1be8b8336cf3"): "decode a user-supplied protocol frame",
     ("GMIR/X86.lean", "lane", "9fdad89bafeb2d964ec1dc80"): "single lane arithmetic on the supplied user operands",
     ("Main.lean", "main", "d85413e268d2a02cff75f1a0"): "dispatch user-supplied worker commands",
     ("docs/google-reuse/CountMaskB.lean", "run", "ebc5559bf082b83349429832"): "bounded transition relation on the supplied state in the example",
@@ -479,7 +479,7 @@ EXCEPTIONS = {
     ("tests/generic_cases.py", "operation", "274abf3c533005654a8a3c8f"): "named opcode operands and poison expectations in the scalar regression",
     ("tests/gmir/corpus_functions.py", "summarize", "088ed57ac199517f0a85c8b7"): "aggregate function report records",
     ("tests/memory_cases.py", "word_witness", "f4701db6dbd4682db3399179"): "byte permissions for the word witness",
-    ("tests/no_fuzzing.py", "runtime", "ca8085cf5ae0249cd4fad46a"): "runtime audit of user eval on examples/xor.mir with examples/inputs.json",
+    ("tests/no_fuzzing.py", "runtime", "2ba05cd190fc45c2e80a7c25"): "runtime audit of user eval on examples/xor.mir with examples/inputs.json",
     ("tests/production_requests.py", "main", "ce12d964e9e947d0f964840f"): "test runner dispatch",
     ("tests/run_groups.py", "Runner.run", "3869b6c1af4d2ad93f11ad3a"): "test group dispatch",
     ("tests/test_amdgcn.py", "Intrinsics.test_dag_signatures", "f4c0e07639a2a7107f5280fe"): "intrinsic signature rejection for the wrong result width",
@@ -2486,6 +2486,8 @@ def audited(command, env):
         env["GMIR_AUDIT_INPUTS"] = snapshot(json.loads(Path(command[command.index("--inputs")+1]).read_text()))
     if command[1] == "replay":
         env["GMIR_AUDIT_REPLAY"] = "1"
+    if command[0] == ROOT / "integration/cli.py":
+        command = ["python3", "-E", "-s", "-S", *command]
     run = subprocess.run(command, cwd=ROOT, env=env, text=True, capture_output=True)
     trace = log.read_bytes()[start:].decode()
     if any(line.startswith("forbidden ") for line in trace.splitlines()) or run.returncode or not trace.startswith("start "):
@@ -2495,15 +2497,13 @@ def audited(command, env):
 
 def runtime(root):
     env = interpreter(root)
-    # The subprocess audit traces the Python analyzer and its Lean worker.
-    env["GMIR_MIR_ENGINE"] = "paired"
     sys.path.insert(0, str(ROOT / "integration"))
     try:
         import target
         env["GMIR_AUDIT_IR"] = str(target.tool_directory())
     finally:
         sys.path.pop(0)
-    gmir = ROOT / ".lake/build/bin/gmir"
+    gmir = ROOT / "integration/cli.py"
     llc = env.get("GMIR_LLC") or env.get("LLC") or shutil.which("llc")
     if not llc:
         raise RuntimeError("set GMIR_LLC to run the pass check")

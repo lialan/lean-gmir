@@ -73,7 +73,6 @@ def instruction(value):
 
 
 @fx.real_library_check
-@unittest.skipIf(os.environ.get("GMIR_MIR_ENGINE") == "paired", "native reports")
 class NativeIncremental(unittest.TestCase):
     def test_one_cut_with_two_returns(self):
         def chain(count, mask):

@@ -5,7 +5,6 @@ through `gmir diff` and strict replay, and compares the verdicts with `run`, an 
 text that uses nothing of the pipeline.
 """
 import json
-import os
 from pathlib import Path
 import re
 import tempfile
@@ -134,7 +133,6 @@ class Meaning(test_flags.Comparison, unittest.TestCase):
 
 
 @real_library_check
-@unittest.skipIf(os.environ.get("GMIR_MIR_ENGINE") == "paired", "native reports")
 class NativeBranches(unittest.TestCase):
     def check_pair(self, source, target, out, code):
         result = gmir("diff", source, target, "--strict-ci", "--output", out, timeout=fx.COMMAND_LIMIT)

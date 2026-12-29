@@ -129,53 +129,30 @@ class Composition(unittest.TestCase):
     def test_straight_line_branch_and_loop_are_proved(self):
         for name, path in self.outputs.items():
             with self.subTest(name):
-                if os.environ.get("GMIR_MIR_ENGINE") != "paired":
-                    report = json.loads((path / "report.json").read_bytes())
-                    self.assertEqual(report["engine"], "llvm-cpp")
-                    row, = report["runs"][0]["functions"].values()
-                    self.assertEqual((row["status"], row["scope"], row["theorem"]),
-                                     ("PROVED", "Function", "programVerified"))
-                    claim = (path / row["claim"]).read_text()
-                    self.assertIn("beforeP.Refines afterP", claim)
-                    if name != "chain-n10":
-                        self.assertEqual((row["composition"], row["blocks"]), ("block-lockstep", 4))
-                        self.assertEqual(claim.count("theorem link"), 4)
-                        self.assertIn("Program.refines_of_blocks", claim)
-                        self.assertIn("invariantAt", claim)
-                    continue
-                row = next(r for r in rows(json.loads((path / "report.json").read_bytes())) if r["regions"])
-                self.assertEqual((row["status"], row["scope"]), ("PROVED", "Function"))
-                self.assertEqual(row["function"]["axioms"], AXIOMS)
-                evidence, = path.glob("evidence/*")
-                manifest = loads((evidence / "manifest.json").read_bytes())
-                self.assertEqual(manifest["trust"]["binding"], "lean-checked")
-                function = loads((evidence / "function.json").read_bytes())
-                self.assertEqual(function["graphs"], manifest["graphs"])
-                self.assertEqual(function["contractHash"], manifest["contractHash"])
-        if os.environ.get("GMIR_MIR_ENGINE") != "paired":
-            graph = json.loads((self.outputs["count-mask"] / "machine.json").read_bytes())
-            cfg = graph["pairs"][0]["analysis"]["old"]["cfg"]
-            self.assertEqual((cfg["loops"], cfg["phiReads"]), (1, 4))
-            return
-        row = next(r for r in rows(json.loads((self.outputs["count-mask"] / "report.json").read_bytes())) if r["regions"])
-        # The kernel-checked theorem covers the loop. The Phase 1 gap is listed as closed, not hidden.
-        self.assertEqual(row["function"]["closes"], ["loop-induction", "loop-induction"])
+                report = json.loads((path / "report.json").read_bytes())
+                self.assertEqual(report["engine"], "llvm-cpp")
+                row, = report["runs"][0]["functions"].values()
+                self.assertEqual((row["status"], row["scope"], row["theorem"]),
+                                 ("PROVED", "Function", "programVerified"))
+                claim = (path / row["claim"]).read_text()
+                self.assertIn("beforeP.Refines afterP", claim)
+                if name != "chain-n10":
+                    self.assertEqual((row["composition"], row["blocks"]), ("block-lockstep", 4))
+                    self.assertEqual(claim.count("theorem link"), 4)
+                    self.assertIn("Program.refines_of_blocks", claim)
+                    self.assertIn("invariantAt", claim)
+        graph = json.loads((self.outputs["count-mask"] / "machine.json").read_bytes())
+        cfg = graph["pairs"][0]["analysis"]["old"]["cfg"]
+        self.assertEqual((cfg["loops"], cfg["phiReads"]), (1, 4))
 
     def test_strict_replay_checks_the_theorem_again(self):
         for name in self.outputs:
             with self.subTest(name):
-                if os.environ.get("GMIR_MIR_ENGINE") != "paired":
-                    replay = gmir("replay", "--strict", "--evidence", self.outputs[name], timeout=fx.COMMAND_LIMIT)
-                    self.assertEqual(replay.returncode, 0, replay.stderr)
-                    checked = json.loads(replay.stdout)
-                    self.assertEqual((checked["status"], checked["summary"]["proven"]), ("ACCEPTED", 1))
-                    self.assertGreater(checked["libraryChecks"], 0)
-                    continue
-                answer, = region_replay.strict(self.copy(name))["manifests"]
-                self.assertEqual(answer["status"], "ACCEPTED")
-                self.assertEqual((answer["function"]["status"], answer["function"]["scope"]), ("PROVED", "Function"))
-                self.assertIn("composition", answer["rechecked"])
-                self.assertIn("GMIR program renderer", answer["trusted"])
+                replay = gmir("replay", "--strict", "--evidence", self.outputs[name], timeout=fx.COMMAND_LIMIT)
+                self.assertEqual(replay.returncode, 0, replay.stderr)
+                checked = json.loads(replay.stdout)
+                self.assertEqual((checked["status"], checked["summary"]["proven"]), ("ACCEPTED", 1))
+                self.assertGreater(checked["libraryChecks"], 0)
 
     @staticmethod
     def kernel(source):
@@ -192,50 +169,19 @@ class Composition(unittest.TestCase):
 
     def test_the_composer_is_not_trusted(self):
         """A wrong proposal fails in Lean, whatever the search claims."""
-        if os.environ.get("GMIR_MIR_ENGINE") != "paired":
-            faults = dict(
-                weak_invariant=(b"def pre := invariant ins", b"def pre := invariant []", b"regionOK"),
-                no_kill=(b"2^4096-1", b"0", b"regionOK"),
-                invented_pair=(b"def pre := invariant ins", b"def pre := invariant ((32,500,501)::ins)", b"termOK"),
-                dropped_step=(b"(.cons (.mk B3.body (by decide +kernel))\n      (.nil 4))",
-                              b"(.nil 3)", b"type mismatch"))
-            for name, fault in faults.items():
-                with self.subTest(name):
-                    self.reject_control_proposal(*fault)
-            return
-        graphs, coverage, records, jobs = self.load(self.copy("count-mask"))
-        good = region_compose.compose(graphs, coverage, records)
-        self.assertEqual(region_program.check(good, graphs, jobs)["axioms"], AXIOMS)
-        pair = next(r["pairs"][0] for r in good["relations"] if r["pairs"])
         faults = dict(
-            # The loop header keeps no relation: the exit cannot relate the results.
-            weak_invariant=lambda d: d["gamma"].__setitem__(1, good["gamma"][0]),
-            # A register that a region defines is taken out of the kill set.
-            no_kill=lambda d: d["kill"].clear(),
-            # A relation claims a pair that nothing establishes.
-            invented_pair=lambda d: d["relations"][d["gamma"][0]]["pairs"].append(
-pair),
-            # A step is dropped, so the steps no longer cover the block.
-            dropped_step=lambda d: d["blocks"][2]["steps"].pop())
-        for name, change in faults.items():
+            weak_invariant=(b"def pre := invariant ins", b"def pre := invariant []", b"regionOK"),
+            no_kill=(b"2^4096-1", b"0", b"regionOK"),
+            invented_pair=(b"def pre := invariant ins", b"def pre := invariant ((32,500,501)::ins)", b"termOK"),
+            dropped_step=(b"(.cons (.mk B3.body (by decide +kernel))\n      (.nil 4))",
+                          b"(.nil 3)", b"type mismatch"))
+        for name, fault in faults.items():
             with self.subTest(name):
-                doc = loads(canonical(good))
-                change(doc)
-                with self.assertRaises((region_program.Rejected, region_program.Unsupported, ValueError)):
-                    region_program.check(doc, graphs, jobs)
+                self.reject_control_proposal(*fault)
 
     def test_a_certificate_of_another_region_is_rejected(self):
-        if os.environ.get("GMIR_MIR_ENGINE") != "paired":
-            self.reject_control_proposal(b"link verified (by decide +kernel)\nend B1",
-                                         b"link B0.verified (by decide +kernel)\nend B1", b"B0.rewrite.Valid")
-            return
-        graphs, coverage, records, jobs = self.load(self.copy("count-mask"))
-        doc = region_compose.compose(graphs, coverage, records)
-        names = sorted(jobs)
-        self.assertGreater(len(names), 1)
-        swapped = dict(zip(names, [jobs[n] for n in names[1:] + names[:1]]))
-        with self.assertRaises((region_program.Rejected, region_program.Unsupported, ValueError)):
-            region_program.check(doc, graphs, swapped)
+        self.reject_control_proposal(b"link verified (by decide +kernel)\nend B1",
+                                     b"link B0.verified (by decide +kernel)\nend B1", b"B0.rewrite.Valid")
 
     def test_replay_rejects_a_forged_function_proof(self):
         path = self.copy("count-mask")
@@ -480,46 +426,39 @@ pair),
 
     def test_past_the_budget_the_kernel_mode_reports_unknown(self):
         pair = [diamonds(40, new) for new in (False, True)]
-        if os.environ.get("GMIR_MIR_ENGINE") != "paired":
-            files = [self.root / name for name in ("budget-old.mir", "budget-new.mir")]
-            for path, body in zip(files, pair):
-                path.write_text(fx.module(dict(diamonds=body)))
-            out = self.root / "timeout"
-            run = gmir("diff", *files, "--forward", "--strict-ci", "--output", out,
-                       env={**os.environ, "GMIR_LEAN_SECONDS": "1"}, timeout=fx.COMMAND_LIMIT)
-            self.assertEqual(run.returncode, 5, run.stderr)
-            self.assertIn('"code":"LEAN_TIMEOUT"', run.stderr)
-            row = json.loads(run.stdout)["runs"][0]["functions"]["diamonds"]
-            self.assertEqual((row["status"], row["reason"]), ("UNKNOWN", "verifier-timeout"))
-            self.assertEqual(len(row["regions"]), 40)
-            self.assertEqual({r["status"] for r in row["regions"]}, {"REGION_PROVED"})
-            self.assertNotIn("theorem", row)
-            self.assertFalse(list(out.glob("claim-*.lean")))
-            req = json.loads((out / "request.json").read_bytes())
-            self.assertEqual((req["format"], req["leanSeconds"]), ("CaptureRequest/v3", 1))
-
-            def replay():
-                return gmir("replay", "--strict", "--evidence", out, timeout=fx.COMMAND_LIMIT)
-
-            checked = replay()
-            self.assertEqual(checked.returncode, 0, checked.stderr)
-            self.assertEqual(json.loads(checked.stdout)["summary"]["verdict"], "UNKNOWN")
-            local = out / row["regions"][0]["claim"]
-            original = local.read_bytes()
-            local.write_bytes(b"theorem verified : True := trivial\n")
-            self.assertIn("claim rejected", replay().stderr)
-            local.write_bytes(original)
-            for limit in (0, 91):
-                edit(out, "request.json", lambda d: d.update(leanSeconds=limit))
-                rejected = replay()
-                self.assertNotEqual(rejected.returncode, 0)
-                self.assertIn("invalid Lean budget", rejected.stderr)
-            return
-        row, path = self.diff("diamonds", pair, env=dict(GMIR_LEAN_SECONDS="1"))
+        files = [self.root / name for name in ("budget-old.mir", "budget-new.mir")]
+        for path, body in zip(files, pair):
+            path.write_text(fx.module(dict(diamonds=body)))
+        out = self.root / "timeout"
+        run = gmir("diff", *files, "--forward", "--strict-ci", "--output", out,
+                   env={**os.environ, "GMIR_LEAN_SECONDS": "1"}, timeout=fx.COMMAND_LIMIT)
+        self.assertEqual(run.returncode, 5, run.stderr)
+        self.assertIn('"code":"LEAN_TIMEOUT"', run.stderr)
+        row = json.loads(run.stdout)["runs"][0]["functions"]["diamonds"]
         self.assertEqual((row["status"], row["reason"]), ("UNKNOWN", "verifier-timeout"))
+        self.assertEqual(len(row["regions"]), 40)
         self.assertEqual({r["status"] for r in row["regions"]}, {"REGION_PROVED"})
-        self.assertFalse((path / "function.json").exists())
-        self.assertEqual(loads((path / "manifest.json").read_bytes())["trust"]["binding"], "python-checked")
+        self.assertNotIn("theorem", row)
+        self.assertFalse(list(out.glob("claim-*.lean")))
+        req = json.loads((out / "request.json").read_bytes())
+        self.assertEqual((req["format"], req["leanSeconds"]), ("CaptureRequest/v3", 1))
+
+        def replay():
+            return gmir("replay", "--strict", "--evidence", out, timeout=fx.COMMAND_LIMIT)
+
+        checked = replay()
+        self.assertEqual(checked.returncode, 0, checked.stderr)
+        self.assertEqual(json.loads(checked.stdout)["summary"]["verdict"], "UNKNOWN")
+        local = out / row["regions"][0]["claim"]
+        original = local.read_bytes()
+        local.write_bytes(b"theorem verified : True := trivial\n")
+        self.assertIn("claim rejected", replay().stderr)
+        local.write_bytes(original)
+        for limit in (0, 91):
+            edit(out, "request.json", lambda d: d.update(leanSeconds=limit))
+            rejected = replay()
+            self.assertNotEqual(rejected.returncode, 0)
+            self.assertIn("invalid Lean budget", rejected.stderr)
 
     def test_a_block_map_is_checked_by_lean(self):
         """Review 2.2: the new side lists its blocks in another order. Lean checks the block map."""
@@ -670,7 +609,6 @@ pair),
         reseal(forged)
         self.rejected(forged, "")
 
-    @unittest.skipIf(os.environ.get("GMIR_MIR_ENGINE") == "paired", "native control bindings")
     def test_live_across_diamonds(self):
         files = [self.root / name for name in ("old.mir", "new.mir")]
         for side, path in enumerate(files):
@@ -711,7 +649,6 @@ pair),
 
         The cost is the CPU time of the Lean process. The wall time (`leanMs`) also depends on the other jobs of the host.
         """
-        native = os.environ.get("GMIR_MIR_ENGINE") != "paired"
         size, work = {}, {}
         for n in (50, 100):
             for k, which in enumerate(("before", "after")):
@@ -719,34 +656,23 @@ pair),
             out = self.root / f"diamonds{n}"
             run = gmir("diff", self.root / "before.mir", self.root / "after.mir", "--forward", "--output", out)
             self.assertEqual(run.returncode, 0, run.stderr)
-            if native:
-                row = json.loads(run.stdout)["runs"][0]["functions"]["diamonds"]
-                self.assertEqual((row["status"], row["scope"], len(row["regions"])), ("PROVED", "Function", n))
-                self.assertEqual(row["blocks"], 3 * n + 1)
-                work[n] = (out / row["claim"]).read_bytes()
-                self.assertEqual(work[n].count(b"theorem link"), 3 * n + 1)
-                self.assertLess(work[n].count(b"theorem verified"), n)
-                size[n] = (out / f"binding-{row['index']}.json").stat().st_size
-                replay = gmir("replay", "--strict", "--evidence", out, timeout=fx.COMMAND_LIMIT)
-                self.assertEqual(replay.returncode, 0, replay.stderr)
-                self.assertEqual(json.loads(replay.stdout)["status"], "ACCEPTED")
-                continue
-            row = next(r for r in rows(json.loads((out / "report.json").read_bytes())) if r["regions"])
+            row = json.loads(run.stdout)["runs"][0]["functions"]["diamonds"]
             self.assertEqual((row["status"], row["scope"], len(row["regions"])), ("PROVED", "Function", n))
-            evidence, = out.glob("evidence/*")
-            doc = (evidence / "composition.json").read_bytes()
-            graphs, _, _, jobs = self.load(evidence)
-            size[n], work[n] = len(doc), (loads(doc), graphs, jobs, loads((evidence / "contract.json").read_bytes()))
+            self.assertEqual(row["blocks"], 3 * n + 1)
+            work[n] = (out / row["claim"]).read_bytes()
+            self.assertEqual(work[n].count(b"theorem link"), 3 * n + 1)
+            self.assertLess(work[n].count(b"theorem verified"), n)
+            size[n] = (out / f"binding-{row['index']}.json").stat().st_size
+            replay = gmir("replay", "--strict", "--evidence", out, timeout=fx.COMMAND_LIMIT)
+            self.assertEqual(replay.returncode, 0, replay.stderr)
+            self.assertEqual(json.loads(replay.stdout)["status"], "ACCEPTED")
         cost = {n: [] for n in work}
         for n in (50, 100, 50, 100):     # In turn, so a change of the load meets both sizes.
             start = self.child_cpu()
-            if native:
-                # Time just the freshly generated kernel task, outside the library audit and strict replay.
-                run = self.kernel(work[n])
-                self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
-                self.assertTrue(run.stdout.endswith(b"KERNEL_CHECKED\n"))
-            else:
-                region_program.check(*work[n][:3], contract=work[n][3])
+            # Time just the freshly generated kernel task, outside the library audit and strict replay.
+            run = self.kernel(work[n])
+            self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+            self.assertTrue(run.stdout.endswith(b"KERNEL_CHECKED\n"))
             cost[n].append(self.child_cpu() - start)
         print("CPU seconds", cost, "bytes", size, file=sys.stderr)
         self.assertGreater(min(cost[50]), 0)

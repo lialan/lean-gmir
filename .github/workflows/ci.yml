@@ -119,6 +119,11 @@ jobs:
           git init --bare "$MIR_LLVM_REPO"
           git --git-dir="$MIR_LLVM_REPO" fetch --depth=1 https://github.com/llvm/llvm-project.git 37a1706d0eac1774701a0a44d9fb4fa542f56fde
           sh mir-infra/bootstrap.sh
+      - name: Package the LLVM backend for the test matrix
+        run: |
+          tar --zstd -cf native.tar.zst .build/mir/{gmir-native,mir,mir-check,mir-llc} .build/llvm/out/bin/{FileCheck,llc}
+      - uses: actions/upload-artifact@v4
+        with: {name: native, path: native.tar.zst, retention-days: 2, compression-level: 0}
       - name: Check default dispatch, Lean proofs, counterexamples and replay
         run: |
           sh mir-infra/tests/no-fallback.sh "$RUNNER_TEMP/isolated"
@@ -133,8 +138,6 @@ jobs:
           sh mir-infra/tests/workflows.sh test_control.NativeBranches test_region_loop_mutants.NativeLoopMutants test_native_selected
 
   gate:
-    env:
-      GMIR_MIR_ENGINE: paired
     needs: [llvm, lean]
     runs-on: ubuntu-22.04
     timeout-minutes: 60
@@ -146,9 +149,9 @@ jobs:
         run: python3.13 -B tests/no_fuzzing.py
 
   test:
-    needs: [llvm, lean, baseline]
+    needs: [llvm, lean, native, baseline]
     # Only the shards selected below require a successful baseline build.
-    if: ${{ !cancelled() && needs.llvm.result == 'success' && needs.lean.result == 'success' }}
+    if: ${{ !cancelled() && needs.llvm.result == 'success' && needs.lean.result == 'success' && needs.native.result == 'success' }}
     runs-on: ubuntu-22.04
     timeout-minutes: 300
     strategy:
@@ -156,13 +159,15 @@ jobs:
       matrix:
         shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
     env:
-      GMIR_MIR_ENGINE: paired
       GMIR_LONG: 1
       GMIR_TEST_JOBS: 4
     steps:
       - uses: actions/checkout@v4
         with: {fetch-depth: 0, persist-credentials: false}
       - uses: ./.github/actions/prepare
+      - uses: actions/download-artifact@v4
+        with: {name: native}
+      - run: tar --zstd -xf native.tar.zst && rm native.tar.zst
       - name: Split the matrix
         run: |
           echo "GMIR_TEST_PROFILE_LLC=$GMIR_LLC" >> "$GITHUB_ENV"
@@ -323,7 +328,7 @@ jobs:
           if-no-files-found: error
 
   pre-isel:
-    needs: [llvm, lean]
+    needs: [llvm, lean, native]
     runs-on: ubuntu-22.04
     timeout-minutes: 350
     strategy:
@@ -331,13 +336,15 @@ jobs:
       matrix:
         part: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
     env:
-      GMIR_MIR_ENGINE: paired
       PART: ${{ matrix.part }}
       GMIR_TEST_JOBS: 2
     steps:
       - uses: actions/checkout@v4
         with: {persist-credentials: false}
       - uses: ./.github/actions/prepare
+      - uses: actions/download-artifact@v4
+        with: {name: native}
+      - run: tar --zstd -xf native.tar.zst && rm native.tar.zst
       - name: Measure each complete function and independently replay its evidence
         run: python3.13 -B -S docs/pre-isel/benchmark.py produce .build/pre-isel "$PART"
       - name: Bind results to the frozen inputs and replay reports

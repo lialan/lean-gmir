@@ -13,13 +13,16 @@ gm=.lake/build/bin/gmir
 fixture=$root/tests/gmir/legalize-i8.ll
 if PATH=/missing "$gm" pass "$fixture" --pass legalizer --diff-only >missing.out 2>missing.err; then exit 1; fi
 grep -q 'build the LLVM backend' missing.err
-if GMIR_MIR_ENGINE=invalid PATH=/missing "$gm" verify --help >out 2>err; then exit 1; fi
-grep -q 'must be native or paired' err
-if GMIR_MIR_ENGINE=paired PATH=/missing "$gm" verify --mir-checks missing.mir >out 2>err; then exit 1; fi
-grep -q 'requires GMIR_MIR_ENGINE=native' err
 for tool in mir-llc mir mir-check gmir-native; do
   cp "$bin/$tool" .build/mir/
 done
+for engine in paired invalid; do
+  for command in verify pass replay; do
+    if GMIR_MIR_ENGINE=$engine PATH=/missing "$gm" "$command" --help >out 2>err; then exit 1; fi
+    grep -q 'GMIR_MIR_ENGINE must be native or unset' err
+  done
+done
+GMIR_MIR_ENGINE=native PATH=/missing "$gm" verify --help >out
 PATH=/missing "$gm" analyze "$root/examples/value-tracking.mir" --llc=.build/mir/mir-llc \
   --mtriple aarch64 --rewrite "$root/examples/ctlz-nonzero.mir" >annotated
 grep -q '^pre %5 KnownBits:.*IsKnownNeverZero:1' annotated

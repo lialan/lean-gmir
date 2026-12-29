@@ -2,10 +2,9 @@
 
 You need Git, [elan](https://github.com/leanprover/elan#installation) and
 Python 3.13 as `python3`. Elan downloads the pinned Lean toolchain on first
-use. The default C++ driver also needs a C++17 compiler, CMake, Ninja,
+use. The C++ driver also needs a C++17 compiler, CMake, Ninja,
 patch and shasum. The first build compiles LLVM and needs several GiB
-of free space. To use the Python driver without building LLVM, skip the
-LLVM steps and set `export GMIR_MIR_ENGINE=paired` after `lake build`.
+of free space.
 
 ```sh
 git clone --depth 1 --branch main https://github.com/lialan/lean-gmir.git
@@ -25,17 +24,15 @@ Run `gmir verify --help` to check the installation. Keep using the same
 shell so that `gmir` stays on your path. For an existing static LLVM
 build, see [the native build instructions](../mir-infra/README.md#build-in-a-worktree).
 
-## Choose a driver
+## Check verification and replay
 
 ```sh
-gmir verify examples/xor.mir                         # C++ by default
-GMIR_MIR_ENGINE=native gmir verify examples/xor.mir  # Explicit C++
-GMIR_MIR_ENGINE=paired gmir verify examples/xor.mir  # Python
+gmir verify examples/xor.mir --output xor-proof
+gmir replay --strict --evidence xor-proof
 ```
 
-Use the same driver for generation and replay. For example, replay a
-Python region run with `GMIR_MIR_ENGINE=paired gmir replay --strict --evidence DIR`.
-Missing tools and unsupported options never switch drivers automatically.
+Expect `PROVED` and then `ACCEPTED`. Leave `GMIR_MIR_ENGINE` unset or set
+it to `native`. Other values cause an error.
 
 ## Live LLVM PRs
 

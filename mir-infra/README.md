@@ -512,10 +512,9 @@ gm=.lake/build/bin/gmir
 ```
 
 `pass`, `diff`, `offline`, `analyze`, `check`, `eval`, `prove`, `export-lean`,
-`verify` and both forms of `replay` dispatch to C++ by default.
+`verify` and both forms of `replay` dispatch to C++.
 `GMIR_MIR_ENGINE=native` makes that selection explicit. Missing binaries and
-unsupported options fail closed. `GMIR_MIR_ENGINE=paired` selects the old
-implementation for comparisons and old evidence.
+unsupported options fail closed. Other engine values are rejected.
 
 ### Check GISelValueTracking against the pinned compiler
 
@@ -574,9 +573,7 @@ as a parser alone. Its `parserOnly` tag supplies no target or ABI facts.
 
 A saved printer report alone supplies conditional facts, without a machine
 function or definition checks. These records carry `reportOnly: true`.
-Use the matching YAML MIR to check the binding. The historical importer
-remains available with `GMIR_MIR_ENGINE=paired` for comparison, including
-text dumps and incomplete snippets rejected by LLVM.
+Use the matching YAML MIR to check the binding.
 
 ### Verify an LLVM pull request
 
@@ -614,7 +611,6 @@ directions. This option is incompatible with `--diff-only` and `--forward`.
 Retain `native-llvm.git` and `native-tools` under `GMIR_CACHE` (default
 `.build` for PRs). Strict replay rederives the patch and endpoints with these
 local objects and binaries. It needs neither a live API nor a new build.
-Use `GMIR_MIR_ENGINE=paired` explicitly for historical comparisons.
 
 For trusted local builds, pass `--pr-tools tools.json` to both
 `verify --pr` and `replay --strict`. The manifest maps each full Git ID
@@ -1042,7 +1038,6 @@ workflow replay additionally checks it against fresh compiler output.
 
 The workflow script selects the migrated original tests. The broader
 legacy test suite also examines historical Python objects and files.
-For those tests use the paired setting explicitly and a compatible llc.
 A successful native workflow run does not imply legacy suite parity.
 
 ### Comparing with the historical baseline

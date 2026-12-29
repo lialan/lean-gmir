@@ -1,5 +1,4 @@
 import json
-import os
 from pathlib import Path
 import subprocess
 import tempfile
@@ -32,35 +31,25 @@ ret %r
 ret %r
 """
         header = "fp32 ieee\ninputs %x:_(f32)\n"
-        paired = os.environ.get("GMIR_MIR_ENGINE") == "paired"
 
         def check(text, status):
             self.path.write_text(text)
             evidence = self.cli("prove", self.path)["certificate"]
-            if paired:
-                body = evidence["body"]
-                self.assertEqual(body["status"], status)
-                self.package(body)
-                dag, proof = body["dag"], body["proof"]
-            else:
-                self.assertEqual(evidence["rewrite"], text)
-                dag, proof = evidence["binding"]["dag"], evidence["result"]
-                self.assertEqual(dag["model"], "fpSelect")
-                self.assertEqual(proof["status"], status)
-                self.write_certificate(evidence)
+            self.assertEqual(evidence["rewrite"], text)
+            dag, proof = evidence["binding"]["dag"], evidence["result"]
+            self.assertEqual(dag["model"], "fpSelect")
+            self.assertEqual(proof["status"], status)
+            self.write_certificate(evidence)
             self.assertEqual(self.cli("replay", self.path)["status"], status)
-            if not paired and proof.get("lane") == 1:
+            if proof.get("lane") == 1:
                 for index in (0, 3, 4):
                     proof["witness"][index] ^= 1
                     self.write_certificate(evidence)
                     self.assertEqual(self.cli("replay", self.path, code=1)["diagnostic"], "REPLAY_REJECTED")
                     proof["witness"][index] ^= 1
             dag["outputs"][0][0][0] ^= 1
-            if paired:
-                self.reject(body)
-            else:
-                self.write_certificate(evidence)
-                self.assertEqual(self.cli("replay", self.path, code=1)["diagnostic"], "REPLAY_REJECTED")
+            self.write_certificate(evidence)
+            self.assertEqual(self.cli("replay", self.path, code=1)["diagnostic"], "REPLAY_REJECTED")
             return proof
 
         for old, new, status in [
@@ -1249,30 +1238,16 @@ ret i32 255
             self.assertEqual(row["file"], str(path))
             self.assertEqual(row["replay"], "ACCEPTED")
             evidence = json.loads((out/row["certificate"]).read_bytes())
-            if os.environ.get("GMIR_MIR_ENGINE") != "paired":
-                self.assertEqual(evidence["rewrite"], path.read_text())
-                self.assertEqual(evidence["result"]["status"], row["status"])
-                if i < 3 or i == 8:
-                    self.assertEqual(evidence["binding"]["wordSym"], "eq-v1")
-                elif i in (3, 7):
-                    self.assertNotIn("wordSym", evidence["binding"])
-                    self.assertIn("theorem verified : rewrite.Valid", evidence["claim"])
-                else:
-                    self.assertEqual(evidence["result"]["witness"], row["witness"])
-                    self.assertEqual(row["output"], int(i == 5))
-                continue
-            body = evidence["body"]
-            self.assertEqual(body["rewrite"], path.read_text())
-            if path == legacy:
-                self.assertEqual(body["proof"], {"bitwise": True})
-            elif i == 7:
-                self.assertEqual(body["proof"], {"semantics": True})
-            elif row["status"] == "PROVED":
-                self.assertEqual(body["proof"], {"wordSym": "eq-v1"})
+            self.assertEqual(evidence["rewrite"], path.read_text())
+            self.assertEqual(evidence["result"]["status"], row["status"])
+            if i < 3 or i == 8:
+                self.assertEqual(evidence["binding"]["wordSym"], "eq-v1")
+            elif i in (3, 7):
+                self.assertNotIn("wordSym", evidence["binding"])
+                self.assertIn("theorem verified : rewrite.Valid", evidence["claim"])
             else:
-                self.assertIn("witness", body["proof"])
-                if i == 5:
-                    self.assertEqual(body["proof"]["output"], 1)
+                self.assertEqual(evidence["result"]["witness"], row["witness"])
+                self.assertEqual(row["output"], int(i == 5))
         self.assertEqual(rows[0], rows[-1])
 
     def test_wordsym_poison(self):
@@ -1286,82 +1261,28 @@ ret i32 255
 
     @real_library_check
     def test_wordsym_certificate(self):
-        if os.environ.get("GMIR_MIR_ENGINE") != "paired":
-            pair, guarded = EX/"wordsym-pair.mir", EX/"wordsym-defined.mir"
-            text = pair.read_text()
-            bad = text.replace("%x, i13 15", "%x, i13 14")
-            cert = self.native_wordsym_rejections(text, "eq-v1", "GMIR/WordSymSound.lean",
-                                                  [(bad, "eq-v1")])
-            result = self.cli("prove", guarded)
-            defined = result["certificate"]
-            self.assertEqual(defined["binding"]["wordSym"], "eq-v1")
-            dag = defined["binding"]["dag"]
-            self.assertEqual(dag["guard"], ["defined", 13, 0])
-            self.assertEqual(result["assumptions"]["guard"], dag["guard"])
-            self.assertEqual(defined["binding"]["inputs"], cert["binding"]["inputs"])
-            self.assertEqual(dag["outputs"], cert["binding"]["dag"]["outputs"])
-            for key in ("rewriteHash", "claim"):
-                self.assertNotEqual(cert[key], defined[key])
-            for evidence, other in ((cert, guarded), (defined, pair)):
-                self.write_certificate(evidence)
-                error = self.cli("replay", self.path, "--rewrite", other, code=1)
-                self.assertEqual(error["diagnostic"], "REPLAY_REJECTED")
-            defined["rewrite"] = text
-            self.write_certificate(defined)
-            self.assertEqual(self.cli("replay", self.path, code=1)["diagnostic"], "REPLAY_REJECTED")
-            return
-        import copy
-        import sys
-        from unittest.mock import patch
-        sys.path.insert(0, str(ROOT / "integration"))
-        self.addCleanup(sys.path.pop, 0)
-        import proof
-        pair = EX/"wordsym-pair.mir"
-        original = self.cli("prove", pair)
-        body = original["certificate"]["body"]
-        self.assertEqual(body["proof"], {"wordSym": "eq-v1"})
-        self.package(body)
-        with patch("proof.search", side_effect=AssertionError), \
-             patch("proof.candidates", side_effect=AssertionError):
-            result, = proof.replay_many([(self.path.read_bytes(), pair.read_bytes())])
-            self.assertEqual(result["replay"], "ACCEPTED")
-        for tag in [{"wordSym": "eq-v2"}, {"wordSym": True}, {**body["proof"], "extra": 0}]:
-            self.reject(dict(body, proof=tag))
-        self.reject(dict(body, axioms=[]))
-        self.package(dict(body, rewrite=body["rewrite"] + " "))
-        error = self.cli("replay", self.path, "--rewrite", pair, code=1)
-        self.assertEqual(error["diagnostic"], "REPLAY_REJECTED")
-        self.reject(dict(body, rewrite=body["rewrite"].replace("ret %r, %q", "ret %q, %r")))
-        altered = copy.deepcopy(body)
-        altered["dag"]["outputs"][1][1] = altered["dag"]["outputs"][0][1]
-        self.reject(altered)
-        altered = copy.deepcopy(body)
-        altered["dependencies"]["files"]["GMIR/WordSymSound.lean"] = "0"*64
-        self.reject(altered)
-
-        guarded = EX/"wordsym-defined.mir"
+        pair, guarded = EX/"wordsym-pair.mir", EX/"wordsym-defined.mir"
+        text = pair.read_text()
+        bad = text.replace("%x, i13 15", "%x, i13 14")
+        cert = self.wordsym_rejections(text, "eq-v1", "GMIR/WordSymSound.lean",
+                                       [(bad, "eq-v1")])
         result = self.cli("prove", guarded)
-        defined = result["certificate"]["body"]
-        self.assertEqual(defined["proof"], body["proof"])
-        self.assertEqual(defined["dag"]["guard"], ["defined", 13, 0])
-        self.assertEqual(result["assumptions"]["guard"], defined["dag"]["guard"])
-        self.assertEqual(defined["inputs"], body["inputs"])
-        self.assertEqual(defined["dag"]["outputs"], body["dag"]["outputs"])
-        for key in ("rewriteSHA256", "statementSHA256"):
-            self.assertNotEqual(original[key], result[key])
-        for package, other in ((body, guarded), (defined, pair)):
-            self.package(package)
+        defined = result["certificate"]
+        self.assertEqual(defined["binding"]["wordSym"], "eq-v1")
+        dag = defined["binding"]["dag"]
+        self.assertEqual(dag["guard"], ["defined", 13, 0])
+        self.assertEqual(result["assumptions"]["guard"], dag["guard"])
+        self.assertEqual(defined["binding"]["inputs"], cert["binding"]["inputs"])
+        self.assertEqual(dag["outputs"], cert["binding"]["dag"]["outputs"])
+        for key in ("rewriteHash", "claim"):
+            self.assertNotEqual(cert[key], defined[key])
+        for evidence, other in ((cert, guarded), (defined, pair)):
+            self.write_certificate(evidence)
             error = self.cli("replay", self.path, "--rewrite", other, code=1)
             self.assertEqual(error["diagnostic"], "REPLAY_REJECTED")
-        self.reject(dict(defined, rewrite=pair.read_text()))
-
-        # Rebuild even the source digest for a false claim. Only Lean can reject it.
-        bad = pair.read_text().replace("%x, i13 15", "%x, i13 14")
-        names, dag, layout = proof.read_rewrite(bad)
-        _, forged = proof.certify(bad, names, dag, body["proof"], layout)
-        self.package(dict(forged, axioms=body["axioms"]))
-        with self.assertRaisesRegex(proof.Rejected, "Lean rejected proof"):
-            proof.replay_many([(self.path.read_bytes(), bad.encode())])
+        defined["rewrite"] = text
+        self.write_certificate(defined)
+        self.assertEqual(self.cli("replay", self.path, code=1)["diagnostic"], "REPLAY_REJECTED")
 
     def wordsym_cases(self, names, tag):
         texts = dict(wordsym_inputs())
@@ -1376,17 +1297,13 @@ ret i32 255
             self.assertEqual(row["file"], str(path))
             self.assertEqual(row["replay"], "ACCEPTED")
             evidence = json.loads((out/row["certificate"]).read_bytes())
-            if os.environ.get("GMIR_MIR_ENGINE") == "paired":
-                self.assertEqual(evidence["body"]["rewrite"], path.read_text())
-                self.assertEqual(evidence["body"]["proof"], {"wordSym": tag})
-            else:
-                self.assertEqual(evidence["format"], "NativeRewrite/v1")
-                self.assertEqual(evidence["rewrite"], path.read_text())
-                self.assertEqual(evidence["binding"]["wordSym"], tag)
-                self.assertEqual(row["status"], "PROVED")
+            self.assertEqual(evidence["format"], "NativeRewrite/v1")
+            self.assertEqual(evidence["rewrite"], path.read_text())
+            self.assertEqual(evidence["binding"]["wordSym"], tag)
+            self.assertEqual(row["status"], "PROVED")
         return texts
 
-    def native_wordsym_rejections(self, text, tag, module, invalid):
+    def wordsym_rejections(self, text, tag, module, invalid):
         import copy
         import hashlib
 
@@ -1436,37 +1353,6 @@ ret i32 255
                           binding=binding, claim=claim)
             self.assertEqual(reject(forged), "rewrite claim rejected")
         return cert
-
-    def wordsym_rejections(self, text, tag, module, invalid):
-        if os.environ.get("GMIR_MIR_ENGINE") != "paired":
-            return self.native_wordsym_rejections(text, tag, module, invalid)
-        import copy
-        import sys
-        from unittest.mock import patch
-        sys.path.insert(0, str(ROOT / "integration"))
-        self.addCleanup(sys.path.pop, 0)
-        import proof
-        self.path.write_text(text)
-        body = self.cli("prove", self.path)["certificate"]["body"]
-        self.assertEqual(body["proof"], {"wordSym": tag})
-        self.package(body)
-        with patch("proof.search", side_effect=AssertionError), \
-             patch("proof.candidates", side_effect=AssertionError):
-            result, = proof.replay_many([(self.path.read_bytes(), text.encode())])
-            self.assertEqual(result["replay"], "ACCEPTED")
-        for bad in [{"wordSym": tag + "0"}, {"wordSym": [tag]}, {"wordSym": tag, "extra": 0}]:
-            self.reject(dict(body, proof=bad))
-        self.reject(dict(body, axioms=[]))
-        altered = copy.deepcopy(body)
-        altered["dependencies"]["files"][module] = "0"*64
-        self.reject(altered)
-        self.reject(dict(body, rewrite=text.replace("\n", "\npre %u defined\n", 1)))
-        for bad, kind in invalid:
-            names, dag, layout = proof.read_rewrite(bad)
-            _, forged = proof.certify(bad, names, dag, {"wordSym": kind}, layout)
-            self.package(dict(forged, axioms=body["axioms"]))
-            with self.assertRaisesRegex(proof.Rejected, "Lean rejected proof"):
-                proof.replay_many([(self.path.read_bytes(), bad.encode())])
 
     @real_library_check
     def test_wordsym_refine(self):
@@ -1770,10 +1656,7 @@ ret i16 0
     def check_invalid_mir(self, text, old, new):
         self.assertIn(old, text)
         self.path.write_text(text.replace(old, new))
-        if os.environ.get("GMIR_MIR_ENGINE") == "paired":
-            self.assertEqual(self.cli("check", self.path, code=3)["status"], "UNSUPPORTED")
-        else:
-            self.assertEqual(self.cli("check", self.path, code=2)["status"], "INVALID_INPUT")
+        self.assertEqual(self.cli("check", self.path, code=2)["status"], "INVALID_INPUT")
 
     def test_interleave(self):
         for k in (2, 3, 4):
@@ -1789,8 +1672,7 @@ ret i16 0
 
     @real_library_check
     def test_rewrite_counterexamples(self):
-        # These rewrites are well-formed. The paired importer rejects their
-        # shape, while the native importer can expose the changed observations.
+        # These well-formed rewrites change the observed results.
         cases = [
             ("frexp-sext", "G_SEXT", "G_ZEXT", [[1], [[14336, 14336], [2**64 - 23, 65513]]]),
             ("frexp-sext", "G_SEXT %wide", "G_SEXT %r", [[1], [[14336, 14336], [2**64 - 23, 14336]]]),
@@ -1810,10 +1692,6 @@ ret i16 0
             path = self.work / f"{name}-{i}.mir"
             path.write_text(text.replace(old, new))
             paths.append(path)
-        if os.environ.get("GMIR_MIR_ENGINE") == "paired":
-            for path in paths:
-                self.assertEqual(self.cli("check", path, code=3)["status"], "UNSUPPORTED")
-            return
         batch = self.work / "batch"
         report = self.cli("verify", *paths, "--strict-ci", "--output", batch, code=4)
         self.assertEqual(report["libraryChecks"], 1)
@@ -1987,21 +1865,14 @@ ret i16 0
         self.path.write_text(text.replace("ret %a, %b, %a", "ret %a, %b, %b", 1))
         result = self.cli("prove", self.path)
         self.assertEqual(result["status"], "REFUTED")
-        if os.environ.get("GMIR_MIR_ENGINE") != "paired":
-            cert = result["certificate"]
-            self.write_certificate(cert)
-            replay = self.cli("replay", "--strict", self.path)
-            self.assertEqual((replay["replay"], replay["status"]), ("ACCEPTED", "REFUTED"))
-            self.assertEqual(replay["indices"], [1, 2])
-            cert["result"]["witness"] = [0, 0]
-            self.write_certificate(cert)
-            self.assertEqual(self.cli("replay", self.path, code=1)["diagnostic"], "REPLAY_REJECTED")
-            return
-        body = result["certificate"]["body"]
-        self.package(body)
-        self.assertEqual(self.cli("replay", self.path)["status"], "REFUTED")
-        body["proof"]["witness"] = [0, 0]
-        self.reject(body)
+        cert = result["certificate"]
+        self.write_certificate(cert)
+        replay = self.cli("replay", "--strict", self.path)
+        self.assertEqual((replay["replay"], replay["status"]), ("ACCEPTED", "REFUTED"))
+        self.assertEqual(replay["indices"], [1, 2])
+        cert["result"]["witness"] = [0, 0]
+        self.write_certificate(cert)
+        self.assertEqual(self.cli("replay", self.path, code=1)["diagnostic"], "REPLAY_REJECTED")
 
     @real_library_check
     def test_wave_exit(self):

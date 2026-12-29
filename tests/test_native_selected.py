@@ -27,7 +27,6 @@ def module(cases, side):
     return header + "".join(functions) + attrs.split("\n---\n", 1)[0] + "\n---\n" + "---\n".join(bodies)
 
 
-@unittest.skipIf(os.environ.get("GMIR_MIR_ENGINE") == "paired", "native reports")
 class NativeSelected(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()

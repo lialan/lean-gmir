@@ -24,18 +24,11 @@ returns `1` and the replacement returns `0`.
 
 ## LLVM Machine IR workflows
 
-All `gmir` commands use the **C++ backend by default**. The
-[installation steps](docs/install.md) build the pinned LLVM tools.
-Set `GMIR_MIR_ENGINE=paired` to use Python for a command, including
-replay of Python evidence. Neither driver falls back to the other.
-
-```sh
-gmir verify examples/xor.mir
-GMIR_MIR_ENGINE=paired gmir verify examples/xor.mir
-```
+All `gmir` commands require the [C++ backend](docs/install.md). Missing
+tools or unsupported options produce an error. To replay evidence from
+the retired Python driver, use the revision that generated it.
 
 The standalone comparator and structural replay run without Python or Lean.
-The native and legacy evidence formats and semantic coverage differ.
 
 ## Equivalence and refinement
 

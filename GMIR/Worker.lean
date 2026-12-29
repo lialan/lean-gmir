@@ -214,23 +214,11 @@ def mainWith (hw : Hardware) (args : List String) : IO UInt32 := do
     return 0
   let some root := (← IO.appPath).parent.bind (·.parent) |>.bind (·.parent) |>.bind (·.parent)
     | throw (IO.userError "missing Lake project")
-  -- Select the implementation before loading Python. A failed native request
-  -- is never retried with the paired analyzer.
+  if let some engine ← IO.getEnv "GMIR_MIR_ENGINE" then
+    unless engine == "native" do
+      throw (IO.userError "GMIR_MIR_ENGINE must be native or unset")
   let native := root / ".build/mir/gmir-native"
-  let engine ← IO.getEnv "GMIR_MIR_ENGINE"
-  let cmd := args.headD ""
-  if let some e := engine then
-    unless e == "native" || e == "paired" do
-      throw (IO.userError "GMIR_MIR_ENGINE must be native or paired")
-  let nativeOnly := (cmd == "verify" && args.contains "--mir-checks") ||
-    (["pass", "diff", "offline"].contains cmd && args.contains "--capture")
-  if nativeOnly && engine == some "paired" then
-    throw (IO.userError "this option requires GMIR_MIR_ENGINE=native")
-  if engine != some "paired" then
-    unless ← native.pathExists do
-      throw (IO.userError "build the LLVM backend with sh mir-infra/bootstrap.sh")
-    let child ← IO.Process.spawn { cmd := native.toString, args := args.toArray }
-    return ← child.wait
-  let child ← IO.Process.spawn {
-    cmd := "python3", args := #["-E", "-s", "-S", (root / "integration/cli.py").toString] ++ args.toArray }
+  unless ← native.pathExists do
+    throw (IO.userError "build the LLVM backend with sh mir-infra/bootstrap.sh")
+  let child ← IO.Process.spawn { cmd := native.toString, args := args.toArray }
   child.wait
