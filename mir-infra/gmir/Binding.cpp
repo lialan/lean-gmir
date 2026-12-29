@@ -770,7 +770,8 @@ struct Scalar {
                     (FPProgram &&
                      (g.nodes[K].op == "G_FCMP" || g.nodes[K].op == "G_FPEXT" ||
                       g.nodes[K].op == "G_FPTRUNC" ||
-                      g.nodes[K].op == "G_FSQRT"));
+                      g.nodes[K].op == "G_FSQRT" ||
+                      !fpRounding(g.nodes[K].op).empty()));
               }
           if (!Uses || (Uses > 1 && !IndependentLanes))
             return fail("choice use count");
@@ -1745,9 +1746,10 @@ struct Scalar {
         bool Bound = !Extreme && isFPBound(n.op);
         bool Canon = n.op == "G_FCANONICALIZE";
         bool FMA = FPProgram && (n.op == "G_FMA" || n.op == "G_FMAD");
-        bool Root = FPProgram && n.op == "G_FSQRT";
+        bool UnaryFP =
+            FPProgram && (n.op == "G_FSQRT" || !fpRounding(n.op).empty());
         bool Arithmetic =
-            Root || Extreme || (FPProgram && !fpArithmetic(n.op).empty());
+            UnaryFP || Extreme || (FPProgram && !fpArithmetic(n.op).empty());
         if (Extreme && BFloatRegisters.count(d) &&
             StringRef(n.op).ends_with("_IEEE"))
           return fail("unsupported bfloat IEEE minimum or maximum");
@@ -1777,7 +1779,7 @@ struct Scalar {
             a.size() != (Compare || Select || funnel || extract || Median || FMA
                              ? 4
                          : Truncate || Extend || Copy || Sign || BitCount ||
-                                 Reverse || Canon || Convert || Root
+                                 Reverse || Canon || Convert || UnaryFP
                              ? 2
                              : 3) ||
             (n.op == "G_ICMP" && w != 1 &&
@@ -2581,18 +2583,18 @@ V bindGMIR(const Pair &p, const O &analysis, O &Location, StringRef Profile,
              N.op == "G_AND" || N.op == "G_FMA" || N.op == "G_FMAD" ||
              N.op == "G_FNEG" || N.op == "G_FABS" || N.op == "G_FPEXT" ||
              N.op == "G_FPTRUNC" || N.op == "G_FCANONICALIZE" ||
-             N.op == "G_FSQRT" || isIntToFP(N.op) ||
-             !fpArithmetic(N.op).empty() || isFPToInt(N.op) ||
-             N.op == "G_SELECT" || N.op == "G_SEXT" || N.op == "G_SEXT_INREG" ||
-             N.op == "G_LSHR" || N.op == "G_SHL" || N.op == "G_OR" ||
-             N.op == "G_ADD" || N.op == "G_SUB" || N.op == "G_SMIN" ||
-             N.op == "G_SMAX" || N.op == "G_UNMERGE_VALUES" ||
-             N.op == "G_BUILD_VECTOR" || N.op == "G_CONCAT_VECTORS" ||
-             N.op == "S_ENDPGM" || N.op == "SI_RETURN" ||
-             N.op == "G_EXTRACT_VECTOR_ELT" || N.op == "G_IS_FPCLASS" ||
-             N.op == "G_FCMP" || N.op == "G_ICMP" || N.op == "S_NOP" ||
-             N.op == "G_IMPLICIT_DEF" || N.op == "IMPLICIT_DEF" ||
-             N.op == "G_FREEZE";
+             N.op == "G_FSQRT" || !fpRounding(N.op).empty() ||
+             isIntToFP(N.op) || !fpArithmetic(N.op).empty() ||
+             isFPToInt(N.op) || N.op == "G_SELECT" || N.op == "G_SEXT" ||
+             N.op == "G_SEXT_INREG" || N.op == "G_LSHR" || N.op == "G_SHL" ||
+             N.op == "G_OR" || N.op == "G_ADD" || N.op == "G_SUB" ||
+             N.op == "G_SMIN" || N.op == "G_SMAX" ||
+             N.op == "G_UNMERGE_VALUES" || N.op == "G_BUILD_VECTOR" ||
+             N.op == "G_CONCAT_VECTORS" || N.op == "S_ENDPGM" ||
+             N.op == "SI_RETURN" || N.op == "G_EXTRACT_VECTOR_ELT" ||
+             N.op == "G_IS_FPCLASS" || N.op == "G_FCMP" || N.op == "G_ICMP" ||
+             N.op == "S_NOP" || N.op == "G_IMPLICIT_DEF" ||
+             N.op == "IMPLICIT_DEF" || N.op == "G_FREEZE";
     });
   };
   auto HasCanon = [](const Graph &G) {
@@ -2603,7 +2605,8 @@ V bindGMIR(const Pair &p, const O &analysis, O &Location, StringRef Profile,
     return llvm::any_of(G.nodes, [](const Node &N) {
       return N.op == "G_FPEXT" || N.op == "G_FPTRUNC" || N.op == "G_FMA" ||
              N.op == "G_FMAD" || N.op == "G_FCMP" || N.op == "G_IS_FPCLASS" ||
-             N.op == "G_FSQRT" || isIntToFP(N.op) || isFPToInt(N.op) ||
+             N.op == "G_FSQRT" || !fpRounding(N.op).empty() ||
+             isIntToFP(N.op) || isFPToInt(N.op) ||
              !fpArithmetic(N.op).empty() || !fpExtreme(N.op).empty();
     });
   };

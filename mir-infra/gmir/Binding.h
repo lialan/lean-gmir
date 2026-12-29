@@ -53,6 +53,7 @@ std::string policyTerm(const O &Dag);
 std::string closedRewriteTerm(const O &Dag);
 std::string fixedDivisionTerm(const O &Dag);
 StringRef countKind(StringRef Op);
+StringRef fpRounding(StringRef Op);
 StringRef fpExtreme(StringRef Op);
 inline StringRef fpArithmetic(StringRef Op) {
   if (Op == "G_FADD")

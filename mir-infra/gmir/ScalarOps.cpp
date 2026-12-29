@@ -7,6 +7,18 @@
 #include "llvm/IR/IntrinsicsAMDGPU.h"
 #include "llvm/IR/IntrinsicsRISCV.h"
 namespace mir {
+StringRef fpRounding(StringRef Op) {
+  return llvm::StringSwitch<StringRef>(Op)
+      .Case("G_FCEIL", "ceil")
+      .Case("G_FFLOOR", "floor")
+      .Case("G_FRINT", "rint")
+      .Case("G_FNEARBYINT", "nearbyint")
+      .Case("G_INTRINSIC_TRUNC", "trunc")
+      .Case("G_INTRINSIC_ROUND", "round")
+      .Case("G_INTRINSIC_ROUNDEVEN", "roundeven")
+      .Default({});
+}
+
 StringRef fpExtreme(StringRef Op) {
   return llvm::StringSwitch<StringRef>(Op)
       .Case("G_FMINNUM", "minnum")

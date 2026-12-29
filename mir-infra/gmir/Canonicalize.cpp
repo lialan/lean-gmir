@@ -462,6 +462,11 @@ static A expandSites(const O &P, const O *Env) {
 }
 
 static std::string wideOperation(StringRef Op, StringRef Modes) {
+  if (auto Rounding = fpRounding(Op); !Rounding.empty()) {
+    if (Modes.empty())
+      Modes = ".ieee .ieee";
+    return ("integral " + Modes + " ." + Rounding).str();
+  }
   auto Extreme = fpExtreme(Op);
   if (!Extreme.empty())
     return Modes.empty() ? ("extreme ." + Extreme).str()
@@ -599,7 +604,8 @@ void emitCanonicalization(raw_ostream &OS, const O &Binding, bool Negative) {
       Guarded |= Op == "guard" || Op == "guardInf";
       Compare |= Op.starts_with("G_FCMP:") || Op.starts_with("G_IS_FPCLASS:");
       HasExtreme |= !fpExtreme(Op).empty();
-      Arithmetic |= Op == "G_FSQRT" || !fpArithmetic(Op).empty();
+      Arithmetic |= Op == "G_FSQRT" || !fpRounding(Op).empty() ||
+                    !fpArithmetic(Op).empty();
       if (Op == "G_FMA" || Op == "G_FMUL")
         Fused.insert(formatName(arr(Step), integer(arr(Step)[1])));
       FromInt |= isIntToFP(Op);
@@ -649,7 +655,8 @@ void emitCanonicalization(raw_ostream &OS, const O &Binding, bool Negative) {
       const auto &MI = arr(Step);
       bool Choice = isCast(MI) || MI[3] == "G_FSQRT" || MI[3] == "G_FMA" ||
                     !fpArithmetic(*MI[3].getAsString()).empty() ||
-                    !fpExtreme(*MI[3].getAsString()).empty();
+                    !fpExtreme(*MI[3].getAsString()).empty() ||
+                    !fpRounding(*MI[3].getAsString()).empty();
       if (MI[3] == "G_IMPLICIT_DEF" && Arithmetic)
         OS << (MI[1] == 16   ? "0x3c00"
                : MI[1] == 32 ? "0x3f800000"
@@ -747,9 +754,16 @@ void emitCanonicalization(raw_ostream &OS, const O &Binding, bool Negative) {
   };
   // A binary consumer may hide the correspondence from the output map.
   // Multiple old sites can use the same target choice after CSE.
-  for (StringRef Op :
-       {"G_FPEXT", "G_FPTRUNC", "G_ANYEXT", "G_IMPLICIT_DEF", "G_FREEZE",
-        "readFP", "G_FMA", "G_FADD", "G_FSUB", "G_FMUL", "G_FDIV", "G_FSQRT"}) {
+  std::set<StringRef> Choices{"G_FPEXT",        "G_FPTRUNC", "G_ANYEXT",
+                              "G_IMPLICIT_DEF", "G_FREEZE",  "readFP",
+                              "G_FMA",          "G_FADD",    "G_FSUB",
+                              "G_FMUL",         "G_FDIV",    "G_FSQRT"};
+  for (const auto &Step : Source) {
+    auto Op = *arr(Step)[3].getAsString();
+    if (!fpRounding(Op).empty())
+      Choices.insert(Op);
+  }
+  for (StringRef Op : Choices) {
     SmallVector<unsigned> Sites;
     for (auto [I, Step] : llvm::enumerate(Target))
       if (arr(Step)[3] == Op)
@@ -777,7 +791,8 @@ void emitCanonicalization(raw_ostream &OS, const O &Binding, bool Negative) {
     auto Extreme = fpExtreme(*MI[3].getAsString());
     bool Unary = Env && (isCast(MI) || MI[3] == "G_FCANONICALIZE");
     if (!Unary && !isCast(MI) && MI[3] != "G_FSQRT" && MI[3] != "G_FMA" &&
-        Extreme.empty() && Op.empty())
+        Extreme.empty() && Op.empty() &&
+        fpRounding(*MI[3].getAsString()).empty())
       continue;
     const auto &Arg = arr(arr(MI[4])[0]);
     unsigned R = integer(Arg[2]);
