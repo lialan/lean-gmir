@@ -18,6 +18,7 @@
 #include "llvm/IR/IntrinsicsRISCV.h"
 #include "llvm/Support/Endian.h"
 #include "llvm/Support/Regex.h"
+#include <algorithm>
 
 namespace mir {
 static std::string printFields(const O &Reg, bool FP) {
@@ -670,6 +671,66 @@ static V workerBatch(const Options &Opt, StringRef Method, A Items) {
   return Batch;
 }
 
+// Reserve space for the protocol header in a 256 KiB worker frame.
+static constexpr size_t MaxBatchBytes = 250000;
+static constexpr size_t MaxBatchItems = 128;
+
+// Search defined inputs jointly after the fixed samples miss. Enumerate small
+// domains and probe each bit against both backgrounds on wider interfaces.
+// A miss says nothing about validity. Only the kernel checks the witness.
+A findRewriteWitness(const Options &Opt, const O &Dag) {
+  const auto &Widths = array(Dag, "inputs");
+  unsigned Bits = 0;
+  for (const auto &Width : Widths)
+    Bits += integer(Width);
+  if (!Bits || Bits > 512)
+    return {};
+
+  bool Guarded = array(Dag, "guard")[0] != "true";
+  bool Enumerate = Bits <= 10;
+  unsigned Count = Enumerate ? 1u << Bits : 2 * Bits;
+  unsigned BatchSize = 0;
+  // Bound both evaluation work and traffic on the framed worker.
+  for (unsigned Batch = 0, Index = 0; Batch < 8 && Index < Count; ++Batch) {
+    A Items, Candidates;
+    do {
+      APInt Pattern =
+          Enumerate ? APInt(Bits, Index) : APInt::getOneBitSet(Bits, Index / 2);
+      if (!Enumerate && Index % 2)
+        Pattern.flipAllBits();
+      A Row, Candidate;
+      unsigned Offset = 0;
+      for (const auto &Width : Widths) {
+        unsigned W = integer(Width);
+        auto Value = Pattern.extractBits(W, Offset);
+        Offset += W;
+        auto Hex = hexBits(Value);
+        std::string Empty(Hex.size(), '0');
+        Row.push_back(
+            A{Hex, Guarded ? hexBits(~Value) : Empty, Guarded ? Hex : Empty});
+        Candidate.push_back(toString(Value, 10, false));
+      }
+      Items.push_back(O{{"dag", O(Dag)},
+                        {"purpose", "check-model"},
+                        {"inputs", std::move(Row)}});
+      Candidates.push_back(std::move(Candidate));
+      // Each input uses fixed-width hexadecimal strings.
+      if (!BatchSize) {
+        BatchSize = std::min(MaxBatchItems,
+                             MaxBatchBytes / (bytes(Items.front()).size() + 1));
+        if (!BatchSize)
+          return {};
+      }
+      ++Index;
+    } while (Items.size() < BatchSize && Index < Count);
+    auto Results = workerBatch(Opt, "eval", std::move(Items));
+    for (auto [Result, Candidate] : llvm::zip_equal(arr(Results), Candidates))
+      if (flag(obj(Result), "guard") && !flag(obj(Result), "refines"))
+        return A(arr(Candidate));
+  }
+  return {};
+}
+
 static V runWorker(const Options &Opt, StringRef Method, O Item) {
   auto Batch = workerBatch(Opt, Method, A{std::move(Item)});
   return arr(Batch).front();
@@ -782,7 +843,8 @@ O inspectRewrite(const Options &Opt, const O &Binding, StringRef Inputs) {
     Item["purpose"] = "user-eval";
     Item["inputs"] = std::move(Row);
     size_t Length = bytes(O(Item)).size() + 1;
-    if (!Items.empty() && (Items.size() == 128 || Size + Length > 250000))
+    if (!Items.empty() &&
+        (Items.size() == MaxBatchItems || Size + Length > MaxBatchBytes))
       Flush();
     Items.push_back(O(Item));
     Size += Length;

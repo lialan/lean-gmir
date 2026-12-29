@@ -564,6 +564,15 @@ struct Session {
         continue;
       std::string Response;
       auto Check = kernel(Claim, Response, false, opt.LeanSeconds);
+      if (Check == KernelResult::Rejected && Negative && !Replay && !Closed &&
+          !Frozen && !Binding.get("conversionOperands")) {
+        require(!Response.empty(), "Lean bridge failed without diagnostics");
+        auto Candidate = findRewriteWitness(opt, Dag);
+        if (!Candidate.empty()) {
+          Claim = leanSource(Binding, true, &Candidate);
+          Check = kernel(Claim, Response, false, opt.LeanSeconds);
+        }
+      }
       if (Check != KernelResult::Checked) {
         require(Check == KernelResult::Timeout || !Response.empty(),
                 "Lean bridge failed without diagnostics");
