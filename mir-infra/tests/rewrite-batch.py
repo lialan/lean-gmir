@@ -1,4 +1,5 @@
 """Check native equivalence, batch accounting and search-free replay."""
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -42,7 +43,41 @@ if sys.argv[1] == "prove":
     assert nan["forward"]["status"] == "UNKNOWN" and nan["reverse"]["status"] == "REFUTED"
     assert "replay" not in nan["forward"] and nan["reverse"]["replay"] == "ACCEPTED"
 else:
-    rows = json.loads((directory / "report.json").read_bytes())["results"]
+    report = directory / "report.json"
+    request = directory / "request.json"
+    original = report.read_bytes()
+    index = request.read_bytes()
+    rows = json.loads(original)["results"]
+    Path("invalid.mir").unlink()
+    args = ("replay", "--strict", "--evidence", directory)
+    result = json.loads(run(*args).stdout)
+    assert result["status"] == "ACCEPTED" and result["libraryChecks"] == 1
+    assert result["summary"] == json.loads(original)["summary"]
+
+    source = directory / rows[0]["rewrite"]
+    text = source.read_bytes()
+    try:
+        source.write_bytes(text + b" ")
+        assert "rewrite digest mismatch" in run(*args, code=2).stderr
+    finally:
+        source.write_bytes(text)
+    # A valid digest cannot turn an unchecked direction into a proof.
+    forged = original.replace(b'"status":"UNKNOWN"', b'"status":"PROVED"', 1)
+    assert forged != original
+    try:
+        report.write_bytes(forged)
+        assert "report digest mismatch" in run(*args, code=2).stderr
+        false_trace = original.replace(b'"outcome":"PROVED"', b'"outcome":"REFUTED"', 1)
+        assert false_trace != original
+        for changed in (forged, false_trace):
+            report.write_bytes(changed)
+            request.write_bytes(index.replace(hashlib.sha256(original).hexdigest().encode(),
+                                              hashlib.sha256(changed).hexdigest().encode()))
+            rejected = run(*args, code=2)
+            assert "mismatched report.json" in rejected.stderr, rejected.stderr
+    finally:
+        report.write_bytes(original)
+        request.write_bytes(index)
     cert = directory / rows[2]["certificate"]
     result = json.loads(run("replay", "--strict", "--rewrite", drop, cert).stdout)
     assert result["replay"] == "ACCEPTED" and result["status"] == "REFUTED"

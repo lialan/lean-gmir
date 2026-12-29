@@ -477,9 +477,10 @@ struct Session {
     bool FPSelect = Dag.getString("model") == "fpSelect";
     A LaneWitness;
     if (FPSelect) {
-      if (!Replay)
+      if (!Replay && !opt.replay)
         LaneWitness = fpSelectWitness(array(Dag, "outputs"));
-      else if (object(obj(Saved), "result").getString("status") == "REFUTED")
+      else if (Replay &&
+               object(obj(Saved), "result").getString("status") == "REFUTED")
         LaneWitness = A(array(object(obj(Saved), "result"), "witness"));
     }
     bool Store = Dag.getString("model") == "storeInterleave";
@@ -514,6 +515,13 @@ struct Session {
     unsigned Factor = Layout ? Layout->getInteger("scalable").value_or(0) : 0;
     if (Layout)
       Row["layout"] = O(*Layout);
+    // Reconstruct the scope and assumptions even for an unresolved direction.
+    // A missing certificate cannot trigger a fresh proof search during replay.
+    if (opt.replay && !Replay) {
+      Row["status"] = "UNKNOWN";
+      Row["reason"] = "neither proof nor counterexample checked";
+      return Row;
+    }
     // A certificate selects a theorem, never a program to execute. Regenerate
     // its exact source from LLVM and check it against the local Lean model.
     std::string Status = "UNKNOWN";
@@ -687,7 +695,7 @@ struct Session {
   }
 
   O rewriteGoal(StringRef Text, bool Equiv, const V &Saved, V &Certificate,
-                bool Explain) {
+                bool Explain, bool BatchReplay = false) {
     if (!Equiv)
       return rewriteDirection(Text, false, Saved, Certificate, Explain);
     bool Policy = isPolicyRewrite(Text);
@@ -708,7 +716,7 @@ struct Session {
       }
       V Result(nullptr);
       // A missing direction makes no claim. Never repeat search on replay.
-      O Side = Replay && Proof == Empty
+      O Side = Replay && Proof == Empty && !BatchReplay
                    ? O{{"status", "UNKNOWN"}, {"reason", "no checked evidence"}}
                    : rewriteDirection(Text, Reverse, Proof, Result, Explain);
       if (Side.getString("scope") == "ValueSlice")
@@ -890,8 +898,74 @@ struct Session {
     return opt.strict ? Summary.status() : 0;
   }
 
-  int verifyRewrites(bool Equiv, bool Explain) {
-    if (opt.out.empty()) {
+  // Only the original search diagnostics are opaque. Rebuild all semantic
+  // fields, including the assumptions and direction of an unresolved row.
+  static void restoreDiagnostics(O &Row, const O &Saved, bool Explain) {
+    bool Unknown = Row.getString("status") == "UNKNOWN";
+    if (!Unknown && (!Explain || !Row.get("replay")))
+      return;
+    A Trace(array(Saved, Unknown ? "failures" : "explain"));
+    if (!Unknown) {
+      require(!Trace.empty(), "missing kernel result");
+      Trace.pop_back();
+    }
+    for (const auto &Item : Trace) {
+      const auto &Failure = obj(Item);
+      require(Failure.getBoolean("refutation") &&
+                  Failure.getString("response") &&
+                  Failure.size() == (Failure.getBoolean("timeout") ? 3u : 2u),
+              "invalid rewrite diagnostic");
+    }
+    if (Unknown)
+      Row["failures"] = A(Trace);
+    else
+      Trace.push_back(
+          O{{"stage", "kernel"}, {"outcome", field(Row, "status")}});
+    if (Explain)
+      Row["explain"] = std::move(Trace);
+  }
+
+  O replayRewrite(StringRef Text, StringRef Stem, bool Equiv, bool Explain,
+                  const O &Saved) {
+    auto Cert = (Stem + ".gmir").str();
+    V Proof(nullptr);
+    if (Saved.get("certificate")) {
+      auto Path = opt.out / Cert;
+      expected.insert(Path);
+      Proof = parse(readFile(Path.native()), true, 264);
+      require(Proof.getAsObject(), "missing rewrite proof");
+    } else if (auto Error = checkRewrite(opt.out / (Stem + ".mir").str());
+               !Error.empty()) {
+      return Error;
+    }
+    V Rebuilt(nullptr);
+    auto Row =
+        rewriteGoal(Text, Equiv, Proof, Rebuilt, false, /*BatchReplay=*/true);
+    if (Equiv) {
+      for (StringRef Side : {"forward", "reverse"})
+        restoreDiagnostics(*Row.getObject(Side), object(Saved, Side), Explain);
+    } else {
+      restoreDiagnostics(Row, Saved, Explain);
+    }
+    if (Proof.getAsObject())
+      Row["certificate"] = Cert;
+    return Row;
+  }
+
+  int verifyRewrites(bool Equiv, bool Explain, const O *Request = nullptr) {
+    V Saved(nullptr);
+    if (Request) {
+      auto Data = readFile((opt.out / "report.json").native());
+      require(sha(Data) == str(*Request, "reportHash"),
+              "rewrite report digest mismatch");
+      Saved = parse(Data, true, 264);
+      const auto &Files = array(*Request, "files");
+      require(!Files.empty() &&
+                  Files.size() == array(obj(Saved), "results").size(),
+              "rewrite batch size mismatch");
+      for (const auto &Item : Files)
+        opt.sources.push_back(str(obj(Item), "file"));
+    } else if (opt.out.empty()) {
       SmallString<256> Output;
       require(!sys::fs::createUniqueDirectory("gmir-rewrites", Output),
               "temporary output directory");
@@ -905,16 +979,33 @@ struct Session {
     Verdict Summary;
     unsigned Invalid = 0, Errors = 0;
     std::map<std::string, O> Cache;
-    for (const auto &File : opt.sources) {
+    A Files;
+    for (auto [I, File] : llvm::enumerate(opt.sources)) {
       opt.source = File;
-      auto Text = readFile(File);
+      std::string Text;
+      if (Request) {
+        auto Hash = str(obj(array(*Request, "files")[I]), "sha256");
+        require(Hash.size() == 64 && llvm::all_of(Hash, isHexDigit),
+                "invalid rewrite digest");
+        auto Path = opt.out / (Hash + ".mir");
+        expected.insert(Path);
+        Text = readFile(Path.native());
+        require(sha(Text) == Hash, "rewrite digest mismatch");
+      } else {
+        Text = readFile(File);
+      }
       auto Stem = sha(Text);
+      Files.push_back(O{{"file", File}, {"sha256", Stem}});
       auto [It, Fresh] = Cache.try_emplace(Stem);
-      if (Fresh)
-        It->second = verifyRewrite(Text, Stem, Equiv, Explain);
-      else
+      if (Fresh) {
+        It->second = Request
+                         ? replayRewrite(Text, Stem, Equiv, Explain,
+                                         obj(array(obj(Saved), "results")[I]))
+                         : verifyRewrite(Text, Stem, Equiv, Explain);
+      } else {
         require(readFile((opt.out / (Stem + ".mir")).native()) == Text,
                 "rewrite digest collision");
+      }
       O Row(It->second);
       if (Explain && Row.get("reason") && !Row.get("explain"))
         Row["explain"] = A{O{{"stage", "decode"},
@@ -942,7 +1033,16 @@ struct Session {
              {"results", std::move(Rows)},
              {"summary", std::move(Totals)},
              {"libraryChecks", unsigned(audited)}};
-    save(opt.out / "report.json", bytes(O(Report)) + "\n");
+    auto Data = bytes(O(Report)) + "\n";
+    O Index{{"format", "NativeRewriteRequest/v1"},
+            {"files", std::move(Files)},
+            {"equiv", Equiv},
+            {"explain", Explain},
+            {"reportHash", sha(Data)}};
+    artifact(opt, "report.json", Data);
+    artifact(opt, "request.json", bytes(O(Index)) + "\n");
+    if (Request)
+      return finish(opt, V(std::move(Report)));
     Report["output"] = opt.out.string();
     outs() << V(std::move(Report)) << '\n';
     if (Errors || Invalid)
@@ -1682,6 +1782,9 @@ struct Session {
           Format == "NativePRRequest/v1" || Format == "NativePRRequest/v2";
       require(base.PRTools.empty() || PRRequest,
               "--pr-tools requires PR evidence");
+      if (Format == "NativeRewriteRequest/v1")
+        return verifyRewrites(flag(obj(index), "equiv"),
+                              flag(obj(index), "explain"), &obj(index));
       if (Format == "NativeTranslationRequest/v1")
         return validate();
       if (PRRequest || Format == "NativeReviewRequest/v1" ||
