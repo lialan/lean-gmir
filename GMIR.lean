@@ -126,6 +126,7 @@ import GMIR.FPIntegral
 import GMIR.FPWide
 import GMIR.FPWideRules
 import GMIR.FPValueFlags
+import GMIR.FPSubtract
 import GMIR.AMDGPUFloat
 import GMIR.FPInteger
 import GMIR.ChoiceFacts

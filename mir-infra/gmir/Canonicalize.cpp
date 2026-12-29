@@ -642,7 +642,7 @@ void emitCanonicalization(raw_ostream &OS, const O &Binding, bool Negative,
   bool FromInt = false, ToInt = false, Trunc = false;
   bool Guarded = false, Arithmetic = false, HasExtreme = false, Compare = false;
   bool Selection = false, Flip = false;
-  std::set<StringRef> Formats, Fused;
+  std::set<StringRef> Formats, Fused, Subtractions;
   bool Sum = false;
   for (const auto *Code : {&Source, &Target})
     for (const auto &Step : *Code) {
@@ -655,6 +655,8 @@ void emitCanonicalization(raw_ostream &OS, const O &Binding, bool Negative,
       Arithmetic |= Op == "G_FSQRT" || isFPSelection(Op) ||
                     !fpRounding(Op).empty() || !fpArithmetic(Op).empty();
       Sum |= Op == "G_FADD" || Op == "G_FSUB" || Op == "G_FMA";
+      if (Op == "G_FSUB")
+        Subtractions.insert(formatName(arr(Step), integer(arr(Step)[1])));
       if (Op == "G_FMA" || Op == "G_FMUL")
         Fused.insert(formatName(arr(Step), integer(arr(Step)[1])));
       FromInt |= isIntToFP(Op);
@@ -859,6 +861,14 @@ void emitCanonicalization(raw_ostream &OS, const O &Binding, bool Negative,
     for (auto [I, Step] : llvm::enumerate(Target))
       if (arr(Step)[3] == Op)
         Sites.push_back(I);
+    // An outer choice such as ANYEXT can hide a guarded subtraction
+    // lowered to addition. Prefer the same opcode when it survives.
+    if (Sites.empty() && Guarded && (Op == "G_FSUB" || Op == "G_FADD")) {
+      StringRef Other = Op == "G_FSUB" ? "G_FADD" : "G_FSUB";
+      for (auto [I, Step] : llvm::enumerate(Target))
+        if (arr(Step)[3] == Other)
+          Sites.push_back(I);
+    }
     if (Sites.empty())
       continue;
     unsigned Next = 0;
@@ -1310,6 +1320,22 @@ void emitCanonicalization(raw_ostream &OS, const O &Binding, bool Negative,
   OS << R"(    try simp only [Op.eval, band, strict_assoc BitVec.and_assoc]
     first
 )";
+  // Subtraction and addition may admit different extra NaN payloads.
+  // Normalize only under a result guard that excludes both NaN classes.
+  for (StringRef Format : Subtractions) {
+    if (!Guarded || Format == "bfloat")
+      continue;
+    OS << "    | have hFlip := flip_neg (f:=." << Format
+       << ") (by decide) env\n"
+          "      have hSub := sub_neg_result (f:=."
+       << Format
+       << ") (by decide) env\n"
+          "      simp only [FPFormat."
+       << Format
+       << ", FPFormat.width] at hFlip hSub\n"
+          "      simp (disch := decide) only [hFlip, number_neg, hSub]\n"
+          "      exact Refines.refl _\n";
+  }
   for (unsigned I : NaNSites)
     OS << "    | exact hNaN" << I << "\n";
   for (StringRef Format : NumberFormats) {
