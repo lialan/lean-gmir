@@ -4,6 +4,7 @@
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/CodeGen/MachineMemOperand.h"
 #include "llvm/CodeGen/MachineOperand.h"
+#include "llvm/IR/InstrTypes.h"
 #include "llvm/IR/IntrinsicsAMDGPU.h"
 #include "llvm/Support/MathExtras.h"
 #include <array>
@@ -2054,6 +2055,128 @@ static std::string normalizeMIR(StringRef Text) {
   return Result;
 }
 
+// Facts establish the operand identities. Also require byte identity of the
+// surrounding serialized MIR, including state outside the snapshot schema.
+static bool sameBranchContext(StringRef Old, StringRef New, StringRef Predicate,
+                              StringRef Inverse, unsigned Taken,
+                              unsigned Other) {
+  auto Change = [&](StringRef From, StringRef To) {
+    while (!Old.empty() && !New.empty()) {
+      auto [L, Left] = Old.split('\n');
+      auto [R, Right] = New.split('\n');
+      Old = Left;
+      New = Right;
+      if (L == R)
+        continue;
+      return L.contains(From) && R.contains(To) &&
+             L.rsplit(From) == R.rsplit(To);
+    }
+    return false;
+  };
+  auto A = "%bb." + std::to_string(Taken);
+  auto B = "%bb." + std::to_string(Other);
+  return Change(("intpred(" + Predicate + ")").str(),
+                ("intpred(" + Inverse + ")").str()) &&
+         Change(A, B) && Change(B, A) && Old == New;
+}
+
+// A private comparison and its two explicit jumps form a single dispatch.
+// The rest of the program can observe the destination of every lane, but
+// cannot read the inverted bit. In particular, do not equate convergent
+// operations on opposite sides of a branch.
+static std::optional<O> bindBranch(const Pair &P, const Graph &Old,
+                                   const Graph &New) {
+  if (!flag(Old.facts, "ssa") || Old.nodes.size() != New.nodes.size() ||
+      field(obj(P.old), "module") != field(obj(P.now), "module"))
+    return {};
+  unsigned I = 0;
+  while (I < Old.nodes.size() && Old.mi(I) == New.mi(I))
+    ++I;
+  if (I + 2 >= Old.nodes.size() || Old.nodes[I].op != "G_ICMP" ||
+      Old.nodes[I + 1].op != "G_BRCOND" || Old.nodes[I + 2].op != "G_BR")
+    return {};
+  unsigned Block = Old.nodes[I].bb;
+  if (I + 3 < Old.nodes.size() && Old.nodes[I + 3].bb == Block)
+    return {};
+  for (unsigned J = I; J <= I + 2; ++J) {
+    const auto &MI = Old.mi(J);
+    if (Old.nodes[J].bb != Block || num(MI, "flags") || num(MI, "mmoCount") ||
+        flag(MI, "bundlePred") || flag(MI, "bundleSucc"))
+      return {};
+  }
+  const auto &Cmp = array(Old.mi(I), "operands");
+  const auto &Cond = array(Old.mi(I + 1), "operands");
+  const auto &Jump = array(Old.mi(I + 2), "operands");
+  if (Cmp.size() != 4 || Cond.size() != 2 || Jump.size() != 1 ||
+      !obj(Cmp[1]).getString("integerPredicate") ||
+      num(obj(Cmp[1]), "targetFlags") || !obj(Cond[1]).getInteger("block") ||
+      !obj(Jump[0]).getInteger("block") || num(obj(Cond[1]), "targetFlags") ||
+      num(obj(Jump[0]), "targetFlags"))
+    return {};
+  auto Width = [&](const V &Reg, bool Def = false) -> unsigned {
+    const auto &Op = obj(Reg);
+    if (!Op.get("vreg") || flag(Op, "def") != Def ||
+        flag(Op, "readsReg") == Def || flag(Op, "undef") ||
+        flag(Op, "implicit") || flag(Op, "internal") ||
+        flag(Op, "earlyClobber") || flag(Op, "debug") || num(Op, "sub") ||
+        Op.get("tiedTo"))
+      return 0;
+    const auto &Attrs = arr(Old.RegisterAttrs.at(num(Op, "vreg")));
+    auto Type = Attrs[0].getAsString().value_or("");
+    return (Type.starts_with("i") || Type.starts_with("s")) &&
+                   Attrs[1] == nullptr && Attrs[2] == nullptr
+               ? integerShape(Type, 128).Width
+               : 0;
+  };
+  unsigned Bits = Width(Cmp[2]);
+  if (!Bits || Bits != Width(Cmp[3]) || Width(Cmp[0], true) != 1 ||
+      Width(Cond[0]) != 1 ||
+      field(obj(Cmp[0]), "vreg") != field(obj(Cond[0]), "vreg"))
+    return {};
+  for (const auto &Reg : array(Old.facts, "vregs"))
+    if (field(obj(Reg), "vreg") == field(obj(Cmp[0]), "vreg") &&
+        array(obj(Reg), "usesNoDbg").size() != 1)
+      return {};
+
+  unsigned Taken = num(obj(Cond[1]), "block"),
+           Other = num(obj(Jump[0]), "block");
+  const auto &Blocks = array(Old.facts, "blocks");
+  auto BB = llvm::find_if(
+      Blocks, [&](const V &B) { return num(obj(B), "bb") == Block; });
+  if (BB == Blocks.end() || flag(obj(*BB), "eh"))
+    return {};
+  const auto &Succ = array(obj(*BB), "succ");
+  if (Taken == Other || Succ.size() != 2 || !is_contained(Succ, V(Taken)) ||
+      !is_contained(Succ, V(Other)))
+    return {};
+  auto Pred = static_cast<CmpInst::Predicate>(num(obj(Cmp[1]), "predicate"));
+  if (!CmpInst::isIntPredicate(Pred))
+    return {};
+  auto Inverse = CmpInst::getInversePredicate(Pred);
+  auto Name = CmpInst::getPredicateName(Pred);
+  auto Flip = CmpInst::getPredicateName(Inverse);
+  O Expected = Old.facts;
+  auto Operand = [&](unsigned J, unsigned K) -> O & {
+    auto &MI = *(*Expected.getArray("mi"))[J].getAsObject();
+    return *(*MI.getArray("operands"))[K].getAsObject();
+  };
+  Operand(I, 1)["predicate"] = unsigned(Inverse);
+  Operand(I, 1)["integerPredicate"] = Flip;
+  Operand(I + 1, 1)["block"] = Other;
+  Operand(I + 2, 0)["block"] = Taken;
+  if (Expected != New.facts ||
+      !sameBranchContext(str(obj(P.old), "mir"), str(obj(P.now), "mir"), Name,
+                         Flip, Taken, Other))
+    return {};
+  return O{{"kind", "Branch"},
+           {"mi", I},
+           {"block", Block},
+           {"width", Bits},
+           {"old", A{Name, Taken, Other}},
+           {"new", A{Flip, Other, Taken}},
+           {"context", sha(bytes(P.old))}};
+}
+
 V bindGMIR(const Pair &p, const O &analysis, O &Location, StringRef Profile,
            bool ComposeRegions) {
   auto &a = obj(p.old), &b = obj(p.now);
@@ -2156,12 +2279,18 @@ V bindGMIR(const Pair &p, const O &analysis, O &Location, StringRef Profile,
           return gap("unsupported floating-point environment");
       }
     auto Binding = controlBinding(old, now, analysis, FP);
-    if (!Binding.getAsObject())
-      return gap("unsupported control or effect");
-    if (FP)
+    if (auto *Control = Binding.getAsObject()) {
+      if (!FP)
+        (*Control)["regions"] = controlRegions(old, now, analysis);
       return Binding;
-    (*Binding.getAsObject())["regions"] = controlRegions(old, now, analysis);
-    return Binding;
+    }
+  }
+  if (array(f, "blocks").size() > 1) {
+    if (array(analysis, "gaps").empty())
+      if (auto Branch = bindBranch(p, old, now))
+        return std::move(*Branch);
+    if (wave32)
+      return gap("unsupported control or effect");
   }
   Scalar s;
   bool AnyExt = false, Frexp = false, SourceFrexp = false;

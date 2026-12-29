@@ -168,6 +168,7 @@ struct Session {
     auto *Dag = binding.getObject("dag");
     bool Store = Dag && Dag->getString("model") == "storeInterleave";
     bool Registers = Dag && Dag->getString("model") == "registerBytes";
+    bool Branch = binding.getString("kind") == "Branch";
     bool CFG = binding.getArray("blocks");
     bool Total = opt.Total && !local;
     // The composition budget does not apply to independent value claims.
@@ -189,8 +190,8 @@ struct Session {
       bool Negative = Attempt != 0;
       // A counterexample to one permitted source choice cannot exclude
       // the other non-finite results.
-      if (Negative &&
-          (Specialized || (Dag && Dag->getString("model") == "neonTransfer")))
+      if (Negative && (Branch || Specialized ||
+                       (Dag && Dag->getString("model") == "neonTransfer")))
         continue;
       bool Cycles = Attempt == 2;
       auto Claim = binding.get("selected") && !Registers
@@ -200,8 +201,8 @@ struct Session {
                    : Negative && (Total || CFG || binding.getObject("slice") ||
                                   binding.getObject("reverseDag"))
                        ? programRefutation(binding, Cycles, Total)
-                   : CFG ? controlSource(binding)
-                         : leanSource(binding, Negative);
+                   : CFG || Branch ? controlSource(binding)
+                                   : leanSource(binding, Negative);
       if (Total && !Claim.empty())
         Claim += totalClaim(binding, Negative, Cycles);
       if (Claim.empty() || (recorded && Claim != expected))
@@ -1112,8 +1113,8 @@ struct Session {
       if (o.diffOnly)
         status = "GMIR_CHANGE";
       else if (o.Total &&
-               (kind == "Selected" || kind == "Memory" || kind == "Choice" ||
-                obj(binding).getObject("wave") ||
+               (kind == "Branch" || kind == "Selected" || kind == "Memory" ||
+                kind == "Choice" || obj(binding).getObject("wave") ||
                 obj(binding).get("sourceNumberChoices") ||
                 obj(binding).getString("frexp") == "source-specialization")) {
         status = "UNSUPPORTED";
@@ -1165,14 +1166,19 @@ struct Session {
           }
           RecordReverse(std::move(Reverse), Back);
         }
-      } else if (kind == "Control" || kind == "Memory" || kind == "Choice") {
+      } else if (kind == "Branch" || kind == "Control" || kind == "Memory" ||
+                 kind == "Choice") {
         if (!needsModel)
           bindModel();
         needsModel = true;
         auto &b = obj(binding);
         status = prove(b, row, i);
         row["semanticKey"] = sha(bytes(binding));
-        if (kind == "Control") {
+        if (kind == "Branch") {
+          row["composition"] = "branch-context";
+          for (const auto *Key : {"mi", "block", "width", "old", "new"})
+            row[Key] = field(b, Key);
+        } else if (kind == "Control") {
           row["composition"] = "block-lockstep";
           row["blocks"] = array(b, "blocks").size();
         } else if (kind == "Memory") {
@@ -1216,6 +1222,8 @@ struct Session {
             auto Back = bindGMIR({p.identity, p.now, p.old}, analysis,
                                  ReverseLocation, Profile, FileDiff);
             reverse = std::move(*Back.getAsObject());
+          } else if (kind == "Branch") {
+            std::swap(reverse["old"], reverse["new"]);
           } else if (kind == "Memory" &&
                      object(b, "memory").getString("model") ==
                          "aarch64-neon-interleave") {

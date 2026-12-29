@@ -274,7 +274,56 @@ run_cmd do
 )";
   return code;
 }
+static std::string branchSource(const O &Binding) {
+  std::string Source;
+  raw_string_ostream OS(Source);
+  OS << R"(import GMIR
+open GMIR
+set_option linter.unusedSimpArgs false
+inductive Destination where
+  | inactive
+  | undefined
+  | next (block : Nat)
+abbrev Word := Value )"
+     << num(Binding, "width") << R"(
+def route (p : Pred) (t f : Nat) (active : Bool) (x y : Word) : Destination :=
+  if active then
+    match compareVal p x y with
+    | .poison => .undefined
+    | .val bit => .next (if bit = 1 then t else f)
+  else .inactive
+)";
+  for (const auto *Key : {"old", "new"}) {
+    const auto &Edge = array(Binding, Key);
+    OS << "def " << (StringRef(Key) == "old" ? "before" : "after")
+       << " := route ." << *Edge[0].getAsString() << " " << Edge[1] << " "
+       << Edge[2] << "\n";
+  }
+  OS << R"(theorem verified : before = after := by
+  funext active x y
+  cases active <;> cases x <;> cases y <;> try rfl
+  simp only [before, after, route, compareVal, BitVec.ofBool]
+  simp [BitVec.slt, BitVec.sle, BitVec.ult, BitVec.ule]
+  all_goals split <;> split <;> first | rfl | omega
+abbrev Route := Bool → Word → Word → Destination
+def dispatch {n : Nat} (r : Route) (active : Fin n → Bool) (x y : Fin n → Word) :=
+  fun i => r (active i) (x i) (y i)
+theorem programVerified {n : Nat} {α : Type} (context : ((Fin n → Bool) →
+    (Fin n → Word) → (Fin n → Word) → Fin n → Destination) → α) :
+    context (dispatch before) = context (dispatch after) := by rw [verified]
+open Lean
+run_cmd do
+  for ax in (← collectAxioms ``programVerified) do
+    unless [``propext, ``Classical.choice, ``Quot.sound].contains ax do
+      throwError "unexpected axiom {ax}"
+  IO.println "KERNEL_CHECKED"
+)";
+  return Source;
+}
+
 std::string controlSource(const O &binding) {
+  if (binding.getString("kind") == "Branch")
+    return branchSource(binding);
   auto &blocks = array(binding, "blocks");
   const auto *Order = binding.getArray("blockOrder");
   std::string source;
