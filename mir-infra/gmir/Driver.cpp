@@ -1184,6 +1184,10 @@ struct Session {
                    b.getString("profile") == "amdgpu-fp-choice/v1" ||
                    b.getString("profile") == "amdgpu-fp-cfg/v1") {
           row["composition"] = "fp-choice";
+          if (b.get("entryPolicy")) {
+            row["entryPolicy"] = field(b, "entryPolicy");
+            row["widths"] = field(b, "widths");
+          }
           if (b.getString("profile") == "amdgpu-fp-cfg/v1")
             row["blocks"] = arr(array(b, "effects")[0]).size();
           for (const auto *Key : {"profile", "entry", "exit", "environment"})

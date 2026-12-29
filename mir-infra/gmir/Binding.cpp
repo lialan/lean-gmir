@@ -161,6 +161,7 @@ struct Scalar {
   }
   A inputs, nodes, origins;
   bool Division = false, Vector = false, FPProgram = false;
+  bool PacksLanes = false;
   A Conditions[2];
 
   // Mirror Expr.safeAt and Expr.runs, including divisions with dead results.
@@ -1449,6 +1450,7 @@ struct Scalar {
           return fail("unsupported bitcast shape");
         const auto &Value = values.at(*Src);
         const auto &Source = Input.Count == 1 ? A{Value} : arr(arr(Value)[1]);
+        PacksLanes |= Input.Width < w;
         auto Lanes = regroupLanes(nodes, Source, Input.Width, w);
         ref = Count == 1 ? Lanes[0] : V(A{"lanes", std::move(Lanes)});
       } else if (n.op == "G_EXTRACT_VECTOR_ELT" ||
@@ -2426,7 +2428,17 @@ V bindGMIR(const Pair &p, const O &analysis, O &Location, StringRef Profile,
   A inputs;
   for (auto &[reg, id] : s.ports)
     inputs.push_back(A{reg, id});
-  if (s.FPProgram) {
+  // A bitcast to a scalar combines poison across lanes. Compare packed
+  // sign masks under the same physical input contract as FP conversions.
+  auto HasSign = [](const Graph &G) {
+    return llvm::any_of(G.nodes, [](const Node &N) {
+      return N.op == "G_FNEG" || N.op == "G_FABS";
+    });
+  };
+  bool PackedSign = gpu && s.PacksLanes && !s.choice &&
+                    (HasSign(old) || HasSign(now)) && FPCode(old) &&
+                    FPCode(now);
+  if (s.FPProgram || PackedSign) {
     if (old.nodes.size() > 64 || now.nodes.size() > 64)
       return gap("floating-point program limit");
     // The scalar projection validates the interface only. Keep every
@@ -2438,14 +2450,18 @@ V bindGMIR(const Pair &p, const O &analysis, O &Location, StringRef Profile,
     for (const auto *Side : {&a, &b})
       if (!hasIEEEEnvironment(str(*Side, "module"), str(p.identity, "fn")))
         return gap("unsupported floating-point environment");
-    return O{{"kind", "Choice"},
-             {"profile",
-              HasOperation ? "amdgpu-fp-choice/v1" : "amdgpu-canonicalize/v1"},
-             {"environment", "ieee-preserve"},
-             {"entry", std::move(inputs)},
-             {"widths", std::move(s.inputs)},
-             {"exit", left},
-             {"effects", std::move(Programs)}};
+    O Binding{{"kind", "Choice"},
+              {"profile", HasOperation || PackedSign
+                              ? "amdgpu-fp-choice/v1"
+                              : "amdgpu-canonicalize/v1"},
+              {"environment", "ieee-preserve"},
+              {"entry", std::move(inputs)},
+              {"widths", std::move(s.inputs)},
+              {"exit", left},
+              {"effects", std::move(Programs)}};
+    if (s.PacksLanes)
+      Binding["entryPolicy"] = "gmir-entry-v2";
+    return Binding;
   }
   if (s.InsertReturn) {
     if (s.ReturnOp != "PseudoRET" || x.size() != 2)

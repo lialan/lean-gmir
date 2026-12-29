@@ -295,6 +295,17 @@ void emitCanonicalization(raw_ostream &OS, const O &Binding, bool Negative) {
   auto After = emitBlock(OS, "after", New);
   const auto &Source = array(Old, "insts");
   const auto &Target = array(New, "insts");
+  const auto &Widths = array(Binding, "widths");
+  bool Defined = Binding.getString("entryPolicy") == "gmir-entry-v2";
+  if (Defined) {
+    OS << "def inputs : GMIR.EntryContract := ⟨[";
+    for (auto [I, W] : llvm::enumerate(Widths)) {
+      if (I)
+        OS << ",";
+      OS << "(" << W << "," << (1048576 + I) << ")";
+    }
+    OS << "]⟩\n";
+  }
   bool FromInt = false, ToInt = false, Trunc = false;
   for (const auto *Code : {&Source, &Target})
     for (const auto &Step : *Code) {
@@ -355,9 +366,16 @@ def regs := (entries :: probes.map fun x => entries.map fun (w, r, _) =>
     } else {
       OS << "def regs := entries\n";
     }
-    OS << R"(theorem programVerified : beforeP.Refuted afterP :=
+    if (Defined)
+      OS << R"(theorem programVerified : beforeP.RefutedOn afterP (GMIR.EntryContract.Holds inputs) :=
+  FPProgram.refutedOn_of_refutes (z:=regs) (fuel:=1) (coins:=targetCoins)
+    (GMIR.EntryContract.of_entryRegs inputs (by decide +kernel)) (by decide +kernel)
+)";
+    else
+      OS << R"(theorem programVerified : beforeP.Refuted afterP :=
   FPProgram.refuted_of_refutes (z:=regs) (fuel:=1) (coins:=targetCoins) (by decide +kernel)
-#eval IO.println ("WITNESS " ++ (GMIR.witnessJson (regs,
+)";
+    OS << R"(#eval IO.println ("WITNESS " ++ (GMIR.witnessJson (regs,
   ((beforeP.at .none).traceEnd [[]] (entryRegs regs), (afterP.at .none).traceEnd targetCoins (entryRegs regs)))).compress)
 )";
     return;
@@ -405,12 +423,26 @@ def regs := (entries :: probes.map fun x => entries.map fun (w, r, _) =>
             << formatName(MI, integer(MI[1])) << ").fixed 0x" << Inputs.at(R)
             << " k == some 0x" << Outputs.at(Loc) << ")).getD 0";
   }
-  OS << R"(theorem programVerified : beforeP.Refines afterP := by
+  std::string Facts;
+  if (Defined) {
+    OS << R"(theorem programVerified : beforeP.RefinesOn afterP (GMIR.EntryContract.Holds inputs) := by
+  unfold beforeP afterP
+  apply refines_of_entry_on
+  intro env s hs ns
+)";
+    for (auto [I, W] : llvm::enumerate(Widths)) {
+      OS << "  obtain ⟨x" << I << ",hx" << I << "⟩ := hs " << W << " "
+         << (1048576 + I) << " (by decide)\n";
+      Facts += ", hx" + std::to_string(I);
+    }
+    Facts += ", Pieces.eval_more, Pieces.eval_last";
+  } else {
+    OS << R"(theorem programVerified : beforeP.Refines afterP := by
   unfold beforeP afterP
   apply refines_of_entry
   intro env s ns
 )";
-  std::string Facts;
+  }
   // Use the actual prefix state, including its earlier choices. Reuse
   // the same coins for every reader, even if the round trip is folded.
   auto EmitPrefix = [&](unsigned End, const A &Arg, StringRef Fact,
@@ -525,12 +557,26 @@ def regs := (entries :: probes.map fun x => entries.map fun (w, r, _) =>
       exact FPConvert.extend_half (by decide) _ _ _ _
     | apply Refines.trans (FPConvert.narrow_half _ _)
       apply mono1 rfl
-      exact FPConvert.extend_half (by decide) _ _ _ _
+      refine Refines.trans ?_ (FPConvert.extend_half (w:=32) (by decide) _ _ _ _)
+      apply refines_iff.mpr
+      right
+      congr 1
+      all_goals simp [mergeStep, resizeVal, shift]
+      all_goals
+        apply BitVec.eq_of_getLsbD_eq
+        intro i hi
+        simp [hi]
+        grind
     | apply mono1 (f:=resizeVal false) rfl
       exact FPConvert.saturateValue _ _
     | simp only [Refines]; decide +kernel
 )";
-  if (FromInt && ToInt && array(Binding, "widths").size() == 1)
+  if (Defined)
+    OS << R"(    | simp [Refines, FPBits.signOp, Op.eval, band, bxor, strict, mergeStep, resizeVal, extractBits,
+        BitVec.ushiftRight_xor_distrib, BitVec.ushiftRight_and_distrib]
+      congr 1 <;> first | decide +kernel | (apply BitVec.eq_of_getLsbD_eq; intro i hi; simp [hi]; grind)
+)";
+  if (FromInt && ToInt && Widths.size() == 1)
     OS << "    | cases s " << array(Binding, "widths")[0]
        << " 1048576 <;> roundTrips\n";
   OS << R"(    | try simp (disch := decide +kernel) only [h16, h32, h64, k16, k32, k64]
