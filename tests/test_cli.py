@@ -1227,7 +1227,20 @@ ret i32 255
         for i, (path, row) in enumerate(zip(paths, rows, strict=True)):
             self.assertEqual(row["file"], str(path))
             self.assertEqual(row["replay"], "ACCEPTED")
-            body = json.loads((out/row["certificate"]).read_bytes())["body"]
+            evidence = json.loads((out/row["certificate"]).read_bytes())
+            if os.environ.get("GMIR_MIR_ENGINE") != "paired":
+                self.assertEqual(evidence["rewrite"], path.read_text())
+                self.assertEqual(evidence["result"]["status"], row["status"])
+                if i < 3 or i == 8:
+                    self.assertEqual(evidence["binding"]["wordSym"], "eq-v1")
+                elif i in (3, 7):
+                    self.assertNotIn("wordSym", evidence["binding"])
+                    self.assertIn("theorem verified : rewrite.Valid", evidence["claim"])
+                else:
+                    self.assertEqual(evidence["result"]["witness"], row["witness"])
+                    self.assertEqual(row["output"], int(i == 5))
+                continue
+            body = evidence["body"]
             self.assertEqual(body["rewrite"], path.read_text())
             if path == legacy:
                 self.assertEqual(body["proof"], {"bitwise": True})
@@ -1252,6 +1265,30 @@ ret i32 255
 
     @real_library_check
     def test_wordsym_certificate(self):
+        if os.environ.get("GMIR_MIR_ENGINE") != "paired":
+            pair, guarded = EX/"wordsym-pair.mir", EX/"wordsym-defined.mir"
+            text = pair.read_text()
+            bad = text.replace("%x, i13 15", "%x, i13 14")
+            cert = self.native_wordsym_rejections(text, "eq-v1", "GMIR/WordSymSound.lean",
+                                                  [(bad, "eq-v1")])
+            result = self.cli("prove", guarded)
+            defined = result["certificate"]
+            self.assertEqual(defined["binding"]["wordSym"], "eq-v1")
+            dag = defined["binding"]["dag"]
+            self.assertEqual(dag["guard"], ["defined", 13, 0])
+            self.assertEqual(result["assumptions"]["guard"], dag["guard"])
+            self.assertEqual(defined["binding"]["inputs"], cert["binding"]["inputs"])
+            self.assertEqual(dag["outputs"], cert["binding"]["dag"]["outputs"])
+            for key in ("rewriteHash", "claim"):
+                self.assertNotEqual(cert[key], defined[key])
+            for evidence, other in ((cert, guarded), (defined, pair)):
+                self.write_certificate(evidence)
+                error = self.cli("replay", self.path, "--rewrite", other, code=1)
+                self.assertEqual(error["diagnostic"], "REPLAY_REJECTED")
+            defined["rewrite"] = text
+            self.write_certificate(defined)
+            self.assertEqual(self.cli("replay", self.path, code=1)["diagnostic"], "REPLAY_REJECTED")
+            return
         import copy
         import sys
         from unittest.mock import patch
@@ -1317,12 +1354,71 @@ ret i32 255
         for path, row in zip(paths, rows, strict=True):
             self.assertEqual(row["file"], str(path))
             self.assertEqual(row["replay"], "ACCEPTED")
-            body = json.loads((out/row["certificate"]).read_bytes())["body"]
-            self.assertEqual(body["rewrite"], path.read_text())
-            self.assertEqual(body["proof"], {"wordSym": tag})
+            evidence = json.loads((out/row["certificate"]).read_bytes())
+            if os.environ.get("GMIR_MIR_ENGINE") == "paired":
+                self.assertEqual(evidence["body"]["rewrite"], path.read_text())
+                self.assertEqual(evidence["body"]["proof"], {"wordSym": tag})
+            else:
+                self.assertEqual(evidence["format"], "NativeRewrite/v1")
+                self.assertEqual(evidence["rewrite"], path.read_text())
+                self.assertEqual(evidence["binding"]["wordSym"], tag)
+                self.assertEqual(row["status"], "PROVED")
         return texts
 
+    def native_wordsym_rejections(self, text, tag, module, invalid):
+        import copy
+        import hashlib
+
+        self.path.write_text(text)
+        cert = self.cli("prove", self.path)["certificate"]
+        self.assertEqual(cert["binding"]["wordSym"], tag)
+        self.write_certificate(cert)
+        self.assertEqual(self.cli("replay", "--strict", self.path)["replay"], "ACCEPTED")
+
+        def reject(evidence):
+            self.write_certificate(evidence)
+            error = self.cli("replay", self.path, code=1)
+            self.assertEqual(error["diagnostic"], "REPLAY_REJECTED")
+            return error["reason"]
+
+        for bad in (tag + "0", [tag], {"wordSym": tag, "extra": 0}):
+            reject(dict(cert, binding=dict(cert["binding"], wordSym=bad)))
+        self.assertIn("collectAxioms", cert["claim"])
+        reject(dict(cert, claim=cert["claim"].split("open Lean")[0]))
+        if tag == "eq-v1":
+            altered = copy.deepcopy(cert)
+            outputs = altered["binding"]["dag"]["outputs"]
+            outputs[1][1] = outputs[0][1]
+            reject(altered)
+            reject(dict(cert, rewrite=text.replace("ret %r, %q", "ret %q, %r")))
+        altered = copy.deepcopy(cert)
+        altered["model"]["sources"][module] = "0"*64
+        reject(altered)
+        reject(dict(cert, rewrite=text.replace("\n", "\npre %u defined\n", 1)))
+
+        # Bind the changed rule and regenerate even the statement and proof
+        # selector. A stale hash or a different model must not explain rejection.
+        def encode(dag):
+            return json.dumps(dag, sort_keys=True, separators=(",", ":"))
+
+        lemmas = {"eq-v1": "check_sound", "refine-v1": "checkRefine_sound",
+                  "guard-v1": "checkGuard_sound"}
+        for bad, kind in invalid:
+            self.path.write_text(bad)
+            dag = self.cli("check", self.path)["dag"]
+            binding = dict(cert["binding"], dag=dag, wordSym=kind)
+            claim = cert["claim"].replace(encode(cert["binding"]["dag"]), encode(dag))
+            claim = claim.replace(lemmas[tag], lemmas[kind])
+            self.assertIn(encode(dag), claim)
+            self.assertIn("WordSym." + lemmas[kind], claim)
+            forged = dict(cert, rewrite=bad, rewriteHash=hashlib.sha256(bad.encode()).hexdigest(),
+                          binding=binding, claim=claim)
+            self.assertEqual(reject(forged), "rewrite claim rejected")
+        return cert
+
     def wordsym_rejections(self, text, tag, module, invalid):
+        if os.environ.get("GMIR_MIR_ENGINE") != "paired":
+            return self.native_wordsym_rejections(text, tag, module, invalid)
         import copy
         import sys
         from unittest.mock import patch
@@ -1517,7 +1613,7 @@ ret i16 0
         self.assertEqual(result["status"], status)
         rewrite = self.work / "original.mir"
         rewrite.write_text(text)
-        self.package(result["certificate"]["body"])
+        self.write_certificate(result["certificate"])
         replay = self.cli("replay", self.path, "--rewrite", rewrite)
         self.assertEqual((replay["replay"], replay["status"]), ("ACCEPTED", status))
 
@@ -1870,6 +1966,16 @@ ret i16 0
         self.path.write_text(text.replace("ret %a, %b, %a", "ret %a, %b, %b", 1))
         result = self.cli("prove", self.path)
         self.assertEqual(result["status"], "REFUTED")
+        if os.environ.get("GMIR_MIR_ENGINE") != "paired":
+            cert = result["certificate"]
+            self.write_certificate(cert)
+            replay = self.cli("replay", "--strict", self.path)
+            self.assertEqual((replay["replay"], replay["status"]), ("ACCEPTED", "REFUTED"))
+            self.assertEqual(replay["indices"], [1, 2])
+            cert["result"]["witness"] = [0, 0]
+            self.write_certificate(cert)
+            self.assertEqual(self.cli("replay", self.path, code=1)["diagnostic"], "REPLAY_REJECTED")
+            return
         body = result["certificate"]["body"]
         self.package(body)
         self.assertEqual(self.cli("replay", self.path)["status"], "REFUTED")
@@ -2018,6 +2124,10 @@ ret i16 0
         source, _ = certify(text, names, dag, proof)
         with self.assertRaisesRegex(Rejected, "Lean rejected proof"):
             kernel(source, replaying=True)
+
+    def write_certificate(self, evidence):
+        self.path.write_text(json.dumps(evidence, ensure_ascii=False, sort_keys=True,
+                                        separators=(",", ":")) + "\n")
 
     def package(self, body):
         import hashlib

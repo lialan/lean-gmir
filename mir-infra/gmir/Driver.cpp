@@ -134,6 +134,7 @@ void artifact(const Options &o, const std::string &name, StringRef content) {
 struct Session {
   Options opt;
   bool audited = false;
+  void (*ReplayError)(StringRef) = nullptr;
   V identity = nullptr;
   std::string Function, Manifest;
   void bindModel() {
@@ -409,6 +410,8 @@ struct Session {
     bool Replay = Saved != V(nullptr);
     Diagnostic Context("rewrite", Replay ? "REPLAY_REJECTED" : "INVALID_INPUT",
                        opt.source.native());
+    if (Replay)
+      Context.OnError = ReplayError;
     Options Request = opt;
     if (Replay)
       Request.command = "replay";
@@ -939,12 +942,13 @@ struct Session {
     if (Replay && !StrictReplay) {
       // The original certificate CLI reports rejections as a single JSON
       // diagnostic. Both modes rebuild and check the same evidence.
-      Context.OnError = [](StringRef Reason) {
+      ReplayError = [](StringRef Reason) {
         errs() << V(O{{"diagnostic", "REPLAY_REJECTED"},
                       {"reason", Reason.str()}})
                << '\n';
         std::exit(1);
       };
+      Context.OnError = ReplayError;
     } else if (!Replay) {
       Context.OnError = [](StringRef Reason) {
         outs() << V(O{{"status", "INVALID_INPUT"}, {"reason", Reason.str()}})
