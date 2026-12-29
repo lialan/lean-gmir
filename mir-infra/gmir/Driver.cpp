@@ -2075,7 +2075,7 @@ int mainImpl(int argc, char **argv) {
       (StringRef(argv[1]) == "--help" || StringRef(argv[1]) == "-h")) {
     outs() << "usage: gmir COMMAND [OPTIONS]\n"
               "  analyze, check, eval, prove, export-lean, verify, review, "
-              "validate, pass, diff, offline, replay\n";
+              "validate, pass, diff, offline, replay, extract-combine\n";
     return 0;
   }
   require(argc >= 3, "expected a command and arguments (see gmir --help)");
@@ -2086,6 +2086,15 @@ int mainImpl(int argc, char **argv) {
   o.bin = fs::path(Executable).parent_path();
   o.root = o.bin.parent_path().parent_path();
   o.command = argv[1];
+  if (o.command == "extract-combine") {
+    if (argc == 3 && StringRef(argv[2]) == "--help") {
+      outs() << "usage: gmir extract-combine LLVM_INCLUDE RULE_OR_GROUP\n";
+      return 0;
+    }
+    require(argc == 4, "expected an LLVM include directory and selector");
+    outs() << V(extractCombines(argv[2], argv[3])) << '\n';
+    return 0;
+  }
   if (o.command == "verify" && argc == 3 && StringRef(argv[2]) == "--help") {
     outs()
         << "usage: gmir verify FILE... [--equiv] [--explain]\n"

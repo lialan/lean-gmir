@@ -1758,9 +1758,9 @@ example inputs.
 
 ## Check GlobalISel TableGen rewrites
 
-The optional frontend needs a local llvm-project repository and a compatible
-`llvm-tblgen` on PATH. Build `gmir` as above. To reproduce the check offline
-once the LLVM commit is available locally, run from the lean-gmir root.
+[Install lean-gmir](install.md) and use a local llvm-project repository.
+The C++ backend links LLVM's TableGen library. Once the LLVM commit is
+available locally, run the check offline from the lean-gmir root.
 
 ```sh
 LLVM="$HOME/llvm-project"
@@ -1776,13 +1776,20 @@ case_name="$work/canonicalize_icmp_bool_sgt"
 Use `--rule canonicalize_icmp_bool_sgt` for a single rule. Omit `--rev` to
 check local edits. With a revision, the tool reads committed TableGen files
 using `git archive` and leaves the LLVM working tree unchanged. Use trusted
-LLVM sources. The frontend runs `llvm-tblgen --dump-json` on the generic
-target and combine definitions.
+LLVM sources. To inspect the expanded rules in a working tree without
+running proofs, use the native frontend directly.
+
+```sh
+gmir extract-combine "$LLVM/llvm/include" canonicalize_icmp_bool
+```
+
+The JSON array follows group order. Each entry has a `name` and either
+`forward` and `reverse` MIR strings or a `reason` for skipping extraction.
 
 Each member of the selected group supplies its own root, typed operands,
 comparison predicate and replacement instructions. The frontend prints
-the generated source and target, runs `gmir prove` in each direction and
-replays each certificate with `--rewrite`. The output directory retains
+the generated source and target. One `gmir verify` batch checks both
+directions and replays each certificate. The output directory retains
 both directions as `.mir` and `.gmir` files. Use an empty directory to
 avoid collisions. Without `--out`, the tool prints the report and discards the temporary files.
 A counterexample, an unknown direction or an unsupported member makes
@@ -1797,7 +1804,6 @@ C++ remain outside Lean's proof. Other C++ guards and actions, target
 predicates and nested groups are unsupported.
 
 Run the frontend tests with `python3 -S -m unittest tests.test_tablegen`.
-The TableGen fixture tests require `llvm-tblgen` on PATH.
 
 ## Run the library
 

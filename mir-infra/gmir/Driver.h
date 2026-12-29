@@ -37,6 +37,7 @@ O inspectRewrite(const Options &Opt, const O &Binding, StringRef Inputs);
 O bindRewrite(const Options &Opt, StringRef Text, bool Reverse = false);
 O translationRules(const Options &Opt, StringRef IR, StringRef Dump,
                    StringRef &Error);
+A extractCombines(StringRef IncludeDir, StringRef Selector);
 int analyzeTracking(const Options &Opt, ArrayRef<char *> Args);
 void save(fs::path path, StringRef text);
 int execute(Strings args, fs::path output, fs::path input = {},

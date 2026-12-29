@@ -102,7 +102,7 @@ if [ "${1:-all}" != capture ]; then
   compile "$main" "$search" $objs "$out/lib/libLLVMSupport.a" "$out/lib/libLLVMDemangle.a" -o "$build/mir"
   compile "$checker" $objs "$out/lib/libLLVMSupport.a" "$out/lib/libLLVMDemangle.a" -o "$build/mir-check"
   libs=""
-  for lib in AsmParser Core Remarks BitstreamReader Option BinaryFormat TargetParser Support Demangle; do
+  for lib in TableGen AsmParser Core Remarks BitstreamReader Option BinaryFormat TargetParser Support Demangle; do
     libs="$libs $out/lib/libLLVM$lib.a"
   done
   # AsmParser pulls in compression support and its platform dependencies.

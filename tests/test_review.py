@@ -1,8 +1,11 @@
 """Keep live verification independent of registered patches and examples."""
 from contextlib import redirect_stdout
+import hashlib
 import io
 import json
+from pathlib import Path
 import subprocess
+import tempfile
 import unittest
 from unittest.mock import patch
 
@@ -35,8 +38,16 @@ class Review(unittest.TestCase):
             self.assertNotRegex(code, r"pr_snapshots|catalog\.json|fingerprint\(|examples/")
 
     def test_bad_evidence(self):
-        for result in (dict(status="PROVED"), dict(status="PROVED", replay="REJECTED"),
-                       dict(status="REFUTED", replay="ACCEPTED", rewriteSHA256="wrong")):
-            with patch.object(review, "run", return_value=json.dumps(result)):
-                with self.assertRaisesRegex(ValueError, "replay mismatch"):
-                    review.verify_mir(review.ROOT/"README.md", None)
+        text = "example"
+        digest = hashlib.sha256(text.encode()).hexdigest()
+        for change in (dict(replay="REJECTED"), dict(status="REFUTED", certificate="wrong"),
+                       dict(rewrite="wrong"), dict(file="wrong"), dict(status="TOOL_ERROR")):
+            with self.subTest(change=change), tempfile.TemporaryDirectory() as tmp:
+                path = Path(tmp) / "rule.mir"
+                row = dict(file=str(path), status="PROVED", replay="ACCEPTED",
+                           rewrite=digest + ".mir", certificate=digest + ".gmir")
+                row.update(change)
+                with patch.object(review, "run", return_value=json.dumps({"results": [row]})):
+                    with self.assertRaisesRegex(ValueError, "mismatch"):
+                        review.verify_mir({path: text})
+                self.assertFalse(path.with_suffix(".gmir").exists())

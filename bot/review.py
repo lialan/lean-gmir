@@ -1,7 +1,6 @@
 """Check a GlobalISel TableGen rule or verify a live LLVM PR."""
 
 import argparse
-from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
 from pathlib import Path
@@ -36,50 +35,64 @@ def revision(endpoint):
     return head, base
 
 
-def verify_mir(path, cert):
-    result = json.loads(run(GMIR, "prove", path, "--certificate", cert))
-    if result["status"] == "UNKNOWN":
-        return result
-    if (result["status"] not in ("PROVED", "REFUTED") or result.get("replay") != "ACCEPTED"
-            or result.get("rewriteSHA256") != hashlib.sha256(path.read_bytes()).hexdigest()):
-        raise ValueError("certificate replay mismatch")
-    return result
+def verify_mir(rewrites):
+    """Run one native batch and retain the replayed certificates by rule name."""
+    if not rewrites:
+        return {}
+    for path, text in rewrites.items():
+        with path.open("x") as f:
+            f.write(text)
+    with tempfile.TemporaryDirectory() as tmp:
+        batch = Path(tmp) / "batch"
+        rows = json.loads(run(GMIR, "verify", *rewrites, "--output", batch))["results"]
+        results = {}
+        for (path, text), row in zip(rewrites.items(), rows, strict=True):
+            digest = hashlib.sha256(text.encode()).hexdigest()
+            if row.get("file") != str(path) or row.get("rewrite") != digest + ".mir":
+                raise ValueError("rewrite batch mismatch")
+            if row["status"] != "UNKNOWN":
+                if (row["status"] not in ("PROVED", "REFUTED") or row.get("replay") != "ACCEPTED"
+                        or row.get("certificate") != digest + ".gmir"):
+                    raise ValueError("certificate replay mismatch")
+                with path.with_suffix(".gmir").open("xb") as f:
+                    f.write((batch / row["certificate"]).read_bytes())
+            results[path] = row
+        return results
 
 
-def check_direction(path, text):
-    with path.open("x") as f:
-        f.write(text)
-    result = verify_mir(path, path.with_suffix(".gmir"))
+def direction(result):
     status = result["status"]
     if status == "REFUTED":
-        proof = result["proof"]
-        inputs = ", ".join(f"{k} = {v[0]}" for k, v in proof["witness"].items())
+        proof = result["counterexample"]
+        inputs = ", ".join(f"{k} = {v}" for k, v in proof["witness"].items())
         src, dst = proof["observed"]["outputs"][0]
         return f"{status} ({inputs}, {src} => {dst})"
     return status
 
 
 def check_tablegen(llvm, rev, selector, out):
-    db = tablegen.records(llvm, rev)
-    rules = tablegen.members(db, selector)
+    rules = tablegen.extract(GMIR, llvm, selector, rev)
     out = out.resolve()
     out.mkdir(parents=True, exist_ok=True)
-
-    def check_rule(name):
-        try:
-            inputs, src, dst = tablegen.extract(db[name])
-        except (KeyError, ValueError) as exc:
-            return False, f"**`{name}`** — UNSUPPORTED ({exc})"
-        text = inputs + src + "=>\n" + dst
-        forward = check_direction(out / f"{name}.mir", text)
-        reverse = check_direction(out / f"{name}-reverse.mir", inputs + dst + "=>\n" + src)
-        return (forward == reverse == "PROVED",
-                f"**`{name}`** — forward {forward}, reverse {reverse}\n\n```llvm\n{text}```")
-
-    with ThreadPoolExecutor(max_workers=4) as pool:
-        results = list(pool.map(check_rule, rules))
-    proved = sum(ok for ok, _ in results)
-    details = [detail for _, detail in results]
+    rewrites = {}
+    for rule in rules:
+        if "reason" not in rule:
+            name = rule["name"]
+            rewrites[out / f"{name}.mir"] = rule["forward"]
+            rewrites[out / f"{name}-reverse.mir"] = rule["reverse"]
+    results = verify_mir(rewrites)
+    details = []
+    proved = 0
+    for rule in rules:
+        name = rule["name"]
+        if "reason" in rule:
+            details.append(f"**`{name}`** — UNSUPPORTED ({rule['reason']})")
+            continue
+        forward = direction(results[out / f"{name}.mir"])
+        reverse = direction(results[out / f"{name}-reverse.mir"])
+        proved += forward == reverse == "PROVED"
+        details.append(f"**`{name}`** — forward {forward}, reverse {reverse}\n\n"
+                       f"```llvm\n{rule['forward']}```")
     origin = (f"[Combine.td]({LLVM}/blob/{rev}/llvm/include/{tablegen.COMBINE})"
               if rev else "local Combine.td")
     summary = f"We used [`lean-gmir`]({REPO}) to check `{selector}` from {origin}"
@@ -92,13 +105,12 @@ def check_tablegen(llvm, rev, selector, out):
     if rev:
         version = run("git", "rev-parse", "HEAD").strip()
         report.append(f"""<details>
-<summary>Reproduce with llvm-tblgen on PATH</summary>
+<summary>Reproduce with the native LLVM backend</summary>
 
-From a [lean-gmir checkout]({REPO}/tree/{version}) with the LLVM commit available in `$LLVM`
+[Install lean-gmir]({REPO}/blob/{version}/docs/install.md) at `{version}`.
+From that checkout with the LLVM commit available in `$LLVM`, run
 
 ```sh
-git checkout {version}
-lake build
 python3 -S bot/review.py --llvm "$LLVM" --rev {rev} --rule {selector} --out checks
 ```
 

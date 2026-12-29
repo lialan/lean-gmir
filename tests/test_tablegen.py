@@ -1,9 +1,10 @@
 """Exercise the TableGen frontend without an LLVM checkout or GitHub access."""
 
-from contextlib import redirect_stdout
+from contextlib import chdir, redirect_stdout
 import io
 from pathlib import Path
-import shutil
+import json
+import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -32,7 +33,6 @@ def both : GICombineGroup<[second, first]>;
 """
 
 
-@unittest.skipUnless(shutil.which("llvm-tblgen"), "needs llvm-tblgen")
 class TableGen(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -43,34 +43,57 @@ class TableGen(unittest.TestCase):
         (self.td.parent.parent / "Target.td").touch()
         self.td.write_text(COMBINES)
 
+    def extract(self, selector):
+        return tablegen.extract(review.GMIR, self.root, selector)
+
     def test_extract(self):
-        db = tablegen.records(self.root)
-        self.assertEqual(tablegen.members(db, "both"), ["second", "first"])
-        self.assertEqual(tablegen.members(db, "first"), ["first"])
-        self.assertEqual(tablegen.extract(db["first"]), (
-            "inputs %a:_(i1), %b:_(i1)\n",
-            "%res:_(i1) = G_ICMP intpred(slt), %a, %b\nret %res\n",
-            "%t:_(i1) = G_XOR %b, i1 -1\n%res:_(i1) = G_AND %a, %t\nret %res\n"))
-        with self.assertRaises(ValueError):
-            tablegen.members(db, "../both")
+        with patch.dict("os.environ", PATH="/missing"):
+            rules = self.extract("both")
+        self.assertEqual([r["name"] for r in rules], ["second", "first"])
+        self.assertEqual(self.extract("first"), [rules[1]])
+        inputs = "inputs %a:_(i1), %b:_(i1)\n"
+        src = "%res:_(i1) = G_ICMP intpred(slt), %a, %b\nret %res\n"
+        dst = "%t:_(i1) = G_XOR %b, i1 -1\n%res:_(i1) = G_AND %a, %t\nret %res\n"
+        self.assertEqual(rules[1]["forward"], inputs + src + "=>\n" + dst)
+        self.assertEqual(rules[1]["reverse"], inputs + dst + "=>\n" + src)
+
+    def test_include_directory(self):
+        shadow = self.root / tablegen.COMBINE
+        shadow.parent.mkdir(parents=True)
+        shadow.write_text(COMBINES.replace("SLT", "EQ"))
+        with chdir(self.root):
+            rule, = self.extract("first")
+        self.assertIn("intpred(slt)", rule["forward"])
+
+    def test_invalid_selection(self):
+        self.td.write_text(COMBINES.replace("[second, first]", "[first, first]"))
+        for selector in ("../both", "missing", "G_AND", "both"):
+            with self.subTest(selector=selector), self.assertRaises(subprocess.CalledProcessError):
+                self.extract(selector)
 
     def test_unsupported(self):
         for old, new in [
             ("i1:$a", "i8:$a"), ("i1:$a", "$a"), ("${p}", "${b}"),
             (" == ", " != "), ("Helper.isLegalOrBeforeLegalizer", "other"),
+            ("{Ty}});", "{Ty}}) && extra();"), ("{Ty}});", "{Ty}}) &&;"),
             ("G_AND $res", "G_ICMP $res"), ("G_AND $res", "G_AND $tmp"),
             ("$a, $t", "$a, $bad"), ("$t, $b", "$a, $b"), ("-1", "2"),
+            ("$t, $b", "$p, $b"), ("i1:$b", "i1:$a"), ("$a, $t", "$a"),
+            ("$t, $b", "$res, $b"), ("-1", "-1:$lit"),
             ("Predicates = []", 'Predicates = ["custom"]'),
         ]:
             with self.subTest(new=new):
                 self.td.write_text(COMBINES.replace(old, new))
-                with self.assertRaises(ValueError):
-                    tablegen.extract(tablegen.records(self.root)["first"])
+                rule, = self.extract("first")
+                self.assertIn("reason", rule)
+                self.assertNotIn("forward", rule)
+                self.assertNotIn("reverse", rule)
 
     def test_incomplete_group(self):
         self.td.write_text(COMBINES.replace("G_AND $res", "G_ICMP $res"))
-        with patch.object(review, "verify_mir", side_effect=[
-                {"status": "PROVED"}, {"status": "UNKNOWN"}]):
+        with patch.object(review, "verify_mir", return_value={
+                self.root / "second.mir": {"status": "PROVED"},
+                self.root / "second-reverse.mir": {"status": "UNKNOWN"}}):
             report, ok = review.check_tablegen(self.root, None, "both", self.root)
         self.assertFalse(ok)
         self.assertIn("0/2", report)
@@ -82,10 +105,14 @@ class TableGen(unittest.TestCase):
         self.td.write_text(COMBINES.replace("G_AND $res", "G_OR $res"))
         report, ok = review.check_tablegen(self.root, None, "first", self.root)
         self.assertFalse(ok)
-        self.assertIn("forward REFUTED", report)
-        self.assertIn("%a = 0, %b = 0, 0 => 1", report)
+        # Either equal input pair witnesses the difference.
+        self.assertRegex(report, r"forward REFUTED \(%a = ([01]), %b = \1, 0 => 1\)")
+        self.assertRegex(report, r"reverse REFUTED \(%a = ([01]), %b = \1, 1 => 0\)")
         self.assertIn("G_OR %a, %t", report)
-        self.assertEqual(len(list(self.root.glob("*.gmir"))), 2)
+        for stem in ("first", "first-reverse"):
+            cert = json.loads((self.root / f"{stem}.gmir").read_text())
+            self.assertEqual(cert["rewrite"], (self.root / f"{stem}.mir").read_text())
+            self.assertEqual(cert["result"]["status"], "REFUTED")
         with self.assertRaises(FileExistsError):
             review.check_tablegen(self.root, None, "first", self.root)
 

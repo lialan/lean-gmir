@@ -27,9 +27,10 @@ driver. Use a clean build directory when changing compiler, LLVM tree, or
 ABI. The relink recipe consumes the pinned Ninja link command. It has
 not been ported to shared-library builds or Windows.
 
-The `tools` target needs only LLVM headers, generated headers, LLVMSupport
-and LLVMDemangle from that build. The `capture` target rebuilds only
-`mir-llc`. The binaries in `.build/mir` have separate roles.
+The `tools` target uses the headers, generated combiner tables and static
+libraries from that build, including LLVMAsmParser and LLVMTableGen.
+The `capture` target rebuilds only `mir-llc`. The binaries in `.build/mir`
+have separate roles.
 
 | Tool | Inputs and responsibilities |
 | --- | --- |
