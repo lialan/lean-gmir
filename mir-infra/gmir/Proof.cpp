@@ -283,6 +283,9 @@ bool isModularSum(const A &Nodes) {
 // Literal indices lower to closed comparisons and a poison sentinel.
 // Lean reduces the selectors without case splitting on the lane values.
 bool isConstantSelection(const A &Nodes) {
+  auto IsExtension = [](const V &Op) {
+    return Op == "G_SEXT" || Op == "G_ZEXT";
+  };
   bool HasSelect = false;
   for (const auto &Node : Nodes) {
     const auto &N = arr(Node);
@@ -297,8 +300,14 @@ bool isConstantSelection(const A &Nodes) {
       HasSelect = true;
       continue;
     }
-    if ((N[0] != "G_ICMP:eq" && N[0] != "G_ICMP:ult" && N[0] != "G_SHL") ||
-        arr(Args[0])[0] != "lit" || arr(Args[1])[0] != "lit")
+    if (IsExtension(N[0]) && arr(Args[0])[0] == "lit")
+      continue;
+    if (N[0] != "G_ICMP:eq" && N[0] != "G_ICMP:ult" && N[0] != "G_SHL")
+      return false;
+    const auto &Left = arr(Args[0]);
+    if (arr(Args[1])[0] != "lit" ||
+        (Left[0] != "lit" &&
+         (Left[0] != "n" || !IsExtension(arr(Nodes[integer(Left[1])])[0]))))
       return false;
   }
   return HasSelect;
@@ -572,7 +581,8 @@ void emitValid(raw_ostream &S, const O &Dag, unsigned CoinCount,
 )";
   if (isConstantSelection(array(Dag, "nodes"))) {
     S << "  all_goals first | exact Refines.refl _ | exact True.intro | "
-         "simp [compareVal, choose, BitVec.ofBool, shift, Refines]\n";
+         "simp [compareVal, choose, resizeVal, BitVec.ofBool, shift, "
+         "Refines.refl, Refines]\n";
     return;
   }
   // Unchanged outputs can contain a select with poison alternatives.
@@ -599,6 +609,11 @@ void emitValid(raw_ostream &S, const O &Dag, unsigned CoinCount,
          "  all_goals simp only [addAssoc, addLeftComm, addComm]\n";
     return;
   }
+  // Simplify constant lane selectors before enumerating poison cases.
+  // The plan still checks every input and every target choice.
+  if (Coins && Compare && SplitWord && Used.size() > 4)
+    S << "  all_goals try simp [compareVal, choose, resizeVal, "
+         "BitVec.ofBool]\n";
   if ((Used.size() > 4 || FPCompare) && !Division) {
     // After splitting on output membership, case-split only reads still
     // present in that goal. A missing pattern leaves the goal untouched.

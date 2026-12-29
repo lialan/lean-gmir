@@ -3084,7 +3084,11 @@ V bindGMIR(const Pair &p, const O &analysis, O &Location, StringRef Profile,
       bool ReturnedVector =
           s.Vector && obj(Binding).getString("fixExtensions") == "return";
       bool SplitPlan = s.PairedChoices || ReturnedVector;
-      if (Widths.size() > (SplitPlan ? 32 : 16) || x.size() > 64)
+      // Target coins are independent of the live-in lanes. Keep both
+      // bounded, including when the two input vectors fill all 32 slots.
+      unsigned PlanLimit = SplitPlan ? 32 + s.CoinWidths.size() : 16;
+      if (s.CoinWidths.size() > 32 || Widths.size() > PlanLimit ||
+          x.size() > 64)
         return gap(s.FixChoices ? "choice rule budget" : "memory rule budget");
       // Each source freeze chooses one matching target coin for all uses.
       // Target instruction order can differ from source order.
@@ -3130,7 +3134,7 @@ V bindGMIR(const Pair &p, const O &analysis, O &Location, StringRef Profile,
       if (s.Vector && s.FinalStore && !s.LoadChoice)
         Limit = 16;
       if (SplitPlan)
-        Limit = 32;
+        Limit = PlanLimit;
       // Each independent wide target extension adds a resize, a mask
       // and an OR to the projected DAG.
       unsigned NodeLimit = s.FixChoices && WidePlan ? 128 : 64;

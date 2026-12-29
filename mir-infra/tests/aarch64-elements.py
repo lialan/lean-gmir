@@ -8,6 +8,7 @@ gm = ".lake/build/bin/gmir"
 source = Path(__file__).resolve().parents[2] / ".build/llvm/src/llvm/test/CodeGen/AArch64/GlobalISel"
 insert = "legalize-insert-vector-elt"
 extract = "combine-extract-vec-elt"
+legalize = "legalize-extract-vector-elt"
 negative = "element-errors"
 
 
@@ -79,8 +80,23 @@ body: |
     for program in binding["programs"]:
         assert [w for w, _ in program["observations"]] == [32, 64]
         assert program["insts"][-1][3] == "G_ZEXT"
+
+    report = run(legalize, 6, "pass", source / (legalize + ".mir"))
+    assert report["counts"] == {"PROVED": 9, "UNSUPPORTED": 11}
+    rows = report["runs"][0]["functions"]
+    for name in ("test_eve_v2s1", "test_eve_v4s1", "test_eve_v8s1", "test_eve_v16s1"):
+        row = rows[name]
+        assert row["status"] == "PROVED" and row["scope"] == "Function"
+        assert row["theorem"] == "programVerified" and row["pairCheck"] == "pass"
+    index = rows["test_eve_v16s1"]["index"]
+    binding = json.loads(Path(legalize, f"binding-{index}.json").read_bytes())
+    assert binding["widths"] == [8] * 32 and binding["fixExtensions"] == "paired"
+    assert binding["dag"]["inputs"] == [8] * 32 + [64]
+    for program, low in zip(binding["effects"], [1, 8], strict=True):
+        choices = [i for i in program["insts"] if i[3] == "G_ANYEXT"]
+        assert len(choices) == 1 and choices[0][4][0][1] == low
 else:
-    for name, count in [(negative, 2), (insert, 10), (extract, 21)]:
+    for name, count in [(negative, 2), (insert, 10), (extract, 21), (legalize, 9)]:
         result = json.loads(subprocess.check_output([gm, "replay", "--strict", "--evidence", name]))
         assert result["status"] == "ACCEPTED" and result["libraryChecks"] == 1
         assert result["summary"]["refuted" if name == negative else "proven"] == count
