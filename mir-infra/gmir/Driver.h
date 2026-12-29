@@ -43,6 +43,8 @@ int execute(Strings args, fs::path output, fs::path input = {},
 Strings commands(StringRef Text, unsigned *RunCount = nullptr);
 bool hasIRTarget(StringRef Text);
 std::string preparePassRun(Options &Job, bool MIR, StringRef Data);
+std::string selectCombinerRules(StringRef Pass, bool File, StringRef Key,
+                                StringRef Names, Strings &Args);
 std::string parseCompilerArguments(StringRef Run, StringRef Pass, bool File,
                                    Strings &Args);
 int runCommand(const Strings &Args, fs::path Output, fs::path Input,

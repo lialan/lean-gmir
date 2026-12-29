@@ -105,8 +105,8 @@ static StringRef passArgument(ArrayRef<StringRef> Parts, unsigned &Index,
 
 // Rule numbers are local to a particular pass and LLVM revision. Never
 // translate selectors for an external compiler (no pinned pass supplied).
-static std::string selectRules(StringRef Pass, bool File, StringRef Key,
-                               StringRef Names, Strings &Args) {
+std::string selectCombinerRules(StringRef Pass, bool File, StringRef Key,
+                                StringRef Names, Strings &Args) {
   StringRef Prefix = Key;
   bool Disable = Prefix.consume_back("-disable-rule");
   if (!Disable && !Prefix.consume_back("-only-enable-rule"))
@@ -242,7 +242,7 @@ std::string parseCompilerArguments(StringRef Command, StringRef Pass, bool File,
     }
     auto [Key, Names] = s.split('=');
     if (Key.ends_with("-only-enable-rule") || Key.ends_with("-disable-rule")) {
-      if (auto Error = selectRules(Pass, File, Key, Names, Args);
+      if (auto Error = selectCombinerRules(Pass, File, Key, Names, Args);
           !Error.empty())
         return Error;
       continue;

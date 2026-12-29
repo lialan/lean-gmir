@@ -6,7 +6,8 @@ gm=.lake/build/bin/gmir
 case "$1" in
 prove)
   input=$(dirname "$0")/expectation.mir
-  sed 's/exchange_inputs/renamed/g; /CHECK-NEXT/s/G_ADD/G_SUB/' "$input" >subtract.mir
+  sed 's/exchange_inputs/renamed/g; /CHECK-NEXT/s/G_ADD/G_SUB/;
+       s/-run-pass=regbankselect/--amdgpupostlegalizercombiner-only-enable-rule="simplify_demanded_bits" -run-pass=amdgpu-postlegalizer-combiner/' "$input" >subtract.mir
   "$gm" verify --mir-checks "$input" --strict-ci --output exchange >exchange.json
   grep -q '"fileCheck":"passed"' exchange.json
   grep -q '"comparison":"expected_mir_refines_input"' exchange.json
@@ -73,6 +74,11 @@ prove)
   reject 's/| FileCheck %s/| FileCheck %s || false/' 'unsupported FileCheck pipeline'
   reject '/CHECK-NEXT.*G_ADD/s/G_ADD/G_ADD {{.*}}/' 'nonliteral FileCheck'
   reject '/CHECK-NEXT: {{/d' 'FileCheck rejected'
+  input=subtract.mir
+  reject 's/simplify_demanded_bits/unknown_rule/' 'invalid combiner selector'
+  reject 's/amdgpu-postlegalizer-combiner/regbankselect/' 'invalid combiner selector'
+  reject 's/simplify_demanded_bits/361/' 'invalid combiner selector'
+  reject 's/simplify_demanded_bits/$(false)/' 'invalid combiner selector'
   input=$pointers
   reject '/CHECK-NEXT: RET_ReallyLR/d' 'matching explicit returns'
   reject '/CHECK-NEXT: \$x1/s/\$x1/\$x2/' 'matching explicit returns'

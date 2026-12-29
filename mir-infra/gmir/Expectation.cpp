@@ -178,7 +178,9 @@ StringRef parseExpectation(StringRef Run, Strings &Args, Strings &Prefixes,
   Left.trim().split(Tokens, ' ', -1, false);
   if (Tokens.empty() || Tokens.front() != "llc")
     return "missing llc";
-  bool Pass = false, Source = false;
+  StringRef Pass;
+  SmallVector<StringRef> Selectors;
+  bool Source = false;
   for (unsigned I = 1; I < Tokens.size(); ++I) {
     StringRef Token = Tokens[I];
     if (Token == "-o") {
@@ -204,6 +206,12 @@ StringRef parseExpectation(StringRef Run, Strings &Args, Strings &Prefixes,
       continue;
     }
     auto [Key, Value] = Token.split('=');
+    if (Key.ends_with("-only-enable-rule") || Key.ends_with("-disable-rule")) {
+      if (Token.starts_with("--"))
+        Token = Token.drop_front();
+      Selectors.push_back(Token);
+      continue;
+    }
     if (!Token.contains('=') && I + 1 < Tokens.size() &&
         !Tokens[I + 1].starts_with("-"))
       Value = Tokens[++I];
@@ -213,9 +221,9 @@ StringRef parseExpectation(StringRef Run, Strings &Args, Strings &Prefixes,
       Value = Value.drop_front().drop_back();
     }
     if (Key == "-run-pass" || Key == "-passes") {
-      if (Pass)
+      if (!Pass.empty())
         return "multiple pass lists";
-      Pass = true;
+      Pass = Value;
       if (Selects)
         *Selects = Value == "instruction-select";
     } else {
@@ -228,8 +236,16 @@ StringRef parseExpectation(StringRef Run, Strings &Args, Strings &Prefixes,
         }))
       return "invalid MIR option";
   }
-  if (!Pass || !Source)
+  if (Pass.empty() || !Source)
     return "expected MIR pass and source";
+  // A selector can precede its pass. Validate against the pinned table,
+  // but never run the combiner when importing the FileCheck endpoint.
+  for (StringRef Selector : Selectors) {
+    auto [Key, Names] = Selector.split('=');
+    Strings Ignored;
+    if (!selectCombinerRules(Pass, true, Key, Names, Ignored).empty())
+      return "invalid combiner selector";
+  }
   Args.push_back("-run-pass=none");
   return {};
 }
