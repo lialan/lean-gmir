@@ -537,8 +537,10 @@ V program(const Graph &g, const std::map<std::string, unsigned> &entry,
     if (Shape.Count > 1) {
       // AArch64 true lanes are all ones. AMDGPU FP programs use zero
       // extension. Keep predicates and masks in separate contiguous groups.
-      bool WideMask = NEONPred || (Compare && Shape.Width != 1 &&
-                                   (!FP || g.nodes[i].op == "G_ICMP"));
+      bool WideMask =
+          NEONPred ||
+          (Compare && Shape.Width != 1 &&
+           (!FP || !g.facts.getObject("amdgpu") || g.nodes[i].op == "G_ICMP"));
       if (!Output)
         reg.emplace(Reg, insts.size());
       else

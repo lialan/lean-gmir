@@ -7,6 +7,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "Control.h"
+#include "llvm/ADT/APFloat.h"
 #include "llvm/ADT/FloatingPointMode.h"
 #include "llvm/AsmParser/Parser.h"
 #include "llvm/IR/Module.h"
@@ -1006,6 +1007,7 @@ void emitCanonicalization(raw_ostream &OS, const O &Binding, bool Negative,
   std::set<std::pair<StringRef, StringRef>> GuardedExtremes;
   std::map<StringRef, unsigned> Next;
   std::set<StringRef> NumberFormats;
+  SmallVector<unsigned> NaNSites;
   std::map<unsigned, bool> Integers;
   std::map<unsigned, unsigned> Extensions;
   for (auto [I, Step] : llvm::enumerate(Source)) {
@@ -1053,6 +1055,32 @@ void emitCanonicalization(raw_ostream &OS, const O &Binding, bool Negative,
            << ") (by decide) ";
         EmitPrefix(I, X, "hSame", I);
         Coins[I] = "n" + std::to_string(I);
+      } else if (!Env && Coins[I] == "0" &&
+                 (Extreme == "minimum" || Extreme == "maximum" ||
+                  Extreme == "minnum" || Extreme == "maxnum")) {
+        // For two NaNs the source may propagate either original payload.
+        // Ask Lean to construct a choice for the actual prefix value.
+        unsigned Width = integer(MI[1]);
+        auto Format = formatName(MI, Width);
+        const auto &Semantics = Format == "bfloat" ? APFloat::BFloat()
+                                : Width == 16      ? APFloat::IEEEhalf()
+                                : Width == 32      ? APFloat::IEEEsingle()
+                                                   : APFloat::IEEEdouble();
+        for (bool Left : {false, true}) {
+          auto It = Inputs.find(integer((Left ? X : Y)[2]));
+          if (It == Inputs.end() ||
+              !APFloat(Semantics, APInt(Width, It->second, 16)).isNaN())
+            continue;
+          OS << "  obtain ⟨n" << I << ",hNaN" << I
+             << "⟩ := nan_extreme_site env (op:=." << Extreme
+             << ") (by decide) (f:=." << Format << ") (by decide) "
+             << (Left ? "true" : "false") << " 0x" << It->second << "#" << Width
+             << " (by decide) ";
+          EmitPrefix(I, Left ? Y : X, "hNaN", I);
+          Coins[I] = "n" + std::to_string(I);
+          NaNSites.push_back(I);
+          break;
+        }
       }
     }
     if (MI[3] == "G_FPTOSI" || MI[3] == "G_FPTOUI")
@@ -1216,6 +1244,8 @@ void emitCanonicalization(raw_ostream &OS, const O &Binding, bool Negative,
     try simp only [Op.eval, band, strict_assoc BitVec.and_assoc]
     first
 )";
+  for (unsigned I : NaNSites)
+    OS << "    | exact hNaN" << I << "\n";
   for (StringRef Format : NumberFormats) {
     OS << "    | have hmin := number_extreme_site (f:=." << Format
        << ") (by decide) (op:=.minnum) (ieee:=.minnum_ieee) rfl rfl rfl env\n"

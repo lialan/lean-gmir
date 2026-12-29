@@ -2739,8 +2739,12 @@ V bindGMIR(const Pair &p, const O &analysis, O &Location, StringRef Profile,
   };
   bool Selection = gpu && str(f, "cpu") == "gfx1250" &&
                    (HasSelection(old) || HasSelection(now));
-  auto FPCode = [ReadFP, Selection](const Graph &G) {
-    return llvm::all_of(G.nodes, [ReadFP, Selection, &G](const Node &N) {
+  auto FPCode = [ReadFP, Selection, AArch64](const Graph &G) {
+    return llvm::all_of(G.nodes, [&](const Node &N) {
+      if (AArch64 && N.op == "RET_ReallyLR")
+        return true;
+      if (AArch64 && !fpExtreme(N.op).empty())
+        return !StringRef(N.op).ends_with("_IEEE");
       if (Selection && (isFPSelection(N.op) || N.op == "G_AMDGPU_SMED3" ||
                         N.op == "G_AMDGPU_UMED3"))
         return true;
@@ -2787,8 +2791,15 @@ V bindGMIR(const Pair &p, const O &analysis, O &Location, StringRef Profile,
     });
   };
   bool HasOperation = Selection || HasFP(old) || HasFP(now);
-  s.FPProgram = gpu && FPCode(old) && FPCode(now) &&
-                (HasOperation || HasCanon(old) || HasCanon(now));
+  // Keep deterministic AArch64 comparisons on the ordinary DAG path.
+  // Min/max can choose a NaN payload, so they require the full program.
+  auto HasExtreme = [](const Graph &G) {
+    return llvm::any_of(G.nodes,
+                        [](const Node &N) { return !fpExtreme(N.op).empty(); });
+  };
+  s.FPProgram = ((gpu && (HasOperation || HasCanon(old) || HasCanon(now))) ||
+                 (AArch64 && (HasExtreme(old) || HasExtreme(now)))) &&
+                FPCode(old) && FPCode(now);
   if (Selection && !s.FPProgram)
     return gap("unsupported floating selection context");
   if (s.FPProgram && s.choice)
@@ -2905,7 +2916,8 @@ V bindGMIR(const Pair &p, const O &analysis, O &Location, StringRef Profile,
         }
     }
     O Binding{{"kind", "Choice"},
-              {"profile", HasOperation || PackedSign
+              {"profile", AArch64 ? "aarch64-fp-choice/v1"
+                          : HasOperation || PackedSign
                               ? "amdgpu-fp-choice/v1"
                               : "amdgpu-canonicalize/v1"},
               {"environment", std::move(*Env)},

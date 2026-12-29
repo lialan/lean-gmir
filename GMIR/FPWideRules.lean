@@ -638,6 +638,43 @@ theorem relaxed_extreme_in_site (env : FPEnv) (i o : Flush) {op op' : FPExtreme}
       obtain ⟨k, lt, e⟩ := relaxIn_results pair h env i o a.toNat b.toNat (n % 2 ^ FPExtreme.coinsIn f)
       exact ⟨k, by simp only [siteValue₃, FPWide.run, FPWide.coins, Nat.mod_eq_of_lt lt, e]⟩
 
+/-- A propagating extreme can return its NaN operand. A number extreme can
+    return the other operand, even when both operands are signaling NaNs. -/
+theorem nan_extreme_site (env : FPEnv) {op : FPExtreme} (rule : op.rule = .propagate ∨ op.rule = .num)
+    {f : FPFormat} (h : f ∈ FPFormat.all) (left : Bool) (c : BitVec f.width) (nan : f.isNaN c.toNat = true)
+    (x : Value f.width) :
+    ∃ k, let a := if left then .val c else x
+         let b := if left then x else .val c
+         Refines (siteValue₃ f.width ((FPWide.extreme op f).run env)
+           (k % 2 ^ (FPWide.extreme op f).coins) a b a) (if op.rule = .propagate then .val c else x) := by
+  cases x with
+  | poison => exact ⟨0, by cases left <;> exact True.intro⟩
+  | val v =>
+    let a := if left then c else v
+    let b := if left then v else c
+    let result := if op.rule = .propagate then c else v
+    have pick : ∃ k, k < 2 ^ FPExtreme.coins f ∧ extremeRun env op f a.toNat b.toNat k = result.toNat := by
+      by_cases both : op.toNaN f a.toNat b.toNat
+      · refine (extremeRun_nan_iff h both).2 ?_
+        have ne : op.rule ≠ .ieee := by rcases rule with r | r <;> simp [r]
+        rw [ite_eq_right ne]
+        refine unchanged_nan h result.isLt ?_ ?_
+        · rcases rule with r | r
+          · simpa [result, r] using nan
+          · simp [FPExtreme.toNaN, r] at both
+            cases left <;> simp_all [result, a, b]
+        · cases left <;> simp [a, b, result] <;> split <;> simp
+      · have facts : op.rule = .num ∧ f.isNaN v.toNat = false := by
+          cases left <;> rcases rule with r | r <;> cases nv : f.isNaN v.toNat <;>
+            simp_all [FPExtreme.toNaN, a, b]
+        obtain ⟨l, r⟩ := extremeRun_num_zero env facts.1 nan facts.2
+        exact ⟨0, Nat.two_pow_pos _, by cases left <;> simp [a, b, result, facts.1, l, r]⟩
+    obtain ⟨k, lt, keep⟩ := pick
+    refine ⟨k, refines_iff.mpr (.inr ?_)⟩
+    cases left <;> simp only [a, b, Bool.false_eq_true, ite_true, ite_false] at keep ⊢ <;>
+      simp only [siteValue₃, FPWide.coins, FPWide.run, Nat.mod_eq_of_lt lt, keep,
+        BitVec.ofNat_toNat, BitVec.setWidth_eq, result] <;> split <;> rfl
+
 /-- With equal operands a non-IEEE extreme may choose the original bits, even for a signaling NaN. -/
 theorem same_extreme_site (env : FPEnv) {op : FPExtreme} (r : op.rule ≠ .ieee)
     {f : FPFormat} (h : f ∈ FPFormat.all) (x : Value f.width) :

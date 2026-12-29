@@ -1782,9 +1782,7 @@ std::string effectSource(const O &b, bool negative, const A *Inputs) {
   bool FPRead = b.getString("profile") == "amdgpu-fp-volatile/v1";
   if (FPRead && negative)
     return {};
-  bool Canon = FPControl || FPRead ||
-               b.getString("profile") == "amdgpu-canonicalize/v1" ||
-               b.getString("profile") == "amdgpu-fp-choice/v1";
+  bool Canon = FPControl || FPRead || isFPChoiceProgram(b);
   // A bad suffix input alone does not establish prefix reachability.
   if (negative &&
       (Context || b.get("volatilePrefix") || (b.getObject("wave") && !Fixed)))

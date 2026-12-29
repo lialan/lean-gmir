@@ -304,10 +304,7 @@ struct Session {
                        (Dag && Dag->getString("model") == "neonTransfer")))
         continue;
       bool Cycles = Attempt == 2;
-      bool FPWitness =
-          Negative &&
-          (binding.getString("profile") == "amdgpu-canonicalize/v1" ||
-           binding.getString("profile") == "amdgpu-fp-choice/v1");
+      bool FPWitness = Negative && isFPChoiceProgram(binding);
       const A *Inputs = nullptr;
       if (recorded && FPWitness) {
         const auto &Witness =
@@ -415,8 +412,7 @@ struct Session {
           row["lane"] = Lane;
           row["ends"] = O{{"old", "returns"}, {"new", "returns"}};
         } else if (binding.getString("profile") == "amdgpu-fp-cfg/v1" ||
-                   binding.getString("profile") == "amdgpu-canonicalize/v1" ||
-                   binding.getString("profile") == "amdgpu-fp-choice/v1") {
+                   isFPChoiceProgram(binding)) {
           const auto &Ends = arr(array(row, "witness")[1]);
           row["ends"] = O{{"old", arr(Ends[0])[0]}, {"new", arr(Ends[1])[0]}};
         } else if (binding.getObject("memory") || binding.get("selected")) {
@@ -1343,8 +1339,7 @@ struct Session {
           row["composition"] =
               Model == "sequential" ? "sequential-memory" : Model;
           row["memory"] = field(b, "memory");
-        } else if (b.getString("profile") == "amdgpu-canonicalize/v1" ||
-                   b.getString("profile") == "amdgpu-fp-choice/v1" ||
+        } else if (isFPChoiceProgram(b) ||
                    b.getString("profile") == "amdgpu-fp-cfg/v1") {
           row["composition"] = "fp-choice";
           if (b.get("entryPolicy")) {

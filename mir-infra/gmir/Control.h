@@ -8,6 +8,11 @@ V effectBinding(bool, A &, const A &, const A &, const A &, const A &,
                 StringRef, bool);
 std::optional<V> fpEnvironment(const O &Side, StringRef Name,
                                bool Selection = false);
+inline bool isFPChoiceProgram(const O &Binding) {
+  auto Profile = Binding.getString("profile");
+  return Profile == "amdgpu-canonicalize/v1" ||
+         Profile == "amdgpu-fp-choice/v1" || Profile == "aarch64-fp-choice/v1";
+}
 void emitCanonicalization(raw_ostream &S, const O &Binding, bool Negative,
                           const A *WitnessInputs);
 std::string effectSource(const O &, bool, const A *Inputs = nullptr);
