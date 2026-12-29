@@ -39,8 +39,9 @@ std::string sequenceSource(const O &binding) {
   auto &a = array(old, "insts"), &b = array(now, "insts");
   for (auto key : {"width", "location", "terminal"})
     require(field(old, key) == field(now, key), "inconsistent sequence return");
-  require(!old.get("observations") && !now.get("observations"),
-          "tuple in sequence");
+  if (old.get("observations") || now.get("observations"))
+    require(field(old, "observations") == field(now, "observations"),
+            "inconsistent sequence observations");
   std::string code;
   raw_string_ostream s(code);
   s << R"(import GMIR
@@ -138,9 +139,9 @@ theorem Piece.sim (p : Piece) (d e : Rel) {r : Rule} (v : r.Valid)
     self(self, mid, end, side);
     s << ")";
   };
-  s << "def pack (body : List Inst) : Program := ⟨[⟨body,.ret \""
-    << str(old, "terminal") << "\" [(" << num(old, "width") << ","
-    << num(old, "location") << ")]⟩],by rfl⟩\n";
+  s << "def pack (body : List Inst) : Program := ⟨[⟨body,";
+  emitReturnJump(s, old);
+  s << "⟩],by rfl⟩\n";
   s << "theorem wrap {a b : List Inst} (ok : InstsSim d0 a b d) : (pack "
        "a).Refines (pack b) :=\n"
        "  Program.refines_of_blocks (fun _ => d0) (by decide +kernel)\n"

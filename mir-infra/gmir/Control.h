@@ -24,6 +24,7 @@ std::string sequenceSource(const O &);
 std::string controlSource(const O &);
 void emitContext(raw_ostream &, StringRef, StringRef, const A &, unsigned,
                  unsigned);
+void emitReturnJump(raw_ostream &, const O &);
 void emitReturn(raw_ostream &, const O &);
 void emitProgram(raw_ostream &, StringRef, const O &);
 using EntryRegisters = std::set<std::pair<unsigned, unsigned>>;

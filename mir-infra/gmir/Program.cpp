@@ -1042,18 +1042,22 @@ void emitProgram(raw_ostream &s, StringRef name, const O &p) {
   s << "], ";
   emitReturn(s, p);
 }
-void emitReturn(raw_ostream &s, const O &p) {
-  s << ".ret \"" << str(p, "terminal") << "\" [";
-  if (auto *list = p.getArray("observations")) {
+void emitReturnJump(raw_ostream &OS, const O &Program) {
+  OS << ".ret \"" << str(Program, "terminal") << "\" [";
+  if (auto *list = Program.getArray("observations")) {
     unsigned k = 0;
     for (auto &v : *list) {
       if (k++)
-        s << ",";
-      s << "(" << arr(v)[0] << "," << arr(v)[1] << ")";
+        OS << ",";
+      OS << "(" << arr(v)[0] << "," << arr(v)[1] << ")";
     }
   } else
-    s << "(" << num(p, "width") << "," << num(p, "location") << ")";
-  s << "]⟩], by decide⟩\n";
+    OS << "(" << num(Program, "width") << "," << num(Program, "location") << ")";
+  OS << "]";
+}
+void emitReturn(raw_ostream &OS, const O &Program) {
+  emitReturnJump(OS, Program);
+  OS << "⟩], by decide⟩\n";
 }
 void emitWaveClaim(raw_ostream &S, const O &Wave, bool Choice, bool Negative) {
   const auto &Selector = array(Wave, "selectors").front();
