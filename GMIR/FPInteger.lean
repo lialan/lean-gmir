@@ -268,10 +268,11 @@ theorem exact_pattern {f n S : Nat} (h : n ≤ exactLimit f) (sc : scale f = 2 ^
   refine Nat.lt_of_lt_of_le (pattern_lt (exact_fits h) lt) (Nat.le_trans (Nat.mul_le_mul_right _ ?_) room)
   omega
 
-/-- 29C06: each integer up to the limit has an exact value, and truncation gives it back. -/
-theorem exact_integer {f : Nat} (hf : f = 16 ∨ f = 32 ∨ f = 64) {i : Int} (h : i.natAbs ≤ exactLimit f) (v : Nat) :
-    nan (fromInteger f i) = false ∧ toInt v 0 (fromInteger f i) = i := by
-  have ⟨S, sc, room, fp, top⟩ : ∃ S, scale f = 2 ^ S ∧ (S + 3) * hidden f ≤ infinity f ∧ 0 < f ∧ 0 < scale f := by
+private theorem exact_parts {f : Nat} (hf : f = 16 ∨ f = 32 ∨ f = 64) {i : Int}
+    (h : i.natAbs ≤ exactLimit f) :
+    nan (fromInteger f i) = false ∧ inf (fromInteger f i) = false ∧
+    (fromInteger f i).msb = decide (i < 0) ∧ units (fromInteger f i) = i.natAbs * scale f := by
+  have ⟨S, sc, room, fp⟩ : ∃ S, scale f = 2 ^ S ∧ (S + 3) * hidden f ≤ infinity f ∧ 0 < f := by
     rcases hf with rfl | rfl | rfl
     · exact ⟨24, by decide +kernel⟩
     · exact ⟨149, by decide +kernel⟩
@@ -287,7 +288,15 @@ theorem exact_integer {f : Nat} (hf : f = 16 ∨ f = 32 ∨ f = 64) {i : Int} (h
     rw [inf, m]; simp; omega
   rw [e]
   refine ⟨by rw [nan_iff, m]; simp; omega, ?_⟩
-  rw [toInt, n, withSign_msb fp _ (infinity_lt f lt), units_pattern fp _ fit lt]
+  exact ⟨n, withSign_msb fp _ (infinity_lt f lt), units_pattern fp _ fit lt⟩
+
+/-- 29C06: each integer up to the limit has an exact value, and truncation gives it back. -/
+theorem exact_integer {f : Nat} (hf : f = 16 ∨ f = 32 ∨ f = 64) {i : Int} (h : i.natAbs ≤ exactLimit f) (v : Nat) :
+    nan (fromInteger f i) = false ∧ toInt v 0 (fromInteger f i) = i := by
+  obtain ⟨nn, fin, sign, mag⟩ := exact_parts hf h
+  have top : 0 < scale f := by rcases hf with rfl | rfl | rfl <;> decide +kernel
+  refine ⟨nn, ?_⟩
+  rw [toInt, fin, sign, mag]
   simp only [roundQuotient, Nat.mul_div_cancel _ top, Nat.mul_mod_left, signed, Bool.false_eq_true, ite_false]
   by_cases z : i < 0 <;> simp [z] <;> omega
 
@@ -347,6 +356,20 @@ theorem widen_integer {v w f : Nat} (pos : 0 < v) (le : v ≤ w) (s : Bool) (a :
         exact Refines.refl _
       · rw [ite_eq_right h]; trivial
     · trivial
+
+/-- Truncating the widened result preserves all bits of the original integer. -/
+theorem truncate_widened {v w f : Nat} (pos : 0 < v) (le : v ≤ w) (s : Bool) (a : Value f) :
+    Refines (truncateFP (w := v) s a) (resizeVal false (truncateFP (w := w) s a)) := by
+  have h := mono1 (f := resizeVal (w := v) false) rfl (widen_integer pos le s a)
+  have back (x : Value v) : resizeVal false (resizeVal (w := w) s x) = x := by
+    cases x with
+    | poison => rfl
+    | val x =>
+      simp only [resizeVal, Bool.false_eq_true, ite_false, Value.val.injEq]
+      apply BitVec.eq_of_getLsbD_eq
+      intro i hi
+      cases s <;> simp [hi, Nat.lt_of_lt_of_le hi le, BitVec.getElem_signExtend]
+  rwa [back] at h
 
 /-- Extending a finite half preserves truncation toward zero, including subnormals. -/
 private theorem half_value (x : BitVec 16) (fin : magnitude x < infinity 16) (w : Nat) :
@@ -472,6 +495,61 @@ theorem width_fact (s : Bool) {v k : Nat} (y : BitVec v) (small : v ≤ k + s.to
     have q : (2 : Int) ^ (v - 1) = ((2 ^ (v - 1) : Nat) : Int) := by simp
     refine Nat.le_trans (m := 2 ^ (v - 1)) ?_ (Nat.pow_le_pow_right (by decide) (by simp at small; omega))
     simp only [number, ite_true]; omega
+
+/-- The set bit of a signed i1 denotes -1. A poison condition stays poison. -/
+theorem convert_bit {w : Nat} (s : Bool) (a : Value 1) :
+    convert (w := w) s a = choose a (convert s (.val 1#1)) (convert s (.val 0#1)) := by
+  cases a with
+  | poison => rfl
+  | val x =>
+    have : x = 0 ∨ x = 1 := (by decide +kernel : ∀ y : BitVec 1, y = 0 ∨ y = 1) x
+    rcases this with rfl | rfl <;> rfl
+
+theorem mask_integer {w : Nat} (a : Value w) (m : BitVec w)
+    (h : m = (BitVec.allOnes (m.toNat + 1).log2).setWidth w) :
+    strict (fun x y => x &&& y) a (.val m) =
+      resizeVal false (resizeVal (w := (m.toNat + 1).log2) false a) := by
+  cases a with
+  | poison => rfl
+  | val x =>
+    simp only [strict, resizeVal, Bool.false_eq_true, ite_false, Value.val.injEq]
+    generalize (m.toNat + 1).log2 = n at *
+    rw [h]
+    apply BitVec.eq_of_getLsbD_eq
+    intro i hi
+    simp [hi, Bool.and_comm]
+
+private theorem via_single {i : Int} (small : i.natAbs ≤ exactLimit 32) :
+    resize 16 (fromInteger 32 i) = fromInteger 16 i := by
+  obtain ⟨nn, fin, sign, mag⟩ := exact_parts (by decide) small
+  rw [resize, nn, fin, sign, mag, fromInteger_eq (w := 16) (by decide)]
+  simp only [Bool.false_eq_true, ite_false]
+  apply BitVec.eq_of_toNat_eq
+  have eq (s : Bool) (a b : Nat) : (pack 16 1 s a b).1.toNat = FPFormat.half.round s a b :=
+    pack_round (f := .half) (by decide) s a b
+  rw [eq, eq]
+  rw [Nat.mul_right_comm]
+  have r := round_scale .half (decide (i < 0)) (i.natAbs * scale 16) 1
+    (show 0 < scale 32 by decide +kernel)
+  rw [Nat.one_mul] at r
+  exact r
+
+/-- Legalize through binary32 only when every input is exact in the intermediate format.
+    The final rounding to binary16 may overflow. -/
+theorem integer_half {v : Nat} (s : Bool) (small : v ≤ 24 + s.toNat) (env : FPEnv) (n : Nat) (a : Value v) :
+    siteValue 16 (castRun env .single .half) n (convert (w := 32) s a) = convert s a := by
+  cases a with
+  | poison => rfl
+  | val x =>
+    have le : (number s x).natAbs ≤ exactLimit 32 := width_fact s x small
+    have nn := (exact_parts (by decide) le).1
+    have cv (y : BitVec 32) : castValue .single .half y.toNat = (resize 16 y).toNat := by
+      rw [castValue, ite_eq_right (by decide), ite_eq_right (by decide)]
+      change (resize 16 (BitVec.ofNat 32 y.toNat)).toNat = _
+      rw [BitVec.ofNat_toNat, BitVec.setWidth_eq]
+    change siteValue 16 _ _ (.val (fromInteger 32 (number s x))) = .val (fromInteger 16 (number s x))
+    rw [siteValue, castRun_value ((nan_single _).symm.trans nn), cv, via_single le,
+      BitVec.ofNat_toNat, BitVec.setWidth_eq]
 
 /-- So does the mask of a G_AND. For a signed integer the mask must also clear the sign bit. -/
 theorem mask_fact (e : Env) (s : Bool) {v : Nat} (x : Expr v) (m : BitVec v) (sign : s = false ∨ 2 * m.toNat < 2 ^ v)

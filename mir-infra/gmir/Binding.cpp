@@ -2342,7 +2342,9 @@ V bindGMIR(const Pair &p, const O &analysis, O &Location, StringRef Profile,
              N.op == "G_FPEXT" || N.op == "G_FPTRUNC" ||
              N.op == "G_FCANONICALIZE" || isIntToFP(N.op) ||
              !fpArithmetic(N.op).empty() || isFPToInt(N.op) ||
-             N.op == "G_SEXT" || N.op == "G_LSHR";
+             N.op == "G_SELECT" || N.op == "G_SEXT" || N.op == "G_SEXT_INREG" ||
+             N.op == "G_LSHR" || N.op == "G_UNMERGE_VALUES" ||
+             N.op == "G_BUILD_VECTOR" || N.op == "S_ENDPGM";
     });
   };
   auto HasCanon = [](const Graph &G) {

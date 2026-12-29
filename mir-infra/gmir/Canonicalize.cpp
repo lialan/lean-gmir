@@ -508,12 +508,20 @@ def regs := (entries :: probes.map fun x => entries.map fun (w, r, _) =>
     first
     | exact Refines.refl _
     | exact refines_iff.mpr (.inl rfl)
-    | simp (disch := decide) only [convertExtended, convertZeroExtended]
+    | have viaHalf := @FPConvert.integer_half
+      simp only [FPFormat.half, FPFormat.single] at viaHalf
+      simp (disch := decide) only [FPConvert.mask_integer, convertExtended, convertZeroExtended, viaHalf]
+      exact Refines.refl _
+    | rw [FPConvert.convert_bit]
       exact Refines.refl _
     | exact FPGuard.convert_nneg _
     | exact FPConvert.saturateValue _ _
     | exact FPConvert.widen_integer (by decide) (by decide) _ _
     | apply Refines.trans (FPConvert.widen_integer (w:=32) (by decide) (by decide) _ _)
+      exact FPConvert.extend_half (by decide) _ _ _ _
+    | exact FPConvert.truncate_widened (by decide) (by decide) _ _
+    | apply Refines.trans (FPConvert.truncate_widened (w:=32) (by decide) (by decide) _ _)
+      apply mono1 (f:=resizeVal false) rfl
       exact FPConvert.extend_half (by decide) _ _ _ _
     | apply Refines.trans (FPConvert.narrow_half _ _)
       apply mono1 rfl

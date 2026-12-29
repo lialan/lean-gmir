@@ -36,6 +36,41 @@ for sign, ext in (("S", "SEXT"), ("U", "ZEXT")):
         cases["wrong_high_bits"] = (), *float_cases.live(wide, convert_cases.function(
             "f16", *widened, "%3:_(i64) = G_ZEXT %2(i32)", result="%3", ty="i64")), "REFUTED"
 
+    bit = convert_cases.conversion(f"G_{sign}ITOFP", "i1", "f32")
+    selected = convert_cases.function(
+        "i1", convert_cases.constant("f32", 0xbf800000 if sign == "S" else 0x3f800000, "%1"),
+        convert_cases.constant("f32", 0, "%2"), "%3:_(f32) = G_SELECT %0(i1), %1, %2",
+        result="%3", ty="f32")
+    cases[f"select_bit_{sign}"] = (), *float_cases.live(bit, selected), "PROVED"
+    if sign == "U":
+        cases["wrong_bit_sign"] = (), *float_cases.live(
+            convert_cases.conversion("G_SITOFP", "i1", "f32"), selected), "REFUTED"
+
+    # The intermediate conversion is exact. Only the final cast rounds.
+    half = convert_cases.conversion(f"G_{sign}ITOFP", "i16", "f16")
+    promote = (["%1:_(i32) = G_SEXT_INREG %0, 16"] if sign == "S" else
+               ["%4:_(i32) = G_CONSTANT i32 65535", "%1:_(i32) = G_AND %0, %4"])
+    single = convert_cases.function(
+        "i32", *promote, f"%2:_(f32) = G_{sign}ITOFP %1(i32)", "%3:_(f16) = G_FPTRUNC %2(f32)",
+        result="%3", ty="f16")
+    cases[f"via_single_{sign}"] = (), *float_cases.live(half, single), "PROVED"
+    if sign == "U":
+        bad = [line.replace("65535", "65534") for line in single]
+        cases["wrong_mask"] = (), *float_cases.live(half, bad), "REFUTED"
+
+    trunc = ["%2:_(i1) = G_TRUNC %1(i32)", "S_ENDPGM 0, implicit %2(i1)"]
+    direct = ["%0:_(f32) = COPY $vgpr0", f"%1:_(i1) = {op} %0(f32)", "S_ENDPGM 0, implicit %1(i1)"]
+    expanded = [direct[0], f"%1:_(i32) = {op} %0(f32)", *trunc]
+    cases[f"truncate_bit_{sign}"] = (), *float_cases.live(direct, expanded), "PROVED"
+
+vector = ["%0:_(<2 x i32>) = COPY $vgpr0_vgpr1", "%1:_(<2 x f32>) = G_SITOFP %0",
+          "$vgpr4_vgpr5 = COPY %1(<2 x f32>)"]
+for label, lanes, verdict in (("ordered", "%3, %4", "PROVED"), ("swapped", "%4, %3", "REFUTED")):
+    scalar = [vector[0], "%1:_(i32), %2:_(i32) = G_UNMERGE_VALUES %0",
+              "%3:_(f32) = G_SITOFP %1", "%4:_(f32) = G_SITOFP %2",
+              f"%5:_(<2 x f32>) = G_BUILD_VECTOR {lanes}", "$vgpr4_vgpr5 = COPY %5(<2 x f32>)"]
+    cases[f"lanes_{label}"] = (), *float_cases.live(vector, scalar), verdict
+
 
 def module(side):
     text = '--- |\n  target triple = "amdgcn-amd-amdhsa"\n'
@@ -81,6 +116,10 @@ if sys.argv[1] == "prove":
     assert rows["wrong_high_bits"]["witness"] == [
         [[32, [1048576, 0xbc00]]],
         [["returns", "fallthrough", [(1 << 64) - 1]], ["returns", "fallthrough", [(1 << 32) - 1]]]]
+    assert [end[2] for end in rows["wrong_bit_sign"]["witness"][1]] == [[0xBF800000], [0x3F800000]]
+    assert [end[2] for end in rows["wrong_mask"]["witness"][1]] == [[0x3C00], [0]]
+    assert rows["lanes_ordered"]["exit"] == "VGPR4_VGPR5[0:2xi32],VGPR4_VGPR5[1:2xi32]"
+    assert [end[2] for end in rows["lanes_swapped"]["witness"][1]] == [[0xBF800000, 0], [0, 0xBF800000]]
     # Direct rounding to bfloat differs from rounding through binary32.
     assert rows["twice_bf16"]["witness"] == [
         [[32, [1048576, 0x1010001]]],
