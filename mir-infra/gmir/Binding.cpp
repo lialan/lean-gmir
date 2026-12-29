@@ -324,6 +324,9 @@ struct Scalar {
     bool AArch64 =
         !gpu && !XLen && StringRef(str(f, "layout")).starts_with("e-");
     bool PointerBits = !memory && snapshotVersion(f) >= 10;
+    // Loads run before the pure prefix. Only stores without reads can
+    // consume addresses computed by that prefix.
+    bool StoreAddress = FinalStore && !Reads && snapshotVersion(f) >= 10;
     std::set<unsigned> ScalarBooleans, EntryCopies, IEEERegisters, RawFP;
     std::set<unsigned> BFloatRegisters;
     // The MMO offset describes provenance, not an addition to the address
@@ -378,6 +381,7 @@ struct Scalar {
           ((PointerBits && Ptr) ||
            (gpu && PtrWidth &&
             (l == "p1" || (FinalStore && !Reads && l == "p0") ||
+             (StoreAddress && Ptr && (l == "p3" || l == "p5")) ||
              (Reads && !FinalStore)))) &&
           field(o, "class") == V(nullptr) &&
           (field(o, "bank") == V(nullptr) ||
@@ -387,7 +391,8 @@ struct Scalar {
           AS = num(*Ptr, "addressSpace");
           unsigned Bits = num(*Ptr, "width");
           if (!flag(*Ptr, "integral") || Bits != num(*Ptr, "layoutWidth") ||
-              (Bits != 32 && Bits != 64) || (memory && Bits != PtrWidth))
+              (Bits != 32 && Bits != 64) ||
+              (memory && (Bits != PtrWidth || l != "p" + std::to_string(AS))))
             return fail("pointer layout");
           PtrWidth = Bits;
         } else {
@@ -400,7 +405,8 @@ struct Scalar {
         }
         auto r = num(o, "vreg");
         pointers.emplace(r, AS);
-        if (PointerBits && Ptr && Ptr->getInteger("indexWidth") == PtrWidth)
+        if ((PointerBits || StoreAddress) && Ptr &&
+            Ptr->getInteger("indexWidth") == PtrWidth)
           FullIndexPointers.insert(r);
         unsigned Count = Ptr && Ptr->get("lanes") ? num(*Ptr, "lanes") : 1;
         if (Count != 1) {
@@ -1226,17 +1232,22 @@ struct Scalar {
       if (!w || values.count(d))
         return fail("bad definition");
       if (memory) {
+        bool ComputeAddress = StoreAddress && FullIndexPointers.count(d) &&
+                              (n.op == "G_CONSTANT" || n.op == "G_PTR_ADD" ||
+                               n.op == "G_INTTOPTR");
         if ((merge && pointers.count(d) && w != 64) ||
-            (FinalStore && pointers.count(d) && !pointers.at(d) && !merge) ||
+            (FinalStore && pointers.count(d) && !pointers.at(d) && !merge &&
+             !ComputeAddress) ||
             end || (ScalarBooleans.count(d) && n.op != "G_ICMP"))
           return fail("memory operands");
-        if (!merge && pointers.count(d) &&
+        if (!merge && !ComputeAddress && pointers.count(d) &&
             (n.op != "COPY" || !x.get("phys") ||
              !StringRef(str(x, "phys")).starts_with("VGPR")))
           return fail("pointer producer");
         for (unsigned k = 1; k < a.size(); ++k)
           if ((obj(a[k]).get("vreg") &&
-               pointers.count(num(obj(a[k]), "vreg"))) ||
+               pointers.count(num(obj(a[k]), "vreg")) &&
+               !(ComputeAddress && n.op == "G_PTR_ADD" && k == 1)) ||
               (obj(a[k]).get("phys") && pointers.count(d) &&
                pairReg(str(obj(a[k]), "phys")) != (w == 64)))
             return fail("pointer use");
@@ -1573,13 +1584,12 @@ struct Scalar {
       } else if (n.op == "G_INTTOPTR" || n.op == "G_PTRTOINT") {
         auto Src = x.getInteger("vreg");
         bool ToPtr = n.op == "G_INTTOPTR";
-        if (!PointerBits || a.size() != 2 || !Src || !values.count(*Src) ||
-            !pointers.count(ToPtr ? d : *Src) ||
+        if ((!PointerBits && !(StoreAddress && ToPtr)) || a.size() != 2 ||
+            !Src || !values.count(*Src) || !pointers.count(ToPtr ? d : *Src) ||
             !IntegerOperands.count(ToPtr ? *Src : d) ||
             Shapes.at(*Src).Count != Count)
           return fail("pointer conversion shape");
         // Integral pointer casts resize each lane as an unsigned value.
-        // No memory operation may consume this representation.
         unsigned W = width.at(*Src);
         ref = values.at(*Src);
         if (W != w) {

@@ -1406,12 +1406,17 @@ def observed (p : MemoryProgram) : List (Option Nat) :=
 )";
   return true;
 }
+// Binding checks the pointer LLT and data layout against the MMO space.
+static unsigned storeAddressWidth(const A &Store) {
+  return pointerWidth("p" + std::to_string(integer(Store[6])));
+}
+
 static void emitWrite(raw_ostream &S, StringRef Name, const A &Store) {
   unsigned Count = Store.size() == 8 ? integer(Store[7]) : 1;
   unsigned LaneBits = integer(Store[1]) / Count;
   S << "def " << Name
     << "Store : MemoryEffect := {kind := .store, place := .space " << Store[6]
-    << ", aw := 64, addr := " << Store[4]
+    << ", aw := " << storeAddressWidth(Store) << ", addr := " << Store[4]
     << ", size := " << integer(Store[1]) / 8
     << ", align := " << *Store[5].getAsString() << ", w := " << Store[1]
     << ", reg := " << Store[2] << ", origin := " << Store[0]
@@ -1519,7 +1524,8 @@ static void emitFinalStore(raw_ostream &S, const O &Binding, bool Negative) {
     emitInputs(S, Dag, Widths);
   else
     emitBodyRule(S, Dag, Widths);
-  S << "def outs : List (Nat × Nat × Nat) := [(64, beforeStore.addr, "
+  S << "def outs : List (Nat × Nat × Nat) := [(" << storeAddressWidth(Write)
+    << ", beforeStore.addr, "
        "afterStore.addr)] ++ (List.range "
     << Count << ").map fun k => (" << LaneBits
     << ", beforeStore.reg + k, afterStore.reg + k)\n"
@@ -1602,7 +1608,9 @@ static void emitStorePrograms(raw_ostream &S, const O &B) {
 }
 static void emitStoreWitness(raw_ostream &S, const O &Binding) {
   // Flat pointers assembled from two input words need a zero high half.
-  bool Flat = array(object(Binding, "memory"), "spaces")[0] == 0;
+  const auto &Space = array(object(Binding, "memory"), "spaces")[0];
+  bool Flat = Space == 0;
+  unsigned Storage = Space == 3 || Space == 5 ? integer(Space) : 0;
   bool Reads = obj(array(Binding, "effects")[0]).get("loads");
   S << "def contract : MemoryContract := ⟨[]⟩\ndef witness : MemoryWitness := "
        "⟨[";
@@ -1616,8 +1624,11 @@ static void emitStoreWitness(raw_ostream &S, const O &Binding) {
       // both normal exits and the difference in the resulting memory.
       Value =
           integer(W) == 64 ? 4096 + Slot * 4 : (Slot % 2 ? 0 : 4096 + Slot * 2);
-    } else if (Flat)
+    } else if (Flat) {
       Value = Slot ? 0 : 4096;
+    } else if (Storage && integer(W) == 32) {
+      Value = 4096 + Slot * 4;
+    }
     // Use the high end of the packed field to exercise its top bit.
     if (const auto *X = Binding.getObject("workitemX"))
       if (Slot == num(*X, "input"))
@@ -1630,7 +1641,7 @@ static void emitStoreWitness(raw_ostream &S, const O &Binding) {
     auto &Code = array(obj(array(Binding, "effects")[0]), "insts");
     Bytes = std::max<unsigned>(Bytes, integer(arr(Code.back())[1]) / 8);
   }
-  S << "],[(0,4096," << Bytes << ",2)],"
+  S << "],[(" << Storage << ",4096," << Bytes << ",2)],"
     << (Reads ? "[(0,4096,128),(0,4100,128)]" : "[]") << ",1,";
   bool TargetChoice = hasAnyExt(obj(array(Binding, "effects")[1]));
   if (TargetChoice)
@@ -1638,7 +1649,8 @@ static void emitStoreWitness(raw_ostream &S, const O &Binding) {
          "| .anyext v .. => 2^v | _ => 0)]";
   else
     S << "[[]]";
-  S << ",(List.range " << Bytes << R"().map (fun i => (0,4096+i))⟩
+  S << ",(List.range " << Bytes << ").map (fun i => (" << Storage
+    << R"(,4096+i))⟩
 theorem returnsNormally : MemoryProgram.traps contract afterP witness = false := by decide +kernel
 theorem programVerified : ¬beforeP.Refines contract afterP :=
   MemoryProgram.not_refines_of_refutes (w:=witness) (by decide +kernel)
