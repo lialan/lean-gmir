@@ -91,7 +91,8 @@ struct DivisionGuards {
   A roots(A &, const A &, const A &, bool);
 };
 V program(const Graph &, const std::map<std::string, unsigned> &, StringRef,
-          bool Mixed = false, bool PickAddress = false, bool FP = false);
+          bool Mixed = false, bool PickAddress = false, bool FP = false,
+          unsigned VolatilePrefix = 0);
 V splicePlan(A &, const O &, const A &);
 void refuteTuple(raw_ostream &, const O &, const O *);
 void emitBadReturn(raw_ostream &, const O *, StringRef);

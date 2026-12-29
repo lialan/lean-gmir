@@ -1,6 +1,7 @@
 #pragma once
 #include "Binding.h"
 namespace mir {
+unsigned commonVolatilePrefix(const Graph &Old, const Graph &New);
 V bindStoreContext(const Graph &Old, const Graph &New);
 void emitStoreContext(raw_ostream &S, const O &Binding);
 V effectBinding(bool, A &, const A &, const A &, const A &, const A &,

@@ -7,7 +7,8 @@ namespace mir {
 // Do not read the expression DAG here. Lean checks that executing this code
 // returns the result of the DAG, via definitional equality on both sides.
 V program(const Graph &g, const std::map<std::string, unsigned> &entry,
-          StringRef Exit, bool Mixed, bool PickAddress, bool FP) {
+          StringRef Exit, bool Mixed, bool PickAddress, bool FP,
+          unsigned VolatilePrefix) {
   constexpr unsigned first = 1 << 20;
   std::map<unsigned, unsigned> width, reg;
   std::map<unsigned, V> literals;
@@ -37,7 +38,8 @@ V program(const Graph &g, const std::map<std::string, unsigned> &entry,
   require(End, "missing executable instruction");
   const auto &Last = g.nodes[End - 1];
   for (unsigned i = 0; i < g.nodes.size(); i++) {
-    if (isDebugValue(g, i))
+    // The COPYs bind the continuation inputs after the shared prefix.
+    if ((i < VolatilePrefix && g.nodes[i].op != "COPY") || isDebugValue(g, i))
       continue;
     auto &mi = g.mi(i);
     bool Nop = g.nodes[i].op == "S_NOP" && i + 1 == End;

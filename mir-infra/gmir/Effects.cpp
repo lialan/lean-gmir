@@ -1457,9 +1457,19 @@ theorem verified (s : Regs) (m : MemoryState) :
     MemoryEffect.lane, MemoryEffect.rangeInsts, MemoryEffect.range, List.range_succ,
     Regs.set, Regs.env, Expr.traps, Expr.eval] <;>
     (repeat apply finalMemory.sameGuard <;> intro) <;> simp [*]
-theorem programVerified : beforeP.Refines contract afterP :=
+theorem )"
+    << (Binding.get("volatilePrefix") ? "suffixVerified" : "programVerified")
+    << R"( : beforeP.Refines contract afterP :=
   MemoryProgram.refines_of_finalMemory (A:=beforeCode) (B:=afterCode)
     (by decide +kernel) (by decide +kernel) verified
+)";
+  // The prefix may observe the trace, stop, or invoke the continuation
+  // with any register file and memory, including aliased store addresses.
+  if (Binding.get("volatilePrefix"))
+    S << R"(theorem programVerified {Result : Type}
+    (run : (Regs → MemoryState → Option MemoryState) → Result) :
+    run (finalMemory beforeCode) = run (finalMemory afterCode) :=
+  congrArg run (funext fun s => funext (verified s))
 )";
 }
 
@@ -1775,7 +1785,9 @@ std::string effectSource(const O &b, bool negative) {
   bool Canon = FPControl || FPRead ||
                b.getString("profile") == "amdgpu-canonicalize/v1" ||
                b.getString("profile") == "amdgpu-fp-choice/v1";
-  if (negative && (Context || (b.getObject("wave") && !Fixed)))
+  // A bad suffix input alone does not establish prefix reachability.
+  if (negative &&
+      (Context || b.get("volatilePrefix") || (b.getObject("wave") && !Fixed)))
     return {};
   if (!Canon && !Fixed && !Reads && !FinalStore && negative != memory)
     return {};
@@ -1819,6 +1831,8 @@ std::string effectSource(const O &b, bool negative) {
     emitWaveProof(s, *Wave, true);
   unsigned Expansions = Context ? 0 : emitExpansions(s, b, array(b, "effects"));
   s << "open Lean\nrun_cmd do\n  for theoremName in [``programVerified";
+  if (b.get("volatilePrefix"))
+    s << ", ``suffixVerified";
   if (!Canon)
     s << ", "
       << (negative ? (b.get("separateReads") ? "``targetEnding"

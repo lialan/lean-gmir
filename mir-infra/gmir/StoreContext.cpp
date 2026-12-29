@@ -54,6 +54,68 @@ static bool plainRegister(const O &Op, bool Def) {
          !flag(Op, "earlyClobber") && !num(Op, "sub") && !Op.get("tiedTo");
 }
 
+// A shared prefix can perform arbitrary volatile transactions, including
+// failure. Only physical entry copies may feed the continuation. In
+// particular, a choice made for a store address cannot escape the prefix.
+unsigned commonVolatilePrefix(const Graph &Old, const Graph &New) {
+  if (field(Old.facts, "blocks") != field(New.facts, "blocks") ||
+      field(Old.facts, "amdgpu") != field(New.facts, "amdgpu"))
+    return 0;
+  unsigned End = 0;
+  std::set<unsigned> Inputs, Picks;
+  for (unsigned I = 0; I < std::min(Old.nodes.size(), New.nodes.size()); ++I) {
+    const auto &MI = Old.mi(I);
+    StringRef Op = Old.nodes[I].op;
+    if (Op != "COPY" && Op != "G_IMPLICIT_DEF" && Op != "G_STORE")
+      break;
+    const auto &Args = array(MI, "operands");
+    const auto &Memory = array(MI, "memory");
+    if (MI != New.mi(I) || num(MI, "flags") || flag(MI, "bundlePred") ||
+        flag(MI, "bundleSucc") || flag(MI, "sideEffects") || flag(MI, "call") ||
+        flag(MI, "terminator") || flag(MI, "load") ||
+        flag(MI, "store") != (Op == "G_STORE") ||
+        Memory.size() != unsigned(Op == "G_STORE") ||
+        Args.size() != (Op == "G_IMPLICIT_DEF" ? 1u : 2u))
+      break;
+    for (const auto &Arg : Args)
+      if (auto R = obj(Arg).getInteger("vreg"))
+        if (Old.RegisterAttrs.at(*R) != New.RegisterAttrs.at(*R))
+          return 0;
+    const auto &First = obj(Args[0]);
+    if (!plainRegister(First, Op != "G_STORE"))
+      break;
+    unsigned Reg = num(First, "vreg");
+    if (Op == "COPY") {
+      if (!obj(Args[1]).get("phys"))
+        break;
+      Inputs.insert(Reg);
+    } else if (Op == "G_IMPLICIT_DEF") {
+      Picks.insert(Reg);
+    } else {
+      const auto &Mem = obj(Memory.front());
+      const auto &Ptr = obj(Args[1]);
+      if (!plainRegister(Ptr, false) || !Inputs.count(Reg) ||
+          !plainObject(Mem) || num(Mem, "success") || num(Mem, "failure") ||
+          num(Mem, "flags") !=
+              (MachineMemOperand::MOStore | MachineMemOperand::MOVolatile))
+        break;
+      unsigned Address = num(Ptr, "vreg");
+      if (!Picks.count(Address) && !Inputs.count(Address))
+        break;
+      End = I + 1;
+    }
+  }
+  if (!End)
+    return 0;
+  for (const auto *G : {&Old, &New})
+    for (unsigned I = End; I < G->nodes.size(); ++I)
+      for (const auto &Arg : array(G->mi(I), "operands"))
+        if (auto R = obj(Arg).getInteger("vreg"))
+          if (Picks.count(*R))
+            return 0;
+  return End;
+}
+
 // Each active lane sees the same SGPR inputs. An SGPR-to-VGPR copy may
 // leave inactive lanes arbitrary, so reject all reads back into an SGPR.
 // The only externally visible use of a VGPR is the masked final store.

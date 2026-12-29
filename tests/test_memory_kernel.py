@@ -257,6 +257,49 @@ class Compute(unittest.TestCase):
 @fx.real_library_check
 @unittest.skipIf(os.environ.get("GMIR_MIR_ENGINE") == "paired", "native reports")
 class NativeCompute(unittest.TestCase):
+    def test_volatile_store_prefix(self):
+        entry = ["%0:_(i32) = COPY $vgpr0", "%1:_(i32) = COPY $vgpr1",
+                 "%2:_(p1) = COPY $vgpr2_vgpr3", "%3:_(p1) = G_IMPLICIT_DEF"]
+        first = "G_STORE %0(i32), %3(p1) :: (volatile store (i32), addrspace 1)"
+        second = "G_STORE %1(i32), %2(p1) :: (volatile store (i32), addrspace 1)"
+        writes = [f"G_STORE %{i}(i32), %2(p1) :: (store (i32), addrspace 1)" for i in (4, 5)]
+        prefix = entry + [first, second]
+        old = ["%4:_(i32) = G_UDIV %0, %1", writes[0], "%5:_(i32) = G_UREM %0, %1", writes[1]]
+        new = ["%4:_(i32), %5:_(i32) = G_UDIVREM %0, %1", *writes]
+        escape = writes[1].replace("%2(", "%3(")
+        pairs = {
+            "same": (prefix + old, prefix + new),
+            "reordered": (prefix + old, entry + [second, first] + new),
+            "escaped": (prefix + old[:-1] + [escape], prefix + new[:-1] + [escape]),
+            "wrong_tail": (prefix + old, prefix + new[:1] + writes[::-1]),
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            out = root / "out"
+            for i, side in enumerate(("old.mir", "new.mir")):
+                (root / side).write_text(fx.module({n: sides[i] for n, sides in pairs.items()}))
+            run = gmir("diff", root / "old.mir", root / "new.mir", "--forward",
+                       "--strict-ci", "--output", out, timeout=fx.COMMAND_LIMIT)
+            self.assertEqual(run.returncode, 6, run.stderr + run.stdout)
+            rows = json.loads(run.stdout)["runs"][0]["functions"]
+            self.assertEqual({n: r["status"] for n, r in rows.items()},
+                             {"same": "PROVED", "reordered": "UNSUPPORTED",
+                              "escaped": "UNSUPPORTED", "wrong_tail": "UNKNOWN"})
+            row = rows["same"]
+            self.assertEqual((row["scope"], row["theorem"]), ("Function", "programVerified"))
+            self.assertEqual(row["composition"], "volatile-prefix/v1")
+            self.assertEqual(row["memory"]["prefixLength"], len(prefix))
+            replay = gmir("replay", "--strict", "--evidence", out, timeout=fx.COMMAND_LIMIT)
+            self.assertEqual(replay.returncode, 0, replay.stderr)
+            self.assertEqual(json.loads(replay.stdout)["status"], "ACCEPTED")
+            binding = out / f"binding-{row['index']}.json"
+            task = json.loads(binding.read_text())
+            events = task["volatilePrefix"]
+            self.assertEqual([x["mnemonic"] for x in events[-2:]], ["G_STORE"] * 2)
+            events[-2], events[-1] = events[-1], events[-2]
+            binding.write_text(json.dumps(task))
+            self.assertNotEqual(gmir("replay", "--strict", "--evidence", out).returncode, 0)
+
     def test_ordered_divrem_stores(self):
         def pair(op, ty, swap=False):
             inputs = ("$vgpr0", "$vgpr1") if ty == "i32" else ("$vgpr0_vgpr1", "$vgpr2_vgpr3")

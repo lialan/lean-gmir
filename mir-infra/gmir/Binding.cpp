@@ -119,6 +119,7 @@ struct Scalar {
   std::map<unsigned, V> FrozenOperands;
   unsigned WidePick = 0;
   bool OrderedStores = false;
+  unsigned VolatilePrefix = 0;
   bool Reads = false, FinalStore = false, OneSidedRead = false;
   bool Mixed = false;
   bool LoadChoice = false, SignWitness = false, RepeatedRead = false;
@@ -505,6 +506,10 @@ struct Scalar {
         continue;
       }
       auto &n = g.nodes[i];
+      if (i < VolatilePrefix && n.op != "COPY") {
+        source.push_back(A{i, "volatile-prefix"});
+        continue;
+      }
       auto &mi = g.mi(i);
       auto &a = array(mi, "operands");
       bool split = n.op == "G_UNMERGE_VALUES", merge = n.op == "G_MERGE_VALUES";
@@ -2322,6 +2327,18 @@ V bindGMIR(const Pair &p, const O &analysis, O &Location, StringRef Profile,
     return llvm::count_if(G.nodes,
                           [](const Node &N) { return N.op == "G_STORE"; }) > 1;
   };
+  if (s.FinalStore && !s.Reads && !AnyExt && !s.Workitem && !s.Group &&
+      !s.Wave && s.Division && field(a, "module") == field(b, "module")) {
+    s.VolatilePrefix = commonVolatilePrefix(old, now);
+    if (s.VolatilePrefix) {
+      for (const auto *G : {&old, &now})
+        for (unsigned I = s.VolatilePrefix; I < G->nodes.size(); ++I)
+          if (G->nodes[I].op == "G_IMPLICIT_DEF" ||
+              G->nodes[I].op == "G_FREEZE")
+            return gap("choice after volatile prefix");
+      s.choice = false;
+    }
+  }
   s.OrderedStores = s.FinalStore && !s.Reads && !s.choice && !AnyExt &&
                     !s.Workitem &&
                     (s.Division || MultipleStores(old) || MultipleStores(now));
@@ -2752,13 +2769,14 @@ V bindGMIR(const Pair &p, const O &analysis, O &Location, StringRef Profile,
         inputs.size() > (WidePlan ? 16 : 4) ||
         old.nodes.size() > ProgramLimit || now.nodes.size() > ProgramLimit)
       return gap("effect profile");
-    A streams{program(old, s.ports, left, s.Mixed),
-              program(now, s.ports, right, s.Mixed)};
+    A Streams{
+        program(old, s.ports, left, s.Mixed, false, false, s.VolatilePrefix),
+        program(now, s.ports, right, s.Mixed, false, false, s.VolatilePrefix)};
     if (ReturnChoice) {
       // The final observation in each independently lowered program is
       // the return address. Pair its source pick with the target coin.
       for (unsigned Side : {0u, 1u}) {
-        auto &P = *streams[Side].getAsObject();
+        auto &P = *Streams[Side].getAsObject();
         const auto &PC = arr(array(P, "observations").back());
         auto Index = (Side ? now : old).nodes.size() - 1;
         P.getArray("insts")->push_back(
@@ -2769,45 +2787,54 @@ V bindGMIR(const Pair &p, const O &analysis, O &Location, StringRef Profile,
       y.push_back(PC);
       s.CoinWidths.push_back(64);
     }
-    auto binding = effectBinding(s.choice, streams, inputs, s.inputs, s.origins,
+    auto Binding = effectBinding(s.choice, Streams, inputs, s.inputs, s.origins,
                                  s.nodes, left, s.FixChoices);
-    if (!binding.getAsObject())
+    if (!Binding.getAsObject())
       return gap("unresolved effect");
     if (s.OrderedStores) {
-      auto &B = *binding.getAsObject();
+      auto &B = *Binding.getAsObject();
       B["storeFormat"] = "OrderedStores/v1";
+      if (s.VolatilePrefix) {
+        A Prefix;
+        for (unsigned I = 0; I < s.VolatilePrefix; ++I)
+          Prefix.push_back(O(old.mi(I)));
+        B["volatilePrefix"] = std::move(Prefix);
+        auto &Memory = *B.getObject("memory");
+        Memory["model"] = "volatile-prefix/v1";
+        Memory["prefixLength"] = s.VolatilePrefix;
+      }
       B["regions"] = A{};
-      return binding;
+      return Binding;
     }
     if (Frexp) {
       if (!s.FixChoices)
         return gap("unresolved frexp choices");
-      AttachFrexp(*binding.getAsObject());
+      AttachFrexp(*Binding.getAsObject());
     }
     if (s.Wave) {
-      AttachWave(*binding.getAsObject());
+      AttachWave(*Binding.getAsObject());
       if (!s.FixChoices)
-        return binding;
-      (*binding.getAsObject())["fixExtensions"] = "paired";
+        return Binding;
+      (*Binding.getAsObject())["fixExtensions"] = "paired";
     }
     // Different access requirements need separate memory programs, even
     // when the loaded values have the same width.
     // For a removed read, also check the continuation against the DAG.
-    const auto &Effects = array(obj(binding), "effects");
+    const auto &Effects = array(obj(Binding), "effects");
     bool SameWidth = s.Mixed && !s.RepeatedRead &&
                      arr(array(obj(Effects[0]), "loads")[0])[3] ==
                          arr(array(obj(Effects[1]), "loads")[0])[3];
-    if (binding.getAsObject()->get("separateReads") && NewLoads && !SameWidth) {
-      (*binding.getAsObject())["regions"] = A{};
-      return binding;
+    if (Binding.getAsObject()->get("separateReads") && NewLoads && !SameWidth) {
+      (*Binding.getAsObject())["regions"] = A{};
+      return Binding;
     }
     if (s.Workitem)
-      AttachWorkitem(*binding.getAsObject());
-    if (s.SignWitness && (obj(binding).getString("fixExtensions") == "zero" ||
-                          obj(binding).getString("fixChoices") == "freeze"))
-      (*binding.getAsObject())["fixExtensions"] = "sign";
+      AttachWorkitem(*Binding.getAsObject());
+    if (s.SignWitness && (obj(Binding).getString("fixExtensions") == "zero" ||
+                          obj(Binding).getString("fixChoices") == "freeze"))
+      (*Binding.getAsObject())["fixExtensions"] = "sign";
     if (s.LoadChoice && s.SignWitness)
-      (*binding.getAsObject())["loadFix"] = "sign";
+      (*Binding.getAsObject())["loadFix"] = "sign";
     if (s.Reads || s.FinalStore || s.FixChoices) {
       A Widths(s.inputs), Roots;
       for (auto &W : s.LoadedWidths)
@@ -2838,11 +2865,11 @@ V bindGMIR(const Pair &p, const O &analysis, O &Location, StringRef Profile,
                           A{"in", It->first, Widths[It->first]});
       }
       if (!Sites.empty())
-        (*binding.getAsObject())["sourceFreezes"] = std::move(Sites);
+        (*Binding.getAsObject())["sourceFreezes"] = std::move(Sites);
       Canonical Encoder{s.nodes};
       auto Dag = Encoder.dag(Widths, Roots, s.FrozenOperands, Witnesses);
       if (!Encoder.FreezeMasks.empty())
-        (*binding.getAsObject())["freezeMasks"] =
+        (*Binding.getAsObject())["freezeMasks"] =
             std::move(Encoder.FreezeMasks);
       // A read-modify-write can depend on both pairs of address words
       // plus the loaded value. Keep the poison case split bounded.
@@ -2850,7 +2877,7 @@ V bindGMIR(const Pair &p, const O &analysis, O &Location, StringRef Profile,
       // Returned extensions use planRule, which splits poison cases per
       // output. A target-only choice still splits on every input at once.
       if (s.Vector && ((s.FinalStore && !s.LoadChoice) ||
-                       obj(binding).getString("fixExtensions") == "return"))
+                       obj(Binding).getString("fixExtensions") == "return"))
         Limit = 16;
       if (s.PairedChoices)
         Limit = 32;
@@ -2872,11 +2899,11 @@ V bindGMIR(const Pair &p, const O &analysis, O &Location, StringRef Profile,
         NodeLimit = 256;
       if (Nodes.size() > NodeLimit || referencedInputs(obj(Dag)).size() > Limit)
         return gap(s.FixChoices ? "choice rule budget" : "memory rule budget");
-      (*binding.getAsObject())["dag"] = std::move(Dag);
+      (*Binding.getAsObject())["dag"] = std::move(Dag);
       if (s.FinalStore || s.Mixed || s.Vector || s.FixChoices || s.LoadChoice ||
           s.OneSidedRead) {
-        (*binding.getAsObject())["regions"] = A{};
-        return binding;
+        (*Binding.getAsObject())["regions"] = A{};
+        return Binding;
       }
     }
     auto records = projectRegions(old, now, analysis, s.origins, s.nodes, true);
@@ -2884,8 +2911,8 @@ V bindGMIR(const Pair &p, const O &analysis, O &Location, StringRef Profile,
     for (auto &v : records)
       if (obj(v).getObject("dag"))
         slices.push_back(std::move(v));
-    (*binding.getAsObject())["regions"] = std::move(slices);
-    return binding;
+    (*Binding.getAsObject())["regions"] = std::move(slices);
+    return Binding;
   }
   Canonical encoder{s.nodes};
   A roots;
