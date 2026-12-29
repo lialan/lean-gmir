@@ -1686,6 +1686,7 @@ struct Scalar {
         }
         if (LoadChoice && n.op == "G_ANYEXT")
           op = old && SignWitness ? "G_SEXT" : "G_ZEXT";
+        bool Convert = FPProgram && (isIntToFP(n.op) || isFPToInt(n.op));
         bool Cast = FPProgram && (n.op == "G_FPEXT" || n.op == "G_FPTRUNC");
         bool Truncate = n.op == "G_TRUNC" || (Cast && n.op == "G_FPTRUNC"),
              Extend = (Cast && n.op == "G_FPEXT") || n.op == "G_ZEXT" ||
@@ -1713,7 +1714,8 @@ struct Scalar {
         bool Bound = isFPBound(n.op);
         bool Canon = n.op == "G_FCANONICALIZE";
         bool FMA = FPProgram && n.op == "G_FMA";
-        if ((Cast || FMA) && (!FPType(d) || !preservesIEEE(f, w)))
+        bool Arithmetic = FPProgram && !fpArithmetic(n.op).empty();
+        if ((Cast || FMA || Arithmetic) && (!FPType(d) || !preservesIEEE(f, w)))
           return fail("requires typed IEEE operation with preserved denormals");
         if (Canon && FPProgram) {
           if (Count != 1 || !FPType(d) || !preservesIEEE(f, w))
@@ -1734,12 +1736,13 @@ struct Scalar {
           return fail("in-register width");
         if (!(compare || select || funnel || extract || shift || inreg ||
               Copy || Truncate || Extend || Median || Sign || CopySign ||
-              Scale || Bound || Canon || FMA || Div || BitCount || Reverse ||
-              n.op == "G_PTR_ADD" || binary.count(n.op)) ||
+              Scale || Bound || Canon || FMA || Arithmetic || Convert || Div ||
+              BitCount || Reverse || n.op == "G_PTR_ADD" ||
+              binary.count(n.op)) ||
             a.size() != (compare || select || funnel || extract || Median || FMA
                              ? 4
                          : Truncate || Extend || Copy || Sign || BitCount ||
-                                 Reverse || Canon
+                                 Reverse || Canon || Convert
                              ? 2
                              : 3) ||
             (compare && w != 1 &&
@@ -1757,6 +1760,18 @@ struct Scalar {
           if (!v.get("vreg"))
             return fail("source");
           unsigned r = num(v, "vreg");
+          if (Convert) {
+            unsigned FP = isIntToFP(n.op) ? d : r;
+            unsigned Int = isIntToFP(n.op) ? r : d;
+            if (!FPType(FP) || !preservesIEEE(f, width.at(FP)))
+              return fail(
+                  "requires typed IEEE conversion with preserved denormals");
+            if (!IntegerOperands.count(Int) || width.at(Int) > 64)
+              return fail("unsupported integer conversion operand");
+            if (BFloatRegisters.count(d) && width.at(Int) > 24 &&
+                num(mi, "flags"))
+              return fail("unsupported wide bfloat conversion flags");
+          }
           if (BitCount || Reverse) {
             if (!IntegerOperands.count(d) || !IntegerOperands.count(r))
               return fail("requires integer bit operands");
@@ -1779,7 +1794,7 @@ struct Scalar {
           if ((Cast || FMA) && (!FPType(r) || !preservesIEEE(f, width.at(r))))
             return fail(
                 "requires typed IEEE operation with preserved denormals");
-          if ((Canon && FPProgram) || FMA
+          if ((Canon && FPProgram) || FMA || Arithmetic
                   ? !FPType(r) ||
                         BFloatRegisters.count(d) != BFloatRegisters.count(r)
               : (Bound || Canon)
@@ -1796,10 +1811,10 @@ struct Scalar {
           if (!firstWidth)
             firstWidth = width[r];
           if (!values.count(r) ||
-              !(Truncate   ? width[r] > w
-                : Extend   ? width[r] < w
-                : BitCount ? true
-                : compare  ? width[r] == firstWidth
+              !(Truncate              ? width[r] > w
+                : Extend              ? width[r] < w
+                : BitCount || Convert ? true
+                : compare             ? width[r] == firstWidth
                 : select && k == 1
                     ? width[r] == 1 || (Count == 1 && MaskedFlags.count(r))
                 : Scale && k == 2                         ? width[r] > 0
@@ -2325,7 +2340,9 @@ V bindGMIR(const Pair &p, const O &analysis, O &Location, StringRef Profile,
              N.op == "G_ANYEXT" || N.op == "G_XOR" || N.op == "G_AND" ||
              N.op == "G_FMA" || N.op == "G_FNEG" || N.op == "G_FABS" ||
              N.op == "G_FPEXT" || N.op == "G_FPTRUNC" ||
-             N.op == "G_FCANONICALIZE";
+             N.op == "G_FCANONICALIZE" || isIntToFP(N.op) ||
+             !fpArithmetic(N.op).empty() || isFPToInt(N.op) ||
+             N.op == "G_SEXT" || N.op == "G_LSHR";
     });
   };
   auto HasCanon = [](const Graph &G) {
@@ -2334,7 +2351,8 @@ V bindGMIR(const Pair &p, const O &analysis, O &Location, StringRef Profile,
   };
   auto HasFP = [](const Graph &G) {
     return llvm::any_of(G.nodes, [](const Node &N) {
-      return N.op == "G_FPEXT" || N.op == "G_FPTRUNC" || N.op == "G_FMA";
+      return N.op == "G_FPEXT" || N.op == "G_FPTRUNC" || N.op == "G_FMA" ||
+             isIntToFP(N.op) || isFPToInt(N.op) || !fpArithmetic(N.op).empty();
     });
   };
   bool HasOperation = HasFP(old) || HasFP(now);

@@ -1,20 +1,24 @@
 """Check floating constants, conversion choices and all physical outputs."""
 import json
 from pathlib import Path
-import runpy
 import subprocess
 import sys
 
 gm = ".lake/build/bin/gmir"
-fixtures = runpy.run_path(str(Path(__file__).resolve().parents[2] / "tests/float_cases.py"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tests"))
+import convert_cases
+import float_cases
 # The undef operand is invalid MIR. Exercise all valid pairs here.
-base = fixtures["build"]()
+base = float_cases.build()
 _, folded, kept, _ = base["trip_in_branch"]
 cases = {}
 cases["branch_write"] = (), folded, kept.replace("i32 7", "i32 9"), "REFUTED"
 cases["branch_bfloat"] = (), folded.replace("f16", "bf16"), kept.replace("f16", "bf16"), "PROVED"
 cases["branch_untyped"] = (), folded.replace("f16", "s16"), kept.replace("f16", "s16"), "fp-format-unknown"
 cases.update((k, v) for k, v in base.items() if k != "undef_operand")
+conversions = convert_cases.build()
+assert cases.keys().isdisjoint(conversions)
+cases.update(conversions)
 
 
 def module(side):
@@ -28,7 +32,7 @@ def module(side):
             lines = ["bb.0:", *lines]
         text += "".join(("  " if line.startswith("bb.") else "    ") + line + "\n" for line in lines)
     path = Path(f"import-{side}.mir")
-    path.write_text(fixtures["declared"](text + "...\n"))
+    path.write_text(float_cases.declared(text + "...\n"))
     return path
 
 
@@ -53,10 +57,19 @@ if sys.argv[1] == "prove":
         assert row["direction"] == "new_refines_old"
         if name.startswith("import_quieted_"):
             ty = name.split("_")[-1]
-            bits = fixtures["boundary"](ty)
-            quiet = 1 << (fixtures["FRACTION"][ty] - 1)
+            bits = float_cases.boundary(ty)
+            quiet = 1 << (float_cases.FRACTION[ty] - 1)
             pairs = [[x, x | quiet if i == 14 else x] for i, x in enumerate(bits)]
             assert row["witness"] == [[], pairs], row
+    # Direct rounding to bfloat differs from rounding through binary32.
+    assert rows["twice_bf16"]["witness"] == [
+        [[32, [1048576, 0x1010001]]],
+        [["returns", "fallthrough", [0x4B81]], ["returns", "fallthrough", [0x4B80]]]]
+    assert [end[2] for end in rows["s_from_sat_f32_i8"]["witness"][1]] == [[0], [None]]
+    assert [end[2] for end in rows["trip_at_2_24_1"]["witness"][1]] == [[1 << 24], [(1 << 24) + 1]]
+    assert rows["site_and_masks"]["exit"] == "VGPR0,VGPR1"
+    assert "effects or flags" in rows["ui_flag"]["reason"]
+    assert "typed IEEE conversion" in rows["unused_s16"]["reason"]
     for name in ("trip_in_branch", "reverse_in_branch", "branch_bfloat", "branch_write"):
         assert rows[name]["profile"] == "amdgpu-fp-cfg/v1" and rows[name]["blocks"] == 3
         assert rows[name]["exit"] == "VGPR0,VGPR3"

@@ -133,6 +133,20 @@ theorem neutral_mod {op : FPArithOp} {f : FPFormat} (h : f ∈ FPFormat.all) {le
     simp only [FPFormat.neutral, Bool.not_true, Bool.not_false, Bool.true_and, Bool.false_and, beq_iff_eq,
       Bool.false_eq_true] at value <;> subst value <;> omega
 
+/-- Choose a neutral operation's result from the actual prefix state, before any later uses. -/
+theorem neutral_site (env : FPEnv) {op : FPArithOp} {f : FPFormat} (h : f ∈ FPFormat.all)
+    {left : Bool} {c : Nat} (value : f.neutral op left c = true) (x : Value f.width) :
+    ∃ n, let k := Value.val (BitVec.ofNat f.width c)
+         siteValue₂ f.width (arithRun env op f) (n % 2 ^ f.coins)
+           (if left then k else x) (if left then x else k) = x := by
+  cases x with
+  | poison => exact ⟨0, by cases left <;> rfl⟩
+  | val b =>
+    obtain ⟨n, lt, keep⟩ := neutral_keeps env h value b.isLt
+    refine ⟨n, ?_⟩
+    cases left <;> simp [siteValue₂, Nat.mod_eq_of_lt lt, neutral_mod h value] at keep ⊢ <;>
+      rw [keep, BitVec.ofNat_toNat, BitVec.setWidth_eq]
+
 /-! ## Steps -/
 
 /-- The value that the operation writes with the choice number `n`. -/

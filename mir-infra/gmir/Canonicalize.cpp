@@ -187,6 +187,38 @@ static std::map<unsigned, StringRef> literals(const A &Code) {
   return Values;
 }
 
+// Binary16 and bfloat16 share a width. The latter occupies the upper
+// half of binary32. Up to 24 bits, conversion to single is exact, so only
+// the final ties-to-even step rounds. Wider inputs need a direct FP site.
+static void emitConversion(raw_ostream &OS, const A &MI) {
+  auto [Op, Flags] = MI[3].getAsString()->split('!');
+  const auto &Arg = arr(arr(MI[4])[0]);
+  bool BFloat = MI.size() > 5 && MI[5] == "bf16";
+  StringRef Signed = Op.contains("SI") ? "true" : "false";
+  if (BFloat && isIntToFP(Op) && integer(Arg[1]) > 24) {
+    OS << ".int " << Signed << " " << Arg[1] << " .bfloat " << MI[2] << " "
+       << Arg[2];
+    return;
+  }
+  OS << ".base (.det ⟨" << MI[1] << "," << MI[2] << ", ";
+  OS << "let x := Expr.input (n:=" << Arg[1] << ") " << Arg[2] << "; ";
+  if (Flags == "nneg")
+    OS << ".requireBit (.cmp .sge x (.lit 0)) (";
+  if (isFPToInt(Op)) {
+    OS << (Op.ends_with("_SAT") ? ".fromFPSat " : ".fromFP ") << Signed;
+    OS << (BFloat ? " (.shl (.resize (n:=32) false x) (.lit 16#32))" : " x");
+  } else if (BFloat) {
+    OS << "let y : Expr 32 := .toFP " << Signed
+       << " x; .resize false (.lshr (.bin .add (.bin .add y (.lit 0x7fff#32)) "
+          "(.bin .and (.lshr y (.lit 16#32)) (.lit 1#32))) (.lit 16#32))";
+  } else {
+    OS << ".toFP " << Signed << " x";
+  }
+  if (Flags == "nneg")
+    OS << ")";
+  OS << "⟩)";
+}
+
 // Track the last choice reaching each output through unary operations.
 // This map only proposes witnesses. Lean executes the full instructions,
 // including earlier choices and all intermediate register writes.
@@ -200,12 +232,20 @@ static std::map<unsigned, unsigned> emitBlock(raw_ostream &OS, StringRef Name,
     const auto &Arg = arr(arr(MI[4])[0]);
     if (I)
       OS << ",\n";
-    if (isCast(MI) || MI[3] == "G_FCANONICALIZE") {
+    auto Op = MI[3].getAsString()->split('!').first;
+    if (isIntToFP(Op) || isFPToInt(Op)) {
+      emitConversion(OS, MI);
+      Sites.erase(Dst);
+    } else if (isCast(MI) || MI[3] == "G_FCANONICALIZE") {
       if (isCast(MI))
         emitCast(OS, MI);
       else
         OS << ".canon ." << formatName(MI, Width) << " " << Dst << " "
            << Arg[2];
+      Sites[Dst] = I;
+    } else if (!fpArithmetic(Op).empty()) {
+      OS << ".arith ." << fpArithmetic(Op) << " ." << formatName(MI, Width)
+         << " " << Dst << " " << Arg[2] << " " << arr(arr(MI[4])[1])[2];
       Sites[Dst] = I;
     } else if (MI[3] == "G_FMA") {
       OS << ".wide (.fma ." << formatName(MI, Width) << ") " << Dst;
@@ -255,6 +295,14 @@ void emitCanonicalization(raw_ostream &OS, const O &Binding, bool Negative) {
   auto After = emitBlock(OS, "after", New);
   const auto &Source = array(Old, "insts");
   const auto &Target = array(New, "insts");
+  bool FromInt = false, ToInt = false, Trunc = false;
+  for (const auto *Code : {&Source, &Target})
+    for (const auto &Step : *Code) {
+      auto Op = arr(Step)[3].getAsString()->split('!').first;
+      FromInt |= isIntToFP(Op);
+      ToInt |= isFPToInt(Op);
+      Trunc |= Op == "G_FPTRUNC";
+    }
   if (Negative) {
     // A signaling NaN distinguishes a raw copy from every quiet result.
     std::set<StringRef> Narrow;
@@ -265,7 +313,7 @@ void emitCanonicalization(raw_ostream &OS, const O &Binding, bool Negative) {
             arr(arr(MI[4])[0])[1] == 16)
           Narrow.insert(formatName(MI, 16));
       }
-    OS << "def regs : List (Nat × Nat × Nat) := [";
+    OS << "def entries : List (Nat × Nat × Nat) := [";
     for (auto [I, W] : llvm::enumerate(array(Binding, "widths"))) {
       if (I)
         OS << ",";
@@ -287,8 +335,27 @@ void emitCanonicalization(raw_ostream &OS, const O &Binding, bool Negative) {
         OS << ",";
       OS << (isCast(arr(Step)) ? Casts++ % 2 : 0);
     }
-    OS << R"(]]
-theorem programVerified : beforeP.Refuted afterP :=
+    OS << "]]\n";
+    if (FromInt || ToInt || Trunc) {
+      // Probe the first inexact integer for each precision, the neighbors
+      // of rounding midpoints and values outside the destination range.
+      OS << "def probes : List Nat := [";
+      if (FromInt)
+        OS << "0xffffffffffffffff, 257, 2049, 16777217, 9007199254740993, "
+              "0x1010001, 0x80000080, ";
+      if (ToInt)
+        OS << "0xbf800000, 0xbc00, 0x3c00, 0x43960000, 0x3fffffff, ";
+      if (Trunc)
+        OS << "0x3ff0020008000000, 0x3ff0100008000000, 0x3ff0000000000001, ";
+      OS << R"(1]
+def regs := (entries :: probes.map fun x => entries.map fun (w, r, _) =>
+    (w, r, if r = 1048576 then x % 2^w else 0)).find? (fun xs =>
+      beforeP.refutes afterP xs 1 targetCoins) |>.getD entries
+)";
+    } else {
+      OS << "def regs := entries\n";
+    }
+    OS << R"(theorem programVerified : beforeP.Refuted afterP :=
   FPProgram.refuted_of_refutes (z:=regs) (fuel:=1) (coins:=targetCoins) (by decide +kernel)
 #eval IO.println ("WITNESS " ++ (GMIR.witnessJson (regs,
   ((beforeP.at .none).traceEnd [[]] (entryRegs regs), (afterP.at .none).traceEnd targetCoins (entryRegs regs)))).compress)
@@ -301,7 +368,8 @@ theorem programVerified : beforeP.Refuted afterP :=
   };
   // A binary consumer may hide the correspondence from the output map.
   // Multiple old sites can use the same target choice after CSE.
-  for (StringRef Op : {"G_FPEXT", "G_FPTRUNC", "G_ANYEXT", "G_FMA"}) {
+  for (StringRef Op : {"G_FPEXT", "G_FPTRUNC", "G_ANYEXT", "G_FMA", "G_FADD",
+                       "G_FSUB", "G_FMUL", "G_FDIV"}) {
     SmallVector<unsigned> Sites;
     for (auto [I, Step] : llvm::enumerate(Target))
       if (arr(Step)[3] == Op)
@@ -348,6 +416,33 @@ theorem programVerified : beforeP.Refuted afterP :=
   std::map<unsigned, unsigned> Extensions;
   for (auto [I, Step] : llvm::enumerate(Source)) {
     const auto &MI = arr(Step);
+    auto Op = fpArithmetic(*MI[3].getAsString());
+    if (!Op.empty() && Coins[I] == "0") {
+      const auto &Args = arr(MI[4]);
+      unsigned W = integer(MI[1]);
+      for (unsigned K : {1u, 0u}) {
+        unsigned R = integer(arr(Args[K])[2]);
+        if (!Inputs.count(R))
+          continue;
+        // Lean checks neutrality and chooses a result using the actual
+        // value of the other operand, including all earlier choices.
+        OS << "  obtain ⟨n" << I << ",hKeep" << I
+           << "⟩ := neutral_site env (op:=." << Op << ") (f:=."
+           << formatName(MI, W) << ") (left:=" << (K ? "false" : "true")
+           << ") (c:=0x" << Inputs.at(R) << ") (by decide) (by decide) "
+           << "(((fpRun env (beforeA.take " << I << ") [";
+        llvm::interleaveComma(ArrayRef(Coins).take_front(I), OS);
+        OS << "] s).getD s) " << W << " " << arr(Args[1 - K])[2] << ")\n"
+           << "  simp [beforeA, fpRun, FPInst.step, ChoiceInst.run, Inst.exec, "
+              "Expr.traps, Regs.env, Regs.set, siteRegs, siteRegs₂, Expr.eval, "
+              "FPFormat.bfloat, FPFormat.half, FPFormat.single, "
+              "FPFormat.double] at hKeep"
+           << I << "\n";
+        Coins[I] = "n" + std::to_string(I);
+        Facts += ", hKeep" + std::to_string(I);
+        break;
+      }
+    }
     if (MI[3] == "G_FPEXT")
       Extensions[integer(MI[2])] = I;
     if (MI[3] != "G_FPTRUNC" || Coins[I] != "0")
@@ -396,12 +491,26 @@ theorem programVerified : beforeP.Refuted afterP :=
       OS << " | rfl";
   OS << R"(
   all_goals
-    simp [Expr.eval, FPBits.doubleNeg, Regs.env, siteRegs, Regs.set, FPFormat.bfloat, FPFormat.half, FPFormat.single, FPFormat.double)"
+    simp [Expr.eval, FPBits.doubleNeg, Regs.env, siteRegs, siteRegs₂, Regs.set, FPFormat.bfloat, FPFormat.half, FPFormat.single, FPFormat.double)"
      << Facts << R"(]
     try simp only [Op.eval, band, strict_assoc BitVec.and_assoc]
-    try simp (disch := decide +kernel) only [h16, h32, h64, k16, k32, k64]
-    try simp (disch := decide +kernel) only [resizeVal, siteValue, castRun_value]
-    exact Refines.refl _
+    first
+    | exact Refines.refl _
+    | exact refines_iff.mpr (.inl rfl)
+    | simp (disch := decide) only [convertExtended, convertZeroExtended]
+      exact Refines.refl _
+    | exact FPGuard.convert_nneg _
+    | exact FPConvert.saturateValue _ _
+    | apply mono1 (f:=resizeVal false) rfl
+      exact FPConvert.saturateValue _ _
+    | simp only [Refines]; decide +kernel
+)";
+  if (FromInt && ToInt && array(Binding, "widths").size() == 1)
+    OS << "    | cases s " << array(Binding, "widths")[0]
+       << " 1048576 <;> roundTrips\n";
+  OS << R"(    | try simp (disch := decide +kernel) only [h16, h32, h64, k16, k32, k64]
+      try simp (disch := decide +kernel) only [resizeVal, siteValue, castRun_value]
+      exact Refines.refl _
 )";
 }
 } // namespace mir

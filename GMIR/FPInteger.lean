@@ -228,17 +228,23 @@ theorem truncate_eq {v w : Nat} (s : Bool) (x : BitVec v) : truncateFP (w := w) 
     · unfold truncateFP.generic name; rfl
   · unfold truncateFP.generic name; rfl
 
-/-- 29C05: the saturating conversion refines the ordinary one. The converse is false. -/
-theorem saturate (e : Env) (s : Bool) {v w : Nat} (x : Expr v) :
-    Refines ((Expr.fromFP s x : Expr w).eval e) ((Expr.fromFPSat s x : Expr w).eval e) := by
-  simp only [Expr.eval]
-  cases x.eval e with
+/-- Apply saturation to a register value in a complete program, including poison. -/
+theorem saturateValue {v w : Nat} (s : Bool) (x : Value v) :
+    Refines (truncateFP (w := w) s x) (match x with
+      | .poison => .poison
+      | .val y => .val (saturatingInteger w s y)) := by
+  cases x with
   | poison => rw [truncateFP_poison]; trivial
   | val x =>
     rw [truncate_eq]
     cases h : integer w (name s) x with
     | none => trivial
     | some y => simp only [integer_saturating h]; exact .refl _
+
+/-- 29C05: the saturating conversion refines the ordinary one. The converse is false. -/
+theorem saturate (e : Env) (s : Bool) {v w : Nat} (x : Expr v) :
+    Refines ((Expr.fromFP s x : Expr w).eval e) ((Expr.fromFPSat s x : Expr w).eval e) := by
+  exact saturateValue s (x.eval e)
 
 /-! ## 29C06 and 29C07: an integer without rounding -/
 
@@ -414,17 +420,22 @@ theorem zext_le {w v : Nat} (x : BitVec w) (n : Nat) (h : 2 ^ w - 1 ≤ n) : (x.
 theorem signed_le {w n : Nat} (x : BitVec w) (h : x.toNat ≤ n) (sign : 2 * n < 2 ^ w) : x.toInt.natAbs ≤ n := by
   rw [BitVec.toInt_eq_toNat_of_lt (by omega)]; simpa using h
 
-theorem sext_le {w v n : Nat} (x : BitVec w) (le : w ≤ v) (h : 2 ^ (w - 1) ≤ n) : (x.signExtend v).toInt.natAbs ≤ n := by
-  rw [BitVec.toInt_signExtend_of_le le]
+theorem signed_width_le {w n : Nat} (x : BitVec w) (h : 2 ^ (w - 1) ≤ n) : x.toInt.natAbs ≤ n := by
   have a := BitVec.toInt_lt (x := x)
   have b := BitVec.le_toInt (x := x)
   have q : (2 : Int) ^ (w - 1) = ((2 ^ (w - 1) : Nat) : Int) := by simp
   omega
 
+theorem sext_le {w v n : Nat} (x : BitVec w) (le : w ≤ v) (h : 2 ^ (w - 1) ≤ n) : (x.signExtend v).toInt.natAbs ≤ n := by
+  rw [BitVec.toInt_signExtend_of_le le]
+  exact signed_width_le x h
+
 /-- The bound of one round trip, from the value or from a premise. -/
 macro "boundFact" : tactic => `(tactic| (
   try simp only [exactLimit_half, exactLimit_single, exactLimit_double]
   first
+  | exact Nat.le_trans (Nat.le_of_lt (BitVec.isLt _)) (by decide)
+  | exact signed_width_le _ (by decide)
   | exact and_le _ _ _ (by decide)
   | exact le_and _ _ _ (by decide)
   | exact lshr_le _ _ _ (by decide)

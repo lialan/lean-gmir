@@ -50,6 +50,24 @@ std::string policyTerm(const O &Dag);
 std::string closedRewriteTerm(const O &Dag);
 std::string fixedDivisionTerm(const O &Dag);
 StringRef countKind(StringRef Op);
+inline StringRef fpArithmetic(StringRef Op) {
+  if (Op == "G_FADD")
+    return "add";
+  if (Op == "G_FSUB")
+    return "sub";
+  if (Op == "G_FMUL")
+    return "mul";
+  if (Op == "G_FDIV")
+    return "div";
+  return {};
+}
+inline bool isIntToFP(StringRef Op) {
+  return Op == "G_SITOFP" || Op == "G_UITOFP";
+}
+inline bool isFPToInt(StringRef Op) {
+  return Op == "G_FPTOSI" || Op == "G_FPTOUI" || Op == "G_FPTOSI_SAT" ||
+         Op == "G_FPTOUI_SAT";
+}
 inline bool isFPBound(StringRef Op) {
   return Op == "G_FMINNUM" || Op == "G_FMAXNUM" || Op == "G_FMINNUM_IEEE" ||
          Op == "G_FMAXNUM_IEEE" || Op == "G_AMDGPU_FMED3";

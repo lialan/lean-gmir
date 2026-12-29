@@ -62,6 +62,20 @@ theorem convert_signed {v w : Nat} (x : BitVec v) (h : x.slt 0#v = false) :
     rw [BitVec.slt_zero_eq_msb] at h; exact h
   simp only [convert, ite_true, Bool.false_eq_true, ite_false, BitVec.toInt_eq_toNat_of_msb m]
 
+/-- A signed conversion refines unsigned conversion with the nonnegative promise. -/
+theorem convert_nneg {v w : Nat} (a : Value v) :
+    Refines (requireBit (compareVal .sge a (.val 0)) (convert false a)) (convert (w := w) true a) := by
+  cases a with
+  | poison => trivial
+  | val x =>
+    by_cases h : x.slt 0 = false
+    · rw [convert_signed x h]
+      simp [BitVec.slt] at h
+      simp [requireBit, compareVal, choose, BitVec.sle, h]
+      cases convert (w := w) false (.val x) <;> simp [Refines]
+    · simp [BitVec.slt] at h
+      simp [requireBit, compareVal, choose, Refines, BitVec.sle, Int.not_le.mpr h]
+
 open Lean Elab Tactic in
 /-- Split on the condition of one guard of the goal and decide the tests of constants in it, or on a selection if a guard depends on it. The goal must have a guard. -/
 elab "fpGuardSplit" : tactic => withMainContext do
