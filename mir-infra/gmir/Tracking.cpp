@@ -287,6 +287,9 @@ struct Rewrite {
       auto [LHS, RHS] = Line.split('=');
       require(!RHS.empty(), "expected assignment or ret");
       auto Opcode = RHS.ltrim().take_until(llvm::isSpace);
+      // A standalone value rewrite has no memory observation or address model.
+      if (Opcode == "G_LOAD" || Opcode == "G_STORE")
+        unsupportedRewrite(("unsupported rewrite effect " + Opcode).str());
       Frozen |= Opcode == "G_FREEZE";
       Part.InsertsElement |= Opcode == "G_INSERT_VECTOR_ELT";
       uses(RHS, Side, false);
@@ -1809,7 +1812,7 @@ static A lowerRewrite(const O &Function, const RewriteSide &Side,
         }
         NumericBounds.insert(*Defs.front().getAsString());
       }
-      if (HasImmediate) {
+      if (HasImmediate && Op != "G_IS_FPCLASS") {
         require(Operands.size() == (Op == "G_INSERT" ? 4 : 3) &&
                     obj(Operands.back()).getString("imm"),
                 "invalid immediate on " + Op);
@@ -1827,7 +1830,11 @@ static A lowerRewrite(const O &Function, const RewriteSide &Side,
                 "invalid floating predicate");
         unsigned Pred = num(obj(Operands[1]), "predicate");
         require(Pred < std::size(Names), "invalid floating predicate");
-        Code += (":" + Names[Pred]).str();
+        // scalarOp encodes a numeric program predicate. Decode.instruction
+        // requires a name and has no fast-math operand.
+        if (Flags)
+          unsupportedRewrite("unsupported floating comparison flags");
+        Code = (Op + ":" + Names[Pred]).str();
       }
       // A 16-bit float must name its format. In particular s16 cannot
       // distinguish IEEE half from bfloat16.
@@ -1854,10 +1861,11 @@ static A lowerRewrite(const O &Function, const RewriteSide &Side,
       if ((FP && !StringRef(Op).starts_with("G_FPTO") && Op != "G_FCMP") ||
           Op == "G_SITOFP" || Op == "G_UITOFP")
         CheckFormat(Side.Types.at(*Defs.front().getAsString()));
-      if (Op == "G_UBFX" || Op == "G_SBFX")
-        require(Args.size() == 3 && arr(Args[1])[0] == "lit" &&
-                    arr(Args[2])[0] == "lit",
-                "standalone bitfield requires constant bounds");
+      if (Op == "G_UBFX" || Op == "G_SBFX") {
+        require(Args.size() == 3, "invalid bitfield operands");
+        if (arr(Args[1])[0] != "lit" || arr(Args[2])[0] != "lit")
+          unsupportedRewrite("standalone bitfield requires constant bounds");
+      }
       Ref = appendScalar(Nodes, Code, Widths, Args);
       // Both sign operations preserve infinity. Keep this promise local
       // to the result, including when the same input has other uses.

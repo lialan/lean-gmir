@@ -973,6 +973,20 @@ ret %r, %c, %a
         row = self.cli("eval",self.path,"--inputs",data)
         self.assertEqual(row["outputs"],[["poison","00000000"]])
 
+    def test_fp_predicate_encoding(self):
+        self.path.write_text("""inputs %x:_(f32), %y:_(f32)
+%r:_(i1) = G_FCMP floatpred(ogt), %x, %y
+ret %r
+=>
+%r:_(i1) = G_FCMP floatpred(olt), %y, %x
+ret %r
+""")
+        nodes = self.cli("check", self.path)["dag"]["nodes"]
+        self.assertEqual([node[0] for node in nodes], ["G_FCMP:ogt", "G_FCMP:olt"])
+        for example, mask in [("normal-bits", 256), ("splat-class", 3)]:
+            nodes = self.cli("check", EX / f"{example}.mir")["dag"]["nodes"]
+            self.assertIn(f"G_IS_FPCLASS:{mask}", [node[0] for node in nodes])
+
     def test_invalid_operands(self):
         original = (EX/"unknown.mir").read_text()
         for statement, status, code in [("G_ABS %x, %y", "INVALID_INPUT", 2),
