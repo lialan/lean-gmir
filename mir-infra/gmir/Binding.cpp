@@ -380,6 +380,7 @@ struct Scalar {
       const auto *Ptr = o.getObject("pointer");
       if ((!choice || (FixChoices && PointerBits) || (FPProgram && Reads)) &&
           ((PointerBits && Ptr) ||
+           (AArch64 && StoreAddress && Ptr && l == "p0") ||
            (gpu && PtrWidth &&
             (l == "p1" || (FinalStore && !Reads && l == "p0") ||
              (StoreAddress && Ptr && (l == "p3" || l == "p5")) ||
@@ -1092,7 +1093,9 @@ struct Scalar {
         source.push_back(A{i, "store", v, ptr});
         continue;
       }
-      if (FinalStore && IsReturn) {
+      // AArch64 can return registers after the last store. In that case
+      // validate the full return sequence below.
+      if (FinalStore && IsReturn && (!AArch64 || writes.empty())) {
         if (!SawStore || !writes.empty() ||
             (end ? a.size() != 1 || obj(a[0]).getString("imm") != "0"
                  : n.op != ReturnOp || !a.empty()))
@@ -1156,7 +1159,7 @@ struct Scalar {
               Write.drop_front() == Reg->drop_front()) {
             ret += "," + Reg->str();
             results.push_back(
-                appendScalar(nodes, "G_ZEXT", A{64}, A{results.front()}));
+                appendScalar(nodes, "G_ZEXT", A{64}, A{results.back()}));
             continue;
           }
           // A single return operand may be a preserved input. Check every
@@ -1241,15 +1244,18 @@ struct Scalar {
       if (!w || values.count(d))
         return fail("bad definition");
       if (memory) {
+        bool PointerInput = AArch64 && StoreAddress && pointers.count(d) &&
+                            n.op == "COPY" && x.get("phys") &&
+                            StringRef(str(x, "phys")).starts_with("X");
         bool ComputeAddress = StoreAddress && FullIndexPointers.count(d) &&
                               (n.op == "G_CONSTANT" || n.op == "G_PTR_ADD" ||
                                n.op == "G_INTTOPTR");
         if ((merge && pointers.count(d) && w != 64) ||
             (FinalStore && pointers.count(d) && !pointers.at(d) && !merge &&
-             !ComputeAddress) ||
+             !ComputeAddress && !PointerInput) ||
             end || (ScalarBooleans.count(d) && n.op != "G_ICMP"))
           return fail("memory operands");
-        if (!merge && !ComputeAddress && pointers.count(d) &&
+        if (!merge && !ComputeAddress && !PointerInput && pointers.count(d) &&
             (n.op != "COPY" || !x.get("phys") ||
              !StringRef(str(x, "phys")).starts_with("VGPR")))
           return fail("pointer producer");
@@ -1257,7 +1263,7 @@ struct Scalar {
           if ((obj(a[k]).get("vreg") &&
                pointers.count(num(obj(a[k]), "vreg")) &&
                !(ComputeAddress && n.op == "G_PTR_ADD" && k == 1)) ||
-              (obj(a[k]).get("phys") && pointers.count(d) &&
+              (obj(a[k]).get("phys") && pointers.count(d) && !PointerInput &&
                pairReg(str(obj(a[k]), "phys")) != (w == 64)))
             return fail("pointer use");
       }
@@ -2503,11 +2509,11 @@ static V bindPrograms(const Pair &P, const O &Analysis, O &Location,
         s.Wave |= n.op == "G_INTRINSIC_CONVERGENT";
         if (isPlainLoad(n.op))
           ++(g == &old ? OldLoads : NewLoads);
-        s.memory |= n.op == "G_STORE";
       }
   for (auto *G : {&old, &now})
     for (unsigned I = 0; I < G->nodes.size(); ++I) {
       const auto &N = G->nodes[I];
+      s.memory |= (gpu || AArch64) && N.op == "G_STORE";
       s.choice |= N.op == "G_IMPLICIT_DEF" || N.op == "G_FREEZE";
       AnyExt |= N.op == "G_ANYEXT";
       s.Division |= isDivision(N.op) || isDivRem(N.op);
@@ -2554,7 +2560,7 @@ static V bindPrograms(const Pair &P, const O &Analysis, O &Location,
   const auto &OldLast = old.nodes[OldEnd - 1], &NewLast = now.nodes[NewEnd - 1];
   auto EndsWithStore = [](const Graph &G, unsigned End) {
     const auto &Op = G.nodes[End - 1].op;
-    if (Op != "SI_RETURN" && Op != "S_ENDPGM")
+    if (Op != "SI_RETURN" && Op != "S_ENDPGM" && Op != "RET_ReallyLR")
       return Op == "G_STORE";
     unsigned Prev = G.skipDebugValues(End - 1);
     return Prev && G.nodes[Prev - 1].op == "G_STORE";
@@ -2563,8 +2569,13 @@ static V bindPrograms(const Pair &P, const O &Analysis, O &Location,
     return gap("unsupported bank selection context");
   bool WaveExtensions = s.Wave && AnyExt && !s.choice;
   s.Reads = OldLoads || NewLoads;
-  s.FinalStore =
-      gpu && EndsWithStore(old, OldEnd) && EndsWithStore(now, NewEnd);
+  bool TerminalStores =
+      EndsWithStore(old, OldEnd) && EndsWithStore(now, NewEnd);
+  if (AArch64 && s.memory &&
+      (OldLast.op != "RET_ReallyLR" || NewLast.op != "RET_ReallyLR" || AnyExt ||
+       s.choice))
+    return gap("unsupported AArch64 store context");
+  s.FinalStore = gpu ? TerminalStores : s.memory;
   // Keep interleaved stores and trapping arithmetic in execution order.
   // The single-store proof may only move a total computation into its prefix.
   auto MultipleStores = [](const Graph &G) {
@@ -2585,7 +2596,8 @@ static V bindPrograms(const Pair &P, const O &Analysis, O &Location,
   }
   s.OrderedStores = s.FinalStore && !s.Reads && !s.choice && !AnyExt &&
                     !s.Workitem &&
-                    (s.Division || MultipleStores(old) || MultipleStores(now));
+                    (!TerminalStores || s.Division || MultipleStores(old) ||
+                     MultipleStores(now));
   if (s.FinalStore && s.Reads && AnyExt &&
       field(a, "module") == field(b, "module")) {
     auto Context = bindStoreContext(old, now);
@@ -2946,6 +2958,8 @@ static V bindPrograms(const Pair &P, const O &Analysis, O &Location,
   }
   if (AArch64 && !s.ReturnOp.empty() && OldLast.shape != NewLast.shape)
     return gap("different return operands");
+  if (AArch64 && s.memory && left == "memory" && !TerminalStores)
+    return gap("nonterminal store without register outputs");
   if (left != right || (!s.OrderedStores && x.size() != y.size()))
     return gap("return register");
   auto AttachFrexp = [&](O &Binding) {
@@ -3082,7 +3096,8 @@ static V bindPrograms(const Pair &P, const O &Analysis, O &Location,
       return gap("unresolved effect");
     if (s.OrderedStores) {
       auto &B = *Binding.getAsObject();
-      B["storeFormat"] = "OrderedStores/v1";
+      B["storeFormat"] =
+          left == "memory" ? "OrderedStores/v1" : "OrderedStores/v2";
       if (s.VolatilePrefix) {
         A Prefix;
         for (unsigned I = 0; I < s.VolatilePrefix; ++I)

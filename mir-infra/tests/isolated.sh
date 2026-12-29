@@ -8,7 +8,7 @@ target=${1:?fresh test directory}
 shift
 # Use the same suite list and the same checks for focused and full runs.
 suites="chain review translation file-diff store-address store-choice freeze select-freeze shared-pick shuffle bitcast ptrmask
-ptr-add debug-value aarch64-outputs aarch64-elements aarch64-icmp aarch64-conditions aarch64-select aarch64-extrema aarch64-unmerge orc scalable-insert insert-return bit-ops widen-min widen-sat merge-sign split-select fold-select trunc-shift float-import float-legalize float-compare float-predicates float-arith float-flags float-subtract float-negate float-round float-fused float-extrema float-modes float-conversion-modes float-joined float-extend float-pack float-padding float-vector float-sign canonicalize ldexp med3 regbank vcc scalar-carry scalar-bfe choice-flag wave-copy
+ptr-add debug-value aarch64-store aarch64-outputs aarch64-elements aarch64-icmp aarch64-conditions aarch64-select aarch64-extrema aarch64-unmerge orc scalable-insert insert-return bit-ops widen-min widen-sat merge-sign split-select fold-select trunc-shift float-import float-legalize float-compare float-predicates float-arith float-flags float-subtract float-negate float-round float-fused float-extrema float-modes float-conversion-modes float-joined float-extend float-pack float-padding float-vector float-sign canonicalize ldexp med3 regbank vcc scalar-carry scalar-bfe choice-flag wave-copy
 frexp build-vector store-context rewrite rewrite-batch rewrite-witness wordsym policies interleave
 register-bytes neon-transfer neon-shuffle neon-splat expectation expectation-blocks branch pull-request"
 if [ "$#" -eq 0 ]; then

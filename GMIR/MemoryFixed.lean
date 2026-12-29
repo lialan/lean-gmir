@@ -69,6 +69,82 @@ theorem finalMemory.repeatStore (e f : MemoryEffect) (rest : List MemoryInst)
       simp_all [MemoryEffect.level, MemoryState.allows, MemoryState.store]
     · rfl
 
+/-- Run through the actual terminator so dead temporaries are not observed. -/
+def fixedExit (j : Jump) (code : List MemoryInst) (s : Regs) (m : MemoryState) :=
+  j.close (runFixed code ⟨s, m⟩)
+
+theorem fixedExit.nil (j : Jump) (s : Regs) (m : MemoryState) :
+    fixedExit j [] s m = j.close (some ⟨s, m⟩) := rfl
+
+theorem fixedExit.det (j : Jump) (i : Inst) (rest : List MemoryInst) (s : Regs) (m : MemoryState) :
+    fixedExit j (.pure (.det i) :: rest) s m =
+      if i.e.traps s.env then .undef else fixedExit j rest (s.set i.w i.dst (i.e.eval s.env)) m := by
+  simp only [fixedExit, runFixed, MemoryInst.run, ChoiceInst.run, Inst.exec]
+  split <;> rfl
+
+theorem fixedExit.store (j : Jump) (e : MemoryEffect) (rest : List MemoryInst)
+    (s : Regs) (m : MemoryState) (h : e.kind = .store) :
+    fixedExit j (.access e :: rest) s m =
+      match e.cell s with
+      | none => .undef
+      | some a =>
+        if m.allows e.level e.place.view a e.size then
+          fixedExit j rest s (m.store e.place.store a e.size e.big (s e.w e.reg))
+        else .undef := by
+  simp only [fixedExit, runFixed, MemoryInst.run, MemoryEffect.run, h]
+  cases e.cell s with
+  | none => rfl
+  | some a =>
+    simp only
+    split <;> rfl
+
+/-- Shift counts can be legalized at a different width from their operands. -/
+theorem fixedExit.shiftLiteral {w v : Nat} (fn : BitVec w → Nat → BitVec w) (x : Value w) (y : BitVec v) :
+    shift fn x (.val y) =
+      match x with
+      | .poison => .poison
+      | .val a => if y.toNat < w then .val (fn a y.toNat) else .poison := by
+  cases x <;> rfl
+
+/-- Compare the joint exit, including every returned register, memory and undefined behavior. -/
+theorem MemoryProgram.refines_of_fixedExit {C : MemoryContract} {A B : List MemoryInst} {tag : String}
+    {obs : List (Nat × Nat)}
+    {ha : closedTerms ([(⟨A, .ret tag obs⟩ : MemoryBlock)].map MemoryBlock.term) = true}
+    {hb : closedTerms ([(⟨B, .ret tag obs⟩ : MemoryBlock)].map MemoryBlock.term) = true}
+    {ka : ([(⟨A, .ret tag obs⟩ : MemoryBlock)].all fun b => b.insts.all MemoryInst.ok) = true}
+    {kb : ([(⟨B, .ret tag obs⟩ : MemoryBlock)].all fun b => b.insts.all MemoryInst.ok) = true}
+    (fa : A.all MemoryInst.fixed = true) (fb : B.all MemoryInst.fixed = true)
+    (eq : ∀ s m, fixedExit (.ret tag obs) A s m = fixedExit (.ret tag obs) B s m) :
+    (⟨[⟨A, .ret tag obs⟩], ha, ka⟩ : MemoryProgram).Refines C ⟨[⟨B, .ret tag obs⟩], hb, kb⟩ := by
+  let old : MemoryProgram := ⟨[⟨A, .ret tag obs⟩], ha, ka⟩
+  let new : MemoryProgram := ⟨[⟨B, .ret tag obs⟩], hb, kb⟩
+  refine TargetSim.behaviorRefines (Ms := old.machine) (Mt := new.machine) (R := MemoryObsRefines C)
+    (is := MemoryProgram.init) (it := MemoryProgram.init) (A := fun z => C.Entry z.2)
+    { V := fun c c' => c = c' ∧ c.pc = 0, rank := fun _ _ => 0, log := fun _ => rfl, answer := ?_ }
+    fun _ _ => ⟨rfl, rfl⟩
+  rintro ⟨pc, w⟩ c' ⟨rfl, z⟩
+  obtain rfl : pc = 0 := z
+  have step : old.StepTo ⟨0, w⟩ ((Jump.ret tag obs).close (runFixed A w)) :=
+    .inr ⟨_, _, rfl, (runFixed_spec fa w _).2 rfl, rfl⟩
+  cases a : runFixed A w with
+  | none =>
+    rw [a] at step
+    exact .inl ⟨_, ⟨0, .refl _⟩, step, rfl⟩
+  | some x =>
+    rw [a] at step
+    have key : ∀ r, new.StepTo ⟨0, w⟩ r → r = (Jump.ret tag obs).close (some x) := by
+      rintro r (⟨g, _⟩ | ⟨b, m, g, run, rfl⟩)
+      · cases g
+      cases g
+      have same := eq w.regs w.mem
+      unfold fixedExit at same
+      rw [(runFixed_spec fb w m).1 run, ← same, a]
+    refine .inr ⟨fun st => ?_, fun o st => ?_, fun t st => ?_⟩
+    · cases key _ st
+    · cases key _ st
+      exact ⟨_, ⟨_, ⟨0, .refl _⟩, step, rfl⟩, MemoryObsRefines.refl _ _⟩
+    · cases key _ st
+
 /-- Equality includes both failure and all final bytes, for every initial
     register file and memory. No register is returned by either program. -/
 theorem MemoryProgram.refines_of_finalMemory {C : MemoryContract} {A B : List MemoryInst} {tag : String}
@@ -79,39 +155,11 @@ theorem MemoryProgram.refines_of_finalMemory {C : MemoryContract} {A B : List Me
     (fa : A.all MemoryInst.fixed = true) (fb : B.all MemoryInst.fixed = true)
     (eq : ∀ s m, finalMemory A s m = finalMemory B s m) :
     (⟨[⟨A, .ret tag []⟩], ha, ka⟩ : MemoryProgram).Refines C ⟨[⟨B, .ret tag []⟩], hb, kb⟩ := by
-  let old : MemoryProgram := ⟨[⟨A, .ret tag []⟩], ha, ka⟩
-  let new : MemoryProgram := ⟨[⟨B, .ret tag []⟩], hb, kb⟩
-  refine TargetSim.behaviorRefines (Ms := old.machine) (Mt := new.machine) (R := MemoryObsRefines C)
-    (is := MemoryProgram.init) (it := MemoryProgram.init) (A := fun z => C.Entry z.2)
-    { V := fun c c' => c = c' ∧ c.pc = 0, rank := fun _ _ => 0, log := fun _ => rfl, answer := ?_ }
-    fun _ _ => ⟨rfl, rfl⟩
-  rintro ⟨pc, w⟩ c' ⟨rfl, z⟩
-  obtain rfl : pc = 0 := z
-  have step : old.StepTo ⟨0, w⟩ ((Jump.ret tag []).close (runFixed A w)) :=
-    .inr ⟨_, _, rfl, (runFixed_spec fa w _).2 rfl, rfl⟩
-  cases a : runFixed A w with
-  | none =>
-    rw [a] at step
-    exact .inl ⟨_, ⟨0, .refl _⟩, step, rfl⟩
-  | some x =>
-    rw [a] at step
-    have key : ∀ r, new.StepTo ⟨0, w⟩ r → r = .done ⟨⟨tag, []⟩, x.mem⟩ := by
-      rintro r (⟨g, _⟩ | ⟨b, m, g, run, rfl⟩)
-      · cases g
-      cases g
-      have h := eq w.regs w.mem
-      unfold finalMemory at h
-      rw [a, ← (runFixed_spec fb w m).1 run] at h
-      cases m with
-      | none => contradiction
-      | some y =>
-        have e : x.mem = y.mem := Option.some.inj h
-        rw [e]
-        rfl
-    refine .inr ⟨fun st => ?_, fun o st => ?_, fun t st => ?_⟩
-    · cases key _ st
-    · cases key _ st
-      exact ⟨_, ⟨_, ⟨0, .refl _⟩, step, rfl⟩, MemoryObsRefines.refl _ _⟩
-    · cases key _ st
+  refine MemoryProgram.refines_of_fixedExit fa fb fun s m => ?_
+  have h := eq s m
+  unfold fixedExit
+  unfold finalMemory at h
+  cases a : runFixed A ⟨s, m⟩ <;> cases b : runFixed B ⟨s, m⟩ <;>
+    simp [a, b] at h <;> simp [Jump.close, Jump.exec, h]
 
 end GMIR

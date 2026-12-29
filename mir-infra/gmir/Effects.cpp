@@ -940,6 +940,16 @@ theorem allows : mid.Refines contract beforeP :=
 )";
 }
 
+static void emitObserved(raw_ostream &S) {
+  S << R"(def observed (p : MemoryProgram) : List (Option Nat) :=
+  match p.follow witness.coins (MemoryProgram.init (witness.entry contract)) with
+  | .done o => o.seen.values.map fun v => match v.value with
+    | .val bits => some bits.toNat
+    | .poison => none
+  | _ => []
+)";
+}
+
 static void emitProbes(raw_ostream &S) {
   S << R"(def byteAt (p : MemoryProgram) (k : Nat × Nat) : Option Nat :=
   match p.follow witness.coins (MemoryProgram.init (witness.entry contract)) with
@@ -1331,13 +1341,8 @@ theorem programVerified : ¬beforeP.Refines contract afterP :=
   )" << (Through ? "MemoryProgram.not_refines_through allows (" : "")
       << "MemoryProgram.not_refines_of_refutes (w:=witness) (by decide +kernel)"
       << (Through ? ")" : "") << R"(
-def observed (p : MemoryProgram) : List (Option Nat) :=
-  match p.follow witness.coins (MemoryProgram.init (witness.entry contract)) with
-  | .done o => o.seen.values.map fun v => match v.value with
-    | .val bits => some bits.toNat
-    | .poison => none
-  | _ => []
 )";
+    emitObserved(S);
     if (Mixed)
       emitProbes(S);
     S << R"(#eval IO.println ("WITNESS " ++ (GMIR.witnessJson ((witness.regs, witness.rows, witness.cells)"
@@ -1437,6 +1442,9 @@ static void emitWrite(raw_ostream &S, StringRef Name, const A &Store) {
 // Preserve the exact positions of all stores. In particular a division
 // between two writes can still trap, and the two pointers can alias.
 static void emitOrderedStores(raw_ostream &S, const O &Binding, bool Negative) {
+  bool Returns = Binding.getString("storeFormat") == "OrderedStores/v2";
+  if (Returns)
+    emitObservations(S, obj(array(Binding, "effects")[0]));
   std::string Definitions;
   for (unsigned Side : {0u, 1u}) {
     auto &P = obj(array(Binding, "effects")[Side]);
@@ -1460,11 +1468,29 @@ static void emitOrderedStores(raw_ostream &S, const O &Binding, bool Negative) {
     }
     S << "def " << Name << "Code : List MemoryInst := " << Body << "[]\n"
       << "def " << Name << "P : MemoryProgram := ⟨[⟨" << Name << "Code, .ret \""
-      << str(P, "terminal")
-      << "\" []⟩], by decide +kernel, by decide +kernel⟩\n";
+      << str(P, "terminal") << "\" " << (Returns ? "obs" : "[]")
+      << "⟩], by decide +kernel, by decide +kernel⟩\n";
   }
   if (Negative)
     return;
+  if (Returns) {
+    S << "def exitTerm := Jump.ret \""
+      << str(obj(array(Binding, "effects")[0]), "terminal") << R"(" obs
+def contract : MemoryContract := ⟨[]⟩
+theorem verified (s : Regs) (m : MemoryState) :
+    fixedExit exitTerm beforeCode s m = fixedExit exitTerm afterCode s m := by
+  simp (config := {maxSteps := 500000}) [beforeCode, afterCode)"
+      << Definitions
+      << R"(, fixedExit.nil, fixedExit.det, fixedExit.store, fixedExit.shiftLiteral,
+    MemoryEffect.spaceCell, MemoryEffect.level, MemoryEffect.vector, MemoryEffect.laneInsts,
+    MemoryEffect.lane, MemoryEffect.rangeInsts, MemoryEffect.range, List.range_succ,
+    Regs.set, Regs.env, Expr.traps, Expr.eval, exitTerm, Jump.close, Jump.exec, obs] <;> rfl
+theorem programVerified : beforeP.Refines contract afterP :=
+  MemoryProgram.refines_of_fixedExit (A:=beforeCode) (B:=afterCode)
+    (by decide +kernel) (by decide +kernel) verified
+)";
+    return;
+  }
   S << R"(def contract : MemoryContract := ⟨[]⟩
 theorem verified (s : Regs) (m : MemoryState) :
     finalMemory beforeCode s m = finalMemory afterCode s m := by
@@ -1609,7 +1635,9 @@ static void emitStorePrograms(raw_ostream &S, const O &B) {
 static void emitStoreWitness(raw_ostream &S, const O &Binding) {
   // Flat pointers assembled from two input words need a zero high half.
   const auto &Space = array(object(Binding, "memory"), "spaces")[0];
-  bool Flat = Space == 0;
+  bool Flat =
+      Space == 0 &&
+      obj(array(Binding, "effects")[0]).getString("terminal") != "RET_ReallyLR";
   unsigned Storage = Space == 3 || Space == 5 ? integer(Space) : 0;
   bool Reads = obj(array(Binding, "effects")[0]).get("loads");
   S << "def contract : MemoryContract := ⟨[]⟩\ndef witness : MemoryWitness := "
@@ -1656,6 +1684,13 @@ theorem programVerified : ¬beforeP.Refines contract afterP :=
   MemoryProgram.not_refines_of_refutes (w:=witness) (by decide +kernel)
 )";
   emitProbes(S);
+  if (Binding.getString("storeFormat") == "OrderedStores/v2") {
+    emitObserved(S);
+    S << R"(#eval IO.println ("WITNESS " ++ (GMIR.witnessJson ((witness.regs, probed),
+  (observed beforeP, observed afterP))).compress)
+)";
+    return;
+  }
   S << R"(#eval IO.println ("WITNESS " ++ (GMIR.witnessJson ()"
     << (Reads ? "(witness.regs, witness.rows, witness.cells)" : "witness.regs")
     << (TargetChoice ? ", witness.coins" : "") << R"(, probed)).compress)
@@ -1801,7 +1836,10 @@ V effectBinding(bool choice, A &streams, const A &inputs, const A &widths,
 std::string effectSource(const O &b, bool negative, const A *Inputs) {
   bool memory = str(b, "kind") == "Memory";
   bool Context = b.getArray("commonPrefix");
-  bool FinalStore = memory && (Context || str(b, "exit") == "memory");
+  bool Ordered = b.getString("storeFormat") == "OrderedStores/v1" ||
+                 b.getString("storeFormat") == "OrderedStores/v2";
+  bool FinalStore =
+      memory && (Context || Ordered || str(b, "exit") == "memory");
   bool Reads =
       memory && !FinalStore && (b.getObject("dag") || b.get("separateReads"));
   bool Fixed = b.get("fixExtensions") || b.get("fixChoices");
@@ -1856,7 +1894,7 @@ std::string effectSource(const O &b, bool negative, const A *Inputs) {
   } else if (memory) {
     if (FinalStore && negative && hasAnyExt(obj(array(b, "effects")[0])))
       return {};
-    if (b.getString("storeFormat") == "OrderedStores/v1")
+    if (Ordered)
       emitOrderedStores(s, b, negative);
     else if (FinalStore)
       emitFinalStore(s, b, negative);
