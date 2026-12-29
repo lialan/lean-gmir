@@ -933,12 +933,28 @@ def firstFailure (a : Assignment) : Nat :=
   (List.range rewrite.outputs.length).findIdx (failsAt a)
 )";
     }
+    // Standalone rewrites can lose definedness even when every bit-vector
+    // input agrees. Preserve the facts on the poison value during replay.
+    bool Standalone = Binding.getArray("inputs") && !Probes && !Inputs.empty();
+    std::optional<unsigned> Poison;
     if (Witness) {
-      // Only decimal naturals enter the regenerated proof. The kernel checks
-      // the precondition and actual observation again without sample search.
       require(Witness->size() == Inputs.size(), "wrong witness arity");
       s << "def nativeWitnessInputs : List Nat := [";
       for (auto [I, Value] : llvm::enumerate(*Witness)) {
+        if (auto *Entry = Value.getAsArray()) {
+          require(Standalone && !Poison && Entry->size() == 3 &&
+                      (*Entry)[0] == "poison" && (*Entry)[2].getAsString(),
+                  "invalid poison witness");
+          // sample reconstructs exact facts from the one mask. The full
+          // certificate comparison also checks the regenerated zero mask.
+          auto Ones = *(*Entry)[2].getAsString();
+          require(Ones.size() == (integer(Inputs[I]) + 3) / 4 &&
+                      llvm::all_of(Ones, [](char C) { return isHexDigit(C); }),
+                  "invalid witness mask");
+          Poison = I;
+          s << (I ? ",0x" : "0x") << Ones;
+          continue;
+        }
         auto Digits =
             Value.getAsString() ? Value.getAsString()->str() : bytes(Value);
         require(!Digits.empty() && Digits.size() <= 78 &&
@@ -953,11 +969,13 @@ def firstFailure (a : Assignment) : Nat :=
       // Include the least and greatest assignments allowed by the known bits.
       // The guard is still checked on every candidate, including combined
       // facts.
+      bool Masks = false;
       if (Guarded) {
         std::map<unsigned, std::pair<std::string, std::string>> Bounds;
         auto *Rest = &array(Dag, "guard");
         while (Rest) {
           auto &Atom = (*Rest)[0] == "and" ? arr((*Rest)[1]) : *Rest;
+          Masks |= Atom[0] == "masks";
           if (Atom[0] == "knownbits") {
             auto W = integer(Atom[1]);
             APInt Zero(W, *Atom[3].getAsString(), 16);
@@ -1017,9 +1035,9 @@ def firstFailure (a : Assignment) : Nat :=
         if (!llvm::is_contained(Samples, Input))
           Samples.push_back(Input);
       }
-      // A zero shift can make the expanded funnel poison, while equal
-      // operands hide a swap. Change one input with all other Inputs nonzero.
-      if (llvm::any_of(array(Dag, "nodes"), [](const V &Node) {
+      // Clear one input at a time. This can satisfy a mask guard while
+      // exposing overlap elsewhere, or make an expanded funnel shift poison.
+      if (Masks || llvm::any_of(array(Dag, "nodes"), [](const V &Node) {
             return arr(Node)[0] == "G_FSHL" || arr(Node)[0] == "G_FSHR";
           })) {
         for (unsigned I : referencedInputs(Dag)) {
@@ -1071,6 +1089,29 @@ def witness : Assignment :=
   | none => sample nativeWitnessInputs
 def laneInputs := rewrite.inputs.zipIdx.map fun (w,i) => bitsOf (witness.env.read w i)
 )";
+    } else if (Standalone && (!Witness || Poison)) {
+      s << R"(def poisonAt (xs : List Nat) (i : Nat) : Assignment := fun w j =>
+  let b := sample xs w j
+  if i == j then ⟨.poison, b.facts, ⟨b.sound.1, trivial⟩⟩ else b
+)";
+      if (Poison) {
+        s << "def witness := poisonAt nativeWitnessInputs " << *Poison << "\n";
+      } else {
+        s << R"(def witness : Assignment := Id.run do
+  if !nativeWitnessInputs.isEmpty then return sample nativeWitnessInputs
+  for i in List.range rewrite.inputs.length do
+    let a := poisonAt samples.head! i
+    if rewrite.guard.holds a.env && (rewrite.observations a).any fun (x,y) => x.isSome && x != y then
+      return a
+  return sample []
+)";
+      }
+      s << R"(def witnessInputs := rewrite.inputs.zipIdx.map fun (w,i) =>
+  let b := witness w i
+  match b.value with
+  | .val x => Lean.toJson x.toNat
+  | .poison => Lean.toJson ["poison", b.facts.zero.toHex, b.facts.one.toHex]
+)";
     } else {
       s << "def witness := sample nativeWitnessInputs\n";
     }
@@ -1089,7 +1130,9 @@ def laneInputs := rewrite.inputs.zipIdx.map fun (w,i) => bitsOf (witness.env.rea
       << (Many || Probes ? "failingSlot" : "0") << " (by decide) (by decide) "
       << (Scale ? "(by decide +kernel)" : "(by decide)") << R"(
 #eval IO.println ("WITNESS " ++ (GMIR.witnessJson ()"
-      << (Vector ? "laneInputs" : "nativeWitnessInputs")
+      << (Vector                               ? "laneInputs"
+          : Standalone && (!Witness || Poison) ? "witnessInputs"
+                                               : "nativeWitnessInputs")
       << R"(, rewrite.observations witness)).compress)
 )";
     if (Binding.getArray("inputs"))
