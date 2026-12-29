@@ -788,9 +788,54 @@ Run capture(const Options &o, const O &req) {
               "expected an explicit return or terminal physical copy");
       return *obj(Ops[0]).getString("phys");
     };
-    for (const auto &Pair : result.pairs)
-      require(Exit(Pair.old) == Exit(Pair.now),
-              "expected matching explicit returns or terminal writes");
+    for (const auto &Pair : result.pairs) {
+      const auto &Old = object(obj(Pair.old), "facts");
+      const auto &New = object(obj(Pair.now), "facts");
+      if (array(Old, "blocks").size() == 1) {
+        require(Exit(Pair.old) == Exit(Pair.now),
+                "expected matching explicit returns or terminal writes");
+        continue;
+      }
+      // A complete block list must preserve CFG edges and live-ins.
+      // Reject partial checks ending before an explicit exit or branch.
+      require(field(Old, "blocks") == field(New, "blocks"),
+              "expected matching block lists and live-ins");
+      auto CheckBlocks = [](const O &Facts) {
+        std::map<unsigned, const O *> Last;
+        std::map<unsigned, std::multiset<unsigned>> Targets;
+        std::vector<std::pair<unsigned, StringRef>> Writes;
+        for (const auto &Item : array(Facts, "mi")) {
+          const auto &MI = obj(Item);
+          unsigned BB = num(MI, "bb");
+          Last[BB] = &MI;
+          for (const auto &Operand : array(MI, "operands")) {
+            const auto &Op = obj(Operand);
+            if (flag(MI, "branch") && Op.getInteger("block"))
+              Targets[BB].insert(num(Op, "block"));
+            if (auto Reg = Op.getString("phys"); Reg && flag(Op, "def"))
+              Writes.emplace_back(BB, *Reg);
+          }
+        }
+        for (const auto &Block : array(Facts, "blocks")) {
+          unsigned BB = num(obj(Block), "bb");
+          const auto *MI = Last[BB];
+          const auto &Successors = array(obj(Block), "succ");
+          require(MI && (Successors.empty()
+                             ? flag(*MI, "return")
+                             : flag(*MI, "branch") && flag(*MI, "barrier")),
+                  "expected explicit block terminator");
+          // A successors directive can survive a missing conditional jump.
+          auto &Edges = Targets[BB];
+          for (const auto &Dest : Successors)
+            require(Edges.erase(integer(Dest)) == 1,
+                    "expected one explicit branch per successor");
+          require(Edges.empty(), "unexpected branch target");
+        }
+        return Writes;
+      };
+      require(CheckBlocks(Old) == CheckBlocks(New),
+              "expected matching physical writes in each block");
+    }
   }
   if (!Completed.empty()) {
     for (const auto &P : result.pairs)

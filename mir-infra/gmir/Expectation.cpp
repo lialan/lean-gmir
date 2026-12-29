@@ -45,6 +45,7 @@ static A expectedBody(StringRef Name, const A &Lines, const Strings &Prefixes) {
   std::map<std::string, unsigned> Registers;
   std::string Live;
   bool Label = false, Anchor = false, Instructions = false;
+  bool WholeBody = false;
   for (const V &Value : Lines) {
     StringRef Line = Value.getAsString()->trim();
     if (Line.empty())
@@ -54,6 +55,9 @@ static A expectedBody(StringRef Name, const A &Lines, const Strings &Prefixes) {
         require(Line.starts_with("body:") && Line.drop_front(5).trim() == "|",
                 "expected literal MIR body");
         Body.push_back(Value);
+      } else if (WholeBody) {
+        // All blocks come from the checks, including the entry header.
+        continue;
       } else if (Body.size() == 1) {
         auto Block = Line;
         unsigned Number;
@@ -100,15 +104,18 @@ static A expectedBody(StringRef Name, const A &Lines, const Strings &Prefixes) {
         continue;
     }
     if (Line.consume_front("-LABEL:")) {
-      require(!Label && Body.size() == 2 &&
+      require(!Label && (Body.size() == 1 || Body.size() == 2) &&
                   Line.trim() == ("name: " + Name).str(),
               "mismatched function label");
+      WholeBody = Body.size() == 1;
       Label = true;
       continue;
     }
     if (Line.consume_front(":")) {
       require(Label && !Anchor && (Live.empty() || Line.trim() == Live),
               "expected an exact live-in anchor");
+      if (WholeBody)
+        require(Line.trim().starts_with("bb."), "expected a block anchor");
       Anchor = true;
       if (!Live.empty()) {
         Body.push_back("    " + Live + "\n");
@@ -123,6 +130,17 @@ static A expectedBody(StringRef Name, const A &Lines, const Strings &Prefixes) {
     Line = Line.trim();
     if (Line == "{{  $}}")
       continue;
+    if (WholeBody && Line.starts_with("bb.")) {
+      require(Line.ends_with(":") && !Line.contains(';'),
+              "expected a literal block header");
+      Body.push_back("  " + Line.str() + "\n");
+      continue;
+    }
+    if (WholeBody &&
+        (Line.starts_with("successors:") || Line.starts_with("liveins:"))) {
+      Body.push_back("    " + expandRegisters(Line, Registers) + "\n");
+      continue;
+    }
     require(!Line.empty() && !Line.starts_with("bb.") &&
                 !Line.starts_with("successors:") &&
                 !Line.starts_with("liveins:"),
