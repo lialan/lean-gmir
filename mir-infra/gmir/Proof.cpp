@@ -654,6 +654,9 @@ void emitValid(raw_ostream &S, const O &Dag, unsigned CoinCount) {
     uaddOverflow_zero, saddOverflow_zero, smulOverflow_zero, saddOverflow_comm,
     BitVec.ofBool, BitVec.sub_eq_add_neg, BitVec.add_assoc] at hg ⊢
 )";
+  // Normalize swapped equality tests before grind expands their operands.
+  if (Compare)
+    S << "  all_goals try simp only [eq_comm] <;> done\n";
   // A complemented branch guard can reverse both order and strictness.
   if (Compare && BooleanXor)
     S << R"(  all_goals try

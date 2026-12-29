@@ -1818,6 +1818,10 @@ struct Scalar {
         bool FPCompare = FPProgram && n.op == "G_FCMP";
         bool ClassTest = FPProgram && n.op == "G_IS_FPCLASS";
         bool FPTest = FPCompare || ClassTest;
+        // AArch64 scalar comparisons produce zero or one. A true vector
+        // element would need an all-ones mask instead.
+        bool ScalarWordComparison =
+            AArch64 && Count == 1 && w == 32 && IntegerOperands.count(d);
         bool Compare = n.op == "G_ICMP" || FPCompare,
              Select = n.op == "G_SELECT", Copy = n.op == "COPY" || ReadAny;
         bool shift = shifts.count(n.op),
@@ -1886,7 +1890,8 @@ struct Scalar {
                              ? 2
                              : 3) ||
             (n.op == "G_ICMP" && w != 1 &&
-             ((!ScalarBooleans.count(d) && !IsScalarWord(d)) ||
+             ((!ScalarWordComparison && !ScalarBooleans.count(d) &&
+               !IsScalarWord(d)) ||
               num(mi, "flags"))))
           return fail("unsupported " + n.op);
         if (Count > 1 && (extract || Median || isAssertion(n.op) ||
@@ -1900,6 +1905,9 @@ struct Scalar {
           if (!Operand.get("vreg"))
             return fail("source");
           unsigned Reg = num(Operand, "vreg");
+          if (n.op == "G_ICMP" && ScalarWordComparison &&
+              !IntegerOperands.count(Reg))
+            return fail("requires integer comparison operands");
           if (FPTest &&
               ((w != 1 && (w != 32 || BFloatRegisters.count(Reg))) ||
                !IntegerOperands.count(d) ||
@@ -2036,7 +2044,7 @@ struct Scalar {
               start >= w || count > w - start)
             return fail("bitfield range");
         }
-        // SI uses ZeroOrOneBooleanContent for both scalars and vectors.
+        // SI and AArch64 scalar comparisons represent true as one.
         if ((Compare || ClassTest) && w == 32) {
           for (auto &Lane : Arguments)
             Lane = A{appendScalar(nodes, op, A{1}, Lane)};
