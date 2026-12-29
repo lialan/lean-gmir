@@ -2,11 +2,85 @@
 #include "Diagnostic.h"
 #include "Projection.h"
 #include "Report.h"
+#include "llvm/ADT/APInt.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/Support/FileSystem.h"
 #include <cstdlib>
 namespace mir {
+
+// Format the checked assignment for gmir eval. A bare hex value carries
+// no known bits, whereas sample gives guarded inputs exact facts.
+static O counterexample(const O &Binding, const A &Witness, unsigned Slot) {
+  const auto &Dag = object(Binding, "dag");
+  const auto &Widths = array(Dag, "inputs");
+  const auto &Values = arr(Witness[0]);
+  const auto *Layout = Binding.getObject("layout");
+  unsigned Factor = Layout ? Layout->getInteger("scalable").value_or(0) : 0;
+  bool Guarded = array(Dag, "guard")[0] != "true";
+  auto Bits = [](const V &Value, unsigned W) {
+    auto Digits =
+        Value.getAsString() ? Value.getAsString()->str() : bytes(Value);
+    APInt N;
+    require(!StringRef(Digits).getAsInteger(10, N), "invalid witness bits");
+    return N.zextOrTrunc(W);
+  };
+  unsigned Index = 0;
+  auto Input = [&]() -> V {
+    const auto &Value = Values[Index];
+    unsigned W = integer(Widths[Index++]);
+    if (Value.getAsArray())
+      return Value;
+    auto N = Bits(Value, W);
+    if (Guarded)
+      return A{hexBits(N), hexBits(~N), hexBits(N)};
+    return hexBits(N);
+  };
+  O Inputs;
+  for (auto [I, Name] : llvm::enumerate(array(Binding, "inputs"))) {
+    auto Key = Name.getAsString()->str();
+    if (!Layout || arr(array(*Layout, "inputs")[I])[1] == 1) {
+      Inputs[Key] = Input();
+      continue;
+    }
+    A Lanes;
+    if (Factor) {
+      Lanes = A(std::vector<V>(Factor, Input()));
+    } else {
+      unsigned Count = integer(arr(array(*Layout, "inputs")[I])[1]);
+      for (unsigned J = 0; J < Count; ++J)
+        Lanes.push_back(Input());
+    }
+    Inputs[Key] = std::move(Lanes);
+  }
+
+  A Outputs;
+  for (auto [Root, Pair] :
+       llvm::zip_equal(array(Dag, "outputs"), arr(Witness[1]))) {
+    const auto &Ref = arr(arr(Root)[0]);
+    unsigned W;
+    if (Ref[0] == "n") {
+      const auto &Node = arr(array(Dag, "nodes")[integer(Ref[1])]);
+      W = integer(arr(Node[1])[integer(Ref[2])]);
+    } else {
+      W = integer(Ref[Ref[0] == "lit" ? 1 : 2]);
+    }
+    A Observed;
+    for (const auto &Value : arr(Pair))
+      Observed.push_back(Value == V(nullptr) ? "poison"
+                                             : hexBits(Bits(Value, W)));
+    for (unsigned J = 0; J < (Factor ? Factor : 1); ++J)
+      Outputs.push_back(A(Observed));
+  }
+  O Observed{
+      {"guard", true}, {"refines", false}, {"outputs", std::move(Outputs)}};
+  if (Factor)
+    Observed["vscale"] = 1;
+  return O{{"witness", std::move(Inputs)},
+           {"observed", std::move(Observed)},
+           {"output", Slot * (Factor ? Factor : 1)}};
+}
+
 namespace {
 // The paths below are created by this process only. Never execute a source
 // file from the evidence directory, even following a successful comparison.
@@ -427,6 +501,7 @@ struct Session {
       require(Model == model(opt), "model changed during rewrite");
       Status = Negative ? "REFUTED" : "PROVED";
       Row["status"] = Status;
+      O Counter;
       if (Negative && Registers) {
         Row["witness"] = field(Dag, "witness");
       } else if (Negative && Store) {
@@ -469,6 +544,7 @@ struct Session {
                         .first.getAsInteger(10, Slot) &&
                     Slot < array(Dag, "outputs").size(),
                 "missing refuted output");
+        Counter = counterexample(Binding, arr(*Witness), Slot);
         if (Factor) {
           // A constant environment witnesses failure at vscale = 1. Share
           // scalars and repeat only the scalable operands and observations.
@@ -503,6 +579,8 @@ struct Session {
         require(Saved == Evidence, "rewrite certificate mismatch");
         Row["replay"] = "ACCEPTED";
       }
+      if (!Counter.empty())
+        Row["counterexample"] = std::move(Counter);
       Certificate = std::move(Evidence);
       break;
     }

@@ -26,7 +26,7 @@ python3 -m unittest -v \
   test_analysis.Analysis.test_vectors \
   test_region_alignment.Compiler.test_machine_loops test_region_alignment.Compiler.test_long_inputs \
   test_cli.Commands.test_interleave test_cli.Commands.test_legalizer_limits \
-  test_cli.Commands.test_rewrite_counterexamples \
+  test_cli.Commands.test_rewrite_counterexamples test_cli.Commands.test_wordsym_guard_witnesses \
   test_control.NativeBranches \
   test_region_loop_mutants.NativeLoopMutants test_regions.NativeBatch test_memory_kernel.NativeCompute test_native_selected \
   test_region_capture.Directory.test_verdict_follows_the_output test_region_capture.Directory.test_offline_strict_pairing \

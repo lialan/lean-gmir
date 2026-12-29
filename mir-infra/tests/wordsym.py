@@ -71,10 +71,14 @@ if sys.argv[1] == "prove":
                   hex_value(v) for v in inputs]
         if name == "missing-known":
             assert values[0] == ["poison", "1fff", "0000"]
+        counter = row["counterexample"]
+        assert counter["output"] == row["output"]
+        assert counter["witness"] == dict(zip(row["assumptions"]["inputs"], values, strict=True))
         args = Path("word-inputs.json")
-        args.write_text(json.dumps(dict(zip(row["assumptions"]["inputs"], values, strict=True))))
+        args.write_text(json.dumps(counter["witness"]))
         result = run("eval", path, "--inputs", args)
         assert result["guard"] and not result["refines"]
+        assert counter["observed"] == {k: result[k] for k in ("outputs", "guard", "refines")}
         assert result["outputs"] == [[hex_value(v) for v in pair] for pair in outputs]
 else:
     rows = json.loads((batch / "report.json").read_bytes())["results"]

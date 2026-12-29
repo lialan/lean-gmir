@@ -655,6 +655,15 @@ def check_case(case):
     assert result["status"] == ("REFUTED" if witness else "PROVED"), result
     assert result["scope"] == "Rewrite" and result["direction"] == "new_refines_old"
     assert result.get("output") == slot and result.get("witness") == witness, result
+    if slot is not None:
+        counter = result["counterexample"]
+        assert counter["output"] == slot
+        inputs = Path(name + ".inputs")
+        inputs.write_text(json.dumps(counter["witness"]))
+        evaluated = run("eval", source, "--inputs", inputs)
+        assert evaluated["guard"] and not evaluated["refines"], evaluated
+        keys = ("guard", "refines", "outputs") + (("vscale",) if "vscale" in evaluated else ())
+        assert counter["observed"] == {k: evaluated[k] for k in keys}, name
     if name in ("sdivfix", "sdivfix-zero", "sdivfix-constant", "sdivfix-sext", "udivfix-zero", "small-quotient"):
         assert "Both " in json.loads(cert.read_bytes())["claim"]
     if name in ("signed-clamp", "unsigned-clamp"):
