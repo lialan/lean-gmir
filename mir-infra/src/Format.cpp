@@ -243,7 +243,7 @@ unsigned snapshotVersion(const O &Facts) {
   unsigned Number;
   require(Version.consume_front("MachineSnapshot/v") &&
               !Version.starts_with("0") && !Version.getAsInteger(10, Number) &&
-              Number >= 1 && Number <= 14,
+              Number >= 1 && Number <= 15,
           "snapshot version");
   return Number;
 }
@@ -300,6 +300,8 @@ static void checkSnapshot(const O &S) {
     const auto &Target = field(Facts, "amdgpu");
     if (Target != V(nullptr)) {
       const auto &GPU = obj(Target);
+      if (Version >= 15)
+        flag(GPU, "dx10Clamp");
       if (Version >= 13) {
         flag(GPU, "ieee");
         for (auto *Key :

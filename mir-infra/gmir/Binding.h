@@ -53,6 +53,9 @@ std::string policyTerm(const O &Dag);
 std::string closedRewriteTerm(const O &Dag);
 std::string fixedDivisionTerm(const O &Dag);
 StringRef countKind(StringRef Op);
+inline bool isFPSelection(StringRef Op) {
+  return Op == "G_AMDGPU_FMED3" || Op == "G_AMDGPU_CLAMP";
+}
 StringRef fpRounding(StringRef Op);
 StringRef fpExtreme(StringRef Op);
 inline StringRef fpArithmetic(StringRef Op) {

@@ -748,7 +748,8 @@ struct Scalar {
             if (llvm::any_of(User.inputs,
                              [&](const Read &R) { return R.def == i; }) &&
                 User.op != "G_FMAD" && User.op != "G_FMA" &&
-                User.op != "G_FCMP" && fpArithmetic(User.op).empty())
+                User.op != "G_FCMP" && !isFPSelection(User.op) &&
+                fpArithmetic(User.op).empty())
               return fail("unsupported implicit FP use");
           A Lanes;
           for (unsigned K = 0; K < Shapes.at(d).Count; ++K)
@@ -1743,13 +1744,20 @@ struct Scalar {
         if ((Sign || CopySign || Scale) && !IsFPWidth(w))
           return fail("unsupported floating width");
         bool Extreme = FPProgram && !fpExtreme(n.op).empty();
-        bool Bound = !Extreme && isFPBound(n.op);
+        bool Selection = FPProgram && isFPSelection(n.op);
+        if (Selection && (num(mi, "flags") || !IEEERegisters.count(d) ||
+                          (n.op == "G_AMDGPU_FMED3" && w == 64) ||
+                          (Count != 1 && !(n.op == "G_AMDGPU_CLAMP" &&
+                                           Count == 2 && w == 16))))
+          return fail("unsupported floating selection shape or flags");
+        bool Bound = !Extreme && !Selection && isFPBound(n.op);
         bool Canon = n.op == "G_FCANONICALIZE";
         bool FMA = FPProgram && (n.op == "G_FMA" || n.op == "G_FMAD");
         bool UnaryFP =
-            FPProgram && (n.op == "G_FSQRT" || !fpRounding(n.op).empty());
-        bool Arithmetic =
-            UnaryFP || Extreme || (FPProgram && !fpArithmetic(n.op).empty());
+            FPProgram && (n.op == "G_FSQRT" || n.op == "G_AMDGPU_CLAMP" ||
+                          !fpRounding(n.op).empty());
+        bool Arithmetic = UnaryFP || Extreme || Selection ||
+                          (FPProgram && !fpArithmetic(n.op).empty());
         if (Extreme && BFloatRegisters.count(d) &&
             StringRef(n.op).ends_with("_IEEE"))
           return fail("unsupported bfloat IEEE minimum or maximum");
@@ -1838,6 +1846,8 @@ struct Scalar {
             return fail("requires floating value and integer exponent");
           // Class tests distinguish IEEE half from bfloat16. Width alone
           // cannot establish the exponent layout of a sign operand.
+          if (Selection && !IEEERegisters.count(Reg))
+            return fail("requires IEEE floating selection operand");
           if (Arithmetic && num(mi, "flags") &&
               (!IEEERegisters.count(Reg) || !IEEERegisters.count(d)))
             return fail("requires IEEE floating LLT");
@@ -2570,8 +2580,17 @@ V bindGMIR(const Pair &p, const O &analysis, O &Location, StringRef Profile,
                       OldLast.op == "S_SETPC_B64_return";
   if (ReturnChoice)
     s.choice = s.FixChoices = s.PairedChoices = true;
-  auto FPCode = [ReadFP](const Graph &G) {
-    return llvm::all_of(G.nodes, [ReadFP, &G](const Node &N) {
+  auto HasSelection = [](const Graph &G) {
+    return llvm::any_of(G.nodes,
+                        [](const Node &N) { return isFPSelection(N.op); });
+  };
+  bool Selection = gpu && str(f, "cpu") == "gfx1250" &&
+                   (HasSelection(old) || HasSelection(now));
+  auto FPCode = [ReadFP, Selection](const Graph &G) {
+    return llvm::all_of(G.nodes, [ReadFP, Selection, &G](const Node &N) {
+      if (Selection && (isFPSelection(N.op) || N.op == "G_AMDGPU_SMED3" ||
+                        N.op == "G_AMDGPU_UMED3"))
+        return true;
       if (!fpExtreme(N.op).empty())
         return G.facts.getObject("amdgpu") &&
                flag(object(G.facts, "amdgpu"), "ieee");
@@ -2610,9 +2629,11 @@ V bindGMIR(const Pair &p, const O &analysis, O &Location, StringRef Profile,
              !fpArithmetic(N.op).empty() || !fpExtreme(N.op).empty();
     });
   };
-  bool HasOperation = HasFP(old) || HasFP(now);
+  bool HasOperation = Selection || HasFP(old) || HasFP(now);
   s.FPProgram = gpu && FPCode(old) && FPCode(now) &&
                 (HasOperation || HasCanon(old) || HasCanon(now));
+  if (Selection && !s.FPProgram)
+    return gap("unsupported floating selection context");
   if (s.FPProgram && s.choice)
     s.FixChoices = true;
   if (ReadFP && !s.FPProgram)
@@ -2709,8 +2730,8 @@ V bindGMIR(const Pair &p, const O &analysis, O &Location, StringRef Profile,
     for (const auto &P : Programs)
       if (array(obj(P), "insts").size() > 128)
         return gap("floating-point lane limit");
-    auto Env = fpEnvironment(a, str(p.identity, "fn"));
-    if (!Env || Env != fpEnvironment(b, str(p.identity, "fn")))
+    auto Env = fpEnvironment(a, str(p.identity, "fn"), Selection);
+    if (!Env || Env != fpEnvironment(b, str(p.identity, "fn"), Selection))
       return gap("unsupported floating-point environment");
     if (Env->getAsObject()) {
       for (const auto &P : Programs)

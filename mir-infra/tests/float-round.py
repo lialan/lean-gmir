@@ -1,4 +1,4 @@
-"""Check integral rounding with real AMDGPU combines and legalizations."""
+"""Check integral rounding and floating-point selection with real AMDGPU combines and legalizations."""
 from contextlib import chdir
 import json
 import os
@@ -34,11 +34,14 @@ def check(row, want):
     assert row["scope"] == "Function" and row["theorem"] == "programVerified", row
 
 
-def check_folds():
-    stage = "amdgpu-prelegalizer-combiner"
-    texts = [subprocess.check_output([llc, *fixtures.TARGET, "-verify-machineinstrs",
+def combine(stage):
+    return [subprocess.check_output([llc, *fixtures.TARGET, "-verify-machineinstrs",
                                       "-run-pass=" + run, root / f"tests/dround/{stage}.mir",
                                       "-o", "-"], text=True) for run in ("none", stage)]
+
+
+def check_folds():
+    texts = combine("amdgpu-prelegalizer-combiner")
     rows = compare("folds", texts, 0)
     assert rows.keys() == {op.lower() for op in fixtures.TIES}
     for op in fixtures.TIES:
@@ -47,12 +50,9 @@ def check_folds():
 
 
 def check_controls():
-    cases = {name: case for name, case in fixtures.Production.cases.items()
-             if name.startswith("g_") or name in (
-                 "negative_zero", "positive_zero", "negative_infinity", "positive_infinity",
-                 "quiet_payload", "signal_quieted", "negative_tie", "gradual", "flushed", "vector_split")}
+    cases = fixtures.Production.cases
     rows = compare("rounding", fixtures.Production.texts(cases), 4)
-    assert len(rows) == 24 and rows.keys() == cases.keys()
+    assert len(rows) == 48 and rows.keys() == cases.keys()
     for name, row in rows.items():
         if name.endswith("_dynamic"):
             assert row["status"] == "UNSUPPORTED" and "environment" in row["reason"], row
@@ -65,6 +65,36 @@ def check_controls():
         assert new[2] == [fixtures.TWO if want == 3 else fixtures.THREE]
     assert rows["flushed"]["environment"]["fp32Input"] == "preservesign"
     assert len(rows["vector_split"]["entry"]) == 2
+
+    for name, expected in (
+        ("packed_reversed", [[0, 0x3C00], [0x3C00, 0]]),
+        ("clamp_order", [[fixtures.ONE], [0]]),
+        ("reversed_bounds", [[0], [fixtures.HALF]]),
+        ("median_zero", [[0], [0x80000000]]),
+        ("median_output_only", [[0], [1]]),
+        ("clamp_output_only", [[0], [1]]),
+        ("wrong_shared_pick", [[0], [fixtures.ONE]]),
+    ):
+        assert [end[2] for end in rows[name]["witness"][1]] == expected
+    claim = Path("rounding", rows["shared_pick"]["claim"]).read_text()
+    assert claim.count(".base (.pick ") == 2
+    assert claim.count("(.med3 .gfx1250) .single) 1 0 0 0") == 2
+
+
+def check_selection():
+    texts = combine("amdgpu-regbank-combiner")
+    rows = compare("selection", texts, 0)
+    assert rows.keys() == {"median", "clamped"}
+    for name, op in (("median", fixtures.MED), ("clamped", fixtures.CLAMP)):
+        assert op not in texts[0] and op in texts[1]
+        check(rows[name], "PROVED")
+    # gfx1250 ignores the YAML mode bit. Reject a conflicting IR contract.
+    disabled = [text.replace('attributes #0 = {', 'attributes #0 = { "amdgpu-dx10-clamp"="false"')
+                for text in texts]
+    refused = compare("no-clamp", disabled, 3)
+    assert refused.keys() == rows.keys()
+    for row in refused.values():
+        assert row["status"] == "UNSUPPORTED" and "environment" in row["reason"], row
 
 
 def check_legalizer():
@@ -89,9 +119,10 @@ def check_legalizer():
 if sys.argv[1] == "prove":
     check_folds()
     check_controls()
+    check_selection()
     check_legalizer()
 else:
-    for directory in ("folds", "rounding", "ceil"):
+    for directory in ("folds", "rounding", "selection", "no-clamp", "ceil"):
         result = json.loads(subprocess.check_output([gm, "replay", "--strict", "--evidence", directory]))
-        assert result["status"] == "ACCEPTED" and result["libraryChecks"] == 1
+        assert result["status"] == "ACCEPTED" and result["libraryChecks"] == (directory != "no-clamp")
         assert result["summary"] == json.loads(Path(directory, "report.json").read_bytes())["summary"]

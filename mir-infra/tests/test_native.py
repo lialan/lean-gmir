@@ -863,7 +863,7 @@ body: |
         path = self.capture("loads", text)
         events = list(unpack(path))
         facts = next(e["side"]["facts"] for e in events if "side" in e)
-        self.assertEqual(facts["format"], "MachineSnapshot/v14")
+        self.assertEqual(facts["format"], "MachineSnapshot/v15")
         ptr, = [reg for reg in facts["vregs"] if reg["llt"] == "p0"]
         info = ptr["pointer"]
         self.assertEqual(info, {"addressSpace": 0, "width": 64, "layoutWidth": 64,
@@ -881,7 +881,7 @@ body: |
         del ptr["pointer"]
         reseal(path, events)
         run("mir", "info", path, ok=False)
-        for version in ("09", "0", "15", "10x"):
+        for version in ("09", "0", "16", "10x"):
             facts["format"] = "MachineSnapshot/v" + version
             reseal(path, events)
             run("mir", "info", path, ok=False)
@@ -914,6 +914,7 @@ name: test
 machineFunctionInfo:
   mode:
     ieee: false
+    dx10-clamp: false
     fp32-input-denormals: false
     fp64-fp16-output-denormals: false
 body: |
@@ -925,6 +926,16 @@ body: |
         facts = next(e["side"]["facts"] for e in events if "side" in e)
         gpu = facts["amdgpu"]
         self.assertIs(gpu["ieee"], False)
+        self.assertIs(gpu["dx10Clamp"], False)
+        gpu["dx10Clamp"] = 0
+        reseal(path, events)
+        run("mir", "info", path, ok=False)
+        del gpu["dx10Clamp"]
+        reseal(path, events)
+        run("mir", "info", path, ok=False)
+        facts["format"] = "MachineSnapshot/v14"
+        reseal(path, events)
+        run("mir", "info", path)
         self.assertEqual([gpu["fp32Input"], gpu["fp32Output"],
                           gpu["fp64FP16Input"], gpu["fp64FP16Output"]],
                          ["preserve-sign", "ieee", "ieee", "preserve-sign"])

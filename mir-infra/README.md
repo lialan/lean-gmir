@@ -385,7 +385,7 @@ one RISC-V combiner run and four default-selector configurations of
 * `NativeRun/v1` uses four-byte big-endian byte counts and canonical UTF-8
   JSON frames. A trailer commits the preceding bytes. The events carry
   sequence, parent, invocation, occurrence, PM, function and selector. Each
-  `Side/v1` retains the printed module and MIR and a `MachineSnapshot/v14`
+  `Side/v1` retains the printed module and MIR and a `MachineSnapshot/v15`
   with ordered instruction, register, memory and CFG facts. Memory operands
   include LLVM's LLT or null for an invalid type. The snapshot also records
   intrinsic IDs and base names, AMDGPU wave size, whole-wave mode, LDS context and the
@@ -410,7 +410,8 @@ one RISC-V combiner run and four default-selector configurations of
   denormal modes for FP32 and FP64/FP16 from SIMachineFunctionInfo.
   Version 14 records the LLVM type of floating immediates alongside
   their raw bits so that half and bfloat constants remain distinct.
-  Structural tools still read v1 through v13 snapshots. Strict replay
+  Version 15 records the AMDGPU DX10 clamp mode from SIMachineFunctionInfo.
+  Structural tools still read v1 through v14 snapshots. Strict replay
   requires the original adapter. Unsupported operands refer to the raw MIR and
   block ordinary value matching.
 * Reports with function pairs use `MachineReport/v4`. Each pair's
@@ -942,7 +943,9 @@ can return UNKNOWN when the bounded witness does not distinguish the sides.
 It cannot conclude equivalence from a failed search.
 
 The AMDGPU floating-point profiles check sign operations, constants,
-canonicalization and typed conversions. In IEEE mode with preserved
+canonicalization, typed conversions and integral rounding. On gfx1250,
+FMED3 and CLAMP use the captured IEEE and DX10 clamp settings and the
+input and output denormal modes. In IEEE mode with preserved
 denormals, `amdgpu-fp-cfg/v1` can prove removal of a widening and narrowing
 pair in a branch, including when the arm becomes empty. Its block proof
 checks the branch condition and parallel PHI assignments on each edge.

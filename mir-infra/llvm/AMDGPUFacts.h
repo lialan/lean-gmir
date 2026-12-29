@@ -40,6 +40,7 @@ inline llvm::json::Value amdgpuFacts(const llvm::MachineFunction &MF) {
   const auto Mode = Info->getMode();
   return json::Object{
       {"ieee", bool(Mode.IEEE)},
+      {"dx10Clamp", bool(Mode.DX10Clamp)},
       {"fp32Input", denormalModeKindName(Mode.FP32Denormals.Input)},
       {"fp32Output", denormalModeKindName(Mode.FP32Denormals.Output)},
       {"fp64FP16Input", denormalModeKindName(Mode.FP64FP16Denormals.Input)},

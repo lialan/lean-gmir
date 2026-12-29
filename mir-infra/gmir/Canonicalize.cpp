@@ -15,10 +15,12 @@
 
 namespace mir {
 // Check the IR contract independently of the machine's denormal controls.
-std::optional<V> fpEnvironment(const O &Side, StringRef Name) {
+std::optional<V> fpEnvironment(const O &Side, StringRef Name, bool Selection) {
   const auto &Facts = object(Side, "facts");
   auto *GPU = Facts.getObject("amdgpu");
   if (snapshotVersion(Facts) < 13 || !GPU || !flag(*GPU, "ieee"))
+    return std::nullopt;
+  if (Selection && (snapshotVersion(Facts) < 15 || !flag(*GPU, "dx10Clamp")))
     return std::nullopt;
   auto ModuleText = str(Side, "module");
   SourceMgr SM;
@@ -43,7 +45,8 @@ std::optional<V> fpEnvironment(const O &Side, StringRef Name) {
     StringRef Key = Attr.getKindAsString();
     if (Key.starts_with("denormal-fp-math") ||
         (Key.ends_with("-fp-math") && Attr.getValueAsString() != "false") ||
-        (Key == "amdgpu-ieee" && Attr.getValueAsString() != "true"))
+        ((Key == "amdgpu-ieee" || (Selection && Key == "amdgpu-dx10-clamp")) &&
+         Attr.getValueAsString() != "true"))
       return std::nullopt;
   }
   // SIMode serializes only whether each mode is PreserveSign. In
@@ -51,7 +54,8 @@ std::optional<V> fpEnvironment(const O &Side, StringRef Name) {
   auto Env = F->getDenormalFPEnv();
   O Modes;
   auto Check = [&](StringRef Key, DenormalMode::DenormalModeKind Mode) {
-    if (Mode == DenormalMode::Invalid || Mode == DenormalMode::Dynamic)
+    if (Mode == DenormalMode::Invalid || Mode == DenormalMode::Dynamic ||
+        (Selection && Mode == DenormalMode::PositiveZero))
       return false;
     const auto *Serialized =
         Mode == DenormalMode::PreserveSign ? "preserve-sign" : "ieee";
@@ -462,9 +466,13 @@ static A expandSites(const O &P, const O *Env) {
 }
 
 static std::string wideOperation(StringRef Op, StringRef Modes) {
-  if (auto Rounding = fpRounding(Op); !Rounding.empty()) {
+  if (auto Rounding = fpRounding(Op); !Rounding.empty() || isFPSelection(Op)) {
     if (Modes.empty())
       Modes = ".ieee .ieee";
+    if (isFPSelection(Op)) {
+      StringRef Kind = Op == "G_AMDGPU_FMED3" ? "med3" : "clamp";
+      return ("integral " + Modes + " (." + Kind + " .gfx1250)").str();
+    }
     return ("integral " + Modes + " ." + Rounding).str();
   }
   auto Extreme = fpExtreme(Op);
@@ -597,15 +605,17 @@ void emitCanonicalization(raw_ostream &OS, const O &Binding, bool Negative) {
   }
   bool FromInt = false, ToInt = false, Trunc = false;
   bool Guarded = false, Arithmetic = false, HasExtreme = false, Compare = false;
+  bool Selection = false;
   std::set<StringRef> Formats, Fused;
   for (const auto *Code : {&Source, &Target})
     for (const auto &Step : *Code) {
       auto Op = arr(Step)[3].getAsString()->split('!').first;
       Guarded |= Op == "guard" || Op == "guardInf";
       Compare |= Op.starts_with("G_FCMP:") || Op.starts_with("G_IS_FPCLASS:");
+      Selection |= isFPSelection(Op);
       HasExtreme |= !fpExtreme(Op).empty();
-      Arithmetic |= Op == "G_FSQRT" || !fpRounding(Op).empty() ||
-                    !fpArithmetic(Op).empty();
+      Arithmetic |= Op == "G_FSQRT" || isFPSelection(Op) ||
+                    !fpRounding(Op).empty() || !fpArithmetic(Op).empty();
       if (Op == "G_FMA" || Op == "G_FMUL")
         Fused.insert(formatName(arr(Step), integer(arr(Step)[1])));
       FromInt |= isIntToFP(Op);
@@ -760,7 +770,7 @@ void emitCanonicalization(raw_ostream &OS, const O &Binding, bool Negative) {
                               "G_FMUL",         "G_FDIV",    "G_FSQRT"};
   for (const auto &Step : Source) {
     auto Op = *arr(Step)[3].getAsString();
-    if (!fpRounding(Op).empty())
+    if (!fpRounding(Op).empty() || isFPSelection(Op))
       Choices.insert(Op);
   }
   for (StringRef Op : Choices) {
@@ -1166,6 +1176,13 @@ void emitCanonicalization(raw_ostream &OS, const O &Binding, bool Negative) {
   }
   if (Guarded)
     OS << "    | repeat' apply drop_requirement\n      exact Refines.refl _\n";
+  // Evaluate the inner bound first, then prove that the next site is
+  // independent of both the environment and the target's choice.
+  if (Selection && HasExtreme && Widths.empty())
+    OS << R"(    | conv => lhs; erw [exact_wide_site (n:=0), exact_wide_site] <;> try tactic => decide +kernel
+      conv => rhs; erw [exact_wide_site] <;> try tactic => decide +kernel
+      exact Refines.refl _
+)";
   if (FixedMad)
     OS << R"(    | erw [chosen_wide_site (o:=.moded _ _ (.arith .mul) _)]
       · apply refines_iff.mpr
