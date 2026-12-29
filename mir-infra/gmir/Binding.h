@@ -114,8 +114,11 @@ void emitWaveClaim(raw_ostream &, const O &, bool Choice, bool Negative);
 void emitWaveProof(raw_ostream &, const O &, bool);
 V bindGMIR(const Pair &p, const O &analysis, O &Location, StringRef Profile,
            bool ComposeRegions);
+std::optional<O> bindConditions(const O &Old, const O &New);
+void emitConditions(raw_ostream &OS, const O &Binding, bool Refute,
+                    const A *Inputs);
 V bindSelected(const O &Old, const O &New, bool Cross, O &Location);
-std::string selectedSource(const O &Binding, bool Refute);
+std::string selectedSource(const O &Binding, bool Refute, const A *Inputs);
 std::string leanSource(const O &Binding, bool Refute,
                        const A *Witness = nullptr);
 } // namespace mir

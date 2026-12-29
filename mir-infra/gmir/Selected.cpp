@@ -318,7 +318,7 @@ static bool emitWitness(raw_ostream &OS, const A &Left, const A &Right) {
   return false;
 }
 
-std::string selectedSource(const O &Binding, bool Refute) {
+static std::string waveSource(const O &Binding, bool Refute) {
   const auto &Old = object(Binding, "old"), &New = object(Binding, "new");
   const auto &Left = array(Old, "code"), &Right = array(New, "code");
   bool Cross = str(Binding, "selected") == "gmir-to-machine-v1";
@@ -381,6 +381,19 @@ std::string selectedSource(const O &Binding, bool Refute) {
     if (!Flags.empty())
       OS << " ." << Flags;
     OS << " before.op after.result\n";
+  }
+  return Source;
+}
+
+std::string selectedSource(const O &Binding, bool Refute, const A *Inputs) {
+  std::string Source;
+  raw_string_ostream OS(Source);
+  if (Binding.get("conditions")) {
+    emitConditions(OS, Binding, Refute, Inputs);
+  } else {
+    OS << waveSource(Binding, Refute);
+    if (Source.empty())
+      return {};
   }
   OS << R"(open Lean
 run_cmd do

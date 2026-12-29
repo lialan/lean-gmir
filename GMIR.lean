@@ -2,6 +2,7 @@ import GMIR.BankLegalize
 import GMIR.FPSelect
 import GMIR.Policies
 import GMIR.Selection
+import GMIR.Machine.Conditions
 import GMIR.AArch64
 import GMIR.InlineAsm
 import GMIR.X86

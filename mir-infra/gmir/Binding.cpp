@@ -2406,6 +2406,13 @@ V bindGMIR(const Pair &p, const O &analysis, O &Location, StringRef Profile,
   if (ToMachine && !FromMachine && (Arch == "aarch64" || Arch == "arm64")) {
     if (auto Selection = bindRegisterBytes(f, h, false))
       return std::move(*Selection);
+    if (auto Conditions = bindConditions(f, h)) {
+      if (flag(*Conditions, "comparesFP"))
+        for (auto *Side : {&a, &b})
+          if (fpEnvironment(*Side, str(p.identity, "fn")) != V("ieee-preserve"))
+            return gap("unsupported scalar condition environment");
+      return std::move(*Conditions);
+    }
     return gap("unsupported AArch64 selection or physical register boundary");
   }
   if (ToMachine)

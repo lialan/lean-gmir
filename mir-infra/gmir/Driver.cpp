@@ -304,16 +304,17 @@ struct Session {
                        (Dag && Dag->getString("model") == "neonTransfer")))
         continue;
       bool Cycles = Attempt == 2;
-      bool FPWitness = Negative && isFPChoiceProgram(binding);
+      bool ConcreteWitness =
+          Negative && (isFPChoiceProgram(binding) || binding.get("conditions"));
       const A *Inputs = nullptr;
-      if (recorded && FPWitness) {
+      if (recorded && ConcreteWitness) {
         const auto &Witness =
             array(savedEntry(binding, reverse, local), "witness");
-        require(Witness.size() == 2, "invalid floating witness");
+        require(Witness.size() == 2, "invalid concrete witness");
         Inputs = &arr(Witness[0]);
       }
       auto Claim = binding.get("selected") && !Registers
-                       ? selectedSource(binding, Negative)
+                       ? selectedSource(binding, Negative, Inputs)
                    : binding.getArray("effects")
                        ? effectSource(binding, Negative, Inputs)
                    : Negative && (Total || CFG || binding.getObject("slice") ||
@@ -334,20 +335,23 @@ struct Session {
                              {"response", response}});
         continue;
       }
-      if (FPWitness && !recorded) {
+      if (ConcreteWitness && !recorded) {
         // Save a concrete theorem so strict replay checks the assignment
         // without running the probe list or depending on its order.
         auto Value =
             StringRef(response).split("WITNESS ").second.split('\n').first;
         auto Witness = json::parse(Value);
         require(bool(Witness) && arr(*Witness).size() == 2,
-                "invalid floating witness");
-        Claim = effectSource(binding, true, &arr(arr(*Witness)[0]));
+                "invalid concrete witness");
+        Inputs = &arr(arr(*Witness)[0]);
+        Claim = binding.get("conditions")
+                    ? selectedSource(binding, true, Inputs)
+                    : effectSource(binding, true, Inputs);
         require(kernel(Claim, response, Total, Seconds) ==
                         KernelResult::Checked &&
                     StringRef(response).contains("WITNESS " + bytes(*Witness) +
                                                  "\n"),
-                "concrete floating witness check failed");
+                "concrete witness check failed");
       }
       Proof.Fields["code"] = "LEAN_AUDIT";
       audit();
@@ -1304,7 +1308,7 @@ struct Session {
             (str(obj(req), "mode") == "expectation" || !o.Comparison.empty())) {
           O Reverse{{"direction", "old_refines_new"}};
           std::string Back = "UNKNOWN";
-          if (B.getString("selected") == "machine-v1") {
+          if (B.getString("selected") == "machine-v1" || B.get("conditions")) {
             O Swapped = B;
             std::swap(Swapped["old"], Swapped["new"]);
             Back = prove(Swapped, Reverse, i, true);
