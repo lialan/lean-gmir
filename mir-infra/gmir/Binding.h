@@ -14,6 +14,11 @@ inline unsigned pointerWidth(StringRef Type) {
     return 64;
   return Type == "p3" || Type == "p5" ? 32 : 0;
 }
+inline bool isNEONPermutation(StringRef Op) {
+  return Op == "G_REV32" || Op == "G_REV64" || Op == "G_ZIP1" ||
+         Op == "G_ZIP2" || Op == "G_UZP1" || Op == "G_UZP2" || Op == "G_TRN1" ||
+         Op == "G_TRN2";
+}
 inline bool isPlainLoad(StringRef Op) {
   return Op == "G_LOAD" || Op == "G_SEXTLOAD" || Op == "G_ZEXTLOAD";
 }

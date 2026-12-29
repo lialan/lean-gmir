@@ -1325,43 +1325,66 @@ struct Scalar {
         ReadsFrom.push_back(Selector);
         Broadcast.insert(d);
         ref = values.at(*Src);
-      } else if (n.op == "G_EXT" || n.op == "G_DUPLANE" + utostr(w)) {
-        bool Ext = n.op == "G_EXT";
-        if (!AArch64 || a.size() != (Ext ? 4 : 3) || num(mi, "flags") ||
-            Count < 2 || (w != 8 && w != 16 && w != 32 && w != 64) ||
+      } else if (n.op == "G_EXT" || n.op == "G_DUPLANE" + utostr(w) ||
+                 isNEONPermutation(n.op)) {
+        StringRef Op = n.op;
+        bool Ext = Op == "G_EXT", Dup = Op.starts_with("G_DUPLANE");
+        unsigned Block = Op == "G_REV32" ? 32 : Op == "G_REV64" ? 64 : 0;
+        unsigned Sources = Block || Dup ? 1 : 2;
+        if (!AArch64 || a.size() != 1 + Sources + (Ext || Dup) ||
+            num(mi, "flags") || Count < 2 || (Block && w >= Block) ||
+            (w != 8 && w != 16 && w != 32 && w != 64) ||
             (Count * w != 64 && Count * w != 128))
           return fail("invalid AArch64 shuffle");
-        auto Index = obj(a.back()).getInteger("vreg");
-        if (!Index || !values.count(*Index) || !IntegerOperands.count(*Index) ||
-            Shapes.at(*Index).Count != 1 || width.at(*Index) != (Ext ? 32 : 64))
-          return fail("invalid shuffle control");
-        const auto &Control = arr(values.at(*Index));
-        unsigned Start;
-        if (!ConstantWords.count(*Index) || Control[0] != "lit" ||
-            Control[2].getAsString()->getAsInteger(16, Start))
-          return fail("expected constant shuffle control");
-        // EXT counts bytes in the concatenation. DUPLANE selects a lane
-        // of a 128-bit source, including for a 64-bit destination.
-        if (Ext) {
-          if (Start >= Count * w / 8 || Start % (w / 8))
-            return fail("unaligned or out-of-range EXT byte offset");
-          Start /= w / 8;
-        } else if (Start >= 128 / w) {
-          return fail("out-of-range DUPLANE index");
+        unsigned Start = 0;
+        if (Ext || Dup) {
+          auto Index = obj(a.back()).getInteger("vreg");
+          if (!Index || !values.count(*Index) ||
+              !IntegerOperands.count(*Index) || Shapes.at(*Index).Count != 1 ||
+              width.at(*Index) != (Ext ? 32 : 64))
+            return fail("invalid shuffle control");
+          const auto &Control = arr(values.at(*Index));
+          if (!ConstantWords.count(*Index) || Control[0] != "lit" ||
+              Control[2].getAsString()->getAsInteger(16, Start))
+            return fail("expected constant shuffle control");
+          // EXT counts bytes in the concatenation. DUPLANE selects a lane
+          // of a 128-bit source, including for a 64-bit destination.
+          if (Ext) {
+            if (Start >= Count * w / 8 || Start % (w / 8))
+              return fail("unaligned or out-of-range EXT byte offset");
+            Start /= w / 8;
+          } else if (Start >= 128 / w) {
+            return fail("out-of-range DUPLANE index");
+          }
         }
         A Input;
-        for (unsigned J = 1; J + 1 < a.size(); ++J) {
+        for (unsigned J = 1; J <= Sources; ++J) {
           auto Src = obj(a[J]).getInteger("vreg");
           if (!Src || !values.count(*Src) || !SameElementType(*Src) ||
               width.at(*Src) != w ||
-              Shapes.at(*Src).Count != (Ext ? Count : 128 / w))
+              Shapes.at(*Src).Count != (Dup ? 128 / w : Count))
             return fail("invalid AArch64 shuffle source");
           for (const auto &Lane : arr(arr(values.at(*Src))[1]))
             Input.push_back(Lane);
         }
+        // Read from the concatenated source vectors. ZIP interleaves
+        // halves, TRN interleaves even or odd lanes and UZP selects them.
         A Lanes;
-        for (unsigned K = 0; K < Count; ++K)
-          Lanes.push_back(Input[Ext ? Start + K : Start]);
+        unsigned Part = Op.ends_with("2");
+        for (unsigned K = 0; K < Count; ++K) {
+          unsigned Lane = Start;
+          if (Ext)
+            Lane += K;
+          else if (Block)
+            Lane = K ^ (Block / w - 1);
+          else if (Op.starts_with("G_UZP"))
+            Lane = 2 * K + Part;
+          else if (Op.starts_with("G_ZIP"))
+            Lane = K % 2 * Count + (Part * Count + K) / 2;
+          else if (Op.starts_with("G_TRN"))
+            Lane = K % 2 * Count + K / 2 * 2 + Part;
+          Lanes.push_back(Input[Lane]);
+        }
         ref = A{"lanes", std::move(Lanes)};
       } else if (n.op == "G_SHUFFLE_VECTOR") {
         if (Count < 2 || a.size() != 4 || !x.get("vreg") ||

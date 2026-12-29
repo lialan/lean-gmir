@@ -297,6 +297,35 @@ V program(const Graph &g, const std::map<std::string, unsigned> &entry,
                         A{A{"read", W, reg.at(Ptr)}, A{"read", W, Bits}}});
       continue;
     }
+    if (isNEONPermutation(g.nodes[i].op)) {
+      StringRef Op = g.nodes[i].op;
+      reg.emplace(Reg, insts.size());
+      auto CopyLane = [&](unsigned Operand, unsigned Lane) {
+        unsigned Src = reg.at(num(obj(ops[Operand]), "vreg"));
+        insts.push_back(A{i, Shape.Width, insts.size(), "COPY",
+                          A{V(A{"read", Shape.Width, Src + Lane})}});
+      };
+      unsigned Part = Op.ends_with("2");
+      if (Op.starts_with("G_REV")) {
+        unsigned Group = (Op == "G_REV32" ? 32 : 64) / Shape.Width;
+        for (unsigned Base = 0; Base < Shape.Count; Base += Group)
+          for (unsigned K = Group; K; --K)
+            CopyLane(1, Base + K - 1);
+      } else if (Op.starts_with("G_UZP")) {
+        for (unsigned Operand : {1u, 2u})
+          for (unsigned K = Part; K < Shape.Count; K += 2)
+            CopyLane(Operand, K);
+      } else {
+        unsigned Half = Shape.Count / 2;
+        for (unsigned K = 0; K < Half; ++K) {
+          unsigned Lane =
+              Op.starts_with("G_ZIP") ? Part * Half + K : 2 * K + Part;
+          CopyLane(1, Lane);
+          CopyLane(2, Lane);
+        }
+      }
+      continue;
+    }
     if (g.nodes[i].op == "G_EXT" ||
         StringRef(g.nodes[i].op).starts_with("G_DUPLANE")) {
       unsigned Control = reg.at(num(obj(ops.back()), "vreg"));

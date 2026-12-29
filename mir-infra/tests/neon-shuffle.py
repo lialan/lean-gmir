@@ -1,4 +1,4 @@
-"""Check byte offsets and lane indices in AArch64 shuffle lowering."""
+"""Check byte offsets, lane indices and permutations in AArch64 shuffle lowering."""
 import json
 from pathlib import Path
 import subprocess
@@ -6,21 +6,31 @@ import sys
 
 gm = ".lake/build/bin/gmir"
 source = Path(__file__).resolve().parents[2] / ".build/llvm/src/llvm/test/CodeGen/AArch64/GlobalISel"
-suites = {"ext": 14, "shuffle-duplane": 5}
+suites = {"ext": 14, "shuffle-duplane": 5, "rev": 3, "zip": 9, "uzp": 6, "trn": 8}
 
 
 def check_lowering(name, count):
     path = source / f"postlegalizer-lowering-{name}.mir"
-    run = path.read_text().splitlines()[1].removeprefix("# RUN: ")
+    run = next(line[7:] for line in path.read_text().splitlines() if line.startswith("# RUN: "))
     output = Path(name)
-    result = subprocess.check_output(
-        [gm, "pass", path, "--run", run, "--strict-ci", "--no-cache", "--output", output]
+    result = subprocess.run(
+        [gm, "pass", path, "--run", run, "--strict-ci", "--no-cache", "--output", output],
+        stdout=subprocess.PIPE,
     )
-    report = json.loads(result)
-    assert report["counts"] == {"PROVED": count}, report
+    assert result.returncode == (6 if name == "trn" else 0), result.stdout
+    report = json.loads(result.stdout)
+    # These functions write D0 but return the full Q0 register.
+    gaps = {"trn1_v8s8", "trn2_v8s8"} if name == "trn" else set()
+    expected = {"PROVED": count}
+    if gaps:
+        expected["UNSUPPORTED"] = len(gaps)
+    assert report["counts"] == expected, report
     rows = report["runs"][0]["functions"]
-    assert len(rows) == count
-    for row in rows.values():
+    assert len(rows) == count + len(gaps) and gaps <= rows.keys()
+    for function, row in rows.items():
+        if function in gaps:
+            assert row["status"] == "UNSUPPORTED" and row["reason"] == "exit observation"
+            continue
         assert row["scope"] == "Function" and row["pairCheck"] == "pass"
         assert row["direction"] == "new_refines_old" and row["theorem"] == "programVerified"
     if name == "ext":
@@ -30,8 +40,52 @@ def check_lowering(name, count):
         assert dag["inputs"] == [8] * 32 and len(dag["outputs"]) == 16
         assert [pair[1][1] for pair in dag["outputs"]] == [*range(23, 32), *range(7)]
         assert [i for i, pair in enumerate(dag["outputs"]) if pair[0] != pair[1]] == [4, 5, 14]
-    else:
+    elif name == "shuffle-duplane":
         assert rows["v2s32_duplane32"]["composition"] == "choice-value"
+
+
+def check_permutations():
+    # Keep the inputs distinct and swap only the selected half or parity.
+    cases = {
+        "zip": ("G_ZIP2 %x, %y", [0, 4, 1, 5], [2, 6, 3, 7]),
+        "trn": ("G_TRN1 %x, %y", [1, 5, 3, 7], [0, 4, 2, 6]),
+        "uzp": ("G_UZP2 %x, %y", [0, 2, 4, 6], [1, 3, 5, 7]),
+        "rev": ("G_REV32 %x", [3, 2, 1, 0], [1, 0, 3, 2]),
+    }
+    paths = Path("before.mir"), Path("after.mir")
+    for after, path in enumerate(paths):
+        text = '--- |\n  target triple = "aarch64"\n'
+        text += "".join(f"  define void @{name}() {{ ret void }}\n" for name in cases)
+        text += "...\n"
+        for name, (op, old, _) in cases.items():
+            mask = ", ".join(map(str, old))
+            code = op if after else f"G_SHUFFLE_VECTOR %x, %y, shufflemask({mask})"
+            text += f"""---
+name: {name}
+body: |
+  bb.0:
+    liveins: $d0, $d1
+    %x:_(<4 x i16>) = COPY $d0
+    %y:_(<4 x i16>) = COPY $d1
+    %r:_(<4 x i16>) = {code}
+    $d0 = COPY %r
+    RET_ReallyLR implicit $d0
+...
+"""
+        path.write_text(text)
+    result = subprocess.run(
+        [gm, "diff", *paths, "--forward", "--strict-ci", "--no-cache", "--output", "permutations"],
+        stdout=subprocess.PIPE,
+    )
+    assert result.returncode == 4, result.stdout
+    rows = json.loads(result.stdout)["runs"][0]["functions"]
+    assert rows.keys() == cases.keys()
+    for name, (_, old, new) in cases.items():
+        row = rows[name]
+        assert row["scope"] == "Function" and row["status"] == "REFUTED", row
+        inputs, outputs = row["witness"]
+        assert outputs == [[inputs[i], inputs[j]] for i, j in zip(old, new)]
+        assert any(x is not None and x != y for x, y in outputs)
 
 
 def check_controls():
@@ -93,15 +147,18 @@ body: |
 
 
 if sys.argv[1] == "prove":
+    check_permutations()
     check_controls()
     for name, count in suites.items():
         check_lowering(name, count)
 else:
-    for name in (*suites, "controls"):
+    for name in (*suites, "permutations", "controls"):
         cmd = [gm, "replay", "--strict", "--evidence", name]
         replay = json.loads(subprocess.check_output(cmd))
         assert replay["status"] == "ACCEPTED" and replay["libraryChecks"] == 1
-        if name == "controls":
+        if name == "permutations":
+            assert replay["summary"]["refuted"] == 4
+        elif name == "controls":
             assert replay["summary"]["refuted"] == 2 and replay["summary"]["unsupported"] == 4
         else:
             assert replay["summary"]["proven"] == suites[name]
