@@ -943,7 +943,13 @@ can return UNKNOWN when the bounded witness does not distinguish the sides.
 It cannot conclude equivalence from a failed search.
 
 The AMDGPU floating-point profiles check sign operations, constants,
-canonicalization, typed conversions and integral rounding. On gfx1250,
+canonicalization, typed conversions and integral rounding.
+The floating program checks `nnan` and `ninf` at the instruction that
+carries them, including the rounded result. A select checks only its
+chosen value. With preserved denormals, `nsz` on arithmetic allows
+independent zero signs for each operand. All users of one result still
+observe the same bits. Unsupported flag combinations fail binding.
+On gfx1250,
 FMED3 and CLAMP use the captured IEEE and DX10 clamp settings and the
 input and output denormal modes. In IEEE mode with preserved
 denormals, `amdgpu-fp-cfg/v1` can prove removal of a widening and narrowing

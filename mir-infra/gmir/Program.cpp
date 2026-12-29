@@ -514,7 +514,8 @@ V program(const Graph &g, const std::map<std::string, unsigned> &entry,
       Opcode = "G_FCMP:" + std::to_string(*NEONPred);
     auto Append = [&](unsigned Width, unsigned Dst, StringRef Op, A Args) {
       A Inst{i, Width, Dst, Op.str(), std::move(Args)};
-      if (Op.starts_with("G_FCMP:") || Op.starts_with("G_IS_FPCLASS:")) {
+      if (Op.starts_with("G_FCMP:") || Op.starts_with("G_IS_FPCLASS:") ||
+          Op.starts_with("G_FNEG!") || Op.starts_with("G_FABS!")) {
         if (BFloatRegisters.count(num(obj(ops[Compare ? 2 : 1]), "vreg")))
           Inst.push_back("bf16");
       } else if ((Op == "G_FPEXT" || Op == "G_FPTRUNC" || Op == "G_FMA" ||
@@ -552,7 +553,7 @@ V program(const Graph &g, const std::map<std::string, unsigned> &entry,
            (!FP || !g.facts.getObject("amdgpu") || g.nodes[i].op == "G_ICMP"));
       // Define the conditions first to keep the selected lanes contiguous.
       std::optional<unsigned> Conditions;
-      if (Opcode == "G_SELECT") {
+      if (g.nodes[i].op == "G_SELECT") {
         unsigned Cond = num(obj(ops[1]), "vreg");
         unsigned Bits = width.at(Cond);
         if (Bits != 1) {
@@ -852,9 +853,10 @@ void emitInstruction(raw_ostream &s, const A &mi) {
   // A bf16 pattern in the high half of a binary32 word preserves its
   // class and ordering, including signaling NaNs. Use the same bits for
   // the nnan precondition as for the predicate (GMIR/FPCompare.lean).
-  bool Widen = (Name == "G_FCMP" || Name == "G_IS_FPCLASS") && mi.size() > 5 &&
-               mi[5] == "bf16";
-  auto EmitRead = [&](const A &Read) {
+  bool BFloat = mi.size() > 5 && mi[5] == "bf16";
+  bool Test = Name == "G_FCMP" || Name == "G_IS_FPCLASS";
+  auto EmitRead = [&](const A &Read, bool Guard = false) {
+    bool Widen = BFloat && (Guard || Test);
     if (Widen)
       s << "(.shl (.resize (n:=32) false ";
     s << "(.input (n:=" << Read[1] << ") " << Read[2] << ")";
@@ -922,10 +924,10 @@ void emitInstruction(raw_ostream &s, const A &mi) {
     const auto &Args = arr(mi[4]);
     s << ".select (.fpClass 1020 (.input (n:=" << w << ") " << arr(Args[I])[2]
       << ")) (";
-  } else if (flags == "nnan") {
+  } else if (unsigned Mask = allowedFPClasses(flags)) {
     for (const V &Arg : reverse(arr(mi[4]))) {
-      s << ".requireBit (.fpClass 1020 ";
-      EmitRead(arr(Arg));
+      s << ".requireBit (.fpClass " << Mask << " ";
+      EmitRead(arr(Arg), true);
       s << ") (";
       ++close;
     }

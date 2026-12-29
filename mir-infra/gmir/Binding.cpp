@@ -573,8 +573,12 @@ struct Scalar {
         op = ("G_FCMP:" + fpPredicateName(Pred)).str();
       }
       bool Flip = StringRef(op).ends_with("!nsz");
-      if (Flip)
-        op.resize(op.size() - 4);
+      bool GuardedFP = FPProgram && (StringRef(op).contains("!nnan") ||
+                                     StringRef(op).contains("!ninf"));
+      // The scalar projection checks the interface. Only the independently
+      // lowered floating program applies the flags, including combinations.
+      if (Flip || GuardedFP)
+        op.resize(op.find('!'));
       bool Implicit = FPProgram && n.op == "IMPLICIT_DEF";
       bool Pick = Implicit || (choice && n.op == "G_IMPLICIT_DEF");
       bool Site =
@@ -2014,14 +2018,18 @@ struct Scalar {
           // cannot establish the exponent layout of a sign operand.
           if (Selection && !IEEERegisters.count(Reg))
             return fail("requires IEEE floating selection operand");
-          if (Flip || (Arithmetic && num(mi, "flags"))) {
+          if (GuardedFP && Sign && BFloatRegisters.count(d) && !Flip) {
+            if (!BFloatRegisters.count(Reg))
+              return fail("requires matching bfloat operands");
+          } else if (Flip ||
+                     (GuardedFP && !FPCompare && !(Select && Index == 1))) {
             // The flip site uses the width alone to select its IEEE format.
             // An untyped s32 or s64 is unambiguous, unlike s16.
             auto IsIEEE = [&](unsigned R) {
               return Flip ? FPType(R) && !BFloatRegisters.count(R)
                           : IEEERegisters.count(R) != 0;
             };
-            if (!IsIEEE(Reg) || !IsIEEE(d))
+            if ((!isIntToFP(n.op) && !IsIEEE(Reg)) || !IsIEEE(d))
               return fail("requires IEEE floating LLT");
           }
           if ((Cast || FMA) && !FPType(Reg))
@@ -2833,10 +2841,12 @@ V bindGMIR(const Pair &p, const O &analysis, O &Location, StringRef Profile,
         G.nodes, [](const Node &N) { return N.op == "G_FCANONICALIZE"; });
   };
   auto HasFP = [](const Graph &G) {
-    for (auto [I, N] : llvm::enumerate(G.nodes))
-      if ((N.op == "G_FNEG" || N.op == "G_FABS") &&
-          StringRef(fpProgramOp(G.mi(I))).ends_with("!nsz"))
+    for (auto [I, N] : llvm::enumerate(G.nodes)) {
+      if (N.op != "G_FNEG" && N.op != "G_FABS" && N.op != "G_SELECT")
+        continue;
+      if (StringRef(fpProgramOp(G.mi(I))).contains('!'))
         return true;
+    }
     return llvm::any_of(G.nodes, [](const Node &N) {
       return N.op == "G_FPEXT" || N.op == "G_FPTRUNC" || N.op == "G_FMA" ||
              N.op == "G_FMAD" || N.op == "G_FCMP" || N.op == "G_IS_FPCLASS" ||

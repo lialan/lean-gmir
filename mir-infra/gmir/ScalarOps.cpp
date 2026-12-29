@@ -115,23 +115,53 @@ std::string scalarOp(const Graph &G, unsigned I) {
     }
   return Op == "G_PTR_ADD" ? "G_ADD" : Op;
 }
-// Only choice programs can represent independent zero signs. Keep these
-// flags out of the deterministic DAG, tracking and control-flow paths.
+
+unsigned allowedFPClasses(StringRef Flags) {
+  if (Flags == "nnan")
+    return fcAllFlags & ~fcNan;
+  if (Flags == "ninf")
+    return fcAllFlags & ~fcInf;
+  if (Flags == "nnan!ninf")
+    return fcFinite;
+  return 0;
+}
+
+// Only the floating program can represent independent zero signs and
+// check value promises on the actual rounded result of each operation.
 std::string fpProgramOp(const O &MI) {
-  if (num(MI, "flags") != MachineInstr::FmNsz)
+  unsigned Flags = num(MI, "flags");
+  if (!Flags)
     return scalarOp(MI);
   auto Op = str(MI, "mnemonic");
+  // Only nnan, ninf and reassoc affect fcmp. Keep rejecting reassoc.
+  if (Op == "G_FCMP")
+    Flags &= ~(MachineInstr::FmNsz | MachineInstr::FmArcp |
+               MachineInstr::FmContract | MachineInstr::FmAfn);
+  if (Flags &
+      ~(MachineInstr::FmNsz | MachineInstr::FmNoNans | MachineInstr::FmNoInfs))
+    return scalarOp(MI);
   if (Op == "G_FCMP") {
-    // A floating comparison has the same outcome for either sign of zero.
     O Compare = MI;
     Compare["flags"] = 0;
-    return scalarOp(Compare);
+    Op = scalarOp(Compare);
+    if (Op.empty())
+      return {};
+  } else if (Op == "G_SELECT" || isIntToFP(Op)) {
+    if (Flags & MachineInstr::FmNsz)
+      return {};
+  } else if (fpArithmetic(Op).empty() && fpRounding(Op).empty() &&
+             Op != "G_FABS" && Op != "G_FNEG" && Op != "G_FMA" &&
+             Op != "G_FSQRT" && Op != "G_FPEXT" && Op != "G_FPTRUNC" &&
+             Op != "G_FCANONICALIZE") {
+    return scalarOp(MI);
   }
-  if (!fpArithmetic(Op).empty() || !fpRounding(Op).empty() || Op == "G_FABS" ||
-      Op == "G_FNEG" || Op == "G_FMA" || Op == "G_FSQRT" || Op == "G_FPEXT" ||
-      Op == "G_FPTRUNC" || Op == "G_FCANONICALIZE")
-    return Op + "!nsz";
-  return {};
+  if (Flags & MachineInstr::FmNoNans)
+    Op += "!nnan";
+  if (Flags & MachineInstr::FmNoInfs)
+    Op += "!ninf";
+  if (Flags & MachineInstr::FmNsz)
+    Op += "!nsz";
+  return Op;
 }
 
 std::string scalarOp(const O &MI) {

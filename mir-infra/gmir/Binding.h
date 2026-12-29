@@ -95,6 +95,7 @@ StringRef fpPredicateName(unsigned Pred);
 std::optional<unsigned> neonFPredicate(StringRef Op);
 std::string scalarOp(const O &MI);
 std::string fpProgramOp(const O &MI);
+unsigned allowedFPClasses(StringRef Flags);
 std::string scalarOp(const Graph &, unsigned);
 V appendScalar(A &, StringRef, const A &, const A &);
 struct DivisionGuards {

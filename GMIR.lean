@@ -125,6 +125,7 @@ import GMIR.FPFused
 import GMIR.FPIntegral
 import GMIR.FPWide
 import GMIR.FPWideRules
+import GMIR.FPValueFlags
 import GMIR.AMDGPUFloat
 import GMIR.FPInteger
 import GMIR.ChoiceFacts

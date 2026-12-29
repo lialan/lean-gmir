@@ -17,6 +17,7 @@ run_cmd do
                  ``WordSym.guardOutput_sound, ``WordSym.checkGuard_sound,
                  ``WordSym.bitEq, ``WordSym.subXor, ``andOrSum, ``subsetSub,
                  ``disjoint, ``contained, ``disjointXor, ``covered,
+                 ``classify_required, ``excluded_class, ``select_rejected_arm, ``chosen_arith_site, ``keep_sign,
                  ``Machine.Conditions.swapEq, ``Machine.Conditions.mismatch,
                  ``Selection.substituteBytes, ``Selection.merge, ``Selection.unmerge, ``Selection.unmergeLanes,
                  ``Selection.buildBytes, ``Selection.bankTransfer,

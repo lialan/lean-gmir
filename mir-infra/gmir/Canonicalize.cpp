@@ -442,7 +442,9 @@ static A expandSites(const O &P, const O *Env) {
   for (const auto &Step : array(P, "insts")) {
     const auto &MI = arr(Step);
     auto [Op, Flags] = MI[3].getAsString()->split('!');
-    if (Flags == "nsz") {
+    bool Flip = Flags.consume_back("nsz");
+    if (Flip) {
+      Flags.consume_back("!");
       // Even repeated uses of one register may choose different zero signs.
       // Each execution still produces one shared result for all its users.
       A Args = arr(MI[4]);
@@ -452,7 +454,8 @@ static A expandSites(const O &P, const O *Env) {
         Read[2] = Next++;
       }
       Code.push_back(A{MI[0], MI[1], MI[2], Op.str(), std::move(Args)});
-      continue;
+      if (Flags.empty())
+        continue;
     }
     if (Env && Op.starts_with("G_FCMP:")) {
       auto Width = integer(arr(arr(MI[4])[0])[1]);
@@ -472,17 +475,23 @@ static A expandSites(const O &P, const O *Env) {
         continue;
       }
     }
-    if ((Flags != "nnan" && Flags != "ninf") ||
-        (Op != "G_FPEXT" && Op != "G_FPTRUNC" && Op != "G_FSQRT" &&
-         fpArithmetic(Op).empty() && fpExtreme(Op).empty())) {
+    // Comparisons have an integer result. Sign operations preserve the
+    // classes tested here. Both can check their operands directly.
+    unsigned Mask = allowedFPClasses(Flags);
+    if (!Mask || Op.starts_with("G_FCMP:") ||
+        (!Flip && (Op == "G_FNEG" || Op == "G_FABS"))) {
       Code.push_back(Step);
       continue;
     }
-    Code.push_back(A{MI[0], MI[1], MI[2], Op.str(), MI[4]});
-    A Reads = arr(MI[4]);
+    if (!Flip)
+      Code.push_back(A{MI[0], MI[1], MI[2], Op.str(), MI[4]});
+    // Flipping a zero never changes whether it is finite. Test the original
+    // reads and the single shared result, including overflow and invalid ops.
+    // A select tests only the selected result. An integer conversion
+    // can overflow to infinity but its input is not a floating value.
+    A Reads = Op == "G_SELECT" || isIntToFP(Op) ? A{} : arr(MI[4]);
     Reads.push_back(A{"read", MI[1], MI[2]});
-    Code.push_back(A{MI[0], MI[1], MI[2],
-                     Flags == "nnan" ? "guard" : "guardInf", std::move(Reads)});
+    Code.push_back(A{MI[0], MI[1], MI[2], "guard", std::move(Reads), Mask});
   }
   return Code;
 }
@@ -536,10 +545,10 @@ static std::map<unsigned, unsigned> emitBlock(raw_ostream &OS, StringRef Name,
       OS << ".mark (.flip ." << formatName(MI, Width) << ") " << Dst << " "
          << Arg[2];
       Sites[Dst] = I;
-    } else if (Op == "guard" || Op == "guardInf") {
+    } else if (Op == "guard") {
       OS << ".base (.det ⟨" << Width << "," << Dst << ",";
       for (const auto &Read : arr(MI[4]))
-        OS << ".requireBit (.fpClass " << (Op == "guard" ? 1020 : 507)
+        OS << ".requireBit (.fpClass " << MI[5]
            << " (.input (n:=" << arr(Read)[1] << ") " << arr(Read)[2] << ")) (";
       OS << ".input " << Dst << std::string(arr(MI[4]).size(), ')') << "⟩)";
     } else if (isIntToFP(Op) || isFPToInt(Op)) {
@@ -637,8 +646,8 @@ void emitCanonicalization(raw_ostream &OS, const O &Binding, bool Negative,
   bool Sum = false;
   for (const auto *Code : {&Source, &Target})
     for (const auto &Step : *Code) {
-      auto Op = arr(Step)[3].getAsString()->split('!').first;
-      Guarded |= Op == "guard" || Op == "guardInf";
+      auto [Op, Flags] = arr(Step)[3].getAsString()->split('!');
+      Guarded |= Op == "guard" || allowedFPClasses(Flags) != 0;
       Compare |= Op.starts_with("G_FCMP:") || Op.starts_with("G_IS_FPCLASS:");
       Selection |= isFPSelection(Op);
       Flip |= Op == "flip";
@@ -732,7 +741,7 @@ void emitCanonicalization(raw_ostream &OS, const O &Binding, bool Negative,
     OS << "]]\n";
     if (!WitnessInputs &&
         (FromInt || ToInt || Trunc || !Formats.empty() || !Fused.empty() ||
-         ((Arithmetic || Flip) && !Widths.empty()))) {
+         ((Arithmetic || Flip || Guarded) && !Widths.empty()))) {
       // Probe the first inexact integer for each precision, the neighbors
       // of rounding midpoints and values outside the destination range.
       OS << "def probes : List Nat := [";
@@ -758,7 +767,7 @@ void emitCanonicalization(raw_ostream &OS, const O &Binding, bool Negative,
       if (Products)
         OS << "0x7f800001, 0x7c01, 0x7f81, 0x7ff0000000000001, ";
       if (Guarded)
-        OS << "0x7c00, 0x7f800000, 0x7ff0000000000000, ";
+        OS << "0x7c00, 0x7f800000, 0x7ff0000000000000, 0x7f81, 0x7f80, ";
       if (Arithmetic || !Fused.empty())
         // Include binary16 one and neighbors of binary32 one to expose
         // format changes and rounding after reciprocal multiplication.
@@ -941,6 +950,33 @@ void emitCanonicalization(raw_ostream &OS, const O &Binding, bool Negative,
     FixedArithmetic |= !Unary && !isCast(MI);
     Coins[I] = std::move(Candidate);
   }
+  // A closed block may have several observers of one signed zero. Search
+  // a bounded set of joint sign assignments and check the chosen assignment
+  // against every target execution, just like a literal witness.
+  SmallVector<unsigned> Signs, NeutralSums;
+  std::set<StringRef> SignFormats;
+  std::map<unsigned, unsigned> Flips;
+  for (auto [I, Step] : llvm::enumerate(Source)) {
+    const auto &MI = arr(Step);
+    if (MI[3] != "flip")
+      continue;
+    SignFormats.insert(formatName(MI, integer(MI[1])));
+    Flips[integer(MI[2])] = I;
+    if (Coins[I] == "0")
+      Signs.push_back(I);
+  }
+  if (Widths.empty() && !Signs.empty() && Signs.size() <= 6) {
+    OS << "def pickedSigns := matchingSigns beforeP afterP " << Signs.size()
+       << " (fun m => [";
+    std::vector<std::string> Trial(Source.size(), "0");
+    for (auto [K, I] : llvm::enumerate(Signs)) {
+      auto Bit = " / " + std::to_string(1u << K) + " % 2";
+      Trial[I] = "m" + Bit;
+      Coins[I] = "pickedSigns" + Bit;
+    }
+    llvm::interleaveComma(Trial, OS);
+    OS << "])\n";
+  }
   if (Old.get("loads")) {
     for (auto [Side, Program] : llvm::enumerate(Programs)) {
       const auto &Read = arr(array(obj(Program), "loads")[0]);
@@ -1105,6 +1141,28 @@ void emitCanonicalization(raw_ostream &OS, const O &Binding, bool Negative,
       unsigned W = integer(MI[1]);
       for (unsigned K : {1u, 0u}) {
         unsigned R = integer(arr(Args[K])[2]);
+        // A flagged addition can use negative zero as its neutral
+        // operand. Keep the other input, including its NaN payload.
+        if (Op == "add" && Flips.count(R) &&
+            Flips.count(integer(arr(Args[1 - K])[2]))) {
+          unsigned J = Flips.at(R);
+          unsigned C = integer(arr(arr(arr(Source[J])[4])[0])[2]);
+          if (Inputs.count(C) && Coins[J] == "0" &&
+              APInt(W, Inputs.at(C), 16).isZero()) {
+            Coins[J] = "1";
+            NeutralSums.push_back(I);
+            OS << "  obtain ⟨n" << I << ",hKeep" << I
+               << "⟩ := neutral_site env (op:=.add) (f:=." << formatName(MI, W)
+               << ") (left:=" << (K ? "false" : "true")
+               << ") (c:=" << (uint64_t(1) << (W - 1))
+               << ") (by decide) (by decide) ";
+            unsigned Other = integer(arr(Args[1 - K])[2]);
+            EmitPrefix(J, arr(arr(arr(Source[Flips.at(Other)])[4])[0]), "hKeep",
+                       I);
+            Coins[I] = "n" + std::to_string(I);
+            break;
+          }
+        }
         if (!Inputs.count(R))
           continue;
         // Lean checks neutrality and chooses a result using the actual
@@ -1230,18 +1288,26 @@ void emitCanonicalization(raw_ostream &OS, const O &Binding, bool Negative,
   -- Resolve concrete reads before splitting the outputs. Expanding the entire
   -- register file per lane also repeatedly normalizes long lists of choices.
   simp (disch := decide) only [FPFormat.bfloat, FPFormat.half, FPFormat.single, FPFormat.double,
-    siteRegs, siteRegs₂, siteRegs₃, FPWide.format, Expr.eval, Regs.env, ↓Regs.set_same, ↓Regs.set_other, Pieces.eval_more, Pieces.eval_last])"
+    siteRegs, siteRegs₂, siteRegs₃, FPWide.format, FPMark.format, Expr.eval, Regs.env, ↓Regs.set_same, ↓Regs.set_other, Pieces.eval_more, Pieces.eval_last])"
      << At << R"(
   try simp only [List.tail_cons, List.headD_cons, List.headD_eq_head?_getD, List.head?_tail, List.getElem?_tail,
     Nat.reduceAdd, BitVec.ofNat_eq_ofNat])"
      << At << "\n";
   if (!Picks.empty())
     OS << "  simp [siteValue, siteValue₂] at" << Picks << "\n";
+  for (StringRef Format : SignFormats) {
+    OS << "  have keep_" << Format << " := keep_sign env ." << Format
+       << "\n  simp only [FPFormat." << Format << ", FPFormat.width] at keep_"
+       << Format << "\n";
+    Facts += (", keep_" + Format).str();
+  }
   OS << R"(  repeat' apply And.intro
   all_goals
     try simp [FPBits.doubleNeg)"
-     << Facts << R"(]
-    try simp only [Op.eval, band, strict_assoc BitVec.and_assoc]
+     << Facts << "]\n";
+  for (unsigned I : NeutralSums)
+    OS << "    try erw [hKeep" << I << "]\n";
+  OS << R"(    try simp only [Op.eval, band, strict_assoc BitVec.and_assoc]
     first
 )";
   for (unsigned I : NaNSites)
@@ -1275,8 +1341,29 @@ void emitCanonicalization(raw_ostream &OS, const O &Binding, bool Negative,
        << " (op:=." << From << ") (ieee:=." << To << ") rfl rfl _ _ _ _)."
        << (Keep ? 1 : 2) << "\n";
   }
+  if (Guarded) {
+    OS << R"(    | exact select_rejected_arm (by decide +kernel)
+    | simp only [classify_required]
+      try apply mono1 (f:=resizeVal false) (y:=.val 0#1) rfl
+      repeat' first | (apply excluded_class; decide +kernel) | apply drop_requirement
+      done
+)";
+  }
+  if (Widths.empty() && Arithmetic && (Guarded || Flip)) {
+    OS << "    | try simp only [FPMark.run, siteValue]\n";
+    for (const auto &Step : Source) {
+      auto Op = fpArithmetic(*arr(Step)[3].getAsString());
+      if (!Op.empty())
+        OS << "      try erw [chosen_arith_site (op:=." << Op << ")]\n";
+    }
+    OS << "      all_goals first | decide +kernel | (apply refines_iff.mpr; "
+          "decide +kernel)\n";
+  }
   if (Guarded)
-    OS << "    | repeat' apply drop_requirement\n      exact Refines.refl _\n";
+    OS << R"(    | try apply mono1 (f:=resizeVal false) rfl
+      repeat' apply drop_requirement
+      exact Refines.refl _
+)";
   // Evaluate the inner bound first, then prove that the next site is
   // independent of both the environment and the target's choice.
   if (Selection && HasExtreme && Widths.empty())
@@ -1362,7 +1449,7 @@ void emitCanonicalization(raw_ostream &OS, const O &Binding, bool Negative,
       simp only [promoted, FPConvert.unpack_low, FPConvert.unpack_high]
       exact Refines.refl _
 )";
-  if (Compare && !Defined && Widths.size() <= 8) {
+  if ((Compare || (Guarded && !Arithmetic)) && !Defined && Widths.size() <= 8) {
     // Split only the inputs that reach this observation. fpFold reasons
     // about ordered and unordered outcomes after the poison cases.
     OS << "    | skip\n";
@@ -1370,6 +1457,8 @@ void emitCanonicalization(raw_ostream &OS, const O &Binding, bool Negative,
       OS << "      all_goals try\n        conv => pattern s " << W << " "
          << 1048576 + I << "\n        cases s " << W << " " << 1048576 + I
          << "\n";
+    if (Guarded)
+      OS << "      all_goals try simp only [classify_required]\n";
     if (Arithmetic)
       OS << "      all_goals try simp only [siteValue₂, siteValue]\n";
     if (Formats.count("bfloat"))
