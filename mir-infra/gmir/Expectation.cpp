@@ -196,8 +196,8 @@ StringRef parseExpectation(StringRef Run, Strings &Args, Strings &Prefixes,
   Left.trim().split(Tokens, ' ', -1, false);
   if (Tokens.empty() || Tokens.front() != "llc")
     return "missing llc";
-  StringRef Pass;
-  SmallVector<StringRef> Selectors;
+  std::string Pipeline, Target;
+  Strings Selectors;
   bool Source = false;
   for (unsigned I = 1; I < Tokens.size(); ++I) {
     StringRef Token = Tokens[I];
@@ -224,12 +224,6 @@ StringRef parseExpectation(StringRef Run, Strings &Args, Strings &Prefixes,
       continue;
     }
     auto [Key, Value] = Token.split('=');
-    if (Key.ends_with("-only-enable-rule") || Key.ends_with("-disable-rule")) {
-      if (Token.starts_with("--"))
-        Token = Token.drop_front();
-      Selectors.push_back(Token);
-      continue;
-    }
     if (!Token.contains('=') && I + 1 < Tokens.size() &&
         !Tokens[I + 1].starts_with("-"))
       Value = Tokens[++I];
@@ -238,15 +232,24 @@ StringRef parseExpectation(StringRef Run, Strings &Args, Strings &Prefixes,
         return "missing closing quote";
       Value = Value.drop_front().drop_back();
     }
+    if (Key.ends_with("-only-enable-rule") || Key.ends_with("-disable-rule")) {
+      Selectors.push_back((Key + "=" + Value).str());
+      continue;
+    }
     if (Key == "-run-pass" || Key == "-passes") {
-      if (!Pass.empty())
+      if (!Pipeline.empty())
         return "multiple pass lists";
-      Pass = Value;
+      Pipeline = (Key + "=" + Value).str();
       if (Selects)
         *Selects = Value == "instruction-select";
     } else {
       if (Key != "-mtriple" && Key != "-mcpu" && Key != "-mattr")
         return "unsupported MIR expectation option";
+      if (Key == "-mtriple") {
+        if (!Target.empty())
+          return "multiple target triples";
+        Target = ("-mtriple=" + Value.split('-').first).str();
+      }
       Args.push_back((Key + "=" + Value).str());
     }
     if (Value.empty() || !llvm::all_of(Value, [](char C) {
@@ -254,14 +257,11 @@ StringRef parseExpectation(StringRef Run, Strings &Args, Strings &Prefixes,
         }))
       return "invalid MIR option";
   }
-  if (Pass.empty() || !Source)
+  if (Pipeline.empty() || !Source)
     return "expected MIR pass and source";
-  // A selector can precede its pass. Validate against the pinned table,
-  // but never run the combiner when importing the FileCheck endpoint.
+  // A selector can precede its pass. Never run it during endpoint import.
   for (StringRef Selector : Selectors) {
-    auto [Key, Names] = Selector.split('=');
-    Strings Ignored;
-    if (!selectCombinerRules(Pass, true, Key, Names, Ignored).empty())
+    if (!checkCombiner("import", Pipeline, Target, Selector).empty())
       return "invalid combiner selector";
   }
   Args.push_back("-run-pass=none");

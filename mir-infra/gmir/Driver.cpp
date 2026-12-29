@@ -2086,6 +2086,11 @@ int mainImpl(int argc, char **argv) {
   o.bin = fs::path(Executable).parent_path();
   o.root = o.bin.parent_path().parent_path();
   o.command = argv[1];
+  if (o.command == "check-combiner") {
+    require(argc == 6, "expected mode, pipeline, target and selector");
+    outs() << V(checkCombiner(argv[2], argv[3], argv[4], argv[5])) << '\n';
+    return 0;
+  }
   if (o.command == "extract-combine") {
     if (argc == 3 && StringRef(argv[2]) == "--help") {
       outs() << "usage: gmir extract-combine LLVM_INCLUDE RULE_OR_GROUP\n";

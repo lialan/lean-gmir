@@ -101,66 +101,6 @@ static StringRef passArgument(ArrayRef<StringRef> Parts, unsigned &Index,
   return {};
 }
 
-#include "CombinerRules.inc"
-
-// Rule numbers are local to a particular pass and LLVM revision. Never
-// translate selectors for an external compiler (no pinned pass supplied).
-std::string selectCombinerRules(StringRef Pass, bool File, StringRef Key,
-                                StringRef Names, Strings &Args) {
-  StringRef Prefix = Key;
-  bool Disable = Prefix.consume_back("-disable-rule");
-  if (!Disable && !Prefix.consume_back("-only-enable-rule"))
-    return "unsupported combiner option";
-
-  // MIR requests name the actual pass. An IR pipeline can configure
-  // multiple combiners even when only one boundary is captured.
-  static constexpr struct {
-    StringLiteral PassName;
-    StringLiteral Option;
-    decltype(&aarch64PreRule) Lookup;
-  } Tables[] = {{"aarch64-prelegalizer-combiner",
-                 "-aarch64prelegalizercombiner", aarch64PreRule},
-                {"aarch64-postlegalizer-combiner",
-                 "-aarch64postlegalizercombiner", aarch64PostRule},
-                {"aarch64-postlegalizer-lowering",
-                 "-aarch64postlegalizerlowering", aarch64LoweringRule},
-                {"amdgpu-prelegalizer-combiner", "-amdgpuprelegalizercombiner",
-                 amdgpuPreRule},
-                {"amdgpu-postlegalizer-combiner",
-                 "-amdgpupostlegalizercombiner", amdgpuPostRule}};
-  const auto *Table = llvm::find_if(Tables, [&](const auto &Entry) {
-    return Prefix == Entry.Option && (!File || Pass == Entry.PassName);
-  });
-  if (Pass.empty() || Table == std::end(Tables))
-    return "unsupported combiner rule or pass";
-  if (Names.starts_with("'") || Names.starts_with("\"")) {
-    auto Quote = Names.take_front();
-    Names = Names.drop_front();
-    if (!Names.consume_back(Quote))
-      return "unterminated combiner rule list";
-  }
-  if (Names.empty() || Names.size() > 512)
-    return "invalid combiner rule list";
-  SmallVector<StringRef> Rules;
-  Names.split(Rules, ',');
-  Strings Numbers;
-  for (StringRef Rule : Rules) {
-    bool Reenable = Disable && Rule.consume_front("!");
-    if (Disable && Rule == "*") {
-      Numbers.push_back(Reenable ? "!*" : "*");
-      continue;
-    }
-    if (Rule.empty() || !isAlpha(Rule.front()))
-      return "expected a combiner rule name";
-    auto ID = Table->Lookup(Rule);
-    if (!ID)
-      return "unknown combiner rule";
-    Numbers.push_back((Reenable ? "!" : "") + std::to_string(*ID));
-  }
-  Args.push_back((Key + "=" + llvm::join(Numbers, ",")).str());
-  return {};
-}
-
 // Batch comparisons must keep an unsupported RUN visible without discarding
 // its siblings. A capture request additionally requires an exact pass match.
 std::string parseCompilerArguments(StringRef Command, StringRef Pass, bool File,
@@ -169,7 +109,8 @@ std::string parseCompilerArguments(StringRef Command, StringRef Pass, bool File,
   SplitString(Command.split('|').first.trim(), parts, " \t");
   if (parts.empty() || parts.front() != "llc" || parts.size() >= 64)
     return "expected llc RUN or --run";
-  bool run = false;
+  std::optional<unsigned> Pipeline;
+  SmallVector<unsigned> Selectors;
   bool Redirected = false;
   for (unsigned i = 1; i < parts.size(); ++i) {
     StringRef s = parts[i];
@@ -198,13 +139,13 @@ std::string parseCompilerArguments(StringRef Command, StringRef Pass, bool File,
     if (auto Error = passArgument(parts, i, Value); !Error.empty())
       return Error.str();
     if (!Value.empty()) {
-      if (!File || run || (!Pass.empty() && Value != Pass))
+      if (!File || Pipeline || (!Pass.empty() && Value != Pass))
         return "pass mismatch";
       auto Key = s.split('=').first;
       if (Key.starts_with("--"))
         Key = Key.drop_front();
+      Pipeline = Args.size();
       Args.push_back((Key + "=" + Value).str());
-      run = true;
       continue;
     }
     if (s == "-o") {
@@ -241,11 +182,16 @@ std::string parseCompilerArguments(StringRef Command, StringRef Pass, bool File,
       Args.push_back("-pass-remarks-missed=" + s.str());
       continue;
     }
-    auto [Key, Names] = s.split('=');
+    auto Key = s.split('=').first;
     if (Key.ends_with("-only-enable-rule") || Key.ends_with("-disable-rule")) {
-      if (auto Error = selectCombinerRules(Pass, File, Key, Names, Args);
-          !Error.empty())
-        return Error;
+      // Never translate revision-local IDs for an external compiler.
+      if (Pass.empty())
+        return "unsupported combiner rule or pass";
+      Selectors.push_back(Args.size());
+      if (!s.contains('=') && i + 1 < parts.size())
+        Args.push_back((Key + "=" + parts[++i]).str());
+      else
+        Args.push_back(s.str());
       continue;
     }
     if (!word(s))
@@ -276,8 +222,27 @@ std::string parseCompilerArguments(StringRef Command, StringRef Pass, bool File,
       return ("unsupported RUN option " + Key).str();
     Args.push_back(s.str());
   }
-  if (File && !run && !Pass.empty())
+  if (File && !Pipeline && !Pass.empty()) {
+    Pipeline = Args.size();
     Args.push_back("-run-pass=" + Pass.str());
+  }
+  // A selector can precede its pipeline. Preserve the original option order.
+  if (Selectors.empty())
+    return {};
+  StringRef Target;
+  for (StringRef Arg : Args) {
+    if (!Arg.consume_front("-mtriple="))
+      continue;
+    if (!Target.empty() || Arg.empty())
+      return "expected one target triple";
+    Target = Arg;
+  }
+  StringRef Stage = Pipeline ? StringRef(Args[*Pipeline]) : StringRef();
+  for (unsigned I : Selectors) {
+    if (auto Error = selectCombinerRules(Stage, Target, Args[I], Args[I]);
+        !Error.empty())
+      return Error.str();
+  }
   return {};
 }
 static Strings compilerArguments(StringRef Command, StringRef Pass, bool File) {

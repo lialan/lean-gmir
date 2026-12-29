@@ -2351,6 +2351,68 @@ body: |
         error = self.diagnostic("gmir-native", "pass", path, "--run", base + wrong, "--diff-only")
         self.assertEqual(error["code"], "INVALID_REQUEST")
 
+    def test_riscv_combiner_pass_managers(self):
+        path = self.root / "copy.mir"
+        path.write_text("""---
+name: propagate
+body: |
+  bb.0:
+    liveins: $x10
+    %0:_(s64) = COPY $x10
+    %1:_(s64) = COPY %0
+    $x10 = COPY %1(s64)
+    PseudoRET implicit $x10
+...
+""")
+        option = "-riscvprelegalizercombiner-only-enable-rule"
+        for manager, stage, other in (("-run-pass", "prelegalizer", "pre-legalizer"),
+                                      ("-passes", "pre-legalizer", "prelegalizer")):
+            pipeline = f"{manager}=riscv-{stage}-combiner"
+            command = f"llc -{option} copy_prop {pipeline} -mtriple riscv64 %s -o -"
+            out = self.root / manager
+            result = json.loads(run("gmir-native", "pass", path, "--run", command,
+                                    "--diff-only", "--output", out))
+            self.assertEqual(result["counts"], {"GMIR_CHANGE": 1})
+            self.assertEqual(result["runs"][0]["native"]["argv"][:2], [option + "=19", pipeline])
+            run("gmir-native", "replay", "--strict", "--evidence", out)
+            for bad in (command.replace(pipeline, f"{manager}=riscv-{other}-combiner"),
+                        command.replace("riscv64", "aarch64"),
+                        command + " -mtriple=riscv32"):
+                error = self.diagnostic("gmir-native", "pass", path, "--run", bad, "--diff-only")
+                self.assertEqual(error["code"], "INVALID_REQUEST")
+
+    def test_amdgpu_combiner_filter_scope(self):
+        pipeline = "-run-pass=amdgpu-postlegalizer-combiner"
+        target = "-mtriple=amdgcn"
+        option = "-amdgpupostlegalizercombiner-only-enable-rule="
+        pair = "simplify_demanded_bits,intrinsic_demanded_bits"
+
+        def check(mode, rule, arch=target):
+            return json.loads(run("gmir-native", "check-combiner", mode, pipeline, arch, option + rule))
+
+        for mode in ("import", "expectation"):
+            self.assertEqual(check(mode, pair), "")
+            self.assertTrue(check(mode, pair, "amdgcn"))
+            self.assertTrue(check(mode, pair, "-mtriple=aarch64"))
+            self.assertTrue(check(mode, "copy_prop", "-mtriple=aarch64"))
+            for bad in ("anonymous_55861", "358", "intrinsic_demanded_bits"):
+                self.assertTrue(check(mode, bad))
+        self.assertTrue(check("replay", pair))
+        path = self.root / "expectation.mir"
+        template = Path(__file__).with_name("expectation.mir").read_text()
+        selector = f'--{option[1:-1]} "{pair}"'
+        path.write_text(template.replace("-run-pass=regbankselect", f"{selector} {pipeline}"))
+        out = self.root / "endpoint"
+        result = json.loads(run("gmir-native", "verify", "--mir-checks", path, "--diff-only", "--output", out))
+        self.assertEqual(result["runs"][0]["fileCheck"], "passed")
+        for side in ("input.run", "right.run"):
+            argv = next(unpack(out / side))["argv"]
+            self.assertIn("-run-pass=none", argv)
+            self.assertFalse(any("combiner" in arg for arg in argv))
+        run("gmir-native", "replay", "--strict", "--evidence", out)
+        error = self.diagnostic("gmir-native", "pass", path, "--diff-only")
+        self.assertEqual(error["code"], "INVALID_REQUEST")
+
     def test_pipeline_selectors(self):
         out = self.root / "lower"
         result = json.loads(run("gmir-native", "pass", REAL / "postlegalizer-lowering-shuf-to-ins.mir",

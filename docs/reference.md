@@ -1240,11 +1240,15 @@ selection.
   MIR expectations require stdout when an output is specified. They
   accept explicit MIR input and simplified output. Single-quoted MachineFunction
   names use YAML apostrophe escaping. Label separators accept spaces and tabs.
-  Named `-only-enable-rule` and `-disable-rule` filters use the pinned
-  combiner membership in `integration/combiner_rules.py`. The frontend checks
-  the target and pass and accepts a single named leaf or one of the listed
-  multi-rule enable filters. Rule names can depend on the LLVM revision
-  and assertion settings. This inventory only expands expectation parsing.
+  The C++ backend resolves `-only-enable-rule` and `-disable-rule` with
+  TableGen matchers from the pinned LLVM build for AArch64, AMDGPU, RISC-V
+  and X86. It checks the pass spelling for the selected pass manager.
+  The comparison driver accepts a named leaf or a supported multi-rule
+  enable filter for the target. Only pinned capture uses the resolved
+  numeric IDs. External compiler replay has a separate allowlist.
+  The AMDGPU pair `simplify_demanded_bits,intrinsic_demanded_bits` is
+  accepted only for FileCheck with an explicit AMDGPU triple. The second
+  rule has no ID in the pinned build.
   The checker tests whether the expected MIR refines the test input.
   Expectation checks alone cannot establish what LLVM emits. A library
   change with a no-change expectation in a supported AArch64 pre- or

@@ -1,5 +1,6 @@
 """Compare GlobalISel snapshots across builds or pass boundaries."""
 from collections import Counter
+from functools import lru_cache
 import hashlib
 import json
 from pathlib import Path
@@ -9,12 +10,11 @@ import subprocess
 import tempfile
 from urllib.parse import quote
 
-import combiner_rules
 from mir import REGISTER, TYPE, Invalid, Unsupported, read_rewrite
 from slices import check_p0_layout, check_vector_indices, is_amdgpu, lower_instructions, memory_change, project
 from mir_documents import mir_documents, yaml_scalar as yaml_scalar
 from target import byte_order, same_target, subtargets, target_fields, yaml_breaks
-from worker import BIN as BIN, require
+from worker import BIN as BIN, ROOT, require
 from verdict import summary
 
 # Parse lit data, never execute a RUN string. In particular no plugins, response
@@ -253,39 +253,16 @@ def runs(text, mir=False, *, filecheck=False):
             yield line.strip()
 
 
-# Reading an expectation never authorizes llc replay.
-COMBINERS = {owner + suffix: stage for stage, owner in combiner_rules.OWNERS.items()
-             for suffix in ("-only-enable-rule", "-disable-rule")}
-RUN_RULES = {
-    "aarch64-prelegalizer-combiner": {"load_and_mask"},
-    "aarch64-postlegalizer-combiner": {"simplify_demanded_bits", "bitfield_extract_from_and"},
-    "amdgpu-postlegalizer-combiner": {"simplify_demanded_bits"},
-}
-# The only observed multi-rule filters. Do not infer arbitrary lists
-# from the presence of individual names.
-CHECK_RULES = {
-    "amdgpu-postlegalizer-combiner": {"simplify_demanded_bits,intrinsic_demanded_bits"},
-    "aarch64-prelegalizer-combiner": {
-        "match_addos_saddo,match_addos_uaddo", "mulo_by_0_umulo,mulo_by_0_smulo",
-        "mulo_by_2_umulo,mulo_by_2_smulo",
-    },
-    "aarch64-postlegalizer-combiner": {"mutate_anyext_to_zext_icmp,mutate_anyext_to_zext_fcmp"},
-}
+def combiner_option(arg):
+    return arg.partition("=")[0].endswith(("-only-enable-rule", "-disable-rule"))
 
 
-def replay_rule(key, value):
-    return key.endswith("-only-enable-rule") and value in RUN_RULES.get(COMBINERS[key], ())
-
-
-def rule_target(stage, arch, rule):
-    if stage.startswith("amdgpu-"):
-        return is_amdgpu(arch)
-    if stage.startswith("riscv-"):
-        return arch in ("riscv32", "riscv64")
-    if stage.lower().startswith("x86-"):
-        return check_backend(arch) == "x86"
-    return arch in ("aarch64", "arm64") or (
-        rule in ("load_or_combine", "load_and_mask") and arch in ("arm64eb", "aarch64_be"))
+@lru_cache(maxsize=1024)
+def combiner_error(mode, pipeline, target, selector):
+    """Ask the pinned LLVM backend without forwarding its IDs to another llc."""
+    binary = ROOT / ".build/mir/gmir-native"
+    return json.loads(subprocess.check_output(
+        [binary, "check-combiner", mode, pipeline, target, selector]))
 
 
 # Target and pipeline controls exercised by the LLVM GlobalISel tests.
@@ -661,16 +638,10 @@ def options(line, mir=False, *, expectation=False, embedded_arch=""):
             require(value is None and "-verify-each" not in out, "expected one bare verify-each")
             out.append("-verify-each")
             continue
-        if mir and key in COMBINERS:
-            stage = COMBINERS[key]
+        if mir and combiner_option(key):
             if expectation and value is None:
-                value = next(it, "")
-                arg += "=" + value
-            require(replay_rule(key, value) or expectation and (
-                value in combiner_rules.RULES[stage] or
-                key.endswith("-only-enable-rule") and value in CHECK_RULES.get(stage, ())),
-                "unsupported combiner rule")
-            rules.append((stage, value))
+                arg += "=" + next(it, "")
+            rules.append(arg)
             out.append(arg)
             continue
         if key == "pass-remarks-missed" and value in ("gisel*", "gisel", "gisel.*"):
@@ -724,14 +695,10 @@ def options(line, mir=False, *, expectation=False, embedded_arch=""):
                 "amdgpu-reg-bank-select,amdgpu-reg-bank-legalize",
             }, "unsupported verify-each pipeline")
         if rules:
-            owner, name = rules[0]
-            if owner.startswith("amdgpu-") and "," in name:
-                require(arches, "expected explicit AMDGPU triple for combined rule names")
-            expected = combiner_rules.NEW_PM.get(owner, owner) if passes[0].startswith("-passes=") else owner
-            require(len(rules) == 1 and expected == stage, "expected one matching combiner rule")
-            # Only the existing demanded-bits replay may infer the target from the file.
-            if expectation or arches or name != "simplify_demanded_bits":
-                require(rule_target(owner, arch, name), "expected matching combiner target")
+            require(len(rules) == 1, "expected one matching combiner rule")
+            target = "-mtriple=" + arch if arches else arch
+            error = combiner_error("expectation" if expectation else "replay", passes[0], target, rules[0])
+            require(not error, error)
     else:
         require(sum(x.startswith("-mtriple=") for x in out) <= 1, "conflicting target triples")
         require(any(x.split("=")[0] == "-global-isel" for x in out), "missing GlobalISel")

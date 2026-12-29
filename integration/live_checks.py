@@ -270,7 +270,7 @@ def compiler_flags(args, tool):
     result = []
     for arg in args:
         key, _, value = arg.partition("=")
-        if key.lstrip("-") in gisel.COMBINERS and value in tool.get("rules", {}):
+        if gisel.combiner_option(key) and value in tool.get("rules", {}):
             number = tool["rules"][value]
             require(type(number) is int and 0 <= number < 2**31, "invalid compiler rule ID")
             arg = key + "=" + str(number)
@@ -326,8 +326,7 @@ def compare_outputs(report, run, path, text, bodies, compare):
     if (not little and arch not in ("aarch64_be", "arm64eb")) or stage.split("=")[1] not in {
             "aarch64-postlegalizer-combiner", "aarch64-prelegalizer-combiner"}:
         return
-    if any(a.split("=")[0].lstrip("-") in gisel.COMBINERS and
-           not gisel.replay_rule(a.partition("=")[0].lstrip("-"), a.partition("=")[2]) for a in flags):
+    if any(gisel.combiner_option(a) and gisel.combiner_error("replay", stage, arch, a) for a in flags):
         return
     assertions = requires_assertions(text)
     pair = live_ir.builds(report, "AArch64", path.parent, assertions=assertions)

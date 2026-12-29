@@ -55,12 +55,19 @@ if [ "${1:-all}" != capture ]; then
   }
   {
     matcher AArch64 PreLegalizeGICombiner aarch64PreRule
+    matcher AArch64 O0PreLegalizeGICombiner aarch64O0Rule
     matcher AArch64 PostLegalizeGICombiner aarch64PostRule
     matcher AArch64 PostLegalizeGILowering aarch64LoweringRule
     matcher AMDGPU PreLegalizeGICombiner amdgpuPreRule
     matcher AMDGPU PostLegalizeGICombiner amdgpuPostRule
+    matcher AMDGPU RegBankGICombiner amdgpuRegBankRule
+    matcher RISCV PreLegalizeGICombiner riscvPreRule
+    matcher RISCV O0PreLegalizeGICombiner riscvO0Rule
+    matcher RISCV PostLegalizeGICombiner riscvPostRule
+    matcher X86 PreLegalizeGICombiner x86PreRule
+    matcher X86 PostLegalizeGICombiner x86PostRule
   } > "$rules.new"
-  test "$(grep -c '^  switch (RuleIdentifier.size())' "$rules.new")" -eq 5
+  test "$(grep -c '^  switch (RuleIdentifier.size())' "$rules.new")" -eq 12
   if ! cmp -s "$rules.new" "$rules"; then
     mv "$rules.new" "$rules"
   else
@@ -82,7 +89,7 @@ if [ "${1:-all}" != capture ]; then
     esac
     obj="$build/$obj"
     generated=""
-    if [ "$file" = gmir/Capture.cpp ]; then generated=$rules; fi
+    if [ "$file" = gmir/CombinerRules.cpp ]; then generated=$rules; fi
     for dep in "$file" src/*.h gmir/*.h build.sh "${generated:-$file}"; do
       if [ ! -f "$obj" ] || [ "$dep" -nt "$obj" ]; then
         compile $extra -I"$build" -I"$out/lib/Target/AArch64" -I"$here/src" -c "$file" -o "$obj" &
