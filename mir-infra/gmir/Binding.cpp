@@ -3285,10 +3285,6 @@ V bindGMIR(const Pair &p, const O &analysis, O &Location, StringRef Profile,
   if (Large && !VectorProgram && !SameWave) {
     if (s.Vector || s.Wave || s.Group || s.Workitem)
       return budget("vector or intrinsic DAG limit");
-    // Each cut exports one SSA value. The common suffix can return all
-    // of them, in order, through the same checked observation locations.
-    if (x.size() > 1 && LocalRegions.size() < 2)
-      return gap("multi-output composition requires separate cuts");
     if (!SingleDef(old) || !SingleDef(now))
       return gap("multi-result composition limit");
     slice = splicePlan(programs, analysis, LocalRegions);

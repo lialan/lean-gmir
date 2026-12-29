@@ -75,6 +75,48 @@ def instruction(value):
 @fx.real_library_check
 @unittest.skipIf(os.environ.get("GMIR_MIR_ENGINE") == "paired", "native reports")
 class NativeIncremental(unittest.TestCase):
+    def test_one_cut_with_two_returns(self):
+        def chain(count, mask):
+            # The first result is independent of the cut. Only the second
+            # can reveal a bad mask, even across several context chunks.
+            rest = ["%v0 = G_XOR %c, %y", *(f"%v{i+1} = G_XOR %v{i}, %y" for i in range(count))]
+            return [fx.block("\n".join([code, *rest]), f"%y %v{count}")
+                    for code in (fx.MASK.format(x="%x"), f"%c = G_AND %x, #{mask}")]
+
+        pairs = {"medium": chain(80, 15), "huge": chain(530, 15), "wrong": chain(80, 14)}
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            left, right, out = root / "left.mir", root / "right.mir", root / "evidence"
+            for side, path in enumerate((left, right)):
+                path.write_text(fx.module({name: pair[side] for name, pair in pairs.items()}))
+            run = gmir("diff", left, right, "--no-cache", "--strict-ci", "--output", out,
+                       timeout=fx.COMMAND_LIMIT)
+            self.assertEqual(run.returncode, 4, run.stderr)
+            report = json.loads(run.stdout)
+            self.assertEqual(report["engine"], "llvm-cpp")
+            rows = report["runs"][0]["functions"]
+            for name in pairs:
+                row = rows[name]
+                status = "REFUTED" if name == "wrong" else "PROVED"
+                self.assertEqual(row["forwardStatus"], status)
+                self.assertEqual(row["reverse"]["status"], status)
+                self.assertEqual(row["scope"], "Function")
+                binding = json.loads((out / f"binding-{row['index']}.json").read_bytes())
+                self.assertEqual(binding["slice"]["suffix"] > 512, name == "huge")
+                for program in binding["programs"]:
+                    self.assertEqual(len(program["observations"]), 2)
+                if name == "huge":
+                    claim = (out / row["claim"]).read_text()
+                    self.assertIn("theorem closeProgram", claim)
+                    self.assertEqual(claim.count('.ret "fallthrough" [(32,1048576),(32,1048577)]'), 4)
+            self.assertEqual(rows["wrong"]["witness"], [[1, 2], [[2, 2], [3, 2]]])
+            self.assertEqual(rows["wrong"]["reverse"]["witness"], [[1, 2], [[2, 2], [2, 3]]])
+            replay = gmir("replay", "--strict", "--evidence", out, timeout=fx.COMMAND_LIMIT)
+            self.assertEqual(replay.returncode, 0, replay.stderr)
+            checked = json.loads(replay.stdout)
+            self.assertEqual(checked["status"], "ACCEPTED")
+            self.assertEqual(checked["summary"], report["summary"])
+
     def test_all_outputs(self):
         pair = independent([2 * i + 1 for i in range(COUNT)])
         changed = [s.replace("G_CONSTANT i32 63", "G_CONSTANT i32 62") for s in pair[1]]

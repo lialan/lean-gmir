@@ -1152,11 +1152,13 @@ void linkProgram(raw_ostream &s, const A &pair, const A &inputs, bool refute,
         equal(n - k - 1, m - k - 1);
       emitContext(s, "prefix", "pre", l, 0, first);
       emitContext(s, "suffix", "post", l, n - last, n);
-      for (bool old : {true, false})
-        s << "def " << (old ? "beforeP" : "afterP")
-          << " : Program := ⟨[⟨prefixCode ++ (" << (old ? "oldBody" : "newBody")
-          << " ++ suffixCode),.ret \"" << str(a, "terminal") << "\" [(" << w
-          << "," << num(a, "location") << ")]⟩],by decide⟩\n";
+      for (bool Old : {true, false}) {
+        s << "def " << (Old ? "beforeP" : "afterP")
+          << " : Program := ⟨[⟨prefixCode ++ (" << (Old ? "oldBody" : "newBody")
+          << " ++ suffixCode),";
+        emitReturnJump(s, Old ? a : b);
+        s << "⟩],by decide⟩\n";
+      }
     }
     s << R"(theorem link : regionRule oldBody newBody ins [] [] outs = rewrite := rfl
 )";
@@ -1172,15 +1174,14 @@ void linkProgram(raw_ostream &s, const A &pair, const A &inputs, bool refute,
     if (large) {
       // Keep the final block proof parametric so Lean does not unfold a
       // multi-thousand instruction list while checking the terminal jump.
-      require(!a.get("observations") && !b.get("observations"),
-              "tuple in splice");
       s << "theorem closeProgram {a b : List Inst} (ok : InstsSim pre a b "
            "post) :\n";
-      for (bool old : {true, false})
-        s << (old ? "    Program.Refines " : "                    ") << "⟨[⟨"
-          << (old ? "a" : "b") << ",.ret \"" << str(a, "terminal") << "\" [("
-          << w << "," << num(a, "location") << ")]⟩],by rfl⟩"
-          << (old ? "\n" : " :=\n");
+      for (bool Old : {true, false}) {
+        s << (Old ? "    Program.Refines " : "                    ") << "⟨[⟨"
+          << (Old ? "a" : "b") << ",";
+        emitReturnJump(s, Old ? a : b);
+        s << "⟩],by rfl⟩" << (Old ? "\n" : " :=\n");
+      }
       s << R"(  Program.refines_of_blocks (fun _ => pre) (by decide)
     (.cons (.mk ok (by decide +kernel)) (.nil 1))
 theorem programVerified : beforeP.Refines afterP :=
