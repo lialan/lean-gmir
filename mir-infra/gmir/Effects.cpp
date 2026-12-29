@@ -415,6 +415,7 @@ static void emitChoicePlan(raw_ostream &S, const O &Binding, unsigned Kill) {
   }
   // planRule orders obligations by source instruction. A pick before
   // a returned extension must establish definedness before the low bits.
+  bool SingleCoin = Inputs.size() == Widths.size() + 1;
   unsigned Pick = Widths.size(), Frozen = 0;
   std::string FreezePlan;
   raw_string_ostream PlanText(FreezePlan);
@@ -442,7 +443,8 @@ static void emitChoicePlan(raw_ostream &S, const O &Binding, unsigned Kill) {
         Witness = A{"in", Pick, Inputs[Pick]};
         if (Inputs[Pick] != W)
           Witness = appendScalar(Nodes, "G_TRUNC", A{W}, A{Witness});
-        ++Pick;
+        if (!SingleCoin)
+          ++Pick;
       }
       auto Masked = appendScalar(Nodes, "G_AND", A{W}, A{Witness, Zero});
       Claims.push_back(A{Zero, std::move(Masked)});
@@ -544,7 +546,8 @@ theorem programVerified : beforeP.Refines afterP := intermediate.trans frozen
       else
         S << " (.input " << first + 512 + I << ")";
       S << ")\n";
-      ++I;
+      if (!SingleCoin)
+        ++I;
     }
   }
   S << R"(  | .det i => some (.det i)

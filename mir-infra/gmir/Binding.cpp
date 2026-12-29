@@ -657,8 +657,12 @@ struct Scalar {
               return fail("pointer register");
             }
           }
+          // Epilog returns also accept explicit physical uses. They must
+          // still name every terminal write in order.
+          bool Epilog = IsReturn && n.op == "SI_RETURN_TO_EPILOG";
           if (flag(o, "def") != (j < DefCount && !IsReturn && !Nop && !Store) ||
-              flag(o, "debug") || flag(o, "implicit") != (IsReturn || Nop) ||
+              flag(o, "debug") ||
+              (!Epilog && flag(o, "implicit") != (IsReturn || Nop)) ||
               flag(o, "undef") || flag(o, "readsReg") == flag(o, "def") ||
               flag(o, "internal") || flag(o, "earlyClobber") || num(o, "sub") ||
               o.get("tiedTo") || bool(o.get("vreg")) == bool(o.get("phys")))
@@ -2539,9 +2543,13 @@ V bindGMIR(const Pair &p, const O &analysis, O &Location, StringRef Profile,
   if (!s.NumberChoices.empty() &&
       (s.choice || s.memory || s.Division || s.Wave || s.Vector || Frexp))
     return gap("unsupported minnum choice context");
-  // Each source pick can use one target coin. Extra target coins (e.g.
-  // padding lanes) remain universally quantified in the complete rule.
-  if (!s.PickWidths.empty() &&
+  // Independent source picks may all choose the same target word. Lean
+  // still checks each witness and every use, including other outputs.
+  bool SharedPick = s.CoinWidths.size() == 1 && s.PickWidths.size() > 1 &&
+                    llvm::all_of(s.PickWidths, [&](const V &W) {
+                      return W == s.CoinWidths.front();
+                    });
+  if (!SharedPick && !s.PickWidths.empty() &&
       (s.PickWidths.size() > s.CoinWidths.size() ||
        !std::equal(s.PickWidths.begin(), s.PickWidths.end(),
                    s.CoinWidths.begin())))
@@ -2715,6 +2723,10 @@ V bindGMIR(const Pair &p, const O &analysis, O &Location, StringRef Profile,
       // Each source freeze chooses one matching target coin for all uses.
       // Target instruction order can differ from source order.
       std::map<unsigned, V> Witnesses;
+      if (SharedPick)
+        for (unsigned I = 1; I < s.PickWidths.size(); ++I)
+          Witnesses.emplace(s.inputs.size() + I,
+                            A{"in", s.inputs.size(), s.CoinWidths.front()});
       A Sites;
       for (const auto &Arg : s.SourceFreezes) {
         auto It = llvm::find_if(s.FrozenOperands, [&](const auto &Site) {
