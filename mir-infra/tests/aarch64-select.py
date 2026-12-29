@@ -53,6 +53,8 @@ if sys.argv[1] == "prove":
         path.write_text(f"""--- |
   target triple = "aarch64"
   define void @nonzero() {{ ret void }}
+  define void @wide_scalar() {{ ret void }}
+  define void @extra_flag() {{ ret void }}
 ...
 ---
 name: nonzero
@@ -67,11 +69,39 @@ body: |
     $d0 = COPY %r
     RET_ReallyLR implicit $d0
 ...
+---
+name: wide_scalar
+body: |
+  bb.0:
+    %c:_(i8) = G_CONSTANT i8 2
+    %t:_(i32) = G_CONSTANT i32 7
+    %f:_(i32) = G_CONSTANT i32 3
+    %r:_(i32) = {'COPY %f' if after else 'exact G_SELECT %c, %t, %f'}
+    $w0 = COPY %r
+    RET_ReallyLR implicit $w0
+...
+---
+name: extra_flag
+body: |
+  bb.0:
+    %c:_(i8) = G_CONSTANT i8 2
+    %t:_(i32) = G_CONSTANT i32 7
+    %f:_(i32) = G_CONSTANT i32 3
+    %r:_(i32) = {'COPY %t' if after else 'nsw exact G_SELECT %c, %t, %f'}
+    $w0 = COPY %r
+    RET_ReallyLR implicit $w0
+...
 """)
     run = subprocess.run([gm, "diff", *paths, "--forward", "--strict-ci", "--no-cache",
                           "--output", "nonzero"], stdout=subprocess.PIPE)
     assert run.returncode == 4, run.stdout
-    row = json.loads(run.stdout)["runs"][0]["functions"]["nonzero"]
+    rows = json.loads(run.stdout)["runs"][0]["functions"]
+    row = rows["wide_scalar"]
+    assert row["scope"] == "Function" and row["status"] == "REFUTED", row
+    assert row["witness"] == [[], [[7, 3]]], row
+    row = rows["extra_flag"]
+    assert row["status"] == "UNSUPPORTED" and row["reason"] == "effects or flags", row
+    row = rows["nonzero"]
     assert row["status"] == "REFUTED" and row["witness"] == [[], [[0, 0], [2, 0]]], row
 else:
     for name in (output, "zero", "nonzero"):

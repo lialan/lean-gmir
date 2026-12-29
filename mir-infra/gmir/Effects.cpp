@@ -480,8 +480,9 @@ static void emitChoicePlan(raw_ostream &S, const O &Binding, unsigned Kill) {
   if (CoinCount)
     (*Plan.getAsObject())["guard"] = std::move(Guard);
   emitRewrite(S, obj(Plan), Binding.get("frexp"));
-  emitValid(S, obj(Plan), CoinCount);
+  const auto *FreezeInputs = Binding.getArray("freezeInputs");
   emitInputs(S, obj(Plan), Widths);
+  emitValid(S, obj(Plan), CoinCount, FreezeInputs);
   S << "def post : Rel := {kill := 2^" << Kill << " - 1}\n";
   // Internal extensions need no target word as a witness. Specialize
   // the source and keep every target choice universally quantified.
@@ -556,8 +557,9 @@ def planned := (beforeSites.mapM plan).get (by decide +kernel)
 )";
   EmitOutputs();
   S << "theorem body : ChoicesSim {} beforeSites "
-    << (Paired ? "afterSites" : "(after.map ChoiceInst.det)") << R"( post :=
-  ChoicesSim.planned (ps:=planned) (bs:=target) (ins:=ins) (ca:=[]) (cb:=[]) (outs:=outs)
+    << (Paired ? "afterSites" : "(after.map ChoiceInst.det)") << " post :=\n  "
+    << (FreezeInputs ? "ChoicesSim.plannedWithTracks" : "ChoicesSim.planned")
+    << R"( (ps:=planned) (bs:=target) (ins:=ins) (ca:=[]) (cb:=[]) (outs:=outs)
     (link ▸ verified) (by decide +kernel)
 theorem )"
     << (Binding.getObject("wave") ? "sourceVerified" : "programVerified")
@@ -566,6 +568,25 @@ theorem )"
     (.cons (.mk body (by decide +kernel)) (.nil 1))
 )";
 }
+// When both sides return defined words, a differing low bit can rule out
+// every choice of high bits in a source extension.
+static void emitSeparateReturns(raw_ostream &S) {
+  S << R"(    simp (disch := decide) only [beforeP, afterP, beforeSites, afterSites, input, regs, entries, coins,
+      ChoiceProgram.next, ChoiceProgram.follow, Program.init, List.getElem?_cons_zero,
+      Jump.after, Jump.exec, ↓runWith_det, runWith, ChoiceInst.run, Inst.exec, Expr.traps,
+      Expr.eval, Pieces.eval, Regs.env, Regs.set_same, Regs.set_other, Nat.reduceBEq,
+      ↓reduceDIte, ↓reduceIte, Bool.false_eq_true, entryRegs, List.find?, List.headD, List.tail,
+      Bool.and_self, Bool.false_and, Bool.and_false, List.map_cons, List.map_nil,
+      Op.eval, strict, resizeVal, ChoiceProgram.separateReturns, Obs.refinesB, seenAllB,
+      Seen.refinesB, Bool.and_eq_true, Value.refinesB, GMIR.anyext, extractBits, freeze, band, bor, choose]
+    all_goals simp +ground -failIfUnchanged [BitVec.setWidth_and]
+    all_goals
+      intro he
+      have := congrArg (fun x => x.getLsbD 0) he
+      simp at this
+)";
+}
+
 // Only the source can be specialized to a particular choice. In the
 // opposite direction prove refinement for arbitrary target choices, or
 // refute it with a concrete run checked against every source run.
@@ -578,8 +599,8 @@ static bool emitFixedProof(raw_ostream &S, const O &Binding, bool Negative) {
   });
   bool Picks = Binding.getString("fixChoices") == "paired";
   bool Freeze = Binding.getString("fixChoices") == "freeze";
-  bool Paired =
-      Freeze || Picks || Binding.getString("fixExtensions") == "paired";
+  bool Paired = Binding.get("cuts") || Freeze || Picks ||
+                Binding.getString("fixExtensions") == "paired";
   if (SourceChoice && Negative && !Paired &&
       Binding.getString("fixExtensions") != "return")
     return false;
@@ -658,12 +679,15 @@ def coins := [afterSites.map fun i => match i with
       // out every possible choice of the source extension bits.
       S << R"(]
 def coins : List (List Nat) := [[]]
-def regs := ((List.range entries.length).findSome? fun i =>
-  let xs := entries.eraseIdx i
+def probes := [0, 1].flatMap fun bit =>
+  let rs := entries.map fun (w, r, _) => (w, r, bit)
+  (List.range rs.length).map rs.eraseIdx
+def regs : List (Nat × Nat × Nat) := by_elab
+  return Lean.toExpr ((probes.findSome? fun xs =>
   let z := entryRegs xs
   match beforeP.next [] (Program.init z), afterP.follow coins (Program.init z) with
   | .done a, .done b => if a.refinesB b then none else some xs
-  | _, _ => none).getD entries
+  | _, _ => none).getD entries)
 )";
     } else {
       // Equal inputs can hide a swapped operand. Try zero first, then set
@@ -694,20 +718,7 @@ theorem returnsNormally : (match afterP.follow coins (Program.init input) with
   · intro ns
 )";
       if (ProbeHigh)
-        S << R"(    simp (disch := decide) only [beforeP, afterP, beforeSites, afterSites, input, regs, entries, coins,
-      ChoiceProgram.next, ChoiceProgram.follow, Program.init, List.getElem?_cons_zero,
-      Jump.after, Jump.exec, ↓runWith_det, runWith, ChoiceInst.run, Inst.exec, Expr.traps,
-      Expr.eval, Pieces.eval, Regs.env, Regs.set_same, Regs.set_other, Nat.reduceBEq,
-      ↓reduceDIte, ↓reduceIte, Bool.false_eq_true, entryRegs, List.find?, List.headD, List.tail,
-      Bool.and_self, Bool.false_and, Bool.and_false, List.map_cons, List.map_nil,
-      Op.eval, strict, resizeVal, ChoiceProgram.separateReturns, Obs.refinesB, seenAllB,
-      Seen.refinesB, Bool.and_eq_true, Value.refinesB, GMIR.anyext, extractBits]
-    all_goals simp +ground -failIfUnchanged [BitVec.setWidth_and]
-    all_goals
-      intro he
-      have := congrArg (fun x => x.getLsbD 0) he
-      simp at this
-)";
+        emitSeparateReturns(S);
       else
         S << "    exact Bool.false_ne_true\n";
       S << R"(  · rintro z rfl
@@ -717,8 +728,13 @@ theorem returnsNormally : (match afterP.follow coins (Program.init input) with
       S << R"(theorem programVerified : ¬beforeP.Refines afterP := by
   apply ChoiceProgram.not_refinesOn_of_returns (A:=fun _ => True) (z:=input) (coins:=coins) trivial
   intro ns
-  exact Bool.false_ne_true
 )";
+      if (Paired) {
+        S << "  try exact Bool.false_ne_true\n  all_goals\n";
+        emitSeparateReturns(S);
+      } else {
+        S << "  exact Bool.false_ne_true\n";
+      }
     } else {
       S << "theorem programVerified : ¬beforeP.Refines afterP := "
         << R"(
@@ -1728,6 +1744,8 @@ V effectBinding(bool choice, A &streams, const A &inputs, const A &widths,
     if (llvm::any_of(array(r, "insts"),
                      [](const V &I) { return arr(I)[3] == "G_FREEZE"; })) {
       b["fixChoices"] = "freeze";
+      if (hasAnyExt(l) && !returnedExtensions(l).empty())
+        b["fixExtensions"] = "return";
     } else if ((HasPick(l) || hasAnyExt(l)) && (HasPick(r) || hasAnyExt(r))) {
       if (HasPick(l) && !hasAnyExt(r) &&
           (!hasAnyExt(l) || !returnedExtensions(l).empty()))
@@ -1787,6 +1805,12 @@ std::string effectSource(const O &b, bool negative, const A *Inputs) {
   if (negative &&
       (Context || b.get("volatilePrefix") || (b.getObject("wave") && !Fixed)))
     return {};
+  // A shared ANYEXT suffix still needs a whole-program refutation. Keep
+  // its source bits symbolic even when the input to the extension differs.
+  if (negative && b.get("cuts")) {
+    const auto &Old = obj(array(b, "effects")[0]);
+    Fixed = !Old.get("undefPC") && hasAnyExt(Old);
+  }
   if (!Canon && !Fixed && !Reads && !FinalStore && negative != memory)
     return {};
   std::string source;

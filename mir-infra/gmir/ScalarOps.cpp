@@ -194,6 +194,11 @@ std::string scalarOp(const O &MI) {
        isFPBound(Op) || !fpExtreme(Op).empty() || Op == "G_FPEXT" ||
        Op == "G_FPTRUNC" || Op == "G_FSQRT" || !fpArithmetic(Op).empty()))
     return Op + "!nnan";
+  // IsExact constrains discarded bits in division and right shifts.
+  // G_SELECT discards no bits from the selected arm. Some pre-legalizer
+  // MIR carries this flag even on selects. Reject any additional flags.
+  if (Op == "G_SELECT" && Flags == MachineInstr::IsExact)
+    return Op;
   // Legalization propagates fast-math flags onto integer bit operations.
   // An integer OR has no floating arguments or result. Keep disjoint.
   if (Op == "G_OR")

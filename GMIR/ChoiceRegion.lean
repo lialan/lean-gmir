@@ -876,11 +876,17 @@ def plannedOK (D : Rel) (ps : List Planned) (bs : List (ChoiceInst × Nat))
 theorem subst_input {w : Nat} (x : Expr w) (e : Env) : (x.subst fun _ i => .input i).eval e = x.eval e := by
   rw [Expr.eval_subst]; rfl
 
-/-- **The step rule.** A certificate of `planRule` proves the region with its choices. For each new
-    choice the plan gives one old choice, and it serves all outputs together. -/
-theorem ChoicesSim.planned {D D' : Rel} {ps : List Planned} {bs : List (ChoiceInst × Nat)}
+/-- A target freeze can make a formerly unobserved poison operand safe to read.
+    Keep its defined coin, with just the refinement guaranteed by this run. -/
+def Rule.ValidWithTracks (r : Rule) (regs : List (Nat × Nat)) (ts : List Track) :=
+  ∀ e : Env, e.Sound → r.guard.holds e →
+    (∀ t ∈ ts, ∀ j, regs[j]? = some (t.w, t.coin) → Refines (t.e.eval e) (e.read t.w j)) →
+    ∀ o ∈ r.outputs, Refines (o.src.eval e) (o.dst.eval e)
+
+theorem ChoicesSim.plannedWithTracks {D D' : Rel} {ps : List Planned} {bs : List (ChoiceInst × Nat)}
     {ins ca cb : List (Nat × Nat × Nat)} {outs : List (Nat × Bool × Nat × Nat × Nat)}
-    (valid : (planRule ps bs ins ca cb outs).Valid) (ok : plannedOK D ps bs ins ca cb outs D' = true) :
+    (valid : (planRule ps bs ins ca cb outs).ValidWithTracks (newRegs ins)
+      (tracks bs (initSym (newRegs ins) cb))) (ok : plannedOK D ps bs ins ca cb outs D' = true) :
     ChoicesSim D (ps.map Planned.site) (bs.map (·.1)) D' := by
   simp only [plannedOK, Bool.and_eq_true, decide_eq_true_eq] at ok
   obtain ⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨nodup, fresh⟩, hin⟩, hca⟩, hcb⟩, hcf⟩, safe⟩, plan⟩, hout⟩, mono⟩, frame⟩ := ok
@@ -940,7 +946,16 @@ theorem ChoicesSim.planned {D D' : Rel} {ps : List Planned} {bs : List (ChoiceIn
       Refines (o.2.src.eval (coinEnv C (newRegs ins) sn c)) (o.2.dst.eval (coinEnv C (newRegs ins) sn c)) := by
     intro c ag o m
     have follows := tracks_sound (describes c) safe (runs c ag).2
-    have v := valid _ (sound c) (guard c) _ (List.mem_map.2 ⟨o, m, rfl⟩)
+    have tracked : ∀ t ∈ tracks bs (initSym (newRegs ins) cb), ∀ j,
+        (newRegs ins)[j]? = some (t.w, t.coin) →
+        Refines (t.e.eval (coinEnv C (newRegs ins) sn c)) ((coinEnv C (newRegs ins) sn c).read t.w j) := by
+      intro t mt j hj
+      have eq : (coinEnv C (newRegs ins) sn c).read t.w j = .val (c t.w t.coin) := by
+        simp only [coinEnv, plainEnv, initRead, hj]
+        exact over_coin (subNew _ (mem_tracks mt))
+      rw [eq]
+      exact follows t mt
+    have v := valid _ (sound c) (guard c) tracked _ (List.mem_map.2 ⟨o, m, rfl⟩)
     have v : Refines (o.2.src.eval (coinEnv C (newRegs ins) sn c)) ((o.2.dst.subst (followSym (newRegs ins)
       (chosen o.1 (tracks bs (initSym (newRegs ins) cb))))).eval (coinEnv C (newRegs ins) sn c)) := v
     refine v.trans ?_
@@ -1030,5 +1045,13 @@ theorem ChoicesSim.planned {D D' : Rel} {ps : List Planned} {bs : List (ChoiceIn
         ((symExec (bs.map coined) (initSym (newRegs ins) cb) 1 b).eval _) := v
       rw [high c ag, over_free (notCoin_iff.1 q.2)] at v
       exact (flip_mono (below 1 a q.1)).trans v
+
+/-- **The step rule.** A certificate of `planRule` proves the region with its choices. For each new
+    choice the plan gives one old choice, and it serves all outputs together. -/
+theorem ChoicesSim.planned {D D' : Rel} {ps : List Planned} {bs : List (ChoiceInst × Nat)}
+    {ins ca cb : List (Nat × Nat × Nat)} {outs : List (Nat × Bool × Nat × Nat × Nat)}
+    (valid : (planRule ps bs ins ca cb outs).Valid) (ok : plannedOK D ps bs ins ca cb outs D' = true) :
+    ChoicesSim D (ps.map Planned.site) (bs.map (·.1)) D' :=
+  ChoicesSim.plannedWithTracks (fun e he hg _ => valid e he hg) ok
 
 end GMIR

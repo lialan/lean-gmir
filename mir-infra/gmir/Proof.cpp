@@ -347,7 +347,8 @@ bool hasPackedOutputs(const O &Dag) {
     return Src[0] == "n" && arr(Nodes[integer(Src[1])])[0] == "G_MERGE_VALUES";
   });
 }
-void emitValid(raw_ostream &S, const O &Dag, unsigned CoinCount) {
+void emitValid(raw_ostream &S, const O &Dag, unsigned CoinCount,
+               const A *FreezeInputs) {
   bool Coins = CoinCount != 0;
   auto &Inputs = array(Dag, "inputs");
   bool Saturating = false, Modular = false, Division = false;
@@ -414,9 +415,26 @@ void emitValid(raw_ostream &S, const O &Dag, unsigned CoinCount) {
   bool WideSigned = Coins && SignedMinMax && Inputs.size() > 4;
   if (WideSigned)
     S << "set_option maxRecDepth 8192 in\n";
-  S << R"(theorem verified : rewrite.Valid := by
-  intro e he hg o ho
-  simp only [rewrite, List.mem_cons, List.not_mem_nil, or_false] at ho
+  if (FreezeInputs) {
+    S << R"(theorem verified : rewrite.ValidWithTracks (newRegs ins)
+    (tracks target (initSym (newRegs ins) [])) := by
+  intro e he hg ht o ho
+)";
+    // The instruction stream determines the track and register slot.
+    // Definitional equality checks both against the projected operand.
+    for (auto [Index, Site] : llvm::enumerate(*FreezeInputs)) {
+      unsigned Coin = integer(arr(Site)[0]), Source = integer(arr(Site)[1]);
+      S << "  have hf" << Index << " : Refines (e.read " << Inputs[Coin] << " "
+        << Source << ") (e.read " << Inputs[Coin] << " " << Coin << ") :=\n"
+        << "    ht ⟨" << Inputs[Coin] << ", _, .input " << Source
+        << "⟩ (List.mem_of_getElem? (i := " << Index << ") rfl) " << Coin
+        << " rfl\n";
+    }
+    S << "  clear ht\n";
+  } else {
+    S << "theorem verified : rewrite.Valid := by\n  intro e he hg o ho\n";
+  }
+  S << R"(  simp only [rewrite, List.mem_cons, List.not_mem_nil, or_false] at ho
   rcases ho with rfl)";
   for (unsigned K = 1; K < array(Dag, "outputs").size(); K++)
     S << " | rfl";
@@ -666,6 +684,22 @@ void emitValid(raw_ostream &S, const O &Dag, unsigned CoinCount) {
     uaddOverflow_zero, saddOverflow_zero, smulOverflow_zero, saddOverflow_comm,
     BitVec.ofBool, BitVec.sub_eq_add_neg, BitVec.add_assoc] at hg ⊢
 )";
+  if (FreezeInputs)
+    S << R"(  all_goals simp_all [Refines]
+  all_goals try simp (disch := decide) [BitVec.setWidth_setWidth_of_le]
+)";
+  // A slice can expose the one-bit condition as a direct input even
+  // when the function computes it by truncating a register.
+  if (SplitWord && (BooleanXor || FreezeInputs))
+    S << R"(  all_goals try
+    generalize BitVec.setWidth 1 _ = b
+    rcases BitVec.eq_zero_or_eq_one b with rfl | rfl <;> simp
+    done
+  all_goals try
+    rename_i b
+    rcases BitVec.eq_zero_or_eq_one b with rfl | rfl <;> simp
+    done
+)";
   // Normalize swapped equality tests before grind expands their operands.
   if (Compare)
     S << "  all_goals try simp only [eq_comm] <;> done\n";
@@ -688,7 +722,7 @@ void emitValid(raw_ostream &S, const O &Dag, unsigned CoinCount) {
     S << "  all_goals try split <;> simp [*]\n";
   // Expose both true and false unsigned comparisons in nested clamps.
   if (UnsignedMinMax)
-    S << R"(  all_goals try simp only [BitVec.ult, BitVec.reduceToNat, decide_eq_true_eq, decide_eq_false_iff_not]
+    S << R"(  all_goals try simp only [BitVec.ult, BitVec.ule, BitVec.reduceToNat, decide_eq_true_eq, decide_eq_false_iff_not]
 )";
   if (Repack)
     S << "  all_goals try simp (disch := decide) only [repack]\n";

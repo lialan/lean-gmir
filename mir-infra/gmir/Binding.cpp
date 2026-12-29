@@ -1846,9 +1846,8 @@ struct Scalar {
                       n.op == "G_SEXT" || (LoadChoice && n.op == "G_ANYEXT");
         bool ClassTest = FPProgram && n.op == "G_IS_FPCLASS";
         bool FPTest = FPCompare || ClassTest;
-        bool WideComparison = AArch64 && n.op == "G_ICMP" && w != 1 &&
-                              IntegerOperands.count(d) &&
-                              (Count > 1 || w == 32);
+        bool WideComparison =
+            AArch64 && n.op == "G_ICMP" && w != 1 && IntegerOperands.count(d);
         bool Compare = n.op == "G_ICMP" || FPCompare,
              Select = n.op == "G_SELECT", Copy = n.op == "COPY" || ReadAny;
         bool shift = shifts.count(n.op),
@@ -2023,8 +2022,7 @@ struct Scalar {
                 : Select && Index == 1
                     ? width[Reg] == 1 ||
                           (Count == 1 && MaskedFlags.count(Reg)) ||
-                          (AArch64 && Count > 1 && N == Count &&
-                           IntegerOperands.count(Reg))
+                          (AArch64 && N == Count && IntegerOperands.count(Reg))
                 : Scale && Index == 2    ? width[Reg] > 0
                 : CopySign && Index == 2 ? IsFPWidth(width[Reg])
                 : extract && Index > 1   ? width[Reg] > 0
@@ -2052,7 +2050,7 @@ struct Scalar {
           MaskedFlags.insert(d);
         // G_SELECT tests zero versus nonzero, even for a lane whose
         // least significant bit is clear.
-        if (Select && Count > 1 && firstWidth != 1) {
+        if (Select && AArch64 && firstWidth != 1) {
           for (auto &Lane : Arguments)
             Lane[0] = appendScalar(nodes, "G_ICMP:ne", A{1},
                                    A{Lane[0], Literal(firstWidth, 0)});
@@ -2674,6 +2672,12 @@ V bindGMIR(const Pair &p, const O &analysis, O &Location, StringRef Profile,
                      llvm::any_of(old.nodes, [](const Node &N) {
                        return N.op == "G_SHUFFLE_VECTOR";
                      });
+    // A strict boolean operation can read an unselected poison arm.
+    // Keep the target freeze coin when planning the returned extension.
+    if (s.FixChoices && Before && HasFreeze(now) &&
+        llvm::any_of(old.nodes,
+                     [](const Node &N) { return N.op == "G_SELECT"; }))
+      s.TrackFreezes = true;
     if (s.TrackFreezes)
       s.FixChoices = s.PairedChoices = true;
     if (OldLast.op == "S_SETPC_B64_return" ||
@@ -2972,7 +2976,7 @@ V bindGMIR(const Pair &p, const O &analysis, O &Location, StringRef Profile,
     // planRule discharges paired choices per output, including split
     // scalar selects that no longer carry a vector LLT.
     unsigned ProgramLimit = s.PairedChoices ? 256 : 128;
-    bool WidePlan = s.OrderedStores ||
+    bool WidePlan = s.OrderedStores || (AArch64 && s.choice) ||
                     (s.Vector && (s.FinalStore || s.FixChoices)) ||
                     s.PairedChoices;
     // Two 128-bit vector inputs can supply 32 independent byte lanes.
@@ -3082,6 +3086,16 @@ V bindGMIR(const Pair &p, const O &analysis, O &Location, StringRef Profile,
       }
       if (!Sites.empty())
         (*Binding.getAsObject())["sourceFreezes"] = std::move(Sites);
+      if (!s.FrozenOperands.empty() &&
+          obj(Binding).getString("fixExtensions") == "return") {
+        A FreezeInputs;
+        for (const auto &[Coin, Arg] : s.FrozenOperands) {
+          if (arr(Arg)[0] != "in" || integer(arr(Arg)[1]) >= s.inputs.size())
+            return gap("expected a frozen input lane");
+          FreezeInputs.push_back(A{Coin, arr(Arg)[1]});
+        }
+        (*Binding.getAsObject())["freezeInputs"] = std::move(FreezeInputs);
+      }
       Canonical Encoder{s.nodes};
       auto Dag = Encoder.dag(Widths, Roots, s.FrozenOperands, Witnesses);
       if (!Encoder.FreezeMasks.empty())

@@ -721,12 +721,21 @@ V program(const Graph &g, const std::map<std::string, unsigned> &entry,
     else if (op == "G_UBFX" || op == "G_SBFX")
       for (unsigned k : {1u, 2u})
         args[k] = literals.at(integer(arr(args[k])[2]));
-    if (op == "G_SELECT" && integer(arr(args[0])[1]) == 32) {
-      insts.push_back(A{i, 1, dst, "G_TRUNC", A{args[0]}});
+    if (op == "G_SELECT" && integer(arr(args[0])[1]) != 1) {
+      unsigned Bits = integer(arr(args[0])[1]);
+      if (g.facts.getObject("amdgpu")) {
+        // The binding restricts widened scalar conditions to masked flags.
+        Append(1, dst, "G_TRUNC", A{args[0]});
+      } else {
+        unsigned Zero = insts.size();
+        Append(Bits, Zero, "G_CONSTANT", A{V(A{"lit", Bits, "0"})});
+        dst = insts.size();
+        Append(1, dst, "G_ICMP:ne", A{args[0], A{"read", Bits, Zero}});
+      }
       args[0] = A{"read", 1, dst};
       reg.at(Reg) = dst = insts.size();
     }
-    if (w == 32 && (op == "G_ICMP" || (op == "G_FCMP" && !FP))) {
+    if (w != 1 && (op == "G_ICMP" || (op == "G_FCMP" && !FP))) {
       insts.push_back(A{i, 1, dst, Opcode, std::move(args)});
       reg.at(num(d, "vreg")) = insts.size();
       insts.push_back(A{i, w, insts.size(), "G_ZEXT", A{V(A{"read", 1, dst})}});
