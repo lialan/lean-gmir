@@ -421,6 +421,9 @@ V program(const Graph &g, const std::map<std::string, unsigned> &entry,
     // The narrower type selects the format for a conversion. Equal
     // widths at an arithmetic site were checked by the binding.
     bool Compare = g.nodes[i].op == "G_ICMP" || g.nodes[i].op == "G_FCMP";
+    bool Immediate = g.nodes[i].op == "G_SEXT_INREG" ||
+                     g.nodes[i].op == "G_IS_FPCLASS" ||
+                     isAssertion(g.nodes[i].op);
     auto Append = [&](unsigned Width, unsigned Dst, StringRef Op, A Args) {
       A Inst{i, Width, Dst, Op.str(), std::move(Args)};
       if ((Op == "G_FPEXT" || Op == "G_FPTRUNC" || Op == "G_FMA" ||
@@ -453,8 +456,7 @@ V program(const Graph &g, const std::map<std::string, unsigned> &entry,
         bool Build = Op == "G_BUILD_VECTOR" || Op == "G_BUILD_VECTOR_TRUNC";
         bool Splat = Op == "G_SPLAT_VECTOR";
         unsigned Begin = Build ? 1 + K : Compare ? 2 : 1;
-        unsigned End =
-            Build ? Begin + 1 : ops.size() - (g.nodes[i].op == "G_SEXT_INREG");
+        unsigned End = Build ? Begin + 1 : ops.size() - Immediate;
         A Args;
         for (unsigned J = Begin; J < End; ++J) {
           auto &Arg = obj(ops[J]);
@@ -559,10 +561,7 @@ V program(const Graph &g, const std::map<std::string, unsigned> &entry,
                                 StringRef(Opcode).starts_with(FrexpPrefix)
                             ? 2
                             : 1;
-    for (unsigned K = FirstArg;
-         K < ops.size() - unsigned(g.nodes[i].op == "G_SEXT_INREG" ||
-                                   isAssertion(g.nodes[i].op));
-         K++) {
+    for (unsigned K = FirstArg; K < ops.size() - Immediate; K++) {
       auto &Operand = obj(ops[K]);
       if (Operand.get("phys"))
         args.push_back(A{"read", w, first + entry.at(str(Operand, "phys"))});
@@ -817,9 +816,15 @@ void emitInstruction(raw_ostream &s, const A &mi) {
   } else if (isDivision(op))
     s << ".division " << (op.starts_with("G_S") ? "true" : "false") << " false "
       << (op.ends_with("REM") ? "true" : "false");
-  else if (op.starts_with("G_FCMP:"))
-    s << ".fcmp " << Imm;
-  else if (op.starts_with("G_ICMP:"))
+  else if (Name == "G_FCMP" || Name == "G_IS_FPCLASS") {
+    // Keep the widening inside each instruction so vector lanes retain
+    // their consecutive register locations.
+    if (w == 32) {
+      s << ".resize false (";
+      ++close;
+    }
+    s << (Name == "G_FCMP" ? ".fcmp " : ".fpClass ") << Imm;
+  } else if (op.starts_with("G_ICMP:"))
     s << ".cmp ." << op.drop_front(7);
   else if (auto Kind = countKind(op); !Kind.empty())
     s << ".count ." << Kind;

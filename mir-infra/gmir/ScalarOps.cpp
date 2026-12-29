@@ -1,5 +1,6 @@
 #include "Binding.h"
 #include "llvm/ADT/APInt.h"
+#include "llvm/ADT/FloatingPointMode.h"
 #include "llvm/ADT/StringSwitch.h"
 #include "llvm/CodeGen/MachineInstr.h"
 #include "llvm/IR/InstrTypes.h"
@@ -81,6 +82,15 @@ std::string scalarOp(const O &MI) {
         obj(Ops[1]).getString("intrinsic") == "llvm.riscv.orc.b" &&
         obj(Ops[1]).getInteger("intrinsicID") == Intrinsic::riscv_orc_b)
       return "G_ORC_B";
+  }
+  if (Op == "G_IS_FPCLASS") {
+    const auto &Operands = array(MI, "operands");
+    unsigned Mask;
+    if (Flags || Operands.size() != 3 || !obj(Operands[2]).getString("imm") ||
+        obj(Operands[2]).getString("imm")->getAsInteger(10, Mask) ||
+        Mask > fcAllFlags)
+      return {};
+    return Op + ":" + std::to_string(Mask);
   }
   if (Op == "G_FCMP") {
     const auto &Operands = array(MI, "operands");

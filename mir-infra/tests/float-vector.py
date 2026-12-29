@@ -11,12 +11,16 @@ import float_vector_cases as vectors
 import mode_cases
 
 cases = {k: vectors.BITS[k] for k in ("neg_by_register", "neg_v2f16", "abs_v2f16", "neg_v2f16_one_lane")}
+for name in ("less_is_greater", "less_or_equal", "nan_test_v2f16", "quiet_test_v2f16",
+             "nnan_is_for_one_lane"):
+    cases[name] = vectors.BITS[name]
 cases["abs_by_register"] = (*vectors.OPEN["abs_by_register"], True)
 cases["wrong_high_mask"] = (cases["neg_by_register"][0], vectors.register_masked(32768), False)
 
 
 def body(lines):
-    return [*float_cases.live(lines)[0], "S_ENDPGM 0, implicit $vgpr0"]
+    output = lines[-1].split()[0]
+    return [*float_cases.live(lines)[0], f"S_ENDPGM 0, implicit {output}"]
 
 
 if sys.argv[1] == "prove":
@@ -36,6 +40,12 @@ if sys.argv[1] == "prove":
             assert "On afterP (GMIR.EntryContract.Holds inputs)" in claim
         else:
             assert "entryPolicy" not in row
+    inputs, (old, new) = rows["quiet_test_v2f16"]["witness"]
+    assert inputs == [[16, [1048576, 0x7c01]], [16, [1048577, 0x7c01]]]
+    assert old[2] == [1, 1] and new[2] == [0, 0]
+    inputs, (old, new) = rows["nnan_is_for_one_lane"]["witness"]
+    assert inputs == [[32, [1048576, 0x7f800001]], [32, [1048577, 0]]]
+    assert old[2] == [0x80000000] and new[2] == [0]
     inputs, (old, new) = rows["wrong_high_mask"]["witness"]
     assert inputs == [[16, [1048576, 0x7c01]], [16, [1048577, 0x7c01]]]
     assert old[2] == [0xfc01, 0xfc01] and new[2] == [0xfc01, 0x7c01]

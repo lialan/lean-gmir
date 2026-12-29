@@ -322,7 +322,7 @@ void emitCanonicalization(raw_ostream &OS, const O &Binding, bool Negative) {
       FromInt |= isIntToFP(Op);
       ToInt |= isFPToInt(Op);
       Trunc |= Op == "G_FPTRUNC";
-      Compare |= Op.starts_with("G_FCMP:");
+      Compare |= Op.starts_with("G_FCMP:") || Op.starts_with("G_IS_FPCLASS:");
     }
   if (Negative) {
     // A signaling NaN distinguishes a raw copy from every quiet result.
@@ -362,7 +362,8 @@ void emitCanonicalization(raw_ostream &OS, const O &Binding, bool Negative) {
       // of rounding midpoints and values outside the destination range.
       OS << "def probes : List Nat := [";
       if (Compare)
-        OS << "0, 0x8000000000000000, 0x80000000, 0x8000, ";
+        OS << "0, 0x8000000000000000, 0x80000000, 0x8000, 0x7c01, 0x7f800001, "
+              "0x7ff0000000000001, ";
       if (FromInt)
         OS << "0xffffffffffffffff, 257, 2049, 16777217, 9007199254740993, "
               "0x1010001, 0x80000080, ";
@@ -574,6 +575,16 @@ def regs := (entries :: probes.map fun x => entries.map fun (w, r, _) =>
       simp only [promoted, FPConvert.unpack_low, FPConvert.unpack_high]
       exact Refines.refl _
 )";
+  if (Compare && !Defined && Widths.size() <= 8) {
+    // Split only the inputs that reach this observation. fpFold reasons
+    // about ordered and unordered outcomes after the poison cases.
+    OS << "    | skip\n";
+    for (auto [I, W] : llvm::enumerate(Widths))
+      OS << "      all_goals try\n        conv => pattern s " << W << " "
+         << 1048576 + I << "\n        cases s " << W << " " << 1048576 + I
+         << "\n";
+    OS << "      all_goals fpFold\n      done\n";
+  }
   OS << R"(    | have viaHalf := @FPConvert.integer_half
       simp only [FPFormat.half, FPFormat.single] at viaHalf
       simp (disch := decide) only [FPConvert.mask_integer, convertExtended, convertZeroExtended, viaHalf]

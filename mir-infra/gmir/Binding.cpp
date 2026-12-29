@@ -646,8 +646,9 @@ struct Scalar {
         } else if ((end || Nop) && j == 0 && o.getString("imm") == "0" &&
                    !num(o, "targetFlags")) {
           continue;
-        } else if ((n.op == "G_SEXT_INREG" || isAssertion(n.op)) && j == 2 &&
-                   o.getString("imm") && !num(o, "targetFlags")) {
+        } else if ((n.op == "G_SEXT_INREG" || isAssertion(n.op) ||
+                    (FPProgram && n.op == "G_IS_FPCLASS")) &&
+                   j == 2 && o.getString("imm") && !num(o, "targetFlags")) {
           continue;
         } else if (n.op == "G_SHUFFLE_VECTOR" && j == 3 &&
                    o.getArray("shuffleMask") && !num(o, "targetFlags")) {
@@ -1699,6 +1700,8 @@ struct Scalar {
              Extend = (Cast && n.op == "G_FPEXT") || n.op == "G_ZEXT" ||
                       n.op == "G_SEXT" || (LoadChoice && n.op == "G_ANYEXT");
         bool FPCompare = FPProgram && n.op == "G_FCMP";
+        bool ClassTest = FPProgram && n.op == "G_IS_FPCLASS";
+        bool FPTest = FPCompare || ClassTest;
         bool Compare = n.op == "G_ICMP" || FPCompare,
              Select = n.op == "G_SELECT", Copy = n.op == "COPY" || ReadAny;
         bool shift = shifts.count(n.op),
@@ -1742,10 +1745,10 @@ struct Scalar {
             (StringRef(op).split(':').second.getAsInteger(10, bits) ||
              (n.op == "G_ASSERT_ALIGN" ? Log2_64(bits) > w : bits >= w)))
           return fail("in-register width");
-        if (!(Compare || Select || funnel || extract || shift || inreg ||
-              Copy || Truncate || Extend || Median || Sign || CopySign ||
-              Scale || Bound || Canon || FMA || Arithmetic || Convert || Div ||
-              BitCount || Reverse || n.op == "G_PTR_ADD" ||
+        if (!(Compare || ClassTest || Select || funnel || extract || shift ||
+              inreg || Copy || Truncate || Extend || Median || Sign ||
+              CopySign || Scale || Bound || Canon || FMA || Arithmetic ||
+              Convert || Div || BitCount || Reverse || n.op == "G_PTR_ADD" ||
               binary.count(n.op)) ||
             a.size() != (Compare || Select || funnel || extract || Median || FMA
                              ? 4
@@ -1753,7 +1756,7 @@ struct Scalar {
                                  Reverse || Canon || Convert
                              ? 2
                              : 3) ||
-            (Compare && w != 1 &&
+            (n.op == "G_ICMP" && w != 1 &&
              ((!ScalarBooleans.count(d) && !IsScalarWord(d)) ||
               num(mi, "flags"))))
           return fail("unsupported " + n.op);
@@ -1763,16 +1766,16 @@ struct Scalar {
         SmallVector<A, 4> Arguments(Count);
         unsigned firstWidth = 0;
         for (unsigned Index = Compare ? 2 : 1;
-             Index < a.size() - unsigned(inreg); Index++) {
+             Index < a.size() - unsigned(inreg || ClassTest); Index++) {
           const auto &Operand = obj(a[Index]);
           if (!Operand.get("vreg"))
             return fail("source");
           unsigned Reg = num(Operand, "vreg");
-          if (FPCompare &&
-              (w != 1 || !IntegerOperands.count(d) ||
+          if (FPTest &&
+              ((w != 1 && w != 32) || !IntegerOperands.count(d) ||
                !IEEERegisters.count(Reg) || !preservesIEEE(f, width.at(Reg))))
-            return fail("requires IEEE comparison with preserved denormals and "
-                        "i1 result");
+            return fail("requires IEEE test with preserved denormals and "
+                        "i1 or i32 result");
           if (Convert) {
             unsigned FP = isIntToFP(n.op) ? d : Reg;
             unsigned Int = isIntToFP(n.op) ? Reg : d;
@@ -1825,10 +1828,10 @@ struct Scalar {
           if (!firstWidth)
             firstWidth = width[Reg];
           if (!values.count(Reg) ||
-              !(Truncate              ? width[Reg] > w
-                : Extend              ? width[Reg] < w
-                : BitCount || Convert ? true
-                : Compare             ? width[Reg] == firstWidth
+              !(Truncate                           ? width[Reg] > w
+                : Extend                           ? width[Reg] < w
+                : BitCount || Convert || ClassTest ? true
+                : Compare                          ? width[Reg] == firstWidth
                 : Select && Index == 1
                     ? width[Reg] == 1 || (Count == 1 && MaskedFlags.count(Reg))
                 : Scale && Index == 2    ? width[Reg] > 0
@@ -1890,11 +1893,11 @@ struct Scalar {
               start >= w || count > w - start)
             return fail("bitfield range");
         }
-        // SI's scalar boolean contents are ZeroOrOneBooleanContent.
-        if (Compare && w == 32) {
-          auto Bit = appendScalar(nodes, op, A{1}, args);
+        // SI uses ZeroOrOneBooleanContent for both scalars and vectors.
+        if ((Compare || ClassTest) && w == 32) {
+          for (auto &Lane : Arguments)
+            Lane = A{appendScalar(nodes, op, A{1}, Lane)};
           op = "G_ZEXT";
-          args = A{std::move(Bit)};
         }
         A Lanes;
         for (auto &Args : Arguments) {
@@ -2386,6 +2389,7 @@ V bindGMIR(const Pair &p, const O &analysis, O &Location, StringRef Profile,
              N.op == "G_SELECT" || N.op == "G_SEXT" || N.op == "G_SEXT_INREG" ||
              N.op == "G_LSHR" || N.op == "G_UNMERGE_VALUES" ||
              N.op == "G_BUILD_VECTOR" || N.op == "S_ENDPGM" ||
+             N.op == "G_EXTRACT_VECTOR_ELT" || N.op == "G_IS_FPCLASS" ||
              N.op == "G_FCMP" || N.op == "S_NOP" || N.op == "G_IMPLICIT_DEF";
     });
   };
@@ -2396,8 +2400,8 @@ V bindGMIR(const Pair &p, const O &analysis, O &Location, StringRef Profile,
   auto HasFP = [](const Graph &G) {
     return llvm::any_of(G.nodes, [](const Node &N) {
       return N.op == "G_FPEXT" || N.op == "G_FPTRUNC" || N.op == "G_FMA" ||
-             N.op == "G_FCMP" || isIntToFP(N.op) || isFPToInt(N.op) ||
-             !fpArithmetic(N.op).empty();
+             N.op == "G_FCMP" || N.op == "G_IS_FPCLASS" || isIntToFP(N.op) ||
+             isFPToInt(N.op) || !fpArithmetic(N.op).empty();
     });
   };
   bool HasOperation = HasFP(old) || HasFP(now);
