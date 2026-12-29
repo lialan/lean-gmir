@@ -413,9 +413,37 @@ def regs := (entries :: probes.map fun x => entries.map fun (w, r, _) =>
   std::string Facts;
   // Use the actual prefix state, including its earlier choices. Reuse
   // the same coins for every reader, even if the round trip is folded.
+  auto EmitPrefix = [&](unsigned End, const A &Arg, StringRef Fact,
+                        unsigned I) {
+    OS << "(((fpRun env (beforeA.take " << End << ") [";
+    llvm::interleaveComma(ArrayRef(Coins).take_front(End), OS);
+    OS << "] s).getD s) " << Arg[1] << " " << Arg[2] << ")\n"
+       << "  simp [beforeA, fpRun, FPInst.step, ChoiceInst.run, Inst.exec, "
+          "Expr.traps, Regs.env, Regs.set, siteRegs, siteRegs₂, Expr.eval, "
+          "FPFormat.bfloat, FPFormat.half, FPFormat.single, FPFormat.double] "
+          "at "
+       << Fact << I << "\n";
+    Facts += ", " + Fact.str() + std::to_string(I);
+  };
+  std::map<unsigned, bool> Integers;
   std::map<unsigned, unsigned> Extensions;
   for (auto [I, Step] : llvm::enumerate(Source)) {
     const auto &MI = arr(Step);
+    if (MI[3] == "G_FPTOSI" || MI[3] == "G_FPTOUI")
+      Integers[integer(MI[2])] = MI[3] == "G_FPTOSI";
+    if (MI[3] == "G_ANYEXT" && Coins[I] == "0") {
+      const auto &Arg = arr(arr(MI[4])[0]);
+      auto It = Integers.find(integer(Arg[2]));
+      if (It != Integers.end()) {
+        // Keep all output bits. A widened conversion determines which
+        // high bits the source may choose for its narrow result.
+        OS << "  obtain ⟨n" << I << ",hExt" << I
+           << "⟩ := anyext_resize (w:=" << MI[1] << ") "
+           << (It->second ? "true " : "false ");
+        EmitPrefix(I, Arg, "hExt", I);
+        Coins[I] = "n" + std::to_string(I);
+      }
+    }
     auto Op = fpArithmetic(*MI[3].getAsString());
     if (!Op.empty() && Coins[I] == "0") {
       const auto &Args = arr(MI[4]);
@@ -429,17 +457,9 @@ def regs := (entries :: probes.map fun x => entries.map fun (w, r, _) =>
         OS << "  obtain ⟨n" << I << ",hKeep" << I
            << "⟩ := neutral_site env (op:=." << Op << ") (f:=."
            << formatName(MI, W) << ") (left:=" << (K ? "false" : "true")
-           << ") (c:=0x" << Inputs.at(R) << ") (by decide) (by decide) "
-           << "(((fpRun env (beforeA.take " << I << ") [";
-        llvm::interleaveComma(ArrayRef(Coins).take_front(I), OS);
-        OS << "] s).getD s) " << W << " " << arr(Args[1 - K])[2] << ")\n"
-           << "  simp [beforeA, fpRun, FPInst.step, ChoiceInst.run, Inst.exec, "
-              "Expr.traps, Regs.env, Regs.set, siteRegs, siteRegs₂, Expr.eval, "
-              "FPFormat.bfloat, FPFormat.half, FPFormat.single, "
-              "FPFormat.double] at hKeep"
-           << I << "\n";
+           << ") (c:=0x" << Inputs.at(R) << ") (by decide) (by decide) ";
+        EmitPrefix(I, arr(Args[1 - K]), "hKeep", I);
         Coins[I] = "n" + std::to_string(I);
-        Facts += ", hKeep" + std::to_string(I);
         break;
       }
     }
@@ -459,19 +479,10 @@ def regs := (entries :: probes.map fun x => entries.map fun (w, r, _) =>
       continue;
     OS << "  obtain ⟨n" << I << ",m" << I << ",hTrip" << I
        << "⟩ := FPConvert.trip_site (a:=." << formatName(Ext, W) << ") (b:=."
-       << formatName(Ext, integer(Ext[1]))
-       << ") (by decide) env (((fpRun env (beforeA.take " << J << ") [";
-    llvm::interleaveComma(ArrayRef(Coins).take_front(J), OS);
-    OS << "] s).getD s) " << W << " " << Arg[2] << ")\n"
-       << "  simp [beforeA, fpRun, FPInst.step, ChoiceInst.run, Inst.exec, "
-          "Expr.traps, "
-          "Regs.env, Regs.set, siteRegs, Expr.eval, FPFormat.bfloat, "
-          "FPFormat.half, "
-          "FPFormat.single, FPFormat.double] at hTrip"
-       << I << "\n";
+       << formatName(Ext, integer(Ext[1])) << ") (by decide) env ";
+    EmitPrefix(J, Arg, "hTrip", I);
     Coins[J] = "n" + std::to_string(I);
     Coins[I] = "m" + std::to_string(I);
-    Facts += ", hTrip" + std::to_string(I);
   }
   OS << "  refine ⟨[";
   llvm::interleaveComma(Coins, OS);
@@ -501,6 +512,12 @@ def regs := (entries :: probes.map fun x => entries.map fun (w, r, _) =>
       exact Refines.refl _
     | exact FPGuard.convert_nneg _
     | exact FPConvert.saturateValue _ _
+    | exact FPConvert.widen_integer (by decide) (by decide) _ _
+    | apply Refines.trans (FPConvert.widen_integer (w:=32) (by decide) (by decide) _ _)
+      exact FPConvert.extend_half (by decide) _ _ _ _
+    | apply Refines.trans (FPConvert.narrow_half _ _)
+      apply mono1 rfl
+      exact FPConvert.extend_half (by decide) _ _ _ _
     | apply mono1 (f:=resizeVal false) rfl
       exact FPConvert.saturateValue _ _
     | simp only [Refines]; decide +kernel

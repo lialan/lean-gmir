@@ -307,6 +307,141 @@ theorem sat_number (s : Bool) {v : Nat} (x : BitVec v) : sat v s (number s x) = 
       simp only [sat, number, ite_true]; congr 1; omega
     rw [this]; simp
 
+private theorem finite_integer {v w : Nat} (pos : 0 < w) (s : Bool) (x : BitVec v) (y : BitVec w)
+    (h : number s y = toInt w 0 x) : inf x = false := by
+  cases hi : inf x with
+  | false => rfl
+  | true =>
+    have hu := y.isLt
+    have hl := BitVec.le_toInt (x := y)
+    have hs := BitVec.toInt_lt (x := y)
+    have hp := Nat.two_pow_pos w
+    have hw := two_top pos
+    have cast : ∀ n : Nat, (2 : Int) ^ n = ((2 ^ n : Nat) : Int) := by simp
+    rw [cast] at hl hs
+    cases s <;> cases hx : x.msb <;> simp only [number, toInt, hi, signed, hx, ite_true,
+      Bool.false_eq_true, ite_false] at h <;> omega
+
+/-- Widening the integer result preserves every defined conversion. The old
+    ANYEXT may choose the sign or zero extension of that narrow result. -/
+theorem widen_integer {v w f : Nat} (pos : 0 < v) (le : v ≤ w) (s : Bool) (a : Value f) :
+    Refines (resizeVal s (truncateFP (w := v) s a)) (truncateFP (w := w) s a) := by
+  cases a with
+  | poison => rw [truncateFP_poison]; trivial
+  | val x =>
+    rw [truncate_eq, truncate_eq, integer_eq, integer_eq]
+    cases hn : nan x
+    · simp only [Bool.false_eq_true, ite_false]
+      by_cases h : number s (sat v s (toInt v 0 x)) = toInt v 0 x
+      · rw [ite_eq_left h]
+        let y := sat v s (toInt v 0 x)
+        let z := if s then y.signExtend w else y.setWidth w
+        have ext : number s z = number s y := by
+          cases s <;> simp [number, z, BitVec.toInt_signExtend_of_le le, BitVec.toNat_setWidth_of_le le]
+        have fin := finite_integer pos s x y h
+        have eq : number s z = toInt w 0 x := by
+          rw [ext, show number s y = toInt v 0 x from h]
+          simp [toInt, fin]
+        have hz : sat w s (toInt w 0 x) = z := by rw [← eq, sat_number]
+        rw [hz, ite_eq_left eq]
+        exact Refines.refl _
+      · rw [ite_eq_right h]; trivial
+    · trivial
+
+/-- Extending a finite half preserves truncation toward zero, including subnormals. -/
+private theorem half_value (x : BitVec 16) (fin : magnitude x < infinity 16) (w : Nat) :
+    nan (resize 32 x) = false ∧ toInt w 0 (resize 32 x) = toInt w 0 x := by
+  have sc : scale 32 = 2 ^ 125 * scale 16 := by decide +kernel
+  obtain ⟨fit, lt⟩ := widen_fits (v := 32) (b := 41) (d := 125) fin (by decide)
+    (by decide +kernel) (by decide +kernel)
+  have hi := infinity_lt 32 lt
+  have pos : 0 < 32 := by decide
+  have i : inf x = false := by rw [inf]; simp; omega
+  rw [resize_fits sc fin fit lt]
+  constructor
+  · rw [nan_iff, withSign_magnitude pos _ hi]; exact decide_eq_false (Nat.not_lt_of_ge (Nat.le_of_lt lt))
+  · have rq : ∀ a b, roundQuotient 0 x.msb a b = a / b := fun a b => by simp [roundQuotient]
+    rw [toInt, toInt, withSign_msb pos _ hi, units_pattern pos _ fit lt, i, inf, withSign_magnitude pos _ hi]
+    simp only [beq_eq_false_iff_ne.mpr (Nat.ne_of_lt lt), Bool.false_eq_true, ite_false, rq, sc]
+    rw [Nat.mul_comm (2 ^ 125), Nat.mul_div_mul_right _ _ (Nat.two_pow_pos _)]
+
+theorem extend_half {w : Nat} (pos : 0 < w) (s : Bool) (env : FPEnv) (n : Nat) (a : Value 16) :
+    Refines (truncateFP (w := w) s a)
+      (truncateFP s (siteValue 32 (castRun env .half .single) n a)) := by
+  cases a with
+  | poison => rw [truncateFP_poison]; trivial
+  | val x =>
+    rw [truncate_eq, integer_eq]
+    cases hn : nan x
+    · simp only [Bool.false_eq_true, ite_false]
+      by_cases h : number s (sat w s (toInt w 0 x)) = toInt w 0 x
+      · rw [ite_eq_left h]
+        have i := finite_integer pos s x _ h
+        have fin : magnitude x < infinity 16 := by
+          rw [nan_iff] at hn
+          rw [inf] at i
+          simp at hn i
+          omega
+        obtain ⟨ny, eq⟩ := half_value x fin w
+        have cv : castValue .half .single x.toNat = (resize 32 x).toNat := by
+          rw [castValue, ite_eq_right (by decide), ite_eq_right (by decide)]
+          change (resize 32 (BitVec.ofNat 16 x.toNat)).toNat = _
+          rw [BitVec.ofNat_toNat, BitVec.setWidth_eq]
+        rw [siteValue, castRun_value ((nan_half x).symm.trans hn), cv, BitVec.ofNat_toNat,
+          BitVec.setWidth_eq, truncate_eq, integer_eq, ny, eq, ite_eq_left h]
+        exact Refines.refl _
+      · rw [ite_eq_right h]; trivial
+    · trivial
+
+/-- A defined conversion of half to i64 always fits the i32 intermediate. -/
+theorem narrow_half (s : Bool) (a : Value 16) :
+    Refines (truncateFP (w := 64) s a) (resizeVal s (truncateFP (w := 32) s a)) := by
+  have rev := widen_integer (v := 32) (w := 64) (by decide) (by decide) s a
+  cases a with
+  | poison => rw [truncateFP_poison]; trivial
+  | val x =>
+    cases h : truncateFP (w := 32) s (.val x) with
+    | val y =>
+      rw [h] at rev
+      cases hz : truncateFP (w := 64) s (.val x) <;> rw [hz] at rev <;> simp [resizeVal, Refines] at rev ⊢
+      exact rev.symm
+    | poison =>
+      rw [truncate_eq, integer_eq]
+      cases hn : nan x
+      · simp only [Bool.false_eq_true, ite_false]
+        by_cases k : number s (sat 64 s (toInt 64 0 x)) = toInt 64 0 x
+        · have i := finite_integer (by decide) s x _ k
+          have fin : magnitude x < infinity 16 := by
+            rw [nan_iff] at hn
+            rw [inf] at i
+            simp at hn i
+            omega
+          have lim := units_lt (b := 41) fin (by decide +kernel)
+          have eq (w : Nat) : toInt w 0 x = signed x.msb (units x / 16777216) := by
+            simp [toInt, i, roundQuotient, show scale 16 = 16777216 by decide +kernel]
+          have lo : s = false → 0 ≤ toInt 64 0 x := by
+            intro hs
+            subst s
+            rw [← k]
+            simp [number]
+          have keep : number s (sat 32 s (toInt 32 0 x)) = toInt 32 0 x := by
+            rw [eq] at lo ⊢
+            have bound : units x / 16777216 < 131072 := by omega
+            generalize units x / 16777216 = q at *
+            have round : number s (BitVec.ofInt 32 (signed x.msb q)) = signed x.msb q := by
+              cases s
+              · have h0 := lo rfl
+                have h1 : signed x.msb q < 4294967296 := by cases x.msb <;> simp [signed] <;> omega
+                simp only [number, Bool.false_eq_true, ite_false, BitVec.toNat_ofInt]
+                omega
+              · simp only [number, ite_true, BitVec.toInt_ofInt]
+                apply Int.bmod_eq_of_le <;> cases x.msb <;> simp [signed] <;> omega
+            exact (congrArg (number s) ((congrArg (sat 32 s) round.symm).trans (sat_number s _))).trans round
+          rw [truncate_eq, integer_eq, hn, ite_eq_left keep] at h
+          contradiction
+        · rw [ite_eq_right k]; trivial
+      · trivial
+
 /-- The conversion back to an integer, with or without saturation. -/
 def back (sat s : Bool) {f v : Nat} (x : Expr f) : Expr v := if sat then .fromFPSat s x else .fromFP s x
 

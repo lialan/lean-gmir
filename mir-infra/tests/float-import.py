@@ -20,6 +20,22 @@ conversions = convert_cases.build()
 assert cases.keys().isdisjoint(conversions)
 cases.update(conversions)
 
+# Exercise legalization across the physical return register, including the
+# unconstrained upper bits of a narrow result and both halves of an i64.
+for sign, ext in (("S", "SEXT"), ("U", "ZEXT")):
+    op = f"G_FPTO{sign}I"
+    widened = ["%1:_(f32) = G_FPEXT %0(f16)", f"%2:_(i32) = {op} %1(f32)"]
+    narrow = convert_cases.function("f16", f"%1:_(i15) = {op} %0(f16)",
+                                    "%2:_(i32) = G_ANYEXT %1(i15)", result="%2", ty="i32")
+    cases[f"widen_{sign}"] = (), *float_cases.live(narrow, convert_cases.function(
+        "f16", *widened, result="%2", ty="i32")), "PROVED"
+    wide = convert_cases.conversion(op, "f16", "i64")
+    cases[f"via_i32_{sign}"] = (), *float_cases.live(wide, convert_cases.function(
+        "f16", *widened, f"%3:_(i64) = G_{ext} %2(i32)", result="%3", ty="i64")), "PROVED"
+    if sign == "S":
+        cases["wrong_high_bits"] = (), *float_cases.live(wide, convert_cases.function(
+            "f16", *widened, "%3:_(i64) = G_ZEXT %2(i32)", result="%3", ty="i64")), "REFUTED"
+
 
 def module(side):
     text = '--- |\n  target triple = "amdgcn-amd-amdhsa"\n'
@@ -61,6 +77,10 @@ if sys.argv[1] == "prove":
             quiet = 1 << (float_cases.FRACTION[ty] - 1)
             pairs = [[x, x | quiet if i == 14 else x] for i, x in enumerate(bits)]
             assert row["witness"] == [[], pairs], row
+    assert rows["wrong_high_bits"]["exit"] == "VGPR4_VGPR5"
+    assert rows["wrong_high_bits"]["witness"] == [
+        [[32, [1048576, 0xbc00]]],
+        [["returns", "fallthrough", [(1 << 64) - 1]], ["returns", "fallthrough", [(1 << 32) - 1]]]]
     # Direct rounding to bfloat differs from rounding through binary32.
     assert rows["twice_bf16"]["witness"] == [
         [[32, [1048576, 0x1010001]]],
