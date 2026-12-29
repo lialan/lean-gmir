@@ -532,6 +532,9 @@ V program(const Graph &g, const std::map<std::string, unsigned> &entry,
       continue;
     }
     if (Shape.Count > 1) {
+      // Wide vector ICMP is admitted only for AArch64. Keep the predicates
+      // and sign-extended lane results in separate contiguous groups.
+      bool WideMask = g.nodes[i].op == "G_ICMP" && Shape.Width != 1;
       if (!Output)
         reg.emplace(Reg, insts.size());
       else
@@ -579,7 +582,14 @@ V program(const Graph &g, const std::map<std::string, unsigned> &entry,
         }
         if (Build || Splat)
           Op = integer(arr(Args[0])[1]) == Shape.Width ? "COPY" : "G_TRUNC";
-        Append(Shape.Width, Dst, Op, std::move(Args));
+        Append(WideMask ? 1 : Shape.Width, Dst, Op, std::move(Args));
+      }
+      if (WideMask) {
+        unsigned First = reg.at(Reg);
+        reg.at(Reg) = insts.size();
+        for (unsigned K = 0; K < Shape.Count; ++K)
+          Append(Shape.Width, insts.size(), "G_SEXT",
+                 A{V(A{"read", 1, First + K})});
       }
       continue;
     }

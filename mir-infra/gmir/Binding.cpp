@@ -560,6 +560,16 @@ struct Scalar {
       bool Part = StringRef(op).starts_with(FrexpPrefix);
       bool Context = !Part && (Group || Workitem) && n.op == "G_INTRINSIC";
       bool Orc = XLen && op == "G_ORC_B";
+      // Compare the full representation only for integral pointers in the
+      // same address space. The lane and width checks still apply below.
+      bool PointerEquality = false;
+      if (AArch64 && (op == "G_ICMP:eq" || op == "G_ICMP:ne")) {
+        auto LHS = obj(a[2]).getInteger("vreg");
+        auto RHS = obj(a[3]).getInteger("vreg");
+        PointerEquality = LHS && RHS && FullIndexPointers.count(*LHS) &&
+                          FullIndexPointers.count(*RHS) &&
+                          pointers.at(*LHS) == pointers.at(*RHS);
+      }
       bool ScalarBFE = Banked && (n.op == "S_BFE_I32" || n.op == "S_BFE_U32");
       bool SetPC = IsReturn && n.op == "S_SETPC_B64_return";
       if ((Site || Store || Load || Div || Lane || Context || Part || Frexp ||
@@ -608,7 +618,7 @@ struct Scalar {
           // pointers. Lane operations check the address spaces below.
           bool RawPointer =
               PointerBits &&
-              (Nop || (merge && !j) ||
+              (Nop || (PointerEquality && j >= 2) || (merge && !j) ||
                (split && obj(a.back()).get("vreg") &&
                 (j == DefCount ||
                  Shapes.at(num(obj(a.back()), "vreg")).Count > 1)) ||
@@ -1818,10 +1828,9 @@ struct Scalar {
         bool FPCompare = FPProgram && n.op == "G_FCMP";
         bool ClassTest = FPProgram && n.op == "G_IS_FPCLASS";
         bool FPTest = FPCompare || ClassTest;
-        // AArch64 scalar comparisons produce zero or one. A true vector
-        // element would need an all-ones mask instead.
-        bool ScalarWordComparison =
-            AArch64 && Count == 1 && w == 32 && IntegerOperands.count(d);
+        bool WideComparison = AArch64 && n.op == "G_ICMP" && w != 1 &&
+                              IntegerOperands.count(d) &&
+                              (Count > 1 || w == 32);
         bool Compare = n.op == "G_ICMP" || FPCompare,
              Select = n.op == "G_SELECT", Copy = n.op == "COPY" || ReadAny;
         bool shift = shifts.count(n.op),
@@ -1890,7 +1899,7 @@ struct Scalar {
                              ? 2
                              : 3) ||
             (n.op == "G_ICMP" && w != 1 &&
-             ((!ScalarWordComparison && !ScalarBooleans.count(d) &&
+             ((!WideComparison && !ScalarBooleans.count(d) &&
                !IsScalarWord(d)) ||
               num(mi, "flags"))))
           return fail("unsupported " + n.op);
@@ -1905,8 +1914,7 @@ struct Scalar {
           if (!Operand.get("vreg"))
             return fail("source");
           unsigned Reg = num(Operand, "vreg");
-          if (n.op == "G_ICMP" && ScalarWordComparison &&
-              !IntegerOperands.count(Reg))
+          if (WideComparison && !PointerEquality && !IntegerOperands.count(Reg))
             return fail("requires integer comparison operands");
           if (FPTest &&
               ((w != 1 && (w != 32 || BFloatRegisters.count(Reg))) ||
@@ -2044,11 +2052,12 @@ struct Scalar {
               start >= w || count > w - start)
             return fail("bitfield range");
         }
+        // AArch64 vector comparisons produce all ones in each true lane.
         // SI and AArch64 scalar comparisons represent true as one.
-        if ((Compare || ClassTest) && w == 32) {
+        if ((Compare || ClassTest) && w != 1) {
           for (auto &Lane : Arguments)
             Lane = A{appendScalar(nodes, op, A{1}, Lane)};
-          op = "G_ZEXT";
+          op = WideComparison && Count > 1 ? "G_SEXT" : "G_ZEXT";
         }
         A Lanes;
         for (auto &Args : Arguments) {
@@ -2899,10 +2908,12 @@ V bindGMIR(const Pair &p, const O &analysis, O &Location, StringRef Profile,
     bool WidePlan = s.OrderedStores ||
                     (s.Vector && (s.FinalStore || s.FixChoices)) ||
                     s.PairedChoices;
+    // Two 128-bit vector inputs can supply 32 independent byte lanes.
+    unsigned InputLimit = s.Vector && s.FixChoices ? 32 : WidePlan ? 16 : 4;
     if ((s.memory && !s.Reads && !s.FinalStore &&
          (x.size() != 1 || left != "VGPR0")) ||
-        inputs.size() > (WidePlan ? 16 : 4) ||
-        old.nodes.size() > ProgramLimit || now.nodes.size() > ProgramLimit)
+        inputs.size() > InputLimit || old.nodes.size() > ProgramLimit ||
+        now.nodes.size() > ProgramLimit)
       return gap("effect profile");
     A Streams{
         program(old, s.ports, left, s.Mixed, false, false, s.VolatilePrefix),
@@ -2978,7 +2989,10 @@ V bindGMIR(const Pair &p, const O &analysis, O &Location, StringRef Profile,
         Widths.push_back(W);
       for (unsigned Slot = 0; Slot < x.size(); ++Slot)
         Roots.push_back(A{x[Slot], y[Slot]});
-      if (Widths.size() > (s.PairedChoices ? 32 : 16) || x.size() > 64)
+      bool ReturnedVector =
+          s.Vector && obj(Binding).getString("fixExtensions") == "return";
+      bool SplitPlan = s.PairedChoices || ReturnedVector;
+      if (Widths.size() > (SplitPlan ? 32 : 16) || x.size() > 64)
         return gap(s.FixChoices ? "choice rule budget" : "memory rule budget");
       // Each source freeze chooses one matching target coin for all uses.
       // Target instruction order can differ from source order.
@@ -3011,10 +3025,9 @@ V bindGMIR(const Pair &p, const O &analysis, O &Location, StringRef Profile,
       unsigned Limit = s.Reads && s.FinalStore ? 5 : 4;
       // Returned extensions use planRule, which splits poison cases per
       // output. A target-only choice still splits on every input at once.
-      if (s.Vector && ((s.FinalStore && !s.LoadChoice) ||
-                       obj(Binding).getString("fixExtensions") == "return"))
+      if (s.Vector && s.FinalStore && !s.LoadChoice)
         Limit = 16;
-      if (s.PairedChoices)
+      if (SplitPlan)
         Limit = 32;
       // Each independent wide target extension adds a resize, a mask
       // and an OR to the projected DAG.
