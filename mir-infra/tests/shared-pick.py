@@ -43,3 +43,17 @@ body: |
 else:
     result = json.loads(subprocess.check_output([gm, "replay", "--strict", "--evidence", out]))
     assert result["status"] == "ACCEPTED" and result["libraryChecks"] == 1
+    path = out / "binding-0.json"
+    original = path.read_bytes()
+    binding = json.loads(original)
+    assert binding["pickWitnesses"] == [["in", 1, 32]] * 2
+    try:
+        binding["pickWitnesses"][1][1] = 0
+        changed = json.dumps(binding, separators=(",", ":")) + "\n"
+        assert changed.encode() != original
+        path.write_text(changed)
+        result = subprocess.run([gm, "replay", "--strict", "--evidence", out],
+                                capture_output=True)
+        assert result.returncode != 0 and b"mismatched binding-0.json" in result.stderr
+    finally:
+        path.write_bytes(original)

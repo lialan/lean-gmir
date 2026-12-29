@@ -136,6 +136,7 @@ struct Scalar {
   bool FixChoices = false, PairedChoices = false;
   bool NopExit = false;
   A CoinWidths, PickWidths, NumberChoices;
+  std::set<unsigned> IndexPicks;
   bool TrackFreezes = false;
   A SourceFreezes;
   std::map<unsigned, V> FrozenOperands;
@@ -831,6 +832,12 @@ struct Scalar {
                   continue;
                 }
                 ++Uses;
+                // A single-use undef index can choose an out-of-range lane.
+                // The planned proof still evaluates the actual extraction.
+                if (old && PairedChoices &&
+                    g.nodes[K].op == "G_EXTRACT_VECTOR_ELT" &&
+                    num(obj(Arg), "operand") == 2)
+                  IndexPicks.insert(PickWidths.size());
                 IndependentLanes &=
                     g.nodes[K].op == "G_BUILD_VECTOR" ||
                     (FPProgram &&
@@ -2884,17 +2891,20 @@ V bindGMIR(const Pair &p, const O &analysis, O &Location, StringRef Profile,
   if (!s.NumberChoices.empty() &&
       (s.choice || s.memory || s.Division || s.Wave || s.Vector || Frexp))
     return gap("unsupported minnum choice context");
-  // Independent source picks may all choose the same target word. Lean
-  // still checks each witness and every use, including other outputs.
-  bool SharedPick = s.CoinWidths.size() == 1 && s.PickWidths.size() > 1 &&
-                    llvm::all_of(s.PickWidths, [&](const V &W) {
-                      return W == s.CoinWidths.front();
-                    });
-  if (!SharedPick && !s.PickWidths.empty() &&
-      (s.PickWidths.size() > s.CoinWidths.size() ||
-       !std::equal(s.PickWidths.begin(), s.PickWidths.end(),
-                   s.CoinWidths.begin())))
-    return gap("incompatible choice sites");
+  // Reuse target lanes cyclically when a vector of independent picks
+  // shrinks. The target coins remain independent and universally quantified.
+  A PickWitnesses;
+  for (unsigned I = 0; I < s.PickWidths.size(); ++I) {
+    unsigned Width = integer(s.PickWidths[I]);
+    if (s.IndexPicks.count(I)) {
+      PickWitnesses.push_back(A{"lit", Width, std::string(Width / 4, 'f')});
+      continue;
+    }
+    if (s.CoinWidths.empty() || s.CoinWidths[I % s.CoinWidths.size()] != Width)
+      return gap("incompatible choice sites");
+    PickWitnesses.push_back(
+        A{"in", s.inputs.size() + I % s.CoinWidths.size(), Width});
+  }
   if (AArch64 && !s.ReturnOp.empty() && OldLast.shape != NewLast.shape)
     return gap("different return operands");
   if (left != right || (!s.OrderedStores && x.size() != y.size()))
@@ -3024,6 +3034,7 @@ V bindGMIR(const Pair &p, const O &analysis, O &Location, StringRef Profile,
       x.push_back(PC);
       y.push_back(PC);
       s.CoinWidths.push_back(64);
+      PickWitnesses.push_back(PC);
     }
     auto Binding = effectBinding(s.choice, Streams, inputs, s.inputs, s.origins,
                                  s.nodes, left, s.FixChoices);
@@ -3093,10 +3104,11 @@ V bindGMIR(const Pair &p, const O &analysis, O &Location, StringRef Profile,
       // Each source freeze chooses one matching target coin for all uses.
       // Target instruction order can differ from source order.
       std::map<unsigned, V> Witnesses;
-      if (SharedPick)
-        for (unsigned I = 1; I < s.PickWidths.size(); ++I)
-          Witnesses.emplace(s.inputs.size() + I,
-                            A{"in", s.inputs.size(), s.CoinWidths.front()});
+      if (!PickWitnesses.empty()) {
+        for (unsigned I = 0; I < PickWitnesses.size(); ++I)
+          Witnesses.emplace(s.inputs.size() + I, PickWitnesses[I]);
+        (*Binding.getAsObject())["pickWitnesses"] = std::move(PickWitnesses);
+      }
       A Sites;
       for (const auto &Arg : s.SourceFreezes) {
         auto It = llvm::find_if(s.FrozenOperands, [&](const auto &Site) {

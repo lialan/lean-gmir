@@ -415,10 +415,9 @@ static void emitChoicePlan(raw_ostream &S, const O &Binding, unsigned Kill) {
   }
   // planRule orders obligations by source instruction. A pick before
   // a returned extension must establish definedness before the low bits.
-  bool SingleCoin = Inputs.size() == Widths.size() + 1;
-  unsigned Pick = Widths.size(), Frozen = 0;
-  std::string FreezePlan;
-  raw_string_ostream PlanText(FreezePlan);
+  unsigned Pick = 0, Frozen = 0;
+  std::string ChoicePlan;
+  raw_string_ostream PlanText(ChoicePlan);
   for (const auto &Item : array(Old, "insts")) {
     const auto &MI = arr(Item);
     if (SourceFreezes && MI[3] == "G_FREEZE") {
@@ -439,12 +438,27 @@ static void emitChoicePlan(raw_ostream &S, const O &Binding, unsigned Kill) {
       V Zero = A{"lit", W, std::string((W + 3) / 4, '0')};
       V Witness = Zero;
       if (Picks) {
-        require(Pick < Inputs.size(), "missing target choice");
-        Witness = A{"in", Pick, Inputs[Pick]};
-        if (Inputs[Pick] != W)
-          Witness = appendScalar(Nodes, "G_TRUNC", A{W}, A{Witness});
-        if (!SingleCoin)
-          ++Pick;
+        const auto &Witnesses = array(Binding, "pickWitnesses");
+        require(Pick < Witnesses.size(), "missing source pick witness");
+        Witness = Witnesses[Pick++];
+        const auto &Ref = arr(Witness);
+        PlanText << "  | .pick w " << MI[2] << " => some (.pick w " << MI[2];
+        if (Ref[0] == "lit") {
+          PlanText << " (.lit 0x" << *Ref[2].getAsString() << ")";
+        } else {
+          unsigned Index = integer(Ref[1]);
+          require(Index >= Widths.size() && Index < Inputs.size(),
+                  "missing target choice");
+          unsigned Loc = first + 512 + Index - Widths.size();
+          if (Inputs[Index] != W) {
+            PlanText << " (.resize false (.input (n:=" << Inputs[Index] << ") "
+                     << Loc << "))";
+            Witness = appendScalar(Nodes, "G_TRUNC", A{W}, A{Witness});
+          } else {
+            PlanText << " (.input " << Loc << ")";
+          }
+        }
+        PlanText << ")\n";
       }
       auto Masked = appendScalar(Nodes, "G_AND", A{W}, A{Witness, Zero});
       Claims.push_back(A{Zero, std::move(Masked)});
@@ -520,7 +534,7 @@ theorem programVerified : beforeP.Refines afterP := intermediate.trans frozen
 )";
     return;
   }
-  S << "def plan : ChoiceInst → Option Planned\n" << FreezePlan;
+  S << "def plan : ChoiceInst → Option Planned\n" << ChoicePlan;
   for (const auto &Site : Sites) {
     S << "  | .anyext v w " << (*Site.Site)[2] << " r => some (.anyext v w "
       << (*Site.Site)[2] << " r ";
@@ -533,24 +547,6 @@ theorem programVerified : beforeP.Refines afterP := intermediate.trans frozen
   }
   if (!Paired && Binding.getString("fixChoices") == "zero")
     S << "  | .pick w d => some (.pick w d (.lit 0))\n";
-  if (Picks) {
-    unsigned I = 0;
-    for (const auto &Item : array(Old, "insts")) {
-      const auto &MI = arr(Item);
-      if (MI[3] != "G_IMPLICIT_DEF")
-        continue;
-      const auto &W = Inputs[Widths.size() + I];
-      S << "  | .pick w " << MI[2] << " => some (.pick w " << MI[2];
-      if (W != MI[1])
-        S << " (.resize false (.input (n:=" << W << ") " << first + 512 + I
-          << "))";
-      else
-        S << " (.input " << first + 512 + I << ")";
-      S << ")\n";
-      if (!SingleCoin)
-        ++I;
-    }
-  }
   S << R"(  | .det i => some (.det i)
   | _ => none
 def planned := (beforeSites.mapM plan).get (by decide +kernel)
