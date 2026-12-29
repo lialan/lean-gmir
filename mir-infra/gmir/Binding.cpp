@@ -448,6 +448,11 @@ struct Scalar {
       // Physical wave masks are outside the lane-local model.
       bool Predicate = gpu && o.getString("bank") == "VCC" &&
                        Shape.Count == 1 && Shape.Width == 1;
+      // Pre-legalization AArch64 can constrain only the condition and
+      // its producer to GPR. The LLT still determines the value width.
+      bool General = AArch64 && o.getString("bank") == "GPR" &&
+                     Shape.Count == 1 && Shape.Width <= 64 &&
+                     (Element.starts_with("i") || Element.starts_with("s"));
       HasVCC |= Predicate;
       if (FinalStore && o.getString("class") == "SReg_32" && Shape.Count == 1 &&
           Shape.Width == 32 && field(o, "bank") == V(nullptr)) {
@@ -466,7 +471,7 @@ struct Scalar {
         ScalarClass.insert(num(o, "vreg"));
         Banks.emplace(num(o, "vreg"), "SGPR");
       } else if (!Shape.Width || field(o, "class") != V(nullptr) ||
-                 (field(o, "bank") != V(nullptr) && !Predicate &&
+                 (field(o, "bank") != V(nullptr) && !General && !Predicate &&
                   !(gpu && (o.getString("bank") == "SGPR" ||
                             o.getString("bank") == "VGPR")))) {
         return fail("requires integer LLT and modeled bank");
