@@ -493,7 +493,7 @@ struct Session {
         Row["witness"] = std::move(*Witness);
       }
       V Evidence = O{{"format", "NativeRewrite/v1"},
-                     {"rewrite", Text},
+                     {"rewrite", Text.str()},
                      {"rewriteHash", sha(Text)},
                      {"binding", O(Binding)},
                      {"claim", Claim},
@@ -527,7 +527,7 @@ struct Session {
       return rewriteDirection(Text, false, Saved, Certificate, Explain);
     bool Policy = isPolicyRewrite(Text);
     const bool Replay = Saved != V(nullptr);
-    O Pair{{"format", "NativeEquivalence/v1"}, {"rewrite", Text}};
+    O Pair{{"format", "NativeEquivalence/v1"}, {"rewrite", Text.str()}};
     O Row{{"scope", Policy ? "Policy" : "Rewrite"}, {"goal", "equivalence"}};
     bool Checked = false, Refuted = false, Unknown = false;
     for (bool Reverse : {false, true}) {

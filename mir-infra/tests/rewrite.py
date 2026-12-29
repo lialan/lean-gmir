@@ -549,7 +549,12 @@ def check_case(case):
                     "bad-exp", "bad-scale", "bad-slot", "wrong-lane", "split-choice"):
         source = examples / source
     cert = Path(name + ".cert")
-    if sys.argv[1] == "prove":
+    if sys.argv[1] == "prove" and name == "split-choice":
+        result = run("prove", source, "--strict-ci", code=4)
+        evidence = result["certificate"]
+        assert evidence["rewrite"] == source.read_text()
+        cert.write_text(json.dumps(evidence, ensure_ascii=False, sort_keys=True, separators=(",", ":")) + "\n")
+    elif sys.argv[1] == "prove":
         result = run("prove", source, "--strict-ci", "--certificate", cert,
                      code=4 if witness else 0)
     else:
