@@ -1,4 +1,5 @@
 #include "Control.h"
+#include "Projection.h"
 namespace mir {
 namespace {
 void triples(raw_ostream &s, const A &items) {
@@ -321,6 +322,16 @@ run_cmd do
   return Source;
 }
 
+// Reverse claims swap the raw operands first. Always complement the source
+// of the current direction, leaving the captured instructions untouched.
+static V flipCondition(const O &DAG) {
+  A Nodes = array(DAG, "nodes"), Outputs = array(DAG, "outputs");
+  auto &Pair = *Outputs.back().getAsArray();
+  Nodes.push_back(A{"G_XOR", A{1}, A{Pair[0], A{"lit", 1, "1"}}});
+  Pair[0] = A{"n", Nodes.size() - 1, 0};
+  return Canonical{Nodes}.dag(array(DAG, "inputs"), Outputs);
+}
+
 std::string controlSource(const O &binding) {
   if (binding.getString("kind") == "Branch")
     return branchSource(binding);
@@ -357,7 +368,10 @@ theorem checked (a b : Block) (d : Rel) (ins outs : Edges) (r : Rule)
   std::map<std::string, unsigned> Rules;
   for (unsigned I = 0; I < blocks.size(); ++I) {
     const auto &B = obj(blocks[I]);
-    const auto &DAG = object(B, "dag");
+    const auto &Outputs = array(B, "outputs");
+    bool Flip = B.getBoolean("flip").value_or(false);
+    V Flipped = Flip ? flipCondition(object(B, "dag")) : V(nullptr);
+    const auto &DAG = Flip ? obj(Flipped) : object(B, "dag");
     s << "namespace B" << I << "\n";
     auto [It, Inserted] = Rules.emplace(bytes(V(O(DAG))), I);
     if (Inserted) {
@@ -372,11 +386,24 @@ theorem checked (a b : Block) (d : Rel) (ins outs : Edges) (r : Rule)
     s << "\ndef ins : Edges := ";
     triples(s, array(B, "inputs"));
     s << "\ndef outs : Edges := ";
-    triples(s, array(B, "outputs"));
+    triples(s, Outputs);
     if (I)
       s << "\ndef pre := invariant ins";
     else
       s << "\ndef pre : Rel := {kill := 2^4096-1}";
+    if (Flip) {
+      s << R"(
+def marked := (outs.dropLast.map fun o => (false, o)) ++ [(true, 1,)"
+        << num(B, "oldCondition") << "," << num(B, "newCondition") << R"()]
+def result : Rel := { invariant (pre.pairs ++ plainOuts marked) with flips := flipOuts marked }
+theorem link : flipRule a.insts b.insts ins pre.oldConst pre.newConst marked = )"
+        << Prefix << R"(rewrite := rfl
+theorem body : InstsSim pre a.insts b.insts result :=
+  InstsSim.flipRegion (link ▸ )"
+        << Prefix << "verified) (by decide +kernel)\n"
+        << "end B" << I << "\n";
+      continue;
+    }
     s << "\ntheorem link : rule a b pre ins outs = " << Prefix
       << "rewrite := rfl\n"
       << "theorem body : InstsSim pre a.insts b.insts (post pre outs) :=\n"

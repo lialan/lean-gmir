@@ -346,7 +346,7 @@ void emitValid(raw_ostream &S, const O &Dag, unsigned CoinCount) {
   auto &Inputs = array(Dag, "inputs");
   bool Saturating = false, Modular = false, Division = false;
   bool Population = false, Unmerge = false, MultiplyOverflow = false;
-  bool SplitWord = false, Carry = false;
+  bool SplitWord = false, Carry = false, Compare = false, BooleanXor = false;
   std::set<unsigned> RotateWidths;
   bool SignedMinMax = false, UnsignedMinMax = false, BitOps = false,
        TrailingPoison = false;
@@ -355,6 +355,8 @@ void emitValid(raw_ostream &S, const O &Dag, unsigned CoinCount) {
        FromInt = false, Normal = false, UnsignedField = false;
   for (auto &Node : array(Dag, "nodes")) {
     auto &Op = arr(Node)[0];
+    Compare |= Op.getAsString()->starts_with("G_ICMP:");
+    BooleanXor |= Op == "G_XOR" && integer(arr(arr(Node)[1])[0]) == 1;
     Orc |= Op == "G_ORC_B";
     Population |= Op == "G_CTPOP";
     MultiplyOverflow |= Op == "G_SMULO" || Op == "G_UMULO";
@@ -643,6 +645,13 @@ void emitValid(raw_ostream &S, const O &Dag, unsigned CoinCount) {
     extractBits, insertBits, requireBit, compareVal, Carry.zero, Overflow.eval, uaddo,
     uaddOverflow_zero, saddOverflow_zero, smulOverflow_zero, saddOverflow_comm,
     BitVec.ofBool, BitVec.sub_eq_add_neg, BitVec.add_assoc] at hg ⊢
+)";
+  // A complemented branch guard can reverse both order and strictness.
+  if (Compare && BooleanXor)
+    S << R"(  all_goals try
+    simp [BitVec.slt, BitVec.sle, BitVec.ult, BitVec.ule]
+    all_goals grind
+    done
 )";
   if (ClassTest && SignedMinMax)
     S << "  all_goals try simp [BitVec.slt] <;> grind [BitVec.toInt_inj]\n";

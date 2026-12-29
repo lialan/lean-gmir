@@ -1,7 +1,14 @@
 #include "Control.h"
 #include "Projection.h"
 #include "llvm/ADT/StringExtras.h"
+#include "llvm/IR/InstrTypes.h"
 namespace mir {
+static V lit(const V &Width, const V &Bits) {
+  auto Hex = Bits.getAsString()->str();
+  return A{"lit", Width,
+           std::string((integer(Width) + 3) / 4 - Hex.size(), '0') + Hex};
+}
+
 namespace {
 // A small, explicit CFG contract. Parallel PHIs belong to incoming edges.
 // The proof checks the invariant on *every* edge, including backedges.
@@ -173,12 +180,12 @@ struct Layout {
       }
       if (op == "G_CONSTANT") {
         auto &x = obj(a[1]);
-        if (a.size() != 2 || num(x, "kind") != 2 ||
-            (w != 32 && !(FP && w == 1)) || !x.getString("bits") ||
-            num(x, "width") != w)
+        if (a.size() != 2 || num(x, "kind") != 2 || (w != 32 && w != 1) ||
+            !x.getString("bits") || num(x, "width") != w)
           return false;
         auto bits = str(x, "bits");
-        if (bits.empty() || bits.size() > 8 ||
+        if (bits.empty() || bits.size() > (w + 3) / 4 ||
+            (w == 1 && bits != "0" && bits != "1") ||
             !llvm::all_of(bits, [](char c) { return isHexDigit(c); }))
           return false;
         args.push_back(A{"lit", w, bits});
@@ -217,13 +224,14 @@ struct Layout {
             return false;
         } else if ((op != "G_ADD" && op != "G_SUB" && op != "G_AND" &&
                     op != "G_XOR" && op != "G_OR") ||
-                   a.size() != 3 || w != 32)
+                   a.size() != 3 || (w != 32 && !(op == "G_XOR" && w == 1)))
           return false;
         for (unsigned K = Compare ? 2 : 1; K < a.size(); ++K) {
           auto Src = reg(a[K]);
-          if (width[Src] != 32 || (FCmp && Formats[Src] != "f32"))
+          unsigned InputWidth = Compare ? 32 : w;
+          if (width[Src] != InputWidth || (FCmp && Formats[Src] != "f32"))
             return false;
-          args.push_back(A{"read", 32, Src});
+          args.push_back(A{"read", InputWidth, Src});
         }
       }
       block.body.push_back(A{i, w, d, op, std::move(args)});
@@ -256,10 +264,6 @@ A emitEdges(const Layout &l, unsigned i) {
     edges.push_back(A{t, reads(l.blocks[t], i)});
   return edges;
 }
-V lit(const V &bits) {
-  auto hex = bits.getAsString()->str();
-  return A{"lit", 32, std::string(8 - hex.size(), '0') + hex};
-}
 using Values = std::map<unsigned, V>;
 bool lower(Values &env, A &raw, const A &body) {
   for (auto &x : body) {
@@ -268,7 +272,7 @@ bool lower(Values &env, A &raw, const A &body) {
     for (auto &v : arr(mi[4])) {
       auto &r = arr(v);
       if (r[0] == "lit")
-        args.push_back(lit(r[2]));
+        args.push_back(lit(r[1], r[2]));
       else {
         auto src = integer(r[2]);
         if (!env.count(src))
@@ -288,11 +292,35 @@ bool lower(Values &env, A &raw, const A &body) {
 }
 } // namespace
 
-// Follow the condition-true and condition-false edges in order, including
+// Prefer the original destination labels for a reversed pair of jumps with
+// complementary comparisons. This only proposes a correspondence. The block
+// theorem must prove the complement and check the actual PHIs on both edges.
+static bool shouldFlip(const Layout &Old, const Layout &New, unsigned I,
+                       unsigned J) {
+  const auto &L = Old.blocks[I], &R = New.blocks[J];
+  if (L.targets.size() != 2 || L.targets[0] != R.targets[1] ||
+      L.targets[1] != R.targets[0])
+    return false;
+  const auto &A = Old.g.nodes[L.cond], &B = New.g.nodes[R.cond];
+  if (A.op == "G_XOR" || B.op == "G_XOR")
+    return A.op != B.op;
+  if (A.op != "G_ICMP" || B.op != "G_ICMP")
+    return false;
+  auto Predicate = [](const Layout &Side, unsigned Cond) {
+    return static_cast<CmpInst::Predicate>(
+        num(obj(array(Side.g.mi(Cond), "operands")[1]), "predicate"));
+  };
+  auto Pred = Predicate(Old, L.cond);
+  return CmpInst::isIntPredicate(Pred) &&
+         CmpInst::getInversePredicate(Pred) == Predicate(New, R.cond);
+}
+
+// Follow corresponding edges in order, including
 // backedges. Two paths to a join must agree in both directions. Keep the
 // original block numbers in the binding for execution and strict replay.
 static bool matchBlocks(const Layout &Old, const Layout &New,
-                        std::vector<unsigned> &Positions, A &Order) {
+                        std::vector<unsigned> &Positions, A &Order,
+                        std::set<unsigned> &Flips) {
   unsigned N = Old.blocks.size();
   Positions.assign(N, N);
   std::vector<unsigned> Inverse(N, N);
@@ -305,7 +333,11 @@ static bool matchBlocks(const Layout &Old, const Layout &New,
     const auto &Right = New.blocks[Positions[I]].targets;
     if (Left.size() != Right.size())
       return false;
-    for (auto [L, R] : llvm::zip_equal(Left, Right)) {
+    bool Flip = shouldFlip(Old, New, I, Positions[I]);
+    if (Flip)
+      Flips.insert(I);
+    for (auto [K, L] : enumerate(Left)) {
+      unsigned R = Right[Flip ? 1 - K : K];
       if (L >= N || R >= N)
         return false;
       if (Positions[L] == R)
@@ -470,7 +502,8 @@ V controlBinding(const Graph &Old, const Graph &New, const O &Analysis,
     return bindFPControl(Before, After);
   std::vector<unsigned> Positions;
   A Order;
-  if (!matchBlocks(Before, After, Positions, Order))
+  std::set<unsigned> Flips;
+  if (!matchBlocks(Before, After, Positions, Order, Flips))
     return nullptr;
   auto &OldEntry = Before.blocks[0], &NewEntry = After.blocks[0];
   if (OldEntry.copies.size() != NewEntry.copies.size())
@@ -495,7 +528,7 @@ V controlBinding(const Graph &Old, const Graph &New, const O &Analysis,
       Inputs.push_back(Pair);
     for (const auto &Pair : Interfaces[I].Outputs)
       Outputs.push_back(Pair);
-    if (OldBlock.cond != UINT32_MAX) {
+    if (OldBlock.cond != UINT32_MAX && !Flips.count(I)) {
       A Condition{1, OldBlock.cond, NewBlock.cond};
       if (!is_contained(Outputs, V(A(Condition))))
         Outputs.push_back(std::move(Condition));
@@ -516,6 +549,10 @@ V controlBinding(const Graph &Old, const Graph &New, const O &Analysis,
           Outputs.push_back(std::move(Claim));
       }
     }
+    // Keep a complementary condition separate from any ordinary live-out
+    // of the same register, after all edge transfers.
+    if (Flips.count(I))
+      Outputs.push_back(A{1, OldBlock.cond, NewBlock.cond});
     if (Inputs.size() > 16 || Outputs.empty() || Outputs.size() > 6)
       return nullptr;
     A widths, raw, roots;
@@ -529,9 +566,11 @@ V controlBinding(const Graph &Old, const Graph &New, const O &Analysis,
     }
     if (I) {
       for (auto &Literal : OldEntry.literals)
-        before.emplace(integer(arr(Literal)[1]), lit(arr(Literal)[2]));
+        before.emplace(integer(arr(Literal)[1]),
+                       lit(arr(Literal)[0], arr(Literal)[2]));
       for (auto &Literal : NewEntry.literals)
-        after.emplace(integer(arr(Literal)[1]), lit(arr(Literal)[2]));
+        after.emplace(integer(arr(Literal)[1]),
+                      lit(arr(Literal)[0], arr(Literal)[2]));
     }
     if (!lower(before, raw, OldBlock.body) || !lower(after, raw, NewBlock.body))
       return nullptr;
@@ -552,6 +591,8 @@ V controlBinding(const Graph &Old, const Graph &New, const O &Analysis,
                       {"newEdges", emitEdges(After, Positions[I])},
                       {"oldCondition", OldBlock.cond},
                       {"newCondition", NewBlock.cond}});
+    if (Flips.count(I))
+      (*steps.back().getAsObject())["flip"] = true;
   }
   O Binding{{"kind", "Control"},
             {"profile", "gfx1250-scalar-cfg/v3"},

@@ -5,7 +5,9 @@ through `gmir diff` and strict replay, and compares the verdicts with `run`, an 
 text that uses nothing of the pipeline.
 """
 import json
+from pathlib import Path
 import re
+import tempfile
 import unittest
 
 import control_cases
@@ -19,6 +21,7 @@ from flag_cases import OPEN, PROVED, REFUTED
 from region_core.canon import RegionError
 from test_flags import TRAP, allowed, observed, registers, seen, signed
 from test_region_replay import edit, reseal
+from test_regions import gmir
 if __package__:  # loaded as tests.<module> (python -m unittest tests.<module>)
     from .library_isolation import real_library_check
 else:
@@ -127,6 +130,62 @@ class Meaning(test_flags.Comparison, unittest.TestCase):
         for lines in (source, target):
             self.assertEqual(observed(run(lines, registers((0, 7)))), {"$vgpr0": 0})
             self.assertEqual(observed(run(lines, registers((1, 7)))), {"$vgpr0": 1})
+
+
+@real_library_check
+class NativeBranches(unittest.TestCase):
+    def check_pair(self, source, target, out, code):
+        result = gmir("diff", source, target, "--strict-ci", "--output", out, timeout=fx.COMMAND_LIMIT)
+        self.assertEqual(result.returncode, code, result.stderr)
+        report = json.loads(result.stdout)
+        self.assertEqual(report["engine"], "llvm-cpp")
+        replay = gmir("replay", "--strict", "--evidence", out, timeout=fx.COMMAND_LIMIT)
+        self.assertEqual(replay.returncode, 0, replay.stderr)
+        self.assertEqual(json.loads(replay.stdout)["status"], "ACCEPTED")
+        return report["runs"][0]
+
+    def test_llvm_inverted_branches(self):
+        fixture = fx.ROOT / "tests/gmir/fixtures/23.1.4/branches"
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "out"
+            result = self.check_pair(fixture / "before.mir", fixture / "after.mir", out, 0)
+            rows = result["functions"]
+            self.assertEqual(set(rows), {"two_jump", "two_inverted"})
+            self.assertEqual(len(result["unchangedFunctions"]), 6)
+            for row in rows.values():
+                self.assertEqual(row["basis"], "two-function-theorems")
+                self.assertEqual(row["composition"], "block-lockstep")
+            # The compared bits disagree locally. The destinations agree only after inversion.
+            jump = rows["two_jump"]
+            self.assertEqual(jump["regions"][0]["status"], "REGION_REFUTED")
+            binding = out / f"binding-{jump['index']}.json"
+            doc = json.loads(binding.read_text())
+            self.assertTrue(doc["blocks"][0].pop("flip"))
+            binding.write_text(json.dumps(doc))
+            bad = gmir("replay", "--strict", "--evidence", out, timeout=fx.COMMAND_LIMIT)
+            self.assertNotEqual(bad.returncode, 0)
+            self.assertIn(binding.name, bad.stderr)
+
+    def test_diamonds(self):
+        cases = {}
+        control_cases.branches(cases)
+        names = ("invert_ult", "invert_xor", "invert_two_branches", "invert_two_branches_wrong",
+                 "invert_successors_only", "invert_signedness")
+        with tempfile.TemporaryDirectory() as tmp:
+            source, target, out = (Path(tmp) / n for n in ("old.mir", "new.mir", "out"))
+            for i, file in enumerate((source, target)):
+                file.write_text(fx.module({n: cases[n][i] for n in names}))
+            rows = self.check_pair(source, target, out, 4)["functions"]
+            self.assertEqual(set(rows), set(names))
+            for name, row in rows.items():
+                with self.subTest(name):
+                    old, new, expected = cases[name]
+                    self.assertEqual(row["scope"], "Function")
+                    self.assertEqual(row["forwardStatus"], expected)
+                    self.assertEqual(row["reverse"]["status"], cases[name + "_back"][2])
+                    if expected == REFUTED:
+                        inputs = registers(row["witness"][0])
+                        self.assertFalse(allowed(run(old, inputs), run(new, inputs)))
 
 
 @real_library_check
