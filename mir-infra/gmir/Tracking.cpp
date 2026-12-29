@@ -1064,6 +1064,31 @@ static A lowerVector(const O &MI, IntegerShape Result, const A &Widths,
     if (Input.Width % W && W % Input.Width)
       unsupportedRewrite("unsupported bitcast shape");
     Values = regroupLanes(Nodes, Lanes(0), Input.Width, W);
+  } else if (Op == "G_EXTRACT_SUBVECTOR" || Op == "G_INSERT_SUBVECTOR") {
+    bool Insert = Op == "G_INSERT_SUBVECTOR";
+    const auto &Operands = array(MI, "operands");
+    require(Plain && Count > 1 && Groups.size() == (Insert ? 2u : 1u) &&
+                Operands.size() == Groups.size() + 2 &&
+                llvm::all_of(Types,
+                             [&](StringRef Type) {
+                               return rewriteShape(Type, MaxWidth).Width == W;
+                             }),
+            "invalid subvector operands");
+    const auto &Offset = obj(Operands.back());
+    unsigned Start;
+    unsigned Size = Insert ? Lanes(1).size() : Count;
+    unsigned Total = Lanes(0).size();
+    require(Offset.getString("imm") && !num(Offset, "targetFlags") &&
+                !Offset.getString("imm")->getAsInteger(10, Start) && Size > 1 &&
+                Size <= Total && Start <= Total - Size && Start % Size == 0 &&
+                (!Insert || Count == Total),
+            "invalid subvector range");
+    if (Insert) {
+      Values = A(Lanes(0));
+      llvm::copy(Lanes(1), Values.begin() + Start);
+    } else {
+      Values = A(ArrayRef<V>(Lanes(0)).slice(Start, Size));
+    }
   } else if (Op == "G_SHUFFLE_VECTOR") {
     const auto &Operands = array(MI, "operands");
     require(Plain && Count > 1 && Groups.size() == 2 && Operands.size() == 4 &&
@@ -1481,8 +1506,9 @@ static A lowerRewrite(const O &Function, const RewriteSide &Side,
     }
     const auto &Operands = array(MI, "operands");
     bool Slide = Insert && (Op == "G_INTRINSIC" || Op == "G_VSLIDEUP_VL");
-    bool HasImmediate =
-        Slide || Op == "G_IS_FPCLASS" || Op == "G_EXTRACT" || Op == "G_INSERT";
+    bool HasImmediate = Slide || Op == "G_IS_FPCLASS" || Op == "G_EXTRACT" ||
+                        Op == "G_INSERT" || Op == "G_EXTRACT_SUBVECTOR" ||
+                        Op == "G_INSERT_SUBVECTOR";
     for (const auto &Operand : Operands) {
       const auto &MO = obj(Operand);
       if (auto Name = MO.getString("register")) {
@@ -1702,6 +1728,34 @@ static A lowerRewrite(const O &Function, const RewriteSide &Side,
         unsupportedRewrite("invalid fixed-point division");
       Args.push_back(A{"lit", 32, hexBits(APInt(32, Scale))});
     }
+    if (Op == "G_FABS" || Op == "G_FNEG") {
+      unsigned Flags = num(MI, "flags");
+      if (Flags & ~(MachineInstr::FmNoNans | MachineInstr::FmNoInfs))
+        unsupportedRewrite("unsupported floating sign flags");
+      require(Defs.size() == 1 && Groups.size() == 1 &&
+                  arr(Groups[0]).size() == Result.Count &&
+                  rewriteShape(ArgTypes[0]).Width == Result.Width &&
+                  (Result.Width == 32 || Result.Width == 64 ||
+                   (Result.Width == 16 &&
+                    (Out == "f16" || Out.ends_with(" x f16>")) &&
+                    ArgTypes[0] == Out)),
+              "invalid floating sign type");
+      auto Code = Op + (Flags & MachineInstr::FmNoNans ? "!nnan" : "");
+      A Lanes;
+      for (const auto &Lane : arr(Groups[0])) {
+        auto Value = appendScalar(Nodes, Code, Widths, A{Lane});
+        // Both sign operations preserve infinity. Keep this promise local
+        // to the result, including when the same input has other uses.
+        if (Flags & MachineInstr::FmNoInfs) {
+          auto FiniteOrNaN =
+              appendScalar(Nodes, "G_IS_FPCLASS:507", A{1}, A{Lane});
+          Value = appendScalar(Nodes, "require", Widths, A{FiniteOrNaN, Value});
+        }
+        Lanes.push_back(std::move(Value));
+      }
+      Values.emplace(*Defs.front().getAsString(), std::move(Lanes));
+      continue;
+    }
     if (Result.Count > 1 || llvm::any_of(Groups, [](const V &Group) {
           return arr(Group).size() > 1;
         })) {
@@ -1710,16 +1764,24 @@ static A lowerRewrite(const O &Function, const RewriteSide &Side,
                     ArgTypes[0] != Side.Types.at(*Defs.front().getAsString()),
                 "bitcast must change the type");
       if (Op == "G_UNMERGE_VALUES") {
-        require(!num(MI, "flags") && Groups.size() == 1 &&
-                    arr(Groups[0]).size() == Defs.size() * Result.Count &&
-                    integerShape(ArgTypes[0], MaxWidth).Width == Result.Width,
+        require(!num(MI, "flags") && Groups.size() == 1 && Defs.size() >= 2,
                 "invalid vector unmerge");
+        auto Src = rewriteShape(ArgTypes[0], MaxWidth);
+        require(Src.Count > 1 &&
+                    Src.Count * Src.Width ==
+                        Defs.size() * Result.Count * Result.Width &&
+                    (Result.Count == 1 || Src.Width == Result.Width),
+                "invalid vector unmerge shape");
+        if (Src.Width % Result.Width && Result.Width % Src.Width)
+          unsupportedRewrite("unaligned vector unmerge");
+        auto Parts =
+            regroupLanes(Nodes, arr(Groups[0]), Src.Width, Result.Width);
         unsigned K = 0;
         for (auto [I, Def] : llvm::enumerate(Defs)) {
           require(Widths[I] == Widths[0], "unmerge element width");
           A Lanes;
           for (unsigned J = 0; J < Result.Count; ++J)
-            Lanes.push_back(arr(Groups[0])[K++]);
+            Lanes.push_back(Parts[K++]);
           Values.emplace(*Def.getAsString(), std::move(Lanes));
         }
         continue;
@@ -1827,13 +1889,6 @@ static A lowerRewrite(const O &Function, const RewriteSide &Side,
     } else {
       auto Code = scalarOp(MI);
       unsigned Flags = num(MI, "flags");
-      bool CheckInf = false;
-      if (Op == "G_FABS" || Op == "G_FNEG") {
-        if (Flags & ~(MachineInstr::FmNoNans | MachineInstr::FmNoInfs))
-          unsupportedRewrite("unsupported floating sign flags");
-        CheckInf = Flags & MachineInstr::FmNoInfs;
-        Code = Op + (Flags & MachineInstr::FmNoNans ? "!nnan" : "");
-      }
       require(!Code.empty() && StringRef(Op).starts_with("G_") &&
                   Op != "G_IMPLICIT_DEF" && Op != "G_FREEZE",
               "unsupported standalone operation " + Op);
@@ -1920,12 +1975,6 @@ static A lowerRewrite(const O &Function, const RewriteSide &Side,
           unsupportedRewrite("standalone bitfield requires constant bounds");
       }
       Ref = appendScalar(Nodes, Code, Widths, Args);
-      // Both sign operations preserve infinity. Keep this promise local
-      // to the result, including when the same input has other uses.
-      if (CheckInf) {
-        auto FiniteOrNaN = appendScalar(Nodes, "G_IS_FPCLASS:507", A{1}, Args);
-        Ref = appendScalar(Nodes, "require", Widths, A{FiniteOrNaN, Ref});
-      }
     }
     for (const auto &[Slot, Def] : llvm::enumerate(Defs)) {
       if (Slot)

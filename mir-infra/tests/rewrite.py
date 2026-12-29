@@ -56,6 +56,43 @@ def json_inputs():
         ["00000000", "00000000"], ["1", "1"]]
 
 
+def lane_inputs():
+    cases = [
+        ("regroup", """%a:_(<2 x i16>) = G_BITCAST %x(<4 x i8>)
+%b:_(i16), %c:_(i16) = G_UNMERGE_VALUES %a
+ret %b, %c
+=>
+%b:_(i16), %c:_(i16) = G_UNMERGE_VALUES %x
+ret %b, %c
+""", {"%x": ["11", "22", "poison", "ff"]}, ["2211", "poison"]),
+        ("subvector", """%a:_(<4 x i8>) = G_INSERT_SUBVECTOR %x(<4 x i8>), %y(<2 x i8>), 2
+%r:_(<2 x i8>) = G_EXTRACT_SUBVECTOR %a, 2
+ret %r
+=>
+ret %y
+""", {"%x": ["aa", "bb", "cc", "dd"], "%y": ["11", "poison"]}, ["11", "poison"]),
+        ("lane-sign", """%a:_(<2 x f32>) = G_FNEG %x(<2 x f32>)
+%r:_(<2 x f32>) = G_FABS %a
+ret %r
+=>
+%r:_(<2 x f32>) = G_FABS %x
+ret %r
+""", {"%x": ["ff800001", "80000000"]}, ["7f800001", "00000000"]),
+    ]
+    args = Path("lane-inputs.json")
+    for name, text, inputs, expected in cases:
+        rule = Path(name + ".mir")
+        rule.write_text(text)
+        args.write_text(json.dumps(inputs))
+        assert run("eval", rule, "--inputs", args)["outputs"] == [[x, x] for x in expected]
+    bad = Path("invalid-subvector.mir")
+    for offset in ("1", "4", "-2"):
+        bad.write_text(Path("subvector.mir").read_text().replace("%a, 2", "%a, " + offset))
+        assert run("check", bad, code=2)["status"] == "INVALID_INPUT"
+    bad.write_text(Path("subvector.mir").read_text().replace("4 x", "2 x").replace(", 2", ", 0"))
+    assert run("check", bad)["status"] == "CHECKED"
+
+
 def widening_inputs():
     text = """%r:_(<2 x i16>) = G_UMULL %x(<2 x i8>), %x
 ret %r
@@ -553,6 +590,7 @@ def flag_inputs():
 
 if sys.argv[1] == "prove":
     json_inputs()
+    lane_inputs()
     widening_inputs()
     flag_inputs()
     scalable_inputs()
@@ -599,7 +637,7 @@ def check_case(case):
                     "added", "bad-mask", "changed", "reverse", "mixed-nan", "merged", "wrong-sign",
                     "guard", "dynamic", "flipped", "pack", "swapped", "tracked", "wrong-byte",
                     "bad-exp", "bad-scale", "bad-slot", "wrong-lane", "split-choice", "carry-json",
-                    "signed-product", "wrong-product"):
+                    "signed-product", "wrong-product", "regroup", "subvector", "lane-sign"):
         source = examples / source
     cert = Path(name + ".cert")
     if sys.argv[1] == "prove" and name == "split-choice":
@@ -648,6 +686,9 @@ def check_case(case):
 cases = [
     *((op.replace(" ", "-"), 0, [[x], [[old, None]]]) for op, _, x, old in flag_cases),
     ("carry-json", None, None),
+    ("regroup", None, None),
+    ("subvector", None, None),
+    ("lane-sign", None, None),
     ("signed-product", None, None),
     ("wrong-product", 0, [[255, 0], [[65025, 1], [0, 0]]]),
     ("scalable", None, None),
