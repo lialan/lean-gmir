@@ -3,6 +3,12 @@
 lean-gmir uses Lean 4 to check rewrites of LLVM GlobalISel's generic machine
 IR (GMIR). Give it the original instructions, a replacement and any input
 assumptions. It tries to prove the rewrite correct or find a counterexample.
+It can also compare the MIR before and after a GlobalISel pass, or the output of two
+LLVM builds.
+
+- [What lean-gmir supports](docs/supported.md): the meaning of each verdict, the trusted
+  parts, the assumptions and the limits
+- [Opcode matrix](docs/opcode-matrix.md): the status of each generic opcode
 
 [Project website](https://alanli.org/lean-gmir/) · [Proving equivalence across a compiler diff](https://alanli.org/lean-gmir/framework.html)
 
@@ -24,11 +30,25 @@ returns `1` and the replacement returns `0`.
 
 ## LLVM Machine IR workflows
 
-All `gmir` commands require the [C++ backend](docs/install.md). Missing
-tools or unsupported options produce an error. To replay evidence from
-the retired Python driver, use the revision that generated it.
+| Command | What it compares |
+| --- | --- |
+| `gmir diff OLD.mir NEW.mir` | Two MIR files with the same functions |
+| `gmir pass TEST --pass NAME` | The MIR before and after one GlobalISel pass of the LLVM that is built with lean-gmir |
+| `gmir verify --mir-checks TEST.mir` | The input of a MIR test and the output that its `CHECK` lines expect |
+| `gmir review TEST --base-llc A --head-llc B` | The outputs of two compilers that you built |
+| `gmir verify --pr NUMBER` | The outputs of LLVM `main` and of an LLVM PR for the CodeGen tests that the PR changes |
 
-The standalone comparator and structural replay run without Python or Lean.
+For example, compare the functions of a test before and after the legalizer.
+
+```sh
+gmir pass tests/gmir/legalize-i8.ll --pass legalizer --strict-ci
+```
+
+A function gets a verdict only if lean-gmir has a model for the complete function.
+Many real functions get `UNSUPPORTED`. See the [limits](docs/supported.md#input-form-2-real-llvm-mir).
+
+All `gmir` commands require the [C++ backend](docs/install.md), which reads MIR with
+a pinned LLVM revision. A `gmir` command that makes a proof also needs Lean and Python 3.13.
 
 ## Equivalence and refinement
 
@@ -122,6 +142,7 @@ poison, so replacing the result with a constant is a one-way refinement.
 | [`gmir prove`](#gmir-prove) | Check one rewrite and save a certificate for independent replay. |
 | [`gmir analyze`](#gmir-analyze) | Inspect a MIR dump or add LLVM facts to a rewrite. |
 | [`gmir verify`](#gmir-verify) | Check one or more rewrites or an LLVM PR, replay certificates and collect a report. |
+| [`gmir diff`, `pass` and `review`](#llvm-machine-ir-workflows) | Compare real MIR functions. |
 
 ### `gmir prove`
 
@@ -144,7 +165,7 @@ no certificate to replay. See [Results and replay](docs/reference.md#results-and
 Use `gmir analyze` to inspect a MIR dump or import LLVM's analysis results
 as preconditions for a rewrite. Run `gmir verify` to check the rewrite.
 
-#### Inspect a register without LLVM
+#### Inspect a register
 
 Start with the function `test` in [value-tracking.mir](examples/value-tracking.mir).
 The first command writes a JSON report. The optional `jq` query follows
@@ -162,12 +183,11 @@ whenever it is defined, even though the position of that bit can vary.
 
 #### Import LLVM facts and verify a rewrite
 
-With an AArch64 `llc` that provides both GISelValueTracking printers,
-inspect what LLVM knows about `%5`. Add `--integer-only` to both
-`analyze` commands below if your build lacks the floating-point printer.
+Add `--llc` to see what LLVM knows about `%5`. The commands below use the `llc` that is
+built with lean-gmir. A different `llc` must print the same canonical MIR.
 
 ```sh
-gmir analyze examples/value-tracking.mir --llc llc --mtriple aarch64 --function test |
+gmir analyze examples/value-tracking.mir --llc .build/mir/mir-llc --mtriple aarch64 --function test |
   jq '.functions.test.registers["%5"] | {KnownBits, IsKnownNeverZero}'
 ```
 
@@ -177,7 +197,7 @@ Use `--rewrite` to add the facts for matching input registers to the
 MIR with a `pre` line to standard output. In the same shell, run
 
 ```sh
-gmir analyze examples/value-tracking.mir --llc llc --mtriple aarch64 \
+gmir analyze examples/value-tracking.mir --llc .build/mir/mir-llc --mtriple aarch64 \
   --function test --rewrite examples/ctlz-nonzero.mir > "$work/guarded.mir"
 head -n 1 "$work/guarded.mir"
 gmir verify "$work/guarded.mir" --output "$work/proof"
@@ -203,22 +223,25 @@ Expect `PROVED` for the first file and `REFUTED` for the second in
 `results`. The overall status is `REFUTED`.
 
 For each file, `gmir verify` uses the same proof search as `gmir prove`.
-It checks the certificates against the input in a fresh process before
-reporting a proof or counterexample. No manual replay is needed.
-
-Read the JSON `status` even when the command exits successfully.
+It checks each certificate again before it
+reports a proof or a counterexample. No manual replay is needed.
 
 | Status | Meaning |
 | --- | --- |
-| `PROVED` | Lean checked a proof for all allowed inputs. |
+| `PROVED` | Lean checked a proof for all inputs that satisfy the assumptions. |
 | `REFUTED` | Lean checked a counterexample that satisfies the assumptions. |
 | `UNKNOWN` | The checker found neither a proof nor a counterexample. |
+| `UNSUPPORTED` | The checker has no complete model for this input. |
+
+By default, the exit code is 0 for `PROVED`, `REFUTED` and `UNKNOWN`. Read the JSON
+`status`, or add `--strict-ci`. With `--strict-ci`, only `PROVED` gives exit code 0. See
+[all verdicts and exit codes](docs/supported.md#verdicts-and-exit-codes).
 
 With an authenticated GitHub CLI, run `gmir verify --pr <number>` to
 [analyze a live LLVM PR](docs/reference.md#live-llvm-prs). The checker
-checks the full patch and extracts obligations only from changed CodeGen
-MIR and IR tests. Implementation-only changes yield `UNSUPPORTED`.
-IR tests can trigger two isolated LLVM builds on Linux.
+applies the full patch and compares only the changed CodeGen
+MIR and IR tests. A PR that changes only the implementation gives `UNSUPPORTED`.
+Each target needs two isolated LLVM builds on Linux.
 Inspect the scope and gaps in `report.json` before drawing conclusions.
 
 **Research only.** A proof covers the modeled rewrite. You still need to
@@ -254,42 +277,19 @@ For AMDGPU, [`IntrinsicsAMDGPU.td`][intrinsics] declares the signatures.
 
 ### Generic MIR coverage
 
-[Independent semantic audit](docs/audits/generic-mir-2026-12.md) ·
-[Per-opcode conformance matrix](docs/audits/generic-mir-2026-12.tsv)
+The [opcode matrix](docs/opcode-matrix.md) lists the generic opcodes of the pinned LLVM and
+the support in the current `gmir`.
 
-The audit used [the 283 generic opcodes](integration/opcodes.txt) in LLVM
-`37a1706d0`. The table counts each opcode once. Of the 120 opcodes with
-compiler samples, 80 also have [scalar expression](integration/generic.py)
-samples.
-
-| Check | Opcodes |
-| --- | ---: |
-| Comparison with recorded LLVM folds | 120 |
-| Scalar expression tests without recorded folds | 9 |
-| Selected cases for vectors, memory, control flow or target patterns | 45 |
-| Offline fixed-point multiplication models only | 4 |
-| Rejection tests only | 105 |
-| **Total** | **283** |
-
-LLVM's [MachineVerifier][verifier] accepted one MIR example per opcode.
-We then changed one register type at a time, producing 1,669 variants
-across 274 opcodes. We tested each variant with the [rewrite reader](integration/mir.py)
-both directly and after [trace projection](integration/slices.py). Both
-paths rejected all 1,232 variants that LLVM rejected. Of the 437 that LLVM
-accepted, 106 passed both paths, 38 passed one and 293 passed neither.
-These counts measure input acceptance.
-
-For example, two `G_ANYEXT` instructions can extend the same input with
-different high bits. If those bits affect a volatile load address, the
-[slicer regression](tests/test_slices.py) expects `UNSUPPORTED`. Replacing
-both extensions with `G_ZEXT` fixes the high bits at zero and lets the
-checker prove the example.
-
-[verifier]: https://github.com/llvm/llvm-project/blob/37a1706d0eac1774701a0a44d9fb4fa542f56fde/llvm/lib/CodeGen/MachineVerifier.cpp
+An older [semantic audit](docs/audits/generic-mir-2026-12.md) of December 2026 covers
+revision [7614052](https://github.com/lialan/lean-gmir/tree/7614052deb8cb9c9ed211fbf33771fb4b88632be). It
+tested the Python reader of that revision, which is no longer a part of `gmir`. Do not use its counts
+for the current tool.
 
 ### Historical compiler samples and Lean checks
 
-The retired collection tools ran separately from `gmir verify`. Lean checked **152,527 samples**
+These numbers are from retired collection tools at revision
+[b155276](https://github.com/lialan/lean-gmir/tree/b155276). They compare the Lean models of the
+operations with LLVM. They do not test the C++ driver that reads MIR. Lean checked **152,527 samples**
 against [LLVM `37a1706d0`](https://github.com/llvm/llvm-project/tree/37a1706d0eac1774701a0a44d9fb4fa542f56fde)
 across [120 generic opcodes](integration/opcheck.py) and
 [10 AMDGPU intrinsics](integration/intrinsics.py).
@@ -324,7 +324,7 @@ the number for either operand order when exactly one input is NaN.
 [Regression tests](tests/test_opcheck.py) cover the distinct `_IEEE`
 rules at 16, 32 and 64 bits.
 
-Separately, the audit paired all 2,046 binary16 NaN encodings with
+Separately, the [audit at 7614052](docs/audits/generic-mir-2026-12.md) paired all 2,046 binary16 NaN encodings with
 six values (+0, −0, 1, +∞, −∞ and the negative subnormal `0x8001`).
 Both operand orders passed for all four opcodes. These **98,208 checks**
 are outside the compiler sample total.

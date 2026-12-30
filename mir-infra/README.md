@@ -2,18 +2,22 @@
 
 The tools in this directory work on LLVM MachineFunctions, including selected
 target instructions. The Lean adapter supports a smaller set of programs.
-The two layers can be built and run separately from the old Python analyzer.
+Each `gmir` command uses these tools. [What lean-gmir supports](../docs/supported.md)
+gives the meaning of each verdict and the limits of the adapter.
 
 ## Build in a worktree
 
-Use the project's LLVM mirror, or set `MIR_LLVM_REPO` to the path of a local
+Set `MIR_LLVM_REPO` to the path of a local
 bare llvm-project repository containing commit
-`37a1706d0eac1774701a0a44d9fb4fa542f56fde`. The tested host is macOS arm64
-with Apple Clang, Git, patch, shasum, CMake and Ninja. LLVM's own build
+`37a1706d0eac1774701a0a44d9fb4fa542f56fde`. The build needs a C++17 compiler,
+Git, patch, shasum, CMake and Ninja on Linux or macOS. LLVM's own build
 uses Python. Run from the project root.
 
 ```sh
-export MIR_LLVM_REPO="$HOME/.cache/lean-gmir/llvm.git"
+export MIR_LLVM_REPO="$PWD/.build/llvm.git"
+git init --bare "$MIR_LLVM_REPO"
+git --git-dir="$MIR_LLVM_REPO" fetch --depth=1 https://github.com/llvm/llvm-project.git \
+  37a1706d0eac1774701a0a44d9fb4fa542f56fde
 JOBS=2 sh mir-infra/bootstrap.sh
 export PATH="$PWD/.build/mir:$PATH"
 ```
@@ -505,7 +509,7 @@ Build the Lean executable and libraries with the repository's pinned toolchain.
 Put the corresponding `lake` and Python 3 on PATH. Use a new output directory.
 
 ```sh
-lake build gmir
+lake build
 gm=.lake/build/bin/gmir
 "$gm" pass tests/gmir/legalize-i8.ll --pass legalizer --strict-ci --output sample/proof
 "$gm" replay --strict --evidence sample/proof
@@ -514,8 +518,8 @@ gm=.lake/build/bin/gmir
 
 `pass`, `diff`, `offline`, `analyze`, `check`, `eval`, `prove`, `export-lean`,
 `verify` and both forms of `replay` dispatch to C++.
-`GMIR_MIR_ENGINE=native` makes that selection explicit. Missing binaries and
-unsupported options fail closed. Other engine values are rejected.
+Missing binaries and unsupported options are errors. The variable
+`GMIR_MIR_ENGINE` can be unset or `native`. Other values are errors.
 
 ### Check GISelValueTracking against the pinned compiler
 

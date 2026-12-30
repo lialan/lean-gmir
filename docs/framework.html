@@ -43,8 +43,8 @@
     <section id="contract">
       <div class="kicker">LLVM MIR Infra / Translation validation</div>
       <h1><span lang="en">From a machine pass to a Lean theorem</span><span lang="zh">从一次机器指令 pass 到 Lean 定理</span></h1>
-      <p class="lead" lang="en">The AArch64 Legalizer replaces a byte addition with a 32-bit addition. Follow the returned register from LLVM’s MachineFunction to the claim that Lean checks on <a href="index.html#install">local/native-ssa</a>.</p>
-      <p class="lead" lang="zh">AArch64 Legalizer 将 8 位加法改写成 32 位加法。沿着返回寄存器，从 LLVM 的 MachineFunction 一直追踪到 <a href="index.html#install">local/native-ssa</a> 上由 Lean 检查的命题。</p>
+      <p class="lead" lang="en">The AArch64 Legalizer replaces a byte addition with a 32-bit addition. Follow the returned register from LLVM’s MachineFunction to the claim that Lean checks. <a href="index.html#install">Build the tools</a> to repeat the example.</p>
+      <p class="lead" lang="zh">AArch64 Legalizer 将 8 位加法改写成 32 位加法。沿着返回寄存器，从 LLVM 的 MachineFunction 一直追踪到由 Lean 检查的命题。先<a href="index.html#install">构建工具</a>，即可重复这个例子。</p>
       <div class="pipeline">
         <div><b>01</b><strong>mir-llc</strong><span lang="en">Capture both sides</span><span lang="zh">捕获前后快照</span></div>
         <div><b>02</b><strong>mir</strong><span lang="en">Trace SSA uses</span><span lang="zh">追踪 SSA 使用关系</span></div>
@@ -55,7 +55,7 @@
       <p lang="zh">对每个允许的输入，新程序必须存在行为，且每种新行为都要被原程序允许。这是正向精化。等价还需在相同前提下证明反向精化。遇到 poison、未定义行为或 <code>freeze</code> 等非确定性选择时，这个区别很重要。</p>
       <p lang="en">The first three tools run entirely in C++. The fourth projects supported programs into the Lean model. Its Python bridge launches Lean and checks the proof environment. An unsupported instruction can still appear in a complete structural diff.</p>
       <p lang="zh">前三个工具完全用 C++ 运行。第四个工具把支持的程序映射到 Lean 模型，Python 桥接程序负责调用 Lean 并检查证明环境。即使某条指令缺少语义支持，结构差异仍可完整记录它。</p>
-      <a href="https://github.com/lialan/lean-gmir/blob/local/native-ssa/mir-infra/README.md#format-and-checks"><span lang="en">Capture and report formats</span><span lang="zh">捕获和报告格式</span></a>
+      <a href="https://github.com/lialan/lean-gmir/blob/main/mir-infra/README.md#format-and-checks"><span lang="en">Capture and report formats</span><span lang="zh">捕获和报告格式</span></a>
     </section>
     <section id="large">
       <div class="kicker">01 / AArch64 Legalizer</div>
@@ -97,8 +97,8 @@
       <p lang="zh">对每条入边分别证明 <code>v &amp; 63 = v</code>。bb.1 的 15 已清除高位，bb.2 重复应用 63 不会改变值。Lean 用 <code>FactFlow.deduce</code> 将这两条事实传过 PHI。区域可以使用该事实，调用者无需增加前提。</p>
       <p lang="en"><b>Break the proof.</b> Feed %1 directly into the PHI on bb.2 in both programs. With %0 = 100 and %1 = 64, the unsigned comparison routes execution to bb.2. The old result is 100 and the new one is 36. The witness now reaches the return.</p>
       <p lang="zh"><b>让反例变得可达。</b>在两个程序中，将 bb.2 的 PHI 输入都换成未经掩码的 %1。取 %0 = 100、%1 = 64，无符号比较使程序进入 bb.2。旧程序返回 100，新程序返回 36，此时反例确实会影响返回值。</p>
-      <p lang="en">The <a href="https://github.com/lialan/lean-gmir/blob/main/docs/phase27/batch-a.md">main regression record</a> documents the two outcomes. In the native graph, each PHI input retains its predecessor and operand index.</p>
-      <p lang="zh"><a href="https://github.com/lialan/lean-gmir/blob/main/docs/phase27/batch-a.md">main 上的回归记录</a>列出了两个结果。原生图为每个 PHI 输入保留前驱和操作数编号。</p>
+      <p lang="en">The <a href="https://github.com/lialan/lean-gmir/blob/main/docs/phase27/batch-a.md">regression record</a> documents the two outcomes. In the native graph, each PHI input retains its predecessor and operand index.</p>
+      <p lang="zh"><a href="https://github.com/lialan/lean-gmir/blob/main/docs/phase27/batch-a.md">回归记录</a>列出了两个结果。原生图为每个 PHI 输入保留前驱和操作数编号。</p>
     </section>
     <section id="control">
       <div class="kicker">03 / Control flow</div>
@@ -191,8 +191,8 @@ gmir replay --strict --evidence "$work/proof"</code></pre>
         <li><b>重放。</b>驱动重新捕获输入，直接复核已保存的结构对应关系，无需再次搜索。随后重新生成 Lean 源码并在独立目录检查。本地编译器、语义映射和 Lean 安装仍需信任。</li>
       </ol>
       <h3><span lang="en">A counterexample in the reverse direction</span><span lang="zh">反向精化的反例</span></h3>
-      <p lang="en">Compare the two supplied AArch64 snapshots in both directions. This <a href="https://github.com/lialan/lean-gmir/blob/local/native-ssa/mir-infra/tests/file-diff.py">regression</a> intentionally exits with code 4. Inspect <code>copy_chain</code> separately from the second function.</p>
-      <p lang="zh">双向比较仓库中的两份 AArch64 快照。此<a href="https://github.com/lialan/lean-gmir/blob/local/native-ssa/mir-infra/tests/file-diff.py">回归测试</a>预期以状态码 4 退出。分别查看 <code>copy_chain</code> 和第二个函数。</p>
+      <p lang="en">Compare the two supplied AArch64 snapshots in both directions. This <a href="https://github.com/lialan/lean-gmir/blob/main/mir-infra/tests/file-diff.py">regression</a> intentionally exits with code 4. Inspect <code>copy_chain</code> separately from the second function.</p>
+      <p lang="zh">双向比较仓库中的两份 AArch64 快照。此<a href="https://github.com/lialan/lean-gmir/blob/main/mir-infra/tests/file-diff.py">回归测试</a>预期以状态码 4 退出。分别查看 <code>copy_chain</code> 和第二个函数。</p>
       <pre><code>cases=mir-infra/tests
 out=$(mktemp -d)
 gmir diff "$cases/return-anyext.mir" "$cases/return-wide.mir" \
@@ -204,6 +204,6 @@ gmir replay --strict --evidence "$out/choices"</code></pre>
     </section>
   </article>
 </main>
-<footer class="wrap"><strong>lean-gmir</strong><a href="https://github.com/lialan/lean-gmir/blob/local/native-ssa/mir-infra/README.md"><span lang="en">MIR Infra guide</span><span lang="zh">MIR Infra 指南</span> ↗</a><a href="https://github.com/lialan/lean-gmir/issues">Issues ↗</a></footer>
+<footer class="wrap"><strong>lean-gmir</strong><a href="https://github.com/lialan/lean-gmir/blob/main/mir-infra/README.md"><span lang="en">MIR Infra guide</span><span lang="zh">MIR Infra 指南</span> ↗</a><a href="https://github.com/lialan/lean-gmir/issues">Issues ↗</a></footer>
 </body>
 </html>

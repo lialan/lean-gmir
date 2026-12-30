@@ -19,7 +19,7 @@
       <a href="#install"><span lang="en">Install</span><span lang="zh">安装</span></a>
       <a href="#usage"><span lang="en">Usage</span><span lang="zh">使用</span></a>
       <a href="#limits"><span lang="en">Limits</span><span lang="zh">限制</span></a>
-      <a href="#roadmap"><span lang="en">Roadmap</span><span lang="zh">路线图</span></a>
+      <a href="#roadmap"><span lang="en">Coverage</span><span lang="zh">支持范围</span></a>
     </nav>
     <div class="actions">
       <button id="language" hidden><span lang="en">中文</span><span lang="zh">EN</span></button>
@@ -90,12 +90,12 @@
   <section class="doc" id="install">
     <div class="kicker">LLVM MIR Infra / Setup</div>
     <h1><span lang="en">Build the native tools</span><span lang="zh">构建原生工具</span></h1>
-    <p class="lead" lang="en">These examples use the <a href="https://github.com/lialan/lean-gmir/tree/local/native-ssa">local/native-ssa</a> development branch. For the standalone rewrite language on main, use the <a href="https://github.com/lialan/lean-gmir/blob/main/docs/install.md">main installation guide</a>.</p>
-    <p class="lead" lang="zh">本页示例使用 <a href="https://github.com/lialan/lean-gmir/tree/local/native-ssa">local/native-ssa</a> 开发分支。使用 main 的独立改写语言时，请参阅 <a href="https://github.com/lialan/lean-gmir/blob/main/docs/install.md">main 安装指南</a>。</p>
+    <p class="lead" lang="en">The tools are on the <code>main</code> branch. The <a href="https://github.com/lialan/lean-gmir/blob/main/docs/install.md">installation guide</a> has the full requirements. The page <a href="https://github.com/lialan/lean-gmir/blob/main/docs/supported.md">What lean-gmir supports</a> lists the limits.</p>
+    <p class="lead" lang="zh">工具位于 <code>main</code> 分支。完整要求见<a href="https://github.com/lialan/lean-gmir/blob/main/docs/install.md">安装指南</a>，支持范围见 <a href="https://github.com/lialan/lean-gmir/blob/main/docs/supported.md">What lean-gmir supports</a>（英文）。</p>
     <h2><span lang="en">Start with C++ and LLVM</span><span lang="zh">先构建 C++ 和 LLVM</span></h2>
     <p lang="en">Use a POSIX shell with Git, a C++17 compiler, CMake, Ninja, patch, shasum and Python 3 for LLVM’s build. Use a fresh checkout. The script builds static LLVM libraries and tools under <code>.build</code>.</p>
     <p lang="zh">在 POSIX shell 中准备 Git、C++17 编译器、CMake、Ninja、patch、shasum 和 LLVM 构建需要的 Python 3。使用全新的工作目录，脚本会在 <code>.build</code> 下构建 LLVM 静态库和工具。</p>
-    <pre><code>git clone --branch local/native-ssa --single-branch https://github.com/lialan/lean-gmir.git
+    <pre><code>git clone --depth 1 --branch main https://github.com/lialan/lean-gmir.git
 cd lean-gmir</code></pre>
     <p lang="en">Point <code>MIR_LLVM_REPO</code> at a bare llvm-project repository containing <a href="https://github.com/llvm/llvm-project/commit/37a1706d0eac1774701a0a44d9fb4fa542f56fde">37a1706d</a>. To fetch just that revision, run the following once.</p>
     <p lang="zh">将 <code>MIR_LLVM_REPO</code> 指向包含 <a href="https://github.com/llvm/llvm-project/commit/37a1706d0eac1774701a0a44d9fb4fa542f56fde">37a1706d</a> 的 llvm-project 裸仓库。若只需获取该版本，可执行一次以下命令。</p>
@@ -108,18 +108,17 @@ command -v mir-llc mir mir-check</code></pre>
     <p lang="en">You can now <a href="#usage">analyze a pass</a>. The capture, comparison and structural checks run without a Python interpreter or a Lean installation.</p>
     <p lang="zh">现在就可以<a href="#usage">分析一次 pass</a>。运行捕获、比较和结构检查时，无需 Python 解释器或 Lean 环境。</p>
     <h2><span lang="en">Add Lean for proofs and replay</span><span lang="zh">需要证明和重放时再安装 Lean</span></h2>
-    <p lang="en">Install <a href="https://github.com/leanprover/elan#installation">elan</a> and keep <code>lake</code> and <code>python3</code> on PATH. Run the following from the same checkout. Explicit native mode reports missing tools and unsupported options as errors.</p>
-    <p lang="zh">安装 <a href="https://github.com/leanprover/elan#installation">elan</a>，确保 PATH 中有 <code>lake</code> 和 <code>python3</code>。在同一仓库运行以下命令。显式选择原生模式后，缺少工具或遇到不支持的选项会直接报错。</p>
-    <pre><code>lake build gmir
-export PATH="$PWD/.lake/build/bin:$PATH"
-export GMIR_MIR_ENGINE=native</code></pre>
+    <p lang="en">Install <a href="https://github.com/leanprover/elan#installation">elan</a> and Python 3.13. Keep <code>lake</code> and <code>python3</code> on PATH. Run the following from the same checkout. The command <code>gmir</code> reports missing tools and unsupported options as errors.</p>
+    <p lang="zh">安装 <a href="https://github.com/leanprover/elan#installation">elan</a> 和 Python 3.13，确保 PATH 中有 <code>lake</code> 和 <code>python3</code>。在同一仓库运行以下命令。缺少工具或遇到不支持的选项时，<code>gmir</code> 会直接报错。</p>
+    <pre><code>lake build
+export PATH="$PWD/.lake/build/bin:$PATH"</code></pre>
     <a class="next" href="#usage"><span lang="en">Capture the Legalizer pass</span><span lang="zh">捕获 Legalizer pass</span></a>
   </section>
   <section class="doc" id="usage">
     <div class="kicker">AArch64 / GlobalISel</div>
     <h1><span lang="en">Follow one pass through LLVM</span><span lang="zh">跟踪 LLVM 的一次 pass</span></h1>
-    <p class="lead" lang="en">After <a href="#install">building the tools</a>, run these commands from the repository root. The <a href="https://github.com/lialan/lean-gmir/blob/local/native-ssa/tests/gmir/legalize-i8.ll">input file</a> has two functions. The second, <code>narrow</code>, adds two bytes and returns the sum as a zero-extended i32.</p>
-    <p class="lead" lang="zh">先<a href="#install">构建工具</a>，然后在仓库根目录运行。<a href="https://github.com/lialan/lean-gmir/blob/local/native-ssa/tests/gmir/legalize-i8.ll">输入文件</a>有两个函数。第二个函数 <code>narrow</code> 将两个字节相加，把和零扩展到 i32 后返回。</p>
+    <p class="lead" lang="en">After <a href="#install">building the tools</a>, run these commands from the repository root. The <a href="https://github.com/lialan/lean-gmir/blob/main/tests/gmir/legalize-i8.ll">input file</a> has two functions. The second, <code>narrow</code>, adds two bytes and returns the sum as a zero-extended i32.</p>
+    <p class="lead" lang="zh">先<a href="#install">构建工具</a>，然后在仓库根目录运行。<a href="https://github.com/lialan/lean-gmir/blob/main/tests/gmir/legalize-i8.ll">输入文件</a>有两个函数。第二个函数 <code>narrow</code> 将两个字节相加，把和零扩展到 i32 后返回。</p>
     <h2><span lang="en">Capture and check the structure</span><span lang="zh">捕获并检查结构</span></h2>
     <pre><code>work=$(mktemp -d)
 MIR_CAPTURE="$work/run" MIR_PASSES=legalizer mir-llc \
@@ -147,10 +146,10 @@ gmir replay --strict --evidence "$work/proof"</code></pre>
     <p lang="en">Look for <code>runs[0].functions.narrow</code>. Its <code>PROVED</code> verdict covers <code>new_refines_old</code> at <code>Function</code> scope. Strict replay reports <code>ACCEPTED</code> when it validates the recorded result. A checked counterexample can also pass replay.</p>
     <p lang="zh">查看 <code>runs[0].functions.narrow</code>。这里的 <code>PROVED</code> 覆盖 <code>Function</code> 范围的 <code>new_refines_old</code>。严格重放确认记录的结论后会返回 <code>ACCEPTED</code>，经过验证的反例也能通过重放。</p>
     <h2><span lang="en">Check a change from an LLVM PR</span><span lang="zh">检查 LLVM PR 中的改动</span></h2>
-    <p lang="en">Set <code>number</code> to one LLVM PR number and sign in with <code>gh</code>. The driver applies the full patch to the pinned LLVM main tree. Conflicts stop the run. Only changed CodeGen tests supply proof obligations. Review C++ and TableGen changes separately.</p>
-    <p lang="zh">将 <code>number</code> 设为一个 LLVM PR 编号，并登录 <code>gh</code>。驱动将完整补丁应用到固定的 LLVM main 版本，遇到冲突即停止。只有变更的 CodeGen 测试提供证明命题。C++ 与 TableGen 改动仍需单独审查。</p>
-    <p lang="en">For IR tests, see the <a href="https://github.com/lialan/lean-gmir/blob/local/native-ssa/mir-infra/README.md#verify-an-llvm-pull-request">Linux build requirements</a>. Keep the cached Git objects and compiler binaries for offline replay.</p>
-    <p lang="zh">对于 IR 测试，请先查看 <a href="https://github.com/lialan/lean-gmir/blob/local/native-ssa/mir-infra/README.md#verify-an-llvm-pull-request">Linux 构建依赖</a>。保留缓存的 Git 对象和编译器二进制文件，供离线重放使用。</p>
+    <p lang="en">Set <code>number</code> to one LLVM PR number and sign in with <code>gh</code>. The driver fetches the current LLVM main and applies the full patch to it. Conflicts stop the run. Only changed CodeGen tests supply proof obligations. Review C++ and TableGen changes separately.</p>
+    <p lang="zh">将 <code>number</code> 设为一个 LLVM PR 编号，并登录 <code>gh</code>。驱动获取当前的 LLVM main，并应用完整补丁，遇到冲突即停止。只有变更的 CodeGen 测试提供证明命题。C++ 与 TableGen 改动仍需单独审查。</p>
+    <p lang="en">The driver builds LLVM in a sandbox. See the <a href="https://github.com/lialan/lean-gmir/blob/main/mir-infra/README.md#verify-an-llvm-pull-request">Linux build requirements</a>. Keep the cached Git objects and compiler binaries for offline replay.</p>
+    <p lang="zh">驱动会在沙箱中构建 LLVM，请先查看 <a href="https://github.com/lialan/lean-gmir/blob/main/mir-infra/README.md#verify-an-llvm-pull-request">Linux 构建依赖</a>。保留缓存的 Git 对象和编译器二进制文件，供离线重放使用。</p>
     <pre><code>review=$(mktemp -d)
 gmir verify --pr "$number" --strict-ci --output "$review/pr"
 gmir replay --strict --evidence "$review/pr"</code></pre>
@@ -184,25 +183,25 @@ gmir replay --strict --evidence "$review/pr"</code></pre>
   </section>
   <section class="doc" id="roadmap">
     <div class="kicker">LLVM MIR Infra / Development</div>
-    <h1><span lang="en">What runs on the native branch?</span><span lang="zh">原生分支已经支持什么？</span></h1>
-    <p class="lead" lang="en">The <a href="https://github.com/lialan/lean-gmir/tree/local/native-ssa/mir-infra">development branch</a> separates general LLVM analysis from the Lean model. These examples follow <a href="https://github.com/lialan/lean-gmir/tree/b3e73e59e289f1705ab6602fc8166ba74c37db98/mir-infra">b3e73e5</a>.</p>
-    <p class="lead" lang="zh"><a href="https://github.com/lialan/lean-gmir/tree/local/native-ssa/mir-infra">开发分支</a>将通用 LLVM 分析与 Lean 模型分开。本页示例以 <a href="https://github.com/lialan/lean-gmir/tree/b3e73e59e289f1705ab6602fc8166ba74c37db98/mir-infra">b3e73e5</a> 为准。</p>
+    <h1><span lang="en">What do the tools cover?</span><span lang="zh">工具已经支持什么？</span></h1>
+    <p class="lead" lang="en">The <a href="https://github.com/lialan/lean-gmir/tree/main/mir-infra">C++ backend</a> separates general LLVM analysis from the Lean model.</p>
+    <p class="lead" lang="zh"><a href="https://github.com/lialan/lean-gmir/tree/main/mir-infra">C++ 后端</a>将通用 LLVM 分析与 Lean 模型分开。</p>
     <ol class="timeline">
       <li><small>C++</small><h2><span lang="en">Standalone MIR analysis</span><span lang="zh">独立的 MIR 分析</span></h2>
         <p lang="en">Inspect pass events, reconstruct file edits and trace SSA uses into changed regions. The tools can record target instructions even when the Lean model has no semantics for them.</p>
         <p lang="zh">查看 pass 事件，重建文件改动，沿 SSA 使用关系定位变化区域。即使 Lean 模型尚未定义某条目标指令的语义，工具也能记录它。</p>
-        <a href="https://github.com/lialan/lean-gmir/blob/local/native-ssa/mir-infra/tests/standalone.sh"><span lang="en">Standalone tests</span><span lang="zh">独立运行测试</span></a></li>
+        <a href="https://github.com/lialan/lean-gmir/blob/main/mir-infra/tests/standalone.sh"><span lang="en">Standalone tests</span><span lang="zh">独立运行测试</span></a></li>
       <li><small>C++ / Lean 4</small><h2><span lang="en">Proofs for supported programs</span><span lang="zh">验证模型支持的程序</span></h2>
-        <p lang="en">The native driver handles pass capture, MIR comparisons, single PRs, offline inputs and strict directory replay. Its isolated test removes the Python analyzer and disables the matcher during replay.</p>
-        <p lang="zh">原生驱动支持 pass 捕获、MIR 比较、单个 PR 验证、离线输入和证据目录的严格重放。隔离测试移除了 Python 分析器，并在重放时禁用了匹配器。</p>
-        <a href="https://github.com/lialan/lean-gmir/blob/local/native-ssa/mir-infra/tests/isolated.sh"><span lang="en">Isolation and tamper tests</span><span lang="zh">隔离和篡改测试</span></a></li>
-      <li><small><span lang="en">In progress</span><span lang="zh">迁移中</span></small><h2><span lang="en">Close gaps against main</span><span lang="zh">逐项对照 main 补齐覆盖</span></h2>
-        <p lang="en">Standalone rewrites and ValueTracking still use the historical CLI at this revision. Extending SSA, memory and floating-point coverage requires checking each new case against the same observations and replay rules.</p>
-        <p lang="zh">在此版本中，独立改写文件和 ValueTracking 仍使用原有 CLI。扩展 SSA、内存和浮点覆盖时，需要逐例核对可观察结果，并保持相同的重放要求。</p>
-        <a href="https://github.com/lialan/lean-gmir/blob/local/native-ssa/mir-infra/README.md#comparing-with-the-historical-baseline"><span lang="en">Baseline comparison</span><span lang="zh">基线对比</span></a></li>
+        <p lang="en">The driver handles rewrite files, pass capture, MIR comparisons, LLVM PRs, offline inputs and strict directory replay. Its isolated test removes the Python analyzer and disables the matcher during replay.</p>
+        <p lang="zh">驱动支持改写文件、pass 捕获、MIR 比较、LLVM PR 验证、离线输入和证据目录的严格重放。隔离测试移除了 Python 分析器，并在重放时禁用了匹配器。</p>
+        <a href="https://github.com/lialan/lean-gmir/blob/main/mir-infra/tests/isolated.sh"><span lang="en">Isolation and tamper tests</span><span lang="zh">隔离和篡改测试</span></a></li>
+      <li><small><span lang="en">Limits</span><span lang="zh">限制</span></small><h2><span lang="en">Programs without a model</span><span lang="zh">尚无模型的程序</span></h2>
+        <p lang="en">Many real functions are outside the model and get <code>UNSUPPORTED</code>. X86, ARM and MIPS functions have structural analysis but no function proofs. The page <a href="https://github.com/lialan/lean-gmir/blob/main/docs/supported.md">What lean-gmir supports</a> lists the types, targets and program shapes.</p>
+        <p lang="zh">许多实际函数超出模型范围，结果为 <code>UNSUPPORTED</code>。X86、ARM 和 MIPS 函数可以做结构分析，但没有函数级证明。类型、目标和程序形状的限制见 <a href="https://github.com/lialan/lean-gmir/blob/main/docs/supported.md">What lean-gmir supports</a>（英文）。</p>
+        <a href="https://github.com/lialan/lean-gmir/blob/main/docs/opcode-matrix.md"><span lang="en">Opcode matrix</span><span lang="zh">操作码支持表</span></a></li>
     </ol>
   </section>
 </main>
-<footer class="wrap"><strong>lean-gmir</strong><a href="https://github.com/lialan/lean-gmir/blob/local/native-ssa/mir-infra/README.md"><span lang="en">MIR Infra guide</span><span lang="zh">MIR Infra 指南</span> ↗</a><a href="https://github.com/lialan/lean-gmir/issues">Issues ↗</a></footer>
+<footer class="wrap"><strong>lean-gmir</strong><a href="https://github.com/lialan/lean-gmir/blob/main/mir-infra/README.md"><span lang="en">MIR Infra guide</span><span lang="zh">MIR Infra 指南</span> ↗</a><a href="https://github.com/lialan/lean-gmir/issues">Issues ↗</a></footer>
 </body>
 </html>
