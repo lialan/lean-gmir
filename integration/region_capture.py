@@ -9,7 +9,6 @@ import subprocess
 import sys
 import time
 
-from analysis import REG, mask_strings
 from mir import Invalid, Unsupported
 from region_graph import build_graph, flags_of, read_functions, verification_flags
 from region_core import contract, schema
@@ -51,111 +50,22 @@ def instruction_lines(function):
     return [x["text"] for x in function["body"] if "opcode" in x]
 
 
+def printed_body(function, mode="witness"):
+    request = dict(mode=mode, properties=function["properties"], body=function["body"], blocks=function["blocks"])
+    try:
+        return native_run("mir-text", "printer", "", text=json.dumps(request))["lines"]
+    except ValueError as exc:
+        raise Invalid(str(exc)) from exc
+
+
 def program(function):
     """Content of one function, equal for both printed forms."""
     if flags_of(function)["selected"] and function["blocks"]:
-        # MachineFunction::print repeats the register class on uses. MIRPrinter
-        # prints it on definitions only. Expand YAML so a wrong class still fails.
-        start = function["blocks"][0]["start"]
-        lines = [item["text"] for item in function["body"][start:]]
-        if isinstance(function["properties"], dict):
-            classes = {m[1]: m[0] for line in lines if (m := re.match(r"(%\d+):\w+(?= = )", line))}
-            lines = [re.sub(r"%\d+\b(?!:)", lambda m: classes.get(m[0], m[0]), line) for line in lines]
-        return lines
+        return printed_body(function, "selected")
     try:
         return content_digest(build_graph(function, "old"))
     except ValueError:
-        blocks = [b["start"] for b in function["blocks"]]
-        return [blocks, [re.sub(r"\s*;.*", "", x) for x in instruction_lines(function)]]
-
-
-# The model llc, printing "KILL csr_NAME" with -print-regmask-num-regs=-1.
-# Match all registers in order. Truncated output is not an identity.
-MASKS = {
-    "csr_64": "6e8678a82620f9002c9f5681257393b0b268b6341840c0e875088a5230c4f93d",
-    "csr_32": "46073b2862bec808960cb99bb54254213e9934df54280b28164a076b63c8a9dd",
-    "csr_aarch64_aapcs": "e490495c1a8e079acfee3941835f4566e344da2b667640a477d014bfce2a7870",
-    "csr_darwin_aarch64_aapcs": "e490495c1a8e079acfee3941835f4566e344da2b667640a477d014bfce2a7870",
-    "csr_amdgpu": "3776843ed18a086a02f9f8f747485d1c4377b04fd2f15f37b20ddb2facc069c0",
-    "csr_amdgpu_gfx90ainsts": "e051ff09a9fd135d55bb2e54e91b711786e42e10aef73028ffa6e10ba390a8cf",
-    "csr_amdgpu_si_gfx_gfx90ainsts": "53063950d975643808f3b4bc9715df6c595c0bc76623efe7b80293d2491762bb",
-    "csr_amdgpu_si_gfx": "f2ea2d9c07f7befda8721b46f7fa78ccb312d0886d7292bb02141afd1cc2c6cf",
-    "csr_o32": "68fbbe2813219790eacf0d3f0f158ba0723885ea8b918ba95e2d6bfe308145a6",
-    "csr_n64": "99d59b651b4739bb0d3c2c698141d9ff1ce323a2fe9ee407bea4f1aba5a2b78e",
-    "csr_ilp32_lp64": "898645a781455c2425c2f60609ff159cd7821d96573a532a160140ee47abab64",
-    "csr_ilp32d_lp64d": "74f6ae692ec797c0756040c94250f50bc46057dfe7a7effbf7aeed15c69eb7d5",
-    "csr_aapcs": "325d142641620c4352cb2c034efb591901a224426399f673ba023ff3b3d33da8",
-}
-MASK_OPERAND = re.compile(r"(?<!\S)(csr_\w+|<regmask (?:\$\w+ )*\$\w+>)(?=,|$)")
-
-
-def printed_body(function):
-    """A second, textual witness for instructions outside the graph model.
-
-    Keep operands, labels, bundles, control flow and effects in order. Only
-    remove printer annotations here, never from the input to the checker.
-    """
-    body = function["body"]
-    if not function["blocks"]:
-        raise Invalid("missing machine blocks")
-    yaml = isinstance(function["properties"], dict)
-    classes = {}
-    if yaml:
-        for row in function["properties"].get("registers", ()):
-            if isinstance(row, dict) and "id" in row and "class" in row:
-                classes["%" + row["id"]] = row["class"]
-        for item in body:
-            for operand in item.get("operands", ()):
-                reg, cls = operand["register"], operand.get("classOrBank")
-                if reg.startswith("%") and cls and operand["definition"] and classes.setdefault(reg, cls) != cls:
-                    raise Invalid("conflicting register classes")
-    lines = []
-    for item in body[function["blocks"][0]["start"]:]:
-        line = item["text"]
-        if not yaml and "slotIndex" in item:
-            line = line.partition("\t")[2].lstrip()
-        if not yaml and line.startswith("predecessors:"):
-            # Derived comment in MachineFunction::print.
-            continue
-        masked = mask_strings(line)
-        end = masked.find(";")
-        if end >= 0:
-            line, masked = line[:end].rstrip(), masked[:end].rstrip()
-        if yaml and "/*" in line:
-            for comment in reversed(list(re.finditer(r" /\*[^*/]*\*/", masked))):
-                line = line[:comment.start()] + line[comment.end():]
-            masked = mask_strings(line)
-        if not yaml:
-            # Debugify attaches locations and synthetic debug uses inside
-            # the pass, then removes them before writing the YAML snapshot.
-            if re.fullmatch(r'DBG_VALUE (?:%\w+:\w+|\$\w+)(?:\([^()"]+\))?, \$noreg, !"\d+", '
-                            r'!DIExpression\(\), debug-location !\d+', line):
-                continue
-            if loc := re.search(r", debug-location !\d+$", masked):
-                line = line[:loc.start()]
-        if yaml and "opcode" in item:
-            # MIRPrinter omits the defining class on uses, even on named
-            # registers and subregister operands. Require the exact class.
-            for match in reversed(list(REG.finditer(masked))):
-                cls = classes.get(match[1].partition(".")[0])
-                if cls and not match[2]:
-                    pos = match.end(1)
-                    line = line[:pos] + ":" + cls + line[pos:]
-        masks = []
-        if item.get("registerMasks"):
-            for m in reversed(list(MASK_OPERAND.finditer(mask_strings(line)))):
-                token = m[1]
-                if yaml:
-                    digest = MASKS.get(token)
-                    if not digest:
-                        raise Invalid("unknown register mask")
-                else:
-                    digest = hashlib.sha256(token.encode()).hexdigest()
-                masks.append(digest)
-                line = line[:m.start()] + "<regmask>" + line[m.end():]
-        if line:
-            lines.append((line, tuple(masks)))
-    return lines
+        return printed_body(function, "instructions")
 
 
 def same_function(yaml_text, frame_text, name):

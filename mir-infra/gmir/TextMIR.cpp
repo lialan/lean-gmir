@@ -1314,11 +1314,13 @@ O parseMIRText(StringRef Mode, StringRef Triple, StringRef Text) {
     return O{{"frames", parseDumpFrames(Text)}};
   if (Mode == "bytes" || Mode == "memory-changes" || Mode == "project" ||
       Mode == "compare" || Mode == "stages" || Mode == "pairs" ||
-      Mode == "unchanged" || Mode == "sections") {
+      Mode == "unchanged" || Mode == "sections" || Mode == "printer") {
     auto Request = json::parse(Text);
     if (!Request)
       return O{{"error", toString(Request.takeError())}};
     if (auto *Object = Request->getAsObject()) {
+      if (Mode == "printer")
+        return printedMIR(*Object);
       if (Mode == "sections")
         return compareMIRSections(*Object);
       if (Mode == "unchanged")

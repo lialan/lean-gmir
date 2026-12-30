@@ -2567,6 +2567,31 @@ $w0 = COPY %in0(i32)"""
         self.assertEqual(same(right, log.replace(", Legalized", "")), [])
         self.assertEqual(same(left, first + first.replace("Before", "After")), ["f"])
 
+    def test_machine_printer(self):
+        def render(mode, body, props):
+            request = dict(mode=mode, blocks=[dict(start=0)], body=body, properties=props)
+            return self.mir_text("printer", json.dumps(request))
+
+        reg = dict(register="%0", definition=True, classOrBank="vgpr_32")
+        definition = dict(text="%0:vgpr_32 = COPY $vgpr0", opcode="COPY", operands=[reg])
+        quoted = '"π; %0 /* keep */", `%0;keep`'
+        use = dict(text=f'TARGET_OP %0.sub0, {quoted}, %0, %0:sgpr_32', opcode="TARGET_OP")
+        expanded = f'TARGET_OP %0.sub0:vgpr_32, {quoted}, %0:vgpr_32, %0:sgpr_32'
+        body = [dict(text="bb.0:"), definition, use]
+        self.assertEqual(render("selected", body, {})["lines"], ["bb.0:", definition["text"], expanded])
+        self.assertEqual(render("witness", body, {})["lines"][-1], [expanded, []])
+        self.assertEqual(render("instructions", [dict(use, text=use["text"] + " ; comment")], {})["lines"],
+                         [[0], [use["text"]]])
+        props = {"registers": [{"id": "0", "class": "sgpr_32"}]}
+        self.assertIn("error", render("witness", body, props))
+        self.assertIn("error", render("selected", body, props))
+        mask = dict(text="KILL csr_64, csr_32", registerMasks=["csr_64", "csr_32"])
+        line, digests = render("witness", [mask], {})["lines"][0]
+        self.assertEqual(line, "KILL <regmask>, <regmask>")
+        self.assertEqual(len(digests), 2)
+        self.assertNotEqual(*digests)
+        self.assertIn("error", render("witness", [dict(mask, text="KILL csr_unknown")], {}))
+
     def test_capture_sections(self):
         def compare(before, after):
             return self.mir_text("sections", json.dumps(dict(before=before, after=after)))
