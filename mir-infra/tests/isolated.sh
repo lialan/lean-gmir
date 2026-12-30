@@ -4,13 +4,17 @@
 set -eu
 cd "$(dirname "$0")/../.."
 root=$PWD
-target=${1:?fresh test directory}
+target=${1:?fresh test directory, or --list}
 shift
 # Use the same suite list and the same checks for focused and full runs.
 suites="chain review translation file-diff import-defaults store-address store-choice freeze frame-freeze thread-pointer select-freeze shared-pick shuffle bitcast ptrmask
 ptr-add debug-value aarch64-store aarch64-outputs aarch64-elements aarch64-icmp aarch64-conditions aarch64-select aarch64-extrema aarch64-unmerge orc scalable-insert insert-return bit-ops widen-min widen-sat merge-sign split-select fold-select trunc-shift float-import float-legalize float-compare float-predicates float-arith float-flags float-subtract float-negate float-round float-fused float-extrema float-modes float-conversion-modes float-joined float-extend float-pack float-padding float-vector float-sign canonicalize ldexp med3 regbank vcc scalar-carry scalar-bfe choice-flag wave-copy
 frexp build-vector store-context rewrite rewrite-batch rewrite-witness wordsym policies interleave
 register-bytes neon-transfer neon-shuffle neon-splat expectation expectation-blocks branch pull-request"
+if [ "$target" = --list ]; then
+  printf '%s\n' $suites
+  exit 0
+fi
 if [ "$#" -eq 0 ]; then
   set -- $suites
 fi
@@ -42,6 +46,10 @@ cp tests/Trust.lean "$target/tests/"
 cp integration/lean_bridge.py "$target/integration/"
 ln -s "$root/.lake/build/lib" "$target/.lake/build/lib"
 cp .lake/build/bin/gmir "$target/.lake/build/bin/"
+# CI installs a leanchecker that checks each library content one time.
+if [ -x .lake/build/bin/leanchecker ]; then
+  cp .lake/build/bin/leanchecker "$target/.lake/build/bin/"
+fi
 for exe in mir mir-check gmir-native mir-llc; do
   cp "${MIR_BUILD:-.build/mir}/$exe" "$target/.build/mir/"
 done

@@ -151,8 +151,16 @@ jobs:
       - name: Package the LLVM backend for the test matrix
         run: |
           tar --zstd -cf native.tar.zst .build/mir/{gmir-native,mir,mir-check,mir-llc} .build/llvm/out/bin/{FileCheck,llc}
+          # The LLVM inputs that the black-box suites read. The checkout does not contain them.
+          tar --zstd -cf corpus.tar.zst .build/llvm/source-pin \
+            .build/llvm/src/llvm/test/CodeGen/{AArch64,AMDGPU,ARM,Generic,MIR,Mips,RISCV,X86} \
+            .build/llvm/src/llvm/test/{Assembler,DebugInfo} \
+            .build/llvm/src/llvm/include/llvm/Support/TargetOpcodes.def \
+            .build/llvm/out/lib/Target/AMDGPU/AMDGPUGenPostLegalizeGICombiner.inc
       - uses: actions/upload-artifact@v4
         with: {name: native, path: native.tar.zst, if-no-files-found: error, retention-days: 2, compression-level: 0}
+      - uses: actions/upload-artifact@v4
+        with: {name: corpus, path: corpus.tar.zst, if-no-files-found: error, retention-days: 2, compression-level: 0}
       - name: Check default dispatch, Lean proofs, counterexamples and replay
         run: |
           install -m 755 .github/leanchecker .lake/build/bin/leanchecker
@@ -166,6 +174,112 @@ jobs:
           test "$rc" = 4
           jq -e '[.results[].status] == ["PROVED","REFUTED"] and all(.results[]; .replay == "ACCEPTED")' result.json
           sh mir-infra/tests/workflows.sh test_control.NativeBranches test_region_loop_mutants.NativeLoopMutants test_native_selected
+
+  isolated:
+    # The public executable, its models and the process bridge in a tree without the analysis code.
+    needs: native
+    runs-on: ubuntu-22.04
+    timeout-minutes: 300
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3, 4, 5, 6, 7]
+    env:
+      JOBS: 2
+    steps:
+      - uses: actions/checkout@v4
+        with: {persist-credentials: false}
+      - uses: ./.github/actions/prepare
+        with: {tests: 'false'}
+      - uses: actions/download-artifact@v4
+        with: {name: lake}
+      - uses: actions/download-artifact@v4
+        with: {name: native}
+      - uses: actions/download-artifact@v4
+        with: {name: corpus}
+      - name: Unpack the product and check its library one time
+        run: |
+          for part in lake native corpus; do zstd -dc $part.tar.zst | tar -xf - && rm $part.tar.zst; done
+          install -m 755 .github/leanchecker .lake/build/bin/leanchecker
+          lake env leanchecker GMIR RegionCore AMDGCN
+      - name: Run one part of the isolated suites
+        run: sh mir-infra/tests/shard.sh ${{ matrix.shard }} 8 .build/isolated-logs
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: isolated-${{ matrix.shard }}
+          path: .build/isolated-logs/
+          include-hidden-files: true
+          retention-days: 7
+
+  blackbox:
+    # Capture, structural analysis and replay by the native tools. No Lean toolchain.
+    needs: native
+    runs-on: ubuntu-22.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with: {persist-credentials: false}
+      - uses: actions/setup-python@v5
+        with: {python-version: '3.13'}
+      - uses: actions/download-artifact@v4
+        with: {name: native}
+      - uses: actions/download-artifact@v4
+        with: {name: corpus}
+      - name: Unpack the product and capture the pinned inputs
+        run: |
+          for part in native corpus; do zstd -dc $part.tar.zst | tar -xf - && rm $part.tar.zst; done
+          export MIR_LLVM_REPO="$RUNNER_TEMP/llvm.git"
+          git init -q --bare "$MIR_LLVM_REPO"
+          git --git-dir="$MIR_LLVM_REPO" remote add origin https://github.com/llvm/llvm-project.git
+          git --git-dir="$MIR_LLVM_REPO" fetch -q --depth=1 --filter=blob:none origin "$(cat .build/llvm/source-pin)"
+          sh mir-infra/tests/capture.sh ../.build/captures
+      - name: Check the captures with the standalone tools
+        run: sh mir-infra/tests/standalone.sh ../.build/captures
+      - name: Reconstruct the complete sides
+        if: ${{ !cancelled() }}
+        run: sh mir-infra/tests/full-sides.sh ../.build/captures
+      - name: Run the native black-box tests
+        if: ${{ !cancelled() }}
+        run: MIR_SAMPLES="$PWD/.build/captures" python3 mir-infra/tests/test_native.py -v
+      - name: Compare the value tracking reports with LLVM
+        if: ${{ !cancelled() }}
+        run: python3 mir-infra/tests/value-tracking.py
+
+  mir-files:
+    # Unmodified llc output for the LLVM tests of the six targets in the pinned build.
+    needs: native
+    runs-on: ubuntu-22.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with: {persist-credentials: false}
+      - uses: actions/setup-python@v5
+        with: {python-version: '3.13'}
+      - uses: actions/download-artifact@v4
+        with: {name: native}
+      - uses: actions/download-artifact@v4
+        with: {name: corpus}
+      - name: Reconstruct the selected pairs
+        run: |
+          for part in native corpus; do zstd -dc $part.tar.zst | tar -xf - && rm $part.tar.zst; done
+          sh mir-infra/tests/mir-files.sh
+      - name: Reconstruct all generic inputs
+        if: ${{ !cancelled() }}
+        run: sh mir-infra/tests/mir-files.sh --generic
+      - name: Reconstruct the Legalizer and register bank pairs
+        if: ${{ !cancelled() }}
+        run: sh mir-infra/tests/mir-files.sh --passes
+      - name: Require every generic opcode in an edit
+        if: ${{ !cancelled() }}
+        run: sh mir-infra/tests/mir-files.sh --opcodes
+      - name: Capture and replay the frozen combiner census
+        if: ${{ !cancelled() }}
+        run: |
+          control=combine-shift-of-shifted-logic-shlsat.mir
+          curl -sSfL --retry 5 --max-time 60 -o "$RUNNER_TEMP/$control" \
+            "https://raw.githubusercontent.com/llvm/llvm-project/1d35b66c0787bd424819a5f2bbb00eb9ab7d149a/llvm/test/CodeGen/AMDGPU/GlobalISel/$control"
+          python3 mir-infra/tests/census.py .build/census --historical "$RUNNER_TEMP/$control"
 
   gate:
     needs: [llvm, lean, native]
