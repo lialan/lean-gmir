@@ -33,6 +33,7 @@ These files contain the functions of the tests.
 | `docs/gfx1250/upstream/` | Copies of the tests with the same names in `GlobalISel` |
 | `docs/gfx1250/adaptations.patch`, `docs/gfx1250/inputs/` | Functions of the tests in `docs/gfx1250/upstream/`, with changes, and variants of these functions. The directory also has inputs that this project wrote |
 | `docs/gfx1250/snapshots.tar.xz` | Compiler output for the files in `docs/gfx1250/upstream/` and `docs/gfx1250/inputs/` |
+| `docs/phase29/workload.json.xz` | Compiler output for the 81 tests in `GlobalISel` that are also in `tests/gmir/fixtures/corpus5.tar.xz`, with run data that this project wrote |
 | `docs/pre-isel/captures.json.xz` | The text of 686 tests in `GlobalISel`, and compiler output for them |
 | `docs/pre-isel/functions.json.xz` | The instructions of functions in the compiler output for these tests |
 | `examples/scalable-gep.mir` | Compiler output for `irtranslator-scalable-vector-gep.ll`, a test in LLVM pull request 249683 |
