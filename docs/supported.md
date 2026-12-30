@@ -415,6 +415,7 @@ the theorem is `opaqueVerified`. This tier is available only for
 | Kind | Opcodes | What the tool can prove |
 | --- | --- | --- |
 | Function | `G_FSIN`, `G_FCOS`, `G_FTAN`, `G_FASIN`, `G_FACOS`, `G_FATAN`, `G_FATAN2`, `G_FSINH`, `G_FCOSH`, `G_FTANH`, `G_FSINCOS`, `G_FEXP`, `G_FEXP2`, `G_FEXP10`, `G_FLOG`, `G_FLOG2`, `G_FLOG10`, `G_FPOW`, `G_FPOWI` | The new code has the same application: equal opcode, type, flags and operand values. The change can remove an application without a use, move it, or replace two equal applications with one. |
+| Reduction with a free order | `G_VECREDUCE_FADD`, `G_VECREDUCE_FMUL`, `G_VECREDUCE_FMAX`, `G_VECREDUCE_FMIN`, `G_VECREDUCE_FMAXIMUM`, `G_VECREDUCE_FMINIMUM`, `G_VECREDUCE_FMAXIMUMNUM`, `G_VECREDUCE_FMINIMUMNUM` | The same as for a function. For the `FMAX` and `FMIN` forms, see also [vector reductions](#floating-point-reductions-and-g_fmodf). |
 | Ordered effect | `G_READ_REGISTER`, `G_WRITE_REGISTER`, `G_READCYCLECOUNTER`, `G_READSTEADYCOUNTER`, `G_VASTART`, `G_VAARG`, `G_DYN_STACKALLOC`, `G_STACKSAVE`, `G_STACKRESTORE`, `G_PREFETCH`, `G_FENCE`, `G_INTRINSIC_CONVERGENT_W_SIDE_EFFECTS` (barriers of AMDGPU), `G_GET_FPENV`, `G_SET_FPENV`, `G_RESET_FPENV`, `G_GET_FPMODE`, `G_SET_FPMODE`, `G_RESET_FPMODE`, `G_GET_ROUNDING`, `G_SET_ROUNDING` | Both sides have the same effects with equal attributes and operand values, in the same order. |
 
 For these operations:
@@ -449,3 +450,24 @@ The result is `UNSUPPORTED` with a reason if the function also has one of these:
 - a stack object, or a frame that has objects of variable size. LLVM normally
   marks the frame of a function with `G_DYN_STACKALLOC` in this way, so such
   a function from a complete pipeline does not reach this tier.
+
+### Floating-point reductions and `G_FMODF`
+
+These rules are for [real LLVM MIR](#input-form-2-real-llvm-mir) only.
+
+- **`G_VECREDUCE_SEQ_FADD` and `G_VECREDUCE_SEQ_FMUL` have the full meaning.**
+  The steps go from the start value and the first lane to the last lane. The flag
+  `ninf` without `nnan` is `UNSUPPORTED`.
+- **`G_FMODF` has the full meaning.** The two results are the fraction and the
+  integer. Both have the sign of the operand. An infinity gives a zero and the
+  infinity.
+- **The `FMAX` and `FMIN` reductions have a free order of the steps.** This
+  includes the `MAXIMUM`, `MINIMUM`, `MAXIMUMNUM` and `MINIMUMNUM` forms. The tool
+  can prove that a chain or a tree of the scalar operations is a permitted
+  replacement. It cannot prove the change in the other direction, because one
+  order does not give each permitted result. A wrong replacement is `UNKNOWN`,
+  because one order cannot give a counterexample. The report lists the reductions
+  in the field `freeOrder`.
+- **`G_VECREDUCE_FADD` and `G_VECREDUCE_FMUL` are in the preservation tier only**,
+  also with the flag `reassoc`. A different order gives a different number, so the
+  tool does not select one.

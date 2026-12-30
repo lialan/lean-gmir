@@ -9,10 +9,13 @@
 namespace mir {
 bool isOpaqueFunction(StringRef Op) {
   static const std::set<StringRef> Names = {
-      "G_FSIN",   "G_FCOS",   "G_FTAN",   "G_FASIN",  "G_FACOS",
-      "G_FATAN",  "G_FATAN2", "G_FSINH",  "G_FCOSH",  "G_FTANH",
-      "G_FEXP",   "G_FEXP2",  "G_FEXP10", "G_FLOG",   "G_FLOG2",
-      "G_FLOG10", "G_FPOW",   "G_FPOWI",  "G_FSINCOS"};
+      "G_FSIN", "G_FCOS", "G_FTAN", "G_FASIN", "G_FACOS", "G_FATAN", "G_FATAN2",
+      "G_FSINH", "G_FCOSH", "G_FTANH", "G_FEXP", "G_FEXP2", "G_FEXP10",
+      "G_FLOG", "G_FLOG2", "G_FLOG10", "G_FPOW", "G_FPOWI", "G_FSINCOS",
+      // The order of the steps is free, so one operand has several results.
+      "G_VECREDUCE_FADD", "G_VECREDUCE_FMUL", "G_VECREDUCE_FMAX",
+      "G_VECREDUCE_FMIN", "G_VECREDUCE_FMAXIMUM", "G_VECREDUCE_FMINIMUM",
+      "G_VECREDUCE_FMAXIMUMNUM", "G_VECREDUCE_FMINIMUMNUM"};
   return Names.count(Op);
 }
 bool isOpaqueEvent(StringRef Op) {
@@ -321,7 +324,15 @@ struct Side {
       return false;
     bool Event = isOpaqueEvent(G.nodes[I].op);
     unsigned Lanes = 1;
-    if (!Event) {
+    bool Reduction = StringRef(G.nodes[I].op).starts_with("G_VECREDUCE_");
+    if (Reduction) {
+      if (Defs.size() != 1 || Uses.size() != 1 ||
+          Shapes.at(Uses[0]).Count < 2 ||
+          Types.at(Uses[0]) != "<" + std::to_string(Shapes.at(Uses[0]).Count) +
+                                   " x " + Types.at(Defs[0]) + ">")
+        return fail(I, "unsupported operands");
+      Name += " " + Types.at(Uses[0]);
+    } else if (!Event) {
       // LLVM applies these operations to each lane. The exponent of G_FPOWI is
       // one scalar for all lanes.
       if (Defs.size() != (G.nodes[I].op == "G_FSINCOS" ? 2u : 1u) ||
@@ -352,7 +363,7 @@ struct Side {
       };
       for (unsigned Reg : Uses) {
         unsigned Count = Shapes.at(Reg).Count;
-        if (!Event)
+        if (!Event && !Reduction)
           Add(Reg, Count == 1 ? 0 : K);
         else
           for (unsigned L = 0; L < Count; ++L)

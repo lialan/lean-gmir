@@ -209,13 +209,23 @@ def integralOf (rm : Nat) (f : FPFormat) (x : Word) : M Outcome := do
   let keep ← anyB #[whole.not, ← allB (field f x), ← isZero f x]
   return (← isNaN f x, ← select keep x r)
 
+/-- `FPIntegral.fractional`. The shift removes the integer bits. -/
+def fractionOf (f : FPFormat) (x : Word) : M Outcome := do
+  let v ← unpack f x
+  let count ← plus v.e 1
+  let m ← select (← less count (exponent v.m.size)) (← shiftBy v.m count) (bits v.m.size 0)
+  let r ← pack f (msb x) (← normalize ⟨m, exponent (-1)⟩)
+  let r ← select (← allB (field f x)) ((bits (f.width - 1) 0).push (msb x)) r
+  return (← isNaN f x, ← select (msb v.e) x r)
+
 def integrals (op : FPIntegral) (number : Bool) (f : FPFormat) (x y z : Word) : M Outcome := do
   match op with
   | .med3 m => return (ff, ← median m number f x y z)
   | .clamp m => return (ff, ← saturated m f x)
   | .ceil => integralOf 2 f x
   | .floor => integralOf 3 f x
-  | .trunc => integralOf 0 f x
+  | .trunc | .modfInteger => integralOf 0 f x
+  | .modfFraction => fractionOf f x
   | .round => integralOf 4 f x
   | .roundeven | .rint | .nearbyint => integralOf 1 f x
 

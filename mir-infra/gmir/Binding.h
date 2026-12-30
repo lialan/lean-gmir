@@ -165,6 +165,17 @@ struct OpaquePair {
 };
 std::optional<OpaquePair> bindOpaque(const Pair &P);
 const A *opaquePrograms(const O &Binding);
+// The pair after the replacement of each instruction that LLVM defines by
+// other ones. `FreeOrder` lists the reductions of the old side for which one
+// permitted order was selected. `Origin` has the original instructions.
+struct ExpandedPair {
+  Pair Pairing;
+  O Analysis, Location;
+  A FreeOrder;
+  std::string Unsupported;
+  std::vector<unsigned> Origin[2];
+};
+std::optional<ExpandedPair> expandOperations(const Pair &P, const O &Analysis);
 void appendOpaque(const A &Operations, unsigned MI,
                   const std::map<std::string, unsigned> &Entry,
                   const std::map<unsigned, IntegerShape> &Shapes,

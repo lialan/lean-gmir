@@ -33,6 +33,9 @@ StringRef fpRounding(StringRef Op) {
       .Case("G_INTRINSIC_TRUNC", "trunc")
       .Case("G_INTRINSIC_ROUND", "round")
       .Case("G_INTRINSIC_ROUNDEVEN", "roundeven")
+      // The two results of G_FMODF, from expandOperations.
+      .Case("G_FMODF:fraction", "modfFraction")
+      .Case("G_FMODF:integer", "modfInteger")
       .Default({});
 }
 

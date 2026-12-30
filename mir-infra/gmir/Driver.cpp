@@ -266,6 +266,13 @@ struct Session {
     return *Entry;
   }
   static std::string undischarged(const O &Binding) {
+    if (const auto *Free = Binding.getArray("freeOrder")) {
+      std::string Reason = "no proof for one order of the steps, and no "
+                           "counterexample because the order is free:";
+      for (const auto &Name : *Free)
+        Reason += (" " + *Name.getAsString()).str();
+      return Reason;
+    }
     if (!Binding.get("opaque"))
       return "kernel did not discharge the complete claim";
     std::string Reason = "no proof, and no counterexample because the value of "
@@ -316,6 +323,12 @@ struct Session {
       row["reason"] = "unconstrained target minnum results";
       return "UNKNOWN";
     }
+    if (const auto *Free = binding.getArray("freeOrder"); Free && reverse) {
+      require(!recorded, "cannot replay a selected order of the new side");
+      row["reason"] =
+          "unconstrained order of " + Free->front().getAsString()->str();
+      return "UNKNOWN";
+    }
     if (Specialized && reverse) {
       require(!recorded, "cannot replay a specialized target frexp");
       row["reason"] = "unconstrained target frexp results";
@@ -353,6 +366,9 @@ struct Session {
       // The value of an operation without a given meaning is not known. So a
       // difference that depends on it is not a counterexample.
       if (Negative && Opaque)
+        continue;
+      // The same is true for one selected order of a reduction.
+      if (Negative && binding.get("freeOrder"))
         continue;
       bool Cycles = Attempt == 2;
       bool ConcreteWitness =
@@ -1462,7 +1478,7 @@ struct Session {
                (kind == "Branch" || kind == "Selected" || kind == "Memory" ||
                 kind == "Choice" || obj(binding).getObject("wave") ||
                 obj(binding).get("sourceNumberChoices") ||
-                obj(binding).get("opaque") ||
+                obj(binding).get("opaque") || obj(binding).get("freeOrder") ||
                 obj(binding).getString("frexp") == "source-specialization")) {
         status = "UNSUPPORTED";
         row["reason"] = "totality requires a deterministic scalar program";
@@ -1671,7 +1687,7 @@ struct Session {
                 (*Dag)["guard"] = field(dag, "guard");
           for (const auto *Key :
                {"wave", "ldsSize", "workitemX", "frexp", "sourceNumberChoices",
-                "opaque", "interface", "inputs"})
+                "opaque", "freeOrder", "interface", "inputs"})
             if (const auto *Context = b.get(Key))
               reverse[Key] = *Context;
           auto &programs = array(b, "programs");
@@ -1702,7 +1718,8 @@ struct Session {
         }
       } else
         row["reason"] = str(obj(binding), "reason");
-      for (const auto *Key : {"ldsSize", "workitemX", "frexp", "opaque"})
+      for (const auto *Key : {"ldsSize", "workitemX", "frexp", "opaque",
+                               "freeOrder"})
         if (const auto *Context = obj(binding).get(Key))
           row[Key] = *Context;
       // The names of the operations are not in the expression graph.

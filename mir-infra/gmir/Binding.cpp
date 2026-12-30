@@ -3842,8 +3842,8 @@ static V bindPrograms(const Pair &P, const O &Analysis, O &Location,
   return Result;
 }
 
-V bindGMIR(const Pair &P, const O &Analysis, O &Location, StringRef Profile,
-           bool ComposeRegions) {
+static V bindExpanded(const Pair &P, const O &Analysis, O &Location,
+                      StringRef Profile, bool ComposeRegions) {
   O First;
   auto Binding = bindPrograms(P, Analysis, First, Profile, ComposeRegions,
                               /*SharePicks=*/false);
@@ -3883,6 +3883,32 @@ V bindGMIR(const Pair &P, const O &Analysis, O &Location, StringRef Profile,
   if (!Opaque->Unproved.empty())
     return Gap("UNKNOWN", Opaque->Unproved);
   Result["opaque"] = std::move(Opaque->Operations);
+  return Binding;
+}
+
+V bindGMIR(const Pair &P, const O &Analysis, O &Location, StringRef Profile,
+           bool ComposeRegions) {
+  auto Expanded = expandOperations(P, Analysis);
+  if (!Expanded)
+    return bindExpanded(P, Analysis, Location, Profile, ComposeRegions);
+  if (!Expanded->Unsupported.empty()) {
+    Location = std::move(Expanded->Location);
+    return O{{"kind", "UNSUPPORTED"}, {"reason", Expanded->Unsupported}};
+  }
+  auto Binding = bindExpanded(Expanded->Pairing, Expanded->Analysis, Location,
+                              Profile, ComposeRegions);
+  // Report the instruction of the input file.
+  if (auto Row = Location.getInteger("mi")) {
+    bool New = Location.getString("side") == "new";
+    unsigned I = Expanded->Origin[New].at(*Row);
+    const auto &MI =
+        obj(array(object(obj(New ? P.now : P.old), "facts"), "mi")[I]);
+    Location["mi"] = I;
+    Location["opcode"] = str(MI, "mnemonic");
+    Location["instruction"] = O(MI);
+  }
+  if (!Expanded->FreeOrder.empty())
+    (*Binding.getAsObject())["freeOrder"] = std::move(Expanded->FreeOrder);
   return Binding;
 }
 } // namespace mir
