@@ -97,6 +97,7 @@ jobs:
         with: {name: baseline, path: baseline.tar.zst, if-no-files-found: error, retention-days: 2, compression-level: 0}
 
   native:
+    # Only build, package and upload. The jobs after this one check the product.
     needs: lean
     runs-on: ubuntu-22.04
     timeout-minutes: 350
@@ -112,8 +113,6 @@ jobs:
         with: {persist-credentials: false}
       - uses: ./.github/actions/prepare
         with: {tests: 'false'}
-      - uses: actions/download-artifact@v4
-        with: {name: lake}
       - name: Restore the LLVM build
         id: llvm
         uses: actions/cache/restore@v4
@@ -125,7 +124,6 @@ jobs:
           # With a restored build, build.sh reads only five source files.
           FILTER: ${{ steps.llvm.outputs.cache-hit == 'true' && '--filter=blob:none' || '' }}
         run: |
-          zstd -dc lake.tar.zst | tar -xf - && rm lake.tar.zst
           sudo apt-get update -q && sudo apt-get install -qy ninja-build clang
           export MIR_LLVM_REPO="$RUNNER_TEMP/llvm.git"
           echo "MIR_LLVM_REPO=$MIR_LLVM_REPO" >> "$GITHUB_ENV"
@@ -161,19 +159,44 @@ jobs:
         with: {name: native, path: native.tar.zst, if-no-files-found: error, retention-days: 2, compression-level: 0}
       - uses: actions/upload-artifact@v4
         with: {name: corpus, path: corpus.tar.zst, if-no-files-found: error, retention-days: 2, compression-level: 0}
-      - name: Check default dispatch, Lean proofs, counterexamples and replay
+
+  product:
+    # The public executable from end to end. A failure here does not stop the other jobs that need the build.
+    needs: native
+    runs-on: ubuntu-22.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with: {persist-credentials: false}
+      - uses: ./.github/actions/prepare
+        with: {tests: 'false'}
+      - uses: actions/download-artifact@v4
+        with: {name: lake}
+      - uses: actions/download-artifact@v4
+        with: {name: native}
+      - name: Unpack the product
         run: |
+          for part in lake native; do zstd -dc $part.tar.zst | tar -xf - && rm $part.tar.zst; done
           install -m 755 .github/leanchecker .lake/build/bin/leanchecker
-          sh mir-infra/tests/no-fallback.sh "$RUNNER_TEMP/isolated"
+      - name: Check default dispatch
+        run: sh mir-infra/tests/no-fallback.sh "$RUNNER_TEMP/isolated"
+      - name: Check the proofs and the strict replay of one pass
+        if: ${{ !cancelled() }}
+        run: |
           gm=.lake/build/bin/gmir
           out="$RUNNER_TEMP/legalizer"
           "$gm" pass tests/gmir/legalize-i8.ll --pass legalizer --strict-ci --output "$out" | jq -e '.engine == "llvm-cpp" and .counts == {"PROVED":2}'
           "$gm" replay --strict --evidence "$out" | jq -e '.status == "ACCEPTED" and .summary.verdict == "PROVED"'
+      - name: Check a correct rewrite and a counterexample
+        if: ${{ !cancelled() }}
+        run: |
           rc=0
-          "$gm" verify examples/xor.mir examples/weak.mir --strict-ci --output "$RUNNER_TEMP/rewrites" > result.json || rc=$?
+          .lake/build/bin/gmir verify examples/xor.mir examples/weak.mir --strict-ci --output "$RUNNER_TEMP/rewrites" > result.json || rc=$?
           test "$rc" = 4
           jq -e '[.results[].status] == ["PROVED","REFUTED"] and all(.results[]; .replay == "ACCEPTED")' result.json
-          sh mir-infra/tests/workflows.sh test_control.NativeBranches test_region_loop_mutants.NativeLoopMutants test_native_selected
+      - name: Check branches, loop mutants and selected instructions
+        if: ${{ !cancelled() }}
+        run: sh mir-infra/tests/workflows.sh test_control.NativeBranches test_region_loop_mutants.NativeLoopMutants test_native_selected
 
   isolated:
     # The public executable, its models and the process bridge in a tree without the analysis code.
