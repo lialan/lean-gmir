@@ -2278,6 +2278,42 @@ $w0 = COPY %in0(i32)"""
             with self.subTest(value=value):
                 self.assertIn("error", parse(value))
 
+    def test_slice_projection(self):
+        def project(base, head, original=True):
+            request = dict(base=["bb.0:", *base], head=["bb.0:", *head],
+                           little=None, fixture=True, original=original)
+            return json.loads(subprocess.check_output([BIN / "gmir-native", "mir-text", "project", ""],
+                                                      input=json.dumps(request).encode(), timeout=10))
+
+        first = ["%x:_(i32) = COPY $w0", "%v:_(i32) = G_ADD %x, i32 1", "$w0 = COPY %v(i32)"]
+        renamed = [line.replace("%x", "%input").replace("%v", "%result") for line in first]
+        result = project(first, renamed)
+        self.assertTrue(result["info"]["unchanged"])
+        self.assertEqual(result["inputs"], "inputs %in0:_(i32)\n")
+        self.assertEqual(result["dst"], "%vresult:_(i32) = G_ADD %in0, i32 1\nret %vresult\n")
+        for op in ("nsw G_ADD", "G_SUB"):
+            changed = [line.replace("G_ADD", op) for line in renamed]
+            self.assertNotIn("unchanged", project(first, changed)["info"])
+        for op in ("G_FREEZE %x", "G_ANYEXT %x", "G_IMPLICIT_DEF"):
+            ty = "i64" if "ANYEXT" in op else "i32"
+            choice = [first[0], f"%v:_({ty}) = {op}", f"$x0 = COPY %v({ty})"]
+            self.assertNotIn("unchanged", project(choice, choice)["info"])
+        for bad in ("%a:_(i32) = G_SDIV %x, i32 0", "%a:_(i32) = G_UNKNOWN %x",
+                    "%x:_(i32) = COPY $w1", "%a:_(i32) = COPY %x(i8)"):
+            self.assertIn("error", project(first, [first[0], bad, *first[1:]]))
+
+        def port(name):
+            return [first[0].replace("$w0", name), *first[1:]]
+
+        for old, new in (("$w0", "$x0"), ("$vgpr2_vgpr3", "$vgpr3"), ("$sgpr1_lo16", "$sgpr1_hi16"),
+                         ("$exec", "$exec_hi"), ("$src_shared_base", "$src_shared_base_lo"),
+                         ("$foo", "$bar"), ("$s0", "$d1")):
+            with self.subTest(old=old, new=new):
+                self.assertEqual(project(port(old), port(new))["error"], "overlapping live-in registers")
+        for old, new in (("$w0", "$x1"), ("$sgpr0", "$vgpr0"), ("$d0", "$d1"), ("$foo", "$foo")):
+            with self.subTest(old=old, new=new):
+                self.assertEqual(project(port(old), port(new))["info"]["inputs"], sorted({old, new}))
+
     def test_memory_slices(self):
         def parse(mode, text):
             return json.loads(subprocess.check_output([BIN / "gmir-native", "mir-text", mode, ""],
