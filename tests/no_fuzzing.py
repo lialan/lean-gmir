@@ -584,7 +584,7 @@ EXCEPTIONS = {
     ("tests/test_cli.py", "Commands.test_vector_index", "42c106dc4e519386dc5d6e4f"): "explicit --inputs for fixed lane, past-end and poison index assertions",
     ("tests/test_cli.py", "Commands.test_vector_guard", "478ad8b175745f33db302162"): "explicit --inputs fixture for vector guard",
     ("tests/test_cli.py", "Commands.test_sign_bits", "b51b233bb94e9fa3ead40314"): "explicit --inputs fixture for sign bits",
-    ("tests/test_cli.py", "Commands.test_signaling_nan", "61d1e34e81b817f496273df2"): "explicit --inputs fixture for signaling nan",
+    ("tests/test_cli.py", "Commands.test_signaling_nan", "ee767e336970fa30c30c2d9b"): "explicit --inputs fixture for signaling nan",
     ("tests/test_cli.py", "Commands.test_fp_profile", "bb7b5514ac5c59cd052ef73d"): "explicit --inputs fixture for fp profile",
     ("tests/test_cli.py", "Commands.test_target_bits", "cee7be529e1b198eaca24aad"): "explicit --inputs fixture for target bits",
     ("tests/test_cli.py", "Commands.test_wordsym_poison", "d2447ed86b7e409a012a0f16"): "explicit --inputs fixture for wordsym poison",

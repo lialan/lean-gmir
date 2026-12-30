@@ -933,9 +933,10 @@ ret %r, %c, %a
 
     @real_library_check
     def test_signaling_nan(self):
-        # LangRef.md permits the unchanged NaN 0x7c01 as the result of the two conversions, so the removal has no
-        # counterexample (`statement-half` in docs/phase29/ledger.json).
-        self.assertEqual(self.cli("prove",EX/"nan.mir")["status"], "UNKNOWN")
+        # LangRef.md permits the unchanged NaN 0x7c01 as the result of the two conversions, so the removal is valid
+        # (`statement-half` in docs/phase29/ledger.json). Only the function path states this choice.
+        removal = self.cli("prove", EX/"nan.mir")
+        self.assertEqual((removal["status"], removal["path"]), ("PROVED", "function"))
         # The opposite direction adds the quiet NaN 0x7e01.
         old, new = (EX/"nan.mir").read_text().split("\n=>\n")
         head, old = old.split("\n", 1)
@@ -1919,7 +1920,9 @@ ret i16 0
     @real_library_check
     def test_verify_files(self):
         out = self.work/"checks"
-        self.path.write_text((EX/"nan.mir").read_text())  # test_signaling_nan says why it has no verdict.
+        # The exponent of a NaN is not specified, and no path of a rewrite states each permitted value.
+        self.path.write_text("inputs %x:_(f16)\npre %x KnownBits:0111110000000001\n"
+                             "%m:_(f16), %e:_(i16) = G_FFREXP %x\nret %e\n=>\nret i16 1\n")
         answer = self.cli("verify", EX/"add-zero.mir", EX/"weak.mir",
                           EX/"unknown.mir", self.path, "--output", out)
         self.assertEqual(answer["status"], "REFUTED")
@@ -1965,7 +1968,9 @@ ret i16 0
 
     @real_library_check
     def test_unknown(self):
-        self.path.write_text((EX/"nan.mir").read_text())  # test_signaling_nan says why it has no verdict.
+        # The exponent of a NaN is not specified, and no path of a rewrite states each permitted value.
+        self.path.write_text("inputs %x:_(f16)\npre %x KnownBits:0111110000000001\n"
+                             "%m:_(f16), %e:_(i16) = G_FFREXP %x\nret %e\n=>\nret i16 1\n")
         path = self.work / "missing.gmir"
         result = self.cli("prove", self.path, "--certificate", path)
         self.assertEqual(result["status"], "UNKNOWN")
