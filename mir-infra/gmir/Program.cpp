@@ -488,6 +488,24 @@ V program(const Graph &g, const std::map<std::string, unsigned> &entry,
       auto Lit = [&](unsigned Bits, unsigned X) {
         return Emit(Bits, "G_CONSTANT", A{V(A{"lit", Bits, utohexstr(X)})});
       };
+      unsigned Count = Shapes.at(Src).Count;
+      if (auto Position = constantLane(g, i, Count)) {
+        if (g.nodes[i].op == "G_EXTRACT_VECTOR_ELT") {
+          // A copy, so that an undefined lane keeps its one choice.
+          reg.emplace(Reg, insts.size());
+          Emit(W, "COPY", A{V(A{"read", W, reg.at(Src) + *Position})});
+          continue;
+        }
+        unsigned Elt = num(obj(ops[2]), "vreg");
+        V Element = A{"read", width.at(Elt), reg.at(Elt)};
+        if (width.at(Elt) > W)
+          Element = Emit(W, "G_TRUNC", A{Element});
+        reg.emplace(Reg, insts.size());
+        for (unsigned K = 0; K < Count; ++K)
+          Emit(W, "COPY",
+               A{K == *Position ? Element : V(A{"read", W, reg.at(Src) + K})});
+        continue;
+      }
       auto Zero = Lit(W, 0);
       auto Amount = Lit(32, W);
       auto Value = Emit(W, "G_SHL", A{Zero, Amount});

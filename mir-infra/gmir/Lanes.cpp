@@ -21,6 +21,19 @@ std::vector<unsigned> readOrder(const A &Nodes, const A &Pair) {
 }
 } // namespace
 
+std::optional<unsigned> constantLane(const Graph &G, unsigned I,
+                                     unsigned Count) {
+  // The index is the last operand.
+  unsigned Def = G.nodes[I].inputs.back().def;
+  if (Def >= G.nodes.size() || G.nodes[Def].op != "G_CONSTANT")
+    return {};
+  auto Bits = obj(array(G.mi(Def), "operands")[1]).getString("bits");
+  uint64_t Lane;
+  if (!Bits || Bits->getAsInteger(16, Lane) || Lane >= Count)
+    return {};
+  return Lane;
+}
+
 // Outputs that differ only in their input numbers are one statement about a
 // lane. This search is a proposal. Lean compares each output of the complete
 // programs with the lane rule (Rule.widen), so an operation that mixes lanes

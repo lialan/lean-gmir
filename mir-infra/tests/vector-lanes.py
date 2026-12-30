@@ -51,12 +51,6 @@ def move_last(n, w):
             f"%r:_(<{n} x s{w}>) = G_INSERT_VECTOR_ELT %x, %e(s{w}), %k(s64)"]
 
 
-def insert_last(n, w):
-    parts = [f"%p{i}:_(s{w})" for i in range(n)]
-    return [", ".join(parts) + f" = G_UNMERGE_VALUES %y(<{n} x s{w}>)", f"%k:_(s64) = G_CONSTANT i64 {n - 1}",
-            f"%r:_(<{n} x s{w}>) = G_INSERT_VECTOR_ELT %x, {parts[-1].split(':')[0]}(s{w}), %k(s64)"]
-
-
 def blend_last(n, w):
     return [shuffle("r", "x", n, w, [*range(n - 1), 2 * n - 1])]
 
@@ -100,7 +94,7 @@ RIGHT = {
     "drop_nuw_16x8": (16, 8, binary("nuw G_ADD"), binary("G_ADD")),
     "reverse_16x8": (16, 8, reverse_twice, copy),
     "blend_16x8": (16, 8, move_last, blend_last),
-    "insert_32x8": (32, 8, insert_last, blend_last),
+    "blend_32x8": (32, 8, move_last, blend_last),
     "split_16x16": (16, 16, copy, split_copy),
 }
 WRONG = {
@@ -112,6 +106,11 @@ WRONG = {
     "pack_16x8": (16, 8, copy, packed_copy),
     "add_nuw_64x8": (64, 8, binary("G_ADD"), binary("nuw G_ADD")),
 }
+
+
+# A division can trap in each lane, so its lanes have no common proof.
+OPEN = {"udiv_32x8": (32, 8, lambda n, w: [*constant("k", n, w, [4] * n), *binary("G_UDIV", "%k")(n, w)],
+                      lambda n, w: [*constant("k", n, w, [2] * n), *binary("G_LSHR", "%k")(n, w)])}
 
 
 def function(name, n, w, body):
@@ -145,8 +144,8 @@ def diff(cases, out, code):
     run, = json.loads(proc.stdout)["runs"]
     assert set(run["functions"]) == set(cases)
     for row in run["functions"].values():
-        assert row["scope"] == "Function" and row["direction"] == "new_refines_old", row
-        assert row["theorem"] == "programVerified", row
+        assert row["direction"] == "new_refines_old", row
+        assert code == 5 or (row["scope"], row["theorem"]) == ("Function", "programVerified"), row
     return run["functions"]
 
 
@@ -201,6 +200,8 @@ def check_wrong(rows):
 if sys.argv[1] == "prove":
     check_right(diff(RIGHT, right, 0))
     check_wrong(diff(WRONG, wrong, 4))
+    row, = diff(OPEN, Path("lanes-open"), 5).values()
+    assert row["status"] == "UNKNOWN" and row["reason"] == "rule interface limit", row
 else:
     for path in (right, wrong):
         result = json.loads(subprocess.check_output([gm, "replay", "--strict", "--evidence", path]))

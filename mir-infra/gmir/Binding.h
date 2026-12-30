@@ -7,6 +7,10 @@ struct IntegerShape {
 };
 unsigned aarch64Width(StringRef Reg);
 IntegerShape integerShape(StringRef Type, unsigned MaxWidth = 256);
+// The position that a G_CONSTANT gives to an element insertion or extraction,
+// if it is a lane of the vector.
+std::optional<unsigned> constantLane(const Graph &G, unsigned I,
+                                     unsigned Count);
 A regroupLanes(A &Nodes, const A &Source, unsigned InputWidth,
                unsigned OutputWidth);
 inline unsigned pointerWidth(StringRef Type) {

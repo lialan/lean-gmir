@@ -1763,8 +1763,10 @@ struct Scalar {
             Count != (Insert ? Input.Count : 1))
           return fail("vector element shape or index");
         // As in VectorOp.lower, an invalid index poisons the whole result.
-        ref = appendScalar(nodes, "G_SHL", A{w},
-                           A{Literal(w, 0), Literal(32, w)});
+        auto Position = constantLane(g, i, Input.Count);
+        if (!Position)
+          ref = appendScalar(nodes, "G_SHL", A{w},
+                             A{Literal(w, 0), Literal(32, w)});
         auto &Lanes = arr(arr(values.at(Src))[1]);
         if (Insert) {
           unsigned Elt = num(obj(a[2]), "vreg");
@@ -1777,11 +1779,17 @@ struct Scalar {
           V Element = values.at(Elt);
           if (Narrow)
             Element = appendScalar(nodes, "G_TRUNC", A{w}, A{Element});
-          auto Valid =
-              appendScalar(nodes, "G_ICMP:ult", A{1},
-                           A{values.at(Index), Literal(IndexWidth, Count)});
           A Result;
-          for (unsigned K = 0; K < Count; ++K) {
+          V Valid = nullptr;
+          if (Position) {
+            Result = Lanes;
+            Result[*Position] = std::move(Element);
+          } else {
+            Valid =
+                appendScalar(nodes, "G_ICMP:ult", A{1},
+                             A{values.at(Index), Literal(IndexWidth, Count)});
+          }
+          for (unsigned K = 0; !Position && K < Count; ++K) {
             auto Match =
                 appendScalar(nodes, "G_ICMP:eq", A{1},
                              A{values.at(Index), Literal(IndexWidth, K)});
@@ -1791,6 +1799,8 @@ struct Scalar {
                 appendScalar(nodes, "G_SELECT", A{w}, A{Valid, Lane, ref}));
           }
           ref = A{"lanes", std::move(Result)};
+        } else if (Position) {
+          ref = Lanes[*Position];
         } else {
           for (unsigned K = Input.Count; K--;) {
             auto Match =
