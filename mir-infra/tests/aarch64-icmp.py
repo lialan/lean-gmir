@@ -155,7 +155,7 @@ body: |
 """)
     row = run("wrong", 4, "diff", *paths, "--forward")["wrong_pred"]
     assert row["status"] == "REFUTED", row
-    assert row["witness"] == [[None, 0, 0, 0], [[None, None], [0, 0xFFFFFFFF]]], row
+    assert row["witness"] == [[0] * 4, [[0, 0xFFFFFFFF]] * 2], row
 
 
 def check_predicates():
@@ -185,7 +185,7 @@ body: |
     rows = run("predicates", 4, "diff", *paths, "--forward")
     row = rows["compare"]
     assert row["status"] == "REFUTED", row
-    assert row["witness"] == [[None, 0], [[None, None], [0xFFFFFFFF, 0]]], row
+    assert row["witness"] == [[0, 0], [[0xFFFFFFFF, 0]] * 2], row
     for name, reason in (("flush", "floating-point environment"), ("flagged", "comparison flags")):
         assert rows[name]["status"] == "UNSUPPORTED" and reason in rows[name]["reason"], rows[name]
 

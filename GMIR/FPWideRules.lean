@@ -812,4 +812,53 @@ theorem FPSim.keep₃ {D D' : Rel} {F : List OldFact} (left : Bool) {f : FPForma
       simp only [siteValue₃, constVal, BitVec.toNat_ofNat, Nat.mod_eq_of_lt s.1, Nat.mod_eq_of_lt s.2, Nat.mod_eq_of_lt lt,
         FPWide.run, r, BitVec.ofNat_toNat, BitVec.setWidth_eq] <;> rfl
 
+/-! ## The choice for a known result -/
+
+/-- The choice numbers of a result without a payload that only a target can add:
+    both signs for the preferred NaN, then for each of `count` operands the
+    quieted and the unchanged NaN. -/
+def nanChoices (count : Nat) : List Nat :=
+  0 :: 1 :: (List.range count).flatMap fun i => [8 * i + 2, 8 * i + 3, 8 * i + 4, 8 * i + 5]
+
+/-- A result that no environment can change has a choice number in `nanChoices`. -/
+theorem nanFixed_choices {f : FPFormat} {v : Option Nat} {xs : List Nat} {n r : Nat}
+    (h : nanFixed f v xs n = some r) : ∃ k ∈ nanChoices xs.length, nanFixed f v xs k = some r := by
+  cases v with
+  | some v => exact ⟨0, by simp [nanChoices], h⟩
+  | none =>
+    have sign : n % 2 = 0 ∨ n % 2 = 1 := by omega
+    have plain : ∀ s, s < 2 → r = f.nan s 1 0 → ∃ k ∈ nanChoices xs.length, nanFixed f none xs k = some r := by
+      intro s hs e
+      refine ⟨s, by simp [nanChoices]; omega, ?_⟩
+      have a : s / 2 % 4 = 0 := by omega
+      simp [nanFixed, nanResult, a, e, Nat.mod_eq_of_lt hs]
+    have size : (f.nans xs).length ≤ xs.length := by
+      simpa [FPFormat.nans] using List.length_filter_le _ xs
+    have operand : ∀ j < 2, n / 2 % 4 = j + 1 → n / 8 < (f.nans xs).length →
+        ∃ k ∈ nanChoices xs.length, nanFixed f none xs k = some r := by
+      intro j hj c lt
+      refine ⟨n, ?_, h⟩
+      simp only [nanChoices, List.mem_cons, List.mem_flatMap, List.mem_range, List.not_mem_nil, or_false]
+      exact .inr (.inr ⟨n / 8, by omega, by omega⟩)
+    simp only [nanFixed] at h
+    split at h
+    · cases h
+    · next c =>
+      have e := (Option.some.inj h).symm
+      have lt : n % 2 < 2 := by omega
+      have cases4 : n / 2 % 4 = 0 ∨ n / 2 % 4 = 1 ∨ n / 2 % 4 = 2 := by omega
+      by_cases inside : n / 8 < (f.nans xs).length
+      · rcases cases4 with m | m | m
+        · exact plain _ lt (by simpa [nanResult, m] using e)
+        · exact operand 0 (by omega) m inside
+        · exact operand 1 (by omega) m inside
+      · have none : (f.nans xs)[n / 8]? = none := List.getElem?_eq_none (by omega)
+        refine plain _ lt ?_
+        rcases cases4 with m | m | m <;> simpa [nanResult, m, none] using e
+
+/-- `nanChoices` for each value of the two choice bits above the NaN choice. -/
+def wideChoices (f : FPFormat) : List Nat :=
+  [0, 2 ^ f.coins, 2 ^ FPExtreme.coins f, 2 ^ f.coins + 2 ^ FPExtreme.coins f].flatMap fun high =>
+    (nanChoices 3).map (high + ·)
+
 end GMIR

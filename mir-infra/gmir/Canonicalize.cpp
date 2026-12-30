@@ -5,6 +5,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "Control.h"
+#include "llvm/ADT/StringExtras.h"
 #include "llvm/ADT/APFloat.h"
 #include "llvm/ADT/FloatingPointMode.h"
 #include "llvm/AsmParser/Parser.h"
@@ -255,19 +256,14 @@ bool emitFPControl(raw_ostream &OS, const O &Binding, bool Negative) {
     OS << "],by decide,by decide⟩\n";
   }
   if (Negative) {
-    OS << "def regs : List (Nat × Nat × Nat) := [";
+    unsigned Fuel = std::max(Old.size(), New.size());
+    OS << "run_cmd GMIR.Separate.solveFloating beforeP afterP [";
     interleaveComma(array(Binding, "entry"), OS, [&](const V &Port) {
-      unsigned I = integer(arr(Port)[1]);
-      OS << "(32," << (1048576 + I) << ","
-         << (I                    ? "0"
-             : Narrow == "bfloat" ? "0x7f81"
-             : Narrow == "half"   ? "0x7c01"
-                                  : "0x7f800001")
-         << ")";
+      OS << "(32," << (1048576 + integer(arr(Port)[1])) << ")";
     });
-    OS << "]\ndef coins : List (List Nat) := List.replicate " << New.size()
-       << " []\ntheorem programVerified : beforeP.Refuted afterP :=\n"
-       << "  FPProgram.refuted_of_refutes (z:=regs) (fuel:=" << Old.size()
+    OS << "] " << Fuel
+       << "\ntheorem programVerified : beforeP.Refuted afterP :=\n"
+       << "  FPProgram.refuted_of_refutes (z:=regs) (fuel:=" << Fuel
        << R"() (coins:=coins) (by decide +kernel)
 #eval IO.println ("WITNESS " ++ (GMIR.witnessJson (regs,
   ((beforeP.at .none).traceEnd coins (entryRegs regs), (afterP.at .none).traceEnd coins (entryRegs regs)))).compress)
@@ -618,7 +614,7 @@ static std::map<unsigned, unsigned> emitBlock(raw_ostream &OS, StringRef Name,
 }
 
 void emitCanonicalization(raw_ostream &OS, const O &Binding, bool Negative,
-                          const A *WitnessInputs) {
+                          const A *WitnessInputs, const A *WitnessChoices) {
   const auto &Programs = array(Binding, "effects");
   const auto &Old = obj(Programs[0]);
   const auto &New = obj(Programs[1]);
@@ -645,11 +641,10 @@ void emitCanonicalization(raw_ostream &OS, const O &Binding, bool Negative,
                                                : APFloat::IEEEdouble();
     return APFloat(Semantics, APInt(Width, Bits, 16));
   };
-  bool FromInt = false, ToInt = false, Trunc = false;
+  bool FromInt = false, ToInt = false;
   bool Guarded = false, Arithmetic = false, HasExtreme = false, Compare = false;
   bool Selection = false, Flip = false, Select = false;
   std::set<StringRef> Formats, Fused, Subtractions;
-  bool Sum = false;
   for (const auto *Code : {&Source, &Target})
     for (const auto &Step : *Code) {
       auto [Op, Flags] = arr(Step)[3].getAsString()->split('!');
@@ -661,14 +656,12 @@ void emitCanonicalization(raw_ostream &OS, const O &Binding, bool Negative,
       HasExtreme |= !fpExtreme(Op).empty();
       Arithmetic |= Op == "G_FSQRT" || isFPSelection(Op) ||
                     !fpRounding(Op).empty() || !fpArithmetic(Op).empty();
-      Sum |= Op == "G_FADD" || Op == "G_FSUB" || Op == "G_FMA";
       if (Op == "G_FSUB")
         Subtractions.insert(formatName(arr(Step), integer(arr(Step)[1])));
       if (Op == "G_FMA" || Op == "G_FMUL")
         Fused.insert(formatName(arr(Step), integer(arr(Step)[1])));
       FromInt |= isIntToFP(Op);
       ToInt |= isFPToInt(Op);
-      Trunc |= Op == "G_FPTRUNC";
       if (Op.starts_with("G_FCMP:") || Op.starts_with("G_IS_FPCLASS:") ||
           (!Widths.empty() && !fpExtreme(Op).empty())) {
         const auto &MI = arr(Step);
@@ -676,23 +669,10 @@ void emitCanonicalization(raw_ostream &OS, const O &Binding, bool Negative,
       }
     }
   if (Negative) {
-    // A signaling NaN distinguishes a raw copy from every quiet result.
-    std::set<StringRef> Narrow;
-    for (const auto *Code : {&Source, &Target})
-      for (const auto &Step : *Code) {
-        auto &MI = arr(Step);
-        if ((isCast(MI) || MI[3] == "G_FCANONICALIZE") &&
-            arr(arr(MI[4])[0])[1] == 16)
-          Narrow.insert(formatName(MI, 16));
-      }
-    OS << "def entries : List (Nat × Nat × Nat) := [";
-    if (WitnessInputs)
+    if (WitnessInputs) {
       require(WitnessInputs->size() == Widths.size(), "floating witness arity");
-    for (auto [I, W] : llvm::enumerate(Widths)) {
-      if (I)
-        OS << ",";
-      OS << "(" << W << "," << (1048576 + I) << ",";
-      if (WitnessInputs) {
+      OS << "def regs : List (Nat × Nat × Nat) := [";
+      for (auto [I, W] : llvm::enumerate(Widths)) {
         // Only the bits come from the certificate. Reconstruct the register
         // and width from the independently checked program.
         const auto &Entry = arr((*WitnessInputs)[I]);
@@ -704,147 +684,43 @@ void emitCanonicalization(raw_ostream &OS, const O &Binding, bool Negative,
         unsigned Width = integer(W);
         require(Bits && (Width >= 64 || (*Bits >> Width) == 0),
                 "floating witness bits");
-        OS << *Bits << ")";
-        continue;
+        OS << (I ? "," : "") << "(" << W << "," << (1048576 + I) << "," << *Bits
+           << ")";
       }
-      OS << (Narrow.size() > 1 ? "0x3c00"
-             : !Narrow.empty() && integer(W) >= 16
-                 ? (Narrow.count("half") ? "0x7c0f" : "0x7f8f")
-             : W == 16 ? "0x7c01"
-             : W == 32 ? "0x7f800001"
-             : W == 64 ? "0x7ff0000000000001"
-                       : "0")
-         << ")";
-    }
-    // Independent operations may choose opposite NaN signs.
-    OS << "]\ndef targetCoins : List (List Nat) := [[";
-    // If a product is duplicated, quiet the first NaN and propagate
-    // an unchanged signaling payload through the independent path.
-    bool Products = llvm::count_if(Target, [](const V &Step) {
-                      return arr(Step)[3] == "G_FMUL";
-                    }) > 1;
-    unsigned Choices = 0, FlushChoices = 0;
-    for (auto [I, Step] : llvm::enumerate(Target)) {
-      if (I)
-        OS << ",";
-      const auto &MI = arr(Step);
-      bool Choice = isCast(MI) || MI[3] == "G_FSQRT" || MI[3] == "G_FMA" ||
-                    !fpArithmetic(*MI[3].getAsString()).empty() ||
-                    !fpExtreme(*MI[3].getAsString()).empty() ||
-                    !fpRounding(*MI[3].getAsString()).empty();
-      if (MI[3] == "flip")
-        OS << "1";
-      else if (MI[3] == "G_IMPLICIT_DEF" && Arithmetic)
-        OS << (MI[1] == 16   ? "0x3c00"
-               : MI[1] == 32 ? "0x3f800000"
-                             : "0x3ff0000000000000");
-      else if (Env && (isCast(MI) || MI[3] == "G_FCANONICALIZE") &&
-               flushMode(*Env, integer(MI[1]), false) != ".ieee")
-        // Split sites may flush independently even with identical inputs.
-        OS << (1 - FlushChoices++ % 2);
-      else if (Products && Choice)
-        OS << (Choices++ ? 4 : 2);
-      else
-        OS << (Choice ? Choices++ % 2 : 0);
-    }
-    OS << "]]\n";
-    if (!WitnessInputs &&
-        (FromInt || ToInt || Trunc || !Formats.empty() || !Fused.empty() ||
-         ((Arithmetic || Flip || Guarded) && !Widths.empty()))) {
-      // Probe the first inexact integer for each precision, the neighbors
-      // of rounding midpoints and values outside the destination range.
-      OS << "def probes : List Nat := [";
-      if (Flip)
-        // A positive fraction rounds to +0. Its sign cannot flip until a
-        // later flagged operation reads that zero.
-        OS << "0x3e800000, 0x3400, 0x3fd0000000000000, 0, ";
-      if (!Formats.empty()) {
-        OS << "0, 0x8000000000000000, 0x80000000, 0x8000, ";
-        // Try both signs of each finite class and infinity, then both
-        // kinds of NaN, in the formats actually tested by the programs.
-        for (StringRef F : Formats) {
-          unsigned W = F == "double" ? 64 : F == "single" ? 32 : 16;
-          unsigned Frac = W == 64 ? 52 : W == 32 ? 23 : F == "half" ? 10 : 7;
-          uint64_t Sign = uint64_t(1) << (W - 1);
-          uint64_t Normal = uint64_t(1) << Frac;
-          uint64_t Inf = Sign - Normal;
-          OS << Inf + 1 << ", " << Inf + Normal / 2 << ", " << Inf << ", "
-             << Sign + Inf << ", " << Normal << ", " << Sign + Normal << ", "
-             << Sign + 1 << ", ";
-        }
-      }
-      if (Products)
-        OS << "0x7f800001, 0x7c01, 0x7f81, 0x7ff0000000000001, ";
-      if (Guarded)
-        OS << "0x7c00, 0x7f800000, 0x7ff0000000000000, 0x7f81, 0x7f80, ";
-      if (Arithmetic || !Fused.empty())
-        // Include binary16 one and neighbors of binary32 one to expose
-        // format changes and rounding after reciprocal multiplication.
-        OS << "0, 0x80000000, 0x8000, 0x8000000000000000, 0xbf800000, "
-              "0x3c00, 0x3f800000, 0x3f800001, 0x3f800002, ";
-      if (FromInt)
-        OS << "0xffffffffffffffff, 257, 2049, 16777217, 9007199254740993, "
-              "0x1010001, 0x80000080, ";
-      if (ToInt)
-        OS << "0xbf800000, 0xbc00, 0x3c00, 0x43960000, 0x3fffffff, ";
-      if (Trunc)
-        OS << "0x3ff0020008000000, 0x3ff0100008000000, 0x3ff0000000000001, ";
-      OS << "1]\ndef regs := (entries :: ";
-      // Exact cancellation produces +0 under round-to-nearest. Operand
-      // sign choices cannot change it when all operands are nonzero.
-      if (Flip && Sum && (Widths.size() == 2 || Widths.size() == 3) &&
-          llvm::all_equal(Widths)) {
-        unsigned W = integer(Widths.front());
-        if (W == 16 || W == 32 || W == 64) {
-          uint64_t One = W == 16   ? 0x3c00
-                         : W == 32 ? 0x3f800000
-                                   : 0x3ff0000000000000;
-          uint64_t Sign = uint64_t(1) << (W - 1);
-          for (uint64_t Last : {One, Sign + One}) {
-            OS << "[(" << W << ",1048576," << One << "),(" << W << ",1048577,";
-            if (Widths.size() == 3)
-              OS << One << "),(" << W << ",1048578,";
-            OS << Last << ")] :: ";
-          }
-        }
-      }
-      // (1 + u) * (1 - u) rounds to one before subtraction, while a
-      // fused operation retains -u². Test both forms at the actual precision.
-      for (StringRef F : Fused) {
-        if (Widths.size() != 3)
-          continue;
-        unsigned W = F == "double" ? 64 : F == "single" ? 32 : 16;
-        unsigned Frac = W == 64 ? 52 : W == 32 ? 23 : F == "half" ? 10 : 7;
-        uint64_t Sign = uint64_t(1) << (W - 1);
-        uint64_t One = (Sign >> 1) - (uint64_t(1) << Frac);
-        OS << "[(" << Widths[0] << ",1048576," << One + 1 << "),(" << Widths[1]
-           << ",1048577," << One - 2 << "),(" << Widths[2] << ",1048578,"
-           << Sign + One << ")] :: ";
-      }
-      // A chain of min/max may differ only for inverted bounds. Probe
-      // each input in turn with the smallest positive subnormal.
-      if (HasExtreme)
-        for (unsigned I = 1; I < Widths.size(); ++I)
-          OS << "(entries.map fun (w,r,_) => (w,r,if r = " << (1048576 + I)
-             << " then 1 else 0)) :: ";
-      OS << R"(probes.map fun x => entries.map fun (w, r, _) =>
-    (w, r, if r = 1048576 then x % 2^w else 0)).find? (fun xs =>
-      beforeP.refutes afterP xs 1 targetCoins) |>.getD entries
-)";
+      require(WitnessChoices && WitnessChoices->size() == 1 &&
+                  arr(WitnessChoices->front()).size() == Target.size(),
+              "floating witness choices");
+      OS << "]\ndef coins : List (List Nat) := [[";
+      interleaveComma(arr(WitnessChoices->front()), OS, [&](const V &Choice) {
+        auto Digits = Choice.getAsString();
+        require(Digits && !Digits->empty() && Digits->size() <= 78 &&
+                    llvm::all_of(*Digits, [](char C) { return isDigit(C); }),
+                "floating witness choice");
+        OS << *Digits;
+      });
+      OS << "]]\n";
     } else {
-      OS << "def regs := entries\n";
+      // Solve for the entry and the choices of the target. No permitted
+      // result of the source can allow the result of this execution.
+      OS << "run_cmd GMIR.Separate.solveFloating beforeP afterP [";
+      interleaveComma(llvm::seq<unsigned>(0, Widths.size()), OS,
+                      [&](unsigned I) {
+                        OS << "(" << Widths[I] << "," << (1048576 + I) << ")";
+                      });
+      OS << "] 1\n";
     }
     if (Defined)
       OS << R"(theorem programVerified : beforeP.RefutedOn afterP (GMIR.EntryContract.Holds inputs) :=
-  FPProgram.refutedOn_of_refutes (z:=regs) (fuel:=1) (coins:=targetCoins)
+  FPProgram.refutedOn_of_refutes (z:=regs) (fuel:=1) (coins:=coins)
     (GMIR.EntryContract.of_entryRegs inputs (by decide +kernel)) (by decide +kernel)
 )";
     else
       OS << R"(theorem programVerified : beforeP.Refuted afterP :=
-  FPProgram.refuted_of_refutes (z:=regs) (fuel:=1) (coins:=targetCoins) (by decide +kernel)
+  FPProgram.refuted_of_refutes (z:=regs) (fuel:=1) (coins:=coins) (by decide +kernel)
 )";
     OS << R"(#eval IO.println ("WITNESS " ++ (GMIR.witnessJson (regs,
-  ((beforeP.at .none).traceEnd [[]] (entryRegs regs), (afterP.at .none).traceEnd targetCoins (entryRegs regs)))).compress)
+  ((beforeP.at .none).traceEnd [[]] (entryRegs regs), (afterP.at .none).traceEnd coins (entryRegs regs)))).compress)
+#eval IO.println ("CHOICES " ++ (Lean.toJson (coins.map fun row => row.map (toString ·))).compress)
 )";
     return;
   }
@@ -926,16 +802,16 @@ void emitCanonicalization(raw_ostream &OS, const O &Binding, bool Negative,
     }
     if (!Inputs.count(R) || !Outputs.count(Loc))
       continue;
-    // Test preferred, quieted and unchanged NaNs with either sign.
-    // Bits above the low three select the NaN operand. Never depend on
-    // target-specific extra payloads for a fold under every FPEnv.
+    // Derive the choice number from the target result. GMIR.nanChoices has
+    // each result that no FPEnv can change (nanFixed_choices). A payload that
+    // only a target can add never justifies a fold under every FPEnv.
     StringRef Format = formatName(MI, integer(MI[1]));
     std::string Candidate;
     raw_string_ostream Witness(Candidate);
     auto Wide =
         wideOperation(*MI[3].getAsString(), flushModes(Env, integer(MI[1])));
     if (Unary) {
-      Witness << "([0,1,2,3,4,5].find? (fun k => (FPOp."
+      Witness << "((nanChoices 1).find? (fun k => (FPOp."
               << unaryOperation(*Env, MI) << ").fixed 0x" << Inputs.at(R);
     } else if (!Wide.empty()) {
       const auto &Args = arr(MI[4]);
@@ -943,12 +819,11 @@ void emitCanonicalization(raw_ostream &OS, const O &Binding, bool Negative,
       unsigned T = Args.size() > 2 ? integer(arr(Args[2])[2]) : R;
       if (!Inputs.count(S) || !Inputs.count(T))
         continue;
-      Witness << "([0,1,2,3,4,5,10,11,12,13,18,19,20,21].find? (fun k => "
-                 "(FPWide."
-              << Wide << " ." << Format << ").fixed 0x" << Inputs.at(R) << " 0x"
+      Witness << "((wideChoices ." << Format
+              << ").find? (fun k => (FPWide." << Wide << " ." << Format << ").fixed 0x" << Inputs.at(R) << " 0x"
               << Inputs.at(S) << " 0x" << Inputs.at(T);
     } else if (Op.empty()) {
-      Witness << "([0,1,2,3,4,5].find? (fun k => (FPOp.";
+      Witness << "((nanChoices 1).find? (fun k => (FPOp.";
       if (isCast(MI))
         Witness << "cast ." << formatName(MI, integer(Arg[1]));
       else
@@ -958,7 +833,7 @@ void emitCanonicalization(raw_ostream &OS, const O &Binding, bool Negative,
       unsigned S = integer(arr(arr(MI[4])[1])[2]);
       if (!Inputs.count(S))
         continue;
-      Witness << "([0,1,2,3,4,5,10,11,12,13].find? (fun k => nanFixed ."
+      Witness << "((nanChoices 2).find? (fun k => nanFixed ."
               << Format << " (FPFormat.arithExact ." << Format << " ." << Op
               << " 0x" << Inputs.at(R) << " 0x" << Inputs.at(S) << ") [0x"
               << Inputs.at(R) << ",0x" << Inputs.at(S) << "]";
@@ -967,8 +842,8 @@ void emitCanonicalization(raw_ostream &OS, const O &Binding, bool Negative,
     FixedArithmetic |= !Unary && !isCast(MI);
     Coins[I] = std::move(Candidate);
   }
-  // A closed block may have several observers of one signed zero. Search
-  // a bounded set of joint sign assignments and check the chosen assignment
+  // A closed block may have several observers of one signed zero. Split
+  // on every joint sign assignment and check the matching assignment
   // against every target execution, just like a literal witness.
   SmallVector<unsigned> Signs, NeutralSums;
   std::set<StringRef> SignFormats;
@@ -985,13 +860,13 @@ void emitCanonicalization(raw_ostream &OS, const O &Binding, bool Negative,
   if (Widths.empty() && !Signs.empty() && Signs.size() <= 6) {
     OS << "def pickedSigns := matchingSigns beforeP afterP " << Signs.size()
        << " (fun m => [";
-    std::vector<std::string> Trial(Source.size(), "0");
+    std::vector<std::string> Assigned(Source.size(), "0");
     for (auto [K, I] : llvm::enumerate(Signs)) {
       auto Bit = " / " + std::to_string(1u << K) + " % 2";
-      Trial[I] = "m" + Bit;
+      Assigned[I] = "m" + Bit;
       Coins[I] = "pickedSigns" + Bit;
     }
-    llvm::interleaveComma(Trial, OS);
+    llvm::interleaveComma(Assigned, OS);
     OS << "])\n";
   }
   if (Old.get("loads")) {

@@ -57,8 +57,9 @@ if sys.argv[1] == "prove":
             continue
         assert high["status"] == "REFUTED" and high["scope"] == "Function", high
         (inputs, coins), returns = high["witness"]
-        assert [reg[1][1] for reg in inputs] == [1, 0, 0]
-        assert [coin for coin in coins[0] if coin] == [1 << 16]
+        assert [reg[1][1] for reg in inputs] == [0, 1, 0]
+        # The low bits are enough. Each choice is zero, so the row is empty.
+        assert coins == [[]]
         assert returns == [["returns", "SI_RETURN_TO_EPILOG", [x]] for x in (1, 0)]
 else:
     result = json.loads(subprocess.check_output([gm, "replay", "--strict", "--evidence", out]))

@@ -33,7 +33,7 @@ for name, count, status in (
         assert row["theorem"] == "programVerified"
     if status == "REFUTED":
         inputs, (old, new) = rows["test_v8s16"]["witness"]
-        assert [item[1][1] for item in inputs] == old[2] == [0x7c01] * 8
-        assert len(new[2]) == 8 and all(bits & 0x7fff == 0x7e00 for bits in new[2])
+        assert [item[1][1] for item in inputs] == old[2] == [0] * 7 + [0x7c01]
+        assert new[2] == [0] * 7 + [0x7e00]
         old, new = rows["test_v4s32"]["witness"][1]
         assert len(old[2]) == len(new[2]) == 4 and old[2] != new[2]

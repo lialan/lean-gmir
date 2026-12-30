@@ -41,14 +41,14 @@ if sys.argv[1] == "prove":
         else:
             assert "entryPolicy" not in row
     inputs, (old, new) = rows["quiet_test_v2f16"]["witness"]
-    assert inputs == [[16, [1048576, 0x7c01]], [16, [1048577, 0x7c01]]]
-    assert old[2] == [1, 1] and new[2] == [0, 0]
+    assert inputs == [[16, [1048576, 0]], [16, [1048577, 0x7c01]]]
+    assert old[2] == [0, 1] and new[2] == [0, 0]
     inputs, (old, new) = rows["nnan_is_for_one_lane"]["witness"]
     assert inputs == [[32, [1048576, 0x7f800001]], [32, [1048577, 0]]]
     assert old[2] == [0x80000000] and new[2] == [0]
     inputs, (old, new) = rows["wrong_high_mask"]["witness"]
-    assert inputs == [[16, [1048576, 0x7c01]], [16, [1048577, 0x7c01]]]
-    assert old[2] == [0xfc01, 0xfc01] and new[2] == [0xfc01, 0x7c01]
+    assert inputs == [[16, [1048576, 0]], [16, [1048577, 0]]]
+    assert old[2] == [0x8000, 0x8000] and new[2] == [0x8000, 0]
 else:
     directory = Path("fp-vector")
     row = json.loads((directory / "report.json").read_bytes())["runs"][0]["functions"]["wrong_high_mask"]

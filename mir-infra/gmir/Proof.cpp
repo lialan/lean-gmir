@@ -871,23 +871,40 @@ static unsigned emitNumberChoices(raw_ostream &S, const O &Binding,
   return Choices->size();
 }
 
+static void emitLane(raw_ostream &OS, const A &Lane) {
+  if (Lane.size() == 1)
+    OS << " (.maximum " << Lane[0] << "#32)";
+  else
+    OS << " (.select " << Lane[0] << "#32 " << Lane[1] << " " << Lane[2] << ")";
+}
+
+// Ask Lean for one lane with a mismatch, its input and its choice.
+std::string laneQuery(const A &Pairs) {
+  std::string Source;
+  raw_string_ostream OS(Source);
+  OS << "import GMIR\nopen GMIR\n#eval do\n"
+        "  let lane ← GMIR.Separate.lanes [";
+  interleaveComma(Pairs, OS, [&](const V &Pair) {
+    OS << "(";
+    emitLane(OS, arr(arr(Pair)[0]));
+    OS << ",";
+    emitLane(OS, arr(arr(Pair)[1]));
+    OS << ")";
+  });
+  OS << "]\n  IO.println (\"LANE \" ++ (Lean.toJson lane).compress)\n";
+  return Source;
+}
+
 // Each lane has its own choices and reads exactly one independent input.
 // A refutation projects the offending lane out of the full conjunction.
 static void emitFPSelect(raw_ostream &OS, const A &Pairs, const A *Witness) {
-  auto EmitLane = [&](const A &Lane) {
-    if (Lane.size() == 1)
-      OS << " (.maximum " << Lane[0] << "#32)";
-    else
-      OS << " (.select " << Lane[0] << "#32 " << Lane[1] << " " << Lane[2]
-         << ")";
-  };
   OS << "def proposition : Prop := ";
   for (auto [I, Pair] : llvm::enumerate(Pairs)) {
     if (I)
       OS << " ∧ ";
     OS << "FPSelect.Refines";
     for (const auto &Lane : arr(Pair))
-      EmitLane(arr(Lane));
+      emitLane(OS, arr(Lane));
   }
   if (Witness) {
     require(Witness->size() == 5, "invalid binary32 witness");
@@ -993,9 +1010,9 @@ set_option linter.unusedSimpArgs false
       emitValid(s, Dag);
     }
   } else {
-    // Search a bounded, deterministic set of assignments in Lean. The final
-    // proof checks the concrete witness against the original unmodified rule.
-    s << R"(def sample (xs : List Nat) : Assignment := Id.run do
+    // Solve for an assignment that separates the two sides. The final proof
+    // checks the assignment against the original unmodified rule.
+    s << R"(def assignment (xs : List Nat) : Assignment := Id.run do
   let a := Assignment.empty
 )";
     const auto &Inputs = array(Dag, "inputs");
@@ -1014,12 +1031,12 @@ set_option linter.unusedSimpArgs false
         << "]?.getD 0)), ⟨0,0⟩, by simp [Facts.Contains]⟩\n";
     }
     s << "  return a\n";
-    auto *Probes = Binding.getObject("conversionOperands");
-    if (Probes) {
+    auto *Operands = Binding.getObject("conversionOperands");
+    if (Operands) {
       // Inspect the original operands in Lean. A NaN conversion can produce
       // other payloads, so a mismatch in a dependent output is inconclusive.
       s << "def operands : Rule := " << (GFX1100 ? "gfx1100%" : "gmir%")
-        << " r#\"" << V(O(*Probes)) << "\"#\n"
+        << " r#\"" << V(O(*Operands)) << "\"#\n"
         << "def finiteOperands : List Nat := "
         << (Binding.get("finiteOperands") ? field(Binding, "finiteOperands")
                                           : V(A{}))
@@ -1041,24 +1058,28 @@ def firstFailure (a : Assignment) : Nat :=
 )";
     }
     // Standalone rewrites can lose definedness even when every bit-vector
-    // input agrees. Preserve the facts on the poison value during replay.
-    bool Standalone = Binding.getArray("inputs") && !Probes && !Inputs.empty();
-    std::optional<unsigned> Poison;
+    // input agrees. A packed scalar operation can propagate poison from a
+    // different input lane. Retain the poison inputs in the witness.
+    bool Standalone =
+        Binding.getArray("inputs") && !Operands && !Inputs.empty();
+    bool Vector = Binding.getString("profile") == "amdgpu-fixed-vector/v1" ||
+                  Binding.getString("profile") == "aarch64-fixed-vector/v1";
+    A Poison;
     if (Witness) {
       require(Witness->size() == Inputs.size(), "wrong witness arity");
       s << "def nativeWitnessInputs : List Nat := [";
       for (auto [I, Value] : llvm::enumerate(*Witness)) {
         if (auto *Entry = Value.getAsArray()) {
-          require(Standalone && !Poison && Entry->size() == 3 &&
-                      (*Entry)[0] == "poison" && (*Entry)[2].getAsString(),
+          require(Standalone && Entry->size() == 3 && (*Entry)[0] == "poison" &&
+                      (*Entry)[2].getAsString(),
                   "invalid poison witness");
-          // sample reconstructs exact facts from the one mask. The full
+          // assignment reconstructs exact facts from the one mask. The full
           // certificate comparison also checks the regenerated zero mask.
           auto Ones = *(*Entry)[2].getAsString();
           require(Ones.size() == (integer(Inputs[I]) + 3) / 4 &&
                       llvm::all_of(Ones, [](char C) { return isHexDigit(C); }),
                   "invalid witness mask");
-          Poison = I;
+          Poison.push_back(I);
           s << (I ? ",0x" : "0x") << Ones;
           continue;
         }
@@ -1069,161 +1090,42 @@ def firstFailure (a : Assignment) : Nat :=
                 "invalid witness input");
         s << (I ? "," : "") << Digits;
       }
-      s << "]\n";
+      s << "]\ndef poisonInputs : List Nat := " << V(A(Poison)) << "\n";
     } else {
-      s << "def samples : List (List Nat) := [";
-      bool First = true;
-      // Include the least and greatest assignments allowed by the known bits.
-      // The guard is still checked on every candidate, including combined
-      // facts.
-      bool Masks = false;
-      if (Guarded) {
-        std::map<unsigned, std::pair<std::string, std::string>> Bounds;
-        auto *Rest = &array(Dag, "guard");
-        while (Rest) {
-          auto &Atom = (*Rest)[0] == "and" ? arr((*Rest)[1]) : *Rest;
-          Masks |= Atom[0] == "masks";
-          if (Atom[0] == "knownbits") {
-            auto W = integer(Atom[1]);
-            APInt Zero(W, *Atom[3].getAsString(), 16);
-            Bounds[integer(Atom[2])] = {Atom[4].getAsString()->str(),
-                                        toString(~Zero, 16, false)};
-          }
-          Rest = (*Rest)[0] == "and" ? &arr((*Rest)[2]) : nullptr;
-        }
-        if (!Bounds.empty()) {
-          for (bool High : {false, true}) {
-            s << (High ? ",[" : "[");
-            for (unsigned I = 0; I < Inputs.size(); ++I) {
-              auto It = Bounds.find(I);
-              s << (I ? ",0x" : "0x")
-                << (It == Bounds.end() ? "0"
-                    : High             ? It->second.second
-                                       : It->second.first);
-            }
-            s << "]";
-          }
-          First = false;
-        }
-      }
-      SmallVector<uint64_t, 16> Samples = {1,
-                                           0,
-                                           2,
-                                           255,
-                                           256,
-                                           65535,
-                                           2147483647,
-                                           4294967295,
-                                           2147483648,
-                                           16777216,
-                                           8388608,
-                                           65536,
-                                           32768,
-                                           128,
-                                           0xffffffffffffffffULL,
-                                           0x7fffffffffffffffULL};
-      // A signalling NaN may be quieted even by an exact round trip.
-      if (llvm::any_of(array(Dag, "nodes"), [](const V &Node) {
-            return arr(Node)[0] == "G_FPEXT" || arr(Node)[0] == "G_FPTRUNC";
-          }))
-        Samples.append({0x7c01, 0x7f800001, 0x7ff0000000000001ULL});
-      // Probe the first overflowing input for each constant unsigned shift.
-      for (auto &Value : array(Dag, "nodes")) {
-        auto &Node = arr(Value);
-        if (Node[0] != "G_USHLSAT")
-          continue;
-        auto &Amount = arr(arr(Node[2])[1]);
-        unsigned Width = integer(arr(Node[1])[0]), Shift;
-        if (Amount[0] != "lit" ||
-            Amount[2].getAsString()->getAsInteger(16, Shift) || !Shift ||
-            Shift >= Width || Width - Shift >= 64)
-          continue;
-        uint64_t Input = uint64_t(1) << (Width - Shift);
-        if (!llvm::is_contained(Samples, Input))
-          Samples.push_back(Input);
-      }
-      // Clear one input at a time. This can satisfy a mask guard while
-      // exposing overlap elsewhere, or make an expanded funnel shift poison.
-      if (Masks || llvm::any_of(array(Dag, "nodes"), [](const V &Node) {
-            return arr(Node)[0] == "G_FSHL" || arr(Node)[0] == "G_FSHR";
-          })) {
-        for (unsigned I : referencedInputs(Dag)) {
-          if (!First)
-            s << ",";
-          First = false;
-          s << "[";
-          for (unsigned J = 0; J < Inputs.size(); ++J)
-            s << (J ? "," : "") << (I == J ? 0 : 1);
-          s << "]";
-        }
-      }
-      for (uint64_t Sample : Samples) {
-        for (unsigned I = 0; I <= Inputs.size(); I++) {
-          if (!First)
-            s << ",";
-          First = false;
-          s << "[";
-          for (unsigned J = 0; J < Inputs.size(); J++) {
-            if (J)
-              s << ",";
-            s << ((I == J || I == Inputs.size()) ? Sample : 0);
-          }
-          s << "]";
-        }
-      }
-      s << "]\ndef nativeWitnessInputs : List Nat := (samples.find? fun xs "
-           "=>\n";
-      if (Guarded)
-        s << "  rewrite.guard.holds (sample xs).env &&\n";
-      if (Probes)
-        s << "  firstFailure (sample xs) < rewrite.outputs.length).getD []\n";
+      s << "run_cmd GMIR.Separate.solveRewrite rewrite "
+        << (Standalone || Vector ? "true" : "false")
+        << (Operands ? " (some ⟨operands, finiteOperands, groups⟩) ["
+                     : " none [");
+      // The theorem for a source number choice applies to a quiet NaN.
+      if (const auto *Choices = Binding.getArray("sourceNumberChoices"))
+        interleaveComma(*Choices, s, [&](const V &Choice) {
+          s << arr(arr(Choice)[1])[1];
+        });
+      s << "] ";
+      if (const auto *Insert = Binding.getObject("insert"))
+        s << "(some " << 2 * num(*Insert, "factor") << ")\n";
       else
-        s << R"(  (rewrite.observations (sample xs)).any fun (x,y) => x.isSome && x != y).getD []
-)";
+        s << "none\n";
     }
-    // A packed scalar operation can propagate poison from a different
-    // input lane. Retain every lane (including poison) in the witness.
-    bool Vector = Binding.getString("profile") == "amdgpu-fixed-vector/v1" ||
-                  Binding.getString("profile") == "aarch64-fixed-vector/v1";
-    if (Vector) {
-      s << R"(def poisonLane (i : Nat) : Assignment := fun w j =>
-  if i == j then Assignment.empty w j else sample [] w j
-def witness : Assignment :=
-  let i := (List.range rewrite.inputs.length).find? fun i =>
-    (rewrite.observations (poisonLane i)).any fun (x,y) => x.isSome && x != y
-  match i with
-  | some j => poisonLane j
-  | none => sample nativeWitnessInputs
-def laneInputs := rewrite.inputs.zipIdx.map fun (w,i) => bitsOf (witness.env.read w i)
+    if (Vector || (Standalone && (!Witness || !Poison.empty())))
+      s << R"(def witness : Assignment := fun w j =>
+  let b := assignment nativeWitnessInputs w j
+  if poisonInputs.contains j then ⟨.poison, b.facts, ⟨b.sound.1, trivial⟩⟩ else b
 )";
-    } else if (Standalone && (!Witness || Poison)) {
-      s << R"(def poisonAt (xs : List Nat) (i : Nat) : Assignment := fun w j =>
-  let b := sample xs w j
-  if i == j then ⟨.poison, b.facts, ⟨b.sound.1, trivial⟩⟩ else b
-)";
-      if (Poison) {
-        s << "def witness := poisonAt nativeWitnessInputs " << *Poison << "\n";
-      } else {
-        s << R"(def witness : Assignment := Id.run do
-  if !nativeWitnessInputs.isEmpty then return sample nativeWitnessInputs
-  for i in List.range rewrite.inputs.length do
-    let a := poisonAt samples.head! i
-    if rewrite.guard.holds a.env && (rewrite.observations a).any fun (x,y) => x.isSome && x != y then
-      return a
-  return sample []
-)";
-      }
+    else
+      s << "def witness := assignment nativeWitnessInputs\n";
+    if (Vector)
+      s << "def laneInputs := rewrite.inputs.zipIdx.map fun (w,i) => bitsOf "
+           "(witness.env.read w i)\n";
+    else if (Standalone && (!Witness || !Poison.empty()))
       s << R"(def witnessInputs := rewrite.inputs.zipIdx.map fun (w,i) =>
   let b := witness w i
   match b.value with
   | .val x => Lean.toJson x.toNat
   | .poison => Lean.toJson ["poison", b.facts.zero.toHex, b.facts.one.toHex]
 )";
-    } else {
-      s << "def witness := sample nativeWitnessInputs\n";
-    }
     bool Many = array(Dag, "outputs").size() > 1;
-    if (Probes)
+    if (Operands)
       s << "def failingSlot := firstFailure witness\n";
     else if (Many)
       s << "def failingSlot := (rewrite.observations witness).findIdx fun "
@@ -1234,17 +1136,17 @@ def laneInputs := rewrite.inputs.zipIdx.map fun (w,i) => bitsOf (witness.env.rea
       return arr(Node)[0] == "G_FLDEXP";
     });
     s << "theorem verified : ¬rewrite.Valid :=\n  witness.refute rewrite "
-      << (Many || Probes ? "failingSlot" : "0") << " (by decide) (by decide) "
+      << (Many || Operands ? "failingSlot" : "0") << " (by decide) (by decide) "
       << (Scale ? "(by decide +kernel)" : "(by decide)") << R"(
 #eval IO.println ("WITNESS " ++ (GMIR.witnessJson ()"
-      << (Vector                               ? "laneInputs"
-          : Standalone && (!Witness || Poison) ? "witnessInputs"
-                                               : "nativeWitnessInputs")
+      << (Vector ? "laneInputs"
+          : Standalone && (!Witness || !Poison.empty()) ? "witnessInputs"
+                                                        : "nativeWitnessInputs")
       << R"(, rewrite.observations witness)).compress)
 )";
     if (Binding.getArray("inputs"))
       s << "#eval IO.println (\"OUTPUT \" ++ toString "
-        << (Many || Probes ? "failingSlot" : "(0 : Nat)") << ")\n";
+        << (Many || Operands ? "failingSlot" : "(0 : Nat)") << ")\n";
   }
   if (Factor) {
     s << "end Pointwise\ndef proposition : Prop := rewrite.ScalableValid "

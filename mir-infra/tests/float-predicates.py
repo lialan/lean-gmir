@@ -52,9 +52,9 @@ def check(rows, cases):
             [[32, [1048576, 0x7f800001]]],
             [["returns", "S_ENDPGM 0", [0]], ["returns", "S_ENDPGM 0", [1]]],
         ]
-    for name, bits in {"class_quiet_bf16": 0x7fc0, "class_quiet_f16": 0x7e00,
-                       "unordered_bf16": 0x7f81, "integer_test": 0x80000000}.items():
-        assert rows[name]["witness"][0][0][1][1] == bits, rows[name]
+    for name, bits in {"class_quiet_bf16": [0x7fc0, 0], "class_quiet_f16": [0x7e00, 0],
+                       "unordered_bf16": [0, 0x7f81], "integer_test": [0x80000000, 0]}.items():
+        assert [x[1][1] for x in rows[name]["witness"][0]] == bits, rows[name]
 
 
 if sys.argv[1] == "prove":

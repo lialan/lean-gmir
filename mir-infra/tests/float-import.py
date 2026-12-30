@@ -119,12 +119,12 @@ if sys.argv[1] == "prove":
     assert [end[2] for end in rows["wrong_bit_sign"]["witness"][1]] == [[0xBF800000], [0x3F800000]]
     assert [end[2] for end in rows["wrong_mask"]["witness"][1]] == [[0x3C00], [0]]
     assert rows["lanes_ordered"]["exit"] == "VGPR4_VGPR5[0:2xi32],VGPR4_VGPR5[1:2xi32]"
-    assert [end[2] for end in rows["lanes_swapped"]["witness"][1]] == [[0xBF800000, 0], [0, 0xBF800000]]
+    assert [end[2] for end in rows["lanes_swapped"]["witness"][1]] == [[0, 0x3F800000], [0x3F800000, 0]]
     # Direct rounding to bfloat differs from rounding through binary32.
     assert rows["twice_bf16"]["witness"] == [
         [[32, [1048576, 0x1010001]]],
         [["returns", "fallthrough", [0x4B81]], ["returns", "fallthrough", [0x4B80]]]]
-    assert [end[2] for end in rows["s_from_sat_f32_i8"]["witness"][1]] == [[0], [None]]
+    assert [end[2] for end in rows["s_from_sat_f32_i8"]["witness"][1]] == [[127], [None]]
     assert [end[2] for end in rows["trip_at_2_24_1"]["witness"][1]] == [[1 << 24], [(1 << 24) + 1]]
     assert rows["site_and_masks"]["exit"] == "VGPR0,VGPR1"
     assert "effects or flags" in rows["ui_flag"]["reason"]

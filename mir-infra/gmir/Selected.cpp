@@ -275,46 +275,15 @@ static void emitCode(raw_ostream &OS, StringRef Name, const O &Program) {
      << "⟩\n";
 }
 
-// Search sparse assignments for the differing cell. Only a kernel proof of
-// Separates for the two actual programs can promote a candidate to REFUTED.
-static bool emitWitness(raw_ostream &OS, const A &Left, const A &Right) {
-  std::set<unsigned> Words, Destinations, Lanes{0};
-  for (const auto *Code : {&Left, &Right}) {
-    for (unsigned I = 0; I < 3; ++I)
-      Words.insert(integer((*Code)[I]));
-    Destinations.insert(integer((*Code)[0]));
-    if (Code->size() == 6) {
-      Words.insert(integer((*Code)[3]));
-      Destinations.insert(integer((*Code)[3]));
-      Lanes.insert(integer((*Code)[5]));
-    }
-  }
-  for (unsigned Lane : Lanes)
-    for (bool Active : {false, true})
-      for (unsigned Dst : Destinations)
-        for (unsigned Word : Words)
-          for (unsigned Value : {0u, 1u})
-            for (bool SCC : {false, true}) {
-              auto Read = [&](const A &Code) {
-                auto Input = [&](unsigned R) { return Word == R ? Value : 0u; };
-                unsigned Result = Input(Dst);
-                if (Active && Dst == integer(Code[0]))
-                  Result = Input(integer(Code[1])) + Input(integer(Code[2]));
-                if (Code.size() == 6 && Dst == integer(Code[3]) &&
-                    Lane == integer(Code[5]))
-                  Result = integer(Code[4]);
-                return std::make_pair(
-                    Result, Code.size() == 5 ? Code[3] == Code[4] : SCC);
-              };
-              if (Read(Left) == Read(Right))
-                continue;
-              OS << "def witness : Witness := ⟨" << (Active ? 1u << Lane : 0u)
-                 << ", " << (SCC ? "true" : "false") << ", [(" << Word << ", "
-                 << Value << ")], " << Dst << ", " << Lane << "⟩\n";
-              return true;
-            }
-  return false;
-}
+// The query compares the cells of the two actual programs. Only a kernel proof
+// of Separates for its answer can give REFUTED.
+static constexpr StringLiteral WitnessQuery = R"(open Lean Elab Command in
+run_cmd do
+  let (mask, scc, values, reg, lane) ← GMIR.Separate.selected before after
+  elabCommand (← `(def $(mkIdent `witness) : Witness :=
+    ⟨$(quote mask), $(quote scc), [$[($(values.toArray.map (quote ·.1)), $(values.toArray.map (quote ·.2)))],*],
+      $(quote reg), $(quote lane)⟩))
+)";
 
 static std::string waveSource(const O &Binding, bool Refute) {
   const auto &Old = object(Binding, "old"), &New = object(Binding, "new");
@@ -330,12 +299,14 @@ static std::string waveSource(const O &Binding, bool Refute) {
     return {};
   std::string Source;
   raw_string_ostream OS(Source);
+  if (Refute)
+    OS << "import GMIR.Separate.Selected\n";
   OS << "import GMIR.Machine.Selected\nimport Lean.Util.CollectAxioms\n"
         "import Lean.Elab.Command\nopen GMIR.Machine.Selected\n";
   emitCode(OS, "before", Old);
   emitCode(OS, "after", New);
-  if (Refute && !emitWitness(OS, Left, Right))
-    return {};
+  if (Refute)
+    OS << WitnessQuery;
   OS << "theorem programVerified : ";
   if (Refute)
     OS << "¬ ";

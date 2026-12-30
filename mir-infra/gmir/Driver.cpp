@@ -11,7 +11,7 @@
 namespace mir {
 
 // Format the checked assignment for gmir eval. A bare hex value carries
-// no known bits, whereas sample gives guarded inputs exact facts.
+// no known bits, whereas the claim gives guarded inputs exact facts.
 static O counterexample(const O &Binding, const A &Witness, unsigned Slot) {
   const auto &Dag = object(Binding, "dag");
   const auto &Widths = array(Dag, "inputs");
@@ -80,37 +80,6 @@ static O counterexample(const O &Binding, const A &Witness, unsigned Slot) {
   return O{{"witness", std::move(Inputs)},
            {"observed", std::move(Observed)},
            {"output", Slot * (Factor ? Factor : 1)}};
-}
-
-// Choose exact separating inputs. Lean checks the target result against
-// every possible source choice, including when the select permits both zeros.
-static A fpSelectWitness(const A &Pairs) {
-  constexpr unsigned Sign = 0x80000000, Infinity = 0x7f800000;
-  for (auto [I, Pair] : llvm::enumerate(Pairs)) {
-    const auto &Old = arr(arr(Pair)[0]);
-    const auto &New = arr(arr(Pair)[1]);
-    unsigned X = integer(Old[0]), Y = integer(New[0]);
-    if (Old == New || (X & ~Sign) > Infinity || (Y & ~Sign) > Infinity)
-      continue;
-    if (Old.size() == 1 && New.size() == 1)
-      return A{I, Sign | Infinity, 0, X, Y};
-    if (Old.size() == 3 && New.size() == 1) {
-      unsigned Mask = integer(Old[1]);
-      bool Loose = *Old[2].getAsBoolean();
-      if (!X && !Y && !(Mask & 1) && !Loose)
-        return A{I, Sign, 0, Sign, 0};
-      if (!(Mask & 8) || !Loose || (X & ~Sign)) {
-        constexpr unsigned Signaling = 0x7f800001;
-        return A{I, Signaling, 0, Mask & 8 ? X : Signaling, 0x7fc00000};
-      }
-    }
-    if (Old.size() == 1 && New.size() == 3 && !X && !Y) {
-      unsigned Tie = integer(New[1]) & 1;
-      if (!Tie || *New[2].getAsBoolean())
-        return A{I, Sign, Tie, 0, Sign};
-    }
-  }
-  return {};
 }
 
 namespace {
@@ -194,6 +163,18 @@ struct Session {
                                                      : "KERNEL_CHECKED\n"))
       return KernelResult::Rejected;
     return KernelResult::Checked;
+  }
+  // Solve for one lane, its input and its choice. The claim then checks the
+  // lane against every source choice. A failed query leaves the witness empty.
+  A laneWitness(const A &Pairs) {
+    std::string Response;
+    kernel(laneQuery(Pairs), Response, false, opt.LeanSeconds);
+    auto Witness = json::parse(
+        StringRef(Response).split("LANE ").second.split('\n').first);
+    if (Witness && Witness->getAsArray())
+      return std::move(*Witness->getAsArray());
+    llvm::consumeError(Witness.takeError());
+    return {};
   }
   void audit() {
     if (audited)
@@ -307,17 +288,19 @@ struct Session {
       bool Cycles = Attempt == 2;
       bool ConcreteWitness =
           Negative && (isFPChoiceProgram(binding) || binding.get("conditions"));
-      const A *Inputs = nullptr;
+      const A *Inputs = nullptr, *Choices = nullptr;
       if (recorded && ConcreteWitness) {
         const auto &Witness =
             array(savedEntry(binding, reverse, local), "witness");
         require(Witness.size() == 2, "invalid concrete witness");
         Inputs = &arr(Witness[0]);
+        Choices = savedEntry(binding, reverse, local).getArray("choices");
       }
+      V TargetChoices = nullptr;
       auto Claim = binding.get("selected") && !Registers
                        ? selectedSource(binding, Negative, Inputs)
                    : binding.getArray("effects")
-                       ? effectSource(binding, Negative, Inputs)
+                       ? effectSource(binding, Negative, Inputs, Choices)
                    : Negative && (Total || CFG || binding.getObject("slice") ||
                                   binding.getObject("reverseDag"))
                        ? programRefutation(binding, Cycles, Total)
@@ -345,9 +328,16 @@ struct Session {
         require(bool(Witness) && arr(*Witness).size() == 2,
                 "invalid concrete witness");
         Inputs = &arr(arr(*Witness)[0]);
+        if (isFPChoiceProgram(binding)) {
+          auto Taken = json::parse(
+              StringRef(response).split("CHOICES ").second.split('\n').first);
+          require(bool(Taken) && Taken->getAsArray(), "missing choices");
+          TargetChoices = std::move(*Taken);
+          Choices = TargetChoices.getAsArray();
+        }
         Claim = binding.get("conditions")
                     ? selectedSource(binding, true, Inputs)
-                    : effectSource(binding, true, Inputs);
+                    : effectSource(binding, true, Inputs, Choices);
         require(kernel(Claim, response, Total, Seconds) ==
                         KernelResult::Checked &&
                     StringRef(response).contains("WITNESS " + bytes(*Witness) +
@@ -384,6 +374,9 @@ struct Session {
         auto w = json::parse(value);
         require(bool(w) && arr(*w).size() == 2, "witness feedback");
         row["witness"] = std::move(*w);
+        // The choices of the new side let replay skip the query.
+        if (Choices)
+          row["choices"] = A(*Choices);
         if (Total || CFG || binding.getObject("slice") ||
             binding.getObject("reverseDag") || binding.get("separateReads")) {
           auto Ends = json::parse(
@@ -480,7 +473,7 @@ struct Session {
     A LaneWitness;
     if (FPSelect) {
       if (!Replay && !opt.replay)
-        LaneWitness = fpSelectWitness(array(Dag, "outputs"));
+        LaneWitness = laneWitness(array(Dag, "outputs"));
       else if (Replay &&
                object(obj(Saved), "result").getString("status") == "REFUTED")
         LaneWitness = A(array(object(obj(Saved), "result"), "witness"));
@@ -574,15 +567,6 @@ struct Session {
         continue;
       std::string Response;
       auto Check = kernel(Claim, Response, false, opt.LeanSeconds);
-      if (Check == KernelResult::Rejected && Negative && !Replay && !Closed &&
-          !Frozen && !Binding.get("conversionOperands")) {
-        require(!Response.empty(), "Lean bridge failed without diagnostics");
-        auto Candidate = findRewriteWitness(opt, Dag);
-        if (!Candidate.empty()) {
-          Claim = leanSource(Binding, true, &Candidate);
-          Check = kernel(Claim, Response, false, opt.LeanSeconds);
-        }
-      }
       if (Check != KernelResult::Checked) {
         require(Check == KernelResult::Timeout || !Response.empty(),
                 "Lean bridge failed without diagnostics");

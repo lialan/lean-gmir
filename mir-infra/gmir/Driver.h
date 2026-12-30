@@ -33,7 +33,6 @@ struct Options {
 };
 std::string hexBits(const APInt &Bits);
 [[noreturn]] void unsupportedRewrite(StringRef Reason);
-A findRewriteWitness(const Options &Opt, const O &Dag);
 O inspectRewrite(const Options &Opt, const O &Binding, StringRef Inputs);
 O bindRewrite(const Options &Opt, StringRef Text, bool Reverse = false);
 O translationRules(const Options &Opt, StringRef IR, StringRef Dump,

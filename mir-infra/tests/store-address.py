@@ -68,8 +68,8 @@ if sys.argv[1] == "prove":
         assert row["status"] == "REFUTED" and row["scope"] == "Function", row
         assert row["direction"] == "new_refines_old"
     probes = rows["moved_store"]["witness"][1]
-    assert [[3, 4096], [7, 0]] in probes and [[3, 4100], [0, 7]] in probes
-    assert [[5, 4096], [7, 13]] in rows["changed_payload"]["witness"][1]
+    assert [[3, 4], [7, 0]] in probes and [[3, 8], [0, 7]] in probes
+    assert [[5, 4], [7, 13]] in rows["changed_payload"]["witness"][1]
 
     report = json.loads(subprocess.check_output(
         [gm, "pass", source / "combine-add-nullptr.mir", "--forward", "--strict-ci",

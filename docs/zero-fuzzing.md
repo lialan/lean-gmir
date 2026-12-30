@@ -11,11 +11,69 @@ structure and **g** a complete split checked in Lean. Deleted code and explicit
 evaluation make no proposals. Paths beginning with `core/` are relative to
 `region-core/python/region_core/`.
 
-## AArch64 scalar conditions
+## C++ driver
 
-| Function | Source | Constraint or check |
+Before this repair, the driver wrote lists of fixed values into the Lean claim
+or into a batch for the evaluator. Lean executed both programs on each row and
+the first row with a mismatch became the witness. These lists are gone. The
+rule covers a witness that the kernel accepted: a trial must not find it.
+
+`GMIR/Separate` now has one query for all these claims. It executes both
+complete programs on Boolean circuits over the unknown entry registers, the
+entry bytes with their permissions and the choices of the new side (b). The
+CaDiCaL solver of the Lean toolchain gets the statement that no permitted result
+of the old side allows the result of the new side (c). Its local search and its
+random decisions are off. The answer is the least model in a fixed order of the
+bits. The number of queries has a fixed limit that depends only on the size of
+the circuit. Above it the remaining bits come from the last model, which can
+then be larger than the least one. No limit uses the time, so each run gives the
+same answer. The generated file adds the answer as definitions. The theorem
+after them uses the original programs and the original checker, and the kernel
+must accept it. An unsatisfiable query, an exhausted conflict budget and an
+operation without a circuit give an error. The claim then has no refutation and
+the verdict stays UNKNOWN.
+
+| Function in `mir-infra/gmir` | Removed search | Source | Constraint or check |
+| --- | --- | --- | --- |
+| `leanSource` in `Proof.cpp` | `samples`: bounds of the known bits, 16 fixed integers, three signaling NaNs, shift limits, one input at a time and one poison input at a time | b, c | `Separate.rewrite` states the guard and a mismatch of one output. For a target conversion or a source number choice it also has the operand premises of the theorem. `Assignment.refute` checks the original rule. |
+| `findRewriteWitness` in `Tracking.cpp` | all rows up to 10 bits, else one-bit patterns and their complements | deleted | The query above covers the complete domain. |
+| `programRefutation` in `ControlProof.cpp` | `candidates`: 12 fixed integers, powers of two and short trip counts, then a trace for repeated states | b, c | `Separate.program` joins the paths of each step and returns the entry with the lead and the period of a cycle. `Program.not_refines_of_refutes` and `Program.not_total_of_endings` check it. |
+| `emitFixedProof` in `Effects.cpp` | `probes`: zero, one, all ones and one missing register | b, c | `Separate.choice` keeps each source choice free. `ChoiceProgram.not_refines_of_refutes` or `ChoiceProgram.not_refinesOn_of_returns` checks all source choices. |
+| `emitReadProof`, `emitStoreWitness` in `Effects.cpp` | fixed addresses, fixed bytes and 64 positions of a target choice | b, c | `Separate.memory` solves for the registers, permissions, bytes and target choices. `MemoryProgram.not_refines_of_refutes` checks them. A volatile reply comes from `Separate.choice` or `Separate.program`. |
+| `emitCanonicalization`, `emitFPControl` in `Canonicalize.cpp` | `probes`: NaNs, infinities, neighbors of one, rounding limits and fixed target choices | b, c | `Separate.floating` encodes each `FPInst` with its rounding, denormal and NaN results. It gives up a constant where `FPProgram.refutes` does. That checker decides the claim for each environment. |
+| `waveSource` in `Selected.cpp` | nested loops over registers, zero and one, EXEC and SCC | b, c | `Separate.selected` compares the cells of the two blocks. `wrong` and `wrongLowering` check the cell. |
+| `fpSelectWitness` in `Driver.cpp` | one fixed input for each form of a lane, with a fixed signaling NaN | b, c | `Separate.lanes` encodes the comparison, the select and the maximum of each lane over one unknown input and the choice of the new side. `FPSelect.mismatch` checks the lane for each source choice. |
+| `emitConditions` in `Conditions.cpp` | removed earlier | b, c | State the inequality of both complete blocks over the entry registers for the Lean bit vector solver. Take the least model. The kernel checks the model against `Program` with the original ordering, flags and condition codes. |
+
+Replay of a rewrite, of a floating-point claim and of a condition uses the
+recorded assignment without a query. The certificate of a floating-point claim
+records the choices of the new side in `choices`. For the other claims replay
+generates the same file again. That file has the query, and the kernel checks
+its answer again.
+
+### Permitted sites in the C++ driver
+
+`tests/no_fuzzing.py` has one exception for each of these sites. Each exception
+names this section.
+
+| Function in `mir-infra/gmir` | Source | Reason |
 | --- | --- | --- |
-| `emitConditions` in `mir-infra/gmir/Conditions.cpp` | b, c | State the inequality of both complete blocks over the entry registers for the Lean bit vector solver. Take the least model. An unsatisfiable query gives no witness. The kernel checks the model against `Program` with the original ordering, flags and condition codes. Replay uses the recorded assignment without a query. |
+| `emitCanonicalization`, choice of a source NaN | a, g | The target result is known and the claim needs the choice number that gives it. `nanChoices` has each result that no environment can change, by `nanFixed_choices`. `wideChoices` adds both values of each choice bit above it. The kernel checks the refinement for every target choice. |
+| `emitCanonicalization`, signs of a closed block | g | `matchingSigns` splits on every assignment of at most six source sign choices. The block has no input. The kernel checks the assignment against every target execution. |
+| `emitRegisterBytes`, `storeWitness`, `frozenRule` | a, f | Two different symbolic bytes or choices differ when one is nonzero. The witness names this byte or choice. |
+| `rotateTerm` in `ClosedRewrite.cpp` | a | The loops write one theorem for each registered width and direction. They have no operand value. |
+| `leanSource`, `emitCanonicalization`, `emitConditions`, `totalClaim` | f | These definitions put the answer of a query or the recorded certificate into the claim. The kernel checks them. |
+| `emitFixedProof`, `emitReadProof` | f | `input` converts the answer of the query to registers. The address of a volatile request is the declared alignment, which is legal for the request, and the reply comes from the query. |
+| `emitFinalBytes` in `Effects.cpp` | b | Print the bytes at the addresses that the programs of the checked witness write. |
+
+### Audit scope
+
+The static part of `tests/no_fuzzing.py` reads each `.cpp`, `.h` and `.patch` file in
+`mir-infra`. It applies its rules to the C++ code and to the Lean text in the
+string literals. It reports generators, names of trial values, searches in a list,
+one-bit patterns, fixed NaN operands, nested loops over literal values and each
+emitted definition of an entry state or a choice. An exception has the digest of
+one statement and must name a heading of this document.
 
 ## Pre-ISel verification E
 

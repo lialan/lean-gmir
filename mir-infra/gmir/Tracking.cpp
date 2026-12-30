@@ -929,62 +929,6 @@ workerBatch(const Options &Opt, StringRef Method, A Items,
 static constexpr size_t MaxBatchBytes = 250000;
 static constexpr size_t MaxBatchItems = 128;
 
-// Search defined inputs jointly after the fixed samples miss. Enumerate small
-// domains and probe each bit against both backgrounds on wider interfaces.
-// A miss says nothing about validity. Only the kernel checks the witness.
-A findRewriteWitness(const Options &Opt, const O &Dag) {
-  const auto &Widths = array(Dag, "inputs");
-  unsigned Bits = 0;
-  for (const auto &Width : Widths)
-    Bits += integer(Width);
-  if (!Bits || Bits > 512)
-    return {};
-
-  bool Guarded = array(Dag, "guard")[0] != "true";
-  bool Enumerate = Bits <= 10;
-  unsigned Count = Enumerate ? 1u << Bits : 2 * Bits;
-  unsigned BatchSize = 0;
-  // Bound both evaluation work and traffic on the framed worker.
-  for (unsigned Batch = 0, Index = 0; Batch < 8 && Index < Count; ++Batch) {
-    A Items, Candidates;
-    do {
-      APInt Pattern =
-          Enumerate ? APInt(Bits, Index) : APInt::getOneBitSet(Bits, Index / 2);
-      if (!Enumerate && Index % 2)
-        Pattern.flipAllBits();
-      A Row, Candidate;
-      unsigned Offset = 0;
-      for (const auto &Width : Widths) {
-        unsigned W = integer(Width);
-        auto Value = Pattern.extractBits(W, Offset);
-        Offset += W;
-        auto Hex = hexBits(Value);
-        std::string Empty(Hex.size(), '0');
-        Row.push_back(
-            A{Hex, Guarded ? hexBits(~Value) : Empty, Guarded ? Hex : Empty});
-        Candidate.push_back(toString(Value, 10, false));
-      }
-      Items.push_back(O{{"dag", O(Dag)},
-                        {"purpose", "check-model"},
-                        {"inputs", std::move(Row)}});
-      Candidates.push_back(std::move(Candidate));
-      // Each input uses fixed-width hexadecimal strings.
-      if (!BatchSize) {
-        BatchSize = std::min(MaxBatchItems,
-                             MaxBatchBytes / (bytes(Items.front()).size() + 1));
-        if (!BatchSize)
-          return {};
-      }
-      ++Index;
-    } while (Items.size() < BatchSize && Index < Count);
-    auto Results = workerBatch(Opt, "eval", std::move(Items));
-    for (auto [Result, Candidate] : llvm::zip_equal(arr(Results), Candidates))
-      if (flag(obj(Result), "guard") && !flag(obj(Result), "refines"))
-        return A(arr(Candidate));
-  }
-  return {};
-}
-
 static V runWorker(const Options &Opt, StringRef Method, O Item) {
   auto Batch = workerBatch(Opt, Method, A{std::move(Item)});
   return arr(Batch).front();
@@ -2775,7 +2719,7 @@ static void bindConversionChoices(O &Binding, const A &Nodes, const A &Roots) {
 
   bool Covered = true;
   std::set<unsigned> FixedOutputs;
-  A Probes, Groups, Finite;
+  A Operands, Groups, Finite;
   std::map<unsigned, unsigned> Indices;
   for (const auto &Pair : Roots) {
     const auto &Old = arr(Pair)[0], &New = arr(Pair)[1];
@@ -2788,12 +2732,12 @@ static void bindConversionChoices(O &Binding, const A &Nodes, const A &Roots) {
     // reaches it is deterministic on the concrete witness.
     A Group;
     for (unsigned I : Source) {
-      auto [It, Fresh] = Indices.emplace(I, Probes.size());
+      auto [It, Fresh] = Indices.emplace(I, Operands.size());
       if (Fresh) {
         const auto &Arg = arr(arr(Nodes[I])[2])[0];
         if (arr(Nodes[I])[0] == "G_FFREXP")
-          Finite.push_back(Probes.size());
-        Probes.push_back(A{Arg, Arg});
+          Finite.push_back(Operands.size());
+        Operands.push_back(A{Arg, Arg});
       }
       Group.push_back(It->second);
     }
@@ -2806,12 +2750,12 @@ static void bindConversionChoices(O &Binding, const A &Nodes, const A &Roots) {
     Binding["frexpResizes"] = std::move(Resizes);
   if (!Finite.empty())
     Binding["finiteOperands"] = std::move(Finite);
-  if (Probes.empty())
+  if (Operands.empty())
     return;
   const auto &Dag = object(Binding, "dag");
-  auto Probe = Canonical{Nodes}.dag(array(Dag, "inputs"), Probes);
-  (*Probe.getAsObject())["guard"] = field(Dag, "guard");
-  Binding["conversionOperands"] = std::move(Probe);
+  auto Checked = Canonical{Nodes}.dag(array(Dag, "inputs"), Operands);
+  (*Checked.getAsObject())["guard"] = field(Dag, "guard");
+  Binding["conversionOperands"] = std::move(Checked);
   Binding["conversionGroups"] = std::move(Groups);
 }
 

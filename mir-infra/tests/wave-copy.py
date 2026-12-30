@@ -184,9 +184,9 @@ if sys.argv[1] == "prove":
     high = rows["high_word"]
     assert high["status"] == "REFUTED" and high["scope"] == "Function", high
     (_, coins), traces = high["witness"]
-    assert coins[0][3] == 1 << 16 and coins[0][9] == 1 << 16
+    assert coins == [[0, 0, 0, 1 << 16]]
     assert traces == [["returns", "SI_RETURN_TO_EPILOG", [0]],
-                      ["returns", "SI_RETURN_TO_EPILOG", [65537]]]
+                      ["returns", "SI_RETURN_TO_EPILOG", [1]]]
     assert rows["pair_ok"]["status"] == "PROVED", rows["pair_ok"]
     bad = rows["pair_poison"]
     assert bad["status"] == "REFUTED" and bad["scope"] == "Function", bad

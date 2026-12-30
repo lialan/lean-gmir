@@ -60,7 +60,8 @@ ret %r
                 (select.replace("olt", "ult"), maximum, "REFUTED")]:
             proof = check(header + old + "=>\n" + new, status)
             if old == select:
-                self.assertEqual(proof["witness"][1], 0x80000000)
+                # The least input with a mismatch. SELECT returns it, but maximum quiets it.
+                self.assertEqual(proof["witness"][1], 0x7f800001)
             if old == select.replace("olt", "ole"):
                 # An unordered input passes through SELECT, but maximum quiets it.
                 _, x, _, lhs, rhs = proof["witness"]

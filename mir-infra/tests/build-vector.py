@@ -154,7 +154,7 @@ body: |
     run, = check("swapped", "diff", before, after, "--forward", code=4)
     row = run["functions"]["observe"]
     assert row["scope"] == "Function" and row["status"] == "REFUTED"
-    assert row["witness"] == [[None, 0], [[None, None], [None, 0], [0, None]]]
+    assert row["witness"] == [[0, 1], [[0, 0], [0, 1], [1, 0]]]
 
 
 if sys.argv[1] == "prove":

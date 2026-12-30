@@ -62,7 +62,7 @@ body: |
     $vgpr0 = COPY %3"""))
     row = diff(exp, wrong, negative, 4, "--forward")
     assert row["status"] == "REFUTED" and row["scope"] == "Function"
-    assert row["witness"] == [[1], [[4294967148, 4294967149]]]
+    assert row["witness"] == [[0], [[0, 1]]]
     row = diff(split, exp, "frexp-both", 5)
     assert row["status"] == "UNKNOWN" and row["forwardStatus"] == "PROVED"
     assert row["reverse"]["reason"] == "unconstrained target frexp results"

@@ -37,8 +37,8 @@ def check_pairs():
         assert row["scope"] == "Function" and row["direction"] == "new_refines_old"
         assert row["theorem"] == "programVerified"
     inputs, ends = rows["missing_neg"]["witness"]
-    assert [r[1][1] for r in inputs] == [0x3f800000, 0x3f800000]
-    assert [end[2] for end in ends] == [[0], [0x40000000]]
+    assert [r[1][1] for r in inputs] == [0, 1]
+    assert [end[2] for end in ends] == [[0x80000001], [1]]
 
 
 def check_legalizer():

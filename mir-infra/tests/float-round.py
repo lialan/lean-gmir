@@ -73,7 +73,7 @@ def check_controls():
         ("median_zero", [[0], [0x80000000]]),
         ("median_output_only", [[0], [1]]),
         ("clamp_output_only", [[0], [1]]),
-        ("wrong_shared_pick", [[0], [fixtures.ONE]]),
+        ("wrong_shared_pick", [[0], [1]]),
     ):
         assert [end[2] for end in rows[name]["witness"][1]] == expected
     claim = Path("rounding", rows["shared_pick"]["claim"]).read_text()

@@ -15,8 +15,9 @@ inline bool isFPChoiceProgram(const O &Binding) {
          Profile == "aarch64-fp-choice/v1" || Profile == "riscv-fp-choice/v1";
 }
 void emitCanonicalization(raw_ostream &S, const O &Binding, bool Negative,
-                          const A *WitnessInputs);
-std::string effectSource(const O &, bool, const A *Inputs = nullptr);
+                          const A *WitnessInputs, const A *WitnessChoices);
+std::string effectSource(const O &, bool, const A *Inputs = nullptr,
+                         const A *Choices = nullptr);
 V controlBinding(const Graph &, const Graph &, const O &, bool FP);
 void emitJump(raw_ostream &OS, const A &Edges, unsigned Condition,
               const A *Order, const A *Observations);

@@ -54,7 +54,7 @@ def check_arithmetic():
         old, new = rows[name]["witness"][1]
         assert old[2][0] == old[2][1] and new[2][0] != new[2][1]
     inputs, (old, new) = rows["div_by_reciprocal"]["witness"]
-    assert inputs[0][1][1] == 0x3f800002 and old[2] == [0x3eaaaaad] and new[2] == [0x3eaaaaae]
+    assert inputs[0][1][1] == 0x01000000 and old[2] == [0x00555555] and new[2] == [0x00555556]
     assert rows["add_plus_zero_f32"]["witness"][0][0][1][1] == 0x80000000
 
 

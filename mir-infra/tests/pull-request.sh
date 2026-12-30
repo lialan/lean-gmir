@@ -204,7 +204,7 @@ grep -q '"libraryChecks":2' proved
   grep -q '"forwardStatus":"PROVED"' both
   grep -q '"direction":"both"' both
   grep -q '"direction":"old_refines_new"' both
-  grep -Fq '"witness":[[4294967295,4294967295],[[4294967294,null]]]' both
+  grep -Fq '"witness":[[1,4294967295],[[0,null]]]' both
   grep -q '"equivalence":true' equiv/request.json
 )
 # An unsupported expectation must not hide a later independent proof.

@@ -106,7 +106,7 @@ class NativeBatch(unittest.TestCase):
             self.assertEqual(store["memory"]["model"], "sequential")
             self.assertEqual(store["memory"]["spaces"], [1])
             self.assertEqual(store["ends"], {"old": "returns", "new": "returns"})
-            self.assertIn([[0, 4096], [0, 1]], store["witness"][1])
+            self.assertIn([[0, 7], [1, 0]], store["witness"][1])
             self.assertEqual(rows["nondeterministic_value"]["composition"], "choice-lockstep")
             for name, status in expected.items():
                 row = rows[name]
@@ -418,7 +418,7 @@ class NativeBatch(unittest.TestCase):
                 self.assertIn(f"place := .space {space}, aw := {width}", claim)
                 if name.endswith("_wrong"):
                     self.assertEqual(row["ends"], {"old": "returns", "new": "returns"})
-                    self.assertEqual(row["witness"][0][1][0], [[store, [4096, [256, 1]]]])
+                    self.assertEqual(row["witness"][0][1][0], [[store, [1, [1, 1]]]])
                     self.assertEqual(row["witness"][1], [[4294967168], [128]])
             replay = gmir("replay", "--strict", "--evidence", out, timeout=fx.COMMAND_LIMIT)
             self.assertEqual(replay.returncode, 0, replay.stderr)
@@ -462,7 +462,7 @@ class NativeBatch(unittest.TestCase):
                 if name == "any_wrong_low":
                     self.assertIn("MemoryProgram.not_refines_of_refutes", claim)
                     self.assertIn("beforeSites", claim)
-                    self.assertEqual(row["witness"][1], [[128], [129]])
+                    self.assertEqual(row["witness"][1], [[0], [1]])
                 if name == "any_one_bit":
                     self.assertIn(1024, row["witness"][0][1][1][1][0])
                     self.assertEqual(row["witness"][1], [[0], [1]])
@@ -505,7 +505,10 @@ class NativeBatch(unittest.TestCase):
                     self.assertIn("InstsSim.hideInputs", claim)
                 elif name.endswith("_new"):
                     self.assertEqual(row["ends"], {"old": "returns", "new": "undefined"})
-                    self.assertEqual(row["witness"][0][1], [[], []])
+                    # No permission holds. The byte and the choice have no effect.
+                    byte = [[0, [0, 0]]]
+                    self.assertEqual(row["witness"][0][1],
+                                     [[], byte if name == "extending_new" else [byte, [[]]]])
                     self.assertIn("MemoryProgram.traps contract afterP witness = true", claim)
                 else:
                     self.assertEqual(row["ends"], {"old": "returns", "new": "returns"})
@@ -549,7 +552,8 @@ class NativeBatch(unittest.TestCase):
                 self.assertEqual(split.get("forwardStatus", split["status"]), "REFUTED", row)
                 self.assertEqual(split["scope"], "Function")
                 self.assertEqual(split["ends"], {"old": "returns", "new": "returns"})
-                self.assertEqual(split["witness"][1], [[0], [256]])
+                self.assertEqual(split["witness"][1],
+                                 [[0], [0xff00 if name == "repeat_any_split" else 0xffffff00]])
                 self.assertIn("MemoryProgram.not_refines_through", (out / split["claim"]).read_text())
             self.assertEqual(rows["repeat_volatile"]["status"], "UNSUPPORTED")
             replay = gmir("replay", "--strict", "--evidence", out, timeout=fx.COMMAND_LIMIT)
@@ -602,12 +606,12 @@ class NativeBatch(unittest.TestCase):
                 self.assertEqual(right["store"][4], 0 if name == "narrow_read_store" else 1)
             self.assertEqual(rows["repeat_store_local"]["memory"]["spaces"], [1, 3])
             for name in ("narrow_read_store", "repeat_store_other", "range_other_load"):
-                values = [[0], [255]] if name == "range_other_load" else [[255], [0]]
+                values = [[0], [1]] if name == "range_other_load" else [[1], [0]]
                 self.assertEqual(rows[name]["witness"][1], values)
                 self.assertEqual(rows[name]["reverse"]["witness"][1], values[::-1])
-            for row in (rows["payload"], rows["payload"]["reverse"]):
-                self.assertEqual(row["witness"][1], [[255], [255]])
-                self.assertIn([[0, 4096], [1, 0]], row["witness"][0][1][1][1])
+            for row, change in ((rows["payload"], [0, 1]), (rows["payload"]["reverse"], [1, 0])):
+                self.assertEqual(row["witness"][1], [[0], [0]])
+                self.assertIn([[0, 4], change], row["witness"][0][1][1][1])
             replay = gmir("replay", "--strict", "--evidence", out, timeout=fx.COMMAND_LIMIT)
             self.assertEqual(replay.returncode, 0, replay.stderr)
             self.assertEqual(json.loads(replay.stdout)["status"], "ACCEPTED")
@@ -661,8 +665,8 @@ class NativeBatch(unittest.TestCase):
                 self.assertEqual(new["insts"][-2][3], "G_MERGE_VALUES")
                 self.assertEqual(new["width"], 128)
             (old,), (new,) = rows["wrong_high"]["witness"][1]
-            self.assertEqual(new, (1 << 64) - 128)
-            self.assertEqual(old, str((1 << 128) - 128))
+            self.assertEqual(new, 1 << 63)
+            self.assertEqual(old, str((1 << 128) - (1 << 63)))
             self.assertEqual(rows["wrong_high"]["reverse"]["witness"][1], [[new], [old]])
             self.assertEqual(rows["address"]["status"], "UNSUPPORTED")
             self.assertEqual(rows["address"]["reason"], "load address requires two entry words")
@@ -711,7 +715,8 @@ class NativeBatch(unittest.TestCase):
                 self.assertEqual(reverse["status"], "REFUTED", row)
                 self.assertEqual(reverse["witness"][1], [[0], [None]])
                 cells = reverse["witness"][0][1][1]
-                self.assertEqual(cells[-1], [0, [4096 + bits // 8, 1 << (bits % 8)]])
+                base = 1 if bits < 8 else 4
+                self.assertEqual(cells[-1], [0, [base + bits // 8, 1 << (bits % 8)]])
                 self.assertEqual(row["scope"], "Function")
                 binding = json.loads((out / f"binding-{row['index']}.json").read_bytes())
                 src, dst = binding["effects"]
@@ -724,12 +729,12 @@ class NativeBatch(unittest.TestCase):
             bad = rows["wrong_sign"]
             self.assertEqual(bad["forwardStatus"], "REFUTED", bad)
             self.assertEqual(bad["witness"][1], [[4294967232], [64]])
-            for name, values in (("padded_zero", [[128], [None]]), ("padded_plain", [[64], [192]])):
+            for name, values in (("padded_zero", [[128], [None]]), ("padded_plain", [[0], [128]])):
                 self.assertEqual(rows[name]["forwardStatus"], "PROVED", rows[name])
                 self.assertEqual(rows[name]["reverse"]["witness"][1], values)
             # A widened byte read can choose a nonzero high bit and poison the assertion.
             self.assertEqual(rows["assert7"]["forwardStatus"], "REFUTED", rows["assert7"])
-            self.assertEqual(rows["assert7"]["witness"][1], [[64], [None]])
+            self.assertEqual(rows["assert7"]["witness"][1], [[0], [None]])
             self.assertEqual(rows["assert30"]["status"], "PROVED", rows["assert30"])
             replay = gmir("replay", "--strict", "--evidence", out, timeout=fx.COMMAND_LIMIT)
             self.assertEqual(replay.returncode, 0, replay.stderr)
@@ -827,14 +832,14 @@ class NativeBatch(unittest.TestCase):
                 self.assertEqual(bad["ends"], {"old": "returns", "new": "undefined"})
                 self.assertEqual(bad["witness"][1][1], [])
                 self.assertIn("theorem targetEnding", (out / bad["claim"]).read_text())
-            self.assertEqual(narrow["reverse"]["witness"][0][1][0], [[0, [4096, [1, 1]]]])
+            self.assertEqual(narrow["reverse"]["witness"][0][1][0], [[0, [4, [1, 1]]]])
             self.assertEqual(rows["more_aligned"]["witness"][0][1][0], [[0, [1, [1, 1]]]])
             self.assertEqual(rows["narrow_aligned"]["witness"][0][1][0], [[0, [4, [4, 1]]]])
             self.assertEqual(rows["more_aligned"]["reverse"]["status"], "PROVED")
             wrong = rows["wrong_mask"]
             self.assertEqual(wrong["forwardStatus"], "REFUTED", wrong)
             self.assertEqual(wrong["ends"], {"old": "returns", "new": "returns"})
-            self.assertEqual(wrong["witness"][1], [[127], [255]])
+            self.assertEqual(wrong["witness"][1], [[0], [128]])
             self.assertEqual(rows["narrow_volatile"]["status"], "UNSUPPORTED")
             introduced = rows["introduced_choice"]
             self.assertEqual(introduced["reverse"]["status"], "PROVED", introduced)
@@ -842,8 +847,8 @@ class NativeBatch(unittest.TestCase):
                 self.assertEqual(bad.get("forwardStatus", bad["status"]), "REFUTED", bad)
                 self.assertEqual(bad["scope"], "Function")
                 self.assertEqual(bad["ends"], {"old": "returns", "new": "returns"})
-                self.assertEqual(bad["witness"][1], [[128], [384]])
-                self.assertIn("def coins", (out / bad["claim"]).read_text())
+                self.assertEqual(bad["witness"][1], [[0], [256]])
+                self.assertRegex((out / bad["claim"]).read_text(), r"follow (witness\.)?coins ")
             for name in ("sign_after_choice", "volatile_sign_after_choice", "both_choices"):
                 row = rows[name]
                 self.assertEqual(row["status"], "PROVED", row)
@@ -852,7 +857,7 @@ class NativeBatch(unittest.TestCase):
                 self.assertIn("ChoicesSim.readResults", (out / row["claim"]).read_text())
             second = rows["second_output"]
             self.assertEqual(second["forwardStatus"], "REFUTED", second)
-            self.assertEqual(second["witness"][1], [[4294967168, 4294967168], [4294967168, 384]])
+            self.assertEqual(second["witness"][1], [[0, 0], [0, 256]])
             alignment = rows["offset_alignment"]
             self.assertEqual(alignment["forwardStatus"], "REFUTED", alignment)
             self.assertEqual(alignment["ends"], {"old": "returns", "new": "undefined"})
@@ -877,7 +882,7 @@ class NativeBatch(unittest.TestCase):
             wrong = rows["volatile_wrong"]
             self.assertEqual(wrong["status"], "REFUTED", wrong)
             self.assertEqual(wrong["ends"], {"old": "returns", "new": "returns"})
-            self.assertEqual(wrong["witness"], [[[4096, [1, [8, 1]]], [128]], [[4294967168], [128]]])
+            self.assertEqual(wrong["witness"], [[[1, [1, [8, 1]]], [128]], [[4294967168], [128]]])
             self.assertEqual(wrong["reverse"]["witness"][1], [[128], [4294967168]])
             for name in ("volatile_read", "volatile_twice", "volatile_aligned"):
                 self.assertEqual(rows[name]["status"], "UNSUPPORTED", rows[name])
@@ -1076,7 +1081,7 @@ class NativeBatch(unittest.TestCase):
                 row = rows[name]
                 self.assertEqual((row["forwardStatus"], row["reverse"]["status"]), ("PROVED", "PROVED"), row)
                 self.assertEqual(row["scope"], "Function")
-            for name, addr, values in (("swap", 4096, [2, 3]), ("top_byte", 4111, [0, 1])):
+            for name, addr, values in (("swap", 4, [0, 1]), ("top_byte", 31, [0, 1])):
                 row = rows[name]
                 self.assertEqual((row["forwardStatus"], row["reverse"]["status"]), ("REFUTED", "REFUTED"), row)
                 self.assertEqual(row["ends"], {"old": "returns", "new": "returns"})
@@ -1132,7 +1137,7 @@ class NativeBatch(unittest.TestCase):
                 row = rows[name]
                 self.assertEqual((row["forwardStatus"], row["reverse"]["status"]), ("PROVED", "PROVED"), row)
                 self.assertEqual(row["scope"], "Function")
-            for name, addr in (("wrong_padding", 4096), ("wrong_high_byte", 4098)):
+            for name, addr in (("wrong_padding", 1), ("wrong_high_byte", 6)):
                 row = rows[name]
                 self.assertEqual((row["forwardStatus"], row["reverse"]["status"]), ("REFUTED", "REFUTED"), row)
                 self.assertEqual(row["ends"], {"old": "returns", "new": "returns"})
@@ -1197,12 +1202,12 @@ class NativeBatch(unittest.TestCase):
                 self.assertEqual(row["reverse"]["status"], "PROVED")
                 self.assertEqual(row["scope"], "Function")
                 self.assertEqual(row["memory"]["spaces"], [space])
-            for name, change in (("address", [1, 0]), ("value", [1, 2]), ("predicate", [0, 1])):
+            for name, addr, change in (("address", 4096, [1, 0]), ("value", 4096, [1, 2]), ("predicate", 4, [1, 0])):
                 row = rows[name]
                 self.assertEqual(row["status"], "REFUTED", row)
                 self.assertEqual(row["ends"], {"old": "returns", "new": "returns"})
-                self.assertIn([[0, 4096], change], row["witness"][1])
-                self.assertIn([[0, 4096], change[::-1]], row["reverse"]["witness"][1])
+                self.assertIn([[0, addr], change], row["witness"][1])
+                self.assertIn([[0, addr], change[::-1]], row["reverse"]["witness"][1])
             self.assertIn([[0, 4100], [0, 1]], rows["address"]["witness"][1])
             for name in ("volatile", "second"):
                 self.assertEqual(rows[name]["status"], "UNSUPPORTED", rows[name])

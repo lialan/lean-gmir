@@ -72,7 +72,7 @@ def check_counterexamples():
     cases = {
         "zero": ("G_CTLZ", "G_CTLZ_ZERO_POISON", 32, [[0], [[32, None]]]),
         "wide": ("G_CTTZ_ZERO_POISON", "G_CTLZ_ZERO_POISON", 5, [[1], [[0, 31]]]),
-        "signs": ("G_CTLS", "G_CTTZ_ZERO_POISON", 5, [[1], [[30, 0]]]),
+        "signs": ("G_CTLS", "G_CTTZ_ZERO_POISON", 5, [[0], [[31, None]]]),
         "permute": ("G_BSWAP", "G_BITREVERSE", 32, [[1], [[1 << 24, 1 << 31]]]),
         "narrow": ("G_CTPOP", "G_CTLZ", 5, None),
     }
@@ -144,11 +144,11 @@ body: |
     assert rows["signed_pair"]["basis"] == "function-theorem"
     high = rows["bad_high"]
     assert high["status"] == "REFUTED" and high["scope"] == "Function", high
-    assert high["witness"] == [[1, 0], [[1, 1], [0, 1]]], high
+    assert high["witness"] == [[0, 0], [[0, 0], [0, 1]]], high
     wrong = rows["wrong_pair"]
     assert wrong["status"] == "REFUTED" and wrong["basis"] == "function-refutation"
     assert wrong["scope"] == "Function"
-    assert wrong["witness"] == [[2**32 - 1, 0], [[2**64 - 1, 2**32 - 1]]]
+    assert wrong["witness"] == [[0, 2**31], [[2**64 - 2**31, 2**31]]]
     for name, (_, _, _, witness) in cases.items():
         row = rows[name]
         if witness is None:

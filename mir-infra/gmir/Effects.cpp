@@ -567,7 +567,7 @@ theorem )"
 // When both sides return defined words, a differing low bit can rule out
 // every choice of high bits in a source extension.
 static void emitSeparateReturns(raw_ostream &S) {
-  S << R"(    simp (disch := decide) only [beforeP, afterP, beforeSites, afterSites, input, regs, entries, coins,
+  S << R"(    simp (disch := decide) only [beforeP, afterP, beforeSites, afterSites, input, regs, coins,
       ChoiceProgram.next, ChoiceProgram.follow, Program.init, List.getElem?_cons_zero,
       Jump.after, Jump.exec, ↓runWith_det, runWith, ChoiceInst.run, Inst.exec, Expr.traps,
       Expr.eval, Pieces.eval, Regs.env, Regs.set_same, Regs.set_other, Nat.reduceBEq,
@@ -578,8 +578,8 @@ static void emitSeparateReturns(raw_ostream &S) {
     all_goals simp +ground -failIfUnchanged [BitVec.setWidth_and]
     all_goals
       intro he
-      have := congrArg (fun x => x.getLsbD 0) he
-      simp at this
+      have := congrArg (fun x => x.getLsbD separatingBit) he
+      simp [separatingBit] at this
 )";
 }
 
@@ -636,18 +636,18 @@ static bool emitFixedProof(raw_ostream &S, const O &Binding, bool Negative) {
   }
   if (Negative) {
     const auto *Wave = Binding.getObject("wave");
-    S << "def entries : List (Nat × Nat × Nat) := [";
+    S << "def entries : List (Nat × Nat) := [";
     unsigned Index = 0;
     for (const auto &Width : array(Binding, "widths")) {
       if (Index)
         S << ",";
-      S << "(" << Width << "," << first + Index << ",0)";
+      S << "(" << Width << "," << first + Index << ")";
       ++Index;
     }
-    // Try a nonzero pick or the first arbitrary bit of a word read
-    // from a VGPR. The source high bits remain symbolic below.
+    // An extension of a word read from a VGPR has arbitrary high bits on both
+    // sides. The entry then has only defined registers.
     const auto &After = array(obj(Streams[1]), "insts");
-    bool ProbeHigh = false;
+    bool FreeHigh = false;
     if (Wave && Binding.getString("fixExtensions") == "paired") {
       std::set<unsigned> Extensions;
       for (const auto &I : After) {
@@ -657,51 +657,15 @@ static bool emitFixedProof(raw_ostream &S, const O &Binding, bool Negative) {
         if (MI[3] == "G_IMPLICIT_DEF" ||
             (MI[3] == "G_AMDGPU_READANYLANE" &&
              Extensions.count(integer(arr(arr(MI[4])[0])[2]))))
-          ProbeHigh = true;
+          FreeHigh = true;
       }
     }
-    if (ProbeHigh || !SourceChoice)
-      S << R"(]
-def coins := [afterSites.map fun i => match i with
-  | .pick .. => 1
-  | .anyext v _ _ _ => 2^v
-  | _ => 0]
-)";
-    if (ProbeHigh) {
-      S << "def regs := entries\n";
-    } else if (SourceChoice) {
-      // Removing a single entry makes that lane poison. The concrete
-      // source trace only selects a candidate. The proof below must rule
-      // out every possible choice of the source extension bits.
-      S << R"(]
-def coins : List (List Nat) := [[]]
-def probes := [0, 1].flatMap fun bit =>
-  let rs := entries.map fun (w, r, _) => (w, r, bit)
-  (List.range rs.length).map rs.eraseIdx
-def regs : List (Nat × Nat × Nat) := by_elab
-  return Lean.toExpr ((probes.findSome? fun xs =>
-  let z := entryRegs xs
-  match beforeP.next [] (Program.init z), afterP.follow coins (Program.init z) with
-  | .done a, .done b => if a.refinesB b then none else some xs
-  | _, _ => none).getD entries)
-)";
-    } else {
-      // Equal inputs can hide a swapped operand. Try zero first, then set
-      // one register at a time. Recheck the chosen execution in the kernel.
-      S << R"(def probes := entries :: entries.map fun (_, r, _) =>
-    entries.map fun (w, i, _) => (w, i, if i = r then 1 else 0)
-def regs := (probes)";
-      // Zero and one can agree for distinct unsigned bounds.
-      if (Freeze)
-        S << " ++ [entries.map fun ((w, r, _) : Nat × Nat × Nat) => "
-             "(w, r, (2 : Nat)^w - 1)]";
-      // A missed freeze is visible only when a sibling lane is poison.
-      if (Binding.get("freezeMasks"))
-        S << " ++ (List.range entries.length).map entries.eraseIdx";
-      S << R"().find? (fun xs =>
-      beforeP.refutes afterP (entryRegs xs) 1 coins) |>.getD entries
-)";
-    }
+    // The query keeps each choice of the source free. A missed freeze is
+    // visible only when a sibling lane is poison.
+    bool Poison =
+        !FreeHigh && (SourceChoice || Binding.get("freezeMasks") != nullptr);
+    S << "]\nrun_cmd GMIR.Separate.solveChoice beforeP afterP entries "
+      << (Poison ? "true" : "false") << "\n";
     S << R"(def input := entryRegs regs
 theorem returnsNormally : (match afterP.follow coins (Program.init input) with
     | .done _ => true | _ => false) = true := by decide +kernel
@@ -717,7 +681,7 @@ theorem returnsNormally : (match afterP.follow coins (Program.init input) with
     (A:=fun z => z = input) (z:=input) (coins:=coins) rfl ?_ ?_
   · intro ns
 )";
-      if (ProbeHigh)
+      if (FreeHigh)
         emitSeparateReturns(S);
       else
         S << "    exact Bool.false_ne_true\n";
@@ -944,6 +908,24 @@ theorem allows : mid.Refines contract beforeP :=
 )";
 }
 
+// Define the witness by a query over the complete programs. `Normal` excludes
+// undefined behavior of the new side.
+static void emitMemoryQuery(raw_ostream &S, const O &Binding, StringRef Source,
+                            bool Normal) {
+  const auto *X = Binding.getObject("workitemX");
+  S << "run_cmd GMIR.Separate.solveMemory contract " << Source << " afterP [";
+  for (auto [I, W] : llvm::enumerate(array(Binding, "widths"))) {
+    S << (I ? "," : "") << "⟨" << W << "," << first + I << ",";
+    // The launch limits the packed work-item field.
+    if (X && I == num(*X, "input"))
+      S << "some " << num(*X, "max");
+    else
+      S << "none";
+    S << "⟩";
+  }
+  S << "] " << (Normal ? "true" : "false") << "\n";
+}
+
 static void emitObserved(raw_ostream &S) {
   S << R"(def observed (p : MemoryProgram) : List (Option Nat) :=
   match p.follow witness.coins (MemoryProgram.init (witness.entry contract)) with
@@ -954,14 +936,14 @@ static void emitObserved(raw_ostream &S) {
 )";
 }
 
-static void emitProbes(raw_ostream &S) {
+static void emitFinalBytes(raw_ostream &S) {
   S << R"(def byteAt (p : MemoryProgram) (k : Nat × Nat) : Option Nat :=
   match p.follow witness.coins (MemoryProgram.init (witness.entry contract)) with
   | .done o => match o.mem.bytes k.1 k.2 with
     | .val b => some b.toNat
     | .poison => none
   | _ => none
-def probed := witness.probes.map fun k => (k, byteAt beforeP k, byteAt afterP k)
+def finalBytes := witness.probes.map fun k => (k, byteAt beforeP k, byteAt afterP k)
 )";
 }
 
@@ -1041,20 +1023,15 @@ static bool emitReadProof(raw_ostream &S, const O &Binding, bool Negative) {
         return false;
     }
   }
-  unsigned Address = 4096;
-  bool Trap = Added;
-  if (Separate && !Mixed && !Removed && !Added) {
+  if (Separate && !Negative && !Mixed && !Removed && !Added) {
     const auto &From = arr(array(Old, "loads")[0]);
     const auto &To = arr(array(obj(Streams[1]), "loads")[0]);
     unsigned Align, NewAlign;
     if (From[5].getAsString()->getAsInteger(10, Align) ||
         To[5].getAsString()->getAsInteger(10, NewAlign))
       return false;
-    // Grant only the source bytes. For a stronger alignment, choose an
-    // address that satisfies exactly the source alignment.
-    Address = NewAlign > Align ? Align : std::max(Address, Align);
-    Trap = NewAlign > Align || integer(To[3]) > integer(From[3]);
-    if (Trap && !Negative)
+    // A stronger alignment or a wider access can fault on the new side only.
+    if (NewAlign > Align || integer(To[3]) > integer(From[3]))
       return false;
   }
   emitObservations(S, Old);
@@ -1171,24 +1148,6 @@ theorem allows : mid.Refines contract beforeP :=
   } else if (Through) {
     emitFixedReadSource(S, Old);
   }
-  if (Negative && TargetChoice && !Added) {
-    // The sequential machine consumes a coin for each hoisted read too.
-    if (Repeated)
-      S << "def coins (offset : Nat) := [List.replicate " << (Split ? 2 : 1)
-        << " 0 ++ (afterSites.map fun i => match i with\n"
-        << "  | .anyext v _ _ r => if r = afterRead.reg then 2^(v + offset) "
-           "else 0\n"
-        << "  | _ => 0)]\n";
-    else
-      S << (Volatile
-                ? "def coins := ["
-                : "def coins (offset : Nat) := [reads.map (fun _ => 0) ++ ")
-        << "(afterSites.map fun i => match i with\n"
-        << "  | .anyext v _ _ _ => 2^" << (Volatile ? "v" : "(v + offset)")
-        << R"(
-  | _ => 0)]
-)";
-  }
   if (Removed && !Negative) {
     emitBodySimulation(S, Binding, Kill);
     S << R"(def hidden := 2^beforeRead.reg
@@ -1226,9 +1185,17 @@ theorem programVerified : beforeP.Refines contract afterP :=
     return true;
   }
   if (Volatile && Negative) {
-    S << R"(def input := entryRegs [(64, beforeRead.addr, 4096)]
-def response (_ : Nat) : Value beforeRead.width :=
-  .val (BitVec.ofNat _ (2^(beforeRead.width - 1)))
+    // The request is legal at each nonzero multiple of its alignment. The
+    // query gives the reply of each lane and the choices of the new side.
+    S << R"(def input := entryRegs [(64, beforeRead.addr, beforeRead.align)]
+def replies := (List.range beforeRead.lanes).map fun k => (beforeRead.width, beforeRead.dst + k)
+)" << "run_cmd GMIR.Separate."
+      << (TargetChoice ? "solveChoice beforeP afterP" : "solveProgram beforeP afterP")
+      << " replies false" << (TargetChoice ? "" : " none") << "\n";
+    S << "def reply := " << (TargetChoice ? "regs.map (·.2.2)" : "inputs")
+      << R"(
+def response (k : Nat) : Value beforeRead.width :=
+  .val (BitVec.ofNat _ (reply[k]?.getD 0))
 def resumed := beforeRead.resume input response
 )";
     if (TargetChoice) {
@@ -1245,8 +1212,7 @@ def observed (p : ChoiceProgram) (cs : List (List Nat)) : List (Option Nat) :=
     | .val bits => some bits.toNat
     | .poison => none
   | _ => []
-#eval IO.println ("WITNESS " ++ (GMIR.witnessJson ((beforeRead.request input,
-  (List.range beforeRead.lanes).map fun _ => 2^(beforeRead.width - 1), coins),
+#eval IO.println ("WITNESS " ++ (GMIR.witnessJson ((beforeRead.request input, reply, coins),
   (observed beforeP [[]], observed afterP coins))).compress)
 )";
       return true;
@@ -1265,82 +1231,18 @@ def observed (p : Program) : List (Option Nat) :=
     | .val bits => some bits.toNat
     | .poison => none
   | _ => []
-#eval IO.println ("WITNESS " ++ (GMIR.witnessJson ((beforeRead.request input,
-  (List.range beforeRead.lanes).map fun _ => 2^(beforeRead.width - 1)),
+#eval IO.println ("WITNESS " ++ (GMIR.witnessJson ((beforeRead.request input, reply),
   (observed beforeP, observed afterP))).compress)
 )";
     return true;
   }
   if (Negative) {
-    if (!Separate || Mixed)
-      S << "def readStores := (" << field(object(Binding, "memory"), "spaces")
-        << " : List Nat).map (fun n => (Place.space n).store) |>.eraseDups\n";
-    bool TryCoins = TargetChoice && !Added;
-    S << (TryCoins ? "def candidate (offset : Nat)" : "def witness")
-      << " : MemoryWitness := ⟨[";
-    unsigned I = 0;
-    for (auto &W : Widths) {
-      if (I)
-        S << ",";
-      unsigned Value = Address;
-      // Vary the payload if only the stored value differs. Keep common
-      // payloads unchanged so that pointers can still alias them.
-      if (Mixed &&
-          array(Old, "store")[2] != array(obj(Streams[1]), "store")[2] &&
-          integer(array(Old, "store")[2]) == first + I)
-        ++Value;
-      S << "(" << W << "," << first + I << "," << Value << ")";
-      ++I;
-    }
-    if (Added) {
-      // No permission is needed by the source. The target must fault.
-      S << "],[],[]";
-    } else if (Mixed) {
-      // Alias all entry pointers and initialize every byte. A new read
-      // after a store can then observe the write, even for distinct vregs.
-      S << "],readStores.map (fun k => (k,4096,8,2)),"
-           "readStores.flatMap (fun k => (List.range 8).map (fun i => "
-           "(k,4096+i,255)))";
-    } else if (Separate) {
-      S << "],[(beforeRead.place.store," << Address << ",beforeRead.size,1)],"
-        << "(List.range beforeRead.size).map (fun i => (beforeRead.place.store,"
-        << Address << "+i,255))";
-    } else if (OldBits || NewBits) {
-      unsigned Bit = OldBits ? OldBits - 1 : NewBits;
-      unsigned Bytes = integer(arr(array(Old, "loads")[0])[3]) / 8;
-      S << "],readStores.map (fun k => (k,4096," << Bytes << ",1)),"
-        << "readStores.flatMap (fun k => (List.range " << Bytes
-        << ").map (fun i => (k,4096+i,if i = " << Bit / 8 << " then "
-        << (1u << (Bit % 8)) << " else 0)))";
-    } else {
-      // Seed the sign bit of each shared load, including wide accesses.
-      // The kernel checks the resulting bytes against both full programs.
-      unsigned Bytes = 2;
-      for (const auto &Load : array(Old, "loads"))
-        Bytes = std::max(Bytes, unsigned(divideCeil(integer(arr(Load)[3]), 8)));
-      S << "],readStores.map (fun k => (k,4096,256,1)),"
-           "readStores.flatMap (fun k => [(k,4096,128)";
-      for (unsigned J = 1; J < Bytes; ++J)
-        S << ",(k," << 4096 + J << ",255)";
-      S << "])";
-    }
-    S << ",1," << (TryCoins ? "coins offset" : "[[]]") << ",";
-    if (Mixed)
-      S << "readStores.flatMap (fun k => (List.range 8).map (fun i => "
-           "(k,4096+i)))";
-    else
-      S << "[]";
-    S << "⟩\n";
-    if (TryCoins && Repeated)
-      S << "def witness := candidate 0\n";
-    else if (TryCoins)
-      S << R"(def witness : MemoryWitness :=
-  candidate (((List.range 64).find? fun k =>
-    MemoryProgram.refutes contract beforeP afterP (candidate k)).getD 0)
-)";
+    // Solve for the registers, the permissions and the bytes of the entry with
+    // the choices of the new side. A shared read cannot fault on one side only.
+    emitMemoryQuery(S, Binding, Through ? "mid" : "beforeP", !Separate);
     S << "theorem " << (Separate ? "targetEnding" : "returnsNormally")
       << " : MemoryProgram.traps contract afterP witness = "
-      << (Trap ? "true" : "false") << R"( := by decide +kernel
+      << (Separate ? "targetTraps" : "false") << R"( := by decide +kernel
 theorem programVerified : ¬beforeP.Refines contract afterP :=
   )" << (Through ? "MemoryProgram.not_refines_through allows (" : "")
       << "MemoryProgram.not_refines_of_refutes (w:=witness) (by decide +kernel)"
@@ -1348,10 +1250,10 @@ theorem programVerified : ¬beforeP.Refines contract afterP :=
 )";
     emitObserved(S);
     if (Mixed)
-      emitProbes(S);
+      emitFinalBytes(S);
     S << R"(#eval IO.println ("WITNESS " ++ (GMIR.witnessJson ((witness.regs, witness.rows, witness.cells)"
-      << (Mixed      ? ", probed"
-          : TryCoins ? ", witness.coins"
+      << (Mixed      ? ", finalBytes"
+          : TargetChoice ? ", witness.coins"
                      : "")
       << R"(),
   (observed beforeP, observed afterP))).compress)
@@ -1637,67 +1539,25 @@ static void emitStorePrograms(raw_ostream &S, const O &B) {
   }
 }
 static void emitStoreWitness(raw_ostream &S, const O &Binding) {
-  // Flat pointers assembled from two input words need a zero high half.
-  const auto &Space = array(object(Binding, "memory"), "spaces")[0];
-  bool Flat =
-      Space == 0 &&
-      obj(array(Binding, "effects")[0]).getString("terminal") != "RET_ReallyLR";
-  unsigned Storage = Space == 3 || Space == 5 ? integer(Space) : 0;
   bool Reads = obj(array(Binding, "effects")[0]).get("loads");
-  S << "def contract : MemoryContract := ⟨[]⟩\ndef witness : MemoryWitness := "
-       "⟨[";
-  unsigned Slot = 0;
-  for (auto &W : array(Binding, "widths")) {
-    if (Slot)
-      S << ",";
-    unsigned Value = integer(W) == 64 ? 4096 : Slot + 1;
-    if (Reads) {
-      // Try distinct word-aligned pointers. The kernel checks permissions,
-      // both normal exits and the difference in the resulting memory.
-      Value =
-          integer(W) == 64 ? 4096 + Slot * 4 : (Slot % 2 ? 0 : 4096 + Slot * 2);
-    } else if (Flat) {
-      Value = Slot ? 0 : 4096;
-    } else if (Storage && integer(W) == 32) {
-      Value = 4096 + Slot * 4;
-    }
-    // Use the high end of the packed field to exercise its top bit.
-    if (const auto *X = Binding.getObject("workitemX"))
-      if (Slot == num(*X, "input"))
-        Value = num(*X, "max");
-    S << "(" << W << "," << first + Slot << "," << Value << ")";
-    ++Slot;
-  }
-  unsigned Bytes = 8;
-  if (str(Binding, "exit") == "memory") {
-    auto &Code = array(obj(array(Binding, "effects")[0]), "insts");
-    Bytes = std::max<unsigned>(Bytes, integer(arr(Code.back())[1]) / 8);
-  }
-  S << "],[(" << Storage << ",4096," << Bytes << ",2)],"
-    << (Reads ? "[(0,4096,128),(0,4100,128)]" : "[]") << ",1,";
   bool TargetChoice = hasAnyExt(obj(array(Binding, "effects")[1]));
-  if (TargetChoice)
-    S << "[reads.map (fun _ => 0) ++ afterSites.map (fun i => match i with "
-         "| .anyext v .. => 2^v | _ => 0)]";
-  else
-    S << "[[]]";
-  S << ",(List.range " << Bytes << ").map (fun i => (" << Storage
-    << R"(,4096+i))⟩
-theorem returnsNormally : MemoryProgram.traps contract afterP witness = false := by decide +kernel
+  S << "def contract : MemoryContract := ⟨[]⟩\n";
+  emitMemoryQuery(S, Binding, "beforeP", true);
+  S << R"(theorem returnsNormally : MemoryProgram.traps contract afterP witness = false := by decide +kernel
 theorem programVerified : ¬beforeP.Refines contract afterP :=
   MemoryProgram.not_refines_of_refutes (w:=witness) (by decide +kernel)
 )";
-  emitProbes(S);
+  emitFinalBytes(S);
   if (Binding.getString("storeFormat") == "OrderedStores/v2") {
     emitObserved(S);
-    S << R"(#eval IO.println ("WITNESS " ++ (GMIR.witnessJson ((witness.regs, probed),
+    S << R"(#eval IO.println ("WITNESS " ++ (GMIR.witnessJson ((witness.regs, finalBytes),
   (observed beforeP, observed afterP))).compress)
 )";
     return;
   }
   S << R"(#eval IO.println ("WITNESS " ++ (GMIR.witnessJson ()"
     << (Reads ? "(witness.regs, witness.rows, witness.cells)" : "witness.regs")
-    << (TargetChoice ? ", witness.coins" : "") << R"(, probed)).compress)
+    << (TargetChoice ? ", witness.coins" : "") << R"(, finalBytes)).compress)
 )";
 }
 V effectBinding(bool choice, A &streams, const A &inputs, const A &widths,
@@ -1837,7 +1697,8 @@ V effectBinding(bool choice, A &streams, const A &inputs, const A &widths,
   b["effects"] = std::move(streams);
   return b;
 }
-std::string effectSource(const O &b, bool negative, const A *Inputs) {
+std::string effectSource(const O &b, bool negative, const A *Inputs,
+                         const A *Choices) {
   bool memory = str(b, "kind") == "Memory";
   bool Context = b.getArray("commonPrefix");
   bool Ordered = b.getString("storeFormat") == "OrderedStores/v1" ||
@@ -1876,7 +1737,7 @@ std::string effectSource(const O &b, bool negative, const A *Inputs) {
       if (!emitFPControl(s, b, negative))
         return {};
     } else {
-      emitCanonicalization(s, b, negative, Inputs);
+      emitCanonicalization(s, b, negative, Inputs, Choices);
     }
   } else if (Context) {
     emitStoreContext(s, b);

@@ -152,7 +152,11 @@ set_option maxHeartbeats 3000000
     emitProgram(s, "beforeP", obj(Programs[0]));
     emitProgram(s, "afterP", obj(Programs[1]));
   }
-  s << "def entry (xs : List Nat) : Regs := entryRegs [";
+  s << "def reads : List (Nat × Nat) := [";
+  interleaveComma(Reads, s, [&](auto R) {
+    s << "(" << R.first << "," << R.second << ")";
+  });
+  s << "]\ndef entry (xs : List Nat) : Regs := entryRegs [";
   unsigned k = 0;
   for (auto [w, i] : Reads) {
     if (k)
@@ -160,71 +164,26 @@ set_option maxHeartbeats 3000000
     s << "(" << w << "," << i << ",(xs[" << k << "]?.getD 0))";
     ++k;
   }
-  s << "]\ndef arity := " << k << "\n";
-  s << R"(def candidates : List (List Nat) :=
-  [(List.range arity).map (· + 1)] ++
-  )";
-  // Vary a short trip count independently of an accumulator operand.
-  // Equal inputs and one-hot seeds miss overflow after repeated additions.
-  if (Binding.getArray("blocks") && Reads.size() == 2)
-    s << R"(([2,3].flatMap fun count =>
-    [2147483647,2147483648,4294967295].flatMap fun value =>
-      [[count,value],[value,count]]) ++
-  )";
-  constexpr StringLiteral Seeds =
-      "[1,0,2,3,15,16,255,256,65535,2147483647,2147483648,4294967295]";
-  if (Total && !Binding.getArray("blocks"))
-    s << "(" << Seeds << " ++ (List.range 32).map (fun i => 2^i))";
-  else
-    s << Seeds;
-  s << R"(.flatMap fun n =>
-    (List.range (arity+1)).map fun i =>
-      (List.range arity).map fun j => if i == j || i == arity then n else 0
-)";
-  StringRef Predicate = Total ? "refutesTotal" : "refutes";
+  s << "]\n";
+  StringRef TotalFlag = Total ? "true" : "false";
   if (Cycles) {
     const auto &Blocks = array(Binding, "blocks");
     emitControlSlice(s, Blocks, true);
     emitControlSlice(s, Blocks, false);
-    // Materialize a concrete lead and period before kernel reduction. Search
-    // failure or an exhausted trace cannot certify divergence.
-    s << R"(abbrev TraceEnd := Nat × Nat
-def evidence (keep : List (Nat × Nat)) (e : TraceEnd) : Ending :=
+    // The query gives the entry with the lead and the period of each cycle.
+    // The kernel checks the cycles on both complete programs.
+    s << "run_cmd GMIR.Separate.solveProgram beforeP afterP reads " << TotalFlag
+      << " (some (beforeKeep, afterKeep))\n"
+      << R"(def evidence (keep : List (Nat × Nat)) (e : Nat × Nat) : Ending :=
   if e.2 == 0 then .stop 32 else .cycle e.1 e.2 keep
-def detect (p : Program) (z : Regs) (keep : List (Nat × Nat)) : Option TraceEnd := Id.run do
-  let mut seen : List (Nat × Config) := []
-  let mut c := Program.init z
-  for i in [:32] do
-    for (lead, d) in seen do
-      if c.pc == d.pc && keep.all (fun (w,r) => (c.regs w r).same (d.regs w r)) &&
-         p.cycles keep (i-lead) d then
-        return some (lead, i-lead)
-    seen := (i,c) :: seen
-    match p.step c with
-    | .next d => c := d
-    | _ => return some (0,0)
-  return none
-def search (xs : List Nat) : Option (List Nat × TraceEnd × TraceEnd) := do
-  let z := entry xs
-  let a ← detect beforeP z beforeKeep
-  let b ← detect afterP z afterKeep
-  guard (a.2 != 0 || b.2 != 0)
-  guard (beforeP.)"
-      << Predicate
-      << R"( afterP z (evidence beforeKeep a) (evidence afterKeep b))
-  return (xs,a,b)
-def found : List Nat × TraceEnd × TraceEnd := by_elab
-  let some x := candidates.findSome? search | throwError "no witness"
-  return Lean.toExpr x
-def inputs := found.1
-def oldEnd := evidence beforeKeep found.2.1
-def newEnd := evidence afterKeep found.2.2
+def oldEnd := evidence beforeKeep oldTrace
+def newEnd := evidence afterKeep newTrace
 )";
     if (!Total)
       s << R"(theorem programVerified : ¬beforeP.Refines afterP :=
   Program.not_refines_of_refutes (z:=entry inputs) (eo:=oldEnd) (en:=newEnd) (by decide +kernel)
 )";
-    s << R"(#eval IO.println ("CYCLE " ++ (Lean.toJson found.2).compress)
+    s << R"(#eval IO.println ("CYCLE " ++ (Lean.toJson (oldTrace, newTrace)).compress)
 def describe (p : Program) (e : Ending) : String × List (Option Nat) :=
   match p.fate (entry inputs) e with
   | some (.returns o) => ("returns", o.values.map fun x =>
@@ -240,17 +199,9 @@ def right := describe afterP newEnd
 #eval IO.println ("WITNESS " ++ (GMIR.witnessJson (inputs, (left.2, right.2))).compress)
 )";
   } else {
-    s << R"(def ending := Ending.stop 32
-def bad (xs : List Nat) := beforeP.)"
-      << Predicate << R"( afterP (entry xs) ending ending
-)";
-    if (Total || Binding.getArray("blocks"))
-      s << R"(def inputs : List Nat := by_elab
-  let some x := candidates.find? bad | throwError "no witness"
-  return Lean.toExpr x
-)";
-    else
-      s << "def inputs := (candidates.find? bad).getD []\n";
+    s << "def ending := Ending.stop 32\nrun_cmd GMIR.Separate.solveProgram "
+         "beforeP afterP reads "
+      << TotalFlag << " none\n";
     if (!Total)
       s << R"(theorem programVerified : ¬beforeP.Refines afterP :=
   Program.not_refines_of_refutes (z:=entry inputs) (eo:=ending) (en:=ending) (by decide +kernel)

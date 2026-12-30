@@ -30,7 +30,7 @@ def check_pass():
             assert "theorem numberChoice0" in claim and "``numberChoice0" in claim
         if name.startswith("test_max_min_maybe_NaN_input"):
             assert row["status"] == "REFUTED"
-            assert row["witness"] == [[0x7fffffff], [[0x40800000, 0x40000000]]]
+            assert row["witness"] == [[0x7f800001], [[0x40800000, 0x40000000]]]
             if name.endswith("false"):
                 assert "(n : Nat)" in claim and "extremeRun_one" in claim
         else:

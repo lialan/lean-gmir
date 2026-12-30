@@ -100,7 +100,10 @@ if sys.argv[1] == "prove":
         if name == "wrong_extension":
             assert old[2] == [1] and new[2] == [0xffffffff]
         assert old != new
-        assert inputs[0][1][1] == (0x8000 if name == "wrong_predicate" else 0x7f800001), inputs
+        # The least inputs that separate the sides. Only a NaN separates the last three.
+        values = [x[1][1] for x in inputs]
+        assert values == {"wrong_predicate": [0, 1], "wrong_extension": [0x7f800001]}.get(
+            name, [0, 0x7f800001]), inputs
     changes = {"space": "volatile load (s32), addrspace 1", "alignment": "volatile load (s32), align 1",
                "nonvolatile": "load (s32)"}
     for side, path in enumerate(("load-before.mir", "load-after.mir")):

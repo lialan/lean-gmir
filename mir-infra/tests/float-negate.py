@@ -24,18 +24,17 @@ def verify(directory, *args):
 def check_pass():
     runs = verify("negate", "pass", source)
     assert len(runs) == 2
-    one, minus = 0x3f800000, 0xbf800000
     for index, run in enumerate(runs):
         rows = run["functions"]
         assert len(rows) == 27
-        for name, values in (("test_fadd", [one, minus]), ("test_fsub", [one, one]),
-                             ("test_fma", [one, one, minus])):
+        for name, values in (("test_fadd", [1, 0x80000001]), ("test_fsub", [1, 1]),
+                             ("test_fma", [0x03400000, 0xb2000000, 3])):
             row = rows[name]
             assert row["pairCheck"] == "pass" and row["direction"] == "new_refines_old"
             assert row["status"] == "REFUTED" and row["scope"] == "Function", row
             assert row["theorem"] == "programVerified" and row["environment"] == "ieee-preserve"
             claim = Path("negate", f"run-{index}", row["claim"]).read_text()
-            assert "def regs := entries" in claim and "find?" not in claim
+            assert "def regs : List (Nat × Nat × Nat) := [(" in claim and "find?" not in claim
             inputs, (old, new) = row["witness"]
             assert [x[1][1] for x in inputs] == values
             assert old == ["returns", "fallthrough", [1 << 31]] and new == ["returns", "fallthrough", [0]]

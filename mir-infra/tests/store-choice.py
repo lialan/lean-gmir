@@ -59,7 +59,7 @@ if sys.argv[1] == "prove":
     assert all(row["scope"] == "Function" for row in rows.values())
     coins, probes = rows["exposed"]["witness"][1]
     assert coins == [[0, 0, 0, 65536]]
-    assert [[0, 4098], [0, 1]] in probes
+    assert [[0, 6], [0, 1]] in probes
     claim = Path("store-choice", rows["narrow"]["claim"]).read_text()
     assert "ChoiceValid.of_coins" in claim and "MemorySim.store" in claim
 else:

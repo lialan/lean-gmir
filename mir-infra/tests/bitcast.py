@@ -75,7 +75,7 @@ body: |
     assert run.returncode == 4, run.stdout
     row = json.loads(run.stdout)["runs"][0]["functions"]["swap_pointer"]
     assert row["scope"] == "Function" and row["status"] == "REFUTED"
-    assert row["witness"] == [[1, 0], [[1, 0]]]
+    assert row["witness"] == [[0, 1], [[0, 1]]]
 else:
     replay = json.loads(subprocess.check_output(
         [gm, "replay", "--strict", "--evidence", "pointer-diff"]))

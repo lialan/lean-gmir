@@ -148,6 +148,7 @@ void emitConditions(raw_ostream &OS, const O &Binding, bool Refute,
                     const A *Inputs);
 V bindSelected(const O &Old, const O &New, bool Cross, O &Location);
 std::string selectedSource(const O &Binding, bool Refute, const A *Inputs);
+std::string laneQuery(const A &Pairs);
 std::string leanSource(const O &Binding, bool Refute,
                        const A *Witness = nullptr);
 } // namespace mir

@@ -58,7 +58,7 @@ def check_pairs():
         old, new = rows[f"f{op}imum_zeros_plus_minus_wrong"]["witness"][1]
         assert [old[2][0], new[2][0]] == ([1 << 31, 0] if op == "min" else [0, 1 << 31])
     inputs, (old, new) = rows["clamp_exchanged"]["witness"]
-    assert [x[1][1] for x in inputs] == [0, 1, 0] and old[2] == [0] and new[2] == [1]
+    assert [x[1][1] for x in inputs] == [0, 0, 0x80000001] and old[2] == [0x80000001] and new[2] == [0]
 
 
 def check_pass(op):

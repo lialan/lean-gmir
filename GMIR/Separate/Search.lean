@@ -1,0 +1,333 @@
+import GMIR.Separate.Path
+import GMIR.Quote
+import GMIR.Refute
+
+/-!
+The queries of the generated refutations. Each one states the inequality of the
+two complete sides over the entry state, takes the least model and returns the
+entry state and the choices of the new side. A generated file must prove its
+claim for this state with the original definitions, in the kernel.
+
+`none` of the queries has a verdict. An unsatisfiable query, an exhausted
+conflict budget and an operation without a circuit all give an error, and the
+claim stays open.
+-/
+
+namespace GMIR.Separate
+open Lean Bit
+
+def missing {α : Type} (why := "no separating entry") : IO α := throw (IO.userError why)
+
+/-- Build the query, solve it and read the model. `keys` orders the least model. -/
+def answer {α : Type} (build : S (Lit × Array (Array Lit) × (Model → α))) : IO α := do
+  match build {} {} with
+  | .error why => missing why
+  | .ok (((goal, keys, read), _), s) =>
+    if goal == -1 then missing
+    let keys := keys.map (·.filter fun l => l.natAbs > 1)
+    let some model ← (problem s).leastModel #[goal] keys | missing
+    return read model
+
+def literals (x : Word) : Array Lit := x.map (·.v)
+
+/-- An entry register. The contract can give its greatest value. -/
+structure Entry where
+  w : Nat
+  reg : Nat
+  most : Option Nat := none
+
+structure Inputs where
+  file : File
+  absent : Array Lit
+  words : Array (Entry × Lit × Word)
+
+/-- Unknown registers. With `poison`, the query can leave a register undefined. -/
+def inputs (entries : List Entry) (poison : Bool) : M Inputs := do
+  let mut out : Inputs := ⟨{}, #[], #[]⟩
+  for e in entries do
+    let x ← variables e.w
+    if let some n := e.most then clause #[(← below x (n + 1)).v]
+    let gone ← if poison then fresh else pure (-1)
+    out := ⟨out.file.insertIfNew (e.w, e.reg) ⟨of (-gone), x⟩, out.absent.push gone, out.words.push (e, gone, x)⟩
+  return out
+
+def Inputs.keys (i : Inputs) : Array (Array Lit) :=
+  #[i.absent] ++ i.words.map fun (_, _, x) => literals x
+
+/-- The defined registers. A register that the list does not have is poison. -/
+def Inputs.regs (i : Inputs) (m : Model) : List (Nat × Nat × Nat) :=
+  (i.words.filter fun (_, gone, _) => !m.lit gone).toList.map fun (e, _, x) => (e.w, e.reg, m.word x)
+
+/-! ## Rewrites -/
+
+/-- The operands that must be numbers before a mismatch of an output counts. -/
+structure Numbers where
+  subject : Rule
+  finite : List Nat
+  groups : List (List Nat)
+
+/-- The value and the index of each poison input. The proof of a source choice
+    has the premise that each input in `quiet` is a quiet NaN. With `lanes`, output
+    0 must differ at the index of output 1, and the index must be below `lanes`. -/
+def rewrite (r : Rule) (poison : Bool) (numbers : Option Numbers := none) (quiet : List Nat := [])
+    (lanes : Option Nat := none) :
+    IO (List Nat × List Nat) := answer do
+  let i ← inputs (r.inputs.zipIdx.map fun (w, k) => { w, reg := k }) poison
+  for k in quiet do
+    let some (e, gone, x) := i.words[k]? | throw "input index"
+    let f ← ieeeFormat e.w
+    clause #[-gone]
+    clause #[(← isNaN f x).v]
+    clause #[(quietBit f x).v]
+  let value : Reader := i.file.read
+  let word (w k : Nat) : M Word := return (← value w k).x
+  let guard ← guardHolds value word r.guard
+  let mut bad := -1
+  for (o, k) in r.outputs.zipIdx.take (if lanes.isSome then 1 else r.outputs.length) do
+    let d ← compareValue (← expr value o.src) (← expr value o.dst) {}
+    let mut here := d.bad
+    if let some n := numbers then
+      let some group := n.groups[k]? | throw "operand groups"
+      for j in group do
+        let some o := n.subject.outputs[j]? | throw "operand index"
+        let v ← expr value o.src
+        let f ← ieeeFormat o.width
+        let nan ← isNaN f v.x
+        let inf ← isInf f v.x
+        let special := if n.finite.contains j then #[nan, inf] else #[nan]
+        here ← andL here (← Bit.or v.ok.not (← anyB special).not).v
+    bad ← orL bad here
+  if let some n := lanes then
+    let some o := r.outputs[1]? | throw "insert index"
+    let a ← expr value o.src
+    let b ← expr value o.dst
+    bad ← allL #[bad, ← a.ok.must, ← b.ok.must, ← (← equal a.x b.x).must, ← (← below a.x n).must]
+  return (← andL guard.v bad, i.keys, fun m =>
+    (i.words.toList.map fun (_, _, x) => m.word x,
+     (List.range i.absent.size).filter fun k => m.lit i.absent[k]!))
+
+/-! ## Choices, floating-point sites and memory -/
+
+abbrev Registers := List (Nat × Nat × Nat)
+abbrev Coins := List (List Nat)
+
+/-- One row for each step, and one number for each instruction. A row ends with its last nonzero number. -/
+def coinsOf (s : Shared) (rows count : Nat) (m : Model) : Coins :=
+  (List.range rows).map fun t =>
+    let row := (List.range count).map fun i => s.coins.fold (init := 0) fun n (r, j, k) l =>
+      if r == t && i == j && m.lit l then n + 2 ^ k else n
+    (row.reverse.dropWhile (· == 0)).reverse
+
+def coinKeys (s : Shared) : Array (Array Lit) := Id.run do
+  let before (a b : Nat × Nat × Nat) : Bool :=
+    a.1 < b.1 || a.1 == b.1 && (a.2.1 < b.2.1 || a.2.1 == b.2.1 && a.2.2 < b.2.2)
+  let mut out : Array ((Nat × Nat) × Array Lit) := #[]
+  for ((r, i, _), l) in s.coins.toArray.qsort fun a b => before a.1 b.1 do
+    if out.back?.any (·.1 == (r, i)) then out := out.modify (out.size - 1) fun (k, ls) => (k, ls.push l)
+    else out := out.push ((r, i), #[l])
+  return out.map (·.2)
+
+def longest (blocks : List Straight) : Nat := (blocks.map (·.items.length)).foldl max 0
+
+/-- The bits of the outputs that differ for each choice of the old side. The
+    first literal is for an output that only the new side leaves undefined. -/
+def plainBits (old new : Path) : S (Lit × Array (Array Lit)) := do
+  let (some (.ret _ xs), some (.ret _ ys)) := (old.ended, new.ended) | return (-1, #[])
+  let mut gone := -1
+  let mut out := #[]
+  for ((w, r), (w', r')) in xs.zip ys do
+    let a ← old.regs.read w r
+    let b ← new.regs.read w' r'
+    let shown ← a.ok.must
+    gone ← orL gone (← andL shown (← b.ok.not.must))
+    let both ← andL shown (← b.ok.must)
+    out := out.push (← (a.x.zip b.x).mapM fun (x, y) => do
+      allL #[both, x.k, y.k, ← xorL x.v y.v])
+  return (gone, out)
+
+/-- With `plain`, one output must differ for each choice of the old side. The
+    last number is a position of a bit that differs. -/
+def flows (old new : List Straight) (entries : List Entry) (poison : Bool) (fuel : Nat)
+    (plain := false) : IO (Registers × Coins × Nat) := answer do
+  let i ← inputs entries poison
+  let after ← walkPaths true new i.file fuel
+  let before ← walkPaths false old i.file fuel
+  let mut goal ← separated before after
+  let mut places : Array (Array Lit) := #[]
+  if plain then
+    let (#[p], #[q]) := (before, after) | throw "paths"
+    let (gone, here) ← plainBits p q
+    goal ← andL goal (← orL gone (← anyL here.flatten))
+    places := here
+  let s ← get
+  let found := places
+  return (goal, i.keys ++ coinKeys s, fun m =>
+    (i.regs m, coinsOf s fuel (longest new) m,
+     (found.findSome? fun ls => ls.findIdx? m.lit).getD 0))
+
+def choice (old new : ChoiceProgram) (entries : List Entry) (poison := false) (fuel := 1) :
+    IO (Registers × Coins × Nat) := do
+  let form (p : ChoiceProgram) := p.blocks.map fun b => ⟨b.insts.map .choice, b.term⟩
+  try flows (form old) (form new) entries poison fuel true
+  catch _ => flows (form old) (form new) entries poison fuel
+
+def floating (old new : FPProgram) (entries : List Entry) (fuel := 1) : IO (Registers × Coins × Nat) :=
+  let form (p : FPProgram) := p.blocks.map fun b => ⟨b.insts.map .site, b.term⟩
+  flows (form old) (form new) entries false fuel
+
+def memoryItem : MemoryInst → Item
+  | .pure i => .choice i
+  | .access e => .access e
+
+/-- Registers, permissions, bytes, choices of the new side and written bytes. -/
+abbrev MemoryAnswer :=
+  Registers × List (Nat × Nat × Nat × Nat) × List (Nat × Nat × Nat) × Coins × List (Nat × Nat)
+
+def MemoryAnswer.witness : MemoryAnswer → MemoryWitness
+  | (regs, rows, cells, coins, probes) => ⟨regs, rows, cells, coins.length, coins, probes⟩
+
+/-- Join adjacent bytes with one permission. -/
+def joinRows (rows : List (Nat × Nat × Nat)) : List (Nat × Nat × Nat × Nat) :=
+  rows.foldr (init := []) fun (st, a, level) out => match out with
+    | (st', b, n, level') :: rest =>
+      if st == st' && a + 1 == b && level == level' then (st, a, n + 1, level) :: rest
+      else (st, a, 1, level) :: out
+    | [] => [(st, a, 1, level)]
+
+def ordered (xs : List (Nat × Nat × Nat)) : List (Nat × Nat × Nat) :=
+  (xs.eraseDups.toArray.qsort fun a b => a.1 < b.1 || a.1 == b.1 && a.2.1 < b.2.1).toList
+
+/-- With `normal`, the new side has no undefined behavior. -/
+def memory (old new : MemoryProgram) (entries : List Entry) (normal := false) (fuel := 1) :
+    IO MemoryAnswer :=
+  let form (p : MemoryProgram) := p.blocks.map fun b => ⟨b.insts.map memoryItem, b.term⟩
+  answer do
+    let i ← inputs entries false
+    let after ← walkPaths true (form new) i.file fuel
+    let before ← walkPaths false (form old) i.file fuel
+    let mut goal ← separated before after
+    if normal then
+      for p in after do goal ← andL goal (← orL (-p.cond) (← p.trap.not.must))
+    let s ← get
+    let writes := (before ++ after).flatMap (·.stores.map fun x => (x.store, x.addr))
+    let place (m : Model) (a : Address) : Nat := (m.word s.words[a.1]! + a.2) % 2 ^ 64
+    let keys := i.keys ++ s.cells.map (fun c => #[c.reads.v, c.writes.v]) ++
+      s.cells.map (fun c => literals c.byte) ++ coinKeys s
+    return (goal, keys, fun m =>
+      let cells := s.cells.toList
+      (i.regs m,
+       joinRows (ordered (cells.filterMap fun c =>
+         if m.lit c.reads.v then some (c.store, place m c.addr, if m.lit c.writes.v then 2 else 1)
+         else none)),
+       ordered (cells.map fun c => (c.store, place m c.addr, m.word c.byte)),
+       coinsOf s fuel (longest (form new)) m,
+       (writes.toList.map fun (st, a) => (st, place m a)).eraseDups))
+
+/-! ## Control flow -/
+
+/-- One state for each block and step. The conditions of two states exclude
+    each other, because a program without choices has one execution. -/
+structure Visit where
+  step : Nat
+  cond : Lit
+  file : File
+
+structure Ends where
+  undef : Lit := -1
+  returns : Array (Lit × File × Jump) := #[]
+  /-- The condition, the first step and the period of a repeated state. -/
+  cycles : Array (Lit × Nat × Nat) := #[]
+
+def joinFiles (c : Lit) (a b : File) : M File := do
+  let mut out : File := {}
+  for (k, x) in (a.toArray.qsort fun x y => x.1.1 < y.1.1 || x.1.1 == y.1.1 && x.1.2 < y.1.2) do
+    if let some y := b[k]? then out := out.insert k (← Val.mux (of c) x y)
+    else out := out.insert k (← x.when (of c))
+  for (k, y) in (b.toArray.qsort fun x y => x.1.1 < y.1.1 || x.1.1 == y.1.1 && x.1.2 < y.1.2) do
+    unless a.contains k do out := out.insert k (← y.when (of (-c)))
+  return out
+
+/-- `Program.fate` for each entry within `fuel` steps. -/
+def walk (p : Program) (keep : Option (List (Nat × Nat))) (start : File) (fuel : Nat := 32) : M Ends := do
+  let mut ends : Ends := {}
+  let mut states : Std.HashMap Nat (Lit × File) := ({} : Std.HashMap Nat (Lit × File)).insert 0 (1, start)
+  let mut history : Std.HashMap Nat (Array Visit) := {}
+  for t in [0:fuel] do
+    let mut next : Std.HashMap Nat (Lit × File) := {}
+    for (pc, cond, file) in states.toArray.qsort (·.1 < ·.1) do
+      let some b := p.blocks[pc]? | throw "block"
+      if let some keep := keep then
+        let seen := history.getD pc #[]
+        let mut live := cond
+        for v in seen do
+          let mut same ← andL live v.cond
+          for (w, r) in keep do
+            let x ← file.read w r
+            let y ← v.file.read w r
+            let agree ← Bit.or (← Bit.and x.ok.not y.ok.not)
+              (← allB #[x.ok, y.ok, ← equal x.x y.x])
+            same ← andL same agree.v
+          if same != -1 then
+            ends := { ends with cycles := ends.cycles.push (same, v.step, t - v.step) }
+            live ← andL live (-same)
+        history := history.insert pc (seen.push ⟨t, cond, file⟩)
+      let mut r := file
+      let mut go := cond
+      for i in b.insts do
+        let trap ← traps r.read i.e
+        ends := { ends with undef := ← orL ends.undef (← andL go trap.v) }
+        go ← andL go (-trap.v)
+        r := r.insert (i.w, i.dst) (← expr r.read i.e)
+      let mut edges : Array (Lit × Nat × List Inst) := #[]
+      match b.term with
+      | .ret .. => ends := { ends with returns := ends.returns.push (go, r, b.term) }
+      | .br t xs => edges := #[(go, t, xs)]
+      | .brcond c t xs f ys =>
+        let v ← r.read 1 c
+        ends := { ends with undef := ← orL ends.undef (← andL go (-v.ok.v)) }
+        go ← andL go v.ok.v
+        edges := #[(← andL go v.x[0]!.v, t, xs), (← andL go (-v.x[0]!.v), f, ys)]
+      for (l, target, phis) in edges do
+        if l != -1 then
+          let file ← assign phis r
+          let (l', other) := next.getD target (-1, {})
+          let joined ← if l' == -1 then pure file else joinFiles l file other
+          next := next.insert target (← orL l l', joined)
+    states := next
+  return ends
+
+/-- The clash of `Fate.clash`, or the failure of `Program.refutesTotal`. -/
+def endsClash (old new : Ends) (total : Bool) : M Lit := do
+  let loops (e : Ends) : M Lit := anyL (e.cycles.map (·.1))
+  let returns (e : Ends) : M Lit := anyL (e.returns.map (·.1))
+  let known ← anyL #[new.undef, ← loops new, ← returns new]
+  let mut bad ← andL (← returns old) (← orL new.undef (← loops new))
+  if total then bad ← orL bad (← andL (← orL old.undef (← loops old)) known)
+  else bad ← orL bad (← andL (← loops old) (← orL new.undef (← returns new)))
+  for (l, r, j) in old.returns do
+    for (l', r', j') in new.returns do
+      let both ← andL l l'
+      if both != -1 then
+        let differs ← match ← compareSeen r r' j j' with
+          | none => pure 1
+          | some d => d.lit
+        bad ← orL bad (← andL both differs)
+  return bad
+
+/-- The entry values, and the lead and the period of each side that diverges.
+    `keep` has the registers that control the cycles of the two sides. -/
+def program (old new : Program) (entries : List (Nat × Nat)) (total : Bool)
+    (keep : Option (List (Nat × Nat) × List (Nat × Nat)) := none) :
+    IO (List Nat × (Nat × Nat) × (Nat × Nat)) := answer do
+  let i ← inputs (entries.map fun (w, r) => { w, reg := r }) false
+  let before ← walk old (keep.map (·.1)) i.file
+  let after ← walk new (keep.map (·.2)) i.file
+  let mut goal ← endsClash before after total
+  if keep.isSome then
+    goal ← andL goal (← anyL ((before.cycles ++ after.cycles).map (·.1)))
+  let repeated (e : Ends) (m : Model) : Nat × Nat :=
+    ((e.cycles.find? fun (l, _) => m.lit l).map (·.2)).getD (0, 0)
+  return (goal, i.keys, fun m =>
+    (i.words.toList.map fun (_, _, x) => m.word x, repeated before m, repeated after m))
+
+end GMIR.Separate

@@ -46,9 +46,9 @@ if sys.argv[1] == "prove":
     assert rows["packing"]["status"] == "PROVED"
     assert rows["misplaced"]["status"] == "REFUTED"
     inputs, (old, new) = rows["misplaced"]["witness"]
-    assert inputs == [[16, [1048576 + i, 0x7c01]] for i in range(4)]
-    assert old == ["returns", "fallthrough", [0x7e00, 0x7e00]]
-    assert new == ["returns", "fallthrough", [0x7e00, 0xfc00]]
+    assert inputs == [[16, [1048576 + i, bits]] for i, bits in enumerate((0, 0, 0, 1))]
+    assert old == ["returns", "fallthrough", [0, 1]]
+    assert new == ["returns", "fallthrough", [0, 2]]
 
     source = root / ".build/llvm/src/llvm/test/CodeGen/AMDGPU/GlobalISel/legalize-fptrunc.mir"
     result = subprocess.run([gm, "pass", source, "--forward", "--strict-ci", "--no-cache",

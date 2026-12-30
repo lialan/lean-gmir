@@ -329,7 +329,7 @@ class NativeCompute(unittest.TestCase):
                 self.assertEqual(row["memory"]["spaces"], [1])
             alias = rows["alias"]
             self.assertEqual(alias["ends"], {"old": "returns", "new": "returns"})
-            self.assertIn([[0, 4096], [1, 0]], alias["witness"][1])
+            self.assertIn([[0, 4], [0, 1]], alias["witness"][1])
             replay = gmir("replay", "--strict", "--evidence", out, timeout=fx.COMMAND_LIMIT)
             self.assertEqual(replay.returncode, 0, replay.stderr)
             self.assertEqual(json.loads(replay.stdout)["status"], "ACCEPTED")
