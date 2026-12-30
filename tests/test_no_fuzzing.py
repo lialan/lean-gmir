@@ -511,6 +511,21 @@ call("evalBatch", [dict(dag=d, samples=list(rows_for(d)))])"""),
             with self.assertRaisesRegex(RuntimeError, "forbidden"):
                 gate.audited([*cmd, "import subprocess; subprocess.run(['ps','-A','-o','pid=,ppid='])"], env)
 
+    def test_native_parser(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            env = gate.interpreter(Path(tmp))
+            cmd = ["python3", "-E", "-s", "-S", "-c"]
+            prefix = ("import subprocess, sys; "
+                      f"sys.path.insert(0, {str(gate.ROOT / 'integration')!r}); "
+                      "from worker import native_run; ")
+            binary = str(gate.ROOT / ".build/mir/gmir-native")
+            parse = "print(native_run('mir-text', 'modules', '', text='')['modules'])"
+            self.assertEqual(gate.audited([*cmd, prefix + parse], env).strip(), "[]")
+            with self.assertRaisesRegex(RuntimeError, "direct native parser launch"):
+                gate.audited([*cmd, prefix + f"subprocess.run([{binary!r}, 'mir-text', 'modules', ''])"], env)
+            with self.assertRaisesRegex(RuntimeError, "unaudited native command"):
+                gate.audited([*cmd, prefix + "native_run('verify', '--help')"], env)
+
     def test_children(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

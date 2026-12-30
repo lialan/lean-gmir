@@ -138,13 +138,16 @@ jobs:
           sh mir-infra/tests/workflows.sh test_control.NativeBranches test_region_loop_mutants.NativeLoopMutants test_native_selected
 
   gate:
-    needs: [llvm, lean]
+    needs: [llvm, lean, native]
     runs-on: ubuntu-22.04
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
         with: {persist-credentials: false}
       - uses: ./.github/actions/prepare
+      - uses: actions/download-artifact@v4
+        with: {name: native}
+      - run: tar --zstd -xf native.tar.zst .build/mir/gmir-native && rm native.tar.zst
       - name: Audit sources and CLI subprocesses
         run: python3.13 -B tests/no_fuzzing.py
 

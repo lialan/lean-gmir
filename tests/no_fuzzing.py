@@ -2361,6 +2361,7 @@ def allowed_programs():
     programs[(Path(prefix) / "bin/cadical").resolve()] = "cadical"
     for name in ("gmir", "gmir-core"):
         programs[(ROOT / ".lake/build/bin" / name).resolve()] = "worker"
+    programs[(ROOT / ".build/mir/gmir-native").resolve()] = "parser"
     llc = os.environ.get("GMIR_LLC") or os.environ.get("LLC") or "llc"
     for name in (llc, "lean", "lake"):
         if path := shutil.which(name):
@@ -2404,6 +2405,18 @@ def audit_spawn(event, args):
         if args[:2] not in (["env", "lean"], ["env", "leanchecker"]) and args not in (
                 ["env", "printenv", "LEAN_PATH"], ["env", "env", "-0"]):
             reject("unaudited lake subcommand")
+    if kind == "parser":
+        # The same executable also implements the CLI. Only admit the
+        # parsing commands dispatched through the worker adapter.
+        if len(argv) < 2 or argv[1] not in ("mir-text", "ir-info", "run-text", "run-options"):
+            reject("unaudited native command")
+        frame = sys._getframe(1)
+        while frame:
+            if (frame.f_code.co_name == "native_run" and
+                    Path(frame.f_code.co_filename).resolve() == ROOT / "integration/worker.py"):
+                return
+            frame = frame.f_back
+        reject("direct native parser launch")
     if kind == "ir":
         frame = sys._getframe(1)
         while frame:
