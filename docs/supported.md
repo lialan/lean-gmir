@@ -1,0 +1,350 @@
+# What lean-gmir supports
+
+This page is for developers who work on LLVM GlobalISel. It states what each
+answer of `gmir` means, what the answer depends on, and which inputs the tool
+can read. If another page disagrees with this one, this page applies.
+
+- For the status of each generic opcode, see the [opcode matrix](opcode-matrix.md).
+- For the syntax of each command and input, see the [reference](reference.md).
+
+## What the tool checks
+
+`gmir` compares two pieces of generic machine IR: the **old** code and the
+**new** code. It tries to prove a statement about both, or to find an input
+that shows the statement is false. Lean 4 checks the proof or the counterexample.
+
+### Refinement
+
+**Refinement** is the default statement: the new code refines the old code.
+It holds when each behavior of the new code is a behavior that the old code
+permits.
+
+- For each result that the old code defines, the new code gives the same bits.
+- If an old result is poison, the new result can be any value or poison.
+- If an old result is defined, the new result must not be poison.
+- If the old code has immediate undefined behavior, the new code can do
+  anything. Division by zero and a branch on poison are examples.
+- If the old code has no undefined behavior, the new code must have none.
+- If one function runs forever for an input, the other must also run forever.
+- For functions, both sides must return in the same way and give their results
+  in the same places. If the memory is in the statement, the final observed
+  bytes must refine in the same way.
+
+Refinement has a direction. The removal of a `nuw` flag is a refinement. The
+addition of a `nuw` flag is not.
+
+### Equivalence
+
+**Equivalence** is refinement in both directions, under the same assumptions.
+The report gives one verdict for each direction. The verdict for the pair is
+
+- `REFUTED` if at least one direction is refuted
+- `PROVED` if both directions are proved
+- `UNKNOWN` in all other cases, or `UNSUPPORTED` for a rewrite file with a pattern
+  that has only a forward proof
+
+The commands do not all use the same default:
+
+| Command | Default | Option |
+| --- | --- | --- |
+| `gmir prove`, `gmir verify FILE` | new refines old | `--equiv` checks both directions |
+| `gmir verify --mir-checks`, `gmir verify --pr` | new refines old | `--equiv` checks both directions |
+| `gmir verify --pr` with `--base-llc` and `--head-llc` | both directions | none |
+| `gmir pass`, `gmir offline` | new refines old | none |
+| `gmir diff` | both directions | `--forward` checks only "new refines old" |
+| `gmir review`, `gmir validate` | both directions | none |
+
+If the new file has selected target instructions, `gmir diff` checks only "new
+refines old".
+
+### Poison
+
+Poison is a value that an instruction can produce. It is not undefined
+behavior by itself. Most operations give poison if one operand is poison.
+An arithmetic flag that does not hold gives poison. A shift by an amount that
+is not less than the width gives poison.
+
+Each lane of a fixed vector has its own poison state. If you pack two lanes
+into one scalar, a poison lane makes the full scalar poison. A `REFUTED`
+result can depend on this rule. Before you report such a result as a defect
+in LLVM, look at the counterexample and make sure that the poison input can
+occur at that point in the pipeline.
+
+### `G_IMPLICIT_DEF`, `G_FREEZE` and `G_ANYEXT`
+
+These operations permit more than one result. The new code must be correct for
+each result that it can choose. For each of them, the old code must have a
+choice that permits it.
+
+| Operation | Result in the model |
+| --- | --- |
+| `G_IMPLICIT_DEF` | One arbitrary defined value for each execution of the instruction. It is not poison. All uses read the same value. |
+| `G_FREEZE` | The operand, if it is defined. If the operand is poison, one arbitrary defined value that all uses share. |
+| `G_ANYEXT` | The operand in the low bits and arbitrary high bits. Poison if the operand is poison. |
+
+LLVM IR `undef` can give each use a different value. The model of
+`G_IMPLICIT_DEF` does not do this. If a proof for a function lets separate
+uses of one old `G_IMPLICIT_DEF` take separate values, the tool also requires
+a proof in which all uses share one value.
+
+## Verdicts and exit codes
+
+### Verdicts
+
+`gmir` prints JSON on standard output. Read `status`, or `summary.verdict` for
+a report with more than one comparison. Diagnostics go to standard error.
+
+| Verdict | Meaning | What you can rely on |
+| --- | --- | --- |
+| `PROVED` | Lean accepted a proof of the statement. | The statement holds for all inputs that satisfy the assumptions. See [the trusted base](#what-a-proved-result-depends-on) and [the assumptions](#assumptions-behind-a-proved-result). |
+| `REFUTED` | Lean accepted a counterexample. | The statement is false in the model for the inputs in `witness`. The statement can be true if the real compiler has more facts than you gave. |
+| `UNKNOWN` | The tool read the input but found no proof and no counterexample. A Lean timeout and a size limit of the proof search also give this result. | Nothing. The change can be correct or wrong. |
+| `UNSUPPORTED` | The tool has no complete model for the input, the target or the shape of the program. | Nothing. `reason` names the first limit that the tool found. |
+| `PARTIAL` | Only in a summary: at least one comparison is `PROVED`, none is `REFUTED`, and at least one has a different result. An unchanged function in `verify --pr` or `review` also counts as a different result. | Only the comparisons that are `PROVED` themselves. |
+| `EMPTY` | Only in a summary: there was nothing to prove. All functions are unchanged, or you used `--diff-only`. | No change in generic MIR was checked. |
+| `EXPECTATION_REFUTED` | Only in a summary of `verify --pr`: each refuted comparison is between a test input and its expected output. | The expected output in the test does not refine the test input. This says nothing about the output of a compiler. |
+| `INVALID_INPUT` | The input is not well formed, or LLVM did not accept it. | Nothing. |
+| `TOOL_ERROR` | A tool failed, or one of the compilers of `gmir review` failed. | Nothing. |
+
+A summary of more than one comparison uses the first line that applies:
+`TOOL_ERROR`, `INVALID_INPUT`, `REFUTED`, `PROVED` or `PARTIAL`, `UNKNOWN`,
+`UNSUPPORTED`, `EMPTY`.
+
+### Other status values
+
+| Status | Where | Meaning |
+| --- | --- | --- |
+| `NO_GMIR_CHANGE` | function comparisons | The two functions are the same after normalization. No proof was necessary. |
+| `GMIR_CHANGE` | `--diff-only` | The functions differ. No proof was attempted. |
+| `NO_COMPARABLE_GMIR` | `gmir validate` | One of the files has no matching function to compare. |
+| `COMPILATION_FAILURE` | `gmir review` | One of the two compilers failed for this test. The summary counts it as an error. |
+| `REGION_PROVED`, `REGION_REFUTED` | `regions` of a function | Lean checked one local value in the function. This is not a verdict for the function. |
+| `CHECKED` | `gmir check` | The rewrite is well formed. No proof was attempted. |
+| `EVALUATED` | `gmir eval` | The tool calculated both sides for the inputs that you gave. |
+| `ANALYZED` | `gmir analyze` | The tool read the MIR. The facts in the output come from LLVM and are not proved. |
+| `ACCEPTED` | `gmir replay --strict --evidence` | The replay accepted the evidence. Read the verdict in `summary`: accepted evidence can contain `REFUTED` or `UNKNOWN`. |
+| `REPLAY_REJECTED` | `gmir replay CERTIFICATE`, on standard error | The certificate does not agree with the input, the model or the tool. |
+
+A function can have the status `UNSUPPORTED` and also have a `valueSlice` with
+the status `PROVED`. In that case the tool proved one value, but the function
+has effects that are not in the proof.
+
+### Exit codes
+
+`--strict-ci` changes a verdict into an exit code:
+
+| Exit code | Verdict |
+| ---: | --- |
+| 0 | `PROVED` |
+| 1 | `TOOL_ERROR` |
+| 2 | `INVALID_INPUT` |
+| 3 | `UNSUPPORTED` |
+| 4 | `REFUTED`, `EXPECTATION_REFUTED` |
+| 5 | `UNKNOWN` |
+| 6 | `PARTIAL` |
+| 7 | `EMPTY` |
+
+**Without `--strict-ci`, exit code 0 does not mean `PROVED`.** Use
+`--strict-ci` in each script, or read the JSON.
+
+| Command | Without `--strict-ci` | With `--strict-ci` |
+| --- | --- | --- |
+| `gmir prove FILE` | 3 for `UNSUPPORTED`. 0 for `PROVED`, `REFUTED` and `UNKNOWN`. | The table above |
+| `gmir verify FILE...` | 1 for `TOOL_ERROR`, 2 for `INVALID_INPUT`, 3 for `UNSUPPORTED`. 0 for all other verdicts, also for `REFUTED`. | The table above |
+| `gmir diff`, `gmir pass`, `gmir offline` | 4 for `REFUTED`. 0 for all other verdicts. | The table above |
+| `gmir verify --mir-checks`, `gmir verify --pr`, `gmir review` | 4 for `REFUTED` and `EXPECTATION_REFUTED`. 0 for all other verdicts, also if a compiler failed. | The table above |
+| `gmir validate` | 0 for all verdicts, also for `REFUTED`. | The table above |
+| `gmir export-lean` | 0 if it printed a Lean file. The file can contain a proof or a counterexample. 5 for `UNKNOWN`, 3 for `UNSUPPORTED`. | No such option |
+| `gmir replay CERTIFICATE` | 0 if the certificate is accepted, for each verdict. 1 if it is rejected. With `--strict`, a rejection gives 2. | No such option |
+| `gmir replay --strict --evidence DIR` | 0 if the evidence is accepted, for each verdict. 2 if it is rejected. | Same |
+| `gmir check`, `gmir eval` | 0 for `CHECKED` and `EVALUATED`. 2 for `INVALID_INPUT`, 3 for `UNSUPPORTED`. | No such option |
+| `gmir analyze` | 0 for `ANALYZED`, 2 for `INVALID_INPUT`. | No such option |
+
+In all commands, an error that stops the command before it has a verdict gives
+exit code 2. Examples are an incorrect option, a file that does not exist, a
+command line in a test that the tool cannot read, and a Lean installation that
+does not work. Exit code 1 also occurs if the C++ backend is not built.
+
+## What a `PROVED` result depends on
+
+A `PROVED` result is correct only if these parts are correct.
+
+1. **The Lean kernel and the Lean model.** Lean checks each generated claim in a
+   new process. Each claim must depend only on the three standard axioms
+   `propext`, `Classical.choice` and `Quot.sound`. Thus a claim cannot use
+   `sorry` or `native_decide`. Before the tool reports a result, `leanchecker`
+   checks the compiled lean-gmir libraries again. The meaning of each opcode in
+   the model is written by hand from the LLVM documents and sources. A mistake
+   in that meaning is a mistake in the verdict.
+2. **The translation from MIR to the Lean statement.** This is C++ code in
+   `mir-infra/gmir`. No proof covers it. It selects the live-ins and the
+   observed results, applies the flags, expands vector lanes and changes
+   pointers into integers. A mistake in this code can give a proof of the wrong
+   statement.
+3. **LLVM and the capture.** The tool reads MIR with the MIR parser and the
+   machine verifier of one LLVM revision,
+   `37a1706d0eac1774701a0a44d9fb4fa542f56fde`. Patches add output of the parsed
+   functions to that LLVM. `gmir pass` also trusts this LLVM to run the pass
+   and to report the MIR before and after it.
+4. **The installation.** The compiler that built the C++ code, `lake`, `python3`
+   and your copy of the compiled Lean library.
+
+The kernel of Lean protects you from a mistake in the proof search. It does not
+protect you from a mistake in parts 2 and 3.
+
+### What replay checks
+
+`gmir prove`, `gmir verify FILE` and `gmir validate` replay their own evidence
+before they report a result. You can also run `gmir replay` later.
+
+Replay does these checks:
+
+- It reads the saved MIR again and makes the statement again.
+- It requires that the statement and the generated Lean text are the same as in
+  the evidence.
+- It requires that the Lean sources of the model have the same SHA-256 digests as
+  in the evidence.
+- It gives the Lean text to Lean again. For a counterexample, Lean checks the
+  recorded inputs.
+- For a directory, it requires that each report is the same and that there are
+  no additional files.
+
+Replay does not do these checks:
+
+- It does not check the translation in a different way. It runs the same C++ code,
+  so it makes the same mistake again.
+- The evidence does not contain a digest of the `gmir` driver or of the patched
+  LLVM. A different build is rejected only if its output is different.
+- It does not check that the compiled Lean library agrees with the Lean sources.
+  Run `lake build` after you change a source file.
+- It does not search again for a proof of an `UNKNOWN` result.
+- It does not check that the MIR came from the compiler that you think it came
+  from. `gmir diff` compares the two files that you give.
+
+## Assumptions behind a `PROVED` result
+
+- **`pre` facts are assumed.** The tool does not check that LLVM can prove a
+  fact, or that LLVM applies the rewrite only when the fact holds. Facts that
+  `gmir analyze` copies from LLVM are also assumptions.
+- **The tool does not check that the `pre` facts can be true together.** If no
+  input satisfies them, the statement is empty and the result is `PROVED`. For
+  example, `pre defined(%x) && zero(%x) && nonzero(%x)` gives `PROVED` for a
+  rewrite of `%x` to `%x + 1`. The reader rejects only some conflicts in one
+  fact, for example an empty range. To test your facts, use `gmir eval` with an input that must
+  satisfy them, and give the known bits of each value. For example,
+  `{"%y": ["00", "00000000"]}` gives a value and its bit pattern. The output
+  field `guard` must be `true`.
+- **A fact usually permits poison.** `zero(%y)` means "`%y` is zero or poison".
+  Use `defined(%y)` if the value cannot be poison.
+- **A verdict is for the types in the file.** A proof for `i32` says nothing
+  about `i16`. A proof for one scalable vector type covers all values of
+  `vscale`.
+- **Flags and `G_ASSERT_*` instructions are promises.** The tool uses them as they
+  are in the MIR. It does not check that the pass was permitted to add them.
+- **Execution is sequential.** The model has one execution context, or one wave
+  on AMDGPU. A result says nothing about other threads, other waves or
+  concurrent changes to memory.
+- **A pointer is an integer address.** The rewrite form has no pointer
+  provenance, no alias analysis and no memory. An address comparison can be
+  correct for integers and still not permit a memory optimization.
+- **Floating point uses the default environment.** Rounding is to nearest, ties to
+  even. The model has no dynamic rounding mode and no observable exception flags.
+- **The result is for generic MIR and not for the final code.** Selection and
+  register allocation are not included, except for the few selection patterns
+  below.
+
+## Input form 1: a rewrite file
+
+Commands: `gmir verify FILE...`, `gmir prove`, `gmir check`, `gmir eval`,
+`gmir export-lean`.
+
+A rewrite file has the old instructions, the line `=>` and the new
+instructions. It is not a MIR file from `llc`: it has no YAML header, no
+functions, no blocks and no physical registers. To check a real MIR file, use
+[the second form](#input-form-2-real-llvm-mir).
+
+| Property | Limit |
+| --- | --- |
+| Header lines | `target`, then `inputs`, then `pre`, all optional. A comment starts with `;`. |
+| Scalar types | `iN` and `sN` with a width from 1 to 256 (1024 in a rewrite with `G_FREEZE`), `f16`, `bf16`, `f32`, `f64` |
+| 16-bit floating point | Operations need `f16`. `s16` and `i16` do not name a format, and the tool rejects them there. `bf16` works only in some conversions and copies. |
+| `f128`, `x86_fp80`, `ppc_fp128` | Not supported |
+| Fixed vectors | 2 to 8 lanes of the scalar types above or of `p0` |
+| Scalable vectors | `<vscale x N x T>` with N from 1 to 64. All scalable types must have the same N, all results must be scalable, and each lane must be independent. There is no `target` line. One pattern for an element insertion into a scalable vector is also supported. |
+| Pointers | `p0` as a 64-bit integer address, but not with the `gfx1100` target. `p8` only with the `gfx1100` target. Other address spaces are `UNSUPPORTED`. |
+| Integer flags | `nuw`, `nsw`, `exact`, `nneg`, `disjoint` and `samesign` on the opcodes that have them in LLVM |
+| Pointer flags | `nuw`, `nusw` and `inbounds` on `G_PTR_ADD`. `inbounds` needs a pointer from `inputs`. |
+| Fast-math flags | `nnan` on `G_FNEG`, `G_FABS`, `G_FCOPYSIGN`, `G_FPEXT`, `G_FPTRUNC` and some minimum, maximum and clamp operations. `ninf` on `G_FNEG` and `G_FABS`. |
+| Vector floating point | `G_FNEG` and `G_FABS`. Other operations need one of the closed patterns in the [reference](reference.md). |
+| Division | If the divisor is not a constant, a division is usually `UNSUPPORTED` with the reason `unsupported divisor`. A constant divisor must not be zero. A constant divisor in a vector division must also not be -1 for a signed division. |
+| Memory, calls, control flow | Not supported |
+| Size | At most 16 inputs, 16 input lanes, 64 result lanes and 256 KiB of text. Usually at most 64 operations after the tool expands flags and vector lanes. |
+| Dead instructions | Not permitted. The result of each instruction must be used. |
+
+The `target` line permits operations that need a target. It accepts
+`amdgcn-amd-amdhsa gfx1100 ieee-preserve` for the AMDGPU intrinsics in the
+reference. It also accepts `aarch64-unknown-linux-gnu generic ieee-preserve`
+for one conversion to `bf16`. Some closed selection patterns have their own
+header. Without a `target` line, a verdict is for the generic operations and is
+not for a specific target.
+
+## Input form 2: real LLVM MIR
+
+| Command | Old side | New side |
+| --- | --- | --- |
+| `gmir diff OLD.mir NEW.mir` | The first file | The second file |
+| `gmir pass TEST --pass NAME` | MIR before the pass | MIR after the pass. The pass runs in the LLVM that is built with lean-gmir, not in your LLVM. |
+| `gmir verify --mir-checks TEST.mir` | The input functions of the test | The MIR in the `CHECK` lines. The pass does not run. |
+| `gmir review TEST... --base-llc A --head-llc B` | Output of compiler A | Output of compiler B |
+| `gmir verify --pr NUMBER` | Output of LLVM `main`, or the test input | Output of LLVM with the PR, or the expected MIR |
+| `gmir validate SOURCE.ll TARGET.mir` | LLVM IR | Output of the IR translator |
+| `gmir offline DIRECTORY` | Captured MIR before a pass | Captured MIR after a pass |
+
+LLVM reads the file, so the syntax is not limited to a part of MIR. The limit is
+the proof. Many real functions get `UNSUPPORTED`. A function gets a verdict only
+if the full function is in one of these profiles:
+
+| Target | Supported before instruction selection |
+| --- | --- |
+| AMDGPU with a `gfx` CPU | One block with integer and floating-point operations, some loads and stores, some fixed vectors, and a small number of intrinsics. More than one block only for `gfx1250` with Wave32, or for one supported branch pattern. |
+| AArch64 | One block with integer operations, fixed vectors in NEON registers, floating-point comparisons, minimum and maximum, and stores. |
+| RISC-V, 32-bit and 64-bit | One block with integer operations, some floating-point operations, and one pattern for scalable vector insertion. |
+| X86, ARM, MIPS | The tool can read the MIR, but there is no profile. Each changed function is `UNSUPPORTED` with the reason `profile`. |
+| Other targets | Not in the LLVM build. The tool cannot read the MIR. |
+
+These limits also apply:
+
+- **LLVM revision.** The MIR must be valid for the pinned revision above. MIR from
+  another revision can fail if the syntax or an opcode is different.
+- **Program state.** The functions must be in SSA form. Both sides must have the
+  same triple, CPU, features and data layout. Both sides must be at compatible
+  stages of the pipeline.
+- **Observed result.** The function must return a value in a physical register, or
+  have another end that the model can observe. A test that calculates a value
+  and does not return it is `UNSUPPORTED` with the reason
+  `no observable output`.
+- **Frame.** No stack objects, no calls, no tail calls, no variable arguments. One
+  exception is a local value proof, which does not give a verdict for the function.
+- **Memory.** Only some shapes with a small number of loads and stores. Atomic
+  accesses, fences and unknown memory effects have no model. A function that has
+  both memory and `G_IMPLICIT_DEF` or `G_FREEZE` is usually `UNSUPPORTED`.
+- **Loops and branches.** Both sides must have blocks that agree. A pass that
+  changes the control flow usually gets no verdict.
+- **Instruction selection.** AMDGPU and AArch64 have a small number of patterns that
+  compare generic MIR with selected instructions. RISC-V has none.
+- **`RUN` lines.** `pass`, `--mir-checks`, `--pr` and `review` read the `RUN` line but
+  do not start a shell. They accept a fixed list of `llc` options and at most
+  256 jobs. A different `RUN` line is an error, or a skipped test in a PR.
+- **`gmir validate`.** Only little-endian AArch64 with 64-bit integral `p0`.
+- **`gmir verify --pr`.** Only changed `.ll` and `.mir` files below
+  `llvm/test/CodeGen/`. If a PR changes only C++ code or TableGen files, there
+  is nothing to compare and the result is `UNSUPPORTED`. The builds of LLVM
+  need Linux and `bubblewrap`.
+- **Time.** Lean has at most 90 seconds for each claim. `GMIR_LEAN_SECONDS` can
+  decrease this limit but cannot increase it.
+
+## Opcodes
+
+The [opcode matrix](opcode-matrix.md) lists each generic opcode and the support
+for each input form. An opcode in the matrix can still give `UNSUPPORTED` if its
+type, its flags or the other instructions are outside the limits on this page.
