@@ -916,6 +916,8 @@ makes each statement and each report again, and gives each claim to Lean. For `g
 or a PR check with `--base-llc` or `--pr-tools`, give the same options again. Replay
 rejects a directory with a missing, changed or additional file. A replay of `gmir pass` also runs the
 pass again. A replay of `gmir verify --pr` needs the same LLVM objects and compilers.
+If the directory contains `input.run`, replay also needs the same build of `mir-llc`. See
+[What replay checks](supported.md#what-replay-checks).
 
 The result `ACCEPTED` means that the evidence agrees with the inputs. Read the verdict in
 `summary`.

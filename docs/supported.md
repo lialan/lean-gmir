@@ -208,13 +208,24 @@ Replay does these checks:
   recorded inputs.
 - For a directory, it requires that each report is the same and that there are
   no additional files.
+- For evidence that contains capture files (`input.run`, `right.run`), it runs
+  `mir-llc` again. `mir-llc` is the patched LLVM program that reads the MIR. Each
+  capture file records the SHA-256 of `mir-llc`, the LLVM revision and a digest of
+  the lean-gmir patch and its build script. Replay rejects the evidence if one of
+  these values is different, also if the MIR is the same. Thus a new build of
+  `mir-llc` can make old evidence invalid. `gmir diff`, `gmir pass`,
+  `gmir offline`, `gmir verify --mir-checks`, `gmir verify --pr` and `gmir review`
+  write capture files for each comparison that they import.
 
 Replay does not do these checks:
 
 - It does not check the translation in a different way. It runs the same C++ code,
   so it makes the same mistake again.
-- The evidence does not contain a digest of the `gmir` driver or of the patched
-  LLVM. A different build is rejected only if its output is different.
+- It does not identify the build of the C++ driver. No evidence has a digest of
+  `gmir-native`, `mir` or `mir-check`. A different build of the driver is
+  rejected only if its output is different.
+- For a rewrite file and for `gmir validate`, it also does not identify the LLVM
+  build. This evidence has no digest of LLVM.
 - It does not check that the compiled Lean library agrees with the Lean sources.
   Run `lake build` after you change a source file.
 - It does not search again for a proof of an `UNKNOWN` result.
