@@ -1308,6 +1308,8 @@ O parseMIRText(StringRef Mode, StringRef Triple, StringRef Text) {
     Text.split(Lines, '\n');
     return parseMIRDocuments(Lines);
   }
+  if (Mode == "capture-names")
+    return checkCaptureNames(Text);
   if (Mode == "frames")
     return O{{"frames", parseDumpFrames(Text)}};
   if (Mode == "bytes" || Mode == "memory-changes" || Mode == "project" ||

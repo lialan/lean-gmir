@@ -1,5 +1,6 @@
 #include "Diagnostic.h"
 #include "Driver.h"
+#include "TextMIR.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/Support/Program.h"
@@ -453,13 +454,7 @@ static void checkOfflineLog(const OfflineInput &Input,
             "invalid dump header");
     auto Name = Header.split(':').first.str();
     auto End = "# End machine code for function " + Name + ".";
-    require(!Name.empty() &&
-                llvm::all_of(Name,
-                             [](char C) {
-                               return isAlnum(C) ||
-                                      StringRef("-_.$").contains(C);
-                             }),
-            "unsafe offline function name");
+    require(isSafeCaptureName(Name), "unsafe offline function name");
     require(Input.NewPM ? First == Input.Pass + " on " + Name + " ***"
                         : First.ends_with(" (" + Input.Pass + ") ***:"),
             "offline pass mismatch");

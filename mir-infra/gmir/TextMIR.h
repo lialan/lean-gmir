@@ -24,6 +24,8 @@ O parseMIRDocuments(ArrayRef<StringRef> Lines);
 O embeddedModules(StringRef Text, bool Indicators);
 O readMachineText(StringRef Text, bool Snapshot);
 O unchangedPassFunctions(const O &Request);
+bool isSafeCaptureName(StringRef Name);
+O checkCaptureNames(StringRef Text);
 A parseDumpFrames(StringRef Text);
 O pairDumpFrames(const O &Request);
 O flattenMIR(ArrayRef<StringRef> Input);

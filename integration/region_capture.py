@@ -17,7 +17,6 @@ from target import yaml_breaks
 from worker import HEADER, native_run
 
 SNAPSHOTS = ("base.before", "base.after", "patched.before", "patched.after")
-SAFE = re.compile(r"[-\w.$]+")
 # Capture trust of a patch that touches a sensitive file (contract.SENSITIVE). One rule for generation and replay.
 UNTRUSTED = contract.UNTRUSTED_CAPTURE
 LIMITS = dict(wallSeconds=30, addressSpaceBytes=32 << 30, outputBytes=512 << 20, testFiles=256, functions=4096)
@@ -29,14 +28,9 @@ class CaptureLimit(ValueError):
 
 def check_names(text):
     """Refuse names that could forge a dump frame of another function."""
-    text = yaml_breaks(text)
-    names = re.findall(r"^name\s*:[ \t]*(.*?)[ \t]*$", text, re.M)
-    names = [n[1:-1] if len(n) > 1 and n[0] == n[-1] and n[0] in "\"'" else n for n in names]
-    names += re.findall(r'[@%]"([^"]*)"', text)
-    names += re.findall(r"^\s*bb\.\d+\.([^\n(]*?)(?: \([^\n]*\))?:", text, re.M)
-    for n in names:
-        if n and not SAFE.fullmatch(n):
-            raise Invalid("unsafe name in capture input: " + ascii(n[:80]))
+    result = native_run("mir-text", "capture-names", "", text=yaml_breaks(text))
+    if "unsafe" in result:
+        raise Invalid("unsafe name in capture input: " + ascii(result["unsafe"][:80]))
 
 
 def frames(text):
@@ -47,7 +41,7 @@ def frames(text):
 def instances(rows):
     """Pair adjacent Before and After frames in log order."""
     try:
-        return native_run("mir-text", "pairs", "", text=json.dumps(dict(rows=rows)))["pairs"]
+        return native_run("mir-text", "pairs", "", text=json.dumps(dict(frames=rows)))["pairs"]
     except ValueError as exc:
         raise Invalid(str(exc)) from exc
 

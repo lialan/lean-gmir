@@ -8,11 +8,48 @@
 
 #include "TextMIR.h"
 #include "llvm/ADT/DenseMap.h"
+#include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/ADT/StringMap.h"
 #include "llvm/Support/Regex.h"
 
 namespace mir {
+bool isSafeCaptureName(StringRef Name) {
+  return !Name.empty() && llvm::all_of(Name, [](char C) {
+    return isAlnum(C) || StringRef("-_.$").contains(C);
+  });
+}
+
+// Check the original input before llc can print a name as part of a dump
+// delimiter. Quoted IR identifiers can cross line boundaries.
+O checkCaptureNames(StringRef Text) {
+  Regex Block(R"(^bb\.[0-9]+\.([^(:]*)( \(.*\))?:)");
+  Regex Quoted(R"ir([@%]"([^"]*)")ir");
+  SmallVector<StringRef> Match;
+  for (StringRef Line : llvm::split(Text, '\n')) {
+    StringRef Name;
+    if (Line.starts_with("name")) {
+      StringRef Rest = Text.substr(Line.begin() - Text.begin() + 4).ltrim();
+      if (!Rest.consume_front(":"))
+        continue;
+      Name = Rest.split('\n').first.trim(" \t");
+      if (Name.size() >= 2 && Name.front() == Name.back() &&
+          (Name.front() == '"' || Name.front() == '\''))
+        Name = Name.drop_front().drop_back();
+    } else if (Block.match(Line.ltrim(), &Match)) {
+      Name = Match[1];
+    }
+    if (!Name.empty() && !isSafeCaptureName(Name))
+      return O{{"unsafe", Name.str()}};
+  }
+  while (Quoted.match(Text, &Match)) {
+    if (!Match[1].empty() && !isSafeCaptureName(Match[1]))
+      return O{{"unsafe", Match[1].str()}};
+    Text = Text.drop_front(Match[0].end() - Text.begin());
+  }
+  return O{};
+}
+
 A parseDumpFrames(StringRef Text) {
   Regex Legacy(
       R"(^# \*\*\* IR Dump (Before|After) (.+) \(([^()]+)\) \*\*\*:$)");
@@ -113,9 +150,9 @@ static StringRef collectInstances(const A &Frames, A &Pairs) {
 }
 
 O pairDumpFrames(const O &Request) {
-  if (const A *Rows = Request.getArray("rows")) {
+  if (const A *Frames = Request.getArray("frames")) {
     A Pairs;
-    if (auto Error = collectInstances(*Rows, Pairs); !Error.empty())
+    if (auto Error = collectInstances(*Frames, Pairs); !Error.empty())
       return O{{"error", Error}};
     return O{{"pairs", std::move(Pairs)}};
   }

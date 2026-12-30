@@ -2494,6 +2494,13 @@ $w0 = COPY %in0(i32)"""
                                          input=text.encode(), timeout=10)
         return json.loads(output)
 
+    def test_capture_names(self):
+        text = 'name: "f-1"\n  bb.0.loop (ir-block.1):\n  %0 = COPY %"a_b.$0"\n'
+        self.assertEqual(self.mir_text("capture-names", text), {})
+        for bad in ("name: 'f g'\n", "name\n: f g\n", 'define void @"f\ng"()', "  bb.0.f g:", "name: é"):
+            with self.subTest(bad=bad):
+                self.assertIn("unsafe", self.mir_text("capture-names", bad))
+
     def test_dump_frames(self):
         def frame(position, key, value, name="f"):
             return (f"; *** IR Dump {position} {key} on {name} ***\n"
@@ -2509,6 +2516,8 @@ $w0 = COPY %in0(i32)"""
         rows = self.mir_text("frames", log)["frames"]
         self.assertEqual([r["position"] for r in rows], ["Before", "After"])
         self.assertEqual(rows[0]["text"], before[before.index("\n"):])
+        pair, = self.mir_text("pairs", json.dumps(dict(frames=rows)))["pairs"]
+        self.assertEqual((pair["indices"], pair["function"]), ([0, 1], "f"))
         second = log.replace("new", "changed")
         result = select(log + second, ["A"], 1)
         self.assertEqual(result["checks"], dict(indices=[2, 3], frames=2, passes=["A"], occurrence=1, scope="pass"))
