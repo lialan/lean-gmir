@@ -13,6 +13,26 @@
 
 namespace mir {
 thread_local Diagnostic *Diagnostic::Current = nullptr;
+thread_local std::string DiagnosticPlace::Text;
+thread_local std::string DiagnosticPlace::Opcode;
+
+void DiagnosticPlace::set(StringRef Where, StringRef Code) {
+  Text = json::fixUTF8(Where);
+  Opcode = Code.str();
+}
+
+void DiagnosticPlace::clear() {
+  Text.clear();
+  Opcode.clear();
+}
+
+// Do not repeat an opcode at the end of the reason.
+std::string DiagnosticPlace::describe(StringRef Reason) {
+  std::string Result = Reason.str();
+  if (!Opcode.empty() && !Reason.ends_with(Opcode))
+    Result += ": " + Opcode;
+  return Result + Text;
+}
 
 Diagnostic::Diagnostic(StringRef Stage, StringRef Code, StringRef File)
     : Fields{{"format", "MirDiagnostic/v1"},
@@ -115,7 +135,8 @@ void Diagnostic::clearEdit() {
     Current->ActiveEdit = nullptr;
 }
 
-void Diagnostic::reportError(StringRef Reason) {
+void Diagnostic::reportError(StringRef What) {
+  auto Reason = DiagnosticPlace::describe(What);
   if (Current) {
     if (Current->OnError)
       Current->OnError(Reason);

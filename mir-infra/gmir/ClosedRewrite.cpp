@@ -49,7 +49,8 @@ static std::string rotateTerm(const O &Dag) {
         return formatv("{0} {1} (by decide) {2}", str(Dag, "model"), W, Left);
     }
   }
-  unsupportedRewrite("observable G_ANYEXT");
+  // The operation can also be an implicit definition.
+  unsupportedRewrite("observable arbitrary bits");
 }
 
 // Reconstruct both sides of HalfPack in little-endian lane order. The

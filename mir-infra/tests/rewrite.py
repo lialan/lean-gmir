@@ -140,10 +140,14 @@ def check_inputs():
     malformed.write_text(intrinsic.replace("ieee-preserve", "flush"))
     assert run("check", malformed, code=3)["status"] == "UNSUPPORTED"
     malformed.write_text(intrinsic.replace("mulhi.i24), %x, %y", "rcp), %x"))
-    assert run("check", malformed, code=3)["reason"] == "unsupported intrinsic"
+    assert run("check", malformed, code=3)["reason"] == (
+        "unsupported intrinsic: G_INTRINSIC @llvm.amdgcn.rcp with operand type i32 "
+        "and result type i32 at line 10")
     malformed.write_text(intrinsic.replace("), %x, %y", "), %x"))
     assert run("check", malformed, code=2) == {
-        "status": "INVALID_INPUT", "reason": "intrinsic signature"}
+        "status": "INVALID_INPUT",
+        "reason": "invalid intrinsic signature: G_INTRINSIC @llvm.amdgcn.mul.i24 "
+                  "with operand type i32 and result type i64 at line 4"}
     orc = (examples / "orc-b.mir").read_text()
     assert run("check", examples / "orc-b.mir")["dag"]["nodes"][0] == [
         "G_ORC_B", [32], [["in", 0, 32]]]
@@ -419,15 +423,19 @@ def median_inputs():
         assert run("eval", rule, "--inputs", args)["outputs"] == [expected]
     bad = Path("bad-median.mir")
     for text, reason in (
-        (rule.read_text().replace("nnan ", ""), "unresolved signaling NaN input"),
-        (rule.read_text().replace("0x40000000", "0x80000000"), "expected positive normal floating bounds"),
-        (rule.read_text().replace("0x40000000", "0x41000000"), "expected positive normal floating bounds"),
+        (rule.read_text().replace("nnan ", ""), "unresolved signaling NaN input: G_FMINNUM "
+         "with operand types f32, f32 and result type f32 at line 2"),
+        (rule.read_text().replace("0x40000000", "0x80000000"), "expected positive normal floating bounds: "
+         "G_FMAXNUM with operand types f32, f32 and result type f32 at line 3"),
+        (rule.read_text().replace("0x40000000", "0x41000000"), "expected positive normal floating bounds: "
+         "G_AMDGPU_FMED3 with operand types f32, f32, f32 and result type f32 at line 6"),
         ("""inputs %x:_(<2 x f16>), %y:_(<2 x f16>), %z:_(<2 x f16>)
 ret %x
 =>
 %a:_(<2 x f16>) = G_AMDGPU_FMED3 %x, %y, %z
 ret %a
-""", "unsupported vector operation"),
+""", "unsupported vector operation: G_AMDGPU_FMED3 with operand types <2 x f16>, <2 x f16>, "
+         "<2 x f16> and result type <2 x f16> at line 4"),
     ):
         bad.write_text(text)
         assert run("check", bad, code=3)["reason"] == reason
@@ -561,7 +569,9 @@ ret %a, %r
     assert result["outputs"] == [["ff", "ff"], ["00", "00"], ["00", "poison"], ["01", "01"]]
     bad = Path("mixed-scale.mir")
     bad.write_text(multi.read_text().replace("%b(<vscale x 2", "%b(<vscale x 4"))
-    assert run("check", bad, code=3)["reason"] == "mixed scalable factors"
+    assert run("check", bad, code=3)["reason"] == (
+        "mixed scalable factors 2 and 4 at line 1: "
+        "%r:_(<vscale x 2 x i8>) = G_ADD %a(<vscale x 2 x i8>), %b(<vscale x 4 x i8>)")
 
 
 flag_cases = [

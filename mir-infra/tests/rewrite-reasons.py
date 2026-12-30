@@ -1,0 +1,110 @@
+"""Check the status and the reason of each rejected rewrite file."""
+import json
+from pathlib import Path
+import subprocess
+import sys
+
+gmir = Path(".lake/build/bin/gmir").resolve()
+directory = Path("reasons")
+
+
+def both(body):
+    return body + "=>\n" + body
+
+
+def statements(source, output, guard=("true",)):
+    return json.dumps(dict(inputs=[["%x", 32], ["%b", 8]], guard=guard, source=source, target=[],
+                           outputs=[[output, "%x"]]))
+
+
+# Name: (text, status, reason).
+cases = {
+    # LLVM requires the immediate of these opcodes. No register replaces it.
+    "vscale": (both("%r:_(i64) = G_VSCALE i64 1\nret %r\n"), "UNSUPPORTED",
+               "unsupported rewrite operation G_VSCALE with result type i64 at line 1"),
+    "step": (both("%r:_(<vscale x 2 x i64>) = G_STEP_VECTOR i64 1\nret %r\n"), "UNSUPPORTED",
+             "unsupported rewrite operation G_STEP_VECTOR with result type <vscale x 2 x i64> at line 1"),
+    # The reason names the tool that stopped and its last diagnostic.
+    "vscale-register": (both("%r:_(i64) = G_VSCALE %x(i64)\nret %r\n"), "INVALID_INPUT",
+                        "subprocess failed: mir-llc stopped (Aborted): G_VSCALE operand must be cimm "
+                        "at line 1: %r:_(i64) = G_VSCALE %x(i64)"),
+    "step-zero": (both("%r:_(<vscale x 2 x i64>) = G_STEP_VECTOR i64 0\nret %r\n"), "INVALID_INPUT",
+                  "subprocess failed: mir-llc stopped (Aborted): step must be > 0 "
+                  "at line 1: %r:_(<vscale x 2 x i64>) = G_STEP_VECTOR i64 0"),
+    "truncate": (both("%r:_(s32) = G_TRUNC %x(s32)\nret %r\n"), "INVALID_INPUT",
+                 "subprocess failed: mir-llc stopped (Aborted): Generic truncate has destination type "
+                 "no smaller than source at line 1: %r:_(s32) = G_TRUNC %x(s32)"),
+    # A memory operand is no analysis fact, also on the target side.
+    "load": (both("%v:_(s32) = G_LOAD %p(p0) :: (load (s32))\nret %v\n"), "UNSUPPORTED",
+             "unsupported rewrite effect G_LOAD at line 1: %v:_(s32) = G_LOAD %p(p0) :: (load (s32))"),
+    "load-target": ("ret %x(s32)\n=>\n%v:_(s32) = G_LOAD %p :: (load (s32) from %ir.q, align 4)\nret %v\n",
+                    "UNSUPPORTED", "unsupported rewrite effect G_LOAD at line 3: "
+                    "%v:_(s32) = G_LOAD %p :: (load (s32) from %ir.q, align 4)"),
+    "store": (both("G_STORE %v(s32), %p(p0) :: (store (s32))\nret %v\n"), "UNSUPPORTED",
+              "unsupported rewrite effect G_STORE at line 1: G_STORE %v(s32), %p(p0) :: (store (s32))"),
+    "atomic": (both("%r:_(s32) = nofpexcept G_ATOMICRMW_FADD %p(p0), %v(s32) :: (load store (s32))\nret %r\n"),
+               "UNSUPPORTED", "unsupported rewrite effect G_ATOMICRMW_FADD at line 1: %r:_(s32) = nofpexcept "
+               "G_ATOMICRMW_FADD %p(p0), %v(s32) :: (load store (s32))"),
+    "json-load": (statements([["%s", "G_LOAD", [32], ["%x"]]], "%s"), "UNSUPPORTED",
+                  "unsupported rewrite effect G_LOAD in source statement 1"),
+    # The reader accepts no fact on the target side.
+    "target-fact": ("ret %x(i8)\n=>\n%r:_(i8) = G_ADD %x KnownBits:00000000, i8 0\nret %r\n", "INVALID_INPUT",
+                    "analysis requires a source live-in: the target side has the fact 'KnownBits:00000000' "
+                    "for %x at line 3: %r:_(i8) = G_ADD %x KnownBits:00000000, i8 0"),
+    # The Lean decoder answers "unsupported", "cast", "select" and "arity".
+    "unsupported": (both("%r:_(f32) = G_FADD %x(f32), %y(f32)\nret %r\n"), "UNSUPPORTED",
+                    "no scalar semantics: G_FADD with operand types f32, f32 and result type f32 at line 1"),
+    "cast": (both("%r:_(f32) = G_FSQRT %x(f32)\nret %r\n"), "INVALID_INPUT",
+             "no scalar semantics: G_FSQRT with operand type f32 and result type f32 at line 1"),
+    "cast-width": (statements([["%s", "G_TRUNC", [32], ["%b"]]], "%s"), "INVALID_INPUT",
+                   "invalid cast widths: G_TRUNC in source statement 1"),
+    "select": (both("; comment\n%r:_(f32) = G_FMA %x(f32), %y(f32), %z(f32)\nret %r\n"), "INVALID_INPUT",
+               "no scalar semantics: G_FMA with operand types f32, f32, f32 and result type f32 at line 2"),
+    "arity": (statements([["%s", "G_ADD", [32], ["%x"] * 4]], "%s"), "INVALID_INPUT",
+              "no scalar semantics: G_ADD in source statement 1"),
+    "divisor": ("inputs %x:_(i32), %y:_(i32)\n%r:_(i32) = G_UDIV %x, %y\nret %r\n=>\nret %x\n", "UNSUPPORTED",
+                "unsupported divisor: G_UDIV with operand types i32, i32 and result type i32 at line 2"),
+    "guard": ("inputs %x:_(i8)\npre %x nonzero\npre signbits(%x, 9)\nret %x\n=>\nret %x\n", "INVALID_INPUT",
+              "invalid sign bit count at line 3: pre signbits(%x, 9)"),
+    # Parse errors have the line of the user's file, also after a literal.
+    "assignment": ("%r:_(s32) = G_ADD %x(s32), i32 1\n; comment\nfoo bar ; tail\nret %r\n=>\nret %x\n",
+                   "INVALID_INPUT", "expected assignment or ret at line 3: foo bar"),
+    "register": ("inputs %x:_(s32)\n%0:gpr(s32) = COPY %x\nret %0\n=>\nret %x\n", "INVALID_INPUT",
+                 "expected typed register instead of '%0:gpr(s32)' at line 2: %0:gpr(s32) = COPY %x"),
+    "opcode": (both("%r:_(s32) = G_FOO %x(s32)\nret %r\n"), "INVALID_INPUT",
+               "invalid MIR rewrite: unknown machine instruction name 'G_FOO' at line 1: "
+               "%r:_(s32) = G_FOO %x(s32)"),
+    "no-target": ("ret %x(s32)\n", "INVALID_INPUT", "rewrite result mismatch: missing => and target side"),
+    "results": ("ret %x(s32)\n=>\nret %x, %x\n", "INVALID_INPUT",
+                "rewrite result mismatch: number of results is 1 in the source and 2 in the target"),
+    "target": ("target foo bar\nret %x(s32)\n=>\nret %x\n", "UNSUPPORTED", "unsupported target foo bar"),
+}
+paths = [Path(f"reason-{name}.mir") for name in cases]
+
+
+def run(*args, code):
+    p = subprocess.run([gmir, *args], capture_output=True, text=True)
+    assert p.returncode == code, (args, p.returncode, p.stdout, p.stderr)
+    if p.stdout:
+        return json.loads(p.stdout)
+    # `prove` writes an invalid input only to the diagnostics on stderr.
+    record, = (line for line in p.stderr.splitlines() if line.startswith("mir-diagnostic: "))
+    return json.loads(record.removeprefix("mir-diagnostic: "))
+
+
+if sys.argv[1] == "prove":
+    for path, (text, _, _) in zip(paths, cases.values(), strict=True):
+        path.write_text(text)
+    rows = run("verify", *paths, "--output", directory, code=2)["results"]
+    for row, (name, (_, status, reason)) in zip(rows, cases.items(), strict=True):
+        assert (row["status"], row["reason"]) == (status, reason), (name, row)
+    # The commands for one file give the same answer.
+    for name in ("vscale", "load", "assignment"):
+        _, status, reason = cases[name]
+        for command in ("check", "prove"):
+            answer = run(command, f"reason-{name}.mir", code=3 if status == "UNSUPPORTED" else 2)
+            assert (answer.get("status", answer.get("code")), answer["reason"]) == (status, reason), (command, answer)
+else:
+    # Strict replay repeats each rejection and compares its reason.
+    answer = run("replay", "--strict", "--evidence", directory, code=0)
+    assert answer["status"] == "ACCEPTED" and answer["summary"]["proven"] == 0, answer

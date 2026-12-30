@@ -140,15 +140,19 @@ ret %e
             if expected:
                 q = abs(x)//abs(y) * (-1 if (x < 0) != (y < 0) else 1)
                 self.assertEqual(result["outputs"], [[encode(v)]*2 for v in (q,x-q*y)])
-        for old,new in [("pre sdivfits(%x, %y, 32)", ""), ("sdivfits","udivfits"),
-                        (", 32)", ", 16)"), ("%a, %b","%b, %a")]:
+        for old,new,width,line in [("pre sdivfits(%x, %y, 32)", "", 64, 3), ("sdivfits","udivfits",64,3),
+                                   (", 32)", ", 16)", 32, 8), ("%a, %b","%b, %a",32,8)]:
             self.path.write_text(case.read_text().replace(old,new))
-            self.assertEqual(self.cli("check",self.path,code=3)["reason"], "unsupported divisor")
+            self.assertEqual(self.cli("check",self.path,code=3)["reason"],
+                             f"unsupported divisor: G_SDIVREM with operand types i{width}, i{width} "
+                             f"and result types i{width}, i{width} at line {line}")
 
         unsigned = (EX/"narrow-udivrem.mir").read_text()
         for old,new in [("%a, %b", "%ah, %b"), ("%a, %b", "%a, %bh")]:
             self.path.write_text(unsigned.replace(old,new))
-            self.assertEqual(self.cli("check",self.path,code=3)["reason"], "unsupported divisor")
+            self.assertEqual(self.cli("check",self.path,code=3)["reason"],
+                             "unsupported divisor: G_UDIVREM with operand types i32, i32 "
+                             "and result types i32, i32 at line 8")
         for x,y,valid in [(0xffffffff,1,True), (1<<32,1,False), (1,0,False), (1,1<<32,False)]:
             self.path.write_text(json.dumps({"%x":f"{x:016x}", "%y":f"{y:016x}"}))
             result = self.cli("eval",EX/"narrow-udivrem.mir","--inputs",self.path)
@@ -406,7 +410,9 @@ ret i8 0x48, %0
         self.assertEqual(self.cli("check",self.path)["status"],"CHECKED")
         case["outputs"].append(pair)
         self.path.write_text(json.dumps(case))
-        self.assertEqual(self.cli("check",self.path,code=3)["reason"],"expression budget")
+        self.assertEqual(self.cli("check",self.path,code=3)["reason"],
+                         "expression budget: more than 256 terms in one value, "
+                         "or more than 4096 terms in all results")
 
     def test_eval(self):
         self.assertEqual(self.cli("eval", EX/"xor.mir", "--inputs", EX/"inputs.json"),
@@ -760,7 +766,9 @@ ret %a
 ret i8 0
 """
         self.path.write_text(text)
-        self.assertEqual(self.cli("check", self.path, code=3)["reason"], "unsupported divisor")
+        self.assertEqual(self.cli("check", self.path, code=3)["reason"],
+                         "unsupported divisor: G_UDIV with operand types <2 x i8>, <2 x i8> "
+                         "and result type <2 x i8> at line 3")
         self.path.write_text(text.replace("i8 0","i8 1"))
         self.assertEqual(len(self.cli("check", self.path)["dag"]["nodes"]), 1)
 
@@ -794,7 +802,8 @@ ret %r, %c, %a
         self.path.write_text(rewrite(1, None))
         refused = self.cli("check", self.path, code=3)
         self.assertEqual(refused["status"], "UNSUPPORTED")
-        self.assertEqual(refused["reason"], "index type cannot represent every lane")
+        self.assertEqual(refused["reason"], "index type cannot represent every lane at line 2: "
+                         "%v:_(<4 x i8>) = G_INSERT_VECTOR_ELT %x, i8 42, %i")
 
         # Each row gives the input and the selected lane, or None for an invalid index.
         bounded = [("00000004", 0), ("00000005", 1), ("00000006", 2), ("00000007", 3)]

@@ -3,6 +3,7 @@
 #include "TextMIR.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/StringExtras.h"
+#include "llvm/Support/Path.h"
 #include "llvm/Support/Program.h"
 #include <fstream>
 namespace mir {
@@ -38,8 +39,20 @@ int runCommand(const Strings &Args, fs::path Output, fs::path Input,
 int execute(Strings Args, fs::path Output, fs::path Input, unsigned Timeout) {
   std::string Error;
   int Status = runCommand(Args, Output, Input, Timeout, {}, Error);
-  require(Status >= 0, "subprocess failed: " + Error);
+  require(Status >= 0, describeCrash(Args.front(), Status, Error));
   return Status;
+}
+
+// Name the tool that stopped. The text about a core file depends on the
+// settings of the machine, and replay compares recorded reasons.
+std::string describeCrash(StringRef Tool, int Status, StringRef Error) {
+  auto Name = sys::path::filename(Tool);
+  Error = Error.split(" (core dumped)").first;
+  // LLVM returns -1 if the program did not start, and -2 after a signal or
+  // a timeout.
+  if (Status == -1)
+    return ("subprocess failed: " + Name + ": " + Error).str();
+  return ("subprocess failed: " + Name + " stopped (" + Error + ")").str();
 }
 
 // Keep incomplete commands visible during discovery so that the driver can

@@ -103,7 +103,7 @@ a report with more than one comparison. Diagnostics go to standard error.
 | `PARTIAL` | Only in a summary: at least one comparison is `PROVED`, none is `REFUTED`, and at least one has a different result. An unchanged function in `verify --pr` or `review` also counts as a different result. | Only the comparisons that are `PROVED` themselves. |
 | `EMPTY` | Only in a summary: there was nothing to prove. All functions are unchanged, or you used `--diff-only`. | No change in generic MIR was checked. |
 | `EXPECTATION_REFUTED` | Only in a summary of `verify --pr`: each refuted comparison is between a test input and its expected output. | The expected output in the test does not refine the test input. This says nothing about the output of a compiler. |
-| `INVALID_INPUT` | The input is not well formed, or LLVM did not accept it. | Nothing. |
+| `INVALID_INPUT` | The input is not well formed, or LLVM did not accept it. For a rewrite file, `reason` gives the line in the file if the tool can find it. | Nothing. |
 | `TOOL_ERROR` | A tool failed, or one of the compilers of `gmir review` failed. | Nothing. |
 
 A summary of more than one comparison uses the first line that applies:
@@ -287,8 +287,8 @@ functions, no blocks and no physical registers. To check a real MIR file, use
 | Pointer flags | `nuw`, `nusw` and `inbounds` on `G_PTR_ADD`. `inbounds` needs a pointer from `inputs`. |
 | Fast-math flags | `nnan` on `G_FNEG`, `G_FABS`, `G_FCOPYSIGN`, `G_FPEXT`, `G_FPTRUNC` and some minimum, maximum and clamp operations. `ninf` on `G_FNEG` and `G_FABS`. |
 | Vector floating point | `G_FNEG` and `G_FABS`. Other operations need one of the closed patterns in the [reference](reference.md). |
-| Division | If the divisor is not a constant, a division is usually `UNSUPPORTED` with the reason `unsupported divisor`. A constant divisor must not be zero. A constant divisor in a vector division must also not be -1 for a signed division. |
-| Memory, calls, control flow | Not supported |
+| Division | If the divisor is not a constant, a division is usually `UNSUPPORTED` with a reason that starts with `unsupported divisor`. A constant divisor must not be zero. A constant divisor in a vector division must also not be -1 for a signed division. |
+| Memory, calls, control flow | Not supported. For an instruction with a memory operand, the reason starts with `unsupported rewrite effect` and the opcode. |
 | Size | At most 16 inputs, 16 input lanes, 64 result lanes and 256 KiB of text. Usually at most 64 operations after the tool expands flags and vector lanes. |
 | Dead instructions | Not permitted. The result of each instruction must be used. |
 

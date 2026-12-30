@@ -135,22 +135,86 @@ static O readTracking(Diagnostic &Context, const Options &Opt, StringRef Text,
 }
 
 namespace {
+// Diagnostics name a line of the user's file. The reader adds definitions
+// for literals and narrow indices, so it keeps the original line of each.
+class SourceMap {
+  SmallVector<StringRef> Lines;
+
+public:
+  // The user's line of each line in the expanded text. Empty if the reader
+  // uses the original text.
+  SmallVector<unsigned> Expanded;
+
+  explicit SourceMap(StringRef Text) { Text.split(Lines, '\n'); }
+
+  unsigned original(unsigned Index) const {
+    return Index < Expanded.size() ? Expanded[Index] : Index + 1;
+  }
+  std::string at(unsigned Line, bool Quote = true) const {
+    if (!Line || Line > Lines.size())
+      return {};
+    auto Result = " at line " + utostr(Line);
+    if (!Quote)
+      return Result;
+    constexpr size_t Limit = 160;
+    auto Text = Lines[Line - 1].split(';').first.trim();
+    return (Result + ": " + Text.take_front(Limit) +
+            (Text.size() > Limit ? "..." : ""))
+        .str();
+  }
+};
+
+// The place of a scalar operation or a value fact in the user's file. Lean
+// checks the canonical statement and does not know the source line.
+struct SourcePlace {
+  std::string Text, Opcode;
+  void use() const { DiagnosticPlace::set(Text, Opcode); }
+};
+struct SourcePlaces {
+  std::vector<SourcePlace> Nodes, Facts;
+};
+
+// Skip the flags that precede an opcode.
+StringRef genericOpcode(StringRef Text) {
+  SmallVector<StringRef> Words;
+  Text.split(Words, ' ', -1, false);
+  for (auto Word : Words)
+    if (Word.starts_with("G_"))
+      return Word;
+  return Words.empty() ? StringRef() : Words.front();
+}
+
+// A memory operand follows "::" and has parentheses. No value fact does.
+bool hasMemoryOperand(StringRef Line) {
+  return Line.split("::").second.ltrim().starts_with("(");
+}
+
 // The standalone rewrite syntax adds live-ins, ret and => around two MIR
 // instruction sequences. Keep the instructions intact for LLVM's parser.
 struct RewriteSide {
   std::map<StringRef, StringRef> Types;
+  // The line of the user's file that defines each register.
+  std::map<StringRef, unsigned> Lines;
   // A multi-result definition is live if any of its slots is used.
   std::map<StringRef, StringRef> Producer;
   std::set<StringRef> Unused;
   SmallVector<StringRef> Outputs, Returns;
   std::string Body;
   bool InsertsElement = false;
+
+  unsigned line(StringRef Name) const {
+    auto It = Lines.find(Name);
+    return It == Lines.end() ? 0 : It->second;
+  }
 };
 
 struct Rewrite {
   RewriteSide Sides[2];
   SmallVector<StringRef> Inputs, Conditions;
+  SmallVector<unsigned> ConditionLines;
   StringRef Target;
+  // The line of the user's file that the reader is at.
+  unsigned Current = 0;
   std::set<std::string> Storage;
   size_t Insert = StringRef::npos;
   bool Explicit = false, Frozen = false, Selected = false;
@@ -172,9 +236,11 @@ struct Rewrite {
             !Type.empty() && Type.find_first_of("()\n") == StringRef::npos,
         "invalid typed register " + Name);
     require(Sides[Side].Types.emplace(Name, Type).second, "duplicate " + Name);
+    Sides[Side].Lines.emplace(Name, Current);
     if (Input) {
       Inputs.push_back(Name);
       Sides[1].Types.emplace(Name, Type);
+      Sides[1].Lines.emplace(Name, Current);
     }
   }
 
@@ -190,14 +256,15 @@ struct Rewrite {
         auto [Reg, Class] = Item.trim().split(':');
         require(Class == "fpr64" || Class == "gpr64all" || Class == "fpr32" ||
                     Class == "gpr32all",
-                "expected AArch64 scalar register class");
+                "expected AArch64 scalar register class instead of " + Class);
         if (Class.starts_with("gpr") && Opcode != "COPY")
           unsupportedRewrite("expected a GPR copy");
         Selected = true;
         Name = Reg;
         Type = Class.contains("64") ? "i64" : "i32";
       } else {
-        require(Type.consume_back(")"), "expected typed register");
+        require(Type.consume_back(")"),
+                "expected typed register instead of '" + Item.trim() + "'");
       }
       declare(Name, canonicalType(Type), Side, Input);
       if (!Input) {
@@ -243,8 +310,8 @@ struct Rewrite {
     }
   }
 
-  explicit Rewrite(StringRef Text) {
-    unsigned Side = 0;
+  Rewrite(StringRef Text, const SourceMap &Map) {
+    unsigned Side = 0, Index = 0;
     bool Header = true;
     auto Rest = Text;
     while (!Rest.empty()) {
@@ -252,8 +319,10 @@ struct Rewrite {
       auto [Raw, Next] = Rest.split('\n');
       Rest = Next;
       auto Line = Raw.split(';').first.trim();
+      Current = Map.original(Index++);
       if (Line.empty())
         continue;
+      DiagnosticPlace::set(Map.at(Current));
       if (Header && Line.consume_front("target ")) {
         require(!Explicit, "target must precede inputs");
         require(Target.empty() && !Line.trim().empty(),
@@ -276,8 +345,10 @@ struct Rewrite {
           Line.consume_front("pre ")) {
         SmallVector<StringRef> Terms;
         Line.split(Terms, "&&");
-        for (auto Term : Terms)
+        for (auto Term : Terms) {
           Conditions.push_back(Term.trim());
+          ConditionLines.push_back(Current);
+        }
         continue;
       }
       if (!Part.Outputs.empty()) {
@@ -289,43 +360,134 @@ struct Rewrite {
         require(Line.ltrim().starts_with("%"),
                 "expected register return values");
         uses(Line, Side, true);
-        require(Part.Unused.empty(), "dead definition in rewrite");
+        if (!Part.Unused.empty()) {
+          auto Name = *Part.Unused.begin();
+          DiagnosticPlace::set(Map.at(Part.line(Name)));
+          require(false, "dead definition in rewrite: no use of " + Name);
+        }
         continue;
       }
+      require(Line != "=>", "expected ret before =>");
       auto [LHS, RHS] = Line.split('=');
+      // A standalone value rewrite has no memory observation or address model.
+      auto Effect = genericOpcode(RHS.empty() ? Line : RHS);
+      if (Effect == "G_LOAD" || Effect == "G_STORE" || hasMemoryOperand(Line))
+        unsupportedRewrite(("unsupported rewrite effect " + Effect).str());
       require(!RHS.empty(), "expected assignment or ret");
       auto Opcode = RHS.ltrim().take_until(llvm::isSpace);
-      // A standalone value rewrite has no memory observation or address model.
-      if (Opcode == "G_LOAD" || Opcode == "G_STORE")
-        unsupportedRewrite(("unsupported rewrite effect " + Opcode).str());
       Frozen |= Opcode == "G_FREEZE";
       Part.InsertsElement |= Opcode == "G_INSERT_VECTOR_ELT";
       uses(RHS, Side, false);
       declarations(LHS, Side, false, Opcode);
       Part.Body += ("    " + Line + "\n").str();
     }
-    require(Side && Sides[0].Outputs.size() == Sides[1].Outputs.size(),
-            "rewrite result mismatch");
-    for (auto [Old, New] : llvm::zip_equal(Sides[0].Outputs, Sides[1].Outputs))
+    DiagnosticPlace::clear();
+    require(Side, "rewrite result mismatch: missing => and target side");
+    require(Sides[0].Outputs.size() == Sides[1].Outputs.size(),
+            "rewrite result mismatch: number of results is " +
+                Twine(Sides[0].Outputs.size()) + " in the source and " +
+                Twine(Sides[1].Outputs.size()) + " in the target");
+    unsigned Result = 0;
+    for (auto [Old, New] :
+         llvm::zip_equal(Sides[0].Outputs, Sides[1].Outputs)) {
+      ++Result;
       require(Old == New || ((Old.starts_with("s") || New.starts_with("s")) &&
                              Old.drop_front() == New.drop_front()),
-              "rewrite result mismatch");
+              "rewrite result mismatch: result " + Twine(Result) +
+                  " has type " + Old + " in the source and " + New +
+                  " in the target");
+    }
   }
 };
 } // namespace
 
+namespace {
+// The last diagnostic of an LLVM tool, without the path of its input.
+struct LLVMMessage {
+  std::string Text;
+  unsigned Line = 0;
+  // MachineVerifier has no source line. It prints the instruction.
+  StringRef Function, Instruction;
+
+  explicit LLVMMessage(StringRef Log) {
+    static const Regex Location(":([0-9]+):[0-9]+: (error: )?(.*)$");
+    bool Verifier = false;
+    while (!Log.empty()) {
+      auto [Raw, Rest] = Log.split('\n');
+      Log = Rest;
+      auto Message = Raw.trim();
+      SmallVector<StringRef> Parts;
+      if (Message.consume_front("*** Bad machine code: ")) {
+        Message.consume_back(" ***");
+        Text = Message.str();
+        Line = 0;
+        Function = Instruction = {};
+        Verifier = true;
+      } else if (Verifier && Message.consume_front("- function:")) {
+        Function = Message.trim();
+      } else if (Verifier && Message.consume_front("- instruction:")) {
+        Instruction = Message.trim();
+      } else if (Message.contains("error: ") &&
+                 Location.match(Message, &Parts)) {
+        Text = Parts[3].str();
+        Parts[1].getAsInteger(10, Line);
+        Verifier = false;
+      } else if (Message.contains("error: ")) {
+        Text = Message.split("error: ").second.str();
+        Line = 0;
+        Verifier = false;
+      } else if (Message.consume_front("LLVM ERROR: ") &&
+                 !(Verifier && Message.ends_with("machine code errors."))) {
+        Text = Message.str();
+        Line = 0;
+        Verifier = false;
+      }
+    }
+  }
+};
+} // namespace
+
+// Run LLVM on a generated file. Keep its complete output on stderr, and put
+// its last diagnostic into the reason.
+static void importMIR(const Options &Opt, const Strings &Args, fs::path Output,
+                      StringRef Rejected,
+                      function_ref<void(const LLVMMessage &)> Locate) {
+  auto Log = Opt.tmp / "import.log";
+  std::string Error;
+  int Status = runCommand(Args, Output, {}, 180, Log, Error);
+  auto Messages = readFile(Log.native());
+  errs() << Messages;
+  if (!Status)
+    return;
+  LLVMMessage Message(Messages);
+  auto Reason =
+      Status < 0 ? describeCrash(Args.front(), Status, Error) : Rejected.str();
+  if (!Message.Text.empty())
+    Reason += ": " + Message.Text;
+  Locate(Message);
+  require(false, Reason);
+}
+
 static void importRewrite(const Options &Opt, const Rewrite &Rule,
+                          const SourceMap &Map,
                           ArrayRef<std::string> TargetArgs, fs::path Output) {
-  std::string Definitions;
-  for (auto Name : Rule.Inputs)
-    Definitions += ("    " + Name + ":_(" + Rule.Sides[0].Types.at(Name) +
-                    ") = G_IMPLICIT_DEF\n")
-                       .str();
   auto Path = Opt.tmp / "rewrite.mir";
   std::string YAML;
-  for (unsigned I : {0u, 1u})
-    YAML += "---\nname: side" + std::to_string(I) + "\nbody: |\n  bb.0:\n" +
-            Definitions + Rule.Sides[I].Body + "...\n";
+  // The side and the text of each instruction in the generated file.
+  std::map<unsigned, std::pair<unsigned, StringRef>> Instructions;
+  for (unsigned I : {0u, 1u}) {
+    YAML += "---\nname: side" + std::to_string(I) + "\nbody: |\n  bb.0:\n";
+    for (auto Name : Rule.Inputs)
+      YAML += ("    " + Name + ":_(" + Rule.Sides[0].Types.at(Name) +
+               ") = G_IMPLICIT_DEF\n")
+                  .str();
+    unsigned Line = StringRef(YAML).count('\n');
+    SmallVector<StringRef> Body;
+    StringRef(Rule.Sides[I].Body).split(Body, '\n', -1, false);
+    for (auto Text : Body)
+      Instructions[++Line] = {I, Text.trim()};
+    YAML += Rule.Sides[I].Body + "...\n";
+  }
   fs::remove(Path);
   save(Path, YAML);
   Strings Args{(Opt.bin / "mir-llc").string(),
@@ -337,7 +499,37 @@ static void importRewrite(const Options &Opt, const Rewrite &Rule,
   Args.insert(Args.end(), TargetArgs.begin(), TargetArgs.end());
   if (!Output.empty())
     Args.push_back("-mir-value-tracking=types");
-  require(!execute(Args, Output), "invalid MIR rewrite");
+  importMIR(Opt, Args, Output, "invalid MIR rewrite",
+            [&](const LLVMMessage &Message) {
+              auto Line = [&](unsigned Side, StringRef Text) {
+                return Rule.Sides[Side].line(Text.split(':').first);
+              };
+              unsigned Found = 0;
+              if (Message.Line) {
+                auto It = Instructions.find(Message.Line);
+                if (It != Instructions.end())
+                  Found = Line(It->second.first, It->second.second);
+              } else if (!Message.Instruction.empty()) {
+                // LLVM can renumber a register. Accept an instruction only if
+                // its name or its opcode selects one line.
+                unsigned Side = Message.Function == "side1";
+                auto Opcode =
+                    genericOpcode(Message.Instruction.split(" = ").second);
+                auto Name = Message.Instruction.drop_front();
+                if (!Name.empty() && !isDigit(Name.front()))
+                  Found = Line(Side, Message.Instruction);
+                std::set<unsigned> Same;
+                for (const auto &[Number, Entry] : Instructions)
+                  if (Entry.first == Side &&
+                      genericOpcode(Entry.second.split('=').second) == Opcode)
+                    Same.insert(Line(Side, Entry.second));
+                if (!Found && Same.size() == 1)
+                  Found = *Same.begin();
+                if (!Found)
+                  return DiagnosticPlace::set({}, Opcode);
+              }
+              DiagnosticPlace::set(Map.at(Found));
+            });
 }
 
 static unsigned rewriteWidth(StringRef Type, unsigned MaxWidth = 256) {
@@ -347,15 +539,18 @@ static unsigned rewriteWidth(StringRef Type, unsigned MaxWidth = 256) {
     Type = Type.drop_front();
   else
     require(Type.consume_front("i") || Type.consume_front("s"),
-            "expected scalar rewrite type");
+            "expected scalar rewrite type instead of '" + Type + "'");
   unsigned W;
   require(!Type.getAsInteger(10, W) && W && W <= MaxWidth,
-          "invalid scalar width");
+          "invalid scalar width " + Type + ", the maximum is " +
+              Twine(MaxWidth));
   return W;
 }
 
 [[noreturn]] void unsupportedRewrite(StringRef Reason) {
-  outs() << V(O{{"status", "UNSUPPORTED"}, {"reason", Reason.str()}}) << '\n';
+  outs() << V(O{{"status", "UNSUPPORTED"},
+                {"reason", DiagnosticPlace::describe(Reason)}})
+         << '\n';
   std::exit(3);
 }
 
@@ -370,9 +565,10 @@ static unsigned scalableFactor(StringRef Type) {
     return 0;
   unsigned Factor;
   require(!Type.split(" x ").first.getAsInteger(10, Factor) && Factor,
-          "invalid scalable factor");
+          "invalid scalable factor in <vscale x " + Type);
   if (Factor > 64)
-    unsupportedRewrite("scalable factor exceeds 64");
+    unsupportedRewrite(
+        ("scalable factor exceeds 64 in <vscale x " + Type).str());
   return Factor;
 }
 
@@ -383,36 +579,39 @@ static IntegerShape rewriteShape(StringRef Type, unsigned MaxWidth = 256) {
   if (Type == "p8")
     return {1, 128};
   if (Type.starts_with("p") || (Type.contains(" x p") && !isPointer(Type)))
-    unsupportedRewrite("unsupported pointer address space");
+    unsupportedRewrite(("unsupported pointer address space in " + Type).str());
   if (!Type.starts_with("<"))
     return {1, rewriteWidth(Type, MaxWidth)};
   if (scalableFactor(Type)) {
     auto Element = Type.rsplit(" x ").second;
-    require(Element.consume_back(">"), "invalid scalable element");
+    require(Element.consume_back(">"), "invalid scalable element in " + Type);
     return {1, Element == "p0" ? 64 : rewriteWidth(Element, MaxWidth)};
   }
   auto Shape = isPointer(Type)
                    ? integerShape((Type.drop_back(3) + "i64>").str())
                    : integerShape(Type, MaxWidth);
   if (!Shape.Width || Shape.Count > 8)
-    unsupportedRewrite("unsupported vector type");
+    unsupportedRewrite(("unsupported vector type " + Type).str());
   return Shape;
 }
 
 // Express standalone operands as ordinary SSA instructions for MIRParser
 // and MachineVerifier. The proof consumes the same expanded instructions.
 static void materializeOperands(RewriteSide &Side, std::set<std::string> &Names,
-                                StringRef IndexType, unsigned MaxWidth) {
+                                StringRef IndexType, unsigned MaxWidth,
+                                const SourceMap &Map) {
   std::string Body;
   StringRef Rest = Side.Body;
   unsigned Width = rewriteWidth(IndexType);
-  unsigned Next = 0;
+  unsigned Next = 0, Number = 0;
   auto Extend = [&](StringRef Arg, StringRef Type, StringRef Op) {
     std::string Name;
     do {
       Name = "%gmirext" + std::to_string(Next++);
     } while (Side.Types.count(Name));
-    Side.Types.emplace(*Names.insert(Name).first, Type);
+    StringRef Saved = *Names.insert(Name).first;
+    Side.Types.emplace(Saved, Type);
+    Side.Lines.emplace(Saved, Number);
     Body +=
         ("    " + Name + ":_(" + Type + ") = " + Op + " " + Arg.trim() + "\n")
             .str();
@@ -422,6 +621,8 @@ static void materializeOperands(RewriteSide &Side, std::set<std::string> &Names,
     auto [Line, Tail] = Rest.split('\n');
     Rest = Tail;
     auto [LHS, RHS] = Line.split('=');
+    Number = Side.line(LHS.trim().split(':').first);
+    DiagnosticPlace::set(Map.at(Number));
     // The pinned LLVM has no generic widening multiply. Check the operand
     // kinds before expansion, since an extension may also accept an sN.
     auto [Op, Args] = RHS.ltrim().split(' ');
@@ -470,7 +671,10 @@ static void materializeOperands(RewriteSide &Side, std::set<std::string> &Names,
     require(Side.Types.count(Reg), "missing vector index register");
     unsigned IW = rewriteWidth(Side.Types.at(Reg));
     if (IW > Width)
-      unsupportedRewrite("incompatible vector index width");
+      unsupportedRewrite(("incompatible vector index width: " + Reg +
+                          " has type " + Side.Types.at(Reg) +
+                          " and the maximum is " + IndexType)
+                             .str());
     if (Insert) {
       auto Def = LHS.trim().split(":_(").first;
       require(Side.Types.count(Def), "invalid insert definition");
@@ -490,6 +694,7 @@ static void materializeOperands(RewriteSide &Side, std::set<std::string> &Names,
 
 static APInt parseInteger(unsigned W, StringRef Value) {
   Value = Value.trim();
+  auto Literal = Value;
   if (W == 1 && (Value == "true" || Value == "false"))
     Value = Value == "true" ? "1" : "0";
   bool Hex = Value.consume_front("0x");
@@ -500,11 +705,13 @@ static APInt parseInteger(unsigned W, StringRef Value) {
                   Value,
                   [Hex](char C) { return Hex ? isHexDigit(C) : isDigit(C); }) &&
               !Value.getAsInteger(Hex ? 16 : 10, Bits) && Bits.isIntN(W),
-          "invalid integer literal");
+          "invalid integer literal '" + Literal + "' for " + Twine(W) +
+              " bits");
   Bits = Bits.zextOrTrunc(W);
   if (Negative) {
     Bits.negate();
-    require(Bits.isNonPositive(), "negative literal out of range");
+    require(Bits.isNonPositive(), "negative literal out of range: " + Literal +
+                                      " for " + Twine(W) + " bits");
   }
   return Bits;
 }
@@ -512,19 +719,29 @@ static APInt parseInteger(unsigned W, StringRef Value) {
 // The standalone dialect permits typed literals where LLVM requires a
 // register. Materialize each literal in its own SSA definition before
 // MIRParser sees the instructions. Keep literal returns in the same order.
-static std::string expandLiterals(StringRef Text,
-                                  SmallVectorImpl<StringRef> &Facts) {
+static std::string expandLiterals(StringRef Text, SourceMap &Map,
+                                  unsigned Number,
+                                  SmallVectorImpl<StringRef> &Facts,
+                                  SmallVectorImpl<unsigned> &FactLines) {
   std::string Result;
   std::string Prefix = "%gmirliteral";
   while (Text.contains(Prefix))
     Prefix += "x";
   unsigned Count = 0;
   bool Source = true;
+  size_t Printed = 0;
+  auto Finish = [&] {
+    auto Added = StringRef(Result).drop_front(Printed).count('\n');
+    Map.Expanded.append(Added, Number++);
+    Printed = Result.size();
+  };
   while (!Text.empty()) {
     auto [Raw, Rest] = Text.split('\n');
     Text = Rest;
     auto Line = Raw.split(';').first.trim();
+    DiagnosticPlace::set(Map.at(Number));
     auto [Head, Args] = Line.split('=');
+    StringRef Access;
     if (Line == "=>")
       Source = false;
     bool Return = Line.starts_with("ret ");
@@ -545,8 +762,12 @@ static std::string expandLiterals(StringRef Text,
       auto End = Line.find_first_of(" \t", Line.find("G_", Head.size()));
       Head = Line.take_front(End);
       Args = Line.drop_front(Head.size());
+      // Keep a memory operand for the reader, which rejects the access.
+      if (hasMemoryOperand(Args))
+        std::tie(Args, Access) = Args.split("::");
     } else {
       Result += Line.str() + "\n";
+      Finish();
       continue;
     }
     SmallVector<StringRef> Items;
@@ -565,7 +786,8 @@ static std::string expandLiterals(StringRef Text,
     bool Down = Opcode == "G_VSLIDE1DOWN_VL";
     bool Up = Opcode == "G_VSLIDEUP_VL";
     if (Down) {
-      require(Items.size() == 5, "invalid slide-down operands");
+      require(Items.size() == 5,
+              "invalid slide-down operands: expected 5 operands");
       Body = (Head.split('=').first +
               "= G_INTRINSIC intrinsic(@llvm.riscv.vslide1down.mask),")
                  .str();
@@ -582,8 +804,11 @@ static std::string expandLiterals(StringRef Text,
         Value = Item.drop_front(End).ltrim();
       }
       if (Type.starts_with("%") && !Value.empty() && Value.contains(':')) {
-        require(Source, "analysis requires a source live-in");
+        require(Source, "analysis requires a source live-in: the target side "
+                        "has the fact '" +
+                            Value + "' for " + Type);
         Facts.push_back(Item);
+        FactLines.push_back(Number);
         Body += Type;
         continue;
       }
@@ -595,7 +820,9 @@ static std::string expandLiterals(StringRef Text,
       unsigned W = rewriteWidth(Type);
       APInt Bits = parseInteger(W, Value);
       std::string Literal = (Type + " " + toString(Bits, 10, true)).str();
-      if (Head.ends_with("G_CONSTANT")) {
+      // These opcodes take a typed immediate. LLVM rejects a register.
+      if (Opcode.ends_with("G_CONSTANT") || Opcode == "G_VSCALE" ||
+          Opcode == "G_STEP_VECTOR") {
         Body += Literal;
         continue;
       }
@@ -606,7 +833,8 @@ static std::string expandLiterals(StringRef Text,
       // LLVM checks the kind of typed FP operands. The standalone
       // literal denotes an exact bit pattern, including NaN payloads.
       if (isFPBound(Head.rsplit(' ').second)) {
-        require(W == 16 || W == 32, "unsupported floating bound width");
+        require(W == 16 || W == 32,
+                "unsupported floating bound width in " + Type);
         auto Cast = Name + "fp";
         Result +=
             Cast + ":_(f" + std::to_string(W) + ") = G_BITCAST " + Name + "\n";
@@ -618,7 +846,10 @@ static std::string expandLiterals(StringRef Text,
       Body += ", 0";
     if (Up && Items.size() == 5)
       Body += ", 2";
+    if (!Access.empty())
+      Body += (" ::" + Access).str();
     Result += Body + "\n";
+    Finish();
   }
   return Result;
 }
@@ -631,9 +862,7 @@ std::string hexBits(const APInt &Bits) {
 
 // Use Lean's existing framed worker for decoding and evaluation. Certificates
 // go through the separate kernel and library checks in the proof driver.
-static V workerBatch(const Options &Opt, StringRef Method, A Items) {
-  size_t Count = Items.size();
-  bool Catalog = Method == "capabilities";
+static V askWorker(const Options &Opt, StringRef Method, A Items) {
   auto Request = bytes(O{{"protocol", 2},
                          {"llvm", "37a1706d0eac1774701a0a44d9fb4fa542f56fde"},
                          {"profile", "pure-stable-scalar-v1"},
@@ -652,17 +881,32 @@ static V workerBatch(const Options &Opt, StringRef Method, A Items) {
   require(Reply.size() >= 4 &&
               support::endian::read32be(Reply.data()) == Reply.size() - 4,
           "invalid Lean worker frame");
-  auto Batch = parse(StringRef(Reply).drop_front(4), false, 264);
-  if (Catalog)
-    return Batch;
+  return parse(StringRef(Reply).drop_front(4), false, 264);
+}
+
+// The places of the canonical statement that bindRewrite built last.
+static SourcePlaces Statement;
+
+static std::string locateDecodeError(const Options &Opt, const O &Dag,
+                                     StringRef Reason);
+
+static V workerBatch(const Options &Opt, StringRef Method, A Items) {
+  size_t Count = Items.size();
+  if (Method == "capabilities")
+    return askWorker(Opt, Method, std::move(Items));
+  // The decoder reads the same statement in each item of one request.
+  const auto &First = obj(Items.front());
+  O Dag(First.get("dag") ? object(First, "dag") : First);
+  auto Batch = askWorker(Opt, Method, std::move(Items));
   require(arr(Batch).size() == Count, "unexpected Lean response count");
   for (const auto &Row : arr(Batch)) {
     if (!Row.getAsObject() || !obj(Row).get("diagnostic"))
       continue;
+    auto Reason = str(obj(Row), "reason");
     bool Unsupported = obj(Row).getString("diagnostic") == "unsupported" ||
-                       obj(Row).getString("reason") == "expression budget";
+                       Reason == "expression budget";
     outs() << V(O{{"status", Unsupported ? "UNSUPPORTED" : "INVALID_INPUT"},
-                  {"reason", str(obj(Row), "reason")}})
+                  {"reason", locateDecodeError(Opt, Dag, Reason)}})
            << '\n';
     std::exit(Unsupported ? 3 : 2);
   }
@@ -872,6 +1116,116 @@ O inspectRewrite(const Options &Opt, const O &Binding, StringRef Inputs) {
   return Result;
 }
 
+// The decoder gives only the first reason, without its operation. Decode each
+// operation and each fact alone to find the one with the same reason.
+static std::string locateDecodeError(const Options &Opt, const O &Dag,
+                                     StringRef Reason) {
+  const auto &Widths = array(Dag, "inputs"), &Nodes = array(Dag, "nodes");
+  const V Zero = A{"lit", 1, "0"};
+  std::vector<std::pair<O, SourcePlace>> Items;
+  for (auto [I, Item] : llvm::enumerate(Nodes)) {
+    const auto &Node = arr(Item);
+    StringRef Op = *Node[0].getAsString();
+    O Single{{"guard", A{"true"}}};
+    if (Reason == "unsupported divisor") {
+      // The operands and the guard decide if a division is safe.
+      if (!Op.contains("DIV") && !Op.contains("REM"))
+        continue;
+      Single = O(Dag);
+      Single["outputs"] = A{V(A{A{"n", I, 0}, A{"n", I, 0}})};
+    } else {
+      // Replace each operation in the operands with an input of its width.
+      A Inputs, Args;
+      for (const auto &Arg : arr(Node[2])) {
+        const auto &Ref = arr(Arg);
+        if (Ref[0] == "lit") {
+          Args.push_back(Arg);
+          continue;
+        }
+        V Width = Ref[0] == "n"
+                      ? arr(arr(Nodes[integer(Ref[1])])[1])[integer(Ref[2])]
+                      : Ref[2];
+        auto It = llvm::find(Inputs, Width);
+        unsigned Index = It - Inputs.begin();
+        if (It == Inputs.end())
+          Inputs.push_back(Width);
+        Args.push_back(A{"in", Index, Width});
+      }
+      Single["inputs"] = std::move(Inputs);
+      Single["nodes"] = A{V(A{Node[0], Node[1], std::move(Args)})};
+      Single["outputs"] = A{V(A{A{"n", 0, 0}, A{"n", 0, 0}})};
+    }
+    SourcePlace Place;
+    if (I < Statement.Nodes.size())
+      Place = Statement.Nodes[I];
+    if (Place.Opcode.empty())
+      Place.Opcode = Op.str();
+    Items.emplace_back(std::move(Single), std::move(Place));
+  }
+  if (Reason != "unsupported divisor") {
+    const V *Rest = &field(Dag, "guard");
+    for (unsigned I = 0; Rest; ++I) {
+      const auto &Guard = arr(*Rest);
+      bool Pair = Guard[0] == "and";
+      const V &Fact = Pair ? Guard[1] : *Rest;
+      SourcePlace Place{" in the fact " + bytes(Fact), {}};
+      if (I < Statement.Facts.size())
+        Place = Statement.Facts[I];
+      Items.emplace_back(O{{"guard", Fact},
+                           {"inputs", A(Widths)},
+                           {"nodes", A{}},
+                           {"outputs", A{V(A{Zero, Zero})}}},
+                         std::move(Place));
+      Rest = Pair ? &Guard[2] : nullptr;
+    }
+  }
+  std::string Meaning = Reason.str();
+  if (Reason == "expression budget")
+    Meaning += ": more than 256 terms in one value, or more than 4096 terms in "
+               "all results";
+  for (size_t First = 0; First < Items.size();) {
+    A Batch;
+    size_t Size = 0, Last = First;
+    for (; Last < Items.size() && Batch.size() < MaxBatchItems; ++Last) {
+      O Item{{"dag", O(Items[Last].first)}};
+      Size += bytes(O(Item)).size() + 1;
+      if (Size > MaxBatchBytes)
+        break;
+      Batch.push_back(std::move(Item));
+    }
+    if (Batch.empty())
+      return Meaning;
+    auto Rows = askWorker(Opt, "validate", std::move(Batch));
+    for (auto [I, Row] : llvm::enumerate(arr(Rows))) {
+      if (obj(Row).getString("reason") != Reason)
+        continue;
+      auto &Place = Items[First + I].second;
+      StringRef Op = Place.Opcode;
+      if (Reason == "cast" &&
+          (Op == "G_TRUNC" || Op == "G_ZEXT" || Op == "G_SEXT"))
+        Meaning = "invalid cast widths";
+      else if (Reason == "cast" || Reason == "select" || Reason == "arity" ||
+               Reason == "unsupported" || Reason.ends_with(" opcode"))
+        Meaning = "no scalar semantics";
+      else if (llvm::none_of(ArrayRef<StringRef>{"unsupported", "missing",
+                                                 "conflicting", "empty",
+                                                 "count result",
+                                                 "expression budget"},
+                             [&](StringRef Prefix) {
+                               return Reason.starts_with(Prefix);
+                             }))
+        // The decoder names only the property that it checked.
+        Meaning = ("invalid " + Reason).str();
+      Place.use();
+      Meaning = DiagnosticPlace::describe(Meaning);
+      DiagnosticPlace::clear();
+      return Meaning;
+    }
+    First = Last;
+  }
+  return Meaning;
+}
+
 static unsigned parseClasses(StringRef Value) {
   require(Value.consume_front("(") && Value.consume_back(")"),
           "expected FPClasses list");
@@ -909,7 +1263,8 @@ static unsigned parseClasses(StringRef Value) {
 
 // ValueTracking prints bits most significant first. Even all-unknown masks
 // belong to the submitted assumptions and must survive certificate replay.
-static V rewriteGuard(const Rewrite &Rule) {
+static V rewriteGuard(const Rewrite &Rule, const SourceMap &Map,
+                      std::vector<SourcePlace> &Places) {
   A Atoms;
   std::map<StringRef, StringRef> Patterns;
   auto InputIndex = [&](StringRef Name) -> unsigned {
@@ -920,7 +1275,11 @@ static V rewriteGuard(const Rewrite &Rule) {
       First += rewriteShape(Rule.Sides[0].Types.at(*I)).Count;
     return First;
   };
-  for (auto Line : Rule.Conditions) {
+  for (auto [Condition, SourceLine] :
+       llvm::zip_equal(Rule.Conditions, Rule.ConditionLines)) {
+    StringRef Line = Condition;
+    SourcePlace Place{Map.at(SourceLine), {}};
+    Place.use();
     StringRef Name, Fields;
     SmallVector<StringRef> Args;
     StringRef Op;
@@ -966,10 +1325,11 @@ static V rewriteGuard(const Rewrite &Rule) {
     // lanes of its input, without constraining a poison lane to be defined.
     auto Add = [&](A Atom) {
       if (Atoms.size() + Shape.Count > 256)
-        unsupportedRewrite("too many guards");
+        unsupportedRewrite("too many guards: the maximum is 256");
       for (unsigned K = 0; K < Shape.Count; ++K) {
         Atom[2] = Index + K;
         Atoms.push_back(A(Atom));
+        Places.push_back(Place);
       }
     };
     auto KnownBits = [&](StringRef Pattern) {
@@ -1097,6 +1457,7 @@ static V rewriteGuard(const Rewrite &Rule) {
                 "unsupported value fact " + Key);
     }
   }
+  DiagnosticPlace::clear();
   if (Atoms.empty())
     return A{"true"};
   V Guard = Atoms.back();
@@ -1351,7 +1712,9 @@ struct RewritePointers {
         if (Origin < First || Origin >= First + Count)
           continue;
         if (!isPointer(Type))
-          unsupportedRewrite("inbounds needs a tracked pointer live-in");
+          unsupportedRewrite(("inbounds needs a tracked pointer live-in: " +
+                              Name + " has type " + Type)
+                                 .str());
         if (Start == Widths.size())
           for (StringRef Suffix : {".lo", ".hi"}) {
             Names.push_back((Name + Suffix).str());
@@ -1577,20 +1940,62 @@ static A lowerFPSelect(const O &MI, const A &Groups, IntegerShape Result) {
   return Lanes;
 }
 
+// Name the instruction, its types and its line. An operand in the user's
+// line does not show the type if another line declares it.
+static SourcePlace instructionPlace(const O &MI, const RewriteSide &Side,
+                                    const SourceMap &Map) {
+  std::string Defs, Uses, Name;
+  unsigned Results = 0, Line = 0;
+  for (const auto &Item : array(MI, "operands")) {
+    const auto &MO = obj(Item);
+    if (auto Intrinsic = MO.getString("intrinsic"))
+      Name = (" @" + *Intrinsic).str();
+    auto Reg = MO.getString("register");
+    if (!Reg || !Side.Types.count(*Reg))
+      continue;
+    bool Def = flag(MO, "def");
+    if (Def && !Results++)
+      Line = Side.line(*Reg);
+    auto &Types = Def ? Defs : Uses;
+    Types += ((Types.empty() ? "" : ", ") + Side.Types.at(*Reg)).str();
+  }
+  std::string Text = Name;
+  if (!Uses.empty())
+    Text += (StringRef(Uses).contains(", ") ? " with operand types "
+                                            : " with operand type ") +
+            Uses + " and";
+  else
+    Text += " with";
+  Text += (Results > 1 ? " result types " : " result type ") + Defs +
+          Map.at(Line, /*Quote=*/false);
+  return {std::move(Text), str(MI, "opcode")};
+}
+
 static A lowerRewrite(const O &Function, const RewriteSide &Side,
                       ArrayRef<StringRef> Inputs, bool GFX1100, A &Nodes,
                       RewritePointers &Pointers, bool Frozen, bool BFloatResult,
-                      const A &Source, bool Insert, bool FPSelect) {
+                      const A &Source, bool Insert, bool FPSelect,
+                      const SourceMap &Map, std::vector<SourcePlace> &Places) {
   FrozenLanes LanesByChoice;
   unsigned MaxWidth = Frozen ? 1024 : 256;
   const auto &Regs = object(Function, "registers");
   std::map<StringRef, A> Values;
   std::set<StringRef> MaskExtensions, NumericBounds;
+  SourcePlace Place;
   unsigned Input = 0;
   for (const auto &[I, Item] : llvm::enumerate(array(Function, "body"))) {
     const auto &MI = obj(Item);
     const auto &Defs = array(MI, "defs");
     auto Op = str(MI, "opcode");
+    // All operations since the last iteration belong to its instruction.
+    Places.resize(Nodes.size(), Place);
+    Place = instructionPlace(MI, Side, Map);
+    if (I < Inputs.size())
+      Place.Opcode.clear();
+    Place.use();
+    // LLVM accepts the immediate, but one DAG lane has no value for vscale.
+    if (Op == "G_VSCALE" || Op == "G_STEP_VECTOR")
+      unsupportedRewrite("unsupported rewrite operation " + Op);
     bool LaneRead = GFX1100 && Op == "G_INTRINSIC_CONVERGENT";
     require(!Defs.empty() && !flag(MI, "load") && !flag(MI, "store") &&
                 !flag(MI, "sideEffects") &&
@@ -2097,6 +2502,8 @@ static A lowerRewrite(const O &Function, const RewriteSide &Side,
               "duplicate definition");
     }
   }
+  Places.resize(Nodes.size(), Place);
+  DiagnosticPlace::clear();
   A Results;
   for (auto Name : Side.Returns) {
     require(Values.count(Name), "unbound return value " + Name);
@@ -2254,6 +2661,8 @@ static O frozenRule(const A &Widths, const A &Roots) {
   unsigned Width = 0, Low = 0;
   A Outputs, Mapping, Conflict;
   for (const auto &Root : Roots) {
+    DiagnosticPlace::set(
+        (" in result lane " + Twine(Outputs.size() + 1)).str());
     A Pair;
     for (const auto &Item : arr(Root)) {
       const auto &Lane = arr(Item);
@@ -2269,7 +2678,7 @@ static O frozenRule(const A &Widths, const A &Roots) {
     const auto &Target = arr(Pair[1]);
     unsigned Choice = integer(Source[1]);
     if (Choice >= 64)
-      unsupportedRewrite("too many source choices");
+      unsupportedRewrite("too many source choices: the maximum is 64");
     while (Mapping.size() <= Choice)
       Mapping.push_back(nullptr);
     auto &Slot = Mapping[Choice];
@@ -2282,6 +2691,7 @@ static O frozenRule(const A &Widths, const A &Roots) {
     Slot = Outputs.size();
     Outputs.push_back(std::move(Pair));
   }
+  DiagnosticPlace::clear();
   require(Width, "missing frozen output");
   O Dag{{"freeze", Width},
         {"inputs", A(Widths)},
@@ -2303,23 +2713,45 @@ static O frozenRule(const A &Widths, const A &Roots) {
   return Dag;
 }
 
+// Copies and the return only make the physical interface.
+static std::string opcodes(const O &Facts) {
+  SmallVector<std::string> Names;
+  for (const auto &Item : array(Facts, "mi")) {
+    auto Op = str(obj(Item), "mnemonic");
+    if (Op != "COPY" && Op != "RET_ReallyLR" && !llvm::is_contained(Names, Op))
+      Names.push_back(std::move(Op));
+  }
+  return Names.empty() ? "only copies" : join(Names, ", ");
+}
+
 // The standalone form supplies two MIR bodies. Use the same LLVM facts as
 // pass capture, including the physical register reads and intrinsic ID.
-static O importAArch64(const Options &Opt, StringRef Text, bool Reverse) {
+static O importAArch64(const Options &Opt, StringRef Text, bool Reverse,
+                       const SourceMap *Map = nullptr) {
   SmallVector<StringRef> Lines;
+  // Only the user's text has lines that a diagnostic can name.
+  unsigned Number = Text.take_while(llvm::isSpace).count('\n') + 1;
+  auto At = [&](unsigned Line) {
+    DiagnosticPlace::set(Map ? Map->at(Line) : std::string());
+  };
   Text.trim().split(Lines, '\n');
   bool Banks = Lines.front().trim() == "banks aarch64";
   require(Banks || Lines.front().trim() == "interleave aarch64",
           "expected AArch64");
   SmallVector<StringRef> Bodies[2];
+  unsigned Starts[2] = {Number, Number};
   unsigned Side = 0;
   bool ExplicitLive = false;
   for (auto Line : ArrayRef(Lines).drop_front()) {
     Line = Line.trim();
+    ++Number;
     if (Line == "=>") {
-      require(!Side, "expected two MIR bodies");
-      ++Side;
+      At(Number);
+      require(!Side, "expected two MIR bodies, found a second =>");
+      Starts[++Side] = Number;
     } else if (!Line.empty()) {
+      if (Bodies[Side].empty())
+        Starts[Side] = Number;
       ExplicitLive |= Line.starts_with("liveins:");
       Bodies[Side].push_back(Line);
     }
@@ -2335,6 +2767,7 @@ static O importAArch64(const Options &Opt, StringRef Text, bool Reverse) {
     require(!Pointer.empty() && !isDigit(Pointer.front()),
             "invalid IR argument");
   }
+  DiagnosticPlace::clear();
   std::string YAML = "--- |\n";
   for (unsigned I : {0u, 1u})
     YAML += ("  define void @side" + utostr(I) + "(ptr %" + Pointer +
@@ -2342,11 +2775,14 @@ static O importAArch64(const Options &Opt, StringRef Text, bool Reverse) {
                 .str();
   YAML += "...\n";
   for (auto [I, Body] : llvm::enumerate(Bodies)) {
+    At(Starts[I]);
     require(!Body.empty() && Body.front().starts_with("bb."),
-            "expected MIR block");
+            StringRef("expected MIR block bb.N in the ") +
+                (I ? "target" : "source"));
     YAML += "---\nname: side" + utostr(I) + "\n";
     if (Banks) {
-      require(ExplicitLive, "missing selection live-ins");
+      require(ExplicitLive, "missing selection live-ins: expected a liveins: "
+                            "line in the block");
       YAML +=
           "legalized: true\nregBankSelected: true\ntracksRegLiveness: true\n";
       if (I)
@@ -2361,13 +2797,15 @@ static O importAArch64(const Options &Opt, StringRef Text, bool Reverse) {
         if (Reg.starts_with("$"))
           Live.push_back(Reg);
       }
-      require(!Live.empty(), "missing physical inputs");
+      require(!Live.empty(), "missing physical inputs: expected a COPY from a "
+                             "physical register in the block");
       YAML += "      liveins: " + join(Live, ", ") + "\n";
     }
     for (auto Line : ArrayRef(Body).drop_front())
       YAML += ("    " + Line + "\n").str();
     YAML += "...\n";
   }
+  DiagnosticPlace::clear();
   auto Path = Opt.tmp / "interleave.mir";
   auto Log = Opt.tmp / "interleave.run";
   fs::remove(Path);
@@ -2376,13 +2814,16 @@ static O importAArch64(const Options &Opt, StringRef Text, bool Reverse) {
   require(!setenv("MIR_CAPTURE", Log.c_str(), 1) &&
               !setenv("MIR_PASSES", "@import", 1),
           "capture environment");
-  int Status = execute({(Opt.bin / "mir-llc").string(), "-mtriple=aarch64",
-                        "-run-pass=none", "-verify-machineinstrs",
-                        Path.string(), "-o", "/dev/null"},
-                       {});
+  importMIR(Opt,
+            {(Opt.bin / "mir-llc").string(), "-mtriple=aarch64",
+             "-run-pass=none", "-verify-machineinstrs", Path.string(), "-o",
+             "/dev/null"},
+            {}, "invalid AArch64 MIR", [](const LLVMMessage &Message) {
+              if (!Message.Instruction.empty())
+                DiagnosticPlace::set((" in " + Message.Instruction).str());
+            });
   unsetenv("MIR_CAPTURE");
   unsetenv("MIR_PASSES");
-  require(!Status, "invalid AArch64 MIR");
   auto Run = decode(Log.native());
   require(Run.imports.size() == 2 && str(Run.header, "inputHash") == sha(YAML),
           "AArch64 import mismatch");
@@ -2394,11 +2835,13 @@ static O importAArch64(const Options &Opt, StringRef Text, bool Reverse) {
             bindRegisterBytes(Facts(0), Facts(1), Reverse, /*Standalone=*/true))
       return std::move(*Selection);
     unsupportedRewrite(
-        "unsupported AArch64 selection or physical register boundary");
+        "unsupported AArch64 selection or physical register boundary: " +
+        opcodes(Facts(0)) + " => " + opcodes(Facts(1)));
   }
   auto Store = bindInterleave(Facts(0), Facts(1), !ExplicitLive);
   if (!Store)
-    unsupportedRewrite("unsupported AArch64 structure store");
+    unsupportedRewrite("unsupported AArch64 structure store: " +
+                       opcodes(Facts(0)) + " => " + opcodes(Facts(1)));
   (*Store->getObject("dag"))["reverse"] = Reverse;
   return std::move(*Store);
 }
@@ -2412,7 +2855,9 @@ static O importSelection(const Options &Opt, const Rewrite &Rule,
   if (!Rule.Conditions.empty() || Rule.Inputs.empty() ||
       Rule.Inputs.size() > 3 || Source.Returns.size() != 1 ||
       (Source.Outputs.front() != "i64" && Source.Outputs.front() != "i32"))
-    unsupportedRewrite("unsupported scalar selection interface");
+    unsupportedRewrite(
+        "unsupported scalar selection interface: expected 1 to 3 "
+        "inputs, one i32 or i64 result and no pre facts");
   auto Type = Source.Outputs.front();
   bool Wide = Type == "i64";
   StringRef Class = Wide ? ":gpr64all" : ":gpr32all";
@@ -2420,7 +2865,10 @@ static O importSelection(const Options &Opt, const Rewrite &Rule,
   SmallVector<std::string> Live;
   for (auto [I, Name] : llvm::enumerate(Rule.Inputs)) {
     if (Source.Types.at(Name) != Type)
-      unsupportedRewrite("mixed scalar selection types");
+      unsupportedRewrite(("mixed scalar selection types: " + Name +
+                          " has type " + Source.Types.at(Name) +
+                          " and the result has type " + Type)
+                             .str());
     Live.push_back((Wide ? "$x" : "$w") + utostr(I));
   }
   std::string Text = "banks aarch64\n";
@@ -2471,15 +2919,36 @@ static O selectRewriteProof(const Options &Opt, O Binding) {
   return Binding;
 }
 
+// Interning keeps the first of several equal operations. Name that one.
+static SourcePlaces canonicalPlaces(const Canonical &Graph,
+                                    ArrayRef<SourcePlace> Raw) {
+  SourcePlaces Places;
+  std::map<unsigned, SourcePlace> Nodes;
+  for (const auto &[Index, Ref] : Graph.seen)
+    if (Index < Raw.size())
+      Nodes.emplace(integer(arr(Ref)[1]), Raw[Index]);
+  for (auto &[Index, Place] : Nodes) {
+    Places.Nodes.resize(Index);
+    Places.Nodes.push_back(std::move(Place));
+  }
+  return Places;
+}
+
 // Numeric JSON is a named scalar SSA dialect. Resolve references separately
 // for each side before interning the observable DAG, just as for MIR input.
 static O bindJSONRewrite(StringRef Text, bool Reverse) {
-  require(Text.size() <= 65536, "rewrite too large");
+  require(Text.size() <= 65536,
+          "rewrite too large: the maximum is 65536 bytes");
+  // Clear the place before the caller starts the worker.
+  DiagnosticPlace Scope;
   // LLVM JSON retains only the last duplicate member. This grammar contains
   // exactly one object. Count its separators outside quoted opcode strings.
   bool Quoted = false, Escaped = false;
-  unsigned Members = 0, Depth = 0;
+  unsigned Members = 0, Depth = 0, Line = 1;
+  DiagnosticPlace::set(" at line 1");
   for (auto [I, C] : llvm::enumerate(Text)) {
+    if (C == '\n')
+      DiagnosticPlace::set(" at line " + utostr(++Line));
     if (Escaped) {
       Escaped = false;
       continue;
@@ -2490,16 +2959,16 @@ static O bindJSONRewrite(StringRef Text, bool Reverse) {
       Quoted = !Quoted;
     } else if (!Quoted) {
       if (C == '[' || C == '{')
-        require(++Depth <= 264, "rewrite nesting");
+        require(++Depth <= 264, "rewrite nesting: more than 264 levels");
       if (C == ']' || C == '}')
-        require(Depth-- != 0, "rewrite delimiters");
+        require(Depth-- != 0, "rewrite delimiters: unexpected bracket");
       if (C == ':')
         ++Members;
       // JSON floating numbers, including integral doubles, are not widths.
       if (isDigit(C)) {
         if (C == '0' && (I == 0 || !isDigit(Text[I - 1])))
           require(I + 1 == Text.size() || !isDigit(Text[I + 1]),
-                  "leading zero");
+                  "leading zero in a number");
       } else {
         require(C != '.' && C != 'E' && C != '+' &&
                     !(C == 'e' && I && isDigit(Text[I - 1])),
@@ -2507,15 +2976,19 @@ static O bindJSONRewrite(StringRef Text, bool Reverse) {
       }
     }
   }
+  DiagnosticPlace::clear();
   auto Parsed = json::parse(Text);
   if (!Parsed)
-    require(false, toString(Parsed.takeError()));
+    require(false, "invalid JSON: " + toString(Parsed.takeError()));
   const auto &Rule = obj(*Parsed);
-  require(Members == 5 && Rule.size() == 5, "duplicate or unexpected member");
+  require(Members == 5 && Rule.size() == 5,
+          "duplicate or unexpected member: expected inputs, guard, source, "
+          "target and outputs");
   const auto &Inputs = array(Rule, "inputs");
   const auto &Outputs = array(Rule, "outputs");
   if (Inputs.size() > 16 || Outputs.size() > 64)
-    unsupportedRewrite("too many inputs or outputs");
+    unsupportedRewrite("too many inputs or outputs: the maximum is 16 inputs "
+                       "and 64 outputs");
   require(!Outputs.empty(), "missing live-outs");
 
   auto String = [](const V &Value) {
@@ -2527,18 +3000,20 @@ static O bindJSONRewrite(StringRef Text, bool Reverse) {
     unsigned W = integer(Value);
     require(W, "expected positive width");
     if (W > 256)
-      unsupportedRewrite("width above 256");
+      unsupportedRewrite("width above 256: " + utostr(W));
     return W;
   };
   Regex Register("^%([a-zA-Z_][a-zA-Z_0-9]*|0|[1-9][0-9]*)$");
   A Names, Widths, Nodes, Roots;
   std::map<StringRef, unsigned> LiveIns, Defs[2];
+  std::vector<SourcePlace> Places;
   for (const auto &Entry : Inputs) {
+    DiagnosticPlace::set(" in input " + utostr(Names.size() + 1));
     const auto &Pair = arr(Entry);
-    require(Pair.size() == 2, "input shape");
+    require(Pair.size() == 2, "input shape: expected [name, width]");
     auto Name = String(Pair[0]);
     require(Register.match(Name) && LiveIns.emplace(Name, Names.size()).second,
-            "invalid or duplicate input");
+            "invalid or duplicate input " + Name);
     Names.push_back(Pair[0]);
     Widths.push_back(Width(Pair[1]));
   }
@@ -2560,31 +3035,45 @@ static O bindJSONRewrite(StringRef Text, bool Reverse) {
       return A{"in", In->second, Widths[In->second]};
     auto [Base, Suffix] = Name.split('.');
     auto It = Defs[Side].find(Base);
-    require(It != Defs[Side].end(), "undefined or forward reference");
+    require(It != Defs[Side].end(),
+            "undefined or forward reference to " + Name);
     unsigned Slot = 0;
     if (Base != Name)
       require(Suffix.size() <= 2 && !Suffix.getAsInteger(10, Slot) &&
                   Suffix == utostr(Slot),
-              "invalid result slot");
-    require(Slot < arr(arr(Nodes[It->second])[1]).size(), "result slot range");
+              "invalid result slot in " + Name);
+    require(Slot < arr(arr(Nodes[It->second])[1]).size(),
+            "result slot range: no result " + Name);
     return A{"n", It->second, Slot};
   };
   for (unsigned Side : {0u, 1u}) {
     const auto &Rows = array(Rule, Side ? "target" : "source");
     if (Rows.size() > 64)
-      unsupportedRewrite("too many instructions");
-    for (const auto &Row : Rows) {
+      unsupportedRewrite(
+          "too many instructions: the maximum is 64 on one side");
+    for (auto [Index, Row] : llvm::enumerate(Rows)) {
+      SourcePlace Place{(StringRef(Side ? " in target" : " in source") +
+                         " statement " + Twine(Index + 1))
+                            .str(),
+                        {}};
+      Place.use();
       const auto &Stmt = arr(Row);
-      require(Stmt.size() == 4, "statement shape");
+      require(Stmt.size() == 4,
+              "statement shape: expected [name, opcode, widths, operands]");
       auto Name = String(Stmt[0]), Op = String(Stmt[1]);
+      Place.Opcode = Op.str();
+      Place.use();
       const auto &Results = arr(Stmt[2]);
       require(!Results.empty() && Results.size() <= 64 &&
                   arr(Stmt[3]).size() <= (Op == "G_MERGE_VALUES" ? 64 : 8),
-              "instruction shape");
+              "instruction shape: expected 1 to 64 results and at most " +
+                  Twine(Op == "G_MERGE_VALUES" ? 64 : 8) + " operands");
       for (const auto &W : Results)
         Width(W);
-      if (!Op.starts_with("G_") || Op == "G_LOAD" || Op == "G_STORE")
-        unsupportedRewrite(Op);
+      if (Op == "G_LOAD" || Op == "G_STORE")
+        unsupportedRewrite(("unsupported rewrite effect " + Op).str());
+      if (!Op.starts_with("G_"))
+        unsupportedRewrite(("unsupported opcode " + Op).str());
       A Args;
       for (const auto &Arg : arr(Stmt[3]))
         Args.push_back(Ref(Arg, Side));
@@ -2601,38 +3090,49 @@ static O bindJSONRewrite(StringRef Text, bool Reverse) {
       }
       if (Op == "G_FPEXT" || Op == "G_FPTRUNC") {
         require(Results.size() == 1 && Args.size() == 1,
-                "conversion signature");
+                "conversion signature: expected one operand and one result");
         const auto &Arg = arr(Args.front());
         unsigned Src =
             Arg[0] == "n"
                 ? integer(arr(arr(Nodes[integer(Arg[1])])[1])[integer(Arg[2])])
                 : integer(Arg[Arg[0] == "lit" ? 1 : 2]);
         unsigned Dst = integer(Results.front());
-        require(Op == "G_FPEXT" ? Src < Dst : Src > Dst, "floating cast");
+        require(Op == "G_FPEXT" ? Src < Dst : Src > Dst,
+                "floating cast from " + Twine(Src) + " to " + Twine(Dst) +
+                    " bits");
         if (Src == 16 || Dst == 16)
           unsupportedRewrite(
               "fp-format-unknown: JSON does not distinguish f16 from bf16");
       }
       require(Register.match(Name) && !LiveIns.count(Name) &&
                   Defs[Side].emplace(Name, Nodes.size()).second,
-              "invalid or duplicate definition");
+              "invalid or duplicate definition of " + Name);
       Nodes.push_back(A{Stmt[1], Stmt[2], std::move(Args)});
+      Places.push_back(std::move(Place));
     }
   }
   for (const auto &Entry : Outputs) {
+    DiagnosticPlace::set(" in output " + utostr(Roots.size() + 1));
     const auto &Pair = arr(Entry);
-    require(Pair.size() == 2, "output shape");
+    require(Pair.size() == 2, "output shape: expected [source, target]");
     Roots.push_back(
         A{Ref(Pair[Reverse], Reverse), Ref(Pair[!Reverse], !Reverse)});
   }
   Canonical Graph{Nodes};
   V Dag = Graph.dag(Widths, Roots);
-  require(Graph.seen.size() == Nodes.size(), "dead definition");
+  for (unsigned I = 0; I < Nodes.size(); ++I)
+    if (!Graph.seen.count(I)) {
+      Places[I].use();
+      require(false, "dead definition");
+    }
+  DiagnosticPlace::clear();
   if (array(obj(Dag), "nodes").size() > 64)
-    unsupportedRewrite("too many nodes");
+    unsupportedRewrite("too many nodes: the maximum is 64");
+  Statement = canonicalPlaces(Graph, Places);
+  DiagnosticPlace::set(" in the guard");
   auto Input = [&](const V &Name) {
     auto It = LiveIns.find(String(Name));
-    require(It != LiveIns.end(), "unknown guard input");
+    require(It != LiveIns.end(), "unknown guard input " + String(Name));
     return It->second;
   };
   auto Guard = [&](auto &Self, const A &G, unsigned Limit) -> V {
@@ -2654,8 +3154,9 @@ static O bindJSONRewrite(StringRef Text, bool Reverse) {
             .Cases({"masks", "srange", "urange", "udivfits", "sdivfits"}, 4)
             .Default(0);
     if (!Size)
-      unsupportedRewrite("unsupported guard");
-    require(G.size() == Size, "guard shape");
+      unsupportedRewrite(("unsupported guard " + Op).str());
+    require(G.size() == Size, "guard shape: " + Op + " expects " +
+                                  Twine(Size - 1) + " arguments");
     unsigned I = Input(G[1]);
     A Atom{G[0], Widths[I], I};
     if (Op == "knownbits") {
@@ -2673,6 +3174,7 @@ static O bindJSONRewrite(StringRef Text, bool Reverse) {
     return Atom;
   };
   (*Dag.getAsObject())["guard"] = Guard(Guard, array(Rule, "guard"), 256);
+  DiagnosticPlace::clear();
   O Binding{{"dag", std::move(Dag)}, {"inputs", std::move(Names)}};
   bindConversionChoices(Binding, Nodes, Roots);
   return Binding;
@@ -2680,22 +3182,30 @@ static O bindJSONRewrite(StringRef Text, bool Reverse) {
 
 O bindRewrite(const Options &Opt, StringRef Text, bool Reverse) {
   require(Text.size() <= 262144 && !Text.contains('\0'),
-          "invalid rewrite size or encoding");
+          "invalid rewrite size or encoding: expected at most 262144 bytes "
+          "without a NUL byte");
+  DiagnosticPlace Scope;
+  Statement = {};
+  SourceMap Map(Text);
   if (Text.ltrim().starts_with("{"))
     return selectRewriteProof(Opt, bindJSONRewrite(Text, Reverse));
   if (Text.ltrim().starts_with("interleave ") ||
       Text.ltrim().starts_with("banks aarch64"))
-    return importAArch64(Opt, Text, Reverse);
+    return importAArch64(Opt, Text, Reverse, &Map);
   if (isPolicyRewrite(Text)) {
+    // A projection is one fixed form. Its first line selects the form.
+    DiagnosticPlace::set(Map.at(1));
     if (Reverse)
       unsupportedRewrite("directional policy projection");
     return bindPolicy(Text);
   }
   SmallVector<StringRef> Facts;
+  SmallVector<unsigned> FactLines;
   bool FPSelect = Text.consume_front("fp32 ieee\n");
-  auto Expanded = expandLiterals(Text, Facts);
-  Rewrite Rule(Expanded);
+  auto Expanded = expandLiterals(Text, Map, FPSelect ? 2 : 1, Facts, FactLines);
+  Rewrite Rule(Expanded, Map);
   Rule.Conditions.append(Facts);
+  Rule.ConditionLines.append(FactLines);
   if (FPSelect) {
     const auto &Side = Rule.Sides[0];
     if (!Rule.Target.empty() || !Rule.Conditions.empty() ||
@@ -2715,14 +3225,15 @@ O bindRewrite(const Options &Opt, StringRef Text, bool Reverse) {
   if (!Rule.Target.empty() && !GFX1100 && !(Arm && BFloatResult)) {
     require(Opt.command != "replay", "unsupported certificate target");
     outs() << V(O{{"status", "UNSUPPORTED"},
-                  {"reason", ("target " + Rule.Target).str()}})
+                  {"reason", ("unsupported target " + Rule.Target).str()}})
            << '\n';
     std::exit(3);
   }
   require(Rule.Inputs.size() <= 16 && Rule.Sides[0].Returns.size() <= 64,
-          "unsupported rewrite size");
+          "unsupported rewrite size: the maximum is 16 inputs and 64 results");
   if (Rule.Frozen && (!Rule.Conditions.empty() || !Rule.Target.empty()))
-    unsupportedRewrite("guarded or target-dependent freeze");
+    unsupportedRewrite("guarded or target-dependent freeze: G_FREEZE permits "
+                       "no pre facts and no target line");
   unsigned MaxWidth = Rule.Frozen ? 1024 : 256;
   bool Insert = scalableFactor(Rule.Sides[0].Outputs.front()) &&
                 Rule.Sides[0].InsertsElement;
@@ -2730,16 +3241,21 @@ O bindRewrite(const Options &Opt, StringRef Text, bool Reverse) {
   bool Fixed = false;
   for (const auto &Side : Rule.Sides)
     for (auto [Name, Type] : Side.Types) {
+      DiagnosticPlace::set(Map.at(Side.line(Name)));
       if (auto N = scalableFactor(Type)) {
         if (!Insert && Factor && Factor != N)
-          unsupportedRewrite("mixed scalable factors");
+          unsupportedRewrite("mixed scalable factors " + utostr(Factor) +
+                             " and " + utostr(N));
         Factor = N;
       } else if (Type.starts_with("<"))
         Fixed = true;
     }
+  DiagnosticPlace::clear();
   if (Factor && (Fixed || Rule.Frozen || !Rule.Target.empty() ||
                  !llvm::all_of(Rule.Sides[0].Outputs, scalableFactor)))
-    unsupportedRewrite("expected pointwise scalable results");
+    unsupportedRewrite("expected pointwise scalable results: a rewrite with a "
+                       "scalable vector permits no fixed vector, no scalar "
+                       "result, no G_FREEZE and no target line");
   auto Count = [](StringRef Type, unsigned Lanes) -> V {
     if (auto N = scalableFactor(Type))
       return "vscale x " + utostr(N);
@@ -2750,6 +3266,7 @@ O bindRewrite(const Options &Opt, StringRef Text, bool Reverse) {
   A PointerInputs, PointerOutputs;
   RewritePointers Pointers;
   for (auto Name : Rule.Inputs) {
+    DiagnosticPlace::set(Map.at(Rule.Sides[0].line(Name)));
     if (isPointer(Rule.Sides[0].Types.at(Name)))
       PointerInputs.push_back(Name.str());
     Names.push_back(Name.str());
@@ -2760,7 +3277,9 @@ O bindRewrite(const Options &Opt, StringRef Text, bool Reverse) {
     for (unsigned K = 0; K < Shape.Count; ++K)
       Widths.push_back(Shape.Width);
   }
-  for (auto Type : Rule.Sides[0].Outputs) {
+  for (auto [Name, Type] :
+       llvm::zip_equal(Rule.Sides[0].Returns, Rule.Sides[0].Outputs)) {
+    DiagnosticPlace::set(Map.at(Rule.Sides[0].line(Name)));
     auto Shape = rewriteShape(Type, MaxWidth);
     if (isPointer(Type))
       PointerOutputs.push_back(Outputs.size());
@@ -2768,21 +3287,29 @@ O bindRewrite(const Options &Opt, StringRef Text, bool Reverse) {
   }
   for (const auto &Side : Rule.Sides)
     for (auto [Name, Type] : Side.Types) {
+      DiagnosticPlace::set(Map.at(Side.line(Name)));
       if (Rule.Frozen && isPointer(Type))
-        unsupportedRewrite("pointer in freeze region");
+        unsupportedRewrite(
+            ("pointer in freeze region: " + Name + " has type " + Type).str());
       Vector |= rewriteShape(Type, MaxWidth).Count > 1;
       Buffer |= Type == "p8";
       if (isPointer(Type) && (Type == "p8") != GFX1100)
-        unsupportedRewrite("unsupported target pointer profile");
+        unsupportedRewrite(("unsupported target pointer profile: " + Name +
+                            " has type " + Type)
+                               .str());
     }
+  DiagnosticPlace::clear();
   if (Widths.size() > 16)
-    unsupportedRewrite("scalar input budget");
+    unsupportedRewrite("scalar input budget: " + utostr(Widths.size()) +
+                       " input lanes, the maximum is 16");
   V Guard = A{"true"};
+  SourcePlaces Places;
   if (BFloatResult) {
     if (Reverse || Vector || Rule.Frozen || !PointerInputs.empty() ||
         !PointerOutputs.empty())
       unsupportedRewrite("expected a forward scalar bfloat lowering");
     if (!Rule.Conditions.empty()) {
+      DiagnosticPlace::set(Map.at(Rule.ConditionLines.front()));
       auto [Name, Args] = Rule.Conditions.front().split('(');
       auto [First, Second] = Args.split(',');
       if (Rule.Conditions.size() != 1 || Name != "quietpayload" ||
@@ -2790,22 +3317,27 @@ O bindRewrite(const Options &Opt, StringRef Text, bool Reverse) {
           First.trim() != Rule.Inputs[0] || Second.trim() != Rule.Inputs[1])
         unsupportedRewrite("invalid bfloat payload premise");
       Guard = A{"quietpayload", 0, 1};
+      DiagnosticPlace::clear();
     }
   } else if (GFX1100 && Rule.Conditions.size() == 1 &&
              Rule.Conditions.front().starts_with("uniform(")) {
+    DiagnosticPlace::set(Map.at(Rule.ConditionLines.front()));
     auto Argument = Rule.Conditions.front().drop_front(8);
     if (!Argument.consume_back(")") || Rule.Inputs.size() != 1 ||
         Argument.trim() != Rule.Inputs.front())
       unsupportedRewrite("expected uniform input");
     Guard = A{"uniform", 0};
+    DiagnosticPlace::clear();
   } else {
-    Guard = rewriteGuard(Rule);
+    Guard = rewriteGuard(Rule, Map, Places.Facts);
   }
   auto Path = Opt.tmp / "sides";
   bool AMD = GFX1100 || StringRef(Expanded).contains("G_AMDGPU_");
   if (!Insert)
     for (auto &Side : Rule.Sides)
-      materializeOperands(Side, Rule.Storage, AMD ? "i32" : "i64", MaxWidth);
+      materializeOperands(Side, Rule.Storage, AMD ? "i32" : "i64", MaxWidth,
+                          Map);
+  DiagnosticPlace::clear();
   if (Insert) {
     const auto &Source = Rule.Sides[0];
     Factor = scalableFactor(Source.Outputs.front());
@@ -2820,14 +3352,14 @@ O bindRewrite(const Options &Opt, StringRef Text, bool Reverse) {
       return Item.first != Rule.Inputs[1] &&
              (Item.second == "i64" || Item.second == "s64");
     });
-    importRewrite(Opt, Rule,
+    importRewrite(Opt, Rule, Map,
                   {Wide ? "-mtriple=riscv64" : "-mtriple=riscv32", "-mattr=+v"},
                   Path);
   } else if (AMD)
-    importRewrite(Opt, Rule, {"-mtriple=amdgcn-amd-amdhsa", "-mcpu=gfx1100"},
-                  Path);
+    importRewrite(Opt, Rule, Map,
+                  {"-mtriple=amdgcn-amd-amdhsa", "-mcpu=gfx1100"}, Path);
   else
-    importRewrite(Opt, Rule, {"-mtriple=aarch64"}, Path);
+    importRewrite(Opt, Rule, Map, {"-mtriple=aarch64"}, Path);
   constexpr StringLiteral BufferLayout = "p8:128:128:128:48";
   auto Data = readFile(Path.native());
   StringRef Rest = Data;
@@ -2843,18 +3375,20 @@ O bindRewrite(const Options &Opt, StringRef Text, bool Reverse) {
       require(StringRef(Layout).contains(("-" + BufferLayout + "-").str()),
               "unexpected LLVM buffer layout");
     }
-    Results[I] = lowerRewrite(obj(Side), Rule.Sides[I], Rule.Inputs, GFX1100,
-                              Nodes, Pointers, Rule.Frozen, BFloatResult,
-                              Results[Reverse], Insert, FPSelect);
+    Results[I] =
+        lowerRewrite(obj(Side), Rule.Sides[I], Rule.Inputs, GFX1100, Nodes,
+                     Pointers, Rule.Frozen, BFloatResult, Results[Reverse],
+                     Insert, FPSelect, Map, Places.Nodes);
   }
   require(Rest.empty(), "unexpected rewrite side");
   Pointers.bind(Nodes, Inputs, Names, Widths, Rule);
   if (Widths.size() > 16)
-    unsupportedRewrite("scalar input budget");
+    unsupportedRewrite("scalar input budget: " + utostr(Widths.size()) +
+                       " input lanes, the maximum is 16");
   // Change the ordered roots before computing conversion partners. Swapping
   // the canonical DAG afterwards would lose independent NaN choices.
   require(Results[0].size() == Results[1].size() && Results[0].size() <= 64,
-          "rewrite output size");
+          "rewrite output size: the maximum is 64 result lanes");
   if (Reverse)
     std::swap(Results[0], Results[1]);
   for (const auto &[Old, New] : llvm::zip_equal(Results[0], Results[1]))
@@ -2874,8 +3408,10 @@ O bindRewrite(const Options &Opt, StringRef Text, bool Reverse) {
                           {"outputs", std::move(Outputs)}}}};
   }
   if (Rule.Frozen) {
-    if (!Nodes.empty())
+    if (!Nodes.empty()) {
+      Places.Nodes.front().use();
       unsupportedRewrite("nonconstant routing in freeze region");
+    }
     auto Dag = frozenRule(Widths, Roots);
     return O{{"dag", std::move(Dag)},
              {"inputs", std::move(Names)},
@@ -2884,12 +3420,29 @@ O bindRewrite(const Options &Opt, StringRef Text, bool Reverse) {
   }
   Canonical Graph{Nodes};
   auto Dag = Graph.dag(Widths, Roots);
-  require(array(obj(Dag), "nodes").size() <= 64, "rewrite node limit");
+  require(array(obj(Dag), "nodes").size() <= 64,
+          "rewrite node limit: more than 64 scalar operations");
+  Statement = canonicalPlaces(Graph, Places.Nodes);
+  Statement.Facts = std::move(Places.Facts);
   (*Dag.getAsObject())["guard"] = std::move(Guard);
   O Binding{{"dag", std::move(Dag)}, {"inputs", std::move(Names)}};
+  // A closed pattern fails as a whole. Name the operation that needs it.
+  auto Blame = [&](function_ref<bool(StringRef)> Match) {
+    for (auto [Node, Place] : llvm::zip_equal(Nodes, Places.Nodes))
+      if (Match(*arr(Node)[0].getAsString()))
+        return Place.use();
+  };
+  auto CheckUsed = [&](StringRef Reason) {
+    for (unsigned I = 0; I < Nodes.size(); ++I)
+      if (!Graph.seen.count(I)) {
+        Places.Nodes[I].use();
+        unsupportedRewrite(Reason);
+      }
+  };
   if (Insert) {
-    if (Graph.seen.size() != Nodes.size())
-      unsupportedRewrite("unused insert operation");
+    CheckUsed("unused insert operation");
+    Blame(
+        [](StringRef Code) { return Code.starts_with("G_INSERT_VECTOR_ELT"); });
     auto &Closed = *Binding.getObject("dag");
     Closed["model"] = "scalableInsert";
     Closed["factor"] = Factor;
@@ -2909,6 +3462,10 @@ O bindRewrite(const Options &Opt, StringRef Text, bool Reverse) {
               Code.ends_with(":llvm.amdgcn.cvt.pk.bf8.f32");
   }
   if (Lane || Packed) {
+    Blame([](StringRef Code) {
+      return Code.contains("readfirstlane") || Code == "G_AMDGPU_READANYLANE" ||
+             Code.contains(".cvt.pk.");
+    });
     if (!GFX1100 || Reverse || Vector || Buffer || BFloatResult ||
         !PointerInputs.empty() || !PointerOutputs.empty() ||
         Graph.seen.size() != Nodes.size())
@@ -2919,11 +3476,13 @@ O bindRewrite(const Options &Opt, StringRef Text, bool Reverse) {
     closedRewriteTerm(Closed);
     return Binding;
   }
-  if (arr(field(object(Binding, "dag"), "guard"))[0] == "uniform")
+  if (arr(field(object(Binding, "dag"), "guard"))[0] == "uniform") {
+    DiagnosticPlace::set(Map.at(Rule.ConditionLines.front()));
     unsupportedRewrite("uniformity requires a lane read");
+  }
   if (BFloatResult) {
-    if (Graph.seen.size() != Nodes.size())
-      unsupportedRewrite("unused bfloat operation");
+    CheckUsed("unused bfloat operation");
+    Blame([](StringRef Code) { return Code.ends_with(":bf16"); });
     auto &Closed = *Binding.getObject("dag");
     if (Widths.size() == 2 && !GFX1100 &&
         llvm::all_of(Rule.Inputs, [&](StringRef Name) {
@@ -2947,6 +3506,10 @@ O bindRewrite(const Options &Opt, StringRef Text, bool Reverse) {
   if (HasChoice || llvm::any_of(Nodes, [](const V &Node) {
         return isFixedDivision(*arr(Node)[0].getAsString());
       })) {
+    Blame([](StringRef Code) {
+      return Code == "G_ANYEXT" || Code == "G_IMPLICIT_DEF" ||
+             isFixedDivision(Code);
+    });
     // Every node must belong to the checked lowering. Neither arbitrary
     // fills nor trapping fixed-point operations have scalar Rule semantics.
     if (Factor || Graph.seen.size() != Nodes.size() || GFX1100 ||
@@ -2968,7 +3531,9 @@ O bindRewrite(const Options &Opt, StringRef Text, bool Reverse) {
     for (const auto &Side : Rule.Sides)
       for (const auto &[Name, Type] : Side.Types)
         if (!Type.starts_with("i") && !Type.starts_with("s"))
-          unsupportedRewrite("non-integer lowering operand");
+          unsupportedRewrite(
+              ("non-integer lowering operand: " + Name + " has type " + Type)
+                  .str());
     if (HasChoice)
       Closed["model"] =
           arr(Outputs.front())[1] == 32 ? "widenRotate" : "truncateRotate";
@@ -2994,15 +3559,21 @@ O bindRewrite(const Options &Opt, StringRef Text, bool Reverse) {
     Binding["target"] = Rule.Target.str();
   if (Factor && llvm::any_of(Nodes, [](const V &Node) {
         return arr(Node)[0] == "G_FPTRUNC" || arr(Node)[0] == "G_FPEXT";
-      }))
+      })) {
+    Blame([](StringRef Code) {
+      return Code == "G_FPTRUNC" || Code == "G_FPEXT";
+    });
     unsupportedRewrite("shared scalable conversion choices");
+  }
   bindConversionChoices(Binding, Nodes, Roots);
   return selectRewriteProof(Opt, std::move(Binding));
 }
 
 static void annotateRewrite(const Options &Opt, const O &Function,
                             StringRef Text, ArrayRef<std::string> TargetArgs) {
-  Rewrite Rule(Text);
+  DiagnosticPlace Scope;
+  SourceMap Map(Text);
+  Rewrite Rule(Text, Map);
   std::string Guards;
   for (auto Name : Rule.Inputs) {
     auto Type = Rule.Sides[0].Types.at(Name);
@@ -3039,7 +3610,7 @@ static void annotateRewrite(const Options &Opt, const O &Function,
     }
   }
   require(!Guards.empty(), "no matching analysis facts");
-  importRewrite(Opt, Rule, TargetArgs, {});
+  importRewrite(Opt, Rule, Map, TargetArgs, {});
   outs() << Text.take_front(Rule.Insert) << Guards
          << Text.drop_front(Rule.Insert).rtrim('\n') << "\n";
 }

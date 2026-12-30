@@ -146,8 +146,8 @@ together. See [the assumptions](supported.md#assumptions-behind-a-proved-result)
 A division in a rewrite must not have undefined behavior. The divisor must be a
 literal that is not zero, and for a signed operation also not -1, or a `pre` fact must make the
 division safe. A signed literal divisor of -1 also needs a literal
-dividend that is not the signed minimum. For other divisions the result is `UNSUPPORTED` with the
-reason `unsupported divisor`. `gmir diff` can compare functions with a division by
+dividend that is not the signed minimum. For other divisions the result is `UNSUPPORTED` with a
+reason that starts with `unsupported divisor`. `gmir diff` can compare functions with a division by
 an arbitrary register.
 
 The final argument of `udivfits` or `sdivfits` is a positive width no
@@ -393,7 +393,7 @@ The driver expands vectors to scalar operations, and Lean checks
 one proposition over the entire ordered tuple.
 
 - Use `<N x T>` with 2 to 8 lanes, where `T` is a scalar type or `p0`. A larger vector is
-  `UNSUPPORTED` with the reason `unsupported vector type`. The limits
+  `UNSUPPORTED` with a reason that starts with `unsupported vector type`. The limits
   apply after expansion: 16 input lanes across all variables,
   256 guard atoms and 64 output lanes.
 - Integer arithmetic, casts, comparisons and overflow operations
@@ -680,6 +680,17 @@ The function rows can contain more fields for a specific model, for example `mem
 The driver prints a line `mir-diagnostic: ` with a JSON record on standard error for each gap.
 `stage`, `code`, `function`, `opcode` and `reason` tell you which instruction
 stopped the proof.
+
+For a rewrite file, `reason` also gives the opcode, the types and the line in the file,
+if the driver can find them. Lines start at 1. For example:
+
+```text
+unsupported divisor: G_UDIV with operand types i32, i32 and result type i32 at line 2
+expected assignment or ret at line 3: foo bar
+```
+
+If LLVM rejects the instructions, the reason gives the last diagnostic of LLVM. If the tool stopped,
+the reason also names the tool.
 
 ```sh
 gmir diff before.mir after.mir 2>diagnostics.log

@@ -52,6 +52,24 @@ public:
   static void clearEdit();
   static void reportError(StringRef Reason);
 };
+
+/// The place in the user's file that each fatal reason names, until the
+/// importer sets another one. Destruction clears it, so that a later proof
+/// or replay step cannot inherit a stale line.
+class DiagnosticPlace {
+  static thread_local std::string Text, Opcode;
+
+public:
+  DiagnosticPlace() = default;
+  DiagnosticPlace(const DiagnosticPlace &) = delete;
+  DiagnosticPlace &operator=(const DiagnosticPlace &) = delete;
+  ~DiagnosticPlace() { clear(); }
+
+  /// \p Where follows the reason and starts with a space.
+  static void set(StringRef Where, StringRef Code = {});
+  static void clear();
+  static std::string describe(StringRef Reason);
+};
 } // namespace mir
 
 #endif

@@ -43,6 +43,7 @@ int analyzeTracking(const Options &Opt, ArrayRef<char *> Args);
 void save(fs::path path, StringRef text);
 int execute(Strings args, fs::path output, fs::path input = {},
             unsigned timeout = 180);
+std::string describeCrash(StringRef Tool, int Status, StringRef Error);
 O parseRunText(StringRef Mode, StringRef Text);
 Strings commands(StringRef Text, unsigned *RunCount = nullptr,
                  bool AllowSed = false);
