@@ -74,6 +74,7 @@ class Verified:
     """The files FILES in `self.root`, with `before` and `after` for the side, are the inputs of the product."""
     MODULE = staticmethod(text)
     FILES = "*/{}.mir"
+    ILLEGAL = ()
 
     @unittest.skipUnless(fx.LLC, "no llc: set LLC or PATH")
     def test_machine_verifier_accepts_each_input(self):
@@ -82,7 +83,7 @@ class Verified:
             files = sorted(self.root.glob(self.FILES.format(side)))
             texts = [p.read_text() for p in files]
             names = [n for x in texts for n in re.findall(r"^name: +(\S+)$", x, re.M)]
-            self.assertEqual(sorted(names), sorted(self.cases))
+            self.assertEqual(sorted(names), sorted(set(self.cases) - set(self.ILLEGAL)))
             for path, said in zip(files, each(rejected, texts), strict=True):
                 with self.subTest(str(path.relative_to(self.root))):
                     self.assertEqual(said, [])

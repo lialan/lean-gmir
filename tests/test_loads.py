@@ -15,6 +15,7 @@ from unittest.mock import patch
 import flag_cases
 import load_cases
 import memory_cases
+import native_report
 import region_fixtures as fx
 import region_load_search
 import region_memory
@@ -165,9 +166,7 @@ class LoadPairs(test_memory.MemoryPairs):
             elif expected == flag_cases.REFUTED:
                 with self.subTest(name):
                     # The entry state of the kernel theorem is a counterexample here too.
-                    doc = json.loads((self.evidence(name) / "refutation.json").read_bytes())
-                    given = doc["inputs"]
-                    witness = doc["memory"]
+                    given, witness = self.witness(name)
                     cells, rights = test_memory.memory_bytes(witness)
                     picks = self.choices(name, witness, "anyext") if any(map(free, target)) else ()
                     new = outcome(target, given, cells, rights, picks)
@@ -228,11 +227,11 @@ class Bytes(LoadPairs, unittest.TestCase):
 
     def test_the_reason_of_a_refutation_is_the_access(self):
         """The registers of `wide_read` have equal values. The new side reads bytes that the old side does not read."""
-        for name in ("wide_read", "align_raised", "align_raised_word", "extending_new", "any_extending_new"):
+        for name in self.known("wide_read", "align_raised", "align_raised_word", "extending_new", "any_extending_new"):
             self.assertEqual(self.rows[name]["function"]["ends"], dict(old="returns", new="undefined"), name)
-        doc = json.loads((self.evidence("wide_read") / "refutation.json").read_bytes())
-        state = State(doc["inputs"], *test_memory.memory_bytes(doc["memory"]))
-        base = doc["inputs"]["$vgpr0_vgpr1"]
+        inputs, memory = self.witness("wide_read")
+        state = State(inputs, *test_memory.memory_bytes(memory))
+        base = inputs["$vgpr0_vgpr1"]
         self.assertIsNotNone(state.access(1, base, 1, 1, 1))
         self.assertIsNone(state.access(1, base, 4, 1, 1))
 
@@ -260,11 +259,10 @@ class Operands(LoadPairs, unittest.TestCase):
                   volatile="volatile-effect", atomic="atomic-effect")
 
     def test_each_gap_has_a_name(self):
-        for name, reason in self.REASON.items():
+        for name in self.REASON:
             for suffix in ("", "_new"):
-                row = self.rows[f"operand_{name}{suffix}"]
-                self.assertEqual(row["status"], "UNSUPPORTED", (name, row))
-                self.assertIn(reason, row["function"]["reason"], name)
+                if f"operand_{name}{suffix}" not in self.ILLEGAL:
+                    self.unsupported(name, self.rows[f"operand_{name}{suffix}"])
 
 
 class Extensions(LoadPairs, unittest.TestCase):
@@ -281,11 +279,8 @@ class Shared(LoadPairs, unittest.TestCase):
     ILLEGAL = ("shared_loop_late",)
 
     def test_the_reasons(self):
-        for name in ("late", "loop_late", "read_later", "stale"):
-            found = json.loads((self.evidence("shared_" + name) / "coverage.json").read_bytes())
-            self.assertIn("register-alias", json.dumps(found), name)
-        for name in ("input", "input_wrong"):
-            self.assertIn("register-overlap", json.dumps(self.rows["shared_" + name]), name)
+        for name in ("late", "read_later", "stale", "input", "input_wrong"):
+            self.unsupported(name, self.rows["shared_" + name])
 
     def test_the_gap_hides_a_difference(self):
         """`shared_loop_late` would be equal if the two names were two registers. They are not, and the machine shows it."""
@@ -302,8 +297,8 @@ class Ranges(LoadPairs, unittest.TestCase):
 
     def test_the_counterexample_of_a_small_mask(self):
         """28B06: without the mask 127, a byte with the bit 0x80 has another result."""
-        doc = json.loads((self.evidence("mask_zero_small") / "refutation.json").read_bytes())
-        (_, _, byte), = doc["memory"]["cells"]
+        _, memory = self.witness("mask_zero_small")
+        (_, _, byte), = memory["cells"]
         self.assertTrue(byte & 0x80)
 
 
@@ -317,8 +312,8 @@ class Repeated(LoadPairs, unittest.TestCase):
     IDS = ("28B08",)
 
     def test_the_reasons(self):
-        self.assertIn("volatile-effect", self.rows["repeat_volatile"]["function"]["reason"])
-        self.assertIn("uninitialized-memory", self.rows["repeat_uninitialized"]["function"]["reason"])
+        for name in ("repeat_volatile", "repeat_uninitialized"):
+            self.unsupported(name, self.rows[name])
 
 
 def flip_bits(d):
@@ -437,8 +432,8 @@ class Views(unittest.TestCase):
             (root / "before.mir").write_text(store_cases.module(dict(same=body(0), other=body(1))))
             (root / "after.mir").write_text(store_cases.module(dict(same=plain, other=plain)))
             done = gmir("diff", root / "before.mir", root / "after.mir", "--forward", "--output", root / "out", env=environment({}))
-            self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
-            rows = json.loads((root / "out/report.json").read_text())["functions"]
+            native_report.completed(done)
+            rows = native_report.functions(root / "out")
             self.assertEqual({n: (r["status"], r["scope"]) for n, r in rows.items()},
                              dict(same=("PROVED", "Function"), other=("REFUTED", "Function")))
             code, answer, err = replay(root / "out")

@@ -19,6 +19,7 @@ import unittest
 import legal_mir
 import legal_pairs
 import legalizer_cases
+import native_report
 import region_fixtures as fx
 import region_capture
 import scalar_cases
@@ -338,14 +339,13 @@ class Captured:
             key, after = item
             out = cls.root / key
             done = cls.verify(key, after, out)
-            if done.returncode:
-                raise AssertionError(done.stdout + done.stderr)
+            native_report.completed(done)
             code, answer, err = replay(out)
             if code:
                 raise AssertionError(err)
-            rows = json.loads((out / "report.json").read_text())["functions"]
+            rows = native_report.functions(out)
             return ({n.removeprefix(cls.PREFIX): r for n, r in rows.items() if n.startswith(cls.PREFIX)},
-                    {x["evidence"].split("/")[-1].split("-", 1)[1]: x for x in answer["manifests"]})
+                    {x["name"]: x for x in native_report.manifests(out, answer)})
         found = each(side, (("real", cls.DIRECTORY / "after.mir"), ("mutant", cls.root / "mutant.mir")))
         cls.rows, cls.replays = (dict(zip(("real", "mutant"), x)) for x in zip(*found))
 

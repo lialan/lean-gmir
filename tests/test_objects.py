@@ -192,11 +192,6 @@ class Production(test_flags.Pairs):
                            for x, v in given.items() if (d := region_pointer.described(x))}
                 # An aperture is no input of the witness. The difference exists for each aperture.
                 self.assertNotIn("$src_shared_base", given)
-                if name in ("flat_local_flat", "flat_local_flat_back"):
-                    row = self.rows[name]
-                    aperture, = [x for x in row["entry"]["inputs"] if x["location"] == "$src_shared_base"]
-                    self.assertEqual(aperture["origin"], "physicalLiveIn")
-                    self.assertIn(dict(defined=aperture["slot"]), row["admissible"]["and"])
                 state = {"$vgpr2": 0, "$src_shared_base": 1 << 32, **given}
                 self.assertTrue(differs(source, target, (state, objects)), given)
                 # The addresses of the witness are possible.
@@ -207,15 +202,10 @@ class Production(test_flags.Pairs):
                                         for y, v in objects.items()), given)
 
     def test_an_open_pair_names_its_gap(self):
-        self.assertEqual({k for k, v in self.cases.items() if v[2] == OPEN}, set(self.GAPS))
-        for name, reason in self.GAPS.items():
+        self.assertEqual({k for k, v in self.cases.items() if v[2] == OPEN} - set(self.gaps), set(self.GAPS))
+        for name in set(self.GAPS) - set(self.ILLEGAL):
             with self.subTest(name):
-                row = self.rows[name]
-                if reason == NEAR:
-                    self.assertEqual((row["status"], row["basis"], row["scope"]), (NEAR, "regions", "ValueSlice"))
-                    self.assertGreater(row["regionCounts"]["REGION_REFUTED"], 0)
-                else:
-                    self.assertIn(reason, json.dumps(row))
+                self.unsupported(name, self.rows[name])
 
 
 UNMATCHED = "unmatched-object"

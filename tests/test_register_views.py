@@ -7,6 +7,7 @@ value depends on a write to another view: no region of them has a verdict.
 import re
 import unittest
 
+import native_report
 import object_cases
 import region_fixtures as fx
 import region_graph
@@ -142,8 +143,8 @@ class Production(test_vector.Production):
                 self.assertNotIn((row.get("function") or {}).get("status"), ("PROVED", "REFUTED"))
         code, answer, err = replay(out)
         self.assertEqual(code, 0, err)
-        self.assertEqual({(x["proved"], x["refuted"], x["function"]) for x in answer["manifests"]}, {(0, 0, None)})
-        self.assertEqual(len(answer["manifests"]), len(cases))
+        self.assertEqual({(x["proved"], x["refuted"], x["function"]) for x in native_report.manifests(out, answer)}, {(0, 0, None)})
+        self.assertEqual(len(native_report.manifests(out, answer)), len(cases))
 
     # These need compositions and pairs of vector_cases.py.
     test_an_order_is_checked = None

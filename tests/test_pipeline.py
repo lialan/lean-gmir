@@ -18,6 +18,7 @@ for p in ("tests", "integration", "region-core/python"):
 import gisel
 import library_check
 import live_pr
+import native_report
 import proof
 import region_fixtures as fx
 import region_replay
@@ -224,7 +225,7 @@ class Pipeline(unittest.TestCase):
         self.run_ok("diff", *files, "--output", both)
         self.run_ok("diff", *files, "--forward", "--output", one)
         self.run_ok("offline", fx.offline(self.root / "capture", dict(base=texts)), "--output", saved)
-        rows = json.loads((both / "report.json").read_text())["functions"]
+        rows = native_report.functions(both)
         self.assertEqual({k: r["status"] for k, r in rows.items()},
                          {"status": "PROVED", "wrong": "REFUTED", "same": "NO_GMIR_CHANGE"})
 

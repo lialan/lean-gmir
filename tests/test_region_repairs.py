@@ -5,6 +5,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+import native_report
 import region_fixtures as fx
 import gisel
 import proof
@@ -226,7 +227,7 @@ class Evidence(unittest.TestCase):
                 path.write_text(fx.module(dict(f=body)))
             out = root / "out"
             cmd = gmir("diff", *paths, "--forward", "--output", out)
-            self.assertEqual(cmd.returncode, 0, cmd.stderr)
+            native_report.completed(cmd)
             unknown = case_of([p.read_text() for p in paths], bytes=1)
             unstable = case_of([fx.module(dict(f=fx.block("%r = " + op, "%r"))) for op in
                                 ("G_ABDU %x, %x", "G_SUB %x, %x")])

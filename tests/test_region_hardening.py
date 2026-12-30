@@ -12,6 +12,7 @@ from types import SimpleNamespace
 import unittest
 from unittest import mock
 
+import native_report
 import region_fixtures as fx
 import proof
 import region_capture as cap
@@ -295,8 +296,8 @@ class Operands(unittest.TestCase):
             for k, name in enumerate(("a.mir", "b.mir")):
                 (root / name).write_text(fx.module(dict(bad=wrong[k], good=good[k])))
             out = gmir("diff", root / "a.mir", root / "b.mir", "--forward", "--output", root / "out")
-            self.assertEqual(out.returncode, 0, out.stderr)
-            rows = json.loads((root / "out/report.json").read_text())["functions"]
+            native_report.completed(out)
+            rows = native_report.functions(root / "out")
             self.assertEqual(rows["bad"]["status"], "INVALID_INPUT")
             self.assertEqual(rows["good"]["regions"][0]["status"], "REGION_PROVED")
 

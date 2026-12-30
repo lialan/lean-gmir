@@ -228,7 +228,7 @@ class Functions(legal_pairs.Verified, unittest.TestCase):
         parts = each(shard, range(SHARDS))
         cls.enterClassContext(slot())  # The tests of this class are one more job.
         cls.rows = {n: r for rows, _ in parts for n, r in rows.items()}
-        cls.replays = {x["evidence"].split("/")[-1].split("-", 1)[1]: x for _, found in parts for x in found}
+        cls.replays = {x["name"]: x for _, found in parts for x in found}
 
     def test_each_pair_has_its_function_verdict(self):
         self.assertEqual(sorted(self.rows), sorted(self.cases))

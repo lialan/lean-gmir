@@ -205,14 +205,11 @@ class Indexed(FormPairs, unittest.TestCase):
 
     def test_the_address_decides_a_refutation(self):
         """28B09: the two sides load the same value. Only the returned address is different."""
-        for name in ("index_address", "index_address_old"):
+        for name in self.known("index_address", "index_address_old"):
             source, target, _ = self.cases[name]
-            doc = json.loads((self.evidence(name) / "refutation.json").read_bytes())
             self.assertEqual(self.rows[name]["function"]["ends"], dict(old="returns", new="returns"), name)
-            given = doc["inputs"]
-            rows = doc["memory"]["rows"]
-            rights = {(s, a): level for s, first, size, level in rows for a in range(first, first + size)}
-            cells = dict.fromkeys(rights, 0) | {(s, a): v for s, a, v in doc["memory"]["cells"]}
+            given, memory = self.witness(name)
+            cells, rights = test_memory.memory_bytes(memory)
             old, new = (run(x, test_memory.State(given, cells, rights), ()) for x in (source, target))
             self.assertEqual(old[0], new[0], name)
             self.assertNotEqual(old[1][("result", form_cases.ADDRESS)], new[1][("result", form_cases.ADDRESS)], name)
@@ -220,9 +217,9 @@ class Indexed(FormPairs, unittest.TestCase):
     def test_the_two_addresses_hold_different_values(self):
         """28B09: the counterexample of `index_value_only` has other bytes at p and at p + 4."""
         source, target, _ = self.cases["index_value_only"]
-        doc = json.loads((self.evidence("index_value_only") / "refutation.json").read_bytes())
-        base = doc["inputs"]["$vgpr0_vgpr1"]
-        cells = {(s, a): v for s, a, v in doc["memory"]["cells"]}
+        inputs, memory = self.witness("index_value_only")
+        base = inputs["$vgpr0_vgpr1"]
+        cells = {(s, a): v for s, a, v in memory["cells"]}
         self.assertNotEqual(*([cells.get((0, base + at + k), 0) for k in range(4)] for at in (0, 4)))
 
     def test_a_changed_form_is_rejected(self):
@@ -250,15 +247,16 @@ class Vectors(FormPairs, unittest.TestCase):
 
     def test_each_gap_has_a_name(self):
         self.reasons({f"vector_gap_{n}{s}": r for n, r in self.REASON.items() for s in ("", "_new")})
-        rest = [n for n in self.all[0] if n.startswith("vector_gap_") and not n.startswith("vector_gap_odd_")]
-        self.assertEqual({self.all[1][n]["status"] for n in rest}, {"UNSUPPORTED"})
+        for name in self.rows:
+            if name.startswith("vector_gap_") and not name.startswith("vector_gap_odd_"):
+                self.unsupported(name, self.rows[name])
 
     def test_the_complete_range_is_the_reason(self):
-        for name in ("vector_new_range_short", "vector_unused_new", "vector_lane_alignment"):
+        for name in self.known("vector_new_range_short", "vector_unused_new", "vector_lane_alignment"):
             self.assertEqual(self.rows[name]["function"]["ends"], dict(old="returns", new="undefined"), name)
-        doc = json.loads((self.evidence("vector_new_range_short") / "refutation.json").read_bytes())
-        base = doc["inputs"]["$vgpr0_vgpr1"]
-        state = test_memory.State(doc["inputs"], *test_memory.memory_bytes(doc["memory"]))
+        inputs, memory = self.witness("vector_new_range_short")
+        base = inputs["$vgpr0_vgpr1"]
+        state = test_memory.State(inputs, *test_memory.memory_bytes(memory))
         self.assertIsNotNone(state.access(1, base, 4, 4, 1))
         self.assertIsNone(state.access(1, base, 8, 4, 1))
 
@@ -315,7 +313,7 @@ class Flow(FormPairs, unittest.TestCase):
     IDS = ("28B10",)
 
     def test_an_unsafe_path_is_the_reason(self):
-        for name in ("guard_hoisted", "guard_other_path"):
+        for name in self.known("guard_hoisted", "guard_other_path"):
             self.assertEqual(self.rows[name]["function"]["ends"], dict(old="returns", new="undefined"), name)
 
     def test_a_changed_entry_is_rejected(self):

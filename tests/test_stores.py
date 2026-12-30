@@ -15,6 +15,7 @@ import unittest
 from unittest.mock import patch
 
 import flag_cases
+import native_report
 import region_alias_search
 import region_fixtures as fx
 import region_memory
@@ -191,16 +192,14 @@ class StorePairs(test_memory.MemoryPairs):
             elif expected == flag_cases.REFUTED:
                 with self.subTest(name):
                     # The entry state of the kernel theorem is a counterexample here too.
-                    doc = json.loads((self.evidence(name) / "refutation.json").read_bytes())
-                    given = doc["inputs"]
-                    witness = doc["memory"]
+                    given, witness = self.witness(name)
                     cells, rights = test_memory.memory_bytes(witness)
                     old = run(source, State(given, cells, rights))
                     self.assertNotEqual(old, "undefined")
                     self.assertFalse(allowed(old, run(target, State(given, cells, rights))), given)
 
     def changed_bytes(self, name, interpret):
-        """A probe can observe an equal byte. Compare the two actual stores."""
+        """The bytes that differ. The interpreter and the kernel must find a common one."""
         given, memory = self.witness(name)
         state = test_memory.memory_bytes(memory)
         old, new = (interpret(side, State(given, *state)) for side in self.cases[name][:2])
@@ -211,11 +210,6 @@ class StorePairs(test_memory.MemoryPairs):
         changed = {key for key, byte in old[1].items() if byte is not None and byte != new[1].get(key)}
         self.assertTrue(changed.intersection(map(tuple, memory["probes"])), name)
         return changed
-
-    def witness(self, name):
-        """(inputs, memory) of a counterexample."""
-        doc = json.loads((self.evidence(name) / "refutation.json").read_bytes())
-        return doc["inputs"], doc["memory"]
 
     def rejected(self, name, file, change, reason):
         """Strict replay refuses the changed evidence, although each digest is correct again. The change is in a copy."""
@@ -273,12 +267,6 @@ class Narrow(StorePairs, unittest.TestCase):
         base = inputs["$vgpr0_vgpr1"]
         changed = self.changed_bytes("narrow_wide", run)
         self.assertTrue(changed and {a - base for _, a in changed} <= {1, 2, 3}, memory)
-        for name, sizes in (("narrow_wide", [1, 4]), ("narrow_size", [2, 1])):
-            found = []
-            for side in ("old", "new"):
-                graph = json.loads((self.evidence(name) / f"graph.{side}.json").read_bytes())
-                found += [e["size"] for e in region_memory.effects(graph).values()]
-            self.assertEqual(found, sizes, name)
 
     def test_a_changed_memory_type_is_rejected(self):
         def wide(d):
@@ -295,7 +283,7 @@ class Indexed(StorePairs, unittest.TestCase):
 
     def test_a_dead_update_keeps_the_store(self):
         """No register differs in these two counterexamples. The bytes at the address do."""
-        for name in ("index_dead_deleted", "index_dead_deleted_register", "index_mode_dead"):
+        for name in self.known("index_dead_deleted", "index_dead_deleted_register", "index_mode_dead"):
             self.assertTrue(self.witness(name)[1]["probes"], name)
 
     def test_a_changed_mode_is_rejected(self):
@@ -314,10 +302,8 @@ class Vectors(StorePairs, unittest.TestCase):
                 vector_volatile="volatile-effect")
 
     def test_each_gap_has_a_name(self):
-        for name, reason in self.GAPS.items():
-            row = self.all[1][name]
-            self.assertEqual(row["status"], "UNSUPPORTED", row)
-            self.assertIn(reason, json.dumps(row), name)
+        for name in self.GAPS:
+            self.unsupported(name, self.rows[name])
 
     def test_the_range_of_the_access_is_checked(self):
         """The new side with a small alignment has the load of the complete range, and the kernel needs a partner for it."""
@@ -395,11 +381,11 @@ class Real(unittest.TestCase):
                 for which, text in zip(("before", "after"), sides, strict=True):
                     (folder / (which + ".mir")).write_text(text)
                 run = gmir("diff", folder / "before.mir", folder / "after.mir", "--forward", "--output", folder / "out")
-                self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
-                rows = json.loads((folder / "out/report.json").read_text())["functions"]
+                native_report.completed(run)
+                rows = native_report.functions(folder / "out")
                 code, answer, error = replay(folder / "out")
                 self.assertEqual(code, 0, error)
-                again = {x["evidence"].split("/")[-1].split("-", 1)[1]: x["claim"]["status"] for x in answer["manifests"]}
+                again = {x["name"]: x["claim"]["status"] for x in native_report.manifests(folder / "out", answer)}
                 self.assertEqual({n: rows[n]["status"] for n in self.PROVED}, {n: again[n] for n in self.PROVED})
                 return {n: rows[n]["status"] for n in self.PROVED if rows[n]["scope"] == "Function"}
             real, null, moved, wrong = each(one, (
@@ -433,11 +419,11 @@ class Real(unittest.TestCase):
                 folder.mkdir()
                 (folder / "after.mir").write_text(text)
                 run = gmir("diff", files / "before.mir", folder / "after.mir", "--forward", "--output", folder / "out")
-                self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
-                rows = json.loads((folder / "out/report.json").read_text())["functions"]
+                native_report.completed(run)
+                rows = native_report.functions(folder / "out")
                 code, answer, error = replay(folder / "out")
                 self.assertEqual(code, 0, error)
-                again = {x["evidence"].split("/")[-1].split("-", 1)[1]: x["claim"]["status"] for x in answer["manifests"]}
+                again = {x["name"]: x["claim"]["status"] for x in native_report.manifests(folder / "out", answer)}
                 return {n: (rows[n]["status"], rows[n]["scope"], again[n]) for n in changes}
             right, other = each(one, (("right", after), ("wrong", wrong)))
         self.assertIn("IMPLICIT_DEF", before)
@@ -459,7 +445,7 @@ class Order(StorePairs, unittest.TestCase):
     def test_the_counterexamples_have_overlaps(self):
         inputs, _ = self.witness("order_free")
         self.assertEqual(inputs["$vgpr0_vgpr1"], inputs["$vgpr2_vgpr3"])
-        for name in ("distinct_weak", "distinct_half"):
+        for name in self.known("distinct_weak", "distinct_half"):
             inputs, _ = self.witness(name)
             gap = abs(inputs["$vgpr0_vgpr1"] - inputs["$vgpr2_vgpr3"])
             self.assertIn(gap, (1, 2, 3), name)

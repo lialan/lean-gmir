@@ -12,6 +12,7 @@ import shutil
 import unittest
 
 import flag_cases
+import native_report
 import region_fixtures as fx
 import families
 from families import compare
@@ -730,8 +731,8 @@ class Production(test_vector.Production):
             (self.root / f"big-{which}.mir").write_text(text.replace('datalayout = "e-', 'datalayout = "E-'))
         done = test_flags.gmir("diff", self.root / "big-before.mir", self.root / "big-after.mir", "--forward",
                                "--output", self.root / "big", env=test_flags.environment({}))
-        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
-        rows = json.loads((self.root / "big/report.json").read_text())["functions"]
+        native_report.completed(done)
+        rows = native_report.functions(self.root / "big")
         self.assertEqual(rows[names[0]]["status"], "REFUTED")
         self.assertEqual(rows[names[1]]["status"], "PROVED")
         self.assertEqual(rows["c10_add"]["status"], "PROVED")

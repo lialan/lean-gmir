@@ -17,6 +17,7 @@ import unittest
 
 import flag_cases
 import legal_mir
+import native_report
 import region_choice
 from explicit_semantics import execute as execute_choice
 import region_compose
@@ -768,8 +769,8 @@ class Production(test_flags.Pairs, unittest.TestCase):
             (here / (which + ".mir")).write_text(self.MODULE({n: c[side] for n, c in cases.items()}))
         done = test_flags.gmir("diff", here / "before.mir", here / "after.mir", "--forward", "--output", here / "out",
                                env=test_flags.environment({}))
-        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
-        return here / "out", json.loads((here / "out/report.json").read_text())["functions"]
+        native_report.completed(done)
+        return here / "out", native_report.functions(here / "out")
 
     def test_pairs_without_a_claim(self):
         """Two names of one register, and an index that the verifier rejects."""

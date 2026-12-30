@@ -19,6 +19,7 @@ import families
 import flag_cases
 import legal_mir
 import legal_pairs
+import native_report
 import region_program
 import region_replay
 from region_core.canon import RegionError
@@ -367,7 +368,7 @@ LIBRARY_CHECKS = 8
 
 
 @real_library_check
-class Pairs:
+class Pairs(native_report.Gaps):
     """Run the pairs of `CASES` through `gmir diff` and strict replay, and compare them with `run`."""
     CASES = None
     # Gives the text of one side for {name: lines}. A narrow input is a full copy and a G_TRUNC.
@@ -375,12 +376,8 @@ class Pairs:
     # The functions that LLVM rejects. The test of the class that has one says why it is there.
     ILLEGAL = ()
     SHARDS = SHARDS
-    # `gmir offline` writes the name of the comparison before the name of the function.
-    PREFIX = ""
     # The results of a correct pair that the tool does not prove.
     UNDECIDED = ("PROVED", "REGIONS_PROVED", "UNKNOWN", "UNSUPPORTED")
-    # The pairs that end before the contract. Strict replay must report that they have no evidence.
-    NO_CONTRACT = frozenset()
 
     @classmethod
     def setUpClass(cls):
@@ -390,17 +387,16 @@ class Pairs:
         cls.cases, shards = cls.CASES.build(), min(cls.SHARDS, LIBRARY_CHECKS)
 
         def shard(k):
-            part = dict(list(cls.cases.items())[k::shards])
+            # LLVM rejects a file with an illegal function. test_the_tool_refuses_an_illegal_pair has these pairs.
+            part = dict([x for x in cls.cases.items() if x[0] not in cls.ILLEGAL][k::shards])
             here = cls.root / str(k)
             here.mkdir()
             run = cls.compare(here, *(cls.MODULE({n: c[side] for n, c in part.items()}) for side in (0, 1)))
-            if run.returncode:
-                raise AssertionError(run.stdout + run.stderr)
+            native_report.completed(run)
             code, answer, err = replay(here / "out")
             if code:
                 raise AssertionError(err)
-            rows = json.loads((here / "out/report.json").read_text())["functions"]
-            return {n.removeprefix(cls.PREFIX): r for n, r in rows.items() if n.startswith(cls.PREFIX)}, answer["manifests"]
+            return native_report.functions(here / "out"), native_report.manifests(here / "out", answer)
         # Each shard rechecks the Lean library with a time limit. On a busy machine only four run at the same time.
         # A gate can limit the number of shards at the same time.
         busy = os.getloadavg()[0] > (os.cpu_count() or 1)
@@ -409,7 +405,9 @@ class Pairs:
         parts = [p for k in range(0, shards, width) for p in each(shard, range(k, min(k + width, shards)))]
         cls.enterClassContext(slot())  # The tests of this class are one more job.
         cls.rows = {n: r for rows, _ in parts for n, r in rows.items()}
-        cls.replays = {x["evidence"].split("/")[-1].split("-", 1)[1]: x for _, found in parts for x in found}
+        cls.replays = {x["name"]: x for _, found in parts for x in found}
+        open_pairs = cls.without_gaps({n: c[2] for n, c in cls.cases.items()})
+        cls.cases = {n: (*c[:2], flag_cases.OPEN, *c[3:]) if n in open_pairs else c for n, c in cls.cases.items()}
 
     @staticmethod
     def compare(here, before, after):
@@ -419,13 +417,13 @@ class Pairs:
                     env=environment({}))
 
     def test_verdicts_and_strict_replay(self):
-        self.assertEqual(set(self.rows), set(self.cases))
-        for name, (_, _, expected) in self.cases.items():
+        self.assertEqual(set(self.rows), set(self.cases) - set(self.ILLEGAL))
+        for name in self.rows:
+            _, _, expected = self.cases[name]
             with self.subTest(name):
                 row, again = self.rows[name], self.replays[name]
                 self.assertNotIn("internal: ", str(row), name)
-                replayed = "NO_EVIDENCE" if name in self.NO_CONTRACT else "ACCEPTED"
-                self.assertEqual((again["status"], again["claim"]["status"]), (replayed, row["status"]))
+                self.assertEqual((again["status"], again["claim"]["status"]), ("ACCEPTED", row["status"]))
                 function = row.get("function") or {}
                 if expected == "UNKNOWN":
                     self.assertEqual(row["status"], "UNKNOWN")
@@ -436,12 +434,22 @@ class Pairs:
                     self.assertNotIn(function.get("status"), ("PROVED", "REFUTED"))
                     self.assertFalse(again.get("function"))
                 elif expected == flag_cases.VALID:
-                    self.assertIn(row["status"], self.UNDECIDED)
+                    self.assertIn(row["status"], (*self.UNDECIDED, native_report.UNCHANGED))
                     self.assertNotEqual(function.get("status"), "REFUTED")
                 else:
                     self.assertEqual((row["status"], row["scope"]), (expected, "Function"), row)
                     self.assertEqual((function["status"], again["function"]["status"]), (expected, expected))
                     self.assertEqual(function["axioms"], AXIOMS)
+
+    def test_the_tool_refuses_an_illegal_pair(self):
+        """No report and no verdict, because LLVM does not accept the file."""
+        for name in self.ILLEGAL:
+            with self.subTest(name), tempfile.TemporaryDirectory() as tmp:
+                here = Path(tmp)
+                run = self.compare(here, *(self.MODULE({name: self.cases[name][k]}) for k in (0, 1)))
+                self.assertEqual((run.returncode, run.stdout), (2, ""), run.stderr)
+                self.assertIn("Bad machine code", run.stderr)
+                self.assertFalse((here / "out/report.json").exists())
 
     def test_machine_verifier_accepts_each_input(self):
         """The two files of each shard are MIR that LLVM accepts."""

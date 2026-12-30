@@ -9,6 +9,7 @@ import re
 import tempfile
 import unittest
 
+import native_report
 import region_fixtures as fx
 import field_cases
 import fixed_cases
@@ -62,13 +63,12 @@ class Production(unittest.TestCase):
             extra = dict(GMIR_CHUNK_CACHE=str(root / "cache")) if mode == "chunks" else {}
             run = gmir("diff", root / "before.mir", root / "after.mir", "--forward", *MODES[mode],
                        "--output", root / mode, env=environment(extra))
-            if run.returncode:
-                raise AssertionError(run.stdout + run.stderr)
+            native_report.completed(run)
             code, answer, err = replay(root / mode)
             if code:
                 raise AssertionError(err)
-            again = {x["evidence"].split("/")[-1].split("-", 1)[1]: x for x in answer["manifests"]}
-            return json.loads((root / mode / "report.json").read_text())["functions"], again
+            again = {x["name"]: x for x in native_report.manifests(root / mode, answer)}
+            return native_report.functions(root / mode), again
         cls.found = dict(zip(MODES, each(one, MODES)))
 
     @unittest.skipUnless(fx.LLC, "no llc: set LLC or PATH")

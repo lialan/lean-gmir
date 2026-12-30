@@ -1,0 +1,18 @@
+{
+ "test_choice_production.Production": {
+  "UNKNOWN": {
+   "kernel did not discharge the complete claim": "c03_shared_back c11_masked c14_not_poison"
+  },
+  "UNSUPPORTED": {
+   "requires integer LLT and modeled bank": "c15_use_frozen c15_use_frozen_back c15_use_twice c15_use_twice_back",
+   "requires single-block effect-free SSA": "c15_use_one_instruction d03_implicit_sum",
+   "unresolved effect": "c01_defined c02_no_poison c03_shared c04_independent_back c12_uses c12_uses_back c14_freeze c15_merge c15_split c16_joint d03_other_carry d03_other_carry_back d03_shared d03_shared_back",
+   "unsupported control or effect": "c05_split c06_sunk c06_use_sunk"
+  }
+ },
+ "test_flags.Production": {
+  "UNKNOWN": {
+   "kernel did not discharge the complete claim": "i64_add_nsw_drop i64_add_nuw_drop i64_sub_nsw_drop i96_add_nsw_drop i96_add_nuw_drop i96_sub_nsw_drop or_disjoint_is_add or_disjoint_is_xor or_masked"
+  }
+ }
+}

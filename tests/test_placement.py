@@ -11,6 +11,7 @@ import subprocess
 import tempfile
 import unittest
 
+import native_report
 import object_cases
 import region_fixtures as fx
 import region_graph
@@ -37,10 +38,9 @@ def diff(root, name, sides):
     for path, text in zip(paths, sides, strict=True):
         path.write_text(text)
     run = gmir("diff", *paths, "--forward", "--output", root / name)
-    if run.returncode:
-        raise AssertionError(run.stdout + run.stderr)
+    native_report.completed(run)
     index = json.loads((root / name / "run.json").read_text())
-    return (json.loads((root / name / "report.json").read_text())["functions"],
+    return (native_report.functions(root / name),
             {x["function"]: root / name / x["path"] for x in index["manifests"]})
 
 

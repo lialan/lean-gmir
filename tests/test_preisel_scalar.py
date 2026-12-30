@@ -52,7 +52,7 @@ class History(unittest.TestCase):
                     self.assertIsNone(legal_mir.errors(fx.LLC, texts[-1]), side)
         with tempfile.TemporaryDirectory() as tmp:
             rows, manifests = run_texts(Path(tmp) / "pair", texts)
-        replays = {m["evidence"].split("/")[-1].split("-", 1)[1]: m for m in manifests}
+        replays = {m["name"]: m for m in manifests}
         self.assertCountEqual(names, rows)
         self.assertCountEqual(names, replays)
         for name in names:

@@ -9,6 +9,7 @@ import tempfile
 import unittest
 
 import legal_mir
+import native_report
 import region_fixtures as fx
 import region_graph
 import region_memory
@@ -150,8 +151,8 @@ class Production(unittest.TestCase):
             path.write_text(text)
         out = root / "out"
         run = gmir("diff", *paths, "--output", out)
-        self.assertEqual(run.returncode, 0, run.stderr)
-        rows = json.loads((out / "report.json").read_bytes())["functions"]
+        native_report.completed(run)
+        rows = native_report.functions(out)
         replay = region_replay.strict(out)
         self.assertEqual(replay["status"], "ACCEPTED")
         self.assertEqual(set(rows), set(padded))
@@ -284,8 +285,8 @@ class Production(unittest.TestCase):
                 path.write_text(text)
             out = Path(tmp) / "out"
             run = gmir("diff", *paths, "--forward", "--output", out)
-            self.assertEqual(run.returncode, 0, run.stderr)
-            rows = json.loads((out / "report.json").read_bytes())["functions"]
+            native_report.completed(run)
+            rows = native_report.functions(out)
             self.assertEqual(set(rows), {"two", "lds"})
             for row in rows.values():
                 self.assertEqual((row["scope"], row["status"]), ("Function", "PROVED"), row.get("function"))
@@ -301,12 +302,12 @@ class Production(unittest.TestCase):
             out.parent.mkdir(parents=True)
             paths = [FIXTURES / f"{group}.{side}.mir" for side in ("before", "after")]
             run = gmir("diff", *paths, "--forward", "--output", out)
-            self.assertEqual(run.returncode, 0, run.stderr)
-            rows = json.loads((out / "report.json").read_bytes())["functions"]
+            native_report.completed(run)
+            rows = native_report.functions(out)
             self.assertEqual({k: r["status"] for k, r in rows.items()}, expected)
             replay = region_replay.strict(out)
             self.assertEqual(replay["status"], "ACCEPTED")
-            answers = {Path(x["evidence"]).name.split("-", 1)[1]: x for x in replay["manifests"]}
+            answers = {x["name"]: x for x in replay["manifests"]}
             self.assertCountEqual(answers, expected)
             for name, want in expected.items():
                 with self.subTest(name=name):

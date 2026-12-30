@@ -17,6 +17,7 @@ import subprocess
 import tempfile
 import unittest
 
+import native_report
 import region_fixtures as fx
 import dependencies
 import float_boundary
@@ -475,11 +476,11 @@ def report(d, pairs):
     run = gmir("diff", d / "before.mir", d / "after.mir", "--forward", "--output", d / "out")
     if not (d / "out/report.json").is_file():
         raise AssertionError(run.stdout + run.stderr)
-    rows = json.loads((d / "out/report.json").read_text())["functions"]
+    rows = native_report.functions(d / "out")
     replay = gmir("replay", "--evidence", d / "out", "--strict")
     if replay.returncode or json.loads(replay.stdout)["status"] != "ACCEPTED":
         raise AssertionError(replay.stdout[-3000:] + replay.stderr[-3000:])
-    claims = {x["evidence"].split("/")[-1].split("-", 1)[1]: x["claim"]["status"]
+    claims = {x["name"]: x["claim"]["status"]
               for x in json.loads(replay.stdout)["manifests"]}
     for name, row in rows.items():
         if row["status"] in ("PROVED", "REFUTED") and claims.get(name) != row["status"]:

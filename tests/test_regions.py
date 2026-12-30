@@ -6,6 +6,7 @@ import subprocess
 import tempfile
 import unittest
 
+import native_report
 import region_fixtures as fx
 from region_core.canon import loads
 from worker import BIN
@@ -1320,7 +1321,7 @@ class NativeBatch(unittest.TestCase):
             old.write_text(fx.module({"unused": before, "missing": before}))
             new.write_text(fx.module({"unused": after, "missing": code}))
             trial = gmir("diff", old, new, "--output", out, timeout=fx.COMMAND_LIMIT)
-            self.assertEqual(trial.returncode, 0, trial.stderr)
+            native_report.completed(trial)
             rows = json.loads(trial.stdout)["runs"][0]["functions"]
             self.assertEqual(rows["missing"]["status"], "UNSUPPORTED")
             row = rows["unused"]
@@ -1685,8 +1686,7 @@ class Batch(unittest.TestCase):
             (d / (name + ".mir")).write_text(fx.module({n: p[k] for n, p in pairs.items()}))
         cls.out = d / "out"
         run = gmir("diff", d / "before.mir", d / "after.mir", "--forward", "--output", cls.out)
-        if run.returncode:
-            raise AssertionError(run.stdout + run.stderr)
+        native_report.completed(run)
         cls.report = json.loads((cls.out / "report.json").read_text())
         cls.rows = cls.report["functions"]
 

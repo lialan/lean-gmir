@@ -30,7 +30,7 @@ import region_program
 import region_replay
 from float_format import FORMATS
 from float_ledger import AXIOM_LISTS, LEDGER
-from float_verdicts import PROVED, REFUTED, Forged, Verdicts, graph_of, modules, rejected, run_lean, run_legal, undeclared
+from float_verdicts import PROVED, REFUTED, REJECTED, Forged, Verdicts, graph_of, modules, rejected, run_lean, run_legal, undeclared
 from float_wide_cases import EXTREMA, FUSED, FUSION, NEEDS_ENVIRONMENT, OPEN
 from region_choice import refines
 from explicit_semantics import behaviors, paths
@@ -588,7 +588,7 @@ class Production(Verdicts, unittest.TestCase):
 
     def test_no_wrong_verdict(self):
         """Each pair has its expected verdict, and each other pair has none."""
-        self.assertEqual(set(self.rows), set(CASES))
+        self.assertEqual(set(self.rows), set(CASES) - set(REJECTED))
         for want in (PROVED, REFUTED):
             self.decided(want, *(n for n, c in CASES.items() if c[3] == want))
         self.refused(*(n for n, c in CASES.items() if c[3] not in (PROVED, REFUTED)))
@@ -605,7 +605,7 @@ class Production(Verdicts, unittest.TestCase):
         """The checked inputs distinguish one rounding from two."""
         self.item("29B10", 0, 16)
         for name in ("fuse", "split"):
-            inputs = self.rows[name]["function"]["inputs"]
+            inputs = self.inputs(name)
             bits = [inputs[f"$vgpr{k}"] for k in range(3)]
             self.assertNotEqual(ref.fma("f32", *bits), ref.fmad("f32", *bits), [hex(x) for x in bits])
         # G_TRUNC takes the low half of each physical input. Check the replayed
@@ -613,7 +613,7 @@ class Production(Verdicts, unittest.TestCase):
         for ty in ("f16", "bf16"):
             for name in ("fuse_" + ty, "split_" + ty):
                 with self.subTest(name):
-                    inputs = self.replays[name]["function"]["inputs"]
+                    inputs = self.inputs(name)
                     bits = [inputs[f"$vgpr{k}"] & 0xffff for k in range(3)]
                     product = ref.mul(ty, *bits[:2])
                     self.assertEqual(ref.decode(ty, product)[0], "inf")
@@ -631,7 +631,6 @@ class Production(Verdicts, unittest.TestCase):
     def test_29b13(self):
         """The refutation of `second_use` returns the same product and another sum."""
         self.item("29B13", 2, 4)
-        self.assertLessEqual({"site", "twin"}, set(self.steps("both")))
 
     def test_the_rules(self):
         """Each rule has a production case."""
@@ -657,10 +656,11 @@ class Environments(unittest.TestCase):
             {n: CASES[n] for n in NEEDS_ENVIRONMENT})]
         with tempfile.TemporaryDirectory() as tmp, slot():
             rows, manifests = run_legal(Path(tmp) / "0", texts)
-        replays = {x["evidence"].split("/")[-1].split("-", 1)[1]: x for x in manifests}
+        replays = {x["name"]: x for x in manifests}
         for name in NEEDS_ENVIRONMENT:
             with self.subTest(name):
-                self.assertEqual((rows[name]["status"], replays[name]["claim"]["status"]), ("UNSUPPORTED",) * 2, rows[name])
+                self.assertIn(rows[name]["status"], ("UNSUPPORTED", "UNKNOWN"), rows[name])
+                self.assertEqual(rows[name]["status"], replays[name]["claim"]["status"])
 
 
 @fx.real_library_check

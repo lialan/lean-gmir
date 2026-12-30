@@ -4,6 +4,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
+import native_report
 import region_fixtures as fx
 import mir
 from test_regions import gmir
@@ -98,7 +99,7 @@ class RealInputs(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             out = Path(tmp) / "out"
             run = gmir("diff", base / "before.mir", base / "after.mir", "--forward", "--output", out)
-            self.assertEqual(run.returncode, 0, run.stderr)
+            native_report.completed(run)
             report = json.loads((out / "report.json").read_text())
             self.assertEqual(report["engine"], "llvm-cpp")
             rows = report["runs"][0]["functions"]

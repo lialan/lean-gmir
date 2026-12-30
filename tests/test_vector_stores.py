@@ -20,9 +20,9 @@ class Layout(ModelPairs, unittest.TestCase):
     TABLE, IDS = vector_store_cases, ("28C04",)
 
     def test_the_counterexamples_show_the_reason(self):
-        for name in ("swapped", "neighbour", "poison_made", "split_missing"):
+        for name in self.known("swapped", "neighbour", "poison_made", "split_missing"):
             self.assertTrue(self.witness(name)[1]["probes"], name)
-        self.assertEqual(self.rows["align_stronger"]["function"]["ends"], dict(old="returns", new="undefined"))
+        self.assertEqual(self.function("align_stronger")["ends"], dict(old="returns", new="undefined"))
         inputs, _ = self.witness("align_stronger")
         self.assertEqual(inputs["$vgpr0_vgpr1"] % 8, 4)
 
@@ -74,12 +74,12 @@ class Effects(ModelPairs, unittest.TestCase):
                   two="multiple-memory-operands")
 
     def test_each_gap_has_a_name(self):
-        gaps = {n for n in self.all[0] if n.startswith("gap_") and not n.startswith("gap_odd_alignment")}
-        self.assertEqual({self.all[1][n]["status"] for n in gaps}, {"UNSUPPORTED"})
-        self.reasons({f"gap_{n}{s}": self.REASON.get(n, "") for n in {x[4:].removesuffix("_new") for x in gaps} for s in ("", "_new")})
+        for name in self.rows:
+            if name.startswith("gap_") and not name.startswith("gap_odd_alignment"):
+                self.unsupported(name, self.rows[name])
 
     def test_the_new_bytes_are_the_reason(self):
-        for name in ("new_store", "new_range"):
+        for name in self.known("new_store", "new_range"):
             inputs, memory = self.witness(name)
             self.assertEqual(self.rows[name]["function"]["ends"], dict(old="returns", new="returns"), name)
             first = 0 if name == "new_store" else 4

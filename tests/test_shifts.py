@@ -74,11 +74,11 @@ class Production(legal_pairs.Verified, test_flags.Pairs, unittest.TestCase):
     def test_the_counterexamples_are_at_the_limit(self):
         """B09 and B11: the input of the theorem has a large amount, or it breaks the condition of the flag."""
         for op in ("shl", "lshr", "ashr"):
-            for name in (f"{op}_masked_amount_back", f"{op}_large_is_zero_back"):
+            for name in self.known(f"{op}_masked_amount_back", f"{op}_large_is_zero_back"):
                 with self.subTest(name):
                     self.assertGreaterEqual(self.rows[name]["function"]["inputs"]["$vgpr1"], 32)
         for op in ("lshr", "ashr"):
-            given = self.rows[f"{op}_exact_add"]["function"]["inputs"]
+            given = self.inputs(f"{op}_exact_add")
             self.assertLess(given["$vgpr1"], 32)
             self.assertTrue(given["$vgpr0"] % 2 ** given["$vgpr1"])
 

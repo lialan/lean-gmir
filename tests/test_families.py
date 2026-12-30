@@ -18,6 +18,7 @@ import tempfile
 import unittest
 from unittest import mock
 
+import native_report
 import region_fixtures as fx
 import dependencies
 import families
@@ -302,7 +303,7 @@ class Production(unittest.TestCase):
         cls.files = {n: (cls.root / n).read_bytes() for n in tracked() if (cls.root / n).is_file()}
         add_family(cls.root)
         cls.run_ = cls.gmir("diff", cls.top / "before.mir", cls.top / "after.mir", "--forward", "--output", cls.top / "out")
-        cls.report = json.loads((cls.top / "out/report.json").read_text())["functions"]
+        cls.report = native_report.functions(cls.top / "out")
 
     @classmethod
     def gmir(cls, *args, root=None):
@@ -372,7 +373,7 @@ class Production(unittest.TestCase):
     def test_the_operation_is_unsupported_without_the_family(self):
         out = self.top / "plain"
         self.gmir("diff", self.top / "before.mir", self.top / "after.mir", "--forward", "--output", out, root=ROOT)
-        rows = json.loads((out / "report.json").read_text())["functions"]
+        rows = native_report.functions(out)
         for name, row in rows.items():
             with self.subTest(name):
                 self.assertEqual(row["status"], "UNSUPPORTED", row)
@@ -719,7 +720,7 @@ class Records(unittest.TestCase):
             swap = lambda row: row.update(forward=row["reverse"], reverse=row["forward"])
             self.assertTrue(faults("both", lambda a: swap(a["functions"]["f"])))
             with self.edited(top / "out/both/out/report.json", lambda d: swap(d["functions"]["f"])):
-                changed = json.loads((top / "out/both/out/report.json").read_text())["functions"]
+                changed = native_report.functions(top / "out/both/out")
                 self.assertTrue(faults("both", lambda a: a.update(functions=changed)))
             # Also with the same exchange in run.json: the snapshots of the evidence show the direction.
             def exchange(doc):

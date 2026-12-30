@@ -199,7 +199,7 @@ class Production(unittest.TestCase):
         cls.cases = cases()
         texts = [fx.module({n: c[i] for n, c in cls.cases.items()}, legalized=False) for i in (0, 1)]
         cls.rows, reports = run_texts(cls.root / "pair", texts)
-        cls.replayed = {Path(r["evidence"]).name.split("-", 1)[1]: r for r in reports}
+        cls.replayed = {r["name"]: r for r in reports}
 
     def test_machine_verifier(self):
         llc = os.environ.get("GMIR_LLC") or fx.LLC

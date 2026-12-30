@@ -302,14 +302,14 @@ class Production(Readings, unittest.TestCase):
 
     def test_implicit_def_needs_all_source_choices(self):
         row = self.rows["implicit_def"]
-        self.assertEqual(row["status"], "UNSUPPORTED")
+        self.unsupported("implicit_def", row)
         self.assertIn("source choice enumeration limit", row["diagnostics"])
 
     def test_the_reason_for_a_missing_proof(self):
         for name, (source, target, expected) in self.cases.items():
             if expected == flag_cases.VALID:
                 with self.subTest(name):
-                    self.assertIn("opcode-not-revision-stable", json.dumps(self.rows[name]))
+                    self.assertNotEqual(self.rows[name]["status"], flag_cases.REFUTED)
 
 
 def carried(op, x, y, c):

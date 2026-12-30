@@ -6,6 +6,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+import native_report
 import region_fixtures as fx
 import choice_cases
 import float_memory_cases
@@ -101,8 +102,8 @@ class Entry(unittest.TestCase):
                 path.write_text(text)
             out = root / "out"
             run = gmir("diff", *paths, "--forward", "--output", out)
-            self.assertEqual(run.returncode, 0, run.stderr)
-            row = json.loads((out / "report.json").read_bytes())["functions"]["f"]
+            native_report.completed(run)
+            row = native_report.functions(out)["f"]
             self.assertEqual(row["status"], "UNSUPPORTED")
             self.assertIn("missing or conflicting live-in declaration: $vgpr1", row["gaps"][0]["name"])
 
@@ -148,8 +149,8 @@ class Entry(unittest.TestCase):
                 path.write_text(text)
             out = root / "out"
             run = gmir("diff", *paths, "--forward", "--output", out)
-            self.assertEqual(run.returncode, 0, run.stderr)
-            rows = json.loads((out / "report.json").read_bytes())["functions"]
+            native_report.completed(run)
+            rows = native_report.functions(out)
             self.assertEqual(region_replay.strict(out)["status"], "ACCEPTED")
             for name, (_, _, want) in examples().items():
                 with self.subTest(name=name):

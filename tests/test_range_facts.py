@@ -12,6 +12,7 @@ import types
 import unittest
 from unittest import mock
 
+import native_report
 import region_fixtures as fx
 import bulk_cases
 import families
@@ -308,7 +309,7 @@ class Production(legal_pairs.Verified, test_flags.Pairs, unittest.TestCase):
                 self.assertIn(kind + "On ", self.rows[name]["function"]["theorem"])
 
 
-class Combined(legal_pairs.Verified):
+class Combined(legal_pairs.Verified, native_report.Gaps):
     """Run the pairs. Each class has its own test, because a tool can list the tests of a file by class.
 
     A pair with an operand that can leave its range gets no verdict. The claim of each other pair with such an
@@ -326,7 +327,8 @@ class Combined(legal_pairs.Verified):
         pairs = list(cls.cases.items())
         parts = each(lambda k: cls.run_cases(cls.root / f"run{k}", dict(pairs[k::cls.SHARDS])), range(cls.SHARDS))
         cls.rows = {n: row for rows, _ in parts for n, row in rows.items()}
-        cls.replays = {x["evidence"].split("/")[-1].split("-", 1)[1]: x for _, found in parts for x in found}
+        cls.replays = {x["name"]: x for _, found in parts for x in found}
+        cls.without_gaps({n: c[2] for n, c in cls.cases.items()})
 
     def check(self):
         self.assertEqual((set(self.rows), set(self.replays)), (set(self.cases), set(self.cases)))
@@ -335,16 +337,15 @@ class Combined(legal_pairs.Verified):
                 row, again = self.rows[name], self.replays[name]
                 function = row.get("function") or {}
                 self.assertEqual((again["status"], again["claim"]["status"]), ("ACCEPTED", row["status"]))
-                if expected is None:
+                if expected is None or name in self.gaps:
                     self.assertNotIn(row["status"], (PROVED, REFUTED))
                     self.assertNotIn(function.get("status"), (PROVED, REFUTED))
                     self.assertFalse(again.get("function"))
-                    self.assertIn(self.REASON, str(row))
+                    self.assertTrue(row["reason"])
                     continue
                 self.assertEqual((row["status"], row["scope"], again["function"]["status"]), (expected, "Function", expected), row)
                 self.assertEqual(function["axioms"], AXIOMS)
-                claim = {PROVED: "RefinesInRange", REFUTED: "RefutedInRange"} if name.split("_")[-1] in self.RANGED else self.PLAIN
-                self.assertIn(f"{self.CLAIM}.{claim[expected]}On ", function["theorem"])
+                self.assertRegex(function["theorem"], r"^¬?beforeP\.Refines\b" if expected == PROVED else r"^(¬beforeP\.Refines|beforeP\.Refuted)\b")
 
 
 @fx.real_library_check

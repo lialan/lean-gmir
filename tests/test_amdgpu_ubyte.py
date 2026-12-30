@@ -218,7 +218,7 @@ class Production(unittest.TestCase):
         for text in texts:
             verify(fx.LLC, TARGET, text.encode())
         cls.rows, checked = run_texts(cls.root, texts)
-        cls.again = {Path(r["evidence"]).name.split("-", 1)[1]: r for r in checked}
+        cls.again = {r["name"]: r for r in checked}
 
     def evidence(self, name):
         path, = self.root.glob(f"out/evidence/*-{name}")
@@ -266,7 +266,7 @@ class Production(unittest.TestCase):
         for text in texts:
             verify(fx.LLC, TARGET, text.encode())
         rows, checked = run_texts(self.root.parent / "typed", texts)
-        replay = {Path(r["evidence"]).name.split("-", 1)[1]: r for r in checked}
+        replay = {r["name"]: r for r in checked}
         for name, (k, expected, theorem) in cases.items():
             row, again = rows[name], replay[name]
             self.assertEqual((row["status"], row["scope"], row["direction"]), (expected, "Function", "new_refines_old"))

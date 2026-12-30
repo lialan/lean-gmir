@@ -10,6 +10,7 @@ import tempfile
 import unittest
 
 import legal_pairs
+import native_report
 import region_fixtures as fx
 import proof
 import region_compose
@@ -250,9 +251,9 @@ class Composition(unittest.TestCase):
         out = Path(tempfile.mkdtemp(dir=self.root)) / "out"
         run = gmir("diff", self.root / "before.mir", self.root / "after.mir", "--forward", *flags, "--output", out,
                    env=env and {**os.environ, **env})
-        self.assertEqual(run.returncode, 0, run.stderr)
+        native_report.completed(run)
         evidence, = out.glob("evidence/*")
-        return json.loads((out / "report.json").read_bytes())["functions"][name], evidence
+        return native_report.functions(out)[name], evidence
 
     def test_the_kernel_confirms_a_function_counterexample(self):
         """The kernel checks the model on the original functions. Strict replay uses the same entry."""
@@ -655,7 +656,7 @@ class Composition(unittest.TestCase):
                 (self.root / (which + ".mir")).write_text(fx.module(dict(diamonds=diamonds(n, bool(k)))))
             out = self.root / f"diamonds{n}"
             run = gmir("diff", self.root / "before.mir", self.root / "after.mir", "--forward", "--output", out)
-            self.assertEqual(run.returncode, 0, run.stderr)
+            native_report.completed(run)
             row = json.loads(run.stdout)["runs"][0]["functions"]["diamonds"]
             self.assertEqual((row["status"], row["scope"], len(row["regions"])), ("PROVED", "Function", n))
             self.assertEqual(row["blocks"], 3 * n + 1)

@@ -9,6 +9,7 @@ import subprocess
 import tempfile
 import time
 
+import native_report
 import region_fixtures as fx
 import float_text_model
 import float_cases
@@ -51,8 +52,8 @@ class Pairs:
         for side, text in zip(("before", "after"), snapshots(pairs), strict=True):
             (d / (side + ".mir")).write_text(text)
         run = gmir("diff", d / "before.mir", d / "after.mir", "--forward", "--output", d / "out")
-        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
-        rows = json.loads((d / "out/report.json").read_text())["functions"]
+        native_report.completed(run)
+        rows = native_report.functions(d / "out")
         self.assertEqual(rows.keys(), pairs.keys())
         return rows
 
@@ -101,7 +102,7 @@ class Pairs:
             self.assertEqual(again.returncode, 0, again.stdout[-3000:] + again.stderr[-3000:])
             answer = json.loads(again.stdout)
             self.assertEqual(answer["status"], "ACCEPTED")
-            found = {x["evidence"].split("/")[-1].split("-", 1)[1]: x["claim"]["status"] for x in answer["manifests"]}
+            found = {x["name"]: x["claim"]["status"] for x in answer["manifests"]}
             self.assertEqual(found, {n: "PROVED" if p[2] else "REFUTED" for n, p in pairs.items()})
             self.assertEqual(len(answer["manifests"]), len(pairs))
             float_verdicts.retain(d, answer["manifests"], "core", time.monotonic() - start)

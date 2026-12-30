@@ -11,6 +11,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
+import native_report
 import region_fixtures as fx
 import region_compose
 import region_edges
@@ -100,17 +101,15 @@ class LeanBinding(unittest.TestCase):
         for k, which in enumerate(("before", "after")):
             (root / (which + ".mir")).write_text(fx.module({name: pair[k] for name, pair in pairs.items()}))
         run = gmir("diff", root / "before.mir", root / "after.mir", "--forward", "--output", root / "out")
-        if run.returncode:
-            raise AssertionError(run.stdout + run.stderr)
-        cls.rows = json.loads((root / "out/report.json").read_bytes())["functions"]
+        native_report.completed(run)
+        cls.rows = native_report.functions(root / "out")
         # The same old functions against the wrong new ones, through the whole pipeline.
         (root / "wrong").mkdir()
         (root / "wrong/before.mir").write_text(fx.module({name: pair[0] for name, (pair, _) in cls.wrong.items()}))
         (root / "wrong/after.mir").write_text(fx.module({name: lines for name, (_, lines) in cls.wrong.items()}))
         run = gmir("diff", root / "wrong/before.mir", root / "wrong/after.mir", "--forward", "--output", root / "wrong/out")
-        if run.returncode:
-            raise AssertionError(run.stdout + run.stderr)
-        cls.wrong_rows = json.loads((root / "wrong/out/report.json").read_bytes())["functions"]
+        native_report.completed(run)
+        cls.wrong_rows = native_report.functions(root / "wrong/out")
         cls.evidence = {p.name.split("-", 1)[1]: p for p in (root / "out/evidence").iterdir()}
 
     def load(self, name):

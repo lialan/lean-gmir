@@ -8,6 +8,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+import native_report
 import region_fixtures as fx
 import proof
 import region_capture
@@ -47,8 +48,7 @@ def directory(out, name):
 def run(root, name, old, new, env, *options):
     out = root / name
     result = gmir("diff", old, new, "--forward", *options, "--output", out, env=env)
-    if result.returncode:
-        raise AssertionError(result.stdout + result.stderr)
+    native_report.completed(result)
     return read(out / "report.json")
 
 
@@ -205,7 +205,7 @@ class Production(unittest.TestCase):
                 with self.subTest(mode=mode):
                     replay = region_replay.strict(self.root / mode)
                     self.assertEqual((replay["status"], replay["libraryChecks"]), ("ACCEPTED", 1))
-                    checked = {Path(x["evidence"]).name.split("-", 1)[1]: x for x in replay["manifests"]}
+                    checked = {x["name"]: x for x in replay["manifests"]}
                     self.assertEqual(checked.keys(), CLAIMS.keys())
                     for name, status in CLAIMS.items():
                         row, again = report["functions"][name], checked[name]

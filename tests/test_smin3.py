@@ -7,6 +7,7 @@ import subprocess
 import tempfile
 import unittest
 
+import native_report
 import region_fixtures as fx
 import region_graph
 import region_replay
@@ -34,7 +35,7 @@ class VGPRPairs:
         for text in cls.texts:
             verify(fx.LLC, TARGET, text.encode())
         cls.rows, checked = run_texts(cls.root, cls.texts)
-        cls.again = {Path(r["evidence"]).name.split("-", 1)[1]: r for r in checked}
+        cls.again = {r["name"]: r for r in checked}
 
     def evidence(self, name):
         path, = self.root.glob(f"out/evidence/*-{name}")
@@ -63,7 +64,7 @@ class Baseline(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             out = Path(tmp) / "result"
             run = gmir("diff", FIXTURE / "before.mir", FIXTURE / "after.mir", "--forward", "--output", out)
-            self.assertEqual(run.returncode, 0, run.stderr)
+            native_report.completed(run)
             report = json.loads((out / "report.json").read_bytes())
             self.assertEqual(report["counts"], {"PROVED": 2})
             self.assertEqual(report["summary"]["attempted"], 2)
@@ -72,8 +73,8 @@ class Baseline(unittest.TestCase):
             code, answer, error = replay(out)
             self.assertEqual(code, 0, error)
             self.assertEqual(answer["status"], "ACCEPTED")
-            self.assertEqual(len(answer["manifests"]), 2)
-            checked = {Path(r["evidence"]).name.split("-", 1)[1]: r for r in answer["manifests"]}
+            self.assertEqual(len(native_report.manifests(out, answer)), 2)
+            checked = {r["name"]: r for r in native_report.manifests(out, answer)}
             after = (FIXTURE / "after.mir").read_text()
             originals = region_graph.read_functions(after)
             types = {"min16": "i16", "min32": "i32"}

@@ -9,6 +9,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+import native_report
 import region_fixtures as fx
 import families
 import region_memory
@@ -173,7 +174,7 @@ class Production(unittest.TestCase):
         cls.addClassCleanup(tmp.cleanup)
         cls.root = Path(tmp.name) / "pairs"
         cls.rows, checked = run_texts(cls.root, list(snapshots()))
-        cls.again = {Path(r["evidence"]).name.split("-", 1)[1]: r for r in checked}
+        cls.again = {r["name"]: r for r in checked}
 
     def test_mir(self):
         for side in ("before", "after"):
@@ -300,7 +301,7 @@ class Production(unittest.TestCase):
         code, answer, error = replay(path)
         self.assertEqual(code, 0, error)
         self.assertEqual((answer["status"], answer["libraryChecks"]), ("ACCEPTED", 1))
-        row, = answer["manifests"]
+        row, = native_report.manifests(path, answer)
         self.assertIn("library", row["rechecked"])
         self.assertIn("semanticExtensions", row["rechecked"])
         self.assertNotIn("certificates", row["rechecked"])

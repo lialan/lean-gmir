@@ -13,6 +13,7 @@ import subprocess
 import tempfile
 import unittest
 
+import native_report
 import region_fixtures as fx
 import region_memory
 from region_core.canon import loads
@@ -266,9 +267,9 @@ class Historical(unittest.TestCase):
 
             def run(name):
                 r = gmir("diff", FIXTURES / name / "before.mir", FIXTURES / name / "after.mir", "--forward", "--output", Path(d) / name)
-                self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                native_report.completed(r)
                 index = json.loads((Path(d) / name / "run.json").read_text())
-                return (json.loads((Path(d) / name / "report.json").read_text())["functions"],
+                return (native_report.functions(Path(d) / name),
                         {x["function"]: Path(d) / name / x["path"] for x in index["manifests"]})
             found = dict(zip(files, each(run, files)))
             for case in CASES:

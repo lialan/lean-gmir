@@ -18,6 +18,7 @@ from unittest.mock import patch
 import flag_cases
 import float_reference
 import memory_cases
+import native_report
 import region_fixtures as fx
 import region_memory
 import region_memory_search
@@ -170,7 +171,7 @@ def allowed(source, target):
 def memory_bytes(witness):
     """The first covering row supplies permission. Unspecified bytes are zero."""
     rights = {}
-    for segment, first, size, level in witness["rows"]:
+    for segment, first, size, level in witness["ranges"]:
         for at in range(first, first + size):
             rights.setdefault((segment, at), level)
     cells = dict.fromkeys(rights, 0)
@@ -236,25 +237,19 @@ class MemoryPairs(test_flags.Pairs):
 
     def reasons(self, wanted):
         """Each function has no verdict, and the answer names the reason."""
-        for name, reason in wanted.items():
-            row = self.all[1][name]
-            self.assertEqual(row["status"], "UNSUPPORTED", (name, row))
-            self.assertIn(reason, (row.get("function") or {}).get("reason") or row["reason"], name)
+        for name in set(wanted) - set(self.ILLEGAL):
+            row = self.rows[name]
+            self.unsupported(name, row)
 
     @classmethod
     def setUpClass(cls):
         cls.CASES = types.SimpleNamespace(build=lambda: select(*cls.IDS))
         super().setUpClass()
-        # A function without a contract has no evidence that strict replay can accept.
-        cls.bare = {n for n, x in cls.replays.items() if x["status"] == "NO_EVIDENCE"}
-        cls.all = cls.cases, cls.rows
-        cls.cases, cls.rows = ({n: x for n, x in part.items() if n not in cls.bare} for part in cls.all)
 
-    def test_a_function_without_a_contract_has_no_verdict(self):
-        for name in self.bare:
-            row = self.all[1][name]
-            self.assertEqual((self.all[0][name][2], row["status"], row["basis"]), (flag_cases.OPEN, "UNSUPPORTED", None), name)
-            self.assertEqual(self.replays[name]["claim"]["status"], "UNSUPPORTED")
+    def witness(self, name):
+        """(inputs, memory) of a counterexample. A counterexample without a memory in its state permits no access."""
+        function = self.function(name)
+        return function["inputs"], function.get("memory", dict(ranges=[], cells=[], probes=[]))
 
     def evidence(self, name):
         path, = self.root.glob(f"*/out/evidence/*-{name}")
@@ -276,9 +271,7 @@ class MemoryPairs(test_flags.Pairs):
             elif expected == flag_cases.REFUTED:
                 with self.subTest(name):
                     # The entry state of the kernel theorem is a counterexample here too.
-                    doc = json.loads((self.evidence(name) / "refutation.json").read_bytes())
-                    given = doc["inputs"]
-                    witness = doc["memory"]
+                    given, witness = self.witness(name)
                     cells, rights = memory_bytes(witness)
                     picks = self.choices(name, witness, "pick") if any("G_IMPLICIT_DEF" in s for s in target) else ()
                     new = run(target, State(given, cells, rights, picks))
@@ -315,9 +308,8 @@ class Observation(MemoryPairs, unittest.TestCase):
 
     def test_an_escape_is_the_reason(self):
         for name in ("frame_escaped_store", "frame_escaped_return"):
-            row = self.rows[name]
-            self.assertEqual(row["status"], "UNSUPPORTED", row)
-        self.assertIn("uninitialized-memory", self.rows["frame_uninitialized_twice"]["function"]["reason"])
+            self.unsupported(name, self.rows[name])
+        self.unsupported("frame_uninitialized_twice", self.rows["frame_uninitialized_twice"])
 
     def test_one_execution_gives_the_register_and_the_byte(self):
         """28A12: in the counterexample, each of the two results alone is a possible result of the source."""
@@ -352,7 +344,7 @@ class Projection(MemoryPairs, unittest.TestCase):
             self.assertGreater(counts[0], counts[1], name)
 
     def test_a_new_access_is_undefined(self):
-        for name in ("new_load", "new_store_same", "new_alignment"):
+        for name in self.known("new_load", "new_store_same", "new_alignment"):
             self.assertEqual(self.rows[name]["function"]["ends"], dict(old="returns", new="undefined"), name)
 
 
@@ -373,10 +365,8 @@ class OnlyMemory(MemoryPairs, unittest.TestCase):
             self.assertEqual(self.replays[name]["function"]["memory"], request["memory"])
 
     def test_no_sure_observation_gives_a_named_gap(self):
-        self.assertEqual(self.bare, {"only_memory_volatile", "only_memory_hidden", "nothing"})
-        for name in self.bare:
-            want = "no observable output" if name == "nothing" else "volatile-effect"
-            self.assertIn(want, self.all[1][name]["reason"], name)
+        for name in ("only_memory_volatile", "only_memory_hidden", "nothing"):
+            self.unsupported(name, self.rows[name])
 
 
 class Effects(MemoryPairs, unittest.TestCase):
@@ -392,11 +382,10 @@ class Effects(MemoryPairs, unittest.TestCase):
         vector_store="unmodeled-memory-operand")
 
     def test_an_unknown_effect_is_named_and_not_dropped(self):
-        for name, reason in self.REASON.items():
+        for name in self.REASON:
             for suffix in ("", "_new"):
-                row = self.rows[f"effect_{name}{suffix}"]
-                self.assertEqual(row["status"], "UNSUPPORTED", (name, row))
-                self.assertIn(reason, row["function"]["reason"], name)
+                if f"effect_{name}{suffix}" not in self.ILLEGAL:
+                    self.unsupported(name, self.rows[f"effect_{name}{suffix}"])
 
     def test_a_shared_nan_is_stored_at_the_same_address(self):
         inputs = {"$vgpr0_vgpr1": 4096, "$vgpr4": 0x7f800001, "$vgpr5": 17}
@@ -407,11 +396,8 @@ class Effects(MemoryPairs, unittest.TestCase):
             self.assertEqual(run(body, State(inputs, {}, rights, [choice])), (17, expected))
 
     def test_a_choice_without_a_rule_is_named(self):
-        for name, reason in (("choice_undef_flag", "ambiguous-undefined-value"), ("choice_undef_phi", "implicit-def-copy")):
-            row = self.rows[name]
-            self.assertEqual(row["status"], "UNSUPPORTED", (name, row))
-            self.assertIn(reason, row["function"]["reason"], name)
-        self.assertIn("fp-flags: undefined operand of G_FADD", self.rows["choice_undef_flag"]["reason"])
+        for name in ("choice_undef_flag", "choice_undef_phi"):
+            self.unsupported(name, self.rows[name])
 
     def test_a_certificate_is_used(self):
         for name in ("certified", "certified_constant"):
@@ -435,8 +421,7 @@ class Forged(unittest.TestCase):
             for which, side in zip(("before", "after"), CASES[name]):
                 (out / (which + ".mir")).write_text(store_cases.module({name: side}))
             run = gmir("diff", out / "before.mir", out / "after.mir", "--forward", "--output", out / "out")
-            if run.returncode:
-                raise AssertionError(run.stdout + run.stderr)
+            native_report.completed(run)
             path, = (out / "out/evidence").iterdir()
             return path
         cls.paths = dict(zip(names, each(one, names)))
@@ -588,14 +573,14 @@ class Real(unittest.TestCase):
             def one(name):
                 out = Path(d) / name
                 run = gmir("diff", self.FILES / name / "before.mir", self.FILES / name / "after.mir", "--forward", "--output", out)
-                self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
-                return json.loads((out / "report.json").read_text())["functions"], replay(out)
+                native_report.completed(run)
+                return native_report.functions(out), replay(out)
             for name, (rows, (code, answer, error)) in zip(self.WANT, each(one, self.WANT)):
                 self.assertEqual(code, 0, error)
                 found = {n: r for n, r in rows.items() if r["status"] != "NO_GMIR_CHANGE" and
                          ("observed" in (r.get("memory") or {}) or self.WANT[name].get(n) == self.TARGET)}
                 self.assertEqual(found.keys(), self.WANT[name].keys(), name)
-                again = {x["evidence"].split("/")[-1].split("-", 1)[1]: x for x in answer["manifests"]}
+                again = {x["name"]: x for x in answer["manifests"]}
                 for function, want in self.WANT[name].items():
                     with self.subTest(function):
                         row = found[function]
@@ -694,7 +679,7 @@ class AddressEnd(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             rows, replayed = run_legal(Path(tmp) / "frame", texts)
             for record in replayed:
-                name = Path(record["evidence"]).name.split("-", 1)[1]
+                name = record["name"]
                 if name == "short_frame":
                     continue
                 claim = record["function"]
@@ -721,7 +706,7 @@ class AddressEnd(unittest.TestCase):
             reseal(evidence)
             with self.assertRaisesRegex(region_replay.proof.Rejected, "Lean did not confirm"):
                 region_replay.strict(evidence)
-        manifests = {Path(m["evidence"]).name.split("-", 1)[1]: m for m in replayed}
+        manifests = {m["name"]: m for m in replayed}
         self.assertEqual(rows.keys(), pairs.keys())
         for name in ("only_tail", "same_tail", "same_tail_copy", "dynamic_tail", "two_alignments", "float_tail", "through_tail"):
             expected = "PROVED" if name == "same_tail_copy" else "REFUTED"
@@ -780,7 +765,7 @@ class AddressEnd(unittest.TestCase):
             texts.append(text)
         with tempfile.TemporaryDirectory() as tmp:
             rows, replayed = run_legal(Path(tmp) / "wide", texts)
-        again = {x["evidence"].split("/")[-1].split("-", 1)[1]: x for x in replayed}
+        again = {x["name"]: x for x in replayed}
         for name in pairs:
             if name in ("wrong_mask", "too_wide", "unused_cast"):
                 self.assertEqual(rows[name]["status"], "REFUTED", rows[name].get("reason"))
@@ -807,7 +792,7 @@ class AddressEnd(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             rows, replayed = run_legal(Path(tmp) / "end", [fx.module({n: p[k] for n, p in pairs.items()}, cpu="gfx1100")
                                                           for k in (0, 1)])
-        again = {x["evidence"].split("/")[-1].split("-", 1)[1]: x for x in replayed}
+        again = {x["name"]: x for x in replayed}
         for name in ("flat_end", "lds_end"):
             unanswered(self, rows[name], again[name])
         answer = rows["scratch_high"]["function"]

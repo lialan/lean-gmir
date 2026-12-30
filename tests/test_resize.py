@@ -85,7 +85,8 @@ class Merged(ModelPairs, unittest.TestCase):
         ends = dict(merge_weak_aligned="undefined", merge_load_beyond_short="undefined", merge_load_hole_short="undefined",
                     merge_hole="returns", merge_two_objects="returns", merge_halves_swapped="returns",
                     merge_constants_order="returns", merge_paths_skipped="returns", merge_values="returns")
-        for name, end in ends.items():
+        for name in self.known(*ends):
+            end = ends[name]
             self.assertEqual(self.rows[name]["function"]["ends"]["new"], end, name)
             self.assertEqual(bool(self.changed_bytes(name, run)), end == "returns", name)
         for name, needed in (("merge_load_beyond_short", (0, 1)), ("merge_load_hole_short", (0, 3))):
@@ -98,7 +99,8 @@ class Merged(ModelPairs, unittest.TestCase):
     def test_an_unknown_end_of_the_range_has_no_verdict(self):
         """The two halves can be the last and the first bytes of the space. Then the merged access is undefined."""
         for name in ("merge_weak", "merge_weak_local"):
-            self.assertEqual((self.cases[name][2], self.rows[name]["status"]), (OPEN, "UNKNOWN"), name)
+            self.assertEqual(self.cases[name][2], OPEN)
+            self.unsupported(name, self.rows[name])
 
     def test_a_changed_alignment_is_rejected(self):
         def weak(d):

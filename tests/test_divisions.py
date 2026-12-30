@@ -106,7 +106,7 @@ class Production(legal_pairs.Verified, test_flags.Pairs, unittest.TestCase):
                                  expected != "REFUTED")
 
     def inputs(self, name):
-        given = self.rows[name]["function"]["inputs"]
+        given = super().inputs(name)
         return [test_flags.signed(given[x], 32) if x in given else None for x in ("$vgpr0", "$vgpr1")]
 
     def evidence(self, name):

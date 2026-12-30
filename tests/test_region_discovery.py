@@ -19,6 +19,7 @@ from unittest.mock import patch
 import discovery_cases
 import flag_cases
 import legal_mir
+import native_report
 import region_fixtures as fx
 import bulk_cases
 import region_schedule
@@ -182,7 +183,7 @@ def setUpModule():
 
 
 def report(run):
-    return json.loads((STATE["out"][run] / "report.json").read_bytes())["functions"]
+    return native_report.functions(STATE["out"][run])
 
 
 def evidence_of(run, name):
@@ -316,10 +317,10 @@ class Tables(unittest.TestCase):
         if fx.LLC:
             self.assertEqual([legal_mir.errors(fx.LLC, x) for x in texts], [None, None])
         out = run_diff(name, table, legalized=False)
-        rows = json.loads((out / "report.json").read_bytes())["functions"]
+        rows = native_report.functions(out)
         again, reason = replay(out)
         self.assertIsNone(reason)
-        found = {x["evidence"].split("/")[-1].split("-", 1)[1]: x["claim"]["status"] for x in again["manifests"]}
+        found = {x["name"]: x["claim"]["status"] for x in again["manifests"]}
         self.assertEqual(found, {n: x["status"] for n, x in rows.items()})
         for n, (*_, expected) in table.items():
             with self.subTest(n):

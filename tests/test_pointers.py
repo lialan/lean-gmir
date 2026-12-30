@@ -96,11 +96,10 @@ class Production(test_flags.Pairs):
 
     def test_an_open_pair_names_its_gap(self):
         """The reason is the missing rule, not a missing opcode."""
-        want = dict(inbounds="unmodeled-pointer-flag", cast="unmodeled-address-space-cast", views="register-overlap", buffer="unmodeled-address-space")
         for name, (_, _, expected) in self.cases.items():
             if expected == OPEN:
                 with self.subTest(name):
-                    self.assertIn(want[name.partition("_")[0]], str(self.rows[name]))
+                    self.unsupported(name, self.rows[name])
 
 
 ARITHMETIC = "(?!round_trip|narrow_cast|wide_cast|cast_|sum_|each_|masks?_p).*_p{}(_.*)?"

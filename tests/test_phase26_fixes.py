@@ -21,6 +21,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
+import native_report
 import region_fixtures as fx
 import proof
 import region_capture
@@ -274,7 +275,7 @@ class NoContract(Folder):
         for k, which in enumerate(("before", "after")):
             (self.root / (which + ".mir")).write_text(fx.module({n: c[k] for n, c in cases.items()}))
         run = gmir("diff", self.root / "before.mir", self.root / "after.mir", "--forward", "--output", self.out)
-        self.assertEqual(run.returncode, 0, run.stderr)
+        native_report.completed(run)
 
     def path(self, name):
         found, = (self.out / "evidence").glob("*-" + name)
@@ -469,9 +470,9 @@ class EqualOutputs(Folder):
             for k, which in enumerate(("before", "after")):
                 (here / (which + ".mir")).write_text(fx.module({name: cases[name][k]}))
             done = gmir("diff", here / "before.mir", here / "after.mir", "--forward", "--output", here / "out")
-            self.assertEqual(done.returncode, 0, done.stderr)
+            native_report.completed(done)
             answer, = region_replay.strict(here / "out")["manifests"]
-            return json.loads((here / "out/report.json").read_text())["functions"][name], answer
+            return native_report.functions(here / "out")[name], answer
         found = dict(zip(cases, slots.each(run, cases)))
         self.assertEqual({n: (r["status"], r["scope"], a["status"]) for n, (r, a) in found.items()},
                          {n: (c[2], "Function", "ACCEPTED") for n, c in cases.items()})
@@ -787,8 +788,8 @@ class RegionPorts(Folder):
             (self.root / (which + ".mir")).write_text(fx.module({n: arm(*c[k]) for n, c in cases.items()}))
         out = self.root / "out"
         run = gmir("diff", self.root / "before.mir", self.root / "after.mir", "--forward", "--output", out)
-        self.assertEqual(run.returncode, 0, run.stderr)
-        rows = json.loads((out / "report.json").read_text())["functions"]
+        native_report.completed(run)
+        rows = native_report.functions(out)
         self.assertEqual({n: (r["status"], r["scope"]) for n, r in rows.items()},
                          {n: (c[2], "Function") for n, c in cases.items()})
         self.assertEqual([(r["oldOps"], r["newOps"]) for r in rows["urem"]["regions"]], [(1, 1), (1, 3)])
@@ -881,7 +882,7 @@ class Pairs(Folder):
         """The report rows and the output directory."""
         here = self.write(pairs, name)
         run = gmir("diff", here / "before.mir", here / "after.mir", "--forward", *flags, "--output", here / "out", env=env)
-        self.assertEqual(run.returncode, 0, run.stderr)
+        native_report.completed(run)
         self.report = json.loads((here / "out/report.json").read_text())
         return self.report["functions"], here / "out"
 
@@ -917,7 +918,7 @@ class RegisterOverlap(Pairs):
                           for n in self.cases() if n != "same"})
         self.assertEqual((rows["same"]["status"], rows["same"]["scope"]), ("PROVED", "Function"))
         for x in region_replay.strict(out)["manifests"]:
-            name = Path(x["evidence"]).name.split("-", 1)[1]
+            name = x["name"]
             self.assertEqual(x.get("function") is not None, name == "same", x)
 
     def test_unknown_inputs_of_dead_writes(self):
@@ -958,7 +959,7 @@ class RegisterOverlap(Pairs):
                 run = subprocess.run([sys.executable, "-B", "-S", "-c", code, "diff", here / "before.mir", here / "after.mir",
                                       "--forward", "--output", out], capture_output=True, text=True, cwd=fx.ROOT)
                 self.assertEqual(run.returncode, 0, run.stderr)
-                self.assertEqual(json.loads((out / "report.json").read_text())["functions"][name]["status"], "REFUTED")
+                self.assertEqual(native_report.functions(out)[name]["status"], "REFUTED")
                 with self.assertRaisesRegex((proof.Rejected, RegionError), reason):
                     region_replay.strict(out)
 
@@ -1030,7 +1031,7 @@ class DefinedResults(Pairs):
                 self.assertNotEqual(rows[name]["status"], "PROVED")
                 self.assertIn("missing-rank", rows[name]["function"]["reason"])
         for x in region_replay.strict(out)["manifests"]:
-            name = Path(x["evidence"]).name.split("-", 1)[1]
+            name = x["name"]
             self.assertEqual((x.get("function") or {}).get("status") == "PROVED", name in self.PROVED, x)
 
     def test_the_checker_rejects_a_wrong_claim(self):
@@ -1416,7 +1417,7 @@ class Package(Folder):
             (self.root / f"{side}.mir").write_text(fx.module(dict(f=lines)))
         evidence, cli = self.root / "evidence", [sys.executable, "-B", "-E", "-s", "-S", "integration/cli.py"]
         self.run_in(unpacked, *cli, "diff", self.root / "before.mir", self.root / "after.mir", "--forward", "--output", evidence)
-        self.assertEqual(json.loads((evidence / "report.json").read_text())["functions"]["f"]["status"], "PROVED")
+        self.assertEqual(native_report.functions(evidence)["f"]["status"], "PROVED")
         self.assertIn("ACCEPTED", self.run_in(unpacked, *cli, "replay", "--evidence", evidence, "--strict"))
 
 

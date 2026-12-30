@@ -225,7 +225,7 @@ class Production(float_verdicts.Verdicts, unittest.TestCase):
                 self.assertFalse(float_verdicts.undeclared(text))
                 verify(llc, TARGET, text.encode())
             rows, again = float_verdicts.run_texts(self.root / stage, pair)
-            replays = {Path(x["evidence"]).name.split("-", 1)[1]: x for x in again}
+            replays = {x["name"]: x for x in again}
             self.assertEqual(rows.keys(), ops.keys())
             self.assertEqual(replays.keys(), ops.keys())
             for name, op in ops.items():

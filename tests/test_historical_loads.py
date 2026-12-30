@@ -11,6 +11,7 @@ import tempfile
 import unittest
 
 import historical_cases
+import native_report
 import region_fixtures as fx
 import region_graph
 import region_memory
@@ -172,7 +173,7 @@ class Demonstration(unittest.TestCase):
             self.assertIn("volatile-effect", (row.get("function") or {}).get("reason") or row["reason"], name)
         for name in self.SAME:
             self.assertEqual(self.rows[name]["status"], "NO_GMIR_CHANGE", name)
-        found = {x["evidence"].split("/")[-1].split("-", 1)[1]: x for x in self.answer["manifests"]}
+        found = {x["name"]: x for x in self.answer["manifests"]}
         for name in self.PROOFS:
             self.assertEqual((found[name]["status"], found[name]["claim"]["status"]), ("ACCEPTED", "PROVED"), name)
 
@@ -217,15 +218,14 @@ class Mutants(unittest.TestCase):
             after = after[:start] + after[start:end].replace(old, new) + after[end:]
         (root / "after.mir").write_text(after)
         done = gmir("diff", FIXTURE / "before.mir", root / "after.mir", "--forward", "--output", root / "out", env=environment({}))
-        if done.returncode:
-            raise AssertionError(done.stdout + done.stderr)
-        cls.rows = json.loads((root / "out/report.json").read_text())["functions"]
+        native_report.completed(done)
+        cls.rows = native_report.functions(root / "out")
         code, cls.answer, err = replay(root / "out")
         if code:
             raise AssertionError(err)
 
     def test_a_mutant_of_one_instruction_is_refuted(self):
-        found = {x["evidence"].split("/")[-1].split("-", 1)[1]: x for x in self.answer["manifests"]}
+        found = {x["name"]: x for x in self.answer["manifests"]}
         for name, (function, _, _, end) in self.REFUTED.items():
             with self.subTest(name):
                 row = self.rows[function]

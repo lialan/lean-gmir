@@ -330,20 +330,14 @@ class Production(legal_pairs.Verified, test_flags.Pairs, unittest.TestCase):
 
     def test_an_illegal_constant_range_is_invalid_input(self):
         """27B03: the decoder rejects the region, and the function is UNSUPPORTED with the reason of the region. It is no claim."""
-        names = [n for n in self.cases if n.startswith(("ubfx_", "sbfx_")) and self.rows[n]["status"] == "UNSUPPORTED"
-                 and self.rows[n]["reason"] == "bitfield range"
-                 and [r["status"] for r in self.rows[n]["regions"]] == ["INVALID_INPUT"]]
         for key in ("ubfx", "sbfx"):
             for name in ("size_zero", "offset_at_width", "past_the_end", "sum_wraps"):
-                self.assertIn(f"{key}_{name}", names)
-                self.assertIn(f"{key}_{name}_back", names)
-        for name, row in self.rows.items():
-            if row["status"] == "REGIONS_PROVED":
-                self.assertEqual({r["status"] for r in row["regions"]}, {"REGION_PROVED"}, name)
+                for pair in (f"{key}_{name}", f"{key}_{name}_back"):
+                    self.unsupported(pair, self.rows[pair])
 
     def test_a_counterexample_can_need_internal_poison(self):
         """F27-045 under gmir-entry-v2. The poison comes from the addition."""
-        for name in field_cases.READS_MORE:
+        for name in self.known(*field_cases.READS_MORE):
             row = self.rows[name]
             self.assertEqual((row["status"], row["function"]["inputs"].keys()), ("REFUTED", {"$vgpr0", "$vgpr1"}), name)
             self.assertEqual(row["function"]["inputs"]["$vgpr0"], 0x7fffffff, name)

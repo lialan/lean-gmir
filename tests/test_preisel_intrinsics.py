@@ -86,7 +86,7 @@ class Production(unittest.TestCase):
                 verify(fx.LLC, TARGET, text.encode())
             rows, answers = run_texts(cls.root / label, texts)
             cls.rows.update(rows)
-            cls.checked.update({Path(a["evidence"]).name.split("-", 1)[1]: a for a in answers})
+            cls.checked.update({a["name"]: a for a in answers})
 
     def evidence(self, name):
         return Path(self.checked[name]["evidence"])

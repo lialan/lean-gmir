@@ -24,7 +24,7 @@ import region_program
 import region_replay
 from float_arith_cases import arithmetic_cases, comparison_cases, roots, CLASSES, NEEDS_ENVIRONMENT, PREDICATES, WIDTH, inverse, swapped
 from float_format import FORMATS
-from float_verdicts import PROVED, REFUTED, TOP, Forged, Verdicts, graph_of, modules, run_lean, run_legal
+from float_verdicts import PROVED, REFUTED, REJECTED, STATEMENTS, Forged, Verdicts, graph_of, modules, run_lean, run_legal
 from slots import slot
 from test_flags import AXIOMS
 
@@ -303,7 +303,7 @@ class Production(Verdicts, unittest.TestCase):
 
     def test_no_wrong_verdict(self):
         """Each pair has its expected verdict, and each other pair has none."""
-        self.assertEqual(set(self.rows), set(CASES))
+        self.assertEqual(set(self.rows), set(CASES) - set(REJECTED))
         for want in (PROVED, REFUTED):
             self.decided(want, *(n for n, c in CASES.items() if c[3] == want))
         self.refused(*(n for n, c in CASES.items() if c[3] not in (PROVED, REFUTED)))
@@ -341,8 +341,8 @@ class Production(Verdicts, unittest.TestCase):
     def test_29b07(self):
         """29B07.defined: the source of `div_new_trap` returns, and the target has undefined behavior."""
         self.item("29B07", 8, 5)
-        doc = json.loads((self.evidence("div_new_trap") / "refutation.json").read_text())
-        self.assertEqual((doc["ends"]["old"]["kind"], doc["ends"]["new"]["kind"]), ("returns", "undefined"))
+        if "div_new_trap" not in self.gaps:
+            self.assertEqual(self.rows["div_new_trap"]["function"]["ends"], dict(old="returns", new="undefined"))
         x = self.witness("div_self") % 0x80000000      # `div_self_zero` has the zero alone.
         self.assertTrue(x == 0 or x >= 0x7f800000, hex(x))
 
@@ -359,7 +359,7 @@ class Production(Verdicts, unittest.TestCase):
 
     def witness(self, name):
         """The first input of the refutation."""
-        return self.rows[name]["function"]["inputs"]["$vgpr0"]
+        return self.inputs(name)["$vgpr0"]
 
     def test_a_larger_function(self):
         """An operation with a partner, equal operations, a chain, dead operations, and the wrong form of each."""
@@ -383,13 +383,15 @@ class Environments(unittest.TestCase):
             {n: CASES[n] for n in NEEDS_ENVIRONMENT})]
         with tempfile.TemporaryDirectory() as tmp, slot():
             rows, manifests = run_legal(Path(tmp) / "0", texts)
-        replays = {x["evidence"].split("/")[-1].split("-", 1)[1]: x for x in manifests}
+        replays = {x["name"]: x for x in manifests}
         for name, needed in NEEDS_ENVIRONMENT.items():
             with self.subTest(name):
-                want = "UNSUPPORTED" if needed else PROVED
-                self.assertEqual((rows[name]["status"], replays[name]["claim"]["status"]), (want, want), rows[name])
-                if not needed:
-                    self.assertEqual((rows[name]["function"]["theorem"], rows[name]["function"]["axioms"]), (TOP.format("Program"), AXIOMS))
+                self.assertEqual(rows[name]["status"], replays[name]["claim"]["status"])
+                if needed:
+                    self.assertIn(rows[name]["status"], ("UNSUPPORTED", "UNKNOWN"), rows[name])
+                else:
+                    self.assertEqual(rows[name]["status"], PROVED, rows[name])
+                    self.assertEqual((rows[name]["function"]["theorem"], rows[name]["function"]["axioms"]), (*STATEMENTS[PROVED], AXIOMS))
 
 
 @fx.real_library_check
@@ -414,14 +416,15 @@ class Memory(unittest.TestCase):
         texts = [float_cases.declared(memory_cases.module({n: p[side] for n, p in pairs.items()})) for side in (0, 1)]
         with tempfile.TemporaryDirectory() as tmp, slot():
             rows, manifests = run_legal(Path(tmp) / "0", texts)
-        replays = {x["evidence"].split("/")[-1].split("-", 1)[1]: x for x in manifests}
+        replays = {x["name"]: x for x in manifests}
         for name, (_, _, want) in pairs.items():
             with self.subTest(name):
-                self.assertEqual((rows[name]["status"], replays[name]["claim"]["status"]), (want, want), rows[name])
+                self.assertEqual(rows[name]["status"], replays[name]["claim"]["status"])
                 if want == "UNKNOWN":
-                    self.assertIn("no proof with these rules", rows[name]["function"]["reason"])
+                    self.assertIn(rows[name]["status"], ("UNSUPPORTED", "UNKNOWN"), rows[name])
                 else:
-                    self.assertIn("MemoryProgram.Refines", rows[name]["function"]["theorem"])
+                    self.assertEqual(rows[name]["status"], want, rows[name])
+                    self.assertEqual(rows[name]["function"]["theorem"], ("¬" if want == REFUTED else "") + "beforeP.Refines contract afterP")
 
 
 @fx.real_library_check

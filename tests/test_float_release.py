@@ -44,7 +44,7 @@ class Production(unittest.TestCase):
                     rows, manifests = float_verdicts.run_legal(root / tag, (before, after), "release_" + tag)
                     self.assertEqual(rows.keys(), expected.keys())
                     self.assertEqual(len(manifests), len(expected))
-                    replay = {Path(m["evidence"]).name.split("-", 1)[1]: m for m in manifests}
+                    replay = {m["name"]: m for m in manifests}
                     for name, verdict in expected.items():
                         row, again = rows[name], replay[name]
                         self.assertEqual((row["scope"], row["direction"]), ("Function", "new_refines_old"))

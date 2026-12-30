@@ -19,6 +19,7 @@ from byte_model import run, ModelPairs, select
 import acceptance_cases
 import bulk_cases
 import memory_cases
+import native_report
 import region_fixtures as fx
 import region_memory
 import region_replay
@@ -41,15 +42,15 @@ class Lanes(ModelPairs, unittest.TestCase):
 
     def test_the_counterexample_selects_lanes(self):
         for name, place in (("lanes_wrong", "$vgpr8_vgpr9"), ("lanes_result_wrong", "$vgpr16_vgpr17")):
+            if name in self.gaps:
+                continue
             inputs, _ = self.witness(name)
             values = [inputs.get(f"{place}[{k}:2xi32]") for k in range(2)]
             self.assertNotEqual(*values, name)
 
     def test_two_views_of_one_register_have_no_verdict(self):
         for name in ("view_of_a_part", "view_of_another_shape"):
-            row = self.all[1][name]
-            self.assertNotIn(row["status"], CLAIMS, name)
-            self.assertIn("register-", json.dumps(row), name)
+            self.unsupported(name, self.rows[name])
 
     def test_the_checker_refuses_a_state_with_two_views(self):
         """The proposal of a search is not trusted. The renderer has its own check of the entry registers."""
@@ -186,7 +187,7 @@ class Cache(unittest.TestCase):
         if cache:
             env.update(GMIR_CACHE=str(self.root / "proofs"), GMIR_CHUNK_CACHE=str(self.root / "chunks"))
         done = gmir("diff", where / "before.mir", where / "after.mir", "--forward", "--output", where / "out", env=env)
-        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        native_report.completed(done)
         claim, = claims(where / "out").values()
         return json.loads((where / "out/report.json").read_text()), claim, statements(where / "out", claim)
 
@@ -232,7 +233,7 @@ class OtherTarget(unittest.TestCase):
                 self.assertEqual(text.count(fx.LAYOUT), 1)
                 (Path(tmp) / f"{k}.mir").write_text(text.replace(fx.LAYOUT, self.LAYOUT))
             done = gmir("diff", Path(tmp) / "before.mir", Path(tmp) / "after.mir", "--forward", "--output", Path(tmp) / "out")
-            self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+            native_report.completed(done)
             rows = json.loads((Path(tmp) / "out/report.json").read_text())["functions"]
         self.assertEqual(rows.keys(), self.PAIRS.keys())
         for name, row in rows.items():

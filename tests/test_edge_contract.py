@@ -6,6 +6,7 @@ import shutil
 import tempfile
 import unittest
 
+import native_report
 import region_fixtures as fx
 import legal_mir
 import memory_cases
@@ -143,7 +144,7 @@ class Edge(unittest.TestCase):
                        GMIR_CHUNK_BYTES=chunks.SIZE)
             run = gmir("diff", *paths, "--forward", "--output", out, env=env)
             self.assertEqual(run.returncode, 0, run.stderr + run.stdout)
-            rows = json.loads((out / "report.json").read_bytes())["functions"]
+            rows = native_report.functions(out)
             self.assertEqual(region_replay.strict(out)["status"], "ACCEPTED")
             for name, (_, _, want) in pairs.items():
                 with self.subTest(name=name):

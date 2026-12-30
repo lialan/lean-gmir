@@ -8,6 +8,7 @@ import sys
 import tempfile
 import unittest
 
+import native_report
 import region_fixtures as fx
 from worker import ROOT
 if __package__:  # loaded as tests.<module> (python -m unittest tests.<module>)
@@ -58,7 +59,7 @@ class CoreExecutable(unittest.TestCase):
                     out = root / ("out" + "".join(flags))
                     run = core("offline", source, *flags, "--output", out)
                     self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
-                    rows = [r for r in json.loads((out / "report.json").read_bytes())["functions"].values()
+                    rows = [r for r in native_report.functions(out).values()
                             if r.get("function")]
                     self.assertTrue(rows)
                     for row in rows:

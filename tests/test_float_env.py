@@ -10,6 +10,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
+import native_report
 import region_fixtures as fx
 import dependencies
 import float_env
@@ -250,7 +251,7 @@ class Production(unittest.TestCase):
         run = gmir("diff", cls.root / "before.mir", cls.root / "after.mir", "--forward", "--output", cls.out)
         if not (cls.out / "report.json").is_file():
             raise AssertionError(run.stdout + run.stderr)
-        cls.rows = json.loads((cls.out / "report.json").read_text())["functions"]
+        cls.rows = native_report.functions(cls.out)
 
     def found(self, name):
         return self.rows[name]["status"], (self.rows[name]["function"] or {}).get("status")

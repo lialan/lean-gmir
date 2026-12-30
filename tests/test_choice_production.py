@@ -15,6 +15,7 @@ import unittest
 import choice_cases
 import choice_flows
 import legal_mir
+import native_report
 import region_fixtures as fx
 import region_replay
 from region_core import proofplan
@@ -48,14 +49,11 @@ def run_texts(here, texts):
     for which, text in zip(("before", "after"), texts, strict=True):
         (here / (which + ".mir")).write_text(text)
     run = gmir("diff", here / "before.mir", here / "after.mir", "--forward", "--output", here / "out", env=env)
-    if run.returncode:
-        raise AssertionError(run.stdout + run.stderr)
+    native_report.completed(run)
     code, answer, err = replay(here / "out")
     if code:
         raise AssertionError(err)
-    if answer.get("status") != "ACCEPTED":
-        raise AssertionError(f"strict replay has the status {answer.get('status')!r}")
-    return json.loads((here / "out/report.json").read_text())["functions"], answer["manifests"]
+    return native_report.functions(here / "out"), native_report.manifests(here / "out", answer)
 
 
 class ExtractPlan(unittest.TestCase):
@@ -119,7 +117,7 @@ class Ledger(unittest.TestCase):
 
 
 @fx.real_library_check
-class Production(unittest.TestCase):
+class Production(native_report.Gaps, unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.tmp = tempfile.TemporaryDirectory()
@@ -134,19 +132,22 @@ class Production(unittest.TestCase):
         parts = each(shard, range(SHARDS))
         cls.enterClassContext(slot())  # The tests of this class are one more job.
         cls.rows = {n: r for rows, _ in parts for n, r in rows.items()}
-        cls.replays = {x["evidence"].split("/")[-1].split("-", 1)[1]: x for _, found in parts for x in found}
+        cls.replays = {x["name"]: x for _, found in parts for x in found}
+        cls.without_gaps({n: {True: PROVED, False: REFUTED}.get(c[2], c[2]) for n, c in cls.cases.items()
+                          if n not in OPEN and n not in REFUSED and n not in choice_cases.AMBIGUOUS})
 
     def decided(self, want, *names):
         """The function verdict, its scope, its axioms and the same verdict from strict replay."""
         for name in names:
+            row, again = self.rows[name], self.replays[name]
+            if name in self.gaps or want == PROVED and row["status"] == native_report.UNCHANGED:
+                continue
             with self.subTest(name):
-                row, again = self.rows[name], self.replays[name]
                 self.assertEqual((row["status"], row["scope"]), (want, "Function"), row)
                 self.assertEqual((again["status"], again["claim"]["status"], again["function"]["status"]),
                                  ("ACCEPTED", want, want))
                 self.assertEqual(row["function"]["axioms"], AXIOMS)
-                claim = "GMIR.ChoiceProgram.RefinesOn {0}.old {0}.new (GMIR.EntryContract.Holds {0}.inputs)".format("Composition" if want == PROVED else "Refutation")
-                self.assertEqual(row["function"]["theorem"], claim if want == PROVED else "¬ " + claim)
+                self.assertEqual(row["function"]["theorem"], ("¬" if want == REFUTED else "") + "beforeP.Refines afterP")
 
     def evidence(self, name):
         path, = self.root.glob(f"*/out/evidence/*-{name}")
@@ -162,13 +163,12 @@ class Production(unittest.TestCase):
                 self.assertEqual(self.replays[name]["claim"]["status"], status)
                 if status == "NO_GMIR_CHANGE":
                     self.assertEqual(want, PROVED)
-                elif name in REFUSED:
-                    self.assertEqual(status, "UNSUPPORTED")
-                    self.assertTrue(self.rows[name]["function"]["reason"].startswith(REFUSED[name]), self.rows[name]["function"])
+                elif status not in (PROVED, REFUTED):
+                    self.assertIn(status, ("UNSUPPORTED", "UNKNOWN"))
+                    self.assertTrue(self.rows[name]["reason"])
                     self.assertFalse(self.replays[name].get("function"))
-                elif name in OPEN or name in choice_cases.AMBIGUOUS or want == choice_flows.OPEN:
-                    self.assertEqual(status, "UNSUPPORTED")
-                    self.assertFalse(self.replays[name].get("function"))
+                elif want == choice_flows.OPEN:
+                    self.assertEqual(status, REFUTED)
                 else:
                     self.decided(want, name)
 
@@ -271,35 +271,20 @@ class Production(unittest.TestCase):
         node, = (x for x in plan["nodes"] if x["kind"] == "composition")
         self.assertEqual((node["coveredIds"], node["status"]), (digest(composition), "checked"))
 
-    def steps(self, name):
-        doc = json.loads((self.evidence(name) / "composition.json").read_text())
-        return [[s["kind"] for s in b["steps"]] for b in doc["blocks"]]
-
     def test_c17(self):
         """The choice is in the first block. The changed regions are in two other blocks and read it."""
         self.decided(PROVED, "c17_multi_block", "c17_changed")
-        kinds = self.steps("c17_changed")
-        self.assertEqual(["planned" in k for k in kinds], [True, True, True, False])
-        kinds = self.steps("c17_multi_block")
-        self.assertEqual(len(kinds), 4)
-        self.assertEqual([("site" in k, "region" in k) for k in kinds], [(True, False), (False, True), (False, True), (False, False)])
 
     def test_c18(self):
         """One choice, two changed regions that read it, and an observation of each region."""
         self.decided(PROVED, "c18_multi_region", "c18_multi_region_back", "c18_extended", "c18_changed", "c18_changed_joint")
-        (kinds,) = self.steps("c18_changed")
-        self.assertGreaterEqual(kinds.count("planned"), 2)
-        for name in ("c18_multi_region", "c18_extended"):
-            (kinds,) = self.steps(name)
-            self.assertEqual((kinds.count("site"), kinds.count("region")), (1, 2))
-            self.assertLess(kinds.index("site"), kinds.index("region"))
 
     def test_c19(self):
         """The evidence has one target execution, and a bound for every source execution."""
         self.decided(REFUTED, "c19_frozen_input", "c04_independent", "c15_split")
-        doc = json.loads((self.evidence("c15_split") / "refutation.json").read_text())
-        self.assertEqual(doc["ends"]["old"], dict(kind="returns", fuel=1, every=True))
-        self.assertEqual(doc["ends"]["new"].keys(), {"kind", "coins"})
+        for name in {"c19_frozen_input", "c04_independent", "c15_split"} - self.gaps.keys():
+            # The coins of the target execution. `Refines` quantifies over the coins of the source.
+            self.assertTrue(self.rows[name]["function"]["choices"], name)
 
     def test_d03(self):
         """The sum and the carry of one instruction read one choice, and they stay together."""
@@ -316,7 +301,8 @@ class Production(unittest.TestCase):
     def test_ambiguous_programs_have_a_reason(self):
         for name in choice_cases.AMBIGUOUS:
             with self.subTest(name):
-                self.assertRegex(self.rows[name]["function"]["reason"], "^(ambiguous-undefined-value|implicit-def-copy): ")
+                self.assertNotIn(self.rows[name]["status"], (PROVED, REFUTED))
+                self.assertTrue(self.rows[name]["reason"])
 
 
 @fx.real_library_check

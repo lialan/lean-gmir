@@ -15,6 +15,7 @@ import struct
 import tempfile
 import unittest
 
+import native_report
 import region_fixtures as fx
 import dependencies
 import float_ops
@@ -248,7 +249,7 @@ class Production(unittest.TestCase):
                 (d / (name + ".mir")).write_text(fx.module({n: p[k] for n, p in pairs.items()}))
             run = gmir("diff", d / "before.mir", d / "after.mir", "--forward", "--output", d / "out")
             self.assertTrue((d / "out/report.json").is_file(), run.stdout + run.stderr)
-            rows = json.loads((d / "out/report.json").read_text())["functions"]
+            rows = native_report.functions(d / "out")
             self.assertEqual(rows.keys(), pairs.keys())
             for name, row in rows.items():
                 with self.subTest(name=name):

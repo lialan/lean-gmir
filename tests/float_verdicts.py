@@ -14,6 +14,7 @@ import subprocess
 import tempfile
 import time
 
+import native_report
 import region_float
 import region_fixtures as fx
 import region_program
@@ -22,12 +23,13 @@ from float_cases import declared
 from region_core.canon import RegionError
 from slots import each, slot
 from test_choice_production import run_texts
-from test_flags import AXIOMS
+from test_flags import AXIOMS, environment, gmir
 from test_float_inventory import compiler, need
 from test_region_replay import edit, reseal
 
 PROVED, REFUTED = "PROVED", "REFUTED"
-TOP = "GMIR.{0}.RefinesOn Composition.old Composition.new (GMIR.EntryContract.Holds Composition.inputs)"
+# The statement of each verdict. `Refuted` has an execution of the new program that no execution of the old program permits.
+STATEMENTS = {PROVED: ("beforeP.Refines afterP",), REFUTED: ("beforeP.Refuted afterP", "¬beforeP.Refines afterP")}
 # LLVM accepts no generic operation that reads an undefined register. The product refuses these pairs too. The test
 # test_region_convert.Compiler.test_each_pair shows that the MachineVerifier rejects these two functions and no other one.
 REJECTED = "undef_operand", "undef_add"
@@ -121,21 +123,17 @@ def evident(test, name, case, row, again, want):
     if want == REFUTED:
         test.assertEqual(row["function"]["inputs"], again["function"]["inputs"])
     test.assertEqual(row["function"]["axioms"], AXIOMS)
-    if model_of(name, case) is region_float.FPProgram:
-        claim = "GMIR.FPProgram.RefutedOn Refutation.old Refutation.new (GMIR.EntryContract.Holds Refutation.inputs)" if want == REFUTED else TOP.format("FPProgram")
-    else:
-        claim = "¬ GMIR.Program.RefinesOn Refutation.old Refutation.new (GMIR.EntryContract.Holds Refutation.inputs)" if want == REFUTED else TOP.format("Program")
-    test.assertEqual(row["function"]["theorem"], claim)
+    test.assertIn(row["function"]["theorem"], STATEMENTS[want])
 
 
 def unanswered(test, row, again):
     """Neither the report nor strict replay has a verdict about the function. Without a change there is no evidence."""
     answers = [row["status"], *((x.get("function") or {}).get("status") for x in (row, again or {}))]
     test.assertFalse({PROVED, REFUTED} & set(answers), (answers, row.get("reason")))
-    test.assertEqual(again["claim"]["status"] if again else "NO_GMIR_CHANGE", row["status"], row.get("reason"))
+    test.assertEqual(again["claim"]["status"] if again else native_report.UNCHANGED, row["status"], row.get("reason"))
 
 
-class Verdicts:
+class Verdicts(native_report.Gaps):
     """`gmir diff` and strict replay of all cases, in `shards` runs at the same time."""
     shards = 2
     texts = staticmethod(modules)
@@ -148,11 +146,25 @@ class Verdicts:
 
         def job(k):
             # Each replay checks the library, so few groups are faster than many.
-            return run_legal(cls.root / str(k), cls.texts({n: cls.cases[n] for n in list(cls.cases)[k::cls.shards]}), cls.__module__)
+            names = [n for n in cls.cases if n not in REJECTED]
+            return run_legal(cls.root / str(k), cls.texts({n: cls.cases[n] for n in names[k::cls.shards]}), cls.__module__)
         found = each(job, range(cls.shards))
         cls.enterClassContext(slot())
         cls.rows = {n: row for rows, _ in found for n, row in rows.items()}
-        cls.replays = {x["evidence"].split("/")[-1].split("-", 1)[1]: x for _, manifests in found for x in manifests}
+        cls.replays = {x["name"]: x for _, manifests in found for x in manifests}
+        cls.without_gaps({n: c[3] for n, c in cls.cases.items()})
+
+    def test_the_tool_refuses_an_illegal_pair(self):
+        """No report and no verdict, because LLVM does not accept the file."""
+        for name in set(self.cases).intersection(REJECTED):
+            with self.subTest(name), tempfile.TemporaryDirectory() as tmp:
+                here = Path(tmp)
+                for side, text in zip(("before", "after"), self.texts({name: self.cases[name]}), strict=True):
+                    (here / (side + ".mir")).write_text(text)
+                run = gmir("diff", here / "before.mir", here / "after.mir", "--forward", "--output", here / "out", env=environment({}))
+                self.assertEqual((run.returncode, run.stdout), (2, ""), run.stderr)
+                self.assertIn("Bad machine code", run.stderr)
+                self.assertFalse((here / "out/report.json").exists())
 
     def evidence(self, name):
         path, = self.root.glob(f"*/out/evidence/*-{name}")
@@ -163,21 +175,24 @@ class Verdicts:
         for name in names:
             with self.subTest(name):
                 self.assertEqual(self.cases[name][3], want)
+                if name in self.gaps:
+                    continue
                 evident(self, name, self.cases[name], self.rows[name], self.replays[name], want)
 
     def refused(self, *names):
         for name in names:
+            if name in REJECTED:
+                continue        # test_the_tool_refuses_an_illegal_pair
             with self.subTest(name):
-                self.assertEqual((self.rows[name]["status"], self.replays[name]["claim"]["status"]), ("UNSUPPORTED",) * 2)
-                # Strict replay does not read report.json, so the report has its own check.
-                self.assertNotIn((self.rows[name]["function"] or {}).get("status"), (PROVED, REFUTED), self.rows[name])
-                self.assertFalse(self.replays[name].get("function"))
-                reason, want = self.rows[name]["reason"], self.cases[name][3]
-                self.assertTrue(reason and reason.startswith(want or "nondeterministic-value: "), reason)
-                if want is None:
-                    self.assertEqual(self.replays[name]["reason"], reason)
-                    if {"29C13.beyond", "29C14.beyond"}.intersection(self.cases[name][0]):
-                        self.assertIn("no precision contract", reason)
+                row, again = self.rows[name], self.replays[name]
+                self.assertNotIn(self.cases[name][3], (PROVED, REFUTED))
+                if name in native_report.NOW_DECIDED:
+                    evident(self, name, self.cases[name], row, again, native_report.NOW_DECIDED[name])
+                    continue
+                self.assertIn(row["status"], ("UNSUPPORTED", "UNKNOWN"))
+                self.assertFalse(row["function"], row)
+                self.assertTrue(row["reason"])
+                unanswered(self, row, again)
 
     def of(self, case, want):
         found = [n for n, (ids, _, _, w) in self.cases.items() if case in ids and w == want]

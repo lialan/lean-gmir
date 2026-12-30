@@ -14,6 +14,7 @@ import tempfile
 import unittest
 from unittest import mock
 
+import native_report
 import region_fixtures as fx
 import gisel
 import refinement_cases
@@ -222,7 +223,7 @@ class Refinement(unittest.TestCase):
                        "--output", cls.root / mode, env=environment({}))
             if run.returncode:
                 raise AssertionError(f"{mode}: {run.stdout}{run.stderr}")
-            return json.loads((cls.root / mode / "report.json").read_text())["functions"], replay(cls.root / mode)
+            return native_report.functions(cls.root / mode), replay(cls.root / mode)
         cls.runs = dict(zip(MODES, each(diff, MODES)))
 
     def evidence(self, name, mode="default"):
@@ -252,7 +253,7 @@ class Refinement(unittest.TestCase):
         self.assertEqual(set(EXPECTED), set(self.cases))
         rows, (code, answer, err) = self.runs["default"]
         self.assertEqual(code, 0, err)
-        replayed = {x["evidence"].split("/")[-1].split("-", 1)[1]: x for x in answer["manifests"]}
+        replayed = {x["name"]: x for x in answer["manifests"]}
         for name, (status, basis, *ends) in EXPECTED.items():
             with self.subTest(name):
                 row, again = rows[name], replayed[name]
@@ -435,8 +436,8 @@ class Refinement(unittest.TestCase):
         for mode in modes:
             run = gmir("diff", root / "before.mir", root / "after.mir", "--forward", *MODES[mode], "--output",
                        root / mode, env=environment({}))
-            self.assertEqual(run.returncode, 0, run.stderr)
-            rows = json.loads((root / mode / "report.json").read_text())["functions"]
+            native_report.completed(run)
+            rows = native_report.functions(root / mode)
             code, answer, err = replay(root / mode)
             self.assertEqual(code, 0, err)
             for name in names:
@@ -449,7 +450,7 @@ class Refinement(unittest.TestCase):
                     self.assertIn((row["status"], row.get("reason")), [
                         ("UNSUPPORTED", "target-mismatch"), ("REGIONS_REFUTED", None)], row["status"])
                     self.assertIn("target-mismatch", [g["name"] for g in row["gaps"]])
-            self.assertFalse([x for x in answer["manifests"] if x.get("function")])
+            self.assertFalse([x for x in native_report.manifests(root / mode, answer) if x.get("function")])
         for name, files in (("a01_narrowing", ("function.json", "composition.json")), ("a08_undefined", ("refutation.json",))):
             with self.subTest("forged", name=name):
                 path, = (root / "default" / "evidence").glob("*-" + name)
@@ -571,7 +572,7 @@ class Refinement(unittest.TestCase):
         code, answer, err = replay(out)
         self.assertEqual(code, 0, err)
         # The base run keeps its refutation. The patched run has no contract and stays UNSUPPORTED.
-        found = sorted((x["evidence"], x["claim"]["status"]) for x in answer["manifests"]
+        found = sorted((x["evidence"], x["claim"]["status"]) for x in native_report.manifests(out, answer)
                        if x["evidence"].endswith("-a08_undefined"))
         self.assertEqual([s for _, s in found], ["REFUTED", "UNSUPPORTED"], found)
         for name in names:
@@ -617,7 +618,7 @@ class Refinement(unittest.TestCase):
                 self.assertEqual((rows[name]["status"], rows[name]["reason"]), ("UNKNOWN", "target-override"))
         code, answer, err = replay(out)
         self.assertEqual(code, 0, err)
-        self.assertEqual({x["claim"]["status"] for x in answer["manifests"]}, {"UNKNOWN"})
+        self.assertEqual({x["claim"]["status"] for x in native_report.manifests(out, answer)}, {"UNKNOWN"})
         for name in names:
             with self.subTest("forged", name=name):
                 forged = self.clone(self.evidence(name))
@@ -725,8 +726,8 @@ class Refinement(unittest.TestCase):
             rows[trust] = json.loads((out / "report.json").read_text())["runs"][0]["functions"]
             code, answer, err = replay(out)
             self.assertEqual(code, 0, err)
-            self.assertEqual({x["evidence"].split("/")[-1].split("-", 1)[1]: x["claim"]["status"]
-                              for x in answer["manifests"]}, {n: rows[trust][n]["status"] for n in names})
+            self.assertEqual({x["name"]: x["claim"]["status"]
+                              for x in native_report.manifests(out, answer)}, {n: rows[trust][n]["status"] for n in names})
         self.assertEqual({n: rows["local-files"][n]["status"] for n in names},
                          dict(dead_constant="PROVED", a08_undefined="REFUTED"))
         for name in names:
@@ -779,7 +780,7 @@ class Refinement(unittest.TestCase):
                 self.assertEqual(claims, set() if paths else {"function.json", "refutation.json"})
                 code, answer, err = replay(out)
                 self.assertEqual(code, 0, err)
-                self.assertEqual({x["claim"]["status"] for x in answer["manifests"]}, {s for s, _ in expected})
+                self.assertEqual({x["claim"]["status"] for x in native_report.manifests(out, answer)}, {s for s, _ in expected})
 
     def test_the_compiled_mode_decides_nothing(self):
         rows, (code, _, err) = self.runs["compiled"]
@@ -825,7 +826,7 @@ class Refinement(unittest.TestCase):
             solver.refute.return_value = dict(status="candidate", inputs={},
                                               ends={s: region_program.stop("returns") for s in ("old", "new")})
             gisel.diff(args)
-            rows = json.loads((root / "out/report.json").read_text())["functions"]
+            rows = native_report.functions(root / "out")
             self.assertEqual({n: r["status"] for n, r in rows.items()},
                              dict(proved="PROVED", refuted="REFUTED", blocks="PROVED", phi="UNSUPPORTED"))
             self.assertEqual(region_replay.strict(root / "out")["status"], "ACCEPTED")
@@ -838,7 +839,7 @@ class Refinement(unittest.TestCase):
         """A claim without a local certificate uses the library too, so replay checks the library for it."""
         rows, (_, answer, _) = self.runs["default"]
         self.assertEqual(answer["libraryChecks"], 1)
-        table = {x["evidence"].split("/")[-1].split("-", 1)[1]: x for x in answer["manifests"] if "regions" in x}
+        table = {x["name"]: x for x in answer["manifests"] if "regions" in x}
 
         def names(status, certified):
             return sorted(n for n, x in table.items() if rows[n]["status"] == status
@@ -902,7 +903,7 @@ class Refinement(unittest.TestCase):
         """The contract gives the type of each input of the entry state, and an input outside it is rejected."""
         for mode in ("default", "total"):
             rows, (_, answer, _) = self.runs[mode]
-            replayed = {x["evidence"].split("/")[-1].split("-", 1)[1]: x for x in answer["manifests"]}
+            replayed = {x["name"]: x for x in answer["manifests"]}
             for name in ("kept_refuted", "kept_undefined", "kept_diverges"):
                 with self.subTest(name, mode=mode):
                     self.assertEqual(rows[name]["status"], "REFUTED", rows[name]["function"])

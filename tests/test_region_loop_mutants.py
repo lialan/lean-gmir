@@ -9,6 +9,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
+import native_report
 import region_fixtures as fx
 import region_program
 import region_replay
@@ -266,7 +267,7 @@ class LoopMutants(unittest.TestCase):
             done = gmir("diff", PAIR / "before.mir", root / (name + ".mir"), "--forward", *MODES[mode], "--output", out)
             if done.returncode:
                 return job, (done, None, None, None)
-            row = json.loads((out / "report.json").read_bytes())["functions"][NAME]
+            row = native_report.functions(out)[NAME]
             evidence, = out.glob("evidence/*")
             try:
                 answer, = region_replay.strict(evidence)["manifests"]

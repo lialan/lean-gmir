@@ -190,9 +190,9 @@ class Production(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             rows, replay = test_choice_production.run_texts(Path(tmp) / "store", texts)
         self.assertCountEqual(rows, names)
-        self.assertCountEqual((Path(x["evidence"]).name.split("-", 1)[1] for x in replay), names)
+        self.assertCountEqual((x["name"] for x in replay), names)
         for answer in replay:
-            name = Path(answer["evidence"]).name.split("-", 1)[1]
+            name = answer["name"]
             with self.subTest(name):
                 self.assertEqual((rows[name]["scope"], rows[name]["status"]), ("Function", PROVED))
                 self.assertEqual((answer["status"], answer["function"]["status"]), ("ACCEPTED", PROVED))
@@ -213,7 +213,7 @@ class Production(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp) / "functions"
             rows, replay = test_choice_production.run_texts(root, texts)
-            answers = {Path(x["evidence"]).name.split("-", 1)[1]: x for x in replay}
+            answers = {x["name"]: x for x in replay}
             self.assertCountEqual(answers, pairs)
             self.assertEqual(len(replay), len(pairs))
             self.assertCountEqual(rows, pairs)

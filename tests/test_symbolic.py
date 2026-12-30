@@ -10,6 +10,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+import native_report
 import region_fixtures as fx
 import frozen
 import mir
@@ -338,8 +339,8 @@ bb.2:
                 path.write_text(fx.module({"f": body}))
             out = Path(tmp) / "out"
             run = gmir("diff", *paths, "--forward", "--output", out)
-            self.assertEqual(run.returncode, 0, run.stderr)
-            row = json.loads((out / "report.json").read_bytes())["functions"]["f"]
+            native_report.completed(run)
+            row = native_report.functions(out)["f"]
             self.assertEqual((row["status"], row["scope"]), ("REFUTED", "Function"), row)
             self.assertEqual(row["function"]["inputs"], {})
             replay = strict(out)

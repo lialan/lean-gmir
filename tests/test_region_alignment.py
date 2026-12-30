@@ -11,6 +11,7 @@ import tempfile
 import unittest
 
 import command_time
+import native_report
 import region_fixtures as fx
 import families
 import region_graph
@@ -360,7 +361,7 @@ class Compiler(unittest.TestCase):
                 out = Path(root) / "out"
                 short = gmir("diff", base / "before.mir", base / "after.mir", "--forward",
                              "--diff-only", "--output", out)
-                self.assertEqual(short.returncode, 0, short.stderr)
+                native_report.completed(short)
                 reference = json.loads((out / "binding-0.json").read_bytes())["regions"][0]["dag"]
         else:
             small = extract([fx.saved("chain-n10")[k] for k in ("before", "after")])[1]["regions"][0]["statementKey"]
@@ -378,7 +379,7 @@ class Compiler(unittest.TestCase):
                         self.assertEqual(hashlib.sha256((tmp / k).read_bytes()).hexdigest(),
                                          identity["generated"][f"chain-n{n}"][k], k)
                 run = gmir("diff", tmp / "before.mir", tmp / "after.mir", "--forward", "--output", tmp / "out")
-                self.assertEqual(run.returncode, 0, run.stderr)
+                native_report.completed(run)
                 report = json.loads((tmp / "out/report.json").read_text())
                 if native:
                     self.assertEqual(report["engine"], "llvm-cpp")
@@ -458,7 +459,7 @@ class FixedMachine(unittest.TestCase):
                     out = folder / mode / "out"
                     usage = self.run_gmir([fx.ROOT / ".lake/build/bin/gmir", "diff", folder / "before.mir",
                                            folder / "after.mir", "--forward", "--output", out], env)
-                    row = json.loads((out / "report.json").read_text())["functions"]["long_chain"]
+                    row = native_report.functions(out)["long_chain"]
                     function = row["function"] or {}
                     rows.append(dict(instructions=row["beforeInstructions"], mode=mode, status=row["status"],
                                      reason=row.get("reason"), leanMs=function.get("leanMs"),

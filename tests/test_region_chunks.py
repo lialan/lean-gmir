@@ -13,6 +13,7 @@ import tempfile
 import unittest
 from unittest import mock
 
+import native_report
 import region_fixtures as fx
 import region_chunks
 import region_program
@@ -74,7 +75,7 @@ class ChunkRun(unittest.TestCase):
                    **({"GMIR_CACHE": str(proofs)} if proofs else {}))
         run = gmir("diff", work / "before.mir", work / "after.mir", "--forward", *flags, "--output", work / "out",
                    env=env)
-        self.assertEqual(run.returncode, 0, run.stderr)
+        native_report.completed(run)
         evidence, = (work / "out").glob("evidence/*")
         doc = json.loads((work / "out/report.json").read_bytes())
         if report is not None:

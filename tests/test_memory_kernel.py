@@ -18,6 +18,7 @@ import unittest
 from unittest.mock import patch
 
 # This import gives the path of the product modules.
+import native_report
 import region_fixtures as fx
 import region_graph
 import region_memory
@@ -84,7 +85,7 @@ class Kernel(unittest.TestCase):
         code, answer, err = replay(out)
         if code:
             raise AssertionError(err)
-        return {x["evidence"].split("/")[-1].split("-", 1)[1]: x for x in answer["manifests"]}
+        return {x["name"]: x for x in native_report.manifests(out, answer)}
 
     def test_the_provenance_is_complete(self):
         doc = json.loads((FIXTURE / "provenance.json").read_text())

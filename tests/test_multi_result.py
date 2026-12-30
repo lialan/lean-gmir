@@ -8,6 +8,7 @@ import tempfile
 import unittest
 
 import legal_pairs
+import native_report
 import region_fixtures as fx
 from mir import Invalid
 from region_core.canon import loads
@@ -359,16 +360,15 @@ class Functions(legal_pairs.Verified, unittest.TestCase):
                 (here / (which + ".mir")).write_text(cls.MODULE({n: p[side] for n, p in list(pairs.items())[k::SHARDS]}))
             run = gmir("diff", here / "before.mir", here / "after.mir", "--forward", "--output", here / "out",
                        env=environment({}))
-            if run.returncode:
-                raise AssertionError(run.stdout + run.stderr)
+            native_report.completed(run)
             code, answer, err = replay(here / "out")
             if code:
                 raise AssertionError(err)
-            return json.loads((here / "out/report.json").read_bytes())["functions"], answer["manifests"]
+            return native_report.functions(here / "out"), native_report.manifests(here / "out", answer)
         parts = each(shard, range(SHARDS))
         cls.enterClassContext(slot())  # The tests of this class are one more job.
         cls.rows = {n: row for rows, _ in parts for n, row in rows.items()}
-        cls.replays = {x["evidence"].split("/")[-1].split("-", 1)[1]: x for _, found in parts for x in found}
+        cls.replays = {x["name"]: x for _, found in parts for x in found}
 
     def evidence(self, name):
         path, = self.root.glob(f"*/out/evidence/*-{name}")

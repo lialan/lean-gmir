@@ -5,6 +5,7 @@ import shutil
 import tempfile
 import unittest
 
+import native_report
 import region_fixtures as fx
 import join_cases
 import legal_mir
@@ -167,16 +168,15 @@ class Production(unittest.TestCase):
             path.write_text(text)
         env = environment({"GMIR_CACHE": str(cls.root / "proofs"), "GMIR_COMPOSERS": "4"})
         run = gmir("diff", *paths, "--forward", *options, "--output", out, env=env)
-        if run.returncode:
-            raise AssertionError(run.stdout + run.stderr)
+        native_report.completed(run)
         return read(out, "report.json")
 
     def test_strict_claims(self):
         code, checked, err = replay(self.out)
         self.assertEqual(code, 0, err)
         self.assertEqual(checked["status"], "ACCEPTED")
-        answers = {Path(x["evidence"]).name.split("-", 1)[1]: x for x in checked["manifests"]}
-        self.assertEqual(len(checked["manifests"]), len(self.pairs))
+        answers = {x["name"]: x for x in native_report.manifests(self.out, checked)}
+        self.assertEqual(len(native_report.manifests(self.out, checked)), len(self.pairs))
         self.assertEqual(answers.keys(), self.pairs.keys())
         rows = self.report["functions"]
         self.assertEqual(rows.keys(), self.pairs.keys())

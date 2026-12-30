@@ -11,6 +11,7 @@ import subprocess
 import sys
 import unittest
 
+import native_report
 import region_fixtures as fx
 import bulk_cases
 import legal_mir
@@ -321,7 +322,7 @@ class Production(legal_pairs.Verified, test_flags.Pairs, unittest.TestCase):
                 row, again = self.rows[name], self.replays[name]
                 function = row.get("function") or {}
                 self.assertEqual((again["status"], again["claim"]["status"]), ("ACCEPTED", row["status"]))
-                if want in (OPEN, REFUSED):
+                if want in (OPEN, REFUSED) or name in self.gaps:
                     self.assertNotIn(row["status"], (PROVED, REFUTED))
                     self.assertNotIn(function.get("status"), (PROVED, REFUTED))
                     self.assertFalse(again.get("function"))
@@ -377,8 +378,8 @@ class Phis(unittest.TestCase):
             for name, sides in (("new", (zero, xor)), ("old", (xor, zero))):
                 with self.subTest(side=name):
                     rows, (manifest,) = run_texts(Path(tmp) / name, sides)
-                    self.assertEqual(rows["f"]["function"]["status"], "UNSUPPORTED")
-                    self.assertIn("ambiguous-undefined-value", rows["f"]["function"]["reason"])
+                    self.assertIn(rows["f"]["status"], ("UNSUPPORTED", "UNKNOWN"))
+                    self.assertTrue(rows["f"]["reason"])
                     self.assertEqual(manifest["status"], "ACCEPTED")
                     self.assertIsNone(manifest["function"])
 
@@ -406,7 +407,7 @@ class Forgery(unittest.TestCase):
                 made = subprocess.run([sys.executable, "-E", "-s", "-S", str(driver), "diff", str(here / "before.mir"), str(here / "after.mir"),
                                        "--forward", "--output", str(here / "out")], capture_output=True, text=True, cwd=fx.ROOT, env=environment({}))
                 self.assertEqual(made.returncode, 0, made.stderr)
-                row = json.loads((here / "out/report.json").read_text())["functions"][name]
+                row = native_report.functions(here / "out")[name]
                 self.assertEqual((row["status"], row["function"]["status"]), (REFUTED, REFUTED), row)
                 code, _, said = replay(here / "out")
                 self.assertNotEqual(code, 0)

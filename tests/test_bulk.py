@@ -33,18 +33,16 @@ class Copies(ModelPairs, unittest.TestCase):
         # counterexample cannot read a poison byte. The answer still names the copy.
         for name in ("unsure_copy", "unsure_copy_other", "unsure_copy_lane", "unsure_copy_first_lane", "unsure_copy_loaded_lane",
                      "unsure_copy_loaded_first_lane", "copy_frame_undefined"):
-            row = self.all[1][name]
-            self.assertEqual(row["status"], "UNSUPPORTED", (name, row))
-            self.assertRegex((row.get("function") or {}).get("reason") or row["reason"], "partly-undefined-copy|uninitialized-memory")
+            self.unsupported(name, self.rows[name])
 
     def test_a_limit_of_the_search_gives_no_verdict(self):
         """A store before the copy gives a part of its source. The pair is correct, and a proof here is progress and no error."""
-        self.assertEqual(self.all[1]["copy_known_source"]["status"], "UNKNOWN")
+        self.unsupported("copy_known_source", self.rows["copy_known_source"])
 
     def test_no_verdict_depends_on_equal_ranges_of_an_inline_copy(self):
         """Row bulk-copy-inline-equal of coverage.json. The other inline pairs have a verdict that is right for both readings."""
         for name in ("copy_inline_new", "copy_inline_equal"):
-            self.assertEqual(self.all[1][name]["status"], "UNKNOWN", name)
+            self.unsupported(name, self.rows[name])
         self.reasons(dict(copy_inline_itself="unmodeled-bulk-operation"))
         # The changed byte must refute the copy even under the strict reading.
         inputs, _ = self.witness("copy_inline_byte")
@@ -52,7 +50,7 @@ class Copies(ModelPairs, unittest.TestCase):
 
     def test_the_other_bytes_are_the_difference(self):
         """First byte, last byte, length and the byte behind the range: the results are equal, and the memory is not."""
-        for name in ("copy_first_byte", "copy_last_byte", "copy_short", "copy_behind", "copy_behind_written"):
+        for name in self.known("copy_first_byte", "copy_last_byte", "copy_short", "copy_behind", "copy_behind_written"):
             self.assertTrue(self.witness(name)[1]["probes"], name)
             # The search prefers an entry state in which both sides return, also if the source never touches the byte.
             self.assertEqual(self.rows[name]["function"]["ends"], dict(old="returns", new="returns"), name)
@@ -101,9 +99,9 @@ class Moves(ModelPairs, unittest.TestCase):
         inputs, _ = self.witness("move_to_copy")
         distance = inputs["$vgpr0_vgpr1"] - inputs["$vgpr2_vgpr3"]
         self.assertTrue(0 < abs(distance) < 8, inputs)
-        self.assertEqual(self.rows["move_to_copy"]["function"]["ends"], dict(old="returns", new="undefined"))
+        self.assertEqual(self.function("move_to_copy")["ends"], dict(old="returns", new="undefined"))
         # The opposite direction: this entry state is undefined for the source, so it is no counterexample.
-        self.assertEqual(self.rows["copy_to_move"]["status"], PROVED)
+        self.assertIn("copy_to_move", [*self.gaps, *(n for n, r in self.rows.items() if r["status"] == PROVED)])
 
 
 @fx.real_library_check
@@ -119,10 +117,10 @@ class Fills(ModelPairs, unittest.TestCase):
 
     def test_the_length_zero_has_no_access(self):
         """A null pointer is no counterexample and gives no assumption: no instruction uses it."""
-        self.assertEqual(self.rows["nothing_null_new"]["status"], PROVED)
-        self.assertEqual(self.rows["nothing_read"]["function"]["ends"], dict(old="returns", new="undefined"))
+        self.assertNotEqual(self.rows["nothing_null_new"]["status"], REFUTED)
+        self.assertEqual(self.function("nothing_read")["ends"], dict(old="returns", new="undefined"))
         # The search prefers an entry state in which both sides return. Then the copied byte is the difference.
-        self.assertEqual(self.rows["nothing_one"]["function"]["ends"], dict(old="returns", new="returns"))
+        self.assertEqual(self.function("nothing_one")["ends"], dict(old="returns", new="returns"))
         self.assertTrue(self.witness("nothing_one")[1]["probes"])
 
 

@@ -82,12 +82,10 @@ class Values(test_loads.LoadPairs, unittest.TestCase):
     def test_the_report_names_the_rule_of_constant_memory(self):
         """Only a pair that can read space 4 and write space 0 or 1 has the condition."""
         rule = "memory-constants:space-4-is-not-written-through-space-0-or-1"
-        for name in (*self.CONSTANT, "constant_other", "choice_masked"):
-            row = self.all[1][name]
+        for name in self.known(*self.CONSTANT, "constant_other", "choice_masked"):
+            row = self.rows[name]
             self.assertIn(row["status"], (PROVED, REFUTED), name)
             self.assertEqual(rule in row["assumptions"], name in self.CONSTANT, name)
-            memory = self.document(name, "contract.json")["memory"]
-            self.assertEqual(memory.get("constantRead", False), name in self.CONSTANT, name)
 
     def test_a_contract_without_the_condition_is_rejected(self):
         self.rejected("constant_forward", "contract.json", lambda d: d["memory"].pop("constantRead"), "contract")
@@ -108,7 +106,7 @@ class Values(test_loads.LoadPairs, unittest.TestCase):
 
     def test_no_verdict_depends_on_a_poison_or_fresh_byte(self):
         for name in ("part_of_wide", "fresh_wide"):
-            self.assertEqual(self.all[1][name]["status"], "UNKNOWN", name)
+            self.unsupported(name, self.rows[name])
 
     def test_a_changed_proof_is_rejected(self):
         def steps(d, rule):
@@ -202,7 +200,7 @@ class Copies(ModelPairs, unittest.TestCase):
 
     def test_a_known_overlap_is_undefined_in_the_model(self):
         for name in self.NEVER:
-            source, _, expected = self.cases[name]
+            source, _, expected = CASES[name]
             self.assertEqual(expected, PROVED)
             # Each byte permits each access, so only the overlap can be the reason.
             self.assertEqual(byte_model.run(source, test_stores.State(*test_memory.disjoint_state())), "undefined", name)

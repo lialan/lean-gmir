@@ -66,7 +66,7 @@ class Joined(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             rows, replay = run_legal(Path(tmp) / "pairs", float_pairs.snapshots(cases), group)
         self.assertEqual(rows.keys(), cases.keys())
-        again = {x["evidence"].split("/")[-1].split("-", 1)[1]: x["claim"]["status"] for x in replay}
+        again = {x["name"]: x["claim"]["status"] for x in replay}
         self.assertEqual(again.keys(), cases.keys())
         for n, case in cases.items():
             with self.subTest(n):
@@ -122,7 +122,7 @@ class Joined(unittest.TestCase):
         self.assertEqual(rows.keys(), cases.keys())
         self.assertEqual(len(replay), len(cases))
         for m in replay:
-            name = Path(m["evidence"]).name.split("-", 1)[1]
+            name = m["name"]
             self.assertEqual(rows[name]["status"], m["claim"]["status"])
             self.assertIn(rows[name]["status"], ("PROVED", "UNSUPPORTED", "UNKNOWN"))
 
@@ -245,7 +245,7 @@ class Joined(unittest.TestCase):
                  for name, (flags, op, code) in REWRITES.items()}
         with tempfile.TemporaryDirectory() as tmp:
             rows, replay = run_legal(Path(tmp) / "pairs", float_pairs.snapshots(cases))
-        again = {x["evidence"].split("/")[-1].split("-", 1)[1]: x for x in replay}
+        again = {x["name"]: x for x in replay}
         self.assertEqual(rows.keys(), cases.keys())
         self.assertEqual(again.keys(), cases.keys())
         for name, (_, op, _) in REWRITES.items():

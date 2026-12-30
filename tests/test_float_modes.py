@@ -415,7 +415,7 @@ class Production(unittest.TestCase):
         parts = each(lambda k: run_legal(cls.root / str(k), texts(list(CASES)[k::SHARDS]), cls.__module__), range(SHARDS))
         cls.enterClassContext(slot())
         cls.rows = {n: r for rows, _ in parts for n, r in rows.items()}
-        cls.replays = {x["evidence"].split("/")[-1].split("-", 1)[1]: x for _, found in parts for x in found}
+        cls.replays = {x["name"]: x for _, found in parts for x in found}
 
     def evidence(self, name):
         path, = self.root.glob(f"[0-9]/out/evidence/*-{name}")
@@ -539,7 +539,7 @@ class RealCanonicalize(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             with slot():
                 rows, manifests = run_legal(Path(tmp) / "0", texts)
-            replays = {x["evidence"].split("/")[-1].split("-", 1)[1]: x for x in manifests}
+            replays = {x["name"]: x for x in manifests}
         self.assertEqual((set(rows), set(replays)), (set(self.PAIRS),) * 2)
         for name, (_, _, want) in self.PAIRS.items():
             row, again = rows[name], replays[name]
@@ -585,7 +585,7 @@ class Limits(unittest.TestCase):
         cls.pairs["same_mode"] = ((cls.ADDED, "preservesign"), (cls.ADDED, "preservesign"), None)
         with slot():
             cls.rows, manifests = run_legal(cls.root / "0", [moded({n: p[k] for n, p in cls.pairs.items()}) for k in (0, 1)])
-        cls.replays = {x["evidence"].split("/")[-1].split("-", 1)[1]: x for x in manifests}
+        cls.replays = {x["name"]: x for x in manifests}
 
     def refused(self, *names):
         for name in names:

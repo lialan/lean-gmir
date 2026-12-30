@@ -8,6 +8,7 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]/"integration"))
 import gisel
 import ir
+import native_report
 from mir import read_rewrite
 
 IR = """define <vscale x 2 x ptr> @addresses(<vscale x 2 x ptr> %p) {
@@ -92,7 +93,7 @@ class Translation(unittest.TestCase):
                 result = subprocess.check_output([gisel.BIN, "validate", source, dump,
                                                   "--output", d/expected])
                 self.assertEqual(json.loads(result)["counts"], {expected: 1})
-                item = json.loads((d/expected/"report.json").read_text())["functions"]["addresses"]
+                item = native_report.functions(d/expected)["addresses"]
                 for key in ("forward", "reverse"):
                     self.assertEqual(item[key]["status"], expected)
                     self.assertEqual(item[key]["replay"], "ACCEPTED")

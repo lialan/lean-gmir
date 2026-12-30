@@ -20,6 +20,7 @@ import unittest
 from unittest import mock
 
 import form_probes
+import native_report
 import region_fixtures as fx
 from slots import held
 import verdicts
@@ -523,7 +524,7 @@ class Production(unittest.TestCase):
         done = subprocess.run([fx.ROOT / ".lake/build/bin/gmir", "diff", out / "before.mir", out / "after.mir", "--forward", "--output",
                                out / "out"], capture_output=True, text=True)
         self.assertTrue((out / "out/report.json").is_file(), done.stderr[-2000:])
-        rows = json.loads((out / "out/report.json").read_text())["functions"]
+        rows = native_report.functions(out / "out")
         self.assertEqual(rows.keys(), pairs.keys())
         return rows
 

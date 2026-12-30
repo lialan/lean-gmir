@@ -19,6 +19,7 @@ from unittest.mock import patch
 
 import field_cases
 import live_repo
+import native_report
 import object_cases
 import refinement_cases
 import region_fixtures as fx
@@ -227,14 +228,14 @@ class UnreadChoices(unittest.TestCase):
             path.write_text(text)
         out = root / "out"
         run = gmir("diff", *files, *options, "--output", out)
-        self.assertEqual(run.returncode, 0, run.stderr)
+        native_report.completed(run)
         return out
 
     def checked_directions(self, texts, expected, *options):
         """Check each function and its replay against the same two original programs."""
         out = self.run_diff(texts, *options)
         index = claims(out)
-        rows = json.loads((out / "report.json").read_bytes())["functions"]
+        rows = native_report.functions(out)
         replay = region_replay.strict(out)
         self.assertEqual(replayed(self, replay), Counter(w for pair in expected.values() for w in pair))
         checked = {Path(row["evidence"]): row for row in replay["manifests"]}

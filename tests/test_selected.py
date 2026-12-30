@@ -7,6 +7,7 @@ import subprocess
 import tempfile
 import unittest
 
+import native_report
 import region_fixtures as fx
 import proof
 import region_replay
@@ -47,10 +48,10 @@ class Production(unittest.TestCase):
             path.write_text(text)
             run = subprocess.run([fx.LLC, "-mcpu=gfx1250", "-run-pass=none", "-verify-machineinstrs",
                                   "-o", os.devnull, path], capture_output=True, text=True)
-            self.assertEqual(run.returncode, 0, run.stderr)
+            native_report.completed(run)
         out = self.root / name
         run = gmir("diff", *paths, "--semantic-profile", profile, "--output", out)
-        self.assertEqual(run.returncode, 0, run.stderr)
+        native_report.completed(run)
         report = read(out / "report.json")
         row, = report["functions"].values()
         self.assertTrue(report["forwardOnly"])
@@ -93,7 +94,7 @@ class Production(unittest.TestCase):
         for args in (("pass", before, "--llc", fx.LLC, "--run", command), ("offline", saved)):
             out = self.root / args[0]
             run = gmir(*args, "--output", out)
-            self.assertEqual(run.returncode, 0, run.stderr)
+            native_report.completed(run)
             manifest, = region_replay.strict(out)["manifests"]
             self.assertEqual(manifest["function"]["status"], "PROVED")
             self.assertEqual(manifest["semanticProfile"], "gmir-to-machine-v1")

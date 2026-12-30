@@ -7,6 +7,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+import native_report
 import region_fixtures as fx
 import families
 from mir import Unsupported
@@ -74,11 +75,11 @@ class ZeroPoison(unittest.TestCase):
             out = Path(tmp) / "out"
             run = gmir("offline", source, "--output", out, "--no-cache", "--kernel-only")
             self.assertEqual(run.returncode, 0, run.stderr)
-            rows = json.loads((out / "report.json").read_bytes())["functions"]
+            rows = native_report.functions(out)
             code, answer, error = replay(out)
             self.assertEqual(code, 0, error)
             self.assertEqual(answer["status"], "ACCEPTED")
-            checked = {Path(r["evidence"]).name.split("-", 1)[1]: r for r in answer["manifests"]}
+            checked = {r["name"]: r for r in native_report.manifests(out, answer)}
             self.assertEqual(len(checked), 16)
             for name, _, expected, reg in cases:
                 with self.subTest(name=name):

@@ -14,6 +14,7 @@ import subprocess
 import tempfile
 import unittest
 
+import native_report
 import region_fixtures as fx
 import fastmath_cases as fm
 import fastmath_model
@@ -450,7 +451,7 @@ class Production(Verdicts, unittest.TestCase):
 
     def test_no_wrong_verdict(self):
         """Each pair has its expected verdict, and each other pair has none."""
-        self.assertEqual(set(self.rows), set(CASES))
+        self.assertEqual(set(self.rows), set(CASES) - set(REJECTED))
         for want in (PROVED, REFUTED):
             self.decided(want, *(n for n, c in CASES.items() if c[3] == want))
         self.refused(*(n for n, c in CASES.items() if c[3] not in (PROVED, REFUTED)))
@@ -602,7 +603,7 @@ class Ranges(unittest.TestCase):
                     return run_legal(Path(tmp) / str(k), modules({n: self.CASES[n] for n in list(self.CASES)[k::4]}))
             found = each(job, range(4))
         rows = {n: row for part, _ in found for n, row in part.items()}
-        replays = {x["evidence"].split("/")[-1].split("-", 1)[1]: x for _, part in found for x in part}
+        replays = {x["name"]: x for _, part in found for x in part}
         self.assertEqual({n for n, c in self.CASES.items() if c[3] is None}, set(self.OPEN))
         self.assertEqual({CASES[n][3] for n in self.OPEN}, {PROVED})
         for name, (*_, want) in self.CASES.items():
@@ -660,7 +661,7 @@ class Combiner(unittest.TestCase):
                     return run_texts(Path(tmp) / str(k), [(old, new), (lost, new)][k])
             found = each(job, range(2))
         for (rows, manifests), want in zip(found, (PROVED, REFUTED), strict=True):
-            replays = {x["evidence"].split("/")[-1].split("-", 1)[1]: x for x in manifests}
+            replays = {x["name"]: x for x in manifests}
             for name in ("fuse_f32", "fuse_f16"):
                 with self.subTest(name, want=want):
                     row, again = rows[name], replays[name]
@@ -884,7 +885,7 @@ class Statements(unittest.TestCase):
             code, answer, err = replay(out)
         self.assertEqual(code, 0, err)
         # The evidence of a statement has its number.
-        again = dict(zip(self.TEXTS, sorted(answer["manifests"], key=lambda x: x["evidence"]), strict=True))
+        again = dict(zip(self.TEXTS, sorted(native_report.manifests(out, answer), key=lambda x: x["evidence"]), strict=True))
         for name, (_, want, reason) in self.TEXTS.items():
             with self.subTest(name):
                 claim = again[name]["claim"]["status"]
@@ -903,7 +904,7 @@ class Regressions(unittest.TestCase):
     def check_pairs(self, cases):
         with tempfile.TemporaryDirectory() as tmp, slot():
             rows, manifests = run_legal(Path(tmp) / "pairs", modules(cases))
-        replays = {x["evidence"].split("/")[-1].split("-", 1)[1]: x for x in manifests}
+        replays = {x["name"]: x for x in manifests}
         self.assertEqual((set(rows), set(replays)), (set(cases), set(cases)))
         for name, case in cases.items():
             with self.subTest(name):

@@ -13,6 +13,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+import native_report
 import region_fixtures as fx
 import gisel
 import region_compose
@@ -54,7 +55,7 @@ def run(root, name, pair):
                      output=out, command="diff", no_cache=True)
     gisel.diff(args)
     evidence, = out.glob("evidence/*")
-    return json.loads((out / "report.json").read_bytes())["functions"][name], evidence, out
+    return native_report.functions(out)[name], evidence, out
 
 
 def attempts(path):

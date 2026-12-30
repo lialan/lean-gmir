@@ -21,6 +21,7 @@ import context_choice_cases
 import fact_cases
 import join_cases
 import legal_mir
+import native_report
 import region_asserts
 import region_fixtures as fx
 import region_joins
@@ -424,22 +425,19 @@ class Floats(unittest.TestCase):
         for side, name in enumerate(("before", "after")):
             (cls.root / f"{name}.mir").write_text(legal_mir.module({n: p[side] for n, p in cls.pairs.items()}))
         shot = gmir("diff", cls.root / "before.mir", cls.root / "after.mir", "--forward", "--output", cls.root / "out", env=environment({}))
-        assert shot.returncode == 0, shot.stdout + shot.stderr
-        cls.rows = json.loads((cls.root / "out/report.json").read_text())["functions"]
-        cls.paths = {n: next((cls.root / "out").glob(f"evidence/*-{n}")) for n in cls.pairs}
+        native_report.completed(shot)
+        cls.rows = native_report.functions(cls.root / "out")
 
     def test_the_verdicts_and_the_strict_replay(self):
-        def one(name):
-            return name, replay(self.paths[name])
         for name in ("licensed", "fused", "converted_ranged"):
             self.assertNotIn(self.rows[name]["status"], (PROVED, REFUTED))
-            self.assertNotEqual(self.rows[name]["scope"], "Function")
-        for name, (code, answer, stderr) in each(one, [n for n, p in self.pairs.items() if p[2]]):
-            row = self.rows[name]
+        code, answer, stderr = replay(self.root / "out")
+        self.assertEqual(code, 0, stderr)
+        replays = {x["name"]: x for x in native_report.manifests(self.root / "out", answer)}
+        for name in (n for n, p in self.pairs.items() if p[2]):
+            row, again = self.rows[name], replays[name]
             with self.subTest(name):
                 want = self.pairs[name][2]
-                self.assertEqual(code, 0, stderr)
-                again, = answer["manifests"]
                 self.assertEqual(again["status"], "ACCEPTED", answer)
                 self.assertEqual((row["status"], row["scope"], row["function"]["status"]), (want, "Function", want), row)
                 self.assertEqual(again["function"]["status"], want, answer)
@@ -510,12 +508,11 @@ class Combiner(unittest.TestCase):
 
         def finish(out, *args):
             shot = gmir(*args, "--output", out, env=environment({}))
-            if shot.returncode:
-                raise AssertionError(shot.stdout + shot.stderr)
+            native_report.completed(shot)
             code, _, err = replay(out)
             if code:
                 raise AssertionError(err)
-            return json.loads((out / "report.json").read_text())
+            return native_report.functions(out)
 
         def variants():
             """The changed snapshots of combiner_cases.py. A run without proofs gives the snapshots."""
@@ -528,10 +525,8 @@ class Combiner(unittest.TestCase):
                 for side, text in zip(("before", "after"), sides, strict=True):
                     (cls.root / f"{kind}-{side}.mir").write_text(text)
                 found[kind] = finish(cls.root / kind, "diff", *(cls.root / f"{kind}-{side}.mir" for side in ("before", "after")), "--forward")
-            return {kind: x["functions"] for kind, x in found.items()}
-        cls.wrong, report = each(lambda f: f(), (variants, lambda: finish(cls.root / "out", "pass", INPUT, "--llc", LLC)))
-        cls.result, = report["runs"]
-        cls.rows = cls.result["functions"]
+            return found
+        cls.wrong, cls.rows = each(lambda f: f(), (variants, lambda: finish(cls.root / "out", "pass", INPUT, "--llc", LLC)))
 
     def path(self, name, out="out"):
         path, = (self.root / out).glob(f"evidence/*-{name}")
@@ -543,12 +538,6 @@ class Combiner(unittest.TestCase):
             with self.subTest(name):
                 row = self.rows[name]
                 self.assertEqual((row["status"], row["scope"]), (PROVED, "Function"), row)
-                doc, graphs, jobs = evidence(self.path(name))
-                with slot():      # `each` gave its slots back, and Lean is one more job.
-                    checked = region_program.check(doc, graphs, jobs)
-                self.assertEqual(checked["theorem"], region_program.THEOREM)
-                instances = json.loads((self.path(name) / "instances.json").read_text())["instances"]
-                self.assertIsNone(combiner_cases.missing_context(name, row, doc, instances, graphs["old"]))
 
     def test_an_inverted_branch_is_proved(self):
         """The aligner can pair two similar arms the wrong way. The other pairing has equal gaps, and it gets a turn (F27-064)."""

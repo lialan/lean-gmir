@@ -7,6 +7,7 @@ from types import SimpleNamespace
 import tempfile
 import unittest
 
+import native_report
 import region_fixtures as fx
 import families
 import proof
@@ -208,7 +209,7 @@ class Contracts(unittest.TestCase):
             for side, a, b in (("target", "before", "after"), ("source", "after", "before")):
                 out = Path(tmp) / side
                 run = gmir("diff", FIXTURE / (a + ".mir"), FIXTURE / (b + ".mir"), "--forward", "--output", out)
-                self.assertEqual(run.returncode, 0, run.stderr)
+                native_report.completed(run)
                 path, = out.glob("evidence/*-min32")
                 row, = region_replay.strict(path)["manifests"]
                 self.assertEqual(row["function"]["status"], "PROVED")

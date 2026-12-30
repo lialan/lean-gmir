@@ -15,6 +15,7 @@ from unittest.mock import patch
 
 import legal_pairs
 import memory_cases
+import native_report
 import region_fixtures as fx
 import region_memory
 import region_memory_search
@@ -116,8 +117,7 @@ def diff(root, name, sides):
     for path, text in zip(paths, sides, strict=True):
         path.write_text(text)
     run = gmir("diff", *paths, "--forward", "--output", root / name)
-    if run.returncode:
-        raise AssertionError(run.stdout + run.stderr)
+    native_report.completed(run)
     report = json.loads((root / name / "report.json").read_text())
     index = json.loads((root / name / "run.json").read_text())
     where = {x["function"]: root / name / x["path"] for x in index["manifests"]}

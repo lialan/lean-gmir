@@ -20,6 +20,7 @@ import indexed
 import legal_mir
 import mir
 import mixed_cases
+import native_report
 import region_asserts
 import region_choice
 import region_context
@@ -273,7 +274,7 @@ class Contexts(unittest.TestCase):
             (cls.root / f"{name}.mir").write_text(text)
         run = gmir("diff", cls.root / "before.mir", cls.root / "after.mir", "--forward", "--output", cls.root / "out", env=environment({}))
         assert not run.returncode, run.stdout + run.stderr
-        cls.row = json.loads((cls.root / "out/report.json").read_text())["functions"][cls.NAMES[0]]
+        cls.row = native_report.functions(cls.root / "out")[cls.NAMES[0]]
         cls.path, = (cls.root / "out/evidence").glob(f"*-{cls.NAMES[0]}")
 
     def test_the_report_counts_the_contextual_statement(self):

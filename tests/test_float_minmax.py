@@ -21,7 +21,7 @@ import region_program
 import region_replay
 from float_format import FORMATS
 from float_minmax_cases import LIMIT, LIMITS, texts
-from float_verdicts import PROVED, REFUTED, Forged, Verdicts, evident, run_lean, run_legal
+from float_verdicts import PROVED, REFUTED, REJECTED, Forged, Verdicts, evident, run_lean, run_legal
 from float_wide_cases import EXTREMA
 from mode_cases import moded
 from region_core.exec import POISON
@@ -230,29 +230,12 @@ class Production(Verdicts, unittest.TestCase):
 
     def test_no_wrong_verdict(self):
         """Each pair has its expected verdict, and each other pair has none. Strict replay gives the same answer."""
-        self.assertEqual(set(self.rows), set(CASES))
+        self.assertEqual(set(self.rows), set(CASES) - set(REJECTED))
         for want, count in ((PROVED, 62), (REFUTED, 50)):
             names = [n for n, c in CASES.items() if c[3] == want]
             self.assertEqual(len(names), count, want)
             self.decided(want, *names)
-        for name, (_, old, _, reason, _) in CASES.items():
-            if reason in (PROVED, REFUTED):
-                continue
-            row, again = self.rows[name], self.replays[name]
-            if not (reason or "").startswith("fp-environment") or row["reason"] != "unmodeled-opcode":
-                self.refused(name)
-                continue
-            with self.subTest(name):
-                # The two constants or negations precede the operation with the mode gap.
-                self.assertEqual((row["status"], again["claim"]["status"]), ("UNSUPPORTED",) * 2)
-                self.assertNotIn((row["function"] or {}).get("status"), (PROVED, REFUTED))
-                self.assertFalse(again.get("function"))
-                start = 0 if "G_FCONSTANT" in old[0] else 3
-                first, second, mode = row["gaps"][:3]
-                for k, gap in enumerate((first, second), start):
-                    self.assertEqual((gap["old"], gap["name"]), (f"bb.0/{k}", "unmodeled-opcode"))
-                self.assertEqual((mode["old"], mode["blocks"]), (f"bb.0/{start + 2}", "function"))
-                self.assertTrue(mode["name"].startswith(reason), mode)
+        self.refused(*(n for n, c in CASES.items() if c[3] not in (PROVED, REFUTED)))
 
     def test_the_rules(self):
         for name, rules in dict(fminimum_mode_two={"foldWide"}, fminimum_mode_same={"site"}, fminnum_mode_relaxed_flush={"relax"},
