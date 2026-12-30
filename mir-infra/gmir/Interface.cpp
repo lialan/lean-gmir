@@ -376,8 +376,10 @@ O bindRewriteFunctions(const Options &Opt, StringRef Text, bool Reverse) {
   auto Interface = parseInterface(Job, Form.Interface);
   if (auto Reason = Interface.getString("reason"))
     return O{{"reason", Reason->str()}};
-  require(field(Interface, "guard") == Form.Guard,
-          "the interface and the rewrite have different facts");
+  // The driver wrote the interface, so a difference is a defect of the driver
+  // and not a property of the file.
+  if (field(Interface, "guard") != Form.Guard)
+    return O{{"error", "the interface and the rewrite have different facts"}};
   O Failure;
   auto Request = request(Job);
   auto Captured = capture(Job, obj(Request), Failure);

@@ -125,7 +125,7 @@ legalizer patterns](#check-a-legalizer-rewrite).
 | `%x(i32) SignBits:25` or `signbits(%x, 25)` | At least 25 high bits equal the sign bit |
 | `%x IsKnownNeverZero:1` or `nonzero(%x)` | Any defined value is nonzero |
 | `%x SignBitKnown:0` | The sign bit is clear |
-| `%x(f32) FPClasses:(nan pinf pzero psub pnorm)` | NaN or a nonnegative IEEE value |
+| `%x(f32) FPClasses:(nan pinf pzero psub pnorm)` | NaN or a nonnegative IEEE value. The type must be `f16`, `f32` or `f64`. A class fact on `bf16`, `sN` or `iN` is refused, because the type does not name an IEEE format |
 | `srange(%x, -8, 7)`, `urange(%x, 4, 20)` | Inclusive signed or unsigned bounds, respectively |
 | `ranges(%x, 252, 9, 32, 40)` | Union of modular half-open intervals [252, 9) and [32, 40) |
 | `isPowerOf2(%x)` or `powerof2(%x)` | Exactly one set bit |
@@ -156,13 +156,19 @@ With `--equiv`, the second path tries only a direction without a verdict, and on
 | Field | Meaning |
 | --- | --- |
 | `path` | `"function"` if the second path gave the answer. The rewrite path adds no field. |
-| `functionReason` | The reason of the second path, if both paths have no verdict and the rewrite path rejects the file. |
+| `functionReason` | The reason of the second path, if both paths have no verdict and the rewrite path rejects the file. It is absent if the functions cannot state the file. |
 
 The second path supports, for example, `G_FADD` with typed values, a divisor from `inputs` and
-`G_FREEZE` with arithmetic. It does not try a file with a `target` line, a scalable type,
-`G_VSCALE`, `G_FCONSTANT` or a closed form (`policy`, `interleave`, `banks`), or a JSON statement. `gmir check` and
-`gmir eval` use only the rewrite path. Thus `gmir check` can answer `UNSUPPORTED` for a file that
-`gmir verify` decides.
+`G_FREEZE` with arithmetic. The functions cannot state a file with one of these features, so
+the second path does not try it:
+
+- a `target` line or an instruction `G_AMDGPU_*`
+- a scalable type, `G_VSCALE` or `G_FCONSTANT`
+- a closed form (`policy`, `interleave`, `banks`) or the header `fp32 ieee`
+- a JSON statement
+
+`gmir check` and `gmir eval` use only the rewrite path. Thus `gmir check` can answer
+`UNSUPPORTED` for a file that `gmir verify` decides.
 
 ### Guarded division and remainder
 

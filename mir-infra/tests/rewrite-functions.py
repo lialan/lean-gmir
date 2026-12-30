@@ -45,6 +45,9 @@ CASES = {
                     "%r:_(i8) = G_OR %a, %z\nret %s, %r\n", R),
     "choice-wide": ("inputs %x:_(f32), %w:_(i128)\n%s:_(f32) = G_FSQRT %x\nret %s, %w\n=>\n%s:_(f32) = G_FSQRT %x\n"
                     f"%r:_(i128) = G_AND %w, i128 {2**127 - 1}\nret %s, %r\n", R),
+    # The reverse direction has no claim, because the order of the steps on its new side is free.
+    "minimum": ("%r:_(f32) = G_VECREDUCE_FMINIMUM %x(<2 x f32>)\nret %r\n=>\n"
+                "%a:_(f32), %b:_(f32) = G_UNMERGE_VALUES %x\n%r:_(f32) = G_FMINIMUM %a, %b\nret %r\n", P),
     "divisor": (BYTES + "%q:_(i8) = G_UDIV %x, %y\n%r:_(i8) = G_ADD %q, i8 0\nret %r\n=>\n" + QUOTIENT, P),
     "divisor-signed": (BYTES + QUOTIENT + "=>\n%r:_(i8) = G_SDIV %x, %y\nret %r\n", R),
     "trap": (BYTES + "pre defined(%x) && defined(%y)\n" + TRAP, R),
@@ -76,7 +79,7 @@ OPEN = {
 }
 # Forward and reverse status of a run with --equiv.
 EQUIV = {"float": (P, P), "divisor": (P, P), "divisor-signed": (R, R), "trap-nonzero": (P, P), "known": (P, R),
-         "freeze": (P, N)}
+         "freeze": (P, N), "minimum": (P, N)}
 # The rewrite path decides these examples. The digest is the report of the driver before it had a second path.
 SAME = ("add-zero", "weak", "drop-nuw")
 REPORT = "d54066b7823166ab58f3653b5824f95711daa0ab57392a585e0f286db45ed4b1"
@@ -93,7 +96,7 @@ def path(name):
 
 
 def decided(row, status, name):
-    names = {"choice-trap": ["%x", "%a", "%b"], "choice-wide": ["%x", "%w"]}.get(name, ["%x", "%y"])
+    names = {"choice-trap": ["%x", "%a", "%b"], "choice-wide": ["%x", "%w"], "minimum": ["%x"]}.get(name, ["%x", "%y"])
     assert (row["status"], row["path"], row["scope"]) == (status, "function", "Rewrite"), (name, row)
     assert row["assumptions"]["inputs"] == names and row["replay"] == "ACCEPTED", (name, row)
     assert ("witness" in row, "counterexample" in row) == (status == R,) * 2, (name, row)
@@ -117,12 +120,14 @@ if __name__ == "__main__" and sys.argv[1] == "prove":
         status = {"order": I, "exponent": N}.get(name, U)
         assert (row["status"], row["reason"], row.get("functionReason")) == (status, reason, other), (name, row)
         assert "path" not in row, (name, row)
-    report = run("verify", *map(path, EQUIV), "--equiv", "--output", "functions-equiv", code=0)
+    report = run("verify", *map(path, EQUIV), "--equiv", "--explain", "--output", "functions-equiv", code=0)
     for (name, sides), row in zip(EQUIV.items(), report["results"], strict=True):
         assert row["status"] == (R if R in sides else N if N in sides else P), (name, row)
         for side, status in zip(("forward", "reverse"), sides, strict=True):
             if status == N:
                 assert (row[side]["status"], row[side]["path"]) == (N, "function"), (name, row)
+                # The binding has no claim, so the trace is empty. Replay writes the same field.
+                assert row[side]["explain"] == [], (name, row)
             else:
                 decided(row[side], status, name)
     files = [Path(f"same-{name}.mir") for name in SAME]

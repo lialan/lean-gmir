@@ -5,8 +5,9 @@
 
 The default is each examples/*.mir. The first columns are the file, the status of the rewrite path and the status of
 the function path. The last column is "equal", "gain" (only the function path has a verdict), "loss" (only the
-rewrite path has a verdict), "open" (no path has a verdict), "outside" (the functions cannot state the file) or
-"CONFLICT". The exit status is 1 for a conflict, because one of two opposite verdicts is wrong."""
+rewrite path has a verdict), "open" (no path has a verdict), "outside" (the functions cannot state the file),
+"ERROR" (the driver has a defect) or "CONFLICT". The exit status is 1 for the last two. One of two opposite verdicts is
+wrong, and the driver gives such a row the status TOOL_ERROR."""
 from collections import Counter
 import json
 import os
@@ -20,6 +21,8 @@ VERDICTS = ("PROVED", "REFUTED")
 
 
 def compare(old, new):
+    if "TOOL_ERROR" in (old["status"], new["status"]):
+        return "ERROR"
     if new.get("declined"):
         return "outside"
     before, after = old["status"], new["status"]
@@ -48,13 +51,14 @@ def main(arguments):
         for side in ("forward.", "reverse.") if equiv and "forward.status" in old else ("",):
             # A file that the rewrite path rejects has one status for both directions.
             left = {"status": old.get(side + "status", old["status"])}
-            right = {"status": new.get(side + "status", new["status"]), "declined": new.get("declined")}
+            right = {"status": new.get(side + "status", new["status"]),
+                     "declined": new.get(side + "declined", new.get("declined"))}
             result = compare(left, right)
             counts[result] += 1
-            why = new.get(side + "reason", "") if result in ("loss", "open", "outside") else ""
+            why = new.get(side + "reason", "") if result in ("loss", "open", "outside", "ERROR") else ""
             print(name + (f" {side[:-1]}" if side else ""), left["status"], right["status"], result, why, sep="\t")
     print(*(f"{name}: {count}" for name, count in sorted(counts.items())), sep=", ")
-    return int(counts["CONFLICT"] > 0)
+    return int(counts["CONFLICT"] + counts["ERROR"] > 0)
 
 
 if __name__ == "__main__":

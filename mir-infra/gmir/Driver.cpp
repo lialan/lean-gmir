@@ -7,7 +7,9 @@
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/Support/FileSystem.h"
 #include "llvm/Support/MemoryBuffer.h"
+#include <csignal>
 #include <cstdlib>
+#include <cstring>
 namespace mir {
 
 // Format the checked assignment for gmir eval. A bare hex value carries
@@ -117,7 +119,31 @@ O checkRewrite(const Options &Opt, const fs::path &Source, O *Checked) {
 
 // Bind one direction of a rewrite on the function path in a separate process,
 // for the same reason. The result has a binding, a reason of the function path,
-// or "declined": the two functions cannot state the file.
+// "declined": the two functions cannot state the file, or "error": the driver
+// has a defect.
+constexpr int DriverDefect = 4;
+constexpr StringLiteral PathTool = "gmir-native";
+static std::string pathFailure(int Code, StringRef Error) {
+  if (Code == -1)
+    return ("subprocess failed: " + PathTool + " did not start").str();
+  if (Code < 0)
+    return describeCrash(PathTool, Code, Error);
+  return ("subprocess failed: " + PathTool + " exit status " + Twine(Code))
+      .str();
+}
+// The texts of pathFailure. A process can stop in one run and not in the next.
+static bool isPathFailure(StringRef Reason) {
+  if (Reason == pathFailure(-1, "") ||
+      Reason == pathFailure(-2, "Child timed out"))
+    return true;
+  for (int Signal = 1; Signal < NSIG; ++Signal)
+    if (const char *Name = strsignal(Signal))
+      if (Reason == pathFailure(-2, Name))
+        return true;
+  int Code;
+  return !Reason.rsplit(' ').second.getAsInteger(10, Code) && Code > 0 &&
+         Reason == pathFailure(Code, "");
+}
 static O bindFunctionPath(const Options &Opt, StringRef Text, bool Reverse) {
   auto Source = Opt.tmp / "functions.mir";
   auto Output = Opt.tmp / "functions.json";
@@ -140,9 +166,11 @@ static O bindFunctionPath(const Options &Opt, StringRef Text, bool Reverse) {
       Reason += ": " + StringRef(Messages).rtrim().rsplit('\n').second.str();
     return O{{"declined", Reason}};
   }
-  if (Code)
-    return O{{"reason", "the function path failed"}};
-  return obj(parse(readFile(Output.native()), true, 264));
+  if (Code && Code != DriverDefect)
+    return O{{"reason", pathFailure(Code, Error)}};
+  auto Reply = obj(parse(readFile(Output.native()), true, 264));
+  require(!Code || Reply.getString("error"), "missing cause of a defect");
+  return Reply;
 }
 
 namespace {
@@ -1072,6 +1100,15 @@ struct Session {
           {"direction", Reverse ? "old_refines_new" : "new_refines_old"},
           {"status", "UNKNOWN"},
           {"failures", A{}}};
+    if (auto Defect = Form.getString("error"))
+      return O{{"scope", "Rewrite"},
+               {"path", "function"},
+               {"direction", field(Row, "direction")},
+               {"status", "TOOL_ERROR"},
+               {"reason", Defect->str()}};
+    // An open direction has a trace also if it has no claim.
+    if (Explain)
+      Row["explain"] = A{};
     if (Form.get("guard"))
       Row["assumptions"] =
           O{{"inputs", field(Form, "inputs")},
@@ -1198,8 +1235,8 @@ struct Session {
       }
       audit();
       require(identity == model(opt), "model changed during rewrite");
-      Row.erase("reason");
-      Row.erase("failures");
+      for (StringRef Key : {"reason", "failures", "explain"})
+        Row.erase(Key);
       Row["status"] = Negative ? "REFUTED" : "PROVED";
       if (Negative) {
         if (FP)
@@ -1254,7 +1291,7 @@ struct Session {
         return;
       V Found(nullptr);
       auto Other = functionDirection(Text, Reverse, nullptr, Found, Explain);
-      if (!isVerdict(Other))
+      if (!isVerdict(Other) && str(Other, "status") != "TOOL_ERROR")
         return;
       Row = std::move(Other);
       Result = std::move(Found);
@@ -1300,13 +1337,19 @@ struct Session {
     bool Refuted = HasStatus("REFUTED");
     bool Unknown = !(isVerdict(object(Row, "forward")) &&
                      isVerdict(object(Row, "reverse")));
+    bool Defect = HasStatus("TOOL_ERROR");
+    if (Defect)
+      for (StringRef Name : {"forward", "reverse"})
+        if (str(object(Row, Name), "status") == "TOOL_ERROR")
+          Row["reason"] = str(object(Row, Name), "reason");
     const char *Status = Policy    ? "UNSUPPORTED"
+                         : Defect  ? "TOOL_ERROR"
                          : Refuted ? "REFUTED"
                          : Unknown ? "UNKNOWN"
                                    : "PROVED";
     Row["status"] = Status;
     Pair["status"] = Status;
-    if (Checked)
+    if (Checked && !Defect)
       Certificate = std::move(Pair);
     if (Replay) {
       require(Checked && Saved == Certificate,
@@ -1331,6 +1374,8 @@ struct Session {
   // Add the reason of the function path to a rejection of the rewrite path. A
   // file that the functions cannot state has no second reason.
   static O rejectRewrite(O Error, const O &Row, bool Explain = false) {
+    if (str(Row, "status") == "TOOL_ERROR")
+      return O{{"status", "TOOL_ERROR"}, {"reason", field(Row, "reason")}};
     const auto *Side = &Row;
     if (const auto *Forward = Row.getObject("forward"))
       Side = Forward;
@@ -1408,7 +1453,7 @@ struct Session {
       if (Equiv)
         for (StringRef Side : {"forward", "reverse"})
           if (const auto *Row2 = Row.getObject(Side))
-            for (StringRef Key : {"status", "reason"})
+            for (StringRef Key : {"status", "reason", "declined"})
               if (const auto *Value = Row2->get(Key))
                 Answer[(Side + "." + Key).str()] = *Value;
       Answers[Name] = std::move(Answer);
@@ -1421,7 +1466,21 @@ struct Session {
                    ? proveRewrite(Text, Equiv, false, Path, {}, Paths::Rewrite)
                    : O(Error);
     Record("rewrite", Row);
-    if (isVerdict(Function))
+    // Two opposite verdicts show a defect of one path. Do not select one.
+    std::string Defect;
+    for (StringRef Side : {"", "forward", "reverse"}) {
+      const auto *Old = Side.empty() ? &Row : Row.getObject(Side);
+      const auto *New = Side.empty() ? &Function : Function.getObject(Side);
+      if (Old && New && isVerdict(*Old) && isVerdict(*New) &&
+          str(*Old, "status") != str(*New, "status"))
+        Defect = ("the paths disagree: rewrite " + str(*Old, "status") +
+                  ", function " + str(*New, "status") +
+                  (Side.empty() ? "" : " for " + Side))
+                     .str();
+    }
+    if (!Defect.empty())
+      Row = O{{"status", "TOOL_ERROR"}, {"reason", Defect}};
+    else if (isVerdict(Function) || str(Function, "status") == "TOOL_ERROR")
       Row = std::move(Function);
     Row.erase("certificate");
     Row["paths"] = std::move(Answers);
@@ -1533,6 +1592,14 @@ struct Session {
     }
     if (Unknown) {
       Row["reason"] = searchReason(Trace, str(Row, "reason"));
+      auto Reason = Saved.getString("reason");
+      if (Row.getString("path") == "function" && Reason &&
+          isPathFailure(*Reason)) {
+        // The first run had no binding of this direction.
+        Row["reason"] = Reason->str();
+        for (StringRef Key : {"assumptions", "layout", "declined"})
+          Row.erase(Key);
+      }
       Row["failures"] = A(Trace);
     } else {
       Trace.push_back(
@@ -1547,6 +1614,10 @@ struct Session {
   static void restoreFunctionReason(O &Error, const O &Saved) {
     auto Known = Error.getString("functionReason");
     auto Reason = Saved.getString("functionReason");
+    if (Reason && isPathFailure(*Reason)) {
+      Error["functionReason"] = Reason->str();
+      return;
+    }
     if (!Known || !Reason ||
         (Known != "neither proof nor counterexample checked" &&
          !Known->starts_with("no proof for one order")) ||
@@ -1795,9 +1866,10 @@ struct Session {
         // The rewrite path reports an invalid input on stderr.
         if (str(Row, "status") == "INVALID_INPUT")
           bindRewrite(opt, Text);
-        if (str(Row, "status") == "UNSUPPORTED") {
+        bool Defect = str(Row, "status") == "TOOL_ERROR";
+        if (Defect || str(Row, "status") == "UNSUPPORTED") {
           outs() << V(std::move(Row)) << '\n';
-          return 3;
+          return Defect ? 2 : 3;
         }
       }
     }
@@ -2888,10 +2960,11 @@ int mainImpl(int argc, char **argv) {
   // The child of bindFunctionPath, see there.
   if (o.command == "check-functions") {
     require(argc == 4, "expected a rewrite and a direction");
-    outs() << V(bindRewriteFunctions(o, readFile(argv[2]),
-                                     StringRef(argv[3]) == "reverse"))
-           << '\n';
-    return 0;
+    auto Reply = bindRewriteFunctions(o, readFile(argv[2]),
+                                      StringRef(argv[3]) == "reverse");
+    bool Defect = Reply.get("error");
+    outs() << V(std::move(Reply)) << '\n';
+    return Defect ? DriverDefect : 0;
   }
   if (o.command == "analyze")
     return analyzeTracking(o, ArrayRef(argv + 2, argc - 2));
