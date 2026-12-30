@@ -1,116 +1,45 @@
 # lean-gmir reference
 
-Start with the [quick start](../README.md#quick-start). Run all commands from
-the repository root.
+This page describes the syntax and the output of each `gmir` command. Start
+with the [quick start](../README.md#quick-start). Run all commands from the
+repository root.
 
-- [Rewrite syntax](#standalone-mir-syntax), [scalar operations](#scalar-operations-and-limits),
-  [fixed vectors](#fixed-integer-vectors) and [scalable vectors](#scalable-integer-and-pointer-vectors)
-- [Legalizer rewrites](#check-a-legalizer-rewrite), [MIR dump analysis](#mir-dump-analysis),
-  [MIR snapshots](#compare-two-llvm-mir-snapshots)
-  and [live LLVM PRs](#live-llvm-prs) with a [PR reply template](#pr-reply-template)
-- [Instruction families](families.md): one page for each family is in [families/](families)
-- [Results and replay](#results-and-replay), [TableGen rewrites](#check-globalisel-tablegen-rewrites)
-- [Lean library](#run-the-library), [checked results](#checked-results),
-  [consumer checks](#reproduce-the-consumer-checks) and [compiler experiments](#reproduce-the-compiler-experiments)
+- [Supported inputs, verdicts and assumptions](supported.md)
+- [Status of each generic opcode](opcode-matrix.md)
+- [Rewrite files](#standalone-mir-syntax), [scalar operations](#scalar-operations-and-limits),
+  [fixed vectors](#fixed-integer-vectors), [scalable vectors](#scalable-integer-and-pointer-vectors)
+  and [legalizer rewrites](#check-a-legalizer-rewrite)
+- [Comparison of MIR files](#compare-two-llvm-mir-snapshots), [compiler
+  passes](#check-one-compiler-pass), [two compilers](#compare-a-single-mir-combiner-pass)
+  and [LLVM PRs](#live-llvm-prs) with a [PR reply template](#pr-reply-template)
+- [MIR dump analysis](#mir-dump-analysis), [results and replay](#results-and-replay)
+  and [TableGen rewrites](#check-globalisel-tablegen-rewrites)
+- [Instruction families](families.md)
+- [Research tools and historical results](#research-tools-and-historical-results)
 
 ## Scope
 
-Lean 4 proofs and executable checks for native GlobalISel generic machine IR
-(GMIR). The library imports as `GMIR`. The executable is `gmir`. Neither needs
-an MLIR translation or an LLVM installation.
+`gmir` checks rewrites of LLVM GlobalISel generic machine IR (GMIR). The
+executable starts a C++ driver that reads MIR with the LLVM libraries. The
+driver writes a Lean 4 statement for each comparison, and Lean checks the
+proof or the counterexample. The Lean library imports as `GMIR`.
 
-**Research only.** The checked catalog uses `pure-stable-scalar-v1`. A proof
-relates all ordered outputs under one input environment. Defined source values
-must be preserved. A poison source permits refinement. The standalone MIR reader
-expands supported instruction flags into explicit poison checks. The
-consumer catalog retains its separate restrictions on flags. The production allowlist in
-[policy.json](../integration/policy.json) is empty.
+The commands need the C++ backend, which links a pinned and patched LLVM. The
+[installation guide](install.md) builds it. The Lean library alone needs no LLVM.
 
-### Checked results
-
-The original [research index](../results/b155276/results.json) records the run with
-[these checker sources](https://github.com/lialan/lean-gmir/tree/b155276).
-The [operation ledger](../results/b155276/ledger.json) links 283 declarations
-to their source locations and the historical catalog and fold records. The
-[solver inventory](../results/b155276/clients.json) lists the exercised scope
-and unresolved work for each of 18 roles.
-
-| Population | Evidence | Outcome |
-| --- | --- | --- |
-| 128 ordinary rules | [Catalog](../results/b155276/inventory.json) | 557 selected clause, 38 unselected clause and 555 DNF mappings checked |
-| 21 joint rules | [Catalog](../results/b155276/inventory.json) | 42 mappings checked |
-| 177 candidate rules | [Candidate proofs](../results/b155276/candidate-proofs.json) | 49 registry matches and 269 reconstructed proofs |
-| 1,187 historical entries | [Archive replay](../results/b155276/archive-proofs.json) | 2,224 mappings proved and 142 unresolved |
-
-The populations overlap. The index lists all open historical mappings under
-`historical.replay.unresolved`. Its `artifacts` field gives the SHA-256
-of each run file. The saved JSON reports include build identities and
-proof inputs. To recheck correspondence to the consumer, regenerate
-the local files with the [consumer checks](#reproduce-the-consumer-checks).
-Only the standalone examples below use the portable CLI certificate format.
-
-The [ecfe343 checker](https://github.com/lialan/lean-gmir/tree/ecfe343)
-rechecked the [318 candidate mappings](../results/ecfe343/candidate-proofs.json)
-and the [2,366 historical mappings](../results/ecfe343/archive-proofs.json).
-It preserved all 2,224 earlier successes and proved 50 more. The remaining
-92 mappings are unresolved. This update covers those two populations only.
-The compiler measurements and full research index above remain at b155276.
-
-## Directed MIR comparisons
-
-```sh
-gmir diff before.mir after.mir --semantic-profile auto --forward --output result
-gmir diff generic.mir selected.mir --semantic-profile gmir-to-machine --forward --output lower
-gmir diff selected.mir renamed.mir --semantic-profile machine --output rename
-gmir replay --strict --evidence lower
-```
-
-`auto` resolves the two stage descriptions. Use `gmir-v1` to require GMIR
-on both sides. Selected comparisons are forward only. The selected importer
-supports the [gfx1250 Wave32 register add](phase210/machine.md) with a COPY
-boundary. Post-RA input, assembly, unsupported effects and incomplete mappings
-have no selected proof. A supported pair without a certificate stays `UNKNOWN`.
-A refutation requires a legal entry and a checked violation. Strict replay
-recovers the [comparison contract](phase210/profiles.md) from both captures.
-The report gives the profile, entry assumptions, observations, direction,
-claim scope and certificate binding. A v1 comparison needs fresh verification.
+[What lean-gmir supports](supported.md) states the exact meaning of each
+verdict, the trusted parts and the assumptions.
 
 ## Verify a rewrite
 
-Build once from this checkout. The standalone commands require the pinned Lean
-toolchain (including Lake and leanchecker) and Python 3.13's standard library.
-They run offline without the consumer, LLVM, a solver or an AI service.
-Keep the executable in its Lake build tree. After changing source, rebuild it.
-
-If the shell cannot find Lean or uses an older system Python, the
-following sets the search path for this shell with an existing default
-elan installation and a uv-managed Python 3.13. Skip this block if
-`lean`, `lake` and `python3` already resolve to the required tools.
+After the installation, set the search path and run some examples.
 
 ```sh
-py=$(uv python find --offline --managed-python 3.13)
-export PATH="$HOME/.elan/bin:$(dirname "$py"):$PATH"
-```
-
-Build and run the examples from the repository root.
-
-```sh
-lake build
 export PATH="$PWD/.lake/build/bin:$PATH"
 gmir verify examples/xor.mir
 gmir check examples/xor.mir
 gmir eval examples/xor.mir --inputs examples/inputs.json
 gmir prove examples/carry.mir
-gmir prove examples/fold.mir
-gmir prove examples/products.mir
-gmir prove examples/commute.mir
-gmir prove examples/reassociate.mir
-gmir prove examples/sign.mir
-gmir prove examples/convert.mir
-gmir prove examples/nan.mir
-gmir prove examples/divrem.mir
-gmir prove examples/amdgcn.mir
-gmir prove examples/mulhi.mir
 work=$(mktemp -d)
 gmir prove examples/xor.mir --certificate "$work/proof.gmir"
 gmir replay "$work/proof.gmir" --rewrite examples/xor.mir
@@ -118,15 +47,23 @@ gmir prove examples/weak.mir --certificate "$work/counterexample.gmir"
 gmir replay "$work/counterexample.gmir"
 gmir export-lean examples/xor.mir > "$work/Export.lean"
 lake env lean "$work/Export.lean"
-gmir prove examples/unknown.mir
 ```
 
-The first evaluation reports a true guard and the pair `["11","11"]`.
-For the weaker guard, setting both inputs to one with all bits known gives
-`["00","01"]`. A single admissible counterexample refutes validity.
-The final example distributes multiplication over addition at width 13.
-Both `gmir prove` and `gmir verify` now prove this example using the
-shared Lean tactic.
+The evaluation reports a true guard and the pair `["11","11"]`. For the weaker
+guard, setting both inputs to one with all bits known gives `["00","01"]`. One
+admissible counterexample refutes the rewrite.
+
+| Command | Result |
+| --- | --- |
+| `gmir check FILE` | Reads the rewrite and prints its expression graph. It makes no proof. |
+| `gmir eval FILE --inputs JSON` | Calculates both sides for one set of inputs. |
+| `gmir prove FILE` | Searches for a proof or a counterexample and prints the evidence. |
+| `gmir export-lean FILE` | Prints the Lean proof or counterexample as a file for `lean`. |
+| `gmir verify FILE...` | Does `prove` for each file and writes a directory with a report and all evidence. |
+
+`prove` and `verify` check that the target refines the source. Add `--equiv` to
+check both directions with the same `pre` facts. Add `--explain` to see the
+attempts that failed.
 
 ### Standalone MIR syntax
 
@@ -149,10 +86,14 @@ ret %q, %r
 ```
 
 To use instructions from a dump, copy the assignments and add a `ret` on
-each side. The checker accepts one rewrite per UTF-8 file. It does not
-read full LLVM MIR
-YAML, physical registers, implicit operands, undef, memory
-or control flow.
+each side. One file contains one rewrite. This form does not read full LLVM MIR
+YAML, physical registers, implicit operands, memory instructions
+or control flow. To check a full MIR file, use
+[`gmir diff`](#compare-two-llvm-mir-snapshots).
+
+The header can have a `target` line, then an `inputs` line, then `pre` lines. All
+of them are optional. There are no other header lines, except in the [closed
+legalizer patterns](#check-a-legalizer-rewrite).
 
 - Omit `inputs` to infer live-ins in first-use order on the source side.
   Type the first use of each external register, as in
@@ -160,39 +101,36 @@ or control flow.
   Alternatively, declare all shared inputs once in binding order.
   Each side has its own definitions, which must precede their uses.
   Each instruction must contribute to a returned value.
-- Widths range from 1 to 256. The scalar checker reads `i32`, `s32` and
-  `f32` as 32 bits. Before lowering, the text reader checks register
-  kinds for repeated operand types. For example, `G_ADD` with an `i32`
-  result accepts `s32` but rejects `f32` operands. `G_BITCAST` must
-  change the type. `COPY` and corresponding register live-outs must
-  preserve compatible types. Scalar IEEE types are `f16`, `f32`, `f64`
-  and `f128`. Individual opcodes may support fewer formats.
-  Optional use annotations such as `%0(i32)` must match the original type.
+- Scalar types are `iN`, `sN`, `f16`, `bf16`, `f32` and `f64`. `N` is from 1
+  to 256. In a rewrite with `G_FREEZE`, `N` can be up to 1024. `f128` is not
+  supported. `G_BITCAST` must change the type, and `COPY` must keep the width.
+- An operation on a 16-bit floating-point value needs the type `f16`. The types `i16` and
+  `s16` do not tell the tool if the value is `f16` or `bf16`. `bf16` works only
+  in a copy, a bitcast and some [conversion patterns](#check-a-legalizer-rewrite).
 - Write a literal inline as `i8 -3`, `i8 253` or `i8 0xfd`. All three
   encode the same bits. You can also copy `%k:_(i8) = G_CONSTANT i8 -3`
-  and use `%k` on that side. Floating-point literals use raw bits.
+  and use `%k` on that side.
 - Give each result its own register, as in [carry.mir](../examples/carry.mir).
   Lean checks all corresponding `ret` positions together under one input
-  environment. Swapping only the target returns in the example above
-  yields a counterexample.
-- Put optional `pre` lines before the source and after any `inputs`.
-  Each line adds a requirement. The limit is 256 scalar predicates after
-  expanding inline fields and vector lanes. Blank lines and text following `;` are ignored.
+  environment. If you exchange only the target returns in the example above,
+  the result is a counterexample.
+- Each `pre` line adds a requirement. The limit is 256 scalar predicates after
+  the tool expands vector lanes. The tool ignores blank lines and text after `;`.
 
 | Predicate after `pre` | Requirement |
 | --- | --- |
-| Omit all predicates and inline annotations | Unconditional |
-| `%x defined` or `defined(%x)` | x is defined |
+| No `pre` line and no inline fields | Unconditional |
+| `%x defined` or `defined(%x)` | x is not poison |
 | `%x(i8) KnownBits:01??10??` | Bits 7 and 2 are zero, bits 6 and 3 are one |
 | `%x(i32) SignBits:25` or `signbits(%x, 25)` | At least 25 high bits equal the sign bit |
 | `%x IsKnownNeverZero:1` or `nonzero(%x)` | Any defined value is nonzero |
 | `%x SignBitKnown:0` | The sign bit is clear |
 | `%x(f32) FPClasses:(nan pinf pzero psub pnorm)` | NaN or a nonnegative IEEE value |
 | `srange(%x, -8, 7)`, `urange(%x, 4, 20)` | Inclusive signed or unsigned bounds, respectively |
-| `ranges(%x, 252, 9, 32, 40)` | Union of modular half-open intervals [252, 9) and [32, 40). Equal endpoints cover the full domain |
+| `ranges(%x, 252, 9, 32, 40)` | Union of modular half-open intervals [252, 9) and [32, 40) |
 | `isPowerOf2(%x)` or `powerof2(%x)` | Exactly one set bit |
 | `align(%x, 8)` | Low three bits are zero. The alignment must be a power of two |
-| `%x zero`, `%x ones`, `zero(%x)`, `ones(%x)` | Known-zero or known-one mask covers every bit |
+| `zero(%x)`, `ones(%x)` | Known-zero or known-one mask covers every bit |
 | `required(%x, 0xfe)` | Known-zero mask contains the requested bits |
 | `masks(%x, %y, true)` | x's known-zero and y's known-one masks jointly cover all bits. Use false for y's known-zero mask |
 | `ult(%x, %y)` | Unsigned maximum of x is below the minimum of y according to their masks |
@@ -200,35 +138,32 @@ or control flow.
 | `sdivfits(%x, %y, 32)` | Both inputs are defined and fit signed i32. Division must be safe at both widths |
 | `defined(%x) && zero(%y)` | Both predicates hold |
 
-The CLI still accepts [the original five-field JSON format](https://github.com/lialan/lean-gmir/blob/eb78fb5/README.md#standalone-mir-syntax)
-for generated rewrites. Both formats use the same DAG checks and proof
-search. Certificates bind the exact input text, including comments.
+The tool assumes the `pre` facts. It does not check that they can all be true
+together. See [the assumptions](supported.md#assumptions-behind-a-proved-result).
 
 ### Guarded division and remainder
+
+A division in a rewrite must not have undefined behavior. The divisor must be a
+literal that is not zero, and for a signed operation also not -1, or a `pre` fact must make the
+division safe. A signed literal divisor of -1 also needs a literal
+dividend that is not the signed minimum. For other divisions the result is `UNSUPPORTED` with the
+reason `unsupported divisor`. `gmir diff` can compare functions with a division by
+an arbitrary register.
 
 The final argument of `udivfits` or `sdivfits` is a positive width no
 larger than the common input width. Both guards exclude zero divisors.
 The signed guard also excludes signed minimum divided by −1 at either
 width. A guard applies to the named inputs in order, their truncations
-or their low unmerged parts. A false guard makes no claim about the result.
+or their low unmerged parts.
 
 The [signed example](../examples/narrow-sdivrem.mir) models the 64-to-32-bit
 rewrite in [LLVM PR 237617](https://github.com/llvm/llvm-project/pull/237617).
 The [unsigned example](../examples/narrow-udivrem.mir) uses the split and
 merge from [LLVM PR 246209](https://github.com/llvm/llvm-project/pull/246209)
 and models its software division helper as a 32-bit `G_UDIVREM`.
-[Division.lean](../GMIR/Division.lean) proves the guards follow from sound
+[Division.lean](../GMIR/Division.lean) proves that the guards follow from sound
 sign-bit counts (at least 34 and 33 respectively) or known-zero high
-halves, given defined inputs and a nonzero divisor. The proofs assume
-the LLVM analysis facts and the helper's arithmetic contract.
-
-```sh
-for name in narrow-sdivrem narrow-udivrem ptrmask-index ptrmask-p8 bfe-width ubfx-mask
-do
-  gmir prove "examples/$name.mir" --certificate "$work/$name.gmir"
-  gmir replay "$work/$name.gmir" --rewrite "examples/$name.mir"
-done
-```
+halves, given defined inputs and a nonzero divisor.
 
 ### Inline KnownBits
 
@@ -244,22 +179,21 @@ ret i8 0x48
 ```
 
 The [LLVM analysis printer](https://github.com/llvm/llvm-project/blob/37a1706d0eac1774701a0a44d9fb4fa542f56fde/llvm/lib/CodeGen/GlobalISel/GISelValueTracking.cpp#L3235-L3240)
-prints `KnownBits:` separately from the instruction. Placing the field
-directly after a source live-in is a CLI extension. You can instead put
+prints `KnownBits:` separately from the instruction. The field after a source
+live-in is an extension of `gmir`. You can instead put
 `pre %0(i8) KnownBits:01??10??` above the source and remove the inline
 field. The first source use still supplies the input type.
 
 Read the pattern most significant bit first. Each `?` leaves a bit
 unconstrained. Use exactly one character per bit of the scalar or vector
-element. A vector pattern applies to every lane. Conflicts (`!`), different
-patterns on repeated uses, facts on local results and target annotations
-are rejected. Known bits alone allow poison. Add `pre %0 defined` to
+element. A vector pattern applies to every lane. The tool rejects conflicts (`!`), different
+patterns on repeated uses, facts on local results and target annotations.
+Known bits alone allow poison. Add `pre %0 defined` to
 exclude it.
 
 ```sh
 gmir eval examples/knownbits.mir --inputs examples/knownbits-inputs.json
 gmir prove examples/knownbits.mir --certificate "$work/knownbits.gmir"
-gmir replay "$work/knownbits.gmir" --rewrite examples/knownbits.mir
 sed 's/01??10??/0???10??/' examples/knownbits.mir > "$work/weaker.mir"
 gmir prove "$work/weaker.mir"
 ```
@@ -271,50 +205,45 @@ the source and `48` on the target. Lean checks that counterexample.
 ### MIR dump analysis
 
 `gmir analyze` reads LLVM YAML MIR, human machine-function dumps, or the
-integer and floating-point GISelValueTracking printer reports. Analysis
-alone needs no LLVM installation. Use `--llc` to run the printers on one
-YAML file. Use `--integer-only` with `--llc` for builds or types that the
-FP printer cannot handle. For example, some LLVM builds fail in that
-printer when a scalable vector size is converted to a fixed width.
-The CLI reports the failure and never silently drops FP facts.
+reports of the GISelValueTracking printers. The functions must be in SSA form.
+The command lists registers, types, instructions and blocks. It gives the known
+bits and the other value facts of LLVM only if you add `--llc FILE`. The printed MIR of that
+`llc` must be the same as in the LLVM that is built with lean-gmir. The local
+`.build/mir/mir-llc` always agrees. Add `--integer-only` if
+the `llc` cannot print the floating-point facts of a type. `--mtriple`, `--mcpu`, `--mattr` and
+`-O0` to `-O3` select the target.
 
 ```sh
-work=$(mktemp -d)
 gmir analyze examples/value-tracking.mir
-gmir analyze examples/value-tracking.mir --llc llc --mtriple aarch64 \
+gmir analyze examples/value-tracking.mir --llc .build/mir/mir-llc --mtriple aarch64 \
   --function test --rewrite examples/ctlz-nonzero.mir > "$work/guarded.mir"
 gmir verify "$work/guarded.mir" --output "$work/proof"
 gmir verify examples/ctlz-nonzero.mir --output "$work/control"
 ```
 
 In [the input](../examples/value-tracking.mir), shifting 1 by a masked
-count produces a nonzero i32. The integer printer leaves every individual
-bit unknown. The generated precondition combines both printers' fields.
+count produces a nonzero i32. `--rewrite` prints the given rewrite with a `pre` line that contains
+the facts for its inputs. A `G_ASSERT_ZEXT`, `G_ASSERT_SEXT` or `G_ASSERT_ALIGN` that defines
+the input also gives a fact, also without `--llc`.
 
 ```text
 pre %5 KnownBits:???????????????????????????????? SignBits:1 IsKnownNeverZero:1 FPClasses:(all) SignBitKnown:?
 ```
 
 The first check proves refinement. In the control, `%5 = 0` gives 32 for
-`G_CTLZ` and poison for `G_CTLZ_ZERO_POISON`. Each certificate binds the
-exact rewrite including its preconditions. The report records the input
-order and guard under `assumptions`. Lean assumes the supplied facts.
-It does not validate LLVM's analysis, identify the rewrite in the dump,
-or establish that the assumptions are satisfiable. The general proof
-attempt for new predicates splits poison cases for up to four scalar
-inputs after lane expansion. If no proof or counterexample is found,
-the result remains `UNKNOWN`.
+`G_CTLZ` and poison for `G_CTLZ_ZERO_POISON`. Lean assumes the facts. Neither Lean nor `gmir`
+checks the analysis in LLVM.
 
 The five fields also work on a `pre` line or after a source live-in.
 `IsKnownNeverZero:0`, `SignBitKnown:?` and `FPClasses:(all)` add no
-constraint. FP classes use binary16, binary32 or binary64 encodings.
-Use `snan qnan ninf nnorm nsub nzero pzero psub pnorm pinf` or the
+constraint. The FP class names are
+`snan qnan ninf nnorm nsub nzero pzero psub pnorm pinf` and the
 groups `nan inf norm sub zero`. The empty class set `(none)` permits
-only poison. All new value predicates allow poison and apply to each
-lane. Add `defined(%x)` when definedness is a separate requirement.
+only poison. All these facts allow poison and apply to each lane. Add
+`defined(%x)` when definedness is a separate requirement.
 
-To save the reports, keep the canonical MIR from the same invocation.
-LLVM may renumber registers while reading MIR.
+You can also save the printer output and analyze it with the canonical MIR from the
+same `llc` run. LLVM can renumber registers when it reads MIR.
 
 ```sh
 llc -mtriple=aarch64 -passes='print<gisel-value-tracking>,print<gisel-value-tracking-fpclass>' \
@@ -322,35 +251,14 @@ llc -mtriple=aarch64 -passes='print<gisel-value-tracking>,print<gisel-value-trac
 gmir analyze "$work/canonical.mir" "$work/facts.txt" --function test
 ```
 
-Saved reports match by function and register spelling. Their numbering
-and provenance are the caller's responsibility. With `--llc`, the tool
-checks definition order, opcodes and types against the canonical MIR,
-recording renamed IDs in `printedRegister`. `--rewrite` selects one
-function and matches its definitions to the supplied rewrite inputs.
-Assertions on those definitions and resolved, same-type `G_LOAD` range
-metadata can also supply input facts. Memory access alignment alone
-says nothing about the loaded value's low bits.
+For a log with repeated dumps, `gmir analyze trace.log` gives the
+ordered `snapshots` for each function. `gmir analyze trace.log --pass
+ir-translator --function f` selects one pass. The tool cannot take rewrite facts
+from more than one snapshot.
 
-For a log with repeated dumps, use `gmir analyze trace.log` for the
-ordered `snapshots` per function or `gmir analyze trace.log --pass
-ir-translator --function f` for a single pass. Ambiguous snapshots
-cannot supply rewrite facts. With new pass manager logs, select the
-printed pass name, such as `--pass GISelValueTrackingPrinterPass`.
-The analyzer associates each interleaved report with its own pass
-and function. For an unnamed function the adjacent report supplies
-its module slot. A quoted numeric symbol such as `@"2"` is distinct
-from slot `@2`.
-
-The JSON includes function properties,
-block labels and printed edges, instruction flags, register definitions
-and uses, operand modifiers, memory accesses and metadata. Body indices
-start at zero and include block headers. The index retains instruction
-text and unrecognized YAML property values. It does not infer all
-fallthroughs, resolve aliases or prove target instructions, control flow,
-memory ordering, debug information or unmodeled flags.
-
-To find the instruction that defines `%5`, follow the register's first
-definition into the function body. The example returns `G_SHL` with
+The output has the status `ANALYZED` and one entry for each function in
+`functions`. To find the instruction that defines `%5`, follow the first
+definition of the register into the function body. The example returns `G_SHL` with
 operands `%2` and `%4`.
 
 ```sh
@@ -358,134 +266,71 @@ gmir analyze examples/value-tracking.mir |
   jq '.functions.test | .body[.registers["%5"].definitions[0]] | {opcode, uses}'
 ```
 
-| Question | JSON fields within one function |
+| Question | JSON fields of one function |
 | --- | --- |
-| Where is a virtual register declared? | Use `registers[reg].declaration` as a zero-based row in `properties.registers`. A declaration does not count as a definition. |
-| Which physical inputs have virtual copies or debug entry values? | Check `liveInCopies` and follow `registers[reg].entryValues` into `properties.entry_values`. |
-| Which instructions read a register? | Follow `registers[reg].uses` into `body`. Repeated indices indicate multiple uses in one instruction. |
-| Which edges and values reach a block? | Inspect `blocks[].predecessors`, `successors`, `weights` and the PHI instruction's `incoming` pairs. For omitted edges, `successorSource` distinguishes `llc` from locally `inferred` or `partial` lists. A partial list may omit a fallthrough. |
-| What does an instruction access? | Inspect its `memory` entries for address, offset, type, ordering and metadata. See below for size and alignment. |
-| Where is a referenced object defined? | Look up operand IDs in `frameObjects`, `jumpTables` and `constantPool`. Stack object `debug` fields can reference `metadataNodes`. |
-| Where did an instruction originate? | YAML provides `debug-location` and its resolved `debugLocation` fields when available. Human dumps can include source coordinates and an inline chain in `sourceLocations`. |
-| What does a metadata ID reference? | Follow `metadataNodes[id].references` within the same function. Machine-local nodes take precedence over module nodes. References can form cycles. |
-| Which extra annotations were printed? | Check `operands`, `registerMasks`, `targetFlags`, `debug-location`, `callSite` and the original `text`. |
+| Where is a register defined and read? | `registers[reg].definitions` and `registers[reg].uses` are lists of indices into `body`. An index can occur more than one time. |
+| What does LLVM know about a value? | With `--llc`: `registers[reg]` has `KnownBits`, `SignBits`, `IsKnownNeverZero`, `FPClasses` and `SignBitKnown`. If LLVM changed the register number, `printedRegister` has the new name. |
+| What is an instruction? | `body[i]` has `opcode`, `flags`, `operands`, `defs`, `uses`, `block` and `memory`. |
+| Which edges and values reach a block? | `blocks[]` has `predecessors`, `successors`, `weights` and `start`, the index of its first instruction. A PHI instruction has `incoming` pairs. `successorSource` is `printed` or `llc`. |
+| What does an instruction access? | Its `memory` entries have `type`, `sizeBytes` and `effectiveAlign`. A scalable access has `minSizeBytes`. A missing size is unknown. |
+| Where is a stack object, constant or jump table defined? | `frameObjects`, `constantPool` and `jumpTables` |
+| Which target did LLVM use? | `target` has `triple` and `datalayout`. |
 
-A memory operand's `sizeBytes` is the access size in bytes. Scalable
-vectors use `minSizeBytes`. The `effectiveAlign` field accounts for the
-default base alignment and the byte offset. Explicit `align` and
-`basealign` fields retain their printed values. For example, a
-four-byte access at offset 2 from a base aligned to 16 has effective
-alignment 2. Pointer sizes require a data layout in the input or the
-canonical MIR from `--llc`. Missing sizes remain unknown.
+The output has no metadata graph, no debug locations and no call site
+information.
 
-The analyzer also records printed types outside the scalar proof profile.
-For example, it can index an `i1024` register and its 1,024 known bits.
-The standalone rewrite parser still enforces its own type limits.
-
-In a standalone rewrite, `G_ASSERT_ZEXT %x, 8`, `G_ASSERT_SEXT %x, 8`
+In a rewrite file, `G_ASSERT_ZEXT %x, 8`, `G_ASSERT_SEXT %x, 8`
 and `G_ASSERT_ALIGN %p, 8` check zero extension, sign extension and
-alignment respectively. A failing check poisons the local result in
-the model. It cannot exclude the offending input from the rewrite.
+alignment respectively. If a check fails, the result of the instruction is poison.
+The check does not remove the input from the statement.
 
 ### Poison flags
 
-Use MIR printer order, with the flags before the opcode. For example,
+Use the order of the MIR printer, with the flags before the opcode. For example,
 `%r:_(i8) = nuw nsw G_MUL %x(i8), i8 2` requires the product to fit in
 both unsigned and signed i8. At 64 only the signed condition fails.
-A failed check yields poison in that lane. Proof search can drop checks
-on the source, including under strict binary operations or a shared check.
-For example, `nuw nsw G_MUL` refines to `nsw G_MUL`. Reversing the
-rewrite may give a counterexample. Duplicate or misplaced flags are invalid.
+A failed check gives poison in that lane. `nuw nsw G_MUL` refines to
+`nsw G_MUL`. The opposite direction can give a counterexample.
 
-| Flag | Operations | Condition |
+| Flag | Operations in a rewrite file | Condition |
 | --- | --- | --- |
 | `nuw`, `nsw` | `G_ADD G_SUB G_MUL G_SHL G_TRUNC` | Preserve unsigned or signed value, respectively |
 | `exact` | `G_UDIV G_SDIV G_ASHR G_LSHR` | Zero remainder or no shifted-out ones |
 | `disjoint` | `G_OR` | No common set bits |
 | `nneg` | `G_ZEXT G_UITOFP` | Sign bit clear |
 | `samesign` | `G_ICMP` | Matching sign bits |
-| `nnan`, `ninf` | `G_FNEG G_FABS G_FPEXT G_FPTRUNC` | Exclude NaNs or infinities, respectively, on the operand and result |
+| `nnan` | `G_FNEG G_FABS G_FCOPYSIGN G_FPEXT G_FPTRUNC` | No NaN operand |
+| `ninf` | `G_FNEG G_FABS` | No infinite operand |
 
-The same operand restrictions apply as for unflagged instructions.
-The trusted reader lowers flags into ordinary scalar operations and
-`require` nodes. Lean checks each condition and result in the expanded DAG.
-[Arithmetic flags](phase26/flags.md) defines the integer flags in the theorem
-about a whole function. [Shifts](phase26/shifts.md) defines the shifts, their
-amounts and their flags. [Control flow](phase26/control.md) defines select, branches,
-PHIs and returns with poison. [Fixed-length vectors](phase27/vectors.md) defines the
-lanes, the vector structure operations, dynamic indices and shuffles.
-[Vector operations](phase27/vector-operations.md) defines lane-wise operations,
-reductions and bit conversions. [Vectors across blocks](phase27/vector-flow.md) defines
-facts and choices of lanes, and has the index of the vector acceptance cases.
+The C++ driver changes each flag into ordinary scalar operations and a check. Lean
+sees the expanded expression and not the flag. This step is part of the
+[trusted code](supported.md#what-a-proved-result-depends-on).
 
-A statement that uses a division which can trap needs the first line
-`undefined division`. Such a division has a divisor that can be zero, or a signed
-overflow. Without the line, and without a guard such as `sdivfits`, the result is
-`UNSUPPORTED` with the reason `unsupported divisor`. With the line, the outputs
-count only where no source division traps, and the target must not trap there:
-
-```text
-undefined division
-inputs %x:_(i32), %y:_(i32)
-
-%r:_(i32) = G_UREM %x, %y
-ret %r
-
-=>
-
-%q:_(i32) = G_UDIV %x, %y
-%m:_(i32) = G_MUL %q, %y
-%r:_(i32) = G_SUB %x, %m
-ret %r
-```
-
-The line is for scalar integers and not for `G_FREEZE` or vectors, and not for a
-pointer as an input or an output. A vector in any operation of the statement is
-refused, also if each output is a scalar. A pointer between `G_INTTOPTR` and
-`G_PTRTOINT` is an integer of the same width in this model. The checker rejects the
-line if no division can trap. With `--equiv`, the other direction has the conditions
-of its own source.
-[Division and remainder](phase26/divisions.md) has the exceptional operands and
-the rules for a whole function. [Instructions with two
-results](phase26/multi-result.md) defines overflow, carry and combined division
-there.
-A statement can have premises. The line `given N` (after `undefined division` and `partial
-results`, if those lines are there) says that the first `N` values of the source `ret` are conditions of the
-context. Each one is an `i1` value. The target has `i1 true` in their place, and the other
-outputs count only where each premise is a defined 1. The result of such a statement is
-conditional, and the report says so in `premises`. [Contextual facts](phase27/facts.md)
-defines the premises and how the theorem about a whole function discharges them. With
-`--equiv`, both directions have the same premises, and each direction has the division
-conditions of its own two sides. [Facts across control
-flow](phase27/joins.md) covers joins, loops, `G_ASSERT_*` and choices in a function, and
-[batch A](phase27/batch-a.md) has the results of the acceptance cases. [Vectors across
-blocks](phase27/vector-flow.md) covers fixed-length vectors, and [batch C](phase27/batch-c.md)
-has their results.
-[Forms of Phase 2.7](phase27/g0-f0.md) lists the legal forms of the generic opcodes in
-the LLVM pin, with their class and their support.
+Functions in `gmir diff` have more flags, for example `nsz` on floating-point
+arithmetic. These pages define the meaning in a function:
+[arithmetic flags](phase26/flags.md), [shifts](phase26/shifts.md),
+[division](phase26/divisions.md), [control flow](phase26/control.md),
+[vectors](phase27/vectors.md) and [fast-math flags](phase29/fastmath.md). They are design
+records. If they disagree with [supported.md](supported.md), that page
+applies.
 
 ### Integral pointer addresses
 
-The standalone text reader accepts scalar `p0`, `<N x p0>` and
-`<vscale x N x p0>` with 64-bit addresses and 64-bit indices. Use this profile
-only for integral address space zero with those widths. It compares
-addresses and poison. It does not establish pointer provenance, aliasing,
-memory safety or equivalence of accesses. The following operations use the
-flat `p0` layout. When comparing MIR dumps, `gmir diff` and `gmir review`
-require a DataLayout matching this model for projected pointer operations
-and split accesses using `G_PTR_ADD`. A missing layout or a 32-bit pointer
-or index gives `UNSUPPORTED`. LLVM defaults to 64 bits for `p0` when a
-DataLayout omits its pointer entry.
+A rewrite file accepts scalar `p0`, `<N x p0>` and
+`<vscale x N x p0>` with 64-bit addresses and 64-bit indices. The model compares
+addresses and poison. It does not prove pointer provenance, aliasing,
+memory safety or the equivalence of accesses. In `gmir diff`, the DataLayout of both files must
+match the model.
 
 - `G_PTR_ADD` adds an i64 byte displacement per lane. `nuw` checks unsigned
   addition. `nusw` checks that adding a signed displacement to the unsigned
   base address stays in the unsigned address range.
-- `inbounds` implies `nusw`. For a nonzero displacement, both addresses
-  must lie in the original object's inclusive interval, ending at its
-  one-past address. A zero displacement needs no valid object. Supply
-  additional inputs `%p.lo` and `%p.hi` for each such pointer live-in
+- `inbounds` implies `nusw`. Both addresses
+  must also lie in the original object's inclusive interval, ending at its
+  one-past address. The tool adds the
+  inputs `%p.lo` and `%p.hi` for each such pointer live-in
   `%p`, with the same lane shape. A zero lower bound denotes no object.
-  The reader tracks bounds through splats, copies and chained additions.
+  The tool tracks bounds through splats, copies and chained additions.
   It rejects an inbounds check if the originating input is unknown.
 - `G_PTRMASK` computes a bitwise AND. `G_PTRTOINT` and `G_INTTOPTR`
   truncate or zero-extend the address when widths differ.
@@ -498,47 +343,32 @@ source lane is poison, so a defined target is a valid refinement.
 ```sh
 gmir eval examples/ptr.mir --inputs examples/ptr-inputs.json
 gmir prove examples/ptr.mir --certificate "$work/ptr.gmir"
-gmir replay "$work/ptr.gmir" --rewrite examples/ptr.mir
 ```
-
-This text reader is separate from the theorem about a whole function.
-[Pointers](phase28/pointers.md) defines the AMDGPU address spaces, objects, casts
-and alignment in that theorem. [Memory](phase28/memory.md) defines loads, stores and
-the memory that a function claim observes. [Loads](phase28/loads.md) defines memory
-operands, extensions and the known bits of loaded values. [Stores](phase28/stores.md) defines
-partial stores, alias facts and facts of several blocks. [Forms](phase28/forms.md) defines
-indexed and vector loads, and what is known after a branch or in a loop.
-[Resize](phase28/resize.md) defines vector stores, forwarding, dead stores and joined
-accesses. [Bulk](phase28/bulk.md) defines copies, moves and fills of a fixed length.
-[Composition](phase28/composition.md) defines the identity of the memory model in each document.
-[Summary](phase28/summary.md) defines the summary of the memory effects of a region.
 
 ### AMDGPU buffer descriptors
 
-With `target amdgcn-amd-amdhsa gfx1100 ieee-preserve`, scalar `p8` uses
-`p8:128:128:128:48`. [G_PTRMASK](../examples/ptrmask-index.mir) masks only
-the low 48 bits and preserves the upper 80. The reader also accepts
+With `target amdgcn-amd-amdhsa gfx1100 ieee-preserve`, scalar `p8` is a
+128-bit descriptor with a 48-bit index. [G_PTRMASK](../examples/ptrmask-index.mir) masks only
+the low 48 bits and preserves the upper 80. The tool also accepts
 `COPY` and splits or merges of two 64-bit halves. It rejects other
-operations on this pointer type and mixtures with `p0`.
+operations on this pointer type.
 
 The [legalizer rewrite](https://github.com/llvm/llvm-project/pull/246989)
 can start with a 48-bit mask or [truncate an i64](../examples/ptrmask-p8.mir).
-The reader replaces a 48-to-64-bit `G_ANYEXT` with zero extension only
+The tool replaces a 48-to-64-bit `G_ANYEXT` with zero extension only
 when every use ORs in `0xffff000000000000` and the extended value is
 never returned directly. [PtrMask.lean](../GMIR/PtrMask.lean) proves that
-every fill gives the same padded mask. These proofs compare descriptor
-bits and poison and assume the stated layout.
+every fill gives the same padded mask.
 
 ### Fixed integer vectors
 
-[vector.mir](../examples/vector.mir) commutes an addition of two four-lane
-vectors. Try these commands after building.
+[vector.mir](../examples/vector.mir) exchanges the operands of an addition of two four-lane
+vectors.
 
 ```sh
 gmir check examples/vector.mir
 gmir eval examples/vector.mir --inputs examples/vector-inputs.json
 gmir prove examples/vector.mir --certificate "$work/vector.gmir"
-gmir replay "$work/vector.gmir" --rewrite examples/vector.mir
 gmir export-lean examples/shuffle.mir > "$work/Shuffle.lean"
 lake env lean "$work/Shuffle.lean"
 ```
@@ -554,46 +384,37 @@ ret %r
 
 Write one JSON array per vector input, in increasing lane order. Each
 entry takes the same input forms as a scalar. The example gives
-3, poison, 0 and 9 on both sides. The second lane alone is poison.
+3, poison, 0 and 9 on both sides.
 `check` and `eval` include a `layout` with `[name, lanes, bits]` per input
 and `[lanes, bits]` per return. Scalars have one lane. Output pairs and
-counterexample positions are flattened in return order, then lane order.
-Witnesses use the same arrays as `eval`. A vector guard must hold in
-every lane. Binary guard arguments must have the same shape. For example,
-changing every `i8` in [xor.mir](../examples/xor.mir) to `<4 x i8>` gives
-four applications of the XOR theorem, each with its own zero-mask premise.
+counterexample positions are in return order, then lane order.
 
-The standalone text reader expands vectors to scalar SSA. Lean checks
-one proposition over the entire ordered tuple. Replay redoes the expansion
-and compares the layout and DAG to the certificate. The parser and lane
-mapping remain part of the trusted frontend. The proof covers the expanded
-terms. It makes no claim about GPU threads or a compiler's application
-of the rewrite.
+The driver expands vectors to scalar operations, and Lean checks
+one proposition over the entire ordered tuple.
 
-- Use `<N x iW>` or `<N x sW>` for 2–64 lanes. The scalar limits below
-  apply after expansion, including 16 input lanes across all variables,
-  256 guard atoms and 64 output lanes. Discarded operations are also checked
-  before projecting the result. Floating vectors are unsupported.
-- Integer arithmetic, casts, comparisons and multi-result operations
+- Use `<N x T>` with 2 to 8 lanes, where `T` is a scalar type or `p0`. A larger vector is
+  `UNSUPPORTED` with the reason `unsupported vector type`. The limits
+  apply after expansion: 16 input lanes across all variables,
+  256 guard atoms and 64 output lanes.
+- Integer arithmetic, casts, comparisons and overflow operations
   work lane by lane. `G_SELECT` accepts a single i1 or one i1 per lane.
-  Scalar bit packing, bit slicing and target intrinsics have no vector form.
+  `G_FNEG` and `G_FABS` also work on vectors. Other floating-point operations, `G_ANYEXT`,
+  `G_SBFX` and `G_UBFX` have no vector form here, except in a closed pattern.
+- A vector division needs a literal divisor in each lane. No lane can be zero. For
+  a signed operation, no lane can be -1.
 - `G_SPLAT_VECTOR` broadcasts one scalar to every lane, truncating a wider
   integer to the element width. Use `G_BUILD_VECTOR` with scalar operands,
   `G_BUILD_VECTOR_TRUNC` to
   narrow them or `G_CONCAT_VECTORS` with equal input shapes.
   [shuffle.mir](../examples/shuffle.mir) checks `shufflemask(3, 0, 5, 3)`
   over two four-lane vectors. Index 5 selects lane 1 of the second input.
-  Repeated indices are allowed.
+  An `undef` mask entry gives a poison lane.
 - `G_EXTRACT_VECTOR_ELT` and `G_INSERT_VECTOR_ELT` take a scalar index
-  as their last operand. For AArch64 dumps the index must be 64 bits,
-  even under ILP32. AMDGPU dumps and AMDGPU target profiles require
-  32 bits. Target-independent rewrites have no target width constraint.
-  A constant index must be in range. For a register index, the checker
-  adds an unsigned bounds check unless it can prove the index is in range.
-  For instance, `%k:_(i32) = G_AND %i, i32 3` bounds the index of a
-  four-lane vector. A poison or out-of-range register index poisons the
-  entire result, including every lane of an insertion. For insertion
-  the register index type must be wide enough to address every lane.
+  as their last operand. The tool zero-extends a
+  narrow index. The limit is 64 bits, or 32 bits with the AMDGPU `target` line.
+  The index type of an insertion must be able to name every lane.
+  A constant index must be in range. A poison or out-of-range register index
+  poisons the entire result.
 - `G_VECREDUCE_ADD`, `MUL`, `AND`, `OR`, `XOR`, `SMIN`, `SMAX`, `UMIN`
   and `UMAX` use the `G_VECREDUCE_` prefix and return one element-width
   scalar.
@@ -607,35 +428,31 @@ can feed `G_SPLAT_VECTOR` or select a whole vector with `G_SELECT`.
 
 [scalable.mir](../examples/scalable.mir) broadcasts a scalar stride and
 adds byte offsets to a vector of addresses. The source multiplication
-has two overflow flags. Dropping them preserves every defined result.
+has two overflow flags. The target has none.
 
 ```sh
 gmir eval examples/scalable.mir --inputs examples/scalable-inputs.json
 gmir prove examples/scalable.mir --certificate "$work/scalable.gmir"
-gmir replay "$work/scalable.gmir" --rewrite examples/scalable.mir
-gmir export-lean examples/scalable.mir > "$work/Scalable.lean"
-lake env lean "$work/Scalable.lean"
 ```
 
 - `eval` infers `vscale` from equal-length vector inputs. The example
   supplies four elements for N = 2, so `vscale` is 2. With only scalar
-  inputs it defaults to 1. Evaluation accepts up to 256 lanes. Guards
-  including KnownBits must hold in every lane.
+  inputs it is 1. Evaluation accepts up to 256 lanes.
 - `prove` checks one symbolic lane. Lean's
   [scalableValid_iff](../GMIR/Lanes.lean) lifts that proof to **every positive
-  scale**. The exported proposition is `rewrite.ScalableValid N`.
-  A refutation repeats a checked lane at `vscale = 1`. Replay verifies
-  that the witness and all reported outputs match this repetition.
-- This lane proof requires pointwise operations. The separate insert
-  models below handle specific cross-lane rewrites. Other cross-lane
-  operations and mixed fixed and scalable vectors remain unsupported.
+  scale**. A refutation repeats a checked lane at `vscale = 1`.
+- This lane proof requires operations that work lane by lane. The insert
+  patterns below are an exception. Other cross-lane
+  operations and mixed fixed and scalable vectors are unsupported.
 
 ### Check a legalizer rewrite
 
-Run these examples from the repository root after building `gmir`.
+For scalar rewrites the tool can also use bit-level reasoning and transfer
+lemmas. See [narrowing a shift](../examples/narrow-shl.mir), [testing a bit
+inside a field](../examples/ubfx-test.mir), [known bits of ORC.B](../examples/orc-b.mir)
+and [converting through i16](../examples/f16-to-i8.mir).
 
 ```sh
-work=$(mktemp -d)
 for name in narrow-shl widen-rotr freeze-lanes slide-insert stack-capture
 do
   gmir prove "examples/$name.mir" --certificate "$work/$name.gmir"
@@ -643,411 +460,260 @@ do
 done
 ```
 
-For scalar rewrites the CLI can try bit-level reasoning and transfer
-lemmas. See [narrowing a shift](../examples/narrow-shl.mir), [testing a bit
-inside a field](../examples/ubfx-test.mir), [known bits of ORC.B](../examples/orc-b.mir)
-and [converting through i16](../examples/f16-to-i8.mir). An inconclusive
-proof attempt leaves the result `UNKNOWN` and produces no certificate.
-
 [Freeze](../examples/freeze-lanes.mir) checks all output lanes together.
 [Shuffles and constant indices](../examples/freeze-shuffle.mir) route frozen
 lanes without creating choices. Freezing an already frozen lane preserves
 its choice. Splitting a shared choice or selecting the wrong live-in can
-produce a replayable counterexample. A frozen implicit definition can
-follow a more defined target lane. An implicit definition that several
-independent freezes read is `UNSUPPORTED`
-([reason](phase26/choices.md#local-statements)). Guarded and scalable regions
-remain unsupported.
+produce a counterexample. A rewrite with `G_FREEZE` cannot have a `pre` line, a
+`target` line or a scalable type.
 
-When the proof contains `model`, the [Python matcher](../integration/models.py)
-selects a quantified Lean theorem from the typed instruction pattern.
-Replay repeats that match and checks the theorem. The translation from
-MIR to the theorem and the target assumptions below remain trusted.
-Use `gmir export-lean` to inspect the selected theorem. Concrete `eval`
-is unavailable for these models and frozen choices.
+Some rewrites match a **closed pattern**. The C++ driver recognizes the complete instruction
+sequence and selects a Lean theorem that is proved for this pattern. A small change to the
+sequence can thus give `UNSUPPORTED`. `eval` is not available for these patterns. Most of them
+can prove only the forward direction. Use `gmir export-lean` to
+see the selected theorem.
 
 | Example | Scope of the proof |
 | --- | --- |
 | [Widen rotate](../examples/widen-rotr.mir) | i8 or i16 repeated to i32, with arbitrary high bits of the shift amount and a matching source choice |
 | [Mask insert](../examples/mask-insert.mir) and [RV32 insert](../examples/slide-insert.mir) | Defined index, low-bit extraction or two low-word-first slides. RV32 requires fewer than 2³² lanes, an all-ones mask and an undisturbed tail |
-| [Fixed-point division](../examples/sdivfix.mir) | Scalar width `w` widened to at most 256 bits. Unsigned scale ≤ `w`, signed scale < `w`. The intermediate needs `w + scale` bits plus one signed correction bit. [Example at scale 15](../examples/sdivfix16.mir) with saturation. Without saturation, each quotient must [fit](phase27/fields-and-fixed-point.md#standalone-rewrites-of-a-division) |
-| Fixed-vector division | Each output lane must match the same scalar division theorem on the corresponding pair of input lanes. Cross-lane permutations are rejected |
-| Promoted fixed-point division | Only with saturation. For 2–4 bit inputs truncated from a wider register, kernel reduction checks all input pairs at the selected scale. Only the low result bits are constrained by a terminal `G_ANYEXT` |
-| Same-width fixed-point division | Zero scale for unsigned division, and for non-saturating signed division with a [bounded dividend](../examples/sdivfix-zero.mir). Non-saturating signed division also supports [sign extension with room to shift](../examples/sdivfix-sext.mir) and [exact constant reduction](../examples/sdivfix-constant.mir). Both require a floor correction |
-| [Integer to bf16](../examples/itobf16.mir) and [bf16 arithmetic](../examples/bf16-add.mir) | i32 and [signed](../examples/si64-bf16.mir) or [unsigned](../examples/ui64-bf16.mir) i64 round-to-odd paths, or rounding an f32 result. `quietpayload` assumes a preferred quiet NaN or a quieted payload from an extended operand. For [AArch64](../examples/bf16-aarch64.mir), the value proof derives the condition for scalar FADD, FSUB, FMUL and FDIV in the concrete binary fold. It excludes exception flags and other target NaN choices |
-| [bf16 bitcast](../examples/bitcast-bf16.mir), [three](../examples/pack-bf16.mir) and [five](../examples/pack-f16.mir) halfwords | Little-endian raw payloads. The i48 and i80 legalizations prove the source ANYEXT with zero high bits and arbitrary discarded padding. No floating-point arithmetic |
-| [NEON interleaved store](../examples/st2.mir) | One aligned ordinary i32-vector store to ST2, ST3 or ST4. Checks the complete shuffle mask, operand order and little-endian memory update with a valid non-wrapping address range |
+| [Fixed-point division](../examples/sdivfix.mir) | Scalar width `w` widened to at most 256 bits. Unsigned scale ≤ `w`, signed scale < `w`. [Example at scale 15](../examples/sdivfix16.mir) with saturation |
+| Same-width fixed-point division | [Bounded dividend](../examples/sdivfix-zero.mir), [sign extension with room to shift](../examples/sdivfix-sext.mir) and [exact constant reduction](../examples/sdivfix-constant.mir) |
+| [Integer to bf16](../examples/itobf16.mir) and [bf16 arithmetic](../examples/bf16-add.mir) | i32 and [signed](../examples/si64-bf16.mir) or [unsigned](../examples/ui64-bf16.mir) i64 round-to-odd paths, or rounding an f32 result. `quietpayload` assumes a preferred quiet NaN or a quieted payload from an extended operand. [AArch64](../examples/bf16-aarch64.mir) has a separate pattern. No exception flags |
+| [bf16 bitcast](../examples/bitcast-bf16.mir), [three](../examples/pack-bf16.mir) and [five](../examples/pack-f16.mir) halfwords | Little-endian raw payloads. No floating-point arithmetic |
+| [NEON interleaved store](../examples/st2.mir) | One aligned ordinary i32-vector store to ST2, ST3 or ST4, little-endian, with a valid non-wrapping address range |
 | [Median](../examples/med3-nnan.mir) | Ordered binary32 bounds 2 and 4 and inner `nnan` |
-| [Packed FP8 or BF8](../examples/packed-fp8.mir) | An arbitrary shared pair of converted bytes and a preserved half-word. Conversion accuracy is outside this model |
-| [Wave exit](../examples/wave-exit.mir) | A single wave32 or wave64 if.break mask recurrence over any finite sequence of predicates. Block numbers, PHI incoming order, successor order and copies of the loop mask may vary |
-| [Wave exit with a counter](../examples/wave-counter.mir) | The mask records which active lanes left. An independent wrapping i32 counter is captured per lane and can differ at the exit |
-| [First and arbitrary active lanes](../examples/readanylane.mir) | `llvm.amdgcn.readfirstlane` requires `G_INTRINSIC_CONVERGENT`. The first lane is computed from EXEC. The replacement may pick any active lane. Requires nonempty EXEC and uniform active i32 values at a single program point |
-| [Volatile widening](../examples/volatile-no-widen.mir) | Proves that widening an over-aligned volatile vector load to the next power of two changes the observable event. No target split policy is required |
-| [Volatile v3i16](../examples/volatile-v3i16.mir) | The explicit AArch64 policy assumes three ordered halfword events for a non-native six-byte load at alignment 8. The proof checks the event trace and the three little-endian return lanes for arbitrary read values. The general memory comparison still preserves event boundaries |
-| [NEON mixed banks](../examples/sqadd-mixed.mir) and [GPR copies](../examples/uqadd-gpr.mir) | Compare two MIR bodies for scalar i32 or i64 SQADD, UQADD, SQSUB and UQSUB. The reader checks live-ins, register classes, copies and return registers. Lean checks the low-lane value with arbitrary upper bits. Excludes status flags and the selector implementation |
-| [MIPS word selection](../examples/mips-load.mir) | MIPS32 and pre-r6 microMIPS signed 16/12-bit offsets, [folded loads](../examples/mips-fold.mir) and [stores](../examples/mips-store.mir). Checks both endpoints, LE/BE byte merges and ORi/ADDu fallback for unsigned 16-bit constants. Assumes ordinary, non-wrapping memory and the physical registers in the examples. Virtual registers may be renamed independently on each side. |
-| [Temporal divergence](../examples/wave-temporal.mir) | Checks the loop and exit PHIs, COPYs, backedge and SI_LOOP mask for wave32/64. The free per-iteration break predicate permits two lanes to capture different counts. This shows possible divergence |
-| [Constant bank](../examples/phi-users.mir) | For ordinary uniform scalar constants, checks the bank against a supplied complete list of non-debug uses. Only a nonempty list of divergent PHIs selects VGPR. Floating constants use raw bits. Excludes lane-mask overrides. Assumes PHI classifications and active-edge writes |
-| [DS append and consume](../examples/ds-lds.mir) | Checks a single opaque memory transition, including returned word and state. LDS uses an aligned unsigned 16-bit immediate with optional M0 initialization. [GDS](../examples/ds-gds.mir) requires target support, a uniform aligned 16-bit address and size packed into M0 with zero instruction offset. [Constant GDS](../examples/ds-constant.mir) checks the packed immediate. Assumes valid accesses and dead M0/SCC. Excludes concurrent execution and diagnostics. |
-| [X86 vector legality](../examples/x86-abs.mir) | Check G_ABS and [i16 multiply high](../examples/x86-mulh.mir) for named SIMD profiles, with lane preservation through padding and splitting. Require VL for narrow qword ABS. Excludes scalar fallbacks and instruction selection. |
-| [Inline assembly operands](../examples/asm-half.mir) | For AMDGPU f16/bf16 with `=v,v`, preserve all side effects and all choices of the high 16 bits under the same opaque execution relation. Assumes the stated register contract. Excludes SPIR-V cleanup and constraint inference. |
-| [Stack capture](../examples/stack-capture.mir) | An arbitrary SP update between save and restore. `stack wave32` and `stack wave64` assume the saved wave offset is a multiple of 32 and 64 respectively. `stack flat` requires no alignment |
+| [Packed FP8 or BF8](../examples/packed-fp8.mir) | An arbitrary shared pair of converted bytes and a preserved half-word. No statement about the accuracy of the conversion |
+| [Wave exit](../examples/wave-exit.mir) | A single wave32 or wave64 if.break mask recurrence over any finite sequence of predicates |
+| [Wave exit with a counter](../examples/wave-counter.mir) | The mask records which active lanes left. Each lane captures an i32 counter |
+| [First and arbitrary active lanes](../examples/readanylane.mir) | `llvm.amdgcn.readfirstlane` requires `G_INTRINSIC_CONVERGENT`. Requires nonempty EXEC and uniform active i32 values at a single program point |
+| [Volatile widening](../examples/volatile-no-widen.mir) | Widening an over-aligned volatile vector load to the next power of two changes the observable event |
+| [Volatile v3i16](../examples/volatile-v3i16.mir) | The AArch64 policy assumes three ordered halfword events for a non-native six-byte load at alignment 8 |
+| [NEON mixed banks](../examples/sqadd-mixed.mir) and [GPR copies](../examples/uqadd-gpr.mir) | Two MIR bodies for scalar i32 or i64 SQADD, UQADD, SQSUB and UQSUB. The low-lane value with arbitrary upper bits. No status flags |
+| [MIPS word selection](../examples/mips-load.mir) | MIPS32 and pre-r6 microMIPS loads, [folded loads](../examples/mips-fold.mir) and [stores](../examples/mips-store.mir) with the physical registers in the examples. Assumes ordinary, non-wrapping memory |
+| [Temporal divergence](../examples/wave-temporal.mir) | The loop and exit PHIs, COPYs, backedge and SI_LOOP mask for wave32 and wave64 |
+| [Constant bank](../examples/phi-users.mir) | Checks the bank of a uniform scalar constant against a supplied complete list of non-debug uses |
+| [DS append and consume](../examples/ds-lds.mir) | A single opaque memory transition for LDS, [GDS](../examples/ds-gds.mir) or a [constant GDS address](../examples/ds-constant.mir). Assumes valid accesses and dead M0/SCC |
+| [X86 vector legality](../examples/x86-abs.mir) | G_ABS and [i16 multiply high](../examples/x86-mulh.mir) for named SIMD profiles, with lane preservation through padding and splitting |
+| [Inline assembly operands](../examples/asm-half.mir) | For AMDGPU f16/bf16 with `=v,v`, preserves all side effects and all choices of the high 16 bits. Assumes the stated register contract |
+| [Stack capture](../examples/stack-capture.mir) | An arbitrary SP update between save and restore. `stack wave32` and `stack wave64` assume that the saved wave offset is a multiple of 32 and 64 respectively |
 
-These examples isolate local obligations. Applying the result to LLVM
-also requires checking the matcher, its premises and the emitted code.
-
-### Compare two LLVM MIR snapshots
-
-```sh
-gmir diff before.mir after.mir --output "$work/diff"
-cat "$work/diff/report.json"
-```
-
-Use YAML MIR from `llc` before register bank selection. The command matches
-functions by name, checks the target triple and layout, and reports missing
-or failed functions separately. Add `--diff-only` to skip proofs. The output
-directory must be new. Without `--forward`, the command checks both directions
-as two separate requests. Inspect the `forward` and `reverse` rows of each
-function. The function status is `PROVED` only when both are proved. The
-[regions section](#regions-of-a-changed-function) explains the rows.
-
-#### Slices of changed LLVM tests
-
-The rest of this section describes the local statements that `gmir verify --pr`
-extracts from changed tests. `gmir diff`, `pass`, `offline` and `review` do not
-use them. They compare complete functions and report unmodeled memory as a gap.
-
-The slicer traces returns and store values back to physical inputs and loads.
-It compares ordinary full-width accesses in order, including exact memory
-operands and structurally identical SSA addresses. Each generic load or
-store must carry exactly one memory operand. Matched loads become
-independent shared inputs. The result has a `SLICE_` prefix because an
-abstract counterexample might be unreachable in actual memory. Changes
-confined to memory operands have status `MEMORY_OPERAND_CHANGE`. Inspect
-the old and new annotations, including alignment, before relying on them.
-Extending scalar loads and truncating stores expose the memory width.
-With explicit byte order, one ordinary scalar access can match disjoint
-parts with the same base, contiguous bytes and per-byte alignment. This
-comparison assumes ordinary accessible memory and ignores faults and
-concurrent observations. Volatile loads must preserve the complete event
-sequence including width, address and memory operands. Changed volatile
-events, volatile stores and atomics are unsupported. The slicer cannot
-match addresses that depend on `G_ANYEXT` across traces. Separate
-extensions may choose different high bits even for identical inputs.
-
-The dump importer expands AArch64 fixed-vector immediate `G_VASHR` and
-`G_VLSHR` and AMDGPU `G_AMDGPU_CVT_F32_UBYTE0` through `UBYTE3` only
-for matching target triples. It also accepts exact binary32 `f0x` constants.
-Inspect `boundary.expanded` for the target and instructions used. These
-expansions are trusted assumptions about the target instructions.
-
-For acyclic, pure machine functions the importer follows explicit jumps
-and fallthroughs, checks listed successors and PHI predecessors, and
-merges each return register with a `G_SELECT` on the branch condition.
-PHIs must precede other instructions in their block. Each return COPY
-must read a value already defined on every path reaching the COPY.
-`CFG_PROVED` and `CFG_REFUTED` describe these guarded values, including
-poison on a branch predicate. This is a value model. It does not model
-branch UB, divergence, EXEC masks or speculative effects. Loops,
-non-entry physical inputs, memory and division on expanded paths are
-rejected. Expansion is bounded at 64 blocks and 128 block visits.
-
-#### Byte order in region verification
-
-The MIR module must identify one byte order in its LLVM DataLayout. For example,
-the bytes `01 23 45 67` at increasing addresses load as `0x67452301` under `e`
-and `0x01234567` under `E`. A truncation of that load to eight bits reads
-the byte at offset zero or three, respectively. The same distinction applies to
-a bitcast of four i8 lanes to i32. A shuffle mask still uses logical lane indices.
-
-The region importer records the order in the target profile. Memory claims
-also bind the order in the contract, the Lean effects and their replay.
-Mixing orders or omitting a required order blocks a function claim.
-[Memory model](phase28/architecture.md) and [lane conversions](phase27/vector-operations.md)
-describe the supported shapes. Target-specific shortcuts and the separate
-value-slice adapter retain their own restrictions.
-
-#### Regions of a changed function
-
-`gmir diff`, `gmir review`, `gmir pass` and `gmir offline` split each changed
-function into regions. A region is a small set of changed instructions with
-the values that enter and leave it. The tool states one local rewrite for each
-region and sends all of them to Lean in one batch. It then composes the local
-proofs into one Lean theorem about the function.
-
-```sh
-gmir diff before.mir after.mir --forward --output "$work/regions"
-gmir replay --evidence "$work/regions" --strict
-```
-
-Each function row lists its regions in `regions` and names the evidence for
-its status in `basis`. Only `function-theorem` and `function-refutation` decide
-a function. The [architecture](phase25/architecture.md) describes the pipeline.
-The `conclusion` is `behavioral_refinement`, the
-[refinement contract](phase26/refinement.md), or `total_on_admissible_inputs`
-with `--total`.
-
-In a `REFUTED` row, `function.ends` says how each side ends on the entry state:
-`returns`, `undefined` or `diverges`. Lean checks both. A run that only uses all
-its steps refutes nothing. If `function.assumptions` contains
-`source-divergence-is-defined`, the result does not apply to a function that is
-`mustprogress`.
-
-| Status | Meaning |
-| --- | --- |
-| `PROVED` | Lean checked the theorem about the complete captured function. |
-| `REFUTED` | Lean checked an entry state on which the function violates the requested refinement. |
-| `REGION_PROVED` | Lean proved the local rewrite, and the checker bound it to both snapshots. |
-| `REGION_REFUTED` | Lean checked a counterexample of the local rewrite. The surrounding code might not produce these inputs. If the region also has `context: PROVED`, the function theorem uses the region with the facts of its place ([facts](phase27/facts.md)). |
-| `REGIONS_PROVED` | Every region is proved. This is not a proof of the function. |
-| `REGIONS_REFUTED` | At least one region is refuted. This is not a counterexample of the function. |
-| `PAIR_UNVERIFIED` | The log does not show that both snapshots come from one pass instance. |
-| `CAPTURE_LIMIT` | The compiler reached a resource limit. |
-| `INVALID_INPUT` | The MIR of this function is malformed, such as an operation with a missing operand, a jump to a missing block or a register that is read before its definition. Other functions of the run continue. |
-
-`target` compares the machines of both snapshots. A local rewrite is pure
-integer arithmetic and holds on every target. The machine of a function
-(`provenance.machine`) is what the pinned `llvm-as` reads from the IR module of
-the MIR file and the pinned `llvm-dis` prints: the triple, the data layout,
-each module flag and the function header with each attribute. Build the two
-tools with `integration/ir_tools.sh LLVM_CHECKOUT` (it replaces an output
-directory only if that is empty, or if its record `ir_tools.sha256` agrees with
-each file and it has no other files), or set `GMIR_IR_TOOLS` or
-`LLVM_BUILD_DIR` to a pinned build that has them. `different` means that any
-part of the machine or the tables differ, so no result applies to one machine.
-Such a function is never `PROVED` or `REFUTED`: its row has the reason
-`target-mismatch` or keeps `REGIONS_REFUTED`, and strict replay rejects a
-function claim for it. A file without an IR module, a module that the tools do
-not accept, or missing tools give `UNSUPPORTED` with the reason
-`target-unknown: ...`. `open`
-means that a profile is incomplete or contradicts itself. `gaps` names each
-reason, such as `unknown architecture`. A contradictory profile also blocks each
-function claim (`contradictory-target`). A capture whose command has
-`-amdgpu-xnack` or `-amdgpu-sramecc` gets `UNKNOWN` with the reason
-`target-override`. The tool never assumes a GPU model.
-
-A region that is never sent to Lean keeps its reason in
-`instances.json`, and strict replay lists it in `skipped`. `ACCEPTED` means
-that the evidence is consistent. It does not mean that every region is proved.
-
-Read `coverage` and `gaps` before you rely on a result. A loop stays
-`partial`, and `relations.json` lists its seven open obligations. Memory
-accesses, unknown implicit writes, irreducible loops and nondeterministic
-values are gaps. For the last item, the gap stays in the list, but the function
-can be `PROVED` or `REFUTED`:
-[Nondeterministic values](phase26/choices.md#production) gives the rules and the
-limits. [Floating-point formats](phase29/formats.md) defines the formats, the
-constants and the NaN results. `G_FNEG`, `G_FABS`, `G_FCONSTANT` and `G_BITCAST`
-are bit operations, and a function with them can get a verdict.
-[Comparison and arithmetic](phase29/arithmetic.md) does the same for `G_FCMP`,
-`G_IS_FPCLASS` and `G_FCOPYSIGN`. [Conversions](phase29/conversions.md) defines
-`G_SITOFP`, `G_UITOFP`, `G_FPTOSI`, `G_FPTOUI` and the two saturating operations. A
-function with them on `f16`, `bf16`, `f32` or `f64` can get a verdict.
-The function checker also handles typed `G_FPEXT`, `G_FPTRUNC`, `G_FCANONICALIZE` and arithmetic
-under the [recorded conditions](phase29/acceptance.md).
-[Fused operations, minimum and maximum](phase29/fused.md) defines `G_FMA`,
-`G_FMAD` and the eight minimum and maximum operations. [The environment](phase29/environment.md) defines the
-rounding, the denormal modes and the reasons for strict operations.
-[Vectors and memory](phase29/vectors-memory.md) defines floating-point lanes, loads and stores.
-A sequential function can combine a typed conversion with a memory access under its explicit interference assumption.
-[Fast-math flags](phase29/fastmath.md) defines the seven flags and `nneg`, and the class of
-each floating-point operation without a model (`floatBoundary` in a report).
-Entries in `witnesses` come from a Python interpreter, so
-they have `trusted: false`. A function with such a witness is never
-`REGIONS_PROVED`.
-
-`--strict` parses the raw snapshots again. It rebuilds every graph, rewrite
-and instance binding, rechecks the Lean library, and then replays each
-certificate and function claim. It never searches.
-A failure names the rejected field. Keep the complete output directory.
-The MIR reader and the return convention are trusted Python code. Lean checks
-the local rewrites, and it checks the function claims of `PROVED` and `REFUTED`
-rows. The binding of a row with basis `regions` is checked in Python only.
-Replay recomputes `summary` from the claims in `run.json` and does not read
-`report.json`.
-
-`gmir offline DIRECTORY` reads a saved `capture.json` and the snapshots that
-it names. It needs no compiler and no network.
-
-For LLVM IR, choose one GlobalISel machine pass. For example, from the repository root:
-
-```sh
-gmir pass tests/gmir/legalize-i8.ll --pass legalizer --llc "$LLC" --no-cache --strict-ci --output result
-gmir replay --strict --evidence result
-```
-
-The same llc and target options produce both MIR snapshots. A third invocation
-prints adjacent before and after frames for the named pass. Each pair must
-match its snapshots before the function can be proved. The claim is that
-the result refines the input under the recorded entry contract. For a single pass,
-`report.json` lists unchanged functions under `unchangedFunctions` when
-both the complete MIR snapshots and the paired pass log show no change.
-This ignores the Legalizer's stage marker. A changed function still needs
-its inputs, control flow and side effects, including unchanged instructions
-that affect the rewrite. An unchanged function contributes no proof.
-A run with only unchanged functions gives `NO_GMIR_CHANGE` and an `EMPTY`
-verdict under `--strict-ci`. See `run.json` for the replayable evidence.
-
-For generic MIR, `gmir pass` and `gmir diff --forward` report `diffScope`
-when the instruction lists differ. The frontend compares ordered instructions
-before building the semantic graphs. `IN_DIFF` marks changed instructions.
-`DEPENDENCY` covers affected uses, their producers and conservative context
-such as memory and control flow. `UNRELATED` means outside this data slice.
-The counts and located gaps are diagnostics. A function-wide failure may
-have no instruction location. A location with no side names both candidates.
-
-When an unsupported function yields no regions, a single-block SSA change
-may still give a standalone scalar statement. This requires a contiguous
-rewrite with matching live outputs and unrelated context. Other inputs to
-the statement are arbitrary typed values. The full function and its effects
-are preserved for the original check. The statement and its answer appear
-under `diffScope.statement` and `diffScope.local`. Replay the separate
-statement with `gmir replay --strict --evidence result/isolated`. A proof or
-counterexample here applies only to that statement. Function coverage and
-the exit status still use the original function result.
-
-Each explicit GlobalISel RUN selects one configuration. Without RUN lines,
-a standalone `.ll` supplies its target triple in the IR. Use `--run "llc ..."`
-to specify one command for either input format. A `.mir` input names its
-pipeline with `-run-pass` in the command and takes no `--pass`.
-Set `GMIR_CACHE` to a
-directory to reuse certificates, and add `--no-cache` to ignore it. Replay
-checks a reused certificate in the same way as a new one.
-
-The [public package](../region-core/README.md) describes the file formats.
-
-### Extract a scalable GEP from GlobalISel
-
-Use an AArch64-enabled `llc` built with
-[LLVM PR 249683](https://github.com/llvm/llvm-project/pull/249683).
-Set `LLVM_SRC` to its llvm-project checkout and use the PR's
-[IR test](https://github.com/llvm/llvm-project/blob/828e632c35a63c2d0e2bfa254681e7b71b08096d/llvm/test/CodeGen/AArch64/GlobalISel/irtranslator-scalable-vector-gep.ll).
-Capture the generic instructions immediately after IR translation, where
-[translateGetElementPtr](https://github.com/llvm/llvm-project/blob/828e632c35a63c2d0e2bfa254681e7b71b08096d/llvm/lib/CodeGen/GlobalISel/IRTranslator.cpp#L2411)
-has emitted the generic address calculation. Look under each YAML
-`name:` in the `body: |` section.
-The original translator asserts on a scalable result, so there is no
-before-patch MIR to compare for this test. Later, AArch64 legalization
-can fall back to SelectionDAG for scalable `G_PTR_ADD`.
-
-```sh
-work=$(mktemp -d)
-testdir="$LLVM_SRC/llvm/test/CodeGen/AArch64/GlobalISel"
-llc -mtriple=aarch64 -mattr=+sve -O0 -global-isel=1 \
-  -aarch64-enable-gisel-sve -stop-after=ir-translator -verify-machineinstrs \
-  "$testdir/irtranslator-scalable-vector-gep.ll" -o "$work/gep.mir"
-sed -n '/^name: *vec_base_const_idx$/,/^\.\.\.$/p' "$work/gep.mir"
-gmir validate "$testdir/irtranslator-scalable-vector-gep.ll" "$work/gep.mir" \
-  --output "$work/translation"
-```
-
-`gmir validate` derives an independent reference from the supplied IR,
-without using function-specific templates. It accepts straight-line integer
-binary operations, i32-to-i64 sign and zero extensions, and GEPs on
-integral p0, using little-endian AArch64 register arguments and results.
-The supported GEP subset includes scalar, fixed and scalable indices,
-scalable i64 constant splats, integer elements, arrays, unpacked literal
-structs and at most one variable index. Flagged GEPs require a single
-variable i64 index. The importer recognizes a constant inserted into
-lane zero of an otherwise unused undefined scalable vector and immediately
-read from the same lane. The frontend uses the dump's DataLayout for field
-padding, allocation stride and pointer width. It reports unsupported
-signatures, types and instructions per function. For IRTranslator cuts,
-`review` also stores the head translation check under each run's
-`validation`, even if the base compiler fails. Read `validationCounts`
-for those results and `counts` for the two-build comparison. A function
-tested at two optimization levels contributes twice. The proofs cover the
-generated register and address model. The IR parser, layout calculation,
-lane-zero simplification and ABI mapping are trusted.
-
-To compare builds, use the same test with `gmir review`. It honors the
-explicit `-stop-after=ir-translator`. If one side fails, the report records
-`COMPILATION_FAILURE` and retains the other dump for inspection.
-
-```sh
-.lake/build/bin/gmir review "$testdir/irtranslator-scalable-vector-gep.ll" \
-  --base-llc "$BASE_LLC" --head-llc "$HEAD_LLC" --output "$work/comparison"
-```
-
-To include the PR's `sve-gep.ll` and `combine-mul.mir` tests, use
-`gmir review 249683 --base-llc "$BASE_LLC" --head-llc "$HEAD_LLC"`.
-This fetches test inputs via `gh`. Supply the two compiler binaries
-yourself. The report records their hashes separately from the PR revisions.
-For `sve-gep.ll`, inspect the IRTranslator run with
-`-aarch64-enable-gisel-sve`. A scalable **result** with a fixed stride
-can be checked. A scalable **stride** can leave no translated body
-(`NO_COMPARABLE_GMIR`).
-
-On macOS the pass capture process samples compiler resident memory
-every 50 ms because Darwin rejects a finite address-space limit.
-Other platforms use the address-space limit. Both paths bound execution
-time and output size. Sampling can miss brief memory spikes.
-
-An explicit test cut takes precedence. For a PR without one, filenames
-under `llvm/lib/` supply hints for IR translation, pre-legalization,
-legalization and post-legalization. Inspect `passHints` and the actual
-`argv` for each run. Without a hint, the defaults are before legalization
-and before register bank selection. An unsupported explicit cut is
-reported instead of silently substituting another stage.
-
-Changes to AMDGPU register bank legalization select the boundaries before
-and after `amdgpu-reg-bank-select`, then after `amdgpu-reg-bank-legalize`.
-Changes to `AMDGPULegalizerInfo` retain the two Legalizer cuts and also
-capture the output of `amdgpu-reg-bank-legalize` on AMDGPU. An explicit
-test cut still takes precedence. A banked snapshot must be legalized,
-bank-selected and unselected.
-
-At the downstream cut, `reference` compares the patched compiler's
-`-stop-before=amdgpu-reg-bank-legalize` and `-stop-after=amdgpu-reg-bank-legalize`
-outputs. Check the primary row separately. A missing output from main
-still gives `NO_COMPARABLE_GMIR`, even when the reference proof succeeds.
-A timeout remains a tool error. For small sets of edited functions (up to
-eight), a timeout after Legalizer can also produce `isolatedLegalizer`
-evidence. Both compilers run on the same standalone, self-contained
-numeric vector freeze. This comparison does not cover sibling functions.
+A proof of a pattern says nothing about the C++ matcher in LLVM that applies it.
 
 #### AMDGPU banked blocks
 
-The `banks amdgpu legalize` statement contains both complete single-block
-bodies. Replay checks their typed SSA definitions, ordered operands,
-memory operands, register banks and terminators before using a theorem
-from [BankLegalize.lean](../GMIR/BankLegalize.lean). The supported
+A `banks amdgpu legalize` file contains two complete single-block
+bodies. The driver checks their typed SSA definitions, ordered operands,
+memory operands, register banks and terminators before it uses a theorem
+from [BankLegalize.lean](../GMIR/BankLegalize.lean). The
 observations assume common live-ins and fixed EXEC within a single wave.
+Run `gmir prove tests/mir/banks/splitFreeze.mir` for an example.
 
 | Transformation | Observation and assumptions |
 | --- | --- |
 | Uniform pointer mask followed by readfirstlane | Every returned word through the SGPR-to-VGPR copies. EXEC must be nonempty. |
 | Uniform i64 truncation and promoted addition | Global store address and low 16 payload bits, for independent ANYEXT choices. The common kernarg read must be valid and invariant. |
 | Uniform i64 truncation and f16 multiply | The same store observation, with the same ordered multiplication, FP mode and NaN result policy. |
-| Seven 64-bit lanes through freeze | One choice per lane and 56 bytes of ordered writes. The matcher checks pointer conversions, offsets and split reads. Pointer lanes use integral p1 with one poison bit per lane. |
+| Seven 64-bit lanes through freeze | One choice per lane and 56 bytes of ordered writes. Pointer lanes use integral p1 with one poison bit per lane. |
 
-The seven-lane widening reads **64 bytes** where the input reads **56**.
-The report records `extraReadBytes` and the memory assumptions. The proof
+The seven-lane widening reads **64 bytes** where the input reads **56**. The proof
 requires a valid aligned input snapshot including all eight extra bytes,
 defined pointer offsets, a valid destination and no concurrent observers.
 It cannot establish that a particular allocation permits the wider read.
-No proof covers instruction selection or arbitrary EXEC changes.
 
-Run `gmir prove tests/mir/banks/splitFreeze.mir --equiv` to check a
-captured block pair. The fixtures under `tests/mir/banks` come from the
-LLVM tests in [#254867](https://github.com/llvm/llvm-project/pull/254867),
-[#254663](https://github.com/llvm/llvm-project/pull/254663) and
-[#254837](https://github.com/llvm/llvm-project/pull/254837).
+### Target-specific scalar intrinsics
 
-In [scalable-gep.mir](../examples/scalable-gep.mir), the source models
-index 3 with a four-byte stride. The target comes from the function's
-`body`. Turn the incoming `%0:_(<vscale x 2 x p0>) = COPY $z0` into
-a typed input, keep the generic assignments, and replace the outgoing
-`$z0 = COPY %3(...)` and return instruction with `ret %3`.
-To check equivalence, run `gmir prove examples/scalable-gep.mir --equiv`.
+Put `target amdgcn-amd-amdhsa gfx1100 ieee-preserve` before `inputs`.
+Use `G_INTRINSIC intrinsic(@llvm.amdgcn.mulhi.i24), %x, %y` with the
+base name and typed operands. The [adapter](../AMDGCN.lean) checks the
+overload. The names cover signed and unsigned
+`mul` and `mulhi` on low 24-bit inputs, `sbfe`, `ubfe`, `class`,
+`frexp.mant`, `frexp.exp` and `cvt.off.f32.i4`. Poison propagates
+from every operand. Floating-point status flags are not in the model.
+
+[amdgcn.mir](../examples/amdgcn.mir) extracts the high word of a 64-bit
+intrinsic product. [mulhi.mir](../examples/mulhi.mir) expresses the same
+source with generic truncations, extensions and a multiply. These proofs do
+not verify instruction selection or hardware.
+
+### Scalar operations and limits
+
+- The limits are 256 KiB of text, 16 inputs, 64 live-outs and 64
+  distinct expression nodes after the driver expands flags and vectors and
+  shares equal nodes. Each expression has at most 256 occurrences, and all
+  outputs together have 4,096. The closed patterns have their own limits.
+- The [opcode matrix](opcode-matrix.md) lists the opcodes. The integer operations
+  include saturating arithmetic, high products, funnel shifts and bitfield operations.
+  Division needs a [guard or a literal divisor](#guarded-division-and-remainder).
+  Count operations require
+  enough result bits for the input width or, for a literal, its actual count.
+  [Decode.lean](../GMIR/Decode.lean) checks the exact operand and result types.
+- `G_FNEG`, `G_FABS`, `G_FCOPYSIGN`, `G_IS_FPCLASS` and `G_FCMP`
+  support `f16`, `f32` and `f64`. Use a final decimal class mask
+  from 0 to 1023, as in `G_IS_FPCLASS %x, 64`. Write comparisons as
+  `G_FCMP floatpred(oeq), %x, %y`. A comparison in a rewrite file cannot have
+  fast-math flags.
+- `G_SITOFP` and `G_UITOFP` round to nearest with ties to even.
+  `G_FPTOSI` and `G_FPTOUI` truncate toward zero. Nonfinite inputs
+  and out-of-range truncated results give poison.
+  `G_FPTOSI_SAT` and `G_FPTOUI_SAT` clamp to the result range and map
+  NaNs to zero. `G_FPEXT` and `G_FPTRUNC` widen and narrow between the
+  three formats, quiet NaNs and round to nearest with ties to even.
+- There is no general `G_FADD`, `G_FSUB`, `G_FMUL` or `G_FDIV` in a rewrite file. These
+  operations occur only in closed patterns. `gmir diff` has a larger set.
+- For `G_ICMP intpred(ult), %x, %y`, choose the predicate from
+  `eq ne slt sgt ult ugt sle sge ule uge`.
+  The result, select conditions and carry bits use i1. Three-way comparisons
+  `G_SCMP` and `G_UCMP` require a result of at least two bits.
+- Write the bit offset of `G_INSERT` or `G_EXTRACT` and the narrow width
+  of `G_SEXT_INREG` as a final unsigned decimal operand without leading zeros.
+  For example, `%lo:_(i8) = G_EXTRACT %x, 0` takes the low byte
+  of a wider input. `G_SBFX` and `G_UBFX` use two literal
+  operands after the value for the offset and nonzero field width.
+  The field must fit. [bfe-width.mir](../examples/bfe-width.mir) distinguishes
+  a full generic field from an AMDGPU intrinsic width reduced modulo
+  the value width. [ubfx-mask.mir](../examples/ubfx-mask.mir) checks a
+  zero-offset extraction against a computed low-bit mask.
+
+The JSON input file for `eval` maps every input name to a hexadecimal string,
+`"poison"`, `[value,"pattern"]` or `[value,knownZero,knownOne]`. The pattern
+uses the KnownBits syntax above. Omitted masks are zero.
+Masks must be disjoint and agree with each defined value. A numeric zero alone gives
+no known-zero facts. Thus the facts `zero`, `ones`, `required`, `masks`, `ult` and `KnownBits` can be
+false in `eval` if the input has no mask.
+
+### Symbolic scalar rewrites
+
+[WordSym](../GMIR/WordSym.lean) is one of the proof methods for same-width
+scalar `G_ADD`, `G_SUB`, `G_MUL`, `G_AND`, `G_OR` and `G_XOR` nodes. The field
+`binding.wordSym` in the certificate names the check that the proof used.
+
+| Version | Check | Example |
+| --- | --- | --- |
+| `eq-v1` | [`check_sound`](../GMIR/WordSymSound.lean) folds literal pairs, removes neutral operands and combines adjacent right-hand AND masks on both sides. | [Pair](../examples/wordsym-pair.mir) and [pair with a guard](../examples/wordsym-defined.mir) |
+| `refine-v1` | [`checkRefine_sound`](../GMIR/WordSymRefineSound.lean) keeps equal pairs and further reduces only the source of each remaining pair. | [Dropping a poison dependency](../examples/wordsym-refine.mir) |
+| `guard-v1` | [`checkGuard_sound`](../GMIR/WordSymGuardSound.lean) normalizes both sides using facts from the original guard under a sound environment. | [Disjoint addition](../examples/wordsym-guard.mir) |
+
+Equality preserves poison even in `x & 0`. Refinement can
+replace `a xor a`, `a & 0` and `a * 0` with zero. In the opposite direction,
+such a rewrite can introduce poison into a defined output.
+
+With `pre masks(%x, %y, false)`, the inputs' known zero bits together
+cover every bit. WordSym can rewrite their sum to OR. With `pre %x defined`, it can
+also replace `x xor x` with zero.
+
+## Directed MIR comparisons
+
+`gmir diff` compares two MIR files. `--semantic-profile` selects the pipeline
+stages that the command accepts.
+
+```sh
+gmir diff before.mir after.mir --semantic-profile auto --forward --output result
+gmir diff generic.mir selected.mir --semantic-profile gmir-to-machine --forward --output lower
+gmir replay --strict --evidence lower
+```
+
+| Profile | Old side and new side |
+| --- | --- |
+| `auto` (default) | The driver reads the stage from both files. |
+| `gmir-v1` | Both sides are generic MIR. |
+| `gmir-to-machine` | The old side is generic MIR. The new side is selected. |
+| `machine` | Both sides are selected. |
+
+Only a small number of AMDGPU and AArch64 patterns with selected instructions have a
+proof. The default check of a comparison with a selected side is forward only. MIR after register
+allocation and assembly have no model. The
+[backend description](../mir-infra/README.md) has the details.
+
+### Compare two LLVM MIR snapshots
+
+```sh
+gmir diff before.mir after.mir --output "$work/diff"
+cat "$work/diff/report.json"
+gmir replay --strict --evidence "$work/diff"
+```
+
+Use YAML MIR from `llc -stop-before` or `-stop-after`. Both files must have the same
+triple, data layout, CPU and features. The command matches
+functions by name. Add `--diff-only` to skip proofs. The output
+directory must be new. Without `--output`, the command deletes the evidence at the end.
+
+Without `--forward`, the command checks both directions, and the function is `PROVED`
+only if both are proved. Use `--forward` to check only that the new function refines
+the old one.
+
+`--total` adds a requirement for deterministic scalar programs: the source must return for each defined
+input, and the target must refine it there. A different program gives `UNSUPPORTED` with
+the reason `totality requires a deterministic scalar program`.
+
+#### Regions of a changed function
+
+The driver divides each changed function into regions. A region is a small set of
+changed instructions with the values that enter and leave it. The driver composes the proofs
+of the regions into one Lean theorem about the function, or proves the function
+directly.
+
+`report.json` has one entry in `runs` for each compared pair of files, with
+these fields:
+
+| Field | Meaning |
+| --- | --- |
+| `functions` | One row for each changed function |
+| `functions[].status` | The verdict for the function |
+| `functions[].basis` | `function-theorem`, `two-function-theorems` or `function-refutation` if Lean decided the function. `incomplete` if one direction has no result. |
+| `functions[].conclusion` | `behavioral_refinement`, `behavioral_equivalence`, `counterexample` or `unresolved`. With `--total` it is `total_on_admissible_inputs`. |
+| `functions[].reason` | Why there is no verdict |
+| `functions[].forwardStatus`, `reverse` | The two directions of an equivalence check |
+| `functions[].regions` | The local statements. `REGION_PROVED` and `REGION_REFUTED` are not verdicts for the function. |
+| `functions[].valueSlice` | A proof of one returned value in a function that is `UNSUPPORTED` because of its other effects |
+| `unchangedFunctions` | Functions that are the same on both sides. They give no proof. |
+
+A refuted region does not refute the function. The surrounding code might not
+produce these inputs, or it might not use the wrong bits.
+
+The function rows can contain more fields for a specific model, for example `memory`,
+`wave` or `environment`. The design records for these models are [memory](phase28/architecture.md),
+[nondeterministic values](phase26/choices.md) and [floating point](phase29/README.md).
+
+#### Diagnostics
+
+The driver prints a line `mir-diagnostic: ` with a JSON record on standard error for each gap.
+`stage`, `code`, `function`, `opcode` and `reason` tell you which instruction
+stopped the proof.
+
+```sh
+gmir diff before.mir after.mir 2>diagnostics.log
+sed -n 's/^mir-diagnostic: //p' diagnostics.log | jq .
+```
+
+### Check one compiler pass
+
+`gmir pass` runs one GlobalISel pass in the LLVM that is built with lean-gmir, and compares the MIR
+before and after the pass. It checks the forward direction.
+
+```sh
+gmir pass tests/gmir/legalize-i8.ll --pass legalizer --strict-ci --output result
+gmir replay --strict --evidence result
+```
+
+Each GlobalISel `RUN` line selects one configuration. Without `RUN` lines,
+a `.ll` file supplies its target triple in the IR. Use `--run "llc ..."`
+to give one command. A `.mir` input names its
+pipeline with `-run-pass` in the command and takes no `--pass`. If a run changes no function,
+the verdict is `EMPTY`.
+
+`gmir pass` cannot use a different `llc`. To check your own compiler, use
+[`gmir review`](#compare-a-single-mir-combiner-pass), or make the two MIR files
+and use `gmir diff`.
+
+`gmir offline DIRECTORY` reads a directory with a `capture.json` and saved MIR snapshots. It
+needs no compiler run and no network.
 
 ### Compare a single MIR combiner pass
 
-For a `.mir` test, `gmir review` runs the explicit `-run-pass` list on
-both compilers. A single-block fixture can end with physical output
-copies. Their register names and types must agree across the two dumps.
-The comparison observes all copied bits. For a narrow ABI return, check
-the actual return width before interpreting a register difference.
+`gmir review` runs the `RUN` lines of a test with two compilers that you built, and compares
+the outputs in both directions. It runs your compilers directly on the host, without a
+sandbox. Use only compilers that you trust.
 
 [This AMDGPU fixture](../examples/narrow-shl-nsw.mir) exercises the narrowing
 of a signed-no-wrap shift in [#237714](https://github.com/llvm/llvm-project/pull/237714)
@@ -1055,379 +721,99 @@ and [#238803](https://github.com/llvm/llvm-project/pull/238803).
 Use the unmodified compiler and a build with one of the patches.
 
 ```sh
-.lake/build/bin/gmir review examples/narrow-shl-nsw.mir \
-  --base-llc "$BASE_LLC" --head-llc "$HEAD_LLC"
+gmir review examples/narrow-shl-nsw.mir \
+  --base-llc "$BASE_LLC" --head-llc "$HEAD_LLC" --output "$work/comparison"
 ```
 
-### Verify rewrites and LLVM PRs
+- For a `.mir` test, `review` uses the `-run-pass` list of the test.
+- For a `.ll` test, it stops both compilers before the legalizer and before register bank
+  selection. If the test has a `-stop-before` or `-stop-after` option for a supported point,
+  it uses only that point.
+- For `-stop-after=ir-translator`, it also compares the head output with the LLVM
+  IR, as `gmir validate` does. The results are in `validation` and `validationCounts`.
+- If one compiler fails, the row has the status `COMPILATION_FAILURE`.
 
-After building, use `gmir verify` with one or more standalone GMIR rewrites
-or with [live PRs](#live-llvm-prs).
+`gmir review NUMBER --base-llc ... --head-llc ...` takes the tests from an LLVM PR.
+
+### Check the IR translator
+
+`gmir validate SOURCE.ll TARGET.mir` compares LLVM IR with the output of the IR translator.
+It makes its own translation of the IR and checks both directions.
 
 ```sh
-gmir verify examples/xor.mir examples/weak.mir
+llc -mtriple=aarch64 -mattr=+sve -O0 -global-isel=1 \
+  -aarch64-enable-gisel-sve -stop-after=ir-translator -verify-machineinstrs \
+  test.ll -o "$work/test.mir"
+gmir validate test.ll "$work/test.mir" --output "$work/translation"
 ```
 
-The JSON response gives the overall status and the directory containing
-`report.json`, the inputs and any certificates. Use `--output` to choose a
-new directory. For files, inspect `results` for the verdict on each rewrite.
-The first example reports `PROVED` for XOR and `REFUTED` for the weaker guard.
+It accepts functions with one block, integer binary operations, integer extensions and
+`getelementptr` instructions on `p0`, for little-endian AArch64 with 64-bit pointers. Each other
+function gets `UNSUPPORTED` with a reason. The IR parser, the layout calculation and the
+mapping of the arguments to registers are trusted.
+[scalable-gep.mir](../examples/scalable-gep.mir) is a rewrite file for one such function.
 
-Standalone `prove` and `verify` default to forward refinement. Add `--equiv`
-to check both directions with the same guard and output order. A checked
-refutation in either direction refutes equivalence. Otherwise an unsupported
-direction takes precedence over an open goal. One envelope retains all
-available checked evidence, including partial results. Add `--explain` to see
-candidate selection, open goals and budget limits. See the
-[proof search limits and evidence](automatic-proof-progress.md).
+### Live LLVM PRs
 
-Both commands use the same proof search, including a bitwise Lean tactic
-for eligible scalar rewrites with one to four inputs and an optional extra
-input guarded by `defined`. A fresh process checks decisive certificates
-against the original bytes. Inconclusive checks stay `UNKNOWN`.
+`gmir verify --pr NUMBER` checks the CodeGen tests that an LLVM PR changes. It needs an
+authenticated GitHub CLI and the [Linux prerequisites](install.md#live-llvm-prs).
 
-#### Scope summary and strict CI
+```sh
+gmir verify --pr 249683 --strict-ci --output "$work/pr"
+gmir replay --strict --evidence "$work/pr"
+```
 
-Every verification command returns `summary`. It counts the discovered,
-attempted, proven, refuted, unknown, unsupported, skipped, invalid and failed
-units of `requestedScope`, and gives one `verdict`. `coverage` is the attempted
-share of the discovered units. It does not measure the rest of a PR.
+The command does these steps:
 
-By default an open or refuted result still exits 0. Add `--strict-ci` to
-`verify`, `prove`, `diff`, `review`, `validate`, `pass` or `offline` to derive
-the exit code from the verdict. Only a fully proved scope exits 0.
+1. It fetches the current LLVM `main`, the head of the PR and their merge base.
+2. It applies the difference between the merge base and the head to `main`. If the patch does not apply, the
+   command stops with the diagnostic `PATCH_CONFLICT` and exit code 2.
+3. It selects each changed `.ll` and `.mir` file below `llvm/test/CodeGen/`. All other files
+   go to `skipped`.
+4. It builds `llc` for `main` and for the patched tree in a sandbox. The first build for a
+   revision and a target can take a long time. The limit is four hours.
+5. It runs the `RUN` lines of the patched test with both compilers and compares the outputs. A
+   `RUN` line must have an explicit triple and must be in the supported form.
+   For a `.mir` test it also compares the test input with the MIR in the `CHECK`
+   lines.
 
-| Exit | Verdict | Meaning |
+Read `countsByComparison` in the report before you interpret a verdict.
+
+| Comparison | Old side | New side |
 | --- | --- | --- |
-| 0 | `PROVED` | Every unit is proved for the requested conclusion. |
-| 1 | `TOOL_ERROR`, `PATCH_CONFLICT` | A tool, compilation or patch application failed. |
-| 2 | `INVALID_INPUT` | A unit is malformed. |
-| 3 | `UNSUPPORTED` | No unit is proved, refuted or open, and at least one is outside the model. |
-| 4 | `REFUTED` | At least one unit has a checked refutation. |
-| 5 | `UNKNOWN` | No unit is proved, and at least one is open. Region-level results count as open. |
-| 6 | `PARTIAL` | Some units are proved. The others are open, unsupported or skipped. |
-| 7 | `EMPTY` | The request is valid but has nothing to prove, such as two equal dumps. |
+| `patched_refines_main` | Output of `main` | Output of the patched compiler |
+| `main_refines_input` | Test input | Output of `main` |
+| `patched_refines_input` | Test input | Output of the patched compiler |
+| `patched.after_refines_patched.before` | Input of the pass in the patched compiler | Output of the pass |
+| `expected_mir_refines_input` | Test input | MIR in the `CHECK` lines |
+| `patched.after_refines_base.after` | Output of your base compiler (`--base-llc`) | Output of your head compiler |
 
-Errors take precedence over refutations, and refutations over the other rows.
-A command line without its required arguments also exits 2. It prints usage to
-stderr and no JSON, because there is no request. `EMPTY` always has a report.
+`main_refines_input` and `patched_refines_input` occur only if you supply
+`--pr-tools` or if `main` cannot compile the test.
 
-Use `gmir replay --evidence DIRECTORY --strict` on the output directory of any
-of these commands. `gmir prove` returns a single certificate instead.
+If the summary has the verdict `EXPECTATION_REFUTED`, only `expected_mir_refines_input` was
+refuted. This does not show a defect in the compiler.
 
-#### Live LLVM PRs
+The report also has these fields in `pullRequest`: `pins` with the exact revisions, `patchedTree`,
+`patchSHA256`, `compilers` with the SHA-256 of each `llc`, `inputs`, `skipped` and
+`unsupportedTests`. A test that the tool cannot run counts as `UNSUPPORTED`.
 
-Run `gmir verify --pr <number>` with an authenticated GitHub CLI.
-The checker fetches LLVM main and pins the PR head and base. It reconstructs
-the full binary diff from the merge base to the head, checks the file list
-against GitHub and applies the patch to main in a temporary Git index.
-For changes confined to LLVM test files (`.mir` or `.ll`), the checker
-compares all affected paths at head and main, including both names of a
-rename. If the same paths are absent and all remaining modes and blob IDs
-match, it records `TESTS_ALREADY_PRESENT`, uses the main tree as patched
-output and selects tests from the original diff.
-The per-PR fields `main` and `patchedTree` identify the exact comparison pair.
-When the baseline differs from today's LLVM main, `currentMain` retains the
-fetched revision. Check `patchStatus` before interpreting results.
-
-| Status | Pair |
-| --- | --- |
-| `MERGED_HISTORY` | First parent and actual merge commit, with the landed diff saved separately. A different changed-file set is an error. |
-| `BRANCH_BASE` | Merge base and head of a PR targeting a branch other than main. This retains the prerequisite changes. |
-| `PR_SNAPSHOT` | Merge base and head when a change to LLVM library sources, headers, TableGen, CMake or GlobalISel unit tests conflicts with current main. `mainConflict` retains the diagnostic. |
-| `PATCH_CONFLICT` | No usable pair. The command returns a nonzero exit. |
-| Absent after successful application | Current main and the tree obtained by applying the diff. |
-
-The checker derives changed lines from the selected pair. It accepts multiple numbers
-and shares certificates for identical rewrites within a run.
-If a PR's metadata or patch cannot be retrieved consistently, the checker
-records a `TOOL_ERROR` with the PR number, stage and reason. It finishes
-the other PRs and exits with code 1. If Git cannot read a patched test
-file, the report includes its path and the `cat-file` stage. Processing
-continues with the remaining files and PRs, with the same nonzero exit.
-A failure to fetch the common main revision still stops the entire batch.
-No prior PR models, expected verdicts or manual replay are required.
-
-The CLI extracts obligations only from changed `.mir` and `.ll` files under
-`llvm/test/CodeGen/`. It also runs changed `TEST`, `TEST_F` and `GTEST_TEST` cases in GlobalISel C++
-unit test sources, including edits within existing bodies. Local builds of
-`GlobalISelTests` select the backend from the fixture prefix (AMDGPU, X86,
-RISCV, ARM or Mips), defaulting to AArch64. The report records log digests,
-exit codes and a separate regression result. A timeout preserves partial output.
-Missing, skipped and failed executions are errors. Even a passing concrete
-test contributes no proof. Other files participate in the full patch check
-and appear in `skipped`. An implementation-only patch makes no proof attempt.
-`counts` reports it as `UNSUPPORTED`, and `summary.verdict` is `EMPTY`.
-
-On Linux the default sandbox builds llc and FileCheck together from
-the exact llvm-project object used for that side of the comparison.
-For trusted local sources and test inputs on a machine without bubblewrap,
-the following commands build a local pair and use it for verification.
-
-```sh
-python3 integration/compilers.py --trusted-local --output tools.json "$MAIN" "$PATCHED_TREE"
-gmir verify --pr "$NUMBER" --pr-tools tools.json
-```
-
-Use the full `main` and `patchedTree` object IDs from the report. Both must
-exist in the same local llvm-project repository under
-`$XDG_CACHE_HOME/lean-gmir/llvm.git` (default `~/.cache/lean-gmir/llvm.git`).
-An applied tree can differ from the PR head. If main advances and the pair
-changes, rebuild for the new IDs. Omitting the revisions builds the
-project pin for fixed fixtures. Repeat `--target` to restrict the six
-default backends. Only run this command for revisions you trust because
-the host executes build scripts and binaries without sandboxing.
-
-```sh
-python3 integration/compilers.py --trusted-local --output pinned.json
-GMIR_PR_TOOLS=pinned.json python3 -m unittest tests.test_pr_toolchain.PinnedDiagnostics \
-    tests.test_pr_stages.PinnedStages tests.test_pr_check_routes.Upstream
-```
-
-The opt-in tests read original inputs from that Git object, run the
-original commands and the diagnostic route, and check the FileCheck input
-digests and exit codes. The manifest maps each full comparison revision
-to a target such as `AArch64`, `RISCV`, `AMDGPU` or `GlobalISelTests`.
-Each target entry must give an absolute `path` to a nonempty executable
-file and its `sha256`. MIR comparisons requiring assertions use a separate
-`AArch64-assert` entry for each revision. A release
-build can additionally supply a `rules` object mapping a named combiner rule
-to the integer ID from that build's generated table. These tools run directly
-on the host. The compiler and FileCheck must report a version ending in
-`-gmir-<full object ID>`, embedded by the build helper. A hash alone cannot
-associate a tool with the listed revision. Both the hash and the version
-are checked before replay. The marker records the selected source and
-does not authenticate an untrusted build. The explicit `verify --pr`
-base/head llc path checks these markers against the PR base and head.
-GlobalISelTests remains hash-checked. Without the flag, automatic
-compilation and execution still require the Linux sandbox.
-
-A new or edited GlobalISel RUN command selects all functions in the patched
-test for that command. The same applies when a module header edit changes
-the command’s effective triple or DataLayout. A command-line triple still
-overrides the module triple, subject to the MIR target checks. Other commands
-keep function-level selection. The checker compares joined RUN lines, so
-reordering them alone does not select extra functions. A removed command
-has no patched run to check. RUN discovery reads quoted options on the
-compiler side of the pipe. FileCheck arguments cannot enable a compiler pass.
-
-For IR files the checker tracks which functions have edited checks under
-each command's active prefixes. This includes checks in function bodies,
-leading and trailing labels, and deletions in the old file. Checks owned
-only by a sibling llc invocation can leave a GlobalISel RUN `unaffected`.
-A real change to the IR or a dependency still reaches every relevant RUN.
-Commands without a recognized FileCheck invocation retain the conservative
-selection.
-
-- For changed MIR tests, the checker reads concrete FileCheck sequences
-  without running lit. When every edit is a recognized check under another
-  active prefix, a RUN appears as `unaffected` in the report and contributes
-  no verdict or coverage unit. Shared prefixes still select every matching
-  RUN. FileCheck prefixes can use separate values, equals signs or repeated
-  options. Both `--check-prefix` and `--check-prefixes` accept comma-separated
-  lists. Required prefixes must occur across the file unless the RUN
-  specifies `--allow-unused-prefixes`. An active directive with an unsupported modifier such as
-  `CHECK-NEXT{LITERAL}` makes its function `UNSUPPORTED`. The checker also
-  diagnoses directives in unexpected positions. If it cannot identify
-  an owning function, the RUN is `UNSUPPORTED`. In this PR frontend,
-  literal MIR bodies and embedded IR modules accept
-  explicit indentation and chomping indicators such as `|2`, `|-` and `|+`.
-  They end at the next document, an explicit end marker or the end of the file.
-  Edits in embedded IR select the corresponding MachineFunctions, including
-  changes to function attributes and references to globals and metadata in
-  the MIR itself. Shared module inputs or an ambiguous index select all
-  owners. This indexing step supplies no additional proof assumptions.
-  MIR expectations require stdout when an output is specified. They
-  accept explicit MIR input and simplified output. Single-quoted MachineFunction
-  names use YAML apostrophe escaping. Label separators accept spaces and tabs.
-  The C++ backend resolves `-only-enable-rule` and `-disable-rule` with
-  TableGen matchers from the pinned LLVM build for AArch64, AMDGPU, RISC-V
-  and X86. It checks the pass spelling for the selected pass manager.
-  The comparison driver accepts a named leaf or a supported multi-rule
-  enable filter for the target. Only pinned capture uses the resolved
-  numeric IDs. External compiler replay has a separate allowlist.
-  The AMDGPU pair `simplify_demanded_bits,intrinsic_demanded_bits` is
-  accepted only for FileCheck with an explicit AMDGPU triple. The second
-  rule has no ID in the pinned build.
-  The checker tests whether the expected MIR refines the test input.
-  Expectation checks alone cannot establish what LLVM emits. A library
-  change with a no-change expectation in a supported AArch64 pre- or
-  post-legalizer combiner also triggers actual compiler comparisons.
-  `compilerComparison` separates input-to-old, input-to-new and old-to-new.
-  When the manifest supplies both matching trusted compilers and a
-  library change includes an incomplete combiner expectation, the checker
-  may still compare a complete single-block AArch64 integer input with
-  the compiler outputs. The expectation remains unsupported.
-  Only the patched comparison and expectation enter the requested verdict.
-  `inventory` lists old refutations and invalid fields by PR, file and function,
-  and counts unique inputs and forward rewrites. Shared fixtures retain
-  distinct compiler comparisons. A prevented rewrite is a diagnostic.
-  The FP extremum slice checks both signs of zero per lane, excluding
-  other inputs. Pure debug metadata and LegalizerInfo diagnostics are
-  skipped for proofs. Supply a trusted `FileCheck` entry at the patched
-  revision to replay supported debug-only O0 combiner commands. Legalizer
-  diagnostics also require an `AArch64-assert` or `RISCV-assert` entry.
-  Their concrete results appear under `regression`.
-
-  When the patched manifest provides both FileCheck and the matching target
-  compiler, an unsupported RUN can also carry diagnostic replay evidence.
-  The allowlist covers the GISel value-tracking printer, selected IR stops
-  from IR translation through instruction selection, assembly output and
-  MIR passes. The diagnostic tables in
-  [live_checks.py](../integration/live_checks.py) bind each MIR pipeline
-  to its backend, pass manager and permitted controls. Wrapped passes and
-  ordered sequences retain their original arguments. A fixture without
-  an explicit command-line triple can select a compiler from its IR.
-  The checker preserves the command's original target options. It validates
-  FileCheck variable presets against the actual fixture and keeps missed
-  optimization remarks in the merged stream when requested.
-  FileCheck can check sparse patterns and target register classes once
-  for the whole MIR file. With a matching tool manifest, this also applies
-  when only a slice of an expectation has a proof obligation. A slice
-  alone never starts a compiler build. The replay
-  preserves stdin and merged output modes. A matching FileCheck result
-  leaves each function's original verdict intact.
-  Late IR stops use a separately identified generic cut before register
-  bank selection for a paired comparison. If a base build fails, a
-  diagnostic run on the patched tool can still supply FileCheck evidence.
-  The report retains the original build failure.
-  An explicit unregistered-pass diagnostic for the single legacy
-  register bank selection pass allows one retry between `reg-bank-select`
-  and `regbankselect`. The row retains the original command, the attempted
-  alias in `argv` and the first diagnostic in `passCompatibility`. Negative
-  RUNs, pass lists and target-specific passes never use this retry.
-
-  A failed tool or check produces a tool error. `failureKind` distinguishes
-  `TOOLCHAIN`, `MIR_PARSE`, `LLC_ERROR`, `FILECHECK_MISMATCH` (exit 1),
-  `FILECHECK_ERROR` and `RUN_COMMAND`. A second failure during diagnostic
-  replay after a build error uses `diagnosticFailureKind`. The inventory
-  separates `toolFailures` from `proofRefutations`, which lists directions
-  with replay-accepted counterexamples. No replay of a free-form pass
-  list or user-supplied output path is allowed.
-  For MIPS32r2
-  instruction selection it can check left/right word pairs on either
-  endianness under the [word model](../GMIR/Mips.lean). This path
-  excludes microMIPS, release 6 and halfword accesses.
-  Pre-bank AArch64 scalar GPR definitions retain their integer type.
-  For AMDGPU generic instructions, a typed slice may project SSA values
-  in a single SGPR or VGPR bank. The boundary records the bank. It covers
-  the scalar value or one lane, and excludes bank allocation, cross-lane
-  behavior, memory and special registers.
-  A single implicit 16-bit virtual result on `S_ENDPGM` can serve as
-  the observable output. A widened build followed by a terminal extract
-  at the same input index compares all original lanes. An out-of-range
-  source index produces poison. A shuffle mask entry of `undef` also
-  produces a poison lane. AArch64 pairwise-add slices compare the ordered
-  f32 operands, keeping each unmerge result distinct.
-
-  AArch64 unsigned reductions of 65–512 bytes from one load can use a
-  sum in the inclusive range from zero to 255 times the lane count.
-  The extractor checks that the reduction covers each lane exactly once
-  and tracks narrowing of partial sums. If the old compiler fails on
-  a multi-function fixture, a standalone reduction can be retried for
-  diagnostic evidence. The original RUN failure remains visible.
-  Scalar memory splits compare contiguous byte footprints and alignment
-  in the target byte order, including big-endian 80-, 96- and 160-bit
-  stores. Proofs assume valid memory and defined address calculations.
-
-  AArch64 scalar `G_VSCALE` slices share one defined scale across both sides.
-  A void stub may specify `vscale_range(1,N)` inline or via an attribute
-  group. The single argument form `vscale_range(1)` sets N to 1. A representable
-  power-of-two upper bound uses `1 + (input & (N-1))`. An unconstrained scale covers all
-  bit patterns. An edit to the embedded range selects its user even when
-  the machine body is unchanged. Check the scale against the target before interpreting a
-  refutation. For AMDGPU, a direct `G_SEXT_INREG` to zero-offset `S_BFE_I64`
-  slice compares the value of one SGPR pair and excludes SCC and other state.
-  The AMDGPU p1 vector-copy slice compares the stored bits using a
-  little-endian integral 64-bit pointer carrier. Its boundary records
-  read and write sizes. It assumes valid accesses including any extra
-  bytes read and excludes provenance and memory safety.
-- For supported CodeGen IR tests with explicit GlobalISel RUN lines,
-  the checker builds `llc` for the selected pair, then compares
-  both on the same patched IR at the recorded pass boundary. Selection
-  tracks multiline headers and quoted function names. Changed checks can
-  also identify an owner through line-anchored assembly and MIR labels,
-  an IR definition header, a named instruction selection fallback warning
-  or an assembly symbol comment matching the label. Other regular
-  expressions in labels do not determine a function. Changes to shared
-  attribute groups select the functions that reference them directly in
-  their headers or call sites. Renumbering an otherwise identical group
-  alone does not. Changes to a defined function’s interface also select
-  its users. A shared global reference triggers a full module check.
-  Changes to initializers, aliases and metadata select direct and transitive
-  users. Module assembly, comdats, named metadata, LLVM special globals,
-  named types and external function declarations can affect all
-  surviving definitions, so the checker revisits the entire module.
-  See the [Linux prerequisites](install.md#live-llvm-prs). The cache under
-  `$XDG_CACHE_HOME/lean-gmir` (default `~/.cache/lean-gmir`) stores a
-  shallow bare LLVM repository and binaries keyed by revision and target.
-  The report records compiler identities and dump hashes. Cold builds
-  also produce build logs in the output directory. Compiler setup and build
-  failures appear as `TOOL_ERROR` at stage `build`. A timeout or launch
-  failure during primary compilation reports `TOOL_ERROR` with the side
-  and pass boundary. Other cuts continue. The IR path recognizes
-  32-bit X86, ARM and Thumb subarchitectures, and both widths and byte
-  orders of Mips. ARM64EC, arm64e and arm64_32 tests select the AArch64
-  backend. The compiler still receives the requested triple.
-  Target and pipeline controls use a restricted list of values, including
-  relocation, code model, float ABI and register bank selection.
-  Negative RUNs are skipped for proofs. With trusted target and FileCheck
-  binaries at the patched revision, supported `not llc ... 2>&1 | FileCheck %s`
-  commands require exit 1 and matching diagnostics. Signals, fatal errors,
-  unexpected success and mismatches fail the regression. Inspect
-  `compilerExit`, `fileCheckExit` and `fileCheckInputSHA256`. Use lit for
-  `not --crash` and commands outside the supported subset.
-  If main has no post-legalizer output for a function, a separate
-  `reference` check can compare the patched compiler’s input and output
-  at legalization when the target triple and layout agree. The comparison against main
-  remains `NO_COMPARABLE_GMIR`.
-  Unresolved attribute IDs shared by both versions stay opaque during
-  selection and are reported. Both compilers still receive the original IR.
-  A RISC-V scalar splat slice stops at the broadcast input. It tracks
-  index zero through insert/extract and VLMAX moves. The frame cast
-  slice checks only the bits passed in `$x10` given the same frame address.
-  For scalar AMDGPU `fabs(fmul)` contracted into FMA or FMAD, a slice
-  checks the finite product and addend signs, including both subtraction
-  orders. FMA requires contract on both original arithmetic operations.
-  FMAD rounds the product separately. An expanded BF16 multiply may
-  require an earlier source boundary. In that case the report keeps the
-  unsupported same-cut comparison in `sameCut` and identifies the source
-  as main before legalization. The projection follows the low lane of
-  a packed pair or the BF16 sign bit shifted into the f32 sign position.
-  These slices exclude rounding, exceptions, the numerical result and
-  memory effects.
-  Selected RISC-V vector selects also compare the IR expression with
-  the returned bits under explicit ABI assumptions. AArch64 interleaved
-  stores compare lane order with the IRTranslator output on each revision.
-  Explicit pass boundaries apply to the primary comparison. An auxiliary
-  dump uses its own boundary and retains all other code generation options.
-  An auxiliary dump failure is recorded for each dependent check. Other
-  functions and independent checks continue. A tool failure gives a nonzero
-  exit, while an unsupported dump format is reported as `UNSUPPORTED`.
-
-Inspect `report.json` for the exact source, function, boundary, assumptions
-and evidence. Multiple PRs appear under `prs`. Check `countsBySource`
-to distinguish a baseline counterexample from one on patched main. Files
-outside the supported paths appear in `skipped`. Counts include runs,
-functions and additional checks. They are not a fraction of the PR proved.
-`NO_GMIR_CHANGE` and `NO_COMPARABLE_GMIR` do not establish correctness.
-`SLICE_PROVED` covers only the recorded values. A forward proof permits
-a poison result to become defined. It does not imply equivalence.
-`UNKNOWN` means proof search was inconclusive. `UNSUPPORTED` marks gaps in
-extraction or modeling. Check which revision a counterexample concerns.
-
-To compare your own two builds, pass `--base-llc` and `--head-llc` with
-one PR number. Like `gmir review`, this checks both directions. You
-are responsible for matching those binaries to the revisions.
-
-Use the [PR reply template](#pr-reply-template) to summarize the results.
+- The default check is "new refines old". Add `--equiv` for both directions.
+- `gmir verify --pr 1 2 3` accepts more than one number and writes one directory for each PR.
+- To use your own builds, add `--base-llc FILE --head-llc FILE`. This checks both
+  directions, as `gmir review` does. You are responsible for the revisions of these files.
+- `--pr-tools FILE` names a JSON file with trusted `llc` builds. It maps each full revision
+  and each target, for example `AArch64`, to a `path` and a `sha256`. The version of
+  each `llc` must end in `-gmir-` and the revision. These programs run without a
+  sandbox.
+- The caches are below `.build` in the checkout. Set `GMIR_CACHE` to use a different
+  directory.
+- The command does not run lit or C++ unit tests.
 
 #### PR reply template
 
 For a [live LLVM PR](#live-llvm-prs), replace the placeholders below with
-the results from `report.json` and any separate checks. See the
-[published reply on LLVM #249668](https://github.com/llvm/llvm-project/pull/249668#issuecomment-7812833473)
-for an example covering both `.mir` and `.ll` tests.
+the results from `report.json`.
 
 ````markdown
 [lean-gmir](https://github.com/lialan/lean-gmir/tree/main) proved that the
@@ -1453,8 +839,7 @@ I used lean-gmir <revision> and LLVM <baseline> with the patch from <PR head>.
 | <file> | <functions> | <target, optimization level and stage> |
 
 <Report unchanged and unsupported cases separately.>
-<Give the forward and reverse results, any poison witnesses and replay counts.>
-<Identify any additional proofs and their assumptions.>
+<Give the forward and reverse results and any poison witnesses.>
 
 The proofs cover only the extracted `G_*` MIR computations. The C++
 implementation, IR lowering and final assembly are outside the proofs.
@@ -1463,99 +848,130 @@ Extraction or modeling errors could hide bugs.
 </details>
 ````
 
-Use the equivalence verdict only when both directions hold under the stated
-conditions. For forward refinement alone, write “lean-gmir proved that the
-new MIR refines the original MIR” and use **Forward refinement proved**.
+Use the equivalence verdict only when both directions hold. For one direction, write
+"lean-gmir proved that the new MIR refines the original MIR" and use **Forward refinement
+proved**. Report `UNKNOWN`, `UNSUPPORTED`, `NO_GMIR_CHANGE` and `EXPECTATION_REFUTED`
+separately. They do not show that the change is correct.
 
-Plain `gmir verify --pr <number>` attempts both directions for compatible
-rewrites. Function status and counts still describe forward refinement.
-Check each function’s `classification`, `forward` and `reverse` records before
-claiming equivalence. A reverse refutation alone leaves a forward proof intact.
-Show that command and replace the build setup with
-“I used lean-gmir <revision>, LLVM main <main> and the patched tree
-<patchedTree> from PR head <head>” and the compiler identities from
-`report.json`. Omit the build setup only if no IR test was compiled.
+## Results and replay
 
-Keep `UNKNOWN` inconclusive and identify the direction of any `REFUTED`
-result. Report `NO_GMIR_CHANGE`, `NO_COMPARABLE_GMIR`, `SLICE_PROVED`,
-`UNSUPPORTED` and `PATCH_CONFLICT` separately. They do not establish
-correctness.
+### Scope summary and strict CI
 
-### Target-specific scalar intrinsics
+Each command that makes proofs returns a `summary`.
 
-Put `target amdgcn-amd-amdhsa gfx1100 ieee-preserve` before `inputs`.
-Use `G_INTRINSIC intrinsic(@llvm.amdgcn.mulhi.i24), %x, %y` with the
-base name and typed operands. The [adapter](../AMDGCN.lean) checks the
-overload and binds the target, chip and mode in each DAG node. Other
-profiles are unsupported. The ten names cover signed and unsigned
-`mul` and `mulhi` on low 24-bit inputs, `sbfe`, `ubfe`, `class`,
-`frexp.mant`, `frexp.exp` and `cvt.off.f32.i4`. Poison propagates
-from every operand. Floating-point status flags are outside this profile.
+| Field | Meaning |
+| --- | --- |
+| `verdict` | The verdict for the full request |
+| `proven`, `refuted`, `unknown`, `unsupported` | The number of units with each result |
+| `skipped` | Units without a comparison, for example unchanged functions in a PR |
+| `attempted` | `proven` + `refuted` + `unknown` |
+| `discovered` | All units |
 
-[amdgcn.mir](../examples/amdgcn.mir) extracts the high word of a 64-bit
-intrinsic product. [mulhi.mir](../examples/mulhi.mir) expresses the same
-source with generic truncations, extensions and a multiply. Both prove
-refinement to one signed high-word intrinsic. Changing both extensions
-to `G_ZEXT` and the target to `mulhi.u24` proves the unsigned variant.
-Changing only the target gives a replayable counterexample. These are
-model-level proofs. They do not verify instruction selection or hardware.
+A unit is a rewrite or a changed function. The numbers do not tell you which part of a PR is
+checked.
 
-### Scalar operations and limits
+Add `--strict-ci` to get an exit code from the verdict. Without it, exit code 0 does not mean
+`PROVED`. The page [What lean-gmir supports](supported.md#exit-codes) has the exit codes of each
+command.
 
-- The limits are 64 KiB, 16 inputs, 1–64 live-outs, 8 operands (64
-  for `G_MERGE_VALUES`) and up
-  to 64 results per instruction, 64 instructions per side and 64 distinct
-  nodes after sharing. Expanded expressions have at most 256 occurrences
-  each and 4,096 in total across both sides of all live-outs.
-- The CLI exposes 76 integer opcodes with executable probes in
-  [generic.py](../integration/generic.py). They include saturating arithmetic,
-  high and carryless products, funnel shifts and bitfield operations.
-  The six signed and unsigned division and remainder operations accept
-  [guarded input pairs](#guarded-division-and-remainder) or a same-width
-  nonzero literal divisor. A signed literal divisor of −1 requires a
-  literal dividend other than the signed minimum. Count operations require
-  enough result bits for the input width or, for a literal, its actual count.
-  [Decode.lean](../GMIR/Decode.lean) checks the exact operand and result types.
-- Thirteen additional operations use floating-point bit patterns. `G_FNEG`,
-  `G_FABS`, `G_FCOPYSIGN`, `G_IS_FPCLASS` and `G_FCMP`
-  support binary16, binary32 and binary64. Use a final decimal class mask
-  from 0 to 1023, as in `G_IS_FPCLASS %x, 64`. Write comparisons as
-  `G_FCMP floatpred(oeq), %x, %y`. The predicates are
-  `false oeq ogt oge olt ole one ord uno ueq ugt uge ult ule une true`.
-  Classification and comparison return i1. `G_SITOFP` and `G_UITOFP`
-  accept up to 64 input bits and round to nearest with ties to even.
-  `G_FPTOSI` and `G_FPTOUI` truncate binary16, binary32 and binary64
-  toward zero to produce integers of 1 to 256 bits. Nonfinite inputs
-  and out-of-range truncated results give poison.
-  `G_FPTOSI_SAT` and `G_FPTOUI_SAT` clamp to the result range and map
-  NaNs to zero. `G_FPEXT` and `G_FPTRUNC` widen and narrow between the
-  three binary formats. For a resize involving binary16, use typed MIR
-  with `f16`. Width-only JSON cannot distinguish it from `bf16` and exits
-  3 for an otherwise valid resize. A wrong cast direction exits 2.
-  The pinned fold model quiets NaNs and rounds
-  finite results to nearest with ties to even. This
-  interface has no exception state or fast-math flags.
-- For `G_ICMP intpred(ult), %x, %y`, choose the predicate from
-  `eq ne slt sgt ult ugt sle sge ule uge`.
-  The result, select conditions and carry bits use i1. Three-way comparisons
-  `G_SCMP` and `G_UCMP` require a result of at least two bits.
-- Write the bit offset of `G_INSERT` or `G_EXTRACT` and the narrow width
-  of `G_SEXT_INREG` as a final unsigned decimal operand without leading zeros.
-  For example, `%lo:_(i8) = G_EXTRACT %x, 0` takes the low byte
-  of a wider input. `G_SBFX` and `G_UBFX` use two equal-width literal
-  operands after the value for the offset and nonzero field width.
-  The field must fit. [bfe-width.mir](../examples/bfe-width.mir) distinguishes
-  a full generic field from an AMDGPU intrinsic width reduced modulo
-  the value width. [ubfx-mask.mir](../examples/ubfx-mask.mir) checks a
-  zero-offset extraction against a computed low-bit mask.
+### Certificates of rewrite files
 
-The JSON input file for `eval` maps every shared name to a hexadecimal string,
-`"poison"`, `[value,"pattern"]` or `[value,knownZero,knownOne]`. The pattern
-uses the KnownBits syntax above. Omitted masks are zero.
-Masks must be disjoint and agree with each defined value. Poison may carry
-consistent masks. A numeric zero alone gives no known-zero facts.
+`gmir prove` searches for a proof and for a counterexample. The search has a fixed order and
+fixed limits. It uses no random inputs. If it finds
+nothing, the status is `UNKNOWN`, and there is no certificate.
 
-### Additional Lean checks
+Without `--certificate FILE`, the output contains the certificate in the field `certificate`. With
+the option, the command writes the certificate to a new file. `gmir verify` writes the
+certificate, the input and `report.json` to the output directory. The names of the files are the SHA-256
+of the input.
+
+A certificate is a JSON file with the format `NativeRewrite/v1`, or
+`NativeEquivalence/v1` with `--equiv`.
+
+| Field | Content |
+| --- | --- |
+| `rewrite`, `rewriteHash` | The exact text of the input and its SHA-256 |
+| `binding` | The statement that the C++ driver made from the text |
+| `claim` | The Lean source of the proof or the counterexample |
+| `model` | The digests of the Lean sources of the model |
+| `result` | The status, and for a counterexample the `witness` and the failing `output` |
+
+With `--equiv`, the certificate has these fields in `forward` and `reverse`. A direction
+without evidence is `null`.
+
+`gmir replay CERTIFICATE` makes the binding and the claim again from the text, compares
+them with the certificate, and gives the claim to Lean. Add `--rewrite FILE` to require that the
+certificate is for that file. The comparison includes comments and line endings. A
+rejection prints `REPLAY_REJECTED` and the reason on standard error.
+
+A certificate is valid only for the same lean-gmir revision. To check it on another
+computer, build the same revision there.
+[What replay checks](supported.md#what-replay-checks) lists what a replay does not show.
+
+### Evidence directories
+
+`gmir diff`, `pass`, `offline`, `verify`, `review` and `validate` write an evidence directory. Use
+`gmir replay --strict --evidence DIRECTORY` to check it. The replay reads the saved inputs again,
+makes each statement and each report again, and gives each claim to Lean. For `gmir review`,
+or a PR check with `--base-llc` or `--pr-tools`, give the same options again. Replay
+rejects a directory with a missing, changed or additional file. A replay of `gmir pass` also runs the
+pass again. A replay of `gmir verify --pr` needs the same LLVM objects and compilers.
+
+The result `ACCEPTED` means that the evidence agrees with the inputs. Read the verdict in
+`summary`.
+
+## Check GlobalISel TableGen rewrites
+
+[Install lean-gmir](install.md) and use a local llvm-project repository.
+Once the LLVM commit is
+available locally, run the check offline from the lean-gmir root.
+
+```sh
+LLVM="$HOME/llvm-project"
+rev=a865d225344bf2d36c22aa4dded4e2d2ced9f073
+work=$(mktemp -d)
+python3 -S bot/review.py --llvm "$LLVM" --rev "$rev" \
+  --rule canonicalize_icmp_bool --out "$work" > "$work/report.md"
+cat "$work/report.md"
+```
+
+Use `--rule canonicalize_icmp_bool_sgt` for a single rule. Omit `--rev` to
+check local edits. With a revision, the tool reads committed TableGen files
+using `git archive` and leaves the LLVM working tree unchanged. Use trusted
+LLVM sources. To inspect the expanded rules in a working tree without
+proofs, use the driver directly.
+
+```sh
+gmir extract-combine "$LLVM/llvm/include" canonicalize_icmp_bool
+```
+
+The JSON array follows group order. Each entry has a `name` and either
+`forward` and `reverse` MIR strings or a `reason` for skipping extraction.
+
+Each member of the selected group supplies its own root, typed operands,
+comparison predicate and replacement instructions. One `gmir verify` batch checks both
+directions. The output directory keeps
+both directions as `.mir` and `.gmir` files. Without `--out`, the tool prints the report and
+discards the temporary files. A counterexample, an unknown direction or an unsupported member makes
+the group check exit nonzero.
+
+The supported subset is a single scalar `i1` `G_ICMP` with two distinct
+input bindings, a predicate equality test, optional recognized legality
+checks and a sequence of `G_AND`, `G_OR` and `G_XOR` instructions. The
+proof covers all modeled inputs, even when a legality check would prevent
+the rewrite. The translation, matcher, target legality and generated
+C++ remain outside Lean's proof. Other C++ guards and actions, target
+predicates and nested groups are unsupported.
+
+# Research tools and historical results
+
+The rest of this page is for work on the Lean library and for the reproduction of old
+measurements. `gmir` does not use these tools. The Python programs in
+[integration](../integration) read MIR with a separate reader, which is no longer a
+part of the product. A number below is a result of the named revision and of that reader. It
+says nothing about the inputs that `gmir` supports now.
+
+## Additional Lean checks
 
 After `lake build`, run `lake env lean tests/Trust.lean` to check the
 axioms of the following proofs and run the arithmetic boundary examples.
@@ -1573,241 +989,34 @@ The byte-offset check ignores event boundaries and faults. The models
 do not establish memory equivalence, loop behavior, target instruction
 semantics or the correctness of the LLVM matchers.
 
-### Symbolic scalar rewrites
+## Checked results
 
-Run `gmir prove examples/wordsym-refine.mir` or pass several rewrites to
-`gmir verify`. After the existing search (including counterexamples and
-specialization) misses, [WordSym](../GMIR/WordSym.lean) checks same-width
-scalar `G_ADD`, `G_SUB`, `G_MUL`, `G_AND`, `G_OR` and `G_XOR` nodes.
-It preserves input identity, operand order and every ordered output.
-Vector layouts, freeze and specialized models use their existing paths.
+The original [research index](../results/b155276/results.json) records the run with
+[these checker sources](https://github.com/lialan/lean-gmir/tree/b155276).
+The [operation ledger](../results/b155276/ledger.json) links 283 declarations
+to their source locations and the historical catalog and fold records. The
+[solver inventory](../results/b155276/clients.json) lists the exercised scope
+and unresolved work for each of 18 roles.
 
-One worker request tries the following checks in order. The `wordSym`
-string in `body.proof` selects the same fixed theorem for proof, Lean
-export and independent replay.
-
-| Version | Check | Example |
+| Population | Evidence | Outcome |
 | --- | --- | --- |
-| `eq-v1` | [`check_sound`](../GMIR/WordSymSound.lean) folds literal pairs, removes neutral operands and combines adjacent right-hand AND masks on both sides. | [Pair](../examples/wordsym-pair.mir) and [pair with a guard](../examples/wordsym-defined.mir) |
-| `refine-v1` | [`checkRefine_sound`](../GMIR/WordSymRefineSound.lean) keeps equal pairs and further reduces only the source of each remaining pair. | [Dropping a poison dependency](../examples/wordsym-refine.mir) |
-| `guard-v1` | [`checkGuard_sound`](../GMIR/WordSymGuardSound.lean) normalizes both sides using facts from the original guard under a sound environment. | [Disjoint addition](../examples/wordsym-guard.mir) |
+| 128 ordinary rules | [Catalog](../results/b155276/inventory.json) | 557 selected clause, 38 unselected clause and 555 DNF mappings checked |
+| 21 joint rules | [Catalog](../results/b155276/inventory.json) | 42 mappings checked |
+| 177 candidate rules | [Candidate proofs](../results/b155276/candidate-proofs.json) | 49 registry matches and 269 reconstructed proofs |
+| 1,187 historical entries | [Archive replay](../results/b155276/archive-proofs.json) | 2,224 mappings proved and 142 unresolved |
 
-The first two checks work under any decoded scalar guard without using
-its facts. Equality preserves poison even in `x & 0`. Refinement can
-replace `a xor a`, `a & 0` and `a * 0` with zero, including a zero on
-the left of AND or MUL. This can expose further identities such as
-`0 + y = y`. In the refinement example, a poison `x` can become irrelevant
-to both outputs. Reversing the rewrite can introduce poison into a
-defined output. Reducing both sides this way would also incorrectly
-accept `x xor x` to `y xor y` when only `y` is poison.
+The populations overlap. The index lists all open historical mappings under
+`historical.replay.unresolved`. Its `artifacts` field gives the SHA-256
+of each run file. The saved JSON reports include build identities and
+proof inputs. To recheck correspondence to the consumer, regenerate
+the local files with the [consumer checks](#reproduce-the-consumer-checks).
 
-With `pre masks(%x, %y, false)`, the inputs' known zero bits together
-cover every bit. WordSym can rewrite their sum to OR, including under
-other operations. Both propagate poison. With `pre %x defined`, it can
-also replace `x xor x` with zero and fold AND with a literal mask when
-one KnownBits fact determines all selected bits. KnownBits alone admits
-poison. These checks use matching widths and direct input indices and
-can select facts from conjunctions. The certificate binds the original
-rewrite, guard and DAG even when a fact goes unused. LLVM's inference
-of these facts remains outside the proof.
-
-A miss leaves the bitwise and fact candidates available. If no proof
-or counterexample succeeds, the result is `UNKNOWN` with no certificate.
-A template or axiom audit failure after a positive WordSym check is a
-tool error. Replay reconstructs only the recorded proof and requires
-matching dependencies. Regenerate certificates after changing builds.
-See the [WordSym comparison](../results/4246dc6/README.md) for inputs,
-timings and reproduction commands.
-
-### Results and replay
-
-`check` returns `CHECKED` with the canonical DAG. `eval` returns `EVALUATED`
-with the guard, ordered pairs and pointwise refinement even if the guard is
-false. Neither outcome establishes validity.
-
-`prove` tries an exact registry match, identity and neutral-element proofs,
-floating-point sign identities and congruence under reassociation and operand
-swaps.
-In [commute.mir](../examples/commute.mir) each of `G_ADD`, `G_XOR`, `G_AND`,
-`G_OR` and `G_MUL` swaps its operands. The proof checks both the shared
-sum and the final product, including poison inputs.
-In [reassociate.mir](../examples/reassociate.mir), the search matches
-`(x + y) + y` with `x + (y + y)` by counting both occurrences of y.
-For all five operations, the exported proof derives associativity and
-commutativity from Lean's bit-vector laws and checks the original grouping.
-In [sign.mir](../examples/sign.mir) the two outputs show that double
-negation preserves all bits and absolute value ignores a preceding
-negation, including for signed zeros and NaN payloads.
-[convert.mir](../examples/convert.mir) drops sign and zero extensions before
-conversion to binary16. For input `ff`, signed conversion after zero
-extension produces 255 (`5bf8`). Direct signed conversion would produce
-−1 (`bc00`). The proof instead uses direct unsigned conversion for that output.
-
-If earlier proofs miss on an unguarded single-output rewrite over two `i1` inputs using
-`G_ICMP`, `G_AND`, `G_OR` and `G_XOR`, the checker tests all nine pairs
-of zero, one and poison. If no counterexample is found, Lean checks
-a proof by cases over both inputs.
-
-When the initial proofs miss, the checker searches a finite set of
-assignments for a violation. These include signaling NaNs at widths
-16, 32 and 64. In [nan.mir](../examples/nan.mir), the model extends binary16
-to binary32 and truncates back, and `7c01` becomes `7e01`. LangRef.md also
-permits the unchanged value `7c01`. Thus another NaN of the new side is no
-counterexample if the old value depends on a conversion of a NaN, and the answer
-is `UNKNOWN`. The opposite direction adds the result `7e01`, so it is `REFUTED`.
-`gmir diff` has the full set of results ([floats.md](families/floats.md)).
-The legacy e-graph verifier considers all NaNs equal. Its result cannot justify
-the identity in this profile.
-
-In [products.mir](../examples/products.mir)
-both the 13-bit and 64-bit multiplications swap their operands. Lean
-proves commutativity including poison and transports equality through
-the zero extension. A failed congruence check alone never refutes a rule.
-With no inputs,
-Lean can reduce every output directly. In [fold.mir](../examples/fold.mir),
-adding 255 and 1 produces an eight-bit zero and a carry of one. Shifting
-by the word width gives source poison, so the replacement may use a
-defined value there. Changing the carry to zero yields a refutation with
-the empty input assignment. The same tuple checks a binary64 halfway
-value rounded to binary32 and widened back, plus saturating conversions
-of positive infinity and NaN. The bitcast names the format of the NaN:
-`0x7e00` is a finite number in `bf16`, so a conversion of `i16 0x7e00`
-has no verdict.
-
-For a `required` guard the search also asks Lean for a nonzero value
-allowed by the mask. For example,
-replacing the XOR guard with `pre required(%y, 0xfb)` lets y be `04`.
-Every proposed witness must satisfy the entire guard. If these checks
-are inconclusive, it tries specializing existing Lean theorems to the
-input and result widths. For example, changing every width in the XOR
-example to 24 still gives a proof. A theorem can also use one conjunct
-or an all-bits `required` mask when Lean proves that the input guard
-implies its precondition. Replay checks the recorded theorem
-instance directly. The fixed consumer schedules are unchanged.
-
-The command returns
-`PROVED`, `REFUTED` or `UNKNOWN` on stdout with exit code 0, unless
-[`--strict-ci`](#scope-summary-and-strict-ci) is set. Inspect the
-status before consuming any result. Only decisive answers include evidence.
-Without a filename, save the canonical JSON encoding of the `certificate`
-field (sorted keys, compact separators, ASCII escapes, one trailing newline).
-With `--certificate` the CLI writes those bytes directly to a new file and
-refuses to overwrite it. `export-lean` prints the typed proposition and,
-when decisive, a checked proof of validity or its negation. For `UNKNOWN`
-it prints just the definitions.
-
-Replay needs the certificate and a matching build of the checker.
-It reconstructs the DAG from the bundled rewrite, checks names, mappings,
-versions and source hashes, then reconstructs a proof from data. It never
-runs certificate-supplied code or repeats search. A fresh Lean process
-checks the specified theorem or assignment, guard and failing output.
-The CLI also runs leanchecker on GMIR and RegionCore and audits transitive axioms. The reply
-includes the checked axioms, SHA-256 of the original MIR bytes and SHA-256
-of the canonical typed DAG. For scalable vectors the statement hash also
-includes the scalable factor. Hashes do not authenticate the producer.
-Tests can reuse one library check with the [library cache](phase26/library-cache.md).
-The [Phase 2.6 record](phase26/acceptance.md) has the regression matrix and the measured results.
-The [Phase 2.9 scope](phase29/README.md) freezes the floating-point forms, expected results and references.
-`gmir verify` and `gmir replay` never use it. Release checks must run with
-`GMIR_TEST_LIBRARY_CACHE` and `GMIR_TEST_LIBRARY_CACHE_REPLAY` unset.
-
-Use `gmir replay proof.gmir --rewrite rewrite.mir` when verifying a
-particular file. It rejects a certificate for another rewrite even if
-that certificate is valid on its own. This comparison includes whitespace
-and line endings. Without `--rewrite`, replay checks the bundled input only.
-
-The [six standalone certificates](../results/9feb67a) use the
-[9feb67a checker](https://github.com/lialan/lean-gmir/tree/9feb67a).
-From a matching build, check each one against its example.
-
-```sh
-for name in xor knownbits mulhi shuffle weak nan; do
-  gmir replay "results/9feb67a/$name.gmir" --rewrite "examples/$name.mir"
-done
-```
-
-All six should return `ACCEPTED`. The first four establish refinements.
-The other two return `REFUTED`. The weak guard permits both inputs to
-be one, and the floating-point conversion changes `7c01` to `7e01`.
-The [earlier certificates](../results/b155276) require the
-[b155276 checker](https://github.com/lialan/lean-gmir/tree/b155276).
-
-Malformed input exits 2 (`INVALID_INPUT`) and unsupported operations or
-profiles exit 3 (`UNSUPPORTED`). Evidence rejection and tool failures exit 1
-with a diagnostic on stderr. Neither authorizes pruning or deployment.
-
-To transfer a checker with its evidence, package the committed source
-that produced the certificate. The optional revision argument defaults
-to HEAD. Use the same Python and Lean toolchain on the receiving system.
-
-```sh
-bash integration/cli-package.sh HEAD > "$work/checker.tar.gz"
-(
-  cd "$work"
-  tar -xzf checker.tar.gz
-  cd lean-gmir
-  lake build
-  .lake/build/bin/gmir replay ../proof.gmir
-  .lake/build/bin/gmir replay ../counterexample.gmir
-)
-```
-
-Run `python3 -S -m unittest discover -s tests -p test_cli.py` after building.
-On Linux, `bash integration/cli-audit.sh` tests committed HEAD with Git and
-strace. It disables connections, checks process and file access, deletes
-the producer checkout and home, and verifies that both archives are
-byte-identical. It checks every unpacked file against each certificate
-before building and replaying the certificates without the repository or
-example inputs.
-
-## Check GlobalISel TableGen rewrites
-
-[Install lean-gmir](install.md) and use a local llvm-project repository.
-The C++ backend links LLVM's TableGen library. Once the LLVM commit is
-available locally, run the check offline from the lean-gmir root.
-
-```sh
-LLVM="$HOME/llvm-project"
-rev=a865d225344bf2d36c22aa4dded4e2d2ced9f073
-work=$(mktemp -d)
-python3 -S bot/review.py --llvm "$LLVM" --rev "$rev" \
-  --rule canonicalize_icmp_bool --out "$work" > "$work/report.md"
-cat "$work/report.md"
-case_name="$work/canonicalize_icmp_bool_sgt"
-.lake/build/bin/gmir replay "$case_name.gmir" --rewrite "$case_name.mir"
-```
-
-Use `--rule canonicalize_icmp_bool_sgt` for a single rule. Omit `--rev` to
-check local edits. With a revision, the tool reads committed TableGen files
-using `git archive` and leaves the LLVM working tree unchanged. Use trusted
-LLVM sources. To inspect the expanded rules in a working tree without
-running proofs, use the native frontend directly.
-
-```sh
-gmir extract-combine "$LLVM/llvm/include" canonicalize_icmp_bool
-```
-
-The JSON array follows group order. Each entry has a `name` and either
-`forward` and `reverse` MIR strings or a `reason` for skipping extraction.
-
-Each member of the selected group supplies its own root, typed operands,
-comparison predicate and replacement instructions. The frontend prints
-the generated source and target. One `gmir verify` batch checks both
-directions and replays each certificate. The output directory retains
-both directions as `.mir` and `.gmir` files. Use an empty directory to
-avoid collisions. Without `--out`, the tool prints the report and discards the temporary files.
-A counterexample, an unknown direction or an unsupported member makes
-the group check exit nonzero. The report distinguishes each outcome.
-
-The supported subset is a single scalar `i1` `G_ICMP` with two distinct
-input bindings, a predicate equality test, optional recognized legality
-checks and a sequence of `G_AND`, `G_OR` and `G_XOR` instructions. The
-proof covers all modeled inputs, even when a legality check would prevent
-the rewrite. The translation, matcher, target legality and generated
-C++ remain outside Lean's proof. Other C++ guards and actions, target
-predicates and nested groups are unsupported.
-
-Run the frontend tests with `python3 -S -m unittest tests.test_tablegen`.
+The [ecfe343 checker](https://github.com/lialan/lean-gmir/tree/ecfe343)
+rechecked the [318 candidate mappings](../results/ecfe343/candidate-proofs.json)
+and the [2,366 historical mappings](../results/ecfe343/archive-proofs.json).
+It preserved all 2,224 earlier successes and proved 50 more. The remaining
+92 mappings are unresolved. This update covers those two populations only.
+The compiler measurements and full research index above remain at b155276.
 
 ## Run the library
 
@@ -1826,7 +1035,7 @@ PY
 The script builds with Lake, checks the proof registry and exercises the
 worker. It writes `.build/generic.json`. The opcode inventory covers the 283
 declarations at the LLVM pin. The scalar DAG currently has executable probes
-for 89 of them. A probe checks concrete inputs. Registry entries record
+for 89 of them. The [opcode matrix](opcode-matrix.md) has the support in `gmir`. A probe checks concrete inputs. Registry entries record
 specific proved statements.
 
 [Decode.lean](../GMIR/Decode.lean) validates the DAG. [Main.lean](../Main.lean)

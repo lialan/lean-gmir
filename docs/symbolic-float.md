@@ -1,5 +1,8 @@
 # Floating-point witness constraints
 
+This page describes a research module in Python. The `gmir` commands do not use it. For the
+behavior of `gmir`, see [What lean-gmir supports](supported.md).
+
 `symbolic_float.refute(graphs, contract, budget=50000)` returns a checked
 candidate or a diagnostic. The lower-level `refute_constants` hook returns
 the proposed entry and endings for the existing function checker. A model

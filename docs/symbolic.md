@@ -1,5 +1,8 @@
 # Symbolic counterexamples
 
+This page describes a research module in Python. The `gmir` commands do not use it. For the
+behavior of `gmir`, see [What lean-gmir supports](supported.md).
+
 `integration/symbolic.py` searches in the requested direction. For the other direction build the reversed statement and contract separately. Replay uses the existing certificate checkers and needs no solver.
 
 ## Function constraint
