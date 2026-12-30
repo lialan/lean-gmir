@@ -538,3 +538,34 @@ jobs:
             table/summary.json
           if-no-files-found: error
           retention-days: 90
+
+  support:
+    needs: [llvm, lean, native]
+    runs-on: ubuntu-22.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with: {persist-credentials: false}
+      - uses: ./.github/actions/prepare
+      - uses: actions/download-artifact@v4
+        with: {name: native}
+      - run: tar --zstd -xf native.tar.zst && rm native.tar.zst
+      - name: Measure the support for each opcode
+        run: |
+          mkdir -p .build/support
+          python3.13 -B mir-infra/support/matrix.py run --json .build/support/opcode-matrix.json --markdown .build/support/opcode-matrix.md
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: opcode-matrix
+          path: |
+            .build/support/opcode-matrix.json
+            .build/support/opcode-matrix.md
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 90
+      - name: Compare with the table of the repository
+        if: ${{ !cancelled() && hashFiles('docs/opcode-matrix.json') != '' }}
+        run: |
+          python3.13 -B mir-infra/support/matrix.py compare docs/opcode-matrix.json .build/support/opcode-matrix.json
+          diff -u docs/opcode-matrix.md .build/support/opcode-matrix.md
