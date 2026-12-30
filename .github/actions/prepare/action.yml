@@ -40,5 +40,9 @@ runs:
           echo "GMIR_IR_TOOLS=$RUNNER_TEMP/llvm-pin"
           echo "GMIR_TEST_FLOAT_LLC=$RUNNER_TEMP/llvm-float/bin/llc"
         } >> "$GITHUB_ENV"
-        mkdir "$RUNNER_TEMP/bin" && ln -s "$RUNNER_TEMP/llvm-pin/bin/llvm-tblgen" "$RUNNER_TEMP/bin/" && echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+        # Some tests start these two programs by name.
+        test -x .lake/build/bin/gmir
+        mkdir "$RUNNER_TEMP/bin"
+        ln -s "$RUNNER_TEMP/llvm-pin/bin/llvm-tblgen" "$PWD/.lake/build/bin/gmir" "$RUNNER_TEMP/bin/"
+        echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
         git status --short

@@ -5,8 +5,12 @@ cd "$(dirname "$0")/../../tests"
 export LLC="$PWD/../.build/mir/mir-llc"
 export GMIR_MIR_ENGINE=native
 export GMIR_LLC="$PWD/../.build/llvm/out/bin/llc"
+# Some tests start gmir by its name. Use the executable of this checkout.
+bin=$(cd ../.lake/build/bin && pwd)
+export PATH="$bin:$PATH"
 unset GMIR_TEST_LIBRARY_CACHE GMIR_TEST_LIBRARY_CACHE_REPLAY
 test -x "$LLC"
+test -x "$bin/gmir"
 if [ "$#" -gt 0 ]; then
   exec python3 -m unittest -v "$@"
 fi
