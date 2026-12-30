@@ -136,12 +136,14 @@ constexpr StringLiteral NoSolver = "solver cadical not found at ";
 // The reason of an unresolved claim. Without the solver no counterexample can
 // be found, so the report must name the file that is missing.
 std::string searchReason(const A &Failures, StringRef Otherwise) {
+  bool TimedOut = false;
   for (const auto &Failure : Failures) {
     auto Path = obj(Failure).getString("response").value_or("").split(NoSolver);
     if (!Path.second.empty())
       return (NoSolver + Path.second.split('\n').first).str();
+    TimedOut |= obj(Failure).getBoolean("timeout").value_or(false);
   }
-  return Otherwise.str();
+  return TimedOut ? "verifier-timeout" : Otherwise.str();
 }
 struct Session {
   Options opt;
@@ -177,18 +179,19 @@ struct Session {
   }
   // Solve for one lane, its input and its choice. The claim then checks the
   // lane against every source choice. A failed query leaves the witness empty.
-  // Record a missing solver in `Failures`.
+  // Record a timeout or a missing solver in `Failures`.
   A laneWitness(const A &Pairs, A &Failures) {
     std::string Response;
-    kernel(laneQuery(Pairs), Response, false, opt.LeanSeconds);
+    bool Timeout = kernel(laneQuery(Pairs), Response, false,
+                          opt.LeanSeconds) == KernelResult::Timeout;
     auto Witness = json::parse(
         StringRef(Response).split("LANE ").second.split('\n').first);
     if (Witness && Witness->getAsArray())
       return std::move(*Witness->getAsArray());
     llvm::consumeError(Witness.takeError());
-    if (StringRef(Response).contains(NoSolver))
+    if (Timeout || StringRef(Response).contains(NoSolver))
       Failures.push_back(O{
-          {"refutation", true}, {"timeout", false}, {"response", Response}});
+          {"refutation", true}, {"timeout", Timeout}, {"response", Response}});
     return {};
   }
   void audit() {
@@ -454,8 +457,7 @@ struct Session {
       for (const auto &Name : array(binding, "opaque"))
         Unproved += (" " + *Name.getAsString()).str();
     }
-    auto Reason =
-        searchReason(Failures, TimedOut ? "verifier-timeout" : Unproved);
+    auto Reason = searchReason(Failures, Unproved);
     Proof.Fields["attempts"] = std::move(Failures);
     Proof.Fields["code"] = recorded   ? "LEAN_REPLAY_REJECTED"
                            : TimedOut ? "LEAN_TIMEOUT"
