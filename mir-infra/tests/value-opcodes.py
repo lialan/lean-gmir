@@ -20,12 +20,24 @@ SCALAR = {
     "usat_u": ("%t:_(i8) = G_TRUNC_USAT_U %x\n%r:_(i32) = G_ZEXT %t", "%t:_(i8) = G_TRUNC_SSAT_U %x\n%r:_(i32) = G_ZEXT %t"),
     "smulfixsat": ("%r:_(i32) = G_SMULFIXSAT %x, %y, 0", "%r:_(i32) = G_UMULFIXSAT %x, %y, 0"),
     "umulfixsat": ("%r:_(i32) = G_UMULFIXSAT %x, %y, 0", "%r:_(i32) = G_MUL %x, %y"),
+    # The result width of a three-way comparison is independent of the operand width.
+    "scmp_narrow": ("%t:_(i8) = G_SCMP %x(i32), %y\n%r:_(i32) = G_SEXT %t", "%t:_(i8) = G_UCMP %x(i32), %y\n%r:_(i32) = G_SEXT %t"),
+    "ucmp_narrow": ("%t:_(i2) = G_UCMP %x(i32), %y\n%r:_(i32) = G_SEXT %t", "%t:_(i2) = G_UCMP %x(i32), %y\n%r:_(i32) = G_ZEXT %t"),
+    # The absolute value of the minimum is the minimum.
+    "abs_minimum": ("%k:_(i32) = G_CONSTANT i32 -2147483648\n%r:_(i32) = G_ABS %k", "%r:_(i32) = G_CONSTANT i32 2147483647"),
 }
 VECTOR = {
     "abs_lanes": (f"%r:_({V4}) = G_ABS %x", f"%r:_({V4}) = COPY %x"),
     "scmp_lanes": (f"%r:_({V4}) = G_SCMP %x({V4}), %y", f"%r:_({V4}) = G_UCMP %x({V4}), %y"),
     "ssat_lanes": (f"%t:_(<4 x i16>) = G_TRUNC_SSAT_S %x\n%r:_({V4}) = G_SEXT %t",
                    f"%t:_(<4 x i16>) = G_TRUNC %x\n%r:_({V4}) = G_SEXT %t"),
+    "ucmp_lanes": (f"%r:_({V4}) = G_UCMP %x({V4}), %y", f"%r:_({V4}) = G_SCMP %x({V4}), %y"),
+    "ssat_u_lanes": (f"%t:_(<4 x i16>) = G_TRUNC_SSAT_U %x\n%r:_({V4}) = G_ZEXT %t",
+                     f"%t:_(<4 x i16>) = G_TRUNC_USAT_U %x\n%r:_({V4}) = G_ZEXT %t"),
+    "usat_u_lanes": (f"%t:_(<4 x i16>) = G_TRUNC_USAT_U %x\n%r:_({V4}) = G_ZEXT %t",
+                     f"%t:_(<4 x i16>) = G_TRUNC_SSAT_U %x\n%r:_({V4}) = G_ZEXT %t"),
+    "smulfixsat_lanes": (f"%r:_({V4}) = G_SMULFIXSAT %x, %y, 0", f"%r:_({V4}) = G_UMULFIXSAT %x, %y, 0"),
+    "umulfixsat_lanes": (f"%r:_({V4}) = G_UMULFIXSAT %x, %y, 0", f"%r:_({V4}) = G_MUL %x, %y"),
 }
 REDUCTIONS = "ADD MUL AND OR XOR SMAX SMIN UMAX UMIN".split()
 # These opcodes have an outcome that a pure value does not describe.
@@ -38,6 +50,12 @@ UNSUPPORTED = {
     "umulfix": ("G_UMULFIX", 0, "unspecified rounding or overflow"),
     "smulfixsat_scaled": ("G_SMULFIXSAT", 2, "unspecified rounding or overflow"),
     "umulfixsat_scaled": ("G_UMULFIXSAT", 2, "unspecified rounding or overflow"),
+}
+# No flag has a meaning on these opcodes. An exact product is refused for the flag and not for a rounding.
+FLAGS = {
+    "abs_flag": ("%r:_(i32) = nsw G_ABS %x", "unsupported G_ABS: instruction flags"),
+    "smulfixsat_flag": ("%r:_(i32) = nsw G_SMULFIXSAT %x, %y, 0", "unsupported G_SMULFIXSAT: instruction flags"),
+    "umulfixsat_flag": ("%r:_(i32) = nuw G_UMULFIXSAT %x, %y, 0", "unsupported G_UMULFIXSAT: instruction flags"),
 }
 
 
@@ -58,10 +76,11 @@ def reduced(op):
     return f"%r:_(i32) = G_VECREDUCE_{op} %x({V4})"
 
 
-def chain(op):
-    """The same lanes in the opposite order for the last step."""
+def chain(op, order="abcd"):
+    """One scalar operation for each lane after the first, in the given order. "abcd" is the order of the driver."""
+    first, second, third, last = order
     return ("%a:_(i32), %b:_(i32), %c:_(i32), %d:_(i32) = G_UNMERGE_VALUES %x\n"
-            f"%p:_(i32) = G_{op} %a, %b\n%q:_(i32) = G_{op} %p, %c\n%r:_(i32) = G_{op} %q, %d")
+            f"%p:_(i32) = G_{op} %{first}, %{second}\n%q:_(i32) = G_{op} %p, %{third}\n%r:_(i32) = G_{op} %q, %{last}")
 
 
 def cases():
@@ -79,6 +98,7 @@ def cases():
         name = f"reduce_{op.lower()}"
         good[name] = function(reduced(op), V4), function(chain(op), V4)
         bad[name] = function(reduced(op), V4), function(chain(other), V4)
+    good["reduce_order"] = function(reduced("ADD"), V4), function(chain("ADD", "dbca"), V4)
     # A barrier is transparent, also for a constant that another opcode needs.
     good["barrier"] = function("%r:_(i32) = G_CONSTANT_FOLD_BARRIER %x"), function("%r:_(i32) = COPY %x")
     bad["barrier"] = good["barrier"][0], function("%r:_(i32) = COPY %y")
@@ -88,6 +108,8 @@ def cases():
     for name, (op, scale, _) in UNSUPPORTED.items():
         gaps[name] = tuple(function(f"{pair[0]}\n{pair[1]}\n%r:_(i32) = {op} %x, %y, {scale}\n%n:_(i32) = G_OR %u, %v", extra=True)
                            for pair in SWAPPED)
+    for name, (body, _) in FLAGS.items():
+        gaps[name] = tuple(function(f"{pair[0]}\n{pair[1]}\n{body}\n%n:_(i32) = G_OR %u, %v", extra=True) for pair in SWAPPED)
     wide = "%t:_(<8 x i16>) = G_BITCAST %x\n%r:_(i32) = G_VECREDUCE_ADD %t(<8 x i16>)\n%m:_(<4 x i32>) = G_XOR {}\n%n:_(i32) = G_VECREDUCE_ADD %m"
     gaps["reduce_wide"] = tuple(function(wide.format(args), V4, extra=True) for args in ("%x, %y", "%y, %x"))
     return good, bad, gaps
@@ -119,8 +141,12 @@ if sys.argv[1] == "prove":
         assert row["basis"] == "function-refutation" and row["witness"], (name, row)
     for name, row in check(gaps, 3, "value-gaps").items():
         assert row["status"] == "UNSUPPORTED", (name, row)
-        op, _, why = UNSUPPORTED.get(name, (None, None, None))
-        assert row["reason"] == (f"unsupported {op}: {why}" if op else "unsupported G_VECREDUCE_ADD operand shape"), (name, row)
+        if name in FLAGS:
+            reason = FLAGS[name][1]
+        else:
+            op, _, why = UNSUPPORTED.get(name, (None, None, None))
+            reason = f"unsupported {op}: {why}" if op else "unsupported G_VECREDUCE_ADD operand shape"
+        assert row["reason"] == reason, (name, row)
 else:
     for path in ("value-proofs", "value-wrong"):
         result = json.loads(subprocess.check_output([gm, "replay", "--strict", "--evidence", path]))

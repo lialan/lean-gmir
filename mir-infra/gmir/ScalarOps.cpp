@@ -74,8 +74,13 @@ bool validFPBound(StringRef Op, unsigned Width, const A &Args) {
 
 // The value opcodes of the function path. Acceptance, the operand checks and
 // the independent program use this one table. An opcode without a row has no
-// program term, so it cannot be accepted. Lean decodes the DAG by the opcode
-// name, and the kernel checks that the term in a row gives the same value.
+// program term, so it cannot be accepted. A deterministic function proof has a
+// link theorem: Lean decodes the DAG by the opcode name, and the kernel checks
+// that the term in a row gives the same value. A program without a link
+// theorem, for example an ordered store, depends on the term alone. Three
+// decisions of this file reach the DAG and the program, so the kernel cannot
+// find an error in them: the lane operation of a reduction, the barrier as a
+// COPY and the scale of an exact fixed-point product.
 // A new opcode in GMIR/Decode.lean with one of these shapes needs only a row.
 static constexpr ValueOpcode ValueOpcodes[] = {
     {"G_ABS", ValueShape::Unary, ".abs"},

@@ -671,6 +671,12 @@ struct Scalar {
            flag(mi, "mayRaiseFPException") || n.inputs.size() + 1 != a.size()))
         return fail("unsupported implicit observation");
       auto op = FPProgram ? fpProgramOp(mi) : scalarOp(g, i);
+      if (op.empty() && num(mi, "flags")) {
+        O Plain = mi;
+        Plain["flags"] = 0;
+        if (valueOpcode(scalarOp(Plain)))
+          return fail("unsupported " + n.op + ": instruction flags");
+      }
       // The division can trap. The other opcodes have an unspecified rounding
       // direction or overflow. This path has no choice site for either.
       if (isFixedPoint(n.op) && !valueOpcode(op))
@@ -2060,7 +2066,7 @@ struct Scalar {
         bool BitCount = IsShape(ValueShape::Count);
         bool Reverse = IsShape(ValueShape::Reverse);
         if (Threeway && w < 2)
-          return fail("three-way comparison result");
+          return fail(n.op + " result is narrower than 2 bits");
         if (op == "G_BSWAP" && w % 16)
           return fail("byte swap width");
         auto IsFPWidth = [](unsigned Width) {
@@ -2175,7 +2181,7 @@ struct Scalar {
           }
           if ((Narrow || Threeway || Fixed || Unary) &&
               (!IntegerOperands.count(d) || !IntegerOperands.count(Reg)))
-            return fail("requires integer operands");
+            return fail(n.op + " requires integer operands");
           if (BitCount || Reverse) {
             if (!IntegerOperands.count(d) || !IntegerOperands.count(Reg))
               return fail("requires integer bit operands");
