@@ -2488,6 +2488,44 @@ $w0 = COPY %in0(i32)"""
         self.assertEqual(query("cuts", "amdgcn", "-stop-after=instruction-select")["cuts"],
                          ["amdgpu-reg-bank-select"])
 
+    def test_dump_frames(self):
+        def parse(mode, text):
+            output = subprocess.check_output([BIN / "gmir-native", "mir-text", mode, ""],
+                                             input=text.encode(), timeout=10)
+            return json.loads(output)
+
+        def frame(position, key, value, name="f"):
+            return (f"; *** IR Dump {position} {key} on {name} ***\n"
+                    f"# Machine code for function {name}: IsSSA\n  {value}\n"
+                    f"# End machine code for function {name}.\n")
+
+        def select(log, passes, occurrence=0):
+            return parse("pairs", json.dumps(dict(log=log, function="f", passes=passes, occurrence=occurrence)))
+
+        before = frame("Before", "A", "old")
+        after = frame("After", "A", "new")
+        log = before + after
+        rows = parse("frames", log)["frames"]
+        self.assertEqual([r["position"] for r in rows], ["Before", "After"])
+        self.assertEqual(rows[0]["text"], before[before.index("\n"):])
+        second = log.replace("new", "changed")
+        result = select(log + second, ["A"], 1)
+        self.assertEqual(result["checks"], dict(indices=[2, 3], frames=2, passes=["A"], occurrence=1, scope="pass"))
+        self.assertIn("changed", result["after"])
+        pipeline = log + frame("Before", "B", "new") + frame("After", "B", "final")
+        result = select(pipeline, ["A", "B"])
+        self.assertEqual(result["checks"]["indices"], [0, 1, 2, 3])
+        self.assertIn("final", result["after"])
+        for bad in (-1, True, 0.0):
+            self.assertEqual(select(log, ["A"], bad)["checks"]["reason"], "invalid occurrence")
+        gap = "; *** IR Dump Before IRPass on f ***\n; IR only\n"
+        self.assertEqual(select(before + gap + after, ["A"])["checks"]["reason"],
+                         "non-adjacent or incompatible dump frames")
+        self.assertEqual(select(log + gap + pipeline[len(log):], ["A", "B"])["checks"]["reason"],
+                         "interleaved pipeline")
+        for tail in (before.split(": IsSSA")[0], after.replace(" on f ", " on g ")):
+            self.assertEqual(select(log + tail, ["A"])["checks"]["reason"], "incomplete dump frame")
+
     def test_snapshot_stages(self):
         def stages(cut, *flags, forward=True, banked=False):
             request = dict(cut=cut, forward=forward, banked=banked, properties=flags)

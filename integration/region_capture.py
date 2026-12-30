@@ -1,6 +1,6 @@
 """Capture llc snapshots and decide whether two of them form one pass instance."""
-from collections import Counter
 import hashlib
+import json
 from pathlib import Path
 import re
 import resource
@@ -8,13 +8,13 @@ import subprocess
 import sys
 import time
 
-from analysis import MACHINE_END, MACHINE_HEADER, REG, mask_strings
+from analysis import REG, mask_strings
 from mir import Invalid, Unsupported
 from region_graph import build_graph, flags_of, read_functions, verification_flags
 from region_core import contract, schema
 from region_core.graph.model import content_digest
 from target import yaml_breaks
-from worker import HEADER
+from worker import HEADER, native_run
 
 SNAPSHOTS = ("base.before", "base.after", "patched.before", "patched.after")
 SAFE = re.compile(r"[-\w.$]+")
@@ -40,50 +40,16 @@ def check_names(text):
 
 
 def frames(text):
-    """Split a log to machine dump frames. Text before the first one is ignored.
-
-    The legacy pass manager prints `# *** IR Dump Before Name (arg) ***:`.
-    The new one prints `; *** IR Dump Before Name on function ***`.
-    """
-    header = re.compile(r"^(?:# \*\*\* IR Dump (Before|After) (.+?) \(([^()]+)\) \*\*\*:"
-                        r"|[;#] \*\*\* IR Dump (Before|After) (\S+) on (\S+) \*\*\*)[ \t]*$", re.M)
-    marks = list(header.finditer(text))
-    result = []
-    for k, m in enumerate(marks):
-        body = text[m.end():marks[k+1].start() if k + 1 < len(marks) else len(text)]
-        # A truncated marker still identifies a machine dump. Skipping it
-        # would let an earlier pair stand in for an incomplete log.
-        markers = re.findall(r"^[^\S\n]*(# (?:Machine|End machine) code for function\b.*)$", body, re.M)
-        if not markers:
-            continue
-        start = MACHINE_HEADER.fullmatch(markers[0].rstrip())
-        end = MACHINE_END.fullmatch(markers[-1].rstrip())
-        name = start[1] if start else ""
-        complete = len(markers) == 2 and bool(name) and end is not None and name == end[1] and m[6] in (None, name)
-        result.append(dict(index=k, position=m[1] or m[4], name=m[2] or m[5], id=m[3] or m[5], function=name,
-                           manager="legacy" if m[1] else "new", text=body, complete=complete))
-    return result
+    """Read legacy and new pass manager machine dumps, including incomplete frames."""
+    return native_run("mir-text", "frames", "", text=text)["frames"]
 
 
 def instances(rows):
-    """Pair frames of one log. Each Before needs its After right behind it."""
-    if not rows:
-        raise Invalid("no dump frame")
-    result, count = [], Counter()
-    for k in range(0, len(rows), 2):
-        a, b = rows[k], rows[k+1] if k + 1 < len(rows) else None
-        if not a["complete"] or not b or not b["complete"]:
-            raise Invalid("incomplete dump frame")
-        if a["manager"] != b["manager"] or b["index"] != a["index"] + 1:
-            raise Invalid("non-adjacent or incompatible dump frames")
-        if (a["position"], b["position"]) != ("Before", "After") or (a["id"], a["name"], a["function"]) != (
-                b["id"], b["name"], b["function"]):
-            raise Invalid("Before frame without its After frame")
-        key = a["id"], a["function"]
-        result.append(dict(id=a["id"], name=a["name"], function=a["function"], manager=a["manager"],
-                           indices=[a["index"], b["index"]], occurrence=count[key], before=a["text"], after=b["text"]))
-        count[key] += 1
-    return result
+    """Pair adjacent Before and After frames in log order."""
+    try:
+        return native_run("mir-text", "pairs", "", text=json.dumps(dict(rows=rows)))["pairs"]
+    except ValueError as exc:
+        raise Invalid(str(exc)) from exc
 
 
 def instruction_lines(function):
@@ -235,49 +201,14 @@ def valid_pair_status(capture, comparison):
 
 def pair_check(before, after, log, name, *, first=None, last=None, passes=None, occurrence=0):
     """Select a complete instance of a pipeline, or a legacy endpoint range."""
-    checks = {}
+    request = dict(log=log, function=name, first=first, last=last, passes=passes, occurrence=occurrence)
+    result = native_run("mir-text", "pairs", "", text=json.dumps(request))
+    checks = result["checks"]
+    if "reason" in checks:
+        return dict(status="fail", checks=checks)
     try:
-        if type(occurrence) is not int or occurrence < 0:
-            raise Invalid("invalid occurrence")
-        rows = frames(log)
-        if any(not r["complete"] for r in rows):
-            raise Invalid("incomplete dump frame")
-        pipeline = list(passes) if passes is not None else ([first] if first == last else [first, last])
-        if not pipeline or (passes is not None and not all(pipeline)):
-            raise Invalid("empty pass list")
-        if len(pipeline) == 1:
-            pairs = [p for p in instances(rows) if p["function"] == name and pipeline[0] in (None, p["id"])]
-            checks["frames"] = len(pairs)
-            chosen = [p for p in pairs if p["occurrence"] == occurrence]
-            if len(chosen) != 1:
-                raise Invalid(f"occurrence {occurrence} of {len(pairs)}")
-            if passes is not None:
-                checks.update(indices=chosen[0]["indices"], passes=pipeline, occurrence=occurrence, scope="pass")
-            a, b = chosen[0]["before"], chosen[0]["after"]
-        else:
-            # Endpoint-only logs can identify a range, never intermediate
-            # passes. Explicit pipelines require both frames of every pass.
-            pattern = [(p, pos) for p in pipeline for pos in ("Before", "After")]
-            if passes is None:
-                pattern = [pattern[0], pattern[-1]]
-            selected = [r for r in rows if r["function"] == name]
-            width = len(pattern)
-            if len(selected) % width:
-                raise Invalid("incomplete pipeline")
-            runs = [selected[k:k + width] for k in range(0, len(selected), width)]
-            for run in runs:
-                if [(r["id"], r["position"]) for r in run] != pattern or len({r["manager"] for r in run}) != 1:
-                    raise Invalid("unexpected pass order or manager")
-                if any(r["index"] != run[0]["index"] + i for i, r in enumerate(run)):
-                    raise Invalid("interleaved pipeline")
-            if occurrence >= len(runs):
-                raise Invalid(f"occurrence {occurrence} of {len(runs)}")
-            run = runs[occurrence]
-            checks.update(frames=len(selected), indices=[r["index"] for r in run], passes=pipeline,
-                          occurrence=occurrence, scope="pipeline" if passes is not None else "range")
-            a, b = run[0]["text"], run[-1]["text"]
-        checks["before"] = same_function(before, a, name)
-        checks["after"] = same_function(after, b, name)
+        checks["before"] = same_function(before, result["before"], name)
+        checks["after"] = same_function(after, result["after"], name)
         if not checks["before"] or not checks["after"]:
             raise Invalid("snapshot differs from its dump frame")
     except (Invalid, Unsupported) as exc:
