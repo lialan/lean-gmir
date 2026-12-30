@@ -280,14 +280,94 @@ std::optional<O> bindConditions(const O &Old, const O &New) {
            {"new", std::move(R.Body)}};
 }
 
+// Solve for an input that separates the two programs. This is the ordering of
+// FPBits.orderBit without natural numbers, so that the bit vector solver of
+// Lean can decide it. The model is only a proposal. The kernel checks the
+// solution against the original definitions.
+static constexpr StringLiteral ConditionModel = R"(namespace Search
+def infinity (w : Nat) : BitVec w :=
+  BitVec.ofNat w (2^(w-1) - 2^(if w == 32 then 23 else 52))
+def magnitude {w} (x : BitVec w) := x &&& ~~~(BitVec.intMin w)
+def FPBits.orderBit {w} (x y : BitVec w) : BitVec 4 :=
+  if (infinity w).ult (magnitude x) || (infinity w).ult (magnitude y) then 8
+  else if x == y || (magnitude x == 0 && magnitude y == 0) then 1
+  else if x.msb != y.msb then if x.msb then 4 else 2
+  else if x.ult y != x.msb then 4 else 2
+def fcmp (order : BitVec 4) : NZCV :=
+  ⟨order == 4, order == 1, order != 4, order == 8⟩
+)";
+
+// Take the least solution in the order of the entry registers. Then the
+// witness does not depend on the choices of the solver.
+static constexpr StringLiteral ConditionSolver = R"(
+open Lean Meta Elab in
+def solve : TermElabM (List (Nat × Nat)) := do
+  let goal ← mkFreshExprSyntheticOpaqueMVar
+    (mkApp2 (mkConst ``agrees) (mkConst ``before) (mkConst ``after))
+  let (goals, _) ← runTactic goal.mvarId! (← `(tactic|
+    (intro input
+     simp only [before, after, FPBits.orderBit, infinity, magnitude, fcmp,
+       subs, ands, holds, word, fmov, List.cons.injEq, and_true])))
+  let [base] := goals | throwError "no separating input"
+  base.withContext do
+    let some input := (← getLCtx).lastDecl | throwError "missing input"
+    let bits (i : Nat) := mkApp input.toExpr (mkNatLit i)
+    -- Each fact fixes the bits of one register from a position upwards.
+    let query (facts : List (Nat × Nat × Nat)) :
+        TermElabM (Option (List (Nat × Nat))) := withoutModifyingEnv do
+      let mut type ← base.getType
+      for (i, low, value) in facts do
+        let high ← mkAppM ``HShiftRight.hShiftRight #[bits i, mkNatLit low]
+        type ← mkArrow (← mkEq high (toExpr (BitVec.ofNat 64 value))) type
+      let goal ← mkFreshExprSyntheticOpaqueMVar type
+      IO.FS.withTempFile fun _ file => do
+        let ctx ← Tactic.BVDecide.TacticContext.new file {}
+        let params ← Grind.mkDefaultParams {}
+        match ← Grind.GrindM.run (params := params)
+            (Tactic.BVDecide.bvDecide' (.mvarIdTarget goal.mvarId!) ctx) with
+        | .ok _ => return none
+        | .error model =>
+          return some <| inputs.map fun i =>
+            (i, ((model.equations.find? (·.1 == bits i)).map
+              (·.2.bv.toNat)).getD 0)
+    let some first ← query [] | throwError "no separating input"
+    let mut model := first
+    let mut fixed := []
+    for i in inputs.eraseDups do
+      let mut low := 64
+      while low > 0 do
+        low := low - 1
+        let value := (model.lookup i).getD 0 >>> low
+        if value % 2 == 1 then
+          if let some smaller ← query ((i, low, value - 1) :: fixed) then
+            model := smaller
+      fixed := (i, 0, (model.lookup i).getD 0) :: fixed
+    return model
+end Search
+open Lean Elab Command in
+run_cmd do
+  let model ← liftTermElabM Search.solve
+  elabCommand (← `(def $(mkIdent `model) : List (Nat × Nat) := $(quote model)))
+def witness : Input := fun i => BitVec.ofNat 64 ((model.lookup i).getD 0)
+)";
+
 void emitConditions(raw_ostream &OS, const O &Binding, bool Refute,
                     const A *Inputs) {
+  bool Search = Refute && !Inputs;
   OS << "import GMIR.Machine.Conditions\nimport Lean.Util.CollectAxioms\n"
-        "import Lean.Elab.Command\nopen GMIR GMIR.Machine.Conditions\n"
-        "set_option maxHeartbeats 1000000\n"
-        "def before : Program := fun input =>\n"
-     << str(Binding, "old") << "def after : Program := fun input =>\n"
-     << str(Binding, "new");
+        "import Lean.Elab.Command\n";
+  if (Search)
+    OS << "import Lean.Elab.Tactic.BVDecide\nimport Lean.Elab.Tactic.Meta\n"
+          "import Lean.Meta.Tactic.BVDecide.TacticContext\n"
+          "import Lean.Meta.Tactic.Grind.Main\nimport Std.Tactic.BVDecide\n";
+  OS << "open GMIR GMIR.Machine.Conditions\n"
+        "set_option maxHeartbeats 1000000\n";
+  auto Programs = [&] {
+    OS << "def before : Program := fun input =>\n"
+       << str(Binding, "old") << "def after : Program := fun input =>\n"
+       << str(Binding, "new");
+  };
+  Programs();
   if (!Refute) {
     OS << R"(theorem programVerified : agrees before after := by
   intro input
@@ -316,8 +396,11 @@ void emitConditions(raw_ostream &OS, const O &Binding, bool Refute,
     }
     OS << "  0\n";
   } else {
-    OS << "def witness := probe before after " << field(Binding, "conditions")
-       << "\n";
+    // Elaborate the same bodies again over the bit vector definitions.
+    OS << ConditionModel;
+    Programs();
+    OS << "def inputs : List Nat := " << field(Binding, "conditions") << "\n"
+       << ConditionSolver;
   }
   OS << R"(theorem programVerified : ¬ agrees before after :=
   mismatch before after witness (by decide +kernel)

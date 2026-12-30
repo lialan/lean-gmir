@@ -63,15 +63,6 @@ abbrev Program := Input → List (BitVec 64)
 
 def agrees (a b : Program) := ∀ input, a input = b input
 
-/-- Sparse probes include signed zero, signaling and quiet NaNs, and a
-    noncanonical word whose low bit is clear. Failure proves nothing. -/
-def probe (a b : Program) (inputs : List Nat) : Input :=
-  let values : List (BitVec 64) := [0, 1, 2, 0x80000000, 0x7f800001, 0x7fc00000,
-    0x8000000000000000, 0x7ff0000000000001, 0x7ff8000000000000]
-  let states := inputs.flatMap fun i => values.map fun v =>
-    fun j => if i == j then v else BitVec.ofNat 64 (j+1)
-  (states.find? fun s => a s != b s).getD (fun _ => 0)
-
 theorem mismatch (a b : Program) (i : Input) (h : a i ≠ b i) : ¬ agrees a b :=
   fun eq => h (eq i)
 

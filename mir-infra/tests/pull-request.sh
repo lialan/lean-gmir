@@ -187,10 +187,7 @@ rc=0
 "$gm" verify --pr 43 42 --strict-ci --output proofs >proved || rc=$?
 test "$rc" = 4
 grep -q '"REFUTED":4' proved
-python3 -c 'import json, sys
-summary = json.load(sys.stdin)["summary"]
-assert summary["verdict"] == "EXPECTATION_REFUTED"
-assert summary["expectationRefutations"] == 4' <proved
+python3 -c 'import json, sys; summary = json.load(sys.stdin)["summary"]; assert summary["verdict"] == "EXPECTATION_REFUTED"; assert summary["expectationRefutations"] == 4' <proved
 grep -q '"libraryChecks":2' proved
 # Removing nuw admits an additional defined result on overflow. Only the
 # reverse direction has a counterexample.

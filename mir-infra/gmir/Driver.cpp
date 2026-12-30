@@ -338,7 +338,7 @@ struct Session {
       }
       if (ConcreteWitness && !recorded) {
         // Save a concrete theorem so strict replay checks the assignment
-        // without running the probe list or depending on its order.
+        // without repeating the search or depending on its order.
         auto Value =
             StringRef(response).split("WITNESS ").second.split('\n').first;
         auto Witness = json::parse(Value);

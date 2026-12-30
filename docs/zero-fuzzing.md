@@ -11,6 +11,12 @@ structure and **g** a complete split checked in Lean. Deleted code and explicit
 evaluation make no proposals. Paths beginning with `core/` are relative to
 `region-core/python/region_core/`.
 
+## AArch64 scalar conditions
+
+| Function | Source | Constraint or check |
+| --- | --- | --- |
+| `emitConditions` in `mir-infra/gmir/Conditions.cpp` | b, c | State the inequality of both complete blocks over the entry registers for the Lean bit vector solver. Take the least model. An unsatisfiable query gives no witness. The kernel checks the model against `Program` with the original ordering, flags and condition codes. Replay uses the recorded assignment without a query. |
+
 ## Pre-ISel verification E
 
 | Function | Source | Constraint or check |
