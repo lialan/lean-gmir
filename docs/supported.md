@@ -337,7 +337,9 @@ These limits also apply:
 - **Frame.** No stack objects, no calls, no tail calls, no variable arguments. One
   exception is a local value proof, which does not give a verdict for the function.
 - **Memory.** Only some shapes with a small number of loads and stores. Atomic
-  accesses, fences and unknown memory effects have no model. A function that has
+  accesses and unknown memory effects have no model. A fence has only the
+  [preservation tier](#operations-without-a-bit-exact-meaning), and not
+  together with a load or a store. A function that has
   both memory and `G_IMPLICIT_DEF` or `G_FREEZE` is usually `UNSUPPORTED`.
 - **Loops and branches.** Both sides must have blocks that agree. A pass that
   changes the control flow usually gets no verdict.
@@ -359,3 +361,50 @@ These limits also apply:
 The [opcode matrix](opcode-matrix.md) lists each generic opcode and the support
 for each input form. An opcode in the matrix can still give `UNSUPPORTED` if its
 type, its flags or the other instructions are outside the limits on this page.
+
+### Operations without a bit-exact meaning
+
+There are two tiers of opcodes with a proof:
+
+- **Full meaning.** The tool has a model of the result. It can prove a change
+  of the operation itself, and it can find a counterexample.
+- **Preservation only.** LLVM does not define the result bit for bit, or the
+  result depends on a state that the tool does not model. The tool can prove
+  that a change did not alter the operation, its operands or the use of its
+  result. It knows nothing about the value.
+
+In the preservation tier, a `PROVED` verdict holds for each possible meaning of
+the operation. The report lists these operations in the field `opaque`, and
+the theorem is `opaqueVerified`. This tier is available only for
+[real LLVM MIR](#input-form-2-real-llvm-mir), and not for a rewrite file.
+
+| Kind | Opcodes | What the tool can prove |
+| --- | --- | --- |
+| Function | `G_FSIN`, `G_FCOS`, `G_FTAN`, `G_FASIN`, `G_FACOS`, `G_FATAN`, `G_FATAN2`, `G_FSINH`, `G_FCOSH`, `G_FTANH`, `G_FSINCOS`, `G_FEXP`, `G_FEXP2`, `G_FEXP10`, `G_FLOG`, `G_FLOG2`, `G_FLOG10`, `G_FPOW`, `G_FPOWI` | The new code has the same application: equal opcode, type, flags and operand values. The change can remove an application without a use, move it, or replace two equal applications with one. |
+| Ordered effect | `G_READ_REGISTER`, `G_WRITE_REGISTER`, `G_READCYCLECOUNTER`, `G_READSTEADYCOUNTER`, `G_VASTART`, `G_VAARG`, `G_DYN_STACKALLOC`, `G_STACKSAVE`, `G_STACKRESTORE`, `G_PREFETCH`, `G_FENCE`, `G_INTRINSIC_CONVERGENT_W_SIDE_EFFECTS` (barriers of AMDGPU), `G_GET_FPENV`, `G_SET_FPENV`, `G_RESET_FPENV`, `G_GET_FPMODE`, `G_SET_FPMODE`, `G_RESET_FPMODE`, `G_GET_ROUNDING`, `G_SET_ROUNDING` | Both sides have the same effects with equal attributes and operand values, in the same order. |
+
+For these operations:
+
+- **A wrong change is `UNKNOWN` and never `REFUTED`.** A counterexample would
+  depend on a value that the tool does not know. The reason names the opcodes.
+- **The functions have no side effect** and do not read the floating-point
+  environment. This is an assumption. It follows the default floating-point
+  environment of LLVM. The result can be poison for each operand and each flag.
+- **One application does not become two.** LLVM permits a different NaN for each
+  application, so a new duplicate is `UNKNOWN`.
+- **A changed flag is `UNKNOWN`**, also when the change removes the flag.
+- **A verdict does not say that a fence or a barrier is sufficient.** It says that
+  the change kept it. The model has one execution context.
+
+The result is `UNSUPPORTED` with a reason if the function also has one of these:
+
+- more than one block
+- a load, a store or a call
+- a division that can trap, `G_FREEZE`, `G_IMPLICIT_DEF`, or an operation that
+  reads another lane
+- floating-point arithmetic together with an operation that can change the
+  floating-point mode. These are the `G_SET_*` and `G_RESET_*` opcodes,
+  `G_WRITE_REGISTER` and `G_INTRINSIC_CONVERGENT_W_SIDE_EFFECTS`.
+- a write of the execution mask, or an intrinsic that is not a barrier
+- a physical register that an effect can read or change between its definition
+  and its use
