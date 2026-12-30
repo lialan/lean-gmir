@@ -92,8 +92,12 @@ std::optional<O> laneRule(const O &Dag) {
   // They give one small statement per lane instead of one large rule.
   if (Roots.size() == Outputs.size() && !isConstantSelection(Raw))
     return {};
-  return O{{"dag", Canonical{Raw}.dag(Widths, Roots)},
-           {"lanes", std::move(Lanes)}};
+  // New input numbers can copy a part that lanes share. Then the complete rule
+  // can be smaller than the rule of a lane, and it needs no lift.
+  V Rule = Canonical{Raw}.dag(Widths, Roots);
+  if (array(obj(Rule), "nodes").size() > RuleNodeLimit)
+    return {};
+  return O{{"dag", std::move(Rule)}, {"lanes", std::move(Lanes)}};
 }
 
 // The rule of all lanes has the name that the program proof expects. It is

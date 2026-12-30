@@ -3690,13 +3690,16 @@ static V bindPrograms(const Pair &P, const O &Analysis, O &Location,
     Lanes = laneRule(obj(dag));
   const O &Local = Lanes ? object(*Lanes, "dag") : obj(dag);
   bool VectorProgram =
-      s.Vector && !s.Division && array(Local, "nodes").size() <= 256;
+      s.Vector && !s.Division &&
+      array(Local, "nodes").size() <= RuleNodeLimit;
   bool Packed = VectorProgram && (Lanes || hasPackedOutputs(obj(dag)));
   if (inputs.size() > (Lanes                         ? LaneInputLimit
                        : Sum || Same || VectorProgram ? 32
                                                       : 16) ||
-      roots.size() > (Lanes ? 128 : 64))
+      roots.size() > (Lanes ? 128 : RuleOutputLimit))
     return budget("rule interface limit");
+  if (array(Local, "outputs").size() > RuleOutputLimit)
+    return budget("more than 64 different lane statements");
   if (!Sum && !Same && referencedInputs(obj(dag)).size() > 4 &&
       !(VectorProgram && isConstantSelection(array(obj(dag), "nodes")))) {
     // Each output is a separate refinement goal. Bound its dependencies

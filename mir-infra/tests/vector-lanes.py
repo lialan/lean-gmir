@@ -83,6 +83,31 @@ def split_copy(n, w):
     return [f"%a:_(<{2 * n} x s{w // 2}>) = G_BITCAST %x(<{n} x s{w}>)", f"%r:_(<{n} x s{w}>) = G_BITCAST %a(<{2 * n} x s{w // 2}>)"]
 
 
+def shared(last):
+    """Lane k applies %last to a calculation on lane 0 and to k % 4 other lanes. With an input number for each position, the
+    calculation on lane 0 has four forms, and the rule of a lane is larger than the complete rule."""
+    def body(n, w):
+        parts = [", ".join(f"%{v}{i}:_(s{w})" for i in range(n)) + f" = G_UNMERGE_VALUES %{v}(<{n} x s{w}>)" for v in "xy"]
+        lines, chain = [*parts, f"%c0:_(s{w}) = G_ADD %x0, %x0"], 70
+        lines += [f"%c{i + 1}:_(s{w}) = {'G_ADD' if i % 2 else 'G_XOR'} %c{i}, %x0" for i in range(chain)]
+        for k in range(n):
+            value = f"%c{chain}"
+            for j in range(k % 4):
+                lines.append(f"%t{k}_{j}:_(s{w}) = G_XOR %y{(k + j) % n}, {value}")
+                value = f"%t{k}_{j}"
+            lines += last(f"%r{k}", value, f"%y{k}", w, k)
+        return [*lines, f"%r:_(<{n} x s{w}>) = G_BUILD_VECTOR " + ", ".join(f"%r{i}" for i in range(n))]
+    return body
+
+
+def select_max(out, a, b, w, k):
+    return [f"%g{k}:_(s1) = G_ICMP intpred(sgt), {a}(s{w}), {b}", f"{out}:_(s{w}) = G_SELECT %g{k}(s1), {a}, {b}"]
+
+
+def maximum(out, a, b, w, k):
+    return [f"{out}:_(s{w}) = G_SMAX {a}, {b}"]
+
+
 RIGHT = {
     "smax_16x8": (16, 8, compare_select, binary("G_SMAX")),
     "smax_32x8": (32, 8, compare_select, binary("G_SMAX")),
@@ -96,6 +121,7 @@ RIGHT = {
     "blend_16x8": (16, 8, move_last, blend_last),
     "blend_32x8": (32, 8, move_last, blend_last),
     "split_16x16": (16, 16, copy, split_copy),
+    "shared_8x16": (8, 16, shared(select_max), shared(maximum)),
 }
 WRONG = {
     "lane_13_of_16x8": (16, 8, add_one, add_two_in_lane_13),
@@ -108,13 +134,31 @@ WRONG = {
 }
 
 
-# A division can trap in each lane, so its lanes have no common proof.
-OPEN = {"udiv_32x8": (32, 8, lambda n, w: [*constant("k", n, w, [4] * n), *binary("G_UDIV", "%k")(n, w)],
-                      lambda n, w: [*constant("k", n, w, [2] * n), *binary("G_LSHR", "%k")(n, w)])}
+def many(count, subtract):
+    """Two results of 64 lanes. The first `count` lanes add a different constant, and the other lanes add zero."""
+    def body(n, w):
+        value = lambda k: k if k < count else 0
+        lines = []
+        for part, (source, out) in enumerate(("xr", "ys")):
+            rows = [-value(part * n + k) if subtract else value(part * n + k) for k in range(n)]
+            lines += [f"%{out}k{k}:_(s{w}) = G_CONSTANT i{w} {v}" for k, v in enumerate(rows)]
+            lines.append(f"%{out}k:_(<{n} x s{w}>) = G_BUILD_VECTOR " + ", ".join(f"%{out}k{k}" for k in range(n)))
+            lines.append(f"%{out}:_(<{n} x s{w}>) = {'G_SUB' if subtract else 'G_ADD'} %{source}, %{out}k")
+        return lines
+    return body
+
+
+OPEN = {
+    # A division can trap in each lane, so its lanes have no common proof.
+    "udiv_32x8": (32, 8, lambda n, w: [*constant("k", n, w, [4] * n), *binary("G_UDIV", "%k")(n, w)],
+                  lambda n, w: [*constant("k", n, w, [2] * n), *binary("G_LSHR", "%k")(n, w)]),
+    "many_64x8": (64, 8, many(100, False), many(100, True)),
+}
+REASONS = {"udiv_32x8": "rule interface limit", "many_64x8": "more than 64 different lane statements"}
 
 
 def function(name, n, w, body):
-    """The operands %x and %y come from NEON registers, and the result %r goes to them."""
+    """The operands %x and %y come from NEON registers, and the result %r goes to them. `many` has a second result %s."""
     q = n * w // 128
     piece = f"<{128 // w} x s{w}>"
     lines = ["liveins: " + ", ".join(f"$q{i}" for i in range(2 * q))]
@@ -123,12 +167,14 @@ def function(name, n, w, body):
         lines.append(f"%{v}:_(<{n} x s{w}>) = " + (f"COPY %{v}_0({piece})" if q == 1 else "G_CONCAT_VECTORS "
                      + ", ".join(f"%{v}_{i}({piece})" for i in range(q))))
     lines += body(n, w)
+    outputs = "rs" if name.startswith("many") else "r"
     if q == 1:
         lines.append(f"$q0 = COPY %r(<{n} x s{w}>)")
     else:
-        lines.append(", ".join(f"%o_{i}:_({piece})" for i in range(q)) + f" = G_UNMERGE_VALUES %r(<{n} x s{w}>)")
-        lines += [f"$q{i} = COPY %o_{i}({piece})" for i in range(q)]
-    lines.append("RET_ReallyLR " + ", ".join(f"implicit $q{i}" for i in range(q)))
+        for v in outputs:
+            lines.append(", ".join(f"%{v}_{i}:_({piece})" for i in range(q)) + f" = G_UNMERGE_VALUES %{v}(<{n} x s{w}>)")
+        lines += [f"$q{k * q + i} = COPY %{v}_{i}({piece})" for k, v in enumerate(outputs) for i in range(q)]
+    lines.append("RET_ReallyLR " + ", ".join(f"implicit $q{i}" for i in range(q * len(outputs))))
     return f"---\nname: {name}\nbody: |\n  bb.0:\n" + "".join(f"    {line}\n" for line in lines) + "...\n"
 
 
@@ -159,8 +205,11 @@ def check_right(rows):
         n = RIGHT[name][0]
         text = claim(right, row)
         # The kernel compares each output of both programs with the rule of a lane.
-        assert "theorem verified : rewrite.Valid := Lane.verified.lanes rfl lanes rfl" in text, name
+        lifted = "theorem verified : rewrite.Valid := Lane.verified.lanes rfl lanes rfl" in text
+        assert lifted == (name != "shared_8x16"), name
         assert "theorem link : regionRule beforeInsts afterInsts ins [] [] outs = rewrite" in text, name
+        if not lifted:
+            continue
         lanes = text.split("def lanes : List (Nat × List Nat) := [\n")[1].split("]\ndef")[0]
         assert len(re.findall(r"^\(", lanes, re.M)) == n, name
         # Lane-wise operations have one statement for all lanes.
@@ -200,8 +249,8 @@ def check_wrong(rows):
 if sys.argv[1] == "prove":
     check_right(diff(RIGHT, right, 0))
     check_wrong(diff(WRONG, wrong, 4))
-    row, = diff(OPEN, Path("lanes-open"), 5).values()
-    assert row["status"] == "UNKNOWN" and row["reason"] == "rule interface limit", row
+    for name, row in diff(OPEN, Path("lanes-open"), 5).items():
+        assert (row["status"], row["reason"]) == ("UNKNOWN", REASONS[name]), (name, row)
 else:
     for path in (right, wrong):
         result = json.loads(subprocess.check_output([gm, "replay", "--strict", "--evidence", path]))

@@ -81,6 +81,10 @@ std::optional<O> bindRegisterBytes(const O &Old, const O &New, bool Reverse,
 // Bounds for a function with fixed vectors whose lanes share a value proof.
 // Each argument lane is an input and each operation on a lane is a node.
 inline constexpr unsigned LaneInputLimit = 256, LaneNodeLimit = 4096;
+// The limits of one rule with vectors. decodeBounded (GMIR/Decode.lean) has the
+// same limit for the outputs.
+inline constexpr unsigned RuleNodeLimit = 256, RuleOutputLimit = 64;
+// The rule of one lane has at most RuleNodeLimit nodes.
 std::optional<O> laneRule(const O &Dag);
 void emitLanes(raw_ostream &S, const O &Rule, const O &Whole, bool Refute);
 std::string transferTerm(const O &Dag);
