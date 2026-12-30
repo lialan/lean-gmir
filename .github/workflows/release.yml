@@ -1,0 +1,194 @@
+# Make the Linux package and the container image. A tag v* publishes both.
+# A manual run only builds and checks them. To publish from a manual run,
+# select the tag as the ref and set publish.
+name: Release
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish the release and the image. The selected ref must be a tag.
+        type: boolean
+        default: false
+permissions: {}
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+env:
+  LEAN_NUM_THREADS: 4
+  PYTHONDONTWRITEBYTECODE: 1
+
+jobs:
+  package:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 350
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - name: Select the version
+        id: version
+        env:
+          PUBLISH: ${{ github.event_name == 'push' || inputs.publish }}
+        run: |
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            version=$GITHUB_REF_NAME
+          elif [ "$PUBLISH" = true ]; then
+            echo "::error::Select a tag as the ref to publish."
+            exit 1
+          else
+            version=git-${GITHUB_SHA::12}
+          fi
+          # The name is also a container tag.
+          [[ "$version" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$ ]] || {
+            echo "::error::The tag name is not a valid version."
+            exit 1
+          }
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v4
+        with: {persist-credentials: false}
+      - uses: ./.github/actions/prepare
+        with: {tests: 'false'}
+      - name: Build the Lean library and gmir
+        run: lake build
+      - name: Restore the pinned LLVM build
+        id: llvm
+        uses: actions/cache/restore@v4
+        with:
+          path: .build/llvm
+          key: native-llvm-37a1706d0eac1774701a0a44d9fb4fa542f56fde-${{ hashFiles('mir-infra/bootstrap.sh') }}-v1
+      - name: Build the C++ driver, and LLVM if the cache does not have it
+        env:
+          # The Lean toolchain comes first in PATH and has a clang without the C headers.
+          CC: /usr/bin/clang
+          CXX: /usr/bin/clang++
+          JOBS: 4
+          LLVM_PIN: 37a1706d0eac1774701a0a44d9fb4fa542f56fde
+          CACHED: ${{ steps.llvm.outputs.cache-hit }}
+        run: |
+          export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+          sudo apt-get update -q && sudo apt-get install -qy ninja-build clang
+          export MIR_LLVM_REPO="$RUNNER_TEMP/llvm.git"
+          git init -q --bare "$MIR_LLVM_REPO"
+          git --git-dir="$MIR_LLVM_REPO" remote add origin https://github.com/llvm/llvm-project.git
+          # With a restored build, build.sh reads only five source files.
+          filter=
+          if [ "$CACHED" = true ]; then filter=--filter=blob:none; fi
+          git --git-dir="$MIR_LLVM_REPO" fetch -q --depth=1 $filter origin "$LLVM_PIN"
+          if [ "$CACHED" != true ]; then sh mir-infra/bootstrap.sh llvm; fi
+          grep -x "CMAKE_CXX_COMPILER:[A-Z]*=$CXX" .build/llvm/out/CMakeCache.txt
+          sh mir-infra/build.sh
+      - name: Make the package
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: sh mir-infra/package.sh "$VERSION"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: package
+          path: .build/package/lean-gmir-*
+          include-hidden-files: true
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+
+  # A new machine without a checkout or a build. It has only the programs
+  # that docs/install.md tells the user to install.
+  check:
+    needs: package
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    permissions: {}
+    steps:
+      - uses: actions/setup-python@v5
+        with: {python-version: '3.13'}
+      - uses: actions/download-artifact@v4
+        with: {name: package}
+      - name: Install the package and check it
+        env:
+          VERSION: ${{ needs.package.outputs.version }}
+        run: |
+          name="lean-gmir-$VERSION-linux-x86_64"
+          sha256sum -c "$name.tar.gz.sha256"
+          tar -xzf "$name.tar.gz"
+          curl -sSfL --retry 5 -o "$RUNNER_TEMP/elan-init.sh" \
+            https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh
+          sh "$RUNNER_TEMP/elan-init.sh" -y --default-toolchain none
+          cd "$name"
+          export PATH="$PWD/bin:$HOME/.elan/bin:$PATH"
+          elan toolchain install "$(cat lean-toolchain)"
+          sh mir-infra/package.sh check
+
+  image:
+    needs: package
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    env:
+      VERSION: ${{ needs.package.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with: {persist-credentials: false}
+      - uses: actions/download-artifact@v4
+        with: {name: package, path: .build/package}
+      - name: Build the image from the package
+        run: |
+          docker build --platform linux/amd64 \
+            --build-arg "PACKAGE=.build/package/lean-gmir-$VERSION-linux-x86_64.tar.gz" \
+            -t "ghcr.io/lialan/lean-gmir:$VERSION" .
+      - name: Check the image as an unprivileged user without a network
+        run: |
+          docker run --rm --network none --user 1000:1000 \
+            "ghcr.io/lialan/lean-gmir:$VERSION" sh mir-infra/package.sh check
+      - name: Save the checked image
+        if: github.event_name == 'push' || inputs.publish
+        run: docker save "ghcr.io/lialan/lean-gmir:$VERSION" | zstd -q -T0 -o image.tar.zst
+      - uses: actions/upload-artifact@v4
+        if: github.event_name == 'push' || inputs.publish
+        with: {name: image, path: image.tar.zst, if-no-files-found: error, compression-level: 0, retention-days: 2}
+
+  publish:
+    needs: [package, check, image]
+    if: github.event_name == 'push' || inputs.publish
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    permissions:
+      contents: write
+      packages: write
+    env:
+      VERSION: ${{ needs.package.outputs.version }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with: {name: package}
+      - uses: actions/download-artifact@v4
+        with: {name: image}
+      - name: Push the checked image
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          zstd -dc image.tar.zst | docker load
+          echo "$TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker push "ghcr.io/lialan/lean-gmir:$VERSION"
+          docker logout ghcr.io
+      - name: Make the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          name="lean-gmir-$VERSION-linux-x86_64.tar.gz"
+          sha256sum -c "$name.sha256"
+          cat > notes.md <<NOTES
+          Linux x86_64 package: \`$name\`
+
+          Container image: \`ghcr.io/lialan/lean-gmir:$VERSION\`
+
+          See the [installation guide](https://github.com/lialan/lean-gmir/blob/$VERSION/docs/install.md).
+          NOTES
+          gh release create "$VERSION" --verify-tag --title "lean-gmir $VERSION" \
+            --notes-file notes.md "$name" "$name.sha256"

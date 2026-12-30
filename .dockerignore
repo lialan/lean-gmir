@@ -1,0 +1,3 @@
+# The image uses only the prebuilt package.
+*
+!.build/package/*.tar.gz
