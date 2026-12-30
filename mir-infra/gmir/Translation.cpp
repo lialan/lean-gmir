@@ -612,7 +612,7 @@ static O referenceIR(const O &Request) {
   const auto &Out = Rule.Output;
   if (!Out.HighReg.empty() ||
       str(Request, "boundary") != "RET_ReallyLR implicit " + Out.Reg ||
-      array(Request, "outputs") != A{A{Out.Reg, Out.Type}})
+      array(Request, "outputs") != A{V(A{Out.Reg, Out.Type})})
     return O{{"error", "unexpected return ABI"}};
   return O{{"reference", Rule.Reference}};
 }
