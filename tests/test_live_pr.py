@@ -1,6 +1,7 @@
 import difflib
 import json
 from pathlib import Path
+import re
 import sys
 import tempfile
 import unittest
@@ -12,6 +13,7 @@ import live_ir
 import live_pr
 import mir
 from tests.live_repo import verify
+from tests import native_report
 if __package__:  # loaded as tests.<module> (python -m unittest tests.<module>)
     from .library_isolation import real_library_check
 else:
@@ -74,7 +76,21 @@ FPR8 = (FPR.replace("<8 x i8>", "i32").replace("$d0", "$s0").replace("fpr64", "f
         .replace("dsub", "ssub").replace("16", "8").replace("hsub", "bsub").replace("$h", "$b"))
 
 
+def legal(text):
+    """LLVM accepts no literal operand of G_ADD or G_XOR. Give each literal its own G_CONSTANT, in the input and in the expectation."""
+    text = re.sub(r"^( +)(%.*) = (.*G_\w+) (%\w+), i32 (\d+)$", r"\1%c\5:_(i32) = G_CONSTANT i32 \5\n\1\2 = \3 \4, %c\5",
+                  text, flags=re.M)
+    return re.sub(r"^( +; \w+-NEXT: )(.*) = (.*G_\w+) (\[\[\w+\]\]), i32 (\d+)$",
+                  r"\1[[C\5:%[0-9]+]]:_(i32) = G_CONSTANT i32 \5\n\1\2 = \3 \4, [[C\5]]", text, flags=re.M)
+
+
+def expected(report):
+    """The runs that compare the input of a test with its FileCheck lines, and not the outputs of the two compilers."""
+    return [run for run in report["runs"] if run["comparison"] == "expected_mir_refines_input"]
+
+
 class FPRSelection(unittest.TestCase):
+    @native_report.retired("the partial verdict SLICE_PROVED for FileCheck lines that LLVM does not accept as MIR")
     @real_library_check
     def test_live_slice_direction(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -1105,7 +1121,7 @@ class LivePR(unittest.TestCase):
             self.assertNotIn("obligation", fn)
 
     def test_overlapping_prefixes(self):
-        text = (MIR.replace("-run-pass", "-passes")
+        text = (legal(MIR).replace("-run-pass", "-passes")
                 .replace("FileCheck %s", "FileCheck %s --check-prefixes=CHECK,CHECK-B")
                 .replace("    ; CHECK-NEXT: $w0 = COPY [[COPY]](i32)",
                          "    ; CHECK-A-NEXT: $w0 = COPY %other(i32)\n"
@@ -1114,10 +1130,12 @@ class LivePR(unittest.TestCase):
             data = verify(gisel.BIN, Path(tmp), [
                 {FILE["filename"]: case} for case in (
                     text, text.replace("identity", "renamed"), text.replace("i32 0", "i32 1"))])
-            reports = json.loads((Path(data["output"])/"report.json").read_bytes())["prs"]
-            self.assertEqual([r["counts"] for r in reports],
+            self.assertEqual([r["countsByComparison"]["expected_mir_refines_input"] for r in data["prs"]],
                              [{"PROVED": 1}, {"PROVED": 1}, {"REFUTED": 1}])
-            self.assertEqual(data["uniqueDirections"], 2)
+            # The name of a function is no part of its statement.
+            first, renamed, wrong = (next(iter(run["functions"].values())) for r in data["prs"] for run in expected(r))
+            self.assertEqual(first["digest"], renamed["digest"])
+            self.assertNotEqual(first["digest"], wrong["digest"])
 
     def test_check_only_change_with_quoted_prefixes(self):
         first = MIR.replace("identity", "first").replace("CHECK", "ALT")
@@ -1125,25 +1143,24 @@ class LivePR(unittest.TestCase):
         changed = first.replace("    ; ALT-NEXT: $w0 = COPY [[COPY]](i32)",
                                 "    ; ALT-NEXT: [[V:%[0-9]+]]:_(i32) = G_ADD [[COPY]], i32 1\n"
                                 "    ; ALT-NEXT: $w0 = COPY [[V]](i32)")
-        same = second.replace("    %y:_(i32) = G_ADD %x, i32 0\n", "").replace("COPY %y", "COPY %x")
         initial, changes = {}, {}
         flags = ("--check-prefix=ALT", '"--check-prefix=""ALT"""', '--check-prefix="ALT"',
                  "--check-prefixes='ALT,POST' --allow-unused-prefixes")
         for i, flag in enumerate(flags):
             path = FILE["filename"].replace("identity", f"case{i}")
-            initial[path] = (first + second).replace("FileCheck %s", "FileCheck %s " + flag)
-            changes[path] = (changed + same).replace("FileCheck %s", "FileCheck %s " + flag)
+            initial[path] = legal(first + second).replace("FileCheck %s", "FileCheck %s " + flag)
+            changes[path] = legal(changed + second).replace("FileCheck %s", "FileCheck %s " + flag)
         with tempfile.TemporaryDirectory() as tmp:
             data = verify(gisel.BIN, Path(tmp), [changes], initial=initial)
-            report = json.loads((Path(data["output"])/"report.json").read_bytes())
-            self.assertEqual(len(report["runs"]), len(changes))
-            for run in report["runs"]:
-                with self.subTest(command=run["command"]):
-                    self.assertEqual({k: v["status"] for k, v in run["functions"].items()},
-                                     {"first": "REFUTED", "second": "NO_GMIR_CHANGE"})
-                    self.assertEqual(run["functions"]["first"]["forward"]["replay"], "ACCEPTED")
-            self.assertEqual(data["uniqueDirections"], 1)
-            self.assertEqual(data["summary"]["verdict"], "REFUTED")
+            # The driver reads the plain flag only. It must report each other command line, and give no verdict for it.
+            plain, *quoted = changes
+            run, = expected(data)
+            self.assertEqual(run["test"]["path"], plain)
+            self.assertEqual({k: v["status"] for k, v in run["functions"].items()}, {"first": "REFUTED", "second": "PROVED"})
+            self.assertEqual({x["path"]: x["reason"] for x in data["pullRequest"]["skipped"]},
+                             dict(zip(quoted, ("unsupported FileCheck pipeline", *["invalid or duplicate FileCheck prefix"] * 2))))
+            self.assertEqual(data["summary"]["unsupported"], len(quoted))
+            self.assertEqual(data["summary"]["verdict"], "EXPECTATION_REFUTED")
 
     def test_bitcast_byte_order(self):
         def compare(triple, header=""):
@@ -1188,17 +1205,17 @@ class LivePR(unittest.TestCase):
     def test_unregistered_pr(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            data = verify(gisel.BIN, root, [{FILE["filename"]: MIR}])
-            self.assertEqual(data["counts"], {"PROVED": 1})
-            report = json.loads((Path(data["output"])/"report.json").read_bytes())
-            self.assertEqual(data["countsBySource"], report["countsBySource"])
-            self.assertNotEqual(report["main"], report["mergeBase"])
-            self.assertIn("patchedTree", report)
-            result = report["runs"][0]["functions"]["identity"]
-            self.assertFalse(report["forwardOnly"])
-            self.assertEqual(result["classification"], "EQUIVALENCE")
-            self.assertEqual(result["reverse"]["replay"], "ACCEPTED")
-            self.assertEqual(result["forward"]["replay"], "ACCEPTED")
+            data = verify(gisel.BIN, root, [{FILE["filename"]: legal(MIR)}], options=["--equiv"])
+            # The two compilers give one output, and the FileCheck lines have a proof in both directions.
+            self.assertEqual(data["countsByComparison"], {"patched_refines_main": {"NO_GMIR_CHANGE": 1},
+                                                          "expected_mir_refines_input": {"PROVED": 1}})
+            request = data["pullRequest"]
+            self.assertNotEqual(request["pins"]["main"], request["pins"]["mergeBase"])
+            self.assertIn("patchedTree", request)
+            self.assertTrue(request["equivalence"])
+            result = expected(data)[0]["functions"]["identity"]
+            self.assertEqual((result["conclusion"], result["direction"]), ("behavioral_equivalence", "both"))
+            self.assertEqual((result["forwardStatus"], result["reverse"]["status"]), ("PROVED", "PROVED"))
 
     def test_semantic_classification(self):
         text = """# RUN: llc -mtriple=aarch64 -run-pass=legalizer %s -o - | FileCheck %s
@@ -1206,53 +1223,47 @@ class LivePR(unittest.TestCase):
 name: cmp
 body: |
   bb.0:
-    liveins: $w0, $w1
+    liveins: $s0, $s1
     ; CHECK-LABEL: name: cmp
-    ; CHECK: liveins: $w0, $w1
+    ; CHECK: liveins: $s0, $s1
     ; CHECK-NEXT: {{  $}}
-    ; CHECK-NEXT: [[A:%[0-9]+]]:_(i32) = COPY $w0
-    ; CHECK-NEXT: [[B:%[0-9]+]]:_(i32) = COPY $w1
-    ; CHECK-NEXT: [[V:%[0-9]+]]:_(i1) = G_FCMP floatpred(olt), [[B]], [[A]]
-    ; CHECK-NEXT: [[R:%[0-9]+]]:_(i32) = G_ZEXT [[V]]
+    ; CHECK-NEXT: [[A:%[0-9]+]]:_(f32) = COPY $s0
+    ; CHECK-NEXT: [[B:%[0-9]+]]:_(f32) = COPY $s1
+    ; CHECK-NEXT: [[V:%[0-9]+]]:_(i1) = G_FCMP floatpred(olt), [[B]](f32), [[A]]
+    ; CHECK-NEXT: [[R:%[0-9]+]]:_(i32) = G_ZEXT [[V]](i1)
     ; CHECK-NEXT: $w0 = COPY [[R]](i32)
     ; CHECK-NEXT: RET_ReallyLR implicit $w0
-    %x:_(i32) = COPY $w0
-    %y:_(i32) = COPY $w1
-    %cmp:_(i1) = G_FCMP floatpred(ogt), %x, %y
-    %z:_(i32) = G_ZEXT %cmp
-    $w0 = COPY %z
+    %x:_(f32) = COPY $s0
+    %y:_(f32) = COPY $s1
+    %cmp:_(i1) = G_FCMP floatpred(ogt), %x(f32), %y
+    %z:_(i32) = G_ZEXT %cmp(i1)
+    $w0 = COPY %z(i32)
     RET_ReallyLR implicit $w0
 ...
 """
         with tempfile.TemporaryDirectory() as tmp:
-            data = verify(gisel.BIN, Path(tmp), [{FILE["filename"]: text}])
-            report = json.loads((Path(data["output"])/"report.json").read_bytes())
-            row = report["runs"][0]["functions"]["cmp"]
-            self.assertEqual(row["classification"], "EQUIVALENCE")
-            self.assertEqual(data["checkedDirections"], {"PROVED": 2})
-            for direction in ("forward", "reverse"):
-                self.assertEqual(row[direction]["strategy"], "semantics")
-                self.assertEqual(row[direction]["replay"], "ACCEPTED")
+            data = verify(gisel.BIN, Path(tmp), [{FILE["filename"]: text}], options=["--equiv"])
+            row = expected(data)[0]["functions"]["cmp"]
+            self.assertEqual((row["status"], row["conclusion"]), ("PROVED", "behavioral_equivalence"), row)
+            self.assertEqual((row["forwardStatus"], row["reverse"]["status"]), ("PROVED", "PROVED"))
 
     def test_reverse_refutation_preserves_forward_counts(self):
-        text = (MIR.replace("G_ADD %x, i32 0", "nuw G_ADD %x, i32 1")
-                .replace("; CHECK-NEXT: $w0 = COPY [[COPY]](i32)",
-                         "; CHECK-NEXT: [[V:%[0-9]+]]:_(i32) = G_ADD [[COPY]], i32 1\n"
-                         "    ; CHECK-NEXT: $w0 = COPY [[V]](i32)"))
+        text = legal(MIR.replace("G_ADD %x, i32 0", "nuw G_ADD %x, i32 1")
+                     .replace("; CHECK-NEXT: $w0 = COPY [[COPY]](i32)",
+                              "; CHECK-NEXT: [[V:%[0-9]+]]:_(i32) = G_ADD [[COPY]], i32 1\n"
+                              "    ; CHECK-NEXT: $w0 = COPY [[V]](i32)"))
         with tempfile.TemporaryDirectory() as tmp:
-            data = verify(gisel.BIN, Path(tmp), [{FILE["filename"]: text}])
-            report = json.loads((Path(data["output"])/"report.json").read_bytes())
-            result = report["runs"][0]["functions"]["identity"]
-            self.assertEqual(data["counts"], {"PROVED": 1})
-            self.assertEqual(data["checkedDirections"], {"PROVED": 1, "REFUTED": 1})
-            self.assertEqual(result["classification"], "FORWARD_REFINEMENT")
-            self.assertEqual(result["status"], "PROVED")
-            self.assertEqual(result["reverse"]["status"], "REFUTED")
-            self.assertEqual(result["reverse"]["replay"], "ACCEPTED")
-            self.assertEqual(result["boundary"]["outputs"], ["$w0"])
+            data = verify(gisel.BIN, Path(tmp), [{FILE["filename"]: text}], options=["--equiv"])
+            result = expected(data)[0]["functions"]["identity"]
+            # `--equiv` asks for both directions, so the row is REFUTED. The forward proof stays visible.
+            self.assertEqual(data["countsByComparison"]["expected_mir_refines_input"], {"REFUTED": 1})
+            self.assertEqual((result["status"], result["forwardStatus"]), ("REFUTED", "PROVED"))
+            reverse = result["reverse"]
+            self.assertEqual((reverse["status"], reverse["direction"]), ("REFUTED", "old_refines_new"))
+            # The sum of this input wraps: the old side is poison and the new side has the value 0.
+            self.assertEqual(reverse["witness"], [[4294967295], [[0, None]]])
 
     def test_partial_and_unchanged(self):
-        same = MIR.replace("    %y:_(i32) = G_ADD %x, i32 0\n", "").replace("COPY %y", "COPY %x")
         partial = MIR.replace("    %y:_(i32) = G_ADD %x, i32 0",
                               "    %a:_(i32) = G_XOR %x, i32 42\n    %y:_(i32) = nuw G_ADD %a, i32 1")
         partial = partial.replace("; CHECK-NEXT: $w0 = COPY [[COPY]](i32)",
@@ -1260,17 +1271,16 @@ body: |
                                   "    ; CHECK-NEXT: [[V:%[0-9]+]]:_(i32) = G_ADD [[A]], i32 1\n"
                                   "    ; CHECK-NEXT: $w0 = COPY [[V]](i32)")
         with tempfile.TemporaryDirectory() as tmp:
-            data = verify(gisel.BIN, Path(tmp), [{FILE["filename"]: text} for text in (same, partial)])
-            report = json.loads((Path(data["output"])/"report.json").read_bytes())
-            unchanged, changed = [pr["runs"][0]["functions"]["identity"] for pr in report["prs"]]
-            self.assertEqual(unchanged["status"], "NO_GMIR_CHANGE")
-            self.assertNotIn("forward", unchanged)
-            self.assertEqual(data["checkedDirections"], {"PROVED": 1, "REFUTED": 1})
-            self.assertEqual(changed["classification"], "FORWARD_REFINEMENT")
-            self.assertEqual(changed["forward"]["replay"], "ACCEPTED")
-            self.assertEqual(changed["reverse"]["status"], "REFUTED")
-            self.assertEqual(changed["reverse"]["replay"], "ACCEPTED")
-            self.assertTrue(changed["reverse"]["certificate"])
+            data = verify(gisel.BIN, Path(tmp), [{FILE["filename"]: legal(text)} for text in (MIR, partial)], options=["--equiv"])
+            for pr in data["prs"]:
+                # The two compilers give one output. That comparison has no proof and no claim.
+                run, = (r for r in pr["runs"] if r["comparison"] == "patched_refines_main")
+                self.assertEqual((run["unchangedFunctions"], run.get("functions", {})), (["identity"], {}))
+            whole, changed = (expected(pr)[0]["functions"]["identity"] for pr in data["prs"])
+            self.assertEqual((whole["forwardStatus"], whole["reverse"]["status"]), ("PROVED", "PROVED"))
+            self.assertEqual((changed["forwardStatus"], changed["reverse"]["status"]), ("PROVED", "REFUTED"))
+            (value,), _ = changed["reverse"]["witness"]
+            self.assertEqual(value ^ 42, (1 << 32) - 1)
 
     def test_implementation_files_are_only_for_patch_application(self):
         cpp = "llvm/lib/Transform.cpp"
@@ -1280,30 +1290,28 @@ body: |
                    td: "def Id : GICombineRule<(defs root:$r), (match (G_XOR $r, $x, 0)), "
                        "(apply (COPY $r, $x))>;\n"}
         with tempfile.TemporaryDirectory() as tmp:
-            data = verify(gisel.BIN, Path(tmp), [changes, {**changes, FILE["filename"]: MIR}],
+            data = verify(gisel.BIN, Path(tmp), [changes, {**changes, FILE["filename"]: legal(MIR)}],
                           initial={cpp: old})
-            output = Path(data["output"])
-            only, mixed = json.loads((output/"report.json").read_bytes())["prs"]
+            only, mixed = data["prs"]
             for entry in (only, mixed):
-                self.assertEqual(set(entry["skipped"]), {cpp, td})
-                self.assertIn("patchedTree", entry)
+                self.assertTrue({cpp, td} <= set(entry["pullRequest"]["pins"]["paths"]))
+                self.assertIn("patchedTree", entry["pullRequest"])
+                self.assertFalse({cpp, td} & {run["test"]["path"] for run in entry["runs"]})
+            # A change without a test proves nothing.
             self.assertEqual(only["runs"], [])
-            self.assertEqual(only["counts"], {"UNSUPPORTED": 1})
-            self.assertIn("no changed", only["reason"])
-            self.assertEqual(mixed["counts"], {"PROVED": 1})
-            self.assertEqual([run["file"] for run in mixed["runs"]], [FILE["filename"]])
-            self.assertEqual(data["uniqueDirections"], 1)
+            self.assertEqual((only["summary"]["proven"], only["summary"]["refuted"]), (0, 0))
+            self.assertNotIn(only["summary"]["verdict"], ("PROVED", "PARTIAL"))
+            self.assertEqual(mixed["countsByComparison"]["expected_mir_refines_input"], {"PROVED": 1})
+            self.assertEqual({run["test"]["path"] for run in mixed["runs"]}, {FILE["filename"]})
 
     def test_conflicting_non_test_file(self):
         with tempfile.TemporaryDirectory() as tmp:
-            data = verify(gisel.BIN, Path(tmp), [{"README": "pr", FILE["filename"]: MIR}],
-                          conflict=True)
-            self.assertEqual(data["status"], "PATCH_CONFLICT")
-            self.assertIn("README", data["conflicts"][0]["reason"])
-            self.assertEqual(data["uniqueDirections"], 0)
-            report = json.loads((Path(data["output"])/"report.json").read_bytes())
-            self.assertEqual(report["runs"], [])
-            self.assertNotIn("patchedTree", report)
+            error = verify(gisel.BIN, Path(tmp), [{"README": "pr", FILE["filename"]: legal(MIR)}],
+                           conflict=True)
+            self.assertIn("PATCH_CONFLICT", error)
+            self.assertIn("README", error)
+            # No verdict exists without the patch.
+            self.assertFalse((Path(tmp)/"out/report.json").exists())
 
     def test_changed_functions(self):
         text = MIR + MIR.replace("identity", "other")

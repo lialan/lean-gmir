@@ -145,9 +145,8 @@ class Examples(unittest.TestCase):
 
         def live():
             (cls.root / "live").mkdir()
-            # The unsupported freeze has no diagnostic compiler in this test-only repository.
             data = live_repo.verify(gisel.BIN, cls.root / "live", [
-                {"llvm/test/CodeGen/AMDGPU/GlobalISel/parity.mir": live_test(cls.pairs)}], tools={})
+                {"llvm/test/CodeGen/AMDGPU/GlobalISel/parity.mir": live_test(cls.pairs)}], target="AMDGPU")
             return Path(data["output"])
         cls.out = dict(zip((*commands, "pr"), each(lambda f: f(), (*(partial(run, x) for x in commands.items()), live))))
         cls.live = json.loads((cls.out["pr"] / "report.json").read_text())["runs"][0]["functions"]
