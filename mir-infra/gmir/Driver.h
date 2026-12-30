@@ -42,9 +42,15 @@ int analyzeTracking(const Options &Opt, ArrayRef<char *> Args);
 void save(fs::path path, StringRef text);
 int execute(Strings args, fs::path output, fs::path input = {},
             unsigned timeout = 180);
+O parseRunText(StringRef Mode, StringRef Text);
 Strings commands(StringRef Text, unsigned *RunCount = nullptr);
 bool hasIRTarget(StringRef Text);
 std::string preparePassRun(Options &Job, bool MIR, StringRef Data);
+StringRef compilerBackend(StringRef Arch);
+StringRef checkBackend(StringRef Arch);
+O runOptions(StringRef Mode, StringRef Arch, ArrayRef<StringRef> Tokens);
+StringRef checkSnapshot(StringRef Target, const O &Options, bool MIR,
+                        bool Merged, bool Stdin, bool Output);
 StringRef checkCombiner(StringRef Mode, StringRef Pipeline, StringRef Target,
                         StringRef Selector);
 StringRef selectCombinerRules(StringRef Pipeline, StringRef Target,
@@ -53,6 +59,8 @@ std::string parseCompilerArguments(StringRef Run, StringRef Pass, bool File,
                                    Strings &Args);
 int runCommand(const Strings &Args, fs::path Output, fs::path Input,
                unsigned Timeout, fs::path Log, std::string &Error);
+StringRef parseFileCheck(ArrayRef<StringRef> Tokens, Strings &Prefixes,
+                         O *Discovery = nullptr);
 StringRef parseExpectation(StringRef Run, Strings &Args, Strings &Prefixes,
                            bool *Selects = nullptr);
 Strings prepareExpectation(const Options &Opt, StringRef Run,

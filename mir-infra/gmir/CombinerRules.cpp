@@ -9,7 +9,6 @@
 #include "Driver.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/StringExtras.h"
-#include "llvm/Support/Regex.h"
 #include "llvm/TargetParser/Triple.h"
 
 namespace mir {
@@ -121,14 +120,11 @@ StringRef checkCombiner(StringRef Mode, StringRef Pipeline, StringRef Target,
 
   // This FileCheck filter is absent from the pinned table. The second name has
   // no ID in this build, so accept only the exact pair for endpoint import.
-  auto IsAMDGPU = [&] {
-    return Regex(R"(^amdg(cn|pu(9\.0a|[0-9]+(\.[0-9]+)?)?)$)").match(Target);
-  };
   if ((Mode == "expectation" || Mode == "import") &&
       Pass == "amdgpu-postlegalizer-combiner" &&
       Selector == "-amdgpupostlegalizercombiner-only-enable-rule="
                   "simplify_demanded_bits,intrinsic_demanded_bits") {
-    if (!Explicit || !IsAMDGPU())
+    if (!Explicit || checkBackend(Target) != "amd")
       return "expected explicit AMDGPU triple for combined rule names";
     return {};
   }
@@ -176,13 +172,13 @@ StringRef checkCombiner(StringRef Mode, StringRef Pipeline, StringRef Target,
   }
 
   if (AMD) {
-    if (IsAMDGPU())
+    if (checkBackend(Target) == "amd")
       return {};
   } else if (Pass.starts_with("riscv-")) {
     if (Target == "riscv32" || Target == "riscv64")
       return {};
   } else if (Pass.starts_with_insensitive("x86-")) {
-    if (Regex("^(x86_64|i[3-6]86)$").match(Target))
+    if (checkBackend(Target) == "x86")
       return {};
   } else if (Target == "aarch64" || Target == "arm64" ||
              ((Name == "load_or_combine" || Name == "load_and_mask") &&

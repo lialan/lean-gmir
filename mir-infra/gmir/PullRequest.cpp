@@ -211,23 +211,6 @@ static fs::path compiler(const Options &Opt, const fs::path &Repo, StringRef ID,
   return Binary;
 }
 
-static std::string backend(StringRef Triple) {
-  auto Arch = Triple.split('-').first;
-  if (Arch == "amdgcn" || Arch.starts_with("amdgpu"))
-    return "AMDGPU";
-  if (Arch == "aarch64" || Arch == "arm64" || Arch == "aarch64_be")
-    return "AArch64";
-  if (Arch.starts_with("arm") || Arch.starts_with("thumb"))
-    return "ARM";
-  if (Arch == "riscv32" || Arch == "riscv64")
-    return "RISCV";
-  if (Arch == "x86_64" || Arch == "i386" || Arch == "i686")
-    return "X86";
-  if (Arch.starts_with("mips"))
-    return "Mips";
-  return {};
-}
-
 static unsigned compareCompilers(const Options &Opt, const fs::path &Repo,
                                  const O &Pins, StringRef Tree, O Test,
                                  StringRef Data, TrustedTools &Tools,
@@ -256,7 +239,7 @@ static unsigned compareCompilers(const Options &Opt, const fs::path &Repo,
     if (Key == "-global-isel")
       Enabled = Value.empty() || Value == "1" || Value == "true";
     if (Key == "-mtriple")
-      Target = backend(Value);
+      Target = compilerBackend(Value.split('-').first).str();
     if (Key == "-run-pass" || Key == "-passes") {
       Stops.push_back(Flag.str());
     } else if (Key == "-stop-before" || Key == "-stop-after") {

@@ -5,7 +5,6 @@ import hashlib
 import json
 from pathlib import Path
 import re
-import shlex
 import subprocess
 import tempfile
 from urllib.parse import quote
@@ -14,54 +13,8 @@ from mir import REGISTER, TYPE, Invalid, Unsupported, read_rewrite
 from slices import check_p0_layout, check_vector_indices, is_amdgpu, lower_instructions, memory_change, project
 from mir_documents import mir_documents, yaml_scalar as yaml_scalar
 from target import byte_order, same_target, subtargets, target_fields, yaml_breaks
-from worker import BIN as BIN, ROOT, require
+from worker import BIN as BIN, ROOT, require, run_tree
 from verdict import summary
-
-# Parse lit data, never execute a RUN string. In particular no plugins, response
-# files, arbitrary pass pipelines, redirections or output paths from a PR.
-TARGET_OPTIONS = {"mtriple", "mcpu", "mattr", "target-abi"}
-DENORMAL = {"ieee", "dynamic", "preserve-sign", "positive-zero"}
-CODEGEN_VALUES = {
-    "global-isel-abort": {"0", "1", "2"},
-    "frame-pointer": {"all", "non-leaf", "non-leaf-no-reserve", "none", "reserved"},
-    "denormal-fp-math": DENORMAL,
-    "denormal-fp-math-f32": DENORMAL,
-    "enable-machine-outliner": {None, "always", "never", "optimistic-pgo", "conservative-pgo"},
-    "amdgpu-lower-module-lds-strategy": {"table", "module", "kernel", "hybrid"},
-    "aarch64-neon-syntax": {"apple", "generic"},
-}
-
-
-def decimal_value(value, bits):
-    return value and re.fullmatch("[0-9]{1,19}", value) and int(value) < 2**bits
-
-
-def codegen_option(key, value, it):
-    if key in TARGET_OPTIONS:
-        value = value or next(it, "")
-        if key == "mattr":
-            features = [f for f in value.split(",") if f]
-            valid = features and all(re.fullmatch(r"[+-]?[a-zA-Z0-9_][a-zA-Z0-9_.-]*", f)
-                                     and f != "help" for f in features)
-        else:
-            valid = re.fullmatch(r"[a-zA-Z0-9_][a-zA-Z0-9_.-]*", value) and value != "help"
-    elif key in CODEGEN_VALUES:
-        choices = CODEGEN_VALUES[key]
-        if value is None and None not in choices:
-            value = next(it, "")
-        valid = value in choices
-    elif key == "aarch64-min-jump-table-entries":
-        value = value or next(it, "")
-        valid = decimal_value(value, 32)
-    elif key == "global-isel":
-        require(value in (None, "true", "1"), "disabled GlobalISel")
-        valid = True
-    elif key in ("O0", "O1", "O2", "O3"):
-        valid = value is None
-    else:
-        raise ValueError("unsupported option " + key)
-    require(valid, "invalid " + key)
-    return "-" + key + ("=" + value if value else "")
 
 
 def github(endpoint, raw=False):
@@ -220,104 +173,51 @@ def inputs(sources, report, *, recover=False, verify_pair=False):
             yield name, read(Path(name).read_bytes)
 
 
+def _native_run(*argv, text=None):
+    """Send test text on stdin so large fixtures do not consume argv space."""
+    binary = ROOT / ".build/mir/gmir-native"
+    proc = run_tree([binary, *argv], input=text.encode() if text is not None else None,
+                    timeout=10, stdout=subprocess.PIPE)
+    proc.check_returncode()
+    result = json.loads(proc.stdout)
+    if "error" in result:
+        raise ValueError(result["error"])
+    return result
+
+
+@lru_cache(maxsize=1024)
+def run_options(mode, arch, *tokens):
+    return _native_run("run-options", mode, arch, *tokens)
+
+
+@lru_cache(maxsize=1024)
+def _run_tokens(mode, line):
+    return _native_run("run-text", mode, text=line)
+
+
 def llc_tokens(line):
-    # Parse only the compiler side. The FileCheck options have their own parser.
-    return shlex.split(re.sub(r"<(?=[ \t]*%s)", " < ", line.partition("|")[0]))
+    return _run_tokens("llc", line)["tokens"].copy()
+
+
+def filecheck_tokens(line):
+    return _run_tokens("filecheck", line)["tokens"].copy()
 
 
 def expected_failure(command):
-    tokens = llc_tokens(command)
-    return tokens[:2] == ["not", "llc"] or tokens[:3] == ["not", "--crash", "llc"]
+    return _run_tokens("llc", command)["negative"]
 
 
 def run_lines(text):
-    text = text.removeprefix("\ufeff")
-    commands = "\n".join(re.findall(r"^[ \t]*[;#][ \t]*RUN:[ \t]*(.*)", yaml_breaks(text), re.M))
-    return re.sub(r"\\[ \t]*\n", " ", commands).split("\n")
+    return _native_run("run-text", "all", text=text)["lines"]
 
 
 def runs(text, mir=False, *, filecheck=False):
-    if mir:
-        key = r"(?:run-pass|passes)" if filecheck else "run-pass"
-        pattern = re.compile(r"--?" + key + r"(?:=.*)?")
-    else:
-        pattern = re.compile(r"--?global-isel(?:=(?:true|1))?")
-    for line in run_lines(text):
-        try:
-            tokens = llc_tokens(line)
-        except ValueError:
-            # Keep malformed candidates visible. options() will diagnose this
-            # RUN separately without discarding its well-formed siblings.
-            tokens = line.partition("|")[0].replace('"', '').replace("'", "").split()
-        if any(pattern.fullmatch(token) for token in tokens):
-            yield line.strip()
+    mode = "expectation" if mir and filecheck else "replay" if mir else "ir"
+    yield from _native_run("run-text", mode, text=text)["lines"]
 
 
 def combiner_option(arg):
     return arg.partition("=")[0].endswith(("-only-enable-rule", "-disable-rule"))
-
-
-@lru_cache(maxsize=1024)
-def combiner_error(mode, pipeline, target, selector):
-    """Ask the pinned LLVM backend without forwarding its IDs to another llc."""
-    binary = ROOT / ".build/mir/gmir-native"
-    return json.loads(subprocess.check_output(
-        [binary, "check-combiner", mode, pipeline, target, selector]))
-
-
-# Target and pipeline controls exercised by the LLVM GlobalISel tests.
-# Preserve the exact option at the compiler boundary. Never forward paths,
-# pipeline fragments or arbitrary strings via these controls.
-BOOLEAN = (None, "true", "false", "0", "1")
-BOOL_CONTROLS = frozenset("""
-verify-machineinstrs enable-cse-in-ir-translator enable-misched
-amdgpu-enable-delay-alu amdgpu-codegenprepare-idiv-expansion
-amdgpu-bypass-slow-div amdgpu-codegenprepare-disable-idiv-expansion
-amdgpu-codegenprepare-disable-fdiv-expansion amdgpu-enable-vopd
-amdgpu-global-isel-new-legality amdgpu-enable-lower-module-lds
-amdgpu-codegenprepare-mul24 amdgpu-load-store-vectorizer
-disable-promote-alloca-to-vector disable-promote-alloca-to-lds aarch64-enable-gisel-sve
-lower-interleaved-accesses aarch64-use-featcpa-codegen
-aarch64-enable-atomic-cfg-tidy aarch64-enable-sink-fold
-enable-new-pm force-legal-indexing debugify-and-strip-all-safe show-mc-encoding enable-cse-in-legalizer
-use-constant-int-for-fixed-length-splat use-constant-int-for-scalable-splat
-enable-arm-gisel-bigendian emulated-tls disable-expand-reductions cgp-delete-phis
-aarch64-postlegalizer-consecutive-memops amdgpu-dpp-combine amdgpu-mfma-vgpr-form
-amdgpu-ir-lower-kernel-arguments amdgpu-enable-remove-incompatible-functions
-amdgpu-xnack amdgpu-vgpr-index-mode
-aarch64-elf-ldtls-generation aarch64-enable-ccmp aarch64-stress-ccmp
-aarch64-enable-collect-loh aarch64-redzone arm64ec-generate-thunks
-amdgpu-codegenprepare-fdiv-expansion amdgpu-enable-object-linking
-amdgpu-enable-uniform-intrinsic-combine amdgpu-sdwa-peephole
-asm-verbose disable-strictnode-mutation enable-ipra enable-post-misched
-misched-cluster tailcallopt trap-unreachable
-""".split())
-CONTROL_VALUES = {
-    "relocation-model": {"static", "pic", "ropi", "rwpi", "ropi-rwpi"},
-    "code-model": {"tiny", "small", "medium", "large"},
-    "fast-isel": {"0", "false"},
-    "tls-size": {"12", "24", "32", "48"},
-    "float-abi": {"hard", "soft"},
-    "amdgpu-atomic-optimizer-strategy": {"None", "DPP"},
-    "amdhsa-code-object-version": {"4", "6"},
-    "regbankselect-fast": {None},
-    "regbankselect-greedy": {None},
-}
-
-
-def control_option(key, value, seen):
-    if key in BOOL_CONTROLS:
-        valid = value in BOOLEAN
-    elif key in CONTROL_VALUES:
-        valid = value in CONTROL_VALUES[key]
-    elif key in ("amdgpu-assume-dynamic-stack-object-size", "stress-regalloc"):
-        valid = decimal_value(value, 32)
-    else:
-        return False
-    group = "regbankselect" if key.startswith("regbankselect-") else key
-    require(valid and group not in seen, "invalid or repeated " + group)
-    seen.add(group)
-    return True
 
 
 # Both boundaries of each pass have the same legalization state.
@@ -325,428 +225,28 @@ def control_option(key, value, seen):
 BANK_SELECT = "amdgpu-reg-bank-select"
 BANK_LEGALIZE = "amdgpu-reg-bank-legalize"
 BANKED_CUTS = {BANK_LEGALIZE, "after-" + BANK_SELECT, "after-" + BANK_LEGALIZE}
-PRE_LEGALIZER = {
-    "localizer", "aarch64-prelegalizer-combiner", "aarch64-O0-prelegalizer-combiner",
-    "riscv-prelegalizer-combiner", "riscv-O0-prelegalizer-combiner", "amdgpu-prelegalizer-combiner",
-    "x86-prelegalizer-combiner", "mips-prelegalizer-combiner",
-}
-POST_LEGALIZER = {
-    "aarch64-postlegalizer-combiner", "aarch64-postlegalizer-lowering", "amdgpu-postlegalizer-combiner",
-    "amdgpu-global-isel-divergence-lowering", "riscv-postlegalizer-combiner",
-    "X86-postlegalizer-combiner", "mips-postlegalizer-combiner",
-}
 
 
 def ir_backend(arch):
-    """Map LLVM triple spellings to build targets, preserving the original compiler arguments."""
-    if arch in ("aarch64", "arm64", "arm64ec", "arm64e", "arm64_32", "aarch64_32",
-                "aarch64_be", "arm64eb", "aarch64_lfi"):
-        return "AArch64"
-    if arch in ("riscv32", "riscv64"):
-        return "RISCV"
-    if arch in ("x86_64", "amd64", "x86_64h", "x86_64_lfi") or re.fullmatch(r"i[3-9]86", arch):
-        return "X86"
-    if re.fullmatch(r"(?:arm|thumb)(?:eb)?(?:v[4-9][a-z0-9.]*)?", arch):
-        return "ARM"
-    if arch in ("mips", "mipsel", "mipseb", "mips64", "mips64el", "mips64eb",
-                "mipsallegrex", "mipsallegrexel", "mipsisa32r6", "mipsisa32r6el", "mipsr6", "mipsr6el",
-                "mipsisa64r6", "mipsisa64r6el", "mips64r6", "mips64r6el",
-                "mipsn32", "mipsn32el", "mipsn32r6", "mipsn32r6el"):
-        return "Mips"
-    if is_amdgpu(arch):
-        return "AMDGPU"
-
-
-# These new-PM forms describe the expected output only. Match the whole
-# pipeline, including its prerequisites, before identifying the MIR stage.
-PROFILE = "require<profile-summary>,function(machine-function({}))"
-LIBCALL = "require<libcall-lowering-info>,function(machine-function({}))"
-INTERVALS = "require<live-intervals>,"
-LEGACY_SEQUENCES = {
-    "liveintervals,two-address-instruction": "amd",
-    "greedy,amdgpu-mark-last-scratch-load": "amd",
-    "greedy,virt-reg-rewriter": "arm arm32",
-    "liveintervals,si-lower-control-flow": "amd",
-    "machine-outliner,aarch64-ptrauth": "arm",
-    "process-implicit-defs,unreachable-mbb-elimination": "x86",
-    "prolog-epilog,machine-outliner": "arm arm32",
-    "stack-protector,prolog-epilog": "arm32",
-    "register-coalescer,regallocbasic,virt-reg-rewriter": "x86",
-}
-CHECK_PIPELINES = {
-    PROFILE.format("branch-folder<enable-tail-merge>"): ("arm x86", "branch-folder"),
-    "greedy<wwm>": ("amd", "greedy"),
-    "greedy<sgpr>": ("amd", "greedy"),
-    "greedy<vgpr>": ("amd", "greedy"),
-    "greedy<sgpr>,virt-reg-rewriter": ("amd", "greedy,virt-reg-rewriter"),
-    "greedy<sgpr>,virt-reg-rewriter<no-clear-vregs>": ("amd", "greedy,virt-reg-rewriter"),
-    "require<slot-indexes>,early-machinelicm": ("x86", "early-machinelicm"),
-    "require<slot-indexes>,si-pre-emit-peephole,require<slot-indexes>": ("amd", "si-pre-emit-peephole"),
-    "machine-function(verify)": ("amd", "verify"),
-    "machine-sink<enable-sink-fold>": ("arm", "machine-sink"),
-    PROFILE.format("instruction-select"): ("arm", "instruction-select"),
-    PROFILE.format("block-placement"): ("arm x86", "block-placement"),
-    PROFILE.format("block-placement<tail-merge>"): ("amd", "block-placement"),
-    PROFILE.format("x86-fixup-bw-insts"): ("x86", "x86-fixup-bw-insts"),
-    PROFILE.format("x86-fixup-leas"): ("x86", "x86-fixup-leas"),
-    LIBCALL.format("aarch64-prelegalizer-combiner"): ("arm", "aarch64-prelegalizer-combiner"),
-    LIBCALL.format("aarch64-O0-prelegalizer-combiner"): ("arm", "aarch64-O0-prelegalizer-combiner"),
-    INTERVALS + "two-address-instruction": ("amd x86", "two-address-instruction"),
-    INTERVALS + "phi-node-elimination": ("amd x86", "phi-node-elimination"),
-    INTERVALS + "phi-node-elimination,two-address-instruction": ("amd x86", "phi-node-elimination,two-address-instruction"),
-    INTERVALS + "require<virtregmap>,si-lower-wwm-copies": ("amd", "si-lower-wwm-copies"),
-    INTERVALS + "si-lower-control-flow": ("amd", "si-lower-control-flow"),
-    "function(machine-function(machine-sink))": ("amd", "machine-sink"),
-    "mir-debugify,function(machine-function(machine-sink)),mir-strip-debug": ("x86", "machine-sink"),
-}
+    return run_options("target", arch)["compiler"] or None
 
 
 def check_backend(arch):
-    if is_amdgpu(arch):
-        return "amd"
-    if arch in ("aarch64", "arm64"):
-        return "arm"
-    if re.fullmatch(r"(?:arm|thumb)(?:eb)?(?:v[4-9][a-z0-9.]*)?", arch):
-        return "arm32"
-    if re.fullmatch(r"x86_64|i[3-6]86", arch):
-        return "x86"
-    return ""
+    return run_options("target", arch)["check"]
 
 
-# MIR FileCheck only. Each entry requires one of the listed passes in the
-# pipeline and an observed argument (None is the bare switch). These settings
-# neither change the supported value models nor authorize compiler replay.
-MIR_CONTROLS = {
-    "late-remat-update-threshold": ("register-coalescer", {"0", "1"}),
-    "enable-pipeliner": ("pipeliner", {None}),
-    "pipeliner-enable-copytophi": ("pipeliner", {"0", "1"}),
-    "pipeliner-max-mii": ("pipeliner", {"100", "256"}),
-    "amdgpu-lirp-reschedule": ("machine-scheduler", {"false", "true"}),
-    "misched-only-block": ("machine-scheduler", {"1", "2"}),
-    "misched-cutoff": ("machine-scheduler", {"1"}),
-    "precompute-phys-liveness": ("two-address-instruction", {None}),
-    "verify-cfiinstrs": ("cfi-instr-inserter", {None}),
-    "opt-bisect-limit": ("postra-machine-sink", {"0"}),
-    "aarch64-enable-ptrue-coalescing": ("aarch64-ptrue-coalesce", {None, "false"}),
-    "aarch64-enable-subreg-liveness-tracking": ("greedy init-undef register-coalescer", {None, "false", "true"}),
-    "aarch64-load-store-renaming": ("aarch64-ldst-opt", {"false", "true"}),
-    "aarch64-search-limit": ("machine-combiner", {"2"}),
-    "aarch64-split-sve-objects": ("prolog-epilog", {None}),
-    "aarch64-stack-hazard-in-non-streaming": ("prolog-epilog", {None}),
-    "aarch64-stack-hazard-size": ("greedy prolog-epilog", {"0", "1024"}),
-    "aarch64-streaming-hazard-size": ("prolog-epilog", {"1024"}),
-    "aarch64-sve-vector-bits-max": ("aarch64-ldst-opt", {"128"}),
-    "aarch64-sve-vector-bits-min": ("aarch64-ldst-opt", {"128"}),
-    "acc-max-width": ("machine-combiner", {"2"}),
-    "acc-min-depth": ("machine-combiner", {"100"}),
-    "amdgpu-anti-hints": ("amdgpu-pre-ra-optimizations", {"false"}),
-    "amdgpu-anti-hints-for-addr": ("amdgpu-pre-ra-optimizations", {"true"}),
-    "amdgpu-anti-hints-for-va-vdst": ("amdgpu-pre-ra-optimizations", {"true"}),
-    "amdgpu-anti-hints-rules": ("amdgpu-pre-ra-optimizations", {
-        "mem-addr-war", "mfma-war", "mfma-waw", "none", "swmmac-war-index", "trans-war",
-        "va-vdst-war", "wmma-war-ab", "wmma-war-ab,trans-war,mem-addr-war", "wmma-waw",
-    }),
-    "amdgpu-barrier-signal-wait-latency": ("machine-scheduler", {"0", "30"}),
-    "amdgpu-block-carried-latency": ("machine-scheduler", {"all", "fence"}),
-    "amdgpu-disable-unclustered-high-rp-reschedule": ("machine-scheduler", {None}),
-    "amdgpu-expert-scheduling-mode": ("si-insert-waitcnts", {None, "true"}),
-    "amdgpu-igrouplp-exact-solver": ("machine-scheduler", {None}),
-    "amdgpu-prealloc-sgpr-spill-vgprs": ("si-pre-allocate-wwm-regs", {None}),
-    "amdgpu-remove-redundant-endcf": ("si-lower-control-flow", {None}),
-    "amdgpu-rewrite-mfma-form-sched-stage": ("machine-scheduler", {"true"}),
-    "amdgpu-s-branch-bits": ("branch-relaxation", {"5"}),
-    "amdgpu-sched-strategy": ("machine-scheduler postmisched", {"coexec", "max-ilp"}),
-    "amdgpu-spill-sgpr-to-vgpr": ("prolog-epilog si-lower-sgpr-spills", {"0", "true"}),
-    "amdgpu-spill-vgpr-to-agpr": ("prolog-epilog", {"0", "1", "true"}),
-    "amdgpu-stress-agpr": ("machine-scheduler", {"8"}),
-    "amdgpu-stress-vgpr": ("machine-scheduler", {"18", "3"}),
-    "amdgpu-use-amdgpu-trackers": ("machine-scheduler", {None}),
-    "debug-entry-values": ("none", {None}),
-    "early-ifcvt-max-region-instrs": ("early-ifcvt", {"12", "3"}),
-    "emit-call-site-info": ("aarch64-expand-pseudo block-placement none reset-machine-function", {None}),
-    "enable-early-ifcvt-data-dependent": ("early-ifcvt", {None}),
-    "enable-spill-copy-elim": ("machine-cp", {None}),
-    "enable-subreg-liveness": ("aarch64-post-coalescer aarch64-srlt-define-superregs "
-                               "arm-low-overhead-loops init-undef machine-scheduler register-coalescer", {None}),
-    "enable-tail-merge": ("branch-folder", {None}),
-    "fixup-allow-gcptr-in-csr": ("fixup-statepoint-caller-saved", {"false"}),
-    "force-loop-cold-block": ("block-placement", {None}),
-    "force-streaming": ("aarch64-post-coalescer machine-scheduler", {None}),
-    "hoist-const-stores": ("early-machinelicm", {None}),
-    "lsr-preferred-addressing-mode": ("aarch64-ldst-opt", {"preindexed"}),
-    "machine-combiner-verify-pattern-order": ("machine-combiner", {"true"}),
-    "machine-outliner-reruns": ("machine-outliner", {"0", "1", "3"}),
-    "machine-sink-load-instrs-threshold": ("machine-sink", {"2"}),
-    "mcp-use-is-copy-instr": ("machine-cp", {None}),
-    "mir-strip-debugify-only": ("mir-strip-debug", {"0"}),
-    "misched": ("machine-scheduler", {"shuffle"}),
-    "misched-postra-direction": ("postmisched", {"bottomup", "topdown"}),
-    "misched-prera-direction": ("machine-scheduler", {"topdown"}),
-    "no-phi-elim-live-out-early-exit": ("liveintervals", {None}),
-    "no-stack-coloring": ("stack-coloring", {"false"}),
-    "no-stack-slot-sharing": ("greedy", {None}),
-    "outliner-benefit-threshold": ("machine-outliner", {"10"}),
-    "outliner-leaf-descendants": ("machine-outliner", {"false"}),
-    "partial-reg-update-clearance": ("break-false-deps", {"1"}),
-    "pipeliner-force-ii": ("pipeliner", {"12", "8"}),
-    "pipeliner-force-issue-width": ("pipeliner", {"10"}),
-    "pipeliner-mve-cg": ("pipeliner", {None}),
-    "profile-likely-prob": ("block-placement", {"80"}),
-    "regalloc-csr-cost-scale": ("greedy", {"100"}),
-    "regalloc-fast-tied": ("regallocfast", {None}),
-    "riscv-v-vector-bits-min": ("finalize-isel", {"128"}),
-    "schedmodel": ("machine-scheduler", {"0", "1"}),
-    "sink-insts-to-avoid-spills": ("machine-sink", {None, "1"}),
-    "stress-early-ifcvt": ("early-ifcvt", {None}),
-    "tail-dup-placement-threshold": ("block-placement", {"2", "4"}),
-    "tail-dup-pred-size": ("early-tailduplication tailduplication", {"1", "3", "4"}),
-    "tail-dup-size": ("tailduplication", {"4"}),
-    "tail-dup-succ-size": ("early-tailduplication tailduplication", {"1", "3", "4"}),
-    "tail-predication": ("arm-low-overhead-loops", {"enabled"}),
-    "terminal-rule": ("register-coalescer", {"1"}),
-    "verify-coalescing": ("register-coalescer", {None}),
-    "verify-machine-dom-info": ("arm-cp-islands early-ifcvt si-fix-sgpr-copies", {None}),
-    "verify-misched": ("machine-scheduler postmisched", {None}),
-    "verify-regalloc": ("greedy", {None}),
-    "x86-enable-apx-for-relocation": ("x86-flags-copy-lowering x86-suppress-apx-for-relocation", {"true"}),
-    "x86-fixup-leas-search-distance-threshold": ("x86-fixup-leas", {"5"}),
-}
-
-
-def validate_mir_control(key, arch, stage):
-    passes = MIR_CONTROLS[key][0].split()
-    require(not set(passes).isdisjoint(stage.split(",")), "unexpected pass for " + key)
-    target = key.partition("-")[0]
-    if target == "riscv":
-        require(arch in ("riscv64", "riscv32"), "expected RISC-V for " + key)
-    elif target in ("aarch64", "amdgpu", "x86"):
-        backend = {"aarch64": "arm", "amdgpu": "amd", "x86": "x86"}[target]
-        require(check_backend(arch) == backend, "unexpected target for " + key)
-
-
-LATE_TARGETS = {"-stop-after=si-memory-legalizer": "AMDGPU", "-stop-after=aarch64-expand-pseudo": "AArch64"}
-LATE_STOPS = {"-stop-after=finalize-isel", "-stop-after=instruction-select",
-              "-stop-before=instruction-select", "-stop-after=reg-bank-select",
-              "-stop-after=regbankselect", *LATE_TARGETS}
+def late_stops(flags):
+    return set(run_options("stages", "")["late"]).intersection(flags)
 
 
 def options(line, mir=False, *, expectation=False, embedded_arch=""):
     require(mir or not expectation, "expected MIR input")
-    tokens = llc_tokens(line)
-    require(tokens and tokens[0] == "llc" and tokens.count("%s") == 1, "expected llc with one %s")
-    out, rules = [], []
-    controls = set()
-    output = language = simple = stderr = discard = False
-    wrapped = None
-    it = iter(tokens[1:])
-    for arg in it:
-        # Some lit commands merge stderr into the FileCheck stream. Keep
-        # diagnostics separate from the MIR we parse.
-        if arg == "-" and tokens.count("<") == 1 and "stdin" not in controls:
-            controls.add("stdin")
-            continue
-        if not mir and arg == ">":
-            require(not discard and next(it, "") == "/dev/null", "unsupported stdout redirection")
-            discard = True
-            continue
-        if arg == "<":
-            require(next(it, None) == "%s", "expected stdin from %s")
-            continue
-        if arg == "%s":
-            continue
-        if arg.startswith("2>"):
-            # Recognize lit temporary sinks without opening any files.
-            sink = arg[2:] or next(it, "")
-            require(not stderr and (arg == "2>&1" or sink in ("%t", "%t.err")), "unsupported stderr destination")
-            stderr = True
-            continue
-        if (expectation or not mir) and (stream := re.fullmatch(r"--?([ox])(?:=(.*))?", arg)):
-            value = stream[2] if stream[2] is not None else next(it, None)
-            if stream[1] == "o":
-                allowed = ("-",) if mir else ("-", "/dev/null", "%t.out", "%t.le", "%t.be")
-                require(not output and value in allowed,
-                        "expected one stdout destination" if mir else "unsupported output")
-                output = True
-            else:
-                require(not language and value == ("mir" if mir else "ir"), "unexpected input language")
-                language = True
-            continue
-        if mir and arg == "-o":
-            require(not output and next(it, None) in ("-", "/dev/null"), "unsupported output")
-            output = True
-            continue
-        if expectation and arg.partition("=")[0] in ("-passes", "--passes") and "=" in arg:
-            key, value = "passes", arg.partition("=")[2]
-        else:
-            match = re.fullmatch(r"--?([\w.-]+)(?:=([\w.,+*-]+))?", arg)
-            require(match, "unsupported RUN argument " + arg)
-            key, value = match.groups()
-        if not mir and key == "filetype":
-            value = value or next(it, "")
-            require(value in ("asm", "obj") and key not in controls, "invalid or repeated filetype")
-            controls.add(key)
-            out.append("-filetype=" + value)
-            continue
-        if expectation and key in MIR_CONTROLS:
-            require(value in MIR_CONTROLS[key][1] and key not in controls, "invalid or repeated " + key)
-            controls.add(key)
-            out.append("-" + arg.lstrip("-"))
-            continue
-        if control_option(key, value, controls):
-            out.append("-" + arg.lstrip("-"))
-            continue
-        if expectation and key == "simplify-mir":
-            require(not simple and value is None, "expected one bare simplify-mir")
-            simple = True
-            continue
-        if key in ("stop-before", "stop-after", "simplify-mir"):
-            require(not mir, "unexpected cut on MIR input")
-            if key == "simplify-mir":
-                require(value in BOOLEAN and not simple, "invalid simplify-mir")
-                simple = True
-            else:
-                value = value or next(it, "")
-                require(f"-{key}={value}" in LATE_STOPS or value in PRE_LEGALIZER | POST_LEGALIZER
-                        or (key, value) in {
-                    ("stop-after", "ir-translator"), ("stop-before", "legalizer"),
-                    ("stop-after", "legalizer"), ("stop-before", "reg-bank-select"),
-                    ("stop-before", "regbankselect"),
-                    ("stop-before", BANK_SELECT), ("stop-after", BANK_SELECT),
-                    ("stop-before", BANK_LEGALIZE), ("stop-after", BANK_LEGALIZE)}, "unsupported pass boundary " + value)
-                require(not any(x.startswith("-stop-") for x in out), "multiple pass boundaries")
-                out.append(f"-{key}={value}")
-            continue
-        if mir and (key == "run-pass" or (expectation and key == "passes")):
-            if value is None:
-                value = next(it, "")
-            if key == "passes" and value in CHECK_PIPELINES:
-                wrapped = value
-                value = CHECK_PIPELINES[value][1]
-            require(re.fullmatch(r"[A-Za-z0-9_][\w-]*(?:,[A-Za-z0-9_][\w-]*)*", value), "invalid pass list")
-            out.append(f"-{key}={value}")
-            continue
-        if expectation and key == "allow-ginsert-as-artifact":
-            require(value == "0" and "-allow-ginsert-as-artifact=0" not in out,
-                    "expected one allow-ginsert-as-artifact=0")
-            out.append("-allow-ginsert-as-artifact=0")
-            continue
-        if expectation and key == "disable-gisel-legality-check":
-            require(value is None and "-disable-gisel-legality-check" not in out, "invalid legality flag")
-            out.append("-disable-gisel-legality-check")
-            continue
-        if expectation and key == "verify-each":
-            require(value is None and "-verify-each" not in out, "expected one bare verify-each")
-            out.append("-verify-each")
-            continue
-        if mir and combiner_option(key):
-            if expectation and value is None:
-                arg += "=" + next(it, "")
-            rules.append(arg)
-            out.append(arg)
-            continue
-        if key == "pass-remarks-missed" and value in ("gisel*", "gisel", "gisel.*"):
-            out.append(arg)
-            continue
-        if not mir and key in ("amdgpu-memcpy-loop-unroll", "mem-intrinsic-expand-size"):
-            bits = 32 if key == "amdgpu-memcpy-loop-unroll" else 63
-            require(decimal_value(value, bits), "expected integer for " + key)
-            out.append(arg)
-            continue
-        if not mir and key == "M":
-            alias = next(it, "") if value is None else value
-            require(alias == "no-aliases" and "-M=no-aliases" not in out, "invalid assembly alias option")
-            out.append("-M=no-aliases")
-            continue
-        out.append(codegen_option(key, value, it))
-    if "-M=no-aliases" in out:
-        require(any(re.fullmatch(r"-mtriple=riscv(?:32|64)(?:-.*)?", a) for a in out),
-                "expected RISC-V assembly aliases")
-    if mir:
-        passes = [a for a in out if a.startswith(("-run-pass=", "-passes="))]
-        arches = [a.split("=")[1].partition("-")[0] for a in out if a.startswith("-mtriple=")]
-        require(len(arches) <= 1, "conflicting target triples")
-        arch = arches[0] if arches else embedded_arch
-        if wrapped:
-            require(check_backend(arch) in CHECK_PIPELINES[wrapped][0].split(), "unexpected pipeline target")
-        if expectation and len(passes) > 1 and all(p.startswith("-run-pass=") for p in passes):
-            sequence = ",".join(p.partition("=")[2] for p in passes)
-            require(check_backend(arch) in LEGACY_SEQUENCES.get(sequence, "").split(),
-                    "unexpected legacy pipeline target")
-            out = [arg for arg in out if not arg.startswith("-run-pass=")]
-            passes = ["-run-pass=" + sequence]
-            out.extend(passes)
-        require(len(passes) == 1, "expected one pass list")
-        stage = passes[0].split("=")[1]
-        for key in sorted(controls.intersection(MIR_CONTROLS)):
-            validate_mir_control(key, arch, stage)
-        if "-allow-ginsert-as-artifact=0" in out:
-            require(stage == "legalizer" and is_amdgpu(arch),
-                    "expected AMDGPU legalizer for allow-ginsert-as-artifact")
-        if "-disable-gisel-legality-check" in out:
-            require(stage == "instruction-select" and is_amdgpu(arch), "expected AMDGPU instruction selection")
-        if "-verify-each" in out:
-            require((wrapped in {INTERVALS + "two-address-instruction", INTERVALS + "phi-node-elimination",
-                                 INTERVALS + "phi-node-elimination,two-address-instruction"}) or
-                    passes[0].startswith("-passes=") and (
-                        stage == "two-address-instruction" and check_backend(arch) in ("amd", "arm", "x86") or
-                        stage == "early-ifcvt" and check_backend(arch) == "arm") or
-                    passes[0].startswith("-passes=") and is_amdgpu(arch) and stage in {
-                "amdgpu-postlegalizer-combiner", "amdgpu-global-isel-divergence-lowering",
-                "amdgpu-reg-bank-select,amdgpu-reg-bank-legalize",
-            }, "unsupported verify-each pipeline")
-        if rules:
-            require(len(rules) == 1, "expected one matching combiner rule")
-            target = "-mtriple=" + arch if arches else arch
-            error = combiner_error("expectation" if expectation else "replay", passes[0], target, rules[0])
-            require(not error, error)
-    else:
-        require(sum(x.startswith("-mtriple=") for x in out) <= 1, "conflicting target triples")
-        require(any(x.split("=")[0] == "-global-isel" for x in out), "missing GlobalISel")
-    return out
+    mode = "expectation" if expectation else "replay" if mir else "ir"
+    return run_options(mode, embedded_arch, *llc_tokens(line))["flags"].copy()
 
 
 def pass_hints(paths):
-    stages = set()
-    for path in paths:
-        if path in ("llvm/include/llvm/Target/GlobalISel/Combine.td",
-                    "llvm/utils/TableGen/GlobalISelCombinerEmitter.cpp"):
-            stages.update(("legalizer", "post"))
-            continue
-        if not path.startswith(("llvm/lib/", "llvm/include/llvm/CodeGen/GlobalISel/")):
-            continue
-        name = Path(path).name.lower()
-        stem = Path(name).stem
-        if name in ("simemorylegalizer.cpp", "machinecombiner.cpp"):
-            continue
-        if "/GlobalISel/" in path and stem in ("utils", "cseinfo", "csemirbuilder", "machineirbuilder"):
-            stages.update(("ir-translator", "legalizer", "after-legalizer", "post"))
-        elif stem.endswith(("calllowering", "inlineasmlowering")):
-            stages.update(("ir-translator", "legalizer", "post"))
-        elif "/GlobalISel/" in path and stem == "localizer":
-            stages.add("legalizer")
-        elif ("/GlobalISel/" in path and stem == "loadstoreopt") or (
-                path.startswith("llvm/lib/Target/") and name.endswith("combine.td")):
-            stages.update(("legalizer", "post"))
-        elif "irtranslator" in name:
-            stages.add("ir-translator")
-        elif path.startswith("llvm/lib/Target/AMDGPU/") and "regbanklegaliz" in stem:
-            stages.update(("post", "after-" + BANK_SELECT, "after-" + BANK_LEGALIZE))
-        elif path.startswith("llvm/lib/Target/AMDGPU/") and stem.startswith("amdgpulegalizerinfo"):
-            # A type accepted here can first fail during bank legalization.
-            # Keep the original legalizer cuts. The live path also captures
-            # the patched input to the downstream pass if main fails there.
-            stages.update(("legalizer", "after-legalizer", "after-" + BANK_LEGALIZE))
-        elif "prelegalizer" in name:
-            stages.add("legalizer")
-        elif "postlegalizer" in name:
-            stages.add("post")
-        elif "legalizer" in name or name in ("legalitypredicates.cpp", "legalizemutations.cpp", "legalizationartifactcombiner.h"):
-            # The artifact combiner runs inside Legalizer, before the
-            # independent post-legalizer combiner and register bank selection.
-            stages.update(("legalizer", "after-legalizer"))
-        elif "combiner" in name:
-            stages.update(("legalizer", "post"))
-    return sorted(stages)
+    return run_options("hints", "", *sorted(paths))["hints"].copy()
 
 
 def ir_triple(args, text):
@@ -758,38 +258,9 @@ def ir_triple(args, text):
 
 
 def cuts(args, text, hints=()):
-    # A lit test may inspect selected instructions. The generic comparison
-    # must stop earlier, and its report must identify that earlier cut.
-    if late := LATE_STOPS.intersection(args):
-        arch = ir_triple(args, text).partition("-")[0]
-        for flag in late:
-            require(flag not in LATE_TARGETS or ir_backend(arch) == LATE_TARGETS[flag],
-                    "late pass boundary does not match target")
-        return [BANK_SELECT if is_amdgpu(arch) else "reg-bank-select"]
-    for flag in args:
-        if flag.startswith(("-stop-before=", "-stop-after=")):
-            stage = flag.partition("=")[2]
-            if stage in (BANK_SELECT, BANK_LEGALIZE):
-                require(is_amdgpu(ir_triple(args, text).partition("-")[0]),
-                        "pass boundary does not match target")
-            if stage != "localizer" and stage in PRE_LEGALIZER | POST_LEGALIZER:
-                arch = ir_triple(args, text).partition("-")[0]
-                require(not arch or (ir_backend(arch) or "").lower() == stage.partition("-")[0].lower(),
-                        "pass boundary does not match target")
-            if flag.startswith("-stop-before=") or stage == "ir-translator":
-                return [stage]
-            return ["after-" + stage]
-    if passes := [a for a in args if a.startswith("-run-pass=")]:
-        return passes
-    triple = ir_triple(args, text)
-    bank = BANK_SELECT if is_amdgpu(triple.partition("-")[0]) else "reg-bank-select"
-    if hints:
-        cuts = [bank if s == "post" else s for s in
-                ("ir-translator", "legalizer", "after-legalizer", "post") if s in hints]
-        if bank == BANK_SELECT:
-            cuts.extend(s for s in ("after-" + BANK_SELECT, "after-" + BANK_LEGALIZE) if s in hints)
-        return cuts
-    return ["legalizer", bank]
+    stop = next((arg for arg in args if arg.startswith(("-stop-before=", "-stop-after=", "-run-pass="))), "")
+    arch = "" if stop.startswith("-run-pass=") else ir_triple(args, text).partition("-")[0]
+    return run_options("cuts", arch, stop, *hints)["cuts"].copy()
 
 
 SELECTED_STAGE = 3   # The three earlier stages are generic, legalized and bank-selected.
@@ -832,7 +303,7 @@ def machine_functions(docs, cut, *, forward=False, banked=False):
         if forward:
             result[doc.name] = staged(lines, dict(properties=flags), cut)
         else:
-            early = cut in ("ir-translator", "legalizer") or cut.removeprefix("after-") in PRE_LEGALIZER
+            early = cut in ("ir-translator", "legalizer") or cut.removeprefix("after-") in run_options("stages", "")["early"]
             expected = dict(failedISel="false", selected="false", regBankSelected="false",
                             legalized="false" if early else "true")
             if cut == "dump" or cut.startswith(("-run-pass=", "-passes=")):
@@ -901,11 +372,11 @@ def run_compatible(argv, evidence, *, negative=False, **kwargs):
 
 
 def compile_side(binary, args, path, cut, dest, *, forward=False, isolated=False):
-    if LATE_STOPS.intersection(args):
+    if late := late_stops(args):
         require(cut in ("reg-bank-select", BANK_SELECT), "expected pre-bank capture")
         if any(x.startswith("-mtriple=") for x in args):
             require(cuts(args, "") == [cut], "wrong target for pre-bank capture")
-        args = [x for x in args if x not in LATE_STOPS]
+        args = [x for x in args if x not in late]
     stop = []
     if not cut.startswith(("-run-pass=", "-passes=")) and not any(x.startswith("-stop-") for x in args):
         if cut == "ir-translator" or cut.startswith("after-"):
@@ -1339,17 +810,8 @@ def save(directory, report, cache):
 
 def ir_pass_flags(flags, text, stage):
     """Keep one compiler configuration for both endpoints and the paired dump."""
-    require(stage in PRE_LEGALIZER | POST_LEGALIZER | {"legalizer", BANK_SELECT, BANK_LEGALIZE,
-                                                       "reg-bank-select", "instruction-select"},
-            "expected a supported GlobalISel machine pass for --pass")
-    for flag in flags:
-        if flag.startswith("-stop-"):
-            require(flag.partition("=")[2] == stage, "RUN boundary conflicts with --pass")
-    args = [flag for flag in flags if not flag.startswith("-stop-")]
-    require(ir_backend(ir_triple(args, text).partition("-")[0]), "expected an explicit GlobalISel target")
-    # Reuse target checks without redirecting late boundaries to an earlier comparison.
-    cuts([*args, "-stop-before=" + stage], text)
-    return args
+    arch = ir_triple(flags, text).partition("-")[0]
+    return run_options("pass", arch, stage, *flags)["flags"].copy()
 
 
 def printed(flags):

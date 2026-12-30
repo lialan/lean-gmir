@@ -2185,6 +2185,85 @@ body: |
         run("gmir-native", "pass", REAL / "legalize-uaddo.mir", "--pass", "legalizer",
             "--file-diff", "--diff-only", ok=False)
 
+    def test_run_text(self):
+        def parse(mode, text):
+            return json.loads(subprocess.check_output([BIN / "gmir-native", "run-text", mode],
+                                                      input=text.encode(), timeout=10))
+
+        malformed = 'llc "-global-isel %s'
+        command = 'not --crash llc  --global-isel="true" <%s | FileCheck %s'
+        text = ("\ufeff; RUN: " + malformed + "\r\n# RUN: llc %s | FileCheck %s -global-isel\r"
+                "# RUN: not --crash llc \\\n# RUN: --global-isel=\"true\" <%s | FileCheck %s")
+        self.assertEqual(parse("ir", text)["lines"], [malformed, command])
+        self.assertIn("error", parse("llc", malformed))
+        self.assertEqual(parse("llc", command),
+                         {"negative": True, "tokens": ["not", "--crash", "llc", "--global-isel=true", "<", "%s"]})
+        self.assertEqual(parse("filecheck", command)["tokens"], ["FileCheck", "%s"])
+        mir = "llc '-passes=legalizer' %s"
+        self.assertEqual(parse("expectation", "# RUN: " + mir)["lines"], [mir])
+        self.assertEqual(parse("replay", "# RUN: " + mir)["lines"], [])
+
+    def test_run_options(self):
+        def parse(mode, *args, arch=""):
+            return json.loads(run("gmir-native", "run-options", mode, arch, "llc", *args, "%s"))
+
+        stage = "aarch64-prelegalizer-combiner"
+        wrapped = f"require<libcall-lowering-info>,function(machine-function({stage}))"
+        direct = parse("expectation", "--passes", stage, arch="aarch64")
+        self.assertTrue(direct["canReplay"])
+        endpoint = parse("expectation", "--passes", wrapped, arch="aarch64")
+        self.assertEqual(endpoint["flags"], direct["flags"])
+        self.assertFalse(endpoint["canReplay"])
+        self.assertIn("error", parse("expectation", "-passes=" + wrapped, "-mtriple=amdgcn"))
+        self.assertIn("error", parse("replay", "-passes=" + wrapped, arch="aarch64"))
+        self.assertIn("error", parse("ir", "-global-isel", "-mtriple=aarch64", "-mtriple=amdgcn"))
+        self.assertIn("error", parse("ir", "-global-isel", "-load=plugin"))
+
+    def test_filecheck_options(self):
+        def parse(*flags):
+            return json.loads(run("gmir-native", "run-options", "filecheck", "", "FileCheck", "%s", *flags))
+
+        self.assertEqual(parse()["prefixes"], ["CHECK"])
+        args = parse("--check-prefixes", "A,B", "-check-prefix=C", "-D$reg=x", "--enable-var-scope",
+                     "--dump-input-context=4294967295", "--strict-whitespace=false")
+        self.assertEqual(args["prefixes"], ["A", "B", "C"])
+        self.assertEqual(args["presets"], {"$reg": "x"})
+        self.assertTrue(args["switches"]["enable-var-scope"])
+        self.assertFalse(args["switches"]["strict-whitespace"])
+        for flags in (("--check-prefix=RUN",), ("--check-prefixes=A,A",), ("-Dreg=x", "-Dreg=y"),
+                      ("--strict-whitespace",), ("--dump-input-context=4294967296",),
+                      ("--color=false", "-color"), ("--check-prefix", "--unknown")):
+            with self.subTest(flags=flags):
+                self.assertIn("error", parse(*flags))
+
+    def test_run_boundaries(self):
+        def query(mode, arch, *args):
+            return json.loads(run("gmir-native", "run-options", mode, arch, *args))
+
+        path = "llvm/lib/Target/AMDGPU/AMDGPURegBankLegalizeRules.cpp"
+        hints = query("hints", "", path, "llvm/lib/CodeGen/MachineCombiner.cpp", path)["hints"]
+        self.assertEqual(query("cuts", "amdgcn", "", *hints)["cuts"],
+                         ["amdgpu-reg-bank-select", "after-amdgpu-reg-bank-select",
+                          "after-amdgpu-reg-bank-legalize"])
+        self.assertEqual(query("cuts", "aarch64", "", *hints)["cuts"], ["reg-bank-select"])
+        self.assertIn("error", query("cuts", "aarch64", "-stop-after=si-memory-legalizer"))
+        self.assertIn("error", query("pass", "amdgcn", "aarch64-prelegalizer-combiner"))
+        self.assertEqual(query("cuts", "amdgcn", "-stop-after=instruction-select")["cuts"],
+                         ["amdgpu-reg-bank-select"])
+
+    def test_snapshot_profiles(self):
+        def parse(arch, *args):
+            return json.loads(run("gmir-native", "run-options", "snapshot-mir", arch,
+                                  "llc", *args, "%s", "-o", "-"))
+
+        flags = ["--passes", "require<live-intervals>,two-address-instruction", "-verify-each"]
+        self.assertEqual(parse("", *flags), {"needsTriple": True})
+        self.assertEqual(parse("amdgcn", *flags)["flags"], flags)
+        self.assertIn("error", parse("amdgcn", *flags, "-verify-each"))
+        self.assertIn("error", parse("amdgcn", *flags, "-mtriple=arm"))
+        self.assertIn("error", parse("amdgcn", *flags, "-load=plugin"))
+        self.assertIn("error", parse("amdgcn", "-passes=" + flags[1] + " verify-each"))
+
     def test_pass_run_discovery(self):
         path = self.root / "runs.mir"
         source = Path(__file__).with_name("expectation.mir").read_text()

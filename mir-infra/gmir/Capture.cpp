@@ -1,5 +1,6 @@
 #include "Diagnostic.h"
 #include "Driver.h"
+#include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/Support/Program.h"
 #include <fstream>
@@ -37,37 +38,146 @@ int execute(Strings Args, fs::path Output, fs::path Input, unsigned Timeout) {
   require(Status >= 0, "subprocess failed: " + Error);
   return Status;
 }
-Strings commands(StringRef Text, unsigned *RunCount) {
-  Text.consume_front("\xEF\xBB\xBF"); // Ignore a leading UTF-8 BOM in MIR.
+
+// Keep incomplete commands visible during discovery so that the driver can
+// diagnose a malformed RUN independently of its siblings.
+static Strings runLines(StringRef Text, bool Strict) {
+  Text.consume_front("\xEF\xBB\xBF");
   Strings Result;
   std::string Command;
-  unsigned Count = 0;
   while (!Text.empty()) {
-    auto [Line, Next] = Text.split('\n');
-    Text = Next;
-    Line = Line.trim();
+    size_t End = Text.find_first_of("\r\n");
+    StringRef Line = Text.take_front(End);
+    Text = End == StringRef::npos ? StringRef() : Text.drop_front(End + 1);
+    Line = Line.ltrim(" \t");
     if (!(Line.consume_front(";") || Line.consume_front("#")))
       continue;
-    Line = Line.trim();
+    Line = Line.ltrim(" \t");
     if (!Line.consume_front("RUN:"))
       continue;
-    Line = Line.trim();
+    Line = Line.trim(" \t");
     bool More = Line.consume_back("\\");
-    Command += " " + Line.str();
-    if (More)
+    Command += Line;
+    if (More) {
+      Command += ' ';
       continue;
-    ++Count;
-    auto Run = StringRef(Command).trim();
-    if (Run.starts_with("llc ") || Run.starts_with("llc\t"))
-      Result.push_back(Run.str());
+    }
+    Result.push_back(StringRef(Command).trim(" \t").str());
     Command.clear();
   }
-  require(Command.empty() && (RunCount || !Result.empty()),
-          "missing or incomplete llc RUN: use --run");
-  if (RunCount)
-    *RunCount = Count;
+  if (!Command.empty()) {
+    require(!Strict, "missing or incomplete llc RUN: use --run");
+    Command.back() = '\\';
+    Result.push_back(std::move(Command));
+  }
   return Result;
 }
+
+Strings commands(StringRef Text, unsigned *RunCount) {
+  auto Lines = runLines(Text, true);
+  if (RunCount)
+    *RunCount = Lines.size();
+  llvm::erase_if(Lines, [](StringRef Run) {
+    return !Run.starts_with("llc ") && !Run.starts_with("llc\t");
+  });
+  require(RunCount || !Lines.empty(),
+          "missing or incomplete llc RUN: use --run");
+  return Lines;
+}
+
+// Unlike response file tokenization, a missing quote or escape is an error.
+// Split only the requested side of the pipe. Never expand shell expressions.
+static StringRef tokenizeRun(StringRef Text, bool Compiler, Strings &Args) {
+  char Quote = 0;
+  std::string Word;
+  bool Started = false;
+  auto Flush = [&] {
+    if (Started)
+      Args.push_back(std::move(Word));
+    Word.clear();
+    Started = false;
+  };
+  while (!Text.empty()) {
+    char C = Text.front();
+    Text = Text.drop_front();
+    if (!Quote && StringRef(" \t\r\n").contains(C)) {
+      Flush();
+      continue;
+    }
+    if (!Quote && Compiler && C == '<' && Text.ltrim(" \t").starts_with("%s")) {
+      Flush();
+      Args.emplace_back("<");
+      continue;
+    }
+    Started = true;
+    if (Quote && C == Quote) {
+      Quote = 0;
+    } else if (!Quote && (C == '\'' || C == '"')) {
+      Quote = C;
+    } else if (C == '\\' && Quote != '\'') {
+      if (Text.empty())
+        return "No escaped character";
+      if (Quote && Text.front() != '"' && Text.front() != '\\')
+        Word += C;
+      Word += Text.front();
+      Text = Text.drop_front();
+    } else {
+      Word += C;
+    }
+  }
+  if (Quote)
+    return "No closing quotation";
+  Flush();
+  return {};
+}
+
+static bool candidateRun(StringRef Line, StringRef Mode) {
+  StringRef Left = Line.split('|').first;
+  Strings Args;
+  if (!tokenizeRun(Left, true, Args).empty()) {
+    // Preserve a candidate with unmatched quotes for a later diagnostic.
+    std::string Unquoted = Left.str();
+    llvm::erase_if(Unquoted, [](char C) { return C == '\'' || C == '"'; });
+    SmallVector<StringRef> Words;
+    SplitString(Unquoted, Words, " \t\r\n");
+    Args.assign(Words.begin(), Words.end());
+  }
+  return llvm::any_of(Args, [&](StringRef Arg) {
+    if (!Arg.consume_front("-"))
+      return false;
+    Arg.consume_front("-");
+    if (Mode == "ir")
+      return Arg == "global-isel" || Arg == "global-isel=1" ||
+             Arg == "global-isel=true";
+    auto Key = Arg.split('=').first;
+    return Key == "run-pass" || (Mode == "expectation" && Key == "passes");
+  });
+}
+
+O parseRunText(StringRef Mode, StringRef Text) {
+  if (Mode == "llc" || Mode == "filecheck") {
+    auto [Left, Right] = Text.split('|');
+    bool Compiler = Mode == "llc";
+    Strings Args;
+    if (auto Error = tokenizeRun(Compiler ? Left : Right, Compiler, Args);
+        !Error.empty())
+      return O{{"error", Error}};
+    bool Negative =
+        Compiler && Args.size() >= 2 && Args.front() == "not" &&
+        (Args[1] == "llc" ||
+         (Args[1] == "--crash" && Args.size() >= 3 && Args[2] == "llc"));
+    return O{{"tokens", A(Args)}, {"negative", Negative}};
+  }
+  if (Mode != "all" && Mode != "ir" && Mode != "replay" &&
+      Mode != "expectation")
+    return O{{"error", "invalid discovery mode"}};
+  auto Lines = runLines(Text, false);
+  if (Mode != "all")
+    llvm::erase_if(Lines,
+                   [&](StringRef Line) { return !candidateRun(Line, Mode); });
+  return O{{"lines", A(Lines)}};
+}
+
 // No shell expansion, file-producing switches, response files, plugins or
 // arguments supplied by an evidence package outside this restricted grammar.
 static bool word(StringRef s) {

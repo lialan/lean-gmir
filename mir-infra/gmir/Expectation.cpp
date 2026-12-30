@@ -159,38 +159,8 @@ StringRef parseExpectation(StringRef Run, Strings &Args, Strings &Prefixes,
   auto [Left, Right] = Run.split('|');
   SmallVector<StringRef> Tokens;
   Right.trim().split(Tokens, ' ', -1, false);
-  if (Tokens.empty() || Tokens.front() != "FileCheck")
-    return "unsupported FileCheck pipeline";
-  bool CheckFile = false;
-  for (unsigned I = 1; I < Tokens.size(); ++I) {
-    StringRef Token = Tokens[I];
-    if (Token == "%s" && !CheckFile) {
-      CheckFile = true;
-      continue;
-    }
-    if (!Token.consume_front("-"))
-      return "unsupported FileCheck pipeline";
-    Token.consume_front("-");
-    auto [Key, Value] = Token.split('=');
-    if (Key != "check-prefix" && Key != "check-prefixes")
-      return "unsupported FileCheck pipeline";
-    if (!Token.contains('=') && I + 1 < Tokens.size())
-      Value = Tokens[++I];
-    SmallVector<StringRef> Names;
-    Value.split(Names, ',');
-    for (StringRef Name : Names) {
-      if (Name.empty() || Name.starts_with("-") || Name == "RUN" ||
-          Name == "COM" || llvm::is_contained(Prefixes, Name) ||
-          !llvm::all_of(
-              Name, [](char C) { return isAlnum(C) || C == '-' || C == '_'; }))
-        return "invalid or duplicate FileCheck prefix";
-      Prefixes.push_back(Name.str());
-    }
-  }
-  if (!CheckFile)
-    return "unsupported FileCheck pipeline";
-  if (Prefixes.empty())
-    Prefixes.push_back("CHECK");
+  if (auto Error = parseFileCheck(Tokens, Prefixes); !Error.empty())
+    return Error;
 
   Tokens.clear();
   Left.trim().split(Tokens, ' ', -1, false);

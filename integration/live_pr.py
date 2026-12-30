@@ -7,7 +7,6 @@ import json
 import re
 import os
 from pathlib import Path
-import shlex
 import subprocess
 import tempfile
 
@@ -303,48 +302,10 @@ def changed_documents(docs, changed, directive):
 
 
 def filecheck_prefixes(run, text=None, *, definitions=None, discover=False):
-    tail = shlex.split(run.partition("|")[2])
-    require(tail and tail[0] == "FileCheck" and tail.count("%s") == 1, "expected FileCheck")
-    flags = iter(tail[1:])
-    prefixes, switches, presets = [], {}, {}
-    for flag in flags:
-        if flag == "%s":
-            continue
-        key, sep, value = flag.partition("=")
-        if preset := re.fullmatch(r"-D(\$?[A-Za-z_][A-Za-z_0-9]*)=([A-Za-z_][A-Za-z_0-9]*)", flag):
-            require((text or discover) and preset[1] not in presets, "invalid or duplicate FileCheck definition")
-            presets[preset[1]] = preset[2]
-            continue
-        option = key.removeprefix("-").removeprefix("-")
-        if key.startswith("-") and option in (
-                "dump-input", "dump-input-filter", "dump-input-context", "enable-var-scope",
-                "allow-unused-prefixes", "allow-empty", "v", "vv", "color", "allow-deprecated-dag-overlap",
-                "ignore-case", "match-full-lines", "strict-whitespace"):
-            require(option not in switches, "duplicate " + option)
-            if option.startswith("dump-input") and not sep:
-                value = next(flags, "")
-            if option == "dump-input":
-                valid = value in ("always", "fail", "never")
-            elif option == "dump-input-filter":
-                valid = value in ("all", "annotation-full", "annotation", "error")
-            elif option == "dump-input-context":
-                valid = gisel.decimal_value(value, 32)
-            elif option in ("ignore-case", "match-full-lines", "strict-whitespace"):
-                valid = value == "false"
-            else:
-                valid = not sep or value in ("true", "false")
-            require(valid, "invalid " + option)
-            switches[option] = value != "false"
-            continue
-        require(re.fullmatch(r"--?check-prefix(es)?", key), "invalid check prefixes")
-        if not sep:
-            value = next(flags, "")
-            require(not value.startswith("-"), "invalid check prefixes")
-        require(re.fullmatch(r"[\w-]+(?:,[\w-]+)*", value, re.ASCII),
-                "invalid check prefixes")
-        prefixes.extend(value.split(","))
-    require(len(set(prefixes)) == len(prefixes), "duplicate check prefix")
-    require(not {"COM", "RUN"}.intersection(prefixes), "reserved FileCheck comment prefix")
+    tail = gisel.filecheck_tokens(run)
+    options = gisel.run_options("filecheck", "", *tail)
+    prefixes, switches, presets = options["prefixes"], options["switches"], options["presets"]
+    require(not presets or text or discover, "invalid or duplicate FileCheck definition")
     # A chain can be complete under only one of several prefixes. FileCheck
     # still requires every requested prefix somewhere in the entire file.
     if text is not None and len(prefixes) > 1 and not switches.get("allow-unused-prefixes"):
@@ -353,7 +314,7 @@ def filecheck_prefixes(run, text=None, *, definitions=None, discover=False):
         missing = [name for name in prefixes if name not in used]
         require(not missing, "unused FileCheck prefixes: " + ", ".join(missing))
     if presets and not discover:
-        find = check_directive(prefixes or ["CHECK"])
+        find = check_directive(prefixes)
         values = [m["value"] or "" for line in gisel.yaml_breaks(text).split("\n") if (m := find(line))]
         for name in presets:
             require(any("[[" + name + "]]" in v for v in values), "unused FileCheck definition")
@@ -361,7 +322,7 @@ def filecheck_prefixes(run, text=None, *, definitions=None, discover=False):
             presets = {key: v for key, v in presets.items() if key.startswith("$")}
         if definitions is not None:
             definitions.update(presets)
-    return ",".join(prefixes) or "CHECK"
+    return ",".join(prefixes)
 
 
 def check_directive(prefixes):

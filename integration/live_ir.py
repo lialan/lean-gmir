@@ -706,7 +706,7 @@ def analyze(report, file, path, text, changed, *, fresh=(), per_run=None):
             flags = gisel.options(command)
             # A patched-only manifest can check the original target output.
             # Comparing an earlier generic cut requires two revisions.
-            if not report.get("main") and (gisel.LATE_STOPS.intersection(flags) or "_tools" in report):
+            if not report.get("main") and (gisel.late_stops(flags) or "_tools" in report):
                 raise ValueError("diagnostic without a base compiler")
             triple = gisel.ir_triple(flags, text)
             arch = triple.split("-")[0]

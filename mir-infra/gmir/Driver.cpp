@@ -6,6 +6,7 @@
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/Support/FileSystem.h"
+#include "llvm/Support/MemoryBuffer.h"
 #include <cstdlib>
 namespace mir {
 
@@ -2086,6 +2087,19 @@ int mainImpl(int argc, char **argv) {
   o.bin = fs::path(Executable).parent_path();
   o.root = o.bin.parent_path().parent_path();
   o.command = argv[1];
+  if (o.command == "run-text") {
+    require(argc == 3, "expected RUN text mode");
+    auto Input = MemoryBuffer::getSTDIN();
+    require(bool(Input), "cannot read RUN text");
+    outs() << V(parseRunText(argv[2], (*Input)->getBuffer())) << '\n';
+    return 0;
+  }
+  if (o.command == "run-options") {
+    require(argc >= 4, "expected mode and architecture");
+    SmallVector<StringRef> Tokens(argv + 4, argv + argc);
+    outs() << V(runOptions(argv[2], argv[3], Tokens)) << '\n';
+    return 0;
+  }
   if (o.command == "check-combiner") {
     require(argc == 6, "expected mode, pipeline, target and selector");
     outs() << V(checkCombiner(argv[2], argv[3], argv[4], argv[5])) << '\n';
