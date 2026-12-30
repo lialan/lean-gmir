@@ -19,7 +19,8 @@ TAIL = '''  attributes #0 = { "target-cpu"="gfx1250" "target-features"="+wavefro
 '''
 ENTRY = ["%x:_(f32) = COPY $vgpr0", "%y:_(f32) = COPY $vgpr1", "%v:_(<4 x f32>) = COPY $vgpr4_vgpr5_vgpr6_vgpr7",
          "%d:_(f64) = COPY $vgpr2_vgpr3", "%w:_(<2 x f32>) = COPY $vgpr2_vgpr3",
-         "%ptr:_(p1) = COPY $vgpr4_vgpr5", "%off:_(i64) = COPY $vgpr6_vgpr7", "%word:_(i32) = COPY $vgpr0"]
+         "%ptr:_(p1) = COPY $vgpr4_vgpr5", "%off:_(i64) = COPY $vgpr6_vgpr7", "%word:_(i32) = COPY $vgpr0",
+         "%src:_(p1) = COPY $vgpr6_vgpr7", "%len:_(i64) = COPY $vgpr2_vgpr3"]
 
 
 def body(lines, outputs):
@@ -121,6 +122,36 @@ def split_store(mode):
 
 
 BOTH = ["r:i32", "s:p1"]
+
+
+def block(op, size, source="%src(p1)", flags="", align=4):
+    """A block operation. Its memory operands have one byte for each length, as the IRTranslator makes them."""
+    tail = "" if op.endswith("_INLINE") else ", 0"
+    memory = f":: ({flags}store (s8), align {align}, {GLOBAL}"
+    if source.endswith("(p1)"):
+        memory += f", ({flags}load (s8), align {align}, {GLOBAL}"
+    length = "%len" if size is None else "%n"
+    head = [] if size is None else [f"%n:_(i64) = G_CONSTANT i64 {size}"]
+    return [*head, f"{op} %ptr(p1), " + (f"{source}, " if source else "") + f"{length}(i64){tail} {memory}"]
+
+
+def steps(order, ty="i32", value=""):
+    """Loads and stores of 4 bytes, for example l0 s0 l4 s4. The value of a store is the load at the same offset, or `value`."""
+    lines, size = [], ty.replace("i", "s")
+    for step in order.split():
+        load, at = step[0] == "l", int(step[1:])
+        pointer = "src" if load else "ptr"
+        if at:
+            lines += [f"%o{step}:_(i64) = G_CONSTANT i64 {at}", f"%p{step}:_(p1) = G_PTR_ADD %{pointer}, %o{step}(i64)"]
+            pointer = f"p{step}"
+        lines.append(f"%v{at}:_({ty}) = G_LOAD %{pointer}(p1) :: (load ({size}), align 4, {GLOBAL}" if load else
+                     f"G_STORE %{value or f'v{at}'}({ty}), %{pointer}(p1) :: (store ({size}), align 4, {GLOBAL}")
+    return lines
+
+
+BYTE = "%byte:_(i8) = G_TRUNC %word(i32)"
+SPLAT = [BYTE, "%wide:_(i32) = G_ZEXT %byte(i8)", "%ones:_(i32) = G_CONSTANT i32 16843009", "%fill:_(i32) = G_MUL %wide, %ones"]
+DEAD = "%dead:_(i32) = G_ADD %word, %word"
 # The integral operations of the library have exact results, so each direction has a proof.
 EQUAL = {
     "seq_fadd": pair([ADD.format("")], [LANES, *chain("G_FADD", "xabce")], ["r"]),
@@ -181,7 +212,31 @@ def arm_load(mode, split):
     return [*code, "$x0 = COPY %s(p0)", "$w1 = COPY %r(i32)", "RET_ReallyLR implicit $x0, implicit $w1"]
 
 
+BLOCKS = {
+    "copy_word": pair(block("G_MEMCPY", 4), steps("l0 s0"), []),
+    "copy_two": pair(block("G_MEMCPY", 8), steps("l0 s0 l4 s4"), []),
+    "copy_vector": pair(block("G_MEMCPY", 16), steps("l0 s0", "<4 x i32>"), []),
+    "copy_inline": pair(block("G_MEMCPY_INLINE", 8), steps("l0 s0 l4 s4"), []),
+    "copy_nothing": pair(block("G_MEMCPY", 0), [], ["word:i32"]),
+    "copy_kept": pair(block("G_MEMCPY", 16), [DEAD, *block("G_MEMCPY", 16)], []),
+    "copy_inline_kept": pair(block("G_MEMCPY_INLINE", 8), [DEAD, *block("G_MEMCPY_INLINE", 8)], ["word:i32"], "PROVED", "opaqueVerified"),
+    "move_two": pair(block("G_MEMMOVE", 8), steps("l0 l4 s0 s4"), []),
+    "fill_byte": pair([BYTE, *block("G_MEMSET", 8, "%byte(i8)")], [*SPLAT, *steps("s0 s4", value="fill")], []),
+    "fill_constant": pair(["%byte:_(i8) = G_CONSTANT i8 -91", *block("G_MEMSET", 4, "%byte(i8)")],
+                          ["%fill:_(i32) = G_CONSTANT i32 -1515870811", *steps("s0", value="fill")], []),
+    "fill_zero": pair(block("G_BZERO", 8, ""), ["%fill:_(i32) = G_CONSTANT i32 0", *steps("s0 s4", value="fill")], []),
+}
+WRONG |= {
+    "copy_short": pair(block("G_MEMCPY", 8), steps("l0 s0"), [], "REFUTED"),
+    # The first store changes the source of the second load if the ranges overlap.
+    "move_early_store": pair(block("G_MEMMOVE", 8), steps("l0 s0 l4 s4"), [], "REFUTED"),
+    "fill_value": pair(block("G_BZERO", 4, ""), ["%fill:_(i32) = G_CONSTANT i32 1", *steps("s0", value="fill")], [], "REFUTED"),
+}
+
+FLAT = ["%q:_(p0) = COPY $x1", "%n:_(i64) = G_CONSTANT i64 8"]
 ARM = {
+    "arm_copy": arm([[*FLAT, "G_MEMCPY %p(p0), %q(p0), %n(i64), 0 :: (store (s8), align 8), (load (s8), align 8)", "RET_ReallyLR"],
+                     [*FLAT, "%w:_(i64) = G_LOAD %q(p0) :: (load (s64))", "G_STORE %w(i64), %p(p0) :: (store (s64))", "RET_ReallyLR"]]),
     "arm_store_pre": arm([arm_store(1, True), arm_store(1, False)]),
     "arm_store_post": arm([arm_store(0, True), arm_store(0, False)]),
     "arm_load_pre": arm([arm_load(1, True), arm_load(1, False)]),
@@ -195,13 +250,26 @@ OPEN = {
     # The scalar steps are not the only permitted order, and no flag gives a meaning here.
     "fadd_chain": pair([FREE.format("reassoc ", "FADD")], [LANES, *chain("G_FADD", "abce")], ["r"], "UNKNOWN", KNOWN + "FADD"),
 }
+OPEN |= {
+    # LangRef has two rules for equal ranges of this opcode.
+    "copy_inline_short": pair(block("G_MEMCPY_INLINE", 8), steps("l0 s0"), [], "UNKNOWN", "equal ranges have two rules: G_MEMCPY_INLINE"),
+    # The copy is undefined for ranges that overlap. The query for a counterexample accepts only a new side that returns.
+    "copy_formed": pair(steps("l0 s0 l4 s4"), block("G_MEMCPY", 8), [], "UNKNOWN", "kernel did not discharge the complete claim"),
+    "move_to_copy": pair(block("G_MEMMOVE", 8), block("G_MEMCPY", 8), [], "UNKNOWN", "kernel did not discharge the complete claim"),
+}
 REFUSED = {
+    "copy_variable": pair(block("G_MEMCPY", None), [DEAD, *block("G_MEMCPY", None)], [], "UNSUPPORTED",
+                          "G_MEMCPY: the length is not a constant"),
+    "copy_volatile": pair(block("G_MEMCPY", 4, flags="volatile "), steps("l0 s0"), [], "UNSUPPORTED", "G_MEMCPY: a volatile access"),
+    "copy_after_store": pair(["G_STORE %word(i32), %src(p1) :: (store (s32), addrspace 1)", *block("G_MEMCPY", 8)],
+                             ["G_STORE %word(i32), %src(p1) :: (store (s32), addrspace 1)", *steps("l0 s0 l4 s4")], [], "UNSUPPORTED",
+                             "G_MEMCPY: a write before the copy can leave a part of the source undefined"),
     "seq_fadd_ninf": pair([ADD.format("ninf ")], [LANES, *chain("G_FADD", "xabce", "ninf ")], ["r"], "UNSUPPORTED",
                           "G_VECREDUCE_SEQ_FADD: the flag ninf without nnan"),
 }
 
-SETS = (("equal", EQUAL, 0), ("aarch64", ARM, 4, "--forward"), ("one-way", ONE_WAY, 0, "--forward"), ("wrong", WRONG, 4, "--forward"), ("open", OPEN, 5, "--forward"),
-        ("refused", REFUSED, 3, "--forward"))
+SETS = (("equal", EQUAL, 0), ("aarch64", ARM, 4, "--forward"), ("one-way", ONE_WAY, 0, "--forward"), ("blocks", BLOCKS, 0, "--forward"),
+        ("wrong", WRONG, 4, "--forward"), ("open", OPEN, 5, "--forward"), ("refused", REFUSED, 3, "--forward"))
 if sys.argv[1] == "prove":
     for case in SETS:
         compare(*case)

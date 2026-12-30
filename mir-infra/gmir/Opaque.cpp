@@ -30,6 +30,8 @@ bool isOpaqueEvent(StringRef Op) {
       "G_STACKSAVE",
       "G_STACKRESTORE",
       "G_PREFETCH",
+      // Its equal ranges have two rules (Expand.cpp).
+      "G_MEMCPY_INLINE",
       "G_FENCE",
       "G_INTRINSIC_CONVERGENT_W_SIDE_EFFECTS",
       "G_GET_FPENV",

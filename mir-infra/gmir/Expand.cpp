@@ -1,5 +1,6 @@
 #include "Control.h"
 #include "llvm/CodeGen/MachineInstr.h"
+#include "llvm/CodeGen/MachineMemOperand.h"
 #include "llvm/CodeGen/TargetOpcodes.h"
 // Instructions that LLVM defines by other generic instructions. Replace each
 // one with these instructions in the facts, before the binding reads them. So
@@ -34,6 +35,14 @@ static bool isIndexed(StringRef Op) {
          Op == "G_INDEXED_ZEXTLOAD" || Op == "G_INDEXED_STORE";
 }
 
+static bool isCopyBlock(StringRef Op) {
+  return Op == "G_MEMCPY" || Op == "G_MEMCPY_INLINE";
+}
+static bool isBlock(StringRef Op) {
+  return isCopyBlock(Op) || Op == "G_MEMMOVE" || Op == "G_MEMSET" ||
+         Op == "G_MEMSET_INLINE" || Op == "G_BZERO";
+}
+
 namespace {
 struct Expander {
   const O &Facts;
@@ -45,6 +54,12 @@ struct Expander {
   std::map<unsigned, O> Types;
   unsigned NextReg = 0, Current = 0;
   std::string Error;
+  // The accesses of the other side that already selected a division into parts.
+  unsigned OtherLoads = 0, OtherStores = 0;
+  // Keep each G_MEMCPY_INLINE.
+  bool KeepInline = false;
+  // A write is before the current row. A part of a copy has several bytes.
+  bool Wrote = false, WideCopy = false;
 
   explicit Expander(const O &Facts) : Facts(Facts) {
     for (const auto &Reg : array(Facts, "vregs")) {
@@ -287,6 +302,273 @@ struct Expander {
     return true;
   }
 
+  // The value of a constant, also through a copy or a zero extension.
+  std::optional<APInt> constant(unsigned Reg) const {
+    for (unsigned Depth = 0; Depth < 8; ++Depth) {
+      const O *Def = nullptr;
+      for (const auto &Row : array(Facts, "mi")) {
+        const auto &Args = array(obj(Row), "operands");
+        if (!Args.empty() && obj(Args[0]).getInteger("vreg") == int64_t(Reg) &&
+            flag(obj(Args[0]), "def")) {
+          if (Def)
+            return std::nullopt;
+          Def = &obj(Row);
+        }
+      }
+      if (!Def || array(*Def, "operands").size() != 2)
+        return std::nullopt;
+      const auto &Arg = obj(array(*Def, "operands")[1]);
+      auto Name = str(*Def, "mnemonic");
+      if (Name == "G_CONSTANT") {
+        unsigned Width = num(Arg, "width");
+        APInt Value;
+        if (!Width || StringRef(str(Arg, "bits")).getAsInteger(16, Value))
+          return std::nullopt;
+        return Value.zextOrTrunc(std::max(Width, 64u));
+      }
+      auto Next = Arg.getInteger("vreg");
+      if (!Next || num(Arg, "sub") || (Name != "COPY" && Name != "G_ZEXT") ||
+          num(*Def, "flags"))
+        return std::nullopt;
+      Reg = *Next;
+    }
+    return std::nullopt;
+  }
+  // A new integer register, or a new vector of integers.
+  unsigned value(StringRef Type) {
+    O Info{{"vreg", NextReg},  {"llt", Type.str()},   {"bank", nullptr},
+           {"class", nullptr}, {"uniqueMI", nullptr}, {"defs", A{}},
+           {"usesNoDbg", A{}}};
+    Types.emplace(NextReg, std::move(Info));
+    return NextReg++;
+  }
+  unsigned literal(const APInt &Value) {
+    unsigned Width = Value.getBitWidth();
+    unsigned Reg = value("i" + std::to_string(Width));
+    SmallString<32> Text;
+    Value.toString(Text, 16, false);
+    emit(TargetOpcode::G_CONSTANT, "G_CONSTANT", 0, Reg, {});
+    auto &Args = *Rows.back().getAsObject()->getArray("operands");
+    Args.push_back(O{{"kind", unsigned(MachineOperand::MO_CImmediate)},
+                     {"operand", 1},
+                     {"targetFlags", 0},
+                     {"width", Width},
+                     {"bits", Text.str().lower()}});
+    return Reg;
+  }
+  void access(bool Store, unsigned Reg, unsigned Address, O Memory) {
+    if (Store)
+      emit(TargetOpcode::G_STORE, "G_STORE", 0, {}, {Reg, Address});
+    else
+      emit(TargetOpcode::G_LOAD, "G_LOAD", 0, Reg, Address);
+    auto &Row = *Rows.back().getAsObject();
+    Row["mmoCount"] = 1;
+    Row["memory"] = A{std::move(Memory)};
+    Row[Store ? "store" : "load"] = true;
+    Row["wouldBeTriviallyDead"] = !Store;
+  }
+
+  struct Parts {
+    std::vector<std::string> Types;
+    // Each store comes directly after its load.
+    bool Interleaved = true;
+  };
+  // Divide `Size` bytes as the accesses of the other side do. The division
+  // selects only which bytes one access joins.
+  Parts divide(unsigned Size, bool Stores) {
+    unsigned Seen = 0, Total = 0, Used = 0;
+    unsigned &Cursor = Stores ? OtherStores : OtherLoads;
+    Parts Found;
+    bool Between = false, Waiting = false;
+    for (const auto &Row : array(*Other, "mi")) {
+      auto Name = str(obj(Row), "mnemonic");
+      if (Total && Total < Size && Name == "G_STORE")
+        Waiting = true;
+      if (Name != (Stores ? "G_STORE" : "G_LOAD") || Total >= Size ||
+          Seen++ < Cursor)
+        continue;
+      const auto &Memory = array(obj(Row), "memory");
+      auto Type = Memory.size() == 1
+                      ? obj(Memory[0]).getString("llt").value_or("")
+                      : StringRef();
+      auto Shape = integerShape(Type, 128);
+      if (!Shape.Width || Shape.Width % 8)
+        break;
+      Between |= Waiting;
+      Total += Shape.Width / 8 * Shape.Count;
+      Found.Types.push_back(Type.str());
+      ++Used;
+    }
+    if (Total == Size) {
+      Cursor += Used;
+      Found.Interleaved = Between;
+      return Found;
+    }
+    Found = {};
+    for (unsigned Bytes = 8; Bytes; Bytes /= 2)
+      for (; Size >= Bytes; Size -= Bytes)
+        Found.Types.push_back("i" + std::to_string(8 * Bytes));
+    return Found;
+  }
+
+  // LangRef "llvm.memcpy", "llvm.memmove" and "llvm.memset.*", and
+  // GenericOpcode.md "G_BZERO". The meaning in Lean is in
+  // GMIR/MemoryBulkSpec.lean: `moved` for a copy, `filled` for a fill.
+  // - A length of 0 does nothing, also with an undefined pointer.
+  // - The ranges of G_MEMCPY "must either be equal or non-overlapping". The row
+  //   G_MEMCPY:ranges is undefined for other ranges. With permitted ranges, a
+  //   store can come before the next load. G_MEMMOVE reads all bytes first.
+  // - A range does not go around the end of the address space.
+  // - The last operand permits a tail call. It has no effect on the memory.
+  bool block(const O &MI) {
+    auto Name = str(MI, "mnemonic");
+    bool Copy = isCopyBlock(Name), Move = Name == "G_MEMMOVE";
+    bool Reads = Copy || Move, Zero = Name == "G_BZERO";
+    A Args(array(MI, "operands"));
+    if (!StringRef(Name).ends_with("_INLINE")) {
+      auto Tail =
+          Args.empty() ? std::nullopt : obj(Args.back()).getString("imm");
+      if (!Tail || (*Tail != "0" && *Tail != "1"))
+        return fail("unsupported operands");
+      Args.pop_back();
+    }
+    auto Regs = registers(O{{"operands", std::move(Args)}}, 0);
+    const auto &Memory = array(MI, "memory");
+    if (!Regs || Regs->size() != (Zero ? 2u : 3u) ||
+        Memory.size() != (Reads ? 2u : 1u))
+      return fail("unsupported operands");
+    auto Length = constant(Regs->back());
+    if (!Length)
+      return fail("the length is not a constant");
+    if (Length->ugt(128))
+      return fail("a length of more than 128 bytes");
+    unsigned Size = Length->getZExtValue();
+    if (!Size)
+      return true;
+    std::vector<unsigned> Pointers{(*Regs)[0]};
+    if (Reads)
+      Pointers.push_back((*Regs)[1]);
+    std::vector<unsigned> Spaces, Widths, Aligns;
+    for (auto [K, Reg] : llvm::enumerate(Pointers)) {
+      const auto &Mem = obj(Memory[K]);
+      const auto *Info = Types.at(Reg).getObject("pointer");
+      unsigned Align;
+      if (num(Mem, "flags") & MachineMemOperand::MOVolatile)
+        return fail("a volatile access");
+      if (!Info || Info->get("lanes") ||
+          num(Mem, "flags") !=
+              (K ? MachineMemOperand::MOLoad : MachineMemOperand::MOStore) ||
+          num(Mem, "success") || num(Mem, "failure") ||
+          num(Mem, "addressSpace") != num(*Info, "addressSpace") ||
+          StringRef(str(Mem, "align")).getAsInteger(10, Align))
+        return fail("unsupported memory operand");
+      Spaces.push_back(num(*Info, "addressSpace"));
+      Widths.push_back(num(*Info, "indexWidth"));
+      Aligns.push_back(Align);
+    }
+    auto Division = divide(Size, !Reads);
+    bool Many = Division.Types.size() > 1, Overlap = false;
+    if (Copy) {
+      // Flat, global and constant pointers name the same bytes.
+      auto IsGlobal = [](unsigned Space) {
+        return !Space || Space == 1 || Space == 4;
+      };
+      Overlap = Spaces[0] == Spaces[1] ||
+                (IsGlobal(Spaces[0]) && IsGlobal(Spaces[1]));
+      if (!Overlap && (!Spaces[0] || !Spaces[1]))
+        return fail("a flat pointer can name the bytes of the other pointer");
+      if (Overlap && Widths[0] != Widths[1])
+        return fail("different pointer widths");
+    }
+    if (Many || Overlap) {
+      emit(TargetOpcode::COPY, "G_MEMCPY:ranges", 0, {}, Pointers);
+      (*Rows.back().getAsObject())["ranges"] =
+          O{{"size", Size}, {"overlap", Overlap}, {"wrap", Many}};
+    }
+    auto Address = [&](unsigned K, unsigned Offset) {
+      if (!Offset)
+        return Pointers[K];
+      unsigned Distance = literal(APInt(Widths[K], Offset));
+      unsigned Reg = clone(Pointers[K]);
+      emit(TargetOpcode::G_PTR_ADD, "G_PTR_ADD", 0, Reg,
+           {Pointers[K], Distance});
+      return Reg;
+    };
+    auto Part = [&](unsigned K, unsigned Offset, StringRef Type) {
+      auto Shape = integerShape(Type, 128);
+      O Mem = obj(Memory[K]);
+      Mem["llt"] = Type.str();
+      Mem["bytes"] = std::to_string(Shape.Width / 8 * Shape.Count);
+      Mem["align"] = std::to_string(MinAlign(Aligns[K], Offset));
+      Mem["precise"] = true;
+      Mem["scalable"] = false;
+      return Mem;
+    };
+    auto Bytes = [](StringRef Type) {
+      auto Shape = integerShape(Type, 128);
+      return Shape.Width / 8 * Shape.Count;
+    };
+    unsigned Offset = 0;
+    if (!Reads) {
+      auto Byte =
+          Zero ? std::optional<APInt>(APInt(64, 0)) : constant((*Regs)[1]);
+      if (!Zero && integerShape(type((*Regs)[1])).Width != 8)
+        return fail("unsupported operands");
+      std::map<std::string, unsigned> Values;
+      for (const auto &Type : Division.Types) {
+        auto [It, New] = Values.try_emplace(Type, 0);
+        if (New) {
+          auto Shape = integerShape(Type, 128);
+          unsigned Lane;
+          if (Byte) {
+            Lane = literal(APInt::getSplat(Shape.Width, Byte->trunc(8)));
+          } else if (Shape.Width == 8) {
+            Lane = (*Regs)[1];
+          } else {
+            auto Wide = "i" + std::to_string(Shape.Width);
+            unsigned Low = value(Wide);
+            emit(TargetOpcode::G_ZEXT, "G_ZEXT", 0, Low, (*Regs)[1]);
+            unsigned Ones = literal(APInt::getSplat(Shape.Width, APInt(8, 1)));
+            Lane = value(Wide);
+            emit(TargetOpcode::G_MUL, "G_MUL", 0, Lane, {Low, Ones});
+          }
+          It->second = Lane;
+          if (Shape.Count > 1) {
+            It->second = value(Type);
+            emit(TargetOpcode::G_BUILD_VECTOR, "G_BUILD_VECTOR", 0, It->second,
+                 std::vector<unsigned>(Shape.Count, Lane));
+          }
+        }
+        access(true, It->second, Address(0, Offset), Part(0, Offset, Type));
+        Offset += Bytes(Type);
+      }
+      return true;
+    }
+    WideCopy |= llvm::any_of(Division.Types, [&](const std::string &Type) {
+      return Bytes(Type) > 1;
+    });
+    if (Wrote && WideCopy)
+      return fail("a write before the copy can leave a part of the source "
+                  "undefined");
+    std::vector<std::pair<unsigned, unsigned>> Waiting;
+    auto Store = [&](unsigned K, unsigned At) {
+      const auto &Type = Division.Types[K];
+      access(true, Waiting[K].first, Address(0, At), Part(0, At, Type));
+    };
+    for (auto [K, Type] : llvm::enumerate(Division.Types)) {
+      unsigned Reg = value(Type);
+      access(false, Reg, Address(1, Offset), Part(1, Offset, Type));
+      Waiting.emplace_back(Reg, Offset);
+      if (Copy && Division.Interleaved)
+        Store(K, Offset);
+      Offset += Bytes(Type);
+    }
+    if (!Copy || !Division.Interleaved)
+      for (unsigned K = 0; K < Waiting.size(); ++K)
+        Store(K, Waiting[K].second);
+    return true;
+  }
+
   bool run(bool Unordered) {
     for (const auto &Row : array(Facts, "mi")) {
       const auto &MI = obj(Row);
@@ -297,12 +579,15 @@ struct Expander {
         Done = modf(MI);
       else if (isIndexed(Name))
         Done = indexed(MI, Name == "G_INDEXED_STORE");
+      else if (isBlock(Name) && !(KeepInline && Name == "G_MEMCPY_INLINE"))
+        Done = block(MI);
       else if (isSequential(Name) || (Unordered && isUnorderedExtreme(Name)))
         Done = reduce(MI);
       else
         push(MI);
       if (!Done)
         return false;
+      Wrote |= flag(MI, "store");
       if (Rows.size() > 4096)
         return fail("too many steps");
       ++Current;
@@ -348,12 +633,16 @@ struct Expander {
 std::optional<ExpandedPair> expandOperations(const Pair &P, const O &Analysis) {
   const V *Endpoints[] = {&P.old, &P.now};
   bool Any = false, NewUnordered = false, Straight = false;
+  bool Inline[2] = {false, false};
   std::set<std::string> Free;
   for (unsigned Side : {0u, 1u})
     for (const auto &Row :
          array(object(obj(*Endpoints[Side]), "facts"), "mi")) {
       auto Name = str(obj(Row), "mnemonic");
-      Straight |= isIndexed(Name);
+      if (Name == "G_MEMCPY_INLINE")
+        Inline[Side] = true;
+      else
+        Straight |= isIndexed(Name) || isBlock(Name);
       Any |= Name == "G_FMODF" || isSequential(Name) || Straight;
       if (!isUnorderedExtreme(Name))
         continue;
@@ -362,12 +651,20 @@ std::optional<ExpandedPair> expandOperations(const Pair &P, const O &Analysis) {
       else
         Free.insert(std::move(Name));
     }
+  // LangRef gives two rules for equal ranges of G_MEMCPY_INLINE: "not allowed
+  // to overlap", and the behavior of G_MEMCPY. The old side takes the rule
+  // with less undefined behavior. For the new side no single rule is safe, so
+  // the preservation tier compares the operations.
+  bool OpenRanges = Inline[0] && !Inline[1];
+  Straight |= OpenRanges;
+  Any |= Straight;
   // The new side can use each order. So the old side also keeps the reduction,
   // and the preservation tier compares the two.
   bool Unordered = !Free.empty() && !NewUnordered;
   if (!Any && !Unordered)
     return std::nullopt;
   ExpandedPair Result{P, {}, {}, {}, {}, {}};
+  Result.OpenRanges = OpenRanges;
   if (Unordered)
     for (const auto &Name : Free)
       Result.FreeOrder.push_back(Name);
@@ -376,6 +673,7 @@ std::optional<ExpandedPair> expandOperations(const Pair &P, const O &Analysis) {
     const auto &Facts = object(obj(*Endpoints[Side]), "facts");
     Expander E(Facts);
     E.Other = &object(obj(*Endpoints[!Side]), "facts");
+    E.KeepInline = Inline[1];
     if (!E.run(Unordered && !Side)) {
       const auto &MI = obj(array(Facts, "mi")[E.Current]);
       Result.Unsupported = str(MI, "mnemonic") + ": " + E.Error;
@@ -402,6 +700,7 @@ std::optional<ExpandedPair> expandOperations(const Pair &P, const O &Analysis) {
           field(obj(E.Rows[J]), "mnemonic"))
         Gaps.push_back(A{(*Item)[0], J, (*Item)[2]});
     }
+    Result.WideCopy |= E.WideCopy;
     Result.Origin[Side] = E.Origin;
     V &Endpoint = Side ? Result.Pairing.now : Result.Pairing.old;
     auto Steps = E.finish();

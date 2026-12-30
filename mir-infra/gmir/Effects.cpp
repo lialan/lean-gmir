@@ -1343,17 +1343,43 @@ static void emitWrite(raw_ostream &S, StringRef Name, const A &Store) {
 // Preserve the exact positions of all stores. In particular a division
 // between two writes can still trap, and the two pointers can alias.
 static void emitOrderedStores(raw_ostream &S, const O &Binding, bool Negative) {
-  bool Returns = Binding.getString("storeFormat") == "OrderedStores/v2";
-  if (Returns)
+  bool Straight = Binding.getString("storeFormat") == "StraightMemory/v1";
+  bool Returns =
+      Straight || Binding.getString("storeFormat") == "OrderedStores/v2";
+  if (Straight && str(Binding, "exit") == "memory")
+    S << "def obs : List (Nat × Nat) := []\n";
+  else if (Returns)
     emitObservations(S, obj(array(Binding, "effects")[0]));
+  // The test of a block operation. Without a test on the new side, the proof
+  // does not need it.
+  auto IsTest = [&](const A &MI) {
+    return Straight && MI[1] == 1 && MI[3] == "G_UDIV";
+  };
+  bool Tests[2];
+  for (unsigned Side : {0u, 1u})
+    Tests[Side] =
+        llvm::any_of(array(obj(array(Binding, "effects")[Side]), "insts"),
+                     [&](const V &MI) { return IsTest(arr(MI)); });
+  bool Opens = Tests[0] && !Tests[1];
   std::string Definitions;
   for (unsigned Side : {0u, 1u}) {
     auto &P = obj(array(Binding, "effects")[Side]);
     StringRef Name = Side ? "after" : "before";
-    std::string Body;
-    raw_string_ostream Code(Body);
+    std::string Body, Open;
+    raw_string_ostream Code(Body), Rest(Open);
     for (auto [I, Item] : llvm::enumerate(array(P, "insts"))) {
       auto &MI = arr(Item);
+      if (Opens && !Side && !IsTest(MI) && MI[3] != "G_STORE" &&
+          MI[3] != "G_LOAD") {
+        Rest << ".pure (.det ";
+        emitInstruction(Rest, MI);
+        Rest << ") :: ";
+      } else if (Opens && !Side && IsTest(MI)) {
+        A Copy{MI[0], MI[1], MI[2], "COPY", A{arr(MI[4])[0]}};
+        Rest << ".pure (.det ";
+        emitInstruction(Rest, Copy);
+        Rest << ") :: ";
+      }
       if (MI[3] == "G_STORE" || MI[3] == "G_LOAD") {
         auto Prefix = (Name + Twine(I)).str();
         emitWrite(S, Prefix, MI);
@@ -1361,12 +1387,16 @@ static void emitOrderedStores(raw_ostream &S, const O &Binding, bool Negative) {
         if (MI.size() == 9)
           Definitions += ", " + Prefix + "Lanes";
         Code << Prefix << "Writes ++ ";
+        if (Opens && !Side)
+          Rest << Prefix << "Writes ++ ";
       } else {
         Code << ".pure (.det ";
         emitInstruction(Code, MI);
         Code << ") :: ";
       }
     }
+    if (Opens && !Side)
+      S << "def openCode : List MemoryInst := " << Open << "[]\n";
     S << "def " << Name << "Code : List MemoryInst := " << Body << "[]\n"
       << "def " << Name << "P : MemoryProgram := ⟨[⟨" << Name << "Code, .ret \""
       << str(P, "terminal") << "\" " << (Returns ? "obs" : "[]")
@@ -1379,14 +1409,26 @@ static void emitOrderedStores(raw_ostream &S, const O &Binding, bool Negative) {
       << str(obj(array(Binding, "effects")[0]), "terminal") << R"(" obs
 def contract : MemoryContract := ⟨[]⟩
 theorem verified (s : Regs) (m : MemoryState) :
-    fixedExit exitTerm beforeCode s m = fixedExit exitTerm afterCode s m := by
-  simp (config := {maxSteps := 500000}) [beforeCode, afterCode)"
+    fixedExit exitTerm )" << (Opens ? "openCode" : "beforeCode")
+      << R"( s m = fixedExit exitTerm afterCode s m := by
+  simp (config := {maxSteps := 500000}) [)"
+      << (Opens ? "openCode" : "beforeCode") << R"(, afterCode)"
       << Definitions
       << R"(, fixedExit.nil, fixedExit.det, fixedExit.store, fixedExit.load, fixedExit.shiftLiteral,
     MemoryEffect.spaceCell, MemoryEffect.level, MemoryEffect.vector, MemoryEffect.laneInsts,
     MemoryEffect.lane, MemoryEffect.rangeInsts, MemoryEffect.range, List.range_succ,
     Regs.set, Regs.env, Expr.traps, Expr.eval, exitTerm, Jump.close, Jump.exec, obs] <;> rfl
+)";
+    if (Opens) {
+      S << R"(theorem opens : Opens beforeCode openCode := by
+  repeat first | exact .nil | apply Opens.test | apply Opens.same
 theorem programVerified : beforeP.Refines contract afterP :=
+  MemoryProgram.refines_of_opens (A:=beforeCode) (A':=openCode) (B:=afterCode)
+    (by decide +kernel) (by decide +kernel) opens verified
+)";
+      return;
+    }
+    S << R"(theorem programVerified : beforeP.Refines contract afterP :=
   MemoryProgram.refines_of_fixedExit (A:=beforeCode) (B:=afterCode)
     (by decide +kernel) (by decide +kernel) verified
 )";
@@ -1551,7 +1593,8 @@ theorem programVerified : ¬beforeP.Refines contract afterP :=
   MemoryProgram.not_refines_of_refutes (w:=witness) (by decide +kernel)
 )";
   emitFinalBytes(S);
-  if (Binding.getString("storeFormat") == "OrderedStores/v2") {
+  if (Binding.getString("storeFormat") != "OrderedStores/v1" &&
+      Binding.getString("storeFormat")) {
     emitObserved(S);
     S << R"(#eval IO.println ("WITNESS " ++ (GMIR.witnessJson (()"
       << (Reads ? "(witness.regs, witness.rows, witness.cells)"
@@ -1575,7 +1618,9 @@ V effectBinding(bool choice, A &streams, const A &inputs, const A &widths,
   if (l.getString("undefPC") != r.getString("undefPC") ||
       field(l, "terminal") != field(r, "terminal"))
     return nullptr;
-  if (Exit == "memory" && !l.get("straight")) {
+  if (Exit == "memory" && l.get("straight")) {
+    // The proof compares the complete memory. The last stores can be different.
+  } else if (Exit == "memory") {
     const auto &Old = arr(array(l, "insts").back());
     const auto &New = arr(array(r, "insts").back());
     if (Old[1] != New[1] || Old[6] != New[6] || Old[7] != New[7] ||
@@ -1708,7 +1753,8 @@ std::string effectSource(const O &b, bool negative, const A *Inputs,
   bool memory = str(b, "kind") == "Memory";
   bool Context = b.getArray("commonPrefix");
   bool Ordered = b.getString("storeFormat") == "OrderedStores/v1" ||
-                 b.getString("storeFormat") == "OrderedStores/v2";
+                 b.getString("storeFormat") == "OrderedStores/v2" ||
+                 b.getString("storeFormat") == "StraightMemory/v1";
   bool FinalStore =
       memory && (Context || Ordered || str(b, "exit") == "memory");
   bool Reads =

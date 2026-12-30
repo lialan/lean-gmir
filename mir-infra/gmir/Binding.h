@@ -174,6 +174,9 @@ struct ExpandedPair {
   A FreeOrder;
   std::string Unsupported;
   std::vector<unsigned> Origin[2];
+  // The equal ranges of a copy have two rules. A part of a copy has more than
+  // one byte.
+  bool OpenRanges = false, WideCopy = false;
 };
 std::optional<ExpandedPair> expandOperations(const Pair &P, const O &Analysis);
 void appendOpaque(const A &Operations, unsigned MI,

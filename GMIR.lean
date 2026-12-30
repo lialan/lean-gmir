@@ -148,6 +148,7 @@ import GMIR.MemoryRefute
 import GMIR.LoadFacts
 import GMIR.MemoryLoad
 import GMIR.MemoryStore
+import GMIR.MemoryStraight
 import GMIR.MemoryForms
 import GMIR.MemoryFixed
 import GMIR.FPRefute

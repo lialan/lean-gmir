@@ -94,6 +94,51 @@ V program(const Graph &g, const std::map<std::string, unsigned> &entry,
       }
       continue;
     }
+    if (const auto *Ranges = mi.getObject("ranges")) {
+      // `CopyTest.program` of GMIR/MemoryBulkSpec.lean, and the test that each
+      // range ends in the address space. The division is undefined exactly if
+      // a test is not 1.
+      unsigned Size = num(*Ranges, "size");
+      auto Emit = [&](unsigned W, StringRef Op, A Args) -> V {
+        insts.push_back(A{i, W, insts.size(), Op, std::move(Args)});
+        return A{"read", W, insts.size() - 1};
+      };
+      auto Literal = [&](const APInt &Value) {
+        unsigned W = Value.getBitWidth();
+        SmallString<32> Text;
+        Value.toString(Text, 16, false);
+        std::string Bits = Text.str().lower();
+        Bits.insert(0, (W + 3) / 4 - Bits.size(), '0');
+        return Emit(W, "G_CONSTANT", A{V(A{"lit", W, Bits})});
+      };
+      std::vector<V> Tests, Pointers;
+      for (const auto &Arg : array(mi, "operands")) {
+        unsigned Reg = num(obj(Arg), "vreg");
+        Pointers.push_back(A{"read", width.at(Reg), reg.at(Reg)});
+      }
+      if (flag(*Ranges, "overlap")) {
+        unsigned W = integer(arr(Pointers[0])[1]);
+        auto Distance = Emit(W, "G_SUB", A{Pointers[0], Pointers[1]});
+        auto Shift = Literal(APInt(W, 0) - Size);
+        auto Moved = Emit(W, "G_ADD", A{Distance, Shift});
+        auto Bound = Literal(APInt(W, 0) - 2 * Size + 1);
+        auto Apart = Emit(1, "G_ICMP:ult", A{Moved, Bound});
+        auto Equal = Emit(1, "G_ICMP:eq", A{Pointers[0], Pointers[1]});
+        Tests.push_back(Emit(1, "G_OR", A{Equal, Apart}));
+      }
+      if (flag(*Ranges, "wrap"))
+        for (const auto &Pointer : Pointers) {
+          unsigned W = integer(arr(Pointer)[1]);
+          auto Bound = Literal(APInt(W, 0) - Size + 1);
+          Tests.push_back(Emit(1, "G_ICMP:ult", A{Pointer, Bound}));
+        }
+      auto All = Tests.front();
+      for (const auto &Test : llvm::drop_begin(Tests))
+        All = Emit(1, "G_AND", A{All, Test});
+      auto One = Literal(APInt(1, 1));
+      Emit(1, "G_UDIV", A{One, All});
+      continue;
+    }
     if (const auto *Operations = mi.getArray("opaque")) {
       appendOpaque(*Operations, i, entry, Shapes, reg, insts, Opaque);
       continue;
@@ -826,7 +871,7 @@ V program(const Graph &g, const std::map<std::string, unsigned> &entry,
   }
   if (Exit == "memory") {
     require(observations.empty() && !insts.empty() &&
-                arr(insts.back())[3] == "G_STORE",
+                (Straight || arr(insts.back())[3] == "G_STORE"),
             "missing terminal store");
     O Result{{"insts", std::move(insts)},
              {"terminal", Last.op == "G_STORE" ? "fallthrough" : Last.op},

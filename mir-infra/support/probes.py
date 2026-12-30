@@ -505,12 +505,15 @@ def build(example):
     pair = ":: (store (s8), addrspace 1), (load (s8), addrspace 1)"
     effect("MEMCPY MEMMOVE", "p1, i64", "p1; p1; i64", f"OP %x(p1), %y(p1), %z(i64), 0 {pair}", "p1")
     effect("MEMCPY_INLINE", "p1, i64", "p1; p1", f"OP %x(p1), %y(p1), %size(i64) {pair}", "p1")
+    effect("MEMCPY MEMMOVE", "p1, 16 bytes", "p1; p1", f"OP %x(p1), %y(p1), %size(i64), 0 {pair}", "p1")
+    effect("MEMSET", "p1, i8, 16 bytes", "p1; i8", "OP %x(p1), %y(i8), %size(i64), 0 :: (store (s8), addrspace 1)", "p1")
+    effect("BZERO", "p1, 16 bytes", "p1", "OP %x(p1), %size(i64), 0 :: (store (s8), addrspace 1)", "p1")
     effect("MEMSET", "p1, i8, i64", "p1; i8; i64", "OP %x(p1), %y(i8), %z(i64), 0 :: (store (s8), addrspace 1)", "p1")
     effect("MEMSET_INLINE", "p1, i8, i64", "p1; i8", "OP %x(p1), %y(i8), %size(i64) :: (store (s8), addrspace 1)", "p1")
     effect("BZERO", "p1, i64", "p1; i64", "OP %x(p1), %y(i64), 0 :: (store (s8), addrspace 1)", "p1")
     effect("PREFETCH", "p1", "p1", "OP %x(p1), 0, 3, 1 :: (load unknown-size, addrspace 1)", "p1")
     for k, p in enumerate(found):
-        if p.opcode in ("G_MEMCPY_INLINE", "G_MEMSET_INLINE"):
+        if any("%size(i64)" in line for line in p.body):
             found[k] = replace(p, body=("%size:_(i64) = G_CONSTANT i64 16", *p.body))
     order = ":: (load store monotonic (s32), addrspace 1)"
     add(" ".join(f"ATOMICRMW_{op}" for op in "XCHG ADD SUB AND NAND OR XOR MAX MIN UMAX UMIN UINC_WRAP UDEC_WRAP USUB_COND USUB_SAT".split()),

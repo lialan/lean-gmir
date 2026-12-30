@@ -632,6 +632,15 @@ struct Scalar {
       }
       auto &mi = g.mi(i);
       auto &a = array(mi, "operands");
+      if (mi.get("ranges")) {
+        for (const auto &Arg : a) {
+          unsigned Reg = num(obj(Arg), "vreg");
+          if (!Straight || !values.count(Reg) || !pointers.count(Reg))
+            return fail("pointer of a block operation");
+        }
+        source.push_back(A{i, "ranges"});
+        continue;
+      }
       if (const auto *Operations = mi.getArray("opaque")) {
         if (Banked || HasVCC)
           return fail("unsupported register banks for " + n.op);
@@ -3523,8 +3532,9 @@ static V bindPrograms(const Pair &P, const O &Analysis, O &Location,
       return gap("unresolved effect");
     if (s.OrderedStores) {
       auto &B = *Binding.getAsObject();
-      B["storeFormat"] =
-          left == "memory" ? "OrderedStores/v1" : "OrderedStores/v2";
+      B["storeFormat"] = s.Straight          ? "StraightMemory/v1"
+                         : left == "memory" ? "OrderedStores/v1"
+                                            : "OrderedStores/v2";
       if (s.VolatilePrefix) {
         A Prefix;
         for (unsigned I = 0; I < s.VolatilePrefix; ++I)
@@ -3922,8 +3932,15 @@ V bindGMIR(const Pair &P, const O &Analysis, O &Location, StringRef Profile,
     Location["opcode"] = str(MI, "mnemonic");
     Location["instruction"] = O(MI);
   }
+  auto &Result = *Binding.getAsObject();
   if (!Expanded->FreeOrder.empty())
-    (*Binding.getAsObject())["freeOrder"] = std::move(Expanded->FreeOrder);
+    Result["freeOrder"] = std::move(Expanded->FreeOrder);
+  if (Expanded->OpenRanges)
+    Result["openRanges"] = A{"G_MEMCPY_INLINE"};
+  if (Expanded->WideCopy)
+    Result["copies"] =
+        "a copy moves each part of its source as one value, so a "
+        "part with an undefined byte is undefined";
   return Binding;
 }
 } // namespace mir

@@ -416,7 +416,7 @@ the theorem is `opaqueVerified`. This tier is available only for
 | --- | --- | --- |
 | Function | `G_FSIN`, `G_FCOS`, `G_FTAN`, `G_FASIN`, `G_FACOS`, `G_FATAN`, `G_FATAN2`, `G_FSINH`, `G_FCOSH`, `G_FTANH`, `G_FSINCOS`, `G_FEXP`, `G_FEXP2`, `G_FEXP10`, `G_FLOG`, `G_FLOG2`, `G_FLOG10`, `G_FPOW`, `G_FPOWI` | The new code has the same application: equal opcode, type, flags and operand values. The change can remove an application without a use, move it, or replace two equal applications with one. |
 | Reduction with a free order | `G_VECREDUCE_FADD`, `G_VECREDUCE_FMUL`, `G_VECREDUCE_FMAX`, `G_VECREDUCE_FMIN`, `G_VECREDUCE_FMAXIMUM`, `G_VECREDUCE_FMINIMUM`, `G_VECREDUCE_FMAXIMUMNUM`, `G_VECREDUCE_FMINIMUMNUM` | The same as for a function. For the `FMAX` and `FMIN` forms, see also [vector reductions](#floating-point-reductions-and-g_fmodf). |
-| Ordered effect | `G_READ_REGISTER`, `G_WRITE_REGISTER`, `G_READCYCLECOUNTER`, `G_READSTEADYCOUNTER`, `G_VASTART`, `G_VAARG`, `G_DYN_STACKALLOC`, `G_STACKSAVE`, `G_STACKRESTORE`, `G_PREFETCH`, `G_FENCE`, `G_INTRINSIC_CONVERGENT_W_SIDE_EFFECTS` (barriers of AMDGPU), `G_GET_FPENV`, `G_SET_FPENV`, `G_RESET_FPENV`, `G_GET_FPMODE`, `G_SET_FPMODE`, `G_RESET_FPMODE`, `G_GET_ROUNDING`, `G_SET_ROUNDING` | Both sides have the same effects with equal attributes and operand values, in the same order. |
+| Ordered effect | `G_READ_REGISTER`, `G_WRITE_REGISTER`, `G_READCYCLECOUNTER`, `G_READSTEADYCOUNTER`, `G_VASTART`, `G_VAARG`, `G_DYN_STACKALLOC`, `G_STACKSAVE`, `G_STACKRESTORE`, `G_PREFETCH`, `G_FENCE`, `G_MEMCPY_INLINE` (see [block copies](#block-copies-and-fills)), `G_INTRINSIC_CONVERGENT_W_SIDE_EFFECTS` (barriers of AMDGPU), `G_GET_FPENV`, `G_SET_FPENV`, `G_RESET_FPENV`, `G_GET_FPMODE`, `G_SET_FPMODE`, `G_RESET_FPMODE`, `G_GET_ROUNDING`, `G_SET_ROUNDING` | Both sides have the same effects with equal attributes and operand values, in the same order. |
 
 For these operations:
 
@@ -464,6 +464,33 @@ address can be a computed value. A proof needs the same order of the accesses on
 sides. The result is `UNSUPPORTED` with a reason if the function also has a
 floating-point arithmetic operation, `G_ANYEXT`, `G_IMPLICIT_DEF`, `G_FREEZE`, a volatile or
 atomic access, or a load that leaves high bits undefined.
+
+### Block copies and fills
+
+`G_MEMCPY`, `G_MEMMOVE`, `G_MEMSET`, `G_MEMSET_INLINE` and `G_BZERO` have the full
+meaning for [real LLVM MIR](#input-form-2-real-llvm-mir) if the length is a constant
+from 0 to 128 bytes. The tool can prove that loads and stores are a correct lowering.
+
+- **A copy with overlap is undefined behavior** for `G_MEMCPY`. The two ranges
+  must be equal or have no common byte. So loads and stores are not a proof of a new
+  `G_MEMCPY`, and `G_MEMMOVE` does not become `G_MEMCPY`. Both changes are `UNKNOWN`:
+  the search for a counterexample accepts only a new side without undefined
+  behavior.
+- **An undefined byte makes the complete part undefined.** A copy moves its bytes
+  in parts, for example of 4 bytes. The parts are the loads or stores of the other
+  side. If one byte of a part is undefined in the memory, the proof takes the
+  complete part as undefined. A lowering to wide loads and stores needs this
+  assumption. The report has it in the field `copies`.
+- **`G_MEMCPY_INLINE` has two rules in LLVM for equal ranges.** The tool can prove a
+  lowering of it, and the report then has the field `openRanges`. A wrong lowering is
+  `UNKNOWN`. In each other case the opcode is in the
+  [preservation tier](#operations-without-a-bit-exact-meaning).
+- **The operand for a tail call has no effect** on the verdict.
+
+The result is `UNSUPPORTED` with a reason if the length is not a constant or is more
+than 128 bytes, if an access is volatile, if a write comes before a copy with parts
+of more than one byte, or if a flat pointer can name the bytes of a local or private
+pointer. The limits of [indexed accesses](#indexed-loads-and-stores) also apply.
 
 ### Floating-point reductions and `G_FMODF`
 

@@ -273,6 +273,9 @@ struct Session {
         Reason += (" " + *Name.getAsString()).str();
       return Reason;
     }
+    if (Binding.get("openRanges"))
+      return "no proof, and no counterexample because equal ranges have two "
+             "rules: G_MEMCPY_INLINE";
     if (!Binding.get("opaque"))
       return "kernel did not discharge the complete claim";
     std::string Reason = "no proof, and no counterexample because the value of "
@@ -368,7 +371,8 @@ struct Session {
       if (Negative && Opaque)
         continue;
       // The same is true for one selected order of a reduction.
-      if (Negative && binding.get("freeOrder"))
+      if (Negative &&
+          (binding.get("freeOrder") || binding.get("openRanges")))
         continue;
       bool Cycles = Attempt == 2;
       bool ConcreteWitness =
@@ -1687,7 +1691,8 @@ struct Session {
                 (*Dag)["guard"] = field(dag, "guard");
           for (const auto *Key :
                {"wave", "ldsSize", "workitemX", "frexp", "sourceNumberChoices",
-                "opaque", "freeOrder", "interface", "inputs"})
+                "opaque", "freeOrder", "openRanges", "copies", "interface",
+                "inputs"})
             if (const auto *Context = b.get(Key))
               reverse[Key] = *Context;
           auto &programs = array(b, "programs");
@@ -1719,7 +1724,7 @@ struct Session {
       } else
         row["reason"] = str(obj(binding), "reason");
       for (const auto *Key : {"ldsSize", "workitemX", "frexp", "opaque",
-                               "freeOrder"})
+                               "freeOrder", "openRanges", "copies"})
         if (const auto *Context = obj(binding).get(Key))
           row[Key] = *Context;
       // The names of the operations are not in the expression graph.
