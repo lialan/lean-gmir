@@ -10,6 +10,7 @@
 #include "llvm/ADT/APFloat.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/StringExtras.h"
+#include "llvm/ADT/StringSwitch.h"
 #include "llvm/Support/Regex.h"
 #include <map>
 #include <set>
@@ -161,16 +162,20 @@ static O textComputation(StringRef Text, bool Fixture) {
            {"body", Body + "\n"}};
 }
 
-// Check the original definition before projection or folding can remove it.
 // AArch64 also uses 64-bit vector indices under ILP32.
-static std::string checkIndices(ArrayRef<StringRef> Lines, StringRef Arch) {
-  unsigned Width;
+static unsigned vectorIndexWidth(StringRef Arch) {
   if (Arch == "aarch64" || Arch == "aarch64_be" || Arch == "aarch64_32" ||
       Arch == "arm64" || Arch == "arm64_32" || Arch == "arm64e")
-    Width = 64;
-  else if (Arch == "r600" || checkBackend(Arch) == "amd")
-    Width = 32;
-  else
+    return 64;
+  if (Arch == "r600" || checkBackend(Arch) == "amd")
+    return 32;
+  return 0;
+}
+
+// Check the original definition before projection or folding can remove it.
+static std::string checkIndices(ArrayRef<StringRef> Lines, StringRef Arch) {
+  unsigned Width = vectorIndexWidth(Arch);
+  if (!Width)
     return {};
 
   DenseMap<StringRef, StringRef> Types;
@@ -200,28 +205,24 @@ static std::string checkIndices(ArrayRef<StringRef> Lines, StringRef Arch) {
 
 // Preserve exact payloads and signed zeros. The legacy 64-bit spelling of a
 // single must represent an exact float and cannot specify a NaN payload.
-static std::optional<APInt> floatBits(StringRef Type, StringRef Keyword,
-                                      StringRef Text) {
-  unsigned Width;
-  if (Type == "f16" && Keyword == "half")
-    Width = 16;
-  else if ((Type == "i32" || Type == "s32" || Type == "f32") &&
-           Keyword == "float")
-    Width = 32;
-  else if ((Type == "i64" || Type == "s64" || Type == "f64") &&
-           Keyword == "double")
-    Width = 64;
-  else
+static std::optional<APInt> floatBits(StringRef Format, StringRef Text) {
+  const fltSemantics *Semantics = StringSwitch<const fltSemantics *>(Format)
+                                      .Case("half", &APFloat::IEEEhalf())
+                                      .Case("bfloat", &APFloat::BFloat())
+                                      .Case("float", &APFloat::IEEEsingle())
+                                      .Case("double", &APFloat::IEEEdouble())
+                                      .Default(nullptr);
+  if (!Semantics)
     return std::nullopt;
-
-  if (Text.consume_front("f0x") || (Width == 16 && Text.consume_front("0xH"))) {
+  const auto &Sem = *Semantics;
+  unsigned Width = APFloat::semanticsSizeInBits(Sem);
+  if (Text.consume_front("f0x") ||
+      (Format == "half" && Text.consume_front("0xH")) ||
+      (Format == "bfloat" && Text.consume_front("0xR"))) {
     if (Text.size() != Width / 4 || !llvm::all_of(Text, llvm::isHexDigit))
       return std::nullopt;
     return APInt(Width, Text, 16);
   }
-  const auto &Sem = Width == 16   ? APFloat::IEEEhalf()
-                    : Width == 32 ? APFloat::IEEEsingle()
-                                  : APFloat::IEEEdouble();
   if (Width >= 32 && Regex("^0x[0-9a-fA-F]{16}$").match(Text)) {
     APFloat Value(APFloat::IEEEdouble(), APInt(64, Text.drop_front(2), 16));
     bool LosesInfo;
@@ -359,7 +360,16 @@ static O lowerInstructions(ArrayRef<StringRef> Lines, StringRef Arch,
       Expanded.push_back(("G_AMDGPU_CVT_F32_UBYTE" + M[3]).str());
       Line = (M[1] + ":_(" + M[2] + ") = G_UITOFP " + Temp).str();
     } else if (FP.match(Line, &M)) {
-      auto Bits = floatBits(M[2], M[3], M[4]);
+      // The text slice model accepts only explicitly typed half and
+      // unambiguous 32- and 64-bit scalar formats.
+      auto Keyword = StringSwitch<StringRef>(M[2])
+                         .Case("f16", "half")
+                         .Cases({"s32", "i32", "f32"}, "float")
+                         .Cases({"s64", "i64", "f64"}, "double")
+                         .Default("");
+      if (Keyword != M[3])
+        return O{{"error", "G_FCONSTANT format mismatch"}};
+      auto Bits = floatBits(Keyword, M[4]);
       if (!Bits)
         return O{{"error", "invalid G_FCONSTANT literal or format"}};
       unsigned Width = Bits->getBitWidth();
@@ -375,6 +385,16 @@ static O lowerInstructions(ArrayRef<StringRef> Lines, StringRef Arch,
 }
 
 O parseMIRText(StringRef Mode, StringRef Triple, StringRef Text) {
+  if (Mode == "constant") {
+    auto [Format, Literal] = Text.split(' ');
+    if (auto Bits = floatBits(Format, Literal))
+      return O{{"bits", utohexstr(Bits->getZExtValue())}};
+    return O{{"error", "fp-constant: invalid literal or format"}};
+  }
+  if (Mode == "index-width") {
+    unsigned Width = vectorIndexWidth(Triple.split('-').first);
+    return O{{"width", Width ? V(Width) : V(nullptr)}};
+  }
   if (Mode == "block" || Mode == "fixture")
     return textComputation(Text, Mode == "fixture");
   SmallVector<StringRef> Lines;

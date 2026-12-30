@@ -1,6 +1,6 @@
 """Floating-point formats, constants and NaN results as programs with sites (Phase 2.9, 29A01 to 29A08).
 
-`Formats`, `Constants`, `Import` and `Execution` use Python only. `Lean` runs the kernel: it checks
+Constant parsing uses LLVM APFloat through gmir-native. `Lean` runs the kernel: it checks
 tests/RegionFloatSites.lean, compares its programs with the import of tests/float_site_cases.py, and compares
 the Lean functions with the Python executor. test_region_float.py has the acceptance tests of the function pipeline.
 

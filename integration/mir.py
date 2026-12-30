@@ -1,5 +1,6 @@
 """Read a pure scalar or vector SSA rewrite. Lean checks the resulting typed DAG."""
 from collections import deque
+from functools import lru_cache
 import json
 import re
 
@@ -7,7 +8,7 @@ import fixed_point
 from families import OPERATIONS, modeled
 from float_format import DOUBLE, HALF, SINGLE
 from statement_nodes import NodeTable
-from worker import call, canonical, evaluate_encoded, evaluation_purpose, unique
+from worker import call, canonical, evaluate_encoded, evaluation_purpose, native_run, unique
 
 
 class Invalid(ValueError):
@@ -315,13 +316,9 @@ def compatible(a, b):
     return a == b or a.startswith("s") or b.startswith("s")
 
 
+@lru_cache(maxsize=64)
 def vector_index_width(arch):
-    # MachineVerifier checks getVectorIdxWidth. AArch64 uses i64 even for ILP32.
-    if arch in ("aarch64", "aarch64_be", "aarch64_32", "arm64", "arm64_32", "arm64e"):
-        return 64
-    if re.fullmatch(r"amdgcn|amdgpu(?:[0-9]+(?:\.[0-9]+)?)?|r600", arch):
-        return 32
-    return None
+    return native_run("mir-text", "index-width", arch, text="")["width"]
 
 
 def check_vector_index(triple, ty):

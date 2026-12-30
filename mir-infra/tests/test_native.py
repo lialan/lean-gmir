@@ -2278,6 +2278,26 @@ $w0 = COPY %in0(i32)"""
             with self.subTest(value=value):
                 self.assertIn("error", parse(value))
 
+    def test_shared_mir_types(self):
+        def parse(mode, triple="", text=""):
+            return json.loads(subprocess.check_output([BIN / "gmir-native", "mir-text", mode, triple],
+                                                      input=text.encode(), timeout=10))
+
+        for target, width in (("arm64_32-apple-watchos", 64), ("aarch64_be", 64),
+                              ("amdgpu9.0a", 32), ("r600", 32), ("amdgpu-unknown", 32),
+                              ("amdgpuInvalid", None), ("riscv64", None)):
+            with self.subTest(target=target):
+                self.assertEqual(parse("index-width", target)["width"], width)
+        for literal, bits in (("bfloat 0xR7F81", 0x7f81), ("half 0xH7C01", 0x7c01),
+                              ("bfloat 1.00390625", 0x3f80), ("double -0.0", 1 << 63)):
+            with self.subTest(literal=literal):
+                self.assertEqual(int(parse("constant", text=literal)["bits"], 16), bits)
+        for bad in ("bfloat 0xH7C01", "half 0xR7F81", "bfloat +nan(0x40)", "float 1.0 garbage"):
+            with self.subTest(bad=bad):
+                self.assertIn("error", parse("constant", text=bad))
+        # The partial text slice has no bfloat lowering.
+        self.assertIn("error", parse("lower", text="%v:_(bf16) = G_FCONSTANT bfloat 1.0"))
+
     def test_run_text(self):
         def parse(mode, text):
             return json.loads(subprocess.check_output([BIN / "gmir-native", "run-text", mode],

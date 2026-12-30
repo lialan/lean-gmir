@@ -3,11 +3,14 @@
 * A format is a name, a width and a fraction size. The low-level type of a register identifies it: `f16` and `bf16` are
   different. `s16` and `i16` identify no format (29A02). Exactly one format of this model has 32 bits, and one has 64
   bits, so `s32` and `s64` are sufficient for an operand of a floating-point opcode.
-* A value is its bit pattern. A constant is read as text, with exact fractions. No value goes through a host float.
+* A value is its bit pattern. LLVM APFloat reads constants directly at their target precision. No value goes through a host float.
 """
 from fractions import Fraction
+from functools import lru_cache
 import re
 from typing import NamedTuple
+
+from worker import native_run
 
 
 class Gap(ValueError):
@@ -123,52 +126,13 @@ def rounded(f, value, sign):
     return sign << (f.width - 1) | min(found, f.top << f.frac)
 
 
-def nearest(f, value, sign):
-    """The pattern of a constant. LangRef.md does not permit an underflow to zero or an overflow to infinity."""
-    found = rounded(f, value, sign)
-    if f.exponent(found) == f.top or value and not found & ~f.signbit:
-        raise Gap("fp-constant: overflow or underflow")
-    return found
-
-
+@lru_cache(maxsize=1024)
 def constant(f, text):
-    """The pattern of an LLVM IR constant of format `f`. LangRef.md, "Floating-point constants"."""
-    digits = f.width // 4
-    if m := re.fullmatch(r"f0x([0-9A-Fa-f]+)", text):
-        if len(m[1]) != digits:
-            raise Gap("fp-constant: digits")
-        return int(m[1], 16)
-    legacy = {"half": "0xH", "bfloat": "0xR"}.get(f.keyword)
-    if legacy and re.fullmatch(legacy + "[0-9A-Fa-f]{4}", text):
-        return int(text[3:], 16)
-    if f in (SINGLE, DOUBLE) and re.fullmatch("0x[0-9A-Fa-f]{16}", text):
-        bits = int(text, 16)
-        if f is DOUBLE:
-            return bits
-        # The old form writes a float as the double with the same value.
-        if DOUBLE.exponent(bits) == DOUBLE.top:
-            if DOUBLE.fraction(bits):
-                raise Gap("fp-constant: a NaN in the legacy double form")
-            return DOUBLE.sign(bits) << 31 | SINGLE.top << SINGLE.frac
-        found = nearest(f, DOUBLE.value(bits), DOUBLE.sign(bits))
-        if SINGLE.value(found) != DOUBLE.value(bits):
-            raise Gap("fp-constant: not a float value")
-        return found
-    if m := re.fullmatch(r"([+-])(inf|qnan|(s?)nan\(0x([0-9A-Fa-f]+)\))", text):
-        sign = int(m[1] == "-")
-        if m[2] == "inf":
-            return sign << (f.width - 1) | f.top << f.frac
-        payload, quiet = int(m[4], 16) if m[4] else 0, int(not m[3])
-        if payload >> (f.frac - 1) or not quiet and not payload:
-            raise Gap("fp-constant: NaN payload")
-        return f.nan(sign, quiet, payload)
-    if m := re.fullmatch(r"([+-]?)(\d+)\.(\d*)(?:[eE]([+-]?\d{1,4}))?", text):
-        value = Fraction(int(m[2] + m[3])) * Fraction(10) ** (int(m[4] or 0) - len(m[3]))
-        return nearest(f, value, int(m[1] == "-"))
-    if m := re.fullmatch(r"([+-]?)0x([0-9A-Fa-f]+)\.([0-9A-Fa-f]*)p([+-]?\d{1,5})", text):
-        value = Fraction(int(m[2] + m[3], 16)) * Fraction(2) ** (int(m[4]) - 4 * len(m[3]))
-        return nearest(f, value, int(m[1] == "-"))
-    raise Gap("fp-constant: " + text[:40])
+    """Read the exact bit pattern, including the sign and NaN payload."""
+    try:
+        return int(native_run("mir-text", "constant", "", text=f"{f.keyword} {text}")["bits"], 16)
+    except ValueError as exc:
+        raise Gap(str(exc)) from exc
 
 
 # Conversions. The executable copy of the Lean definitions: tests and searches use it, a proof never does.
