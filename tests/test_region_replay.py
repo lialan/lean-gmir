@@ -561,11 +561,16 @@ class Dependencies(unittest.TestCase):
         before = digest(proof.dependencies())
         read = Path.read_bytes
         for name, invalidates in (("gisel", False), ("slices", False), ("symbolic", False),
-                                  ("mir_documents", True), ("ir_layout", True)):
+                                  ("mir_documents", True), ("ir_layout", True), ("lean_bridge", True)):
             path = fx.ROOT / "integration" / (name + ".py")
             with self.subTest(name=name), mock.patch.object(
                     Path, "read_bytes", lambda p: read(p) + (b"# edit" if p == path else b"")):
                 self.assertEqual(digest(proof.dependencies()) != before, invalidates)
+        for name in ("Driver.cpp", "Driver.h", "RunOptions.cpp", "Translation.cpp"):
+            path = fx.ROOT / "mir-infra/gmir" / name
+            with self.subTest(name=name), mock.patch.object(
+                    Path, "read_bytes", lambda p: read(p) + (b"// edit" if p == path else b"")):
+                self.assertNotEqual(digest(proof.dependencies()), before)
         search = set(dependencies.digests(dependencies.SEARCH))
         self.assertFalse(search & set(dependencies.checker_files()))
 

@@ -11,6 +11,8 @@
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/ADT/StringSet.h"
 #include "llvm/IR/DataLayout.h"
+#include "llvm/IR/DerivedTypes.h"
+#include "llvm/IR/LLVMContext.h"
 #include "llvm/Support/Path.h"
 #include "llvm/Support/Regex.h"
 #include "llvm/TargetParser/Triple.h"
@@ -1120,28 +1122,71 @@ static StringRef checkTriples(StringRef Command, StringRef Embedded) {
   return {};
 }
 
+// DataLayout supplies defaults for omitted fields. Require an explicit
+// byte order and retain the effective p0 spelling for restricted ABIs.
+static bool hasExplicitOrder(StringRef Layout) {
+  return llvm::count_if(llvm::split(Layout, '-'), [](StringRef Part) {
+           return Part == "e" || Part == "E";
+         }) == 1;
+}
+
+static StringRef pointerSpec(StringRef Layout) {
+  StringRef P0;
+  for (StringRef Spec : llvm::split(Layout, '-')) {
+    if (!Spec.consume_front("p"))
+      continue;
+    StringRef Head = Spec.split(':').first.split('(').first;
+    if (Head.find_first_not_of("euzo0") == StringRef::npos)
+      P0 = Spec;
+  }
+  return P0;
+}
+
+static bool hasIntegralP0(const DataLayout &DL, StringRef P0) {
+  return DL.getPointerSizeInBits() == 64 && DL.getIndexSizeInBits(0) == 64 &&
+         !DL.isNonIntegralAddressSpace(0) &&
+         (P0.empty() || !isAlpha(P0.front()));
+}
+
+O layoutFields(StringRef Layout) {
+  O Fields{{"littleEndian", nullptr}, {"p0", nullptr}};
+  auto DL = DataLayout::parse(Layout);
+  if (!DL) {
+    consumeError(DL.takeError());
+    return Fields;
+  }
+  if (hasExplicitOrder(Layout))
+    Fields["littleEndian"] = DL->isLittleEndian();
+  if (!Layout.empty() && hasIntegralP0(*DL, pointerSpec(Layout)))
+    Fields["p0"] = A{8 * DL->getPointerABIAlignment(0).value(),
+                     8 * DL->getPointerPrefAlignment().value()};
+  return Fields;
+}
+
+bool supportsReferenceLayout(const DataLayout &DL) {
+  StringRef Layout = DL.getStringRepresentation();
+  if (!Layout.starts_with("e-") || !hasExplicitOrder(Layout) ||
+      !hasIntegralP0(DL, pointerSpec(Layout)) ||
+      DL.getPointerABIAlignment(0) != Align(8) ||
+      DL.getPointerPrefAlignment() != Align(8))
+    return false;
+  for (unsigned Width : {8, 16, 32, 64})
+    if (DL.getABIIntegerTypeAlignment(Width) > Align(16))
+      return false;
+  // An empty unpacked struct exposes just the aggregate ABI alignment.
+  LLVMContext Context;
+  return DL.getABITypeAlign(StructType::get(Context)) == Align(1);
+}
+
 static StringRef checkLayout(StringRef Layout, StringRef Arch, bool X32) {
   auto DL = DataLayout::parse(Layout);
   if (!DL) {
     consumeError(DL.takeError());
     return "invalid target data layout";
   }
-  // LLVM defaults to little endian when omitted. A fixture must state it
-  // explicitly, and the last pointer specification for p0 is effective.
-  unsigned Orders = 0;
-  StringRef P0;
-  for (StringRef Spec : llvm::split(Layout, '-')) {
-    Orders += Spec == "e" || Spec == "E";
-    if (Spec.consume_front("p")) {
-      StringRef Head = Spec.split(':').first.split('(').first;
-      if (Head.find_first_not_of("euzo0") == StringRef::npos)
-        P0 = Spec;
-    }
-  }
+  StringRef P0 = pointerSpec(Layout);
   if (containsWord("arm64 aarch64 arm64eb aarch64_be riscv64", Arch) &&
-      (DL->getPointerSizeInBits() != 64 || DL->getIndexSizeInBits(0) != 64 ||
-       DL->isNonIntegralAddressSpace(0) ||
-       (!P0.empty() && isAlpha(P0.front()))))
+      !hasIntegralP0(*DL, P0))
     return "unsupported p0 layout";
   if (X32 &&
       (!Regex("^0*:32:[0-9]+(:[0-9]+(:32)?)?$").match(P0) ||
@@ -1153,7 +1198,7 @@ static StringRef checkLayout(StringRef Layout, StringRef Arch, bool X32) {
           Arch)) {
     bool Big = containsWord("arm64eb aarch64_be mips mips64", Arch) ||
                Arch.starts_with("armeb") || Arch.starts_with("thumbeb");
-    if (Orders != 1 || DL->isBigEndian() != Big)
+    if (!hasExplicitOrder(Layout) || DL->isBigEndian() != Big)
       return "conflicting target byte order";
   }
   return {};

@@ -90,6 +90,18 @@ def run_tree(command, *, timeout, input=None, **kw):
     return subprocess.CompletedProcess(command, process.returncode, output, errors)
 
 
+def native_run(*argv, text=None):
+    """Send test text on stdin so large fixtures do not consume argv space."""
+    binary = ROOT / ".build/mir/gmir-native"
+    proc = run_tree([binary, *argv], input=text.encode() if text is not None else None,
+                    timeout=10, stdout=subprocess.PIPE)
+    proc.check_returncode()
+    result = json.loads(proc.stdout)
+    if "error" in result:
+        raise ValueError(result["error"])
+    return result
+
+
 _source = ContextVar("evaluation_source", default=None)
 _encoded = ContextVar("evaluation_encoding", default=None)
 

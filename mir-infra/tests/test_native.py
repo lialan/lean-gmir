@@ -2185,6 +2185,39 @@ body: |
         run("gmir-native", "pass", REAL / "legalize-uaddo.mir", "--pass", "legalizer",
             "--file-diff", "--diff-only", ok=False)
 
+    def test_ir_info(self):
+        def parse(mode, text):
+            return json.loads(subprocess.check_output([BIN / "gmir-native", "ir-info", mode],
+                                                      input=text.encode(), timeout=10))
+
+        header = ('source_filename="a.ll" target triple="aarch64" target datalayout="E" '
+                  r'target /* comment */ datalayout="e-\6964:64"')
+        self.assertEqual(parse("header", header + " define future IR"),
+                         {"triple": "aarch64", "layout": "e-i64:64"})
+        self.assertIn("error", parse("header", 'target triple="aarch64\\00"'))
+        self.assertEqual(parse("layout", "e-p:32:32-p0:64:32:64"), {"littleEndian": True, "p0": [32, 64]})
+        self.assertIsNone(parse("layout", "e-E")["littleEndian"])
+        for layout in ("e-p:64:64:64:32", "e-po:64:64", "e-p:64:64-p0:32:32", "e-i64:7"):
+            with self.subTest(layout=layout):
+                self.assertIsNone(parse("layout", layout)["p0"])
+
+        source = r'define i64 @"f\3Bv"(i64 %x, i32 %y) { ret i64 %x }'
+        other = 'define { i8, i8 } @g() #0 { ret { i8, i8 } zeroinitializer }'
+        self.assertEqual(parse("definitions", other + " /* } */ " + source)["definitions"],
+                         [["g", None], ["f;v", source]])
+        self.assertIn("error", parse("definitions", source + source.replace(r"\3B", ";")))
+        self.assertIn("error", parse("definitions", source[:-1] + other))
+        request = dict(triple="aarch64", layout="e-i64:64", definition=source,
+                       live=[["$w1", "i32"], ["$x0", "i64"]], outputs=[["$x0", "i64"]],
+                       boundary="RET_ReallyLR implicit $x0")
+        self.assertEqual(parse("reference", json.dumps(request)), {"reference": "ret %in1\n"})
+        for change in (dict(live=request["live"][:1]), dict(live=[["$w0", "i32"], ["$x0", "i64"]]),
+                       dict(outputs=[["$x1", "i64"]]), dict(boundary="RET_ReallyLR implicit $x1"),
+                       dict(layout="e-p:64:64:64:32"), dict(triple="riscv64"),
+                       dict(definition=source.replace("ret i64 %x", "ret i64 %y"))):
+            with self.subTest(change=change):
+                self.assertIn("error", parse("reference", json.dumps(request | change)))
+
     def test_run_text(self):
         def parse(mode, text):
             return json.loads(subprocess.check_output([BIN / "gmir-native", "run-text", mode],

@@ -8,12 +8,15 @@
 
 #include "Driver.h"
 #include "llvm/ADT/StringExtras.h"
+#include "llvm/ADT/StringSet.h"
+#include "llvm/AsmParser/LLLexer.h"
 #include "llvm/AsmParser/Parser.h"
 #include "llvm/CodeGen/MachineInstr.h"
 #include "llvm/IR/GetElementPtrTypeIterator.h"
 #include "llvm/IR/Instructions.h"
 #include "llvm/IR/Module.h"
 #include "llvm/IR/Verifier.h"
+#include "llvm/Support/MemoryBuffer.h"
 #include "llvm/Support/SourceMgr.h"
 #include "llvm/Support/YAMLParser.h"
 
@@ -46,8 +49,8 @@ struct Translation {
   }
 
   bool gep(const GetElementPtrInst &G, const DataLayout &DL);
-  StringRef lower(const Function &F, const DataLayout &DL,
-                  const Triple &Target);
+  StringRef lower(const Function &F, const DataLayout &DL, const Triple &Target,
+                  const A *Live = nullptr);
   StringRef bind(const O &MF);
 };
 } // namespace
@@ -191,7 +194,7 @@ bool Translation::gep(const GetElementPtrInst &G, const DataLayout &DL) {
 }
 
 StringRef Translation::lower(const Function &F, const DataLayout &DL,
-                             const Triple &Target) {
+                             const Triple &Target, const A *Live) {
   Output = abiPort(F.getReturnType(), 0);
   ReturnType = llt(F.getReturnType());
   if (Output.Reg.empty() ||
@@ -199,6 +202,8 @@ StringRef Translation::lower(const Function &F, const DataLayout &DL,
       F.isVarArg() || F.getCallingConv() != CallingConv::C ||
       !F.getAttributes().isEmpty())
     return "unsupported definition or return ABI";
+  if (Live && Live->size() != F.arg_size())
+    return "unexpected live-in count";
   unsigned GP = 0, Vector = 0;
   for (const auto &Arg : F.args()) {
     auto *Ty = Arg.getType();
@@ -216,7 +221,15 @@ StringRef Translation::lower(const Function &F, const DataLayout &DL,
           (Header.empty() ? "inputs " : ", ") + Name + ":_(" + Port.Type + ")";
       Inputs[Reg] = {Name, Port.Type};
     };
-    auto Name = "%in" + utostr(Arg.getArgNo());
+    unsigned Slot = Arg.getArgNo();
+    if (Live) {
+      // Text dumps number inputs in register order, independently of IR order.
+      auto It = llvm::find(*Live, V(A{Port.Reg, Port.Type}));
+      if (It == Live->end() || !Port.HighReg.empty())
+        return "missing or mistyped ABI register";
+      Slot = It - Live->begin();
+    }
+    auto Name = "%in" + utostr(Slot);
     Input(Port.Reg, Name);
     if (Port.HighReg.empty()) {
       Values[&Arg] =
@@ -486,6 +499,146 @@ StringRef Translation::bind(const O &MF) {
     Actual += Reg + ":_(" + Ty + ") = " + Code + "\n";
   }
   return "missing return";
+}
+
+// Preserve the source of each definition so an unsupported sibling does not
+// prevent parsing and verifying the selected function independently.
+static O indexDefinitions(LLLexer &Lex) {
+  A Definitions;
+  StringSet<> Names;
+  for (;;) {
+    auto Kind = Lex.Lex();
+    if (Kind == lltok::Eof)
+      return O{{"definitions", std::move(Definitions)}};
+    if (Kind == lltok::Error)
+      return O{{"error", "invalid IR token"}};
+    if (Kind != lltok::kw_define)
+      continue;
+    const char *Start = Lex.getLoc().getPointer();
+    std::string Name;
+    unsigned Parens = 0;
+    bool Plain = false;
+    for (;;) {
+      auto Prev = Kind;
+      Kind = Lex.Lex();
+      if (Kind == lltok::Error || Kind == lltok::Eof ||
+          Kind == lltok::kw_define || Kind == lltok::kw_declare ||
+          Lex.getLoc().getPointer() - Start >= 65536)
+        return O{{"error", "incomplete IR function header"}};
+      if (Name.empty()) {
+        if (Kind != lltok::GlobalVar && Kind != lltok::GlobalID)
+          continue;
+        Name = Kind == lltok::GlobalID ? utostr(Lex.getUIntVal())
+                                       : Lex.getStrVal();
+        if (Name.empty() || !json::isUTF8(Name) ||
+            StringRef(Name).contains('\0'))
+          return O{{"error", "invalid IR function name"}};
+        if (!Names.insert(Name).second)
+          return O{{"error", "duplicate IR function " + Name}};
+        if (Lex.Lex() != lltok::lparen)
+          return O{{"error", "invalid IR function header"}};
+        Parens = 1;
+      } else if (Kind == lltok::lparen) {
+        ++Parens;
+      } else if (Kind == lltok::rparen && Parens) {
+        --Parens;
+      } else if (!Parens && Kind == lltok::lbrace) {
+        Plain = Prev == lltok::rparen;
+        break;
+      } else if (!Parens &&
+                 (Kind == lltok::kw_prefix || Kind == lltok::kw_prologue ||
+                  Kind == lltok::exclaim)) {
+        return O{{"error", "ambiguous IR function header"}};
+      }
+    }
+    unsigned Depth = 1;
+    while (Depth) {
+      Kind = Lex.Lex();
+      if (Kind == lltok::kw_define || Kind == lltok::Eof ||
+          Kind == lltok::Error)
+        return O{{"error", "incomplete IR function"}};
+      Depth += Kind == lltok::lbrace;
+      Depth -= Kind == lltok::rbrace;
+    }
+    StringRef Source(Start, Lex.getLoc().getPointer() + 1 - Start);
+    Definitions.push_back(A{std::move(Name), Plain ? V(Source) : V(nullptr)});
+  }
+}
+
+// Read only the initial declarations. The selected llc may accept a newer IR
+// dialect in the body, and a module parse would upgrade the declared layout.
+static O irTargetFields(LLLexer &Lex) {
+  O Fields{{"triple", ""}, {"layout", ""}};
+  for (;;) {
+    auto Kind = Lex.Lex();
+    if (Kind == lltok::kw_target) {
+      Kind = Lex.Lex();
+      if (Kind != lltok::kw_triple && Kind != lltok::kw_datalayout)
+        return O{{"error", "unknown target property"}};
+    } else if (Kind != lltok::kw_source_filename) {
+      return Fields;
+    }
+    if (Lex.Lex() != lltok::equal || Lex.Lex() != lltok::StringConstant)
+      return O{{"error", "invalid IR header assignment"}};
+    if (Kind == lltok::kw_source_filename)
+      continue;
+    const auto &Value = Lex.getStrVal();
+    if (!json::isUTF8(Value) || StringRef(Value).contains('\0'))
+      return O{{"error", "invalid IR target string"}};
+    Fields[Kind == lltok::kw_triple ? "triple" : "layout"] = Value;
+  }
+}
+
+// Bind a single source definition to the physical boundary of a text dump.
+// The full MIR reader instead derives this boundary from MachineInstr operands.
+static O referenceIR(const O &Request) {
+  LLVMContext Context;
+  SMDiagnostic Error;
+  auto M = parseAssemblyString(str(Request, "definition"), Error, Context);
+  if (!M || M->size() != 1 || !M->global_empty() || verifyModule(*M))
+    return O{{"error", "invalid IR definition"}};
+  const auto &F = *M->begin();
+  Triple Target(str(Request, "triple"));
+  auto DL = DataLayout::parse(str(Request, "layout"));
+  if (!DL) {
+    consumeError(DL.takeError());
+    return O{{"error", "invalid p0 data layout"}};
+  }
+  if (Target.getArchName() != "aarch64" || !supportsReferenceLayout(*DL))
+    return O{{"error", "unsupported AArch64 reference layout"}};
+  Translation Rule;
+  if (auto Reason = Rule.lower(F, *DL, Target, &array(Request, "live"));
+      !Reason.empty())
+    return O{{"error", Reason}};
+  const auto &Out = Rule.Output;
+  if (!Out.HighReg.empty() ||
+      str(Request, "boundary") != "RET_ReallyLR implicit " + Out.Reg ||
+      array(Request, "outputs") != A{A{Out.Reg, Out.Type}})
+    return O{{"error", "unexpected return ABI"}};
+  return O{{"reference", Rule.Reference}};
+}
+
+O irInfo(StringRef Mode, StringRef Text) {
+  if (Mode == "layout")
+    return layoutFields(Text);
+  if (Mode == "reference") {
+    auto Request = json::parse(Text);
+    if (!Request)
+      return O{{"error", toString(Request.takeError())}};
+    if (auto *Object = Request->getAsObject())
+      return referenceIR(*Object);
+    return O{{"error", "invalid IR reference request"}};
+  }
+  LLVMContext Context;
+  SourceMgr SM;
+  SMDiagnostic Error;
+  SM.AddNewSourceBuffer(MemoryBuffer::getMemBuffer(Text), SMLoc());
+  LLLexer Lex(Text, SM, Error, Context);
+  if (Mode == "header")
+    return irTargetFields(Lex);
+  if (Mode == "definitions")
+    return indexDefinitions(Lex);
+  return O{{"error", "unknown IR mode"}};
 }
 
 bool hasIRTarget(StringRef Text) {

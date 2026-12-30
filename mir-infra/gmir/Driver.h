@@ -3,6 +3,7 @@
 #include <filesystem>
 namespace llvm {
 class APInt;
+class DataLayout;
 } // namespace llvm
 namespace mir {
 namespace fs = std::filesystem;
@@ -45,6 +46,9 @@ int execute(Strings args, fs::path output, fs::path input = {},
 O parseRunText(StringRef Mode, StringRef Text);
 Strings commands(StringRef Text, unsigned *RunCount = nullptr);
 bool hasIRTarget(StringRef Text);
+O irInfo(StringRef Mode, StringRef Text);
+O layoutFields(StringRef Layout);
+bool supportsReferenceLayout(const DataLayout &DL);
 std::string preparePassRun(Options &Job, bool MIR, StringRef Data);
 StringRef compilerBackend(StringRef Arch);
 StringRef checkBackend(StringRef Arch);

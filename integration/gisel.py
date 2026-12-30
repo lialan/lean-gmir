@@ -13,7 +13,7 @@ from mir import REGISTER, TYPE, Invalid, Unsupported, read_rewrite
 from slices import check_p0_layout, check_vector_indices, is_amdgpu, lower_instructions, memory_change, project
 from mir_documents import mir_documents, yaml_scalar as yaml_scalar
 from target import byte_order, same_target, subtargets, target_fields, yaml_breaks
-from worker import BIN as BIN, ROOT, require, run_tree
+from worker import BIN as BIN, native_run, require
 from verdict import summary
 
 
@@ -173,26 +173,14 @@ def inputs(sources, report, *, recover=False, verify_pair=False):
             yield name, read(Path(name).read_bytes)
 
 
-def _native_run(*argv, text=None):
-    """Send test text on stdin so large fixtures do not consume argv space."""
-    binary = ROOT / ".build/mir/gmir-native"
-    proc = run_tree([binary, *argv], input=text.encode() if text is not None else None,
-                    timeout=10, stdout=subprocess.PIPE)
-    proc.check_returncode()
-    result = json.loads(proc.stdout)
-    if "error" in result:
-        raise ValueError(result["error"])
-    return result
-
-
 @lru_cache(maxsize=1024)
 def run_options(mode, arch, *tokens):
-    return _native_run("run-options", mode, arch, *tokens)
+    return native_run("run-options", mode, arch, *tokens)
 
 
 @lru_cache(maxsize=1024)
 def _run_tokens(mode, line):
-    return _native_run("run-text", mode, text=line)
+    return native_run("run-text", mode, text=line)
 
 
 def llc_tokens(line):
@@ -208,12 +196,12 @@ def expected_failure(command):
 
 
 def run_lines(text):
-    return _native_run("run-text", "all", text=text)["lines"]
+    return native_run("run-text", "all", text=text)["lines"]
 
 
 def runs(text, mir=False, *, filecheck=False):
     mode = "expectation" if mir and filecheck else "replay" if mir else "ir"
-    yield from _native_run("run-text", mode, text=text)["lines"]
+    yield from native_run("run-text", mode, text=text)["lines"]
 
 
 def combiner_option(arg):

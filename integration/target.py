@@ -18,7 +18,7 @@ import re
 import subprocess
 import tempfile
 
-from worker import HEADER
+from worker import HEADER, native_run
 
 PIN = HEADER["llvm"]
 TOOLS = ("llvm-as", "llvm-dis")
@@ -276,13 +276,14 @@ def subtargets(text):
 COPY_ABI = {True: "abstract-physical-copies", False: "abstract-physical-copies-big-endian"}
 
 
-def byte_order(layout):
-    """True for little endian. A layout without exactly one `e` or `E` part gives None.
+@lru_cache(maxsize=128)
+def layout_fields(layout):
+    return native_run("ir-info", "layout", text=layout)
 
-    llvm-as can add parts to an old layout (UpgradeDataLayoutString), so the order part need not come first.
-    """
-    found = [x for x in (layout or "").split("-") if x in ("e", "E")]
-    return {"e": True, "E": False}[found.pop()] if len(found) == 1 else None
+
+def byte_order(layout):
+    """Return None for an invalid layout or an ambiguous or missing byte order."""
+    return layout_fields(layout or "")["littleEndian"]
 
 
 def same_target(texts, reports):
@@ -315,14 +316,7 @@ def target_fields(text, *, indicators=False):
         if len(embedded) > 1:
             raise Unknown("two different IR modules")
         text = next(iter(embedded), "")
-    # LLParser reads consecutive target and source_filename assignments.
-    # Comments and whitespace separate tokens, not declarations.
-    # LLLexer::SkipCComment consumes the character after each star, even another star.
-    gap = r'(?:[ \t\r\n\0]|;[^\r\n]*|/\*(?:[^*]|\*[^/])*+\*/)*+'
-    declaration = re.compile(rf'{gap}(?:target\b{gap}(triple|datalayout)|source_filename){gap}={gap}"([^"]*)"', re.S)
-    fields, pos = {}, 0
-    while m := declaration.match(text, pos):
-        if m[1]:
-            fields[m[1]] = unescape(m[2])
-        pos = m.end()
-    return dict(triple=fields.get("triple", ""), layout=fields.get("datalayout", ""))
+    try:
+        return native_run("ir-info", "header", text=text)
+    except ValueError as exc:
+        raise Unknown(str(exc)) from exc
