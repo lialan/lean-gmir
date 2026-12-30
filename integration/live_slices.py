@@ -2,7 +2,6 @@
 import json
 import re
 
-from ir import source_tokens
 from mir import REGISTER, TYPE, literal
 from slices import OUTPUT, USE, fresh_prefix, project
 from target import byte_order, modules
@@ -294,36 +293,9 @@ def riscv_insert(left, right, arch):
 
 def riscv_select(definition, lines):
     """Lower one IR select independently of the compiler's choice of operands."""
-    source = " ".join(word for word, _, _ in source_tokens(definition))
-    match = re.fullmatch(
-        r'define (< vscale x (\d+) x (i8|i16|i32|i64|half|float|double) >) @(?:[-\w.$]+|"[^"]+") '
-        rf"\( (< vscale x \2 x i1 >) ({REGISTER}) , \1 ({REGISTER}) , \1 ({REGISTER}) \) "
-        rf"\{{ (?:[\w.]+ : )?({REGISTER}) = select \4 \5 , \1 ({REGISTER}) , \1 ({REGISTER}) "
-        r"ret \1 \8 \}", source)
-    require(match and lines, "expected a single scalable vector select")
-    ty, n, element, mask, cond, lhs, rhs, result, yes, no = match.groups()
-    require(len({cond, lhs, rhs, result}) == 4 and {yes, no} <= {lhs, rhs}, "invalid select SSA")
-    ty, mask = (t.replace("< ", "<").replace(" >", ">") for t in (ty, mask))
-    bits = {"half": "i16", "float": "i32", "double": "i64"}.get(element, element)
-    ty = ty.replace(element, bits)
-    size = int(n) * int(bits[1:])
-    require(size in (8, 16, 32, 64, 128, 256, 512), "invalid register group")
-    group = max(1, size // 64)
-    suffix = f"m{group}" if group > 1 else ""
-    a, b = "$v8" + suffix, f"$v{8+group}" + suffix
-    reference = ["bb.0:", f"{cond}:_({mask}) = COPY $v0", f"{lhs}:_({ty}) = COPY {a}",
-                 f"{rhs}:_({ty}) = COPY {b}", f"{result}:_({ty}) = G_SELECT {cond}, {yes}, {no}",
-                 f"{a} = COPY {result}({ty})", f"PseudoRET implicit {a}"]
-    # Floating selects copy payload bits without floating-point arithmetic.
-    target = [re.sub(r" x f(16|32|64)>", r" x i\1>", line) for line in lines]
-    require(all(" = G_SELECT " in s or " = COPY " in s or
-                s.startswith(("bb.", "liveins:", "PseudoRET ")) for s in target),
-            "unexpected instruction in select lowering")
-    inputs, before, after, info = project(reference, target, True, original=False)
-    info.update(scope="IR select vs returned bits, assuming RISC-V vector argument registers",
-                arguments=["$v0", a, b])
-    info.pop("unchanged", None)
-    return inputs + before + "=>\n" + after, info
+    request = dict(definition=definition, lines=lines)
+    result = native_run("ir-info", "riscv-select", text=json.dumps(request))
+    return result["rewrite"], result["info"]
 
 
 def store_order(lines):

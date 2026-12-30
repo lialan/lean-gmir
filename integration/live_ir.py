@@ -13,7 +13,7 @@ from ir import header, source_tokens
 from live_slices import bf16_fma_signs, call_argument, contraction_signs, interleave, lane_arguments, riscv_select, riscv_splat
 from slices import OUTPUT, fresh_prefix
 from target import CLOSE, OPEN, name_of as decode_name
-from worker import require
+from worker import native_run, require
 
 
 def name_of(token):
@@ -473,8 +473,7 @@ def compare_function(definition, old, new, directory, target):
 
 
 def has_vector_select(definition):
-    words = [word for word, _, _ in source_tokens(definition)]
-    return any(words[i:i+4] == ["=", "select", "<", "vscale"] for i, word in enumerate(words) if word == "=")
+    return native_run("ir-info", "has-vector-select", text=definition)["found"]
 
 
 def isolated_freeze(definition, name, path, flags, binaries, run_id):

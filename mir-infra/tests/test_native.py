@@ -2218,6 +2218,36 @@ body: |
             with self.subTest(change=change):
                 self.assertIn("error", parse("reference", json.dumps(request | change)))
 
+    def test_riscv_select(self):
+        def parse(mode, text):
+            return json.loads(subprocess.check_output([BIN / "gmir-native", "ir-info", mode],
+                                                      input=text.encode(), timeout=10))
+
+        mask, ty = "<vscale x 4 x i1>", "<vscale x 4 x float>"
+        ir = (f'define {ty} @"mux"({mask} %m, {ty} %x, {ty} %y) {{\n'
+              f'%r = select /* operands */ {mask} %m, {ty} %y, {ty} %x\nret {ty} %r\n}}')
+        data = "<vscale x 4 x f32>"
+        lines = ["bb.1:", f"%1:_({mask}) = COPY $v0", f"%2:_({data}) = COPY $v8m2",
+                 f"%3:_({data}) = COPY $v10m2", f"%4:_({data}) = G_SELECT %1, %3, %2",
+                 f"$v8m2 = COPY %4({data})", "PseudoRET implicit $v8m2"]
+
+        def project(source, target=lines):
+            return parse("riscv-select", json.dumps(dict(definition=source, lines=target)))
+
+        self.assertTrue(parse("has-vector-select", ir)["found"])
+        self.assertFalse(parse("has-vector-select", '; %r = select <vscale x 4 x i1>')["found"])
+        pair = project(ir)
+        self.assertEqual(pair["info"]["arguments"], ["$v0", "$v8m2", "$v10m2"])
+        self.assertNotIn("unchanged", pair["info"])
+        self.assertNotIn("f32", pair["rewrite"])
+        self.assertEqual(pair["rewrite"].count("G_SELECT %in0, %in1, %in2"), 2)
+        for before, after in (("select ", "select nnan "), ("define ", "define fastcc "),
+                              (" %m,", " noundef %m,"), (" %r\n}", " %x\n}"),
+                              (" %y,", " poison,"), ("float", "bfloat")):
+            with self.subTest(after=after):
+                self.assertIn("error", project(ir.replace(before, after)))
+        self.assertIn("error", project(ir, [s.replace("G_SELECT", "G_ADD") for s in lines]))
+
     def test_text_mir(self):
         def parse(mode, text, triple="aarch64"):
             return json.loads(subprocess.check_output([BIN / "gmir-native", "mir-text", mode, triple],

@@ -6,7 +6,7 @@
 //
 //===----------------------------------------------------------------------===//
 
-#include "Driver.h"
+#include "TextMIR.h"
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/ADT/StringSet.h"
 #include "llvm/AsmParser/LLLexer.h"
@@ -16,6 +16,7 @@
 #include "llvm/IR/Instructions.h"
 #include "llvm/IR/Module.h"
 #include "llvm/IR/Verifier.h"
+#include "llvm/Support/MathExtras.h"
 #include "llvm/Support/MemoryBuffer.h"
 #include "llvm/Support/SourceMgr.h"
 #include "llvm/Support/YAMLParser.h"
@@ -618,15 +619,126 @@ static O referenceIR(const O &Request) {
   return O{{"reference", Rule.Reference}};
 }
 
+// Discover candidates even when a separate definition or an unresolved
+// attribute group prevents a complete module parse.
+static bool hasVectorSelect(LLLexer &Lex) {
+  constexpr lltok::Kind Pattern[] = {lltok::equal, lltok::kw_select,
+                                     lltok::less, lltok::kw_vscale};
+  unsigned Matched = 0;
+  for (;;) {
+    auto Kind = Lex.Lex();
+    if (Kind == lltok::Eof || Kind == lltok::Error)
+      return false;
+    Matched =
+        Kind == Pattern[Matched] ? Matched + 1 : unsigned(Kind == Pattern[0]);
+    if (Matched == std::size(Pattern))
+      return true;
+  }
+}
+
+// Derive the reference from the IR operands independently of the patched
+// machine instructions. A floating select only transports payload bits.
+static O riscvSelect(const O &Request) {
+  auto Source = Request.getString("definition");
+  const A *Lines = Request.getArray("lines");
+  if (!Source || !Lines || Lines->empty())
+    return O{{"error", "missing select input"}};
+  LLVMContext Context;
+  SMDiagnostic Error;
+  auto M = parseAssemblyString(*Source, Error, Context);
+  if (!M || M->size() != 1 || !M->global_empty() || verifyModule(*M))
+    return O{{"error", "invalid IR definition"}};
+  const Function &F = *M->begin();
+  auto *Vec = dyn_cast<ScalableVectorType>(F.getReturnType());
+  if (!Vec || F.size() != 1 || F.front().size() != 2 || F.arg_size() != 3 ||
+      F.isVarArg() || F.getCallingConv() != CallingConv::C ||
+      !F.getAttributes().isEmpty() || F.getArg(1)->getType() != Vec ||
+      F.getArg(2)->getType() != Vec ||
+      F.getArg(0)->getType() !=
+          VectorType::get(Type::getInt1Ty(Context), Vec->getElementCount()))
+    return O{{"error", "expected a single scalable vector select"}};
+  auto *Sel = dyn_cast<SelectInst>(&F.front().front());
+  auto *Ret = dyn_cast<ReturnInst>(&F.front().back());
+  auto IsData = [&](const Value *V) {
+    return V == F.getArg(1) || V == F.getArg(2);
+  };
+  if (!Sel || !Ret || Ret->getReturnValue() != Sel ||
+      Sel->getCondition() != F.getArg(0) || !IsData(Sel->getTrueValue()) ||
+      !IsData(Sel->getFalseValue()) || Sel->getFastMathFlagsOrNone().any() ||
+      Sel->hasMetadata() || Ret->hasMetadata())
+    return O{{"error", "invalid select SSA"}};
+
+  Type *Elt = Vec->getElementType();
+  if (!Elt->isIntegerTy() && !Elt->isHalfTy() && !Elt->isFloatTy() &&
+      !Elt->isDoubleTy())
+    return O{{"error", "unsupported vector element"}};
+  unsigned Bits = Elt->getPrimitiveSizeInBits().getFixedValue();
+  uint64_t Size = uint64_t(Vec->getMinNumElements()) * Bits;
+  if (Bits < 8 || Bits > 64 || Size > 512 || !isPowerOf2_64(Size))
+    return O{{"error", "invalid register group"}};
+  unsigned Group = std::max(1U, unsigned(Size / 64));
+  std::string Suffix = Group > 1 ? "m" + utostr(Group) : "";
+  std::string First = "$v8" + Suffix,
+              Second = "$v" + utostr(8 + Group) + Suffix;
+  std::string Prefix = "<vscale x " + utostr(Vec->getMinNumElements()) + " x ";
+  std::string Ty = Prefix + "i" + utostr(Bits) + ">";
+  std::string Mask = Prefix + "i1>";
+  auto Reg = [](const Value *Val) {
+    std::string Name;
+    raw_string_ostream OS(Name);
+    Val->printAsOperand(OS, false);
+    return Name;
+  };
+  std::string Cond = Reg(F.getArg(0)), Result = Reg(Sel);
+  A Reference{"bb.0:",
+              Cond + ":_(" + Mask + ") = COPY $v0",
+              Reg(F.getArg(1)) + ":_(" + Ty + ") = COPY " + First,
+              Reg(F.getArg(2)) + ":_(" + Ty + ") = COPY " + Second,
+              Result + ":_(" + Ty + ") = G_SELECT " + Cond + ", " +
+                  Reg(Sel->getTrueValue()) + ", " + Reg(Sel->getFalseValue()),
+              First + " = COPY " + Result + "(" + Ty + ")",
+              "PseudoRET implicit " + First};
+  A Target;
+  std::string FloatTy = Prefix + "f" + utostr(Bits) + ">";
+  for (const V &Item : *Lines) {
+    auto Line = Item.getAsString();
+    if (!Line || Line->contains('\n') ||
+        !(Line->contains(" = G_SELECT ") || Line->contains(" = COPY ") ||
+          Line->starts_with("bb.") || Line->starts_with("liveins:") ||
+          Line->starts_with("PseudoRET ")))
+      return O{{"error", "unexpected instruction in select lowering"}};
+    std::string Text = Line->str();
+    if (Bits != 8)
+      for (size_t I = Text.find(FloatTy); I != std::string::npos;
+           I = Text.find(FloatTy, I + Ty.size()))
+        Text.replace(I, FloatTy.size(), Ty);
+    Target.push_back(std::move(Text));
+  }
+  O Pair = projectSlices(O{{"base", std::move(Reference)},
+                           {"head", std::move(Target)},
+                           {"fixture", true},
+                           {"original", false}});
+  if (Pair.get("error"))
+    return Pair;
+  auto &Info = *Pair.getObject("info");
+  Info.erase("unchanged");
+  Info["scope"] =
+      "IR select vs returned bits, assuming RISC-V vector argument registers";
+  Info["arguments"] = A{"$v0", First, Second};
+  return O{{"rewrite",
+            str(Pair, "inputs") + str(Pair, "src") + "=>\n" + str(Pair, "dst")},
+           {"info", std::move(Info)}};
+}
+
 O irInfo(StringRef Mode, StringRef Text) {
   if (Mode == "layout")
     return layoutFields(Text);
-  if (Mode == "reference") {
+  if (Mode == "reference" || Mode == "riscv-select") {
     auto Request = json::parse(Text);
     if (!Request)
       return O{{"error", toString(Request.takeError())}};
     if (auto *Object = Request->getAsObject())
-      return referenceIR(*Object);
+      return Mode == "reference" ? referenceIR(*Object) : riscvSelect(*Object);
     return O{{"error", "invalid IR reference request"}};
   }
   LLVMContext Context;
@@ -634,6 +746,8 @@ O irInfo(StringRef Mode, StringRef Text) {
   SMDiagnostic Error;
   SM.AddNewSourceBuffer(MemoryBuffer::getMemBuffer(Text), SMLoc());
   LLLexer Lex(Text, SM, Error, Context);
+  if (Mode == "has-vector-select")
+    return O{{"found", hasVectorSelect(Lex)}};
   if (Mode == "header")
     return irTargetFields(Lex);
   if (Mode == "definitions")
