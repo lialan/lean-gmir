@@ -1,11 +1,28 @@
 """Check pointers in address spaces other than 0. The widths come from the data layout that LLVM has for the target."""
 import json
 from pathlib import Path
+import re
 import subprocess
 import sys
 
 gm = ".lake/build/bin/gmir"
 PAIR = "$vgpr2_vgpr3"
+ROOT = Path(__file__).resolve().parents[2]
+
+
+def check_lists():
+    """The driver and the Lean model must name the same address spaces. Lean decides, and the driver only gives the reason."""
+    lean = (ROOT / "GMIR/MemoryEffect.lean").read_text()
+    supported = lean.split("def MemoryEffect.supported ")[1].split("\n\n")[0]
+    model = re.search(r"\.space n => \[([\d, ]+)\]\.contains n", supported)[1]
+    header = (ROOT / "mir-infra/gmir/Binding.h").read_text()
+    driver = header.split("bool isMemorySpace(unsigned AS) {\n")[1].split("}")[0]
+    assert re.fullmatch(r"\s*return AS == \d+( \|\|\s+AS == \d+)*;\s*", driver), driver
+    assert re.findall(r"\d+", driver) == re.findall(r"\d+", model), (driver, model)
+    # The spaces that a flat pointer can reach and that have their own bytes in the model.
+    flat = re.search(r"a == 0 && \(([^()]+)\)", lean.split("theorem coherent_spaces ")[1])[1]
+    refused = re.search(r"for \(unsigned AS : \{([^}]+)\}\)\s+if \(Spaces\.count\(0\)", (ROOT / "mir-infra/gmir/Binding.cpp").read_text())[1]
+    assert re.findall(r"\d+", flat) == re.findall(r"\d+", refused), (flat, refused)
 
 
 def add(name, base, ty, w, value):
@@ -48,6 +65,20 @@ def equal(moved):
     return body
 
 
+def equal_lanes(moved):
+    """The same choice for each lane of <2 x p3>."""
+    def body(ty, w):
+        lines = [f"%u:_(<2 x {ty}>) = G_BUILD_VECTOR %x({ty}), %y", f"%v:_(<2 x {ty}>) = G_BUILD_VECTOR %y({ty}), %x"]
+        left, right = "uv"
+        if moved:
+            lines += [f"%k:_(s{w}) = G_CONSTANT i{w} 16", f"%o:_(<2 x s{w}>) = G_BUILD_VECTOR %k(s{w}), %k",
+                      f"%a:_(<2 x {ty}>) = G_PTR_ADD %u, %o(<2 x s{w}>)", f"%b:_(<2 x {ty}>) = G_PTR_ADD %v, %o(<2 x s{w}>)"]
+            left, right = "ab"
+        return [*lines, f"%c:_(<2 x s1>) = G_ICMP intpred(ne), %{left}(<2 x {ty}>), %{right}",
+                f"%s:_(<2 x {ty}>) = G_SELECT %c(<2 x s1>), %u, %v", f"%r:_({ty}), %t:_({ty}) = G_UNMERGE_VALUES %s(<2 x {ty}>)"]
+    return body
+
+
 def second(ty, w):
     return [f"%r:_({ty}) = COPY %y({ty})"]
 
@@ -75,6 +106,7 @@ GPU.update({
     "mask_p5": (5, 32, cleared, masked),
     "equal_p3": (3, 32, equal(True), equal(False)),
     "equal_p1": (1, 64, equal(False), second),
+    "equal_lanes_p3": (3, 32, equal_lanes(True), equal_lanes(False)),
     # The same offsets are zero only in an address space with 32-bit pointers.
     "wrap_p3": (3, 32, copy, twice(-2147483648, -2147483648)),
     "store_p5": (5, 32, store("offset"), store("integer")),
@@ -83,6 +115,7 @@ GPU.update({
 GPU_WRONG = {
     "wrap_p1": (1, 64, copy, twice(-2147483648, -2147483648)),
     "offset_p3": (3, 32, twice(4, 8), once(8)),
+    "equal_p3": (3, 32, equal(False), copy),
 }
 ARM = {
     "offsets_p270": (270, 32, twice(4, 8), once(12)),
@@ -116,6 +149,11 @@ RELOADS = {"reload_p5_store_p1": reloads(5, 1), "reload_p3_store_p5": reloads(3,
 RELOADS_WRONG = {"reload_p5_store_p5": reloads(5, 5)}
 # A flat pointer can name private and local memory.
 MIXED = {"reload_p5_store_p0": reloads(5, 0), "reload_p3_store_p0": reloads(3, 0)}
+
+
+def compare_spaces(ty, w):
+    """LLVM has no comparison between two address spaces."""
+    return ["%q:_(p5) = COPY $vgpr1", f"%c:_(s1) = G_ICMP intpred(eq), %x({ty}), %q", f"%r:_({ty}) = G_SELECT %c(s1), %x, %y"]
 
 
 def load(ty, w):
@@ -162,6 +200,8 @@ def diff(cases, out, code, gpu='"target-cpu"="gfx1100"'):
         paths[-1].write_text(text)
     proc = subprocess.run([gm, "diff", *paths, "--forward", "--strict-ci", "--output", out], capture_output=True, text=True)
     assert proc.returncode == code, (proc.returncode, proc.stdout, proc.stderr)
+    if code == 2:
+        return proc.stderr
     run, = json.loads(proc.stdout)["runs"]
     assert set(run["functions"]) == set(cases)
     return run["functions"]
@@ -179,11 +219,15 @@ def check_wrong(rows):
     assert new == (old + 2 ** 64 - 2 ** 32) % 2 ** 64, rows["wrap_p1"]["witness"]
     inputs, ((old, new),) = rows["offset_p3"]["witness"]
     assert old == (new + 4) % 2 ** 32, rows["offset_p3"]["witness"]
+    # The pointers are different, and the old side then selects %y.
+    (x, y), ((old, new),) = rows["equal_p3"]["witness"]
+    assert x != y and (old, new) == (y, x), rows["equal_p3"]["witness"]
 
 
 names = [Path(f"spaces-{part}") for part in ("gpu", "wrong", "arm", "reload", "reload-wrong")]
 WAVE32 = '"target-cpu"="gfx1250" "target-features"="+wavefrontsize32"'
 if sys.argv[1] == "prove":
+    check_lists()
     check_right(diff(GPU, names[0], 0))
     check_wrong(diff(GPU_WRONG, names[1], 4))
     check_right(diff(ARM, names[2], 0, gpu=None))
@@ -193,6 +237,7 @@ if sys.argv[1] == "prove":
     for name, row in diff(MIXED, Path("spaces-mixed"), 3, WAVE32).items():
         space = MIXED[name][0]
         assert (row["status"], row["reason"]) == ("UNSUPPORTED", f"address spaces 0 and {space} can name the same memory"), (name, row)
+    assert "Type mismatch in generic instruction" in diff({"compare": (3, 32, compare_spaces, copy)}, Path("spaces-compare"), 2)
     changed = lambda body: lambda ty, w: [*body(ty, w), "%n:_(s32) = G_CONSTANT i32 0"]
     cases = {name: (space, w, body, changed(body)) for name, (space, w, body, _) in OPEN.items()}
     # The new side stores to the same number in a different memory.
