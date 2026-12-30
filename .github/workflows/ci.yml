@@ -333,7 +333,8 @@ jobs:
 
   evidence:
     needs: [gate, test]
-    if: always()
+    # Without a test job there is no evidence to index. The job that stopped the tests has already failed the run.
+    if: ${{ !cancelled() && needs.test.result != 'skipped' }}
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
