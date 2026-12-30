@@ -14,10 +14,78 @@
 #include "llvm/IR/Constants.h"
 #include "llvm/IR/InstrTypes.h"
 #include "llvm/IR/Intrinsics.h"
+#include "llvm/IR/MemoryModelRelaxationAnnotations.h"
+#include "llvm/IR/Metadata.h"
 #include "llvm/Support/JSON.h"
 #include "llvm/Target/TargetMachine.h"
 #include <map>
 namespace {
+// The attributes that MachineInstr::print writes after the operands, without
+// the debug information. "other" has the kinds of which the content is not
+// recorded. The result is empty for an instruction without such attributes.
+llvm::json::Object extraInfo(const llvm::MachineInstr &I) {
+  using namespace llvm;
+  json::Object Extra;
+  json::Array Other;
+  if (const MDNode *MD = I.getMMRAMetadata()) {
+    std::vector<std::string> Tags;
+    bool Valid = true;
+    auto Add = [&](const Metadata *Tag) {
+      if (!Tag || !MMRAMetadata::isTagMD(Tag)) {
+        Valid = false;
+        return;
+      }
+      const auto *Pair = cast<MDTuple>(Tag);
+      Tags.push_back((cast<MDString>(Pair->getOperand(0))->getString() + ":" +
+                      cast<MDString>(Pair->getOperand(1))->getString())
+                         .str());
+      Valid &= all_of(Tags.back(), [](char C) { return isPrint(C); });
+    };
+    if (MMRAMetadata::isTagMD(MD))
+      Add(MD);
+    else
+      for (const MDOperand &Op : MD->operands())
+        Add(Op.get());
+    if (Valid) {
+      llvm::sort(Tags);
+      Extra["mmra"] = json::Array(Tags);
+    } else
+      Other.push_back("mmra");
+  }
+  if (I.getPreInstrSymbol())
+    Other.push_back("pre-instr-symbol");
+  if (I.getPostInstrSymbol())
+    Other.push_back("post-instr-symbol");
+  if (I.getHeapAllocMarker())
+    Other.push_back("heap-alloc-marker");
+  if (I.getPCSections())
+    Other.push_back("pcsections");
+  if (I.getCFIType())
+    Other.push_back("cfi-type");
+  if (I.getDeactivationSymbol())
+    Other.push_back("deactivation-symbol");
+  // The object of a memory operand has a number that is local to one snapshot.
+  // An effect without a model also needs its identity in the module.
+  if (isPreISelGenericOpcode(I.getOpcode()) && I.hasUnmodeledSideEffects()) {
+    json::Array Names;
+    for (const auto *M : I.memoperands()) {
+      if (M->getAAInfo() || M->getRanges())
+        Other.push_back("memory operand metadata");
+      const Value *Base = M->getValue();
+      if (M->getPseudoValue() || (Base && !Base->hasName()))
+        Other.push_back("memory operand without a name");
+      else if (Base)
+        Names.push_back((isa<GlobalValue>(Base) ? "global " : "local ") +
+                        toHex(Base->getName(), /*LowerCase=*/true));
+    }
+    if (!Names.empty())
+      Extra["memoryNames"] = std::move(Names);
+  }
+  if (!Other.empty())
+    Extra["other"] = std::move(Other);
+  return Extra;
+}
+
 llvm::json::Object machineFacts(const llvm::MachineFunction &MF) {
   using namespace llvm;
   const auto &MRI = MF.getRegInfo();
@@ -82,6 +150,8 @@ llvm::json::Object machineFacts(const llvm::MachineFunction &MF) {
       mi["bundleSucc"] = I.isBundledWithSucc();
       mi["descriptorFlags"] = std::to_string(I.getDesc().getFlags());
       mi["targetBits"] = std::to_string(I.getDesc().TSFlags);
+      if (auto Extra = extraInfo(I); !Extra.empty())
+        mi["extra"] = std::move(Extra);
       json::Array memory;
       for (const auto *M : I.memoperands()) {
         auto S = M->getSize();
@@ -285,7 +355,7 @@ llvm::json::Object machineFacts(const llvm::MachineFunction &MF) {
                      {"frameAddress", frame.isFrameAddressTaken()},
                      {"returnAddress", frame.isReturnAddressTaken()},
                      {"winCFI", MF.hasWinCFI()}};
-  return json::Object{{"format", "MachineSnapshot/v15"},
+  return json::Object{{"format", "MachineSnapshot/v16"},
                       {"callFrameSetup", TII.getCallFrameSetupOpcode()},
                       {"callFrameDestroy", TII.getCallFrameDestroyOpcode()},
                       {"amdgpu", mircapture::amdgpuFacts(MF)},

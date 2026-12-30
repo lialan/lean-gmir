@@ -415,7 +415,9 @@ For these operations:
   environment of LLVM. The result can be poison for each operand and each flag.
 - **One application does not become two.** LLVM permits a different NaN for each
   application, so a new duplicate is `UNKNOWN`.
-- **A changed flag is `UNKNOWN`**, also when the change removes the flag.
+- **A changed flag is `UNKNOWN`**, also when the change removes the flag. The
+  same is true for a changed `mmra` annotation, which selects the address spaces
+  that a fence orders.
 - **A verdict does not say that a fence or a barrier is sufficient.** It says that
   the change kept it. The model has one execution context.
 
@@ -423,11 +425,16 @@ The result is `UNSUPPORTED` with a reason if the function also has one of these:
 
 - more than one block
 - a load, a store or a call
-- a division that can trap, `G_FREEZE`, `G_IMPLICIT_DEF`, or an operation that
-  reads another lane
+- a division, also with a constant divisor
+- `G_FREEZE`, `G_IMPLICIT_DEF`, or an operation that reads another lane
 - floating-point arithmetic together with an operation that can change the
   floating-point mode. These are the `G_SET_*` and `G_RESET_*` opcodes,
   `G_WRITE_REGISTER` and `G_INTRINSIC_CONVERGENT_W_SIDE_EFFECTS`.
 - a write of the execution mask, or an intrinsic that is not a barrier
 - a physical register that an effect can read or change between its definition
   and its use
+- an instruction symbol, `pcsections`, a CFI type, or alias or range metadata on
+  one of these operations
+- a stack object, or a frame that has objects of variable size. LLVM normally
+  marks the frame of a function with `G_DYN_STACKALLOC` in this way, so such
+  a function from a complete pipeline does not reach this tier.

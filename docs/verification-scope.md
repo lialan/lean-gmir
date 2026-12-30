@@ -87,10 +87,12 @@ belongs to layer 3, and no value choice models it.
 
 ## Effects that have no model
 
-Volatile and atomic accesses, fences, barriers and other synchronization operations, unknown calls and unknown memory
-effects keep their conservative result. A function claim that depends on one of them gets
-no verdict, with the reason. Never remove the operation, never treat it as a pure
-calculation, and never move an access over it without a proof.
+Volatile and atomic accesses, unknown calls and unknown memory effects keep their conservative result: a function claim that
+depends on one of them gets no verdict, with the reason. A fence or a barrier has no synchronization semantics here: a
+function claim can prove only that both sides keep the same fences and barriers, with equal attributes and in the same order
+(see [the preservation tier](supported.md#operations-without-a-bit-exact-meaning)), and a function that also has a memory
+access or a call gets no verdict. Never remove the operation, never treat it as a pure calculation, and never move an access
+over it without a proof.
 
 Some older statements about one instruction or one slice, for example the
 [target tactics](reference.md), prove an exact event trace of a volatile

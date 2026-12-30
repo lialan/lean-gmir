@@ -3827,8 +3827,10 @@ V bindGMIR(const Pair &P, const O &Analysis, O &Location, StringRef Profile,
   auto Gap = [](const char *Result, StringRef Why) -> V {
     return O{{"kind", Result}, {"reason", Why.str()}};
   };
-  if (!Opaque->Unsupported.empty())
+  if (!Opaque->Unsupported.empty()) {
+    Location = std::move(First);
     return Gap("UNSUPPORTED", Opaque->Unsupported);
+  }
   Binding = bindPrograms(Opaque->Pairing, Analysis, Location, Profile,
                          ComposeRegions, /*SharePicks=*/false);
   auto Found = Kind(Binding);

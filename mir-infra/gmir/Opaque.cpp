@@ -171,6 +171,12 @@ struct Side {
       } else
         return fail(I, "unsupported operand kind");
     }
+    if (const auto *Extra = MI.getObject("extra")) {
+      if (const auto *Other = Extra->getArray("other"))
+        return fail(I,
+                    "unsupported attribute " + *Other->front().getAsString());
+      OS << " " << bytes(V(O(*Extra)));
+    }
     if (num(MI, "mmoCount"))
       OS << " memory " << bytes(V(A(array(MI, "memory"))));
     if (unsigned Flags = num(MI, "flags"))
@@ -406,7 +412,7 @@ std::optional<OpaquePair> bindOpaque(const Pair &P) {
   Graph Old(P.old), New(P.now);
   OpaquePair Result{P, {}, {}, {}};
   bool Pure = false, Events = false;
-  std::string Writer, User, Access;
+  std::string Writer, User, Access, Division;
   std::set<std::string> Names;
   for (const auto *G : {&Old, &New})
     for (auto [I, N] : llvm::enumerate(G->nodes)) {
@@ -417,6 +423,8 @@ std::optional<OpaquePair> bindOpaque(const Pair &P) {
       else if (flag(G->mi(I), "load") || flag(G->mi(I), "store") ||
                flag(G->mi(I), "call"))
         Access = N.op;
+      else if (isDivision(N.op) || isDivRem(N.op) || isFixedDivision(N.op))
+        Division = N.op;
       if (changesFPMode(N.op))
         Writer = N.op;
       if (usesFPMode(N.op))
@@ -438,14 +446,21 @@ std::optional<OpaquePair> bindOpaque(const Pair &P) {
   if (!Access.empty())
     return Refuse(*Names.begin() +
                   " together with a memory access or a call: " + Access);
+  if (!Division.empty())
+    return Refuse(*Names.begin() + " together with a division: " + Division);
   const auto &A0 = obj(P.old), &B0 = obj(P.now);
   const auto &F = object(A0, "facts"), &H = object(B0, "facts");
+  // An older snapshot does not record each attribute of an instruction.
+  if (snapshotVersion(F) < 16 || snapshotVersion(H) < 16)
+    return Refuse("snapshot without the attributes of " + *Names.begin());
   // The meaning can depend on the function attributes. Do not compare two
   // different contexts.
-  if (field(A0, "module") != field(B0, "module") ||
-      field(F, "amdgpu") != field(H, "amdgpu") ||
-      StringRef(str(A0, "module")).contains("strictfp"))
-    return Refuse("unsupported or different context of " + *Names.begin());
+  if (field(A0, "module") != field(B0, "module"))
+    return Refuse(*Names.begin() + " in two different modules");
+  if (field(F, "amdgpu") != field(H, "amdgpu"))
+    return Refuse(*Names.begin() + " with two different AMDGPU states");
+  if (StringRef(str(A0, "module")).contains("strictfp"))
+    return Refuse(*Names.begin() + " in a module that contains strictfp");
   if (array(F, "blocks").size() != 1 || array(H, "blocks").size() != 1)
     return Refuse(*Names.begin() + " in a function with more than one block");
   if (Old.nodes.size() > 256 || New.nodes.size() > 256)

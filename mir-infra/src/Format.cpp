@@ -243,7 +243,7 @@ unsigned snapshotVersion(const O &Facts) {
   unsigned Number;
   require(Version.consume_front("MachineSnapshot/v") &&
               !Version.starts_with("0") && !Version.getAsInteger(10, Number) &&
-              Number >= 1 && Number <= 15,
+              Number >= 1 && Number <= 16,
           "snapshot version");
   return Number;
 }

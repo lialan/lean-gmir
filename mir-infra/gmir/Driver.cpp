@@ -232,6 +232,15 @@ struct Session {
     }
     return *Entry;
   }
+  static std::string undischarged(const O &Binding) {
+    if (!Binding.get("opaque"))
+      return "kernel did not discharge the complete claim";
+    std::string Reason = "no proof, and no counterexample because the value of "
+                         "an operation is not known:";
+    for (const auto &Name : array(Binding, "opaque"))
+      Reason += (" " + *Name.getAsString()).str();
+    return Reason;
+  }
   // An unsuccessful search has no theorem to recheck. Keep its diagnostic
   // only for the same unresolved obligation. All other fields, including
   // the binding, are regenerated and compared with the complete report.
@@ -241,9 +250,12 @@ struct Session {
     require(Entry->getString(Key) == "UNKNOWN" && !Entry->get("claim"),
             "missing recorded claim");
     auto Reason = str(*Entry, "reason");
-    require(Reason == "verifier-timeout" ||
-                StringRef(Reason).starts_with(NoSolver) ||
-                Reason == "kernel did not discharge the complete claim",
+    // The path of a missing solver belongs to the machine of the first run.
+    StringRef Path = Reason;
+    bool Missing =
+        Path.consume_front(NoSolver) && !Path.empty() && !Path.contains('\n');
+    require(Reason == "verifier-timeout" || Missing ||
+                Reason == undischarged(Binding),
             "invalid unresolved proof diagnostic");
     return Reason;
   }
@@ -450,14 +462,7 @@ struct Session {
       }
       return Negative ? "REFUTED" : "PROVED";
     }
-    std::string Unproved = "kernel did not discharge the complete claim";
-    if (Opaque) {
-      Unproved = "no proof, and no counterexample because the value of an "
-                 "operation is not known:";
-      for (const auto &Name : array(binding, "opaque"))
-        Unproved += (" " + *Name.getAsString()).str();
-    }
-    auto Reason = searchReason(Failures, Unproved);
+    auto Reason = searchReason(Failures, undischarged(binding));
     Proof.Fields["attempts"] = std::move(Failures);
     Proof.Fields["code"] = recorded   ? "LEAN_REPLAY_REJECTED"
                            : TimedOut ? "LEAN_TIMEOUT"

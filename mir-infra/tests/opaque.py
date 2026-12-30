@@ -16,9 +16,12 @@ HEAD = '''--- |
 '''
 TAIL = '''  attributes #0 = { "target-cpu"="gfx1250" "target-features"="+wavefrontsize32" }
   !registers = !{!0, !1, !2}
+  !domains = !{!3, !4}
   !0 = !{!"m0"}
   !1 = !{!"vcc"}
   !2 = !{!"exec"}
+  !3 = !{!"amdgpu-synchronize-as", !"local"}
+  !4 = !{!"amdgpu-synchronize-as", !"global"}
 ...
 '''
 ENTRY = ["%x:_(f32) = COPY $vgpr0", "%y:_(f32) = COPY $vgpr1", "%n:_(i32) = COPY $vgpr2", "%p:_(p1) = COPY $vgpr4_vgpr5",
@@ -43,18 +46,18 @@ def module(cases, side, head=HEAD, tail=TAIL):
     attributes = " #0" if "#0" in tail else ""
     names = "".join(f"  define void @{name}(){attributes} {{\n    unreachable\n  }}\n" for name in cases)
     functions = "".join(f"---\nname: {name}\ntracksRegLiveness: true\nbody: |\n" +
-                        "".join(("  " if line == "bb.0:" else "    ") + line + "\n" for line in case[side]) + "...\n"
+                        "".join(("  " if line.startswith("bb.") else "    ") + line + "\n" for line in case[side]) + "...\n"
                         for name, case in cases.items())
     return head + names + tail + functions
 
 
-def compare(directory, cases, code, **frame):
+def compare(directory, cases, code, options=("--forward",), **frame):
     paths = []
     for side in range(2):
         path = Path(f"{directory}-{side}.mir")
         path.write_text(module(cases, side, **frame))
         paths.append(path)
-    result = subprocess.run([gm, "diff", *paths, "--forward", "--strict-ci", "--no-cache", "--output", directory],
+    result = subprocess.run([gm, "diff", *paths, *options, "--strict-ci", "--no-cache", "--output", directory],
                             capture_output=True, text=True)
     assert result.returncode == code, (result.returncode, result.stdout, result.stderr)
     run, = json.loads(result.stdout)["runs"]
@@ -65,6 +68,8 @@ def compare(directory, cases, code, **frame):
         assert row["status"] == status, (name, row)
         if status == "PROVED":
             assert row["theorem"] == "opaqueVerified" and row["scope"] == "Function" and row["opaque"], (name, row)
+            if not options:
+                assert row["reverse"]["status"] == "PROVED" and row["reverse"]["theorem"] == "opaqueVerified", (name, row)
         else:
             assert reason in row["reason"] and "witness" not in row and "claim" not in row, (name, row)
 
@@ -87,6 +92,7 @@ HALVES2 = "%u0:_(i32), %u1:_(i32) = G_UNMERGE_VALUES %u(i64)"
 # A function can observe four registers.
 T, LOW, LOW2 = [("t0", "i32"), ("t1", "i32")], ("t0", "i32"), ("u0", "i32")
 FENCE, WEAK = "G_FENCE 7, 1", "G_FENCE 4, 1"
+LOCAL, GLOBAL = "G_FENCE 7, 1, mmra !3", "G_FENCE 7, 1, mmra !4"
 PREFETCH = "G_PREFETCH %p(p1), 0, 3, 1 :: (load unknown-size, addrspace 1)"
 WRITE = "G_WRITE_REGISTER !0, %n(i32)"
 BARRIER = "G_INTRINSIC_CONVERGENT_W_SIDE_EFFECTS intrinsic(@llvm.amdgcn.s.barrier)"
@@ -120,6 +126,7 @@ EVENTS = {
     "steady": pair([CLOCK.replace("CYCLE", "STEADY"), HALVES], None, T),
     "clocks": pair([CLOCK, HALVES, CLOCK2, HALVES2], None, [LOW, LOW2]),
     "fence": pair([FENCE], None, []),
+    "fence_domain": pair([LOCAL], None, []),
     "prefetch": pair([PREFETCH], None, []),
     "read_register": pair(["%a:_(i32) = G_READ_REGISTER !0"], None, [("a", "i32")]),
     "write_register": pair([WRITE], None, []),
@@ -143,6 +150,8 @@ EVENTS = {
 VALUE = "value of an operation is not known: "
 ORDER = ": the order, the operands or the number of the ordered effects is different"
 OPEN = {
+    # The replay accepts a proof and an open result in one report.
+    "kept": pair([SIN], None, ["r"]),
     "removed": pair([SIN], [], (["r"], ["x"]), "UNKNOWN", VALUE + "G_FSIN"),
     "constant": pair([SIN], ["%r:_(f32) = G_FCONSTANT float 0.0"], ["r"], "UNKNOWN", VALUE + "G_FSIN"),
     "other_function": pair([SIN], ["%r:_(f32) = G_FCOS %x"], ["r"], "UNKNOWN", VALUE + "G_FCOS G_FSIN"),
@@ -158,6 +167,10 @@ OPEN = {
     "event_duplicated": pair([FENCE], [FENCE, FENCE], [], "UNKNOWN", "G_FENCE" + ORDER),
     "event_moved": pair([FENCE, CLOCK, HALVES], [CLOCK, HALVES, FENCE], T, "UNKNOWN", "G_FENCE" + ORDER),
     "event_attribute": pair([FENCE], [WEAK], [], "UNKNOWN", "G_FENCE" + ORDER),
+    "domain_added": pair([FENCE], [LOCAL], [], "UNKNOWN", "G_FENCE" + ORDER),
+    "domain_removed": pair([LOCAL], [FENCE], [], "UNKNOWN", "G_FENCE" + ORDER),
+    "domain_changed": pair([GLOBAL], [LOCAL], [], "UNKNOWN", "G_FENCE" + ORDER),
+    "prefetch_locality": pair([PREFETCH], [PREFETCH.replace("0, 3, 1", "0, 2, 1")], [], "UNKNOWN", "G_PREFETCH" + ORDER),
     "event_operand": pair([WRITE], ["G_WRITE_REGISTER !0, %c15(i32)"], [], "UNKNOWN", "G_WRITE_REGISTER" + ORDER),
     "event_register": pair([WRITE], ["G_WRITE_REGISTER !1, %n(i32)"], [], "UNKNOWN", "G_WRITE_REGISTER" + ORDER),
     "events_merged": pair([CLOCK, HALVES, CLOCK2, HALVES2], [CLOCK, HALVES], ([LOW, LOW2], [LOW, LOW]), "UNKNOWN",
@@ -165,6 +178,11 @@ OPEN = {
     "results_exchanged": pair([CLOCK, HALVES, CLOCK2, HALVES2], None, ([LOW, LOW2], [LOW2, LOW]), "UNKNOWN", VALUE + "G_READCYCLECOUNTER"),
     "event_wrong_neighbor": pair([FENCE], None, [], "UNKNOWN", VALUE + "G_FENCE", second=WRONG),
 }
+DIVIDE = "%q:_(i32) = G_UDIV %n, %c15"
+# The other suites have the control flow. Here the block of the operation is not the only one.
+SPLIT = [["bb.0:", "successors: %bb.1", "liveins: $vgpr2", "%n:_(i32) = COPY $vgpr2", "%c255:_(i32) = G_CONSTANT i32 255",
+          "%c15:_(i32) = G_CONSTANT i32 15", FENCE, "G_BR %bb.1", "bb.1:", *change, "$vgpr16 = COPY %k(i32)",
+          "S_ENDPGM 0, implicit $vgpr16"] for change in (OLD, NEW)]
 LATE = "%z:_(i32) = COPY $vgpr2"
 REFUSED = {
     "rounding_and_addition": pair([ROUND, "%a:_(f32) = G_FADD %x, %y"], ["%a:_(f32) = G_FADD %x, %y", ROUND], ["a"], "UNSUPPORTED",
@@ -175,6 +193,11 @@ REFUSED = {
     "function_and_store": pair([SIN, STORE], None, ["r"], "UNSUPPORTED", "G_FSIN together with a memory access"),
     "function_and_freeze": pair([SIN, "%a:_(i32) = G_FREEZE %n"], None, ["r", ("a", "i32")], "UNSUPPORTED",
                                 "a choice or a memory access together with an operation without a given meaning"),
+    "event_and_division": pair([FENCE, DIVIDE], None, [("q", "i32")], "UNSUPPORTED", "G_FENCE together with a division: G_UDIV"),
+    "function_and_division": pair([SIN, ADD, DIVIDE], None, ["a", ("q", "i32")], "UNSUPPORTED",
+                                  "G_FSIN together with a division: G_UDIV"),
+    "two_blocks": (*SPLIT, "UNSUPPORTED", "G_FENCE in a function with more than one block"),
+    "event_sections": pair([FENCE + ", pcsections !0"], None, [], "UNSUPPORTED", "unsupported attribute pcsections"),
     "read_after_event": pair([LATE, WRITE], [WRITE, LATE], [("z", "i32")], "UNSUPPORTED",
                              "an event can read or change the register VGPR2"),
     "execution_mask": pair(["G_WRITE_REGISTER !2, %n(i32)"], None, [], "UNSUPPORTED", "a write of the execution mask"),
@@ -197,7 +220,10 @@ SCALAR = {
 }
 LINUX = dict(head="--- |\n  target triple = \"aarch64-linux-gnu\"\n", tail="...\n")
 
-SETS = (("functions", FUNCTIONS, 0), ("events", EVENTS, 0), ("open", OPEN, 5), ("refused", REFUSED, 3), ("aarch64", SCALAR, 0, LINUX))
+BOTH = {name: {**FUNCTIONS, **EVENTS}[name] for name in ("fsin", "fence")}
+
+SETS = (("functions", FUNCTIONS, 0), ("events", EVENTS, 0), ("open", OPEN, 6), ("refused", REFUSED, 3), ("aarch64", SCALAR, 0, LINUX),
+        ("both", BOTH, 0, dict(options=())))
 if sys.argv[1] == "prove":
     for name, cases, code, *frame in SETS:
         compare(name, cases, code, **dict(*frame))
@@ -206,3 +232,12 @@ else:
         result = json.loads(subprocess.check_output([gm, "replay", "--strict", "--evidence", name]))
         assert result["status"] == "ACCEPTED", name
         assert result["summary"] == json.loads(Path(name, "report.json").read_bytes())["summary"]
+    # The replay computes the reason of an open result again. It does not accept the reason of another operation.
+    report = Path("open", "report.json")
+    recorded = report.read_text()
+    reason = "operation is not known: G_FSIN\""
+    assert reason in recorded
+    report.write_text(recorded.replace(reason, reason.replace("SIN", "COS")))
+    result = subprocess.run([gm, "replay", "--strict", "--evidence", "open"], capture_output=True, text=True)
+    report.write_text(recorded)
+    assert result.returncode == 2 and "invalid unresolved proof diagnostic" in result.stderr, result.stderr
