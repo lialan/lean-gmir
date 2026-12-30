@@ -8,6 +8,7 @@ import json
 import unittest
 
 import form_cases
+import native_report
 import region_memory
 import test_memory
 import test_memory_forms
@@ -32,6 +33,7 @@ class Layout(ModelPairs, unittest.TestCase):
         changed = self.changed_bytes("neighbour", run)
         self.assertTrue(changed and {a - inputs["$vgpr0_vgpr1"] for _, a in changed} <= {2, 3}, memory)
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_a_smaller_effect_is_rejected(self):
         """28A14: the range, the alignment and each lane of the vector store are a part of the evidence."""
         def gone(d, row):
@@ -58,6 +60,7 @@ class Layout(ModelPairs, unittest.TestCase):
             changed.__name__ = change.__name__
             self.rejected("merged", "graph.new.json", changed, "graph.")
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_a_swapped_lane_in_the_evidence_is_rejected(self):
         def swap(d):
             reads = next(x for x in d["instrs"] if region_memory.is_access(x))["reads"]

@@ -20,6 +20,7 @@ import tempfile
 import unittest
 from unittest import mock
 
+import native_report
 import region_fixtures as fx
 import families
 import legal_mir
@@ -273,6 +274,7 @@ class Production(test_vector.Production):
                 with self.subTest(name):
                     self.assertFalse(allowed(source, target, self.given(name, entry_types(source, target))))
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_the_facts_are_lanes_of_another_block(self):
         """27C17: the function theorem uses a fact of the old program about a register of one lane."""
         for name in ("fact_arm", "fact_phi"):

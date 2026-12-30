@@ -238,6 +238,7 @@ class Production(native_report.Gaps, unittest.TestCase):
         return [json.loads((self.evidence(name) / (part + ".json")).read_text())
                 for part in ("proof-plan", "composition", "instances")]
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_the_proof_plan_names_the_premises_of_the_theorem(self):
         """The root rests on the certificates that the composition uses, and never on a refuted statement."""
         planned = 0
@@ -265,6 +266,7 @@ class Production(native_report.Gaps, unittest.TestCase):
                         self.assertEqual(x["status"], "checked" if status[x["statementKey"]] == PROVED else "unresolved")
         self.assertGreater(planned, 20)
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_c16_the_refuted_region_is_no_premise(self):
         plan, composition, records = self.documents("c16_defined")
         self.assertIn(REFUTED, [x["status"] for x in records["instances"]])
@@ -305,6 +307,7 @@ class Production(native_report.Gaps, unittest.TestCase):
                 self.assertTrue(self.rows[name]["reason"])
 
 
+@native_report.retired(native_report.DOCUMENTS)
 @fx.real_library_check
 class Forgery(unittest.TestCase):
     """Changed evidence of one refutation and one composition. Each test makes its own pair, so they are independent."""

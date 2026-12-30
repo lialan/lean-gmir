@@ -251,10 +251,12 @@ class MemoryPairs(test_flags.Pairs):
         function = self.function(name)
         return function["inputs"], function.get("memory", dict(ranges=[], cells=[], probes=[]))
 
+    @native_report.retired(native_report.DOCUMENTS)
     def evidence(self, name):
         path, = self.root.glob(f"*/out/evidence/*-{name}")
         return path
 
+    @native_report.retired("the choices of the target in refutation.json")
     def choices(self, name, witness, kind):
         path = self.evidence(name)
         graphs = {side: loads((path / f"graph.{side}.json").read_bytes()) for side in ("old", "new")}
@@ -284,6 +286,7 @@ class MemoryPairs(test_flags.Pairs):
                     self.assertNotEqual(old, "undefined")
                     self.assertFalse(allowed(old, new), given)
 
+    @native_report.retired(native_report.DOCUMENTS)
     def rejected(self, name, file, change, reason=None):
         """Strict replay refuses the changed evidence, although each digest is correct again."""
         path = self.evidence(name)
@@ -311,6 +314,7 @@ class Observation(MemoryPairs, unittest.TestCase):
             self.unsupported(name, self.rows[name])
         self.unsupported("frame_uninitialized_twice", self.rows["frame_uninitialized_twice"])
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_one_execution_gives_the_register_and_the_byte(self):
         """28A12: in the counterexample, each of the two results alone is a possible result of the source."""
         source, target, _ = self.cases["choice_split"]
@@ -335,6 +339,7 @@ class Projection(MemoryPairs, unittest.TestCase):
     SHARDS = 6
     IDS = ("28A15.1", "28A15.2", "28A15.3", "28A15.4", "28A15.5")
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_the_programs_have_different_numbers_of_accesses(self):
         for name in ("forward", "load_twice", "dead_store", "load_unused"):
             counts = []
@@ -354,6 +359,7 @@ class OnlyMemory(MemoryPairs, unittest.TestCase):
     # Three of the nine functions have no evidence. Strict replay rejects an output that has no other function.
     SHARDS = 3
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_the_contract_observes_memory_and_no_register(self):
         for name in ("only_memory", "only_memory_deleted"):
             request = json.loads((self.evidence(name) / "contract.json").read_bytes())
@@ -399,6 +405,7 @@ class Effects(MemoryPairs, unittest.TestCase):
         for name in ("choice_undef_flag", "choice_undef_phi"):
             self.unsupported(name, self.rows[name])
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_a_certificate_is_used(self):
         for name in ("certified", "certified_constant"):
             doc = json.loads((self.evidence(name) / "memory.json").read_bytes())
@@ -439,6 +446,7 @@ class Forged(unittest.TestCase):
             (path / "proof-plan.json").write_bytes(canonical(plan) + b"\n")
         reseal(path)
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_changed_evidence_is_rejected(self):
         def one(case):
             k, (name, file, change, reason) = case

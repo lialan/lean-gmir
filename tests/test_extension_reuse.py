@@ -218,6 +218,7 @@ class Production(unittest.TestCase):
         for path in self.absent.values():
             self.assertFalse(Path(path).exists())
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_tampering(self):
         cases = read(fx.ROOT / "docs/phase211/cases.json")["cases"]
         mutations = {x["id"]: x["evidence"] for x in cases if x["id"].startswith("E-T")}
@@ -226,9 +227,11 @@ class Production(unittest.TestCase):
             self.assertEqual(set(statuses), set(CLAIMS.values()))
             self.reject(case)
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_omission(self):
         self.reject("E08")
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_generic_substitution(self):
         self.reject("E09")
 
@@ -281,6 +284,7 @@ class Production(unittest.TestCase):
                 row, = region_replay.strict(root / mode)["manifests"]
                 self.assertEqual(row["function"]["status"], "PROVED")
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_binding(self):
         """E07. Trace the generic statement through each independently bound application."""
         for name, status in CLAIMS.items():

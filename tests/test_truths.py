@@ -9,6 +9,7 @@ import unittest
 
 import legal_mir
 import legal_pairs
+import native_report
 import region_fixtures as fx
 import region_capture
 import region_program
@@ -240,6 +241,7 @@ class Production(legal_pairs.Verified, test_flags.Pairs, unittest.TestCase):
                 with self.subTest(name):
                     self.assertIs(allowed(run(source, given), run(target, given)), False, given)
 
+    @native_report.retired("the theorem names RefinesInRangeOn and RefutedInRangeOn")
     def test_the_claim_has_the_range(self):
         for name, want in (("select_masked", "GMIR.Program.RefinesInRangeOn "), ("select_free_wrong", "GMIR.Program.RefutedInRangeOn "),
                            ("branch_loop", "GMIR.Program.RefinesInRangeOn "), ("uaddo", "GMIR.Program.RefinesOn ")):
@@ -250,6 +252,7 @@ class Production(legal_pairs.Verified, test_flags.Pairs, unittest.TestCase):
                 with self.subTest(name):
                     self.assertIn("unspecified-result", json.dumps(self.rows[name]))
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_evidence_without_the_range_is_rejected(self):
         """`G_TRUNC` has the same value as `TRUTH` and no range. A graph with it is no graph of the captured MIR."""
         for name in ("select_masked", "branch_loop"):

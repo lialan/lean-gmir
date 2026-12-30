@@ -115,6 +115,7 @@ class Production(VGPRPairs, unittest.TestCase):
         self.assertNotEqual(x, 0)
         self.assertNotEqual(32 - x.bit_length(), (x & -x).bit_length() - 1)
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_one_pick_per_scan(self):
         for count in ("G_CTLZ", "G_CTTZ"):
             for prefix in ("pick_", "wrong_"):
@@ -153,6 +154,7 @@ class Production(VGPRPairs, unittest.TestCase):
                  and i[2][0] == "op" and i[2][1] in ("G_CTLZ", "G_CTTZ", "G_ICMP:eq")]
         self.assertEqual(reads, [dead, dead, a, a, b, b] + [freeze[2]] * 4)
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_replay_rebuilds_scan(self):
         for name in ("blocks", "swap"):
             with self.subTest(name=name), tempfile.TemporaryDirectory() as tmp:

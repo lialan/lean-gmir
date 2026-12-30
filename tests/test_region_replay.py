@@ -11,6 +11,7 @@ import tempfile
 import unittest
 from unittest import mock
 
+import native_report
 import region_fixtures as fx
 import dependencies
 import proof
@@ -227,6 +228,7 @@ class Replay(unittest.TestCase):
         self.assertIn("graphs", answer["rechecked"])
         self.assertFalse(answer["searchDepsChanged"])
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_replay_never_searches(self):
         # A fresh process may not load any of the search modules.
         code = ("import sys; sys.path[:0]=sys.argv[2:]; import region_replay; region_replay.core.prepare("
@@ -237,6 +239,7 @@ class Replay(unittest.TestCase):
                               str(fx.ROOT / "region-core/python")], capture_output=True, text=True)
         self.assertEqual((run.returncode, run.stdout.strip()), (0, "[]"), run.stderr)
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_cli_names_the_field(self):
         path = self.copy("chain-n10")
         edit(path, "contract.json", lambda d: d.update(conclusion="total_on_admissible_inputs", admissible={"and": []}))
@@ -254,6 +257,7 @@ class Replay(unittest.TestCase):
             reseal(path)
             self.rejected(path, field)
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_instance_bindings(self):
         def rebind(doc):
             doc["instances"][0]["inputs"][0]["old"] = doc["instances"][0]["inputs"][0]["old"].replace("$vgpr0", "$vgpr1") \
@@ -280,6 +284,7 @@ class Replay(unittest.TestCase):
         self.fault("two", "instances.json", lambda d: d["instances"][0].update(status="PROVED", regionId="0" * 16), "instances[]")
         self.fault("two", "instances.json", lambda d: d.update(instances=[]), "instances[] coverage")
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_identity(self):
         path = self.copy("chain-n10")
         reseal(path, identity=dict(head="2" * 40))
@@ -342,6 +347,7 @@ class Replay(unittest.TestCase):
                 else:
                     self.assertEqual(region_replay.strict(root)["status"], "ACCEPTED")
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_snapshots(self):
         path = self.copy("chain-n10")
         capture = loads((path / "capture.json").read_bytes())
@@ -368,6 +374,7 @@ class Replay(unittest.TestCase):
             reseal(path)
             self.rejected(path, "capture.pairCheck" if log else "graph.new.json")
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_contract_and_coverage(self):
         # Neither conclusion lets the certificate remove the physical input premises.
         self.fault("chain-n10", "contract.json", lambda d: d.update(conclusion="total_on_admissible_inputs", admissible={"and": []}),
@@ -381,6 +388,7 @@ class Replay(unittest.TestCase):
         self.fault("count-mask", "coverage.json", lambda d: d.update(status="complete"), "coverage.status")
         self.fault("count-mask", "coverage.json", lambda d: d.update(gaps=[]), "coverage")
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_complete_reseal(self):
         """An attacker who derives every file again still cannot widen a claim."""
         path = self.copy("chain-n10")
@@ -395,6 +403,7 @@ class Replay(unittest.TestCase):
         rebuild(path, profile="gmir-pure-int-v1")
         self.rejected(path, "contract.semanticProfile")
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_progress_commitment(self):
         """S11: an arc says how many steps each side takes. A forger may not let one side stand still."""
         for side in ("oldRoute", "newRoute"):
@@ -430,6 +439,7 @@ class Replay(unittest.TestCase):
         rebuild(path)
         self.rejected(path, "instances[].certificate")
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_run_index(self):
         path = self.copy("count-mask").parents[1]
         edit(path, "run.json", lambda d: d["manifests"][0].update(sha256="0" * 64))
@@ -438,6 +448,7 @@ class Replay(unittest.TestCase):
         edit(path, "run.json", lambda d: d["manifests"][0].update(status="REGIONS_PROVED"))
         self.rejected(path, "run.json manifests[0].status")
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_loop_records(self):
         def drop(doc):
             for r in doc["regions"]:
@@ -447,6 +458,7 @@ class Replay(unittest.TestCase):
         self.fault("count-mask", "relations.json", lambda d: d["obligations"].pop(), "relations.obligations")
         self.fault("count-mask", "relations.json", lambda d: d["obligations"][0].update(status="unresolved"), "relations.obligations")
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_every_bound_file(self):
         """Change one leaf of each file in turn."""
         def touch(doc):
@@ -476,11 +488,13 @@ class Replay(unittest.TestCase):
         edit(path, "alignment.json", lambda d: d.update(truncated=True))
         self.rejected(path, "manifest.alignmentHash")
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_checker_change_rejects(self):
         path = self.copy("two")
         reseal(path, checker="0" * 64)
         self.rejected(path, "checkerDeps")
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_certificates(self):
         path = self.copy("chain-n10")
         x = loads((path / "instances.json").read_bytes())["instances"][0]

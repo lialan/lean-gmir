@@ -184,6 +184,7 @@ class Composition(unittest.TestCase):
         self.reject_control_proposal(b"link verified (by decide +kernel)\nend B1",
                                      b"link B0.verified (by decide +kernel)\nend B1", b"B0.rewrite.Valid")
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_replay_rejects_a_forged_function_proof(self):
         path = self.copy("count-mask")
         edit(path, "composition.json", lambda d: d["gamma"].__setitem__(1, d["gamma"][0]))
@@ -203,6 +204,7 @@ class Composition(unittest.TestCase):
                 reseal(path)
                 self.rejected(path, "function." + field)
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_trust_note_and_files_go_together(self):
         path = self.copy("chain-n10")
         old = loads((path / "manifest.json").read_bytes())

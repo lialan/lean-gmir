@@ -679,6 +679,7 @@ class Production(test_vector.Production):
     CASES = vector_ops_cases
     SHARDS = 8
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_context_precedes_joint_return(self):
         for name in ("c13_mask_lane_0", "c13_mask_lane_0_back"):
             with self.subTest(name):
@@ -747,6 +748,7 @@ class Production(test_vector.Production):
     test_an_order_is_checked = None
     test_equal_outputs_are_checked = None
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_a_changed_lane_is_rejected(self):
         """A graph in which one lane reads another lane, with correct digests, is not a graph of the captured MIR."""
         path = self.evidence("c10_add_wrong_lane")

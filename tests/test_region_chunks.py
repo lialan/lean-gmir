@@ -133,6 +133,7 @@ class Chunks(ChunkRun):
         super().setUpClass()
         cls.pair = [diamonds(4, new) for new in (False, True)]
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_a_second_run_rebuilds_only_the_top(self):
         cache = self.cache()
         first, path = self.diff(self.pair, cache)
@@ -151,6 +152,7 @@ class Chunks(ChunkRun):
         for p in (path, again):
             self.assertEqual(loads((p / "function.json").read_bytes()), loads((default / "function.json").read_bytes()))
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_unchanged_module_texts_are_reused(self):
         cache = self.cache()
         _, path = self.diff(self.pair, cache)
@@ -168,6 +170,7 @@ class Chunks(ChunkRun):
         self.assertNotIn("FnBase", reasons)
         self.assertFalse([n for n in reasons if n.startswith("FnCase_")])
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_one_changed_region_of_32_rebuilds_its_modules(self):
         cache = self.cache()
         pair = [diamonds(32, new) for new in (False, True)]
@@ -185,6 +188,7 @@ class Chunks(ChunkRun):
         self.assertEqual(sum(n.startswith("FnChunk_") for n in reasons), 1)
         self.assertGreaterEqual(transport["reused"], len(before) - 3)
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_a_tampered_or_wrong_cache_never_proves(self):
         cache = self.cache()
         _, path = self.diff(self.pair, cache)

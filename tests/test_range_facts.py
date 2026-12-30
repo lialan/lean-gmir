@@ -299,6 +299,7 @@ class Production(legal_pairs.Verified, test_flags.Pairs, unittest.TestCase):
                 else:
                     self.assertLessEqual(int(bound), 128)
 
+    @native_report.retired("the theorem names RefinesInRangeOn and RefutedInRangeOn")
     def test_the_claims_name_the_range(self):
         for name, kind in (("field_register_255", "GMIR.Program.RefutedInRange"), ("field_constant_128", "GMIR.Program.Refines"),
                            ("field_register_128", "GMIR.Program.RefinesInRange"),
@@ -431,6 +432,7 @@ class Orders(Combined, unittest.TestCase):
     def test_the_verdicts(self):
         self.check()
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_a_claim_with_a_range_can_use_another_order(self):
         for name, theorem, scheduled in (("constant", "GMIR.Program.RefinesOn ", True), ("register", "GMIR.Program.RefinesInRangeOn ", True),
                                          ("product", "ChoiceProgram.RefinesInRangeOn ", False)):

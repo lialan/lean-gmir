@@ -10,6 +10,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
+import native_report
 import region_fixtures as fx
 import float_arith
 import float_arith_cases
@@ -366,6 +367,7 @@ class Production(Verdicts, unittest.TestCase):
         self.decided(PROVED, "sum_operands", "sum_merge", "root_merge", "chain", "dead_removed_arith", "dead_added_arith", "compare_of_sum")
         self.decided(REFUTED, "sum_changed", "sum_is_difference", "sum_split", "root_split", "chain_wrong", "other_format_arith")
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_the_rules(self):
         """Each rule has a production case with arithmetic."""
         for name, rules in dict(sum_operands={"site"}, sum_merge={"site", "twin"}, div_third={"fold"}, sqrt_two={"constant"},
@@ -432,6 +434,7 @@ class Forgery(Forged, unittest.TestCase):
     """Strict replay rejects the evidence after each change, also with new digests. Lean itself rejects the changes in `lean`."""
     cases = CASES
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_forged_fold(self):
         def other_result(doc):
             self.step(doc, "fold")["result"] ^= 1
@@ -451,6 +454,7 @@ class Forgery(Forged, unittest.TestCase):
         self.forged("div_third", "composition.json", other_result, other_operand, exchanged, as_constant,
                     lean=(other_result, other_operand, exchanged))
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_forged_nan(self):
         def other_payload(doc):
             self.step(doc, "fold")["result"] ^= 1
@@ -464,6 +468,7 @@ class Forgery(Forged, unittest.TestCase):
         changes = other_payload, extra_payload, number
         self.forged("mul_invalid_preferred", "composition.json", *changes, lean=changes)
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_forged_neutral_operand(self):
         def plus_zero(doc):
             self.step(doc, "keep")["value"] = 0
@@ -482,6 +487,7 @@ class Forgery(Forged, unittest.TestCase):
         changes = plus_zero, other_mate, other_side, as_dead
         self.forged("add_minus_zero_f32", "composition.json", *changes, lean=changes)
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_forged_refutation(self):
         def other_input(doc):
             """1.0 + 0 is 1.0, so this is no counterexample."""

@@ -1752,6 +1752,7 @@ class Batch(unittest.TestCase):
         self.assertEqual(len(self.rows["changed_70"]["regions"]), 1)
         self.assertEqual(self.region("changed_48")["status"], "REGION_PROVED")
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_variants(self):
         # E04, E05 and E18
         self.expect("two_consumers_wrong", "REFUTED", 1, "REGION_REFUTED")
@@ -1776,6 +1777,7 @@ class Batch(unittest.TestCase):
         self.expect("and_zero_exchanged", "REFUTED", 1, "REGION_REFUTED")
         self.assertEqual(self.rows["and_zero_exchanged"]["function"]["inputs"]["$vgpr0"], 0x7fffffff)
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_masked_suffix(self):
         self.expect("suffix_mask", "PROVED", 1)
         path, = self.out.glob("evidence/*-suffix_mask/attempts.jsonl")

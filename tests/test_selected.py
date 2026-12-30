@@ -177,6 +177,7 @@ class Production(unittest.TestCase):
                 reject(changed.replace(", " + prop, ",  " + prop), "pass")
                 reject(changed.replace(", " + prop, "\x0b, " + prop), "pass")
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_false_verification_flags(self):
         for key in ("failsVerification", "noVRegs"):
             with self.subTest(key=key):
@@ -184,6 +185,7 @@ class Production(unittest.TestCase):
                 self.assertEqual(count, 1)
                 self.compare(key, self.generic, after, "gmir-to-machine", "PROVED")
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_inactive(self):
         after = self.selected.replace(RETURN, "$vgpr2 = V_WRITELANE_B32 0, 7, $vgpr2\n    " + RETURN)
         _, row = self.compare("inactive", self.generic, after, "gmir-to-machine", "REFUTED")
@@ -194,6 +196,7 @@ class Production(unittest.TestCase):
         self.assertEqual(row["entry"]["inputs"][-1]["origin"], "incomingFrame")
         self.assertIn("incoming frame", row["assumptions"][1])
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_lowering(self):
         path, row = self.compare("lower", self.generic, self.selected, "gmir-to-machine", "PROVED")
         self.assertEqual(row["semanticProfile"], "gmir-to-machine-v1")
@@ -214,6 +217,7 @@ class Production(unittest.TestCase):
         with self.assertRaisesRegex(proof.Rejected, "ComparisonContract/v2.*regenerate.*original MIR"):
             region_replay.strict(path)
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_commutation_and_flags(self):
         swapped = self.selected.replace("V_ADD_U32_e64 %0, %1,", "V_ADD_U32_e64 %1, %0,")
         self.compare("swap", self.selected, swapped, "machine", "PROVED")
@@ -225,6 +229,7 @@ class Production(unittest.TestCase):
         wrong = self.selected.replace("V_ADD_U32_e64 %0, %1,", "V_ADD_U32_e64 %0, %0,")
         self.compare("open", before, wrong, "auto", "UNKNOWN")
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_retained_flags(self):
         for flags in ("nsw", "nuw", "nuw nsw"):
             ir = self.root / "flags.ll"
@@ -242,6 +247,7 @@ class Production(unittest.TestCase):
             with self.assertRaises((ValueError, proof.Rejected)):
                 region_replay.strict(path)
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_operand(self):
         after = self.selected.replace("V_ADD_U32_e64 %0, %1,", "V_ADD_U32_e64 %0, %0,")
         path, row = self.compare("operand", self.generic, after, "gmir-to-machine", "REFUTED")
@@ -253,11 +259,13 @@ class Production(unittest.TestCase):
         with self.assertRaisesRegex(proof.Rejected, "Lean rejected selected block"):
             region_replay.strict(path)
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_clobber(self):
         after = self.selected.replace(RETURN, "S_CMP_EQ_U32 0, 0, implicit-def $scc\n    " + RETURN)
         _, row = self.compare("scc", self.generic, after, "gmir-to-machine", "REFUTED")
         self.assertEqual(row["function"]["inputs"]["$scc"], 0)
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_rename_and_wrong_output(self):
         head, body = self.selected.split("body:")
         # Exchange the entry temporary and the sum, both of class vgpr_32.
@@ -272,6 +280,7 @@ class Production(unittest.TestCase):
         self.assertIn("¬ GMIR.Machine.Selected.Preserved", bad["function"]["theorem"])
         self.assertEqual(bad["function"]["inputs"]["register"], 2)
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_unsupported(self):
         sub = self.selected.replace("V_ADD_U32_e64", "V_SUB_U32_e64")
         row = self.compare("sub", self.generic, sub, "auto", "UNSUPPORTED")
@@ -300,6 +309,7 @@ class Production(unittest.TestCase):
             with self.subTest(change=new), self.assertRaisesRegex(ValueError, reason):
                 _selected.project(self.selected.replace(old, new), "sum", "new", None)
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_resealed_gmir(self):
         original = fx.FROZEN / "chain-n10"
         pair = [original / f"{side}.mir" for side in ("before", "after")]
@@ -322,6 +332,7 @@ class Production(unittest.TestCase):
         with self.assertRaisesRegex(proof.Rejected, "different selected certificate"):
             region_replay.strict(path)
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_machine_profiles(self):
         import shutil
 
@@ -347,6 +358,7 @@ class Production(unittest.TestCase):
                 with self.assertRaises((ValueError, proof.Rejected)):
                     region_replay.strict(path)
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_resealed_domain(self):
         path, _ = self.compare("lower", self.generic, self.selected, "gmir-to-machine", "PROVED")
         edit(path, "contract.json", lambda d: d["admissible"]["and"].clear())

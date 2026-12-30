@@ -10,6 +10,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
+import native_report
 import region_fixtures as fx
 import float_minmax_cases
 import float_model
@@ -237,6 +238,7 @@ class Production(Verdicts, unittest.TestCase):
             self.decided(want, *names)
         self.refused(*(n for n, c in CASES.items() if c[3] not in (PROVED, REFUTED)))
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_the_rules(self):
         for name, rules in dict(fminimum_mode_two={"foldWide"}, fminimum_mode_same={"site"}, fminnum_mode_relaxed_flush={"relax"},
                                 clamp_mode_relaxed={"relax"}, fmad_lack_same={"site"}).items():
@@ -250,6 +252,7 @@ class Forgery(Forged, unittest.TestCase):
     cases = CASES
     texts = staticmethod(texts)
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_forged_flush(self):
         """No choice number proves the result of one reading only."""
         bits = FORMATS["f32"].coins
@@ -261,6 +264,7 @@ class Forgery(Forged, unittest.TestCase):
             self.step(doc, "foldWide")["choice"] = 2 << bits
         self.forged("fminimum_mode_output_kept", "composition.json", flushed, only_the_choice, lean=(flushed, only_the_choice))
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_forged_relaxation(self):
         def as_site(doc):
             step = self.step(doc, "relax")
@@ -268,6 +272,7 @@ class Forgery(Forged, unittest.TestCase):
             del step["rule"]
         self.forged("fminnum_mode_relaxed_flush", "composition.json", as_site)
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_forged_refutation(self):
         """The number 2 in place of the counterexample: the minimum of 2 and 2 is the maximum."""
         def other_input(doc):

@@ -8,6 +8,7 @@ import json
 import re
 import unittest
 
+import native_report
 import region_fixtures as fx
 import field_cases
 import flag_cases
@@ -280,6 +281,7 @@ class Production(legal_pairs.Verified, test_flags.Pairs, unittest.TestCase):
                                          given)
                     self.assertLessEqual(states, {INSIDE}, given)
 
+    @native_report.retired("the theorem names RefinesInRangeOn and RefutedInRangeOn")
     def test_the_theorem_has_the_range(self):
         """A claim about a field from registers is the claim with the range. Without a range proof, the reason says so."""
         for name in ("ubfx_dynamic_both", "sbfx_dynamic_guard", "real_ubfx_s64"):
@@ -290,6 +292,7 @@ class Production(legal_pairs.Verified, test_flags.Pairs, unittest.TestCase):
                      "real_sbfx_s64_unbounded"):
             self.assertIn("unspecified-result: no proof that each operand of G_", json.dumps(self.rows[name]), name)
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_evidence_with_another_offset_is_rejected(self):
         """A graph with another offset, with correct digests, is not a graph of the captured MIR."""
         for name, side in (("insert_lowered_wrong_offset", "old"), ("extract_high_off_by_one", "old")):
@@ -310,6 +313,7 @@ class Production(legal_pairs.Verified, test_flags.Pairs, unittest.TestCase):
                 for p, data in before.items():
                     p.write_bytes(data)
 
+    @native_report.retired("the region certificates with the premise `partial results`")
     def test_a_statement_that_needs_the_range_is_no_verdict_alone(self):
         """The certificate of a region with a field from registers is correct, but only a function claim shows the range."""
         path, = self.root.glob("*/out/evidence/*-ubfx_dynamic_both")
@@ -342,6 +346,7 @@ class Production(legal_pairs.Verified, test_flags.Pairs, unittest.TestCase):
             self.assertEqual((row["status"], row["function"]["inputs"].keys()), ("REFUTED", {"$vgpr0", "$vgpr1"}), name)
             self.assertEqual(row["function"]["inputs"]["$vgpr0"], 0x7fffffff, name)
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_the_operation_is_in_the_theorem(self):
         for name, want in dict(real_insert_s64_s32_16=".insert 16", extract_i96=".extract 32").items():
             path, = self.root.glob(f"*/out/evidence/*-{name}")

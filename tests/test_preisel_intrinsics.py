@@ -8,6 +8,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+import native_report
 import region_fixtures as fx
 from families import _amdgpu_intrinsics as intrinsics
 from mir import Unsupported
@@ -213,6 +214,7 @@ class Production(unittest.TestCase):
                 verify(fx.LLC, TARGET, side.encode())
             self.assertIn("ABI workitem preload", case_of(pair, "f").reason)
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_binding(self):
         original = intrinsics.application
 

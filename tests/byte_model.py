@@ -9,6 +9,7 @@ import re
 import sys
 from unittest.mock import patch
 
+import native_report
 import region_fixtures  # noqa: F401 (sets the module path)
 import test_memory
 import test_stores
@@ -185,6 +186,7 @@ class ModelPairs(test_stores.StorePairs):
             with patch.object(test_stores, "run", run), patch.object(sys.modules[__name__], "EQUAL", [equal]):
                 super().test_the_verdicts_agree_with_langref()
 
+    @native_report.retired(native_report.DOCUMENTS)
     def steps(self, name, rule):
         doc = json.loads((self.evidence(name) / "memory.json").read_bytes())
         return [s for b in doc["blocks"] for s in b["steps"] if s["rule"] == rule]

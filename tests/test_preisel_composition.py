@@ -226,6 +226,7 @@ class Production(unittest.TestCase):
         with self.assertRaisesRegex((RegionError, proof.Rejected), reason):
             region_replay.strict(path)
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_predecessors_and_reachability(self):
         self.assertGreaterEqual(len(self.report["functions"]["chain"]["regions"]), 2)
         # The only differing bit of the first result is masked away in bb.1.
@@ -243,6 +244,7 @@ class Production(unittest.TestCase):
         self.reject("arm_reachable", "refutation.json", lambda d: d["inputs"].update({"$vgpr0": 0}),
                     "refutation|Lean rejected")
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_edge_proofs(self):
         for name, block in (("conditional", 0), ("mixed", 0), ("rotate", 1)):
             doc = read(evidence(self.out, name), "memory.json")

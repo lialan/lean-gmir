@@ -10,6 +10,7 @@ import re
 import tempfile
 import unittest
 
+import native_report
 import region_fixtures as fx
 import float_cases
 import float_env
@@ -327,6 +328,7 @@ class Production(Verdicts, unittest.TestCase):
         if "reverse_in_branch" not in self.gaps:
             self.assertEqual(set(self.rows["reverse_in_branch"]["function"]["inputs"]), {"$vgpr0", "$vgpr1"})
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_the_rules(self):
         """Each rule for a conversion has a production case. The other rules are in test_region_arith and test_region_fused."""
         for name, rules in dict(trip_f16={"extend", "truncate"}, merge={"site", "twin"}, one_f16={"constant"},
@@ -336,6 +338,7 @@ class Production(Verdicts, unittest.TestCase):
         self.assertEqual(set().union(*(self.steps(n) for n in ("trip_f16", "merge", "one_f16", "dead_removed", "dead_added"))) & set(
             region_float.RULES), {"extend", "truncate", "twin", "constant", "old", "new"})
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_the_root_rests_on_no_region(self):
         """The theorem of a fold uses no region certificate, and the proof plan says so."""
         plan, records = (json.loads((self.evidence("trip_f16") / (n + ".json")).read_text()) for n in ("proof-plan", "instances"))
@@ -374,6 +377,7 @@ class Forgery(Forged, unittest.TestCase):
 
     cases = CASES
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_forged_fold(self):
         def other_operand(doc):
             self.step(doc, "truncate")["operand"] += 1
@@ -401,6 +405,7 @@ class Forgery(Forged, unittest.TestCase):
         self.forged("trip_f16", "composition.json", other_operand, other_mate, as_dead, no_fact, wrong_side, unknown_rule,
                     as_integer, lean=(other_operand, other_mate, as_dead, no_fact))
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_forged_constant(self):
         def other_result(doc):
             self.step(doc, "constant")["result"] ^= 1
@@ -414,6 +419,7 @@ class Forgery(Forged, unittest.TestCase):
         self.forged("nan_constant_quieted", "composition.json", other_result, extra_payload, other_value,
                     lean=(other_result, extra_payload, other_value))
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_forged_refutation(self):
         def no_fuel(doc):
             doc["ends"]["old"]["fuel"] = 0

@@ -501,6 +501,7 @@ class Production(legal_pairs.Verified, Pairs, unittest.TestCase):
                     else:
                         self.assertTrue(wraps[name.split("_")[1]])
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_the_flag_is_in_the_theorem(self):
         """The Lean text of each function theorem has the condition of each flag."""
         for name, want in dict(add_both_drop=2, mul_nsw_drop=1, trunc_both_drop=2, zext_nneg_drop=1, or_disjoint_drop=1,
@@ -510,6 +511,7 @@ class Production(legal_pairs.Verified, Pairs, unittest.TestCase):
             text = "".join(map(region_program.lean_inst, region_program.program(graph).blocks[0][0]))
             self.assertEqual(text.count("requireBit"), want, name)
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_evidence_without_the_flag_is_rejected(self):
         """A graph that omits a flag, with correct digests, is not a graph of the captured MIR."""
         for name, side in (("add_nuw_add", "new"), ("or_disjoint_is_add", "old"), ("trunc_nsw_drop", "old")):

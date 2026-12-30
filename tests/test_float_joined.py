@@ -11,6 +11,7 @@ import float_memory_cases as memory
 import float_pairs
 import float_model
 import float_text_model
+import native_report
 from float_arith_cases import ONE, folded
 from float_joined_cases import (ARITHMETIC, EXPANDED, FLAGGED, FLAGS, INFINITIES, NORMAL, PRESERVE, SHARED,
                                 SHARED_FMAD, repeated)
@@ -276,6 +277,7 @@ class Forgery(Forged, unittest.TestCase):
     cases = {"shared_fmad": SHARED_FMAD}
     texts = staticmethod(float_pairs.snapshots)
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_shared_fmad(self):
         def missing_execution(doc):
             doc["ends"]["new"]["coins"] = []

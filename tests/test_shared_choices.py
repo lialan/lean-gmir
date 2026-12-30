@@ -335,6 +335,7 @@ class Production(legal_pairs.Verified, test_flags.Pairs, unittest.TestCase):
         path, = self.root.glob(f"*/out/evidence/*-{name}")
         return path
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_the_verdicts_agree_with_langref(self):
         """The choices of the counterexample give a target result that no source has. Batch B calls this test with its own rows and evidence."""
         for name in self.rows:
@@ -395,6 +396,7 @@ class Forgery(unittest.TestCase):
         cls.cases = {n: x for n, x in shared_choice_cases.build().items() if n in WRONG}
         cls.texts = [legal_pairs.text({n: x[k] for n, x in cls.cases.items()}) for k in (0, 1)]
 
+    @native_report.retired("integration/cli.py, which makes the wrong counterexample of this test")
     def test_the_counterexample_of_the_earlier_model_is_rejected(self):
         driver = self.root / "earlier.py"
         driver.write_text(EARLIER.format(integration=str(fx.ROOT / "integration"), cli=str(fx.ROOT / "integration/cli.py")))

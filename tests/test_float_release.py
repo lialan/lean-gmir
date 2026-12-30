@@ -8,6 +8,7 @@ import tempfile
 from types import SimpleNamespace
 import unittest
 
+import native_report
 import region_fixtures as fx
 import float_verdicts
 import legal_mir

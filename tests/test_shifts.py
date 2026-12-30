@@ -10,6 +10,7 @@ import re
 import unittest
 
 import legal_pairs
+import native_report
 import region_fixtures as fx
 import region_program
 import region_replay
@@ -82,6 +83,7 @@ class Production(legal_pairs.Verified, test_flags.Pairs, unittest.TestCase):
             self.assertLess(given["$vgpr1"], 32)
             self.assertTrue(given["$vgpr0"] % 2 ** given["$vgpr1"])
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_the_flag_is_in_the_theorem(self):
         for name, want in dict(shl_nuw_nsw_drop=2, shl_nsw_drop=1, lshr_exact_drop=1, ashr_exact_drop=1,
                                real_shl_i64_i32=2, real_lshr_i64_i32=1, real_ashr_to_lshr_i64_i32=1).items():
@@ -90,6 +92,7 @@ class Production(legal_pairs.Verified, test_flags.Pairs, unittest.TestCase):
             text = "".join(map(region_program.lean_inst, region_program.program(graph).blocks[0][0]))
             self.assertEqual(text.count("requireBit"), want, name)
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_evidence_with_another_shift_is_rejected(self):
         """A graph without the flag, or with the other right shift, is not a graph of the captured MIR."""
         def omit(ins):

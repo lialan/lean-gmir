@@ -211,6 +211,7 @@ class StorePairs(test_memory.MemoryPairs):
         self.assertTrue(changed.intersection(map(tuple, memory["probes"])), name)
         return changed
 
+    @native_report.retired(native_report.DOCUMENTS)
     def rejected(self, name, file, change, reason):
         """Strict replay refuses the changed evidence, although each digest is correct again. The change is in a copy."""
         source = self.evidence(name)
@@ -226,6 +227,7 @@ class StorePairs(test_memory.MemoryPairs):
                     region_replay.strict(path)
                 self.assertIn(reason, str(found.exception))
 
+    @native_report.retired(native_report.DOCUMENTS)
     def rules(self, name):
         doc = json.loads((self.evidence(name) / "memory.json").read_bytes())
         return {s["rule"] for b in doc["blocks"] for s in b["steps"]}
@@ -240,6 +242,7 @@ class Overlap(StorePairs, unittest.TestCase):
     """28C01: a byte inside a word."""
     IDS = ("28C01",)
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_a_changed_part_is_rejected(self):
         self.assertIn("learn", self.rules("overlay"))
 
@@ -268,6 +271,7 @@ class Narrow(StorePairs, unittest.TestCase):
         changed = self.changed_bytes("narrow_wide", run)
         self.assertTrue(changed and {a - base for _, a in changed} <= {1, 2, 3}, memory)
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_a_changed_memory_type_is_rejected(self):
         def wide(d):
             row = next(x for x in d["instrs"] if region_memory.is_access(x))
@@ -286,6 +290,7 @@ class Indexed(StorePairs, unittest.TestCase):
         for name in self.known("index_dead_deleted", "index_dead_deleted_register", "index_mode_dead"):
             self.assertTrue(self.witness(name)[1]["probes"], name)
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_a_changed_mode_is_rejected(self):
         def mode(d):
             row = next(x for x in d["instrs"] if region_memory.is_access(x))
@@ -450,6 +455,7 @@ class Order(StorePairs, unittest.TestCase):
             gap = abs(inputs["$vgpr0_vgpr1"] - inputs["$vgpr2_vgpr3"])
             self.assertIn(gap, (1, 2, 3), name)
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_the_alignment_is_a_part_of_the_evidence(self):
         doc = json.loads((self.evidence("distinct_aligned") / "memory.json").read_bytes())
         self.assertEqual({(a["la"], a["da"]) for a in aparts(doc)}, {(4, 4)})
@@ -470,6 +476,7 @@ class Ranges(StorePairs, unittest.TestCase):
     """28C08: a constant and a symbolic offset."""
     IDS = ("28C08",)
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_the_range_is_a_part_of_the_evidence(self):
         def forget(d):
             for m in d["memories"]:
@@ -482,6 +489,7 @@ class Paths(StorePairs, unittest.TestCase):
     """28C09: a fact of one block in another block."""
     IDS = ("28C09",)
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_the_facts_at_the_entry_of_a_block(self):
         doc = json.loads((self.evidence("path_store_apart") / "memory.json").read_bytes())
         self.assertTrue(doc["memories"][doc["entry"][2]]["held"])
@@ -498,6 +506,7 @@ class Paths(StorePairs, unittest.TestCase):
                 m["dirty"], m["lost"] = [], []
         self.rejected("path_dead", "memory.json", stale, "Lean rejected")
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_each_loop_duty_names_the_relation_of_the_memories(self):
         path = self.evidence("loop_apart")
         duties = {d["kind"]: d for d in json.loads((path / "relations.json").read_bytes())["obligations"]}

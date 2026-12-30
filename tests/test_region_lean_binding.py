@@ -140,6 +140,7 @@ class LeanBinding(unittest.TestCase):
         self.assertIn(who, by)
         return who
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_a_wrong_program_under_a_correct_proposal(self):
         """F2, F3, F4, F6, F7: the proposal of the correct pair, the graph of a wrong new function."""
         for name, (_, lines) in self.wrong.items():
@@ -171,6 +172,7 @@ class LeanBinding(unittest.TestCase):
                 self.assertEqual(row["function"]["ends"], dict(
                     old="returns", new="undefined" if name == "F6_trap_moved_up" else "returns"))
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_a_wrong_proposal_for_a_correct_program(self):
         """F1, F5, F12: certificates, relations and the order of the steps come from the proposal."""
         doc, graphs, jobs = self.load("chain")
@@ -198,6 +200,7 @@ class LeanBinding(unittest.TestCase):
                 change(forged)
                 self.lean_rejects(forged, graphs, jobs)
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_a_relabelled_conclusion(self):
         """F8: the total conclusion is another theorem. A rank that Lean cannot check gives nothing."""
         doc, graphs, jobs = self.load("F2_inverted_guard")

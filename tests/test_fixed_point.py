@@ -14,6 +14,7 @@ import subprocess
 import tempfile
 import unittest
 
+import native_report
 import region_fixtures as fx
 import fixed_cases
 import fixed_point
@@ -421,6 +422,7 @@ class Production(Readings, unittest.TestCase):
         for name in ("smulfix_is_mul_unbounded", "umulfix_is_mul_bound_too_large", "umulfix_commutes_unbounded"):
             self.assertIn("unspecified-result: no proof that each operand of G_", json.dumps(self.rows[name]), name)
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_the_operation_is_in_the_theorem(self):
         for name, want in dict(smulfix_is_mul=".fix ⟨true, false, false⟩ 0", umulfixsat_commutes=".fix ⟨false, false, true⟩ 0").items():
             path, = self.root.glob(f"*/out/evidence/*-{name}")
@@ -428,6 +430,7 @@ class Production(Readings, unittest.TestCase):
             text = "".join(map(region_program.lean_inst, region_program.program(doc).blocks[0][0]))
             self.assertEqual(text.count(want), 1, name)
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_evidence_with_another_operation_is_rejected(self):
         """A graph without the saturation, with correct digests, is not a graph of the captured MIR."""
         path, = self.root.glob("*/out/evidence/*-smulfixsat_is_not_mul")

@@ -290,6 +290,7 @@ class Contexts(unittest.TestCase):
         largest = next(v for k, v in walk(self.row) if k == "maxGoalBytes")
         self.assertGreaterEqual(largest, max(sizes))
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_a_region_with_a_wrong_name_is_rejected(self):
         """F27-034: the step and the list of certificates name another region in agreement. Lean does not see the name."""
         doc, regions_ = (json.loads((self.path / n).read_text()) for n in ("composition.json", "regions.json"))

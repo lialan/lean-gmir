@@ -410,6 +410,7 @@ class Functions(legal_pairs.Verified, unittest.TestCase):
                 self.assertEqual(row["function"]["ends"], {"old": "returns", "new": "undefined"})
                 self.assertTrue(bad, (x, y))
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_both_results_cross_a_region_boundary(self):
         """The region before the instruction gives its operand. The region after it reads both of its results."""
         self.assertEqual(len(self.rows["crossing"]["regions"]), 2)

@@ -18,6 +18,7 @@ import unittest
 from unittest import mock
 
 # This import gives the path of the product modules.
+import native_report
 import region_fixtures as fx
 import acceptance_cases_27 as cases
 import legal_pairs
@@ -204,6 +205,7 @@ class Tampering(unittest.TestCase):
             return region_replay.strict(here)["status"]
         self.assertEqual(set(each(attempt, self.cases)), {"ACCEPTED"})
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_another_semantic_version_is_refused(self):
         """The version of the checker, of the model and of the instruction table. The verdict and the proof are correct."""
         row = self.rows["original"]["source", FORWARD]

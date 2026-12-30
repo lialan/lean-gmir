@@ -56,6 +56,7 @@ class Historical(test_memory_forms.FormPairs, unittest.TestCase):
             state = test_memory.State(regs, {(0, 0x1000): 255}, {(0, 0x1000): 1})
             self.assertEqual(run(new, state, ())[0], 255, name)
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_the_proof_uses_the_facts_of_both_loads(self):
         """28B11: where the fact about the minimum and the maximum is used."""
         for name in ("remove_and_255_smin_zextload", "remove_and_255_smax_zextload", "sext_inreg_s32_select_sextload_from_1"):
@@ -135,6 +136,7 @@ class Demonstration(unittest.TestCase):
         if code:
             raise AssertionError(err)
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_the_provenance_is_complete(self):
         doc = json.loads((FIXTURE / "provenance.json").read_text())
         self.assertEqual(set(doc["files"]), {p.name for p in FIXTURE.iterdir()} - {"provenance.json"})
@@ -177,6 +179,7 @@ class Demonstration(unittest.TestCase):
         for name in self.PROOFS:
             self.assertEqual((found[name]["status"], found[name]["claim"]["status"]), ("ACCEPTED", "PROVED"), name)
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_from_the_memory_operand_to_the_theorem(self):
         """The evidence has each part of the chain: text, effect, fact, relation and theorem."""
         name = "zext_inreg_8_zextload_s32"

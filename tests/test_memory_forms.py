@@ -13,6 +13,7 @@ import unittest
 from unittest.mock import patch
 
 import form_cases
+import native_report
 import region_fixtures as fx
 import region_flow_search
 import region_memory
@@ -184,6 +185,7 @@ class FormPairs(test_loads.LoadPairs):
         with patch.multiple(test_loads, run=run, free=free):
             super().test_the_verdicts_agree_with_langref()
 
+    @native_report.retired(native_report.DOCUMENTS)
     def rejected(self, name, file, change, reason=None):
         """Strict replay refuses the changed evidence, although each digest is correct again."""
         with tempfile.TemporaryDirectory() as tmp:
@@ -222,6 +224,7 @@ class Indexed(FormPairs, unittest.TestCase):
         cells = {(s, a): v for s, a, v in memory["cells"]}
         self.assertNotEqual(*([cells.get((0, base + at + k), 0) for k in range(4)] for at in (0, 4)))
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_a_changed_form_is_rejected(self):
         def later(d):
             row = next(x for x in d["instrs"] if region_memory.is_access(x))
@@ -260,6 +263,7 @@ class Vectors(FormPairs, unittest.TestCase):
         self.assertIsNotNone(state.access(1, base, 4, 4, 1))
         self.assertIsNone(state.access(1, base, 8, 4, 1))
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_a_smaller_effect_is_rejected(self):
         """28A14: with a smaller effect, the function would need less permission."""
         def change(name, file, rows):
@@ -294,6 +298,7 @@ class Joins(FormPairs, unittest.TestCase):
     """28B11 and 28B12: a fact about a value of two loads."""
     IDS = ("28B11.joins", "28B12.joins")
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_changed_facts_are_rejected(self):
         def zeros(d):
             rows = [r for m in d["memories"] for r in m["bits"] if " b7 " in r["bits"]]
@@ -316,6 +321,7 @@ class Flow(FormPairs, unittest.TestCase):
         for name in self.known("guard_hoisted", "guard_other_path"):
             self.assertEqual(self.rows[name]["function"]["ends"], dict(old="returns", new="undefined"), name)
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_a_changed_entry_is_rejected(self):
         """What a block knows at its entry must follow on each edge."""
         def stronger(d):

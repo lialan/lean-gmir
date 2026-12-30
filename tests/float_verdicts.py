@@ -166,6 +166,7 @@ class Verdicts(native_report.Gaps):
                 self.assertIn("Bad machine code", run.stderr)
                 self.assertFalse((here / "out/report.json").exists())
 
+    @native_report.retired(native_report.DOCUMENTS)
     def evidence(self, name):
         path, = self.root.glob(f"*/out/evidence/*-{name}")
         return path
@@ -199,6 +200,7 @@ class Verdicts(native_report.Gaps):
         self.assertTrue(found, case)
         return found
 
+    @native_report.retired(native_report.DOCUMENTS)
     def steps(self, name):
         doc = json.loads((self.evidence(name) / "composition.json").read_text())
         return [s.get("rule", s["kind"]) for b in doc["blocks"] for s in b["steps"]]
@@ -207,6 +209,7 @@ class Verdicts(native_report.Gaps):
 class Forged:
     texts = staticmethod(modules)
 
+    @native_report.retired(native_report.DOCUMENTS)
     def forged(self, name, file, *changes, lean=()):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)

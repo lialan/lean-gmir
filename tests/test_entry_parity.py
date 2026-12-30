@@ -282,6 +282,7 @@ class UnreadChoices(unittest.TestCase):
                 self.assertTrue(cycle["keep"])
                 yield folder, program, doc, loop, bool(options)
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_target_cycle_with_unread_vector(self):
         old, new = refinement_cases.build()["a08_forever"]
         for folder, _, doc, loop, total in self.cycle_directions("padded_forever", old, new):
@@ -293,6 +294,7 @@ class UnreadChoices(unittest.TestCase):
             with self.assertRaisesRegex(proof.Rejected, "Lean did not confirm"):
                 region_replay.strict(folder)
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_dynamic_field_with_cycle_and_unread_vector(self):
         old, new = refinement_cases.build()["a08_forever"]
         at = old.index("%1:_(i32) = G_CONSTANT i32 0")
@@ -303,6 +305,7 @@ class UnreadChoices(unittest.TestCase):
             self.assertTrue(doc["theorem"].startswith(f"GMIR.ChoiceProgram.{claim} "))
             self.reject_missing_offset(folder, program)
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_frame_offsets_with_unread_vector(self):
         case = object_cases.build()["frame_offsets"]
         for folder, _, doc in self.check_pair("padded_frame", *case, module=object_cases.module):
@@ -313,6 +316,7 @@ class UnreadChoices(unittest.TestCase):
             with self.assertRaisesRegex(proof.Rejected, "object layout: address"):
                 region_replay.strict(folder)
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_shared_fmad_with_unread_vector(self):
         import float_pairs
         from test_float_joined import SHARED_FMAD
@@ -325,6 +329,7 @@ class UnreadChoices(unittest.TestCase):
             self.assertTrue(doc["theorem"].startswith("GMIR.FPProgram.RefutedOn "))
         self.assertEqual(forward[2]["ends"]["new"]["coins"], [[]])
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_shared_fmad_proof_with_unread_vector(self):
         import float_pairs
         from test_float_joined import EXPANDED
@@ -344,6 +349,7 @@ class UnreadChoices(unittest.TestCase):
                 self.assertEqual(mul[7:], (pick[2],) * 3)
                 self.assertEqual(add[7:], (mul[6], pick[2], pick[2]))
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_total_with_unread_vectors(self):
         import fact_cases
         import flag_cases
@@ -390,6 +396,7 @@ class UnreadChoices(unittest.TestCase):
                     if direction == FORWARD:
                         self.reject_missing_offset(folder, padded)
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_total_smin_with_unread_vectors(self):
         pad = "%pad:_(<2 x i32>) = G_IMPLICIT_DEF"
         texts = [fx.module({"padded_smin": [*fx.block(f"{pad}\n{code}", "%r", entry=1), RETURN]})
@@ -405,6 +412,7 @@ class UnreadChoices(unittest.TestCase):
                 self.assertEqual([i[1] for i in picks], [32, 32])
                 self.assertEqual(region_unread.unread(program.blocks), sorted(i[2] for i in picks))
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_partly_read_and_mixed_choices(self):
         import choice_cases
         import legal_mir
@@ -445,6 +453,7 @@ class UnreadChoices(unittest.TestCase):
             idle = picks[:1] if name in ("lane", "branch") else picks
             self.assertEqual(region_unread.unread(program.blocks), sorted(i[2] for i in idle))
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_layout_with_unread_vectors(self):
         cases = object_cases.build()
         pairs = {n: cases[n] for n in ("frame_offsets", "global_offsets", "flat_local_flat")}
@@ -470,6 +479,7 @@ class UnreadChoices(unittest.TestCase):
                 with self.assertRaisesRegex(proof.Rejected, "object layout: address"):
                     region_replay.strict(folder)
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_samesign_with_wide_unread_vector(self):
         import flag_cases
 
@@ -531,9 +541,11 @@ class UnreadChoices(unittest.TestCase):
                     self.assertEqual(len(coins), len(body))
                     self.assertEqual(coins[:2], [0, 0])
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_aperture_with_unread_vector(self):
         self.check_aperture("padded_flat", 16)
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_aperture_with_wide_unread_vector(self):
         self.check_aperture("padded_flat_wide", 256)
 
@@ -556,6 +568,7 @@ class UnreadChoices(unittest.TestCase):
             with self.assertRaisesRegex(proof.Rejected, "Lean did not confirm"):
                 region_replay.strict(folder)
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_swapped_halves_with_unread_vector(self):
         old, new, expected = EXAMPLES["bits_swapped"]
         pair = self.check_pair("padded_swap", fx.block(old, "%r"), fx.block(new, "%r"), expected)
@@ -570,6 +583,7 @@ class UnreadChoices(unittest.TestCase):
                 proof.Rejected, "Lean did not confirm"):
             region_replay.strict(folder)
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_dynamic_field_with_unread_vector(self):
         pair = self.check_pair("padded_sign", *field_cases.build()["dynamic_field_sign"])
         for _, _, doc in pair:
@@ -596,6 +610,7 @@ class UnreadChoices(unittest.TestCase):
                 proof.Rejected, "Lean did not confirm"):
             region_replay.strict(folder)
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_high_half_with_unread_vector(self):
         old, new, expected = EXAMPLES["field"]
         pair = self.check_pair("padded_field", fx.block(old, "%r"), fx.block(new, "%r"), expected)

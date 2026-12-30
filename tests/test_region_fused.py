@@ -16,6 +16,7 @@ import re
 import tempfile
 import unittest
 
+import native_report
 import region_fixtures as fx
 import dependencies
 import float_model
@@ -632,6 +633,7 @@ class Production(Verdicts, unittest.TestCase):
         """The refutation of `second_use` returns the same product and another sum."""
         self.item("29B13", 2, 4)
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_the_rules(self):
         """Each rule has a production case."""
         for name, rules in dict(fma_operands={"site"}, fma_merge={"site", "twin"}, exact_fma={"foldWide"}, exact_fma_to_fmad={"foldWide", "newFold"},
@@ -669,6 +671,7 @@ class Forgery(Forged, unittest.TestCase):
     cases = CASES
     texts = staticmethod(float_minmax_cases.texts)
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_forged_folds(self):
         def other_result(doc):
             self.step(doc, "foldWide")["result"] ^= 1
@@ -693,6 +696,7 @@ class Forgery(Forged, unittest.TestCase):
         changes = other_result, other_operand, other_new_result, other_new_operand
         self.forged("exact_fma_to_fmad", "composition.json", *changes, one_value_less, as_arithmetic, lean=changes)
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_forged_open_points(self):
         """No choice number proves the result of one reading only."""
         def other_zero(doc):
@@ -702,6 +706,7 @@ class Forgery(Forged, unittest.TestCase):
             self.step(doc, "foldWide")["choice"] = 1
         self.forged("fminnum_zeros_minus_plus", "composition.json", other_zero, only_the_choice, lean=(other_zero, only_the_choice))
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_forged_signaling_number(self):
         def quiet_nan(doc):
             self.step(doc, "foldWide").update(choice=1 << FORMATS["f32"].coins, result=0x7fc00000)
@@ -710,6 +715,7 @@ class Forgery(Forged, unittest.TestCase):
             self.step(doc, "foldWide")["choice"] = 1 << FORMATS["f32"].coins
         self.forged("fminnum_signaling_left_number", "composition.json", quiet_nan, nan_for_a_number, lean=(quiet_nan, nan_for_a_number))
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_forged_relaxation(self):
         def as_site(doc):
             step = self.step(doc, "relax")
@@ -720,6 +726,7 @@ class Forgery(Forged, unittest.TestCase):
             self.step(doc, "relax")["rule"] = "old"
         self.forged("fminnum_to_fminimumnum", "composition.json", as_site, as_old)
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_forged_operands(self):
         def other_mate(doc):
             self.step(doc, "fusedKeep")["mate"] += 1
@@ -731,6 +738,7 @@ class Forgery(Forged, unittest.TestCase):
             self.step(doc, "fusedKeep")["rule"] = "sameOperands"
         self.forged("fma_keep_f32", "composition.json", other_mate, other_side, as_minimum, lean=(other_mate, other_side))
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_forged_refutation(self):
         def other_input(doc):
             """2 * 3 + 4 has one result for one rounding and for two."""

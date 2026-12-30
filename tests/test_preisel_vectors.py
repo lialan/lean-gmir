@@ -7,6 +7,7 @@ import unittest
 from unittest.mock import patch
 
 import legal_mir
+import native_report
 import region_fixtures as fx
 import region_program
 import region_replay
@@ -228,6 +229,7 @@ class Production(unittest.TestCase):
                 self.assertFalse(allowed(left, right))
                 self.assertEqual(left["$vgpr2_vgpr3"][0], right["$vgpr2_vgpr3"][0])
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_complete_pack(self):
         path, = (self.root / "pair/out/evidence").glob("*-wide_container")
         graphs = {s: json.loads((path / f"graph.{s}.json").read_bytes()) for s in ("old", "new")}
@@ -267,6 +269,7 @@ class Production(unittest.TestCase):
         with self.assertRaisesRegex(BindingError, "opcode-not-revision-stable: G_ABDU"):
             region_replay.Adapter().function_check(doc, graphs, {}, contract, capture)
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_resealed_anyext_lane(self):
         original, = (self.root / "pair/out/evidence").glob("*-shared_select")
 
@@ -281,6 +284,7 @@ class Production(unittest.TestCase):
         changed = forged(original, {"wrong_lane": redirect})
         self.assertRegex(answers(changed)[0], "^REJECTED .*jointReturn")
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_resealed_witness(self):
         original, = (self.root / "pair/out/evidence").glob("*-free_high")
 

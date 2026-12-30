@@ -12,6 +12,7 @@ import tempfile
 import unittest
 
 import legal_pairs
+import native_report
 import region_fixtures as fx
 from slots import each
 from test_region_replay import edit
@@ -165,6 +166,7 @@ class Basis(unittest.TestCase):
                 with self.subTest(mode=mode, side=path.stem):
                     self.assertEqual(legal_pairs.rejected(path.read_text()), [])
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_missing_semantics(self):
         for mode, conclusion in (("default", RETURNS), ("total", TOTAL), ("compiled", RETURNS)):
             row, _, _ = self.agree(mode, "field_kept", "REGIONS_PROVED", "regions", conclusion)
@@ -174,6 +176,7 @@ class Basis(unittest.TestCase):
                 self.counts(mode, {"regions": 2, "function-theorem": 1, "function-refutation": 1})
         self.counts("compiled", {"regions": 4})
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_kernel_proof(self):
         for mode, conclusion in (("default", RETURNS), ("total", TOTAL)):
             with self.subTest(mode=mode):
@@ -182,6 +185,7 @@ class Basis(unittest.TestCase):
                 self.assertEqual(replayed["function"]["theorem"], row["function"]["theorem"])
                 self.assertEqual("GMIR.Program.Total" in row["function"]["theorem"], mode == "total")
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_compiled_never_proves(self):
         for name in ("field_kept", "two_adjacent"):
             row, _, _ = self.agree("compiled", name, "REGIONS_PROVED", "regions", RETURNS)

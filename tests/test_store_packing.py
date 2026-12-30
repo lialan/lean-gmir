@@ -184,6 +184,7 @@ class Production(unittest.TestCase):
                 self.assertEqual(picks, [16, 16] * count)
             yield direction, folder, request, sides, doc
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_packing_with_unread_vector(self):
         # The alignments exercise source only, target only and both prefixes.
         padded = {f"test_store_global_v4s8_align{a}": (a != 2, a != 1) for a in (1, 2, 4)}
@@ -203,6 +204,7 @@ class Production(unittest.TestCase):
                 step, = json.loads((folder / "memory.json").read_bytes())["blocks"][0]["steps"]
                 self.assertEqual(step["rule"], "packBytes")
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_freeze_with_unread_vectors(self):
         texts = []
         for after in (False, True):
@@ -241,6 +243,7 @@ class Production(unittest.TestCase):
                 self.reject(folder, "refutation.json", lambda d: d["memory"]["coins"][0].pop())
                 self.reject(folder, "refutation.json", lambda d: d["memory"]["probes"].remove([0, addr + 1]))
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_scalar_store_with_unread_vector(self):
         prefix = ["%p:_(p1) = COPY $vgpr2_vgpr3", "%x:_(i32) = COPY $vgpr0"]
         store = "G_STORE %x(i32), %p(p1) :: (store (s32), addrspace 1)"
@@ -256,9 +259,11 @@ class Production(unittest.TestCase):
             self.assertTrue(any([0, addr + i] in doc["memory"]["probes"] and a != b
                                 for i, (a, b) in enumerate(zip(data, reversed(data)))))
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_gfx1250(self):
         self.check_group("real", REAL)
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_control_verdicts(self):
         self.check_group("controls", {name: want for name, (want, _) in CONTROLS.items()})
 

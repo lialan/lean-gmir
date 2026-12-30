@@ -14,6 +14,7 @@ import subprocess
 import tempfile
 import unittest
 
+import native_report
 import region_fixtures as fx
 import convert_cases
 import float_arith_cases
@@ -728,6 +729,7 @@ class Production(Verdicts, unittest.TestCase):
     def test_29c07(self):
         self.item("29C07")
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_resealed_fp_inputs(self):
         from test_entry_contract import reject_inputs
         reject_inputs(self, self.evidence("twice_bf16"))
@@ -739,6 +741,7 @@ class Production(Verdicts, unittest.TestCase):
                 self.inputs(name)
                 self.assertEqual(self.rows[name]["function"]["theorem"], "beforeP.Refuted afterP")
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_the_rules(self):
         """An integer site has a production case for a partner and for a constant, and a trip through `f64` for the pair rule."""
         for name, rules in dict(site_and_masks={"site"}, tie_6={"constant"}, trip_f32_f64={"extend", "truncate"},
@@ -806,6 +809,7 @@ class Contexts(unittest.TestCase):
 class Forgery(Forged, unittest.TestCase):
     cases = CASES
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_forged_integer_constant(self):
         """The result of two roundings in the place of one."""
         def twice(doc):
@@ -815,6 +819,7 @@ class Forgery(Forged, unittest.TestCase):
             self.step(doc, "constant")["value"] -= 1
         self.forged("tie_6", "composition.json", twice, other_value, lean=(twice, other_value))
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_forged_trip_through_f64(self):
         def other_operand(doc):
             self.step(doc, "truncate")["operand"] += 1
@@ -823,6 +828,7 @@ class Forgery(Forged, unittest.TestCase):
             self.step(doc, "truncate")["mate"] += 1
         self.forged("trip_bf16_f64", "composition.json", other_operand, other_mate, lean=(other_operand, other_mate))
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_forged_refutation(self):
         def exact(doc):
             """Each path gives the same result for a small integer."""

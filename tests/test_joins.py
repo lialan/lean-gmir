@@ -187,6 +187,7 @@ class Production(test_flags.Pairs, unittest.TestCase):
     # Each shard is two processes, and each process rechecks the library in the kernel once.
     SHARDS = 8
 
+    @native_report.retired(native_report.DOCUMENTS)
     def load(self, name):
         path, = self.root.glob(f"*/out/evidence/*-{name}")
         return evidence(path)
@@ -205,6 +206,7 @@ class Production(test_flags.Pairs, unittest.TestCase):
                         values = [run(lower(x), given)[1][0][2] for x in (source, target)]
                         self.assertEqual(values, [total & 15, total])
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_each_edge_has_its_reason(self):
         """A fact about a PHI has one reason for each edge into its block. An assertion is a definition."""
         for name, blocks in dict(join_and_63=[1, 2], join_umin_63=[1, 2], join_masked_operands=[1, 2],
@@ -233,6 +235,7 @@ class Production(test_flags.Pairs, unittest.TestCase):
         for name in ("upstream_two", "assert_in_arm", "assert_align_in_arm"):
             self.assertTrue(any(self.load(name)[0]["facts"]), name)
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_the_upstream_facts_are_two(self):
         """27A13: the local statement has the definitions of both blocks."""
         doc = self.load("upstream_two")[0]
@@ -244,6 +247,7 @@ class Production(test_flags.Pairs, unittest.TestCase):
             region_program.check(doc, graphs, jobs)
         return str(seen.exception)
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_old_support_does_not_prove_a_changed_program(self):
         """27A13: the evidence of one program is no evidence after a change of one upstream definition."""
         doc, _, jobs = self.load("upstream_two")
@@ -256,6 +260,7 @@ class Production(test_flags.Pairs, unittest.TestCase):
                 forged = dict(copy.deepcopy(doc), graphs={s: region_program.digest(graphs[s]) for s in graphs})
                 self.reject(forged, graphs, jobs)
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_lean_rejects_a_changed_reason(self):
         """27A17: tampered facts, another program point, and a fact that is its own reason."""
         doc, graphs, jobs = self.load("loop_mask")
@@ -286,6 +291,7 @@ class Production(test_flags.Pairs, unittest.TestCase):
                 self.assertNotEqual(forged, doc)
                 self.reject(forged, graphs, jobs)
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_the_reader_needs_evidence_for_a_context(self):
         """`context` of a region is PROVED if the function theorem uses its contextual statement, and else it is absent."""
         path, = self.root.glob("*/out/evidence/*-loop_mask")
@@ -299,6 +305,7 @@ class Production(test_flags.Pairs, unittest.TestCase):
             forged["regions"][k]["context"] = value
             self.assertIn("a region has another answer under its facts", verdicts.bound(forged, path, entry, hashes), value)
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_the_kernel_decides_the_reasons(self):
         """The same forged documents without the first checks of `Joins`, so that Lean gives the answer."""
         doc, graphs, jobs = self.load("loop_mask")
@@ -355,6 +362,7 @@ class Choices(test_flags.Pairs, unittest.TestCase):
                     given = self.rows[name]["function"]["inputs"]
                     self.assertIsNotNone(choice_difference(name, given), given)
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_the_facts_are_in_the_theorem(self):
         for name, joins in dict(freeze_repeated=False, freeze_after_join=True).items():
             with self.subTest(name):
@@ -364,6 +372,7 @@ class Choices(test_flags.Pairs, unittest.TestCase):
                 self.assertTrue(any("context" in s for b in doc["blocks"] for s in b["steps"]))
                 self.assertIn("ChoiceProgram", region_program.check(doc, graphs, jobs)["theorem"])
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_lean_rejects_a_fact_about_the_other_freeze(self):
         """The evidence of one freeze does not prove the same change of an independent one."""
         doc, _, jobs = evidence(next(self.root.glob("*/out/evidence/*-freeze_repeated")))
@@ -442,6 +451,7 @@ class Floats(unittest.TestCase):
                 self.assertEqual((row["status"], row["scope"], row["function"]["status"]), (want, "Function", want), row)
                 self.assertEqual(again["function"]["status"], want, answer)
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_the_facts_are_in_the_floating_point_theorem(self):
         for name in ("converted", "converted_loop", "summed"):
             doc, graphs, jobs = evidence(self.paths[name])
@@ -450,6 +460,7 @@ class Floats(unittest.TestCase):
                 self.assertTrue(any("context" in s for b in doc["blocks"] for s in b["steps"]))
                 self.assertIn("FPProgram", region_program.check(doc, graphs, jobs)["theorem"])
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_lean_rejects_a_changed_reason(self):
         """A stronger fact, a missing edge, and the evidence of another function."""
         doc, graphs, jobs = evidence(self.paths["converted_loop"])

@@ -221,11 +221,13 @@ class Production(unittest.TestCase):
             for verdict, minimum in FROZEN["F17"]["minimum"].items():
                 self.assertGreaterEqual(verdicts.count(verdict), minimum)
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_renamed(self):
         for name, case in (("delta", "F03-s16"), ("epsilon", "F05-s32")):
             with self.subTest(name=name):
                 self.claim(name, FROZEN[case])
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_allowed_execution_is_rejected(self):
         """Equal target picks restore the shared freeze. Check the resealed evidence in Lean."""
         def share(ref):

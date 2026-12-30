@@ -9,6 +9,7 @@ import tempfile
 from textwrap import indent
 import unittest
 
+import native_report
 import region_fixtures as fx
 import gisel
 import proof
@@ -83,6 +84,7 @@ class Profiles(unittest.TestCase):
             self.assertEqual((row[key], replay[key]), (want, want), key)
         return contract
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_all_entries_and_resealed_profiles(self):
         original = fx.FROZEN / "chain-n10/input.mir"
         out, row, _ = self.compare("pass", "pass", original, "--llc", LLC, "--run", COMMAND,
@@ -151,6 +153,7 @@ class Profiles(unittest.TestCase):
         with self.assertRaisesRegex(proof.Rejected, "ComparisonContract/v2.*regenerate.*original MIR"):
             region_replay.strict(old)
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_refutation_and_budget(self):
         texts = pair()
         paths = [self.root / side for side in ("before.mir", "after.mir")]
@@ -213,6 +216,7 @@ class Profiles(unittest.TestCase):
             with self.subTest(conflict=conflict):
                 self.check_ambiguous_dump(before, conflict, "f")
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_continued_yaml_keys_in_debug_frame(self):
         before, after = pair()
         module, doc = after.split("---\n")
@@ -239,6 +243,7 @@ class Profiles(unittest.TestCase):
         with self.assertRaisesRegex(proof.Rejected, "ambiguous machine dump"):
             region_replay.strict(evidence)
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_indented_yaml_comment_preserves_proof(self):
         left, right = self.root / "before.mir", self.root / "after.mir"
         for path, body in zip((left, right), fx.pairs()["two_adjacent"], strict=True):
@@ -264,6 +269,7 @@ class Profiles(unittest.TestCase):
         with self.assertRaisesRegex(region_replay.BindingError, "function missing from snapshot: f"):
             region_replay.Adapter().rebuild(self.root, case.capture, case.identity, "new")
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_footer_in_ir_comment_preserves_refutation(self):
         before, after = pair()
         left, right = self.root / "before.mir", self.root / "after.mir"
@@ -287,6 +293,7 @@ class Profiles(unittest.TestCase):
         conflict = frame + end.replace(".\n", "\n") + "  $vgpr0 = COPY %0(i32)\n" + end
         self.check_ambiguous_dump(before, conflict, "f")
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_footer_in_yaml_header_preserves_refutation(self):
         before, after = pair()
         left, right = self.root / "before.mir", self.root / "after.mir"
@@ -303,6 +310,7 @@ class Profiles(unittest.TestCase):
         out, row, _ = self.compare("header", "diff", left, right, "--forward", "--semantic-profile", "gmir-v1")
         self.claim(out, row, "REFUTED")
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_machine_codegen_comment(self):
         before, after = pair()
         left, right = self.root / "before.mir", self.root / "after.mir"
@@ -340,6 +348,7 @@ class Profiles(unittest.TestCase):
         with self.assertRaisesRegex(RegionError, "expected two representations"):
             profiles.resolve([], False, "machine")
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_cache_across_stages(self):
         env = dict(os.environ, GMIR_CACHE=str(self.root / "proofs"))
         paths = [self.root / side for side in ("before.mir", "after.mir")]

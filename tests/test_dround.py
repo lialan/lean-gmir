@@ -6,6 +6,7 @@ import subprocess
 import unittest
 from unittest.mock import patch
 
+import native_report
 import region_fixtures as fx
 import families
 import float_verdicts
@@ -187,6 +188,7 @@ class Production(float_verdicts.Verdicts, unittest.TestCase):
                 else:
                     self.refused(name)
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_target_sites(self):
         self.assertEqual(self.rows["mixed_medians"]["semanticExtensions"][0]["operations"], [MED, "G_AMDGPU_SMED3"])
         for name in ("packed_half", "packed_reversed"):
@@ -195,6 +197,7 @@ class Production(float_verdicts.Verdicts, unittest.TestCase):
             self.assertEqual([i["id"].split(":")[-1] for i in sites], ["0", "1"])
             self.assertEqual([i["reads"][0]["def"].split(":")[-1] for i in sites], ["0#0", "1#0"])
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_shared_operand_binding(self):
         for name, file, sides in (("shared_pick", "function.json", ("old", "new")),
                                   ("wrong_shared_pick", "refutation.json", ("new",))):
@@ -264,6 +267,7 @@ class Replay(float_verdicts.Forged, unittest.TestCase):
         with patch.object(_amdgpu_float, "application", duplicate), self.assertRaisesRegex(Unsupported, "rejected target expansion"):
             region_replay.project(text, "packed", "old")
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_changed_result(self):
         def wrong(doc):
             self.step(doc, "newFold")["result"] = TWO

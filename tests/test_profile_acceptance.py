@@ -14,6 +14,7 @@ import unittest
 
 import command_time
 import legal_mir
+import native_report
 import region_fixtures as fx
 import profile_baseline
 import region_capture
@@ -343,6 +344,7 @@ def compare(root, make_inputs, timed=False):
 
 @fx.real_library_check
 class Timing(unittest.TestCase):
+    @native_report.retired(native_report.DOCUMENTS)
     def test_controls_and_cost(self):
         rows = compare(CI / "timing", control_inputs, timed=True)
         changed = {(r["job"], r["function"]): r["new"] for r in rows}
@@ -356,6 +358,7 @@ class Timing(unittest.TestCase):
 
 @fx.real_library_check
 class Corpus(unittest.TestCase):
+    @native_report.retired(native_report.DOCUMENTS)
     def test_historical_pairs(self):
         rows = compare(CI / "corpus", corpus_inputs)
         self.assertEqual(len({r["job"] for r in rows}), 81)
@@ -363,6 +366,7 @@ class Corpus(unittest.TestCase):
 
 @fx.real_library_check
 class History(unittest.TestCase):
+    @native_report.retired(native_report.DOCUMENTS)
     def test_directed_comparisons(self):
         root = CI / "history"
         compare(root, workload_inputs)
@@ -380,6 +384,7 @@ class History(unittest.TestCase):
 
 @fx.real_library_check
 class Batches(unittest.TestCase):
+    @native_report.retired(native_report.DOCUMENTS)
     def test_saved_function_claims(self):
         import batch_a
         import batch_b

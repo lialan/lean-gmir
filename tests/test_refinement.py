@@ -365,6 +365,7 @@ class Refinement(unittest.TestCase):
         # The control: the same check accepts a real difference behind the dead instruction.
         self.assertEqual(rows["dead_refuted"]["function"]["status"], "REFUTED")
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_replay_rejects_a_refutation_of_a_proved_pair(self):
         """The evidence of the review finding: a refutation in place of the proof, with correct digests."""
         forged = self.clone(self.evidence("dead_proved"))
@@ -389,6 +390,7 @@ class Refinement(unittest.TestCase):
         reseal(forged)
         self.rejected(forged, "did not confirm the counterexample")
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_a_wrong_register_table_is_rejected(self):
         """The table that goes from the numbers of the proof to the numbers of the claim is not trusted."""
         path = self.evidence("dead_changed")
@@ -471,6 +473,7 @@ class Refinement(unittest.TestCase):
                 reseal(forged, trust=dict(loads((forged / "manifest.json").read_bytes())["trust"], binding="lean-checked"))
                 self.rejected(forged, "a function claim needs one machine and one entry state: target-mismatch")
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_two_machines_have_no_function_claim(self):
         """The contract compares two functions on one machine. This holds for a proof and for a refutation."""
         self.machines("machines", [("gfx1250", "+wavefrontsize32"), ("gfx1200", "+wavefrontsize32")], "targetId")
@@ -528,6 +531,7 @@ class Refinement(unittest.TestCase):
                 self.assertIsNone(hidden.planner)
                 self.assertTrue(hidden.reason.startswith("target-unknown: llvm-as: "), hidden.reason)
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_the_streaming_mode_is_part_of_the_machine(self):
         """AArch64TargetMachine::getSubtargetImpl selects the subtarget also by the streaming mode.
 
@@ -626,6 +630,7 @@ class Refinement(unittest.TestCase):
                 reseal(forged)
                 self.rejected(forged, "a function claim needs a trusted capture: target-override")
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_the_manifest_and_the_capture_state_one_trust(self):
         """The manifest repeats the trust of capture.json. A change of one of them is rejected.
 
@@ -656,6 +661,7 @@ class Refinement(unittest.TestCase):
         (run / "run.json").write_text(json.dumps(index))
         self.rejected(run, "manifest.trust.capture")
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_the_trust_of_a_capture_follows_from_its_paths(self):
         """Strict replay computes the trust of a capture again from its recorded sensitive paths.
 
@@ -882,6 +888,7 @@ class Refinement(unittest.TestCase):
         self.assertEqual(answer["libraryChecks"], 0)
         self.assertFalse({"library", "certificates"} & set(answer["manifests"][0]["rechecked"]))
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_a_sparse_register_number_is_rejected(self):
         """The tables of the rename step are as long as the largest number, so replay bounds it first."""
         path = self.evidence("dead_changed")
@@ -924,6 +931,7 @@ class Refinement(unittest.TestCase):
                 reseal(forged)
                 self.rejected(forged, reason)
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_forged_divergence_is_rejected(self):
         path = self.evidence("a07_diverges")
         end = loads((path / "refutation.json").read_bytes())["ends"]["new"]
@@ -940,6 +948,7 @@ class Refinement(unittest.TestCase):
                 reseal(forged)
                 self.rejected(forged, "refutation")
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_a_long_run_is_not_a_divergence(self):
         """The search finds no cycle, and the kernel accepts none, also if the search is wrong."""
         graphs = self.graphs("open_slow")
@@ -952,6 +961,7 @@ class Refinement(unittest.TestCase):
                 region_program.check_refutation(graphs, given, dict(old=stop("returns"), new=end),
                                                 self.contract("open_slow"))
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_both_sides_diverge_is_no_refutation(self):
         graphs = self.graphs("a07_diverges")
         graphs = dict(old=graphs["new"], new=graphs["new"])
@@ -961,12 +971,14 @@ class Refinement(unittest.TestCase):
             region_program.check_refutation(graphs, given, dict(old=cycle, new=cycle),
                                             self.contract("a07_diverges"))
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_source_ub_refutes_nothing(self):
         graphs = self.graphs("a09_any_result")
         with self.assertRaises(region_program.Rejected):
             region_program.check_refutation(graphs, {"$vgpr0": 0, "$vgpr1": 0}, dict(
                 old=stop("undefined"), new=stop("returns")), self.contract("a09_any_result"))
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_the_retired_conclusion_is_rejected(self):
         """Evidence of the old label states a weaker claim. Its identity differs and replay rejects it."""
         for name, files in (("a01_narrowing", ("function.json", "composition.json")), ("a02_expansion", ("refutation.json",))):
@@ -1001,6 +1013,7 @@ class Refinement(unittest.TestCase):
         reseal(forged)
         self.rejected(forged, "coverage.deletions[].dead")
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_evidence_of_another_contract_is_not_reused(self):
         """The default theorem does not stand in for the total one, and the digests show the difference."""
         forged = self.clone(self.evidence("a01_narrowing"))

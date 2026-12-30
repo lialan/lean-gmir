@@ -85,6 +85,7 @@ class Production(unittest.TestCase):
             self.assertTrue(function["theorem"].startswith(theorem), function["theorem"])
             self.assertEqual((again[name]["status"], again[name]["function"]["status"]), ("ACCEPTED", status))
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_resealed_range_inputs(self):
         from test_entry_contract import reject_inputs
         for mode in ("default", "total"):

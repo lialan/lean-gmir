@@ -7,6 +7,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+import native_report
 import region_fixtures as fx
 import families
 from mir import Unsupported
@@ -62,6 +63,7 @@ class Production(VGPRPairs, unittest.TestCase):
         for order in "SU":
             self.assertEqual(self.rows["added_nsw" + order]["function"]["inputs"]["$vgpr0"], 0x7fffffff)
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_shared_pick(self):
         for order in "SU":
             for prefix in ("pick", "escape"):
@@ -105,6 +107,7 @@ class Production(VGPRPairs, unittest.TestCase):
             with self.assertRaisesRegex(Unsupported, "rejected target expansion"):
                 project(self.texts[1], "blocksU", "new")
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_replay_rebuilds_median(self):
         for name in ("blocksS", "escapeU"):
             with self.subTest(name=name), tempfile.TemporaryDirectory() as tmp:

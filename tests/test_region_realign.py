@@ -118,6 +118,7 @@ class Realign(unittest.TestCase):
                          ("ACCEPTED", None, "REGIONS_PROVED"))
         return rounds
 
+    @native_report.retired(native_report.DOCUMENTS)
     @fx.real_library_check
     def test_a_real_failure_is_retried_within_the_budget_and_the_first_plan_comes_back(self):
         rounds = self.retried(CYCLE, "%r %s", "expand")

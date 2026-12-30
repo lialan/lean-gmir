@@ -5,6 +5,7 @@ import tempfile
 import unittest
 from unittest.mock import Mock, patch
 
+import native_report
 import region_fixtures as fx
 import fact_cases
 import proof
@@ -408,9 +409,11 @@ class Captures(unittest.TestCase):
                 self.assertIsNone(row["function"])
                 self.assertIsNone(manifest["function"])
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_parent(self):
         self.check_capture("parent", "REFUTED")
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_fix(self):
         self.check_capture("fix", "NO_GMIR_CHANGE")
 

@@ -10,6 +10,7 @@ import unittest
 from byte_model import ModelPairs, WrongSearch, select
 import bulk_cases
 import memory_cases
+import native_report
 import region_bulk
 import region_bulk_search
 import region_fixtures as fx
@@ -55,6 +56,7 @@ class Copies(ModelPairs, unittest.TestCase):
             # The search prefers an entry state in which both sides return, also if the source never touches the byte.
             self.assertEqual(self.rows[name]["function"]["ends"], dict(old="returns", new="returns"), name)
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_a_changed_test_is_rejected(self):
         """The two cases of the copy are a part of the evidence, and the kernel computes each one again."""
         def cases(d):

@@ -8,6 +8,7 @@ import json
 import re
 import unittest
 
+import native_report
 import object_cases
 import region_fixtures as fx
 import region_graph
@@ -250,6 +251,7 @@ class Globals(Production, unittest.TestCase):
                 global_local_dynamic="unmodeled-object", global_unmentioned=UNMATCHED, **back("global_exchanged"),
                 **back("global_distance", gap=PLACE))
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_forged_layouts_are_rejected(self):
         """A witness with an impossible place of the objects, or another object name, does not pass strict replay."""
         path, = self.root.glob("*/out/evidence/*-global_objects")

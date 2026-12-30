@@ -13,6 +13,7 @@ import unittest
 import control_cases
 import division_cases
 import flag_cases
+import native_report
 import region_fixtures as fx
 import region_replay
 import shift_cases
@@ -308,6 +309,7 @@ class Production(LocalPairs, unittest.TestCase):
         path, = self.root.glob(f"*/out/evidence/*-{name}")
         return path
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_the_complement_is_in_the_evidence(self):
         """B24: the relation of the branch is the complement, and Lean checks it."""
         for name, want in dict(invert_ult=1, invert_xor=1, loop_inverted=1, invert_nsw_back=1, phi_order=0,
@@ -316,6 +318,7 @@ class Production(LocalPairs, unittest.TestCase):
                 text = (self.evidence(name) / "composition.json").read_text()
                 self.assertEqual('"flips"' in text, bool(want))
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_a_division_can_give_the_complement(self):
         """One region can trap and gives the complement. The step has the reason of the trap and the mark."""
         for name in ("invert_remainder", "invert_remainder_back"):
@@ -325,6 +328,7 @@ class Production(LocalPairs, unittest.TestCase):
                 self.assertEqual(step["flips"], [True])
                 self.assertTrue(step["traps"]["show"])
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_a_forged_complement_is_rejected(self):
         """A certificate that omits or moves the complement gives no function theorem."""
         def omit_output(doc):
@@ -349,6 +353,7 @@ class Production(LocalPairs, unittest.TestCase):
                 for p, data in before.items():
                     p.write_bytes(data)
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_evidence_with_exchanged_successors_is_rejected(self):
         """A graph with another branch is not a graph of the captured MIR."""
         def exchange(doc):

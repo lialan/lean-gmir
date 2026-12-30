@@ -10,6 +10,7 @@ import form_cases
 import historical_cases
 import legal_mir
 import memory_context_cases
+import native_report
 import region_fixtures as fx
 from flag_cases import PROVED
 from region_core import evidence
@@ -26,11 +27,13 @@ def select(*ids):
 class ContextPairs(FormPairs):
     SELECT = staticmethod(select)
 
+    @native_report.retired(native_report.DOCUMENTS)
     def contexts(self, name):
         """The steps of the proof that have premises about the old side."""
         doc = json.loads((self.evidence(name) / "memory.json").read_bytes())
         return doc, [s for b in doc["blocks"] for s in b["steps"] if s.get("context")]
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_the_certificate_is_part_of_the_evidence(self):
         """A step with a context names a local certificate. Strict replay reads it from the evidence and proves it again."""
         found = 0
@@ -48,11 +51,13 @@ class Paths(ContextPairs, unittest.TestCase):
     """The condition of a branch is a premise on one path."""
     IDS = ("28B10.path",)
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_the_condition_is_a_premise(self):
         for name in ("path_range", "path_loaded", "path_compare"):
             _, steps = self.contexts(name)
             self.assertTrue(any(s["context"]["conds"] for s in steps), name)
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_a_changed_condition_is_rejected(self):
         """The condition on the other edge, no condition, and a condition that the entry of the block does not have."""
         def other(d):
@@ -78,6 +83,7 @@ class Values(ContextPairs, unittest.TestCase):
     """The ranges of several loaded values in one statement."""
     IDS = ("28B10.value",)
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_a_missing_equation_is_rejected(self):
         """Without the equation of an extension, the loaded value is any number and the local statement is another one."""
         def equations(d):

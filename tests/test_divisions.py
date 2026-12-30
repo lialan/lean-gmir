@@ -9,6 +9,7 @@ import unittest
 
 import division_cases
 import legal_pairs
+import native_report
 import region_fixtures as fx
 import region_program
 import region_replay
@@ -133,6 +134,7 @@ class Production(legal_pairs.Verified, test_flags.Pairs, unittest.TestCase):
         x, y = self.inputs("sdiv_exact_add")
         self.assertTrue(abs(x) % abs(y))
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_the_theorem_has_the_condition(self):
         """B19: each trap of the new side has a reason in the composition.
 
@@ -150,6 +152,7 @@ class Production(legal_pairs.Verified, test_flags.Pairs, unittest.TestCase):
                 marked = [p for p in path.glob("*.mir") if p.read_bytes().startswith(traps.HEADER.encode() + b"\n")]
                 self.assertEqual(bool(marked), changed)
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_evidence_about_another_division_is_rejected(self):
         """Another reason for a trap, no reason, a step without conditions, and a graph with another operation."""
         def step(change):

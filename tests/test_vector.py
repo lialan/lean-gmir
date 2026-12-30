@@ -695,6 +695,7 @@ class Production(test_flags.Pairs, unittest.TestCase):
         path, = self.root.glob(f"*/out/evidence/*-{name}")
         return path
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_the_counterexamples(self):
         """27C06: the index of the theorem is no position. 27C01: a wrong lane shows on defined unequal lanes."""
         # The batch ledger records only inputs. The production run also has the target trace.
@@ -719,6 +720,7 @@ class Production(test_flags.Pairs, unittest.TestCase):
         given = self.rows["c01_wrong_index"]["function"]["inputs"]
         self.assertNotEqual(given["$vgpr10"], given["$vgpr9"])
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_an_order_is_checked(self):
         """A composition that moves an instruction over one that it depends on is rejected."""
         path = self.composed(lambda doc: "schedule" in doc)
@@ -733,6 +735,7 @@ class Production(test_flags.Pairs, unittest.TestCase):
         self.rejects(path, reverse=reverse, repeat=repeat, missing=lambda d: d.pop("schedule"),
                      one_side=lambda d: d["schedule"].pop("new"))
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_equal_outputs_are_checked(self):
         """Equal lanes have one output of the local statement. The composition names it for each lane."""
         def steps(doc):

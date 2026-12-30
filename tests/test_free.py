@@ -15,6 +15,7 @@ from byte_model import ModelPairs, WrongSearch, select
 import bulk_cases
 import free_cases
 import memory_cases
+import native_report
 import region_bulk_search
 import region_fixtures as fx
 import region_free_search
@@ -87,16 +88,19 @@ class Values(test_loads.LoadPairs, unittest.TestCase):
             self.assertIn(row["status"], (PROVED, REFUTED), name)
             self.assertEqual(rule in row["assumptions"], name in self.CONSTANT, name)
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_a_contract_without_the_condition_is_rejected(self):
         self.rejected("constant_forward", "contract.json", lambda d: d["memory"].pop("constantRead"), "contract")
 
     def document(self, name, file):
         return json.loads((self.evidence(name) / file).read_bytes())
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_each_rule_is_in_a_proof(self):
         for name, rule in dict(choice_one="fill", choice_zero="fill", poison_lshr="dead", poison_join="dead", poison_bytes="fadeBytes").items():
             self.assertIn(rule, rules(self.document(name, "memory.json")), name)
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_a_large_choice_goes_through_another_program(self):
         for name in ("choice_masked", "choice_join", "choice_later"):
             witness = self.document(name, "refutation.json")["memory"]
@@ -108,6 +112,7 @@ class Values(test_loads.LoadPairs, unittest.TestCase):
         for name in ("part_of_wide", "fresh_wide"):
             self.unsupported(name, self.rows[name])
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_a_changed_proof_is_rejected(self):
         def steps(d, rule):
             found = [s for b in d["blocks"] for s in b["steps"] if s["rule"] == rule]
@@ -151,6 +156,7 @@ class Values(test_loads.LoadPairs, unittest.TestCase):
                 self.assertEqual(region_unread.certain(blocks, 14), found)
                 self.assertEqual(region_unread.certain(blocks, 32), [])
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_a_changed_counterexample_is_rejected(self):
         """The program between the two sides is a part of the evidence."""
         def gone(d):
@@ -210,11 +216,13 @@ class Copies(ModelPairs, unittest.TestCase):
         cells = {(s, a): 7 for s in (0, 3, 5) for a in range(0x0ff0, 0x1050)}
         self.assertNotEqual(byte_model.run(source, test_stores.State(inputs, cells, dict.fromkeys(cells, 2))), "undefined")
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_a_known_overlap_ends_the_block(self):
         for name in ("overlap_known", "overlap_down", "overlap_back", "overlap_path"):
             doc = json.loads((self.evidence(name) / "memory.json").read_bytes())
             self.assertEqual(sum("overlap" in b for b in doc["blocks"]), 1, name)
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_a_changed_overlap_is_rejected(self):
         def ends(d):
             return [b for b in d["blocks"] if "overlap" in b]

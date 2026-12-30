@@ -6,6 +6,7 @@ import re
 import sys
 import unittest
 
+import native_report
 import region_fixtures as fx
 import convert_cases
 import float_arith_cases
@@ -262,6 +263,7 @@ class Production(float_verdicts.Verdicts, unittest.TestCase):
 class Forgery(float_verdicts.Forged, unittest.TestCase):
     cases = CASES
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_fact_belongs_to_the_actual_operand(self):
         def unrelated(doc):
             self.step(doc, "recanon")["operand"] += 1

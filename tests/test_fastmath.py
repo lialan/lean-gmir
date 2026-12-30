@@ -530,6 +530,7 @@ class Production(Verdicts, unittest.TestCase):
         self.assertEqual(len(APPROXIMATE), 38)
         self.refused(*APPROXIMATE)
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_the_rules(self):
         """Each rule of a flag has a production case."""
         for name, rules in dict(nsz_plus_zero={"constantMark", "keep"}, fuse={"old", "arm"}, intersection={"mark"}).items():
@@ -552,6 +553,7 @@ class ExtremeNSZ(Verdicts, Forged, unittest.TestCase):
         for text in modules(self.cases):
             self.assertIsNone(legal_mir.errors(need(fx.LLC, "LLVM model compiler (LLC)"), text))
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_forged_zero_choice(self):
         """The ordered arm cannot witness a difference from the unflagged operation."""
         name = "fminimum_add"
@@ -565,6 +567,7 @@ class ExtremeNSZ(Verdicts, Forged, unittest.TestCase):
             row[ops.index("FP_PICK")] = 0
         self.forged(name, "refutation.json", ordered, lean=(ordered,))
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_forged_zero_class(self):
         """A resealed proof for a changed class mask must fail graph reconstruction."""
         def changed(doc):
@@ -715,6 +718,7 @@ class Forgery(Forged, unittest.TestCase):
             del doc["selection"]
         self.forged("fuse", "composition.json", other_form, another_choice, no_choice, nothing, lean=(other_form,))
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_forged_sign(self):
         """29C10: the sign of the zero, and the value that the sum keeps."""
         def same_sign(doc):
@@ -730,6 +734,7 @@ class Forgery(Forged, unittest.TestCase):
             self.step(doc, "constantMark")["rule"] = "constant"
         self.forged("nsz_plus_zero", "composition.json", same_sign, other_number, other_mate, as_constant, lean=(same_sign, other_number, other_mate))
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_forged_condition(self):
         """29C15: the condition of a selection."""
         def other_condition(doc):
@@ -763,6 +768,7 @@ class Forgery(Forged, unittest.TestCase):
             with self.assertRaises(region_program.Rejected):
                 check("other")
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_forged_refutation(self):
         def one_sum(doc):
             """2 * 3 + 4 has one result for one rounding and for two."""
@@ -814,6 +820,7 @@ class OtherEvidence(unittest.TestCase):
             more = [*lines, "$vgpr7 = COPY %a(f32)"]
             yield ("observation", k), modules({name: ((), more, more)})[0]
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_another_snapshot(self):
         jobs = [(name, None, None) for name in self.NAMES] + [(name, key, text) for name in self.NAMES for key, text in self.variants(name)]
         self.assertGreater(len(jobs), 24)
@@ -837,6 +844,7 @@ class OtherEvidence(unittest.TestCase):
                 else:
                     self.assertRegex(result, r"^REJECTED: .*(profile|graph|contract)(\.(old|new))?\.json")
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_the_proof_of_another_pair(self):
         """The new side keeps the flag in one pair, and it has none in the other one."""
         def change(root, path):

@@ -9,6 +9,7 @@ import unittest
 
 # This import gives the path of the product modules.
 from byte_model import run, ModelPairs, WrongSearch, select
+import native_report
 import region_fixtures as fx
 import region_memory
 import region_memory_search
@@ -45,10 +46,12 @@ class Regions(SummaryPairs, unittest.TestCase):
     """28C14: a proof uses the summary in place of the instructions of a region."""
     IDS = ("28C14",)
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_a_region_step_is_a_part_of_the_proof(self):
         for name in ("region_reads", "region_frame", "region_keeps", "region_covered"):
             self.assertTrue(self.steps(name, "region"), name)
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_a_smaller_summary_is_rejected(self):
         def access(summary):
             return next(b["accesses"] for b in summary if b["accesses"])
@@ -76,17 +79,20 @@ class Regions(SummaryPairs, unittest.TestCase):
         self.changed("guard_kept", guard)
         self.rejected("region_covered", "memory.json", lambda d: d.pop("summary"), "no summary")
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_a_forgotten_write_is_rejected(self):
         def clean(d):
             for m in d["memories"]:
                 m["dirty"], m["lost"] = [], []
         self.rejected("region_covered", "memory.json", clean, "Lean rejected")
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_an_address_from_a_load_has_no_range(self):
         accesses, _ = self.summary("address_forward")[0]
         self.assertIsNone(accesses[-1]["range"])
         self.assertEqual(accesses[-1]["needs"], [accesses[0]["at"]])
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_an_address_from_another_region_keeps_its_source(self):
         """The load in the region 2 uses an address that the region 0 made from a loaded byte."""
         read, = self.summary("address_forward")[2][0]
@@ -105,12 +111,14 @@ class Order(SummaryPairs, unittest.TestCase):
     says nothing about another wave or agent."""
     IDS = ("28C15",)
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_read_then_write(self):
         (read, write), _ = self.summary("order_read_write")[0]
         self.assertEqual((read["write"], write["write"]), (False, True))
         self.assertLess(read["at"], write["at"])
         self.assertEqual((write["after"], write["needs"], read["range"]), ([read["at"]], [read["at"]], write["range"]))
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_write_then_read(self):
         (write, read), _ = self.summary("order_write_read")[0]
         self.assertEqual((write["write"], read["write"]), (True, False))
@@ -119,6 +127,7 @@ class Order(SummaryPairs, unittest.TestCase):
         (write, read), _ = self.summary("order_apart_swapped")[0]
         self.assertEqual(read["after"], [])
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_the_condition_of_a_branch(self):
         blocks = self.summary("order_branch")
         self.assertEqual([len(b[0]) for b in blocks], [0, 2, 0])
@@ -127,6 +136,7 @@ class Order(SummaryPairs, unittest.TestCase):
         self.assertEqual(edges[0]["condition"], edges[1]["condition"])
         self.assertIsNotNone(edges[0]["condition"])
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_the_accesses_of_a_loop(self):
         blocks = self.summary("order_loop")
         self.assertEqual([len(b[0]) for b in blocks], [0, 2, 0])
@@ -135,6 +145,7 @@ class Order(SummaryPairs, unittest.TestCase):
         # The counter of the loop gets its next value on the edge back.
         self.assertEqual([len(e["moves"]) for e in (*blocks[0][1], *blocks[1][1])], [1, 1, 0])
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_two_regions_with_one_object(self):
         blocks = self.summary("order_shared")
         write, read = blocks[0][0][-1], blocks[1][0][0]
@@ -151,6 +162,7 @@ class Order(SummaryPairs, unittest.TestCase):
                     x["root"]["off"] = 4
         self.changed("order_shared", other)
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_a_lost_order_is_rejected(self):
         def order(summary):
             for b in summary:

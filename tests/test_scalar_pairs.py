@@ -23,6 +23,7 @@ import flag_cases
 import join_cases
 import legal_pairs
 import legalizer_cases
+import native_report
 import region_fixtures as fx
 import rounding_cases
 import scalar_cases
@@ -368,6 +369,7 @@ class Several(legal_pairs.Verified, test_flags.Pairs, unittest.TestCase):
         path, = self.root.glob(f"*/out/evidence/*-{name}")
         return path
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_the_verdicts_agree_with_langref(self):
         references = several()
         self.assertEqual(references.keys(), self.cases.keys())

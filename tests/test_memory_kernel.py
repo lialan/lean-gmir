@@ -115,6 +115,7 @@ class Kernel(unittest.TestCase):
         found, = (self.root / name).glob(f"**/evidence/*-{NAME}")
         return found
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_the_operands_of_the_compiler_are_the_effects(self):
         """Load, selection and store, with the size, the alignment and the space of each memory operand."""
         effects = {}
@@ -132,6 +133,7 @@ class Kernel(unittest.TestCase):
         self.assertEqual((found["status"], found["claim"]["status"]), ("ACCEPTED", "PROVED"))
         self.assertEqual(set(row["function"]["axioms"]), {"propext", "Classical.choice", "Quot.sound"})
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_a_choice_with_a_reader_is_not_removed(self):
         """The source has a choice of 128 bits without a reader. Another list of registers is refused by the kernel."""
         path = self.path("value")
@@ -222,6 +224,7 @@ class Compute(unittest.TestCase):
             self.assertEqual(hashlib.sha256((self.FIXTURE / name).read_bytes()).hexdigest(), row["sha256"], name)
         self.assertRegex(doc["compiler"]["sha256"], "^[0-9a-f]{64}$")
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_the_effects_are_a_load_and_a_store_in_global_memory(self):
         for name, size in dict(load_compute_store=1, add_twice=4).items():
             path, = (self.root / "out").glob(f"**/evidence/*-{name}")

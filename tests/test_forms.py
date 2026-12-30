@@ -432,6 +432,7 @@ class Reader(unittest.TestCase):
                 inputs=self.given, outputs=outputs or self.outputs, out=Path(out), verifier=self.top / "verifier.json"))
         return found, wrong, text.getvalue()
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_the_output_gives_the_answers_of_the_inventory(self):
         found, wrong, text = self.read()
         self.assertEqual(wrong, [], text)
@@ -439,6 +440,7 @@ class Reader(unittest.TestCase):
         self.assertEqual({status(x) for row in found.values() for x in row.values()} & {"PROVED", "REFUTED", "UNSUPPORTED", "INVALID_INPUT"},
                          {"PROVED", "REFUTED", "UNSUPPORTED", "INVALID_INPUT"})
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_a_changed_output_is_refused(self):
         def lose(pattern):
             def edit(top):
@@ -469,6 +471,7 @@ class Reader(unittest.TestCase):
                 edit(top)
                 self.assertTrue(self.read(top)[1])
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_an_answer_at_another_place_is_refused(self):
         with tempfile.TemporaryDirectory() as out, contextlib.redirect_stdout(io.StringIO()):
             verdicts.read(argparse.Namespace(inputs=self.given, outputs=self.outputs, out=Path(out), only="", replay=True, checkout=fx.ROOT))

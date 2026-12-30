@@ -15,6 +15,7 @@ from unittest.mock import patch
 
 import fact_cases
 import legal_mir
+import native_report
 import region_cycle
 import region_facts
 import region_fixtures as fx
@@ -234,6 +235,7 @@ class Production(test_flags.Pairs, unittest.TestCase):
         self.assertEqual([len(x["conds"]) for x in used], [1])
         self.assertGreaterEqual(len(used[0]["defs"]), 2)
 
+    @native_report.retired(native_report.DOCUMENTS)
     def load(self, name):
         path, = self.root.glob(f"*/out/evidence/*-{name}")
         doc = json.loads((path / "composition.json").read_text())

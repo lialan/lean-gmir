@@ -7,6 +7,7 @@ import unittest
 
 # This import gives the path of the product modules.
 from byte_model import run, ModelPairs, WrongSearch, select
+import native_report
 import region_fixtures as fx
 import region_weave_search
 import resize_cases
@@ -32,6 +33,7 @@ class Parts(ModelPairs, unittest.TestCase):
     """28C11: a load gets a part of a stored value, or parts of several values."""
     TABLE, IDS = resize_cases, ("28C11",)
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_a_changed_output_is_rejected(self):
         """The kernel computes the bits of each new value, so it refuses another pair of registers."""
         self.assertTrue(self.steps("part_load_join", "weave"))
@@ -56,6 +58,7 @@ class Dead(ModelPairs, unittest.TestCase):
     """28C12: a later store writes each byte before something reads it."""
     TABLE, IDS = resize_cases, ("28C12",)
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_the_covered_bytes_are_a_part_of_the_evidence(self):
         # A store of a part of a different range leaves the other bytes different (`MemRel.trim`). Only two ranges of which
         # none contains the other need `split`.
@@ -102,6 +105,7 @@ class Merged(ModelPairs, unittest.TestCase):
             self.assertEqual(self.cases[name][2], OPEN)
             self.unsupported(name, self.rows[name])
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_a_changed_alignment_is_rejected(self):
         def weak(d):
             for x in d["instrs"]:

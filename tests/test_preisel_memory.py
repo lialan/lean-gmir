@@ -3,6 +3,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
+import native_report
 import region_fixtures as fx
 import legal_mir
 import region_graph

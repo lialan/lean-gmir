@@ -9,6 +9,7 @@ import tempfile
 import unittest
 
 import bit_cases
+import native_report
 import region_fixtures as fx
 import legal_pairs
 from mir import Invalid

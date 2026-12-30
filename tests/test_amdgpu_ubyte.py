@@ -9,6 +9,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+import native_report
 import region_fixtures as fx
 import families
 import mir
@@ -241,6 +242,7 @@ class Production(unittest.TestCase):
         composition = json.loads((self.evidence("blocks") / "composition.json").read_bytes())
         self.assertEqual(len(composition["blocks"]), 2)
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_two_original_uses(self):
         for name in ("picks", "shared"):
             path = self.evidence(name)
@@ -280,6 +282,7 @@ class Production(unittest.TestCase):
         x = rows["wrong_byte"]["function"]["inputs"]["$vgpr0"]
         self.assertNotEqual(x >> 24, (x >> 16) & 255)
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_replay_rebuilds_selector(self):
         for name in ("blocks", "mask"):
             with self.subTest(name=name), tempfile.TemporaryDirectory() as tmp:

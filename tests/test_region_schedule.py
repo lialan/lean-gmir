@@ -69,6 +69,7 @@ class Checked(unittest.TestCase):
         self.assertEqual(region_program.check(doc, graphs, jobs)["axioms"], AXIOMS)
         return doc, graphs, jobs
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_a_wrong_order_is_rejected(self):
         def longest(doc):
             return max((row for side in doc["schedule"].values() for row in side), key=len)
@@ -86,6 +87,7 @@ class Checked(unittest.TestCase):
                     with self.assertRaises((region_program.Rejected, region_program.Unsupported, RegionError)):
                         region_program.check(forged, graphs, jobs)
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_lean_finds_a_dependent_move(self):
         """The renderer accepts each permutation. An order that moves an instruction over its operand stops in the kernel."""
         doc, graphs, jobs = self.load("integer")

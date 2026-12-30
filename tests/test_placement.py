@@ -87,6 +87,7 @@ class Names(unittest.TestCase):
         self.assertEqual(replay(self.root / "placed-input")[0], 0)
         reject_inputs(self, paths[name])
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_other_names_are_rejected(self):
         """The digests of each forged directory are correct. Strict replay makes the names again from the MIR."""
         def drop(doc):

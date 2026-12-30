@@ -7,6 +7,7 @@ import unittest
 
 import legal_mir
 import legal_pairs
+import native_report
 import region_fixtures as fx
 import region_replay
 import test_flags
@@ -22,6 +23,7 @@ class Production(legal_pairs.Verified, test_flags.Pairs, unittest.TestCase):
     CASES = types.SimpleNamespace(build=cases)
     SHARDS = 2
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_saturation_signedness_is_bound(self):
         def exchange(graph):
             shift, = [x for x in graph["instrs"] if x["opKey"] == "G_SSHLSAT"]

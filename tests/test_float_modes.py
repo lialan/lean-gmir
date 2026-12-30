@@ -13,6 +13,7 @@ import tempfile
 import unittest
 import unittest.mock
 
+import native_report
 import region_fixtures as fx
 import float_cases
 import float_env
@@ -481,6 +482,7 @@ class Production(unittest.TestCase):
     def test_29a10(self):
         self.check(*self.of("29A10"))
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_29a11(self):
         """One pair has another answer in another mode, and each environment has its own claim."""
         self.check(*self.of("29A11"))
@@ -494,6 +496,7 @@ class Production(unittest.TestCase):
         hashes = [json.loads((self.evidence(n) / "manifest.json").read_text())["contractHash"] for n in names]
         self.assertEqual(len(set(hashes)), len(names))
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_the_rules(self):
         """The rules of GMIR/FPModeTrip.lean are the proof of the fold in another mode."""
         for name in ("trip_f16_flush32", "trip_f16_output", "trip_bf16_output", *(f"trip_{f}_f64_output" for f in ("f16", "bf16", "f32"))):
@@ -611,6 +614,7 @@ class Limits(unittest.TestCase):
             with self.subTest(name):
                 self.assertEqual(self.rows[name]["reason"], self.pairs[name][2])
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_a_hidden_change_cannot_be_no_change(self):
         """Strict replay calculates the status of two equal programs in two environments again."""
         copy = self.root / "forged"
@@ -833,6 +837,7 @@ class Forgery(unittest.TestCase):
         except (RegionError, region_replay.proof.Rejected) as exc:
             return f"REJECTED: {exc}"
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_vector_layout(self):
         import float_pairs
         import float_vector_cases
@@ -847,6 +852,7 @@ class Forgery(unittest.TestCase):
         reseal(path)
         self.assertIn("graph.old.json", self.answer(path))
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_dependency_identity(self):
         # The actual in-tree arithmetic, NaN and rounding definitions enter checkerDeps.
         for file in ("GMIR/FPArith.lean", "GMIR/FPSemantics.lean", "GMIR/FPRound.lean"):
@@ -859,6 +865,7 @@ class Forgery(unittest.TestCase):
                 reseal(path, checker=proof.digest(deps))
                 self.assertTrue(self.answer(path).startswith("REJECTED"))
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_profile_identity(self):
         for field, value in (("modelPin", "0" * 40), ("features", ["+wavefrontsize64"])):
             _, path = self.copied("trip_f16_default")
@@ -866,6 +873,7 @@ class Forgery(unittest.TestCase):
             reseal(path)
             self.assertTrue(self.answer(path).startswith("REJECTED"))
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_the_snapshots_of_another_mode(self):
         """The snapshots of the evidence get another mode or no function. The proof files do not change."""
         jobs = [("trip_f16_default", None), ("canonicalize_bfloat", None), ("canonicalize_bfloat_wrong", None)]
@@ -902,6 +910,7 @@ class Forgery(unittest.TestCase):
                     # The mode is in the profile and in the graph, and strict replay reads both from the snapshot again.
                     self.assertRegex(result, r"^REJECTED: .*(profile|graph)\.(old|new)\.json")
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_a_proof_of_another_program(self):
         """The theorem names the modes, so a composition of one mode does not prove the pair in another mode."""
         def moved(name, source, file):

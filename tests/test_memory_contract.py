@@ -137,6 +137,7 @@ class Contract(unittest.TestCase):
     def part(self, name, where=None):
         return loads(((where or self.where)[name] / "contract.json").read_bytes()).get("memory")
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_each_pair_with_an_effect_names_the_model(self):
         for name in PAIRS:
             with self.subTest(name):
@@ -154,6 +155,7 @@ class Contract(unittest.TestCase):
                     expected.append("entry:gmir-entry-v2")
                 self.assertEqual(row["assumptions"], expected)
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_an_event_has_the_order_the_volatile_flag_and_the_fence(self):
         want = dict(after_a_load=("memory-effect", False, [], False), volatile_load=("memory-effect", True, [], False),
                     atomic=("atomic-effect", False, ["monotonic"], False),
@@ -228,6 +230,7 @@ class Contract(unittest.TestCase):
             self.assertEqual((other["layout"], other["addressSpaces"]), ("unknown", []))
             self.assertNotIn("observed", other)
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_each_value_is_in_the_identity(self):
         made = loads((self.where["after_a_load"] / "contract.json").read_bytes())
         manifest = loads((self.where["after_a_load"] / "manifest.json").read_bytes())
@@ -386,6 +389,7 @@ class Replay(unittest.TestCase):
             with self.subTest(name):
                 self.assertEqual((code, answer and answer["status"]), (0, "ACCEPTED"), error)
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_another_value(self):
         """28D13 needs this for each value. The values outside the schema are refused by the schema."""
         # The rule for claims reads `accesses`, so "none" would permit a verdict.
@@ -414,6 +418,7 @@ class Replay(unittest.TestCase):
             cases.append((out, "memory." + key))
         self.refused(*cases)
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_a_missing_part_and_a_new_part(self):
         cases = []
         for name in ("after_a_load", "volatile_load", "store_removed"):
@@ -426,6 +431,7 @@ class Replay(unittest.TestCase):
         rebuild(where)
         self.refused(*cases, (out, "other parts: memory"))
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_a_claim_without_a_model_of_the_effects(self):
         """The refutation of another pair, in the evidence of a pair with a volatile load."""
         out, where = self.forge("volatile_load", "claim")
@@ -434,6 +440,7 @@ class Replay(unittest.TestCase):
         reseal(where, trust=loads((source / "manifest.json").read_bytes())["trust"])
         self.refused((out, "refutation.json", "a model of each memory effect: memory-semantics"))
 
+    @native_report.retired(native_report.DOCUMENTS)
     def test_the_rule_for_claims(self):
         made = loads((self.root / "volatile_load/evidence" / self.names["volatile_load"] / "contract.json").read_bytes())
         self.assertEqual(contracts.memory_gaps(made), ["memory-semantics"])
