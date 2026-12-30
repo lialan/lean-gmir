@@ -3497,7 +3497,7 @@ static V bindPrograms(const Pair &P, const O &Analysis, O &Location,
   }
   if (s.choice || s.memory) {
     // This proof form has no place for the operations.
-    if (f.get("opaqueSlots"))
+    if (f.get("opaqueSlots") && !s.Straight)
       return gap("a choice or a memory access together with an operation "
                  "without a given meaning");
     // planRule discharges paired choices per output, including split

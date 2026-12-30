@@ -534,7 +534,7 @@ pointer. The limits of [indexed accesses](#indexed-loads-and-stores) also apply.
 
 ### Atomic accesses
 
-`G_ATOMIC_CMPXCHG`, `G_ATOMIC_CMPXCHG_WITH_SUCCESS`, and
+`G_ATOMIC_CMPXCHG`, `G_ATOMIC_CMPXCHG_WITH_SUCCESS`, the integer `G_ATOMICRMW_*` opcodes, and
 `G_LOAD` and `G_STORE` with an atomic ordering have a sequential model for
 [real LLVM MIR](#input-form-2-real-llvm-mir).
 
@@ -551,9 +551,12 @@ includes the accesses that are not atomic. The tool compares for each access:
 - the kind, the size, the alignment and the address space
 - the orderings, the name of the synchronization scope and the `mmra` annotation
 - the address, and the written value or the operands
+- for a read-modify-write, the written value for each value that the memory can
+  hold, and not only for the value that this thread stored
 
 So the tool can prove a change of the operation that keeps the access. Examples
-are a wider operand with the same access, and `G_ATOMIC_CMPXCHG_WITH_SUCCESS` to
+are `G_ATOMICRMW_SUB` to `G_ATOMICRMW_ADD` with the negated operand, a wider
+operand with the same access, and `G_ATOMIC_CMPXCHG_WITH_SUCCESS` to
 `G_ATOMIC_CMPXCHG` and a comparison. The result is `UNKNOWN`, with a reason, if the
 change removes, adds, merges, splits or moves an access, or changes one of its
 attributes. LLVM permits some of these changes, for example a new order of two

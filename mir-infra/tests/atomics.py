@@ -70,6 +70,11 @@ def pair(old, new, outputs=("r",), status="PROVED", detail=""):
     return body(old, outputs), body(new, outputs), status, detail
 
 
+def update(op, arg="x", ty="i32", order="monotonic", pointer="p", result="r", size=32, more="", flags=""):
+    return (f"%{result}:_({ty}) = G_ATOMICRMW_{op} %{pointer}(p1), %{arg}{more} :: "
+            f"({flags}load store {order} (s{size}), addrspace 1)")
+
+
 def cmpxchg(success=False, compare="x", new="y", order="acq_rel monotonic", ty="i32", size=32):
     results = f"%r:_({ty}), %s:_(i1)" if success else f"%r:_({ty})"
     return (f"{results} = G_ATOMIC_CMPXCHG{'_WITH_SUCCESS' if success else ''} %p(p1), %{compare}, %{new} :: "
@@ -77,21 +82,40 @@ def cmpxchg(success=False, compare="x", new="y", order="acq_rel monotonic", ty="
 
 
 LOAD, STORE = "%r:_(i32) = G_LOAD %p(p1) :: (load acquire (s32), addrspace 1)", "G_STORE %x(i32), %p(p1) :: (store release (s32), addrspace 1)"
+PLAIN = "G_STORE %y(i32), %q(p1) :: (store (s32), addrspace 1)"
 DEAD = "%dead:_(i32) = G_ADD %x, %x"
 FLAG = "%z:_(i32) = G_ZEXT %s(i1)"
 SMALL = ["%a:_(i8) = G_TRUNC %x(i32)", "%b:_(i8) = G_TRUNC %y(i32)"]
 OLD = "%z:_(i32) = G_ZEXT %r(i8)"
 WIDE = ["%c:_(i32) = G_ANYEXT %a(i8)", "%d:_(i32) = G_ANYEXT %b(i8)"]
 LOW = ["%t:_(i8) = G_TRUNC %r(i32)", "%z:_(i32) = G_ZEXT %t(i8)"]
+HALF, LONG = "%h:_(i16) = G_TRUNC %x(i32)", "%l:_(i64) = G_ZEXT %x(i32)"
 MASK = "%m:_(i32) = G_CONSTANT i32 255"
+INTEGER = "XCHG ADD SUB AND NAND OR XOR MAX MIN UMAX UMIN UINC_WRAP UDEC_WRAP USUB_COND USUB_SAT".split()
+
 EQUAL = {
     "cmpxchg": pair([cmpxchg(), DEAD], [cmpxchg()]),
     "cmpxchg_flag": pair([cmpxchg(True), FLAG, DEAD], [cmpxchg(True), FLAG], ["r", "z"]),
     "cmpxchg_lowered": pair([cmpxchg(True), FLAG], [cmpxchg(), "%s:_(i1) = G_ICMP intpred(eq), %r(i32), %x", FLAG], ["r", "z"]),
     "cmpxchg_widened": pair([*SMALL, cmpxchg(compare="a", new="b", ty="i8", size=8), OLD],
                             [*SMALL, *WIDE, cmpxchg(compare="c", new="d", size=8), *LOW], ["z"]),
+    **{op.lower(): pair([update(op), DEAD], [update(op)]) for op in INTEGER},
+    "sub_lowered": pair([update("SUB")], ["%zero:_(i32) = G_CONSTANT i32 0", "%n:_(i32) = G_SUB %zero, %x", update("ADD", "n")]),
+    "sub_constant": pair(["%k:_(i32) = G_CONSTANT i32 7", update("SUB", "k")], ["%k:_(i32) = G_CONSTANT i32 -7", update("ADD", "k")]),
+    "add_widened": pair([*SMALL, update("ADD", "a", "i8", size=8), OLD], [*SMALL, WIDE[0], update("ADD", "c", size=8), *LOW], ["z"]),
+    "add_masked": pair([*SMALL, update("ADD", "a", "i8", size=8), OLD],
+                       [*SMALL, WIDE[0], update("ADD", "c", size=8), MASK, "%z:_(i32) = G_AND %r, %m"], ["z"]),
+    "min_signed": pair([*SMALL, update("MIN", "a", "i8", size=8), "%z:_(i32) = G_SEXT %r(i8)"],
+                       [*SMALL, "%c:_(i32) = G_SEXT %a(i8)", update("MIN", "c", size=8), "%z:_(i32) = G_SEXT_INREG %r, 8"], ["z"]),
+    "xchg_widened": pair([*SMALL, update("XCHG", "a", "i8", size=8), OLD], [*SMALL, WIDE[0], update("XCHG", "c", size=8), *LOW], ["z"]),
     "load": pair([LOAD, DEAD], [LOAD]),
     "store": pair([STORE, DEAD], [STORE], []),
+    "add_i16": pair([HALF, update("ADD", "h", "i16", size=16), "%z:_(i32) = G_ZEXT %r(i16)", DEAD],
+                    [HALF, update("ADD", "h", "i16", size=16), "%z:_(i32) = G_ZEXT %r(i16)"], ["z"]),
+    "add_i64": pair([LONG, update("ADD", "l", "i64", size=64), "%z:_(i32) = G_TRUNC %r(i64)", DEAD],
+                    [LONG, update("ADD", "l", "i64", size=64), "%z:_(i32) = G_TRUNC %r(i64)"], ["z"]),
+    "two_updates": pair([update("ADD"), update("OR", "y", pointer="q", result="s"), DEAD],
+                        [update("ADD"), update("OR", "y", pointer="q", result="s")], ["r", "s"]),
 }
 # The usual output of the legalizer of AArch64, for an operation with 8 bits.
 ARM_ENTRY = ["bb.0:", "liveins: $x0, $w1, $w2", "%p:_(p0) = COPY $x0", "%x:_(i32) = COPY $w1", "%y:_(i32) = COPY $w2", *SMALL]
@@ -106,23 +130,68 @@ ARM = {
     "arm_cmpxchg": arm([cmpxchg(True, "a", "b", "seq_cst seq_cst", "i8", 8), FLAG],
                        ["%c:_(i32) = G_ZEXT %a(i8)", WIDE[1], cmpxchg(False, "c", "d", "seq_cst seq_cst", size=8), MASK,
                         "%l:_(i32) = G_AND %r, %m", "%s:_(i1) = G_ICMP intpred(eq), %l(i32), %c", FLAG]),
+    "arm_sub": arm([update("SUB", order="seq_cst", result="z")],
+                   ["%zero:_(i32) = G_CONSTANT i32 0", "%n:_(i32) = G_SUB %zero, %x", update("ADD", "n", order="seq_cst", result="z")]),
+    "arm_wrong": arm([update("SUB", order="seq_cst", result="z")], [update("ADD", order="seq_cst", result="z")], "REFUTED"),
 }
 WRONG = {
     "cmpxchg_swapped": pair([cmpxchg()], [cmpxchg(compare="y", new="x")], status="REFUTED"),
     "cmpxchg_inverted": pair([cmpxchg(True), FLAG], [cmpxchg(), "%s:_(i1) = G_ICMP intpred(ne), %r(i32), %x", FLAG], ["r", "z"], "REFUTED"),
+    **{f"{a.lower()}_{b.lower()}": pair([update(a)], [update(b)], status="REFUTED") for a, b in (
+        ("ADD", "SUB"), ("AND", "NAND"), ("OR", "XOR"), ("MAX", "UMAX"), ("MIN", "UMIN"), ("UINC_WRAP", "ADD"), ("UDEC_WRAP", "SUB"),
+        ("USUB_COND", "USUB_SAT"), ("XCHG", "OR"))},
+    "result": pair([update("ADD")], [update("ADD", result="o"), "%r:_(i32) = G_ADD %o, %x"], status="REFUTED"),
     "store_value": pair([STORE], [STORE.replace("%x", "%y")], [], "REFUTED"),
     "load_address": pair([LOAD], [LOAD.replace("%p", "%q")], status="REFUTED"),
 }
 ACCESSES = ": the order, the number or the attributes of the memory accesses is different"
+TWICE = [update("ADD", "one"), update("ADD", "one", result="s")]
+ONE = "%one:_(i32) = G_CONSTANT i32 1"
 OPEN = {
+    "ordering": pair([update("ADD")], [update("ADD", order="acquire")], status="UNKNOWN", detail="G_ATOMICRMW_ADD" + ACCESSES),
     "failure_ordering": pair([cmpxchg()], [cmpxchg(order="acq_rel acquire")], status="UNKNOWN", detail="G_ATOMIC_CMPXCHG" + ACCESSES),
+    # The two names are not in the module. Each one gets the same number in its own file.
+    "scope": pair([update("ADD", order='syncscope("first") monotonic')], [update("ADD", order='syncscope("second") monotonic')],
+                  status="UNKNOWN", detail="G_ATOMICRMW_ADD" + ACCESSES),
+    "tag": pair([update("ADD")], [update("ADD", more=", mmra !0")], status="UNKNOWN", detail="G_ATOMICRMW_ADD" + ACCESSES),
+    "removed": pair([update("ADD")], [DEAD], ["x"], "UNKNOWN", "G_ATOMICRMW_ADD" + ACCESSES),
+    "duplicated": pair([update("OR")], [update("OR"), update("OR", result="s")], status="UNKNOWN", detail="G_ATOMICRMW_OR" + ACCESSES),
+    # Correct for one thread, but another thread can see the value between the two updates.
+    "merged": pair([ONE, *TWICE], ["%two:_(i32) = G_CONSTANT i32 2", update("ADD", "two")], status="UNKNOWN",
+                   detail="G_ATOMICRMW_ADD" + ACCESSES),
     # Correct only if no other thread writes to the memory.
     "one_thread_load": pair(["G_STORE %x(i32), %p(p1) :: (store (s32), addrspace 1)", LOAD],
                             ["G_STORE %x(i32), %p(p1) :: (store (s32), addrspace 1)", LOAD.replace("%r", "%o"), "%r:_(i32) = COPY %x(i32)"],
                             status="UNKNOWN", detail="kernel did not discharge the complete claim"),
+    "moved": pair([PLAIN, update("ADD")], [update("ADD"), PLAIN], status="UNKNOWN", detail="G_ATOMICRMW_ADD" + ACCESSES),
     "made_plain": pair([LOAD], [LOAD.replace("acquire ", "")], status="UNKNOWN", detail="G_LOAD" + ACCESSES),
+    # The value in memory is 0 for one thread. The operations are different for another value.
+    "other_operation": pair(["%x0:_(i32) = G_CONSTANT i32 0", STORE.replace("%x", "%x0"), update("ADD")],
+                            ["%x0:_(i32) = G_CONSTANT i32 0", STORE.replace("%x", "%x0"), update("OR")], status="UNKNOWN",
+                            detail="kernel did not discharge the complete claim"),
 }
-SETS = (("equal", EQUAL, 0), ("aarch64", ARM, 0, "--forward"), ("wrong", WRONG, 4, "--forward"), ("open", OPEN, 5, "--forward"))
+LOOP = ["bb.0:", "successors: %bb.1", "liveins: $vgpr0_vgpr1, $vgpr4", "%p:_(p1) = COPY $vgpr0_vgpr1", "%x:_(i32) = COPY $vgpr4",
+        "%i:_(i32) = G_LOAD %p(p1) :: (load (s32), addrspace 1)", "bb.1:", "successors: %bb.1, %bb.2",
+        "%c:_(i32) = G_PHI %i(i32), %bb.0, %r(i32), %bb.1", "%n:_(i32) = G_ADD %c, %x",
+        "%r:_(i32), %s:_(i1) = G_ATOMIC_CMPXCHG_WITH_SUCCESS %p(p1), %c, %n :: (load store monotonic monotonic (s32), addrspace 1)",
+        "G_BRCOND %s(i1), %bb.2", "G_BR %bb.1", "bb.2:", "$vgpr16 = COPY %r(i32)", "S_ENDPGM 0, implicit $vgpr16"]
+LOCAL, FLAT = "%l:_(p3) = G_INTTOPTR %x(i32)", "%g:_(p0) = G_ADDRSPACE_CAST %p(p1)"
+REFUSED = {
+    "loop": (body([update("ADD")], ["r"]), LOOP, "UNSUPPORTED", "G_ATOMICRMW_ADD: an atomic access in a function with more than one block"),
+    "volatile": pair([update("ADD", flags="volatile "), DEAD], [update("ADD", flags="volatile ")], status="UNSUPPORTED",
+                     detail="G_ATOMICRMW_ADD: a volatile atomic access"),
+    # A flat address can name a byte of local memory.
+    "flat_and_local": pair([LOCAL, FLAT, update("ADD", "y", pointer="l", result="s").replace("p1", "p3").replace("addrspace 1", "addrspace 3"),
+                            update("ADD", pointer="g").replace("p1", "p0").replace(", addrspace 1", ""), DEAD],
+                           [LOCAL, FLAT, update("ADD", "y", pointer="l", result="s").replace("p1", "p3").replace("addrspace 1", "addrspace 3"),
+                            update("ADD", pointer="g").replace("p1", "p0").replace(", addrspace 1", "")], status="UNSUPPORTED",
+                           detail="address spaces 0 and 3 can name the same memory"),
+    "high_bits": pair([*SMALL, *WIDE, update("ADD", "c", size=8), DEAD], [*SMALL, *WIDE, update("ADD", "c", size=8)], status="UNSUPPORTED",
+                      detail="G_ATOMICRMW_ADD: a use of the undefined high bits of the result"),
+}
+
+SETS = (("equal", EQUAL, 0), ("aarch64", ARM, 4, "--forward"), ("wrong", WRONG, 4, "--forward"), ("open", OPEN, 5, "--forward"),
+        ("refused", REFUSED, 3, "--forward"))
 if sys.argv[1] == "prove":
     for case in SETS:
         compare(*case)

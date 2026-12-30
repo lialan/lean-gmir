@@ -1461,8 +1461,8 @@ theorem verified (s : Regs) (m : MemoryState) :
     MemoryEffect.spaceCell, MemoryEffect.level, MemoryEffect.vector, MemoryEffect.laneInsts,
     MemoryEffect.lane, MemoryEffect.rangeInsts, MemoryEffect.range, List.range_succ,
     Regs.set, Regs.env, Expr.traps, Expr.eval, exitTerm, Jump.close, Jump.exec, obs)"
-      << (Atomics ? ", accessRegs, Op.mask_low, "
-                     "compareVal_zext, resizeVal_back" : "") << R"(] <;> rfl
+      << (Atomics ? ", accessRegs, Op.sub_from_zero, Op.sub_literal, "
+                     "Op.mask_low, compareVal_zext, resizeVal_back" : "") << R"(] <;> rfl
 )";
     if (Opens) {
       S << R"(theorem opens : Opens beforeCode openCode := by

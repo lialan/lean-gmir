@@ -80,9 +80,9 @@ struct Expander {
   // A write is before the current row. A part of a copy has several bytes.
   bool Wrote = false, WideCopy = false;
   // For a function with an atomic access: the name of each access in program
-  // order.
+  // order, and the widths of the entry values that this side adds.
   bool Atomic = false;
-  A Accesses;
+  A Accesses, Slots;
   // The part of a wide result that comes from the memory.
   std::map<unsigned, unsigned> Narrow;
 
@@ -604,6 +604,27 @@ struct Expander {
     return bits(type(Reg)) == Width ? clone(Reg)
                                     : value("i" + std::to_string(Width));
   }
+  // An entry value that no instruction defines. The claim holds for each value.
+  unsigned any(unsigned Reg) {
+    unsigned Width = bits(type(Reg)), Fresh = clone(Reg);
+    emit(TargetOpcode::COPY, "memory value", 0, Fresh, {});
+    (*Rows.back().getAsObject())["opaque"] = A{O{{"event", false},
+                                                 {"name", "memory value"},
+                                                 {"slot", Slots.size()},
+                                                 {"args", A{}},
+                                                 {"dsts", A{V(A{Fresh, 0})}},
+                                                 {"widths", A{Width}}}};
+    Slots.push_back(Width);
+    return Fresh;
+  }
+  void moveSlots(unsigned By) {
+    for (auto &Row : Rows)
+      if (auto *Values = Row.getAsObject()->getArray("opaque"))
+        for (auto &Value : *Values) {
+          auto &Slot = (*Value.getAsObject())["slot"];
+          Slot = integer(Slot) + By;
+        }
+  }
   // The low bits that an access writes or compares.
   unsigned low(unsigned Reg, unsigned Width) {
     if (bits(type(Reg)) == Width)
@@ -755,6 +776,76 @@ struct Expander {
                   Compared);
   }
 
+  // LangRef "atomicrmw". `Old` is the value in memory. Each formula is the text
+  // of LangRef. The steps have the semantics of the scalar opcodes.
+  std::optional<unsigned> update(StringRef Op, unsigned Old, unsigned Arg) {
+    unsigned Width = bits(type(Arg));
+    auto Step = [&](unsigned Opcode, StringRef Name, unsigned X, unsigned Y) {
+      unsigned Reg = clone(Arg);
+      emit(Opcode, Name, 0, Reg, {X, Y});
+      return Reg;
+    };
+    auto Compare = [&](StringRef Predicate, unsigned Code, unsigned X,
+                       unsigned Y) {
+      return compare(Predicate, Code, value("i1"), X, Y);
+    };
+    auto Select = [&](unsigned Test, unsigned X, unsigned Y) {
+      unsigned Reg = clone(Arg);
+      emit(TargetOpcode::G_SELECT, "G_SELECT", 0, Reg, {Test, X, Y});
+      return Reg;
+    };
+    if (Op == "XCHG")
+      return Arg;
+    struct Direct {
+      StringRef Name, Scalar;
+      unsigned Opcode;
+    };
+    static const Direct Table[] = {
+        {"ADD", "G_ADD", TargetOpcode::G_ADD},
+        {"SUB", "G_SUB", TargetOpcode::G_SUB},
+        {"AND", "G_AND", TargetOpcode::G_AND},
+        {"OR", "G_OR", TargetOpcode::G_OR},
+        {"XOR", "G_XOR", TargetOpcode::G_XOR},
+        {"MAX", "G_SMAX", TargetOpcode::G_SMAX},
+        {"MIN", "G_SMIN", TargetOpcode::G_SMIN},
+        {"UMAX", "G_UMAX", TargetOpcode::G_UMAX},
+        {"UMIN", "G_UMIN", TargetOpcode::G_UMIN},
+        // "(*ptr u>= val) ? *ptr - val : 0"
+        {"USUB_SAT", "G_USUBSAT", TargetOpcode::G_USUBSAT}};
+    if (const auto *It = llvm::find_if(
+            Table, [&](const Direct &Row) { return Row.Name == Op; });
+        It != std::end(Table))
+      return Step(It->Opcode, It->Scalar, Old, Arg);
+    // "~(*ptr & val)"
+    if (Op == "NAND")
+      return Step(TargetOpcode::G_XOR, "G_XOR",
+                  Step(TargetOpcode::G_AND, "G_AND", Old, Arg),
+                  literal(APInt::getAllOnes(Width)));
+    // "(*ptr u>= val) ? 0 : (*ptr + 1)"
+    if (Op == "UINC_WRAP") {
+      unsigned Next =
+          Step(TargetOpcode::G_ADD, "G_ADD", Old, literal(APInt(Width, 1)));
+      return Select(Compare("uge", CmpInst::ICMP_UGE, Old, Arg),
+                    literal(APInt(Width, 0)), Next);
+    }
+    // "((*ptr == 0) || (*ptr u> val)) ? val : (*ptr - 1)"
+    if (Op == "UDEC_WRAP") {
+      unsigned Next =
+          Step(TargetOpcode::G_SUB, "G_SUB", Old, literal(APInt(Width, 1)));
+      unsigned Zero =
+          Compare("eq", CmpInst::ICMP_EQ, Old, literal(APInt(Width, 0)));
+      unsigned Above = Compare("ugt", CmpInst::ICMP_UGT, Old, Arg);
+      unsigned Wraps = value("i1");
+      emit(TargetOpcode::G_OR, "G_OR", 0, Wraps, {Zero, Above});
+      return Select(Wraps, Arg, Next);
+    }
+    // "(*ptr u>= val) ? *ptr - val : *ptr"
+    if (Op == "USUB_COND") {
+      unsigned Less = Step(TargetOpcode::G_SUB, "G_SUB", Old, Arg);
+      return Select(Compare("uge", CmpInst::ICMP_UGE, Old, Arg), Less, Old);
+    }
+    return std::nullopt;
+  }
   unsigned compare(StringRef Predicate, unsigned Code, unsigned Dst, unsigned X,
                    unsigned Y) {
     emit(TargetOpcode::G_ICMP, "G_ICMP", 0, Dst, {});
@@ -838,7 +929,17 @@ struct Expander {
       Kind = "cmpxchg " + std::to_string(Width) + " bits";
       Compared.insert(Compared.end(), Args.begin(), Args.end());
     } else {
-      return fail("unsupported operation");
+      Op.consume_front("G_ATOMICRMW_");
+      auto Result = update(Op, Old, Args[0]);
+      if (Result) {
+        Next = *Result;
+        // Each value can be in memory if there are more threads. Each operation
+        // takes one entry value, so equal lists of accesses have equal values.
+        Kind = "atomicrmw " + std::to_string(Width) + " bits";
+        Compared.push_back(*update(Op, any(Args[0]), Args[0]));
+      } else {
+        return fail("unsupported operation");
+      }
     }
     access(true, Next, Pointer, std::move(Store));
     return record(MI, Original, Kind, Compared);
@@ -974,7 +1075,7 @@ std::optional<ExpandedPair> expandOperations(const Pair &P, const O &Analysis) {
   if (!Any && !Unordered)
     return std::nullopt;
   ExpandedPair Result{P, {}, {}, {}, {}, {}};
-  A Accesses[2];
+  A Accesses[2], Slots;
   Result.OpenRanges = OpenRanges;
   if (Unordered)
     for (const auto &Name : Free)
@@ -987,8 +1088,14 @@ std::optional<ExpandedPair> expandOperations(const Pair &P, const O &Analysis) {
     E.KeepInline = Inline[1];
     E.Atomic = Atomic;
     bool Done = E.run(Unordered && !Side);
-    if (Done && Atomic)
+    if (Done && Atomic) {
       Accesses[Side] = E.Accesses;
+      // Equal accesses share their entry values.
+      if (!Side || Accesses[0] != Accesses[1]) {
+        E.moveSlots(Slots.size());
+        Slots.insert(Slots.end(), E.Slots.begin(), E.Slots.end());
+      }
+    }
     if (!Done) {
       const auto &MI = obj(array(Facts, "mi")[E.Current]);
       Result.Unsupported = str(MI, "mnemonic") + ": " + E.Error;
@@ -1029,6 +1136,10 @@ std::optional<ExpandedPair> expandOperations(const Pair &P, const O &Analysis) {
                          ": the order, the number or the attributes of the "
                          "memory accesses is different")
                             .str();
+    for (V *Endpoint : {&Result.Pairing.old, &Result.Pairing.now})
+      if (!Slots.empty())
+        (*Endpoint->getAsObject()->getObject("facts"))["opaqueSlots"] =
+            A(Slots);
     Result.Atomics = O{{"model", "one thread: load, operation, store"},
                        {"accesses", std::move(Accesses[0])}};
   }

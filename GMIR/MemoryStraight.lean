@@ -93,6 +93,15 @@ theorem MemoryProgram.refines_of_opens {C : MemoryContract} {A A' B : List Memor
       exact ⟨_, ⟨_, ⟨0, .refl _⟩, step, rfl⟩, MemoryObsRefines.refl _ _⟩
     · cases k
 
+/-! The legalizer writes `atomicrmw sub` as `atomicrmw add` of the negated operand. -/
+
+theorem Op.sub_from_zero {w : Nat} (x y : Value w) : Op.eval .add x (Op.eval .sub (.val 0#w) y) = Op.eval .sub x y := by
+  cases x <;> cases y <;> simp [Op.eval, GMIR.add, GMIR.sub, strict, BitVec.sub_eq_add_neg]
+
+theorem Op.sub_literal {w : Nat} (x : Value w) (c : BitVec w) :
+    Op.eval .sub x (.val c) = Op.eval .add x (.val (-c)) := by
+  cases x <;> simp [Op.eval, GMIR.add, GMIR.sub, strict, BitVec.sub_eq_add_neg]
+
 /-! The legalizer makes the value of a narrow access wider. A mask or a comparison then uses only its low bits. -/
 
 theorem Op.mask_low {n w : Nat} (x : Value n) (m : BitVec w) (h : m = (BitVec.allOnes n).setWidth w) :
