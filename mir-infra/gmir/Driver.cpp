@@ -266,6 +266,7 @@ struct Session {
     // The composition budget does not apply to independent value claims.
     unsigned Seconds = local ? Options::MaxLeanSeconds : opt.LeanSeconds;
     bool TimedOut = false;
+    bool Opaque = opaquePrograms(binding);
     if (Total) {
       row["conclusion"] = "total_on_admissible_inputs";
       A Inputs;
@@ -284,6 +285,10 @@ struct Session {
       // the other non-finite results.
       if (Negative && (Branch || Specialized ||
                        (Dag && Dag->getString("model") == "neonTransfer")))
+        continue;
+      // The value of an operation without a given meaning is not known. So a
+      // difference that depends on it is not a counterexample.
+      if (Negative && Opaque)
         continue;
       bool Cycles = Attempt == 2;
       bool ConcreteWitness =
@@ -308,6 +313,8 @@ struct Session {
                                    : leanSource(binding, Negative);
       if (Total && !Claim.empty())
         Claim += totalClaim(binding, Negative, Cycles);
+      if (Opaque && !Claim.empty())
+        Claim += opaqueClaim(binding);
       if (Claim.empty() || (recorded && Claim != expected))
         continue;
       std::string response;
@@ -359,6 +366,7 @@ struct Session {
         row["scope"] = "Function";
         row["theorem"] = Total                ? "totalVerified"
                          : Store || Registers ? "verified"
+                         : Opaque             ? "opaqueVerified"
                                               : "programVerified";
         row["basis"] = Negative ? "function-refutation" : "function-theorem";
         if (!Total)
@@ -427,8 +435,16 @@ struct Session {
     require(!recorded, "claim rejected");
     StringRef Reason = TimedOut ? "verifier-timeout"
                                 : "kernel did not discharge the complete claim";
+    std::string Unproved;
+    if (Opaque && !TimedOut) {
+      Unproved = "no proof, and no counterexample because the value of an "
+                 "operation is not known:";
+      for (const auto &Name : array(binding, "opaque"))
+        Unproved += (" " + *Name.getAsString()).str();
+      Reason = Unproved;
+    }
     Proof.emit(Reason);
-    row["reason"] = Reason;
+    row["reason"] = Reason.str();
     return "UNKNOWN";
   }
   O rewriteDirection(StringRef Text, bool Reverse, const V &Saved,
@@ -1405,6 +1421,7 @@ struct Session {
                (kind == "Branch" || kind == "Selected" || kind == "Memory" ||
                 kind == "Choice" || obj(binding).getObject("wave") ||
                 obj(binding).get("sourceNumberChoices") ||
+                obj(binding).get("opaque") ||
                 obj(binding).getString("frexp") == "source-specialization")) {
         status = "UNSUPPORTED";
         row["reason"] = "totality requires a deterministic scalar program";
@@ -1606,8 +1623,8 @@ struct Session {
             reverse["dag"] = O(*Back);
             reverse["reverseDag"] = O(dag);
           }
-          for (const auto *Key :
-               {"wave", "ldsSize", "workitemX", "frexp", "sourceNumberChoices"})
+          for (const auto *Key : {"wave", "ldsSize", "workitemX", "frexp",
+                                  "sourceNumberChoices", "opaque"})
             if (const auto *Context = b.get(Key))
               reverse[Key] = *Context;
           auto &programs = array(b, "programs");
@@ -1638,9 +1655,12 @@ struct Session {
         }
       } else
         row["reason"] = str(obj(binding), "reason");
-      for (const auto *Key : {"ldsSize", "workitemX", "frexp"})
+      for (const auto *Key : {"ldsSize", "workitemX", "frexp", "opaque"})
         if (const auto *Context = obj(binding).get(Key))
           row[Key] = *Context;
+      // The names of the operations are not in the expression graph.
+      if (row.get("opaque"))
+        row["semanticKey"] = sha(bytes(binding));
       if (const auto *Wave = obj(binding).getObject("wave")) {
         row["wave"] = O(*Wave);
         if (status == "REFUTED")

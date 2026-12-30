@@ -31,7 +31,7 @@ V program(const Graph &g, const std::map<std::string, unsigned> &entry,
     Shapes.emplace(num(o, "vreg"), Shape);
     width.emplace(num(o, "vreg"), Shape.Width);
   }
-  A insts, observations;
+  A insts, observations, Opaque;
   A Loads, Store;
   unsigned NextLoad = first + 512;
   std::map<unsigned, V> Addresses;
@@ -87,6 +87,10 @@ V program(const Graph &g, const std::map<std::string, unsigned> &entry,
           }
         }
       }
+      continue;
+    }
+    if (const auto *Operations = mi.getArray("opaque")) {
+      appendOpaque(*Operations, i, entry, Shapes, reg, insts, Opaque);
       continue;
     }
     auto &ops = array(mi, "operands");
@@ -812,6 +816,8 @@ V program(const Graph &g, const std::map<std::string, unsigned> &entry,
   }
   if (observations.size() > 1)
     result["observations"] = std::move(observations);
+  if (g.facts.get("opaqueSlots"))
+    result["opaque"] = std::move(Opaque);
   return result;
 }
 void emitInstruction(raw_ostream &s, const A &mi) {
@@ -1072,7 +1078,8 @@ void emitReturnJump(raw_ostream &OS, const O &Program) {
       OS << "(" << arr(v)[0] << "," << arr(v)[1] << ")";
     }
   } else
-    OS << "(" << num(Program, "width") << "," << num(Program, "location") << ")";
+    OS << "(" << num(Program, "width") << "," << num(Program, "location")
+       << ")";
   OS << "]";
 }
 void emitReturn(raw_ostream &OS, const O &Program) {

@@ -141,6 +141,20 @@ void linkProgram(raw_ostream &, const A &, const A &, bool, const O *, bool,
                  const O *);
 void emitWaveClaim(raw_ostream &, const O &, bool Choice, bool Negative);
 void emitWaveProof(raw_ostream &, const O &, bool);
+bool isOpaqueFunction(StringRef Op);
+bool isOpaqueEvent(StringRef Op);
+struct OpaquePair {
+  Pair Pairing;
+  A Operations;
+  std::string Unsupported, Unproved;
+};
+std::optional<OpaquePair> bindOpaque(const Pair &P);
+const A *opaquePrograms(const O &Binding);
+void appendOpaque(const A &Operations, unsigned MI,
+                  const std::map<std::string, unsigned> &Entry,
+                  const std::map<unsigned, IntegerShape> &Shapes,
+                  std::map<unsigned, unsigned> &Registers, A &Insts, A &Table);
+std::string opaqueClaim(const O &Binding);
 V bindGMIR(const Pair &P, const O &Analysis, O &Location, StringRef Profile,
            bool ComposeRegions);
 std::optional<O> bindConditions(const O &Old, const O &New);

@@ -222,6 +222,8 @@ struct Scalar {
       if (FPProgram && Index < g.nodes.size() &&
           g.nodes[Index].op == "IMPLICIT_DEF")
         return false;
+      if (Index < g.nodes.size() && g.mi(Index).get("opaque"))
+        return false;
       return !(NopExit && Index + 1 == End) && !isDebugValue(g, Index);
     };
     if (!flag(f, "ssa") || array(f, "blocks").size() != 1 ||
@@ -536,6 +538,15 @@ struct Scalar {
         ++InputCount;
       }
     }
+    // The results of the operations without a given meaning are entry values.
+    if (const auto *Slots = f.getArray("opaqueSlots"))
+      for (auto [K, Width] : llvm::enumerate(*Slots)) {
+        if (old) {
+          ports.emplace("opaque." + std::to_string(K), inputs.size());
+          inputs.push_back(Width);
+        }
+        ++InputCount;
+      }
     if (ports.size() != InputCount)
       return fail("input arity");
     A source, writes, ReadsFrom;
@@ -577,6 +588,37 @@ struct Scalar {
       }
       auto &mi = g.mi(i);
       auto &a = array(mi, "operands");
+      if (const auto *Operations = mi.getArray("opaque")) {
+        if (Banked || HasVCC)
+          return fail("unsupported register banks for " + n.op);
+        std::map<unsigned, A> Results;
+        for (const auto &Item : *Operations) {
+          const auto &Op = obj(Item);
+          for (const auto &Arg : array(Op, "args"))
+            if (!values.count(integer(arr(Arg)[0])))
+              return fail("missing operand of " + n.op);
+          unsigned Slot = num(Op, "slot");
+          for (auto [J, Dst] : llvm::enumerate(array(Op, "dsts"))) {
+            unsigned Reg = integer(arr(Dst)[0]);
+            auto &Lanes = Results[Reg];
+            if (integer(arr(Dst)[1]) != Lanes.size())
+              return fail("lane order of " + n.op);
+            Lanes.push_back(A{"in",
+                              ports.at("opaque." + std::to_string(Slot + J)),
+                              width.at(Reg)});
+          }
+        }
+        for (auto &[Reg, Lanes] : Results)
+          if (Lanes.size() != Shapes.at(Reg).Count ||
+              !values
+                   .emplace(Reg, Lanes.size() == 1
+                                     ? Lanes[0]
+                                     : V(A{"lanes", std::move(Lanes)}))
+                   .second)
+            return fail("results of " + n.op);
+        source.push_back(A{i, "opaque"});
+        continue;
+      }
       bool split = n.op == "G_UNMERGE_VALUES", merge = n.op == "G_MERGE_VALUES";
       bool Frexp = n.op == "G_FFREXP";
       bool DivRem = OrderedStores && isDivRem(n.op);
@@ -3047,7 +3089,8 @@ static V bindPrograms(const Pair &P, const O &Analysis, O &Location,
                        obj(Ops[0]).get("vreg") && obj(Ops[1]).get("phys");
       if (!(((*Item)[2] == "unpaired-event" &&
              (isDivision(Op) || (s.Wave && Op == "G_INTRINSIC_CONVERGENT"))) ||
-            ((*Item)[2] == "unresolved" && (isAssertion(Op) || EntryCopy)))) {
+            ((*Item)[2] == "unresolved" && (isAssertion(Op) || EntryCopy)) ||
+            G.mi(Index).get("opaque"))) {
         Locate(G, Index);
         Location["gap"] = (*Item)[2];
         Location["gaps"] = A(array(Analysis, "gaps"));
@@ -3108,7 +3151,8 @@ static V bindPrograms(const Pair &P, const O &Analysis, O &Location,
              N.op == "SI_RETURN" || N.op == "G_EXTRACT_VECTOR_ELT" ||
              N.op == "G_IS_FPCLASS" || N.op == "G_FCMP" || N.op == "G_ICMP" ||
              N.op == "S_NOP" || N.op == "G_IMPLICIT_DEF" ||
-             N.op == "IMPLICIT_DEF" || N.op == "G_FREEZE";
+             N.op == "IMPLICIT_DEF" || N.op == "G_FREEZE" ||
+             isOpaqueFunction(N.op) || isOpaqueEvent(N.op);
     });
   };
   auto HasCanon = [](const Graph &G) {
@@ -3516,7 +3560,8 @@ static V bindPrograms(const Pair &P, const O &Analysis, O &Location,
   }
   auto dag = encoder.dag(s.inputs, roots);
   auto LocalRegions =
-      Frexp || s.Wave || s.Group || s.Workitem || s.ThreadPointer
+      Frexp || s.Wave || s.Group || s.Workitem || s.ThreadPointer ||
+              f.get("opaqueSlots")
           ? A{}
           : projectRegions(old, now, Analysis, s.origins, s.nodes,
                            array(obj(dag), "nodes").size() <= 64);
@@ -3656,7 +3701,41 @@ static V bindPrograms(const Pair &P, const O &Analysis, O &Location,
 
 V bindGMIR(const Pair &P, const O &Analysis, O &Location, StringRef Profile,
            bool ComposeRegions) {
-  return bindPrograms(P, Analysis, Location, Profile, ComposeRegions,
-                      /*SharePicks=*/false);
+  O First;
+  auto Binding = bindPrograms(P, Analysis, First, Profile, ComposeRegions,
+                              /*SharePicks=*/false);
+  auto Kind = [](const V &B) { return str(obj(B), "kind"); };
+  std::optional<OpaquePair> Opaque;
+  if (Kind(Binding) == "UNSUPPORTED")
+    Opaque = bindOpaque(P);
+  if (!Opaque) {
+    Location = std::move(First);
+    return Binding;
+  }
+  auto Gap = [](const char *Result, StringRef Why) -> V {
+    return O{{"kind", Result}, {"reason", Why.str()}};
+  };
+  if (!Opaque->Unsupported.empty())
+    return Gap("UNSUPPORTED", Opaque->Unsupported);
+  Binding = bindPrograms(Opaque->Pairing, Analysis, Location, Profile,
+                         ComposeRegions, /*SharePicks=*/false);
+  auto Found = Kind(Binding);
+  if (Found == "UNSUPPORTED" || Found == "UNKNOWN")
+    return Binding;
+  auto &Result = *Binding.getAsObject();
+  auto Name = *Opaque->Operations.front().getAsString();
+  bool Special = false;
+  for (const auto *Key : {"wave", "frexp", "sourceNumberChoices", "reverseDag",
+                          "workitemX", "ldsSize", "entryPolicy", "memory"})
+    Special |= Result.get(Key) != nullptr;
+  if (Special ||
+      !(Found == "Rule" || (Found == "Choice" && isFPChoiceProgram(Result))))
+    return Gap("UNSUPPORTED", Name.str() +
+                                  " together with a choice, a trap or an "
+                                  "operation of the target");
+  if (!Opaque->Unproved.empty())
+    return Gap("UNKNOWN", Opaque->Unproved);
+  Result["opaque"] = std::move(Opaque->Operations);
+  return Binding;
 }
 } // namespace mir

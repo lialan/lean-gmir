@@ -1,0 +1,199 @@
+"""Check the preservation claims for operations without a given meaning, with fixed function pairs."""
+import json
+import os
+import re
+from pathlib import Path
+import subprocess
+import sys
+
+root = Path(__file__).resolve().parents[2]
+gm = ".lake/build/bin/gmir"
+os.environ["GMIR_LLC"] = str(root / ".build/llvm/out/bin/llc")
+
+HEAD = '''--- |
+  target datalayout = "e-p:64:64-p1:64:64-p2:32:32-p3:32:32-p4:64:64-p5:32:32-n32:64-S32-A5-G1"
+  target triple = "amdgcn-amd-amdhsa"
+'''
+TAIL = '''  attributes #0 = { "target-cpu"="gfx1250" "target-features"="+wavefrontsize32" }
+  !registers = !{!0, !1, !2}
+  !0 = !{!"m0"}
+  !1 = !{!"vcc"}
+  !2 = !{!"exec"}
+...
+'''
+ENTRY = ["%x:_(f32) = COPY $vgpr0", "%y:_(f32) = COPY $vgpr1", "%n:_(i32) = COPY $vgpr2", "%p:_(p1) = COPY $vgpr4_vgpr5",
+         "%v:_(<2 x f32>) = COPY $vgpr6_vgpr7", "%c255:_(i32) = G_CONSTANT i32 255", "%c15:_(i32) = G_CONSTANT i32 15"]
+# A valid change of an independent calculation, and the same calculation with a wrong mask.
+OLD = ["%m:_(i32) = G_AND %n, %c255", "%k:_(i32) = G_AND %m, %c15"]
+NEW = ["%k:_(i32) = G_AND %n, %c15"]
+WRONG = ["%k:_(i32) = G_AND %n, %c255"]
+
+
+def body(lines, outputs):
+    """The function reads only the inputs that it uses."""
+    copies = [f"$vgpr{16 + i} = COPY %{name}({ty})" for i, (name, ty) in enumerate(outputs)]
+    end = ", ".join(["S_ENDPGM 0", *(f"implicit $vgpr{16 + i}" for i in range(len(outputs)))])
+    live = "liveins: " + ", ".join(f"$vgpr{i}" for i in (0, 1, 2, 4, 5, 6, 7))
+    used = set(re.findall(r"%(\w+)", " ".join([*lines, *copies])))
+    entry = [line for line in ENTRY if line[1:line.index(":")] in used]
+    return ["bb.0:", live, *entry, *lines, *copies, end]
+
+
+def module(cases, side, head=HEAD, tail=TAIL):
+    attributes = " #0" if "#0" in tail else ""
+    names = "".join(f"  define void @{name}(){attributes} {{\n    unreachable\n  }}\n" for name in cases)
+    functions = "".join(f"---\nname: {name}\ntracksRegLiveness: true\nbody: |\n" +
+                        "".join(("  " if line == "bb.0:" else "    ") + line + "\n" for line in case[side]) + "...\n"
+                        for name, case in cases.items())
+    return head + names + tail + functions
+
+
+def compare(directory, cases, code, **frame):
+    paths = []
+    for side in range(2):
+        path = Path(f"{directory}-{side}.mir")
+        path.write_text(module(cases, side, **frame))
+        paths.append(path)
+    result = subprocess.run([gm, "diff", *paths, "--forward", "--strict-ci", "--no-cache", "--output", directory],
+                            capture_output=True, text=True)
+    assert result.returncode == code, (result.returncode, result.stdout, result.stderr)
+    run, = json.loads(result.stdout)["runs"]
+    rows = run["functions"]
+    assert rows.keys() == cases.keys(), rows.keys()
+    for name, (_, _, status, reason) in cases.items():
+        row = rows[name]
+        assert row["status"] == status, (name, row)
+        if status == "PROVED":
+            assert row["theorem"] == "opaqueVerified" and row["scope"] == "Function" and row["opaque"], (name, row)
+        else:
+            assert reason in row["reason"] and "witness" not in row and "claim" not in row, (name, row)
+
+
+def pair(old, new, outputs, status="PROVED", reason="", first=OLD, second=NEW):
+    """Two sides with the independent calculation. `new` is None if it is equal to `old`. A tuple in `outputs` has the outputs of
+    each side."""
+    sides = outputs if isinstance(outputs, tuple) else (outputs, outputs)
+    left, right = ([("k", "i32"), *((name, "f32") if isinstance(name, str) else name for name in side)] for side in sides)
+    return body([*first, *old], left), body([*(old if new is None else new), *second], right), status, reason
+
+
+UNARY = "FSIN FCOS FTAN FASIN FACOS FATAN FSINH FCOSH FTANH FEXP FEXP2 FEXP10 FLOG FLOG2 FLOG10".split()
+SIN, SIN2 = "%r:_(f32) = G_FSIN %x", "%s:_(f32) = G_FSIN %x"
+COS = "%s:_(f32) = G_FCOS %x"
+ADD = "%a:_(f32) = G_FADD %r, %y"
+CLOCK, CLOCK2 = ("%{}:_(i64) = G_READCYCLECOUNTER".format(name) for name in ("t", "u"))
+HALVES = "%t0:_(i32), %t1:_(i32) = G_UNMERGE_VALUES %t(i64)"
+HALVES2 = "%u0:_(i32), %u1:_(i32) = G_UNMERGE_VALUES %u(i64)"
+# A function can observe four registers.
+T, LOW, LOW2 = [("t0", "i32"), ("t1", "i32")], ("t0", "i32"), ("u0", "i32")
+FENCE, WEAK = "G_FENCE 7, 1", "G_FENCE 4, 1"
+PREFETCH = "G_PREFETCH %p(p1), 0, 3, 1 :: (load unknown-size, addrspace 1)"
+WRITE = "G_WRITE_REGISTER !0, %n(i32)"
+BARRIER = "G_INTRINSIC_CONVERGENT_W_SIDE_EFFECTS intrinsic(@llvm.amdgcn.s.barrier)"
+ROUND = "G_SET_ROUNDING %n(i32)"
+STORE = "G_STORE %n(i32), %p(p1) :: (store (s32), addrspace 1)"
+
+# The operation is kept, and the other instructions change in a valid way.
+FUNCTIONS = {
+    **{op.lower(): pair([f"%r:_(f32) = G_{op} %x"], None, ["r"]) for op in UNARY},
+    "fatan2": pair(["%r:_(f32) = G_FATAN2 %x, %y"], None, ["r"]),
+    "fpow": pair(["%r:_(f32) = nnan ninf G_FPOW %x, %y"], None, ["r"]),
+    "fpowi": pair(["%r:_(f32) = G_FPOWI %x, %n(i32)"], None, ["r"]),
+    "fsincos": pair(["%r:_(f32), %s:_(f32) = G_FSINCOS %x"], None, ["r", "s"]),
+    "merged": pair([SIN, SIN2], [SIN], (["r", "s"], ["r", "r"])),
+    "unused": pair([SIN, COS], [SIN], ["r"]),
+    "reordered": pair([SIN, COS], [COS, SIN], ["r", "s"]),
+    "nested": pair([SIN, "%s:_(f32) = G_FCOS %r"], None, ["s"]),
+    "sign_use": pair([SIN, "%a:_(f32) = G_FNEG %r", "%b:_(f32) = G_FNEG %a"], [SIN], (["b"], ["r"])),
+    "arithmetic_use": pair([SIN, ADD], None, ["a"]),
+    "vector_split": pair(["%w:_(<2 x f32>) = G_FSIN %v", "%r:_(f32), %s:_(f32) = G_UNMERGE_VALUES %w(<2 x f32>)"],
+                         ["%i:_(f32), %j:_(f32) = G_UNMERGE_VALUES %v(<2 x f32>)", "%r:_(f32) = G_FSIN %i",
+                          "%s:_(f32) = G_FSIN %j"], ["r", "s"]),
+}
+EVENTS = {
+    "clock": pair([CLOCK, HALVES], None, T),
+    "steady": pair([CLOCK.replace("CYCLE", "STEADY"), HALVES], None, T),
+    "clocks": pair([CLOCK, HALVES, CLOCK2, HALVES2], None, [LOW, LOW2]),
+    "fence": pair([FENCE], None, []),
+    "prefetch": pair([PREFETCH], None, []),
+    "read_register": pair(["%a:_(i32) = G_READ_REGISTER !0"], None, [("a", "i32")]),
+    "write_register": pair([WRITE], None, []),
+    "barrier": pair([BARRIER], None, []),
+    "get_rounding": pair(["%a:_(i32) = G_GET_ROUNDING"], None, [("a", "i32")]),
+    "get_mode": pair(["%a:_(i32) = G_GET_FPMODE"], None, [("a", "i32")]),
+    "get_environment": pair([CLOCK.replace("READCYCLECOUNTER", "GET_FPENV"), HALVES], None, T),
+    "set_rounding": pair([ROUND], None, []),
+    "set_mode": pair(["G_SET_FPMODE %n(i32)"], None, []),
+    "reset_mode": pair(["G_RESET_FPMODE"], None, []),
+    "set_environment": pair(["%e:_(i64) = G_ZEXT %n(i32)", "G_SET_FPENV %e(i64)"], None, []),
+    "reset_environment": pair(["G_RESET_FPENV"], None, []),
+    "stack_save": pair(["%a:_(p5) = G_STACKSAVE", "G_STACKRESTORE %a(p5)"], None, []),
+    "stack_allocation": pair(["%a:_(p5) = G_DYN_STACKALLOC %n(i32), 4"], None, [("a", "p5")]),
+    "va_start": pair(["%a:_(p5) = COPY $vgpr2", "G_VASTART %a(p5) :: (store (s32), addrspace 5)"], None, []),
+    "va_arg": pair(["%a:_(p5) = COPY $vgpr2", "%b:_(i32) = G_VAARG %a(p5), 4"], None, [("b", "i32")]),
+    "function_across_event": pair([SIN, FENCE], [FENCE, SIN], ["r"]),
+}
+
+# A wrong change, or a change that is correct only for some functions. No case is a counterexample.
+VALUE = "value of an operation is not known: "
+ORDER = ": the order, the operands or the number of the ordered effects is different"
+OPEN = {
+    "removed": pair([SIN], [], (["r"], ["x"]), "UNKNOWN", VALUE + "G_FSIN"),
+    "constant": pair([SIN], ["%r:_(f32) = G_FCONSTANT float 0.0"], ["r"], "UNKNOWN", VALUE + "G_FSIN"),
+    "other_function": pair([SIN], ["%r:_(f32) = G_FCOS %x"], ["r"], "UNKNOWN", VALUE + "G_FCOS G_FSIN"),
+    "swapped_power": pair(["%r:_(f32) = G_FPOW %x, %y"], ["%r:_(f32) = G_FPOW %y, %x"], ["r"], "UNKNOWN", VALUE + "G_FPOW"),
+    "swapped_angle": pair(["%r:_(f32) = G_FATAN2 %x, %y"], ["%r:_(f32) = G_FATAN2 %y, %x"], ["r"], "UNKNOWN", VALUE + "G_FATAN2"),
+    "added_flag": pair([SIN], ["%r:_(f32) = nnan G_FSIN %x"], ["r"], "UNKNOWN", VALUE + "G_FSIN"),
+    "other_flag": pair(["%r:_(f32) = nnan G_FSIN %x"], ["%r:_(f32) = ninf G_FSIN %x"], ["r"], "UNKNOWN", VALUE + "G_FSIN"),
+    "swapped_results": pair(["%r:_(f32), %s:_(f32) = G_FSINCOS %x"], None, (["r", "s"], ["s", "r"]), "UNKNOWN", VALUE + "G_FSINCOS"),
+    "duplicated": pair([SIN], [SIN, SIN2], (["r", "r"], ["r", "s"]), "UNKNOWN", VALUE + "G_FSIN"),
+    "wrong_neighbor": pair([SIN], None, ["r"], "UNKNOWN", VALUE + "G_FSIN", second=WRONG),
+    "event_removed": pair([FENCE], [], [], "UNKNOWN", "G_FENCE" + ORDER),
+    "event_added": pair([], [FENCE], [], "UNKNOWN", "G_FENCE" + ORDER),
+    "event_duplicated": pair([FENCE], [FENCE, FENCE], [], "UNKNOWN", "G_FENCE" + ORDER),
+    "event_moved": pair([FENCE, CLOCK, HALVES], [CLOCK, HALVES, FENCE], T, "UNKNOWN", "G_FENCE" + ORDER),
+    "event_attribute": pair([FENCE], [WEAK], [], "UNKNOWN", "G_FENCE" + ORDER),
+    "event_operand": pair([WRITE], ["G_WRITE_REGISTER !0, %c15(i32)"], [], "UNKNOWN", "G_WRITE_REGISTER" + ORDER),
+    "event_register": pair([WRITE], ["G_WRITE_REGISTER !1, %n(i32)"], [], "UNKNOWN", "G_WRITE_REGISTER" + ORDER),
+    "events_merged": pair([CLOCK, HALVES, CLOCK2, HALVES2], [CLOCK, HALVES], ([LOW, LOW2], [LOW, LOW]), "UNKNOWN",
+                          "G_READCYCLECOUNTER" + ORDER),
+    "results_exchanged": pair([CLOCK, HALVES, CLOCK2, HALVES2], None, ([LOW, LOW2], [LOW2, LOW]), "UNKNOWN", VALUE + "G_READCYCLECOUNTER"),
+    "event_wrong_neighbor": pair([FENCE], None, [], "UNKNOWN", VALUE + "G_FENCE", second=WRONG),
+}
+LATE = "%z:_(i32) = COPY $vgpr2"
+REFUSED = {
+    "rounding_and_addition": pair([ROUND, "%a:_(f32) = G_FADD %x, %y"], ["%a:_(f32) = G_FADD %x, %y", ROUND], ["a"], "UNSUPPORTED",
+                                  "G_SET_ROUNDING can change the floating-point mode that G_FADD uses"),
+    "rounding_and_function": pair([ROUND, SIN], [SIN, ROUND], ["r"], "UNSUPPORTED",
+                                  "G_SET_ROUNDING can change the floating-point mode that G_FSIN uses"),
+    "fence_and_store": pair([FENCE, STORE], [STORE, FENCE], [], "UNSUPPORTED", "G_FENCE together with a memory access"),
+    "function_and_store": pair([SIN, STORE], None, ["r"], "UNSUPPORTED", "G_FSIN together with a memory access"),
+    "read_after_event": pair([LATE, WRITE], [WRITE, LATE], [("z", "i32")], "UNSUPPORTED",
+                             "an event can read or change the register VGPR2"),
+    "execution_mask": pair(["G_WRITE_REGISTER !2, %n(i32)"], None, [], "UNSUPPORTED", "a write of the execution mask"),
+}
+
+
+def scalar(lines, end):
+    return ["bb.0:", "liveins: $s0, $x0", "%x:_(s32) = COPY $s0", "%n:_(s64) = COPY $x0", "%c255:_(s64) = G_CONSTANT i64 255",
+            "%c15:_(s64) = G_CONSTANT i64 15", *lines, "$s0 = COPY %a(s32)", "$x0 = COPY %k(s64)", end]
+
+
+# The same claims on a target with registers of a different kind.
+LONG = ["%m:_(s64) = G_AND %n, %c255", "%k:_(s64) = G_AND %m, %c15"], ["%k:_(s64) = G_AND %n, %c15"]
+CALLED = "RET_ReallyLR implicit $s0, implicit $x0"
+SCALAR = {
+    "sine": (*(scalar([*("%r:_(s32) = G_FSIN %x", "G_FENCE 7, 1", "%a:_(s32) = G_FNEG %r"), *change], CALLED) for change in LONG),
+             "PROVED", ""),
+}
+LINUX = dict(head="--- |\n  target triple = \"aarch64-linux-gnu\"\n", tail="...\n")
+
+SETS = (("functions", FUNCTIONS, 0), ("events", EVENTS, 0), ("open", OPEN, 5), ("refused", REFUSED, 3), ("aarch64", SCALAR, 0, LINUX))
+if sys.argv[1] == "prove":
+    for name, cases, code, *frame in SETS:
+        compare(name, cases, code, **dict(*frame))
+else:
+    for name, *_ in SETS:
+        result = json.loads(subprocess.check_output([gm, "replay", "--strict", "--evidence", name]))
+        assert result["status"] == "ACCEPTED", name
+        assert result["summary"] == json.loads(Path(name, "report.json").read_bytes())["summary"]

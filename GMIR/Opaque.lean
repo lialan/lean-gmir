@@ -945,4 +945,58 @@ theorem lift_det {old new : Code} {la lb : List Nat} {ks : List (Option Nat)} {p
     Refines old new :=
   lift (left ▸ right ▸ fpProgram_det.2 H) ok same events
 
+
+/-! ### An operation table for a program with slots
+
+The driver writes an ordinary program in which each result is a read of its slot, and a table that names the operation of
+these reads. `code` puts the operations back. An operation without a result has one result of one bit that has no use. So
+each operation has a place in the program. -/
+
+/-- The operation whose first result is the register `dst`. It replaces `count` instructions. -/
+structure Entry where
+  dst : Nat
+  count : Nat
+  event : Bool
+  name : String
+  args : List (Nat × Nat)
+
+/-- The register and the slot of a read of an entry register. -/
+def slotRead : FPInst → Option ((Nat × Nat) × Nat)
+  | .base (.det ⟨w, d, .input l⟩) => some ((w, d), l)
+  | _ => none
+
+def splice (T : List Entry) : Nat → List FPInst → List Step
+  | _, [] => []
+  | n + 1, _ :: rest => splice T n rest
+  | 0, i :: rest =>
+    match (slotRead i).bind fun r => T.find? fun e => e.dst == r.1.2 with
+    | some e => .op e.event e.name e.args (((i :: rest).take e.count).filterMap fun j => (slotRead j).map (·.1)) ::
+        splice T (e.count - 1) rest
+    | none => .base i :: splice T 0 rest
+
+def firstSlots (T : List Entry) : List FPInst → List Nat
+  | [] => []
+  | i :: rest =>
+    match slotRead i with
+    | some r => if T.any fun e => e.dst == r.1.2 then r.2 :: firstSlots T rest else firstSlots T rest
+    | none => firstSlots T rest
+
+/-- The function with its operations. Only the first block is read, and the claim needs a function with one block. -/
+def code (p : FPProgram) (T : List Entry) : Code :=
+  match p.blocks with
+  | [⟨insts, .ret tag obs⟩] => ⟨splice T 0 insts, tag, obs⟩
+  | _ => ⟨[], "", []⟩
+
+def slotsOf (p : FPProgram) (T : List Entry) : List Nat := p.blocks.flatMap fun b => firstSlots T b.insts
+
+def Step.shape : Step → Option (Bool × String × List (Nat × Nat) × Nat)
+  | .base _ => none
+  | .op event name args dsts => some (event, name, args, dsts.length)
+
+/-- Each entry of the table is one operation of the function, in the same order. So no operation is lost. -/
+def complete (p : FPProgram) (T : List Entry) : Bool :=
+  (code p T).steps.filterMap Step.shape == T.map fun e => (e.event, e.name, e.args, e.count)
+
+def partners (la lb : List Nat) : List (Option Nat) := la.map fun l => lb.idxOf? l
+
 end GMIR.Opaque
