@@ -1317,17 +1317,12 @@ theorem programVerified : ¬beforeP.Refines contract afterP :=
 )";
   return true;
 }
-// Binding checks the pointer LLT and data layout against the MMO space.
-static unsigned storeAddressWidth(const A &Store) {
-  return pointerWidth("p" + std::to_string(integer(Store[6])));
-}
-
 static void emitWrite(raw_ostream &S, StringRef Name, const A &Store) {
-  unsigned Count = Store.size() == 8 ? integer(Store[7]) : 1;
+  unsigned Count = Store.size() == 9 ? integer(Store[8]) : 1;
   unsigned LaneBits = integer(Store[1]) / Count;
   S << "def " << Name
     << "Store : MemoryEffect := {kind := .store, place := .space " << Store[6]
-    << ", aw := " << storeAddressWidth(Store) << ", addr := " << Store[4]
+    << ", aw := " << Store[7] << ", addr := " << Store[4]
     << ", size := " << integer(Store[1]) / 8
     << ", align := " << *Store[5].getAsString() << ", w := " << Store[1]
     << ", reg := " << Store[2] << ", origin := " << Store[0]
@@ -1363,7 +1358,7 @@ static void emitOrderedStores(raw_ostream &S, const O &Binding, bool Negative) {
         auto Prefix = (Name + Twine(I)).str();
         emitWrite(S, Prefix, MI);
         Definitions += ", " + Prefix + "Writes, " + Prefix + "Store";
-        if (MI.size() == 8)
+        if (MI.size() == 9)
           Definitions += ", " + Prefix + "Lanes";
         Code << Prefix << "Writes ++ ";
       } else {
@@ -1429,7 +1424,7 @@ static void emitFinalStore(raw_ostream &S, const O &Binding, bool Negative) {
   const auto &Streams = array(Binding, "effects");
   emitReads(S, obj(Streams[0]));
   const auto &Write = arr(array(obj(Streams[0]), "insts").back());
-  unsigned Count = Write.size() == 8 ? integer(Write[7]) : 1;
+  unsigned Count = Write.size() == 9 ? integer(Write[8]) : 1;
   unsigned LaneBits = integer(Write[1]) / Count;
   bool Choices = hasAnyExt(obj(Streams[0])) || hasAnyExt(obj(Streams[1]));
   unsigned Kill = 0;
@@ -1456,7 +1451,7 @@ static void emitFinalStore(raw_ostream &S, const O &Binding, bool Negative) {
     emitInputs(S, Dag, Widths);
   else
     emitBodyRule(S, Dag, Widths);
-  S << "def outs : List (Nat × Nat × Nat) := [(" << storeAddressWidth(Write)
+  S << "def outs : List (Nat × Nat × Nat) := [(" << Write[7]
     << ", beforeStore.addr, "
        "afterStore.addr)] ++ (List.range "
     << Count << ").map fun k => (" << LaneBits
@@ -1572,8 +1567,8 @@ V effectBinding(bool choice, A &streams, const A &inputs, const A &widths,
   if (Exit == "memory") {
     const auto &Old = arr(array(l, "insts").back());
     const auto &New = arr(array(r, "insts").back());
-    if (Old[1] != New[1] || Old[6] != New[6] || Old.size() != New.size() ||
-        (Old.size() == 8 && Old[7] != New[7]))
+    if (Old[1] != New[1] || Old[6] != New[6] || Old[7] != New[7] ||
+        Old.size() != New.size() || (Old.size() == 9 && Old[8] != New[8]))
       return nullptr;
   } else if (field(l, "location") != field(r, "location") ||
              field(l, "width") != field(r, "width"))

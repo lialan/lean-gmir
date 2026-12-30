@@ -101,7 +101,7 @@ def shape(ty):
     if m[1]:
         return int(m[1]), m[2], int(m[3])
     # The 64-bit and 32-bit address spaces that the probes use.
-    return 1, m[4], ({"0": 64, "1": 64, "3": 32, "5": 32}[m[5]] if m[4] == "p" else int(m[5]))
+    return 1, m[4], ({"0": 64, "1": 64, "2": 32, "3": 32, "5": 32}[m[5]] if m[4] == "p" else int(m[5]))
 
 
 def splat(name, n, ty, value):
@@ -460,6 +460,13 @@ def build(example):
     add("INTTOPTR", "i64 to p0", "i64", "%r:_(p0) = OP %x(i64)", "p0")
     add("PTRTOINT", "p0 to i64", "p0", "%r:_(i64) = OP %x(p0)", "i64")
     add("PTR_ADD PTRMASK", "p0, i64", "p0; i64", "%r:_(p0) = OP %x, %y(i64)", "p0")
+    # Other address spaces. The data layout gives them 32 bits.
+    for space in ("p2", "p3", "p5"):
+        add("INTTOPTR", f"i32 to {space}", "i32", f"%r:_({space}) = OP %x(i32)", space, **wide)
+        add("PTRTOINT", f"{space} to i32", space, f"%r:_(i32) = OP %x({space})", "i32", **wide)
+        add("PTR_ADD PTRMASK", f"{space}, i32", f"{space}; i32", f"%r:_({space}) = OP %x, %y(i32)", space, **wide)
+        add("ICMP", space, f"{space}; {space}", f"%r:_(i1) = OP intpred(eq), %x({space}), %y", "i1", **wide)
+    add("ADDRSPACE_CAST", "p5 to p0", "p5", "%r:_(p0) = OP %x(p5)", "p0", **wide)
     add("FRAME_INDEX", "p5", "", "%r:_(p5) = OP %stack.0", "p5", yaml="stack:\n  - { id: 0, size: 4, alignment: 4 }\n")
     add("GLOBAL_VALUE", "p0", "", "%r:_(p0) = OP @object", "p0")
     add("CONSTANT_POOL", "p0", "", "%r:_(p0) = OP %const.0", "p0", yaml="constants:\n  - id: 0\n    value: 'float 1.500000e+00'\n    alignment: 4\n")

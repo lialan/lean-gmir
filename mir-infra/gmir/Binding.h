@@ -13,10 +13,12 @@ std::optional<unsigned> constantLane(const Graph &G, unsigned I,
                                      unsigned Count);
 A regroupLanes(A &Nodes, const A &Source, unsigned InputWidth,
                unsigned OutputWidth);
-inline unsigned pointerWidth(StringRef Type) {
-  if (Type == "p0" || Type == "p1" || Type == "p4")
-    return 64;
-  return Type == "p3" || Type == "p5" ? 32 : 0;
+// The width that the data layout gives to an integral pointer type, or 0. Only
+// for captures that do not have the pointer facts of a register.
+unsigned pointerWidth(StringRef Type, StringRef Layout);
+// The address spaces of MemoryEffect.supported (GMIR/MemoryEffect.lean).
+inline bool isMemorySpace(unsigned AS) {
+  return AS == 0 || AS == 1 || AS == 3 || AS == 4 || AS == 5;
 }
 inline bool isNEONPermutation(StringRef Op) {
   return Op == "G_REV32" || Op == "G_REV64" || Op == "G_ZIP1" ||

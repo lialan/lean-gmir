@@ -23,7 +23,8 @@ V program(const Graph &g, const std::map<std::string, unsigned> &entry,
     const auto *Ptr = o.getObject("pointer");
     if (Ptr)
       PointerSpaces.emplace(num(o, "vreg"), num(*Ptr, "addressSpace"));
-    unsigned PtrWidth = Ptr ? num(*Ptr, "width") : pointerWidth(Type);
+    unsigned PtrWidth = Ptr ? num(*Ptr, "width")
+                            : pointerWidth(Type, str(g.facts, "layout"));
     unsigned Count = Ptr && Ptr->get("lanes") ? num(*Ptr, "lanes") : 1;
     auto Shape =
         PtrWidth ? IntegerShape{Count, PtrWidth} : integerShape(Type, 1024);
@@ -199,7 +200,8 @@ V program(const Graph &g, const std::map<std::string, unsigned> &entry,
       if (Count > 1) {
         // Each lane occupies its own register, starting at Payload.
         insts.push_back(A{i, Bytes * 8, Payload, "G_STORE", reg.at(p),
-                          str(Mem, "align"), num(Mem, "addressSpace"), Count});
+                          str(Mem, "align"), num(Mem, "addressSpace"),
+                          width.at(p), Count});
         continue;
       }
       auto Convert = [&](StringRef Op, unsigned From, unsigned To) {
@@ -212,7 +214,8 @@ V program(const Graph &g, const std::map<std::string, unsigned> &entry,
       if (Bytes * 8 > Bits)
         Convert("G_ZEXT", Bits, Bytes * 8);
       insts.push_back(A{i, Bytes * 8, Payload, "G_STORE", reg.at(p),
-                        str(Mem, "align"), num(Mem, "addressSpace")});
+                        str(Mem, "align"), num(Mem, "addressSpace"),
+                        width.at(p)});
       continue;
     }
     if (isOverflowPair(g.nodes[i].op) || isDivRem(g.nodes[i].op) ||

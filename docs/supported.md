@@ -346,6 +346,19 @@ These limits also apply:
   the function contains `G_IMPLICIT_DEF` or `G_FREEZE`, or stores a vector, the
   limit is usually 16 live-in lanes. A `G_BITCAST` that changes the width of the
   lanes needs a little-endian data layout.
+- **Pointers.** The width of a pointer and of its index comes from the data
+  layout that LLVM has for the function. A pointer in each address space is
+  supported if the address space is integral and the width is 32 or 64 bits.
+  `G_PTR_ADD`, `G_PTRMASK` and pointer comparisons also need an index with the
+  full width of the pointer. The only pointer comparisons are `eq` and `ne`,
+  between pointers in one address space. `G_PTRMASK` has no vector form.
+  `G_ADDRSPACE_CAST` is `UNSUPPORTED`, because its result depends on the target.
+  For a non-integral address space, the reason is
+  `non-integral pointer in address space` and the number.
+- **Address spaces in memory.** Loads and stores have a model for the AMDGPU
+  address spaces 0, 1, 3, 4 (loads only) and 5, and for the AArch64 address space
+  0. If a function has a load or a store, a pointer in a different address space
+  gives `UNSUPPORTED`.
 - **Memory.** Only some shapes with a small number of loads and stores. Atomic
   accesses and unknown memory effects have no model. A fence has only the
   [preservation tier](#operations-without-a-bit-exact-meaning), and not

@@ -1,0 +1,176 @@
+"""Check pointers in address spaces other than 0. The widths come from the data layout that LLVM has for the target."""
+import json
+from pathlib import Path
+import subprocess
+import sys
+
+gm = ".lake/build/bin/gmir"
+
+
+def add(name, base, ty, w, value):
+    return [f"%{name}k:_(s{w}) = G_CONSTANT i{w} {value}", f"%{name}:_({ty}) = G_PTR_ADD %{base}, %{name}k(s{w})"]
+
+
+def twice(first, second):
+    return lambda ty, w: [*add("a", "x", ty, w, first), *add("r", "a", ty, w, second)]
+
+
+def once(value):
+    return lambda ty, w: add("r", "x", ty, w, value)
+
+
+def copy(ty, w):
+    return [f"%r:_({ty}) = COPY %x({ty})"]
+
+
+def through_integer(ty, w):
+    return [f"%i:_(s{w}) = G_PTRTOINT %x({ty})", f"%r:_({ty}) = G_INTTOPTR %i(s{w})"]
+
+
+def cleared(ty, w):
+    return [f"%i:_(s{w}) = G_PTRTOINT %x({ty})", f"%k:_(s{w}) = G_CONSTANT i{w} -8", f"%j:_(s{w}) = G_AND %i, %k",
+            f"%r:_({ty}) = G_INTTOPTR %j(s{w})"]
+
+
+def masked(ty, w):
+    return [f"%k:_(s{w}) = G_CONSTANT i{w} -8", f"%r:_({ty}) = G_PTRMASK %x, %k(s{w})"]
+
+
+def equal(moved):
+    """The choice between %x and %y when both pointers, moved by the same offset, are equal. It is always %y."""
+    def body(ty, w):
+        lines = [f"%c:_(s1) = G_ICMP intpred(eq), %x({ty}), %y", f"%r:_({ty}) = G_SELECT %c(s1), %x, %y"]
+        if moved:
+            lines = [*add("a", "x", ty, w, 16), *add("b", "y", ty, w, 16),
+                     f"%c:_(s1) = G_ICMP intpred(eq), %a({ty}), %b", f"%r:_({ty}) = G_SELECT %c(s1), %x, %y"]
+        return lines
+    return body
+
+
+def second(ty, w):
+    return [f"%r:_({ty}) = COPY %y({ty})"]
+
+
+def store(address, value="s32", space=None):
+    """A store at the end of the function. The address comes from the integer %i."""
+    def body(ty, w):
+        name = space or ty[1:]
+        lines = [f"%i:_(s{w}) = COPY $vgpr0", "%v:_(s32) = G_CONSTANT i32 7"]
+        if address == "offset":
+            lines += [f"%n:_(p{name}) = G_CONSTANT i{w} 0", f"%a:_(p{name}) = G_PTR_ADD %n, %i(s{w})"]
+        else:
+            lines.append(f"%a:_(p{name}) = G_INTTOPTR %i(s{w})")
+        if value != "s32":
+            lines.append(f"%l:_({value}) = G_BUILD_VECTOR %v(s32), %v(s32)")
+        return [*lines, f"G_STORE %{'v' if value == 's32' else 'l'}({value}), %a(p{name}) :: (store ({value}), align 4, addrspace {name})"]
+    return body
+
+
+# Name to address space, width, old body and new body.
+GPU = {f"offsets_p{space}": (space, w, twice(4, 8), once(12))
+       for space, w in ((0, 64), (1, 64), (2, 32), (3, 32), (4, 64), (5, 32), (6, 32))}
+GPU.update({
+    "integer_p2": (2, 32, copy, through_integer),
+    "mask_p5": (5, 32, cleared, masked),
+    "equal_p3": (3, 32, equal(True), equal(False)),
+    "equal_p1": (1, 64, equal(False), second),
+    # The same offsets are zero only in an address space with 32-bit pointers.
+    "wrap_p3": (3, 32, copy, twice(-2147483648, -2147483648)),
+    "store_p5": (5, 32, store("offset"), store("integer")),
+    "store_lanes_p3": (3, 32, store("offset", "<2 x s32>"), store("integer", "<2 x s32>")),
+})
+GPU_WRONG = {
+    "wrap_p1": (1, 64, copy, twice(-2147483648, -2147483648)),
+    "offset_p3": (3, 32, twice(4, 8), once(8)),
+}
+ARM = {
+    "offsets_p270": (270, 32, twice(4, 8), once(12)),
+    "offsets_p272": (272, 64, twice(4, 8), once(12)),
+    "equal_p272": (272, 64, equal(True), equal(False)),
+}
+
+
+def other_space(line):
+    """Two different address spaces in one operation."""
+    return lambda ty, w: [line, *add("r", "z", "p5", 32, 4)]
+
+
+def load(ty, w):
+    return [*add("a", "x", ty, w, 4), "%r:_(s32) = G_LOAD %a(p2) :: (load (s32), addrspace 2)"]
+
+
+OPEN = {
+    "cast_p3_to_p5": (3, 32, other_space("%z:_(p5) = G_ADDRSPACE_CAST %x(p3)"), "unsupported pointer use"),
+    "store_p3_to_p5": (3, 32, store("integer"), "unresolved effect"),
+    "fat_p7": (7, 160, copy, "non-integral pointer in address space 7"),
+    "resource_p8": (8, 128, copy, "non-integral pointer in address space 8"),
+    "load_p2": (2, 32, load, "no memory model for address space 2"),
+}
+
+
+def function(name, space, w, body, gpu):
+    ty = f"p{space}"
+    out = "s32" if name.startswith("load") else "p5" if name.startswith("cast") else ty
+    n = w // 32
+    if name.startswith("store"):
+        lines = ["liveins: $vgpr0", *body(ty, w)]
+        return f"---\nname: {name}\nbody: |\n  bb.0:\n" + "".join(f"    {line}\n" for line in lines) + "...\n"
+    if gpu:
+        reg = lambda k: "$" + "_".join(f"vgpr{i}" for i in range(k * n, (k + 1) * n))
+        first, end = reg(0), "S_ENDPGM 0, implicit "
+        result = "$vgpr0" if out == "s32" else first
+    else:
+        reg = lambda k: f"${'w' if w == 32 else 'x'}{k}"
+        result, end = reg(0), "RET_ReallyLR implicit "
+    lines = [f"liveins: {reg(0)}, {reg(1)}", f"%x:_({ty}) = COPY {reg(0)}", f"%y:_({ty}) = COPY {reg(1)}", *body(ty, w),
+             f"{result} = COPY %r({out})", end + result]
+    return f"---\nname: {name}\nbody: |\n  bb.0:\n" + "".join(f"    {line}\n" for line in lines) + "...\n"
+
+
+def diff(cases, out, code, gpu=True):
+    paths = []
+    triple = "amdgcn-amd-amdhsa" if gpu else "aarch64"
+    for side in (0, 1):
+        text = f'--- |\n  target triple = "{triple}"\n'
+        text += "".join(f"  define void @{n}(){' #0' * gpu} {{ ret void }}\n" for n in cases)
+        text += '  attributes #0 = { "target-cpu"="gfx1100" }\n' * gpu + "...\n"
+        text += "".join(function(name, space, w, bodies[side], gpu) for name, (space, w, *bodies) in cases.items())
+        paths.append(Path(f"{out}-{side}.mir"))
+        paths[-1].write_text(text)
+    proc = subprocess.run([gm, "diff", *paths, "--forward", "--strict-ci", "--output", out], capture_output=True, text=True)
+    assert proc.returncode == code, (proc.returncode, proc.stdout, proc.stderr)
+    run, = json.loads(proc.stdout)["runs"]
+    assert set(run["functions"]) == set(cases)
+    return run["functions"]
+
+
+def check_right(rows):
+    for name, row in rows.items():
+        assert (row["status"], row["scope"], row["direction"]) == ("PROVED", "Function", "new_refines_old"), (name, row)
+
+
+def check_wrong(rows):
+    for name, row in rows.items():
+        assert (row["status"], row["scope"], row["theorem"]) == ("REFUTED", "Function", "programVerified"), (name, row)
+    inputs, ((old, new),) = rows["wrap_p1"]["witness"]
+    assert new == (old + 2 ** 64 - 2 ** 32) % 2 ** 64, rows["wrap_p1"]["witness"]
+    inputs, ((old, new),) = rows["offset_p3"]["witness"]
+    assert old == (new + 4) % 2 ** 32, rows["offset_p3"]["witness"]
+
+
+names = [Path(f"spaces-{part}") for part in ("gpu", "wrong", "arm")]
+if sys.argv[1] == "prove":
+    check_right(diff(GPU, names[0], 0))
+    check_wrong(diff(GPU_WRONG, names[1], 4))
+    check_right(diff(ARM, names[2], 0, gpu=False))
+    changed = lambda body: lambda ty, w: [*body(ty, w), "%n:_(s32) = G_CONSTANT i32 0"]
+    cases = {name: (space, w, body, changed(body)) for name, (space, w, body, _) in OPEN.items()}
+    # The new side stores to the same number in a different memory.
+    cases["store_p3_to_p5"] = (3, 32, store("integer"), store("integer", space=5))
+    rows = diff(cases, Path("spaces-open"), 3)
+    for name, row in rows.items():
+        assert (row["status"], row["reason"]) == ("UNSUPPORTED", OPEN[name][-1]), (name, row)
+else:
+    for path in names:
+        result = json.loads(subprocess.check_output([gm, "replay", "--strict", "--evidence", path]))
+        assert result["status"] == "ACCEPTED" and result["libraryChecks"] == 1

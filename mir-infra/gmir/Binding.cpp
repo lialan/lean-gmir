@@ -4,6 +4,7 @@
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/CodeGen/MachineMemOperand.h"
 #include "llvm/CodeGen/MachineOperand.h"
+#include "llvm/IR/DataLayout.h"
 #include "llvm/IR/InstrTypes.h"
 #include "llvm/IR/Intrinsics.h"
 #include "llvm/IR/IntrinsicsAMDGPU.h"
@@ -68,6 +69,18 @@ A regroupLanes(A &Nodes, const A &Source, unsigned InputWidth,
     }
   }
   return Lanes;
+}
+
+unsigned pointerWidth(StringRef Type, StringRef Layout) {
+  unsigned AS;
+  if (!Type.consume_front("p") || Type.getAsInteger(10, AS))
+    return 0;
+  auto DL = DataLayout::parse(Layout);
+  if (!DL) {
+    consumeError(DL.takeError());
+    return 0;
+  }
+  return DL->isNonIntegralAddressSpace(AS) ? 0 : DL->getPointerSizeInBits(AS);
 }
 
 static bool preservesDenormals(const O &Facts, unsigned Width) {
@@ -398,8 +411,19 @@ struct Scalar {
         if (!Type.starts_with("s"))
           return fail("expected scalar integer");
       }
-      unsigned PtrWidth = pointerWidth(l.value_or(""));
       const auto *Ptr = o.getObject("pointer");
+      // LLVM reads the facts of an address space from the data layout. Only
+      // an integral pointer is equal to the integer of its bits.
+      if (Ptr && !flag(*Ptr, "integral"))
+        return fail(("non-integral pointer in address space " +
+                     Twine(num(*Ptr, "addressSpace")))
+                        .str());
+      unsigned PtrWidth = Ptr ? num(*Ptr, "layoutWidth")
+                              : pointerWidth(l.value_or(""), str(f, "layout"));
+      if (Ptr && memory && !isMemorySpace(num(*Ptr, "addressSpace")))
+        return fail(("no memory model for address space " +
+                     Twine(num(*Ptr, "addressSpace")))
+                        .str());
       if ((!choice || (FixChoices && PointerBits) || (FPProgram && Reads)) &&
           ((PointerBits && Ptr) ||
            (AArch64 && StoreAddress && Ptr && l == "p0") ||
@@ -414,16 +438,14 @@ struct Scalar {
         if (Ptr) {
           AS = num(*Ptr, "addressSpace");
           unsigned Bits = num(*Ptr, "width");
-          if (!flag(*Ptr, "integral") || Bits != num(*Ptr, "layoutWidth") ||
-              (Bits != 32 && Bits != 64) ||
-              (memory && (Bits != PtrWidth || l != "p" + std::to_string(AS))))
-            return fail("pointer layout");
-          PtrWidth = Bits;
+          if (Bits != PtrWidth || (Bits != 32 && Bits != 64) ||
+              (memory && l != "p" + std::to_string(AS)))
+            return fail(("pointer width in address space " + Twine(AS)).str());
         } else {
           // Older captures only support the original fixed address spaces.
-          AS = l->back() - '0';
           std::string Layout = l == "p0" ? "-p:" : "-" + l->str() + ":";
-          if (!StringRef(str(f, "layout"))
+          if (l->drop_front().getAsInteger(10, AS) || !isMemorySpace(AS) ||
+              !StringRef(str(f, "layout"))
                    .contains(Layout + std::to_string(PtrWidth) + ":"))
             return fail("pointer layout");
         }
@@ -677,7 +699,7 @@ struct Scalar {
       // Compare the full representation only for integral pointers in the
       // same address space. The lane and width checks still apply below.
       bool PointerEquality = false;
-      if (AArch64 && (op == "G_ICMP:eq" || op == "G_ICMP:ne")) {
+      if (op == "G_ICMP:eq" || op == "G_ICMP:ne") {
         auto LHS = obj(a[2]).getInteger("vreg");
         auto RHS = obj(a[3]).getInteger("vreg");
         PointerEquality = LHS && RHS && FullIndexPointers.count(*LHS) &&
