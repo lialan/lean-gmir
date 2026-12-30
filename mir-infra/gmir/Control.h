@@ -15,6 +15,13 @@ inline bool isFPChoiceProgram(const O &Binding) {
          Profile == "interface-fp-choice/v1" ||
          Profile == "aarch64-fp-choice/v1" || Profile == "riscv-fp-choice/v1";
 }
+// The decimal digits of a printed value, or nothing if it is not a number of
+// this width. Lean prints a number of 2^64 or more as a string.
+std::optional<std::string> printedBits(const V &Value, unsigned Width);
+// Why printed values are no assignment for a claim with floating-point choices,
+// or an empty string.
+std::string floatingAssignmentProblem(const O &Binding, const A &Inputs,
+                                      const A &Choices);
 void emitCanonicalization(raw_ostream &S, const O &Binding, bool Negative,
                           const A *WitnessInputs, const A *WitnessChoices);
 std::string effectSource(const O &, bool, const A *Inputs = nullptr,

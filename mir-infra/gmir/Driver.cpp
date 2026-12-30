@@ -196,17 +196,88 @@ void artifact(const Options &o, const std::string &name, StringRef content) {
     save(o.out / name, content);
 }
 constexpr StringLiteral NoSolver = "solver cadical not found at ";
+// Lean checked a counterexample, but its text has an unexpected form. The claim
+// stays open, and the other claims of the run keep their verdicts.
+constexpr StringLiteral NoWitness = "the counterexample cannot be shown: ";
 // The reason of an unresolved claim. Without the solver no counterexample can
 // be found, so the report must name the file that is missing.
 std::string searchReason(const A &Failures, StringRef Otherwise) {
   bool TimedOut = false;
   for (const auto &Failure : Failures) {
-    auto Path = obj(Failure).getString("response").value_or("").split(NoSolver);
-    if (!Path.second.empty())
-      return (NoSolver + Path.second.split('\n').first).str();
+    auto Response = obj(Failure).getString("response").value_or("");
+    for (StringRef Cause : {NoSolver, NoWitness})
+      if (auto Detail = Response.split(Cause).second; !Detail.empty())
+        return (Cause + Detail.split('\n').first).str();
     TimedOut |= obj(Failure).getBoolean("timeout").value_or(false);
   }
   return TimedOut ? "verifier-timeout" : Otherwise.str();
+}
+// A reason that depends on the run of a search and not on the claim.
+static bool isSearchReason(StringRef Reason) {
+  if (Reason == "verifier-timeout")
+    return true;
+  // The path of a missing solver belongs to the machine of the first run.
+  return (Reason.consume_front(NoSolver) || Reason.consume_front(NoWitness)) &&
+         !Reason.empty() && !Reason.contains('\n');
+}
+// A list that a checked claim printed after this key.
+static std::optional<A> printedList(StringRef Response, StringRef Key) {
+  auto Value = json::parse(Response.split(Key).second.split('\n').first);
+  if (!Value) {
+    llvm::consumeError(Value.takeError());
+    return std::nullopt;
+  }
+  if (auto *List = Value->getAsArray())
+    return std::move(*List);
+  return std::nullopt;
+}
+static O openWitness(const Twine &Why) {
+  return O{{"refutation", true},
+           {"timeout", false},
+           {"response", (NoWitness + Why).str()}};
+}
+// Why the text of a checked counterexample of two functions has an unexpected
+// form, or an empty string.
+static std::string printedProblem(StringRef Response, bool Ends, bool Cycles,
+                                  bool Lane, bool Choices) {
+  auto Witness = printedList(Response, "WITNESS ");
+  if (!Witness || Witness->size() != 2)
+    return "no witness";
+  auto IsPair = [](const V &Value) {
+    const auto *Pair = Value.getAsArray();
+    return Pair && Pair->size() == 2;
+  };
+  auto HasEnd = [](const V &Value) {
+    const auto *End = Value.getAsArray();
+    return End && !End->empty();
+  };
+  if (Ends) {
+    auto Sides = printedList(Response, "ENDS ");
+    if (!Sides || Sides->size() != 2)
+      return "no program ends";
+    if (Cycles) {
+      auto Trace = printedList(Response, "CYCLE ");
+      if (!Trace || Trace->size() != 2)
+        return "no cycle";
+      for (unsigned Side : {0u, 1u}) {
+        if ((*Sides)[Side] != "diverges")
+          continue;
+        const auto *End = (*Trace)[Side].getAsArray();
+        if (!IsPair((*Trace)[Side]) ||
+            (*End)[1].getAsInteger().value_or(0) <= 0)
+          return "invalid period";
+      }
+    }
+  } else if (Lane) {
+    uint64_t Index;
+    if (Response.split("LANE ").second.split('\n').first.getAsInteger(10,
+                                                                      Index))
+      return "no lane";
+  } else if (Choices && (!IsPair((*Witness)[1]) ||
+                         !llvm::all_of(*(*Witness)[1].getAsArray(), HasEnd))) {
+    return "no program ends";
+  }
+  return {};
 }
 struct Session {
   Options opt;
@@ -323,12 +394,7 @@ struct Session {
     require(Entry->getString(Key) == "UNKNOWN" && !Entry->get("claim"),
             "missing recorded claim");
     auto Reason = str(*Entry, "reason");
-    // The path of a missing solver belongs to the machine of the first run.
-    StringRef Path = Reason;
-    bool Missing =
-        Path.consume_front(NoSolver) && !Path.empty() && !Path.contains('\n');
-    require(Reason == "verifier-timeout" || Missing ||
-                Reason == undischarged(Binding),
+    require(isSearchReason(Reason) || Reason == undischarged(Binding),
             "invalid unresolved proof diagnostic");
     return Reason;
   }
@@ -416,6 +482,7 @@ struct Session {
         Choices = savedEntry(binding, reverse, local).getArray("choices");
       }
       V TargetChoices = nullptr;
+      A Assigned;
       // The rule of an interface also states the conditions of a division.
       bool TrapSearch =
           binding.getObject("reverseDag") && !binding.getObject("interface");
@@ -446,27 +513,52 @@ struct Session {
       if (ConcreteWitness && !recorded) {
         // Save a concrete theorem so strict replay checks the assignment
         // without repeating the search or depending on its order.
-        auto Value =
-            StringRef(response).split("WITNESS ").second.split('\n').first;
-        auto Witness = json::parse(Value);
-        require(bool(Witness) && arr(*Witness).size() == 2,
-                "invalid concrete witness");
-        Inputs = &arr(arr(*Witness)[0]);
-        if (isFPChoiceProgram(binding)) {
-          auto Taken = json::parse(
-              StringRef(response).split("CHOICES ").second.split('\n').first);
-          require(bool(Taken) && Taken->getAsArray(), "missing choices");
-          TargetChoices = std::move(*Taken);
+        Assigned = printedList(response, "WITNESS ").value_or(A{});
+        Inputs = Assigned.size() == 2 ? Assigned[0].getAsArray() : nullptr;
+        std::string Problem = Inputs ? "" : "no input values";
+        if (Inputs && isFPChoiceProgram(binding)) {
+          TargetChoices = printedList(response, "CHOICES ").value_or(A{});
           Choices = TargetChoices.getAsArray();
+          Problem = floatingAssignmentProblem(binding, *Inputs, *Choices);
+        } else if (Inputs &&
+                   (Inputs->size() != array(binding, "entry").size() ||
+                    !llvm::all_of(*Inputs, [](const V &Value) {
+                      return Value.getAsUINT64().has_value();
+                    }))) {
+          Problem = "invalid register values";
+        }
+        if (!Problem.empty()) {
+          Failures.push_back(openWitness(Problem));
+          continue;
         }
         Claim = binding.get("conditions")
                     ? selectedSource(binding, true, Inputs)
                     : effectSource(binding, true, Inputs, Choices);
-        require(kernel(Claim, response, Total, Seconds) ==
-                        KernelResult::Checked &&
-                    StringRef(response).contains("WITNESS " + bytes(*Witness) +
-                                                 "\n"),
-                "concrete witness check failed");
+        auto Second = kernel(Claim, response, Total, Seconds);
+        if (Second != KernelResult::Checked) {
+          TimedOut |= Second == KernelResult::Timeout;
+          Failures.push_back(O{{"refutation", true},
+                               {"timeout", Second == KernelResult::Timeout},
+                               {"response", response}});
+          continue;
+        }
+        if (!StringRef(response).contains("WITNESS " + bytes(A(Assigned)) +
+                                          "\n")) {
+          Failures.push_back(openWitness("the second check differs"));
+          continue;
+        }
+      }
+      bool PrintsEnds = Total || CFG || binding.getObject("slice") ||
+                        TrapSearch || binding.get("separateReads");
+      if (Negative && !Store && !Registers) {
+        auto Problem =
+            printedProblem(response, PrintsEnds, Cycles, binding.get("insert"),
+                           binding.getString("profile") == "amdgpu-fp-cfg/v1" ||
+                               isFPChoiceProgram(binding));
+        if (!Problem.empty()) {
+          Failures.push_back(openWitness(Problem));
+          continue;
+        }
       }
       Proof.Fields["code"] = "LEAN_AUDIT";
       audit();
@@ -502,8 +594,7 @@ struct Session {
         // The choices of the new side let replay skip the query.
         if (Choices)
           row["choices"] = A(*Choices);
-        if (Total || CFG || binding.getObject("slice") || TrapSearch ||
-            binding.get("separateReads")) {
+        if (PrintsEnds) {
           auto Ends = json::parse(
               StringRef(response).split("ENDS ").second.split('\n').first);
           require(bool(Ends) && arr(*Ends).size() == 2,
@@ -813,9 +904,97 @@ struct Session {
     return Status == "PROVED" || Status == "REFUTED";
   }
 
+  // Why the text of a checked counterexample has no form that a report can
+  // show, or an empty string. The steps after this check cannot fail on the
+  // text.
+  static std::string witnessProblem(const O &Form, const A &Witness,
+                                    StringRef Response) {
+    const auto &Binding = object(Form, "binding");
+    const auto &Widths = array(Form, "widths");
+    const auto &Results = array(Form, "results");
+    if (Witness.size() != 2)
+      return "no witness";
+    auto IsResult = [](const V &Value, const V &W) {
+      return Value == V(nullptr) || printedBits(Value, integer(W));
+    };
+    if (Binding.getArray("effects")) {
+      const auto *Inputs = Witness[0].getAsArray();
+      if (Inputs && !isFPChoiceProgram(Binding)) {
+        if (Inputs->size() != 2 || !(*Inputs)[1].getAsArray())
+          return "no choices";
+        Inputs = (*Inputs)[0].getAsArray();
+      }
+      if (!Inputs || Inputs->size() < Widths.size())
+        return "wrong number of inputs";
+      for (auto [I, Input] : llvm::enumerate(*Inputs)) {
+        const auto *Entry = Input.getAsArray();
+        const auto *Reg =
+            Entry && Entry->size() == 2 ? (*Entry)[1].getAsArray() : nullptr;
+        if (!Reg || Reg->size() != 2 ||
+            !printedBits((*Reg)[1],
+                         I < Widths.size() ? integer(Widths[I]) : 256))
+          return "invalid bits of input " + std::to_string(I);
+      }
+      const auto *Ends = Witness[1].getAsArray();
+      if (!Ends || Ends->size() != 2)
+        return "no program ends";
+      // The old side permits each behavior if it does not return.
+      for (unsigned Side : {0u, 1u}) {
+        const auto *End = (*Ends)[Side].getAsArray();
+        if (End && Side && End->size() == 1 && End->front() == "undefined")
+          continue;
+        const auto *Values = End && End->size() == 3 && (*End)[0] == "returns"
+                                 ? (*End)[2].getAsArray()
+                                 : nullptr;
+        if (!Values || Values->size() != Results.size())
+          return "unexpected end of a side";
+        for (auto [Value, W] : llvm::zip_equal(*Values, Results))
+          if (!IsResult(Value, W))
+            return "invalid result bits";
+      }
+      return {};
+    }
+    const auto *Inputs = Witness[0].getAsArray();
+    const auto &Ports = array(object(Binding, "dag"), "inputs");
+    if (!Inputs || Inputs->size() != Ports.size() ||
+        Inputs->size() < Widths.size())
+      return "wrong number of inputs";
+    for (auto [I, Input] : llvm::enumerate(*Inputs)) {
+      unsigned W = integer(Ports[I]);
+      const auto *Poison = Input.getAsArray();
+      auto IsMask = [&](const V &Value) {
+        auto Text = Value.getAsString();
+        return Text && Text->size() == (W + 3) / 4 &&
+               llvm::all_of(*Text, [](char C) { return isHexDigit(C); });
+      };
+      if (Poison ? Poison->size() != 3 || (*Poison)[0] != "poison" ||
+                       !IsMask((*Poison)[1]) || !IsMask((*Poison)[2])
+                 : !printedBits(Input, W))
+        return "invalid bits of input " + std::to_string(I);
+    }
+    // A rule with a division has one more pair, see reportWitness.
+    bool Division = Binding.getObject("reverseDag");
+    const auto *Outputs = Witness[1].getAsArray();
+    if (!Outputs || Outputs->size() != Results.size() + Division)
+      return "wrong number of results";
+    for (auto [I, Output] : llvm::enumerate(*Outputs)) {
+      const auto *Pair = Output.getAsArray();
+      V W = I < Results.size() ? Results[I] : V(1);
+      if (!Pair || Pair->size() != 2 || !IsResult((*Pair)[0], W) ||
+          !IsResult((*Pair)[1], W))
+        return "invalid result bits";
+    }
+    unsigned Slot;
+    if (Response.split("OUTPUT ").second.split('\n').first.getAsInteger(10,
+                                                                        Slot) ||
+        Slot >= Outputs->size())
+      return "no refuted output";
+    return {};
+  }
+
   // The rewrite path and the function path use different witness forms. A
   // report has one form: the value of each input lane, and the pair of values
-  // of each result lane.
+  // of each result lane. witnessProblem has checked the form.
   static void reportWitness(O &Row, const O &Form, const A &Witness,
                             StringRef Response) {
     const auto &Binding = object(Form, "binding");
@@ -831,21 +1010,16 @@ struct Session {
       for (const auto &Input : *Inputs)
         Values.push_back(arr(arr(Input)[1])[1]);
       const auto &Old = arr(arr(Witness[1])[0]), &New = arr(arr(Witness[1])[1]);
-      auto Returns = [](const A &End) { return End[0] == "returns"; };
-      require(Returns(Old) && Returns(New),
-              "expected two results of a choice program");
-      for (auto [Left, Right] : llvm::zip_equal(arr(Old[2]), arr(New[2])))
-        Observations.push_back(A{Left, Right});
+      bool Returns = New[0] == "returns";
+      for (auto [I, Left] : llvm::enumerate(arr(Old[2])))
+        Observations.push_back(A{Left, Returns ? arr(New[2])[I] : V(nullptr)});
+      if (!Returns)
+        Row["ends"] = O{{"old", Ends[0]}, {"new", "undefined"}};
     } else {
       Values = A(arr(Witness[0]));
       Observations = A(arr(Witness[1]));
-      unsigned Slot;
-      require(!StringRef(Response)
-                      .split("OUTPUT ")
-                      .second.split('\n')
-                      .first.getAsInteger(10, Slot) &&
-                  Slot < Observations.size(),
-              "missing refuted output");
+      unsigned Slot = 0;
+      Response.split("OUTPUT ").second.split('\n').first.getAsInteger(10, Slot);
       // The last pair of a rule with a division states which side returns.
       if (Binding.getObject("reverseDag")) {
         for (unsigned Side : {0u, 1u})
@@ -992,27 +1166,35 @@ struct Session {
                              {"response", Response}});
         continue;
       }
-      auto Read = [&](StringRef Key) {
-        auto Value = json::parse(
-            StringRef(Response).split(Key).second.split('\n').first);
-        require(bool(Value) && Value->getAsArray(), "invalid rewrite witness");
-        return A(*Value->getAsArray());
-      };
       A Witness;
       if (Negative) {
-        Witness = Read("WITNESS ");
-        require(Witness.size() == 2, "invalid rewrite witness");
-      }
-      if (Concrete && !Replay) {
-        Inputs = A(arr(Witness[0]));
-        if (FP)
-          Choices = Read("CHOICES ");
-        Claim = Source(true);
-        require(kernel(Claim, Response, false, opt.LeanSeconds) ==
-                        KernelResult::Checked &&
-                    StringRef(Response).contains("WITNESS " +
-                                                 bytes(A(Witness)) + "\n"),
-                "concrete witness check failed");
+        Witness = printedList(Response, "WITNESS ").value_or(A{});
+        auto Problem = witnessProblem(Form, Witness, Response);
+        if (Problem.empty() && FP && !Replay) {
+          Choices = printedList(Response, "CHOICES ").value_or(A{});
+          Problem =
+              floatingAssignmentProblem(Binding, arr(Witness[0]), Choices);
+        }
+        if (Problem.empty() && Concrete && !Replay) {
+          Inputs = A(arr(Witness[0]));
+          Claim = Source(true);
+          auto Second = kernel(Claim, Response, false, opt.LeanSeconds);
+          if (Second != KernelResult::Checked) {
+            Failures.push_back(O{{"refutation", true},
+                                 {"timeout", Second == KernelResult::Timeout},
+                                 {"response", Response}});
+            continue;
+          }
+          Problem = StringRef(Response).contains("WITNESS " +
+                                                 bytes(A(Witness)) + "\n")
+                        ? witnessProblem(Form, Witness, Response)
+                        : "the second check differs";
+        }
+        if (!Problem.empty()) {
+          require(!Replay, "rewrite claim rejected: " + Problem);
+          Failures.push_back(openWitness(Problem));
+          continue;
+        }
       }
       audit();
       require(identity == model(opt), "model changed during rewrite");
@@ -1368,7 +1550,7 @@ struct Session {
     if (!Known || !Reason ||
         (Known != "neither proof nor counterexample checked" &&
          !Known->starts_with("no proof for one order")) ||
-        (*Reason != "verifier-timeout" && !Reason->starts_with(NoSolver)))
+        !isSearchReason(*Reason))
       return;
     Error["functionReason"] = Reason->str();
   }

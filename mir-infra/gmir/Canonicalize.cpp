@@ -613,6 +613,46 @@ static std::map<unsigned, unsigned> emitBlock(raw_ostream &OS, StringRef Name,
   return Outputs;
 }
 
+std::optional<std::string> printedBits(const V &Value, unsigned Width) {
+  std::string Digits;
+  if (auto Text = Value.getAsString())
+    Digits = Text->str();
+  else if (auto Number = Value.getAsUINT64())
+    Digits = std::to_string(*Number);
+  APInt Bits;
+  if (Digits.empty() || Digits.size() > 78 ||
+      !llvm::all_of(Digits, [](char C) { return isDigit(C); }) ||
+      StringRef(Digits).getAsInteger(10, Bits) || Bits.getActiveBits() > Width)
+    return std::nullopt;
+  return Digits;
+}
+
+std::string floatingAssignmentProblem(const O &Binding, const A &Inputs,
+                                      const A &Choices) {
+  const auto &Widths = array(Binding, "widths");
+  if (Inputs.size() != Widths.size())
+    return "wrong number of inputs";
+  for (auto [I, W] : llvm::enumerate(Widths)) {
+    const auto *Entry = Inputs[I].getAsArray();
+    const auto *Reg =
+        Entry && Entry->size() == 2 ? (*Entry)[1].getAsArray() : nullptr;
+    if (!Reg || Reg->size() != 2 || (*Entry)[0] != W ||
+        (*Reg)[0] != V(1048576 + int64_t(I)))
+      return "unexpected register of input " + std::to_string(I);
+    if (!printedBits((*Reg)[1], integer(W)))
+      return "invalid bits of input " + std::to_string(I);
+  }
+  const auto *Row = Choices.size() == 1 ? Choices[0].getAsArray() : nullptr;
+  const auto Target = expandSites(obj(array(Binding, "effects")[1]),
+                                  Binding.getObject("environment"));
+  if (!Row || Row->size() > Target.size() ||
+      !llvm::all_of(*Row, [](const V &Choice) {
+        return Choice.getAsString() && printedBits(Choice, 256);
+      }))
+    return "invalid choices of the new side";
+  return {};
+}
+
 void emitCanonicalization(raw_ostream &OS, const O &Binding, bool Negative,
                           const A *WitnessInputs, const A *WitnessChoices) {
   const auto &Programs = array(Binding, "effects");
@@ -670,36 +710,24 @@ void emitCanonicalization(raw_ostream &OS, const O &Binding, bool Negative,
     }
   if (Negative) {
     if (WitnessInputs) {
-      require(WitnessInputs->size() == Widths.size(), "floating witness arity");
+      auto Problem = WitnessChoices
+                         ? floatingAssignmentProblem(Binding, *WitnessInputs,
+                                                     *WitnessChoices)
+                         : "missing choices";
+      require(Problem.empty(), "floating witness: " + Problem);
       OS << "def regs : List (Nat × Nat × Nat) := [";
       for (auto [I, W] : llvm::enumerate(Widths)) {
         // Only the bits come from the certificate. Reconstruct the register
         // and width from the independently checked program.
-        const auto &Entry = arr((*WitnessInputs)[I]);
-        require(Entry.size() == 2 && Entry[0] == W, "floating witness width");
-        const auto &Reg = arr(Entry[1]);
-        require(Reg.size() == 2 && Reg[0] == 1048576 + I,
-                "floating witness register");
-        auto Bits = Reg[1].getAsUINT64();
-        unsigned Width = integer(W);
-        require(Bits && (Width >= 64 || (*Bits >> Width) == 0),
-                "floating witness bits");
-        OS << (I ? "," : "") << "(" << W << "," << (1048576 + I) << "," << *Bits
-           << ")";
+        const auto &Reg = arr(arr((*WitnessInputs)[I])[1]);
+        OS << (I ? "," : "") << "(" << W << "," << (1048576 + I) << ","
+           << *printedBits(Reg[1], integer(W)) << ")";
       }
       // A row has no trailing zeros. The Lean definitions of an execution
       // use zero for each instruction after the end of the row.
-      require(WitnessChoices && WitnessChoices->size() == 1 &&
-                  arr(WitnessChoices->front()).size() <= Target.size(),
-              "floating witness choices");
       OS << "]\ndef coins : List (List Nat) := [[";
-      interleaveComma(arr(WitnessChoices->front()), OS, [&](const V &Choice) {
-        auto Digits = Choice.getAsString();
-        require(Digits && !Digits->empty() && Digits->size() <= 78 &&
-                    llvm::all_of(*Digits, [](char C) { return isDigit(C); }),
-                "floating witness choice");
-        OS << *Digits;
-      });
+      interleaveComma(arr(WitnessChoices->front()), OS,
+                      [&](const V &Choice) { OS << *Choice.getAsString(); });
       OS << "]]\n";
     } else {
       // Solve for the entry and the choices of the target. No permitted

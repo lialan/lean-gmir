@@ -27,6 +27,7 @@ ADD = BYTE.format(1) + "%r:_(i8) = {}G_ADD %x, %c"
 QUOTIENT = "%r:_(i8) = G_UDIV %x, %y"
 ONE = "%r:_(i1) = G_CONSTANT i1 true"
 SAME = "%r:_(i1) = G_ICMP intpred(eq), %x(i8), %x"
+ROOT = "%s:_(f32) = G_FSQRT %x"
 SUBTRACT = "%r:_(f32) = nnan ninf nsz G_FSUB %x, %y"
 FACTS = ("nonzero(%a)", "powerof2(%b)", "signbit(%d, 1)", "urange(%e, 3, 9)", "srange(%f, -3, 5)", "ranges(%g, 0, 5)",
          "signbits(%h, 4)", "align(%i, 8)", "ult(%j, %k)", "masks(%l, %m, true)", "udivfits(%n, %o, 4)", "fpclasses(%p, 3)")
@@ -98,6 +99,14 @@ GROUPS = {
         "missing_neg": (SUBTRACT, "%r:_(f32) = nnan ninf nsz G_FADD %x, %y", "%r", R, R),
     }),
     # Each function states one fact as a comparison with a known result.
+    # A counterexample can have a new side that traps, and a value of more than 64 bits. No tactic proves the removal
+    # of a trap from a program with choices.
+    "ends": ("inputs %x:_(f32), %a:_(i8), %b:_(i8), %w:_(i128)\nret f32, i8, i128", {
+        "trap": (ROOT, ROOT + "\n" + BYTE.format(0) + "%q:_(i8) = G_UDIV %a, %b\n%z:_(i8) = G_AND %q, %c\n"
+                 "%r:_(i8) = G_OR %a, %z", ("%s, %a, %w", "%s, %r, %w"), R, N),
+        "wide": (ROOT, ROOT + f"\n%k:_(i128) = G_CONSTANT i128 {2**127 - 1}\n%r:_(i128) = G_AND %w, %k",
+                 ("%s, %a, %w", "%s, %a, %r"), R, R),
+    }),
     "order": ("inputs %a:_(i8), %b:_(i8), %d:_(i8), %e:_(i8)\n"
               "pre nonzero(%a)\npre urange(%b, 3, 9)\npre srange(%d, -3, 5)\npre ult(%a, %e)\nret i1", {
         "nonzero": (compare("ne", "%a", 0), ONE, "%r", P, R),

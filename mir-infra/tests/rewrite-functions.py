@@ -38,6 +38,13 @@ TRAP = "ret i8 0\n=>\n%q:_(i8) = G_UDIV %x, %y\n%r:_(i8) = G_MUL %q, i8 0\nret %
 CASES = {
     "float": (FLOATS + SUBTRACT + "%n:_(f32) = G_FNEG %y\n%r:_(f32) = nnan ninf nsz G_FADD %x, %n\nret %r\n", P),
     "float-sign": (FLOATS + SUBTRACT + "%r:_(f32) = nnan ninf nsz G_FADD %x, %y\nret %r\n", R),
+    # The new side of a program with choices traps, or the witness needs more than 64 bits. No text of a counterexample
+    # can stop the other files of the batch.
+    "choice-trap": ("inputs %x:_(f32), %a:_(i8), %b:_(i8)\n%s:_(f32) = G_FSQRT %x\nret %s, %a\n=>\n"
+                    "%s:_(f32) = G_FSQRT %x\n%q:_(i8) = G_UDIV %a, %b\n%z:_(i8) = G_AND %q, i8 0\n"
+                    "%r:_(i8) = G_OR %a, %z\nret %s, %r\n", R),
+    "choice-wide": ("inputs %x:_(f32), %w:_(i128)\n%s:_(f32) = G_FSQRT %x\nret %s, %w\n=>\n%s:_(f32) = G_FSQRT %x\n"
+                    f"%r:_(i128) = G_AND %w, i128 {2**127 - 1}\nret %s, %r\n", R),
     "divisor": (BYTES + "%q:_(i8) = G_UDIV %x, %y\n%r:_(i8) = G_ADD %q, i8 0\nret %r\n=>\n" + QUOTIENT, P),
     "divisor-signed": (BYTES + QUOTIENT + "=>\n%r:_(i8) = G_SDIV %x, %y\nret %r\n", R),
     "trap": (BYTES + "pre defined(%x) && defined(%y)\n" + TRAP, R),
@@ -86,8 +93,9 @@ def path(name):
 
 
 def decided(row, status, name):
+    names = {"choice-trap": ["%x", "%a", "%b"], "choice-wide": ["%x", "%w"]}.get(name, ["%x", "%y"])
     assert (row["status"], row["path"], row["scope"]) == (status, "function", "Rewrite"), (name, row)
-    assert row["assumptions"]["inputs"] == ["%x", "%y"] and row["replay"] == "ACCEPTED", (name, row)
+    assert row["assumptions"]["inputs"] == names and row["replay"] == "ACCEPTED", (name, row)
     assert ("witness" in row, "counterexample" in row) == (status == R,) * 2, (name, row)
 
 
@@ -102,6 +110,8 @@ if __name__ == "__main__" and sys.argv[1] == "prove":
     assert rows["known-two"]["witness"][0][1] == 2, rows["known-two"]
     assert rows["known-two"]["counterexample"]["observed"]["outputs"] == [["00", "01"]], rows["known-two"]
     assert rows["trap"]["witness"][0][1] == 0 and rows["trap"]["ends"] == {"old": "returns", "new": "undefined"}
+    assert rows["choice-trap"]["witness"][0][2] == 0 and rows["choice-trap"]["ends"] == rows["trap"]["ends"]
+    assert int(rows["choice-wide"]["witness"][0][1]) >> 127 == 1, rows["choice-wide"]
     for name, (_, reason, other) in OPEN.items():
         row = rows[name]
         status = {"order": I, "exponent": N}.get(name, U)
