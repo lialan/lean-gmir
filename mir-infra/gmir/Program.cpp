@@ -67,14 +67,16 @@ V program(const Graph &g, const std::map<std::string, unsigned> &entry,
           }
         }
       }
-      if ((g.nodes[i].op == "S_ENDPGM" || Nop) && observations.empty()) {
+      bool Interface = g.nodes[i].op == InterfaceExit;
+      if ((g.nodes[i].op == "S_ENDPGM" || Nop || Interface) &&
+          observations.empty()) {
         // Copy each virtual value into a distinct observation register.
         // Observation locations are disjoint from both SSA and live-ins.
         auto &args = array(mi, "operands");
-        for (unsigned j = 1; j < args.size(); j++) {
+        for (unsigned j = !Interface; j < args.size(); j++) {
           unsigned Src = num(obj(args[j]), "vreg");
           auto Shape = Shapes.at(Src);
-          auto Name = "virtual" + std::to_string(j - 1);
+          auto Name = "virtual" + std::to_string(j - !Interface);
           if (PointerSpaces.count(Src))
             Name += ".p" + std::to_string(PointerSpaces.at(Src));
           for (unsigned K = 0; K < Shape.Count; ++K) {

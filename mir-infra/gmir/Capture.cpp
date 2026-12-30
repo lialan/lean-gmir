@@ -590,6 +590,10 @@ V request(const Options &o) {
   }
   if (o.command == "expectation")
     Request["format"] = o.forward ? "CaptureRequest/v6" : "CaptureRequest/v7";
+  if (!o.Interface.empty()) {
+    Request["format"] = "CaptureRequest/v8";
+    Request["interface"] = readFile(o.Interface.native());
+  }
   return Request;
 }
 
@@ -690,12 +694,14 @@ Run capture(const Options &o, const O &req, O &Failure) {
             "invalid semantic profile");
   }
   bool FileDiff = req.get("fileDiff") && flag(req, "fileDiff");
-  Schema += Expectation ? (flag(req, "forward") ? "/v6" : "/v7")
-            : FileDiff  ? "/v5"
-            : Explicit  ? "/v4"
-            : Limited   ? "/v3"
-            : Total     ? "/v2"
-                        : "/v1";
+  bool Interface = req.get("interface");
+  Schema += Interface     ? "/v8"
+            : Expectation ? (flag(req, "forward") ? "/v6" : "/v7")
+            : FileDiff    ? "/v5"
+            : Explicit    ? "/v4"
+            : Limited     ? "/v3"
+            : Total       ? "/v2"
+                          : "/v1";
   if (Limited) {
     unsigned Seconds = num(req, "leanSeconds");
     require(!flag(req, "diffOnly") && Seconds > 0 &&
@@ -704,7 +710,10 @@ Run capture(const Options &o, const O &req, O &Failure) {
   }
   bool ValidRequest =
       str(req, "format") == Schema &&
-      req.size() == 7u + Offline + Total + Limited + Explicit + FileDiff &&
+      req.size() ==
+          7u + Offline + Total + Limited + Explicit + FileDiff + Interface &&
+      (!Interface || (mode == "diff" && !FileDiff && !Explicit && !Total &&
+                      !flag(req, "diffOnly"))) &&
       (!FileDiff || (!Offline && !Expectation && (Diff || !File))) &&
       (!Offline || str(req, "build") == o.Offline.Build);
   require(ValidRequest && !(Total && flag(req, "diffOnly")) &&
@@ -752,6 +761,9 @@ Run capture(const Options &o, const O &req, O &Failure) {
   }
   if (CheckLog)
     Flags.push_back("-print-before=machineverifier");
+  // The interface has no target. Use the layout that a rewrite uses.
+  if (Interface)
+    Flags.push_back("-mtriple=aarch64");
   for (unsigned I = 0; I < (Diff ? 2 : 1); ++I) {
     const auto *FileName = I ? "right.mir" : File ? "input.mir" : "input.ll";
     const auto *RunName = I ? "right.run" : "input.run";

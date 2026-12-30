@@ -1,0 +1,284 @@
+#include "Control.h"
+#include "Driver.h"
+#include "llvm/ADT/StringExtras.h"
+#include "llvm/CodeGen/TargetOpcodes.h"
+namespace mir {
+// A program with a virtual interface has no target conventions. The file has
+// the header lines of a rewrite and one line for the results:
+//
+//   inputs %x:_(i8), %y:_(i8)
+//   pre required(%y, 0xfe)
+//   ret i8
+//
+// Each function is one block. It starts with one G_IMPLICIT_DEF for each
+// input, in this order, and ends with one FAKE_USE that lists the results.
+// Any other G_IMPLICIT_DEF keeps its usual meaning, an arbitrary value.
+static std::string typeText(StringRef Type) {
+  SmallVector<StringRef> Words;
+  SplitString(Type, Words);
+  return join(Words, " ");
+}
+
+static bool isInterfaceType(StringRef Type) {
+  return Type == "p0" || Type.ends_with(" x p0>") || integerShape(Type).Width;
+}
+
+// The rewrite reader gives each fact its meaning, so an entry fact and the
+// same line in a rewrite cannot differ. Use its guard, and its input widths to
+// check that both readers give the same number to each lane.
+static O entryFacts(const Options &Opt, const A &Names, const A &Inputs,
+                    const A &Facts) {
+  if (Facts.empty())
+    return O{{"guard", A{"true"}}};
+  std::string Text = "inputs ", Result;
+  for (unsigned I = 0; I < Names.size(); ++I) {
+    auto Name = *Names[I].getAsString(), Type = *Inputs[I].getAsString();
+    Text += ((I ? ", " : "") + Name + ":_(" + Type + ")").str();
+    // The rewrite reader keeps bf16 results for a closed lowering.
+    if (Result.empty() && Type != "bf16")
+      Result = Name.str();
+  }
+  if (Result.empty()) {
+    Result = "%result";
+    while (llvm::is_contained(Names, V(Result)))
+      Result += "_";
+    Text += ", " + Result + ":_(i1)";
+  }
+  Text += "\n";
+  for (const auto &Fact : Facts)
+    Text += ("pre " + *Fact.getAsString() + "\n").str();
+  Text += "ret " + Result + "\n=>\nret " + Result + "\n";
+  auto Binding = bindRewrite(Opt, Text);
+  const auto &Dag = object(Binding, "dag");
+  return O{{"guard", field(Dag, "guard")}, {"widths", field(Dag, "inputs")}};
+}
+
+O parseInterface(const Options &Opt, StringRef Text) {
+  require(Text.size() <= 65536 && !Text.contains('\0'),
+          "invalid interface size or encoding");
+  A Names, Inputs, Results, Facts;
+  std::string Reason;
+  bool HasInputs = false, HasResults = false;
+  auto AddType = [&](StringRef Type, A &List) {
+    auto Name = typeText(Type);
+    require(!Name.empty(), "expected an interface type");
+    if (!isInterfaceType(Name) && Reason.empty())
+      Reason = "unsupported interface type " + Name;
+    List.push_back(std::move(Name));
+  };
+  SmallVector<StringRef> Lines;
+  Text.split(Lines, '\n', -1, false);
+  for (auto Line : Lines) {
+    Line = Line.trim();
+    if (Line.empty())
+      continue;
+    auto [Word, Rest] = Line.split(' ');
+    Rest = Rest.trim();
+    SmallVector<StringRef> Items;
+    if (!Rest.empty())
+      Rest.split(Items, ',');
+    require(!HasResults, "expected ret as the last interface line");
+    if (Word == "inputs") {
+      require(!HasInputs && Facts.empty() && !Items.empty(),
+              "expected one inputs line before the pre lines");
+      HasInputs = true;
+      for (auto Item : Items) {
+        auto [Name, Type] = Item.trim().split(":_(");
+        StringRef ID = Name;
+        require(ID.consume_front("%") && !ID.empty() &&
+                    llvm::all_of(
+                        ID, [](char C) { return isAlnum(C) || C == '_'; }) &&
+                    Type.consume_back(")") &&
+                    !llvm::is_contained(Names, V(Name)),
+                "expected a new typed input instead of '" + Item.trim() + "'");
+        Names.push_back(Name.str());
+        AddType(Type, Inputs);
+      }
+    } else if (Word == "pre") {
+      require(!Rest.empty(), "expected an entry fact");
+      // These facts have a meaning only inside one closed target lowering.
+      SmallVector<StringRef> Atoms;
+      Rest.split(Atoms, "&&");
+      for (auto Atom : Atoms) {
+        auto Kind = Atom.split('(').first.trim();
+        if ((Kind == "quietpayload" || Kind == "uniform") && Reason.empty())
+          Reason = ("unsupported entry fact " + Kind).str();
+      }
+      Facts.push_back(Rest.str());
+    } else {
+      require(Word == "ret" && !Items.empty(),
+              "expected inputs, pre or ret instead of '" + Line + "'");
+      HasResults = true;
+      for (auto Item : Items)
+        AddType(Item, Results);
+    }
+  }
+  require(HasResults, "missing ret line in the interface");
+  require(Facts.empty() || HasInputs, "entry facts need an inputs line");
+  if (Inputs.size() > 16 || Results.size() > 64)
+    Reason = "interface size: the maximum is 16 inputs and 64 results";
+  O Interface;
+  if (Reason.empty())
+    Interface = entryFacts(Opt, Names, Inputs, Facts);
+  else
+    Interface["reason"] = Reason;
+  Interface["names"] = std::move(Names);
+  Interface["inputs"] = std::move(Inputs);
+  Interface["results"] = std::move(Results);
+  Interface["facts"] = std::move(Facts);
+  return Interface;
+}
+
+// Give the input definitions and the result list their interface meaning.
+// Each instruction keeps its number, so the structural analysis still
+// applies. Everything that could carry a target convention is refused.
+static std::string bindSide(V &Side, const O &Interface) {
+  auto &Facts = *Side.getAsObject()->getObject("facts");
+  const auto &Inputs = array(Interface, "inputs");
+  const auto &Results = array(Interface, "results");
+  if (snapshotVersion(Facts) < 13 || str(Facts, "triple") != "aarch64" ||
+      !StringRef(str(Facts, "layout")).starts_with("e-"))
+    return "unexpected interface capture";
+  StringRef Properties = *Facts.getString("properties");
+  if (Properties.contains("Selected") || Properties.contains("FailedISel") ||
+      !flag(Facts, "ssa"))
+    return "a virtual interface requires generic SSA before selection";
+  const auto &Blocks = array(Facts, "blocks");
+  if (Blocks.size() != 1 || !array(obj(Blocks[0]), "succ").empty())
+    return "a virtual interface requires a single block";
+  if (!array(obj(Blocks[0]), "live").empty())
+    return "physical live-in in a virtual interface";
+  std::map<unsigned, std::string> Types;
+  for (const auto &Reg : array(Facts, "vregs")) {
+    const auto &R = obj(Reg);
+    if (field(R, "class") != V(nullptr) || field(R, "bank") != V(nullptr))
+      return "register class or bank in a virtual interface";
+    Types.emplace(num(R, "vreg"), R.getString("llt").value_or("").str());
+  }
+  auto &Rows = *Facts.getArray("mi");
+  if (Rows.size() < Inputs.size() + 1)
+    return "missing inputs or results";
+  auto IsBoolean = [&](const V &Operand) {
+    auto Reg = obj(Operand).getInteger("vreg");
+    return Reg && integerShape(Types.at(*Reg)).Width == 1;
+  };
+  for (unsigned I = 0; I < Rows.size(); ++I) {
+    const auto &MI = obj(Rows[I]);
+    const auto &Ops = array(MI, "operands");
+    auto Op = str(MI, "mnemonic");
+    for (const auto &Operand : Ops)
+      if (obj(Operand).get("phys") || obj(Operand).get("units"))
+        return "physical register in a virtual interface: " + Op;
+    if (I < Inputs.size()) {
+      if (Op != "G_IMPLICIT_DEF" || Ops.size() != 1 ||
+          Types.at(num(obj(Ops[0]), "vreg")) != *Inputs[I].getAsString())
+        return "expected G_IMPLICIT_DEF for input " + std::to_string(I) +
+               " with type " + Inputs[I].getAsString()->str();
+      continue;
+    }
+    if (I + 1 == Rows.size()) {
+      bool Match = Op == "FAKE_USE" && Ops.size() == Results.size();
+      for (unsigned K = 0; Match && K < Ops.size(); ++K) {
+        auto Reg = obj(Ops[K]).getInteger("vreg");
+        Match = Reg && Types.at(*Reg) == *Results[K].getAsString();
+      }
+      if (!Match)
+        return "expected a final FAKE_USE with the declared results";
+      continue;
+    }
+    if (Op != "COPY" && str(MI, "domain") != "pre-isel-generic")
+      return "unsupported " + Op + " in a virtual interface";
+    if (num(MI, "mmoCount"))
+      return "a virtual interface does not observe memory: " + Op;
+    for (const auto *Effect :
+         {"load", "store", "call", "sideEffects", "convergent"})
+      if (flag(MI, Effect))
+        return "a virtual interface does not observe effects: " + Op;
+    // A wider condition or flag has a value that the target selects.
+    bool Boolean = true;
+    if (Op == "G_ICMP" || Op == "G_FCMP" || Op == "G_IS_FPCLASS")
+      Boolean = IsBoolean(Ops[0]);
+    else if (Op == "G_SELECT")
+      Boolean = IsBoolean(Ops[1]);
+    else if (isOverflowPair(Op))
+      Boolean = IsBoolean(Ops[1]) && (Ops.size() < 5 || IsBoolean(Ops[4]));
+    if (!Boolean)
+      return Op + " needs a target convention for a condition that is not i1";
+  }
+  for (unsigned I = 0; I < Inputs.size(); ++I) {
+    auto &MI = *Rows[I].getAsObject();
+    MI["mnemonic"] = "COPY";
+    MI["opcode"] = unsigned(TargetOpcode::COPY);
+    MI["domain"] = "target-independent";
+    O Input{{"operand", 1},
+            {"kind", 0},
+            {"phys", (I < 10 ? "in0" : "in") + std::to_string(I)},
+            {"units", A{}},
+            {"readsReg", true},
+            {"sub", 0}};
+    for (const auto *Key : {"def", "implicit", "undef", "internal", "kill",
+                            "dead", "debug", "earlyClobber"})
+      Input[Key] = false;
+    MI.getArray("operands")->push_back(std::move(Input));
+  }
+  auto &Exit = *Rows.back().getAsObject();
+  Exit["mnemonic"] = InterfaceExit;
+  for (const auto *Key : {"return", "terminator", "barrier"})
+    Exit[Key] = true;
+  Facts["interface"] = O(Interface);
+  return {};
+}
+
+std::string bindInterface(Pair &P, const O &Interface) {
+  if (auto Reason = Interface.getString("reason"))
+    return Reason->str();
+  auto Reason = bindSide(P.old, Interface);
+  return Reason.empty() ? bindSide(P.now, Interface) : Reason;
+}
+
+// Link the complete instruction lists to the rule. The theorem in Lean is an
+// equivalence, so one statement serves a proof and a refutation.
+void linkInterface(raw_ostream &S, const A &Programs, const A &Inputs,
+                   bool Refute, bool Division) {
+  const auto &Old = obj(Programs[0]), &New = obj(Programs[1]);
+  A Results;
+  if (const auto *List = Old.getArray("observations")) {
+    require(New.getArray("observations") && *List == array(New, "observations"),
+            "different interface results");
+    Results = *List;
+  } else {
+    require(!New.get("observations"), "different interface results");
+    for (const auto *Key : {"width", "location"})
+      require(field(Old, Key) == field(New, Key),
+              "different interface results");
+    Results.push_back(A{field(Old, "width"), field(Old, "location")});
+  }
+  S << "\nopen RegionCore\n";
+  emitProgram(S, "beforeP", Old);
+  emitProgram(S, "afterP", New);
+  S << R"(def beforeInsts := (beforeP.blocks[0]'(by decide)).insts
+def afterInsts := (afterP.blocks[0]'(by decide)).insts
+def results : List (Nat × Nat) := [)";
+  llvm::interleaveComma(Results, S, [&](const V &Result) {
+    S << "(" << arr(Result)[0] << "," << arr(Result)[1] << ")";
+  });
+  S << "]\ndef widths : List Nat := [";
+  llvm::interleaveComma(Inputs, S, [&](const V &Width) { S << Width; });
+  S << "]\ntheorem link : ";
+  if (Division)
+    S << "guardRule (trapConds beforeInsts entrySym) (trapConds afterInsts "
+         "entrySym)\n    (";
+  S << "interfaceRule beforeInsts afterInsts widths rewrite.guard results"
+    << (Division ? ")" : "") << " = rewrite := rfl\n"
+    << "theorem meaning : beforeP.RefinesOn afterP rewrite.guard.Entry ↔ "
+       "rewrite.Valid := by\n  rw [← link]\n  exact Program."
+    << (Division ? "interfaceTraps_iff" : "interface_iff")
+    << " (A := beforeInsts) (B := afterInsts) (tag := \""
+    << str(Old, "terminal") << "\") (obs := results)"
+    << (Division ? "" : " rfl rfl")
+    << "\ntheorem programVerified : " << (Refute ? "¬" : "")
+    << "beforeP.RefinesOn afterP rewrite.guard.Entry := "
+    << (Refute ? "fun h => verified (meaning.mp h)" : "meaning.mpr verified")
+    << "\n";
+}
+} // namespace mir

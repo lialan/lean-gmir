@@ -166,6 +166,11 @@ void appendOpaque(const A &Operations, unsigned MI,
                   const std::map<unsigned, IntegerShape> &Shapes,
                   std::map<unsigned, unsigned> &Registers, A &Insts, A &Table);
 std::string opaqueClaim(const O &Binding);
+// The exit of a program with a virtual interface. The capture cannot make it.
+inline constexpr StringLiteral InterfaceExit = "INTERFACE_RET";
+std::string bindInterface(Pair &P, const O &Interface);
+void linkInterface(raw_ostream &, const A &Programs, const A &Inputs,
+                   bool Refute, bool Division);
 V bindGMIR(const Pair &P, const O &Analysis, O &Location, StringRef Profile,
            bool ComposeRegions);
 std::optional<O> bindConditions(const O &Old, const O &New);

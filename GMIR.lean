@@ -90,6 +90,7 @@ import GMIR.Choice
 import GMIR.ChoiceMinimum
 import GMIR.Total
 import GMIR.EntryContract
+import GMIR.Interface
 import GMIR.ChoiceUnread
 import GMIR.Reading
 import GMIR.Relabel

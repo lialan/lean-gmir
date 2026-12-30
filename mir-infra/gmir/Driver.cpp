@@ -318,12 +318,15 @@ struct Session {
         Choices = savedEntry(binding, reverse, local).getArray("choices");
       }
       V TargetChoices = nullptr;
+      // The rule of an interface also states the conditions of a division.
+      bool TrapSearch =
+          binding.getObject("reverseDag") && !binding.getObject("interface");
       auto Claim = binding.get("selected") && !Registers
                        ? selectedSource(binding, Negative, Inputs)
                    : binding.getArray("effects")
                        ? effectSource(binding, Negative, Inputs, Choices)
                    : Negative && (Total || CFG || binding.getObject("slice") ||
-                                  binding.getObject("reverseDag"))
+                                  TrapSearch)
                        ? programRefutation(binding, Cycles, Total)
                    : CFG || Branch ? controlSource(binding)
                                    : leanSource(binding, Negative);
@@ -401,8 +404,8 @@ struct Session {
         // The choices of the new side let replay skip the query.
         if (Choices)
           row["choices"] = A(*Choices);
-        if (Total || CFG || binding.getObject("slice") ||
-            binding.getObject("reverseDag") || binding.get("separateReads")) {
+        if (Total || CFG || binding.getObject("slice") || TrapSearch ||
+            binding.get("separateReads")) {
           auto Ends = json::parse(
               StringRef(response).split("ENDS ").second.split('\n').first);
           require(bool(Ends) && arr(*Ends).size() == 2,
@@ -1344,8 +1347,14 @@ struct Session {
     std::map<std::string, O> localClaims;
     std::set<std::string> seen;
     bool RepeatedFunction = false;
+    O InterfaceSpec;
+    if (auto Text = obj(req).getString("interface"))
+      InterfaceSpec = parseInterface(o, *Text);
     for (unsigned i = 0; i < pairs.size(); i++) {
       auto &p = r.pairs[i];
+      auto InterfaceGap = InterfaceSpec.empty()
+                              ? std::string()
+                              : bindInterface(p, InterfaceSpec);
       auto fn = str(p.identity, "fn");
       if (!seen.insert(fn).second) {
         RepeatedFunction = true;
@@ -1360,7 +1369,9 @@ struct Session {
       bool Failed = FailedISel.count(str(p.identity, "fn"));
       V binding = Failed ? V(O{{"kind", "UNSUPPORTED"},
                                {"reason", "failed GlobalISel compilation"}})
-                         : bindGMIR(p, analysis, Location, Profile, FileDiff);
+                  : !InterfaceGap.empty()
+                      ? V(O{{"kind", "UNSUPPORTED"}, {"reason", InterfaceGap}})
+                      : bindGMIR(p, analysis, Location, Profile, FileDiff);
       auto kind = str(obj(binding), "kind");
       artifact(o, "binding-" + std::to_string(i) + ".json",
                bytes(binding) + "\n");
@@ -1413,6 +1424,10 @@ struct Session {
                             {"gaps", A(array(analysis, "gaps"))}};
       if (Profile != "auto")
         row["requestedProfile"] = Profile.str();
+      if (const auto *Fields = InterfaceSpec.getArray("facts"))
+        row["interface"] = O{{"inputs", field(InterfaceSpec, "inputs")},
+                             {"facts", A(*Fields)},
+                             {"results", field(InterfaceSpec, "results")}};
       std::string status = kind;
       auto RecordReverse = [&](O Reverse, const std::string &ReverseStatus) {
         Reverse["status"] = ReverseStatus;
@@ -1606,8 +1621,9 @@ struct Session {
             ReverseStatus = prove(reverse, rev, i, true);
           } else {
             ReverseStatus = "UNKNOWN";
-            rev["reason"] = reverse.getString("reason").value_or(
-                "unresolved reverse choice binding");
+            rev["reason"] = reverse.getString("reason")
+                                .value_or("unresolved reverse choice binding")
+                                .str();
           }
           RecordReverse(std::move(rev), ReverseStatus);
         }
@@ -1640,8 +1656,13 @@ struct Session {
             reverse["dag"] = O(*Back);
             reverse["reverseDag"] = O(dag);
           }
-          for (const auto *Key : {"wave", "ldsSize", "workitemX", "frexp",
-                                  "sourceNumberChoices", "opaque"})
+          if (b.get("interface"))
+            for (const auto *Key : {"dag", "reverseDag"})
+              if (auto *Dag = reverse.getObject(Key))
+                (*Dag)["guard"] = field(dag, "guard");
+          for (const auto *Key :
+               {"wave", "ldsSize", "workitemX", "frexp", "sourceNumberChoices",
+                "opaque", "interface", "inputs"})
             if (const auto *Context = b.get(Key))
               reverse[Key] = *Context;
           auto &programs = array(b, "programs");
@@ -2298,6 +2319,11 @@ int mainImpl(int argc, char **argv) {
       require(o.command == "diff" && !o.FileDiff, "--delta requires diff");
       o.FileDiff = true;
       o.Delta = fs::absolute(next());
+    } else if (arg == "--interface") {
+      require(o.command == "diff" && o.Interface.empty(),
+              "--interface requires diff");
+      o.Interface = fs::absolute(next());
+      require(fs::is_regular_file(o.Interface), "missing interface file");
     } else if (arg == "--pass")
       o.pass = next();
     else if (arg == "--run")
@@ -2369,6 +2395,10 @@ int mainImpl(int argc, char **argv) {
     require(o.run.empty() && o.pass.empty(),
             "MIR expectations use the source RUN");
   require(!o.Total || !o.diffOnly, "--total requires proof mode");
+  require(o.Interface.empty() ||
+              (!o.Total && !o.diffOnly && !o.FileDiff && o.Profile == "auto"),
+          "--interface permits no --total, --diff-only, --delta or "
+          "--semantic-profile");
   o.sources = files;
   require(Review || (o.command == "pass" && !files.empty()) ||
               files.size() ==

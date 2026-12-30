@@ -84,6 +84,9 @@ unsigned pointerWidth(StringRef Type, StringRef Layout) {
 }
 
 static bool preservesDenormals(const O &Facts, unsigned Width) {
+  // bindPrograms accepts an interface only in the default environment.
+  if (Facts.get("interface"))
+    return true;
   const auto *Mode = Facts.getObject("amdgpu");
   return snapshotVersion(Facts) >= 13 && Mode &&
          Mode->getString(Width == 32 ? "fp32Input" : "fp64FP16Input") ==
@@ -94,7 +97,7 @@ static bool preservesDenormals(const O &Facts, unsigned Width) {
 
 static bool preservesIEEE(const O &Facts, unsigned Width) {
   return preservesDenormals(Facts, Width) &&
-         flag(object(Facts, "amdgpu"), "ieee");
+         (Facts.get("interface") || flag(object(Facts, "amdgpu"), "ieee"));
 }
 
 unsigned aarch64Width(StringRef Reg) {
@@ -227,6 +230,7 @@ struct Scalar {
   bool project(const Graph &g, bool old, A &results, std::string &ret) {
     auto &f = g.facts;
     unsigned End = g.executableEnd();
+    const auto *Interface = f.getObject("interface");
     auto HasGap = [&](const V &Gap) {
       const auto *Item = Gap.getAsObject();
       if (!Item)
@@ -289,7 +293,11 @@ struct Scalar {
     // arbitrary XLEN-bit input shared by both sides, even without a live-in.
     if (ThreadPointer)
       live.insert("X4");
-    if (!gpu && !XLen) {
+    if (Interface) {
+      // Every declared input exists on both sides, also without a reader.
+      for (unsigned I = 0; I < array(*Interface, "inputs").size(); ++I)
+        live.insert(str(obj(array(g.mi(I), "operands")[1]), "phys"));
+    } else if (!gpu && !XLen) {
       // A tracked W live-in can accompany an X read. Quantify the entire
       // read, leaving the upper bits unconstrained. Untracked lists can
       // also omit inputs. Never split overlapping views into two ports.
@@ -539,7 +547,7 @@ struct Scalar {
       if (Scalable.count(num(obj(Ops[0]), "vreg")))
         return fail("unsupported vector live-in");
       auto Shape = Shapes.at(num(obj(Ops[0]), "vreg"));
-      if (Shape.Width * Shape.Count != regWidth(Reg) ||
+      if ((!Interface && Shape.Width * Shape.Count != regWidth(Reg)) ||
           EntryViews.emplace(Reg, Shape).first->second.Count != Shape.Count)
         return fail("inconsistent input view");
     }
@@ -649,6 +657,7 @@ struct Scalar {
       bool end = gpu && n.op == "S_ENDPGM";
       bool Nop = NopExit && i + 1 == End;
       bool IsReturn = (!ReturnOp.empty() || end) && i + 1 == End;
+      bool Results = Interface && IsReturn;
       if (Nop &&
           (!writes.empty() || !flag(mi, "pseudo") || !flag(mi, "sideEffects") ||
            flag(mi, "bundlePred") || flag(mi, "bundleSucc") ||
@@ -754,8 +763,9 @@ struct Scalar {
           // pointers. Lane operations check the address spaces below.
           bool RawPointer =
               PointerBits &&
-              (Nop || end || (TP && !j) || (n.op == "G_SELECT" && j != 1) ||
-               (PointerEquality && j >= 2) || (merge && !j) ||
+              (Nop || end || Results || (TP && !j) ||
+               (n.op == "G_SELECT" && j != 1) || (PointerEquality && j >= 2) ||
+               (merge && !j) ||
                (split && obj(a.back()).get("vreg") &&
                 (j == DefCount ||
                  Shapes.at(num(obj(a.back()), "vreg")).Count > 1)) ||
@@ -785,7 +795,7 @@ struct Scalar {
           }
           // Epilog returns also accept explicit physical uses. They must
           // still name every terminal write in order.
-          bool Epilog = IsReturn && n.op == "SI_RETURN_TO_EPILOG";
+          bool Epilog = Results || (IsReturn && n.op == "SI_RETURN_TO_EPILOG");
           if (flag(o, "def") != (j < DefCount && !IsReturn && !Nop && !Store) ||
               flag(o, "debug") ||
               (!Epilog && flag(o, "implicit") != (IsReturn || Nop)) ||
@@ -797,7 +807,7 @@ struct Scalar {
                    !num(o, "targetFlags")) {
           continue;
         } else if ((n.op == "G_SEXT_INREG" || isAssertion(n.op) ||
-                    (FPProgram && n.op == "G_IS_FPCLASS")) &&
+                    ((FPProgram || Interface) && n.op == "G_IS_FPCLASS")) &&
                    j == 2 && o.getString("imm") && !num(o, "targetFlags")) {
           continue;
         } else if (isFixedPoint(n.op) && j == 3 && o.getString("imm") &&
@@ -1205,18 +1215,19 @@ struct Scalar {
         source.push_back(A{i, "exit", ret});
         continue;
       }
-      if (end || Nop) {
-        if ((!IsReturn && !Nop) || a.size() < 2 || a.size() > 5 ||
-            obj(a[0]).getString("imm") != "0")
+      if (end || Nop || Results) {
+        unsigned First = !Results;
+        if ((!IsReturn && !Nop) || a.size() <= First ||
+            (First && (a.size() > 5 || obj(a[0]).getString("imm") != "0")))
           return fail("no observable output");
         if (writes.empty()) {
           // Observations are indexed by slot, independent of local vreg IDs.
-          for (unsigned j = 1; j < a.size(); j++) {
+          for (unsigned j = First; j < a.size(); j++) {
             auto id = obj(a[j]).getInteger("vreg");
             if (!id || !values.count(*id) || (Wave && !Broadcast.count(*id)))
               return fail("virtual observation");
             auto Shape = Shapes.at(*id);
-            auto Name = "virtual" + std::to_string(j - 1);
+            auto Name = "virtual" + std::to_string(j - First);
             if (pointers.count(*id))
               Name += ".p" + std::to_string(pointers.at(*id));
             const auto &Value = values.at(*id);
@@ -2030,7 +2041,7 @@ struct Scalar {
                         (Cast && n.op == "G_FPTRUNC"),
              Extend =
                  IsShape(ValueShape::Extend) || (Cast && n.op == "G_FPEXT");
-        bool ClassTest = FPProgram && n.op == "G_IS_FPCLASS";
+        bool ClassTest = (FPProgram || Interface) && n.op == "G_IS_FPCLASS";
         bool FPTest = FPCompare || ClassTest;
         bool WideComparison =
             AArch64 && n.op == "G_ICMP" && w != 1 && IntegerOperands.count(d);
@@ -2052,7 +2063,7 @@ struct Scalar {
           return Width == 16 || Width == 32 || Width == 64;
         };
         bool Scale = n.op == "G_FLDEXP";
-        if (Scale && (!gpu || !preservesIEEE(f, w)))
+        if (Scale && ((!gpu && !Interface) || !preservesIEEE(f, w)))
           return fail("requires IEEE ldexp with preserved denormals");
         if ((Sign || CopySign || Scale) && !IsFPWidth(w))
           return fail("unsupported floating width");
@@ -2673,6 +2684,7 @@ static V bindPrograms(const Pair &P, const O &Analysis, O &Location,
                       StringRef Profile, bool ComposeRegions, bool SharePicks) {
   auto &a = obj(P.old), &b = obj(P.now);
   auto &f = object(a, "facts"), &h = object(b, "facts");
+  const auto *Interface = f.getObject("interface");
   auto gap = [](StringRef why) -> V {
     return O{{"kind", "UNSUPPORTED"}, {"reason", why.str()}};
   };
@@ -2707,7 +2719,8 @@ static V bindPrograms(const Pair &P, const O &Analysis, O &Location,
   };
   // A NoPHIs transition is compatible with the model above, but still
   // changes the captured MIR. Keep its function proof obligation.
-  if (!ToMachine && l == r && PropertiesOf(f) == PropertiesOf(h) &&
+  if (!Interface && !ToMachine && l == r &&
+      PropertiesOf(f) == PropertiesOf(h) &&
       normalizeMIR(str(a, "mir")) == normalizeMIR(str(b, "mir")) &&
       field(a, "module") == field(b, "module"))
     return O{{"kind", "NO_GMIR_CHANGE"}};
@@ -2776,7 +2789,7 @@ static V bindPrograms(const Pair &P, const O &Analysis, O &Location,
     auto IsCompare = [](const Node &N) {
       return N.op == "G_FCMP" || neonFPredicate(N.op);
     };
-    if (llvm::any_of(old.nodes, IsCompare) ||
+    if (Interface || llvm::any_of(old.nodes, IsCompare) ||
         llvm::any_of(now.nodes, IsCompare))
       for (const auto *Side : {&a, &b})
         if (fpEnvironment(*Side, str(P.identity, "fn")) != V("ieee-preserve"))
@@ -3119,7 +3132,8 @@ static V bindPrograms(const Pair &P, const O &Analysis, O &Location,
       const auto &Ops = array(G.mi(Index), "operands");
       bool EntryCopy = Op == "COPY" && Ops.size() == 2 &&
                        obj(Ops[0]).get("vreg") && obj(Ops[1]).get("phys");
-      if (!(((*Item)[2] == "unpaired-event" &&
+      if (!(Op == InterfaceExit ||
+            ((*Item)[2] == "unpaired-event" &&
              (isDivision(Op) || (s.Wave && Op == "G_INTRINSIC_CONVERGENT"))) ||
             ((*Item)[2] == "unresolved" && (isAssertion(Op) || EntryCopy)) ||
             G.mi(Index).get("opaque"))) {
@@ -3154,7 +3168,7 @@ static V bindPrograms(const Pair &P, const O &Analysis, O &Location,
                    (HasSelection(old) || HasSelection(now));
   auto FPCode = [ReadFP, Selection, AArch64](const Graph &G) {
     return llvm::all_of(G.nodes, [&](const Node &N) {
-      if (AArch64 && N.op == "RET_ReallyLR")
+      if (AArch64 && (N.op == "RET_ReallyLR" || N.op == InterfaceExit))
         return true;
       if (AArch64 && !fpExtreme(N.op).empty())
         return !StringRef(N.op).ends_with("_IEEE");
@@ -3207,6 +3221,20 @@ static V bindPrograms(const Pair &P, const O &Analysis, O &Location,
     });
   };
   bool HasOperation = Selection || HasFP(old) || HasFP(now);
+  // A test without flags has one result, so it stays on the ordinary DAG.
+  auto HasFPChoice = [&](const Graph &G) {
+    return HasCanon(G) || llvm::any_of(G.nodes, [&](const Node &N) {
+             unsigned I = &N - G.nodes.data();
+             if (N.op == "G_FNEG" || N.op == "G_FABS" || N.op == "G_SELECT" ||
+                 N.op == "G_FCMP")
+               return StringRef(fpProgramOp(G.mi(I))).contains('!');
+             return N.op == "G_FPEXT" || N.op == "G_FPTRUNC" ||
+                    N.op == "G_FMA" || N.op == "G_FMAD" || N.op == "G_FSQRT" ||
+                    !fpRounding(N.op).empty() || isIntToFP(N.op) ||
+                    isFPToInt(N.op) || !fpArithmetic(N.op).empty() ||
+                    !fpExtreme(N.op).empty();
+           });
+  };
   // Keep deterministic AArch64 comparisons on the ordinary DAG path.
   // Min/max can choose a NaN payload, so they require the full program.
   auto HasExtreme = [](const Graph &G) {
@@ -3226,7 +3254,8 @@ static V bindPrograms(const Pair &P, const O &Analysis, O &Location,
     return true;
   };
   s.FPProgram = ((gpu && (HasOperation || HasCanon(old) || HasCanon(now))) ||
-                 (AArch64 && (HasExtreme(old) || HasExtreme(now)))) &&
+                 (AArch64 && (HasExtreme(old) || HasExtreme(now))) ||
+                 (Interface && (HasFPChoice(old) || HasFPChoice(now)))) &&
                 FPCode(old) && FPCode(now);
   if (XLen && HasOperation && BankedDouble(old) && BankedDouble(now))
     s.FPProgram = true;
@@ -3253,7 +3282,9 @@ static V bindPrograms(const Pair &P, const O &Analysis, O &Location,
   if (!gpu) {
     // Only paired terminal COPYs can use the physical fallthrough boundary.
     if (OldLast.op != "COPY" || NewLast.op != "COPY")
-      s.ReturnOp = XLen ? "PseudoRET" : "RET_ReallyLR";
+      s.ReturnOp = Interface ? StringRef(InterfaceExit)
+                   : XLen    ? "PseudoRET"
+                             : "RET_ReallyLR";
   } else if (OldLast.op == "SI_RETURN_TO_EPILOG" || OldLast.op == "SI_RETURN" ||
              (s.choice && !s.Wave && OldLast.op == "S_SETPC_B64_return")) {
     s.ReturnOp = OldLast.op;
@@ -3289,7 +3320,9 @@ static V bindPrograms(const Pair &P, const O &Analysis, O &Location,
     PickWitnesses.push_back(
         A{"in", s.inputs.size() + I % s.CoinWidths.size(), Width});
   }
-  if (AArch64 && !s.ReturnOp.empty() && OldLast.shape != NewLast.shape)
+  // The interface already fixes the type of each result.
+  if (AArch64 && !Interface && !s.ReturnOp.empty() &&
+      OldLast.shape != NewLast.shape)
     return gap("different return operands");
   if (AArch64 && s.memory && left == "memory" && !TerminalStores)
     return gap("nonterminal store without register outputs");
@@ -3313,6 +3346,11 @@ static V bindPrograms(const Pair &P, const O &Analysis, O &Location,
   A inputs;
   for (auto &[reg, id] : s.ports)
     inputs.push_back(A{reg, id});
+  // The choice programs state their claim on every entry. They have no
+  // place for a fact, and a counterexample could break the fact.
+  if (Interface && (s.FPProgram || s.choice || s.memory) &&
+      field(*Interface, "guard") != V(A{"true"}))
+    return gap("entry facts with a nondeterministic operation");
   // A bitcast to a scalar combines poison across lanes. Compare packed
   // sign masks under the same physical input contract as FP conversions.
   auto HasSign = [](const Graph &G) {
@@ -3353,7 +3391,8 @@ static V bindPrograms(const Pair &P, const O &Analysis, O &Location,
         }
     }
     O Binding{{"kind", "Choice"},
-              {"profile", XLen      ? "riscv-fp-choice/v1"
+              {"profile", Interface ? "interface-fp-choice/v1"
+                          : XLen    ? "riscv-fp-choice/v1"
                           : AArch64 ? "aarch64-fp-choice/v1"
                           : HasOperation || PackedSign
                               ? "amdgpu-fp-choice/v1"
@@ -3371,7 +3410,8 @@ static V bindPrograms(const Pair &P, const O &Analysis, O &Location,
                             {"pointerSpace", 1},
                             {"transaction", array(old.mi(1), "memory")[0]}};
     }
-    if (s.PacksLanes)
+    // An interface input can be poison. Never assume a defined entry.
+    if (s.PacksLanes && !Interface)
       Binding["entryPolicy"] = "gmir-entry-v2";
     return Binding;
   }
@@ -3596,8 +3636,8 @@ static V bindPrograms(const Pair &P, const O &Analysis, O &Location,
   }
   auto dag = encoder.dag(s.inputs, roots);
   auto LocalRegions =
-      Frexp || s.Wave || s.Group || s.Workitem || s.ThreadPointer ||
-              f.get("opaqueSlots")
+      Interface || Frexp || s.Wave || s.Group || s.Workitem ||
+              s.ThreadPointer || f.get("opaqueSlots")
           ? A{}
           : projectRegions(old, now, Analysis, s.origins, s.nodes,
                            array(obj(dag), "nodes").size() <= 64);
@@ -3619,9 +3659,10 @@ static V bindPrograms(const Pair &P, const O &Analysis, O &Location,
   // still needs a bounded poison split and a link to the complete program.
   // Equal lanes share one value proof. The bounds of that proof apply to the
   // rule of a lane. The kernel still executes each lane of both programs.
+  // The rule of a lane has no entry facts, so an interface does not use it.
   std::optional<O> Lanes;
-  if (s.Vector && !s.Division && !s.Wave && !s.Group && !s.Workitem &&
-      !s.ThreadPointer && s.NumberChoices.empty() &&
+  if (!Interface && s.Vector && !s.Division && !s.Wave && !s.Group &&
+      !s.Workitem && !s.ThreadPointer && s.NumberChoices.empty() &&
       array(obj(dag), "nodes").size() <= LaneNodeLimit)
     Lanes = laneRule(obj(dag));
   const O &Local = Lanes ? object(*Lanes, "dag") : obj(dag);
@@ -3704,7 +3745,8 @@ static V bindPrograms(const Pair &P, const O &Analysis, O &Location,
   }
   O Result{{"kind", "Rule"},
            {"profile",
-            s.Vector
+            Interface ? "virtual-interface/v1"
+            : s.Vector
                 ? (gpu ? "amdgpu-fixed-vector/v1" : "aarch64-fixed-vector/v1")
             : s.ReturnOp == "SI_RETURN_TO_EPILOG" ? "amdgpu-scalar-epilog/v2"
             : XLen                                ? "riscv-scalar-ssa/v1"
@@ -3742,6 +3784,24 @@ static V bindPrograms(const Pair &P, const O &Analysis, O &Location,
     AttachFrexp(Result);
   if (s.Division)
     Result["reverseDag"] = std::move(Reverse);
+  if (Interface) {
+    if (Result.getObject("slice"))
+      return gap("interface composition limit");
+    // A fact names an input by its number. A reader of the facts can add one
+    // unused input at the end.
+    if (const auto *Widths = Interface->getArray("widths")) {
+      const auto &Ports = array(object(Result, "dag"), "inputs");
+      if (Widths->size() < Ports.size() ||
+          !std::equal(Ports.begin(), Ports.end(), Widths->begin()))
+        return gap("entry facts for a different input layout");
+    }
+    Result["interface"] = O(*Interface);
+    // The names select the search that also tries a poison input.
+    Result["inputs"] = A(array(*Interface, "names"));
+    for (const auto *Key : {"dag", "reverseDag"})
+      if (auto *Dag = Result.getObject(Key))
+        (*Dag)["guard"] = field(*Interface, "guard");
+  }
   return Result;
 }
 
@@ -3752,7 +3812,9 @@ V bindGMIR(const Pair &P, const O &Analysis, O &Location, StringRef Profile,
                               /*SharePicks=*/false);
   auto Kind = [](const V &B) { return str(obj(B), "kind"); };
   std::optional<OpaquePair> Opaque;
-  if (Kind(Binding) == "UNSUPPORTED")
+  // The preservation claim has no place for the entry facts of an interface.
+  if (Kind(Binding) == "UNSUPPORTED" &&
+      !object(obj(P.old), "facts").get("interface"))
     Opaque = bindOpaque(P);
   if (!Opaque) {
     Location = std::move(First);

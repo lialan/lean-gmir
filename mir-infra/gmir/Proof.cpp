@@ -1198,7 +1198,10 @@ theorem programVerified : ¬ returned :=
 )";
   }
   auto *Programs = Binding.getArray("programs");
-  if (Programs)
+  if (Programs && Binding.getObject("interface"))
+    linkInterface(s, *Programs, array(Dag, "inputs"), Refute,
+                  Binding.getObject("reverseDag"));
+  else if (Programs)
     linkProgram(s, *Programs, array(Whole, "inputs"), Refute, Plan,
                 Binding.getObject("reverseDag"), Binding.getObject("wave"));
   unsigned Numbers = emitNumberChoices(s, Binding, Refute);
