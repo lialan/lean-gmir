@@ -3867,6 +3867,18 @@ static V bindPrograms(const Pair &P, const O &Analysis, O &Location,
   return Result;
 }
 
+// Lean has no branch with more than two targets, and the snapshot does not have
+// the blocks of a jump table.
+static StringRef jumpTableUse(const Pair &P) {
+  for (const auto *Endpoint : {&P.old, &P.now})
+    for (const auto &Row : array(object(obj(*Endpoint), "facts"), "mi")) {
+      auto Name = obj(Row).getString("mnemonic").value_or("");
+      if (Name == "G_BRJT" || Name == "G_JUMP_TABLE")
+        return Name;
+    }
+  return {};
+}
+
 static V bindExpanded(const Pair &P, const O &Analysis, O &Location,
                       StringRef Profile, bool ComposeRegions) {
   O First;
@@ -3880,6 +3892,15 @@ static V bindExpanded(const Pair &P, const O &Analysis, O &Location,
     Opaque = bindOpaque(P);
   if (!Opaque) {
     Location = std::move(First);
+    if (Kind(Binding) != "UNSUPPORTED")
+      return Binding;
+    auto Table = jumpTableUse(P);
+    auto Reason = str(obj(Binding), "reason");
+    if (!Table.empty() && (Reason == "requires single-block effect-free SSA" ||
+                           Reason == "unsupported control or effect" ||
+                           Reason == "incomplete coverage"))
+      (*Binding.getAsObject())["reason"] =
+          (Table + ": the branch through a jump table has no model").str();
     return Binding;
   }
   auto Gap = [](const char *Result, StringRef Why) -> V {

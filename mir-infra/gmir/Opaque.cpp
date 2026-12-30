@@ -33,6 +33,12 @@ bool isOpaqueEvent(StringRef Op) {
       // Its equal ranges have two rules (Expand.cpp).
       "G_MEMCPY_INLINE",
       "G_FENCE",
+      // LangRef "llvm.trap", "llvm.ubsantrap" and "llvm.debugtrap". The first
+      // two do not return and are not undefined behavior. The claim also
+      // compares the code after them, which is more than LLVM needs.
+      "G_TRAP",
+      "G_UBSANTRAP",
+      "G_DEBUGTRAP",
       "G_INTRINSIC_CONVERGENT_W_SIDE_EFFECTS",
       "G_GET_FPENV",
       "G_SET_FPENV",

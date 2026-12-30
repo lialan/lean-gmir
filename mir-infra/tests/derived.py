@@ -42,7 +42,9 @@ def module(cases, side):
     head, tail = ('--- |\n  target triple = "aarch64-linux-gnu"\n', "...\n") if arm else (HEAD, TAIL)
     group = "" if arm else "#0 "
     names = "".join(f"  define void @{name}() {group}{{\n    unreachable\n  }}\n" for name in cases)
-    functions = "".join(f"---\nname: {name}\ntracksRegLiveness: true\nbody: |\n" +
+    table = "jumpTable:\n  kind: block-address\n  entries:\n    - id: 0\n      blocks: [ '%bb.0' ]\n"
+    functions = "".join(f"---\nname: {name}\ntracksRegLiveness: true\n" +
+                        (table if "%jump-table" in str(case[side]) else "") + "body: |\n" +
                         "".join(("  " if line.startswith("bb.") else "    ") + line + "\n" for line in case[side]) + "...\n"
                         for name, case in cases.items())
     return head + names + tail + functions
@@ -258,6 +260,8 @@ OPEN |= {
     "move_to_copy": pair(block("G_MEMMOVE", 8), block("G_MEMCPY", 8), [], "UNKNOWN", "kernel did not discharge the complete claim"),
 }
 REFUSED = {
+    "jump_table": pair(["%t:_(p0) = G_JUMP_TABLE %jump-table.0"], [DEAD, "%t:_(p0) = G_JUMP_TABLE %jump-table.0"], ["word:i32"],
+                       "UNSUPPORTED", "G_JUMP_TABLE: the branch through a jump table has no model"),
     "copy_variable": pair(block("G_MEMCPY", None), [DEAD, *block("G_MEMCPY", None)], [], "UNSUPPORTED",
                           "G_MEMCPY: the length is not a constant"),
     "copy_volatile": pair(block("G_MEMCPY", 4, flags="volatile "), steps("l0 s0"), [], "UNSUPPORTED", "G_MEMCPY: a volatile access"),
