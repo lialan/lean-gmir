@@ -12,36 +12,36 @@
 namespace mir {
 // Only materialize literal instructions with fresh register captures. LLVM
 // parses both bodies and FileCheck validates the resulting printer output.
-static std::string expandRegisters(StringRef Text,
-                                   std::map<std::string, unsigned> &Registers) {
-  std::string Result;
-  require(!Text.contains("{{") && !Text.contains("}}") && !Text.contains(';'),
-          "nonliteral FileCheck instruction");
+static StringRef expandRegisters(StringRef Text, std::string &Result,
+                                 std::map<std::string, unsigned> &Registers) {
+  if (Text.contains("{{") || Text.contains("}}") || Text.contains(';'))
+    return "nonliteral FileCheck instruction";
   while (Text.contains("[[")) {
     auto [Prefix, Rest] = Text.split("[[");
-    require(Rest.contains("]]"), "incomplete FileCheck variable");
+    if (!Rest.contains("]]"))
+      return "incomplete FileCheck variable";
     Result += Prefix;
     auto [Pattern, Tail] = Rest.split("]]");
     auto [Name, Regex] = Pattern.split(':');
-    require(
-        !Name.empty() &&
-            llvm::all_of(Name, [](char C) { return isAlnum(C) || C == '_'; }),
-        "unsupported FileCheck variable");
-    if (Pattern.contains(':'))
-      require(Regex == "%[0-9]+" &&
-                  Registers.emplace(Name.str(), Registers.size()).second,
-              "expected a fresh virtual register capture");
+    if (Name.empty() ||
+        !llvm::all_of(Name, [](char C) { return isAlnum(C) || C == '_'; }))
+      return "unsupported FileCheck variable";
+    if (Pattern.contains(':') &&
+        (Regex != "%[0-9]+" ||
+         !Registers.emplace(Name.str(), Registers.size()).second))
+      return "expected a fresh virtual register capture";
     auto It = Registers.find(Name.str());
-    require(It != Registers.end(), "undefined FileCheck register");
+    if (It == Registers.end())
+      return "undefined FileCheck register";
     Result += "%" + std::to_string(It->second);
     Text = Tail;
   }
   Result += Text;
-  return Result;
+  return {};
 }
 
-static A expectedBody(StringRef Name, const A &Lines, const Strings &Prefixes) {
-  A Body;
+static StringRef expectedBody(StringRef Name, const A &Lines,
+                              const Strings &Prefixes, A &Body) {
   std::map<std::string, unsigned> Registers;
   std::string Live;
   bool Label = false, Anchor = false, Instructions = false;
@@ -52,8 +52,8 @@ static A expectedBody(StringRef Name, const A &Lines, const Strings &Prefixes) {
       continue;
     if (!Line.consume_front(";")) {
       if (Body.empty()) {
-        require(Line.starts_with("body:") && Line.drop_front(5).trim() == "|",
-                "expected literal MIR body");
+        if (!Line.starts_with("body:") || Line.drop_front(5).trim() != "|")
+          return "expected literal MIR body";
         Body.push_back(Value);
       } else if (WholeBody) {
         // All blocks come from the checks, including the entry header.
@@ -61,23 +61,22 @@ static A expectedBody(StringRef Name, const A &Lines, const Strings &Prefixes) {
       } else if (Body.size() == 1) {
         auto Block = Line;
         unsigned Number;
-        require(Block.consume_front("bb.") && Block.consume_back(":") &&
-                    !Block.consumeInteger(10, Number) &&
-                    (Block.empty() ||
-                     (Block.consume_front(".") && !Block.empty() &&
-                      llvm::all_of(Block,
-                                   [](char C) {
-                                     return isAlnum(C) ||
-                                            StringRef("_-.").contains(C);
-                                   }))),
-                "expected single entry block");
+        if (!(Block.consume_front("bb.") && Block.consume_back(":") &&
+              !Block.consumeInteger(10, Number) &&
+              (Block.empty() || (Block.consume_front(".") && !Block.empty() &&
+                                 llvm::all_of(Block, [](char C) {
+                                   return isAlnum(C) ||
+                                          StringRef("_-.").contains(C);
+                                 })))))
+          return "expected single entry block";
         Body.push_back(Value);
       } else if (Line.starts_with("liveins:")) {
-        require(!Label && Live.empty(), "unexpected live-ins");
+        if (Label || !Live.empty())
+          return "unexpected live-ins";
         Live = Line.str();
       } else {
-        require(!Line.starts_with("bb.") && !Line.starts_with("successors:"),
-                "expected a single block without successors");
+        if (Line.starts_with("bb.") || Line.starts_with("successors:"))
+          return "expected a single block without successors";
       }
       continue;
     }
@@ -104,52 +103,55 @@ static A expectedBody(StringRef Name, const A &Lines, const Strings &Prefixes) {
         continue;
     }
     if (Line.consume_front("-LABEL:")) {
-      require(!Label && (Body.size() == 1 || Body.size() == 2) &&
-                  Line.trim() == ("name: " + Name).str(),
-              "mismatched function label");
+      if (Label || (Body.size() != 1 && Body.size() != 2) ||
+          Line.trim() != ("name: " + Name).str())
+        return "mismatched function label";
       WholeBody = Body.size() == 1;
       Label = true;
       continue;
     }
     if (Line.consume_front(":")) {
-      require(Label && !Anchor && (Live.empty() || Line.trim() == Live),
-              "expected an exact live-in anchor");
-      if (WholeBody)
-        require(Line.trim().starts_with("bb."), "expected a block anchor");
+      if (!Label || Anchor || (!Live.empty() && Line.trim() != Live))
+        return "expected an exact live-in anchor";
+      if (WholeBody && !Line.trim().starts_with("bb."))
+        return "expected a block anchor";
       Anchor = true;
       if (!Live.empty()) {
         Body.push_back("    " + Live + "\n");
         continue;
       }
       // With no live-ins the first literal instruction is the anchor.
-      require(Line.trim() != "{{  $}}", "expected a first instruction");
+      if (Line.trim() == "{{  $}}")
+        return "expected a first instruction";
     } else {
-      require(Anchor && Line.consume_front("-NEXT:"),
-              "expected contiguous CHECK-NEXT instructions");
+      if (!Anchor || !Line.consume_front("-NEXT:"))
+        return "expected contiguous CHECK-NEXT instructions";
     }
     Line = Line.trim();
     if (Line == "{{  $}}")
       continue;
     if (WholeBody && Line.starts_with("bb.")) {
-      require(Line.ends_with(":") && !Line.contains(';'),
-              "expected a literal block header");
+      if (!Line.ends_with(":") || Line.contains(';'))
+        return "expected a literal block header";
       Body.push_back("  " + Line.str() + "\n");
       continue;
     }
-    if (WholeBody &&
-        (Line.starts_with("successors:") || Line.starts_with("liveins:"))) {
-      Body.push_back("    " + expandRegisters(Line, Registers) + "\n");
-      continue;
+    bool Directive = WholeBody && (Line.starts_with("successors:") ||
+                                   Line.starts_with("liveins:"));
+    if (!Directive) {
+      if (Line.empty() || Line.starts_with("bb.") ||
+          Line.starts_with("successors:") || Line.starts_with("liveins:"))
+        return "unexpected block directive";
+      Instructions = true;
     }
-    require(!Line.empty() && !Line.starts_with("bb.") &&
-                !Line.starts_with("successors:") &&
-                !Line.starts_with("liveins:"),
-            "unexpected block directive");
-    Body.push_back("    " + expandRegisters(Line, Registers) + "\n");
-    Instructions = true;
+    std::string Expanded;
+    if (auto Error = expandRegisters(Line, Expanded, Registers); !Error.empty())
+      return Error;
+    Body.push_back("    " + Expanded + "\n");
   }
-  require(Instructions, "missing complete MIR expectation");
-  return Body;
+  if (!Instructions)
+    return "missing complete MIR expectation";
+  return {};
 }
 
 // Parse only literal options. Rebuild both argv lists without a shell.
@@ -238,13 +240,13 @@ StringRef parseExpectation(StringRef Run, Strings &Args, Strings &Prefixes,
   return {};
 }
 
-Strings prepareExpectation(const Options &Opt, StringRef Run,
-                           Strings &FileCheckArgs) {
+StringRef prepareExpectation(const Options &Opt, StringRef Run, Strings &Args,
+                             Strings &FileCheckArgs) {
   auto Input = Opt.tmp / "source.mir";
   auto Text =
       readFile((Opt.replay ? Opt.out / "input.mir" : Opt.source).native());
   save(Input, Text);
-  Strings Args, Prefixes;
+  Strings Prefixes;
   bool Selects = false;
   auto Error = parseExpectation(Run, Args, Prefixes, &Selects);
   require(Error.empty(), Error);
@@ -257,7 +259,11 @@ Strings prepareExpectation(const Options &Opt, StringRef Run,
     auto &Item = *Entry.getAsArray();
     StringRef Name = *Item[0].getAsString();
     auto &Fields = *Functions.getObject(Name);
-    Fields["body"] = expectedBody(Name, array(Fields, "body"), Prefixes);
+    A Body;
+    if (auto Error = expectedBody(Name, array(Fields, "body"), Prefixes, Body);
+        !Error.empty())
+      return Error;
+    Fields["body"] = std::move(Body);
     if (Selects) {
       // The captures name fresh vregs with inline classes. Input bank
       // declarations refer to a different numbering before selection.
@@ -273,6 +279,6 @@ Strings prepareExpectation(const Options &Opt, StringRef Run,
     require(readFile((Opt.out / "right.mir").native()) == Expected,
             "FileCheck endpoint replay mismatch");
   save(Opt.tmp / "expected.mir", Expected);
-  return Args;
+  return {};
 }
 } // namespace mir

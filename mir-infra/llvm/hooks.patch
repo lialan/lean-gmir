@@ -109,8 +109,9 @@
  
 --- a/lib/CodeGen/MIRParser/MIRParser.cpp
 +++ b/lib/CodeGen/MIRParser/MIRParser.cpp
-@@ -14,2 +14,3 @@
+@@ -14,2 +14,4 @@
  #include "llvm/CodeGen/MIRParser/MIRParser.h"
++#include "Import.h"
 +#include "Tracking.h"
  #include "llvm/ADT/DenseMap.h"
 @@ -256,3 +257,12 @@
@@ -127,7 +128,12 @@
 +
    if (!In.setCurrentDocument()) {
      if (In.error())
-@@ -620,3 +630,6 @@
+@@ -346,3 +357,3 @@
+-  yaml::yamlize(In, YamlMF, false, Ctx);
++  mircapture::readFunction(In, YamlMF, Ctx, TM.getTargetTriple());
+   if (In.error())
+     return true;
+@@ -620,3 +631,6 @@
    PFS.SM = &BlockSM;
 -  if (parseMachineBasicBlockDefinitions(PFS, BlockStr, Error)) {
 +  mircapture::SourceBlocks Blocks;

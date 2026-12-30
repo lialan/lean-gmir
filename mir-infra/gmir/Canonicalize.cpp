@@ -20,9 +20,10 @@ std::optional<V> fpEnvironment(const O &Side, StringRef Name, bool Selection) {
   const auto &Facts = object(Side, "facts");
   auto *GPU = Facts.getObject("amdgpu");
   auto Arch = Facts.getString("triple").value_or("").split('-').first;
-  bool AArch64 = !GPU && (Arch == "aarch64" || Arch == "arm64");
+  bool Standard = !GPU && (Arch == "aarch64" || Arch == "arm64" ||
+                           Arch == "riscv32" || Arch == "riscv64");
   if (snapshotVersion(Facts) < 13 ||
-      (!AArch64 && (!GPU || !flag(*GPU, "ieee"))))
+      (!Standard && (!GPU || !flag(*GPU, "ieee"))))
     return std::nullopt;
   if (Selection &&
       (!GPU || snapshotVersion(Facts) < 15 || !flag(*GPU, "dx10Clamp")))
@@ -42,7 +43,7 @@ std::optional<V> fpEnvironment(const O &Side, StringRef Name, bool Selection) {
   auto *F = M ? M->getFunction(Name) : nullptr;
   if (!F || F->isDeclaration() || F->hasFnAttribute(Attribute::StrictFP) ||
       (F->getCallingConv() != CallingConv::C &&
-       (AArch64 || F->getCallingConv() != CallingConv::AMDGPU_KERNEL)))
+       (Standard || F->getCallingConv() != CallingConv::AMDGPU_KERNEL)))
     return std::nullopt;
   for (Attribute Attr : F->getAttributes().getFnAttrs()) {
     if (!Attr.isStringAttribute())
@@ -55,7 +56,7 @@ std::optional<V> fpEnvironment(const O &Side, StringRef Name, bool Selection) {
       return std::nullopt;
   }
   auto Env = F->getDenormalFPEnv();
-  if (AArch64) {
+  if (Standard) {
     if (Env != DenormalFPEnv::getDefault())
       return std::nullopt;
     return V("ieee-preserve");

@@ -363,7 +363,8 @@ struct Session {
       row["digest"] = sha(Claim);
       if (local) {
         row["scope"] = "ValueSlice";
-        row["theorem"] = "verified";
+        row["theorem"] =
+            binding.getArray("effects") ? "programVerified" : "verified";
       } else {
         row["scope"] = "Function";
         row["theorem"] = Total                ? "totalVerified"
@@ -1154,12 +1155,16 @@ struct Session {
                    o.replay ? "REPLAY_FAILED" : "INVALID_REQUEST",
                    (o.replay ? o.out : o.source).native());
     V req = o.replay ? load(o.out / "request.json") : request(o);
+    bool Partial = o.PR && o.BaseLLC.empty() &&
+                   (o.command == "expectation" || o.command == "diff");
+    bool Retry = Partial && o.replay && fs::exists(o.out / "unsupported.json");
     if (o.replay && (o.PR || !o.BaseLLC.empty())) {
       require(req == request(o), "comparison child request mismatch");
       const auto *Input = flag(obj(req), "file") ? "input.mir" : "input.ll";
-      require(readFile((o.out / Input).native()) == readFile(o.source.native()),
+      require(Retry || readFile((o.out / Input).native()) ==
+                           readFile(o.source.native()),
               "PR input differs from fresh extraction");
-      if (!o.other.empty())
+      if (!Retry && !o.other.empty())
         require(readFile((o.out / "right.mir").native()) ==
                     readFile(o.other.native()),
                 "PR output differs from fresh compilation");
@@ -1184,7 +1189,30 @@ struct Session {
         artifact(o, Build + ".log", o.Offline.Log);
       }
     }
-    auto r = capture(o, obj(req));
+    // A failed import must not leave half of a pair in the evidence. On
+    // replay, reproduce the same rejection from freshly reconstructed inputs.
+    Options Capture = o;
+    bool Stage = Partial && (!o.replay || Retry);
+    if (Stage) {
+      Capture.replay = false;
+      Capture.out = o.tmp / "endpoints";
+      require(fs::create_directory(Capture.out), "capture staging directory");
+    }
+    O Failure;
+    auto r = capture(Capture, obj(req), Failure);
+    if (!Failure.empty()) {
+      require(Stage, "previously accepted PR capture failed");
+      Failure["status"] = "UNSUPPORTED";
+      Failure["functions"] = O{};
+      artifact(o, "unsupported.json", bytes(O(Failure)) + "\n");
+      return O{{"runs", A{std::move(Failure)}},
+               {"counts", O{{"UNSUPPORTED", 1}}}};
+    }
+    require(!Retry, "previously unsupported PR capture succeeded");
+    if (Stage)
+      for (const auto *Name :
+           {"input.mir", "right.mir", "input.run", "right.run"})
+        fs::copy_file(Capture.out / Name, o.out / Name);
     if (obj(req).get("leanSeconds"))
       o.LeanSeconds = std::min(o.LeanSeconds, num(obj(req), "leanSeconds"));
     bool FileDiff = obj(req).getBoolean("fileDiff").value_or(false);
@@ -1234,6 +1262,7 @@ struct Session {
     }
     bool Pipeline = StringRef(o.Stop).starts_with("-run-pass=") ||
                     StringRef(o.Stop).starts_with("-passes=");
+    std::set<std::string> FailedISel;
     if (!o.Comparison.empty()) {
       Comparison = o.Comparison;
       run["comparison"] = Comparison;
@@ -1247,9 +1276,15 @@ struct Session {
           const V *Side = I ? &Pair.now : &Pair.old;
           auto Properties = str(object(obj(*Side), "facts"), "properties");
           StringRef Props = Properties;
-          require(!Props.contains("FailedISel") &&
-                      !Props.contains("FailsVerification"),
+          require(!Props.contains("FailsVerification"),
                   "failed GlobalISel compilation");
+          // With fallback enabled a dump can mix successful functions with
+          // failed attempts. Never bind either side of a failed pair.
+          if (Props.contains("FailedISel")) {
+            require(Partial, "failed GlobalISel compilation");
+            FailedISel.insert(str(Pair.identity, "fn"));
+            continue;
+          }
           if (Pipeline)
             continue;
           require(!Props.starts_with("Selected") &&
@@ -1305,7 +1340,10 @@ struct Session {
       Function = fn;
       O Location;
       auto Profile = obj(req).getString("semanticProfile").value_or("auto");
-      auto binding = bindGMIR(p, analysis, Location, Profile, FileDiff);
+      bool Failed = FailedISel.count(str(p.identity, "fn"));
+      V binding = Failed ? V(O{{"kind", "UNSUPPORTED"},
+                               {"reason", "failed GlobalISel compilation"}})
+                         : bindGMIR(p, analysis, Location, Profile, FileDiff);
       auto kind = str(obj(binding), "kind");
       artifact(o, "binding-" + std::to_string(i) + ".json",
                bytes(binding) + "\n");
@@ -1377,7 +1415,7 @@ struct Session {
                        : status == "REFUTED" ? "function-refutation"
                                              : "incomplete";
       };
-      if (o.diffOnly)
+      if (o.diffOnly && !Failed)
         status = "GMIR_CHANGE";
       else if (o.Total &&
                (kind == "Branch" || kind == "Selected" || kind == "Memory" ||
@@ -1387,11 +1425,13 @@ struct Session {
         status = "UNSUPPORTED";
         row["reason"] = "totality requires a deterministic scalar program";
       } else if (kind == "ValueSlice") {
-        // The low scalar result alone does not model the architectural
-        // status flags. Keep the function unresolved even on success.
+        // Keep the function unresolved even on a successful value proof.
         status = "UNSUPPORTED";
-        row["reason"] = "NEON status and exceptional state outside value slice";
         auto &B = obj(binding);
+        row["reason"] =
+            B.getArray("effects")
+                ? "stack and memory effects outside value slice"
+                : "NEON status and exceptional state outside value slice";
         O Slice{{"direction", "new_refines_old"},
                 {"entry", field(B, "entry")},
                 {"returns", field(B, "returns")},
@@ -1887,7 +1927,7 @@ struct Session {
     std::string Main;
     O Counts, Mode;
     A Reports;
-    unsigned Checks = 0;
+    unsigned Checks = 0, ExpectationRefutations = 0;
     std::set<unsigned> Seen;
     for (unsigned Number : Numbers) {
       require(Number && Seen.insert(Number).second, "invalid PR list");
@@ -1934,6 +1974,9 @@ struct Session {
         ++Checks;
       }
       addCounts(Counts, object(obj(Report), "counts"));
+      ExpectationRefutations += object(obj(Report), "summary")
+                                    .getInteger("expectationRefutations")
+                                    .value_or(0);
       Reports.push_back(std::move(Report));
     }
     O Index{{"format", "NativePRList/v1"},
@@ -1948,7 +1991,7 @@ struct Session {
                  {"main", Main},
                  {"prs", std::move(Reports)},
                  {"counts", std::move(Counts)},
-                 {"summary", Summary.summary()},
+                 {"summary", Summary.summary(ExpectationRefutations)},
                  {"libraryChecks", Checks}};
     artifact(Base, "report.json", bytes(Result) + "\n");
     return Result;
@@ -1984,7 +2027,8 @@ struct Session {
         if (Missing || (!Failures && Jobs.empty()))
           counts["UNSUPPORTED"] = std::max(1u, Missing);
       }
-      O ValidationCounts;
+      O ValidationCounts, CountsByComparison;
+      unsigned ExpectationRefutations = 0;
       A runs, digests;
       unsigned i = 0;
       for (auto &Job : Jobs) {
@@ -2015,6 +2059,22 @@ struct Session {
           const auto &Row = obj(Child);
           addCounts(counts, object(Row, "counts"));
           Run = obj(array(Row, "runs")[0]);
+          // A failed expectation need not be a compiler regression. Group
+          // dispatched jobs separately from skipped tests and local slices.
+          bool Scoped = PR && PR->getBoolean("scopedVerdicts").value_or(false);
+          if (Scoped && Job.command == "expectation")
+            ExpectationRefutations +=
+                object(Row, "counts").getInteger("REFUTED").value_or(0);
+          if (Scoped || (PR && PR->getBoolean("compareMIR").value_or(false))) {
+            auto Name = Job.command == "expectation"
+                            ? "expected_mir_refines_input"
+                            : Job.Comparison;
+            Run["comparison"] = Name;
+            auto &Group = CountsByComparison[Name];
+            if (Group == nullptr)
+              Group = O{};
+            addCounts(*Group.getAsObject(), object(Row, "counts"));
+          }
         }
         if (!Job.TranslationSource.empty()) {
           Run["validationScope"] = "source IR vs head output";
@@ -2030,11 +2090,13 @@ struct Session {
       Verdict v;
       v.add(counts);
       v.add(ValidationCounts);
-      result = O{
-          {"format", "NativeBatch/v1"},        {"engine", "llvm-cpp"},
-          {"runs", std::move(runs)},           {"digests", std::move(digests)},
-          {"counts", std::move(counts)},       {"summary", v.summary()},
-          {"libraryChecks", unsigned(audited)}};
+      result = O{{"format", "NativeBatch/v1"},
+                 {"engine", "llvm-cpp"},
+                 {"runs", std::move(runs)},
+                 {"digests", std::move(digests)},
+                 {"counts", std::move(counts)},
+                 {"summary", v.summary(ExpectationRefutations)},
+                 {"libraryChecks", unsigned(audited)}};
       if (PR) {
         auto &Report = *result.getAsObject();
         bool Review = !Base.BaseLLC.empty();
@@ -2043,6 +2105,8 @@ struct Session {
                                ? "NativePass/v1"
                                : "NativePR/v1";
         Report[Review ? "review" : "pullRequest"] = Pull;
+        if (!CountsByComparison.empty())
+          Report["countsByComparison"] = std::move(CountsByComparison);
         if (!ValidationCounts.empty())
           Report["validationCounts"] = std::move(ValidationCounts);
       }

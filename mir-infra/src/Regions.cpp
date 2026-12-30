@@ -160,7 +160,10 @@ static bool matchesObservation(const Graph &G, unsigned I, const Graph &H,
 bool isDebugValue(const Graph &G, unsigned I) {
   const auto &N = G.nodes[I];
   const auto &MI = G.mi(I);
-  if (N.op != "DBG_VALUE" || num(MI, "opcode") != TargetOpcode::DBG_VALUE ||
+  bool List = N.op == "DBG_VALUE_LIST" &&
+              num(MI, "opcode") == TargetOpcode::DBG_VALUE_LIST;
+  if ((!List &&
+       (N.op != "DBG_VALUE" || num(MI, "opcode") != TargetOpcode::DBG_VALUE)) ||
       !flag(MI, "debug") || N.event || !N.inputs.empty() || !N.defs.empty() ||
       flag(MI, "bundlePred") || flag(MI, "bundleSucc") || flag(MI, "phi") ||
       flag(MI, "terminator") || flag(MI, "branch") || flag(MI, "return") ||
@@ -168,22 +171,24 @@ bool isDebugValue(const Graph &G, unsigned I) {
       !array(MI, "memory").empty())
     return false;
   const auto &Ops = array(MI, "operands");
-  if (Ops.size() != 4)
+  if (List ? Ops.size() < 3 : Ops.size() != 4)
     return false;
   for (unsigned K = 0; K < Ops.size(); ++K) {
+    // DBG_VALUE_LIST puts variable and expression before its locations.
+    bool Metadata = List ? K < 2 : K >= 2;
     const auto &Op = obj(Ops[K]);
     auto Kind = num(Op, "kind");
     if (Op.get("preserved") || Op.get("liveOut"))
       return false;
     if (Kind == MachineOperand::MO_Register) {
-      if (K >= 2 || !flag(Op, "debug") || flag(Op, "def") ||
+      if (Metadata || !flag(Op, "debug") || flag(Op, "def") ||
           flag(Op, "implicit") || Op.get("tiedTo"))
         return false;
     } else if (Op.get("def") ||
-               (K >= 2 ? Kind != MachineOperand::MO_Metadata
-                       : Kind != MachineOperand::MO_Immediate &&
-                             Kind != MachineOperand::MO_CImmediate &&
-                             Kind != MachineOperand::MO_FPImmediate))
+               (Metadata ? Kind != MachineOperand::MO_Metadata
+                         : Kind != MachineOperand::MO_Immediate &&
+                               Kind != MachineOperand::MO_CImmediate &&
+                               Kind != MachineOperand::MO_FPImmediate))
       return false;
   }
   return true;

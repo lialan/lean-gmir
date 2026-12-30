@@ -588,12 +588,22 @@ The default native path uses Git and an authenticated
 `gh` to pin current main and the head, check the complete file list and apply
 the full diff to a private index. Conflicts stop the run. Only changed CodeGen
 tests supply obligations. Implementation files are listed for separate review.
-MIR uses the FileCheck workflow below. IR requires explicit GlobalISel and
+MIR tests compare the two compiler outputs and independently check the
+FileCheck expectation against the input. If main fails to compile, the
+driver also checks the patched output against the input. Unsupported
+captures are recorded per run. IR requires explicit GlobalISel and
 target flags. On Linux, it builds target-specific llc binaries from main and
 the patched tree with CMake, Ninja, Clang, LLD and bubblewrap. The pinned
 importer reads their MIR at the reported stops. A comparison of two stages
 of the patched compiler is labeled separately. A missing main endpoint
 remains unsupported. An unchanged pair supplies no Lean proof.
+
+For PRs, `countsByComparison` groups dispatched checks by their endpoints.
+When every refutation concerns an expectation, the single or batch summary
+reports `EXPECTATION_REFUTED` and keeps exit code 4. The
+`expectationRefutations` count is included in `refuted`. Inspect
+`patched_refines_main` for comparisons between the two compiler outputs.
+Skipped tests and local value slices do not contribute to those counts.
 
 Pass multiple numbers after `--pr` to check patches independently on one
 pinned main. The driver preserves the first occurrence of each number.
@@ -621,7 +631,7 @@ Each backend entry supplies an absolute executable `path` and its
 digest and the `-gmir-<ID>` suffix of the LLVM version before compilation.
 Replay requires the same binary contents and can use different paths.
 
-For MIR, this option adds three comparisons to the FileCheck obligations.
+For MIR, this option requests three comparisons alongside FileCheck.
 The driver checks each compiler output against the raw input and compares
 the patched output against main. If one compiler fails, the report keeps
 the missing comparison and still checks the successful output against

@@ -5,6 +5,7 @@
 #include "llvm/CodeGen/MachineMemOperand.h"
 #include "llvm/CodeGen/MachineOperand.h"
 #include "llvm/IR/InstrTypes.h"
+#include "llvm/IR/Intrinsics.h"
 #include "llvm/IR/IntrinsicsAMDGPU.h"
 #include "llvm/Support/MathExtras.h"
 #include <array>
@@ -148,6 +149,7 @@ struct Scalar {
   bool Mixed = false;
   bool LoadChoice = false, SignWitness = false, RepeatedRead = false;
   bool Wave = false, Group = false, Workitem = false;
+  bool ThreadPointer = false;
   std::string Preload;
   A Selectors;
   A LoadedWidths;
@@ -179,7 +181,14 @@ struct Scalar {
   static bool pairReg(StringRef name) {
     return name.starts_with("VGPR") && units(name).size() == 2;
   }
+  bool doubleRegister(StringRef Reg) const {
+    return XLen && FPProgram && Reg.consume_front("F1") &&
+           Reg.consume_back("_D") && Reg.size() == 1 && Reg[0] >= '0' &&
+           Reg[0] <= '7';
+  }
   unsigned regWidth(StringRef Reg) const {
+    if (doubleRegister(Reg))
+      return 64;
     if (XLen)
       return XLen;
     if (!gpu)
@@ -244,6 +253,13 @@ struct Scalar {
           if (!lanes.insert(p).second)
             return fail("overlapping GPU live-ins");
       } else if (XLen) {
+        if (FPProgram) {
+          if (!doubleRegister(reg))
+            return fail("unsupported RISC-V FP live-in");
+          continue;
+        }
+        if (ThreadPointer && reg == "X4")
+          continue;
         if (reg.size() != 3 || !StringRef(reg).starts_with("X1") ||
             reg[2] < '0' || reg[2] > '7')
           return fail("unsupported RISC-V live-in");
@@ -254,6 +270,10 @@ struct Scalar {
           return fail("unsupported or aliased AArch64 live-in");
       }
     }
+    // The RISC-V ABI reserves X4 for the thread pointer. Treat it as an
+    // arbitrary XLEN-bit input shared by both sides, even without a live-in.
+    if (ThreadPointer)
+      live.insert("X4");
     if (!gpu && !XLen) {
       // A tracked W live-in can accompany an X read. Quantify the entire
       // read, leaving the upper bits unconstrained. Untracked lists can
@@ -443,6 +463,12 @@ struct Scalar {
       bool General = AArch64 && o.getString("bank") == "GPR" &&
                      Shape.Count == 1 && Shape.Width <= 64 &&
                      (Element.starts_with("i") || Element.starts_with("s"));
+      if (XLen && FPProgram) {
+        if (l != "f64" ||
+            (o.getString("bank") != "FPRB" && o.getString("bank") != "GPRB"))
+          return fail("unsupported RISC-V FP bank or format");
+        General = true;
+      }
       HasVCC |= Predicate;
       if (FinalStore && o.getString("class") == "SReg_32" && Shape.Count == 1 &&
           Shape.Width == 32 && field(o, "bank") == V(nullptr)) {
@@ -597,6 +623,7 @@ struct Scalar {
       bool Lane = Wave && n.op == "G_INTRINSIC_CONVERGENT";
       bool Part = StringRef(op).starts_with(FrexpPrefix);
       bool Context = !Part && (Group || Workitem) && n.op == "G_INTRINSIC";
+      bool TP = ThreadPointer && op == "G_INTRINSIC";
       bool Orc = XLen && op == "G_ORC_B";
       // Compare the full representation only for integral pointers in the
       // same address space. The lane and width checks still apply below.
@@ -611,7 +638,7 @@ struct Scalar {
       bool ScalarBFE = Banked && (n.op == "S_BFE_I32" || n.op == "S_BFE_U32");
       bool SetPC = IsReturn && n.op == "S_SETPC_B64_return";
       if ((Site || Store || Load || Div || Lane || Context || Part || Frexp ||
-           Orc || SetPC || ScalarBFE) &&
+           Orc || TP || SetPC || ScalarBFE) &&
           (flag(mi, "bundlePred") || flag(mi, "bundleSucc") ||
            flag(mi, "debug") || flag(mi, "load") != Load ||
            flag(mi, "store") != Store || flag(mi, "call") ||
@@ -656,7 +683,7 @@ struct Scalar {
           // pointers. Lane operations check the address spaces below.
           bool RawPointer =
               PointerBits &&
-              (Nop || end || (n.op == "G_SELECT" && j != 1) ||
+              (Nop || end || (TP && !j) || (n.op == "G_SELECT" && j != 1) ||
                (PointerEquality && j >= 2) || (merge && !j) ||
                (split && obj(a.back()).get("vreg") &&
                 (j == DefCount ||
@@ -711,7 +738,7 @@ struct Scalar {
                    j + 1 == a.size() && o.getString("imm") &&
                    !num(o, "targetFlags")) {
           continue;
-        } else if ((Context || Lane || Part || Orc) && j == 1 &&
+        } else if ((Context || Lane || Part || Orc || TP) && j == 1 &&
                    o.getString("intrinsic") && o.getInteger("intrinsicID") &&
                    !num(o, "targetFlags")) {
           continue;
@@ -1201,7 +1228,7 @@ struct Scalar {
                 return fail("overlapping output registers");
           }
         } else if (XLen) {
-          if (slot || reg != "X10")
+          if (slot || reg != (FPProgram ? "F10_D" : "X10"))
             return fail("RISC-V exit");
         } else {
           if (!aarch64Width(reg) ||
@@ -1389,6 +1416,13 @@ struct Scalar {
             (w != 32 && w != 64) || w > XLen)
           return fail("unsupported RISC-V intrinsic or type");
         ref = appendScalar(nodes, op, A{w}, A{values.at(*Src)});
+      } else if (TP) {
+        if (Count != 1 || w != XLen || !FullIndexPointers.count(d) ||
+            pointers.at(d) != 0 || a.size() != 2 || num(mi, "flags") ||
+            x.getString("intrinsic") != "llvm.thread.pointer" ||
+            x.getInteger("intrinsicID") != Intrinsic::thread_pointer)
+          return fail("unsupported RISC-V thread pointer");
+        ref = A{"in", ports.at("X4"), XLen};
       } else if (Context && Workitem) {
         if (Count != 1 || w != 32 || a.size() != 2 ||
             x.getString("intrinsic") != "llvm.amdgcn.workitem.id.x" ||
@@ -2270,6 +2304,22 @@ static bool sameBranchContext(StringRef Old, StringRef New, StringRef Predicate,
          Change(A, B) && Change(B, A) && Old == New;
 }
 
+static unsigned scalarWidth(const Graph &G, const V &Reg, bool Def) {
+  const auto &Op = obj(Reg);
+  if (!Op.get("vreg") || flag(Op, "def") != Def ||
+      flag(Op, "readsReg") == Def || flag(Op, "undef") ||
+      flag(Op, "implicit") || flag(Op, "internal") ||
+      flag(Op, "earlyClobber") || flag(Op, "debug") || num(Op, "sub") ||
+      Op.get("tiedTo"))
+    return 0;
+  const auto &Attrs = arr(G.RegisterAttrs.at(num(Op, "vreg")));
+  auto Type = Attrs[0].getAsString().value_or("");
+  return (Type.starts_with("i") || Type.starts_with("s")) &&
+                 Attrs[1] == nullptr && Attrs[2] == nullptr
+             ? integerShape(Type, 128).Width
+             : 0;
+}
+
 // A private comparison and its two explicit jumps form a single dispatch.
 // The rest of the program can observe the destination of every lane, but
 // cannot read the inverted bit. In particular, do not equate convergent
@@ -2303,20 +2353,8 @@ static std::optional<O> bindBranch(const Pair &P, const Graph &Old,
       !obj(Jump[0]).getInteger("block") || num(obj(Cond[1]), "targetFlags") ||
       num(obj(Jump[0]), "targetFlags"))
     return {};
-  auto Width = [&](const V &Reg, bool Def = false) -> unsigned {
-    const auto &Op = obj(Reg);
-    if (!Op.get("vreg") || flag(Op, "def") != Def ||
-        flag(Op, "readsReg") == Def || flag(Op, "undef") ||
-        flag(Op, "implicit") || flag(Op, "internal") ||
-        flag(Op, "earlyClobber") || flag(Op, "debug") || num(Op, "sub") ||
-        Op.get("tiedTo"))
-      return 0;
-    const auto &Attrs = arr(Old.RegisterAttrs.at(num(Op, "vreg")));
-    auto Type = Attrs[0].getAsString().value_or("");
-    return (Type.starts_with("i") || Type.starts_with("s")) &&
-                   Attrs[1] == nullptr && Attrs[2] == nullptr
-               ? integerShape(Type, 128).Width
-               : 0;
+  auto Width = [&](const V &Reg, bool Def = false) {
+    return scalarWidth(Old, Reg, Def);
   };
   unsigned Bits = Width(Cmp[2]);
   if (!Bits || Bits != Width(Cmp[3]) || Width(Cmp[0], true) != 1 ||
@@ -2365,6 +2403,167 @@ static std::optional<O> bindBranch(const Pair &P, const Graph &Old,
            {"old", A{Name, Taken, Other}},
            {"new", A{Flip, Other, Taken}},
            {"context", sha(bytes(P.old))}};
+}
+
+// When stack effects block composition, check the scalar value at a
+// matched consumer of a newly inserted freeze. The input may be poison.
+// The observation ends at the index or byte offset. Object bounds are
+// checked separately and do not establish memory equivalence.
+static std::optional<O> bindFrozenValue(const Pair &P, const O &Analysis) {
+  Graph Old(P.old), New(P.now);
+  Context Matched;
+  for (const auto &Match : array(Analysis, "context"))
+    Matched.emplace(integer(arr(Match)[0]), integer(arr(Match)[1]));
+  // A changed bound can move the consumer out of the common context.
+  // Pair its results at a shared use without assuming the two bounds agree.
+  Context Candidates = Matched;
+  for (const auto &Port : array(Analysis, "ports"))
+    if (obj(Port).getArray("consumers"))
+      Candidates.emplace(integer(array(obj(Port), "old")[0]),
+                         integer(array(obj(Port), "new")[0]));
+  for (auto [I, J] : Candidates) {
+    const auto &L = Old.nodes[I], &R = New.nodes[J];
+    if ((L.op != "G_AND" && L.op != "G_UMIN") || R.op != L.op ||
+        L.inputs.size() != 2 || R.inputs.size() != 2 ||
+        Old.nodes[L.inputs[0].def].op == "G_FREEZE")
+      continue;
+    unsigned F = R.inputs[0].def;
+    const auto &Freeze = New.nodes[F];
+    if (Freeze.op != "G_FREEZE" || Freeze.inputs.size() != 1 ||
+        !Matched.count(L.inputs[0].def) ||
+        Matched.at(L.inputs[0].def) != Freeze.inputs[0].def ||
+        Freeze.inputs[0].slot != L.inputs[0].slot)
+      continue;
+    unsigned W = scalarWidth(New, array(New.mi(F), "operands")[0], true);
+    if (W != 32 && W != 64)
+      continue;
+    auto Valid = [&](const Graph &G, unsigned K, unsigned Count) {
+      const auto &MI = G.mi(K);
+      const auto &Ops = array(MI, "operands");
+      if (G.nodes[K].event || num(MI, "flags") || flag(MI, "bundlePred") ||
+          flag(MI, "bundleSucc") || flag(MI, "debug") || num(MI, "mmoCount") ||
+          Ops.size() != Count)
+        return false;
+      for (unsigned N = 0; N < Count; ++N) {
+        if (N == 1 && G.nodes[K].op == "G_CONSTANT") {
+          auto Bits = obj(Ops[N]).getString("bits");
+          if (!Bits || Bits->size() > W / 4 || num(obj(Ops[N]), "width") != W ||
+              num(obj(Ops[N]), "targetFlags"))
+            return false;
+        } else if (scalarWidth(G, Ops[N], N == 0) != W) {
+          return false;
+        }
+      }
+      return true;
+    };
+    unsigned AIdx = L.inputs[1].def, BIdx = R.inputs[1].def;
+    if (Old.nodes[AIdx].op != "G_CONSTANT" ||
+        New.nodes[BIdx].op != "G_CONSTANT" || !Valid(Old, I, 3) ||
+        !Valid(New, J, 3) || !Valid(New, F, 2) || !Valid(Old, AIdx, 2) ||
+        !Valid(New, BIdx, 2))
+      continue;
+    auto Constant = [](const Graph &G, unsigned K) {
+      return str(obj(array(G.mi(K), "operands")[1]), "bits");
+    };
+    struct Offset {
+      unsigned Mul, Scale;
+      O Bounds;
+    };
+    // Trace the address operand, not a nearby multiplication. The unsigned
+    // bound holds for both a bit mask and an unsigned minimum. Require the
+    // entire access to fit even at that bound, without wrapping the offset.
+    auto FindOffset = [&](const Graph &G, unsigned Index,
+                          unsigned Limit) -> std::optional<Offset> {
+      for (unsigned K = 0; K < G.nodes.size(); ++K) {
+        const auto &Access = G.nodes[K];
+        if (Access.op != "G_LOAD" && Access.op != "G_STORE")
+          continue;
+        const auto &Memory = array(G.mi(K), "memory");
+        if (Memory.size() != 1 || Access.inputs.empty() ||
+            Access.inputs.back().operand != 1)
+          continue;
+        const auto &Ptr = G.nodes[Access.inputs.back().def];
+        if (Ptr.op != "G_PTR_ADD" || Ptr.inputs.size() != 2)
+          continue;
+        unsigned Base = Ptr.inputs[0].def, Mul = Ptr.inputs[1].def;
+        const auto &Product = G.nodes[Mul];
+        if (G.nodes[Base].op != "G_FRAME_INDEX" ||
+            array(G.mi(Base), "operands").size() != 2 ||
+            Product.op != "G_MUL" || Product.inputs.size() != 2 ||
+            Product.inputs[0].def != Index || !Valid(G, Mul, 3))
+          continue;
+        unsigned Scale = Product.inputs[1].def;
+        if (G.nodes[Scale].op != "G_CONSTANT" || !Valid(G, Scale, 2))
+          continue;
+        auto Size =
+            obj(array(G.mi(Base), "operands")[1]).getInteger("frameBytes");
+        const auto &Mem = obj(Memory.front());
+        uint64_t Bytes, Stride, Max;
+        if (!Size || *Size <= 0 || !flag(Mem, "precise") ||
+            flag(Mem, "scalable") ||
+            StringRef(str(Mem, "bytes")).getAsInteger(10, Bytes) || !Bytes ||
+            Bytes > uint64_t(*Size) ||
+            StringRef(Constant(G, Scale)).getAsInteger(16, Stride) || !Stride ||
+            StringRef(Constant(G, Limit)).getAsInteger(16, Max) ||
+            Max > (uint64_t(*Size) - Bytes) / Stride ||
+            Max > ((uint64_t(1) << (W - 1)) - 1) / Stride)
+          continue;
+        return Offset{Mul, Scale,
+                      O{{"operation", Access.op},
+                        {"frameBytes", *Size},
+                        {"accessBytes", Bytes},
+                        {"maxOffset", Max * Stride}}};
+      }
+      return {};
+    };
+    auto Before = FindOffset(Old, I, AIdx);
+    auto AfterOffset = FindOffset(New, J, BIdx);
+    bool Scaled = Before && AfterOffset;
+    A Nodes, Roots, Streams;
+    constexpr unsigned Input = 1 << 20;
+    for (bool After : {false, true}) {
+      const auto &G = After ? New : Old;
+      A Code;
+      if (After)
+        Code.push_back(A{F, W, 0, "G_FREEZE", A{V(A{"read", W, Input})}});
+      V Root = A{"in", 0, W};
+      auto Apply = [&](unsigned K, unsigned C, unsigned Src, unsigned Dst) {
+        auto Bits = Constant(G, C);
+        auto Op = G.nodes[K].op;
+        Code.push_back(A{C, W, 1, "G_CONSTANT", A{V(A{"lit", W, Bits})}});
+        Code.push_back(
+            A{K, W, Dst, Op, A{V(A{"read", W, Src}), V(A{"read", W, 1})}});
+        Root = appendScalar(
+            Nodes, Op, A{W},
+            A{Root,
+              V(A{"lit", W, std::string(W / 4 - Bits.size(), '0') + Bits})});
+      };
+      Apply(After ? J : I, After ? BIdx : AIdx, After ? 0u : Input,
+            Scaled ? 2u : Input);
+      if (Scaled) {
+        const auto &Off = After ? *AfterOffset : *Before;
+        Apply(Off.Mul, Off.Scale, 2, Input);
+      }
+      Streams.push_back(O{{"insts", std::move(Code)},
+                          {"location", Input},
+                          {"width", W},
+                          {"terminal", "value"}});
+      Roots.push_back(std::move(Root));
+    }
+    A Observations{L.op, W};
+    if (Scaled)
+      Observations = A{"G_MUL", W, std::move(Before->Bounds),
+                       std::move(AfterOffset->Bounds)};
+    return O{{"kind", "ValueSlice"},
+             {"fixChoices", "freeze"},
+             {"entry", A{L.inputs[0].def, Freeze.inputs[0].def}},
+             {"returns", Scaled ? A{Before->Mul, AfterOffset->Mul} : A{I, J}},
+             {"observations", std::move(Observations)},
+             {"widths", A{W}},
+             {"effects", std::move(Streams)},
+             {"dag", Canonical{Nodes}.dag(A{W}, A{V(std::move(Roots))})}};
+  }
+  return {};
 }
 
 static V bindPrograms(const Pair &P, const O &Analysis, O &Location,
@@ -2428,6 +2627,13 @@ static V bindPrograms(const Pair &P, const O &Analysis, O &Location,
   if ((!gpu && (!XLen || ToMachine) && !AArch64) ||
       (!ToMachine && !BankSelection && PropertiesOf(f) != PropertiesOf(h)))
     return gap("profile");
+  if (!ToMachine && flag(f, "ssa") && f.getObject("frame") &&
+      h.getObject("frame") && num(object(f, "frame"), "objects") &&
+      num(object(h, "frame"), "objects") &&
+      !StringRef(str(f, "properties")).contains("FailedISel") &&
+      !StringRef(str(h, "properties")).contains("FailedISel"))
+    if (auto Slice = bindFrozenValue(P, Analysis))
+      return std::move(*Slice);
   for (auto *facts : {&f, &h}) {
     auto *frame = facts->getObject("frame");
     if (!frame || num(*frame, "objects") || str(*frame, "stackSize") != "0" ||
@@ -2523,6 +2729,12 @@ static V bindPrograms(const Pair &P, const O &Analysis, O &Location,
         if (G == &now)
           return gap("unconstrained target frexp results");
         Frexp = SourceFrexp = true;
+      }
+      if (XLen && N.op == "G_INTRINSIC") {
+        const auto &Ops = array(G->mi(I), "operands");
+        if (Ops.size() == 2 &&
+            obj(Ops[1]).getInteger("intrinsicID") == Intrinsic::thread_pointer)
+          s.ThreadPointer = true;
       }
       if (gpu && N.op == "G_INTRINSIC") {
         const auto &Ops = array(G->mi(I), "operands");
@@ -2896,9 +3108,23 @@ static V bindPrograms(const Pair &P, const O &Analysis, O &Location,
     return llvm::any_of(G.nodes,
                         [](const Node &N) { return !fpExtreme(N.op).empty(); });
   };
+  // Check GMIR values before instruction selection. A bank crossing is
+  // a bit-preserving COPY here. This does not assert its target legality.
+  auto BankedDouble = [](const Graph &G) {
+    if (!StringRef(str(G.facts, "properties")).contains("RegBankSelected") ||
+        G.facts.getString("features") != "+d")
+      return false;
+    for (auto [I, N] : llvm::enumerate(G.nodes))
+      if (N.op != "COPY" && N.op != "PseudoRET" && fpArithmetic(N.op).empty() &&
+          !isDebugValue(G, I))
+        return false;
+    return true;
+  };
   s.FPProgram = ((gpu && (HasOperation || HasCanon(old) || HasCanon(now))) ||
                  (AArch64 && (HasExtreme(old) || HasExtreme(now)))) &&
                 FPCode(old) && FPCode(now);
+  if (XLen && HasOperation && BankedDouble(old) && BankedDouble(now))
+    s.FPProgram = true;
   if (Selection && !s.FPProgram)
     return gap("unsupported floating selection context");
   if (s.FPProgram && s.choice)
@@ -2907,6 +3133,8 @@ static V bindPrograms(const Pair &P, const O &Analysis, O &Location,
     return gap("unsupported volatile continuation");
   s.gpu = gpu;
   s.XLen = XLen;
+  if (s.ThreadPointer && (s.choice || AnyExt || s.Division || s.memory))
+    return gap("unsupported RISC-V thread pointer context");
   s.InsertReturn = XLen && s.choice && f.getString("features") == "+v" &&
                    llvm::any_of(old.nodes, [](const Node &N) {
                      return N.op == "G_INSERT_VECTOR_ELT";
@@ -3020,7 +3248,8 @@ static V bindPrograms(const Pair &P, const O &Analysis, O &Location,
         }
     }
     O Binding{{"kind", "Choice"},
-              {"profile", AArch64 ? "aarch64-fp-choice/v1"
+              {"profile", XLen      ? "riscv-fp-choice/v1"
+                          : AArch64 ? "aarch64-fp-choice/v1"
                           : HasOperation || PackedSign
                               ? "amdgpu-fp-choice/v1"
                               : "amdgpu-canonicalize/v1"},
@@ -3258,7 +3487,7 @@ static V bindPrograms(const Pair &P, const O &Analysis, O &Location,
   }
   auto dag = encoder.dag(s.inputs, roots);
   auto LocalRegions =
-      Frexp || s.Wave || s.Group || s.Workitem
+      Frexp || s.Wave || s.Group || s.Workitem || s.ThreadPointer
           ? A{}
           : projectRegions(old, now, Analysis, s.origins, s.nodes,
                            array(obj(dag), "nodes").size() <= 64);
@@ -3341,7 +3570,7 @@ static V bindPrograms(const Pair &P, const O &Analysis, O &Location,
   // The program theorem still checks every read and output.
   bool SameWave = s.Wave && Same && array(obj(dag), "nodes").size() <= 256;
   if (Large && !VectorProgram && !SameWave) {
-    if (s.Vector || s.Wave || s.Group || s.Workitem)
+    if (s.Vector || s.Wave || s.Group || s.Workitem || s.ThreadPointer)
       return budget("vector or intrinsic DAG limit");
     if (!SingleDef(old) || !SingleDef(now))
       return gap("multi-result composition limit");
@@ -3370,6 +3599,8 @@ static V bindPrograms(const Pair &P, const O &Analysis, O &Location,
            {"coverage", sha(bytes(V(O(Analysis))))},
            {"dag", std::move(dag)},
            {"regions", std::move(LocalRegions)}};
+  if (s.ThreadPointer)
+    Result["profile"] = "riscv-thread-pointer/v1";
   if (s.Wave) {
     Result["profile"] = "amdgpu-converged-read/v1";
     AttachWave(Result);

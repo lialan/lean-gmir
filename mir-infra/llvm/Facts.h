@@ -202,10 +202,18 @@ llvm::json::Object machineFacts(const llvm::MachineFunction &MF) {
                  K < MachineOperand::getRegMaskSize(TRI.getNumRegs()); ++K)
               Words.push_back(int64_t(P[K]));
             op[O.isRegMask() ? "preserved" : "liveOut"] = std::move(Words);
-          } else if (O.isFI())
-            op["frameIndex"] = O.getIndex();
-          else
+          } else if (O.isFI()) {
+            int Index = O.getIndex();
+            op["frameIndex"] = Index;
+            const auto &Frame = MF.getFrameInfo();
+            if (Index >= 0 && Index < Frame.getObjectIndexEnd() &&
+                !Frame.isDeadObjectIndex(Index) &&
+                !Frame.isVariableSizedObjectIndex(Index) &&
+                Frame.getStackID(Index) == 0)
+              op["frameBytes"] = Frame.getObjectSize(Index);
+          } else {
             op["detail"] = "see-mir";
+          }
         }
         ops.push_back(std::move(op));
       }

@@ -44,7 +44,8 @@ void save(fs::path path, StringRef text);
 int execute(Strings args, fs::path output, fs::path input = {},
             unsigned timeout = 180);
 O parseRunText(StringRef Mode, StringRef Text);
-Strings commands(StringRef Text, unsigned *RunCount = nullptr);
+Strings commands(StringRef Text, unsigned *RunCount = nullptr,
+                 bool AllowSed = false);
 bool hasIRTarget(StringRef Text);
 O parseMIRText(StringRef Mode, StringRef Triple, StringRef Text);
 O irInfo(StringRef Mode, StringRef Text);
@@ -69,10 +70,10 @@ StringRef parseFileCheck(ArrayRef<StringRef> Tokens, Strings &Prefixes,
                          O *Discovery = nullptr);
 StringRef parseExpectation(StringRef Run, Strings &Args, Strings &Prefixes,
                            bool *Selects = nullptr);
-Strings prepareExpectation(const Options &Opt, StringRef Run,
-                           Strings &FileCheckArgs);
+StringRef prepareExpectation(const Options &Opt, StringRef Run, Strings &Args,
+                             Strings &FileCheckArgs);
 V prepareComparison(const Options &Opt, const O *Saved,
                     std::vector<Options> &Jobs, StringRef Main = {});
 V request(const Options &opt);
-Run capture(const Options &opt, const O &req);
+Run capture(const Options &opt, const O &req, O &Failure);
 } // namespace mir

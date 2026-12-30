@@ -25,7 +25,7 @@ struct Verdict {
       return (unknown || unsupported || skipped) ? 6 : 0;
     return unknown ? 5 : unsupported ? 3 : 7;
   }
-  V summary() const {
+  V summary(unsigned ExpectationRefutations = 0) const {
     static const char *labels[] = {"PROVED",      "TOOL_ERROR", "INVALID_INPUT",
                                    "UNSUPPORTED", "REFUTED",    "UNKNOWN",
                                    "PARTIAL",     "EMPTY"};
@@ -38,6 +38,13 @@ struct Verdict {
              {"skipped", skipped},
              {"attempted", tried},
              {"discovered", tried + unsupported + skipped + Errors}};
+    // Keep the aggregate failure code even when only the expected MIR
+    // disagrees with its input. This says nothing about compiler outputs.
+    if (ExpectationRefutations) {
+      Result["expectationRefutations"] = ExpectationRefutations;
+      if (!Errors && ExpectationRefutations == refuted)
+        Result["verdict"] = "EXPECTATION_REFUTED";
+    }
     if (Errors)
       Result["errors"] = Errors;
     return Result;

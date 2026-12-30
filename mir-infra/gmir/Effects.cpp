@@ -691,6 +691,10 @@ def regs : List (Nat × Nat × Nat) := by_elab
       S << R"(def probes := entries :: entries.map fun (_, r, _) =>
     entries.map fun (w, i, _) => (w, i, if i = r then 1 else 0)
 def regs := (probes)";
+      // Zero and one can agree for distinct unsigned bounds.
+      if (Freeze)
+        S << " ++ [entries.map fun ((w, r, _) : Nat × Nat × Nat) => "
+             "(w, r, (2 : Nat)^w - 1)]";
       // A missed freeze is visible only when a sibling lane is poison.
       if (Binding.get("freezeMasks"))
         S << " ++ (List.range entries.length).map entries.eraseIdx";

@@ -51,6 +51,38 @@ case "$2" in
 esac
 API
 chmod +x gh
+# Provide revision-tagged test compilers without building a synthetic LLVM tree.
+# Only the sandbox launcher is replaced. Both pipelines still run real llc.
+cat >bwrap <<'LAUNCH'
+#!/bin/sh
+set -eu
+while test "$1" != "--"; do compiler=${binary:-}; binary=$1; shift; done
+shift 2
+exec "$compiler" "$@"
+LAUNCH
+chmod +x bwrap
+cache_compilers() {
+  tree=$(
+    export GIT_INDEX_FILE="$PWD/test-index"
+    git -C repo read-tree "$main"
+    git -C repo diff "$base" "$head" | git -C repo apply --cached
+    git -C repo write-tree
+  )
+  for rev in "$main" "$tree"; do
+    dir="$GMIR_CACHE/native-tools/$rev/AMDGPU"
+    mkdir -p "$dir"
+    cat >"$dir/llc" <<EOF
+#!/bin/sh
+if test "\$1" = --version; then
+  echo "LLVM version 24.0.0-gmir-$rev"
+  exit 0
+fi
+exec "$llc" "\$@"
+EOF
+    chmod +x "$dir/llc"
+  done
+}
+cache_compilers
 # Pass checks the submitted input with one compiler, ignoring FileCheck
 # expectations. Exercise both pass managers and a conflicting IR boundary.
 (
@@ -83,11 +115,44 @@ IR
   "$gm" pass 43 --run 'llc -global-isel %s' --pass legalizer --diff-only --output override >captured
   grep -q '"unsupportedTests":0' captured
   grep -q '"GMIR_CHANGE":1' captured
+  git -C repo checkout -q --detach "$head"
+  # Compile literal substitutions as data. Reject regexes and command flags.
+  cat >"repo/$path/change.ll" <<'IR'
+; RUN: sed 's/Word/i32/g' %s | llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx1100 -global-isel -stop-after=legalizer
+; RUN: sed 's/W.rd/i32/g' %s | llc -mtriple=amdgcn-amd-amdhsa -global-isel
+; RUN: sed 's/Word/i32/e' %s | llc -mtriple=amdgcn-amd-amdhsa -global-isel
+define Word @identity(Word %x) { ret Word %x }
+IR
+  head=$(commit literal)
+  cache_compilers
+  # A shorter second trace must not inherit a completed function from main.
+  cp "$GMIR_CACHE/native-tools/$main/AMDGPU/llc" unpadded-llc
+  sed -i '/^exec /i printf "%4096s\\n" "" >&2' "$GMIR_CACHE/native-tools/$main/AMDGPU/llc"
+  git -C repo checkout -q --detach "$main"
+  "$gm" verify --pr 47 --diff-only --output literal >captured
+  grep -q '"NO_GMIR_CHANGE":1' captured
+  grep -q '"unsupportedTests":2' captured
+  grep -q 'unsupported literal substitution' captured
+  grep -q 'define i32 @identity(i32' literal/run-0/input.mir
+  "$gm" replay --strict --evidence literal >accepted
+  mv unpadded-llc "$GMIR_CACHE/native-tools/$main/AMDGPU/llc"
+  grep -q '"status":"ACCEPTED"' accepted
 )
 rc=0
 "$gm" verify --pr 42 --output evidence --strict-ci >result || rc=$?
 test "$rc" = 4
 grep -q '"REFUTED":2' result
+python3 -I -S - <<'CHECK'
+import json
+with open("result") as source:
+    report = json.load(source)
+assert report["summary"]["verdict"] == "EXPECTATION_REFUTED"
+assert report["summary"]["expectationRefutations"] == 2
+counts = report["countsByComparison"]
+assert counts["patched_refines_main"] == {"NO_GMIR_CHANGE": 3}
+assert counts["expected_mir_refines_input"] == {"REFUTED": 2}
+CHECK
+grep -q '"NO_GMIR_CHANGE":3' result
 grep -q '"UNSUPPORTED":1' result
 grep -q '"unsupportedTests":1' result
 grep -q 'unsupported FileCheck pipeline' result
@@ -122,13 +187,18 @@ rc=0
 "$gm" verify --pr 43 42 --strict-ci --output proofs >proved || rc=$?
 test "$rc" = 4
 grep -q '"REFUTED":4' proved
+python3 -c 'import json, sys
+summary = json.load(sys.stdin)["summary"]
+assert summary["verdict"] == "EXPECTATION_REFUTED"
+assert summary["expectationRefutations"] == 4' <proved
 grep -q '"libraryChecks":2' proved
 # Removing nuw admits an additional defined result on overflow. Only the
 # reverse direction has a counterexample.
 (
   git -C repo checkout -q --detach "$head"
-  sed 's/= G_ADD %0/= nuw G_ADD %0/' "$root/expectation.mir" >"repo/$path/change.mir"
+  sed 's/regbankselect/reg-bank-select/; s/= G_ADD %0/= nuw G_ADD %0/' "$root/expectation.mir" >"repo/$path/change.mir"
   head=$(commit overflow)
+  cache_compilers
   git -C repo checkout -q --detach "$main"
   rc=0
   "$gm" verify --pr 45 --equiv --strict-ci --output equiv >both || rc=$?
@@ -140,6 +210,28 @@ grep -q '"libraryChecks":2' proved
   grep -Fq '"witness":[[4294967295,4294967295],[[4294967294,null]]]' both
   grep -q '"equivalence":true' equiv/request.json
 )
+# An unsupported expectation must not hide a later independent proof.
+(
+  git -C repo checkout -q --detach "$head"
+  # SHORT passes FileCheck but omits the return. CHECK is complete.
+  sed '1s/regbankselect/reg-bank-select/
+       1{h; s/$/ --check-prefix=ABSENT/; p; g; s/$/ --check-prefix=SHORT/; p; g;}
+       /; CHECK/{/S_ENDPGM/!{h; s/; CHECK/; SHORT/; p; g;}}' \
+    "$root/expectation.mir" >"repo/$path/change.mir"
+  head=$(commit mixed)
+  cache_compilers
+  git -C repo checkout -q --detach "$main"
+  "$gm" verify --pr 46 --output mixed >mixed-result
+  grep -q '"PROVED":1' mixed-result
+  grep -q '"UNSUPPORTED":2' mixed-result
+  grep -q 'MIR_EXPECTATION' mixed/run-1/unsupported.json
+  grep -q 'explicit return' mixed/run-3/unsupported.json
+  grep -q '"PROVED":1' mixed/run-5/report.json
+  "$gm" replay --strict --evidence mixed >accepted
+  grep -q '"status":"ACCEPTED"' accepted
+  echo '{}' >mixed/run-1/unsupported.json
+  reject 'mismatched unsupported.json' replay --strict --evidence mixed
+)
 # Trusted builds compare compiler outputs independently of FileCheck text.
 "$gm" verify --pr 42 --base-llc "$llc" --head-llc "$llc" --output comparison >review
 grep -q '"format":"NativeReview/v1"' review
@@ -149,15 +241,7 @@ grep -Fq "\"main\":\"$main\"" review
 tree=$(sed -n 's/.*"patchedTree":"\([^"]*\)".*/\1/p' evidence/request.json)
 test "${#tree}" = 40
 for rev in "$main" "$tree"; do
-  cat >"$rev" <<EOF
-#!/bin/sh
-if test "\$1" = --version; then
-  echo "LLVM version 24.0.0-gmir-$rev"
-  exit 0
-fi
-exec "$llc" "\$@"
-EOF
-  chmod +x "$rev"
+  cp "$GMIR_CACHE/native-tools/$rev/AMDGPU/llc" "$rev"
 done
 manifest() {
   python3 -I -S - "$main" "$tree" <<'PY'
@@ -227,9 +311,9 @@ grep -q '"libraryChecks":2' accepted
 "$gm" replay --strict --evidence batch >accepted
 grep -q '"status":"ACCEPTED"' accepted
 grep -q '"unsupported":2' accepted
-grep -q '"skipped":4' accepted
+grep -q '"skipped":10' accepted
 cp batch/pr-42/request.json saved
-sed "s/$main/$base/" saved >batch/pr-42/request.json
+sed "s/\"main\":\"$main\"/\"main\":\"$base\"/" saved >batch/pr-42/request.json
 reject 'PR main revision mismatch' replay --strict --evidence batch
 sed 's/"leanSeconds":90/"leanSeconds":5/' saved >batch/pr-42/request.json
 reject 'mixed PR verification modes' replay --strict --evidence batch
@@ -246,8 +330,8 @@ grep -q '"libraryChecks":1' accepted
 grep -q '"status":"ACCEPTED"' accepted
 grep -q '"refuted":1' accepted
 # A valid forward-only request cannot stand in for the reverse proof.
-sed 's/v7/v6/;s/"forward":false/"forward":true/' equiv/run-0/request.json >forged
-mv forged equiv/run-0/request.json
+sed 's/v7/v6/;s/"forward":false/"forward":true/' equiv/run-1/request.json >forged
+mv forged equiv/run-1/request.json
 reject 'comparison child request mismatch' replay --strict --evidence equiv
 "$gm" replay --strict --evidence comparison --base-llc "$llc" --head-llc "$llc" >accepted
 grep -q '"status":"ACCEPTED"' accepted
@@ -260,10 +344,10 @@ grep -q '"proven":6' accepted
 echo '# modified' >>"$tree"
 manifest >changed
 reject 'PR compiler digest mismatch' replay --strict --evidence pinned --pr-tools changed
-sed 's/G_SUB/G_ADD/' evidence/run-0/input.mir >forged
-mv forged evidence/run-0/input.mir
+sed 's/G_SUB/G_ADD/' evidence/run-1/input.mir >forged
+mv forged evidence/run-1/input.mir
 reject 'PR input differs' replay --strict --evidence evidence
-git -C offline show "$head:$path/change.mir" >evidence/run-0/input.mir
+git -C offline show "$head:$path/change.mir" >evidence/run-1/input.mir
 sed 's/"patchedTree":"[^"]*"/"patchedTree":"forged"/' evidence/request.json >forged
 mv forged evidence/request.json
 reject 'mismatched request.json' replay --strict --evidence evidence

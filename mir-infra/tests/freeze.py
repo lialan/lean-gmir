@@ -42,8 +42,12 @@ def body(name, after):
         src = "%4(i8)" if after else "%5(i16)"
         code.append(f"%6:vgpr(i32) = G_SEXT {src}")
         value = "%6"
-    code += ["%2:vgpr(i32) = G_CONSTANT i32 1",
-             f"%3:vgpr(i32) = G_ADD {value}, %2",
+    # Zero and one agree on both bounds. A larger input must distinguish them.
+    bound = name == "wrong_bound"
+    opcode = "G_UMIN" if bound else "G_ADD"
+    constant = (6 if after else 7) if bound else 1
+    code += [f"%2:vgpr(i32) = G_CONSTANT i32 {constant}",
+             f"%3:vgpr(i32) = {opcode} {value}, %2",
              f"$vgpr0 = COPY {value}(i32)",
              "$vgpr1 = COPY " + (value if after and name == "wrong" else "%3") + "(i32)",
              "SI_RETURN implicit $vgpr0, implicit $vgpr1"]
@@ -53,7 +57,7 @@ def body(name, after):
 gm = ".lake/build/bin/gmir"
 out = Path("freeze")
 if sys.argv[1] == "prove":
-    names = ("shared", "signed", "wrong", "wide", "wrong_last")
+    names = ("shared", "signed", "wrong", "wide", "wrong_last", "wrong_bound")
     header = '--- |\n  target triple = "amdgcn-amd-amdhsa"\n'
     header += "".join(f"  define void @{name}() #0 {{ ret void }}\n" for name in names)
     header += '  attributes #0 = { "target-cpu"="gfx1100" }\n...\n'
@@ -64,7 +68,8 @@ if sys.argv[1] == "prove":
                             stdout=subprocess.PIPE)
     assert result.returncode == 4, result.stdout
     rows = json.loads(result.stdout)["runs"][0]["functions"]
-    for name, status in zip(names, ("PROVED", "PROVED", "REFUTED", "PROVED", "REFUTED"), strict=True):
+    statuses = ("PROVED", "PROVED", "REFUTED", "PROVED", "REFUTED", "REFUTED")
+    for name, status in zip(names, statuses, strict=True):
         row = rows[name]
         assert row["composition"] == "choice-freeze" and row["status"] == status, row
         assert row["scope"] == "Function" and row["theorem"] == "programVerified"
@@ -72,9 +77,11 @@ if sys.argv[1] == "prove":
     assert "Fix.extend true" in (out / rows["signed"]["claim"]).read_text()
     before, after = rows["wrong_last"]["witness"][1]
     assert before[2] == [17] * 8 and after[2] == [17] * 7 + [16]
+    before, after = rows["wrong_bound"]["witness"][1]
+    assert before[2][1] == 7 and after[2][1] == 6
     assert rows["wrong"]["witness"][1] == [
         ["returns", "SI_RETURN", [0, 1]], ["returns", "SI_RETURN", [0, 0]]]
 else:
     replay = json.loads(subprocess.check_output([gm, "replay", "--strict", "--evidence", out]))
     assert replay["status"] == "ACCEPTED" and replay["libraryChecks"] == 1
-    assert replay["summary"]["proven"] == 3 and replay["summary"]["refuted"] == 2
+    assert replay["summary"]["proven"] == 3 and replay["summary"]["refuted"] == 3

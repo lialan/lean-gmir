@@ -11,7 +11,8 @@ std::optional<V> fpEnvironment(const O &Side, StringRef Name,
 inline bool isFPChoiceProgram(const O &Binding) {
   auto Profile = Binding.getString("profile");
   return Profile == "amdgpu-canonicalize/v1" ||
-         Profile == "amdgpu-fp-choice/v1" || Profile == "aarch64-fp-choice/v1";
+         Profile == "amdgpu-fp-choice/v1" ||
+         Profile == "aarch64-fp-choice/v1" || Profile == "riscv-fp-choice/v1";
 }
 void emitCanonicalization(raw_ostream &S, const O &Binding, bool Negative,
                           const A *WitnessInputs);

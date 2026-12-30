@@ -210,7 +210,7 @@ bool emitWordProof(raw_ostream &S, const O &Dag, const A &Target) {
   if (MultiPart ||
       (hasPackedOutputs(Dag) && referencedInputs(Dag).size() > 4)) {
     S << R"(    try simp only [Nat.sub_sub, Nat.reduceAdd, decide_true, Bool.true_and]
-    grind (branches := 32)
+    grind (branches := 128)
 )";
     return true;
   }

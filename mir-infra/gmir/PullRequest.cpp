@@ -224,11 +224,37 @@ static unsigned compareCompilers(const Options &Opt, const fs::path &Repo,
   };
   bool Review = !Opt.BaseLLC.empty();
   bool MIR = StringRef(str(Test, "path")).ends_with(".mir");
-  auto Left = StringRef(Run).split('|').first;
-  if (Left.count("%s") != 1)
+  // Model only a single literal global substitution on stdin. Never run
+  // the preprocessor, interpret regular expressions or evaluate shell text.
+  std::string Expanded;
+  StringRef Command = Run;
+  if (Command.starts_with("sed ")) {
+    auto [Prefix, Pipeline] = Command.split('|');
+    Prefix = Prefix.trim();
+    if (!Prefix.consume_front("sed 's/") || !Prefix.consume_back("/g' %s"))
+      return Skip("unsupported literal substitution");
+    auto [From, To] = Prefix.split('/');
+    auto Literal = [](StringRef S) {
+      return !S.empty() && S.size() <= 32 &&
+             llvm::all_of(S, [](char C) { return isAlnum(C) || C == '_'; });
+    };
+    if (!Literal(From) || !Literal(To) ||
+        Pipeline.split('|').first.contains("%s"))
+      return Skip("unsupported literal substitution");
+    Command = Pipeline.trim();
+    while (!Data.empty()) {
+      auto [Head, Rest] = Data.split(From);
+      Expanded.append(Head);
+      if (Head.size() != Data.size())
+        Expanded.append(To);
+      Data = Rest;
+    }
+    Data = Expanded;
+    Test["inputSHA256"] = sha(Data);
+  } else if (Command.split('|').first.count("%s") != 1)
     return Skip("expected a single llc input");
   Strings Flags;
-  auto Error = parseCompilerArguments(Run, {}, MIR, Flags);
+  auto Error = parseCompilerArguments(Command, {}, MIR, Flags);
   if (!Error.empty())
     return Skip(Error);
   bool Enabled = false;
@@ -250,7 +276,7 @@ static unsigned compareCompilers(const Options &Opt, const fs::path &Repo,
       Common.push_back(Flag.str());
     }
   }
-  if (!Opt.PRTools.empty() && Target.empty())
+  if (!Review && Target.empty())
     return Skip("expected a supported explicit compiler target");
   if (MIR) {
     if (Stops.size() != 1)
@@ -398,6 +424,10 @@ static unsigned compareCompilers(const Options &Opt, const fs::path &Repo,
       continue;
     }
     Compare("patched_refines_main", Before, Old, After, New);
+    // When main has no output, check the actual patched lowering against
+    // the test input. Keep the missing compiler endpoint in the report.
+    if (MIR && Opt.PRTools.empty() && Before.getInteger("exit") == 0)
+      continue;
     if (MIR) {
       // Compare each successful dump with the actual test input. A failed
       // sibling is already counted once in the cross-compiler comparison.
@@ -495,12 +525,17 @@ V prepareComparison(const Options &Opt, const O *Saved,
     }
     require(!Base.Total || !Base.diffOnly, "--total requires proof mode");
   }
+  // Older requests only compared MIR expectations. Preserve their exact
+  // ordered inputs when checking previously generated evidence.
+  bool CompareMIR = !Pass && !Review && Opt.PRTools.empty() &&
+                    (!Saved || Saved->getBoolean("compareMIR").value_or(false));
   A Inputs, Skipped, Tests;
   unsigned Missing = 0;
   auto AddTest = [&](O Test, StringRef Data, bool MIR) {
     unsigned RunCount = 1;
-    auto Runs = Pass && !Base.run.empty() ? Strings{Base.run}
-                                          : commands(Data, &RunCount);
+    auto Runs = Pass && !Base.run.empty()
+                    ? Strings{Base.run}
+                    : commands(Data, &RunCount, CompareMIR && !MIR);
     if (Pass && !MIR && !RunCount)
       Runs.push_back("llc -global-isel %s");
     if (Runs.empty() || Runs.size() < RunCount) {
@@ -533,7 +568,7 @@ V prepareComparison(const Options &Opt, const O *Saved,
         require(Jobs.size() <= 256, "too many PR inputs");
         continue;
       }
-      if (Review || !MIR || !Opt.PRTools.empty()) {
+      if (Review || !MIR || CompareMIR || !Opt.PRTools.empty()) {
         Missing += compareCompilers(Base, Source.Repo, Pins, Tree, Test, Data,
                                     Tools, Compilers, Inputs, Skipped, Jobs);
         // The compiler comparison supplements the FileCheck obligation.
@@ -643,6 +678,11 @@ V prepareComparison(const Options &Opt, const O *Saved,
     Result["format"] = "NativePRRequest/v2";
     Result["equivalence"] = true;
   }
+  if (!Pass && !Review &&
+      (!Saved || Saved->getBoolean("scopedVerdicts").value_or(false)))
+    Result["scopedVerdicts"] = true;
+  if (CompareMIR)
+    Result["compareMIR"] = true;
   if (!Opt.PRTools.empty()) {
     Result["trustedLocal"] = true;
     for (const auto &[Key, Path] : Tools.Used)

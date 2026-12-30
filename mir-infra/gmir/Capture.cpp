@@ -15,10 +15,12 @@ void save(fs::path p, StringRef text) {
 }
 int runCommand(const Strings &Args, fs::path Output, fs::path Input,
                unsigned Timeout, fs::path Log, std::string &Error) {
-  // LLVM redirects through open(2) without O_TRUNC on Darwin. Reusing a
-  // longer failure log must not append stale diagnostics to a later proof.
-  if (!Output.empty()) {
-    std::ofstream Clean(Output, std::ios::binary | std::ios::trunc);
+  // LLVM can redirect without O_TRUNC on Unix. A shorter compiler trace
+  // must not inherit completed functions from the previous invocation.
+  for (const auto *Path : {&Output, &Log}) {
+    if (Path->empty())
+      continue;
+    std::ofstream Clean(*Path, std::ios::binary | std::ios::trunc);
     require(Clean.good(), "cannot truncate subprocess output");
   }
   auto Program = sys::findProgramByName(Args.front());
@@ -74,11 +76,13 @@ static Strings runLines(StringRef Text, bool Strict) {
   return Result;
 }
 
-Strings commands(StringRef Text, unsigned *RunCount) {
-  auto Lines = runLines(Text, true);
+Strings commands(StringRef Text, unsigned *RunCount, bool AllowSed) {
+  auto Lines = runLines(Text, !RunCount);
   if (RunCount)
     *RunCount = Lines.size();
-  llvm::erase_if(Lines, [](StringRef Run) {
+  llvm::erase_if(Lines, [AllowSed](StringRef Run) {
+    if (AllowSed && Run.starts_with("sed "))
+      return false;
     return !Run.starts_with("llc ") && !Run.starts_with("llc\t");
   });
   require(RunCount || !Lines.empty(),
@@ -656,7 +660,7 @@ static std::set<std::string> prepareFileDiff(const Options &Opt, StringRef Pass,
   return Completed;
 }
 
-Run capture(const Options &o, const O &req) {
+Run capture(const Options &o, const O &req, O &Failure) {
   auto mode = str(req, "mode"), pass = str(req, "pass");
   bool Expectation = mode == "expectation";
   bool Diff = mode == "diff" || mode == "offline" || Expectation;
@@ -701,11 +705,20 @@ Run capture(const Options &o, const O &req) {
   require((mode == "offline") == !Input.Build.empty(), "mixed capture modes");
   bool CheckLog = !Input.Log.empty();
   std::string Dumps[2];
-  Strings FileCheckArgs;
-  auto Flags =
-      Expectation
-          ? prepareExpectation(o, str(req, "run"), FileCheckArgs)
-          : compilerArguments(str(req, "run"), Diff ? "none" : pass, File);
+  auto Unsupported = [&](StringRef Code, StringRef Reason) {
+    require(o.PR && o.BaseLLC.empty() && (Expectation || mode == "diff"),
+            Reason);
+    Failure = O{{"code", Code.str()}, {"reason", Reason.str()}};
+    return Run{};
+  };
+  Strings FileCheckArgs, Flags;
+  if (Expectation) {
+    auto Error = prepareExpectation(o, str(req, "run"), Flags, FileCheckArgs);
+    if (!Error.empty())
+      return Unsupported("MIR_EXPECTATION", Error);
+  } else {
+    Flags = compilerArguments(str(req, "run"), Diff ? "none" : pass, File);
+  }
   // A PR test can stop just before the requested pass. Capture both callbacks
   // in one invocation, or let file diff set its own two stops.
   if (o.PR && mode == "pass" && !File) {
@@ -795,6 +808,13 @@ Run capture(const Options &o, const O &req) {
       Context.locateLLVM(Data, Argument, Messages);
       auto Reason = Context.Fields.getString("message").value_or(
           Error.empty() ? StringRef("llc failed") : StringRef(Error));
+      auto Code = str(Context.Fields, "code");
+      if (Status == 1 &&
+          (Code == "LLVM_YAML_INPUT" || Code == "LLVM_MIR_INPUT" ||
+           Code == "LLVM_IR_INPUT")) {
+        Context.emit(Reason);
+        return Unsupported(Code, Reason);
+      }
       require(false, Reason);
     }
     if (Expectation && I) {
@@ -802,8 +822,9 @@ Run capture(const Options &o, const O &req) {
       FileCheckArgs.insert(FileCheckArgs.begin(), Tool.string());
       FileCheckArgs.push_back("--match-full-lines");
       FileCheckArgs.push_back((o.out / "input.mir").string());
-      require(!execute(FileCheckArgs, {}, Printed),
-              "LLVM FileCheck rejected the MIR expectation");
+      if (execute(FileCheckArgs, {}, Printed))
+        return Unsupported("FILECHECK_MISMATCH",
+                           "LLVM FileCheck rejected the MIR expectation");
     }
     Context.Fields["code"] = "CAPTURE_MISMATCH";
     auto Frozen = decode((Dir / RunName).native());
@@ -844,37 +865,48 @@ Run capture(const Options &o, const O &req) {
     // A partial expectation cannot drop a return. For straight-line MIR
     // fragments require the same terminal physical write on both sides.
     // Binding also checks all preceding writes and the complete body.
-    auto Exit = [](const V &Side) -> StringRef {
-      const auto &Facts = object(obj(Side), "facts");
+    auto CheckExit = [](const O &Facts, StringRef &Write) -> StringRef {
       const auto &Instructions = array(Facts, "mi");
-      require(array(Facts, "blocks").size() == 1 && !Instructions.empty(),
-              "expected a nonempty single block");
+      if (array(Facts, "blocks").size() != 1 || Instructions.empty())
+        return "expected a nonempty single block";
       const auto &Last = obj(Instructions.back());
       if (flag(Last, "return"))
         return {};
       const auto &Ops = array(Last, "operands");
-      require(Last.getString("mnemonic") == "COPY" && Ops.size() == 2 &&
-                  obj(Ops[0]).getString("phys") && flag(obj(Ops[0]), "def") &&
-                  obj(Ops[1]).getInteger("vreg"),
-              "expected an explicit return or terminal physical copy");
-      return *obj(Ops[0]).getString("phys");
+      if (Last.getString("mnemonic") != "COPY" || Ops.size() != 2 ||
+          !obj(Ops[0]).getString("phys") || !flag(obj(Ops[0]), "def") ||
+          !obj(Ops[1]).getInteger("vreg"))
+        return "expected an explicit return or terminal physical copy";
+      Write = *obj(Ops[0]).getString("phys");
+      return {};
     };
     for (const auto &Pair : result.pairs) {
       const auto &Old = object(obj(Pair.old), "facts");
       const auto &New = object(obj(Pair.now), "facts");
+      auto Reject = [&](StringRef Reason) {
+        auto Result = Unsupported("MIR_EXPECTATION", Reason);
+        Failure["function"] = str(Pair.identity, "fn");
+        return Result;
+      };
       if (array(Old, "blocks").size() == 1) {
-        require(Exit(Pair.old) == Exit(Pair.now),
-                "expected matching explicit returns or terminal writes");
+        StringRef Before, After;
+        if (auto Error = CheckExit(Old, Before); !Error.empty())
+          return Reject(Error);
+        if (auto Error = CheckExit(New, After); !Error.empty())
+          return Reject(Error);
+        if (Before != After)
+          return Reject(
+              "expected matching explicit returns or terminal writes");
         continue;
       }
       // A complete block list must preserve CFG edges and live-ins.
       // Reject partial checks ending before an explicit exit or branch.
-      require(field(Old, "blocks") == field(New, "blocks"),
-              "expected matching block lists and live-ins");
-      auto CheckBlocks = [](const O &Facts) {
+      if (field(Old, "blocks") != field(New, "blocks"))
+        return Reject("expected matching block lists and live-ins");
+      using Writes = std::vector<std::pair<unsigned, StringRef>>;
+      auto CheckBlocks = [](const O &Facts, Writes &Defs) -> StringRef {
         std::map<unsigned, const O *> Last;
         std::map<unsigned, std::multiset<unsigned>> Targets;
-        std::vector<std::pair<unsigned, StringRef>> Writes;
         for (const auto &Item : array(Facts, "mi")) {
           const auto &MI = obj(Item);
           unsigned BB = num(MI, "bb");
@@ -884,28 +916,34 @@ Run capture(const Options &o, const O &req) {
             if (flag(MI, "branch") && Op.getInteger("block"))
               Targets[BB].insert(num(Op, "block"));
             if (auto Reg = Op.getString("phys"); Reg && flag(Op, "def"))
-              Writes.emplace_back(BB, *Reg);
+              Defs.emplace_back(BB, *Reg);
           }
         }
         for (const auto &Block : array(Facts, "blocks")) {
           unsigned BB = num(obj(Block), "bb");
           const auto *MI = Last[BB];
           const auto &Successors = array(obj(Block), "succ");
-          require(MI && (Successors.empty()
-                             ? flag(*MI, "return")
-                             : flag(*MI, "branch") && flag(*MI, "barrier")),
-                  "expected explicit block terminator");
+          if (!MI || (Successors.empty()
+                          ? !flag(*MI, "return")
+                          : !flag(*MI, "branch") || !flag(*MI, "barrier")))
+            return "expected explicit block terminator";
           // A successors directive can survive a missing conditional jump.
           auto &Edges = Targets[BB];
           for (const auto &Dest : Successors)
-            require(Edges.erase(integer(Dest)) == 1,
-                    "expected one explicit branch per successor");
-          require(Edges.empty(), "unexpected branch target");
+            if (Edges.erase(integer(Dest)) != 1)
+              return "expected one explicit branch per successor";
+          if (!Edges.empty())
+            return "unexpected branch target";
         }
-        return Writes;
+        return {};
       };
-      require(CheckBlocks(Old) == CheckBlocks(New),
-              "expected matching physical writes in each block");
+      Writes Before, After;
+      if (auto Error = CheckBlocks(Old, Before); !Error.empty())
+        return Reject(Error);
+      if (auto Error = CheckBlocks(New, After); !Error.empty())
+        return Reject(Error);
+      if (Before != After)
+        return Reject("expected matching physical writes in each block");
     }
   }
   if (!Completed.empty()) {

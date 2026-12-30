@@ -648,6 +648,13 @@ V program(const Graph &g, const std::map<std::string, unsigned> &entry,
     if (Opcode == "G_FCONSTANT")
       Opcode = "G_CONSTANT";
     if (Opcode == "G_INTRINSIC") {
+      if (obj(ops[1]).getString("intrinsic") == "llvm.thread.pointer") {
+        unsigned Bits = width.at(Reg);
+        reg.emplace(Reg, insts.size());
+        insts.push_back(A{i, Bits, insts.size(), "COPY",
+                          A{V(A{"read", Bits, first + entry.at("X4")})}});
+        continue;
+      }
       if (obj(ops[1]).getString("intrinsic") == "llvm.amdgcn.workitem.id.x") {
         const auto &X = object(object(g.facts, "amdgpu"), "workitemX");
         unsigned Input = first + entry.at(str(X, "reg"));
