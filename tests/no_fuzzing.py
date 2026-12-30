@@ -28,6 +28,43 @@ GENERATORS = set("random _random secrets urandom getrandom rand randbits randbyt
 # One normalized statement per entry. Only the concrete site (or a data
 # field with a forbidden spelling) can match, never an import or generator.
 EXCEPTIONS = {
+    ("GMIR/Separate/Float.lean", "normalize", "e193d47069530b2a73ed36f6"): "docs/zero-fuzzing.md, C++ driver: one circuit step for each bit of the shift distance",
+    ("GMIR/Separate/Float.lean", "remainder", "49461c7d4edd936d3bfcbf3a"): "docs/zero-fuzzing.md, C++ driver: one circuit step for each quotient bit",
+    ("GMIR/Separate/Float.lean", "squareRootOf", "7153bb73da145389a9124233"): "docs/zero-fuzzing.md, C++ driver: one circuit step for each result bit",
+    ("GMIR/Separate/Path.lean", "runLine", "ac19e943fed7854c04642890"): "docs/zero-fuzzing.md, C++ driver: execute the instructions of one block in the circuit",
+    ("GMIR/Separate/Path.lean", "siteBits", "c2a734f726bfed25ebf4dcab"): "docs/zero-fuzzing.md, C++ driver: the positions of the choice bits of one instruction",
+    ("GMIR/Separate/Path.lean", "step", "6dcffcad9b011a5dccae35fc"): "docs/zero-fuzzing.md, C++ driver: the terms of one instruction in the circuit",
+    ("GMIR/Separate/Scalar.lean", "quotients", "498942a4d4a27a7c4ef6faff"): "docs/zero-fuzzing.md, C++ driver: one circuit step for each quotient bit",
+    ("GMIR/Separate/Scalar.lean", "traps", "1483c177365d45d00bcfdf77"): "docs/zero-fuzzing.md, C++ driver: the trap condition of each expression in the circuit",
+    ("GMIR/Separate/Scalar.lean", "zeros", "53030bc4891ea54a1f4868a9"): "docs/zero-fuzzing.md, C++ driver: select the position of the first one bit in the circuit",
+    ("GMIR/Separate/Search.lean", "coinKeys", "017264b8736e2d363942be18"): "docs/zero-fuzzing.md, C++ driver: order the choice bits for the least model",
+    ("GMIR/Separate/Search.lean", "coinsOf", "796fbd251e5d28c6fb31b0f1"): "docs/zero-fuzzing.md, C++ driver: read the choices from the model",
+    ("GMIR/Separate/Search.lean", "endsClash", "c0395a9ee22d1d43dfd9df38"): "docs/zero-fuzzing.md, C++ driver: state the difference of the two endings",
+    ("GMIR/Separate/Search.lean", "program", "d774c19b7a5e2adc2de9cc7b"): "docs/zero-fuzzing.md, C++ driver: read the repeated state from the model",
+    ("GMIR/Separate/Search.lean", "rewrite", "3a24f356d227ce87c7a40f1e"): "docs/zero-fuzzing.md, C++ driver: read the poison inputs from the model",
+    ("GMIR/Separate/Search.lean", "walk", "5e469e9e4cfb0ad47ce2a00a"): "docs/zero-fuzzing.md, C++ driver: one symbolic state for each step within the bound of the query",
+    ("mir-infra/gmir/Canonicalize.cpp", "emitCanonicalization", "113dde7d6f19b632f2d9f63f"): "docs/zero-fuzzing.md, Permitted sites in the C++ driver: the source choice for a known NaN result, from a list with a completeness theorem",
+    ("mir-infra/gmir/Canonicalize.cpp", "emitCanonicalization", "19c897704f657489c4cb4b13"): "docs/zero-fuzzing.md, Permitted sites in the C++ driver: the recorded assignment of a certificate",
+    ("mir-infra/gmir/Canonicalize.cpp", "emitCanonicalization", "43baf70ca3ec6b08a5bd3144"): "docs/zero-fuzzing.md, Permitted sites in the C++ driver: the entry contract of the claim",
+    ("mir-infra/gmir/Canonicalize.cpp", "emitCanonicalization", "688d5d96a457a174038a39c7"): "docs/zero-fuzzing.md, Permitted sites in the C++ driver: the source choice for a known NaN result, from a list with a completeness theorem",
+    ("mir-infra/gmir/Canonicalize.cpp", "emitCanonicalization", "7ce7a9543f0dbed94886e419"): "docs/zero-fuzzing.md, Permitted sites in the C++ driver: the source choice for a known NaN result, from a list with a completeness theorem",
+    ("mir-infra/gmir/Canonicalize.cpp", "emitCanonicalization", "f4e252d234fb6ff5a74931a0"): "docs/zero-fuzzing.md, Permitted sites in the C++ driver: the source choice for a known NaN result, from a list with a completeness theorem",
+    ("mir-infra/gmir/ClosedRewrite.cpp", "rotateTerm", "419bbd9f2dd5c8131e70dffb"): "docs/zero-fuzzing.md, Permitted sites in the C++ driver: one theorem for each registered width and direction",
+    ("mir-infra/gmir/Conditions.cpp", "bindConditions", "405d02237435ea1a0431c2a8"): "docs/zero-fuzzing.md, Permitted sites in the C++ driver: read one entry register from the model of the solver",
+    ("mir-infra/gmir/Conditions.cpp", "bindConditions", "408caa3b2a0e0d4074ff94b0"): "docs/zero-fuzzing.md, Permitted sites in the C++ driver: the answer of the solver query",
+    ("mir-infra/gmir/Conditions.cpp", "emitConditions", "2813660193ddcb8c8b629de6"): "docs/zero-fuzzing.md, Permitted sites in the C++ driver: the recorded assignment of a certificate",
+    ("mir-infra/gmir/Conditions.cpp", "emitConditions", "4f9e4a70e60503740cbaaf9c"): "docs/zero-fuzzing.md, Permitted sites in the C++ driver: the entry registers of the solver query",
+    ("mir-infra/gmir/Effects.cpp", "emitFinalBytes", "a0bc5daf466cf5f9048eabd4"): "docs/zero-fuzzing.md, Permitted sites in the C++ driver: print the bytes that the programs of the checked witness write",
+    ("mir-infra/gmir/Effects.cpp", "emitFixedProof", "706d0f42ae05a53833ce0ed2"): "docs/zero-fuzzing.md, Permitted sites in the C++ driver: the answer of the query as registers",
+    ("mir-infra/gmir/Effects.cpp", "emitFixedProof", "85d3867222dbe91d0ae29f80"): "docs/zero-fuzzing.md, Permitted sites in the C++ driver: the entry registers of the query",
+    ("mir-infra/gmir/Effects.cpp", "emitReadProof", "104b34a1590f622a71363089"): "docs/zero-fuzzing.md, Permitted sites in the C++ driver: the reply from the answer of the query",
+    ("mir-infra/gmir/Effects.cpp", "emitReadProof", "b56e807f6bf64d352cbffdd0"): "docs/zero-fuzzing.md, Permitted sites in the C++ driver: a legal address of the volatile request, from its alignment",
+    ("mir-infra/gmir/Proof.cpp", "leanSource", "0c769a1ad303c3c9dcb2c691"): "docs/zero-fuzzing.md, Permitted sites in the C++ driver: the recorded assignment of a certificate",
+    ("mir-infra/gmir/Proof.cpp", "leanSource", "0ef67eaa4d29a6cf92059b9b"): "docs/zero-fuzzing.md, Permitted sites in the C++ driver: the answer of the query or of the certificate as an assignment",
+    ("mir-infra/gmir/Proof.cpp", "leanSource", "3502a5d92c08ec8d8cab08fa"): "docs/zero-fuzzing.md, Permitted sites in the C++ driver: print the lanes of the checked assignment",
+    ("mir-infra/gmir/Proof.cpp", "leanSource", "95da7310d58f7dab0d6375d6"): "docs/zero-fuzzing.md, Permitted sites in the C++ driver: the answer of the query or of the certificate as an assignment",
+    ("mir-infra/gmir/Proof.cpp", "leanSource", "be75725ecefff1119677dc64"): "docs/zero-fuzzing.md, Permitted sites in the C++ driver: the answer of the query or of the certificate as an assignment",
+    ("mir-infra/gmir/Total.cpp", "totalClaim", "89d3509a325076f227328b85"): "docs/zero-fuzzing.md, Permitted sites in the C++ driver: the answer of the query as registers",
     ("GMIR/MemoryReads.lean", "resume", "d6bddb2a10f5c44810ab6f8e"): "write each reply lane of a supplied volatile read",
     ("GMIR/MemoryReads.lean", "RefinesWith", "9b155a1c99afa56ed97d01f8"): "quantify both continuations over matching volatile read requests",
     ("GMIR/PickedRead.lean", "Refines", "5aaa9d373e05368679b9e0bc"): "quantify over target and source choices of the supplied read",
@@ -2014,6 +2051,67 @@ def shell_source(source, sites):
             scope = ""
 
 
+# The C++ driver writes Lean programs. These rules apply to its own code and to
+# the text of its string literals. A comment is not code.
+CPP_TOKEN = re.compile(r'''//[^\n]*|/\*.*?\*/|R"(?P<tag>\w*)\((?P<raw>.*?)\)(?P=tag)"|'''
+                       r'''"(?P<text>(?:[^"\\\n]|\\.)*)"|'(?:[^'\\\n]|\\.)+\'''', re.S)
+CPP_FUNCTION = re.compile(r"^(?![\s#/}])(?!(?:namespace|using|struct|class|enum|extern|typedef)\b)"
+                          r"[^;={}]*?\b([\w:~]+)\s*\([^;]*?\)\s*(?:const\s*)?\{", re.M)
+CPP_VALUES = r"\{\s*(?:-?\w+\.?\w*\s*,\s*)+-?\w+\s*\}"
+CPP_RULES = (
+    (re.compile(r"\b(?:" + "|".join(sorted(GENERATORS)) + r"|mt19937\w*|minstd_rand0?|random_shuffle|"
+                r"RandomNumberGenerator|\w+_distribution)\b|\bIO\s*\.\s*rand\w*"), "generator"),
+    (re.compile(r"\b(?:" + "|".join(sorted(ENTRIES)) + r")\b|"
+                r"\b\w*(?:[sS]ampled?s?|[pP]robes?|[tT]rials?)\b"), "trial values"),
+    (re.compile(r"\.\s*(?:find\?|findSome\?|find!|findM\?|findSomeM\?|firstM)\s*(?:\(|\$|<\||fun\b|[a-z]|\Z)"), "candidate search"),
+    (re.compile(r"\b(?:getOneBitSet|flipAllBits)\b"), "bit pattern enumeration"),
+    (re.compile(r"\b0x(?:7f800001|7f81|7c01|7ff0000000000001|7c0f|7f8f)\b", re.I), "fixed floating point operand"),
+    (re.compile(r"\bfor\s*\([^;(){}]*:\s*" + CPP_VALUES + r"\s*\)\s*\{?\s*"
+                r"(?:for\s*\([^;(){}]*:\s*\w+\s*\)\s*\{?\s*)*"
+                r"for\s*\([^;(){}]*:\s*" + CPP_VALUES), "nested loops over literal values"),
+)
+# A definition of an entry state or of a choice in the generated Lean text. It
+# must come from a query, from the certificate or from the obligation.
+CPP_EMITTED = re.compile(r"\bdef\s+(?:witness\w*|regs|coins|\w*[iI]nputs|entries|\w*[cC]oins|input|response|\w*[wW]itness|candidates?)\b")
+
+
+def cpp_source(source, sites):
+    """Report trial values and searches in one C++ file and in the Lean text that it writes."""
+    code = list(source)
+    literals = []
+    for token in CPP_TOKEN.finditer(source):
+        kind = "raw" if token["raw"] is not None else "text" if token["text"] is not None else None
+        if kind:
+            literals.append((token.start(kind), token[kind]))
+        for index in range(*token.span()):
+            if code[index] != "\n":
+                code[index] = " "
+    code = "".join(code)
+    functions = [(m.start(), m[1]) for m in CPP_FUNCTION.finditer(code)]
+    rows = source.split("\n")
+    found = {}
+
+    def add(offset, reason):
+        line = source.count("\n", 0, offset) + 1
+        found.setdefault(line, (offset, reason))
+
+    for offset, text in [(0, code), *literals]:
+        for rule, reason in CPP_RULES:
+            for match in rule.finditer(text):
+                add(offset + match.start(), reason)
+    for offset, text in literals:
+        # The driver also has candidate rewrites and definitions. Those are
+        # program structure. In Lean text the name denotes operand values.
+        for match in re.finditer(r"\b(?:candidates?|seeds?)\b", text):
+            if re.search(r"\bdef\b|:=|\bfun\b|\$|\bin\b", text):
+                add(offset + match.start(), "trial values")
+        for match in CPP_EMITTED.finditer(text):
+            add(offset + match.start(), "emitted entry values")
+    for line, (offset, reason) in sorted(found.items()):
+        scope = next((name for start, name in reversed(functions) if start <= offset), "")
+        sites.check(scope, " ".join(rows[line - 1].split()), line, reason, offset)
+
+
 def inspect_source(path):
     return inspect_sources([path])
 
@@ -2040,7 +2138,9 @@ def inspect_file(path, lean_sources, errors, details, launchers):
     filename = str(path.resolve().relative_to(ROOT)) if path.resolve().is_relative_to(ROOT) else None
     sites = Sites(filename, report, details, launchers)
     source = path.read_text()
-    if path.suffix in (".py", ".pyw", ".pyi") or re.match(r"#!.*python", source):
+    if path.suffix in CPP_SUFFIXES:
+        cpp_source(source, sites)
+    elif path.suffix in (".py", ".pyw", ".pyi") or re.match(r"#!.*python", source):
         python_source(source, report, filename or path.name, sites)
     else:
         lean = path.suffix == ".lean"
@@ -2077,6 +2177,9 @@ def inspect_file(path, lean_sources, errors, details, launchers):
     return sites
 
 
+CPP_SUFFIXES = (".cpp", ".h", ".patch")
+
+
 def sources():
     for directory, dirs, files in os.walk(ROOT):
         if Path(directory) == ROOT:
@@ -2084,7 +2187,8 @@ def sources():
         for name in sorted(files):
             path = Path(directory) / name
             if path.suffix in (".py", ".pyw", ".pyi", ".lean", ".sh", ".bash", ".zsh", ".ksh", ".fish") or (
-                    ".github/workflows" in str(path) and path.suffix in (".yaml", ".yml")):
+                    ".github/workflows" in str(path) and path.suffix in (".yaml", ".yml")) or (
+                    path.suffix in CPP_SUFFIXES and path.is_relative_to(ROOT / "mir-infra")):
                 yield path
             elif path.suffix == "" or os.access(path, os.X_OK):
                 with path.open("rb") as stream:

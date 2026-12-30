@@ -127,6 +127,36 @@ class NoFuzzing(unittest.TestCase):
             caller.write_text("import worker\nfor v in range(4): worker.run_tree(['gmir', 'eval', v])\n")
             self.assertIn("CLI eval", str(gate.inspect_sources([caller, launcher])))
 
+    def test_cpp_sources(self):
+        """The audit reads the C++ driver and the Lean text of its string literals."""
+        searches = {
+            "trial values": '''OS << "def samples : List (List Nat) := [";''',
+            "candidate search": '''OS << R"(def found := (rows.find? separates).getD [])";''',
+            "bit pattern enumeration": "Rows.push_back(APInt::getOneBitSet(W, I));",
+            "fixed floating point operand": '''OS << "(32," << R << ",0x7f800001)";''',
+            "nested loops over literal values": "for (unsigned X : {0, 1})\n    for (unsigned Y : {0, 1, 2})\n      check(X, Y);",
+            "emitted entry values": '''OS << "def regs : List (Nat × Nat × Nat) := [";''',
+            "generator": "std::mt19937 Engine(Seed);",
+        }
+        with tempfile.TemporaryDirectory() as tmp, patch.object(gate, "ROOT", Path(tmp).resolve()):
+            path = gate.ROOT / "mir-infra/gmir/Search.cpp"
+            path.parent.mkdir(parents=True)
+            for reason, body in searches.items():
+                with self.subTest(reason=reason):
+                    path.write_text("static void emitSearch(raw_ostream &OS) {\n  " + body + "\n}\n")
+                    self.assertIn(path, list(gate.sources()))
+                    error, = gate.inspect_source(path)
+                    self.assertIn(reason + " in emitSearch", error)
+                    comment = "".join("// " + line + "\n" for line in body.splitlines())
+                    path.write_text(comment + "static void emitSearch(raw_ostream &OS) {}\n")
+                    self.assertEqual(gate.inspect_source(path), [])
+        # Each exception for the driver names the section that permits the site.
+        section = "Permitted sites in the C++ driver"
+        self.assertIn("### " + section, (gate.ROOT / "docs/zero-fuzzing.md").read_text())
+        for key, reason in gate.EXCEPTIONS.items():
+            if key[0].endswith(gate.CPP_SUFFIXES):
+                self.assertTrue(reason.startswith(f"docs/zero-fuzzing.md, {section}: "), key)
+
     def test_process_families(self):
         for launch in ["asyncio.create_subprocess_exec('gmir', 'eval', p)",
                        "asyncio.create_subprocess_shell('gmir eval ' + p)",
