@@ -435,6 +435,17 @@ V program(const Graph &g, const std::map<std::string, unsigned> &entry,
                           A{A{"read", W, K}, A{"read", W, K + 1}}});
       continue;
     }
+    if (auto Lane = reductionOp(g.nodes[i].op); !Lane.empty()) {
+      unsigned Src = num(obj(ops[1]), "vreg"), Acc = reg.at(Src);
+      for (unsigned K = 1; K < Shapes.at(Src).Count; ++K) {
+        insts.push_back(A{i, Shape.Width, insts.size(), Lane,
+                          A{A{"read", Shape.Width, Acc},
+                            A{"read", Shape.Width, reg.at(Src) + K}}});
+        Acc = insts.size() - 1;
+      }
+      reg.emplace(Reg, Acc);
+      continue;
+    }
     if (g.nodes[i].op == "G_BITCAST") {
       unsigned Src = num(obj(ops[1]), "vreg"), Base = reg.at(Src);
       unsigned W = width.at(Src);
@@ -509,7 +520,8 @@ V program(const Graph &g, const std::map<std::string, unsigned> &entry,
     // widths at an arithmetic site were checked by the binding.
     bool Compare = g.nodes[i].op == "G_ICMP" || g.nodes[i].op == "G_FCMP";
     auto NEONPred = neonFPredicate(g.nodes[i].op);
-    bool Immediate = g.nodes[i].op == "G_SEXT_INREG" ||
+    bool Fixed = isFixedPoint(g.nodes[i].op);
+    bool Immediate = Fixed || g.nodes[i].op == "G_SEXT_INREG" ||
                      g.nodes[i].op == "G_IS_FPCLASS" ||
                      isAssertion(g.nodes[i].op);
     // Keep both operands of an FP choice. The number-only specialization
@@ -606,6 +618,8 @@ V program(const Graph &g, const std::map<std::string, unsigned> &entry,
         }
         if (Conditions)
           Args[0] = A{"read", 1, *Conditions + K};
+        if (Fixed)
+          Args.push_back(A{"lit", 1, "0"});
         // The per-use program lets each undef operand choose independently.
         // The shared program keeps the COPY from the original definition.
         if (!SharePicks && Op == "G_BUILD_VECTOR") {
@@ -732,12 +746,15 @@ V program(const Graph &g, const std::map<std::string, unsigned> &entry,
       } else
         args.push_back(A{"lit", w, str(Operand, "bits")});
     }
+    // The scale is a part of the opcode. An exact product rounds down.
+    if (Fixed)
+      args.push_back(A{"lit", 1, "0"});
     // Resolve the two constant register reads independently of the DAG.
     // Keep the defining instructions, including any intervening copies.
     auto &op = g.nodes[i].op;
     if (op == "G_CONSTANT")
       literals.emplace(dst, args[0]);
-    else if (op == "COPY" && literals.count(integer(arr(args[0])[2])))
+    else if (Opcode == "COPY" && literals.count(integer(arr(args[0])[2])))
       literals.emplace(dst, literals.at(integer(arr(args[0])[2])));
     else if (op == "G_UBFX" || op == "G_SBFX")
       for (unsigned k : {1u, 2u})
@@ -1002,20 +1019,10 @@ void emitInstruction(raw_ostream &s, const A &mi) {
     s << (Name == "G_FCMP" ? ".fcmp " : ".fpClass ") << Imm;
   } else if (op.starts_with("G_ICMP:"))
     s << ".cmp ." << op.drop_front(7);
-  else if (auto Kind = countKind(op); !Kind.empty())
-    s << ".count ." << Kind;
-  else if (op == "G_BITREVERSE" || op == "G_BSWAP")
-    s << ".reverse " << (op == "G_BSWAP" ? "true" : "false");
   else if (op == "G_ORC_B")
     s << ".orc";
   else if (op.starts_with("G_SEXT_INREG:"))
     s << ".sextInReg " << op.split(':').second;
-  else if (op == "G_USHLSAT" || op == "G_SSHLSAT")
-    s << ".shlSat " << (op == "G_SSHLSAT" ? "true" : "false");
-  else if (op == "G_ROTL" || op == "G_ROTR")
-    s << ".rotateBy " << (op == "G_ROTL" ? "true" : "false");
-  else if (op == "G_FSHL" || op == "G_FSHR")
-    s << ".funnelShift " << (op == "G_FSHL" ? "true" : "false");
   else if (op == "G_FNEG" || op == "G_FABS")
     s << ".fpSign " << (op == "G_FNEG" ? "true" : "false");
   else if (op == "G_FLDEXP")
@@ -1024,13 +1031,13 @@ void emitInstruction(raw_ostream &s, const A &mi) {
     s << ".copySign";
   else if (op == "G_SELECT")
     s << ".select";
-  else if (op == "G_TRUNC" || op == "G_SEXT" || op == "G_ZEXT" ||
-           op == "G_AMDGPU_COPY_SCC_VCC" || op == "G_AMDGPU_COPY_VCC_SCC")
-    s << ".resize " << (op == "G_SEXT" ? "true" : "false");
-  else if (op == "G_SHL" || op == "G_ASHR" || op == "G_LSHR")
-    s << "." << op.drop_front(2).lower();
-  else if (op != "COPY" && op != "G_CONSTANT" && op != "G_FCANONICALIZE")
-    s << ".bin ." << op.drop_front(2).lower();
+  else if (op == "G_AMDGPU_COPY_SCC_VCC" || op == "G_AMDGPU_COPY_VCC_SCC")
+    s << ".resize false";
+  else if (const auto *Value = valueOpcode(op))
+    s << Value->Term;
+  else
+    require(op == "COPY" || op == "G_CONSTANT" || op == "G_FCANONICALIZE",
+            "no program term for " + op);
   for (auto &v : arr(mi[4])) {
     auto &a = arr(v);
     s << " ";

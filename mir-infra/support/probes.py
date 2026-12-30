@@ -294,6 +294,9 @@ def build(example):
         if ty != "i8":
             add("SCMP UCMP", ty, (ty, ty), f"%r:_({out}) = OP %x, %y", out)
     simple("SMULFIX UMULFIX SMULFIXSAT UMULFIXSAT SDIVFIX UDIVFIX SDIVFIXSAT UDIVFIXSAT", 2, ("i32", V4), ", 2")
+    # Without fraction bits a saturating product is exact.
+    for ty in ("i32", V4):
+        add("SMULFIXSAT UMULFIXSAT", f"{ty}, scale 0", (ty, ty), f"%r:_({ty}) = OP %x, %y, 0", ty, paths=FUNCTION)
     for ty in ("i32", "i64"):
         constants = [f"%lsb:_({ty}) = G_CONSTANT {ty} 4", f"%width:_({ty}) = G_CONSTANT {ty} 8"]
         add("SBFX UBFX", f"{ty}, constant range", ty, [*constants, f"%r:_({ty}) = OP %x, %lsb, %width"], ty)

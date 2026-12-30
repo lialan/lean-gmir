@@ -44,6 +44,32 @@ inline bool isFixedDivision(StringRef Op) {
   return Op == "G_SDIVFIX" || Op == "G_SDIVFIXSAT" || Op == "G_UDIVFIX" ||
          Op == "G_UDIVFIXSAT";
 }
+// Fixed-point multiplication and division, with a scale operand.
+inline bool isFixedPoint(StringRef Op) {
+  return Op == "G_SMULFIX" || Op == "G_UMULFIX" || Op == "G_SMULFIXSAT" ||
+         Op == "G_UMULFIXSAT" || isFixedDivision(Op);
+}
+// The operands of a value opcode relative to its result.
+enum class ValueShape {
+  Unary,    // one integer with the width of the result
+  Binary,   // two operands with the width of the result
+  Shift,    // a value and an amount with its own width
+  Funnel,   // two values and an amount with its own width
+  Fixed,    // two integers and an immediate scale, encoded in the name
+  Reverse,  // one integer, bits or bytes in reverse order
+  Count,    // one integer, a bit count that fits in the result
+  Narrow,   // one wider integer with a saturated result
+  Truncate, // one wider operand
+  Extend,   // one narrower operand
+  Threeway, // two equal operands, a result with at least two bits
+};
+struct ValueOpcode {
+  StringLiteral Name;
+  ValueShape Shape;
+  StringLiteral Term; // The Expr constructor that GMIR/Decode.lean selects.
+};
+const ValueOpcode *valueOpcode(StringRef Code);
+StringRef reductionOp(StringRef Op);
 std::optional<O> bindRegisterBytes(const O &Old, const O &New, bool Reverse,
                                    bool Standalone = false);
 std::string transferTerm(const O &Dag);

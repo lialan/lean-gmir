@@ -593,6 +593,13 @@ struct Scalar {
            flag(mi, "mayRaiseFPException") || n.inputs.size() + 1 != a.size()))
         return fail("unsupported implicit observation");
       auto op = FPProgram ? fpProgramOp(mi) : scalarOp(g, i);
+      // The division can trap. The other opcodes have an unspecified rounding
+      // direction or overflow. This path has no choice site for either.
+      if (isFixedPoint(n.op) && !valueOpcode(op))
+        return fail("unsupported " + n.op +
+                    (isFixedDivision(n.op)
+                         ? ": division trap and unspecified rounding"
+                         : ": unspecified rounding or overflow"));
       auto NEONPred = neonFPredicate(n.op);
       if (NEONPred &&
           (!AArch64 || a.size() != 3 || mi.getString("domain") != "target"))
@@ -696,7 +703,7 @@ struct Scalar {
                (Pick && o.get("vreg") && Shapes.at(num(o, "vreg")).Count > 1));
           if (!memory && !RawPointer && o.get("vreg") &&
               pointers.count(num(o, "vreg"))) {
-            if (a.size() != 2 || (n.op != "COPY" && n.op != "G_BITCAST"))
+            if (a.size() != 2 || (op != "COPY" && n.op != "G_BITCAST"))
               return fail("unsupported pointer use");
             const auto &Other = obj(a[1 - j]);
             if (!PointerBits) {
@@ -705,7 +712,7 @@ struct Scalar {
                 return fail("unsupported pointer use");
             } else if (auto Reg = Other.getInteger("vreg")) {
               if (!pointers.count(*Reg) ||
-                  (n.op == "COPY" &&
+                  (op == "COPY" &&
                    pointers.at(*Reg) != pointers.at(num(o, "vreg"))))
                 return fail("pointer type mismatch");
             } else if (n.op != "COPY" || !Other.get("phys")) {
@@ -728,6 +735,9 @@ struct Scalar {
         } else if ((n.op == "G_SEXT_INREG" || isAssertion(n.op) ||
                     (FPProgram && n.op == "G_IS_FPCLASS")) &&
                    j == 2 && o.getString("imm") && !num(o, "targetFlags")) {
+          continue;
+        } else if (isFixedPoint(n.op) && j == 3 && o.getString("imm") &&
+                   !num(o, "targetFlags")) {
           continue;
         } else if (n.op == "G_SHUFFLE_VECTOR" && j == 3 &&
                    o.getArray("shuffleMask") && !num(o, "targetFlags")) {
@@ -1669,6 +1679,17 @@ struct Scalar {
           Lanes.push_back(appendScalar(nodes, "G_ADD", A{w},
                                        A{Extend(2 * K), Extend(2 * K + 1)}));
         ref = Count == 1 ? Lanes[0] : V(A{"lanes", std::move(Lanes)});
+      } else if (auto Lane = reductionOp(op); !Lane.empty()) {
+        UniformOp = true;
+        auto Src = x.getInteger("vreg");
+        if (a.size() != 2 || !Src || !values.count(*Src) || Count != 1 ||
+            Shapes.at(*Src).Count < 2 || width.at(*Src) != w ||
+            !IntegerOperands.count(*Src) || !IntegerOperands.count(d))
+          return fail("unsupported " + n.op + " operand shape");
+        const auto &Input = arr(arr(values.at(*Src))[1]);
+        ref = Input[0];
+        for (const auto &Value : llvm::drop_begin(Input))
+          ref = appendScalar(nodes, Lane, A{w}, A{ref, Value});
       } else if (n.op == "G_BITCAST") {
         UniformOp = true;
         auto Src = x.getInteger("vreg");
@@ -1908,18 +1929,6 @@ struct Scalar {
           return fail("literal");
         ref = A{"lit", w, std::string((w + 3) / 4 - bits.size(), '0') + bits};
       } else {
-        static const std::set<std::string> shifts = {
-            "G_SHL",  "G_LSHR",    "G_ASHR",   "G_ROTL",
-            "G_ROTR", "G_SSHLSAT", "G_USHLSAT"};
-        static const std::set<std::string> binary = {
-            "G_ADD",      "G_SUB",       "G_MUL",      "G_AND",
-            "G_OR",       "G_XOR",       "G_SHL",      "G_LSHR",
-            "G_ASHR",     "G_UMIN",      "G_UMAX",     "G_SMIN",
-            "G_SMAX",     "G_UADDSAT",   "G_SADDSAT",  "G_USUBSAT",
-            "G_SSUBSAT",  "G_UMULH",     "G_SMULH",    "G_UAVGFLOOR",
-            "G_UAVGCEIL", "G_SAVGFLOOR", "G_SAVGCEIL", "G_ABDS",
-            "G_ABDU",     "G_CLMUL",     "G_CLMULH",   "G_CLMULR",
-            "G_PEXT",     "G_PDEP"};
         if (n.op == "G_PTR_ADD") {
           auto Base = x.getInteger("vreg");
           auto Offset =
@@ -1931,25 +1940,38 @@ struct Scalar {
         }
         if (LoadChoice && n.op == "G_ANYEXT")
           op = old && SignWitness ? "G_SEXT" : "G_ZEXT";
+        const ValueOpcode *Value =
+            n.op == "G_PTR_ADD" ? nullptr
+                                : valueOpcode(StringRef(op).split('!').first);
+        auto IsShape = [&](ValueShape Shape) {
+          return Value && Value->Shape == Shape;
+        };
         bool Convert = FPProgram && (isIntToFP(n.op) || isFPToInt(n.op));
         bool Cast = FPProgram && (n.op == "G_FPEXT" || n.op == "G_FPTRUNC");
-        bool Truncate = n.op == "G_TRUNC" || (Cast && n.op == "G_FPTRUNC"),
-             Extend = (Cast && n.op == "G_FPEXT") || n.op == "G_ZEXT" ||
-                      n.op == "G_SEXT" || (LoadChoice && n.op == "G_ANYEXT");
+        bool Narrow = IsShape(ValueShape::Narrow),
+             Threeway = IsShape(ValueShape::Threeway),
+             Fixed = IsShape(ValueShape::Fixed),
+             Unary = IsShape(ValueShape::Unary);
+        bool Truncate = Narrow || IsShape(ValueShape::Truncate) ||
+                        (Cast && n.op == "G_FPTRUNC"),
+             Extend =
+                 IsShape(ValueShape::Extend) || (Cast && n.op == "G_FPEXT");
         bool ClassTest = FPProgram && n.op == "G_IS_FPCLASS";
         bool FPTest = FPCompare || ClassTest;
         bool WideComparison =
             AArch64 && n.op == "G_ICMP" && w != 1 && IntegerOperands.count(d);
         bool Compare = n.op == "G_ICMP" || FPCompare,
-             Select = n.op == "G_SELECT", Copy = n.op == "COPY" || ReadAny;
-        bool shift = shifts.count(n.op),
+             Select = n.op == "G_SELECT", Copy = op == "COPY" || ReadAny;
+        bool shift = IsShape(ValueShape::Shift),
              inreg = n.op == "G_SEXT_INREG" || isAssertion(n.op),
-             funnel = n.op == "G_FSHL" || n.op == "G_FSHR",
+             funnel = IsShape(ValueShape::Funnel),
              extract = n.op == "G_UBFX" || n.op == "G_SBFX";
         bool Sign = n.op == "G_FABS" || n.op == "G_FNEG";
         bool CopySign = n.op == "G_FCOPYSIGN";
-        bool BitCount = !countKind(op).empty();
-        bool Reverse = op == "G_BITREVERSE" || op == "G_BSWAP";
+        bool BitCount = IsShape(ValueShape::Count);
+        bool Reverse = IsShape(ValueShape::Reverse);
+        if (Threeway && w < 2)
+          return fail("three-way comparison result");
         if (op == "G_BSWAP" && w % 16)
           return fail("byte swap width");
         auto IsFPWidth = [](unsigned Width) {
@@ -1997,16 +2019,15 @@ struct Scalar {
              (n.op == "G_ASSERT_ALIGN" ? Log2_64(bits) > w : bits >= w)))
           return fail("in-register width");
         bool ExplicitPredicate = Compare && !NEONPred;
-        if (!(Compare || ClassTest || Select || funnel || extract || shift ||
-              inreg || Copy || Truncate || Extend || Median || Sign ||
-              CopySign || Scale || Bound || Canon || FMA || Arithmetic ||
-              Convert || Div || BitCount || Reverse || n.op == "G_PTR_ADD" ||
-              binary.count(n.op)) ||
+        if (!(Value || Compare || ClassTest || Select || extract || inreg ||
+              Copy || Truncate || Extend || Median || Sign || CopySign ||
+              Scale || Bound || Canon || FMA || Arithmetic || Convert || Div ||
+              n.op == "G_PTR_ADD") ||
             a.size() != (ExplicitPredicate || Select || funnel || extract ||
-                                 Median || FMA
+                                 Median || FMA || Fixed
                              ? 4
                          : Truncate || Extend || Copy || Sign || BitCount ||
-                                 Reverse || Canon || Convert || UnaryFP
+                                 Reverse || Canon || Convert || UnaryFP || Unary
                              ? 2
                              : 3) ||
             (n.op == "G_ICMP" && w != 1 &&
@@ -2020,7 +2041,8 @@ struct Scalar {
         SmallVector<A, 4> Arguments(Count);
         unsigned firstWidth = 0;
         for (unsigned Index = ExplicitPredicate ? 2 : 1;
-             Index < a.size() - unsigned(inreg || ClassTest); Index++) {
+             Index < a.size() - unsigned(inreg || ClassTest || Fixed);
+             Index++) {
           const auto &Operand = obj(a[Index]);
           if (!Operand.get("vreg"))
             return fail("source");
@@ -2059,6 +2081,9 @@ struct Scalar {
                 num(mi, "flags"))
               return fail("unsupported wide bfloat conversion flags");
           }
+          if ((Narrow || Threeway || Fixed || Unary) &&
+              (!IntegerOperands.count(d) || !IntegerOperands.count(Reg)))
+            return fail("requires integer operands");
           if (BitCount || Reverse) {
             if (!IntegerOperands.count(d) || !IntegerOperands.count(Reg))
               return fail("requires integer bit operands");
@@ -2115,7 +2140,7 @@ struct Scalar {
               !(Truncate                           ? width[Reg] > w
                 : Extend                           ? width[Reg] < w
                 : BitCount || Convert || ClassTest ? true
-                : Compare                          ? width[Reg] == firstWidth
+                : Compare || Threeway              ? width[Reg] == firstWidth
                 : Select && Index == 1
                     ? width[Reg] == 1 ||
                           (Count == 1 && MaskedFlags.count(Reg)) ||
@@ -2138,7 +2163,11 @@ struct Scalar {
             Arguments[K].push_back(N == 1 ? Value : arr(arr(Value)[1])[K]);
         }
         UniformOp = Copy || ReadAny || Truncate || Extend || Compare ||
-                    n.op == "G_SEXT_INREG" || binary.count(n.op);
+                    n.op == "G_SEXT_INREG" || Value;
+        // The scale is a part of the opcode. An exact product rounds down.
+        if (Fixed)
+          for (auto &Lane : Arguments)
+            Lane.push_back(Literal(1, 0));
         auto &args = Arguments.front();
         // Copies to SCC test for nonzero. Truncation is equivalent only
         // when the widened condition has no bits set above bit zero.
@@ -2224,7 +2253,7 @@ struct Scalar {
       // Program lowering can read a control literal only through copies
       // of G_CONSTANT. A chosen value for G_IMPLICIT_DEF is not a literal.
       if ((AArch64 || IsScalarWord(d)) &&
-          (n.op == "G_CONSTANT" || (n.op == "COPY" && x.get("vreg") &&
+          (n.op == "G_CONSTANT" || (op == "COPY" && x.get("vreg") &&
                                     ConstantWords.count(num(x, "vreg")))))
         ConstantWords.insert(d);
       values.emplace(d, ref);

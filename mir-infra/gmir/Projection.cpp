@@ -186,7 +186,8 @@ static A project(const Graph &old, const Graph &now, const O &plan,
                          : Op == "G_AMDGPU_SMED3" || Op == "G_AMDGPU_UMED3"
                              ? 3
                              : arr(raw[2]).size();
-        if (!ok || Op == "COPY" || args.size() != Arity) {
+        if (!ok || Op == "COPY" || Op == "G_CONSTANT_FOLD_BARRIER" ||
+            args.size() != Arity) {
           ok = false;
           break;
         }

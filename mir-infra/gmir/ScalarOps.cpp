@@ -72,15 +72,93 @@ bool validFPBound(StringRef Op, unsigned Width, const A &Args) {
   return Low && Low <= positiveNormal(Width, Args[2]);
 }
 
+// The value opcodes of the function path. Acceptance, the operand checks and
+// the independent program use this one table. An opcode without a row has no
+// program term, so it cannot be accepted. Lean decodes the DAG by the opcode
+// name, and the kernel checks that the term in a row gives the same value.
+// A new opcode in GMIR/Decode.lean with one of these shapes needs only a row.
+static constexpr ValueOpcode ValueOpcodes[] = {
+    {"G_ABS", ValueShape::Unary, ".abs"},
+    {"G_ADD", ValueShape::Binary, ".bin .add"},
+    {"G_SUB", ValueShape::Binary, ".bin .sub"},
+    {"G_MUL", ValueShape::Binary, ".bin .mul"},
+    {"G_AND", ValueShape::Binary, ".bin .and"},
+    {"G_OR", ValueShape::Binary, ".bin .or"},
+    {"G_XOR", ValueShape::Binary, ".bin .xor"},
+    {"G_UMIN", ValueShape::Binary, ".bin .umin"},
+    {"G_UMAX", ValueShape::Binary, ".bin .umax"},
+    {"G_SMIN", ValueShape::Binary, ".bin .smin"},
+    {"G_SMAX", ValueShape::Binary, ".bin .smax"},
+    {"G_UADDSAT", ValueShape::Binary, ".bin .uaddsat"},
+    {"G_SADDSAT", ValueShape::Binary, ".bin .saddsat"},
+    {"G_USUBSAT", ValueShape::Binary, ".bin .usubsat"},
+    {"G_SSUBSAT", ValueShape::Binary, ".bin .ssubsat"},
+    {"G_UMULH", ValueShape::Binary, ".bin .umulh"},
+    {"G_SMULH", ValueShape::Binary, ".bin .smulh"},
+    {"G_UAVGFLOOR", ValueShape::Binary, ".bin .uavgfloor"},
+    {"G_UAVGCEIL", ValueShape::Binary, ".bin .uavgceil"},
+    {"G_SAVGFLOOR", ValueShape::Binary, ".bin .savgfloor"},
+    {"G_SAVGCEIL", ValueShape::Binary, ".bin .savgceil"},
+    {"G_ABDS", ValueShape::Binary, ".bin .abds"},
+    {"G_ABDU", ValueShape::Binary, ".bin .abdu"},
+    {"G_CLMUL", ValueShape::Binary, ".bin .clmul"},
+    {"G_CLMULH", ValueShape::Binary, ".bin .clmulh"},
+    {"G_CLMULR", ValueShape::Binary, ".bin .clmulr"},
+    {"G_PEXT", ValueShape::Binary, ".bin .pext"},
+    {"G_PDEP", ValueShape::Binary, ".bin .pdep"},
+    {"G_SHL", ValueShape::Shift, ".shl"},
+    {"G_LSHR", ValueShape::Shift, ".lshr"},
+    {"G_ASHR", ValueShape::Shift, ".ashr"},
+    {"G_ROTL", ValueShape::Shift, ".rotateBy true"},
+    {"G_ROTR", ValueShape::Shift, ".rotateBy false"},
+    {"G_SSHLSAT", ValueShape::Shift, ".shlSat true"},
+    {"G_USHLSAT", ValueShape::Shift, ".shlSat false"},
+    {"G_FSHL", ValueShape::Funnel, ".funnelShift true"},
+    {"G_FSHR", ValueShape::Funnel, ".funnelShift false"},
+    {"G_SMULFIXSAT:0", ValueShape::Fixed,
+     ".fix ⟨true,false,true⟩ 0 false false"},
+    {"G_UMULFIXSAT:0", ValueShape::Fixed,
+     ".fix ⟨false,false,true⟩ 0 false false"},
+    {"G_BITREVERSE", ValueShape::Reverse, ".reverse false"},
+    {"G_BSWAP", ValueShape::Reverse, ".reverse true"},
+    {"G_CTPOP", ValueShape::Count, ".count .population"},
+    {"G_CTLS", ValueShape::Count, ".count .sign"},
+    {"G_CTLZ", ValueShape::Count, ".count .leading"},
+    {"G_CTTZ", ValueShape::Count, ".count .trailing"},
+    {"G_CTLZ_ZERO_POISON", ValueShape::Count, ".count .leadingNZ"},
+    {"G_CTTZ_ZERO_POISON", ValueShape::Count, ".count .trailingNZ"},
+    {"G_TRUNC_SSAT_S", ValueShape::Narrow, ".truncSat .signed"},
+    {"G_TRUNC_SSAT_U", ValueShape::Narrow, ".truncSat .signedToUnsigned"},
+    {"G_TRUNC_USAT_U", ValueShape::Narrow, ".truncSat .unsigned"},
+    {"G_TRUNC", ValueShape::Truncate, ".resize false"},
+    {"G_ZEXT", ValueShape::Extend, ".resize false"},
+    {"G_SEXT", ValueShape::Extend, ".resize true"},
+    {"G_SCMP", ValueShape::Threeway, ".cmp3 true"},
+    {"G_UCMP", ValueShape::Threeway, ".cmp3 false"},
+};
+
+const ValueOpcode *valueOpcode(StringRef Code) {
+  const auto *It = llvm::find_if(
+      ValueOpcodes, [&](const ValueOpcode &Op) { return Op.Name == Code; });
+  return It == std::end(ValueOpcodes) ? nullptr : It;
+}
+
+// The lane operation of an integer reduction. Op.reduces proves that these
+// operations are associative and commutative, so the lane order is free.
+StringRef reductionOp(StringRef Op) {
+  if (!Op.consume_front("G_VECREDUCE_"))
+    return {};
+  for (const auto &Lane : ValueOpcodes)
+    if (Lane.Shape == ValueShape::Binary && Lane.Name.drop_front(2) == Op)
+      return Lane.Name;
+  return {};
+}
+
 StringRef countKind(StringRef Op) {
-  return StringSwitch<StringRef>(Op)
-      .Case("G_CTPOP", "population")
-      .Case("G_CTLS", "sign")
-      .Case("G_CTLZ", "leading")
-      .Case("G_CTTZ", "trailing")
-      .Case("G_CTLZ_ZERO_POISON", "leadingNZ")
-      .Case("G_CTTZ_ZERO_POISON", "trailingNZ")
-      .Default({});
+  const auto *Count = valueOpcode(Op);
+  return Count && Count->Shape == ValueShape::Count
+             ? Count->Term.drop_front(StringRef(".count .").size())
+             : StringRef();
 }
 
 // Only use predicates and flag combinations with an explicit Lean encoding.
@@ -224,6 +302,18 @@ std::string scalarOp(const O &MI) {
        isFPBound(Op) || !fpExtreme(Op).empty() || Op == "G_FPEXT" ||
        Op == "G_FPTRUNC" || Op == "G_FSQRT" || !fpArithmetic(Op).empty()))
     return Op + "!nnan";
+  // The barrier only stops constant folding. Its value is its operand.
+  if (!Flags && Op == "G_CONSTANT_FOLD_BARRIER")
+    return "COPY";
+  // Without fraction bits a saturating product is exact, so the unspecified
+  // rounding direction and overflow behavior have no effect.
+  if (Op == "G_SMULFIXSAT" || Op == "G_UMULFIXSAT") {
+    const auto &Operands = array(MI, "operands");
+    if (Flags || Operands.size() != 4 ||
+        obj(Operands[3]).getString("imm") != "0")
+      return {};
+    return Op + ":0";
+  }
   // IsExact constrains discarded bits in division and right shifts.
   // G_SELECT discards no bits from the selected arm. Some pre-legalizer
   // MIR carries this flag even on selects. Reject any additional flags.
