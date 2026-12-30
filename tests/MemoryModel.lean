@@ -1,4 +1,4 @@
-import GMIR.MemoryModel
+import GMIR.MemoryProgram
 
 /-!
 Checks of the memory architecture (Phase 2.8, 28G05 and 28G06). docs/phase28/architecture.md has the text.
@@ -50,6 +50,14 @@ example : ({ load32 with order := .volatile }).supported = false ∧ ({ load32 w
   decide
 example (x : World) (r : Option World) : ¬ sequential.allows { store32 with order := .volatile } x r :=
   sequential_refuses (by decide) x r
+
+/-- A flat pointer can name local and private memory, which have their own stores. No program has both. -/
+def loads (spaces : List Nat) : List MemoryBlock :=
+  [⟨spaces.map fun n => .access { load32 with place := .space n }, .ret "end" []⟩]
+example : ([[0, 3], [0, 5], [5, 0], [1, 5, 0], [4, 3, 0]].all fun l => !memoryBlocksOK (loads l)) = true := by decide +kernel
+example : ([[0, 1, 4], [1, 3, 5], [4, 3, 5], [5, 5]].all fun l => memoryBlocksOK (loads l)) = true := by decide +kernel
+/-- The two accesses can also be in different blocks. -/
+example : memoryBlocksOK (loads [5] ++ loads [0]) = false := by decide +kernel
 
 /-! ## C. Observation -/
 

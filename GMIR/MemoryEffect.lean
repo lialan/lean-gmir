@@ -17,7 +17,8 @@ contract has this assumption about the entry state (`bytes`), and docs/phase28/a
 
 * The address spaces 0, 1 and 4 have one store, because their pointers name the same bytes. The spaces
   3 and 5 have one store each. A flat address of local or private memory names a byte of another store, so
-  the importer refuses a function that mixes space 0 with one of them.
+  the separate stores are wrong for a program that accesses space 0 and also space 3 or 5. No `MemoryProgram`
+  and no `FPMemoryProgram` can contain such accesses: `coherent` is a part of their field `supported`.
 * Each frame object has its own store, `16 + k` for the row `k` of the stack table. An address in it is an
   offset from the object. Thus no other pointer reaches it, and the place of the object does not matter.
 * The permission is given for each address space, not for each store: a pointer that is valid in space 1
@@ -261,6 +262,42 @@ def Place.view : Place → Nat
 def Place.store : Place → Nat
   | .space n => if n = 0 ∨ n = 1 ∨ n = 4 then 0 else n
   | .frame k _ => 16 + k
+
+/-- The spaces that name global memory: global, constant, constant with 32 bits, and the three kinds of buffer pointer. -/
+def globalSpace (n : Nat) : Bool := n == 1 || n == 4 || decide (6 ≤ n ∧ n ≤ 9)
+
+/-- Two AMDGPU address spaces whose pointers can name the same byte. This is the table `AMDGPU::addrspacesMayAlias` of
+    LLVM (AMDGPU.h), which AMDGPUAliasAnalysis.cpp uses. Flat (0) aliases with itself, with global memory, with local (3)
+    and with private (5): AMDGPUUsage, "Generic", maps the two apertures of the flat address space to local and private
+    memory. LLVM also has rows that say "no alias" for a space with itself, because nothing writes constant memory and
+    the reserved spaces have no memory. Here a space always aliases with itself. An unknown space aliases with each space. -/
+def spacesMayAlias (a b : Nat) : Bool :=
+  a == b || decide (15 < a) || decide (15 < b) || (globalSpace a && globalSpace b) ||
+  (a == 0 && (globalSpace b || b == 3 || b == 5)) || (b == 0 && (globalSpace a || a == 3 || a == 5))
+
+/-- The stores show a possible alias of two places: if two pointers can name the same byte, their spaces have one store.
+    A frame object is not a space. No pointer in the program reaches it, except through its own place. -/
+def Place.oneStore : Place → Place → Bool
+  | .space a, .space b => !spacesMayAlias a b || (Place.space a).store == (Place.space b).store
+  | _, _ => true
+
+/-- "Different stores" means "no alias" for each two places in the list. -/
+def coherent (l : List Place) : Bool := l.all fun p => l.all p.oneStore
+
+theorem coherent.sublist {l l' : List Place} (sub : ∀ p ∈ l', p ∈ l) (h : coherent l = true) : coherent l' = true := by
+  simp only [coherent, List.all_eq_true] at h ⊢
+  exact fun p hp q hq => h p (sub p hp) q (sub q hq)
+
+/-- The use of `coherent`: two accesses with different stores cannot name the same byte. -/
+theorem coherent.separate {l : List Place} (h : coherent l = true) {a b : Nat} (ha : .space a ∈ l) (hb : .space b ∈ l)
+    (differ : (Place.space a).store ≠ (Place.space b).store) : spacesMayAlias a b = false := by
+  have g := List.all_eq_true.1 (List.all_eq_true.1 h _ ha) _ hb
+  simpa [Place.oneStore, differ] using g
+
+/-- Of the spaces with a meaning here, only flat memory together with local or private memory is not coherent. -/
+theorem coherent_spaces : ([0, 1, 3, 4, 5].all fun a => [0, 1, 3, 4, 5].all fun b =>
+    (Place.space a).oneStore (.space b) == !((a == 0 && (b == 3 || b == 5)) || (b == 0 && (a == 3 || a == 5)))) = true := by
+  decide
 
 def MemoryEffect.level (e : MemoryEffect) : Nat := if e.kind = .load then 1 else 2
 

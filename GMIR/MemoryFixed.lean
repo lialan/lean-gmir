@@ -111,8 +111,8 @@ theorem MemoryProgram.refines_of_fixedExit {C : MemoryContract} {A B : List Memo
     {obs : List (Nat × Nat)}
     {ha : closedTerms ([(⟨A, .ret tag obs⟩ : MemoryBlock)].map MemoryBlock.term) = true}
     {hb : closedTerms ([(⟨B, .ret tag obs⟩ : MemoryBlock)].map MemoryBlock.term) = true}
-    {ka : ([(⟨A, .ret tag obs⟩ : MemoryBlock)].all fun b => b.insts.all MemoryInst.ok) = true}
-    {kb : ([(⟨B, .ret tag obs⟩ : MemoryBlock)].all fun b => b.insts.all MemoryInst.ok) = true}
+    {ka : memoryBlocksOK [(⟨A, .ret tag obs⟩ : MemoryBlock)] = true}
+    {kb : memoryBlocksOK [(⟨B, .ret tag obs⟩ : MemoryBlock)] = true}
     (fa : A.all MemoryInst.fixed = true) (fb : B.all MemoryInst.fixed = true)
     (eq : ∀ s m, fixedExit (.ret tag obs) A s m = fixedExit (.ret tag obs) B s m) :
     (⟨[⟨A, .ret tag obs⟩], ha, ka⟩ : MemoryProgram).Refines C ⟨[⟨B, .ret tag obs⟩], hb, kb⟩ := by
@@ -150,8 +150,8 @@ theorem MemoryProgram.refines_of_fixedExit {C : MemoryContract} {A B : List Memo
 theorem MemoryProgram.refines_of_finalMemory {C : MemoryContract} {A B : List MemoryInst} {tag : String}
     {ha : closedTerms ([(⟨A, .ret tag []⟩ : MemoryBlock)].map MemoryBlock.term) = true}
     {hb : closedTerms ([(⟨B, .ret tag []⟩ : MemoryBlock)].map MemoryBlock.term) = true}
-    {ka : ([(⟨A, .ret tag []⟩ : MemoryBlock)].all fun b => b.insts.all MemoryInst.ok) = true}
-    {kb : ([(⟨B, .ret tag []⟩ : MemoryBlock)].all fun b => b.insts.all MemoryInst.ok) = true}
+    {ka : memoryBlocksOK [(⟨A, .ret tag []⟩ : MemoryBlock)] = true}
+    {kb : memoryBlocksOK [(⟨B, .ret tag []⟩ : MemoryBlock)] = true}
     (fa : A.all MemoryInst.fixed = true) (fb : B.all MemoryInst.fixed = true)
     (eq : ∀ s m, finalMemory A s m = finalMemory B s m) :
     (⟨[⟨A, .ret tag []⟩], ha, ka⟩ : MemoryProgram).Refines C ⟨[⟨B, .ret tag []⟩], hb, kb⟩ := by

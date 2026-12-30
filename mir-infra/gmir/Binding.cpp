@@ -2912,6 +2912,22 @@ static V bindPrograms(const Pair &P, const O &Analysis, O &Location,
     return gap("unsupported AArch64 store context");
   s.FinalStore = gpu ? TerminalStores : s.memory;
   // Keep interleaved stores and trapping arithmetic in execution order.
+  // A flat address can name a byte of local or private memory. The memory
+  // model has separate bytes for these spaces, and it rejects a program with
+  // both (coherent in GMIR/MemoryEffect.lean). Give the reason before the
+  // proof. Accesses on different sides count also.
+  if (gpu) {
+    std::set<unsigned> Spaces;
+    for (const auto *G : {&old, &now})
+      for (unsigned I = 0; I < G->nodes.size(); ++I)
+        for (const auto &Mem : array(G->mi(I), "memory"))
+          Spaces.insert(num(obj(Mem), "addressSpace"));
+    for (unsigned AS : {3u, 5u})
+      if (Spaces.count(0) && Spaces.count(AS))
+        return gap(("address spaces 0 and " + Twine(AS) +
+                    " can name the same memory")
+                       .str());
+  }
   // The single-store proof may only move a total computation into its prefix.
   auto MultipleStores = [](const Graph &G) {
     return llvm::count_if(G.nodes,

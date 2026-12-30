@@ -132,15 +132,15 @@ def cases : List (String × List (Nat × Nat) × List FPMemoryInst × List FPMem
 /-- No frame object. Each byte of each address space is observed. -/
 def contract : MemoryContract := ⟨[]⟩
 
-abbrev function (obs : List (Nat × Nat)) (A : List FPMemoryInst) (ok : A.all FPMemoryInst.ok = true := by decide +kernel) :
+abbrev function (obs : List (Nat × Nat)) (A : List FPMemoryInst) (ok : memoryBlockOK A = true := by decide +kernel) :
     FPMemoryProgram := oneMemoryBlock "fixture-end" obs A ok
 
 def entry (regs : List (Nat × Nat × Nat)) (rows : List (Nat × Nat × Nat × Nat)) (cells : List (Nat × Nat × Nat)) :
     Regs × MemoryState := (entryRegs regs, entryMemory contract rows cells)
 
 /-- The probe `p` has the bits `a` in each source execution, and other bits `b` in one target execution. -/
-theorem refuted {obs : List (Nat × Nat)} {A B : List FPMemoryInst} {ka : A.all FPMemoryInst.ok = true}
-    {kb : B.all FPMemoryInst.ok = true} (regs : List (Nat × Nat × Nat)) (rows : List (Nat × Nat × Nat × Nat))
+theorem refuted {obs : List (Nat × Nat)} {A B : List FPMemoryInst} {ka : memoryBlockOK A = true}
+    {kb : memoryBlockOK B = true} (regs : List (Nat × Nat × Nat)) (rows : List (Nat × Nat × Nat × Nat))
     (cells : List (Nat × Nat × Nat)) (p : Probe) (a b : BitVec p.width) (seen : p.seen contract obs = true) (ne : a ≠ b)
     (new : ∀ env, (fpMemoryRun env B [] ⟨(entry regs rows cells).1, (entry regs rows cells).2⟩).map p.look = some (.val b))
     (old : ∀ env ns, (fpMemoryRun env A ns ⟨(entry regs rows cells).1, (entry regs rows cells).2⟩).map p.look = some (.val a)) :
@@ -153,8 +153,8 @@ theorem refuted {obs : List (Nat × Nat)} {A B : List FPMemoryInst} {ka : A.all 
     exact not_refines_val e (Option.some.inj f) ne
 
 /-- The target has undefined behavior, and no source execution has. -/
-theorem refuted_undefined {obs : List (Nat × Nat)} {A B : List FPMemoryInst} {ka : A.all FPMemoryInst.ok = true}
-    {kb : B.all FPMemoryInst.ok = true} (regs : List (Nat × Nat × Nat)) (rows : List (Nat × Nat × Nat × Nat))
+theorem refuted_undefined {obs : List (Nat × Nat)} {A B : List FPMemoryInst} {ka : memoryBlockOK A = true}
+    {kb : memoryBlockOK B = true} (regs : List (Nat × Nat × Nat)) (rows : List (Nat × Nat × Nat × Nat))
     (cells : List (Nat × Nat × Nat))
     (new : ∀ env, (fpMemoryRun env B [] ⟨(entry regs rows cells).1, (entry regs rows cells).2⟩).isSome = false)
     (old : ∀ env ns, (fpMemoryRun env A ns ⟨(entry regs rows cells).1, (entry regs rows cells).2⟩).isSome = true) :
@@ -513,7 +513,7 @@ theorem joint_zero_memory : (function out32 negBoth).Refuted contract (function 
 
 open Lean in
 def shown (obs : List (Nat × Nat)) (A : List FPMemoryInst) : Json :=
-  if h : A.all FPMemoryInst.ok = true then (function obs A h).json else Json.null
+  if h : memoryBlockOK A = true then (function obs A h).json else Json.null
 
 open Lean in
 #eval IO.println (Json.mkObj (cases.map fun (n, o, a, b) => (n, toJson [shown o a, shown o b]))).compress

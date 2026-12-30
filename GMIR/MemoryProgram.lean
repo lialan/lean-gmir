@@ -54,16 +54,65 @@ def MemoryInst.ok : MemoryInst → Bool
   | .pure _ => true
   | .access e => e.supported
 
-/-- A valid program. The entry block and each jump target exist, and each effect has a meaning. -/
+def MemoryInst.place? : MemoryInst → Option Place
+  | .pure _ => none
+  | .access e => some e.place
+
+/-- The places of all accesses of a program. -/
+def accessPlaces (l : List MemoryBlock) : List Place := l.flatMap fun b => b.insts.filterMap MemoryInst.place?
+
+/-- Each effect has a meaning, and different stores mean different bytes. -/
+def memoryBlocksOK (l : List MemoryBlock) : Bool :=
+  (l.all fun b => b.insts.all MemoryInst.ok) && coherent (accessPlaces l)
+
+/-- A valid program. The entry block and each jump target exist, and each effect has a meaning. If two accesses of
+    the program can name the same byte, they have the same store. So a proof can use "another store" as "no alias".
+
+    The condition is about one program and not about the pair in a claim. This is sufficient: a program that is
+    coherent has the results of the real memory in which its spaces alias. If the old program has only accesses to
+    space 5 and the new program only to space 0, each of them must keep the bytes that the other one accesses. -/
 structure MemoryProgram where
   blocks : List MemoryBlock
   closed : closedTerms (blocks.map MemoryBlock.term) = true
-  supported : (blocks.all fun b => b.insts.all MemoryInst.ok) = true
+  supported : memoryBlocksOK blocks = true
 
 /-- Each access of a program is an effect that `sequential` covers. So no unknown effect is in a program as a pure step. -/
 theorem MemoryProgram.covered (p : MemoryProgram) {b : MemoryBlock} {e : MemoryEffect} (hb : b ∈ p.blocks)
     (he : .access e ∈ b.insts) : sequential.covers e :=
-  List.all_eq_true.1 (List.all_eq_true.1 p.supported b hb) _ he
+  List.all_eq_true.1 (List.all_eq_true.1 (Bool.and_eq_true_iff.1 p.supported).1 b hb) _ he
+
+/-- Two accesses of a program that can name the same byte have the same store. -/
+theorem MemoryProgram.separate (p : MemoryProgram) {b c : MemoryBlock} {e f : MemoryEffect} {m n : Nat}
+    (hb : b ∈ p.blocks) (he : .access e ∈ b.insts) (hc : c ∈ p.blocks) (hf : .access f ∈ c.insts)
+    (pe : e.place = .space m) (pf : f.place = .space n) (alias : spacesMayAlias m n = true) :
+    e.place.store = f.place.store := by
+  have mem : ∀ {b : MemoryBlock} {e : MemoryEffect}, b ∈ p.blocks → .access e ∈ b.insts → e.place ∈ accessPlaces p.blocks :=
+    fun hb he => List.mem_flatMap.2 ⟨_, hb, List.mem_filterMap.2 ⟨_, he, rfl⟩⟩
+  apply Classical.byContradiction
+  intro differ
+  have g := coherent.separate (Bool.and_eq_true_iff.1 p.supported).2 (pe ▸ mem hb he) (pf ▸ mem hc hf) (pe ▸ pf ▸ differ)
+  rw [alias] at g
+  contradiction
+
+/-- A change of the instructions that adds no place keeps a program valid. -/
+theorem supported_map {l l' : List MemoryBlock}
+    (h : memoryBlocksOK l = true)
+    (ok : ∀ b' ∈ l', ∀ i ∈ b'.insts, i.ok = false ∨ i.place? ≠ none → ∃ b ∈ l, i ∈ b.insts) :
+    memoryBlocksOK l' = true := by
+  rw [memoryBlocksOK, Bool.and_eq_true] at h ⊢
+  constructor
+  · simp only [List.all_eq_true] at h ⊢
+    intro b' hb i hi
+    cases e : i.ok with
+    | true => rfl
+    | false =>
+      obtain ⟨b, hb, hi⟩ := ok b' hb i hi (.inl e)
+      exact absurd (h.1 b hb i hi) (by simp [e])
+  · refine coherent.sublist (fun p hp => ?_) h.2
+    obtain ⟨b', hb, hp⟩ := List.mem_flatMap.1 hp
+    obtain ⟨i, hi, hp⟩ := List.mem_filterMap.1 hp
+    obtain ⟨b, hb, hi⟩ := ok b' hb i hi (.inr (by simp [hp]))
+    exact List.mem_flatMap.2 ⟨b, hb, List.mem_filterMap.2 ⟨i, hi, hp⟩⟩
 
 structure MemoryConfig where
   pc : Nat

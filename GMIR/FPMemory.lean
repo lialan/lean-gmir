@@ -45,10 +45,19 @@ structure FPMemoryBlock where
 
 def FPMemoryBlock.at (env : FPEnv) (b : FPMemoryBlock) : MemoryBlock := ⟨compileMemory env b.insts, b.term⟩
 
+def FPMemoryInst.place? : FPMemoryInst → Option Place
+  | .fp _ => none
+  | .access e => some e.place
+
+/-- The conditions of `memoryBlocksOK`. -/
+def fpMemoryBlocksOK (l : List FPMemoryBlock) : Bool :=
+  (l.all fun b => b.insts.all FPMemoryInst.ok) && coherent (l.flatMap fun b => b.insts.filterMap FPMemoryInst.place?)
+
+/-- The conditions of `MemoryProgram`. In particular "another store" means "no alias" for two accesses. -/
 structure FPMemoryProgram where
   blocks : List FPMemoryBlock
   closed : closedTerms (blocks.map FPMemoryBlock.term) = true
-  supported : (blocks.all fun b => b.insts.all FPMemoryInst.ok) = true
+  supported : fpMemoryBlocksOK blocks = true
 
 theorem compileMemory_ok {env : FPEnv} {A : List FPMemoryInst} (h : A.all FPMemoryInst.ok = true) :
     (compileMemory env A).all MemoryInst.ok = true := by
@@ -65,10 +74,20 @@ def FPMemoryProgram.at (p : FPMemoryProgram) (env : FPEnv) : MemoryProgram where
     rw [List.map_map]
     exact h
   supported := by
-    have h := p.supported
-    simp only [List.all_eq_true, List.mem_map] at h ⊢
-    rintro _ ⟨b, mem, rfl⟩
-    exact List.all_eq_true.1 (compileMemory_ok (List.all_eq_true.2 (h b mem)))
+    obtain ⟨h, c⟩ := Bool.and_eq_true_iff.1 p.supported
+    refine Bool.and_eq_true_iff.2 ⟨?_, coherent.sublist (fun q hq => ?_) c⟩
+    · simp only [List.all_eq_true, List.mem_map] at h ⊢
+      rintro _ ⟨b, mem, rfl⟩
+      exact List.all_eq_true.1 (compileMemory_ok (List.all_eq_true.2 (h b mem)))
+    · obtain ⟨_, mb, hq⟩ := List.mem_flatMap.1 hq
+      obtain ⟨b, hb, rfl⟩ := List.mem_map.1 mb
+      obtain ⟨_, mi, hq⟩ := List.mem_filterMap.1 hq
+      obtain ⟨i, hi, rfl⟩ := List.mem_map.1 mi
+      refine List.mem_flatMap.2 ⟨b, hb, List.mem_filterMap.2 ⟨i, hi, ?_⟩⟩
+      cases i <;> exact hq
+
+/-- The conditions of a program for one block. -/
+def memoryBlockOK (A : List FPMemoryInst) : Bool := A.all FPMemoryInst.ok && coherent (A.filterMap FPMemoryInst.place?)
 
 /-- The claim about two functions. It holds for each environment. -/
 def FPMemoryProgram.Refines (C : MemoryContract) (old new : FPMemoryProgram) : Prop :=
@@ -190,8 +209,8 @@ theorem FPMemorySim.accesses {D D' : Rel} {J J' : MemRel} {A B : List MemoryEffe
 theorem FPMemoryProgram.refines_of_run {C : MemoryContract} {A B : List FPMemoryInst} {ja jb : Jump}
     {ha : closedTerms ([(⟨A, ja⟩ : FPMemoryBlock)].map FPMemoryBlock.term) = true}
     {hb : closedTerms ([(⟨B, jb⟩ : FPMemoryBlock)].map FPMemoryBlock.term) = true}
-    {ka : ([(⟨A, ja⟩ : FPMemoryBlock)].all fun b => b.insts.all FPMemoryInst.ok) = true}
-    {kb : ([(⟨B, jb⟩ : FPMemoryBlock)].all fun b => b.insts.all FPMemoryInst.ok) = true}
+    {ka : fpMemoryBlocksOK [(⟨A, ja⟩ : FPMemoryBlock)] = true}
+    {kb : fpMemoryBlocksOK [(⟨B, jb⟩ : FPMemoryBlock)] = true}
     (H : ∀ env (z : World), C.Entry z.mem → ∀ ns, ∃ ms,
       match ja.close (fpMemoryRun env A ms z), jb.close (fpMemoryRun env B ns z) with
       | .undef, _ => True
@@ -240,8 +259,8 @@ theorem FPMemoryProgram.refines_of_run {C : MemoryContract} {A B : List FPMemory
 theorem FPMemoryProgram.refuted_of_run {C : MemoryContract} {A B : List FPMemoryInst} {ja jb : Jump}
     {ha : closedTerms ([(⟨A, ja⟩ : FPMemoryBlock)].map FPMemoryBlock.term) = true}
     {hb : closedTerms ([(⟨B, jb⟩ : FPMemoryBlock)].map FPMemoryBlock.term) = true}
-    {ka : ([(⟨A, ja⟩ : FPMemoryBlock)].all fun b => b.insts.all FPMemoryInst.ok) = true}
-    {kb : ([(⟨B, jb⟩ : FPMemoryBlock)].all fun b => b.insts.all FPMemoryInst.ok) = true}
+    {ka : fpMemoryBlocksOK [(⟨A, ja⟩ : FPMemoryBlock)] = true}
+    {kb : fpMemoryBlocksOK [(⟨B, jb⟩ : FPMemoryBlock)] = true}
     (z : Regs × MemoryState) (entry : C.Entry z.2) (ms : List Nat)
     (H : ∀ env ns, ∃ o, ja.close (fpMemoryRun env A ns ⟨z.1, z.2⟩) = .done o ∧
       match jb.close (fpMemoryRun env B ms ⟨z.1, z.2⟩) with
@@ -296,12 +315,12 @@ theorem FPMemoryProgram.refuted_of_run {C : MemoryContract} {A B : List FPMemory
 
 /-! ## One block with a return -/
 
-def oneMemoryBlock (tag : String) (obs : List (Nat × Nat)) (A : List FPMemoryInst) (ok : A.all FPMemoryInst.ok = true) :
-    FPMemoryProgram := ⟨[⟨A, .ret tag obs⟩], rfl, by rw [List.all_cons, ok]; rfl⟩
+def oneMemoryBlock (tag : String) (obs : List (Nat × Nat)) (A : List FPMemoryInst) (ok : memoryBlockOK A = true) :
+    FPMemoryProgram := ⟨[⟨A, .ret tag obs⟩], rfl, by simpa [memoryBlockOK, fpMemoryBlocksOK] using ok⟩
 
 /-- Both functions start from one state `z`. The old one can have undefined behavior there. -/
 theorem memory_refines_of_entry {tag : String} {obs : List (Nat × Nat)} {A B : List FPMemoryInst} {C : MemoryContract}
-    {ka : A.all FPMemoryInst.ok = true} {kb : B.all FPMemoryInst.ok = true}
+    {ka : memoryBlockOK A = true} {kb : memoryBlockOK B = true}
     (H : ∀ env (z : World) (ns : List Nat), ∃ ms, fpMemoryRun env A ms z = none ∨ ∃ x y, fpMemoryRun env A ms z = some x ∧
       fpMemoryRun env B ns z = some y ∧ (∀ o ∈ obs, GMIR.Refines (x.regs o.1 o.2) (y.regs o.1 o.2)) ∧
       ∀ st i, GMIR.Refines (x.mem.bytes st i) (y.mem.bytes st i)) :
@@ -343,7 +362,7 @@ theorem Probe.refines {C : MemoryContract} {obs : List (Nat × Nat)} {tag : Stri
 
 /-- One target execution with a defined result, or with undefined behavior. No source execution allows it. -/
 theorem memory_refuted_of_entry {tag : String} {obs : List (Nat × Nat)} {A B : List FPMemoryInst} {C : MemoryContract}
-    {ka : A.all FPMemoryInst.ok = true} {kb : B.all FPMemoryInst.ok = true}
+    {ka : memoryBlockOK A = true} {kb : memoryBlockOK B = true}
     (z : Regs × MemoryState) (entry : C.Entry z.2) (ms : List Nat)
     (H : ∀ env ns, ∃ x, fpMemoryRun env A ns ⟨z.1, z.2⟩ = some x ∧ ∀ y, fpMemoryRun env B ms ⟨z.1, z.2⟩ = some y →
       ∃ p : Probe, p.seen C obs = true ∧ ¬ GMIR.Refines (p.look x) (p.look y)) :

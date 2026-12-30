@@ -37,10 +37,9 @@ def MemoryProgram.without (K : Nat) (p : MemoryProgram) : MemoryProgram where
     rw [e]
     exact p.closed
   supported := by
-    have h := p.supported
-    simp only [List.all_eq_true, List.mem_map] at h ⊢
-    rintro _ ⟨b, m, rfl⟩ i hi
-    exact h b m i (List.mem_filter.1 hi).1
+    refine supported_map p.supported fun _ hb i hi _ => ?_
+    obtain ⟨b, m, rfl⟩ := List.mem_map.1 hb
+    exact ⟨b, m, (List.mem_filter.1 hi).1⟩
 
 /-- Both programs execute the instruction, and it reads no register of `K`. -/
 def MemoryInst.shared (K : Nat) : MemoryInst → Bool

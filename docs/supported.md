@@ -359,6 +359,11 @@ These limits also apply:
   address spaces 0, 1, 3, 4 (loads only) and 5, and for the AArch64 address space
   0. If a function has a load or a store, a pointer in a different address space
   gives `UNSUPPORTED`.
+- **Flat memory with local or private memory.** A flat pointer (address space 0) can
+  name the same byte as a local (3) or private (5) pointer. The model has no
+  statement about such an alias. If the two functions together access address space
+  0 and address space 3 or 5, the result is `UNSUPPORTED` and the reason names the
+  two address spaces.
 - **Memory.** Only some shapes with a small number of loads and stores. Atomic
   accesses and unknown memory effects have no model. A fence has only the
   [preservation tier](#operations-without-a-bit-exact-meaning), and not

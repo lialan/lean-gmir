@@ -5,6 +5,7 @@ import subprocess
 import sys
 
 gm = ".lake/build/bin/gmir"
+PAIR = "$vgpr2_vgpr3"
 
 
 def add(name, base, ty, w, value):
@@ -95,6 +96,28 @@ def other_space(line):
     return lambda ty, w: [line, *add("r", "z", "p5", 32, 4)]
 
 
+def reloads(first, last):
+    """Two loads with a store between them. The new side uses the first load, which is wrong if the store can change its bytes."""
+    def make(again):
+        def body(ty, w):
+            at = lambda space: f", addrspace {space}" if space else ""
+            lines = [f"%x:_(p{first}) = COPY $vgpr0", "%v:_(s32) = COPY $vgpr1", f"%y:_(p{last}) = COPY {PAIR if last < 3 else '$vgpr2'}",
+                     f"%a:_(s32) = G_LOAD %x(p{first}) :: (load (s32){at(first)})",
+                     f"G_STORE %v(s32), %y(p{last}) :: (store (s32){at(last)})"]
+            if again:
+                lines.append(f"%b:_(s32) = G_LOAD %x(p{first}) :: (load (s32){at(first)})")
+            return [*lines, f"$vgpr0 = COPY %{'b' if again else 'a'}(s32)", "SI_RETURN implicit $vgpr0"]
+        return body
+    return first, 32, make(True), make(False)
+
+
+# No global pointer can name private memory. So the store keeps the loaded bytes.
+RELOADS = {"reload_p5_store_p1": reloads(5, 1), "reload_p3_store_p5": reloads(3, 5)}
+RELOADS_WRONG = {"reload_p5_store_p5": reloads(5, 5)}
+# A flat pointer can name private and local memory.
+MIXED = {"reload_p5_store_p0": reloads(5, 0), "reload_p3_store_p0": reloads(3, 0)}
+
+
 def load(ty, w):
     return [*add("a", "x", ty, w, 4), "%r:_(s32) = G_LOAD %a(p2) :: (load (s32), addrspace 2)"]
 
@@ -112,8 +135,8 @@ def function(name, space, w, body, gpu):
     ty = f"p{space}"
     out = "s32" if name.startswith("load") else "p5" if name.startswith("cast") else ty
     n = w // 32
-    if name.startswith("store"):
-        lines = ["liveins: $vgpr0", *body(ty, w)]
+    if name.startswith(("store", "reload")):
+        lines = ["liveins: $vgpr0" + (", $vgpr1, " + PAIR) * name.startswith("reload"), *body(ty, w)]
         return f"---\nname: {name}\nbody: |\n  bb.0:\n" + "".join(f"    {line}\n" for line in lines) + "...\n"
     if gpu:
         reg = lambda k: "$" + "_".join(f"vgpr{i}" for i in range(k * n, (k + 1) * n))
@@ -127,13 +150,13 @@ def function(name, space, w, body, gpu):
     return f"---\nname: {name}\nbody: |\n  bb.0:\n" + "".join(f"    {line}\n" for line in lines) + "...\n"
 
 
-def diff(cases, out, code, gpu=True):
+def diff(cases, out, code, gpu='"target-cpu"="gfx1100"'):
     paths = []
     triple = "amdgcn-amd-amdhsa" if gpu else "aarch64"
     for side in (0, 1):
         text = f'--- |\n  target triple = "{triple}"\n'
-        text += "".join(f"  define void @{n}(){' #0' * gpu} {{ ret void }}\n" for n in cases)
-        text += '  attributes #0 = { "target-cpu"="gfx1100" }\n' * gpu + "...\n"
+        text += "".join(f"  define void @{n}(){' #0' if gpu else ''} {{ ret void }}\n" for n in cases)
+        text += (f"  attributes #0 = {{ {gpu} }}\n" if gpu else "") + "...\n"
         text += "".join(function(name, space, w, bodies[side], gpu) for name, (space, w, *bodies) in cases.items())
         paths.append(Path(f"{out}-{side}.mir"))
         paths[-1].write_text(text)
@@ -158,11 +181,18 @@ def check_wrong(rows):
     assert old == (new + 4) % 2 ** 32, rows["offset_p3"]["witness"]
 
 
-names = [Path(f"spaces-{part}") for part in ("gpu", "wrong", "arm")]
+names = [Path(f"spaces-{part}") for part in ("gpu", "wrong", "arm", "reload", "reload-wrong")]
+WAVE32 = '"target-cpu"="gfx1250" "target-features"="+wavefrontsize32"'
 if sys.argv[1] == "prove":
     check_right(diff(GPU, names[0], 0))
     check_wrong(diff(GPU_WRONG, names[1], 4))
-    check_right(diff(ARM, names[2], 0, gpu=False))
+    check_right(diff(ARM, names[2], 0, gpu=None))
+    check_right(diff(RELOADS, names[3], 0, WAVE32))
+    for name, row in diff(RELOADS_WRONG, names[4], 4, WAVE32).items():
+        assert (row["status"], row["scope"], row["theorem"]) == ("REFUTED", "Function", "programVerified"), (name, row)
+    for name, row in diff(MIXED, Path("spaces-mixed"), 3, WAVE32).items():
+        space = MIXED[name][0]
+        assert (row["status"], row["reason"]) == ("UNSUPPORTED", f"address spaces 0 and {space} can name the same memory"), (name, row)
     changed = lambda body: lambda ty, w: [*body(ty, w), "%n:_(s32) = G_CONSTANT i32 0"]
     cases = {name: (space, w, body, changed(body)) for name, (space, w, body, _) in OPEN.items()}
     # The new side stores to the same number in a different memory.

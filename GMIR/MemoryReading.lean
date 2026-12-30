@@ -44,15 +44,13 @@ theorem MemoryProgram.read_closed (p : MemoryProgram) (e : Bool) (r : Reading) :
   exact p.closed
 
 theorem MemoryProgram.read_supported (p : MemoryProgram) (e : Bool) (r : Reading) :
-    ((p.blocks.map (MemoryBlock.read e r)).all fun b => b.insts.all MemoryInst.ok) = true := by
-  have ok := p.supported
-  simp only [List.all_eq_true, List.mem_map] at ok ⊢
-  rintro _ ⟨b, hb, rfl⟩ i hi
-  obtain ⟨j, hj, rfl⟩ := List.mem_map.1 hi
-  have g := ok b hb j hj
+    memoryBlocksOK (p.blocks.map (MemoryBlock.read e r)) = true := by
+  refine supported_map p.supported fun _ mb _ mi bad => ?_
+  obtain ⟨b, hb, rfl⟩ := List.mem_map.1 mb
+  obtain ⟨j, hj, rfl⟩ := List.mem_map.1 mi
   cases j with
-  | pure => rfl
-  | access => exact g
+  | pure => simp [MemoryInst.read, MemoryInst.ok, MemoryInst.place?] at bad
+  | access => exact ⟨b, hb, hj⟩
 
 def MemoryProgram.read (p : MemoryProgram) (e : Bool) (r : Reading) : MemoryProgram :=
   ⟨p.blocks.map (MemoryBlock.read e r), p.read_closed e r, p.read_supported e r⟩
