@@ -3585,11 +3585,21 @@ static V bindPrograms(const Pair &P, const O &Analysis, O &Location,
   });
   // The program decoder accepts larger vector DAGs. Each observation
   // still needs a bounded poison split and a link to the complete program.
+  // Equal lanes share one value proof. The bounds of that proof apply to the
+  // rule of a lane. The kernel still executes each lane of both programs.
+  std::optional<O> Lanes;
+  if (s.Vector && !s.Division && !s.Wave && !s.Group && !s.Workitem &&
+      !s.ThreadPointer && s.NumberChoices.empty() &&
+      array(obj(dag), "nodes").size() <= LaneNodeLimit)
+    Lanes = laneRule(obj(dag));
+  const O &Local = Lanes ? object(*Lanes, "dag") : obj(dag);
   bool VectorProgram =
-      s.Vector && !s.Division && array(obj(dag), "nodes").size() <= 256;
-  bool Packed = VectorProgram && hasPackedOutputs(obj(dag));
-  if (inputs.size() > (Sum || Same || VectorProgram ? 32 : 16) ||
-      roots.size() > 64)
+      s.Vector && !s.Division && array(Local, "nodes").size() <= 256;
+  bool Packed = VectorProgram && (Lanes || hasPackedOutputs(obj(dag)));
+  if (inputs.size() > (Lanes                         ? LaneInputLimit
+                       : Sum || Same || VectorProgram ? 32
+                                                      : 16) ||
+      roots.size() > (Lanes ? 128 : 64))
     return budget("rule interface limit");
   if (!Sum && !Same && referencedInputs(obj(dag)).size() > 4 &&
       !(VectorProgram && isConstantSelection(array(obj(dag), "nodes")))) {

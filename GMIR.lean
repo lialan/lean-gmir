@@ -173,6 +173,8 @@ import GMIR.FieldFolds
 import GMIR.ChoiceRangeFacts
 import GMIR.Interval
 import GMIR.InRange
+import GMIR.KernelRfl
+import GMIR.LaneLift
 import GMIR.FPReading
 import GMIR.MemoryReading
 import GMIR.Separate.Command

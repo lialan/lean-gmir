@@ -336,6 +336,16 @@ These limits also apply:
   `no observable output`.
 - **Frame.** No stack objects, no calls, no tail calls, no variable arguments. One
   exception is a local value proof, which does not give a verdict for the function.
+- **Fixed vectors.** 2 to 64 lanes for each register, at most 256 lanes in all
+  live-in registers and at most 128 result lanes. The tool finds lanes that do
+  the same calculation, proves that calculation one time, and Lean applies the
+  proof to each of these lanes. Each lane keeps its own poison. A result lane
+  can depend on at most 8 live-in lanes. If no two lanes do the same
+  calculation, the limits are 32 live-in lanes, 64 result lanes and 4 live-in
+  lanes for each result lane. A division has at most 16 live-in lanes. If
+  the function contains `G_IMPLICIT_DEF` or `G_FREEZE`, or stores a vector, the
+  limit is usually 16 live-in lanes. A `G_BITCAST` that changes the width of the
+  lanes needs a little-endian data layout.
 - **Memory.** Only some shapes with a small number of loads and stores. Atomic
   accesses and unknown memory effects have no model. A fence has only the
   [preservation tier](#operations-without-a-bit-exact-meaning), and not

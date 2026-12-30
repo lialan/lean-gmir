@@ -72,6 +72,11 @@ const ValueOpcode *valueOpcode(StringRef Code);
 StringRef reductionOp(StringRef Op);
 std::optional<O> bindRegisterBytes(const O &Old, const O &New, bool Reverse,
                                    bool Standalone = false);
+// Bounds for a function with fixed vectors whose lanes share a value proof.
+// Each argument lane is an input and each operation on a lane is a node.
+inline constexpr unsigned LaneInputLimit = 256, LaneNodeLimit = 4096;
+std::optional<O> laneRule(const O &Dag);
+void emitLanes(raw_ostream &S, const O &Rule, const O &Whole, bool Refute);
 std::string transferTerm(const O &Dag);
 void emitRegisterBytes(raw_ostream &OS, const O &Dag);
 std::optional<O> bindInterleave(const O &Old, const O &New, bool Standalone);

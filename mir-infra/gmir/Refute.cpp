@@ -23,7 +23,7 @@ void refuteTuple(raw_ostream &s, const O &p, const O *Wave) {
     auto program = old ? "beforeP" : "afterP";
     s << "]⟩\ntheorem " << name << "Returns (z : Regs) : " << program
       << ".machine.Returns (Program.init z) (" << name << "Obs z) :=\n"
-      << "  Machine.Returns.of_step (M := " << program << ".machine) rfl\n";
+      << "  Machine.Returns.of_step (M := " << program << ".machine) (by kernel_rfl)\n";
   }
   emitBadReturn(s, Wave, "lhsReturns");
   s << R"(  cases Machine.Returns.unique hx (rhsReturns zbad)

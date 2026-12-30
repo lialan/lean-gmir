@@ -587,7 +587,8 @@ void emitValid(raw_ostream &S, const O &Dag, unsigned CoinCount,
   }
   // Unchanged outputs can contain a select with poison alternatives.
   // Close them before reducing Refines to cases on individual bits.
-  if (array(Dag, "outputs").size() > 1)
+  const auto &Outputs = array(Dag, "outputs");
+  if (Outputs.size() > 1 || arr(Outputs[0])[0] == arr(Outputs[0])[1])
     S << "  all_goals try exact Refines.refl _\n";
   if (llvm::any_of(array(Dag, "nodes"),
                    [](const V &Node) { return arr(Node)[0] == "G_SADDO"; }))
@@ -942,7 +943,14 @@ std::string leanSource(const O &Binding, bool Refute, const A *Witness) {
   require(!Refute || !Plan, "local witnesses do not refute whole programs");
   if (Plan && Plan->getArray("segments"))
     return sequenceSource(Binding);
-  auto &Dag = object(Plan ? *Plan : Binding, "dag");
+  auto &Whole = object(Plan ? *Plan : Binding, "dag");
+  // A fixed vector needs one value proof for all equal lanes.
+  auto Profile = Binding.getString("profile").value_or("");
+  std::optional<O> Lanes;
+  if (Profile.ends_with("-fixed-vector/v1") && !Plan &&
+      !Binding.get("reverseDag") && !Binding.get("sourceNumberChoices"))
+    Lanes = laneRule(Whole);
+  auto &Dag = Lanes ? object(*Lanes, "dag") : Whole;
   std::string source;
   raw_string_ostream s(source);
   bool GFX1100 =
@@ -958,6 +966,8 @@ set_option maxHeartbeats 2000000
 set_option linter.unusedSimpArgs false
 )";
   bool Closed = Dag.get("fixedDivision") || Dag.get("model");
+  if (Lanes)
+    s << "namespace Lane\n";
   if (!Dag.get("freeze") && !Closed)
     emitRewrite(s, Dag, GFX1100);
   const auto *Layout = Binding.getObject("layout");
@@ -1137,17 +1147,22 @@ def firstFailure (a : Assignment) : Nat :=
     });
     s << "theorem verified : ¬rewrite.Valid :=\n  witness.refute rewrite "
       << (Many || Operands ? "failingSlot" : "0") << " (by decide) (by decide) "
-      << (Scale ? "(by decide +kernel)" : "(by decide)") << R"(
-#eval IO.println ("WITNESS " ++ (GMIR.witnessJson ()"
-      << (Vector ? "laneInputs"
-          : Standalone && (!Witness || !Poison.empty()) ? "witnessInputs"
-                                                        : "nativeWitnessInputs")
-      << R"(, rewrite.observations witness)).compress)
+      << (Scale ? "(by decide +kernel)" : "(by decide)") << "\n";
+    // The rule of all lanes prints its own witness.
+    if (!Lanes)
+      s << R"(#eval IO.println ("WITNESS " ++ (GMIR.witnessJson ()"
+        << (Vector ? "laneInputs"
+            : Standalone && (!Witness || !Poison.empty())
+                ? "witnessInputs"
+                : "nativeWitnessInputs")
+        << R"(, rewrite.observations witness)).compress)
 )";
     if (Binding.getArray("inputs"))
       s << "#eval IO.println (\"OUTPUT \" ++ toString "
         << (Many || Operands ? "failingSlot" : "(0 : Nat)") << ")\n";
   }
+  if (Lanes)
+    emitLanes(s, *Lanes, Whole, Refute);
   if (Factor) {
     s << "end Pointwise\ndef proposition : Prop := rewrite.ScalableValid "
       << Factor << "\ntheorem verified : " << (Refute ? "¬" : "")
@@ -1184,7 +1199,7 @@ theorem programVerified : ¬ returned :=
   }
   auto *Programs = Binding.getArray("programs");
   if (Programs)
-    linkProgram(s, *Programs, array(Dag, "inputs"), Refute, Plan,
+    linkProgram(s, *Programs, array(Whole, "inputs"), Refute, Plan,
                 Binding.getObject("reverseDag"), Binding.getObject("wave"));
   unsigned Numbers = emitNumberChoices(s, Binding, Refute);
   unsigned Expansions = Programs ? emitExpansions(s, Binding, *Programs) : 0;

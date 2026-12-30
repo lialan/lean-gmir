@@ -1265,7 +1265,7 @@ theorem bodySim : InstsSim pre beforeInsts afterInsts post :=
     (guardRule_valid.mp (link ▸ verified)) rfl (by decide +kernel)
 )";
     else
-      s << R"(theorem link : regionRule beforeInsts afterInsts ins [] [] outs = rewrite := rfl
+      s << R"(theorem link : regionRule beforeInsts afterInsts ins [] [] outs = rewrite := by kernel_rfl
 theorem bodySim : InstsSim pre beforeInsts afterInsts post :=
   InstsSim.region (ins:=ins) (ca:=[]) (cb:=[]) (outs:=outs) (link ▸ verified) (by decide +kernel)
 )";

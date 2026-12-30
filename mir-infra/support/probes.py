@@ -16,6 +16,7 @@ import re
 BOTH = ("rewrite", "function")
 FUNCTION, REWRITE = ("function",), ("rewrite",)
 V4, V4H, V4B, V4F, V2D = "<4 x i32>", "<4 x i16>", "<4 x i1>", "<4 x f32>", "<2 x i64>"
+V16B, V16, V8D = "<16 x i8>", "<16 x i32>", "<8 x i64>"
 NX4 = "<vscale x 4 x i32>"
 NAMES = "xyzw"
 FLIP = "flip"
@@ -382,6 +383,25 @@ def build(example):
         add("INSERT_VECTOR_ELT", f"{V4}, constant index", (V4, "i32"), [two, f"%r:_({V4}) = OP %x, %y(i32), %k({index})"], V4, paths=paths)
         add("INSERT_VECTOR_ELT", f"{V4}, register index", (V4, "i32", index), f"%r:_({V4}) = OP %x, %y(i32), %z({index})", V4, paths=paths)
     add("SHUFFLE_VECTOR", V4, (V4, V4), f"%r:_({V4}) = OP %x(<4 x i32>), %y, shufflemask(0, 5, 2, 7)", V4)
+    # More lanes than the rewrite path accepts. The function has one value proof for equal lanes.
+    wide = {"paths": FUNCTION}
+    for ty in (V16B, V16, V8D):
+        simple("ADD SUB AND XOR SMAX UMIN", 2, (ty,), **wide)
+    for ty, bit in ((V16B, "<16 x i1>"), (V16, "<16 x i1>"), (V8D, "<8 x i1>")):
+        add("ICMP", ty, (ty, ty), f"%r:_({bit}) = OP intpred(slt), %x, %y", bit, **wide)
+    simple("SHL LSHR ASHR", 2, (V16,), **wide)
+    add("SELECT", V16B, (V16B, V16B), ["%c:_(<16 x i1>) = G_ICMP intpred(ult), %x, %y", f"%r:_({V16B}) = OP %c, %x, %y"], V16B, **wide)
+    add("SEXT ZEXT", f"{V16B} to {V16}", V16B, f"%r:_({V16}) = OP %x", V16, **wide)
+    add("TRUNC", f"{V16} to {V16B}", V16, f"%r:_({V16B}) = OP %x", V16B, **wide)
+    add("BITCAST", f"{V8D} to {V16}", V8D, f"%r:_({V16}) = OP %x", V16, **wide)
+    add("CONCAT_VECTORS", V16, "<8 x i32>; <8 x i32>", f"%r:_({V16}) = OP %x, %y", V16, **wide)
+    add("UNMERGE_VALUES", f"{V16} to 2 x <8 x i32>", V16, "%r:_(<8 x i32>), %s:_(<8 x i32>) = OP %x",
+        (("r", "<8 x i32>"), ("s", "<8 x i32>")), **wide)
+    order = ", ".join(str(k + 16 * (k % 2)) for k in range(16))
+    add("SHUFFLE_VECTOR", V16, (V16, V16), f"%r:_({V16}) = OP %x({V16}), %y, shufflemask({order})", V16, **wide)
+    last = "%k:_(i32) = G_CONSTANT i32 13"
+    add("EXTRACT_VECTOR_ELT", f"{V16}, constant index", V16, [last, "%r:_(i32) = OP %x, %k(i32)"], "i32", **wide)
+    add("INSERT_VECTOR_ELT", f"{V16}, constant index", (V16, "i32"), [last, f"%r:_({V16}) = OP %x, %y(i32), %k(i32)"], V16, **wide)
     add("VECTOR_COMPRESS", V4, (V4, V4B, V4), f"%r:_({V4}) = OP %x, %y, %z", V4)
     # A scalable value has no register in the function, so one lane of it is the result.
     lane = ["%k:_(i32) = G_CONSTANT i32 0", f"%r:_(i32) = G_EXTRACT_VECTOR_ELT %v({NX4}), %k(i32)"]
