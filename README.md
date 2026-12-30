@@ -339,3 +339,9 @@ execution context, and no claim about concurrent waves.
 
 The optional [five-library proof check](tests/unified/) tests GMIR alongside
 RjArith, RjIsa, Nano LLVM and LLVM TV in a separate Lake workspace.
+
+## License
+
+This project is under the [MIT license](LICENSE). Content that is copied or
+derived from LLVM stays under the Apache License v2.0 with LLVM Exceptions.
+[THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md) lists that content.
