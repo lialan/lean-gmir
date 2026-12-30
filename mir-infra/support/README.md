@@ -49,11 +49,15 @@ LLVM gives some opcodes no bit-exact meaning, for example `G_FSIN` and `G_FENCE`
 `preservation` with the names of these opcodes. The value of the opcode is not known, so its mutant must be `UNKNOWN`. If a
 mutant is `REFUTED`, the counterexample depends on a value that is not known, and the result is an anomaly.
 
+An atomic access has a model with one thread only: a load, an operation and a store. A verdict that depends on this model has
+the field `sequential`.
+
 ## Read the states
 
 | State | Meaning |
 | --- | --- |
 | `supported` | For one type or more, the identity was proved and replay accepted it. If the probe has a mutant, it was refuted and replay accepted that also. |
+| `sequential model` | The same as `supported`, but only for one thread. The opcode is an atomic access. The verdict says nothing about other threads. |
 | `proof only` | The identity was proved, but the driver found no counterexample for the mutant. |
 | `preservation only` | The identity was proved for each possible value of the opcode, and replay accepted it. The proof shows that the change keeps the operation, its operands and its use. It says nothing about the value. |
 | `pattern only` | The driver rejects the opcode in an ordinary rewrite and accepts it in one closed library pattern. |

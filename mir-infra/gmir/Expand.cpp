@@ -1,7 +1,10 @@
 #include "Control.h"
+#include "llvm/ADT/StringExtras.h"
 #include "llvm/CodeGen/MachineInstr.h"
 #include "llvm/CodeGen/MachineMemOperand.h"
 #include "llvm/CodeGen/TargetOpcodes.h"
+#include "llvm/IR/InstrTypes.h"
+#include "llvm/Support/AtomicOrdering.h"
 // Instructions that LLVM defines by other generic instructions. Replace each
 // one with these instructions in the facts, before the binding reads them. So
 // the independent program, the proof and the search for a counterexample use
@@ -43,6 +46,22 @@ static bool isBlock(StringRef Op) {
          Op == "G_MEMSET_INLINE" || Op == "G_BZERO";
 }
 
+static bool isAtomicUpdate(StringRef Op) {
+  return Op.starts_with("G_ATOMICRMW_") || Op.starts_with("G_ATOMIC_CMPXCHG");
+}
+static bool isAtomic(const O &MI) {
+  return isAtomicUpdate(str(MI, "mnemonic")) ||
+         llvm::any_of(array(MI, "memory"),
+                      [](const V &Mem) { return num(obj(Mem), "success"); });
+}
+// The first opcode with an atomic access.
+StringRef atomicUse(const V &Endpoint) {
+  for (const auto &Row : array(object(obj(Endpoint), "facts"), "mi"))
+    if (isAtomic(obj(Row)))
+      return *obj(Row).getString("mnemonic");
+  return {};
+}
+
 namespace {
 struct Expander {
   const O &Facts;
@@ -60,6 +79,12 @@ struct Expander {
   bool KeepInline = false;
   // A write is before the current row. A part of a copy has several bytes.
   bool Wrote = false, WideCopy = false;
+  // For a function with an atomic access: the name of each access in program
+  // order.
+  bool Atomic = false;
+  A Accesses;
+  // The part of a wide result that comes from the memory.
+  std::map<unsigned, unsigned> Narrow;
 
   explicit Expander(const O &Facts) : Facts(Facts) {
     for (const auto &Reg : array(Facts, "vregs")) {
@@ -133,7 +158,8 @@ struct Expander {
     MI["operands"] = std::move(Ops);
     push(std::move(MI));
   }
-  std::optional<std::vector<unsigned>> registers(const O &MI, unsigned Defs) {
+  std::optional<std::vector<unsigned>> registers(const O &MI,
+                                                 unsigned Defs) const {
     std::vector<unsigned> Regs;
     for (auto [I, Arg] : llvm::enumerate(array(MI, "operands"))) {
       const auto &Op = obj(Arg);
@@ -569,14 +595,285 @@ struct Expander {
     return true;
   }
 
+  static unsigned bits(StringRef Type) {
+    auto Shape = integerShape(Type, 128);
+    return Shape.Count == 1 ? Shape.Width : 0;
+  }
+  // A register with the type of `Reg`, or an integer of the other width.
+  unsigned like(unsigned Reg, unsigned Width) {
+    return bits(type(Reg)) == Width ? clone(Reg)
+                                    : value("i" + std::to_string(Width));
+  }
+  // The low bits that an access writes or compares.
+  unsigned low(unsigned Reg, unsigned Width) {
+    if (bits(type(Reg)) == Width)
+      return Reg;
+    if (auto Source = extended(Reg); Source && bits(type(*Source)) == Width)
+      return *Source; // Each extension keeps the low bits.
+    unsigned Part = value("i" + std::to_string(Width));
+    emit(TargetOpcode::G_TRUNC, "G_TRUNC", 0, Part, Reg);
+    return Part;
+  }
+  // The operand of the extension that defines the register.
+  std::optional<unsigned> extended(unsigned Reg) const {
+    const auto &Defs = array(Types.at(Reg), "defs");
+    if (Defs.size() != 1)
+      return std::nullopt;
+    const auto &MI =
+        obj(array(Facts, "mi")[integer(arr(Defs.front()).front())]);
+    auto Name = str(MI, "mnemonic");
+    if ((Name != "G_ANYEXT" && Name != "G_ZEXT" && Name != "G_SEXT") ||
+        num(MI, "flags"))
+      return std::nullopt;
+    auto Regs = registers(MI, 1);
+    return Regs && Regs->size() == 2 ? std::optional<unsigned>((*Regs)[1])
+                                     : std::nullopt;
+  }
+  // The legalizer extends the operand of an atomic access with G_ANYEXT. The
+  // access does not use the high bits, so the extension has no effect.
+  bool isUnusedExtension(const O &MI) const {
+    auto Regs = registers(MI, 1);
+    if (!Regs || Regs->size() != 2)
+      return false;
+    const auto &Uses = array(Types.at(Regs->front()), "usesNoDbg");
+    return !Uses.empty() && llvm::all_of(Uses, [&](const V &Use) {
+      const auto &User = obj(array(Facts, "mi")[integer(arr(Use)[0])]);
+      const auto &Memory = array(User, "memory");
+      return isAtomicUpdate(str(User, "mnemonic")) && Memory.size() == 1 &&
+             bits(obj(Memory[0]).getString("llt").value_or("")) ==
+                 bits(type((*Regs)[1]));
+    });
+  }
+  // Does the instruction read only the low bits of the register?
+  bool readsLow(const O &MI, unsigned Reg, unsigned Width) const {
+    auto Name = str(MI, "mnemonic");
+    const auto &Args = array(MI, "operands");
+    if (Name == "G_SEXT_INREG") {
+      unsigned Bits;
+      return Args.size() == 3 &&
+             !StringRef(str(obj(Args[2]), "imm")).getAsInteger(10, Bits) &&
+             Bits <= Width;
+    }
+    auto Regs = registers(MI, 1);
+    if (!Regs)
+      return false;
+    if (Name == "G_AND" && Regs->size() == 3) {
+      auto Mask = constant((*Regs)[1] == Reg ? (*Regs)[2] : (*Regs)[1]);
+      return Mask && Mask->getActiveBits() <= Width;
+    }
+    return isTrunc(MI) && bits(type(Regs->front())) &&
+           bits(type(Regs->front())) <= Width;
+  }
+  static bool isTrunc(const O &MI) { return str(MI, "mnemonic") == "G_TRUNC"; }
+  static bool isWord(StringRef Text) {
+    return llvm::all_of(Text, [](char C) {
+      return isAlnum(C) || StringRef("_-:.").contains(C);
+    });
+  }
+  // Keep each attribute that both sides must have.
+  bool record(const O &MI, const O &Mem, const Twine &Kind,
+              ArrayRef<unsigned> Compared) {
+    std::string Name;
+    raw_string_ostream OS(Name);
+    OS << Kind << " align " << str(Mem, "align") << " addrspace "
+       << num(Mem, "addressSpace");
+    if (unsigned Success = num(Mem, "success")) {
+      auto Scope = Mem.getString("scope");
+      if (!Scope || !isWord(*Scope))
+        return fail("the synchronization scope is not known");
+      OS << " syncscope(" << *Scope << ") "
+         << toIRString(AtomicOrdering(Success));
+      if (unsigned Failure = num(Mem, "failure"))
+        OS << " " << toIRString(AtomicOrdering(Failure));
+    }
+    if (const auto *Extra = MI.getObject("extra")) {
+      if (const auto *Rest = Extra->getArray("other"))
+        return fail("unsupported attribute " + *Rest->front().getAsString());
+      if (const auto *Tags = Extra->getArray("mmra"))
+        for (const auto &Tag : *Tags) {
+          if (!isWord(*Tag.getAsString()))
+            return fail("unsupported attribute mmra");
+          OS << " mmra " << *Tag.getAsString();
+        }
+    }
+    Accesses.push_back(Name);
+    emit(TargetOpcode::COPY, "memory access", 0, {}, Compared);
+    (*Rows.back().getAsObject())["access"] = true;
+    return true;
+  }
+  // The memory operand without the ordering.
+  std::optional<O> sequential(const O &MI, unsigned Flags) {
+    const auto &Memory = array(MI, "memory");
+    if (Memory.size() != 1) {
+      fail("unsupported memory operand");
+      return std::nullopt;
+    }
+    O Mem = obj(Memory[0]);
+    if (num(Mem, "flags") & MachineMemOperand::MOVolatile) {
+      fail("a volatile atomic access");
+      return std::nullopt;
+    }
+    if (num(Mem, "flags") != Flags || !num(Mem, "success") ||
+        num(MI, "flags")) {
+      fail("unsupported memory operand");
+      return std::nullopt;
+    }
+    if (snapshotVersion(Facts) < 16) {
+      fail("a snapshot without the attributes of the access");
+      return std::nullopt;
+    }
+    Mem["success"] = Mem["failure"] = 0;
+    return Mem;
+  }
+  // Compare the address and the written value of an access. An atomic load or
+  // store is the same access without the ordering.
+  bool plain(O MI) {
+    auto Name = str(MI, "mnemonic");
+    bool Store = Name == "G_STORE";
+    auto Regs = registers(MI, !Store);
+    if (!Regs || Regs->size() != 2 || array(MI, "memory").size() != 1)
+      return fail("unsupported operands");
+    O Mem = obj(array(MI, "memory")[0]);
+    auto Type = Mem.getString("llt").value_or("").str();
+    bool Ordered = num(Mem, "success");
+    if (Ordered) {
+      auto Plain = sequential(MI, Store ? MachineMemOperand::MOStore
+                                        : MachineMemOperand::MOLoad);
+      if (!Plain)
+        return false;
+      if (!bits(Type))
+        return fail("an atomic access to a vector or a pointer value");
+      MI["memory"] = A{std::move(*Plain)};
+    }
+    std::vector<unsigned> Compared{(*Regs)[1]};
+    if (Store)
+      Compared.push_back(bits(Type) ? low((*Regs)[0], bits(Type)) : (*Regs)[0]);
+    push(MI);
+    return record(MI, Mem,
+                  Twine(Ordered ? "atomic " : "") +
+                      (Store ? "store " : "load ") + Type,
+                  Compared);
+  }
+
+  unsigned compare(StringRef Predicate, unsigned Code, unsigned Dst, unsigned X,
+                   unsigned Y) {
+    emit(TargetOpcode::G_ICMP, "G_ICMP", 0, Dst, {});
+    auto &Args = *Rows.back().getAsObject()->getArray("operands");
+    Args.push_back(O{{"kind", unsigned(MachineOperand::MO_Predicate)},
+                     {"operand", 1},
+                     {"targetFlags", 0},
+                     {"predicate", Code},
+                     {"integerPredicate", Predicate.str()}});
+    for (unsigned Reg : {X, Y}) {
+      auto Op = reg(Reg, false);
+      Op["operand"] = Args.size();
+      Args.push_back(std::move(Op));
+    }
+    return Dst;
+  }
+
+  // docs/Atomics.md, "Atomic instructions": "cmpxchg and atomicrmw are
+  // essentially like an atomic load followed by an atomic store (where the
+  // store is conditional for cmpxchg), but no other memory operation can happen
+  // on any thread between the load and store." This is the sequential reading
+  // of one thread. A failed cmpxchg writes the old value again, which is the
+  // same memory. IRTranslator drops `weak`, and the opcode has no place for it.
+  // So the comparison is exact: LangRef, "If the cmpxchg operation is strong".
+  bool atomic(const O &MI) {
+    StringRef Op = *MI.getString("mnemonic");
+    bool Exchange = Op.starts_with("G_ATOMIC_CMPXCHG");
+    unsigned Defs = Op == "G_ATOMIC_CMPXCHG_WITH_SUCCESS" ? 2 : 1;
+    auto Regs = registers(MI, Defs);
+    if (!Regs || Regs->size() != Defs + (Exchange ? 3 : 2))
+      return fail("unsupported operands");
+    auto Mem =
+        sequential(MI, MachineMemOperand::MOLoad | MachineMemOperand::MOStore);
+    if (!Mem)
+      return false;
+    const auto &Original = obj(array(MI, "memory")[0]);
+    unsigned Dst = Regs->front(), Pointer = (*Regs)[Defs];
+    auto Type = Mem->getString("llt").value_or("").str();
+    unsigned Width = bits(Type), Wide = bits(type(Dst));
+    if (!Width || Types.at(Dst).getObject("pointer"))
+      return fail("an atomic access to a vector or a pointer value");
+    if (Width < 8 || !isPowerOf2_32(Width) || Wide < Width)
+      return fail("unsupported access width");
+    std::vector<unsigned> Args;
+    for (unsigned Reg : ArrayRef(*Regs).drop_front(Defs + 1)) {
+      if (Types.at(Reg).getObject("pointer") || bits(type(Reg)) < Width)
+        return fail("unsupported operands");
+      Args.push_back(low(Reg, Width));
+    }
+    unsigned Old = Dst;
+    bool Masked = false;
+    if (Wide != Width) {
+      // GenericOpcode.md gives the high bits of the result no meaning.
+      for (const auto &Use : array(Types.at(Dst), "usesNoDbg")) {
+        const auto &User = obj(array(Facts, "mi")[integer(arr(Use)[0])]);
+        if (!readsLow(User, Dst, Width))
+          return fail("a use of the undefined high bits of the result");
+        Masked |= !isTrunc(User);
+      }
+      Old = like(Args.back(), Width);
+      Narrow.emplace(Dst, Old);
+    }
+    O Load = *Mem, Store = *Mem;
+    Load["flags"] = unsigned(MachineMemOperand::MOLoad);
+    Store["flags"] = unsigned(MachineMemOperand::MOStore);
+    access(false, Old, Pointer, std::move(Load));
+    // No use reads the high bits, so each value of them is correct.
+    if (Masked)
+      emit(TargetOpcode::G_ZEXT, "G_ZEXT", 0, Dst, Old);
+    std::string Kind;
+    std::vector<unsigned> Compared{Pointer};
+    unsigned Next;
+    if (Exchange) {
+      unsigned Success = Defs == 2 ? (*Regs)[1] : value("i1");
+      if (bits(type(Success)) != 1)
+        return fail("unsupported type of the success flag");
+      compare("eq", CmpInst::ICMP_EQ, Success, Old, Args[0]);
+      Next = clone(Args[1]);
+      emit(TargetOpcode::G_SELECT, "G_SELECT", 0, Next,
+           {Success, Args[1], Old});
+      Kind = "cmpxchg " + std::to_string(Width) + " bits";
+      Compared.insert(Compared.end(), Args.begin(), Args.end());
+    } else {
+      return fail("unsupported operation");
+    }
+    access(true, Next, Pointer, std::move(Store));
+    return record(MI, Original, Kind, Compared);
+  }
+
   bool run(bool Unordered) {
     for (const auto &Row : array(Facts, "mi")) {
       const auto &MI = obj(Row);
       auto Name = str(MI, "mnemonic");
       Moved[Current] = Rows.size();
       bool Done = true;
+      const O *Wide = nullptr;
+      unsigned Source = 0;
+      if (Atomic && Name == "G_TRUNC")
+        if (auto Regs = registers(MI, 1);
+            Regs && Regs->size() == 2 && Narrow.count((*Regs)[1])) {
+          Wide = &MI;
+          Source = Narrow.at((*Regs)[1]);
+        }
       if (Name == "G_FMODF")
         Done = modf(MI);
+      else if (Wide) {
+        unsigned Dst = registers(MI, 1)->front();
+        bool Same = bits(type(Dst)) == bits(type(Source));
+        emit(Same ? TargetOpcode::COPY : TargetOpcode::G_TRUNC,
+             Same ? "COPY" : "G_TRUNC", 0, Dst, Source);
+      } else if (Atomic && isAtomicUpdate(Name))
+        Done = atomic(MI);
+      else if (Atomic && Name == "G_ANYEXT" && isUnusedExtension(MI))
+        Done = true;
+      else if (Atomic && (Name == "G_LOAD" || Name == "G_SEXTLOAD" ||
+                          Name == "G_ZEXTLOAD" || Name == "G_STORE"))
+        Done = plain(MI);
+      else if (Atomic && (isIndexed(Name) || isBlock(Name)))
+        Done = fail("together with an atomic access");
       else if (isIndexed(Name))
         Done = indexed(MI, Name == "G_INDEXED_STORE");
       else if (isBlock(Name) && !(KeepInline && Name == "G_MEMCPY_INLINE"))
@@ -616,7 +913,10 @@ struct Expander {
       }
     }
     for (auto &[ID, Reg] : Types) {
-      if (field(Reg, "uniqueMI") != V(nullptr) || Defs[ID].size() == 1)
+      // A widened result of an atomic access has no definition now.
+      if (Defs[ID].empty())
+        Reg["uniqueMI"] = nullptr;
+      else if (field(Reg, "uniqueMI") != V(nullptr) || Defs[ID].size() == 1)
         Reg["uniqueMI"] = Unique.at(ID);
       Reg["defs"] = std::move(Defs[ID]);
       Reg["usesNoDbg"] = std::move(Uses[ID]);
@@ -658,12 +958,23 @@ std::optional<ExpandedPair> expandOperations(const Pair &P, const O &Analysis) {
   bool OpenRanges = Inline[0] && !Inline[1];
   Straight |= OpenRanges;
   Any |= Straight;
+  // A function with more than one block has no expansion.
+  bool Atomic =
+      llvm::any_of(
+          Endpoints,
+          [](const V *Endpoint) { return !atomicUse(*Endpoint).empty(); }) &&
+      llvm::all_of(Endpoints, [](const V *Endpoint) {
+        return array(object(obj(*Endpoint), "facts"), "blocks").size() == 1;
+      });
+  Straight |= Atomic;
+  Any |= Atomic;
   // The new side can use each order. So the old side also keeps the reduction,
   // and the preservation tier compares the two.
   bool Unordered = !Free.empty() && !NewUnordered;
   if (!Any && !Unordered)
     return std::nullopt;
   ExpandedPair Result{P, {}, {}, {}, {}, {}};
+  A Accesses[2];
   Result.OpenRanges = OpenRanges;
   if (Unordered)
     for (const auto &Name : Free)
@@ -674,7 +985,11 @@ std::optional<ExpandedPair> expandOperations(const Pair &P, const O &Analysis) {
     Expander E(Facts);
     E.Other = &object(obj(*Endpoints[!Side]), "facts");
     E.KeepInline = Inline[1];
-    if (!E.run(Unordered && !Side)) {
+    E.Atomic = Atomic;
+    bool Done = E.run(Unordered && !Side);
+    if (Done && Atomic)
+      Accesses[Side] = E.Accesses;
+    if (!Done) {
       const auto &MI = obj(array(Facts, "mi")[E.Current]);
       Result.Unsupported = str(MI, "mnemonic") + ": " + E.Error;
       Result.Location = O{{"side", Side ? "new" : "old"},
@@ -707,6 +1022,15 @@ std::optional<ExpandedPair> expandOperations(const Pair &P, const O &Analysis) {
     if (Straight)
       Steps["straightMemory"] = true;
     (*Endpoint.getAsObject())["facts"] = std::move(Steps);
+  }
+  if (Atomic) {
+    if (Accesses[0] != Accesses[1])
+      Result.Unproved = (atomicUse(atomicUse(P.old).empty() ? P.now : P.old) +
+                         ": the order, the number or the attributes of the "
+                         "memory accesses is different")
+                            .str();
+    Result.Atomics = O{{"model", "one thread: load, operation, store"},
+                       {"accesses", std::move(Accesses[0])}};
   }
   Result.Analysis = O{{"context", A{}},
                       {"joints", A{}},

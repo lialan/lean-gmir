@@ -2374,8 +2374,8 @@ struct Session {
                 (*Dag)["guard"] = field(dag, "guard");
           for (const auto *Key :
                {"wave", "ldsSize", "workitemX", "frexp", "sourceNumberChoices",
-                "opaque", "freeOrder", "openRanges", "copies", "interface",
-                "inputs"})
+                "opaque", "freeOrder", "openRanges", "copies", "atomics",
+                "interface", "inputs"})
             if (const auto *Context = b.get(Key))
               reverse[Key] = *Context;
           auto &programs = array(b, "programs");
@@ -2407,7 +2407,7 @@ struct Session {
       } else
         row["reason"] = str(obj(binding), "reason");
       for (const auto *Key : {"ldsSize", "workitemX", "frexp", "opaque",
-                               "freeOrder", "openRanges", "copies"})
+                              "freeOrder", "openRanges", "copies", "atomics"})
         if (const auto *Context = obj(binding).get(Key))
           row[Key] = *Context;
       // The names of the operations are not in the expression graph.

@@ -177,8 +177,13 @@ struct ExpandedPair {
   // The equal ranges of a copy have two rules. A part of a copy has more than
   // one byte.
   bool OpenRanges = false, WideCopy = false;
+  // The accesses of a function with an atomic access, if both sides have equal
+  // ones. `Unproved` has the reason if they are different.
+  std::optional<O> Atomics;
+  std::string Unproved;
 };
 std::optional<ExpandedPair> expandOperations(const Pair &P, const O &Analysis);
+StringRef atomicUse(const V &Endpoint);
 void appendOpaque(const A &Operations, unsigned MI,
                   const std::map<std::string, unsigned> &Entry,
                   const std::map<unsigned, IntegerShape> &Shapes,

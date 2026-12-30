@@ -1377,6 +1377,21 @@ static void emitOrderedStores(raw_ostream &S, const O &Binding, bool Negative) {
     S << "def obs : List (Nat × Nat) := []\n";
   else if (Returns)
     emitObservations(S, obj(array(Binding, "effects")[0]));
+  // The claim about atomic accesses also compares the list of the accesses, and
+  // the registers of each access. A counterexample uses only the results and
+  // the final memory.
+  std::string Trace;
+  const auto *Atomics = Negative ? nullptr : Binding.getObject("atomics");
+  if (Atomics) {
+    for (const auto &Name : array(*Atomics, "accesses"))
+      Trace += ("; " + *Name.getAsString()).str();
+    S << "def accessRegs : List (Nat × Nat) := [";
+    for (auto [I, Slot] :
+         llvm::enumerate(array(obj(array(Binding, "effects")[0]), "accesses")))
+      S << (I ? "," : "") << "(" << arr(Slot)[0] << "," << arr(Slot)[1] << ")";
+    S << "]\n";
+  }
+  const char *Observed = Atomics ? "(obs ++ accessRegs)" : "obs";
   // The test of a block operation. Without a test on the new side, the proof
   // does not need it.
   auto IsTest = [&](const A &MI) {
@@ -1426,14 +1441,15 @@ static void emitOrderedStores(raw_ostream &S, const O &Binding, bool Negative) {
       S << "def openCode : List MemoryInst := " << Open << "[]\n";
     S << "def " << Name << "Code : List MemoryInst := " << Body << "[]\n"
       << "def " << Name << "P : MemoryProgram := ⟨[⟨" << Name << "Code, .ret \""
-      << str(P, "terminal") << "\" " << (Returns ? "obs" : "[]")
+      << str(P, "terminal") << Trace << "\" " << (Returns ? Observed : "[]")
       << "⟩], by decide +kernel, by decide +kernel⟩\n";
   }
   if (Negative)
     return;
   if (Returns) {
     S << "def exitTerm := Jump.ret \""
-      << str(obj(array(Binding, "effects")[0]), "terminal") << R"(" obs
+      << str(obj(array(Binding, "effects")[0]), "terminal") << Trace << "\" "
+      << Observed << R"(
 def contract : MemoryContract := ⟨[]⟩
 theorem verified (s : Regs) (m : MemoryState) :
     fixedExit exitTerm )" << (Opens ? "openCode" : "beforeCode")
@@ -1444,7 +1460,9 @@ theorem verified (s : Regs) (m : MemoryState) :
       << R"(, fixedExit.nil, fixedExit.det, fixedExit.store, fixedExit.load, fixedExit.shiftLiteral,
     MemoryEffect.spaceCell, MemoryEffect.level, MemoryEffect.vector, MemoryEffect.laneInsts,
     MemoryEffect.lane, MemoryEffect.rangeInsts, MemoryEffect.range, List.range_succ,
-    Regs.set, Regs.env, Expr.traps, Expr.eval, exitTerm, Jump.close, Jump.exec, obs] <;> rfl
+    Regs.set, Regs.env, Expr.traps, Expr.eval, exitTerm, Jump.close, Jump.exec, obs)"
+      << (Atomics ? ", accessRegs, Op.mask_low, "
+                     "compareVal_zext, resizeVal_back" : "") << R"(] <;> rfl
 )";
     if (Opens) {
       S << R"(theorem opens : Opens beforeCode openCode := by

@@ -402,8 +402,9 @@ These limits also apply:
   statement about such an alias. If the two functions together access address space
   0 and address space 3 or 5, the result is `UNSUPPORTED` and the reason names the
   two address spaces.
-- **Memory.** Only some shapes with a small number of loads and stores. Atomic
-  accesses and unknown memory effects have no model. A fence has only the
+- **Memory.** Only some shapes with a small number of loads and stores. Unknown
+  memory effects have no model. [Atomic accesses](#atomic-accesses) have a model
+  with one thread. A fence has only the
   [preservation tier](#operations-without-a-bit-exact-meaning), and not
   together with a load or a store. A function that has
   both memory and `G_IMPLICIT_DEF` or `G_FREEZE` is usually `UNSUPPORTED`.
@@ -530,6 +531,51 @@ The result is `UNSUPPORTED` with a reason if the length is not a constant or is 
 than 128 bytes, if an access is volatile, if a write comes before a copy with parts
 of more than one byte, or if a flat pointer can name the bytes of a local or private
 pointer. The limits of [indexed accesses](#indexed-loads-and-stores) also apply.
+
+### Atomic accesses
+
+`G_ATOMIC_CMPXCHG`, `G_ATOMIC_CMPXCHG_WITH_SUCCESS`, and
+`G_LOAD` and `G_STORE` with an atomic ordering have a sequential model for
+[real LLVM MIR](#input-form-2-real-llvm-mir).
+
+**The model has one thread.** An atomic operation is a load, an operation and a
+store. No other thread writes between them, or between two accesses of the
+function. So a later load sees the value that this function stored. With more threads
+it can see a different value. A verdict says nothing about other threads, and it does not say that
+an ordering is sufficient. The report shows each verdict that depends on this
+model: the field `atomics` has the model and the list of the accesses.
+
+**Both sides must have the same accesses to memory**, in the same order. This
+includes the accesses that are not atomic. The tool compares for each access:
+
+- the kind, the size, the alignment and the address space
+- the orderings, the name of the synchronization scope and the `mmra` annotation
+- the address, and the written value or the operands
+
+So the tool can prove a change of the operation that keeps the access. Examples
+are a wider operand with the same access, and `G_ATOMIC_CMPXCHG_WITH_SUCCESS` to
+`G_ATOMIC_CMPXCHG` and a comparison. The result is `UNKNOWN`, with a reason, if the
+change removes, adds, merges, splits or moves an access, or changes one of its
+attributes. LLVM permits some of these changes, for example a new order of two
+`unordered` accesses. The tool does not prove them.
+
+A change of a result, of a written value or of an address is `REFUTED` if the tool
+finds an input for which one thread shows the difference.
+
+Special cases:
+
+- **`weak`.** The MIR opcodes have no `weak` form. The instruction translator of LLVM
+  drops the flag. So `G_ATOMIC_CMPXCHG` fails only if the values are different.
+- **An undefined value in memory.** If a byte that `G_ATOMIC_CMPXCHG` compares is
+  undefined, the tool takes the memory after the operation as undefined.
+- **An access that is narrower than its register.** The high bits of the result have
+  no meaning. Only `G_TRUNC`, `G_SEXT_INREG` and `G_AND` with a constant mask can use such a result.
+
+The result is `UNSUPPORTED` with a reason if a function with an atomic access also has
+more than one block, a volatile atomic access, an atomic access to a vector or a pointer
+value, or an indexed access or block operation. So a lowering to a loop with
+`G_ATOMIC_CMPXCHG` gets no verdict. The limits of
+[indexed accesses](#indexed-loads-and-stores) also apply.
 
 ### Jump tables
 

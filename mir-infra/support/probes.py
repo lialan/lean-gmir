@@ -520,6 +520,9 @@ def build(example):
         "i32, p1", "p1; i32", f"%r:_(i32) = OP %x(p1), %y {order}", "i32")
     add(" ".join(f"ATOMICRMW_{op}" for op in "FADD FSUB FMAX FMIN FMAXIMUM FMINIMUM FMAXIMUMNUM FMINIMUMNUM".split()),
         "f32, p1", "p1; f32", f"%r:_(f32) = OP %x(p1), %y {order}", "f32")
+    # Each atomic access also needs the model with one thread.
+    add("LOAD", "i32 acquire, p1", "p1", "%r:_(i32) = OP %x(p1) :: (load acquire (s32), addrspace 1)", "i32", paths=FUNCTION)
+    effect("STORE", "i32 release, p1", "i32; p1", "OP %x(i32), %y(p1) :: (store release (s32), addrspace 1)", paths=FUNCTION)
     exchange = ":: (load store monotonic monotonic (s32), addrspace 1)"
     add("ATOMIC_CMPXCHG", "i32, p1", "p1; i32; i32", f"%r:_(i32) = OP %x(p1), %y, %z {exchange}", "i32")
     add("ATOMIC_CMPXCHG_WITH_SUCCESS", "i32, p1", "p1; i32; i32", f"%r:_(i32), %s:_(i1) = OP %x(p1), %y, %z {exchange}",

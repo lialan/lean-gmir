@@ -87,8 +87,13 @@ belongs to layer 3, and no value choice models it.
 
 ## Effects that have no model
 
-Volatile and atomic accesses, unknown calls and unknown memory effects keep their conservative result: a function claim that
-depends on one of them gets no verdict, with the reason. A fence or a barrier has no synchronization semantics here: a
+Volatile accesses, unknown calls and unknown memory effects keep their conservative result: a function claim that
+depends on one of them gets no verdict, with the reason. An atomic access has a model with one thread: a load, an operation
+and a store, without a write of another agent before, between or after them. A claim can prove a change of the calculation only
+if both sides keep the same accesses, with equal orderings and synchronization scopes and in the same order. A load after an
+atomic access sees the value that the same thread stored. That is correct for one thread, and it can be wrong with other
+threads. The field `atomics` of the result shows each verdict that depends on this reading
+(see [atomic accesses](supported.md#atomic-accesses)). A fence or a barrier has no synchronization semantics here: a
 function claim can prove only that both sides keep the same fences and barriers, with equal attributes and in the same order
 (see [the preservation tier](supported.md#operations-without-a-bit-exact-meaning)), and a function that also has a memory
 access or a call gets no verdict. Never remove the operation, never treat it as a pure calculation, and never move an access

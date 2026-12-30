@@ -81,6 +81,9 @@ llvm::json::Object extraInfo(const llvm::MachineInstr &I) {
     if (!Names.empty())
       Extra["memoryNames"] = std::move(Names);
   }
+  for (const auto *M : I.memoperands())
+    if (M->isAtomic() && (M->getAAInfo() || M->getRanges()))
+      Other.push_back("memory operand metadata");
   if (!Other.empty())
     Extra["other"] = std::move(Other);
   return Extra;
@@ -163,6 +166,11 @@ llvm::json::Object machineFacts(const llvm::MachineFunction &MF) {
                          {"success", unsigned(M->getSuccessOrdering())},
                          {"failure", unsigned(M->getFailureOrdering())},
                          {"precise", S.isPrecise()}};
+        // The number of a synchronization scope is local to one LLVMContext.
+        if (M->isAtomic())
+          if (auto Scope = MF.getFunction().getContext().getSyncScopeName(
+                  M->getSyncScopeID()))
+            mem["scope"] = Scope->str();
         // Byte size alone loses sub-byte widths and lane boundaries.
         if (auto Type = M->getMemoryType(); Type.isValid()) {
           std::string Text;

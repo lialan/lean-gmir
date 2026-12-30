@@ -34,6 +34,8 @@ V program(const Graph &g, const std::map<std::string, unsigned> &entry,
   }
   A insts, observations, Opaque;
   A Loads, Store;
+  // The registers that the claim compares for each access to memory.
+  A Accesses;
   // Keep each load at its place. The address can be a computed value.
   bool Straight = g.facts.get("straightMemory") != nullptr;
   unsigned NextLoad = first + 512;
@@ -137,6 +139,18 @@ V program(const Graph &g, const std::map<std::string, unsigned> &entry,
         All = Emit(1, "G_AND", A{All, Test});
       auto One = Literal(APInt(1, 1));
       Emit(1, "G_UDIV", A{One, All});
+      continue;
+    }
+    if (mi.get("access")) {
+      for (const auto &Arg : array(mi, "operands")) {
+        unsigned Reg = num(obj(Arg), "vreg"), W = width.at(Reg);
+        for (unsigned K = 0; K < Shapes.at(Reg).Count; ++K) {
+          unsigned Loc = first + 8192 + Accesses.size();
+          insts.push_back(
+              A{i, W, Loc, "COPY", A{V(A{"read", W, reg.at(Reg) + K})}});
+          Accesses.push_back(A{W, Loc});
+        }
+      }
       continue;
     }
     if (const auto *Operations = mi.getArray("opaque")) {
@@ -880,6 +894,8 @@ V program(const Graph &g, const std::map<std::string, unsigned> &entry,
       Result["loads"] = std::move(Loads);
     if (Straight)
       Result["straight"] = true;
+    if (!Accesses.empty())
+      Result["accesses"] = std::move(Accesses);
     return Result;
   }
   require(!observations.empty() && names == Exit, "physical write mismatch");
@@ -902,7 +918,9 @@ V program(const Graph &g, const std::map<std::string, unsigned> &entry,
   }
   if (observations.size() > 1)
     result["observations"] = std::move(observations);
-  if (g.facts.get("opaqueSlots"))
+  if (!Accesses.empty())
+    result["accesses"] = std::move(Accesses);
+  else if (g.facts.get("opaqueSlots"))
     result["opaque"] = std::move(Opaque);
   return result;
 }

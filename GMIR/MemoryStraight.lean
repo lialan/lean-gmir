@@ -5,9 +5,9 @@ import GMIR.MemoryFixed
 Programs with one block, whose loads and stores stay at their places.
 
 `mir-infra/gmir/Expand.cpp` writes an indexed access and a block operation (`G_MEMCPY`, `G_MEMMOVE`, `G_MEMSET`, `G_BZERO`)
-in this form. A block operation starts with the test of `MemoryBulkSpec.lean`: a division by `k` is undefined exactly if
-the ranges are not permitted. The new side of a lowering has no test. `Opens` removes the test from the old side, because
-the old side is undefined where the test fails.
+in this form. It writes an atomic access as a load, an operation and a store, for one thread. A block operation starts with
+the test of `MemoryBulkSpec.lean`: a division by `k` is undefined exactly if the ranges are not permitted. The new side of a
+lowering has no test. `Opens` removes the test from the old side, because the old side is undefined where the test fails.
 -/
 
 namespace GMIR
@@ -92,5 +92,39 @@ theorem MemoryProgram.refines_of_opens {C : MemoryContract} {A A' B : List Memor
     · cases k
       exact ⟨_, ⟨_, ⟨0, .refl _⟩, step, rfl⟩, MemoryObsRefines.refl _ _⟩
     · cases k
+
+/-! The legalizer makes the value of a narrow access wider. A mask or a comparison then uses only its low bits. -/
+
+theorem Op.mask_low {n w : Nat} (x : Value n) (m : BitVec w) (h : m = (BitVec.allOnes n).setWidth w) :
+    Op.eval .and (resizeVal false x) (.val m) = resizeVal false x := by
+  subst h
+  cases x with
+  | poison => rfl
+  | val x =>
+    simp only [resizeVal, Op.eval, band, strict, Bool.false_eq_true, ite_false]
+    refine congrArg Value.val ?_
+    ext i hi
+    simp [BitVec.getElem_setWidth, BitVec.getLsbD_allOnes]
+    intro h; exact BitVec.lt_of_getLsbD h
+
+theorem compareVal_zext {n w : Nat} (x y : Value n) (h : decide (n ≤ w) = true) :
+    compareVal .eq (resizeVal (w := w) false x) (resizeVal false y) = compareVal .eq x y := by
+  have h := of_decide_eq_true h
+  cases x <;> cases y <;> try rfl
+  rename_i a b
+  simp only [resizeVal, compareVal, Bool.false_eq_true, ite_false]
+  congr 2
+  rw [Bool.eq_iff_iff, beq_iff_eq, beq_iff_eq]
+  constructor
+  · intro e
+    have := congrArg (BitVec.setWidth n) e
+    simpa [BitVec.setWidth_setWidth_of_le _ h] using this
+  · rintro rfl; rfl
+
+theorem resizeVal_back {n w : Nat} (x : Value n) (h : decide (n ≤ w) = true) :
+    resizeVal (w := n) false (resizeVal (w := w) false x) = x := by
+  cases x with
+  | poison => rfl
+  | val a => simp [resizeVal, BitVec.setWidth_setWidth_of_le _ (of_decide_eq_true h)]
 
 end GMIR

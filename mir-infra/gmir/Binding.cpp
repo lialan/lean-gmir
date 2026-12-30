@@ -641,6 +641,13 @@ struct Scalar {
         source.push_back(A{i, "ranges"});
         continue;
       }
+      if (mi.get("access")) {
+        for (const auto &Arg : a)
+          if (!Straight || !values.count(num(obj(Arg), "vreg")))
+            return fail("operand of an atomic access");
+        source.push_back(A{i, "access"});
+        continue;
+      }
       if (const auto *Operations = mi.getArray("opaque")) {
         if (Banked || HasVCC)
           return fail("unsupported register banks for " + n.op);
@@ -3898,6 +3905,17 @@ static V bindExpanded(const Pair &P, const O &Analysis, O &Location,
     Location = std::move(First);
     if (Kind(Binding) != "UNSUPPORTED")
       return Binding;
+    // The usual lowering to a loop with G_ATOMIC_CMPXCHG is here.
+    for (const auto *Endpoint : {&P.old, &P.now})
+      if (auto Name = atomicUse(*Endpoint); !Name.empty())
+        for (const auto *Side : {&P.old, &P.now})
+          if (array(object(obj(*Side), "facts"), "blocks").size() != 1) {
+            (*Binding.getAsObject())["reason"] =
+                (Name + ": an atomic access in a function with more than one "
+                        "block")
+                    .str();
+            return Binding;
+          }
     auto Table = jumpTableUse(P);
     auto Reason = str(obj(Binding), "reason");
     if (!Table.empty() && (Reason == "requires single-block effect-free SSA" ||
@@ -3941,6 +3959,18 @@ V bindGMIR(const Pair &P, const O &Analysis, O &Location, StringRef Profile,
   auto Expanded = expandOperations(P, Analysis);
   if (!Expanded)
     return bindExpanded(P, Analysis, Location, Profile, ComposeRegions);
+  auto IsUnsupported = [](const V &B) {
+    return str(obj(B), "kind") == "UNSUPPORTED";
+  };
+  // An atomic access outside the changed region needs no model.
+  if (Expanded->Atomics) {
+    O Whole;
+    auto Binding = bindExpanded(P, Analysis, Whole, Profile, ComposeRegions);
+    if (!IsUnsupported(Binding)) {
+      Location = std::move(Whole);
+      return Binding;
+    }
+  }
   if (!Expanded->Unsupported.empty()) {
     Location = std::move(Expanded->Location);
     return O{{"kind", "UNSUPPORTED"}, {"reason", Expanded->Unsupported}};
@@ -3957,7 +3987,19 @@ V bindGMIR(const Pair &P, const O &Analysis, O &Location, StringRef Profile,
     Location["opcode"] = str(MI, "mnemonic");
     Location["instruction"] = O(MI);
   }
+  if (!Expanded->Unproved.empty() && !IsUnsupported(Binding))
+    return O{{"kind", "UNKNOWN"}, {"reason", Expanded->Unproved}};
   auto &Result = *Binding.getAsObject();
+  if (Expanded->Atomics) {
+    if (const auto *Sides = Result.getArray("effects")) {
+      const auto *Old = obj((*Sides)[0]).get("accesses");
+      const auto *New = obj((*Sides)[1]).get("accesses");
+      if (!Old || !New || *Old != *New)
+        return O{{"kind", "UNSUPPORTED"},
+                 {"reason", "unresolved atomic access"}};
+    }
+    Result["atomics"] = std::move(*Expanded->Atomics);
+  }
   if (!Expanded->FreeOrder.empty())
     Result["freeOrder"] = std::move(Expanded->FreeOrder);
   if (Expanded->OpenRanges)
