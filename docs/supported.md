@@ -340,9 +340,11 @@ These limits also apply:
   live-in registers and at most 128 result lanes. The tool finds lanes that do
   the same calculation, proves that calculation one time, and Lean applies the
   proof to each of these lanes. Each lane keeps its own poison. A result lane
-  can depend on at most 8 live-in lanes. If no two lanes do the same
-  calculation, the limits are 32 live-in lanes, 64 result lanes and 4 live-in
-  lanes for each result lane. A division has at most 16 live-in lanes. If
+  can depend on at most 8 live-in lanes, and the result lanes can have at most 64
+  different calculations. If no two lanes do the same calculation, the limits
+  are 32 live-in lanes, 64 result lanes and 4 live-in lanes for each result lane.
+  The last limit is 8 if each result lane of the old function is one
+  `G_MERGE_VALUES`. A division has at most 16 live-in lanes. If
   the function contains `G_IMPLICIT_DEF` or `G_FREEZE`, or stores a vector, the
   limit is usually 16 live-in lanes. A `G_BITCAST` that changes the width of the
   lanes needs a little-endian data layout.
@@ -381,8 +383,12 @@ These limits also apply:
   `llvm/test/CodeGen/`. If a PR changes only C++ code or TableGen files, there
   is nothing to compare and the result is `UNSUPPORTED`. The builds of LLVM
   need Linux and `bubblewrap`.
-- **Time.** Lean has at most 90 seconds for each claim. `GMIR_LEAN_SECONDS` can
-  decrease this limit but cannot increase it.
+- **Time.** Lean has at most 90 seconds for each claim. A vector function inside
+  the limits can use this time two times, for a proof and for a counterexample,
+  before the result is `UNKNOWN`. A function outside the limits gets `UNKNOWN`
+  immediately, for example with the reason `rule interface limit` or
+  `poison case split limit`. `GMIR_LEAN_SECONDS` can decrease the limit of 90
+  seconds but cannot increase it.
 
 ## Opcodes
 
