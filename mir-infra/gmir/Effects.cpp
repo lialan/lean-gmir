@@ -660,12 +660,23 @@ static bool emitFixedProof(raw_ostream &S, const O &Binding, bool Negative) {
           FreeHigh = true;
       }
     }
-    // The query keeps each choice of the source free. A missed freeze is
-    // visible only when a sibling lane is poison.
-    bool Poison =
-        !FreeHigh && (SourceChoice || Binding.get("freezeMasks") != nullptr);
+    // The query keeps each choice of the source free. Only an input of a
+    // virtual interface can be poison.
+    bool Defined = Binding.getString("entryPolicy") == EntryPolicy;
+    bool Poison = !Defined && !FreeHigh &&
+                  (SourceChoice || Binding.get("freezeMasks") != nullptr);
     S << "]\nrun_cmd GMIR.Separate.solveChoice beforeP afterP entries "
       << (Poison ? "true" : "false") << "\n";
+    StringRef Claim = "¬beforeP.Refines afterP", Domain = "fun _ => True",
+              Legal = "trivial";
+    if (Defined) {
+      Claim = "¬beforeP.RefinesOn afterP (GMIR.EntryContract.Holds ⟨entries⟩)";
+      Domain = "GMIR.EntryContract.Holds ⟨entries⟩";
+      Legal = "legal";
+      S << R"(theorem legal : GMIR.EntryContract.Holds ⟨entries⟩ (entryRegs regs) :=
+  GMIR.EntryContract.of_entryRegs _ (by decide +kernel)
+)";
+    }
     S << R"(def input := entryRegs regs
 theorem returnsNormally : (match afterP.follow coins (Program.init input) with
     | .done _ => true | _ => false) = true := by decide +kernel
@@ -689,10 +700,10 @@ theorem returnsNormally : (match afterP.follow coins (Program.init input) with
     exact hr
 )";
     } else if (SourceChoice) {
-      S << R"(theorem programVerified : ¬beforeP.Refines afterP := by
-  apply ChoiceProgram.not_refinesOn_of_returns (A:=fun _ => True) (z:=input) (coins:=coins) trivial
-  intro ns
-)";
+      S << "theorem programVerified : " << Claim
+        << " := by\n  apply ChoiceProgram.not_refinesOn_of_returns (A:="
+        << Domain << ") (z:=input) (coins:=coins) " << Legal
+        << "\n  intro ns\n";
       if (Paired) {
         S << "  try exact Bool.false_ne_true\n  all_goals\n";
         emitSeparateReturns(S);
@@ -700,10 +711,10 @@ theorem returnsNormally : (match afterP.follow coins (Program.init input) with
         S << "  exact Bool.false_ne_true\n";
       }
     } else {
-      S << "theorem programVerified : ¬beforeP.Refines afterP := "
-        << R"(
-  ChoiceProgram.not_refines_of_refutes (z:=input) (fuel:=1) (coins:=coins) (by decide +kernel)
-)";
+      S << "theorem programVerified : " << Claim
+        << " :=\n  ChoiceProgram.not_refinesOn_of_refutes (A:=" << Domain
+        << ") (z:=input) (fuel:=1) (coins:=coins) " << Legal
+        << " (by decide +kernel)\n";
     }
     S << R"(#eval IO.println ("WITNESS " ++ (GMIR.witnessJson ((regs, coins),
   (beforeP.traceEnd [[]] input, afterP.traceEnd coins input))).compress)
@@ -924,6 +935,25 @@ static void emitMemoryQuery(raw_ostream &S, const O &Binding, StringRef Source,
     S << "⟩";
   }
   S << "] " << (Normal ? "true" : "false") << "\n";
+}
+
+// The kernel checks that the witness satisfies the entry contract.
+static void emitMemoryRefutation(raw_ostream &S, const O &Binding,
+                                 bool Through) {
+  if (Binding.getString("entryPolicy") != EntryPolicy) {
+    S << R"(theorem programVerified : ¬beforeP.Refines contract afterP :=
+  )" << (Through ? "MemoryProgram.not_refines_through allows (" : "")
+      << "MemoryProgram.not_refines_of_refutes (w:=witness) (by decide +kernel)"
+      << (Through ? ")\n" : "\n");
+    return;
+  }
+  emitEntryContract(S, array(Binding, "widths"));
+  S << R"(theorem programVerified : ¬beforeP.RefinesOn contract afterP (GMIR.EntryContract.Holds entryContract) :=
+  )" << (Through ? "MemoryProgram.not_refinesOn_through allows (" : "")
+    << "MemoryProgram.not_refinesOn_of_refutes (w:=witness) "
+       "(GMIR.EntryContract.of_entryRegs _ (by decide +kernel)) (by decide "
+       "+kernel)"
+    << (Through ? ")\n" : "\n");
 }
 
 static void emitObserved(raw_ostream &S) {
@@ -1243,11 +1273,8 @@ def observed (p : Program) : List (Option Nat) :=
     S << "theorem " << (Separate ? "targetEnding" : "returnsNormally")
       << " : MemoryProgram.traps contract afterP witness = "
       << (Separate ? "targetTraps" : "false") << R"( := by decide +kernel
-theorem programVerified : ¬beforeP.Refines contract afterP :=
-  )" << (Through ? "MemoryProgram.not_refines_through allows (" : "")
-      << "MemoryProgram.not_refines_of_refutes (w:=witness) (by decide +kernel)"
-      << (Through ? ")" : "") << R"(
 )";
+    emitMemoryRefutation(S, Binding, Through);
     emitObserved(S);
     if (Mixed)
       emitFinalBytes(S);
@@ -1589,9 +1616,8 @@ static void emitStoreWitness(raw_ostream &S, const O &Binding) {
   S << "def contract : MemoryContract := ⟨[]⟩\n";
   emitMemoryQuery(S, Binding, "beforeP", true);
   S << R"(theorem returnsNormally : MemoryProgram.traps contract afterP witness = false := by decide +kernel
-theorem programVerified : ¬beforeP.Refines contract afterP :=
-  MemoryProgram.not_refines_of_refutes (w:=witness) (by decide +kernel)
 )";
+  emitMemoryRefutation(S, Binding, /*Through=*/false);
   emitFinalBytes(S);
   if (Binding.getString("storeFormat") != "OrderedStores/v1" &&
       Binding.getString("storeFormat")) {

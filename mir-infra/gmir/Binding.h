@@ -188,7 +188,12 @@ std::string opaqueClaim(const O &Binding);
 inline constexpr StringLiteral InterfaceExit = "INTERFACE_RET";
 std::string bindInterface(Pair &P, const O &Interface);
 void linkInterface(raw_ostream &, const A &Programs, const A &Inputs,
-                   bool Refute, bool Division);
+                   bool Refute, bool Division, bool Physical = false);
+// Each physical live-in of a function is one arbitrary defined word that both
+// sides share. The inputs of a virtual interface can be poison.
+inline constexpr StringLiteral EntryPolicy = "gmir-entry-v2";
+void emitEntryContract(raw_ostream &, const A &Widths);
+std::optional<O> assumeEntryPolicy(const O &Binding);
 V bindGMIR(const Pair &P, const O &Analysis, O &Location, StringRef Profile,
            bool ComposeRegions);
 // The binding states one permitted behavior of the old side. A proof is valid,

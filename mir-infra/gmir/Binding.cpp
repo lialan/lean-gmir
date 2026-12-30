@@ -3470,7 +3470,7 @@ static V bindPrograms(const Pair &P, const O &Analysis, O &Location,
     }
     // An interface input can be poison. Never assume a defined entry.
     if (s.PacksLanes && !Interface)
-      Binding["entryPolicy"] = "gmir-entry-v2";
+      Binding["entryPolicy"] = EntryPolicy;
     return Binding;
   }
   if (s.InsertReturn) {
@@ -3530,6 +3530,10 @@ static V bindPrograms(const Pair &P, const O &Analysis, O &Location,
                                  s.nodes, left, s.FixChoices);
     if (!Binding.getAsObject())
       return gap("unresolved effect");
+    // The claim of a volatile read states its own entry.
+    auto *Access = Binding.getAsObject()->getObject("memory");
+    if (!Interface && (!Access || str(*Access, "model") != "volatile-read"))
+      (*Binding.getAsObject())["entryPolicy"] = EntryPolicy;
     if (s.OrderedStores) {
       auto &B = *Binding.getAsObject();
       B["storeFormat"] = s.Straight          ? "StraightMemory/v1"

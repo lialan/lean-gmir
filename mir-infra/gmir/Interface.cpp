@@ -294,10 +294,40 @@ std::string bindInterface(Pair &P, const O &Interface) {
   return Reason.empty() ? bindSide(P.now, Interface) : Reason;
 }
 
+void emitEntryContract(raw_ostream &S, const A &Widths) {
+  S << "def entryContract : GMIR.EntryContract := ⟨[";
+  for (auto [I, Width] : llvm::enumerate(Widths))
+    S << (I ? ",(" : "(") << Width << "," << 1048576 + I << ")";
+  S << "]⟩\n";
+}
+
+// The same function claim with the premise that each live-in is defined. The
+// claims of these other forms have no place for a premise.
+std::optional<O> assumeEntryPolicy(const O &Binding) {
+  if (!Binding.get("programs") || Binding.get("interface") ||
+      Binding.get("wave") || Binding.get("selected") ||
+      Binding.getObject("slice") || Binding.get("opaque") ||
+      selectsSource(Binding) || Binding.get("registry") ||
+      Binding.get("wordSym") || array(object(Binding, "dag"), "inputs").empty())
+    return {};
+  O Result = Binding;
+  for (const auto *Key : {"dag", "reverseDag"})
+    if (auto *Dag = Result.getObject(Key)) {
+      const auto &Widths = array(*Dag, "inputs");
+      V Guard = nullptr;
+      for (unsigned I = Widths.size(); I--;) {
+        V Atom = A{"defined", Widths[I], I};
+        Guard = Guard.getAsArray() ? V(A{"and", Atom, Guard}) : Atom;
+      }
+      (*Dag)["guard"] = std::move(Guard);
+    }
+  return Result;
+}
+
 // Link the complete instruction lists to the rule. The theorem in Lean is an
 // equivalence, so one statement serves a proof and a refutation.
 void linkInterface(raw_ostream &S, const A &Programs, const A &Inputs,
-                   bool Refute, bool Division) {
+                   bool Refute, bool Division, bool Physical) {
   const auto &Old = obj(Programs[0]), &New = obj(Programs[1]);
   A Results;
   if (const auto *List = Old.getArray("observations")) {
@@ -333,8 +363,18 @@ def results : List (Nat × Nat) := [)";
     << (Division ? "interfaceTraps_iff" : "interface_iff")
     << " (A := beforeInsts) (B := afterInsts) (tag := \""
     << str(Old, "terminal") << "\") (obs := results)"
-    << (Division ? "" : " rfl rfl")
-    << "\ntheorem programVerified : " << (Refute ? "¬" : "")
+    << (Division ? "" : " rfl rfl");
+  if (Physical) {
+    // The guard of the rule is only a consequence of the entry contract.
+    require(!Refute, "expected a proof under the entry contract");
+    S << "\n";
+    emitEntryContract(S, Inputs);
+    S << R"(theorem programVerified : beforeP.RefinesOn afterP (GMIR.EntryContract.Holds entryContract) :=
+  (meaning.mpr verified).under_contract (by decide +kernel)
+)";
+    return;
+  }
+  S << "\ntheorem programVerified : " << (Refute ? "¬" : "")
     << "beforeP.RefinesOn afterP rewrite.guard.Entry := "
     << (Refute ? "fun h => verified (meaning.mp h)" : "meaning.mpr verified")
     << "\n";

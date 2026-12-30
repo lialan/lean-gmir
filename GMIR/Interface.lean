@@ -1,3 +1,4 @@
+import GMIR.EntryContract
 import GMIR.Traps
 
 /-!
@@ -152,5 +153,36 @@ theorem Program.interfaceTraps_iff {A B : List Inst} {ws : List Nat} {g : Guard}
     (Program.mk (interfaceBlock A tag obs) ca).RefinesOn ⟨interfaceBlock B tag obs, cb⟩ g.Entry ↔
       (guardRule (trapConds A entrySym) (trapConds B entrySym) (interfaceRule A B ws g obs)).Valid :=
   Program.refinesOn_iff_interface.trans guardRule_valid.symm
+
+/-! ## The entry contract of a function
+
+The physical inputs of a function use the same registers as the inputs of an interface. A rule
+that assumes only defined inputs of the contract proves the function claim under the contract. -/
+
+/-- Each fact says that one input of the contract is defined. -/
+def Guard.onlyDefined (c : EntryContract) : Guard → Bool
+  | .defined w i => decide (i < firstLocation) && c.defined.contains (w, i + firstLocation)
+  | .conj l r => l.onlyDefined c && r.onlyDefined c
+  | _ => false
+
+theorem Guard.entry_of_contract {c : EntryContract} {g : Guard} {z : Regs}
+    (ok : g.onlyDefined c = true) (h : EntryContract.Holds c z) : g.Entry z := by
+  refine ⟨fun _ _ => ⟨0, 0⟩, fun w i => ?_, ?_⟩
+  · show Facts.Contains ⟨0, 0⟩ (entryRead z w i)
+    cases entryRead z w i <;> simp [Facts.Contains]
+  · induction g with
+    | defined w i =>
+      simp only [Guard.onlyDefined, Bool.and_eq_true, decide_eq_true_eq, List.contains_iff_mem] at ok
+      obtain ⟨x, hx⟩ := h _ _ ok.2
+      simp [Guard.holds, entryRead, swapEntry, ok.1, hx]
+    | conj l r hl hr =>
+      simp only [Guard.onlyDefined, Bool.and_eq_true] at ok
+      exact Bool.and_eq_true_iff.mpr ⟨hl ok.1, hr ok.2⟩
+    | _ => simp [Guard.onlyDefined] at ok
+
+theorem Program.RefinesOn.under_contract {p q : Program} {c : EntryContract} {g : Guard}
+    (h : p.RefinesOn q g.Entry) (ok : g.onlyDefined c = true) :
+    p.RefinesOn q (EntryContract.Holds c) :=
+  BehaviorRefines.restrict h fun _ hz => Guard.entry_of_contract ok hz
 
 end GMIR

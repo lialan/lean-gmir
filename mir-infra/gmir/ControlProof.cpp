@@ -180,8 +180,8 @@ def oldEnd := evidence beforeKeep oldTrace
 def newEnd := evidence afterKeep newTrace
 )";
     if (!Total)
-      s << R"(theorem programVerified : ¬beforeP.Refines afterP :=
-  Program.not_refines_of_refutes (z:=entry inputs) (eo:=oldEnd) (en:=newEnd) (by decide +kernel)
+      s << R"(theorem programVerified : ¬beforeP.RefinesOn afterP (GMIR.EntryContract.Holds ⟨reads⟩) :=
+  Program.not_refinesOn_of_refutes (GMIR.EntryContract.of_values (by decide +kernel)) (z:=entry inputs) (eo:=oldEnd) (en:=newEnd) (by decide +kernel)
 )";
     s << R"(#eval IO.println ("CYCLE " ++ (Lean.toJson (oldTrace, newTrace)).compress)
 def describe (p : Program) (e : Ending) : String × List (Option Nat) :=
@@ -203,8 +203,8 @@ def right := describe afterP newEnd
          "beforeP afterP reads "
       << TotalFlag << " none\n";
     if (!Total)
-      s << R"(theorem programVerified : ¬beforeP.Refines afterP :=
-  Program.not_refines_of_refutes (z:=entry inputs) (eo:=ending) (en:=ending) (by decide +kernel)
+      s << R"(theorem programVerified : ¬beforeP.RefinesOn afterP (GMIR.EntryContract.Holds ⟨reads⟩) :=
+  Program.not_refinesOn_of_refutes (GMIR.EntryContract.of_values (by decide +kernel)) (z:=entry inputs) (eo:=ending) (en:=ending) (by decide +kernel)
 )";
     s << R"(def endingName (p : Program) : String :=
   match p.fate (entry inputs) ending with

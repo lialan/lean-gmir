@@ -65,7 +65,7 @@ def check_controls():
         (_, probes), registers = row["witness"]
         assert probes[0] == [[0, 4], byte] and registers == values, row
         claim = (controls / row["claim"]).read_text()
-        assert "theorem returnsNormally" in claim and "not_refines_of_refutes" in claim
+        assert "theorem returnsNormally" in claim and "not_refinesOn_of_refutes" in claim
 
 
 def check_pass():

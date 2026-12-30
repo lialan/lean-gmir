@@ -68,20 +68,25 @@ if sys.argv[1] == "prove":
                              "--output", "guarded-select"], stdout=subprocess.PIPE)
     assert result.returncode == 4, result.stdout
     report = json.loads(result.stdout)
-    assert report["counts"] == {"PROVED": 2, "REFUTED": 3}, report
+    assert report["counts"] == {"PROVED": 2, "REFUTED": 1, "UNKNOWN": 2}, report
     rows = report["runs"][0]["functions"]
     for name in names:
-        assert rows[name]["scope"] == "Function" and rows[name]["direction"] == "new_refines_old"
+        assert rows[name]["direction"] == "new_refines_old"
     for name in ("guarded", "one_guarded"):
-        assert rows[name]["status"] == "PROVED"
-    for name, bit, expected in (("unprotected", 0, None), ("one_unprotected", 1, None),
-                                ("bad_operand", 1, 0)):
-        row = rows[name]
-        assert row["status"] == "REFUTED" and row["basis"] == "function-refutation"
-        (regs, coins), outputs = row["witness"]
-        assert regs == [[64, [1048576, bit]], [64, [1048577 if name == "bad_operand" else 1048578, bit]]]
-        assert coins == [[]]
-        assert outputs == [["returns", "RET_ReallyLR", [bit]], ["returns", "RET_ReallyLR", [expected]]]
+        assert rows[name]["status"] == "PROVED" and rows[name]["scope"] == "Function"
+    # The freeze is necessary only if $x1 is poison, and the entry contract
+    # excludes that. The proof of a choice cannot use the contract.
+    for name in ("unprotected", "one_unprotected"):
+        assert rows[name]["status"] == "UNKNOWN" and "witness" not in rows[name], rows[name]
+    row = rows["bad_operand"]
+    assert row["scope"] == "Function" and row["entryPolicy"] == "gmir-entry-v2"
+    assert row["status"] == "REFUTED" and row["basis"] == "function-refutation"
+    (regs, coins), outputs = row["witness"]
+    # Each live-in has a value. The two conditions are x0 and x1, and x0 and x2.
+    x, y, z = (value for _, (_, value) in regs)
+    assert [reg[1][0] for reg in regs] == [1048576, 1048577, 1048578] and coins == [[]]
+    assert outputs == [["returns", "RET_ReallyLR", [x & y & 1]], ["returns", "RET_ReallyLR", [x & z & 1]]]
+    assert outputs[0] != outputs[1]
 else:
     for evidence in ("select-folds", "guarded-select"):
         result = json.loads(subprocess.check_output([gm, "replay", "--strict", "--evidence", evidence]))

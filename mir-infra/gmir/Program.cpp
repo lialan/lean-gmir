@@ -1190,7 +1190,11 @@ void emitWaveProof(raw_ostream &S, const O &Wave, bool Choice) {
   S << "\n  AMDGPU.WaveRead.lift _ _ sourceVerified\n";
 }
 void emitBadReturn(raw_ostream &S, const O *Wave, StringRef Returns) {
-  S << "def zbad : Regs := fun w i => witness.env.read w (i - 1048576)\n";
+  // The kernel checks that the counterexample satisfies the entry contract.
+  S << R"(def zbad : Regs := fun w i => witness.env.read w (i - 1048576)
+theorem legal : GMIR.EntryContract.Holds entryContract zbad :=
+  GMIR.EntryContract.of_values (by decide +kernel)
+)";
   if (Wave) {
     emitWaveClaim(S, *Wave, /*Choice=*/false, /*Negative=*/true);
     S << R"( by
@@ -1198,9 +1202,9 @@ void emitBadReturn(raw_ostream &S, const O *Wave, StringRef Returns) {
   have hr := AMDGPU.WaveRead.onSplat h (by decide) zbad (by decide +kernel)
   obtain ⟨x,hx,rel⟩ := (refines_nondet_iff.mp hr).1 _ ()";
   } else {
-    S << R"(theorem programVerified : ¬beforeP.Refines afterP := by
+    S << R"(theorem programVerified : ¬beforeP.RefinesOn afterP (GMIR.EntryContract.Holds entryContract) := by
   intro h
-  obtain ⟨x,hx,rel⟩ := h.returns zbad trivial _ ()";
+  obtain ⟨x,hx,rel⟩ := h.returns zbad legal _ ()";
   }
   S << Returns << " zbad)\n";
 }
@@ -1364,6 +1368,7 @@ theorem bodySim : InstsSim pre beforeInsts afterInsts post :=
       emitWaveProof(s, *Wave, false);
     return;
   }
+  emitEntryContract(s, inputs);
   if (a.getArray("observations"))
     return refuteTuple(s, a, Wave);
   s << "def observation (x : Value " << w << ") : Obs := ⟨\""

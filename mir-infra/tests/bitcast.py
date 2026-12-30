@@ -11,13 +11,13 @@ if sys.argv[1] == "prove":
     source = test / "AMDGPU/GlobalISel/legalize-bitcast.mir"
     run = subprocess.run([gm, "pass", source, "--pass", "legalizer", "--strict-ci",
                           "--output", evidence], stdout=subprocess.PIPE)
-    assert run.returncode == 4, run.stdout
+    assert run.returncode == 6, run.stdout
     report = json.loads(run.stdout)
-    assert report["counts"] == {"PROVED": 51, "REFUTED": 8, "UNSUPPORTED": 1}
+    assert report["counts"] == {"PROVED": 52, "UNKNOWN": 7, "UNSUPPORTED": 1}
     rows = report["runs"][0]["functions"]
     assert len(rows) == 60
     for row in rows.values():
-        if row["status"] != "UNSUPPORTED":
+        if row["status"] == "PROVED":
             assert row["scope"] == "Function" and row["direction"] == "new_refines_old"
     for shape in ("v24s8_to_v3s64", "v3s64_to_v24s8", "v2s32_to_v16s4",
                   "p0_to_p1", "p1_to_p0", "p999_to_p0", "p123_to_p999"):
@@ -34,21 +34,17 @@ if sys.argv[1] == "prove":
         assert len(binding["dag"]["inputs"]) == len(binding["widths"]) + coins
         claim = (evidence / row["claim"]).read_text()
         assert "planRule planned target" in claim and "target.map coined" in claim
-    for shape in ("v2s16_to_v4s8", "v2s16_to_v8s4", "v8s16_to_v16s8"):
+    # Packing a poison lane changes the other lanes of the word. The entry
+    # contract excludes a poison live-in, so there is no counterexample.
+    row = rows["test_bitcast_v4s8_to_v2s16"]
+    assert row["status"] == "PROVED" and row["entryPolicy"] == "gmir-entry-v2"
+    # The proof tactic does not close the sums of the first three functions.
+    # The proof of a choice cannot use the contract.
+    for shape in ("v16s8_to_v8s16", "v6s8_to_v3s16", "v8s8_to_v4s16",
+                  "v2s16_to_v4s8", "v2s16_to_v8s4", "v8s16_to_v16s8", "v4s16_to_v8s8"):
         row = rows["test_bitcast_" + shape]
-        assert row["status"] == "REFUTED" and row["composition"] == "choice-extension"
-        old, new = row["witness"][1]
-        assert old[:2] == new[:2] and old[0] == "returns"
-        assert len(old[2]) == len(new[2])
-        assert any(x == 0 and y is None for x, y in zip(old[2], new[2]))
-    inputs, pairs = rows["test_bitcast_v16s8_to_v8s16"]["witness"]
-    assert inputs == [None] + [0] * 15
-    assert pairs == [[None, None], [0, None]] + [[0, 0]] * 6
-    row = rows["test_bitcast_v4s16_to_v8s8"]
-    assert row["status"] == "REFUTED" and row["composition"] == "choice-extension"
-    old, new = row["witness"][1]
-    assert old == ["returns", "S_ENDPGM", [None] * 2 + [0] * 6]
-    assert new == ["returns", "S_ENDPGM", [None] * 4 + [0] * 4]
+        assert row["status"] == "UNKNOWN" and "witness" not in row, row
+        assert row["reason"] == "kernel did not discharge the complete claim"
     # The source declares four VGPRs but reads eight. Keep the gap visible.
     assert rows["test_bitcast_v8s4_to_v2s16"]["reason"] == "unbound GPU register"
 
@@ -85,8 +81,8 @@ else:
     assert replay["status"] == "ACCEPTED" and replay["libraryChecks"] == 1
     path = evidence / "report.json"
     report = json.loads(path.read_text())
-    row = report["runs"][0]["functions"]["test_bitcast_v4s16_to_v8s8"]
-    row["witness"][1][1][2][2] = 0
+    row = report["runs"][0]["functions"]["test_bitcast_v4s8_to_v2s16"]
+    assert row.pop("entryPolicy") == "gmir-entry-v2"
     path.write_text(json.dumps(report))
     bad = subprocess.run(cmd, capture_output=True)
     assert bad.returncode and b"mismatch" in bad.stderr, bad

@@ -16,8 +16,8 @@ def run(*args, code=0):
 
 
 if sys.argv[1] == "prove":
-    report = run("pass", source, "--strict-ci", "--no-cache", "--output", evidence, code=4)
-    assert report["counts"] == {"PROVED": 21, "REFUTED": 1}
+    report = run("pass", source, "--strict-ci", "--no-cache", "--output", evidence, code=6)
+    assert report["counts"] == {"PROVED": 21, "UNKNOWN": 1}
     pipeline, = report["runs"]
     functions = pipeline["functions"]
     pairs = json.loads((evidence / "machine.json").read_bytes())["pairs"]
@@ -31,16 +31,17 @@ if sys.argv[1] == "prove":
             assert pair["id"] == "amdgpu-reg-bank-select"
         row = functions[name]
         assert row["index"] == index and row["pairCheck"] == "pass"
-        assert row["scope"] == "Function" and row["direction"] == "new_refines_old"
-        assert row["theorem"] == "programVerified"
+        assert row["direction"] == "new_refines_old"
         if name == "smin_v2s16_ss@amdgpu-reg-bank-legalize#0":
             # Packing the lanes for the scalar shifts propagates low-lane
-            # poison into the previously defined high lane.
-            assert row["status"] == "REFUTED" and row["basis"] == "function-refutation"
-            assert row["witness"] == [[None, 0, 0, 0], [[None, None], [0, None]]]
+            # poison into the high lane, but the entry contract excludes a
+            # poison live-in. The proof tactic does not close this minimum.
+            assert row["status"] == "UNKNOWN" and "witness" not in row, row
+            assert row["reason"] == "kernel did not discharge the complete claim"
         else:
+            assert row["scope"] == "Function" and row["theorem"] == "programVerified"
             assert row["status"] == "PROVED" and row["basis"] == "function-theorem"
 else:
     result = run("replay", "--strict", "--evidence", evidence)
     assert result["status"] == "ACCEPTED" and result["libraryChecks"] == 1
-    assert result["summary"]["proven"] == 21 and result["summary"]["refuted"] == 1
+    assert result["summary"]["proven"] == 21 and result["summary"]["unknown"] == 1

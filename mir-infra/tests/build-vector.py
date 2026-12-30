@@ -19,20 +19,18 @@ def check(name, *args, code=0):
 def legalize(name, count):
     trunc = name == "build-vector-trunc"
     runs = check(name, "pass", tests / f"legalize-{name}.mir", "--pass", "legalizer",
-                 code=4 if trunc else 0)
+                 code=0)
     assert len(runs) == (5 if trunc else 1)
     assert sum(len(run["functions"]) for run in runs) == count
     for i, run in enumerate(runs):
         directory = Path(name) / f"run-{i}" if trunc else Path(name)
         for function, row in run["functions"].items():
             assert row["scope"] == "Function" and row["direction"] == "new_refines_old"
-            if trunc and i >= 3:
-                assert row["status"] == "REFUTED"
-                assert row["witness"] == [[None, 0], [[None, None], [0, None]]]
-            else:
-                assert row["status"] == "PROVED"
-                claim = (directory / row["claim"]).read_text()
-                assert "theorem link" in claim and "theorem programVerified" in claim
+            assert row["status"] == "PROVED"
+            claim = (directory / row["claim"]).read_text()
+            assert "theorem link" in claim and "theorem programVerified" in claim
+            # Packing two inputs into one word needs their defined values.
+            assert ("entryPolicy" in row) == (trunc and i >= 3)
             binding = json.loads((directory / f"binding-{row['index']}.json").read_text())
             for program in binding["programs"]:
                 if name != "concat-vectors":
@@ -49,7 +47,7 @@ def legalize(name, count):
 def unmerge():
     name = "unmerge-values"
     run, = check(name, "pass", tests / "legalize-unmerge-values.mir",
-                 "--pass", "legalizer", code=4)
+                 "--pass", "legalizer", code=6)
     rows = run["functions"]
     assert len(rows) == 37
     assert rows["test_unmerge_s16_v6s16"]["reason"] == "unbound GPU register"
@@ -78,11 +76,10 @@ def unmerge():
     for lanes in (2, 4, 12):
         group = "v3s16" if lanes == 12 else "s16"
         row = rows[f"test_unmerge_{group}_v{lanes}s16"]
-        assert row["direction"] == "new_refines_old"
-        assert row["scope"] == "Function" and row["status"] == "REFUTED"
-        old, new = row["witness"][1]
-        assert old == ["returns", "fallthrough", [None] + [0] * (lanes - 1)]
-        assert new == ["returns", "fallthrough", [None, None] + [0] * (lanes - 2)]
+        # The packed word loses a lane only if the other lane of a live-in is
+        # poison. The proof of a choice cannot use the entry contract.
+        assert row["status"] == "UNKNOWN" and "witness" not in row, row
+        assert row["reason"] == "kernel did not discharge the complete claim"
     for space, width in ((1, 64), (3, 32)):
         for bits in ((4, 8, 16, 32) if space == 1 else (8, 16)):
             row = rows[f"test_unmerge_s{bits}_p{space}"]

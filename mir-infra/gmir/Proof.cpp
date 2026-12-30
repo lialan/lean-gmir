@@ -214,7 +214,8 @@ bool emitWordProof(raw_ostream &S, const O &Dag, const A &Target) {
 )";
     return true;
   }
-  if (ShiftLeft || LogicalRightShift || ArithmeticShift || SignExtend)
+  if (ShiftLeft || LogicalRightShift || ArithmeticShift || SignExtend ||
+      Bitwise)
     S << "    try grind\n  all_goals\n";
   S << R"(    by_cases low : i < 32
     · simp [hi, low, show ¬32 ≤ i by omega, show 32+i < 64 by omega, show ¬32+i < 32 by omega)";
@@ -357,7 +358,7 @@ bool hasPackedOutputs(const O &Dag) {
   });
 }
 void emitValid(raw_ostream &S, const O &Dag, unsigned CoinCount,
-               const A *FreezeInputs) {
+               const A *FreezeInputs, bool DefinedEntry) {
   bool Coins = CoinCount != 0;
   auto &Inputs = array(Dag, "inputs");
   bool Saturating = false, Modular = false, Division = false;
@@ -547,7 +548,9 @@ void emitValid(raw_ostream &S, const O &Dag, unsigned CoinCount,
     S << "  all_goals try exact FPBits.narrowHalf _ _\n";
   // Planned choices have a definedness guard on the extra inputs.
   // Split only on the reads of the current output, as for unguarded DAGs.
-  if (!Coins && Guard[0] == "and" && Inputs.size() > 4)
+  // The guard of a defined entry only closes the poison cases below.
+  bool Facts = !Coins && !DefinedEntry && Guard[0] != "true";
+  if (Facts && Guard[0] == "and" && Inputs.size() > 4)
     S << R"(  all_goals try
     simp only [Bool.and_eq_true, beq_iff_eq] at hg
     repeat' obtain ⟨hz, hg⟩ := hg
@@ -555,7 +558,7 @@ void emitValid(raw_ostream &S, const O &Dag, unsigned CoinCount,
     | exact (xorZero _ _ _ (he _ _) (by assumption)).1
     | exact (xorZero _ _ _ (he _ _) (by assumption)).2
 )";
-  if (!Coins && Guard[0] != "true" && Inputs.size() <= 4) {
+  if (Facts && Inputs.size() <= 4) {
     for (unsigned I = 0; I < Inputs.size(); ++I)
       S << "  all_goals have hs" << I << " := he " << integer(Inputs[I]) << " "
         << I << "\n";
@@ -951,6 +954,9 @@ std::string leanSource(const O &Binding, bool Refute, const A *Witness) {
       !Binding.get("reverseDag") && !Binding.get("sourceNumberChoices"))
     Lanes = laneRule(Whole);
   auto &Dag = Lanes ? object(*Lanes, "dag") : Whole;
+  // Only assumeEntryPolicy gives facts to a function without an interface.
+  bool DefinedEntry = Binding.get("programs") && !Binding.get("interface") &&
+                      array(Dag, "guard")[0] != "true";
   std::string source;
   raw_string_ostream s(source);
   bool GFX1100 =
@@ -1017,7 +1023,7 @@ set_option linter.unusedSimpArgs false
       s << "theorem verified : rewrite.Valid := WordSym." << Lemma
         << " rewrite (by decide)\n";
     } else {
-      emitValid(s, Dag);
+      emitValid(s, Dag, 0, nullptr, DefinedEntry);
     }
   } else {
     // Solve for an assignment that separates the two sides. The final proof
@@ -1102,8 +1108,9 @@ def firstFailure (a : Assignment) : Nat :=
       }
       s << "]\ndef poisonInputs : List Nat := " << V(A(Poison)) << "\n";
     } else {
+      // The live-ins of a function are defined, so the query has no poison.
       s << "run_cmd GMIR.Separate.solveRewrite rewrite "
-        << (Standalone || Vector ? "true" : "false")
+        << (Standalone ? "true" : "false")
         << (Operands ? " (some ⟨operands, finiteOperands, groups⟩) ["
                      : " none [");
       // The theorem for a source number choice applies to a quiet NaN.
@@ -1201,6 +1208,9 @@ theorem programVerified : ¬ returned :=
   if (Programs && Binding.getObject("interface"))
     linkInterface(s, *Programs, array(Dag, "inputs"), Refute,
                   Binding.getObject("reverseDag"));
+  else if (DefinedEntry)
+    linkInterface(s, *Programs, array(Dag, "inputs"), Refute,
+                  Binding.getObject("reverseDag"), /*Physical=*/true);
   else if (Programs)
     linkProgram(s, *Programs, array(Whole, "inputs"), Refute, Plan,
                 Binding.getObject("reverseDag"), Binding.getObject("wave"));

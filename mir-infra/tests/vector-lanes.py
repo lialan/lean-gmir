@@ -74,7 +74,7 @@ def add_two_in_lane_13(n, w):
 
 
 def packed_copy(n, w):
-    """The words are strict in all their bytes, so one poison byte also changes its three neighbors."""
+    """The words are strict in all their bytes. The entry contract gives each byte of the live-ins a value."""
     words = f"<{n * w // 32} x s32>"
     return [f"%a:_({words}) = G_BITCAST %x(<{n} x s{w}>)", f"%r:_(<{n} x s{w}>) = G_BITCAST %a({words})"]
 
@@ -123,6 +123,7 @@ RIGHT = {
     "split_16x16": (16, 16, copy, split_copy),
     "shared_8x16": (8, 16, shared(select_max), shared(maximum)),
 }
+# Each pair is wrong, but "pack" is wrong only for a poison live-in. The entry contract excludes that input.
 WRONG = {
     "lane_13_of_16x8": (16, 8, add_one, add_two_in_lane_13),
     "lane_13_of_32x8": (32, 8, add_one, add_two_in_lane_13),
@@ -224,11 +225,15 @@ def failures(row):
 
 def check_wrong(rows):
     for name, row in rows.items():
-        assert row["status"] == "REFUTED", (name, row)
-        assert "theorem programVerified : ¬beforeP.Refines afterP" in claim(wrong, row), name
+        kind = "" if name.startswith("pack") else "¬"
+        assert row["status"] == ("REFUTED" if kind else "PROVED") and row["entryPolicy"] == "gmir-entry-v2", (name, row)
+        statement = f"theorem programVerified : {kind}beforeP.RefinesOn afterP (GMIR.EntryContract.Holds entryContract)"
+        assert statement in claim(wrong, row), name
+        if not kind:
+            continue
         n, w = WRONG[name][:2]
         inputs, bad, outputs = failures(row)
-        assert len(inputs) == 2 * n and len(outputs) == n, name
+        assert len(inputs) == 2 * n and len(outputs) == n and None not in inputs, name
         if name.startswith("lane_13"):
             old, new = outputs[13]
             assert bad == [13] and (old + 1) % 2 ** w == new, (name, row["witness"])
@@ -237,13 +242,8 @@ def check_wrong(rows):
             assert inputs[lane] + inputs[n + lane] >= 2 ** w, (name, row["witness"])
             assert outputs[lane] == [(inputs[lane] + inputs[n + lane]) % 2 ** w, None], (name, row["witness"])
             assert all(value is not None for k, pair in enumerate(outputs) if k != lane for value in pair), name
-        elif name.startswith("exchange"):
-            assert bad and set(bad) <= {2, 13}, (name, row["witness"])
         else:
-            # The poison byte is poison on both sides. The other bytes of its word are poison only after the pack.
-            word, = {k // 4 for k, value in enumerate(inputs[:n]) if value is None}
-            assert bad and {k // 4 for k in bad} == {word}, (name, row["witness"])
-            assert all(outputs[k][1] is None for k in bad), (name, row["witness"])
+            assert bad and set(bad) <= {2, 13}, (name, row["witness"])
 
 
 if sys.argv[1] == "prove":

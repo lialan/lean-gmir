@@ -483,8 +483,17 @@ struct Session {
       row["reason"] = unresolvedReason(binding, reverse, local);
       return "UNKNOWN";
     }
-    for (unsigned Attempt = 0; Attempt < (CFG ? 3u : 2u); ++Attempt) {
-      bool Negative = Attempt != 0;
+    // Try the claim for each entry state first. If it has no proof and no
+    // counterexample with defined live-ins, assume the entry contract.
+    std::optional<O> Restricted;
+    if (!Total && !local)
+      Restricted = assumeEntryPolicy(binding);
+    for (unsigned Attempt = 0; Attempt < (CFG || Restricted ? 3u : 2u);
+         ++Attempt) {
+      bool Assumed = Restricted && Attempt == 2;
+      if (Assumed && TimedOut)
+        break;
+      bool Negative = Attempt != 0 && !Assumed;
       // A counterexample to one permitted source choice cannot exclude
       // the other non-finite results.
       if (Negative && (Branch || Specialized ||
@@ -498,7 +507,7 @@ struct Session {
       if (Negative &&
           (binding.get("freeOrder") || binding.get("openRanges")))
         continue;
-      bool Cycles = Attempt == 2;
+      bool Cycles = CFG && Attempt == 2;
       bool ConcreteWitness =
           Negative && (isFPChoiceProgram(binding) || binding.get("conditions"));
       const A *Inputs = nullptr, *Choices = nullptr;
@@ -521,8 +530,9 @@ struct Session {
                    : Negative && (Total || CFG || binding.getObject("slice") ||
                                   TrapSearch)
                        ? programRefutation(binding, Cycles, Total)
-                   : CFG || Branch ? controlSource(binding)
-                                   : leanSource(binding, Negative);
+                   : CFG || Branch
+                       ? controlSource(binding)
+                       : leanSource(Assumed ? *Restricted : binding, Negative);
       if (Total && !Claim.empty())
         Claim += totalClaim(binding, Negative, Cycles);
       if (Opaque && !Claim.empty())
@@ -606,6 +616,9 @@ struct Session {
                          : Opaque             ? "opaqueVerified"
                                               : "programVerified";
         row["basis"] = Negative ? "function-refutation" : "function-theorem";
+        // A claim without the contract holds for each entry state.
+        if (!Total && StringRef(Claim).contains("GMIR.EntryContract.Holds"))
+          row["entryPolicy"] = EntryPolicy;
         if (!Total)
           row["conclusion"] =
               Negative ? "counterexample" : "behavioral_refinement";

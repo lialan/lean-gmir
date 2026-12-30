@@ -102,21 +102,18 @@ def packed_cases():
         ["returns", "fallthrough", [16, 0]],
     ]
     row = rows["missing"]
-    assert row["status"] == "REFUTED" and row["scope"] == "Function", row
-    (entries, coins), (before, after) = row["witness"]
-    # Lane 0 of the second vector is poison. Packing it without a freeze
-    # poisons the defined low half from the first vector as well.
-    assert entries == [[16, [1048576 + i, 0]] for i in (0, 1, 3)]
-    assert len(coins) == 1 and all(c == 0 for c in coins[0])
-    assert before == ["returns", "fallthrough", [0, None]]
-    assert after == ["returns", "fallthrough", [None, None]]
+    # Only a poison lane of a live-in needs the second freeze, and the entry
+    # contract excludes it. The proof of a choice cannot use the contract.
+    assert row["status"] == "UNKNOWN" and "witness" not in row, row
+    assert row["reason"] == "kernel did not discharge the complete claim"
 
 
 def replay_packed():
     cmd = [gm, "replay", "--strict", "--evidence", "packed"]
     result = json.loads(subprocess.check_output(cmd))
     assert result["status"] == "ACCEPTED" and result["libraryChecks"] == 1
-    assert result["summary"]["proven"] == 3 and result["summary"]["refuted"] == 2
+    assert result["summary"]["proven"] == 3
+    assert result["summary"]["refuted"] == result["summary"]["unknown"] == 1
     path = Path("packed/binding-0.json")
     binding = json.loads(path.read_bytes())
     binding["freezeMasks"][0] = 2
@@ -131,9 +128,9 @@ if sys.argv[1] == "prove":
     source = test / "AMDGPU/GlobalISel/legalize-shuffle-vector.mir"
     run = subprocess.run([gm, "pass", source, "--pass", "legalizer", "--strict-ci",
                           "--output", evidence], stdout=subprocess.PIPE)
-    assert run.returncode == 4, run.stdout
+    assert run.returncode == 0, run.stdout
     report = json.loads(run.stdout)
-    assert report["counts"] == {"PROVED": 10, "REFUTED": 3}
+    assert report["counts"] == {"PROVED": 13}
     rows = report["runs"][0]["functions"]
     assert len(rows) == 13
     assert all(row["scope"] == "Function" and row["direction"] == "new_refines_old"
@@ -141,12 +138,10 @@ if sys.argv[1] == "prove":
     holes = rows["shufflevector_v2s32_undef_undef"]
     assert holes["status"] == "PROVED" and holes["composition"] == "choice-value"
     assert (evidence / holes["claim"]).read_text().count(".pick 32 ") == 2
-    for name, slot in (("v2s16_0_1", 1), ("v2s16_1_0", 0), ("v3s16_2_0", 0)):
-        row = rows["shufflevector_" + name]
-        assert row["status"] == "REFUTED"
-        inputs, outputs = row["witness"]
-        assert inputs[0] is None and inputs[1:] == [0] * (len(inputs) - 1)
-        assert outputs[slot] == [0, None]
+    # The legalizer packs the lanes. A poison lane would then change the other
+    # lane, so these three proofs need the entry contract.
+    assert {name for name, row in rows.items() if "entryPolicy" in row} == {
+        "shufflevector_" + name for name in ("v2s16_0_1", "v2s16_1_0", "v3s16_2_0")}
 else:
     replay_packed()
     cmd = [gm, "replay", "--strict", "--evidence", evidence]
@@ -155,7 +150,7 @@ else:
     path = evidence / "report.json"
     report = json.loads(path.read_text())
     row = report["runs"][0]["functions"]["shufflevector_v2s16_0_1"]
-    row["witness"][0][0] = 0
+    assert row.pop("entryPolicy") == "gmir-entry-v2"
     path.write_text(json.dumps(report))
     bad = subprocess.run(cmd, capture_output=True)
     assert bad.returncode and b"mismatch" in bad.stderr, bad

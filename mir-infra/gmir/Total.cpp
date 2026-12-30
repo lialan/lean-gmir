@@ -19,10 +19,12 @@ EntryRegisters entryRegisters(const O &Binding, bool Total) {
     for (const auto &Width : array(object(Binding, "dag"), "inputs"))
       Reads.emplace(integer(Width), Index++);
   } else {
-    for (const auto &Inst : array(obj(array(Binding, "programs")[0]), "insts"))
-      for (const auto &Arg : arr(arr(Inst)[4]))
-        if (arr(Arg)[0] == "read" && integer(arr(Arg)[2]) >= (1u << 20))
-          Reads.emplace(integer(arr(Arg)[1]), integer(arr(Arg)[2]));
+    // An input that only the new side reads is also defined.
+    for (const auto &Program : array(Binding, "programs"))
+      for (const auto &Inst : array(obj(Program), "insts"))
+        for (const auto &Arg : arr(arr(Inst)[4]))
+          if (arr(Arg)[0] == "read" && integer(arr(Arg)[2]) >= (1u << 20))
+            Reads.emplace(integer(arr(Arg)[1]), integer(arr(Arg)[2]));
   }
   return Reads;
 }

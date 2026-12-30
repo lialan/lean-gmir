@@ -19,6 +19,15 @@ theorem EntryContract.of_entryRegs (c : EntryContract) {xs : List (Nat × Nat ×
     (h : definedOnB c.defined xs = true) : EntryContract.Holds c (entryRegs xs) :=
   DefinedOn.of_entryRegs h
 
+/-- Each input of the contract has a value in this register file. The kernel decides it for a counterexample. -/
+theorem EntryContract.of_values {c : EntryContract} {z : Regs}
+    (h : (c.defined.all fun d => z d.1 d.2 != .poison) = true) : EntryContract.Holds c z := by
+  intro w i m
+  have v := List.all_eq_true.mp h (w, i) m
+  cases e : z w i with
+  | poison => simp [e] at v
+  | val x => exact ⟨x, rfl⟩
+
 variable {A : Regs → Prop} {C : MemoryContract}
 
 theorem Program.Refines.restrict {p q : Program} (h : p.Refines q) : p.RefinesOn q A :=
