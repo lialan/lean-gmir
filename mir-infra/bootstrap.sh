@@ -1,7 +1,12 @@
 #!/bin/sh
 # Recreate the pinned upstream build under the worktree. LLVM's build tooling
 # is needed only here. No developer cache or shared source tree is modified.
+# With "llvm", stop after the LLVM build. build.sh then builds the rest.
 set -eu
+case "${1:-all}" in
+  llvm|all) ;;
+  *) echo "usage: sh bootstrap.sh [all|llvm]" >&2; exit 2 ;;
+esac
 cd "$(dirname "$0")"
 pin=37a1706d0eac1774701a0a44d9fb4fa542f56fde
 cache=${GMIR_CACHE:-$HOME/.cache/lean-gmir}
@@ -27,4 +32,5 @@ cmake -G Ninja -S "$root/src/llvm" -B "$root/out" \
   '-DLLVM_TARGETS_TO_BUILD=AArch64;AMDGPU;RISCV;X86;ARM;Mips' \
   -DLLVM_APPEND_VC_REV=OFF -DLLVM_FORCE_VC_REVISION="$pin" -DLLVM_VERSION_SUFFIX="-gmir-$pin"
 ninja -C "$root/out" -j "${JOBS:-2}" llc FileCheck
+if [ "${1:-all}" = llvm ]; then exit 0; fi
 LLVM_ROOT="$root" MIR_LLVM_REPO="$repo" sh build.sh

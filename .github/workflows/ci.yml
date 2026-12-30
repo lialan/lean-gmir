@@ -101,9 +101,12 @@ jobs:
     runs-on: ubuntu-22.04
     timeout-minutes: 350
     env:
-      CC: clang
-      CXX: clang++
-      JOBS: 2
+      # Absolute paths. The Lean toolchain comes first in PATH and has a clang without the C headers.
+      CC: /usr/bin/clang
+      CXX: /usr/bin/clang++
+      JOBS: 4
+      LLVM_PIN: 37a1706d0eac1774701a0a44d9fb4fa542f56fde
+      SYSTEM_PATH: /usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
     steps:
       - uses: actions/checkout@v4
         with: {persist-credentials: false}
@@ -111,21 +114,48 @@ jobs:
         with: {tests: 'false'}
       - uses: actions/download-artifact@v4
         with: {name: lake}
-      - name: Build the default LLVM backend
+      - name: Restore the LLVM build
+        id: llvm
+        uses: actions/cache/restore@v4
+        with:
+          path: .build/llvm
+          key: native-llvm-37a1706d0eac1774701a0a44d9fb4fa542f56fde-${{ hashFiles('mir-infra/bootstrap.sh') }}-v1
+      - name: Fetch the LLVM sources
+        env:
+          # With a restored build, build.sh reads only five source files.
+          FILTER: ${{ steps.llvm.outputs.cache-hit == 'true' && '--filter=blob:none' || '' }}
         run: |
           zstd -dc lake.tar.zst | tar -xf - && rm lake.tar.zst
           sudo apt-get update -q && sudo apt-get install -qy ninja-build clang
           export MIR_LLVM_REPO="$RUNNER_TEMP/llvm.git"
-          git init --bare "$MIR_LLVM_REPO"
-          git --git-dir="$MIR_LLVM_REPO" fetch --depth=1 https://github.com/llvm/llvm-project.git 37a1706d0eac1774701a0a44d9fb4fa542f56fde
-          sh mir-infra/bootstrap.sh
+          echo "MIR_LLVM_REPO=$MIR_LLVM_REPO" >> "$GITHUB_ENV"
+          git init -q --bare "$MIR_LLVM_REPO"
+          git --git-dir="$MIR_LLVM_REPO" remote add origin https://github.com/llvm/llvm-project.git
+          git --git-dir="$MIR_LLVM_REPO" fetch -q --depth=1 $FILTER origin "$LLVM_PIN"
+      - name: Build LLVM
+        if: steps.llvm.outputs.cache-hit != 'true'
+        run: PATH="$SYSTEM_PATH" sh mir-infra/bootstrap.sh llvm
+      # Save now. A failure in a later step must not cost the next run another LLVM build.
+      - name: Save the LLVM build
+        if: steps.llvm.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: .build/llvm
+          key: ${{ steps.llvm.outputs.cache-primary-key }}
+      - name: Build the default LLVM backend
+        run: |
+          # The backend must use the compilers of the LLVM build, also when the cache supplied it.
+          grep -x "CMAKE_C_COMPILER:[A-Z]*=$CC" .build/llvm/out/CMakeCache.txt
+          grep -x "CMAKE_CXX_COMPILER:[A-Z]*=$CXX" .build/llvm/out/CMakeCache.txt
+          PATH="$SYSTEM_PATH" sh mir-infra/build.sh
       - name: Package the LLVM backend for the test matrix
         run: |
           tar --zstd -cf native.tar.zst .build/mir/{gmir-native,mir,mir-check,mir-llc} .build/llvm/out/bin/{FileCheck,llc}
       - uses: actions/upload-artifact@v4
-        with: {name: native, path: native.tar.zst, retention-days: 2, compression-level: 0}
+        with: {name: native, path: native.tar.zst, if-no-files-found: error, retention-days: 2, compression-level: 0}
       - name: Check default dispatch, Lean proofs, counterexamples and replay
         run: |
+          install -m 755 .github/leanchecker .lake/build/bin/leanchecker
           sh mir-infra/tests/no-fallback.sh "$RUNNER_TEMP/isolated"
           gm=.lake/build/bin/gmir
           out="$RUNNER_TEMP/legalizer"
