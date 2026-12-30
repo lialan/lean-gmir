@@ -255,6 +255,9 @@ def Problem.solve (p : Problem) (facts : Array Lit) (conflicts := 400000) : IO (
     file.putStr (facts.foldl (fun text l => text ++ s!"{l} 0\n") "")
     file.flush
     let solver := ((← IO.appPath).parent.getD ".") / "cadical"
+    -- The driver reads this text and reports it as the reason of the verdict.
+    unless ← solver.pathExists do
+      throw <| IO.userError s!"solver cadical not found at {solver}"
     let found ← IO.Process.output
       { cmd := solver.toString, args := options ++ #["-c", toString conflicts, path.toString] }
     if found.exitCode != 10 then

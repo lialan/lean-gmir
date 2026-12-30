@@ -132,6 +132,17 @@ void artifact(const Options &o, const std::string &name, StringRef content) {
   else
     save(o.out / name, content);
 }
+constexpr StringLiteral NoSolver = "solver cadical not found at ";
+// The reason of an unresolved claim. Without the solver no counterexample can
+// be found, so the report must name the file that is missing.
+std::string searchReason(const A &Failures, StringRef Otherwise) {
+  for (const auto &Failure : Failures) {
+    auto Path = obj(Failure).getString("response").value_or("").split(NoSolver);
+    if (!Path.second.empty())
+      return (NoSolver + Path.second.split('\n').first).str();
+  }
+  return Otherwise.str();
+}
 struct Session {
   Options opt;
   bool audited = false;
@@ -166,7 +177,8 @@ struct Session {
   }
   // Solve for one lane, its input and its choice. The claim then checks the
   // lane against every source choice. A failed query leaves the witness empty.
-  A laneWitness(const A &Pairs) {
+  // Record a missing solver in `Failures`.
+  A laneWitness(const A &Pairs, A &Failures) {
     std::string Response;
     kernel(laneQuery(Pairs), Response, false, opt.LeanSeconds);
     auto Witness = json::parse(
@@ -174,6 +186,9 @@ struct Session {
     if (Witness && Witness->getAsArray())
       return std::move(*Witness->getAsArray());
     llvm::consumeError(Witness.takeError());
+    if (StringRef(Response).contains(NoSolver))
+      Failures.push_back(O{
+          {"refutation", true}, {"timeout", false}, {"response", Response}});
     return {};
   }
   void audit() {
@@ -224,6 +239,7 @@ struct Session {
             "missing recorded claim");
     auto Reason = str(*Entry, "reason");
     require(Reason == "verifier-timeout" ||
+                StringRef(Reason).starts_with(NoSolver) ||
                 Reason == "kernel did not discharge the complete claim",
             "invalid unresolved proof diagnostic");
     return Reason;
@@ -428,23 +444,22 @@ struct Session {
       }
       return Negative ? "REFUTED" : "PROVED";
     }
+    std::string Unproved = "kernel did not discharge the complete claim";
+    if (Opaque) {
+      Unproved = "no proof, and no counterexample because the value of an "
+                 "operation is not known:";
+      for (const auto &Name : array(binding, "opaque"))
+        Unproved += (" " + *Name.getAsString()).str();
+    }
+    auto Reason =
+        searchReason(Failures, TimedOut ? "verifier-timeout" : Unproved);
     Proof.Fields["attempts"] = std::move(Failures);
     Proof.Fields["code"] = recorded   ? "LEAN_REPLAY_REJECTED"
                            : TimedOut ? "LEAN_TIMEOUT"
                                       : "LEAN_UNDISCHARGED";
     require(!recorded, "claim rejected");
-    StringRef Reason = TimedOut ? "verifier-timeout"
-                                : "kernel did not discharge the complete claim";
-    std::string Unproved;
-    if (Opaque && !TimedOut) {
-      Unproved = "no proof, and no counterexample because the value of an "
-                 "operation is not known:";
-      for (const auto &Name : array(binding, "opaque"))
-        Unproved += (" " + *Name.getAsString()).str();
-      Reason = Unproved;
-    }
     Proof.emit(Reason);
-    row["reason"] = Reason.str();
+    row["reason"] = Reason;
     return "UNKNOWN";
   }
   O rewriteDirection(StringRef Text, bool Reverse, const V &Saved,
@@ -486,10 +501,10 @@ struct Session {
               "rewrite binding, source or model mismatch");
     O Row;
     bool FPSelect = Dag.getString("model") == "fpSelect";
-    A LaneWitness;
+    A LaneWitness, Failures;
     if (FPSelect) {
       if (!Replay && !opt.replay)
-        LaneWitness = laneWitness(array(Dag, "outputs"));
+        LaneWitness = laneWitness(array(Dag, "outputs"), Failures);
       else if (Replay &&
                object(obj(Saved), "result").getString("status") == "REFUTED")
         LaneWitness = A(array(object(obj(Saved), "result"), "witness"));
@@ -536,7 +551,6 @@ struct Session {
     // A certificate selects a theorem, never a program to execute. Regenerate
     // its exact source from LLVM and check it against the local Lean model.
     std::string Status = "UNKNOWN";
-    A Failures;
     for (bool Negative : {false, true}) {
       if (FPSelect    ? Negative != !LaneWitness.empty()
           : Store     ? Negative != storeMismatch(Dag).has_value()
@@ -689,8 +703,9 @@ struct Session {
       Row["explain"] = std::move(Trace);
     }
     if (Status == "UNKNOWN") {
+      Row["reason"] =
+          searchReason(Failures, "neither proof nor counterexample checked");
       Row["failures"] = std::move(Failures);
-      Row["reason"] = "neither proof nor counterexample checked";
     }
     Row["status"] = Status;
     return Row;
@@ -918,11 +933,13 @@ struct Session {
                   Failure.size() == (Failure.getBoolean("timeout") ? 3u : 2u),
               "invalid rewrite diagnostic");
     }
-    if (Unknown)
+    if (Unknown) {
+      Row["reason"] = searchReason(Trace, str(Row, "reason"));
       Row["failures"] = A(Trace);
-    else
+    } else {
       Trace.push_back(
           O{{"stage", "kernel"}, {"outcome", field(Row, "status")}});
+    }
     if (Explain)
       Row["explain"] = std::move(Trace);
   }

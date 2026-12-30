@@ -687,8 +687,10 @@ void emitCanonicalization(raw_ostream &OS, const O &Binding, bool Negative,
         OS << (I ? "," : "") << "(" << W << "," << (1048576 + I) << "," << *Bits
            << ")";
       }
+      // A row has no trailing zeros. The Lean definitions of an execution
+      // use zero for each instruction after the end of the row.
       require(WitnessChoices && WitnessChoices->size() == 1 &&
-                  arr(WitnessChoices->front()).size() == Target.size(),
+                  arr(WitnessChoices->front()).size() <= Target.size(),
               "floating witness choices");
       OS << "]\ndef coins : List (List Nat) := [[";
       interleaveComma(arr(WitnessChoices->front()), OS, [&](const V &Choice) {

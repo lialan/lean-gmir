@@ -10,8 +10,9 @@ RUN apt-get update -q && apt-get install -qy --no-install-recommends ca-certific
 COPY ${PACKAGE} /package.tar.gz
 RUN mkdir /opt/lean-gmir && tar -xzf /package.tar.gz --strip-components=1 -C /opt/lean-gmir
 # Install the toolchain that the package names. A proof check needs lake,
-# lean, leanchecker and the compiled Lean library. Remove the C toolchain,
-# the static libraries and the editor files.
+# lean, leanchecker and the compiled Lean library. The search for a
+# counterexample starts the SAT solver cadical from the directory of lean.
+# Remove the C toolchain, the static libraries and the editor files.
 RUN curl -sSfL --retry 5 -o /elan-init.sh \
       https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh \
   && sh /elan-init.sh -y --no-modify-path --default-toolchain none \
@@ -21,7 +22,9 @@ RUN curl -sSfL --retry 5 -o /elan-init.sh \
   && cd /opt/lean \
   && find . \( -name '*.a' -o -name '*.ilean' \) -delete \
   && rm -rf include lib/clang lib/glibc lib/libclang-cpp.so* lib/libLLVM*.so* \
-  && find bin -type f ! -name lean ! -name lake ! -name leanchecker -delete
+  && find bin -type f ! -name lean ! -name lake ! -name leanchecker \
+       ! -name cadical -delete \
+  && test -x bin/cadical
 
 FROM python:3.13-slim-bookworm
 LABEL org.opencontainers.image.source=https://github.com/lialan/lean-gmir \

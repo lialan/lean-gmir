@@ -17,7 +17,8 @@ The package contains gmir, its C++ driver, the patched LLVM tools and the
 compiled Lean library. You do not build LLVM. Install these programs first:
 
 - [elan](https://github.com/leanprover/elan#installation). A proof check runs
-  the Lean toolchain that the package names.
+  the Lean toolchain that the package names. The search for a counterexample
+  runs the SAT solver `cadical` of that toolchain.
 - Python 3 as `python3`, only the standard library. The releases are checked
   with Python 3.13.
 - The system libraries `liblzma5` and `libstdc++6` (GCC 12 or later). Ubuntu
@@ -48,7 +49,9 @@ source files that only the repository has.
 
 ## Container
 
-The image contains the package, the Lean toolchain and Python 3.13.
+The image contains the package, Python 3.13 and the parts of the Lean
+toolchain that gmir needs: `lean`, `lake`, `leanchecker` and the SAT solver
+`cadical`.
 
 ```sh
 version=vX.Y.Z
@@ -70,7 +73,8 @@ CLI and a nested sandbox. Use the package or a source build for that.
 
 You need Git, [elan](https://github.com/leanprover/elan#installation) and
 Python 3.13 as `python3`. Elan downloads the pinned Lean toolchain on first
-use. The C++ driver also needs a C++17 compiler, CMake, Ninja,
+use. The toolchain includes the SAT solver `cadical`, so you do not install a
+solver. The C++ driver also needs a C++17 compiler, CMake, Ninja,
 patch and shasum. The first build compiles LLVM.
 
 ```sh
@@ -127,6 +131,17 @@ gmir replay --strict --evidence xor-proof
 
 Expect `PROVED` and then `ACCEPTED`. Leave `GMIR_MIR_ENGINE` unset or set
 it to `native`. Other values cause an error.
+
+To check the solver, verify a rewrite that is wrong. Expect `REFUTED`.
+
+```sh
+gmir verify examples/weak.mir
+```
+
+gmir starts `cadical` from the directory that contains the `lean` program of
+the toolchain. If the file is not there, a wrong rewrite gets `UNKNOWN` with
+the reason `solver cadical not found at` and the path. Install the complete
+toolchain again with `elan toolchain uninstall` and `elan toolchain install`.
 
 ## Live LLVM PRs
 
