@@ -101,6 +101,9 @@ if sys.argv[1] == "prove":
         if name == "neg_s16":
             # Negating the sign bit twice works for either 16-bit format.
             want = "PROVED"
+        if name == "remainder":
+            # The same G_FREM of the same operand after two G_FNEG.
+            want = "PROVED"
         if want not in ("PROVED", "REFUTED"):
             assert row["status"] == ("UNKNOWN" if want is None else "UNSUPPORTED"), row
             continue
