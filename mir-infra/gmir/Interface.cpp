@@ -25,12 +25,16 @@ static bool isInterfaceType(StringRef Type) {
 
 // The rewrite reader gives each fact its meaning, so an entry fact and the
 // same line in a rewrite cannot differ. Use its guard, and its input widths to
-// check that both readers give the same number to each lane.
+// check that both readers give the same number to each lane. A separate process
+// reads the facts, because a rejected fact is a reason for each function. The
+// generated file keeps the line numbers of the interface for this reason.
 static O entryFacts(const Options &Opt, const A &Names, const A &Inputs,
-                    const A &Facts) {
+                    const A &Facts, unsigned InputLine,
+                    ArrayRef<unsigned> Lines) {
   if (Facts.empty())
     return O{{"guard", A{"true"}}};
-  std::string Text = "inputs ", Result;
+  std::string Text(InputLine - 1, '\n'), Result;
+  Text += "inputs ";
   for (unsigned I = 0; I < Names.size(); ++I) {
     auto Name = *Names[I].getAsString(), Type = *Inputs[I].getAsString();
     Text += ((I ? ", " : "") + Name + ":_(" + Type + ")").str();
@@ -45,11 +49,23 @@ static O entryFacts(const Options &Opt, const A &Names, const A &Inputs,
     Text += ", " + Result + ":_(i1)";
   }
   Text += "\n";
-  for (const auto &Fact : Facts)
+  unsigned Next = InputLine + 1;
+  for (auto [Fact, Line] : llvm::zip_equal(Facts, Lines)) {
+    Text += std::string(Line - Next, '\n');
     Text += ("pre " + *Fact.getAsString() + "\n").str();
+    Next = Line + 1;
+  }
   Text += "ret " + Result + "\n=>\nret " + Result + "\n";
-  auto Binding = bindRewrite(Opt, Text);
-  const auto &Dag = object(Binding, "dag");
+  auto Path = Opt.tmp / "facts.mir";
+  std::filesystem::remove(Path);
+  save(Path, Text);
+  O Checked;
+  auto Error = checkRewrite(Opt, Path, &Checked);
+  if (!Error.empty()) {
+    require(str(Error, "status") != "TOOL_ERROR", str(Error, "reason"));
+    return O{{"reason", field(Error, "reason")}};
+  }
+  const auto &Dag = object(Checked, "dag");
   return O{{"guard", field(Dag, "guard")}, {"widths", field(Dag, "inputs")}};
 }
 
@@ -67,8 +83,11 @@ O parseInterface(const Options &Opt, StringRef Text) {
     List.push_back(std::move(Name));
   };
   SmallVector<StringRef> Lines;
-  Text.split(Lines, '\n', -1, false);
+  SmallVector<unsigned> FactLines;
+  unsigned Number = 0, InputLine = 0;
+  Text.split(Lines, '\n');
   for (auto Line : Lines) {
+    ++Number;
     Line = Line.trim();
     if (Line.empty())
       continue;
@@ -82,6 +101,7 @@ O parseInterface(const Options &Opt, StringRef Text) {
       require(!HasInputs && Facts.empty() && !Items.empty(),
               "expected one inputs line before the pre lines");
       HasInputs = true;
+      InputLine = Number;
       for (auto Item : Items) {
         auto [Name, Type] = Item.trim().split(":_(");
         StringRef ID = Name;
@@ -105,6 +125,7 @@ O parseInterface(const Options &Opt, StringRef Text) {
           Reason = ("unsupported entry fact " + Kind).str();
       }
       Facts.push_back(Rest.str());
+      FactLines.push_back(Number);
     } else {
       require(Word == "ret" && !Items.empty(),
               "expected inputs, pre or ret instead of '" + Line + "'");
@@ -119,7 +140,7 @@ O parseInterface(const Options &Opt, StringRef Text) {
     Reason = "interface size: the maximum is 16 inputs and 64 results";
   O Interface;
   if (Reason.empty())
-    Interface = entryFacts(Opt, Names, Inputs, Facts);
+    Interface = entryFacts(Opt, Names, Inputs, Facts, InputLine, FactLines);
   else
     Interface["reason"] = Reason;
   Interface["names"] = std::move(Names);

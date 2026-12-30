@@ -36,6 +36,9 @@ std::string hexBits(const APInt &Bits);
 O inspectRewrite(const Options &Opt, const O &Binding, StringRef Inputs);
 O bindRewrite(const Options &Opt, StringRef Text, bool Reverse = false);
 O parseInterface(const Options &Opt, StringRef Text);
+// The status and the reason of a rejected rewrite, or an empty object.
+O checkRewrite(const Options &Opt, const std::filesystem::path &Source,
+               O *Checked = nullptr);
 O translationRules(const Options &Opt, StringRef IR, StringRef Dump,
                    StringRef &Error);
 A extractCombines(StringRef IncludeDir, StringRef Selector);

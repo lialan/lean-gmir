@@ -2146,6 +2146,9 @@ struct Scalar {
                 (NEONPred && (Count < 2 || w != width.at(Reg) ||
                               (Count * w != 64 && Count * w != 128))))
               return fail("unsupported AArch64 floating comparison type");
+          } else if (ClassTest && !FPProgram && BFloatRegisters.count(Reg)) {
+            // The rule reads the class with the IEEE format of the width.
+            return fail("unsupported G_IS_FPCLASS on bf16");
           } else if (FPTest &&
                      ((w != 1 && (w != 32 || BFloatRegisters.count(Reg))) ||
                       !IntegerOperands.count(d) ||

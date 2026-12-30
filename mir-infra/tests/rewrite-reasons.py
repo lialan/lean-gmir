@@ -17,6 +17,13 @@ def statements(source, output, guard=("true",)):
                            outputs=[[output, "%x"]]))
 
 
+def classes(ty, fact):
+    """A class fact on a type that names no IEEE format."""
+    return (f"inputs %x:_({ty})\npre {fact}\nret %x\n=>\nret %x\n", "UNSUPPORTED",
+            f"unsupported floating-point class fact on %x: type {ty} does not name an IEEE format, expected f16, f32 "
+            f"or f64 at line 2: pre {fact}")
+
+
 # Name: (text, status, reason).
 cases = {
     # LLVM requires the immediate of these opcodes. No register replaces it.
@@ -77,6 +84,16 @@ cases = {
                 "unsupported divisor: G_UDIV with operand types i32, i32 and result type i32 at line 2"),
     "guard": ("inputs %x:_(i8)\npre %x nonzero\npre signbits(%x, 9)\nret %x\n=>\nret %x\n", "INVALID_INPUT",
               "invalid sign bit count at line 3: pre signbits(%x, 9)"),
+    # A bfloat infinity is 0x7f80. The class test in Lean reads 16 bits as IEEE half, where 0x7f80 is a NaN.
+    "class-bfloat": ("inputs %x:_(bf16)\npre fpclasses(%x, 516)\n%b:_(i16) = G_BITCAST %x(bf16)\n"
+                     "%m:_(i16) = G_AND %b, i16 0x7fff\n%r:_(i1) = G_ICMP intpred(eq), %m(i16), i16 0x7f80\nret %r\n"
+                     "=>\n%r:_(i1) = G_CONSTANT i1 true\nret %r\n", *classes("bf16", "fpclasses(%x, 516)")[1:]),
+    "class-untyped": classes("s16", "%x FPClasses:(inf)"),
+    "class-integer": classes("i32", "fpclasses(%x, 516)"),
+    "class-lanes": classes("<2 x bf16>", "%x(<2 x bf16>) FPClasses:(nan inf)"),
+    "class-json": (json.dumps(dict(inputs=[["%x", 16]], guard=["fpclasses", "%x", 516], source=[], target=[],
+                                   outputs=[["%x", "%x"]])), "UNSUPPORTED",
+                   "fp-format-unknown: JSON does not distinguish f16 from bf16 in the guard"),
     # Parse errors have the line of the user's file, also after a literal.
     "assignment": ("%r:_(s32) = G_ADD %x(s32), i32 1\n; comment\nfoo bar ; tail\nret %r\n=>\nret %x\n",
                    "INVALID_INPUT", "expected assignment or ret at line 3: foo bar"),

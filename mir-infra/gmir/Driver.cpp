@@ -82,6 +82,39 @@ static O counterexample(const O &Binding, const A &Witness, unsigned Slot) {
            {"output", Slot * (Factor ? Factor : 1)}};
 }
 
+// A malformed rewrite must not discard other rows in the batch. Isolate
+// LLVM diagnostics and validate the decoded statement before proof search.
+O checkRewrite(const Options &Opt, const fs::path &Source, O *Checked) {
+  auto Output = Opt.tmp / "check.json";
+  auto Log = Opt.tmp / "check.log";
+  std::string Error;
+  fs::remove(Log);
+  int Code = runCommand(
+      {(Opt.bin / "gmir-native").string(), "check", Source.string()}, Output,
+      {}, 180, Log, Error);
+  if (Code) {
+    auto Data = readFile(Output.native());
+    if ((Code == 2 || Code == 3) && !Data.empty()) {
+      auto Reply = parse(Data, true);
+      if (obj(Reply).getString("status") ==
+          (Code == 2 ? "INVALID_INPUT" : "UNSUPPORTED"))
+        return obj(Reply);
+    }
+    auto Messages = readFile(Log.native());
+    auto Detail = StringRef(Messages).rsplit("mir-diagnostic: ").second;
+    if (Code == 2 && !Detail.empty()) {
+      auto Record = parse(Detail, true);
+      if (obj(Record).getString("code") == "INVALID_INPUT")
+        return O{{"status", "INVALID_INPUT"},
+                 {"reason", str(obj(Record), "reason")}};
+    }
+    return O{{"status", "TOOL_ERROR"}, {"reason", Error + Messages}};
+  }
+  if (Checked)
+    *Checked = obj(parse(readFile(Output.native()), true, 264));
+  return {};
+}
+
 namespace {
 // The paths below are created by this process only. Never execute a source
 // file from the evidence directory, even following a successful comparison.
@@ -797,41 +830,10 @@ struct Session {
     return Row;
   }
 
-  // A malformed rewrite must not discard other rows in the batch. Isolate
-  // LLVM diagnostics and validate the decoded statement before proof search.
-  O checkRewrite(const fs::path &Source) {
-    auto Output = opt.tmp / "check.json";
-    auto Log = opt.tmp / "check.log";
-    std::string Error;
-    fs::remove(Log);
-    int Code = runCommand(
-        {(opt.bin / "gmir-native").string(), "check", Source.string()}, Output,
-        {}, 180, Log, Error);
-    if (Code) {
-      auto Data = readFile(Output.native());
-      if ((Code == 2 || Code == 3) && !Data.empty()) {
-        auto Reply = parse(Data, true);
-        if (obj(Reply).getString("status") ==
-            (Code == 2 ? "INVALID_INPUT" : "UNSUPPORTED"))
-          return obj(Reply);
-      }
-      auto Messages = readFile(Log.native());
-      auto Detail = StringRef(Messages).rsplit("mir-diagnostic: ").second;
-      if (Code == 2 && !Detail.empty()) {
-        auto Record = parse(Detail, true);
-        if (obj(Record).getString("code") == "INVALID_INPUT")
-          return O{{"status", "INVALID_INPUT"},
-                   {"reason", str(obj(Record), "reason")}};
-      }
-      return O{{"status", "TOOL_ERROR"}, {"reason", Error + Messages}};
-    }
-    return {};
-  }
-
   O verifyRewrite(StringRef Text, StringRef Stem, bool Equiv, bool Explain) {
     auto Source = opt.out / (Stem + ".mir").str();
     save(Source, Text);
-    if (auto Error = checkRewrite(Source); !Error.empty())
+    if (auto Error = checkRewrite(opt, Source); !Error.empty())
       return Error;
     auto Cert = (Stem + ".gmir").str();
     auto Row = proveRewrite(Text, Equiv, Explain, opt.out / Cert);
@@ -843,7 +845,7 @@ struct Session {
   O translationGoal(StringRef Text, StringRef Stem) {
     auto File = (Stem + ".mir").str();
     artifact(opt, File, Text);
-    if (auto Error = checkRewrite(opt.out / File); !Error.empty()) {
+    if (auto Error = checkRewrite(opt, opt.out / File); !Error.empty()) {
       require(Error.getString("status") != "TOOL_ERROR", str(Error, "reason"));
       Error["status"] = "UNSUPPORTED";
       return Error;
@@ -963,7 +965,7 @@ struct Session {
       expected.insert(Path);
       Proof = parse(readFile(Path.native()), true, 264);
       require(Proof.getAsObject(), "missing rewrite proof");
-    } else if (auto Error = checkRewrite(opt.out / (Stem + ".mir").str());
+    } else if (auto Error = checkRewrite(opt, opt.out / (Stem + ".mir").str());
                !Error.empty()) {
       return Error;
     }

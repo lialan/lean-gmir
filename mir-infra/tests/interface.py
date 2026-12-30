@@ -30,6 +30,12 @@ FACTS = ("nonzero(%a)", "powerof2(%b)", "signbit(%d, 1)", "urange(%e, 3, 9)", "s
          "signbits(%h, 4)", "align(%i, 8)", "ult(%j, %k)", "masks(%l, %m, true)", "udivfits(%n, %o, 4)", "fpclasses(%p, 3)")
 
 
+NO_FORMAT = "unsupported floating-point class fact on %x: type {} does not name an IEEE format, expected f16, f32 or f64 at line 2: pre {}"
+# The infinities of bfloat are 0x7f80 and 0xff80. With the class of IEEE half, the first pair had a wrong counterexample.
+INFINITY = ("%m:_(i16) = G_CONSTANT i16 32767\n%a:_(i16) = G_AND %b, %m\n%c:_(i16) = G_CONSTANT i16 32640\n"
+            "%r:_(i1) = G_ICMP intpred(eq), %a(i16), %c")
+
+
 def compare(pred, left, value):
     """The i1 result of a comparison of a register with a constant."""
     return BYTE.format(value) + f"%r:_(i1) = G_ICMP intpred({pred}), {left}(i8), %c"
@@ -115,6 +121,12 @@ GROUPS = {
         "result_type": ("%r:_(i64) = G_ZEXT %x", "", ("%r", "%x"), U, "expected a final FAKE_USE with the declared results"),
         "result_count": ("", "", "%x, %x", U, "expected a final FAKE_USE with the declared results"),
     }),
+    "class_bfloat": ("inputs %x:_(bf16)\npre fpclasses(%x, 516)\nret i1", {
+        "infinity": ("%b:_(i16) = G_BITCAST %x\n" + INFINITY, ONE, "%r", U, NO_FORMAT.format("bf16", "fpclasses(%x, 516)"))}),
+    "class_untyped": ("inputs %x:_(s16)\npre %x FPClasses:(inf)\nret i1", {
+        "infinity": ("%b:_(i16) = G_BITCAST %x\n" + INFINITY, ONE, "%r", U, NO_FORMAT.format("s16", "%x FPClasses:(inf)"))}),
+    "class_test": ("inputs %x:_(bf16)\nret i1", {
+        "infinity": ("%r:_(i1) = G_IS_FPCLASS %x(bf16), 516", ONE, "%r", U, "unsupported G_IS_FPCLASS on bf16")}),
     "payload": ("inputs %x:_(bf16), %y:_(bf16)\npre quietpayload(%x, %y)\nret bf16", {
         "same": ("", "", "%x", U, "unsupported entry fact quietpayload")}),
 }

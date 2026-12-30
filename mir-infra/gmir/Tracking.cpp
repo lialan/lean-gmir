@@ -1365,6 +1365,21 @@ static unsigned parseClasses(StringRef Value) {
   return Mask;
 }
 
+// Lean reads the class of a value with the IEEE format of its width. So a class
+// fact needs a type that names this format, as G_IS_FPCLASS does on a function.
+// The raw types iN and sN name no format, and bf16 is not the IEEE half format.
+static void requireClassFormat(StringRef Name, StringRef Type) {
+  auto Element = Type;
+  if (Element.consume_back(">"))
+    Element = Element.rsplit(' ').second;
+  if (Element != "f16" && Element != "f32" && Element != "f64")
+    unsupportedRewrite(("unsupported floating-point class fact on " + Name +
+                        ": type " + Type +
+                        " does not name an IEEE format, expected f16, f32 or "
+                        "f64")
+                           .str());
+}
+
 // ValueTracking prints bits most significant first. Even all-unknown masks
 // belong to the submitted assumptions and must survive certificate replay.
 static V rewriteGuard(const Rewrite &Rule, const SourceMap &Map,
@@ -1516,9 +1531,11 @@ static V rewriteGuard(const Rewrite &Rule, const SourceMap &Map,
           require(!Arg.starts_with("-") && Align.isPowerOf2(),
                   "invalid alignment");
           Atom.push_back(hexBits((Align - 1).trunc(W)));
-        } else if (Op == "signbits" || Op == "fpclasses")
+        } else if (Op == "signbits" || Op == "fpclasses") {
+          if (Op == "fpclasses")
+            requireClassFormat(Name, Rule.Sides[0].Types.at(Name));
           Atom.push_back(Number(Arg));
-        else if (Op == "signbit") {
+        } else if (Op == "signbit") {
           require(Arg == "0" || Arg == "1", "invalid sign bit");
           Atom.push_back(Arg == "1");
         } else
@@ -1553,8 +1570,10 @@ static V rewriteGuard(const Rewrite &Rule, const SourceMap &Map,
         Add(A{"signbit", W, Index, Value == "1"});
       else if (Key == "FPClasses") {
         unsigned Mask = parseClasses(Value);
-        if (Mask != fcAllFlags)
+        if (Mask != fcAllFlags) {
+          requireClassFormat(Name, Rule.Sides[0].Types.at(Name));
           Add(A{"fpclasses", W, Index, Mask});
+        }
       } else
         require((Key == "IsKnownNeverZero" && Value == "0") ||
                     (Key == "SignBitKnown" && Value == "?"),
@@ -3262,6 +3281,9 @@ static O bindJSONRewrite(StringRef Text, bool Reverse) {
     require(G.size() == Size, "guard shape: " + Op + " expects " +
                                   Twine(Size - 1) + " arguments");
     unsigned I = Input(G[1]);
+    if (Op == "fpclasses" && Widths[I] == 16)
+      unsupportedRewrite(
+          "fp-format-unknown: JSON does not distinguish f16 from bf16");
     A Atom{G[0], Widths[I], I};
     if (Op == "knownbits") {
       for (const auto &Mask : knownMasks(integer(Widths[I]), String(G[2])))
