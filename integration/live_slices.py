@@ -1,11 +1,12 @@
 """Translate selected target instructions into scalar SSA proof obligations."""
+import json
 import re
 
-from ir import header, source_tokens
+from ir import source_tokens
 from mir import REGISTER, TYPE, literal
 from slices import OUTPUT, USE, fresh_prefix, project
 from target import byte_order, modules
-from worker import require
+from worker import native_run, require
 
 
 def add_lanes(left, right):
@@ -421,126 +422,15 @@ def amdgpu_sext_inreg(left, right):
                          outputs=[phys], sourceWidth=width, selectedWidth=bits)
 
 
-def scale_attributes(words, groups):
-    """Read only attributes of a verified void stub. Never search inside strings."""
-    tokens = iter(words)
-    bound = None
-    string_key = False
-    for word in tokens:
-        if word == "=":
-            require(string_key and next(tokens, "").startswith('"'), "expected string attribute")
-            string_key = False
-            continue
-        string_key = word.startswith('"')
-        if string_key or word in ("nounwind", "noinline", "willreturn", "mustprogress", "norecurse", "nofree",
-                    "nosync", "readnone", "uwtable", "optnone", "alwaysinline"):
-            continue
-        if word.startswith("#"):
-            require(word in groups, "unknown vscale attribute group")
-            value = groups[word]
-            if value is None:
-                continue
-        else:
-            require(word == "vscale_range" and next(tokens, "") == "(" and next(tokens, "") == "1",
-                    "unsupported embedded vscale attribute")
-            end = next(tokens, "")
-            value = 1
-            if end == ",":
-                raw = next(tokens, "")
-                require(re.fullmatch("[1-9][0-9]{0,3}", raw), "unsupported vscale maximum")
-                value, end = int(raw), next(tokens, "")
-            require(end == ")", "incomplete vscale attribute")
-        require(bound is None, "ambiguous vscale range")
-        bound = value
-    return bound
-
-
 def vscale_bound(embedded, name):
-    require(len(embedded) <= 1, "ambiguous embedded module")
-    if not embedded:
-        return None
-    tokens = source_tokens(embedded[0])
-    defs, groups = {}, {}
-    def take():
-        return next(tokens, ("",))[0]
-
-    for word, _, pos in tokens:
-        if word in ("target", "source_filename"):
-            if word == "target":
-                require(take() in ("triple", "datalayout"), "unsupported target field")
-            require(take() == "=" and take().startswith('"'), "invalid embedded header")
-        elif word == "attributes":
-            key = take()
-            require(key.startswith("#") and key not in groups and take() == "=" and take() == "{",
-                    "invalid vscale attribute group")
-            attrs = []
-            for token, _, _ in tokens:
-                if token == "}":
-                    break
-                attrs.append(token)
-            else:
-                raise ValueError("incomplete vscale attribute group")
-            groups[key] = scale_attributes(attrs, {})
-        else:
-            require(word == "define", "unsupported embedded vscale definition")
-            owner, _, signature = header(tokens, pos)
-            require(owner not in defs, "duplicate vscale definition")
-            body, depth = [], 1
-            for token, _, _ in tokens:
-                require(token != "define", "incomplete vscale definition")
-                depth += (token == "{") - (token == "}")
-                if not depth:
-                    break
-                body.append(token)
-            require(not depth, "incomplete vscale definition")
-            defs[owner] = signature, body
-    require(name in defs, "missing vscale definition")
-    signature, body = defs[name]
-    if signature[0] in ("internal", "private"):
-        signature = signature[1:]
-    if len(body) == 4 and body[1] == ":":
-        body = body[2:]
-    require(signature[0] == "void" and signature[1].startswith("@") and signature[2:4] == ["(", ")"]
-            and body == ["ret", "void"], "expected embedded void stub")
-    return scale_attributes(signature[4:-1], groups)
+    request = dict(modules=embedded, name=name)
+    return native_run("mir-text", "vscale-bound", "", text=json.dumps(request))["bound"]
 
 
 def vscale_values(left, right, name, text):
-    """Expand same-width G_VSCALEs using one shared symbolic scale per pair."""
-    pattern = re.compile(rf"({REGISTER}):_\((i(?:8|16|32|64))\) = G_VSCALE \2 (-?[0-9]{{1,20}})")
-    matches = [pattern.fullmatch(s) for s in left + right if "G_VSCALE" in s]
-    require(matches and all(matches) and len({m[2] for m in matches}) == 1,
-            "expected unflagged same-width G_VSCALE")
-    ty = matches[0][2]
-    bound = vscale_bound(modules(text, indicators=True), name)
-    if bound is not None:
-        require(bound < 1 << int(ty[1:]) and bound & (bound - 1) == 0,
-                "unsupported vscale range")
-    key = "$vscale_input"
-    require(all(key not in s for s in left + right), "reserved vscale input")
-    tmp = fresh_prefix(left + right, "%scale")
-
-    def expand(lines):
-        start = 2 if len(lines) > 1 and lines[1].startswith("liveins:") else 1
-        body = [*lines[:start], f"{tmp}:_({ty}) = COPY {key}"]
-        scale = tmp
-        for line in lines[start:]:
-            if m := pattern.fullmatch(line):
-                literal(f"{ty} {m[3]}")
-                if bound and scale == tmp:
-                    body += [f"{tmp}mask:_({ty}) = G_AND {tmp}, {ty} {bound-1}",
-                             f"{tmp}val:_({ty}) = G_ADD {tmp}mask, {ty} 1"]
-                    scale = tmp + "val"
-                line = f"{m[1]}:_({ty}) = G_MUL {scale}, {ty} {m[3]}"
-            body.append(line)
-        return body
-
-    decl, a, b, info = project(expand(left), expand(right), True, original=False)
-    require(not info["memory"] and key in info["inputs"], "expected observable pure vscale arithmetic")
-    index = info["inputs"].index(key)
-    info.update(scope="scalar result with shared symbolic vscale", vscaleInput=index,
-                vscaleRange=[1, bound] if bound else "all bit patterns, including zero")
-    return decl + f"pre %in{index} defined\n" + a + "=>\n" + b, info
+    request = dict(base=left, head=right, name=name, modules=modules(text, indicators=True))
+    result = native_run("mir-text", "vscale", "", text=json.dumps(request))
+    return result["rewrite"], result["info"]
 
 
 def zero_projection(lines):

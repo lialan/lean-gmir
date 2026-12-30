@@ -1082,7 +1082,7 @@ static bool hasOverlappingInputs(const O &Before, const O &After) {
 
 // Match the observable boundary before assigning shared SSA inputs. A split
 // is allowed only with an explicit byte order and identical byte footprints.
-static O projectSlices(const O &Request) {
+O projectSlices(const O &Request) {
   SliceTrace Before, After;
   SliceValues Values;
   bool Fixture = flag(Request, "fixture"), Original = flag(Request, "original");
@@ -1314,11 +1314,14 @@ O parseMIRText(StringRef Mode, StringRef Triple, StringRef Text) {
     return O{{"frames", parseDumpFrames(Text)}};
   if (Mode == "bytes" || Mode == "memory-changes" || Mode == "project" ||
       Mode == "compare" || Mode == "stages" || Mode == "pairs" ||
-      Mode == "unchanged" || Mode == "sections" || Mode == "printer") {
+      Mode == "unchanged" || Mode == "sections" || Mode == "printer" ||
+      Mode == "vscale" || Mode == "vscale-bound") {
     auto Request = json::parse(Text);
     if (!Request)
       return O{{"error", toString(Request.takeError())}};
     if (auto *Object = Request->getAsObject()) {
+      if (Mode == "vscale" || Mode == "vscale-bound")
+        return projectVScale(*Object, Mode == "vscale-bound");
       if (Mode == "printer")
         return printedMIR(*Object);
       if (Mode == "sections")

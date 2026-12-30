@@ -18,7 +18,7 @@ CHECKER = (
     "mir-infra/gmir/Driver.h", "mir-infra/gmir/Driver.cpp", "mir-infra/gmir/RunOptions.cpp",
     "mir-infra/gmir/Translation.cpp", "mir-infra/gmir/TextMIR.cpp",
     "mir-infra/gmir/TextMIR.h", "mir-infra/gmir/TextCFG.cpp", "mir-infra/gmir/TextFrames.cpp",
-    "mir-infra/gmir/TextDocuments.cpp", "mir-infra/gmir/TextPrinter.cpp",
+    "mir-infra/gmir/TextDocuments.cpp", "mir-infra/gmir/TextPrinter.cpp", "mir-infra/gmir/TextVScale.cpp",
     "lean-toolchain", "lakefile.toml", "lake-manifest.json",
     *(f"integration/{n}" for n in (
         "analysis.py", "bank_legalize.py", "bitwise.py", "dependencies.py", "family.py", "fixed.py", "fixed_point.py", "float_boundary.py", "float_arith.py", "float_env.py", "float_flags.py", "float_format.py", "float_ops.py", "float_select.py", "float_proof.py", "float_wide.py", "frozen.py", "indexed.py", "ir.py", "ir_layout.py", "lean_bridge.py", "library_cache.py", "library_check.py", "mir.py", "mir_documents.py", "models.py", "target_slices.py",

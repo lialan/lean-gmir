@@ -30,6 +30,8 @@ bool isSafeCaptureName(StringRef Name);
 O checkCaptureNames(StringRef Text);
 A parseDumpFrames(StringRef Text);
 O pairDumpFrames(const O &Request);
+O projectSlices(const O &Request);
+O projectVScale(const O &Request, bool BoundOnly);
 O flattenMIR(ArrayRef<StringRef> Input);
 } // namespace mir
 #endif

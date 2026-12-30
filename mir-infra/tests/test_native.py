@@ -2314,6 +2314,30 @@ $w0 = COPY %in0(i32)"""
         self.assertIn("lines", chain(7, True))
         self.assertEqual(chain(8, True)["error"], "CFG path expansion limit")
 
+    def test_vscale_projection(self):
+        block = ["bb.0:", "%scale:_(i8) = G_VSCALE i8 255", "%r:_(i8) = G_VSCALE i8 -128",
+                 "%out:_(i8) = G_SUB %scale, %r", "$w0 = COPY %out(i8)"]
+        module = 'define void @f() #1 { ret void }\nattributes #1 = { vscale_range(1,16) }'
+
+        def project(head, ir=module):
+            return self.mir_text("vscale", json.dumps(dict(base=block, head=head, modules=[ir], name="f")))
+
+        result = project(block)
+        self.assertEqual(result["info"]["inputs"], ["$vscale_input"])
+        self.assertEqual(result["info"]["vscaleRange"], [1, 16])
+        self.assertEqual(result["rewrite"].count("pre %in0 defined"), 1)
+        self.assertEqual(result["rewrite"].count("G_AND %in0, i8 15"), 2)
+        self.assertEqual(result["rewrite"].count("G_MUL %vscale_val,"), 4)
+        for old, new in (("255", "256"), ("-128", "-129"), ("G_VSCALE", "nuw G_VSCALE"),
+                         ("G_VSCALE i8", "G_VSCALE i32"), ("$w0", "$vscale_input")):
+            with self.subTest(new=new):
+                self.assertIn("error", project([line.replace(old, new) for line in block]))
+        for bad in ("0", "1,0", "1,3", "1,256", "1,4294967297", "1,8) vscale_range(1,16"):
+            with self.subTest(bad=bad):
+                self.assertIn("error", project(block, module.replace("1,16", bad)))
+        duplicate = module.replace("() #1", "() #1 #2") + "\nattributes #2 = { vscale_range(1,8) }"
+        self.assertIn("error", project(block, duplicate))
+
     def test_slice_projection(self):
         def project(base, head, original=True):
             request = dict(base=["bb.0:", *base], head=["bb.0:", *head],
