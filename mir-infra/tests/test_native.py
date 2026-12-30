@@ -2278,6 +2278,42 @@ $w0 = COPY %in0(i32)"""
             with self.subTest(value=value):
                 self.assertIn("error", parse(value))
 
+    def test_guarded_mir(self):
+        def parse(mode, text):
+            return json.loads(subprocess.check_output([BIN / "gmir-native", "mir-text", mode, "aarch64"],
+                                                      input=text.encode(), timeout=10))
+
+        entry = ["bb.0:", "%c:_(i1) = COPY $w0", "%x:_(i32) = COPY $w1"]
+        exit_block = ["$w0 = COPY %x(i32)", "RET_ReallyLR implicit $w0"]
+        base = entry + ["G_BRCOND %c(i1), %bb.2", "bb.1:", "G_BR %bb.2", "bb.2:"] + exit_block
+
+        def compare(head, fixture=True, forward=True):
+            request = dict(base=base, head=head, fixture=fixture, forward=forward, layout="e")
+            return parse("compare", json.dumps(request))
+
+        inferred = [line.replace("%c(i1)", "%c") for line in base]
+        self.assertTrue(compare(inferred)["skip"])
+        self.assertFalse(compare(inferred, fixture=False)["skip"])
+        self.assertFalse(compare(inferred, forward=False)["skip"])
+        renumbered = compare([line.replace("bb.2", "bb.3") for line in base])
+        self.assertTrue(renumbered["boundary"]["unchanged"])
+        self.assertFalse(renumbered["skip"])
+        self.assertIn("G_SELECT", renumbered["obligation"])
+        self.assertIn("inconsistent CFG operand type", compare(base[:-2] + ["$w0 = COPY %x(i8)", exit_block[1]])["error"])
+
+        def chain(count, branch):
+            lines = entry.copy()
+            for i in range(1, count):
+                if branch:
+                    lines.append(f"G_BRCOND %c, %bb.{i}")
+                lines.append(f"bb.{i}:")
+            return parse("cfg", "\n".join(lines + exit_block))
+
+        self.assertIn("lines", chain(64, False))
+        self.assertEqual(chain(65, False)["error"], "CFG block limit")
+        self.assertIn("lines", chain(7, True))
+        self.assertEqual(chain(8, True)["error"], "CFG path expansion limit")
+
     def test_slice_projection(self):
         def project(base, head, original=True):
             request = dict(base=["bb.0:", *base], head=["bb.0:", *head],

@@ -1,0 +1,24 @@
+//===- TextMIR.h - Shared syntax for partial MIR blocks ---------*- C++ -*-===//
+//
+// Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
+// See https://llvm.org/LICENSE.txt for license information.
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+//
+//===----------------------------------------------------------------------===//
+
+#ifndef GMIR_TEXTMIR_H
+#define GMIR_TEXTMIR_H
+
+#include "Driver.h"
+
+namespace mir {
+// Text dumps and partial FileCheck blocks have no MachineFunction. Use the
+// same register syntax for guarded paths and single-block projections.
+inline constexpr StringLiteral VReg =
+    R"((%[A-Za-z_][A-Za-z_0-9]*|%0|%[1-9][0-9]*))";
+inline constexpr StringLiteral RegType =
+    R"((bf16|p[0-9]+|s1024|[isf][1-9][0-9]{0,2}|<[^<>]+>))";
+
+O flattenMIR(ArrayRef<StringRef> Input);
+} // namespace mir
+#endif

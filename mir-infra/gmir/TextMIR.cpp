@@ -6,7 +6,7 @@
 //
 //===----------------------------------------------------------------------===//
 
-#include "Driver.h"
+#include "TextMIR.h"
 #include "llvm/ADT/APFloat.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/StringExtras.h"
@@ -17,13 +17,6 @@
 #include <set>
 
 namespace mir {
-// Text dumps and partial FileCheck blocks have no MachineFunction. Accept
-// only the normalized, single-block spelling with explicit physical copies.
-static constexpr StringLiteral VReg =
-    R"((%[A-Za-z_][A-Za-z_0-9]*|%0|%[1-9][0-9]*))";
-static constexpr StringLiteral RegType =
-    R"((bf16|p[0-9]+|s1024|[isf][1-9][0-9]{0,2}|<[^<>]+>))";
-
 // Replace a private lane-zero insertion followed by extraction of that lane.
 // Check the complete register use counts before discarding any definitions.
 static O foldSplatSeeds(StringRef Text) {
@@ -277,6 +270,10 @@ static std::optional<APInt> floatBits(StringRef Format, StringRef Text) {
 
 static O lowerInstructions(ArrayRef<StringRef> Lines, StringRef Arch,
                            StringRef Text) {
+  if (Text.contains("_VECTOR_ELT")) {
+    if (auto Error = checkIndices(Lines, Arch); !Error.empty())
+      return O{{"error", std::move(Error)}};
+  }
   Regex GPR(("^" + VReg +
              R"(:gpr\(([si](1|8|16|32|64)|p0)\) = (COPY|G_[a-zA-Z_0-9]+) .+$)")
                 .str());
@@ -1192,12 +1189,122 @@ static O projectSlices(const O &Request) {
            {"dst", renameRegisters(After.Body, Names[1])}};
 }
 
+// Keep lowering, path expansion and the original block evidence in one
+// request. An unchanged pair of projected roots alone cannot justify
+// skipping a CFG proof or a target-specific expansion.
+static O compareMIR(const O &Request, StringRef Triple) {
+  O Change = memoryChanges(Request);
+  if (!Change.empty())
+    return Change;
+
+  StringRef Arch = Triple.split('-').first;
+  bool Fixture = flag(Request, "fixture");
+  StringRef Layout = Request.getString("layout").value_or("");
+  O Fields = layoutFields(Layout);
+  O Pair{{"fixture", Fixture}, {"little", Fields["littleEndian"]}};
+  O Expanded, Printed;
+  bool Freeze = false, PointerAdd = false, OnlyConstants = true;
+  for (StringRef Side : {"base", "head"}) {
+    SmallVector<StringRef> Lines;
+    for (const auto &Item : array(Request, Side)) {
+      auto Line = Item.getAsString();
+      if (!Line || Line->contains('\n'))
+        return O{{"error", "expected MIR line"}};
+      Lines.push_back(*Line);
+    }
+    auto Text = join(Lines, "\n");
+    O Lowered = lowerInstructions(Lines, Arch, Text);
+    if (Lowered.get("error"))
+      return Lowered;
+    auto &Ops = *Lowered.getArray("expanded");
+    OnlyConstants &=
+        llvm::all_of(Ops, [](const V &Op) { return Op == "G_FCONSTANT"; });
+    Expanded[Side] = std::move(Ops);
+    auto &Code = *Lowered.getArray("lines");
+    Lines.clear();
+    bool CFG = false;
+    for (const auto &Item : Code) {
+      StringRef Line = *Item.getAsString();
+      Freeze |= Line.contains(" = G_FREEZE ");
+      PointerAdd |= Line.contains("G_PTR_ADD");
+      CFG |= !Lines.empty() && Line.starts_with("bb.");
+      Lines.push_back(Line);
+    }
+    if (!CFG) {
+      Pair[Side] = std::move(Code);
+      continue;
+    }
+    O Flat = flattenMIR(Lines);
+    if (Flat.get("error"))
+      return Flat;
+    Printed[Side] = std::move(*Flat.getArray("printed"));
+    Pair[Side] = std::move(*Flat.getArray("lines"));
+  }
+
+  bool CFG = !Printed.empty();
+  bool Changed =
+      !array(Expanded, "base").empty() || !array(Expanded, "head").empty();
+  Pair["original"] = !Changed && !CFG;
+  O Projection = projectSlices(Pair);
+  if (Projection.get("error"))
+    return Projection;
+  auto &Info = *Projection.getObject("info");
+  bool Memory = Info.getObject("memory") || !array(Info, "memory").empty();
+  auto Inputs = str(Projection, "inputs");
+  std::string Code = str(Projection, "src") + "=>\n" + str(Projection, "dst");
+  if (Freeze && (CFG || Memory || !StringRef(Code).contains(" = G_FREEZE ")))
+    return O{{"error", "unsupported freeze region"}};
+
+  // Split accesses may have consumed the pointer addition before projection.
+  std::string Obligation = Inputs + Code;
+  if (PointerAdd ||
+      Regex("(^|[^a-zA-Z_0-9])p0([^a-zA-Z_0-9]|$)").match(Obligation)) {
+    if (Layout.empty())
+      return O{{"error", "missing DataLayout for p0"}};
+    if (!Fields.getArray("p0"))
+      return O{{"error", "unsupported p0 layout"}};
+  }
+  if (Changed) {
+    Expanded["triple"] = Triple;
+    Info["expanded"] = std::move(Expanded);
+  }
+  if (CFG)
+    Info["controlFlow"] = "acyclic guarded returns";
+
+  // Scalar unmerges order by bit significance. A vector regrouping
+  // additionally needs the target's lane order, never an inferred p0 width.
+  if (StringRef(Code).contains("G_BITCAST") ||
+      (StringRef(Code).contains("G_UNMERGE_VALUES") &&
+       StringRef(Obligation).contains('<'))) {
+    bool AMD = Fixture && checkBackend(Arch) == "amd";
+    if (!Fields.getBoolean("littleEndian").value_or(false) &&
+        !(AMD && Layout.empty()))
+      return O{{"error", "unknown or big-endian bitcast"}};
+    if (AMD)
+      Info["byteOrderSource"] =
+          Layout.empty() ? ("little-endian AMDGPU triple " + Triple).str()
+                         : "DataLayout";
+  }
+  bool SameCFG = !CFG || (Fixture && Printed.size() == 2 &&
+                          Printed["base"] == Printed["head"]);
+  bool Skip = flag(Request, "forward") &&
+              Info.getBoolean("unchanged").value_or(false) &&
+              (!Changed || (!CFG && OnlyConstants)) && SameCFG;
+  return O{{"boundary", std::move(Info)},
+           {"obligation", std::move(Obligation)},
+           {"skip", Skip},
+           {"freeze", Freeze}};
+}
+
 O parseMIRText(StringRef Mode, StringRef Triple, StringRef Text) {
-  if (Mode == "bytes" || Mode == "memory-changes" || Mode == "project") {
+  if (Mode == "bytes" || Mode == "memory-changes" || Mode == "project" ||
+      Mode == "compare") {
     auto Request = json::parse(Text);
     if (!Request)
       return O{{"error", toString(Request.takeError())}};
     if (auto *Object = Request->getAsObject()) {
+      if (Mode == "compare")
+        return compareMIR(*Object, Triple);
       if (Mode == "project")
         return projectSlices(*Object);
       if (Mode == "bytes")
@@ -1225,14 +1332,16 @@ O parseMIRText(StringRef Mode, StringRef Triple, StringRef Text) {
     Text.split(Lines, '\n');
   if (Mode == "accesses")
     return expandAccesses(Lines, Text);
+  if (Mode == "cfg")
+    return flattenMIR(Lines);
   auto Arch = Triple.split('-').first;
+  if (Mode == "lower")
+    return lowerInstructions(Lines, Arch, Text);
   if (Text.contains("_VECTOR_ELT"))
     if (auto Error = checkIndices(Lines, Arch); !Error.empty())
       return O{{"error", std::move(Error)}};
   if (Mode == "splat")
     return foldSplatSeeds(Text);
-  if (Mode == "lower")
-    return lowerInstructions(Lines, Arch, Text);
   return O{{"error", "unknown MIR text mode"}};
 }
 } // namespace mir

@@ -566,7 +566,8 @@ class Dependencies(unittest.TestCase):
             with self.subTest(name=name), mock.patch.object(
                     Path, "read_bytes", lambda p: read(p) + (b"# edit" if p == path else b"")):
                 self.assertEqual(digest(proof.dependencies()) != before, invalidates)
-        for name in ("Driver.cpp", "Driver.h", "RunOptions.cpp", "Translation.cpp", "TextMIR.cpp"):
+        for name in ("Driver.cpp", "Driver.h", "RunOptions.cpp", "Translation.cpp",
+                     "TextMIR.cpp", "TextMIR.h", "TextCFG.cpp"):
             path = fx.ROOT / "mir-infra/gmir" / name
             with self.subTest(name=name), mock.patch.object(
                     Path, "read_bytes", lambda p: read(p) + (b"// edit" if p == path else b"")):

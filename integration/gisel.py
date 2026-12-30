@@ -10,7 +10,7 @@ import tempfile
 from urllib.parse import quote
 
 from mir import Invalid, Unsupported, read_rewrite
-from slices import check_p0_layout, lower_instructions, memory_change, project
+from slices import check_p0_layout as check_p0_layout, lower_instructions as lower_instructions, project as project
 from mir_documents import mir_documents, yaml_scalar as yaml_scalar
 from target import byte_order, same_target, subtargets, target_fields, yaml_breaks
 from worker import BIN as BIN, native_run, require
@@ -488,53 +488,23 @@ def compare(left, right, directory, cache, diff_only, layout, *, fixture=False, 
             pass  # Preserve the general comparison for other block shapes.
         else:
             return dict(status="SLICE_PENDING", obligation=text, boundary=boundary)
-    if change := memory_change(left, right):
-        return change
+    request = dict(base=left, head=right, layout=layout, fixture=fixture, forward=forward)
     try:
-        from cfg import flatten, printed_body
-        little = byte_order(layout)
-        left, before = lower_instructions(left, triple)
-        right, after = lower_instructions(right, triple)
-        cfg = [any(line.startswith("bb.") for line in side[1:]) for side in (left, right)]
-        inputs, src, dst, info = project(flatten(left) if cfg[0] else left,
-                                         flatten(right) if cfg[1] else right, fixture, little=little,
-                                         original=not (before or after or any(cfg)))
-        if any(" = G_FREEZE " in line for line in left + right):
+        pair = native_run("mir-text", "compare", triple, text=json.dumps(request))
+        if "status" in pair:
+            return pair
+        if pair["freeze"]:
             # Only the existing frozen-lane decoder may accept this path.
-            if any(cfg) or info["memory"] or " = G_FREEZE " not in src + dst:
-                raise Unsupported("unsupported freeze region")
-            _, dag, _ = read_rewrite(inputs + src + "=>\n" + dst)
+            _, dag, _ = read_rewrite(pair["obligation"])
             if "freeze" not in dag:
                 raise Unsupported("expected frozen-lane rewrite")
-        # Split accesses can consume a G_PTR_ADD before the proof sees it.
-        if re.search(r"\bp0\b", inputs + src + dst) or any(
-                "G_PTR_ADD" in line for line in left + right):
-            check_p0_layout(layout)
-        if before or after:
-            info["expanded"] = dict(triple=triple, base=before, head=after)
-        if any(cfg):
-            info["controlFlow"] = "acyclic guarded returns"
-        if "G_BITCAST" in src + dst or ("G_UNMERGE_VALUES" in src + dst and "<" in inputs + src + dst):
-            # Scalar unmerge orders pieces by bit significance regardless of
-            # byte order. Only vector regrouping needs the lane-order check.
-            # Without a layout the AMDGPU architecture establishes only lane order.
-            # Do not use this inference for pointer sizes or memory splitting.
-            amdgpu = fixture and is_amdgpu(triple.partition("-")[0])
-            if not little and not (amdgpu and not layout):
-                raise Unsupported("unknown or big-endian bitcast")
-            if amdgpu:
-                info["byteOrderSource"] = "DataLayout" if layout else "little-endian AMDGPU triple " + triple
-    except (Unsupported, Invalid) as exc:
+    except ValueError as exc:
         return dict(status="UNSUPPORTED", reason=str(exc))
-    # Only single-block traces may ignore constant spelling after exact
-    # normalization. Keep the original expansion guard for CFGs.
-    expanded = any(op != "G_FCONSTANT" or any(cfg) for op in before + after)
-    if forward and info.get("unchanged") and not expanded:
-        # Equal projected roots alone cannot establish an unchanged CFG.
-        if not any(cfg) or (fixture and all(cfg) and printed_body(left) == printed_body(right)):
-            return dict(status="NO_GMIR_CHANGE", boundary=info)
-    result = refinement(directory, cache, inputs + src + "=>\n" + dst)
-    if any(cfg):
+    info = pair["boundary"]
+    if pair["skip"]:
+        return dict(status="NO_GMIR_CHANGE", boundary=info)
+    result = refinement(directory, cache, pair["obligation"])
+    if "controlFlow" in info:
         result["status"] = "CFG_" + result["status"]
     elif info["memory"]:
         result["status"] = "SLICE_" + result["status"]

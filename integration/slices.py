@@ -3,17 +3,11 @@ import json
 import re
 
 from worker import native_run
-from ir_layout import check, check_p0_layout as check_p0_layout
+from ir_layout import check_p0_layout as check_p0_layout
 from mir import REGISTER, TYPE, Unsupported
 
 OUTPUT = re.compile(rf"(\$\w+) = COPY ({REGISTER})\({TYPE}\)")
 USE = re.compile(rf"({REGISTER})(?:\({TYPE}\))?")
-RETURN = r"(RET_ReallyLR|PseudoRET|RetRA|SI_RETURN|SI_RETURN_TO_EPILOG)( implicit \$\w+(, implicit \$\w+)*)?"
-
-
-def memory_change(left, right):
-    """Report changes to MMOs without claiming any fact about their validity."""
-    return native_run("mir-text", "memory-changes", "", text=json.dumps(dict(base=left, head=right))) or None
 
 
 def fresh_prefix(lines, prefix):
