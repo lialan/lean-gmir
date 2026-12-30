@@ -57,11 +57,22 @@ cases = {
     "cast": (both("%r:_(f32) = G_FSQRT %x(f32)\nret %r\n"), "INVALID_INPUT",
              "no scalar semantics: G_FSQRT with operand type f32 and result type f32 at line 1"),
     "cast-width": (statements([["%s", "G_TRUNC", [32], ["%b"]]], "%s"), "INVALID_INPUT",
-                   "invalid cast widths: G_TRUNC in source statement 1"),
+                   "invalid cast widths: G_TRUNC with operand width 8 and result width 32 in source statement 1"),
     "select": (both("; comment\n%r:_(f32) = G_FMA %x(f32), %y(f32), %z(f32)\nret %r\n"), "INVALID_INPUT",
                "no scalar semantics: G_FMA with operand types f32, f32, f32 and result type f32 at line 2"),
     "arity": (statements([["%s", "G_ADD", [32], ["%x"] * 4]], "%s"), "INVALID_INPUT",
-              "no scalar semantics: G_ADD in source statement 1"),
+              "invalid operand count 4, expected 2: G_ADD with operand widths 32, 32, 32, 32 "
+              "and result width 32 in source statement 1"),
+    # The decoder knows these opcodes. Only the count or the width is wrong.
+    "select-operands": (statements([["%s", "G_SELECT", [32], ["%x"] * 2]], "%s"), "UNSUPPORTED",
+                        "invalid operand count 2, expected 3: G_SELECT with operand widths 32, 32 "
+                        "and result width 32 in source statement 1"),
+    "result-count": (statements([["%s", "G_UADDO", [32], ["%x"] * 2]], "%s"), "UNSUPPORTED",
+                     "invalid result count 1, expected 2: G_UADDO with operand widths 32, 32 "
+                     "and result width 32 in source statement 1"),
+    "conversion-width": (both("%r:_(f32) = G_SITOFP %x(i128)\nret %r\n"), "UNSUPPORTED",
+                         "unsupported operand or result width: G_SITOFP with operand type i128 "
+                         "and result type f32 at line 1"),
     "divisor": ("inputs %x:_(i32), %y:_(i32)\n%r:_(i32) = G_UDIV %x, %y\nret %r\n=>\nret %x\n", "UNSUPPORTED",
                 "unsupported divisor: G_UDIV with operand types i32, i32 and result type i32 at line 2"),
     "guard": ("inputs %x:_(i8)\npre %x nonzero\npre signbits(%x, 9)\nret %x\n=>\nret %x\n", "INVALID_INPUT",
@@ -77,6 +88,9 @@ cases = {
     "no-target": ("ret %x(s32)\n", "INVALID_INPUT", "rewrite result mismatch: missing => and target side"),
     "results": ("ret %x(s32)\n=>\nret %x, %x\n", "INVALID_INPUT",
                 "rewrite result mismatch: number of results is 1 in the source and 2 in the target"),
+    # Blank lines before a closed form count.
+    "policy": ("\n  \npolicy splat i8 1 == 1\n=> maybe\n", "UNSUPPORTED",
+               "unsupported or mismatched policy projection at line 3: policy splat i8 1 == 1"),
     "target": ("target foo bar\nret %x(s32)\n=>\nret %x\n", "UNSUPPORTED", "unsupported target foo bar"),
 }
 paths = [Path(f"reason-{name}.mir") for name in cases]
@@ -104,6 +118,13 @@ if sys.argv[1] == "prove":
         for command in ("check", "prove"):
             answer = run(command, f"reason-{name}.mir", code=3 if status == "UNSUPPORTED" else 2)
             assert (answer.get("status", answer.get("code")), answer["reason"]) == (status, reason), (command, answer)
+    # An annotation needs no memory model. It accepts an access that a proof rejects.
+    facts = f"%p KnownBits:{'?' * 63}0 SignBits:1 IsKnownNeverZero:0"
+    Path("access.txt").write_text(f"name: @f\n  {facts.replace('%p', '%p:_', 1)}\n")
+    access = both("%v:_(s32) = G_ZEXTLOAD\t%p(p0) :: (load (s8))\nret %v\n")
+    Path("access.mir").write_text("inputs %p:_(p0)\n" + access)
+    p = subprocess.run([gmir, "analyze", "access.txt", "--rewrite", "access.mir"], capture_output=True, text=True)
+    assert p.returncode == 0 and p.stdout == f"inputs %p:_(p0)\npre {facts}\n{access}", (p.stdout, p.stderr)
 else:
     # Strict replay repeats each rejection and compares its reason.
     answer = run("replay", "--strict", "--evidence", directory, code=0)

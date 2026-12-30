@@ -177,7 +177,7 @@ struct SourcePlaces {
 // Skip the flags that precede an opcode.
 StringRef genericOpcode(StringRef Text) {
   SmallVector<StringRef> Words;
-  Text.split(Words, ' ', -1, false);
+  SplitString(Text, Words);
   for (auto Word : Words)
     if (Word.starts_with("G_"))
       return Word;
@@ -310,7 +310,9 @@ struct Rewrite {
     }
   }
 
-  Rewrite(StringRef Text, const SourceMap &Map) {
+  // A proof has no model of a memory access. An annotation only copies the
+  // instructions, and LLVM checks them.
+  Rewrite(StringRef Text, const SourceMap &Map, bool Proof) {
     unsigned Side = 0, Index = 0;
     bool Header = true;
     auto Rest = Text;
@@ -371,10 +373,13 @@ struct Rewrite {
       auto [LHS, RHS] = Line.split('=');
       // A standalone value rewrite has no memory observation or address model.
       auto Effect = genericOpcode(RHS.empty() ? Line : RHS);
-      if (Effect == "G_LOAD" || Effect == "G_STORE" || hasMemoryOperand(Line))
+      if (Proof &&
+          (Effect == "G_LOAD" || Effect == "G_STORE" || hasMemoryOperand(Line)))
         unsupportedRewrite(("unsupported rewrite effect " + Effect).str());
       require(!RHS.empty(), "expected assignment or ret");
       auto Opcode = RHS.ltrim().take_until(llvm::isSpace);
+      if (Opcode == "G_LOAD" || Opcode == "G_STORE")
+        unsupportedRewrite(("unsupported rewrite effect " + Opcode).str());
       Frozen |= Opcode == "G_FREEZE";
       Part.InsertsElement |= Opcode == "G_INSERT_VECTOR_ELT";
       uses(RHS, Side, false);
@@ -890,7 +895,11 @@ static SourcePlaces Statement;
 static std::string locateDecodeError(const Options &Opt, const O &Dag,
                                      StringRef Reason);
 
-static V workerBatch(const Options &Opt, StringRef Method, A Items) {
+// Locate gives the reason for an item with a bad input value, or no text if
+// the statement itself is wrong.
+static V
+workerBatch(const Options &Opt, StringRef Method, A Items,
+            function_ref<std::string(size_t, StringRef)> Locate = nullptr) {
   size_t Count = Items.size();
   if (Method == "capabilities")
     return askWorker(Opt, Method, std::move(Items));
@@ -899,14 +908,17 @@ static V workerBatch(const Options &Opt, StringRef Method, A Items) {
   O Dag(First.get("dag") ? object(First, "dag") : First);
   auto Batch = askWorker(Opt, Method, std::move(Items));
   require(arr(Batch).size() == Count, "unexpected Lean response count");
-  for (const auto &Row : arr(Batch)) {
+  for (auto [I, Row] : llvm::enumerate(arr(Batch))) {
     if (!Row.getAsObject() || !obj(Row).get("diagnostic"))
       continue;
     auto Reason = str(obj(Row), "reason");
     bool Unsupported = obj(Row).getString("diagnostic") == "unsupported" ||
                        Reason == "expression budget";
+    auto Text = Locate ? Locate(I, Reason) : std::string();
+    if (Text.empty())
+      Text = locateDecodeError(Opt, Dag, Reason);
     outs() << V(O{{"status", Unsupported ? "UNSUPPORTED" : "INVALID_INPUT"},
-                  {"reason", locateDecodeError(Opt, Dag, Reason)}})
+                  {"reason", std::move(Text)}})
            << '\n';
     std::exit(Unsupported ? 3 : 2);
   }
@@ -989,6 +1001,53 @@ static A knownMasks(unsigned W, StringRef Pattern) {
   return A{hexBits(Zero), hexBits(One)};
 }
 
+// Lean names only the property of the value that is wrong. Evaluate each input
+// alone to find the first one with the same reason.
+static std::string locateBinding(const Options &Opt, const O &Item,
+                                 ArrayRef<std::string> Names,
+                                 StringRef Reason) {
+  const auto &Widths = array(object(Item, "dag"), "inputs");
+  const auto &Row = array(Item, "inputs");
+  auto Dag = askWorker(Opt, "validate", A{O{{"dag", O(object(Item, "dag"))}}});
+  if (obj(arr(Dag).front()).get("diagnostic"))
+    return {};
+  A Items;
+  for (auto [Width, Value] : llvm::zip_equal(Widths, Row)) {
+    V In = A{"in", 0, Width};
+    Items.push_back(O{{"dag", O{{"guard", A{"true"}},
+                                {"inputs", A{Width}},
+                                {"nodes", A{}},
+                                {"outputs", A{V(A{In, In})}}}},
+                      {"purpose", "user-eval"},
+                      {"inputs", A{Value}}});
+  }
+  auto Rows = askWorker(Opt, "eval", std::move(Items));
+  for (auto [I, Result] : llvm::enumerate(arr(Rows))) {
+    if (obj(Result).getString("reason") != Reason)
+      continue;
+    constexpr size_t Limit = 80;
+    auto Print = [](const V &Value) {
+      auto Text = bytes(Value);
+      return Text.size() > Limit ? Text.substr(0, Limit) + "..." : Text;
+    };
+    const auto &Value = arr(Row[I]);
+    unsigned W = integer(Widths[I]);
+    auto Text = (Reason + ": input " + Names[I] + " has " + Twine(W) +
+                 " bits and the value ")
+                    .str() +
+                Print(Value[0]);
+    if (Reason == "hex width")
+      Text += ", expected " + utostr((W + 3) / 4) + " hexadecimal digits";
+    // A list with a pattern gives the two masks of the known bits.
+    std::string Zero((W + 3) / 4, '0');
+    if (Value[1] != V(Zero) || Value[2] != V(Zero))
+      Text += " with the known zero bits " + Print(Value[1]) +
+              " and the known one bits " + Print(Value[2]);
+    return Text;
+  }
+  return {};
+}
+
 O inspectRewrite(const Options &Opt, const O &Binding, StringRef Inputs) {
   const auto &Dag = object(Binding, "dag");
   O Item{{"dag", O(Dag)}};
@@ -1041,9 +1100,14 @@ O inspectRewrite(const Options &Opt, const O &Binding, StringRef Inputs) {
   if (!Lanes)
     Lanes = Factor ? Factor : 1;
   A Results, Items;
+  // The input and the lane of each value in Items.
+  std::vector<std::vector<std::string>> Slots;
   size_t Size = 0;
   auto Flush = [&]() {
-    auto Batch = workerBatch(Opt, "eval", std::move(Items));
+    auto Batch =
+        workerBatch(Opt, "eval", A(Items), [&](size_t Index, StringRef Reason) {
+          return locateBinding(Opt, obj(Items[Index]), Slots[Index], Reason);
+        });
     for (const auto &Result : arr(Batch)) {
       require(array(obj(Result), "outputs").size() ==
                   array(Dag, "outputs").size(),
@@ -1051,11 +1115,15 @@ O inspectRewrite(const Options &Opt, const O &Binding, StringRef Inputs) {
       Results.push_back(Result);
     }
     Items.clear();
+    Slots.clear();
     Size = 0;
   };
   for (unsigned K = 0; K < Lanes; ++K) {
     A Row;
-    auto Add = [&](const V &Arg) {
+    std::vector<std::string> Slot;
+    auto Add = [&](const V &Arg, StringRef Name, std::optional<unsigned> Lane) {
+      Slot.push_back(Name.str() + (Lane ? " lane " + utostr(*Lane) : ""));
+      DiagnosticPlace::set(" in input " + Slot.back());
       auto W = integer(array(Dag, "inputs")[Row.size()]);
       if (Arg.getAsString()) {
         std::string Empty((W + 3) / 4, '0');
@@ -1070,18 +1138,24 @@ O inspectRewrite(const Options &Opt, const O &Binding, StringRef Inputs) {
         Row.push_back(Arg);
       }
     };
-    for (auto [I, Name] : llvm::enumerate(Names)) {
-      const auto &Arg = field(obj(*Data), *Name.getAsString());
+    for (auto [I, Item] : llvm::enumerate(Names)) {
+      StringRef Name = *Item.getAsString();
+      const auto &Arg = field(obj(*Data), Name);
+      DiagnosticPlace::set((" in input " + Name).str());
       if (Factor && Count(I).getAsString()) {
-        Add(arr(Arg)[K]);
+        Add(arr(Arg)[K], Name, K);
       } else if (!Layout || Count(I) == 1) {
-        Add(Arg);
+        Add(Arg, Name, std::nullopt);
       } else {
-        require(arr(Arg).size() == integer(Count(I)), "vector input length");
-        for (const auto &Lane : arr(Arg))
-          Add(Lane);
+        unsigned Size = integer(Count(I));
+        require(arr(Arg).size() == Size, "vector input length " +
+                                             Twine(arr(Arg).size()) +
+                                             ", expected " + Twine(Size));
+        for (auto [Lane, Value] : llvm::enumerate(arr(Arg)))
+          Add(Value, Name, Lane);
       }
     }
+    DiagnosticPlace::clear();
     Item["purpose"] = "user-eval";
     Item["inputs"] = std::move(Row);
     size_t Length = bytes(O(Item)).size() + 1;
@@ -1089,6 +1163,7 @@ O inspectRewrite(const Options &Opt, const O &Binding, StringRef Inputs) {
         (Items.size() == MaxBatchItems || Size + Length > MaxBatchBytes))
       Flush();
     Items.push_back(O(Item));
+    Slots.push_back(std::move(Slot));
     Size += Length;
   }
   Flush();
@@ -1116,6 +1191,83 @@ O inspectRewrite(const Options &Opt, const O &Binding, StringRef Inputs) {
   return Result;
 }
 
+// These reasons say only that no rule of the decoder accepts the operation.
+static bool isShapeReason(StringRef Reason, StringRef Op) {
+  return Reason == "cast" || Reason == "select" || Reason == "arity" ||
+         Reason == "unsupported" || Reason.ends_with(" opcode") ||
+         (Reason == "unmerge shape" && Op != "G_UNMERGE_VALUES");
+}
+
+// The decoder selects a rule by the number of operands and results. A rejected
+// opcode can be unknown, or have the wrong number or widths. Decode it in each
+// form that has a rule, so that the text states the true cause.
+static std::string describeShape(const Options &Opt, const A &Node) {
+  StringRef Op = *Node[0].getAsString();
+  const auto &Results = arr(Node[1]), &Args = arr(Node[2]);
+  struct Form {
+    A Results;
+    unsigned Input, Operands;
+  };
+  // Both directions of a resize, and results for a value with one carry bit.
+  const Form Forms[] = {{A{32}, 32, 1},     {A{16}, 32, 1},   {A{32}, 16, 1},
+                        {A{16, 16}, 32, 1}, {A{32}, 32, 2},   {A{32, 1}, 32, 2},
+                        {A{32}, 32, 3},     {A{32, 1}, 32, 3}};
+  A Items;
+  for (const auto &Form : Forms) {
+    A Same;
+    for (unsigned I = 0; I < Form.Operands; ++I)
+      Same.push_back(A{"in", 0, Form.Input});
+    V Root = A{"n", 0, 0};
+    Items.push_back(
+        O{{"dag", O{{"guard", A{"true"}},
+                    {"inputs", A{Form.Input}},
+                    {"nodes", A{V(A{Op, A(Form.Results), std::move(Same)})}},
+                    {"outputs", A{V(A{Root, Root})}}}}});
+  }
+  auto Rows = askWorker(Opt, "validate", std::move(Items));
+  const Form *Known = nullptr;
+  for (const auto &[Form, Row] : llvm::zip_equal(Forms, arr(Rows))) {
+    auto Reason = obj(Row).getString("reason").value_or("");
+    if (isShapeReason(Reason, Op))
+      continue;
+    if (Form.Operands == Args.size()) {
+      Known = &Form;
+      break;
+    }
+    if (!Known)
+      Known = &Form;
+  }
+  if (!Known)
+    return "no scalar semantics";
+  if (Known->Operands != Args.size())
+    return "invalid operand count " + utostr(Args.size()) + ", expected " +
+           utostr(Known->Operands);
+  bool Many = Op == "G_UNMERGE_VALUES";
+  if (Many ? Results.size() < 2 : Results.size() != Known->Results.size())
+    return "invalid result count " + utostr(Results.size()) + ", expected " +
+           (Many ? "at least 2" : utostr(Known->Results.size()));
+  return "unsupported operand or result width";
+}
+
+// The widths of a scalar operation. JSON has no other types.
+static std::string describeWidths(const A &Node) {
+  auto Print = [](StringRef Name, const Strings &Widths) {
+    return Widths.empty()
+               ? "no " + Name.str()
+               : Name.str() + " width" + (Widths.size() > 1 ? "s " : " ") +
+                     join(Widths, ", ");
+  };
+  Strings Operands, Results;
+  for (const auto &Arg : arr(Node[2])) {
+    const auto &Ref = arr(Arg);
+    Operands.push_back(utostr(integer(Ref[Ref[0] == "lit" ? 1 : 2])));
+  }
+  for (const auto &Width : arr(Node[1]))
+    Results.push_back(utostr(integer(Width)));
+  return " with " + Print("operand", Operands) + " and " +
+         Print("result", Results);
+}
+
 // The decoder gives only the first reason, without its operation. Decode each
 // operation and each fact alone to find the one with the same reason.
 static std::string locateDecodeError(const Options &Opt, const O &Dag,
@@ -1123,44 +1275,51 @@ static std::string locateDecodeError(const Options &Opt, const O &Dag,
   const auto &Widths = array(Dag, "inputs"), &Nodes = array(Dag, "nodes");
   const V Zero = A{"lit", 1, "0"};
   std::vector<std::pair<O, SourcePlace>> Items;
+  // The operation of each item. The items of the facts follow and have none.
+  std::vector<A> Operations;
   for (auto [I, Item] : llvm::enumerate(Nodes)) {
     const auto &Node = arr(Item);
     StringRef Op = *Node[0].getAsString();
-    O Single{{"guard", A{"true"}}};
-    if (Reason == "unsupported divisor") {
-      // The operands and the guard decide if a division is safe.
-      if (!Op.contains("DIV") && !Op.contains("REM"))
+    // The operands and the guard decide if a division is safe.
+    bool Division = Reason == "unsupported divisor";
+    if (Division && !Op.contains("DIV") && !Op.contains("REM"))
+      continue;
+    // Replace each operation in the operands with an input of its width.
+    A Inputs, Args;
+    for (const auto &Arg : arr(Node[2])) {
+      const auto &Ref = arr(Arg);
+      if (Ref[0] == "lit") {
+        Args.push_back(Arg);
         continue;
+      }
+      V Width = Ref[0] == "n"
+                    ? arr(arr(Nodes[integer(Ref[1])])[1])[integer(Ref[2])]
+                    : Ref[2];
+      auto It = llvm::find(Inputs, Width);
+      unsigned Index = It - Inputs.begin();
+      if (It == Inputs.end())
+        Inputs.push_back(Width);
+      Args.push_back(A{"in", Index, Width});
+    }
+    A Alone{Node[0], Node[1], std::move(Args)};
+    O Single{{"guard", A{"true"}},
+             {"inputs", std::move(Inputs)},
+             {"nodes", A{V(A(Alone))}},
+             {"outputs", A{V(A{A{"n", 0, 0}, A{"n", 0, 0}})}}};
+    if (Division) {
       Single = O(Dag);
       Single["outputs"] = A{V(A{A{"n", I, 0}, A{"n", I, 0}})};
-    } else {
-      // Replace each operation in the operands with an input of its width.
-      A Inputs, Args;
-      for (const auto &Arg : arr(Node[2])) {
-        const auto &Ref = arr(Arg);
-        if (Ref[0] == "lit") {
-          Args.push_back(Arg);
-          continue;
-        }
-        V Width = Ref[0] == "n"
-                      ? arr(arr(Nodes[integer(Ref[1])])[1])[integer(Ref[2])]
-                      : Ref[2];
-        auto It = llvm::find(Inputs, Width);
-        unsigned Index = It - Inputs.begin();
-        if (It == Inputs.end())
-          Inputs.push_back(Width);
-        Args.push_back(A{"in", Index, Width});
-      }
-      Single["inputs"] = std::move(Inputs);
-      Single["nodes"] = A{V(A{Node[0], Node[1], std::move(Args)})};
-      Single["outputs"] = A{V(A{A{"n", 0, 0}, A{"n", 0, 0}})};
     }
     SourcePlace Place;
     if (I < Statement.Nodes.size())
       Place = Statement.Nodes[I];
     if (Place.Opcode.empty())
       Place.Opcode = Op.str();
+    // An MIR place has the types already.
+    if (!StringRef(Place.Text).contains(" with "))
+      Place.Text = describeWidths(Alone) + Place.Text;
     Items.emplace_back(std::move(Single), std::move(Place));
+    Operations.push_back(std::move(Alone));
   }
   if (Reason != "unsupported divisor") {
     const V *Rest = &field(Dag, "guard");
@@ -1200,13 +1359,14 @@ static std::string locateDecodeError(const Options &Opt, const O &Dag,
       if (obj(Row).getString("reason") != Reason)
         continue;
       auto &Place = Items[First + I].second;
-      StringRef Op = Place.Opcode;
-      if (Reason == "cast" &&
+      const A *Node =
+          First + I < Operations.size() ? &Operations[First + I] : nullptr;
+      StringRef Op = Node ? *(*Node)[0].getAsString() : StringRef();
+      if (Node && Reason == "cast" &&
           (Op == "G_TRUNC" || Op == "G_ZEXT" || Op == "G_SEXT"))
         Meaning = "invalid cast widths";
-      else if (Reason == "cast" || Reason == "select" || Reason == "arity" ||
-               Reason == "unsupported" || Reason.ends_with(" opcode"))
-        Meaning = "no scalar semantics";
+      else if (Node && isShapeReason(Reason, Op))
+        Meaning = describeShape(Opt, *Node);
       else if (llvm::none_of(ArrayRef<StringRef>{"unsupported", "missing",
                                                  "conflicting", "empty",
                                                  "count result",
@@ -3194,7 +3354,8 @@ O bindRewrite(const Options &Opt, StringRef Text, bool Reverse) {
     return importAArch64(Opt, Text, Reverse, &Map);
   if (isPolicyRewrite(Text)) {
     // A projection is one fixed form. Its first line selects the form.
-    DiagnosticPlace::set(Map.at(1));
+    DiagnosticPlace::set(
+        Map.at(Text.take_while(llvm::isSpace).count('\n') + 1));
     if (Reverse)
       unsupportedRewrite("directional policy projection");
     return bindPolicy(Text);
@@ -3203,7 +3364,7 @@ O bindRewrite(const Options &Opt, StringRef Text, bool Reverse) {
   SmallVector<unsigned> FactLines;
   bool FPSelect = Text.consume_front("fp32 ieee\n");
   auto Expanded = expandLiterals(Text, Map, FPSelect ? 2 : 1, Facts, FactLines);
-  Rewrite Rule(Expanded, Map);
+  Rewrite Rule(Expanded, Map, /*Proof=*/true);
   Rule.Conditions.append(Facts);
   Rule.ConditionLines.append(FactLines);
   if (FPSelect) {
@@ -3573,7 +3734,7 @@ static void annotateRewrite(const Options &Opt, const O &Function,
                             StringRef Text, ArrayRef<std::string> TargetArgs) {
   DiagnosticPlace Scope;
   SourceMap Map(Text);
-  Rewrite Rule(Text, Map);
+  Rewrite Rule(Text, Map, /*Proof=*/false);
   std::string Guards;
   for (auto Name : Rule.Inputs) {
     auto Type = Rule.Sides[0].Types.at(Name);
