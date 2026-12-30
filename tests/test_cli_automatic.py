@@ -40,26 +40,23 @@ class Automatic(unittest.TestCase):
         self.assertEqual(p.returncode, code, (p.stdout, p.stderr))
         return json.loads(p.stderr if code == 1 else p.stdout)
 
-    def reject(self, body):
-        def encode(obj):
-            return json.dumps(obj, sort_keys=True, separators=(",", ":"))
-        sha = hashlib.sha256(encode(body).encode()).hexdigest()
-        path = self.write("changed", encode(dict(body=body, sha256=sha)) + "\n")
+    def reject(self, evidence):
+        path = self.write("changed", json.dumps(evidence, ensure_ascii=False, sort_keys=True, separators=(",", ":")) + "\n")
         self.assertEqual(self.cli("replay", path, code=1)["diagnostic"], "REPLAY_REJECTED")
 
-    def checked(self, row, forward="PROVED", reverse="PROVED"):
+    def checked(self, row, forward="PROVED", reverse="PROVED", directions=("new_refines_old", "old_refines_new")):
         self.assertEqual(row["goal"], "equivalence")
         self.assertEqual(row["replay"], "ACCEPTED")
-        for name, expected in (("forward", forward), ("reverse", reverse)):
+        for name, expected, direction in zip(("forward", "reverse"), (forward, reverse), directions, strict=True):
             result = row[name]
-            self.assertEqual(result["direction"], name)
+            self.assertEqual(result["direction"], direction)
             self.assertEqual(result["status"], expected)
             if expected in ("PROVED", "REFUTED"):
                 self.assertEqual(result["replay"], "ACCEPTED")
-                self.assertLessEqual(set(result["axioms"]), {"Classical.choice", "Quot.sound", "propext"})
+                self.assertEqual("witness" in result, expected == "REFUTED")
             else:
                 self.assertTrue(result["reason"])
-                self.assertNotIn("proof", result)
+                self.assertNotIn("witness", result)
                 self.assertNotIn("replay", result)
 
     @real_library_check
@@ -74,12 +71,13 @@ class Automatic(unittest.TestCase):
         forward = self.cli("prove", drop)
         self.assertEqual(forward["status"], "PROVED")
         self.assertEqual(forward["replay"], "ACCEPTED")
-        self.assertEqual(forward["certificate"]["body"]["format"], 1)
+        self.assertEqual(forward["certificate"]["format"], "NativeRewrite/v1")
         pair = self.cli("prove", drop, "--equiv")
         self.checked(pair, "PROVED", "REFUTED")
         self.assertEqual(pair["status"], "REFUTED")
-        witness = pair["reverse"]["proof"]
-        self.assertEqual(witness["witness"]["%x"][0], "ff")
+        self.assertEqual(pair["certificate"]["format"], "NativeEquivalence/v1")
+        witness = pair["reverse"]["counterexample"]
+        self.assertEqual(witness["witness"]["%x"], "ff")
         self.assertTrue(witness["observed"]["guard"])
         self.assertEqual(witness["observed"]["outputs"], [["00", "poison"]])
 
@@ -104,11 +102,15 @@ class Automatic(unittest.TestCase):
             self.checked(negative, "REFUTED", "REFUTED")
             for d in ("forward", "reverse"):
                 self.assertEqual(single[d], positive[d])
-                self.assertEqual(control[d], negative[d])
-                self.assertEqual(negative[d]["strategy"], "witness")
-                self.assertEqual(positive[d]["strategy"], "semantics")
-                self.assertEqual(positive[d]["explain"][-1]["outcome"], "selected")
-                proof = negative[d]["proof"]
+                # The messages of a failed attempt name a temporary file. Compare all other fields.
+                tried = [x.pop("explain") for x in (dict(control[d]), dict(negative[d]))]
+                self.assertEqual(*({k: v for k, v in x[d].items() if k != "explain"} for x in (control, negative)))
+                self.assertEqual(positive[d]["explain"], [dict(stage="kernel", outcome="PROVED")])
+                for (proof, kernel) in tried:
+                    self.assertFalse(proof["refutation"])
+                    self.assertTrue(proof["response"])
+                    self.assertEqual(kernel, dict(stage="kernel", outcome="REFUTED"))
+                proof = negative[d]["counterexample"]
                 self.assertEqual(proof["output"], 1)
                 self.assertTrue(proof["observed"]["guard"])
                 first, second = proof["observed"]["outputs"]
@@ -132,11 +134,10 @@ ret %b
         self.checked(yes)
         self.checked(no, "REFUTED", "REFUTED")
         for d, poisoned in (("forward", "%rhs"), ("reverse", "%lhs")):
-            self.assertEqual(yes[d]["strategy"], "semantics")
             self.assertEqual(yes[d]["assumptions"]["guard"],
                              ["and", ["defined", 13, 0], ["defined", 13, 1]])
-            self.assertEqual(no[d]["proof"]["witness"][poisoned][0], "poison")
-            self.assertEqual(no[d]["proof"]["observed"]["outputs"], [["0000", "poison"]])
+            self.assertEqual(no[d]["counterexample"]["witness"][poisoned][0], "poison")
+            self.assertEqual(no[d]["counterexample"]["observed"]["outputs"], [["0000", "poison"]])
 
     @real_library_check
     def test_predicates(self):
@@ -146,44 +147,51 @@ ret %b
         yes, no = self.cli("verify", *paths, "--equiv", "--output", self.work/"out")["results"]
         self.checked(yes)
         self.checked(no, "REFUTED", "REFUTED")
-        w = no["forward"]["proof"]
+        w = no["forward"]["counterexample"]
         self.assertEqual(w["output"], 0)
-        self.assertEqual(w["witness"]["%x"][0], w["witness"]["%y"][0])
+        self.assertEqual(w["witness"]["%x"], w["witness"]["%y"])
         self.assertEqual(w["observed"]["outputs"], [["0", "1"]])
 
     @real_library_check
     def test_envelope(self):
-        vector = SWAP.replace("f32", "<vscale x 4 x f32>").replace("i1", "<vscale x 4 x i1>")
-        path = self.write("vector", vector)
+        path = EX/"scalable-gep.mir"
         out = self.work/"out"
         yes, no = self.cli("verify", path, EX/"drop-nuw.mir", "--equiv", "--output", out)["results"]
         self.checked(yes)
         self.checked(no, "PROVED", "REFUTED")
         self.assertEqual(no["status"], "REFUTED")
-        self.assertEqual(no["reverse"]["proof"]["witness"]["%x"][0], "ff")
-        original = json.loads((out/yes["certificate"]).read_bytes())["body"]
-        files = original["dependencies"]["files"]
-        self.assertEqual(files["integration/proof.py"], hashlib.sha256((ROOT/"integration/proof.py").read_bytes()).hexdigest())
+        self.assertEqual(no["reverse"]["counterexample"]["witness"]["%x"], "ff")
+        original = json.loads((out/yes["certificate"]).read_bytes())
+        self.assertEqual((original["format"], original["rewrite"]), ("NativeEquivalence/v1", path.read_text()))
+        for d in ("forward", "reverse"):
+            self.assertIn("collectAxioms", original[d]["claim"])
+        self.assertEqual(original["forward"]["model"]["sources"]["GMIR.lean"],
+                         hashlib.sha256((ROOT/"GMIR.lean").read_bytes()).hexdigest())
+        self.assertNotEqual(original["reverse"]["binding"]["layout"]["scalable"], 8)
         for change in (lambda b: b.pop("reverse"),
                        lambda b: b.update(reverse=b["forward"]),
-                       lambda b: b["reverse"].update(direction="forward"),
-                       lambda b: b["dag"].update(guard=["defined", 32, 0]),
-                       lambda b: b["layout"].update(scalable=8),
-                       lambda b: b["forward"].update(axioms=[]),
-                       lambda b: b["dependencies"]["files"].update({"integration/proof.py": "changed"})):
-            body = deepcopy(original)
-            change(body)
-            self.reject(body)
-        body = json.loads((out/no["certificate"]).read_bytes())["body"]
-        body["reverse"]["proof"]["witness"]["%x"][0] = "00"
-        self.reject(body)
+                       lambda b: b["reverse"]["result"].update(direction="new_refines_old"),
+                       lambda b: b["forward"]["binding"]["dag"].update(guard=["defined", 32, 0]),
+                       lambda b: b["reverse"]["binding"]["layout"].update(scalable=8),
+                       lambda b: b["forward"].update(claim=b["forward"]["claim"].split("\nopen Lean")[0]),
+                       lambda b: b["forward"]["model"]["sources"].update({"GMIR.lean": "changed"})):
+            evidence = deepcopy(original)
+            change(evidence)
+            self.assertNotEqual(evidence, original)
+            self.reject(evidence)
+        evidence = json.loads((out/no["certificate"]).read_bytes())
+        self.assertEqual(evidence["reverse"]["result"]["witness"][0], [255])
+        evidence["reverse"]["result"]["witness"][0] = [0]
+        self.reject(evidence)
 
     @real_library_check
     def test_partial_and_budget(self):
         text = (EX/"drop-nuw.mir").read_text().replace(
             "%r:", "%a:_(i8) = G_XOR %x, i8 42\n%r:").replace("G_ADD %x", "G_ADD %a")
         partial = self.write("partial", text)
-        # One output must depend on all five inputs to exceed the per-output poison budget.
+        # test_signaling_nan of test_cli.py says why one direction has no verdict.
+        unknown = self.write("unknown", (EX/"nan.mir").read_text())
+        # One output depends on all five inputs, and each of them can be poison.
         large = self.write("large", SWAP.replace("\n", ", %a:_(i1), %b:_(i1), %c:_(i1)\n", 1).replace(
             "ret %r", "%s:_(i1) = G_XOR %r, %a\n%t:_(i1) = G_XOR %s, %b\n%u:_(i1) = G_XOR %t, %c\nret %u"))
         out = self.work/"out"
@@ -191,13 +199,14 @@ ret %b
         refuted = self.write("refuted", changed.replace(
             "%s:_(i8) = G_ADD", "%s:_(i8) = nuw G_ADD").replace(
             "%s:_(i8) = nuw G_ADD", "%s:_(i8) = G_ADD", 1))
-        gap, ok, one, no = self.cli("verify", large, EX/"add-zero.mir", partial, refuted,
+        gap, wide, ok, one, no = self.cli("verify", unknown, large, EX/"add-zero.mir", partial, refuted,
                                  "--equiv", "--explain", "--output", out)["results"]
         self.checked(no, "REFUTED", "REFUTED")
         self.assertEqual(no["status"], "REFUTED")
-        self.assertEqual(gap["status"], "UNKNOWN")
-        self.assertNotIn("certificate", gap)
-        self.assertEqual(gap["forward"]["explain"][-1]["outcome"], "budget")
+        self.checked(gap, "UNKNOWN", "REFUTED")
+        self.assertEqual([x["refutation"] for x in gap["forward"]["explain"]], [False, True])
+        self.assertIsNone(json.loads((out/gap["certificate"]).read_bytes())["forward"])
+        self.checked(wide)
         self.checked(ok)
         self.checked(one, "PROVED", "REFUTED")
         self.assertEqual(one["status"], "REFUTED")
@@ -205,32 +214,37 @@ ret %b
 
     @real_library_check
     def test_matrix(self):
-        paths = []
+        paths, vectors = [], []
         for width in (16, 32, 64):
             for source, target in (("ogt", "olt"), ("oge", "ole")):
                 ty = f"f{width}"
                 scalar = SWAP.replace("f32", ty).replace("ogt", source).replace("olt", target)
                 vector = scalar.replace(ty, f"<vscale x 4 x {ty}>").replace("i1", "<vscale x 4 x i1>")
-                paths.extend((self.write(source+ty, scalar), self.write("v"+source+ty, vector)))
-        rows = self.cli("verify", *paths, "--equiv", "--output", self.work/"out")["results"]
+                paths.append(self.write(source+ty, scalar))
+                vectors.append(self.write("v"+source+ty, vector))
+        rows = self.cli("verify", *paths, *vectors, "--equiv", "--output", self.work/"out")["results"]
         self.assertEqual(len(rows), 12)
-        for row in rows:
+        # docs/reference.md: the lanes of a scalable vector are integers or pointers.
+        for row in rows[6:]:
+            self.assertEqual(row["status"], "UNSUPPORTED")
+            self.assertIn("non-pointwise or unmodeled scalable operation: G_FCMP", row["reason"])
+        for row in rows[:6]:
             self.checked(row)
             self.assertEqual(row["status"], "PROVED")
             for d in ("forward", "reverse"):
                 self.assertEqual(row[d]["assumptions"]["guard"], ["true"])
-                self.assertEqual(row[d]["strategy"], "semantics")
 
     @real_library_check
     def test_unavailable(self):
         bad = self.write("unsupported", (EX/"xor.mir").read_text().replace("G_XOR", "G_LOAD"))
-        result = self.cli("prove", bad, "--equiv", "--explain", code=3)
+        self.assertEqual(self.cli("prove", bad, "--equiv", "--explain", code=3)["status"], "UNSUPPORTED")
+        result, = self.cli("verify", bad, "--equiv", "--explain", "--output", self.work/"out", code=3)["results"]
         self.assertEqual(result["status"], "UNSUPPORTED")
         self.assertEqual(result["explain"][0]["outcome"], "unavailable")
         self.assertEqual(self.cli("prove", self.write("broken", "missing"), "--equiv",
                                   code=2)["status"], "INVALID_INPUT")
         row = self.cli("prove", EX/"policy-wave.mir", "--equiv", code=3)
-        self.checked(row, "PROVED", "UNSUPPORTED")
+        self.checked(row, "PROVED", "UNSUPPORTED", directions=("forward", "reverse"))
 
     @real_library_check
     def test_directional_choices(self):
@@ -247,11 +261,9 @@ ret %v, %v
         cert = self.work/"choices.gmir"
         row = self.cli("prove", path, "--equiv", "--certificate", cert)
         self.checked(row, "PROVED", "REFUTED")
-        self.assertEqual(row["forward"]["proof"]["choices"], [0, 1])
-        self.assertEqual(row["reverse"]["proof"]["witness"], [0, 1])
-        witness = row["reverse"]["counterexample"]
-        self.assertEqual(witness["inputs"], {"%x": "poison"})
-        self.assertEqual(witness["outputs"], [[{"choice": 0}, 0], [{"choice": 0}, 1]])
+        self.assertEqual(row["reverse"]["indices"], [0, 1])
+        self.assertEqual(row["reverse"]["assumptions"]["inputs"], ["%x"])
+        self.assertEqual(row["reverse"]["witness"], [["poison"], [[{"choice": 0}, 0], [{"choice": 0}, 1]]])
         self.checked(self.cli("replay", cert, "--rewrite", path), "PROVED", "REFUTED")
 
     def test_noisy_attempt_does_not_truncate_batch(self):
@@ -327,7 +339,9 @@ ret %v, %v
     def test_export(self):
         path = self.write("swap", SWAP)
         source = subprocess.check_output([BIN, "export-lean", path], cwd=self.work, text=True)
-        self.assertIn("FPBits.compare", source)
-        lean = self.write("Export.lean", source + "\nexample : proposition := verified\n")
+        self.assertIn("G_FCMP:ogt", source)
+        lean = self.write("Export.lean", source + "\nexample : rewrite.Valid := verified\n")
         checked = subprocess.check_output(["lake", "env", "lean", lean], cwd=ROOT, text=True)
-        self.assertLessEqual(set(json.loads(checked)["checked"]), {"Classical.choice", "Quot.sound", "propext"})
+        # The text audits its own axioms before it writes this line.
+        self.assertIn("unless [``propext, ``Classical.choice, ``Quot.sound].contains ax", source)
+        self.assertEqual(checked.splitlines(), ["KERNEL_CHECKED"])

@@ -95,19 +95,17 @@ ret %a
 ret %e
 """
         self.path.write_text(text)
-        body = self.cli("prove", self.path)["certificate"]["body"]
-        self.assertEqual(body["status"], "PROVED")
+        cert = self.evidence(self.path, "PROVED")["certificate"]
         inputs = self.work / "inputs.json"
         inputs.write_text(json.dumps({"%v": ["0000", "ffff"], "%x": "4321", "%i": "80000000"}))
         self.assertEqual(self.cli("eval", self.path, "--inputs", inputs)["outputs"],
                          [["poison", "4321"], ["poison", "ffff"]])
-        self.package(body)
+        self.write_certificate(cert)
         self.assertEqual(self.cli("replay", self.path)["status"], "PROVED")
         self.path.write_text(text.replace("%lo, %j", "%hi, %j").replace("%hi, %k", "%lo, %k"))
-        body = self.cli("prove", self.path)["certificate"]["body"]
-        self.assertEqual(body["status"], "REFUTED")
-        self.assertLess(int(body["proof"]["witness"]["%i"][0], 16), 2)
-        self.package(body)
+        result = self.evidence(self.path, "REFUTED")
+        self.assertLess(int(result["counterexample"]["witness"]["%i"], 16), 2)
+        self.write_certificate(result["certificate"])
         self.assertEqual(self.cli("replay", self.path)["status"], "REFUTED")
 
     def test_dynamic_element_poison(self):
@@ -171,9 +169,7 @@ ret %e
         self.path.write_text(text.replace("i48","i47"))
         self.cli("check",self.path,code=2)
         self.path.write_text((EX/"ptrmask-p8.mir").read_text().replace("-281474976710656","0"))
-        body = self.cli("prove",self.path)["certificate"]["body"]
-        self.assertEqual(body["status"],"REFUTED")
-        self.package(body)
+        self.write_certificate(self.evidence(self.path, "REFUTED")["certificate"])
         self.assertEqual(self.cli("replay", self.path)["status"], "REFUTED")
 
     @real_library_check
@@ -182,9 +178,7 @@ ret %e
                      "bfe-width","ubfx-mask"):
             with self.subTest(name=name):
                 case = EX/(name+".mir")
-                body = self.cli("prove",case)["certificate"]["body"]
-                self.assertEqual(body["status"],"PROVED")
-                self.package(body)
+                self.write_certificate(self.evidence(case, "PROVED")["certificate"])
                 self.assertEqual(self.cli("replay",self.path,"--rewrite",case)["status"],"PROVED")
         for width in (0,65):
             text = (EX/"bfe-width.mir").read_text().replace("i32 0, i32 64",f"i32 0, i32 {width}")
@@ -272,7 +266,7 @@ ret %1, %2 ; keep both
             self.path.write_text(src + "=>\n" + dst)
             result = self.cli("prove", self.path)
             self.assertEqual(result["status"], status)
-            self.package(result["certificate"]["body"])
+            self.write_certificate(result["certificate"])
             self.assertEqual(self.cli("replay", self.path)["status"], status)
 
     def test_inferred_inputs(self):
@@ -356,12 +350,11 @@ ret %y
         weak = path.read_text().replace("01??10??","0???10??")
         for text, status in [(path.read_text(),"PROVED"), (weak,"REFUTED")]:
             self.path.write_text(text)
-            body = self.cli("prove",self.path)["certificate"]["body"]
-            self.assertEqual(body["status"], status)
-            self.package(body)
+            cert = self.evidence(self.path, status)["certificate"]
+            self.write_certificate(cert)
             self.assertEqual(self.cli("replay",self.path)["status"], status)
-            body["rewrite"] = text.replace("0???10??","01??10??") if text == weak else weak
-            self.reject(body)
+            cert["rewrite"] = text.replace("0???10??","01??10??") if text == weak else weak
+            self.reject(cert)
 
     @real_library_check
     def test_known_tuple(self):
@@ -372,12 +365,10 @@ ret %r, %s
 =>
 ret i8 0x48, %0
 """)
-        body = self.cli("prove",self.path)["certificate"]["body"]
-        self.assertEqual(body["status"], "PROVED")
-        self.package(body)
+        cert = self.evidence(self.path, "PROVED")["certificate"]
+        self.write_certificate(cert)
         self.assertEqual(self.cli("replay",self.path)["status"], "PROVED")
-        body["proof"]["steps"][0][1] = -1
-        self.reject(body)
+        self.reject(self.without_proof(cert))
 
     def test_slots(self):
         reply = self.cli("check", EX/"carry.mir")
@@ -500,13 +491,14 @@ ret i8 0x48, %0
         expected = ["00000003", "poison", "00000000", "00000009"]
         self.assertEqual(result["outputs"], [[v,v] for v in expected])
         self.assertEqual(result["layout"], dict(inputs=[["%x",4,32],["%y",4,32]], outputs=[[4,32]]))
-        body = self.cli("prove", case)["certificate"]["body"]
-        self.assertEqual(body["status"], "PROVED")
-        self.assertEqual(body["layout"], result["layout"])
-        self.package(body)
+        cert = self.evidence(case, "PROVED")["certificate"]
+        self.assertEqual(cert["binding"]["layout"], result["layout"])
+        self.assertEqual(cert["result"]["layout"], result["layout"])
+        self.write_certificate(cert)
         self.assertEqual(self.cli("replay", self.path, "--rewrite", case)["status"], "PROVED")
-        body["layout"]["outputs"] = [[2,32],[2,32]]
-        self.reject(body)
+        for part in ("binding", "result"):
+            cert[part]["layout"]["outputs"] = [[2,32],[2,32]]
+        self.reject(cert)
         for values in [[], ["00000001"]*3, ["00"]*4, "00000001"]:
             bindings = json.loads((EX/"vector-inputs.json").read_text())
             bindings["%x"] = values
@@ -539,20 +531,23 @@ ret %a, %r
 %r:_(<vscale x 2 x i8>) = nuw G_ADD %a, %b
 ret %a, %r
 """)
-        result = self.cli("prove", self.path)
-        self.assertEqual(result["status"], "REFUTED")
-        proof = result["proof"]
+        result = self.evidence(self.path, "REFUTED")
+        proof = result["counterexample"]
         self.assertEqual(proof["output"], 2)
         self.assertEqual(proof["observed"]["vscale"], 1)
         assignment_file = self.work/"inputs.json"
         assignment_file.write_text(json.dumps(proof["witness"]))
         observed = self.cli("eval", self.path, "--inputs", assignment_file)
         self.assertEqual(proof["observed"], {k: observed[k] for k in proof["observed"]})
-        body = result["certificate"]["body"]
-        self.package(body)
+        cert = result["certificate"]
+        self.write_certificate(cert)
         self.assertEqual(self.cli("replay", self.path)["status"], "REFUTED")
-        body["proof"]["witness"]["%a"][1] = "00"
-        self.reject(body)
+        # The certificate has the inputs in the order of the binding, with one value for each lane.
+        lanes = cert["result"]["witness"][0][cert["binding"]["inputs"].index("%a")]
+        self.assertEqual([f"{x:02x}" for x in lanes], proof["witness"]["%a"])
+        self.assertNotEqual(lanes[1], 0)
+        lanes[1] = 0
+        self.reject(cert)
 
     def test_scalable_shapes(self):
         case = EX/"scalable.mir"
@@ -572,9 +567,7 @@ ret %a, %r
     def test_scalable_partial_flags(self):
         text = (EX/"scalable.mir").read_text().replace("= G_MUL", "= nsw G_MUL")
         self.path.write_text(text)
-        result = self.cli("prove", self.path)
-        self.assertEqual(result["status"], "PROVED")
-        self.assertEqual(result["proof"]["steps"], ["refineExpr"])
+        self.evidence(self.path, "PROVED")
         self.path.write_text(text.replace("nuw nsw", "nuw"))
         self.assertEqual(self.cli("prove", self.path)["status"], "REFUTED")
 
@@ -614,15 +607,14 @@ ret %x
         exported.write_text(source)
         subprocess.run(["lake", "env", "lean", exported], cwd=ROOT, check=True, timeout=90)
         self.path.write_text(text.replace("3, 0, 5, 3", "3, 0, 3, 5"))
-        result = self.cli("prove", self.path)
-        self.assertEqual(result["status"], "REFUTED")
-        proof = result["proof"]
+        result = self.evidence(self.path, "REFUTED")
+        proof = result["counterexample"]
         self.assertEqual(proof["output"], 2)
         path = self.work/"witness.json"
         path.write_text(json.dumps(proof["witness"]))
         observed = self.cli("eval", self.path, "--inputs", path)
         self.assertEqual(observed["outputs"], proof["observed"]["outputs"])
-        self.package(result["certificate"]["body"])
+        self.write_certificate(result["certificate"])
         self.assertEqual(self.cli("replay", self.path)["status"], "REFUTED")
         for old,new,code in [("5, 3)", "8, 3)", 2), ("5, 3)", "5)", 2),
                              ("G_SHUFFLE_VECTOR", "G_SHUFFLE_VECTOR:3.0.5.3", 2),
@@ -853,29 +845,25 @@ ret %r, %c, %a
             data.write_text(json.dumps(row))
             self.assertEqual(self.cli("eval",self.path,"--inputs",data)["guard"], expected)
             row["%y"][-1] = "01"
-        body = self.cli("prove", self.path)["certificate"]["body"]
-        self.assertEqual(body["status"], "PROVED")
-        self.package(body)
+        cert = self.evidence(self.path, "PROVED")["certificate"]
+        self.write_certificate(cert)
         self.assertEqual(self.cli("replay", self.path)["status"], "PROVED")
-        body["proof"]["steps"][1][1] = 0
-        self.reject(body)
+        self.reject(self.without_proof(cert))
 
     @real_library_check
     def test_intrinsic_profile(self):
         text = (EX/"mulhi.mir").read_text()
-        result = self.cli("prove", EX/"mulhi.mir")
-        self.assertEqual(result["status"], "PROVED")
-        body = result["certificate"]["body"]
-        self.assertEqual(body["dag"]["nodes"][-1][0],
+        cert = self.evidence(EX/"mulhi.mir", "PROVED")["certificate"]
+        self.assertEqual(cert["binding"]["dag"]["nodes"][-1][0],
                          "G_INTRINSIC:amdgcn-amd-amdhsa:gfx1100:ieee-preserve:llvm.amdgcn.mulhi.i24")
-        self.package(body)
+        self.write_certificate(cert)
         self.assertEqual(self.cli("replay", self.path)["status"], "PROVED")
         for old, new in [("gfx1100","gfx900"), ("ieee-preserve","flush"),
                          ("amdgcn-amd-amdhsa","aarch64-linux-gnu"), ("mulhi.i24","rcp")]:
             changed = text.replace(old, new)
             self.path.write_text(changed)
             self.assertEqual(self.cli("check", self.path, code=3)["status"], "UNSUPPORTED")
-            self.reject(dict(body, rewrite=changed))
+            self.reject(dict(cert, rewrite=changed))
         for bad in [text.split("\n",1)[1], text.replace("intrinsic(@", "intrinsic("),
                     text.replace("), %x, %y", "), %x")]:
             self.path.write_text(bad)
@@ -887,14 +875,14 @@ ret %r, %c, %a
         self.path.write_text(text.replace(".i24",".u24"))
         self.assertEqual(self.cli("prove", self.path)["status"], "PROVED")
         self.path.write_text(text.replace("mulhi.i24","mulhi.u24"))
-        result = self.cli("prove", self.path)
-        self.assertEqual(result["status"], "REFUTED")
-        x, y = (int(result["proof"]["witness"][n][0], 16) % (1 << 24) for n in ("%x", "%y"))
+        result = self.evidence(self.path, "REFUTED")
+        proof = result["counterexample"]
+        x, y = (int(proof["witness"][n], 16) % (1 << 24) for n in ("%x", "%y"))
         def signed(v):
             return v if v < 1 << 23 else v - (1 << 24)
-        self.assertEqual(result["proof"]["observed"]["outputs"],
+        self.assertEqual(proof["observed"]["outputs"],
                          [[f"{(signed(x) * signed(y) >> 32) % (1 << 32):08x}", f"{x*y >> 32:08x}"]])
-        self.package(result["certificate"]["body"])
+        self.write_certificate(result["certificate"])
         self.assertEqual(self.cli("replay", self.path)["status"], "REFUTED")
 
     @real_library_check
@@ -924,11 +912,11 @@ ret %r, %c, %a
             self.assertEqual(reply["status"], status)
             self.assertEqual(self.cli("replay",proof)["status"], status)
             if status == "REFUTED":
-                self.assertEqual(reply["proof"]["output"], 1)
+                self.assertEqual(reply["counterexample"]["output"], 1)
                 import struct
-                x = int(reply["proof"]["witness"]["%x"][0], 16)
+                x = int(reply["counterexample"]["witness"]["%x"], 16)
                 self.assertGreaterEqual(x, 128)
-                self.assertEqual(reply["proof"]["observed"]["outputs"][1],
+                self.assertEqual(reply["counterexample"]["observed"]["outputs"][1],
                                  [struct.pack(">e", v).hex() for v in (x, x - 256)])
             data = data.replace("ret %signed, %unsigned,", "ret %signed, %signed,")
 
@@ -956,16 +944,14 @@ ret %r, %c, %a
         cert = self.work/"nan.gmir"
         result = self.cli("prove",path,"--certificate",cert)
         self.assertEqual(result["status"], "REFUTED")
-        proof = result["proof"]
+        proof = result["counterexample"]
         (old, new), = proof["observed"]["outputs"]
         self.assertEqual(int(old, 16) & 0x7e00, 0x7c00)
         self.assertNotEqual(int(old, 16) & 0x1ff, 0)
         self.assertEqual(int(new, 16), int(old, 16) | 0x200)
-        self.assertEqual(self.cli("replay",cert)["proof"], proof)
+        self.assertEqual(self.cli("replay",cert)["counterexample"], proof)
         self.path.write_text(json.dumps(proof["witness"]))
-        graphs = [[[], [[0, 0]]], [[["G_FPEXT", [32], [[0, 0]]], ["G_FPTRUNC", [16], [[1, 0]]]], [[2, 0]]]]
-        self.assertEqual(self.cli("eval",path,"--inputs",self.path),
-                         dict(status="EVALUATED", layout=dict(conversionGraphs=graphs), **proof["observed"]))
+        self.assertEqual(self.cli("eval",path,"--inputs",self.path), dict(status="EVALUATED", **proof["observed"]))
 
     def test_fp_profile(self):
         def conversion(op, src, dst):
@@ -1023,15 +1009,13 @@ ret %r
         for example, old, width in [("xor",8,24), ("carry",32,13)]:
             with self.subTest(example=example):
                 self.path.write_text((EX/f"{example}.mir").read_text().replace(str(old),str(width)))
-                result = self.cli("prove", self.path)
-                self.assertEqual(result["status"], "PROVED")
-                body = result["certificate"]["body"]
-                proof = body["proof"]
-                self.assertIn("specialization", proof)
-                self.package(body)
+                cert = self.evidence(self.path, "PROVED")["certificate"]
+                # The catalog has the rule for another width only.
+                self.assertNotIn("registry", cert["binding"])
+                self.write_certificate(cert)
                 self.assertEqual(self.cli("replay", self.path)["status"], "PROVED")
-                proof["specialization"][0] = -1
-                self.reject(body)
+                self.reject(dict(cert, binding=dict(cert["binding"], registry=0)))
+                self.reject(self.without_proof(cert))
 
     @real_library_check
     def test_required_mask(self):
@@ -1040,18 +1024,16 @@ ret %r
             with self.subTest(mask=mask):
                 guard = f"defined(%x) && required(%y, 0x{mask})"
                 self.path.write_text(original.replace("zero(%y)", guard))
-                result = self.cli("prove", self.path)
-                self.assertEqual(result["status"], expected)
-                body = result["certificate"]["body"]
-                self.package(body)
+                result = self.evidence(self.path, expected)
+                cert = result["certificate"]
+                self.write_certificate(cert)
                 self.assertEqual(self.cli("replay", self.path)["status"], expected)
                 if expected == "REFUTED":
-                    value, zero, one = body["proof"]["witness"]["%y"]
+                    value, zero, one = result["counterexample"]["witness"]["%y"]
                     self.assertEqual((value, zero), ("04", "fb"))
                     self.assertIn(one, ("00", "04"))
                 else:
-                    body["proof"]["premise"] = -1
-                    self.reject(body)
+                    self.reject(self.without_proof(cert))
 
     @real_library_check
     def test_combined_guards(self):
@@ -1067,12 +1049,11 @@ ret %r
         for mask, expected in [("ff","PROVED"), ("fb","REFUTED")]:
             case["guard"] = ["and",x,["and",y,["required","%y",mask]]]
             self.path.write_text(json.dumps(case))
-            body = self.cli("prove", self.path)["certificate"]["body"]
-            self.assertEqual(body["status"], expected)
-            self.package(body)
+            cert = self.evidence(self.path, expected)["certificate"]
+            self.write_certificate(cert)
             self.assertEqual(self.cli("replay", self.path)["status"], expected)
-            body["rewrite"] = body["rewrite"].replace(mask, "fe")
-            self.reject(body)
+            cert["rewrite"] = cert["rewrite"].replace(mask, "fe")
+            self.reject(cert)
 
     def test_truncate_sum(self):
         self.path.write_text(json.dumps(dict(
@@ -1081,9 +1062,8 @@ ret %r
                     ["%sum","G_ADD",[7],["%x","%y"]]],
             target=[["%z","G_ADD",[23],["%a","%b"]], ["%t","G_TRUNC",[7],["%z"]]],
             outputs=[["%sum","%t"]])))
-        result = self.cli("prove", self.path)
-        self.assertEqual(result["status"], "PROVED")
-        self.assertIn("specialization", result["proof"])
+        cert = self.evidence(self.path, "PROVED")["certificate"]
+        self.assertNotIn("registry", cert["binding"])
 
     @real_library_check
     def test_constant_outputs(self):
@@ -1094,9 +1074,9 @@ ret %r
                 result = self.cli("prove", self.path)
                 self.assertEqual(result["status"], expected)
                 if expected == "REFUTED":
-                    self.assertEqual(result["proof"]["output"], 1)
-                    self.assertEqual(result["proof"]["witness"], {})
-                self.package(result["certificate"]["body"])
+                    self.assertEqual(result["counterexample"]["output"], 1)
+                    self.assertEqual(result["counterexample"]["witness"], {})
+                self.write_certificate(result["certificate"])
                 self.assertEqual(self.cli("replay", self.path)["status"], expected)
 
     @real_library_check
@@ -1104,12 +1084,12 @@ ret %r
         path = EX/"commute.mir"
         result = self.cli("prove", path)
         self.assertEqual(result["status"], "PROVED")
-        self.package(result["certificate"]["body"])
+        self.write_certificate(result["certificate"])
         self.assertEqual(self.cli("replay", self.path)["status"], "PROVED")
         self.path.write_text(path.read_text().replace("G_ADD", "G_SUB"))
         bad = self.cli("prove", self.path)
         self.assertEqual(bad["status"], "REFUTED")
-        self.assertEqual(bad["proof"]["output"], 0)
+        self.assertEqual(bad["counterexample"]["output"], 0)
 
     @real_library_check
     def test_reassociation(self):
@@ -1122,26 +1102,25 @@ ret %r
         self.path.write_text(json.dumps(case))
         result = self.cli("prove", self.path)
         self.assertEqual(result["status"], "PROVED")
-        self.package(result["certificate"]["body"])
+        self.write_certificate(result["certificate"])
         self.assertEqual(self.cli("replay", self.path)["status"], "PROVED")
         case["target"][-2][3] = ["%x", "%y"]
         self.path.write_text(json.dumps(case))
         bad = self.cli("prove", self.path)
         self.assertEqual(bad["status"], "REFUTED")
-        self.assertEqual(bad["proof"]["output"], 4)
+        self.assertEqual(bad["counterexample"]["output"], 4)
 
     @real_library_check
     def test_product_congruence(self):
         path = EX/"products.mir"
         result = self.cli("prove", path)
         self.assertEqual(result["status"], "PROVED")
-        self.assertEqual(result["proof"]["steps"], ["commuteCongr"]*2)
-        self.package(result["certificate"]["body"])
+        self.write_certificate(result["certificate"])
         self.assertEqual(self.cli("replay", self.path)["status"], "PROVED")
         self.path.write_text(path.read_text().replace("G_MUL %z, %extend", "G_MUL %extend, %extend"))
         bad = self.cli("prove", self.path)
         self.assertEqual(bad["status"], "REFUTED")
-        self.assertEqual(bad["proof"]["output"], 1)
+        self.assertEqual(bad["counterexample"]["output"], 1)
 
         # A free product function can distinguish x*0 and y*0. On real
         # defined inputs both are zero, so no such model may be learned.
@@ -1152,7 +1131,7 @@ ret %r
                     target=[["%q","G_MUL",[13],["%y",zero]]],
                     outputs=[["%p","%q"]])
         self.path.write_text(json.dumps(case))
-        self.assertEqual(self.cli("prove", self.path)["strategy"], "semantics")
+        self.evidence(self.path, "PROVED")
 
     @real_library_check
     def test_boolean_compare(self):
@@ -1184,7 +1163,7 @@ ret %dst
                 self.path.write_text((EX / (name + ".mir")).read_text().replace(old, new))
                 result = self.cli("prove", self.path)
                 self.assertEqual(result["status"], "REFUTED")
-                self.package(result["certificate"]["body"])
+                self.write_certificate(result["certificate"])
                 self.assertEqual(self.cli("replay", self.path)["replay"], "ACCEPTED")
 
     @real_library_check
@@ -1486,7 +1465,7 @@ ret i16 0
         cert = self.work / "missing.gmir"
         result = self.cli("prove", self.path, "--certificate", cert, "--explain")
         self.assertEqual((result["status"], result["replay"]), ("REFUTED", "ACCEPTED"))
-        self.assertEqual(result["proof"]["observed"]["outputs"], [["0010", "0000"]])
+        self.assertEqual(result["counterexample"]["observed"]["outputs"], [["0010", "0000"]])
         self.assertTrue(cert.exists())
 
         # The same counterexample also satisfies the nonzero premise.
@@ -1508,7 +1487,7 @@ ret i16 0
                 case = EX / (name + ".mir")
                 result = self.cli("prove", case)
                 self.assertEqual(result["status"], "PROVED")
-                self.package(result["certificate"]["body"])
+                self.write_certificate(result["certificate"])
                 self.assertEqual(self.cli("replay", self.path, "--rewrite", case)["replay"], "ACCEPTED")
 
     @real_library_check
@@ -1521,7 +1500,7 @@ ret i16 0
                 case = EX / (name + ".mir")
                 result = self.cli("prove", case)
                 self.assertEqual(result["status"], "PROVED")
-                self.package(result["certificate"]["body"])
+                self.write_certificate(result["certificate"])
                 self.assertEqual(self.cli("replay", self.path, "--rewrite", case)["replay"], "ACCEPTED")
 
     def check_replay(self, text, status):
@@ -1892,9 +1871,7 @@ ret i16 0
     @real_library_check
     def test_wave_exit(self):
         case = EX/"wave-exit.mir"
-        body = self.cli("prove", case)["certificate"]["body"]
-        self.assertEqual(body["status"], "PROVED")
-        self.package(body)
+        self.write_certificate(self.evidence(case, "PROVED")["certificate"])
         self.assertEqual(self.cli("replay", self.path, "--rewrite", case)["replay"], "ACCEPTED")
         text = case.read_text().replace("64", "32")
         renamed = text.replace("bb.0", "bb.8").replace("bb.1", "bb.11").replace("bb.2", "bb.23")
@@ -1942,8 +1919,7 @@ ret i16 0
     @real_library_check
     def test_verify_files(self):
         out = self.work/"checks"
-        original = (EX/"unknown.mir").read_text()
-        self.path.write_text(original.replace("\n", ", %a0:_(i8), %a1:_(i8), %a2:_(i8)\npre %x defined\n", 1))
+        self.path.write_text((EX/"nan.mir").read_text())  # test_signaling_nan says why it has no verdict.
         answer = self.cli("verify", EX/"add-zero.mir", EX/"weak.mir",
                           EX/"unknown.mir", self.path, "--output", out)
         self.assertEqual(answer["status"], "REFUTED")
@@ -1952,10 +1928,10 @@ ret i16 0
                          ["PROVED", "REFUTED", "PROVED", "UNKNOWN"])
         for row in rows[:3]:
             self.assertEqual(row["replay"], "ACCEPTED")
-            body = json.loads((out/row["certificate"]).read_bytes())["body"]
-            self.assertEqual(body["rewrite"].encode(), Path(row["file"]).read_bytes())
-            self.assertEqual(body["axioms"], row["axioms"])
-            self.assertEqual(body["status"], row["status"])
+            cert = json.loads((out/row["certificate"]).read_bytes())
+            self.assertEqual(cert["rewrite"].encode(), Path(row["file"]).read_bytes())
+            self.assertIn("collectAxioms", cert["claim"])
+            self.assertEqual(cert["result"]["status"], row["status"])
         self.assertNotIn("certificate", rows[3])
         self.assertNotIn("replay", rows[3])
         self.assertEqual(json.loads((out/"report.json").read_text())["results"], rows)
@@ -1975,7 +1951,6 @@ ret i16 0
         cert = self.work/"proof.gmir"
         reply = self.cli("prove", case, "--certificate", cert)
         self.assertEqual(reply["status"], "PROVED")
-        self.assertEqual(reply["proof"], dict(bitwise=True))
         self.assertEqual(reply["replay"], "ACCEPTED")
         out = self.work/"checks"
         row, duplicate = self.cli("verify", case, case, "--output", out)["results"]
@@ -1983,36 +1958,37 @@ ret i16 0
         self.assertEqual(row["status"], reply["status"])
         self.assertEqual(row["replay"], reply["replay"])
         self.assertEqual((out/row["certificate"]).read_bytes(), cert.read_bytes())
-        body = json.loads(cert.read_bytes())["body"]
-        body["proof"]["bitwise"] = 1
-        self.reject(body)
+        evidence = json.loads(cert.read_bytes())
+        self.assertNotIn("wordSym", evidence["binding"])
+        self.reject(dict(evidence, binding=dict(evidence["binding"], wordSym="eq-v1")))
+        self.reject(self.without_proof(evidence))
 
     @real_library_check
     def test_unknown(self):
-        original = (EX/"unknown.mir").read_text()
-        self.path.write_text(original.replace("\n", ", %a0:_(i8), %a1:_(i8), %a2:_(i8)\npre %x defined\n", 1))
+        self.path.write_text((EX/"nan.mir").read_text())  # test_signaling_nan says why it has no verdict.
         path = self.work / "missing.gmir"
         result = self.cli("prove", self.path, "--certificate", path)
         self.assertEqual(result["status"], "UNKNOWN")
         self.assertNotIn("certificate", result)
         self.assertFalse(path.exists())
-        self.assertEqual(self.cli("replay", path, code=1)["diagnostic"], "TOOL_ERROR")
+        self.assertEqual(self.cli("replay", path, code=1)["diagnostic"], "REPLAY_REJECTED")
 
     @real_library_check
     def test_refutation(self):
-        reply = self.cli("prove", EX/"weak.mir")
-        self.assertEqual(reply["status"], "REFUTED")
-        proof = reply["proof"]
+        reply = self.evidence(EX/"weak.mir", "REFUTED")
+        proof = reply["counterexample"]
         self.path.write_text(json.dumps(proof["witness"]))
         row = self.cli("eval", EX/"weak.mir", "--inputs", self.path)
         self.assertEqual(row, dict(status="EVALUATED", **proof["observed"]))
         self.assertTrue(row["guard"])
         self.assertFalse(row["refines"])
-        body = reply["certificate"]["body"]
-        self.package(body)
+        cert = reply["certificate"]
+        self.write_certificate(cert)
         self.assertEqual(self.cli("replay", self.path)["status"], "REFUTED")
-        body["proof"]["witness"]["%y"] = ["00","ff","00"]
-        self.reject(body)
+        inputs, y = cert["result"]["witness"][0], cert["binding"]["inputs"].index("%y")
+        self.assertNotEqual(inputs[y], 0)
+        inputs[y] = 0
+        self.reject(cert)
 
     @real_library_check
     def test_forged_observation(self):
@@ -2036,15 +2012,27 @@ ret i16 0
         self.path.write_text(json.dumps(evidence, ensure_ascii=False, sort_keys=True,
                                         separators=(",", ":")) + "\n")
 
-    def package(self, body):
-        import hashlib
-        def encode(obj):
-            return json.dumps(obj, sort_keys=True, separators=(",", ":")).encode()
-        package = dict(body=body, sha256=hashlib.sha256(encode(body)).hexdigest())
-        self.path.write_bytes(encode(package) + b"\n")
+    def evidence(self, rewrite, status):
+        """The answer of `prove`, with a certificate that the command replayed."""
+        result = self.cli("prove", rewrite)
+        self.assertEqual((result["status"], result.get("replay")), (status, "ACCEPTED"), result.get("reason"))
+        cert = result["certificate"]
+        self.assertEqual((cert["format"], cert["result"]["status"]), ("NativeRewrite/v1", status))
+        self.assertIn("collectAxioms", cert["claim"])
+        return result
 
-    def reject(self, body):
-        self.package(body)
+    def without_proof(self, cert):
+        """The certificate with the same statement and the same audit, but without the proof."""
+        head, _, rest = cert["claim"].partition("theorem verified")
+        statement, _, proof = rest.partition(":=")
+        _, mark, audit = proof.partition("\nopen Lean")
+        self.assertTrue(statement and mark and audit)
+        return dict(cert, claim=f"{head}theorem verified{statement}:= by sorry\nopen Lean{audit}")
+
+    def reject(self, cert):
+        """The digest of the source is correct, so it is not the reason."""
+        import hashlib
+        self.write_certificate(dict(cert, rewriteHash=hashlib.sha256(cert["rewrite"].encode()).hexdigest()))
         self.assertEqual(self.cli("replay", self.path, code=1)["diagnostic"], "REPLAY_REJECTED")
 
     @real_library_check
@@ -2054,13 +2042,13 @@ ret i16 0
             rewrite = EX / (name + ".mir")
             proof = self.work / (name + ".gmir")
             reply = self.cli("prove", rewrite, "--certificate", proof)
-            body = json.loads(proof.read_bytes())["body"]
+            cert = json.loads(proof.read_bytes())
             checked = self.cli("replay", proof, "--rewrite", rewrite)
-            self.assertEqual(checked["status"], reply["status"])
-            self.assertEqual(checked["axioms"], body["axioms"])
-            self.assertEqual(checked["rewriteSHA256"], hashlib.sha256(rewrite.read_bytes()).hexdigest())
-            canonical = json.dumps(body["dag"], sort_keys=True, separators=(",", ":")).encode()
-            self.assertEqual(checked["statementSHA256"], hashlib.sha256(canonical).hexdigest())
+            self.assertEqual((checked["status"], checked["replay"]), (reply["status"], "ACCEPTED"))
+            self.assertEqual(cert["rewriteHash"], hashlib.sha256(rewrite.read_bytes()).hexdigest())
+            # The theorem has the statement of the binding, and an audit of its axioms.
+            self.assertIn(json.dumps(cert["binding"]["dag"], sort_keys=True, separators=(",", ":")), cert["claim"])
+            self.assertIn("collectAxioms", cert["claim"])
             self.path.write_bytes(rewrite.read_bytes() + b" ")
             for wrong in (EX / (other + ".mir"), self.path):
                 error = self.cli("replay", proof, "--rewrite", wrong, code=1)
@@ -2079,35 +2067,37 @@ ret i16 0
         for old, new in [("\n\n%s:", "\npre defined(%x)\n\n%s:"),
                          ("ret %s, %c", "ret %c, %s"),
                          ("%x:_(i32), %y:_(i32)", "%y:_(i32), %x:_(i32)")]:
-            body = json.loads(original)["body"]
-            body["rewrite"] = body["rewrite"].replace(old, new, 1)
-            self.reject(body)
-        body = json.loads(original)["body"]
-        body["dependencies"]["lean"] = "other"
-        self.reject(body)
-        body = json.loads(original)["body"]
-        body["rewrite"] = (EX/"weak.mir").read_text()
-        body["dag"] = self.cli("check", EX/"weak.mir")["dag"]
-        self.reject(body)
+            cert = json.loads(original)
+            changed = cert["rewrite"].replace(old, new, 1)
+            self.assertNotEqual(changed, cert["rewrite"])
+            self.reject(dict(cert, rewrite=changed))
+        cert = json.loads(original)
+        self.assertIn("GMIR.lean", cert["model"]["sources"])
+        cert["model"]["sources"]["GMIR.lean"] = "0"*64
+        self.reject(cert)
+        cert = json.loads(original)
+        cert["rewrite"] = (EX/"weak.mir").read_text()
+        cert["binding"]["dag"] = self.cli("check", EX/"weak.mir")["dag"]
+        self.reject(cert)
 
     @real_library_check
     def test_export_and_kernel(self):
-        import hashlib
         case = EX/"neutral.mir"
-        body = self.cli("prove", case)["certificate"]["body"]
-        self.assertEqual(body["status"], "PROVED")
+        cert = self.evidence(case, "PROVED")["certificate"]
         source = subprocess.check_output([BIN, "export-lean", case], cwd=self.work, text=True)
-        dag = json.loads(source.split('gmir% r#"', 1)[1].split('"#', 1)[0])
+        self.assertEqual(source, cert["claim"])
+        dag = json.loads(source.split('gmirProgram% r#"', 1)[1].split('"#', 1)[0])
         self.assertEqual(dag, self.cli("check", case)["dag"])
         path = self.work/"Independent.lean"
         path.write_text(source + "\nexample : rewrite.Valid := verified\n")
         subprocess.run(["lake", "env", "lean", path], cwd=ROOT, check=True, timeout=90)
-        # Substitute an inapplicable proof step and recompute both public hashes.
-        body["proof"]["steps"][0] = "sameValue"
-        forged = source.rstrip("\n").replace("simp only [Expr.eval]\n    exact neutralRight _ _ _ (by decide)",
-                                             "exact sameValue _") + "\n"
-        body["lean"] = hashlib.sha256(json.dumps(forged).encode()).hexdigest()
-        self.package(body)
+        # A theorem without a proof has the axiom sorryAx. The audit in the claim finds it, and replay never runs the claim.
+        forged = self.without_proof(cert)
+        path.write_text(forged["claim"])
+        done = subprocess.run(["lake", "env", "lean", path], cwd=ROOT, capture_output=True, text=True, timeout=90)
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn("unexpected axiom sorryAx", done.stdout)
+        self.write_certificate(forged)
         error = self.cli("replay", self.path, code=1)
         self.assertEqual(error["diagnostic"], "REPLAY_REJECTED")
-        self.assertIn("Lean rejected proof", error["reason"])
+        self.assertIn("rewrite claim rejected", error["reason"])
