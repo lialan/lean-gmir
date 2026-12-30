@@ -3359,6 +3359,10 @@ static V bindPrograms(const Pair &P, const O &Analysis, O &Location,
              {"dag", Canonical{s.nodes}.dag(s.inputs, Roots)}};
   }
   if (s.choice || s.memory) {
+    // This proof form has no place for the operations.
+    if (f.get("opaqueSlots"))
+      return gap("a choice or a memory access together with an operation "
+                 "without a given meaning");
     // planRule discharges paired choices per output, including split
     // scalar selects that no longer carry a vector LLT.
     unsigned ProgramLimit = s.PairedChoices ? 256 : 128;

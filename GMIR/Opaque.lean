@@ -1,3 +1,4 @@
+import Lean.Elab.Tactic.Basic
 import GMIR.FPBlock
 import GMIR.Facts
 import GMIR.ChoiceReorder
@@ -998,5 +999,14 @@ def complete (p : FPProgram) (T : List Entry) : Bool :=
   (code p T).steps.filterMap Step.shape == T.map fun e => (e.event, e.name, e.args, e.count)
 
 def partners (la lb : List Nat) : List (Option Nat) := la.map fun l => lb.idxOf? l
+
+
+open Lean Meta Elab Tactic in
+/-- Prove an equation with `Eq.refl` and let only the kernel compare the sides. For the site lists, the comparison of the
+    elaborator can need minutes. -/
+elab "opaque_refl" : tactic => do
+  let goal ← getMainGoal
+  let some (_, a, _) := (← instantiateMVars (← goal.getType)).eq? | throwError "the goal is not an equation"
+  goal.assign (← mkEqRefl a)
 
 end GMIR.Opaque

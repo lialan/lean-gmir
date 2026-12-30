@@ -47,6 +47,13 @@ static bool changesFPMode(StringRef Op) {
          Op == "G_WRITE_REGISTER" ||
          Op == "G_INTRINSIC_CONVERGENT_W_SIDE_EFFECTS";
 }
+// The other instructions run only in the active lanes. Some intrinsics write
+// the execution mask, for example llvm.amdgcn.init.exec. Accept only the
+// barriers, which keep it.
+static bool keepsExecutionMask(StringRef Intrinsic) {
+  return Intrinsic.starts_with("llvm.amdgcn.s.barrier") ||
+         Intrinsic == "llvm.amdgcn.wave.barrier";
+}
 // Include each operation whose model or LLVM meaning takes the default mode.
 static bool usesFPMode(StringRef Op) {
   if (Op == "G_FENCE" || Op == "G_FSHL" || Op == "G_FSHR" || Op == "G_FREEZE" ||
@@ -147,10 +154,12 @@ struct Side {
         return fail(I, "unsupported operand flags");
       if (auto Imm = Op.getString("imm"))
         OS << " " << *Imm;
-      else if (auto Intrinsic = Op.getString("intrinsic"))
+      else if (auto Intrinsic = Op.getString("intrinsic")) {
+        if (!keepsExecutionMask(*Intrinsic))
+          return fail(I, *Intrinsic + " can have an effect without a model");
         OS << " " << *Intrinsic << "#" << num(Op, "intrinsicID");
-      else if (G.nodes[I].op == "G_READ_REGISTER" ||
-               G.nodes[I].op == "G_WRITE_REGISTER") {
+      } else if (G.nodes[I].op == "G_READ_REGISTER" ||
+                 G.nodes[I].op == "G_WRITE_REGISTER") {
         auto Reg = registerName(I);
         if (Reg.empty())
           return fail(I, "the name of the register is not known");
@@ -577,7 +586,8 @@ theorem opaqueVerified : GMIR.Opaque.Refines (GMIR.Opaque.code beforeCode before
   GMIR.Opaque.lift (la := beforeSlots) (lb := afterSlots) (ks := GMIR.Opaque.partners beforeSlots afterSlots)
     (da := by decide +kernel) (db := by decide +kernel) )"
      << (Pure ? "(GMIR.fpProgram_det.2 programVerified)" : "programVerified")
-     << R"( (by decide +kernel) rfl rfl
+     << R"( (by decide +kernel)
+    (by opaque_refl) (by opaque_refl)
 open Lean in
 run_cmd do
   for ax in (← collectAxioms ``opaqueVerified) do

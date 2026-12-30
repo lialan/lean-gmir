@@ -91,6 +91,8 @@ PREFETCH = "G_PREFETCH %p(p1), 0, 3, 1 :: (load unknown-size, addrspace 1)"
 WRITE = "G_WRITE_REGISTER !0, %n(i32)"
 BARRIER = "G_INTRINSIC_CONVERGENT_W_SIDE_EFFECTS intrinsic(@llvm.amdgcn.s.barrier)"
 ROUND = "G_SET_ROUNDING %n(i32)"
+HALF = "%b:_(i16) = G_TRUNC %n(i32)", "%g:_(f16) = G_BITCAST %b(i16)"
+RESULT = "%d:_(i16) = G_BITCAST %h(f16)", "%e:_(i32) = G_ZEXT %d(i16)"
 STORE = "G_STORE %n(i32), %p(p1) :: (store (s32), addrspace 1)"
 
 # The operation is kept, and the other instructions change in a valid way.
@@ -106,6 +108,9 @@ FUNCTIONS = {
     "nested": pair([SIN, "%s:_(f32) = G_FCOS %r"], None, ["s"]),
     "sign_use": pair([SIN, "%a:_(f32) = G_FNEG %r", "%b:_(f32) = G_FNEG %a"], [SIN], (["b"], ["r"])),
     "arithmetic_use": pair([SIN, ADD], None, ["a"]),
+    # The entry register has more bits than the operand.
+    "half": pair([*HALF, "%h:_(f16) = G_FEXP10 %g", *RESULT], None, [("e", "i32")]),
+    "half_event": pair([*HALF, "%h:_(f16) = G_FEXP10 %g", "G_FENCE 7, 1", *RESULT], None, [("e", "i32")]),
     "vector_split": pair(["%w:_(<2 x f32>) = G_FSIN %v", "%r:_(f32), %s:_(f32) = G_UNMERGE_VALUES %w(<2 x f32>)"],
                          ["%i:_(f32), %j:_(f32) = G_UNMERGE_VALUES %v(<2 x f32>)", "%r:_(f32) = G_FSIN %i",
                           "%s:_(f32) = G_FSIN %j"], ["r", "s"]),
@@ -168,9 +173,13 @@ REFUSED = {
                                   "G_SET_ROUNDING can change the floating-point mode that G_FSIN uses"),
     "fence_and_store": pair([FENCE, STORE], [STORE, FENCE], [], "UNSUPPORTED", "G_FENCE together with a memory access"),
     "function_and_store": pair([SIN, STORE], None, ["r"], "UNSUPPORTED", "G_FSIN together with a memory access"),
+    "function_and_freeze": pair([SIN, "%a:_(i32) = G_FREEZE %n"], None, ["r", ("a", "i32")], "UNSUPPORTED",
+                                "a choice or a memory access together with an operation without a given meaning"),
     "read_after_event": pair([LATE, WRITE], [WRITE, LATE], [("z", "i32")], "UNSUPPORTED",
                              "an event can read or change the register VGPR2"),
     "execution_mask": pair(["G_WRITE_REGISTER !2, %n(i32)"], None, [], "UNSUPPORTED", "a write of the execution mask"),
+    "execution_intrinsic": pair(["G_INTRINSIC_CONVERGENT_W_SIDE_EFFECTS intrinsic(@llvm.amdgcn.init.exec), 1"], None, [], "UNSUPPORTED",
+                                "llvm.amdgcn.init.exec can have an effect without a model"),
 }
 
 
