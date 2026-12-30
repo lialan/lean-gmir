@@ -80,9 +80,10 @@ struct Expander {
   // A write is before the current row. A part of a copy has several bytes.
   bool Wrote = false, WideCopy = false;
   // For a function with an atomic access: the name of each access in program
-  // order, and the widths of the entry values that this side adds.
+  // order, the opcodes with a written value that is not known, and the widths
+  // of the entry values that this side adds.
   bool Atomic = false;
-  A Accesses, Slots;
+  A Accesses, Open, Slots;
   // The part of a wide result that comes from the memory.
   std::map<unsigned, unsigned> Narrow;
 
@@ -937,6 +938,14 @@ struct Expander {
         // takes one entry value, so equal lists of accesses have equal values.
         Kind = "atomicrmw " + std::to_string(Width) + " bits";
         Compared.push_back(*update(Op, any(Args[0]), Args[0]));
+      } else if (Op.starts_with("F")) {
+        // LangRef permits several results: the payload of a NaN, and the sign
+        // of a zero for some operations. So the written value is one unknown
+        // value for equal operations on both sides.
+        Next = any(Args[0]);
+        Kind = ("atomicrmw " + Op + " " + Type).str();
+        Open.push_back(str(MI, "mnemonic"));
+        Compared.push_back(Args[0]);
       } else {
         return fail("unsupported operation");
       }
@@ -1075,7 +1084,7 @@ std::optional<ExpandedPair> expandOperations(const Pair &P, const O &Analysis) {
   if (!Any && !Unordered)
     return std::nullopt;
   ExpandedPair Result{P, {}, {}, {}, {}, {}};
-  A Accesses[2], Slots;
+  A Accesses[2], Open, Slots;
   Result.OpenRanges = OpenRanges;
   if (Unordered)
     for (const auto &Name : Free)
@@ -1095,6 +1104,9 @@ std::optional<ExpandedPair> expandOperations(const Pair &P, const O &Analysis) {
         E.moveSlots(Slots.size());
         Slots.insert(Slots.end(), E.Slots.begin(), E.Slots.end());
       }
+      for (const auto &Name : E.Open)
+        if (!llvm::is_contained(Open, Name))
+          Open.push_back(Name);
     }
     if (!Done) {
       const auto &MI = obj(array(Facts, "mi")[E.Current]);
@@ -1142,6 +1154,21 @@ std::optional<ExpandedPair> expandOperations(const Pair &P, const O &Analysis) {
             A(Slots);
     Result.Atomics = O{{"model", "one thread: load, operation, store"},
                        {"accesses", std::move(Accesses[0])}};
+    if (!Open.empty()) {
+      // The unknown value can depend on the function attributes. Equal
+      // operations write equal values only in equal contexts.
+      auto Name = *Open.front().getAsString();
+      const auto &Old = obj(P.old), &New = obj(P.now);
+      if (field(Old, "module") != field(New, "module"))
+        Result.Unsupported = (Name + " in two different modules").str();
+      else if (field(object(Old, "facts"), "amdgpu") !=
+               field(object(New, "facts"), "amdgpu"))
+        Result.Unsupported = (Name + " with two different AMDGPU states").str();
+      else if (StringRef(str(Old, "module")).contains("strictfp"))
+        Result.Unsupported =
+            (Name + " in a module that contains strictfp").str();
+      (*Result.Atomics)["open"] = std::move(Open);
+    }
   }
   Result.Analysis = O{{"context", A{}},
                       {"joints", A{}},

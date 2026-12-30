@@ -19,7 +19,8 @@ TAIL = '''  attributes #0 = { "target-cpu"="gfx1250" "target-features"="+wavefro
   !0 = !{!"amdgpu-synchronize-as", !"local"}
 ...
 '''
-ENTRY = ["%p:_(p1) = COPY $vgpr0_vgpr1", "%q:_(p1) = COPY $vgpr2_vgpr3", "%x:_(i32) = COPY $vgpr4", "%y:_(i32) = COPY $vgpr5"]
+ENTRY = ["%p:_(p1) = COPY $vgpr0_vgpr1", "%q:_(p1) = COPY $vgpr2_vgpr3", "%x:_(i32) = COPY $vgpr4", "%y:_(i32) = COPY $vgpr5",
+         "%f:_(f32) = COPY $vgpr6"]
 
 
 def body(lines, outputs):
@@ -61,12 +62,13 @@ def compare(directory, cases, code, *options):
             # Each verdict shows the model and the accesses that it depends on.
             assert row["atomics"]["model"] == "one thread: load, operation, store" and row["atomics"]["accesses"], (name, row)
             assert row["theorem"] == "programVerified" and ("witness" in row) == (status == "REFUTED"), (name, row)
+            assert row["atomics"].get("open", []) == ([detail] if detail else []), (name, row)
         else:
             assert detail in row["reason"] and "witness" not in row and "claim" not in row, (name, row)
 
 
 def pair(old, new, outputs=("r",), status="PROVED", detail=""):
-    """`detail` is a part of the reason."""
+    """`detail` is the operation with a written value that is not known, or a part of the reason."""
     return body(old, outputs), body(new, outputs), status, detail
 
 
@@ -92,6 +94,7 @@ LOW = ["%t:_(i8) = G_TRUNC %r(i32)", "%z:_(i32) = G_ZEXT %t(i8)"]
 HALF, LONG = "%h:_(i16) = G_TRUNC %x(i32)", "%l:_(i64) = G_ZEXT %x(i32)"
 MASK = "%m:_(i32) = G_CONSTANT i32 255"
 INTEGER = "XCHG ADD SUB AND NAND OR XOR MAX MIN UMAX UMIN UINC_WRAP UDEC_WRAP USUB_COND USUB_SAT".split()
+FLOAT = "FADD FSUB FMAX FMIN FMAXIMUM FMINIMUM FMAXIMUMNUM FMINIMUMNUM".split()
 
 EQUAL = {
     "cmpxchg": pair([cmpxchg(), DEAD], [cmpxchg()]),
@@ -108,6 +111,8 @@ EQUAL = {
     "min_signed": pair([*SMALL, update("MIN", "a", "i8", size=8), "%z:_(i32) = G_SEXT %r(i8)"],
                        [*SMALL, "%c:_(i32) = G_SEXT %a(i8)", update("MIN", "c", size=8), "%z:_(i32) = G_SEXT_INREG %r, 8"], ["z"]),
     "xchg_widened": pair([*SMALL, update("XCHG", "a", "i8", size=8), OLD], [*SMALL, WIDE[0], update("XCHG", "c", size=8), *LOW], ["z"]),
+    **{op.lower(): pair([update(op, "f", "f32"), DEAD], [update(op, "f", "f32")], ["r:f32"], "PROVED",
+                       "G_ATOMICRMW_" + op) for op in FLOAT},
     "load": pair([LOAD, DEAD], [LOAD]),
     "store": pair([STORE, DEAD], [STORE], []),
     "add_i16": pair([HALF, update("ADD", "h", "i16", size=16), "%z:_(i32) = G_ZEXT %r(i16)", DEAD],
@@ -169,6 +174,8 @@ OPEN = {
     "other_operation": pair(["%x0:_(i32) = G_CONSTANT i32 0", STORE.replace("%x", "%x0"), update("ADD")],
                             ["%x0:_(i32) = G_CONSTANT i32 0", STORE.replace("%x", "%x0"), update("OR")], status="UNKNOWN",
                             detail="kernel did not discharge the complete claim"),
+    "float_operand": pair([update("FADD", "f", "f32")], ["%g:_(f32) = G_FNEG %f", update("FADD", "g", "f32")], ["r:f32"], "UNKNOWN",
+                          "the value that an atomic operation writes is not known: G_ATOMICRMW_FADD"),
 }
 LOOP = ["bb.0:", "successors: %bb.1", "liveins: $vgpr0_vgpr1, $vgpr4", "%p:_(p1) = COPY $vgpr0_vgpr1", "%x:_(i32) = COPY $vgpr4",
         "%i:_(i32) = G_LOAD %p(p1) :: (load (s32), addrspace 1)", "bb.1:", "successors: %bb.1, %bb.2",

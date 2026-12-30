@@ -534,7 +534,7 @@ pointer. The limits of [indexed accesses](#indexed-loads-and-stores) also apply.
 
 ### Atomic accesses
 
-`G_ATOMIC_CMPXCHG`, `G_ATOMIC_CMPXCHG_WITH_SUCCESS`, the integer `G_ATOMICRMW_*` opcodes, and
+`G_ATOMIC_CMPXCHG`, `G_ATOMIC_CMPXCHG_WITH_SUCCESS`, the `G_ATOMICRMW_*` opcodes, and
 `G_LOAD` and `G_STORE` with an atomic ordering have a sequential model for
 [real LLVM MIR](#input-form-2-real-llvm-mir).
 
@@ -567,6 +567,11 @@ finds an input for which one thread shows the difference.
 
 Special cases:
 
+- **Floating-point operations.** These are `FADD`, `FSUB`, `FMAX`, `FMIN`, `FMAXIMUM`,
+  `FMINIMUM`, `FMAXIMUMNUM` and `FMINIMUMNUM`. LLVM permits more than one result, for
+  example a different NaN. So the written value is not known, and both sides must have the
+  same opcode and operand. A wrong change is `UNKNOWN`. The field `atomics` lists
+  these opcodes in `open`.
 - **`weak`.** The MIR opcodes have no `weak` form. The instruction translator of LLVM
   drops the flag. So `G_ATOMIC_CMPXCHG` fails only if the values are different.
 - **An undefined value in memory.** If a byte that `G_ATOMIC_CMPXCHG` compares is

@@ -50,7 +50,8 @@ LLVM gives some opcodes no bit-exact meaning, for example `G_FSIN` and `G_FENCE`
 mutant is `REFUTED`, the counterexample depends on a value that is not known, and the result is an anomaly.
 
 An atomic access has a model with one thread only: a load, an operation and a store. A verdict that depends on this model has
-the field `sequential`.
+the field `sequential`. For the floating-point forms of `G_ATOMICRMW_*`, the written value is not known, so these results also
+have the field `preservation`, and the mutant must be `UNKNOWN`.
 
 ## Read the states
 

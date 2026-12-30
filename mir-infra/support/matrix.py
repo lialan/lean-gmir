@@ -41,7 +41,8 @@ STATES = {
                         "operation and a store, and both sides must have the same accesses with equal attributes in the same order.",
     "proof only": "The proof was accepted by replay, but the driver found no counterexample for the wrong mutant.",
     "preservation only": "LLVM gives the opcode no bit-exact meaning. The tool proves only that a change keeps the operation, its operands "
-                         "and its use. The proof was accepted by replay. No counterexample is possible for a wrong mutant.",
+                         "and its use. The proof was accepted by replay. No counterexample is possible for a wrong mutant. "
+                         "For `G_ATOMICRMW_F*`, the proof is also only about one thread.",
     "pattern only": "The driver rejects the opcode in an ordinary rewrite. It accepts the opcode in one closed library pattern.",
     "unresolved": "The driver accepts the opcode, but it gave no proof.",
     "unsupported": "The driver rejects the opcode and gives a reason.",
@@ -182,8 +183,11 @@ class Runner:
             # The claim is about each possible value of these operations.
             if answer.get("opaque"):
                 row["preservation"] = answer["opaque"]
-            if answer.get("atomics"):
+            if atomics := answer.get("atomics"):
                 row["sequential"] = True
+                # The value that such an operation writes is not known.
+                if atomics.get("open"):
+                    row["preservation"] = atomics["open"]
         else:
             row["reason"] = clean(answer.get("reason") or "no reason")
             if opcode:

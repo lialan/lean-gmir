@@ -402,6 +402,15 @@ struct Session {
         Reason += (" " + *Name.getAsString()).str();
       return Reason;
     }
+    if (const auto *Atomics = Binding.getObject("atomics"))
+      if (const auto *Open = Atomics->getArray("open")) {
+        std::string Reason = "no proof, and no counterexample because the "
+                             "value that an atomic operation writes is not "
+                             "known:";
+        for (const auto &Name : *Open)
+          Reason += (" " + *Name.getAsString()).str();
+        return Reason;
+      }
     if (Binding.get("openRanges"))
       return "no proof, and no counterexample because equal ranges have two "
              "rules: G_MEMCPY_INLINE";
@@ -507,6 +516,9 @@ struct Session {
       if (Negative &&
           (binding.get("freeOrder") || binding.get("openRanges")))
         continue;
+      if (const auto *Atomics = binding.getObject("atomics"))
+        if (Negative && Atomics->get("open"))
+          continue;
       bool Cycles = CFG && Attempt == 2;
       bool ConcreteWitness =
           Negative && (isFPChoiceProgram(binding) || binding.get("conditions"));
