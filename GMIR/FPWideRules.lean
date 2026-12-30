@@ -820,24 +820,22 @@ theorem FPSim.keep₃ {D D' : Rel} {F : List OldFact} (left : Bool) {f : FPForma
 def nanChoices (count : Nat) : List Nat :=
   0 :: 1 :: (List.range count).flatMap fun i => [8 * i + 2, 8 * i + 3, 8 * i + 4, 8 * i + 5]
 
-/-- A result that no environment can change has a choice number in `nanChoices`. -/
+/-- A result that no environment can change has a choice number in `nanChoices`. Its sign bit is the one of `n`. -/
 theorem nanFixed_choices {f : FPFormat} {v : Option Nat} {xs : List Nat} {n r : Nat}
-    (h : nanFixed f v xs n = some r) : ∃ k ∈ nanChoices xs.length, nanFixed f v xs k = some r := by
+    (h : nanFixed f v xs n = some r) : ∃ k ∈ nanChoices xs.length, k % 2 = n % 2 ∧ nanFixed f v xs k = some r := by
   cases v with
-  | some v => exact ⟨0, by simp [nanChoices], h⟩
+  | some v => exact ⟨n % 2, by simp [nanChoices]; omega, by omega, h⟩
   | none =>
-    have sign : n % 2 = 0 ∨ n % 2 = 1 := by omega
-    have plain : ∀ s, s < 2 → r = f.nan s 1 0 → ∃ k ∈ nanChoices xs.length, nanFixed f none xs k = some r := by
-      intro s hs e
-      refine ⟨s, by simp [nanChoices]; omega, ?_⟩
-      have a : s / 2 % 4 = 0 := by omega
-      simp [nanFixed, nanResult, a, e, Nat.mod_eq_of_lt hs]
+    have plain : r = f.nan (n % 2) 1 0 → ∃ k ∈ nanChoices xs.length, k % 2 = n % 2 ∧ nanFixed f none xs k = some r := by
+      intro e
+      refine ⟨n % 2, by simp [nanChoices]; omega, by omega, ?_⟩
+      simp [nanFixed, nanResult, e]
     have size : (f.nans xs).length ≤ xs.length := by
       simpa [FPFormat.nans] using List.length_filter_le _ xs
     have operand : ∀ j < 2, n / 2 % 4 = j + 1 → n / 8 < (f.nans xs).length →
-        ∃ k ∈ nanChoices xs.length, nanFixed f none xs k = some r := by
+        ∃ k ∈ nanChoices xs.length, k % 2 = n % 2 ∧ nanFixed f none xs k = some r := by
       intro j hj c lt
-      refine ⟨n, ?_, h⟩
+      refine ⟨n, ?_, rfl, h⟩
       simp only [nanChoices, List.mem_cons, List.mem_flatMap, List.mem_range, List.not_mem_nil, or_false]
       exact .inr (.inr ⟨n / 8, by omega, by omega⟩)
     simp only [nanFixed] at h
@@ -845,20 +843,114 @@ theorem nanFixed_choices {f : FPFormat} {v : Option Nat} {xs : List Nat} {n r : 
     · cases h
     · next c =>
       have e := (Option.some.inj h).symm
-      have lt : n % 2 < 2 := by omega
       have cases4 : n / 2 % 4 = 0 ∨ n / 2 % 4 = 1 ∨ n / 2 % 4 = 2 := by omega
       by_cases inside : n / 8 < (f.nans xs).length
       · rcases cases4 with m | m | m
-        · exact plain _ lt (by simpa [nanResult, m] using e)
+        · exact plain (by simpa [nanResult, m] using e)
         · exact operand 0 (by omega) m inside
         · exact operand 1 (by omega) m inside
       · have none : (f.nans xs)[n / 8]? = none := List.getElem?_eq_none (by omega)
-        refine plain _ lt ?_
+        refine plain ?_
         rcases cases4 with m | m | m <;> simpa [nanResult, m, none] using e
+
+/-- `nanChoices 1` is complete for a unary operation. It also has the four numbers that select a flush. -/
+theorem FPOp.fixed_choices {o : FPOp} {x n r : Nat} (h : o.fixed x n = some r) :
+    ∃ k ∈ nanChoices 1, o.fixed x k = some r := by
+  have low : n % 4 ∈ nanChoices 1 := by simp [nanChoices]; omega
+  have nan : ∀ {b : FPFormat} {p : Nat × Nat}, (if n / 2 % 4 = 3 then none else some (nanResult b (fun _ => false) [p] n)) = some r →
+      ∃ k ∈ nanChoices 1, (if k / 2 % 4 = 3 then none else some (nanResult b (fun _ => false) [p] k)) = some r := by
+    intro b p h
+    split at h
+    · cases h
+    · next c =>
+      by_cases inside : n / 8 < 1
+      · exact ⟨n, by simp [nanChoices]; omega, by rw [ite_eq_right c, h]⟩
+      · have none : [p][n / 8]? = none := List.getElem?_eq_none (by simp only [List.length_singleton]; omega)
+        refine ⟨n % 2, by simp [nanChoices]; omega, ?_⟩
+        have a : n % 2 / 2 % 4 = 0 := by omega
+        have cases4 : n / 2 % 4 = 0 ∨ n / 2 % 4 = 1 ∨ n / 2 % 4 = 2 := by omega
+        rcases cases4 with m | m | m <;> simpa [nanResult, a, m, none] using h
+  cases o with
+  | canon | int => exact ⟨0, by simp [nanChoices], h⟩
+  | root f =>
+    obtain ⟨k, m, _, e⟩ := nanFixed_choices (show nanFixed f (f.rootExact x) [x] n = some r from h)
+    exact ⟨k, m, e⟩
+  | cast a b =>
+    simp only [FPOp.fixed] at h ⊢
+    split at h
+    · next q => simpa only [q, ite_true] using nan h
+    · next q => exact ⟨0, by simp [nanChoices], by rw [ite_eq_right q, h]⟩
+  | castIn i w u o a b =>
+    simp only [FPOp.fixed] at h ⊢
+    split at h
+    · next q => simpa only [q, ite_true] using nan h
+    · next q => exact ⟨n % 4, low, by rw [ite_eq_right q, ← FPOp.values_mod, h]⟩
+  | canonIn i o f =>
+    simp only [FPOp.fixed] at h ⊢
+    split at h
+    · cases h
+    · next q => exact ⟨n % 4, low, by rw [ite_eq_right q, ← FPOp.values_mod, h]⟩
 
 /-- `nanChoices` for each value of the two choice bits above the NaN choice. -/
 def wideChoices (f : FPFormat) : List Nat :=
   [0, 2 ^ f.coins, 2 ^ FPExtreme.coins f, 2 ^ f.coins + 2 ^ FPExtreme.coins f].flatMap fun high =>
     (nanChoices 3).map (high + ·)
+
+theorem FPWide.ins_length (o : FPWide) (x y z : Nat) : (o.ins x y z).length ≤ 3 := by
+  cases o with
+  | extreme op | extremeIn _ _ op => simp only [FPWide.ins]; split <;> simp
+  | fma => simp [FPWide.ins]
+  | moded _ _ op => cases op <;> simp [FPWide.ins, FPModed.ins]
+  | integral _ _ op => cases op <;> simp [FPWide.ins, FPIntegral.ins]
+
+/-- `wideChoices` is complete for an operation with at most three operands. -/
+theorem FPWide.fixed_choices {o : FPWide} {x y z n r : Nat} (h : o.fixed x y z n = some r) :
+    ∃ k ∈ wideChoices o.format, o.fixed x y z k = some r := by
+  unfold FPWide.fixed at h ⊢
+  split at h
+  case isFalse => cases h
+  case isTrue all =>
+    -- Each number below 32 can be put under each value of the two high bits.
+    have place : ∀ m ∈ nanChoices 3, m % 2 = n % 2 → ∃ k ∈ wideChoices o.format,
+        k % 2 = n % 2 ∧ k / 2 ^ o.format.coins % 2 = n / 2 ^ o.format.coins % 2 ∧
+        k / 2 ^ FPExtreme.coins o.format % 2 = n / 2 ^ FPExtreme.coins o.format % 2 ∧ k % 2 ^ o.format.coins = m := by
+      intro m mem parity
+      have small : m < 32 := by simp [nanChoices, List.range_succ] at mem; omega
+      have width : ∃ c, 2 ^ o.format.coins = 32 * c ∧ 0 < c := by
+        have : ∀ f ∈ FPFormat.all, 2 ^ f.coins = 32 * (2 ^ f.coins / 32) ∧ 0 < 2 ^ f.coins / 32 := by decide +kernel
+        exact ⟨_, this _ all⟩
+      obtain ⟨c, e, pos⟩ := width
+      have twice : 2 ^ FPExtreme.coins o.format = 2 ^ o.format.coins * 2 := Nat.pow_succ ..
+      have four : n / 2 ^ o.format.coins % 4 < 4 := Nat.mod_lt _ (by decide)
+      refine ⟨n / 2 ^ o.format.coins % 4 * 2 ^ o.format.coins + m, ?_⟩
+      simp only [wideChoices, twice, ← Nat.div_div_eq_div_mul, List.mem_flatMap, List.mem_map]
+      generalize n / 2 ^ o.format.coins = q at *
+      generalize 2 ^ o.format.coins = P at *
+      have div : (q % 4 * P + m) / P = q % 4 := by
+        rw [Nat.mul_comm, Nat.mul_add_div (by omega), Nat.div_eq_of_lt (by omega), Nat.add_zero]
+      have rest : (q % 4 * P + m) % P = m := by rw [Nat.mul_comm, Nat.mul_add_mod, Nat.mod_eq_of_lt (by omega)]
+      refine ⟨⟨q % 4 * P, ?_, m, mem, rfl⟩, ?_, by rw [div]; omega, by rw [div]; omega, rest⟩
+      · have : q % 4 = 0 ∨ q % 4 = 1 ∨ q % 4 = 2 ∨ q % 4 = 3 := by omega
+        rcases this with j | j | j | j <;> simp [j] <;> omega
+      · have : q % 4 * P = 2 * (q % 4 * (16 * c)) := by rw [e, show 32 * c = 2 * (16 * c) by omega, Nat.mul_left_comm]
+        omega
+    have found : ∀ v, nanFixed o.format v (o.ins x y z) (n % 2 ^ o.format.coins) = some r →
+        ∃ m ∈ nanChoices 3, m % 2 = n % 2 ∧ nanFixed o.format v (o.ins x y z) m = some r := by
+      intro v h
+      obtain ⟨m, mem, parity, e⟩ := nanFixed_choices h
+      have even : n % 2 ^ o.format.coins % 2 = n % 2 := Nat.mod_mod_of_dvd n (Nat.dvd_mul_left 2 (2 ^ (o.format.frac + 1)))
+      refine ⟨m, ?_, parity.trans even, e⟩
+      have size := o.ins_length x y z
+      simp only [nanChoices, List.mem_cons, List.mem_flatMap, List.mem_range] at mem ⊢
+      exact mem.imp_right (.imp_right fun ⟨i, lt, a⟩ => ⟨i, by omega, a⟩)
+    split at h
+    · cases h
+    · next v vs list =>
+      split at h
+      · next same =>
+        obtain ⟨m, mem, parity, e⟩ := found v h
+        obtain ⟨k, inside, low, high, last, rest⟩ := place m mem parity
+        exact ⟨k, inside, by simp only [low, high, last, rest, list, same, all, ite_true, e]⟩
+      · cases h
 
 end GMIR

@@ -804,9 +804,10 @@ void emitCanonicalization(raw_ostream &OS, const O &Binding, bool Negative,
     }
     if (!Inputs.count(R) || !Outputs.count(Loc))
       continue;
-    // Derive the choice number from the target result. GMIR.nanChoices has
-    // each result that no FPEnv can change (nanFixed_choices). A payload that
-    // only a target can add never justifies a fold under every FPEnv.
+    // Derive the choice number from the target result. GMIR.nanChoices and
+    // GMIR.wideChoices have a number for each result that no FPEnv can change
+    // (nanFixed_choices, FPOp.fixed_choices, FPWide.fixed_choices). A payload
+    // that only a target can add never justifies a fold under every FPEnv.
     StringRef Format = formatName(MI, integer(MI[1]));
     std::string Candidate;
     raw_string_ostream Witness(Candidate);
