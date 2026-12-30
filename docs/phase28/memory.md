@@ -82,7 +82,7 @@ another effect is refused.
 | `volatile`, or an atomic order | `volatile-effect`, `atomic-effect` |
 | `invariant`, `dereferenceable`, `non-temporal` or metadata | `unmodeled-memory-attribute` |
 | No memory operand, more than one, or one that contradicts the instruction | `missing-memory-operand`, `multiple-memory-operands`, `contradictory-memory-operand` |
-| Space 0 together with space 3 or 5 | `mixed-address-spaces` |
+| Space 0 together with space 3 or 5, on one side or on different sides | `address spaces 0 and 3 can name the same memory`, or the same text with 5 |
 | A stored value or an address that depends on `undef` before a freeze | `ambiguous-undefined-value` |
 | A PHI, or a physical register, with a value from `IMPLICIT_DEF` on some paths | `implicit-def-copy`, as in a function without memory |
 | `G_FPEXT`, `G_FPTRUNC` or `G_FCANONICALIZE` in a function with memory | [FP memory](../phase29/vectors-memory.md) preserves the joint choice across registers and bytes |

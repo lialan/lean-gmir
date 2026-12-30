@@ -1,4 +1,4 @@
-import GMIR.MemoryProgram
+import GMIR.FlatMemory
 
 /-!
 Checks of the memory architecture (Phase 2.8, 28G05 and 28G06). docs/phase28/architecture.md has the text.
@@ -58,6 +58,59 @@ example : ([[0, 3], [0, 5], [5, 0], [1, 5, 0], [4, 3, 0]].all fun l => !memoryBl
 example : ([[0, 1, 4], [1, 3, 5], [4, 3, 5], [5, 5]].all fun l => memoryBlocksOK (loads l)) = true := by decide +kernel
 /-- The two accesses can also be in different blocks. -/
 example : memoryBlocksOK (loads [5] ++ loads [0]) = false := by decide +kernel
+
+/-- The list can be long: a vector access has one entry for each lane. -/
+example : memoryBlocksOK (loads (List.replicate 2000 5 ++ [3])) = true ∧
+    memoryBlocksOK (loads (List.replicate 2000 5 ++ [0])) = false := by decide +kernel
+
+/-! A real memory in which private address `a` is the flat address `2^40 + a`. A global pointer has no access there. -/
+
+def aperture : Cell → Cell := fun c => if c.1 = 5 then (0, 2 ^ 40 + c.2) else c
+def flat : MemoryState := ⟨fun st _ => if st < 16 then .val 7 else .poison, fun n _ => if n = 0 ∨ n = 5 then 2 else 0⟩
+
+theorem aperture_flat : Aliasing aperture flat where
+  same := by
+    rintro ⟨s, a⟩ ⟨t, b⟩ h
+    simp only [aperture] at h
+    simp only [MemoryState.at, flat]
+    split at h <;> split at h <;> simp only [Prod.mk.injEq] at h <;> simp_all <;> omega
+  inj := by
+    intro s a b h
+    simp only [aperture] at h
+    split at h <;> simp only [Prod.mk.injEq] at h <;> omega
+  frame := by
+    rintro ⟨s, a⟩ ⟨t, b⟩ f h
+    simp only [aperture] at h f
+    split at h <;> split at h <;> simp only [Prod.mk.injEq] at h ⊢ <;> omega
+  space := by
+    intro n k a b _ _ ha hb
+    simp only [flat] at ha hb
+    have hn : n = 0 ∨ n = 5 := by split at ha <;> first | assumption | omega
+    have hk : k = 0 ∨ k = 5 := by split at hb <;> first | assumption | omega
+    rcases hn with rfl | rfl <;> rcases hk with rfl | rfl <;> decide
+
+/-- The two sides of a claim can use the two names of one byte, and the claim holds also in this memory. -/
+example (old new : MemoryProgram) (h : old.Refines ⟨[]⟩ new) (s : Regs) :
+    RegionCore.SetRefines (MemoryObsRefines ⟨[]⟩) ((old.realMachine aperture).behaviors (MemoryProgram.init (s, flat)))
+      ((new.realMachine aperture).behaviors (MemoryProgram.init (s, flat))) :=
+  h.aliased aperture s flat ⟨by simp, by simp, by simp [flat]⟩ aperture_flat
+
+/-- In this memory a store through the flat name changes the private byte. The model alone does not show that. -/
+example : (flat.spread aperture (flat.store 0 (2 ^ 40 + 8) 1 false (.val (1#8)))).bytes 5 8 = .val 1 := by
+  have h : ∃ c, aperture c = aperture (5, 8) ∧ (flat.store 0 (2 ^ 40 + 8) 1 false (.val (1#8))).at c ≠ flat.at c :=
+    ⟨(0, 2 ^ 40 + 8), by decide, by decide +kernel⟩
+  show spreadByte _ _ _ (aperture (5, 8)) _ = _
+  unfold spreadByte
+  rw [dite_eq_left h]
+  obtain ⟨e, ne⟩ := h.choose_spec
+  generalize h.choose = c at e ne
+  obtain ⟨st, a⟩ := c
+  by_cases g : st = 0 ∧ 2 ^ 40 + 8 ≤ a ∧ a < 2 ^ 40 + 8 + 1
+  · obtain ⟨rfl, lo, hi⟩ := g
+    have : a = 2 ^ 40 + 8 := by omega
+    subst this
+    decide +kernel
+  · exact absurd (flat.store_other false _ g) ne
 
 /-! ## C. Observation -/
 

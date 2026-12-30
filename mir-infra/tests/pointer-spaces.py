@@ -147,8 +147,19 @@ def reloads(first, last):
 # No global pointer can name private memory. So the store keeps the loaded bytes.
 RELOADS = {"reload_p5_store_p1": reloads(5, 1), "reload_p3_store_p5": reloads(3, 5)}
 RELOADS_WRONG = {"reload_p5_store_p5": reloads(5, 5)}
-# A flat pointer can name private and local memory.
-MIXED = {"reload_p5_store_p0": reloads(5, 0), "reload_p3_store_p0": reloads(3, 0)}
+def only(space):
+    """One side that uses only one address space."""
+    def body(ty, w):
+        x, at = (PAIR, "") if space == 0 else ("$vgpr0", f", addrspace {space}")
+        return [f"%x:_(p{space}) = COPY {x}", "%v:_(s32) = COPY $vgpr1", f"G_STORE %v(s32), %x(p{space}) :: (store (s32){at})",
+                "SI_RETURN"]
+    return body
+
+
+# A flat pointer can name private and local memory, also if the two accesses are on different sides.
+MIXED = {"reload_p5_store_p0": reloads(5, 0), "reload_p3_store_p0": reloads(3, 0),
+         "reload_sides_p5_p0": (5, 32, only(5), only(0)), "reload_sides_p3_p0": (3, 32, only(3), only(0)),
+         "reload_sides_p0_p5": (5, 32, only(0), only(5))}
 
 
 def compare_spaces(ty, w):

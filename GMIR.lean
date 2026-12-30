@@ -134,6 +134,7 @@ import GMIR.ChoiceFacts
 import GMIR.ChoiceReading
 import GMIR.MemoryEffect
 import GMIR.MemoryProgram
+import GMIR.FlatMemory
 import GMIR.MemoryProjection
 import GMIR.MemorySim
 import GMIR.MemoryReads

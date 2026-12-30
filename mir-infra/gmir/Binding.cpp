@@ -2922,7 +2922,6 @@ static V bindPrograms(const Pair &P, const O &Analysis, O &Location,
        s.choice))
     return gap("unsupported AArch64 store context");
   s.FinalStore = gpu ? TerminalStores : s.memory;
-  // Keep interleaved stores and trapping arithmetic in execution order.
   // A flat address can name a byte of local or private memory. The memory
   // model has separate bytes for these spaces, and it rejects a program with
   // both (coherent in GMIR/MemoryEffect.lean). Give the reason before the
@@ -2956,6 +2955,7 @@ static V bindPrograms(const Pair &P, const O &Analysis, O &Location,
       s.choice = false;
     }
   }
+  // Keep interleaved stores and trapping arithmetic in execution order.
   s.OrderedStores = s.FinalStore && !s.Reads && !s.choice && !AnyExt &&
                     !s.Workitem &&
                     (!TerminalStores || s.Division || MultipleStores(old) ||

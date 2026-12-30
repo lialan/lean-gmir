@@ -281,17 +281,22 @@ def Place.oneStore : Place → Place → Bool
   | .space a, .space b => !spacesMayAlias a b || (Place.space a).store == (Place.space b).store
   | _, _ => true
 
-/-- "Different stores" means "no alias" for each two places in the list. -/
-def coherent (l : List Place) : Bool := l.all fun p => l.all p.oneStore
+/-- "Different stores" means "no alias" for each two places in the list. The test compares the distinct places only: a
+    vector access has one entry for each lane, and all of them have the same place. -/
+def coherent (l : List Place) : Bool :=
+  let d := l.eraseDups
+  d.all fun p => d.all p.oneStore
 
-theorem coherent.sublist {l l' : List Place} (sub : ∀ p ∈ l', p ∈ l) (h : coherent l = true) : coherent l' = true := by
-  simp only [coherent, List.all_eq_true] at h ⊢
-  exact fun p hp q hq => h p (sub p hp) q (sub q hq)
+theorem coherent_iff {l : List Place} : coherent l = true ↔ ∀ p ∈ l, ∀ q ∈ l, p.oneStore q = true := by
+  simp only [coherent, List.all_eq_true, List.mem_eraseDups]
+
+theorem coherent.sublist {l l' : List Place} (sub : ∀ p ∈ l', p ∈ l) (h : coherent l = true) : coherent l' = true :=
+  coherent_iff.2 fun p hp q hq => coherent_iff.1 h p (sub p hp) q (sub q hq)
 
 /-- The use of `coherent`: two accesses with different stores cannot name the same byte. -/
 theorem coherent.separate {l : List Place} (h : coherent l = true) {a b : Nat} (ha : .space a ∈ l) (hb : .space b ∈ l)
     (differ : (Place.space a).store ≠ (Place.space b).store) : spacesMayAlias a b = false := by
-  have g := List.all_eq_true.1 (List.all_eq_true.1 h _ ha) _ hb
+  have g := coherent_iff.1 h _ ha _ hb
   simpa [Place.oneStore, differ] using g
 
 /-- Of the spaces with a meaning here, only flat memory together with local or private memory is not coherent. -/

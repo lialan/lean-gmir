@@ -68,9 +68,14 @@ def memoryBlocksOK (l : List MemoryBlock) : Bool :=
 /-- A valid program. The entry block and each jump target exist, and each effect has a meaning. If two accesses of
     the program can name the same byte, they have the same store. So a proof can use "another store" as "no alias".
 
-    The condition is about one program and not about the pair in a claim. This is sufficient: a program that is
-    coherent has the results of the real memory in which its spaces alias. If the old program has only accesses to
-    space 5 and the new program only to space 0, each of them must keep the bytes that the other one accesses. -/
+    The condition is about one program and not about the pair in a claim. If the old program has only accesses to
+    space 5 and the new program only to space 0, the claim is also true in the real memory, where the two spaces name
+    the same bytes: `MemoryProgram.Refines.aliased` in `FlatMemory.lean`. This depends on two properties of the contract:
+
+    * `MemoryContract.observes` is true for each store below 16. If a contract hides store 3 or 5, for example private
+      memory that is dead at the return, a pair with one of these spaces on one side and space 0 on the other side can
+      be proved and still be wrong. Such a contract needs a condition on the two programs together.
+    * The permissions are given for each address space (`Place.view`) and not for each store. -/
 structure MemoryProgram where
   blocks : List MemoryBlock
   closed : closedTerms (blocks.map MemoryBlock.term) = true
