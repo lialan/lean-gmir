@@ -60,45 +60,13 @@ def yaml_breaks(text):
     return text.replace("\r\n", "\n").replace("\r", "\n")
 
 
-LITERAL = re.compile(r"\|(?:[+-]?[1-9]?|[1-9][+-])")
-DOCUMENT = re.compile(r"(---|\.\.\.)(?:[ \t]+(" + LITERAL.pattern + r"))?(?:[ \t]+(?:#.*)?)?")
-
-
-def literal_indent(header):
-    digit = re.search(r"[1-9]", header)
-    return int(digit[0]) if digit else None
-
-
 def modules(text, *, indicators=False):
     """Read embedded literal blocks. Only PR extraction opts into YAML indicators."""
-    found, lines, k = [], yaml_breaks(text.removeprefix("\ufeff")).split("\n"), 0
-    while k < len(lines):
-        line = lines[k]
-        k += 1
-        if not re.match(r"---[ \t]+[|>]", line):
-            continue
-        marker = DOCUMENT.fullmatch(line)
-        if not marker or not marker[2] or (not indicators and marker[2] != "|"):
-            raise Unknown("YAML block form " + line[:20])
-        body = []
-        while k < len(lines) and not re.match(r"(---|\.\.\.)([ \t]|$)", lines[k]):
-            body.append(lines[k])
-            k += 1
-        filled = [x for x in body if x.strip()]
-        indent = re.match(r" *", filled[0])[0] if filled else ""
-        explicit = literal_indent(marker[2])
-        if explicit:
-            indent = " " * explicit
-        if not filled or not indent or any(not x.startswith(indent) or "\t" in x[:len(x) - len(x.lstrip())]
-                                            for x in filled):
-            raise Unknown("indentation of the embedded IR")
-        ir = "\n".join(x[len(indent):] for x in body) + "\n"
-        if "-" in marker[2]:
-            ir = ir.rstrip("\n")
-        elif indicators and "+" not in marker[2]:
-            ir = ir.rstrip("\n") + "\n"
-        found.append(ir)
-    return found
+    mode = "pr-modules" if indicators else "modules"
+    try:
+        return native_run("mir-text", mode, "", text=yaml_breaks(text))["modules"]
+    except ValueError as error:
+        raise Unknown(str(error)) from error
 
 
 @lru_cache(maxsize=64)

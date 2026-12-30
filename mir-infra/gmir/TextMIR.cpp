@@ -1297,6 +1297,10 @@ static O compareMIR(const O &Request, StringRef Triple) {
 }
 
 O parseMIRText(StringRef Mode, StringRef Triple, StringRef Text) {
+  if (Mode == "modules" || Mode == "pr-modules")
+    return embeddedModules(Text, Mode == "pr-modules");
+  if (Mode == "machine-lines" || Mode == "snapshot")
+    return readMachineText(Text, Mode == "snapshot");
   if (Mode == "scalar")
     return parseMIRScalar(Text);
   if (Mode == "documents") {

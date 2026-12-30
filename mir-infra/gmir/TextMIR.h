@@ -21,6 +21,8 @@ inline constexpr StringLiteral RegType =
 
 O parseMIRScalar(StringRef Text);
 O parseMIRDocuments(ArrayRef<StringRef> Lines);
+O embeddedModules(StringRef Text, bool Indicators);
+O readMachineText(StringRef Text, bool Snapshot);
 O unchangedPassFunctions(const O &Request);
 A parseDumpFrames(StringRef Text);
 O pairDumpFrames(const O &Request);

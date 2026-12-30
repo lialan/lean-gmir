@@ -6,8 +6,8 @@ from pathlib import Path
 from mir import (ASSERTIONS, REGISTER, TYPE, Invalid, Unsupported, assertion_size, literal,
                  compatible, element, expect, parse_text, printer_fields, printer_guards,
                  read_rewrite, shape)
-from mir_documents import mir_documents
-from target import DOCUMENT, YAML_START, yaml_breaks
+from target import YAML_START, yaml_breaks
+from worker import native_run
 
 
 # The dump may describe types outside the standalone proof profile.
@@ -559,72 +559,19 @@ def function_name(name, mode):
 
 MACHINE_HEADER = re.compile(r"# Machine code for function (.*):(?: (.*))?")
 MACHINE_END = re.compile(r"# End machine code for function (.*)\.")
-LIVE_IN = r"\$[\w.]+(?: in %\w+)?"
-PREAMBLE = re.compile(r"Frame Objects:|save/restore points:|(?:save|restore) points(?::| are empty)"
-                      r"|%bb\.\d+|Jump Tables:|Constant Pool:"
-                      rf"|Function Live Ins: {LIVE_IN}(?:, {LIVE_IN})*")
 
 
 def machine_lines(text):
-    """Keep the IR for target and metadata lookup, but never parse its contents as machine code."""
-    embedded = False
-    for raw in text.removeprefix("\ufeff").split("\n"):
-        if embedded and (not raw.strip() or raw.startswith(" ")):
-            continue
-        marker = DOCUMENT.fullmatch(raw) if raw.startswith(("---", "...")) else None
-        embedded = bool(marker and marker[2])
-        yield raw
+    """Keep the IR for target and metadata lookup, excluding it from the machine dump."""
+    return native_run("mir-text", "machine-lines", "", text=text)["lines"]
 
 
 def snapshot_frames(text):
     """A snapshot may have one IR module followed by complete, unique debug frames."""
-    if "# Machine code for function " not in text and "# End machine code for function " not in text:
-        return []
-    text = yaml_breaks(text)
-    if any(re.match(r" *(?:name|body)\s*:", raw) for raw in machine_lines(text)):
-        # A YAML comment can look exactly like a frame delimiter, even
-        # between documents. Require the whole stream to be MIR in this case.
-        try:
-            docs = list(mir_documents(enumerate(text.split("\n"), 1)))
-        except ValueError as error:
-            raise Invalid("ambiguous machine dump") from error
-        expect(docs and not any(line.lstrip().startswith("#") for doc in docs for _, line in doc.body or ()),
-               "ambiguous machine dump")
-        return []
-    names = []
-    current = None
-    outside = []
-    for raw in machine_lines(text):
-        line = raw.strip()
-        if header := MACHINE_HEADER.fullmatch(line):
-            expect(current is None and header[1], "ambiguous machine dump")
-            current = header[1]
-            names.append(current)
-            preamble = True
-        elif end := MACHINE_END.fullmatch(line):
-            expect(current == end[1], "ambiguous machine dump")
-            current = None
-        elif current is None:
-            if line and not line.startswith(("#", ";", "*** IR Dump ")):
-                outside.append((len(names), raw))
-        else:
-            expect(not line.startswith("# End machine code for function "), "ambiguous machine dump")
-            # A pass switch or YAML property can end the body early in read_dump.
-            expect(not re.match(r"(?:[#;] )?\*\*\* IR Dump |(?:name|body)\s*:|---|\.\.\.", line),
-                   "ambiguous machine dump")
-            if preamble and line and not line.startswith(("#", ";")):
-                preamble = not re.match(r"(?:(?:\d+[Berd]|invalid)\t\s*)?bb\.\d+[^:]*:", line)
-                if preamble:
-                    expect(any(p.fullmatch(line) for p in (PREAMBLE, FRAME_OBJECT, JUMP_TABLE, POOL_ENTRY)),
-                           "ambiguous machine dump")
-    expect(current is None and len(set(names)) == len(names), "ambiguous machine dump")
-    if names and outside:
-        # Never mix a machine mapping (including an implicit one) with debug frames.
-        expect(len(outside) == 2 and all(not count for count, _ in outside), "ambiguous machine dump")
-        start, end = (DOCUMENT.fullmatch(raw) for _, raw in outside)
-        expect(start and start[1] == "---" and start[2] and end and end[1] == "..." and not end[2],
-               "ambiguous machine dump")
-    return names
+    try:
+        return native_run("mir-text", "snapshot", "", text=yaml_breaks(text))["names"]
+    except ValueError as error:
+        raise Invalid(str(error)) from error
 
 
 # A new-PM printer's report is between its Before and After snapshots.

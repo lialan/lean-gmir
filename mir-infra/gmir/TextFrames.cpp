@@ -269,16 +269,20 @@ static bool isLegalizedPair(ArrayRef<StringRef> Before,
 }
 
 O unchangedPassFunctions(const O &Request) {
+  auto Log = Request.getString("log");
+  auto Left = Request.getString("before");
+  auto Right = Request.getString("after");
+  if (!Log || !Left || !Right || !Request.getArray("passes"))
+    return O{{"error", "missing pass capture"}};
   const A &Passes = array(Request, "passes");
   A Pairs, Same;
   if (Passes.size() != 1 ||
-      !collectInstances(parseDumpFrames(*Request.getString("log")), Pairs)
-           .empty())
+      !collectInstances(parseDumpFrames(*Log), Pairs).empty())
     return O{{"same", A{}}};
   Snapshot Before, After;
-  if (auto Error = Before.read(*Request.getString("before")); !Error.empty())
+  if (auto Error = Before.read(*Left); !Error.empty())
     return O{{"error", Error}};
-  if (auto Error = After.read(*Request.getString("after")); !Error.empty())
+  if (auto Error = After.read(*Right); !Error.empty())
     return O{{"error", Error}};
   if (Before.Shared != After.Shared ||
       Before.Functions.size() != After.Functions.size() ||

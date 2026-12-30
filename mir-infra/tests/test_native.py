@@ -2488,24 +2488,25 @@ $w0 = COPY %in0(i32)"""
         self.assertEqual(query("cuts", "amdgcn", "-stop-after=instruction-select")["cuts"],
                          ["amdgpu-reg-bank-select"])
 
-    def test_dump_frames(self):
-        def parse(mode, text):
-            output = subprocess.check_output([BIN / "gmir-native", "mir-text", mode, ""],
-                                             input=text.encode(), timeout=10)
-            return json.loads(output)
+    @staticmethod
+    def mir_text(mode, text):
+        output = subprocess.check_output([BIN / "gmir-native", "mir-text", mode, ""],
+                                         input=text.encode(), timeout=10)
+        return json.loads(output)
 
+    def test_dump_frames(self):
         def frame(position, key, value, name="f"):
             return (f"; *** IR Dump {position} {key} on {name} ***\n"
                     f"# Machine code for function {name}: IsSSA\n  {value}\n"
                     f"# End machine code for function {name}.\n")
 
         def select(log, passes, occurrence=0):
-            return parse("pairs", json.dumps(dict(log=log, function="f", passes=passes, occurrence=occurrence)))
+            return self.mir_text("pairs", json.dumps(dict(log=log, function="f", passes=passes, occurrence=occurrence)))
 
         before = frame("Before", "A", "old")
         after = frame("After", "A", "new")
         log = before + after
-        rows = parse("frames", log)["frames"]
+        rows = self.mir_text("frames", log)["frames"]
         self.assertEqual([r["position"] for r in rows], ["Before", "After"])
         self.assertEqual(rows[0]["text"], before[before.index("\n"):])
         second = log.replace("new", "changed")
@@ -2527,23 +2528,18 @@ $w0 = COPY %in0(i32)"""
             self.assertEqual(select(log + tail, ["A"])["checks"]["reason"], "incomplete dump frame")
 
     def test_mir_documents(self):
-        def parse(mode, text):
-            output = subprocess.check_output([BIN / "gmir-native", "mir-text", mode, ""],
-                                             input=text.encode(), timeout=10)
-            return json.loads(output)
-
         prefix = "\ufeff--- |\n  ; module\n...\n---\n"
         text = (prefix + "? name\n: 'f''s #1' # comment\nisSSA: &v YES\nlegalized: *v\n"
                 "body: |2-\n  bb.0:\n\n    RET\n...\n")
-        self.assertEqual(parse("documents", text)["documents"],
+        self.assertEqual(self.mir_text("documents", text)["documents"],
                          [dict(begin=4, end=12, name="f's #1", flags=dict(isSSA="true", legalized="true"),
                                body=[9, 11])])
-        self.assertEqual(parse("scalar", r'"f\u0023\x31" # name'), dict(value="f#1"))
+        self.assertEqual(self.mir_text("scalar", r'"f\u0023\x31" # name'), dict(value="f#1"))
         for bad in ("isSSA: &v yes\nother: [&v false]", "isSSA: true\n" + r'"is\x53SA": false',
                     "body: |3\n  bb.0:", "body: >", "name: f\n...\n---\nname: f",
                     "isSSA: &v yes\n...\n---\nselected: *v", r'name: "f\n"'):
             with self.subTest(bad=bad):
-                self.assertIn("error", parse("documents", prefix + bad))
+                self.assertIn("error", self.mir_text("documents", prefix + bad))
 
         left = prefix + "name: f\nlegalized: false\nbody: |\n  bb.0:\n...\n"
         right = left.replace("false", "true")
@@ -2553,7 +2549,7 @@ $w0 = COPY %in0(i32)"""
 
         def same(after, trace):
             request = dict(before=left, after=after, log=trace, passes=["LegalizerPass"])
-            return parse("unchanged", json.dumps(request))["same"]
+            return self.mir_text("unchanged", json.dumps(request))["same"]
 
         self.assertEqual(same(right, log), ["f"])
         self.assertEqual(same(right.replace("module", "other"), log), [])
@@ -2561,6 +2557,29 @@ $w0 = COPY %in0(i32)"""
         self.assertEqual(same(right, log + log), [])
         self.assertEqual(same(right, log.replace(", Legalized", "")), [])
         self.assertEqual(same(left, first + first.replace("Before", "After")), ["f"])
+
+    def test_embedded_modules(self):
+        for marker, expected in (("|", "a\n"), ("|2-", "a"), ("|+2", "a\n\n")):
+            text = f"\ufeff--- {marker} # comment\n  a\n\n...\n"
+            self.assertEqual(self.mir_text("pr-modules", text), dict(modules=[expected]))
+            strict = self.mir_text("modules", text)
+            if marker == "|":
+                self.assertEqual(strict, dict(modules=["a\n\n"]))
+            else:
+                self.assertIn("error", strict)
+        for bad in ("--- >\n  a", "--- |2\n a", "--- |\n  a\n  \tb", "--- |\n\n..."):
+            self.assertIn("error", self.mir_text("pr-modules", bad))
+
+    def test_debug_snapshot(self):
+        module = "--- |\n  # Machine code for function hidden: IsSSA\n...\n"
+        frame = "# Machine code for function f: IsSSA\nbb.0:\n  RET\n# End machine code for function f.\n"
+        self.assertEqual(self.mir_text("snapshot", module), dict(names=[]))
+        self.assertEqual(self.mir_text("snapshot", module + frame), dict(names=["f"]))
+        self.assertEqual(self.mir_text("machine-lines", module + frame)["lines"], ["--- |", "...", *frame.split("\n")])
+        for bad in (frame + frame, frame + module, frame.replace("f.", "g."),
+                    frame.replace("bb.0:", "*** IR Dump Before X ***\nbb.0:"),
+                    "---\nname: f\nbody: |\n  bb.0:\n  # End machine code for function f.\n"):
+            self.assertEqual(self.mir_text("snapshot", bad), dict(error="ambiguous machine dump"))
 
     def test_snapshot_stages(self):
         def stages(cut, *flags, forward=True, banked=False):

@@ -17,6 +17,16 @@
 #include "llvm/Support/YAMLParser.h"
 
 namespace mir {
+static constexpr StringLiteral DocumentMarker =
+    R"(^(---|\.\.\.)([[:blank:]]+(\|([+-]?[1-9]?|[1-9][+-])))?([[:blank:]]+(#.*)?)?$)";
+
+static unsigned literalIndent(StringRef Header) {
+  for (char C : Header)
+    if (isDigit(C))
+      return C - '0';
+  return 0;
+}
+
 namespace {
 // Keep the original spelling and positions even for a partial diff. LLVM
 // decodes quoted scalars and booleans. Only accept single-line scalar forms
@@ -132,8 +142,7 @@ O parseMIRScalar(StringRef Text) {
 }
 
 O parseMIRDocuments(ArrayRef<StringRef> Lines) {
-  Regex Marker(
-      R"(^(---|\.\.\.)([[:blank:]]+(\|([+-]?[1-9]?|[1-9][+-])))?([[:blank:]]+(#.*)?)?$)");
+  Regex Marker(DocumentMarker);
   Regex Mapping(
       R"yaml(^(((!!(bool|str)|&[[:alnum:]_.-]+)[[:blank:]]+)*([[:alnum:]_.-]+|'([^']|'')*'|"([^"\\]|\\.)*"))[[:blank:]]*:([[:blank:]]*)(.*)$)yaml");
   Regex AnchorPattern(R"((^|[[:blank:],{[])&([[:alnum:]_.-]+)([[:blank:]]|$))");
@@ -270,9 +279,8 @@ O parseMIRDocuments(ArrayRef<StringRef> Lines) {
       StringRef Header = Raw.split('#').first.rtrim();
       if (Doc.HasBody || !Literal.match(Header))
         return O{{"error", "expected a single literal MIR body"}};
-      for (char C : Header)
-        if (isDigit(C))
-          Doc.Indent = *Doc.Column + C - '0';
+      if (unsigned Indent = literalIndent(Header))
+        Doc.Indent = *Doc.Column + Indent;
       Doc.HasBody = Doc.InBody = true;
     } else {
       std::optional<bool> Value;
@@ -295,5 +303,166 @@ O parseMIRDocuments(ArrayRef<StringRef> Lines) {
     }
   }
   return O{{"documents", std::move(Documents)}};
+}
+
+// PRs can change the indentation and chomping indicators. Strict snapshots
+// accept only the plain literal header emitted by the MIR printer.
+O embeddedModules(StringRef Text, bool Indicators) {
+  Regex Marker(DocumentMarker);
+  Regex Start("^---[ \t]+[|>]");
+  Regex Boundary(R"(^(---|\.\.\.)([[:blank:]]|$))");
+  SmallVector<StringRef> Lines;
+  Text.consume_front("\xEF\xBB\xBF");
+  Text.split(Lines, '\n');
+  A Modules;
+  for (size_t I = 0; I < Lines.size();) {
+    StringRef Line = Lines[I++];
+    if (!Start.match(Line))
+      continue;
+    SmallVector<StringRef> Match;
+    if (!Marker.match(Line, &Match) || (!Indicators && Match[3] != "|"))
+      return O{{"error", "YAML block form " + Line.take_front(20).str()}};
+    StringRef Header = Match[3];
+    size_t Begin = I, Indent = literalIndent(Header);
+    bool Filled = false;
+    while (I < Lines.size() && !Boundary.match(Lines[I])) {
+      StringRef Raw = Lines[I++];
+      if (Raw.trim().empty())
+        continue;
+      size_t Spaces = Raw.size() - Raw.ltrim(" ").size();
+      if (!Filled && !Indent)
+        Indent = Spaces;
+      if (!Indent || Spaces < Indent || Raw.ltrim(" ").starts_with("\t"))
+        return O{{"error", "indentation of the embedded IR"}};
+      Filled = true;
+    }
+    if (!Filled)
+      return O{{"error", "indentation of the embedded IR"}};
+    std::string IR;
+    for (StringRef Raw : ArrayRef(Lines).slice(Begin, I - Begin)) {
+      IR.append(Raw.substr(Indent));
+      IR += '\n';
+    }
+    if (Header.contains('-') || (Indicators && !Header.contains('+'))) {
+      IR.resize(StringRef(IR).rtrim("\n").size());
+      if (!Header.contains('-'))
+        IR += '\n';
+    }
+    Modules.push_back(std::move(IR));
+  }
+  return O{{"modules", std::move(Modules)}};
+}
+
+// Ignore frame-like comments inside the embedded IR. Keep the markers so
+// a second module or an intervening mapping cannot join two debug frames.
+static SmallVector<StringRef> machineLines(ArrayRef<StringRef> Lines) {
+  SmallVector<StringRef> Result, Match;
+  Regex Marker(DocumentMarker);
+  bool Embedded = false;
+  for (StringRef Line : Lines) {
+    if (Embedded && (Line.starts_with(" ") || Line.trim().empty()))
+      continue;
+    Embedded = Line.starts_with("---") && Marker.match(Line, &Match) &&
+               !Match[3].empty();
+    Result.push_back(Line);
+  }
+  return Result;
+}
+
+O readMachineText(StringRef Text, bool Snapshot) {
+  if (Snapshot && !Text.contains("# Machine code for function ") &&
+      !Text.contains("# End machine code for function "))
+    return O{{"names", A{}}};
+  Text.consume_front("\xEF\xBB\xBF");
+  SmallVector<StringRef> Lines;
+  Text.split(Lines, '\n');
+  auto Machine = machineLines(Lines);
+  if (!Snapshot) {
+    A Rows;
+    for (StringRef Line : Machine)
+      Rows.push_back(Line.str());
+    return O{{"lines", std::move(Rows)}};
+  }
+
+  auto Ambiguous = [] { return O{{"error", "ambiguous machine dump"}}; };
+  Regex Property("^(name|body)[[:space:]]*:");
+  if (llvm::any_of(Machine, [&](StringRef Raw) {
+        return Property.match(Raw.ltrim(" "));
+      })) {
+    // A YAML comment can look exactly like a frame delimiter. Require the
+    // entire input to be MIR and forbid such comments inside the body.
+    O Parsed = parseMIRDocuments(Lines);
+    const A *Docs = Parsed.getArray("documents");
+    if (!Docs || Docs->empty())
+      return Ambiguous();
+    for (const V &Doc : *Docs) {
+      if (const A *Body = obj(Doc).getArray("body"))
+        for (const V &Index : *Body)
+          if (Lines[*Index.getAsInteger()].ltrim().starts_with("#"))
+            return Ambiguous();
+    }
+    return O{{"names", A{}}};
+  }
+  Regex Start("^# Machine code for function (.*):( .*)?$");
+  Regex End("^# End machine code for function (.*)\\.$");
+  Regex Pass(R"(^([#;] )?\*\*\* IR Dump )");
+  Regex Block(
+      R"(^(([0-9]+[Berd]|invalid)	[[:space:]]*)?bb\.[0-9]+[^:]*:)");
+  Regex Preamble(
+      R"(^(Frame Objects:|save/restore points:|(save|restore) points(:| are empty)|%bb\.[0-9]+|Jump Tables:|Constant Pool:)$)");
+  Regex LiveIns(
+      R"(^Function Live Ins: \$[[:alnum:]_.]+( in %[[:alnum:]_]+)?(, \$[[:alnum:]_.]+( in %[[:alnum:]_]+)?)*$)");
+  Regex Frame(
+      R"(^fi#-?[0-9]+: (id=[0-9]+ )?(dead|size=[0-9]+|variable sized)(, align=[0-9]+)?(, fixed)?(, at location \[SP([+-][0-9]+)?\])?$)");
+  Regex JumpTable(R"(^%jump-table\.[0-9]+:( %bb\.[0-9]+)*$)");
+  Regex Pool("^cp#[0-9]+: .*, align=[0-9]+$");
+  StringSet<> Seen;
+  A Names;
+  StringRef Current;
+  SmallVector<StringRef> Outside, Match;
+  bool InPreamble = false, Trailing = false;
+  for (StringRef Raw : Machine) {
+    StringRef Line = Raw.trim();
+    if (Start.match(Line, &Match)) {
+      if (!Current.empty() || Match[1].empty() || !Seen.insert(Match[1]).second)
+        return Ambiguous();
+      Current = Match[1];
+      Names.push_back(Current.str());
+      InPreamble = true;
+    } else if (End.match(Line, &Match)) {
+      if (Current.empty() || Current != Match[1])
+        return Ambiguous();
+      Current = {};
+    } else if (Current.empty()) {
+      if (!Line.empty() && !Line.starts_with("#") && !Line.starts_with(";") &&
+          !Line.starts_with("*** IR Dump ")) {
+        Outside.push_back(Raw);
+        Trailing |= !Names.empty();
+      }
+    } else {
+      if (Line.starts_with("# End machine code for function ") ||
+          Pass.match(Line) || Property.match(Line) || Line.starts_with("---") ||
+          Line.starts_with("..."))
+        return Ambiguous();
+      if (!InPreamble || Line.empty() || Line.starts_with("#") ||
+          Line.starts_with(";"))
+        continue;
+      InPreamble = !Block.match(Line);
+      if (InPreamble && !Preamble.match(Line) && !LiveIns.match(Line) &&
+          !Frame.match(Line) && !JumpTable.match(Line) && !Pool.match(Line))
+        return Ambiguous();
+    }
+  }
+  if (!Current.empty())
+    return Ambiguous();
+  if (!Names.empty() && !Outside.empty()) {
+    Regex Marker(DocumentMarker);
+    if (Trailing || Outside.size() != 2 || !Marker.match(Outside[0], &Match) ||
+        Match[1] != "---" || Match[3].empty() ||
+        !Marker.match(Outside[1], &Match) || Match[1] != "..." ||
+        !Match[3].empty())
+      return Ambiguous();
+  }
+  return O{{"names", std::move(Names)}};
 }
 } // namespace mir
