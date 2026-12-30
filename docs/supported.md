@@ -65,10 +65,37 @@ An arithmetic flag that does not hold gives poison. A shift by an amount that
 is not less than the width gives poison.
 
 Each lane of a fixed vector has its own poison state. If you pack two lanes
-into one scalar, a poison lane makes the full scalar poison. A `REFUTED`
-result can depend on this rule. Before you report such a result as a defect
-in LLVM, look at the counterexample and make sure that the poison input can
-occur at that point in the pipeline.
+into one scalar, a poison lane makes the full scalar poison.
+
+An input can be poison or not. This depends on the input form:
+
+| Input | Can it be poison? |
+| --- | --- |
+| A physical live-in register of a generic MIR function, for example `$vgpr0` or `$x0` | No. Each lane has one arbitrary defined value, and both sides read the same value. |
+| `inputs` of a rewrite file | Yes, if no fact says `defined` |
+| `inputs` of a [virtual interface](reference.md#functions-with-a-virtual-interface) | Yes, if no fact says `defined` |
+| A function argument in `gmir validate` | Yes, if the LLVM IR does not exclude it |
+
+The rule for physical registers is the entry contract of a function. LLVM can
+keep a poison value in a register, but the hardware register always has bits. The
+contract applies only to the entry. An instruction in the function can still
+produce poison, for example an `nuw` addition that overflows.
+
+The field `entryPolicy` with the value `gmir-entry-v2` in the row of a function,
+or in its `reverse` row, says that the result uses this contract. For a proof,
+the statement in Lean has the contract as a premise. For a counterexample, Lean
+checked that each live-in in `witness` is defined. A proof without the field
+also holds for poison live-ins.
+
+If only a poison live-in can show a difference, the result is never `REFUTED`. It is
+`PROVED` or `UNKNOWN`. It is usually `UNKNOWN` if the function has a
+`G_FREEZE`, a `G_IMPLICIT_DEF`, a `G_ANYEXT`, a memory access or more than one
+block, because most of those proofs cannot use the contract.
+
+For a rewrite file or a virtual interface, a `REFUTED` result can depend on a
+poison input. Before you report such a result as a defect in LLVM, look at the
+counterexample and make sure that the poison input can occur at that point in
+the pipeline.
 
 ### `G_IMPLICIT_DEF`, `G_FREEZE` and `G_ANYEXT`
 
@@ -245,6 +272,9 @@ Replay does not do these checks:
   satisfy them, and give the known bits of each value. For example,
   `{"%y": ["00", "00000000"]}` gives a value and its bit pattern. The output
   field `guard` must be `true`.
+- **The physical live-in registers of a function are defined.** `gmir diff`,
+  `gmir pass` and the other function commands do not check a poison live-in
+  register. The section [Poison](#poison) has the rule and its exceptions.
 - **A fact usually permits poison.** `zero(%y)` means "`%y` is zero or poison".
   Use `defined(%y)` if the value cannot be poison.
 - **A verdict is for the types in the file.** A proof for `i32` says nothing
