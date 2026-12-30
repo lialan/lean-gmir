@@ -44,12 +44,17 @@ Each probe gives an identity that must be `PROVED`. If the driver proves it, the
 wrong result and must be `REFUTED`. A probe with the name of a file in `examples/` has no mutant. It is a complete rewrite of
 which the driver knows the pattern.
 
+LLVM gives some opcodes no bit-exact meaning, for example `G_FSIN` and `G_FENCE`. A proof with such an opcode has the field
+`preservation` with the names of these opcodes. The value of the opcode is not known, so its mutant must be `UNKNOWN`. If a
+mutant is `REFUTED`, the counterexample depends on a value that is not known, and the result is an anomaly.
+
 ## Read the states
 
 | State | Meaning |
 | --- | --- |
 | `supported` | For one type or more, the identity was proved and replay accepted it. If the probe has a mutant, it was refuted and replay accepted that also. |
 | `proof only` | The identity was proved, but the driver found no counterexample for the mutant. |
+| `preservation only` | The identity was proved for each possible value of the opcode, and replay accepted it. The proof shows that the change keeps the operation, its operands and its use. It says nothing about the value. |
 | `pattern only` | The driver rejects the opcode in an ordinary rewrite and accepts it in one closed library pattern. |
 | `unresolved` | The driver accepts the opcode, but it gave no proof (`UNKNOWN` or `TIMEOUT` in `results`). |
 | `unsupported` | The driver rejects the opcode. The table gives the reason of the driver. |
@@ -60,7 +65,7 @@ without support. A state is a statement about these probes. It is no statement a
 In the JSON file, `results` has the probe results (`observed`, `expected`, `replay`, `scope`, `reason` and `engine`), `opcodes` has
 the states, and `summary` has the number of opcodes in each state for each category. `provenance` has the LLVM pin and the
 commit, and `compare` ignores it. `anomalies` has each result that contradicts its obligation: a mutant that was proved, an
-identity that was refuted, evidence that replay did not accept, or a process without a verdict. An anomaly needs an
+identity that was refuted, a counterexample that depends on a value that is not known, evidence that replay did not accept, or a process without a verdict. An anomaly needs an
 examination. It is not a state of an opcode.
 
 The output has no time, host or path, so the same product gives the same table. The exception is `TIMEOUT`: one Lean call has a

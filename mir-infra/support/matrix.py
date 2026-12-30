@@ -33,11 +33,13 @@ PATHS = ("rewrite", "function")
 BATCH = 48
 # The limit for one Lean call (GMIR_LEAN_SECONDS), and the limits of a gmir process: a base and a part for each probe.
 LEAN_SECONDS, BASE_SECONDS, PROBE_SECONDS = 60, 600, 30
-PROVED, REFUTED, TIMEOUT, FAILURE = "PROVED", "REFUTED", "TIMEOUT", "TOOL_ERROR"
+PROVED, REFUTED, UNKNOWN, TIMEOUT, FAILURE = "PROVED", "REFUTED", "UNKNOWN", "TIMEOUT", "TOOL_ERROR"
 # The states of an opcode on a path, from the best to the worst.
 STATES = {
     "supported": "The proof was accepted by replay. The wrong mutant, if the probe has one, was refuted and accepted by replay.",
     "proof only": "The proof was accepted by replay, but the driver found no counterexample for the wrong mutant.",
+    "preservation only": "LLVM gives the opcode no bit-exact meaning. The tool proves only that a change keeps the operation, its operands "
+                         "and its use. The proof was accepted by replay. No counterexample is possible for a wrong mutant.",
     "pattern only": "The driver rejects the opcode in an ordinary rewrite. It accepts the opcode in one closed library pattern.",
     "unresolved": "The driver accepts the opcode, but it gave no proof.",
     "unsupported": "The driver rejects the opcode and gives a reason.",
@@ -175,6 +177,9 @@ class Runner:
         row = dict(observed=answer["status"])
         if row["observed"] in (PROVED, REFUTED):
             row.update(replay=replay or "none", scope=answer.get("scope"))
+            # The claim is about each possible value of these operations.
+            if answer.get("opaque"):
+                row["preservation"] = answer["opaque"]
         else:
             row["reason"] = clean(answer.get("reason") or "no reason")
             if opcode:
@@ -212,7 +217,9 @@ def anomaly(row):
         return "the driver gave no verdict"
     if row["observed"] in (PROVED, REFUTED):
         if row["observed"] != row["expected"]:
-            return "a wrong rewrite was proved" if row["observed"] == PROVED else "an identity was refuted"
+            if row["observed"] == PROVED:
+                return "a wrong rewrite was proved"
+            return "an identity was refuted" if row["expected"] == PROVED else "a counterexample depends on a value that is not known"
         if row["replay"] != "ACCEPTED":
             return "replay did not accept the evidence"
         if row["scope"] not in ("Rewrite", "Function"):
@@ -233,10 +240,13 @@ def state(rows):
                 done["pattern only"].append(ty)
             continue
         first, mutant = kinds["identity"], kinds.get("mutant")
+        if accepted(first, PROVED) and "preservation" in first:
+            done["preservation only"].append(ty)
+            continue
         if accepted(first, PROVED):
             done["supported" if mutant is None or accepted(mutant, REFUTED) else "proof only"].append(ty)
             continue
-        done["unresolved" if first["observed"] in ("UNKNOWN", TIMEOUT) else "unsupported"].append(ty)
+        done["unresolved" if first["observed"] in (UNKNOWN, TIMEOUT) else "unsupported"].append(ty)
         reasons.append(dict(types=ty, observed=first["observed"], reason=first.get("reason", "the result is not as expected")))
     found = dict(state=next((name for name in STATES if done[name]), "unsupported"))
     found["types"] = {name: tys for name, tys in done.items() if tys}
@@ -290,7 +300,8 @@ def run(args):
             if part:
                 runner.measure(part, path)
             # A mutant can show something only if the driver accepts the form.
-            wrong = [dict(opcode=r["opcode"], path=path, types=r["types"], kind="mutant", expected=REFUTED, probe=r["probe"], wrong=True,
+            wrong = [dict(opcode=r["opcode"], path=path, types=r["types"], kind="mutant",
+                          expected=UNKNOWN if "preservation" in r else REFUTED, probe=r["probe"], wrong=True,
                           name=r["name"][:-1] + "m") for r in part if r["observed"] == PROVED and r["probe"].mutant]
             if wrong:
                 runner.measure(wrong, path)
@@ -330,7 +341,7 @@ def described(entry):
     """The types and the reasons of one path as the text of a table cell."""
     parts = []
     for name, types in entry["types"].items():
-        if name in ("supported", "proof only", "pattern only"):
+        if name in ("supported", "proof only", "preservation only", "pattern only"):
             parts.append(("" if name == "supported" else name + ": ") + "; ".join(types))
     grouped = {}
     for row in entry.get("reasons", ()):
