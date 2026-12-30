@@ -7,19 +7,21 @@ The interface file has the header lines of a rewrite and one line for the types 
     ret i8
 
 Each function is one block. It starts with one G_IMPLICIT_DEF for each input, in the order of the inputs line,
-and ends with one FAKE_USE that lists the results in the order of the ret line. An input can be any value of its
+and ends with one FAKE_USE that lists the results in the order of the ret line. The position of a G_IMPLICIT_DEF selects
+its input, and a register cannot have the name of a different input. An input can be any value of its
 type, poison included, unless a pre line limits it. A pre line has the meaning that it has in a rewrite. If the
 lines contradict each other, each claim is true and the status is PROVED, as for a rewrite. One file applies to
 all functions of the pair. Memory, physical registers, effects and operations without a bit-exact meaning are
 outside the interface."""
 import json
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 
 gm = ".lake/build/bin/gmir"
-P, R, U = "PROVED", "REFUTED", "UNSUPPORTED"
-CODES = {P: 0, R: 4, U: 3}
+P, R, U, N = "PROVED", "REFUTED", "UNSUPPORTED", "UNKNOWN"
+CODES = {P: 0, U: 3, N: 5}
 BYTE = "%c:_(i8) = G_CONSTANT i8 {}\n"
 ADD = BYTE.format(1) + "%r:_(i8) = {}G_ADD %x, %c"
 QUOTIENT = "%r:_(i8) = G_UDIV %x, %y"
@@ -34,6 +36,11 @@ NO_FORMAT = "unsupported floating-point class fact on %x: type {} does not name 
 # The infinities of bfloat are 0x7f80 and 0xff80. With the class of IEEE half, the first pair had a wrong counterexample.
 INFINITY = ("%m:_(i16) = G_CONSTANT i16 32767\n%a:_(i16) = G_AND %b, %m\n%c:_(i16) = G_CONSTANT i16 32640\n"
             "%r:_(i1) = G_ICMP intpred(eq), %a(i16), %c")
+
+
+def Block(body, *verdict):
+    """The complete block of the two functions, without the usual inputs and results."""
+    return (body, body, None, *verdict)
 
 
 def compare(pred, left, value):
@@ -95,12 +102,16 @@ GROUPS = {
               "pre nonzero(%a)\npre urange(%b, 3, 9)\npre srange(%d, -3, 5)\npre ult(%a, %e)\nret i1", {
         "nonzero": (compare("ne", "%a", 0), ONE, "%r", P, R),
         "srange": (compare("slt", "%d", 6), ONE, "%r", P, R),
+        # The rewrite path has no proof for these facts either. The reverse direction needs no fact.
+        "urange": (compare("ult", "%b", 10), ONE, "%r", N, R),
+        "ult": ("%r:_(i1) = G_ICMP intpred(ult), %a(i8), %e", ONE, "%r", N, R),
     }),
     "bits": ("inputs %a:_(i8), %b:_(i8), %d:_(i8), %e:_(f32)\n"
              "pre signbit(%a, 1)\npre align(%b, 8)\npre ones(%d)\npre fpclasses(%e, 3)\nret i1", {
         "signbit": (compare("slt", "%a", 0), ONE, "%r", P, R),
         "align": ("%u:_(i8) = G_CONSTANT i8 7\n%w:_(i8) = G_AND %b, %u\n" + compare("eq", "%w", 0), ONE, "%r", P, R),
         "ones": (compare("eq", "%d", -1), ONE, "%r", P, R),
+        "fpclasses": ("%r:_(i1) = G_IS_FPCLASS %e(f32), 3", ONE, "%r", N, R),
     }),
     # The witness of the wrong bound satisfies every kind of fact.
     "facts": ("inputs %a:_(i8), %b:_(i8), %d:_(i8), %e:_(i8), %f:_(i8), %g:_(i8), %h:_(i8), %i:_(i8), %j:_(i8), "
@@ -120,7 +131,27 @@ GROUPS = {
                            "G_ICMP needs a target convention for a condition that is not i1"),
         "result_type": ("%r:_(i64) = G_ZEXT %x", "", ("%r", "%x"), U, "expected a final FAKE_USE with the declared results"),
         "result_count": ("", "", "%x, %x", U, "expected a final FAKE_USE with the declared results"),
+        "second_use": ("FAKE_USE %x", "FAKE_USE %x", "%x", U, "unsupported FAKE_USE in a virtual interface"),
+        "late_use": Block("%x:_(i32) = G_IMPLICIT_DEF\n%p:_(p0) = G_IMPLICIT_DEF\nFAKE_USE %x\n%r:_(i32) = COPY %x", U,
+                          "unsupported FAKE_USE in a virtual interface"),
+        "missing_input": Block("%x:_(i32) = G_IMPLICIT_DEF\n%r:_(i32) = COPY %x\nFAKE_USE %r", U,
+                               "expected G_IMPLICIT_DEF for input 1 with type p0"),
+        "input_type": Block("%x:_(i32) = G_IMPLICIT_DEF\n%q:_(i32) = G_IMPLICIT_DEF\nFAKE_USE %x", U,
+                            "expected G_IMPLICIT_DEF for input 1 with type p0"),
+        "blocks": Block("%x:_(i32) = G_IMPLICIT_DEF\n%p:_(p0) = G_IMPLICIT_DEF\nG_BR %bb.1\n\nbb.1:\nFAKE_USE %x", U,
+                        "a virtual interface requires a single block"),
+        "call": ("INLINEASM &nop, 1 /* sideeffect attdialect */", "", "%x", U, "unsupported INLINEASM in a virtual interface"),
     }),
+    # The facts apply by position, so a register with the name of another input is an error.
+    "names": ("inputs %x:_(i8), %y:_(i8)\npre zero(%y)\nret i8", {
+        "swapped": Block("%y:_(i8) = G_IMPLICIT_DEF\n%x:_(i8) = G_IMPLICIT_DEF\nFAKE_USE %x", U,
+                         "input 0 is %x in the interface and %y in the function"),
+        "renamed": Block("%0:_(i8) = G_IMPLICIT_DEF\n%b:_(i8) = G_IMPLICIT_DEF\n%2:_(i8) = G_XOR %0, %b\nFAKE_USE %2", P, P),
+        # This register is not an input. Its value is arbitrary in each function.
+        "undefined": ("%u:_(i8) = G_IMPLICIT_DEF\n%r:_(i8) = G_AND %u, %y", "", ("%r", "%y"), U,
+                      "entry facts with a nondeterministic operation"),
+    }),
+    "pointer": ("inputs %x:_(i32), %p:_(p0)\npre align(%p, 8)\nret p0", {"same": ("", "", "%p", P, P)}),
     "class_bfloat": ("inputs %x:_(bf16)\npre fpclasses(%x, 516)\nret i1", {
         "infinity": ("%b:_(i16) = G_BITCAST %x\n" + INFINITY, ONE, "%r", U, NO_FORMAT.format("bf16", "fpclasses(%x, 516)"))}),
     "class_untyped": ("inputs %x:_(s16)\npre %x FPClasses:(inf)\nret i1", {
@@ -140,8 +171,10 @@ def command(name):
     for side, path in enumerate(paths):
         text = ""
         for function, (old, new, results, _, _) in pairs.items():
-            shown = results if isinstance(results, str) else results[side]
-            lines = [f"{entry} = G_IMPLICIT_DEF" for entry in names] + [*(old, new)[side].split("\n"), f"FAKE_USE {shown}"]
+            shown = results[side] if isinstance(results, tuple) else results
+            lines = (old, new)[side].split("\n")
+            if shown:
+                lines = [f"{entry} = G_IMPLICIT_DEF" for entry in names] + [*lines, f"FAKE_USE {shown}"]
             lines.sort(key=lambda line: not line.startswith("liveins"))
             text += f"---\nname: {function}\nbody: |\n  bb.0:\n" + "".join(f"    {line}\n" for line in lines if line) + "...\n"
         path.write_text(text)
@@ -163,19 +196,23 @@ def check(name, result):
             statuses.add(U)
             assert row["status"] == U and row["reason"] == reverse, (name, function, row)
             continue
-        both = R if R in (forward, reverse) else P
+        both = R if R in (forward, reverse) else N if N in (forward, reverse) else P
         statuses.add(both)
         found = (row["status"], row.get("forwardStatus", forward), row.get("reverse", {}).get("status"))
         assert found == (both, forward, reverse), (name, function, row)
-        assert row["scope"] == "Function" and row["interface"]["results"], (name, function, row)
-        for verdict in (row, row["reverse"]) if reverse else (row,):
+        assert row["interface"]["results"], (name, function, row)
+        for verdict, status in ((row, forward), (row.get("reverse"), reverse)):
+            if status not in (P, R):
+                continue
+            assert verdict["scope"] == "Function", (name, function, row)
             claim = Path(f"interface-{name}", verdict["claim"]).read_text()
             # A rule states the entry facts. A choice program states the claim on every entry.
             stated = ("RefinesOn afterP rewrite.guard.Entry" in claim, "EntryContract" in claim)
             assert stated == ("theorem meaning" in claim, False), (name, function)
             if name == "facts":
                 assert all(f'["{fact.split("(")[0]}",' in claim for fact in FACTS), claim
-    assert result.returncode == CODES[R if R in statuses else U if U in statuses else P], (name, result.returncode)
+    code = 4 if R in statuses else 6 if P in statuses and statuses != {P} else CODES[max(statuses, key=[P, U, N].index)]
+    assert result.returncode == code, (name, result.returncode)
 
 
 if __name__ == "__main__":
@@ -186,3 +223,11 @@ if __name__ == "__main__":
         for name in ("bytes", "facts"):
             result = json.loads(subprocess.check_output([gm, "replay", "--strict", "--evidence", f"interface-{name}"]))
             assert result["status"] == "ACCEPTED" and result["libraryChecks"] == 1, result
+        # The facts are part of the statement, so evidence with a different fact is not valid.
+        shutil.copytree("interface-xor", "interface-forged")
+        path = Path("interface-forged/request.json")
+        text = path.read_text()
+        assert text.count("zero(%y)") == 1, text
+        path.write_text(text.replace("zero(%y)", "zero(%x)"))
+        result = subprocess.run([gm, "replay", "--strict", "--evidence", "interface-forged"], stderr=subprocess.PIPE, text=True)
+        assert result.returncode == 2 and "REPLAY" in result.stderr, result

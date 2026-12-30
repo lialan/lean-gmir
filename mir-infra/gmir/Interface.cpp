@@ -12,7 +12,9 @@ namespace mir {
 //
 // Each function is one block. It starts with one G_IMPLICIT_DEF for each
 // input, in this order, and ends with one FAKE_USE that lists the results.
-// Any other G_IMPLICIT_DEF keeps its usual meaning, an arbitrary value.
+// Any other G_IMPLICIT_DEF keeps its usual meaning, an arbitrary value. The
+// position of an input selects its register. A register cannot have the name
+// of a different input, because the facts would then apply to the wrong value.
 static std::string typeText(StringRef Type) {
   SmallVector<StringRef> Words;
   SplitString(Type, Words);
@@ -150,6 +152,29 @@ O parseInterface(const Options &Opt, StringRef Text) {
   return Interface;
 }
 
+// Find an input register with the name of a different input. The parser gives
+// new numbers to the registers without a name, so a number has no meaning here.
+static std::string misplacedInput(StringRef MIR, const A &Names) {
+  SmallVector<StringRef> Lines;
+  MIR.split(Lines, '\n');
+  unsigned I = 0;
+  for (auto Line : Lines) {
+    auto [Reg, Op] = Line.trim().split(" = ");
+    if (I == Names.size())
+      break;
+    if (Op.split(' ').first != "G_IMPLICIT_DEF")
+      continue;
+    auto Name = Reg.split(':').first, Expected = *Names[I].getAsString();
+    ++I;
+    if (Name != Expected && !llvm::all_of(Name.drop_front(), isDigit) &&
+        llvm::is_contained(Names, V(Name)))
+      return ("input " + Twine(I - 1) + " is " + Expected +
+              " in the interface and " + Name + " in the function")
+          .str();
+  }
+  return {};
+}
+
 // Give the input definitions and the result list their interface meaning.
 // Each instruction keeps its number, so the structural analysis still
 // applies. Everything that could carry a target convention is refused.
@@ -226,6 +251,10 @@ static std::string bindSide(V &Side, const O &Interface) {
     if (!Boolean)
       return Op + " needs a target convention for a condition that is not i1";
   }
+  if (auto Reason = misplacedInput(str(*Side.getAsObject(), "mir"),
+                                   array(Interface, "names"));
+      !Reason.empty())
+    return Reason;
   for (unsigned I = 0; I < Inputs.size(); ++I) {
     auto &MI = *Rows[I].getAsObject();
     MI["mnemonic"] = "COPY";

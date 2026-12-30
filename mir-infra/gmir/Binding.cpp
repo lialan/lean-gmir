@@ -579,6 +579,11 @@ struct Scalar {
       }
     if (ports.size() != InputCount)
       return fail("input arity");
+    // A program keeps its input lanes, results and choices in separate ranges
+    // of registers. The range of the inputs has 257 places, and a return
+    // address can use one of them.
+    if (inputs.size() > 256)
+      return fail("more than 256 input lanes");
     A source, writes, ReadsFrom;
     std::map<unsigned, std::string> ScalarInputs;
     // At the AMDGPU register-bank stage scalar min/max and med3 have
