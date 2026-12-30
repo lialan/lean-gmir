@@ -2278,6 +2278,36 @@ $w0 = COPY %in0(i32)"""
             with self.subTest(value=value):
                 self.assertIn("error", parse(value))
 
+    def test_memory_slices(self):
+        def parse(mode, text):
+            return json.loads(subprocess.check_output([BIN / "gmir-native", "mir-text", mode, ""],
+                                                      input=text.encode(), timeout=10))
+
+        load = "%x:_(s32) = G_SEXTLOAD %p(p0) :: (load (i16), align 4)"
+        store = "G_STORE %x(s32), %p(p0) :: (store (s8), align 1)"
+        edits = dict(base=[load, store], head=[load, store.replace("align 1", "align 2")])
+        self.assertEqual(parse("memory-changes", json.dumps(edits))["changes"],
+                         [dict(line=2, base="(store (s8), align 1)", head="(store (s8), align 2)")])
+        edits["head"][0] = load.replace("SEXT", "ZEXT")
+        self.assertEqual(parse("memory-changes", json.dumps(edits)), {})
+        lines = parse("accesses", "%loaded0:_(s8) = COPY $w0\n" + load + "\n" + store)["lines"]
+        self.assertEqual(lines[1:], [
+            "%loaded_1:_(i16) = G_LOAD %p(p0) :: (load (i16), align 4)",
+            "%x:_(s32) = G_SEXT %loaded_1(i16)",
+            "%loaded_2:_(s8) = G_TRUNC %x(s32)",
+            "G_STORE %loaded_2(s8), %p(p0) :: (store (s8), align 1)"])
+        self.assertIn("error", parse("accesses", load.replace("i16", "i32")))
+        request = dict(lines=["%p:_(p0) = COPY $x0", lines[1]], live={"load1": ["%loaded_1", "i16"]},
+                       body="ret %loaded_1\n", little=False, store=False)
+        result = parse("bytes", json.dumps(request))
+        self.assertEqual(result["bytes"], [[0, ["$x0", 4]], [1, ["$x0", 1]]])
+        self.assertIn("G_ZEXT %byte1\n", result["body"])
+        self.assertEqual(sorted(result["live"]), ["byte0", "byte1"])
+        request["little"] = True
+        self.assertTrue(parse("bytes", json.dumps(request))["body"].startswith("%byte0ext:_(i16) = G_ZEXT %byte0\n"))
+        request["lines"].append(lines[1].replace("%loaded_1", "%other"))
+        self.assertIn("overlapping", parse("bytes", json.dumps(request))["error"])
+
     def test_shared_mir_types(self):
         def parse(mode, triple="", text=""):
             return json.loads(subprocess.check_output([BIN / "gmir-native", "mir-text", mode, triple],

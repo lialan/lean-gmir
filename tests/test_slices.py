@@ -208,9 +208,19 @@ RET_ReallyLR implicit $s0"""
             a, b = d/"a.mir", d/"b.mir"
             a.write_text(dump(BODY))
             b.write_text(dump(HEAD))
-            data = subprocess.check_output([gisel.BIN, "diff", a, b, "--output", d/"out"])
-            # An incomplete dump has no SSA/stage identity. Only the projected slice can be checked.
-            self.assertEqual(json.loads(data)["counts"], {"NO_COMPARABLE_GMIR": 1})
+            # The native importer rejects incomplete MIR before comparing the effects.
+            cmd = [gisel.BIN, "diff", a, b, "--output"]
+            incomplete = subprocess.run([*cmd, d/"incomplete"], capture_output=True, text=True)
+            self.assertEqual(incomplete.returncode, 2)
+            self.assertIn("LLVM_MIR_INPUT", incomplete.stderr)
+            header = '--- |\n  target triple = "aarch64"\n  define void @f() { ret void }\n...\n'
+            for path, body in ((a, BODY), (b, HEAD)):
+                path.write_text(header + dump(body.replace("bb.0:", "bb.0:\n  liveins: $x0, $x1")))
+            data = json.loads(subprocess.check_output([*cmd, d/"out"], stderr=subprocess.PIPE))
+            self.assertEqual(data["engine"], "llvm-cpp")
+            self.assertEqual(data["counts"], {"UNSUPPORTED": 1})
+            self.assertEqual(data["runs"][0]["functions"]["f"]["reason"], "effects or flags")
+            # The projected value slice is checked separately from the full function.
             row = gisel.compare(BODY.splitlines(), HEAD.splitlines(), None, None, False, "e")
             self.assertEqual(row["boundary"]["inputs"], ["load1"])
             result = check_slice(d, row)

@@ -1,4 +1,5 @@
 """Project matched machine traces to typed, pure SSA obligations."""
+import json
 import re
 
 from dependencies import ensure_region_core
@@ -24,19 +25,8 @@ RETURN = r"(RET_ReallyLR|PseudoRET|RetRA|SI_RETURN|SI_RETURN_TO_EPILOG)( implici
 
 def memory_change(left, right):
     """Report changes to MMOs without claiming any fact about their validity."""
-    if len(left) != len(right):
-        return None
-    changes = []
-    for i, (a, b) in enumerate(zip(left, right)):
-        if a == b:
-            continue
-        op, sep, old = a.partition(" :: ")
-        other, _, new = b.partition(" :: ")
-        if op != other or not sep or not new or not re.search(r"\bG_((?:[SZ]EXT)?LOAD|STORE) ", op):
-            return None
-        changes.append(dict(line=i+1, base=old, head=new))
-    if changes:
-        return dict(status="MEMORY_OPERAND_CHANGE", changes=changes)
+    if len(left) == len(right) and any(" :: " in line for line in left):
+        return native_run("mir-text", "memory-changes", "", text=json.dumps(dict(base=left, head=right))) or None
 
 
 def fresh_prefix(lines, prefix):
@@ -46,25 +36,14 @@ def fresh_prefix(lines, prefix):
 
 
 def expand_accesses(lines):
-    """Expose the memory width while preserving the original memory operand."""
-    prefix = fresh_prefix(lines, "%loaded")
-    for i, line in enumerate(lines):
-        store = re.fullmatch(rf"G_STORE ({REGISTER})\(([is]\d+)\), ({REGISTER}\(p0\))"
-                             r" :: (\(store \(([is]\d+)\).*)", line)
-        if store and int(store[2][1:]) > int(store[5][1:]):
-            reg, ty, addr, mmo, narrow = store.groups()
-            yield f"{prefix}{i}:_({narrow}) = G_TRUNC {reg}({ty})"
-            yield f"G_STORE {prefix}{i}({narrow}), {addr} :: {mmo}"
-            continue
-        m = re.fullmatch(rf"({REGISTER}):_\(([is][1-9]\d{{0,2}})\) = (G_[SZ]EXT)LOAD "
-                         rf"({REGISTER}\(p\d+\)) :: (\(load \(([is][1-9]\d{{0,2}})\).*)", line)
-        if not m:
-            yield line
-            continue
-        reg, ty, op, addr, mmo, narrow = m.groups()
-        check(int(narrow[1:]) < int(ty[1:]), "expected extending scalar load")
-        yield f"{prefix}{i}:_({narrow}) = G_LOAD {addr} :: {mmo}"
-        yield f"{reg}:_({ty}) = {op} {prefix}{i}({narrow})"
+    """Expand narrow accesses once, before collecting the trace and its byte footprint."""
+    if not any(" :: " in line for line in lines):
+        return lines
+    try:
+        expanded = native_run("mir-text", "accesses", "", text="\n".join(lines[1:]))
+    except ValueError as exc:
+        raise Unsupported(str(exc)) from exc
+    return [lines[0], *expanded["lines"]]
 
 
 def trace(lines, fixture, ids, *, original=True):
@@ -84,7 +63,7 @@ def trace(lines, fixture, ids, *, original=True):
         return ids_by_reg[reg]
 
     prologue, previous_copy = True, None
-    for line in expand_accesses(lines[1:] if ret is None else lines[1:-1]):
+    for line in (lines[1:] if ret is None else lines[1:-1]):
         if line.startswith("liveins:") and not types:
             continue
         if out := OUTPUT.fullmatch(line):
@@ -186,86 +165,12 @@ def trace(lines, fixture, ids, *, original=True):
 
 def byte_accesses(lines, live, body, little, store):
     """Compare disjoint accesses through shared input or output bytes."""
-    pointers, constants, footprint = {}, {}, {}
-    prefix = fresh_prefix(lines, "%byte")
-    code = []
-    serial = 0
-    if store:
-        body, roots = body.rsplit("ret ", 1)
-        roots = roots.strip().split(", ")
-        written = {}
-    for line in expand_accesses(lines[1:-1]):
-        if m := re.fullmatch(rf"({REGISTER}):_\(p0\) = COPY (\$\w+)", line):
-            pointers[m[1]] = (m[2], 0)
-        elif m := re.fullmatch(rf"({REGISTER}):_\([is]64\) = G_CONSTANT i64 ([0-9]{{1,3}})", line):
-            constants[m[1]] = int(m[2])
-        elif m := re.fullmatch(rf"({REGISTER}):_\(p0\) = (?:nuw inbounds )?G_PTR_ADD "
-                               rf"({REGISTER})(?:\(p0\))?, ({REGISTER})(?:\([is]64\))?", line):
-            if m[2] in pointers and m[3] in constants:
-                base, delta = pointers[m[2]]
-                pointers[m[1]] = base, delta + constants[m[3]]
-        elif " :: " in line:
-            ty = r"([is])([1-9][0-9]{0,2})"
-            op = (rf"G_STORE ({REGISTER})\({ty}\), " if store else
-                  rf"({REGISTER}):_\({ty}\) = G_LOAD ")
-            kind = "store" if store else "load"
-            direction = "into" if store else "from"
-            access = re.fullmatch(op + rf"({REGISTER})\(p0\) :: \({kind} "
-                                  rf"\(\2\3\)(?: {direction} unknown-address \+ ([0-9]+))?"
-                                  r", align (1|2|4|8|16|32|64)\)", line)
-            check(access and access[4] in pointers, "expected aligned ordinary scalar " + kind)
-            reg, kind, bits, ptr, offset_hint, align = access.groups()
-            check(int(bits) <= 160 and int(bits) % 8 == 0, "unsupported split access width")
-            serial += 1
-            base, start = pointers[ptr]
-            check(offset_hint is None or offset_hint == str(start), "inconsistent memory offset")
-            offsets = list(range(start, start + int(bits)//8))
-            for offset in offsets:
-                check(offset not in footprint, "overlapping accesses")
-                # Each byte inherits the alignment implied by its access.
-                delta = offset - start
-                footprint[offset] = (base, min(int(align), delta & -delta) if delta else int(align))
-            if store:
-                check(reg == roots[serial-1], "store root mismatch")
-            elif live.pop(f"load{serial}", None) is None:
-                continue
-            if not little:
-                offsets.reverse()
-            for i, offset in enumerate(offsets):
-                name = prefix + str(offset)
-                if store:
-                    if bits != "8":
-                        code.append(f"{name}:_(i8) = G_EXTRACT {reg}, {8*i}")
-                    written[offset] = reg if bits == "8" else name
-                    continue
-                live[f"byte{offset}"] = name, "i8"
-                if bits == "8":
-                    code.append(f"{reg}:_({kind}8) = COPY {name}(i8)")
-                    continue
-                part = name + "ext"
-                code.append(f"{part}:_(i{bits}) = G_ZEXT {name}")
-                if i == 0:
-                    acc = part
-                else:
-                    shifted = name + "sh"
-                    code.append(f"{shifted}:_(i{bits}) = G_SHL {part}, i{bits} {8*i}")
-                    out = reg if i+1 == len(offsets) else name + "or"
-                    code.append(f"{out}:_({kind}{bits}) = G_OR {acc}, {shifted}")
-                    acc = out
-    check(footprint and set(footprint) == set(range(len(footprint)))
-          and len({p for p, _ in footprint.values()}) == 1, "expected contiguous byte range")
-    if store:
-        outputs = [written[i] for i in range(len(written))] + roots[serial:]
-        body += "\n".join([*code, "ret " + ", ".join(outputs)]) + "\n"
-    else:
-        body = "\n".join([*code, body])
-    # Every access uses the same base. The alignment at offset zero also
-    # constrains later bytes, even across a split at an odd multiple of 2.
-    base, alignment = footprint[0]
-    for offset, (_, local) in footprint.items():
-        implied = min(alignment, offset & -offset) if offset else alignment
-        footprint[offset] = base, max(implied, local)
-    return sorted(footprint.items()), body
+    request = dict(lines=lines[1:], live=live, body=body, little=little, store=store)
+    try:
+        result = native_run("mir-text", "bytes", "", text=json.dumps(request))
+    except ValueError as exc:
+        raise Unsupported(str(exc)) from exc
+    return result["bytes"], result["live"], result["body"]
 
 
 def integer_output(lines):
@@ -297,6 +202,7 @@ def integer_output(lines):
 
 def project(left, right, fixture, *, little=None, original=True):
     """Only original blocks preserve prologue adjacency and pre-lowering type evidence."""
+    left, right = expand_accesses(left), expand_accesses(right)
     ids = {}
     a, x, src, old = trace(left, fixture, ids, original=original)
     b, y, dst, new = trace(right, fixture, ids, original=original)
@@ -309,8 +215,8 @@ def project(left, right, fixture, *, little=None, original=True):
         check(little is not None, "memory split needs an explicit byte order")
         check(len({op for op, *_ in a[1] + b[1]}) == 1, "mixed loads and stores")
         store = a[1][0][0] == "store"
-        first, src = byte_accesses(left, x, src, little, store)
-        second, dst = byte_accesses(right, y, dst, little, store)
+        first, x, src = byte_accesses(left, x, src, little, store)
+        second, y, dst = byte_accesses(right, y, dst, little, store)
         check(first == second, "different byte footprint or alignment")
         memory = dict(bytes=first, endian="little" if little else "big",
                       base=a[1], head=b[1],

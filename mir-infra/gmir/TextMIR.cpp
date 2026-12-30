@@ -11,6 +11,7 @@
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/ADT/StringSwitch.h"
+#include "llvm/Support/Alignment.h"
 #include "llvm/Support/Regex.h"
 #include <map>
 #include <set>
@@ -384,7 +385,243 @@ static O lowerInstructions(ArrayRef<StringRef> Lines, StringRef Arch,
   return O{{"lines", std::move(Code)}, {"expanded", std::move(Expanded)}};
 }
 
+// Only report a change confined to memory operands. This comparison does
+// not establish validity or equivalence of either access.
+static O memoryChanges(const O &Request) {
+  const A &Left = array(Request, "base");
+  const A &Right = array(Request, "head");
+  if (Left.size() != Right.size())
+    return {};
+  Regex Access("(^|[^A-Za-z_0-9])G_(([SZ]EXT)?LOAD|STORE) ");
+  A Changes;
+  for (size_t I = 0; I < Left.size(); ++I) {
+    if (Left[I] == Right[I])
+      continue;
+    auto Before = Left[I].getAsString();
+    auto After = Right[I].getAsString();
+    if (!Before || !After || !Before->contains(" :: "))
+      return {};
+    auto [Op, Old] = Before->split(" :: ");
+    auto [Other, New] = After->split(" :: ");
+    if (Op != Other || New.empty() || !Access.match(Op))
+      return {};
+    Changes.push_back(O{{"line", I + 1}, {"base", Old}, {"head", New}});
+  }
+  if (Changes.empty())
+    return {};
+  return O{{"status", "MEMORY_OPERAND_CHANGE"},
+           {"changes", std::move(Changes)}};
+}
+
+// Keep the original memory operand on the narrow access. The trace checks
+// ordering, address space, volatility and the complete operand afterwards.
+static O expandAccesses(ArrayRef<StringRef> Lines, StringRef Text) {
+  Regex Store(("^G_STORE " + VReg + R"(\(([is][1-9][0-9]{0,2})\), )" + VReg +
+               R"(\(p0\) :: (\(store \(([is][1-9][0-9]{0,2})\).*)$)")
+                  .str());
+  Regex Load(("^" + VReg + R"(:_\(([is][1-9][0-9]{0,2})\) = (G_[SZ]EXT)LOAD )" +
+              VReg +
+              R"(\((p[0-9]+)\) :: (\(load \(([is][1-9][0-9]{0,2})\).*)$)")
+                 .str());
+  std::string Prefix = "%loaded";
+  while (Text.contains(Prefix))
+    Prefix += "_";
+  A Result;
+  SmallVector<StringRef> M;
+  for (auto [I, Line] : enumerate(Lines)) {
+    bool IsLoad = Load.match(Line, &M);
+    if (!IsLoad && !Store.match(Line, &M)) {
+      Result.push_back(Line);
+      continue;
+    }
+    unsigned Bits, Narrow;
+    StringRef Type = M.back();
+    if (M[2].drop_front().getAsInteger(10, Bits) ||
+        Type.drop_front().getAsInteger(10, Narrow) || Narrow >= Bits) {
+      if (IsLoad)
+        return O{{"error", "expected extending scalar load"}};
+      Result.push_back(Line);
+      continue;
+    }
+    std::string Temp = Prefix + utostr(I);
+    if (IsLoad) {
+      Result.push_back((Temp + ":_(" + Type + ") = G_LOAD " + M[4] + "(" +
+                        M[5] + ") :: " + M[6])
+                           .str());
+      Result.push_back(
+          (M[1] + ":_(" + M[2] + ") = " + M[3] + " " + Temp + "(" + Type + ")")
+              .str());
+    } else {
+      Result.push_back(
+          (Temp + ":_(" + Type + ") = G_TRUNC " + M[1] + "(" + M[2] + ")")
+              .str());
+      Result.push_back(
+          ("G_STORE " + Temp + "(" + Type + "), " + M[3] + "(p0) :: " + M[4])
+              .str());
+    }
+  }
+  return O{{"lines", std::move(Result)}};
+}
+
+// A split and an unsplit access must describe the same contiguous bytes of
+// one live-in pointer. The caller compares both footprints before proving the
+// scalar rewrites, under the recorded assumption of defined pointer additions.
+static O projectBytes(const O &Request) {
+  bool Store = flag(Request, "store");
+  bool Little = flag(Request, "little");
+  auto Live = object(Request, "live");
+  std::string Original = str(Request, "body");
+  std::string Body;
+  SmallVector<StringRef> Roots;
+  if (Store) {
+    auto [Code, Outputs] = StringRef(Original).rsplit("ret ");
+    if (Outputs.empty())
+      return O{{"error", "missing store roots"}};
+    Outputs.trim().split(Roots, ", ");
+    Body = Code.str();
+  }
+  Regex Pointer(("^" + VReg + R"(:_\(p0\) = COPY (\$[A-Za-z_0-9]+)$)").str());
+  Regex Constant(
+      ("^" + VReg + R"(:_\([is]64\) = G_CONSTANT i64 ([0-9]{1,3})$)").str());
+  Regex Add(("^" + VReg + R"(:_\(p0\) = (nuw inbounds )?G_PTR_ADD )" + VReg +
+             R"((\(p0\))?, )" + VReg + R"((\([is]64\))?$)")
+                .str());
+  StringRef Kind = Store ? "store" : "load";
+  StringRef Direction = Store ? "into" : "from";
+  StringRef Type = R"(\(([is])([1-9][0-9]{0,2})\))";
+  Regex Access(
+      ((Store ? "^G_STORE " : "^") + VReg + (Store ? "" : ":_") + Type +
+       (Store ? ", " : " = G_LOAD ") + VReg + R"(\(p0\) :: \()" + Kind +
+       R"( \(([is][0-9]+)\)( )" + Direction +
+       R"( unknown-address \+ ([0-9]+))?, align (1|2|4|8|16|32|64)\)$)")
+          .str());
+  std::string Prefix = "%byte";
+  SmallVector<StringRef> Lines, M;
+  for (const V &Item : array(Request, "lines")) {
+    auto Line = Item.getAsString();
+    if (!Line)
+      return O{{"error", "expected MIR line"}};
+    Lines.push_back(*Line);
+    while (Line->contains(Prefix))
+      Prefix += "_";
+  }
+  DenseMap<StringRef, std::pair<StringRef, uint64_t>> Pointers;
+  DenseMap<StringRef, unsigned> Constants;
+  std::map<uint64_t, Align> Footprint;
+  std::map<uint64_t, std::string> Written;
+  StringRef Base;
+  std::string Code;
+  unsigned Serial = 0;
+  for (StringRef Line : Lines) {
+    if (Pointer.match(Line, &M)) {
+      Pointers[M[1]] = {M[2], 0};
+      continue;
+    }
+    if (Constant.match(Line, &M)) {
+      M[2].getAsInteger(10, Constants[M[1]]);
+      continue;
+    }
+    if (Add.match(Line, &M)) {
+      auto Ptr = Pointers.find(M[3]);
+      auto Delta = Constants.find(M[5]);
+      if (Ptr != Pointers.end() && Delta != Constants.end()) {
+        auto [Reg, Offset] = Ptr->second;
+        Pointers[M[1]] = {Reg, Offset + Delta->second};
+      }
+      continue;
+    }
+    if (!Line.contains(" :: "))
+      continue;
+    if (!Access.match(Line, &M) || M[5] != (M[2] + M[3]).str() ||
+        !Pointers.count(M[4]))
+      return O{{"error", ("expected aligned ordinary scalar " + Kind).str()}};
+    auto [Reg, Start] = Pointers.lookup(M[4]);
+    if (Base.empty())
+      Base = Reg;
+    if (Base != Reg)
+      return O{{"error", "expected contiguous byte range"}};
+    if (!M[7].empty() && M[7] != utostr(Start))
+      return O{{"error", "inconsistent memory offset"}};
+    unsigned Bits, Alignment;
+    if (M[3].getAsInteger(10, Bits) || Bits > 160 || Bits % 8 ||
+        M[8].getAsInteger(10, Alignment))
+      return O{{"error", "unsupported split access width"}};
+    unsigned Count = Bits / 8;
+    for (unsigned I = 0; I < Count; ++I)
+      if (!Footprint.emplace(Start + I, commonAlignment(Align(Alignment), I))
+               .second)
+        return O{{"error", "overlapping accesses"}};
+    ++Serial;
+    std::string Value = M[1].str();
+    if (Store) {
+      if (Serial > Roots.size() || Roots[Serial - 1] != Value)
+        return O{{"error", "store root mismatch"}};
+    } else if (!Live.erase("load" + utostr(Serial))) {
+      continue;
+    }
+    std::string Acc;
+    for (unsigned I = 0; I < Count; ++I) {
+      uint64_t Offset = Start + (Little ? I : Count - 1 - I);
+      std::string Name = Prefix + utostr(Offset);
+      if (Store) {
+        if (Count > 1)
+          Code += Name + ":_(i8) = G_EXTRACT " + Value + ", " + utostr(8 * I) +
+                  "\n";
+        Written[Offset] = Count == 1 ? Value : Name;
+        continue;
+      }
+      Live["byte" + utostr(Offset)] = A{Name, "i8"};
+      std::string Result = Value + ":_(" + M[5].str() + ") = ";
+      if (Count == 1) {
+        Code += Result + "COPY " + Name + "(i8)\n";
+        continue;
+      }
+      std::string Ty = "i" + utostr(Bits);
+      std::string Def = ":_(" + Ty + ") = ";
+      Code += Name + "ext" + Def + "G_ZEXT " + Name + "\n";
+      if (!I) {
+        Acc = Name + "ext";
+        continue;
+      }
+      Code += Name + "sh" + Def + "G_SHL " + Name + "ext, " + Ty + " " +
+              utostr(8 * I) + "\n";
+      Code += (I + 1 == Count ? Result : Name + "or" + Def) + "G_OR " + Acc +
+              ", " + Name + "sh\n";
+      Acc = Name + "or";
+    }
+  }
+  if (Footprint.empty() || Footprint.rbegin()->first + 1 != Footprint.size())
+    return O{{"error", "expected contiguous byte range"}};
+  A Bytes;
+  // Alignment at offset zero also constrains the later split accesses.
+  for (auto [Offset, Local] : Footprint) {
+    Align Implied = commonAlignment(Footprint.begin()->second, Offset);
+    Bytes.push_back(A{Offset, A{Base, std::max(Local, Implied).value()}});
+  }
+  if (Store) {
+    Strings Outputs;
+    for (const auto &Entry : Written)
+      Outputs.push_back(Entry.second);
+    for (StringRef Root : ArrayRef(Roots).drop_front(Serial))
+      Outputs.push_back(Root.str());
+    Body += Code + "ret " + join(Outputs, ", ") + "\n";
+  } else {
+    Body = Code + Original;
+  }
+  return O{{"bytes", std::move(Bytes)},
+           {"live", std::move(Live)},
+           {"body", std::move(Body)}};
+}
+
 O parseMIRText(StringRef Mode, StringRef Triple, StringRef Text) {
+  if (Mode == "bytes" || Mode == "memory-changes") {
+    auto Request = json::parse(Text);
+    if (!Request)
+      return O{{"error", toString(Request.takeError())}};
+    if (auto *Object = Request->getAsObject())
+      return Mode == "bytes" ? projectBytes(*Object) : memoryChanges(*Object);
+    return O{{"error", "invalid memory request"}};
+  }
   if (Mode == "constant") {
     auto [Format, Literal] = Text.split(' ');
     if (auto Bits = floatBits(Format, Literal))
@@ -400,6 +637,8 @@ O parseMIRText(StringRef Mode, StringRef Triple, StringRef Text) {
   SmallVector<StringRef> Lines;
   if (!Text.empty())
     Text.split(Lines, '\n');
+  if (Mode == "accesses")
+    return expandAccesses(Lines, Text);
   auto Arch = Triple.split('-').first;
   if (Text.contains("_VECTOR_ELT"))
     if (auto Error = checkIndices(Lines, Arch); !Error.empty())
