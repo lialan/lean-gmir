@@ -1776,9 +1776,14 @@ ret i16 0
         text = (EX/"readanylane.mir").read_text()
         self.path.write_text(text.replace("G_INTRINSIC_CONVERGENT", "G_INTRINSIC"))
         cert = self.work / "wrong.gmir"
-        result = self.cli("prove", self.path, "--certificate", cert, code=3)
-        self.assertEqual(result["status"], "UNSUPPORTED")
-        self.assertIn("G_INTRINSIC_CONVERGENT", result["reason"])
+        # LLVM rejects this MIR. `prove` writes an invalid input only to the diagnostics on stderr.
+        result = subprocess.run([BIN, "prove", self.path, "--certificate", cert], cwd=self.work,
+                                capture_output=True, timeout=COMMAND_LIMIT, text=True)
+        self.assertEqual((result.returncode, result.stdout), (2, ""), result.stderr)
+        record, = (line for line in result.stderr.splitlines() if line.startswith("mir-diagnostic: "))
+        record = json.loads(record.removeprefix("mir-diagnostic: "))
+        self.assertEqual(record["code"], "INVALID_INPUT")
+        self.assertIn("G_INTRINSIC used with a convergent intrinsic", record["reason"])
         self.assertFalse(cert.exists())
 
     def test_legalizer_limits(self):
