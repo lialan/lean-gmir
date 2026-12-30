@@ -269,6 +269,11 @@ Replay does not do these checks:
 Commands: `gmir verify FILE...`, `gmir prove`, `gmir check`, `gmir eval`,
 `gmir export-lean`.
 
+`gmir verify`, `gmir prove` and `gmir export-lean` try a second path if the rewrite path answers
+`UNSUPPORTED` or `UNKNOWN`: the driver compares two functions with the same inputs, facts and
+results. The table below has the limits of the rewrite path. The
+[reference](reference.md#the-two-paths-of-a-rewrite) describes the second path and its fields.
+
 A rewrite file has the old instructions, the line `=>` and the new
 instructions. It is not a MIR file from `llc`: it has no YAML header, no
 functions, no blocks and no physical registers. To check a real MIR file, use
@@ -287,7 +292,7 @@ functions, no blocks and no physical registers. To check a real MIR file, use
 | Pointer flags | `nuw`, `nusw` and `inbounds` on `G_PTR_ADD`. `inbounds` needs a pointer from `inputs`. |
 | Fast-math flags | `nnan` on `G_FNEG`, `G_FABS`, `G_FCOPYSIGN`, `G_FPEXT`, `G_FPTRUNC` and some minimum, maximum and clamp operations. `ninf` on `G_FNEG` and `G_FABS`. |
 | Vector floating point | `G_FNEG` and `G_FABS`. Other operations need one of the closed patterns in the [reference](reference.md). |
-| Division | If the divisor is not a constant, a division is usually `UNSUPPORTED` with a reason that starts with `unsupported divisor`. A constant divisor must not be zero. A constant divisor in a vector division must also not be -1 for a signed division. |
+| Division | If the divisor is not a constant, the rewrite path usually answers `UNSUPPORTED` with a reason that starts with `unsupported divisor`, and the second path can decide the file. A constant divisor must not be zero. A constant divisor in a vector division must also not be -1 for a signed division. |
 | Memory, calls, control flow | Not supported. For an instruction with a memory operand, the reason starts with `unsupported rewrite effect` and the opcode. |
 | Size | At most 16 inputs, 16 input lanes, 64 result lanes and 256 KiB of text. Usually at most 64 operations after the tool expands flags and vector lanes. |
 | Dead instructions | Not permitted. The result of each instruction must be used. |
@@ -304,6 +309,7 @@ not for a specific target.
 | Command | Old side | New side |
 | --- | --- | --- |
 | `gmir diff OLD.mir NEW.mir` | The first file | The second file |
+| `gmir diff OLD.mir NEW.mir --interface FILE` | The first file, with [virtual inputs and results](reference.md#functions-with-a-virtual-interface) | The second file |
 | `gmir pass TEST --pass NAME` | MIR before the pass | MIR after the pass. The pass runs in the LLVM that is built with lean-gmir, not in your LLVM. |
 | `gmir verify --mir-checks TEST.mir` | The input functions of the test | The MIR in the `CHECK` lines. The pass does not run. |
 | `gmir review TEST... --base-llc A --head-llc B` | Output of compiler A | Output of compiler B |

@@ -141,9 +141,35 @@ legalizer patterns](#check-a-legalizer-rewrite).
 The tool assumes the `pre` facts. It does not check that they can all be true
 together. See [the assumptions](supported.md#assumptions-behind-a-proved-result).
 
+### The two paths of a rewrite
+
+`gmir verify`, `gmir prove` and `gmir export-lean` have two paths for a rewrite file:
+
+1. The rewrite path decides first. If it gives `PROVED` or `REFUTED`, that is the result.
+2. For `UNSUPPORTED` or `UNKNOWN`, and for a valid operation without semantics in the rewrite
+   path, the driver writes the rewrite as two functions with the same inputs, facts and
+   results. The path of [`gmir diff --interface`](#functions-with-a-virtual-interface) then
+   tries them.
+
+With `--equiv`, the second path tries only a direction without a verdict, and only if no direction is `REFUTED`.
+
+| Field | Meaning |
+| --- | --- |
+| `path` | `"function"` if the second path gave the answer. The rewrite path adds no field. |
+| `functionReason` | The reason of the second path, if both paths have no verdict and the rewrite path rejects the file. |
+
+The second path supports, for example, `G_FADD` with typed values, a divisor from `inputs` and
+`G_FREEZE` with arithmetic. It does not try a file with a `target` line, a scalable type,
+`G_VSCALE`, `G_FCONSTANT` or a closed form (`policy`, `interleave`, `banks`), or a JSON statement. `gmir check` and
+`gmir eval` use only the rewrite path. Thus `gmir check` can answer `UNSUPPORTED` for a file that
+`gmir verify` decides.
+
 ### Guarded division and remainder
 
-A division in a rewrite must not have undefined behavior. The divisor must be a
+These rules apply to the rewrite path. The [second path](#the-two-paths-of-a-rewrite) also decides
+a division that can have undefined behavior.
+
+On the rewrite path, a division must not have undefined behavior. The divisor must be a
 literal that is not zero, and for a signed operation also not -1, or a `pre` fact must make the
 division safe. A signed literal divisor of -1 also needs a literal
 dividend that is not the signed minimum. For other divisions the result is `UNSUPPORTED` with a
@@ -559,8 +585,9 @@ not verify instruction selection or hardware.
   `G_FPTOSI_SAT` and `G_FPTOUI_SAT` clamp to the result range and map
   NaNs to zero. `G_FPEXT` and `G_FPTRUNC` widen and narrow between the
   three formats, quiet NaNs and round to nearest with ties to even.
-- There is no general `G_FADD`, `G_FSUB`, `G_FMUL` or `G_FDIV` in a rewrite file. These
-  operations occur only in closed patterns. `gmir diff` has a larger set.
+- The rewrite path has no general `G_FADD`, `G_FSUB`, `G_FMUL` or `G_FDIV`. There, these
+  operations occur only in closed patterns. The [second path](#the-two-paths-of-a-rewrite) has the
+  larger set of `gmir diff`.
 - For `G_ICMP intpred(ult), %x, %y`, choose the predicate from
   `eq ne slt sgt ult ugt sle sge ule uge`.
   The result, select conditions and carry bits use i1. Three-way comparisons
@@ -645,6 +672,28 @@ the old one.
 `--total` adds a requirement for deterministic scalar programs: the source must return for each defined
 input, and the target must refine it there. A different program gives `UNSUPPORTED` with
 the reason `totality requires a deterministic scalar program`.
+
+#### Functions with a virtual interface
+
+`gmir diff OLD.mir NEW.mir --interface FILE` compares functions that have no calling convention.
+The file has the header lines of a rewrite and one line for the types of the results:
+
+```text
+inputs %x:_(i8), %y:_(i8)
+pre required(%y, 0xfe)
+ret i8
+```
+
+Each function is one block. It starts with one `G_IMPLICIT_DEF` for each input, in the order of
+the `inputs` line, and ends with one `FAKE_USE` that lists the results in the order of the `ret`
+line. The position of a `G_IMPLICIT_DEF` selects its input, and a register cannot have the name of
+a different input.
+
+An input can be any value of its type, poison included, unless a `pre` line limits it. A `pre` line
+has the meaning that it has in a rewrite. If the lines contradict each other, each claim is true
+and the status is `PROVED`, as for a rewrite. One file applies to all functions of the pair.
+Memory, physical registers, effects and operations without a bit-exact meaning are outside the
+interface.
 
 #### Regions of a changed function
 

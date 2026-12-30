@@ -3964,4 +3964,31 @@ V bindGMIR(const Pair &P, const O &Analysis, O &Location, StringRef Profile,
         "part with an undefined byte is undefined";
   return Binding;
 }
+
+bool selectsSource(const O &Binding) {
+  return Binding.getString("frexp") == "source-specialization" ||
+         Binding.get("sourceNumberChoices") || Binding.get("freeOrder") ||
+         Binding.get("openRanges");
+}
+
+bool fixesDirection(const O &Binding) {
+  auto Choices = Binding.getString("fixChoices");
+  return Binding.getString("fixExtensions") == "paired" ||
+         Choices == "paired" || Choices == "freeze";
+}
+
+void reverseEffects(O &Binding) {
+  auto &Effects = *Binding.getArray("effects");
+  std::swap(Effects[0], Effects[1]);
+  if (auto *Cuts = Binding.getArray("cuts"))
+    std::swap((*Cuts)[0], (*Cuts)[1]);
+  if (const auto *Dag = Binding.getObject("dag")) {
+    A Roots;
+    for (const auto &Pair : array(*Dag, "outputs"))
+      Roots.push_back(A{arr(Pair)[1], arr(Pair)[0]});
+    auto Swapped =
+        Canonical{array(*Dag, "nodes")}.dag(array(*Dag, "inputs"), Roots);
+    Binding["dag"] = std::move(Swapped);
+  }
+}
 } // namespace mir

@@ -175,6 +175,14 @@ static std::string misplacedInput(StringRef MIR, const A &Names) {
   return {};
 }
 
+// A result of type sN has raw bits. The rewrite reader accepts it where the
+// other side has a typed result of the same width.
+static bool isResultType(StringRef Type, StringRef Declared) {
+  return Type == Declared ||
+         ((Type.starts_with("s") || Declared.starts_with("s")) &&
+          Type.drop_front() == Declared.drop_front());
+}
+
 // Give the input definitions and the result list their interface meaning.
 // Each instruction keeps its number, so the structural analysis still
 // applies. Everything that could carry a target convention is refused.
@@ -226,7 +234,7 @@ static std::string bindSide(V &Side, const O &Interface) {
       bool Match = Op == "FAKE_USE" && Ops.size() == Results.size();
       for (unsigned K = 0; Match && K < Ops.size(); ++K) {
         auto Reg = obj(Ops[K]).getInteger("vreg");
-        Match = Reg && Types.at(*Reg) == *Results[K].getAsString();
+        Match = Reg && isResultType(Types.at(*Reg), *Results[K].getAsString());
       }
       if (!Match)
         return "expected a final FAKE_USE with the declared results";
@@ -330,5 +338,108 @@ def results : List (Nat × Nat) := [)";
     << "beforeP.RefinesOn afterP rewrite.guard.Entry := "
     << (Refute ? "fun h => verified (meaning.mp h)" : "meaning.mpr verified")
     << "\n";
+}
+
+// The lanes of a type in the form that a rewrite reports.
+static IntegerShape interfaceShape(StringRef Type) {
+  if (Type == "p0")
+    return {1, 64};
+  if (Type.ends_with(" x p0>")) {
+    unsigned Count = 0;
+    require(!Type.drop_front().split(' ').first.getAsInteger(10, Count),
+            "pointer lanes");
+    return {Count, 64};
+  }
+  return integerShape(Type);
+}
+
+// Use the path of "gmir diff --interface" for a rewrite. The structural
+// analysis aligns two functions for a report. No interface claim depends on
+// it, because each claim states the complete instruction lists. An empty
+// analysis therefore gives the same claim on a machine without that tool.
+O bindRewriteFunctions(const Options &Opt, StringRef Text, bool Reverse) {
+  auto Form = rewriteFunctions(Text);
+  if (!Form.Declined.empty())
+    return O{{"declined", Form.Declined}};
+  Options Job = Opt;
+  Job.command = "diff";
+  Job.replay = false;
+  Job.tmp = Opt.tmp / "functions";
+  Job.out = Job.tmp / "pair";
+  require(std::filesystem::create_directories(Job.out), "function workspace");
+  Job.source = Job.tmp / "old.mir";
+  Job.other = Job.tmp / "new.mir";
+  Job.Interface = Job.tmp / "interface.txt";
+  save(Job.source, Form.Sides[0]);
+  save(Job.other, Form.Sides[1]);
+  save(Job.Interface, Form.Interface);
+  auto Interface = parseInterface(Job, Form.Interface);
+  if (auto Reason = Interface.getString("reason"))
+    return O{{"reason", Reason->str()}};
+  require(field(Interface, "guard") == Form.Guard,
+          "the interface and the rewrite have different facts");
+  O Failure;
+  auto Request = request(Job);
+  auto Captured = capture(Job, obj(Request), Failure);
+  require(Failure.empty() && Captured.pairs.size() == 1,
+          "expected one function pair");
+  auto &P = Captured.pairs.front();
+  auto Reason = bindInterface(P, Interface);
+  if (!Reason.empty())
+    return O{{"reason", Reason}};
+  const O Analysis{{"context", A{}},
+                   {"gaps", A{}},
+                   {"joints", A{}},
+                   {"ports", A{}},
+                   {"regions", A{}}};
+  O Location;
+  auto Bind = [&](const V &Old, const V &New) {
+    return bindGMIR({P.identity, Old, New}, Analysis, Location, "auto",
+                    /*ComposeRegions=*/false);
+  };
+  auto Binding = Bind(P.old, P.now);
+  if (Reverse) {
+    if (obj(Binding).getArray("effects") && !fixesDirection(obj(Binding)) &&
+        !selectsSource(obj(Binding)))
+      reverseEffects(*Binding.getAsObject());
+    else
+      Binding = Bind(P.now, P.old);
+  }
+  O Result{{"inputs", field(Interface, "names")},
+           {"guard", field(Interface, "guard")}};
+  A Inputs, Outputs, Widths, Results, PointerInputs, PointerOutputs;
+  bool Vector = false;
+  auto Lanes = [&](const V &Item, A &List, A &Pointers, const V &Name) {
+    auto Type = *Item.getAsString();
+    auto Shape = interfaceShape(Type);
+    Vector |= Shape.Count > 1;
+    if (Type.contains("p0"))
+      Pointers.push_back(Name);
+    for (unsigned K = 0; K < Shape.Count; ++K)
+      List.push_back(Shape.Width);
+    return Shape;
+  };
+  for (auto [Name, Type] :
+       llvm::zip_equal(array(Interface, "names"), array(Interface, "inputs"))) {
+    auto Shape = Lanes(Type, Widths, PointerInputs, Name);
+    Inputs.push_back(A{Name, Shape.Count, Shape.Width});
+  }
+  for (const auto &Type : array(Interface, "results")) {
+    auto Shape = Lanes(Type, Results, PointerOutputs, Outputs.size());
+    Outputs.push_back(A{Shape.Count, Shape.Width});
+  }
+  bool Pointer = !PointerInputs.empty() || !PointerOutputs.empty();
+  if (Vector || Pointer) {
+    O Layout{{"inputs", std::move(Inputs)}, {"outputs", std::move(Outputs)}};
+    if (Pointer) {
+      Layout["pointer_inputs"] = std::move(PointerInputs);
+      Layout["pointer_outputs"] = std::move(PointerOutputs);
+    }
+    Result["layout"] = std::move(Layout);
+  }
+  Result["widths"] = std::move(Widths);
+  Result["results"] = std::move(Results);
+  Result["binding"] = std::move(Binding);
+  return Result;
 }
 } // namespace mir

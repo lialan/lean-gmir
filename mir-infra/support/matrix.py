@@ -358,7 +358,7 @@ def markdown(doc):
     lines = ["# Support for each generic opcode", "",
              "This table is generated. Do not edit it. `mir-infra/support/matrix.py` makes it from the answers of the public `gmir` executable,",
              "and CI makes it again for each push to main. [opcode-matrix.json](opcode-matrix.json) has each result.", "",
-             "- **Rewrite path**: `gmir verify FILE`, for a standalone rewrite.",
+             "- **Rewrite path**: `gmir verify FILE`, for a standalone rewrite. A result of its second path, which compares two functions, counts also.",
              "- **Function path**: `gmir diff BEFORE AFTER --forward`, for a pair of complete MIR functions.", "",
              "Each opcode has probes at a few fixed types. A state is a statement about these probes and not about each type, flag or context.",
              "The function probes use the `amdgcn-amd-amdhsa` target with `gfx1250`. The types use the names of LLVM: `i32` is the integer LLT",

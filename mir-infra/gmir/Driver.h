@@ -36,6 +36,18 @@ std::string hexBits(const APInt &Bits);
 O inspectRewrite(const Options &Opt, const O &Binding, StringRef Inputs);
 O bindRewrite(const Options &Opt, StringRef Text, bool Reverse = false);
 O parseInterface(const Options &Opt, StringRef Text);
+// Select a library theorem or a word rule for the proof of a decoded rule.
+O selectRewriteProof(const Options &Opt, O Binding);
+// A plain rewrite as two functions with a virtual interface.
+struct RewriteFunctions {
+  // A feature that this form cannot state, or empty.
+  std::string Declined;
+  std::string Sides[2], Interface;
+  V Guard = nullptr;
+};
+RewriteFunctions rewriteFunctions(StringRef Text);
+// Bind one direction of a rewrite on the function path.
+O bindRewriteFunctions(const Options &Opt, StringRef Text, bool Reverse);
 // The status and the reason of a rejected rewrite, or an empty object.
 O checkRewrite(const Options &Opt, const std::filesystem::path &Source,
                O *Checked = nullptr);

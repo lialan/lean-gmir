@@ -115,6 +115,36 @@ O checkRewrite(const Options &Opt, const fs::path &Source, O *Checked) {
   return {};
 }
 
+// Bind one direction of a rewrite on the function path in a separate process,
+// for the same reason. The result has a binding, a reason of the function path,
+// or "declined": the two functions cannot state the file.
+static O bindFunctionPath(const Options &Opt, StringRef Text, bool Reverse) {
+  auto Source = Opt.tmp / "functions.mir";
+  auto Output = Opt.tmp / "functions.json";
+  auto Log = Opt.tmp / "functions.log";
+  for (const auto &Path : {Source, Log})
+    fs::remove(Path);
+  save(Source, Text);
+  std::string Error;
+  int Code = runCommand({(Opt.bin / "gmir-native").string(), "check-functions",
+                         Source.string(), Reverse ? "reverse" : "forward"},
+                        Output, {}, 180, Log, Error);
+  if (Code == 2 || Code == 3) {
+    // The rewrite reader or LLVM rejected the pair.
+    auto Messages = readFile(Log.native());
+    auto Detail = StringRef(Messages).rsplit("mir-diagnostic: ").second;
+    std::string Reason = "no valid pair of functions";
+    if (!Detail.empty())
+      Reason += ": " + str(obj(parse(Detail, true)), "reason");
+    else
+      Reason += ": " + StringRef(Messages).rtrim().rsplit('\n').second.str();
+    return O{{"declined", Reason}};
+  }
+  if (Code)
+    return O{{"reason", "the function path failed"}};
+  return obj(parse(readFile(Output.native()), true, 264));
+}
+
 namespace {
 // The paths below are created by this process only. Never execute a source
 // file from the evidence directory, even following a successful comparison.
@@ -774,18 +804,291 @@ struct Session {
     return Row;
   }
 
+  static bool usesFunctionPath(const V &Evidence) {
+    const auto *Row = Evidence.getAsObject();
+    return Row && Row->getString("path") == "function";
+  }
+  static bool isVerdict(const O &Row) {
+    auto Status = Row.getString("status");
+    return Status == "PROVED" || Status == "REFUTED";
+  }
+
+  // The rewrite path and the function path use different witness forms. A
+  // report has one form: the value of each input lane, and the pair of values
+  // of each result lane.
+  static void reportWitness(O &Row, const O &Form, const A &Witness,
+                            StringRef Response) {
+    const auto &Binding = object(Form, "binding");
+    A Values, Observations;
+    const char *Ends[] = {"returns", "returns"};
+    if (Binding.getArray("effects")) {
+      const auto *Inputs = &arr(Witness[0]);
+      // A frozen value has its choices next to the inputs.
+      if (!isFPChoiceProgram(Binding)) {
+        Row["choices"] = A(arr((*Inputs)[1]));
+        Inputs = &arr((*Inputs)[0]);
+      }
+      for (const auto &Input : *Inputs)
+        Values.push_back(arr(arr(Input)[1])[1]);
+      const auto &Old = arr(arr(Witness[1])[0]), &New = arr(arr(Witness[1])[1]);
+      auto Returns = [](const A &End) { return End[0] == "returns"; };
+      require(Returns(Old) && Returns(New),
+              "expected two results of a choice program");
+      for (auto [Left, Right] : llvm::zip_equal(arr(Old[2]), arr(New[2])))
+        Observations.push_back(A{Left, Right});
+    } else {
+      Values = A(arr(Witness[0]));
+      Observations = A(arr(Witness[1]));
+      unsigned Slot;
+      require(!StringRef(Response)
+                      .split("OUTPUT ")
+                      .second.split('\n')
+                      .first.getAsInteger(10, Slot) &&
+                  Slot < Observations.size(),
+              "missing refuted output");
+      // The last pair of a rule with a division states which side returns.
+      if (Binding.getObject("reverseDag")) {
+        for (unsigned Side : {0u, 1u})
+          if (arr(Observations.back())[Side] == V(nullptr))
+            Ends[Side] = "undefined";
+        Observations.pop_back();
+        Row["ends"] = O{{"old", Ends[0]}, {"new", Ends[1]}};
+      }
+      if (StringRef(Ends[0]) == Ends[1])
+        Row["output"] = Slot;
+    }
+    Row["witness"] = A{std::move(Values), std::move(Observations)};
+  }
+
+  // Name the inputs and format the bits in the form of `gmir eval`.
+  static O functionCounterexample(const O &Row, const O &Form) {
+    const auto &Witness = array(Row, "witness");
+    A Outputs;
+    for (const auto &Width : array(Form, "results"))
+      Outputs.push_back(A{A{"in", 0, Width}, A{"in", 0, Width}});
+    O Shown{{"inputs", field(Form, "inputs")},
+            {"dag", O{{"inputs", field(Form, "widths")},
+                      {"guard", field(Form, "guard")},
+                      {"outputs", std::move(Outputs)}}}};
+    if (const auto *Layout = Form.get("layout"))
+      Shown["layout"] = *Layout;
+    const auto *Slot = Row.get("output");
+    auto Result = counterexample(Shown, Witness, Slot ? integer(*Slot) : 0);
+    if (!Slot)
+      Result.erase("output");
+    // A side that does not return has no results.
+    if (const auto *Ends = Row.getObject("ends"))
+      if (Ends->getString("old") != "returns" ||
+          Ends->getString("new") != "returns")
+        Result.getObject("observed")->erase("outputs");
+    return Result;
+  }
+
+  // Decide one direction with two functions that have the inputs, the facts
+  // and the results of the rewrite. The row has the form of rewriteDirection
+  // and one more field, "path".
+  O functionDirection(StringRef Text, bool Reverse, const V &Saved,
+                      V &Certificate, bool Explain) {
+    bool Replay = Saved != V(nullptr);
+    auto Form = bindFunctionPath(opt, Text, Reverse);
+    require(!Replay || Form.getObject("binding"),
+            "rewrite certificate without a function binding");
+    O Row{{"scope", "Rewrite"},
+          {"path", "function"},
+          {"direction", Reverse ? "old_refines_new" : "new_refines_old"},
+          {"status", "UNKNOWN"},
+          {"failures", A{}}};
+    if (Form.get("guard"))
+      Row["assumptions"] =
+          O{{"inputs", field(Form, "inputs")},
+            {"guard", field(Form, "guard")},
+            {"scope", "Input facts are assumed. LLVM analysis is unchecked."}};
+    if (const auto *Layout = Form.get("layout"))
+      Row["layout"] = *Layout;
+    for (StringRef Key : {"declined", "reason"})
+      if (auto Reason = Form.getString(Key)) {
+        if (Key == "declined")
+          Row[Key] = true;
+        Row["reason"] = Reason->str();
+        return Row;
+      }
+    auto &Binding = *Form.getObject("binding");
+    auto Kind = str(Binding, "kind");
+    if (Kind != "Rule" && Kind != "Choice") {
+      require(!Replay, "rewrite certificate without a function claim");
+      Row["reason"] = field(Binding, "reason");
+      return Row;
+    }
+    Row["reason"] = Binding.get("freeOrder")
+                        ? undischarged(Binding)
+                        : "neither proof nor counterexample checked";
+    if (opt.replay && !Replay)
+      return Row;
+    // The selection of a library theorem is a search. Replay restores it, and
+    // the kernel checks the complete rule with it.
+    if (Kind == "Rule") {
+      if (!Replay) {
+        Binding = selectRewriteProof(opt, std::move(Binding));
+      } else {
+        const auto &Selection =
+            object(object(obj(Saved), "binding"), "binding");
+        if (auto Index = Selection.getInteger("registry")) {
+          require(*Index >= 0 && *Index < 1000000, "invalid registry index");
+          Binding["registry"] = *Index;
+        } else if (auto Word = Selection.getString("wordSym")) {
+          Binding["wordSym"] = Word->str();
+        }
+      }
+    }
+    if (identity == V(nullptr))
+      identity = model(opt);
+    if (Replay)
+      require(field(obj(Saved), "binding") == V(O(Form)) &&
+                  str(obj(Saved), "rewriteHash") == sha(Text) &&
+                  field(obj(Saved), "model") == identity,
+              "rewrite binding, source or model mismatch");
+    bool Effects = Binding.getArray("effects");
+    bool FP = isFPChoiceProgram(Binding);
+    A Failures;
+    for (bool Negative : {false, true}) {
+      const O *Result = Replay ? &object(obj(Saved), "result") : nullptr;
+      if (Replay && Negative != (str(*Result, "status") == "REFUTED"))
+        continue;
+      if (Negative && (selectsSource(Binding) || opaquePrograms(Binding)))
+        continue;
+      // These claims contain the assignment. The first claim searches for it.
+      bool Concrete = Negative && (FP || !Effects);
+      A Inputs, Choices;
+      auto Source = [&](bool Assigned) {
+        const A *Values = Assigned ? &Inputs : nullptr;
+        return Effects ? effectSource(Binding, Negative, Values,
+                                      Assigned && FP ? &Choices : nullptr)
+                       : leanSource(Binding, Negative, Values);
+      };
+      if (Replay && Concrete) {
+        const auto &Witness = array(*Result, "witness");
+        require(Witness.size() == 2, "invalid witness");
+        Inputs = A(arr(Witness[0]));
+        if (FP) {
+          const auto &Widths = array(Form, "widths");
+          require(Inputs.size() == Widths.size(), "witness arity");
+          for (unsigned I = 0; I < Inputs.size(); ++I)
+            Inputs[I] = A{Widths[I], A{(1u << 20) + I, V(Inputs[I])}};
+          Choices = A(array(*Result, "choices"));
+        }
+      }
+      auto Claim = Source(Replay && Concrete);
+      if (Claim.empty())
+        continue;
+      require(!Replay || str(obj(Saved), "claim") == Claim,
+              "rewrite claim mismatch");
+      std::string Response;
+      auto Check = kernel(Claim, Response, false, opt.LeanSeconds);
+      if (Check != KernelResult::Checked) {
+        require(Check == KernelResult::Timeout || !Response.empty(),
+                "Lean bridge failed without diagnostics");
+        Failures.push_back(O{{"refutation", Negative},
+                             {"timeout", Check == KernelResult::Timeout},
+                             {"response", Response}});
+        continue;
+      }
+      auto Read = [&](StringRef Key) {
+        auto Value = json::parse(
+            StringRef(Response).split(Key).second.split('\n').first);
+        require(bool(Value) && Value->getAsArray(), "invalid rewrite witness");
+        return A(*Value->getAsArray());
+      };
+      A Witness;
+      if (Negative) {
+        Witness = Read("WITNESS ");
+        require(Witness.size() == 2, "invalid rewrite witness");
+      }
+      if (Concrete && !Replay) {
+        Inputs = A(arr(Witness[0]));
+        if (FP)
+          Choices = Read("CHOICES ");
+        Claim = Source(true);
+        require(kernel(Claim, Response, false, opt.LeanSeconds) ==
+                        KernelResult::Checked &&
+                    StringRef(Response).contains("WITNESS " +
+                                                 bytes(A(Witness)) + "\n"),
+                "concrete witness check failed");
+      }
+      audit();
+      require(identity == model(opt), "model changed during rewrite");
+      Row.erase("reason");
+      Row.erase("failures");
+      Row["status"] = Negative ? "REFUTED" : "PROVED";
+      if (Negative) {
+        if (FP)
+          Row["choices"] = std::move(Choices);
+        reportWitness(Row, Form, Witness, Response);
+      }
+      V Evidence = O{{"format", "NativeRewrite/v1"},
+                     {"path", "function"},
+                     {"rewrite", Text.str()},
+                     {"rewriteHash", sha(Text)},
+                     {"binding", O(Form)},
+                     {"claim", Claim},
+                     {"model", identity},
+                     {"result", O(Row)}};
+      if (Replay) {
+        require(Saved == Evidence, "rewrite certificate mismatch");
+        Row["replay"] = "ACCEPTED";
+      }
+      if (Negative)
+        Row["counterexample"] = functionCounterexample(Row, Form);
+      Certificate = std::move(Evidence);
+      if (Explain) {
+        Failures.push_back(
+            O{{"stage", "kernel"}, {"outcome", field(Row, "status")}});
+        Row["explain"] = std::move(Failures);
+      }
+      return Row;
+    }
+    require(!Replay, "rewrite claim rejected");
+    Row["reason"] = searchReason(Failures, str(Row, "reason"));
+    if (Explain)
+      Row["explain"] = A(Failures);
+    Row["failures"] = std::move(Failures);
+    return Row;
+  }
+
+  // Which paths can decide a rewrite. Replay uses the path that the evidence
+  // names, and makes no new search.
+  enum class Paths { Rewrite, Function, Fallback };
+
   O rewriteGoal(StringRef Text, bool Equiv, const V &Saved, V &Certificate,
-                bool Explain, bool BatchReplay = false) {
-    if (!Equiv)
-      return rewriteDirection(Text, false, Saved, Certificate, Explain);
+                bool Explain, bool BatchReplay = false,
+                Paths Use = Paths::Rewrite) {
+    auto Decide = [&](bool Reverse, const V &Proof, V &Result) {
+      return Use == Paths::Function || usesFunctionPath(Proof)
+                 ? functionDirection(Text, Reverse, Proof, Result, Explain)
+                 : rewriteDirection(Text, Reverse, Proof, Result, Explain);
+    };
+    // Keep the answer of the rewrite path unless the other path has a verdict.
+    auto Retry = [&](bool Reverse, O &Row, V &Result) {
+      if (Use != Paths::Fallback || str(Row, "status") != "UNKNOWN")
+        return;
+      V Found(nullptr);
+      auto Other = functionDirection(Text, Reverse, nullptr, Found, Explain);
+      if (!isVerdict(Other))
+        return;
+      Row = std::move(Other);
+      Result = std::move(Found);
+    };
+    if (!Equiv) {
+      auto Row = Decide(false, Saved, Certificate);
+      Retry(false, Row, Certificate);
+      return Row;
+    }
     bool Policy = isPolicyRewrite(Text);
     const bool Replay = Saved != V(nullptr);
     O Pair{{"format", "NativeEquivalence/v1"}, {"rewrite", Text.str()}};
     O Row{{"scope", Policy ? "Policy" : "Rewrite"}, {"goal", "equivalence"}};
-    bool Checked = false, Refuted = false, Unknown = false;
+    const V Empty(nullptr);
     for (bool Reverse : {false, true}) {
       StringRef Name = Reverse ? "reverse" : "forward";
-      const V Empty(nullptr);
       const auto &Proof = Replay ? field(obj(Saved), Name) : Empty;
       if (Policy && Reverse) {
         Row[Name] = O{{"status", "UNSUPPORTED"},
@@ -798,15 +1101,23 @@ struct Session {
       // A missing direction makes no claim. Never repeat search on replay.
       O Side = Replay && Proof == Empty && !BatchReplay
                    ? O{{"status", "UNKNOWN"}, {"reason", "no checked evidence"}}
-                   : rewriteDirection(Text, Reverse, Proof, Result, Explain);
+                   : Decide(Reverse, Proof, Result);
       if (Side.getString("scope") == "ValueSlice")
         Row["scope"] = "ValueSlice";
-      Checked |= Result != Empty;
-      Refuted |= Side.getString("status") == "REFUTED";
-      Unknown |= Side.getString("status") == "UNKNOWN";
       Row[Name] = std::move(Side);
       Pair[Name] = std::move(Result);
     }
+    auto HasStatus = [&](StringRef Status) {
+      return object(Row, "forward").getString("status") == Status ||
+             object(Row, "reverse").getString("status") == Status;
+    };
+    if (!Policy && !HasStatus("REFUTED"))
+      for (StringRef Name : {"forward", "reverse"})
+        Retry(Name == "reverse", *Row.getObject(Name), Pair[Name]);
+    bool Checked = Pair["forward"] != Empty || Pair["reverse"] != Empty;
+    bool Refuted = HasStatus("REFUTED");
+    bool Unknown = !(isVerdict(object(Row, "forward")) &&
+                     isVerdict(object(Row, "reverse")));
     const char *Status = Policy    ? "UNSUPPORTED"
                          : Refuted ? "REFUTED"
                          : Unknown ? "UNKNOWN"
@@ -823,12 +1134,49 @@ struct Session {
     return Row;
   }
 
-  O proveRewrite(StringRef Text, bool Equiv, bool Explain,
-                 const fs::path &Path) {
+  // The rewrite path has no semantics for this file. It calls some operations
+  // without a scalar meaning an invalid input, although LLVM accepts them.
+  static bool lacksSemantics(const O &Error) {
+    auto Status = Error.getString("status");
+    auto Reason = Error.getString("reason").value_or("");
+    return Status == "UNSUPPORTED" ||
+           (Status == "INVALID_INPUT" &&
+            (Reason.starts_with("no scalar semantics: ") ||
+             Reason.starts_with("unsupported vector reduction: ") ||
+             Reason.starts_with("unsupported standalone operation ")));
+  }
+
+  // Add the reason of the function path to a rejection of the rewrite path. A
+  // file that the functions cannot state has no second reason.
+  static O rejectRewrite(O Error, const O &Row, bool Explain = false) {
+    const auto *Side = &Row;
+    if (const auto *Forward = Row.getObject("forward"))
+      Side = Forward;
+    auto Reason = Side->getString("reason");
+    if (Reason && Side->getBoolean("declined") != true &&
+        Error.getString("reason") != Reason)
+      Error["functionReason"] = Reason->str();
+    if (const auto *Trace = Side->get("explain"); Trace && Explain)
+      Error["explain"] = *Trace;
+    return Error;
+  }
+
+  // The rewrite path decides first, and the function path is the fallback. If
+  // the rewrite path rejected the file, `Rejected` has its answer.
+  O proveRewrite(StringRef Text, bool Equiv, bool Explain, const fs::path &Path,
+                 const O &Rejected = {}, Paths Use = Paths::Fallback) {
+    if (!Rejected.empty())
+      Use = Paths::Function;
     V Certificate(nullptr);
-    auto Row = rewriteGoal(Text, Equiv, nullptr, Certificate, Explain);
+    auto Row = rewriteGoal(Text, Equiv, nullptr, Certificate, Explain,
+                           /*BatchReplay=*/false, Use);
     if (Certificate == V(nullptr))
-      return Row;
+      // A report has no trace of a rejected file, because no replay can check
+      // it.
+      return Rejected.empty()
+                 ? std::move(Row)
+                 : rejectRewrite(Rejected, Row,
+                                 Explain && opt.command == "prove");
     if (!Path.empty())
       save(Path, bytes(Certificate) + "\n");
     // Rebuild the binding and check the exact evidence that will be returned.
@@ -853,12 +1201,48 @@ struct Session {
   O verifyRewrite(StringRef Text, StringRef Stem, bool Equiv, bool Explain) {
     auto Source = opt.out / (Stem + ".mir").str();
     save(Source, Text);
-    if (auto Error = checkRewrite(opt, Source); !Error.empty())
+    auto Error = checkRewrite(opt, Source);
+    if (!Error.empty() && !lacksSemantics(Error))
       return Error;
     auto Cert = (Stem + ".gmir").str();
-    auto Row = proveRewrite(Text, Equiv, Explain, opt.out / Cert);
+    if (std::getenv("GMIR_FUNCTION_FIRST"))
+      return comparePaths(Text, Equiv, opt.out / Cert, Error);
+    auto Row = proveRewrite(Text, Equiv, Explain, opt.out / Cert, Error);
     if (Row.get("certificate"))
       Row["certificate"] = Cert;
+    return Row;
+  }
+
+  // For a measurement only. Decide with each path alone, report both answers,
+  // and prefer the function path. A replay does not accept this report.
+  O comparePaths(StringRef Text, bool Equiv, const fs::path &Path,
+                 const O &Error) {
+    O Answers;
+    auto Record = [&](StringRef Name, const O &Row) {
+      O Answer;
+      for (StringRef Key : {"status", "reason", "functionReason", "declined"})
+        if (const auto *Value = Row.get(Key))
+          Answer[Key] = *Value;
+      if (Equiv)
+        for (StringRef Side : {"forward", "reverse"})
+          if (const auto *Row2 = Row.getObject(Side))
+            for (StringRef Key : {"status", "reason"})
+              if (const auto *Value = Row2->get(Key))
+                Answer[(Side + "." + Key).str()] = *Value;
+      Answers[Name] = std::move(Answer);
+    };
+    V Evidence(nullptr);
+    auto Function = rewriteGoal(Text, Equiv, nullptr, Evidence, false, false,
+                                Paths::Function);
+    Record("function", Function);
+    auto Row = Error.empty()
+                   ? proveRewrite(Text, Equiv, false, Path, {}, Paths::Rewrite)
+                   : O(Error);
+    Record("rewrite", Row);
+    if (isVerdict(Function))
+      Row = std::move(Function);
+    Row.erase("certificate");
+    Row["paths"] = std::move(Answers);
     return Row;
   }
 
@@ -976,22 +1360,51 @@ struct Session {
       Row["explain"] = std::move(Trace);
   }
 
+  // The reason of a binding is the same on each run. A search can also stop
+  // at a limit, and no replay repeats it.
+  static void restoreFunctionReason(O &Error, const O &Saved) {
+    auto Known = Error.getString("functionReason");
+    auto Reason = Saved.getString("functionReason");
+    if (!Known || !Reason ||
+        (Known != "neither proof nor counterexample checked" &&
+         !Known->starts_with("no proof for one order")) ||
+        (*Reason != "verifier-timeout" && !Reason->starts_with(NoSolver)))
+      return;
+    Error["functionReason"] = Reason->str();
+  }
+
   O replayRewrite(StringRef Text, StringRef Stem, bool Equiv, bool Explain,
                   const O &Saved) {
     auto Cert = (Stem + ".gmir").str();
     V Proof(nullptr);
+    bool Open = true;
     if (Saved.get("certificate")) {
       auto Path = opt.out / Cert;
       expected.insert(Path);
       Proof = parse(readFile(Path.native()), true, 264);
       require(Proof.getAsObject(), "missing rewrite proof");
-    } else if (auto Error = checkRewrite(opt, opt.out / (Stem + ".mir").str());
-               !Error.empty()) {
-      return Error;
+      Open =
+          Equiv && llvm::any_of(ArrayRef<StringRef>{"forward", "reverse"},
+                                [&](StringRef Side) {
+                                  return field(obj(Proof), Side) == V(nullptr);
+                                });
     }
+    // A direction without evidence keeps its reason. The path that gave it
+    // depends on the answer of the rewrite path for the file.
+    O Error;
+    if (Open)
+      Error = checkRewrite(opt, opt.out / (Stem + ".mir").str());
+    if (!Error.empty() && !lacksSemantics(Error))
+      return Error;
     V Rebuilt(nullptr);
     auto Row =
-        rewriteGoal(Text, Equiv, Proof, Rebuilt, false, /*BatchReplay=*/true);
+        rewriteGoal(Text, Equiv, Proof, Rebuilt, false, /*BatchReplay=*/true,
+                    Error.empty() ? Paths::Rewrite : Paths::Function);
+    if (!Error.empty() && !Proof.getAsObject()) {
+      Error = rejectRewrite(std::move(Error), Row);
+      restoreFunctionReason(Error, Saved);
+      return Error;
+    }
     if (Equiv) {
       for (StringRef Side : {"forward", "reverse"})
         restoreDiagnostics(*Row.getObject(Side), object(Saved, Side), Explain);
@@ -1180,14 +1593,30 @@ struct Session {
       }
       if (opt.command == "export-lean") {
         V Evidence(nullptr);
-        Row = rewriteGoal(Text, false, nullptr, Evidence, false);
+        auto Error = checkRewrite(opt, opt.source);
+        bool Rejected = lacksSemantics(Error);
+        Row = rewriteGoal(Text, false, nullptr, Evidence, false, false,
+                          Rejected ? Paths::Function : Paths::Fallback);
+        // The rewrite path reports its own rejection.
+        if (Rejected && Evidence == V(nullptr))
+          bindRewrite(opt, Text);
         if (Evidence != V(nullptr)) {
           outs() << str(obj(Evidence), "claim");
           return 0;
         }
         opt.strict = true;
       } else {
-        Row = proveRewrite(Text, Equiv, Explain, Certificate.str());
+        auto Error = checkRewrite(opt, opt.source);
+        if (!lacksSemantics(Error))
+          Error = {};
+        Row = proveRewrite(Text, Equiv, Explain, Certificate.str(), Error);
+        // The rewrite path reports an invalid input on stderr.
+        if (str(Row, "status") == "INVALID_INPUT")
+          bindRewrite(opt, Text);
+        if (str(Row, "status") == "UNSUPPORTED") {
+          outs() << V(std::move(Row)) << '\n';
+          return 3;
+        }
       }
     }
     Verdict Summary;
@@ -1581,9 +2010,7 @@ struct Session {
         }
         if (!flag(obj(req), "forward")) {
           O reverse = b;
-          if (b.getString("fixExtensions") == "paired" ||
-              b.getString("fixChoices") == "paired" ||
-              b.getString("fixChoices") == "freeze") {
+          if (fixesDirection(b)) {
             // Target coins and source witnesses are directional. Rebuild the
             // whole choice program, which uses no matched regions or cuts.
             O ReverseLocation;
@@ -1597,18 +2024,7 @@ struct Session {
                          "aarch64-neon-interleave") {
             (*reverse.getObject("dag"))["reverse"] = true;
           } else if (kind != "Control") {
-            auto &e = *reverse.getArray("effects");
-            std::swap(e[0], e[1]);
-            if (auto *Cuts = reverse.getArray("cuts"))
-              std::swap((*Cuts)[0], (*Cuts)[1]);
-            if (b.getObject("dag")) {
-              auto &d = object(b, "dag");
-              A roots;
-              for (auto &pair : array(d, "outputs"))
-                roots.push_back(A{arr(pair)[1], arr(pair)[0]});
-              reverse["dag"] =
-                  Canonical{array(d, "nodes")}.dag(array(d, "inputs"), roots);
-            }
+            reverseEffects(reverse);
           } else {
             if (const auto *Order = b.getArray("blockOrder")) {
               A Blocks, Inverse = *Order;
@@ -2287,6 +2703,14 @@ int mainImpl(int argc, char **argv) {
   o.tmp = TempPath.str().str();
   scratch = o.tmp;
   std::atexit(cleanup);
+  // The child of bindFunctionPath, see there.
+  if (o.command == "check-functions") {
+    require(argc == 4, "expected a rewrite and a direction");
+    outs() << V(bindRewriteFunctions(o, readFile(argv[2]),
+                                     StringRef(argv[3]) == "reverse"))
+           << '\n';
+    return 0;
+  }
   if (o.command == "analyze")
     return analyzeTracking(o, ArrayRef(argv + 2, argc - 2));
   if (const char *Limit = std::getenv("GMIR_LEAN_SECONDS")) {

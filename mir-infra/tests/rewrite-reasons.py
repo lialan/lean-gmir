@@ -110,6 +110,8 @@ cases = {
                "unsupported or mismatched policy projection at line 3: policy splat i8 1 == 1"),
     "target": ("target foo bar\nret %x(s32)\n=>\nret %x\n", "UNSUPPORTED", "unsupported target foo bar"),
 }
+# The function path can decide these files. Only "check" gives the reason of the rewrite path for them.
+checked = {name: cases.pop(name) for name in ("unsupported", "cast", "select", "conversion-width", "divisor")}
 paths = [Path(f"reason-{name}.mir") for name in cases]
 
 
@@ -135,6 +137,11 @@ if sys.argv[1] == "prove":
         for command in ("check", "prove"):
             answer = run(command, f"reason-{name}.mir", code=3 if status == "UNSUPPORTED" else 2)
             assert (answer.get("status", answer.get("code")), answer["reason"]) == (status, reason), (command, answer)
+    for name, (text, status, reason) in checked.items():
+        path = Path(f"reason-{name}.mir")
+        path.write_text(text)
+        answer = run("check", path, code=3 if status == "UNSUPPORTED" else 2)
+        assert (answer.get("status", answer.get("code")), answer["reason"]) == (status, reason), (name, answer)
     # An annotation needs no memory model. It accepts an access that a proof rejects.
     facts = f"%p KnownBits:{'?' * 63}0 SignBits:1 IsKnownNeverZero:0"
     Path("access.txt").write_text(f"name: @f\n  {facts.replace('%p', '%p:_', 1)}\n")

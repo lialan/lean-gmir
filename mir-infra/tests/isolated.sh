@@ -10,7 +10,9 @@ shift
 suites="chain review translation file-diff import-defaults store-address store-choice freeze frame-freeze thread-pointer select-freeze shared-pick shuffle bitcast ptrmask
 ptr-add debug-value aarch64-store aarch64-outputs aarch64-elements aarch64-icmp aarch64-conditions aarch64-select aarch64-extrema aarch64-unmerge orc value-opcodes scalable-insert insert-return bit-ops widen-min widen-sat merge-sign split-select fold-select trunc-shift float-import float-legalize float-compare float-predicates float-arith float-flags float-subtract float-negate float-round float-fused float-extrema float-modes float-conversion-modes float-joined float-extend float-pack float-padding float-vector float-sign canonicalize opaque derived ldexp med3 regbank vcc scalar-carry scalar-bfe choice-flag wave-copy
 frexp build-vector store-context rewrite rewrite-batch rewrite-witness rewrite-reasons wordsym policies interleave
-register-bytes neon-transfer neon-shuffle neon-splat vector-lanes pointer-spaces expectation expectation-blocks branch pull-request interface"
+register-bytes neon-transfer neon-shuffle neon-splat vector-lanes pointer-spaces expectation expectation-blocks branch pull-request interface rewrite-functions"
+# A measurement runs only by its name and is not in the list.
+measurements="rewrite-paths"
 if [ "$target" = --list ]; then
   printf '%s\n' $suites
   exit 0
@@ -20,7 +22,7 @@ if [ "$#" -eq 0 ]; then
 fi
 for name do
   found=false
-  for suite in $suites; do
+  for suite in $suites $measurements; do
     if [ "$suite" = "$name" ]; then
       found=true
       break
@@ -94,6 +96,11 @@ for phase in prove replay; do
         # This suite runs both phases in one offline Git fixture.
         if [ "$phase" = prove ]; then
           sh "$root/mir-infra/tests/pull-request.sh" "$target/pr"
+        fi
+        ;;
+      rewrite-paths)
+        if [ "$phase" = prove ]; then
+          python3 -I -S "$root/mir-infra/tests/rewrite-paths.py" --equiv
         fi
         ;;
       *) python3 -I -S "$root/mir-infra/tests/$name.py" "$phase" ;;

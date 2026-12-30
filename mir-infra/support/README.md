@@ -35,7 +35,8 @@ product, copy the two files of the artifact to `docs/`.
 
 `probes.py` has the probes. A probe is one fixed instruction at one fixed type. No value is sampled.
 
-- **Rewrite path**: `gmir verify` gets a rewrite with the instruction on both sides.
+- **Rewrite path**: `gmir verify` gets a rewrite with the instruction on both sides. If the driver has no verdict for the
+  rewrite, it compares two functions with the same meaning. A verdict from this second path counts here also.
 - **Function path**: `gmir diff --forward` gets two MIR functions with the instruction. `gmir diff` makes no proof for equal
   functions, so the two functions also have the operations of an independent calculation in a different order. A few probes,
   for example a store and control flow, have their own valid change. A strict `gmir replay` follows.

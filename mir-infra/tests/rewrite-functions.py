@@ -1,0 +1,139 @@
+"""Check the rewrite files that only the function path decides.
+
+gmir verify, prove and export-lean use two paths. The rewrite path decides first, and its PROVED or REFUTED is the
+result. For UNSUPPORTED or UNKNOWN the driver writes the rewrite as two functions with a virtual interface (see
+interface.py) and tries the path of gmir diff --interface. These fields tell which path gave an answer:
+
+    path             "function" in a row, a direction or a certificate of the function path. The rewrite path adds
+                     no field, so its reports did not change.
+    functionReason   the reason of the function path, next to the status and the reason of the rewrite path. It is
+                     there only if the rewrite path rejects the file and the function path has no verdict.
+
+The rewrite path calls some operations without a scalar meaning INVALID_INPUT, for example G_FSQRT. The function path
+also tries these files.
+
+A file has no second path if the functions cannot state it: a target line, a scalable type, G_VSCALE, G_FCONSTANT, a
+numeric JSON statement, a policy, an interleave or a banks form, or an instruction that LLVM rejects for the
+functions. gmir check and gmir eval describe the statement of the rewrite path only.
+
+For a measurement, GMIR_FUNCTION_FIRST=1 makes verify run each path alone and report both answers in "paths". See
+rewrite-paths.py."""
+import hashlib
+import json
+from pathlib import Path
+import subprocess
+import sys
+
+gmir = Path(".lake/build/bin/gmir").resolve()
+examples = Path(__file__).resolve().parents[2] / "examples"
+P, R, U, N, I = "PROVED", "REFUTED", "UNSUPPORTED", "UNKNOWN", "INVALID_INPUT"
+FLOATS = "inputs %x:_(f32), %y:_(f32)\n"
+BYTES = "inputs %x:_(i8), %y:_(i8)\n"
+SUBTRACT = "%r:_(f32) = nnan ninf nsz G_FSUB %x, %y\nret %r\n=>\n"
+QUOTIENT = "%r:_(i8) = G_UDIV %x, %y\nret %r\n"
+# The new division traps if the divisor is zero. The multiplication keeps it live.
+TRAP = "ret i8 0\n=>\n%q:_(i8) = G_UDIV %x, %y\n%r:_(i8) = G_MUL %q, i8 0\nret %r\n"
+
+# Name: text, status, and the witness of a refuted rewrite if it is unique.
+CASES = {
+    "float": (FLOATS + SUBTRACT + "%n:_(f32) = G_FNEG %y\n%r:_(f32) = nnan ninf nsz G_FADD %x, %n\nret %r\n", P),
+    "float-sign": (FLOATS + SUBTRACT + "%r:_(f32) = nnan ninf nsz G_FADD %x, %y\nret %r\n", R),
+    "divisor": (BYTES + "%q:_(i8) = G_UDIV %x, %y\n%r:_(i8) = G_ADD %q, i8 0\nret %r\n=>\n" + QUOTIENT, P),
+    "divisor-signed": (BYTES + QUOTIENT + "=>\n%r:_(i8) = G_SDIV %x, %y\nret %r\n", R),
+    "trap": (BYTES + "pre defined(%x) && defined(%y)\n" + TRAP, R),
+    "trap-nonzero": (BYTES + "pre defined(%x) && defined(%y)\npre nonzero(%y)\n" + TRAP, P),
+    "freeze": ("%r:_(i8) = G_ADD %x(i8), %y(i8)\nret %r\n=>\n%s:_(i8) = G_ADD %x, %y\n%r:_(i8) = G_FREEZE %s\nret %r\n", P),
+    "freeze-sub": ("%r:_(i8) = G_ADD %x(i8), %y(i8)\nret %r\n=>\n%s:_(i8) = G_SUB %x, %y\n%r:_(i8) = G_FREEZE %s\nret %r\n", R),
+    # An annotation on an operand becomes a fact of the interface.
+    "known": (BYTES + "%z:_(i8) = G_AND %x KnownBits:00000001, i8 1\n%r:_(i8) = G_UDIV %y, %z\nret %r\n=>\n"
+              "%r:_(i8) = G_UDIV %y, i8 1\nret %r\n", P),
+    "known-two": ("%r:_(i8) = G_UDIV %x(i8), %y(i8) KnownBits:00000010\nret %r\n=>\nret %x\n", R),
+}
+# Name: text, reason of the rewrite path, reason of the function path or None.
+OPEN = {
+    "power": ("%r:_(f32) = G_FPOW %x(f32), %y(f32)\nret %r\n=>\n%r:_(f32) = G_FPOW %x, %y\nret %r\n",
+              "no scalar semantics: G_FPOW with operand types f32, f32 and result type f32 at line 1", "unsupported G_FPOW"),
+    # One order of the steps is selected on the old side. A difference from it is no counterexample.
+    "order": ("%r:_(f32) = G_VECREDUCE_FMINIMUM %x(<2 x f32>)\nret %r\n=>\n"
+              "%r:_(f32), %b:_(f32) = G_UNMERGE_VALUES %x\nret %r\n",
+              "unsupported vector reduction: G_VECREDUCE_FMINIMUM with operand type <2 x f32> and result type f32 "
+              "at line 1", "no proof for one order of the steps, and no counterexample because the order is free: "
+              "G_VECREDUCE_FMINIMUM"),
+    # The exponent of a NaN is not specified. The rewrite path has one representative, and the function path has no
+    # G_FFREXP without a target.
+    "exponent": ("%m:_(f16), %e:_(i16) = G_FFREXP %x(f16) KnownBits:0111110000000001\nret %e\n=>\nret i16 1\n",
+                 "neither proof nor counterexample checked", None),
+    # No register can replace the immediate of this opcode, and the functions do not state it.
+    "vscale": ("%r:_(i64) = G_VSCALE i64 1\nret %r\n=>\n%r:_(i64) = G_VSCALE i64 1\nret %r\n",
+               "unsupported rewrite operation G_VSCALE with result type i64 at line 1", None),
+}
+# Forward and reverse status of a run with --equiv.
+EQUIV = {"float": (P, P), "divisor": (P, P), "divisor-signed": (R, R), "trap-nonzero": (P, P), "known": (P, R),
+         "freeze": (P, N)}
+# The rewrite path decides these examples. The digest is the report of the driver before it had a second path.
+SAME = ("add-zero", "weak", "drop-nuw")
+REPORT = "d54066b7823166ab58f3653b5824f95711daa0ab57392a585e0f286db45ed4b1"
+
+
+def run(*args, code):
+    p = subprocess.run([gmir, *args], capture_output=True, text=True)
+    assert p.returncode == code, (args, p.returncode, p.stdout, p.stderr)
+    return json.loads(p.stdout) if p.stdout else p.stderr
+
+
+def path(name):
+    return Path(f"functions-{name}.mir")
+
+
+def decided(row, status, name):
+    assert (row["status"], row["path"], row["scope"]) == (status, "function", "Rewrite"), (name, row)
+    assert row["assumptions"]["inputs"] == ["%x", "%y"] and row["replay"] == "ACCEPTED", (name, row)
+    assert ("witness" in row, "counterexample" in row) == (status == R,) * 2, (name, row)
+
+
+if __name__ == "__main__" and sys.argv[1] == "prove":
+    for name, (text, *_) in (CASES | OPEN).items():
+        path(name).write_text(text)
+    report = run("verify", *map(path, [*CASES, *OPEN]), "--output", "functions", code=2)
+    rows = dict(zip([*CASES, *OPEN], report["results"], strict=True))
+    for name, (_, status) in CASES.items():
+        decided(rows[name], status, name)
+    # The witness satisfies the facts: the divisor is two, and the other divisor is zero.
+    assert rows["known-two"]["witness"][0][1] == 2, rows["known-two"]
+    assert rows["known-two"]["counterexample"]["observed"]["outputs"] == [["00", "01"]], rows["known-two"]
+    assert rows["trap"]["witness"][0][1] == 0 and rows["trap"]["ends"] == {"old": "returns", "new": "undefined"}
+    for name, (_, reason, other) in OPEN.items():
+        row = rows[name]
+        status = {"order": I, "exponent": N}.get(name, U)
+        assert (row["status"], row["reason"], row.get("functionReason")) == (status, reason, other), (name, row)
+        assert "path" not in row, (name, row)
+    report = run("verify", *map(path, EQUIV), "--equiv", "--output", "functions-equiv", code=0)
+    for (name, sides), row in zip(EQUIV.items(), report["results"], strict=True):
+        assert row["status"] == (R if R in sides else N if N in sides else P), (name, row)
+        for side, status in zip(("forward", "reverse"), sides, strict=True):
+            if status == N:
+                assert (row[side]["status"], row[side]["path"]) == (N, "function"), (name, row)
+            else:
+                decided(row[side], status, name)
+    files = [Path(f"same-{name}.mir") for name in SAME]
+    for name, file in zip(SAME, files, strict=True):
+        file.write_text((examples / f"{name}.mir").read_text())
+    run("verify", *files, "--equiv", "--output", "functions-same", code=0)
+    text = Path("functions-same/report.json").read_bytes()
+    assert hashlib.sha256(text).hexdigest() == REPORT, text
+else:
+    for directory in ("functions", "functions-equiv"):
+        answer = run("replay", "--strict", "--evidence", directory, code=0)
+        assert answer["status"] == "ACCEPTED" and answer["libraryChecks"] == 1, answer
+    # A certificate is valid for the text of its rewrite only.
+    rows = dict(zip([*CASES, *OPEN], json.loads(Path("functions/report.json").read_text())["results"], strict=True))
+    for name, old, new in (("known", "KnownBits:00000001", "KnownBits:00000011"), ("float-sign", "G_FADD", "G_FSUB")):
+        saved = Path("functions", rows[name]["certificate"])
+        if name == "known":
+            assert run("replay", "--strict", saved, code=0)["status"] == P
+        evidence = json.loads(saved.read_text())
+        assert evidence["path"] == "function" and old in evidence["rewrite"], evidence
+        evidence["rewrite"] = evidence["rewrite"].replace(old, new)
+        forged = Path("functions-forged.gmir")
+        forged.write_text(json.dumps(evidence, sort_keys=True, separators=(",", ":")) + "\n")
+        assert "REPLAY_REJECTED" in run("replay", "--strict", forged, code=2), name

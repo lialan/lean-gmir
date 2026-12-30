@@ -3021,7 +3021,7 @@ static O importSelection(const Options &Opt, const Rewrite &Rule,
   return Binding;
 }
 
-static O selectRewriteProof(const Options &Opt, O Binding) {
+O selectRewriteProof(const Options &Opt, O Binding) {
   // A worker result only selects a library lemma. The generated proof checks
   // the same predicate on the complete decoded statement in the kernel.
   if (Opt.command == "prove" || Opt.command == "verify" ||
@@ -3694,6 +3694,67 @@ O bindRewrite(const Options &Opt, StringRef Text, bool Reverse) {
   }
   bindConversionChoices(Binding, Nodes, Roots);
   return selectRewriteProof(Opt, std::move(Binding));
+}
+
+// The two functions have the instructions that the rewrite path imports. The
+// facts keep their text, and an annotation on an operand becomes a fact line.
+// A form with a meaning outside these instructions is declined. Nothing that
+// the file states is dropped.
+RewriteFunctions rewriteFunctions(StringRef Text) {
+  RewriteFunctions Result;
+  auto Decline = [&](const Twine &Reason) {
+    Result.Declined = Reason.str();
+    return Result;
+  };
+  require(Text.size() <= 262144 && !Text.contains('\0'),
+          "invalid rewrite size or encoding");
+  auto Form = Text.ltrim();
+  if (Form.starts_with("{") || Form.starts_with("interleave ") ||
+      Form.starts_with("banks aarch64") || Form.starts_with("fp32 ieee\n") ||
+      isPolicyRewrite(Text))
+    return Decline("no instruction list");
+  if (Text.contains("G_AMDGPU_"))
+    return Decline("target instruction");
+  DiagnosticPlace Scope;
+  SourceMap Map(Text);
+  SmallVector<StringRef> Facts;
+  SmallVector<unsigned> FactLines;
+  auto Expanded = expandLiterals(Text, Map, 1, Facts, FactLines);
+  Rewrite Rule(Expanded, Map, /*Proof=*/true);
+  if (Rule.Selected || !Rule.Target.empty())
+    return Decline("target line");
+  Rule.Conditions.append(Facts);
+  Rule.ConditionLines.append(FactLines);
+  for (auto &Side : Rule.Sides) {
+    for (auto [Name, Type] : Side.Types)
+      if (StringRef(Type).contains("vscale"))
+        return Decline("scalable type " + Type);
+    for (StringRef Opcode : {"G_VSCALE", "G_FCONSTANT"})
+      if (StringRef(Side.Body).contains(Opcode))
+        return Decline(Opcode);
+    materializeOperands(Side, Rule.Storage, "i64", 1024, Map);
+  }
+  SourcePlaces Places;
+  Result.Guard = rewriteGuard(Rule, Map, Places.Facts);
+  raw_string_ostream Interface(Result.Interface);
+  for (auto [I, Name] : llvm::enumerate(Rule.Inputs))
+    Interface << (I ? ", " : "inputs ") << Name << ":_("
+              << Rule.Sides[0].Types.at(Name) << ")";
+  if (!Rule.Inputs.empty())
+    Interface << "\n";
+  for (auto Fact : Rule.Conditions)
+    Interface << "pre " << Fact << "\n";
+  Interface << "ret " << join(Rule.Sides[0].Outputs, ", ") << "\n";
+  for (unsigned I : {0u, 1u}) {
+    raw_string_ostream MIR(Result.Sides[I]);
+    MIR << "---\nname: rewrite\nbody: |\n  bb.0:\n";
+    for (auto Name : Rule.Inputs)
+      MIR << "    " << Name << ":_(" << Rule.Sides[0].Types.at(Name)
+          << ") = G_IMPLICIT_DEF\n";
+    MIR << Rule.Sides[I].Body << "    FAKE_USE "
+        << join(Rule.Sides[I].Returns, ", ") << "\n...\n";
+  }
+  return Result;
 }
 
 static void annotateRewrite(const Options &Opt, const O &Function,

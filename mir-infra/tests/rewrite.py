@@ -636,12 +636,15 @@ if sys.argv[1] == "prove":
     split = "%a:_(f32) = G_FPEXT %x\n%b:_(f32) = G_FPEXT %x\nret %a, %b"
     Path("merged.mir").write_text(f"{head}\n{split}\n=>\n{shared}\n")
     Path("split.mir").write_text(f"{head}\n{shared}\n=>\n{split}\n")
-    for path in (examples / "nan.mir", Path("split.mir"), Path("split-exp.mir"),
-                 Path("inf-exp.mir"), Path("nan-exp.mir")):
+    # The rewrite path has one representative NaN. The function path states each permitted NaN.
+    for path, status, code in ((examples / "nan.mir", "PROVED", 0), (Path("split.mir"), "REFUTED", 4)):
+        result = run("prove", path, "--strict-ci", code=code)
+        assert (result["status"], result["path"]) == (status, "function"), result
+    for path in (Path("split-exp.mir"), Path("inf-exp.mir"), Path("nan-exp.mir")):
         cert = path.with_suffix(".unknown").name
         result = run("prove", path, "--strict-ci", "--certificate", cert, code=5)
         assert result["status"] == "UNKNOWN" and not Path(cert).exists(), result
-        if path.stem in ("split", "split-exp"):
+        if path.stem == "split-exp":
             assert "target NaN choices" in result["failures"][0]["response"]
 
 
