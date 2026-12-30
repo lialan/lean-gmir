@@ -2526,6 +2526,42 @@ $w0 = COPY %in0(i32)"""
         for tail in (before.split(": IsSSA")[0], after.replace(" on f ", " on g ")):
             self.assertEqual(select(log + tail, ["A"])["checks"]["reason"], "incomplete dump frame")
 
+    def test_mir_documents(self):
+        def parse(mode, text):
+            output = subprocess.check_output([BIN / "gmir-native", "mir-text", mode, ""],
+                                             input=text.encode(), timeout=10)
+            return json.loads(output)
+
+        prefix = "\ufeff--- |\n  ; module\n...\n---\n"
+        text = (prefix + "? name\n: 'f''s #1' # comment\nisSSA: &v YES\nlegalized: *v\n"
+                "body: |2-\n  bb.0:\n\n    RET\n...\n")
+        self.assertEqual(parse("documents", text)["documents"],
+                         [dict(begin=4, end=12, name="f's #1", flags=dict(isSSA="true", legalized="true"),
+                               body=[9, 11])])
+        self.assertEqual(parse("scalar", r'"f\u0023\x31" # name'), dict(value="f#1"))
+        for bad in ("isSSA: &v yes\nother: [&v false]", "isSSA: true\n" + r'"is\x53SA": false',
+                    "body: |3\n  bb.0:", "body: >", "name: f\n...\n---\nname: f",
+                    "isSSA: &v yes\n...\n---\nselected: *v", r'name: "f\n"'):
+            with self.subTest(bad=bad):
+                self.assertIn("error", parse("documents", prefix + bad))
+
+        left = prefix + "name: f\nlegalized: false\nbody: |\n  bb.0:\n...\n"
+        right = left.replace("false", "true")
+        first = ("; *** IR Dump Before LegalizerPass on f ***\n# Machine code for function f: IsSSA\n"
+                 "  bb.0:\n# End machine code for function f.\n")
+        log = first + first.replace("Before", "After").replace("IsSSA", "IsSSA, Legalized")
+
+        def same(after, trace):
+            request = dict(before=left, after=after, log=trace, passes=["LegalizerPass"])
+            return parse("unchanged", json.dumps(request))["same"]
+
+        self.assertEqual(same(right, log), ["f"])
+        self.assertEqual(same(right.replace("module", "other"), log), [])
+        self.assertEqual(same(right.replace("body:", "stack: []\nbody:"), log), [])
+        self.assertEqual(same(right, log + log), [])
+        self.assertEqual(same(right, log.replace(", Legalized", "")), [])
+        self.assertEqual(same(left, first + first.replace("Before", "After")), ["f"])
+
     def test_snapshot_stages(self):
         def stages(cut, *flags, forward=True, banked=False):
             request = dict(cut=cut, forward=forward, banked=banked, properties=flags)

@@ -19,6 +19,9 @@ inline constexpr StringLiteral VReg =
 inline constexpr StringLiteral RegType =
     R"((bf16|p[0-9]+|s1024|[isf][1-9][0-9]{0,2}|<[^<>]+>))";
 
+O parseMIRScalar(StringRef Text);
+O parseMIRDocuments(ArrayRef<StringRef> Lines);
+O unchangedPassFunctions(const O &Request);
 A parseDumpFrames(StringRef Text);
 O pairDumpFrames(const O &Request);
 O flattenMIR(ArrayRef<StringRef> Input);

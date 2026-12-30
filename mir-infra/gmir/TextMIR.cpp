@@ -1297,14 +1297,24 @@ static O compareMIR(const O &Request, StringRef Triple) {
 }
 
 O parseMIRText(StringRef Mode, StringRef Triple, StringRef Text) {
+  if (Mode == "scalar")
+    return parseMIRScalar(Text);
+  if (Mode == "documents") {
+    SmallVector<StringRef> Lines;
+    Text.split(Lines, '\n');
+    return parseMIRDocuments(Lines);
+  }
   if (Mode == "frames")
     return O{{"frames", parseDumpFrames(Text)}};
   if (Mode == "bytes" || Mode == "memory-changes" || Mode == "project" ||
-      Mode == "compare" || Mode == "stages" || Mode == "pairs") {
+      Mode == "compare" || Mode == "stages" || Mode == "pairs" ||
+      Mode == "unchanged") {
     auto Request = json::parse(Text);
     if (!Request)
       return O{{"error", toString(Request.takeError())}};
     if (auto *Object = Request->getAsObject()) {
+      if (Mode == "unchanged")
+        return unchangedPassFunctions(*Object);
       if (Mode == "pairs")
         return pairDumpFrames(*Object);
       if (Mode == "stages")

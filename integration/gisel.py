@@ -726,43 +726,8 @@ def printed(flags):
 
 def unchanged_pass_functions(before, after, log, passes):
     """Exclude only whole, unchanged MachineFunctions seen on both capture paths."""
-    import region_capture
-    if len(passes) != 1:
-        return set()
-    try:
-        pairs = region_capture.instances(region_capture.frames(log))
-    except Invalid:
-        return set()
-
-    # Use the entire document, including the register table, frame, live-ins
-    # and CFG. Never delete individual unsupported instructions from a proof.
-    def split(text):
-        lines = yaml_breaks(text).split("\n")
-        docs = list(mir_documents(enumerate(lines)))
-        local = {pos for doc in docs for pos, _ in doc.rows}
-        shared = [line for pos, line in enumerate(lines) if pos not in local]
-        return shared, {doc.name: tuple(line for _, line in doc.rows) for doc in docs}
-
-    module, old = split(before)
-    other, new = split(after)
-    if module != other or old.keys() != new.keys():
-        return set()
-    counts = Counter(p["function"] for p in pairs)
-    same = set()
-    for pair in pairs:
-        name = pair["function"]
-        if counts[name] != 1 or name not in old or pair["id"] != passes[0]:
-            continue
-        left, right = old[name], new[name]
-        first, last = pair["before"].strip(), pair["after"].strip()
-        if left != right and passes[0] in ("legalizer", "LegalizerPass"):
-            # Only allow the false -> true marker when both printers agree.
-            left = tuple(re.sub(r"^(legalized: +)false$", r"\1true", line) for line in left)
-            header, sep, body = first.partition("\n")
-            first = header + ", Legalized" + sep + body
-        if left == right and first == last:
-            same.add(name)
-    return same
+    request = dict(before=yaml_breaks(before), after=yaml_breaks(after), log=log, passes=passes)
+    return set(native_run("mir-text", "unchanged", "", text=json.dumps(request))["same"])
 
 
 def forward_run(batch, run, sides, flags, path, stem, llc, source, diff_only):

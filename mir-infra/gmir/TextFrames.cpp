@@ -9,6 +9,7 @@
 #include "TextMIR.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/StringExtras.h"
+#include "llvm/ADT/StringMap.h"
 #include "llvm/Support/Regex.h"
 
 namespace mir {
@@ -219,5 +220,93 @@ O pairDumpFrames(const O &Request) {
   return O{{"checks", std::move(Checks)},
            {"before", field(*Run.front(), "text")},
            {"after", field(*Run.back(), "text")}};
+}
+
+// Compare complete function documents, including registers, live-ins and
+// frame metadata. Changes outside a function affect the entire module.
+namespace {
+struct Snapshot {
+  SmallVector<StringRef> Lines, Shared;
+  StringMap<ArrayRef<StringRef>> Functions;
+
+  std::string read(StringRef Text) {
+    Text.split(Lines, '\n');
+    O Result = parseMIRDocuments(Lines);
+    if (auto Error = Result.getString("error"))
+      return Error->str();
+    unsigned Next = 0;
+    for (const V &Item : array(Result, "documents")) {
+      const O &Doc = obj(Item);
+      unsigned Begin = num(Doc, "begin"), End = num(Doc, "end");
+      Shared.append(Lines.begin() + Next, Lines.begin() + Begin);
+      Functions[*Doc.getString("name")] =
+          ArrayRef(Lines).slice(Begin, End - Begin);
+      Next = End;
+    }
+    Shared.append(Lines.begin() + Next, Lines.end());
+    return {};
+  }
+};
+} // namespace
+
+static bool isLegalizedPair(ArrayRef<StringRef> Before,
+                            ArrayRef<StringRef> After, StringRef First,
+                            StringRef Last) {
+  if (Before.size() != After.size())
+    return false;
+  for (auto [Old, New] : llvm::zip_equal(Before, After)) {
+    StringRef Suffix = Old;
+    if (Suffix.consume_front("legalized: ") && Suffix.ltrim(" ") == "false") {
+      if (!New.ends_with("true") || New.drop_back(4) != Old.drop_back(5))
+        return false;
+    } else if (Old != New) {
+      return false;
+    }
+  }
+  auto [Header, Body] = First.split('\n');
+  return Last.consume_front(Header) && Last.consume_front(", Legalized\n") &&
+         Last == Body;
+}
+
+O unchangedPassFunctions(const O &Request) {
+  const A &Passes = array(Request, "passes");
+  A Pairs, Same;
+  if (Passes.size() != 1 ||
+      !collectInstances(parseDumpFrames(*Request.getString("log")), Pairs)
+           .empty())
+    return O{{"same", A{}}};
+  Snapshot Before, After;
+  if (auto Error = Before.read(*Request.getString("before")); !Error.empty())
+    return O{{"error", Error}};
+  if (auto Error = After.read(*Request.getString("after")); !Error.empty())
+    return O{{"error", Error}};
+  if (Before.Shared != After.Shared ||
+      Before.Functions.size() != After.Functions.size() ||
+      llvm::any_of(Before.Functions, [&](const auto &Entry) {
+        return !After.Functions.contains(Entry.getKey());
+      }))
+    return O{{"same", A{}}};
+
+  DenseMap<StringRef, unsigned> Counts;
+  for (const V &Pair : Pairs)
+    ++Counts[*obj(Pair).getString("function")];
+  const V &Pass = Passes.front();
+  for (const V &Item : Pairs) {
+    const O &Pair = obj(Item);
+    StringRef Name = *Pair.getString("function");
+    if (Counts[Name] != 1 || field(Pair, "id") != Pass ||
+        !Before.Functions.contains(Name))
+      continue;
+    auto Old = Before.Functions.lookup(Name),
+         New = After.Functions.lookup(Name);
+    StringRef First = Pair.getString("before")->trim();
+    StringRef Last = Pair.getString("after")->trim();
+    // Allow a stage change only if both printers record the transition.
+    if (Old == New ? First == Last
+                   : (Pass == "legalizer" || Pass == "LegalizerPass") &&
+                         isLegalizedPair(Old, New, First, Last))
+      Same.push_back(Name.str());
+  }
+  return O{{"same", std::move(Same)}};
 }
 } // namespace mir
