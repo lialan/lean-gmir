@@ -289,9 +289,12 @@ class NativeBatch(unittest.TestCase):
                 self.assertEqual(program["undefPC"], "SGPR30_SGPR31")
                 self.assertEqual(program["observations"][-1], [64, 1048576 + 255])
                 self.assertEqual(len(program["observations"]), 3)
-            for name in ("crossed", "extra_choice"):
-                self.assertEqual(rows[name]["status"], "UNSUPPORTED", rows[name])
-                self.assertEqual(rows[name]["reason"], "unresolved effect")
+            self.assertEqual(rows["crossed"]["status"], "UNSUPPORTED", rows["crossed"])
+            self.assertEqual(rows["crossed"]["reason"], "unresolved effect")
+            # An inserted freeze has a claim. The proof of this one does not close.
+            self.assertEqual(rows["extra_choice"]["status"], "UNKNOWN", rows["extra_choice"])
+            self.assertEqual(rows["extra_choice"]["composition"], "choice-freeze")
+            self.assertEqual(rows["extra_choice"]["reason"], "kernel did not discharge the complete claim")
             binding = out / f"binding-{rows['extend']['index']}.json"
             task = json.loads(binding.read_text())
             for program in task["effects"]:
@@ -1209,8 +1212,12 @@ class NativeBatch(unittest.TestCase):
                 self.assertIn([[0, addr], change], row["witness"][1])
                 self.assertIn([[0, addr], change[::-1]], row["reverse"]["witness"][1])
             self.assertIn([[0, 4100], [0, 1]], rows["address"]["witness"][1])
-            for name in ("volatile", "second"):
-                self.assertEqual(rows[name]["status"], "UNSUPPORTED", rows[name])
+            self.assertEqual(rows["volatile"]["status"], "UNSUPPORTED", rows["volatile"])
+            self.assertEqual(rows["volatile"]["reason"], "unsupported store")
+            # Two stores bind in execution order. The proof does not close in either direction.
+            for row in (rows["second"], rows["second"]["reverse"]):
+                self.assertEqual(row["status"], "UNKNOWN", rows["second"])
+                self.assertEqual(row["reason"], "kernel did not discharge the complete claim")
             replay = gmir("replay", "--strict", "--evidence", out, timeout=fx.COMMAND_LIMIT)
             self.assertEqual(replay.returncode, 0, replay.stderr)
             self.assertEqual(json.loads(replay.stdout)["status"], "ACCEPTED")
