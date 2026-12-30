@@ -1055,6 +1055,20 @@ class BatchFailures(unittest.TestCase):
 
 
 class LivePR(unittest.TestCase):
+    def test_mips_msa_split_options(self):
+        from tests.test_target_slices import MSA
+        src, dst = MSA.split("=>\n")
+        checks = ["; CHECK-LABEL: name: vector", "; CHECK: liveins: $r4"]
+        checks.extend("; CHECK-NEXT: " + line for line in dst.splitlines()[2:])
+        text = ("# RUN: llc -mtriple=mips -mcpu mips32r5 -mattr +msa,+nan2008,+fp64 "
+                "-run-pass=instruction-select %s -o - | FileCheck %s\n---\nname: vector\n"
+                "legalized: true\nregBankSelected: true\nbody: |\n  "
+                + "\n  ".join(src.splitlines()[1:] + checks) + "\n...\n")
+        for case in (text, text.replace("-mcpu ", "-mcpu=").replace("-mattr ", "-mattr=")):
+            run, = live_pr.analyze(FILE, case, None, None)
+            rewrite = run["functions"]["vector"]["obligation"]
+            self.assertEqual(mir.read_rewrite(rewrite)[1]["model"], "msa")
+
     def test_mips_word(self):
         pair = (Path(__file__).resolve().parents[1]/"examples/mips-store.mir").read_text()
         src, dst = pair.split("=>\n")

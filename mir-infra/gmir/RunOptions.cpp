@@ -10,6 +10,7 @@
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/ADT/StringSet.h"
+#include "llvm/IR/DataLayout.h"
 #include "llvm/Support/Path.h"
 #include "llvm/Support/Regex.h"
 #include "llvm/TargetParser/Triple.h"
@@ -1087,6 +1088,162 @@ StringRef parseFileCheck(ArrayRef<StringRef> Tokens, Strings &Prefixes,
   return {};
 }
 
+// Compare the fields as supplied. Normalizing triples here would turn an
+// omitted component into an override and could discard an ABI conflict.
+static StringRef checkTriples(StringRef Command, StringRef Embedded) {
+  SmallVector<StringRef> Left, Right;
+  Command.split(Left, '-');
+  Embedded.split(Right, '-');
+  auto AppleOS = [](StringRef OS) {
+    return (OS.consume_front("darwin") || OS.consume_front("macosx")) &&
+           OS.find_first_not_of("0123456789.") == StringRef::npos;
+  };
+  for (unsigned I = 0; I < std::min(Left.size(), Right.size()); ++I) {
+    StringRef L = Left[I], R = Right[I];
+    if (L.empty() || R.empty() || L == R)
+      continue;
+    if (I == 0) {
+      if ((containsWord("arm64 aarch64", L) &&
+           containsWord("arm64 aarch64", R)) ||
+          (containsWord("arm64eb aarch64_be", L) &&
+           containsWord("arm64eb aarch64_be", R)))
+        continue;
+      return "conflicting target architectures";
+    }
+    if (L == "unknown" || R == "unknown")
+      continue;
+    if (I == 2 && AppleOS(L) && AppleOS(R) &&
+        (llvm::all_of(L, isAlpha) || llvm::all_of(R, isAlpha)))
+      continue;
+    return "conflicting target triples";
+  }
+  return {};
+}
+
+static StringRef checkLayout(StringRef Layout, StringRef Arch, bool X32) {
+  auto DL = DataLayout::parse(Layout);
+  if (!DL) {
+    consumeError(DL.takeError());
+    return "invalid target data layout";
+  }
+  // LLVM defaults to little endian when omitted. A fixture must state it
+  // explicitly, and the last pointer specification for p0 is effective.
+  unsigned Orders = 0;
+  StringRef P0;
+  for (StringRef Spec : llvm::split(Layout, '-')) {
+    Orders += Spec == "e" || Spec == "E";
+    if (Spec.consume_front("p")) {
+      StringRef Head = Spec.split(':').first.split('(').first;
+      if (Head.find_first_not_of("euzo0") == StringRef::npos)
+        P0 = Spec;
+    }
+  }
+  if (containsWord("arm64 aarch64 arm64eb aarch64_be riscv64", Arch) &&
+      (DL->getPointerSizeInBits() != 64 || DL->getIndexSizeInBits(0) != 64 ||
+       DL->isNonIntegralAddressSpace(0) ||
+       (!P0.empty() && isAlpha(P0.front()))))
+    return "unsupported p0 layout";
+  if (X32 &&
+      (!Regex("^0*:32:[0-9]+(:[0-9]+(:32)?)?$").match(P0) ||
+       DL->getPointerSizeInBits() != 32 || DL->getIndexSizeInBits(0) != 32))
+    return "expected x32 pointer layout";
+  if (!checkBackend(Arch).empty() ||
+      containsWord(
+          "arm64eb aarch64_be riscv32 riscv64 mips mips64 mipsel mips64el",
+          Arch)) {
+    bool Big = containsWord("arm64eb aarch64_be mips mips64", Arch) ||
+               Arch.starts_with("armeb") || Arch.starts_with("thumbeb");
+    if (Orders != 1 || DL->isBigEndian() != Big)
+      return "conflicting target byte order";
+  }
+  return {};
+}
+
+static O expectationPipeline(const RunOptions &Run, StringRef Embedded,
+                             StringRef Layout) {
+  StringRef Command, ABI;
+  SmallVector<StringRef> CPU, Features;
+  for (StringRef Arg : Run.Args) {
+    auto [Key, Value] = Arg.split('=');
+    if (Key == "-mtriple") {
+      Command = Value;
+    } else if (Key == "-target-abi") {
+      if (!ABI.empty())
+        return O{{"error", "multiple target ABIs"}};
+      ABI = Value;
+    } else if (Key == "-mcpu") {
+      CPU.push_back(Value);
+    } else if (Key == "-mattr") {
+      Value.split(Features, ',');
+    }
+  }
+  if (auto Error = checkTriples(Command, Embedded); !Error.empty())
+    return O{{"error", Error}};
+  StringRef Arch = Run.Arch;
+  bool LittleArm = containsWord("arm64 aarch64", Arch);
+  bool BigArm = containsWord("arm64eb aarch64_be", Arch);
+  bool Mips = containsWord("mips mipsel", Arch);
+  if ((LittleArm || BigArm) && (Command.contains_insensitive("ilp32") ||
+                                Embedded.contains_insensitive("ilp32") ||
+                                ABI.contains_insensitive("ilp32")))
+    return O{{"error", "unsupported AArch64 ABI"}};
+  if (containsWord("riscv32 riscv64", Arch) && !ABI.empty() &&
+      !ABI.starts_with_insensitive(Arch == "riscv32" ? "ilp32" : "lp64"))
+    return O{{"error", "conflicting RISC-V ABI"}};
+  if (Mips && !ABI.empty() && !ABI.equals_insensitive("o32"))
+    return O{{"error", "unsupported MIPS ABI"}};
+  if (!Layout.empty()) {
+    bool X32 = Arch == "x86_64" &&
+               (Command.contains("gnux32") || Embedded.contains("gnux32"));
+    if (auto Error = checkLayout(Layout, Arch, X32); !Error.empty())
+      return O{{"error", Error}};
+  } else if (LittleArm || Arch == "riscv64") {
+    Layout = "e";
+  } else if (BigArm) {
+    Layout = "E";
+  } else if (Arch == "riscv32") {
+    Layout = "e-p:32:32";
+  }
+
+  StringRef Stages = StringRef(Run.Passes.front()).split('=').second;
+  bool Banked =
+      llvm::is_contained(llvm::split(Stages, ','), "instruction-select");
+  bool MSA = false;
+  if (Banked) {
+    if (!containsWord("instruction-select instruction-select,machineverifier "
+                      "reg-bank-select,instruction-select "
+                      "regbankselect,instruction-select",
+                      Stages))
+      return O{{"error", "unsupported instruction selection sequence"}};
+    if (Command.empty())
+      return O{{"error", "expected one target triple"}};
+    if (Mips) {
+      bool R2 =
+          (CPU.size() == 1 && CPU.front() == "mips32r2" && Features.empty()) ||
+          (CPU.empty() && Features.size() == 1 &&
+           Features.front() == "+mips32r2");
+      std::set<StringRef> Enabled;
+      for (StringRef Feature : Features) {
+        Feature.consume_front("+");
+        Enabled.insert(Feature);
+      }
+      MSA = CPU.size() == 1 && CPU.front() == "mips32r5" &&
+            Enabled == std::set<StringRef>{"msa", "fp64", "nan2008"};
+      if (!R2 && !MSA)
+        return O{{"error", "expected MIPS32r2 or MIPS32r5 with MSA"}};
+    } else if (!isAMDGPUArch(Arch)) {
+      if (!LittleArm)
+        return O{{"error", "unsupported instruction selection target"}};
+      if (llvm::is_contained(Features, "-neon"))
+        return O{{"error", "NEON disabled"}};
+    }
+  }
+  return O{{"triple", (Command.empty() ? Embedded : Command).str()},
+           {"layout", Layout.str()},
+           {"banked", Banked},
+           {"msa", MSA}};
+}
+
 O runOptions(StringRef Mode, StringRef Arch, ArrayRef<StringRef> Tokens) {
   if (Mode == "filecheck") {
     O Result;
@@ -1115,6 +1272,13 @@ O runOptions(StringRef Mode, StringRef Arch, ArrayRef<StringRef> Tokens) {
     return snapshotOptions(Tokens, Arch, Mode == "snapshot-mir");
   if (Mode == "pass")
     return passFlags(Arch, Tokens);
+  if (Mode == "pipeline") {
+    StringRef Layout = take(Tokens);
+    RunOptions Run{"expectation", Arch.split('-').first};
+    if (auto Error = Run.parse(Tokens); !Error.empty())
+      return O{{"error", Error}};
+    return expectationPipeline(Run, Arch, Layout);
+  }
   RunOptions Run{Mode, Arch};
   if (auto Error = Run.parse(Tokens); !Error.empty())
     return O{{"error", Error}};

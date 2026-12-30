@@ -690,75 +690,16 @@ def extract(name, lines, prefix, *, arch="", scope=None, definitions=None):
     return a, b
 
 
-def msa_enabled(args):
-    features = [x for opt in args if opt.startswith("-mattr=") for x in opt[7:].split(",")]
-    return ([x for x in args if x.startswith("-mcpu=")] == ["-mcpu=mips32r5"] and
-            {x.removeprefix("+") for x in features} == {"msa", "fp64", "nan2008"})
+def _pipeline(run, text, definitions):
+    fields = gisel.target_fields(text, indicators=True)
+    plan = gisel.run_options("pipeline", fields["triple"], fields["layout"], *gisel.llc_tokens(run))
+    prefix = filecheck_prefixes(run, text or None, definitions=definitions)
+    return prefix, plan
 
 
 def pipeline(run, text="", *, definitions=None):
-    # We only read the expectation here. Do not translate pipelines for llc.
-    fields = gisel.target_fields(text, indicators=True)
-    embedded = fields["triple"].partition("-")[0]
-    args = gisel.options(run, mir=True, expectation=True, embedded_arch=embedded)
-    prefix = filecheck_prefixes(run, text or None, definitions=definitions)
-    command = next((x.split("=")[1] for x in args if x.startswith("-mtriple=")), "")
-    arch = command.partition("-")[0]
-    little_arm = {"arm64", "aarch64"}
-    big_arm = {"arm64eb", "aarch64_be"}
-    machine = arch or embedded
-    if embedded and arch:
-        require(embedded == arch or {arch, embedded} in (little_arm, big_arm),
-                "conflicting target architectures")
-        for index, (left, right) in enumerate(zip(command.split("-"), fields["triple"].split("-"))):
-            if index == 0 or left in ("", "unknown") or right in ("", "unknown") or left == right:
-                continue
-            apple = index == 2 and all(re.fullmatch(r"(?:darwin|macosx)[0-9.]*", t) for t in (left, right))
-            require(apple and (left.isalpha() or right.isalpha()), "conflicting target triples")
-    abis = [arg.partition("=")[2].lower() for arg in args if arg.startswith("-target-abi=")]
-    require(len(abis) <= 1, "multiple target ABIs")
-    abi = abis[0] if abis else ""
-    if machine in little_arm | big_arm:
-        require(not any("ilp32" in t.lower() for t in (command, fields["triple"], abi)),
-                "unsupported AArch64 ABI")
-    if machine in ("riscv32", "riscv64") and abi:
-        require(abi.startswith("ilp32" if machine == "riscv32" else "lp64"), "conflicting RISC-V ABI")
-    if machine in ("mips", "mipsel"):
-        require(abi in ("", "o32"), "unsupported MIPS ABI")
-    layout = {"arm64eb": "E", "aarch64_be": "E", "aarch64": "e", "arm64": "e",
-              "riscv64": "e", "riscv32": "e-p:32:32"}.get(machine, "")
-    if fields["layout"]:
-        # An endianness check alone never supplies an absent pointer layout.
-        layout = fields["layout"]
-        order = gisel.byte_order(layout)
-        backend = gisel.check_backend(machine)
-        if machine in little_arm | big_arm or machine == "riscv64":
-            gisel.check_p0_layout(layout)
-        if machine == "x86_64" and any("gnux32" in t for t in (command, fields["triple"])):
-            specs = [s for s in layout.split("-") if re.match(r"p[euzo]*0*[:(]", s)]
-            require(specs and re.fullmatch(r"p0*:32:[0-9]+(?::[0-9]+(?::32)?)?", specs[-1]),
-                    "expected x32 pointer layout")
-        if backend in ("x86", "amd", "arm", "arm32") or machine in big_arm or machine in (
-                "riscv32", "riscv64", "mips", "mips64", "mipsel", "mips64el"):
-            big = machine in big_arm or machine in ("mips", "mips64") or machine.startswith(("armeb", "thumbeb"))
-            require(order == (not big), "conflicting target byte order")
-    stages = next(a.partition("=")[2].split(",") for a in args if a.startswith(("-run-pass=", "-passes=")))
-    banked = "instruction-select" in stages
-    # A leading RegBankSelect is admissible only on the banked path.
-    # machine_functions still requires legalized, regBankSelected SSA.
-    require(not banked or stages in (["instruction-select"], ["instruction-select", "machineverifier"],
-                                     ["reg-bank-select", "instruction-select"], ["regbankselect", "instruction-select"]),
-            "unsupported instruction selection sequence")
-    if banked:
-        require(command, "expected one target triple")
-        if arch in ("mips", "mipsel"):
-            cpu = [x for x in args if x.startswith(("-mcpu=", "-mattr="))]
-            require(cpu in (["-mcpu=mips32r2"], ["-mattr=+mips32r2"]) or msa_enabled(args),
-                    "expected MIPS32r2 or MIPS32r5 with MSA")
-        elif not gisel.is_amdgpu(arch):
-            require(arch in ("aarch64", "arm64"), "unsupported instruction selection target")
-            require(not any("-neon" in x[7:].split(",") for x in args if x.startswith("-mattr=")), "NEON disabled")
-    return prefix, command or fields["triple"], layout, banked
+    prefix, plan = _pipeline(run, text, definitions)
+    return prefix, plan["triple"], plan["layout"], plan["banked"]
 
 
 def fpr_slice(name, lines, prefix, *, definitions=None):
@@ -1031,7 +972,8 @@ def analyze(item, text, directory, cache, *, report=None, path=None):
                 yield result
                 continue
             definitions = {}
-            prefix, triple, layout, banked = pipeline(command, text, definitions=definitions)
+            prefix, plan = _pipeline(command, text, definitions)
+            triple, layout, banked = plan["triple"], plan["layout"], plan["banked"]
             if docs is None:
                 docs = list(gisel.mir_documents(enumerate(source, 1)))
             unsupported = unsupported_checks(source, docs, prefix)
@@ -1079,7 +1021,7 @@ def analyze(item, text, directory, cache, *, report=None, path=None):
                         sliced = True
                     elif banked and arch in ("mips", "mipsel"):
                         order = "LE" if arch == "mipsel" else "BE"
-                        msa = msa_enabled(gisel.llc_tokens(command))
+                        msa = plan["msa"]
                         header = "mips msa " if msa else "mips "
                         rewrite = "\n".join([header + order, *left, "=>", *right, ""])
                         if msa:

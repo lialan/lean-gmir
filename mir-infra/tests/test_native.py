@@ -2219,6 +2219,28 @@ body: |
         self.assertIn("error", parse("ir", "-global-isel", "-mtriple=aarch64", "-mtriple=amdgcn"))
         self.assertIn("error", parse("ir", "-global-isel", "-load=plugin"))
 
+    def test_expectation_pipeline(self):
+        def parse(embedded, layout, *args, stage="legalizer"):
+            return json.loads(run("gmir-native", "run-options", "pipeline", embedded, layout,
+                                  "llc", "-run-pass=" + stage, *args, "%s"))
+
+        arm = "-mtriple=arm64-apple-macosx13.0"
+        self.assertEqual(parse("aarch64-apple-macosx", "e-p:32:32-p0:64:64", arm),
+                         {"triple": arm.split("=")[1], "layout": "e-p:32:32-p0:64:64",
+                          "banked": False, "msa": False})
+        self.assertIn("error", parse("aarch64-apple-macosx14.0", "e", arm))
+        self.assertIn("error", parse("aarch64_be", "E", arm))
+        for layout in ("e-p:64:64:64:32", "e-i32:7", "e-E", "p:64:64", "e-po:64:64"):
+            with self.subTest(layout=layout):
+                self.assertIn("error", parse("aarch64", layout, arm))
+        self.assertIn("error", parse("riscv64", "e", "-target-abi=ilp32"))
+        self.assertIn("error", parse("aarch64", "e", arm, stage="legalizer,instruction-select"))
+        self.assertIn("error", parse("aarch64", "e", arm, "-mattr=-neon", stage="instruction-select"))
+        mips = ["-mtriple=mipsel", "-mcpu", "mips32r5", "-mattr", "+msa,+nan2008,+fp64"]
+        plan = parse("", "e", *mips, stage="instruction-select")
+        self.assertTrue(plan["banked"] and plan["msa"])
+        self.assertIn("error", parse("", "e", *mips, "-mattr=-msa", stage="instruction-select"))
+
     def test_filecheck_options(self):
         def parse(*flags):
             return json.loads(run("gmir-native", "run-options", "filecheck", "", "FileCheck", "%s", *flags))
