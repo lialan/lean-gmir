@@ -2567,6 +2567,24 @@ $w0 = COPY %in0(i32)"""
         self.assertEqual(same(right, log.replace(", Legalized", "")), [])
         self.assertEqual(same(left, first + first.replace("Before", "After")), ["f"])
 
+    def test_capture_sections(self):
+        def compare(before, after):
+            return self.mir_text("sections", json.dumps(dict(before=before, after=after)))
+
+        first = "---\nname: 'f'\nstack:\n  - { id: 0 }\nframeInfo:\n  stackSize: 8\nbody: |\n  bb.0:\n"
+        second = "---\nname: g\nliveins: []\nconstants: []\nbody: |\n  bb.0:\n"
+        before = first + second
+        self.assertEqual(compare(before, before.replace("bb.0", "bb.1")), dict(changes={}))
+        after = second + first.replace("id: 0", "id: 1").replace("stackSize: 8", "stackSize: 16")
+        self.assertEqual(compare(before, after), dict(changes=dict(f=["frameInfo", "stack"])))
+        for pair in ((before, first), (first, before)):
+            self.assertEqual(compare(*pair), dict(changes=dict(g=["constants", "liveins"])))
+        self.assertEqual(compare(before, first + first), dict(unavailable=True))
+        self.assertEqual(compare(first, first + "stack: []\n"), dict(unavailable=True))
+        self.assertEqual(self.mir_text("sections", "{}"), dict(unavailable=True))
+        stack = "---\nname: f\nstack:\n- { id: 0 }\n# comment\n- { id: 1 }\n"
+        self.assertEqual(compare(stack, stack.replace("id: 1", "id: 2")), dict(changes=dict(f=["stack"])))
+
     def test_embedded_modules(self):
         for marker, expected in (("|", "a\n"), ("|2-", "a"), ("|+2", "a\n\n")):
             text = f"\ufeff--- {marker} # comment\n  a\n\n...\n"

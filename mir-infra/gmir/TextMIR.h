@@ -23,6 +23,7 @@ O parseMIRScalar(StringRef Text);
 O parseMIRDocuments(ArrayRef<StringRef> Lines);
 O embeddedModules(StringRef Text, bool Indicators);
 O readMachineText(StringRef Text, bool Snapshot);
+O compareMIRSections(const O &Request);
 O unchangedPassFunctions(const O &Request);
 bool isSafeCaptureName(StringRef Name);
 O checkCaptureNames(StringRef Text);

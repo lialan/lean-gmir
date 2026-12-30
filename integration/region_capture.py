@@ -1,4 +1,5 @@
 """Capture llc snapshots and decide whether two of them form one pass instance."""
+from functools import lru_cache
 import hashlib
 import json
 from pathlib import Path
@@ -400,19 +401,14 @@ def document(*, pairing, source, snapshots, pair, argv=(), compiler=None, manage
         trust=contract.capture_trust(paths))
 
 
-def outside_body(text, name):
-    """Sections of a YAML function that its instructions can refer to."""
-    for doc in re.split(r"^--- *\n", yaml_breaks(text), flags=re.M)[1:]:
-        if re.search(rf"^name: +{re.escape(name)} *$", doc, re.M):
-            head = doc.partition("\nbody:")[0]
-            found = {}
-            for key in ("frameInfo", "fixedStack", "stack", "constants", "jumpTable", "liveins"):
-                if m := re.search(rf"^{key}:(.*(?:\n[ -].*)*)", head, re.M):
-                    found[key] = m[1].strip()
-            return found
-    return {}
+@lru_cache(maxsize=1)
+def section_changes(before, after):
+    request = dict(before=yaml_breaks(before), after=yaml_breaks(after))
+    return native_run("mir-text", "sections", "", text=json.dumps(request))
 
 
 def structural_checks(before, after, name):
-    a, b = outside_body(before, name), outside_body(after, name)
-    return dict(sections=sorted(k for k in a.keys() | b.keys() if a.get(k) != b.get(k)))
+    result = section_changes(before, after)
+    if result.get("unavailable"):
+        return dict(unavailable=True)
+    return dict(sections=list(result["changes"].get(name, ())))

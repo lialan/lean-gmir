@@ -7,6 +7,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "TextMIR.h"
+#include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallString.h"
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/ADT/StringMap.h"
@@ -141,7 +142,11 @@ O parseMIRScalar(StringRef Text) {
   return O{{"value", std::move(Value)}};
 }
 
-O parseMIRDocuments(ArrayRef<StringRef> Lines) {
+static constexpr StringLiteral SectionKeys[] = {
+    "constants", "fixedStack", "frameInfo", "jumpTable", "liveins", "stack"};
+
+static O readDocuments(ArrayRef<StringRef> Lines, StringMap<O> *Sections) {
+  O Metadata;
   Regex Marker(DocumentMarker);
   Regex Mapping(
       R"yaml(^(((!!(bool|str)|&[[:alnum:]_.-]+)[[:blank:]]+)*([[:alnum:]_.-]+|'([^']|'')*'|"([^"\\]|\\.)*"))[[:blank:]]*:([[:blank:]]*)(.*)$)yaml");
@@ -167,13 +172,18 @@ O parseMIRDocuments(ArrayRef<StringRef> Lines) {
         return O{{"error", "incomplete MIR property"}};
       if (Doc.HasBody && Doc.Name.empty())
         return O{{"error", "missing MachineFunction name"}};
-      if (!Doc.Name.empty())
+      if (Sections) {
+        if (!Doc.Name.empty())
+          (*Sections)[Doc.Name] = std::move(Metadata);
+        Metadata = O{};
+      } else if (!Doc.Name.empty()) {
         Documents.push_back(
             O{{"begin", Doc.Begin},
               {"end", I},
               {"name", std::move(Doc.Name)},
               {"flags", std::move(Doc.Flags)},
               {"body", Doc.HasBody ? V(std::move(Doc.Body)) : V(nullptr)}});
+      }
       if (I == Lines.size())
         break;
       Embedded = !Match[3].empty();
@@ -251,6 +261,24 @@ O parseMIRDocuments(ArrayRef<StringRef> Lines) {
         Raw = Match[9];
       }
       Doc.InBody = false;
+      if (Sections && llvm::is_contained(SectionKeys, StringRef(Key))) {
+        if (Metadata.get(Key))
+          return O{{"error", "duplicate MIR section " + Key}};
+        // Include indented mappings and YAML sequences at the key's column.
+        std::string Value = Raw.str();
+        for (StringRef Next : Lines.drop_front(I + 1)) {
+          StringRef Tail = Next.ltrim(" ");
+          size_t Indent = Next.size() - Tail.size();
+          if (Tail.empty() || Tail.starts_with("#"))
+            continue;
+          if (Indent <= *Doc.Column &&
+              !(Indent == *Doc.Column && Tail.starts_with("- ")))
+            break;
+          Value += "\n";
+          Value += Next;
+        }
+        Metadata[Key] = StringRef(Value).trim().str();
+      }
       if (Key != "name" && Key != "body" && Key != "isSSA" &&
           Key != "failedISel" && Key != "selected" && Key != "legalized" &&
           Key != "regBankSelected")
@@ -303,6 +331,40 @@ O parseMIRDocuments(ArrayRef<StringRef> Lines) {
     }
   }
   return O{{"documents", std::move(Documents)}};
+}
+
+O parseMIRDocuments(ArrayRef<StringRef> Lines) {
+  return readDocuments(Lines, nullptr);
+}
+
+// Compare the metadata for all functions in one pass over each snapshot.
+// This is a capture diagnostic. Only the graph checker can establish a proof.
+O compareMIRSections(const O &Request) {
+  StringMap<O> Before, After;
+  auto Read = [&](StringRef Side, StringMap<O> &Sections) {
+    SmallVector<StringRef> Lines;
+    auto Text = Request.getString(Side);
+    if (!Text)
+      return false;
+    Text->split(Lines, '\n');
+    return !readDocuments(Lines, &Sections).get("error");
+  };
+  if (!Read("before", Before) || !Read("after", After))
+    return O{{"unavailable", true}};
+  O Changes;
+  for (const auto &Entry : After)
+    Before.try_emplace(Entry.getKey());
+  for (const auto &Entry : Before) {
+    StringRef Name = Entry.getKey();
+    const O &Left = Entry.getValue(), &Right = After[Name];
+    A Changed;
+    for (StringRef Key : SectionKeys)
+      if (Left.getString(Key) != Right.getString(Key))
+        Changed.push_back(Key);
+    if (!Changed.empty())
+      Changes[Name.str()] = std::move(Changed);
+  }
+  return O{{"changes", std::move(Changes)}};
 }
 
 // PRs can change the indentation and chomping indicators. Strict snapshots
