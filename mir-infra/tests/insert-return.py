@@ -10,7 +10,7 @@ evidence = Path("insert-return")
 
 def program(new):
     bodies = []
-    for name, lane in (("legalized", 0), ("changed", 1), ("outside", -1), ("extra", 0)):
+    for name, lane in (("legalized", 0), ("changed", 1), ("outside", -1), ("extra", 0), ("copied", 0), ("split", 0)):
         value = "true" if new else "false"
         operand = f"G_CONSTANT i1 {value}"
         if name == "legalized" and new:
@@ -18,6 +18,11 @@ def program(new):
         extra = ""
         if name == "extra" and new:
             extra = "    %5:_(<vscale x 1 x s1>) = G_IMPLICIT_DEF\n"
+        # The registers have no fixed shape. The report must have a reason, not a crash.
+        if name == "copied":
+            extra = "    %5:_(<vscale x 1 x s1>) = COPY %0\n"
+        if name == "split":
+            extra = "    %5:_(<vscale x 1 x s1>) = G_UNMERGE_VALUES %0(<vscale x 1 x s1>)\n"
         bodies.append(f"""---
 name: {name}
 tracksRegLiveness: true
@@ -38,6 +43,8 @@ body: |
   define void @changed() #0 { unreachable }
   define void @outside() #0 { unreachable }
   define void @extra() #0 { unreachable }
+  define void @copied() #0 { unreachable }
+  define void @split() #0 { unreachable }
   attributes #0 = { "target-features"="+v" }
 ...
 """ + "".join(bodies)
@@ -53,6 +60,9 @@ if sys.argv[1] == "prove":
     rows = json.loads(run.stdout)["runs"][0]["functions"]
     assert rows["legalized"]["status"] == "PROVED"
     assert rows["extra"]["status"] == "UNSUPPORTED"
+    for name in ("copied", "split"):
+        assert rows[name]["status"] == "UNSUPPORTED"
+        assert rows[name]["reason"] == "unsupported scalable insert operand"
     # A scalar difference alone cannot refute the whole returned vector.
     assert rows["outside"]["status"] == "UNKNOWN"
     row = rows["changed"]

@@ -604,6 +604,11 @@ struct Scalar {
     bool SawStore = false;
     if (g.nodes.size() > 16384 || g.nodes.size() < 2)
       return fail("size");
+    // A scalable register has no entry in Shapes. It never holds a pointer.
+    auto FixedVector = [&](const O &Op) {
+      auto Reg = Op.getInteger("vreg");
+      return Reg && Shapes.count(*Reg) && Shapes.at(*Reg).Count > 1;
+    };
     for (unsigned i = 0; i < g.nodes.size(); i++) {
       CurrentMI = i;
       // Region origins are indexed by the original instruction number.
@@ -767,14 +772,13 @@ struct Scalar {
                (n.op == "G_SELECT" && j != 1) || (PointerEquality && j >= 2) ||
                (merge && !j) ||
                (split && obj(a.back()).get("vreg") &&
-                (j == DefCount ||
-                 Shapes.at(num(obj(a.back()), "vreg")).Count > 1)) ||
+                (j == DefCount || FixedVector(obj(a.back())))) ||
                n.op == "G_PTR_ADD" || n.op == "G_BUILD_VECTOR" ||
                n.op == "G_CONCAT_VECTORS" || n.op == "G_PTRTOINT" ||
                n.op == "G_INTTOPTR" || n.op == "G_CONSTANT" ||
                n.op == "G_PTRMASK" ||
                (n.op == "G_EXTRACT_VECTOR_ELT" && j < 2) ||
-               (Pick && o.get("vreg") && Shapes.at(num(o, "vreg")).Count > 1));
+               (Pick && FixedVector(o)));
           if (!memory && !RawPointer && o.get("vreg") &&
               pointers.count(num(o, "vreg"))) {
             if (a.size() != 2 || (op != "COPY" && n.op != "G_BITCAST"))
