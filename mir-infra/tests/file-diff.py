@@ -33,9 +33,9 @@ def prove():
     repeat.write_text(source.read_text().replace("@chain", "@repeat_mask").replace("i16", "i8"))
     report = check(GMIR, "pass", source, real, shifts, repeat, three, "--pass", "legalizer", "--file-diff",
                    "--run", "llc -mtriple=aarch64-linux-gnu -global-isel -global-isel-abort=1 %s",
-                   "--strict-ci", "--output", "batch", code=6)
-    assert report["libraryChecks"] == 1 and report["summary"]["verdict"] == "PARTIAL"
-    assert report["counts"] == {"PROVED": 11, "UNSUPPORTED": 2}
+                   "--strict-ci", "--output", "batch")
+    assert report["libraryChecks"] == 1 and report["summary"]["verdict"] == "PROVED"
+    assert report["counts"] == {"PROVED": 13}
     example, llvm, shift, shared, longer = report["runs"]
     row = longer["functions"]["three"]
     assert row["status"] == "PROVED" and row["basis"] == "function-theorem"
@@ -52,8 +52,15 @@ def prove():
     assert claim.count("Q0.verified") == 2 and "Q1.verified" not in claim
 
     functions = shift["functions"]
-    assert {name for name, row in functions.items() if row["status"] == "UNSUPPORTED"} == {
+    # These two functions have a store and no result. The theorem includes the memory.
+    assert {name for name, row in functions.items() if row.get("composition") == "sequential-memory"} == {
         "apint_type_mismatch", "lshr_or_extra_use"}
+    for name in ("apint_type_mismatch", "lshr_or_extra_use"):
+        row = functions[name]
+        assert row["status"] == "PROVED" and row["scope"] == "Function"
+        assert row["theorem"] == "programVerified" and row["basis"] == "function-theorem"
+        assert row["memory"] == {"model": "sequential", "scope": "one-execution-context",
+                                 "interference": "no-other-agent", "spaces": [0]}
     for name in ("shl_and", "shl_or"):
         row = functions[name]
         assert row["status"] == "PROVED" and row["composition"] == "choice-extension"
@@ -298,7 +305,7 @@ if __name__ == "__main__":
     if sys.argv[1] == "prove":
         prove()
     else:
-        replay("batch", "PARTIAL")
+        replay("batch", "PROVED")
         replay("both", "PROVED")
         replay("negative", "REFUTED")
         replay("masked", "UNKNOWN")
