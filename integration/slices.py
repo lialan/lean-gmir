@@ -6,10 +6,10 @@ from dependencies import ensure_region_core
 ensure_region_core()
 
 from region_core.storage import shared_inputs  # noqa: E402
-import float_format  # noqa: E402
+from worker import native_run  # noqa: E402
 from ir_layout import check, check_p0_layout as check_p0_layout  # noqa: E402
 from mir import (ASSERTIONS, CONVERSIONS, DIVFIX, COPIES, MINMAX3, OPS, POINTER_OPS, REGISTER,
-                 TYPE, Unsupported, bindings, check_vector_index)  # noqa: E402
+                 TYPE, Unsupported, bindings)  # noqa: E402
 
 PURE = ASSERTIONS | OPS | DIVFIX | set(MINMAX3) | COPIES | POINTER_OPS | CONVERSIONS | set("""
 G_CONSTANT G_ICMP G_FCMP G_FMAXIMUM G_BUILD_VECTOR G_BUILD_VECTOR_TRUNC G_CONCAT_VECTORS
@@ -344,83 +344,10 @@ def project(left, right, fixture, *, little=None, original=True):
     return ("inputs "+decl+"\n" if decl else ""), rename(x, src), rename(y, dst), info
 
 
-def check_vector_indices(lines, triple):
-    # Check original types before projection can discard the index or its definition.
-    if not triple or not any("_VECTOR_ELT" in line for line in lines):
-        return
-    types = dict(re.findall(rf"({REGISTER}):_\({TYPE}\)", "\n".join(lines)))
-    for line in lines:
-        if re.search(r"\bG_(?:INSERT|EXTRACT)_VECTOR_ELT\s", line):
-            index = line.rpartition(",")[2].strip()
-            reg = USE.fullmatch(index)
-            ty = types.get(reg[1], "") if reg else index.partition(" ")[0]
-            check_vector_index(triple, ty)
-
-
-def is_amdgpu(arch):
-    return re.fullmatch(r"amdgcn|amdgpu(?:9\.0a|[0-9]+(?:\.[0-9]+)?)?", arch) is not None
-
-
 def lower_instructions(lines, triple):
     """Expand target instructions only when the dump identifies the target."""
-    check_vector_indices(lines, triple)
-    prefix = fresh_prefix(lines, "%lower")
-    code, expanded = [], []
-    arch = triple.partition("-")[0]
-    for line in lines:
-        tmp = prefix + str(len(code))
-        if arch in ("aarch64", "arm64") and re.fullmatch(
-                rf"{REGISTER}:gpr\((?:[si](?:1|8|16|32|64)|p0)\) = (?:COPY|G_\w+) .+", line):
-            line = line.replace(":gpr(", ":_(", 1)
-            expanded.append("typed general-purpose register")
-        if arch in ("aarch64", "arm64"):
-            if m := re.fullmatch(rf"({REGISTER}):_\(p0\) = G_CONSTANT i64 0", line):
-                line = f"{m[1]}:_(p0) = G_INTTOPTR i64 0"
-                expanded.append("integral null pointer")
-            # AArch64 vector comparisons return all ones for a true lane.
-            if m := re.fullmatch(rf"({REGISTER}):_\((<(\d+) x [is](?:8|16|32|64)>)\) = (G_ICMP .+)", line):
-                code.append(f"{tmp}:_(<{m[3]} x i1>) = {m[4]}")
-                line = f"{m[1]}:_({m[2]}) = G_SEXT {tmp}"
-                expanded.append("vector comparison mask")
-            elif m := re.fullmatch(rf"(.+ = G_SELECT )({REGISTER})\((<(\d+) x [is](?:8|16|32|64)>)\)(, .+)", line):
-                code.append(f"{tmp}:_(<{m[4]} x i1>) = G_TRUNC {m[2]}({m[3]})")
-                line = f"{m[1]}{tmp}{m[5]}"
-                expanded.append("vector condition low bit")
-        if m := re.fullmatch(rf"({REGISTER}):_\(i(\d+)\) = G_INTRINSIC intrinsic\(@llvm\.(pext|pdep)\), "
-                              rf"({REGISTER})\(i\2\), ({REGISTER})\(i\2\)", line):
-            op = "G_" + m[3].upper()
-            line = f"{m[1]}:_(i{m[2]}) = {op} {m[4]}(i{m[2]}), {m[5]}(i{m[2]})"
-            expanded.append(op)
-        elif target := re.search(r" = (G_AMDGPU_[SU]M(?:IN|AX)3|G_ORC_B) ", line):
-            if target[1] == "G_ORC_B":
-                check(arch in ("riscv32", "riscv64"), "expected RISC-V triple")
-            else:
-                check(is_amdgpu(arch), "expected AMDGPU triple")
-            expanded.append(target[1])
-        elif m := re.fullmatch(rf"({REGISTER}):_\((<\d+ x [is](8|16|32|64)>)\) = "
-                             rf"G_V([AL])SHR ({REGISTER})(?:\(\2\))?, (\d+)", line):
-            reg, ty, width, shift, value, amount = m.groups()
-            check(arch == "aarch64" and 0 < int(amount) < int(width), "unsupported vector shift")
-            code.append(f"{tmp}:_({ty}) = G_SPLAT_VECTOR i{width} {amount}")
-            line = f"{reg}:_({ty}) = G_{shift}SHR {value}, {tmp}"
-            expanded.append("G_V"+shift+"SHR")
-        elif m := re.fullmatch(rf"({REGISTER}):_\(([fs]32)\) = G_AMDGPU_CVT_F32_UBYTE([0-3]) "
-                               rf"({REGISTER})(?:\([is]32\))?", line):
-            reg, ty, byte, value = m.groups()
-            check(is_amdgpu(arch), "expected AMDGPU triple")
-            code.append(f"{tmp}:_(i32) = G_UBFX {value}, i32 {8*int(byte)}, i32 8")
-            line = f"{reg}:_({ty}) = G_UITOFP {tmp}"
-            expanded.append("G_AMDGPU_CVT_F32_UBYTE"+byte)
-        elif m := re.fullmatch(rf"({REGISTER}):_\({TYPE}\) = G_FCONSTANT (\w+) (.+)", line):
-            reg, ty, keyword, text = m.groups()
-            try:
-                fmt = float_format.format_of(ty)
-                check(keyword in ("half", "float", "double") and fmt.keyword == keyword,
-                      "format mismatch")
-                bits = float_format.constant(fmt, text)
-            except ValueError as exc:
-                raise Unsupported(f"G_FCONSTANT {exc}") from exc
-            line = f"{reg}:_({ty}) = G_CONSTANT i{fmt.width} 0x{bits:0{fmt.width // 4}x}"
-            expanded.append("G_FCONSTANT")
-        code.append(line)
-    return code, expanded
+    try:
+        result = native_run("mir-text", "lower", triple, text="\n".join(lines))
+    except ValueError as exc:
+        raise Unsupported(str(exc)) from exc
+    return result["lines"], result["expanded"]

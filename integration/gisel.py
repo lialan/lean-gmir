@@ -9,8 +9,8 @@ import subprocess
 import tempfile
 from urllib.parse import quote
 
-from mir import REGISTER, TYPE, Invalid, Unsupported, read_rewrite
-from slices import check_p0_layout, check_vector_indices, is_amdgpu, lower_instructions, memory_change, project
+from mir import Invalid, Unsupported, read_rewrite
+from slices import check_p0_layout, lower_instructions, memory_change, project
 from mir_documents import mir_documents, yaml_scalar as yaml_scalar
 from target import byte_order, same_target, subtargets, target_fields, yaml_breaks
 from worker import BIN as BIN, native_run, require
@@ -221,6 +221,10 @@ def ir_backend(arch):
 
 def check_backend(arch):
     return run_options("target", arch)["check"]
+
+
+def is_amdgpu(arch):
+    return check_backend(arch) == "amd"
 
 
 def late_stops(flags):
@@ -437,43 +441,12 @@ def compile_side(binary, args, path, cut, dest, *, forward=False, isolated=False
 
 
 def computation(lines, *, fixture=False):
-    if not lines or not re.fullmatch(r"bb\.[^:]+:", lines[0]):
-        raise Unsupported("expected a single basic block")
-    live, code, outputs = {}, [], {}
-    # A single-pass MIR fixture can end with explicit output copies.
-    # Keep this boundary distinct from a function with a real return.
-    output_copy = re.compile(rf"(\$\w+) = COPY ({REGISTER})\({TYPE}\)")
-    ret = None if fixture and output_copy.fullmatch(lines[-1]) else lines[-1]
-    for line in (lines[1:] if ret is None else lines[1:-1]):
-        if line.startswith("liveins:") and not code and not outputs:
-            continue
-        src = re.fullmatch(rf"({REGISTER}):_\({TYPE}\) = COPY (\$\w+)", line)
-        dst = output_copy.fullmatch(line)
-        if src and not code and not outputs and src[3] not in live:
-            live[src[3]] = (src[1], src[2])
-        elif dst and dst[1] not in outputs:
-            outputs[dst[1]] = (dst[2], dst[3])
-        elif not outputs and re.fullmatch(rf"{REGISTER}:_\({TYPE}\) = COPY {REGISTER}\({TYPE}\)", line):
-            code.append(line)
-        elif (not outputs and re.fullmatch(r"%.* = (?:[a-z]+ )*G_\w+ .*", line)
-              and not re.search(r"::|\$|\b(?:implicit|undef)\b", line)):
-            code.append(line)
-        else:
-            raise Unsupported("unmodeled instruction " + line)
-    if not outputs:
-        raise Unsupported("missing output copies")
-    if ret is not None and (not re.fullmatch(r"(RET_ReallyLR|PseudoRET|RetRA|SI_RETURN)( implicit \$\w+(, implicit \$\w+)*)?", ret)
-            or set(re.findall(r"\$\w+", ret)) not in (set(), set(outputs))):
-        raise Unsupported("unmodeled return boundary")
-    signature = (ret, sorted((p,t) for p,(_,t) in live.items()),
-                 sorted((p,t) for p,(_,t) in outputs.items()))
-    decl = ", ".join(f"%in{i}:_({t})" for i,(_,t) in enumerate(signature[1]))
-    names = {live[p][0]: f"%in{i}" for i,(p,_) in enumerate(signature[1])}
-    if len(names) != len(live):
-        raise Unsupported("duplicate live-in")
-    code.append("ret " + ", ".join(outputs[p][0] for p in sorted(outputs)))
-    body = re.sub(REGISTER, lambda m: names.get(m[0], "%v" + m[0][1:]), "\n".join(code))
-    return signature, ("inputs " + decl + "\n" if decl else ""), body + "\n"
+    try:
+        block = native_run("mir-text", "fixture" if fixture else "block", "", text="\n".join(lines))
+    except ValueError as exc:
+        raise Unsupported(str(exc)) from exc
+    signature = (block["boundary"], list(map(tuple, block["live"])), list(map(tuple, block["outputs"])))
+    return signature, block["inputs"], block["body"]
 
 
 def record_answer(item, answer, key, cert):
@@ -603,8 +576,8 @@ def validate_functions(ir, target, bodies, batch, *, source=None):
             results[name] = dict(status="NO_COMPARABLE_GMIR")
             continue
         try:
-            check_vector_indices(bodies[name], target["triple"])
-            signature, inputs, actual = computation(fold_insert_extract(bodies[name]))
+            lines = fold_insert_extract(bodies[name], target["triple"])
+            signature, inputs, actual = computation(lines)
             expected = reference(source[name], signature, target)
         except (Invalid, Unsupported) as exc:
             results[name] = dict(status="UNSUPPORTED", reason=str(exc))

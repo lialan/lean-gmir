@@ -46,6 +46,7 @@ int execute(Strings args, fs::path output, fs::path input = {},
 O parseRunText(StringRef Mode, StringRef Text);
 Strings commands(StringRef Text, unsigned *RunCount = nullptr);
 bool hasIRTarget(StringRef Text);
+O parseMIRText(StringRef Mode, StringRef Triple, StringRef Text);
 O irInfo(StringRef Mode, StringRef Text);
 O layoutFields(StringRef Layout);
 bool supportsReferenceLayout(const DataLayout &DL);

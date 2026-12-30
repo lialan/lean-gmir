@@ -2087,13 +2087,19 @@ int mainImpl(int argc, char **argv) {
   o.bin = fs::path(Executable).parent_path();
   o.root = o.bin.parent_path().parent_path();
   o.command = argv[1];
-  if (o.command == "run-text" || o.command == "ir-info") {
-    require(argc == 3, "expected a text mode");
+  if (o.command == "run-text" || o.command == "ir-info" ||
+      o.command == "mir-text") {
+    require(argc == (o.command == "mir-text" ? 4 : 3), "expected a text mode");
     auto Input = MemoryBuffer::getSTDIN();
     require(bool(Input), "cannot read input text");
     StringRef Text = (*Input)->getBuffer();
-    auto Result = o.command == "run-text" ? parseRunText(argv[2], Text)
-                                          : irInfo(argv[2], Text);
+    O Result;
+    if (o.command == "mir-text")
+      Result = parseMIRText(argv[2], argv[3], Text);
+    else if (o.command == "ir-info")
+      Result = irInfo(argv[2], Text);
+    else
+      Result = parseRunText(argv[2], Text);
     outs() << V(std::move(Result)) << '\n';
     return 0;
   }

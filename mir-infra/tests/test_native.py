@@ -2218,6 +2218,66 @@ body: |
             with self.subTest(change=change):
                 self.assertIn("error", parse("reference", json.dumps(request | change)))
 
+    def test_text_mir(self):
+        def parse(mode, text, triple="aarch64"):
+            return json.loads(subprocess.check_output([BIN / "gmir-native", "mir-text", mode, triple],
+                                                      input=text.encode(), timeout=10))
+
+        block = """bb.0:
+%arg:_(i32) = COPY $w1
+%0:_(i32) = COPY $w0
+%in0:_(i32) = G_SUB %arg, %0
+$w1 = COPY %0(i32)
+$w0 = COPY %in0(i32)"""
+        ret = "RET_ReallyLR implicit $w0, implicit $w1"
+        result = parse("block", block + "\n" + ret)
+        self.assertEqual(result["inputs"], "inputs %in0:_(i32), %in1:_(i32)\n")
+        self.assertEqual(result["body"], "%vin0:_(i32) = G_SUB %in1, %in0\nret %vin0, %in0\n")
+        self.assertEqual(result["outputs"], [["$w0", "i32"], ["$w1", "i32"]])
+        self.assertEqual(parse("fixture", block), dict(result, boundary=None))
+        for bad in (block, block.split("\n$")[0] + "\n" + ret,
+                    block.replace("%arg:", "%0:") + "\n" + ret,
+                    block + "\n" + ret.replace("$w1", "$w0"),
+                    block + "\n" + ret.replace("$w1", "$w2")):
+            with self.subTest(bad=bad):
+                self.assertIn("error", parse("block", bad))
+
+        seed = """%a:_(<vscale x 2 x i64>) = G_IMPLICIT_DEF
+%b:_(i64) = G_CONSTANT i64 -7
+%c:_(i64) = G_CONSTANT i64 0
+%d:_(<vscale x 2 x i64>) = G_INSERT_VECTOR_ELT %a, %b(i64), %c(i64)
+%e:_(i64) = G_EXTRACT_VECTOR_ELT %d(<vscale x 2 x i64>), %c(i64)"""
+        self.assertEqual(parse("splat", seed)["lines"], ["%e:_(i64) = G_CONSTANT i64 -7"])
+        self.assertIn("vector index", parse("splat", seed, "amdgcn")["error"])
+        for reg in "abcd":
+            with self.subTest(reg=reg):
+                self.assertIn("error", parse("splat", seed + "\n%r:_(i64) = COPY %" + reg))
+
+        mask = """%lower:_(<2 x i32>) = G_ICMP intpred(eq), %x, %y
+%z:_(<2 x i32>) = G_SELECT %lower(<2 x i32>), %x, %y"""
+        self.assertEqual(parse("lower", mask)["lines"], [
+            "%lower_0:_(<2 x i1>) = G_ICMP intpred(eq), %x, %y",
+            "%lower:_(<2 x i32>) = G_SEXT %lower_0",
+            "%lower_2:_(<2 x i1>) = G_TRUNC %lower(<2 x i32>)",
+            "%z:_(<2 x i32>) = G_SELECT %lower_2, %x, %y"])
+        self.assertEqual(parse("lower", mask, "amdgcn")["lines"], mask.splitlines())
+
+    def test_text_float_constants(self):
+        def parse(value):
+            line = "%f:_(f32) = G_FCONSTANT float " + value
+            return json.loads(subprocess.check_output([BIN / "gmir-native", "mir-text", "lower", ""],
+                                                      input=line.encode(), timeout=10))
+
+        for value, bits in (("-0.0", "80000000"), ("+snan(0x1)", "7f800001"),
+                            ("1.000000059604644775390625", "3f800000"),
+                            ("0x1.0p-149", "00000001"), ("f0x7fc01234", "7fc01234")):
+            with self.subTest(value=value):
+                self.assertEqual(parse(value)["lines"], ["%f:_(f32) = G_CONSTANT i32 0x" + bits])
+        for value in ("+nan(0x400000)", "+snan(0x0)", "0x3ff0000000000001", "0x7ff8000000000001",
+                      "1.0e9999", "1.0e-9999", "1.0 garbage", "f0x123"):
+            with self.subTest(value=value):
+                self.assertIn("error", parse(value))
+
     def test_run_text(self):
         def parse(mode, text):
             return json.loads(subprocess.check_output([BIN / "gmir-native", "run-text", mode],
