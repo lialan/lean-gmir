@@ -150,6 +150,40 @@ class NoFuzzing(unittest.TestCase):
                     comment = "".join("// " + line + "\n" for line in body.splitlines())
                     path.write_text(comment + "static void emitSearch(raw_ostream &OS) {}\n")
                     self.assertEqual(gate.inspect_source(path), [])
+            # The names in these forms do not say that they are trial values.
+            neutral = {
+                "loop over literal values": [
+                    "constexpr unsigned Values[] = {1, 0, 2, 255};\n  for (unsigned V : Values)\n    Rows.push_back(V);",
+                    'StringRef Digits[] = {"00", "01", "ff"};\n  for (unsigned I = 0; I < 3; ++I)\n    Rows.push_back(Digits[I]);',
+                    "for (uint64_t V : {0u, 1u, ~0u})\n    Rows.push_back(V);"],
+                "nested loops over literal values": [
+                    "for (unsigned X : {0u, 1u, ~0u}) {\n    for (bool Y : {false, true})\n      check(X, Y);\n  }"],
+                "candidate search": [
+                    'OS << "def found := ([1, 0, 2, 255].filter (fun x => differs x)).head?";',
+                    'OS << "(rows.filter fun x => " << Name\n     << " x)[0]?";'],
+                "small domain enumeration": [
+                    "for (unsigned I = 0; I < (1u << Bits); ++I)\n    Rows.push_back(APInt(Bits, I));",
+                    "uint64_t End = uint64_t(1) << Bits;\n  for (uint64_t I = 0; I != End; ++I)\n    Rows.push_back(APInt(Bits, I));",
+                    'OS << "(List.range (2 ^ 8)).all check";'],
+                "bit pattern enumeration": [
+                    "for (unsigned I = 0; I < Bits; ++I)\n    Rows.push_back(uint64_t(1) << I);",
+                    "for (unsigned I : llvm::seq(0u, Bits))\n    Row.setBit(I);"],
+                "fixed floating point operand": [
+                    "Rows.push_back(0x7f800002);", 'OS << "(32," << R << ",0x7f800002)";', 'Rows.push_back("7c02");',
+                    "Rows.push_back(APFloat::getSNaN(APFloat::IEEEsingle()));"],
+            }
+            for reason, bodies in neutral.items():
+                for body in bodies:
+                    with self.subTest(body=body):
+                        path.write_text("static void emitQuery(raw_ostream &OS) {\n  " + body + "\n}\n")
+                        self.assertIn(reason + " in emitQuery", str(gate.inspect_source(path)))
+            for body in ["for (unsigned I = 0; I < Shape.Count; ++I)\n    use(I);", "for (bool Old : {false, true})\n    use(Old);",
+                         'for (StringRef Format : {"f16", "f32", "f64"})\n    use(Format);',
+                         "Mask = 0x7fffffff & 0xffff0000 & 0x7f80 & 0x7c00 & 0x7f800000;",
+                         "if (N < (uint64_t(1) << Bits))\n    use(N);", "return APFloat::getSNaN(Sem, Negative, &Payload);"]:
+                with self.subTest(clean=body):
+                    path.write_text("static void emitQuery(raw_ostream &OS) {\n  " + body + "\n}\n")
+                    self.assertEqual(gate.inspect_source(path), [])
         # Each exception for the driver names the section that permits the site.
         section = "Permitted sites in the C++ driver"
         self.assertIn("### " + section, (gate.ROOT / "docs/zero-fuzzing.md").read_text())

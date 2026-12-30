@@ -23,15 +23,18 @@ complete programs on Boolean circuits over the unknown entry registers, the
 entry bytes with their permissions and the choices of the new side (b). The
 CaDiCaL solver of the Lean toolchain gets the statement that no permitted result
 of the old side allows the result of the new side (c). Its local search and its
-random decisions are off. The answer is the least model in a fixed order of the
-bits. The number of queries has a fixed limit that depends only on the size of
-the circuit. Above it the remaining bits come from the last model, which can
-then be larger than the least one. No limit uses the time, so each run gives the
-same answer. The generated file adds the answer as definitions. The theorem
-after them uses the original programs and the original checker, and the kernel
-must accept it. An unsatisfiable query, an exhausted conflict budget and an
+random decisions are off. The driver reduces the first model to the least model
+in a fixed order of the bits. The result can be larger than the least model in
+two cases. First, the number of queries has a fixed limit that depends only on
+the size of the circuit. Above it the remaining bits come from the last model.
+Second, each reduction query stops after 4000 conflicts. A bit whose query stops
+in this way keeps its value from the last model. No limit uses the time, so each
+run gives the same answer. The generated file adds the answer as definitions.
+The theorem after them uses the original programs and the original checker, and
+the kernel must accept it. An unsatisfiable query, an exhausted conflict budget and an
 operation without a circuit give an error. The claim then has no refutation and
-the verdict stays UNKNOWN.
+the verdict stays UNKNOWN. If the solver is not installed, the reason of the
+verdict is `solver cadical not found at` and the path.
 
 | Function in `mir-infra/gmir` | Removed search | Source | Constraint or check |
 | --- | --- | --- | --- |
@@ -58,10 +61,17 @@ names this section.
 
 | Function in `mir-infra/gmir` | Source | Reason |
 | --- | --- | --- |
-| `emitCanonicalization`, choice of a source NaN | a, g | The target result is known and the claim needs the choice number that gives it. `nanChoices` has each result that no environment can change, by `nanFixed_choices`. `wideChoices` adds both values of each choice bit above it. The kernel checks the refinement for every target choice. |
+| `emitCanonicalization`, choice of a source NaN | a, g | The target result is known and the claim needs the choice number that gives it. The list has a number for each result that no environment can change. This is proved for each function that the driver searches with: `nanFixed_choices` for `nanFixed` and `FPOp.fixed_choices` for `FPOp.fixed`, both over `nanChoices`, and `FPWide.fixed_choices` for `FPWide.fixed` over `wideChoices`. The kernel checks the refinement for every target choice. |
 | `emitCanonicalization`, signs of a closed block | g | `matchingSigns` splits on every assignment of at most six source sign choices. The block has no input. The kernel checks the assignment against every target execution. |
 | `emitRegisterBytes`, `storeWitness`, `frozenRule` | a, f | Two different symbolic bytes or choices differ when one is nonzero. The witness names this byte or choice. |
-| `rotateTerm` in `ClosedRewrite.cpp` | a | The loops write one theorem for each registered width and direction. They have no operand value. |
+| `rotateTerm` in `ClosedRewrite.cpp` | a, f | The loops write one theorem for each registered width and direction. The mask literal is a part of the program template. They have no operand value. |
+| `packedMaskTerm` in `ClosedRewrite.cpp` | a, f | The loops build one program template for each conversion format, destination selector and mask form. The two values are immediate operands of the template. The function names a theorem only if the complete DAG is equal to the template. No program is executed. |
+| `emitSignBits` in `Proof.cpp` | a | Write one equation between the sign mask and `BitVec.intMin` for each lane width. Lean proves each equation. |
+| `volatileHalfwords` in `Policies.cpp` | f | The list has the alignments of the three loads at the byte offsets 0, 2 and 4. The function compares the LLVM text with them. |
+| `firstFPRWidth` in `RegisterBytes.cpp` | f | The lists have the byte sizes of the AArch64 register classes and of the instruction names. The function compares names. |
+| `supportsReferenceLayout` in `RunOptions.cpp` | f | The list has the integer types whose alignment the data layout must limit. |
+| `Projection.h`, set of freezes | f | One bit of a set for each freeze that an output uses. |
+| `inferIndexTarget` in `mir-infra/llvm/Tracking.h` | f | One bit of a set for each LLVM target that knows the register or the opcode name. |
 | `leanSource`, `emitCanonicalization`, `emitConditions`, `totalClaim` | f | These definitions put the answer of a query or the recorded certificate into the claim. The kernel checks them. |
 | `emitFixedProof`, `emitReadProof` | f | `input` converts the answer of the query to registers. The address of a volatile request is the declared alignment, which is legal for the request, and the reply comes from the query. |
 | `emitFinalBytes` in `Effects.cpp` | b | Print the bytes at the addresses that the programs of the checked witness write. |
@@ -70,9 +80,20 @@ names this section.
 
 The static part of `tests/no_fuzzing.py` reads each `.cpp`, `.h` and `.patch` file in
 `mir-infra`. It applies its rules to the C++ code and to the Lean text in the
-string literals. It reports generators, names of trial values, searches in a list,
-one-bit patterns, fixed NaN operands, nested loops over literal values and each
-emitted definition of an entry state or a choice. An exception has the digest of
+string literals. It reports these forms:
+
+- Generators and names of trial values.
+- A search in a list, also as a filter with a read of the first result.
+- A loop over a list with three or more literal numbers, and nested loops over
+  literal values.
+- A loop over each value of a small word, for example with the bound `1u << Bits`.
+- A one-bit pattern from a loop index.
+- A signaling NaN, or a positive quiet NaN with a payload, in each format.
+- Each emitted definition of an entry state or a choice.
+
+The rules for lists, loops, bit patterns and NaN literals do not depend on the
+name of a variable. The audit reads the text and does not follow a value through
+a call. A list with two literals outside nested loops is not reported. An exception has the digest of
 one statement and must name a heading of this document.
 
 ## Pre-ISel verification E

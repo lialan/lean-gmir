@@ -43,13 +43,16 @@ EXCEPTIONS = {
     ("GMIR/Separate/Search.lean", "program", "d774c19b7a5e2adc2de9cc7b"): "docs/zero-fuzzing.md, C++ driver: read the repeated state from the model",
     ("GMIR/Separate/Search.lean", "rewrite", "3a24f356d227ce87c7a40f1e"): "docs/zero-fuzzing.md, C++ driver: read the poison inputs from the model",
     ("GMIR/Separate/Search.lean", "walk", "5e469e9e4cfb0ad47ce2a00a"): "docs/zero-fuzzing.md, C++ driver: one symbolic state for each step within the bound of the query",
-    ("mir-infra/gmir/Canonicalize.cpp", "emitCanonicalization", "113dde7d6f19b632f2d9f63f"): "docs/zero-fuzzing.md, Permitted sites in the C++ driver: the source choice for a known NaN result, from a list with a completeness theorem",
+    ("mir-infra/gmir/Canonicalize.cpp", "emitCanonicalization", "0946706efe1dc2d8cd8e2435"): "docs/zero-fuzzing.md, Permitted sites in the C++ driver: the bit of one source sign in the complete split of matchingSigns",
+    ("mir-infra/gmir/Canonicalize.cpp", "emitCanonicalization", "113dde7d6f19b632f2d9f63f"): "docs/zero-fuzzing.md, Permitted sites in the C++ driver: the source choice for a known NaN result, from a list that is complete by FPOp.fixed_choices",
     ("mir-infra/gmir/Canonicalize.cpp", "emitCanonicalization", "19c897704f657489c4cb4b13"): "docs/zero-fuzzing.md, Permitted sites in the C++ driver: the recorded assignment of a certificate",
     ("mir-infra/gmir/Canonicalize.cpp", "emitCanonicalization", "43baf70ca3ec6b08a5bd3144"): "docs/zero-fuzzing.md, Permitted sites in the C++ driver: the entry contract of the claim",
-    ("mir-infra/gmir/Canonicalize.cpp", "emitCanonicalization", "688d5d96a457a174038a39c7"): "docs/zero-fuzzing.md, Permitted sites in the C++ driver: the source choice for a known NaN result, from a list with a completeness theorem",
-    ("mir-infra/gmir/Canonicalize.cpp", "emitCanonicalization", "7ce7a9543f0dbed94886e419"): "docs/zero-fuzzing.md, Permitted sites in the C++ driver: the source choice for a known NaN result, from a list with a completeness theorem",
-    ("mir-infra/gmir/Canonicalize.cpp", "emitCanonicalization", "f4e252d234fb6ff5a74931a0"): "docs/zero-fuzzing.md, Permitted sites in the C++ driver: the source choice for a known NaN result, from a list with a completeness theorem",
+    ("mir-infra/gmir/Canonicalize.cpp", "emitCanonicalization", "688d5d96a457a174038a39c7"): "docs/zero-fuzzing.md, Permitted sites in the C++ driver: the source choice for a known NaN result, from a list that is complete by FPOp.fixed_choices",
+    ("mir-infra/gmir/Canonicalize.cpp", "emitCanonicalization", "7ce7a9543f0dbed94886e419"): "docs/zero-fuzzing.md, Permitted sites in the C++ driver: the source choice for a known NaN result, from a list that is complete by nanFixed_choices",
+    ("mir-infra/gmir/Canonicalize.cpp", "emitCanonicalization", "f4e252d234fb6ff5a74931a0"): "docs/zero-fuzzing.md, Permitted sites in the C++ driver: the source choice for a known NaN result, from a list that is complete by FPWide.fixed_choices",
+    ("mir-infra/gmir/ClosedRewrite.cpp", "packedMaskTerm", "fb49c7bb4b3b0b76c23bbc0b"): "docs/zero-fuzzing.md, Permitted sites in the C++ driver: program templates for the immediate operand, compared with the complete DAG",
     ("mir-infra/gmir/ClosedRewrite.cpp", "rotateTerm", "419bbd9f2dd5c8131e70dffb"): "docs/zero-fuzzing.md, Permitted sites in the C++ driver: one theorem for each registered width and direction",
+    ("mir-infra/gmir/ClosedRewrite.cpp", "rotateTerm", "a01775fd28856a6e32f0df67"): "docs/zero-fuzzing.md, Permitted sites in the C++ driver: the mask literal of the program template",
     ("mir-infra/gmir/Conditions.cpp", "bindConditions", "405d02237435ea1a0431c2a8"): "docs/zero-fuzzing.md, Permitted sites in the C++ driver: read one entry register from the model of the solver",
     ("mir-infra/gmir/Conditions.cpp", "bindConditions", "408caa3b2a0e0d4074ff94b0"): "docs/zero-fuzzing.md, Permitted sites in the C++ driver: the answer of the solver query",
     ("mir-infra/gmir/Conditions.cpp", "emitConditions", "2813660193ddcb8c8b629de6"): "docs/zero-fuzzing.md, Permitted sites in the C++ driver: the recorded assignment of a certificate",
@@ -59,12 +62,20 @@ EXCEPTIONS = {
     ("mir-infra/gmir/Effects.cpp", "emitFixedProof", "85d3867222dbe91d0ae29f80"): "docs/zero-fuzzing.md, Permitted sites in the C++ driver: the entry registers of the query",
     ("mir-infra/gmir/Effects.cpp", "emitReadProof", "104b34a1590f622a71363089"): "docs/zero-fuzzing.md, Permitted sites in the C++ driver: the reply from the answer of the query",
     ("mir-infra/gmir/Effects.cpp", "emitReadProof", "b56e807f6bf64d352cbffdd0"): "docs/zero-fuzzing.md, Permitted sites in the C++ driver: a legal address of the volatile request, from its alignment",
+    ("mir-infra/gmir/Policies.cpp", "volatileHalfwords", "7650710927185703d5a6445c"): "docs/zero-fuzzing.md, Permitted sites in the C++ driver: the alignments of the three loads in the expected LLVM text",
+    ("mir-infra/gmir/Projection.h", "", "c113d0795f0a5fecf00ab469"): "docs/zero-fuzzing.md, Permitted sites in the C++ driver: the set of freeze numbers that one output uses",
+    ("mir-infra/gmir/Proof.cpp", "emitSignBits", "60795abf88423de645627c19"): "docs/zero-fuzzing.md, Permitted sites in the C++ driver: one equation of the sign mask for each lane width",
     ("mir-infra/gmir/Proof.cpp", "leanSource", "0c769a1ad303c3c9dcb2c691"): "docs/zero-fuzzing.md, Permitted sites in the C++ driver: the recorded assignment of a certificate",
     ("mir-infra/gmir/Proof.cpp", "leanSource", "0ef67eaa4d29a6cf92059b9b"): "docs/zero-fuzzing.md, Permitted sites in the C++ driver: the answer of the query or of the certificate as an assignment",
     ("mir-infra/gmir/Proof.cpp", "leanSource", "3502a5d92c08ec8d8cab08fa"): "docs/zero-fuzzing.md, Permitted sites in the C++ driver: print the lanes of the checked assignment",
     ("mir-infra/gmir/Proof.cpp", "leanSource", "95da7310d58f7dab0d6375d6"): "docs/zero-fuzzing.md, Permitted sites in the C++ driver: the answer of the query or of the certificate as an assignment",
     ("mir-infra/gmir/Proof.cpp", "leanSource", "be75725ecefff1119677dc64"): "docs/zero-fuzzing.md, Permitted sites in the C++ driver: the answer of the query or of the certificate as an assignment",
+    ("mir-infra/gmir/RegisterBytes.cpp", "firstFPRWidth", "4d5b4de50d6c10e29798406b"): "docs/zero-fuzzing.md, Permitted sites in the C++ driver: the byte sizes of the AArch64 register classes",
+    ("mir-infra/gmir/RegisterBytes.cpp", "firstFPRWidth", "9e9befa8947ccf46c4256c07"): "docs/zero-fuzzing.md, Permitted sites in the C++ driver: the byte sizes in the AArch64 instruction names",
+    ("mir-infra/gmir/RunOptions.cpp", "supportsReferenceLayout", "a910afce46a123ab9ed51cbd"): "docs/zero-fuzzing.md, Permitted sites in the C++ driver: the integer types whose alignment the layout must limit",
     ("mir-infra/gmir/Total.cpp", "totalClaim", "89d3509a325076f227328b85"): "docs/zero-fuzzing.md, Permitted sites in the C++ driver: the answer of the query as registers",
+    ("mir-infra/llvm/Tracking.h", "inferIndexTarget", "4cc77f2538af5273dffc181b"): "docs/zero-fuzzing.md, Permitted sites in the C++ driver: the set of LLVM targets that know a register name",
+    ("mir-infra/llvm/Tracking.h", "inferIndexTarget", "c01f97662539dc4b1741a494"): "docs/zero-fuzzing.md, Permitted sites in the C++ driver: the set of LLVM targets that know an opcode name",
     ("GMIR/MemoryReads.lean", "resume", "d6bddb2a10f5c44810ab6f8e"): "write each reply lane of a supplied volatile read",
     ("GMIR/MemoryReads.lean", "RefinesWith", "9b155a1c99afa56ed97d01f8"): "quantify both continuations over matching volatile read requests",
     ("GMIR/PickedRead.lean", "Refines", "5aaa9d373e05368679b9e0bc"): "quantify over target and source choices of the supplied read",
@@ -2057,15 +2068,20 @@ CPP_TOKEN = re.compile(r'''//[^\n]*|/\*.*?\*/|R"(?P<tag>\w*)\((?P<raw>.*?)\)(?P=
                        r'''"(?P<text>(?:[^"\\\n]|\\.)*)"|'(?:[^'\\\n]|\\.)+\'''', re.S)
 CPP_FUNCTION = re.compile(r"^(?![\s#/}])(?!(?:namespace|using|struct|class|enum|extern|typedef)\b)"
                           r"[^;={}]*?\b([\w:~]+)\s*\([^;]*?\)\s*(?:const\s*)?\{", re.M)
-CPP_VALUES = r"\{\s*(?:-?\w+\.?\w*\s*,\s*)+-?\w+\s*\}"
+CPP_VALUES = r"\{\s*(?:[-~!]?\w+\.?\w*\s*,\s*)+[-~!]?\w+\s*\}"
 CPP_RULES = (
     (re.compile(r"\b(?:" + "|".join(sorted(GENERATORS)) + r"|mt19937\w*|minstd_rand0?|random_shuffle|"
                 r"RandomNumberGenerator|\w+_distribution)\b|\bIO\s*\.\s*rand\w*"), "generator"),
     (re.compile(r"\b(?:" + "|".join(sorted(ENTRIES)) + r")\b|"
                 r"\b\w*(?:[sS]ampled?s?|[pP]robes?|[tT]rials?)\b"), "trial values"),
     (re.compile(r"\.\s*(?:find\?|findSome\?|find!|findM\?|findSomeM\?|firstM)\s*(?:\(|\$|<\||fun\b|[a-z]|\Z)"), "candidate search"),
-    (re.compile(r"\b(?:getOneBitSet|flipAllBits)\b"), "bit pattern enumeration"),
-    (re.compile(r"\b0x(?:7f800001|7f81|7c01|7ff0000000000001|7c0f|7f8f)\b", re.I), "fixed floating point operand"),
+    (re.compile(r"\.\s*(?:filter(?:Map)?M?|dropWhile|partition|span)\b.{0,400}?"
+                r"(?:\b(?:head|getLast|get|take)(?:[?!DI]|\b)|\[\s*0\s*\])", re.S), "candidate search"),
+    (re.compile(r"\bList\s*\.\s*(?:range|finRange)\s*\(?\s*(?:2\s*\^|1\s*<<<|\d{2,})|"
+                r"\[\s*:\s*(?:2\s*\^|1\s*<<<|\d{3,})"), "small domain enumeration"),
+    (re.compile(r"\b(?:getOneBitSet|flipAllBits)\b|"
+                r"\bfun\s+(\w+)[^=]*=>[^,\n]*?(?:\b1(?:#\w+)?\s*<<<|\b2\s*\^|\btwoPow\s+\w+)\s*\1\b"), "bit pattern enumeration"),
+    (re.compile(r"\bgetSNaN\s*\((?:[^(),]|\([^()]*\))*(?:,\s*\w+\s*)?\)|\bsignaling_NaN\b"), "fixed floating point operand"),
     (re.compile(r"\bfor\s*\([^;(){}]*:\s*" + CPP_VALUES + r"\s*\)\s*\{?\s*"
                 r"(?:for\s*\([^;(){}]*:\s*\w+\s*\)\s*\{?\s*)*"
                 r"for\s*\([^;(){}]*:\s*" + CPP_VALUES), "nested loops over literal values"),
@@ -2073,6 +2089,99 @@ CPP_RULES = (
 # A definition of an entry state or of a choice in the generated Lean text. It
 # must come from a query, from the certificate or from the obligation.
 CPP_EMITTED = re.compile(r"\bdef\s+(?:witness\w*|regs|coins|\w*[iI]nputs|entries|\w*[cC]oins|input|response|\w*[wW]itness|candidates?)\b")
+
+
+CPP_NUMBER = r"(?:0[xX][0-9a-fA-F]+|\d+)[uUlLzZ]*"
+CPP_ITEM = re.compile(rf"(?:\w+\s*\(\s*)?[-~+]?\s*{CPP_NUMBER}(?:\s*\))?|true|false|U?(?:INT|LONG|LLONG)\w*_(?:MIN|MAX)")
+CPP_ONE = r"(?:\b1[uUlLzZ]*|\(\s*1[uUlLzZ]*\s*\)|,\s*1[uUlLzZ]*\s*\))\s*<<\s*"
+# A bound with these forms covers each value of a word.
+CPP_DOMAIN = re.compile(CPP_ONE + r"|\b(?:maxUIntN|getMaxValue|getAllOnes|maskTrailingOnes)\b|\bexp2|\bpow\s*\(\s*2|"
+                        r"\b(?:25[56]|6553[56])[uUlL]*\b|\b0x(?:ff|100|ffff|10000)[uUlL]*\b", re.I)
+
+
+def cpp_nan(digits):
+    """A signaling NaN of a format of this width, or a quiet NaN with a chosen payload.
+
+    The masks 0x7fff..., 0xff... and the infinities are not operands of this kind."""
+    n, size = int(digits, 16), len(digits)
+    for width, fraction in ((16, 10), (16, 7), (32, 23), (64, 52)):
+        if size != width // 4:
+            continue
+        payload, exponent = n & (1 << fraction) - 1, n >> fraction & (1 << width - 1 - fraction) - 1
+        if not payload or exponent != (1 << width - 1 - fraction) - 1:
+            continue
+        quiet = payload >> fraction - 1
+        if not quiet or n >> width - 1 == 0 and payload not in (1 << fraction - 1, (1 << fraction) - 1):
+            # The infinity of bfloat is a quiet NaN of half.
+            return digits.lower() not in ("7f80", "ff80")
+    return False
+
+
+def cpp_close(code, start):
+    """The offset after the parenthesis or brace that closes the one at `start`."""
+    depth = 0
+    for match in re.compile(r"[({})]").finditer(code, start):
+        depth += 1 if match[0] in "({" else -1
+        if depth == 0:
+            return match.end()
+    return len(code)
+
+
+def cpp_values(text):
+    """The number of literals in an initializer list that has nothing else."""
+    items = [x.strip() for x in re.split(r"[,{}]", text)]
+    items = [x for x in items if x]
+    return len(items) if all(CPP_ITEM.fullmatch(x) for x in items) else 0
+
+
+def cpp_tables(code):
+    """Lists of literal values in a loop, loops over a complete small word and
+    one-bit words from a loop index. No rule depends on the name of a variable."""
+    nested = [m.span() for rule, reason in CPP_RULES if reason.startswith("nested") for m in rule.finditer(code)]
+    lists = []
+    for brace in re.finditer(r"\{", code):
+        end = cpp_close(code, brace.start())
+        if cpp_values(code[brace.start():end]) >= 3:
+            lists.append((brace.start(), end))
+    for start, end in lists:
+        head = code[max(code.rfind(c, 0, start) for c in ";{}") + 1:start]
+        if re.search(r"\bfor\s*\([^()]*(?:\([^()]*\)[^()]*)*:\s*[\w:<>\s]*\(?\s*$", head):
+            if not any(a <= start < b for a, b in nested):
+                yield start, "loop over literal values"
+        elif name := re.search(r"\b(\w+)\s*(?:\[[^\]]*\]\s*)*(?:=\s*[\w:<>\s]*)?\(?\s*$", head):
+            use = (rf"\bfor\s*\([^;{{}}]*?:[^;{{}}]*?\b{name[1]}\b|\b{name[1]}\s*\[\s*[A-Za-z_]|"
+                   rf"\b(?:\w+_of|\w*find\w*|for_each|transform|map_range|interleave\w*|copy_if|make_filter_range)\s*\(\s*{name[1]}\b|"
+                   rf"\b{name[1]}\s*\.\s*c?begin\b")
+            if re.search(use, code[end:]):
+                yield start, "loop over literal values"
+    functions = [0, *(m.start() for m in CPP_FUNCTION.finditer(code)), len(code)]
+    for begin, stop in zip(functions, functions[1:]):
+        indices = set(re.findall(r"(?:\+\+|--)\s*(\w+)\b|\b(\w+)\s*(?:\+\+|--)", code[begin:stop]))
+        indices = {a or b for a, b in indices}
+        for loop in re.compile(r"\b(for|while)\s*(?=\()").finditer(code, begin, stop):
+            head = code[loop.end() + 1:cpp_close(code, loop.end()) - 1]
+            parts = head.split(";")
+            if loop[1] == "for" and len(parts) == 3:
+                start, bound = parts[0], parts[1]
+                indices.update(set(re.findall(r"\b(\w+)\s*=(?!=)", start)) & set(re.findall(r"\w+", parts[2])))
+            elif loop[1] == "for":
+                # The colon of the loop, not of a qualified name.
+                start, bound = (re.split(r"(?<!:):(?!:)", head, maxsplit=1) + [""])[:2]
+                if re.search(r"\b(?:seq|seq_inclusive|enumerate|iota|index_range)\b", bound):
+                    indices.update(re.findall(r"\w+", start.partition("[")[2])[:1] or re.findall(r"\w+", start)[-1:])
+            else:
+                start, bound = "", head
+            # The bound can have a name of its own. Use its last value before the loop.
+            before = code[begin:loop.start()] + start + ";"
+            for name in set(re.findall(r"(?<![\w.>:])[A-Za-z_]\w*\b(?!\s*[(.\[]|->)", bound)):
+                values = re.findall(rf"(?<![\w.>])(?:{name}\s*=(?!=)|\w[\w<>]*\s+{name}\s*[({{])([^;,]*)", before)
+                bound += " " + values[-1] if values and name not in indices else ""
+            if CPP_DOMAIN.search(bound) or re.match(r"\s*APInt\b", start) and len(parts) == 3:
+                yield loop.start(), "small domain enumeration"
+        for index in indices:
+            for match in re.compile(CPP_ONE + rf"\(?\s*{index}\b|\b(?:setBit|flipBit|shl|rotl)\s*\(\s*{index}\b").finditer(
+                    code, begin, stop):
+                yield match.start(), "bit pattern enumeration"
 
 
 def cpp_source(source, sites):
@@ -2086,7 +2195,20 @@ def cpp_source(source, sites):
         for index in range(*token.span()):
             if code[index] != "\n":
                 code[index] = " "
+        # A number in a string stays a number in a list of values.
+        if kind:
+            code[token.start()] = '"'
+        if kind == "text" and re.fullmatch(r"(?:0x)?(?:[0-9a-fA-F]*\d[0-9a-fA-F]*|[fF]+)|-?\d+", token[kind]) and not (
+                re.fullmatch(r"b?f\d+", token[kind])):
+            code[token.start()] = "0"
     code = "".join(code)
+    # The text of one statement, also when it has more than one literal.
+    texts = []
+    for offset, text in literals:
+        if texts and not re.search(r"[;{}]", code[texts[-1][-1][0] + len(texts[-1][-1][1]):offset]):
+            texts[-1].append((offset, text))
+        else:
+            texts.append([(offset, text)])
     functions = [(m.start(), m[1]) for m in CPP_FUNCTION.finditer(code)]
     rows = source.split("\n")
     found = {}
@@ -2095,10 +2217,26 @@ def cpp_source(source, sites):
         line = source.count("\n", 0, offset) + 1
         found.setdefault(line, (offset, reason))
 
-    for offset, text in [(0, code), *literals]:
+    for pieces in [[(0, code)], *texts]:
+        text = " ".join(part for _, part in pieces)
+        starts = [0]
+        for _, part in pieces:
+            starts.append(starts[-1] + len(part) + 1)
         for rule, reason in CPP_RULES:
             for match in rule.finditer(text):
-                add(offset + match.start(), reason)
+                index = next(i for i in range(len(pieces)) if match.start() < starts[i + 1])
+                add(pieces[index][0] + match.start() - starts[index], reason)
+    for offset, reason in cpp_tables(code):
+        add(offset, reason)
+    for match in re.finditer(r"\b(?:0[xX]([0-9a-fA-F]+)|([1-9]\d{4,19}))[uUlLzZ]*\b", source):
+        digits = match[1] or f"{int(match[2]):x}"
+        digits = digits if match[1] or len(digits) == 4 else digits.zfill(8 if len(digits) <= 8 else 16)
+        if cpp_nan(digits) and (code[match.start()] != " " or any(
+                a <= match.start() < a + len(text) for a, text in literals)):
+            add(match.start(), "fixed floating point operand")
+    for offset, text in literals:
+        if re.fullmatch(r"[0-9a-fA-F]+", text) and cpp_nan(text):
+            add(offset, "fixed floating point operand")
     for offset, text in literals:
         # The driver also has candidate rewrites and definitions. Those are
         # program structure. In Lean text the name denotes operand values.
