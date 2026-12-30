@@ -53,6 +53,7 @@ bool supportsReferenceLayout(const DataLayout &DL);
 std::string preparePassRun(Options &Job, bool MIR, StringRef Data);
 StringRef compilerBackend(StringRef Arch);
 StringRef checkBackend(StringRef Arch);
+O snapshotStages(const O &Request);
 O runOptions(StringRef Mode, StringRef Arch, ArrayRef<StringRef> Tokens);
 StringRef checkSnapshot(StringRef Target, const O &Options, bool MIR,
                         bool Merged, bool Stdin, bool Output);

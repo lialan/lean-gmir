@@ -1298,11 +1298,13 @@ static O compareMIR(const O &Request, StringRef Triple) {
 
 O parseMIRText(StringRef Mode, StringRef Triple, StringRef Text) {
   if (Mode == "bytes" || Mode == "memory-changes" || Mode == "project" ||
-      Mode == "compare") {
+      Mode == "compare" || Mode == "stages") {
     auto Request = json::parse(Text);
     if (!Request)
       return O{{"error", toString(Request.takeError())}};
     if (auto *Object = Request->getAsObject()) {
+      if (Mode == "stages")
+        return snapshotStages(*Object);
       if (Mode == "compare")
         return compareMIR(*Object, Triple);
       if (Mode == "project")

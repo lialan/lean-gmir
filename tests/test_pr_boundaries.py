@@ -30,7 +30,7 @@ class Boundaries(unittest.TestCase):
                 gisel.cuts(["-mtriple=aarch64", boundary], "")
         body = ("---\nname: f\nlegalized: true\nregBankSelected: true\nselected: false\n"
                 "failedISel: false\nbody: |\n  bb.0:\n    S_ENDPGM 0\n...")
-        for cut in gisel.BANKED_CUTS:
+        for cut in ("amdgpu-reg-bank-legalize", "after-amdgpu-reg-bank-select", "after-amdgpu-reg-bank-legalize"):
             self.assertIsNotNone(gisel.functions(body, cut)["f"])
             self.assertIsNone(gisel.functions(body.replace("Selected: true", "Selected: false"), cut)["f"])
 

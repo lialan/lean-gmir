@@ -1289,6 +1289,85 @@ static O expectationPipeline(const RunOptions &Run, StringRef Embedded,
            {"msa", MSA}};
 }
 
+// YAML documents carry canonical boolean spellings. Debug dumps have already
+// decoded the property list. Reject other values, including integer flags.
+static std::optional<bool> stageFlag(const O &Properties, StringRef Key) {
+  if (auto Flag = Properties.getBoolean(Key))
+    return Flag;
+  auto Text = Properties.getString(Key);
+  if (Text == "true" || Text == "false")
+    return Text == "true";
+  return std::nullopt;
+}
+
+O snapshotStages(const O &Request) {
+  auto CutText = str(Request, "cut");
+  StringRef Cut = CutText;
+  bool Forward = flag(Request, "forward");
+  bool Dump = Cut == "dump";
+  bool BankCut =
+      containsWord("amdgpu-reg-bank-legalize after-amdgpu-reg-bank-select "
+                   "after-amdgpu-reg-bank-legalize",
+                   Cut);
+  bool SelectedCut = Cut == "after-instruction-select";
+  bool NeedBank = BankCut || SelectedCut || Cut == "instruction-select" ||
+                  flag(Request, "banked");
+  StringRef Pass = Cut;
+  Pass.consume_front("after-");
+  bool Early = Cut == "ir-translator" || Cut == "legalizer" ||
+               llvm::is_contained(PreLegalizer, Pass);
+  auto Passes = llvm::split(Cut.split('=').second, ',');
+  bool Legalize = llvm::is_contained(Passes, "legalizer");
+  bool Select = llvm::is_contained(Passes, "instruction-select");
+  bool Fixture =
+      Dump || Cut.starts_with("-run-pass=") || Cut.starts_with("-passes=");
+
+  // Forward proofs require a complete SSA stage on each side. Comparisons
+  // against a fixed cut instead require the properties promised by that cut.
+  auto Stage = [&](const O &Props) -> V {
+    auto SSA = stageFlag(Props, "isSSA");
+    auto Failed = stageFlag(Props, "failedISel");
+    auto Legal = stageFlag(Props, "legalized");
+    auto Bank = stageFlag(Props, "regBankSelected");
+    auto Selected = stageFlag(Props, "selected");
+    if (Forward) {
+      if (SSA != true || Failed != false || !Legal || !Bank || !Selected ||
+          (*Bank && !*Legal) || (*Selected && !*Bank) ||
+          (BankCut && (*Selected || !*Bank)))
+        return nullptr;
+      if (*Selected)
+        return 3;
+      if (Select || (Legalize && !*Legal))
+        return nullptr;
+    } else {
+      // Only a dump may omit the selection flags. A combiner fixture can
+      // omit legalization unless the pipeline itself establishes it.
+      if (Dump) {
+        if (!Props.get("failedISel"))
+          Failed = false;
+        if (!Props.get("selected"))
+          Selected = false;
+        if (!Props.get("regBankSelected"))
+          Bank = false;
+      }
+      if ((Props.get("isSSA") && SSA != true) || Failed != false ||
+          Selected != SelectedCut || Bank != NeedBank)
+        return nullptr;
+      if ((NeedBank || !Fixture || Legalize) && Legal != (NeedBank || !Early))
+        return nullptr;
+    }
+    if (*Selected)
+      return 3;
+    if (*Bank)
+      return 2;
+    return Legal.value_or(false) ? 1 : 0;
+  };
+  A Stages;
+  for (const V &Properties : array(Request, "properties"))
+    Stages.push_back(Stage(obj(Properties)));
+  return O{{"stages", std::move(Stages)}};
+}
+
 O runOptions(StringRef Mode, StringRef Arch, ArrayRef<StringRef> Tokens) {
   if (Mode == "filecheck") {
     O Result;

@@ -2488,6 +2488,29 @@ $w0 = COPY %in0(i32)"""
         self.assertEqual(query("cuts", "amdgcn", "-stop-after=instruction-select")["cuts"],
                          ["amdgpu-reg-bank-select"])
 
+    def test_snapshot_stages(self):
+        def stages(cut, *flags, forward=True, banked=False):
+            request = dict(cut=cut, forward=forward, banked=banked, properties=flags)
+            output = subprocess.check_output([BIN / "gmir-native", "mir-text", "stages", ""],
+                                             input=json.dumps(request).encode(), timeout=10)
+            return json.loads(output)["stages"]
+
+        generic = dict(isSSA=True, failedISel=False, legalized=False, regBankSelected=False, selected=False)
+        legal = dict(generic, legalized=True)
+        bank = dict(legal, regBankSelected=True)
+        selected = dict(bank, selected=True)
+        self.assertEqual(stages("dump", generic, legal, bank, selected), [0, 1, 2, 3])
+        self.assertEqual(stages("dump", {}, dict(generic, isSSA=1), dict(generic, regBankSelected=True),
+                                dict(bank, failedISel=True), dict(legal, selected=True)), [None] * 5)
+        self.assertEqual(stages("after-amdgpu-reg-bank-select", legal, bank, selected), [None, 2, None])
+        self.assertEqual(stages("-passes=legalizer,combiner", generic, legal), [None, 1])
+        self.assertEqual(stages("-run-pass=instruction-select", bank, selected), [None, 3])
+        self.assertEqual(stages("dump", {}, generic, bank, forward=False), [0, 0, None])
+        self.assertEqual(stages("dump", {}, bank, forward=False, banked=True), [None, 2])
+        self.assertEqual(stages("after-instruction-select", bank, selected, forward=False), [None, 3])
+        self.assertEqual(stages("after-localizer", generic, legal, forward=False), [0, None])
+        self.assertEqual(stages("after-legalizer", generic, legal, forward=False), [None, 1])
+
     def test_snapshot_profiles(self):
         def parse(arch, *args):
             return json.loads(run("gmir-native", "run-options", "snapshot-mir", arch,

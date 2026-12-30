@@ -212,7 +212,6 @@ def combiner_option(arg):
 # RegBankSelect and later stages are not generic unbanked endpoints.
 BANK_SELECT = "amdgpu-reg-bank-select"
 BANK_LEGALIZE = "amdgpu-reg-bank-legalize"
-BANKED_CUTS = {BANK_LEGALIZE, "after-" + BANK_SELECT, "after-" + BANK_LEGALIZE}
 
 
 def ir_backend(arch):
@@ -262,24 +261,19 @@ def has_selected(*parts):
     return any(part and part[1] == SELECTED_STAGE for part in parts)
 
 
-def staged(lines, function, cut):
-    """Check snapshot properties and the stage promised by the pipeline cut."""
-    from region_graph import flags_of
-    from region_core import profiles
-    from region_core.canon import RegionError
-    flags = flags_of(function)
-    try:
-        profiles.representation(flags, selected=flags["selected"] is True)
-    except RegionError:
-        return None
-    passes = cut.partition("=")[2].split(",")
-    if cut in BANKED_CUTS and (flags["selected"] or not flags["regBankSelected"] or not flags["legalized"]):
-        return None
-    if flags["selected"]:
-        return (lines, SELECTED_STAGE) if lines else None
-    if "instruction-select" in passes or ("legalizer" in passes and not flags["legalized"]):
-        return None
-    return (lines, int(flags["legalized"]) + int(flags["regBankSelected"])) if lines else None
+def snapshot_bodies(entries, cut, *, forward, banked=False):
+    """Classify all functions at one pipeline cut in one native request."""
+    entries = list(entries)
+    request = dict(cut=cut, forward=forward, banked=banked,
+                   properties=[flags for _, flags, _ in entries])
+    stages = native_run("mir-text", "stages", "", text=json.dumps(request))["stages"]
+    result = {}
+    for (name, _, lines), stage in zip(entries, stages, strict=True):
+        if not lines or stage is None:
+            result[name] = None
+        else:
+            result[name] = (lines, stage) if forward else lines
+    return result
 
 
 def functions(text, cut, *, forward=False, banked=False):
@@ -288,29 +282,8 @@ def functions(text, cut, *, forward=False, banked=False):
 
 
 def machine_functions(docs, cut, *, forward=False, banked=False):
-    result = {}
-    for doc in docs:
-        flags = doc.flags
-        lines = [line.strip() for _, line in doc.body or []]
-        if forward:
-            result[doc.name] = staged(lines, dict(properties=flags), cut)
-        else:
-            early = cut in ("ir-translator", "legalizer") or cut.removeprefix("after-") in run_options("stages", "")["early"]
-            expected = dict(failedISel="false", selected="false", regBankSelected="false",
-                            legalized="false" if early else "true")
-            if cut == "dump" or cut.startswith(("-run-pass=", "-passes=")):
-                # MIR fixtures need not set legalized before invoking a combiner.
-                expected.pop("legalized")
-                if "legalizer" in cut.partition("=")[2].split(","):
-                    expected["legalized"] = "true"
-            if cut == "after-instruction-select":
-                expected.update(legalized="true", regBankSelected="true", selected="true")
-            if banked or cut in BANKED_CUTS or cut == "instruction-select":
-                expected.update(legalized="true", regBankSelected="true")
-            valid = all(flags.get(k, "false" if cut == "dump" else None) == v
-                        for k, v in expected.items()) and flags.get("isSSA") != "false"
-            result[doc.name] = lines if valid and lines else None
-    return result
+    entries = ((doc.name, doc.flags, [line.strip() for _, line in doc.body or []]) for doc in docs)
+    return snapshot_bodies(entries, cut, forward=forward, banked=banked)
 
 
 def sha(path):
@@ -574,14 +547,13 @@ def validate(args):
 def dump_functions(text):
     """Read a YAML snapshot or one complete debug dump per machine function."""
     from analysis import snapshot_frames
-    from region_graph import read_functions
+    from region_graph import flags_of, read_functions
     from region_capture import instruction_lines
     if not snapshot_frames(text):
         return functions(text, "dump", forward=True)
-    result = {}
-    for name, function in read_functions(text).items():
-        result[name] = staged(list(instruction_lines(function)), function, "dump")
-    return result
+    entries = ((name, flags_of(function), list(instruction_lines(function)))
+               for name, function in read_functions(text).items())
+    return snapshot_bodies(entries, "dump", forward=True)
 
 
 def diff(args):
