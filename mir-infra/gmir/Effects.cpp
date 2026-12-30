@@ -1320,9 +1320,9 @@ theorem programVerified : ¬beforeP.Refines contract afterP :=
 static void emitWrite(raw_ostream &S, StringRef Name, const A &Store) {
   unsigned Count = Store.size() == 9 ? integer(Store[8]) : 1;
   unsigned LaneBits = integer(Store[1]) / Count;
-  S << "def " << Name
-    << "Store : MemoryEffect := {kind := .store, place := .space " << Store[6]
-    << ", aw := " << Store[7] << ", addr := " << Store[4]
+  S << "def " << Name << "Store : MemoryEffect := {kind := ."
+    << (Store[3] == "G_LOAD" ? "load" : "store") << ", place := .space "
+    << Store[6] << ", aw := " << Store[7] << ", addr := " << Store[4]
     << ", size := " << integer(Store[1]) / 8
     << ", align := " << *Store[5].getAsString() << ", w := " << Store[1]
     << ", reg := " << Store[2] << ", origin := " << Store[0]
@@ -1354,7 +1354,7 @@ static void emitOrderedStores(raw_ostream &S, const O &Binding, bool Negative) {
     raw_string_ostream Code(Body);
     for (auto [I, Item] : llvm::enumerate(array(P, "insts"))) {
       auto &MI = arr(Item);
-      if (MI[3] == "G_STORE") {
+      if (MI[3] == "G_STORE" || MI[3] == "G_LOAD") {
         auto Prefix = (Name + Twine(I)).str();
         emitWrite(S, Prefix, MI);
         Definitions += ", " + Prefix + "Writes, " + Prefix + "Store";
@@ -1382,7 +1382,7 @@ theorem verified (s : Regs) (m : MemoryState) :
     fixedExit exitTerm beforeCode s m = fixedExit exitTerm afterCode s m := by
   simp (config := {maxSteps := 500000}) [beforeCode, afterCode)"
       << Definitions
-      << R"(, fixedExit.nil, fixedExit.det, fixedExit.store, fixedExit.shiftLiteral,
+      << R"(, fixedExit.nil, fixedExit.det, fixedExit.store, fixedExit.load, fixedExit.shiftLiteral,
     MemoryEffect.spaceCell, MemoryEffect.level, MemoryEffect.vector, MemoryEffect.laneInsts,
     MemoryEffect.lane, MemoryEffect.rangeInsts, MemoryEffect.range, List.range_succ,
     Regs.set, Regs.env, Expr.traps, Expr.eval, exitTerm, Jump.close, Jump.exec, obs] <;> rfl
@@ -1533,8 +1533,16 @@ static void emitStorePrograms(raw_ostream &S, const O &B) {
       << num(P, "location") << ")]⟩],by decide +kernel,by decide +kernel⟩\n";
   }
 }
+// A straight program has its loads at their places.
+static bool hasLoad(const O &Binding) {
+  return llvm::any_of(array(Binding, "effects"), [](const V &P) {
+    return llvm::any_of(array(obj(P), "insts"),
+                        [](const V &I) { return arr(I)[3] == "G_LOAD"; });
+  });
+}
 static void emitStoreWitness(raw_ostream &S, const O &Binding) {
-  bool Reads = obj(array(Binding, "effects")[0]).get("loads");
+  bool Reads =
+      obj(array(Binding, "effects")[0]).get("loads") || hasLoad(Binding);
   bool TargetChoice = hasAnyExt(obj(array(Binding, "effects")[1]));
   S << "def contract : MemoryContract := ⟨[]⟩\n";
   emitMemoryQuery(S, Binding, "beforeP", true);
@@ -1545,7 +1553,10 @@ theorem programVerified : ¬beforeP.Refines contract afterP :=
   emitFinalBytes(S);
   if (Binding.getString("storeFormat") == "OrderedStores/v2") {
     emitObserved(S);
-    S << R"(#eval IO.println ("WITNESS " ++ (GMIR.witnessJson ((witness.regs, finalBytes),
+    S << R"(#eval IO.println ("WITNESS " ++ (GMIR.witnessJson (()"
+      << (Reads ? "(witness.regs, witness.rows, witness.cells)"
+                : "witness.regs")
+      << R"(, finalBytes),
   (observed beforeP, observed afterP))).compress)
 )";
     return;
@@ -1564,7 +1575,7 @@ V effectBinding(bool choice, A &streams, const A &inputs, const A &widths,
   if (l.getString("undefPC") != r.getString("undefPC") ||
       field(l, "terminal") != field(r, "terminal"))
     return nullptr;
-  if (Exit == "memory") {
+  if (Exit == "memory" && !l.get("straight")) {
     const auto &Old = arr(array(l, "insts").back());
     const auto &New = arr(array(r, "insts").back());
     if (Old[1] != New[1] || Old[6] != New[6] || Old[7] != New[7] ||
@@ -1675,7 +1686,7 @@ V effectBinding(bool choice, A &streams, const A &inputs, const A &widths,
   } else {
     for (const auto &Stream : streams)
       for (const auto &Inst : array(obj(Stream), "insts"))
-        if (arr(Inst)[3] == "G_STORE")
+        if (arr(Inst)[3] == "G_STORE" || arr(Inst)[3] == "G_LOAD")
           Spaces.insert(integer(arr(Inst)[6]));
     A OrderedSpaces;
     for (unsigned Space : Spaces)

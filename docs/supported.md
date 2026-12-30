@@ -451,6 +451,20 @@ The result is `UNSUPPORTED` with a reason if the function also has one of these:
   marks the frame of a function with `G_DYN_STACKALLOC` in this way, so such
   a function from a complete pipeline does not reach this tier.
 
+### Indexed loads and stores
+
+`G_INDEXED_LOAD`, `G_INDEXED_SEXTLOAD`, `G_INDEXED_ZEXTLOAD` and `G_INDEXED_STORE`
+have the full meaning for [real LLVM MIR](#input-form-2-real-llvm-mir). Each one
+is a `G_PTR_ADD` without flags and an ordinary load or store, so the split form and
+the indexed form refine each other. The last operand selects the address of the
+access: the base (0) or the new address (1).
+
+A function with one of these opcodes can have more loads and stores, and each
+address can be a computed value. A proof needs the same order of the accesses on both
+sides. The result is `UNSUPPORTED` with a reason if the function also has a
+floating-point arithmetic operation, `G_ANYEXT`, `G_IMPLICIT_DEF`, `G_FREEZE`, a volatile or
+atomic access, or a load that leaves high bits undefined.
+
 ### Floating-point reductions and `G_FMODF`
 
 These rules are for [real LLVM MIR](#input-form-2-real-llvm-mir) only.

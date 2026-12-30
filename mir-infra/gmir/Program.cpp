@@ -34,6 +34,8 @@ V program(const Graph &g, const std::map<std::string, unsigned> &entry,
   }
   A insts, observations, Opaque;
   A Loads, Store;
+  // Keep each load at its place. The address can be a computed value.
+  bool Straight = g.facts.get("straightMemory") != nullptr;
   unsigned NextLoad = first + 512;
   std::map<unsigned, V> Addresses;
   std::string names;
@@ -143,7 +145,7 @@ V program(const Graph &g, const std::map<std::string, unsigned> &entry,
               "load size");
       unsigned LaneBits = Bytes * 8 / Type.Count;
       A Load{i,
-             Addresses.at(Ptr),
+             Straight ? V(reg.at(Ptr)) : Addresses.at(Ptr),
              NextLoad,
              LaneBits,
              Type.Count,
@@ -152,7 +154,21 @@ V program(const Graph &g, const std::map<std::string, unsigned> &entry,
              width.at(Ptr)};
       if (num(Mem, "flags") & MachineMemOperand::MOVolatile)
         Load.push_back("volatile");
-      Loads.push_back(std::move(Load));
+      if (Straight) {
+        A Access{i,
+                 LaneBits * Type.Count,
+                 NextLoad,
+                 "G_LOAD",
+                 reg.at(Ptr),
+                 str(Mem, "align"),
+                 num(Mem, "addressSpace"),
+                 width.at(Ptr)};
+        if (Type.Count > 1)
+          Access.push_back(Type.Count);
+        insts.push_back(std::move(Access));
+      } else {
+        Loads.push_back(std::move(Load));
+      }
       unsigned Raw = NextLoad;
       NextLoad += Type.Count;
       if (LaneBits != Type.Width) {
@@ -817,6 +833,8 @@ V program(const Graph &g, const std::map<std::string, unsigned> &entry,
              {"observations", A{}}};
     if (!Loads.empty())
       Result["loads"] = std::move(Loads);
+    if (Straight)
+      Result["straight"] = true;
     return Result;
   }
   require(!observations.empty() && names == Exit, "physical write mismatch");

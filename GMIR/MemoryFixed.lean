@@ -98,6 +98,22 @@ theorem fixedExit.store (j : Jump) (e : MemoryEffect) (rest : List MemoryInst)
     simp only
     split <;> rfl
 
+theorem fixedExit.load (j : Jump) (e : MemoryEffect) (rest : List MemoryInst)
+    (s : Regs) (m : MemoryState) (h : e.kind = .load) :
+    fixedExit j (.access e :: rest) s m =
+      match e.cell s with
+      | none => .undef
+      | some a =>
+        if m.allows e.level e.place.view a e.size then
+          fixedExit j rest (s.set e.w e.reg (m.load e.place.store a e.size e.big e.w)) m
+        else .undef := by
+  simp only [fixedExit, runFixed, MemoryInst.run, MemoryEffect.run, h]
+  cases e.cell s with
+  | none => rfl
+  | some a =>
+    simp only
+    split <;> rfl
+
 /-- Shift counts can be legalized at a different width from their operands. -/
 theorem fixedExit.shiftLiteral {w v : Nat} (fn : BitVec w → Nat → BitVec w) (x : Value w) (y : BitVec v) :
     shift fn x (.val y) =

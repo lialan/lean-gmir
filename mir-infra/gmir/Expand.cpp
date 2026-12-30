@@ -29,6 +29,10 @@ static bool isSequential(StringRef Op) {
 static bool isUnorderedExtreme(StringRef Op) {
   return !reductionStep(Op).empty() && !isSequential(Op);
 }
+static bool isIndexed(StringRef Op) {
+  return Op == "G_INDEXED_LOAD" || Op == "G_INDEXED_SEXTLOAD" ||
+         Op == "G_INDEXED_ZEXTLOAD" || Op == "G_INDEXED_STORE";
+}
 
 namespace {
 struct Expander {
@@ -125,6 +129,43 @@ struct Expander {
       Regs.push_back(*Reg);
     }
     return Regs;
+  }
+
+  // GenericOpcode.md "G_INDEXED_LOAD": "Combines a GEP with a load. $newaddr is
+  // set to $base + $offset. If $am is 0 (post-indexed), then the value is
+  // loaded from $base; if $am is 1 (pre-indexed) then the value is loaded from
+  // $newaddr." The other loads extend as G_SEXTLOAD and G_ZEXTLOAD do, and
+  // G_INDEXED_STORE has the same indexing. The address has no flag, so it wraps
+  // as G_PTR_ADD without a flag does. The memory operand stays with the access.
+  bool indexed(const O &MI, bool Store) {
+    auto Name = str(MI, "mnemonic");
+    const auto &Args = array(MI, "operands");
+    auto Mode = Args.empty() ? std::optional<StringRef>()
+                             : obj(Args.back()).getString("imm");
+    A Kept(Args);
+    if (Mode)
+      Kept.pop_back();
+    auto Regs = registers(O{{"operands", std::move(Kept)}}, Store ? 1 : 2);
+    if (!Regs || Regs->size() != 4 || !Mode || (*Mode != "0" && *Mode != "1"))
+      return fail("unsupported operands");
+    unsigned Next = (*Regs)[!Store], Base = (*Regs)[2], Offset = (*Regs)[3];
+    emit(TargetOpcode::G_PTR_ADD, "G_PTR_ADD", 0, Next, {Base, Offset});
+    unsigned Address = *Mode == "1" ? Next : Base;
+    std::string Plain = "G_" + Name.substr(StringRef("G_INDEXED_").size());
+    unsigned Opcode = llvm::StringSwitch<unsigned>(Plain)
+                          .Case("G_LOAD", TargetOpcode::G_LOAD)
+                          .Case("G_SEXTLOAD", TargetOpcode::G_SEXTLOAD)
+                          .Case("G_ZEXTLOAD", TargetOpcode::G_ZEXTLOAD)
+                          .Case("G_STORE", TargetOpcode::G_STORE);
+    if (Store)
+      emit(Opcode, Plain, num(MI, "flags"), {}, {(*Regs)[1], Address});
+    else
+      emit(Opcode, Plain, num(MI, "flags"), (*Regs)[0], Address);
+    auto &Access = *Rows.back().getAsObject();
+    for (const auto *Key :
+         {"mmoCount", "memory", "load", "store", "wouldBeTriviallyDead"})
+      Access[Key] = field(MI, Key);
+    return true;
   }
 
   // LangRef "llvm.modf.*": two results. GMIR/FPIntegral.lean has one
@@ -254,6 +295,8 @@ struct Expander {
       bool Done = true;
       if (Name == "G_FMODF")
         Done = modf(MI);
+      else if (isIndexed(Name))
+        Done = indexed(MI, Name == "G_INDEXED_STORE");
       else if (isSequential(Name) || (Unordered && isUnorderedExtreme(Name)))
         Done = reduce(MI);
       else
@@ -304,13 +347,14 @@ struct Expander {
 
 std::optional<ExpandedPair> expandOperations(const Pair &P, const O &Analysis) {
   const V *Endpoints[] = {&P.old, &P.now};
-  bool Any = false, NewUnordered = false;
+  bool Any = false, NewUnordered = false, Straight = false;
   std::set<std::string> Free;
   for (unsigned Side : {0u, 1u})
     for (const auto &Row :
          array(object(obj(*Endpoints[Side]), "facts"), "mi")) {
       auto Name = str(obj(Row), "mnemonic");
-      Any |= Name == "G_FMODF" || isSequential(Name);
+      Straight |= isIndexed(Name);
+      Any |= Name == "G_FMODF" || isSequential(Name) || Straight;
       if (!isUnorderedExtreme(Name))
         continue;
       if (Side)
@@ -360,7 +404,10 @@ std::optional<ExpandedPair> expandOperations(const Pair &P, const O &Analysis) {
     }
     Result.Origin[Side] = E.Origin;
     V &Endpoint = Side ? Result.Pairing.now : Result.Pairing.old;
-    (*Endpoint.getAsObject())["facts"] = E.finish();
+    auto Steps = E.finish();
+    if (Straight)
+      Steps["straightMemory"] = true;
+    (*Endpoint.getAsObject())["facts"] = std::move(Steps);
   }
   Result.Analysis = O{{"context", A{}},
                       {"joints", A{}},

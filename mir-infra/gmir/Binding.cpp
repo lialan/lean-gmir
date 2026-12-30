@@ -160,6 +160,9 @@ struct Scalar {
   std::map<unsigned, V> FrozenOperands;
   unsigned WidePick = 0;
   bool OrderedStores = false;
+  // Each access stays at its place in the independent programs. The DAG only
+  // checks the interface.
+  bool Straight = false;
   unsigned VolatilePrefix = 0;
   bool Reads = false, FinalStore = false, OneSidedRead = false;
   bool Mixed = false;
@@ -370,7 +373,8 @@ struct Scalar {
     bool PointerBits = !memory && snapshotVersion(f) >= 10;
     // Loads run before the pure prefix. Only stores without reads can
     // consume addresses computed by that prefix.
-    bool StoreAddress = FinalStore && !Reads && snapshotVersion(f) >= 10;
+    bool StoreAddress =
+        FinalStore && (!Reads || Straight) && snapshotVersion(f) >= 10;
     std::set<unsigned> ScalarBooleans, EntryCopies, IEEERegisters, RawFP;
     std::set<unsigned> BFloatRegisters;
     // The MMO offset describes provenance, not an addition to the address
@@ -436,9 +440,9 @@ struct Scalar {
           ((PointerBits && Ptr) ||
            (AArch64 && StoreAddress && Ptr && l == "p0") ||
            (gpu && PtrWidth &&
-            (l == "p1" || (FinalStore && !Reads && l == "p0") ||
+            (l == "p1" || (FinalStore && (!Reads || Straight) && l == "p0") ||
              (StoreAddress && Ptr && (l == "p3" || l == "p5")) ||
-             (Reads && !FinalStore)))) &&
+             (Reads && (!FinalStore || Straight))))) &&
           field(o, "class") == V(nullptr) &&
           (field(o, "bank") == V(nullptr) ||
            (FinalStore && o.getString("bank") == "SGPR"))) {
@@ -1138,7 +1142,7 @@ struct Scalar {
         }
         A Lanes;
         for (unsigned K = 0; K < Type.Count; ++K, ++Loaded) {
-          if (old || OneSidedRead || RepeatedRead)
+          if (old || OneSidedRead || RepeatedRead || Straight)
             LoadedWidths.push_back(Storage);
           else if (Loaded >= LoadedWidths.size() ||
                    (LoadedWidths[Loaded] != Storage &&
@@ -1193,6 +1197,8 @@ struct Scalar {
             StringRef(str(m, "align")).getAsInteger(10, align) || !align ||
             (align & (align - 1)))
           return fail("unsupported store");
+        if (Straight && pointers.at(ptr) == 4)
+          return fail("store to constant memory");
         if (Mixed && (SawStore || pointers.at(ptr) == 4 ||
                       !EntryCopies.count(v) || !EntryCopies.count(ptr)))
           return fail("requires one store from entry registers");
@@ -1221,7 +1227,8 @@ struct Scalar {
       }
       // AArch64 can return registers after the last store. In that case
       // validate the full return sequence below.
-      if (FinalStore && IsReturn && (!AArch64 || writes.empty())) {
+      if (FinalStore && IsReturn &&
+          (!(AArch64 || Straight) || writes.empty())) {
         if (!SawStore || !writes.empty() ||
             (end ? a.size() != 1 || obj(a[0]).getString("imm") != "0"
                  : n.op != ReturnOp || !a.empty()))
@@ -2390,7 +2397,8 @@ struct Scalar {
       return fail("requires active VGPR observations");
     if (Mixed && !SawStore)
       return fail("missing corresponding store");
-    if (!OneSidedRead && !RepeatedRead && Loaded != LoadedWidths.size())
+    if (!OneSidedRead && !RepeatedRead && !Straight &&
+        Loaded != LoadedWidths.size())
       return fail("different load count");
     origins.push_back(std::move(source));
     return !ret.empty() || fail("no observable output");
@@ -2843,10 +2851,11 @@ static V bindPrograms(const Pair &P, const O &Analysis, O &Location,
   s.SharePicks = SharePicks;
   bool AnyExt = false, Frexp = false, SourceFrexp = false;
   unsigned OldLoads = 0, NewLoads = 0;
-  if (gpu)
+  s.Straight = f.get("straightMemory");
+  if (gpu || s.Straight)
     for (auto *g : {&old, &now})
       for (auto &n : g->nodes) {
-        s.Wave |= n.op == "G_INTRINSIC_CONVERGENT";
+        s.Wave |= gpu && n.op == "G_INTRINSIC_CONVERGENT";
         if (isPlainLoad(n.op))
           ++(g == &old ? OldLoads : NewLoads);
       }
@@ -2921,7 +2930,7 @@ static V bindPrograms(const Pair &P, const O &Analysis, O &Location,
       (OldLast.op != "RET_ReallyLR" || NewLast.op != "RET_ReallyLR" || AnyExt ||
        s.choice))
     return gap("unsupported AArch64 store context");
-  s.FinalStore = gpu ? TerminalStores : s.memory;
+  s.FinalStore = s.Straight || (gpu ? TerminalStores : s.memory);
   // A flat address can name a byte of local or private memory. The memory
   // model has separate bytes for these spaces, and it rejects a program with
   // both (coherent in GMIR/MemoryEffect.lean). Give the reason before the
@@ -2938,13 +2947,18 @@ static V bindPrograms(const Pair &P, const O &Analysis, O &Location,
                     " can name the same memory")
                        .str());
   }
+  if (s.Straight && (AnyExt || s.choice || s.Wave || s.Workitem || s.Group ||
+                     Frexp || (!gpu && !AArch64)))
+    return gap("a nondeterministic operation or a context value together with "
+               "an indexed access or a block operation");
   // The single-store proof may only move a total computation into its prefix.
   auto MultipleStores = [](const Graph &G) {
     return llvm::count_if(G.nodes,
                           [](const Node &N) { return N.op == "G_STORE"; }) > 1;
   };
-  if (s.FinalStore && !s.Reads && !AnyExt && !s.Workitem && !s.Group &&
-      !s.Wave && s.Division && field(a, "module") == field(b, "module")) {
+  if (s.FinalStore && !s.Straight && !s.Reads && !AnyExt && !s.Workitem &&
+      !s.Group && !s.Wave && s.Division &&
+      field(a, "module") == field(b, "module")) {
     s.VolatilePrefix = commonVolatilePrefix(old, now);
     if (s.VolatilePrefix) {
       for (const auto *G : {&old, &now})
@@ -2956,10 +2970,11 @@ static V bindPrograms(const Pair &P, const O &Analysis, O &Location,
     }
   }
   // Keep interleaved stores and trapping arithmetic in execution order.
-  s.OrderedStores = s.FinalStore && !s.Reads && !s.choice && !AnyExt &&
-                    !s.Workitem &&
-                    (!TerminalStores || s.Division || MultipleStores(old) ||
-                     MultipleStores(now));
+  s.OrderedStores =
+      s.Straight ||
+      (s.FinalStore && !s.Reads && !s.choice && !AnyExt && !s.Workitem &&
+       (!TerminalStores || s.Division || MultipleStores(old) ||
+        MultipleStores(now)));
   if (s.FinalStore && s.Reads && AnyExt &&
       field(a, "module") == field(b, "module")) {
     auto Context = bindStoreContext(old, now);
@@ -3358,7 +3373,7 @@ static V bindPrograms(const Pair &P, const O &Analysis, O &Location,
   if (AArch64 && !Interface && !s.ReturnOp.empty() &&
       OldLast.shape != NewLast.shape)
     return gap("different return operands");
-  if (AArch64 && s.memory && left == "memory" && !TerminalStores)
+  if (AArch64 && !s.Straight && s.memory && left == "memory" && !TerminalStores)
     return gap("nonterminal store without register outputs");
   if (left != right || (!s.OrderedStores && x.size() != y.size()))
     return gap("return register");
