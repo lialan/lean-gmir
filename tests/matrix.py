@@ -155,7 +155,7 @@ def jobs():
     modules = [p.stem for d in (HERE, HERE.parent / "region-core/tests") for p in sorted(d.glob("test_*.py"))]
     if unknown := MODULES.keys() - set(modules):
         sys.exit(f"unknown modules: {sorted(unknown)}")
-    declared = {*families.tests(), "test_families"}
+    declared = set(families.tests())
     for module in modules:
         group, count = place(module)
         tests = list(cases(unittest.defaultTestLoader.loadTestsFromName(module)))

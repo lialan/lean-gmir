@@ -77,6 +77,6 @@ FLAG_ONLY = {f"flag_{f}": (add(f"{f} G_FADD"), add("G_FADD")) for f in FLAGS}
 
 
 def build():
-    """The pairs that need no other attributes, as a case table of tests/verdicts.py: name to (old lines, new lines)."""
+    """The pairs that need no other attributes, as a case table: name to (old lines, new lines)."""
     pairs = {n: c[:2] for n, c in REJECT.items() if c[2] == c[3] == ""} | FLAG_ONLY
     return {n: [["bb.0:", *body, "S_ENDPGM 0, implicit $vgpr0"] for body in pair] for n, pair in pairs.items()}

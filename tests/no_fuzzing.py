@@ -458,7 +458,6 @@ EXCEPTIONS = {
     ("tests/generic_cases.py", "report", "320564dd97ef60cc1a5b8e9d"): "named opcode operands and poison expectations in the scalar regression",
     ("tests/generic_cases.py", "operation", "274abf3c533005654a8a3c8f"): "named opcode operands and poison expectations in the scalar regression",
     ("tests/gmir/corpus_functions.py", "summarize", "088ed57ac199517f0a85c8b7"): "aggregate function report records",
-    ("tests/production_requests.py", "main", "ce12d964e9e947d0f964840f"): "test runner dispatch",
     ("tests/run_groups.py", "Runner.run", "3869b6c1af4d2ad93f11ad3a"): "test group dispatch",
     ("tests/test_amdgcn.py", "Intrinsics.test_dag_signatures", "f4c0e07639a2a7107f5280fe"): "intrinsic signature rejection for the wrong result width",
     ("tests/test_amdgcn.py", "Intrinsics.test_dag_signatures", "1f5ca4019d238a1947898cde"): "intrinsic signature rejection for the wrong result width",
@@ -655,12 +654,6 @@ EXCEPTIONS = {
     ("tests/test_worker.py", "Protocol.test_frames", "a6ccebfbb385f479d0a8435b"): "worker protocol fixture for frames",
     ("tests/test_worker.py", "Protocol.test_frames", "c530a26cf27c6ca202d7085f"): "worker protocol fixture for frames",
     ("tests/vector_passes.py", "lanes", "223f0b8b21c95249e4b4511c"): "vector pass reference observation",
-    ("tests/verdicts.py", "commands", "7f48a27cc9a6ec27fcdbadb3"): "replay of the recorded certificate",
-    ("tests/verdicts.py", "read", "0a5d22edf55d1de19f02f8a4"): "replay of the recorded certificate",
-    ("tests/verdicts.py", "read", "a048bf5fab33850c2ca2868e"): "replay of the recorded certificate",
-    ("tests/verdicts.py", "read", "5ff26c2fc08a154e43a3b32a"): "replay of the recorded certificate",
-    ("tests/verdicts.py", "record", "80a7849f69e082c3c5a7453a"): "args.replay selects strict replay of fixed product commands, with no search",
-    ("tests/verdicts.py", "main", "ce12d964e9e947d0f964840f"): "test command and replay dispatch",
 }
 
 
