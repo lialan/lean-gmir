@@ -79,6 +79,11 @@ if [ "${1:-all}" != capture ]; then
     rm "$rules.new"
   fi
   objs=""
+  # Review hashes whole compiler binaries. Link capture's -O2 object before
+  # libLLVMSupport, or use the archive on a clean tools-only build.
+  if [ -f "$build/lib/Support/SHA256.cpp.o" ]; then
+    objs="lib/Support/SHA256.cpp.o"
+  fi
   bridge=""
   pids=""
   count=0
