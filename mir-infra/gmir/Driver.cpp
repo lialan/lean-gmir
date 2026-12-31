@@ -1032,6 +1032,8 @@ struct Session {
       }
     }
     const auto &Dag = object(Binding, "dag");
+    if (Dag.get("guard") && Dag.get("inputs"))
+      Stated.emplace(field(Dag, "guard"), array(Dag, "inputs"));
     if (!Replay)
       Context.Fields["code"] = "LEAN_BRIDGE";
     if (identity == V(nullptr))
@@ -1445,6 +1447,8 @@ struct Session {
       stopReplay(*Reason);
     require(!Replay || Form.getObject("binding"),
             "rewrite certificate without a function binding");
+    if (!Stated && Form.get("guard") && Form.get("widths"))
+      Stated.emplace(field(Form, "guard"), array(Form, "widths"));
     O Row{{"scope", "Rewrite"},
           {"path", "function"},
           {"direction", Reverse ? "old_refines_new" : "new_refines_old"},
@@ -1668,10 +1672,37 @@ struct Session {
   // that the kernel checked in this process.
   std::map<std::string, O> PremiseAnswers;
   std::set<std::string> PremiseClaims;
+  static constexpr StringLiteral NoPremiseCheck =
+      "the tool has no check for these facts";
+  // The facts and the input widths of the last rewrite that had a binding.
+  std::optional<std::pair<V, A>> Stated;
+
+  // The evidence of an undecided check has no proof. Make the check again, so
+  // that a change of the evidence cannot hide a contradiction. A limit gives no
+  // answer here, and it does not reject the evidence.
+  void recheckPremises(const V &Guard, const A &Widths, const A &Lines,
+                       const O &Saved) {
+    auto Again = checkPremises(Guard, Widths, Lines, nullptr);
+    if (StringRef(Unfinished).starts_with(LostLibrary))
+      stopReplay(Unfinished);
+    auto Status = str(Again, "status");
+    require(Status != "contradictory",
+            "the facts contradict each other, but the evidence says undecided");
+    require((Saved.getString("reason") == NoPremiseCheck) ==
+                (Again.getString("reason") == NoPremiseCheck),
+            "invalid reason of an undecided premise check");
+    const auto *Core = Again.get("core");
+    if (Core || Status == "satisfiable")
+      require((Core ? *Core : V(nullptr)) ==
+                  (Saved.get("core") ? *Saved.get("core") : V(nullptr)),
+              "the evidence names other facts that contradict each other");
+  }
 
   // Check that the facts of a claim can be true together. The status is
   // "satisfiable" or "contradictory" after a check in the kernel, else
-  // "undecided". This changes no verdict. Replay makes no query.
+  // "undecided". This changes no verdict. Replay makes a query only for an
+  // undecided check. A row without a certificate has no claim, because the
+  // answer is sufficient to make the claim again.
   O checkPremises(const V &Guard, const A &Widths, const A &Lines,
                   const O *Saved) {
     auto Facts = guardFacts(Guard);
@@ -1710,6 +1741,7 @@ struct Session {
           Answer["core"] = A(*Core);
           Name(Answer, *Core);
         }
+        recheckPremises(Guard, Widths, Lines, *Saved);
         return Answer;
       }
       bool Possible = Status == "satisfiable";
@@ -1718,7 +1750,8 @@ struct Session {
       auto Answer =
           Decide(Possible, array(*Saved, Possible ? "values" : "core"));
       auto Claim = str(Answer, "claim");
-      require(str(*Saved, "claim") == Claim, "premise claim mismatch");
+      require(!Saved->get("claim") || str(*Saved, "claim") == Claim,
+              "premise claim mismatch");
       if (PremiseClaims.insert(Claim).second)
         require(replayClaim(Claim, Response, false, opt.LeanSeconds) ==
                     KernelResult::Checked,
@@ -1727,9 +1760,10 @@ struct Session {
     }
     auto Query = premiseQuery(Guard, Widths);
     if (Query.empty())
-      return O{{"status", "undecided"},
-               {"reason", "the tool has no check for these facts"}};
-    auto [It, Fresh] = PremiseAnswers.try_emplace(Query);
+      return O{{"status", "undecided"}, {"reason", NoPremiseCheck}};
+    // The answer names the lines, and two files can have equal facts on other
+    // lines.
+    auto [It, Fresh] = PremiseAnswers.try_emplace(Query + bytes(A(Lines)));
     auto &Answer = It->second;
     if (!Fresh)
       return Answer;
@@ -1776,6 +1810,7 @@ struct Session {
         Recorded = std::move(*Premises);
         Fields->erase("premises");
       }
+    Stated.reset();
     auto Row = rewriteSides(Text, Equiv, Proof, Certificate, Explain,
                             BatchReplay, Use);
     auto *Evidence = Certificate.getAsObject();
@@ -1792,6 +1827,8 @@ struct Session {
     if (Guard && arr(*Guard)[0] != "true") {
       const auto &Widths =
           Dag ? array(*Dag, "inputs") : array(Binding, "widths");
+      require(Saved == V(nullptr) || Recorded.getAsObject(),
+              "missing premises");
       auto Premises =
           str(Row, "status") == "REFUTED"
               ? refutedPremises()
@@ -1806,6 +1843,32 @@ struct Session {
                 (Rebuilt ? *Rebuilt : V(nullptr)) == Recorded,
             "premise evidence mismatch");
     return Row;
+  }
+
+  // A claim without a proof and without a counterexample can also have facts
+  // that contradict each other. The row has the answer.
+  void openPremises(O &Row, StringRef Text, const O *Saved = nullptr) {
+    const O *Recorded = Saved ? Saved->getObject("premises") : nullptr;
+    if (!isOpen(str(Row, "status")) || !Stated ||
+        arr(Stated->first)[0] == "true") {
+      require(!Recorded, "premises of a claim without facts");
+      return;
+    }
+    if (Saved && !Recorded) {
+      // The first run had no binding if the limit of the binding ended it.
+      auto Limited = [](const O *Side) {
+        return Side && Side->getString("reason") == BindLimit;
+      };
+      require(Limited(Saved) || Limited(Saved->getObject("forward")) ||
+                  Limited(Saved->getObject("reverse")),
+              "missing premises");
+      return;
+    }
+    const auto &[Guard, Widths] = *Stated;
+    auto Premises =
+        checkPremises(Guard, Widths, factLines(Text, Guard), Recorded);
+    Premises.erase("claim");
+    Row["premises"] = std::move(Premises);
   }
 
   O rewriteSides(StringRef Text, bool Equiv, const V &Saved, V &Certificate,
@@ -2037,13 +2100,14 @@ struct Session {
     V Certificate(nullptr);
     auto Row = rewriteGoal(Text, Equiv, nullptr, Certificate, Explain,
                            /*BatchReplay=*/false, Use);
-    if (Certificate == V(nullptr))
+    if (Certificate == V(nullptr)) {
       // A report has no trace of a rejected file, because no replay can check
       // it.
-      return Rejected.empty()
-                 ? std::move(Row)
-                 : rejectRewrite(Rejected, Row,
-                                 Explain && opt.command == "prove");
+      if (!Rejected.empty())
+        Row = rejectRewrite(Rejected, Row, Explain && opt.command == "prove");
+      openPremises(Row, Text);
+      return Row;
+    }
     if (!Path.empty())
       save(Path, bytes(Certificate) + "\n");
     V Saved = Path.empty() ? std::move(Certificate)
@@ -2354,6 +2418,7 @@ struct Session {
         restoreTimeout(Row, Saved);
       Error = rejectRewrite(std::move(Error), Row);
       restoreFunctionReason(Error, Saved);
+      openPremises(Error, Text, &Saved);
       return Error;
     }
     if (Equiv) {
@@ -2375,6 +2440,8 @@ struct Session {
     if (Proof.getAsObject()) {
       Row["certificate"] = Cert;
       restoreReplay(Row, Saved);
+    } else {
+      openPremises(Row, Text, &Saved);
     }
     return Row;
   }
@@ -2641,7 +2708,7 @@ struct Session {
       Row["premises"] = refutedPremises();
       return;
     }
-    if (!Is("PROVED") && !Is("LICENSED"))
+    if (!Is("PROVED") && !Is("LICENSED") && !isOpen(Status))
       return;
     constexpr StringLiteral File = "premises.lean";
     O Saved;

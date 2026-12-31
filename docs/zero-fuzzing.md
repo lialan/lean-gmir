@@ -55,7 +55,9 @@ verdict is `solver cadical not found at` and the path.
 | `fpSelectWitness` in `Driver.cpp` | one fixed input for each form of a lane, with a fixed signaling NaN | b, c | `Separate.lanes` encodes the comparison, the select and the maximum of each lane over one unknown input and the choice of the new side. `FPSelect.mismatch` checks the lane for each source choice. |
 | `emitConditions` in `Conditions.cpp` | removed earlier | b, c | State the inequality of both complete blocks over the entry registers for the Lean bit vector solver. Take the least model. The kernel checks the model against `Program` with the original ordering, flags and condition codes. |
 
-Replay makes no query. The claim of a rewrite, of a floating-point program and of
+Replay makes no query for a claim. (Only if the check of the facts of a claim
+was `undecided`, replay makes the query of this check again, because the
+evidence has no proof for it.) The claim of a rewrite, of a floating-point program and of
 a condition contains the recorded assignment. The certificate of a floating-point
 claim records the choices of the new side in `choices`. Each other claim has one
 line with the recorded model of its query. Replay generates the claim again with

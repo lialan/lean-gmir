@@ -145,6 +145,11 @@ if __name__ == "__main__" and sys.argv[1] == "prove":
     # Without --strict-ci the exit code does not show the verdict.
     stopped(run("prove", "limit-hard.mir", "--lean-seconds", "1", code=0))
     stopped(run("prove", "limit-hard.mir", "--lean-seconds", "1", "--strict-ci", code=9))
+    # The facts of an open claim also get a check.
+    Path("limit-facts.mir").write_text(rewrite(HARD, ONE).replace("\n", "\npre urange(%x, 1, 4294967290)\n", 1))
+    row = run("prove", "limit-facts.mir", "--lean-seconds", "1", code=0)
+    stopped(row)
+    assert row["premises"]["status"] == "satisfiable" and row["summary"]["premises"] == {"satisfiable": 1}, row
     # The certificate of the refuted direction names the limit of the other direction.
     row = run("prove", "limit-mixed.mir", "--equiv", "--lean-seconds", "10", "--strict-ci", "--certificate", "mixed.gmir", code=4)
     stopped(row["forward"])

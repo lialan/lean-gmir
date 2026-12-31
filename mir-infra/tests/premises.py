@@ -3,6 +3,7 @@
 A proof with facts that contradict each other says nothing. The verdict does not change, but the field shows it. The check
 is for inputs with defined values, because a fact usually permits poison. A value that satisfies the facts is a fixed
 expectation only if no other value satisfies them."""
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -46,6 +47,15 @@ FILES = {
 COUNTS = {SAME: 2, OTHER: 4, FREE: 1}
 # Each of these legal facts belongs to one lowering, and the tool has no check for it. The verdict does not depend on the check.
 CLOSED = [root / "examples" / name for name in ("readanylane.mir", "bf16-add.mir")]
+# These claims have no proof and no counterexample, or their facts are the facts of another file on other lines.
+CONTRADICTION = ("defined(%x)", "urange(%x, 1, 5)", "nonzero(%y)", "urange(%x, 9, 12)")
+ROWS = {
+    "unknown": (rewrite("i32", *CONTRADICTION, new=SUB), "UNKNOWN", [3, 5]),
+    "first": (FILES["ranges"][0], "PROVED", [2, 4]),
+    "later": (FILES["ranges"][0].replace("\npre ", "\n\npre ", 1), "PROVED", [3, 5]),
+}
+# What a change of the evidence can write instead of a contradiction.
+HIDDEN = {"status": FREE, "reason": "the check did not finish in its limit of 15 seconds, or Lean stopped"}
 # The facts agree. The counterexample satisfies them.
 WRONG = rewrite("i32", "urange(%y, 5, 9)", new=SUB)
 
@@ -72,6 +82,11 @@ def check(row, status, detail):
 def function(name, text):
     return (f"---\nname: {name}\nbody: |\n  bb.0:\n    %x:_(i32) = G_IMPLICIT_DEF\n    %y:_(i32) = G_IMPLICIT_DEF\n"
             f"    %r:_(i32) = {text}\n    FAKE_USE %r\n...\n")
+
+
+def text_of(fields):
+    """The canonical form of the evidence."""
+    return json.dumps(fields, sort_keys=True, separators=(",", ":"), ensure_ascii=False) + "\n"
 
 
 def functions(directory, code, status, *facts, new=SWAPPED):
@@ -120,15 +135,26 @@ if __name__ == "__main__" and sys.argv[1] == "prove":
     for row in functions("premise-pair", 0, OTHER, "%x KnownBits:" + "1" + 31 * "?", "urange(%x, 1, 5)").values():
         assert row["status"] == "PROVED", row
         check(row, OTHER, [2, 3])
+    # A claim without a proof shows the contradiction too.
+    for row in functions("premise-unproved", 5, OTHER, *CONTRADICTION, new=SUB).values():
+        assert row["status"] == "UNKNOWN", row
+        check(row, OTHER, [3, 5])
+    for name, (text, _, _) in ROWS.items():
+        Path(f"premise-row-{name}.mir").write_text(text)
+    report = run("verify", *(f"premise-row-{name}.mir" for name in ROWS), "--strict-ci", "--output", "premise-rows", code=6)
+    for row, (_, status, lines) in zip(report["results"], ROWS.values(), strict=True):
+        assert (row["status"], row.get("replay")) == (status, "ACCEPTED" if status == "PROVED" else None), row
+        check(row, OTHER, lines)
+    run("prove", "premise-open.mir", "--strict-ci", "--certificate", "premise-open.gmir")
     for row in functions("premise-free", 0, None).values():
         check(row, None, None)
 
 if __name__ == "__main__" and sys.argv[1] == "replay":
     for directory, premises in (("premise-files", COUNTS), ("premise-closed", {FREE: 2}), ("premise-pair", {OTHER: 2}),
-                                ("premise-free", None)):
+                                ("premise-unproved", {OTHER: 2}), ("premise-rows", {OTHER: 3}), ("premise-free", None)):
         report = run("replay", "--strict", "--evidence", directory)
         assert (report["status"], report["summary"].get("premises")) == ("ACCEPTED", premises), report
-    for name in ("ranges", "one"):
+    for name in ("ranges", "one", "open"):
         row = run("replay", "--strict", f"premise-{name}.gmir")
         check(row, *FILES[name][1:])
         assert row["replay"] == "ACCEPTED", row
@@ -145,8 +171,29 @@ if __name__ == "__main__" and sys.argv[1] == "replay":
     def lose(text):
         fields = json.loads(text)
         del fields["premises"]
-        return json.dumps(fields, sort_keys=True, separators=(",", ":"), ensure_ascii=False) + "\n"
+        return text_of(fields)
     rejected(ranges, lose, ranges)
+
+    # An undecided check has no proof, so replay makes the check again. The evidence cannot hide a contradiction.
+    def hide(text):
+        return text_of(json.loads(text) | {"premises": HIDDEN})
+    rejected(ranges, hide, ranges)
+
+    def forget(text):
+        fields = json.loads(text)
+        del fields["premises"]["core"], fields["premises"]["facts"]
+        return text_of(fields)
+    rejected("premise-open.gmir", forget, "premise-open.gmir")
+    hidden = Path(shutil.copytree("premise-rows", "premise-hidden"))
+    report = json.loads((hidden / "report.json").read_text())
+    report["results"][0]["premises"] = HIDDEN
+    report["summary"]["premises"] = {OTHER: 2, FREE: 1}
+    (hidden / "report.json").write_text(text_of(report))
+    request = json.loads((hidden / "request.json").read_text())
+    request["reportHash"] = hashlib.sha256((hidden / "report.json").read_bytes()).hexdigest()
+    (hidden / "request.json").write_text(text_of(request))
+    error = run("replay", "--strict", "--evidence", hidden, code=2)
+    assert "the facts contradict each other, but the evidence says undecided" in error, error
     lost = Path(shutil.copytree("premise-pair", "premise-lost"))
     (lost / "premises.lean").unlink()
     run("replay", "--strict", "--evidence", lost, code=2)

@@ -143,9 +143,9 @@ The tool assumes the `pre` facts. See
 
 #### Can the facts be true together?
 
-A proof says nothing if its facts contradict each other. A result with a proof or a
-counterexample has the field `premises` if the claim has a `pre` fact, known bits on an operand or a
-fact in an interface file. The field changes no verdict and no exit code.
+A proof says nothing if its facts contradict each other. A result has the field `premises` if the
+claim has a `pre` fact, known bits on an operand or a fact in an interface file. This is also so for
+`TIMEOUT` and `UNKNOWN`. The field changes no verdict and no exit code.
 
 | `status` | Meaning | Other fields |
 | --- | --- | --- |
@@ -164,8 +164,9 @@ fact in an interface file. The field changes no verdict and no exit code.
 
 The check uses only inputs with defined values, because a poison input satisfies most facts. A solver
 query gives the input or the facts, and Lean then checks a proof without a query. Each of the two steps has
-one sixth of the time of `--lean-seconds`, but at least 10 seconds. A result without a proof and without a
-counterexample does not have the field. The field `premises` of the summary counts the results for each status.
+one sixth of the time of `--lean-seconds`, but at least 10 seconds. The field `premises` of the summary
+counts the results for each status. If no result of a command has a proof or a counterexample, the command
+does not check the Lean library (`libraryChecks` is 0), so the field depends on the library as it was built.
 
 ### The two paths of a rewrite
 
@@ -1034,7 +1035,10 @@ A certificate is a JSON file with the format `NativeRewrite/v1`, or
 If the claim has facts, the certificate has the field `premises` with the answer and its Lean proof in `claim`. An
 evidence directory of `gmir diff --interface` has this proof in `premises.lean`. Replay makes the proof
 again from the facts and the recorded answer, compares it, and gives it to Lean. An `undecided` answer has no
-proof, so replay accepts it without a check.
+proof, so replay makes the check again. It rejects the evidence if the facts contradict each other, or if
+the check names other lines than the evidence. If the check in the replay also reaches its time limit,
+replay accepts the answer `undecided`. A row for `TIMEOUT` or `UNKNOWN` has no certificate: replay makes the
+proof from the facts and the answer in the row.
 
 With `--equiv`, the certificate has these fields in `forward` and `reverse`. A direction
 without evidence is `null`. If a time limit ended a direction, the field `open` has the reason. Replay does
