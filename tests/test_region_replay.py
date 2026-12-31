@@ -26,7 +26,7 @@ def pairs():
     new = "%b = G_AND %x, #15\n%r = G_XOR %b, %x\n%e = G_AND %y, #14\n%s = G_XOR %e, %y"
     field = "%n = G_SUB %y, %y\n%k = G_UBFX %y, %x, %n\n%r = "
     return dict(two=fx.pairs()["two_consumers_wrong"], mixed=[fx.block(x, "%r %s") for x in (old, new)], proved=fx.pairs()["two_sequential"],
-                unsupported=[fx.block(field + x, "%r %k") for x in ("G_ADD %x, %x", "G_SHL %x, #1")])
+                unknown=[fx.block(field + x, "%r %k") for x in ("G_ADD %x, %x", "G_SHL %x, #1")])
 
 
 class Replay(unittest.TestCase):
@@ -40,7 +40,7 @@ class Replay(unittest.TestCase):
     def test_accepts_each_row_of_a_mixed_run(self):
         """A function without a verdict stays in the answer."""
         self.assertEqual({n: r["status"] for n, r in self.rows.items()},
-                         dict(two="REFUTED", mixed="REFUTED", proved="PROVED", unsupported="UNSUPPORTED"))
+                         dict(two="REFUTED", mixed="REFUTED", proved="PROVED", unknown="UNKNOWN"))
         self.assertEqual({n: (x["status"], x["claim"]["status"]) for n, x in self.again.items()},
                          {n: ("ACCEPTED", r["status"]) for n, r in self.rows.items()})
 
@@ -67,9 +67,9 @@ class Replay(unittest.TestCase):
         binding = f"binding-{proved['index']}.json"
 
         def dropped(report):
-            del report["runs"][0]["functions"]["unsupported"]
+            del report["runs"][0]["functions"]["unknown"]
         self.rejects(dict(
-            row=("report.json", dropped, ("REPLAY_FAILED", "mismatched report.json")),
+            row=("report.json", dropped, ("LEAN_REPLAY_REJECTED", "missing unknown")),
             region=(binding, lambda d: d.update(regions=[]), ("REPLAY_FAILED", "mismatched " + binding)),
             direction=(binding, lambda d: d.update(direction="old_refines_new"), ("REPLAY_FAILED", "mismatched " + binding)),
             claim=(proved["claim"], lambda text: "theorem programVerified : True := trivial\n", ("LEAN_REPLAY_REJECTED", "claim rejected")),

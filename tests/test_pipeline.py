@@ -69,14 +69,14 @@ class Pipeline(unittest.TestCase):
             self.assertTrue(row["reverse"]["reason"])
             self.assertNotIn("replay", row["reverse"])
         self.assertEqual([simple[k]["status"] for k in ("forward", "reverse")], ["PROVED", "PROVED"])
-        # The same division without its guard is an error of the input, not a search miss.
-        self.assertEqual(bad["status"], "UNSUPPORTED")
-        self.assertIn("unsupported divisor", bad["reason"])
-        self.assertNotIn("certificate", bad)
+        # Without the facts, a divisor of 2^32 becomes 0 on the narrow side, so the new side has undefined behavior.
+        self.assertEqual([bad[k]["status"] for k in ("forward", "reverse")], ["REFUTED", "REFUTED"])
+        self.assertEqual([bad[k]["replay"] for k in ("forward", "reverse")], ["ACCEPTED", "ACCEPTED"])
+        self.assertEqual(bad["forward"]["ends"], {"old": "returns", "new": "undefined"})
         code, again, error = replay(out)
         self.assertEqual(code, 0, error)
         self.assertEqual((again["status"], again["summary"]), ("ACCEPTED", answer["summary"]))
-        self.assertEqual(again["summary"]["verdict"], "PARTIAL")
+        self.assertEqual(again["summary"]["verdict"], "REFUTED")
 
     def test_guarded_division_alone(self):
         for name in ("narrow-sdivrem", "narrow-udivrem"):

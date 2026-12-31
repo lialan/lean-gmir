@@ -34,7 +34,7 @@ def environment(extra):
 
 def sources():
     pairs = fx.pairs()
-    # Both sides keep a field with the size 0. LLVM defines no result for it, so there is no verdict about the function.
+    # Both sides keep a field with the size 0. LLVM defines no result for it, so no execution can decide the function.
     field = "%n = G_SUB %y, %y\n%k = G_UBFX %y, %x, %n\n"
     for name, mask in (("field_kept", 15), ("field_kept_wrong", 7)):
         pairs[name] = tuple(fx.block(field + s + "\n%r = G_XOR %b, %y", "%r %k", 2)
@@ -96,7 +96,7 @@ class Basis(unittest.TestCase):
         for mode, (_, rows, again) in self.runs.items():
             for name in ("field_kept", "field_kept_wrong"):
                 with self.subTest(name, mode=mode):
-                    self.assertEqual((rows[name]["status"], rows[name]["basis"], rows[name]["function"]), ("UNSUPPORTED", None, None))
+                    self.assertEqual((rows[name]["status"], rows[name]["basis"], rows[name]["function"]), ("UNKNOWN", None, None))
                     self.assertTrue(rows[name]["reason"])
                     self.assertIsNone(again[name]["function"])
 
@@ -120,7 +120,10 @@ class Basis(unittest.TestCase):
             return native_report.rejected(gmir("replay", "--evidence", copy, "--strict", env=environment({})))
         for name, found in zip(forgeries, each(one, forgeries)):
             with self.subTest(name):
-                self.assertEqual(found, ("REPLAY_FAILED", "mismatched report.json"))
+                # The status PROVED needs a claim, and field_kept has none.
+                without = forgeries[name][1] == "field_kept" and "status" in forgeries[name][2]
+                self.assertEqual(found, ("LEAN_REPLAY_REJECTED", "missing recorded claim") if without else
+                                 ("REPLAY_FAILED", "mismatched report.json"))
 
 
 if __name__ == "__main__":

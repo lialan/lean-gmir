@@ -1668,7 +1668,11 @@ class NativeBatch(unittest.TestCase):
                 self.assertEqual(rows[name]["status"], "REFUTED" if name == "wrong_sign" else "PROVED", rows[name])
                 self.assertEqual(rows[name]["theorem"], "programVerified")
             self.assertTrue(rows["wrong_sign"]["witness"])
-            for name in ("empty_field", "past_end", "dynamic_field"):
+            # The field starts at the value of %y, and the field of the old side starts at 8.
+            dynamic = rows["dynamic_field"]
+            self.assertEqual((dynamic["status"], dynamic["basis"]), ("REFUTED", "function-refutation"), dynamic)
+            self.assertIn("RefutedInRange", (out / dynamic["claim"]).read_text())
+            for name in ("empty_field", "past_end"):
                 self.assertEqual(rows[name]["status"], "UNSUPPORTED")
                 self.assertIn("bitfield range", rows[name]["reason"])
             replay = gmir("replay", "--strict", "--evidence", out, timeout=fx.COMMAND_LIMIT)

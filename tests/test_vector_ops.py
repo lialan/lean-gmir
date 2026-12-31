@@ -79,7 +79,7 @@ class Import(unittest.TestCase):
 
         `LLC` can be a later build than the model pin. The gate prints its revision.
         """
-        pairs = {**vector_ops_cases.build(), **vector_ops_cases.unmodeled(), **vector_ops_cases.unstable()}
+        pairs = {**vector_ops_cases.build(), **vector_ops_cases.unstable()}
         for side in (0, 1):
             code, found, text = machine_errors({n: c[side] for n, c in pairs.items()})
             self.assertEqual((code, found), (0, []), text)
@@ -130,9 +130,8 @@ class Production(test_vector.Production):
                 self.assertIsNone(lanes[2][0])
                 self.assertEqual([k for k, (x, y) in enumerate(lanes) if x not in (None, y)], [3])
 
-    def test_pairs_without_a_claim(self):
-        found = self.unclaimed(vector_ops_cases.unmodeled())
-        self.assertEqual(set(found), set(vector_ops_cases.unmodeled()))
+    # Each pair of vector_ops_cases.py has a verdict or is in native_gaps.json.
+    test_pairs_without_a_claim = None
 
     def test_big_endian_cast_claims(self):
         """27C16: LLVM has only the little-endian layout for this triple, so a file with another one has no verdict."""

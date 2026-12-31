@@ -3,8 +3,7 @@
 The format and the expectations are those of vector_cases.py. OPEN is a wrong pair without a decided
 counterexample: only a poison lane next to a defined one shows the difference, and LLVM does not say how far it spreads
 (`AMB.BITCAST_PARTIAL_POISON`). `unspecified` has the pairs with a
-nondeterministic value, and `build` contains them. `unmodeled` has the pairs with another gap, and `unstable` has
-the right pairs whose meaning depends on the LLVM revision. The function pipeline must give these two no verdict.
+nondeterministic value, and `build` contains them. `unstable` has the right pairs whose meaning depends on the LLVM revision.
 """
 import region_fixtures as fx
 from flag_cases import OPEN, PROVED, REFUTED, VALID
@@ -292,6 +291,10 @@ def casts(add, both):
     bits = op("i", "G_BITCAST %p(<2 x i32>)", "i64")
     add("c16_high_half", bits + op("m", "G_LSHR %i, #32", "i64") + op("r", "G_TRUNC %m(i64)"), pick("p", 0, W2), REFUTED)
     both("c16_high_half_is_lane_1", bits + op("m", "G_LSHR %i, #32", "i64") + op("r", "G_TRUNC %m(i64)"), pick("p", 1, W2), PROVED, PROVED)
+    # Elements that are not whole bytes.
+    compare = op("v", "G_ICMP intpred(ult), %a(<4 x i32>), %b", "<4 x i1>")
+    add("bits", compare + op("u", "G_BITCAST %v(<4 x i1>)", "<2 x i2>") + op("w", "G_BITCAST %u(<2 x i2>)", "<4 x i1>") +
+        op("r", "G_ZEXT %w(<4 x i1>)", W4), compare + op("r", "G_ZEXT %v(<4 x i1>)", W4), PROVED, W4)
 
 
 # An LLVM revision can give these opcodes another meaning. The driver reads each file with the LLVM of its pin and
@@ -391,16 +394,6 @@ def unspecified():
     return pairs(rows)
 
 
-def unmodeled():
-    """Equal functions with a form without a rule, so they get no verdict."""
-    return pairs({
-        # The poison rule of elements that are not whole bytes.
-        "bits": (op("v", "G_ICMP intpred(ult), %a(<4 x i32>), %b", "<4 x i1>") + op("u", "G_BITCAST %v(<4 x i1>)", "<2 x i2>") +
-                 op("w", "G_BITCAST %u(<2 x i2>)", "<4 x i1>") + op("r", "G_ZEXT %w(<4 x i1>)", W4),
-                 op("v", "G_ICMP intpred(ult), %a(<4 x i32>), %b", "<4 x i1>") + op("r", "G_ZEXT %v(<4 x i1>)", W4), W4, None),
-    })
-
-
 def pairs(rows):
     out = {}
     for name, (source, target, ty, expected) in rows.items():
@@ -409,4 +402,4 @@ def pairs(rows):
     return out
 
 
-__all__ = ["OPEN", "PROVED", "REFUTED", "SAME", "VALID", "build", "unmodeled", "unstable", "unspecified"]
+__all__ = ["OPEN", "PROVED", "REFUTED", "SAME", "VALID", "build", "unstable", "unspecified"]
