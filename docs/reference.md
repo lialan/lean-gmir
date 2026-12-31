@@ -318,6 +318,32 @@ ordered `snapshots` for each function. `gmir analyze trace.log --pass
 ir-translator --function f` selects one pass. The tool cannot take rewrite facts
 from more than one snapshot.
 
+```sh
+llc -global-isel -print-after-all test.ll -o /dev/null 2> trace.log
+gmir analyze trace.log --pass ir-translator
+```
+
+A dump can have one of these forms:
+
+| Form | First line | Name for `--pass` |
+| --- | --- | --- |
+| Legacy pass manager, the default of `llc -print-after=PASS`, `-print-before=PASS` and `-print-after-all` | `# *** IR Dump After IRTranslator (ir-translator) ***:` | `ir-translator` or `IRTranslator` |
+| New pass manager | `; *** IR Dump After IRTranslatorPass on f ***` | `IRTranslatorPass` |
+| No header of a pass | `# Machine code for function f: IsSSA` | None |
+
+- In the first and the third form, the tool ignores LLVM IR dumps and other text between the functions. An
+  incomplete function is an error. Only a single function without the header of a pass can omit its last
+  line, and the tool cannot see if instructions are missing.
+- The log of `-print-after-all` also has functions that are not in SSA form. Select a pass with `--pass`.
+- `frameObjects` has `spOffset`, the printed distance from the stack pointer, and not the `offset` of YAML MIR.
+- The MIR parser of LLVM reads the instructions, and a dump does not contain the LLVM IR. So the result is
+  `INVALID_INPUT`, with the function and the cause, if a selected function names an IR value, for example
+  `(load (i32) from %ir.p)`, a global or metadata other than a debug location. The parser also does not read the
+  type `ppcf128` and the register mask of a call, although LLVM prints them. Use
+  `llc -stop-after=PASS` to get YAML MIR with the LLVM IR for such a function.
+- If the tool cannot find the target from the registers and opcodes, supply `--mtriple`. This is always
+  necessary for inline assembly with a tied operand (`tiedto:$0`).
+
 The output has the status `ANALYZED` and one entry for each function in
 `functions`. To find the instruction that defines `%5`, follow the first
 definition of the register into the function body. The example returns `G_SHL` with

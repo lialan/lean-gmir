@@ -7,6 +7,7 @@
 #include "Diagnostic.h"
 #include "Driver.h"
 #include "Projection.h"
+#include "TextMIR.h"
 #include "llvm/ADT/APInt.h"
 #include "llvm/ADT/FloatingPointMode.h"
 #include "llvm/ADT/StringExtras.h"
@@ -58,7 +59,9 @@ static std::string expectedReport(const O &Function, bool IntegerOnly) {
 
 static O readTracking(Diagnostic &Context, const Options &Opt, StringRef Text,
                       StringRef LLC, ArrayRef<std::string> TargetArgs,
-                      bool IntegerOnly, bool Dump = false) {
+                      bool IntegerOnly, StringRef Snapshot = {}) {
+  // The function and the pass of a dump. The command can have many of them.
+  const bool Dump = !Snapshot.empty();
   auto Input = Opt.tmp / "input.mir";
   save(Input, Text);
   std::string Passes = "-passes=print<gisel-value-tracking>";
@@ -96,7 +99,12 @@ static O readTracking(Diagnostic &Context, const Options &Opt, StringRef Text,
       Context.Fields["status"] = Status;
       auto Message = readFile(Log);
       Context.locateLLVM(readFile(Input.native()), Input.native(), Message);
-      require(false, Error + Message.substr(0, 1200));
+      // LLT::print has a name for this type, and the MIR parser does not.
+      if (Dump && StringRef(Message).contains("type identifier") &&
+          Text.contains("(ppcf128)"))
+        Error += "LLVM prints the type ppcf128, but its MIR parser does not "
+                 "read it: ";
+      require(false, Snapshot + Error + Message.substr(0, 1200));
     }
   };
   Run(true);
@@ -4026,6 +4034,370 @@ static void importReports(Diagnostic &Context, O &Functions,
 namespace {
 struct TrackingFrame {
   StringRef Position, Pass, Subject, Properties, Body, Report;
+  // The argument that selects a pass. The legacy pass manager prints it.
+  StringRef ID;
+};
+constexpr StringLiteral FunctionTitle = "# Machine code for function ";
+constexpr StringLiteral FunctionEnd = "# End machine code for function ";
+constexpr StringLiteral LegacyMarker = "# *** IR Dump ";
+constexpr StringLiteral LegacyIRMarker = "*** IR Dump ";
+} // namespace
+
+// The new pass manager starts each header with ";". This form has the headers
+// of the legacy pass manager or none.
+static bool isLegacyLog(StringRef Text) {
+  for (StringRef Line : llvm::split(Text, '\n')) {
+    if (Line.starts_with("---") || Line.starts_with("; *** IR Dump "))
+      return false;
+    if (Line.starts_with(FunctionTitle) || Line.starts_with(LegacyMarker) ||
+        Line.starts_with(LegacyIRMarker))
+      return true;
+  }
+  return false;
+}
+
+// Find the machine functions in the output of "llc -print-after". Passes on
+// LLVM IR print a header without "#" and no machine function. Other lines
+// between two functions are messages of llc.
+static SmallVector<TrackingFrame> splitLegacyFrames(StringRef Text) {
+  Regex Header(
+      R"(^# \*\*\* IR Dump (Before|After) (.+) \(([^()]+)\) \*\*\*:$)");
+  SmallVector<TrackingFrame> Frames;
+  std::optional<TrackingFrame> Pending;
+  while (!Text.empty()) {
+    StringRef Line;
+    std::tie(Line, Text) = Text.split('\n');
+    require(!Line.starts_with("; *** IR Dump "),
+            "the log has dumps of two pass managers");
+    if (Line.starts_with(LegacyMarker)) {
+      SmallVector<StringRef> Match;
+      require(!Pending && Header.match(Line.rtrim(), &Match),
+              "invalid dump header");
+      Pending.emplace();
+      Pending->Position = Match[1];
+      Pending->Pass = Match[2];
+      Pending->ID = Match[3];
+      continue;
+    }
+    require(!Line.starts_with(FunctionEnd), "invalid machine function trailer");
+    if (!Line.consume_front(FunctionTitle)) {
+      require(!Pending || Line.trim().empty(),
+              "expected a machine function after the dump header");
+      continue;
+    }
+    auto Frame = Pending.value_or(TrackingFrame());
+    Pending.reset();
+    if (Line.contains(": "))
+      std::tie(Frame.Subject, Frame.Properties) = Line.rsplit(": ");
+    else if (Line.consume_back(":"))
+      Frame.Subject = Line;
+    else
+      require(false, "invalid machine function title");
+    bool Complete = false;
+    const char *Begin = Text.begin();
+    while (!Text.empty() && !Complete) {
+      std::tie(Line, Text) = Text.split('\n');
+      require(!Line.starts_with(FunctionTitle) &&
+                  !Line.starts_with(LegacyMarker) &&
+                  !Line.starts_with(LegacyIRMarker),
+              "truncated machine function " + Frame.Subject);
+      if (!Line.starts_with(FunctionEnd))
+        continue;
+      Frame.Body = StringRef(Begin, Line.begin() - Begin);
+      require(Line.consume_front(FunctionEnd) &&
+                  Line.consume_front(Frame.Subject) && Line.rtrim() == ".",
+              "machine function mismatch");
+      Complete = true;
+    }
+    if (!Complete) {
+      // A person can copy one function without its last line.
+      require(Frames.empty() && Frame.ID.empty(),
+              "truncated machine function " + Frame.Subject);
+      Frame.Body = StringRef(Begin, Text.end() - Begin);
+    }
+    Frames.push_back(Frame);
+  }
+  require(!Pending, "truncated dump header");
+  require(!Frames.empty(), "no machine function in the dump");
+  return Frames;
+}
+
+namespace {
+// MachineFunction::print has another form than the YAML of the MIR parser for
+// the tables, the names of the IR blocks and the operands of inline assembly.
+// Change only this form. LLVM reads the instructions.
+class PrintedFunction {
+  O Offsets, IRBlocks;
+  std::string Header, Code;
+
+  static std::string quoted(StringRef Text) {
+    std::string Result = "'";
+    for (char C : Text)
+      Result += C == '\'' ? std::string("''") : std::string(1, C);
+    return Result + "'";
+  }
+
+  // Skip a name that LLVM quotes if it is not an identifier.
+  static StringRef takeName(StringRef &Text) {
+    size_t Size = 0;
+    if (Text.starts_with("\"")) {
+      Size = Text.find('"', 1);
+      Size = Size == StringRef::npos ? Text.size() : Size + 1;
+    } else {
+      Size = Text.take_while([](char C) {
+                   return isAlnum(C) || StringRef("-$._").contains(C);
+                 })
+                 .size();
+    }
+    auto Name = Text.take_front(Size);
+    Text = Text.drop_front(Size);
+    return Name;
+  }
+
+  void frameObject(StringRef Line, int &Fixed, std::string &FixedStack,
+                   std::string &Stack) {
+    static const Regex Object(
+        "^  fi#(-?[0-9]+): (id=([0-9]+) )?(dead|(variable sized|size=([0-9]+)),"
+        " align=([0-9]+)(, fixed)?(, at location "
+        "\\[SP([+-][0-9]+)?\\])?)$");
+    SmallVector<StringRef> Match;
+    int Index;
+    require(Object.match(Line, &Match) && !Match[1].getAsInteger(10, Index),
+            "invalid frame object: " + Line);
+    // The first line has the lowest index. LLVM counts fixed objects from it.
+    if (Index < 0 && !Fixed)
+      Fixed = -Index;
+    if (Match[4] == "dead")
+      return;
+    bool IsFixed = !Match[8].empty();
+    require(IsFixed == (Index < 0), "invalid frame object: " + Line);
+    unsigned Kind = 0;
+    if (!Match[3].empty())
+      require(!Match[3].getAsInteger(10, Kind), "invalid stack ID");
+    auto Name = StringSwitch<StringRef>(utostr(Kind))
+                    .Case("0", "default")
+                    .Case("1", "sgpr-spill")
+                    .Case("2", "scalable-vector")
+                    .Case("3", "wasm-local")
+                    .Case("4", "scalable-predicate-vector")
+                    .Case("5", "avr-align")
+                    .Case("255", "noalloc")
+                    .Default("");
+    require(!Name.empty(), "unknown stack ID " + Match[3]);
+    auto ID = std::to_string(IsFixed ? Index + Fixed : Index);
+    auto Offset = Match[10];
+    Offset.consume_front("+");
+    if (Offset.empty())
+      Offset = "0";
+    if (!Match[9].empty()) {
+      int64_t Value;
+      require(!Offset.getAsInteger(10, Value), "invalid frame offset");
+      Offsets[(IsFixed ? "%fixed-stack." : "%stack.") + ID] = Value;
+    }
+    auto &List = IsFixed ? FixedStack : Stack;
+    List += "  - { id: " + ID + ", offset: " + Offset.str() +
+            ", alignment: " + Match[7].str() + ", stack-id: " + Name.str();
+    if (!Match[6].empty())
+      List += ", size: " + Match[6].str();
+    else
+      List += IsFixed ? ", size: 0" : ", type: variable-sized";
+    List += " }\n";
+  }
+
+  void table(StringRef Text) {
+    enum { None, Frame, Points, Tables, Constants } Section = None;
+    int Fixed = 0;
+    std::string FixedStack, Stack, Jumps, Pool, LiveIns;
+    static const Regex Jump(R"(^%jump-table\.([0-9]+):(( %bb\.[0-9]+)*)$)");
+    static const Regex Constant(R"(^  cp#([0-9]+): (.*), align=([0-9]+)$)");
+    static const Regex LiveIn(R"(^(\$[^ ]+)( in (%.+))?$)");
+    for (StringRef Line : llvm::split(Text, '\n')) {
+      Line = Line.rtrim();
+      SmallVector<StringRef> Match;
+      if (Line.empty())
+        continue;
+      if (Line == "Frame Objects:") {
+        Section = Frame;
+      } else if (Line == "save/restore points:") {
+        Section = Points;
+      } else if (Line == "Jump Tables:") {
+        Section = Tables;
+      } else if (Line == "Constant Pool:") {
+        Section = Constants;
+      } else if (Line.consume_front("Function Live Ins: ")) {
+        Section = None;
+        SmallVector<StringRef> Items;
+        Line.split(Items, ", ");
+        for (auto Item : Items) {
+          require(LiveIn.match(Item, &Match), "invalid live-in: " + Item);
+          LiveIns += "  - { reg: " + quoted(Match[1]);
+          if (!Match[3].empty())
+            LiveIns += ", virtual-reg: " + quoted(Match[3]);
+          LiveIns += " }\n";
+        }
+      } else if (Section == Frame) {
+        frameObject(Line, Fixed, FixedStack, Stack);
+      } else if (Section == Points) {
+        require(Line.starts_with("save points") ||
+                    Line.starts_with("restore points") ||
+                    Line.starts_with("%bb."),
+                "invalid save point: " + Line);
+      } else if (Section == Tables && Jump.match(Line, &Match)) {
+        SmallVector<StringRef> Blocks;
+        SplitString(Match[2], Blocks);
+        Jumps += "    - id: " + Match[1].str() + "\n      blocks: [ ";
+        ListSeparator Comma;
+        for (auto Block : Blocks)
+          Jumps += (StringRef(Comma) + quoted(Block)).str();
+        Jumps += " ]\n";
+      } else if (Section == Constants && Constant.match(Line, &Match)) {
+        Pool += "  - id: " + Match[1].str() +
+                "\n    value: " + quoted(Match[2]) +
+                "\n    alignment: " + Match[3].str() + "\n";
+      } else {
+        require(false, "unexpected line before the first block: " + Line);
+      }
+    }
+    for (auto [Key, List] :
+         {std::pair("liveins", &LiveIns), std::pair("fixedStack", &FixedStack),
+          std::pair("stack", &Stack), std::pair("constants", &Pool)})
+      if (!List->empty())
+        Header += (Twine(Key) + ":\n" + *List).str();
+    // A dump does not have the kind, and the report does not show it.
+    if (!Jumps.empty())
+      Header += "jumpTable:\n  kind: block-address\n  entries:\n" + Jumps;
+  }
+
+  // Remove the references to the LLVM IR from the label of a block, and keep
+  // the name for the report.
+  void label(StringRef Line) {
+    auto Rest = Line.drop_front(3);
+    auto Block =
+        ("bb." + Rest.take_while([](char C) { return isDigit(C); })).str();
+    Rest = Rest.drop_front(Block.size() - 3);
+    if (Rest.consume_front("."))
+      IRBlocks[Block] = ("%ir-block." + takeName(Rest)).str();
+    std::string Attributes;
+    if (Rest.consume_front(" (")) {
+      ListSeparator Comma;
+      while (true) {
+        auto Item = Rest;
+        Item.consume_front("ir-block-address-taken ");
+        if (Item.consume_front("%ir-block.")) {
+          bool Taken = Rest.starts_with("ir-");
+          auto Name = takeName(Item);
+          if (!Taken)
+            IRBlocks[Block] = ("%ir-block." + Name).str();
+          Rest = Item;
+        } else {
+          auto Text =
+              Rest.take_until([](char C) { return C == ',' || C == ')'; });
+          Attributes += (StringRef(Comma) + Text).str();
+          Rest = Rest.drop_front(Text.size());
+        }
+        if (!Rest.consume_front(", "))
+          break;
+      }
+      require(Rest.consume_front(")"), "invalid block label: " + Line);
+    }
+    require(Rest.rtrim() == ":", "invalid block label: " + Line);
+    Code += "  " + Block + (Attributes.empty() ? "" : " (" + Attributes + ")") +
+            ":\n";
+  }
+
+  // A stack object has the name of an IR value, and a debug location is
+  // metadata. A dump has neither, and the report shows neither.
+  void instruction(StringRef Line) {
+    bool Asm = Line.ltrim().starts_with("INLINEASM");
+    bool Flags = false;
+    Code += "  ";
+    while (!Line.empty() && Line.front() != ';') {
+      auto Rest = Line;
+      auto Number = [&] {
+        auto Digits = Rest.take_while([](char C) { return isDigit(C); });
+        Rest = Rest.drop_front(Digits.size());
+        return Digits;
+      };
+      if (Line.front() == '"') {
+        Code += takeName(Line);
+        continue;
+      }
+      if (Rest.consume_front("%stack.")) {
+        auto ID = Number();
+        if (!ID.empty() && Rest.consume_front(".")) {
+          takeName(Rest);
+          Code += ("%stack." + ID).str();
+          Line = Rest;
+          continue;
+        }
+      } else if (Rest.consume_front(", debug-location !") ||
+                 Rest.consume_front(" debug-location !")) {
+        if (!Number().empty()) {
+          Line = Rest;
+          continue;
+        }
+      } else if (Asm && Rest.consume_front(" [") && Rest.contains(']')) {
+        auto [Flag, Next] = Rest.split(']');
+        Code += ((Flags ? " " : ", ") + Flag).str();
+        Flags = true;
+        Line = Next;
+        continue;
+      } else if (Asm && Rest.consume_front("$")) {
+        if (!Number().empty() && Rest.consume_front(":[") &&
+            Rest.contains(']')) {
+          auto [Kind, Next] = Rest.split(']');
+          Code += Kind;
+          Line = Next;
+          continue;
+        }
+      }
+      Code += Line.front();
+      Line = Line.drop_front();
+    }
+    Code += Line;
+    Code += "\n";
+  }
+
+public:
+  explicit PrintedFunction(StringRef Body) {
+    const char *Begin = Body.begin();
+    bool Blocks = false;
+    while (!Body.empty()) {
+      auto [Line, Rest] = Body.split('\n');
+      bool Label =
+          Line.size() > 3 && Line.starts_with("bb.") && isDigit(Line[3]);
+      if (Label && !Blocks)
+        table(StringRef(Begin, Line.begin() - Begin));
+      Blocks |= Label;
+      if (Label)
+        label(Line);
+      else if (Blocks)
+        instruction(Line);
+      Body = Rest;
+    }
+    // Before the first pass a function has no block.
+    if (!Blocks)
+      table(StringRef(Begin, Body.end() - Begin));
+  }
+
+  std::string yaml() const { return Header + "body: |\n" + Code; }
+
+  // The dump has the place of a frame object from the stack pointer. The YAML
+  // has it from the start of the local area, which depends on the target.
+  void restore(O &Result) const {
+    if (auto *Frames = Result.getObject("frameObjects"))
+      for (auto &Entry : *Frames) {
+        auto &Object = *Entry.second.getAsObject();
+        Object.erase("offset");
+        if (const auto *Offset = Offsets.get(Entry.first))
+          Object["spOffset"] = *Offset;
+      }
+    for (auto &Block : *Result.getArray("blocks")) {
+      auto &Fields = *Block.getAsObject();
+      if (const auto *Name = IRBlocks.get(str(Fields, "name")))
+        Fields["irBlock"] = *Name;
+    }
+  }
 };
 } // namespace
 
@@ -4102,32 +4474,51 @@ static SmallVector<TrackingFrame> splitTrackingFrames(StringRef Text) {
 static O readTrackingFrames(Diagnostic &Context, const Options &Opt,
                             StringRef Text, ArrayRef<std::string> TargetArgs,
                             StringRef Pass, StringRef Function, O &Snapshots) {
-  auto Frames = splitTrackingFrames(Text);
+  bool Legacy = isLegacyLog(Text);
+  auto Frames = Legacy ? splitLegacyFrames(Text) : splitTrackingFrames(Text);
   bool Repeated = false;
   for (auto [I, Frame] : llvm::enumerate(Frames)) {
+    auto ID = Frame.ID.empty() ? Frame.Pass : Frame.ID;
+    auto Snapshot = ("function " + Frame.Subject).str();
+    if (!ID.empty())
+      Snapshot += (" " + Frame.Position.lower() + " pass " + ID).str();
+    SmallVector<StringRef> Properties;
+    Frame.Properties.split(Properties, ", ");
+    if (Legacy) {
+      // The log of "-print-after-all" also has functions after the register
+      // allocation. Read only the ones that the user selects. The report has
+      // another spelling of a name that needs quotes.
+      bool Plain = isSafeCaptureName(Frame.Subject) &&
+                   !llvm::all_of(Frame.Subject, isDigit);
+      if ((!Pass.empty() && Pass != Frame.ID && Pass != Frame.Pass) ||
+          (!Function.empty() && !Function.starts_with("@") && Plain &&
+           Function != Frame.Subject))
+        continue;
+      require(llvm::is_contained(Properties, "IsSSA"),
+              Snapshot + " is not in SSA form: select a pass with --pass");
+    }
+    Snapshot += ": ";
     Options Local = Opt;
     Local.tmp /= utostr(I);
     require(fs::create_directory(Local.tmp), "dump directory");
     std::string YAML =
         "---\nname: " +
         bytes(Frame.Subject.empty() ? "anonymous" : Frame.Subject.str()) + "\n";
-    SmallVector<StringRef> Properties;
-    Frame.Properties.split(Properties, ", ");
     YAML += llvm::is_contained(Properties, "TracksLiveness")
                 ? "tracksRegLiveness: true\n"
                 : "tracksRegLiveness: false\n";
-    YAML += "body: |\n";
-    StringRef Body = Frame.Body;
-    while (!Body.empty()) {
-      auto [Line, Rest] = Body.split('\n');
-      YAML += ("  " + Line + "\n").str();
-      Body = Rest;
-    }
+    PrintedFunction Printed(Frame.Body);
+    YAML += Printed.yaml();
     auto Imported = readTracking(Context, Local, YAML, {}, TargetArgs,
-                                 /*IntegerOnly=*/false, /*Dump=*/true);
+                                 /*IntegerOnly=*/false, Snapshot);
     require(Imported.size() == 1, "expected one machine function");
     auto &Result = *Imported.begin()->second.getAsObject();
-    if (Frame.Subject.empty()) {
+    Printed.restore(Result);
+    if (Legacy && Frame.Subject.empty()) {
+      // This log does not have the number of a function without a name.
+      Result["name"] = "";
+      Result.erase("symbol");
+    } else if (Frame.Subject.empty()) {
       auto Slot = Frame.Report.split('\n').first;
       require(Slot.consume_front("name: @") && !Slot.empty() &&
                   llvm::all_of(Slot, isDigit),
@@ -4139,12 +4530,13 @@ static O readTrackingFrames(Diagnostic &Context, const Options &Opt,
       importReports(Context, Imported, {str(Context.Fields, "file")},
                     Frame.Report);
     const auto *Key = Function.starts_with("@") ? "symbol" : "name";
-    if ((!Pass.empty() && Pass != Frame.Pass) ||
-        (!Function.empty() && Function != str(Result, Key)))
+    if ((!Legacy && !Pass.empty() && Pass != Frame.Pass) ||
+        (!Function.empty() && Result.getString(Key) != Function))
       continue;
     Result["index"] = I;
-    Result["pass"] = O{
-        {"position", Frame.Position}, {"name", Frame.Pass}, {"id", Frame.Pass}};
+    if (!Frame.Pass.empty())
+      Result["pass"] =
+          O{{"position", Frame.Position}, {"name", Frame.Pass}, {"id", ID}};
     auto &Group = *Snapshots.try_emplace(str(Result, "name"), A{})
                        .first->second.getAsArray();
     Repeated |= !Group.empty();
@@ -4215,6 +4607,7 @@ int analyzeTracking(const Options &Opt, ArrayRef<char *> Args) {
   bool ReportOnly = StringRef(Text).ltrim().starts_with("name: @");
   O Functions, Snapshots;
   bool Dump = StringRef(Text).starts_with("; *** IR Dump ") ||
+              (!ReportOnly && isLegacyLog(Text)) ||
               (ReportOnly && StringRef(Text).contains("\n; *** IR Dump "));
   require(Dump || Pass.empty(), "expected a named machine pass");
   if (Dump) {
