@@ -1,3 +1,4 @@
+import GMIR.Commute
 import GMIR.FPBlock
 import GMIR.FPFlagRules
 import GMIR.FPRefute
@@ -35,6 +36,8 @@ inductive FPFix where
   | drop
   /-- The mark permits each result of a mark with fewer flags. -/
   | lower (L : Licence)
+  /-- The other order of the operands of a commutative operation (GMIR/Commute.lean). It needs no flag. -/
+  | exchange
 
 def FPInst.fix (i : FPInst) : FPFix → FPInst
   | .keep => i
@@ -43,6 +46,7 @@ def FPInst.fix (i : FPInst) : FPFix → FPInst
   | .lower L => match i with
     | .mark (.hole M f) d s => if M.covers L then .mark (.hole L f) d s else i
     | i => i
+  | .exchange => i.exchange
 
 /-- The old instruction has each result of the selected one. -/
 theorem FPInst.fix_run (env : FPEnv) (i : FPInst) (c : FPFix) (s : Regs) (n : Nat) :
@@ -51,6 +55,7 @@ theorem FPInst.fix_run (env : FPEnv) (i : FPInst) (c : FPFix) (s : Regs) (n : Na
   | keep => exact ⟨n, rfl⟩
   | pick k => exact i.choose_run env (some k) s n
   | drop => exact i.choose_run env (some 0) s n
+  | exchange => exact i.exchange_run env s n
   | lower L =>
     simp only [FPInst.fix]
     split

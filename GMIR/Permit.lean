@@ -170,18 +170,19 @@ def negates (A : List FPInst) (w a b : Nat) : Bool :=
   | _ => false
 
 /-- The product is the operand `k` of the sum `n`, and `x` is the fused operation. The fused result can be infinite if the two
-separate results are finite, so it has no `ninf`. -/
+separate results are finite, so it has no `ninf`. The two factors can have each order, because `G_FMUL` is commutative
+(GMIR/Commute.lean). -/
 def fused (A : List FPInst) (S : List (Nat × Nat)) (w : Nat) (n x : Node) (k : Bool) : Bool :=
   match n.args with
   | [a, b] => match nodeOf A S w (if k then b else a) with
     | some m => match m.args, x.args with
       | [u, v], [p, q, r] =>
         let z := if k then a else b
-        n.has .contract && m.has .contract && m.op == .arith .mul && x.op == .fma && same A w q v &&
-        (match n.op with
+        let factors := fun u v => same A w q v && match n.op with
           | .arith .add => same A w p u && same A w r z
           | .arith .sub => if k then negates A w p u && same A w r z else same A w p u && negates A w r z
-          | _ => false) &&
+          | _ => false
+        n.has .contract && m.has .contract && m.op == .arith .mul && x.op == .fma && (factors u v || factors v u) &&
         x.inherits A [n, m] (n.nnan A && m.nnan A) false (n.nsz A && m.nsz A)
       | _, _ => false
     | none => false

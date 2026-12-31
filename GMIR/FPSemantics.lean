@@ -197,6 +197,17 @@ def FPPermit.name : FPPermit → String
 def FPPermit.ofChoice (n : Nat) : FPPermit :=
   if n % 4 = 0 then .contract else if n % 4 = 1 then .reassoc else if n % 4 = 2 then .arcp else .afn
 
+/-- The operations for which `GenericOpcodes.td` of the pin has `isCommutable = true`, in each format. MachineInstr.h: the
+instruction "produces the same result if Y and Z are exchanged". -/
+def commutedKeys : List String :=
+  ["G_FADD", "G_FMUL", "G_FMINNUM", "G_FMAXNUM", "G_FMINNUM_IEEE", "G_FMAXNUM_IEEE", "G_FMINIMUM", "G_FMAXIMUM", "G_FMINIMUMNUM",
+    "G_FMAXIMUMNUM"].flatMap fun op => FPFormat.all.map fun f => op ++ ":" ++ f.name
+
+/-- The operations that multiply their first two operands and add the third one. `GenericOpcodes.td` has `isCommutable = false` for
+`G_FMA` and `G_FMAD`, but `IntrinsicInst::isCommutative` has `fma` in its list. The exchange of the two factors is an assumption of the
+model. `G_FMAD` is `G_FMUL` and `G_FADD` here, so it needs no key. -/
+def factorKeys : List String := FPFormat.all.map fun f => "G_FMA:" ++ f.name
+
 /-- The parts of the rules that the pin leaves to the target, and the results that it does not list. -/
 structure FPEnv where
   /-- The "extra" payloads. They can depend on the operation and on the operands. -/
@@ -236,6 +247,33 @@ structure FPEnv where
   active : FPPermit → String → List Nat → Nat → Nat
   /-- GFX12 MED3_NUM selection versus the ordered IEEE minimum chain of GMIR. -/
   med3Number : Bool
+
+/-- The operands in the order that the target sees. For a commutative operation and for the two factors of `G_FMA` the order has no
+    effect, so this is one order for the two ways to write the operation. This is an assumption of the model about each target. The
+    other operations have no such rule: `x - y` and `x + (-y)` can have different extra payloads. -/
+def commuted (key : String) : List Nat → List Nat
+  | [x, y] => if key ∈ commutedKeys ∧ y < x then [y, x] else [x, y]
+  | [x, y, z] => if key ∈ factorKeys ∧ y < x then [y, x, z] else [x, y, z]
+  | xs => xs
+
+/-- The extra payloads of one operation. LangRef.md: the set "can depend on the input operand values". -/
+def FPEnv.payloads (env : FPEnv) (key : String) (xs : List Nat) : Nat → Bool := env.extra key (commuted key xs)
+
+theorem commuted_comm {key : String} (h : key ∈ commutedKeys) (x y : Nat) : commuted key [x, y] = commuted key [y, x] := by
+  simp only [commuted, h, true_and]
+  by_cases a : y < x
+  · rw [ite_eq_left a, ite_eq_right (by omega)]
+  · by_cases b : x < y
+    · rw [ite_eq_right a, ite_eq_left b]
+    · rw [ite_eq_right a, ite_eq_right b, show x = y by omega]
+
+theorem factors_comm {key : String} (h : key ∈ factorKeys) (x y z : Nat) : commuted key [x, y, z] = commuted key [y, x, z] := by
+  simp only [commuted, h, true_and]
+  by_cases a : y < x
+  · rw [ite_eq_left a, ite_eq_right (by omega)]
+  · by_cases b : x < y
+    · rw [ite_eq_right a, ite_eq_left b]
+    · rw [ite_eq_right a, ite_eq_right b, show x = y by omega]
 
 /-- The permitted NaN results. `ins` has the quiet bit and the payload of each
     operand that is a NaN, in the result format. The sign is always free. -/

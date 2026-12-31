@@ -138,4 +138,16 @@ example : subtractCase false true = false := by decide +kernel
 example : subtractCase false false = false := by decide +kernel
 end ZeroSign
 
+section Exchange
+/-! The order of the factors has no effect on the set of fusions. -/
+example : fusedCase (added [fma 131072 1 0 2, flags "G_FMA" [.contract] 131073 131072]) = true := by decide +kernel
+/-! Only a commutative operation has a second order. A `G_FMA` can exchange its factors, and the addend stays. -/
+example : (FPInst.arith .add .single 0 1 2).exchange = .arith .add .single 0 2 1 := rfl
+example : (FPInst.arith .sub .single 0 1 2).exchange = .arith .sub .single 0 1 2 := rfl
+example : (FPInst.arith .div .single 0 1 2).exchange = .arith .div .single 0 1 2 := rfl
+example : (FPInst.wide (.fma .single) 0 1 2 3).exchange = .wide (.fma .single) 0 2 1 3 := rfl
+example : (FPInst.wide (.moded .preserveSign .ieee (.arith .sub) .single) 0 1 2 1).exchange =
+    .wide (.moded .preserveSign .ieee (.arith .sub) .single) 0 1 2 1 := rfl
+end Exchange
+
 run_cmd IO.println "LICENCE_CLAIMS_CHECKED"

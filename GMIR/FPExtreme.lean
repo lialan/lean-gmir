@@ -66,7 +66,7 @@ def wider : FPExtreme → FPExtreme
 
 /-- The extra payloads. Those of `minimumnum` are also payloads of `minnum`. -/
 def extra (op : FPExtreme) (env : FPEnv) (f : FPFormat) (xs : List Nat) (p : Nat) : Bool :=
-  env.extra (op.key ++ ":" ++ f.name) xs p && env.extra (op.wider.key ++ ":" ++ f.name) xs p
+  env.payloads (op.key ++ ":" ++ f.name) xs p && env.payloads (op.wider.key ++ ":" ++ f.name) xs p
 
 end FPExtreme
 

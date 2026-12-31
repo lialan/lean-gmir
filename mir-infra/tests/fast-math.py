@@ -248,7 +248,6 @@ CASES |= {
     # The example of the LLVM Language Reference.
     "reassociate_reference_double": ([op("FMUL", "x", "y", flags="contract reassoc", to="m"), op("FMUL", "m", "z", flags="contract reassoc arcp")],
                                      chain("FMUL", *RIGHT, flags="contract reassoc"), L, [S]),
-    "reassociate_order": (chain("FADD", ("r", "x", "y")), chain("FADD", ("r", "y", "x")), L, [S]),
     "reassociate_cancel": ([*chain("FADD", ("m", "x", "y"), ("n", "m", "y", "FSUB")), op("FNEG", "n")], [op("FNEG", "x")], N, "the flag reassoc of G_F"),
     "reassociate_twice": (chain("FADD", ("r", "x", "x")), [TWO, *chain("FMUL", ("r", "x", "b"))], N, "the flag reassoc of G_FADD"),
     "reassociate_repeated": (chain("FADD", ("m", "x", "y"), ("r", "m", "x")), chain("FADD", ("m", "x", "x"), ("r", "m", "y")), L, [S]),
@@ -291,6 +290,42 @@ CASES |= {
     "reassociate_distribute": (chain("FADD", ("m", "x", "z", "FMUL"), ("n", "y", "z", "FMUL"), ("r", "m", "n")),
                                chain("FADD", ("m", "x", "y"), ("r", "m", "z", "FMUL")), N, "the flag reassoc of G_F"),
 }
+# The two orders of a commutative operation have the same results, so no flag is necessary.
+ALL = "nnan ninf nsz arcp contract afn reassoc"
+EXTREMES = [f"F{way}{kind}" for way in ("MIN", "MAX") for kind in ("NUM", "NUM_IEEE", "IMUM", "IMUMNUM")]
+SWAPPED = {f"{name}_{flags.replace(' ', '_')}": (name, flags) for name in ("FADD", "FMUL") for flags in ("", "nnan", "ninf", "nsz", *REWRITES, ALL)}
+SWAPPED |= {name: (name, flags) for name, flags in zip(EXTREMES, ("", "nnan", "", "contract", "nnan", "nnan reassoc", "reassoc", ""))}
+SWAPPED |= {"FADD_double": ("FADD", C), "FMUL_vector": ("FMUL", "nnan reassoc"), "FMINIMUM_vector": ("FMINIMUM", "contract")}
+CASES |= {f"swap_{case}": ([op(name, "x", "y", flags=flags)], [op(name, "y", "x", flags=flags)], P, None) for case, (name, flags) in SWAPPED.items()}
+CASES |= {f"{mode}_{name}": ([op(name, "x", "y", flags=C)], [op(name, "y", "x", flags=C)], P, None)
+          for mode in ("flush", "zero", "read") for name in ("FADD", "FMUL")}
+CASES |= {f"{mode}_FMA": (fused(C), fused(C, args="yxz"), P, None) for mode in ("flush", "zero", "read")}
+CASES |= {
+    "swap_nested": (separate(ALL), [op("FMUL", "y", "x", flags=ALL, to="m"), op("FADD", "z", "m", flags=ALL)], P, None),
+    "swap_dropped": ([op("FADD", "x", "y", flags="contract nsz")], [op("FADD", "y", "x")], P, None),
+    "swap_added": ([op("FADD", "x", "y")], [op("FADD", "y", "x", flags=C)], N, "each rewrite flag of the new G_FADD: contract"),
+    # The fusion needs its flag, and the exchange does not.
+    "swap_and_fuse": ([*separate(C)[:1], op("FADD", "m", "z", flags=C, to="s"), op("FMINNUM", "s", "x", flags=C)],
+                      [op("FMA", "x", "y", "z", flags=C, to="s"), op("FMINNUM", "x", "s", flags=C)], L, [C]),
+    "swap_subtract": ([op("FSUB", "x", "y", flags=C)], [op("FSUB", "y", "x", flags=C)], R, None),
+    "swap_divide": ([op("FDIV", "x", "y", flags="nsz")], [op("FDIV", "y", "x", flags="nsz")], R, None),
+    "swap_divide_open": ([op("FDIV", "x", "y", flags=C)], [op("FDIV", "y", "x", flags=C)], N, f"contract of G_FDIV {FORMS}"),
+    "swap_other": ([op("FADD", "x", "y", flags=C)], [op("FADD", "y", "z", flags=C)], R, None),
+    # The model also exchanges the two factors of a G_FMA, but not a factor and the addend.
+    "swap_factors": (fused(C), fused(C, args="yxz"), P, None),
+    "swap_factors_plain": (fused(), fused(args="yxz"), P, None),
+    "swap_factors_flags": (fused(ALL), fused(ALL, args="yxz"), P, None),
+    "swap_factors_vector": (fused("nnan"), fused("nnan", args="yxz"), P, None),
+    "swap_factors_separate": ([op("FMAD", "x", "y", "z")], [op("FMAD", "y", "x", "z")], P, None),
+    "swap_addend": (fused("nsz"), fused("nsz", args="xzy"), R, None),
+    "swap_addend_open": (fused(C), fused(C, args="xzy"), N, f"contract of G_FMA {FORMS}"),
+    # The payload of the target for x - y can be different from its payload for x + (-y).
+    "swap_negation": ([op("FSUB", "x", "y")], [op("FNEG", "y", to="n"), op("FADD", "x", "n")], N, "kernel did not"),
+    # The product with exchanged factors has the same fusions.
+    "swap_fused_factors": (separate(C), fused(C, args="yxz"), L, [C]),
+    "swap_negated_factors": ([op("FMUL", "x", "y", flags=C, to="m"), op("FSUB", "z", "m", flags=C)],
+                             [op("FNEG", "y", to="n"), op("FMA", "n", "x", "z", flags=C)], L, [C]),
+}
 UNIT_OUT, OUT = number("w", "1.000000e+00"), "$vgpr0 = COPY %w(f32)"
 CASES |= {
     # The input %x and an output have the same physical register. The value of the output is not the value of %x.
@@ -304,6 +339,24 @@ CASES |= {
     "register_two_uses": ([*chain("FADD", ("w", "x", "y"), ("r", "w", "z")), OUT],
                           [*chain("FADD", ("w", "x", "y"), ("m", "y", "z"), ("r", "x", "m"), flags=""), OUT], L, [S]),
     "register_back": ([op("FADD", "x", "y", flags=C), "$vgpr0 = COPY %x(f32)"], [op("FADD", "x", "y"), "$vgpr0 = COPY %x(f32)"], P, None),
+    "register_swap": ([op("FADD", "x", "y"), "$vgpr0 = COPY %r(f32)"], [op("FADD", "y", "x"), "$vgpr0 = COPY %r(f32)"], P, None),
+    "register_swap_flags": ([op("FMUL", "x", "y", flags=ALL), "$vgpr0 = COPY %r(f32)"],
+                            [op("FMUL", "y", "x", flags=ALL), "$vgpr0 = COPY %r(f32)"], P, None),
+    "register_swap_wrong": ([op("FADD", "x", "y"), "$vgpr0 = COPY %x(f32)"], [op("FADD", "y", "x"), "$vgpr0 = COPY %r(f32)"], R, None),
+}
+
+
+def brain(instruction):
+    """One operation on two bf16 operands."""
+    entry = [line for r, value in zip("ab", "xy") for line in (f"%{r}0:_(i32) = G_BITCAST %{value}(f32)", f"%{r}1:_(i16) = G_TRUNC %{r}0(i32)",
+                                                               f"%{r}:_(bf16) = G_BITCAST %{r}1(i16)")]
+    return [*entry, "%s:_(bf16) = " + instruction, "%s0:_(i16) = G_BITCAST %s(bf16)", "%s1:_(i32) = G_ZEXT %s0(i16)", "%r:_(f32) = G_BITCAST %s1(i32)"]
+
+
+CASES |= {
+    "swap_bf16": (brain("G_FADD %a, %b"), brain("G_FADD %b, %a"), P, None),
+    "swap_bf16_factors": (brain("G_FMA %a, %b, %a"), brain("G_FMA %b, %a, %a"), P, None),
+    "swap_bf16_wrong": (brain("G_FADD %a, %b"), brain("G_FMUL %b, %a"), R, None),
 }
 BY_ONE = [UNIT, op("FDIV", "y", "o", to="p"), op("FDIV", "x", "p")]
 TWO_FORMS = [UNIT, op("FDIV", "x", "y", to="p"), op("FDIV", "o", "y", to="i"), op("FMUL", "x", "i", to="q")]
@@ -459,6 +512,14 @@ FLOW = {
     "memory": (LOADED, [load("u"), op("FMA", "u", "y", "z", to="s"), store("s")], L, [C]),
     "memory_kept": ([*LOADED, op("FNEG", "z", to="d")], LOADED, P, None),
     "memory_wrong": (LOADED, [load("u"), op("FMA", "u", "z", "y", to="s"), store("s")], R, None),
+    # The two orders of a commutative operation have the same results.
+    "branch_swap": (branch([], SPLIT_SUM, choose("s")),
+                    branch([], [op("FMUL", "y", "x", flags=C, to="m"), op("FADD", "z", "m", flags=C, to="s")], choose("s")), P, None),
+    "branch_swap_factors": (branch([], SPLIT_SUM, choose("s")), branch([], [op("FMA", "y", "x", "z", to="s")], choose("s")), L, [C]),
+    "branch_swap_subtract": (branch([], [op("FSUB", "x", "y", flags=C, to="s")], choose("s")),
+                             branch([], [op("FSUB", "y", "x", flags=C, to="s")], choose("s")), R, None),
+    "loop_swap": (loop([op("FMUL", "a", "y", to="m"), op("FADD", "m", "z")]), loop([op("FMUL", "y", "a", to="m"), op("FADD", "z", "m")]), P, None),
+    "memory_swap": (LOADED, [load("u"), op("FMUL", "y", "u", to="m"), op("FADD", "z", "m", to="s"), store("s")], P, None),
     "memory_plain": ([line.replace("contract ", "") for line in LOADED], [load("u"), op("FMA", "u", "y", "z", to="s"), store("s")], R, None),
     "memory_new_flag": ([line.replace("contract ", "") for line in LOADED], LOADED, R, None),
     "memory_afn": ([load("u"), op("FSQRT", "u", flags="afn", to="s"), store("s")], [load("u"), op("FSQRT", "u", to="s"), store("s")], U, "G_FSQRT with the flag afn"),
@@ -763,7 +824,7 @@ def lean(directory, changes, accepted):
 # The rewrite path has no model of these flags. Its fallback gives the answer of the functions. A function of the fallback has no
 # G_FCONSTANT.
 FILES = {name: CASES[name] for name in ("fuse", "split", "contract_dropped", "contract_new", "reassociate")}
-HALF = "fuse_product", "multiply_to_divide", "through_integer", "through_negation", "fuse_commuted"
+HALF = "fuse_product", "multiply_to_divide", "through_integer", "through_negation", "fuse_commuted", "swap_FADD_contract", "swap_FMUL_"
 FILES |= {name: CASES[name] for name in HALF}
 FILES["reciprocal"] = (QUOTIENT, ["%k:_(i32) = G_CONSTANT i32 1065353216", "%o:_(f32) = G_BITCAST %k(i32)", *inverse(A)[1:]], L, [A])
 
@@ -784,6 +845,7 @@ if __name__ == "__main__" and sys.argv[1] == "prove":
     _, summary = compare("mixed", {name: CASES[name] for name in ("fuse", "contract_kept")}, 8, "--forward")
     assert summary["verdict"] == L and summary["proven"] == 1, summary
     compare("regrouped", {"reassociate": CASES["reassociate"]}, 8, "--forward")
+    compare("swapped", {"swap_FADD_contract": CASES["swap_FADD_contract"]}, 0, "--forward")
     compare("inverse", {"reciprocal_drop": CASES["reciprocal_drop"]}, 8, "--forward")
     for directory in ("only", "regrouped", "inverse", "flow-only"):
         lean(directory, [], True)
@@ -812,7 +874,7 @@ if __name__ == "__main__" and sys.argv[1] == "prove":
         assert row.get("licence") == ({"flags": detail} if status == L else None), (name, row)
 
 if __name__ == "__main__" and sys.argv[1] == "replay":
-    for directory in ("licence", "only", "regrouped", "mixed", "partial", "both", "files", "flow", "flow-only", "flow-wrong"):
+    for directory in ("licence", "only", "regrouped", "swapped", "mixed", "partial", "both", "files", "flow", "flow-only", "flow-wrong"):
         assert run("replay", "--strict", "--evidence", directory, code=0)["status"] == "ACCEPTED", directory
     # A changed answer, a changed flag, a changed theorem and a changed input have no acceptance.
     rejected("only", "report.json", lambda text: text.replace('"LICENSED"', '"PROVED"'), "mismatch")
@@ -822,6 +884,8 @@ if __name__ == "__main__" and sys.argv[1] == "replay":
     rejected("regrouped", "report.json", lambda text: text.replace('"flags":["reassoc"]', '"flags":["contract"]'), "mismatch")
     rejected("regrouped", "claim-0.lean", lambda text: text.replace(".site .reassoc true", ".site .reassoc false"), "missing witness")
     rejected("regrouped", "right.mir", lambda text: text.replace("G_FADD %y, %z", "G_FADD %y, %x"), "mismatch")
+    rejected("swapped", "right.mir", lambda text: text.replace("G_FADD %y, %x", "G_FADD %y, %y"), "mismatch")
+    rejected("swapped", "claim-0.lean", lambda text: text.replace(".exchange", ".keep"), "missing witness")
     rejected("flow-only", "report.json", lambda text: text.replace('"LICENSED"', '"PROVED"'), "mismatch")
     rejected("flow-only", "report.json", lambda text: text.replace('"flags":["contract"]', '"flags":["reassoc"]'), "mismatch")
     for index in 0, 1:

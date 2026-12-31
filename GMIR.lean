@@ -119,6 +119,7 @@ import GMIR.FPArith
 import GMIR.FPArithRules
 import GMIR.FPExtreme
 import GMIR.FPExtremeMode
+import GMIR.Commute
 import GMIR.FPFlag
 import GMIR.FPFlagRules
 import GMIR.FPFacts

@@ -18,8 +18,7 @@ The section "Regions" has the same facts as `FPValid`, for a region of a functio
 * `keep_valid`: the operation on `x` and a constant can return `x` for EACH `x`, also for a NaN.
 * `fold_valid` and `fold_root_valid`: an operation on constants with a result that is not a NaN.
 
-There is no rule that exchanges the operands of `G_FADD` or `G_FMUL`. The set of extra NaN payloads can depend on the
-operands in their order, and the pin does not say that it is symmetric.
+GMIR/Commute.lean has the rules that exchange the operands of an operation.
 -/
 
 namespace GMIR
@@ -108,7 +107,7 @@ theorem arithRun_nan (env : FPEnv) {op : FPArithOp} {f : FPFormat} (h : f ∈ FP
   have mem' : (f.quietBit z, f.payload z) ∈ f.nans [x, y] :=
     List.mem_map.2 ⟨z, List.mem_filter.2 ⟨mem, n⟩, rfl⟩
   have s : f.sign z < 2 := Nat.mod_lt _ (by decide)
-  have a := NaNAllowed.unchanged (f := f) (extra := env.extra (arithKey op f) [x, y]) s mem' fun q p => by
+  have a := NaNAllowed.unchanged (f := f) (extra := env.payloads (arithKey op f) [x, y]) s mem' fun q p => by
     have d := Nat.div_add_mod (f.fraction z) (2 ^ (f.frac - 1))
     have w : f.fraction z = 0 := by
       rw [← d]

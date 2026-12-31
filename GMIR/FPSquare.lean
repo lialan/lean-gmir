@@ -89,7 +89,7 @@ private theorem product (env : FPEnv) (i o : Flush) (x n : Nat) :
   generalize he : FPModed.value (.arith .mul) single (read env i x) (read env i x) (read env i x) = v
   cases v with
   | none =>
-    have h := nanResult_isNaN member (env.extra (arithKey .mul single) [x, x]) [x, x] (n % 2 ^ single.coins)
+    have h := nanResult_isNaN member (env.payloads (arithKey .mul single) [x, x]) [x, x] (n % 2 ^ single.coins)
     exact ⟨h.2, .inl h.1⟩
   | some v =>
     dsimp only
@@ -211,7 +211,7 @@ theorem moded (env : FPEnv) (i o : Flush) (x n m k : Nat) (hk : excluded k) :
         split <;> intro h <;> have : k = S := by omega
         all_goals rw [this, Nat.sub_self, hn] at hk; omega
       · rw [Nat.mod_eq_of_lt lt]; exact ne
-  · have h := nanResult_isNaN member (env.extra (arithKey .add single) [p, x]) [p, x] (m % 2 ^ single.coins)
+  · have h := nanResult_isNaN member (env.payloads (arithKey .add single) [p, x]) [p, x] (m % 2 ^ single.coins)
     apply nan_ne _ hk
     exact (congrArg single.isNaN (Nat.mod_eq_of_lt h.2)).trans h.1
 

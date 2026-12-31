@@ -127,7 +127,7 @@ def fused(c):
         "f32", result="%0"), PROVED
     # The pin gives no set of extra NaN payloads, and G_FMA and G_FADD can have different ones.
     c["fma_one_to_add"] = (), triple("f32", const("%5", ONE), three("G_FMA", args="%0, %5, %2")), triple("f32", total(of="%0")), None
-    c["fma_exchanged"] = (), triple("f32", three("G_FMA")), triple("f32", three("G_FMA", args="%1, %0, %2")), None
+    c["fma_exchanged"] = (), triple("f32", three("G_FMA")), triple("f32", three("G_FMA", args="%1, %0, %2")), PROVED
 
 
 def replaced(old, new):
@@ -217,7 +217,7 @@ def functions(c):
     c["clamp_relaxed"] = (), triple("f32", *clamp), triple("f32", *(s.replace("NUM", "IMUMNUM") for s in clamp)), PROVED
     c["clamp_exchanged"] = (), triple("f32", *clamp), triple("f32", "%5:_(f32) = G_FMINNUM %0, %2", "%4:_(f32) = G_FMAXNUM %5, %1"), REFUTED
     c["sum_of_minimum"] = (), *(triple("f32", f"%5:_(f32) = {op} %0, %1", total(of="%5")) for op in ("G_FMINNUM", "G_FMINIMUMNUM")), PROVED
-    c["minimum_exchanged"] = (), *(pair(f"%4:_(f32) = G_FMINIMUM {x}") for x in ("%0, %1", "%1, %0")), None
+    c["minimum_exchanged"] = (), *(pair(f"%4:_(f32) = G_FMINIMUM {x}") for x in ("%0, %1", "%1, %0")), PROVED
     # Forms without a meaning. tests/fastmath_cases.py has the flags with one.
     for op, args in (("G_FMA", "%0, %1, %1"), ("G_FMAD", "%0, %1, %1"), ("G_FMINNUM", "%0, %1"), ("G_FMAXIMUMNUM", "%0, %1")):
         plain = pair(f"%4:_(f32) = {op} {args}")
@@ -239,8 +239,8 @@ def build():
 OPEN = {
     # The open point `bf16-fused`.
     "bf16_once": "doubled", "bf16_twice": "doubled",
-    # The set of extra payloads can depend on the opcode and on the order of the operands.
-    "fma_one_to_add": "ordered", "fma_exchanged": "ordered", "minimum_exchanged": "ordered",
+    # The set of extra payloads can depend on the opcode.
+    "fma_one_to_add": "ordered",
     # The open points `minnum-snan` and `minnum-zero`.
     **{f"{op}_{x}": point for op in ("fminnum", "fmaxnum") for x, point in (
         *((f"signaling_{side}_{value}", "signaling") for side in ("left", "right") for value in ("quieted", "unchanged")),

@@ -1123,9 +1123,18 @@ This change is `LICENSED` with `"licence": {"flags": ["reassoc"]}`:
   no common input, and no other instruction with these flags uses the same values.
 
   These rules have no effect on `PROVED` and `LICENSED`.
-- **Equal instructions have their operands in the same order.** The tool does not
-  use `x + y = y + x` together with a kept flag. The result is `UNKNOWN`. With `reassoc` on `G_FADD` or `G_FMUL`, the order is a rewrite
-  that the flag permits.
+- **The order of the operands of a commutative operation needs no flag.** `x + y` changed to `y + x` is `PROVED`, also if the
+  two instructions have flags. This is the rule for `G_FADD`, `G_FMUL`, `G_FMINNUM`, `G_FMAXNUM`, `G_FMINNUM_IEEE`,
+  `G_FMAXNUM_IEEE`, `G_FMINIMUM`, `G_FMAXIMUM`, `G_FMINIMUMNUM`, `G_FMAXIMUMNUM`, and for the two factors of `G_FMA` and `G_FMAD`.
+  The theorems are in `GMIR/Commute.lean`. With `contract`, a product can become a `G_FMA` with each order of its factors.
+
+  This rule uses an **assumption of the model** (decision of 2026-12-31). The LLVM Language Reference permits additional NaN
+  payloads that depend on the target: "The quiet bit is set and the payload is picked from a target-specific set of "extra" possible
+  NaN payloads. The set can depend on the input operand values." The model assumes that this set does not depend on the order of the
+  operands of these operations. LLVM itself describes them as commutative in `GenericOpcodes.td` or, for `llvm.fma`, in
+  `IntrinsicInst::isCommutative`. The model reads `G_FMAD` as `G_FMUL` and `G_FADD`. There is no such assumption for other
+  changes. For example, `x - y` changed to `x + (-y)` can have different payloads, and `G_FDIV` and `G_FREM` have no exchange
+  of operands.
 - **The other flags must agree.** A new `G_FMA` or `G_FDIV` in place of two instructions needs `nnan` and `nsz`
   exactly if both old instructions have them. For other combinations the result is usually `UNKNOWN`.
 - **Functions with more than one block, a load or a store.** A rewrite must be in one part of a block: all instructions of its

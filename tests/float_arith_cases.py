@@ -397,7 +397,7 @@ def functions(c):
     c["wide_bf16"] = (), test("bf16", fcmp("bf16", "olt", out="i32"), out="i32"), test("bf16", "%9:_(i32) = G_CONSTANT i32 1", out="i32"), \
         "fp-comparison-result"
     # The order of the operands.
-    c["sum_exchanged"] = (), pair(add), pair("%4:_(f32) = G_FADD %1, %0"), None
+    c["sum_exchanged"] = (), pair(add), pair("%4:_(f32) = G_FADD %1, %0"), PROVED
     fold = [folded("G_FMUL", ZERO, INF), folded("", NAN | 1)]
     c["invalid_extra_payload"] = (), *fold, None
 
@@ -411,8 +411,6 @@ def build():
 
 # The expected verdict None: LangRef does not decide it for each target.
 OPEN = {
-    # The set of extra payloads of a target can depend on the order of the operands.
-    "sum_exchanged",
     # A target can have the extra payload 1, and another one does not have it.
     "invalid_extra_payload",
 }

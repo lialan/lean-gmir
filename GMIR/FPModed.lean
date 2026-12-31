@@ -48,7 +48,7 @@ def run (env : FPEnv) (i o : Flush) (op : FPModed) (f : FPFormat) (x y z n : Nat
   let read := fun v => if env.flushed then i.input f v else v
   match op.value f (read x) (read y) (read z) with
   | some v => o.output f v (n / 2 ^ FPExtreme.coins f)
-  | none => nanResult f (env.extra (op.key f) (op.ins x y z)) (f.nans (op.ins x y z)) (n % 2 ^ f.coins)
+  | none => nanResult f (env.payloads (op.key f) (op.ins x y z)) (f.nans (op.ins x y z)) (n % 2 ^ f.coins)
 
 /-- The high bits of the number have no effect. -/
 theorem run_mod (env : FPEnv) (i o : Flush) (op : FPModed) (f : FPFormat) (x y z n : Nat) :
@@ -76,7 +76,7 @@ theorem run_root (env : FPEnv) (f : FPFormat) (x y z n : Nat) :
     run env .ieee .ieee .root f x y z n = rootRun env f x (n % 2 ^ f.coins) := by
   simp only [run, Flush.input_ieee, Flush.output_ieee, ite_self, value, ins, number, key, rootRun, List.any_cons, List.any_nil,
     Bool.or_false]
-  split <;> next e => rw [e]
+  split <;> next e => simp only [e, FPEnv.payloads, commuted]
 
 theorem run_fma (env : FPEnv) {f : FPFormat} (direct : f ≠ .bfloat) (x y z n : Nat) :
     run env .ieee .ieee .fma f x y z n = fmaRun env f x y z (n % 2 ^ f.coins) := by

@@ -18,6 +18,9 @@ std::string licenceReason(const O &Binding);
 std::string licenceList(unsigned Flags);
 // The number of instructions of the new side with all rewrites.
 unsigned licensedRow(const O &Binding);
+// The proof for two functions without a rewrite flag that differ only in the
+// order of the operands of commutative operations. False if this is not so.
+bool emitExchanged(raw_ostream &OS, const O &Binding);
 bool emitLicensed(raw_ostream &OS, const O &Binding, bool Negative,
                   const A *Inputs, const A *Choices);
 // The registers of the instructions that a rewrite adds to a program. The

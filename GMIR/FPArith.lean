@@ -297,7 +297,7 @@ def arithKey (op : FPArithOp) (f : FPFormat) : String := op.key ++ ":" ++ f.name
 def arithRun (env : FPEnv) (op : FPArithOp) (f : FPFormat) (x y n : Nat) : Nat :=
   match if f.isNaN x || f.isNaN y then none else f.arith op x y with
   | some r => r
-  | none => nanResult f (env.extra (arithKey op f) [x, y]) (f.nans [x, y]) n
+  | none => nanResult f (env.payloads (arithKey op f) [x, y]) (f.nans [x, y]) n
 
 /-- G_FSQRT. -/
 def rootRun (env : FPEnv) (f : FPFormat) (x n : Nat) : Nat :=
@@ -314,7 +314,7 @@ private theorem coins_size {f : FPFormat} (h : f ∈ FPFormat.all) :
 theorem arithRun_nan_iff {env : FPEnv} {op : FPArithOp} {f : FPFormat} (h : f ∈ FPFormat.all) {x y z : Nat}
     (n : (if f.isNaN x || f.isNaN y then none else f.arith op x y) = none) :
     (∃ k, k < 2 ^ f.coins ∧ arithRun env op f x y k = z) ↔
-      NaNAllowed f (env.extra (arithKey op f) [x, y]) (f.nans [x, y]) z := by
+      NaNAllowed f (env.payloads (arithKey op f) [x, y]) (f.nans [x, y]) z := by
   obtain ⟨size, two⟩ := coins_size h
   have short : (f.nans [x, y]).length ≤ 2 ^ (f.frac - 1) := by
     rw [FPFormat.nans, List.length_map]
@@ -441,7 +441,7 @@ theorem arithRun_keep (env : FPEnv) {op : FPArithOp} {f : FPFormat} (h : f ∈ F
     have e := FPFormat.nan_fields h lt n
     have mem : (f.quietBit x, f.payload x) ∈ f.nans [x, c] := by simp [FPFormat.nans, n]
     have s : f.sign x < 2 := Nat.mod_lt _ (by decide)
-    have a := NaNAllowed.unchanged (f := f) (extra := env.extra (arithKey op f) [x, c]) s mem fun q p => by
+    have a := NaNAllowed.unchanged (f := f) (extra := env.payloads (arithKey op f) [x, c]) s mem fun q p => by
       have d := Nat.div_add_mod (f.fraction x) (2 ^ (f.frac - 1))
       have z : f.fraction x = 0 := by
         rw [← d]

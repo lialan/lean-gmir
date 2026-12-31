@@ -120,9 +120,9 @@ def outcomeResult (f : FPFormat) (extra : Nat → Bool) (ins : List Nat) (n : Na
 /-- The extra payloads of the operation. -/
 def FPWide.extra (env : FPEnv) : FPWide → Nat → Nat → Nat → Nat → Bool
   | .extreme op f, x, y, _ => op.extra env f [x, y]
-  | .fma f, x, y, z => env.extra ("G_FMA:" ++ f.name) [x, y, z]
+  | .fma f, x, y, z => env.payloads ("G_FMA:" ++ f.name) [x, y, z]
   | .extremeIn i _ op f, x, y, _ => if env.flushed then op.extra env f [i.input f x, i.input f y] else op.extra env f [x, y]
-  | .moded _ _ op f, x, y, z => env.extra (op.key f) (op.ins x y z)
+  | .moded _ _ op f, x, y, z => env.payloads (op.key f) (op.ins x y z)
   | .integral _ _ op f, x, y, z => env.extra (op.key f) (op.ins x y z)
 
 theorem FPFormat.nan_payload {f : FPFormat} (h : f ∈ all) {s q p : Nat} (hp : p < 2 ^ (f.frac - 1)) :
@@ -282,15 +282,15 @@ theorem FPWide.run_outcome (env : FPEnv) {o : FPWide} (h : o.format ∈ FPFormat
   | moded i u op f =>
     show ∃ v ∈ (moded i u op f).outcomes (n % 2 == 1) (n / 2 ^ f.coins % 2 == 1) (n / 2 ^ FPExtreme.coins f % 2 == 1) x y z,
       op.run env i u f x y z (n % 2 ^ FPExtreme.coinsIn f) =
-        outcomeResult f (env.extra (op.key f) (op.ins x y z)) (op.ins x y z) (n % 2 ^ f.coins) v
+        outcomeResult f (env.payloads (op.key f) (op.ins x y z)) (op.ins x y z) (n % 2 ^ f.coins) v
     rw [FPModed.run_mod]
     -- The value of one reading of the operands, and then the choice of the output mode.
     have one : ∀ r ∈ [op.value f x y z, op.value f (i.input f x) (i.input f y) (i.input f z)],
         ∃ v ∈ (moded i u op f).outcomes (n % 2 == 1) (n / 2 ^ f.coins % 2 == 1) (n / 2 ^ FPExtreme.coins f % 2 == 1) x y z,
           (match r with
             | some v => u.output f v (n / 2 ^ FPExtreme.coins f)
-            | none => nanResult f (env.extra (op.key f) (op.ins x y z)) (f.nans (op.ins x y z)) (n % 2 ^ f.coins)) =
-          outcomeResult f (env.extra (op.key f) (op.ins x y z)) (op.ins x y z) (n % 2 ^ f.coins) v := by
+            | none => nanResult f (env.payloads (op.key f) (op.ins x y z)) (f.nans (op.ins x y z)) (n % 2 ^ f.coins)) =
+          outcomeResult f (env.payloads (op.key f) (op.ins x y z)) (op.ins x y z) (n % 2 ^ f.coins) v := by
       intro r m
       rcases Nat.mod_two_eq_zero_or_one (n / 2 ^ FPExtreme.coins f) with c | c
       · refine ⟨r, List.mem_append.2 (.inl (by simpa [c] using m)), ?_⟩

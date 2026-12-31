@@ -186,6 +186,8 @@ class Expander {
   // The register of the second grouping of an instruction, and if it moves a
   // negation.
   std::map<unsigned, std::pair<unsigned, bool>> Grouped;
+  // The products whose factors have the other order in a G_FMA.
+  std::set<unsigned> Factors;
   unsigned Next = FirstTemp, NextAdded = FirstSecond;
   // Without a value, the program gets each rewrite.
   const ChoiceKeys *Only = nullptr;
@@ -254,6 +256,8 @@ class Expander {
         if (Product.Base != "G_FMUL" || Skip())
           continue;
         V X = arr(Mul[4])[0], Y = arr(Mul[4])[1], Z = Args[1 - Slot];
+        if (Factors.count(integer(Mul[2])))
+          std::swap(X, Y);
         if (Sub)
           (Slot ? X : Z) = emit(MI, "G_FNEG", A{Slot ? X : Z});
         // The fused result can be infinite when the two separate results are
@@ -454,6 +458,9 @@ public:
       for (const auto &Row : *Rows)
         Grouped[integer(arr(Row)[0])] = {integer(arr(Row)[1]),
                                          *arr(Row)[2].getAsBoolean()};
+    if (const auto *Regs = P.getArray("factors"))
+      for (const auto &Reg : *Regs)
+        Factors.insert(integer(Reg));
     for (auto [I, Step] : llvm::enumerate(Insts))
       if (!Def.emplace(integer(arr(Step)[2]), I).second)
         S.Unsupported = "a register with two definitions";
@@ -533,6 +540,7 @@ public:
     S.Program["insts"] = std::move(Out);
     S.Program.erase("licences");
     S.Program.erase("grouped");
+    S.Program.erase("factors");
     S.Code = expandSites(S.Program, Env, /*Single=*/true);
   }
 };
@@ -629,6 +637,8 @@ struct Match {
   // there is no counterexample.
   bool SameValues = false;
   bool PreferRewrite = false;
+  // An operation of the new side has its operands in the other order.
+  bool Exchanged = false;
   std::string Fixes, Links;
   unsigned Used = 0;
   std::set<unsigned> Marks;
@@ -637,6 +647,19 @@ struct Match {
   // The new register that each old register has as its value.
   std::map<unsigned, unsigned> Value;
 };
+
+// The other order of the operands of a commutative operation, of the factors of
+// G_FMA, or of the tests of these operands (FPInst.exchange).
+static std::optional<A> exchanged(const A &MI) {
+  StringRef Op = *MI[3].getAsString();
+  if (Op != "G_FADD" && Op != "G_FMUL" && Op != "G_FMA" &&
+      fpExtreme(Op).empty() && (Op != "guard" || arr(MI[4]).size() < 3))
+    return std::nullopt;
+  A Other = MI;
+  auto &Args = *Other[4].getAsArray();
+  std::swap(Args[0], Args[1]);
+  return Other;
+}
 
 // Without `Start` the two sides have the same registers before the first
 // instruction. `Start` gives the new register for each old one.
@@ -807,6 +830,14 @@ Match match(const Side &Old, const Target &New, const A &Outputs,
       Fixes << FixComma << ".drop";
       Copy(Dst, readReg(arr(MI[4])[0]));
       continue;
+    }
+    if (auto Other = exchanged(MI)) {
+      bool Kept = Same(MI);
+      if (Kept || Same(*Other)) {
+        Fixes << FixComma << (Kept ? ".keep" : ".exchange");
+        Result.Exchanged |= !Kept;
+        continue;
+      }
     }
     Fixes << FixComma << ".keep";
     if (MI[3] == "flip")
@@ -1237,6 +1268,51 @@ public:
 };
 } // namespace
 
+// A product and the same product with exchanged factors have the same fusions.
+// Give each fusion of the old side the order of the G_FMA of the new side.
+static std::optional<O> orderFactors(const O &Program, const Match &M,
+                                     const Side &NewSide, const Target &New) {
+  const auto *Rows = Program.getArray("licences");
+  if (!Rows)
+    return std::nullopt;
+  std::map<unsigned, unsigned> Negated;
+  std::set<std::pair<unsigned, unsigned>> Fused;
+  for (const auto &Step : array(NewSide.Program, "insts")) {
+    const auto &MI = arr(Step);
+    auto Op = Operation(MI).Base;
+    auto Reads = Target::reads(MI);
+    if (Op == "G_FNEG")
+      Negated[integer(MI[2])] = Reads[0];
+    if (Op != "G_FMA")
+      continue;
+    if (auto It = Negated.find(Reads[0]); It != Negated.end())
+      Fused.emplace(New.root(It->second), New.root(Reads[1]));
+    Fused.emplace(New.root(Reads[0]), New.root(Reads[1]));
+  }
+  A Factors;
+  for (const auto &Row : *Rows) {
+    const auto &MI = arr(array(Program, "insts")[integer(arr(Row)[0])]);
+    if (!(integer(arr(Row)[1]) & Contract) || Operation(MI).Base != "G_FMUL")
+      continue;
+    auto Value = [&](unsigned Reg) {
+      auto It = M.Value.find(Reg);
+      return New.root(It == M.Value.end() ? Reg : It->second);
+    };
+    auto Reads = Target::reads(MI);
+    unsigned X = Value(Reads[0]), Y = Value(Reads[1]);
+    if (Fused.count({Y, X}) && !Fused.count({X, Y}))
+      Factors.push_back(MI[2]);
+  }
+  const auto *Known = Program.getArray("factors");
+  if (Known ? *Known == Factors : Factors.empty())
+    return std::nullopt;
+  O Result = Program;
+  Result["factors"] = std::move(Factors);
+  return Result;
+}
+// Each step can give a value to the factors of the next product.
+static constexpr unsigned MaxFactorSteps = 4;
+
 static LicencePlan makePlan(const O &Binding) {
   LicencePlan P;
   const auto &Programs = array(Binding, "effects");
@@ -1262,7 +1338,17 @@ static LicencePlan makePlan(const O &Binding) {
   if (OldProgram.get("licences")) {
     A Code = fixChoices(P.New, 0);
     Target New(Code, Outputs);
-    Regrouping R(obj(Programs[0]));
+    for (unsigned Step = 0; Step < MaxFactorSteps; ++Step) {
+      auto Next =
+          orderFactors(OldProgram, bestMatch(P.Old, Code, Outputs), P.New, New);
+      if (!Next)
+        break;
+      OldProgram = std::move(*Next);
+      P.Old = {};
+      Expander(P.Old, OldProgram).run(Env, /*Expand=*/true);
+    }
+    const O Ordered = OldProgram;
+    Regrouping R(Ordered);
     while (R.find(bestMatch(P.Old, Code, Outputs), New)) {
       P.Old = {};
       OldProgram = R.program();
@@ -1399,6 +1485,8 @@ struct FlowStep {
   const A *Access[2] = {nullptr, nullptr};
   const O *Program[2] = {nullptr, nullptr};
   Side Old, New;
+  // The program of the old side with other orders of factors.
+  std::unique_ptr<O> Ordered;
   std::unique_ptr<Regrouping> Groups;
 };
 struct FlowBlock {
@@ -1507,6 +1595,23 @@ struct FlowProof {
           From.emplace(Old, New);
     };
     Prepare();
+    if (S.Groups && !(Banned & Contract)) {
+      A Code = fixChoices(S.New, 0);
+      Target New(Code, Results);
+      for (unsigned Step = 0; Step < MaxFactorSteps; ++Step) {
+        auto Next = orderFactors(*S.Program[0], best(S, New, Results, From),
+                                 S.New, New);
+        if (!Next)
+          break;
+        auto Program = std::make_unique<O>(std::move(*Next));
+        S.Groups = std::make_unique<Regrouping>(*Program);
+        S.Program[0] = Program.get();
+        S.Ordered = std::move(Program);
+        S.Old = {};
+        Expander(S.Old, *S.Ordered).run(nullptr, /*Expand=*/true);
+        Prepare();
+      }
+    }
     if (S.Groups && !(Banned & Reassoc)) {
       A Code = fixChoices(S.New, 0);
       Target New(Code, Results);
@@ -2291,6 +2396,39 @@ static void emitCertificates(raw_ostream &OS, StringRef Name,
       },
       ",\n ");
   OS << "]\n";
+}
+
+bool emitExchanged(raw_ostream &OS, const O &Binding) {
+  const auto &Programs = array(Binding, "effects");
+  const auto *Env = Binding.getObject("environment");
+  Side Sides[2];
+  for (auto [S, Program] : llvm::zip_equal(Sides, Programs)) {
+    // A function can return its result in the register of an argument, so the
+    // outputs get their own names. The certificate has no place for a memory
+    // read.
+    Expander(S, obj(Program)).run(Env, /*Expand=*/false);
+    if (!S.Unsupported.empty())
+      return false;
+    std::set<unsigned> Defs;
+    for (const auto &Step : S.Code)
+      if (!Defs.insert(integer(arr(Step)[2])).second)
+        return false;
+  }
+  auto &[Old, New] = Sides;
+  auto Outputs = observed(Old.Program);
+  if (Outputs != observed(New.Program) ||
+      str(Old.Program, "terminal") != str(New.Program, "terminal"))
+    return false;
+  auto M = bestMatch(Old, New.Code, Outputs);
+  if (!M.Complete || !M.Exchanged)
+    return false;
+  emitBlock(OS, "before", Old.Program, Old.Code, Env);
+  emitBlock(OS, "after", New.Program, New.Code, Env);
+  emitCertificates(OS, "certificates", M);
+  OS << "theorem programVerified : beforeP.Refines afterP :=\n"
+        "  refines_of_matches [] certificates (by decide +kernel) (by "
+        "kernel_rfl)\n";
+  return true;
 }
 
 bool emitLicensed(raw_ostream &OS, const O &Binding, bool Negative,

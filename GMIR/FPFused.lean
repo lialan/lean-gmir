@@ -137,7 +137,7 @@ def fmaValue (twice : Bool) (f : FPFormat) (x y z : Nat) : Option Nat :=
 def fmaRun (env : FPEnv) (f : FPFormat) (x y z n : Nat) : Nat :=
   match if f.isNaN x || f.isNaN y || f.isNaN z then none else fmaValue env.doubled f x y z with
   | some r => r
-  | none => nanResult f (env.extra ("G_FMA:" ++ f.name) [x, y, z]) (f.nans [x, y, z]) n
+  | none => nanResult f (env.payloads ("G_FMA:" ++ f.name) [x, y, z]) (f.nans [x, y, z]) n
 
 /-- G_FMAD: G_FMUL with the low half of the choice, then G_FADD with the high half. The product is
     in a register of `width` bits. -/
@@ -152,7 +152,7 @@ def fusedRun (env : FPEnv) : FPFused → FPFormat → Nat → Nat → Nat → Na
 theorem fmaRun_nan_iff {env : FPEnv} {f : FPFormat} (h : f ∈ FPFormat.all) {x y z r : Nat}
     (n : (if f.isNaN x || f.isNaN y || f.isNaN z then none else fmaValue env.doubled f x y z) = none) :
     (∃ k, k < 2 ^ f.coins ∧ fmaRun env f x y z k = r) ↔
-      NaNAllowed f (env.extra ("G_FMA:" ++ f.name) [x, y, z]) (f.nans [x, y, z]) r := by
+      NaNAllowed f (env.payloads ("G_FMA:" ++ f.name) [x, y, z]) (f.nans [x, y, z]) r := by
   have size : 2 ^ f.coins = 2 ^ (f.frac - 1) * 8 ∧ 3 ≤ 2 ^ (f.frac - 1) := by
     simp only [FPFormat.all, List.mem_cons, List.not_mem_nil, or_false] at h
     rcases h with rfl | rfl | rfl | rfl <;> decide
