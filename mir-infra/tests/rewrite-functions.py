@@ -83,9 +83,10 @@ OPEN = {
 # Forward and reverse status of a run with --equiv.
 EQUIV = {"float": (P, P), "divisor": (P, P), "divisor-signed": (R, R), "trap-nonzero": (P, P), "known": (P, R),
          "freeze": (P, N), "minimum": (P, N)}
-# The rewrite path decides these examples. The digest is the report of the driver before it had a second path.
+# The rewrite path decides these examples. Without the fields "witnessSearch" and "premises", which are newer, the report is
+# equal to the report of the driver before it had a second path.
 SAME = ("add-zero", "weak", "drop-nuw")
-REPORT = "d54066b7823166ab58f3653b5824f95711daa0ab57392a585e0f286db45ed4b1"
+REPORT = "001e6e2611576ce9e6c3de1ebe94ce7cdc8bd0aafbb9bd51e91ed8775a76b13a"
 
 
 def run(*args, code):

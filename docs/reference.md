@@ -978,7 +978,7 @@ counterexample. These options change the limits of the search:
 | Option | Default | Limit |
 | --- | --- | --- |
 | `--lean-seconds N` | `90` | The time in seconds for each Lean process, from 1 to 1000000. One claim can use more than one process. `replay` also accepts this option. |
-| `--witness-queries N` | At most `400`, fewer for a large query | The number of solver queries that make a counterexample smaller, from 0 to 1000000. With `0`, the result has the first counterexample. |
+| `--witness-queries N` | At most `400`, fewer for a large query | The number of solver queries that make a counterexample smaller, from 0 to 1000000. With `0`, the result has the first counterexample. Without this option, the search also stops after 8 queries that the solver did not decide. |
 
 The result is `REFUTED` when the search has a counterexample and the Lean kernel accepts it. It does
 not need the least one. If a limit stops the search, the result has the last counterexample that the
@@ -993,7 +993,7 @@ A row with a `witness` from this search has the field `witnessSearch`:
 | `least` | The search is complete. The witness is the least one in the order that the search uses. |
 | `not proved least: time limit` | More time can make the witness smaller. Increase `--lean-seconds`. |
 | `not proved least: query limit` | More queries can make the witness smaller. Increase `--witness-queries`, and `--lean-seconds` if necessary. |
-| `not proved least: conflict limit` | The solver did not decide one query in its fixed limit of 4000 conflicts. No option changes this limit. |
+| `not proved least: conflict limit` | The solver did not decide one or more queries in its fixed limit of 4000 conflicts. No option changes this limit. If you give `--witness-queries`, the search does not stop after 8 such queries, so the witness can become smaller. |
 | `not proved least: solver failure` | The solver stopped with an error after it found the witness. |
 
 A witness without the field does not come from this search. Replay gives the recorded witness to the

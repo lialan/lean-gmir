@@ -28,7 +28,9 @@ in a fixed order of the bits. The result can be larger than the least model in
 three cases. First, the number of queries has a limit. Its default depends only
 on the size of the circuit. Above it the remaining bits come from the last model.
 Second, each reduction query stops after 4000 conflicts. A bit whose query stops
-in this way keeps its value from the last model. Third, the time limit of the
+in this way keeps its value from the last model. After 8 such queries the default
+reduction ends. This is a count and not a time. With `--witness-queries` the
+reduction does not end for this reason. Third, the time limit of the
 Lean process can stop the reduction. The driver then uses the last model that
 the process printed. So the value of a witness can differ between two runs. The
 time does not decide between PROVED and REFUTED: it can only stop the reduction,

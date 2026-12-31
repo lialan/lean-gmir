@@ -90,7 +90,9 @@ def rejected(source, change, *evidence):
     text = Path(source).read_text()
     assert change(text) != text
     Path(source).write_text(change(text))
-    run("replay", "--strict", *evidence, code=2)
+    error = run("replay", "--strict", *evidence, code=2)
+    # The text of the changed evidence has the correct form, so the reason is its content.
+    assert "noncanonical" not in error, error
     Path(source).write_text(text)
 
 
@@ -143,8 +145,8 @@ if __name__ == "__main__" and sys.argv[1] == "replay":
     def lose(text):
         fields = json.loads(text)
         del fields["premises"]
-        return json.dumps(fields)
+        return json.dumps(fields, sort_keys=True, separators=(",", ":"), ensure_ascii=False) + "\n"
     rejected(ranges, lose, ranges)
-    lost = shutil.copytree("premise-pair", "premise-lost")
+    lost = Path(shutil.copytree("premise-pair", "premise-lost"))
     (lost / "premises.lean").unlink()
     run("replay", "--strict", "--evidence", lost, code=2)

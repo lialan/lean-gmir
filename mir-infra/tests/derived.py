@@ -250,7 +250,7 @@ BLOCKS = {
     "copy_kept": pair(block("G_MEMCPY", 16), [DEAD, *block("G_MEMCPY", 16)], []),
     "copy_inline_kept": pair(block("G_MEMCPY_INLINE", 8), [DEAD, *block("G_MEMCPY_INLINE", 8)], ["word:i32"], "PROVED", "opaqueVerified"),
     "move_two": pair(block("G_MEMMOVE", 8), steps("l0 l4 s0 s4"), []),
-    # The largest length. Eight parts of 16 bytes reach the time limit of Lean.
+    # The largest length.
     "copy_128": pair(block("G_MEMCPY", 128), steps("l0 s0 l64 s64", "<16 x i32>"), []),
     "copy_to_move": pair(block("G_MEMCPY", 8), block("G_MEMMOVE", 8), []),
     "fill_inline": pair([BYTE, *block("G_MEMSET_INLINE", 8, "%byte(i8)")], [*SPLAT, *steps("s0 s4", value="fill")], []),

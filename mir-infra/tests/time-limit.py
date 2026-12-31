@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import sys
 
+sys.path.append(str(Path(__file__).resolve().parent))
 from refuted import counterexample
 
 root = Path(__file__).resolve().parents[2]
@@ -155,7 +156,7 @@ if __name__ == "__main__" and sys.argv[1] == "replay":
     Path("changed.gmir").write_text(Path("mixed.gmir").read_text().replace(REASON, "no proof"))
     run("replay", "--strict", "changed.gmir", code=2)
     # A claim that disappears does not become a time limit.
-    lost = shutil.copytree("decided", "lost")
+    lost = Path(shutil.copytree("decided", "lost"))
     (lost / "claim-0.lean").unlink()
     run("replay", "--strict", "--evidence", lost, code=2)
     # Only an answer of Lean rejects the evidence. A process that stops, or a library that another process builds, does not.
