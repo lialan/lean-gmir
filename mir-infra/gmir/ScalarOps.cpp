@@ -178,7 +178,6 @@ StringRef countKind(StringRef Op) {
 // them an equivalent representation in GMIR's existing Rule grammar.
 std::string scalarOp(const Graph &G, unsigned I) {
   // Binding requires integral pointers and equal index and register widths.
-  // Keep flagged additions outside this representation-only profile.
   auto Op = scalarOp(G.mi(I));
   if (Op == "G_INTRINSIC") {
     const auto &Ops = array(G.mi(I), "operands");
@@ -203,6 +202,12 @@ std::string scalarOp(const Graph &G, unsigned I) {
            obj(Args[1]).get("phys")))
         return Op + (Input.operand == 1 ? "!number0" : "!number1");
     }
+  // LangRef, getelementptr, "nuw": the unsigned sum of the address and the
+  // offset does not wrap the index type. This is the meaning of nuw on G_ADD.
+  // The other pointer flags have an expansion only (expandPointerFlags).
+  if (Op.empty() && G.nodes[I].op == "G_PTR_ADD" &&
+      num(G.mi(I), "flags") == MachineInstr::NoUWrap)
+    return "G_ADD!u";
   return Op == "G_PTR_ADD" ? "G_ADD" : Op;
 }
 

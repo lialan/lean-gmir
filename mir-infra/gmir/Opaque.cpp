@@ -17,7 +17,7 @@ bool isOpaqueFunction(StringRef Op) {
       "G_VECREDUCE_FADD", "G_VECREDUCE_FMUL", "G_VECREDUCE_FMAX",
       "G_VECREDUCE_FMIN", "G_VECREDUCE_FMAXIMUM", "G_VECREDUCE_FMINIMUM",
       "G_VECREDUCE_FMAXIMUMNUM", "G_VECREDUCE_FMINIMUMNUM"};
-  return Names.count(Op);
+  return Names.count(Op) || Op == InBoundsCheck;
 }
 
 // A named register can be the mode register, and a target intrinsic can write
@@ -309,6 +309,11 @@ struct Side {
                                    " x " + Types.at(Defs[0]) + ">")
         return fail(I, "unsupported operands");
       Name += " " + Types.at(Uses[0]);
+    } else if (G.nodes[I].op == InBoundsCheck) {
+      if (Defs.size() != 1 || Uses.size() != 2 ||
+          Shapes.at(Uses[0]).Count != 1 || Shapes.at(Uses[1]).Count != 1)
+        return fail(I, "unsupported operands");
+      Name += " " + Types.at(Uses[0]) + " " + str(G.mi(I), "origin");
     } else if (!Event) {
       // LLVM applies these operations to each lane. The exponent of G_FPOWI is
       // one scalar for all lanes.
@@ -409,6 +414,8 @@ std::optional<OpaquePair> bindOpaque(const Pair &P) {
       Events |= isOpaqueEvent(N.op);
       if (Approximate)
         Names.insert(N.op + " with the flag afn");
+      else if (N.op == InBoundsCheck)
+        Names.insert("G_PTR_ADD with the flag inbounds");
       else if (isOpaqueFunction(N.op) || isOpaqueEvent(N.op))
         Names.insert(N.op);
       else if (flag(G->mi(I), "load") || flag(G->mi(I), "store") ||
@@ -480,6 +487,25 @@ std::optional<OpaquePair> bindOpaque(const Pair &P) {
     else
       Partners[U.Key].push_back(U.Slot);
   }
+  // An equal check of the old side has equal operands, and Lean compares them.
+  // Without one, the result of the new side depends on an unknown object.
+  auto IsCheck = [](const Graph &G, const Unit &U) {
+    return G.nodes[U.MI].op == InBoundsCheck;
+  };
+  std::set<std::string> Checked;
+  for (const auto &U : Left.Units)
+    if (IsCheck(Old, U))
+      Checked.insert(U.Key);
+  for (const auto &U : Right.Units)
+    if (IsCheck(New, U) && !Checked.count(U.Key)) {
+      Result.Unproved =
+          Checked.empty()
+              ? "G_PTR_ADD: the new side adds inbounds, and the model has no "
+                "object bounds"
+              : "G_PTR_ADD: the new side has inbounds with another base or "
+                "offset, and the model has no object bounds";
+      break;
+    }
   std::map<std::string, unsigned> Used;
   unsigned Event = 0;
   for (auto &U : Left.Units) {

@@ -1,3 +1,4 @@
+import GMIR.WordArith
 import GMIR.Flags
 import GMIR.MemoryEffect
 
@@ -611,5 +612,105 @@ theorem poison_rows {w : Nat} (hw : 1 < w) (e : Env) :
     simp only [BitVec.toNat_ofNat, unit, Nat.zero_mod] at this
     omega
   simp [Expr.eval, compareVal, shift, unit, hw, GMIR.requireBit, choose, low, ne]
+
+/-! ### Proof steps for the rows of `nusw` and `inbounds` -/
+
+/-- `nuw G_ADD` of a bit and itself: poison if the bit is 1, and otherwise 0. -/
+def poisonIf : Value 1 → Value 1
+  | .val b => if b = 0 then .val 0 else .poison
+  | .poison => .poison
+theorem poisonIf_rows (v : Value 1) :
+    GMIR.requireBit (compareVal .eq (Overflow.eval .uadd v v).2 (.val 0#1)) (add v v) = poisonIf v := by
+  cases v with
+  | poison => rfl
+  | val b => revert b; decide
+
+/-- A result without the condition is a refinement. -/
+theorem dropped (v : Value 1) (t : Value w) : Refines (bor t (resizeVal false (poisonIf v))) t := by
+  cases t with
+  | poison => cases v <;> simp [bor, strict, Refines]
+  | val t =>
+    cases v with
+    | poison => simp [poisonIf, resizeVal, bor, strict, Refines]
+    | val v =>
+      by_cases h : v = 0
+      · simp [poisonIf, h, resizeVal, bor, strict, Refines]
+      · simp only [poisonIf, h, ↓reduceIte, resizeVal, bor, strict, Refines]
+
+/-- A result with a weaker condition is a refinement. -/
+theorem weaker (v c : Value 1) (t : Value w) :
+    Refines (bor t (resizeVal false (poisonIf (bor v c)))) (bor t (resizeVal false (poisonIf v))) := by
+  cases t with
+  | poison => simp [bor, strict, Refines]
+  | val t =>
+    cases v with
+    | poison => simp [poisonIf, resizeVal, bor, strict, Refines]
+    | val v =>
+      cases c with
+      | poison => simp [poisonIf, resizeVal, bor, strict, Refines]
+      | val c =>
+        have one : ∀ v c : BitVec 1, v ||| c = 0 → v = 0 := by decide
+        by_cases h : v ||| c = 0
+        · have := one v c h
+          simp [poisonIf, this, resizeVal, bor, strict, Refines]
+          simp_all
+        · simp only [bor, strict, poisonIf, h, ↓reduceIte, resizeVal, Refines]
+
+/-- Close a goal where only the condition of a pointer addition is different. -/
+macro "pointerFlags" : tactic => `(tactic| (
+  simp only [poisonIf_rows]
+  first
+    | exact dropped _ _
+    | exact weaker _ _ _))
+
+/-! Rows of values as one condition on the words. -/
+theorem flag_row (a : Bool) (t : BitVec w) :
+    bor (.val t) (resizeVal false (poisonIf (.val (BitVec.ofBool a)))) = if a then .poison else .val t := by
+  cases a <;> simp [poisonIf, resizeVal, bor, strict]
+theorem or_flag (a : Bool) (c : BitVec 1) :
+    bor (.val (BitVec.ofBool a)) (.val c) = .val (BitVec.ofBool (a || c == 1#1)) := by
+  cases a <;> revert c <;> decide
+theorem xor_flag (a b : Bool) : bxor (.val (BitVec.ofBool a)) (.val (BitVec.ofBool b)) = .val (BitVec.ofBool (a ^^ b)) := by
+  cases a <;> cases b <;> rfl
+theorem bor_poison (y : Value w) : bor .poison y = .poison := by cases y <;> rfl
+theorem check_flag (a : Bool) (y : Value w) :
+    GMIR.requireBit (.val (BitVec.ofBool (BitVec.ofBool a == 0#1))) y = if a then .poison else y := by
+  cases a <;> cases y <;> simp [GMIR.requireBit, choose]
+theorem add_val (x y : BitVec w) : add (.val x) (.val y) = .val (x + y) := rfl
+theorem add_poison (y : Value w) : add .poison y = .poison := by cases y <;> rfl
+theorem cmp_slt (x y : BitVec w) : compareVal .slt (.val x) (.val y) = .val (BitVec.ofBool (x.slt y)) := rfl
+theorem cmp_ult (x y : BitVec w) : compareVal .ult (.val x) (.val y) = .val (BitVec.ofBool (x.ult y)) := rfl
+theorem cmp_eq (x y : BitVec w) : compareVal .eq (.val x) (.val y) = .val (BitVec.ofBool (x == y)) := rfl
+theorem cmp_poison (p : Pred) (y : Value w) : compareVal p .poison y = .poison := by cases y <;> rfl
+theorem xor_poison (y : Value w) : bxor y .poison = .poison := by cases y <;> rfl
+theorem check_poison (y : Value w) : GMIR.requireBit .poison y = .poison := rfl
+theorem poison_le (x : Value w) : Refines .poison x := by simp [Refines]
+theorem over_val (x y : BitVec w) : (Overflow.eval .uadd (.val x) (.val y)).2 = .val (BitVec.ofBool (x.uaddOverflow y)) := by rfl
+theorem over_poison (y : Value w) : (Overflow.eval .uadd .poison y).2 = .poison := by cases y <;> rfl
+
+/-- Move each condition of a flagged addition to the top of the result. -/
+macro "pointerRows" : tactic => `(tactic| simp only [cmp_slt, cmp_ult, cmp_eq, cmp_poison, xor_poison, xor_flag, or_flag, flag_row, bor_poison,
+    check_flag, check_poison, add_val, add_poison, over_val, over_poison, poison_le])
+
+/-- A goal about flagged pointer additions with literal widths, after the case split on the inputs. A condition stays a
+condition on words until the sign of each constant offset is known: `omega` on the sign of a large literal does not end. -/
+macro "pointerArith" : tactic => `(tactic| (
+  simp only [*, poisonIf_rows]
+  pointerRows
+  all_goals repeat' (split <;> try pointerRows)
+  all_goals first
+    | (simp only [Refines, BitVec.add_assoc, BitVec.reduceAdd, BitVec.add_zero]; done)
+    | (exfalso
+       simp_all only [WordArith.uadd_less, BitVec.reduceSLT, Bool.not_eq_true, Bool.false_xor, Bool.true_xor,
+         Bool.not_eq_true', Bool.not_eq_false', Bool.not_true, Bool.not_false, reduceCtorEq]
+       done)
+    | (exfalso
+       try simp only [BitVec.reduceSLT, Bool.not_eq_true, Bool.false_xor, Bool.true_xor, Bool.not_eq_true',
+         Bool.not_eq_false'] at *
+       simp only [BitVec.slt, BitVec.ult, BitVec.uaddOverflow, WordArith.xor_decide, decide_eq_true_eq,
+         decide_eq_false_iff_not, BitVec.toInt_eq_toNat_cond] at *
+       simp only [BitVec.toNat_add] at *
+       simp only [BitVec.reduceToNat, Nat.reducePow] at *
+       omega)))
 
 end GMIR.Pointer

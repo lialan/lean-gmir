@@ -201,6 +201,18 @@ macro_rules
       and_true, true_and, and_false, false_and, or_true, true_or, or_false, false_or, iff_true, true_iff, iff_false,
       false_iff, iff_self, ↓reduceIte]))
 
+/-- A masked word is not more than the mask. -/
+theorem masked_fits {x m k : BitVec w} (h : m.toNat + k.toNat < 2 ^ w) : (x &&& m).uaddOverflow k = false := by
+  have : (x &&& m).toNat ≤ m.toNat := by rw [BitVec.toNat_and]; exact Nat.and_le_right
+  simp only [BitVec.uaddOverflow, decide_eq_false_iff_not]
+  omega
+
+/-- An overflow flag of a masked word and a constant. -/
+macro "maskedWords" : tactic => `(tactic| (
+  simp (disch := decide) only [*, masked_fits, strict, add, sub, band, bor, bxor, extractBits, resizeVal, shift,
+    compareVal, choose, requireBit, Overflow.eval, uaddo, ofBool_beq_zero, ofBool_eq_one', Bool.not_false, ↓reduceIte,
+    Refines]))
+
 /-- Replace each overflow flag in the goal by a variable. -/
 elab "dropMeaning" : tactic => do
   let flags := [``BitVec.uaddOverflow, ``BitVec.saddOverflow, ``BitVec.usubOverflow, ``BitVec.ssubOverflow,

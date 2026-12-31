@@ -521,6 +521,17 @@ These limits also apply:
   `G_ADDRSPACE_CAST` is `UNSUPPORTED`, because its result depends on the target.
   For a non-integral address space, the reason is
   `non-integral pointer in address space` and the number.
+- **Flags of `G_PTR_ADD`.** `nuw` has its full meaning, the same as `nuw` on `G_ADD`: the result is poison if the
+  unsigned sum of the address and the offset wraps. A function with floating-point operations refuses it. `nusw` and `inbounds` have a model for one pointer in a function
+  with one block and without a memory access, a call, an undefined value or a virtual interface. In another function they
+  are `UNSUPPORTED`.
+  - `nusw`: the result is poison if the unsigned address plus the signed offset is not an address.
+  - `inbounds`: `nusw`, and the base and the result are in one object. The tool has no bounds of an object, so this second
+    condition is in the [preservation tier](#operations-without-a-bit-exact-meaning). The new side can drop `inbounds`, or
+    keep it for an equal base and an equal offset. The Lean kernel compares the values of the base and the offset.
+  - If only the new side has `inbounds`, the answer is `UNKNOWN` with the reason
+    `G_PTR_ADD: the new side adds inbounds, and the model has no object bounds`. A wrong change of a function with
+    `inbounds` is `UNKNOWN` and never `REFUTED`.
 - **Address spaces in memory.** Loads and stores have a model for the AMDGPU
   address spaces 0, 1, 3, 4 (loads only) and 5, and for the AArch64 address space
   0. If a function has a load or a store, a pointer in a different address space
@@ -746,6 +757,7 @@ the theorem is `opaqueVerified`. This tier is available only for
 | --- | --- | --- |
 | Function | `G_FSIN`, `G_FCOS`, `G_FTAN`, `G_FASIN`, `G_FACOS`, `G_FATAN`, `G_FATAN2`, `G_FSINH`, `G_FCOSH`, `G_FTANH`, `G_FSINCOS`, `G_FEXP`, `G_FEXP2`, `G_FEXP10`, `G_FLOG`, `G_FLOG2`, `G_FLOG10`, `G_FPOW`, `G_FPOWI` | The new code has the same application: equal opcode, type, flags and operand values. The change can remove an application without a use, move it, or replace two equal applications with one. |
 | Approximate function | `G_FDIV`, `G_FREM` and `G_FSQRT` with the flag `afn` | The same as for a function. |
+| Condition on an object | `G_PTR_ADD` with the flag `inbounds` | The new code has no such condition, or a condition of the old code: equal pointer type, entry pointer, base and offset. See the pointers in the [list of the limits](#input-form-2-real-llvm-mir). |
 | Reduction with a free order | `G_VECREDUCE_FADD`, `G_VECREDUCE_FMUL`, `G_VECREDUCE_FMAX`, `G_VECREDUCE_FMIN`, `G_VECREDUCE_FMAXIMUM`, `G_VECREDUCE_FMINIMUM`, `G_VECREDUCE_FMAXIMUMNUM`, `G_VECREDUCE_FMINIMUMNUM` | The same as for a function. For the `FMAX` and `FMIN` forms, see also [vector reductions](#floating-point-reductions-and-g_fmodf). |
 | Ordered effect | `G_READ_REGISTER`, `G_WRITE_REGISTER`, `G_READCYCLECOUNTER`, `G_READSTEADYCOUNTER`, `G_VASTART`, `G_VAARG`, `G_DYN_STACKALLOC`, `G_STACKSAVE`, `G_STACKRESTORE`, `G_PREFETCH`, `G_FENCE`, `G_TRAP`, `G_UBSANTRAP`, `G_DEBUGTRAP`, `G_MEMCPY_INLINE` (see [block copies](#block-copies-and-fills)), `G_INTRINSIC_CONVERGENT_W_SIDE_EFFECTS` (barriers of AMDGPU), `G_GET_FPENV`, `G_SET_FPENV`, `G_RESET_FPENV`, `G_GET_FPMODE`, `G_SET_FPMODE`, `G_RESET_FPMODE`, `G_GET_ROUNDING`, `G_SET_ROUNDING` | Both sides have the same effects with equal attributes and operand values, in the same order. |
 

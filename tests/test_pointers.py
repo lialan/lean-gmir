@@ -37,6 +37,17 @@ class Production(test_flags.Pairs):
                 with self.subTest(name):
                     self.unsupported(name, self.rows[name])
 
+    def test_an_added_object_condition_is_the_reason(self):
+        """The new side adds `inbounds`. A pair that has it on both sides has another reason."""
+        for name in self.cases:
+            if re.fullmatch("((nuw_)?inbounds_add|nusw_not_inbounds)_p.", name):
+                with self.subTest(name):
+                    self.assertEqual(self.rows[name]["reason"], "G_PTR_ADD: the new side adds inbounds, and the model has no object bounds")
+            elif re.fullmatch("inbounds_other_(base|offset)_p.", name):
+                with self.subTest(name):
+                    self.assertEqual(self.rows[name]["reason"], "G_PTR_ADD: the new side has inbounds with another base or offset, "
+                                     "and the model has no object bounds")
+
 
 ARITHMETIC = "(?!round_trip|narrow_cast|wide_cast|cast_|sum_|each_|masks?_p).*_p{}(_.*)?"
 

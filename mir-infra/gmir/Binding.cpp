@@ -4247,6 +4247,21 @@ static V bindExpanded(const Pair &P, const O &Analysis, O &Location,
   return Binding;
 }
 
+// Report the instruction of the input file.
+static void locateSource(const Pair &P, const ExpandedPair &Expanded,
+                         O &Location) {
+  auto Row = Location.getInteger("mi");
+  if (!Row)
+    return;
+  bool New = Location.getString("side") == "new";
+  unsigned I = Expanded.Origin[New].at(*Row);
+  const auto &MI =
+      obj(array(object(obj(New ? P.now : P.old), "facts"), "mi")[I]);
+  Location["mi"] = I;
+  Location["opcode"] = str(MI, "mnemonic");
+  Location["instruction"] = O(MI);
+}
+
 static V bindSteps(const Pair &P, const O &Analysis, O &Location,
                    StringRef Profile, bool ComposeRegions) {
   auto Expanded = expandOperations(P, Analysis);
@@ -4270,16 +4285,7 @@ static V bindSteps(const Pair &P, const O &Analysis, O &Location,
   }
   auto Binding = bindExpanded(Expanded->Pairing, Expanded->Analysis, Location,
                               Profile, ComposeRegions);
-  // Report the instruction of the input file.
-  if (auto Row = Location.getInteger("mi")) {
-    bool New = Location.getString("side") == "new";
-    unsigned I = Expanded->Origin[New].at(*Row);
-    const auto &MI =
-        obj(array(object(obj(New ? P.now : P.old), "facts"), "mi")[I]);
-    Location["mi"] = I;
-    Location["opcode"] = str(MI, "mnemonic");
-    Location["instruction"] = O(MI);
-  }
+  locateSource(P, *Expanded, Location);
   if (!Expanded->Unproved.empty() && !IsUnsupported(Binding))
     return O{{"kind", "UNKNOWN"}, {"reason", Expanded->Unproved}};
   auto &Result = *Binding.getAsObject();
@@ -4311,6 +4317,22 @@ V bindGMIR(const Pair &P, const O &Analysis, O &Location, StringRef Profile,
            bool ComposeRegions) {
   auto Binding = bindSteps(P, Analysis, Location, Profile, ComposeRegions);
   auto Kind = str(obj(Binding), "kind");
+  // The pointer flags change no answer of another model.
+  if (Kind == "UNSUPPORTED")
+    if (auto Expanded = expandPointerFlags(P, Analysis)) {
+      O Place;
+      V Checked = O{{"kind", "UNSUPPORTED"}, {"reason", Expanded->Unsupported}};
+      if (Expanded->Unsupported.empty()) {
+        Checked = bindExpanded(Expanded->Pairing, Expanded->Analysis, Place,
+                               Profile, /*ComposeRegions=*/false);
+        locateSource(P, *Expanded, Place);
+      }
+      if (str(obj(Checked), "kind") != "UNSUPPORTED") {
+        Binding = std::move(Checked);
+        Location = std::move(Place);
+        Kind = str(obj(Binding), "kind");
+      }
+    }
   if (Kind == "UNSUPPORTED" || Kind == "UNKNOWN" || Kind == "NO_GMIR_CHANGE")
     return Binding;
   // bindRegisterBytes counts the uses of each byte.

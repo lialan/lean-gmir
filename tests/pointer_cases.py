@@ -1,7 +1,8 @@
 """MIR pairs for addresses, conversions and masks (28A01, 28A02, 28A05 to 28A08).
 
 Each entry is (source, target, expectation). The expectations were written before the first run.
-OPEN means that the function must get no verdict because the model lacks a rule for the pair.
+OPEN means that the function must get no verdict because the model lacks a rule for the pair. UNKNOWN means that the model has the
+pair and cannot decide it.
 The outputs are address bits. No pair reads memory.
 """
 import re
@@ -80,8 +81,26 @@ def build():
             body(space, [*second, const("%3", 8), step("%4", "%2", "%3")], "%4"), PROVED)
         add(f"nusw_not_nuw_p{space}", one(-4, "nusw "), one(-4, "nuw "), REFUTED)
         add(f"nusw_nuw_poison_p{space}", one(-4, "nuw nusw "), one(7), PROVED)
-        # `inbounds` needs the object.
-        add(f"inbounds_p{space}", one(12), one(12, "inbounds "), OPEN)
+        # `inbounds` is `nusw` and a condition on the object. The model has no objects, so the condition has no known value.
+        # The target can drop it, or keep it for the same base and the same offset. It cannot get it.
+        def both(first, second, flag="inbounds ", other="inbounds "):
+            return body(space, [const("%1", first), step("%2", "%p", "%1", flag), const("%3", second), step("%4", "%2", "%3", other)],
+                        "%4")
+        for flag in ("inbounds ", "nuw inbounds "):
+            name = flag.replace(" ", "_")
+            add(f"{name}drop_p{space}", one(12, flag), one(12), PROVED)
+            add(f"{name}add_p{space}", one(12), one(12, flag), "UNKNOWN")
+        add(f"inbounds_is_nusw_p{space}", one(12, "inbounds "), one(12, "nusw "), PROVED)
+        add(f"nusw_not_inbounds_p{space}", one(12, "nusw "), one(12, "inbounds "), "UNKNOWN")
+        add(f"inbounds_keep_p{space}", both(4, 8), both(4, 8, other=""), PROVED)
+        add(f"inbounds_other_base_p{space}", both(4, 8, other=""), both(8, 4, "", "inbounds "), "UNKNOWN")
+        add(f"inbounds_other_offset_p{space}", one(12, "inbounds "), one(16, "inbounds "), "UNKNOWN")
+        add(f"inbounds_drop_p{space}_wrong", one(12, "inbounds "), one(11), "UNKNOWN")
+        # `nuw` on both sides, and only the target wraps for some addresses.
+        add(f"nuw_other_offset_p{space}", both(4, 8, "nuw ", ""), one(12, "nuw "), REFUTED)
+        # The mask keeps the address below the middle of the address space.
+        low = [const("%1", largest), "%2:_(P) = G_PTRMASK %p, %1(N)", const("%3", 12)]
+        add(f"nuw_add_masked_p{space}", *(body(space, [*low, step("%4", "%2", "%3", flag)], "%4") for flag in ("", "nuw ")), PROVED)
         # 28A08: a mask on a known multiple of 16, and on that address plus 4.
         clear = [const("%1", -16), "%2:_(P) = G_PTRMASK %p, %1(N)"]
         add(f"mask_twice_p{space}", body(space, [*clear, "%3:_(P) = G_PTRMASK %2, %1(N)"], "%3"), body(space, clear, "%2"), PROVED)

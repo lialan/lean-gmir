@@ -741,6 +741,22 @@ void emitValid(raw_ostream &S, const O &Dag, unsigned CoinCount,
   const auto &Outputs = array(Dag, "outputs");
   if (Outputs.size() > 1 || arr(Outputs[0])[0] == arr(Outputs[0])[1])
     S << "  all_goals try exact Refines.refl _\n";
+  // nuw G_ADD of a bit and itself is the condition of a pointer flag.
+  if (llvm::any_of(array(Dag, "nodes"), [](const V &Node) {
+        const auto &Args = arr(arr(Node)[2]);
+        return arr(Node)[0] == "G_UADDO" &&
+               integer(arr(arr(Node)[1])[0]) == 1 && Args[0] == Args[1];
+      })) {
+    S << "  all_goals try (pointerFlags; done)\n";
+    auto Reads = referencedInputs(Dag);
+    if (Reads.size() <= 4) {
+      S << "  all_goals try\n    within 200 (";
+      for (unsigned I : Reads)
+        S << "cases h" << I << " : e.read " << integer(Inputs[I]) << " " << I
+          << " <;> ";
+      S << "pointerArith)\n    done\n";
+    }
+  }
   // The combined division and the separate ones have equal values. Only the old
   // value has the trap guard.
   if (Division)
@@ -831,6 +847,9 @@ void emitValid(raw_ostream &S, const O &Dag, unsigned CoinCount,
   // A flag that only guards a result does not need its definition.
   if (Overflow && !Carry && onlyGuards(Dag)) {
     S << "try\n    first\n    | (within 50 guardWords; done)\n";
+    if (llvm::any_of(array(Dag, "nodes"),
+                     [](const V &Node) { return arr(Node)[0] == "G_AND"; }))
+      S << "    | (within 50 maskedWords; done)\n";
     if (Parts && Words && !MultiplyOverflow)
       S << "    | (within 200 wordArith; done)\n";
     S << "  all_goals ";

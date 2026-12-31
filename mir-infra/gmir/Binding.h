@@ -225,6 +225,13 @@ struct ExpandedPair {
   std::string Unproved;
 };
 std::optional<ExpandedPair> expandOperations(const Pair &P, const O &Analysis);
+// The object condition of `inbounds`, as an operation without a known meaning.
+// No opcode of LLVM has a period in its name.
+constexpr llvm::StringLiteral InBoundsCheck = "G_PTR_ADD.inbounds";
+// The pair without `nusw` and `inbounds`, if a function has one of these flags
+// and the expansion keeps their complete meaning.
+std::optional<ExpandedPair> expandPointerFlags(const Pair &P,
+                                               const O &Analysis);
 // The number of an instruction and the reason, if a value that depends on a
 // register without a value has more than one use. LLVM can give each use
 // another value, and the models cannot.

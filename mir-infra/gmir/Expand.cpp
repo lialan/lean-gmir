@@ -999,6 +999,86 @@ struct Expander {
     return record(MI, Original, Kind, Compared);
   }
 
+  // The entry registers of a pointer that only copies, additions and masks
+  // change. The object of such a pointer is the same on both sides. LangRef,
+  // llvm.ptrmask: the result and the argument have the same underlying object.
+  std::optional<std::string> origin(unsigned Reg) const {
+    const auto &Defs = array(Types.at(Reg), "defs");
+    if (Defs.size() != 1)
+      return std::nullopt;
+    const auto &MI = obj(array(Facts, "mi")[integer(arr(Defs.front())[0])]);
+    auto Op = str(MI, "mnemonic");
+    const auto &Args = array(MI, "operands");
+    if (Op == "COPY" && Args.size() == 2)
+      if (auto Phys = obj(Args[1]).getString("phys"))
+        return Phys->str();
+    auto Sources = registers(MI, 1);
+    if (!Sources || Sources->size() < 2)
+      return std::nullopt;
+    if (Op == "COPY" || Op == "G_PTR_ADD" || Op == "G_PTRMASK")
+      return origin((*Sources)[1]);
+    if (Op != "G_MERGE_VALUES")
+      return std::nullopt;
+    std::string Names;
+    for (unsigned Part : ArrayRef(*Sources).drop_front()) {
+      auto Name = origin(Part);
+      if (!Name)
+        return std::nullopt;
+      Names += (Names.empty() ? "" : "+") + *Name;
+    }
+    return Names;
+  }
+
+  // G_PTR_ADD with nusw or inbounds, for one pointer. LangRef, getelementptr:
+  // - nusw: the unsigned address plus the signed offset does not wrap. These
+  //   are the instructions of nusw_rows in GMIR/Pointer.lean.
+  // - inbounds: nusw, and the base and the result are in one object. The model
+  //   has no objects. So one bit of an operation without a known meaning says
+  //   that this condition does not hold. Lean compares its two operands.
+  bool pointerAdd(const O &MI) {
+    unsigned Flags = num(MI, "flags");
+    auto Regs = registers(MI, 1);
+    if (!Regs || Regs->size() != 3)
+      return fail("unsupported operands");
+    unsigned Dst = (*Regs)[0], Base = (*Regs)[1], Offset = (*Regs)[2];
+    const auto *Pointer = Types.at(Base).getObject("pointer");
+    if (!Pointer || Pointer->get("lanes") || !flag(*Pointer, "integral"))
+      return fail("flags on a vector of pointers or a non-integral pointer");
+    unsigned Width = num(*Pointer, "width");
+    if (bits(type(Offset)) != Width)
+      return fail("unsupported operands");
+    auto Integer = "i" + std::to_string(Width);
+    unsigned Sum = clone(Dst), Address = value(Integer), Total = value(Integer);
+    emit(TargetOpcode::G_PTR_ADD, "G_PTR_ADD", Flags & MachineInstr::NoUWrap,
+         Sum, {Base, Offset});
+    emit(TargetOpcode::G_PTRTOINT, "G_PTRTOINT", 0, Address, Base);
+    emit(TargetOpcode::G_PTRTOINT, "G_PTRTOINT", 0, Total, Sum);
+    unsigned Zero = literal(APInt(Width, 0));
+    unsigned Negative = value("i1"), Less = value("i1"), Bad = value("i1");
+    compare("slt", CmpInst::ICMP_SLT, Negative, Offset, Zero);
+    compare("ult", CmpInst::ICMP_ULT, Less, Total, Address);
+    emit(TargetOpcode::G_XOR, "G_XOR", 0, Bad, {Negative, Less});
+    if (Flags & MachineInstr::InBounds) {
+      auto Object = origin(Base);
+      if (!Object)
+        return fail("inbounds on a pointer that is not from the entry");
+      unsigned Outside = value("i1"), Either = value("i1");
+      emit(TargetOpcode::G_PTR_ADD, InBoundsCheck, 0, Outside, {Base, Offset});
+      (*Rows.back().getAsObject())["origin"] = *Object;
+      emit(TargetOpcode::G_OR, "G_OR", 0, Either, {Bad, Outside});
+      Bad = Either;
+    }
+    // Poison if the bit is 1, and otherwise 0.
+    unsigned Poison = value("i1"), Wide = value(Integer),
+             Joined = value(Integer);
+    emit(TargetOpcode::G_ADD, "G_ADD", MachineInstr::NoUWrap, Poison,
+         {Bad, Bad});
+    emit(TargetOpcode::G_ZEXT, "G_ZEXT", 0, Wide, Poison);
+    emit(TargetOpcode::G_OR, "G_OR", 0, Joined, {Total, Wide});
+    emit(TargetOpcode::G_INTTOPTR, "G_INTTOPTR", 0, Dst, Joined);
+    return true;
+  }
+
   bool run(bool Unordered) {
     for (const auto &Row : array(Facts, "mi")) {
       const auto &MI = obj(Row);
@@ -1139,6 +1219,81 @@ V splitPhis(const O &Facts, std::vector<unsigned> &Origin) {
   return O{{"facts", E.finish()}};
 }
 
+// A gap of the structural analysis stays, except for an instruction that is not
+// there now.
+static void moveGaps(const O &Analysis, const Expander &E, bool New, A &Gaps) {
+  for (const auto &Gap : array(Analysis, "gaps")) {
+    const auto *Item = Gap.getAsArray();
+    if (!Item || Item->size() != 3) {
+      if (!New)
+        Gaps.push_back(Gap);
+      continue;
+    }
+    if ((*Item)[0] != (New ? "new" : "old"))
+      continue;
+    unsigned I = integer((*Item)[1]), J = E.Moved.at(I);
+    if (field(obj(array(E.Facts, "mi")[I]), "mnemonic") ==
+        field(obj(E.Rows[J]), "mnemonic"))
+      Gaps.push_back(A{(*Item)[0], J, (*Item)[2]});
+  }
+}
+
+static bool hasPointerFlags(const O &MI) {
+  return str(MI, "mnemonic") == "G_PTR_ADD" &&
+         (num(MI, "flags") & (unsigned(MachineInstr::NoUSWrap) |
+                              unsigned(MachineInstr::InBounds)));
+}
+
+std::optional<ExpandedPair> expandPointerFlags(const Pair &P,
+                                               const O &Analysis) {
+  const V *Endpoints[] = {&P.old, &P.now};
+  bool Any = false;
+  for (const V *Endpoint : Endpoints) {
+    const auto &Facts = object(obj(*Endpoint), "facts");
+    if (Facts.get("interface") || array(Facts, "blocks").size() != 1)
+      return std::nullopt;
+    for (const auto &Row : array(Facts, "mi")) {
+      const auto &MI = obj(Row);
+      auto Name = str(MI, "mnemonic");
+      // The binding of an access takes its address from other instructions, and
+      // the expansion reads an undefined operand more than one time.
+      if (flag(MI, "load") || flag(MI, "store") || flag(MI, "call") ||
+          flag(MI, "bundlePred") || Name == "IMPLICIT_DEF" ||
+          Name == "G_IMPLICIT_DEF" || Name == "G_FREEZE")
+        return std::nullopt;
+      Any |= hasPointerFlags(MI);
+    }
+  }
+  if (!Any)
+    return std::nullopt;
+  ExpandedPair Result{P, {}, {}, {}, {}, {}};
+  A Gaps;
+  for (unsigned Side : {0u, 1u}) {
+    Expander E(object(obj(*Endpoints[Side]), "facts"));
+    for (const auto &Row : array(E.Facts, "mi")) {
+      const auto &MI = obj(Row);
+      E.Moved[E.Current] = E.Rows.size();
+      if (!hasPointerFlags(MI))
+        E.push(MI);
+      else if (!E.pointerAdd(MI)) {
+        Result.Unsupported = "unsupported G_PTR_ADD: " + E.Error;
+        return Result;
+      }
+      ++E.Current;
+    }
+    moveGaps(Analysis, E, Side, Gaps);
+    Result.Origin[Side] = E.Origin;
+    V &Endpoint = Side ? Result.Pairing.now : Result.Pairing.old;
+    (*Endpoint.getAsObject())["facts"] = E.finish();
+  }
+  Result.Analysis = O{{"context", A{}},
+                      {"joints", A{}},
+                      {"ports", A{}},
+                      {"regions", A{}},
+                      {"gaps", std::move(Gaps)}};
+  return Result;
+}
+
 std::optional<ExpandedPair> expandOperations(const Pair &P, const O &Analysis) {
   const V *Endpoints[] = {&P.old, &P.now};
   bool Any = false, NewUnordered = false, Straight = false;
@@ -1217,22 +1372,7 @@ std::optional<ExpandedPair> expandOperations(const Pair &P, const O &Analysis) {
                           {"instruction", O(MI)}};
       return Result;
     }
-    // A gap of the structural analysis stays, except for an instruction that
-    // is not there now.
-    for (const auto &Gap : array(Analysis, "gaps")) {
-      const auto *Item = Gap.getAsArray();
-      if (!Item || Item->size() != 3) {
-        if (!Side)
-          Gaps.push_back(Gap);
-        continue;
-      }
-      if ((*Item)[0] != (Side ? "new" : "old"))
-        continue;
-      unsigned I = integer((*Item)[1]), J = E.Moved.at(I);
-      if (field(obj(array(Facts, "mi")[I]), "mnemonic") ==
-          field(obj(E.Rows[J]), "mnemonic"))
-        Gaps.push_back(A{(*Item)[0], J, (*Item)[2]});
-    }
+    moveGaps(Analysis, E, Side, Gaps);
     Result.WideCopy |= E.WideCopy;
     Result.Origin[Side] = E.Origin;
     V &Endpoint = Side ? Result.Pairing.now : Result.Pairing.old;
