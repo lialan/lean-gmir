@@ -252,8 +252,18 @@ def library_store():
     # Another module below the library is another content, also if no module imports it.
     extra = Path("extra-modules").resolve()
     extra.mkdir()
-    (extra / "Unused.olean").write_bytes(b"")
-    assert check(*replay, "checked-first", real=1, env=dict(env, LEAN_PATH=str(extra))) is None
+    module = extra / "Unused.olean"
+    more = dict(env, LEAN_PATH=str(extra))
+    module.write_bytes(b"")
+    assert check(*replay, "checked-first", real=1, env=more) is None
+    # A short final read must include its last byte and ignore the rest of the buffer.
+    prefix = bytes(128 * 1024)
+    module.write_bytes(prefix + b"a")
+    assert check(*replay, "checked-first", real=1, env=more) is None
+    module.write_bytes(prefix + b"b")
+    assert check(*replay, "checked-first", real=1, env=more) is None
+    module.write_bytes(prefix + b"a")
+    assert check(*replay, "checked-first", real=0, env=more)
     # Another program is another content. A failure is not stored, and it uses no success of the first program.
     names = {path.name for path in store.iterdir()}
     failed = dict(env, PATH=toolchain("failed-checker", checker=f"{count}\nexit 1")["PATH"])

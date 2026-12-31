@@ -22,6 +22,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "LibraryStore.h"
+#include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/ScopeExit.h"
 #include "llvm/ADT/StringExtras.h"
@@ -50,7 +51,8 @@ constexpr StringLiteral ModuleFiles[] = {".olean", ".olean.server",
 constexpr std::chrono::seconds LockLimit(240);
 constexpr unsigned MaxEntries = 1000000;
 
-static std::string hashFile(const std::string &Path) {
+static std::string hashFile(const std::string &Path,
+                            MutableArrayRef<uint8_t> Buffer) {
   int File = ::open(Path.c_str(), O_RDONLY | O_NONBLOCK | O_CLOEXEC);
   if (File < 0)
     return {};
@@ -59,7 +61,6 @@ static std::string hashFile(const std::string &Path) {
   if (::fstat(File, &Info) || !S_ISREG(Info.st_mode))
     return {};
   BLAKE3 Hash;
-  std::vector<uint8_t> Buffer(1 << 20);
   while (true) {
     ssize_t Size = ::read(File, Buffer.data(), Buffer.size());
     if (Size < 0 && errno == EINTR)
@@ -80,17 +81,17 @@ struct HashQueue {
   std::atomic<size_t> Next{0};
   std::atomic<bool> Failed{false};
   void work() {
+    // Reuse one read buffer across all files assigned to this worker.
+    std::vector<uint8_t> Buffer(128 << 10);
     for (size_t I; !Failed && (I = Next++) < Files.size();) {
-      *Files[I].second = hashFile(*Files[I].first);
+      *Files[I].second = hashFile(*Files[I].first, Buffer);
       if (Files[I].second->empty())
         Failed = true;
     }
   }
   bool run() {
-    // More threads make the 3 GB of a usual library and toolchain only a little
-    // faster. LEAN_NUM_THREADS limits the memory of Lean, so it has no effect
-    // here.
-    unsigned Threads = std::min(4u, std::thread::hardware_concurrency());
+    // Bound the number of concurrent reads when several commands share a host.
+    unsigned Threads = std::min(8u, std::thread::hardware_concurrency());
     // A thread that does not start leaves its work to the others.
     std::vector<pthread_t> Helpers;
     for (unsigned I = 1; I < Threads; ++I) {
@@ -266,7 +267,9 @@ std::string LibraryStore::libraryKey() const {
       return {};
   }
   HashQueue Queue;
-  for (auto &Item : Entries)
+  // The large shared libraries usually come last in name order. Start
+  // reading them early without changing the order of the digest.
+  for (auto &Item : llvm::reverse(Entries))
     if (!Item.Path.empty())
       Queue.Files.push_back({&Item.Path, &Item.Digest});
   if (!Queue.run())
@@ -276,7 +279,8 @@ std::string LibraryStore::libraryKey() const {
 
 // The trust check reads the same library with the same `lean`.
 std::string LibraryStore::trustKey(StringRef Library) const {
-  auto File = hashFile((Opt.root / TrustFile.str()).string());
+  uint8_t Buffer[4096];
+  auto File = hashFile((Opt.root / TrustFile.str()).string(), Buffer);
   if (Library.empty() || File.empty())
     return {};
   return digest({{"library", "", Library.str()}, {"trust", "", File}});
