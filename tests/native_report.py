@@ -28,16 +28,28 @@ NOW_DECIDED = dict(
     remainder="PROVED")                 # The same G_FREM with the same operands after two G_FNEG.
 LISTED = json.loads((Path(__file__).resolve().parent / "native_gaps.json").read_text())
 # The text of the theorem of each verdict about a function. A proof is about each entry state, or about each one that the entry
-# contract permits. A counterexample is an entry state that the contract permits. A LICENSED claim has the statement of a proof.
+# contract permits. A counterexample is an entry state that the contract permits, and that can keep the facts of the results.
 # With --total a claim is about the entry states with a value in each input that the program needs.
-ON = r"(?: \(GMIR\.EntryContract\.Holds [^()]*\))"
+ON = r"(?: \((?:GMIR\.EntryContract\.Holds [^()]*|fun _ => True"\
+     r"|fun z => GMIR\.EntryContract\.Holds ⟨reads⟩ z ∧ beforeP\.Keeps resultFacts z)\))"
+# The entry condition of a generated rewrite.
+GUARD = r" rewrite\.guard\.Entry"
 TOTAL = r"beforeP\.Total afterP \(DefinedOn admissibleInputs\)"
+# A wave with one selected lane.
+WAVE = r"AMDGPU\.WaveRead\.Refines \d+ selector beforeP(\.machine(?:\.nondet)?) afterP{} Program\.init Program\.init ObsRefines"
+# A volatile read before the other instructions.
+READ = r"beforeRead\.RefinesWithOn afterRead \(GMIR\.EntryContract\.Holds entryContract\) \(beforeP\.RefinesOn afterP\)"
 # A function with operations that the claim keeps as names has the statement of GMIR.Opaque.
 OPAQUE = r"GMIR\.Opaque\.Refines \(GMIR\.Opaque\.code beforeCode beforeOps\) \(GMIR\.Opaque\.code afterCode afterOps\)"
-PROOF = rf"{TOTAL}|beforeP\.Refines(?: contract)? afterP|beforeP\.RefinesOn(?: contract)? afterP{ON}|{OPAQUE}"
-STATEMENTS = dict(PROVED=PROOF, LICENSED=PROOF,
-                  REFUTED=rf"¬{TOTAL}|¬beforeP\.Refines(?: contract)? afterP|¬beforeP\.RefinesOn(?: contract)? afterP{ON}"
-                          rf"|beforeP\.Refuted afterP|beforeP\.RefutedOn afterP{ON}")
+STATEMENTS = dict(
+    PROVED=rf"{TOTAL}|beforeP\.Refines(?: contract)? afterP|beforeP\.RefinesOn(?: contract)? afterP(?:{ON}|{GUARD})|{OPAQUE}"
+           rf"|{WAVE.format(chr(92) + '1')}|beforeRead\.Refines afterRead beforeP afterP"
+           r"|beforeRead\.RefinesWith afterRead \(beforeP\.RefinesOn afterP\)",
+    # The new program refines a program that the named flags make from the old one.
+    LICENSED=r"GMIR\.Permit\.(?:Licensed \[([.\w,]+)\] \(fun _ => True\)|FlowLicensed \[([.\w,]+)\] contract) beforeP afterP",
+    REFUTED=rf"¬{TOTAL}|¬beforeP\.Refines(?: contract)? afterP|¬beforeP\.RefinesOn(?: contract)? afterP(?:{ON}|{GUARD})"
+            rf"|beforeP\.Refuted afterP|beforeP\.RefutedOn afterP{ON}|beforeP\.RefutedIdleOn contract afterP{ON}"
+            rf"|¬{WAVE.format(chr(92) + '1')}|¬{READ}")
 # The driver counts the registers of the entry block from this number.
 ENTRY = 1 << 20
 
@@ -207,8 +219,12 @@ def verdict(out, row):
 
 
 def stated(function):
-    """The verdict about a function and its theorem agree: the theorem has the text of a proof or the text of a counterexample."""
-    return re.fullmatch(STATEMENTS[function["status"]], function["theorem"]) is not None
+    """The verdict about a function and its theorem agree: the theorem has the text of a proof or the text of a counterexample, and
+    the theorem of a LICENSED claim names the flags of the report."""
+    found = re.fullmatch(STATEMENTS[function["status"]], function["theorem"])
+    if found is None or function["status"] != "LICENSED":
+        return found is not None
+    return [x.lstrip(".") for x in (found[1] or found[2]).split(",")] == function["licence"]["flags"]
 
 
 def decided(out, row):
