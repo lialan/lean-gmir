@@ -1,6 +1,7 @@
 import GMIR.Separate.Path
 import GMIR.Quote
 import GMIR.Refute
+import GMIR.FPMemory
 
 /-!
 The queries of the generated refutations. Each one states the inequality of the
@@ -14,7 +15,7 @@ claim stays open.
 -/
 
 namespace GMIR.Separate
-open Lean Bit
+open Lean GMIR.Separate.Bit
 
 def missing {α : Type} (why := "no separating entry") : IO α := throw (IO.userError why)
 
@@ -198,13 +199,12 @@ def ordered (xs : List (Nat × Nat × Nat)) : List (Nat × Nat × Nat) :=
   (xs.eraseDups.toArray.qsort fun a b => a.1 < b.1 || a.1 == b.1 && a.2.1 < b.2.1).toList
 
 /-- With `normal`, the new side has no undefined behavior. -/
-def memory (old new : MemoryProgram) (entries : List Entry) (normal := false) (fuel := 1) :
+def memoryForms (old new : List Straight) (entries : List Entry) (normal := false) (fuel := 1) :
     IO MemoryAnswer :=
-  let form (p : MemoryProgram) := p.blocks.map fun b => ⟨b.insts.map memoryItem, b.term⟩
   answer do
     let i ← inputs entries false
-    let after ← walkPaths true (form new) i.file fuel
-    let before ← walkPaths false (form old) i.file fuel
+    let after ← walkPaths true new i.file fuel
+    let before ← walkPaths false old i.file fuel
     let mut goal ← separated before after
     if normal then
       for p in after do goal ← andL goal (← orL (-p.cond) (← p.trap.not.must))
@@ -220,8 +220,20 @@ def memory (old new : MemoryProgram) (entries : List Entry) (normal := false) (f
          if m.lit c.reads.v then some (c.store, place m c.addr, if m.lit c.writes.v then 2 else 1)
          else none)),
        ordered (cells.map fun c => (c.store, place m c.addr, m.word c.byte)),
-       coinsOf s fuel (longest (form new)) m,
+       coinsOf s fuel (longest new) m,
        (writes.toList.map fun (st, a) => (st, place m a)).eraseDups))
+
+def memory (old new : MemoryProgram) (entries : List Entry) (normal := false) (fuel := 1) : IO MemoryAnswer :=
+  let form (p : MemoryProgram) := p.blocks.map fun b => ⟨b.insts.map memoryItem, b.term⟩
+  memoryForms (form old) (form new) entries normal fuel
+
+def floatingMemoryItem : FPMemoryInst → Item
+  | .fp i => .site i
+  | .access e => .access e
+
+def floatingMemory (old new : FPMemoryProgram) (entries : List Entry) (normal := false) (fuel := 1) : IO MemoryAnswer :=
+  let form (p : FPMemoryProgram) := p.blocks.map fun b => ⟨b.insts.map floatingMemoryItem, b.term⟩
+  memoryForms (form old) (form new) entries normal fuel
 
 /-! ## Control flow -/
 

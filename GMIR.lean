@@ -188,6 +188,7 @@ import GMIR.Separate.Selected
 import GMIR.Opaque
 import GMIR.Licence
 import GMIR.Match
+import GMIR.MatchFlow
 import GMIR.Reassoc
 import GMIR.Separate.Licence
 import GMIR.Premises

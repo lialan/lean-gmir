@@ -4,7 +4,7 @@ import GMIR.Separate.Search
 /-! The query for a cell that separates two selected blocks with one addition. -/
 
 namespace GMIR.Separate
-open Machine.Selected Bit
+open Machine.Selected GMIR.Separate.Bit
 
 /-- The cell `(reg, lane)` after `Code.run`. `file` has the entry registers. -/
 def cell (p : Code) (file : Nat → Word) (active : Bit) (reg lane : Nat) : M Word := do

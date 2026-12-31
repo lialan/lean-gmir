@@ -230,13 +230,16 @@ structure Table where
   old : List (Nat × Nat)
   new : List FPInst
   root : List (Nat × Nat × Nat)
+  /-- Both lists start from one register file. -/
+  shared : Bool := true
 
-def Table.of (A B : List FPInst) : Table := ⟨A.map FPInst.def, B, roots B (List.range B.length) []⟩
+def Table.of (A B : List FPInst) : Table := { old := A.map FPInst.def, new := B, root := roots B (List.range B.length) [] }
 
-/-- A register without a definition has its entry value. -/
+/-- With one entry state, a register without a definition has its entry value on both sides. -/
 def Linked.related (S : Linked) (T : Table) (w a b : Nat) : Bool :=
   let b := rootOf T.root w b
-  S.pairs.contains (w, a, b) || (a == b && !T.old.contains (w, a) && !(T.new.map FPInst.def).contains (w, a))
+  S.pairs.contains (w, a, b) ||
+    (T.shared && (a == b && !T.old.contains (w, a) && !(T.new.map FPInst.def).contains (w, a)))
 
 /-- The new register that the link claims, and the value of the old one. -/
 def Link.claim (T : Table) (S : Linked) (i : FPInst) : Link → Option (Option Nat × Option Nat)
@@ -432,7 +435,7 @@ theorem folded_value {cs : List (Nat × Nat × Nat)} {i : FPInst} {k c : Nat} (h
 structure Linked.Holds (S : Linked) (T : Table) (z s t : Regs) : Prop where
   pairs : ∀ w a b, (w, a, b) ∈ S.pairs → Refines (s w a) (t w b)
   consts : ConstsAt S.consts s
-  entry : ∀ w a, (w, a) ∉ T.old → s w a = z w a
+  entry : T.shared = true → ∀ w a, (w, a) ∉ T.old → s w a = z w a
 
 theorem Linked.Holds.related {env : FPEnv} {S : Linked} {T : Table} {z s t : Regs} (h : S.Holds T z s t)
     (hr : Ran env T.new z t) (hroot : RootsAt T.root t) {w a b : Nat} (r : S.related T w a b = true) :
@@ -440,9 +443,9 @@ theorem Linked.Holds.related {env : FPEnv} {S : Linked} {T : Table} {z s t : Reg
   rw [← hroot.root w b]
   simp only [Linked.related, Bool.or_eq_true, List.contains_eq_mem, decide_eq_true_eq, Bool.and_eq_true, beq_iff_eq,
     Bool.not_eq_true', decide_eq_false_iff_not] at r
-  rcases r with m | ⟨⟨e, o⟩, n⟩
+  rcases r with m | ⟨one, ⟨e, o⟩, n⟩
   · exact h.pairs _ _ _ m
-  · rw [← e, h.entry _ _ o, hr.1 _ _ n]; exact .refl _
+  · rw [← e, h.entry one _ _ o, hr.1 _ _ n]; exact .refl _
 
 theorem rename_def (f : Nat → Nat) (i : FPInst) : (i.rename f).def = (i.def.1, f i.def.2) := by
   cases i with
@@ -572,7 +575,7 @@ theorem matchRun_sound {env : FPEnv} {T : Table} {z t : Regs} (hr : Ran env T.ne
             rw [ChoiceInst.run_outcome, v]; exact congrArg some (cast_set d x s)
           have next : (Linked.mk ((y.map fun y => (i.def.1, i.def.2, rootOf T.root i.def.1 y)).toList ++ S.pairs)
               ((c.map fun c => (i.def.1, i.def.2, c)).toList ++ S.consts)).Holds T z (s.set i.def.1 i.def.2 (d ▸ x)) t := by
-            refine ⟨fun w a b m => ?_, fun w a k m => ?_, fun w a m => ?_⟩
+            refine ⟨fun w a b m => ?_, fun w a k m => ?_, fun one w a m => ?_⟩
             · rcases List.mem_append.1 m with m | m
               · simp only [Option.mem_toList, Option.map_eq_some_iff] at m
                 obtain ⟨b, e', q⟩ := m
@@ -594,7 +597,7 @@ theorem matchRun_sound {env : FPEnv} {T : Table} {z t : Regs} (hr : Ran env T.ne
                 · exact h.consts _ _ _ m
                 · rintro ⟨rfl, rfl⟩; exact fresh.2 _ m rfl rfl
             · rw [Regs.set_other]
-              · exact h.entry _ _ m
+              · exact h.entry one _ _ m
               · rintro ⟨rfl, rfl⟩; exact m (mem i (.head _))
           rcases matchRun_sound hr hroot (fun j m => mem j (.tail _ m)) next e rest with u | ⟨s', run, done⟩
           · exact .inl (.cons step u)
@@ -613,7 +616,7 @@ theorem refines_of_match {tag : String} {obs : List (Nat × Nat)} {A B : List FP
     obtain ⟨t, et, hr⟩ := ran single (runs_fpRun.2 ⟨ns, rfl⟩ : Runs (compileAll env B) s (fpRun env B ns s))
     have hroot : RootsAt (Table.of A B).root t := roots_hold hr fun _ _ _ m => by cases m
     have start : Linked.Holds {} (Table.of A B) s s t :=
-      ⟨fun _ _ _ m => (by cases m), fun _ _ _ m => (by cases m), fun _ _ _ => rfl⟩
+      ⟨fun _ _ _ m => (by cases m), fun _ _ _ m => (by cases m), fun _ _ _ _ => rfl⟩
     rcases matchRun_sound (T := .of A B) hr hroot (fun i m => List.mem_map.2 ⟨i, m, rfl⟩) start run same with
       u | ⟨s', r, done⟩
     · obtain ⟨ms, e⟩ := runs_fpRun.1 u

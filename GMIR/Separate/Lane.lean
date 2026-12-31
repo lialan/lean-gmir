@@ -7,7 +7,7 @@ separate input and has a separate choice, so one lane is enough for a refutation
 -/
 
 namespace GMIR.Separate
-open Lean Bit
+open Lean GMIR.Separate.Bit
 
 /-- One lane of `FPSelect`. The coin is absent on the old side. -/
 def laneValue (op : FPSelect.Lane) (x : Word) (coin : Option (Nat → S Bit)) : S (Word × Lit) := do

@@ -230,6 +230,10 @@ def step (new : Bool) (index : Spot) (item : Item) (p : Path) : S (Array Path) :
   match item with
   | .access e => return #[← access new e p]
   | .choice i => one i
+  | .site (.base (.pick 1 d)) =>
+    if new then one (.pick 1 d)
+    -- The kernel test looks at the two values of one bit in turn. Each of them must clash.
+    else return #[0, 1].map fun b => { p with regs := p.regs.insert (1, d) (.defined (bits 1 b)) }
   | .site (.base (.det i)) =>
     let constants ← constantReads p.regs i.e
     let rule ← orL constants (← followed p.regs i.e)
