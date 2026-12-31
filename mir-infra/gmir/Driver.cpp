@@ -630,6 +630,10 @@ struct Session {
     return Local && Binding.get("region");
   }
   std::string openReason(const O &Binding, bool Reverse, bool Local) const {
+    if (!Facts.Machine.empty())
+      return "no proof and no counterexample, because the two sides do not "
+             "have the same machine: " +
+             llvm::join(Facts.Machine, ", ");
     if (isRegion(Binding, Local))
       return undischarged(Binding);
     if (auto Gap = Facts.proofGap(Reverse); !Gap.empty())
@@ -744,6 +748,9 @@ struct Session {
       if (Assumed && TimedOut)
         break;
       bool Negative = Attempt != 0 && !Assumed;
+      // A proof or a counterexample is about one machine.
+      if (!Facts.Machine.empty())
+        break;
       // Each refutation of a function passes this line.
       if (!isRegion(binding, local) &&
           !(Negative ? Facts.refutationGap() : Facts.proofGap(reverse)).empty())
@@ -2727,7 +2734,8 @@ struct Session {
       }
       auto &analysis = object(obj(pairs[i]), "analysis");
       Function = fn;
-      Facts = readIRFacts(p, !InterfaceSpec.empty(), Modules);
+      Facts = readIRFacts(p, !InterfaceSpec.empty(), Modules,
+                          o.Offline.Commands);
       O Location;
       auto Profile = obj(req).getString("semanticProfile").value_or("auto");
       bool Failed = FailedISel.count(str(p.identity, "fn"));
@@ -2792,6 +2800,8 @@ struct Session {
       if (Facts.any())
         row["irFacts"] =
             O{{"old", A(Facts.Open[0])}, {"new", A(Facts.Open[1])}};
+      if (!Facts.Machine.empty())
+        row["machineFacts"] = A(Facts.Machine);
       if (const auto *Fields = InterfaceSpec.getArray("facts"))
         row["interface"] = O{{"inputs", field(InterfaceSpec, "inputs")},
                              {"facts", A(*Fields)},

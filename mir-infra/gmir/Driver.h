@@ -12,6 +12,8 @@ struct OfflineInput {
   std::string Build, Hashes[2], LogHash, Log, Pass;
   unsigned Occurrence = 0;
   bool NewPM = false;
+  // The recorded compiler commands.
+  std::vector<Strings> Commands;
 };
 std::vector<OfflineInput> offlineInputs(StringRef Manifest,
                                         const fs::path &Dir);

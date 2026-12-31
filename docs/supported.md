@@ -523,6 +523,28 @@ These facts are harmless, so a function with them can be `REFUTED`:
 A kernel or a shader with a store to private memory (address space 5) also has
 an open fact, because its private memory ends with it.
 
+A **module flag**, and an option in the recorded compiler commands of
+`gmir offline`, can also change the machine:
+
+| Fact | What the tool does |
+| --- | --- |
+| `amdgpu.xnack`, `amdgpu.sramecc`, `amdhsa_code_object_version`, `target-abi`, `float-abi`, `Code Model` and the limits for small and large data | They select the machine or its ABI. If the two sides have different values, or only one side has the flag, the two sides have different machines and each verdict is `UNKNOWN`. If the values are equal, the flag has no effect, because no generic opcode of the model depends on it. |
+| Flags about debug data, linking, profiles, hardening of the return or the types of the source language, for example `wchar_size` and `PIC Level` | They have no effect. |
+| Each other module flag | It is open. If the two sides have different values, each verdict is `UNKNOWN`. |
+| The options `-amdgpu-xnack` and `-amdgpu-sramecc` | They have no effect if each recorded command has the same option, because one command makes both snapshots, so both sides have the same machine. Else each verdict is `UNKNOWN`. |
+| Options that select or print the passes, and `-mcpu`, `-mattr` and `-mtriple` if the captured module has their value | They have no effect. |
+| Each other recorded option, for example `-fp-contract=fast` | It is open. If only some of the commands have it, each verdict is `UNKNOWN`. |
+
+No opcode of the model depends on the two target options:
+
+- XNACK changes the reserved registers, the memory clauses and the hazards of
+  selected code. The model has none of these.
+- SRAMECC changes the unused half of the register of a D16 load. The model has
+  no D16 load.
+
+The field `machineFacts` of the function in the report lists the differences
+between the two machines.
+
 ## Opcodes
 
 The [opcode matrix](opcode-matrix.md) lists each generic opcode and the support

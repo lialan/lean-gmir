@@ -411,11 +411,23 @@ std::vector<OfflineInput> offlineInputs(StringRef Manifest,
   require(!Pairing.get("logFiles") || Logs, "invalid offline log list");
   const auto &Snapshots = object(M, "snapshots");
   require(Snapshots.size() == 4, "invalid offline snapshot list");
+  std::vector<Strings> Commands;
+  if (const auto *Recorded = M.get("argv"); Recorded && *Recorded != nullptr)
+    for (const auto &Command : arr(*Recorded)) {
+      Strings Words;
+      for (const auto &Word : arr(Command)) {
+        auto Text = Word.getAsString();
+        require(Text.has_value(), "invalid recorded compiler command");
+        Words.push_back(Text->str());
+      }
+      Commands.push_back(std::move(Words));
+    }
   std::vector<OfflineInput> Inputs;
   unsigned LogCount = 0;
   for (std::string Build : {"base", "patched"}) {
     OfflineInput Input;
     Input.Build = Build;
+    Input.Commands = Commands;
     unsigned Present = 0;
     for (unsigned I = 0; I < 2; ++I) {
       auto Name = Build + (I ? ".after" : ".before");

@@ -2,6 +2,7 @@
 
 A counterexample can be wrong if the tool ignores a premise or a permission of the IR part. So each fact that the tool does not use and
 that is not harmless prevents a refutation, and the reason names it. A proof stays valid, because its statement uses no such fact."""
+import hashlib
 import json
 from pathlib import Path
 import subprocess
@@ -112,6 +113,54 @@ CASES = {
 }
 
 
+XNACK = "amdgpu.xnack"
+OPTION = "no counterexample because the tool does not use a fact of the LLVM IR: recorded option -fp-contract=fast"
+# The module flags of the two sides or the recorded commands, the status of the equal pair, the status of the wrong pair, the fact.
+MACHINES = {
+    "xnack-differs": (((XNACK, 0), (XNACK, 1)), N, N, "module flag amdgpu.xnack (0 and 1)"),
+    "xnack-absent": (((XNACK, 1), None), N, N, "module flag amdgpu.xnack (1 and absent)"),
+    "xnack-equal": (((XNACK, 1), (XNACK, 1)), P, R, None),
+    "unknown-flag": ((("new-flag", 1), ("new-flag", 1)), P, N, "module flag new-flag"),
+    "xnack-option": ([["llc", "-mcpu=gfx1100", "-amdgpu-xnack=0", "in.ll"]], P, R, None),
+    "unknown-option": ([["llc", "-fp-contract=fast", "in.ll"]], P, N, OPTION),
+    "two-commands": ([["llc", "-amdgpu-xnack=0", "in.ll"], ["llc", "in.ll"]], N, N, "option -amdgpu-xnack=0 of only some"),
+}
+
+
+def machine(name):
+    """Write one pair, or one offline capture with the recorded commands. Return the arguments of the command."""
+    facts = MACHINES[name][0]
+    root = Path("ir-machine-" + name)
+    root.mkdir()
+    texts = []
+    for side in (0, 1):
+        head = "".join(f"  define i32 @{x}(i32 %x) #0 {{ unreachable }}\n" for x in ("equal", "wrong")) + f"  attributes #0 = {{ {GPU} }}\n"
+        if isinstance(facts, tuple) and facts[side]:
+            head += '  !llvm.module.flags = !{!0}\n  !0 = !{i32 1, !"%s", i32 %d}\n' % facts[side]
+        bodies = "".join(f"---\nname: {x}\ntracksRegLiveness: true\nbody: |\n  bb.0:\n" + "".join(f"    {y}\n" for y in code[side]) + "...\n"
+                         for x, code in (("equal", EQUAL), ("wrong", WRONG)))
+        texts.append('--- |\n  target triple = "amdgcn-amd-amdhsa"\n' + head + "...\n" + bodies)
+    paths = [root / f"base.{x}.mir" for x in ("before", "after")]
+    for path, text in zip(paths, texts):
+        path.write_text(text)
+    if isinstance(facts, tuple):
+        return ["diff", *paths, "--forward"]
+    snapshots = {p.stem: dict(file=p.name, sha256=hashlib.sha256(p.read_bytes()).hexdigest()) for p in paths}
+    snapshots |= {f"patched.{x}": dict(missing="not captured") for x in ("before", "after")}
+    (root / "capture.json").write_text(json.dumps(dict(
+        schema="Capture/v1", revision=1, modelPin="37a1706d0eac1774701a0a44d9fb4fa542f56fde", pairing=dict(logFiles={}), argv=facts,
+        snapshots=snapshots, trust=dict(capture="local-files"))))
+    return ["offline", root]
+
+
+def check_machine(name, report):
+    _, equal, wrong, fact = MACHINES[name]
+    rows = report["runs"][0]["functions"]
+    assert {x: rows[x]["status"] for x in rows} == dict(equal=equal, wrong=wrong), (name, rows)
+    for row in rows.values():
+        assert row["status"] != N or fact in row["reason"], (name, row)
+
+
 def write():
     paths = Path("ir-facts-old.mir"), Path("ir-facts-new.mir")
     for side, path in enumerate(paths):
@@ -145,7 +194,15 @@ if __name__ == "__main__":
         result = subprocess.run([gm, "diff", *write(), "--forward", "--strict-ci", "--output", "ir-facts"], stdout=subprocess.PIPE)
         assert result.returncode == 4, result.stdout
         check(json.loads(result.stdout))
+        for name, (_, _, wrong, _) in MACHINES.items():
+            result = subprocess.run([gm, *machine(name), "--output", "ir-out-" + name], stdout=subprocess.PIPE)
+            assert result.returncode == (4 if wrong == R else 0), (name, result.stdout)
+            check_machine(name, json.loads(result.stdout))
     else:
         result = json.loads(subprocess.check_output([gm, "replay", "--strict", "--evidence", "ir-facts"]))
         assert result["status"] == "ACCEPTED", result
         check(json.loads(Path("ir-facts", "report.json").read_bytes()))
+        for name in MACHINES:
+            result = json.loads(subprocess.check_output([gm, "replay", "--strict", "--evidence", "ir-out-" + name]))
+            assert result["status"] == "ACCEPTED", result
+            check_machine(name, json.loads(Path("ir-out-" + name, "report.json").read_bytes()))

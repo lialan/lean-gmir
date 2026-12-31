@@ -12,11 +12,13 @@
 //===----------------------------------------------------------------------===//
 
 #include "IRFacts.h"
+#include "llvm/ADT/APInt.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/ADT/StringSet.h"
 #include "llvm/AsmParser/Parser.h"
 #include "llvm/CodeGen/MachineMemOperand.h"
+#include "llvm/IR/Constants.h"
 #include "llvm/IR/Function.h"
 #include "llvm/IR/LLVMContext.h"
 #include "llvm/IR/Module.h"
@@ -301,6 +303,193 @@ struct Reader {
     }
   }
 };
+
+// The driver knows these flags. They select the machine or its ABI, but no
+// generic opcode of the model has another meaning for another value. So the
+// flag is harmless if the two sides have the same value.
+bool selectsMachine(StringRef Name) {
+  static const StringSet<> Names{
+      "amdgpu.xnack",   "amdgpu.sramecc",      "amdhsa_code_object_version",
+      "target-abi",     "float-abi",           "Code Model",
+      "SmallDataLimit", "Large Data Threshold"};
+  return Names.contains(Name);
+}
+
+// These are about debug data, linking, profiles, hardening of the return or the
+// types of the source language. No generic opcode depends on them.
+bool harmlessFlag(StringRef Name) {
+  static const StringSet<> Names{"Debug Info Version",
+                                 "Dwarf Version",
+                                 "DWARF64",
+                                 "CodeView",
+                                 "CodeViewGHash",
+                                 "debugger-tuning",
+                                 "wchar_size",
+                                 "min_enum_size",
+                                 "PIC Level",
+                                 "PIE Level",
+                                 "uwtable",
+                                 "frame-pointer",
+                                 "ProfileSummary",
+                                 "CSProfileSummary",
+                                 "openmp",
+                                 "openmp-device",
+                                 "ThinLTO",
+                                 "EnableSplitLTOUnit",
+                                 "riscv-isa",
+                                 "RtLibUseGOT",
+                                 "SemanticInterposition",
+                                 "direct-access-external-data",
+                                 "amdgpu_printf_kind",
+                                 "cf-protection-branch",
+                                 "cf-protection-return",
+                                 "branch-target-enforcement",
+                                 "guarded-control-stack",
+                                 "sign-return-address",
+                                 "sign-return-address-all",
+                                 "sign-return-address-with-bkey"};
+  return Names.contains(Name);
+}
+
+// The flags that are not harmless, with the text of each value.
+std::map<std::string, std::string> moduleFlags(const Module &M) {
+  std::map<std::string, std::string> Result;
+  SmallVector<Module::ModuleFlagEntry> Flags;
+  M.getModuleFlagsMetadata(Flags);
+  for (const auto &Flag : Flags) {
+    auto Name = Flag.Key->getString();
+    if (harmlessFlag(Name))
+      continue;
+    std::string Text;
+    if (const auto *Number = mdconst::dyn_extract<ConstantInt>(Flag.Val))
+      Text = llvm::toString(Number->getValue(), 10, true);
+    else if (const auto *String = dyn_cast<MDString>(Flag.Val))
+      Text = String->getString().str();
+    Result[Name.str()] = std::move(Text);
+  }
+  return Result;
+}
+
+// The options of a recorded command. An empty value has no "=".
+std::set<std::string> commandOptions(const Strings &Command) {
+  std::set<std::string> Result;
+  for (StringRef Word : ArrayRef(Command).drop_front(!Command.empty())) {
+    if (Word.starts_with("@"))
+      Result.insert(Word.str());
+    else if (Word.size() > 1 && Word.consume_front("-")) {
+      Word.consume_front("-");
+      Result.insert(Word.str());
+    }
+  }
+  return Result;
+}
+
+// The options that select or print the passes, and the options that the
+// compiler writes into the captured module.
+bool harmlessOption(StringRef Option, const Function *F) {
+  static const StringSet<> Names{"run-pass",
+                                 "passes",
+                                 "stop-before",
+                                 "stop-after",
+                                 "start-before",
+                                 "start-after",
+                                 "print-before",
+                                 "print-after",
+                                 "print-before-all",
+                                 "print-after-all",
+                                 "print-changed",
+                                 "print-module-scope",
+                                 "print-regmask-num-regs",
+                                 "filter-print-funcs",
+                                 "filter-passes",
+                                 "debug-pass",
+                                 "debug-pass-manager",
+                                 "verify-each",
+                                 "verify-machineinstrs",
+                                 "simplify-mir",
+                                 "global-isel",
+                                 "global-isel-abort",
+                                 "enable-new-pm",
+                                 "filetype",
+                                 "frame-pointer",
+                                 "asm-verbose",
+                                 "show-mc-encoding",
+                                 "stats",
+                                 "time-passes",
+                                 "o",
+                                 "x",
+                                 "O",
+                                 "O0",
+                                 "O1",
+                                 "O2",
+                                 "O3"};
+  auto Name = Option.split('=').first;
+  // llc gives the function these attributes, and the driver reads them.
+  if (Name == "mcpu")
+    return F && F->hasFnAttribute("target-cpu");
+  if (Name == "mattr")
+    return F && F->hasFnAttribute("target-features");
+  if (Name == "mtriple" || Name == "march")
+    return F && !F->getParent()->getTargetTriple().empty();
+  return Names.contains(Name);
+}
+
+// These options replace the module flag with the same meaning.
+bool selectsMachineOption(StringRef Option) {
+  auto Name = Option.split('=').first;
+  return Name == "amdgpu-xnack" || Name == "amdgpu-sramecc";
+}
+
+void readMachine(IRFacts &Facts, const Module *Old, const Module *New,
+                 std::set<std::string> (&Open)[2]) {
+  if (!Old || !New)
+    return;
+  auto Left = moduleFlags(*Old), Right = moduleFlags(*New);
+  std::set<std::string> Names;
+  for (const auto *Flags : {&Left, &Right})
+    for (const auto &Flag : *Flags)
+      Names.insert(Flag.first);
+  for (const auto &Name : Names) {
+    auto L = Left.find(Name), R = Right.find(Name);
+    // The text of a list is empty, so two modules never have the same list.
+    bool Same = Old == New || (L != Left.end() && R != Right.end() &&
+                               L->second == R->second && !L->second.empty());
+    if (!Same) {
+      auto Show = [](auto Flag, const auto &Flags) {
+        return Flag == Flags.end()    ? std::string("absent")
+               : Flag->second.empty() ? std::string("a list")
+                                      : Flag->second;
+      };
+      Facts.Machine.push_back("module flag " + Name + " (" + Show(L, Left) +
+                              " and " + Show(R, Right) + ")");
+    } else if (!selectsMachine(Name)) {
+      for (auto &Side : Open)
+        Side.insert("module flag " + Name);
+    }
+  }
+}
+
+void readCommands(IRFacts &Facts, ArrayRef<Strings> Commands,
+                  const Function *(&Functions)[2],
+                  std::set<std::string> (&Open)[2]) {
+  std::map<std::string, unsigned> Count;
+  for (const auto &Command : Commands)
+    for (const auto &Option : commandOptions(Command))
+      ++Count[Option];
+  for (const auto &Entry : Count) {
+    const auto &Option = Entry.first;
+    if (harmlessOption(Option, Functions[0]) &&
+        harmlessOption(Option, Functions[1]))
+      continue;
+    // The record does not say which side has which command.
+    if (Entry.second != Commands.size())
+      Facts.Machine.push_back("option -" + Option +
+                              " of only some of the recorded commands");
+    else if (!selectsMachineOption(Option))
+      for (auto &Side : Open)
+        Side.insert("recorded option -" + Option);
+  }
+}
 } // namespace
 
 struct ModuleCache::Entry {
@@ -328,7 +517,8 @@ const Module *ModuleCache::parse(const std::string &Text) {
   return Slot->M.get();
 }
 
-IRFacts readIRFacts(const Pair &P, bool Interface, ModuleCache &Modules) {
+IRFacts readIRFacts(const Pair &P, bool Interface, ModuleCache &Modules,
+                    ArrayRef<Strings> Commands) {
   IRFacts Result;
   const O *Sides[] = {&obj(P.old), &obj(P.now)};
   BodyUse Use;
@@ -339,10 +529,18 @@ IRFacts readIRFacts(const Pair &P, bool Interface, ModuleCache &Modules) {
   Regex Metadata("!(range|tbaa(\\.struct)?|alias\\.scope|noalias(\\.addrspace)?"
                  ") ![0-9]+");
   auto Name = str(P.identity, "fn");
+  std::set<std::string> Shared[2];
+  const Module *Parsed[2];
+  const Function *Functions[2];
+  for (unsigned I : {0u, 1u}) {
+    Parsed[I] = Modules.parse(str(*Sides[I], "module"));
+    Functions[I] = Parsed[I] ? Parsed[I]->getFunction(Name) : nullptr;
+  }
+  readMachine(Result, Parsed[0], Parsed[1], Shared);
+  readCommands(Result, Commands, Functions, Shared);
   for (unsigned I : {0u, 1u}) {
     std::set<std::string> Open;
-    const auto *M = Modules.parse(str(*Sides[I], "module"));
-    const Function *F = M ? M->getFunction(Name) : nullptr;
+    const Function *F = Functions[I];
     // An unnamed function has only its number in the machine code.
     if (!F) {
       Open.insert("no IR function with the name of the machine function");
@@ -382,6 +580,7 @@ IRFacts readIRFacts(const Pair &P, bool Interface, ModuleCache &Modules) {
         Access = StringRef(Match[0].end(), Access.end() - Match[0].end());
       }
     }
+    Open.insert(Shared[I].begin(), Shared[I].end());
     Result.Open[I].assign(Open.begin(), Open.end());
   }
   return Result;
