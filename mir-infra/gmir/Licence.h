@@ -20,6 +20,12 @@ std::string licenceList(unsigned Flags);
 unsigned licensedRow(const O &Binding);
 bool emitLicensed(raw_ostream &OS, const O &Binding, bool Negative,
                   const A *Inputs, const A *Choices);
+// The registers of the instructions that a rewrite adds to a program. The
+// original function does not have them.
+constexpr unsigned FirstAdded = 1u << 15, EndAdded = 1u << 18;
+inline bool isAdded(unsigned Reg) {
+  return Reg >= FirstAdded && Reg < EndAdded;
+}
 // Canonicalize.cpp. With `Single` each register has one definition.
 A expandSites(const O &P, const O *Env, bool Single = false);
 std::map<unsigned, unsigned> emitBlock(raw_ostream &OS, StringRef Name,

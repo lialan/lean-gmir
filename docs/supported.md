@@ -746,9 +746,18 @@ This change is `LICENSED` with `"licence": {"flags": ["reassoc"]}`:
   If the tool cannot show this, the verdict is `UNKNOWN`, and the reason names the instruction and
   its flags. If the values of the two sides are different, the verdict can be `REFUTED`. A pass can
   remove one of these flags, but not `afn` on an operation with an unknown value.
+- **Lean checks each rewrite that a `LICENSED` answer uses.** The statement is about the two functions of the
+  input and the list of flags. The proof adds the second expression of each rewrite to the old function. Lean reads the two
+  expressions from the instructions and checks the operations, the operands, the format, the denormal modes, and the
+  flags of each instruction. It also checks that the function without the added instructions is the old function, and
+  that the list has each flag that a rewrite needs and no other flag. A rewrite that is wrong, or that is not
+  in the checked list, gives no answer. The definition is `Licensed` in `GMIR/Permit.lean`.
 - **`REFUTED` means that no permitted form of the old side gives the result.** Lean checks the
-  witness against each form that the model has. The C++ driver decides if the model has all permitted forms.
-  Lean does not check this decision.
+  witness against each form that the model has. If the new side also has a rewrite, Lean checks that its flags permit it.
+- **The C++ driver makes these decisions, and Lean does not check them:**
+  - the instructions and the flags of the two functions in Lean are the ones of the MIR input. This is the same for each verdict.
+  - for `REFUTED`: the model has all permitted forms of the old side.
+  - for a new side that keeps a flag: the model has the forms that a later pass can make with this flag.
 - **`reassoc` has a certificate and no counterexample.** The driver looks for the grouping of the new side. Lean
   checks that the two groupings have the same operands with the same signs, so that a sequence of associative and commutative
   steps goes from one to the other. If two or more constants of the chain are one constant on the new side, it must be their

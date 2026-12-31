@@ -190,6 +190,7 @@ import GMIR.Licence
 import GMIR.Match
 import GMIR.MatchFlow
 import GMIR.Reassoc
+import GMIR.Permit
 import GMIR.Separate.Licence
 import GMIR.Premises
 import GMIR.Separate.Premises

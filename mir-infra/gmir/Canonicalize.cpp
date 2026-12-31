@@ -437,9 +437,12 @@ static std::string unaryOperation(const O &Env, const A &MI) {
 A expandSites(const O &P, const O *Env, bool Single) {
   A Code;
   // Temporaries are above the 128 program slots and below the entry registers.
-  unsigned Next = 128;
+  // An added instruction has other ones, so that the numbers of the original
+  // instructions do not depend on it.
+  unsigned Original = 128, Added = FirstAdded;
   for (const auto &Step : array(P, "insts")) {
     const auto &MI = arr(Step);
+    unsigned &Next = isAdded(integer(MI[2])) ? Added : Original;
     auto [Op, Flags] = MI[3].getAsString()->split('!');
     bool Flip = Flags.consume_back("nsz");
     // The register of the result before the tests.

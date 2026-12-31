@@ -14,10 +14,9 @@
 // GMIR/Licence.lean has the theorem for the set of results, and GMIR/Match.lean
 // checks the selection and the links that this file proposes. A wrong proposal
 // can lose a proof but cannot make one.
-// For reassoc, GMIR/Reassoc.lean also checks that the second expression is a
-// grouping of the same operands.
-// A counterexample needs more: this file must know each permitted form of the
-// old side. findOpen makes this decision, and Lean does not check it.
+// GMIR/Permit.lean checks that a flag permits each second expression of a
+// proof. A counterexample needs more: this file must know each permitted form
+// of the old side. findOpen makes this decision, and Lean does not check it.
 namespace mir {
 static constexpr unsigned Contract = MachineInstr::FmContract;
 static constexpr unsigned Arcp = MachineInstr::FmArcp;
@@ -27,6 +26,8 @@ static constexpr unsigned Afn = MachineInstr::FmAfn;
 static constexpr unsigned FirstTemp = 8192, FirstEntry = 1u << 20;
 // The operations of a second grouping are instructions of the program.
 static constexpr unsigned FirstGrouped = 1u << 16;
+// The other added registers. expandSites uses the ones from FirstAdded.
+static constexpr unsigned FirstSecond = 1u << 17;
 // A register that the function returns gets its own name. So its entry value
 // stays readable.
 static constexpr unsigned OutputShift = 1u << 21;
@@ -97,9 +98,11 @@ std::string withFlags(StringRef Op, bool NNaN, bool NInf, bool NSZ) {
 struct Choice {
   // The register of the choice, the flag that permits the rewrite, and the
   // register of the select.
-  unsigned Reg, Flag, Result, Width;
-  bool Sum;
+  unsigned Reg, Flag, Result;
+  // The instruction, and the number of its rewrite.
+  std::pair<unsigned, unsigned> Key;
 };
+using ChoiceKeys = std::set<std::pair<unsigned, unsigned>>;
 
 struct Side {
   // Each side has its outputs, its choices and the instructions to print.
@@ -172,7 +175,9 @@ class Expander {
   std::map<unsigned, std::string> Names;
   // The register of the second grouping of an instruction.
   std::map<unsigned, unsigned> Grouped;
-  unsigned Next = FirstTemp;
+  unsigned Next = FirstTemp, NextAdded = FirstSecond;
+  // Without a value, the program gets each rewrite.
+  const ChoiceKeys *Only = nullptr;
   A Out;
 
   std::optional<unsigned> definition(const V &Arg, unsigned Use) const {
@@ -197,23 +202,25 @@ class Expander {
   }
 
   V emit(const A &Like, const Twine &Op, A Args) {
-    A MI{Like[0], Like[1], Next, Op.str(), std::move(Args)};
+    A MI{Like[0], Like[1], NextAdded, Op.str(), std::move(Args)};
     if (Like.size() > 5)
       MI.push_back(Like[5]);
     Out.push_back(std::move(MI));
-    return A{"read", Like[1], Next++};
+    return A{"read", Like[1], NextAdded++};
   }
-  V mark(const A &Like, V Value, StringRef Name, unsigned Licence) {
+  V mark(const A &Like, V Value, StringRef Name, unsigned Licence,
+         bool Added = true) {
     if (!Licence)
       return Value;
-    Out.push_back(A{Like[0], Like[1], Next, "mark", A{std::move(Value)},
+    unsigned Reg = Added ? NextAdded++ : Next++;
+    Out.push_back(A{Like[0], Like[1], Reg, "mark", A{std::move(Value)},
                     Like.size() > 5 ? Like[5] : V(""), Name.str(), Licence});
-    return A{"read", Like[1], Next++};
+    return A{"read", Like[1], Reg};
   }
 
   struct Rewrite {
     V Value;
-    unsigned Flag;
+    unsigned Flag, Number;
   };
   std::vector<Rewrite> rewrites(unsigned I) {
     std::vector<Rewrite> Result;
@@ -221,6 +228,11 @@ class Expander {
     const auto &Args = arr(MI[4]);
     Operation Op(MI);
     bool Sub = Op.Base == "G_FSUB";
+    unsigned Number = 0;
+    auto Skip = [&] { return Only && !Only->count({I, Number++}); };
+    auto Add = [&](V Value, unsigned Flag) {
+      Result.push_back({std::move(Value), Flag, Only ? Number - 1 : Number++});
+    };
     if ((Op.Base == "G_FADD" || Sub) && (flags(I) & Contract))
       for (unsigned Slot : {0u, 1u}) {
         auto J = definition(Args[Slot], I);
@@ -228,7 +240,7 @@ class Expander {
           continue;
         const auto &Mul = arr(Insts[*J]);
         Operation Product(Mul);
-        if (Product.Base != "G_FMUL")
+        if (Product.Base != "G_FMUL" || Skip())
           continue;
         V X = arr(Mul[4])[0], Y = arr(Mul[4])[1], Z = Args[1 - Slot];
         if (Sub)
@@ -239,10 +251,9 @@ class Expander {
                           withFlags("G_FMA", Op.NNaN && Product.NNaN, false,
                                     Op.NSZ && Product.NSZ),
                           A{X, Y, Z});
-        Result.push_back(
-            {mark(MI, Value, "G_FMA", flags(I) & flags(*J)), Contract});
+        Add(mark(MI, Value, "G_FMA", flags(I) & flags(*J)), Contract);
       }
-    if (Op.Base == "G_FDIV" && (flags(I) & Arcp) && !isInverse(I)) {
+    if (Op.Base == "G_FDIV" && (flags(I) & Arcp) && !isInverse(I) && !Skip()) {
       unsigned Width = integer(MI[1]);
       APFloat One(semantics(MI, Width), 1), Inverse = One;
       SmallString<32> Bits;
@@ -266,7 +277,7 @@ class Expander {
                         withFlags("G_FMUL", Normal && Op.NNaN, Small && Op.NInf,
                                   Normal && Op.NSZ),
                         A{Args[0], R});
-      Result.push_back({mark(MI, Value, "G_FMUL", flags(I)), Arcp});
+      Add(mark(MI, Value, "G_FMUL", flags(I)), Arcp);
     }
     if (Op.Base == "G_FMUL" && (flags(I) & Arcp))
       for (unsigned Slot : {1u, 0u}) {
@@ -275,17 +286,16 @@ class Expander {
           continue;
         const auto &Div = arr(Insts[*J]);
         Operation Inverse(Div);
-        if (Inverse.Base != "G_FDIV" || !isInverse(*J))
+        if (Inverse.Base != "G_FDIV" || !isInverse(*J) || Skip())
           continue;
         auto Value = emit(MI,
                           withFlags("G_FDIV", Op.NNaN && Inverse.NNaN, false,
                                     Op.NSZ && Inverse.NSZ),
                           A{Args[1 - Slot], arr(Div[4])[1]});
-        Result.push_back(
-            {mark(MI, Value, "G_FDIV", flags(I) & flags(*J)), Arcp});
+        Add(mark(MI, Value, "G_FDIV", flags(I) & flags(*J)), Arcp);
       }
-    if (auto It = Grouped.find(I); It != Grouped.end())
-      Result.push_back({A{"read", MI[1], It->second}, Reassoc});
+    if (auto It = Grouped.find(I); It != Grouped.end() && !Skip())
+      Add(A{"read", MI[1], It->second}, Reassoc);
     return Result;
   }
 
@@ -427,9 +437,10 @@ public:
         S.Unsupported = "a register with two definitions";
   }
 
-  // With `Expand` the program has the marks and the rewrites. Without it the
-  // rewrite flags have no effect.
-  void run(const O *Env, bool Expand) {
+  // With `Expand` the program has the marks and the rewrites, or only the
+  // rewrites `Keys`. Without it the rewrite flags have no effect.
+  void run(const O *Env, bool Expand, const ChoiceKeys *Keys = nullptr) {
+    Only = Keys;
     std::map<unsigned, unsigned> Moved;
     if (S.Program.get("undefPC") || S.Program.get("loads") ||
         S.Program.get("accesses"))
@@ -454,23 +465,23 @@ public:
         continue;
       }
       auto Mnemonic = Operation(arr(Insts[I])).Base.str();
-      MI[2] = Next;
-      V Value = A{"read", Width, Next++};
+      bool Added = isAdded(Dst);
+      unsigned Raw = Added ? NextAdded++ : Next++;
+      MI[2] = Raw;
+      V Value = A{"read", Width, Raw};
       A Like = MI;
       // The type of the registers selects the format of a sign operation.
       Out.push_back(std::move(MI));
+      Value = mark(Like, std::move(Value), Mnemonic, Licence, Added);
       auto Others = rewrites(I);
-      if (Others.empty()) {
-        Out.push_back(A{Like[0], Width, Dst, "mark", A{std::move(Value)},
-                        Like.size() > 5 ? Like[5] : V(""), Mnemonic, Licence});
-        continue;
-      }
-      Value = mark(Like, std::move(Value), Mnemonic, Licence);
+      // The site of a rewrite is in the position of this copy.
+      if (Others.empty())
+        Out.push_back(A{Like[0], Width, Dst, "COPY", A{V(std::move(Value))}});
       for (auto [K, Other] : llvm::enumerate(Others)) {
-        unsigned Pick = Next++;
+        unsigned Pick = NextAdded++;
         Out.push_back(A{Like[0], 1, Pick, "pick", A{}});
-        unsigned To = K + 1 == Others.size() ? Dst : Next++;
-        S.Choices.push_back({Pick, Other.Flag, To, Width, isSum(Mnemonic)});
+        unsigned To = K + 1 == Others.size() ? Dst : NextAdded++;
+        S.Choices.push_back({Pick, Other.Flag, To, {I, Other.Number}});
         Out.push_back(A{Like[0], Width, To, "G_SELECT",
                         A{A{"read", 1, Pick}, Other.Value, Value}});
         Value = A{"read", Width, To};
@@ -801,6 +812,10 @@ struct LicencePlan {
   bool Equal = false;
   // The new side has no rewrite flag.
   bool PlainNew = false;
+  // The two functions without a second expression, and the old one with the
+  // rewrites that the proof uses.
+  Side Before, After, Extended;
+  Match Direct;
 };
 } // namespace
 
@@ -1168,13 +1183,15 @@ static LicencePlan makePlan(const O &Binding) {
     P.Unsupported = "different outputs under fast-math flags";
     return P;
   }
-  if (obj(Programs[0]).get("licences")) {
+  O OldProgram = obj(Programs[0]);
+  if (OldProgram.get("licences")) {
     A Code = fixChoices(P.New, 0);
     Target New(Code, Outputs);
     Regrouping R(obj(Programs[0]));
     while (R.find(bestMatch(P.Old, Code, Outputs), New)) {
       P.Old = {};
-      Expander(P.Old, R.program()).run(Env, /*Expand=*/true);
+      OldProgram = R.program();
+      Expander(P.Old, OldProgram).run(Env, /*Expand=*/true);
       if (P.Old.Choices.size() > MaxOldChoices * 4)
         P.Unsupported = "too many rewrites under fast-math flags";
       if (!P.Unsupported.empty())
@@ -1209,7 +1226,42 @@ static LicencePlan makePlan(const O &Binding) {
       }
     }
   }
+  const ChoiceKeys None;
+  Expander(P.Before, obj(Programs[0])).run(Env, /*Expand=*/true, &None);
+  Expander(P.After, obj(Programs[1])).run(Env, /*Expand=*/true, &None);
+  if (!P.Equal)
+    return P;
+  // Remove each rewrite that the proof does not use. So the claim names only
+  // the flags that the change needs.
+  P.Extended = P.Old;
+  while (true) {
+    P.Direct = bestMatch(P.Extended, P.After.Code, Outputs);
+    if (!P.Direct.Complete) {
+      P.Equal = false;
+      return P;
+    }
+    ChoiceKeys Keys;
+    for (const auto &C : P.Extended.Choices)
+      if (P.Direct.Taken.count(C.Reg))
+        Keys.insert(C.Key);
+    if (Keys.size() == P.Extended.Choices.size())
+      break;
+    P.Extended = {};
+    Expander(P.Extended, OldProgram).run(Env, /*Expand=*/true, &Keys);
+  }
+  if (P.Extended.Choices.empty()) {
+    P.Extended = P.Before;
+    P.Direct = bestMatch(P.Before, P.After.Code, Outputs);
+    P.Equal = P.Direct.Complete;
+  }
   return P;
+}
+
+static unsigned siteFlags(const Side &S) {
+  unsigned Flags = 0;
+  for (const auto &C : S.Choices)
+    Flags |= C.Flag;
+  return Flags;
 }
 
 std::string licenceProblem(const O &Binding) {
@@ -1224,7 +1276,7 @@ A licenceFlags(const O &Binding) {
   if (!P.Equal)
     return Names;
   for (unsigned Flag : {Contract, Reassoc, Arcp})
-    if (P.Matches.front().Used & Flag)
+    if (siteFlags(P.Extended) & Flag)
       Names.push_back(flagNames(Flag));
   return Names;
 }
@@ -1256,23 +1308,43 @@ static void emitMask(raw_ostream &OS, const Side &S) {
   OS << "]";
 }
 
-// Lean computes the leaves of the two groupings and the steps between them.
-static void emitGroupings(raw_ostream &OS, const Side &Old) {
-  SmallVector<const Choice *> Sites;
-  for (const auto &C : Old.Choices)
-    if (C.Flag == Reassoc)
-      Sites.push_back(&C);
-  OS << "theorem groupingsPermitted : ∀ s ∈ ([";
-  interleaveComma(Sites, OS, [&](const Choice *C) {
-    OS << "⟨" << C->Width << "," << C->Result << ","
-       << (C->Sum ? "true" : "false") << "⟩";
+// GMIR/Permit.lean checks that the program extends the function \p Original
+// with permitted rewrites. \p Acts gets the list that describes the program.
+static void emitExtends(raw_ostream &OS, StringRef Theorem, StringRef Acts,
+                        StringRef Original, StringRef Name, const Side &S,
+                        StringRef Outputs) {
+  std::map<unsigned, unsigned> Sites;
+  for (const auto &C : S.Choices)
+    Sites[C.Result] = C.Flag;
+  OS << "def " << Acts << " : List GMIR.Permit.Act := [";
+  interleaveComma(S.Code, OS, [&](const V &Step) {
+    unsigned Reg = integer(arr(Step)[2]);
+    if (auto It = Sites.find(Reg); It != Sites.end())
+      OS << ".site " << licenceList(It->second)
+         << (isAdded(Reg) ? " false" : " true");
+    else
+      OS << (isAdded(Reg) ? ".new" : ".keep");
   });
-  OS << "] : List GMIR.Reassoc.Site), GMIR.Reassoc.Permitted beforeA s :=\n"
-        "  GMIR.Reassoc.permitted_of_sites (by decide +kernel)\n";
+  OS << "]\ntheorem " << Theorem << " : GMIR.Permit.Extends ["
+     << licenceList(siteFlags(S)) << "] " << Outputs << " " << Original << "A "
+     << Name << "A :=\n  GMIR.Permit.extends_of_check " << Acts
+     << " (by kernel_rfl) (by decide +kernel)\n";
 }
 
-static void emitCertificates(raw_ostream &OS, ArrayRef<Match> Matches) {
-  OS << "def certificates : Certificates := [";
+static std::string outputList(const Side &S) {
+  std::string Text;
+  raw_string_ostream OS(Text);
+  OS << "[";
+  interleaveComma(observed(S.Program), OS, [&](const V &Item) {
+    OS << "(" << arr(Item)[0] << "," << arr(Item)[1] << ")";
+  });
+  OS << "]";
+  return Text;
+}
+
+static void emitCertificates(raw_ostream &OS, StringRef Name,
+                             ArrayRef<Match> Matches) {
+  OS << "def " << Name << " : Certificates := [";
   interleave(
       Matches, OS,
       [&](const Match &M) {
@@ -1312,16 +1384,15 @@ bool emitLicensed(raw_ostream &OS, const O &Binding, bool Negative,
       Plain["singleDefinitions"] = true;
       const auto &Middle = obj(array(Plain, "effects")[0]);
       auto Outputs = observed(Middle);
-      auto M = bestMatch(P.Old, expandSites(Middle, Env, true), Outputs);
+      auto M = bestMatch(P.Before, expandSites(Middle, Env, true), Outputs);
       if (!M.Complete)
         return false;
       OS << "namespace Plain\n";
       emitCanonicalization(OS, Plain, false, nullptr, nullptr);
       OS << "end Plain\n";
-      Print("before", P.Old);
-      emitGroupings(OS, P.Old);
+      emitBlock(OS, "before", P.Before.Program, P.Before.Code, Env);
       OS << "abbrev afterP := Plain.afterP\n";
-      emitCertificates(OS, M);
+      emitCertificates(OS, "certificates", M);
       bool Defined = Plain.getString("entryPolicy") == EntryPolicy;
       OS << "theorem withoutFlags : beforeP.Refines Plain.beforeP :=\n"
             "  refines_of_matches [] certificates (by decide +kernel) (by "
@@ -1331,25 +1402,51 @@ bool emitLicensed(raw_ostream &OS, const O &Binding, bool Negative,
                  ? "On afterP (GMIR.EntryContract.Holds Plain.inputs) :=\n  "
                    "withoutFlags.transOn"
                  : " afterP :=\n  withoutFlags.trans")
-         << " Plain.programVerified\n"
-         << "theorem licenceUse : usesLicence certificates = false := by "
-            "decide +kernel\n";
+         << " Plain.programVerified\n";
       return true;
     }
-    Print("before", P.Old);
-    Print("after", P.New);
-    emitGroupings(OS, P.Old);
-    emitCertificates(OS, P.Matches);
-    if (unsigned Used = P.Matches.front().Used)
+    auto Outputs = outputList(P.Before);
+    emitBlock(OS, "before", P.Before.Program, P.Before.Code, Env);
+    emitBlock(OS, "after", P.After.Program, P.After.Code, Env);
+    emitCertificates(OS, "certificates", P.Direct);
+    StringRef Proof = "refines_of_matches [] certificates (by decide +kernel) "
+                      "(by kernel_rfl)";
+    if (unsigned Used = siteFlags(P.Extended)) {
+      emitBlock(OS, "extended", P.Extended.Program, P.Extended.Code, Env);
+      emitExtends(OS, "rewritesPermitted", "extendedActs", "before", "extended",
+                  P.Extended, Outputs);
       OS << "-- This proof uses a rewrite that these flags of the old side "
             "permit: "
-         << flagNames(Used, ", ") << ".\n";
-    OS << "theorem programVerified : beforeP.Refines afterP :=\n"
-          "  refines_of_matches afterChoices certificates (by decide +kernel) "
-          "(by kernel_rfl)\n"
-       << "theorem licenceUse : usesLicence certificates = "
-       << (P.Matches.front().Used ? "true" : "false")
-       << " := by decide +kernel\n";
+         << flagNames(Used, ", ")
+         << ".\ntheorem programVerified : GMIR.Permit.Licensed ["
+         << licenceList(Used)
+         << "] (fun _ => True) beforeP afterP :=\n"
+            "  GMIR.Permit.licensed rewritesPermitted\n    (dA := by decide "
+            "+kernel) ("
+         << Proof << ")\n";
+    } else {
+      OS << "theorem programVerified : beforeP.Refines afterP :=\n  " << Proof
+         << "\n";
+    }
+    if (P.New.Choices.empty())
+      return true;
+    // The new side keeps flags that permit a rewrite. The old side permits each
+    // of its forms.
+    OS << "namespace Kept\n";
+    Print("before", P.Old);
+    Print("after", P.New);
+    emitExtends(OS, "oldPermitted", "oldActs", "_root_.before", "before", P.Old,
+                Outputs);
+    emitExtends(OS, "newPermitted", "newActs", "_root_.after", "after", P.New,
+                Outputs);
+    emitCertificates(OS, "certificates", P.Matches);
+    OS << "end Kept\ntheorem flagsKept : GMIR.Permit.Kept ["
+       << licenceList(siteFlags(P.Old)) << "] ["
+       << licenceList(siteFlags(P.New)) << "] \"" << Tag << "\" " << Outputs
+       << " beforeA afterA :=\n  ⟨Kept.beforeA, Kept.afterA, by decide "
+          "+kernel, by decide +kernel, Kept.oldPermitted, Kept.newPermitted,\n"
+          "    refines_of_matches Kept.afterChoices Kept.certificates (by "
+          "decide +kernel) (by kernel_rfl)⟩\n";
     return true;
   }
   if (!P.Old.Open.empty() || P.Old.Choices.size() > MaxOldChoices ||
@@ -1358,6 +1455,12 @@ bool emitLicensed(raw_ostream &OS, const O &Binding, bool Negative,
     return false;
   Print("before", P.Old);
   Print("after", P.New);
+  // The counterexample can use a rewrite of the new side.
+  if (!P.New.Choices.empty()) {
+    emitBlock(OS, "original", P.After.Program, P.After.Code, Env);
+    emitExtends(OS, "addedPermitted", "addedActs", "original", "after", P.New,
+                outputList(P.New));
+  }
   const auto &Widths = array(Binding, "widths");
   auto Entry = [&] {
     interleaveComma(llvm::seq<unsigned>(0, Widths.size()), OS, [&](unsigned I) {

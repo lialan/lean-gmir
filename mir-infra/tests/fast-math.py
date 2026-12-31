@@ -282,6 +282,39 @@ def rejected(directory, name, change, message):
     assert message in error, error
 
 
+# Claims that a wrong driver could write. The second expression and the new side agree, but no flag permits the expression.
+FORGED = [
+    # Another operand order.
+    ("only", [(".wide (.fma .single) 131072 0 1 2", ".wide (.fma .single) 131072 0 2 1"),
+              (".wide (.fma .single) 8192 0 1 2", ".wide (.fma .single) 8192 0 2 1")]),
+    ("regrouped", [(".arith .add .single 131074 0 65536", ".arith .add .single 131074 1 65536"),
+                   (".arith .add .single 8194 0 3", ".arith .add .single 8194 1 3"), (".same 6 [(0,0)", ".same 6 [(1,1)")]),
+    # One instruction does not have the flag.
+    ("only", [('"G_FMUL",[.contract]', '"G_FMUL",[]')]),
+    ("inverse", [('"G_FDIV",[.arcp]⟩ .single) 8193 8192', '"G_FDIV",[.contract]⟩ .single) 8193 8192')]),
+    ("regrouped", [('"G_FADD",[.reassoc]⟩ .single) 8193 8192', '"G_FADD",[.contract]⟩ .single) 8193 8192')]),
+    # The numerator is 2.
+    ("inverse", [("0x3F800000", "0x40000000"), ("0x3f800000", "0x40000000")]),
+    # The second expression is not in the list, or it has another flag.
+    ("only", [(".site .contract true", ".new")]),
+    ("only", [(".site .contract true", ".keep")]),
+    ("regrouped", [(".site .reassoc true", ".keep")]),
+    ("only", [(".site .contract true", ".site .arcp true"), ("Extends [.contract]", "Extends [.arcp]"), ("Licensed [.contract]", "Licensed [.arcp]")]),
+]
+
+
+def lean(directory, changes, accepted):
+    text = Path(directory, "claim-0.lean").read_text()
+    for before, after in changes:
+        assert before in text, (directory, before)
+        text = text.replace(before, after)
+    path = Path("forged.lean").resolve()
+    path.write_text(text)
+    result = subprocess.run(["lake", "env", "lean", str(path)], cwd=root, capture_output=True, text=True)
+    assert (result.returncode == 0 and "KERNEL_CHECKED" in result.stdout) == accepted, (directory, changes, result.stdout[-2000:])
+    assert accepted or "rewritesPermitted" in text and "extendsOK" in result.stdout or "original" in result.stdout, (changes, result.stdout[-2000:])
+
+
 # The rewrite path has no model of these flags. Its fallback gives the answer of the functions. A function of the fallback has no
 # G_FCONSTANT.
 FILES = {name: CASES[name] for name in ("fuse", "split", "contract_dropped", "contract_new", "reassociate")}
@@ -301,6 +334,11 @@ if __name__ == "__main__" and sys.argv[1] == "prove":
     _, summary = compare("mixed", {name: CASES[name] for name in ("fuse", "contract_kept")}, 8, "--forward")
     assert summary["verdict"] == L and summary["proven"] == 1, summary
     compare("regrouped", {"reassociate": CASES["reassociate"]}, 8, "--forward")
+    compare("inverse", {"reciprocal_drop": CASES["reciprocal_drop"]}, 8, "--forward")
+    for directory in ("only", "regrouped", "inverse"):
+        lean(directory, [], True)
+    for directory, changes in FORGED:
+        lean(directory, changes, False)
     _, summary = compare("partial", {name: CASES[name] for name in ("fuse", "not_subset")}, 6, "--forward")
     assert summary["verdict"] == "PARTIAL", summary
     rows, _ = compare("both", EQUIV, 4)
@@ -327,10 +365,8 @@ if __name__ == "__main__" and sys.argv[1] == "replay":
     # A changed answer, a changed flag, a changed theorem and a changed input have no acceptance.
     rejected("only", "report.json", lambda text: text.replace('"LICENSED"', '"PROVED"'), "mismatch")
     rejected("only", "report.json", lambda text: text.replace('"flags":["contract"]', '"flags":["arcp"]'), "mismatch")
-    rejected("only", "claim-0.lean", lambda text: text.replace("usesLicence certificates = true", "usesLicence certificates = false"),
-             "missing witness")
+    rejected("only", "claim-0.lean", lambda text: text.replace("Licensed [.contract]", "Licensed [.contract,.arcp]"), "missing witness")
     rejected("only", "right.mir", lambda text: text.replace("G_FMA %x, %y, %z", "G_FMA %x, %z, %y"), "mismatch")
     rejected("regrouped", "report.json", lambda text: text.replace('"flags":["reassoc"]', '"flags":["contract"]'), "mismatch")
-    rejected("regrouped", "claim-0.lean", lambda text: text.replace("Site), GMIR.Reassoc.Permitted", "Site), s = s ∨ GMIR.Reassoc.Permitted"),
-             "missing witness")
+    rejected("regrouped", "claim-0.lean", lambda text: text.replace(".site .reassoc true", ".site .reassoc false"), "missing witness")
     rejected("regrouped", "right.mir", lambda text: text.replace("G_FADD %y, %z", "G_FADD %y, %x"), "mismatch")

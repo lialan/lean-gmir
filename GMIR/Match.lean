@@ -653,17 +653,13 @@ theorem permitted_of_matches {tag : String} {obs : List (Nat × Nat)} {A : List 
     simp only [allOld, List.map_cons, allNew, List.cons.injEq] at same
     exact .cons cs rfl (da := h.1.1.2) (db := h.1.2) (refines_of_match ls h.1.1.1 same.1) (permitted_of_matches h.2 same.2)
 
-/-- **The claim of a generated file.** `C` has the selections and the links. `usesLicence` shows if the first one, for the
-ordinary form of the new function, needs a rewrite. -/
+/-- **The claim of a generated file.** `C` has the selections and the links. `GMIR/Permit.lean` shows that a flag
+permits each rewrite of the old function. -/
 theorem refines_of_matches {tag : String} {obs : List (Nat × Nat)} {A B : List FPInst}
     {da : A.all FPInst.direct = true} {db : B.all FPInst.direct = true} (bs : List Bool) (C : Certificates)
     (ok : matchesOK obs A (variants B bs) C = true) (same : allOld A C = allNew A (variants B bs) C) :
     (oneBlock tag obs A da).Refines (oneBlock tag obs B db) :=
   refines_of_variants bs (permitted_of_matches ok same)
-
-/-- The selection takes the second expression of a rewrite. -/
-def usesLicence (C : Certificates) : Bool :=
-  (C.headD ([], [])).1.any fun | .pick k => k % 2 == 1 | _ => false
 
 theorem FPProgram.Refines.transOn {P : Regs → Prop} {a b c : FPProgram} (h : a.Refines b) (g : b.RefinesOn c P) :
     a.RefinesOn c P := fun env =>

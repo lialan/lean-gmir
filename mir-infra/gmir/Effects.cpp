@@ -1912,8 +1912,10 @@ std::string effectSource(const O &b, bool negative, const A *Inputs,
     emitWaveProof(s, *Wave, true);
   unsigned Expansions = Context ? 0 : emitExpansions(s, b, array(b, "effects"));
   s << "open Lean\nrun_cmd do\n  for theoremName in [``programVerified";
-  if (isLicensed(b) && !negative)
-    s << ", ``licenceUse, ``groupingsPermitted";
+  for (StringRef Name : {"flagsKept", "addedPermitted"})
+    if (isLicensed(b) &&
+        StringRef(source).contains(("\ntheorem " + Name + " :").str()))
+      s << ", ``" << Name;
   if (b.get("sharedPicks"))
     s << ", ``Shared.programVerified, ``Shared.verified";
   if (b.get("volatilePrefix"))
