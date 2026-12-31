@@ -315,7 +315,9 @@ class Expander {
                  " permits rewrites that have no model";
         return;
       }
-    for (auto [I, Licence] : Flags) {
+    for (const auto &Entry : Flags) {
+      // Clang 14 rejects a structured binding in a lambda.
+      unsigned I = Entry.first, Licence = Entry.second;
       const auto &MI = arr(Insts[I]);
       const auto &Args = arr(MI[4]);
       Operation Op(MI);
