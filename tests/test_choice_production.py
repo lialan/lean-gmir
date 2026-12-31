@@ -48,6 +48,7 @@ def run_texts(here, texts):
     return native_report.functions(here / "out"), native_report.accepted(here / "out", replay(here / "out"))
 
 
+@fx.real_library_check
 class ExtractPlan(unittest.TestCase):
     def test_masked_choices(self):
         # Two independent ANYEXTs supply the upper halves of the target lanes.
