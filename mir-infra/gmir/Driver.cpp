@@ -864,9 +864,9 @@ struct Session {
         const auto *Outputs =
             Printed.size() == 2 ? Printed[1].getAsArray() : nullptr;
         if (SameEnd && (!Outputs || !Facts.hasLowDifference(*Outputs))) {
-          Failures.push_back(openWitness(
-              "the results can be equal in the " + Twine(*Facts.ResultBits) +
-              " bits of the IR result type"));
+          Failures.push_back(openWitness("the results can be equal in the " +
+                                         Twine(*Facts.ResultBits) +
+                                         " bits of the IR result type"));
           continue;
         }
       }

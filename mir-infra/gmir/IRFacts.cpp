@@ -238,6 +238,8 @@ struct Reader {
     // a scalable vector (Binding.cpp).
     case Attribute::DenormalFPEnv:
     case Attribute::VScaleRange:
+    // The search uses no access to address 0 (access in Separate/Path.lean).
+    case Attribute::NullPointerIsValid:
       return true;
     default:
       return false;

@@ -20,6 +20,12 @@ def add(number):
     return [*WORD, f"%1:_(i32) = G_CONSTANT i32 {number}", "%9:_(i32) = G_ADD %0, %1", *RETURN]
 
 
+def keep(mask):
+    """The complete word, and only the bits of the mask. Each counterexample has another bit."""
+    return ([*WORD, "%9:_(i32) = COPY %0", *RETURN],
+            [*WORD, f"%1:_(i32) = G_CONSTANT i32 {mask}", "%9:_(i32) = G_AND %0, %1", *RETURN])
+
+
 def store(value, space=5, offset=0, end="SI_RETURN"):
     """Store %1 or zero behind the pointer %0."""
     code = ["%2:_(i32) = G_CONSTANT i32 0", f"%3:_(i{64 if space == 1 else 32}) = G_CONSTANT i{64 if space == 1 else 32} {offset}",
@@ -42,6 +48,8 @@ def loop(value):
 
 WRONG = add(1), add(2)
 EQUAL = add(1), [*WORD, "%1:_(i32) = G_CONSTANT i32 1", "%9:_(i32) = G_ADD %1, %0", *RETURN]
+NULL = ([*WORD, "%1:_(i32) = G_CONSTANT i32 0", "%2:_(i1) = G_ICMP intpred(eq), %0(i32), %1", "%9:_(i32) = G_ZEXT %2(i1)", *RETURN],
+        [*WORD, "%9:_(i32) = G_CONSTANT i32 0", *RETURN])
 DEAD = store("%1"), store("%2")
 HIGH = ([*WORD, "%1:_(i32) = G_CONSTANT i32 65535", "%9:_(i32) = G_AND %0, %1", *RETURN], [*WORD, "%9:_(i32) = COPY %0", *RETURN])
 WORDS = "ptr addrspace(5) {}%p, i32 %x"
@@ -60,14 +68,18 @@ CASES = {
     "unknown": ("i32", "i32 %x", '"new-fact"="7"', WRONG, N, '"new-fact"="7"'),
     "unknown_argument": ("i32", 'i32 "new-fact" %x', "", WRONG, N, '"new-fact" of argument 0'),
     "unknown_equal": ("i32", "i32 %x", '"new-fact"="7"', EQUAL, P, None),
-    # Premises of the inputs. A witness can violate each one.
-    "range": ("i32", "i32 range(i32 0, 10) %x", "", WRONG, N, RANGE),
+    # Premises of the inputs. Each counterexample of the first pairs violates the fact, so the same pair without the fact is wrong.
+    "range": ("i32", "i32 range(i32 0, 10) %x", "", keep(15), N, RANGE),
+    "range_plain": ("i32", "i32 %x", "", keep(15), R, None),
+    "zeroext": ("i32", "i8 zeroext %x", "", keep(255), N, "zeroext of argument 0"),
+    "zeroext_plain": ("i32", "i8 %x", "", keep(255), R, None),
+    "align": ("i32", "ptr addrspace(5) align 16 %p", "", keep(-16), N, "align 16 of argument 0"),
+    "align_plain": ("i32", "ptr addrspace(5) %p", "", keep(-16), R, None),
+    "nonnull": ("i32", "ptr addrspace(5) nonnull %p", "", NULL, N, "nonnull of argument 0"),
+    "nonnull_plain": ("i32", "ptr addrspace(5) %p", "", NULL, R, None),
     "range_equal": ("i32", "i32 range(i32 0, 10) %x", "", EQUAL, P, None),
-    "nonnull": ("void", WORDS.format("nonnull "), "", DEAD, N, "nonnull of argument 0"),
-    "align": ("void", WORDS.format("align 16 "), "", DEAD, N, "align 16 of argument 0"),
     "dereferenceable": ("void", WORDS.format("dereferenceable(4) "), "", DEAD, N, "dereferenceable(4) of argument 0"),
     "noalias": ("void", WORDS.format("noalias "), "", DEAD, N, "noalias of argument 0"),
-    "zeroext": ("i32", "i8 zeroext %x", "", WRONG, N, "zeroext of argument 0"),
     "returned": ("i32", "i32 returned %x", "", WRONG, N, "returned of argument 0"),
     "load_range": ("i32", "ptr addrspace(5) %p", "", load("!range !0, "), N, "!range !0 of a memory access"),
     "load_plain": ("i32", "ptr addrspace(5) %p", "", load(""), R, None),
