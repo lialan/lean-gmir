@@ -690,7 +690,7 @@ def lean_effect(e):
 
 
 def lean_contract(memory):
-    return "⟨" + lean_list(f"⟨{f['size']}, {str(f['observed']).lower()}⟩" for f in memory["frames"]) + "⟩"
+    return "{frames := " + lean_list(f"⟨{f['size']}, {str(f['observed']).lower()}⟩" for f in memory["frames"]) + "}"
 
 
 def echo_contract(memory):

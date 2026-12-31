@@ -520,8 +520,14 @@ These facts are harmless, so a function with them can be `REFUTED`:
 - attributes that only control later passes, the frame, the code size or the
   resources, for example `noinline`, `optnone` and `"frame-pointer"`
 
-A kernel or a shader with a store to private memory (address space 5) also has
-an open fact, because its private memory ends with it.
+The private memory (address space 5) of a kernel or a shader ends with it. So
+its final bytes are not an observation, and the claim of a counterexample states
+this: the contract is `{frames := [], hidden := [5]}`. Loads from private
+memory, undefined behavior of an access to it, the other address spaces and the
+results stay observations. Two sides that differ only in the final private
+memory get `UNKNOWN`. The claim of a proof still compares the private memory,
+because a flat pointer can name the same bytes. In a profile without this form
+of claim, for example one with volatile accesses, the fact is open.
 
 A **module flag**, and an option in the recorded compiler commands of
 `gmir offline`, can also change the machine:

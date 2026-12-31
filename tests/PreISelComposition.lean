@@ -22,7 +22,7 @@ example : InstsSim {} [] [⟨1, 2, .lit 1⟩, ⟨1, 3, .bin .xor (.input 4) (.in
 def afterExchange : Rel := { kill := killSet [0, 1, 2, 3], pairs := [(32, 0, 0), (32, 1, 1)] }
 
 def checkInvertedTransfer (d : Rel) (phis : List Inst) : Bool :=
-  memoryTermOK ⟨[]⟩ (fun _ => afterExchange) (fun _ => {}) d {}
+  memoryTermOK {frames := []} (fun _ => afterExchange) (fun _ => {}) d {}
     (.brcond 4 1 swapPhis 2 []) (.brcond 3 2 [] 1 phis)
 
 example : checkInvertedTransfer inversionPost swapPhis.reverse = true := by decide +kernel
@@ -31,7 +31,7 @@ example : checkInvertedTransfer { inversionPost with flips := [] } swapPhis.reve
 
 -- A successor can require the source condition on its own edge only.
 def checkTakenFact (taken : Bool) : Bool :=
-  memoryTermOK ⟨[]⟩ (fun _ => inversionPost) (fun n => if n = 1 then ({} : MemRel).taken 4 taken else {})
+  memoryTermOK {frames := []} (fun _ => inversionPost) (fun n => if n = 1 then ({} : MemRel).taken 4 taken else {})
     inversionPost {} (.brcond 4 1 [] 2 []) (.brcond 3 2 [] 1 [])
 
 example : checkTakenFact true = true ∧ checkTakenFact false = false := by decide +kernel

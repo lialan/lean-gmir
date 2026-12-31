@@ -616,6 +616,9 @@ struct Session {
     if (isLicensed(Binding))
       if (auto Reason = licenceReason(Binding); !Reason.empty())
         return Reason;
+    if (!hiddenSpaces(Binding).empty())
+      return "no proof, and no counterexample because the final private memory "
+             "of a kernel or a shader is not an observation";
     if (!Binding.get("opaque"))
       return "kernel did not discharge the complete claim";
     std::string Reason = "no proof, and no counterexample because the value of "
@@ -804,6 +807,10 @@ struct Session {
         Claim = restoreModel(std::move(Claim), expected);
       if (Claim.empty() || (recorded && Claim != expected))
         continue;
+      // The kernel must check a counterexample against the same observations.
+      if (Negative && !hiddenSpaces(binding).empty() &&
+          !StringRef(Claim).contains(", hidden := ["))
+        continue;
       std::string response, Search;
       auto Result = recorded ? replayClaim(Claim, response, Total, Seconds)
                              : solve(Claim, response, Search, Total, Seconds);
@@ -853,7 +860,8 @@ struct Session {
         }
       }
       bool PrintsEnds = Total || CFG || binding.getObject("slice") ||
-                        TrapSearch || binding.get("separateReads");
+                        TrapSearch || binding.get("separateReads") ||
+                        !hiddenSpaces(binding).empty();
       if (Negative && !Store && !Registers) {
         auto Problem =
             printedProblem(response, PrintsEnds, Cycles, binding.get("insert"),
@@ -2744,6 +2752,7 @@ struct Session {
                   : !InterfaceGap.empty()
                       ? V(O{{"kind", "UNSUPPORTED"}, {"reason", InterfaceGap}})
                       : bindGMIR(p, analysis, Location, Profile, FileDiff);
+      Facts.hidePrivateMemory(*binding.getAsObject());
       auto kind = str(obj(binding), "kind");
       artifact(o, "binding-" + std::to_string(i) + ".json",
                bytes(binding) + "\n");
@@ -2942,6 +2951,8 @@ struct Session {
             auto Back = bindGMIR({p.identity, p.now, p.old}, analysis,
                                  ReverseLocation, Profile, FileDiff);
             reverse = std::move(*Back.getAsObject());
+            if (Facts.PrivateEnds && reverse.getObject("memory"))
+              Facts.hidePrivateMemory(reverse);
           } else if (kind == "Branch") {
             std::swap(reverse["old"], reverse["new"]);
           } else if (kind == "Memory" &&

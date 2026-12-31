@@ -24,6 +24,8 @@ std::string floatingAssignmentProblem(const O &Binding, const A &Inputs,
                                       const A &Choices);
 void emitCanonicalization(raw_ostream &S, const O &Binding, bool Negative,
                           const A *WitnessInputs, const A *WitnessChoices);
+// The address spaces whose final bytes are no observation of a counterexample.
+A hiddenSpaces(const O &Binding);
 std::string effectSource(const O &, bool, const A *Inputs = nullptr,
                          const A *Choices = nullptr);
 V controlBinding(const Graph &, const Graph &, const O &, bool FP);

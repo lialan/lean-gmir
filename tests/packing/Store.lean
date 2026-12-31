@@ -24,7 +24,7 @@ private def memory (a : Nat) : MemoryState :=
 
 -- The same successful states below meet both parts of the function premise.
 example (d : EntryContract) (a : Nat) :
-    EntryContract.Holds d (regs a) ∧ MemoryContract.Entry ⟨[]⟩ (memory a) := by
+    EntryContract.Holds d (regs a) ∧ MemoryContract.Entry {frames := []} (memory a) := by
   refine ⟨fun _ _ _ => ⟨_, rfl⟩, ?_⟩
   constructor <;> simp [memory]
 

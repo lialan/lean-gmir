@@ -364,8 +364,8 @@ def compareSeen (old new : File) : Jump → Jump → M (Option Difference)
     return some d
   | _, _ => throw "control flow"
 
-/-- The old path returns, and its result does not allow the new path. -/
-def clash (old new : Path) : S Lit := do
+/-- The old path returns, and its result does not allow the new path. The final bytes of a hidden store are no result. -/
+def clash (old new : Path) (hidden : List Nat := []) : S Lit := do
   let (some jo, some jn) := (old.ended, new.ended) | return -1
   let differs ← match ← compareSeen old.regs new.regs jo jn with
     | none => pure 1
@@ -373,7 +373,7 @@ def clash (old new : Path) : S Lit := do
       let mut d := d
       let mut seen : Array (Nat × Address) := #[]
       for s in old.stores ++ new.stores do
-        unless seen.contains (s.store, s.addr) do
+        unless hidden.contains s.store || seen.contains (s.store, s.addr) do
           seen := seen.push (s.store, s.addr)
           d ← compareValue (← old.byte s.store s.addr) (← new.byte s.store s.addr) d
       d.lit
@@ -381,13 +381,13 @@ def clash (old new : Path) : S Lit := do
   allL #[← old.trap.not.must, ← new.clean.must, ends]
 
 /-- Each pair of an old path and a new path clashes. -/
-def separated (old new : Array Path) : S Lit := do
+def separated (old new : Array Path) (hidden : List Nat := []) : S Lit := do
   if old.size * new.size > 1024 then throw "paths"
   let mut all := 1
   for p in old do
     for q in new do
       let used ← andL p.cond q.cond
-      all ← andL all (← orL (-used) (← clash p q))
+      all ← andL all (← orL (-used) (← clash p q hidden))
       if all == -1 then return -1
   return all
 

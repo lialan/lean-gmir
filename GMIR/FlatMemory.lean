@@ -14,7 +14,10 @@ the new one writes it as `(0, b)`, then the model compares both cells, and in ea
 byte: `old (5, a)` refines `new (5, a) = entry = old (0, b)`, which refines `new (0, b)`.
 
 The proof uses two properties of the contract:
-* `MemoryContract.observes` is true for each store below 16. Without this, the first step above is missing.
+* No address space is hidden, so `MemoryContract.observes` is true for each store below 16. Without this, the first step
+  above is missing. For example, the old side writes `(5, a)` and then reads the same byte as `(0, b)`, and the new side
+  has no store. If the contract hides private memory, the claim is true in the model and false in the real memory. So a
+  proof has no hidden space. A counterexample can have one: its entry state, in which no two names are one byte, exists.
 * The permissions are given for each address space, so the claim covers the entry states in which one name is
   accessible and the other name is not.
 -/
@@ -346,7 +349,8 @@ end Programs
 
 /-- The bytes of two programs that can use different names for one real byte. -/
 theorem SameBytes.permits {C : MemoryContract} {L K : List Place} {real : Cell → Cell} {z v m v' m' : MemoryState}
-    (al : Aliasing real z) (t : SameBytes L real z v m) (t' : SameBytes K real z v' m') (h : C.policy.Permits m m') :
+    (visible : C.hidden = []) (al : Aliasing real z) (t : SameBytes L real z v m) (t' : SameBytes K real z v' m')
+    (h : C.policy.Permits m m') :
     C.policy.Permits v v' := by
   intro st a seen
   -- Each name of an observed byte is observed.
@@ -356,7 +360,7 @@ theorem SameBytes.permits {C : MemoryContract} {L K : List Place} {real : Cell �
     show C.observes c.1 = true
     by_cases f : 16 ≤ c.1
     · rw [al.frame _ _ f e]; exact seen
-    · simp [MemoryContract.observes, Nat.lt_of_not_le f]
+    · simp [MemoryContract.observes, Nat.lt_of_not_le f, visible]
   show GMIR.Refines (v.at (st, a)) (v'.at (st, a))
   by_cases old : ∃ c, real c = real (st, a) ∧ Reachable L z c
   · obtain ⟨c, ec, rc⟩ := old
@@ -384,13 +388,13 @@ theorem SameBytes.permits {C : MemoryContract} {L K : List Place} {real : Cell �
 /-- **A claim in the model is true in the real memory.** `real` can identify cells of flat memory with cells of local or
     private memory. The two programs can use different names for one byte. -/
 theorem MemoryProgram.Refines.aliased {C : MemoryContract} {old new : MemoryProgram} (h : old.Refines C new)
-    (real : Cell → Cell) (s : Regs) (z : MemoryState) (entry : C.Entry z) (al : Aliasing real z) :
+    (visible : C.hidden = []) (real : Cell → Cell) (s : Regs) (z : MemoryState) (entry : C.Entry z) (al : Aliasing real z) :
     SetRefines (MemoryObsRefines C) ((old.realMachine real).behaviors (init (s, z)))
       ((new.realMachine real).behaviors (init (s, z))) := by
   refine SetRefines.trans (R' := fun (b : MemoryObs) (d : MemoryObs) => ∃ c, MemoryObsRefines C b c ∧
       d.seen = c.seen ∧ SameBytes (accessPlaces new.blocks) real z d.mem c.mem) ?_ (old.model_real al s)
     (SetRefines.trans (fun _ c _ x y => ⟨c, x, y⟩) (h (s, z) entry) (new.real_model al s))
   rintro a b d ⟨e, t⟩ ⟨c, ⟨seen, mem⟩, e', t'⟩
-  exact ⟨by rw [e, e']; exact seen, t.permits al t' mem⟩
+  exact ⟨by rw [e, e']; exact seen, t.permits visible al t' mem⟩
 
 end GMIR

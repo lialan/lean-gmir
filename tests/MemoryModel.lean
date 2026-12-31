@@ -90,10 +90,10 @@ theorem aperture_flat : Aliasing aperture flat where
     rcases hn with rfl | rfl <;> rcases hk with rfl | rfl <;> decide
 
 /-- The two sides of a claim can use the two names of one byte, and the claim holds also in this memory. -/
-example (old new : MemoryProgram) (h : old.Refines ⟨[]⟩ new) (s : Regs) :
-    RegionCore.SetRefines (MemoryObsRefines ⟨[]⟩) ((old.realMachine aperture).behaviors (MemoryProgram.init (s, flat)))
+example (old new : MemoryProgram) (h : old.Refines {frames := []} new) (s : Regs) :
+    RegionCore.SetRefines (MemoryObsRefines {frames := []}) ((old.realMachine aperture).behaviors (MemoryProgram.init (s, flat)))
       ((new.realMachine aperture).behaviors (MemoryProgram.init (s, flat))) :=
-  h.aliased aperture s flat ⟨by simp, by simp, by simp [flat]⟩ aperture_flat
+  h.aliased rfl aperture s flat ⟨by simp, by simp, by simp [flat]⟩ aperture_flat
 
 /-- In this memory a store through the flat name changes the private byte. The model alone does not show that. -/
 example : (flat.spread aperture (flat.store 0 (2 ^ 40 + 8) 1 false (.val (1#8)))).bytes 5 8 = .val 1 := by

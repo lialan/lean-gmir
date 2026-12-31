@@ -174,13 +174,16 @@ structure FrameObject where
   size : Nat
   observed : Bool
 
-/-- What the claim fixes about memory. The bytes of each address space are always observed. -/
+/-- What the claim fixes about memory. The bytes of each address space are observed, except the bytes of the spaces in
+    `hidden`. The lifetime of such a space ends at the return: the private memory (5) of an AMDGPU kernel or shader.
+    Loads, permissions and undefined behavior are the same as for the other spaces. -/
 structure MemoryContract where
   frames : List FrameObject
+  hidden : List Nat := []
 
 /-- The visible stores. The program does not decide it. -/
 def MemoryContract.observes (C : MemoryContract) (st : Nat) : Bool :=
-  if st < 16 then true else
+  if st < 16 then !C.hidden.contains st else
     match C.frames[st - 16]? with
     | some f => f.observed
     | none => true
@@ -258,6 +261,7 @@ def MemoryProgram.json (p : MemoryProgram) : Json :=
   Json.mkObj [("schema", "LeanMemoryProgram/v1"), ("blocks", toJson (p.blocks.map fun b =>
     Json.mkObj [("insts", toJson (b.insts.map MemoryInst.json)), ("term", b.term.json)]))]
 
+/-- The rows of the stack table. The binding of the driver has the hidden spaces. -/
 def MemoryContract.json (C : MemoryContract) : Json :=
   toJson (C.frames.map fun f => toJson [toJson f.size, toJson f.observed])
 

@@ -34,6 +34,20 @@ def store(value, space=5, offset=0, end="SI_RETURN"):
     return [*(GLOBAL if space == 1 else POINTER), *code, f"G_STORE {value}, %4 :: (store (i32), addrspace {space})", end]
 
 
+def stores(value, end="S_ENDPGM 0"):
+    """Store a value in private memory and in global memory."""
+    return ["liveins: $vgpr0, $vgpr1, $vgpr2_vgpr3", "%0:_(p5) = COPY $vgpr0", "%1:_(i32) = COPY $vgpr1", "%2:_(p1) = COPY $vgpr2_vgpr3",
+            "%3:_(i32) = G_CONSTANT i32 0", f"G_STORE {value}, %0 :: (store (i32), addrspace 5)",
+            f"G_STORE {value}, %2 :: (store (i32), addrspace 1)", end]
+
+
+def fill(size):
+    """Set some bytes of private memory after a store in local memory."""
+    return ["liveins: $vgpr0, $vgpr1, $vgpr2", "%0:_(p3) = COPY $vgpr0", "%1:_(p5) = COPY $vgpr1", "%2:_(i32) = COPY $vgpr2",
+            "%3:_(i8) = G_CONSTANT i8 90", f"%4:_(i32) = G_CONSTANT i32 {size}", "G_STORE %2, %0 :: (store (i32), addrspace 3)",
+            "G_MEMSET %1(p5), %3(i8), %4(i32), 0 :: (store (i8), align 1, addrspace 5)", "S_ENDPGM 0"]
+
+
 def load(metadata):
     """The value of a load and the same value without its high bits."""
     first = [*WORD[:1], "%0:_(p5) = COPY $vgpr0", f"%1:_(i32) = G_LOAD %0 :: (load (i32), {metadata}addrspace 5)"]
@@ -98,7 +112,12 @@ CASES = {
     "read_only": ("void", WORDS.format(""), "memory(read)", DEAD, N, "memory(read)"),
     # The private memory ends with a kernel, and the global memory does not.
     "kernel_private": ("amdgpu_kernel void", WORDS.format(""), "", (store("%1", end="S_ENDPGM 0"), store("%2", end="S_ENDPGM 0")), N,
-                       "the private memory of an entry function"),
+                       "the final private memory of a kernel or a shader is not an observation"),
+    # The private memory differs too, but the counterexample needs the global memory.
+    "kernel_both": ("amdgpu_kernel void", "", "", (stores("%1"), stores("%3")), R, None),
+    # The new side writes one byte more. It has undefined behavior if this byte has no permission.
+    "kernel_longer": ("amdgpu_kernel void", "", "", (fill(1), fill(2)), R, None),
+    "function_private": ("void", "", "", (stores("%1", "SI_RETURN"), stores("%3", "SI_RETURN")), R, None),
     "kernel_global": ("amdgpu_kernel void", "ptr addrspace(1) %p, i32 %x", "",
                       (store("%1", 1, end="S_ENDPGM 0"), store("%2", 1, end="S_ENDPGM 0")), R, None),
     # The caller does not read the high half of a register with an i16.

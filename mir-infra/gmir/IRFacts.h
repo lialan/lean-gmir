@@ -25,6 +25,11 @@ struct IRFacts {
   std::optional<unsigned> ResultBits;
   // The facts that make two machines of the two sides.
   Strings Machine;
+  // Both functions are a kernel or a shader, and one has a store to private
+  // memory. This memory ends with them, so its final bytes are no observation.
+  bool PrivateEnds = false;
+  // State this in the claim. If it has no form for it, the fact is open.
+  void hidePrivateMemory(O &Binding);
   bool any() const { return !Open[0].empty() || !Open[1].empty(); }
   // The facts that can make a counterexample wrong.
   std::string refutationGap() const;

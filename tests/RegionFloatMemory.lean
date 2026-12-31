@@ -130,7 +130,7 @@ def cases : List (String × List (Nat × Nat) × List FPMemoryInst × List FPMem
 /-! ## The form of a claim -/
 
 /-- No frame object. Each byte of each address space is observed. -/
-def contract : MemoryContract := ⟨[]⟩
+def contract : MemoryContract := {frames := []}
 
 abbrev function (obs : List (Nat × Nat)) (A : List FPMemoryInst) (ok : memoryBlockOK A = true := by decide +kernel) :
     FPMemoryProgram := oneMemoryBlock "fixture-end" obs A ok

@@ -199,13 +199,13 @@ def ordered (xs : List (Nat × Nat × Nat)) : List (Nat × Nat × Nat) :=
   (xs.eraseDups.toArray.qsort fun a b => a.1 < b.1 || a.1 == b.1 && a.2.1 < b.2.1).toList
 
 /-- With `normal`, the new side has no undefined behavior. -/
-def memoryForms (old new : List Straight) (entries : List Entry) (normal := false) (fuel := 1) :
-    IO MemoryAnswer :=
+def memoryForms (old new : List Straight) (entries : List Entry) (normal := false) (fuel := 1)
+    (hidden : List Nat := []) : IO MemoryAnswer :=
   answer do
     let i ← inputs entries false
     let after ← walkPaths true new i.file fuel
     let before ← walkPaths false old i.file fuel
-    let mut goal ← separated before after
+    let mut goal ← separated before after hidden
     if normal then
       for p in after do goal ← andL goal (← orL (-p.cond) (← p.trap.not.must))
     let s ← get
@@ -223,9 +223,10 @@ def memoryForms (old new : List Straight) (entries : List Entry) (normal := fals
        coinsOf s fuel (longest new) m,
        (writes.toList.map fun (st, a) => (st, place m a)).eraseDups))
 
-def memory (old new : MemoryProgram) (entries : List Entry) (normal := false) (fuel := 1) : IO MemoryAnswer :=
+def memory (old new : MemoryProgram) (entries : List Entry) (normal := false) (fuel := 1)
+    (hidden : List Nat := []) : IO MemoryAnswer :=
   let form (p : MemoryProgram) := p.blocks.map fun b => ⟨b.insts.map memoryItem, b.term⟩
-  memoryForms (form old) (form new) entries normal fuel
+  memoryForms (form old) (form new) entries normal fuel hidden
 
 def floatingMemoryItem : FPMemoryInst → Item
   | .fp i => .site i

@@ -30,6 +30,8 @@
 
 namespace mir {
 namespace {
+constexpr StringLiteral EndedMemory = "the private memory of an entry function";
+
 // What the two bodies do. A fact about an effect that no body has is harmless.
 struct BodyUse {
   bool Loads = false, Stores = false, Ordered = false, Calls = false,
@@ -70,6 +72,7 @@ struct Reader {
   bool Interface;
   Triple Target;
   std::set<std::string> Open;
+  bool PrivateEnds = false;
 
   // The value uses each bit of its registers.
   bool fillsRegisters(Type *Ty) const {
@@ -266,8 +269,7 @@ struct Reader {
     case CallingConv::AMDGPU_GS:
     case CallingConv::AMDGPU_PS:
     case CallingConv::AMDGPU_CS:
-      if (Use.PrivateStores)
-        Open.insert("the private memory of an entry function");
+      PrivateEnds = Use.PrivateStores;
       return;
     default:
       Open.insert("calling convention " + std::to_string(F.getCallingConv()));
@@ -536,6 +538,7 @@ IRFacts readIRFacts(const Pair &P, bool Interface, ModuleCache &Modules,
     Parsed[I] = Modules.parse(str(*Sides[I], "module"));
     Functions[I] = Parsed[I] ? Parsed[I]->getFunction(Name) : nullptr;
   }
+  bool Ends[2] = {};
   readMachine(Result, Parsed[0], Parsed[1], Shared);
   readCommands(Result, Commands, Functions, Shared);
   for (unsigned I : {0u, 1u}) {
@@ -552,6 +555,7 @@ IRFacts readIRFacts(const Pair &P, bool Interface, ModuleCache &Modules,
                   {}};
       Read.read();
       Open = std::move(Read.Open);
+      Ends[I] = Read.PrivateEnds;
       // The caller does not read the register bits above a narrow result.
       auto *Ty = F->getReturnType();
       auto Attrs = F->getAttributes();
@@ -583,7 +587,24 @@ IRFacts readIRFacts(const Pair &P, bool Interface, ModuleCache &Modules,
     Open.insert(Shared[I].begin(), Shared[I].end());
     Result.Open[I].assign(Open.begin(), Open.end());
   }
+  Result.PrivateEnds = Ends[0] && Ends[1];
+  for (unsigned I : {0u, 1u})
+    if (Ends[I] && !Result.PrivateEnds)
+      Result.Open[I].push_back(EndedMemory.str());
   return Result;
+}
+
+void IRFacts::hidePrivateMemory(O &Binding) {
+  if (!PrivateEnds)
+    return;
+  auto *Memory = Binding.getObject("memory");
+  if (Memory && Memory->getString("model") == "sequential") {
+    (*Memory)["hidden"] = A{unsigned(AMDGPUAS::PRIVATE_ADDRESS)};
+    return;
+  }
+  for (auto &Side : Open)
+    if (!llvm::is_contained(Side, EndedMemory))
+      Side.push_back(EndedMemory.str());
 }
 
 std::string IRFacts::refutationGap() const {
