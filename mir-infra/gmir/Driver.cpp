@@ -295,6 +295,25 @@ void stateInterfaceTarget(const Options &Opt, const std::string &Name,
   }
   Binding["interfaceTarget"] = interfaceTarget();
 }
+// The version of the field "accessRows". A tool before this version made a
+// binding without it.
+static void stateAccessFormat(const Options &Opt, const std::string &Name,
+                              O &Binding) {
+  const auto *Sides = Binding.getArray("effects");
+  if (!Sides || llvm::none_of(*Sides, [](const V &Side) {
+        const auto *Program = Side.getAsObject();
+        return Program && Program->get("accessRows");
+      }))
+    return;
+  constexpr StringLiteral Format = "AccessRows/v1";
+  if (Opt.replay) {
+    auto Saved = load(Opt.out / Name);
+    require(obj(Saved).getString("accessFormat") == Format,
+            "the evidence is from another version of gmir, with a different "
+            "form of the memory accesses: make the evidence again");
+  }
+  Binding["accessFormat"] = Format;
+}
 // Lean checked a counterexample, but its text has an unexpected form. The claim
 // stays open, and the other claims of the run keep their verdicts.
 constexpr StringLiteral NoWitness = "the counterexample cannot be shown: ";
@@ -3578,6 +3597,7 @@ struct Session {
       auto BindingFile = "binding-" + std::to_string(i) + ".json";
       if (!InterfaceSpec.empty())
         stateInterfaceTarget(o, BindingFile, *binding.getAsObject());
+      stateAccessFormat(o, BindingFile, *binding.getAsObject());
       artifact(o, BindingFile, bytes(binding) + "\n");
       if (kind == "UNSUPPORTED" || kind == "UNKNOWN") {
         Drain();

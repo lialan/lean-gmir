@@ -323,6 +323,73 @@ bool isOwnMemory(const Value *Pointer) {
   }
 }
 
+// The block is on a cycle of the function.
+bool isOnCycle(const BasicBlock &B) {
+  SmallPtrSet<const BasicBlock *, 16> Seen;
+  SmallVector<const BasicBlock *> Work(successors(&B));
+  while (!Work.empty()) {
+    const BasicBlock *Next = Work.pop_back_val();
+    if (Next == &B)
+      return true;
+    if (Seen.insert(Next).second)
+      llvm::append_range(Work, successors(Next));
+  }
+  return false;
+}
+
+// Each use of the alloca is a load, a store or a marker of its lifetime.
+// Constant offsets are permitted. Each other use can hide an access.
+bool findAccesses(const Value &Address,
+                  SmallVectorImpl<const Instruction *> &To,
+                  SmallVectorImpl<const LifetimeIntrinsic *> &Markers) {
+  return llvm::all_of(Address.uses(), [&](const Use &U) {
+    const auto *I = dyn_cast<Instruction>(U.getUser());
+    if (!I)
+      return false;
+    if (const auto *Marker = dyn_cast<LifetimeIntrinsic>(I))
+      Markers.push_back(Marker);
+    else if (isa<LoadInst>(I) ||
+             (isa<StoreInst>(I) &&
+              U.getOperandNo() == StoreInst::getPointerOperandIndex()))
+      To.push_back(I);
+    else if (const auto *Offset = dyn_cast<GetElementPtrInst>(I))
+      return Offset->hasAllConstantIndices() &&
+             findAccesses(*Offset, To, Markers);
+    else
+      return false;
+    return true;
+  });
+}
+
+// The object is alive at each access to it. LangRef, "Object Lifetime": "It is
+// undefined behavior to access an allocated object that isn't alive", but a
+// load from a stack object outside of its lifetime gives poison.
+// "llvm.lifetime.start": the object "is initially marked as dead. After
+// 'llvm.lifetime.start', the stack object is marked as alive and has an
+// uninitialized value". "llvm.lifetime.end": the object "becomes dead after the
+// call". The operand of a marker is the alloca, so it has the complete object.
+//
+// The accesses are in one block, between the only two markers. The block is not
+// on a cycle, so each marker executes one time or not at all.
+bool isAliveAtAccesses(const AllocaInst &Object) {
+  SmallVector<const Instruction *> To;
+  SmallVector<const LifetimeIntrinsic *> Markers;
+  if (!findAccesses(Object, To, Markers) || Markers.size() != 2)
+    return false;
+  const auto *Start = Markers[0], *End = Markers[1];
+  const BasicBlock *B = Start->getParent();
+  if (B != End->getParent())
+    return false;
+  if (End->comesBefore(Start))
+    std::swap(Start, End);
+  return Start->getIntrinsicID() == Intrinsic::lifetime_start &&
+         End->getIntrinsicID() == Intrinsic::lifetime_end && !isOnCycle(*B) &&
+         llvm::all_of(To, [&](const Instruction *I) {
+           return I->getParent() == B && Start->comesBefore(I) &&
+                  I->comesBefore(End);
+         });
+}
+
 // Add what the LLVM IR body does. The compiler can remove an access or a call,
 // and an attribute is a premise for each of them. An intrinsic that is not in
 // harmlessIntrinsic is open, so its calls do not count here.
@@ -1724,10 +1791,16 @@ struct Reader {
     case Intrinsic::ptr_annotation:
     case Intrinsic::var_annotation:
       return true;
-    // The bytes of the object are undefined outside of its lifetime.
+    // The bytes of the object are undefined outside of its lifetime. If one
+    // alloca has markers, each of them must have two.
     case Intrinsic::lifetime_start:
     case Intrinsic::lifetime_end:
-      return !Effects.Allocas;
+      return llvm::all_of(instructions(F),
+                          [](const Instruction &I) {
+                            const auto *Object = dyn_cast<AllocaInst>(&I);
+                            return !Object || isAliveAtAccesses(*Object);
+                          }) &&
+             isa<AllocaInst>(Call.getArgOperand(0));
     // If the flag is set, the least number or zero gives poison. After the
     // legalizer the machine code can give this input a value.
     case Intrinsic::abs:

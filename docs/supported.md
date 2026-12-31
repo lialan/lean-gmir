@@ -708,7 +708,7 @@ The machine code is the program, and the claim is about it. The tool reads only 
 
 | Part of the body | What the tool does |
 | --- | --- |
-| A call of an intrinsic | Open, for example `llvm.assume`, unless the tool has a reason. The harmless intrinsics are: integer, floating-point and vector operations that LLVM translates to one instruction with all operands, `llvm.memmove`, `llvm.memset`, `llvm.expect`, debug and profile data, `llvm.trap`, `llvm.ubsantrap`, `llvm.looptrap`, `llvm.debugtrap`, `llvm.amdgcn.endpgm`, `llvm.fake.use`, `llvm.sideeffect`, `llvm.donothing`, and the target intrinsics with a model |
+| A call of an intrinsic | Open, for example `llvm.assume`, unless the tool has a reason. The harmless intrinsics are: integer, floating-point and vector operations that LLVM translates to one instruction with all operands, `llvm.memmove`, `llvm.memset`, `llvm.expect`, debug and profile data, `llvm.lifetime.start` and `llvm.lifetime.end` in [one form](#the-lifetime-of-an-alloca), `llvm.trap`, `llvm.ubsantrap`, `llvm.looptrap`, `llvm.debugtrap`, `llvm.amdgcn.endpgm`, `llvm.fake.use`, `llvm.sideeffect`, `llvm.donothing`, and the target intrinsics with a model |
 | `llvm.memcpy` and `llvm.memcpy.inline` | Open. The two ranges must be equal or have no common byte, and the loads and stores of the machine code do not show this. |
 | `llvm.abs`, `llvm.ctlz` or `llvm.cttz` with the flag for poison, `llvm.ushl.sat` or `llvm.sshl.sat` with an amount that is not a small constant, `llvm.vector.extract` and `llvm.vector.insert` | Open, because the result is poison for some inputs |
 | A branch to a block that ends in `unreachable` | Open. The AMDGPU form is the call `llvm.amdgcn.unreachable`. |
@@ -761,6 +761,8 @@ verdict is about the machine code.
 
 An attribute about memory or calls, such as `readonly`, `memory(none)`, `noalias` or `nosync`, is a premise for the effects of the IR body too. So it is
 open if the machine code or the IR body of that side has an effect that it limits. An access to an `alloca` of the function does not count for the body.
+Some intrinsics access memory that the function cannot name (`inaccessiblemem` in LLVM). So `memory(none)` is open if the body calls, for example,
+`llvm.trap` or `llvm.amdgcn.s.barrier`. The five calls that only select the lanes of a wave, such as `llvm.amdgcn.if`, do not count.
 
 #### The size and the alignment of an access
 
@@ -800,8 +802,19 @@ These frequent forms of the IR body prevent a counterexample, although the behav
 
 - a variable index into a global variable or an `alloca`
 - an access to an `alloca` through a cast to another address space, for example to a flat pointer of AMDGPU
-- an `alloca` with `llvm.lifetime.start` and `llvm.lifetime.end`
+- an `alloca` with `llvm.lifetime.start` and `llvm.lifetime.end`, if it does not have the form below
 - a block operation with a variable length
+
+#### The lifetime of an `alloca`
+
+A store to an `alloca` outside of its lifetime has undefined behavior. The calls of `llvm.lifetime.start` and `llvm.lifetime.end` are harmless if all of
+this is true for each `alloca` of the function:
+
+- It has one start and one end, in the same block. The block is not on a cycle.
+- Each load and store of it is in this block, after the start and before the end.
+- Its address goes to nothing else. Only constant offsets are permitted. A call, a `phi`, a `select`, a cast or a store of the address is not.
+
+In each other function with one of these calls, they are open.
 
 #### Loads and the objects of the LLVM IR
 
@@ -873,8 +886,13 @@ These facts are harmless, so a function with them can be `REFUTED`:
 - `willreturn` and `mustprogress`, if the machine code has no cycle and no call, and the body has no loop or call that
   the [table of the body](#the-body-of-the-ir-function) names as open
 - `nounwind`, `nofree`, `norecurse` and `nosync`, if there is no call and no
-  ordered access. For `nosync`, the body also has no call of an intrinsic that
-  LLVM does not define as `nosync`, for example `llvm.amdgcn.s.barrier`
+  ordered access. For `nosync`, an ordered access is each of these: an atomic
+  or volatile access, a volatile block operation, a fence, inline assembly, and a
+  call of an intrinsic that LLVM does not define as `nosync`, for example
+  `llvm.amdgcn.s.barrier`. The tool reads the machine code and the IR body.
+  Five calls are an exception, because they only select the lanes of a wave:
+  `llvm.amdgcn.if`, `llvm.amdgcn.else`, `llvm.amdgcn.if.break`,
+  `llvm.amdgcn.loop` and `llvm.amdgcn.end.cf`
 - in the body: the parts that the [table of the body](#the-body-of-the-ir-function) names as harmless
 - attributes that only control later passes, the frame, the code size or the
   resources, for example `noinline`, `optnone` and `"frame-pointer"`

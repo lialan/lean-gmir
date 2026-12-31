@@ -623,10 +623,25 @@ CASES = {
     "object_align": ("i32", "i32 %x", "", WRONG, N, "an access with a larger alignment than its object in the LLVM IR"),
     "object_constant": ("i32", "i32 %x", "", WRONG, N, "a store to a constant in the LLVM IR"),
     "object_local": ("i32", "i32 %x", "", WRONG, R, None),
+    # An alloca with lifetime markers. Each access must be between the only two markers of its object, in one block without a cycle.
+    "lifetime": ("i32", "i32 %x", "", WRONG, R, None),
+    "lifetime_offset": ("i32", "i32 %x", "", WRONG, R, None),
+    "lifetime_two": ("i32", "i32 %x", "", WRONG, R, None),
+    "lifetime_empty": ("i32", "i32 %x", "", WRONG, R, None),
+    "lifetime_outside": ("i32", "i32 %x", "", WRONG, N, OUTSIDE),
+    "lifetime_align": ("i32", "i32 %x", "", WRONG, N, "an access with a larger alignment than its object in the LLVM IR"),
+    # The first store is after the start, so the loaded value is not defined.
+    "lifetime_undefined": ("i32", "i32 %x", "", WRONG, N, BRANCHED),
+    **{"lifetime_" + x: ("i32", "i32 %x", "", WRONG, N, "a call of llvm.lifetime.end in the LLVM IR") for x in (
+        "before", "early", "after", "late", "again", "cycle", "other", "unmarked", "block", "swapped", "stored", "filled", "selected", "number", "index", "cast")},
+    "lifetime_open": ("i32", "i32 %x", "", WRONG, N, "a call of llvm.lifetime.start in the LLVM IR"),
     # The machine code does not have these effects of the body, and the attribute excludes them.
     "effect_readonly": ("i32", "i32 %x, ptr addrspace(5) readonly %p", "", WRONG, N, "readonly of argument 1"),
     "effect_readonly_load": ("i32", "i32 %x, ptr addrspace(5) readonly %p", "", WRONG, R, None),
     "effect_memory": ("i32", "i32 %x, ptr addrspace(5) %p", "memory(none)", WRONG, N, "memory(none)"),
+    # These calls access memory that the function cannot name.
+    "effect_memory_trap": ("i32", "i32 %x", "memory(none)", WRONG, N, "memory(none)"),
+    "effect_memory_barrier": ("i32", "i32 %x", "memory(none)", WRONG, N, "memory(none)"),
     "effect_memory_local": ("i32", "i32 %x", "memory(none)", WRONG, R, None),
     "effect_order": ("i32", "i32 %x, ptr addrspace(5) %p", "nosync", WRONG, N, "nosync"),
     # The definition of an intrinsic shows if it can synchronize.
@@ -655,6 +670,9 @@ WAIT = "br label %l\n  l:\n    %c = icmp eq i32 %x, 0\n    br i1 %c, label %l, l
 COPY = f"call void @llvm.mem{{}}.p5.p5.i32({SPACE} %p, {SPACE} %q, i32 4, i1 false)"
 FILL = f"call void @llvm.memset.p5.i32({SPACE} {{}}%p, i8 0, i32 1, i1 false)"
 DECIDE = "%d = icmp eq i32 %b, 4\n    " + POISON.format("%d")
+LOCAL, OTHER = (f"%{x} = alloca i32, addrspace(5)" for x in "lm")
+START_L, START_M, END_L, END_M = (f"call void @llvm.lifetime.{y}.p5({SPACE} %{x})" for y in ("start", "end") for x in "lm")
+STORE_L, STORE_M = (f"store i32 0, {SPACE} %{x}" for x in "lm")
 EXPECT = "\n    %u = call i1 @llvm.expect.i1(i1 noundef %v, i1 true)"
 SHIFT = "%a = call {}i32 @llvm.sshl.sat.i32(i32 1, i32 {})"
 TRAILING = "%a = call i32 @llvm.cttz.i32(i32 %x, i1 {})"
@@ -850,12 +868,40 @@ BODIES = {
     "object_index_local": f"%l = alloca [4 x i8], addrspace(5)\n    %s = getelementptr i8, {SPACE} %l, i32 %x\n    store i8 0, {SPACE} %s",
     "object_align": f"%a = load i32, {SPACE} @global, align 64",
     "object_constant": BRANCH + f"\n    store i32 0, {SPACE} @constant\n    ret i32 %x\n  end:",
+    "lifetime": f"{LOCAL}\n    {START_L}\n    {STORE_L}\n    %a = load i32, {SPACE} %l\n    {END_L}",
+    "lifetime_offset": f"{LOCAL}\n    {START_L}\n    %s = getelementptr i8, {SPACE} %l, i32 3\n    store i8 0, {SPACE} %s\n    {END_L}",
+    "lifetime_two": "\n    ".join((LOCAL, OTHER, START_L, START_M, STORE_L, END_L, STORE_M, END_M)),
+    "lifetime_empty": f"{LOCAL}\n    {START_L}\n    {END_L}",
+    "lifetime_outside": f"{LOCAL}\n    {START_L}\n    %s = getelementptr i8, {SPACE} %l, i32 1\n    store i32 0, {SPACE} %s, align 1\n    {END_L}",
+    "lifetime_align": f"{LOCAL}\n    {START_L}\n    {STORE_L}, align 64\n    {END_L}",
+    "lifetime_undefined": f"{LOCAL}\n    {START_L}\n    %b = load i32, {SPACE} %l\n    {STORE_L}\n    {END_L}\n    {DECIDE}",
+    "lifetime_before": f"{LOCAL}\n    {STORE_L}\n    {START_L}\n    {END_L}",
+    "lifetime_early": f"{LOCAL}\n    {STORE_L}\n    {START_L}\n    {STORE_L}\n    {END_L}",
+    "lifetime_late": f"{LOCAL}\n    {START_L}\n    {STORE_L}\n    {END_L}\n    %a = load i32, {SPACE} %l",
+    "lifetime_after": f"{LOCAL}\n    {START_L}\n    {END_L}\n    {STORE_L}",
+    "lifetime_again": "\n    ".join((LOCAL, START_L, STORE_L, END_L, START_L, STORE_L, END_L)),
+    "lifetime_cycle": f"{LOCAL}\n    br label %b\n  b:\n    {START_L}\n    {STORE_L}\n    {END_L}\n    %c = icmp eq i32 0, 0\n"
+                      "    br i1 %c, label %e, label %b\n  e:\n    ret i32 %x\n  end:",
+    "lifetime_other": "\n    ".join((LOCAL, OTHER, START_L, STORE_L, END_M)),
+    "lifetime_unmarked": "\n    ".join((LOCAL, OTHER, START_M, STORE_L, END_M)),
+    "lifetime_block": f"{LOCAL}\n    {START_L}\n    br label %b\n  b:\n    {STORE_L}\n    {END_L}\n    ret i32 %x\n  end:",
+    "lifetime_swapped": f"{LOCAL}\n    {END_L}\n    {STORE_L}\n    {START_L}",
+    "lifetime_stored": "\n    ".join((LOCAL, f"%m = alloca {SPACE}, addrspace(5)", START_L, START_M, f"store {SPACE} %l, {SPACE} %m", END_M, END_L)),
+    "lifetime_filled": "\n    ".join((LOCAL, START_L, FILL.format("").replace("%p", "%l"), END_L)),
+    "lifetime_selected": "\n    ".join((LOCAL, OTHER, START_L, START_M, "%c = icmp ult i32 %x, 16", f"%s = select i1 %c, {SPACE} %l, {SPACE} %m",
+                                       f"store i32 0, {SPACE} %s", END_M, END_L)),
+    "lifetime_number": f"{LOCAL}\n    {START_L}\n    {STORE_L}\n    %n = ptrtoint {SPACE} %l to i32\n    {END_L}",
+    "lifetime_index": f"{LOCAL}\n    {START_L}\n    %s = getelementptr i8, {SPACE} %l, i32 %x\n    store i8 0, {SPACE} %s\n    {END_L}",
+    "lifetime_cast": f"{LOCAL}\n    {START_L}\n    %s = addrspacecast {SPACE} %l to ptr\n    store i32 0, ptr %s\n    {END_L}",
+    "lifetime_open": f"{LOCAL}\n    {START_L}\n    {STORE_L}",
     "object_local": f"%l = alloca [4 x i8], addrspace(5)\n    %s = getelementptr i8, {SPACE} %l, i32 3\n    store i8 0, {SPACE} %s",
     "effect_readonly": f"store i8 0, {SPACE} %p",
     **dict.fromkeys(("effect_readonly_load", "effect_memory"), f"%a = load i8, {SPACE} %p"),
     "effect_memory_local": f"%l = alloca i32, addrspace(5)\n    store i32 0, {SPACE} %l",
     "effect_order": f"%a = load volatile i8, {SPACE} %p",
-    "effect_barrier": "call void @llvm.amdgcn.s.barrier()",
+    "effect_memory_trap": "%c = icmp ult i32 %x, 16\n    br i1 %c, label %t, label %e\n  t:\n    call void @llvm.trap()\n    br label %e\n"
+                          "  e:\n    ret i32 %x\n  end:",
+    **dict.fromkeys(("effect_barrier", "effect_memory_barrier"), "call void @llvm.amdgcn.s.barrier()"),
     "effect_fence": "fence seq_cst",
     "effect_no_order": FILL.format(""),
     "effect_call": "%a = call i32 @value(i32 %x)",
@@ -1221,6 +1267,14 @@ if __name__ == "__main__":
             bad = subprocess.run([gm, "replay", "--strict", "--evidence", "ir-facts"], capture_output=True)
             path.write_text(text)
             assert bad.returncode and b"mismatch" in bad.stderr, bad
+        # Evidence of an older version has no version of the memory accesses.
+        path = Path("ir-facts", f"binding-{report['runs'][0]['functions']['size_kept']['index']}.json")
+        text = path.read_text()
+        assert text.count('"accessFormat":"AccessRows/v1",') == 1, text
+        path.write_text(text.replace('"accessFormat":"AccessRows/v1",', ""))
+        bad = subprocess.run([gm, "replay", "--strict", "--evidence", "ir-facts"], capture_output=True)
+        path.write_text(text)
+        assert bad.returncode and b"another version of gmir" in bad.stderr, bad
         # The claim of a counterexample states that no pointer is null, with each offset. A claim with another offset is no evidence.
         changed = Path("ir-facts-changed")
         shutil.copytree("ir-facts", changed)
