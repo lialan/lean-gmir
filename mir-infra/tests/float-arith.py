@@ -4,6 +4,9 @@ from pathlib import Path
 import subprocess
 import sys
 
+sys.path.append(str(Path(__file__).resolve().parent))
+from refuted import counterexample
+
 root = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(root / "tests"))
 import float_arith_cases as arithmetic
@@ -47,14 +50,15 @@ def check_arithmetic():
             continue
         assert row["status"] == want and row["scope"] == "Function", row
         assert row["direction"] == "new_refines_old" and row["theorem"] == "programVerified"
+    # The function has no input and no choice, so there is only one witness.
     trap = rows["div_new_trap"]
     assert trap["ends"] == {"old": "returns", "new": "undefined"}
     assert trap["witness"] == [[], [["returns", "fallthrough", [0x7f800000]], ["undefined"]]]
     for name in ("sum_split", "root_split"):
         old, new = rows[name]["witness"][1]
         assert old[2][0] == old[2][1] and new[2][0] != new[2][1]
-    inputs, (old, new) = rows["div_by_reciprocal"]["witness"]
-    assert inputs[0][1][1] == 0x01000000 and old[2] == [0x00555555] and new[2] == [0x00555556]
+    counterexample(rows["div_by_reciprocal"], [32], 1)
+    # Only the negative zero changes if a positive zero is added.
     assert rows["add_plus_zero_f32"]["witness"][0][0][1][1] == 0x80000000
 
 
@@ -72,6 +76,7 @@ def check_signed_zero():
         assert row["status"] == "REFUTED" and row["scope"] == "Function", row
         assert row["theorem"] == "programVerified" and row["direction"] == "new_refines_old"
         assert Path("signed-zero", row["claim"]).read_text().count(".mark (.flip .single)") == 2
+    # The functions have no input. Only one sign is wrong in the first pair, and only the order can change in the second.
     assert [end[2] for end in rows["enable_nsz"]["witness"][1]] == [[0x80000000], [0]]
     old, new = rows["shared_sum"]["witness"][1]
     assert sorted(old[2]) == [0, 0x80000000] and new[2] == [0, 0]

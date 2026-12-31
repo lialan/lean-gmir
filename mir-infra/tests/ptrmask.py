@@ -4,6 +4,9 @@ from pathlib import Path
 import subprocess
 import sys
 
+sys.path.append(str(Path(__file__).resolve().parent))
+from refuted import counterexample
+
 gm = ".lake/build/bin/gmir"
 source = Path(__file__).resolve().parents[2] / ".build/llvm/src/llvm/test/CodeGen/AMDGPU/GlobalISel"
 evidence = Path("ptrmask-pass")
@@ -43,8 +46,7 @@ def check_exposed(report):
     row = report["runs"][0]["functions"]["exposed_bit"]
     assert row["status"] == "REFUTED" and row["scope"] == "Function"
     assert row["direction"] == "new_refines_old"
-    assert row["witness"][1] == [["returns", "fallthrough", [0]],
-                                  ["returns", "fallthrough", [1 << 32]]]
+    counterexample(row, [32], 1)
 
 
 if sys.argv[1] == "prove":

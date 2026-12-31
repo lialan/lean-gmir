@@ -4,6 +4,9 @@ from pathlib import Path
 import subprocess
 import sys
 
+sys.path.append(str(Path(__file__).resolve().parent))
+from refuted import changed_bytes, check_inputs
+
 gm = ".lake/build/bin/gmir"
 source = Path(__file__).resolve().parents[2] / ".build/llvm/src/llvm/test/CodeGen/AMDGPU/GlobalISel"
 
@@ -67,9 +70,12 @@ if sys.argv[1] == "prove":
         row = rows[name]
         assert row["status"] == "REFUTED" and row["scope"] == "Function", row
         assert row["direction"] == "new_refines_old"
-    probes = rows["moved_store"]["witness"][1]
-    assert [[3, 4], [7, 0]] in probes and [[3, 8], [0, 7]] in probes
-    assert [[5, 4], [7, 13]] in rows["changed_payload"]["witness"][1]
+    # The address can have more than one value. The bytes of the two payloads are constants.
+    for name in ("moved_store", "changed_payload"):
+        check_inputs(rows[name]["witness"][0], [32])
+    moved = changed_bytes(rows["moved_store"]["witness"][1])
+    assert moved and all(space == 3 for space, _, _ in moved), rows["moved_store"]
+    assert changed_bytes(rows["changed_payload"]["witness"][1]) == [(5, 7, 13)], rows["changed_payload"]
 
     report = json.loads(subprocess.check_output(
         [gm, "pass", source / "combine-add-nullptr.mir", "--forward", "--strict-ci",

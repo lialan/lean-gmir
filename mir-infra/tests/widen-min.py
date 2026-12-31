@@ -4,6 +4,9 @@ from pathlib import Path
 import subprocess
 import sys
 
+sys.path.append(str(Path(__file__).resolve().parent))
+from refuted import counterexample
+
 
 def body(name, after):
     code = ["liveins: $vgpr0"]
@@ -49,7 +52,7 @@ if sys.argv[1] == "prove":
         assert row["status"] == status and row["scope"] == "Function", row
         assert row["direction"] == "new_refines_old" and row["theorem"] == "programVerified"
         assert row["composition"] == "choice-extension"
-    assert rows["wrong"]["witness"][1] == [["returns", "SI_RETURN", [1]], ["returns", "SI_RETURN", [0]]]
+    counterexample(rows["wrong"], [32], 1)
 else:
     replay = json.loads(subprocess.check_output([gm, "replay", "--strict", "--evidence", out]))
     assert replay["status"] == "ACCEPTED" and replay["libraryChecks"] == 1

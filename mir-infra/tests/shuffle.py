@@ -4,6 +4,9 @@ from pathlib import Path
 import subprocess
 import sys
 
+sys.path.append(str(Path(__file__).resolve().parent))
+from refuted import counterexample
+
 gm = ".lake/build/bin/gmir"
 evidence = Path("shuffle-pass")
 
@@ -96,11 +99,8 @@ def packed_cases():
                 [7, 8, ["in", 3, 16]],
             ]
     row = rows["wrong_operand"]
-    assert row["status"] == "REFUTED" and row["scope"] == "Function", row
-    assert row["witness"][1] == [
-        ["returns", "fallthrough", [0, 0]],
-        ["returns", "fallthrough", [16, 0]],
-    ]
+    assert row["scope"] == "Function", row
+    counterexample(row, [16] * 4, 2)
     row = rows["missing"]
     # Only a poison lane of a live-in needs the second freeze, and the entry
     # contract excludes it. The proof of a choice cannot use the contract.

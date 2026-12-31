@@ -64,6 +64,7 @@ def check_controls():
     $vgpr0 = COPY %2(f32)"""
     row = compare("zero_sign", rem, rem.replace("G_FREM %0, %1", "G_FCONSTANT float 0.0"), 4)
     assert row["status"] == "REFUTED" and row["scope"] == "Function"
+    # The function has no input, so there is only one witness.
     assert [end[2] for end in row["witness"][1]] == [[0x80000000], [0]]
 
     # Independent target lanes can disagree, but a shared source pick cannot.

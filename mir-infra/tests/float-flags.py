@@ -47,6 +47,7 @@ def prove():
             continue
         assert row["scope"] == "Function" and row["direction"] == "new_refines_old"
         assert row["theorem"] == "programVerified"
+    # The operands of the first two are constants. The flag of the third can only add poison.
     assert [end[2] for end in rows["overflow"]["witness"][1]] == [[0x7f800000], [None]]
     old, new = rows["nsz_users_equal"]["witness"][1]
     assert sorted(old[2]) == [0, 0x80000000] and new[2] == [0, 0]

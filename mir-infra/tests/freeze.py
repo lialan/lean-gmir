@@ -4,6 +4,9 @@ from pathlib import Path
 import subprocess
 import sys
 
+sys.path.append(str(Path(__file__).resolve().parent))
+from refuted import counterexample
+
 
 def wide_body(name, after):
     # Eight independent outputs, with more than 128 scalar instructions.
@@ -75,12 +78,12 @@ if sys.argv[1] == "prove":
         assert row["scope"] == "Function" and row["theorem"] == "programVerified"
     assert "ChoicesSim.insertFreezes" in (out / rows["shared"]["claim"]).read_text()
     assert "Fix.extend true" in (out / rows["signed"]["claim"]).read_text()
-    before, after = rows["wrong_last"]["witness"][1]
-    assert before[2] == [17] * 8 and after[2] == [17] * 7 + [16]
-    before, after = rows["wrong_bound"]["witness"][1]
-    assert before[2][1] == 7 and after[2][1] == 6
-    assert rows["wrong"]["witness"][1] == [
-        ["returns", "SI_RETURN", [0, 1]], ["returns", "SI_RETURN", [0, 0]]]
+    # Only the last output is wrong.
+    for name, count in (("wrong", 2), ("wrong_last", 8), ("wrong_bound", 2)):
+        *same, (old, new) = counterexample(rows[name], [32] * (8 if name == "wrong_last" else 1), count)
+        assert all(x == y for x, y in same) and old != new, rows[name]
+    # Each input above the bound gives these two values.
+    assert (old, new) == (7, 6), rows["wrong_bound"]
 else:
     replay = json.loads(subprocess.check_output([gm, "replay", "--strict", "--evidence", out]))
     assert replay["status"] == "ACCEPTED" and replay["libraryChecks"] == 1

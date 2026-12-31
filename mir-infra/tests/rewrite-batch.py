@@ -38,6 +38,7 @@ if sys.argv[1] == "prove":
     assert same["forward"]["status"] == same["reverse"]["status"] == same["status"] == "PROVED"
     assert less == again and len(list(directory.glob("*.gmir"))) == 3
     assert less["forward"]["status"] == "PROVED" and less["reverse"]["status"] == "REFUTED"
+    # Only the largest input overflows.
     assert less["reverse"]["witness"] == [[255], [[0, None]]]
     assert less["status"] == "REFUTED" and less["replay"] == "ACCEPTED"
     assert nan["forward"]["status"] == "UNKNOWN" and nan["reverse"]["status"] == "REFUTED"

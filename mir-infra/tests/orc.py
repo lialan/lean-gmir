@@ -4,6 +4,9 @@ from pathlib import Path
 import subprocess
 import sys
 
+sys.path.append(str(Path(__file__).resolve().parent))
+from refuted import counterexample
+
 gm = ".lake/build/bin/gmir"
 source = Path(__file__).resolve().parents[2] / ".build/llvm/src/llvm/test/CodeGen/RISCV/GlobalISel"
 evidence = Path("orc-pass")
@@ -30,7 +33,8 @@ def check_pass(report):
 def check_deleted(report):
     row = report["runs"][0]["functions"]["combine"]
     assert row["status"] == "REFUTED" and row["scope"] == "Function"
-    assert row["direction"] == "new_refines_old" and row["witness"] == [[1], [[255, 1]]]
+    assert row["direction"] == "new_refines_old"
+    counterexample(row, [32], 1)
     region, = row["regions"]
     assert region["status"] == "REGION_REFUTED"
 

@@ -225,8 +225,9 @@ def interface():
     assert result.returncode == 4, result.stdout
     row = json.loads(result.stdout)["runs"][0]["functions"]["scalar"]
     assert row["status"] == R and "entryPolicy" not in row, row
-    # The value and its known bits. An input of an interface can carry facts.
-    assert row["witness"] == [[["poison", "00000000", "00000000"]], [[0, None]]], row
+    # Only poison gives a different result. An input of an interface can carry facts, so its known bits follow the value.
+    ((value, _, _),), outputs = row["witness"]
+    assert value == "poison" and outputs == [[0, None]], row
     assert "EntryContract" not in Path("virtual", row["claim"]).read_text()
 
 

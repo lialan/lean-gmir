@@ -46,6 +46,7 @@ def check_modes():
     assert rows["mode_f32_single"]["environment"]["fp64FP16Input"] == "ieee"
     row = rows["fminnum_mode_sign_wrong"]
     assert row["environment"]["fp32Input"] == "positivezero"
+    # The operands are constants and the new side has no choice, so there is only one witness.
     assert [end[2] for end in row["witness"][1]] == [[0x80000001], [0x80000000]]
     for name, counts in (("fmad_lack_split", (1, 2)), ("fmad_lack_fuse", (2, 1))):
         binding = json.loads(Path("modes", f"binding-{rows[name]['index']}.json").read_bytes())

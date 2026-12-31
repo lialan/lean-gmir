@@ -4,6 +4,9 @@ from pathlib import Path
 import subprocess
 import sys
 
+sys.path.append(str(Path(__file__).resolve().parent))
+from refuted import counterexample
+
 gm = ".lake/build/bin/gmir"
 source = Path(__file__).resolve().parents[2] / ".build/llvm/src/llvm/test/CodeGen/AArch64/GlobalISel"
 
@@ -70,11 +73,11 @@ def check_rotates(report):
 
 def check_counterexamples():
     cases = {
-        "zero": ("G_CTLZ", "G_CTLZ_ZERO_POISON", 32, [[0], [[32, None]]]),
-        "wide": ("G_CTTZ_ZERO_POISON", "G_CTLZ_ZERO_POISON", 5, [[1], [[0, 31]]]),
-        "signs": ("G_CTLS", "G_CTTZ_ZERO_POISON", 5, [[0], [[31, None]]]),
-        "permute": ("G_BSWAP", "G_BITREVERSE", 32, [[1], [[1 << 24, 1 << 31]]]),
-        "narrow": ("G_CTPOP", "G_CTLZ", 5, None),
+        "zero": ("G_CTLZ", "G_CTLZ_ZERO_POISON", 32),
+        "wide": ("G_CTTZ_ZERO_POISON", "G_CTLZ_ZERO_POISON", 5),
+        "signs": ("G_CTLS", "G_CTTZ_ZERO_POISON", 5),
+        "permute": ("G_BSWAP", "G_BITREVERSE", 32),
+        "narrow": ("G_CTPOP", "G_CTLZ", 5),
     }
     pairs = {"signed_pair": ("G_SEXT", "G_SADDLP"), "wrong_pair": ("G_SEXT", "G_UADDLP")}
     paths = [Path("bit-old.mir"), Path("bit-new.mir")]
@@ -144,18 +147,22 @@ body: |
     assert rows["signed_pair"]["basis"] == "function-theorem"
     high = rows["bad_high"]
     assert high["status"] == "REFUTED" and high["scope"] == "Function", high
-    assert high["witness"] == [[0, 0], [[0, 0], [0, 1]]], high
+    (old, new), changed = counterexample(high, [64] * 2, 2)
+    assert old == new and changed == (0, 1), high
     wrong = rows["wrong_pair"]
     assert wrong["status"] == "REFUTED" and wrong["basis"] == "function-refutation"
     assert wrong["scope"] == "Function"
-    assert wrong["witness"] == [[0, 2**31], [[2**64 - 2**31, 2**31]]]
-    for name, (_, _, _, witness) in cases.items():
+    counterexample(wrong, [32] * 2, 1)
+    # Only the input zero gives poison on the new side.
+    assert rows["zero"]["witness"] == [[0], [[32, None]]], rows["zero"]
+    for name in cases:
         row = rows[name]
-        if witness is None:
+        if name == "narrow":
             assert row["status"] == "UNSUPPORTED" and row["reason"] == "count result too narrow"
         else:
             assert row["status"] == "REFUTED" and row["basis"] == "function-refutation"
-            assert row["scope"] == "Function" and row["witness"] == witness
+            assert row["scope"] == "Function"
+            counterexample(row, [32], 1)
 
 
 if sys.argv[1] == "prove":

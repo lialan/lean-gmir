@@ -4,6 +4,9 @@ from pathlib import Path
 import subprocess
 import sys
 
+sys.path.append(str(Path(__file__).resolve().parent))
+from refuted import counterexample
+
 gm = ".lake/build/bin/gmir"
 root = Path(__file__).resolve().parents[2]
 source = root / ".build/llvm/src/llvm/test/CodeGen/AMDGPU/GlobalISel/combine-fcanonicalize.mir"
@@ -60,9 +63,7 @@ if sys.argv[1] == "prove":
     raw = rows["raw"]
     check(raw, "REFUTED")
     assert raw["exit"] == "VGPR0,VGPR1"
-    assert raw["witness"] == [[[32, [1048576, 0x7f800001]]],
-                              [["returns", "fallthrough", [0x7fc00001] * 2],
-                               ["returns", "fallthrough", [0x7f800001] * 2]]]
+    counterexample(raw, [32], 2)
     # The flush bit disagrees with the IR attribute. Strict FP is also out of scope.
     for name in ("flush", "strict"):
         assert rows[name]["status"] == "UNSUPPORTED" and "floating-point environment" in rows[name]["reason"], rows[name]

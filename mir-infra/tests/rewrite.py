@@ -174,6 +174,8 @@ def tamper(original, path, replacement):
     obj = evidence
     for key in path[:-1]:
         obj = obj[key]
+    if callable(replacement):
+        replacement = replacement(obj[path[-1]])
     assert obj[path[-1]] != replacement
     obj[path[-1]] = replacement
     bad = Path("bad-cert.json")
@@ -575,17 +577,17 @@ ret %a, %r
 
 
 flag_cases = [
-    ("nuw G_TRUNC", "i4", 16, 0),
-    ("nsw G_TRUNC", "i4", 8, 8),
-    ("nsw nuw G_TRUNC", "i4", 8, 8),
-    ("nneg G_ZEXT", "i16", 128, 128),
-    ("nneg G_UITOFP", "f32", 128, 0x43000000),
+    ("nuw G_TRUNC", "i4"),
+    ("nsw G_TRUNC", "i4"),
+    ("nsw nuw G_TRUNC", "i4"),
+    ("nneg G_ZEXT", "i16"),
+    ("nneg G_UITOFP", "f32"),
 ]
 
 
 def flag_inputs():
     args = Path("flag-inputs.json")
-    for op, ty, _, _ in flag_cases:
+    for op, ty in flag_cases:
         rule = Path(op.replace(" ", "-") + ".mir")
         rule.write_text(f"%r:_({ty}) = {op.split()[-1]} %x(i8)\nret %r\n=>\n"
                         f"%r:_({ty}) = {op} %x(i8)\nret %r\n")
@@ -648,6 +650,26 @@ if sys.argv[1] == "prove":
             assert "target NaN choices" in result["failures"][0]["response"]
 
 
+class Form:
+    """A refuted rewrite with more than one counterexample: the width of each input and the number of the outputs.
+
+    An input <vscale x N x iW> has the width (N, W)."""
+    def __init__(self, widths, outputs):
+        self.widths, self.outputs = widths, outputs
+
+    def check(self, witness, slot):
+        inputs, pairs = witness
+        assert len(inputs) == len(self.widths) and len(pairs) == self.outputs, witness
+        for value, width in zip(inputs, self.widths):
+            lanes, width = width if isinstance(width, tuple) else (1, width)
+            for lane in value if lanes > 1 else [value]:
+                # A poison input has its known bits.
+                assert (lane[0] == "poison" if isinstance(lane, list) else 0 <= int(lane) < 1 << width), witness
+            assert lanes == 1 or len(value) == lanes, witness
+        old, new = pairs[slot]
+        assert old is not None and old != new, witness
+
+
 def check_case(case):
     name, slot, witness = case
     source = Path(name + ".mir")
@@ -673,7 +695,14 @@ def check_case(case):
         assert "samples.find?" not in json.loads(cert.read_bytes())["claim"]
     assert result["status"] == ("REFUTED" if witness else "PROVED"), result
     assert result["scope"] == "Rewrite" and result["direction"] == "new_refines_old"
-    assert result.get("output") == slot and result.get("witness") == witness, result
+    # Two lanes of some cases can be wrong, and the first wrong output has the counterexample.
+    slots = slot if isinstance(slot, tuple) else (slot,)
+    assert result.get("output") in slots, result
+    if isinstance(witness, Form):
+        slot = result["output"]
+        witness.check(result["witness"], slot)
+    else:
+        assert result.get("witness") == witness, result
     if slot is not None:
         counter = result["counterexample"]
         assert counter["output"] == slot
@@ -711,19 +740,20 @@ def check_case(case):
     print(name, result["status"], result.get("replay", ""), flush=True)
 
 
+# Name, failing output and witness. A fixed witness is the only one, or the driver writes it without a search.
 cases = [
-    *((op.replace(" ", "-"), 0, [[x], [[old, None]]]) for op, _, x, old in flag_cases),
+    *((op.replace(" ", "-"), 0, Form([8], 1)) for op, _ in flag_cases),
     ("carry-json", None, None),
     ("regroup", None, None),
     ("subvector", None, None),
     ("lane-sign", None, None),
     ("signed-product", None, None),
-    ("wrong-product", 1, [[0, 129], [[0, 0], [16641, 16129]]]),
+    ("wrong-product", (0, 1), Form([8] * 2, 2)),
     ("scalable", None, None),
     ("scalable-gep", None, None),
     ("splat-class", None, None),
     ("scalable-guard", None, None),
-    ("scalable-overflow", 2, [[[1, 1], [255, 255]], [[1, 1]] * 2 + [[0, None]] * 2]),
+    ("scalable-overflow", 2, Form([(2, 8)] * 2, 4)),
     *((name, None, None) for name in amdgpu_terms),
     *((name, None, None) for name in bfloat_terms),
     ("pack-bf16", None, None),
@@ -750,36 +780,36 @@ cases = [
     ("ptr", None, None),
     ("ptrmask-p8", None, None),
     ("ptrmask-index", None, None),
-    ("bad-mask", 0, [[1 << 48, 0], [[1 << 48, 0]]]),
-    ("added", 0, [[0, 0, 0], [[1, None]]]),
+    ("bad-mask", 0, Form([128, 64], 1)),
+    ("added", 0, Form([64] * 3, 1)),
     ("tracked", None, None),
     ("ctlz-nonzero", 0, [[0], [[32, None]]]),
     ("pack", None, None),
-    ("swapped", 0, [[0, 0, 1, 0], [[1, 256], [0, 0]]]),
+    ("swapped", (0, 1), Form([16, 16, 16, 32], 2)),
     ("shuffle", None, None),
     ("vector", None, None),
     ("guard", None, None),
     ("dynamic", None, None),
-    ("flipped", 2, [[0, 0, 0, 0, 0, 1, 0, 0], [[0, 0], [0, 0], [1, 0], [0, 0]]]),
+    ("flipped", 2, Form([8] * 8, 4)),
     ("amdgcn", None, None),
     ("mulhi", None, None),
     ("bfe-width", None, None),
-    ("wrong-sign", 0, [[1, 1 << 23], [[0xffffffff, 0]]]),
+    ("wrong-sign", 0, Form([32] * 2, 1)),
     ("convert", None, None),
-    ("changed", 1, [[128], [[55296, 55296], [22528, 55296], [22528, 22528]]]),
-    ("reverse", 0, [[31745], [[31745, 32257]]]),
+    ("changed", 1, Form([8], 3)),
+    ("reverse", 0, Form([16], 1)),
     ("mixed-nan", 1, [[31745], [[32257, 31745], [31745, 0]]]),
     ("merged", None, None),
     ("knownbits", None, None),
     ("orc-b", None, None),
-    ("wrong-byte", 0, [[1024], [[65280, 0]]]),
+    ("wrong-byte", 0, Form([32], 1)),
     ("frexp-sext", None, None),
     ("frexp-trunc", None, None),
     ("ldexp-sext", None, None),
     ("med3-nnan", None, None),
-    ("bad-exp", 1, [[1], [[0x3800, 0x3800], [0xffffffffffffffe9, 0xffe9]]]),
-    ("bad-slot", 1, [[1], [[0x3800, 0x3800], [0xffffffffffffffe9, 0x3800]]]),
-    ("bad-scale", 0, [[1, 0x8000], [[0, 0x7f800000]]]),
+    ("bad-exp", 1, Form([16], 2)),
+    ("bad-slot", 1, Form([16], 2)),
+    ("bad-scale", 0, Form([32, 16], 1)),
     ("normal-bits", None, None),
     ("ubfx-mask", None, None),
     ("wordsym-guard", None, None),
@@ -792,7 +822,7 @@ if sys.argv[1] == "replay":
     tamper(Path("nsw-G_TRUNC.cert"), ["binding", "dag", "nodes", 1, 0], "G_ZEXT")
     tamper(Path("scalable.cert"), ["binding", "layout", "scalable"], 4)
     tamper(Path("scalable-gep.cert"), ["claim"], json.loads(Path("scalable.cert").read_bytes())["claim"])
-    tamper(Path("scalable-overflow.cert"), ["result", "witness", 0, 0, 1], 0)
+    tamper(Path("scalable-overflow.cert"), ["result", "witness", 0, 0, 1], lambda lane: lane ^ 1)
     tamper(Path("scalable-overflow.cert"), ["result", "witness", 1, 3, 1], 254)
     tamper(Path("scalable-overflow.cert"), ["result", "output"], 1)
     tamper(Path("scalable-overflow.cert"), ["result", "vscale"], 2)
@@ -814,7 +844,7 @@ if sys.argv[1] == "replay":
     tamper(Path("ptrmask-index.cert"), ["binding", "layout", "pointer_layout"], "p8:128:128:128:64")
     tamper(Path("ptr.cert"), ["binding", "layout", "pointer_outputs"], [])
     tamper(Path("added.cert"), ["binding", "dag", "nodes", 1, 2, 2], ["in", 2, 64])
-    tamper(Path("swapped.cert"), ["result", "witness", 0, 3], 1)
+    tamper(Path("swapped.cert"), ["result", "witness", 0, 3], lambda index: index ^ 1)
     tamper(Path("shuffle.cert"), ["binding", "layout", "outputs"], [[2, 8], [2, 8]])
     tamper(Path("guard.cert"), ["binding", "dag", "guard", 2], ["true"])
     tamper(Path("flipped.cert"), ["result", "output"], 1)

@@ -59,6 +59,7 @@ def check_controls():
         else:
             check(row, cases[name][-1])
     for op, want in fixtures.TIES.items():
+        # The functions of these cases have no input, so each has only one witness.
         row = rows[op.lower() + "_wrong_tie"]
         old, new = row["witness"][1]
         assert old[2] == [fixtures.THREE if want == 3 else fixtures.TWO]

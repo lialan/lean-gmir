@@ -4,6 +4,9 @@ from pathlib import Path
 import subprocess
 import sys
 
+sys.path.append(str(Path(__file__).resolve().parent))
+from refuted import counterexample
+
 root = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(root / "tests"))
 import float_arith_cases as arithmetic
@@ -47,14 +50,11 @@ def check(rows, cases):
             else:
                 [(old, new)] = outputs
             assert old != new, row
+    # A comparison gives zero or one, and the new side has a true comparison in place of a false one.
     for name in ("join", "self_wrong_guard"):
-        assert rows[name]["witness"] == [
-            [[32, [1048576, 0x7f800001]]],
-            [["returns", "S_ENDPGM 0", [0]], ["returns", "S_ENDPGM 0", [1]]],
-        ]
-    for name, bits in {"class_quiet_bf16": [0x7fc0, 0], "class_quiet_f16": [0x7e00, 0],
-                       "unordered_bf16": [0, 0x7f81], "integer_test": [0x80000000, 0]}.items():
-        assert [x[1][1] for x in rows[name]["witness"][0]] == bits, rows[name]
+        assert counterexample(rows[name], [32], 1) == [(0, 1)], rows[name]
+    for name in ("class_quiet_bf16", "class_quiet_f16", "unordered_bf16", "integer_test"):
+        counterexample(rows[name], [32] * 2, 1)
 
 
 if sys.argv[1] == "prove":

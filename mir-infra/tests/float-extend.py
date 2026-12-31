@@ -4,6 +4,9 @@ from pathlib import Path
 import subprocess
 import sys
 
+sys.path.append(str(Path(__file__).resolve().parent))
+from refuted import counterexample
+
 root = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(root / "tests"))
 import float_cases
@@ -42,9 +45,9 @@ if sys.argv[1] == "prove":
         inputs, (old, new) = row["witness"]
         assert new == ["returns", "fallthrough", [None]]
         if name == "nan_operand":
-            assert inputs == [[32, [1048576, 0x7f800001]]]
-            assert old[2] == [0x7ff8000000000000]
+            counterexample(row, [32], 1)
         else:
+            # The operands are constants, so there is only one witness.
             assert inputs == [] and old[2] == [0x7fc00000]
 
     source = root / ".build/llvm/src/llvm/test/CodeGen/AMDGPU/GlobalISel/legalize-fpext.mir"

@@ -4,6 +4,9 @@ from pathlib import Path
 import subprocess
 import sys
 
+sys.path.append(str(Path(__file__).resolve().parent))
+from refuted import changed_bytes, check_inputs
+
 gm = ".lake/build/bin/gmir"
 source = Path(__file__).resolve().parents[2] / ".build/llvm/src/llvm/test/CodeGen/AArch64"
 real = Path("shift-logic")
@@ -53,17 +56,19 @@ def check_controls():
     assert report["counts"] == {"PROVED": 1, "REFUTED": 4}, report
     rows = report["runs"][0]["functions"]
     assert rows["unchanged"]["status"] == "PROVED"
-    for name, byte, values in [
-        ("result", [7, 7], [[13], [7]]),
-        ("payload", [7, 13], [[13], [13]]),
-        ("reordered", [13, 7], [[13], [13]]),
-        ("second_output", [7, 7], [[13, 7], [13, 13]]),
+    # The registers and the stored bytes are constants. Only the address can have more than one value.
+    for name, change, values in [
+        ("result", [], [[13], [7]]),
+        ("payload", [(0, 7, 13)], [[13], [13]]),
+        ("reordered", [(0, 13, 7)], [[13], [13]]),
+        ("second_output", [], [[13, 7], [13, 13]]),
     ]:
         row = rows[name]
         assert row["status"] == "REFUTED" and row["scope"] == "Function", row
         assert row["direction"] == "new_refines_old"
-        (_, probes), registers = row["witness"]
-        assert probes[0] == [[0, 4], byte] and registers == values, row
+        (inputs, probes), registers = row["witness"]
+        check_inputs(inputs, [64])
+        assert changed_bytes(probes) == change and registers == values, row
         claim = (controls / row["claim"]).read_text()
         assert "theorem returnsNormally" in claim and "not_refinesOn_of_refutes" in claim
 

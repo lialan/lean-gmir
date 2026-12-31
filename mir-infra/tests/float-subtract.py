@@ -4,6 +4,9 @@ from pathlib import Path
 import subprocess
 import sys
 
+sys.path.append(str(Path(__file__).resolve().parent))
+from refuted import counterexample
+
 root = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(root / "tests"))
 from fastmath_cases import op, run
@@ -36,9 +39,7 @@ def check_pairs():
         assert row["status"] == ("REFUTED" if name == "missing_neg" else "PROVED"), row
         assert row["scope"] == "Function" and row["direction"] == "new_refines_old"
         assert row["theorem"] == "programVerified"
-    inputs, ends = rows["missing_neg"]["witness"]
-    assert [r[1][1] for r in inputs] == [0, 1]
-    assert [end[2] for end in ends] == [[0x80000001], [1]]
+    counterexample(rows["missing_neg"], [32] * 2, 1)
 
 
 def check_legalizer():

@@ -24,6 +24,9 @@ from pathlib import Path
 import subprocess
 import sys
 
+sys.path.append(str(Path(__file__).resolve().parent))
+from refuted import counterexample
+
 gmir = Path(".lake/build/bin/gmir").resolve()
 examples = Path(__file__).resolve().parents[2] / "examples"
 P, R, U, N, I = "PROVED", "REFUTED", "UNSUPPORTED", "UNKNOWN", "INVALID_INPUT"
@@ -109,11 +112,13 @@ if __name__ == "__main__" and sys.argv[1] == "prove":
     rows = dict(zip([*CASES, *OPEN], report["results"], strict=True))
     for name, (_, status) in CASES.items():
         decided(rows[name], status, name)
-    # The witness satisfies the facts: the divisor is two, and the other divisor is zero.
+    # The facts permit only the divisor two, and only the divisor zero makes the defined inputs of "trap" fail.
     assert rows["known-two"]["witness"][0][1] == 2, rows["known-two"]
-    assert rows["known-two"]["counterexample"]["observed"]["outputs"] == [["00", "01"]], rows["known-two"]
+    counterexample(rows["known-two"], [8] * 2, 1)
     assert rows["trap"]["witness"][0][1] == 0 and rows["trap"]["ends"] == {"old": "returns", "new": "undefined"}
-    assert rows["choice-trap"]["witness"][0][2] == 0 and rows["choice-trap"]["ends"] == rows["trap"]["ends"]
+    # A poison divisor also has no result.
+    assert len(rows["choice-trap"]["witness"][0]) == 3 and rows["choice-trap"]["ends"] == rows["trap"]["ends"]
+    # The new side clears only the highest bit, so each witness has this bit.
     assert int(rows["choice-wide"]["witness"][0][1]) >> 127 == 1, rows["choice-wide"]
     for name, (_, reason, other) in OPEN.items():
         row = rows[name]

@@ -4,6 +4,9 @@ from pathlib import Path
 import subprocess
 import sys
 
+sys.path.append(str(Path(__file__).resolve().parent))
+from refuted import counterexample
+
 gm = ".lake/build/bin/gmir"
 evidence = Path("bitcast-pass")
 if sys.argv[1] == "prove":
@@ -71,7 +74,7 @@ body: |
     assert run.returncode == 4, run.stdout
     row = json.loads(run.stdout)["runs"][0]["functions"]["swap_pointer"]
     assert row["scope"] == "Function" and row["status"] == "REFUTED"
-    assert row["witness"] == [[0, 1], [[0, 1]]]
+    counterexample(row, [64] * 2, 1)
 else:
     replay = json.loads(subprocess.check_output(
         [gm, "replay", "--strict", "--evidence", "pointer-diff"]))

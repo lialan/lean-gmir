@@ -4,6 +4,9 @@ from pathlib import Path
 import subprocess
 import sys
 
+sys.path.append(str(Path(__file__).resolve().parent))
+from refuted import counterexample
+
 gm = ".lake/build/bin/gmir"
 source = Path(__file__).resolve().parents[2] / ".build/llvm/src/llvm/test/CodeGen/AArch64/GlobalISel"
 cases = {"fold-select": 3, "fold-fp-select": 11, "select-fcmp": 6}
@@ -90,8 +93,9 @@ body: |
     rows = run("conditions-wrong", 4, "diff", *paths, "--forward")
     row = rows["unordered"]
     assert row["status"] == "REFUTED" and row["basis"] == "function-refutation"
-    nan = 0x7F800001
-    assert row["witness"] == [[nan], [[1, nan], [0, nan]]]
+    # The comparison is true only on the old side. $s0 does not change.
+    condition, (old, new) = counterexample(row, [32], 2, sides=True)
+    assert condition == (1, 0) and old == new, row
     claim = Path("conditions-wrong", row["claim"]).read_text()
     assert "probe" not in claim and "by decide +kernel" in claim
     assert rows["flush"]["status"] == "UNSUPPORTED" and "environment" in rows["flush"]["reason"]
@@ -110,6 +114,7 @@ else:
     report = Path("conditions-wrong/report.json")
     original = report.read_bytes()
     changed = json.loads(original)
+    # Zero is not a NaN, so it is not a counterexample.
     changed["runs"][0]["functions"]["unordered"]["witness"][0][0] = 0
     try:
         report.write_text(json.dumps(changed, separators=(",", ":")) + "\n")

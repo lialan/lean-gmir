@@ -4,6 +4,9 @@ from pathlib import Path
 import subprocess
 import sys
 
+sys.path.append(str(Path(__file__).resolve().parent))
+from refuted import counterexample
+
 gm = ".lake/build/bin/gmir"
 tests = Path(__file__).resolve().parents[2] / ".build/llvm/src/llvm/test/CodeGen/AMDGPU/GlobalISel"
 cases = {"build-vector": 28, "build-vector-splat": 1, "build-vector-trunc": 5,
@@ -118,7 +121,8 @@ body: |
     row = run["functions"]["split"]
     assert row["scope"] == "Function" and row["status"] == "REFUTED"
     assert row["direction"] == "new_refines_old"
-    assert row["witness"] == [[1], [[1, 0], [0, 1]]]
+    low, high = counterexample(row, [512], 2)
+    assert low == high[::-1], row
 
 
 def diff():
@@ -151,7 +155,8 @@ body: |
     run, = check("swapped", "diff", before, after, "--forward", code=4)
     row = run["functions"]["observe"]
     assert row["scope"] == "Function" and row["status"] == "REFUTED"
-    assert row["witness"] == [[0, 1], [[0, 0], [0, 1], [1, 0]]]
+    (old, new), first, second = counterexample(row, [32] * 2, 3)
+    assert old == new and first == second[::-1], row
 
 
 if sys.argv[1] == "prove":

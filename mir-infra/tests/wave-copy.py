@@ -4,6 +4,9 @@ from pathlib import Path
 import subprocess
 import sys
 
+sys.path.append(str(Path(__file__).resolve().parent))
+from refuted import counterexample
+
 
 def read_any(name, after):
     varying = name == "any_varying"
@@ -171,10 +174,7 @@ if sys.argv[1] == "prove":
     assert "ChoicesSim.planned" in (out / merged["claim"]).read_text()
     exposed = rows["merge_high"]
     assert exposed["status"] == "REFUTED" and exposed["scope"] == "Function", exposed
-    (_, coins), traces = exposed["witness"]
-    assert coins[0][1] == 1
-    assert traces == [["returns", "SI_RETURN_TO_EPILOG", [0]],
-                      ["returns", "SI_RETURN_TO_EPILOG", [1]]]
+    counterexample(exposed, [32], 1)
     low = rows["low_word"]
     assert low["status"] == "PROVED" and low["scope"] == "Function", low
     assert low["direction"] == "new_refines_old" and low["wave"]["selectors"] == [None]
@@ -183,10 +183,7 @@ if sys.argv[1] == "prove":
     # The target can expose arbitrary high bits. A low-word proof cannot apply.
     high = rows["high_word"]
     assert high["status"] == "REFUTED" and high["scope"] == "Function", high
-    (_, coins), traces = high["witness"]
-    assert coins == [[0, 0, 0, 1 << 16]]
-    assert traces == [["returns", "SI_RETURN_TO_EPILOG", [0]],
-                      ["returns", "SI_RETURN_TO_EPILOG", [1]]]
+    counterexample(high, [32], 1)
     assert rows["pair_ok"]["status"] == "PROVED", rows["pair_ok"]
     bad = rows["pair_poison"]
     assert bad["status"] == "REFUTED" and bad["scope"] == "Function", bad
@@ -194,8 +191,9 @@ if sys.argv[1] == "prove":
     claim = (out / bad["claim"]).read_text()
     assert "¬AMDGPU.WaveRead.Refines" in claim and "WaveRead.onSplat" in claim
     assert "ChoiceProgram.not_refinesOn_of_returns" in claim
-    assert bad["witness"][1] == [["returns", "SI_RETURN_TO_EPILOG", [24]],
-                                 ["returns", "SI_RETURN_TO_EPILOG", [None]]]
+    # The packed amount is too large for each input.
+    (_, new), = counterexample(bad, [32], 1)
+    assert new is None, bad
     for name in ("pair_varying", "any_varying", "any_unbanked", "shared_word"):
         row = rows[name]
         assert row["status"] == "UNSUPPORTED", row
@@ -207,8 +205,7 @@ if sys.argv[1] == "prove":
         assert row["wave"]["selectors"] == [None]
         binding = json.loads((out / f"binding-{row['index']}.json").read_bytes())
         assert "G_AMDGPU_READANYLANE" in [mi[3] for mi in binding["programs"][1]["insts"]]
-    (a, b), outputs = rows["any_changed"]["witness"]
-    assert outputs == [[(a + b) % 2**32, (a - b) % 2**32]]
+    counterexample(rows["any_changed"], [32] * 2, 1)
     good = rows["interleaved"]
     assert good["status"] == "PROVED" and good["theorem"] == "programVerified"
     assert good["wave"]["selectors"] == [None] * 5
@@ -229,7 +226,8 @@ if sys.argv[1] == "prove":
     shift = rows["wide_shift"]
     assert shift["status"] == "REFUTED" and shift["scope"] == "Function", shift
     (x, y), outputs = shift["witness"]
-    assert outputs == [[x, x], [y, y], [x, x], [y, y], [(x << 3) & 0xffffffff, None]]
+    *copies, (old, new) = counterexample(shift, [32] * 2, 5)
+    assert copies == [(x, x), (y, y)] * 2 and old is not None and new is None, shift
     for name, reason in (("clobbered", "nonterminal physical write"), ("broadcast", "wave source")):
         assert rows[name]["status"] == "UNSUPPORTED" and rows[name]["reason"] == reason, rows[name]
 else:

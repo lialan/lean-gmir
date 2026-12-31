@@ -1,8 +1,11 @@
-"""Check NaN folding and signaling NaN witnesses on real AArch64 passes."""
+"""Check NaN folding and the counterexamples of real AArch64 passes."""
 import json
 from pathlib import Path
 import subprocess
 import sys
+
+sys.path.append(str(Path(__file__).resolve().parent))
+from refuted import counterexample
 
 gm = ".lake/build/bin/gmir"
 source = Path(__file__).resolve().parents[2] / ".build/llvm/src/llvm/test/CodeGen/AArch64/GlobalISel"
@@ -32,8 +35,6 @@ for name, count, status in (
         assert row["profile"] == "aarch64-fp-choice/v1" and row["environment"] == "ieee-preserve"
         assert row["theorem"] == "programVerified"
     if status == "REFUTED":
-        inputs, (old, new) = rows["test_v8s16"]["witness"]
-        assert [item[1][1] for item in inputs] == old[2] == [0] * 7 + [0x7c01]
-        assert new[2] == [0] * 7 + [0x7e00]
-        old, new = rows["test_v4s32"]["witness"][1]
-        assert len(old[2]) == len(new[2]) == 4 and old[2] != new[2]
+        counterexample(rows["test_v8s16"], [16] * 8, 8)
+        # The four lanes are in two registers of 64 bits.
+        counterexample(rows["test_v4s32"], [64] * 2, 4)

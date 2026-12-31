@@ -4,6 +4,9 @@ from pathlib import Path
 import subprocess
 import sys
 
+sys.path.append(str(Path(__file__).resolve().parent))
+from refuted import counterexample
+
 root = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(root / "tests"))
 import float_cases
@@ -44,24 +47,18 @@ def check_pairs():
             continue
         assert row["status"] == want and row["scope"] == "Function", row
         assert row["direction"] == "new_refines_old" and row["theorem"] == "programVerified"
-    # The operands and the two sums that the solver found for each format.
-    found = {
-        "f16": ([0x1, 0x3800, 0x1], 0x1, 0x2),
-        "bf16": ([0x1, 0x3f00, 0x1], 0x1, 0x2),
-        "f32": ([0x1, 0x40080030, 0xffffff], 0x1000000, 0x1000001),
-        "f64": ([0xd00c0000810fd401, 0x800bc00249248925, 0xfda000000005a09],
-                0x102560045ec7a4f1, 0x102560045ec7a4f2),
-    }
     for ty, width in wide.WIDTH.items():
-        inputs, (old, new) = rows["fuse" + ("" if ty == "f32" else "_" + ty)]["witness"]
-        assert ([x[1][1] for x in inputs], *old[2], *new[2]) == found[ty], (ty, inputs, old, new)
-        assert rows["fma_plus_zero_" + ty]["witness"][0][0][1][1] == 1 << (width - 1)
+        # A narrow value has a register of 32 bits.
+        register = max(width, 32)
+        counterexample(rows["fuse" + ("" if ty == "f32" else "_" + ty)], [register] * 3, 1)
+        counterexample(rows["fma_plus_zero_" + ty], [register], 1)
+        if width == register:
+            # Only the negative zero changes if a positive zero is added.
+            assert rows["fma_plus_zero_" + ty]["witness"][0][0][1][1] == 1 << (width - 1)
     old, new = rows["fma_split"]["witness"][1]
     assert old[2][0] == old[2][1] and new[2][0] != new[2][1]
     row = rows["both_opposite"]
-    inputs, (old, new) = row["witness"]
-    assert [x[1][1] for x in inputs] == [0, 0x7f800001, 0]
-    assert old[2] == [0x7fc00000, 0x7fc00000] and new[2] == [0x7fc00000, 0x7f800001]
+    counterexample(row, [32] * 3, 2)
     binding = json.loads(Path("fused", f"binding-{row['index']}.json").read_bytes())
     for side, program in enumerate(binding["effects"]):
         insts = program["insts"]

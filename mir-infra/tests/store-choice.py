@@ -4,6 +4,9 @@ from pathlib import Path
 import subprocess
 import sys
 
+sys.path.append(str(Path(__file__).resolve().parent))
+from refuted import changed_bytes, check_inputs
+
 GMIR = ".lake/build/bin/gmir"
 
 
@@ -57,9 +60,11 @@ if sys.argv[1] == "prove":
     assert rows["narrow"]["status"] == "PROVED"
     assert rows["exposed"]["status"] == "REFUTED"
     assert all(row["scope"] == "Function" for row in rows.values())
-    coins, probes = rows["exposed"]["witness"][1]
-    assert coins == [[0, 0, 0, 65536]]
-    assert [[0, 6], [0, 1]] in probes
+    inputs, (choices, probes) = rows["exposed"]["witness"]
+    check_inputs(inputs, [64, 32])
+    # The old side stores zeros in the high half.
+    changed = changed_bytes(probes)
+    assert choices and changed and all((space, old) == (0, 0) for space, old, _ in changed), rows["exposed"]
     claim = Path("store-choice", rows["narrow"]["claim"]).read_text()
     assert "ChoiceValid.of_coins" in claim and "MemorySim.store" in claim
 else:

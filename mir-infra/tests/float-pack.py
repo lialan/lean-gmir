@@ -4,6 +4,9 @@ from pathlib import Path
 import subprocess
 import sys
 
+sys.path.append(str(Path(__file__).resolve().parent))
+from refuted import counterexample
+
 root = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(root / "tests"))
 import float_cases
@@ -44,11 +47,7 @@ if sys.argv[1] == "prove":
         assert row["direction"] == "new_refines_old" and row["scope"] == "Function"
         assert row["entryPolicy"] == "gmir-entry-v2" and row["widths"] == [16] * 4
     assert rows["packing"]["status"] == "PROVED"
-    assert rows["misplaced"]["status"] == "REFUTED"
-    inputs, (old, new) = rows["misplaced"]["witness"]
-    assert inputs == [[16, [1048576 + i, bits]] for i, bits in enumerate((0, 0, 0, 1))]
-    assert old == ["returns", "fallthrough", [0, 1]]
-    assert new == ["returns", "fallthrough", [0, 2]]
+    counterexample(rows["misplaced"], [16] * 4, 2)
 
     source = root / ".build/llvm/src/llvm/test/CodeGen/AMDGPU/GlobalISel/legalize-fptrunc.mir"
     result = subprocess.run([gm, "pass", source, "--forward", "--strict-ci", "--no-cache",

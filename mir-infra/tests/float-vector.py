@@ -4,6 +4,9 @@ from pathlib import Path
 import subprocess
 import sys
 
+sys.path.append(str(Path(__file__).resolve().parent))
+from refuted import counterexample
+
 gm = ".lake/build/bin/gmir"
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tests"))
 import float_cases
@@ -41,15 +44,11 @@ if sys.argv[1] == "prove":
         else:
             # A counterexample always satisfies the entry contract. These proofs hold for each entry state.
             assert row.get("entryPolicy") == (None if row["status"] == "PROVED" else "gmir-entry-v2"), row
-    inputs, (old, new) = rows["quiet_test_v2f16"]["witness"]
-    assert inputs == [[16, [1048576, 0]], [16, [1048577, 0x7c01]]]
-    assert old[2] == [0, 1] and new[2] == [0, 0]
-    inputs, (old, new) = rows["nnan_is_for_one_lane"]["witness"]
-    assert inputs == [[32, [1048576, 0x7f800001]], [32, [1048577, 0]]]
-    assert old[2] == [0x80000000] and new[2] == [0]
-    inputs, (old, new) = rows["wrong_high_mask"]["witness"]
-    assert inputs == [[16, [1048576, 0]], [16, [1048577, 0]]]
-    assert old[2] == [0x8000, 0x8000] and new[2] == [0x8000, 0]
+    counterexample(rows["quiet_test_v2f16"], [16] * 2, 2)
+    counterexample(rows["nnan_is_for_one_lane"], [32] * 2, 1)
+    # The mask of the low lane is correct.
+    low, high = counterexample(rows["wrong_high_mask"], [16] * 2, 2)
+    assert low[0] == low[1] and high[0] != high[1], rows["wrong_high_mask"]
 else:
     directory = Path("fp-vector")
     row = json.loads((directory / "report.json").read_bytes())["runs"][0]["functions"]["wrong_high_mask"]

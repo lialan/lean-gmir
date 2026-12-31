@@ -4,6 +4,9 @@ from pathlib import Path
 import subprocess
 import sys
 
+sys.path.append(str(Path(__file__).resolve().parent))
+from refuted import counterexample
+
 ROOT = Path(__file__).resolve().parents[2]
 LLVM = ROOT / ".build/llvm"
 LLC = LLVM / "out/bin/llc"
@@ -50,8 +53,8 @@ sed '/ = G_OR /s/G_OR/G_XOR/' review.out
         assert row["captureSource"] == "llvm-pipeline"
         assert row["forwardStatus"] == row["reverse"]["status"] == status
         if code:
-            assert row["witness"] == [[1, 1], [[1, 0]]]
-            assert row["reverse"]["witness"] == [[1, 1], [[0, 1]]]
+            for direction in (row, row["reverse"]):
+                counterexample(direction, [32] * 2, 1)
         else:
             assert row["basis"] == "two-function-theorems"
     SOURCE.write_text("# RUN: llc -unsupported-option %s\n" + source)

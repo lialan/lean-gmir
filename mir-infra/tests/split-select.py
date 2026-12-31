@@ -4,6 +4,9 @@ from pathlib import Path
 import subprocess
 import sys
 
+sys.path.append(str(Path(__file__).resolve().parent))
+from refuted import counterexample
+
 
 def body(name, after):
     code = ["liveins: $vgpr0, $vgpr1",
@@ -70,8 +73,7 @@ if sys.argv[1] == "prove":
         assert row["status"] == status and row["composition"] == "choice-freeze", row
         assert row["scope"] == "Function" and row["theorem"] == "programVerified"
         assert row["direction"] == "new_refines_old"
-    before, after = rows["wrong_mask"]["witness"][1]
-    assert before[2] == [0, 1] and after[2] == [1, 0]
+    counterexample(rows["wrong_mask"], [32] * 2, 2)
     before, after = rows["reversed"]["witness"][1]
     assert before[:2] == after[:2] == ["returns", "SI_RETURN"]
     assert before[2][0] == after[2][0] and before[2][1] != after[2][1]

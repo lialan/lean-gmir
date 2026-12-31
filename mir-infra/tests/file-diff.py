@@ -4,6 +4,9 @@ from pathlib import Path
 import subprocess
 import sys
 
+sys.path.append(str(Path(__file__).resolve().parent))
+from refuted import counterexample
+
 ROOT = Path(__file__).resolve().parents[2]
 GMIR = Path(".lake/build/bin/gmir")
 BIN = Path(".build/mir")
@@ -155,10 +158,7 @@ def check_return_extension():
     assert "ChoicesSim.planned" in (Path("choices") / row["claim"]).read_text()
     reverse = row["reverse"]
     assert reverse["direction"] == "old_refines_new" and reverse["status"] == "REFUTED"
-    (regs, _), (wide, extended) = reverse["witness"]
-    assert regs == [[32, [1048576, 0]]]
-    assert wide == ["returns", "RET_ReallyLR", [0]]
-    assert extended == ["returns", "RET_ReallyLR", [1 << 16]]
+    counterexample(reverse, [32], 1)
     # Choosing the high bits cannot justify changing the low bit.
     assert rows["changed_low"]["forwardStatus"] in {"UNKNOWN", "REFUTED"}
     assert "claim" not in rows["changed_low"] or rows["changed_low"]["forwardStatus"] == "REFUTED"
@@ -199,10 +199,7 @@ body: |
         fix = "Fix.extend false" if name == "unsigned" else "Fix.extend true"
         assert fix in (Path("signed") / row["claim"]).read_text()
         reverse = row["reverse"]
-        assert reverse["status"] == "REFUTED"
-        (_, _), (narrow, wide) = reverse["witness"]
-        assert narrow == ["returns", "RET_ReallyLR", [0]]
-        assert wide == ["returns", "RET_ReallyLR", [1 << 16]]
+        counterexample(reverse, [16], 1)
 
 
 def check_extension_chain():

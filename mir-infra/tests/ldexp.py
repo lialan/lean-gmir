@@ -4,6 +4,9 @@ from pathlib import Path
 import subprocess
 import sys
 
+sys.path.append(str(Path(__file__).resolve().parent))
+from refuted import counterexample
+
 gm = ".lake/build/bin/gmir"
 source = Path(__file__).resolve().parents[2] / ".build/llvm/src/llvm/test/CodeGen/AMDGPU/llvm.ldexp.ll"
 evidence = Path("ldexp-pass")
@@ -56,7 +59,8 @@ body: |
         assert row["reason"] == "requires IEEE ldexp with preserved denormals"
     else:
         assert row["status"] == "REFUTED" and row["scope"] == "Function"
-        assert row["direction"] == "new_refines_old" and row["witness"] == [[1], [[2, 1]]]
+        assert row["direction"] == "new_refines_old"
+        counterexample(row, [32], 1)
 
 
 if sys.argv[1] == "prove":

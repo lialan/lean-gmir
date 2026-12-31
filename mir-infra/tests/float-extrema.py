@@ -4,6 +4,9 @@ from pathlib import Path
 import subprocess
 import sys
 
+sys.path.append(str(Path(__file__).resolve().parent))
+from refuted import counterexample
+
 root = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(root / "tests"))
 import float_cases
@@ -53,12 +56,11 @@ def check_pairs():
         old, new = rows[name]["witness"][1]
         assert old[2][0] == old[2][1] and new[2][0] != new[2][1]
     for op in ("min", "max"):
-        inputs, (old, new) = rows[f"f{op}num_ieee_self"]["witness"]
-        assert inputs[0][1][1] == 0x7f800001 and old[2] == [0x7fc00000] and new[2] == [0x7f800001]
+        counterexample(rows[f"f{op}num_ieee_self"], [32], 1)
+        # The operands are constants, and only one zero is correct.
         old, new = rows[f"f{op}imum_zeros_plus_minus_wrong"]["witness"][1]
         assert [old[2][0], new[2][0]] == ([1 << 31, 0] if op == "min" else [0, 1 << 31])
-    inputs, (old, new) = rows["clamp_exchanged"]["witness"]
-    assert [x[1][1] for x in inputs] == [0, 0, 0x80000001] and old[2] == [0x80000001] and new[2] == [0]
+    counterexample(rows["clamp_exchanged"], [32] * 3, 1)
 
 
 def check_pass(op):

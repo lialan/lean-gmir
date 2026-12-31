@@ -5,6 +5,9 @@ from pathlib import Path
 import subprocess
 import sys
 
+sys.path.append(str(Path(__file__).resolve().parent))
+from refuted import counterexample
+
 root = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(root / "tests"))
 import float_cases
@@ -27,17 +30,14 @@ def check_pass():
     for index, run in enumerate(runs):
         rows = run["functions"]
         assert len(rows) == 27
-        for name, values in (("test_fadd", [1, 0x80000001]), ("test_fsub", [1, 1]),
-                             ("test_fma", [0x03400000, 0xb2000000, 3])):
+        for name, count in (("test_fadd", 2), ("test_fsub", 2), ("test_fma", 3)):
             row = rows[name]
             assert row["pairCheck"] == "pass" and row["direction"] == "new_refines_old"
             assert row["status"] == "REFUTED" and row["scope"] == "Function", row
             assert row["theorem"] == "programVerified" and row["environment"] == "ieee-preserve"
             claim = Path("negate", f"run-{index}", row["claim"]).read_text()
             assert "def regs : List (Nat × Nat × Nat) := [(" in claim and "find?" not in claim
-            inputs, (old, new) = row["witness"]
-            assert [x[1][1] for x in inputs] == values
-            assert old == ["returns", "fallthrough", [1 << 31]] and new == ["returns", "fallthrough", [0]]
+            counterexample(row, [32] * count, 1)
         # The flags on the intermediate product of a non-fused MAD are unresolved.
         assert rows["test_fmad"]["status"] == "UNSUPPORTED"
         # The s16 source of the extension does not specify half or bfloat.
@@ -60,8 +60,9 @@ def check_formats():
     rows = run["functions"]
     for ty in ("bf16", "s16"):
         assert rows[ty]["status"] == "UNSUPPORTED" and "IEEE" in rows[ty]["reason"], rows[ty]
-    assert rows["s64"]["status"] == "REFUTED", rows["s64"]
-    assert [e[2] for e in rows["s64"]["witness"][1]] == [[1 << 63], [0]]
+    # Only the sign of a zero can change.
+    pair, = counterexample(rows["s64"], [64], 1)
+    assert sorted(pair) == [0, 1 << 63]
 
 
 if sys.argv[1] == "prove":
@@ -73,16 +74,17 @@ else:
         assert result["status"] == "ACCEPTED" and result["libraryChecks"] == 1
         assert result["summary"] == json.loads(Path(directory, "report.json").read_bytes())["summary"]
 
-    # A forged assignment must fail even with a matching claim and digest.
+    # A forged assignment must fail even with a matching claim and digest. One is not a zero.
     report = Path("negate-formats/report.json")
     original = report.read_bytes()
     data = json.loads(original)
     row = data["runs"][0]["functions"]["s64"]
     path = report.parent / row["claim"]
     source = path.read_text()
-    forged = source.replace("(64,1048576,0)", "(64,1048576,1)")
+    register = row["witness"][0][0][1]
+    forged = source.replace(f"(64,1048576,{register[1]})", "(64,1048576,1)")
     assert source != forged
-    row["witness"][0][0][1][1] = 1
+    register[1] = 1
     row["digest"] = hashlib.sha256(forged.encode()).hexdigest()
     try:
         path.write_text(forged)

@@ -4,6 +4,9 @@ from pathlib import Path
 import subprocess
 import sys
 
+sys.path.append(str(Path(__file__).resolve().parent))
+from refuted import counterexample
+
 gmir = Path(".lake/build/bin/gmir").resolve()
 directory = Path("witness-batch")
 mask = """inputs %x:_(i8)
@@ -62,8 +65,13 @@ if sys.argv[1] == "prove":
     rows = run("verify", *paths, "--strict-ci", "--output", directory, code=4)["results"]
     assert [row["status"] for row in rows] == ["REFUTED"] * 5 + ["UNKNOWN"], rows
     assert "certificate" not in rows[-1] and "replay" not in rows[-1]
-    assert rows[2]["witness"][0] == [200]
+    for row, width in zip(rows, (8, 8, 8, None, 128)):
+        if width:
+            counterexample(row, [width], 1)
+    # The guard permits this range, and only one pair of values passes the two comparisons.
+    assert 200 <= rows[2]["witness"][0][0] < 210
     assert rows[3]["witness"] == [[11, 9], [[11, 11], [1, 0]]]
+    # The rewrite reads only this bit, so each witness has it.
     assert int(rows[4]["witness"][0][0]) & (1 << 101)
     for i, row in enumerate(rows[:-1]):
         assert row["output"] == int(i == 3) and row["replay"] == "ACCEPTED"

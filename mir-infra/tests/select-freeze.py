@@ -4,6 +4,9 @@ from pathlib import Path
 import subprocess
 import sys
 
+sys.path.append(str(Path(__file__).resolve().parent))
+from refuted import counterexample
+
 gm = ".lake/build/bin/gmir"
 source = (Path(__file__).resolve().parents[2] / ".build/llvm/src/llvm/test/CodeGen"
           / "AArch64/GlobalISel/combine-select.mir")
@@ -81,12 +84,9 @@ if sys.argv[1] == "prove":
     row = rows["bad_operand"]
     assert row["scope"] == "Function" and row["entryPolicy"] == "gmir-entry-v2"
     assert row["status"] == "REFUTED" and row["basis"] == "function-refutation"
-    (regs, coins), outputs = row["witness"]
-    # Each live-in has a value. The two conditions are x0 and x1, and x0 and x2.
-    x, y, z = (value for _, (_, value) in regs)
-    assert [reg[1][0] for reg in regs] == [1048576, 1048577, 1048578] and coins == [[]]
-    assert outputs == [["returns", "RET_ReallyLR", [x & y & 1]], ["returns", "RET_ReallyLR", [x & z & 1]]]
-    assert outputs[0] != outputs[1]
+    # Each live-in has a value.
+    counterexample(row, [64] * 3, 1)
+    assert [reg[1][0] for reg in row["witness"][0][0]] == [1048576, 1048577, 1048578]
 else:
     for evidence in ("select-folds", "guarded-select"):
         result = json.loads(subprocess.check_output([gm, "replay", "--strict", "--evidence", evidence]))

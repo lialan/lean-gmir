@@ -4,6 +4,9 @@ from pathlib import Path
 import subprocess
 import sys
 
+sys.path.append(str(Path(__file__).resolve().parent))
+from refuted import counterexample
+
 gm = ".lake/build/bin/gmir"
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tests"))
 import convert_cases
@@ -113,21 +116,21 @@ if sys.argv[1] == "prove":
             ty = name.split("_")[-1]
             bits = float_cases.boundary(ty)
             quiet = 1 << (float_cases.FRACTION[ty] - 1)
+            # The function has no input, so there is only one witness.
             pairs = [[x, x | quiet if i == 14 else x] for i, x in enumerate(bits)]
             assert row["witness"] == [[], pairs], row
     assert rows["wrong_high_bits"]["exit"] == "VGPR4_VGPR5"
-    assert rows["wrong_high_bits"]["witness"] == [
-        [[32, [1048576, 0xbc00]]],
-        [["returns", "fallthrough", [(1 << 64) - 1]], ["returns", "fallthrough", [(1 << 32) - 1]]]]
-    assert [end[2] for end in rows["wrong_bit_sign"]["witness"][1]] == [[0xBF800000], [0x3F800000]]
-    assert [end[2] for end in rows["wrong_mask"]["witness"][1]] == [[0x3C00], [0]]
+    for name in ("wrong_high_bits", "wrong_mask", "twice_bf16"):
+        counterexample(rows[name], [32], 1)
+    # Only the bit one gives a different result.
+    assert counterexample(rows["wrong_bit_sign"], [32], 1) == [(0xBF800000, 0x3F800000)]
     assert rows["lanes_ordered"]["exit"] == "VGPR4_VGPR5[0:2xi32],VGPR4_VGPR5[1:2xi32]"
-    assert [end[2] for end in rows["lanes_swapped"]["witness"][1]] == [[0, 0x3F800000], [0x3F800000, 0]]
-    # Direct rounding to bfloat differs from rounding through binary32.
-    assert rows["twice_bf16"]["witness"] == [
-        [[32, [1048576, 0x1010001]]],
-        [["returns", "fallthrough", [0x4B81]], ["returns", "fallthrough", [0x4B80]]]]
-    assert [end[2] for end in rows["s_from_sat_f32_i8"]["witness"][1]] == [[127], [None]]
+    first, second = counterexample(rows["lanes_swapped"], [32] * 2, 2)
+    assert first == second[::-1]
+    # The conversion without saturation can only add poison.
+    (_, new), = counterexample(rows["s_from_sat_f32_i8"], [32], 1)
+    assert new is None
+    # The function has no input, so there is only one witness.
     assert [end[2] for end in rows["trip_at_2_24_1"]["witness"][1]] == [[1 << 24], [(1 << 24) + 1]]
     assert rows["site_and_masks"]["exit"] == "VGPR0,VGPR1"
     assert "effects or flags" in rows["ui_flag"]["reason"]
@@ -137,8 +140,9 @@ if sys.argv[1] == "prove":
         assert rows[name]["exit"] == "VGPR0,VGPR3"
     assert rows["branch_write"]["ends"] == {"old": "returns", "new": "returns"}
     assert rows["trip_to_empty_branch"]["exit"] == "VGPR0"
-    assert rows["reverse_in_branch"]["witness"][1] == [
-        ["returns", "S_ENDPGM 0", [0x7c01, 7]], ["returns", "S_ENDPGM 0", [0x7e00, 7]]]
+    # The other register has a constant on each side.
+    (old, new), other = counterexample(rows["reverse_in_branch"], [32] * 2, 2)
+    assert old != new and other == (7, 7)
     assert [end[2][1] for end in rows["branch_write"]["witness"][1]] == [7, 9]
     assert rows["vector_f16"]["exit"] == "VGPR0[0:2xi16],VGPR0[1:2xi16]"
     assert rows["fused"]["profile"] == "amdgpu-fp-choice/v1"

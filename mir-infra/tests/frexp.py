@@ -4,6 +4,9 @@ from pathlib import Path
 import subprocess
 import sys
 
+sys.path.append(str(Path(__file__).resolve().parent))
+from refuted import counterexample
+
 gm = ".lake/build/bin/gmir"
 source = Path(__file__).resolve().parents[2] / ".build/llvm/src/llvm/test/CodeGen/AMDGPU/llvm.frexp.ll"
 evidence = Path("frexp-pass")
@@ -62,7 +65,7 @@ body: |
     $vgpr0 = COPY %3"""))
     row = diff(exp, wrong, negative, 4, "--forward")
     assert row["status"] == "REFUTED" and row["scope"] == "Function"
-    assert row["witness"] == [[0], [[0, 1]]]
+    counterexample(row, [32], 1)
     row = diff(split, exp, "frexp-both", 5)
     assert row["status"] == "UNKNOWN" and row["forwardStatus"] == "PROVED"
     assert row["reverse"]["reason"] == "unconstrained target frexp results"

@@ -4,6 +4,9 @@ from pathlib import Path
 import subprocess
 import sys
 
+sys.path.append(str(Path(__file__).resolve().parent))
+from refuted import counterexample
+
 root = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(root / "tests"))
 import float_cases
@@ -95,15 +98,12 @@ if sys.argv[1] == "prove":
         if name in ("wide_unordered", "wide_nan"):
             assert row["status"] == "PROVED", row
             continue
-        assert row["status"] == "REFUTED", row
-        inputs, (old, new) = row["witness"]
+        pair, = counterexample(row, [32] * (1 if name == "wrong_extension" else 2), 1)
+        # A true comparison is 1 or -1 here. The new flag can only add poison.
         if name == "wrong_extension":
-            assert old[2] == [1] and new[2] == [0xffffffff]
-        assert old != new
-        # The least inputs that separate the sides. Only a NaN separates the last three.
-        values = [x[1][1] for x in inputs]
-        assert values == {"wrong_predicate": [0, 1], "wrong_extension": [0x7f800001]}.get(
-            name, [0, 0x7f800001]), inputs
+            assert pair == (1, 0xffffffff), row
+        elif name == "added_nnan":
+            assert pair[1] is None, row
     changes = {"space": "volatile load (s32), addrspace 1", "alignment": "volatile load (s32), align 1",
                "nonvolatile": "load (s32)"}
     for side, path in enumerate(("load-before.mir", "load-after.mir")):

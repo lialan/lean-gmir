@@ -4,6 +4,9 @@ from pathlib import Path
 import subprocess
 import sys
 
+sys.path.append(str(Path(__file__).resolve().parent))
+from refuted import counterexample
+
 
 def body(name, after):
     extend = "G_ZEXT" if after or name.startswith("target_") else "G_ANYEXT"
@@ -56,11 +59,7 @@ if sys.argv[1] == "prove":
             assert high["status"] == "UNKNOWN", high
             continue
         assert high["status"] == "REFUTED" and high["scope"] == "Function", high
-        (inputs, coins), returns = high["witness"]
-        assert [reg[1][1] for reg in inputs] == [0, 1, 0]
-        # The low bits are enough. Each choice is zero, so the row is empty.
-        assert coins == [[]]
-        assert returns == [["returns", "SI_RETURN_TO_EPILOG", [x]] for x in (1, 0)]
+        counterexample(high, [32] * 3, 1)
 else:
     result = json.loads(subprocess.check_output([gm, "replay", "--strict", "--evidence", out]))
     assert result["status"] == "ACCEPTED" and result["libraryChecks"] == 1

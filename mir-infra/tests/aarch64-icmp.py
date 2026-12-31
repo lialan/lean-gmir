@@ -4,6 +4,9 @@ from pathlib import Path
 import subprocess
 import sys
 
+sys.path.append(str(Path(__file__).resolve().parent))
+from refuted import counterexample
+
 gm = ".lake/build/bin/gmir"
 source = Path(__file__).resolve().parents[2] / ".build/llvm/src/llvm/test/CodeGen/AArch64/GlobalISel"
 
@@ -66,6 +69,7 @@ body: |
 ...
 """)
     rows = run("masks", 4, "diff", *paths, "--forward")
+    # These functions have no input, so each has only one witness.
     row = rows["scalar_mask"]
     assert row["status"] == "REFUTED" and row["witness"] == [[], [[1, 0xFFFFFFFF]]], row
     row = rows["vector_mask"]
@@ -154,8 +158,7 @@ body: |
 ...
 """)
     row = run("wrong", 4, "diff", *paths, "--forward")["wrong_pred"]
-    assert row["status"] == "REFUTED", row
-    assert row["witness"] == [[0] * 4, [[0, 0xFFFFFFFF]] * 2], row
+    counterexample(row, [32] * 4, 2)
 
 
 def check_predicates():
@@ -184,8 +187,7 @@ body: |
         path.write_text(text)
     rows = run("predicates", 4, "diff", *paths, "--forward")
     row = rows["compare"]
-    assert row["status"] == "REFUTED", row
-    assert row["witness"] == [[0, 0], [[0xFFFFFFFF, 0]] * 2], row
+    counterexample(row, [32] * 2, 2)
     for name, reason in (("flush", "floating-point environment"), ("flagged", "comparison flags")):
         assert rows[name]["status"] == "UNSUPPORTED" and reason in rows[name]["reason"], rows[name]
 

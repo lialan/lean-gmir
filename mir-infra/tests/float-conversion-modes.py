@@ -35,11 +35,13 @@ def check():
             assert row["scope"] == "Function" and row["theorem"] == "programVerified"
         else:
             assert row["reason"]
+    # The operands are constants. The new side can give only one other value.
     assert [end[2] for end in rows["output_choice"]["witness"][1]] == [[1], [0]]
     for name in ("output_split", "split_flush32"):
         old, new = rows[name]["witness"][1]
         assert len(old[2]) == len(new[2]) == 2
         assert old[2][0] == old[2][1] and new[2][0] != new[2][1]
+    # The operand is a constant, and each read has two values. Only their order can change.
     assert sorted(rows["output_split"]["witness"][1][1][2]) == [0, 65536]
 
 
