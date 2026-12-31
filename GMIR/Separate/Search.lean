@@ -1,6 +1,7 @@
 import GMIR.Separate.Path
 import GMIR.Quote
 import GMIR.ResultFacts
+import GMIR.EntryContract
 import GMIR.FPMemory
 
 /-!
@@ -42,14 +43,30 @@ structure Inputs where
   absent : Array Lit
   words : Array (Entry × Lit × Word)
 
+/-- `notNullB`: no pointer in the units of the target is `-k`, for each offset `k`. -/
+def assumeNotNull (words : Array (Entry × Lit × Word)) (P : PointerPremise) : M Unit := do
+  for k in P.all do
+    let null := (2 ^ 64 - k % 2 ^ 64) % 2 ^ 64
+    match P.units with
+    | .whole => for (a, _, x) in words do
+        if a.w == 64 then clause #[-(← isValue x null).v]
+    | .words =>
+      let units := words.flatMap fun (a, _, x) =>
+        if a.w == 64 then #[x.extract 0 32, x.extract 32 64] else if a.w == 32 then #[x] else #[]
+      let rows ← units.mapM fun x => return ((← isValue x (null % 2 ^ 32)).v, (← isValue x (null / 2 ^ 32)).v)
+      for (low, _) in rows, i in [0:rows.size] do
+        for (_, high) in rows, j in [0:rows.size] do
+          if i != j then clause #[-low, -high]
+
 /-- Unknown registers. With `poison`, the query can leave a register undefined. -/
-def inputs (entries : List Entry) (poison : Bool) : M Inputs := do
+def inputs (entries : List Entry) (poison : Bool) (pointers : Option PointerPremise := none) : M Inputs := do
   let mut out : Inputs := ⟨{}, #[], #[]⟩
   for e in entries do
     let x ← variables e.w
     if let some n := e.most then clause #[(← below x (n + 1)).v]
     let gone ← if poison then fresh else pure (-1)
     out := ⟨out.file.insertIfNew (e.w, e.reg) ⟨of (-gone), x⟩, out.absent.push gone, out.words.push (e, gone, x)⟩
+  if let some P := pointers then assumeNotNull out.words P
   return out
 
 def Inputs.keys (i : Inputs) : Array (Array Lit) :=
@@ -149,8 +166,8 @@ def plainBits (old new : Path) : S (Lit × Array (Array Lit)) := do
 /-- With `plain`, one output must differ for each choice of the old side. The
     last number is a position of a bit that differs. -/
 def flows (old new : List Straight) (entries : List Entry) (poison : Bool) (fuel : Nat)
-    (plain := false) : IO (Registers × Coins × Nat) := answer do
-  let i ← inputs entries poison
+    (plain := false) (pointers : Option PointerPremise := none) : IO (Registers × Coins × Nat) := answer do
+  let i ← inputs entries poison pointers
   let after ← walkPaths true new i.file fuel
   let before ← walkPaths false old i.file fuel
   let mut goal ← separated before after
@@ -166,15 +183,16 @@ def flows (old new : List Straight) (entries : List Entry) (poison : Bool) (fuel
     (i.regs m, coinsOf s fuel (longest new) m,
      (found.findSome? fun ls => ls.findIdx? m.lit).getD 0))
 
-def choice (old new : ChoiceProgram) (entries : List Entry) (poison := false) (fuel := 1) :
-    IO (Registers × Coins × Nat) := do
+def choice (old new : ChoiceProgram) (entries : List Entry) (poison := false) (fuel := 1)
+    (pointers : Option PointerPremise := none) : IO (Registers × Coins × Nat) := do
   let form (p : ChoiceProgram) := p.blocks.map fun b => ⟨b.insts.map .choice, b.term⟩
-  try flows (form old) (form new) entries poison fuel true
-  catch _ => flows (form old) (form new) entries poison fuel
+  try flows (form old) (form new) entries poison fuel true pointers
+  catch _ => flows (form old) (form new) entries poison fuel false pointers
 
-def floating (old new : FPProgram) (entries : List Entry) (fuel := 1) : IO (Registers × Coins × Nat) :=
+def floating (old new : FPProgram) (entries : List Entry) (fuel := 1) (pointers : Option PointerPremise := none) :
+    IO (Registers × Coins × Nat) :=
   let form (p : FPProgram) := p.blocks.map fun b => ⟨b.insts.map .site, b.term⟩
-  flows (form old) (form new) entries false fuel
+  flows (form old) (form new) entries false fuel false pointers
 
 def memoryItem : MemoryInst → Item
   | .pure i => .choice i
@@ -201,9 +219,9 @@ def ordered (xs : List (Nat × Nat × Nat)) : List (Nat × Nat × Nat) :=
 /-- With `normal`, the new side has no undefined behavior. With `blocks`, it can read the block of each load of the old
     side. -/
 def memoryForms (old new : List Straight) (entries : List Entry) (normal := false) (fuel := 1)
-    (hidden : List Nat := []) (blocks := false) : IO MemoryAnswer :=
+    (hidden : List Nat := []) (blocks := false) (pointers : Option PointerPremise := none) : IO MemoryAnswer :=
   answer do
-    let i ← inputs entries false
+    let i ← inputs entries false pointers
     let after ← walkPaths true new i.file fuel
     let before ← walkPaths false old i.file fuel
     let mut goal ← separated before after hidden
@@ -228,18 +246,18 @@ def memoryForms (old new : List Straight) (entries : List Entry) (normal := fals
        (writes.toList.map fun (st, a) => (st, place m a)).eraseDups))
 
 def memory (old new : MemoryProgram) (entries : List Entry) (normal := false) (fuel := 1)
-    (hidden : List Nat := []) (blocks := false) : IO MemoryAnswer :=
+    (hidden : List Nat := []) (blocks := false) (pointers : Option PointerPremise := none) : IO MemoryAnswer :=
   let form (p : MemoryProgram) := p.blocks.map fun b => ⟨b.insts.map memoryItem, b.term⟩
-  memoryForms (form old) (form new) entries normal fuel hidden blocks
+  memoryForms (form old) (form new) entries normal fuel hidden blocks pointers
 
 def floatingMemoryItem : FPMemoryInst → Item
   | .fp i => .site i
   | .access e => .access e
 
 def floatingMemory (old new : FPMemoryProgram) (entries : List Entry) (normal := false) (fuel := 1)
-    (hidden : List Nat := []) : IO MemoryAnswer :=
+    (hidden : List Nat := []) (pointers : Option PointerPremise := none) : IO MemoryAnswer :=
   let form (p : FPMemoryProgram) := p.blocks.map fun b => ⟨b.insts.map floatingMemoryItem, b.term⟩
-  memoryForms (form old) (form new) entries normal fuel hidden
+  memoryForms (form old) (form new) entries normal fuel hidden false pointers
 
 /-! ## Control flow -/
 
@@ -359,9 +377,9 @@ def Ends.kept (old : Ends) (facts : ResultFacts) : M Ends :=
 /-- The entry values, and the lead and the period of each side that diverges.
     `keep` has the registers that control the cycles of the two sides. -/
 def program (old new : Program) (entries : List (Nat × Nat)) (total : Bool)
-    (keep : Option (List (Nat × Nat) × List (Nat × Nat)) := none) (facts : ResultFacts := {}) :
-    IO (List Nat × (Nat × Nat) × (Nat × Nat)) := answer do
-  let i ← inputs (entries.map fun (w, r) => { w, reg := r }) false
+    (keep : Option (List (Nat × Nat) × List (Nat × Nat)) := none) (facts : ResultFacts := {})
+    (pointers : Option PointerPremise := none) : IO (List Nat × (Nat × Nat) × (Nat × Nat)) := answer do
+  let i ← inputs (entries.map fun (w, r) => { w, reg := r }) false pointers
   let before ← walk old (keep.map (·.1)) i.file
   let after ← walk new (keep.map (·.2)) i.file
   let mut goal ← endsClash (← before.kept facts) after total

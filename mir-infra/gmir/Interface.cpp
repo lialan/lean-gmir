@@ -382,6 +382,29 @@ void emitEntryContract(raw_ostream &S, const A &Widths) {
   S << "]⟩\n";
 }
 
+InputPremise inputPremise(const O &Binding, StringRef Contract, bool Entries) {
+  const auto *Pointers = Binding.getObject("notNull");
+  std::string Name = Pointers ? "notNull_" : "";
+  Name += Entries ? "of_entryRegs _" : "of_values";
+  InputPremise Result{("GMIR.EntryContract.Holds " + Contract).str(),
+                      "GMIR.EntryContract." + Name + " (by decide +kernel)",
+                      ""};
+  if (!Pointers)
+    return Result;
+  std::string Premise;
+  raw_string_ostream OS(Premise);
+  OS << "⟨." << str(*Pointers, "units") << ", [";
+  // The premise always has the offset 0.
+  interleaveComma(array(*Pointers, "offsets"), OS,
+                  [&](const V &K) { OS << *K.getAsString(); });
+  OS << "]⟩";
+  Result.Holds =
+      ("GMIR.EntryContract.HoldsNotNull " + Contract + " " + Premise).str();
+  Result.Evidence += " (by decide +kernel)";
+  Result.Query = " (pointers := some " + Premise + ")";
+  return Result;
+}
+
 // The same function claim with the premise that each live-in is defined. The
 // claims of these other forms have no place for a premise.
 std::optional<O> assumeEntryPolicy(const O &Binding) {

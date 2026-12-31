@@ -809,7 +809,8 @@ these fields:
 | `functions[].conclusion` | `behavioral_refinement`, `behavioral_equivalence`, `licensed_refinement`, `licensed_equivalence`, `counterexample` or `unresolved`. With `--total` it is `total_on_admissible_inputs`. |
 | `functions[].reason` | Why there is no verdict |
 | `functions[].forwardStatus`, `reverse` | The two directions of an equivalence check |
-| `functions[].entryPolicy` | `gmir-entry-v2` if the result uses the [entry contract](supported.md#poison): each physical live-in register has a defined value. The `reverse` row has its own field. A proof without the field also holds for poison live-ins, with the exceptions in that section. |
+| `functions[].entryPolicy` | `gmir-entry-v2` if the result uses the [entry contract](supported.md#poison): each physical live-in register has a defined value. The `reverse` row has its own field. A proof without the field also holds for poison live-ins, with the exceptions in that section. If `inputPremises` is in the row, the claim has a premise more. |
+| `functions[].inputPremises` | Only for a counterexample: what its statement says about the inputs, in addition to `entryPolicy`. `{"notNull": {"units": "words", "offsets": ["8"]}}` says that [no pointer in the inputs is null](supported.md#loads-and-the-objects-of-the-llvm-ir), and that no pointer plus one of the offsets is zero. `units` is `words` for registers of 32 bits (AMDGPU) and `whole` for registers of 64 bits (AArch64). An offset is a number modulo 2^64. `gmir replay --strict` compares the field with the claim. |
 | `functions[].regions` | The local statements. `REGION_PROVED` and `REGION_REFUTED` are not verdicts for the function. |
 | `functions[].valueSlice` | A proof of one returned value in a function that is `UNSUPPORTED` because of its other effects |
 | `unchangedFunctions` | Functions that are the same on both sides. They give no proof. |

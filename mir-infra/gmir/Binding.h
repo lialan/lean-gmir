@@ -275,6 +275,14 @@ void linkInterface(raw_ostream &, const A &Programs, const A &Inputs,
 // sides share. The inputs of a virtual interface can be poison.
 inline constexpr StringLiteral EntryPolicy = "gmir-entry-v2";
 void emitEntryContract(raw_ostream &, const A &Widths);
+// The premise of a counterexample about its inputs, its evidence for the state
+// of the witness, and the argument that gives it to the query. With notNull
+// in the binding, no pointer in the inputs is null. Entries is for a
+// state that is the list of the witness.
+struct InputPremise {
+  std::string Holds, Evidence, Query;
+};
+InputPremise inputPremise(const O &Binding, StringRef Contract, bool Entries);
 std::optional<O> assumeEntryPolicy(const O &Binding);
 V bindGMIR(const Pair &P, const O &Analysis, O &Location, StringRef Profile,
            bool ComposeRegions);

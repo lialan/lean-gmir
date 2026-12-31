@@ -38,6 +38,12 @@ struct IRFacts {
   Strings Loads[2];
   // The facts that a counterexample can state for its old side.
   ResultFacts Result[2];
+  // The accesses that are defined only if an argument is not null. A
+  // counterexample can state for its inputs that no pointer in them is null,
+  // and no pointer plus one of the offsets. The two sides have one list of
+  // offsets, because a longer list only makes the premise stronger.
+  Strings Pointers[2];
+  std::set<uint64_t> Offsets;
   // The width of a result that does not fill its register.
   std::optional<unsigned> ResultBits;
   // The facts that make two machines of the two sides.
@@ -47,12 +53,25 @@ struct IRFacts {
   bool PrivateEnds = false;
   // State this in the claim. If it has no form for it, the fact is open.
   void hidePrivateMemory(O &Binding);
+  // The name in GMIR.PointerUnits of the registers that can have a part of a
+  // pointer. Each target and each width without a name has no premise.
+  StringRef PointerUnits;
+  // Let a counterexample state the premise about the pointers (inputPremise). A
+  // claim without this premise is no counterexample.
+  void statePointers(O &Binding) const;
+  bool hasPointers() const {
+    return !Pointers[0].empty() || !Pointers[1].empty();
+  }
+  std::string pointerNames() const;
   // Let the counterexample of a program with choices state the bits of the
   // result that the caller reads.
   void limitChoices(O &Binding) const;
   // The open facts and the stated facts of one side.
   A names(unsigned Side) const {
     A Names(Open[Side]);
+    for (const auto &Name : Pointers[Side])
+      if (!llvm::is_contained(Open[Side], Name))
+        Names.push_back(Name);
     for (const auto &Name : Result[Side].Names)
       Names.push_back(Name);
     return Names;

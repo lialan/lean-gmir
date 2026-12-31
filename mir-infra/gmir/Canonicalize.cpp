@@ -261,14 +261,15 @@ bool emitFPControl(raw_ostream &OS, const O &Binding, bool Negative) {
     interleaveComma(array(Binding, "entry"), OS, [&](const V &Port) {
       OS << "(32," << (1048576 + integer(arr(Port)[1])) << ")";
     });
+    auto Premise = inputPremise(Binding, "entryContract", /*Entries=*/true);
     OS << "]⟩\nrun_cmd GMIR.Separate.solveFloating beforeP afterP "
           "entryContract.defined "
-       << Fuel
-       << "\ntheorem programVerified : beforeP.RefutedOn afterP "
-          "(GMIR.EntryContract.Holds entryContract) :=\n"
+       << Fuel << Premise.Query
+       << "\ntheorem programVerified : beforeP.RefutedOn afterP ("
+       << Premise.Holds << ") :=\n"
        << "  FPProgram.refutedOn_of_refutes (z:=regs) (fuel:=" << Fuel
-       << R"() (coins:=coins)
-    (GMIR.EntryContract.of_entryRegs _ (by decide +kernel)) (by decide +kernel)
+       << ") (coins:=coins)\n    (" << Premise.Evidence
+       << R"() (by decide +kernel)
 #eval IO.println ("WITNESS " ++ (GMIR.witnessJson (regs,
   ((beforeP.at .none).traceEnd coins (entryRegs regs), (afterP.at .none).traceEnd coins (entryRegs regs)))).compress)
 )";
@@ -781,6 +782,7 @@ void emitCanonicalization(raw_ostream &OS, const O &Binding, bool Negative,
       }
     }
   if (Negative) {
+    auto Premise = inputPremise(Binding, "inputs", /*Entries=*/true);
     if (WitnessInputs) {
       auto Problem = WitnessChoices
                          ? floatingAssignmentProblem(Binding, *WitnessInputs,
@@ -796,13 +798,14 @@ void emitCanonicalization(raw_ostream &OS, const O &Binding, bool Negative,
                       [&](unsigned I) {
                         OS << "(" << Widths[I] << "," << (1048576 + I) << ")";
                       });
-      OS << "] 1\n";
+      OS << "] 1" << (Defined ? Premise.Query : "") << "\n";
     }
     if (Defined)
-      OS << R"(theorem programVerified : beforeP.RefutedOn afterP (GMIR.EntryContract.Holds inputs) :=
+      OS << "theorem programVerified : beforeP.RefutedOn afterP ("
+         << Premise.Holds << R"() :=
   FPProgram.refutedOn_of_refutes (z:=regs) (fuel:=1) (coins:=coins)
-    (GMIR.EntryContract.of_entryRegs inputs (by decide +kernel)) (by decide +kernel)
-)";
+    ()" << Premise.Evidence
+         << ") (by decide +kernel)\n";
     else
       OS << R"(theorem programVerified : beforeP.Refuted afterP :=
   FPProgram.refuted_of_refutes (z:=regs) (fuel:=1) (coins:=coins) (by decide +kernel)

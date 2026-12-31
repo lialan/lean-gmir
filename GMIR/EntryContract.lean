@@ -28,6 +28,121 @@ theorem EntryContract.of_values {c : EntryContract} {z : Regs}
   | poison => simp [e] at v
   | val x => exact ⟨x, rfl⟩
 
+/-! ## The pointers in the inputs
+
+The claim does not say which input registers have an argument. So a premise about a pointer is for each placement that the
+calling convention permits. A placement is stated over the units of the target, and not over the reads of the machine code:
+a read of 64 bits can have one half of a pointer and a part of another argument.
+
+* `words`, AMDGPU: a unit is a register of 32 bits. For each convention but the kernels, which load their arguments, a value
+  with more than 32 bits has one part for each 32 bits (`SITargetLowering::getRegisterTypeForCallingConv`). The parts can be
+  in any two units: a reserved register is between them, or the first one is the last SGPR and the second one is a VGPR
+  (`CC_AMDGPU_Func` in AMDGPUCallingConv.td). So it is each ordered pair of different units.
+* `whole`, AArch64: a unit is an X register. A pointer is one `i64` and gets one X register (AArch64CallingConvention.td:
+  `CCIfType<[iPTR], CCBitConvertToType<i64>>`, then `CCAssignToReg<[X0, ...]>`).
+
+If the machine code reads only a part of the pointer, the caller selects the rest, and the pointer is not null for some
+value of the rest. So such a placement has no premise. Each read of another width has no place in this list, and then the
+premise is false. -/
+
+inductive PointerUnits
+  | words
+  | whole
+  deriving DecidableEq, Repr
+
+/-- The premise about the pointers: the units of the target, and the constant offsets of the addresses. The offset 0 is
+always one of them (`PointerPremise.all`). LangRef, Pointer Aliasing Rules: the result of `getelementptr` is based on its
+operand, and "A null pointer in the default address-space is associated with no address". So an access through
+`getelementptr` of a null pointer is undefined too. -/
+structure PointerPremise where
+  units : PointerUnits := .whole
+  offsets : List Nat := []
+  deriving Repr
+
+def PointerPremise.all (P : PointerPremise) : List Nat := 0 :: P.offsets
+
+/-- The widths of a read with known units. -/
+def PointerUnits.reads : PointerUnits → Nat → Bool
+  | .words, w => w == 32 || w == 64
+  | .whole, w => decide (w ≤ 64)
+
+/-- The units of 32 bits in the reads `regs`: the width and the register of the read, and the number of the half. -/
+def wordUnits (regs : List (Nat × Nat)) : List (Nat × Nat × Nat) :=
+  regs.flatMap fun r => if r.1 = 64 then [(64, r.2, 0), (64, r.2, 1)] else if r.1 = 32 then [(32, r.2, 0)] else []
+
+def unitValue (z : Regs) (u : Nat × Nat × Nat) : Value 32 :=
+  match z u.1 u.2.1 with
+  | .poison => .poison
+  | .val x => .val (x.extractLsb' (32 * u.2.2) 32)
+
+/-- A placement of the 64-bit pointer `p` in the registers that a side reads completely. -/
+def Carries : PointerUnits → List (Nat × Nat) → Regs → BitVec 64 → Prop
+  | .whole, regs, z, p => ∃ i, (64, i) ∈ regs ∧ z 64 i = .val p
+  | .words, regs, z, p => ∃ a b, ∃ lo hi : BitVec 32, a ∈ wordUnits regs ∧ b ∈ wordUnits regs ∧ a ≠ b ∧
+      unitValue z a = .val lo ∧ unitValue z b = .val hi ∧ p = hi ++ lo
+
+/-- One read of 64 bits is one of the placements in two units. -/
+theorem Carries.read {regs : List (Nat × Nat)} {z : Regs} {i : Nat} {p : BitVec 64} (m : (64, i) ∈ regs)
+    (e : z 64 i = .val p) : ∀ u, Carries u regs z p
+  | .whole => ⟨i, m, e⟩
+  | .words => by
+    refine ⟨(64, i, 0), (64, i, 1), p.extractLsb' 0 32, p.extractLsb' 32 32, ?_, ?_, by simp, by simp [unitValue, e],
+      by simp [unitValue, e], by bv_decide⟩
+    all_goals exact List.mem_flatMap.2 ⟨_, m, by simp⟩
+
+/-- The address `p + k` is not null, for each offset `k` and each pointer `p` that the inputs can have. Only a
+counterexample states this. -/
+def EntryContract.NotNull (c : EntryContract) (P : PointerPremise) (z : Regs) : Prop :=
+  (∀ r ∈ c.defined, P.units.reads r.1 = true) ∧
+  ∀ k ∈ P.all, ∀ p, Carries P.units c.defined z p → p + BitVec.ofNat 64 k ≠ 0
+
+/-- One read of 64 bits is not null. -/
+theorem EntryContract.NotNull.read {c : EntryContract} {P : PointerPremise} {z : Regs} {i : Nat}
+    (h : EntryContract.NotNull c P z) (m : (64, i) ∈ c.defined) : z 64 i ≠ .val 0 := fun e =>
+  h.2 0 (List.mem_cons_self ..) 0 (Carries.read m e _) (by simp)
+
+def EntryContract.HoldsNotNull (c : EntryContract) (P : PointerPremise) (z : Regs) : Prop :=
+  EntryContract.Holds c z ∧ EntryContract.NotNull c P z
+
+/-- No address of `Carries` is null, for the kernel. -/
+def placedB (regs : List (Nat × Nat)) (z : Regs) (k : Nat) : PointerUnits → Bool
+  | .whole => regs.all fun r => r.1 != 64 || match z 64 r.2 with
+      | .val p => p + BitVec.ofNat 64 k != 0
+      | .poison => true
+  | .words => (wordUnits regs).all fun a => (wordUnits regs).all fun b =>
+      a == b || match unitValue z a, unitValue z b with
+        | .val lo, .val hi => (hi ++ lo : BitVec 64) + BitVec.ofNat 64 k != 0
+        | _, _ => true
+
+theorem placedB_sound {regs : List (Nat × Nat)} {z : Regs} {k : Nat} {p : BitVec 64} :
+    ∀ {u : PointerUnits}, placedB regs z k u = true → Carries u regs z p → p + BitVec.ofNat 64 k ≠ 0
+  | .whole, h, ⟨_, m, e⟩ => by
+    have h := List.all_eq_true.mp h _ m
+    simpa [e] using h
+  | .words, h, ⟨_, _, _, _, ma, mb, ne, ea, eb, e⟩ => by
+    have h := List.all_eq_true.mp (List.all_eq_true.mp h _ ma) _ mb
+    subst e
+    simpa [ea, eb, ne] using h
+
+/-- `EntryContract.NotNull`, for the kernel. -/
+def notNullB (regs : List (Nat × Nat)) (P : PointerPremise) (z : Regs) : Bool :=
+  (regs.all fun r => P.units.reads r.1) && P.all.all fun k => placedB regs z k P.units
+
+theorem EntryContract.notNull_of_check {c : EntryContract} {P : PointerPremise} {z : Regs}
+    (h : notNullB c.defined P z = true) : EntryContract.NotNull c P z := by
+  simp only [notNullB, Bool.and_eq_true] at h
+  exact ⟨fun r m => List.all_eq_true.mp h.1 r m, fun k m _ => placedB_sound (List.all_eq_true.mp h.2 k m)⟩
+
+theorem EntryContract.notNull_of_entryRegs (c : EntryContract) {P : PointerPremise} {xs : List (Nat × Nat × Nat)}
+    (h : definedOnB c.defined xs = true) (n : notNullB c.defined P (entryRegs xs) = true) :
+    EntryContract.HoldsNotNull c P (entryRegs xs) :=
+  ⟨EntryContract.of_entryRegs c h, EntryContract.notNull_of_check n⟩
+
+theorem EntryContract.notNull_of_values {c : EntryContract} {P : PointerPremise} {z : Regs}
+    (h : (c.defined.all fun d => z d.1 d.2 != .poison) = true) (n : notNullB c.defined P z = true) :
+    EntryContract.HoldsNotNull c P z :=
+  ⟨EntryContract.of_values h, EntryContract.notNull_of_check n⟩
+
 variable {A : Regs → Prop} {C : MemoryContract}
 
 theorem Program.Refines.restrict {p q : Program} (h : p.Refines q) : p.RefinesOn q A :=

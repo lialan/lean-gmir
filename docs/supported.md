@@ -84,7 +84,8 @@ produce poison, for example an `nuw` addition that overflows.
 The field `entryPolicy` with the value `gmir-entry-v2` in the row of a function,
 or in its `reverse` row, says that the result uses this contract. For a proof,
 the statement in Lean has the contract as a premise. For a counterexample, Lean
-checked that each live-in is defined. A proof without the field also holds for
+checked that each live-in is defined and, if the row has the field `inputPremises`, that no
+pointer in the live-ins is [null](#loads-and-the-objects-of-the-llvm-ir). A proof without the field also holds for
 poison live-ins, with two exceptions:
 
 - Some models have no poison, for example the models of selected instructions and
@@ -695,7 +696,9 @@ make a counterexample wrong. An open fact has these effects:
     are equal, also with other numbers of the metadata nodes. The comparison includes everything that the body refers to:
     types, global variables with their initial value, called functions with their attributes and their body, aliases, metadata and the data
     layout. Two bodies with different names of values or blocks are not equal.
-- The field `irFacts` of the function in the report lists the open facts of each side. It does not list the loads
+- The field `irFacts` of the function in the report lists the facts of each side that change the verdict. An entry is open, with two
+  exceptions, which a counterexample can state: a fact of the result, and `an access through a pointer that can be null` or a call of it
+  for an argument of the function. If the claim has a place for the fact, a counterexample is possible. The field does not list the loads
   that only prevent a counterexample, or the facts that only prevent a proof.
 
 #### The body of the IR function
@@ -709,7 +712,7 @@ The machine code is the program, and the claim is about it. The tool reads only 
 | `llvm.abs`, `llvm.ctlz` or `llvm.cttz` with the flag for poison, `llvm.ushl.sat` or `llvm.sshl.sat` with an amount that is not a small constant, `llvm.vector.extract` and `llvm.vector.insert` | Open, because the result is poison for some inputs |
 | A branch to a block that ends in `unreachable` | Open. The AMDGPU form is the call `llvm.amdgcn.unreachable`. |
 | A branch or a `switch` | Open, unless the tool can show that the condition is defined for each input |
-| `load`, `store`, `cmpxchg`, `atomicrmw`, and an intrinsic that accesses memory | Open, unless the tool can show that the pointer is defined and, in address space 0, that it is not null (see below). So an access through an argument or a loaded pointer in address space 0 is open. For `cmpxchg` and `atomicrmw` the other operands must also be defined. |
+| `load`, `store`, `cmpxchg`, `atomicrmw`, and an intrinsic that accesses memory | Open, unless the tool can show that the pointer is defined and, in address space 0, that it is not null (see below). For an argument, a counterexample can state this. For `cmpxchg` and `atomicrmw` the other operands must also be defined. |
 | `udiv` and `urem` | Open, unless the divisor is a constant that is not zero |
 | `sdiv` and `srem` | Open, unless the divisor is a constant that is not zero and not -1 |
 | `ret` in a function with a `noundef` result | Open, unless the tool can show that the value is defined |
@@ -746,7 +749,9 @@ The tool can show that a pointer in address space 0 is not null in these cases:
 - It is a `phi`, `select`, `freeze` or `bitcast`, and each pointer that it can select is one of these. For `freeze`, the tool must also show that
   the operand is defined.
 
-Each other pointer can be null, for example an argument, a loaded pointer, or the result of `getelementptr`, `inttoptr`, `extractvalue` or an intrinsic.
+Each other pointer can be null, for example a loaded pointer, or the result of `inttoptr`, `extractvalue` or an intrinsic. An access through it is open.
+For an argument, and for `getelementptr` of an argument with a constant offset and without flags, the counterexample states that the argument and the
+address are not null. LLVM says that the result of `getelementptr` is based on its operand, and that a null pointer has no object.
 LLVM says that an access through a null pointer is undefined behavior only in address space 0, and not in a function with `null_pointer_is_valid`. In each
 other address space, for example 1, 3 and 5 of AMDGPU, a pointer with the value zero is a permitted input.
 
@@ -783,6 +788,25 @@ that the old side keeps the facts for the inputs of the counterexample
 | `range`, `nonnull` and `align` on a result in one register | Return a value that satisfies the fact, or poison |
 | `noundef` on a result in more than one register | Return only defined registers |
 | `willreturn` and `mustprogress`, if the control flow has a cycle | Return, or have undefined behavior |
+
+A counterexample can also state a fact of its inputs (`EntryContract.NotNull` in `GMIR/EntryContract.lean`). If the body has an access through an
+argument in address space 0, or a call of it, then no 64-bit pointer in the input registers is null. For an address with a constant offset, the pointer
+plus the offset is also not zero. The claim does not know which registers have the argument, so the fact is about each place that the calling convention
+permits:
+
+- AArch64: each X register that a side reads with 64 bits.
+- AMDGPU: each two different registers of 32 bits, in the two orders. A read of 64 bits is a read of two registers, so its halves can be parts of two arguments.
+
+The consequences are:
+
+- A pair that differs only if these registers are zero is `UNKNOWN`, also if they do not have the pointer.
+- If no side reads one half of the pointer, the caller can select it, and the fact says nothing about the other half.
+- The function has the field [`inputPremises`](reference.md) in the report.
+- A proof does not use the fact. If only the new side has the access, or the two bodies are not equal, the function cannot be `PROVED`.
+- The access stays open for a kernel, for `byval` and similar arguments, for a function that reads an argument from the stack, for a target with pointers of
+  another size, for each target but AArch64 and AMDGPU, for AMDGPU if a read of an input does not have 32 or 64 bits, for AArch64 if it has more than 64
+  bits, and for each form of claim that has no place for the fact, for example with
+  `--total`.
 
 If each difference needs an old result that violates the fact, the verdict is
 `UNKNOWN`, and the reason names the fact. The field `irFacts` also lists these

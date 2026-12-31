@@ -667,17 +667,17 @@ static bool emitFixedProof(raw_ostream &S, const O &Binding, bool Negative) {
     bool Defined = Binding.getString("entryPolicy") == EntryPolicy;
     bool Poison = !Defined && !FreeHigh &&
                   (SourceChoice || Binding.get("freezeMasks") != nullptr);
+    auto Premise = inputPremise(Binding, "⟨entries⟩", /*Entries=*/true);
     S << "]\nrun_cmd GMIR.Separate.solveChoice beforeP afterP entries "
-      << (Poison ? "true" : "false") << "\n";
-    StringRef Claim = "¬beforeP.Refines afterP", Domain = "fun _ => True",
-              Legal = "trivial";
+      << (Poison ? "true" : "false") << (Defined ? Premise.Query : "") << "\n";
+    std::string Claim = "¬beforeP.Refines afterP", Domain = "fun _ => True",
+                Legal = "trivial";
     if (Defined) {
-      Claim = "¬beforeP.RefinesOn afterP (GMIR.EntryContract.Holds ⟨entries⟩)";
-      Domain = "GMIR.EntryContract.Holds ⟨entries⟩";
+      Claim = "¬beforeP.RefinesOn afterP (" + Premise.Holds + ")";
+      Domain = Premise.Holds;
       Legal = "legal";
-      S << R"(theorem legal : GMIR.EntryContract.Holds ⟨entries⟩ (entryRegs regs) :=
-  GMIR.EntryContract.of_entryRegs _ (by decide +kernel)
-)";
+      S << "theorem legal : " << Domain << " (entryRegs regs) :=\n  "
+        << Premise.Evidence << "\n";
     }
     S << R"(def input := entryRegs regs
 theorem returnsNormally : (match afterP.follow coins (Program.init input) with
@@ -998,7 +998,10 @@ static void emitMemoryQuery(raw_ostream &S, const O &Binding, StringRef Source,
     S << "⟩";
   }
   bool Blocks = !Normal && readsBlocks(Binding);
-  S << "] " << (Normal ? "true" : "false") << (Blocks ? " true" : "") << "\n";
+  S << "] " << (Normal ? "true" : "false") << (Blocks ? " true" : "");
+  if (Binding.getString("entryPolicy") == EntryPolicy)
+    S << inputPremise(Binding, "entryContract", /*Entries=*/true).Query;
+  S << "\n";
   if (Blocks)
     S << "theorem blocksReadable : MemoryProgram.grantsBlocks contract beforeP "
          "afterP witness = true := by decide +kernel\n";
@@ -1029,12 +1032,12 @@ static void emitMemoryRefutation(raw_ostream &S, const O &Binding,
     return;
   }
   emitEntryContract(S, array(Binding, "widths"));
-  S << R"(theorem programVerified : ¬beforeP.RefinesOn contract afterP (GMIR.EntryContract.Holds entryContract) :=
-  )" << (Through ? "MemoryProgram.not_refinesOn_through allows (" : "")
-    << "MemoryProgram.not_refinesOn_of_refutes (w:=witness) "
-       "(GMIR.EntryContract.of_entryRegs _ (by decide +kernel)) (by decide "
-       "+kernel)"
-    << (Through ? ")\n" : "\n");
+  auto Premise = inputPremise(Binding, "entryContract", /*Entries=*/true);
+  S << "theorem programVerified : ¬beforeP.RefinesOn contract afterP ("
+    << Premise.Holds << ") :=\n  "
+    << (Through ? "MemoryProgram.not_refinesOn_through allows (" : "")
+    << "MemoryProgram.not_refinesOn_of_refutes (w:=witness) ("
+    << Premise.Evidence << ") (by decide +kernel)" << (Through ? ")\n" : "\n");
 }
 
 static void emitObserved(raw_ostream &S) {

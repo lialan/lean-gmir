@@ -109,6 +109,30 @@ def private(first, end="S_ENDPGM 0"):
     return [[*head, f"G_STORE {value}, %2 :: (store (i32), addrspace 1)", end] for value in ("%3", "%4")]
 
 
+def pointer(address, register=0):
+    """The two sides differ only if the 64-bit pointer in two registers has this address."""
+    words = f"$vgpr{register}", f"$vgpr{register + 1}"
+    return ([f"liveins: {words[0]}, {words[1]}", f"%0:_(i32) = COPY {words[0]}", f"%1:_(i32) = COPY {words[1]}",
+             f"%2:_(i32) = G_CONSTANT i32 {address}", f"%3:_(i32) = G_CONSTANT i32 {-(address < 0)}", "%4:_(i1) = G_ICMP intpred(eq), %0(i32), %2",
+             "%5:_(i1) = G_ICMP intpred(eq), %1(i32), %3", "%6:_(i1) = G_AND %4, %5", "%9:_(i32) = G_ZEXT %6(i1)", *RETURN],
+            [f"liveins: {words[0]}, {words[1]}", "%9:_(i32) = G_CONSTANT i32 0", *RETURN])
+
+
+def halves(registers, *positions):
+    """The two sides differ only if two words of the input registers are zero. The names have one or two registers of 32 bits."""
+    code, words = ["liveins: " + ", ".join("$" + x for x in registers)], []
+    for number, register in enumerate(registers):
+        parts = [f"%{len(words) + 10 + x}" for x in range(register.count("gpr"))]
+        copy = parts[0] if len(parts) == 1 else f"%{number}"
+        code.append(f"{copy}:_(i{32 * len(parts)}) = COPY ${register}")
+        if len(parts) > 1:
+            code.append(", ".join(x + ":_(i32)" for x in parts) + f" = G_UNMERGE_VALUES {copy}(i64)")
+        words += parts
+    first, second = (words[x] for x in positions)
+    return ([*code, f"%5:_(i32) = G_OR {first}, {second}", "%6:_(i32) = G_CONSTANT i32 0", "%7:_(i1) = G_ICMP intpred(eq), %5(i32), %6",
+             "%9:_(i32) = G_ZEXT %7(i1)", *RETURN], [code[0], "%9:_(i32) = G_CONSTANT i32 0", *RETURN])
+
+
 WRONG = add(1), add(2)
 EQUAL = add(1), [*WORD, "%1:_(i32) = G_CONSTANT i32 1", "%9:_(i32) = G_ADD %1, %0", *RETURN]
 NULL = ([*WORD, "%1:_(i32) = G_CONSTANT i32 0", "%2:_(i1) = G_ICMP intpred(eq), %0(i32), %1", "%9:_(i32) = G_ZEXT %2(i1)", *RETURN],
@@ -130,6 +154,9 @@ COUNT = ([*WORD, "%9:_(i32) = G_CTTZ %0(i32)", *RETURN],
 UNORDERED = ([*WORD, "%1:_(i32) = G_CONSTANT i32 2147483647", "%2:_(i32) = G_AND %0, %1", "%3:_(i32) = G_CONSTANT i32 2139095040",
               "%4:_(i1) = G_ICMP intpred(ugt), %2(i32), %3", "%9:_(i32) = G_ZEXT %4(i1)", *RETURN], NULL[1])
 ENDS = loop(1), loop(1, "G_CONSTANT i1 0")
+ONE_WORD = ([*WORD, "%9:_(i32) = COPY %0", *RETURN], [*WORD, "%1:_(i16) = G_TRUNC %0(i32)", "%9:_(i32) = G_ANYEXT %1(i16)", *RETURN])
+FLOATS = [["liveins: $vgpr0, $vgpr1", "%0:_(f32) = COPY $vgpr0", "%1:_(f32) = COPY $vgpr1", f"%9:_(f32) = {op} %0, %1", "$vgpr0 = COPY %9(f32)", RETURN[1]]
+          for op in ("G_FADD", "G_FSUB")]
 ONE = [*WORD, "%9:_(i32) = COPY %0", *RETURN], [*WORD, "%1:_(i32) = G_CONSTANT i32 1", "%9:_(i32) = G_UMAX %0, %1", *RETURN]
 TWO = "ptr addrspace(5) %p, ptr addrspace(5) %q"
 CONVENTIONS = "the two sides have different calling conventions: "
@@ -309,16 +336,49 @@ CASES = {
     "null_intrinsic": ("i32", "i32 %x, ptr %q", "", keep(15), N, NULLED),
     "null_fill": ("i32", "i32 %x, ptr %q", "", keep(15), N, NULLED),
     "null_weak": ("i32", "i32 %x", "", keep(15), N, NULLED),
-    # The two sides differ only for a null argument.
-    "null_load": ("i32", "ptr %p", "", NULL, N, NULLED),
-    "null_store": ("i32", "ptr %p", "", NULL, N, NULLED),
-    "null_call": ("i32", "ptr %p", "", NULL, N, "a call of a pointer that can be null in the LLVM IR"),
+    # The two sides differ only for a null argument. A counterexample states that the argument is not null.
+    "null_load": ("i32", "ptr %p", "", pointer(0), N, NULLED),
+    "null_store": ("i32", "ptr %p", "", pointer(0), N, NULLED),
+    "null_call": ("i32", "ptr %p", "", pointer(0), N, "a call of a pointer that can be null in the LLVM IR"),
     "null_function": ("i32", "i32 %x", "", keep(15), N, "a call of a pointer that can be null in the LLVM IR"),
     "null_function_new": ("i32", "i32 %x", "", EQUAL, N, "a call of a pointer that can be null in the LLVM IR"),
     "null_loaded": ("i32", "i32 %x, ptr addrspace(5) %p", "", keep(15), N, NULLED),
     "null_new": ("i32", "i32 %x, ptr %q", "", EQUAL, N, NULLED),
-    "null_unread": ("i32", "ptr %p", "", NULL, R, None),
-    "null_permitted": ("i32", "ptr %p", "null_pointer_is_valid", NULL, R, None),
+    "null_unread": ("i32", "ptr %p", "", pointer(0), R, None),
+    "null_permitted": ("i32", "ptr %p", "null_pointer_is_valid", pointer(0), R, None),
+    # No side reads the high word, so the caller can select it.
+    "null_low": ("i32", "ptr %p", "", NULL, R, None),
+    "null_offset": ("i32", "ptr %p", "", pointer(-8), N, NULLED),
+    # The base of an address has no object if it is null, also if the address is not null.
+    "null_offset_base": ("i32", "ptr %p", "", pointer(0), N, NULLED),
+    "null_negative": ("i32", "ptr %p", "", pointer(8), N, NULLED),
+    "null_negative_base": ("i32", "ptr %p", "", pointer(0), N, NULLED),
+    "null_chain": ("i32", "ptr %p", "", pointer(-8), N, NULLED),
+    "null_inbounds": ("i32", "ptr %p", "", pointer(1), N, ACCESSED),
+    "null_select": ("i32", "ptr %p, ptr %q", "", pointer(0, 2), N, NULLED),
+    "null_merge": ("i32", "ptr %p, ptr %q, i32 %x", "", pointer(0), N, NULLED),
+    "null_merge_second": ("i32", "ptr %p, ptr %q, i32 %x", "", pointer(0, 2), N, NULLED),
+    "null_frozen": ("i32", "ptr noundef %p", "", pointer(0), N, NULLED),
+    # One read has the last word of an argument and the first word of the next one.
+    "null_words_after": ("i32", "i32 %x, ptr %p", "", halves(("vgpr0_vgpr1", "vgpr2"), 1, 2), N, NULLED),
+    "null_words_before": ("i32", "ptr %p, i32 %x", "", halves(("vgpr0", "vgpr1_vgpr2"), 0, 1), N, NULLED),
+    "null_words_both": ("i32", "i32 %x, ptr %p, i32 %y", "", halves(("vgpr0_vgpr1", "vgpr2_vgpr3"), 1, 2), N, NULLED),
+    "null_words_scalar": ("i32", "i32 inreg %x, ptr inreg %p", "", halves(("sgpr0_sgpr1", "sgpr2"), 1, 2), N, NULLED),
+    "null_words_apart": ("i32", "i32 %x, ptr %p", "", halves(("vgpr0_vgpr1", "vgpr2"), 1, 2), R, None),
+    "null_cycle": ("i32", "ptr %p, i32 %x", "", low("vgpr2", (15, 7)), N, NULLED),
+    "null_kernel": ("amdgpu_kernel void", "ptr %p", "", KERNEL, N, NULLED),
+    "null_argument_new": ("i32", "ptr %p", "", EQUAL, N, "only the target side has a fact"),
+    "null_argument_equal": ("i32", "ptr %p", "", EQUAL, P, None),
+    # Each form of counterexample states it.
+    "premise_plain": ("i32", "ptr %p, i32 %x", "", low("vgpr2", (15, 7)), R, None),
+    "premise_range": ("range(i32 0, 100) i32", "ptr %p, i32 %x", "", low("vgpr2", (15, 7)), R, None),
+    "premise_offset": ("i32", "ptr %p, i32 %x", "", low("vgpr2", (15, 7)), R, None),
+    "premise_negative": ("i32", "ptr %p, i32 %x", "", low("vgpr2", (15, 7)), R, None),
+    "premise_wide": ("i32", "ptr %p, i64 %x", "", halves(("vgpr0_vgpr1", "vgpr2"), 0, 0), R, None),
+    "premise_loop": ("i32", "ptr %p", "", (ends(15), ends(7)), R, None),
+    "premise_choice": ("i32", "ptr %p", "", ONE_WORD, R, None),
+    "premise_float": ("i32", "ptr %p", "", FLOATS, R, None),
+    "premise_load": ("i32", "ptr addrspace(5) %p, ptr %q", "", BIT, R, None),
     "address_global": ("i32", "i32 %x", "", keep(15), R, None),
     "address_freeze": ("i32", "i32 %x", "", keep(15), R, None),
     "address_poison": ("i32", "i32 %x", "", keep(15), N, NULLED),
@@ -583,6 +643,27 @@ BODIES = {
     "null_loaded": f"%q = load ptr, {SPACE} %p\n    %a = load i8, ptr %q",
     "null_new": ["", "%c = icmp ult i32 %x, 16\n    %s = select i1 %c, ptr %q, ptr null\n    %r = freeze ptr %s\n    store i8 0, ptr %r"],
     "null_unread": "%a = ptrtoint ptr %p to i64",
+    "null_low": "store i8 0, ptr %p",
+    "null_offset": "%a = getelementptr i32, ptr %p, i64 2\n    store i8 0, ptr %a",
+    "null_offset_base": "%a = getelementptr i32, ptr %p, i64 2\n    store i8 0, ptr %a",
+    **dict.fromkeys(("null_negative", "null_negative_base", "premise_negative"), "%a = getelementptr i32, ptr %p, i64 -2\n    store i8 0, ptr %a"),
+    "null_chain": "%a = getelementptr i32, ptr %p, i64 2\n    %b = getelementptr i32, ptr %a, i64 -2\n    store i8 0, ptr %b",
+    **dict.fromkeys(("null_merge", "null_merge_second"),
+                    "%c = icmp eq i32 %x, 0\n    br i1 %c, label %left, label %join\n  left:\n    br label %join\n  join:\n"
+                    "    %a = phi ptr [ %p, %left ], [ %q, %0 ]\n    store i8 0, ptr %a"),
+    "null_frozen": "%a = freeze ptr %p\n    store i8 0, ptr %a",
+    **dict.fromkeys(("null_words_after", "null_words_before", "null_words_both", "null_words_scalar", "premise_wide"), "store i8 0, ptr %p"),
+    "null_words_apart": "%a = ptrtoint ptr %p to i64",
+    "premise_offset": "%a = getelementptr i32, ptr %p, i64 2\n    store i8 0, ptr %a",
+    "null_inbounds": "%a = getelementptr inbounds i32, ptr %p, i64 2\n    store i8 0, ptr %a",
+    "null_select": "%c = icmp eq ptr %p, %q\n    %s = select i1 %c, ptr %p, ptr %q\n    store i8 0, ptr %s",
+    "null_cycle": "br label %next\n  next:\n    %a = phi ptr [ %p, %0 ], [ %b, %next ]\n    store i8 0, ptr %a\n    %b = getelementptr i8, ptr %a, i64 1\n"
+                  "    %c = icmp eq i32 %x, 0\n    br i1 %c, label %next, label %end\n  end:\n    ret i32 0\n  dead:",
+    "null_kernel": "store i8 0, ptr %p\n    ret void\n  end:",
+    "null_argument_new": ["", "store i8 0, ptr %p"],
+    "null_argument_equal": "store i8 0, ptr %p",
+    **dict.fromkeys(("premise_plain", "premise_range", "premise_loop", "premise_choice", "premise_float"), "store i8 0, ptr %p"),
+    "premise_load": "%a = load i32, ptr addrspace(5) %p\n    store i8 0, ptr %q",
     "null_permitted": "store i8 0, ptr %p",
     "address_global": "store i8 0, ptr @flat",
     "address_freeze": "%c = icmp ult i32 %x, 16\n    %s = select i1 %c, ptr @flat, ptr @flat.other\n    %r = freeze ptr %s\n    store i8 0, ptr %r",
@@ -730,7 +811,7 @@ def write():
             end = "unreachable" if stub or body.endswith((":", "@llvm.trap()")) else "ret i32 0"
             heads.append(f"  define {result} @{name}({args}) #{index} {metadata} {{\n    {body}\n    {end}\n  }}\n")
             # The control flow profile is for gfx1250.
-            gpu = GPU.replace("gfx1100", "gfx1250") if name.startswith("loop") else GPU
+            gpu = GPU.replace("gfx1100", "gfx1250") if name.startswith(("loop", "premise_loop")) else GPU
             groups.append(f"  attributes #{index} = {{ {attributes} {gpu} }}\n")
             lines = "".join(f"  {x}\n" if x.startswith("bb.") else f"    {x}\n" for x in code[side])
             bodies.append(f"---\nname: {name}\ntracksRegLiveness: true\nbody: |\n  bb.0:\n{lines}...\n")
@@ -925,6 +1006,10 @@ def check(report):
         assert ("reason" in row) == (status in (N, U)), (name, row)
         if fact:
             assert fact in row["reason"], (name, row["reason"])
+        # The report names the premise of a counterexample about the pointers.
+        stated = status == R and name.startswith(("premise_", "null_low"))
+        offsets = {"premise_offset": ["8"], "premise_negative": [str(2**64 - 8)]}.get(name, [])
+        assert row.get("inputPremises") == ({"notNull": {"units": "words", "offsets": offsets}} if stated else None), (name, row)
 
 
 if __name__ == "__main__":
@@ -954,7 +1039,30 @@ if __name__ == "__main__":
     else:
         result = json.loads(subprocess.check_output([gm, "replay", "--strict", "--evidence", "ir-facts"]))
         assert result["status"] == "ACCEPTED", result
-        check(json.loads(Path("ir-facts", "report.json").read_bytes()))
+        report = json.loads(Path("ir-facts", "report.json").read_bytes())
+        check(report)
+        # The report cannot hide the premise about the pointers, and it cannot change it.
+        path = Path("ir-facts", "report.json")
+        text = path.read_text()
+        for premise in (None, {"notNull": {"units": "words", "offsets": []}}):
+            forged = json.loads(text)
+            row = forged["runs"][0]["functions"]["premise_offset"]
+            del row["inputPremises"]
+            if premise:
+                row["inputPremises"] = premise
+            path.write_text(json.dumps(forged, sort_keys=True, separators=(",", ":"), ensure_ascii=False) + "\n")
+            bad = subprocess.run([gm, "replay", "--strict", "--evidence", "ir-facts"], capture_output=True)
+            path.write_text(text)
+            assert bad.returncode and b"mismatch" in bad.stderr, bad
+        # The claim of a counterexample states that no pointer is null, with each offset. A claim with another offset is no evidence.
+        changed = Path("ir-facts-changed")
+        shutil.copytree("ir-facts", changed)
+        claim = changed / report["runs"][0]["functions"]["premise_offset"]["claim"]
+        text = claim.read_text()
+        assert text.count("HoldsNotNull ⟨reads⟩ ⟨.words, [8]⟩") == 1, text
+        claim.write_text(text.replace(".words, [8]", ".words, [4]"))
+        result = subprocess.run([gm, "replay", "--strict", "--evidence", changed], stdout=subprocess.PIPE)
+        assert result.returncode not in (0, 4) and b"ACCEPTED" not in result.stdout, result
         result = json.loads(subprocess.check_output([gm, "replay", "--strict", "--evidence", "ir-soft"]))
         assert result["status"] == "ACCEPTED", result
         check_soft(json.loads(Path("ir-soft", "report.json").read_bytes()))

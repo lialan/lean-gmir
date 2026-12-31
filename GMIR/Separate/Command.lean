@@ -30,37 +30,38 @@ def solveRewrite (r : Rule) (poison : Bool) (numbers : Option Numbers) (quiet : 
   define `poisonInputs gone
 
 /-- `regs`, `coins` and the position `separatingBit`. -/
-def solveChoice (old new : ChoiceProgram) (entries : List (Nat × Nat)) (poison : Bool) :
-    CommandElabM Unit := do
-  let (regs, coins, bit) ← choice old new (entriesOf entries) poison
+def solveChoice (old new : ChoiceProgram) (entries : List (Nat × Nat)) (poison : Bool)
+    (pointers : Option PointerPremise := none) : CommandElabM Unit := do
+  let (regs, coins, bit) ← choice old new (entriesOf entries) poison (pointers := pointers)
   define `regs regs
   define `coins coins
   define `separatingBit bit
 
 /-- `regs` and `coins`. -/
-def solveFloating (old new : FPProgram) (entries : List (Nat × Nat)) (fuel : Nat) :
-    CommandElabM Unit := do
-  let (regs, coins, _) ← floating old new (entriesOf entries) fuel
+def solveFloating (old new : FPProgram) (entries : List (Nat × Nat)) (fuel : Nat)
+    (pointers : Option PointerPremise := none) : CommandElabM Unit := do
+  let (regs, coins, _) ← floating old new (entriesOf entries) fuel pointers
   define `regs regs
   define `coins coins
 
 /-- `witness`, and `targetTraps` for the end of the new side. -/
 def solveMemory (C : MemoryContract) (old new : MemoryProgram) (entries : List Entry) (normal : Bool)
-    (blocks := false) : CommandElabM Unit := do
-  let w := (← memory old new entries normal (hidden := C.hidden) (blocks := blocks)).witness
+    (blocks := false) (pointers : Option PointerPremise := none) : CommandElabM Unit := do
+  let w := (← memory old new entries normal (hidden := C.hidden) (blocks := blocks) (pointers := pointers)).witness
   define `witness w
   define `targetTraps (MemoryProgram.traps C new w)
 
 /-- `witness`, for programs with floating-point sites. The new side has no undefined behavior. -/
-def solveFloatingMemory (C : MemoryContract) (old new : FPMemoryProgram) (entries : List (Nat × Nat)) (fuel : Nat) :
-    CommandElabM Unit := do
-  let w := (← floatingMemory old new (entriesOf entries) true fuel C.hidden).witness
+def solveFloatingMemory (C : MemoryContract) (old new : FPMemoryProgram) (entries : List (Nat × Nat)) (fuel : Nat)
+    (pointers : Option PointerPremise := none) : CommandElabM Unit := do
+  let w := (← floatingMemory old new (entriesOf entries) true fuel C.hidden pointers).witness
   define `witness { w with probes := w.probes.filter fun p => C.observes p.1 }
 
 /-- `inputs`, and the lead and the period `oldTrace` and `newTrace`. -/
 def solveProgram (old new : Program) (entries : List (Nat × Nat)) (total : Bool)
-    (keep : Option (List (Nat × Nat) × List (Nat × Nat))) (facts : ResultFacts := {}) : CommandElabM Unit := do
-  let (xs, before, after) ← program old new entries total keep facts
+    (keep : Option (List (Nat × Nat) × List (Nat × Nat))) (facts : ResultFacts := {})
+    (pointers : Option PointerPremise := none) : CommandElabM Unit := do
+  let (xs, before, after) ← program old new entries total keep facts pointers
   define `inputs xs
   define `oldTrace before
   define `newTrace after

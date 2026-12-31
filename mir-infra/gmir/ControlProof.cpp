@@ -194,19 +194,19 @@ set_option maxHeartbeats 3000000
   StringRef TotalFlag = Total ? "true" : "false";
   if (Facts)
     emitResultFacts(s, *Facts);
-  StringRef Query = Facts ? " resultFacts" : "";
+  auto Inputs = inputPremise(Binding, "⟨reads⟩", /*Entries=*/false);
+  std::string Query = Facts ? " resultFacts" : "";
+  Query += Inputs.Query;
   // The old side must keep the facts of its result in the counterexample.
   auto Claim = [&](StringRef Old, StringRef New) {
     s << "theorem programVerified : ¬beforeP.RefinesOn afterP "
-      << (Facts ? "(fun z => GMIR.EntryContract.Holds ⟨reads⟩ z ∧ "
-                  "beforeP.Keeps resultFacts z)"
-                : "(GMIR.EntryContract.Holds ⟨reads⟩)")
+      << (Facts ? "(fun z => " + Inputs.Holds +
+                      " z ∧ beforeP.Keeps resultFacts z)"
+                : "(" + Inputs.Holds + ")")
       << " :=\n  Program.not_refinesOn_of_refutes "
-      << (Facts ? "⟨GMIR.EntryContract.of_values (by decide +kernel), "
-                  "Program.keeps_sound (e:=" +
+      << (Facts ? "⟨" + Inputs.Evidence + ", Program.keeps_sound (e:=" +
                       Old.str() + ") (by decide +kernel)⟩"
-                : std::string(
-                      "(GMIR.EntryContract.of_values (by decide +kernel))"))
+                : "(" + Inputs.Evidence + ")")
       << " (z:=entry inputs) (eo:=" << Old << ") (en:=" << New
       << ") (by decide +kernel)\n";
   };

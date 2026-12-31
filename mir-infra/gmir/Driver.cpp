@@ -1029,6 +1029,10 @@ struct Session {
       return "no proof, and no counterexample in which the old side keeps a "
              "fact of the LLVM IR: " +
              llvm::join(Stated->Names, ", ");
+    if (Facts.hasPointers())
+      return "no proof, and no counterexample with only pointers that are not "
+             "null: " +
+             Facts.pointerNames();
     return undischarged(Binding);
   }
   // The proof can use a rewrite that a flag of the old side permits. Then the
@@ -1203,6 +1207,9 @@ struct Session {
       // The statement about ranges has no place for a fact of a result.
       if (Stated && binding.get("ranged"))
         continue;
+      // A fact about the inputs, which programRefutation can state too.
+      bool Pointers =
+          Negative && binding.get("notNull") && statesResultFacts(binding);
       bool ConcreteWitness =
           Negative && (isFPChoiceProgram(binding) || binding.get("conditions"));
       const A *Inputs = nullptr, *Choices = nullptr;
@@ -1224,7 +1231,7 @@ struct Session {
                        ? effectSource(binding, Negative, Inputs, Choices)
                    : Negative && !binding.get("ranged") &&
                            (Total || CFG || binding.getObject("slice") ||
-                            TrapSearch || Stated)
+                            TrapSearch || Stated || Pointers)
                        ? programRefutation(binding, Cycles, Total, Stated)
                    : CFG || Branch
                        ? controlSource(binding)
@@ -1237,6 +1244,17 @@ struct Session {
         Claim = Negative ? restoreModel(std::move(Claim), expected)
                          : restoreProof(std::move(Claim), expected);
       if (Claim.empty() || (recorded && Claim != expected))
+        continue;
+      // Only a counterexample can state a premise about the inputs, and without
+      // it an access through a null pointer has no result. If the statement has
+      // no place for the premise, the claim is no counterexample.
+      bool NotNull = StringRef(Claim)
+                         .split("\ntheorem programVerified : ")
+                         .second.split(" :=")
+                         .first.contains("GMIR.EntryContract.HoldsNotNull ");
+      require(Negative || !NotNull, "a proof with a premise about pointers");
+      if (Negative && !isRegion(binding, local) && Facts.hasPointers() &&
+          !NotNull)
         continue;
       bool Short = Step == Attempt::Proof && !recorded && hasLongStep(Claim) &&
                    CanRefute();
@@ -1299,8 +1317,9 @@ struct Session {
           continue;
         }
       }
-      bool PrintsEnds = Total || CFG || Stated || binding.getObject("slice") ||
-                        TrapSearch || binding.get("separateReads") ||
+      bool PrintsEnds = Total || CFG || Stated || Pointers ||
+                        binding.getObject("slice") || TrapSearch ||
+                        binding.get("separateReads") ||
                         !hiddenSpaces(binding).empty();
       if (Negative && !Store && !Registers) {
         auto Problem =
@@ -1351,6 +1370,9 @@ struct Session {
         // A claim without the contract holds for each entry state.
         if (!Total && StringRef(Claim).contains("GMIR.EntryContract.Holds"))
           row["entryPolicy"] = EntryPolicy;
+        // The statement also has a premise about the pointers.
+        if (NotNull)
+          row["inputPremises"] = O{{"notNull", field(binding, "notNull")}};
         if (!Total)
           row["conclusion"] =
               Negative ? "counterexample" : "behavioral_refinement";
@@ -3603,6 +3625,7 @@ struct Session {
             if (Hide)
               Facts.hidePrivateMemory(*Program);
             Facts.limitChoices(*Program);
+            Facts.statePointers(*Program);
           }
       };
       LimitObservations(*binding.getAsObject(), /*Hide=*/true);

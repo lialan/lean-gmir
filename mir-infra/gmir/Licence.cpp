@@ -2315,13 +2315,17 @@ bool emitFloatFlow(raw_ostream &OS, const O &Binding, bool Negative) {
   ListSeparator Comma(",");
   for (auto [I, W] : llvm::enumerate(array(Binding, "widths")))
     EntryOS << Comma << "(" << W << "," << (FirstEntry + I) << ")";
+  auto Premise = inputPremise(Binding, "inputs", /*Entries=*/true);
   OS << "def inputs : GMIR.EntryContract := ⟨[" << Entry
      << "]⟩\nrun_cmd GMIR.Separate.solveFloatingMemory contract beforeP afterP "
         "["
-     << Entry << "] " << num(object(Binding, "memory"), "blocks") << R"(
-theorem programVerified : beforeP.RefutedIdleOn contract afterP (GMIR.EntryContract.Holds inputs) :=
+     << Entry << "] " << num(object(Binding, "memory"), "blocks")
+     << Premise.Query
+     << "\ntheorem programVerified : beforeP.RefutedIdleOn contract afterP ("
+     << Premise.Holds << R"() :=
   FPMemoryProgram.refutedOn_of_refutes (w:=witness) (trap:=false)
-    (GMIR.EntryContract.of_entryRegs _ (by decide +kernel)) (by decide +kernel)
+    ()"
+     << Premise.Evidence << R"() (by decide +kernel)
 def result (p : FPMemoryProgram) (coins : List (List Nat)) :=
   (p.at .none).follow coins (MemoryProgram.init (witness.entry contract))
 def observed : Step MemoryConfig MemoryObs → List (Option Nat)
@@ -2555,6 +2559,7 @@ bool emitLicensed(raw_ostream &OS, const O &Binding, bool Negative,
     });
   };
   bool Defined = str(Binding, "profile") != "interface-fp-choice/v1";
+  auto Premise = inputPremise(Binding, "inputs", /*Entries=*/true);
   auto Outputs = observed(P.Old.Program);
   OS << "def outputs : List (Nat × Nat) := [";
   interleaveComma(Outputs, OS, [&](const V &Item) {
@@ -2575,15 +2580,13 @@ bool emitLicensed(raw_ostream &OS, const O &Binding, bool Negative,
         OS << Comma << K;
     OS << "] [";
     Entry();
-    OS << "]\n";
+    OS << "]" << (Defined ? Premise.Query : "") << "\n";
   }
-  OS << "theorem programVerified : beforeP.RefutedOn afterP "
-     << (Defined ? "(GMIR.EntryContract.Holds inputs)" : "(fun _ => True)")
+  OS << "theorem programVerified : beforeP.RefutedOn afterP ("
+     << (Defined ? Premise.Holds : "fun _ => True") << ")"
      << " :=\n  refutedOn_of_variants (z:=regs) (fuel:=1) (coins:=coins)\n    "
         "(db':=by decide +kernel) "
-     << (Defined ? "(GMIR.EntryContract.of_entryRegs inputs (by decide "
-                   "+kernel))"
-                 : "trivial")
+     << (Defined ? "(" + Premise.Evidence + ")" : "trivial")
      << " beforeChoices (fixesOf afterChoices (coins.headD [])) rfl (by decide "
         "+kernel)\n";
   OS << R"(#eval IO.println ("WITNESS " ++ (GMIR.witnessJson (regs,

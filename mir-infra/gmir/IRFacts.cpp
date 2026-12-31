@@ -168,7 +168,8 @@ struct BodyUse {
   bool Loads = false, Stores = false, Ordered = false, Calls = false,
        Loops = false, PrivateStores = false, UnwrittenLoads = false,
        Allocas = false, UnwrittenAllocas = false, Traps = false,
-       Undefined = false, Intrinsics = false, Blocks = false;
+       Undefined = false, Intrinsics = false, Blocks = false,
+       StackInputs = false;
   std::set<std::string> Inputs;
   bool memory() const { return Loads || Stores; }
   // An undefined result is the only difference that needs the old result: no
@@ -205,6 +206,8 @@ struct BodyUse {
       Undefined |= Name.ends_with("IMPLICIT_DEF") || Name == "G_ANYEXT";
       for (const auto &Op : Operands) {
         Undefined |= obj(Op).getBoolean("undef").value_or(false);
+        // The caller gives the objects with a negative index.
+        StackInputs |= obj(Op).getInteger("frameIndex").value_or(0) < 0;
         if (const auto *Mask = obj(Op).getArray("shuffleMask"))
           Undefined |= llvm::any_of(*Mask, [](const V &Lane) {
             return Lane.getAsInteger().value_or(-1) < 0;
@@ -266,7 +269,8 @@ struct Reader {
   // Each side has an IR function with only unreachable.
   bool Stubs;
   Triple Target;
-  std::set<std::string> Open, Unlike, Statements, Body;
+  std::set<std::string> Open, Unlike, Statements, Body, Pointers;
+  std::set<uint64_t> Offsets;
   bool PrivateEnds = false;
   ResultFacts Result;
 
@@ -831,29 +835,89 @@ struct Reader {
     });
   }
 
-  // A reason why the address is not zero. Each other value can be null, for
-  // example an argument, a loaded pointer or the result of an operation. An
-  // address of getelementptr can wrap to null, and with inbounds the result can
-  // be poison, so it has no reason either. A freeze of poison can select null.
-  bool isNotNull(const Value *V, SmallPtrSetImpl<const Value *> &Seen) const {
+  // The argument is in the input registers with each of its bits. Then a
+  // counterexample can state that it is not null (EntryContract.NotNull). A
+  // kernel loads its arguments, and a pointer to a copy is not an input.
+  bool isInputPointer(const Argument &Arg) const {
+    return Arg.getType()->isPointerTy() && !Interface &&
+           F.getDataLayout().getPointerSizeInBits(0) == 64 &&
+           !pointerUnits().empty() && !Arg.hasPointeeInMemoryValueAttr();
+  }
+  // The registers that the calling convention gives to a pointer of 64 bits.
+  // GMIR/EntryContract.lean has the placements and their source in LLVM.
+  StringRef pointerUnits() const {
+    switch (F.getCallingConv()) {
+    case CallingConv::C:
+    case CallingConv::Fast:
+      if (Target.isAArch64())
+        return "whole";
+      [[fallthrough]];
+    case CallingConv::Cold:
+    case CallingConv::AMDGPU_Gfx:
+    case CallingConv::AMDGPU_VS:
+    case CallingConv::AMDGPU_LS:
+    case CallingConv::AMDGPU_HS:
+    case CallingConv::AMDGPU_ES:
+    case CallingConv::AMDGPU_GS:
+    case CallingConv::AMDGPU_PS:
+    case CallingConv::AMDGPU_CS:
+      return Target.isAMDGCN() ? "words" : "";
+    default:
+      return "";
+    }
+  }
+  // A reason why the address plus each of the offsets is not zero. Each other
+  // value can be null, for example a loaded pointer or the result of an
+  // operation. An address of getelementptr can wrap to null, and with inbounds
+  // the result can be poison. A freeze of poison can select null. With Inputs,
+  // an argument and a constant offset have a reason: the premise about the
+  // offsets in it. A null pointer has no object, also with an offset, so each
+  // base of an address needs a reason of its own.
+  using OffsetSet = std::set<uint64_t>;
+  bool isNotNull(const Value *V, const OffsetSet &Offsets,
+                 DenseMap<const Value *, OffsetSet> &Seen,
+                 OffsetSet *Inputs) const {
+    bool Plain = Offsets == OffsetSet{0};
     if (isa<AllocaInst>(V))
-      return true;
+      return Plain;
     // An undefined weak symbol and an absolute symbol can have the address
     // zero. isKnownNonZero (ValueTracking.cpp) has the same conditions.
     if (const auto *Global = dyn_cast<GlobalValue>(V))
-      return !isa<GlobalAlias>(Global) && !Global->isAbsoluteSymbolRef() &&
+      return Plain && !isa<GlobalAlias>(Global) &&
+             !Global->isAbsoluteSymbolRef() &&
              !Global->hasExternalWeakLinkage();
+    if (const auto *Arg = dyn_cast<Argument>(V)) {
+      if (!Inputs || !isInputPointer(*Arg))
+        return false;
+      Inputs->insert(Offsets.begin(), Offsets.end());
+      return true;
+    }
+    if (const auto *Address = dyn_cast<GetElementPtrInst>(V)) {
+      const auto &Layout = F.getDataLayout();
+      if (!Inputs || !Address->getType()->isPointerTy() ||
+          Address->hasPoisonGeneratingFlags() ||
+          Layout.getIndexSizeInBits(0) != 64)
+        return false;
+      APInt Step(64, 0);
+      if (!Address->accumulateConstantOffset(Layout, Step))
+        return false;
+      OffsetSet Base{0};
+      for (uint64_t Offset : Offsets)
+        Base.insert(Offset + Step.getZExtValue());
+      return isNotNull(Address->getPointerOperand(), Base, Seen, Inputs);
+    }
     if (!isa<PHINode, SelectInst, FreezeInst, BitCastInst>(V))
       return false;
     // Around a cycle, another arm must give the first null.
-    if (!Seen.insert(V).second)
-      return true;
+    auto [Known, New] = Seen.try_emplace(V, Offsets);
+    if (!New)
+      return Known->second == Offsets;
     const auto *I = cast<Instruction>(V);
     if (isa<FreezeInst>(I) && !isDefined(I->getOperand(0)))
       return false;
     return llvm::all_of(
         llvm::drop_begin(I->operand_values(), isa<SelectInst>(I)),
-        [&](const Value *Op) { return isNotNull(Op, Seen); });
+        [&](const Value *Op) { return isNotNull(Op, Offsets, Seen, Inputs); });
   }
   // LangRef, section "Pointer Type": "Memory access through a
   // non-dereferenceable pointer is undefined behavior", and "Pointers with the
@@ -861,14 +925,26 @@ struct Reader {
   // unless the function is marked with the null_pointer_is_valid attribute".
   // So zero can be the address of an object in each other address space.
   void address(const Value *Pointer, StringRef Use,
-               function_ref<void(const Twine &)> Limit) const {
-    SmallPtrSet<const Value *, 8> Seen;
+               function_ref<void(const Twine &)> Limit) {
     if (!isDefined(Pointer))
       Limit(Use + " a pointer that can be poison or undef");
-    if (!NullPointerIsDefined(&F,
-                              Pointer->getType()->getPointerAddressSpace()) &&
-        !isNotNull(Pointer, Seen))
-      Limit(Use + " a pointer that can be null");
+    if (NullPointerIsDefined(&F, Pointer->getType()->getPointerAddressSpace()))
+      return;
+    auto NotNull = [&](OffsetSet *Inputs) {
+      DenseMap<const Value *, OffsetSet> Seen;
+      return isNotNull(Pointer, {0}, Seen, Inputs);
+    };
+    if (NotNull(nullptr))
+      return;
+    auto Fact = Use + " a pointer that can be null";
+    OffsetSet Inputs;
+    if (!NotNull(&Inputs))
+      return Limit(Fact);
+    // For a proof the two sides must have the same body, as for an open fact.
+    auto Text = (Fact + " in the LLVM IR").str();
+    Pointers.insert(Text);
+    Body.insert(Text);
+    Offsets.insert(Inputs.begin(), Inputs.end());
   }
   // Each lane is a constant that is not zero, and for a signed division not -1.
   // The least number divided by -1 has no result.
@@ -893,8 +969,7 @@ struct Reader {
   // opcode that is not here is open. handleGuaranteedWellDefinedOps
   // (ValueTracking.cpp) has the same places, but only the pointer of cmpxchg
   // and atomicrmw. docs/supported.md has this list.
-  void premises(const Instruction &I,
-                function_ref<void(const Twine &)> Limit) const {
+  void premises(const Instruction &I, function_ref<void(const Twine &)> Limit) {
     static constexpr StringRef Access = "an access through";
     static constexpr StringRef Condition =
         "a branch on a value that can be poison or undef";
@@ -1003,7 +1078,7 @@ struct Reader {
 
   // body() has the list of the intrinsics and the attributes of a call.
   void callPremises(const CallBase &Call,
-                    function_ref<void(const Twine &)> Limit) const {
+                    function_ref<void(const Twine &)> Limit) {
     for (unsigned I = 0, E = Call.getNumOperandBundles(); I != E; ++I) {
       auto Bundle = Call.getOperandBundleAt(I);
       // These give a value to the runtime, or name the point of convergence.
@@ -2088,6 +2163,7 @@ IRFacts readIRFacts(const Pair &P, bool Interface, ModuleCache &Modules,
     Functions[I] = Parsed[I] ? Parsed[I]->getFunction(Name) : nullptr;
   }
   bool Ends[2] = {};
+  StringRef Units[2];
   std::set<std::string> BodyFacts[2];
   bool Stubs = llvm::all_of(
       Functions, [](const Function *F) { return F && Reader::isStub(*F); });
@@ -2116,6 +2192,14 @@ IRFacts readIRFacts(const Pair &P, bool Interface, ModuleCache &Modules,
                                   Read.Statements.end());
       BodyFacts[I] = std::move(Read.Body);
       Result.Result[I] = std::move(Read.Result);
+      // The inputs of a claim are registers.
+      if (Use.StackInputs)
+        Open.insert(Read.Pointers.begin(), Read.Pointers.end());
+      else
+        Result.Pointers[I].assign(Read.Pointers.begin(), Read.Pointers.end());
+      Result.Offsets.insert(Read.Offsets.begin(), Read.Offsets.end());
+      if (!Read.Pointers.empty())
+        Units[I] = Read.pointerUnits();
       Ends[I] = Read.PrivateEnds;
       // The caller does not read the register bits above a narrow result.
       auto *Ty = F->getReturnType();
@@ -2179,6 +2263,8 @@ IRFacts readIRFacts(const Pair &P, bool Interface, ModuleCache &Modules,
         Side.push_back("the different result types " + L + " and " + R);
     }
   }
+  if (Units[0].empty() || Units[1].empty() || Units[0] == Units[1])
+    Result.PointerUnits = Units[Units[0].empty()];
   // The names of these facts do not have the instruction or the operands.
   // One module can come from two files with different layouts.
   if (Functions[0] && Functions[1] &&
@@ -2212,9 +2298,42 @@ void IRFacts::hidePrivateMemory(O &Binding) {
       Side.push_back(EndedMemory.str());
 }
 
+void IRFacts::statePointers(O &Binding) const {
+  if (!hasPointers())
+    return;
+  if (PointerUnits.empty())
+    return;
+  std::set<unsigned> Widths;
+  if (const auto *List = Binding.getArray("widths"))
+    for (const auto &Width : *List)
+      Widths.insert(integer(Width));
+  else if (Binding.get("blocks") || Binding.get("dag"))
+    for (auto [Width, Index] : entryRegisters(Binding))
+      Widths.insert(Width);
+  else
+    return;
+  // GMIR.PointerUnits.reads. The kernel also checks it.
+  bool Words = PointerUnits == "words";
+  if (llvm::any_of(Widths, [&](unsigned Width) {
+        return Words ? Width != 32 && Width != 64 : Width > 64;
+      }))
+    return;
+  A List;
+  for (uint64_t Offset : Offsets)
+    if (Offset)
+      List.push_back(std::to_string(Offset));
+  Binding["notNull"] = O{{"units", PointerUnits}, {"offsets", std::move(List)}};
+}
+
 void IRFacts::limitChoices(O &Binding) const {
   if (ResultBits && (Binding.get("fixExtensions") || Binding.get("fixChoices")))
     Binding["resultBits"] = *ResultBits;
+}
+
+std::string IRFacts::pointerNames() const {
+  std::set<std::string> All(Pointers[0].begin(), Pointers[0].end());
+  All.insert(Pointers[1].begin(), Pointers[1].end());
+  return llvm::join(All, ", ");
 }
 
 std::string IRFacts::refutationGap(const O &Binding, bool Total) const {
@@ -2248,6 +2367,7 @@ std::string IRFacts::proofGap(bool Reverse) const {
   Add(Open[!Reverse], Open[Reverse]);
   Add(Statements[!Reverse], Statements[Reverse]);
   Add(Result[!Reverse].Names, Result[Reverse].Names);
+  Add(Pointers[!Reverse], Pointers[Reverse]);
   if (!Only.empty())
     return "no proof, because only the target side has a fact of the LLVM IR "
            "that the tool does not use: " +
