@@ -151,14 +151,15 @@ body: |
 def check_return_extension():
     fixtures = ROOT / "mir-infra/tests"
     report = check(GMIR, "diff", fixtures / "return-anyext.mir", fixtures / "return-wide.mir",
-                   "--strict-ci", "--output", "choices", code=4)
+                   "--strict-ci", "--output", "choices", code=5)
     rows = report["runs"][0]["functions"]
     row = rows["copy_chain"]
-    assert row["forwardStatus"] == "PROVED" and row["status"] == "REFUTED"
+    assert row["forwardStatus"] == "PROVED" and row["status"] == "UNKNOWN"
     assert "ChoicesSim.planned" in (Path("choices") / row["claim"]).read_text()
     reverse = row["reverse"]
-    assert reverse["direction"] == "old_refines_new" and reverse["status"] == "REFUTED"
-    counterexample(reverse, [32], 1)
+    # The IR result is an i16 without zeroext or signext. The two results differ only in the high bits, which nobody can read.
+    assert reverse == {"direction": "old_refines_new", "status": "UNKNOWN", "reason":
+                       "the counterexample cannot be shown: the results can be equal in the 16 bits of the IR result type"}
     # Choosing the high bits cannot justify changing the low bit.
     assert rows["changed_low"]["forwardStatus"] in {"UNKNOWN", "REFUTED"}
     assert "claim" not in rows["changed_low"] or rows["changed_low"]["forwardStatus"] == "REFUTED"
@@ -306,7 +307,7 @@ if __name__ == "__main__":
         replay("both", "PROVED")
         replay("negative", "REFUTED")
         replay("masked", "UNKNOWN")
-        replay("choices", "REFUTED")
+        replay("choices", "UNKNOWN")
         replay("signed", "REFUTED")
         binding = Path("signed/binding-0.json")
         changed = binding.read_bytes().replace(b'"fixExtensions":"sign"', b'"fixExtensions":"zero"')
