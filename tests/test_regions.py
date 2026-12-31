@@ -535,6 +535,42 @@ class NativeBatch(unittest.TestCase):
             binding.write_text(json.dumps(changed))
             self.assertNotEqual(gmir("replay", "--strict", "--evidence", out).returncode, 0)
 
+    def test_one_sided_loads_in_both_directions(self):
+        """A load that one side adds gives an answer in each direction, and it does not stop the other functions."""
+        import load_cases
+        import memory_cases
+
+        cases = load_cases.build()
+        # Name: the forward status and the status of the other direction. None: no claim for the pair.
+        expected = {**dict.fromkeys(("whole_new", "extending_new", "any_extending_new"), ("REFUTED", "PROVED")),
+                    **dict.fromkeys(("whole_unused", "any_extending_unused"), ("PROVED", "REFUTED")),
+                    **dict.fromkeys(("repeat_dead", "repeat_unused", "repeat_sum"), ("PROVED", "PROVED")),
+                    "repeat_sum_wrong": ("REFUTED", "REFUTED"), "operand_volatile_new": None, "operand_atomic_new": None,
+                    "narrow_read_zero": ("PROVED", "PROVED")}
+        cases["narrow_read_zero"] = cases["fuse_zero"]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            out = root / "out"
+            for k, side in enumerate(("before.mir", "after.mir")):
+                (root / side).write_text(memory_cases.module({n: cases[n][k] for n in expected}))
+            trial = gmir("diff", root / "before.mir", root / "after.mir", "--output", out, timeout=fx.COMMAND_LIMIT)
+            self.assertEqual(trial.returncode, 4, trial.stderr)
+            rows = json.loads(trial.stdout)["runs"][0]["functions"]
+            self.assertEqual(set(rows), set(expected))
+            for name, status in expected.items():
+                row = rows[name]
+                if status is None:
+                    self.assertIn(row["status"], ("UNKNOWN", "UNSUPPORTED"), row)
+                    self.assertTrue(row["reason"], row)
+                    continue
+                self.assertEqual((row.get("forwardStatus", row["status"]), row["reverse"]["status"]), status, row)
+            for name in ("whole_new", "extending_new", "any_extending_new"):
+                self.assertEqual(rows[name]["ends"], {"old": "returns", "new": "undefined"})
+                self.assertIn("InstsSim.hideInputs", (out / rows[name]["reverse"]["claim"]).read_text())
+            replay = gmir("replay", "--strict", "--evidence", out, timeout=fx.COMMAND_LIMIT)
+            self.assertEqual(replay.returncode, 0, replay.stderr)
+            self.assertEqual(json.loads(replay.stdout)["status"], "ACCEPTED")
+
     def test_repeated_loads(self):
         import load_cases
         import memory_cases

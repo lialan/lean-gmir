@@ -815,6 +815,29 @@ static bool hasAnyExt(const O &Stream) {
                       [](const V &MI) { return arr(MI)[3] == "G_ANYEXT"; });
 }
 
+// The entry registers that the observed values of one side depend on.
+static void addLiveEntries(const O &Stream,
+                           std::set<std::pair<unsigned, unsigned>> &Entries) {
+  std::set<std::pair<unsigned, unsigned>> Live;
+  if (const auto *Observed = Stream.getArray("observations"))
+    for (const auto &Entry : *Observed)
+      Live.emplace(integer(arr(Entry)[0]), integer(arr(Entry)[1]));
+  else
+    Live.emplace(num(Stream, "width"), num(Stream, "location"));
+  for (const auto &Item : llvm::reverse(array(Stream, "insts"))) {
+    const auto &MI = arr(Item);
+    if (!Live.erase({integer(MI[1]), integer(MI[2])}))
+      continue;
+    for (const auto &Arg : arr(MI[4]))
+      if (const auto *Read = Arg.getAsArray();
+          Read && Read->size() == 3 && (*Read)[0] == "read")
+        Live.emplace(integer((*Read)[1]), integer((*Read)[2]));
+  }
+  for (auto Entry : Live)
+    if (Entry.second >= first && Entry.second < first + 512)
+      Entries.insert(Entry);
+}
+
 // A repeated load reads the same bytes, but extending loads can choose
 // different high bits. Match all source extensions to one target choice
 // and check that this single execution accounts for every observation.
@@ -851,7 +874,13 @@ theorem front : MemorySim {} {} [.access beforeRead] [.access afterRead] {} load
   S << "def post : Rel := {kill := shared.kill ||| (2^" << Kill << " - 1)}\n"
     << "def outs := obs.map fun p => (p.1, p.2, p.2)\n"
     << "def ins := (beforeRead.w, beforeRead.reg, afterRead.reg) :: "
-       "shared.pairs\n"
+       "shared.pairs";
+  std::set<std::pair<unsigned, unsigned>> Entries;
+  addLiveEntries(Old, Entries);
+  addLiveEntries(New, Entries);
+  for (auto [Width, Loc] : Entries)
+    S << " ++ [(" << Width << ", " << Loc << ", " << Loc << ")]";
+  S << "\n"
     << "theorem verified : ChoiceValid "
     << (hasAnyExt(Old) ? "beforeSites" : "(before.map ChoiceInst.det)")
     << (hasAnyExt(New) ? " afterSites" : " (after.map ChoiceInst.det)")
@@ -881,13 +910,29 @@ theorem front : MemorySim {} {} [.access beforeRead] [.access afterRead] {} load
   simp [ins, shared, beforeRead, afterRead, extraRead, List.forall_mem_cons, refines_iff] at h
   simp [outs, obs, Regs.set, Regs.env, Expr.eval, Op.eval]
 )";
-  if (Split) {
+  if (!Entries.empty()) {
+    // The old loads come first. Two of them agree with the one new load.
+    std::vector<std::pair<unsigned, unsigned>> Values;
+    for (const auto &Item : array(Old, "loads"))
+      Values.emplace_back(integer(arr(Item)[3]), integer(arr(Item)[2]));
+    llvm::append_range(Values, Entries);
+    S << "  ";
+    for (unsigned I = 0; I < Values.size(); ++I)
+      S << "cases h" << I << " : so " << Values[I].first << " "
+        << Values[I].second << " <;>\n    ";
+    S << R"(simp_all [refines_iff, eq_comm (a := Value.val _)] <;>
+    simp_all [refines_iff, add, sub, band, bor, bxor, strict, shift, anyext, resizeVal])"
+      << (Split ? ""
+                : " <;>\n    (have same := h.1.symm.trans h.2.1; simp_all)")
+      << "\n";
+  } else if (Split) {
     const auto &Read = arr(array(Old, "loads")[0]);
     S << "  cases hs : so " << Read[3] << " " << Read[2] << R"( with
   | poison => simp [refines_iff, anyext, sub, strict, resizeVal]
   | val x =>
     simp [hs] at h
-    rw [← h.1, ← h.2]
+    try rw [← h.1]
+    try rw [← h.2]
     simp [refines_iff, anyext, sub, strict, resizeVal]
 )";
   } else {

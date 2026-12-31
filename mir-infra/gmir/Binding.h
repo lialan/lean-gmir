@@ -251,7 +251,7 @@ V bindGMIR(const Pair &P, const O &Analysis, O &Location, StringRef Profile,
 bool selectsSource(const O &Binding);
 // Swap the two programs of a choice or memory claim. A claim that fixes the
 // choices of one direction needs a new binding instead.
-bool fixesDirection(const O &Binding);
+bool needsReverseBinding(const O &Binding);
 void reverseEffects(O &Binding);
 std::optional<O> bindConditions(const O &Old, const O &New);
 void emitConditions(raw_ostream &OS, const O &Binding, bool Refute,

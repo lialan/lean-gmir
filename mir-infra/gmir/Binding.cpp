@@ -1182,9 +1182,10 @@ struct Scalar {
         for (unsigned K = 0; K < Type.Count; ++K, ++Loaded) {
           if (old || OneSidedRead || RepeatedRead || Straight)
             LoadedWidths.push_back(Storage);
-          else if (Loaded >= LoadedWidths.size() ||
-                   (LoadedWidths[Loaded] != Storage &&
-                    (FinalStore || LoadChoice || LoadedWidths.size() != 1)))
+          else if (Loaded >= LoadedWidths.size())
+            return fail("different load count");
+          else if (LoadedWidths[Loaded] != Storage &&
+                   (FinalStore || LoadChoice || LoadedWidths.size() != 1))
             return fail("different load widths");
           V Raw = A{"in", inputs.size() + Loaded, Storage};
           if (Storage != Type.Width) {
@@ -4243,7 +4244,12 @@ bool selectsSource(const O &Binding) {
          Binding.get("openRanges");
 }
 
-bool fixesDirection(const O &Binding) {
+bool needsReverseBinding(const O &Binding) {
+  // The proof of a removed load needs the rewrite of the other operations. The
+  // binding of an added load does not have it.
+  if (Binding.get("separateReads") &&
+      !obj(array(Binding, "effects")[0]).get("loads"))
+    return true;
   auto Choices = Binding.getString("fixChoices");
   return Binding.getString("fixExtensions") == "paired" ||
          Choices == "paired" || Choices == "freeze";

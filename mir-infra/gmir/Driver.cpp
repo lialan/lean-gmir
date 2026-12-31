@@ -3320,9 +3320,9 @@ struct Session {
         }
         if (!flag(obj(req), "forward")) {
           O reverse = b;
-          if (fixesDirection(b)) {
+          if (needsReverseBinding(b)) {
             // Target coins and source witnesses are directional. Rebuild the
-            // whole choice program, which uses no matched regions or cuts.
+            // whole program, which uses no matched regions or cuts.
             O ReverseLocation;
             auto Back = bindGMIR({p.identity, p.now, p.old}, analysis,
                                  ReverseLocation, Profile, FileDiff);

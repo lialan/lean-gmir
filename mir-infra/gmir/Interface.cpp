@@ -508,8 +508,8 @@ O bindRewriteFunctions(const Options &Opt, StringRef Text, bool Reverse) {
   };
   auto Binding = Bind(P.old, P.now);
   if (Reverse) {
-    if (obj(Binding).getArray("effects") && !fixesDirection(obj(Binding)) &&
-        !selectsSource(obj(Binding)))
+    if (obj(Binding).getArray("effects") &&
+        !needsReverseBinding(obj(Binding)) && !selectsSource(obj(Binding)))
       reverseEffects(*Binding.getAsObject());
     else
       Binding = Bind(P.now, P.old);

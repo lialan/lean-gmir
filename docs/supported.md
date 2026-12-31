@@ -530,6 +530,12 @@ These limits also apply:
   one subtarget never makes are `UNKNOWN` and not `REFUTED`. A wrong value is `REFUTED`. If the value is right, the
   result is `UNKNOWN`, because the claim of a proof is for each memory. For all other wider loads, and on other targets,
   a byte that only the new side reads can be a counterexample.
+- **A load on one side only.** A load has undefined behavior if its address has no
+  permission or a wrong alignment. In a function with one block and without a store, a
+  new version that adds an ordinary load is `REFUTED`, also if nothing uses the value.
+  It can be `PROVED` if the old version loads the same bytes before. A new version that
+  removes the load can be `PROVED`. There is no verdict if the load is volatile or
+  `dereferenceable`, or if the function has more blocks or a store.
 - **Loops and branches.** Both sides must have blocks that agree. A pass that
   changes the control flow usually gets no verdict. A function with floating-point operations has
   [separate limits](#floating-point-functions-with-blocks-loads-or-stores).

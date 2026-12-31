@@ -162,6 +162,8 @@ def build():
          "store i32 %x, %q\n%r = zload i32 s8 %p, align 4", REFUTED)
     pair("extending_unused", "%a = zload i32 s8 %p", "", PROVED, "%x")
     pair("extending_new", "", "%a = zload i32 s8 %p", REFUTED, "%x")
+    pair("whole_unused", "%a = load i32 %p", "", PROVED, "%x")
+    pair("whole_new", "", "%a = load i32 %p", REFUTED, "%x")
     pair("any_extending_unused", "%a = load i32 s8 %p", "", PROVED, "%x")
     pair("any_extending_new", "", "%a = load i32 s8 %p", REFUTED, "%x")
 
@@ -267,6 +269,13 @@ def build():
     # The kernel does not run the source with each of its 2^24 choices. It compares the target with a program without a choice (c4881361).
     pair("repeat_any_split_wide", "%a = load i32 s8 %p\n%r = sub i32 %a, %a",
          "%a = load i32 s8 %p\n%b = load i32 s8 %p\n%r = sub i32 %a, %b", REFUTED)
+    # The second load reads the same bytes, so it needs no other permission, also if nothing uses its value.
+    both("repeat_dead", "%r = load i32 %p", "%r = load i32 %p\n%b = load i32 %p")
+    both("repeat_unused", "%a = load i32 %p", "%a = load i32 %p\n%b = load i32 %p", "%x")
+    both("repeat_sum", "%a = load i32 %p\n%d = add i32 %a, %x\n%r = xor i32 %d, %y",
+         "%a = load i32 %p\n%b = load i32 %p\n%d = add i32 %b, %x\n%r = xor i32 %d, %y")
+    pair("repeat_sum_wrong", "%a = load i32 %p\n%d = add i32 %a, %x\n%r = xor i32 %d, %y",
+         "%a = load i32 %p\n%b = load i32 %p\n%d = add i32 %b, %y\n%r = xor i32 %d, %x", REFUTED)
     pair("repeat_store_other", "%a = zload i32 s8 %p\nstore i32 %x, %q\n%b = zload i32 s8 %p\n%r = sub i32 %a, %b",
          "%a = zload i32 s8 %p\nstore i32 %x, %q\n%r = sub i32 %a, %a", REFUTED)
     pair("repeat_store_local", "%a = zload i32 s8 %p\nstore i32 %x, %l\n%b = zload i32 s8 %p\n%r = sub i32 %a, %b",
@@ -317,7 +326,7 @@ def build():
 
 ID = {
     "28B01": ("endian_*",),
-    "28B02": ("wide_read*", "narrow_read*", "extending_*", "any_extending_*"),
+    "28B02": ("wide_read*", "narrow_read*", "whole_*", "extending_*", "any_extending_*"),
     "28B03": ("align_*",),
     "28B04": ("operand_*", "space_*"),
     "28B05": ("fuse_*", "swap_*"),
