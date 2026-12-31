@@ -4,6 +4,8 @@
 the row with the index N. `gmir replay --strict --evidence DIR` makes all rows again from the captured MIR and compares each file
 byte by byte. Thus an accepted replay has the rows of report.json, and `manifests` gives them.
 
+The functions of this module read and compare. They do not decide a verdict, and they do not calculate a result of an opcode.
+
 The case tables are older than this driver. Many pairs in them have no verdict here: docs/supported.md says what UNSUPPORTED and
 UNKNOWN mean. native_gaps.json lists each such pair with its status and reason. `Gaps` fails if a pair is not in the list, if a
 listed pair has a verdict now, or if a reason is different. A wrong verdict is never a gap.
@@ -13,6 +15,7 @@ NOW_DECIDED has the pairs that the case tables call unsupported and that this dr
 import json
 from pathlib import Path
 import re
+import shutil
 import unittest
 
 DECIDED = ("PROVED", "LICENSED", "REFUTED")
@@ -22,6 +25,12 @@ NOW_DECIDED = dict(
     trip_to_empty_branch="PROVED",      # The conversions of `trip`, on one edge. The other edge has the value itself.
     remainder="PROVED")                 # The same G_FREM with the same operands after two G_FNEG.
 LISTED = json.loads((Path(__file__).resolve().parent / "native_gaps.json").read_text())
+# The text of the theorem of each verdict about a function. A proof is about each entry state, or about each one that the entry
+# contract permits. A counterexample is an entry state that the contract permits. A LICENSED claim has the statement of a proof.
+ON = r"(?: \(GMIR\.EntryContract\.Holds [^()]*\))"
+PROOF = rf"beforeP\.Refines(?: contract)? afterP|beforeP\.RefinesOn(?: contract)? afterP{ON}"
+STATEMENTS = dict(PROVED=PROOF, LICENSED=PROOF,
+                  REFUTED=rf"¬beforeP\.RefinesOn(?: contract)? afterP{ON}|beforeP\.RefutedOn afterP{ON}")
 # The driver counts the registers of the entry block from this number.
 ENTRY = 1 << 20
 
@@ -82,35 +91,98 @@ def differences(after):
     return [[space, number(at)] for (space, at), (old, new) in after if old is not None and old != new]
 
 
+def binding(out, row):
+    """The statement of a row before the text of Lean: the entry registers, the programs and the regions."""
+    return json.loads((Path(out) / f"binding-{row['index']}.json").read_bytes())
+
+
+def claim(out, row):
+    """The Lean file that the kernel checked for a claim of a function or of a region."""
+    return (Path(out) / row["claim"]).read_text()
+
+
+def terms(text):
+    """The Lean tuple (a, (b, c), d) as ["a", ["b", "c"], "d"]. Another term stays one text."""
+    text, depth, parts = text.strip(), 0, [""]
+    for k, c in enumerate(text):
+        depth += (c in "([") - (c in ")]")
+        if c == "," and depth == 1:
+            parts.append("")
+        else:
+            parts[-1] += c
+        if not depth and k + 1 < len(text):
+            return text         # The first parenthesis does not enclose the complete term.
+    if not text.startswith("("):
+        return text
+    parts[0], parts[-1] = parts[0][1:], parts[-1][:-1]
+    return terms(parts[0]) if len(parts) == 1 else [terms(x) for x in parts]
+
+
+def named(term, value):
+    """The value of each term. Lean writes the tuple (a, b, c) as [a, [b, c]]."""
+    if isinstance(term, str):
+        return {term: value}
+    first, *rest = term
+    if not rest:
+        return named(first, value)
+    return named(first, value[0]) | named(rest, value[1])
+
+
+def printed(text):
+    """The term of the witness that a claim prints."""
+    start, = (m.end() for m in re.finditer(r"GMIR\.witnessJson ", text))
+    depth = 0
+    for end in range(start, len(text)):
+        depth += (text[end] in "([") - (text[end] in ")]")
+        if depth < 0:
+            return terms(text[start:end])
+    raise AssertionError("no end of the printed witness")
+
+
+REGISTERS = ("witness.regs", "regs", "inputs", "nativeWitnessInputs", "laneInputs")
+
+
 def counterexample(out, row):
-    """The entry state of a refuted row: `inputs`, and `memory` for a statement about memory."""
-    binding = json.loads((Path(out) / f"binding-{row['index']}.json").read_bytes())
-    given, observed = row["witness"]
-    found = {}
-    if row.get("composition") == "sequential-memory" and "separateReads" not in binding:
+    """The entry state of a refuted row: `inputs`, `memory` for a statement about memory, and `choices` of the new program.
+
+    The claim prints the witness as one tuple of terms. The names of the terms say what each value is.
+    """
+    found, parts = {}, named(printed(claim(out, row)), row["witness"])
+    given = next((parts[x] for x in REGISTERS if x in parts), None)
+    if given is not None:
+        found["inputs"] = registers(binding(out, row), given)
+    observed = parts.get("finalBytes", [])
+    if "witness.rows" in parts:
+        # The rows of the permission map [space, first, size, level] and the bytes [space, address, value].
+        found["memory"] = dict(ranges=[pairs(x) for x in parts["witness.rows"]], cells=[pairs(x) for x in parts["witness.cells"]],
+                               probes=differences(observed))
+    elif "finalBytes" in parts:
         # A function that only stores. The counterexample needs only the bytes of the results. They are writable, and zero is one
         # of their possible values.
         found["memory"] = dict(ranges=[[space, at, 1, 2] for (space, at), _ in observed], cells=[], probes=differences(observed))
-    if binding["kind"] == "Memory" and given and isinstance(given[0], list) and all(isinstance(x, list) for x in given[0]):
-        # The registers, the rows of the permission map [space, first, size, level] and the bytes [space, address, value].
-        given, (ranges, cells) = given
-        after = []
-        if cells and isinstance(cells[0], list) and (not cells[0] or isinstance(cells[0][0], list)):
-            cells, after = cells
-        found["memory"] = dict(ranges=[pairs(x) for x in ranges], cells=[pairs(x) for x in cells], probes=differences(after))
-    elif given and isinstance(given[0], list) and (not given[0] or isinstance(given[0][0], list)):
-        given, found["choices"] = given
-    return dict(found, inputs=registers(binding, given))
+    for name in ("witness.coins", "coins", "picks"):
+        if name in parts:
+            found["choices"] = parts[name]
+    return found
+
+
+def directions(row):
+    """The direction of each claim of a row, with the claim. A row of `gmir diff` without --forward has two claims, and its own status
+    is about both of them."""
+    found = {"new_refines_old": dict(row, status=row.get("forwardStatus", row["status"]))}
+    if "reverse" in row:
+        found["old_refines_new"] = dict(row["reverse"], index=row["index"])
+    return found
 
 
 def verdict(out, row):
-    """What the kernel checked about the complete function, or None."""
+    """What the kernel checked about the complete function, or None. `row` has one direction."""
     if row["status"] not in DECIDED or row["scope"] != "Function":
         return None
-    claim = (Path(out) / row["claim"]).read_text()
-    allowed, = set(re.findall(r"unless \[(.*?)\]\.contains ax", claim))
-    statement = re.search(rf"^theorem {row['theorem']}\b(.*?):=", claim, re.M | re.S)
-    assert statement and "collectAxioms" in claim, row["claim"]
+    text = claim(out, row)
+    allowed, = set(re.findall(r"unless \[(.*?)\]\.contains ax", text))
+    statement = re.search(rf"^theorem {row['theorem']}\b(.*?):=", text, re.M | re.S)
+    assert statement and "collectAxioms" in text, row["claim"]
     found = dict(status=row["status"], theorem=" ".join(statement[1].split()).removeprefix(": "), axioms=sorted(x.strip().lstrip("`") for x in allowed.split(",")))
     if "ends" in row:
         found["ends"] = row["ends"]
@@ -121,11 +193,22 @@ def verdict(out, row):
     return found
 
 
+def stated(function):
+    """The verdict about a function and its theorem agree: the theorem has the text of a proof or the text of a counterexample."""
+    return re.fullmatch(STATEMENTS[function["status"]], function["theorem"]) is not None
+
+
+def decided(out, row):
+    """The row with `function`, the verdict about the complete function. The claim `reverse` of the row has its own `function`."""
+    first, *other = (verdict(out, x) for x in directions(row).values())
+    return dict(row, function=first, **{"reverse": dict(row["reverse"], function=x) for x in other})
+
+
 def functions(out):
-    """name -> the row of the report. `function` has the verdict about the complete function."""
+    """name -> the row of the report, with `function` as `decided` gives it."""
     rows = {}
     for run in load(out)["runs"]:
-        new = {n: dict(row, function=verdict(out, row)) for n, row in run["functions"].items()}
+        new = {n: decided(out, row) for n, row in run["functions"].items()}
         new |= {n: dict(status=UNCHANGED, function=None) for n in run["unchangedFunctions"]}
         assert not rows.keys() & new.keys(), "one name in two runs"
         rows |= new
@@ -137,6 +220,35 @@ def manifests(out, answer):
     assert (answer["status"], answer["summary"]) == ("ACCEPTED", load(out)["summary"]), answer
     return [dict(name=n, status="ACCEPTED", claim={k: v for k, v in row.items() if k != "function"}, function=row["function"],
                  reason=row.get("reason")) for n, row in functions(out).items()]
+
+
+def forged(out, copy, file, change):
+    """A copy of an evidence directory with one changed file. `change` gets the text of the file, or the document of a JSON file."""
+    shutil.copytree(out, copy)
+    path = Path(copy) / file
+    old = path.read_text()
+    if path.suffix == ".json":
+        doc = json.loads(old)
+        new = change(doc) or doc
+        # The form that the driver writes. Without a change the bytes are equal.
+        as_text = [json.dumps(x, separators=(",", ":"), sort_keys=True, ensure_ascii=False) + "\n" for x in (json.loads(old), new)]
+        assert as_text[0].rstrip() == old.rstrip(), file
+        new = as_text[1]
+    else:
+        new = change(old)
+    assert new != old, f"no change of {file}"
+    path.write_text(new)
+    return copy
+
+
+def rejected(run):
+    """The code and the reason of a strict replay that rejects its evidence. It prints no answer and ends with 2."""
+    if (run.returncode, run.stdout) != (2, ""):
+        raise AssertionError(f"exit code {run.returncode}: {run.stdout}{run.stderr}"[:3000])
+    marker = "mir-diagnostic: "
+    # A function without a verdict has its own diagnostic before the one that ends the replay.
+    last = json.loads([x for x in run.stderr.splitlines() if x.startswith(marker)][-1].removeprefix(marker))
+    return last["code"], last["reason"]
 
 
 def gaps(name):
