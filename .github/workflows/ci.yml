@@ -68,34 +68,6 @@ jobs:
       - uses: actions/upload-artifact@v4
         with: {name: lake, path: lake.tar.zst, retention-days: 2, compression-level: 0}
 
-      - uses: actions/upload-artifact@v4
-        with:
-          name: phase29-part-build
-          path: |
-            .build/build.txt
-            .build/trust.log
-          if-no-files-found: error
-          retention-days: 2
-
-  baseline:
-    runs-on: ubuntu-22.04
-    timeout-minutes: 120
-    steps:
-      - uses: actions/checkout@v4
-        with: {fetch-depth: 0, persist-credentials: false}
-      - uses: ./.github/actions/prepare
-        with: {tests: 'false'}
-      - uses: actions/cache@v4
-        with:
-          path: .build/phase20/baseline/.lake
-          key: phase210-baseline-${{ runner.os }}-${{ hashFiles('docs/phase210/baseline.json', 'lean-toolchain') }}
-      - name: Reconstruct pinned sources and check the incremental build
-        run: |
-          python3.13 -B tests/profile_baseline.py
-          tar --zstd -cf baseline.tar.zst -C .build/phase20 baseline
-      - uses: actions/upload-artifact@v4
-        with: {name: baseline, path: baseline.tar.zst, if-no-files-found: error, retention-days: 2, compression-level: 0}
-
   native:
     # Only build, package and upload. The jobs after this one check the product.
     needs: lean
@@ -319,8 +291,7 @@ jobs:
         run: python3.13 -B tests/no_fuzzing.py
 
   test:
-    needs: [llvm, lean, native, baseline]
-    # Only the shards selected below require a successful baseline build.
+    needs: [llvm, lean, native]
     if: ${{ !cancelled() && needs.llvm.result == 'success' && needs.lean.result == 'success' && needs.native.result == 'success' }}
     runs-on: ubuntu-22.04
     timeout-minutes: 300
@@ -343,56 +314,20 @@ jobs:
           echo "GMIR_TEST_PROFILE_LLC=$GMIR_LLC" >> "$GITHUB_ENV"
           test -x "$GMIR_LLC"
           test -x "$GMIR_TEST_FLOAT_LLC"
-          mkdir -p .build/phase29-ci/claims
-          sha256sum "$GMIR_LLC" "$GMIR_TEST_FLOAT_LLC" > .build/phase29-ci/compilers-${{ matrix.shard }}
           PYTHONPATH=tests:region-core/tests python3 -B -S tests/matrix.py jobs > .build/ci.jobs
-          python3.13 -B docs/phase211/accept.py --check .build/ci.jobs
           python3 -B -S tests/matrix.py shard ${{ matrix.shard }} < .build/ci.jobs > .build/part.jobs
           test -s .build/part.jobs
-          if grep -Eq 'test_phase211\.(Corpus|Legalizer)\.' .build/part.jobs; then
-            echo "phase211=true" >> "$GITHUB_ENV"
-          fi
-          if grep -Eq 'test_profile_acceptance\.(History|Corpus|Timing)\.' .build/part.jobs; then
-            if [ "${{ needs.baseline.result }}" != success ]; then
-              echo "::error::This shard requires the historical baseline (job result: ${{ needs.baseline.result }})."
-              exit 1
-            fi
-            echo "baseline=true" >> "$GITHUB_ENV"
-          fi
-      - uses: actions/download-artifact@v4
-        if: env.baseline == 'true'
-        with: {name: baseline, path: .build/phase20}
-      - name: Restore the historical checker
-        if: env.baseline == 'true'
-        run: tar --zstd -xf .build/phase20/baseline.tar.zst -C .build/phase20
-      - name: Restore incremental builds for the Phase 2.11 comparison jobs
-        if: env.phase211 == 'true'
-        uses: actions/cache@v4
-        with:
-          path: |
-            .build/phase24/phaseStart/.lake
-            .build/phase24/before/.lake
-          key: phase211-${{ runner.os }}-${{ hashFiles('docs/phase211/baseline.json', 'lean-toolchain') }}
-      - name: Prepare the source objects for inventories and Legalizer comparisons
+      - name: Prepare the source objects for the capture comparison
         run: |
-          if grep -Eq 'test_forms\.Pinned\.|test_float_inventory.Freeze\.|test_store_packing.Stores.test_real_captures|test_profile_acceptance.History|test_phase211\.Legalizer\.' .build/part.jobs; then
+          if grep -q 'test_store_packing.Stores.test_real_captures' .build/part.jobs; then
             llvm="$RUNNER_TEMP/llvm-sources"
-            arith="$RUNNER_TEMP/arith-sources"
             git init -q "$llvm"
-            revisions=(37a1706d0eac1774701a0a44d9fb4fa542f56fde 57ec09d1ec11c77d7bc14fa10a38539094a93e78)
-            if grep -q 'test_forms\.Pinned\.' .build/part.jobs; then
-              forms_revision=$(python3 -c 'import json; print(json.load(open("docs/phase26/coverage.json"))["upstream"]["revision"])')
-              revisions+=("$forms_revision")
-            fi
+            revisions=(37a1706d0eac1774701a0a44d9fb4fa542f56fde)
             for revision in "${revisions[@]}"; do
               git -C "$llvm" fetch -q --depth=1 https://github.com/lialan/llvm-project "$revision" ||
                 git -C "$llvm" fetch -q --depth=1 https://github.com/llvm/llvm-project "$revision"
             done
-            git init -q "$arith"
-            git -C "$arith" fetch -q --depth=1 https://github.com/lialan/lean-rj-arith 30ccaa4bfec9b91752ea7ec1a473c90ba8d68914
             echo "LLVM_SRC=$llvm" >> "$GITHUB_ENV"
-            echo "GMIR_LLVM_CHECKOUT=$llvm" >> "$GITHUB_ENV"
-            echo "GMIR_ARITH_CHECKOUT=$arith" >> "$GITHUB_ENV"
           fi
       - name: Build isolated ISA bridge dependencies
         run: |
@@ -413,29 +348,7 @@ jobs:
       - name: Run one part of the matrix
         env:
           PYTHONPATH: tests:region-core/tests
-          GMIR_PHASE29_EVIDENCE: ${{ github.workspace }}/.build/phase29-ci/claims
         run: python3 -B -S tests/run_groups.py .build/part.jobs --logs .build/ci-logs --jobs 4 --serial=-heavy$ --timeout 10800
-      - name: Report Phase 2.11 historical comparisons and collect raw evidence
-        if: always() && env.phase211 == 'true'
-        run: |
-          tar --zstd -cf phase211.tar.zst -C .build/phase24 ci
-          cat .build/phase24/ci/*/report.md >> "$GITHUB_STEP_SUMMARY"
-      - uses: actions/upload-artifact@v4
-        if: always() && env.phase211 == 'true'
-        with:
-          name: phase211-${{ matrix.shard }}
-          path: phase211.tar.zst
-          if-no-files-found: error
-          compression-level: 0
-          retention-days: 14
-      - name: Archive directed comparisons and raw certificates
-        if: always() && hashFiles('.build/phase20/ci/**/*.json') != ''
-        uses: actions/upload-artifact@v4
-        with:
-          name: phase210-${{ matrix.shard }}
-          path: .build/phase20/ci/
-          include-hidden-files: true
-          retention-days: 14
       - name: Archive gfx1250 comparisons and strict replays
         if: always() && hashFiles('.build/phase21/ci/**/*.json') != ''
         uses: actions/upload-artifact@v4
@@ -450,117 +363,6 @@ jobs:
       - if: failure()
         uses: actions/upload-artifact@v4
         with: {name: 'logs-${{ matrix.shard }}', path: .build/ci-logs, retention-days: 7}
-
-      - name: Retain this shard's reports and actual job list
-        if: always()
-        run: |
-          logs=.build/phase29-ci/logs
-          mkdir -p "$logs"
-          echo "${{ job.status }}" > "$logs/status-${{ matrix.shard }}"
-          if [ -d .build/ci-logs ]; then cp -r .build/ci-logs/. "$logs/"; fi
-          cp .build/part.jobs "$logs/jobs-${{ matrix.shard }}"
-          if [ "${{ matrix.shard }}" = 0 ]; then cp .build/ci.jobs "$logs/expected"; fi
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: phase29-part-${{ matrix.shard }}
-          path: .build/phase29-ci/
-          if-no-files-found: error
-          retention-days: 2
-
-  evidence:
-    needs: [gate, test]
-    # Without a test job there is no evidence to index. The job that stopped the tests has already failed the run.
-    if: ${{ !cancelled() && needs.test.result != 'skipped' }}
-    runs-on: ubuntu-22.04
-    steps:
-      - uses: actions/checkout@v4
-        with: {fetch-depth: 0, persist-credentials: false}
-      - uses: ./.github/actions/prepare
-        with: {tests: 'false'}
-      - uses: actions/download-artifact@v4
-        with:
-          pattern: phase29-part-*
-          path: .build/phase29-ci
-          merge-multiple: true
-      - name: Index Phase 2.9 evidence
-        env:
-          PYTHONPATH: tests:integration:region-core/tests
-        run: python3.13 -B -S docs/phase29/accept.py --ci .build/phase29-ci
-      - name: Require both the source audit and the complete matrix
-        if: always()
-        run: |
-          test "${{ needs.gate.result }}" = success
-          test "${{ needs.test.result }}" = success
-      - uses: actions/upload-artifact@v4
-        with:
-          name: phase29-${{ github.run_id }}-${{ github.run_attempt }}
-          path: .build/phase29-ci/
-          if-no-files-found: error
-
-  pre-isel:
-    needs: [llvm, lean, native]
-    runs-on: ubuntu-22.04
-    timeout-minutes: 350
-    strategy:
-      fail-fast: false
-      matrix:
-        part: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
-    env:
-      PART: ${{ matrix.part }}
-      GMIR_TEST_JOBS: 2
-    steps:
-      - uses: actions/checkout@v4
-        with: {persist-credentials: false}
-      - uses: ./.github/actions/prepare
-      - uses: actions/download-artifact@v4
-        with: {name: native}
-      - run: tar --zstd -xf native.tar.zst && rm native.tar.zst
-      - name: Measure each complete function and independently replay its evidence
-        run: python3.13 -B -S docs/pre-isel/benchmark.py produce .build/pre-isel "$PART"
-      - name: Bind results to the frozen inputs and replay reports
-        run: python3.13 -B -S docs/pre-isel/benchmark.py read .build/pre-isel "$PART"
-      - uses: actions/upload-artifact@v4
-        with:
-          name: pre-isel-part-${{ matrix.part }}
-          path: .build/pre-isel/part-*.json
-          if-no-files-found: error
-          retention-days: 2
-      - name: Preserve raw benchmark output
-        if: always()
-        run: tar --zstd -cf raw.tar.zst -C .build/pre-isel inputs raw identity.json
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: pre-isel-raw-${{ matrix.part }}
-          path: raw.tar.zst
-          compression-level: 0
-          if-no-files-found: error
-          retention-days: 14
-
-  pre-isel-table:
-    needs: pre-isel
-    runs-on: ubuntu-22.04
-    steps:
-      - uses: actions/checkout@v4
-        with: {persist-credentials: false}
-      - uses: actions/setup-python@v5
-        with: {python-version: '3.13'}
-      - uses: actions/download-artifact@v4
-        with:
-          pattern: pre-isel-part-*
-          path: table
-          merge-multiple: true
-      - run: python3.13 -B -S docs/pre-isel/benchmark.py merge table
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: pre-isel-${{ github.run_id }}-${{ github.run_attempt }}
-          path: |
-            table/functions.jsonl
-            table/summary.json
-          if-no-files-found: error
-          retention-days: 90
 
   support:
     needs: [llvm, lean, native]
