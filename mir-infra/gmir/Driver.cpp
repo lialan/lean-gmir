@@ -3352,11 +3352,13 @@ struct Session {
             std::swap(reverse["oldConst"], reverse["newConst"]);
             for (auto &v : *reverse.getArray("blocks")) {
               auto &block = *v.getAsObject();
-              for (const char *Key : {"inputs", "outputs"})
-                for (auto &Rel : *block.getArray(Key)) {
-                  auto &Pair = *Rel.getAsArray();
-                  std::swap(Pair[1], Pair[2]);
-                }
+              // The inverse of a complement is a complement too.
+              for (const char *Key : {"inputs", "outputs", "flipInputs"})
+                if (auto *Pairs = block.getArray(Key))
+                  for (auto &Rel : *Pairs) {
+                    auto &Pair = *Rel.getAsArray();
+                    std::swap(Pair[1], Pair[2]);
+                  }
               for (auto suffix : {"", "Edges", "Condition"})
                 std::swap(block[std::string("old") + suffix],
                           block[std::string("new") + suffix]);

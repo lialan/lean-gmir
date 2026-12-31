@@ -185,6 +185,47 @@ def branches(out):
          diamond(one, two, cond=late.format("nsw ").replace("ult", "uge"), jump=exchange), REFUTED, PROVED)
 
 
+def conditions(out):
+    """Conditions of a later branch that the entry block computes. An inverted one stays the complement on each path."""
+    def twice(entry, jumps, first="%c", second="%d", arms=("one", "wide"), divide=(None, None)):
+        """Two diamonds in sequence. `arms` are the second operands of blocks 4 and 5, `divide` has a division there."""
+        trap = [f"%{n}:_(i32) = G_UDIV %x, %y\n" if v else "" for n, v in zip("vw", divide)]
+        return graph(f"{HEAD}{entry}{branch(first, *jumps[0])}bb.1:\n%a:_(i32) = G_ADD %x, %one\nG_BR %bb.3\n"
+                     f"bb.2:\n%b:_(i32) = G_SUB %x, %one\nG_BR %bb.3\nbb.3:\n%p:_(i32) = G_PHI %a(i32), %bb.1, %b(i32), %bb.2\n"
+                     f"{branch(second, *jumps[1])}bb.4:\n{trap[0]}%e:_(i32) = G_XOR %p, %{arms[0]}\nG_BR %bb.6\n"
+                     f"bb.5:\n{trap[1]}%f:_(i32) = G_XOR %p, %{arms[1]}\nG_BR %bb.6\n"
+                     f"bb.6:\n%r:_(i32) = G_PHI %e(i32), %bb.4, %f(i32), %bb.5\n{END}")
+    here, there = ((2, 1), (5, 4)), ((1, 2), (4, 5))
+    two = LESS + "%d:_(i1) = G_ICMP intpred({}), %x(i32), %y\n"
+    source, inverted = twice(two.format("ult", "slt"), here), two.format("uge", "sge")
+    both(out, "early_inverted", source, twice(inverted, there), PROVED, PROVED)
+    both(out, "early_second_inverted", source, twice(two.format("ult", "sge"), (here[0], there[1])), PROVED, PROVED)
+    both(out, "early_xor", source, twice(two.format("ult", "slt") + "%n:_(i1) = G_XOR %d, %true\n", (here[0], there[1]),
+                                         second="%n"), PROVED, PROVED)
+    # One condition for both branches.
+    shared = twice(LESS.format("ult"), here, second="%c")
+    both(out, "early_shared", shared, twice(LESS.format("uge"), there, second="%c"), PROVED, PROVED)
+    both(out, "early_shared_once", shared, twice(two.format("ult", "uge"), (here[0], there[1])), PROVED, PROVED)
+    # The complement stays in the invariant of a loop, which does not read it.
+    def around(entry, jump):
+        return graph(f"{HEAD}{entry}G_BR %bb.1\nbb.1:\n%i:_(i32) = G_PHI %x(i32), %bb.0, %j(i32), %bb.1\n"
+                     f"%j:_(i32) = G_SUB %i, %one\n%u:_(i1) = G_ICMP intpred(eq), %j(i32), %zero\n{branch('%u', 2, 1)}"
+                     f"bb.2:\n{branch('%c', *jump)}bb.3:\n%a:_(i32) = G_ADD %y, %one\nG_BR %bb.5\n"
+                     f"bb.4:\n%b:_(i32) = G_SUB %y, %one\nG_BR %bb.5\n"
+                     f"bb.5:\n%r:_(i32) = G_PHI %a(i32), %bb.3, %b(i32), %bb.4\n{END}")
+    before = around(LESS.format("ult"), (4, 3))
+    both(out, "early_around_loop", before, around(LESS.format("uge"), (3, 4)), PROVED, PROVED)
+    # Only one of the two changes, other arms, or a trap on the other path.
+    both(out, "early_around_loop_wrong", before, around(LESS.format("uge"), (4, 3)), REFUTED, REFUTED)
+    both(out, "early_condition_only", source, twice(inverted, (there[0], here[1])), REFUTED, REFUTED)
+    both(out, "early_successors_only", source, twice(two.format("uge", "slt"), there), REFUTED, REFUTED)
+    both(out, "early_shared_wrong", shared, twice(LESS.format("uge"), (there[0], here[1]), second="%c"), REFUTED, REFUTED)
+    both(out, "early_other_arms", source, twice(inverted, there, arms=("wide", "one")), REFUTED, REFUTED)
+    division = twice(two.format("ult", "slt"), here, divide=(1, None))
+    both(out, "early_trap", division, twice(inverted, there, divide=(1, None)), PROVED, PROVED)
+    both(out, "early_trap_other_path", division, twice(inverted, there, divide=(None, 1)), REFUTED, REFUTED)
+
+
 def dead(out):
     """B26 and B27."""
     straight(out, "dead_poison", BIG + SAME, SAME, PROVED, PROVED)
@@ -243,7 +284,7 @@ def loops(out):
 
 def build():
     out = {}
-    for part in (selects, merges, branches, dead, loops):
+    for part in (selects, merges, branches, conditions, dead, loops):
         part(out)
     return out
 

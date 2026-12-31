@@ -400,6 +400,9 @@ static bool matchBlocks(const Layout &Old, const Layout &New,
 namespace {
 struct BlockInterface {
   A Inputs, Outputs;
+  // The new i1 value is the complement of the old one. Only a branch with
+  // exchanged destinations can use such a pair.
+  A FlipInputs, FlipOutputs;
   Ids PHIOrder;
 };
 } // namespace
@@ -407,7 +410,7 @@ struct BlockInterface {
 // For each virtual register collect the blocks that read it. A PHI reads
 // its operands at the end of the predecessor, before the parallel copies.
 using Readers = std::map<unsigned, std::set<unsigned>>;
-static Readers collectReaders(const Layout &Side) {
+static Readers collectReaders(const Layout &Side, bool Conditions = true) {
   Readers Uses;
   auto Collect = [&](unsigned I, const A &Body) {
     for (const auto &Inst : Body)
@@ -420,7 +423,7 @@ static Readers collectReaders(const Layout &Side) {
   for (unsigned I = 0; I < Side.blocks.size(); ++I) {
     const auto &Block = Side.blocks[I];
     Collect(I, Block.body);
-    if (Block.cond != UINT32_MAX)
+    if (Conditions && Block.cond != UINT32_MAX)
       Uses[Block.cond].insert(I);
     for (const auto &[Pred, Copies] : Block.from)
       Collect(Pred, Copies);
@@ -494,15 +497,44 @@ static Ids matchPHIs(const Layout &Old, const Layout &New, const Ids &Positions,
   return Order;
 }
 
+// Every use of the pair after its block is the condition of a branch with
+// exchanged destinations. Such a branch needs the complement and not equality.
+// For another use propose equality, which Lean then accepts or rejects.
+static bool isComplement(const Layout &Old, const Layout &New,
+                         const Ids &Positions, const std::set<unsigned> &Flips,
+                         const Readers &OldData, const Readers &NewData,
+                         unsigned I, unsigned L, unsigned R) {
+  auto OnlyIn = [](const Readers &Data, unsigned Reg, unsigned Block) {
+    auto It = Data.find(Reg);
+    return It == Data.end() ||
+           llvm::all_of(It->second, [&](unsigned B) { return B == Block; });
+  };
+  if (!OnlyIn(OldData, L, I) || !OnlyIn(NewData, R, Positions[I]))
+    return false;
+  bool Used = false;
+  for (unsigned B = 0; B < Positions.size(); ++B) {
+    unsigned Left = Old.blocks[B].cond, Right = New.blocks[Positions[B]].cond;
+    if (B == I || (Left != L && Right != R))
+      continue;
+    if (Left != L || Right != R || !Flips.count(B))
+      return false;
+    Used = true;
+  }
+  return Used;
+}
+
 // Pair escaping definitions in producer order. The union of the two live
 // ranges determines where a pair is needed, including paths around loops.
 // This is a proposal only. Lean checks the assignment at the definition and
 // the frame condition on every edge to a block that requires the pair.
 static bool buildInterfaces(const Layout &Old, const Layout &New,
                             const Ids &Positions,
+                            const std::set<unsigned> &Flips,
                             std::vector<BlockInterface> &Interfaces) {
   auto Left = collectReaders(Old);
   auto Right = collectReaders(New);
+  auto OldData = collectReaders(Old, /*Conditions=*/false);
+  auto NewData = collectReaders(New, /*Conditions=*/false);
   Ids Inverse(Positions.size());
   for (unsigned I = 0; I < Positions.size(); ++I)
     Inverse[Positions[I]] = I;
@@ -516,8 +548,12 @@ static bool buildInterfaces(const Layout &Old, const Layout &New,
       if (Width != New.width.at(R))
         return false;
       A Pair{Width, L, R};
+      bool Flip = !PHI && isComplement(Old, New, Positions, Flips, OldData,
+                                       NewData, I, L, R);
       if (PHI)
         Interfaces[I].Inputs.push_back(A(Pair));
+      else if (Flip)
+        Interfaces[I].FlipOutputs.push_back(A(Pair));
       else
         Interfaces[I].Outputs.push_back(A(Pair));
       Ids Work(Left[L].begin(), Left[L].end());
@@ -529,9 +565,10 @@ static bool buildInterfaces(const Layout &Old, const Layout &New,
         Work.pop_back();
         if (!Seen.insert(B).second)
           continue;
-        if (!B || Interfaces[B].Inputs.size() >= 16)
+        auto &Inputs = Flip ? Interfaces[B].FlipInputs : Interfaces[B].Inputs;
+        if (!B || Inputs.size() >= 16)
           return false;
-        Interfaces[B].Inputs.push_back(A(Pair));
+        Inputs.push_back(A(Pair));
         for (const auto &Pred : array(obj(Blocks[B]), "pred"))
           Work.push_back(integer(Pred));
       }
@@ -611,7 +648,7 @@ V controlBinding(const Graph &Old, const Graph &New, const O &Analysis,
     physical.push_back(A{32, Left[0], Right[0]});
   }
   std::vector<BlockInterface> Interfaces(Positions.size());
-  if (!buildInterfaces(Before, After, Positions, Interfaces))
+  if (!buildInterfaces(Before, After, Positions, Flips, Interfaces))
     return nullptr;
   for (unsigned I = 0; I < Before.blocks.size(); ++I) {
     auto &OldBlock = Before.blocks[I], &NewBlock = After.blocks[Positions[I]];
@@ -644,9 +681,20 @@ V controlBinding(const Graph &Old, const Graph &New, const O &Analysis,
       }
     }
     // Keep a complementary condition separate from any ordinary live-out
-    // of the same register, after all edge transfers.
-    if (Flips.count(I))
-      Outputs.push_back(A{1, OldBlock.cond, NewBlock.cond});
+    // of the same register, after all edge transfers. A complement that comes
+    // from an earlier block needs no statement in this block.
+    auto &Complements = Interfaces[I].FlipOutputs;
+    if (Flips.count(I)) {
+      V Condition = A{1, OldBlock.cond, NewBlock.cond};
+      if (is_contained(Interfaces[I].FlipInputs, Condition)) {
+        // A local statement has at least one output.
+        if (Outputs.empty() && !Inputs.empty())
+          Outputs.push_back(Inputs[0]);
+      } else if (!is_contained(Complements, Condition))
+        Complements.push_back(std::move(Condition));
+    }
+    for (const auto &Pair : Complements)
+      Outputs.push_back(Pair);
     if (Inputs.size() > 16 || Outputs.empty() || Outputs.size() > 6)
       return nullptr;
     A widths, raw, roots;
@@ -688,9 +736,10 @@ V controlBinding(const Graph &Old, const Graph &New, const O &Analysis,
         Target.push_back(arr(Pair)[!Reverse]);
       }
       // Complement the current source before requiring its trap conditions.
-      if (Flips.count(I))
-        Source.back() = appendScalar(raw, "G_XOR", A{1},
-                                     A{Source.back(), A{"lit", 1, "1"}});
+      for (unsigned K = Source.size() - Complements.size(); K < Source.size();
+           ++K)
+        Source[K] =
+            appendScalar(raw, "G_XOR", A{1}, A{Source[K], A{"lit", 1, "1"}});
       auto Checked = Guards.roots(raw, Source, Target, Reverse);
       return Canonical{raw}.dag(widths, Checked);
     };
@@ -708,8 +757,13 @@ V controlBinding(const Graph &Old, const Graph &New, const O &Analysis,
       (*steps.back().getAsObject())["observations"] = A(OldBlock.Observations);
     if (Guarded)
       (*steps.back().getAsObject())["reverseDag"] = Build(true);
-    if (Flips.count(I))
+    if (!Complements.empty())
       (*steps.back().getAsObject())["flip"] = true;
+    if (Complements.size() > 1)
+      (*steps.back().getAsObject())["flipOutputs"] = Complements.size();
+    if (!Interfaces[I].FlipInputs.empty())
+      (*steps.back().getAsObject())["flipInputs"] =
+          std::move(Interfaces[I].FlipInputs);
   }
   O Binding{{"kind", "Control"},
             {"profile", "gfx1250-scalar-cfg/v5"},

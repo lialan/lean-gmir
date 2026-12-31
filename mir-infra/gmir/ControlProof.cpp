@@ -320,12 +320,15 @@ run_cmd do
 }
 
 // Reverse claims swap the raw operands first. Always complement the source
-// of the current direction, leaving the captured instructions untouched.
-static V flipCondition(const O &DAG) {
+// of the current direction, leaving the captured instructions untouched. The
+// complements are the last outputs.
+static V flipConditions(const O &DAG, unsigned Count) {
   A Nodes = array(DAG, "nodes"), Outputs = array(DAG, "outputs");
-  auto &Pair = *Outputs.back().getAsArray();
-  Nodes.push_back(A{"G_XOR", A{1}, A{Pair[0], A{"lit", 1, "1"}}});
-  Pair[0] = A{"n", Nodes.size() - 1, 0};
+  for (unsigned I = Outputs.size() - Count; I < Outputs.size(); ++I) {
+    auto &Pair = *Outputs[I].getAsArray();
+    Nodes.push_back(A{"G_XOR", A{1}, A{Pair[0], A{"lit", 1, "1"}}});
+    Pair[0] = A{"n", Nodes.size() - 1, 0};
+  }
   return Canonical{Nodes}.dag(array(DAG, "inputs"), Outputs);
 }
 
@@ -352,7 +355,7 @@ def ca : Edges := )";
   s << R"(
 def invariant (xs : Edges) : Rel :=
   {kill := 2^4096-1, pairs := xs, oldConst := ca, newConst := cb}
-def post (d : Rel) (outs : Edges) := invariant (d.pairs ++ outs)
+def post (d : Rel) (outs : Edges) : Rel := { invariant (d.pairs ++ outs) with flips := d.flips }
 def rule (a b : Block) (d : Rel) (ins outs : Edges) :=
   regionRule a.insts b.insts ins d.oldConst d.newConst outs
 theorem checked (a b : Block) (d : Rel) (ins outs : Edges) (r : Rule)
@@ -368,7 +371,9 @@ theorem checked (a b : Block) (d : Rel) (ins outs : Edges) (r : Rule)
     const auto &Outputs = array(B, "outputs");
     bool Flip = B.getBoolean("flip").value_or(false);
     bool Guarded = B.getObject("reverseDag");
-    V Flipped = Flip && !Guarded ? flipCondition(object(B, "dag")) : V(nullptr);
+    unsigned Complements = Flip ? B.getInteger("flipOutputs").value_or(1) : 0;
+    V Flipped = Flip && !Guarded ? flipConditions(object(B, "dag"), Complements)
+                                 : V(nullptr);
     const auto &DAG = Flip && !Guarded ? obj(Flipped) : object(B, "dag");
     s << "namespace B" << I << "\n";
     auto [It, Inserted] = Rules.emplace(bytes(V(O(DAG))), I);
@@ -385,15 +390,24 @@ theorem checked (a b : Block) (d : Rel) (ins outs : Edges) (r : Rule)
     triples(s, array(B, "inputs"));
     s << "\ndef outs : Edges := ";
     triples(s, Outputs);
-    if (I)
+    if (const auto *FlipInputs = B.getArray("flipInputs")) {
+      s << "\ndef pre : Rel := { invariant ins with flips := [";
+      interleaveComma(*FlipInputs, s, [&](const V &Pair) {
+        s << "(" << arr(Pair)[1] << "," << arr(Pair)[2] << ")";
+      });
+      s << "] }";
+    } else if (I)
       s << "\ndef pre := invariant ins";
     else
       s << "\ndef pre : Rel := {kill := 2^4096-1}";
     if (Flip) {
-      s << R"(
-def marked := (outs.dropLast.map fun o => (false, o)) ++ [(true, 1,)"
-        << num(B, "oldCondition") << "," << num(B, "newCondition") << R"()]
-def result : Rel := { invariant (pre.pairs ++ plainOuts marked) with flips := flipOuts marked }
+      unsigned Plain = Outputs.size() - Complements;
+      s << "\ndef marked := (outs.take " << Plain
+        << ").map (fun o => (false, o)) ++ (outs.drop " << Plain
+        << ").map (fun o => (true, o))"
+        << R"(
+def result : Rel :=
+  { invariant (pre.pairs ++ plainOuts marked) with flips := pre.flips ++ flipOuts marked }
 )";
     } else
       s << "\n";
