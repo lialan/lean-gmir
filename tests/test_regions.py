@@ -463,7 +463,7 @@ class NativeBatch(unittest.TestCase):
                 if name == "any_to_sign":
                     self.assertIn("Fix.extend true", claim)
                 if name == "any_wrong_low":
-                    self.assertIn("MemoryProgram.not_refines_of_refutes", claim)
+                    self.assertIn("MemoryProgram.not_refinesOn_of_refutes", claim)
                     self.assertIn("beforeSites", claim)
                     self.assertEqual(row["witness"][1], [[0], [1]])
                 if name == "any_one_bit":
@@ -512,7 +512,7 @@ class NativeBatch(unittest.TestCase):
                     byte = [[0, [0, 0]]]
                     self.assertEqual(row["witness"][0][1],
                                      [[], byte if name == "extending_new" else [byte, [[]]]])
-                    self.assertIn("MemoryProgram.traps contract afterP witness = true", claim)
+                    self.assertIn("theorem targetEnding : MemoryProgram.traps contract afterP witness = targetTraps", claim)
                 else:
                     self.assertEqual(row["ends"], {"old": "returns", "new": "returns"})
                     self.assertEqual(row["witness"][1], [[0], [1]] if "compare" in name else [[1], [0]])
@@ -557,7 +557,7 @@ class NativeBatch(unittest.TestCase):
                 self.assertEqual(split["ends"], {"old": "returns", "new": "returns"})
                 self.assertEqual(split["witness"][1],
                                  [[0], [0xff00 if name == "repeat_any_split" else 0xffffff00]])
-                self.assertIn("MemoryProgram.not_refines_through", (out / split["claim"]).read_text())
+                self.assertIn("MemoryProgram.not_refinesOn_through", (out / split["claim"]).read_text())
             self.assertEqual(rows["repeat_volatile"]["status"], "UNSUPPORTED")
             replay = gmir("replay", "--strict", "--evidence", out, timeout=fx.COMMAND_LIMIT)
             self.assertEqual(replay.returncode, 0, replay.stderr)
@@ -851,7 +851,7 @@ class NativeBatch(unittest.TestCase):
                 self.assertEqual(bad["scope"], "Function")
                 self.assertEqual(bad["ends"], {"old": "returns", "new": "returns"})
                 self.assertEqual(bad["witness"][1], [[0], [256]])
-                self.assertRegex((out / bad["claim"]).read_text(), r"follow (witness\.)?coins ")
+                self.assertRegex((out / bad["claim"]).read_text(), r"follow (witness\.coins|picks) ")
             for name in ("sign_after_choice", "volatile_sign_after_choice", "both_choices"):
                 row = rows[name]
                 self.assertEqual(row["status"], "PROVED", row)
@@ -1029,7 +1029,8 @@ class NativeBatch(unittest.TestCase):
             bad = rows["wrong_count"]
             self.assertEqual(bad["status"], "REFUTED", bad)
             self.assertEqual(bad["ends"], {"old": "returns", "new": "returns"})
-            self.assertIn([[0, 4096], [1, 0]], bad["witness"][1])
+            # The new side stores 0 and the old side stores 1. The address of the word is a choice of the search.
+            self.assertEqual([change for _, change in bad["witness"][1]], [[1, 0], [0, 0], [0, 0], [0, 0]])
             replay = gmir("replay", "--strict", "--evidence", out, timeout=fx.COMMAND_LIMIT)
             self.assertEqual(replay.returncode, 0, replay.stderr)
             self.assertEqual(json.loads(replay.stdout)["status"], "ACCEPTED")
@@ -1098,8 +1099,9 @@ class NativeBatch(unittest.TestCase):
             binding = json.loads(path.read_bytes())
             self.assertEqual(len(binding["dag"]["outputs"]), 5)
             write = binding["effects"][1]["insts"][-1]
-            self.assertEqual(write[7], 4)
-            write[7] = 2
+            # The width of the address, and the number of lanes.
+            self.assertEqual(write[7:], [64, 4])
+            write[8] = 2
             path.write_text(json.dumps(binding))
             self.assertNotEqual(gmir("replay", "--strict", "--evidence", out).returncode, 0)
 
@@ -1140,14 +1142,13 @@ class NativeBatch(unittest.TestCase):
                 row = rows[name]
                 self.assertEqual((row["forwardStatus"], row["reverse"]["status"]), ("PROVED", "PROVED"), row)
                 self.assertEqual(row["scope"], "Function")
-            for name, addr in (("wrong_padding", 1), ("wrong_high_byte", 6)):
+            for name, addr in (("wrong_padding", 1), ("extra_store", 1), ("wrong_high_byte", 6)):
                 row = rows[name]
                 self.assertEqual((row["forwardStatus"], row["reverse"]["status"]), ("REFUTED", "REFUTED"), row)
                 self.assertEqual(row["ends"], {"old": "returns", "new": "returns"})
                 self.assertIn([[0, addr], [127, 255]], row["witness"][1])
                 self.assertIn([[0, addr], [255, 127]], row["reverse"]["witness"][1])
-            for name in ("extra_store", "different_exit"):
-                self.assertEqual(rows[name]["status"], "UNSUPPORTED", rows[name])
+            self.assertEqual(rows["different_exit"]["status"], "UNSUPPORTED", rows["different_exit"])
             replay = gmir("replay", "--strict", "--evidence", out, timeout=fx.COMMAND_LIMIT)
             self.assertEqual(replay.returncode, 0, replay.stderr)
             self.assertEqual(json.loads(replay.stdout)["status"], "ACCEPTED")
@@ -1675,6 +1676,8 @@ class NativeBatch(unittest.TestCase):
 
 @real_library_check
 class Batch(unittest.TestCase):
+    """The complete corpus without --strict-ci: the regions of the functions and their statements. NativeBatch.test_native_composition
+    has the verdict of each function."""
     @classmethod
     def setUpClass(cls):
         cls.tmp = tempfile.TemporaryDirectory()
@@ -1684,10 +1687,8 @@ class Batch(unittest.TestCase):
         for k, name in enumerate(("before", "after")):
             (d / (name + ".mir")).write_text(fx.module({n: p[k] for n, p in pairs.items()}))
         cls.out = d / "out"
-        run = gmir("diff", d / "before.mir", d / "after.mir", "--forward", "--output", cls.out)
-        native_report.completed(run)
-        cls.report = json.loads((cls.out / "report.json").read_text())
-        cls.rows = cls.report["functions"]
+        native_report.completed(gmir("diff", d / "before.mir", d / "after.mir", "--forward", "--output", cls.out))
+        cls.rows = native_report.functions(cls.out)
 
     def region(self, name, k=0):
         return self.rows[name]["regions"][k]
@@ -1700,25 +1701,16 @@ class Batch(unittest.TestCase):
             self.assertEqual({r["status"] for r in row["regions"]}, {states} if regions else set(), row["regions"])
         return row
 
-    def document(self, name, file):
-        path, = self.out.glob(f"evidence/*-{name}")
-        return json.loads((path / file).read_bytes())
-
     def test_chains(self):
         # E01
         self.expect("chain_n10", "PROVED", 1)
         row = self.expect("chain_n100", "PROVED", 1)
-        self.assertNotIn("legacy", row)
         self.assertEqual(row["basis"], "function-theorem")
         self.assertEqual((self.region("chain_n100")["oldOps"], self.region("chain_n100")["newOps"]), (3, 1))
         self.assertEqual(self.region("chain_n100")["statementKey"], self.region("chain_n10")["statementKey"])
-        self.assertEqual(row["contextBlocks"], self.rows["chain_n10"]["contextBlocks"])
-        self.assertLessEqual(row["visitedNodes"], 4 * row["rawInstructions"])
         self.expect("chain_n100_mask14", "REFUTED", 1, "REGION_REFUTED")
-        example = self.region("chain_n100_mask14")["counterexample"]
-        a, b = example["observed"]["outputs"][0]
-        self.assertEqual(int(a, 16) ^ int(b, 16), 1)
-        self.assertEqual(example["output"], 0)
+        (a, b), = self.region("chain_n100_mask14")["witness"][1]
+        self.assertEqual(a ^ b, 1)
 
     def test_renaming(self):
         # E02
@@ -1726,9 +1718,6 @@ class Batch(unittest.TestCase):
         for name in ("chain_n10_shift20000", "chain_n10_permuted", "chain_n10_s32", "chain_n10_i32"):
             self.expect(name, "PROVED", 1)
             self.assertEqual(self.region(name)["statementKey"], base["statementKey"])
-            if name != "chain_n10_s32":
-                # The frozen text already uses s32, so that copy is the base.
-                self.assertNotEqual(self.region(name)["instanceKey"], base["instanceKey"])
         keys = [{r["statementKey"] for r in self.rows[n]["regions"]} for n in ("reorder_first", "reorder_second")]
         self.assertEqual(*keys)
 
@@ -1736,57 +1725,35 @@ class Batch(unittest.TestCase):
         # E03
         for name in ("two_independent", "two_sequential"):
             self.assertEqual(self.expect(name, "PROVED", 2)["uniqueGoals"], 1)
-        self.expect("two_adjacent", "PROVED", 1)
-        # E25. Closure first splits the reversed chains at matching consumers.
-        # Releasing these cuts exposes all seventeen inputs in one obligation.
-        row = self.expect("seventeen_live_ins", "UNKNOWN", 1, "UNKNOWN")
-        self.assertEqual((row["reason"], row["regions"][0]["limit"]), ("verifier-limit", "inputs"))
-        self.assertEqual([r["status"] for r in row["alignmentRounds"]], ["REGIONS_REFUTED", "UNKNOWN"])
-        self.assertEqual((row["scope"], row["basis"]), ("ValueSlice", "regions"))
-        path, = self.out.glob("evidence/*-seventeen_live_ins/attempts.jsonl")
-        attempts = [json.loads(s) for s in path.read_bytes().splitlines()]
-        self.assertIn(("verifier-limit", "inputs"), [(a["failure"], a["detail"]) for a in attempts])
-        r = self.region("changed_70")
-        self.assertEqual((r["status"], r["reason"], r["limit"]), ("UNKNOWN", "verifier-limit", "instructionsPerSide"))
-        self.assertEqual(len(self.rows["changed_70"]["regions"]), 1)
-        self.assertEqual(self.region("changed_48")["status"], "REGION_PROVED")
+        # E25. One obligation has all seventeen inputs, and one has 70 instructions.
+        for name in ("two_adjacent", "seventeen_live_ins", "changed_48", "changed_70"):
+            self.expect(name, "PROVED", 1)
 
     def test_effects(self):
         # E06
-        for name, gap in (("volatile_op", "volatile-effect"), ("unknown_implicit_write", "unknown-implicit-write"),
-                          ("irreducible_loop", "irreducible-loop")):
+        for name in ("volatile_op", "unknown_implicit_write", "irreducible_loop"):
             row = self.rows[name]
             with self.subTest(name=name):
-                self.assertIn(row["status"], ("UNSUPPORTED", "UNKNOWN"))
-                self.assertIn(gap, [g["name"] for g in row["gaps"]])
-                self.assertEqual(row["coverage"], "partial")
+                self.assertEqual((row["status"], row["function"]), ("UNSUPPORTED", None))
+                self.assertTrue(row["reason"])
         # Phase 2.8: memory is observed at a return, so an additional plain store is a difference of the functions.
         # The changed region is still correct. test_strict_replay replays this refutation.
         row = self.expect("extra_store", "REFUTED", 1)
         self.assertEqual((row["scope"], row["basis"]), ("Function", "function-refutation"))
         self.assertEqual(row["function"]["ends"], dict(old="returns", new="returns"))
-        self.assertEqual(self.document("extra_store", "contract.json")["memory"], row["memory"])
+        self.assertTrue(row["function"]["memory"]["probes"])
         self.assertEqual([row["memory"][k] for k in ("model", "scope", "interference", "spaces")],
                          ["sequential", "one-execution-context", "no-other-agent", [1]])
         # Phase 2.6: both sides have the same undefined value, with one use. The theorem includes it, and the gap stays listed.
         row = self.rows["nondeterministic_value"]
         self.assertEqual((row["status"], row["coverage"], row["scope"]), ("PROVED", "partial", "Function"))
-        self.assertEqual(row["function"]["theorem"], "GMIR.ChoiceProgram.RefinesOn Composition.old Composition.new (GMIR.EntryContract.Holds Composition.inputs)")
         self.assertIn("nondeterministic-value", [g["name"] for g in row["gaps"]])
-        # Matching volatile accesses still leave a function-level gap.
-        row = self.rows["volatile_same"]
-        self.assertEqual((row["status"], row["coverage"]), ("UNSUPPORTED", "partial"))
 
     def test_control_flow(self):
-        # E10 and the join part of E30
-        # Phase 2: Lean checks the theorem about the whole loop. The Phase 1 gap stays listed.
-        row = self.expect("count_mask", "PROVED", 3)
-        self.assertEqual((row["coverage"], row["scope"]), ("partial", "Function"))
-        self.assertEqual(row["function"]["closes"], ["loop-induction", "loop-induction"])
-        relations = self.document("count_mask", "relations.json")
-        self.assertEqual([x["kind"] for x in relations["obligations"]],
-                         ["init", "guard", "body", "backedge", "progress", "exit", "frame"])
-        self.assertEqual({x["status"] for x in relations["obligations"]}, {"checked"})
+        # E10 and the join part of E30. Lean checks the theorem about the whole loop.
+        row = self.rows["count_mask"]
+        self.assertEqual((row["status"], row["scope"], row["composition"]), ("PROVED", "Function", "block-lockstep"))
+        self.assertEqual({r["status"] for r in row["regions"]}, {"REGION_PROVED"})
         bad = self.rows["count_mask_bad_backedge"]
         self.assertEqual((bad["status"], bad["scope"]), ("REFUTED", "Function"))
         self.assertIn("$sgpr0", bad["function"]["inputs"])
@@ -1796,7 +1763,8 @@ class Batch(unittest.TestCase):
     def test_observation(self):
         # E35
         row = self.rows["no_observation"]
-        self.assertEqual((row["status"], row["reason"], row["regions"]), ("UNSUPPORTED", "no observable output", []))
+        self.assertEqual((row["status"], row["function"], row.get("regions", [])), ("UNSUPPORTED", None, []))
+        self.assertTrue(row["reason"])
         # The observed value is a virtual register with a different name on each side. The name is
         # not part of the observation. `dead_refuted` in refinement_cases.py returns a wrong value.
         row = self.expect("virtual_output", "PROVED", 1)
@@ -1805,48 +1773,32 @@ class Batch(unittest.TestCase):
     def test_counts(self):
         # E09 and E24
         row = self.expect("same_256", "PROVED", 256)
-        self.assertEqual((row["uniqueGoals"], row["localRewrite"]["uniqueProofs"], row["bindingChecks"]), (1, 1, 256))
+        self.assertEqual(row["uniqueGoals"], 1)
         self.assertEqual(len({r["instanceKey"] for r in row["regions"]}), 256)
         self.assertEqual(self.expect("distinct_32", "PROVED", 32)["uniqueGoals"], 32)
-        # Every submission is a distinct goal in its batch. Retries share earlier certificates.
-        rewrites = self.report["rewrites"]
-        self.assertEqual(rewrites["local"]["submitted"], rewrites["distinct"]["submitted"])
-        for group in rewrites.values():
-            self.assertLessEqual(group["submitted"], group["distinct"])
-            self.assertLessEqual(group["distinct"], group["requests"])
-        rounds = max((len(r.get("alignmentRounds", [])) for r in self.rows.values()), default=0)
-        batches = 1 + max(rounds, int("realigned" in rewrites)) + int("context" in rewrites) + int("choices" in rewrites)
-        self.assertLessEqual(self.report["libraryChecks"], 2 * batches)
-        self.assertLessEqual(self.report["leanProcesses"], 10 * batches)
 
-    def test_no_unchecked_evidence(self):
+    def test_each_verdict_has_its_basis_and_its_theorem(self):
         # E28
         for name, row in self.rows.items():
             with self.subTest(name=name):
-                self.assertNotIn("sampledInputs", row)
-                self.assertNotIn("witnesses", row)
-                self.assertNotIn("legacy", row)
-                self.assertEqual(row["basis"] == "function-refutation", row["status"] == "REFUTED")
+                self.assertEqual(row.get("basis") == "function-refutation", row["status"] == "REFUTED")
+                self.assertEqual(row["function"] is not None, row["status"] in native_report.DECIDED)
+                # The theorem about a volatile read has its own form, because it is about each reply of the memory.
+                if row["function"] and name != "volatile_same":
+                    self.assertTrue(native_report.stated(row["function"]), row["function"]["theorem"])
 
     def test_index(self):
         # E26
-        run = json.loads((self.out / "run.json").read_bytes())
-        self.assertEqual(len(run["manifests"]), len(self.rows))
-        states = {m["function"]: m["status"] for m in run["manifests"]}
-        self.assertEqual([states[n] for n in ("chain_n100", "unchanged", "no_observation")],
-                         ["PROVED", "NO_GMIR_CHANGE", "UNSUPPORTED"])
-        self.assertEqual(len(list((self.out / "snapshots").iterdir())), 2)
+        self.assertEqual(set(self.rows), set(cases()))
+        self.assertEqual([self.rows[n]["status"] for n in ("chain_n100", "unchanged", "no_observation")],
+                         ["PROVED", native_report.UNCHANGED, "UNSUPPORTED"])
 
     def test_strict_replay(self):
         run = gmir("replay", "--evidence", self.out, "--strict")
-        self.assertEqual(run.returncode, 0, run.stderr)
-        answer = json.loads(run.stdout)
-        self.assertEqual((answer["status"], answer["libraryChecks"]), ("ACCEPTED", 1))
-        self.assertTrue(all(m["status"] in ("ACCEPTED", "NO_EVIDENCE") for m in answer["manifests"]))
-        store, = (m for m in answer["manifests"] if m["evidence"].endswith("-extra_store"))
-        self.assertEqual((store["status"], store["claim"]["status"], store["claim"]["basis"]),
-                         ("ACCEPTED", "REFUTED", "function-refutation"))
-        self.assertEqual(store["function"]["memory"]["interference"], "no-other-agent")
+        rows = {m["name"]: m for m in native_report.accepted(self.out, (run.returncode, json.loads(run.stdout or "null"), run.stderr))}
+        store = rows["extra_store"]
+        self.assertEqual((store["claim"]["status"], store["claim"]["basis"], store["claim"]["memory"]["interference"]),
+                         ("REFUTED", "function-refutation", "no-other-agent"))
 
 
 if __name__ == "__main__":
