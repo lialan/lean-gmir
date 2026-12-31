@@ -524,13 +524,6 @@ static std::string restoreProof(std::string Claim, StringRef Saved) {
 // The attempts for one claim, in this order. LongProof runs only if Proof
 // failed and the long step can change its answer.
 enum class Attempt { Proof, Refutation, Cycle, LongProof, AssumedProof };
-// Keep the answer of the complete proof in the place of the first attempt.
-static void addFailure(A &Failures, std::optional<unsigned> Place, O Failure) {
-  if (Place)
-    Failures[*Place] = std::move(Failure);
-  else
-    Failures.push_back(std::move(Failure));
-}
 // The values of the field "witnessSearch".
 constexpr StringLiteral LeastWitness = "least";
 constexpr StringLiteral OpenSearch = "not proved least: ";
@@ -772,6 +765,24 @@ struct Session {
   // attempt that did not end has no mark, so its answer is not known.
   bool needsLongStep(StringRef Response, bool Timeout) const {
     return Timeout || !Unfinished.empty() || Response.contains(LongStepMark);
+  }
+  // Replace the short attempt in place when its complete proof fails.
+  // Return true if this timeout rules out an assumed proof.
+  bool addFailure(A &Failures, std::optional<unsigned> &Deferred, Attempt Step,
+                  bool Short, KernelResult Result,
+                  const std::string &Response) const {
+    bool Timeout = Result == KernelResult::Timeout;
+    bool Defer = Short && needsLongStep(Response, Timeout);
+    if (Defer)
+      Deferred = Failures.size();
+    bool Negative = Step == Attempt::Refutation || Step == Attempt::Cycle;
+    O Failure{
+        {"refutation", Negative}, {"timeout", Timeout}, {"response", Response}};
+    if (Step == Attempt::LongProof)
+      Failures[*Deferred] = std::move(Failure);
+    else
+      Failures.push_back(std::move(Failure));
+    return Timeout && !Defer;
   }
   // Check a recorded claim. Only an answer of Lean can reject the evidence.
   KernelResult replayClaim(const std::string &Claim, std::string &Result,
@@ -1276,15 +1287,8 @@ struct Session {
       auto Result = recorded ? replayClaim(Claim, response, Total, Seconds)
                              : solve(Claim, response, Search, Total, Seconds);
       if (Result != KernelResult::Checked) {
-        bool Timeout = Result == KernelResult::Timeout;
-        if (Short && needsLongStep(response, Timeout))
-          Deferred = Failures.size();
-        else
-          TimedOut |= Timeout;
-        addFailure(Failures, Long ? Deferred : std::nullopt,
-                   O{{"refutation", Negative},
-                     {"timeout", Timeout},
-                     {"response", response}});
+        TimedOut |=
+            addFailure(Failures, Deferred, Step, Short, Result, response);
         continue;
       }
       if (ConcreteWitness && !recorded) {
@@ -1624,13 +1628,7 @@ struct Session {
       if (Check != KernelResult::Checked) {
         require(Check == KernelResult::Timeout || !Response.empty(),
                 "Lean bridge failed without diagnostics");
-        bool Timeout = Check == KernelResult::Timeout;
-        if (Short && needsLongStep(Response, Timeout))
-          Deferred = Failures.size();
-        addFailure(Failures, Long ? Deferred : std::nullopt,
-                   O{{"refutation", Negative},
-                     {"timeout", Timeout},
-                     {"response", Response}});
+        addFailure(Failures, Deferred, Step, Short, Check, Response);
         continue;
       }
       audit(Replay);
@@ -2063,13 +2061,7 @@ struct Session {
       if (Check != KernelResult::Checked) {
         require(Check == KernelResult::Timeout || !Response.empty(),
                 "Lean bridge failed without diagnostics");
-        bool Timeout = Check == KernelResult::Timeout;
-        if (Short && needsLongStep(Response, Timeout))
-          Deferred = Failures.size();
-        addFailure(Failures, Long ? Deferred : std::nullopt,
-                   O{{"refutation", Negative},
-                     {"timeout", Timeout},
-                     {"response", Response}});
+        addFailure(Failures, Deferred, Step, Short, Check, Response);
         continue;
       }
       A Witness;
