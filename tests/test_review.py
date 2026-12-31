@@ -80,6 +80,7 @@ class Review(unittest.TestCase):
         self.assertIn("**1/1** scalar", text)
         self.assertEqual(certificates, {"rule.gmir": "forward", "rule-reverse.gmir": "reverse"})
 
+    @real_library_check
     def test_replay_not_finished(self):
         for status, licence in (("PROVED", {}), ("LICENSED", {"licence": {"flags": ["nsz"]}})):
             with self.subTest(status=status):
