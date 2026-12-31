@@ -366,7 +366,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [0, 1, 2, 3, 4, 5, 6, 7]
+        # Four shards for all probes. Only 20 jobs run at one time, and the jobs of test need the free places.
+        shard: [0, 1, 2, 3]
     steps:
       - uses: actions/checkout@v4
         with: {persist-credentials: false}
