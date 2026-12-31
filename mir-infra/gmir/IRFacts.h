@@ -71,6 +71,8 @@ std::string layoutConflict(StringRef File, StringRef Target, StringRef Triple,
                            const std::set<unsigned> &Spaces);
 // The same for the two sides of a pair.
 std::string refusedLayout(const Pair &P);
+// The two calling conventions if they are different, or nothing.
+std::string refusedConvention(const Pair &P, ModuleCache &Modules);
 // Commands has the recorded compiler commands of an offline capture.
 IRFacts readIRFacts(const Pair &P, bool Interface, ModuleCache &Modules,
                     ArrayRef<Strings> Commands);

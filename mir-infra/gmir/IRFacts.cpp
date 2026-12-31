@@ -1008,6 +1008,44 @@ std::string refusedLayout(const Pair &P) {
   return {};
 }
 
+// The name of a convention in LLVM IR. LLVM prints no name for C.
+static std::string conventionName(CallingConv::ID Convention) {
+  LLVMContext Context;
+  Module M("", Context);
+  auto *Type = FunctionType::get(Type::getVoidTy(Context), false);
+  auto *F = Function::Create(Type, GlobalValue::ExternalLinkage, "f", M);
+  F->setCallingConv(Convention);
+  std::string Text;
+  raw_string_ostream(Text) << *F;
+  auto Name = StringRef(Text).split("declare ").second.split("void @f").first;
+  return Name.empty() ? "ccc" : Name.trim().str();
+}
+
+// The convention gives the registers of the arguments and says who reads the
+// final registers and the private memory. No claim relates two conventions.
+std::string refusedConvention(const Pair &P, ModuleCache &Modules) {
+  auto Name = str(P.identity, "fn");
+  const Function *Functions[2];
+  const V *Sides[] = {&P.old, &P.now};
+  for (unsigned I : {0u, 1u}) {
+    const auto *M = Modules.parse(str(obj(*Sides[I]), "module"));
+    Functions[I] = M ? M->getFunction(Name) : nullptr;
+  }
+  // The MIR parser makes a function with the convention C for a machine
+  // function without an IR function.
+  auto Convention = [&](unsigned Side) {
+    return Functions[Side] ? Functions[Side]->getCallingConv() : CallingConv::C;
+  };
+  if (Convention(0) == Convention(1))
+    return {};
+  auto Show = [&](unsigned Side) {
+    return conventionName(Convention(Side)) +
+           (Functions[Side] ? "" : " (no IR function)");
+  };
+  return "the two sides have different calling conventions: " + Show(0) +
+         " and " + Show(1);
+}
+
 IRFacts readIRFacts(const Pair &P, bool Interface, ModuleCache &Modules,
                     ArrayRef<Strings> Commands) {
   IRFacts Result;

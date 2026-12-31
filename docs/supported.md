@@ -606,6 +606,7 @@ in this table:
 | Fact | What the tool does |
 | --- | --- |
 | Target, CPU, features, data layout | LLVM reads them for the machine function. The claim depends on them. An AMDGPU function with both `+wavefrontsize32` and `+wavefrontsize64` is `UNSUPPORTED`, because LLVM selects no code for it. |
+| Calling convention | The two sides must have the same one. If not, for example `amdgpu_kernel` and `amdgpu_cs`, or `fastcc` and no convention, the function is `UNSUPPORTED`, and the reason names both. This is also true with `--interface`. |
 | `denormal_fpenv`, `"amdgpu-ieee"`, `"amdgpu-dx10-clamp"`, `strictfp` | The floating-point profiles read them and refuse an environment that they do not support. |
 | `vscale_range` | The profile for a scalable vector refuses it. |
 | An integer or floating-point result narrower than its return register, without `zeroext` or `signext` | A counterexample must show a difference in the bits of the IR type. If the old side has a choice, such as the high bits of `G_ANYEXT`, the kernel checks this for each choice. If the two sides return integers of different widths, the smaller width counts. For another narrow result, such as a structure, the fact is open. |

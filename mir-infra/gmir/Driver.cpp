@@ -3443,6 +3443,8 @@ struct Session {
       bool Failed = FailedISel.count(str(p.identity, "fn"));
       if (Refused.empty())
         Refused = refusedFeatures(p);
+      if (Refused.empty())
+        Refused = refusedConvention(p, Modules);
       V binding = Failed ? V(O{{"kind", "UNSUPPORTED"},
                                {"reason", "failed GlobalISel compilation"}})
                   : !Refused.empty()

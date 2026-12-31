@@ -110,6 +110,7 @@ DEAD = store("%1"), store("%2")
 ENDS = loop(1), loop(1, "G_CONSTANT i1 0")
 ONE = [*WORD, "%9:_(i32) = COPY %0", *RETURN], [*WORD, "%1:_(i32) = G_CONSTANT i32 1", "%9:_(i32) = G_UMAX %0, %1", *RETURN]
 TWO = "ptr addrspace(5) %p, ptr addrspace(5) %q"
+CONVENTIONS = "the two sides have different calling conventions: "
 LIMIT = "!range !0, "
 ACCESS = "!range !"
 COMPARE = "the tool cannot compare a fact of the LLVM IR between the two sides: "
@@ -263,6 +264,17 @@ CASES = {
     "two_widths_new": (["i16", "i8"], "i32 %x", "", BYTE, N, "the results can be equal in the 8 bits of the IR result type"),
     "two_widths_low": (["i8", "i16"], "i32 %x", "", WRONG, R, None),
     "two_types": (["i32", "float"], "i32 %x", "", WRONG, N, "the different result types i32 and float"),
+    # No claim relates two calling conventions, also if the two bodies are equal.
+    "kernel_and_c": (["amdgpu_kernel void", "void"], "", "", (stores("%1"), stores("%1")), U, CONVENTIONS + "amdgpu_kernel and ccc"),
+    "kernel_and_shader": (["amdgpu_kernel void", "amdgpu_cs void"], "", "", (stores("%1"), stores("%3")), U,
+                          CONVENTIONS + "amdgpu_kernel and amdgpu_cs"),
+    "kernel_and_spir": (["amdgpu_kernel void", "spir_kernel void"], "", "", (stores("%1"), stores("%1")), U,
+                        CONVENTIONS + "amdgpu_kernel and spir_kernel"),
+    "float_kernel_and_c": (["amdgpu_kernel void", "void"], "", "", (float_stores("G_FADD", "%1"), float_stores("G_FMUL", "%1")), U,
+                           CONVENTIONS + "amdgpu_kernel and ccc"),
+    "c_and_fast": (["i32", "fastcc i32"], "i32 %x", "", EQUAL, U, CONVENTIONS + "ccc and fastcc"),
+    "gfx_and_c_wrong": (["amdgpu_gfx i32", "i32"], "i32 %x", "", WRONG, U, CONVENTIONS + "amdgpu_gfx and ccc"),
+    "fast_equal": ("fastcc i32", "i32 %x", "", EQUAL, P, None),
     # The two sides have different IR parts. A fact of only the old side cannot make a proof wrong.
     "old_only": ("i32", ["i32 range(i32 0, 10) %x", "i32 %x"], "", EQUAL, P, None),
     "new_only": ("i32", ["i32 %x", "i32 range(i32 0, 10) %x"], "", EQUAL, N, "only the target side has a fact"),
@@ -510,13 +522,42 @@ def check_soft(report):
         assert row["status"] == status and (fact is None or fact in row["reason"]), (name, row)
 
 
+# The check comes before the choice of a profile, so it is the same for a different target and for an interface.
+INPUT = ["%0:_(i32) = G_IMPLICIT_DEF", "%1:_(i32) = G_ADD %0, %0", "FAKE_USE %1(i32)"]
+PCS = {
+    "aarch64": ("aarch64", ("i32", "aarch64_vector_pcs i32"), [*WORDS, "%9:_(i32) = G_ADD %0, %1", *W0], "ccc and aarch64_vector_pcs"),
+    "interface": ("amdgcn-amd-amdhsa", ("void", "amdgpu_gfx void"), INPUT, "ccc and amdgpu_gfx"),
+}
+
+
+def convention(name):
+    """Write a pair with two conventions and a pair with one. The bodies are equal, and the two modules are not."""
+    target, results, code, _ = PCS[name]
+    paths = [Path(f"ir-convention-{name}-{x}.mir") for x in ("old", "new")]
+    for side, path in enumerate(paths):
+        heads = "".join(f"  define {x} @{y}() {{ unreachable }}\n" for y, x in (("two", results[side]), ("one", results[0])))
+        body = "tracksRegLiveness: true\nbody: |\n  bb.0:\n" + "".join(f"    {x}\n" for x in code)
+        path.write_text(f'--- |\n  target triple = "{target}"\n{heads}...\n' + "".join(f"---\nname: {x}\n{body}...\n" for x in ("two", "one")))
+    if name == "interface":
+        limits = Path("ir-convention.txt")
+        limits.write_text("inputs %x:_(i32)\nret i32\n")
+        return [*paths, "--interface", limits]
+    return paths
+
+
+def check_convention(name, report):
+    rows = report["runs"][0]["functions"]
+    assert {x: rows[x]["status"] for x in rows} == dict(two=U, one=P), (name, rows)
+    assert rows["two"]["reason"] == CONVENTIONS + PCS[name][-1], (name, rows)
+
+
 def check(report):
     rows = report["runs"][0]["functions"]
     assert set(rows) == set(CASES), rows
     for name, (*_, status, fact) in CASES.items():
         row = rows[name]
         assert row["status"] == status, (name, row)
-        assert ("reason" in row) == (status == N), (name, row)
+        assert ("reason" in row) == (status in (N, U)), (name, row)
         if fact:
             assert fact in row["reason"], (name, row["reason"])
 
@@ -537,6 +578,10 @@ if __name__ == "__main__":
             result = subprocess.run([gm, "diff", *triple(name), "--forward", "--output", "ir-triple-" + name], stdout=subprocess.PIPE)
             assert result.returncode == (4 if wrong == R else 0), (name, result.stdout)
             check_triple(name, json.loads(result.stdout))
+        for name in PCS:
+            result = subprocess.run([gm, "diff", *convention(name), "--forward", "--output", "ir-convention-" + name], stdout=subprocess.PIPE)
+            assert result.returncode == 0, (name, result.stdout)
+            check_convention(name, json.loads(result.stdout))
         for name in (*LAYOUTS, "big"):
             result = subprocess.run([gm, "diff", *layout(name), "--forward", "--output", "ir-layout-" + name], stdout=subprocess.PIPE)
             assert result.returncode == 0, (name, result.stdout)
@@ -565,6 +610,10 @@ if __name__ == "__main__":
             (changed / side).write_text(text.replace('"amdgcn"', '"amdgcn-amd-amdhsa"'))
         result = subprocess.run([gm, "replay", "--strict", "--evidence", changed], stdout=subprocess.PIPE)
         assert result.returncode not in (0, 4) and b"ACCEPTED" not in result.stdout, result
+        for name in PCS:
+            result = json.loads(subprocess.check_output([gm, "replay", "--strict", "--evidence", "ir-convention-" + name]))
+            assert result["status"] == "ACCEPTED", result
+            check_convention(name, json.loads(Path("ir-convention-" + name, "report.json").read_bytes()))
         for name in (*LAYOUTS, "big"):
             result = json.loads(subprocess.check_output([gm, "replay", "--strict", "--evidence", "ir-layout-" + name]))
             assert result["status"] == "ACCEPTED", result
