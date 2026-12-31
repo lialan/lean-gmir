@@ -315,7 +315,7 @@ jobs:
           test -x "$GMIR_LLC"
           test -x "$GMIR_TEST_FLOAT_LLC"
           PYTHONPATH=tests:region-core/tests python3 -B -S tests/matrix.py jobs > .build/ci.jobs
-          python3 -B -S tests/matrix.py shard ${{ matrix.shard }} < .build/ci.jobs > .build/part.jobs
+          python3 -B -S tests/matrix.py shard ${{ strategy.job-index }} ${{ strategy.job-total }} < .build/ci.jobs > .build/part.jobs
           test -s .build/part.jobs
       - name: Prepare the source objects for the capture comparison
         run: |

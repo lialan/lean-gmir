@@ -2,7 +2,7 @@
 """The consolidated regression matrix: 16 groups, their test groups and their results.
 
     PYTHONPATH=tests:region-core/tests python3 -B -S tests/matrix.py jobs [REGEX]   the job list for run_groups.py
-    python3 -B -S tests/matrix.py shard N < JOBS                                   one CI shard (0 to 15)
+    python3 -B -S tests/matrix.py shard N TOTAL < JOBS                             part N of the TOTAL (16) CI shards
     PYTHONPATH=tests:region-core/tests python3 -B -S tests/matrix.py report LOGS..  one Markdown row for each group
 
 Each test of `tests/` and `region-core/tests/` belongs to exactly one job, and each job to one of the groups 1 to 12, 14
@@ -199,6 +199,18 @@ def partition(lines):
     return parts
 
 
+def uncovered(lines, parts):
+    """Why the parts do not have each job exactly one time, or None. An empty part is a shard without work."""
+    if sorted(line for part in parts for line in part) != sorted(lines):
+        return "the parts and the job list are different"
+    if not all(parts):
+        return f"part {[bool(part) for part in parts].index(False)} is empty"
+    names = Counter(line.split()[0] for line in lines)
+    if twice := sorted(name for name, count in names.items() if count > 1):
+        return f"a name occurs two times: {twice}"
+    return None
+
+
 def report(folders):
     """Print the results of the logs. A group without a log is not run, and a skipped test is not a pass."""
     rows = {g: Counter() for g in GROUPS}
@@ -232,9 +244,14 @@ def report(folders):
 
 
 def main():
-    if sys.argv[1:2] == ["shard"] and len(sys.argv) == 3:
-        for line in partition(sys.stdin.read().splitlines())[int(sys.argv[2])]:
-            print(line)
+    if sys.argv[1:2] == ["shard"] and len(sys.argv) == 4:
+        lines = sys.stdin.read().splitlines()
+        parts, (number, total) = partition(lines), map(int, sys.argv[2:])
+        if total != len(parts) or number not in range(total):
+            sys.exit(f"shard {number} of {total}, but the matrix has the shards 0 to {len(parts) - 1}")
+        if why := uncovered(lines, parts):
+            sys.exit(why)
+        print(*parts[number], sep="\n")
         return 0
     if sys.argv[1:2] == ["report"] and sys.argv[2:]:
         return report(sys.argv[2:])
