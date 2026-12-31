@@ -27,6 +27,7 @@ import sys
 import tempfile
 import time
 
+import llvm_pin
 import probes
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -291,9 +292,8 @@ def summary(opcodes):
 
 def provenance():
     """The inputs of this measurement. `compare` ignores this field."""
-    pin = re.search(r"^pin=([0-9a-f]{40})$", (ROOT / "mir-infra/bootstrap.sh").read_text(), re.M)
     commit = subprocess.run(["git", "rev-parse", "HEAD"], cwd=ROOT, capture_output=True, text=True)
-    return dict(llvm=pin[1] if pin else None, commit=commit.stdout.strip() or None)
+    return dict(llvm=llvm_pin.revision(), commit=commit.stdout.strip() or None)
 
 
 def plan(only="", paths=PATHS):

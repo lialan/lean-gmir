@@ -6,6 +6,7 @@
 
 #include "Diagnostic.h"
 #include "Driver.h"
+#include "LLVMPin.h"
 #include "Projection.h"
 #include "TextMIR.h"
 #include "llvm/ADT/APInt.h"
@@ -937,7 +938,7 @@ std::string hexBits(const APInt &Bits) {
 // go through the separate kernel and library checks in the proof driver.
 static V askWorker(const Options &Opt, StringRef Method, A Items) {
   auto Request = bytes(O{{"protocol", 2},
-                         {"llvm", "37a1706d0eac1774701a0a44d9fb4fa542f56fde"},
+                         {"llvm", LLVMPin},
                          {"profile", "pure-stable-scalar-v1"},
                          {"method", Method},
                          {"items", std::move(Items)}});

@@ -9,6 +9,7 @@ runs:
       with: {python-version: '3.13'}
     - shell: bash
       run: |
+        python3 -I -S mir-infra/support/llvm_pin.py --check
         curl -sSfL --retry 5 --max-time 60 -o "$RUNNER_TEMP/elan-init.sh" \
           https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh
         sh "$RUNNER_TEMP/elan-init.sh" -y --default-toolchain none

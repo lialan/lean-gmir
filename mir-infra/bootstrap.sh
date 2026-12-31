@@ -8,7 +8,7 @@ case "${1:-all}" in
   *) echo "usage: sh bootstrap.sh [all|llvm]" >&2; exit 2 ;;
 esac
 cd "$(dirname "$0")"
-pin=37a1706d0eac1774701a0a44d9fb4fa542f56fde
+pin=$(python3 -I -S support/llvm_pin.py)
 cache=${GMIR_CACHE:-$HOME/.cache/lean-gmir}
 repo=${MIR_LLVM_REPO:-$cache/llvm.git}
 root=$PWD/../.build/llvm

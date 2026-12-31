@@ -1,5 +1,6 @@
 #include "Diagnostic.h"
 #include "Driver.h"
+#include "LLVMPin.h"
 #include "TextMIR.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/StringExtras.h"
@@ -406,8 +407,7 @@ std::vector<OfflineInput> offlineInputs(StringRef Manifest,
   require(bool(Parsed), "invalid capture manifest");
   const auto &M = obj(*Parsed);
   require(str(M, "schema") == "Capture/v1" && num(M, "revision") == 1 &&
-              str(M, "modelPin") ==
-                  "37a1706d0eac1774701a0a44d9fb4fa542f56fde" &&
+              str(M, "modelPin") == LLVMPin &&
               str(object(M, "trust"), "capture") == "local-files",
           "untrusted offline schema or pin");
   require(!fs::exists(Dir / "patch.diff") && !object(M, "trust").get("paths"),

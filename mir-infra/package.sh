@@ -48,6 +48,11 @@ if replay["status"] != "ACCEPTED" or again["status"] != "ACCEPTED":
     sys.exit("a replay was not accepted")
 if run["counts"] != {"PROVED": 2}:
     sys.exit(f"unexpected pass verdicts: {run['counts']}")
+with (work / "pass/input.run").open("rb") as stream:
+    header = json.loads(stream.read(int.from_bytes(stream.read(4), "big")))
+pins = [line for line in Path("PACKAGE").read_text().splitlines() if line.startswith("llvm:")]
+if pins != ["llvm: " + header["pin"]]:
+    sys.exit("PACKAGE LLVM revision differs from the compiler capture")
 print("The package check passed")
 PY
 }
@@ -67,7 +72,7 @@ platform="$(uname -s)-$(uname -m)"
 test "$platform" = Linux-x86_64 || fail "no package for $platform"
 name=lean-gmir-$version-linux-x86_64
 out=.build/package
-pin=$(sed -n 's/^pin=//p' mir-infra/build.sh)
+pin=$(python3 -I -S mir-infra/support/llvm_pin.py)
 mir=.build/mir
 filecheck=.build/llvm/out/bin/FileCheck
 
