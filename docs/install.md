@@ -114,10 +114,13 @@ shows how to make the image from it.
 | Source build | 1.8 GB LLVM sources, 3.4 GB LLVM build, 0.3 GB C++ driver, 0.7 GB Lean library, plus the toolchain and the Git fetch |
 | `lake build` | 3 to 6 minutes on a GitHub-hosted runner |
 | LLVM build | 2,498 steps, about 1.7 hours of compiler time in total. With `JOBS=2`, expect about one hour (estimate). |
-| `gmir verify examples/xor.mir` | 41 seconds and 5.4 GB of memory with four threads |
+| `gmir verify examples/xor.mir`, first time | 41 seconds and 5.4 GB of memory with four threads |
+| `gmir verify examples/xor.mir`, later | 4.4 seconds and 1.7 GB of memory, on a different machine with 32 cores |
 
-Before it reports a proof, gmir rechecks its Lean library. This step takes
-most of the time and memory of a small check, and its memory use increases
+Before it reports a proof, gmir checks its Lean library. It makes this check
+one time for the same library and toolchain, and
+[remembers the success](reference.md#the-check-of-the-lean-library). The first check takes
+most of the time and memory of a small command, and its memory use increases
 with the number of threads. One check used 39 GB on a machine with 32
 hardware threads. Set `LEAN_NUM_THREADS=4` on a machine with many cores.
 The container has this setting.

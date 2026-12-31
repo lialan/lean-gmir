@@ -15,7 +15,8 @@ void save(fs::path p, StringRef text) {
   require(out.good(), "write error");
 }
 int runCommand(const Strings &Args, fs::path Output, fs::path Input,
-               unsigned Timeout, fs::path Log, std::string &Error) {
+               unsigned Timeout, fs::path Log, std::string &Error,
+               const Strings *Environment) {
   // LLVM can redirect without O_TRUNC on Unix. A shorter compiler trace
   // must not inherit completed functions from the previous invocation.
   for (const auto *Path : {&Output, &Log}) {
@@ -33,8 +34,13 @@ int runCommand(const Strings &Args, fs::path Output, fs::path Input,
                                     std::nullopt};
   if (!Log.empty())
     IO[2] = Log.native();
-  return sys::ExecuteAndWait(*Program, Argv, std::nullopt, IO, Timeout, 0,
-                             &Error);
+  std::optional<ArrayRef<StringRef>> Env;
+  SmallVector<StringRef> Variables;
+  if (Environment) {
+    Variables.assign(Environment->begin(), Environment->end());
+    Env = Variables;
+  }
+  return sys::ExecuteAndWait(*Program, Argv, Env, IO, Timeout, 0, &Error);
 }
 int execute(Strings Args, fs::path Output, fs::path Input, unsigned Timeout) {
   std::string Error;

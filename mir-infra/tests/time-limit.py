@@ -3,6 +3,7 @@ slow step of a proof comes after the search for a counterexample.
 
 Each hard claim is false only for the two prime factors of a number. The solver needs a time that is much larger than the small
 limit here. A quick claim needs much less than that limit. So the answers do not depend on the speed of the machine."""
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -122,8 +123,10 @@ def programs(name, lake=None, mode=0o700):
     return dict(os.environ, PATH=str(directory))
 
 
-def toolchain(name, solver=None, mode=0o700):
-    """An environment with the Lean toolchain of the project, but with this script as the solver, or with no solver."""
+def toolchain(name, solver=None, mode=0o700, checker=None):
+    """An environment with the Lean toolchain of the project, but with this script as the solver, or with no solver.
+
+    If there is a script for `leanchecker`, the solver of the project stays."""
     root = Path(__file__).resolve().parents[2]
     prefix = Path(subprocess.check_output(["lake", "env", "lean", "--print-prefix"], cwd=root, text=True).strip())
     copy = Path(name).resolve()
@@ -133,7 +136,10 @@ def toolchain(name, solver=None, mode=0o700):
         # Each of these two looks for the other files next to its own file.
         if path.name in ("lean", "lake") and path.parent.name == "bin":
             shutil.copy(path, target)
-        elif path.name not in ("bin", "cadical"):
+        elif path.name == "leanchecker" and checker:
+            target.write_text(f"#!/bin/sh\n{checker}\n")
+            target.chmod(0o700)
+        elif path.name not in ("bin", "cadical") or checker and path.name == "cadical":
             target.symlink_to(path)
     if solver:
         (copy / "bin/cadical").write_text(f"#!/bin/sh\n{solver}\n")
@@ -193,7 +199,83 @@ def rejected(directory, change, message):
     assert message in error, error
 
 
+def library_store():
+    """The product remembers a library check that succeeded. A stand-in for `leanchecker` counts the real checks."""
+    calls, cache = Path("checker-calls").resolve(), Path("checker-cache").resolve()
+    store = cache / "lean-gmir/library-checks"
+    count = f'echo call >>"{calls}"'
+    env = dict(toolchain("counted", checker=count), XDG_CACHE_HOME=str(cache), GMIR_LIBRARY_STORE="1")
+    Path("stored.mir").write_text(rewrite(ADD, SWAPPED))
+
+    def check(*args, real, env=env):
+        """Run a command. The number of checks in its output is the number of calls."""
+        before = len(calls.read_text().splitlines()) if calls.exists() else 0
+        report = run(*args, code=0, env=env)
+        after = len(calls.read_text().splitlines()) if calls.exists() else 0
+        assert report["libraryChecks"] == after - before == real, (args, before, after, report)
+        return report.get("storedChecks")
+
+    verify = ["verify", "stored.mir", "--output"]
+    replay = ["replay", "--strict", "--evidence"]
+    assert check(*verify, "checked-first", real=1) is None
+    entries = {path.name: path.read_text() for path in store.iterdir() if path.name != "lock"}
+    assert len(entries) == 2 and store.stat().st_mode & 0o7777 == 0o700, entries
+    stored = check(*verify, "checked-again", real=0)
+    assert stored.keys() == {"library", "trust"} and set(stored.values()) == entries.keys(), (stored, entries)
+    assert json.loads(Path("checked-again/report.json").read_text())["storedChecks"] == stored
+    # A replay has its own answer. The evidence keeps the answer of the first run.
+    for directory in ("checked-first", "checked-again"):
+        assert check(*replay, directory, real=0) == stored
+    for jobs in ("1", "4"):
+        assert check(*replay, "checked-again", "--check-library", real=1, env=dict(env, GMIR_JOBS=jobs)) is None
+    # Without the store, each command makes the check.
+    assert check(*replay, "checked-first", "--no-cache", real=1) is None
+    assert check(*replay, "checked-first", real=1, env=dict(env, GMIR_LIBRARY_STORE="0")) is None
+    # An entry with the text of the other check is no success. The next success repairs it.
+    library, trust = store / stored["library"], store / stored["trust"]
+    library.write_text(entries[trust.name])
+    assert check(*replay, "checked-first", real=1) == {"trust": trust.name}
+    assert library.read_text() == entries[library.name]
+    # Other users must not be able to write in the store.
+    store.chmod(0o770)
+    assert check(*replay, "checked-first", real=1) is None
+    store.chmod(0o700)
+    # Another module below the library is another content, also if no module imports it.
+    extra = Path("extra-modules").resolve()
+    extra.mkdir()
+    (extra / "Unused.olean").write_bytes(b"")
+    assert check(*replay, "checked-first", real=1, env=dict(env, LEAN_PATH=str(extra))) is None
+    # Another program is another content. A failure is not stored, and it uses no success of the first program.
+    names = {path.name for path in store.iterdir()}
+    failed = dict(env, PATH=toolchain("failed-checker", checker=f"{count}\nexit 1")["PATH"])
+    for jobs in ("1", "4"):
+        before = len(calls.read_text().splitlines())
+        error = run(*replay, "checked-first", code=2, env=dict(failed, GMIR_JOBS=jobs))
+        assert "library check failed" in error and len(calls.read_text().splitlines()) == before + 1, error
+    assert {path.name for path in store.iterdir()} == names
+    # The entry of the report has a fixed form.
+    path = Path("checked-again/report.json")
+    text, index = path.read_text(), Path("checked-again/request.json")
+    request = index.read_text()
+    changed = text.replace(stored["library"], "none")
+    path.write_text(changed)
+    index.write_text(request.replace(hashlib.sha256(text.encode()).hexdigest(), hashlib.sha256(changed.encode()).hexdigest()))
+    error = run(*replay, "checked-again", code=2, env=env)
+    assert "invalid stored library check" in error, error
+    path.write_text(text)
+    index.write_text(request)
+
+
 if __name__ == "__main__" and sys.argv[1] == "prove":
+    # A `leanchecker` in the build directory is not the program of the toolchain, so the product does not use its store.
+    installed, aside = Path(".lake/build/bin/leanchecker"), Path("installed-leanchecker")
+    if installed.exists():
+        installed.rename(aside)
+    try:
+        library_store()
+    finally:
+        if aside.exists():
+            aside.rename(installed)
     # The same claim with a small limit and with the default limit.
     rows, summary = compare("stopped", {"short": (SHORT, ONE)}, 9, "--forward", "--lean-seconds", "1")
     stopped(rows["short"])

@@ -56,6 +56,8 @@ for exe in mir mir-check gmir-native mir-llc; do
 done
 cd "$target"
 unset GMIR_MIR_ENGINE PYTHONPATH GMIR_TEST_LIBRARY_CACHE GMIR_TEST_LIBRARY_CACHE_REPLAY
+# The suites count the library checks of each command. The suite time-limit tests the store with its own directory.
+export GMIR_LIBRARY_STORE=0
 test ! -e region-core/python
 test ! -e integration/cli.py
 gmir=$target/.lake/build/bin/gmir

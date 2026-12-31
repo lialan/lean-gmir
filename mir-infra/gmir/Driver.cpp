@@ -1,5 +1,6 @@
 #include "Diagnostic.h"
 #include "IRFacts.h"
+#include "LibraryStore.h"
 #include "Licence.h"
 #include "Projection.h"
 #include "Report.h"
@@ -614,7 +615,14 @@ static std::string printedProblem(StringRef Response, bool Ends, bool Cycles,
 struct Session {
   Options opt;
   fs::path ImportDir;
+  // True if this session needed the library check and has its success.
+  // Function workers start only then, so no worker makes the check or uses the
+  // store, and the three fields below do not change in a worker.
   bool audited = false;
+  // The real library checks of this command, and the key of each success that
+  // it took from the store.
+  unsigned LibraryRuns = 0;
+  O StoredChecks;
   void (*ReplayError)(StringRef) = nullptr;
   V identity = nullptr;
   std::string Function, Manifest;
@@ -824,36 +832,100 @@ struct Session {
         stopReplay(stepLimit(Step, Seconds));
       require(Status != 124, stepLimit(Step, Seconds));
     };
-    // Both checks read the same library. Report a library failure first
-    // and wait for both checks before letting a proof use the result.
-    auto Trust = [&] {
-      auto Args = bridge;
-      Args.push_back("trust");
-      int Status = execute(Args, opt.tmp / "trust", {}, 150);
-      Limit(Status, "the model trust check", 120, opt.tmp / "trust");
-      require(Status == 0, "model trust check failed");
+    bool Parallel = functionJobs() > 1;
+    LibraryStore Store(opt);
+    auto Find = [&](LibraryStore::Kind Kind) {
+      auto Key = Store.find(Kind);
+      if (!Key.empty())
+        StoredChecks[LibraryStore::name(Kind)] = Key;
+      return !Key.empty();
     };
+    // Make a real check. Without a key, the bridge makes it, and nothing can be
+    // stored. The bridge ends a check at the limit, and the second limit ends
+    // the bridge. Return true if the programs of the key made the check.
+    auto Check = [&](LibraryStore::Kind Kind, StringRef Step,
+                     unsigned Seconds) {
+      auto Name = LibraryStore::name(Kind);
+      auto Output = opt.tmp / ("check-" + Name).str();
+      auto Status = Store.run(Kind, Output, Seconds);
+      bool Keyed = Status.has_value();
+      if (!Keyed) {
+        auto Args = bridge;
+        Args.push_back(Name.str());
+        Status = execute(Args, Output, {}, Seconds + 50);
+      }
+      Limit(*Status, ("the " + Step).str(), Seconds, Output);
+      require(*Status == 0, Step + " failed");
+      return Keyed;
+    };
+    auto Trust = [&] {
+      return Check(LibraryStore::Trust, "model trust check", 120);
+    };
+    // Each process takes the two locks in this order.
+    bool NeedsLibrary = !Find(LibraryStore::Library);
+    bool NeedsTrust = !Find(LibraryStore::Trust);
+    // Both checks read the same library. Report a library failure first
+    // and wait for both checks before letting a proof use the result. The child
+    // has no lock and stores nothing. It only tells how it made the check.
     auto Dir = opt.tmp / "trust-worker";
-    pid_t Child = functionJobs() > 1 ? startWorker(Dir) : -1;
+    pid_t Child =
+        NeedsLibrary && NeedsTrust && Parallel ? startWorker(Dir) : -1;
     if (!Child) {
       opt.tmp = Dir;
-      Trust();
+      if (Trust())
+        save(Dir / "keyed", "");
       ::_exit(0);
     }
     if (Child > 0)
       Workers.push_back({Child, Dir, {}, {}, {}});
-    auto Args = bridge;
-    Args.push_back("library");
-    int Status = execute(Args, opt.tmp / "audit", {}, 1850);
-    Limit(Status, "the library check", 1800, opt.tmp / "audit");
-    require(Status == 0, "library check failed");
+    if (NeedsLibrary) {
+      bool Keyed = Check(LibraryStore::Library, "library check", 1800);
+      ++LibraryRuns;
+      // This success does not depend on the trust check.
+      if (Keyed)
+        Store.keep(LibraryStore::Library);
+    }
+    bool TrustKeyed = false;
     if (Child > 0) {
       finishWorker("trust worker stopped");
+      TrustKeyed = fs::exists(Dir / "keyed");
       fs::remove_all(Dir);
-    } else {
-      Trust();
+    } else if (NeedsTrust) {
+      TrustKeyed = Trust();
     }
+    if (TrustKeyed)
+      Store.keep(LibraryStore::Trust);
     audited = true;
+  }
+  // Add the checks of this command to its output.
+  void addChecks(O &Output) const {
+    Output["libraryChecks"] = LibraryRuns;
+    if (!StoredChecks.empty())
+      Output["storedChecks"] = O(StoredChecks);
+  }
+  // Add the checks to a report of the evidence. A replay makes its own checks,
+  // so it keeps the entry of the run that made the evidence. The entry is not a
+  // reason to accept something, but it must have a form that a run can write.
+  void recordChecks(O &Report, const Options &Opt) const {
+    if (!Opt.replay)
+      return addChecks(Report);
+    Report["libraryChecks"] = unsigned(audited);
+    auto Saved = parse(readFile((Opt.out / "report.json").native()), true, 264);
+    if (!obj(Saved).get("storedChecks"))
+      return;
+    const auto &Stored = object(obj(Saved), "storedChecks");
+    require(audited && !Stored.empty() &&
+                llvm::all_of(Stored,
+                             [](const auto &Item) {
+                               StringRef Name = Item.first;
+                               auto Key = Item.second.getAsString();
+                               return (Name == "library" || Name == "trust") &&
+                                      Key && Key->size() == 64 &&
+                                      llvm::all_of(*Key, isHexDigit);
+                             }),
+            "invalid stored library check");
+    Report["libraryChecks"] = unsigned(!Stored.get("library"));
+    Report["storedChecks"] = O(Stored);
   }
   V SavedReport = nullptr;
   const O &savedEntry(const O &Binding, bool Reverse, bool Local) {
@@ -2711,16 +2783,15 @@ struct Session {
     auto Totals = Summary.summary();
     countReplays(Totals, object(Request, "functions"));
     Request["summary"] = Totals;
-    Request["libraryChecks"] = unsigned(audited);
+    recordChecks(Request, opt);
     artifact(opt, "report.json", bytes(O(Request)) + "\n");
     require(inventory(opt.out) == expected, "unexpected evidence entries");
     if (audited)
       require(identity == model(opt), "model changed during proof");
     if (opt.replay) {
-      outs() << V(O{{"status", "ACCEPTED"},
-                    {"summary", std::move(Totals)},
-                    {"libraryChecks", unsigned(audited)}})
-             << '\n';
+      O Answer{{"status", "ACCEPTED"}, {"summary", std::move(Totals)}};
+      addChecks(Answer);
+      outs() << V(std::move(Answer)) << '\n';
       return 0;
     }
     outs() << V(std::move(Request)) << '\n';
@@ -3021,8 +3092,8 @@ struct Session {
     auto Status = str(Counts, "verdict");
     O Report{{"status", Status},
              {"results", std::move(Rows)},
-             {"summary", std::move(Totals)},
-             {"libraryChecks", unsigned(audited)}};
+             {"summary", std::move(Totals)}};
+    recordChecks(Report, opt);
     auto Data = bytes(O(Report)) + "\n";
     O Index{{"format", "NativeRewriteRequest/v1"},
             {"files", std::move(Files)},
@@ -3070,8 +3141,6 @@ struct Session {
         Explain = true;
       } else if (Arg == "--strict-ci" && Proof) {
         opt.strict = true;
-      } else if (Arg == "--no-cache" && Verify) {
-        opt.NoCache = true;
       } else if (Arg == "--strict" && Replay) {
         StrictReplay = true;
       } else {
@@ -3165,6 +3234,8 @@ struct Session {
         opt, opt.strict || (!Replay && Unsupported) ? Summary.status() : 0,
         Totals);
     Row["summary"] = std::move(Totals);
+    if (!StoredChecks.empty())
+      Row["storedChecks"] = O(StoredChecks);
     outs() << V(std::move(Row)) << '\n';
     return Code;
   }
@@ -3971,8 +4042,8 @@ struct Session {
                  {"run", r.digest},
                  {"counts", std::move(counts)},
                  {"runs", A{std::move(run)}},
-                 {"libraryChecks", unsigned(audited)},
                  {"summary", summary}};
+    recordChecks(*result.getAsObject(), o);
     if (needsModel)
       (*result.getAsObject())["model"] = sha(bytes(identity));
     if (str(obj(req), "mode") == "offline")
@@ -4112,6 +4183,7 @@ struct Session {
     O Counts, Mode;
     A Reports;
     unsigned Checks = 0, ExpectationRefutations = 0;
+    O Stored;
     std::set<unsigned> Seen;
     for (unsigned Number : Numbers) {
       require(Number && Seen.insert(Number).second, "invalid PR list");
@@ -4155,8 +4227,14 @@ struct Session {
         else
           require(identity == Check.identity, "model changed between PRs");
         audited = true;
-        ++Checks;
       }
+      // The output of this command has its own checks, and the report has the
+      // checks of the reports that it contains.
+      LibraryRuns += Check.LibraryRuns;
+      addStored(StoredChecks, Check.StoredChecks);
+      Checks += num(obj(Report), "libraryChecks");
+      if (const auto *Recorded = obj(Report).getObject("storedChecks"))
+        addStored(Stored, *Recorded);
       addCounts(Counts, object(obj(Report), "counts"));
       ExpectationRefutations += object(obj(Report), "summary")
                                     .getInteger("expectationRefutations")
@@ -4177,8 +4255,17 @@ struct Session {
                  {"counts", std::move(Counts)},
                  {"summary", Summary.summary(ExpectationRefutations)},
                  {"libraryChecks", Checks}};
+    if (!Stored.empty())
+      (*Result.getAsObject())["storedChecks"] = std::move(Stored);
     artifact(Base, "report.json", bytes(Result) + "\n");
     return Result;
+  }
+
+  static void addStored(O &Checks, const O &More) {
+    for (const auto &Item : More)
+      require(Checks.try_emplace(Item.first, Item.second).first->second ==
+                  Item.second,
+              "library changed between PRs");
   }
 
   static void addCounts(O &Counts, const O &More) {
@@ -4278,11 +4365,10 @@ struct Session {
       for (const auto &Run : runs)
         if (const auto *Rows = obj(Run).getObject("validation"))
           countReplays(Totals, *Rows);
-      result = O{
-          {"format", "NativeBatch/v1"},        {"engine", "llvm-cpp"},
-          {"runs", std::move(runs)},           {"digests", std::move(digests)},
-          {"counts", std::move(counts)},       {"summary", std::move(Totals)},
-          {"libraryChecks", unsigned(audited)}};
+      result = O{{"format", "NativeBatch/v1"},  {"engine", "llvm-cpp"},
+                 {"runs", std::move(runs)},     {"digests", std::move(digests)},
+                 {"counts", std::move(counts)}, {"summary", std::move(Totals)}};
+      recordChecks(*result.getAsObject(), Base);
       if (PR) {
         auto &Report = *result.getAsObject();
         bool Review = !Base.BaseLLC.empty();
@@ -4306,10 +4392,10 @@ struct Session {
     if (audited)
       require(identity == model(Base), "model changed during proof");
     if (Base.replay) {
-      outs() << V(O{{"status", "ACCEPTED"},
-                    {"summary", field(obj(Result), "summary")},
-                    {"libraryChecks", field(obj(Result), "libraryChecks")}})
-             << "\n";
+      O Answer{{"status", "ACCEPTED"},
+               {"summary", field(obj(Result), "summary")}};
+      addChecks(Answer);
+      outs() << V(std::move(Answer)) << "\n";
       return 0;
     }
     outs() << Result << "\n";
@@ -4325,12 +4411,21 @@ struct Session {
   }
 };
 
-// Read the limits of a search. Each command that starts Lean accepts them.
+// Read the limits of a search and the use of the library store and of the
+// import header. Each command that starts Lean accepts them.
 static std::vector<char *> searchOptions(Options &Opt, ArrayRef<char *> Args) {
   std::vector<char *> Rest;
   bool Seen[2] = {};
   for (; !Args.empty(); Args = Args.drop_front()) {
     StringRef Name = Args.front();
+    if (Name == "--no-cache") {
+      Opt.NoCache = true;
+      continue;
+    }
+    if (Name == "--check-library") {
+      Opt.CheckLibrary = true;
+      continue;
+    }
     bool Time = Name == "--lean-seconds";
     if (!Time && Name != "--witness-queries") {
       Rest.push_back(Args.front());
@@ -4364,7 +4459,14 @@ int mainImpl(int argc, char **argv) {
               "Limits of a proof or a counterexample search:\n"
               "  --lean-seconds N     time for each Lean process (default 90)\n"
               "  --witness-queries N  queries that make a witness smaller "
-              "(default: at most 400, 0: keep the first one)\n";
+              "(default: at most 400, 0: keep the first one)\n"
+              "Check of the Lean library, one time for each content:\n"
+              "  --check-library      make the check also if it succeeded "
+              "before\n"
+              "  --no-cache           do not use or store a success, and do "
+              "not reuse Lean imports\n"
+              "                       (GMIR_LIBRARY_STORE=0: only the first "
+              "effect)\n";
     return 0;
   }
   require(argc >= 3, "expected a command and arguments (see gmir --help)");
@@ -4454,6 +4556,11 @@ int mainImpl(int argc, char **argv) {
     require(!StringRef(Limit).getAsInteger(10, Seconds) && Seconds > 0,
             "GMIR_LEAN_SECONDS must be a positive integer");
     o.LeanSeconds = std::min(Seconds, Options::DefaultLeanSeconds);
+  }
+  if (const char *Store = std::getenv("GMIR_LIBRARY_STORE")) {
+    StringRef Value = Store;
+    require(Value == "0" || Value == "1", "GMIR_LIBRARY_STORE must be 0 or 1");
+    o.Store = Value == "1";
   }
   auto Rest = searchOptions(o, ArrayRef(argv, argc));
   argv = Rest.data();
@@ -4551,9 +4658,7 @@ int mainImpl(int argc, char **argv) {
                   (o.Profile == "auto" || o.Profile == "gmir-v1" ||
                    o.Profile == "gmir-to-machine" || o.Profile == "machine"),
               "unsupported semantic profile");
-    } else if (arg == "--no-cache")
-      o.NoCache = true;
-    else if (arg == "--kernel-only")
+    } else if (arg == "--kernel-only")
       continue;
     else if (arg.starts_with("-"))
       require(false, "unsupported argument " + arg);

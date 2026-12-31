@@ -279,7 +279,11 @@ A `PROVED` result is correct only if these parts are correct.
    new process. Each claim must depend only on the three standard axioms
    `propext`, `Classical.choice` and `Quot.sound`. Thus a claim cannot use
    `sorry` or `native_decide`. Before the tool reports a result, `leanchecker`
-   checks the compiled lean-gmir libraries again. The meaning of each opcode in
+   checks the compiled lean-gmir libraries again, or the tool uses a stored
+   success of this check for the same content. The field `storedChecks` of the
+   output names each stored success. See
+   [the check of the Lean library](reference.md#the-check-of-the-lean-library).
+   The meaning of each opcode in
    the model is written by hand from the LLVM documents and sources. A mistake
    in that meaning is a mistake in the verdict.
 2. **The translation from MIR to the Lean statement.** This is C++ code in
@@ -293,7 +297,9 @@ A `PROVED` result is correct only if these parts are correct.
    functions to that LLVM. `gmir pass` also trusts this LLVM to run the pass
    and to report the MIR before and after it.
 4. **The installation.** The compiler that built the C++ code, `lake`, `python3`
-   and your copy of the compiled Lean library.
+   and your copy of the compiled Lean library. If the tool uses a stored
+   success, also your cache directory: a program that can write there as your
+   user can make a false success. `--check-library` makes the real check.
 
 The kernel of Lean protects you from a mistake in the proof search. It does not
 protect you from a mistake in parts 2 and 3.
@@ -312,6 +318,9 @@ Replay does these checks:
   in the evidence.
 - It gives the Lean text to Lean again. For a counterexample, Lean checks the
   recorded inputs.
+- It makes the check of the Lean library, or it uses a success that is stored on
+  this machine for the same content. The output shows this in `libraryChecks` and
+  `storedChecks`. With `--check-library`, it always makes the check.
 - For a directory, it requires that each report is the same and that there are
   no additional files.
 - For evidence that contains capture files (`input.run`, `right.run`), it runs

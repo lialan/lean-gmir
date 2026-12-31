@@ -21,6 +21,7 @@ std::vector<OfflineInput> offlineInputs(StringRef Manifest,
 struct Options {
   fs::path bin, root, out, tmp, source, other;
   fs::path Interface, Delta, BaseLLC, HeadLLC, TranslationSource, PRTools;
+  // Turns off the library store and the reuse of the Lean imports.
   bool NoCache = false;
   unsigned PR = 0;
   std::string Comparison, SourceStop, Stop;
@@ -36,6 +37,9 @@ struct Options {
   // The limit of the queries that make a witness smaller. The default depends
   // on the size of the query, see leastModel in GMIR/Separate/Circuit.lean.
   std::optional<unsigned> WitnessQueries;
+  // Use and remember successes of the library check, and make the real check
+  // also if there is one. See LibraryStore.h.
+  bool Store = true, CheckLibrary = false;
   bool Total = false;
   bool forward = false, replay = false, diffOnly = false, strict = false;
 };
@@ -108,8 +112,10 @@ StringRef selectCombinerRules(StringRef Pipeline, StringRef Target,
                               StringRef Selector, std::string &Translated);
 std::string parseCompilerArguments(StringRef Run, StringRef Pass, bool File,
                                    Strings &Args);
+/// The process gets \p Environment, or the environment of this process.
 int runCommand(const Strings &Args, fs::path Output, fs::path Input,
-               unsigned Timeout, fs::path Log, std::string &Error);
+               unsigned Timeout, fs::path Log, std::string &Error,
+               const Strings *Environment = nullptr);
 StringRef parseFileCheck(ArrayRef<StringRef> Tokens, Strings &Prefixes,
                          O *Discovery = nullptr);
 StringRef parseExpectation(StringRef Run, Strings &Args, Strings &Prefixes,

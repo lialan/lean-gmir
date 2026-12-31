@@ -170,7 +170,7 @@ The check uses only inputs with defined values, because a poison input satisfies
 query gives the input or the facts, and Lean then checks a proof without a query. Each of the two steps has
 one sixth of the time of `--lean-seconds`, but at least 10 seconds. The field `premises` of the summary
 counts the results for each status. If no result of a command has a proof or a counterexample, the command
-does not check the Lean library (`libraryChecks` is 0), so the field depends on the library as it was built.
+does not check the Lean library (`libraryChecks` is 0 and there is no `storedChecks`), so the field depends on the library as it was built.
 
 ### The two paths of a rewrite
 
@@ -1034,17 +1034,20 @@ command.
 
 ### Checking several functions and rewrites
 
-The driver can import two independent MIR files in parallel. It can also run the library and
-model trust checks in parallel. Both checks must pass before the driver distributes independent
-functions or rewrites among workers. Each distinct rewrite in a batch is checked once. Results
-follow input order, including repeated files. Set `GMIR_JOBS` to a number from 1 to 4 to choose
-the worker limit. The default is up to four workers.
+The driver can import two independent MIR files in parallel. If it must make both parts of
+[the library check](#the-check-of-the-lean-library), the check of the library and the model trust
+check, it can also run them in parallel. Both must have a success, from a real check or from the
+store, before the driver distributes independent functions or rewrites among workers. These workers
+do not make the two checks and do not use the store. Each distinct rewrite in a batch is checked
+once. Results follow input order, including repeated files. Set `GMIR_JOBS` to a number from 1 to 4
+to choose the worker limit. The default is up to four workers.
 Use `GMIR_JOBS=1` for serial imports and checks, for example when running many commands at once.
 Comparisons with an explicit interface stay serial.
 
 Each claim still runs in a fresh Lean process. For matching imports the driver can reuse a Lean
 header snapshot in the command's temporary directory. If the snapshot is unavailable or its
-dependencies change, Lean loads the imports normally. Use `--no-cache` to disable this reuse.
+dependencies change, Lean loads the imports normally. `--no-cache` has two effects: it turns off this reuse,
+and it turns off the store of [the library check](#the-check-of-the-lean-library).
 Both settings also apply to strict replay of these comparisons.
 
 ### Limits of a search
@@ -1085,6 +1088,67 @@ changes. If the solver is also not installed, the reason has this cause after a 
 evidence records the row without a claim. Replay does not search again. It checks that the status
 agrees with the reason, it accepts the evidence, and the status stays `TIMEOUT`. This shows nothing about
 the change. Replay rejects the evidence if the status or the reason of the row is different.
+
+### The check of the Lean library
+
+A result depends on the compiled Lean library. Before a command accepts a claim, it makes two checks:
+
+| Check | Program | What it reads |
+| --- | --- | --- |
+| `library` | `leanchecker GMIR RegionCore AMDGCN` | Each proof of the compiled library, again with the Lean kernel |
+| `trust` | `lean tests/Trust.lean` | The axioms of the theorems that the claims use |
+
+`gmir` makes each check one time for the same content and remembers a success. A later command with the
+same content uses the stored success and does not start the program. Lean still checks each claim in each command, also in a
+replay. `gmir` never stores a failure.
+
+| Command | Library check |
+| --- | --- |
+| `prove`, `verify`, `diff`, `pass`, `offline`, `review`, `validate`, `export-lean` | A stored success or a real check, if the command has a proof or a counterexample |
+| `replay`, with a certificate or with `--evidence` | The same. Replay looks for a stored success itself, and it does not use the entry in the evidence. |
+| `check`, `eval`, `analyze`, `extract-combine`, and each command with `--diff-only` | None |
+
+The JSON of a command shows which of the two occurred:
+
+| Field | Meaning |
+| --- | --- |
+| `libraryChecks` | The number of real library checks in this command |
+| `storedChecks` | The keys of the stored successes that this command used, with the names `library` and `trust`. The field is absent if the command used none. |
+
+If `libraryChecks` is 0 and `storedChecks` is absent, the command had no claim to accept. The output of `gmir prove` and
+`gmir replay CERTIFICATE` has only `storedChecks`. The output of `gmir export-lean` is a Lean file and has no field.
+The file `report.json` of the evidence has the two fields of the run that made it. Replay checks only the form of
+`storedChecks` in this file and shows its own fields in its output.
+
+The key of a success is a BLAKE3 digest of these contents:
+
+- each file of a compiled module (`.olean`, `.olean.server`, `.olean.private`, `.ir`, `.ir.sig`) in each directory
+  where Lean looks for modules, and the order of these directories. This includes the modules of the toolchain and
+  modules that the library does not import.
+- the programs `leanchecker` and `lean`, and the shared libraries of the toolchain.
+- the arguments of the check, and the version of the key format.
+- for `trust`, the key of the library and the file `tests/Trust.lean`.
+
+`gmir` reads all these files for each key. It does not use the time, the size or a recorded digest of a file. It then
+starts the same programs whose content is in the key. After the check, it makes the key again, and it stores the success only if
+the key is the same. It stores a success of the trust check only after a success of the library check for the same
+library. The key does not include the C library and the kernel of the operating system.
+
+A success is a file in `lean-gmir/library-checks` below `XDG_CACHE_HOME`, or below `~/.cache` without this variable. The
+directory has the mode 0700. `gmir` makes a real check, without an error, in each of these cases:
+
+- It cannot read the store, or the store has a different owner or mode, or the file has unexpected content.
+- The directory of a module contains a symbolic link.
+- The first `leanchecker` or `lean` that `lake env` finds is not the program of the toolchain. In this case `gmir` also
+  stores nothing.
+
+If two commands need the same check at the same time, the second one waits for the first one for up to 240 seconds.
+
+| Setting | Effect |
+| --- | --- |
+| `--check-library` | Make the real checks, also if there is a stored success. A new success is stored. |
+| `--no-cache` | Make the real checks. Do not read or write the store. Also do not [reuse the Lean imports](#checking-several-functions-and-rewrites). |
+| `GMIR_LIBRARY_STORE=0` in the environment | Make the real checks. Do not read or write the store. |
 
 ### Certificates of rewrite files
 
@@ -1268,7 +1332,7 @@ specific proved statements.
 
 [Decode.lean](../GMIR/Decode.lean) validates the DAG. [Main.lean](../Main.lean)
 handles length-prefixed JSON. [test_worker.py](../tests/test_worker.py) has
-examples of the requests, including malformed ones. The library check of `gmir`
+examples of the requests, including malformed ones. [The library check](#the-check-of-the-lean-library) of `gmir`
 runs `leanchecker GMIR RegionCore AMDGCN`. The axiom allowlist contains
 `propext`, `Classical.choice` and `Quot.sound`. The Lean kernel, toolchain,
 decoder, translation from the consumer and the correspondence with LLVM
