@@ -12,6 +12,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "IRFacts.h"
+#include "FloatFlow.h"
 #include "llvm/ADT/APInt.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/StringExtras.h"
@@ -892,7 +893,8 @@ void IRFacts::hidePrivateMemory(O &Binding) {
   if (!PrivateEnds)
     return;
   auto *Memory = Binding.getObject("memory");
-  if (Memory && Memory->getString("model") == "sequential") {
+  if (Memory && (Memory->getString("model") == "sequential" ||
+                 Memory->getString("model") == FloatFlowModel)) {
     (*Memory)["hidden"] = A{unsigned(AMDGPUAS::PRIVATE_ADDRESS)};
     return;
   }

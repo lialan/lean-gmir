@@ -1,3 +1,4 @@
+#include "FloatFlow.h"
 #include "Licence.h"
 #include "Preserved.h"
 #include "Projection.h"
@@ -803,18 +804,17 @@ struct Scalar {
           // Register-only packing preserves the representation of integral
           // pointers. Lane operations check the address spaces below.
           bool RawPointer =
-              PointerBits &&
-              (Nop || end || Results || (TP && !j) ||
-               (n.op == "G_SELECT" && j != 1) || (PointerEquality && j >= 2) ||
-               (merge && !j) ||
-               (split && obj(a.back()).get("vreg") &&
-                (j == DefCount || FixedVector(obj(a.back())))) ||
-               n.op == "G_PTR_ADD" || n.op == "G_BUILD_VECTOR" ||
-               n.op == "G_CONCAT_VECTORS" || n.op == "G_PTRTOINT" ||
-               n.op == "G_INTTOPTR" || n.op == "G_CONSTANT" ||
-               n.op == "G_PTRMASK" ||
-               (n.op == "G_EXTRACT_VECTOR_ELT" && j < 2) ||
-               (Pick && FixedVector(o)));
+              PointerBits && (Nop || end || Results || (TP && !j) ||
+                              (n.op == "G_SELECT" && j != 1) ||
+                              (PointerEquality && j >= 2) || (merge && !j) ||
+                              (split && obj(a.back()).get("vreg") &&
+                               (j == DefCount || FixedVector(obj(a.back())))) ||
+                              n.op == "G_PTR_ADD" || n.op == "G_BUILD_VECTOR" ||
+                              n.op == "G_CONCAT_VECTORS" ||
+                              n.op == "G_PTRTOINT" || n.op == "G_INTTOPTR" ||
+                              n.op == "G_CONSTANT" || n.op == "G_PTRMASK" ||
+                              (n.op == "G_EXTRACT_VECTOR_ELT" && j < 2) ||
+                              (Pick && FixedVector(o)));
           if (!memory && !RawPointer && o.get("vreg") &&
               pointers.count(num(o, "vreg"))) {
             if (a.size() != 2 || (op != "COPY" && n.op != "G_BITCAST"))
@@ -2727,8 +2727,86 @@ static std::optional<O> bindFrozenValue(const Pair &P, const O &Analysis) {
   return {};
 }
 
+// The operations that a program with floating-point choices can have.
+static bool isFloatOperation(const O &Facts, const Node &N, bool ReadFP,
+                             bool Selection, bool AArch64) {
+  if (AArch64 && (N.op == "RET_ReallyLR" || N.op == InterfaceExit))
+    return true;
+  if (AArch64 && !fpExtreme(N.op).empty())
+    return !StringRef(N.op).ends_with("_IEEE");
+  if (Selection && (isFPSelection(N.op) || N.op == "G_AMDGPU_SMED3" ||
+                    N.op == "G_AMDGPU_UMED3"))
+    return true;
+  if (!fpExtreme(N.op).empty())
+    return Facts.getObject("amdgpu") && flag(object(Facts, "amdgpu"), "ieee");
+  if (ReadFP && N.op == "G_LOAD")
+    return true;
+  return isDivision(N.op) || N.op == "COPY" || N.op == "G_FCONSTANT" ||
+         N.op == "G_CONSTANT" || N.op == "G_BITCAST" || N.op == "G_TRUNC" ||
+         N.op == "G_ZEXT" || N.op == "G_ANYEXT" || N.op == "G_XOR" ||
+         N.op == "G_AND" || N.op == "G_FMA" || N.op == "G_FMAD" ||
+         N.op == "G_FNEG" || N.op == "G_FABS" || N.op == "G_FPEXT" ||
+         N.op == "G_FPTRUNC" || N.op == "G_FCANONICALIZE" ||
+         N.op == "G_FSQRT" || !fpRounding(N.op).empty() || isIntToFP(N.op) ||
+         !fpArithmetic(N.op).empty() || isFPToInt(N.op) || N.op == "G_SELECT" ||
+         N.op == "G_SEXT" || N.op == "G_SEXT_INREG" || N.op == "G_LSHR" ||
+         N.op == "G_SHL" || N.op == "G_OR" || N.op == "G_ADD" ||
+         N.op == "G_SUB" || N.op == "G_SMIN" || N.op == "G_SMAX" ||
+         N.op == "G_MERGE_VALUES" || N.op == "G_UNMERGE_VALUES" ||
+         N.op == "G_BUILD_VECTOR" || N.op == "G_CONCAT_VECTORS" ||
+         N.op == "S_ENDPGM" || N.op == "SI_RETURN" ||
+         N.op == "G_EXTRACT_VECTOR_ELT" || N.op == "G_IS_FPCLASS" ||
+         N.op == "G_FCMP" || N.op == "G_ICMP" || N.op == "S_NOP" ||
+         N.op == "G_IMPLICIT_DEF" || N.op == "IMPLICIT_DEF" ||
+         N.op == "G_FREEZE" || isOpaqueFunction(N.op) || isOpaqueEvent(N.op);
+}
+
+std::set<std::string> registerUnits(StringRef Name) {
+  return Scalar::units(Name);
+}
+
+// The part has the form of a function with a virtual interface, so it gets the
+// checks and the lowering of such a function.
+std::string lowerFloatPart(const V &Side, O &Program,
+                           std::map<std::string, unsigned> &Ports,
+                           std::optional<unsigned> &At) {
+  Graph G(Side);
+  for (auto [I, N] : llvm::enumerate(G.nodes)) {
+    // A division can trap, and Lean does not move a trap (singleDefs).
+    if (N.op == "G_PTR_ADD" || N.op == "G_MUL" || N.op == "G_ASHR" ||
+        N.op == "G_INTTOPTR" || N.op == "G_PTRTOINT")
+      continue;
+    if (isDivision(N.op) || !isFloatOperation(G.facts, N, /*ReadFP=*/false,
+                                              /*Selection=*/false,
+                                              /*AArch64=*/true)) {
+      At = I;
+      return "unsupported " + N.op;
+    }
+  }
+  Scalar S;
+  S.FPProgram = true;
+  S.ReturnOp = InterfaceExit;
+  S.choice = S.FixChoices = llvm::any_of(G.nodes, [](const Node &N) {
+    return N.op == "G_IMPLICIT_DEF" || N.op == "G_FREEZE" || N.op == "G_ANYEXT";
+  });
+  A Results;
+  std::string Names;
+  if (!S.project(G, /*old=*/true, Results, Names)) {
+    At = S.CurrentMI;
+    return S.error;
+  }
+  Program = O(obj(program(G, S.ports, Names, false, false, /*FP=*/true)));
+  Ports = std::move(S.ports);
+  return {};
+}
+
 static V bindPrograms(const Pair &P, const O &Analysis, O &Location,
-                      StringRef Profile, bool ComposeRegions, bool SharePicks) {
+                      StringRef Profile, bool ComposeRegions, bool SharePicks);
+
+// \p Flow is true if the function has a form that bindFloatFlow can have.
+static V bindModel(const Pair &P, const O &Analysis, O &Location,
+                   StringRef Profile, bool ComposeRegions, bool SharePicks,
+                   bool &Flow) {
   auto &a = obj(P.old), &b = obj(P.now);
   auto &f = object(a, "facts"), &h = object(b, "facts");
   const auto *Interface = f.getObject("interface");
@@ -2842,6 +2920,10 @@ static V bindPrograms(const Pair &P, const O &Analysis, O &Location,
         if (fpEnvironment(*Side, str(P.identity, "fn")) != V("ieee-preserve"))
           return gap("unsupported floating-point environment");
   }
+  if (gpu && !Interface && (needsFloatFlow(old) || needsFloatFlow(now)))
+    Flow = llvm::all_of(ArrayRef<const O *>{&a, &b}, [&](const O *Side) {
+      return fpEnvironment(*Side, str(P.identity, "fn")) == V("ieee-preserve");
+    });
   if (wave32 && array(f, "blocks").size() > 1) {
     bool FP = false;
     for (const auto *G : {&old, &now})
@@ -2964,9 +3046,9 @@ static V bindPrograms(const Pair &P, const O &Analysis, O &Location,
           Spaces.insert(num(obj(Mem), "addressSpace"));
     for (unsigned AS : {3u, 5u})
       if (Spaces.count(0) && Spaces.count(AS))
-        return gap(("address spaces 0 and " + Twine(AS) +
-                    " can name the same memory")
-                       .str());
+        return gap(
+            ("address spaces 0 and " + Twine(AS) + " can name the same memory")
+                .str());
   }
   if (s.Straight && (AnyExt || s.choice || s.Wave || s.Workitem || s.Group ||
                      Frexp || (!gpu && !AArch64)))
@@ -3238,38 +3320,7 @@ static V bindPrograms(const Pair &P, const O &Analysis, O &Location,
                    (HasSelection(old) || HasSelection(now));
   auto FPCode = [ReadFP, Selection, AArch64](const Graph &G) {
     return llvm::all_of(G.nodes, [&](const Node &N) {
-      if (AArch64 && (N.op == "RET_ReallyLR" || N.op == InterfaceExit))
-        return true;
-      if (AArch64 && !fpExtreme(N.op).empty())
-        return !StringRef(N.op).ends_with("_IEEE");
-      if (Selection && (isFPSelection(N.op) || N.op == "G_AMDGPU_SMED3" ||
-                        N.op == "G_AMDGPU_UMED3"))
-        return true;
-      if (!fpExtreme(N.op).empty())
-        return G.facts.getObject("amdgpu") &&
-               flag(object(G.facts, "amdgpu"), "ieee");
-      if (ReadFP && N.op == "G_LOAD")
-        return true;
-      return isDivision(N.op) || N.op == "COPY" || N.op == "G_FCONSTANT" ||
-             N.op == "G_CONSTANT" || N.op == "G_BITCAST" || N.op == "G_TRUNC" ||
-             N.op == "G_ZEXT" || N.op == "G_ANYEXT" || N.op == "G_XOR" ||
-             N.op == "G_AND" || N.op == "G_FMA" || N.op == "G_FMAD" ||
-             N.op == "G_FNEG" || N.op == "G_FABS" || N.op == "G_FPEXT" ||
-             N.op == "G_FPTRUNC" || N.op == "G_FCANONICALIZE" ||
-             N.op == "G_FSQRT" || !fpRounding(N.op).empty() ||
-             isIntToFP(N.op) || !fpArithmetic(N.op).empty() ||
-             isFPToInt(N.op) || N.op == "G_SELECT" || N.op == "G_SEXT" ||
-             N.op == "G_SEXT_INREG" || N.op == "G_LSHR" || N.op == "G_SHL" ||
-             N.op == "G_OR" || N.op == "G_ADD" || N.op == "G_SUB" ||
-             N.op == "G_SMIN" || N.op == "G_SMAX" ||
-             N.op == "G_MERGE_VALUES" || N.op == "G_UNMERGE_VALUES" ||
-             N.op == "G_BUILD_VECTOR" || N.op == "G_CONCAT_VECTORS" ||
-             N.op == "S_ENDPGM" || N.op == "SI_RETURN" ||
-             N.op == "G_EXTRACT_VECTOR_ELT" ||
-             N.op == "G_IS_FPCLASS" || N.op == "G_FCMP" || N.op == "G_ICMP" ||
-             N.op == "S_NOP" || N.op == "G_IMPLICIT_DEF" ||
-             N.op == "IMPLICIT_DEF" || N.op == "G_FREEZE" ||
-             isOpaqueFunction(N.op) || isOpaqueEvent(N.op);
+      return isFloatOperation(G.facts, N, ReadFP, Selection, AArch64);
     });
   };
   auto HasCanon = [](const Graph &G) {
@@ -3565,7 +3616,7 @@ static V bindPrograms(const Pair &P, const O &Analysis, O &Location,
       (*Binding.getAsObject())["entryPolicy"] = EntryPolicy;
     if (s.OrderedStores) {
       auto &B = *Binding.getAsObject();
-      B["storeFormat"] = s.Straight          ? "StraightMemory/v1"
+      B["storeFormat"] = s.Straight         ? "StraightMemory/v1"
                          : left == "memory" ? "OrderedStores/v1"
                                             : "OrderedStores/v2";
       if (s.VolatilePrefix) {
@@ -3759,10 +3810,9 @@ static V bindPrograms(const Pair &P, const O &Analysis, O &Location,
     Lanes = laneRule(obj(dag));
   const O &Local = Lanes ? object(*Lanes, "dag") : obj(dag);
   bool VectorProgram =
-      s.Vector && !s.Division &&
-      array(Local, "nodes").size() <= RuleNodeLimit;
+      s.Vector && !s.Division && array(Local, "nodes").size() <= RuleNodeLimit;
   bool Packed = VectorProgram && (Lanes || hasPackedOutputs(obj(dag)));
-  if (inputs.size() > (Lanes                         ? LaneInputLimit
+  if (inputs.size() > (Lanes                          ? LaneInputLimit
                        : Sum || Same || VectorProgram ? 32
                                                       : 16) ||
       roots.size() > (Lanes ? 128 : RuleOutputLimit))
@@ -3912,6 +3962,31 @@ static StringRef jumpTableUse(const Pair &P) {
         return Name;
     }
   return {};
+}
+
+// The model of functions with floating-point operations and with blocks or
+// memory is the last one. So it changes no answer of another model.
+static V bindPrograms(const Pair &P, const O &Analysis, O &Location,
+                      StringRef Profile, bool ComposeRegions, bool SharePicks) {
+  bool Flow = false;
+  auto Binding = bindModel(P, Analysis, Location, Profile, ComposeRegions,
+                           SharePicks, Flow);
+  if (!Flow || str(obj(Binding), "kind") != "UNSUPPORTED")
+    return Binding;
+  Graph Old(P.old), Now(P.now);
+  bool New = false;
+  std::optional<unsigned> At;
+  auto Result = bindFloatFlow(Old, Now, New, At);
+  Location = {};
+  if (At) {
+    const auto &G = New ? Now : Old;
+    Location["side"] = New ? "new" : "old";
+    Location["mi"] = *At;
+    Location["block"] = "bb." + std::to_string(G.nodes[*At].bb);
+    Location["opcode"] = G.nodes[*At].op;
+    Location["instruction"] = O(G.mi(*At));
+  }
+  return Result;
 }
 
 static V bindExpanded(const Pair &P, const O &Analysis, O &Location,

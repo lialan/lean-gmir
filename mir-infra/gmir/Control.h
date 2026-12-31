@@ -26,6 +26,9 @@ void emitCanonicalization(raw_ostream &S, const O &Binding, bool Negative,
                           const A *WitnessInputs, const A *WitnessChoices);
 // The address spaces whose final bytes are no observation of a counterexample.
 A hiddenSpaces(const O &Binding);
+// The final bytes of a hidden space are no observation. A proof keeps them,
+// because a flat pointer can name the same bytes (GMIR/FlatMemory.lean).
+void emitContract(raw_ostream &S, const A &Hidden);
 std::string effectSource(const O &, bool, const A *Inputs = nullptr,
                          const A *Choices = nullptr);
 V controlBinding(const Graph &, const Graph &, const O &, bool FP);

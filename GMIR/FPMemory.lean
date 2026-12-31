@@ -18,7 +18,7 @@ a conversion and a store of the bits. `fpextLoad_run` and `fptruncStore_run` sta
 **Scope.** One execution context. No other agent changes the memory between two steps, and none sees an intermediate
 state. It is no claim about concurrent execution.
 
-The production path has no rule for a function with a site and a memory effect, so such a function gets no verdict.
+`GMIR/MatchFlow.lean` has the proof of the production path for such a function, and `GMIR/PermitFlow.lean` its rewrites.
 -/
 
 namespace GMIR

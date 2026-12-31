@@ -234,16 +234,4 @@ theorem FPMemoryProgram.refines_of_flow {C : MemoryContract} (Γ : List Rel) (bs
     rw [before, after, List.map_map, List.map_map]
     exact flowBlocksOK_sound ok.2 same
 
-/-- The first certificate of a step is the one for the ordinary form of the new instructions. -/
-def flowUsesLicence (bs : List FlowBlock) : Bool :=
-  bs.any fun b => b.steps.any fun x => match x.1 with
-    | .sites _ _ _ C => match C with
-      | c :: _ => c.fix.any fun | .pick k => k % 2 == 1 | _ => false
-      | [] => false
-    | .access _ _ => false
-
-/-- The instructions of one function without the accesses. `GMIR/Reassoc.lean` reads the groupings from them. -/
-def FPMemoryProgram.sites (p : FPMemoryProgram) : List FPInst :=
-  p.blocks.flatMap fun b => b.insts.filterMap fun | .fp i => some i | .access _ => none
-
 end GMIR

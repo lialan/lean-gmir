@@ -534,9 +534,8 @@ static std::string wideOperation(StringRef Op, StringRef Modes) {
 // Track the last choice reaching each output through unary operations.
 // This map only proposes witnesses. Lean executes the full instructions,
 // including earlier choices and all intermediate register writes.
-std::map<unsigned, unsigned> emitBlock(raw_ostream &OS, StringRef Name,
-                                       const O &P, const A &Code,
-                                       const O *Env) {
+std::map<unsigned, unsigned> emitSites(raw_ostream &OS, StringRef Name,
+                                       const A &Code, const O *Env) {
   std::map<unsigned, unsigned> Sites;
   OS << "def " << Name << "A : List FPInst := [";
   for (auto [I, Value] : llvm::enumerate(Code)) {
@@ -619,7 +618,15 @@ std::map<unsigned, unsigned> emitBlock(raw_ostream &OS, StringRef Name,
         Sites.erase(Dst);
     }
   }
-  OS << "]\ndef " << Name << "P := oneBlock \"" << str(P, "terminal") << "\" [";
+  OS << "]\n";
+  return Sites;
+}
+
+std::map<unsigned, unsigned> emitBlock(raw_ostream &OS, StringRef Name,
+                                       const O &P, const A &Code,
+                                       const O *Env) {
+  auto Sites = emitSites(OS, Name, Code, Env);
+  OS << "def " << Name << "P := oneBlock \"" << str(P, "terminal") << "\" [";
   std::map<unsigned, unsigned> Outputs;
   auto Observe = [&](unsigned Width, unsigned Loc) {
     OS << "(" << Width << "," << Loc << ")";

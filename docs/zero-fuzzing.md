@@ -87,6 +87,8 @@ names this section.
 | `leanSource`, `emitCanonicalization`, `emitAssignment`, `emitConditions`, `totalClaim` | f | These definitions put the answer of a query or the recorded certificate into the claim. The kernel checks them. |
 | `emitFixedProof`, `emitReadProof` | f | `input` converts the answer of the query to registers. The address of a volatile request is the declared alignment, which is legal for the request, and the reply comes from the query. |
 | `makePlan` in `Licence.cpp` | f | A fast-math flag permits a finite number of other forms of the new function. The loop compares the instructions of each form with the old function. It has no operand value. |
+| `FlowProof::provePart` in `Licence.cpp` | f | The same for each part of a function with blocks, loads and stores. |
+| `emitFloatFlow` in `Licence.cpp` | b, c | `solveFloatingMemory` gives the entry values, the choices of the new side and the addresses of the bytes to compare. `FPMemoryProgram.refutedOn_of_refutes` checks the witness for all choices of the old side. The report prints the bytes at these addresses. |
 | `emitFinalBytes` in `Effects.cpp` | b | Print the bytes at the addresses that the programs of the checked witness write. |
 
 ### Audit scope

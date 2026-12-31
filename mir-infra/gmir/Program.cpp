@@ -3,14 +3,12 @@
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/CodeGen/MachineMemOperand.h"
 namespace mir {
-// The instructions with a result that has two or more uses, directly or through
-// the instructions that read it. Each result of an instruction counts alone.
-static std::vector<bool> usedTwice(const Graph &G) {
+std::vector<bool> usedTwice(const Graph &G, std::vector<bool> Result) {
   std::map<std::pair<unsigned, unsigned>, unsigned> Uses;
   for (const auto &N : G.nodes)
     for (const auto &R : N.inputs)
       ++Uses[{R.def, R.slot}];
-  std::vector<bool> Result(G.nodes.size());
+  Result.resize(G.nodes.size());
   for (const auto &[Def, Count] : Uses)
     if (Count > 1)
       Result[Def.first] = true;

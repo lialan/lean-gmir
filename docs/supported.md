@@ -879,7 +879,8 @@ This change is `LICENSED` with `"licence": {"flags": ["reassoc"]}`:
 
   LLVM does not say if two uses of one value can have different rewrites. A pass can copy the instruction and then rewrite one
   copy. So the set is not complete if a value with a rewrite has two or more uses, or if this is true for a later value
-  that depends on it. The words of one value that the function returns in two registers are one use.
+  that depends on it. The words of one value that the function returns in two registers are one use. A use in a loop
+  counts as two uses if the instruction is outside of the loop. A stored value that a later load can read also has two uses.
 
   The denormal mode is also important. LLVM permits `x / (y / 1)` and `1 * (1 / y)`. If the function flushes operands and
   results in the same way, or does not flush, these forms add no result. In each other mode the set is not complete
@@ -895,9 +896,20 @@ This change is `LICENSED` with `"licence": {"flags": ["reassoc"]}`:
   that the flag permits.
 - **The other flags must agree.** A new `G_FMA` or `G_FDIV` in place of two instructions needs `nnan` and `nsz`
   exactly if both old instructions have them. For other combinations the result is usually `UNKNOWN`.
-- **Limits.** These flags need a function with one block and without a load or a store.
-  There is a limit of 4 rewrites on the new side and 24 on the old side. For a counterexample the limit
-  on the old side is 6. The flags also have no support on `G_FCOPYSIGN`, and on `G_FCMP` only `reassoc` has
+- **Functions with more than one block, a load or a store.** Each block is a list of parts. A load or a store ends a part.
+  A rewrite must be in one part: all instructions of its two expressions are in one block, and no access is between them. An
+  operand can come from another block or from a load, and the result can go to another block, to a loop or to a store. A
+  flag in one part permits nothing in another part. LLVM also permits a rewrite of instructions in different parts. For
+  these the verdict is `UNKNOWN`, and the reason names the instructions. The definition is `FlowLicensed` in
+  `GMIR/PermitFlow.lean`. These functions have more limits:
+  - The two sides have the same blocks with the same branches, and the same number of loads and stores in each block.
+    A pass that inverts a branch gets no verdict.
+  - The accesses are scalar loads and stores. A volatile or atomic access, a call, and an operation in the
+    [preservation tier](#operations-without-a-bit-exact-meaning) give `UNSUPPORTED`.
+  - `G_FDIV`, `G_FREM` and `G_FSQRT` with `afn` give `UNSUPPORTED`.
+  - A register with a class or a bank gives `UNSUPPORTED`.
+- **Limits.** There is a limit of 4 rewrites on the new side and 24 on the old side of a function or part. For a
+  counterexample the limit on the old side is 6 for the function. The flags also have no support on `G_FCOPYSIGN`, and on `G_FCMP` only `reassoc` has
   an effect and is `UNSUPPORTED`.
 
 ### Floating-point reductions and `G_FMODF`

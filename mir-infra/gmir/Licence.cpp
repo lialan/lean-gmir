@@ -5,6 +5,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "Licence.h"
+#include "FloatFlow.h"
 #include "llvm/ADT/APFloat.h"
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/CodeGen/MachineInstr.h"
@@ -637,6 +638,7 @@ struct Match {
   // Only the flags of the new side prevent a proof. The values are equal, so
   // there is no counterexample.
   bool SameValues = false;
+  bool PreferRewrite = false;
   std::string Fixes, Links;
   unsigned Used = 0;
   std::set<unsigned> Marks;
@@ -646,9 +648,15 @@ struct Match {
   std::map<unsigned, unsigned> Value;
 };
 
+// Without `Start` the two sides have the same registers before the first
+// instruction. `Start` gives the new register for each old one.
 Match match(const Side &Old, const Target &New, const A &Outputs,
-            bool PreferRewrite, const std::set<unsigned> &Ordinary = {}) {
+            bool PreferRewrite, const std::set<unsigned> &Ordinary = {},
+            const std::map<unsigned, unsigned> *Start = nullptr) {
   Match Result;
+  Result.PreferRewrite = PreferRewrite;
+  if (Start)
+    Result.Value = *Start;
   raw_string_ostream Fixes(Result.Fixes), Links(Result.Links);
   ListSeparator FixComma(","), LinkComma(",");
   auto &Value = Result.Value;
@@ -667,7 +675,7 @@ Match match(const Side &Old, const Target &New, const A &Outputs,
   auto Find = [&](unsigned Reg) -> std::optional<unsigned> {
     if (auto It = Value.find(Reg); It != Value.end())
       return It->second;
-    if (!OldDefs.count(Reg) && !New.Def.count(Reg))
+    if (!Start && !OldDefs.count(Reg) && !New.Def.count(Reg))
       return Reg;
     return std::nullopt;
   };
@@ -865,6 +873,20 @@ static A fixChoices(const Side &S, unsigned Selection) {
     Selection >>= 1;
   }
   return Code;
+}
+
+// Name a new instruction with a flag that no old instruction is known to have.
+static std::string uncoveredFlag(const A &Code, const Target &New,
+                                 const Match &M) {
+  for (const auto &Step : Code) {
+    const auto &MI = arr(Step);
+    if (MI[3] == "mark" && New.Live.count(integer(MI[2])) &&
+        !M.Marks.count(integer(MI[2])))
+      return "no equal instruction of the old side is known to have each "
+             "rewrite flag of the new " +
+             MI[6].getAsString()->str() + ": " + flagNames(integer(MI[7]));
+  }
+  return {};
 }
 
 // The choices of which no result of the function depends.
@@ -1249,18 +1271,7 @@ static LicencePlan makePlan(const O &Binding) {
     P.Equal &= M.Complete;
     if (!M.SameValues || !P.Uncovered.empty())
       continue;
-    Target New(Code, Outputs);
-    for (const auto &Step : Code) {
-      const auto &MI = arr(Step);
-      if (MI[3] == "mark" && New.Live.count(integer(MI[2])) &&
-          !M.Marks.count(integer(MI[2]))) {
-        P.Uncovered = "no equal instruction of the old side is known to have "
-                      "each rewrite flag of the new " +
-                      MI[6].getAsString()->str() + ": " +
-                      flagNames(integer(MI[7]));
-        break;
-      }
-    }
+    P.Uncovered = uncoveredFlag(Code, Target(Code, Outputs), M);
   }
   const ChoiceKeys None;
   Expander(P.Before, obj(Programs[0])).run(Env, /*Expand=*/true, &None);
@@ -1300,33 +1311,6 @@ static unsigned siteFlags(const Side &S) {
   return Flags;
 }
 
-std::string licenceProblem(const O &Binding) {
-  return isLicensed(Binding) ? makePlan(Binding).Unsupported : std::string();
-}
-
-A licenceFlags(const O &Binding) {
-  A Names;
-  if (!isLicensed(Binding))
-    return Names;
-  auto P = makePlan(Binding);
-  if (!P.Equal)
-    return Names;
-  for (unsigned Flag : {Contract, Reassoc, Arcp})
-    if (siteFlags(P.Extended) & Flag)
-      Names.push_back(flagNames(Flag));
-  return Names;
-}
-
-std::string licenceReason(const O &Binding) {
-  auto P = makePlan(Binding);
-  std::string Reason;
-  if (!P.Old.Open.empty())
-    Reason = "no proof, and no counterexample because " + P.Old.Open;
-  if (!P.Uncovered.empty())
-    Reason += (Reason.empty() ? "" : "; ") + P.Uncovered;
-  return Reason;
-}
-
 unsigned licensedRow(const O &Binding) {
   auto P = makePlan(Binding);
   return P.New.Code.size();
@@ -1344,15 +1328,12 @@ static void emitMask(raw_ostream &OS, const Side &S) {
   OS << "]";
 }
 
-// GMIR/Permit.lean checks that the program extends the function \p Original
-// with permitted rewrites. \p Acts gets the list that describes the program.
-static void emitExtends(raw_ostream &OS, StringRef Theorem, StringRef Acts,
-                        StringRef Original, StringRef Name, const Side &S,
-                        StringRef Outputs) {
+// What each instruction of a program with rewrites is.
+static void emitActs(raw_ostream &OS, const Twine &Name, const Side &S) {
   std::map<unsigned, unsigned> Sites;
   for (const auto &C : S.Choices)
     Sites[C.Result] = C.Flag;
-  OS << "def " << Acts << " : List GMIR.Permit.Act := [";
+  OS << "def " << Name << " : List GMIR.Permit.Act := [";
   interleaveComma(S.Code, OS, [&](const V &Step) {
     unsigned Reg = integer(arr(Step)[2]);
     if (auto It = Sites.find(Reg); It != Sites.end())
@@ -1361,7 +1342,16 @@ static void emitExtends(raw_ostream &OS, StringRef Theorem, StringRef Acts,
     else
       OS << (isAdded(Reg) ? ".new" : ".keep");
   });
-  OS << "]\ntheorem " << Theorem << " : GMIR.Permit.Extends ["
+  OS << "]\n";
+}
+
+// GMIR/Permit.lean checks that the program extends the function \p Original
+// with permitted rewrites. \p Acts gets the list that describes the program.
+static void emitExtends(raw_ostream &OS, StringRef Theorem, StringRef Acts,
+                        StringRef Original, StringRef Name, const Side &S,
+                        StringRef Outputs) {
+  emitActs(OS, Acts, S);
+  OS << "theorem " << Theorem << " : GMIR.Permit.Extends ["
      << licenceList(siteFlags(S)) << "] " << Outputs << " " << Original << "A "
      << Name << "A :=\n  GMIR.Permit.extends_of_check " << Acts
      << " (by kernel_rfl) (by decide +kernel)\n";
@@ -1376,6 +1366,889 @@ static std::string outputList(const Side &S) {
   });
   OS << "]";
   return Text;
+}
+
+namespace {
+// A width, an old register and a new register with the value of the old one.
+using Relation = std::tuple<unsigned, unsigned, unsigned>;
+using Relations = std::set<Relation>;
+
+struct FlowStep {
+  // An access has a row for each side, and a part has a program.
+  const A *Access[2] = {nullptr, nullptr};
+  const O *Program[2] = {nullptr, nullptr};
+  Side Old, New;
+  std::unique_ptr<Regrouping> Groups;
+};
+struct FlowBlock {
+  std::vector<FlowStep> Steps;
+  const O *Jump[2];
+};
+// The certificate of one step.
+struct StepProof {
+  std::vector<Match> Matches;
+  Relations Used;
+  std::vector<Relations> Made;
+  // The pairs after the step.
+  Relations After;
+};
+
+// The proof of a function with blocks and accesses (GMIR/MatchFlow.lean). Two
+// blocks with the same number have the same steps. A part of the new side can
+// use a rewrite only of the same part of the old side.
+struct FlowProof {
+  const O &Binding;
+  std::vector<FlowBlock> Blocks;
+  std::vector<std::vector<StepProof>> Proofs;
+  // The pairs at the start of each block. A block that no path reaches yet has
+  // no value.
+  std::vector<std::optional<Relations>> Start;
+  unsigned Banned = 0;
+  bool SameSteps = true;
+
+  static bool isShared(unsigned Reg) { return Reg >= FirstShared; }
+  static std::map<unsigned, unsigned> definitions(const A &Code) {
+    std::map<unsigned, unsigned> Defs;
+    for (const auto &Step : Code)
+      Defs[integer(arr(Step)[2])] = integer(arr(Step)[1]);
+    return Defs;
+  }
+  static A outputs(const std::map<unsigned, unsigned> &Defs) {
+    A Result;
+    for (auto [Reg, Width] : Defs)
+      if (isShared(Reg))
+        Result.push_back(A{Width, Reg});
+    return Result;
+  }
+  static bool related(const Relations &D, unsigned Width, unsigned Old,
+                      unsigned New) {
+    return D.count({Width, Old, New});
+  }
+
+  // Find the certificate for one form of the new side.
+  Match best(const FlowStep &S, const Target &New, const A &Results,
+             const std::map<unsigned, unsigned> &From) const {
+    std::set<unsigned> Ordinary;
+    for (const auto &C : S.Old.Choices)
+      if (C.Flag & Banned)
+        Ordinary.insert(C.Reg);
+    auto Missing = [&](const Match &M) {
+      std::set<unsigned> Values;
+      for (auto [Old, Reg] : M.Value)
+        Values.insert(Reg);
+      return llvm::count_if(Results, [&](const V &Item) {
+        return !Values.count(New.root(integer(arr(Item)[1])));
+      });
+    };
+    auto M = match(S.Old, New, Results, false, Ordinary, &From);
+    if (!S.Old.Choices.empty() && Missing(M)) {
+      auto Other = match(S.Old, New, Results, true, Ordinary, &From);
+      if (Missing(Other) < Missing(M))
+        M = std::move(Other);
+    }
+    // A rewrite of a value without a pair is no part of the proof.
+    std::set<unsigned> Roots;
+    for (const auto &Item : Results)
+      Roots.insert(New.root(integer(arr(Item)[1])));
+    A Paired;
+    for (const auto &Item : outputs(definitions(S.Old.Code)))
+      if (auto It = M.Value.find(integer(arr(Item)[1]));
+          It != M.Value.end() && Roots.count(It->second))
+        Paired.push_back(Item);
+    auto Dead = deadChoices(S.Old, M, Paired);
+    if (llvm::any_of(M.Taken, [&](unsigned Reg) { return Dead.count(Reg); })) {
+      Dead.insert(Ordinary.begin(), Ordinary.end());
+      auto Other = match(S.Old, New, Results, M.PreferRewrite, Dead, &From);
+      if (Missing(Other) <= Missing(M))
+        M = std::move(Other);
+    }
+    return M;
+  }
+
+  StepProof provePart(FlowStep &S, const Relations &D) {
+    StepProof P;
+    auto NewDefs = definitions(S.New.Code);
+    auto Results = outputs(NewDefs);
+    auto IsMissing = [&](const Match &M, const Target &New) {
+      std::set<unsigned> Values;
+      for (auto [Old, Reg] : M.Value)
+        Values.insert(Reg);
+      return llvm::any_of(Results, [&](const V &Item) {
+        return !Values.count(New.root(integer(arr(Item)[1])));
+      });
+    };
+    std::map<unsigned, unsigned> OldDefs, From;
+    auto Prepare = [&] {
+      OldDefs = definitions(S.Old.Code);
+      From.clear();
+      for (auto [Width, Old, New] : D)
+        if (!OldDefs.count(Old) && !NewDefs.count(New))
+          From.emplace(Old, New);
+    };
+    Prepare();
+    if (S.Groups && !(Banned & Reassoc)) {
+      A Code = fixChoices(S.New, 0);
+      Target New(Code, Results);
+      while (S.Old.Choices.size() <= MaxOldChoices * 4) {
+        auto M = best(S, New, Results, From);
+        if (!IsMissing(M, New) || !S.Groups->find(M, New))
+          break;
+        S.Old = {};
+        Expander(S.Old, S.Groups->program()).run(nullptr, /*Expand=*/true);
+        Prepare();
+      }
+    }
+    std::set<unsigned> Read, Copied;
+    for (const auto &Step : S.Old.Code)
+      for (unsigned Reg : Target::reads(arr(Step)))
+        Read.insert(Reg);
+    // The new side can also give a value of another part a second register.
+    for (const auto &Step : S.New.Code)
+      for (unsigned Reg : Target::reads(arr(Step)))
+        if (arr(Step)[3] == "COPY" || arr(Step)[3] == "G_SELECT")
+          Copied.insert(Reg);
+    for (auto [Width, Old, New] : D)
+      if (auto It = From.find(Old); It != From.end() && It->second == New &&
+                                    (Read.count(Old) || Copied.count(New)))
+        P.Used.insert({Width, Old, New});
+    for (unsigned K = 0; K < 1u << S.New.Choices.size(); ++K) {
+      A Code = fixChoices(S.New, K);
+      Target New(Code, Results);
+      auto M = best(S, New, Results, From);
+      Relations Made;
+      std::multimap<unsigned, std::pair<unsigned, unsigned>> ByRoot;
+      for (const auto &Item : Results)
+        ByRoot.emplace(New.root(integer(arr(Item)[1])),
+                       std::pair(unsigned(integer(arr(Item)[0])),
+                                 unsigned(integer(arr(Item)[1]))));
+      for (auto [Old, Value] : M.Value) {
+        if (!isShared(Old))
+          continue;
+        auto Def = OldDefs.find(Old);
+        auto [Begin, End] = ByRoot.equal_range(Value);
+        for (auto It = Begin; It != End; ++It)
+          if (Def == OldDefs.end() || Def->second == It->second.first)
+            Made.insert({It->second.first, Old, It->second.second});
+        // The old side makes a value that the new side has before the part.
+        if (Def != OldDefs.end() && !New.Def.count(Value))
+          Made.insert({Def->second, Old, Value});
+      }
+      P.Made.push_back(std::move(Made));
+      P.Matches.push_back(std::move(M));
+    }
+    for (const auto &Item : D)
+      if (!OldDefs.count(std::get<1>(Item)) &&
+          !NewDefs.count(std::get<2>(Item)))
+        P.After.insert(Item);
+    for (const auto &Item : P.Made.front())
+      if (llvm::all_of(P.Made,
+                       [&](const Relations &Made) { return Made.count(Item); }))
+        P.After.insert(Item);
+    return P;
+  }
+
+  static StepProof proveAccess(const FlowStep &S, const Relations &D,
+                               bool &Ok) {
+    StepProof P;
+    const auto &X = *S.Access[0], &Y = *S.Access[1];
+    bool Same = X[0] == Y[0] && X[1] == Y[1] && X[2] == Y[2] && X[4] == Y[4] &&
+                X[6] == Y[6] && integer(X[5]) % integer(Y[5]) == 0;
+    unsigned Width = integer(X[6]);
+    unsigned Old = integer(X[7]), New = integer(Y[7]);
+    Relation Address{integer(X[2]), integer(X[3]), integer(Y[3])};
+    P.Used = {Address};
+    Same &= D.count(Address);
+    P.After = D;
+    if (X[0] == "store") {
+      P.Used.insert({Width, Old, New});
+      Same &= related(D, Width, Old, New);
+    } else {
+      for (auto It = P.After.begin(); It != P.After.end();)
+        It = std::get<1>(*It) == Old || std::get<2>(*It) == New
+                 ? P.After.erase(It)
+                 : std::next(It);
+      P.Made = {{{Width, Old, New}}};
+      P.After.insert({Width, Old, New});
+    }
+    Ok &= Same;
+    return P;
+  }
+
+  // The pairs of a PHI, and the pairs of its operands.
+  static std::map<Relation, std::optional<Relation>>
+  edgePairs(const Relations &D, const A &Old, const A &New) {
+    std::map<Relation, std::optional<Relation>> Result;
+    for (const auto &L : arr(Old[1]))
+      for (const auto &R : arr(New[1])) {
+        const auto &X = arr(L), &Y = arr(R);
+        const auto &From = arr(arr(X[4])[0]), &To = arr(arr(Y[4])[0]);
+        if (X[1] != Y[1] || From[0] != To[0])
+          continue;
+        Relation Dst{integer(X[1]), integer(X[2]), integer(Y[2])};
+        if (From[0] == "lit") {
+          if (literal(From) == literal(To))
+            Result.emplace(Dst, std::nullopt);
+          continue;
+        }
+        Relation Src{integer(X[1]), integer(From[2]), integer(To[2])};
+        if (D.count(Src))
+          Result.emplace(Dst, Src);
+      }
+    return Result;
+  }
+  static bool isWritten(const Relation &P, const A &Old, const A &New) {
+    auto Has = [](const A &Edge, unsigned Reg) {
+      return llvm::any_of(arr(Edge[1]), [&](const V &Copy) {
+        return integer(arr(Copy)[2]) == Reg;
+      });
+    };
+    return Has(Old, std::get<1>(P)) || Has(New, std::get<2>(P));
+  }
+
+  // The pairs that the end of the block needs.
+  std::optional<Relations> jumpPairs(unsigned B, const Relations &D) const {
+    Relations Needs;
+    const auto &Block = Blocks[B];
+    if (auto Condition = Block.Jump[0]->getInteger("condition"))
+      Needs.insert({1, *Condition, num(*Block.Jump[1], "condition")});
+    if (Block.Jump[0]->get("return")) {
+      const auto &S = Block.Steps.back();
+      const auto &X = array(S.Old.Program, "observations"),
+                 &Y = array(S.New.Program, "observations");
+      if (X.size() != Y.size())
+        return std::nullopt;
+      for (auto [L, R] : llvm::zip_equal(X, Y)) {
+        if (arr(L)[0] != arr(R)[0])
+          return std::nullopt;
+        Needs.insert(
+            {integer(arr(L)[0]), integer(arr(L)[1]), integer(arr(R)[1])});
+      }
+    }
+    if (!llvm::all_of(Needs, [&](const Relation &P) { return D.count(P); }))
+      return std::nullopt;
+    return Needs;
+  }
+  static ArrayRef<V> edges(const O &Jump) {
+    const auto *Edges = Jump.getArray("edges");
+    return Edges ? ArrayRef<V>(Edges->data(), Edges->size()) : ArrayRef<V>();
+  }
+
+  // Compute the pairs of each block, and look for the proof.
+  bool prove() {
+    if (!SameSteps)
+      return false;
+    Start.assign(Blocks.size(), std::nullopt);
+    Start[0].emplace();
+    for (auto [I, W] : llvm::enumerate(array(Binding, "widths")))
+      Start[0]->insert({integer(W), FirstEntry + I, FirstEntry + I});
+    Proofs.assign(Blocks.size(), {});
+    bool Changed = true, Ok = true;
+    while (Changed) {
+      Changed = false;
+      Ok = true;
+      for (unsigned B = 0; B < Blocks.size(); ++B) {
+        if (!Start[B]) {
+          Ok = false;
+          continue;
+        }
+        Proofs[B].clear();
+        Relations D = *Start[B];
+        for (auto &S : Blocks[B].Steps) {
+          Proofs[B].push_back(S.Access[0] ? proveAccess(S, D, Ok)
+                                          : provePart(S, D));
+          D = Proofs[B].back().After;
+        }
+        Ok &= jumpPairs(B, D).has_value();
+        for (auto [L, R] : llvm::zip_equal(edges(*Blocks[B].Jump[0]),
+                                           edges(*Blocks[B].Jump[1]))) {
+          Relations Next;
+          for (const auto &P : D)
+            if (!isWritten(P, arr(L), arr(R)))
+              Next.insert(P);
+          for (const auto &[Dst, Src] : edgePairs(D, arr(L), arr(R)))
+            Next.insert(Dst);
+          auto &To = Start[integer(arr(L)[0])];
+          if (To)
+            for (auto It = Next.begin(); It != Next.end();)
+              It = To->count(*It) ? std::next(It) : Next.erase(It);
+          if (!To || Next != *To) {
+            To = std::move(Next);
+            Changed = true;
+          }
+        }
+      }
+    }
+    return Ok;
+  }
+
+  // Keep only the pairs that the proof uses.
+  void reduce() {
+    std::vector<Relations> Needs(Blocks.size());
+    std::vector<std::vector<Relations>> After(Blocks.size());
+    bool Changed = true;
+    while (Changed) {
+      Changed = false;
+      for (unsigned B = Blocks.size(); B-- > 0;) {
+        const auto &D = Proofs[B].back().After;
+        Relations Live = *jumpPairs(B, D);
+        for (auto [L, R] : llvm::zip_equal(edges(*Blocks[B].Jump[0]),
+                                           edges(*Blocks[B].Jump[1]))) {
+          auto Copies = edgePairs(D, arr(L), arr(R));
+          for (const auto &P : Needs[integer(arr(L)[0])]) {
+            auto It = Copies.find(P);
+            if (It == Copies.end())
+              Live.insert(P);
+            else if (It->second)
+              Live.insert(*It->second);
+          }
+        }
+        After[B].assign(Proofs[B].size(), {});
+        for (unsigned I = Proofs[B].size(); I-- > 0;) {
+          const auto &P = Proofs[B][I];
+          After[B][I] = Live;
+          if (!P.Made.empty())
+            for (const auto &Item : P.Made.front())
+              Live.erase(Item);
+          Live.insert(P.Used.begin(), P.Used.end());
+        }
+        if (Live != Needs[B]) {
+          Needs[B] = std::move(Live);
+          Changed = true;
+        }
+      }
+    }
+    for (unsigned B = 0; B < Blocks.size(); ++B) {
+      Start[B] = Needs[B];
+      for (unsigned I = 0; I < Proofs[B].size(); ++I) {
+        auto &P = Proofs[B][I];
+        P.After = After[B][I];
+        for (auto &Made : P.Made)
+          for (auto It = Made.begin(); It != Made.end();)
+            It = P.After.count(*It) ? std::next(It) : Made.erase(It);
+      }
+    }
+  }
+
+  unsigned used() const {
+    unsigned Flags = 0;
+    for (const auto &Block : Proofs)
+      for (const auto &P : Block)
+        if (!P.Matches.empty())
+          Flags |= P.Matches.front().Used;
+    return Flags;
+  }
+
+  explicit FlowProof(const O &Binding) : Binding(Binding) {}
+  void emit(raw_ostream &OS, StringRef Extended) const;
+};
+
+// A flow with all rewrites, and the proof of the change with only the rewrites
+// that it needs.
+struct FlowPlan {
+  const O &Binding;
+  // `Direct` has the original new side, and an extension of the old side.
+  FlowProof Full, Direct;
+  std::string Unsupported, Open, Uncovered;
+  bool Equal = false, SameValues = false;
+  unsigned Used = 0, OldChoices = 0, NewChoices = 0;
+
+  explicit FlowPlan(const O &Binding);
+
+private:
+  bool proveDirect();
+  static std::string uncovered(const FlowStep &S, const StepProof &P) {
+    for (auto [K, M] : llvm::enumerate(P.Matches)) {
+      A Code = fixChoices(S.New, K);
+      Target New(Code, FlowProof::outputs(FlowProof::definitions(Code)));
+      if (auto Why = uncoveredFlag(Code, New, M); !Why.empty())
+        return Why;
+    }
+    return {};
+  }
+};
+} // namespace
+
+static unsigned partFlags(const std::vector<FlowBlock> &Blocks, bool New) {
+  unsigned Flags = 0;
+  for (const auto &Block : Blocks)
+    for (const auto &Step : Block.Steps)
+      Flags |= siteFlags(New ? Step.New : Step.Old);
+  return Flags;
+}
+
+FlowPlan::FlowPlan(const O &Binding)
+    : Binding(Binding), Full(Binding), Direct(Binding) {
+  const auto &Sides = array(Binding, "effects");
+  const auto &Old = array(obj(Sides[0]), "blocks"),
+             &New = array(obj(Sides[1]), "blocks");
+  if (auto Why = obj(Sides[0]).getString("open"))
+    Open = Why->str();
+  for (auto [L, R] : llvm::zip_equal(Old, New)) {
+    Full.Blocks.emplace_back();
+    auto &Block = Full.Blocks.back();
+    Block.Jump[0] = &object(obj(L), "jump");
+    Block.Jump[1] = &object(obj(R), "jump");
+    const auto &X = array(obj(L), "steps"), &Y = array(obj(R), "steps");
+    Full.SameSteps &= X.size() == Y.size();
+    Block.Steps.resize(std::max(X.size(), Y.size()));
+    for (bool IsNew : {false, true})
+      for (auto [I, Item] : llvm::enumerate(IsNew ? Y : X)) {
+        auto &Step = Block.Steps[I];
+        if (const auto *Row = obj(Item).getArray("access")) {
+          Step.Access[IsNew] = Row;
+          continue;
+        }
+        const auto &Program = object(obj(Item), "part");
+        Step.Program[IsNew] = &Program;
+        auto &S = IsNew ? Step.New : Step.Old;
+        Expander(S, Program).run(nullptr, /*Expand=*/true);
+        if (Unsupported.empty())
+          Unsupported = S.Unsupported;
+        if (S.Choices.size() > (IsNew ? MaxNewChoices : MaxOldChoices * 4))
+          Unsupported = "too many rewrites under fast-math flags";
+        if (IsNew) {
+          NewChoices += S.Choices.size();
+          continue;
+        }
+        OldChoices += S.Choices.size();
+        if (Open.empty())
+          Open = S.Open;
+        if (Program.get("licences"))
+          Step.Groups = std::make_unique<Regrouping>(Program);
+      }
+  }
+  if (!Unsupported.empty())
+    return;
+  Equal = Full.prove();
+  if (Equal) {
+    // Use as few flags as possible.
+    for (unsigned Flag : {Reassoc, Contract, Arcp}) {
+      if (!(Full.used() & Flag))
+        continue;
+      Full.Banned |= Flag;
+      if (!Full.prove())
+        Full.Banned &= ~Flag;
+    }
+    Equal = Full.prove() && proveDirect();
+    // The values are equal, so there is no counterexample.
+    SameValues = !Equal;
+    Used = partFlags(Direct.Blocks, /*New=*/false);
+    if (Equal)
+      Full.reduce();
+    return;
+  }
+  if (!Full.SameSteps)
+    return;
+  auto &Blocks = Full.Blocks;
+  for (unsigned B = 0; B < Blocks.size() && Uncovered.empty(); ++B)
+    for (unsigned I = 0; I < Full.Proofs[B].size(); ++I)
+      if (!Blocks[B].Steps[I].Access[0] && Uncovered.empty())
+        Uncovered = uncovered(Blocks[B].Steps[I], Full.Proofs[B][I]);
+  // Compare the values without the flags of the new side.
+  std::vector<A> Codes;
+  for (auto &Block : Blocks)
+    for (auto &Step : Block.Steps) {
+      Codes.push_back(Step.New.Code);
+      for (auto &Item : Step.New.Code)
+        if (auto &MI = *Item.getAsArray(); MI[3] == "mark")
+          MI = A{MI[0], MI[1], MI[2], "COPY", MI[4]};
+    }
+  SameValues = Full.prove();
+  auto Code = Codes.begin();
+  for (auto &Block : Blocks)
+    for (auto &Step : Block.Steps)
+      Step.New.Code = std::move(*Code++);
+  if (!SameValues)
+    Uncovered.clear();
+}
+
+static Side expanded(const O &Program, const ChoiceKeys &Keys) {
+  Side S;
+  Expander(S, Program).run(nullptr, /*Expand=*/true, &Keys);
+  return S;
+}
+
+// Remove each rewrite that the proof does not use, as in makePlan.
+bool FlowPlan::proveDirect() {
+  const ChoiceKeys None;
+  Direct.Banned = Full.Banned;
+  for (const auto &Block : Full.Blocks) {
+    Direct.Blocks.emplace_back();
+    auto &To = Direct.Blocks.back();
+    std::copy(std::begin(Block.Jump), std::end(Block.Jump), To.Jump);
+    To.Steps.resize(Block.Steps.size());
+    for (auto [From, Step] : llvm::zip_equal(Block.Steps, To.Steps)) {
+      std::copy(std::begin(From.Access), std::end(From.Access), Step.Access);
+      if (From.Access[0])
+        continue;
+      std::copy(std::begin(From.Program), std::end(From.Program), Step.Program);
+      Step.Old = From.Old;
+      Step.New = expanded(*From.Program[1], None);
+    }
+  }
+  while (true) {
+    if (!Direct.prove())
+      return false;
+    bool Changed = false;
+    for (unsigned B = 0; B < Direct.Blocks.size(); ++B)
+      for (auto [I, Step] : llvm::enumerate(Direct.Blocks[B].Steps)) {
+        if (Step.Access[0] || Step.Old.Choices.empty())
+          continue;
+        ChoiceKeys Keys;
+        for (const auto &C : Step.Old.Choices)
+          if (Direct.Proofs[B][I].Matches.front().Taken.count(C.Reg))
+            Keys.insert(C.Key);
+        if (Keys.size() == Step.Old.Choices.size())
+          continue;
+        const auto &Groups = Full.Blocks[B].Steps[I].Groups;
+        Step.Old = Keys.empty() || !Groups ? expanded(*Step.Program[0], Keys)
+                                           : expanded(Groups->program(), Keys);
+        Changed = true;
+      }
+    if (!Changed)
+      break;
+  }
+  Direct.reduce();
+  return true;
+}
+
+static void emitPairs(raw_ostream &OS, const Relations &D) {
+  OS << "[";
+  interleaveComma(D, OS, [&](const Relation &P) {
+    OS << "(" << std::get<0>(P) << "," << std::get<1>(P) << ","
+       << std::get<2>(P) << ")";
+  });
+  OS << "]";
+}
+
+static std::string place(unsigned Block, unsigned Step) {
+  return std::to_string(Block) + "_" + std::to_string(Step);
+}
+
+// The name of a part without a rewrite is `Plain`, and the name of another part
+// is `Changed`.
+struct PartNames {
+  const std::vector<FlowBlock> &Blocks;
+  bool New;
+  StringRef Plain, Changed;
+
+  const Side &side(unsigned B, unsigned I) const {
+    const auto &Step = Blocks[B].Steps[I];
+    return New ? Step.New : Step.Old;
+  }
+  std::string name(unsigned B, unsigned I) const {
+    return ((side(B, I).Choices.empty() ? Plain : Changed) + place(B, I)).str();
+  }
+};
+
+// The accesses and the ends of the blocks. A rewrite does not change them.
+static void emitFrame(raw_ostream &OS, const O &Binding,
+                      const std::vector<FlowBlock> &Blocks, const A &Hidden) {
+  for (bool New : {false, true})
+    for (auto [B, Block] : llvm::enumerate(Blocks)) {
+      StringRef Prefix = New ? "n" : "o";
+      const auto &Item =
+          obj(array(obj(array(Binding, "effects")[New]), "blocks")[B]);
+      for (auto [I, Step] : llvm::enumerate(Block.Steps))
+        if (const auto *Row = Step.Access[New]) {
+          const auto &X = *Row;
+          OS << "def " << Prefix << place(B, I)
+             << " : MemoryEffect := {kind := ." << *X[0].getAsString()
+             << ", place := .space " << X[1] << ", aw := " << X[2]
+             << ", addr := " << X[3] << ", size := " << X[4]
+             << ", align := " << X[5] << ", w := " << X[6]
+             << ", reg := " << X[7] << ", origin := " << I << "}\n";
+        }
+      const auto &Jump = *Block.Jump[New];
+      std::string End;
+      raw_string_ostream JumpOS(End);
+      if (auto Tag = Jump.getString("return")) {
+        const auto &Last = Block.Steps[array(Item, "steps").size() - 1];
+        JumpOS << ",.ret \"" << *Tag << "\" "
+               << outputList(New ? Last.New : Last.Old);
+      } else {
+        emitJump(JumpOS, array(Jump, "edges"),
+                 Jump.getInteger("condition").value_or(0), nullptr, nullptr);
+      }
+      OS << "def " << Prefix << "j" << B
+         << " : Jump := " << StringRef(End).drop_front() << "\n";
+    }
+  emitContract(OS, Hidden);
+}
+
+static void emitFlowProgram(raw_ostream &OS, const O &Binding, StringRef Name,
+                            const PartNames &Parts) {
+  StringRef Prefix = Parts.New ? "n" : "o";
+  const auto &Side = obj(array(Binding, "effects")[Parts.New]);
+  OS << "def " << Name << " : FPMemoryProgram := ⟨[";
+  ListSeparator BlockComma(",\n  ");
+  // The two sides can have a different number of steps.
+  for (auto [B, Item] : llvm::enumerate(array(Side, "blocks"))) {
+    OS << BlockComma << "⟨";
+    ListSeparator Plus(" ++ ");
+    for (unsigned I = 0; I < array(obj(Item), "steps").size(); ++I)
+      if (Parts.Blocks[B].Steps[I].Access[Parts.New])
+        OS << Plus << "[.access " << Prefix << place(B, I) << "]";
+      else
+        OS << Plus << Parts.name(B, I) << "A.map .fp";
+    OS << ", " << Prefix << "j" << B << "⟩";
+  }
+  OS << "], by decide +kernel, by decide +kernel⟩\n";
+}
+
+// GMIR/PermitFlow.lean checks that the program \p Extended is \p Original with
+// permitted rewrites.
+static void emitFlowExtends(raw_ostream &OS, const O &Binding,
+                            StringRef Theorem, StringRef Original,
+                            StringRef Extended, const PartNames &Parts) {
+  StringRef Prefix = Parts.New ? "n" : "o";
+  const auto &Side = obj(array(Binding, "effects")[Parts.New]);
+  OS << "theorem " << Theorem << " : GMIR.Permit.FlowExtends ["
+     << licenceList(partFlags(Parts.Blocks, Parts.New)) << "] " << Original
+     << " " << Extended << " :=\n  GMIR.Permit.flowExtends_of_check [";
+  ListSeparator BlockComma(",\n    ");
+  for (auto [B, Item] : llvm::enumerate(array(Side, "blocks"))) {
+    OS << BlockComma << "([";
+    ListSeparator Comma;
+    for (unsigned I = 0; I < array(obj(Item), "steps").size(); ++I) {
+      if (Parts.Blocks[B].Steps[I].Access[Parts.New]) {
+        OS << Comma << ".access " << Prefix << place(B, I);
+        continue;
+      }
+      auto Name = Parts.name(B, I);
+      OS << Comma << ".part " << Name << "A ";
+      if (Parts.side(B, I).Choices.empty())
+        OS << "(.replicate " << Name << "A.length .keep)";
+      else
+        OS << Name << "Acts";
+    }
+    OS << "], " << Prefix << "j" << B << ")";
+  }
+  OS << "]\n    (by kernel_rfl) (by kernel_rfl) (by decide +kernel)\n";
+}
+
+// The parts with a rewrite, or the other parts.
+static void emitParts(raw_ostream &OS, const PartNames &Parts, bool Changed) {
+  for (unsigned B = 0; B < Parts.Blocks.size(); ++B)
+    for (auto [I, Step] : llvm::enumerate(Parts.Blocks[B].Steps)) {
+      const auto &S = Parts.side(B, I);
+      if (!Step.Program[Parts.New] || S.Choices.empty() == Changed)
+        continue;
+      auto Name = Parts.name(B, I);
+      emitSites(OS, Name, S.Code, nullptr);
+      if (Changed)
+        emitActs(OS, Name + "Acts", S);
+    }
+}
+
+// The original function for the parts with a rewrite.
+static void emitOriginals(raw_ostream &OS, const PartNames &Parts) {
+  const ChoiceKeys None;
+  for (unsigned B = 0; B < Parts.Blocks.size(); ++B)
+    for (auto [I, Step] : llvm::enumerate(Parts.Blocks[B].Steps))
+      if (Step.Program[Parts.New] && !Parts.side(B, I).Choices.empty())
+        emitSites(OS, Parts.name(B, I),
+                  expanded(*Step.Program[Parts.New], None).Code, nullptr);
+}
+
+void FlowProof::emit(raw_ostream &OS, StringRef Extended) const {
+  PartNames Old{Blocks, false, "o", Extended}, New{Blocks, true, "n", "n"};
+  OS << "def rel (pairs : List (Nat × Nat × Nat)) : Rel := {kill := 2^(2^22) - "
+        "1, pairs := pairs}\ndef starts : List Rel := [";
+  interleave(
+      Start, OS,
+      [&](const std::optional<Relations> &D) {
+        OS << "rel ";
+        emitPairs(OS, *D);
+      },
+      ",\n  ");
+  OS << "]\ndef flow : List FlowBlock := [";
+  ListSeparator BlockComma(",\n  ");
+  for (unsigned B = 0; B < Blocks.size(); ++B) {
+    OS << BlockComma << "⟨[";
+    ListSeparator StepComma(",\n   ");
+    for (unsigned I = 0; I < Blocks[B].Steps.size(); ++I) {
+      const auto &P = Proofs[B][I];
+      OS << StepComma << "(";
+      if (Blocks[B].Steps[I].Access[0]) {
+        OS << ".access o" << place(B, I) << " n" << place(B, I);
+      } else {
+        OS << ".sites " << Old.name(B, I) << "A " << New.name(B, I) << "A ";
+        emitMask(OS, New.side(B, I));
+        OS << " [";
+        ListSeparator Comma(",\n    ");
+        for (auto [M, Made] : llvm::zip_equal(P.Matches, P.Made)) {
+          OS << Comma << "⟨[" << M.Fixes << "],\n     [" << M.Links
+             << "],\n     ";
+          emitPairs(OS, P.Used);
+          OS << ", ";
+          emitPairs(OS, Made);
+          OS << "⟩";
+        }
+        OS << "]";
+      }
+      OS << ", rel ";
+      emitPairs(OS, P.After);
+      OS << ")";
+    }
+    OS << "], oj" << B << ", nj" << B << "⟩";
+  }
+  OS << "]\n";
+}
+
+bool emitFloatFlow(raw_ostream &OS, const O &Binding, bool Negative) {
+  FlowPlan P(Binding);
+  if (!P.Unsupported.empty() || (!Negative && !P.Equal))
+    return false;
+  const StringRef Proof =
+      "FPMemoryProgram.refines_of_flow starts flow (by kernel_rfl) (by "
+      "kernel_rfl)\n    (by decide +kernel) (by kernel_rfl)";
+  PartNames FullOld{P.Full.Blocks, false, "o", "o"},
+      FullNew{P.Full.Blocks, true, "n", "n"};
+  if (!Negative) {
+    emitFrame(OS, Binding, P.Full.Blocks, {});
+    PartNames Old{P.Direct.Blocks, false, "o", "x"},
+        New{P.Direct.Blocks, true, "n", "n"};
+    PartNames Before{P.Direct.Blocks, false, "o", "o"};
+    emitParts(OS, Old, /*Changed=*/false);
+    emitOriginals(OS, Before);
+    emitParts(OS, New, /*Changed=*/false);
+    emitFlowProgram(OS, Binding, "beforeP", Before);
+    emitFlowProgram(OS, Binding, "afterP", New);
+    emitParts(OS, Old, /*Changed=*/true);
+    P.Direct.emit(OS, "x");
+    if (P.Used) {
+      emitFlowProgram(OS, Binding, "extendedP", Old);
+      emitFlowExtends(OS, Binding, "rewritesPermitted", "beforeP", "extendedP",
+                      Old);
+      OS << "-- This proof uses a rewrite that these flags of the old side "
+            "permit: "
+         << flagNames(P.Used, ", ")
+         << ".\ntheorem programVerified : GMIR.Permit.FlowLicensed ["
+         << licenceList(P.Used)
+         << "] contract beforeP afterP :=\n  ⟨extendedP, rewritesPermitted, "
+         << Proof << "⟩\n";
+    } else {
+      OS << "theorem programVerified : beforeP.Refines contract afterP :=\n  "
+         << Proof << "\n";
+    }
+    if (!P.NewChoices)
+      return true;
+    // The new side keeps flags that permit a rewrite. The old side permits each
+    // of its forms.
+    OS << "namespace Kept\n";
+    for (const auto &Parts : {FullOld, FullNew}) {
+      StringRef Name = Parts.New ? "afterP" : "beforeP";
+      emitParts(OS, Parts, /*Changed=*/true);
+      emitFlowProgram(OS, Binding, Name, Parts);
+      emitFlowExtends(OS, Binding, Parts.New ? "newPermitted" : "oldPermitted",
+                      ("_root_." + Name).str(), Name, Parts);
+    }
+    P.Full.emit(OS, "o");
+    OS << "end Kept\ntheorem flagsKept : GMIR.Permit.FlowKept ["
+       << licenceList(partFlags(P.Full.Blocks, false)) << "] ["
+       << licenceList(partFlags(P.Full.Blocks, true))
+       << "] contract beforeP afterP :=\n  ⟨Kept.beforeP, "
+          "Kept.afterP, Kept.oldPermitted, Kept.newPermitted,\n    "
+          "FPMemoryProgram.refines_of_flow Kept.starts Kept.flow (by "
+          "kernel_rfl) (by kernel_rfl)\n    (by decide +kernel) (by "
+          "kernel_rfl)⟩\n";
+    return true;
+  }
+  if (!P.Open.empty() || P.OldChoices > MaxOldChoices || P.Equal ||
+      P.SameValues)
+    return false;
+  auto Hidden = hiddenSpaces(Binding);
+  emitFrame(OS, Binding, P.Full.Blocks, Hidden);
+  for (const auto &Parts : {FullOld, FullNew}) {
+    emitParts(OS, Parts, /*Changed=*/false);
+    emitParts(OS, Parts, /*Changed=*/true);
+    emitFlowProgram(OS, Binding, Parts.New ? "afterP" : "beforeP", Parts);
+  }
+  // The counterexample can use a rewrite of the new side.
+  if (P.NewChoices) {
+    PartNames Original{P.Full.Blocks, true, "n", "p"};
+    emitOriginals(OS, Original);
+    emitFlowProgram(OS, Binding, "originalP", Original);
+    emitFlowExtends(OS, Binding, "addedPermitted", "originalP", "afterP",
+                    FullNew);
+  }
+  // The query follows each path without a second run of a block.
+  std::string Entry;
+  raw_string_ostream EntryOS(Entry);
+  ListSeparator Comma(",");
+  for (auto [I, W] : llvm::enumerate(array(Binding, "widths")))
+    EntryOS << Comma << "(" << W << "," << (FirstEntry + I) << ")";
+  OS << "def inputs : GMIR.EntryContract := ⟨[" << Entry
+     << "]⟩\nrun_cmd GMIR.Separate.solveFloatingMemory contract beforeP afterP "
+        "["
+     << Entry << "] " << num(object(Binding, "memory"), "blocks") << R"(
+theorem programVerified : beforeP.RefutedIdleOn contract afterP (GMIR.EntryContract.Holds inputs) :=
+  FPMemoryProgram.refutedOn_of_refutes (w:=witness) (trap:=false)
+    (GMIR.EntryContract.of_entryRegs _ (by decide +kernel)) (by decide +kernel)
+def result (p : FPMemoryProgram) (coins : List (List Nat)) :=
+  (p.at .none).follow coins (MemoryProgram.init (witness.entry contract))
+def observed : Step MemoryConfig MemoryObs → List (Option Nat)
+  | .done o => o.seen.values.map fun v => match v.value with
+    | .val bits => some bits.toNat
+    | .poison => none
+  | _ => []
+def byteAt (k : Nat × Nat) : Step MemoryConfig MemoryObs → Option Nat
+  | .done o => match o.mem.bytes k.1 k.2 with
+    | .val b => some b.toNat
+    | .poison => none
+  | _ => none
+def left := result beforeP (List.replicate witness.fuel [])
+def right := result afterP witness.coins
+def finalBytes := witness.probes.map fun k => (k, byteAt k left, byteAt k right)
+#eval IO.println ("WITNESS " ++ (GMIR.witnessJson ((witness.regs, witness.rows, witness.cells, finalBytes),
+  (observed left, observed right))).compress)
+)";
+  if (!Hidden.empty())
+    OS << R"(#eval IO.println ("ENDS " ++ (Lean.toJson ["returns", "returns"]).compress)
+)";
+  return true;
+}
+
+std::string licenceProblem(const O &Binding) {
+  if (isFloatFlow(Binding))
+    return FlowPlan(Binding).Unsupported;
+  return isLicensed(Binding) ? makePlan(Binding).Unsupported : std::string();
+}
+
+A licenceFlags(const O &Binding) {
+  A Names;
+  if (!isLicensed(Binding))
+    return Names;
+  unsigned Used = 0;
+  if (isFloatFlow(Binding)) {
+    Used = FlowPlan(Binding).Used;
+  } else if (auto P = makePlan(Binding); P.Equal) {
+    Used = P.Matches.front().Used;
+  }
+  for (unsigned Flag : {Contract, Reassoc, Arcp})
+    if (Used & Flag)
+      Names.push_back(flagNames(Flag));
+  return Names;
+}
+
+std::string licenceReason(const O &Binding) {
+  std::string Open, Uncovered;
+  if (isFloatFlow(Binding)) {
+    FlowPlan P(Binding);
+    Open = std::move(P.Open);
+    Uncovered = std::move(P.Uncovered);
+  } else {
+    auto P = makePlan(Binding);
+    Open = std::move(P.Old.Open);
+    Uncovered = std::move(P.Uncovered);
+  }
+  std::string Reason;
+  if (!Open.empty())
+    Reason = "no proof, and no counterexample because " + Open;
+  if (!Uncovered.empty())
+    Reason += (Reason.empty() ? "" : "; ") + Uncovered;
+  return Reason;
 }
 
 static void emitCertificates(raw_ostream &OS, StringRef Name,

@@ -52,8 +52,10 @@ def solveMemory (C : MemoryContract) (old new : MemoryProgram) (entries : List E
   define `targetTraps (MemoryProgram.traps C new w)
 
 /-- `witness`, for programs with floating-point sites. The new side has no undefined behavior. -/
-def solveFloatingMemory (old new : FPMemoryProgram) (entries : List (Nat × Nat)) (fuel : Nat) : CommandElabM Unit := do
-  define `witness (← floatingMemory old new (entriesOf entries) true fuel).witness
+def solveFloatingMemory (C : MemoryContract) (old new : FPMemoryProgram) (entries : List (Nat × Nat)) (fuel : Nat) :
+    CommandElabM Unit := do
+  let w := (← floatingMemory old new (entriesOf entries) true fuel C.hidden).witness
+  define `witness { w with probes := w.probes.filter fun p => C.observes p.1 }
 
 /-- `inputs`, and the lead and the period `oldTrace` and `newTrace`. -/
 def solveProgram (old new : Program) (entries : List (Nat × Nat)) (total : Bool)

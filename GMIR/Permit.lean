@@ -380,10 +380,13 @@ def separate (obs : List (Nat × Nat)) (A : List FPInst) (acts : List Act) : Boo
 def SiteWith (A : List FPInst) (acts : List Act) (P : Nat → Nat → Nat → Prop) (i : FPInst) : Prop :=
   ∃ w d p x y, i = .base (.det ⟨w, d, .select (.input p) (.input x) (.input y)⟩) ∧ (1, p) ∈ picks A acts ∧ P w x y
 
+/-- One of the flags permits the second expression of each site. -/
+def SitesPermitted (flags : List FPPermit) (A : List FPInst) (acts : List Act) : Prop :=
+  ∀ i f o, (i, Act.site f o) ∈ A.zip acts → f ∈ flags ∧ SiteWith A acts (fun w x y => Permitted A (siteList A acts) w x y f) i
+
 /-- `A` is the function `old` with more expressions, and each of them has the permission of one of the flags. -/
 def Extends (flags : List FPPermit) (obs : List (Nat × Nat)) (old A : List FPInst) : Prop :=
-  ∃ acts, original A acts = old ∧ separate obs A acts = true ∧
-    (∀ i f o, (i, Act.site f o) ∈ A.zip acts → f ∈ flags ∧ SiteWith A acts (fun w x y => Permitted A (siteList A acts) w x y f) i) ∧
+  ∃ acts, original A acts = old ∧ separate obs A acts = true ∧ SitesPermitted flags A acts ∧
     ∀ f ∈ flags, ∃ i o, (i, Act.site f o) ∈ A.zip acts
 
 def siteOK (A : List FPInst) (acts : List Act) (f : FPPermit) : FPInst → Bool
@@ -391,31 +394,41 @@ def siteOK (A : List FPInst) (acts : List Act) (f : FPPermit) : FPInst → Bool
     (picks A acts).contains (1, p) && permits A (siteList A acts) w x y f
   | _ => false
 
+def sitesOK (flags : List FPPermit) (A : List FPInst) (acts : List Act) : Bool :=
+  (A.zip acts).all fun x => match x.2 with | .site f _ => flags.contains f && siteOK A acts f x.1 | _ => true
+
+def usesFlag (f : FPPermit) (A : List FPInst) (acts : List Act) : Bool :=
+  (A.zip acts).any fun x => match x.2 with | .site g _ => g == f | _ => false
+
+theorem sitesOK_sound {flags : List FPPermit} {A : List FPInst} {acts : List Act} (h : sitesOK flags A acts = true) :
+    SitesPermitted flags A acts := by
+  intro i f o m
+  have s := List.all_eq_true.1 h _ m
+  simp only [Bool.and_eq_true, List.contains_iff_mem] at s
+  refine ⟨s.1, ?_⟩
+  have s := s.2
+  unfold siteOK at s
+  split at s
+  · next w d p x y s =>
+    simp only [Bool.and_eq_true, List.contains_iff_mem] at s
+    exact ⟨w, d, p, x, y, rfl, s.1, permits_sound s.2⟩
+  · cases s
+
+theorem usesFlag_sound {f : FPPermit} {A : List FPInst} {acts : List Act} (h : usesFlag f A acts = true) :
+    ∃ i o, (i, Act.site f o) ∈ A.zip acts := by
+  obtain ⟨⟨i, a⟩, mem, e⟩ := List.any_eq_true.1 h
+  dsimp only at e
+  split at e
+  · next g o => cases eq_of_beq e; exact ⟨i, o, mem⟩
+  · cases e
+
 def extendsOK (flags : List FPPermit) (obs : List (Nat × Nat)) (A : List FPInst) (acts : List Act) : Bool :=
-  separate obs A acts &&
-  (A.zip acts).all (fun x => match x.2 with | .site f _ => flags.contains f && siteOK A acts f x.1 | _ => true) &&
-  flags.all fun f => (A.zip acts).any fun x => match x.2 with | .site g _ => g == f | _ => false
+  separate obs A acts && sitesOK flags A acts && flags.all fun f => usesFlag f A acts
 
 theorem extends_of_check {flags : List FPPermit} {obs : List (Nat × Nat)} {old A : List FPInst} (acts : List Act)
     (same : original A acts = old) (h : extendsOK flags obs A acts = true) : Extends flags obs old A := by
   simp only [extendsOK, Bool.and_eq_true] at h
-  obtain ⟨⟨sep, sites⟩, used⟩ := h
-  refine ⟨acts, same, sep, fun i f o m => ?_, fun f m => ?_⟩
-  · have s := List.all_eq_true.1 sites _ m
-    simp only [Bool.and_eq_true, List.contains_iff_mem] at s
-    refine ⟨s.1, ?_⟩
-    have s := s.2
-    unfold siteOK at s
-    split at s
-    · next w d p x y s =>
-      simp only [Bool.and_eq_true, List.contains_iff_mem] at s
-      exact ⟨w, d, p, x, y, rfl, s.1, permits_sound s.2⟩
-    · cases s
-  · obtain ⟨⟨i, a⟩, mem, e⟩ := List.any_eq_true.1 (List.all_eq_true.1 used f m)
-    dsimp only at e
-    split at e
-    · next g o => cases eq_of_beq e; exact ⟨i, o, mem⟩
-    · cases e
+  exact ⟨acts, same, h.1.1, sitesOK_sound h.1.2, fun f m => usesFlag_sound (List.all_eq_true.1 h.2 f m)⟩
 
 /-- **The statement of a licensed answer.** Each result of `new` is a result of `old`, or of an extension of `old` with rewrites
 that `flags` permit. -/

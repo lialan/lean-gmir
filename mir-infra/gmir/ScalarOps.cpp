@@ -216,9 +216,9 @@ unsigned allowedFPClasses(StringRef Flags) {
 // check value promises on the actual rounded result of each operation.
 std::string fpProgramOp(const O &MI) {
   unsigned Flags = num(MI, "flags");
-  if (!Flags)
-    return scalarOp(MI);
   auto Op = str(MI, "mnemonic");
+  if (!Flags)
+    return Op == "G_PTR_ADD" ? "G_ADD" : scalarOp(MI);
   // Only nnan, ninf and reassoc affect fcmp. Keep rejecting reassoc.
   if (Op == "G_FCMP")
     Flags &= ~(MachineInstr::FmNsz | MachineInstr::FmArcp |

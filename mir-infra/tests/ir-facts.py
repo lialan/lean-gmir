@@ -41,6 +41,13 @@ def stores(value, end="S_ENDPGM 0"):
             f"G_STORE {value}, %2 :: (store (i32), addrspace 1)", end]
 
 
+def float_stores(op, value):
+    """Store a floating-point result in private memory, and a value in global memory."""
+    return ["liveins: $vgpr0, $vgpr1, $vgpr2_vgpr3", "%0:_(p5) = COPY $vgpr0", "%1:_(f32) = COPY $vgpr1", "%2:_(p1) = COPY $vgpr2_vgpr3",
+            f"%3:_(f32) = {op} %1, %1", "G_STORE %3, %0 :: (store (f32), addrspace 5)",
+            f"G_STORE {value}, %2 :: (store (f32), addrspace 1)", "S_ENDPGM 0"]
+
+
 def fill(size):
     """Set some bytes of private memory after a store in local memory."""
     return ["liveins: $vgpr0, $vgpr1, $vgpr2", "%0:_(p3) = COPY $vgpr0", "%1:_(p5) = COPY $vgpr1", "%2:_(i32) = COPY $vgpr2",
@@ -194,6 +201,9 @@ CASES = {
                        "the final private memory of a kernel or a shader is not an observation"),
     # The private memory differs too, but the counterexample needs the global memory.
     "kernel_both": ("amdgpu_kernel void", "", "", (stores("%1"), stores("%3")), R, None),
+    "kernel_float_private": ("amdgpu_kernel void", "", "", (float_stores("G_FADD", "%1"), float_stores("G_FMUL", "%1")), N,
+                             "the final private memory of a kernel or a shader is not an observation"),
+    "kernel_float_both": ("amdgpu_kernel void", "", "", (float_stores("G_FADD", "%3"), float_stores("G_FMUL", "%3")), R, None),
     # The new side writes one byte more. It has undefined behavior if this byte has no permission.
     "kernel_longer": ("amdgpu_kernel void", "", "", (fill(1), fill(2)), R, None),
     "function_private": ("void", "", "", (stores("%1", "SI_RETURN"), stores("%3", "SI_RETURN")), R, None),

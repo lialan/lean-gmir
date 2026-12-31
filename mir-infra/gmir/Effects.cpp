@@ -1,3 +1,4 @@
+#include "FloatFlow.h"
 #include "Licence.h"
 #include "Projection.h"
 namespace mir {
@@ -937,9 +938,7 @@ static void emitMemoryQuery(raw_ostream &S, const O &Binding, StringRef Source,
   S << "] " << (Normal ? "true" : "false") << "\n";
 }
 
-// The final bytes of a hidden space are no observation. A proof keeps them,
-// because a flat pointer can name the same bytes (GMIR/FlatMemory.lean).
-static void emitContract(raw_ostream &S, const A &Hidden) {
+void emitContract(raw_ostream &S, const A &Hidden) {
   S << "def contract : MemoryContract := {frames := []";
   for (auto [I, Space] : llvm::enumerate(Hidden))
     S << (I ? "," : ", hidden := [") << Space;
@@ -1873,6 +1872,7 @@ std::string effectSource(const O &b, bool negative, const A *Inputs,
   bool FPRead = b.getString("profile") == "amdgpu-fp-volatile/v1";
   if (FPRead && negative)
     return {};
+  bool Flow = isFloatFlow(b);
   bool Canon = FPControl || FPRead || isFPChoiceProgram(b);
   // A bad suffix input alone does not establish prefix reachability.
   if (negative &&
@@ -1884,7 +1884,7 @@ std::string effectSource(const O &b, bool negative, const A *Inputs,
     const auto &Old = obj(array(b, "effects")[0]);
     Fixed = !Old.get("undefPC") && hasAnyExt(Old);
   }
-  if (!Canon && !Fixed && !Reads && !FinalStore && negative != memory)
+  if (!Canon && !Flow && !Fixed && !Reads && !FinalStore && negative != memory)
     return {};
   std::string source;
   raw_string_ostream s(source);
@@ -1893,7 +1893,10 @@ std::string effectSource(const O &b, bool negative, const A *Inputs,
   s << "import GMIR\nopen GMIR RegionCore\nset_option maxRecDepth "
        "4096\nset_option maxHeartbeats 2000000\nset_option "
        "linter.unusedSimpArgs false\n";
-  if (Canon) {
+  if (Flow) {
+    if (!emitFloatFlow(s, b, negative))
+      return {};
+  } else if (Canon) {
     if (FPControl) {
       if (!emitFPControl(s, b, negative))
         return {};
@@ -1936,7 +1939,8 @@ std::string effectSource(const O &b, bool negative, const A *Inputs,
   }
   if (const auto *Wave = b.getObject("wave"); Wave && !negative)
     emitWaveProof(s, *Wave, true);
-  unsigned Expansions = Context ? 0 : emitExpansions(s, b, array(b, "effects"));
+  unsigned Expansions =
+      Context || Flow ? 0 : emitExpansions(s, b, array(b, "effects"));
   s << "open Lean\nrun_cmd do\n  for theoremName in [``programVerified";
   for (StringRef Name : {"flagsKept", "addedPermitted"})
     if (isLicensed(b) &&
@@ -1946,7 +1950,7 @@ std::string effectSource(const O &b, bool negative, const A *Inputs,
     s << ", ``Shared.programVerified, ``Shared.verified";
   if (b.get("volatilePrefix"))
     s << ", ``suffixVerified";
-  if (!Canon)
+  if (!Canon && !Flow)
     s << ", "
       << (negative ? (b.get("separateReads") || !hiddenSpaces(b).empty()
                           ? "``targetEnding"

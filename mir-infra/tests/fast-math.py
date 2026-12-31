@@ -18,7 +18,7 @@ HEAD = '''--- |
 MODES = {"": "", "flush": "preservesign|ieee", "zero": "preservesign|preservesign", "read": "ieee|preservesign"}
 TAIL = "".join(f'  attributes #{at} = {{ {mode and f"denormal_fpenv({mode}) "}"target-cpu"="gfx1250" "target-features"="+wavefrontsize32" }}\n'
                for at, mode in enumerate(MODES.values())) + "...\n"
-P, L, R, N = "PROVED", "LICENSED", "REFUTED", "UNKNOWN"
+P, L, R, N, U = "PROVED", "LICENSED", "REFUTED", "UNKNOWN", "UNSUPPORTED"
 REWRITES = "contract", "reassoc", "arcp", "afn"
 
 
@@ -231,6 +231,86 @@ CASES |= {
                        [PLAIN_PRODUCT, op("FADD", "m", "z", to="s"), op("FMA", "x", "y", "z", to="t"), op("FSUB", "s", "t")], N,
                        "the flag contract of G_FADD permits a different rewrite for each use"),
 }
+
+
+def load(to, address="p", kind="load (f32), addrspace 1"):
+    return f"%{to}:_(f32) = G_LOAD %{address}(p1) :: ({kind})"
+
+
+def store(value, address="q", kind="store (f32), addrspace 1"):
+    return f"G_STORE %{value}(f32), %{address}(p1) :: ({kind})"
+
+
+def branch(first, second, third):
+    """bb.0 goes to bb.1 or to bb.2, and bb.1 goes to bb.2."""
+    return [*first, "%t:_(i32) = G_CONSTANT i32 0", "%b:_(i1) = G_ICMP intpred(eq), %n(i32), %t", "G_BRCOND %b(i1), %bb.2", "G_BR %bb.1",
+            "bb.1:", *second, "bb.2:", *third]
+
+
+def choose(value, other="z"):
+    return [f"%r:_(f32) = G_PHI %{other}(f32), %bb.0, %{value}(f32), %bb.1"]
+
+
+def loop(body):
+    """The value %a is the sum of the last iteration."""
+    return ["%o:_(i32) = G_CONSTANT i32 1", "%t:_(i32) = G_CONSTANT i32 0", "G_BR %bb.1", "bb.1:",
+            "%a:_(f32) = G_PHI %z(f32), %bb.0, %r(f32), %bb.1", "%i:_(i32) = G_PHI %n(i32), %bb.0, %j(i32), %bb.1", *body,
+            "%j:_(i32) = G_SUB %i, %o", "%b:_(i1) = G_ICMP intpred(ne), %j(i32), %t", "G_BRCOND %b(i1), %bb.1", "G_BR %bb.2", "bb.2:"]
+
+
+def fused_to(name):
+    return [op("FMA", "x", "y", "z", to=name)]
+
+
+FUSED_SUM = fused_to("s")
+SPLIT_SUM = [op("FMUL", "x", "y", flags=C, to="m"), op("FADD", "m", "z", flags=C, to="s")]
+LOADED = [load("u"), op("FMUL", "u", "y", flags=C, to="m"), op("FADD", "m", "z", flags=C, to="s"), store("s")]
+VOLATILE = load("w", "q", "volatile load (f32), addrspace 1")
+# Functions with more than one block, a load or a store. Each row has the form of CASES.
+FLOW = {
+    # A rewrite in one block of a branch.
+    "branch": (branch([], SPLIT_SUM, choose("s")), branch([], FUSED_SUM, choose("s")), L, [C]),
+    "branch_kept": (branch([], SPLIT_SUM, choose("s")), branch([op("FNEG", "x", to="d")], SPLIT_SUM, choose("s")), P, None),
+    "branch_wrong": (branch([], SPLIT_SUM, choose("s")), branch([], [op("FMA", "x", "z", "y", to="s")], choose("s")), R, None),
+    "branch_reassociate": (branch([], chain("FADD", ("m", "x", "y"), ("s", "m", "z")), choose("s")),
+                           branch([], chain("FADD", ("m", "y", "z"), ("s", "x", "m")), choose("s")), L, ["reassoc"]),
+    # The flag of one block permits nothing in another block.
+    "leak": (branch([op("FMUL", "x", "y", flags=C, to="k")], [PLAIN_PRODUCT, op("FADD", "m", "z", flags=C, to="s")], choose("s", "k")),
+             branch([op("FMUL", "x", "y", flags=C, to="k")], FUSED_SUM, choose("s", "k")), R, None),
+    # LangRef permits a rewrite of two instructions in different blocks. The model does not have it.
+    "across": (branch([op("FMUL", "x", "y", flags=C, to="m")], [op("FADD", "m", "z", flags=C, to="s")], choose("s")),
+               branch([], FUSED_SUM, choose("s")), N, "permits a rewrite across blocks or accesses"),
+    "loop": (loop([op("FMUL", "a", "y", flags=C, to="m"), op("FADD", "m", "z", flags=C)]), loop([op("FMA", "a", "y", "z")]), L, [C]),
+    "loop_wrong": (loop([op("FMUL", "a", "y", to="m"), op("FADD", "m", "z")]), loop([op("FMA", "a", "y", "z")]), R, None),
+    # The operand of the rewrite is loaded, and its result is stored.
+    "memory": (LOADED, [load("u"), op("FMA", "u", "y", "z", to="s"), store("s")], L, [C]),
+    "memory_kept": ([*LOADED, op("FNEG", "z", to="d")], LOADED, P, None),
+    "memory_wrong": (LOADED, [load("u"), op("FMA", "u", "z", "y", to="s"), store("s")], R, None),
+    "memory_plain": ([line.replace("contract ", "") for line in LOADED], [load("u"), op("FMA", "u", "y", "z", to="s"), store("s")], R, None),
+    "memory_new_flag": ([line.replace("contract ", "") for line in LOADED], LOADED, R, None),
+    "memory_afn": ([load("u"), op("FSQRT", "u", flags="afn", to="s"), store("s")], [load("u"), op("FSQRT", "u", to="s"), store("s")], U, "G_FSQRT with the flag afn"),
+    # Each part has its own rewrite. The address is an expression.
+    "two_parts": (branch([load("u"), op("FMUL", "u", "y", flags=C, to="m"), op("FADD", "m", "z", flags=C, to="s"), store("s")],
+                         [op("FDIV", "x", "y", flags=A, to="v")], choose("v")),
+                  branch([load("u"), op("FMA", "u", "y", "z", to="s"), store("s")], inverse(A)[:2] + [op("FMUL", "x", "i", to="v")], choose("v")), L, [C, A]),
+    "offset": (["%c:_(i64) = G_CONSTANT i64 4", "%k:_(p1) = G_PTR_ADD %p, %c(i64)", load("u", "k"), *LOADED[1:3], store("s", "k")],
+               ["%c:_(i64) = G_CONSTANT i64 4", "%k:_(p1) = G_PTR_ADD %p, %c(i64)", load("u", "k"), op("FMA", "u", "y", "z", to="s"), store("s", "k")], L, [C]),
+    # The loaded value can be the product, and a constant can be the value of an expression of another block.
+    "reload": ([op("FMUL", "x", "y", flags=C, to="m"), store("m", "p"), load("u"), op("FADD", "u", "z", flags=C, to="s"), store("s")],
+               [op("FMUL", "x", "y", flags=C, to="m"), store("m", "p"), load("u"), op("FADD", "u", "x", to="s"), store("s")], N,
+               "a common flag of G_FMUL and G_FADD"),
+    "constant_across": (branch([THIRD, op("FNEG", "i", to="k")], [op("FDIV", "k", "y", flags=A, to="s")], choose("s")),
+                        branch([THIRD, op("FNEG", "i", to="k")], [op("FDIV", "y", "k", to="s")], choose("s")), N, "a rewrite with a constant"),
+    # Two uses of one value: in two blocks, and by a load after a store.
+    "two_uses_blocks": (branch(SPLIT_SUM, [op("FNEG", "s", to="e")], ["%k:_(f32) = G_PHI %z(f32), %bb.0, %e(f32), %bb.1", op("FSUB", "k", "s")]),
+                        branch([PLAIN_PRODUCT, op("FADD", "m", "z", to="s"), *fused_to("h")], [op("FNEG", "s", to="e")],
+                               ["%k:_(f32) = G_PHI %z(f32), %bb.0, %e(f32), %bb.1", op("FSUB", "k", "h")]), N, "a different rewrite for each use"),
+    "two_uses_memory": ([*SPLIT_SUM, store("s", "p"), load("u"), op("FSUB", "s", "u")],
+                        [PLAIN_PRODUCT, op("FADD", "m", "z", to="s"), *fused_to("h"), store("h", "p"), load("u"), op("FSUB", "s", "u")], N,
+                        "a different rewrite for each use"),
+    "stores_exchanged": ([store("x", "p"), store("y"), op("FADD", "x", "y")], [store("y"), store("x", "p"), op("FADD", "x", "y")], R, None),
+    "volatile": ([VOLATILE, *LOADED], [VOLATILE, load("u"), op("FMA", "u", "y", "z", to="s"), store("s")], U, "a volatile access"),
+}
 EQUIV = {
     # Forward and reverse status, and the status of the two directions together.
     "quotient": (QUOTIENT, inverse(A), L, L, L),
@@ -247,6 +327,17 @@ def body(name, lines):
     def register(at):
         return f"$vgpr{at}" if ty == "f32" else f"$vgpr{2 * at}_vgpr{2 * at + 1}"
 
+    if name in FLOW:
+        # A function without %r returns no value.
+        used = set(re.findall(r"%(\w+)", " ".join(lines)))
+        edges = {"bb.0:": "%bb.1, %bb.2", "bb.1:": "%bb.2"} if "bb.1:" in lines else {}
+        if "loop" in name:
+            edges = {"bb.0:": "%bb.1", "bb.1:": "%bb.1, %bb.2"}
+        result = ["$vgpr16 = COPY %r(f32)", "S_ENDPGM 0, implicit $vgpr16"] if "r" in used else ["S_ENDPGM 0"]
+        entry = [f"%{x}:_({ty}) = COPY {at}" for x, ty, at in (("x", "f32", "$vgpr0"), ("y", "f32", "$vgpr1"), ("z", "f32", "$vgpr2"), ("n", "i32", "$vgpr3"),
+                 ("p", "p1", "$vgpr4_vgpr5"), ("q", "p1", "$vgpr6_vgpr7")) if x in used]
+        body = ["bb.0:", "liveins: " + ", ".join(f"$vgpr{i}" for i in range(8)), *entry, *lines, *result]
+        return [part for line in body for part in ((line, f"successors: {edges[line]}") if line in edges else (line,))]
     used = set(re.findall(r"%(\w+)", " ".join(lines)))
     entry = [f"%{x}:_({ty}) = COPY {register(at)}" for at, x in enumerate("xyzv") if x in used]
     return ["bb.0:", "liveins: " + ", ".join(f"$vgpr{i}" for i in range(8)), *entry, *(line.replace("(f32)", f"({ty})") for line in lines),
@@ -290,10 +381,10 @@ def compare(directory, cases, code, *options):
 
 def decided(name, row, status, detail):
     assert row["status"] == status, (name, row)
-    assert ("licence" in row, "witness" in row, "claim" in row) == (status == L, status == R, status != N), (name, row)
+    assert ("licence" in row, "witness" in row, "claim" in row) == (status == L, status == R, status not in (N, U)), (name, row)
     if status == L:
         assert row["licence"] == {"flags": detail} and row["conclusion"] == "licensed_refinement", (name, row)
-    elif status == N:
+    elif status in (N, U):
         assert detail in row["reason"], (name, row)
     elif detail:
         assert row["theorem"] == detail, (name, row)
@@ -336,6 +427,13 @@ FORGED = [
     ("only", [(".site .contract true", ".keep")]),
     ("regrouped", [(".site .reassoc true", ".keep")]),
     ("only", [(".site .contract true", ".site .arcp true"), ("Extends [.contract]", "Extends [.arcp]"), ("Licensed [.contract]", "Licensed [.arcp]")]),
+    # A function with blocks. The flag is on one instruction, or the original function uses a new register.
+    ("flow-only", [('"G_FMUL",[.contract]', '"G_FMUL",[]')]),
+    ("flow-only", [(".wide (.fma .single) 131072 0 1 2", ".wide (.fma .single) 131072 0 2 1"),
+                   (".wide (.fma .single) 3 0 1 2", ".wide (.fma .single) 3 0 2 1")]),
+    ("flow-only", [(".site .contract true", ".keep")]),
+    ("flow-only", [("(32,262146,393218)", "(32,131073,393218)"), ("(.input (n:=32) 262146)", "(.input (n:=32) 131073)")]),
+    ("flow-only", [("([.part o0_0A", "([.part x1_0A"), ("([.part x1_0A x1_0Acts", "([.part o0_0A x1_0Acts")]),
 ]
 
 
@@ -348,7 +446,7 @@ def lean(directory, changes, accepted):
     path.write_text(text)
     result = subprocess.run(["lake", "env", "lean", str(path)], cwd=root, capture_output=True, text=True)
     assert (result.returncode == 0 and "KERNEL_CHECKED" in result.stdout) == accepted, (directory, changes, result.stdout[-2000:])
-    assert accepted or "rewritesPermitted" in text and "extendsOK" in result.stdout or "original" in result.stdout, (changes, result.stdout[-2000:])
+    assert accepted or "rewritesPermitted" in text and re.search("xtendsOK|original|before", result.stdout), (changes, result.stdout[-2000:])
 
 
 # The rewrite path has no model of these flags. Its fallback gives the answer of the functions. A function of the fallback has no
@@ -364,6 +462,11 @@ if __name__ == "__main__" and sys.argv[1] == "prove":
         decided(name, rows[name], status, detail)
     count = [case[2] for case in CASES.values()].count
     assert (summary["proven"], summary["licensed"], summary["refuted"], summary["unknown"]) == tuple(map(count, (P, L, R, N))), summary
+    rows, summary = compare("flow", FLOW, 4, "--forward")
+    for name, (_, _, status, detail) in FLOW.items():
+        decided(name, rows[name], status, detail)
+    compare("flow-only", {name: FLOW[name] for name in ("branch", "memory")}, 8, "--forward")
+    compare("flow-wrong", {name: FLOW[name] for name in ("branch_wrong", "memory_wrong")}, 4, "--forward")
     # The verdict of a report is also different from the verdict of a plain proof.
     _, summary = compare("only", {"fuse": CASES["fuse"]}, 8, "--forward")
     assert summary["verdict"] == L and summary["proven"] == 0, summary
@@ -371,7 +474,7 @@ if __name__ == "__main__" and sys.argv[1] == "prove":
     assert summary["verdict"] == L and summary["proven"] == 1, summary
     compare("regrouped", {"reassociate": CASES["reassociate"]}, 8, "--forward")
     compare("inverse", {"reciprocal_drop": CASES["reciprocal_drop"]}, 8, "--forward")
-    for directory in ("only", "regrouped", "inverse"):
+    for directory in ("only", "regrouped", "inverse", "flow-only"):
         lean(directory, [], True)
     for directory, changes in FORGED:
         lean(directory, changes, False)
@@ -398,7 +501,7 @@ if __name__ == "__main__" and sys.argv[1] == "prove":
         assert row.get("licence") == ({"flags": detail} if status == L else None), (name, row)
 
 if __name__ == "__main__" and sys.argv[1] == "replay":
-    for directory in ("licence", "only", "regrouped", "mixed", "partial", "both", "files"):
+    for directory in ("licence", "only", "regrouped", "mixed", "partial", "both", "files", "flow", "flow-only", "flow-wrong"):
         assert run("replay", "--strict", "--evidence", directory, code=0)["status"] == "ACCEPTED", directory
     # A changed answer, a changed flag, a changed theorem and a changed input have no acceptance.
     rejected("only", "report.json", lambda text: text.replace('"LICENSED"', '"PROVED"'), "mismatch")
@@ -408,3 +511,9 @@ if __name__ == "__main__" and sys.argv[1] == "replay":
     rejected("regrouped", "report.json", lambda text: text.replace('"flags":["reassoc"]', '"flags":["contract"]'), "mismatch")
     rejected("regrouped", "claim-0.lean", lambda text: text.replace(".site .reassoc true", ".site .reassoc false"), "missing witness")
     rejected("regrouped", "right.mir", lambda text: text.replace("G_FADD %y, %z", "G_FADD %y, %x"), "mismatch")
+    rejected("flow-only", "report.json", lambda text: text.replace('"LICENSED"', '"PROVED"'), "mismatch")
+    rejected("flow-only", "report.json", lambda text: text.replace('"flags":["contract"]', '"flags":["reassoc"]'), "mismatch")
+    for index in 0, 1:
+        rejected("flow-only", f"claim-{index}.lean", lambda text: text.replace("FlowLicensed [.contract]", "FlowLicensed [.contract,.arcp]"), "claim rejected")
+    rejected("flow-only", "right.mir", lambda text: text.replace("G_STORE %s(f32), %q(p1)", "G_STORE %s(f32), %p(p1)"), "mismatch")
+    rejected("flow-wrong", "report.json", lambda text: text.replace('"REFUTED"', '"LICENSED"'), "mismatch")

@@ -232,9 +232,10 @@ def floatingMemoryItem : FPMemoryInst → Item
   | .fp i => .site i
   | .access e => .access e
 
-def floatingMemory (old new : FPMemoryProgram) (entries : List Entry) (normal := false) (fuel := 1) : IO MemoryAnswer :=
+def floatingMemory (old new : FPMemoryProgram) (entries : List Entry) (normal := false) (fuel := 1)
+    (hidden : List Nat := []) : IO MemoryAnswer :=
   let form (p : FPMemoryProgram) := p.blocks.map fun b => ⟨b.insts.map floatingMemoryItem, b.term⟩
-  memoryForms (form old) (form new) entries normal fuel
+  memoryForms (form old) (form new) entries normal fuel hidden
 
 /-! ## Control flow -/
 
