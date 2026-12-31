@@ -738,6 +738,8 @@ std::string Lowering::openReason() const {
     unsigned Flags = rewriteFlags(G.mi(I));
     if (!Flags)
       continue;
+    if (!isClosedOperation(G.nodes[I].op, Flags))
+      return "a flag of " + name(I) + " " + UnlistedForms.str();
     for (const auto &Arg : operands(I)) {
       auto Reg = reg(Arg);
       if (!Reg || flag(obj(Arg), "def"))
@@ -748,16 +750,11 @@ std::string Lowering::openReason() const {
       unsigned J = Def.at(*Reg);
       if (isLiteral(*Reg) || !FromConstant[J])
         continue;
-      bool Sum = G.nodes[I].op == "G_FADD" || G.nodes[I].op == "G_FSUB";
-      unsigned Kind = Sum ? MachineInstr::FmContract : MachineInstr::FmArcp;
-      StringRef Inner = Sum ? "G_FMUL" : "G_FDIV";
-      if (!(Flags & Kind) ||
-          (!Sum && G.nodes[I].op != "G_FMUL" && G.nodes[I].op != "G_FDIV") ||
-          (Part(J) == Part(I) && G.nodes[J].op == Inner &&
-           (rewriteFlags(G.mi(J)) & Kind)))
+      if (Part(J) == Part(I) && G.nodes[J].op == "G_FMUL" &&
+          (rewriteFlags(G.mi(J)) & MachineInstr::FmContract))
         continue;
-      return "the flag " + std::string(Sum ? "contract" : "arcp") + " of " +
-             G.nodes[I].op + " permits a rewrite with a constant";
+      return "the flag contract of " + G.nodes[I].op +
+             " permits a rewrite with a constant";
     }
     for (unsigned J : Across[I])
       if (Flags & rewriteFlags(G.mi(J)))

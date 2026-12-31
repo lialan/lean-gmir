@@ -26,6 +26,9 @@ struct IRFacts {
   // number of a metadata node. The other side can have the same text for a
   // different fact, or for the same fact at a different access.
   Strings Unlike[2];
+  // The loads that can have a value which the caller does not select. A proof
+  // is for each content of the memory, so they limit only a counterexample.
+  Strings Loads[2];
   // The facts that a counterexample can state for its old side.
   ResultFacts Result[2];
   // The width of a result that does not fill its register.

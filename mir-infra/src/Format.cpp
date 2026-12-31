@@ -243,7 +243,7 @@ unsigned snapshotVersion(const O &Facts) {
   unsigned Number;
   require(Version.consume_front("MachineSnapshot/v") &&
               !Version.starts_with("0") && !Version.getAsInteger(10, Number) &&
-              Number >= 1 && Number <= 19,
+              Number >= 1 && Number <= 20,
           "snapshot version");
   return Number;
 }
@@ -274,8 +274,8 @@ static void checkSnapshot(const O &S) {
                   num(Ptr, "indexWidth") <= num(Ptr, "layoutWidth"),
               "pointer index width");
     require(Ptr.size() == 4 + unsigned(Vector) + unsigned(Version >= 12) &&
-                Type == Expected &&
-                num(Ptr, "width") && num(Ptr, "layoutWidth"),
+                Type == Expected && num(Ptr, "width") &&
+                num(Ptr, "layoutWidth"),
             "pointer LLT");
     flag(Ptr, "integral");
   }
@@ -367,6 +367,23 @@ static void checkSnapshot(const O &S) {
         const auto &Type = field(obj(Mem), "llt");
         require(Type == V(nullptr) || Type.getAsString(), "memory LLT");
       }
+  if (Version >= 20) {
+    const auto &Objects = array(Facts, "memoryObjects");
+    for (const auto &Item : Objects)
+      if (str(obj(Item), "kind") == "global") {
+        auto Name = str(obj(Item), "name");
+        require(!(Name.size() % 2) && llvm::all_of(Name, isHexDigit),
+                "memory object name");
+        flag(obj(Item), "constant");
+        flag(obj(Item), "local");
+      }
+    for (const auto &MI : array(Facts, "mi"))
+      for (const auto &Mem : array(obj(MI), "memory"))
+        if (const auto *Object = obj(Mem).getObject("object"))
+          require(str(*Object, "kind") != "ir" ||
+                      num(*Object, "local") < Objects.size(),
+                  "memory object number");
+  }
 }
 static V side(const O &Event) {
   const auto &Value = field(Event, "side");

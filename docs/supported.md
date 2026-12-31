@@ -592,8 +592,8 @@ make a counterexample wrong. An open fact has these effects:
   `UNKNOWN`, and the reason names the fact. Examples are `dead_on_return`,
   `range`, `nonnull`, `align`, `dereferenceable`, `noalias`, `noreturn`, an
   attribute that the tool does not know, and `!range` or `!noalias` on a memory
-  access. A load from a constant of the module (`from @name`) is also open: the
-  module has the bytes, and the caller cannot change them. `null_pointer_is_valid` is open if a side has a memory access.
+  access. A load is also open, unless the caller can select the bytes (see
+  [below](#loads-and-the-objects-of-the-llvm-ir)). `null_pointer_is_valid` is open if a side has a memory access.
   `"amdgpu-flat-work-group-size"` with a range smaller than 1 to 1024, and
   `"amdgpu-max-num-workgroups"`, are open if a side reads an input register
   that can have a workitem or workgroup number.
@@ -608,7 +608,28 @@ make a counterexample wrong. An open fact has these effects:
     text does not say which access has it. Function metadata and an attribute with
     a named type, such as `byval(%S)`, are such facts if the LLVM IR of the two
     sides is not the same text.
-- The field `irFacts` of the function in the report lists the open facts of each side.
+- The field `irFacts` of the function in the report lists the open facts of each side. It does not list the loads that only
+  prevent a counterexample.
+
+#### Loads and the objects of the LLVM IR
+
+A counterexample selects the bytes that a load reads. This is correct only if the caller can give them. The tool takes the IR
+value of the memory operand (`from %ir.p`, `from @g` or a constant expression) and finds the object that it points into, through
+`getelementptr` and casts.
+
+| Object | A function with this load can be `REFUTED` |
+| --- | --- |
+| An argument of the function | Yes |
+| A global variable that is not a constant and that other modules can write | Yes |
+| An `alloca` | Only if a store to the same address register comes before the load, in a function with one block |
+| A constant | No. The module has the bytes. If the two sides have different modules, the function can also not be `PROVED`. |
+| A global variable with `internal` or `private` linkage | No. LLVM can find each value that the module stores in it. |
+| Each other IR value: a loaded pointer, the result of a call, a `phi` or a `select` | No |
+| The constant pool, a jump table or an object of the target | No |
+| No IR value | No, if the IR function has an instruction that reads memory. If it has none, for example because its body is only `unreachable`, the IR says nothing about the load, and the answer is yes. |
+
+A file without an IR part has no IR function with the name of the machine function. This is an open fact, so none of its
+functions can be `REFUTED`.
 
 A counterexample can **state** some facts of the old side. Then the kernel checks
 that the old side keeps the facts for the inputs of the counterexample
@@ -1046,46 +1067,42 @@ This change is `LICENSED` with `"licence": {"flags": ["reassoc"]}`:
   field `licence` names the two flags. `nnan` and `ninf` on a new grouping give `UNKNOWN`: a new part of the sum can be
   infinite or a NaN when the old parts are finite. Without `nnan` and `ninf` on the new side, the change can be `LICENSED`.
 - **The opposite of a contraction is not a contraction.** A change from `G_FMA` to `G_FMUL` and
-  `G_FADD` is `REFUTED`, also with `contract`.
+  `G_FADD` is never `LICENSED`. It is `REFUTED` if the `G_FMA` has no rewrite flag, and `UNKNOWN` if it has one (see below).
 - **`ninf` on a new `G_FMA` can be wrong.** The fused result can be infinite when the two separate
   results are finite. With `ninf contract` on all instructions, the change of the example is `REFUTED`.
 - **There is a counterexample only if the set of permitted forms is complete.** If not, the verdict is
-  `UNKNOWN`, and the reason names the flag and the instructions. The set is complete only if each instruction
-  of the old side with one of these flags is in one of these groups:
-  - It is alone: its value does not depend on another instruction with the same flag, also not through other
-    operations such as `G_BITCAST`, `G_FNEG` or `G_SELECT`.
-  - It is a `G_FADD` or `G_FSUB` with `contract`, and the only such instruction that it depends on is a `G_FMUL` that is
-    one of its operands.
-  - It is a `G_FMUL` with `arcp`, and the only such instruction that it depends on is `1 / y`, which is one of its operands.
+  `UNKNOWN`, and the reason names the flag and the instruction. A compiler can use exact identities (`x * 1`, `x / 1`,
+  `x + -0.0`, `-(-x)`) before and after each rewrite, so the set must also contain the forms that they give. The set is complete only
+  if each instruction of the old side with a rewrite flag obeys all these rules:
+  - It is a `G_FADD`, `G_FSUB` or `G_FMUL`, and `contract` is its only rewrite flag.
+  - Each operand is a **free value** (see below). A constant is not a free value: it can be the value of a product that a
+    compiler folded. For a `G_FADD` or `G_FSUB`, one operand can also be a `G_FMUL` in the same block. The operands of this `G_FMUL` are then
+    free values that do not have a common input.
+  - If the sum and its product both have `contract`, both have `nsz` or none of them has it. For a `G_FSUB`, the function does not
+    flush operands to a positive zero.
+  - If the sum and its product both have `contract`, the sum has one use. LLVM does not say if two uses of one value can have
+    different rewrites, and a pass can copy the instruction. A later value that depends on the sum also has one use. The words of
+    one value that the function returns in two registers are one use. A use counts as two uses if it can run again before the
+    instruction runs again, for example in a loop that does not contain the instruction. A stored value that a later load can
+    read also has two uses.
 
-  LLVM does not say if two uses of one value can have different rewrites. A pass can copy the instruction and then rewrite one
-  copy. So the set is not complete if a value with a rewrite has two or more uses, or if this is true for a later value
-  that depends on it. The words of one value that the function returns in two registers are one use. A use
-  counts as two uses if it can run again before the instruction runs again, for example in a loop that does not contain the
-  instruction. A stored value that a later load can read also has two uses.
+  So the set is **never complete** for an instruction with `arcp`, `reassoc` or `afn`, and for each other operation with a rewrite flag:
+  - `arcp`: `x / y` is `1 * (x / y)`, and LLVM permits `a * (c / b)` as `a / (b / c)`. The result is `1 / (y / x)`. These steps have
+    no end.
+  - `G_FMA`: `fma(x, 1, z)` is `x + z`, and then the constant `x` can be a product that a compiler folded.
+  - An operation that selects, converts or negates a value: a rewrite through it can be permitted.
 
-  The denormal mode is also important. LLVM permits `x / (y / 1)` and `1 * (1 / y)`. If the function flushes operands and
-  results in the same way, or does not flush, these forms add no result. In each other mode the set is not complete
-  with `arcp` on a division. If the function flushes operands to a positive zero, the set is not complete for a product and a
-  `G_FSUB` with `contract`.
-
-  The set is never complete with `reassoc` or `afn` on the old side, or with `arcp nsz` on a division. It is also not
-  complete if only one instruction of a pair has `nsz`. A constant can be the value of an expression that a compiler
-  folded. So the set is not complete with a constant operand of a `G_FADD` or `G_FSUB` with `contract`, or of a
-  `G_FMUL` or `G_FDIV` with `arcp`. The numerator 1 is the only exception.
-
-  Also other operands can be a constant: `x / x` with `nnan` has only the result 1, and on the path where `x == 0.1` is true, a
-  compiler can change `x / z` to `0.1 / z`. So with `contract` on `G_FADD` or `G_FSUB`, and with `arcp` on `G_FMUL` or `G_FDIV`, the
-  set is complete only if each operand is a **free value**. The product and the reciprocal of the groups above are the exception, and
-  their operands must be free values. The free values are:
+  Also an operand that is not a constant in the text can be one: `x / x` with `nnan` has only the result 1, and on the path where
+  `x == 0.1` is true, a compiler can change `x + z` to `0.1 + z`. The free values are:
   - a register that is an input of the function,
   - a floating-point value that the first block loads before a store or a call, from an address that depends only on inputs and offsets,
   - a copy, a bit cast, a truncation, or a join of different free values.
 
   In addition, no comparison, condition or address and no operation outside a short list can read the value or a result that depends
-  on it. An instruction with `nnan` or `ninf` can read it only if this is the rewritten sum, product or quotient itself, its operands have
-  no common input, and no other instruction with these flags uses the same values. For each other operand the verdict is `UNKNOWN` in place of `REFUTED`. This has no effect
-  on `PROVED` and `LICENSED`.
+  on it. An instruction with `nnan` or `ninf` can read it only if this is the rewritten sum or product itself, its operands have
+  no common input, and no other instruction with these flags uses the same values.
+
+  These rules have no effect on `PROVED` and `LICENSED`.
 - **Equal instructions have their operands in the same order.** The tool does not
   use `x + y = y + x` together with a kept flag. The result is `UNKNOWN`. With `reassoc` on `G_FADD` or `G_FMUL`, the order is a rewrite
   that the flag permits.
@@ -1101,8 +1118,7 @@ This change is `LICENSED` with `"licence": {"flags": ["reassoc"]}`:
   [other limits](#floating-point-functions-with-blocks-loads-or-stores) also apply.
 - **`G_PHI` and `G_SELECT`.** `nnan`, `ninf` and `nsz` are about the value that the instruction selects. A NaN that it
   does not select has no effect. A rewrite flag on one of these instructions permits nothing alone, but LLVM permits a
-  rewrite through the instruction. So the set is not complete if this instruction and an instruction before or after it
-  have a common rewrite flag. `reassoc` or `afn` on the old side also makes the set not complete.
+  rewrite through the instruction. So a rewrite flag on it makes the set of permitted forms not complete.
   LLVM copies the flags of an IR `select` to the `G_SELECT`, but it does not copy the flags of an IR `phi`. So a `G_PHI` with
   flags occurs only in MIR that a person wrote.
 - **Limits.** There is a limit of 4 rewrites on the new side and 24 on the old side of a function or part. For a

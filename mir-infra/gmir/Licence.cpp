@@ -308,17 +308,16 @@ class Expander {
   // A counterexample is sound only if the program has every form that the
   // flags permit. The Lean theorem is about the forms of the program, so it
   // cannot find a missing one. Each expression is open by default. It is closed
-  // only in the shapes below. LangRef, "Rewrite-based flags": "When multiple
-  // instructions are involved in an expression, it is necessary that all of
-  // the instructions have the necessary rewrite-based flag present on them".
+  // only for the instructions of isClosedOperation (FreeOperands.cpp), in the
+  // shapes below. LangRef, "Rewrite-based flags": "When multiple instructions
+  // are involved in an expression, it is necessary that all of the instructions
+  // have the necessary rewrite-based flag present on them".
   //
   // 1. One instruction whose value does not depend, on any path, on another
-  //    instruction with a common flag.
-  // 2. contract: G_FADD or G_FSUB with one operand from a G_FMUL.
-  // 3. arcp: G_FMUL with one operand from a G_FDIV of the constant 1.
+  //    instruction with contract.
+  // 2. G_FADD or G_FSUB with one operand from a G_FMUL.
   //
-  // In each shape a constant operand opens the expression, except a factor of
-  // the product in shape 2 and the constant 1 of a reciprocal.
+  // A constant operand opens the expression.
   //
   // The program has one choice for each instruction. A compiler can copy an
   // instruction and rewrite one copy, so a second use opens the expression.
@@ -326,15 +325,6 @@ class Expander {
   //
   // An operand that is not a free value can have another form
   // (FreeOperands.cpp).
-  //
-  // `b / 1` and `1 * (1 / b)` are not in the program, because they are `b` and
-  // `1 / b`. That is true only if the input mode and the output mode are equal:
-  // * Both are ieee: no value changes.
-  // * Both flush to the same zero: each operation that reads `b` or `1 / b`
-  //   makes the same change to a subnormal value.
-  // * Only the output flushes: `b / 1` can be zero for a subnormal `b`.
-  // * Only the input flushes, or the zeros are different: `1 * (1 / b)` can be
-  //   a zero that `1 / b` cannot be.
   void findOpen(const O *Env) {
     // The instructions with a flag, and the constants, that reach each
     // instruction. The path can have operations of all kinds.
@@ -383,22 +373,19 @@ class Expander {
       auto Alone = [&](unsigned Flag, const Twine &Why) {
         Set("the flag " + flagNames(Flag) + " of " + Names.at(I) + " " + Why);
       };
-      auto Mode = [&](bool Input) {
-        return Env ? flushMode(*Env, integer(MI[1]), Input)
-                   : StringRef(".ieee");
-      };
-      const char *Copies = "permits a different rewrite for each use";
       if (Licence & Afn)
         return Alone(Afn, "permits an approximation that has no model");
+      if (!isClosedOperation(Op.Base, Licence))
+        return Alone(Licence, UnlistedForms);
       SmallVector<unsigned> Others;
       for (unsigned J : Reach[I])
         if (Licence & flags(J))
           Others.push_back(J);
       if (!Others.empty()) {
-        unsigned J = Others.front(), Common = Licence & flags(J);
+        unsigned J = Others.front();
         auto Open = [&](const Twine &Why) {
-          Set("the flag " + flagNames(Common, " and the flag ") + " of " +
-              Names.at(J) + " and " + Names.at(I) + " " + Why);
+          Set("the flag contract of " + Names.at(J) + " and " + Names.at(I) +
+              " " + Why);
         };
         Operation Inner(arr(Insts[J]));
         unsigned Direct = 0;
@@ -414,62 +401,37 @@ class Expander {
         }
         bool Pair = Others.size() == 1 && Direct == 1 && !Other &&
                     arr(Insts[J])[1] == MI[1];
-        bool Fused = (Op.Base == "G_FADD" || Op.Base == "G_FSUB") &&
-                     Inner.Base == "G_FMUL" && (Common & Contract);
-        auto Divisor = At(arr(arr(Insts[J])[4]).back(), J);
-        bool Quotient = Op.Base == "G_FMUL" && Inner.Base == "G_FDIV" &&
-                        Common == Arcp && isInverse(J) && !OtherConstant &&
-                        !(Divisor && FromConstant[*Divisor]);
-        if (!Pair || !(Fused || Quotient))
+        if (!Pair || !isSum(Op.Base) || Inner.Base != "G_FMUL")
           return Open("permits a rewrite that has no model");
         // The second form has nsz only if both instructions have it.
         if (Op.NSZ != Inner.NSZ)
           return Open("permits a rewrite with a part of the nsz flags");
         // The other operand of the sum can be the value of a second product.
-        if (Fused && OtherConstant)
+        if (OtherConstant)
           return Alone(Contract, "permits a fusion with a constant product");
         // The fused difference has a negation, and the zero of a negated
         // subnormal value has the sign of the value or is positive.
-        if (Fused && Op.Base == "G_FSUB" && Mode(true) == ".positiveZero")
+        if (Op.Base == "G_FSUB" && Env &&
+            flushMode(*Env, integer(MI[1]), /*Input=*/true) == ".positiveZero")
           return Alone(Contract, "permits another negation in this denormal "
                                  "mode");
         if (UsedTwice.count(I))
-          return Alone(Common, Copies);
+          return Alone(Contract, "permits a different rewrite for each use");
         continue;
       }
-      // A constant can be the value of an expression that a compiler folded:
-      // `a * b` for contract, and `1 / b` or `b / c` for arcp. The program does
-      // not have that expression.
-      if ((Licence & Contract) && isSum(Op.Base) &&
-          llvm::any_of(Args, Constant))
+      // A constant can be the value of a product that a compiler folded. The
+      // program does not have that expression.
+      if (isSum(Op.Base) && llvm::any_of(Args, Constant))
         return Alone(Contract, "permits a fusion with a constant product");
-      if (!(Licence & Arcp))
-        continue;
-      if (Op.Base == "G_FMUL" && llvm::any_of(Args, Constant))
-        return Alone(Arcp,
-                     "permits a division by the reciprocal of a constant");
-      if (Op.Base != "G_FDIV")
-        continue;
-      if (Constant(Args[1]))
-        return Alone(Arcp, "permits other reciprocals of a constant");
-      if (Constant(Args[0]) && !isInverse(I))
-        return Alone(Arcp, "permits other quotients with the value of the "
-                           "constant");
-      // The product of the second form has no nsz. For `1 / b` it is
-      // `1 * (1 / b)`, and nsz can change the sign of its operand.
-      if (Op.NSZ)
-        return Alone(Arcp, "together with nsz permits a rewrite that has no "
-                           "model");
-      if (Mode(true) != Mode(false))
-        return Alone(Arcp, "permits a rewrite that has no model in this "
-                           "denormal mode");
-      if (UsedTwice.count(I) && !isInverse(I))
-        return Alone(Arcp, Copies);
     }
     if (!OpenOperand.empty()) {
       unsigned I = *OpenOperand.begin();
+      // The program has the steps of a reduction as sums.
+      StringRef Why = UnlistedForms;
+      if (isClosedOperation(Names.at(I), Flags.at(I)))
+        Why = "permits a rewrite with another form of an operand";
       S.Open = "the flag " + flagNames(Flags.at(I)) + " of " + Names.at(I) +
-               " permits a rewrite with another form of an operand";
+               " " + Why.str();
     }
   }
 

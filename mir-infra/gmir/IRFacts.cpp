@@ -19,10 +19,12 @@
 #include "llvm/ADT/StringSet.h"
 #include "llvm/AsmParser/Parser.h"
 #include "llvm/CodeGen/MachineMemOperand.h"
+#include "llvm/CodeGen/PseudoSourceValue.h"
 #include "llvm/IR/AutoUpgrade.h"
 #include "llvm/IR/Constants.h"
 #include "llvm/IR/DataLayout.h"
 #include "llvm/IR/Function.h"
+#include "llvm/IR/InstIterator.h"
 #include "llvm/IR/LLVMContext.h"
 #include "llvm/IR/Module.h"
 #include "llvm/Support/AMDGPUAddrSpace.h"
@@ -91,11 +93,23 @@ std::optional<unsigned> registerBits(StringRef Name, const Triple &Target) {
   return std::nullopt;
 }
 
+// The kind of the object that an access with an IR value points into, or an
+// empty string for another access. An older snapshot does not have the objects.
+std::string objectKind(const O &Facts, const O &Mem) {
+  const auto *Object = Mem.getObject("object");
+  if (!Object || str(*Object, "kind") != "ir")
+    return "";
+  const auto *Objects = Facts.getArray("memoryObjects");
+  return Objects ? str(obj((*Objects)[num(*Object, "local")]), "kind")
+                 : "not recorded";
+}
+
 // What the two bodies do. A fact about an effect that no body has is harmless.
 struct BodyUse {
   bool Loads = false, Stores = false, Ordered = false, Calls = false,
        Loops = false, PrivateStores = false, UnwrittenLoads = false,
-       Traps = false, Undefined = false, Intrinsics = false, Blocks = false;
+       UnwrittenAllocas = false, Traps = false, Undefined = false,
+       Intrinsics = false, Blocks = false;
   std::set<std::string> Inputs;
   bool memory() const { return Loads || Stores; }
   // An undefined result is the only difference that needs the old result: no
@@ -152,15 +166,20 @@ struct BodyUse {
         Stores |= (Flags & MachineMemOperand::MOStore) != 0;
         Ordered |=
             (Flags & MachineMemOperand::MOVolatile) || num(Mem, "success");
-        if (num(Mem, "addressSpace") != AMDGPUAS::PRIVATE_ADDRESS)
+        bool Private = num(Mem, "addressSpace") == AMDGPUAS::PRIVATE_ADDRESS;
+        bool Alloca = objectKind(Facts, Mem) == "alloca";
+        if (!Private && !Alloca)
           continue;
         uint64_t Bytes = 0;
         bool Known = OneBlock && Address && Mem.getString("bytes") &&
                      !Mem.getString("bytes")->getAsInteger(10, Bytes);
-        if (Flags & MachineMemOperand::MOLoad)
-          UnwrittenLoads |= !Known || Written[*Address] < Bytes;
+        if ((Flags & MachineMemOperand::MOLoad) &&
+            (!Known || Written[*Address] < Bytes)) {
+          UnwrittenLoads |= Private;
+          UnwrittenAllocas |= Alloca;
+        }
         if (Flags & MachineMemOperand::MOStore) {
-          PrivateStores = true;
+          PrivateStores |= Private;
           if (Known)
             Written[*Address] = std::max(Written[*Address], Bytes);
         }
@@ -677,6 +696,79 @@ bool selectsMachineOption(StringRef Option) {
   return Name == "amdgpu-xnack" || Name == "amdgpu-sramecc";
 }
 
+// A counterexample selects the bytes that a load reads. The caller can give
+// them only if they are in one of these objects:
+//
+// * An object of an argument.
+// * A global variable that is not a constant and that other modules can write.
+// A
+//   module that writes its own variable can always write the same value.
+// * An alloca, for bytes that the function wrote.
+//
+// Constants gets the names of the constants. Their bytes are in the module, and
+// two modules can have different bytes.
+void readLoads(const O &Facts, const Function *F, const BodyUse &Use,
+               std::set<std::string> &Constants, std::set<std::string> &Loads) {
+  // An IR body without a load says nothing about a load of the machine code.
+  bool Body = F && llvm::any_of(instructions(*F), [](const Instruction &I) {
+                return I.mayReadFromMemory();
+              });
+  constexpr StringLiteral NoObject = "a load without an object of the LLVM IR";
+  for (const auto &Row : array(Facts, "mi")) {
+    const auto &MI = obj(Row);
+    if (flag(MI, "return") || flag(MI, "call"))
+      continue;
+    const auto &Memory = array(MI, "memory");
+    if (Body && Memory.empty() && flag(MI, "load"))
+      Loads.insert(NoObject.str());
+    for (const auto &V : Memory) {
+      const auto &Mem = obj(V);
+      if (!(num(Mem, "flags") & MachineMemOperand::MOLoad))
+        continue;
+      const auto *Object = Mem.getObject("object");
+      if (!Object) {
+        if (Body)
+          Loads.insert(NoObject.str());
+        continue;
+      }
+      if (str(*Object, "kind") == "pseudo") {
+        unsigned Kind = num(*Object, "psv");
+        if (Kind != PseudoSourceValue::Stack &&
+            Kind != PseudoSourceValue::FixedStack)
+          Loads.insert("a load from an object that the compiler made");
+        continue;
+      }
+      auto Kind = objectKind(Facts, Mem);
+      if (Kind == "argument")
+        continue;
+      if (Kind == "alloca") {
+        if (Use.UnwrittenAllocas)
+          Loads.insert("a load from an alloca without a store before it");
+        continue;
+      }
+      if (Kind == "not recorded") {
+        Constants.insert("the object of a memory access, which the snapshot "
+                         "does not have");
+        continue;
+      }
+      if (Kind != "global") {
+        Loads.insert("a load from an unknown object of the LLVM IR");
+        continue;
+      }
+      const auto &Global =
+          obj(array(Facts, "memoryObjects")[num(*Object, "local")]);
+      auto Name = str(Global, "name");
+      if (auto Text = fromHex(Name); json::isUTF8(Text))
+        Name = Text;
+      if (flag(Global, "constant"))
+        Constants.insert("the constant @" + Name + " of a memory access");
+      else if (flag(Global, "local"))
+        Loads.insert("a load from @" + Name +
+                     ", which only its module can write");
+    }
+  }
+}
+
 void readMachine(IRFacts &Facts, const Module *Old, const Module *New,
                  std::set<std::string> (&Open)[2]) {
   if (!Old || !New)
@@ -904,30 +996,18 @@ IRFacts readIRFacts(const Pair &P, bool Interface, ModuleCache &Modules,
         }
       }
     }
+    std::set<std::string> Constants, Loads;
+    readLoads(object(*Sides[I], "facts"), F, Use, Constants, Loads);
+    Open.insert(Constants.begin(), Constants.end());
+    if (Parsed[0] != Parsed[1])
+      Unlike.insert(Constants.begin(), Constants.end());
+    Result.Loads[I].assign(Loads.begin(), Loads.end());
     auto Text = str(*Sides[I], "mir");
     StringRef Rest = Text;
     while (!Rest.empty()) {
       auto [Line, Tail] = Rest.split('\n');
       Rest = Tail;
       StringRef Access = Line.split(":: (").second;
-      // The module has the bytes of a constant, so a caller cannot change them.
-      SmallVector<StringRef> Globals;
-      Access.split(Globals, " from @");
-      for (StringRef Item : ArrayRef(Globals).drop_front()) {
-        bool Quoted = Item.consume_front("\"");
-        auto Global = Item.take_until([&](char C) {
-          return Quoted ? C == '"' : StringRef(" ,+)").contains(C);
-        });
-        const auto *Variable =
-            Parsed[I] ? Parsed[I]->getGlobalVariable(Global, true) : nullptr;
-        if (Variable && !Variable->isConstant())
-          continue;
-        auto Fact = "the constant @" + Global.str() + " of a memory access";
-        Open.insert(Fact);
-        // Two modules can have different bytes.
-        if (Parsed[0] != Parsed[1])
-          Unlike.insert(Fact);
-      }
       SmallVector<StringRef> Match;
       while (Metadata.match(Access, &Match)) {
         // The text does not say which access has the fact, so it has no equal
@@ -990,6 +1070,8 @@ void IRFacts::limitChoices(O &Binding) const {
 std::string IRFacts::refutationGap(const O &Binding, bool Total) const {
   std::set<std::string> All(Open[0].begin(), Open[0].end());
   All.insert(Open[1].begin(), Open[1].end());
+  for (const auto &Side : Loads)
+    All.insert(Side.begin(), Side.end());
   if (Total || !statesResultFacts(Binding))
     for (const auto &Side : Result)
       All.insert(Side.Names.begin(), Side.Names.end());

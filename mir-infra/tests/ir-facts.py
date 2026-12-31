@@ -70,8 +70,8 @@ def sum_of_loads(first, second, swap):
             "%9:_(i32) = G_ADD %3, %2" if swap else "%9:_(i32) = G_ADD %2, %3", *RETURN]
 
 
-def load_of(name, sides):
-    return tuple([x.replace("(load (i32)", f"(load (i32) from @{name}") for x in side] for side in sides)
+def load_of(source, sides):
+    return tuple([x.replace("(load (i32)", f"(load (i32) from {source}") for x in side] for side in sides)
 
 
 def pair(number, amount):
@@ -165,10 +165,23 @@ CASES = {
     "named_type": ("i32", "i32 %x, ptr addrspace(5) byval(%S) %p", "", EQUAL, N, COMPARE + "byval(%S) of argument 1"),
     "plain_type": ("i32", "i32 %x, ptr addrspace(5) byval(i32) %p", "", EQUAL, P, None),
     # The module has the bytes of a constant, and the caller can write the other global.
-    "load_constant": ("i32", "ptr addrspace(5) %p", "", load_of("constant", load("")), N, "the constant @constant of a memory access"),
-    "load_constant_equal": ("i32", TWO, "", load_of("constant", (sum_of_loads("", "", 0), sum_of_loads("", "", 1))), N,
+    "load_constant": ("i32", "ptr addrspace(5) %p", "", load_of("@constant", load("")), N, "the constant @constant of a memory access"),
+    "load_constant_equal": ("i32", TWO, "", load_of("@constant", (sum_of_loads("", "", 0), sum_of_loads("", "", 1))), N,
                             COMPARE + "the constant @constant of a memory access"),
-    "load_global": ("i32", "ptr addrspace(5) %p", "", load_of("global", load("")), R, None),
+    "load_global": ("i32", "ptr addrspace(5) %p", "", load_of("@global", load("")), R, None),
+    "load_expression": ("i32", "ptr addrspace(5) %p", "", load_of("`ptr addrspace(5) getelementptr (i8, ptr addrspace(5) @constant, i32 4)`",
+                                                                  load("")), N, "the constant @constant of a memory access"),
+    "load_offset_constant": ("i32", "ptr addrspace(5) %p", "", load_of("%ir.a", load("")), N, "the constant @constant of a memory access"),
+    # No other module can write this variable.
+    "load_internal": ("i32", "ptr addrspace(5) %p", "", load_of("@internal", load("")), N, "a load from @internal, which only its module can write"),
+    "load_offset_argument": ("i32", "ptr addrspace(5) %p", "", load_of("%ir.a", load("")), R, None),
+    "load_unknown_object": ("i32", "ptr addrspace(5) %p", "", load_of("%ir.a", load("")), N, "a load from an unknown object of the LLVM IR"),
+    "load_two_objects": ("i32", "ptr addrspace(5) %p, i1 %c", "", load_of("%ir.a", load("")), N, "a load from an unknown object of the LLVM IR"),
+    "load_alloca": ("i32", "ptr addrspace(5) %p", "", load_of("%ir.a", load("")), N, "a load from an alloca without a store before it"),
+    # The IR part has a load, and the machine code does not say which object it reads.
+    "load_no_object": ("i32", "ptr addrspace(5) %p", "", load(""), N, "a load without an object of the LLVM IR"),
+    # The limit is only for a counterexample.
+    "load_internal_equal": ("i32", TWO, "", load_of("@internal", (sum_of_loads("", "", 0), sum_of_loads("", "", 1))), P, None),
     "load_plain": ("i32", "ptr addrspace(5) %p", "", load(""), R, None),
     # These cannot exclude a witness: the entry contract gives a defined value, and the type fills its register.
     "noundef": ("noundef i32", "i32 noundef %x", "", WRONG, R, None),
@@ -248,6 +261,18 @@ CASES = {
 }
 
 
+# The IR body of a function. The other functions have no instruction before the end.
+SPACE = "ptr addrspace(5)"
+BODIES = {
+    "load_offset_constant": f"%a = getelementptr i8, {SPACE} @constant, i32 4",
+    "load_offset_argument": f"%a = getelementptr i8, {SPACE} %p, i32 4",
+    "load_unknown_object": f"%a = load {SPACE}, {SPACE} %p",
+    "load_two_objects": f"%a = select i1 %c, {SPACE} %p, {SPACE} @constant",
+    "load_alloca": "%a = alloca i32, addrspace(5)",
+    "load_no_object": f"%a = load i32, {SPACE} %p",
+}
+
+
 XNACK = "amdgpu.xnack"
 SIZES = "exactly one of +wavefrontsize32 and +wavefrontsize64"
 OPTION = "no counterexample because the tool does not use a fact of the LLVM IR: recorded option -fp-contract=fast"
@@ -314,7 +339,8 @@ def write():
         for index, (name, (result, args, attributes, code, *_)) in enumerate(CASES.items()):
             result, args, attributes = (x[side] if isinstance(x, list) else x for x in (result, args, attributes))
             metadata, attributes = (attributes, "") if attributes.startswith("!") else ("", attributes)
-            heads.append(f"  define {result} @{name}({args}) #{index} {metadata} {{ unreachable }}\n")
+            body = BODIES.get(name, "")
+            heads.append(f"  define {result} @{name}({args}) #{index} {metadata} {{\n    {body}\n    unreachable\n  }}\n")
             # The control flow profile is for gfx1250.
             gpu = GPU.replace("gfx1100", "gfx1250") if name.startswith("loop") else GPU
             groups.append(f"  attributes #{index} = {{ {attributes} {gpu} }}\n")
@@ -322,7 +348,7 @@ def write():
             bodies.append(f"---\nname: {name}\ntracksRegLiveness: true\nbody: |\n  bb.0:\n{lines}...\n")
         # The two modules give one name and one number different meanings.
         heads.insert(0, f"  %S = type {{ i{32 << side} }}\n")
-        heads.insert(1, "  @constant = addrspace(5) constant i32 3\n  @global = addrspace(5) global i32 3\n")
+        heads.insert(1, "  @constant = addrspace(5) constant i32 3\n  @global = addrspace(5) global i32 3\n  @internal = internal addrspace(5) global i32 3\n")
         nodes = f"  !0 = !{{i32 0, i32 {100 - 90 * side}}}\n  !1 = !{{i32 {side + 1}}}\n"
         text = '--- |\n  target triple = "amdgcn-amd-amdhsa"\n' + "".join(heads + groups) + nodes + "...\n" + "".join(bodies)
         path.write_text(text)

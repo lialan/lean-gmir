@@ -1,7 +1,24 @@
 #include "Licence.h"
 #include "llvm/CodeGen/MachineInstr.h"
 // A counterexample needs each permitted form of an expression with a rewrite
-// flag. The program does not have the forms that a compiler gets when an
+// flag. A compiler can insert or remove an exact identity (`x * 1`, `x / 1`,
+// `x + -0.0`, `-(-x)`) and then use a flag, also on the inserted instruction.
+// So a set of forms is closed only for the instructions in isClosedOperation:
+//
+// contract and no other rewrite flag, on G_FADD, G_FSUB and G_FMUL.
+//   The flag permits one step: the product of a sum loses its rounding. An
+//   identity adds no result: `fma(x, 1, z)` is `x + z`, `fma(x, y, -0.0)` is
+//   `x * y`, and `fma(x * y, 1, z)` is `x * y + z`.
+//
+// Each other flag or instruction opens the set:
+// * arcp. `y` is `1 * (y / 1)`, and `a * (c / b)` can be `a / (b / c)`. So `y`
+//   can be `1 / (1 / y)`, `x / y` can be `1 / (y / x)`, and so on without end.
+// * G_FMA. A compiler removes a factor 1 or an addend -0.0, and then the flags
+//   are on a sum or a product.
+// * An operation that selects, converts or negates a value. The flag can
+//   permit a rewrite through it.
+//
+// The program also does not have the forms that a compiler gets when an
 // operand is a constant: it can be the value of a product or of a quotient that
 // the compiler folded. A compiler can find such a constant in many ways: from a
 // comparison on the path, from the result of an operation (`x / x`, or `x * x`
@@ -34,13 +51,9 @@
 // instruction can have a partner (see below). No other instruction with nnan or
 // ninf can depend on a value of the expression.
 //
-// Two computed operands are not possible constants. They are the partners of
-// the shapes 2 and 3 of Expander::findOpen:
-//
-// * The product `a * b` of a sum, for two free values without a common input.
-//   With `a = 1` the product can have each value of `b`.
-// * The reciprocal `1 / b` of a product, for a free `b`. It is 1 for `b = 1`
-//   and 0.5 for `b = 2`.
+// One computed operand is not a possible constant: the product `a * b` of a
+// sum, for two free values without a common input. With `a = 1` the product can
+// have each value of `b`. It is shape 2 of Expander::findOpen.
 namespace mir {
 namespace {
 constexpr unsigned AnyValue = MachineInstr::FmNsz | MachineInstr::FmArcp |
@@ -218,8 +231,8 @@ bool Values::isLoaded(unsigned I) const {
   auto Type = Types.find(G.nodes[I].defs[0]);
   if (Type == Types.end() || !Type->second.contains('f'))
     return false;
-  // A pseudo object can be the constant pool. IRFacts.cpp has the rule for a
-  // constant of the module.
+  // A pseudo object can be the constant pool. IRFacts.cpp has the rule for the
+  // objects of the module.
   for (const auto &Item : array(G.mi(I), "memory"))
     if (const auto *Object = obj(Item).getObject("object"))
       if (str(*Object, "kind") != "ir")
@@ -287,53 +300,20 @@ bool Values::isAlone(unsigned I) const {
 // J is an operand of I. Expander::findOpen has the rule for the flags that the
 // two instructions have in common.
 bool Values::isPartner(unsigned I, unsigned J) const {
-  if ((op(I) == "G_FADD" || op(I) == "G_FSUB") && op(J) == "G_FMUL")
-    return areFree(J);
-  // Expander::findOpen compares the numerator with 1.
-  if (op(I) == "G_FMUL" && op(J) == "G_FDIV" && G.nodes[J].inputs.size() == 2)
-    return (rewriteFlags(G.mi(I)) & rewriteFlags(G.mi(J)) &
-            MachineInstr::FmArcp) &&
-           isConstant(throughCopies(G.nodes[J].inputs[0].def)) &&
-           isFree(G.nodes[J].inputs[1].def);
-  return false;
+  return (op(I) == "G_FADD" || op(I) == "G_FSUB") && op(J) == "G_FMUL" &&
+         areFree(J);
 }
 
 bool Values::opens(unsigned I) const {
-  unsigned Licence = rewriteFlags(G.mi(I));
-  StringRef Op = op(I);
-  // These operations are not a sum, a product or a quotient. So no flag permits
-  // a rewrite with the value of an operand.
-  bool Other =
-      llvm::StringSwitch<bool>(Op)
-          .Cases({"G_FMA", "G_FNEG", "G_FABS", "G_SELECT", "G_PHI"}, true)
-          .Cases({"G_FPEXT", "G_FPTRUNC", "G_FCANONICALIZE"}, true)
-          .Default(false);
-  bool Product = Op == "G_FMUL" || Op == "G_FDIV";
-  bool Sum = Op == "G_FADD" || Op == "G_FSUB";
-  if (((Licence & MachineInstr::FmContract) && !Other && !Product) ||
-      ((Licence & MachineInstr::FmArcp) && !Other && !Sum))
-    return llvm::any_of(G.nodes[I].inputs, [&](const Read &R) {
-      unsigned J = throughCopies(R.def);
-      // Expander::findOpen has the rule for a literal.
-      return !isConstant(J) && !isFree(R.def) && !isPartner(I, J);
-    });
-  // An equality can put another expression in the place of an operand. Nothing
-  // compares a free value.
-  if (llvm::none_of(llvm::seq(0u, N), [&](unsigned J) {
-        return J != I && (rewriteFlags(G.mi(J)) & Licence);
-      }))
-    return false;
-  std::set<unsigned> Seen;
-  SmallVector<unsigned> Work(Sources[I].begin(), Sources[I].end());
-  while (!Work.empty()) {
-    unsigned J = Work.pop_back_val();
-    if (isFree(J) || !Seen.insert(J).second)
-      continue;
-    if (Observed.count(J))
-      return true;
-    Work.append(Sources[J].begin(), Sources[J].end());
-  }
-  return false;
+  return !isClosedOperation(op(I), rewriteFlags(G.mi(I))) ||
+         llvm::any_of(G.nodes[I].inputs, [&](const Read &R) {
+           return !isFree(R.def) && !isPartner(I, throughCopies(R.def));
+         });
+}
+
+bool isClosedOperation(StringRef Op, unsigned Licence) {
+  return Licence == MachineInstr::FmContract &&
+         (Op == "G_FADD" || Op == "G_FSUB" || Op == "G_FMUL");
 }
 
 std::vector<bool> hasOpenOperand(const Graph &G) {

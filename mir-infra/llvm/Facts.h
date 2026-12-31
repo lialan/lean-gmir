@@ -3,6 +3,7 @@
 #include "Address.h"
 #include "Preserved.h"
 #include "llvm/ADT/StringExtras.h"
+#include "llvm/Analysis/ValueTracking.h"
 #include "llvm/CodeGen/MachineFrameInfo.h"
 #include "llvm/CodeGen/MachineMemOperand.h"
 #include "llvm/CodeGen/MachineRegisterInfo.h"
@@ -13,7 +14,9 @@
 #include "llvm/CodeGen/TargetRegisterInfo.h"
 #include "llvm/CodeGen/TargetSubtargetInfo.h"
 #include "llvm/IR/Constants.h"
+#include "llvm/IR/GlobalVariable.h"
 #include "llvm/IR/InstrTypes.h"
+#include "llvm/IR/Instructions.h"
 #include "llvm/IR/Intrinsics.h"
 #include "llvm/IR/MemoryModelRelaxationAnnotations.h"
 #include "llvm/IR/Metadata.h"
@@ -100,6 +103,23 @@ llvm::json::Object extraInfo(const llvm::MachineInstr &I, bool Atomic) {
   if (!Other.empty())
     Extra["other"] = std::move(Other);
   return Extra;
+}
+
+// The object that the IR value of a memory operand points into. The kind is
+// "unknown" if LLVM does not find one object.
+llvm::json::Object objectFacts(const llvm::Value *Base) {
+  using namespace llvm;
+  const Value *Root =
+      Base->getType()->isPointerTy() ? getUnderlyingObject(Base) : nullptr;
+  if (const auto *Global = dyn_cast_or_null<GlobalVariable>(Root))
+    return json::Object{{"kind", "global"},
+                        {"name", toHex(Global->getName(), /*LowerCase=*/true)},
+                        {"constant", Global->isConstant()},
+                        {"local", Global->hasLocalLinkage()}};
+  StringRef Kind = isa_and_nonnull<Argument>(Root)     ? "argument"
+                   : isa_and_nonnull<AllocaInst>(Root) ? "alloca"
+                                                       : "unknown";
+  return json::Object{{"kind", Kind}};
 }
 
 llvm::json::Object machineFacts(const llvm::MachineFunction &MF) {
@@ -379,6 +399,12 @@ llvm::json::Object machineFacts(const llvm::MachineFunction &MF) {
     v["usesNoDbg"] = std::move(uses);
     regs.push_back(std::move(v));
   }
+  // The number of an object is its position.
+  json::Array Objects;
+  for (unsigned Count = bases.size(); Count; --Count)
+    Objects.push_back(nullptr);
+  for (const auto &[Base, Number] : bases)
+    Objects[Number] = objectFacts(Base);
   std::string Props;
   raw_string_ostream OS(Props);
   MF.getProperties().print(OS);
@@ -394,7 +420,7 @@ llvm::json::Object machineFacts(const llvm::MachineFunction &MF) {
                      {"frameAddress", frame.isFrameAddressTaken()},
                      {"returnAddress", frame.isReturnAddressTaken()},
                      {"winCFI", MF.hasWinCFI()}};
-  return json::Object{{"format", "MachineSnapshot/v19"},
+  return json::Object{{"format", "MachineSnapshot/v20"},
                       {"callFrameSetup", TII.getCallFrameSetupOpcode()},
                       {"callFrameDestroy", TII.getCallFrameDestroyOpcode()},
                       {"amdgpu", mircapture::amdgpuFacts(MF)},
@@ -408,6 +434,7 @@ llvm::json::Object machineFacts(const llvm::MachineFunction &MF) {
                       {"ssa", MRI.isSSA()},
                       {"blocks", std::move(blocks)},
                       {"mi", std::move(rows)},
+                      {"memoryObjects", std::move(Objects)},
                       {"vregs", std::move(regs)}};
 }
 } // namespace

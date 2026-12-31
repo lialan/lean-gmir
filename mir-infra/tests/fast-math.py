@@ -48,6 +48,8 @@ C, A = "contract", "arcp"
 THREE, THIRD = number("c", "3.000000e+00"), number("i", "0x3FD5555560000000")
 UNIT, TENTH = number("o", "1.000000e+00"), number("t", "0x3FB99999A0000000")
 HUNDREDTH = number("h", "0x3F847AE160000000")
+# The set of the forms of the old side is not known.
+FORMS = "permits forms that have no model"
 PLAIN_PRODUCT = op("FMUL", "x", "y", to="m")
 QUOTIENT, WRONG = [op("FDIV", "x", "y", flags=A)], [op("FDIV", "y", "x", flags="afn")]
 NEGATED = op("FNEG", "z", to="n")
@@ -78,10 +80,11 @@ CASES = {
     "fuse_total": (separate("", C), fused(), R, None),
     "reciprocal_plain": ([op("FDIV", "x", "y")], inverse(), R, None),
     # The reverse of a contraction is not a contraction.
-    "split": (fused(C), separate(C), R, None),
+    "split": (fused(), separate(""), R, None),
+    "split_flag": (fused(C), separate(C), N, FORMS),
     # The flag does not permit these results.
     "fuse_wrong": (separate(C), fused(args="xzy"), R, None),
-    "reciprocal_wrong": (QUOTIENT, inverse(args="yx"), R, None),
+    "reciprocal_wrong": (QUOTIENT, inverse(args="yx"), N, FORMS),
     # Each use of a product has its own fusion.
     "second_use": ([*separate(C)[:1], op("FADD", "m", "z", flags=C, to="s"), op("FSUB", "s", "m")],
                    [PLAIN_PRODUCT, op("FMA", "x", "y", "z", to="s"), op("FSUB", "s", "m")], L, [C]),
@@ -110,13 +113,13 @@ CASES |= {
     "approximate_other": ([op("FDIV", "x", "y", flags="afn")], WRONG, N, "value of an operation is not known: G_FDIV with the flag afn"),
     # The model does not have each permitted form of these old sides, so a difference is no counterexample.
     "divide_to_multiply": ([op("FDIV", "y", "z", flags=A, to="p"), op("FDIV", "x", "p", flags=A)],
-                           [op("FDIV", "z", "y", flags=A, to="q"), op("FMUL", "x", "q", flags=A)], N, "the flag arcp of G_FDIV and G_FDIV"),
+                           [op("FDIV", "z", "y", flags=A, to="q"), op("FMUL", "x", "q", flags=A)], N, FORMS),
     "multiply_to_divide": ([op("FDIV", "z", "y", flags=A, to="q"), op("FMUL", "x", "q", flags=A)],
-                           [op("FDIV", "y", "z", flags=A, to="p"), op("FDIV", "x", "p", flags=A)], N, "the flag arcp of G_FDIV and G_FMUL"),
+                           [op("FDIV", "y", "z", flags=A, to="p"), op("FDIV", "x", "p", flags=A)], N, FORMS),
     "two_reciprocals": ([number("o", "1.000000e+00"), THREE, number("b", "7.000000e+00"), op("FDIV", "o", "c", flags=A, to="i"),
                          op("FMUL", "b", "i", flags=A, to="d"), op("FDIV", "x", "d", flags=A)],
                         [THREE, number("b", "7.000000e+00"), op("FDIV", "c", "b", flags=A, to="q"), op("FMUL", "x", "q", flags=A)], N,
-                        "other reciprocals of a constant"),
+                        FORMS),
     "through_integer": ([*separate(C)[:1], "%i:_(i32) = G_BITCAST %m(f32)", "%w:_(i64) = G_ZEXT %i(i32)", "%t:_(i32) = G_TRUNC %w(i64)",
                          "%n:_(f32) = G_BITCAST %t(i32)", op("FADD", "n", "z", flags=C)], fused(C), N, "the flag contract of G_FMUL and G_FADD"),
     "through_negation": ([*separate(C)[:1], op("FNEG", "m", to="n"), op("FSUB", "z", "n", flags=C)], fused(C), N,
@@ -126,20 +129,27 @@ CASES |= {
     "three_products": ([op("FMUL", "x", "y", flags=C, to="m"), op("FMUL", "m", "z", flags=C)],
                        [op("FMUL", "y", "z", flags=C, to="m"), op("FMUL", "x", "m", flags=C)], N, "the flag contract of G_FMUL and G_FMUL"),
     "nsz_of_sum": (separate(C, "nsz contract"), [op("FMA", "x", "y", "z", flags="nsz contract")], N, "a part of the nsz flags"),
-    "wrong_constant": ([THREE, op("FDIV", "x", "c", flags=A)], [THREE, op("FMUL", "x", "c")], N, "other reciprocals of a constant"),
-    "constant_factor": ([THIRD, op("FMUL", "x", "i", flags=A)], [THREE, op("FDIV", "x", "c")], N, "by the reciprocal of a constant"),
+    "wrong_constant": ([THREE, op("FDIV", "x", "c", flags=A)], [THREE, op("FMUL", "x", "c")], N, FORMS),
+    "constant_factor": ([THIRD, op("FMUL", "x", "i", flags=A)], [THREE, op("FDIV", "x", "c")], N, FORMS),
     # A constant can be the value of a folded expression. The two steps of the first pair are the next two pairs.
     "constant_numerator": ([THIRD, op("FDIV", "i", "y", flags=A)], [UNIT, THREE, op("FDIV", "o", "y", to="p"), op("FDIV", "p", "c")], N,
-                           "other quotients with the value of the constant"),
+                           FORMS),
     "constant_numerator_product": ([THIRD, op("FDIV", "i", "y", flags=A)],
                                    [UNIT, THIRD, op("FDIV", "o", "y", flags=A, to="p"), op("FMUL", "i", "p", flags=A)], L, [A]),
     "constant_numerator_quotient": ([UNIT, THIRD, op("FDIV", "o", "y", flags=A, to="p"), op("FMUL", "i", "p", flags=A)],
-                                    [UNIT, THREE, op("FDIV", "o", "y", to="p"), op("FDIV", "p", "c")], N, "the flag arcp of G_FDIV and G_FMUL"),
-    "reciprocal_of_input": ([UNIT, op("FDIV", "o", "y", flags=A)], [UNIT, op("FDIV", "y", "o")], R, None),
+                                    [UNIT, THREE, op("FDIV", "o", "y", to="p"), op("FDIV", "p", "c")], N, FORMS),
+    "reciprocal_of_input": ([UNIT, op("FDIV", "o", "y", flags=A)], [UNIT, op("FDIV", "y", "o")], N, FORMS),
     # The constant is the rounded product of 0.1 and 0.1.
     "constant_addend": ([HUNDREDTH, op("FADD", "h", "z", flags=C)], [TENTH, op("FMA", "t", "t", "z")], N, "a fusion with a constant product"),
     "constant_addend_fused": ([HUNDREDTH, *separate(C, args="mh")], [TENTH, PLAIN_PRODUCT, op("FMA", "t", "t", "m")], N,
                               "a fusion with a constant product"),
+    # LLVM changes `fma x, 1, z` to `x + z`, and the constant is the rounded product of 0.1 and 0.1.
+    "fma_by_one": ([HUNDREDTH, UNIT, op("FMA", "h", "o", "z", flags=C)], [TENTH, op("FMA", "t", "t", "z")], N, FORMS),
+    "fma_by_one_swapped": ([HUNDREDTH, UNIT, op("FMA", "o", "h", "z", flags=C)], [TENTH, op("FMA", "t", "t", "z")], N, FORMS),
+    "fma_plus_zero": ([THIRD, number("n", "-0.000000e+00"), op("FMA", "x", "i", "n", flags=A)], [THREE, op("FDIV", "x", "c")], N, FORMS),
+    # An exact identity and one step: x / y is 1 * (x / y), and x * y is x * (y / 1).
+    "identity_quotient": (QUOTIENT, [UNIT, op("FDIV", "y", "x", to="q"), op("FDIV", "o", "q")], N, FORMS),
+    "identity_product": ([op("FMUL", "x", "y", flags=A)], [UNIT, op("FDIV", "o", "y", to="q"), op("FDIV", "x", "q")], N, FORMS),
     "approximate_root": ([op("FSQRT", "x", flags="afn")], [op("FSQRT", "x")], N, "G_FSQRT"),
 }
 
@@ -199,7 +209,7 @@ CASES |= {
     "register_product": ([op("FMUL", "y", "z", flags=C, to="w"), op("FADD", "x", "v", flags=C), OUT],
                          [op("FMUL", "y", "z", to="w"), op("FMA", "y", "z", "v"), OUT], R, None),
     "register_one": ([UNIT_OUT, op("FDIV", "x", "z", flags=A, to="i"), op("FMUL", "y", "i", flags=A), OUT],
-                     [UNIT_OUT, op("FDIV", "y", "z"), OUT], N, "the flag arcp of G_FDIV and G_FMUL"),
+                     [UNIT_OUT, op("FDIV", "y", "z"), OUT], N, FORMS),
     "register_reciprocal": ([UNIT_OUT, op("FDIV", "x", "z", flags=A), OUT],
                             [UNIT_OUT, op("FDIV", "w", "z", to="i"), op("FMUL", "x", "i"), OUT], L, [A]),
     "register_reassociate": ([*chain("FADD", *LEFT), "$vgpr0 = COPY %r(f32)"], [*chain("FADD", *RIGHT, flags=""), "$vgpr0 = COPY %r(f32)"], L, [S]),
@@ -211,22 +221,21 @@ BY_ONE = [UNIT, op("FDIV", "y", "o", to="p"), op("FDIV", "x", "p")]
 TWO_FORMS = [UNIT, op("FDIV", "x", "y", to="p"), op("FDIV", "o", "y", to="i"), op("FMUL", "x", "i", to="q")]
 CASES |= {
     # A division by 1 changes a subnormal value if the function flushes only results.
-    "flush_by_one": (QUOTIENT, BY_ONE, N, "the flag arcp of G_FDIV permits a rewrite that has no model in this denormal mode"),
-    "flush_product_by_one": (inverse(A), BY_ONE, N, "the flag arcp of G_FDIV permits a rewrite that has no model in this denormal mode"),
+    "flush_by_one": (QUOTIENT, BY_ONE, N, FORMS),
+    "flush_product_by_one": (inverse(A), BY_ONE, N, FORMS),
     "flush_reciprocal": (QUOTIENT, inverse(), L, [A]),
     "flush_fuse": (separate(C), fused(), L, [C]),
     "flush_fuse_wrong": (separate(C), fused(args="xzy"), R, None),
     "zero_reciprocal": (QUOTIENT, inverse(), L, [A]),
     # 1 * (1 / y) is a rewrite of 1 / y. A product reads a subnormal operand as zero.
-    "read_by_one": ([UNIT, op("FDIV", "o", "y", flags=A)], [UNIT, op("FDIV", "o", "y", to="i"), op("FMUL", "o", "i")], N,
-                    "has no model in this denormal mode"),
-    "reciprocal_zero_sign": ([UNIT, op("FDIV", "o", "y", flags="nsz arcp")], [UNIT, op("FDIV", "y", "o")], N, "together with nsz"),
+    "read_by_one": ([UNIT, op("FDIV", "o", "y", flags=A)], [UNIT, op("FDIV", "o", "y", to="i"), op("FMUL", "o", "i")], N, FORMS),
+    "reciprocal_zero_sign": ([UNIT, op("FDIV", "o", "y", flags="nsz arcp")], [UNIT, op("FDIV", "y", "o")], N, FORMS),
     # Two uses of one value can get two different rewrites.
     "two_uses": ([op("FDIV", "x", "y", flags=A, to="m"), op("FSUB", "m", "m")], [*TWO_FORMS, op("FSUB", "p", "q")], N,
-                 "the flag arcp of G_FDIV permits a different rewrite for each use"),
+                 FORMS),
     "two_uses_later": ([op("FDIV", "x", "y", flags=A, to="m"), op("FADD", "m", "z", to="n"), op("FSUB", "n", "n")],
                        [*TWO_FORMS, op("FADD", "p", "z", to="m"), op("FADD", "q", "z", to="n"), op("FSUB", "m", "n")], N,
-                       "the flag arcp of G_FDIV permits a different rewrite for each use"),
+                       FORMS),
     "two_uses_fused": ([*separate(C)[:1], op("FADD", "m", "z", flags=C, to="s"), op("FSUB", "s", "s")],
                        [PLAIN_PRODUCT, op("FADD", "m", "z", to="s"), op("FMA", "x", "y", "z", to="t"), op("FSUB", "s", "t")], N,
                        "the flag contract of G_FADD permits a different rewrite for each use"),
@@ -241,8 +250,9 @@ def pick(value, other="y", condition="b", to="r"):
     return f"%{to}:_(f32) = G_SELECT %{condition}(i1), %{value}, %{other}"
 
 
-# If %x can be the constant 1/3, a compiler can change %x / %z to (1 / %z) / 3.
-TESTED, FOLDED = [op("FDIV", "x", "z", flags=A, to="d")], [UNIT, THREE, op("FDIV", "o", "z", to="e"), op("FDIV", "e", "c", to="d")]
+# If %x can be the rounded product of 0.1 and 0.1, a compiler can change %x + %z to fma(0.1, 0.1, %z).
+KNOWN = number("i", "0x3F847AE160000000")
+TESTED, FOLDED = [op("FADD", "x", "z", flags=C, to="d")], [TENTH, op("FMA", "t", "t", "z", to="d")]
 GIVES = "permits a rewrite with another form of an operand"
 
 
@@ -250,20 +260,20 @@ def tested(*tests, status=N, detail=GIVES, end=(pick("d"),)):
     return [*tests, *TESTED, *end], [*tests, *FOLDED, *end], status, detail
 
 
-BITS = "%j:_(i32) = G_BITCAST %x(f32)", "%k:_(i32) = G_CONSTANT i32 1051372203"
+BITS = "%j:_(i32) = G_BITCAST %x(f32)", "%k:_(i32) = G_CONSTANT i32 1008981771"
 CASES |= {
-    "test_equal": tested(THIRD, test()),
-    "test_equal_unordered": tested(THIRD, test("floatpred(une)")),
+    "test_equal": tested(KNOWN, test()),
+    "test_equal_unordered": tested(KNOWN, test("floatpred(une)")),
     "test_integer": tested(*BITS, test("intpred(eq)", "j", "k")),
     # The compiler can compute %x from the operand of the comparison.
     "test_offset": tested(*BITS, "%l:_(i32) = G_ADD %j, %k", test("intpred(eq)", "l", "k")),
-    "test_two_ranges": tested(THIRD, test("floatpred(oge)"), test("floatpred(ole)", to="g"), "%f:_(i1) = G_AND %b, %g", end=(pick("d", condition="f"),)),
-    "test_third_value": tested(THIRD, test(right="v"), test(left="v", to="g"), end=(pick("d", to="s"), pick("s", condition="g"))),
-    # The constant is an operand of the division on one path.
-    "test_operand": ([THIRD, test(), pick("x", to="s"), op("FDIV", "s", "z", flags=A)],
-                     [THIRD, test(), *FOLDED, op("FDIV", "y", "z", to="f"), pick("d", "f")], N, "the flag arcp of G_FDIV"),
-    "test_constant": ([THIRD, test(), pick("i", to="s"), op("FDIV", "s", "z", flags=A)],
-                      [THIRD, test(), *FOLDED, op("FDIV", "y", "z", to="f"), pick("d", "f")], N, "the flag arcp of G_FDIV"),
+    "test_two_ranges": tested(KNOWN, test("floatpred(oge)"), test("floatpred(ole)", to="g"), "%f:_(i1) = G_AND %b, %g", end=(pick("d", condition="f"),)),
+    "test_third_value": tested(KNOWN, test(right="v"), test(left="v", to="g"), end=(pick("d", to="s"), pick("s", condition="g"))),
+    # The constant is an operand of the sum on one path.
+    "test_operand": ([KNOWN, test(), pick("x", to="s"), op("FADD", "s", "z", flags=C)],
+                     [KNOWN, test(), *FOLDED, op("FADD", "y", "z", to="f"), pick("d", "f")], N, "the flag contract of G_FADD"),
+    "test_constant": ([KNOWN, test(), pick("i", to="s"), op("FADD", "s", "z", flags=C)],
+                      [KNOWN, test(), *FOLDED, op("FADD", "y", "z", to="f"), pick("d", "f")], N, "the flag contract of G_FADD"),
     # The other operand of the sum is equal to a product.
     "test_product": ([op("FMUL", "x", "y", flags=C, to="m"), test(left="z", right="m"), op("FADD", "z", "v", flags=C, to="d"), pick("d")],
                      [PLAIN_PRODUCT, test(left="z", right="m"), op("FMA", "x", "y", "v", to="d"), pick("d")], N, GIVES),
@@ -273,15 +283,14 @@ CASES |= {
     "constant_product": ([TENTH, op("FMUL", "t", "t", flags=C, to="m"), op("FADD", "m", "z", flags=C)],
                          [TENTH, op("FMA", "t", "z", "t")], N, GIVES),
     # Each comparison of an operand opens the set.
-    "test_range": tested(THIRD, test("floatpred(olt)")),
+    "test_range": tested(KNOWN, test("floatpred(olt)")),
     "test_equal_inputs": tested(test(right="y")),
     # Nothing compares %x or %z.
-    "test_other_value": tested(THIRD, test(left="y"), status=R, detail=None),
+    "test_other_value": tested(KNOWN, test(left="y"), status=R, detail=None),
     # The only result of x / x that is not poison is 1, and a compiler can write 1 as a product.
     "value_nnan": ([op("FDIV", "x", "x", flags="nnan", to="h"), op("FADD", "h", "z", flags=C)],
                    [number("k", "0x3FF8000020000000"), number("l", "0x3FE5555540000000"), op("FMA", "k", "l", "z")], N, GIVES),
-    "value_computed": ([op("FADD", "x", "x", to="h"), op("FDIV", "h", "z", flags=A)],
-                       [op("FADD", "x", "x", to="h"), op("FDIV", "z", "h")], N, GIVES),
+    "value_computed": ([op("FADD", "x", "x", to="h"), op("FADD", "h", "z", flags=C)], [TWO, op("FMA", "x", "b", "z")], N, GIVES),
 }
 
 
@@ -335,9 +344,8 @@ def flagged(start):
 
 
 FUSED_SUM = fused_to("s")
-# The two forms of TWO_FORMS. The other names are in use in a loop.
-LOOP_FORMS = [number("u", "1.000000e+00"), op("FDIV", "x", "y", to="d"),
-              op("FDIV", "u", "y", to="v"), op("FMUL", "x", "v", to="e")]
+# The two forms of SPLIT_SUM.
+LOOP_FORMS = [PLAIN_PRODUCT, op("FADD", "m", "z", to="d"), op("FMA", "x", "y", "z", to="e")]
 SPLIT_SUM = [op("FMUL", "x", "y", flags=C, to="m"), op("FADD", "m", "z", flags=C, to="s")]
 LOADED = [load("u"), op("FMUL", "u", "y", flags=C, to="m"), op("FADD", "m", "z", flags=C, to="s"), store("s")]
 # A function with each kind of instruction that the model reads without its flags.
@@ -376,8 +384,8 @@ FLOW = {
     "reload": ([op("FMUL", "x", "y", flags=C, to="m"), store("m", "p"), load("u"), op("FADD", "u", "z", flags=C, to="s"), store("s")],
                [op("FMUL", "x", "y", flags=C, to="m"), store("m", "p"), load("u"), op("FADD", "u", "x", to="s"), store("s")], N,
                "a common flag of G_FMUL and G_FADD"),
-    "constant_across": (branch([THIRD, op("FNEG", "i", to="k")], [op("FDIV", "k", "y", flags=A, to="s")], choose("s")),
-                        branch([THIRD, op("FNEG", "i", to="k")], [op("FDIV", "y", "k", to="s")], choose("s")), N, "a rewrite with a constant"),
+    "constant_across": (branch([THIRD, op("FNEG", "i", to="k")], [op("FADD", "k", "y", flags=C, to="s")], choose("s")),
+                        branch([THIRD, op("FNEG", "i", to="k")], [op("FADD", "z", "y", to="s")], choose("s")), N, "a rewrite with a constant"),
     # Two uses of one value: in two blocks, and by a load after a store.
     "two_uses_blocks": (branch(SPLIT_SUM, [op("FNEG", "s", to="e")], ["%k:_(f32) = G_PHI %z(f32), %bb.0, %e(f32), %bb.1", op("FSUB", "k", "s")]),
                         branch([PLAIN_PRODUCT, op("FADD", "m", "z", to="s"), *fused_to("h")], [op("FNEG", "s", to="e")],
@@ -396,14 +404,14 @@ FLOW = {
     "loop_memory": (loop([load("u"), op("FADD", "u", "z", flags=C), op("FMUL", "x", "y", flags=C, to="m"), store("m", "p")], "c", [times(2), store("x", "p")]),
                     loop(["%r:_(f32) = G_PHI %d(f32), %bb.0, %e(f32), %bb.1", *fused_to("e"), PLAIN_PRODUCT, store("m", "p")], "c",
                          [times(2), store("x", "p"), op("FADD", "x", "z", to="d")]), N, "permits a rewrite across blocks, iterations or accesses"),
-    # Each iteration can use another form of one quotient. The first use is through the back edge.
+    # Each iteration can use another form of one sum. The first use is through the back edge.
     "loop_uses": (loop(["%g:_(f32) = G_PHI %z(f32), %bb.0, %v(f32), %bb.1", op("FSUB", "a", "g")], "c",
-                       [times(3), op("FDIV", "x", "y", flags=A, to="v")]),
+                       [times(3), *SPLIT_SUM[:1], op("FADD", "m", "z", flags=C, to="v")]),
                   loop(["%g:_(f32) = G_PHI %z(f32), %bb.0, %h(f32), %bb.1", "%h:_(f32) = G_PHI %d(f32), %bb.0, %e(f32), %bb.1",
-                        op("FSUB", "a", "g")], "c", [times(3), *LOOP_FORMS]), N, "the flag arcp of G_FDIV permits a different rewrite for each use"),
-    "loop_nested": (nested([op("FDIV", "x", "y", flags=A, to="v")], [op("FSUB", "a", "v")]),
+                        op("FSUB", "a", "g")], "c", [times(3), *LOOP_FORMS]), N, "the flag contract of G_FADD permits a different rewrite for each use"),
+    "loop_nested": (nested([*SPLIT_SUM[:1], op("FADD", "m", "z", flags=C, to="v")], [op("FSUB", "a", "v")]),
                     nested(LOOP_FORMS, ["%h:_(f32) = G_PHI %d(f32), %bb.1, %e(f32), %bb.2", op("FSUB", "a", "h")]), N,
-                    "the flag arcp of G_FDIV permits a different rewrite for each use"),
+                    "the flag contract of G_FADD permits a different rewrite for each use"),
     # The flag of an instruction before the loop has no path to the sum.
     "loop_other_flag": (loop([op("FMUL", "a", "y", to="m"), op("FADD", "m", "z")], "c", [times(1), op("FMUL", "x", "y", flags=C, to="e")]) + [store("e")],
                         loop([op("FMA", "a", "y", "z")], "c", [times(1), op("FMUL", "x", "y", flags=C, to="e")]) + [store("e")], R, None),
@@ -418,20 +426,20 @@ def decide(tests, first):
 
 
 FLOW |= {
-    "test_branch": (decide([THIRD, test()], TESTED), decide([THIRD, test()], FOLDED), N, GIVES),
-    "test_branch_range": (decide([THIRD, test("floatpred(olt)")], TESTED), decide([THIRD, test("floatpred(olt)")], FOLDED), N, GIVES),
-    "test_branch_other": (decide([THIRD, test(left="y")], TESTED), decide([THIRD, test(left="y")], FOLDED), R, None),
-    "test_store": tested(THIRD, test(), end=(pick("d", to="s"), store("s"))),
-    # The constant is the numerator on one path. The condition of a G_SELECT can also come from a register.
-    "test_operand_store": ([THIRD, test(), pick("x", to="s"), op("FDIV", "s", "z", flags=A, to="d"), store("d")],
-                           [THIRD, test(), *FOLDED, op("FDIV", "y", "z", to="f"), pick("d", "f", to="s"), store("s")], N, "permits a rewrite with a constant"),
-    "test_store_range": tested(THIRD, test("floatpred(ogt)"), end=(pick("d", to="s"), store("s"))),
+    "test_branch": (decide([KNOWN, test()], TESTED), decide([KNOWN, test()], FOLDED), N, GIVES),
+    "test_branch_range": (decide([KNOWN, test("floatpred(olt)")], TESTED), decide([KNOWN, test("floatpred(olt)")], FOLDED), N, GIVES),
+    "test_branch_other": (decide([KNOWN, test(left="y")], TESTED), decide([KNOWN, test(left="y")], FOLDED), R, None),
+    "test_store": tested(KNOWN, test(), end=(pick("d", to="s"), store("s"))),
+    # The constant is an operand on one path. The condition of a G_SELECT can also come from a register.
+    "test_operand_store": ([KNOWN, test(), pick("x", to="s"), op("FADD", "s", "z", flags=C, to="d"), store("d")],
+                           [KNOWN, test(), *FOLDED, op("FADD", "y", "z", to="f"), pick("d", "f", to="s"), store("s")], N, "permits a rewrite with a constant"),
+    "test_store_range": tested(KNOWN, test("floatpred(ogt)"), end=(pick("d", to="s"), store("s"))),
     # The value that the store gives is the only value of %u.
-    "value_loaded": ([store("y", "p"), load("u"), op("FDIV", "u", "z", flags=A, to="s"), store("s")],
-                     [store("y", "p"), load("u"), op("FDIV", "z", "u", to="s"), store("s")], N, GIVES),
+    "value_loaded": ([store("y", "p"), load("u"), op("FADD", "u", "z", flags=C, to="s"), store("s")],
+                     [store("y", "p"), load("u"), op("FADD", "z", "z", to="s"), store("s")], N, GIVES),
     # The two loads read the same value.
-    "test_load": ([load("u"), load("w"), THIRD, test(left="w"), op("FDIV", "u", "z", flags=A, to="d"), pick("d")],
-                  [load("u"), load("w"), THIRD, test(left="w"), *FOLDED, pick("d")], N, GIVES),
+    "test_load": ([load("u"), load("w"), KNOWN, test(left="w"), op("FADD", "u", "z", flags=C, to="d"), pick("d")],
+                  [load("u"), load("w"), KNOWN, test(left="w"), *FOLDED, pick("d")], N, GIVES),
 }
 
 
@@ -471,16 +479,16 @@ for flag in ("nnan", "ninf", "nsz"):
 FLOW |= {
     "phi_all": (chosen("nnan ninf nsz"), chosen("nsz"), P, None),
     "phi_wrong": (chosen("nnan nsz"), branch([], [op("FMUL", "x", "z", to="s")], phi("nnan nsz")), R, None),
-    # A rewrite flag on a G_PHI permits nothing alone.
+    # A rewrite flag on a G_PHI permits no rewrite of the model. LangRef permits a rewrite through it.
     "phi_contract": (branch([], SPLIT_SUM, phi(C)), branch([], FUSED_SUM, phi(C)), L, [C]),
     "phi_kept_dropped": (branch([], SPLIT_SUM, phi("nnan ninf nsz")), branch([], FUSED_SUM, choose("s")), L, [C]),
-    "phi_contract_alone": (chosen(C), branch([], [op("FMUL", "x", "z", to="s")], choose("s")), R, None),
+    "phi_contract_alone": (chosen(C), branch([], [op("FMUL", "x", "z", to="s")], choose("s")), N, FORMS),
     "phi_contract_dropped": (chosen(C), chosen(""), P, None),
     "phi_new_contract": (chosen(""), chosen(C), N, "each rewrite flag of the new G_PHI: contract"),
     # LangRef permits a fusion through the G_PHI, and the model does not have it.
     "phi_through": (branch([], [op("FMUL", "x", "y", flags=C, to="s")], [phi(C)[0].replace("%r:", "%a:"), op("FADD", "a", "z", flags=C)]),
                     branch([op("FADD", "z", "z", to="d")], fused_to("s"), choose("s", "d")), N,
-                    "permits a rewrite across blocks, iterations or accesses"),
+                    FORMS),
     "phi_loop": (flagged_loop("nnan", LOOP_SUM), flagged_loop("nnan", LOOP_FUSED), L, [C]),
     # A test that only the old side has is no condition of the new side, but a value without the test is not poison.
     "phi_nnan_other": (chosen("nnan"), branch([], [op("FMUL", "x", "z", to="s")], choose("s")), R, None),
@@ -491,12 +499,13 @@ FLOW |= {
 FAST = "nnan nsz arcp contract"
 QUOTIENT_PHI = [op("FDIV", "x", "y", flags=A, to="s")]
 FLOW |= {
-    "phi_two_uses": (branch([], QUOTIENT_PHI, [*phi("nsz"), op("FSUB", "r", "r", to="e"), store("e")]),
+    "phi_two_uses": (branch([], SPLIT_SUM, [*phi("nsz"), op("FSUB", "r", "r", to="e"), store("e")]),
                      branch([], LOOP_FORMS, ["%w:_(f32) = nsz G_PHI %z(f32), %bb.0, %d(f32), %bb.1", "%r:_(f32) = nsz G_PHI %z(f32), %bb.0, %e(f32), %bb.1",
                                                 op("FSUB", "r", "w", to="k"), store("k")]), N, "permits a different rewrite for each use"),
-    "phi_one_use": (branch([], QUOTIENT_PHI, phi("nsz")), branch([], [op("FDIV", "y", "x", to="s")], phi("nsz")), R, None),
+    # The set of the forms is known here: the reason names no flag. But the search stops at its limit of paths.
+    "phi_one_use": (branch([], SPLIT_SUM, phi("nsz")), branch([], [op("FMUL", "x", "y", to="s")], phi("nsz")), N, "kernel did not discharge the complete claim"),
     # The rule for free values has no proof for a test after the expression.
-    "phi_one_use_nnan": (branch([], QUOTIENT_PHI, phi("nnan")), branch([], [op("FDIV", "y", "x", to="s")], phi("nnan")), N, GIVES),
+    "phi_one_use_nnan": (branch([], SPLIT_SUM, phi("nnan")), branch([], [op("FMA", "x", "z", "y", to="s")], phi("nnan")), N, GIVES),
     "phi_quotient": (branch([], QUOTIENT_PHI, phi("nnan")), branch([], [*inverse()[:-1], op("FMUL", "x", "i", to="s")], phi("nnan")), L, [A]),
     "phi_most_flags": (branch([], [op("FMUL", "x", "y", flags=FAST, to="m"), op("FADD", "m", "z", flags=FAST, to="s")], phi(FAST)),
                        branch([], [op("FMA", "x", "y", "z", flags=FAST, to="s")], phi(FAST)), L, [C]),
