@@ -19,13 +19,9 @@ import float_reference as ref
 import float_wide
 import float_minmax_cases
 import float_wide_cases
-import region_float
-import region_float as rf
-import region_program
-import region_replay
 from float_format import FORMATS
 from float_ledger import AXIOM_LISTS, LEDGER
-from float_verdicts import (PROVED, REFUTED, REJECTED, Verdicts, graph_of, modules, rejected, run_lean, run_legal, undeclared)
+from float_verdicts import PROVED, REFUTED, REJECTED, Verdicts, modules, rejected, run_lean, run_legal, undeclared
 from float_wide_cases import EXTREMA, FUSED, FUSION, NEEDS_ENVIRONMENT, OPEN
 from slots import each, slot
 from test_float_inventory import compiler, need
@@ -81,12 +77,6 @@ class Semantics(unittest.TestCase):
 
 # The second reference: the C library and the host processor, and a table that was written from the texts of the pin. `Ledger` tests
 # tests/float_ledger.py.
-
-
-def fmad(env, f, x, y, z, n):
-    """`GMIR.fmadRun`: G_FMUL with the low half of the choice, then G_FADD with the high half."""
-    product = rf.Arith(env, "mul", f)(x, y, n % (1 << f.coins))
-    return rf.Arith(env, "add", f)(product, z, n >> f.coins)
 
 
 SNAN, ONE = 0x7F800001, 0x3F800000
@@ -266,14 +256,12 @@ class Production(Verdicts, unittest.TestCase):
 
     def test_no_counterexample_for_a_pair_that_is_correct_in_a_reading(self):
         tested = 0
-        for name, (_, old, new, want) in CASES.items():
+        for name, (*_, want) in CASES.items():
             if want == PROVED or name in OPEN:
-                docs = dict(old=graph_of(name, old), new=graph_of(name, new))
-                if region_program.model(docs) is region_float.FPProgram:
-                    with self.subTest(name):
-                        self.assertNotEqual(self.rows[name]["status"], REFUTED)
-                        self.assertNotEqual(self.replays[name]["claim"]["status"], REFUTED)
-                        tested += 1
+                with self.subTest(name):
+                    self.assertNotEqual(self.rows[name]["status"], REFUTED)
+                    self.assertNotEqual(self.replays[name]["claim"]["status"], REFUTED)
+                    tested += 1
         self.assertGreater(tested, 180)
 
     def test_no_wrong_verdict(self):
@@ -327,21 +315,15 @@ class Production(Verdicts, unittest.TestCase):
 class Environments(unittest.TestCase):
     def test_no_verdict_without_a_known_environment(self):
         """The attribute and the machine mode of the second text do not agree. Strict replay gives the same answer."""
-        for attribute in ("strictfp", "denormal_fpenv(preservesign)"):
+        for k, attribute in enumerate(("strictfp", "denormal_fpenv(preservesign)")):
+            texts = [text.replace(DEFAULT, DEFAULT + attribute + " ") for text in modules({n: CASES[n] for n in NEEDS_ENVIRONMENT})]
+            with tempfile.TemporaryDirectory() as tmp, slot():
+                rows, manifests = run_legal(Path(tmp) / str(k), texts)
+            replays = {x["name"]: x for x in manifests}
             for name in NEEDS_ENVIRONMENT:
-                text = modules({name: CASES[name]})[0].replace(DEFAULT, DEFAULT + attribute + " ")
-                doc = region_replay.project(text, name, "old")[2].doc
-                found = [u for i in doc["instrs"] for u in (i["effects"] or {}).get("unknowns", ())]
-                self.assertTrue(any(u.startswith("fp-") for u in found), (name, attribute, found))
-        texts = [text.replace(DEFAULT, DEFAULT + "denormal_fpenv(preservesign) ") for text in modules(
-            {n: CASES[n] for n in NEEDS_ENVIRONMENT})]
-        with tempfile.TemporaryDirectory() as tmp, slot():
-            rows, manifests = run_legal(Path(tmp) / "0", texts)
-        replays = {x["name"]: x for x in manifests}
-        for name in NEEDS_ENVIRONMENT:
-            with self.subTest(name):
-                self.assertIn(rows[name]["status"], ("UNSUPPORTED", "UNKNOWN"), rows[name])
-                self.assertEqual(rows[name]["status"], replays[name]["claim"]["status"])
+                with self.subTest(name, attribute=attribute):
+                    self.assertIn(rows[name]["status"], ("UNSUPPORTED", "UNKNOWN"), rows[name])
+                    self.assertEqual(rows[name]["status"], replays[name]["claim"]["status"])
 
 
 class Ledger(unittest.TestCase):

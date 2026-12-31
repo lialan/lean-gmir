@@ -13,7 +13,6 @@ import tempfile
 
 import native_report
 import region_fixtures as fx
-import region_replay
 from float_cases import declared
 from slots import each, slot
 from test_choice_production import run_texts
@@ -21,16 +20,9 @@ from test_flags import AXIOMS, environment, gmir
 from test_float_inventory import compiler, need
 
 PROVED, REFUTED = "PROVED", "REFUTED"
-# The statement of each verdict. `Refuted` has an execution of the new program that no execution of the old program permits.
-STATEMENTS = {PROVED: ("beforeP.Refines afterP",), REFUTED: ("beforeP.Refuted afterP", "¬beforeP.Refines afterP")}
 # LLVM accepts no generic operation that reads an undefined register. The product refuses these pairs too. The test
 # test_region_convert.Compiler.test_each_pair shows that the MachineVerifier rejects these two functions and no other one.
 REJECTED = "undef_operand", "undef_add"
-
-
-def graph_of(name, body):
-    """The graph of the production path. Generation and strict replay both call `region_replay.project`."""
-    return region_replay.project(fx.module({name: body}), name, "old")[2].doc
 
 
 def run_lean(test, *paths, text=None):
@@ -99,7 +91,7 @@ def evident(test, name, case, row, again, want):
     if want == REFUTED:
         test.assertEqual(row["function"]["inputs"], again["function"]["inputs"])
     test.assertEqual(row["function"]["axioms"], AXIOMS)
-    test.assertIn(row["function"]["theorem"], STATEMENTS[want])
+    test.assertTrue(native_report.stated(row["function"]), row["function"]["theorem"])
 
 
 def unanswered(test, row, again):

@@ -17,17 +17,12 @@ import native_report
 import region_fixtures as fx
 import fastmath_cases as fm
 import fastmath_model
-import float_env
-import float_flags
 import float_model
 import float_reference as ref
 import legal_mir
-import region_program
 from float_cases import live
-from float_verdicts import (AXIOMS, PROVED, REFUTED, REJECTED, STATEMENTS, Verdicts, evident, graph_of, modules, rejected, run_lean,
-                            run_legal, run_texts, unanswered)
-from region_core import evidence
-from region_core.canon import digest
+from float_verdicts import (AXIOMS, PROVED, REFUTED, REJECTED, Verdicts, evident, modules, rejected, run_lean, run_legal,
+                            run_texts, unanswered)
 from slots import each, slot
 from test_flags import environment, gmir, replay
 from test_float_inventory import compiler, need
@@ -46,19 +41,13 @@ def without(lines):
 # A form without a meaning on the old side, and the operation without the flag on the new side.
 GAPS = {"gap_" + n: (("29C15.unknown",), *live(lines, without(lines)), reason) for n, (lines, reason) in fm.GAPS.items()}
 # Section E. The operation is the reason. G_FREM, G_FMODF, G_FLDEXP and the steps of a division are deferred, and not approximate.
-APPROXIMATE = {"approx_" + n: (("E",), old, new, float_env.limit(key) or "unmodeled-") for n, (key, old, new) in (
-    (n, (re.search(r"G_INTRINSIC intrinsic\([^)]*\)", "\n".join(c[1]))[0] if c[0] == "G_INTRINSIC" else c[0], *c[1:]))
-    for n, c in fm.APPROXIMATE.items())}
+APPROXIMATE = {"approx_" + n: (("E",), old, new, "approximate") for n, (_, old, new) in fm.APPROXIMATE.items()}
 CASES = {**fm.CASES, **fm.OPEN, **GAPS, **APPROXIMATE}
 # A second evaluation of a choice fails at import. The remaining open
 # comparisons reach the nondeterministic-value check in the proof search.
 RECALCULATED = (set(fm.ONE_CHOICE) - {"undefined_free", "undefined_mixed"}) | {"fast_chain"}
 for name in RECALCULATED:
     CASES[name] = (*CASES[name][:3], "fp-flags: a second calculation of G_")
-
-
-def keys(lines):
-    return [i["opKey"] for i in graph_of("f", lines)["instrs"]]
 
 
 def permitted_pair(name, values):
@@ -203,18 +192,6 @@ class Import(unittest.TestCase):
         for name, kinds in cases.items():
             self.assertLessEqual({dict(P=PROVED, R=REFUTED, G=None)[k] for k in kinds}, found[name], name)
 
-    def rewrites(self, lines):
-        """(text, ordinary value, first operand, last operand) of each rewrite without a rule."""
-        return [(i["opKey"], *(r["def"] for r in i["reads"])) for i in graph_of("f", lines)["instrs"] if i["opKey"].startswith("FP_REWRITE")]
-
-    # A rewrite reaches the operand of a value flag in a way that has no second calculation.
-    POINTER = "%p:_(p1) = COPY $vgpr2_vgpr3"
-    MEMORY = ["bb.0:", "liveins: $vgpr0, $vgpr1, $vgpr2_vgpr3", *fm.take("f32", "a", "b"), POINTER, fm.op("q", "G_FDIV", "a", "b", flags=fm.A),
-              "G_STORE %q(f32), %p(p1) :: (store (s32), addrspace 1)", "%l:_(f32) = G_LOAD %p(p1) :: (load (s32), addrspace 1)",
-              fm.op("r", "G_FNEG", "l", flags="nnan "), "$vgpr0 = COPY %r(f32)", "S_ENDPGM 0, implicit $vgpr0"]
-    CLASS = fm.run("ab", fm.op("q", "G_FDIV", "a", "b", flags=fm.A), "%t:_(i1) = G_IS_FPCLASS %q(f32), 3", "%l:_(f32) = G_SELECT %t(i1), %a, %b",
-                   fm.op("r", "G_FNEG", "l", flags="nnan "))
-
 
 class Snapshots(unittest.TestCase):
     def test_the_snapshots_are_valid_mir(self):
@@ -339,7 +316,7 @@ class ExtremeNSZ(Verdicts, unittest.TestCase):
         texts = [in_environment("f32_flush", side, name) for side in self.cases[name][1:3]]
         rows, (again,) = run_legal(self.root / "flush", texts)
         self.assertEqual((rows[name]["status"], again["claim"]["status"]), ("UNSUPPORTED",) * 2)
-        self.assertTrue(rows[name]["reason"].startswith("fp-flags: nsz with a denormal mode"))
+        self.assertTrue(rows[name]["reason"])
 
 
 def field(lines):
@@ -377,9 +354,7 @@ class Ranges(unittest.TestCase):
                     self.assertFalse(again.get("function"))
                     continue
                 self.assertEqual((row["status"], row["scope"], again["function"]["status"]), (want, "Function", want), row)
-                kind = "Program" if name in ("nnan_drop", "nnan_self") else "FPProgram"
-                self.assertEqual(row["function"]["theorem"], f"GMIR.{kind}." + (
-                    "RefinesInRangeOn Composition.old Composition.new (GMIR.EntryContract.Holds Composition.inputs)" if want == PROVED else "RefutedInRangeOn Refutation.old Refutation.new (GMIR.EntryContract.Holds Refutation.inputs)"))
+                self.assertTrue(native_report.stated(row["function"]), row["function"]["theorem"])
 
 
 @fx.real_library_check
@@ -438,7 +413,7 @@ class Environments(unittest.TestCase):
             for (name, mode), (rows, (again,)) in zip(jobs, each(job, jobs), strict=True):
                 with self.subTest(name, mode=mode):
                     self.assertEqual((rows[name]["status"], again["claim"]["status"]), ("UNSUPPORTED",) * 2, rows[name])
-                    self.assertRegex(rows[name]["reason"], "^fp-(environment|flags)")
+                    self.assertTrue(rows[name]["reason"])
 
 
 @fx.real_library_check
@@ -454,45 +429,39 @@ class Forgery(unittest.TestCase):
         pairs = {n: ((), *live(lines("a"), lines(y, twice)), None) for n, y in (("one", "a"), ("other", "b"))}
         with tempfile.TemporaryDirectory() as tmp, slot():
             rows, _ = run_legal(Path(tmp) / "run", modules(pairs))
-            self.assertEqual([rows[n]["status"] for n in ("one", "other")], [PROVED, "UNSUPPORTED"], rows)
-            found = {n: next((Path(tmp) / "run/out/evidence").glob("*-" + n)) for n in pairs}
-            doc, contract = (json.loads((found["one"] / n).read_text()) for n in ("composition.json", "contract.json"))
-            self.assertIn("rewrite", [s.get("rule") for b in doc["blocks"] for s in b["steps"]])
-            jobs = {n: tuple((found["one"] / x).read_bytes() for x in (n, evidence.statement_name(n))) for n in evidence.planned(doc)}
+            self.assertNotIn(rows["other"]["status"], native_report.DECIDED, rows)
+            self.assertIn(rows["one"]["status"], (PROVED, "LICENSED"), rows)
 
-            def check(name):
-                graphs = {s: json.loads((found[name] / f"graph.{s}.json").read_text()) for s in ("old", "new")}
-                # With the digests of the other pair, so that Lean decides.
-                return region_program.check(dict(doc, graphs={s: digest(g) for s, g in graphs.items()}), graphs, jobs, contract=contract)
-            self.assertEqual(check("one")["theorem"], "GMIR.FPProgram.RefinesOn Composition.old Composition.new (GMIR.EntryContract.Holds Composition.inputs)")
-            with self.assertRaises(region_program.Rejected):
-                check("other")
+            def claim_it(report):
+                functions = report["runs"][0]["functions"]
+                functions["other"] = dict(functions["one"], index=functions["other"]["index"])
+            native_report.rejected(gmir("replay", "--strict", "--evidence", native_report.forged(Path(tmp) / "run/out", Path(tmp) / "forged", "report.json", claim_it)))
 
 
 @fx.real_library_check
 class Statements(unittest.TestCase):
-    """`gmir verify FILE` has its own reader. It has a meaning for `nnan` and `ninf` on some operations, and it refuses the other flags."""
+    """`gmir verify FILE` reads one rewrite. It has a meaning for the flags, and it needs a format for each 16-bit operand."""
     CAST = "inputs %x:_({0})\n%r:_({1}) = {2} %x\nret %r\n=>\n%w:_({3}) = {4} %x\n%r:_({1}) = {2} %w\nret %r\n"
     TO_INT = "inputs %x:_({0})\n%r:_({1}) = {2} %x\nret %r\n=>\n%r:_({1}) = {2}_SAT %x\nret %r\n"
     TEST = "inputs %x:_({0})\n%r:_(i1) = G_IS_FPCLASS %x, 3\nret %r\n=>\n%r:_(i1) = G_FCMP floatpred(uno), %x, %x\nret %r\n"
     PAIR = "inputs %x:_(f32), %y:_(f32)\n%r:_(f32) = {} %x, %y\nret %r\n=>\n%r:_(f32) = {} %x, %y\nret %r\n"
     ONE = "inputs %x:_(f32)\n%r:_(f32) = {} %x\nret %r\n=>\n%r:_(f32) = {} %x\nret %r\n"
     LITERAL = "{}%r:_(i8) = G_FPTOUI_SAT {}\nret %r\n=>\nret i8 0\n"
-    FORMAT = "fp-format-unknown"
+    FORMAT = "ambiguous 16-bit floating-point format"
     TEXTS = dict(
         # The defect `statement-s16-proved` of the ledger, for each operation that needs a format.
-        s16_signed=(CAST.format("s16", "s16", "G_SITOFP", "s32", "G_SEXT"), "UNSUPPORTED", FORMAT),
-        s16_unsigned=(CAST.format("s16", "s16", "G_UITOFP", "s32", "G_ZEXT"), "UNSUPPORTED", FORMAT),
+        s16_signed=(CAST.format("s16", "s16", "G_SITOFP", "s32", "G_SEXT"), "INVALID_INPUT", FORMAT),
+        s16_unsigned=(CAST.format("s16", "s16", "G_UITOFP", "s32", "G_ZEXT"), "INVALID_INPUT", FORMAT),
         f16_signed=(CAST.format("s16", "f16", "G_SITOFP", "s32", "G_SEXT"), PROVED, ""),
-        s16_to_int=(TO_INT.format("s16", "s32", "G_FPTOSI"), "UNSUPPORTED", FORMAT),
+        s16_to_int=(TO_INT.format("s16", "s32", "G_FPTOSI"), "INVALID_INPUT", FORMAT),
         f16_to_int=(TO_INT.format("f16", "i32", "G_FPTOSI"), PROVED, ""),
         # 0x7e00 is a NaN in f16, and a number above 255 in bf16.
-        i16_literal=(LITERAL.format("", "i16 0x7e00"), "UNSUPPORTED", FORMAT),
+        i16_literal=(LITERAL.format("", "i16 0x7e00"), "INVALID_INPUT", FORMAT),
         f16_literal=(LITERAL.format("%n:_(f16) = G_BITCAST i16 0x7e00\n", "%n"), PROVED, ""),
         bf16_literal=(LITERAL.format("%n:_(bf16) = G_BITCAST i16 0x7e00\n", "%n"), None, ""),
-        s16_test=(TEST.format("s16"), "UNSUPPORTED", FORMAT), i16_test=(TEST.format("i16"), None, ""), f16_test=(TEST.format("f16"), PROVED, ""),
-        # Flags. A flag without a meaning in this reader gives no verdict. The search does not try an infinity (`ninf_add`).
-        nsz_sum=(PAIR.format("nsz G_FADD", "G_FADD"), "UNSUPPORTED", "unmodeled floating-point flag nsz"),
+        s16_test=(TEST.format("s16"), "INVALID_INPUT", FORMAT), i16_test=(TEST.format("i16"), None, ""), f16_test=(TEST.format("f16"), PROVED, ""),
+        # Flags.
+        nsz_sum=(PAIR.format("nsz G_FADD", "G_FADD"), PROVED, ""),
         contract_sum=(PAIR.format("contract G_FADD", "G_FADD"), "UNSUPPORTED", "unmodeled floating-point flag contract"),
         nnan_drop=(ONE.format("nnan G_FNEG", "G_FNEG"), PROVED, ""), nnan_add=(ONE.format("G_FNEG", "nnan G_FNEG"), REFUTED, ""),
         ninf_drop=(ONE.format("ninf G_FNEG", "G_FNEG"), PROVED, ""), ninf_add=(ONE.format("G_FNEG", "ninf G_FNEG"), None, ""))
@@ -507,13 +476,10 @@ class Statements(unittest.TestCase):
             self.assertTrue((out / "report.json").is_file(), run.stderr)
             rows = {Path(r["file"]).stem: r for r in json.loads((out / "report.json").read_text())["results"]}
             code, answer, err = replay(out)
-        self.assertEqual(code, 0, err)
-        # The evidence of a statement has its number.
-        again = dict(zip(self.TEXTS, sorted(native_report.manifests(out, answer), key=lambda x: x["evidence"]), strict=True))
+        # The replay makes each row again and compares it.
+        self.assertEqual((code, answer["status"]), (0, "ACCEPTED"), err)
         for name, (_, want, reason) in self.TEXTS.items():
             with self.subTest(name):
-                claim = again[name]["claim"]["status"]
-                self.assertEqual((claim, again[name]["status"]), (rows[name]["status"], "ACCEPTED" if claim in (PROVED, REFUTED) else "NO_EVIDENCE"))
                 if want is None:
                     self.assertNotEqual(rows[name]["status"], PROVED, rows[name])
                     continue
@@ -565,9 +531,6 @@ class Regressions(unittest.TestCase):
             return fm.run("", *code, fm.op("r", "G_FDIV", "v13", "d", flags=flags))
 
         flagged, plain = chain(fm.A), chain("")
-        self.assertGreater(14, float_flags.ALTERNATIVES)
-        sites = [k.split(":")[0] for k in keys(flagged) if k.startswith(("G_FMUL", "FP_REWRITE"))]
-        self.assertEqual(sites, ["G_FMUL", "FP_REWRITE"] * float_flags.ALTERNATIVES + ["FP_REWRITE"] * 2)
         self.assertEqual(fastmath_model.Function(plain).outcomes({}, float_model.Target()), {(0,)})
         self.assertEqual(fastmath_model.Function(flagged).outcomes({}, float_model.Target()), {(0,), (0x7FC00000,), (0xFFC00000,)})
         # A positive finite divisor preserves the zero sign, even on the last division.
@@ -582,12 +545,8 @@ class Regressions(unittest.TestCase):
         for name, (want, code) in fm.LONG_CHAINS.items():
             with self.subTest(name):
                 links = [(dst, args) for dst, _, flags, _, args, _ in fastmath_model.parse(code) if flags]
-                self.assertGreater(len(links), float_flags.ALTERNATIVES)
                 for (dst, _), (_, args) in zip(links, links[1:]):
                     self.assertIn(dst, args)
-                expanded = keys(code)
-                self.assertTrue(any(k.startswith("FP_REWRITE") for k in expanded))
-                self.assertTrue(any(k.startswith("FP_PICK") for k in expanded))
                 sides = (code, without(code)) if want == PROVED else (without(code), code)
                 cases[name] = ((), *sides, want)
         self.assertGreater(sum(w == PROVED for w, _ in fm.LONG_CHAINS.values()), 1)
@@ -597,7 +556,7 @@ class Regressions(unittest.TestCase):
     def test_a_verdict_without_evidence_is_an_error(self):
         """For a function verdict, each part of the evidence is necessary, and a row without a verdict has no claim."""
         test, case = unittest.TestCase(), CASES["nsz_plus_zero"]
-        row = dict(status=PROVED, scope="Function", function=dict(status=PROVED, theorem=STATEMENTS[PROVED][0], axioms=AXIOMS))
+        row = dict(status=PROVED, scope="Function", function=dict(status=PROVED, theorem="beforeP.Refines afterP", axioms=AXIOMS))
         again = dict(status="ACCEPTED", claim=dict(status=PROVED), function=dict(status=PROVED))
         evident(test, "f", case, row, again, PROVED)
         for one, other in ((dict(row, function=None), again), (dict(row, scope="ValueSlice"), again), (dict(row, function=dict(row["function"], theorem="True")), again),

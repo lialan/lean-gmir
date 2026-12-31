@@ -100,7 +100,7 @@ BITS = {
     "one_in_two_formats": (constant("f16", "half 1.0"), constant("bf16", "bfloat 1.0"), False),
     "one_pattern": (constant("f16", "half 1.0"), constant("bf16", "bfloat 7.812500e-03"), None),
     # The quiet bit of a constant is a bit of the function.
-    "quiet_constant": (constant("f16", "half +snan(0x1)"), constant("f16", "half +nan(0x1)"), False),
+    "quiet_constant": (constant("f16", "half f0x7C01"), constant("f16", "half f0x7E01"), False),
 }
 # No format, a flag, or an operation of a later stage. Each one must block the function verdict.
 GAPS = {

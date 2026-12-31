@@ -8,7 +8,7 @@ import unittest
 import float_matrix_cases as cases
 import float_text_model
 import float_pairs
-from test_float_vectors import program, wrong_lanes
+from test_float_vectors import wrong_lanes
 if __package__:
     from .library_isolation import real_library_check
 else:
@@ -99,10 +99,6 @@ class Replay1(float_pairs.Pairs, unittest.TestCase):
 
 class Lean(float_pairs.Theorems, unittest.TestCase):
     FILE, SPACE, CASES = "tests/RegionFloatMatrix.lean", "RegionFloatMatrixTest", cases
-
-    @staticmethod
-    def programs(old, new):
-        return program(old), program(new)
 
 
 if __name__ == "__main__":

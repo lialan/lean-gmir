@@ -63,6 +63,9 @@ COMPARED = """
     test_facts
     test_flags
     test_float_inventory
+    test_float_joined
+    test_float_minmax
+    test_float_vectors
     test_free
     test_gisel
     test_ir
@@ -84,11 +87,15 @@ COMPARED = """
     test_refinement
     test_range_facts
     test_region_alignment
+    test_region_arith
     test_region_baseline
     test_region_capture
     test_region_chunks
     test_region_compose
+    test_region_convert
     test_region_discovery
+    test_region_float
+    test_region_fused
     test_region_hardening
     test_region_incremental
     test_region_lean_binding

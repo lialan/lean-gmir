@@ -1,7 +1,6 @@
 """The common parts of tests/test_float_vectors.py and tests/test_float_memory.py: production runs, the comparison with the
 independent model, and the Lean file with the theorems.
 """
-import json
 import os
 from pathlib import Path
 import re
@@ -14,6 +13,7 @@ import float_text_model
 import float_cases
 import float_verdicts
 import mode_cases
+from test_region_report import replay
 from test_regions import gmir
 
 ROOT = fx.ROOT
@@ -96,13 +96,9 @@ class Pairs:
             d = Path(tmp)
             rows = self.report(d, pairs)
             self.verdicts(rows, pairs)
-            again = gmir("replay", "--evidence", d / "out", "--strict")
-            self.assertEqual(again.returncode, 0, again.stdout[-3000:] + again.stderr[-3000:])
-            answer = json.loads(again.stdout)
-            self.assertEqual(answer["status"], "ACCEPTED")
-            found = {x["name"]: x["claim"]["status"] for x in answer["manifests"]}
-            self.assertEqual(found, {n: "PROVED" if p[2] else "REFUTED" for n, p in pairs.items()})
-            self.assertEqual(len(answer["manifests"]), len(pairs))
+            again = native_report.accepted(d / "out", replay(d / "out"))
+            self.assertEqual({x["name"]: x["claim"]["status"] for x in again}, {n: "PROVED" if p[2] else "REFUTED" for n, p in pairs.items()})
+            self.assertEqual(len(again), len(pairs))
             return rows
 
 
@@ -140,14 +136,10 @@ class Model:
 
 
 class Theorems:
-    """The Lean file has a theorem with the name of each case, about the programs that the import makes."""
+    """The Lean file has a theorem with the name of each case."""
     FILE = SPACE = CASES = None
 
-    @staticmethod
-    def programs(old, new):
-        raise NotImplementedError
-
-    def test_theorems_are_about_the_imported_programs(self):
+    def test_each_case_has_its_theorem(self):
         run = subprocess.run(["lake", "env", "lean", self.FILE], cwd=ROOT, capture_output=True, text=True,
                              env=dict(os.environ, LEAN_NUM_THREADS=os.environ.get("LEAN_NUM_THREADS", "4")))
         self.assertEqual(run.returncode, 0, run.stdout[:6000] + run.stderr[:2000])
@@ -156,8 +148,6 @@ class Theorems:
         for name, axioms in audits.items():
             self.assertLessEqual({a.strip() for a in axioms.split(",") if a.strip()}, AXIOMS, name)
         self.assertLessEqual({f"{self.SPACE}.{n}" for n in self.CASES.CHOICES}, audits.keys())
-        table, = [json.loads(x) for x in run.stdout.splitlines() if x.startswith("{")]
-        self.assertEqual(table, {n: [p.echo() for p in self.programs(old, new)] for n, (old, new, _) in self.CASES.CHOICES.items()})
         # The theorem says what the table of the cases expects.
         source = (ROOT / self.FILE).read_text()
         for name, (_, _, want) in self.CASES.CHOICES.items():

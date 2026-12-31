@@ -15,11 +15,10 @@ import float_cases
 import float_model
 import float_reference as ref
 import memory_cases
-import region_float
-import region_program
+import native_report
 from float_arith_cases import (arithmetic_cases, comparison_cases, roots, CLASSES, NEEDS_ENVIRONMENT, PREDICATES, inverse, swapped)
 from float_format import FORMATS
-from float_verdicts import PROVED, REFUTED, REJECTED, STATEMENTS, Verdicts, graph_of, modules, run_lean, run_legal
+from float_verdicts import PROVED, REFUTED, REJECTED, Verdicts, modules, run_lean, run_legal
 from slots import slot
 from test_flags import AXIOMS
 
@@ -162,14 +161,12 @@ class Production(Verdicts, unittest.TestCase):
 
     def test_no_counterexample_for_a_correct_pair(self):
         tested = 0
-        for name, (_, old, new, want) in CASES.items():
+        for name, (*_, want) in CASES.items():
             if want == PROVED:
-                docs = dict(old=graph_of(name, old), new=graph_of(name, new))
-                if region_program.model(docs) is region_float.FPProgram:
-                    with self.subTest(name):
-                        self.assertNotEqual(self.rows[name]["status"], REFUTED)
-                        self.assertNotEqual(self.replays[name]["claim"]["status"], REFUTED)
-                        tested += 1
+                with self.subTest(name):
+                    self.assertNotEqual(self.rows[name]["status"], REFUTED)
+                    self.assertNotEqual(self.replays[name]["claim"]["status"], REFUTED)
+                    tested += 1
         self.assertGreater(tested, 60)
 
     def test_no_wrong_verdict(self):
@@ -254,7 +251,8 @@ class Environments(unittest.TestCase):
                     self.assertIn(rows[name]["status"], ("UNSUPPORTED", "UNKNOWN"), rows[name])
                 else:
                     self.assertEqual(rows[name]["status"], PROVED, rows[name])
-                    self.assertEqual((rows[name]["function"]["theorem"], rows[name]["function"]["axioms"]), (*STATEMENTS[PROVED], AXIOMS))
+                    self.assertTrue(native_report.stated(rows[name]["function"]), rows[name]["function"]["theorem"])
+                    self.assertEqual(rows[name]["function"]["axioms"], AXIOMS)
 
 
 @fx.real_library_check
@@ -287,7 +285,7 @@ class Memory(unittest.TestCase):
                     self.assertIn(rows[name]["status"], ("UNSUPPORTED", "UNKNOWN"), rows[name])
                 else:
                     self.assertEqual(rows[name]["status"], want, rows[name])
-                    self.assertEqual(rows[name]["function"]["theorem"], ("¬" if want == REFUTED else "") + "beforeP.Refines contract afterP")
+                    self.assertTrue(native_report.stated(rows[name]["function"]), rows[name]["function"]["theorem"])
 
 
 if __name__ == "__main__":

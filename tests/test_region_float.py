@@ -14,11 +14,9 @@ import region_fixtures as fx
 import float_cases
 import float_model
 import float_reference as ref
-import region_float
-import region_program
-import region_replay
+import native_report
 from float_format import FORMATS
-from float_verdicts import PROVED, REFUTED, REJECTED, STATEMENTS, Verdicts, modules, run_lean, run_legal
+from float_verdicts import PROVED, REFUTED, REJECTED, Verdicts, modules, run_lean, run_legal
 from slots import slot
 from test_flags import AXIOMS
 
@@ -34,15 +32,6 @@ BOUNDARY = {ty: [int(x, 16) for x in text.split()] for ty, text in dict(
     f64="""0000000000000000 8000000000000000 0000000000000001 8000000000000001 000fffffffffffff 800fffffffffffff
         0010000000000000 8010000000000000 7fefffffffffffff ffefffffffffffff 7ff0000000000000 fff0000000000000
         7ff8000000000000 fff8000000000000 7ff0000000000001 fff0000000000001 3ff0000000000000""").items()}
-
-
-def graph(name, side=0, text=None, cases=CASES):
-    """The graph of the production path. Generation and strict replay both call `region_replay.project`."""
-    return region_replay.project(text or fx.module({name: cases[name][1 + side]}), name, "old")[2].doc
-
-
-def graphs(name, cases=CASES):
-    return {s: graph(name, k, cases=cases) for k, s in enumerate(("old", "new"))}
 
 
 def with_attributes(names):
@@ -147,12 +136,10 @@ class Production(Verdicts, unittest.TestCase):
 
     def test_no_counterexample_for_a_correct_pair(self):
         for name, (_, _, _, want) in CASES.items():
-            if want == PROVED and "import" not in name:
-                docs = graphs(name)
-                if region_program.model(docs) is region_float.FPProgram:
-                    with self.subTest(name):
-                        self.assertNotEqual(self.rows[name]["status"], REFUTED)
-                        self.assertNotEqual(self.replays[name]["claim"]["status"], REFUTED)
+            if want == PROVED:
+                with self.subTest(name):
+                    self.assertNotEqual(self.rows[name]["status"], REFUTED)
+                    self.assertNotEqual(self.replays[name]["claim"]["status"], REFUTED)
 
     def test_no_wrong_verdict(self):
         """Each pair has its expected verdict, and each other pair has none."""
@@ -190,7 +177,7 @@ class Production(Verdicts, unittest.TestCase):
         self.decided(REFUTED, *self.of("29A06.split", REFUTED))
         if "split" not in self.gaps:
             self.assertEqual(self.rows["split"]["function"]["ends"], dict(old="returns", new="returns"))
-            self.assertEqual(self.rows["split"]["function"]["theorem"], "beforeP.Refuted afterP")
+            self.assertTrue(native_report.stated(self.rows["split"]["function"]), self.rows["split"]["function"]["theorem"])
 
     def test_29a07(self):
         self.decided(PROVED, *self.of("29A07.sign", PROVED), *self.of("29A07.canonicalize", PROVED))
@@ -229,7 +216,8 @@ class Environments(unittest.TestCase):
                     self.assertFalse(again.get("function"))
                 else:
                     self.assertEqual((again["status"], again["function"]["status"]), ("ACCEPTED", PROVED))
-                    self.assertEqual((row["function"]["theorem"], row["function"]["axioms"]), (*STATEMENTS[PROVED], AXIOMS))
+                    self.assertTrue(native_report.stated(row["function"]), row["function"]["theorem"])
+                    self.assertEqual(row["function"]["axioms"], AXIOMS)
 
 
 if __name__ == "__main__":

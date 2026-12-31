@@ -10,7 +10,6 @@ import math
 import os
 from pathlib import Path
 import re
-import shutil
 import struct
 import subprocess
 import tempfile
@@ -19,13 +18,9 @@ import unittest
 import float_captures as fc
 import float_reference as ref
 import float_reject_cases as rejects
+import native_report
 import region_fixtures as fx
-import proof
-import region_capture
-import region_replay
-from region_core.canon import loads
 from slots import each
-from test_region_replay import edit, reseal
 
 BIN = fx.ROOT / ".lake/build/bin/gmir"
 
@@ -272,10 +267,13 @@ def snapshot(bodies, attributes):
     return text.replace("attributes #0 = { ", f"attributes #0 = {{ {attributes} ") if attributes else text
 
 
-def dump(body, position):
-    """The machine code of the function `f` as the pass manager prints it."""
-    return (f"# *** IR Dump {position} Combiner ({fx.PASS}) ***:\n# Machine code for function f: IsSSA, TracksLiveness\n\n"
-            + "\n".join(body) + "\n\n# End machine code for function f.\n\n")
+def dump(text, position):
+    """The machine code of the function `f` as mir-llc prints it before the legalizer. `position` replaces "Before" in the header."""
+    run = subprocess.run([str(fx.ROOT / ".build/mir/mir-llc"), "-run-pass=legalizer", "-print-before=legalizer", "-x", "mir", "-o",
+                          os.devnull, "-"], input=text, capture_output=True, text=True, timeout=fx.COMMAND_LIMIT)
+    if run.returncode or run.stderr.count("*** IR Dump Before ") != 1:
+        raise AssertionError(run.stderr[-2000:])
+    return run.stderr.replace("*** IR Dump Before ", f"*** IR Dump {position} ", 1)
 
 
 @fx.real_library_check
@@ -302,7 +300,7 @@ class Rejected(unittest.TestCase):
         report = folder / "out/report.json"
         if not report.exists():
             raise AssertionError(f"gmir diff, exit code {run.returncode}: {run.stderr[-2000:]}")
-        return json.loads(report.read_text())["functions"]
+        return native_report.functions(folder / "out")
 
     def test_no_verdict(self):
         """A stage that models these operations must keep each pair without a verdict."""
@@ -315,17 +313,14 @@ class Rejected(unittest.TestCase):
     def test_a_capture_that_lost_a_flag(self):
         """29G02: the pass log has the original MI. A snapshot of the same side without one of its flags gets no answer."""
         old, new = (rejects.add(" ".join([*rejects.FLAGS, op])) for op in ("G_FADD", "G_FMUL"))
-        body = {side: fx.number(["bb.0:", *b, "S_ENDPGM 0, implicit $vgpr0"]) for side, b in (("before", old), ("after", new))}
-        log = dump(body["before"], "Before") + dump(body["after"], "After")
+        sides = {"before": snapshot({"f": old}, ""), "after": snapshot({"f": new}, "")}
+        log = dump(sides["before"], "Before") + dump(sides["after"], "After")
 
         def answer(item):
             folder, texts = item
-            source = fx.offline(folder / "in", dict(base=dict(texts, log=log)))
-            run = subprocess.run([str(BIN), "offline", str(source), "--output", str(folder / "out")], capture_output=True, text=True,
-                                 timeout=fx.COMMAND_LIMIT)
-            self.assertEqual(run.returncode, 0, run.stderr[-2000:])
-            return json.loads((folder / "out/report.json").read_text())["runs"][0]
-        sides = {"before": snapshot({"f": old}, ""), "after": snapshot({"f": new}, "")}
+            source = fx.offline(folder / "in", dict(base=dict(texts, log=log)), name="legalizer")
+            return subprocess.run([str(BIN), "offline", str(source), "--output", str(folder / "out")], capture_output=True, text=True,
+                                  timeout=fx.COMMAND_LIMIT)
         with tempfile.TemporaryDirectory() as tmp:
             jobs = {("complete", ""): sides}
             for side, text in sides.items():
@@ -334,15 +329,16 @@ class Rejected(unittest.TestCase):
                     self.assertNotEqual(lost, text)
                     jobs[side, flag] = {**sides, side: lost}
             found = dict(zip(jobs, each(answer, [(Path(tmp, "-".join(k)), v) for k, v in jobs.items()])))
-        row = found.pop(("complete", ""))["functions"]["f"]
+            native_report.completed(found.pop(("complete", "")))
+            row = native_report.functions(Path(tmp, "complete-", "out"))["f"]
         self.assertEqual(row["pairCheck"], "pass")
         self.assertIn(row["status"], ("UNSUPPORTED", "UNKNOWN", "REFUTED"))
         for key, run in found.items():
             with self.subTest(key):
-                self.assertEqual((run["status"], run["reason"], run["functions"]), ("PAIR_UNVERIFIED", "snapshot differs from its dump frame", {}))
+                self.assertEqual(native_report.rejected(run), ("INVALID_REQUEST", "snapshot differs from its dump frame"))
 
     def test_evidence_that_lost_a_flag(self):
-        """29G02: strict replay reads the flags from the snapshot again. A graph, or a snapshot, that lost one is rejected."""
+        """29G02: strict replay reads the flags from the captured MIR again. A capture that lost one is rejected."""
         flags = rejects.FLAGS
         old, new = (rejects.add(" ".join([*flags, op])) for op in ("G_FADD", "G_FMUL"))
         with tempfile.TemporaryDirectory() as tmp:
@@ -350,61 +346,16 @@ class Rejected(unittest.TestCase):
             row = self.answers(top / "pair", ("", ""), {"f": (old, new)})["f"]
             self.assertIn(row["status"], ("UNSUPPORTED", "UNKNOWN", "REFUTED"))
 
-            def changed(name, change=None):
-                shutil.copytree(top / "pair/out", top / name)
-                path, = (top / name / "evidence").iterdir()
-                if change:
-                    change(path)
-                    reseal(path)
-                return path
-
             def replay(path):
-                run = subprocess.run([str(BIN), "replay", "--evidence", str(path), "--strict"], capture_output=True, text=True,
-                                     timeout=fx.COMMAND_LIMIT)
-                return run.returncode, run.stdout + run.stderr
-            code, text = replay(changed("complete"))
-            self.assertEqual((code, '"ACCEPTED"' in text), (0, True), text[-2000:])
-
-            def graph(side, flag):
-                # The importer writes each flag as instructions (integration/float_flags.py). The change removes the part of one flag.
-                bit = dict(nnan=3, ninf=516).get(flag, 0)
-                part = "519" if bit else "FP_FLIP" if flag == "nsz" else "FP_HOLE"
-
-                def drop(doc):
-                    row = next(x for x in doc["instrs"] if part in x["opKey"])
-                    before = row["opKey"]
-                    if flag == "nsz":
-                        row.update(opKey="COPY", valueIdentity="structural", effects=None)
-                    elif bit:
-                        row["opKey"] = before.replace(part, str(519 - bit))
-                    else:
-                        # The last part of the key is the list of the flags.
-                        *head, given = before.split(":")
-                        row["opKey"] = ":".join([*head, ",".join(f for f in given.split(",") if f != flag)])
-                    self.assertNotEqual(row["opKey"], before)
-                return lambda path: edit(path, f"graph.{side}.json", drop)
-
-            def stored(side, flag):
-                def change(path):
-                    name = "base.before" if side == "old" else "base.after"
-                    root = path.parents[1]
-                    data = (root / "snapshots" / loads((path / "capture.json").read_bytes())["snapshots"][name]["sha256"]).read_text()
-                    lost = data.replace(f" {flag} ", " ")
-                    self.assertNotEqual(lost, data)
-                    sha = region_capture.store(root, lost.encode())
-                    edit(path, "capture.json", lambda d: d["snapshots"][name].update(sha256=sha))
-                return change
-            for side in ("old", "new"):
-                for k, flag in enumerate(flags):
-                    for kind, change in (("graph", graph), ("snapshot", stored)):
-                        with self.subTest(kind, side=side, flag=flag):
-                            path = changed(f"{kind}-{side}-{k}", change(side, flag))
-                            with self.assertRaisesRegex(proof.Rejected, rf"graph\.{side}\.json"):
-                                region_replay.strict(path)
-                            if k == 0:                    # The command does the same.
-                                code, text = replay(path)
-                                self.assertNotEqual(code, 0, text)
-                                self.assertIn(f"graph.{side}.json", text)
+                return subprocess.run([str(BIN), "replay", "--evidence", str(path), "--strict"], capture_output=True, text=True,
+                                      timeout=fx.COMMAND_LIMIT)
+            run = replay(top / "pair/out")
+            self.assertEqual((run.returncode, json.loads(run.stdout)["status"]), (0, "ACCEPTED"), run.stderr[-2000:])
+            for file in ("input.mir", "right.mir"):
+                for flag in flags:
+                    with self.subTest(file, flag=flag):
+                        copy = native_report.forged(top / "pair/out", top / f"{file}-{flag}", file, lambda s: s.replace(f" {flag} ", " "))
+                        native_report.rejected(replay(copy))
 
     def test_a_flag_is_a_change(self):
         for name in rejects.FLAG_ONLY:

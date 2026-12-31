@@ -17,8 +17,7 @@ import convert_cases
 import float_arith_cases
 from convert_cases import size
 import float_model
-import region_float
-import region_program
+import native_report
 from slots import each, slot
 from test_flags import AXIOMS
 from float_cases import declared
@@ -49,18 +48,6 @@ def in_environment(name, lines, function="f"):
         text = text.replace("body:             |", mode + "body:             |")
         assert mode in text
     return text
-
-
-def body(lines):
-    return floats.graph("f", text=fx.module({"f": lines}))
-
-
-def entry(name):
-    """The input registers of a pair and their widths, from the comparison contract, as `gmir diff` gives them to the search."""
-    from test_symbolic import pair as project_pair
-
-    _, found = project_pair([fx.module({name: body}) for body in CASES[name][1:3]], name)
-    return [(x["location"], region_program.width(x["type"])) for x in found["entry"]["inputs"]]
 
 
 def constants_read(name):
@@ -231,14 +218,12 @@ class Production(Verdicts, unittest.TestCase):
     def test_no_counterexample_for_a_correct_pair(self):
         count = 0
         for name, (_, _, _, want) in CASES.items():
-            docs = floats.graphs(name, CASES)
-            if (want == PROVED or name in convert_cases.OPEN) and region_program.model(docs) is region_float.FPProgram:
+            if want == PROVED or name in convert_cases.OPEN:
                 with self.subTest(name):
                     self.assertNotEqual(self.rows[name]["status"], REFUTED)
                     self.assertNotEqual(self.replays[name]["claim"]["status"], REFUTED)
                     count += 1
         self.assertGreater(count, 10)
-        self.assertEqual(entry("site_and_masks"), [("$vgpr0", 32), ("$vgpr1", 32)])
 
     def test_no_wrong_verdict(self):
         """Each pair has its expected verdict, and each other pair has none."""
@@ -285,7 +270,7 @@ class Production(Verdicts, unittest.TestCase):
         for name in ("round_twice_f16", "round_once_bf16", "twice_bf16"):
             with self.subTest(name):
                 self.inputs(name)
-                self.assertEqual(self.rows[name]["function"]["theorem"], "beforeP.Refuted afterP")
+                self.assertTrue(native_report.stated(self.rows[name]["function"]), self.rows[name]["function"]["theorem"])
 
 
 @fx.real_library_check

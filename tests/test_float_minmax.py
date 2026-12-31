@@ -14,21 +14,14 @@ import float_minmax_cases
 import float_model
 import float_wide
 import float_wide_cases
-import region_replay
 from float_format import FORMATS
 from float_minmax_cases import LIMIT, LIMITS, texts
 from float_verdicts import PROVED, REFUTED, REJECTED, Verdicts, evident, run_lean, run_legal
 from float_wide_cases import EXTREMA
-from mode_cases import moded
 import test_region_fused
 
 CASES = float_minmax_cases.build()
 KINDS = {"ieee": ".ieee", "preservesign": ".preserveSign", "positivezero": ".positiveZero"}
-
-
-def graph(body, attribute=None):
-    """The graph of the production path."""
-    return region_replay.project(moded({"f": (body, attribute)}), "f", "old")[2].doc
 
 
 def sites(f, op):

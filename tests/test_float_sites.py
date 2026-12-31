@@ -8,57 +8,30 @@ The references here use the host only to test the integer code. The product code
 import json
 from pathlib import Path
 import re
-import struct
-import subprocess
-import sys
 import tempfile
 import unittest
 
 import native_report
 import region_fixtures as fx
-import region_float as rf
 from float_site_cases import BITS, CASES, GAPS, HISTORY
-from region_float import BFLOAT, Env
 from test_regions import gmir
 
 ROOT = Path(__file__).resolve().parents[1]
 AXIOMS = {"propext", "Classical.choice", "Quot.sound"}
-CODES = {"f16": "<e", "f32": "<f", "f64": "<d"}
-# Extra payloads of an imaginary target, to show that a result does not depend on their absence.
-EXTRA = Env({("G_FPEXT:f16:f32", 0x7C01): (5, 1 << 21), ("G_FPTRUNC:f32:f16", 0x7FC00000): (3,)})
-# Two imaginary targets with one canonical NaN: a positive one without a payload, and a negative one with a payload.
-SINGLE_NAN = Env(canonical={"f16": (0, 0), "bf16": (0, 0)}), Env(canonical={"f16": (1, 0x1FF), "bf16": (1, 0x3F)})
-ENVS = (Env(), *SINGLE_NAN, EXTRA)
-
-
-def program(lines, **kw):
-    return rf.program_of(fx.module({"f": lines}, **kw), "f")
-
-
-def host(f, x):
-    """The value of a pattern as the host reads it. bf16 is the upper half of binary32."""
-    if f is BFLOAT:
-        return struct.unpack("<f", (x << 16).to_bytes(4, "little"))[0]
-    return struct.unpack(CODES[f.name], x.to_bytes(f.width // 8, "little"))[0]
 
 
 class Production(unittest.TestCase):
-    def test_each_module_starts_alone(self):
-        """Strict replay imports region_replay first, before another module sets the path."""
-        for name in ("region_replay", "region_float"):
-            run = subprocess.run([sys.executable, "-B", "-S", "-c", "import " + name], cwd=ROOT / "integration",
-                                 capture_output=True, text=True)
-            self.assertEqual(run.returncode, 0, run.stderr)
 
     @fx.real_library_check
     def test_function_verdicts_and_strict_replay(self):
         """`gmir diff` decides each function, also with a conversion or G_FCANONICALIZE, and strict replay accepts the evidence.
 
-        The historical pair and the pairs of GAPS get no verdict. The two commands recheck the library in the
-        kernel, so one test uses one run for all pairs.
+        The historical pair and the pairs of GAPS get no verdict, except those of native_report.NOW_DECIDED. The two commands recheck the
+        library in the kernel, so one test uses one run for all pairs.
         """
         pairs = {**CASES, **BITS, **GAPS, "history": HISTORY}
-        expected = {**{n: x[2] for n, x in CASES.items()}, **{n: x[2] for n, x in BITS.items()}}
+        expected = {**{n: x[2] for n, x in CASES.items()}, **{n: x[2] for n, x in BITS.items()},
+                    **{n: want == "PROVED" for n, want in native_report.NOW_DECIDED.items() if n in GAPS}}
         with tempfile.TemporaryDirectory() as tmp:
             d = Path(tmp)
             for k, name in enumerate(("before", "after")):

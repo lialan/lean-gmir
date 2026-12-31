@@ -1,31 +1,22 @@
 """Floating-point values in sequential memory (Phase 2.9, D2: 29D05 to 29D08).
 
 `Model` compares each expected result with the independent interpreter of tests/float_text_model.py: it reads a fused access
-directly, and does not know the expansion of region_float_access.py. `Import` tests the reader. `Production` checks legality,
-`Replay` uses `gmir diff` and strict replay, and `Tampering` checks changed evidence. `Lean` checks tests/RegionFloatMemory.lean.
+directly. `Production` checks legality, `Replay` uses `gmir diff` and strict replay, and `Tampering` checks changed evidence. `Lean`
+checks tests/RegionFloatMemory.lean.
 """
-import hashlib
-import json
 from pathlib import Path
-import shutil
 import tempfile
 import unittest
 
 import float_memory_cases as cases
 import float_text_model
 import float_pairs
-import region_fixtures as fx
-from region_float_memory import pair_of
-from test_region_replay import edit, reseal
+import native_report
 from test_regions import gmir
 if __package__:
     from .library_isolation import real_library_check
 else:
     from library_isolation import real_library_check
-
-
-def programs(old, new):
-    return pair_of([fx.module({"f": x}) for x in (old, new)], "f")[0]
 
 
 class Model(float_pairs.Model, unittest.TestCase):
@@ -144,102 +135,60 @@ class Tampering(float_pairs.Pairs, unittest.TestCase):
     CASES = cases
 
     def test_another_memory_type_is_rejected(self):
-        """Evidence for one access does not decide a function whose access has another format, size or alignment.
+        """Evidence for one access does not decide a function whose access has another size, alignment or address.
 
-        The graph records the bits of an access, and the snapshot records its format. So the test changes each of them, and
-        computes each digest again.
+        The captured MIR has the access as text, and the binding has the access that the claim is about. The test changes each.
         """
         pairs = {"copy_neg_f16": cases.BITS["copy_neg_f16"]}
-
-        def graph(before, after):
-            def change(path):
-                file = path / "graph.old.json"
-                data = file.read_bytes()
-                self.assertEqual(data.count(before), 1, before)
-                file.write_bytes(data.replace(before, after))
-            return change
-
-        def snapshot(before, after):
-            def change(path):
-                capture = json.loads((path / "capture.json").read_bytes())
-                store = path.parents[1] / "snapshots"
-                data = (store / capture["snapshots"]["base.before"]["sha256"]).read_bytes()
-                self.assertIn(before, data)
-                data = data.replace(before, after)
-                name = hashlib.sha256(data).hexdigest()
-                (store / name).write_bytes(data)
-                edit(path, "capture.json", lambda d: d["snapshots"].update({"base.before": {"sha256": name}}))
-            return change
-
         changes = {
-            "graph size": graph(b"(load (s16)", b"(load (s8)"),
-            "graph alignment": graph(b"(load (s16)", b"(load (s16), align 1"),
-            "snapshot format": snapshot(b"f16", b"bf16"),
-            "snapshot address": snapshot(b"G_LOAD %90", b"G_LOAD %91"),
-            "snapshot alignment": snapshot(b"(load (f16)", b"(load (f16), align 1")}
+            "size": ("(load (f16)", "(load (s8)"),
+            "alignment": ("(load (f16)", "(load (f16), align 1"),
+            "address": ("G_LOAD %90", "G_LOAD %91")}
         with tempfile.TemporaryDirectory() as tmp:
             d = Path(tmp)
             self.verdicts(self.report(d, pairs), pairs)
-            for name, change in changes.items():
+            for name, (before, after) in changes.items():
                 with self.subTest(change=name):
-                    copy = d / name.replace(" ", "-")
-                    shutil.copytree(d / "out", copy)
-                    path, = (copy / "evidence").iterdir()
-                    change(path)
-                    reseal(path)
-                    again = gmir("replay", "--evidence", copy, "--strict")
-                    self.assertNotEqual(again.returncode, 0, again.stdout)
-                    self.assertNotIn('"status": "ACCEPTED"', again.stdout)
-                    # The rejection is about the graph of the old side, and not about a digest or a crash.
-                    self.assertIn("graph.old.json", again.stdout + again.stderr)
+                    copy = native_report.forged(d / "out", d / name, "input.mir", lambda text: text.replace(before, after))
+                    code, _ = native_report.rejected(gmir("replay", "--evidence", copy, "--strict"))
+                    self.assertEqual(code, "CAPTURE_MISMATCH")
+            with self.subTest(change="binding"):
+                binding = "binding-0.json"
+                native_report.forged(d / "out", d / "binding", binding, lambda doc: doc.update(direction="old_refines_new"))
+                self.assertEqual(native_report.rejected(gmir("replay", "--evidence", d / "binding", "--strict")),
+                                 ("REPLAY_FAILED", "mismatched binding-0.json"))
 
     def test_joint_certificate(self):
-        """The two different NaNs are essential. A common default choice cannot refute forwarding."""
+        """The two different NaNs are essential, so a counterexample with one common choice is rejected."""
         pairs = {n: cases.CHOICES[n] for n in ("joint_two_choices", "joint_forward")}
         with tempfile.TemporaryDirectory() as tmp:
             d = Path(tmp)
             rows = self.report(d, pairs)
             self.verdicts(rows, pairs)
-            for name, change, file in (
-                ("joint_two_choices", lambda doc: doc["memory"].update(probes=[]), "refutation.json"),
-                ("joint_two_choices", lambda doc: doc["memory"].update(coins=[
-                    [0] * len(row) for row in doc["memory"]["coins"]]), "refutation.json"),
-                ("joint_forward", lambda doc: next(s for s in doc["blocks"][0]["steps"] if "fp" in s)["fp"].update(
-                    rule="extend"), "memory.json")):
-                with self.subTest(name=name, file=file):
-                    copy = d / ("changed" + str(len(list(d.iterdir()))))
-                    shutil.copytree(d / "out", copy)
-                    path, = (copy / "evidence").glob("*-" + name)
-                    self.assertEqual(json.loads((path / "contract.json").read_text())["memory"]["interference"], "no-other-agent")
-                    edit(path, file, change)
-                    reseal(path)
-                    replay = gmir("replay", "--evidence", copy, "--strict")
-                    self.assertNotEqual(replay.returncode, 0, replay.stdout)
-                    self.assertNotIn("Traceback", replay.stdout + replay.stderr)
-                    self.assertNotIn('"status": "ACCEPTED"', replay.stdout)
+            for row in rows.values():
+                self.assertEqual(row["memory"]["interference"], "no-other-agent")
+
+            def common(report):
+                report["runs"][0]["functions"]["joint_two_choices"]["witness"][-1] = []
+            native_report.forged(d / "out", d / "common", "report.json", common)
+            native_report.rejected(gmir("replay", "--evidence", d / "common", "--strict"))
 
     def test_changed_evidence_is_rejected(self):
-        """The contract states what an observer sees and names the interference assumption."""
-        pairs = dict((n, cases.BITS[n]) for n in ("copy_neg_f16",))
+        """The report states the memory model and names the interference assumption."""
+        pairs = {"copy_neg_f16": cases.BITS["copy_neg_f16"]}
         with tempfile.TemporaryDirectory() as tmp:
             d = Path(tmp)
-            self.verdicts(self.report(d, pairs), pairs)
-            path, = (d / "out/evidence").iterdir()
-            contract = json.loads((path / "contract.json").read_bytes())
-            self.assertEqual(contract["memory"]["interference"], "no-other-agent")
+            row, = self.report(d, pairs).values()
+            self.assertEqual(row["memory"]["interference"], "no-other-agent")
 
-            def narrower(doc):
-                doc["memory"]["observed"] = "nothing"
-            edit(path, "contract.json", narrower)
-            reseal(path)
-            again = gmir("replay", "--evidence", d / "out", "--strict")
-            self.assertNotEqual(again.returncode, 0, again.stdout)
-            self.assertNotIn('"status": "ACCEPTED"', again.stdout)
+            def other(report):
+                report["runs"][0]["functions"]["copy_neg_f16"]["memory"]["interference"] = "none"
+            native_report.forged(d / "out", d / "other", "report.json", other)
+            self.assertEqual(native_report.rejected(gmir("replay", "--evidence", d / "other", "--strict")), ("REPLAY_FAILED", "mismatched report.json"))
 
 
 class Lean(float_pairs.Theorems, unittest.TestCase):
     FILE, SPACE, CASES = "tests/RegionFloatMemory.lean", "RegionFloatMemoryTest", cases
-    programs = staticmethod(programs)
 
 
 if __name__ == "__main__":
