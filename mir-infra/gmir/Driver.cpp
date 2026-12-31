@@ -2391,10 +2391,11 @@ struct Session {
             for (const auto *Key : {"dag", "reverseDag"})
               if (auto *Dag = reverse.getObject(Key))
                 (*Dag)["guard"] = field(dag, "guard");
+          // Copy each key that limits a claim or its assumptions.
           for (const auto *Key :
                {"wave", "ldsSize", "workitemX", "frexp", "sourceNumberChoices",
                 "opaque", "freeOrder", "openRanges", "copies", "atomics",
-                "interface", "inputs"})
+                "interface", "inputs", "undeclaredBits"})
             if (const auto *Context = b.get(Key))
               reverse[Key] = *Context;
           auto &programs = array(b, "programs");

@@ -189,19 +189,29 @@ def partial():
     """The contract does not cover the bits of a register that the list of live-ins does not declare."""
     cases = {"declared": ("$x0", "true", P), "low_half": ("$w0", "true", N), "low_half_untracked": ("$w0", "false", N),
              "no_list": (None, "false", P)}
+    names = [name + order for name in cases for order in ("", "_swapped")]
     paths = Path("partial-old.mir"), Path("partial-new.mir")
-    for path, code in zip(paths, ("G_CONSTANT i64 0", "G_XOR %0, %0"), strict=True):
-        text = '--- |\n  target triple = "aarch64-linux-gnu"\n' + "".join(f"  define void @{name}() {{ ret void }}\n" for name in cases)
+    codes = "G_CONSTANT i64 0", "G_XOR %0, %0"
+    for side, path in enumerate(paths):
+        text = '--- |\n  target triple = "aarch64-linux-gnu"\n' + "".join(f"  define void @{name}() {{ ret void }}\n" for name in names)
         text += "...\n"
-        for name, (live, tracked, _) in cases.items():
+        for name in names:
+            live, tracked, _ = cases[name.removesuffix("_swapped")]
+            code = codes[side ^ name.endswith("_swapped")]
             text += f"---\nname: {name}\ntracksRegLiveness: {tracked}\nbody: |\n  bb.0:\n" + (f"    liveins: {live}\n" if live else "")
             text += f"    %0:_(i64) = COPY $x0\n    %9:_(i64) = {code}\n    $x2 = COPY %9(i64)\n    RET_ReallyLR implicit $x2\n...\n"
         path.write_text(text)
-    result = subprocess.run([gm, "diff", *paths, "--forward", "--output", "partial"], stdout=subprocess.PIPE)
+    result = subprocess.run([gm, "diff", *paths, "--output", "partial"], stdout=subprocess.PIPE)
     rows = json.loads(result.stdout)["runs"][0]["functions"]
-    assert rows.keys() == cases.keys(), rows
-    for name, (_, _, status) in cases.items():
-        assert (rows[name]["status"], rows[name].get("entryPolicy")) == (status, POLICY if status == P else None), (name, rows[name])
+    assert rows.keys() == set(names), rows
+    for name in names:
+        row, status = rows[name], cases[name.removesuffix("_swapped")][2]
+        limited, free = (row["forwardStatus"], row.get("entryPolicy")), (row["reverse"]["status"], row["reverse"].get("entryPolicy"))
+        # The direction that needs the contract is the reverse direction of a swapped pair.
+        if name.endswith("_swapped"):
+            limited, free = free, limited
+        assert limited == (status, POLICY if status == P else None) and free == (P, None), (name, row)
+        assert row["status"] == status, (name, row)
 
 
 def interface():
