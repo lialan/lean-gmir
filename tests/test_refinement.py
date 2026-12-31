@@ -380,7 +380,7 @@ class Refinement(unittest.TestCase):
     def test_verifier_outcomes_are_not_behaviors(self):
         """An input that is no program gets no verdict. LLVM and the native analysis read each input before a claim exists."""
         for name, reason in dict(invalid_block="use of undefined machine basic block #9", invalid_order="native analysis",
-                                 invalid_order_in_block="native analysis", invalid_order_in_target="native analysis",
+                                 invalid_order_in_block="Virtual register defs don't dominate all uses", invalid_order_in_target="native analysis",
                                  invalid_path=None).items():
             with self.subTest(name):
                 paths = [self.root / f"{name}.{side}.mir" for side in ("before", "after")]
