@@ -56,12 +56,13 @@ for name in RECALCULATED:
 # - 21d418bb: an operation without a meaning is equal to the same operation with equal operands.
 # - `fuse_bf16` is LICENSED too. G_FADD and G_FMUL on bf16 have their model (`arithRun`), G_FMA on bf16 permits one rounding and two
 #   (`fmaValue` in GMIR/FPFused.lean), and the fused form that `contract` permits is the same operation as the new G_FMA.
+# - bd044829: a change that drops `nnan` or `ninf` has a proof, so `fuse_fast` is LICENSED for `contract`. `nsz` on G_SELECT has a meaning.
 # - 6f0b880b, 270ebaac and 214f8860 give G_FREM, G_FLDEXP and G_FMODF their exact meaning.
 ANSWERS = {
-    **dict.fromkeys(("fuse", "fuse_bf16", "fuse_f64", "fuse_keeps_flag", "fuse_older_types", "intersection", "reciprocal", "reciprocal_f16", "reciprocal_back",
-                     "five_thirds_f16", "five_thirds_f32", "five_thirds_f64", "divisor_subnormal", "reassociate", "reassociate_product",
+    **dict.fromkeys(("fuse", "fuse_bf16", "fuse_f64", "fuse_fast", "fuse_keeps_flag", "fuse_older_types", "intersection", "reciprocal", "reciprocal_f16",
+                     "reciprocal_back", "five_thirds_f16", "five_thirds_f32", "five_thirds_f64", "divisor_subnormal", "reassociate", "reassociate_product",
                      "kept_reassociate"), LICENSED),
-    **dict.fromkeys(("fuse_witness_kept", "approx_fsin_kept", "approx_flog2_kept"), PROVED),
+    **dict.fromkeys(("fuse_witness_kept", "gap_nsz_select", "approx_fsin_kept", "approx_flog2_kept"), PROVED),
     **dict.fromkeys(("minnum_inverse_mixed", "maxnum_inverse_mixed", "nsz_fneg_inverse_mixed", "nsz_fmul_inverse_mixed",
                      "approx_frem", "approx_fldexp", "approx_fmodf"), REFUTED),
     **dict.fromkeys(("fuse_reassociate", "fuse_witness_only_add", "contract_2_24", "reassociate_inner", "reassociate_outer",
@@ -178,7 +179,8 @@ class Production(Verdicts, unittest.TestCase):
         self.assertEqual(len(zeros), 4)
         self.refused(*(n for n in fm.ONE_CHOICE if n not in zeros), "fast_chain")
         self.decided(REFUTED, *zeros)
-        self.decided(PROVED, "original_chain", "original_minimum", "original_division", "original_f16", "original_bf16", "fuse_fast")
+        self.decided(PROVED, "original_chain", "original_minimum", "original_division", "original_f16", "original_bf16")
+        self.decided(LICENSED, "fuse_fast")
 
     def test_the_fixed_numbers(self):
         """The numbers of the ledger as constants of the functions: 29C09.removed, 29C10.beyond, 29C10.bitcast, 29C13.removed and
@@ -227,7 +229,7 @@ class Production(Verdicts, unittest.TestCase):
         self.item("29C14", 1, 1, 2)
 
     def test_29c15(self):
-        self.item("29C15", 21, 6, 55, licensed=1)
+        self.item("29C15", 21, 6, 54, licensed=2)
 
     def test_section_e(self):
         """No approximate operation has a value, also with `afn`. The same G_FSIN or G_FLOG2 on both sides gives one value. G_FREM, G_FLDEXP
@@ -455,7 +457,7 @@ class Regressions(unittest.TestCase):
                     unanswered(self, row, again)
                     if name in fm.OPEN:
                         # ffd02951: the flags have a model. The reason names the flag or the instruction without a proof.
-                        self.assertIn(row["status"], ("UNKNOWN", "UNSUPPORTED"))
+                        self.assertIn(row["status"], native_report.OPEN)
                         self.assertTrue(row["reason"])
 
     def test_both_sides_have_flags(self):
