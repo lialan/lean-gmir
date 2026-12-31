@@ -182,7 +182,12 @@ def ruled (r : File) (i : FPInst) : M Lit := do
 def Val.under (rule : Lit) (v : Val) : M Val := do
   if rule == 1 then return v
   let weak (b : Bit) : M Bit := return { b with k := ← andL b.k rule, id := 0 }
-  return ⟨← weak v.ok, ← v.x.mapM weak⟩
+  let x ← v.x.mapM weak
+  -- The next operation can use the parts of the word. Without `rule`, it has no
+  -- rule for this operand either, so it gives up its own result.
+  if let some parts := (← get).splits[v.x]? then
+    modify fun s => { s with splits := s.splits.insert x parts }
+  return ⟨← weak v.ok, x⟩
 
 inductive Item where
   | choice (i : ChoiceInst)

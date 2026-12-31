@@ -34,6 +34,19 @@ def infinity (sign : Bit) : Word :=
 def zeroOf (sign : Bit) : Word := (bits (f.width - 1) 0).push sign
 end
 
+/-- The parts of a word. A result of an operation has its parts already. Its `number` has no choice bit of a NaN, so the
+    circuit of the next operation is small, and all choices of the NaN share it. -/
+def split (f : FPFormat) (x : Word) : M Split := do
+  if let some s := (← get).splits[x]? then
+    if s.frac == f.frac then return s
+  return ⟨f.frac, ← isNaN f x, x, x⟩
+
+/-- Select the parts, and record them for the operations that read the word. -/
+def Split.join (s : Split) : M Word := do
+  let x ← select s.bad s.nan s.number
+  modify fun t => { t with splits := t.splits.insert x s }
+  return x
+
 def normalize (x : Magnitude) : M Magnitude := do
   let mut m := x.m
   let mut e := x.e
@@ -161,12 +174,13 @@ def squareRootOf (x : Word) : M (Word × Word) := do
 abbrev Outcome := Bit × Word
 
 def root (f : FPFormat) (x : Word) : M Outcome := do
+  let ⟨_, nx, _, x⟩ ← split f x
   let v ← unpack f x
   let rad := (align v.m (2 * (v.m.size + 1) - 1)).push ff
   let (q, rem) ← squareRootOf (← select v.e[0]! (#[ff] ++ rad.pop) rad)
   let result ← pack f ff ⟨#[← anyB rem] ++ q, (drop v.e 1).push (msb v.e)⟩
   let some' ← anyB (magnitude f x)
-  let invalid ← Bit.or (← isNaN f x) (← Bit.and (msb x) some')
+  let invalid ← Bit.or nx (← Bit.and (msb x) some')
   return (invalid, ← select (← Bit.or (← isInf f x) some'.not) x result)
 
 /-- The IEEE remainder of truncated division. One step for each exponent. -/
@@ -189,13 +203,15 @@ def remainder (f : FPFormat) (x y : Word) : M Word := do
   select (msb distance) x result
 
 def arithmetic (f : FPFormat) (op : FPArithOp) (x y : Word) : M Outcome := do
+  let ⟨_, nx, _, x⟩ ← split f x
+  let ⟨_, ny, _, y⟩ ← split f y
   let a ← unpack f x
   let b ← unpack f y
   let ix ← isInf f x
   let iy ← isInf f y
   let zx ← isZero f x
   let zy ← isZero f y
-  let bad ← Bit.or (← isNaN f x) (← isNaN f y)
+  let bad ← Bit.or nx ny
   let s := msb x
   let sign ← Bit.xor s (msb y)
   match op with
@@ -216,12 +232,15 @@ def arithmetic (f : FPFormat) (op : FPArithOp) (x y : Word) : M Outcome := do
     return (bad, ← select (← Bit.or iy zx) x (← remainder f x y))
 
 def fused (f : FPFormat) (x y z : Word) : M Outcome := do
+  let ⟨_, nx, _, x⟩ ← split f x
+  let ⟨_, ny, _, y⟩ ← split f y
+  let ⟨_, nz, _, z⟩ ← split f z
   let ix ← isInf f x
   let iy ← isInf f y
   let iz ← isInf f z
   let infinite ← Bit.or ix iy
   let sign ← Bit.xor (msb x) (msb y)
-  let bad ← anyB #[← isNaN f x, ← isNaN f y, ← isNaN f z, ← Bit.and ix (← isZero f y),
+  let bad ← anyB #[nx, ny, nz, ← Bit.and ix (← isZero f y),
     ← Bit.and iy (← isZero f x), ← allB #[infinite, iz, ← Bit.xor sign (msb z)]]
   let p ← productOf (← unpack f x) (← unpack f y)
   let r ← sumOf f sign p (msb z) (← unpack f z)

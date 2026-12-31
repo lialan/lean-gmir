@@ -32,7 +32,9 @@ def quieten (f : FPFormat) (x : Word) : M Word := do
 abbrev NaNOperand := Bit × Bit × Word
 
 def nanOperands (f : FPFormat) (xs : Array Word) : M (Array NaNOperand) :=
-  xs.mapM fun x => return (← isNaN f x, quietBit f x, payload f x)
+  xs.mapM fun x => do
+    let s ← split f x
+    return (s.bad, quietBit f s.nan, payload f s.nan)
 
 /-- The NaN results that hold for each environment. The payloads that only a
     target can add are never a choice of the new side. -/
@@ -70,7 +72,7 @@ def nanResults (f : FPFormat) (ins : Array NaNOperand) (coin : Coin) : M Alterna
 def outcome (f : FPFormat) (ins : Array NaNOperand) (coin : Coin) (r : Outcome) : M Alternatives := do
   let (bad, x) := r
   if bad == ff then return #[(1, .defined x)]
-  (← nanResults f ins coin).mapM fun (l, v) => return (l, .defined (← select bad v.x x))
+  (← nanResults f ins coin).mapM fun (l, v) => return (l, .defined (← Split.join ⟨f.frac, bad, v.x, x⟩))
 
 /-! ## Denormal modes -/
 

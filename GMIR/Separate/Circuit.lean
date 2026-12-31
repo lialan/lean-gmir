@@ -24,15 +24,25 @@ structure Bit where
   k : Lit := 1
   id : Nat := 0
   ph : Lit := -1
-  deriving BEq, Inhabited, Repr
+  deriving BEq, Hashable, Inhabited, Repr
 
 abbrev Word := Array Bit
+
+/-- A word that is `nan` if `bad` holds, and else `number`, which is no NaN in the
+    format with `frac` fraction bits. -/
+structure Split where
+  frac : Nat
+  bad : Bit
+  nan : Word
+  number : Word
 
 structure State where
   size : Nat := 1
   frees : Nat := 0
   gates : Std.HashMap (Int × Int) Lit := {}
   clauses : Array (Array Lit) := #[#[1]]
+  /-- The parts of the results of floating-point operations. -/
+  splits : Std.HashMap Word Split := {}
 
 abbrev M := StateT State (Except String)
 
@@ -335,8 +345,9 @@ def State.free (s : State) : Array Nat := Id.run do
   for (_, z) in s.gates do gate := gate.set! z.natAbs true
   return (Array.range (s.size + 1)).filter fun n => n > 1 && !gate[n]!
 
-def State.encode (s : State) (m : Model) : Nat :=
-  s.free.foldr (fun n x => 2 * x + (if m[n]?.getD false then 1 else 0)) 0
+/-- The number of a model. `free` is `State.free`, which takes much more time. -/
+def encode (free : Array Nat) (m : Model) : Nat :=
+  free.foldr (fun n x => 2 * x + (if m[n]?.getD false then 1 else 0)) 0
 
 /-- Execute the gates. A gate comes after its operands. -/
 def State.decode (s : State) (model : Nat) : Model := Id.run do
@@ -352,11 +363,14 @@ def State.decode (s : State) (model : Nat) : Model := Id.run do
       rest := rest / 2
   return m
 
-/-- The state of the reduction. `stop` is empty while each query had an answer. -/
+/-- The state of the reduction. `stop` is empty while each query had an answer.
+    `patience` is the number of the queries without an answer that can follow.
+    Such a query is slow, because it uses all its conflicts. -/
 structure Reduction where
   model : Model
   facts : Array Lit
   queries : Nat
+  patience : Option Nat
   stop : Option Stop := none
 
 /-- The least value of the bits of one word, high bits first. `failed` says that
@@ -364,10 +378,10 @@ structure Reduction where
 def Problem.lower (p : Problem) (report : Model → IO Unit) (bits : Array Lit) (failed : Bool) :
     StateT Reduction IO Unit := do
   let r ← get
-  if !bits.any r.model.lit || r.queries == 0 then
+  if !bits.any r.model.lit || r.queries == 0 || r.patience == some 0 then
     set { r with
       facts := r.facts ++ bits.map fun l => if r.model.lit l then l else -l
-      stop := if bits.any r.model.lit then some .queries else r.stop }
+      stop := if bits.any r.model.lit && r.patience != some 0 then some .queries else r.stop }
     return
   let zero ← if failed then pure .none else p.solve (r.facts ++ bits.map (- ·)) 4000
   let r := if failed then r else { r with queries := r.queries - 1 }
@@ -375,7 +389,8 @@ def Problem.lower (p : Problem) (report : Model → IO Unit) (bits : Array Lit) 
     report m
     set { r with model := m, facts := r.facts ++ bits.map (- ·) }
     return
-  let r := if let .unknown := zero then { r with stop := some (r.stop.getD .conflicts) } else r
+  let r := if let .unknown := zero then
+    { r with stop := some (r.stop.getD .conflicts), patience := r.patience.map (· - 1) } else r
   if h : bits.size ≤ 1 then
     set { r with facts := r.facts ++ bits }
   else
@@ -388,9 +403,10 @@ termination_by bits.size
 
 /-- Reduce the model to the least one in the order of `keys`. When each step has
     an answer, the result does not depend on the decisions of the solver. The
-    default limit of queries depends on the size of the circuit only. A bit
-    without an answer keeps its value in the last model, so such a result is not
-    proved to be the least one. -/
+    default limit of queries depends on the size of the circuit only, and the
+    default search ends after some queries without an answer. A bit without an
+    answer keeps its value in the last model, so such a result is not proved to be
+    the least one. -/
 def leastModel (s : State) (goal : Lit) (keys : Array (Array Lit)) : IO (Option Model) := do
   let limit ← match ← mode.get with
     | .record size model =>
@@ -400,10 +416,12 @@ def leastModel (s : State) (goal : Lit) (keys : Array (Array Lit)) : IO (Option 
     | .solve => pure none
   let p := problem s
   let .model first ← p.solve #[goal] | return none
-  let report (m : Model) := found s.size (s.encode m)
+  let free := s.free
+  let report (m : Model) := found s.size (encode free m)
   report first
   let queries := limit.getD (min 400 (24000000 / (p.count + 1)))
-  let (_, r) ← (keys.forM (p.lower report · false)) { model := first, facts := #[goal], queries }
+  let patience := if limit.isSome then none else some 8
+  let (_, r) ← (keys.forM (p.lower report · false)) { model := first, facts := #[goal], queries, patience }
   finish r.stop
   return some r.model
 
