@@ -465,6 +465,13 @@ struct Session {
           "unconstrained order of " + Free->front().getAsString()->str();
       return "UNKNOWN";
     }
+    // The reverse direction has G_MEMCPY_INLINE on the new side. No single rule
+    // for equal ranges is safe there.
+    if (binding.get("openRanges") && reverse) {
+      require(!recorded, "cannot replay a selected rule of the new side");
+      row["reason"] = "unconstrained equal ranges of G_MEMCPY_INLINE";
+      return "UNKNOWN";
+    }
     if (Specialized && reverse) {
       require(!recorded, "cannot replay a specialized target frexp");
       row["reason"] = "unconstrained target frexp results";

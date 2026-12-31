@@ -90,7 +90,7 @@ if [ "${1:-all}" != capture ]; then
     obj="$build/$obj"
     generated=""
     if [ "$file" = gmir/CombinerRules.cpp ]; then generated=$rules; fi
-    for dep in "$file" src/*.h gmir/*.h build.sh "${generated:-$file}"; do
+    for dep in "$file" src/*.h gmir/*.h llvm/Preserved.h build.sh "${generated:-$file}"; do
       if [ ! -f "$obj" ] || [ "$dep" -nt "$obj" ]; then
         compile $extra -I"$build" -I"$out/lib/Target/AArch64" -I"$here/src" -c "$file" -o "$obj" &
         pids="$pids $!"

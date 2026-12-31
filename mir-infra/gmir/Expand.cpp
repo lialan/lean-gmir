@@ -5,6 +5,7 @@
 #include "llvm/CodeGen/TargetOpcodes.h"
 #include "llvm/IR/InstrTypes.h"
 #include "llvm/Support/AtomicOrdering.h"
+#include <array>
 // Instructions that LLVM defines by other generic instructions. Replace each
 // one with these instructions in the facts, before the binding reads them. So
 // the independent program, the proof and the search for a counterexample use
@@ -210,6 +211,9 @@ struct Expander {
     return true;
   }
 
+  // The flags of a reduction or of G_FMODF go to each step, as in
+  // fewerElementsVectorSeqReductions and lowerFMODF of LegalizerHelper. With
+  // nsz, each step can change the sign of its zero.
   // LangRef "llvm.modf.*": two results. GMIR/FPIntegral.lean has one
   // operation for each result, with the name after the colon.
   bool modf(const O &MI) {
@@ -432,6 +436,14 @@ struct Expander {
       return Found;
     }
     Found = {};
+    // G_MEMMOVE reads all bytes before the first store. With permitted ranges
+    // this order is also correct for a copy.
+    Found.Interleaved =
+        !llvm::any_of(std::array{Other, &Facts}, [](const O *Side) {
+          return llvm::any_of(array(*Side, "mi"), [](const V &Row) {
+            return str(obj(Row), "mnemonic") == "G_MEMMOVE";
+          });
+        });
     for (unsigned Bytes = 8; Bytes; Bytes /= 2)
       for (; Size >= Bytes; Size -= Bytes)
         Found.Types.push_back("i" + std::to_string(8 * Bytes));
@@ -740,7 +752,7 @@ struct Expander {
       fail("unsupported memory operand");
       return std::nullopt;
     }
-    if (snapshotVersion(Facts) < 16) {
+    if (snapshotVersion(Facts) < 17) {
       fail("a snapshot without the attributes of the access");
       return std::nullopt;
     }

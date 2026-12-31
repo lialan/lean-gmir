@@ -15,6 +15,11 @@ HEAD = '''--- |
   target triple = "amdgcn-amd-amdhsa"
 '''
 TAIL = '''  attributes #0 = { "target-cpu"="gfx1250" "target-features"="+wavefrontsize32" }
+  attributes #1 = { denormal_fpenv(preservesign|ieee) "target-cpu"="gfx1250" "target-features"="+wavefrontsize32" }
+  !scopes = !{!0}
+  !0 = !{!1}
+  !1 = distinct !{!1, !2}
+  !2 = distinct !{!2}
 ...
 '''
 ENTRY = ["%x:_(f32) = COPY $vgpr0", "%y:_(f32) = COPY $vgpr1", "%v:_(<4 x f32>) = COPY $vgpr4_vgpr5_vgpr6_vgpr7",
@@ -40,11 +45,14 @@ def module(cases, side):
     """The cases of one file have one target. An AArch64 body has its own return."""
     arm = any("RET_ReallyLR" in line for case in cases.values() for line in case[side])
     head, tail = ('--- |\n  target triple = "aarch64-linux-gnu"\n', "...\n") if arm else (HEAD, TAIL)
-    group = "" if arm else "#0 "
-    names = "".join(f"  define void @{name}() {group}{{\n    unreachable\n  }}\n" for name in cases)
+    # The results of these functions can be flushed, but not their operands.
+    flushed = {name for name in cases if name.endswith("_flushed")}
+    names = "".join(f"  define void @{name}() {'' if arm else '#1 ' if name in flushed else '#0 '}{{\n    unreachable\n  }}\n"
+                    for name in cases)
+    modes = "machineFunctionInfo:\n  mode:\n    fp32-output-denormals: false\n    fp64-fp16-output-denormals: false\n"
     table = "jumpTable:\n  kind: block-address\n  entries:\n    - id: 0\n      blocks: [ '%bb.0' ]\n"
     functions = "".join(f"---\nname: {name}\ntracksRegLiveness: true\n" +
-                        (table if "%jump-table" in str(case[side]) else "") + "body: |\n" +
+                        (table if "%jump-table" in str(case[side]) else "") + (modes if name in flushed else "") + "body: |\n" +
                         "".join(("  " if line.startswith("bb.") else "    ") + line + "\n" for line in case[side]) + "...\n"
                         for name, case in cases.items())
     return head + names + tail + functions
@@ -65,6 +73,15 @@ def compare(directory, cases, code, *options):
     for name, (_, _, status, detail) in cases.items():
         row = rows[name]
         assert row["status"] == status, (name, row)
+        for field, names in FIELDS.items():
+            assert (field in row) == (name in names), (name, field, row)
+        if directory == "both":
+            # The new side can use each order and each rule for equal ranges. So only one direction has a proof.
+            back = row["reverse"]
+            assert row["forwardStatus"] == "PROVED" and row["theorem"] == "programVerified", (name, row)
+            assert back["status"] == "UNKNOWN" and back["reason"] == detail and "claim" not in back, (name, row)
+            assert row["conclusion"] == "unresolved", (name, row)
+            continue
         if status == "PROVED":
             assert row["theorem"] == (detail or "programVerified") and row["scope"] == "Function", (name, row)
             if not options:
@@ -151,6 +168,12 @@ def steps(order, ty="i32", value=""):
     return lines
 
 
+def local_copy():
+    """A copy from private memory to flat memory."""
+    return ["%flat:_(p0) = COPY $vgpr4_vgpr5", "%private:_(p5) = COPY $vgpr6", "%n:_(i64) = G_CONSTANT i64 4",
+            "G_MEMCPY %flat(p0), %private(p5), %n(i64), 0 :: (store (s8), align 4), (load (s8), align 4, addrspace 5)"]
+
+
 BYTE = "%byte:_(i8) = G_TRUNC %word(i32)"
 SPLAT = [BYTE, "%wide:_(i32) = G_ZEXT %byte(i8)", "%ones:_(i32) = G_CONSTANT i32 16843009", "%fill:_(i32) = G_MUL %wide, %ones"]
 DEAD = "%dead:_(i32) = G_ADD %word, %word"
@@ -159,6 +182,9 @@ EQUAL = {
     "seq_fadd": pair([ADD.format("")], [LANES, *chain("G_FADD", "xabce")], ["r"]),
     "seq_fmul": pair([MUL.format("")], [LANES, *chain("G_FMUL", "xabce")], ["r"]),
     "seq_fadd_nnan": pair([ADD.format("nnan ")], [LANES, *chain("G_FADD", "xabce", "nnan ")], ["r"]),
+    # The flag goes to each step, as LegalizerHelper does it.
+    "seq_fadd_nsz": pair([ADD.format("nsz ")], [LANES, *chain("G_FADD", "xabce", "nsz ")], ["r"]),
+    "modf_nsz": pair([MODF.format("nsz "), *NEGATE], [MODF.format("nsz ")], (["m", "s"], ["r", "s"])),
     "seq_fadd_kept": pair([ADD.format(""), *NEGATE], [ADD.format("")], (["m"], ["r"])),
     "modf_kept": pair([MODF.format(""), *NEGATE], [MODF.format("")], (["m", "s"], ["r", "s"])),
     "modf_lanes": pair(VECTOR, SCALARS, ["r", "r1", "s", "s1"]),
@@ -191,6 +217,7 @@ WRONG = {
 WRONG |= {
     "load_mode": pair(load("G_INDEXED_LOAD", 0), split_load("G_LOAD", 1), BOTH, "REFUTED"),
     "load_extension": pair(load("G_INDEXED_SEXTLOAD", 0, "s8"), split_load("G_ZEXTLOAD", 0, "s8"), BOTH, "REFUTED"),
+    "zextload_extension": pair(load("G_INDEXED_ZEXTLOAD", 0, "s8"), split_load("G_SEXTLOAD", 0, "s8"), BOTH, "REFUTED"),
     "store_mode": pair(store(1), split_store(0), ["s:p1"], "REFUTED"),
     "store_address": pair(store(1), [*store(1), "%u:_(p1) = G_PTR_ADD %s, %off(i64)"], (["s:p1"], ["u:p1"]), "REFUTED"),
 }
@@ -223,6 +250,12 @@ BLOCKS = {
     "copy_kept": pair(block("G_MEMCPY", 16), [DEAD, *block("G_MEMCPY", 16)], []),
     "copy_inline_kept": pair(block("G_MEMCPY_INLINE", 8), [DEAD, *block("G_MEMCPY_INLINE", 8)], ["word:i32"], "PROVED", "opaqueVerified"),
     "move_two": pair(block("G_MEMMOVE", 8), steps("l0 l4 s0 s4"), []),
+    # The largest length. Eight parts of 16 bytes reach the time limit of Lean.
+    "copy_128": pair(block("G_MEMCPY", 128), steps("l0 s0 l64 s64", "<16 x i32>"), []),
+    "copy_to_move": pair(block("G_MEMCPY", 8), block("G_MEMMOVE", 8), []),
+    "fill_inline": pair([BYTE, *block("G_MEMSET_INLINE", 8, "%byte(i8)")], [*SPLAT, *steps("s0 s4", value="fill")], []),
+    "fill_inline_kept": pair([BYTE, *block("G_MEMSET_INLINE", 8, "%byte(i8)")],
+                             [BYTE, DEAD, *block("G_MEMSET_INLINE", 8, "%byte(i8)")], []),
     "fill_byte": pair([BYTE, *block("G_MEMSET", 8, "%byte(i8)")], [*SPLAT, *steps("s0 s4", value="fill")], []),
     "fill_constant": pair(["%byte:_(i8) = G_CONSTANT i8 -91", *block("G_MEMSET", 4, "%byte(i8)")],
                           ["%fill:_(i32) = G_CONSTANT i32 -1515870811", *steps("s0", value="fill")], []),
@@ -232,6 +265,8 @@ WRONG |= {
     "copy_short": pair(block("G_MEMCPY", 8), steps("l0 s0"), [], "REFUTED"),
     # The first store changes the source of the second load if the ranges overlap.
     "move_early_store": pair(block("G_MEMMOVE", 8), steps("l0 s0 l4 s4"), [], "REFUTED"),
+    "fill_wrong_byte": pair([BYTE, *block("G_MEMSET", 8, "%byte(i8)")], [*SPLAT, *steps("s0 s4", value="wide")], [], "REFUTED"),
+    "fill_inline_short": pair([BYTE, *block("G_MEMSET_INLINE", 8, "%byte(i8)")], [*SPLAT, *steps("s0", value="fill")], [], "REFUTED"),
     "fill_value": pair(block("G_BZERO", 4, ""), ["%fill:_(i32) = G_CONSTANT i32 1", *steps("s0", value="fill")], [], "REFUTED"),
 }
 
@@ -259,7 +294,36 @@ OPEN |= {
     "copy_formed": pair(steps("l0 s0 l4 s4"), block("G_MEMCPY", 8), [], "UNKNOWN", "kernel did not discharge the complete claim"),
     "move_to_copy": pair(block("G_MEMMOVE", 8), block("G_MEMCPY", 8), [], "UNKNOWN", "kernel did not discharge the complete claim"),
 }
+RULES = "unconstrained equal ranges of G_MEMCPY_INLINE"
+OTHER_WAY = {
+    "fmax_tree": (*ONE_WAY["fmax_tree"][:2], "UNKNOWN", "unconstrained order of G_VECREDUCE_FMAX"),
+    "copy_inline": (*BLOCKS["copy_inline"][:2], "UNKNOWN", RULES),
+    "copy_inline_changed": pair(block("G_MEMCPY_INLINE", 8), block("G_MEMCPY", 8), [], "UNKNOWN", RULES),
+    "copy_to_move": (*BLOCKS["copy_to_move"][:2], "UNKNOWN", "kernel did not discharge the complete claim"),
+}
+FREE_CASES = {"fmax_tree", "fmin_chain", "fmaximum_vector", "fminimumnum_nnan", "fmax_minimum"}
+RULE_CASES = {"copy_inline", "copy_inline_changed", "copy_inline_short"}
+FIELDS = {
+    "freeOrder": FREE_CASES,
+    "openRanges": RULE_CASES,
+    # Each expanded copy with a part of more than one byte.
+    "copies": RULE_CASES | {"copy_word", "copy_two", "copy_vector", "copy_kept", "copy_128", "copy_to_move", "move_two", "copy_short",
+                            "move_early_store", "arm_copy", "copy_formed", "move_to_copy"},
+}
+ALIAS = [line.replace("(store (s8), align 4,", "(store (s8), align 4, !noalias !0,") for line in block("G_MEMCPY_INLINE", 8)]
 REFUSED = {
+    "load_volatile": pair([line.replace("(load (", "(volatile load (") for line in load("G_INDEXED_LOAD", 0)], split_load("G_LOAD", 0), BOTH,
+                          "UNSUPPORTED", "unsupported load"),
+    "load_atomic": pair([line.replace("(load (", "(load acquire (") for line in load("G_INDEXED_LOAD", 0)], split_load("G_LOAD", 0), BOTH,
+                        "UNSUPPORTED", "G_INDEXED_LOAD: together with an atomic access"),
+    "copy_129": pair(block("G_MEMCPY", 129), [DEAD, *block("G_MEMCPY", 129)], [], "UNSUPPORTED",
+                     "G_MEMCPY: a length of more than 128 bytes"),
+    "copy_private_to_flat": pair(local_copy(), [DEAD, *local_copy()], [], "UNSUPPORTED",
+                                 "G_MEMCPY: a flat pointer can name the bytes of the other pointer"),
+    "copy_inline_alias": pair(block("G_MEMCPY_INLINE", 8), [DEAD, *ALIAS], [], "UNSUPPORTED", "unsupported attribute memory operand metadata"),
+    # The fraction of a denormal is a denormal. The model has no choice to flush it.
+    "modf_flushed": pair([MODF.format(""), *NEGATE], [MODF.format("")], (["m", "s"], ["r", "s"]), "UNSUPPORTED",
+                         "requires preserved denormal results for G_FMODF"),
     "jump_table": pair(["%t:_(p0) = G_JUMP_TABLE %jump-table.0"], [DEAD, "%t:_(p0) = G_JUMP_TABLE %jump-table.0"], ["word:i32"],
                        "UNSUPPORTED", "G_JUMP_TABLE: the branch through a jump table has no model"),
     "copy_variable": pair(block("G_MEMCPY", None), [DEAD, *block("G_MEMCPY", None)], [], "UNSUPPORTED",
@@ -273,7 +337,7 @@ REFUSED = {
 }
 
 SETS = (("equal", EQUAL, 0), ("aarch64", ARM, 4, "--forward"), ("one-way", ONE_WAY, 0, "--forward"), ("blocks", BLOCKS, 0, "--forward"),
-        ("wrong", WRONG, 4, "--forward"), ("open", OPEN, 5, "--forward"), ("refused", REFUSED, 3, "--forward"))
+        ("wrong", WRONG, 4, "--forward"), ("open", OPEN, 5, "--forward"), ("refused", REFUSED, 3, "--forward"), ("both", OTHER_WAY, 5))
 if sys.argv[1] == "prove":
     for case in SETS:
         compare(*case)

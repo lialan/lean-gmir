@@ -15,8 +15,11 @@ HEAD = '''--- |
   target triple = "amdgcn-amd-amdhsa"
 '''
 TAIL = '''  attributes #0 = { "target-cpu"="gfx1250" "target-features"="+wavefrontsize32" }
-  !tags = !{!0}
+  !tags = !{!0, !1}
   !0 = !{!"amdgpu-synchronize-as", !"local"}
+  !1 = !{!2}
+  !2 = distinct !{!2, !3}
+  !3 = distinct !{!3}
 ...
 '''
 ENTRY = ["%p:_(p1) = COPY $vgpr0_vgpr1", "%q:_(p1) = COPY $vgpr2_vgpr3", "%x:_(i32) = COPY $vgpr4", "%y:_(i32) = COPY $vgpr5",
@@ -187,6 +190,11 @@ REFUSED = {
     "loop": (body([update("ADD")], ["r"]), LOOP, "UNSUPPORTED", "G_ATOMICRMW_ADD: an atomic access in a function with more than one block"),
     "volatile": pair([update("ADD", flags="volatile "), DEAD], [update("ADD", flags="volatile ")], status="UNSUPPORTED",
                      detail="G_ATOMICRMW_ADD: a volatile atomic access"),
+    # The claim names each access of the function, also the plain ones.
+    "alias": pair([update("FADD", "f", "f32")], [DEAD, update("FADD", "f", "f32").replace(", addrspace", ", !noalias !1, addrspace")],
+                  ["r:f32"], "UNSUPPORTED", "G_ATOMICRMW_FADD: unsupported attribute memory operand metadata"),
+    "alias_plain": pair([PLAIN, update("ADD")], [PLAIN.replace(", addrspace", ", !noalias !1, addrspace"), update("ADD")],
+                        status="UNSUPPORTED", detail="G_STORE: unsupported attribute memory operand metadata"),
     # A flat address can name a byte of local memory.
     "flat_and_local": pair([LOCAL, FLAT, update("ADD", "y", pointer="l", result="s").replace("p1", "p3").replace("addrspace 1", "addrspace 3"),
                             update("ADD", pointer="g").replace("p1", "p0").replace(", addrspace 1", ""), DEAD],

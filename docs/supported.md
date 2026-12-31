@@ -499,7 +499,7 @@ The result is `UNSUPPORTED` with a reason if the function also has one of these:
 - a physical register that an effect can read or change between its definition
   and its use
 - an instruction symbol, `pcsections`, a CFI type, or alias or range metadata on
-  one of these operations
+  one of these operations. This includes the two accesses of `G_MEMCPY_INLINE`.
 - a stack object, or a frame that has objects of variable size. LLVM normally
   marks the frame of a function with `G_DYN_STACKALLOC` in this way, so such
   a function from a complete pipeline does not reach this tier.
@@ -535,10 +535,14 @@ from 0 to 128 bytes. The tool can prove that loads and stores are a correct lowe
   complete part as undefined. A lowering to wide loads and stores needs this
   assumption. The report has it in the field `copies`.
 - **`G_MEMCPY_INLINE` has two rules in LLVM for equal ranges.** The tool can prove a
-  lowering of it, and the report then has the field `openRanges`. A wrong lowering is
-  `UNKNOWN`. In each other case the opcode is in the
-  [preservation tier](#operations-without-a-bit-exact-meaning).
+  lowering of it if only the old side has the opcode. The report then has the field
+  `openRanges`. A wrong lowering is `UNKNOWN`. The opposite direction, with
+  `G_MEMCPY_INLINE` only on the new side, is always `UNKNOWN`. If both sides have the
+  opcode, it is in the [preservation tier](#operations-without-a-bit-exact-meaning).
 - **The operand for a tail call has no effect** on the verdict.
+- **The time increases with the number of parts.** A copy of 64 bytes in 4 parts gets
+  a proof. A copy of 128 bytes gets a proof in 2 parts, but in 8 parts it can reach
+  the time limit and give `UNKNOWN`.
 
 The result is `UNSUPPORTED` with a reason if the length is not a constant or is more
 than 128 bytes, if an access is volatile, if a write comes before a copy with parts
@@ -612,7 +616,11 @@ These rules are for [real LLVM MIR](#input-form-2-real-llvm-mir) only.
   `ninf` without `nnan` is `UNSUPPORTED`.
 - **`G_FMODF` has the full meaning.** The two results are the fraction and the
   integer. Both have the sign of the operand. An infinity gives a zero and the
-  infinity.
+  infinity. If the function keeps denormal operands but flushes denormal results,
+  `G_FMODF` is `UNSUPPORTED`.
+- **A flag of a reduction or of `G_FMODF` applies to each step**, as in the lowering
+  of LLVM. So with `nsz`, a zero between two steps can also change its sign, and the
+  two results of `G_FMODF` can change their signs independently.
 - **The `FMAX` and `FMIN` reductions have a free order of the steps.** This
   includes the `MAXIMUM`, `MINIMUM`, `MAXIMUMNUM` and `MINIMUMNUM` forms. The tool
   can prove that a chain or a tree of the scalar operations is a permitted

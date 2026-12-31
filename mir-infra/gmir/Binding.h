@@ -157,7 +157,6 @@ void linkProgram(raw_ostream &, const A &, const A &, bool, const O *, bool,
 void emitWaveClaim(raw_ostream &, const O &, bool Choice, bool Negative);
 void emitWaveProof(raw_ostream &, const O &, bool);
 bool isOpaqueFunction(StringRef Op);
-bool isOpaqueEvent(StringRef Op);
 struct OpaquePair {
   Pair Pairing;
   A Operations;

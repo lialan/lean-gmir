@@ -1,6 +1,7 @@
 #pragma once
 #include "AMDGPUFacts.h"
 #include "Address.h"
+#include "Preserved.h"
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/CodeGen/MachineFrameInfo.h"
 #include "llvm/CodeGen/MachineMemOperand.h"
@@ -23,7 +24,9 @@ namespace {
 // The attributes that MachineInstr::print writes after the operands, without
 // the debug information. "other" has the kinds of which the content is not
 // recorded. The result is empty for an instruction without such attributes.
-llvm::json::Object extraInfo(const llvm::MachineInstr &I) {
+// `Atomic` says that the function has an atomic access. The claim then compares
+// each access to memory.
+llvm::json::Object extraInfo(const llvm::MachineInstr &I, bool Atomic) {
   using namespace llvm;
   json::Object Extra;
   json::Array Other;
@@ -66,7 +69,11 @@ llvm::json::Object extraInfo(const llvm::MachineInstr &I) {
     Other.push_back("deactivation-symbol");
   // The object of a memory operand has a number that is local to one snapshot.
   // An effect without a model also needs its identity in the module.
-  if (isPreISelGenericOpcode(I.getOpcode()) && I.hasUnmodeledSideEffects()) {
+  // LLVM does not mark each such opcode, for example G_MEMCPY_INLINE.
+  const auto &TII = *I.getMF()->getSubtarget().getInstrInfo();
+  if (isPreISelGenericOpcode(I.getOpcode()) &&
+      (I.hasUnmodeledSideEffects() ||
+       mir::isOpaqueEvent(TII.getName(I.getOpcode())))) {
     json::Array Names;
     for (const auto *M : I.memoperands()) {
       if (M->getAAInfo() || M->getRanges())
@@ -82,7 +89,7 @@ llvm::json::Object extraInfo(const llvm::MachineInstr &I) {
       Extra["memoryNames"] = std::move(Names);
   }
   for (const auto *M : I.memoperands())
-    if (M->isAtomic() && (M->getAAInfo() || M->getRanges()))
+    if (Atomic && (M->getAAInfo() || M->getRanges()))
       Other.push_back("memory operand metadata");
   if (!Other.empty())
     Extra["other"] = std::move(Other);
@@ -104,6 +111,12 @@ llvm::json::Object machineFacts(const llvm::MachineFunction &MF) {
   for (const auto &B : MF)
     for (const auto &I : B.instrs())
       index[&I] = i++;
+  bool Atomic = any_of(MF, [](const MachineBasicBlock &B) {
+    return any_of(B.instrs(), [](const MachineInstr &I) {
+      return any_of(I.memoperands(),
+                    [](const MachineMemOperand *M) { return M->isAtomic(); });
+    });
+  });
   json::Array blocks, rows, regs;
   for (const auto &B : MF) {
     json::Array succ, pred, live;
@@ -153,7 +166,7 @@ llvm::json::Object machineFacts(const llvm::MachineFunction &MF) {
       mi["bundleSucc"] = I.isBundledWithSucc();
       mi["descriptorFlags"] = std::to_string(I.getDesc().getFlags());
       mi["targetBits"] = std::to_string(I.getDesc().TSFlags);
-      if (auto Extra = extraInfo(I); !Extra.empty())
+      if (auto Extra = extraInfo(I, Atomic); !Extra.empty())
         mi["extra"] = std::move(Extra);
       json::Array memory;
       for (const auto *M : I.memoperands()) {
@@ -363,7 +376,7 @@ llvm::json::Object machineFacts(const llvm::MachineFunction &MF) {
                      {"frameAddress", frame.isFrameAddressTaken()},
                      {"returnAddress", frame.isReturnAddressTaken()},
                      {"winCFI", MF.hasWinCFI()}};
-  return json::Object{{"format", "MachineSnapshot/v16"},
+  return json::Object{{"format", "MachineSnapshot/v17"},
                       {"callFrameSetup", TII.getCallFrameSetupOpcode()},
                       {"callFrameDestroy", TII.getCallFrameDestroyOpcode()},
                       {"amdgpu", mircapture::amdgpuFacts(MF)},

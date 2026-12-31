@@ -1,4 +1,5 @@
 #include "Control.h"
+#include "Preserved.h"
 #include "Projection.h"
 #include "llvm/ADT/APInt.h"
 #include "llvm/ADT/StringExtras.h"
@@ -3452,6 +3453,16 @@ static V bindPrograms(const Pair &P, const O &Analysis, O &Location,
           auto Op = MI[3].getAsString()->split('!').first;
           if (MI[3].getAsString()->ends_with("!nsz"))
             return gap("requires preserved denormals for nsz");
+          // The fraction of a denormal is this denormal. FPIntegral.value has
+          // no choice to flush it. All other fractions and integers are normal
+          // or zero.
+          if (Op == "G_FMODF:fraction") {
+            const auto &Modes = *Env->getAsObject();
+            StringRef Kind = integer(MI[1]) == 32 ? "fp32" : "fp64FP16";
+            if (Modes.getString((Kind + "Input").str()) == "ieee" &&
+                Modes.getString((Kind + "Output").str()) != "ieee")
+              return gap("requires preserved denormal results for G_FMODF");
+          }
           if ((MI.size() > 5 && MI[5] == "bf16" && Op != "G_FPEXT" &&
                Op != "G_FPTRUNC") ||
               isIntToFP(Op) || isFPToInt(Op))

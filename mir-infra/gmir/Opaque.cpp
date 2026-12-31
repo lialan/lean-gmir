@@ -1,4 +1,5 @@
 #include "Control.h"
+#include "Preserved.h"
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/CodeGen/MachineInstr.h"
 // Operations without a bit-exact meaning in LLVM. Each result becomes a read of
@@ -16,38 +17,6 @@ bool isOpaqueFunction(StringRef Op) {
       "G_VECREDUCE_FADD", "G_VECREDUCE_FMUL", "G_VECREDUCE_FMAX",
       "G_VECREDUCE_FMIN", "G_VECREDUCE_FMAXIMUM", "G_VECREDUCE_FMINIMUM",
       "G_VECREDUCE_FMAXIMUMNUM", "G_VECREDUCE_FMINIMUMNUM"};
-  return Names.count(Op);
-}
-bool isOpaqueEvent(StringRef Op) {
-  static const std::set<StringRef> Names = {
-      "G_READ_REGISTER",
-      "G_WRITE_REGISTER",
-      "G_READCYCLECOUNTER",
-      "G_READSTEADYCOUNTER",
-      "G_VASTART",
-      "G_VAARG",
-      "G_DYN_STACKALLOC",
-      "G_STACKSAVE",
-      "G_STACKRESTORE",
-      "G_PREFETCH",
-      // Its equal ranges have two rules (Expand.cpp).
-      "G_MEMCPY_INLINE",
-      "G_FENCE",
-      // LangRef "llvm.trap", "llvm.ubsantrap" and "llvm.debugtrap". The first
-      // two do not return and are not undefined behavior. The claim also
-      // compares the code after them, which is more than LLVM needs.
-      "G_TRAP",
-      "G_UBSANTRAP",
-      "G_DEBUGTRAP",
-      "G_INTRINSIC_CONVERGENT_W_SIDE_EFFECTS",
-      "G_GET_FPENV",
-      "G_SET_FPENV",
-      "G_RESET_FPENV",
-      "G_GET_FPMODE",
-      "G_SET_FPMODE",
-      "G_RESET_FPMODE",
-      "G_GET_ROUNDING",
-      "G_SET_ROUNDING"};
   return Names.count(Op);
 }
 
@@ -470,7 +439,7 @@ std::optional<OpaquePair> bindOpaque(const Pair &P) {
   const auto &A0 = obj(P.old), &B0 = obj(P.now);
   const auto &F = object(A0, "facts"), &H = object(B0, "facts");
   // An older snapshot does not record each attribute of an instruction.
-  if (snapshotVersion(F) < 16 || snapshotVersion(H) < 16)
+  if (snapshotVersion(F) < 17 || snapshotVersion(H) < 17)
     return Refuse("snapshot without the attributes of " + *Names.begin());
   // The meaning can depend on the function attributes. Do not compare two
   // different contexts.
