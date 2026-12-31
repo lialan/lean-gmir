@@ -308,7 +308,6 @@ jobs:
       - run: tar --zstd -xf native.tar.zst && rm native.tar.zst
       - name: Split the matrix
         run: |
-          echo "GMIR_TEST_PROFILE_LLC=$GMIR_LLC" >> "$GITHUB_ENV"
           test -x "$GMIR_LLC"
           test -x "$GMIR_TEST_FLOAT_LLC"
           PYTHONPATH=tests:region-core/tests python3 -B -S tests/matrix.py jobs > .build/ci.jobs
