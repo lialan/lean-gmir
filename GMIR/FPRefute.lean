@@ -1548,10 +1548,14 @@ def choiceAlts (σ : SRegs) (next : Nat) (coin : Option Nat) : ChoiceInst → Li
     | .known n => [.known n]
     | .bits ls => [.bits ls]
     | .unknown => [.bits (pattern next w fun _ => none)]
-  | .anyext v w _ s => match σ v s with
-    | .poison => [.poison]
-    | .unknown => [.unknown]
-    | x => match x.lits v with
+  | .anyext v w _ s => match σ v s, coin with
+    | .poison, _ => [.poison]
+    | .unknown, _ => [.unknown]
+    -- A concrete value, so that a conversion or an arithmetic operation can read it.
+    | .known m, some n => match GMIR.anyext (.val (BitVec.ofNat v m)) (BitVec.ofNat w n) with
+      | .val b => [.known b.toNat]
+      | .poison => [.unknown]
+    | x, _ => match x.lits v with
       | some ls => [.bits (pattern next w fun i => if i < v then ls[i]? else coin.map fun n => constLit (n.testBit i))]
       | none => [.unknown]
   | .use w _ s f => match σ 1 f with
@@ -1619,7 +1623,14 @@ theorem choiceAlts_ok {ρ : List Bool} {next : Nat} {σ : SRegs} {s : Regs} (h :
       rw [g]
       exact .plain h.size (List.mem_singleton.2 rfl) rfl
     | unknown => exact .plain h.size (List.mem_singleton.2 rfl) trivial
-    | known m => rw [e] at g; exact value _ (SVal.lits_ok h.zero g rfl)
+    | known m =>
+      rw [e] at g
+      rcases hc with rfl | rfl
+      · exact value _ (SVal.lits_ok h.zero g rfl)
+      · have g : s v x = .val (BitVec.ofNat v m) := g
+        rw [g]
+        exact .plain h.size (List.mem_singleton.2 rfl)
+          (congrArg Value.val (BitVec.ofNat_toNat .. |>.trans (BitVec.setWidth_eq _)).symm)
     | bits ls => rw [e] at g; exact value _ (SVal.lits_ok h.zero g rfl)
   | use w d x f =>
     refine ⟨_, rfl, ?_⟩

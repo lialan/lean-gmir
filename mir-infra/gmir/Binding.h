@@ -120,6 +120,19 @@ inline StringRef fpArithmetic(StringRef Op) {
 inline bool isIntToFP(StringRef Op) {
   return Op == "G_SITOFP" || Op == "G_UITOFP";
 }
+// AMDGPUISD::FFBH_U32 and FFBL_B32: "ctlz with -1 if input is zero" and "cttz
+// with -1 if input is zero" (AMDGPUInstrInfo.td).
+inline bool isScan(StringRef Op) {
+  return Op == "G_AMDGPU_FFBH_U32" || Op == "G_AMDGPU_FFBL_B32";
+}
+// The byte that G_AMDGPU_CVT_F32_UBYTE0 to UBYTE3 converts to binary32.
+inline std::optional<unsigned> convertedByte(StringRef Op) {
+  unsigned Byte;
+  if (!Op.consume_front("G_AMDGPU_CVT_F32_UBYTE") ||
+      Op.getAsInteger(10, Byte) || Byte > 3)
+    return std::nullopt;
+  return Byte;
+}
 inline bool isFPToInt(StringRef Op) {
   return Op == "G_FPTOSI" || Op == "G_FPTOUI" || Op == "G_FPTOSI_SAT" ||
          Op == "G_FPTOUI_SAT";

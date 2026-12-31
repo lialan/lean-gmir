@@ -114,4 +114,52 @@ theorem high_mask (x : Value 32) :
     Nat.and_two_pow_sub_one_eq_mod, Nat.shiftRight_eq_div_pow]
   omega
 
+/-- A byte of an ANYEXT below the cut does not depend on the choice of the upper bits. -/
+theorem anyext_low {v : Nat} (y : Value v) (c : BitVec 32) (h : 8 ≤ v) :
+    Op.and.eval (anyext y c) (.val (255#32)) = Op.and.eval (resizeVal false y) (.val (255#32)) := by
+  cases y with
+  | poison => rfl
+  | val y =>
+    simp only [anyext, Op.eval, band, strict, resizeVal, Bool.false_eq_true, ite_false]
+    congr 1
+    apply BitVec.eq_of_getLsbD_eq
+    intro i hi
+    have low : (255#32).getLsbD i = decide (i < 8) := by
+      have : 255#32 = (BitVec.allOnes 8).setWidth 32 := by decide
+      rw [this, BitVec.getLsbD_setWidth, BitVec.getLsbD_allOnes]; simp [hi]
+    by_cases lt : i < 8
+    · have : i < v := by omega
+      simp [hi, this]
+    · simp [low, lt]
+
+theorem anyext_second {v : Nat} (y : Value v) (c : BitVec 32) (h : 16 ≤ v) :
+    Op.and.eval (shift (· >>> ·) (anyext y c) (.val (8#32))) (.val (255#32)) =
+      Op.and.eval (shift (· >>> ·) (resizeVal false y) (.val (8#32))) (.val (255#32)) := by
+  cases y with
+  | poison => rfl
+  | val y =>
+    simp only [anyext, Op.eval, band, strict, resizeVal, shift, Bool.false_eq_true, ite_false,
+      show (8#32).toNat < 32 by decide, ite_true]
+    congr 1
+    apply BitVec.eq_of_getLsbD_eq
+    intro i hi
+    have low : (255#32).getLsbD i = decide (i < 8) := by
+      have : 255#32 = (BitVec.allOnes 8).setWidth 32 := by decide
+      rw [this, BitVec.getLsbD_setWidth, BitVec.getLsbD_allOnes]; simp [hi]
+    by_cases lt : i < 8
+    · have a : 8 + i < v := by omega
+      have b : 8 + i < 32 := by omega
+      simp [hi, a, b]
+    · simp [low, lt]
+
+/-- Remove the parts of a byte conversion that have no effect: a shift by zero, a second mask, a mask after a shift
+    by 24, and the free bits of an ANYEXT. The goal has the strict form of the mask. -/
+macro "byteFold" : tactic => `(tactic| (
+  have twice := mask_twice
+  have high := high_mask
+  have low := @anyext_low
+  have second := @anyext_second
+  simp only [Op.eval, band] at twice high low second
+  simp (disch := decide) only [shift_zero, twice, high, low, second]))
+
 end GMIR.AMDGPUGMIR

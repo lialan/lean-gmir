@@ -1,6 +1,7 @@
 #include "Licence.h"
 #include "llvm/ADT/APInt.h"
 #include "llvm/ADT/FloatingPointMode.h"
+#include "llvm/ADT/StringExtras.h"
 #include "llvm/ADT/StringSwitch.h"
 #include "llvm/CodeGen/MachineInstr.h"
 #include "llvm/IR/InstrTypes.h"
@@ -433,6 +434,26 @@ V appendScalar(A &nodes, StringRef tagged, const A &widths, const A &args) {
     if (M != W)
       Bits = push(M < W ? "G_ZEXT" : "G_TRUNC", A{W}, A{Bits});
     return push("G_AND", A{W}, A{args[0], Bits});
+  }
+  // AMDGPUGMIR.scan_select: a count, and all ones for zero.
+  if (isScan(op)) {
+    require(widths.size() == 1 && args.size() == 1, "invalid bit scan");
+    unsigned W = Width(args[0]);
+    auto Zero = push("G_ICMP:eq", A{1},
+                     A{args[0], A{"lit", W, std::string((W + 3) / 4, '0')}});
+    auto Count = push(op == "G_AMDGPU_FFBH_U32" ? "G_CTLZ" : "G_CTTZ",
+                      A(widths), A(args));
+    return push("G_SELECT", A(widths),
+                A{Zero, A{"lit", 32, "ffffffff"}, Count});
+  }
+  // AMDGPUGMIR.byte_value: the byte and its exact conversion.
+  if (auto Byte = convertedByte(op)) {
+    auto Word = [](unsigned Value) {
+      return A{"lit", 32, utohexstr(Value, /*LowerCase=*/true, 8)};
+    };
+    auto Shifted = push("G_LSHR", A{32}, A{args[0], Word(8 * *Byte)});
+    auto Bits = push("G_AND", A{32}, A{Shifted, Word(255)});
+    return push("G_UITOFP", A(widths), A{Bits});
   }
   if (op == "G_AMDGPU_SMIN3" || op == "G_AMDGPU_UMIN3" ||
       op == "G_AMDGPU_SMAX3" || op == "G_AMDGPU_UMAX3") {

@@ -404,6 +404,17 @@ static void emitLaneIndex(raw_ostream &S, const O &Dag) {
     | split <;> simp (disch := omega) only [ite_eq_left, ite_eq_right]
 )";
 }
+// A selection between all ones and a count, as in appendScalar.
+static bool hasScan(const A &Nodes) {
+  return llvm::any_of(Nodes, [&](const V &Node) {
+    const auto &Args = arr(arr(Node)[2]);
+    if (arr(Node)[0] != "G_SELECT" || arr(Args[1])[0] != "lit" ||
+        arr(Args[1])[2] != "ffffffff" || arr(Args[2])[0] != "n")
+      return false;
+    const auto &Count = arr(Nodes[integer(arr(Args[2])[1])])[0];
+    return Count == "G_CTLZ" || Count == "G_CTTZ";
+  });
+}
 void emitValid(raw_ostream &S, const O &Dag, unsigned CoinCount,
                const A *FreezeInputs, bool DefinedEntry) {
   bool Coins = CoinCount != 0;
@@ -555,6 +566,21 @@ void emitValid(raw_ostream &S, const O &Dag, unsigned CoinCount,
       | apply dropCheck
       | apply refineBin
     done
+)";
+  // Fold each target scan to its definition before the operations become
+  // case distinctions. Then the lemmas about the cap and the zero case apply.
+  if (hasScan(array(Dag, "nodes")))
+    S << R"(
+  all_goals try
+    simp only [rewrite, Expr.eval, AMDGPUGMIR.high_select, AMDGPUGMIR.low_select]
+    try simp only [AMDGPUGMIR.high_cap (w:=32) _ (.inl rfl), AMDGPUGMIR.high_cap (w:=64) _ (.inr rfl),
+      AMDGPUGMIR.low_cap (w:=32) _ (.inl rfl), AMDGPUGMIR.low_cap (w:=64) _ (.inr rfl)]
+    first
+    | exact Refines.refl _
+    | exact AMDGPUGMIR.zero_poison_forward false _
+    | exact AMDGPUGMIR.zero_poison_forward true _
+    | exact (Count.dropZeroPoison _).1
+    | exact (Count.dropZeroPoison _).2
 )";
   S << R"(
   all_goals simp only [rewrite, Guard.holds, Expr.eval, Pieces.eval, Op.eval)";
@@ -835,7 +861,8 @@ void emitValid(raw_ostream &S, const O &Dag, unsigned CoinCount,
 }
 // Check the actual instructions emitted for each context read, including
 // the input register and temporary freshness, in both proof directions.
-unsigned emitExpansions(raw_ostream &S, const O &Binding, const A &Programs) {
+static unsigned emitContextReads(raw_ostream &S, const O &Binding,
+                                 const A &Programs) {
   const auto *X = Binding.getObject("workitemX");
   if (!X && !Binding.get("ldsSize"))
     return 0;
@@ -861,6 +888,60 @@ unsigned emitExpansions(raw_ostream &S, const O &Binding, const A &Programs) {
     }
   }
   require(Count, "missing intrinsic expansion");
+  return Count;
+}
+
+// The emitted code of a target opcode has the meaning that the Lean library
+// gives this opcode. One theorem for each opcode and operand width is enough,
+// because the code differs in the register numbers only.
+unsigned emitExpansions(raw_ostream &S, const O &Binding, const A &Programs) {
+  unsigned Count = emitContextReads(S, Binding, Programs);
+  std::set<std::pair<std::string, unsigned>> Seen;
+  for (const auto &P : Programs) {
+    const auto &Code = array(obj(P), "insts");
+    for (unsigned I = 0; I < Code.size(); ++I) {
+      const auto &Inst = arr(Code[I]);
+      StringRef Op = *Inst[3].getAsString();
+      if (isScan(Op)) {
+        const auto &Src = arr(arr(Inst[4])[0]);
+        unsigned Width = integer(Src[1]);
+        if (!Seen.emplace(Op, Width).second)
+          continue;
+        StringRef Low = Op == "G_AMDGPU_FFBL_B32" ? "true" : "false";
+        S << "theorem expansion" << Count++ << " (e : Env) : (";
+        emitInstruction(S, Inst);
+        S << " : Inst).e.eval e = AMDGPUGMIR.scan " << Low << " (e.read "
+          << Width << " " << Src[2] << ") :=\n  AMDGPUGMIR.scan_select " << Low
+          << " _\n";
+        continue;
+      }
+      // A conversion of a byte is the only node with a shift, a mask and a
+      // conversion.
+      if (Op != "G_UITOFP" || I < 2 || arr(Code[I - 2])[0] != Inst[0])
+        continue;
+      const auto &Shift = arr(Code[I - 2]), &Mask = arr(Code[I - 1]);
+      const auto &Args = arr(Shift[4]);
+      unsigned Bit;
+      require(Shift[3] == "G_LSHR" && Mask[3] == "G_AND" &&
+                  !arr(Args[1])[2].getAsString()->getAsInteger(16, Bit),
+              "byte conversion steps");
+      if (!Seen.emplace(Op, Bit).second)
+        continue;
+      auto Src = integer(arr(Args[0])[2]);
+      S << "theorem expansion" << Count++
+        << " : AMDGPUGMIR.TypedExpansion \"G_AMDGPU_CVT_F32_UBYTE" << Bit / 8
+        << "\" 32 " << Inst[2] << " [(32," << Shift[2] << "),(32," << Mask[2]
+        << ")]\n    (fun s => AMDGPUGMIR.ubyte " << Bit / 8 << " (s 32 " << Src
+        << ")) [";
+      emitInstruction(S, Shift);
+      S << ",";
+      emitInstruction(S, Mask);
+      S << ",⟨32," << Inst[2] << ",.toFP false (.input (n:=32) " << Mask[2]
+        << ")⟩] :=\n  AMDGPUGMIR.ubyte_steps " << Bit / 8 << " 32 " << Src
+        << " " << Shift[2] << " " << Mask[2] << " " << Inst[2]
+        << " rfl (by decide)\n";
+    }
+  }
   return Count;
 }
 

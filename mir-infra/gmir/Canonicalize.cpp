@@ -749,7 +749,7 @@ void emitCanonicalization(raw_ostream &OS, const O &Binding, bool Negative,
                                                : APFloat::IEEEdouble();
     return APFloat(Semantics, APInt(Width, Bits, 16));
   };
-  bool FromInt = false, ToInt = false;
+  bool FromInt = false, ToInt = false, Byte = false;
   bool Guarded = false, Arithmetic = false, HasExtreme = false, Compare = false;
   bool Selection = false, Flip = false, Select = false;
   std::set<StringRef> Formats, Fused, Subtractions;
@@ -769,6 +769,8 @@ void emitCanonicalization(raw_ostream &OS, const O &Binding, bool Negative,
       if (Op == "G_FMA" || Op == "G_FMUL")
         Fused.insert(formatName(arr(Step), integer(arr(Step)[1])));
       FromInt |= isIntToFP(Op);
+      // Only the conversion of a byte has a shift by a literal amount.
+      Byte |= Op == "G_LSHR" && arr(arr(arr(Step)[4])[1])[0] == "lit";
       ToInt |= isFPToInt(Op);
       if (Op.starts_with("G_FCMP:") || Op.starts_with("G_IS_FPCLASS:") ||
           (!Widths.empty() && !fpExtreme(Op).empty())) {
@@ -1414,6 +1416,9 @@ void emitCanonicalization(raw_ostream &OS, const O &Binding, bool Negative,
 )";
   OS << R"(    | exact Refines.refl _
 )";
+  // A part of the conversion can have no effect on this operand.
+  if (Byte)
+    OS << "    | byteFold\n      exact Refines.refl _\n";
   if (Widths.empty() && !Fused.empty())
     OS << R"(    | erw [exact_arith_site (op:=.mul), exact_arith_site (op:=.add)]
       try erw [exact_wide_site]

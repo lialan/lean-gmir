@@ -780,6 +780,20 @@ V program(const Graph &g, const std::map<std::string, unsigned> &entry,
               A{"lit", 32, utohexstr((Packed >> 16) & 127)}}});
       continue;
     }
+    // The three steps of AMDGPUGMIR.ubyte_steps.
+    if (auto Byte = convertedByte(Opcode)) {
+      unsigned Src = reg.at(num(obj(ops[1]), "vreg"));
+      unsigned Shifted = insts.size();
+      insts.push_back(
+          A{i, 32, Shifted, "G_LSHR",
+            A{A{"read", 32, Src}, A{"lit", 32, utohexstr(8 * *Byte)}}});
+      insts.push_back(A{i, 32, Shifted + 1, "G_AND",
+                        A{A{"read", 32, Shifted}, A{"lit", 32, "FF"}}});
+      reg.emplace(Reg, Shifted + 2);
+      insts.push_back(
+          A{i, 32, Shifted + 2, "G_UITOFP", A{V(A{"read", 32, Shifted + 1})}});
+      continue;
+    }
     if (Opcode == "G_FCONSTANT")
       Opcode = "G_CONSTANT";
     if (Opcode == "G_INTRINSIC") {
@@ -972,6 +986,17 @@ void emitInstruction(raw_ostream &s, const A &mi) {
   if (op == "llvm.amdgcn.readfirstlane" || op == "llvm.amdgcn.readlane" ||
       op == "G_AMDGPU_READANYLANE") {
     s << ".input " << arr(arr(mi[4])[0])[2] << "⟩";
+    return;
+  }
+  if (isScan(op)) {
+    const auto &Src = arr(arr(mi[4])[0]);
+    auto Read = [&] { s << "(.input (n:=" << Src[1] << ") " << Src[2] << ")"; };
+    s << ".select (.cmp .eq ";
+    Read();
+    s << " (.lit 0)) (.lit 0xffffffff) (.count ."
+      << (op == "G_AMDGPU_FFBH_U32" ? "leading " : "trailing ");
+    Read();
+    s << ")⟩";
     return;
   }
   if (op == "G_AMDGPU_SMED3" || op == "G_AMDGPU_UMED3") {
@@ -1189,9 +1214,13 @@ void emitInstruction(raw_ostream &s, const A &mi) {
   for (auto &v : arr(mi[4])) {
     auto &a = arr(v);
     s << " ";
-    if (a[0] == "lit")
-      s << "(.lit 0x" << *a[2].getAsString() << ")";
-    else
+    if (a[0] == "lit") {
+      s << "(.lit 0x" << *a[2].getAsString();
+      // The width of a shift amount does not follow from the result.
+      if (op == "G_LSHR")
+        s << "#" << a[1];
+      s << ")";
+    } else
       EmitRead(a);
   }
   if (flags == "number0" || flags == "number1")

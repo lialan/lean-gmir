@@ -705,7 +705,7 @@ struct Scalar {
       if (op.empty() && num(mi, "flags")) {
         O Plain = mi;
         Plain["flags"] = 0;
-        if (valueOpcode(scalarOp(Plain)))
+        if (valueOpcode(scalarOp(Plain)) || isScan(n.op) || convertedByte(n.op))
           return fail("unsupported " + n.op + ": instruction flags");
       }
       // The division can trap. The other opcodes have an unspecified rounding
@@ -2074,7 +2074,10 @@ struct Scalar {
         auto IsShape = [&](ValueShape Shape) {
           return Value && Value->Shape == Shape;
         };
-        bool Convert = FPProgram && (isIntToFP(n.op) || isFPToInt(n.op));
+        bool Scan = gpu && isScan(n.op) && w == 32;
+        bool Byte = gpu && FPProgram && convertedByte(n.op) && w == 32;
+        bool ToFP = isIntToFP(n.op) || Byte;
+        bool Convert = FPProgram && (ToFP || isFPToInt(n.op));
         bool Cast = FPProgram && (n.op == "G_FPEXT" || n.op == "G_FPTRUNC");
         bool Narrow = IsShape(ValueShape::Narrow),
              Threeway = IsShape(ValueShape::Threeway),
@@ -2096,7 +2099,7 @@ struct Scalar {
              extract = n.op == "G_UBFX" || n.op == "G_SBFX";
         bool Sign = n.op == "G_FABS" || n.op == "G_FNEG";
         bool CopySign = n.op == "G_FCOPYSIGN";
-        bool BitCount = IsShape(ValueShape::Count);
+        bool BitCount = IsShape(ValueShape::Count) || Scan;
         bool Reverse = IsShape(ValueShape::Reverse);
         if (Threeway && w < 2)
           return fail(n.op + " result is narrower than 2 bits");
@@ -2147,10 +2150,10 @@ struct Scalar {
              (n.op == "G_ASSERT_ALIGN" ? Log2_64(bits) > w : bits >= w)))
           return fail("in-register width");
         bool ExplicitPredicate = Compare && !NEONPred;
-        if (!(Value || Compare || ClassTest || Select || extract || inreg ||
-              Copy || Truncate || Extend || Median || Sign || CopySign ||
-              Scale || Bound || Canon || FMA || Arithmetic || Convert || Div ||
-              n.op == "G_PTR_ADD") ||
+        if (!(Value || Scan || Compare || ClassTest || Select || extract ||
+              inreg || Copy || Truncate || Extend || Median || Sign ||
+              CopySign || Scale || Bound || Canon || FMA || Arithmetic ||
+              Convert || Div || n.op == "G_PTR_ADD") ||
             a.size() != (ExplicitPredicate || Select || funnel || extract ||
                                  Median || FMA || Fixed
                              ? 4
@@ -2163,8 +2166,9 @@ struct Scalar {
                !IsScalarWord(d)) ||
               num(mi, "flags"))))
           return fail("unsupported " + n.op);
-        if (Count > 1 && (extract || Median || isAssertion(n.op) ||
-                          n.op == "G_PEXT" || n.op == "G_PDEP"))
+        if (Count > 1 &&
+            (extract || Median || Scan || Byte || isAssertion(n.op) ||
+             n.op == "G_PEXT" || n.op == "G_PDEP"))
           return fail("scalar-only operation");
         SmallVector<A, 4> Arguments(Count);
         unsigned firstWidth = 0;
@@ -2201,12 +2205,16 @@ struct Scalar {
                         "i1 or i32 result");
           }
           if (Convert) {
-            unsigned FP = isIntToFP(n.op) ? d : Reg;
-            unsigned Int = isIntToFP(n.op) ? Reg : d;
-            if (!FPType(FP) || !preservesIEEE(f, width.at(FP)))
+            unsigned FP = ToFP ? d : Reg;
+            unsigned Int = ToFP ? Reg : d;
+            // The width selects the format of an AMDGPU result of 32 bits, also
+            // if the register has the type i32.
+            bool Word = gpu && ToFP && w == 32 && IntegerOperands.count(d);
+            if ((!Word && !FPType(FP)) || !preservesIEEE(f, width.at(FP)))
               return fail(
                   "requires typed IEEE conversion with preserved denormals");
-            if (!IntegerOperands.count(Int) || width.at(Int) > 64)
+            if (!IntegerOperands.count(Int) || width.at(Int) > 64 ||
+                (Byte && width.at(Int) != 32))
               return fail("unsupported integer conversion operand");
             if (BFloatRegisters.count(d) && width.at(Int) > 24 &&
                 num(mi, "flags"))
@@ -2215,6 +2223,9 @@ struct Scalar {
           if ((Narrow || Threeway || Fixed || Unary) &&
               (!IntegerOperands.count(d) || !IntegerOperands.count(Reg)))
             return fail(n.op + " requires integer operands");
+          // AMDGPURegBankLegalizeRules.cpp has scans of 32 and 64 bits only.
+          if (Scan && width.at(Reg) != 32 && width.at(Reg) != 64)
+            return fail(n.op + " requires an operand of 32 or 64 bits");
           if (BitCount || Reverse) {
             if (!IntegerOperands.count(d) || !IntegerOperands.count(Reg))
               return fail("requires integer bit operands");
@@ -2758,7 +2769,8 @@ static bool isFloatOperation(const O &Facts, const Node &N, bool ReadFP,
          N.op == "G_EXTRACT_VECTOR_ELT" || N.op == "G_IS_FPCLASS" ||
          N.op == "G_FCMP" || N.op == "G_ICMP" || N.op == "S_NOP" ||
          N.op == "G_IMPLICIT_DEF" || N.op == "IMPLICIT_DEF" ||
-         N.op == "G_FREEZE" || isOpaqueFunction(N.op) || isOpaqueEvent(N.op);
+         N.op == "G_FREEZE" || isOpaqueFunction(N.op) || isOpaqueEvent(N.op) ||
+         convertedByte(N.op);
 }
 
 std::set<std::string> registerUnits(StringRef Name) {
@@ -3339,7 +3351,7 @@ static V bindModel(const Pair &P, const O &Analysis, O &Location,
       return N.op == "G_FPEXT" || N.op == "G_FPTRUNC" || N.op == "G_FMA" ||
              N.op == "G_FMAD" || N.op == "G_FCMP" || N.op == "G_IS_FPCLASS" ||
              N.op == "G_FSQRT" || !fpRounding(N.op).empty() ||
-             isIntToFP(N.op) || isFPToInt(N.op) ||
+             isIntToFP(N.op) || isFPToInt(N.op) || convertedByte(N.op) ||
              !fpArithmetic(N.op).empty() || !fpExtreme(N.op).empty();
     });
   };

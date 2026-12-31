@@ -181,11 +181,12 @@ static A project(const Graph &old, const Graph &now, const O &plan,
         A args;
         for (auto &r : graph.nodes[i].inputs)
           args.push_back(lookup(side, r.def, r.slot));
-        unsigned Arity = isAssertion(Op) || Op == "G_TRUNC" || Op == "G_ZEXT"
-                             ? 1
-                         : Op == "G_AMDGPU_SMED3" || Op == "G_AMDGPU_UMED3"
-                             ? 3
-                             : arr(raw[2]).size();
+        unsigned Arity =
+            isAssertion(Op) || Op == "G_TRUNC" || Op == "G_ZEXT" || isScan(Op)
+                ? 1
+            : Op == "G_AMDGPU_SMED3" || Op == "G_AMDGPU_UMED3"
+                ? 3
+                : arr(raw[2]).size();
         if (!ok || Op == "COPY" || Op == "G_CONSTANT_FOLD_BARRIER" ||
             args.size() != Arity) {
           ok = false;
