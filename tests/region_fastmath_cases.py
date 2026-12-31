@@ -176,7 +176,8 @@ LICENCES = {
     "reassociate_three_moved": (twice("reassoc ", "reassoc nnan ", "reassoc ninf "), twice_moved(), None),
     # +0 / 2^-149 is +0, and +0 * (1 / 2^-149) is a NaN. The new product has no `nnan`.
     "reciprocal_nnan": (binary("arcp nnan G_FDIV", ARG0, ARG1), reciprocal(), True),
-    "reciprocal_nnan_moved": (binary("arcp nnan G_FDIV", ARG0, ARG1), reciprocal("nnan "), None),
+    # With `nnan` on the new product this NaN is poison, and the old value is +0. The other flags are no part of a rewrite permission.
+    "reciprocal_nnan_moved": (binary("arcp nnan G_FDIV", ARG0, ARG1), reciprocal("nnan "), False),
 }
 # The old side of `reassociate_three` without `nnan` (`Flags.loose` in integration/float_flags.py).
 THREE_LOOSE = twice("reassoc ", "reassoc ", "reassoc ninf ")

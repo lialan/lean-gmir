@@ -4,7 +4,7 @@
                  region_fastmath_cases.py
     functions    pairs without an exact production verdict: CHOICES of region_fastmath_cases.py with an execution for each
                  environment of the tests, and `guarded_phi` with a theorem
-    licences     pairs of LICENCES of region_fastmath_cases.py that the flags permit
+    licences     pairs of LICENCES of region_fastmath_cases.py that the flags permit or refuse
     undecided    the other pairs of LICENCES, OPEN of fastmath_cases.py, forms of GAPS that the import refuses, and pairs of
                  convert_cases.py without a verdict
     mathematics  theorems about values. They are not about a function
@@ -69,8 +69,8 @@ LEDGER = {
     "29C14": flag("29C14", undecided=["sine", "sine_afn", "reciprocal_estimate"], missing=["section E: a source for an accuracy limit"]),
     # `ui_nneg` and `nneg_*` are the flag of G_UITOFP. No ID names it, and the import must not drop it.
     "29C15": flag("29C15", ["both_", "one_", "nneg_"], ["nnan_mul_zero"], production=["ui_nneg"],
-                  licences=["reassociate_ninf", "reassociate_three", "reciprocal_nnan"],
-                  undecided=["ui_flag", "nneg_on_signed", "reassociate_ninf_moved", "reassociate_three_moved", "reciprocal_nnan_moved", *FORMAL_GAPS],
+                  licences=["reassociate_ninf", "reassociate_three", "reciprocal_nnan", "reciprocal_nnan_moved"],
+                  undecided=["ui_flag", "nneg_on_signed", "reassociate_ninf_moved", "reassociate_three_moved", *FORMAL_GAPS],
                   mathematics=["holeRun_covers", "FPMark.covers_run", "FPProgram.choose_refines", "FPGuard.convert_signed"]),
 }
 

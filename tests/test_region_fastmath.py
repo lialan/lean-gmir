@@ -102,10 +102,8 @@ class Production(unittest.TestCase):
         for name, row in rows.items():
             with self.subTest(name=name):
                 expected, found = pairs[name][2], (row["function"] or {}).get("status")
-                if expected is None:
-                    self.assertEqual(row["status"], "NO_GMIR_CHANGE", row)
-                else:
-                    self.assertEqual((row["status"], found), ("PROVED" if expected else "REFUTED",) * 2, row)
+                # None is one program with two texts. The driver compares the texts, so it makes a claim (c558532b).
+                self.assertEqual((row["status"], found), ("REFUTED" if expected is False else "PROVED",) * 2, row)
 
     def share(self, k):
         pairs = dict([*PAIRS.items()][k::6])
@@ -141,9 +139,10 @@ class Production(unittest.TestCase):
         for name, row in rows.items():
             with self.subTest(name=name):
                 expected = None if name in gaps else pairs[name][2]
-                wrong = {None: ("PROVED", "REFUTED"), True: ("REFUTED",), False: ("PROVED",)}[expected]
+                wrong = {None: native_report.DECIDED, True: ("REFUTED",), False: ("PROVED", "LICENSED")}[expected]
                 self.assertNotIn((row["function"] or {}).get("status"), wrong, row)
                 self.assertNotIn(row["status"], (*wrong, "NO_GMIR_CHANGE"), row)
+        self.assertEqual({n: rows[n]["status"] for n, p in LICENCES.items() if p[2] is False}, dict(reciprocal_nnan_moved="REFUTED"))
 
     def test_strict_replay(self):
         """One pair for each flag and each direction, with the library check in the kernel."""
