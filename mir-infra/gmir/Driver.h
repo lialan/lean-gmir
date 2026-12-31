@@ -21,7 +21,7 @@ std::vector<OfflineInput> offlineInputs(StringRef Manifest,
 struct Options {
   fs::path bin, root, out, tmp, source, other;
   fs::path Interface, Delta, BaseLLC, HeadLLC, TranslationSource, PRTools;
-  // Turns off the library store and the reuse of the Lean imports.
+  // Turns off the library store.
   bool NoCache = false;
   unsigned PR = 0;
   std::string Comparison, SourceStop, Stop;

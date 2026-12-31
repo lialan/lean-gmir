@@ -10,7 +10,7 @@ shift
 suites="chain review translation file-diff import-defaults store-address store-choice freeze frame-freeze thread-pointer select-freeze undefined-value shared-pick shuffle bitcast ptrmask
 ptr-add debug-value aarch64-store aarch64-outputs aarch64-elements aarch64-icmp aarch64-conditions aarch64-select aarch64-extrema aarch64-unmerge orc value-opcodes wide-load scalable-insert insert-return bit-ops widen-min widen-sat merge-sign split-select fold-select trunc-shift float-import float-legalize float-compare float-predicates float-arith float-flags float-subtract float-negate float-round float-fused float-extrema float-modes float-conversion-modes float-joined float-extend float-pack float-padding float-vector float-words float-sign canonicalize opaque fast-math time-limit premises dumps scalable amdgpu-opcodes derived atomics ldexp med3 regbank vcc scalar-carry scalar-bfe choice-flag wave-copy
 ir-facts frexp build-vector store-context rewrite rewrite-batch rewrite-witness rewrite-reasons wordsym policies interleave
-register-bytes neon-transfer neon-shuffle neon-splat vector-lanes pointer-spaces expectation expectation-blocks branch pull-request interface rewrite-functions entry-contract parallel import-header"
+register-bytes neon-transfer neon-shuffle neon-splat vector-lanes pointer-spaces expectation expectation-blocks branch pull-request interface rewrite-functions entry-contract parallel lean-bridge"
 # A measurement runs only by its name and is not in the list.
 measurements="rewrite-paths"
 if [ "$target" = --list ]; then

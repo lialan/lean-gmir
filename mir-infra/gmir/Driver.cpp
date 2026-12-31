@@ -419,7 +419,7 @@ static std::string restoreModel(std::string Claim, StringRef Saved) {
 // these lines in the first attempt leave the goal open and print a mark, so
 // that the search for a counterexample comes before the complete proof. They
 // change a tactic and no statement. They come after the first line below the
-// imports, because the bridge reuses the imports only for a known beginning.
+// imports, also in saved evidence.
 constexpr StringLiteral LongStep = "(within 400 rfl)";
 constexpr StringLiteral LongStepMark = "LONG_STEP";
 constexpr StringLiteral DeferLongStep = R"(open Lean Elab Tactic in
@@ -535,7 +535,6 @@ static std::string printedProblem(StringRef Response, bool Ends, bool Cycles,
 }
 struct Session {
   Options opt;
-  fs::path ImportDir;
   // True if this session needed the library check and has its success.
   // Function workers start only then, so no worker makes the check or uses the
   // store, and the three fields below do not change in a worker.
@@ -617,10 +616,6 @@ struct Session {
     auto args = bridge;
     args.push_back("kernel");
     args.push_back(std::to_string(Seconds));
-    if (!ImportDir.empty()) {
-      args.push_back("--header");
-      args.push_back(ImportDir.string());
-    }
     auto path = opt.tmp / "task.lean";
     fs::remove(path);
     save(path, Source);
@@ -3038,8 +3033,6 @@ struct Session {
       require(fs::create_directories(opt.out, Error),
               "new output directory required");
     }
-    if (!opt.NoCache && opt.sources.size() > 1)
-      ImportDir = workerScratch() / "imports";
     opt.Evidence = opt.out;
     A Rows;
     Verdict Summary;
@@ -3509,11 +3502,6 @@ struct Session {
       }
       run["fileDiff"] = std::move(Delta);
     }
-    // Avoid the cost of saving the imports for a single function.
-    if (!o.NoCache && pairs.size() > 1)
-      ImportDir = workerScratch() / "imports";
-    else
-      ImportDir.clear();
     bool needsModel = false;
     A unchanged;
 
@@ -4474,8 +4462,8 @@ struct Session {
   }
 };
 
-// Read the limits of a search and the use of the library store and of the
-// import header. Each command that starts Lean accepts them.
+// Read the limits of a search and the use of the library store. Each
+// command that starts Lean accepts them.
 static std::vector<char *> searchOptions(Options &Opt, ArrayRef<char *> Args) {
   std::vector<char *> Rest;
   bool Seen[2] = {};
@@ -4526,10 +4514,8 @@ int mainImpl(int argc, char **argv) {
               "Check of the Lean library, one time for each content:\n"
               "  --check-library      make the check also if it succeeded "
               "before\n"
-              "  --no-cache           do not use or store a success, and do "
-              "not reuse Lean imports\n"
-              "                       (GMIR_LIBRARY_STORE=0: only the first "
-              "effect)\n";
+              "  --no-cache           do not use or store a success "
+              "(GMIR_LIBRARY_STORE=0: the same)\n";
     return 0;
   }
   require(argc >= 3, "expected a command and arguments (see gmir --help)");

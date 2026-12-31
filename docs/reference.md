@@ -1045,11 +1045,8 @@ to choose the worker limit. The default is up to four workers.
 Use `GMIR_JOBS=1` for serial imports and checks, for example when running many commands at once.
 Comparisons with an explicit interface stay serial.
 
-Each claim still runs in a fresh Lean process. For matching imports the driver can reuse a Lean
-header snapshot in the command's temporary directory. If the snapshot is unavailable or its
-dependencies change, Lean loads the imports normally. `--no-cache` has two effects: it turns off this reuse,
-and it turns off the store of [the library check](#the-check-of-the-lean-library).
-Both settings also apply to strict replay of these comparisons.
+Each search and each check of a claim is one fresh Lean process that loads its imports from the compiled
+library. No state of an earlier process is used. `GMIR_JOBS` also applies to strict replay.
 
 ### Results that depend on an undefined value
 
@@ -1166,7 +1163,7 @@ If two commands need the same check at the same time, the second one waits for t
 | Setting | Effect |
 | --- | --- |
 | `--check-library` | Make the real checks, also if there is a stored success. A new success is stored. |
-| `--no-cache` | Make the real checks. Do not read or write the store. Also do not [reuse the Lean imports](#checking-several-functions-and-rewrites). |
+| `--no-cache` | Make the real checks. Do not read or write the store. |
 | `GMIR_LIBRARY_STORE=0` in the environment | Make the real checks. Do not read or write the store. |
 
 ### Certificates of rewrite files
