@@ -192,6 +192,7 @@ void refuteTuple(raw_ostream &, const O &, const O *);
 void emitBadReturn(raw_ostream &, const O *, StringRef);
 void linkProgram(raw_ostream &, const A &, const A &, bool, const O *, bool,
                  const O *);
+void requireRanges(const V &Binding);
 void emitRangedPrograms(raw_ostream &, const A &Pair, const A &Inputs);
 void linkRangedProgram(raw_ostream &, const A &Pair, const A &Inputs,
                        bool Refute);

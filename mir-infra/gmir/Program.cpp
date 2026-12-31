@@ -1315,6 +1315,33 @@ theorem legal : GMIR.EntryContract.Holds entryContract zbad :=
   }
   S << Returns << " zbad)\n";
 }
+// The binding and the program read the operands of a field independently. A
+// program with an operation that has a result on a range of operands only needs
+// the claim about ranges, so a binding without this claim is an internal error.
+void requireRanges(const V &Value) {
+  if (const auto *Object = Value.getAsObject()) {
+    if (!Object->get("ranged"))
+      for (const auto &Entry : *Object)
+        requireRanges(Entry.second);
+    return;
+  }
+  const auto *Row = Value.getAsArray();
+  if (!Row)
+    return;
+  if (Row->size() >= 5)
+    if (auto Op = (*Row)[3].getAsString()) {
+      const auto *Args = (*Row)[4].getAsArray();
+      bool Field = (*Op == "G_UBFX" || *Op == "G_SBFX") && Args &&
+                   Args->size() == 3 &&
+                   (arr((*Args)[1])[0] == "read" ||
+                    arr((*Args)[2])[0] == "read");
+      require(!Field && *Op != "G_SMULFIX:0" && *Op != "G_UMULFIX:0",
+              *Op + ": the claim does not state the range of its operands");
+      return;
+    }
+  for (const auto &Item : *Row)
+    requireRanges(Item);
+}
 // The two programs and their inputs, for a claim that also says that each
 // operation has operands in its range (GMIR/InRange.lean).
 void emitRangedPrograms(raw_ostream &S, const A &Pair, const A &Inputs) {

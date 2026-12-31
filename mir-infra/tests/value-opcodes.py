@@ -107,6 +107,19 @@ RANGED = {
         "ubfx_new": (UNSIGNED + COPIED[1:], UNSIGNED + "%d:_(i32) = G_UBFX %x, %o(i32), %i" + COPIED),
     },
 }
+# An undefined value is one arbitrary defined value, so it is not a constant and it can be outside the range, also in a field that
+# nothing reads. No claim has both a choice and a range, so each pair is unsupported. This is also so if only the old side has the
+# undefined offset: the offset 0 gives the new result, but the offset 40 is an execution that LLVM does not define.
+UNDEFINED = "%u:_(i32) = G_IMPLICIT_DEF\n%f:_(i32) = G_CONSTANT i32 4\n"
+FIRST = "%m:_(i32) = G_CONSTANT i32 15\n%r:_(i32) = G_AND %x, %m"
+UNDEFINED_FIELDS = {
+    "undef_dead": (COPIED[1:], UNDEFINED + "%d:_(i32) = G_UBFX %x, %u(i32), %f" + COPIED),
+    "undef_dead_copy": (COPIED[1:], UNDEFINED + "%v:_(i32) = COPY %u\n%d:_(i32) = G_SBFX %x, %v(i32), %f" + COPIED),
+    "undef_dead_size": (COPIED[1:], UNDEFINED + "%d:_(i32) = G_UBFX %x, %f(i32), %u" + COPIED),
+    "undef_dead_old": (UNDEFINED + "%d:_(i32) = G_UBFX %x, %u(i32), %f" + COPIED, COPIED[1:]),
+    "undef_offset": (FIRST, UNDEFINED + "%r:_(i32) = G_UBFX %x, %u(i32), %f"),
+    "undef_offset_old": (UNDEFINED + "%r:_(i32) = G_UBFX %x, %u(i32), %f", FIRST),
+}
 OPEN = "no proof that includes a range proof for the operands, and no counterexample with operands in the range: "
 
 
@@ -156,6 +169,7 @@ def cases():
     good["barrier_lanes"] = function(f"%r:_({V4}) = G_CONSTANT_FOLD_BARRIER %x", V4, V4), function(f"%r:_({V4}) = COPY %x", V4, V4)
     field = "%k:_(i32) = G_CONSTANT i32 4\n%l:_(i32) = {} %k\n%s:_(i32) = G_CONSTANT i32 8\n%r:_(i32) = G_UBFX %x, %l, %s"
     good["barrier_field"] = function(field.format("G_CONSTANT_FOLD_BARRIER")), function(field.format("COPY"))
+    gaps |= {name: tuple(function(body) for body in pair) for name, pair in UNDEFINED_FIELDS.items()}
     for name, (op, scale, _) in UNSUPPORTED.items():
         gaps[name] = tuple(function(f"{pair[0]}\n{pair[1]}\n%r:_(i32) = {op} %x, %y, {scale}\n%n:_(i32) = G_OR %u, %v", extra=True)
                            for pair in SWAPPED)
@@ -196,6 +210,8 @@ if sys.argv[1] == "prove":
         assert row["status"] == "UNSUPPORTED", (name, row)
         if name in FLAGS:
             reason = FLAGS[name][1]
+        elif name in UNDEFINED_FIELDS:
+            reason = "dynamic bitfield range"
         elif name == "smulfix_lanes":
             reason = "G_SMULFIX: the range of its operands has no claim in a function with vectors"
         else:

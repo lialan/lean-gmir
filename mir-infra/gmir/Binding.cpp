@@ -404,7 +404,7 @@ struct Scalar {
     auto Properties = str(f, "properties");
     bool Banked = gpu && StringRef(Properties).contains("Legalized") &&
                   StringRef(Properties).contains("RegBankSelected");
-    std::set<unsigned> ScalarClass, ConstantWords;
+    std::set<unsigned> ScalarClass, ConstantWords, LiteralRegisters;
     std::map<unsigned, V> values;
     std::set<unsigned> Scalable, RepeatedPicks, UsedPicks;
     std::optional<unsigned> Base, Inserted;
@@ -2361,9 +2361,11 @@ struct Scalar {
         }
         if (extract) {
           // The pin gives no result outside this range. Do not assume
-          // that a dynamic field is in bounds, even for a dead result.
+          // that a dynamic field is in bounds, even for a dead result. A
+          // chosen value can be a literal here, so ask for the register.
           auto &offset = arr(args[1]), &size = arr(args[2]);
-          if (offset[0] != "lit" || size[0] != "lit") {
+          if (!LiteralRegisters.count(num(obj(a[2]), "vreg")) ||
+              !LiteralRegisters.count(num(obj(a[3]), "vreg"))) {
             if (!ProvesRange)
               return fail("dynamic bitfield range");
             if (width.at(num(obj(a[2]), "vreg")) !=
@@ -2372,7 +2374,8 @@ struct Scalar {
             Ranged.insert(n.op);
           } else {
             unsigned start, count;
-            if (offset[1] != size[1] ||
+            if (offset[0] != "lit" || size[0] != "lit" ||
+                offset[1] != size[1] ||
                 offset[2].getAsString()->getAsInteger(16, start) ||
                 size[2].getAsString()->getAsInteger(16, count) || !count ||
                 start >= w || count > w - start)
@@ -2414,6 +2417,10 @@ struct Scalar {
           (n.op == "G_CONSTANT" || (op == "COPY" && x.get("vreg") &&
                                     ConstantWords.count(num(x, "vreg")))))
         ConstantWords.insert(d);
+      if (n.op == "G_CONSTANT" ||
+          (op == "COPY" && x.get("vreg") &&
+           LiteralRegisters.count(num(x, "vreg"))))
+        LiteralRegisters.insert(d);
       values.emplace(d, ref);
       A Row{i, d, ref};
       for (unsigned J = 1; J < DefCount; ++J) {
@@ -4015,6 +4022,7 @@ static V bindPrograms(const Pair &P, const O &Analysis, O &Location,
   bool Flow = false;
   auto Binding = bindModel(P, Analysis, Location, Profile, ComposeRegions,
                            SharePicks, Flow);
+  requireRanges(Binding);
   if (!Flow || str(obj(Binding), "kind") != "UNSUPPORTED")
     return Binding;
   Graph Old(P.old), Now(P.now);

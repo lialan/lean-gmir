@@ -426,17 +426,19 @@ These limits also apply:
   have another end that the model can observe. A test that calculates a value
   and does not return it is `UNSUPPORTED` with the reason
   `no observable output`.
-- **Operand ranges.** `G_UBFX` and `G_SBFX` with an offset or a size from a register,
-  and `G_SMULFIX` and `G_UMULFIX` with the scale 0, have a result only if the field
-  fits in the value or the product fits in the type. LLVM does not define the other
-  executions. Lean must prove that the operands of these operations on both sides are always in
-  the range, for example because of a mask or a shift. The statement is then
-  `beforeP.RefinesInRange afterP`. In a counterexample all operands of these operations are defined
-  and in the range. If there is neither, the result is `UNKNOWN` and the reason names
-  the operations. With `--total` these functions can only be `REFUTED`. A function
-  that also has a vector, a memory access, a choice or a division is `UNSUPPORTED`, and so is
-  `G_SMULFIX` or `G_UMULFIX` with another scale, because LLVM does not
-  specify the rounding.
+- **Operand ranges.** `G_UBFX` and `G_SBFX` with an offset or a size that is not a
+  `G_CONSTANT` (also through `COPY`), and `G_SMULFIX` and `G_UMULFIX` with the scale 0,
+  have a result only if the field fits in the value or the product fits in the type.
+  LLVM does not define the other executions. Lean must prove that the operands of these
+  operations on both sides are always in the range, for example because of a mask or a
+  shift. The statement is then `beforeP.RefinesInRange afterP`. In a counterexample all
+  operands of these operations are defined and in the range. If there is neither, the
+  result is `UNKNOWN` and the reason names the operations. With `--total` these functions
+  can only be `REFUTED`. A function that has such an operation together with a vector, a
+  memory access, a choice or a division is `UNSUPPORTED`. For example, `G_IMPLICIT_DEF`
+  is a choice, so a field with an undefined offset is `UNSUPPORTED` with the reason
+  `dynamic bitfield range`. `G_SMULFIX` and `G_UMULFIX` with another scale are also
+  `UNSUPPORTED`, because LLVM does not specify the rounding.
 - **Frame.** No stack objects, no calls, no tail calls, no variable arguments. One
   exception is a local value proof, which does not give a verdict for the function.
 - **Fixed vectors.** 2 to 64 lanes for each register, at most 256 lanes in all

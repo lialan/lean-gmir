@@ -105,6 +105,9 @@ def gaps():
     yield "minimum_flag", "%r:_(i32) = nsw G_AMDGPU_SMIN3 %x, %x, %x", "unsupported G_AMDGPU_SMIN3: instruction flags"
     # LLVM does not state the result of the floating-point forms for a NaN.
     yield "float_minimum", "%f:_(f32) = G_BITCAST %x\n%g:_(f32) = G_AMDGPU_FMIN3 %f, %f, %f\n%r:_(i32) = G_BITCAST %g", FLOAT
+    # An undefined offset can be outside the range of the field, also if nothing reads the field.
+    yield ("field_undefined", "%u:_(i32) = G_IMPLICIT_DEF\n%k:_(i32) = G_CONSTANT i32 4\n%d:_(i32) = G_UBFX %x, %u(i32), %k\n"
+           "%r:_(i32) = COPY %x", "dynamic bitfield range")
     yield "byte_flag", f"%r:_(i32) = nneg {BYTE}0 %x", f"unsupported {BYTE}0: instruction flags"
 
 
