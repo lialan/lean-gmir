@@ -44,11 +44,19 @@ def Block(body, *verdict):
     return (body, body, None, *verdict)
 
 
+def pointer(space):
+    """The high word of an address that goes through a pointer of one address space."""
+    return (f"%w:_(i64) = G_MERGE_VALUES %x(i32), %y(i32)\n%p:_(p{space}) = G_INTTOPTR %w(i64)\n"
+            f"%v:_(i64) = G_PTRTOINT %p(p{space})\n%a:_(i32), %b:_(i32) = G_UNMERGE_VALUES %v(i64)")
+
+
 def compare(pred, left, value):
     """The i1 result of a comparison of a register with a constant."""
     return BYTE.format(value) + f"%r:_(i1) = G_ICMP intpred({pred}), {left}(i8), %c"
 
 
+SPACE = "pointer of address space {} in a virtual interface"
+ZERO = "%b:_(i32) = G_CONSTANT i32 0"
 # Name: old body, new body, results, forward status, reverse status or reason.
 # The files xor, weak, add-zero, drop-nuw, add-nuw and knownbits in examples/ state the same rules as the pairs
 # with these names (knownbits: "mask"). "gmir verify --equiv" gives them the same statuses.
@@ -161,6 +169,19 @@ GROUPS = {
                       "entry facts with a nondeterministic operation"),
     }),
     "pointer": ("inputs %x:_(i32), %p:_(p0)\npre align(%p, 8)\nret p0", {"same": ("", "", "%p", P, P)}),
+    # Only a target gives a width to a pointer of a different address space.
+    "spaces": ("inputs %x:_(i32), %y:_(i32)\nret i32", {
+        "ptr0_wide": (pointer(0), "", ("%b", "%y"), P, R),
+        "ptr0_zero": (pointer(0), ZERO, "%b", R, R),
+        "ptr1_wide": (pointer(1), "", ("%b", "%y"), U, SPACE.format(1)),
+        "ptr3_zero": (pointer(3), ZERO, "%b", U, SPACE.format(3)),
+        "ptr5_wide": (pointer(5), "", ("%b", "%y"), U, SPACE.format(5)),
+        "ptr270_zero": (pointer(270), ZERO, "%b", U, SPACE.format(270)),
+        "new_side": ("", pointer(270), ("%y", "%b"), U, SPACE.format(270)),
+        "ptr3_lanes": ("%l:_(<2 x i32>) = G_BUILD_VECTOR %x(i32), %y(i32)\n%p:_(<2 x p3>) = G_INTTOPTR %l(<2 x i32>)\n"
+                       "%v:_(<2 x i32>) = G_PTRTOINT %p(<2 x p3>)\n%a:_(i32), %b:_(i32) = G_UNMERGE_VALUES %v(<2 x i32>)",
+                       "", ("%b", "%y"), U, SPACE.format(3)),
+    }),
     "class_bfloat": ("inputs %x:_(bf16)\npre fpclasses(%x, 516)\nret i1", {
         "infinity": ("%b:_(i16) = G_BITCAST %x\n" + INFINITY, ONE, "%r", U, NO_FORMAT.format("bf16", "fpclasses(%x, 516)"))}),
     "class_untyped": ("inputs %x:_(s16)\npre %x FPClasses:(inf)\nret i1", {

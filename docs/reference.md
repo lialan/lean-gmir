@@ -761,6 +761,10 @@ and the status is `PROVED`, as for a rewrite. The field
 Memory, physical registers, effects and operations without a bit-exact meaning are outside the
 interface.
 
+An interface has no target. The width of a pointer comes from the data layout of a target, so a
+function with a pointer, or a vector of pointers, of an address space other than 0 is
+`UNSUPPORTED`. A pointer of address space 0 has 64 bits.
+
 #### Regions of a changed function
 
 The driver divides each changed function into regions. A region is a small set of

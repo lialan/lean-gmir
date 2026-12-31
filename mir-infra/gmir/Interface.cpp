@@ -187,6 +187,18 @@ static bool isResultType(StringRef Type, StringRef Declared) {
           Type.drop_front() == Declared.drop_front());
 }
 
+// The width of a pointer comes from the data layout of a target, and an
+// interface has no target. Only the layout of address space 0 is fixed.
+static std::string targetPointer(StringRef Type) {
+  if (Type.ends_with(">"))
+    Type = Type.drop_back().rsplit(" x ").second;
+  unsigned Space;
+  if (!Type.consume_front("p") || Type.getAsInteger(10, Space) || !Space)
+    return {};
+  return "pointer of address space " + std::to_string(Space) +
+         " in a virtual interface";
+}
+
 // Give the input definitions and the result list their interface meaning.
 // Each instruction keeps its number, so the structural analysis still
 // applies. Everything that could carry a target convention is refused.
@@ -211,7 +223,10 @@ static std::string bindSide(V &Side, const O &Interface) {
     const auto &R = obj(Reg);
     if (field(R, "class") != V(nullptr) || field(R, "bank") != V(nullptr))
       return "register class or bank in a virtual interface";
-    Types.emplace(num(R, "vreg"), R.getString("llt").value_or("").str());
+    auto Type = R.getString("llt").value_or("");
+    if (auto Reason = targetPointer(Type); !Reason.empty())
+      return Reason;
+    Types.emplace(num(R, "vreg"), Type.str());
   }
   auto &Rows = *Facts.getArray("mi");
   if (Rows.size() < Inputs.size() + 1)
