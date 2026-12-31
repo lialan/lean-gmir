@@ -52,7 +52,9 @@ for name in RECALCULATED:
 #   proof uses no rewrite, the verdict is PROVED, also if the new side does not have the flag.
 # - d8aa3630 and 198c02bd: a flag gives no counterexample if a rewrite without a model is possible. This is so for each `reassoc`, for two sums
 #   with `contract`, and for a sum with `contract` and a constant operand. a / (b / c) has no model, so it has no proof.
-#   One product with `contract` alone has no rewrite, so the wrong pair has a counterexample.
+#   One product with `contract` alone has no rewrite if its operands are arguments, so the wrong pair has a counterexample.
+# - A flag gives no counterexample if an operand of the operation is a constant or a calculated value, because LLVM can write such an operand
+#   in another form. `arcp` gives none at all: x / y, x * (1 / y) and 1 / (y / x) have no end.
 # - 21d418bb: an operation without a meaning is equal to the same operation with equal operands.
 # - `fuse_bf16` is LICENSED too. G_FADD and G_FMUL on bf16 have their model (`arithRun`), G_FMA on bf16 permits one rounding and two
 #   (`fmaValue` in GMIR/FPFused.lean), and the fused form that `contract` permits is the same operation as the new G_FMA.
@@ -63,10 +65,9 @@ ANSWERS = {
                      "reciprocal_back", "five_thirds_f16", "five_thirds_f32", "five_thirds_f64", "divisor_subnormal", "reassociate", "reassociate_product",
                      "kept_reassociate"), LICENSED),
     **dict.fromkeys(("fuse_witness_kept", "gap_nsz_select", "approx_fsin_kept", "approx_flog2_kept"), PROVED),
-    **dict.fromkeys(("minnum_inverse_mixed", "maxnum_inverse_mixed", "nsz_fneg_inverse_mixed", "nsz_fmul_inverse_mixed",
-                     "approx_frem", "approx_fldexp", "approx_fmodf"), REFUTED),
+    **dict.fromkeys(("approx_frem", "approx_fldexp", "approx_fmodf"), REFUTED),
     **dict.fromkeys(("fuse_reassociate", "fuse_witness_only_add", "contract_2_24", "reassociate_inner", "reassociate_outer",
-                     "reassociate_two_uses", "no_union_reassociate", "reciprocal_nested"), None)}
+                     "reassociate_two_uses", "no_union", "no_union_reassociate", "reciprocal_nested", "fuse_witness_only_mul"), None)}
 ANSWERED = {n: (*c[:3], ANSWERS.get(n, c[3])) for n, c in CASES.items()}
 
 
@@ -174,11 +175,9 @@ class Production(Verdicts, unittest.TestCase):
 
     def test_one_execution_has_one_choice(self):
         """No proof and no refutation has two choices of one execution. Strict replay repeats that there is no verdict. The function has a
-        verdict if the second calculation has no choice, or if only the test of a value flag reads it."""
-        zeros = [n for n in fm.ONE_CHOICE if n.endswith("_inverse_mixed")]
-        self.assertEqual(len(zeros), 4)
-        self.refused(*(n for n in fm.ONE_CHOICE if n not in zeros), "fast_chain")
-        self.decided(REFUTED, *zeros)
+        verdict if the second calculation has no choice, or if only the test of a value flag reads it. The pairs with `contract` on a product
+        of two constants have no counterexample."""
+        self.refused(*fm.ONE_CHOICE, "fast_chain")
         self.decided(PROVED, "original_chain", "original_minimum", "original_division", "original_f16", "original_bf16")
         self.decided(LICENSED, "fuse_fast")
 
@@ -217,7 +216,7 @@ class Production(Verdicts, unittest.TestCase):
         self.assertEqual(self.rows["nsz_plus_zero_without"]["function"]["inputs"], {"$vgpr0": 0x80000000})
 
     def test_29c11(self):
-        self.item("29C11", 3, 6, 5, licensed=5)
+        self.item("29C11", 3, 5, 6, licensed=5)
 
     def test_29c12(self):
         self.item("29C12", 4, 4, 6, licensed=3)
@@ -229,7 +228,7 @@ class Production(Verdicts, unittest.TestCase):
         self.item("29C14", 1, 1, 2)
 
     def test_29c15(self):
-        self.item("29C15", 21, 6, 54, licensed=2)
+        self.item("29C15", 21, 1, 59, licensed=2)
 
     def test_section_e(self):
         """No approximate operation has a value, also with `afn`. The same G_FSIN or G_FLOG2 on both sides gives one value. G_FREM, G_FLDEXP
