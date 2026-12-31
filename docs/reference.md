@@ -1028,6 +1028,18 @@ Add `--strict-ci` to get an exit code from the verdict. Without it, exit code 0 
 `PROVED`. The page [What lean-gmir supports](supported.md#exit-codes) has the exit codes of each
 command.
 
+### Checking several functions
+
+When a MIR comparison has several functions, the driver checks independent functions in parallel
+after the first library audit. It uses up to four worker processes by default. Set `GMIR_JOBS` to
+a number from 1 to 4 to choose the limit. Use `GMIR_JOBS=1` for serial checks, for example when
+running many commands at once. Comparisons with an explicit interface stay serial.
+
+Each claim still runs in a fresh Lean process. For matching imports the driver can reuse a Lean
+header snapshot in the command's temporary directory. If the snapshot is unavailable or its
+dependencies change, Lean loads the imports normally. Use `--no-cache` to disable this reuse.
+Both settings also apply to strict replay of these comparisons.
+
 ### Limits of a search
 
 `prove`, `verify`, `diff`, `pass`, `offline`, `review` and `validate` search for a proof and for a

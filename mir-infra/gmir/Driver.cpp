@@ -8,6 +8,7 @@
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/Support/FileSystem.h"
 #include "llvm/Support/MemoryBuffer.h"
+#include <algorithm>
 #include <csignal>
 #include <cstdlib>
 #include <cstring>
@@ -211,7 +212,38 @@ namespace {
 // The paths below are created by this process only. Never execute a source
 // file from the evidence directory, even following a successful comparison.
 fs::path scratch;
+
+// A proof can exit through require() or stopReplay(). Even on these paths the
+// parent must wait for its workers before removing their scratch directories.
+struct FunctionWorker {
+  pid_t PID;
+  fs::path Dir;
+  std::string Name;
+  std::set<std::string> Statements;
+
+  int wait() const {
+    int Status;
+    while (::waitpid(PID, &Status, 0) < 0)
+      if (errno != EINTR)
+        return -1;
+    return WIFEXITED(Status) ? WEXITSTATUS(Status) : -1;
+  }
+};
+SmallVector<FunctionWorker, 4> Workers;
+
+unsigned functionJobs() {
+  unsigned Jobs;
+  if (const char *Limit = std::getenv("GMIR_JOBS")) {
+    require(!StringRef(Limit).getAsInteger(10, Jobs) && Jobs && Jobs <= 4,
+            "GMIR_JOBS must be an integer from 1 to 4");
+    return Jobs;
+  }
+  return std::clamp<long>(::sysconf(_SC_NPROCESSORS_ONLN), 1, 4);
+}
+
 void cleanup() {
+  for (const auto &Worker : Workers)
+    Worker.wait();
   std::error_code ec;
   if (!scratch.empty())
     fs::remove_all(scratch, ec);
@@ -439,6 +471,7 @@ static std::string printedProblem(StringRef Response, bool Ends, bool Cycles,
 }
 struct Session {
   Options opt;
+  fs::path ImportDir;
   bool audited = false;
   void (*ReplayError)(StringRef) = nullptr;
   V identity = nullptr;
@@ -513,6 +546,10 @@ struct Session {
     auto args = bridge;
     args.push_back("kernel");
     args.push_back(std::to_string(Seconds));
+    if (!ImportDir.empty()) {
+      args.push_back("--header");
+      args.push_back(ImportDir.string());
+    }
     auto path = opt.tmp / "task.lean";
     fs::remove(path);
     save(path, Source);
@@ -3082,6 +3119,11 @@ struct Session {
       }
       run["fileDiff"] = std::move(Delta);
     }
+    // Avoid the cost of saving the imports for a single function.
+    if (!o.NoCache && pairs.size() > 1)
+      ImportDir = scratch / "imports";
+    else
+      ImportDir.clear();
     bool needsModel = false;
     A unchanged;
 
@@ -3098,6 +3140,36 @@ struct Session {
         InterfaceLines = std::move(*Lines);
       InterfaceSpec.erase("lines");
     }
+    // Workers inherit the completed library audit and the local theorems
+    // available at dispatch. Collect diagnostics and evidence in input order.
+    unsigned Jobs = o.diffOnly || !InterfaceSpec.empty() ? 1 : functionJobs();
+    auto Record = [&](const std::string &Name, O Row) {
+      auto Status = str(Row, "status");
+      functions[Name] = std::move(Row);
+      counts[Status] = counts.getInteger(Status).value_or(0) + 1;
+    };
+    auto Collect = [&] {
+      FunctionWorker Worker = std::move(Workers.front());
+      Workers.erase(Workers.begin());
+      int Status = Worker.wait();
+      auto Log = Worker.Dir / "log";
+      if (fs::exists(Log))
+        errs() << readFile(Log.native());
+      require(Status >= 0 && Status != 127, "function worker stopped");
+      if (Status)
+        std::exit(Status);
+      auto Reply = parse(readFile((Worker.Dir / "answer").native()), true, 264);
+      for (const auto &File : array(obj(Reply), "files"))
+        expected.insert(o.out / File.getAsString()->str());
+      for (const auto &Entry : object(obj(Reply), "locals"))
+        localClaims.emplace(Entry.first.str(), obj(Entry.second));
+      Record(Worker.Name, std::move(*Reply.getAsObject()->getObject("row")));
+      fs::remove_all(Worker.Dir);
+    };
+    auto Drain = [&] {
+      while (!Workers.empty())
+        Collect();
+    };
     for (unsigned i = 0; i < pairs.size(); i++) {
       auto &p = r.pairs[i];
       // An interface replaces the layout, so read the one of the file first.
@@ -3134,6 +3206,7 @@ struct Session {
       artifact(o, "binding-" + std::to_string(i) + ".json",
                bytes(binding) + "\n");
       if (kind == "UNSUPPORTED" || kind == "UNKNOWN") {
+        Drain();
         bool Right = Location.getString("side") == "new";
         auto File = o.source;
         if (FileDiff || str(obj(req), "mode") == "expectation")
@@ -3167,6 +3240,55 @@ struct Session {
         unchanged.push_back(fn);
         continue;
       }
+      bool InWorker = false;
+      if (Jobs > 1 && audited && needsModel && kind != "UNKNOWN" &&
+          kind != "UNSUPPORTED") {
+        if (Workers.size() == Jobs)
+          Collect();
+        // A repeated statement must use the first local theorem and its
+        // original claim path, including during strict replay.
+        std::set<std::string> Statements;
+        if (const auto *Regions = obj(binding).getArray("regions"))
+          for (const auto &Region : *Regions)
+            if (const auto *Dag = obj(Region).get("dag")) {
+              auto Statement = bytes(*Dag);
+              if (!localClaims.count(Statement))
+                Statements.insert(std::move(Statement));
+            }
+        if (llvm::any_of(Workers, [&](const FunctionWorker &Worker) {
+              return llvm::any_of(Statements, [&](const std::string &Key) {
+                return Worker.Statements.count(Key);
+              });
+            }))
+          Drain();
+
+        auto Dir = o.tmp / ("pair-" + std::to_string(i));
+        outs().flush();
+        pid_t Child = ::fork();
+        if (Child > 0) {
+          Workers.push_back({Child, Dir, fn, std::move(Statements)});
+          continue;
+        }
+        if (Child < 0) {
+          Drain();
+          Jobs = 1;
+        } else {
+          Workers.clear();
+          scratch.clear();
+          expected.clear();
+          InWorker = true;
+          o.tmp = Dir;
+          std::error_code Error;
+          if (!fs::create_directory(Dir, Error))
+            ::_exit(127);
+          int File = ::open((Dir / "log").c_str(), O_CREAT | O_WRONLY, 0600);
+          if (File < 0 || ::dup2(File, STDERR_FILENO) < 0)
+            ::_exit(127);
+          if (File != STDERR_FILENO)
+            ::close(File);
+        }
+      }
+      O NewClaims;
       O row{{"pairCheck", diff && !Logged ? "not-run" : "pass"},
             {"captureSource", Pipeline ? "llvm-pipeline"
                               : FromIR || !o.Comparison.empty() ? "llvm-stops"
@@ -3508,6 +3630,8 @@ struct Session {
                 auto verdict = prove(local, answer, i, false, true);
                 answer["status"] =
                     isOpen(verdict) ? verdict : "REGION_" + verdict;
+                if (InWorker)
+                  NewClaims[statement] = O(answer);
               }
               item = it->second;
               item["id"] = num(local, "region");
@@ -3535,9 +3659,18 @@ struct Session {
       if (InterfaceSpec.get("guard"))
         interfacePremises(row, status, InterfaceSpec, InterfaceLines);
       row["status"] = status;
-      functions[fn] = std::move(row);
-      counts[status] = counts.getInteger(status).value_or(0) + 1;
+      if (InWorker) {
+        A Files;
+        for (const auto &Path : expected)
+          Files.push_back(Path.filename().string());
+        save(o.tmp / "answer", bytes(O{{"row", std::move(row)},
+                                       {"files", std::move(Files)},
+                                       {"locals", std::move(NewClaims)}}));
+        ::_exit(0);
+      }
+      Record(fn, std::move(row));
     }
+    Drain();
     if ((functions.empty() ||
          ((o.PR || !o.BaseLLC.empty()) && !unchanged.empty())) &&
         r.Modules.empty())
@@ -4180,7 +4313,9 @@ int mainImpl(int argc, char **argv) {
                   (o.Profile == "auto" || o.Profile == "gmir-v1" ||
                    o.Profile == "gmir-to-machine" || o.Profile == "machine"),
               "unsupported semantic profile");
-    } else if (arg == "--no-cache" || arg == "--kernel-only")
+    } else if (arg == "--no-cache")
+      o.NoCache = true;
+    else if (arg == "--kernel-only")
       continue;
     else if (arg.starts_with("-"))
       require(false, "unsupported argument " + arg);
