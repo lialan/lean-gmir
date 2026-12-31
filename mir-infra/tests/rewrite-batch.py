@@ -14,8 +14,8 @@ directory = Path("batch")
 drop = examples / "drop-nuw.mir"
 
 
-def run(*args, code=0):
-    p = subprocess.run([gmir, *args], capture_output=True, text=True, env=env)
+def run(*args, code=0, jobs=2):
+    p = subprocess.run([gmir, *args], capture_output=True, text=True, env=dict(env, GMIR_JOBS=str(jobs)))
     assert p.returncode == code, (args, p.returncode, p.stdout, p.stderr)
     return p
 
@@ -51,7 +51,8 @@ else:
     rows = json.loads(original)["results"]
     Path("invalid.mir").unlink()
     args = ("replay", "--strict", "--evidence", directory)
-    result = json.loads(run(*args).stdout)
+    result = json.loads(run(*args, jobs=1).stdout)
+    assert json.loads(run(*args).stdout) == result
     assert result["status"] == "ACCEPTED" and result["libraryChecks"] == 1
     assert result["summary"] == json.loads(original)["summary"]
 
@@ -80,6 +81,14 @@ else:
         report.write_bytes(original)
         request.write_bytes(index)
     cert = directory / rows[2]["certificate"]
+    # A worker validates this certificate after the first successful proof.
+    data = cert.read_bytes()
+    try:
+        cert.write_bytes(b"[]")
+        for jobs in (1, 2):
+            assert "missing rewrite proof" in run(*args, code=2, jobs=jobs).stderr
+    finally:
+        cert.write_bytes(data)
     result = json.loads(run("replay", "--strict", "--rewrite", drop, cert).stdout)
     assert result["replay"] == "ACCEPTED" and result["status"] == "REFUTED"
     assert result["reverse"]["direction"] == "old_refines_new"

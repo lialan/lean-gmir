@@ -1032,11 +1032,13 @@ Add `--strict-ci` to get an exit code from the verdict. Without it, exit code 0 
 `PROVED`. The page [What lean-gmir supports](supported.md#exit-codes) has the exit codes of each
 command.
 
-### Checking several functions
+### Checking several functions and rewrites
 
-The driver can import two independent MIR files in parallel. After the first library audit, it
-checks independent functions in parallel and collects their results in input order. It uses up
-to four worker processes by default. Set `GMIR_JOBS` to a number from 1 to 4 to choose the limit.
+The driver can import two independent MIR files in parallel. It can also run the library and
+model trust checks in parallel. Both checks must pass before the driver distributes independent
+functions or rewrites among workers. Each distinct rewrite in a batch is checked once. Results
+follow input order, including repeated files. Set `GMIR_JOBS` to a number from 1 to 4 to choose
+the worker limit. The default is up to four workers.
 Use `GMIR_JOBS=1` for serial imports and checks, for example when running many commands at once.
 Comparisons with an explicit interface stay serial.
 

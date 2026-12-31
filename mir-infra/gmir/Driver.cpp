@@ -267,6 +267,26 @@ WorkerProcess finishWorker(StringRef Error) {
   return Worker;
 }
 
+// Wait for any free slot, but publish completed results in input order.
+void waitForSlot(unsigned &Running, unsigned Jobs,
+                 function_ref<void()> Collect) {
+  if (Running < Jobs)
+    return;
+  int Status;
+  pid_t Child;
+  do {
+    Child = ::waitpid(-1, &Status, 0);
+  } while (Child < 0 && errno == EINTR);
+  auto It = llvm::find_if(Workers, [&](const WorkerProcess &Worker) {
+    return !Worker.ExitCode && Worker.PID == Child;
+  });
+  require(It != Workers.end(), "lost worker");
+  It->ExitCode = WIFEXITED(Status) ? WEXITSTATUS(Status) : -1;
+  --Running;
+  while (!Workers.empty() && Workers.front().ExitCode)
+    Collect();
+}
+
 unsigned functionJobs() {
   unsigned Jobs;
   if (const char *Limit = std::getenv("GMIR_JOBS")) {
@@ -318,6 +338,26 @@ Inventory inventory(const fs::path &root) {
   }
   return files;
 }
+// A worker writes its own evidence. The parent still checks the complete
+// inventory, including artifacts that were only read during strict replay.
+[[noreturn]] void sendAnswer(const Options &Opt, O Row, O Locals = {}) {
+  A Files;
+  for (const auto &Path : expected)
+    Files.push_back(Path.filename().string());
+  save(Opt.tmp / "answer", bytes(O{{"row", std::move(Row)},
+                                   {"files", std::move(Files)},
+                                   {"locals", std::move(Locals)}}));
+  ::_exit(0);
+}
+
+O readAnswer(const Options &Opt, const WorkerProcess &Worker) {
+  auto Reply = parse(readFile((Worker.Dir / "answer").native()), true, 264);
+  for (const auto &File : array(obj(Reply), "files"))
+    expected.insert(Opt.out / File.getAsString()->str());
+  fs::remove_all(Worker.Dir);
+  return std::move(*Reply.getAsObject());
+}
+
 void artifact(const Options &o, const std::string &name, StringRef content) {
   expected.insert(o.out / name);
   if (o.replay)
@@ -733,15 +773,35 @@ struct Session {
         stopReplay(stepLimit(Step, Seconds));
       require(Status != 124, stepLimit(Step, Seconds));
     };
-    auto args = bridge;
-    args.push_back("library");
-    int Status = execute(args, opt.tmp / "audit", {}, 1850);
+    // Both checks read the same library. Report a library failure first
+    // and wait for both checks before letting a proof use the result.
+    auto Trust = [&] {
+      auto Args = bridge;
+      Args.push_back("trust");
+      int Status = execute(Args, opt.tmp / "trust", {}, 150);
+      Limit(Status, "the model trust check", 120, opt.tmp / "trust");
+      require(Status == 0, "model trust check failed");
+    };
+    auto Dir = opt.tmp / "trust-worker";
+    pid_t Child = functionJobs() > 1 ? startWorker(Dir) : -1;
+    if (!Child) {
+      opt.tmp = Dir;
+      Trust();
+      ::_exit(0);
+    }
+    if (Child > 0)
+      Workers.push_back({Child, Dir, {}, {}, {}});
+    auto Args = bridge;
+    Args.push_back("library");
+    int Status = execute(Args, opt.tmp / "audit", {}, 1850);
     Limit(Status, "the library check", 1800, opt.tmp / "audit");
     require(Status == 0, "library check failed");
-    args.back() = "trust";
-    Status = execute(args, opt.tmp / "trust", {}, 150);
-    Limit(Status, "the model trust check", 120, opt.tmp / "trust");
-    require(Status == 0, "model trust check failed");
+    if (Child > 0) {
+      finishWorker("trust worker stopped");
+      fs::remove_all(Dir);
+    } else {
+      Trust();
+    }
     audited = true;
   }
   V SavedReport = nullptr;
@@ -2350,7 +2410,6 @@ struct Session {
 
   O verifyRewrite(StringRef Text, StringRef Stem, bool Equiv, bool Explain) {
     auto Source = opt.out / (Stem + ".mir").str();
-    save(Source, Text);
     auto Error = checkRewrite(opt, Source);
     if (!Error.empty() && !lacksSemantics(Error))
       return Error;
@@ -2769,6 +2828,13 @@ struct Session {
     unsigned Invalid = 0, Errors = 0;
     std::map<std::string, O> Cache;
     A Files;
+    unsigned Jobs = opt.sources.size() > 2 ? functionJobs() : 1;
+    unsigned Running = 0;
+    auto Collect = [&] {
+      auto Worker = finishWorker("rewrite worker stopped");
+      auto Reply = readAnswer(opt, Worker);
+      Cache.at(Worker.Name) = std::move(*Reply.getObject("row"));
+    };
     for (auto [I, File] : llvm::enumerate(opt.sources)) {
       opt.source = File;
       std::string Text;
@@ -2786,16 +2852,47 @@ struct Session {
       auto Stem = sha(Text);
       Files.push_back(O{{"file", File}, {"sha256", Stem}});
       auto [It, Fresh] = Cache.try_emplace(Stem);
-      if (Fresh) {
-        It->second = Request
-                         ? replayRewrite(Text, Stem, Equiv, Explain,
-                                         obj(array(obj(Saved), "results")[I]))
-                         : verifyRewrite(Text, Stem, Equiv, Explain);
-      } else {
+      if (!Fresh) {
         require(readFile((opt.out / (Stem + ".mir")).native()) == Text,
                 "rewrite digest collision");
+        continue;
       }
-      O Row(It->second);
+      // Publish the input before dispatch so a duplicate can check its
+      // contents without waiting for the first proof to finish.
+      if (!Request)
+        save(opt.out / (Stem + ".mir"), Text);
+      bool InWorker = false;
+      if (Jobs > 1 && audited) {
+        waitForSlot(Running, Jobs, Collect);
+        auto Dir = opt.tmp / ("rewrite-" + std::to_string(I));
+        pid_t Child = startWorker(Dir);
+        if (Child > 0) {
+          Workers.push_back({Child, Dir, Stem, {}, {}});
+          ++Running;
+          continue;
+        }
+        if (Child < 0) {
+          while (!Workers.empty())
+            Collect();
+          Jobs = 1;
+        } else {
+          opt.tmp = Dir;
+          expected.clear();
+          InWorker = true;
+        }
+      }
+      It->second = Request ? replayRewrite(Text, Stem, Equiv, Explain,
+                                           obj(array(obj(Saved), "results")[I]))
+                           : verifyRewrite(Text, Stem, Equiv, Explain);
+      if (InWorker)
+        sendAnswer(opt, std::move(It->second));
+    }
+    while (!Workers.empty())
+      Collect();
+
+    for (auto [I, File] : llvm::enumerate(opt.sources)) {
+      auto Stem = str(obj(Files[I]), "sha256");
+      O Row(Cache.at(Stem));
       if (Explain && Row.get("reason") && !Row.get("explain"))
         Row["explain"] = A{O{{"stage", "decode"},
                              {"outcome", "unavailable"},
@@ -3212,13 +3309,10 @@ struct Session {
     };
     auto Collect = [&] {
       auto Worker = finishWorker("function worker stopped");
-      auto Reply = parse(readFile((Worker.Dir / "answer").native()), true, 264);
-      for (const auto &File : array(obj(Reply), "files"))
-        expected.insert(o.out / File.getAsString()->str());
-      for (const auto &Entry : object(obj(Reply), "locals"))
+      auto Reply = readAnswer(o, Worker);
+      for (const auto &Entry : object(Reply, "locals"))
         localClaims.emplace(Entry.first.str(), obj(Entry.second));
-      Record(Worker.Name, std::move(*Reply.getAsObject()->getObject("row")));
-      fs::remove_all(Worker.Dir);
+      Record(Worker.Name, std::move(*Reply.getObject("row")));
     };
     unsigned Running = 0;
     auto Drain = [&] {
@@ -3303,21 +3397,7 @@ struct Session {
           kind != "UNSUPPORTED") {
         // A slow first function must not leave a slot idle. Keep completed
         // workers in input order until their diagnostics and claims are due.
-        if (Running == Jobs) {
-          int Status;
-          pid_t Child;
-          do {
-            Child = ::waitpid(-1, &Status, 0);
-          } while (Child < 0 && errno == EINTR);
-          auto It = llvm::find_if(Workers, [&](const WorkerProcess &Worker) {
-            return !Worker.ExitCode && Worker.PID == Child;
-          });
-          require(It != Workers.end(), "lost function worker");
-          It->ExitCode = WIFEXITED(Status) ? WEXITSTATUS(Status) : -1;
-          --Running;
-          while (!Workers.empty() && Workers.front().ExitCode)
-            Collect();
-        }
+        waitForSlot(Running, Jobs, Collect);
         // A repeated statement must use the first local theorem and its
         // original claim path, including during strict replay.
         std::set<std::string> Statements;
@@ -3722,15 +3802,8 @@ struct Session {
       if (InterfaceSpec.get("guard"))
         interfacePremises(row, status, InterfaceSpec, InterfaceLines);
       row["status"] = status;
-      if (InWorker) {
-        A Files;
-        for (const auto &Path : expected)
-          Files.push_back(Path.filename().string());
-        save(o.tmp / "answer", bytes(O{{"row", std::move(row)},
-                                       {"files", std::move(Files)},
-                                       {"locals", std::move(NewClaims)}}));
-        ::_exit(0);
-      }
+      if (InWorker)
+        sendAnswer(o, std::move(row), std::move(NewClaims));
       Record(fn, std::move(row));
     }
     Drain();

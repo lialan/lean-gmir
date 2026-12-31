@@ -46,7 +46,14 @@ if [ "${1:-all}" != tools ]; then
   ninja -C "$out" -t commands bin/llc | grep ' -o bin/llc ' | sed 's/.* -o bin\/llc //;s/ \&\& :$//' > "$build/libs.rsp"
   test -s "$build/libs.rsp"
   # The objects come before the archives. Then the linker does not take the archive copy of a file.
-  (cd "$out" && "$cxx" tools/llc/CMakeFiles/llc.dir/llc.cpp.o "$build"/lib/CodeGen/MIRParser/*.cpp.o "$build"/lib/CodeGen/*.cpp.o "$build"/tools/llc/lib/*.cpp.o "$build"/lib/Support/SHA256.cpp.o @"$build/libs.rsp" -o "$build/mir-llc.new" && mv "$build/mir-llc.new" "$build/mir-llc")
+  (cd "$out" && "$cxx" tools/llc/CMakeFiles/llc.dir/llc.cpp.o "$build"/lib/CodeGen/MIRParser/*.cpp.o "$build"/lib/CodeGen/*.cpp.o "$build"/tools/llc/lib/*.cpp.o "$build"/lib/Support/SHA256.cpp.o @"$build/libs.rsp" -o "$build/mir-llc.new")
+  # Each capture hashes the entire executable. Keep the symbols available
+  # to debuggers without reading them on every import.
+  if [ "$(uname -s)" = Linux ] && command -v objcopy >/dev/null 2>&1; then
+    (cd "$build" && objcopy --only-keep-debug mir-llc.new mir-llc.debug &&
+      objcopy --strip-all --add-gnu-debuglink=mir-llc.debug mir-llc.new)
+  fi
+  mv "$build/mir-llc.new" "$build/mir-llc"
 fi
 if [ "${1:-all}" != capture ]; then
   # Release llc accepts numeric combiner rule IDs. Reuse TableGen's name
