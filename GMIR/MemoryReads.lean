@@ -230,6 +230,15 @@ def VolatileRead.RefinesWithOn (a b : VolatileRead) (A : Regs → Prop) (continu
     ∀ reply : Nat → Value a.width, (a.request z).isSome = true →
       continuation (fun s => s = a.resume z reply)
 
+theorem VolatileRead.RefinesWith.restrict {a b : VolatileRead} {A : Regs → Prop}
+    {continuation : (Regs → Prop) → Prop} (h : a.RefinesWith b continuation) : a.RefinesWithOn b A continuation :=
+  ⟨h.1, fun z _ => h.2 z⟩
+
+/-- A counterexample in the entry states of `A` is also a counterexample to the statement for each entry state. -/
+theorem VolatileRead.not_refinesWith_of_on {a b : VolatileRead} {A : Regs → Prop}
+    {continuation : (Regs → Prop) → Prop} (h : ¬ a.RefinesWithOn b A continuation) : ¬ a.RefinesWith b continuation :=
+  fun g => h g.restrict
+
 theorem VolatileRead.sameChoices {r : VolatileRead} {p q : ChoiceProgram} (h : p.Refines q) :
     r.RefinesWith r (p.RefinesOn q) :=
   ⟨rfl, fun _ => ⟨rfl, fun _ _ _ _ => h _ trivial⟩⟩

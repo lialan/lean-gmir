@@ -89,7 +89,10 @@ poison live-ins, with two exceptions:
 
 - Some models have no poison, for example the models of selected instructions and
   of the bytes of an AArch64 register or store. Each input of such a model is defined.
-- With `--total`, the field `admissible` has the list of the defined inputs.
+- With `--total`, the field `admissible` has the list of the defined inputs. It has each
+  input register with its full width. If an AArch64 function declares only `$w0` and
+  reads `$x0`, the list has all 64 bits of `$x0`, and the proof assumes that they are
+  defined.
 
 If only a poison live-in can show a difference, the status of the function is never
 `REFUTED`. It is `PROVED` or `UNKNOWN`. It is usually `UNKNOWN` if the function has a
@@ -102,7 +105,7 @@ The contract does not cover these values:
   produce them. Thus a `REGION_REFUTED` result can depend on a poison input.
 - **Bits of an AArch64 register that the list of live-ins does not declare.** If the
   list has `$w0` and the function reads `$x0`, no proof assumes that `$x0` is
-  defined. A counterexample still gives all 64 bits a defined value. A function
+  defined, except with `--total`. A counterexample still gives all 64 bits a defined value. A function
   without a list of live-ins declares each register that it reads.
 
 For a rewrite file or a virtual interface, a `REFUTED` result can depend on a
