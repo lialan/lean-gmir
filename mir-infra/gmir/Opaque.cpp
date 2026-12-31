@@ -622,11 +622,9 @@ theorem opaqueVerified : GMIR.Opaque.Refines (GMIR.Opaque.code beforeCode before
     (by opaque_refl) (by opaque_refl)
 open Lean in
 run_cmd do
-  for ax in (← collectAxioms ``opaqueVerified) do
-    unless [``propext, ``Classical.choice, ``Quot.sound].contains ax do
-      throwError "unexpected axiom {ax}"
-  IO.println "KERNEL_CHECKED"
 )";
+  emitAxiomCheck(OS, "``opaqueVerified", /*Indent=*/2);
+  OS << "  IO.println \"KERNEL_CHECKED\"\n";
   return Source;
 }
 } // namespace mir

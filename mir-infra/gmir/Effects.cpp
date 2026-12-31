@@ -2041,12 +2041,9 @@ std::string effectSource(const O &b, bool negative, const A *Inputs,
     s << ", ``AMDGCN.frexpSpecialize";
   for (unsigned I = 0; I < Expansions; ++I)
     s << ", ``expansion" << I;
-  s << R"(] do
-    for ax in (← collectAxioms theoremName) do
-      unless [``propext, ``Classical.choice, ``Quot.sound].contains ax do
-        throwError "unexpected axiom {ax}"
-  IO.println "KERNEL_CHECKED"
-)";
+  s << "] do\n";
+  emitAxiomCheck(s, "theoremName", /*Indent=*/4);
+  s << "  IO.println \"KERNEL_CHECKED\"\n";
   return source;
 }
 } // namespace mir

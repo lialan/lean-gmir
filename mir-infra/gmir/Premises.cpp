@@ -77,13 +77,9 @@ std::string premiseClaim(const V &Guard, const A &Widths, bool Possible,
         Guard.bounds, ValueFact.bounds, signedOf] at h
       try omega
 )";
-  S << R"(open Lean in
-run_cmd do
-  for ax in (← collectAxioms ``verified) do
-    unless [``propext, ``Classical.choice, ``Quot.sound].contains ax do
-      throwError "unexpected axiom {ax}"
-  IO.println "KERNEL_CHECKED"
-)";
+  S << "open Lean in\nrun_cmd do\n";
+  emitAxiomCheck(S, "``verified", /*Indent=*/2);
+  S << "  IO.println \"KERNEL_CHECKED\"\n";
   return Source;
 }
 } // namespace mir

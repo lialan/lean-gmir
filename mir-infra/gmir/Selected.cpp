@@ -5,6 +5,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "Binding.h"
+#include "Control.h"
 #include "llvm/CodeGen/MachineInstr.h"
 #include "llvm/TargetParser/Triple.h"
 #include <optional>
@@ -375,13 +376,9 @@ std::string selectedSource(const O &Binding, bool Refute, const A *Inputs) {
     if (Source.empty())
       return {};
   }
-  OS << R"(open Lean
-run_cmd do
-  for ax in (← collectAxioms ``programVerified) do
-    unless [``propext, ``Classical.choice, ``Quot.sound].contains ax do
-      throwError "unexpected axiom {ax}"
-  IO.println "KERNEL_CHECKED"
-)";
+  OS << "open Lean\nrun_cmd do\n";
+  emitAxiomCheck(OS, "``programVerified", /*Indent=*/2);
+  OS << "  IO.println \"KERNEL_CHECKED\"\n";
   return Source;
 }
 } // namespace mir

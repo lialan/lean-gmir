@@ -1103,16 +1103,20 @@ unsigned emitExpansions(raw_ostream &S, const O &Binding, const A &Programs) {
   return Count;
 }
 
+void emitAxiomCheck(raw_ostream &OS, StringLiteral Theorem, unsigned Indent) {
+  OS.indent(Indent) << "for ax in (← collectAxioms " << Theorem << ") do\n";
+  OS.indent(Indent + 2) << "unless [``propext, ``Classical.choice, "
+                           "``Quot.sound].contains ax do\n";
+  OS.indent(Indent + 4) << "throwError \"unexpected axiom {ax}\"\n";
+}
+
 void emitProgramAudit(raw_ostream &S, unsigned Expansions) {
   S << "open Lean\nrun_cmd do\n  for theoremName in [``programVerified";
   for (unsigned I = 0; I < Expansions; ++I)
     S << ", ``expansion" << I;
-  S << R"(] do
-    for ax in (← collectAxioms theoremName) do
-      unless [``propext, ``Classical.choice, ``Quot.sound].contains ax do
-        throwError "unexpected axiom {ax}"
-  IO.println "KERNEL_CHECKED"
-)";
+  S << "] do\n";
+  emitAxiomCheck(S, "theoremName", /*Indent=*/4);
+  S << "  IO.println \"KERNEL_CHECKED\"\n";
 }
 
 // Each read carries its original lane and the identity of the freeze.
@@ -1571,12 +1575,9 @@ theorem programVerified : ¬ returned :=
     s << ", ``expansion" << I;
   if (Programs || Insert)
     s << ", ``programVerified";
-  s << R"(] do
-    for ax in (← collectAxioms theoremName) do
-      unless [``propext, ``Classical.choice, ``Quot.sound].contains ax do
-        throwError "unexpected axiom {ax}"
-  IO.println "KERNEL_CHECKED"
-)";
+  s << "] do\n";
+  emitAxiomCheck(s, "theoremName", /*Indent=*/4);
+  s << "  IO.println \"KERNEL_CHECKED\"\n";
   return source;
 }
 } // namespace mir

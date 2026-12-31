@@ -311,11 +311,9 @@ theorem programVerified {n : Nat} {α : Type} (context : ((Fin n → Bool) →
     context (dispatch before) = context (dispatch after) := by rw [verified]
 open Lean
 run_cmd do
-  for ax in (← collectAxioms ``programVerified) do
-    unless [``propext, ``Classical.choice, ``Quot.sound].contains ax do
-      throwError "unexpected axiom {ax}"
-  IO.println "KERNEL_CHECKED"
 )";
+  emitAxiomCheck(OS, "``programVerified", /*Indent=*/2);
+  OS << "  IO.println \"KERNEL_CHECKED\"\n";
   return Source;
 }
 
@@ -470,13 +468,9 @@ theorem link : guardRule (pick cs (List.range cs.length)) ct )";
       << ") (inv := " << V(std::move(Positions))
       << ") aligned (by decide +kernel)\n";
   }
-  s << R"(open Lean
-run_cmd do
-  for ax in (← collectAxioms ``programVerified) do
-    unless [``propext, ``Classical.choice, ``Quot.sound].contains ax do
-      throwError "unexpected axiom {ax}"
-  IO.println "KERNEL_CHECKED"
-)";
+  s << "open Lean\nrun_cmd do\n";
+  emitAxiomCheck(s, "``programVerified", /*Indent=*/2);
+  s << "  IO.println \"KERNEL_CHECKED\"\n";
   return source;
 }
 } // namespace mir

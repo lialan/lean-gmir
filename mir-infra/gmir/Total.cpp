@@ -183,12 +183,9 @@ std::string totalClaim(const O &Binding, bool Negative, bool Cycles) {
   OS << "open Lean\nrun_cmd do\n  for name in [``totalVerified";
   for (unsigned I = 0; I < Expansions; ++I)
     OS << ", ``expansion" << I;
-  OS << R"(] do
-    for ax in (← collectAxioms name) do
-      unless [``propext, ``Classical.choice, ``Quot.sound].contains ax do
-        throwError "unexpected axiom {ax}"
-  IO.println "TOTAL_KERNEL_CHECKED"
-)";
+  OS << "] do\n";
+  emitAxiomCheck(OS, "name", /*Indent=*/4);
+  OS << "  IO.println \"TOTAL_KERNEL_CHECKED\"\n";
   return Source;
 }
 } // namespace mir
