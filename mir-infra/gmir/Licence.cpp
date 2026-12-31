@@ -237,7 +237,8 @@ class Expander {
       APFloat One(semantics(MI, Width), 1), Inverse = One;
       SmallString<32> Bits;
       One.bitcastToAPInt().toStringUnsigned(Bits, 16);
-      auto Unit = emit(MI, "G_CONSTANT", A{A{"lit", Width, Bits.str().str()}});
+      auto Unit =
+          emit(MI, "G_CONSTANT", A{V(A{"lit", Width, Bits.str().str()})});
       bool Normal = false;
       if (auto C = constant(Args[1])) {
         Inverse.divide(APFloat(One.getSemantics(), *C),
@@ -478,7 +479,7 @@ public:
 A observed(const O &P) {
   if (const auto *List = P.getArray("observations"))
     return *List;
-  return A{A{field(P, "width"), field(P, "location")}};
+  return A{V(A{field(P, "width"), field(P, "location")})};
 }
 
 // The new side of a comparison. The lists of Lean have the same meaning:
@@ -697,7 +698,8 @@ Match match(const Side &Old, const Target &New, const A &Outputs,
         Result.Taken.insert(Dst);
       }
       Constant.emplace(Dst, APInt(1, Take));
-      A Literal{MI[0], 1, Dst, "G_CONSTANT", A{A{"lit", 1, Take ? "1" : "0"}}};
+      A Literal{MI[0], 1, Dst, "G_CONSTANT",
+                A{V(A{"lit", 1, Take ? "1" : "0"})}};
       if (!Same(Literal))
         Links << LinkComma << ".skip";
       continue;
@@ -785,7 +787,7 @@ static A fixChoices(const Side &S, unsigned Selection) {
     if (MI[3] != "pick")
       continue;
     MI[3] = "G_CONSTANT";
-    MI[4] = A{A{"lit", 1, Selection & 1 ? "1" : "0"}};
+    MI[4] = A{V(A{"lit", 1, Selection & 1 ? "1" : "0"})};
     Selection >>= 1;
   }
   return Code;
