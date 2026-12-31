@@ -69,8 +69,7 @@ jobs:
         with: {name: lake, path: lake.tar.zst, retention-days: 2, compression-level: 0}
 
   native:
-    # Only build, package and upload. The jobs after this one check the product.
-    needs: lean
+    # Only build, package and upload. The jobs after this one check the product. It uses no output of the job lean.
     runs-on: ubuntu-22.04
     timeout-minutes: 350
     env:
@@ -134,7 +133,7 @@ jobs:
 
   product:
     # The public executable from end to end. A failure here does not stop the other jobs that need the build.
-    needs: native
+    needs: [lean, native]
     runs-on: ubuntu-22.04
     timeout-minutes: 120
     steps:
@@ -172,7 +171,7 @@ jobs:
 
   isolated:
     # The public executable, its models and the process bridge in a tree without the analysis code.
-    needs: native
+    needs: [lean, native]
     runs-on: ubuntu-22.04
     timeout-minutes: 300
     strategy:
