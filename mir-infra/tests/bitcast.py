@@ -83,6 +83,6 @@ else:
     report = json.loads(path.read_text())
     row = report["runs"][0]["functions"]["test_bitcast_v4s8_to_v2s16"]
     assert row.pop("entryPolicy") == "gmir-entry-v2"
-    path.write_text(json.dumps(report))
+    path.write_text(json.dumps(report, sort_keys=True, separators=(",", ":"), ensure_ascii=False) + "\n")
     bad = subprocess.run(cmd, capture_output=True)
     assert bad.returncode and b"mismatch" in bad.stderr, bad

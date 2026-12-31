@@ -2451,7 +2451,9 @@ struct Session {
             bool sameRule = (kind == "Rule" &&
                              (*d == field(b, "dag") || b.getObject("slice"))) ||
                             (kind == "Choice" && *d == field(b, "dag"));
-            if (sameRule && forward == "PROVED") {
+            // An input of a region can be poison. A proof under the entry
+            // contract does not prove its rule.
+            if (sameRule && forward == "PROVED" && !row.get("entryPolicy")) {
               item["status"] = "REGION_PROVED";
               item["claim"] = field(row, "claim");
             } else if (sameRule && !o.Total && !b.getObject("slice") &&

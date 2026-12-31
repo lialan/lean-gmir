@@ -9,7 +9,8 @@ static constexpr StringLiteral ScalarProof =
 // A mask of contiguous ones can be printed as two width changes. The
 // expression is a hint only. Lean proves every concrete mask identity and
 // checks extensional equality on both halves of a 64-bit merge.
-bool emitWordProof(raw_ostream &S, const O &Dag, const A &Target) {
+bool emitWordProof(raw_ostream &S, const O &Dag, const A &Target,
+                   bool DefinedEntry) {
   std::set<std::pair<unsigned, std::string>> masks;
   bool merge = false, extract = false, Bitwise = false, ShiftLeft = false;
   bool UnsignedMin = false, UnsignedLess = false, ArithmeticShift = false;
@@ -214,8 +215,10 @@ bool emitWordProof(raw_ostream &S, const O &Dag, const A &Target) {
 )";
     return true;
   }
+  // "try" does not catch a resource limit of grind. Thus a bitwise operation
+  // uses grind only in the last attempt, after the text without it failed.
   if (ShiftLeft || LogicalRightShift || ArithmeticShift || SignExtend ||
-      Bitwise)
+      (Bitwise && DefinedEntry))
     S << "    try grind\n  all_goals\n";
   S << R"(    by_cases low : i < 32
     · simp [hi, low, show ¬32 ≤ i by omega, show 32+i < 64 by omega, show ¬32+i < 32 by omega)";
@@ -770,7 +773,7 @@ void emitValid(raw_ostream &S, const O &Dag, unsigned CoinCount,
 )";
   if (CopySign)
     emitSignBits(S);
-  else if (!emitWordProof(S, Dag))
+  else if (!emitWordProof(S, Dag, {}, DefinedEntry))
     S << "  all_goals " << ScalarProof << "\n";
 }
 // Check the actual instructions emitted for each context read, including

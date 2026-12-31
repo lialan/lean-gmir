@@ -36,7 +36,8 @@ SHIFT = "%1:_(i32) = G_BITCAST %0(<2 x i16>)\n%2:_(i32) = G_CONSTANT i32 16\n%3:
 # A reverse proof without the contract holds for each entry state.
 CASES = {
     # A poison lane makes the complete packed word poison. Only a poison live-in separates the two sides.
-    "xor_i16": (*packed(V2, "G_XOR"), P, P, True, False),
+    # The proof text for each entry state does not close the reverse direction, so it also uses the contract.
+    "xor_i16": (*packed(V2, "G_XOR"), P, P, True, True),
     # The tool stops before the proof: one lane of the packed word depends on eight inputs.
     "xor_i8": (*packed(V4, "G_XOR"), N, None, False, False),
     "round_trip": (BYTES + f"%9:_({V4}) = COPY %0", BYTES + f"%1:_(i32) = G_BITCAST %0({V4})\n%9:_({V4}) = G_BITCAST %1(i32)", V4,
@@ -48,6 +49,8 @@ CASES = {
                   "i32", P, P, True, False),
     # The same for a scalar: x xor x is poison if x is poison.
     "scalar": (WORD + "%9:_(i32) = G_CONSTANT i32 0", WORD + "%9:_(i32) = G_XOR %0, %0", "i32", P, P, True, False),
+    # Only the new side reads the live-in.
+    "one_side": ("%9:_(i32) = G_CONSTANT i32 0", WORD + "%9:_(i32) = G_XOR %0, %0", "i32", P, P, True, False),
     # These pairs are wrong for a defined input. A carry crosses the lanes, and an operation can give poison.
     "add_i16": (*packed(V2, "G_ADD"), R, R, True, True),
     "overflow": (WORD + "%1:_(i32) = G_CONSTANT i32 1\n%9:_(i32) = G_ADD %0, %1",
@@ -69,6 +72,33 @@ READS = {
     "read_extended": (HALF + "%3:_(i32) = G_ZEXT %2\n%9:_(i32) = G_ADD %3, %1",
                       HALF + "%3:_(i32) = G_ANYEXT %2\n%9:_(i32) = G_ADD %3, %1", R, P),
 }
+# Name: complete old body, complete new body, forward status, reverse status. The proofs of choices, control flow and
+# lane reads have no place for the contract. Each counterexample has it.
+STEP = WORD + "%1:_(i32) = G_CONSTANT i32 1\n"
+END = "\n$vgpr2 = COPY %9(i32)\nS_ENDPGM 0, implicit $vgpr2"
+BOTH = "liveins: $vgpr0, $vgpr1\n" + words("i32") + "%2:_(i32) = G_CONSTANT i32 1\n"
+FLAG = "%3:_(i32) = nuw G_ADD %1, %2\n"
+SELECT = "%4:_(i1) = G_TRUNC %0\n%5:_(i1) = G_TRUNC {}\n%6:_(i1) = G_SELECT %4, %5, %4\n%9:_(i32) = G_ANYEXT %6"
+MASK = "%7:_(i32) = G_AND %0, {}\n%6:_(i1) = G_TRUNC %7\n%9:_(i32) = G_ANYEXT %6"
+NEXT = "successors: %bb.1\nliveins: $vgpr0\n" + STEP + "G_BR %bb.1\n\nbb.1:\n"
+LANE = "liveins: $sgpr0\n%0:_(i32) = COPY $sgpr0\n"
+READ_LANE = "%9:_(i32) = G_INTRINSIC_CONVERGENT intrinsic(@llvm.amdgcn.readfirstlane), {}(i32)\n$sgpr0 = COPY %9(i32)\n" \
+            "SI_RETURN_TO_EPILOG implicit $sgpr0"
+FLOWS = {
+    # Only a poison $vgpr1 separates the select from the bitwise operation.
+    "choice": (BOTH + SELECT.format("%1") + END, BOTH + MASK.format("%1") + END, N, P),
+    # The addition can overflow and give poison, also for a defined live-in. The new side needs a freeze.
+    "choice_overflow": (BOTH + FLAG + SELECT.format("%3") + END, BOTH + FLAG + MASK.format("%3") + END, R, N),
+    # The reverse direction removes the freeze of such an addition. It never has a proof.
+    "freeze": (BOTH + FLAG + "%9:_(i32) = G_XOR %0, %3" + END,
+               BOTH + FLAG + "%4:_(i32) = G_FREEZE %3\n%9:_(i32) = G_XOR %0, %4" + END, P, N),
+    "control": (NEXT + "%9:_(i32) = G_CONSTANT i32 0" + END, NEXT + "%9:_(i32) = G_XOR %0, %0" + END, N, P),
+    "control_changed": (NEXT + "%9:_(i32) = G_ADD %0, %1" + END, NEXT + "%9:_(i32) = G_SUB %0, %1" + END, R, R),
+    "wave": (LANE + "%1:_(i32) = G_CONSTANT i32 0\n" + READ_LANE.format("%1"),
+             LANE + "%1:_(i32) = G_XOR %0, %0\n" + READ_LANE.format("%1"), N, P),
+    "wave_changed": (LANE + "%1:_(i32) = G_CONSTANT i32 1\n%2:_(i32) = G_ADD %0, %1\n" + READ_LANE.format("%2"),
+                     LANE + "%1:_(i32) = G_CONSTANT i32 2\n%2:_(i32) = G_ADD %0, %1\n" + READ_LANE.format("%2"), R, R),
+}
 STORE = """    liveins: $vgpr0_vgpr1, $vgpr2
     %0:_(p1) = COPY $vgpr0_vgpr1
     %1:_(i32) = COPY $vgpr2
@@ -82,9 +112,9 @@ STORE = """    liveins: $vgpr0_vgpr1, $vgpr2
 def body(name, side):
     if name == "store":
         return STORE.format(("ADD", "SUB")[side])
-    if name in READS:
-        lines = [*READS[name][side].split("\n"), "$vgpr0 = COPY %9(i32)", "S_ENDPGM 0, implicit $vgpr0"]
-        return "".join(f"    {line}\n" for line in lines)
+    if name in READS or name in FLOWS:
+        text = FLOWS[name][side] if name in FLOWS else READS[name][side] + "\n$vgpr0 = COPY %9(i32)\nS_ENDPGM 0, implicit $vgpr0"
+        return "".join(("  " if line.startswith("bb.") else "    ") * bool(line) + line + "\n" for line in text.split("\n"))
     code, ty = CASES[name][side], CASES[name][2]
     live = "$vgpr0, $vgpr1" if "$vgpr1" in code or "_vgpr1" in code else "$vgpr0"
     lines = [f"liveins: {live}", *code.split("\n"), f"$vgpr2 = COPY %9({ty})", "S_ENDPGM 0, implicit $vgpr2"]
@@ -92,7 +122,7 @@ def body(name, side):
 
 
 def functions():
-    names = [*CASES, *READS, "store"]
+    names = [*CASES, *READS, *FLOWS, "store"]
     header = '--- |\n  target triple = "amdgcn-amd-amdhsa"\n' + "".join(f"  define void @{name}() #0 {{ ret void }}\n" for name in names)
     header += '  attributes #0 = { "target-cpu"="gfx1250" "target-features"="+wavefrontsize32" }\n...\n'
     paths = Path("entry-old.mir"), Path("entry-new.mir")
@@ -135,11 +165,43 @@ def functions():
                 (width, (_, value)), = live
                 assert width == 32 and value is not None, (name, verdict)
                 assert old != new and None not in old, (name, verdict)
+    for name, (_, _, forward, reverse) in FLOWS.items():
+        row = rows[name]
+        assert (row["forwardStatus"], row["reverse"]["status"]) == (forward, reverse), (name, row)
+        if forward == N:
+            assert row["reason"] == "kernel did not discharge the complete claim", (name, row)
+        for verdict, status in ((row, forward), (row["reverse"], reverse)):
+            assert verdict.get("entryPolicy") == (POLICY if status == R else None), (name, verdict)
+            if status == R:
+                assert "null" not in json.dumps(verdict["witness"][0]), (name, verdict)
+                assert "GMIR.EntryContract.Holds" in Path("entry", verdict["claim"]).read_text(), (name, verdict)
+    # An input of a region can be poison. The proof of the function does not prove the rule of the region.
+    region, = rows["scalar"]["regions"]
+    assert region["status"] == N, region
     # A memory program states the same contract.
     row = rows["store"]
     assert (row["status"], row["entryPolicy"]) == (R, POLICY), row
     claim = Path("entry", row["claim"]).read_text()
     assert f"¬beforeP.RefinesOn contract afterP {CONTRACT}" in claim, claim
+
+
+def partial():
+    """The contract does not cover the bits of a register that the list of live-ins does not declare."""
+    cases = {"declared": ("$x0", "true", P), "low_half": ("$w0", "true", N), "low_half_untracked": ("$w0", "false", N),
+             "no_list": (None, "false", P)}
+    paths = Path("partial-old.mir"), Path("partial-new.mir")
+    for path, code in zip(paths, ("G_CONSTANT i64 0", "G_XOR %0, %0"), strict=True):
+        text = '--- |\n  target triple = "aarch64-linux-gnu"\n' + "".join(f"  define void @{name}() {{ ret void }}\n" for name in cases)
+        text += "...\n"
+        for name, (live, tracked, _) in cases.items():
+            text += f"---\nname: {name}\ntracksRegLiveness: {tracked}\nbody: |\n  bb.0:\n" + (f"    liveins: {live}\n" if live else "")
+            text += f"    %0:_(i64) = COPY $x0\n    %9:_(i64) = {code}\n    $x2 = COPY %9(i64)\n    RET_ReallyLR implicit $x2\n...\n"
+        path.write_text(text)
+    result = subprocess.run([gm, "diff", *paths, "--forward", "--output", "partial"], stdout=subprocess.PIPE)
+    rows = json.loads(result.stdout)["runs"][0]["functions"]
+    assert rows.keys() == cases.keys(), rows
+    for name, (_, _, status) in cases.items():
+        assert (rows[name]["status"], rows[name].get("entryPolicy")) == (status, POLICY if status == P else None), (name, rows[name])
 
 
 def interface():
@@ -160,17 +222,24 @@ def interface():
 
 if sys.argv[1] == "prove":
     functions()
+    partial()
     interface()
 else:
-    for evidence in ("entry", "virtual"):
+    for evidence in ("entry", "partial", "virtual"):
         result = json.loads(subprocess.check_output([gm, "replay", "--strict", "--evidence", evidence]))
         assert result["status"] == "ACCEPTED" and result["libraryChecks"] == 1, result
-    # A report cannot hide the assumption of a proof.
+    # A report cannot hide the assumption of a proof, and it cannot add one.
     path = Path("entry/report.json")
     text = path.read_text()
-    report = json.loads(text)
-    del report["runs"][0]["functions"]["scalar"]["entryPolicy"]
-    path.write_text(json.dumps(report))
-    bad = subprocess.run([gm, "replay", "--strict", "--evidence", "entry"], capture_output=True)
-    path.write_text(text)
-    assert bad.returncode and b"mismatch" in bad.stderr, bad
+    for hide in (True, False):
+        report = json.loads(text)
+        row = report["runs"][0]["functions"]["scalar"]
+        if hide:
+            del row["entryPolicy"]
+        else:
+            assert row["reverse"]["status"] == P and "entryPolicy" not in row["reverse"], row
+            row["reverse"]["entryPolicy"] = POLICY
+        path.write_text(json.dumps(report, sort_keys=True, separators=(",", ":"), ensure_ascii=False) + "\n")
+        bad = subprocess.run([gm, "replay", "--strict", "--evidence", "entry"], capture_output=True)
+        path.write_text(text)
+        assert bad.returncode and b"mismatch" in bad.stderr, bad

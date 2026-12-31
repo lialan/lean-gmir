@@ -719,6 +719,7 @@ these fields:
 | `functions[].conclusion` | `behavioral_refinement`, `behavioral_equivalence`, `counterexample` or `unresolved`. With `--total` it is `total_on_admissible_inputs`. |
 | `functions[].reason` | Why there is no verdict |
 | `functions[].forwardStatus`, `reverse` | The two directions of an equivalence check |
+| `functions[].entryPolicy` | `gmir-entry-v2` if the result uses the [entry contract](supported.md#poison): each physical live-in register has a defined value. The `reverse` row has its own field. A proof without the field also holds for poison live-ins, with the exceptions in that section. |
 | `functions[].regions` | The local statements. `REGION_PROVED` and `REGION_REFUTED` are not verdicts for the function. |
 | `functions[].valueSlice` | A proof of one returned value in a function that is `UNSUPPORTED` because of its other effects |
 | `unchangedFunctions` | Functions that are the same on both sides. They give no proof. |

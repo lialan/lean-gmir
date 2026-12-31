@@ -39,7 +39,8 @@ if sys.argv[1] == "prove":
             claim = (Path("fp-vector") / row["claim"]).read_text()
             assert "On afterP (GMIR.EntryContract.Holds inputs)" in claim
         else:
-            assert "entryPolicy" not in row
+            # A counterexample always satisfies the entry contract. These proofs hold for each entry state.
+            assert row.get("entryPolicy") == (None if row["status"] == "PROVED" else "gmir-entry-v2"), row
     inputs, (old, new) = rows["quiet_test_v2f16"]["witness"]
     assert inputs == [[16, [1048576, 0]], [16, [1048577, 0x7c01]]]
     assert old[2] == [0, 1] and new[2] == [0, 0]

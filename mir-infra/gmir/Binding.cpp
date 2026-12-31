@@ -220,6 +220,9 @@ struct Scalar {
   A inputs, nodes, origins;
   bool Division = false, Vector = false, FPProgram = false;
   bool PacksLanes = false;
+  // A read has bits that the list of live-ins does not declare. The entry
+  // contract does not cover them.
+  bool UndeclaredBits = false;
   DivisionGuards Guards;
   std::map<std::string, unsigned> ports;
   std::map<std::string, std::array<std::optional<unsigned>, 2>> EntryReads;
@@ -312,16 +315,17 @@ struct Scalar {
         CurrentMI = Sites[old];
         if (!aarch64Width(Name) || !lanes.insert(Alias(Name)).second)
           return fail("unsupported or aliased AArch64 input");
-        if (Tracked && !Declared.count(Name)) {
+        if ((Tracked || !Declared.empty()) && !Declared.count(Name)) {
           // A declared super-register supplies its low subregister. The
           // entry still has a single view, shared by both sides.
           bool Covered = false;
           for (const auto &Reg : Declared)
             Covered |= Alias(Reg) == Alias(Name) &&
                        aarch64Width(Reg) > aarch64Width(Name);
-          if (!Covered &&
+          if (Tracked && !Covered &&
               (Name[0] != 'X' || !Declared.count("W" + Name.substr(1))))
             return fail("unbound input");
+          UndeclaredBits |= !Covered;
         }
         live.insert(Name);
       }
@@ -3476,7 +3480,7 @@ static V bindPrograms(const Pair &P, const O &Analysis, O &Location,
                             {"transaction", array(old.mi(1), "memory")[0]}};
     }
     // An interface input can be poison. Never assume a defined entry.
-    if (s.PacksLanes && !Interface)
+    if (s.PacksLanes && !Interface && !s.UndeclaredBits)
       Binding["entryPolicy"] = EntryPolicy;
     return Binding;
   }
@@ -3834,6 +3838,8 @@ static V bindPrograms(const Pair &P, const O &Analysis, O &Location,
            {"regions", std::move(LocalRegions)}};
   if (s.ThreadPointer)
     Result["profile"] = "riscv-thread-pointer/v1";
+  if (s.UndeclaredBits)
+    Result["undeclaredBits"] = true;
   if (s.Wave) {
     Result["profile"] = "amdgpu-converged-read/v1";
     AttachWave(Result);

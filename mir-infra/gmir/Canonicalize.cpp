@@ -257,14 +257,18 @@ bool emitFPControl(raw_ostream &OS, const O &Binding, bool Negative) {
   }
   if (Negative) {
     unsigned Fuel = std::max(Old.size(), New.size());
-    OS << "run_cmd GMIR.Separate.solveFloating beforeP afterP [";
+    OS << "def entryContract : GMIR.EntryContract := ⟨[";
     interleaveComma(array(Binding, "entry"), OS, [&](const V &Port) {
       OS << "(32," << (1048576 + integer(arr(Port)[1])) << ")";
     });
-    OS << "] " << Fuel
-       << "\ntheorem programVerified : beforeP.Refuted afterP :=\n"
-       << "  FPProgram.refuted_of_refutes (z:=regs) (fuel:=" << Fuel
-       << R"() (coins:=coins) (by decide +kernel)
+    OS << "]⟩\nrun_cmd GMIR.Separate.solveFloating beforeP afterP "
+          "entryContract.defined "
+       << Fuel
+       << "\ntheorem programVerified : beforeP.RefutedOn afterP "
+          "(GMIR.EntryContract.Holds entryContract) :=\n"
+       << "  FPProgram.refutedOn_of_refutes (z:=regs) (fuel:=" << Fuel
+       << R"() (coins:=coins)
+    (GMIR.EntryContract.of_entryRegs _ (by decide +kernel)) (by decide +kernel)
 #eval IO.println ("WITNESS " ++ (GMIR.witnessJson (regs,
   ((beforeP.at .none).traceEnd coins (entryRegs regs), (afterP.at .none).traceEnd coins (entryRegs regs)))).compress)
 )";
@@ -664,7 +668,11 @@ void emitCanonicalization(raw_ostream &OS, const O &Binding, bool Negative,
   auto Before = emitBlock(OS, "before", Old, Source, Env);
   auto After = emitBlock(OS, "after", New, Target, Env);
   const auto &Widths = array(Binding, "widths");
-  bool Defined = Binding.getString("entryPolicy") == "gmir-entry-v2";
+  bool Defined = Binding.getString("entryPolicy") == EntryPolicy;
+  // A counterexample of a function always satisfies the entry contract. An
+  // input of an interface is not a physical register.
+  if (Negative && str(Binding, "profile") != "interface-fp-choice/v1")
+    Defined = true;
   if (Defined) {
     OS << "def inputs : GMIR.EntryContract := ⟨[";
     for (auto [I, W] : llvm::enumerate(Widths)) {

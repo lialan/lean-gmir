@@ -84,13 +84,26 @@ produce poison, for example an `nuw` addition that overflows.
 The field `entryPolicy` with the value `gmir-entry-v2` in the row of a function,
 or in its `reverse` row, says that the result uses this contract. For a proof,
 the statement in Lean has the contract as a premise. For a counterexample, Lean
-checked that each live-in in `witness` is defined. A proof without the field
-also holds for poison live-ins.
+checked that each live-in is defined. A proof without the field also holds for
+poison live-ins, with two exceptions:
 
-If only a poison live-in can show a difference, the result is never `REFUTED`. It is
-`PROVED` or `UNKNOWN`. It is usually `UNKNOWN` if the function has a
-`G_FREEZE`, a `G_IMPLICIT_DEF`, a `G_ANYEXT`, a memory access or more than one
-block, because most of those proofs cannot use the contract.
+- Some models have no poison, for example the models of selected instructions and
+  of the bytes of an AArch64 register or store. Each input of such a model is defined.
+- With `--total`, the field `admissible` has the list of the defined inputs.
+
+If only a poison live-in can show a difference, the status of the function is never
+`REFUTED`. It is `PROVED` or `UNKNOWN`. It is usually `UNKNOWN` if the function has a
+`G_FREEZE`, a `G_IMPLICIT_DEF`, a `G_ANYEXT`, a memory access, a lane read or more
+than one block, because most of those proofs cannot use the contract.
+
+The contract does not cover these values:
+
+- **The inputs of a region or of a value slice.** Other instructions can
+  produce them. Thus a `REGION_REFUTED` result can depend on a poison input.
+- **Bits of an AArch64 register that the list of live-ins does not declare.** If the
+  list has `$w0` and the function reads `$x0`, no proof assumes that `$x0` is
+  defined. A counterexample still gives all 64 bits a defined value. A function
+  without a list of live-ins declares each register that it reads.
 
 For a rewrite file or a virtual interface, a `REFUTED` result can depend on a
 poison input. Before you report such a result as a defect in LLVM, look at the

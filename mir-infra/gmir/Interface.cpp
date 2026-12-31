@@ -308,7 +308,8 @@ std::optional<O> assumeEntryPolicy(const O &Binding) {
       Binding.get("wave") || Binding.get("selected") ||
       Binding.getObject("slice") || Binding.get("opaque") ||
       selectsSource(Binding) || Binding.get("registry") ||
-      Binding.get("wordSym") || array(object(Binding, "dag"), "inputs").empty())
+      Binding.get("wordSym") || Binding.get("undeclaredBits") ||
+      array(object(Binding, "dag"), "inputs").empty())
     return {};
   O Result = Binding;
   for (const auto *Key : {"dag", "reverseDag"})
