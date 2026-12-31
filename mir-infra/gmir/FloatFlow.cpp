@@ -886,7 +886,8 @@ bool Lowering::run(O &Result) {
     A Steps;
     for (auto [K, Item] : llvm::enumerate(Info.Items)) {
       if (Item.Access) {
-        Steps.push_back(O{{"access", std::move(Accesses[Item.Index])}});
+        Steps.push_back(
+            O{{"access", std::move(Accesses[Item.Index])}, {"mi", Item.Index}});
         continue;
       }
       bool Last = K + 1 == Info.Items.size();

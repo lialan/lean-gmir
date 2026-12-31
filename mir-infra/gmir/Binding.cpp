@@ -4085,6 +4085,55 @@ static StringRef jumpTableUse(const Pair &P) {
   return {};
 }
 
+// Give each program the list "accessRows": the numbers of the instructions
+// whose accesses it has. IRFacts.cpp compares them with the accesses of the
+// function, so an access that a program does not have cannot count.
+static V recordAccesses(V Binding) {
+  auto *Sides = Binding.getAsObject()->getArray("effects");
+  if (!Sides)
+    return Binding;
+  for (auto &Side : *Sides) {
+    auto *Program = Side.getAsObject();
+    if (!Program)
+      continue;
+    std::set<uint64_t> Rows;
+    if (const auto *Insts = Program->getArray("insts"))
+      for (const auto &Inst : *Insts)
+        if (arr(Inst)[3] == "G_LOAD" || arr(Inst)[3] == "G_STORE")
+          Rows.insert(integer(arr(Inst)[0]));
+    if (const auto *Loads = Program->getArray("loads"))
+      for (const auto &Load : *Loads)
+        Rows.insert(integer(arr(Load)[0]));
+    if (const auto *Blocks = Program->getArray("blocks"))
+      for (const auto &Block : *Blocks)
+        if (const auto *Steps = obj(Block).getArray("steps"))
+          for (const auto &Step : *Steps)
+            if (obj(Step).get("access"))
+              Rows.insert(num(obj(Step), "mi"));
+    if (!Rows.empty())
+      (*Program)["accessRows"] = A(Rows);
+  }
+  return Binding;
+}
+
+// An expansion gives the instructions other numbers. Origin has the numbers of
+// the input for the old and the new side.
+static void restoreAccesses(V &Binding,
+                            const std::vector<unsigned> (&Origin)[2]) {
+  auto *Sides = Binding.getAsObject()->getArray("effects");
+  if (!Sides)
+    return;
+  require(Sides->size() == 2, "programs of the two sides");
+  for (auto [Side, Item] : llvm::enumerate(*Sides))
+    if (auto *Program = Item.getAsObject())
+      if (const auto *Old = Program->getArray("accessRows")) {
+        std::set<uint64_t> Rows;
+        for (const auto &Row : *Old)
+          Rows.insert(Origin[Side].at(integer(Row)));
+        (*Program)["accessRows"] = A(Rows);
+      }
+}
+
 // The model of functions with floating-point operations and with blocks or
 // memory is the last one. So it changes no answer of another model.
 static V bindPrograms(const Pair &P, const O &Analysis, O &Location,
@@ -4094,7 +4143,7 @@ static V bindPrograms(const Pair &P, const O &Analysis, O &Location,
       bindModel(P, Analysis, Location, Profile, ComposeRegions, Flow);
   requireRanges(Binding);
   if (!Flow || str(obj(Binding), "kind") != "UNSUPPORTED")
-    return Binding;
+    return recordAccesses(std::move(Binding));
   Graph Old(P.old), Now(P.now);
   bool New = false;
   std::optional<unsigned> At;
@@ -4103,11 +4152,13 @@ static V bindPrograms(const Pair &P, const O &Analysis, O &Location,
     std::vector<unsigned> Origin[2];
     V Sides[] = {splitPhis(Old.facts, Origin[0]),
                  splitPhis(Now.facts, Origin[1])};
-    Result = bindFloatFlow(Graph(Sides[0]), Graph(Sides[1]), New, At);
+    Result = recordAccesses(
+        bindFloatFlow(Graph(Sides[0]), Graph(Sides[1]), New, At));
+    restoreAccesses(Result, Origin);
     if (At)
       At = Origin[New][*At];
   } else {
-    Result = bindFloatFlow(Old, Now, New, At);
+    Result = recordAccesses(bindFloatFlow(Old, Now, New, At));
   }
   Location = {};
   if (At) {
@@ -4207,9 +4258,10 @@ static V bindExpanded(const Pair &P, const O &Analysis, O &Location,
   return Binding;
 }
 
-// Report the instruction of the input file.
-static void restoreLocation(O &Location, const ExpandedPair &Expanded,
-                            const Pair &P) {
+// Use the instructions of the input file in the binding and the report.
+static void restoreLocation(V &Binding, O &Location,
+                            const ExpandedPair &Expanded, const Pair &P) {
+  restoreAccesses(Binding, Expanded.Origin);
   if (auto *Gaps = Location.getArray("gaps"))
     for (auto &Gap : *Gaps)
       if (auto *Item = Gap.getAsArray(); Item && Item->size() == 3)
@@ -4250,7 +4302,7 @@ static V bindSteps(const Pair &P, const O &Analysis, O &Location,
   }
   auto Binding = bindExpanded(Expanded->Pairing, Expanded->Analysis, Location,
                               Profile, ComposeRegions);
-  restoreLocation(Location, *Expanded, P);
+  restoreLocation(Binding, Location, *Expanded, P);
   if (!Expanded->Unproved.empty() && !IsUnsupported(Binding))
     return O{{"kind", "UNKNOWN"}, {"reason", Expanded->Unproved}};
   auto &Result = *Binding.getAsObject();
@@ -4294,7 +4346,7 @@ static V bindFlags(const Pair &P, const O &Analysis, O &Location,
                               Profile, /*ComposeRegions=*/false);
   if (str(obj(Checked), "kind") == "UNSUPPORTED")
     return Binding;
-  restoreLocation(Place, *Expanded, P);
+  restoreLocation(Checked, Place, *Expanded, P);
   Location = std::move(Place);
   return Checked;
 }
@@ -4367,7 +4419,7 @@ V bindGMIR(const Pair &P, const O &Analysis, O &Location, StringRef Profile,
     }
     auto Binding = bindSteps(Split->Pairing, Split->Analysis, Place, Profile,
                              ComposeRegions);
-    restoreLocation(Place, *Split, P);
+    restoreLocation(Binding, Place, *Split, P);
     return Binding;
   };
   auto Locate = [&](bool New, unsigned Row) {

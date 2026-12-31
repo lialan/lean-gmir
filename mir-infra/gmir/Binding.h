@@ -257,6 +257,11 @@ std::optional<ExpandedPair> splitUndefined(const Pair &P, const O &Analysis,
 // Make a G_PHI without flags and a G_SELECT with its flags from each
 // floating-point G_PHI. `Origin` gives the original number of each instruction.
 V splitPhis(const O &Facts, std::vector<unsigned> &Origin);
+// G_MEMCPY, G_MEMMOVE, G_MEMSET, G_BZERO and the inline forms. Their memory
+// operands do not have the length: IRTranslator gives each one the size 1.
+bool isBlock(llvm::StringRef Op);
+// The number of bytes, if it is a constant.
+std::optional<uint64_t> blockLength(const O &Facts, const O &MI);
 StringRef atomicUse(const V &Endpoint);
 void appendOpaque(const A &Operations, unsigned MI,
                   const std::map<std::string, unsigned> &Entry,

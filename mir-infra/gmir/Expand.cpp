@@ -46,7 +46,7 @@ static bool isIndexed(StringRef Op) {
 static bool isCopyBlock(StringRef Op) {
   return Op == "G_MEMCPY" || Op == "G_MEMCPY_INLINE";
 }
-static bool isBlock(StringRef Op) {
+bool isBlock(StringRef Op) {
   return isCopyBlock(Op) || Op == "G_MEMMOVE" || Op == "G_MEMSET" ||
          Op == "G_MEMSET_INLINE" || Op == "G_BZERO";
 }
@@ -2975,6 +2975,21 @@ static O place(unsigned Side, unsigned Row, const O &MI) {
            {"block", "bb." + std::to_string(num(MI, "bb"))},
            {"opcode", str(MI, "mnemonic")},
            {"instruction", O(MI)}};
+}
+
+std::optional<uint64_t> blockLength(const O &Facts, const O &MI) {
+  const auto &All = array(MI, "operands");
+  ArrayRef<V> Args(All);
+  if (!StringRef(str(MI, "mnemonic")).ends_with("_INLINE")) {
+    if (Args.empty() || !obj(Args.back()).get("imm"))
+      return std::nullopt;
+    Args = Args.drop_back();
+  }
+  auto Reg = Args.empty() ? std::nullopt : obj(Args.back()).getInteger("vreg");
+  auto Length = Reg ? Expander(Facts).constant(*Reg) : std::nullopt;
+  if (!Length || !Length->isIntN(63))
+    return std::nullopt;
+  return Length->getZExtValue();
 }
 
 V splitPhis(const O &Facts, std::vector<unsigned> &Origin) {

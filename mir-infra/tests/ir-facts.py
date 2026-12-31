@@ -140,6 +140,15 @@ def kept(*memory, wrong=True, swap=False):
                  for side, operand in enumerate(memory * 2 if len(memory) == 1 else memory))
 
 
+def filled(*fills, mask=None):
+    """Block operations with a register, a length and a memory operand. Then a wrong constant, or the low bits of the first register."""
+    head = ["liveins: $vgpr0, $vgpr1", "%0:_(p5) = COPY $vgpr0", "%1:_(p5) = COPY $vgpr1", "%2:_(i32) = COPY $vgpr0", "%3:_(i8) = G_CONSTANT i8 0"]
+    for number, (register, length, operand) in enumerate(fills, 10):
+        head += [f"%{number}:_(i32) = G_CONSTANT i32 {length}",
+                 f"G_MEMSET %{register}(p5), %3(i8), %{number}(i32), 0 :: (store (i8) into {operand}, addrspace 5)"]
+    return [[*head, f"%8:_(i32) = G_CONSTANT i32 {value}", f"%9:_(i32) = {'G_AND' if mask else 'G_ADD'} %2, %8", *RETURN] for value in ((-1, mask) if mask else (1, 2))]
+
+
 def parts(second):
     """Load two floats. The two sides have two operations on them."""
     return tuple(["liveins: $vgpr0", "%0:_(p5) = COPY $vgpr0", f"%1:_(i32) = G_CONSTANT i32 {second}", "%2:_(p5) = G_PTR_ADD %0, %1(i32)",
@@ -167,11 +176,16 @@ WRONG = add(1), add(2)
 EQUAL = add(1), [*WORD, "%1:_(i32) = G_CONSTANT i32 1", "%9:_(i32) = G_ADD %1, %0", *RETURN]
 NULL = ([*WORD, "%1:_(i32) = G_CONSTANT i32 0", "%2:_(i1) = G_ICMP intpred(eq), %0(i32), %1", "%9:_(i32) = G_ZEXT %2(i1)", *RETURN],
         [*WORD, "%9:_(i32) = G_CONSTANT i32 0", *RETURN])
+BARRIER = "G_INTRINSIC_CONVERGENT_W_SIDE_EFFECTS intrinsic(@llvm.amdgcn.s.barrier)"
 DEAD = store("%1"), store("%2")
 # Each counterexample has two addresses with the distance one.
 NEAR = (["liveins: $vgpr0, $vgpr1", "%0:_(i32) = COPY $vgpr0", "%1:_(i32) = COPY $vgpr1", "%2:_(i32) = G_SUB %0, %1", "%3:_(i32) = G_CONSTANT i32 1",
          "%4:_(i1) = G_ICMP intpred(eq), %2(i32), %3", "%9:_(i32) = G_ZEXT %4(i1)", *RETURN],
         ["liveins: $vgpr0, $vgpr1", "%9:_(i32) = G_CONSTANT i32 0", *RETURN])
+# The same with a move of four bytes. The ranges have common bytes in the counterexample.
+MOVED = [[*lines[:3], "%5:_(p5) = COPY $vgpr0", "%6:_(p5) = COPY $vgpr1", "%7:_(i32) = G_CONSTANT i32 4",
+          "G_MEMMOVE %5(p5), %6(p5), %7(i32), 0 :: (store (i8) into %ir.p, addrspace 5), (load (i8) from %ir.q, addrspace 5)", *lines[3:]]
+         for lines in (NEAR[0], [*NEAR[0][:3], *NEAR[1][1:]])]
 # The complete word, and the word without the bits 1 to 7. They are equal if the first byte is 0 or 1.
 BIT = [["liveins: $vgpr0", "%0:_(p5) = COPY $vgpr0", "%1:_(i32) = G_LOAD %0 :: (load (i32) from %ir.p, addrspace 5)", *lines, *RETURN]
        for lines in (["%9:_(i32) = COPY %1"], ["%2:_(i32) = G_CONSTANT i32 -255", "%9:_(i32) = G_AND %1, %2"])]
@@ -323,7 +337,7 @@ CASES = {
     # The two ranges of llvm.memcpy are equal or have no common byte. The ranges of llvm.memmove can overlap.
     "copy_apart": ("i32", TWO, "", NEAR, N, "a call of llvm.memcpy in the LLVM IR"),
     "copy_inline_apart": ("i32", TWO, "", NEAR, N, "a call of llvm.memcpy.inline in the LLVM IR"),
-    "move_apart": ("i32", TWO, "", NEAR, R, None),
+    "move_apart": ("i32", TWO, "", MOVED, R, None),
     # The attributes of an argument of a call exclude inputs.
     "call_nonnull": ("i32", "ptr addrspace(5) %p", "", NULL, N, "nonnull of an argument of a call in the LLVM IR"),
     "fill_nonnull": ("i32", "ptr addrspace(5) %p", "", NULL, N, "nonnull of an argument of a call in the LLVM IR"),
@@ -592,6 +606,12 @@ CASES = {
                       "only the target side has a fact of the LLVM IR that the tool does not use: an access in the LLVM IR that the machine code does not have"),
     "size_new_wrong": ("i32", "ptr addrspace(5) %p", "", kept(WORD_OF), R, None),
     "size_length": ("i32", "ptr addrspace(5) %p, i32 %x", "", WRONG, N, "an access with a variable size in the LLVM IR"),
+    # The memory operand of a block operation has one byte. The operation has the length.
+    "size_fill": ("i32", TWO, "", filled((0, 4, "%ir.p")), R, None),
+    "size_fill_short": ("i32", TWO, "", filled((0, 3, "%ir.p")), N, UNMATCHED),
+    # A length of zero is no access. The accesses of the other operation cannot replace it.
+    "size_fill_empty": ("i32", TWO, "", filled((0, 0, "%ir.p, align 8"), (1, 3, "%ir.q"), mask=-8), N, UNMATCHED),
+    "size_fill_empty_wide": ("i32", TWO, "", filled((0, 0, "%ir.p, align 8"), (1, 7, "%ir.q"), mask=-8), N, UNMATCHED),
     "size_flat": ("i32", "i32 %x, ptr %p", "", WRONG, R, None),
     "size_flat_align": ("i32", "i32 %x, ptr %p", "", WRONG, N, MISSING),
     # The object of an address. No register shows a variable offset.
@@ -609,6 +629,10 @@ CASES = {
     "effect_memory": ("i32", "i32 %x, ptr addrspace(5) %p", "memory(none)", WRONG, N, "memory(none)"),
     "effect_memory_local": ("i32", "i32 %x", "memory(none)", WRONG, R, None),
     "effect_order": ("i32", "i32 %x, ptr addrspace(5) %p", "nosync", WRONG, N, "nosync"),
+    # The definition of an intrinsic shows if it can synchronize.
+    "effect_barrier": ("i32", "i32 %x", "nosync", WRONG, N, "nosync"),
+    "effect_fence": ("i32", "i32 %x", "nosync", WRONG, N, "nosync"),
+    "effect_no_order": ("i32", "i32 %x, ptr addrspace(5) %p", "nosync", WRONG, R, None),
     "effect_call": ("i32", "i32 %x", "norecurse", WRONG, N, "norecurse"),
     "different_harmless": ("i32", ["i32 %x", "i32 noundef %x"], ["", "nounwind"], WRONG, R, None),
 }
@@ -671,7 +695,7 @@ BODIES = {
     "loop_option": WAIT,
     "copy_apart": COPY.format("cpy"),
     "copy_inline_apart": COPY.format("cpy.inline"),
-    "move_apart": COPY.format("move").replace("i32 4", "i32 1"),
+    "move_apart": COPY.format("move"),
     "call_nonnull": f"%a = call i32 @length({SPACE} nonnull %p)",
     "fill_nonnull": FILL.format("noundef nonnull align 4 dereferenceable(4) "),
     "fill_plain": FILL.format("noundef "),
@@ -815,6 +839,8 @@ BODIES = {
     **dict.fromkeys(("size_new", "size_new_kept", "size_new_wrong", "size_lost_new"), ["", f"%a = load i32, {SPACE} %p"]),
     **dict.fromkeys(("size_atomic", "size_atomic_align"), "%a = atomicrmw add ptr addrspace(3) %p, i32 1 seq_cst, align 8"),
     "size_length": f"call void @llvm.memset.p5.i32({SPACE} %p, i8 0, i32 %x, i1 false)",
+    **dict.fromkeys(("size_fill", "size_fill_short"), FILL.format("").replace("i32 1", "i32 4")),
+    **dict.fromkeys(("size_fill_empty", "size_fill_empty_wide"), f"store i8 0, {SPACE} %p, align 8"),
     "size_flat": "store i32 0, ptr %p, align 1",
     "size_flat_align": "store i32 0, ptr %p",
     "object_inside": f"%a = load i32, {SPACE} @global",
@@ -829,6 +855,9 @@ BODIES = {
     **dict.fromkeys(("effect_readonly_load", "effect_memory"), f"%a = load i8, {SPACE} %p"),
     "effect_memory_local": f"%l = alloca i32, addrspace(5)\n    store i32 0, {SPACE} %l",
     "effect_order": f"%a = load volatile i8, {SPACE} %p",
+    "effect_barrier": "call void @llvm.amdgcn.s.barrier()",
+    "effect_fence": "fence seq_cst",
+    "effect_no_order": FILL.format(""),
     "effect_call": "%a = call i32 @value(i32 %x)",
     "load_offset_constant": f"%a = getelementptr i8, {SPACE} @constant, i32 4",
     "load_offset_argument": f"%a = getelementptr i8, {SPACE} %p, i32 4",
@@ -1061,6 +1090,29 @@ NARROW = "the results can be equal in the 32 bits of the IR result type"
 SOFT = {"float": (N, NARROW), "i32": (N, NARROW), "i64": (R, None)}
 
 
+# A fence and a barrier in the machine code need two equal modules. Such a function has no counterexample, so only the reason shows the attribute.
+ORDERED = {"fence": "G_FENCE 7, 1", "barrier": BARRIER}
+
+
+def ordered():
+    """The wrong pair with one ordered operation, with and without nosync. The body has no such operation."""
+    paths = Path("ir-order-old.mir"), Path("ir-order-new.mir")
+    for path, code in zip(paths, WRONG):
+        heads = "".join(f"  define i32 @{x}{kind}(i32 %x) #0{kind and ' nosync'} {{ ret i32 0 }}\n" for x in ORDERED for kind in ("", "_nosync"))
+        bodies = "".join(f"---\nname: {x}{kind}\ntracksRegLiveness: true\nbody: |\n  bb.0:\n" + "".join(f"    {y}\n" for y in [*code[:-2], line, *code[-2:]])
+                         + "...\n" for x, line in ORDERED.items() for kind in ("", "_nosync"))
+        path.write_text(f'--- |\n  target triple = "amdgcn-amd-amdhsa"\n{heads}  attributes #0 = {{ {GPU} }}\n...\n{bodies}')
+    return paths
+
+
+def check_ordered(report):
+    rows = report["runs"][0]["functions"]
+    assert set(rows) == {x + kind for x in ORDERED for kind in ("", "_nosync")}, rows
+    for name, row in rows.items():
+        fact = "of the LLVM IR: nosync" if name.endswith("_nosync") else "the value of an operation is not known"
+        assert row["status"] == N and fact in row["reason"], (name, row)
+
+
 def soft():
     paths = Path("ir-soft-old.mir"), Path("ir-soft-new.mir")
     for path, code in zip(paths, (["%1:_(i64) = G_CONSTANT i64 4294967295", "%9:_(i64) = G_AND %0, %1"], ["%9:_(i64) = COPY %0"])):
@@ -1132,6 +1184,9 @@ if __name__ == "__main__":
         result = subprocess.run([gm, "diff", *soft(), "--forward", "--output", "ir-soft"], stdout=subprocess.PIPE)
         assert result.returncode == 4, result.stdout
         check_soft(json.loads(result.stdout))
+        result = subprocess.run([gm, "diff", *ordered(), "--forward", "--output", "ir-order"], stdout=subprocess.PIPE)
+        assert result.returncode == 0, result.stdout
+        check_ordered(json.loads(result.stdout))
         for name, (_, _, wrong, _) in MACHINES.items():
             result = subprocess.run([gm, *machine(name), "--output", "ir-out-" + name], stdout=subprocess.PIPE)
             assert result.returncode == (4 if wrong == R else 0), (name, result.stdout)

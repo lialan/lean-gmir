@@ -50,8 +50,9 @@ struct IRFacts {
   Strings Accesses[2];
   // Each access that needs such an equal one, for a claim without addresses.
   Strings AllAccesses;
-  // The number of machine instructions with a memory operand of each side.
-  unsigned MachineAccesses[2] = {};
+  // The machine instructions of each side whose accesses exclude an address. A
+  // claim must have each of them ("accessRows"), or AllAccesses counts.
+  std::set<uint64_t> AccessRows[2];
   // The width of a result that does not fill its register.
   std::optional<unsigned> ResultBits;
   // The facts that make two machines of the two sides.

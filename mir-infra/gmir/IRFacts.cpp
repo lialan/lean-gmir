@@ -163,6 +163,21 @@ std::string objectKind(const O &Facts, const O &Mem) {
                  : "not recorded";
 }
 
+// SIAnnotateControlFlow adds these calls and keeps the attributes of the
+// function. They only select the lanes of a wave.
+bool selectsLanes(Intrinsic::ID ID) {
+  switch (ID) {
+  case Intrinsic::amdgcn_if:
+  case Intrinsic::amdgcn_else:
+  case Intrinsic::amdgcn_if_break:
+  case Intrinsic::amdgcn_loop:
+  case Intrinsic::amdgcn_end_cf:
+    return true;
+  default:
+    return false;
+  }
+}
+
 // What the two bodies do. A fact about an effect that no body has is harmless.
 struct BodyUse {
   bool Loads = false, Stores = false, Ordered = false, Calls = false,
@@ -170,7 +185,20 @@ struct BodyUse {
        Allocas = false, UnwrittenAllocas = false, Traps = false,
        Undefined = false, Intrinsics = false, Blocks = false,
        StackInputs = false;
+  // The body reads or writes memory that no other instruction can access.
+  ModRefInfo Hidden = ModRefInfo::NoModRef;
   std::set<std::string> Inputs;
+  // LangRef, "nosync": a call of a convergent function can synchronize, but "an
+  // operation can be both convergent and nosync". So use the mark in the
+  // definition of the intrinsic. A barrier does not have it.
+  void addIntrinsic(LLVMContext &Context, Intrinsic::ID ID) {
+    if (selectsLanes(ID))
+      return;
+    auto Attrs = Intrinsic::getFnAttributes(Context, ID);
+    Ordered |= !Attrs.hasAttribute(Attribute::NoSync);
+    Hidden |=
+        Attrs.getMemoryEffects().getModRef(IRMemLocation::InaccessibleMem);
+  }
   bool memory() const { return Loads || Stores; }
   // An undefined result is the only difference that needs the old result: no
   // other observation, trap or endless execution can differ. Each value is
@@ -190,7 +218,7 @@ struct BodyUse {
     return llvm::any_of(
         Inputs, [&](StringRef Input) { return Input.starts_with(Prefix); });
   }
-  void add(const O &Facts) {
+  void add(LLVMContext &Context, const O &Facts) {
     // The bytes behind each address register that the function wrote.
     std::map<uint64_t, uint64_t> Written;
     bool OneBlock = array(Facts, "blocks").size() == 1;
@@ -204,8 +232,14 @@ struct BodyUse {
       Traps |= isDivision(Name) || isDivRem(Name);
       Intrinsics |= Name.starts_with("G_INTRINSIC") || Name == "INLINEASM";
       Undefined |= Name.ends_with("IMPLICIT_DEF") || Name == "G_ANYEXT";
+      // A fence is an access to each memory.
+      if (Name == "G_FENCE")
+        Ordered = Loads = Stores = true;
+      Ordered |= Name.starts_with("INLINEASM");
       for (const auto &Op : Operands) {
         Undefined |= obj(Op).getBoolean("undef").value_or(false);
+        if (auto ID = obj(Op).getInteger("intrinsicID"))
+          addIntrinsic(Context, Intrinsic::ID(*ID));
         // The caller gives the objects with a negative index.
         StackInputs |= obj(Op).getInteger("frameIndex").value_or(0) < 0;
         if (const auto *Mask = obj(Op).getArray("shuffleMask"))
@@ -298,10 +332,13 @@ void addBody(BodyUse &Use, const Function &F) {
       continue;
     for (const Instruction &I : B) {
       const auto *Call = dyn_cast<CallBase>(&I);
-      if (Call && !Call->getIntrinsicID())
+      if (auto ID = Call ? Call->getIntrinsicID() : Intrinsic::not_intrinsic)
+        Use.addIntrinsic(F.getContext(), ID);
+      else if (Call)
         Use.Calls = true;
-      if (!Call)
-        Use.Ordered |= I.isVolatile() || I.isAtomic();
+      const auto *Block = dyn_cast<MemIntrinsic>(&I);
+      Use.Ordered |=
+          I.isVolatile() || I.isAtomic() || (Block && Block->isVolatile());
       if (!I.mayReadOrWriteMemory() ||
           (Call && Call->onlyAccessesInaccessibleMemory()))
         continue;
@@ -582,9 +619,12 @@ struct Reader {
 
   bool harmlessMemory(MemoryEffects Permitted) const {
     for (auto Where : MemoryEffects::locations()) {
-      if (Where == IRMemLocation::InaccessibleMem)
-        continue;
       auto Allowed = Permitted.getModRef(Where);
+      if (Where == IRMemLocation::InaccessibleMem) {
+        if ((Effects.Hidden | Allowed) != Allowed)
+          return false;
+        continue;
+      }
       if ((Effects.Loads && !isRefSet(Allowed)) ||
           (Effects.Stores && !isModSet(Allowed)))
         return false;
@@ -2152,6 +2192,8 @@ ValueName nameOf(const Function &F, const Value *V) {
 
 // An access of the machine code with an address from the LLVM IR.
 struct MachineAccess {
+  // The number of the instruction.
+  uint64_t Row;
   ValueName Base;
   uint64_t Offset, Size, Alignment;
   unsigned Space;
@@ -2177,11 +2219,18 @@ std::vector<MachineAccess> machineAccesses(const O &Facts, const Function &F) {
   SmallVector<const Instruction *> Instructions;
   for (const Instruction &I : instructions(F))
     Instructions.push_back(&I);
-  for (const auto &Row : array(Facts, "mi")) {
+  for (auto [Number, Row] : llvm::enumerate(array(Facts, "mi"))) {
     const auto &MI = obj(Row);
     if (flag(MI, "return") || flag(MI, "call"))
       continue;
     unsigned Block = num(MI, "bb");
+    std::optional<uint64_t> Length;
+    if (isBlock(str(MI, "mnemonic"))) {
+      Length = blockLength(Facts, MI);
+      // Without a byte there is no access.
+      if (!Length || !*Length)
+        continue;
+    }
     for (const auto &V : array(MI, "memory")) {
       const auto &Mem = obj(V);
       const auto *Object = Mem.getObject("object");
@@ -2193,6 +2242,7 @@ std::vector<MachineAccess> machineAccesses(const O &Facts, const Function &F) {
           StringRef(str(Mem, "align")).getAsInteger(10, Alignment) ||
           StringRef(str(Mem, "offset")).getAsInteger(10, Offset))
         continue;
+      Bytes = Length.value_or(Bytes);
       const auto *Name =
           obj((*Objects)[num(*Object, "local")]).getArray("value");
       if (!Name)
@@ -2214,8 +2264,8 @@ std::vector<MachineAccess> machineAccesses(const O &Facts, const Function &F) {
       unsigned Flags = num(Mem, "flags");
       auto From = Origin.find(Block);
       bool One = From != Origin.end() && Count[From->second] == 1;
-      Result.push_back({nameOf(F, Base), Constant + Offset, Bytes, Alignment,
-                        unsigned(num(Mem, "addressSpace")),
+      Result.push_back({Number, nameOf(F, Base), Constant + Offset, Bytes,
+                        Alignment, unsigned(num(Mem, "addressSpace")),
                         One ? std::optional(From->second) : std::nullopt,
                         Block == num(obj(Blocks[0]), "bb"),
                         (Flags & MachineMemOperand::MOLoad) != 0,
@@ -2228,9 +2278,10 @@ std::vector<MachineAccess> machineAccesses(const O &Facts, const Function &F) {
 // Each execution that comes to the access of the LLVM IR makes an access of the
 // machine code with these bytes and at least this alignment. SameBody: the
 // names of the instructions and the blocks have one meaning. Without it, only
-// an argument has one.
+// an argument has one. Rows gets the machine instructions that count.
 bool hasAccess(const IRAccess &A, const ValueName &Base,
-               ArrayRef<MachineAccess> Machine, bool SameBody) {
+               ArrayRef<MachineAccess> Machine, bool SameBody,
+               std::set<uint64_t> *Rows = nullptr) {
   bool Input = Base.first == "argument";
   if (!Input && !SameBody)
     return false;
@@ -2245,6 +2296,8 @@ bool hasAccess(const IRAccess &A, const ValueName &Base,
       if (M.Base == Base && M.Space == A.Space && M.*Direction &&
           ((Input && M.First) || (SameBody && M.Block == A.Block))) {
         Good.push_back(&M);
+        if (Rows)
+          Rows->insert(M.Row);
         Alignment = std::max(Alignment, MinAlign(M.Alignment, Distance(M)));
       }
     uint64_t End = 0;
@@ -2268,26 +2321,19 @@ bool hasAccess(const IRAccess &A, const ValueName &Base,
 constexpr StringRef LostAccess =
     "an access in the LLVM IR that the machine code does not have";
 
-// The program of the old side has each access of its machine code. Only these
-// two kinds of claims have the address and the alignment of an access.
-bool claimsEachAccess(const O &Binding, unsigned Accesses) {
+// The program of the old side has the accesses of these instructions. Only
+// these two kinds of claims have the address and the alignment of an access.
+bool claimsAccesses(const O &Binding, const std::set<uint64_t> &Rows) {
   const auto *Memory = Binding.getObject("memory");
   if (!Memory || (Memory->getString("model") != "sequential" &&
                   Memory->getString("model") != FloatFlowModel))
     return false;
-  const auto &Old = obj(array(Binding, "effects")[0]);
-  unsigned Count = 0;
-  if (const auto *Loads = Old.getArray("loads"))
-    Count += Loads->size();
-  if (const auto *Insts = Old.getArray("insts"))
-    for (const auto &Inst : *Insts)
-      Count += arr(Inst)[3] == "G_LOAD" || arr(Inst)[3] == "G_STORE";
-  if (const auto *Blocks = Old.getArray("blocks"))
-    for (const auto &Block : *Blocks)
-      if (const auto *Steps = obj(Block).getArray("steps"))
-        for (const auto &Step : *Steps)
-          Count += obj(Step).get("access") != nullptr;
-  return Count >= Accesses;
+  std::set<uint64_t> Claimed;
+  if (const auto *List =
+          obj(array(Binding, "effects")[0]).getArray("accessRows"))
+    for (const auto &Row : *List)
+      Claimed.insert(integer(Row));
+  return llvm::all_of(Rows, [&](uint64_t Row) { return Claimed.count(Row); });
 }
 
 void readMachine(IRFacts &Facts, const Module *Old, const Module *New,
@@ -2525,8 +2571,9 @@ IRFacts readIRFacts(const Pair &P, bool Interface, ModuleCache &Modules,
   IRFacts Result;
   const O *Sides[] = {&obj(P.old), &obj(P.now)};
   BodyUse Use;
+  LLVMContext Context;
   for (const auto *Side : Sides)
-    Use.add(object(*Side, "facts"));
+    Use.add(Context, object(*Side, "facts"));
   // The range or the alias data of an access is in the module. The snapshot
   // does not have it, but the printed access names it.
   Regex Metadata("![a-zA-Z][-a-zA-Z0-9_.]* *(![0-9]+)?");
@@ -2680,9 +2727,6 @@ IRFacts readIRFacts(const Pair &P, bool Interface, ModuleCache &Modules,
             typeText(Functions[1]->getFunctionType())));
   for (unsigned Old : {0u, 1u}) {
     const auto &Facts = object(*Sides[Old], "facts");
-    for (const auto &Row : array(Facts, "mi"))
-      Result.MachineAccesses[Old] +=
-          !array(obj(Row), "memory").empty() && !flag(obj(Row), "return");
     std::vector<MachineAccess> Machine;
     if (Functions[Old])
       Machine = machineAccesses(Facts, *Functions[Old]);
@@ -2693,7 +2737,7 @@ IRFacts readIRFacts(const Pair &P, bool Interface, ModuleCache &Modules,
               "an access in the LLVM IR that the claim does not have");
         if ((I == Old || SameBody || SameInputs) &&
             hasAccess(A, nameOf(*Functions[I], A.Base), Machine,
-                      I == Old || SameBody))
+                      I == Old || SameBody, &Result.AccessRows[Old]))
           continue;
         if (Result.Accesses[Old].empty())
           Result.Accesses[Old].push_back("an access in the LLVM IR that the "
@@ -2768,7 +2812,7 @@ std::string IRFacts::refutationGap(const O &Binding, bool Total,
                                    bool Reverse) const {
   std::set<std::string> All(Open[0].begin(), Open[0].end());
   All.insert(Open[1].begin(), Open[1].end());
-  const auto &Missing = claimsEachAccess(Binding, MachineAccesses[Reverse])
+  const auto &Missing = claimsAccesses(Binding, AccessRows[Reverse])
                             ? Accesses[Reverse]
                             : AllAccesses;
   All.insert(Missing.begin(), Missing.end());

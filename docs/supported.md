@@ -778,17 +778,30 @@ nothing of it, because the compiler can remove the access. The tool uses the add
 The machine code of the old side has an equal access if all of this is true:
 
 - Its memory operands name the same IR value (`into %ir.p`), after the constant offsets, with the same address space and direction. Together they have all bytes
-  of the access, and one of them shows the alignment.
+  of the access, and one of them shows the alignment. For `G_MEMCPY`, `G_MEMMOVE`, `G_MEMSET`, `G_BZERO` and the inline forms, the size is the length of the
+  operation, because LLVM gives their memory operands the size of one byte. The length must be a constant that is not zero.
 - They are in the first machine block and the address is an argument, or they are in the only machine block that comes from the IR block of the access
   (`bb.1 (%ir-block.3)`).
-- The claim has the addresses of all accesses of this side. This is true for the sequential model of memory and for floating-point functions with loads or
-  stores, but not for a claim with a volatile access.
+- The claim has the accesses of each instruction with these operands. This is possible for the sequential model of memory and for floating-point functions
+  with loads or stores, but not for a claim with a volatile access.
 
-Then the model excludes the same addresses, because in a counterexample each access of the old side has a permitted and aligned address. The new side is not
+Then the model excludes the same addresses, because in a counterexample each access of the claim that the old side executes has a permitted and aligned
+address. The new side is not
 sufficient: a counterexample can be an input for which only the new side has undefined behavior. If the two IR bodies are not equal, an access of the new body
 also needs an equal access in the old machine code, and only an argument has the same meaning in the two.
 
 For a proof, the target side needs the equal access in its own machine code. If it does not have it, the two bodies must be equal.
+
+**The tool trusts the names.** It does not check that the address register of the machine access has the value that the memory operand names, that the machine
+block does the work of the IR block that it names, or that the branches of the two are equal. If the old machine code contradicts its own IR body in one of
+these, a `REFUTED` result can have an input that the IR excludes.
+
+These frequent forms of the IR body prevent a counterexample, although the behavior of the function is defined:
+
+- a variable index into a global variable or an `alloca`
+- an access to an `alloca` through a cast to another address space, for example to a flat pointer of AMDGPU
+- an `alloca` with `llvm.lifetime.start` and `llvm.lifetime.end`
+- a block operation with a variable length
 
 #### Loads and the objects of the LLVM IR
 
@@ -860,7 +873,8 @@ These facts are harmless, so a function with them can be `REFUTED`:
 - `willreturn` and `mustprogress`, if the machine code has no cycle and no call, and the body has no loop or call that
   the [table of the body](#the-body-of-the-ir-function) names as open
 - `nounwind`, `nofree`, `norecurse` and `nosync`, if there is no call and no
-  ordered access
+  ordered access. For `nosync`, the body also has no call of an intrinsic that
+  LLVM does not define as `nosync`, for example `llvm.amdgcn.s.barrier`
 - in the body: the parts that the [table of the body](#the-body-of-the-ir-function) names as harmless
 - attributes that only control later passes, the frame, the code size or the
   resources, for example `noinline`, `optnone` and `"frame-pointer"`
