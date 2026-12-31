@@ -233,6 +233,8 @@ class Pairs(native_report.Gaps):
     MODULE = staticmethod(lambda functions: fx.module({n: legal_mir.wide(x) for n, x in functions.items()}))
     # The functions that LLVM rejects. The test of the class that has one says why it is there.
     ILLEGAL = ()
+    # The text of LLVM for each of them.
+    REFUSED = "Bad machine code"
     SHARDS = SHARDS
     # The results of a correct pair that the tool does not prove.
     UNDECIDED = ("PROVED", "REGIONS_PROVED", "UNKNOWN", "UNSUPPORTED")
@@ -303,7 +305,7 @@ class Pairs(native_report.Gaps):
                 here = Path(tmp)
                 run = self.compare(here, *(self.MODULE({name: self.cases[name][k]}) for k in (0, 1)))
                 self.assertEqual((run.returncode, run.stdout), (2, ""), run.stderr)
-                self.assertIn("Bad machine code", run.stderr)
+                self.assertIn(self.REFUSED, run.stderr)
                 self.assertFalse((here / "out/report.json").exists())
 
     def test_machine_verifier_accepts_each_input(self):

@@ -11,15 +11,14 @@ import re
 from flag_cases import PROVED
 import legal_mir
 import region_fixtures as fx
-from test_vector import entry_types, flat, lanes_of
-from region_core.storage import view
+from test_vector import entry_types, flat, lanes_of, place_of
 
 INPUT = fx.ROOT / "tests/codegen/vectors.mir"
 PIN = "37a1706d0eac1774701a0a44d9fb4fa542f56fde"
 UPSTREAM = fx.ROOT / "tests/codegen/postlegalizer-combiner-buildvector-identities.mir"
 UPSTREAM_PATH = "llvm/test/CodeGen/AMDGPU/GlobalISel/" + UPSTREAM.name
 LEGALIZER, COMBINER, POSTLEGALIZER = 0, 1, "upstream"
-RUNS, UPSTREAM_RUNS = ["-run-pass=legalizer", "-run-pass=amdgpu-prelegalizer-combiner"], ["-run-pass=amdgpu-postlegalizer-combiner"]
+PASSES = ["legalizer", "amdgpu-prelegalizer-combiner", "amdgpu-postlegalizer-combiner"]
 # The run, the function, the sides with the change, one change of the text, and the lane that it makes wrong.
 CHANGED = dict(
     add_lanes=(LEGALIZER, "head", "G_ADD %4, %6", "G_ADD %4, %5", [1]),
@@ -100,11 +99,11 @@ def values(types, inputs):
     """The input registers of the interpreter from the input of a refutation. A lane that it does not name is poison."""
     out = {r: None if lanes_of(t)[0] is None else [None] * lanes_of(t)[0] for r, t in types.items()}
     for place, x in inputs.items():
-        register, form = view(place)
-        if form is None:
+        register, lane = place_of(place)
+        if lane is None:
             out[register] = x
         else:
-            out[register][int(re.search(r"\[(\d+):", place)[1])] = x
+            out[register][lane] = x
     return out
 
 

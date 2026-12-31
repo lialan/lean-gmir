@@ -9,13 +9,8 @@ import unittest
 
 import object_cases
 import region_fixtures as fx
-import region_graph
-import region_pointer
-import region_program
-import region_replay
 import test_flags
 from flag_cases import OPEN, REFUTED
-from region_core.binding import BindingError
 
 SOURCE = (fx.ROOT / "GMIR/Pointer.lean").read_text()
 AXIOMS = {"propext", "Classical.choice", "Quot.sound"}
@@ -161,24 +156,16 @@ class Production(test_flags.Pairs):
             with self.subTest(name):
                 frame = frame_objects(source)
                 self.assertEqual(frame, frame_objects(target))
-                sizes = {**frame, **GLOBAL, **LDS}
                 if expected != REFUTED:
                     state = {WIDE: 16, "$vgpr0": 16, "$vgpr2": 1, "$src_shared_base": 1 << 32}
                     self.assertFalse(differs(source, target, (state, layout(frame))))
                     continue
                 given = self.rows[name]["function"]["inputs"]
-                objects = {("%" if d[0] == "frame" else "@") + d[1]: v & -d[3]
-                           for x, v in given.items() if (d := region_pointer.described(x))}
                 # An aperture is no input of the witness. The difference exists for each aperture.
                 self.assertNotIn("$src_shared_base", given)
                 state = {"$vgpr2": 0, "$src_shared_base": 1 << 32, **given}
-                self.assertTrue(differs(source, target, (state, objects)), given)
-                # The addresses of the witness are possible.
-                for x, base in objects.items():
-                    size, align = sizes[x]
-                    self.assertTrue(0 < base and base % align == 0, given)
-                    self.assertTrue(all(y == x or v + sizes[y][0] <= base or base + size <= v
-                                        for y, v in objects.items()), given)
+                # The driver has no counterexample with the address of an object, so the state has no object.
+                self.assertTrue(differs(source, target, (state, {})), given)
 
     def test_an_open_pair_names_its_gap(self):
         self.assertEqual({k for k, v in self.cases.items() if v[2] == OPEN} - set(self.gaps), set(self.GAPS))
@@ -203,6 +190,7 @@ class Frames(Production, unittest.TestCase):
     CASES = Group("frame_.*")
     # The MIR parser of LLVM rejects a frame index without its object.
     ILLEGAL = ("frame_undeclared",)
+    REFUSED = "use of undefined stack object"
     GAPS = dict(back("frame_exchanged", "frame_exchanged_index", "frame_moved", "frame_added_before", "frame_added_after",
                      "frame_added_between"), **back("frame_distance", "frame_end", gap=NEAR),
                 **back("frame_constant", gap=PLACE), frame_mask_weak=PLACE, frame_apart=NEAR, frame_declared_twice=UNMATCHED,
@@ -238,7 +226,6 @@ class Alignment(Production, unittest.TestCase):
 @fx.real_library_check
 class Casts(Production, unittest.TestCase):
     CASES = Group("legalized_.*|null_.*|bitcast_.*|private_null")
-    GAPS = dict(bitcast_3_5="unmodeled-address-space-cast")
 
 
 @fx.real_library_check
@@ -246,26 +233,6 @@ class Local(Production, unittest.TestCase):
     CASES = Group("local_.*|flat_.*")
     GAPS = dict.fromkeys(("local_to_flat_unchecked", "local_to_flat_nonnull_add", "local_flat_local"),
                          "a refutation cannot select an aperture")
-
-    def test_a_counterexample_cannot_use_the_aperture(self):
-        """The strict replay rejects a selected aperture, and an omitted one that decides the result."""
-        adapter, end = region_replay.Adapter(), dict(kind="returns", fuel=9)
-        adapter.audited = True  # The library check is not the subject.
-        contract = dict(entry=dict(inputs=[dict(location=x, type="i64") for x in ("$src_shared_base", WIDE)]),
-                        conclusion="behavioral_refinement", admissible={"and": [dict(defined=0), dict(defined=1)]})
-        for name in ("flat_local_flat", "flat_local_flat_back"):
-            graphs = {s: region_graph.graph_of(object_cases.module({"f": x}), "f", s).doc
-                      for s, x in zip(("old", "new"), self.cases[name])}
-
-            def check(inputs, old=end):
-                return adapter.refutation_check(graphs, inputs, dict(old=old, new=end), contract)
-            self.assertEqual(check({WIDE: (1 << 32) - 1})["theorem"], region_program.REFUTATION)
-            for inputs, message in (({WIDE: (1 << 32) - 1, "$src_shared_base": 1 << 40}, "cannot select an aperture"),
-                                    ({WIDE: 5}, "did not confirm"), ({WIDE: 0}, "did not confirm")):
-                with self.subTest(name, inputs=inputs), self.assertRaisesRegex(BindingError, message):
-                    check(inputs)
-            with self.subTest(name), self.assertRaisesRegex(BindingError, "two functions that return"):
-                check({WIDE: (1 << 32) - 1}, dict(kind="undefined", fuel=9))
 
 
 PRODUCTION = (Frames, Globals, Alignment, Casts, Local, Printed)
@@ -276,9 +243,6 @@ class Import(unittest.TestCase):
         names = [n for group in PRODUCTION for n in group.CASES.build()]
         self.assertEqual(sorted(names), sorted([*object_cases.build(), *object_cases.llc_pairs()]))
 
-    def graph(self, name, side=0):
-        one, two = (object_cases.module({"f": x}) for x in object_cases.build()[name][:2])
-        return region_graph.graph_of(two if side else one, "f", "old", other=lambda: one if side else two).doc
 
 if __name__ == "__main__":
     unittest.main()

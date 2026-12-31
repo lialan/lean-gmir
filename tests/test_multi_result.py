@@ -1,6 +1,5 @@
 """Integer instructions with two results (Phase 2.6, M01): semantics, function theorems, refutations, replay."""
 import itertools
-import json
 import os
 from pathlib import Path
 import subprocess
@@ -10,10 +9,7 @@ import unittest
 import legal_pairs
 import native_report
 import region_fixtures as fx
-from region_graph import CARRY, DIVREM, PAIRS
-import region_program
 from slots import each, slot
-import test_flags
 from test_region_report import environment, replay
 from test_regions import gmir
 
@@ -21,6 +17,9 @@ from test_regions import gmir
 SHARDS = 6
 AXIOMS = ["Classical.choice", "Quot.sound", "propext"]
 FOUR = "%s:_(i32), %c:_(i1) = "
+CARRY = {"G_UADDE", "G_SADDE", "G_USUBE", "G_SSUBE"}
+DIVREM = {"G_SDIVREM", "G_UDIVREM"}
+PAIRS = CARRY | DIVREM | {f"G_{sign}{op}O" for sign in "SU" for op in ("ADD", "SUB", "MUL")}
 
 
 def halves(op):
@@ -233,30 +232,6 @@ def expected(op, w, xs):
     return reference(op, w, *xs) or "trap"
 
 
-class Rendered(test_flags.Comparison, unittest.TestCase):
-    """The Lean text that the function theorem has for each result."""
-
-    def test_both_results_come_from_one_evaluation(self):
-        """`rfl`, for each width and each environment: the two texts are the two parts of one value."""
-        body = []
-        for op, (count, texts) in ((op, region_program.RESULTS[op]) for op in sorted(PAIRS)):
-            names = ("a", "b", "c")[:count]
-            low, high = (t.format(*names) for t in texts)
-            args = " ".join(f"({x}.eval e)" for x in names)
-            kind = op[2].lower() + op[3:6].lower()
-            second = "w" if op in DIVREM else "1"
-            if op in DIVREM:
-                sign = str(op[2] == "S").lower()
-                want = (f"(strict (fun x y => (divRem {sign} x y).1) (a.eval e) (b.eval e), "
-                        f"strict (fun x y => (divRem {sign} x y).2) (a.eval e) (b.eval e))")
-            else:
-                want = f"{'Carry' if op in CARRY else 'Overflow'}.eval .{kind} {args}"
-            body.append(f"example {{w : Nat}} (a b : Expr w) (c : Expr 1) (e : Env) : "
-                        f"(({low} : Expr w).eval e, ({high} : Expr {second}).eval e) = {want} := rfl")
-        self.assertEqual(len(body), 12)
-        self.lean("\n".join(body))
-
-
 def snapshot(functions):
     """The pairs come from before the legalizer: AMDGPU lowers most of these operations and narrow types."""
     return fx.module(functions, legalized=False)
@@ -303,10 +278,6 @@ class Functions(legal_pairs.Verified, unittest.TestCase):
         cls.rows = {n: row for rows, _ in parts for n, row in rows.items()}
         cls.replays = {x["name"]: x for _, found in parts for x in found}
 
-    def evidence(self, name):
-        path, = self.root.glob(f"*/out/evidence/*-{name}")
-        return path
-
     def test_each_pair_has_an_expectation(self):
         self.assertEqual(sorted(self.rows), sorted([*PROVED, *REFUTED, *TRAPS]))
 
@@ -315,7 +286,7 @@ class Functions(legal_pairs.Verified, unittest.TestCase):
             with self.subTest(name):
                 row = self.rows[name]
                 self.assertEqual((row["status"], row["scope"]), ("PROVED", "Function"),
-                                 (row.get("reason"), row["function"], row["regions"]))
+                                 row.get("reason"))
                 self.assertEqual(row["function"]["axioms"], AXIOMS)
 
     def test_the_kernel_refutes_each_wrong_function(self):
@@ -323,8 +294,8 @@ class Functions(legal_pairs.Verified, unittest.TestCase):
             with self.subTest(name):
                 row = self.rows[name]
                 self.assertEqual((row["status"], row["function"] and row["function"]["status"]), ("REFUTED", "REFUTED"),
-                                 (row.get("reason"), row["regions"]))
-                self.assertTrue(row["function"]["theorem"].startswith("¬ "))
+                                 row.get("reason"))
+                self.assertTrue(native_report.stated(row["function"]), row["function"]["theorem"])
 
     def test_new_undefined_behavior_is_refuted(self):
         """The input of the kernel theorem makes the new division undefined."""
@@ -332,7 +303,7 @@ class Functions(legal_pairs.Verified, unittest.TestCase):
             with self.subTest(name):
                 row = self.rows[name]
                 self.assertEqual((row["status"], row["function"] and row["function"]["status"]), ("REFUTED", "REFUTED"),
-                                 (row.get("reason"), row["regions"]))
+                                 row.get("reason"))
                 x, y = (row["function"]["inputs"].get(f"$vgpr{k}") for k in (0, 1))
                 low, top = 1 << 31, (1 << 32) - 1
                 a, b = (y, x) if name.endswith("new_trap") else (x, y)

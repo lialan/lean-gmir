@@ -338,8 +338,8 @@ def build():
     # The flat address 0xffffffff becomes the local null and then the flat null, for each aperture.
     both("flat_local_flat", code(0, "%x:_(p3) = G_ADDRSPACE_CAST %p(P)\n%r:_(P) = G_ADDRSPACE_CAST %x(p3)"),
          code(0, "", "%p"), REFUTED)
-    # A bitcast between the 32-bit spaces is no cast that the target defines.
-    add("bitcast_3_5", code(3, "%x:_(p5) = G_BITCAST %p(P)\n%r:_(P) = G_BITCAST %x(p5)"), code(3, "", "%p"), OPEN)
+    # A bitcast keeps each bit, and the two spaces have pointers of 32 bits.
+    add("bitcast_3_5", code(3, "%x:_(p5) = G_BITCAST %p(P)\n%r:_(P) = G_BITCAST %x(p5)"), code(3, "", "%p"), PROVED)
     # Null of the private space is -1. The address 0 is another address.
     test = "%z:_(P) = G_CONSTANT i32 {}\n%c:_(i1) = G_ICMP intpred(eq), %p(P), %z\n%r:_(N) = G_ZEXT %c(i1)"
     add("private_null", code(5, test.format(-1), ty="N"), code(5, test.format(0), ty="N"), REFUTED)

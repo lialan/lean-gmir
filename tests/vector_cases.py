@@ -109,12 +109,12 @@ def build():
 
     # G_SPLAT_VECTOR. The correlation of a frozen splat is in `choices`.
     splat = V4.format("r") + "G_SPLAT_VECTOR %x(i32)"
-    both("splat_is_build", splat, V4.format("r") + "G_BUILD_VECTOR %x(i32), %x(i32), %x(i32), %x(i32)", SAME, SAME, "<4 x i32>")
+    both("splat_is_build", splat, V4.format("r") + "G_BUILD_VECTOR %x(i32), %x(i32), %x(i32), %x(i32)", PROVED, PROVED, "<4 x i32>")
     both("splat", splat, BUILD + shuffle("0, 0, 0, 0", "r", "v", "v"), PROVED, PROVED, "<4 x i32>")
     both("splat_lane", splat.replace("%r", "%v") + "\n" + extract("v", "#3"), same.format("x"), PROVED, PROVED)
     add("splat_wrong", splat, V4.format("r") + "G_BUILD_VECTOR %x(i32), %x(i32), %y(i32), %x(i32)", REFUTED, "<4 x i32>")
     both("splat_trunc", "%r:_(<2 x i16>) = G_SPLAT_VECTOR %x(i32)", "%r:_(<2 x i16>) = G_BUILD_VECTOR_TRUNC %x(i32), %x(i32)",
-         SAME, SAME, "<2 x i16>")
+         PROVED, PROVED, "<2 x i16>")
     both("splat_trunc_lane", "%v:_(<2 x i16>) = G_SPLAT_VECTOR %x(i32)\n%e:_(i16) = G_EXTRACT_VECTOR_ELT %v(<2 x i16>), #1\n"
          "%r = G_ZEXT %e(i16)", "%r = G_AND %x, #65535", PROVED, PROVED)
 
@@ -206,7 +206,7 @@ def build():
     both("c08_repeated", shuffle("0, 0, 0, 0"), first + V4.format("r") + "G_SPLAT_VECTOR %e(i32)", PROVED, PROVED, "<4 x i32>")
     add("c08_repeated_wrong", shuffle("0, 0, 0, 0"), shuffle("0, 0, 1, 0"), REFUTED, "<4 x i32>")
     longer, wide = shuffle("0, 1, 2, 3, 4, 5, 6, 7", to="<8 x i32>"), "%{}:_(<8 x i32>) = G_CONCAT_VECTORS %{}(<4 x i32>), %{}(<4 x i32>)"
-    both("c08_longer_is_concat", longer, wide.format("r", "a", "b"), SAME, SAME, "<8 x i32>")
+    both("c08_longer_is_concat", longer, wide.format("r", "a", "b"), PROVED, PROVED, "<8 x i32>")
     both("c08_longer", longer, wide.format("v", "b", "a") + "\n" +
          shuffle("4, 5, 6, 7, 0, 1, 2, 3", "r", "v", "v", "<8 x i32>"), PROVED, PROVED, "<8 x i32>")
     add("c08_longer_wrong", longer, wide.format("v", "b", "a") + "\n" +

@@ -11,14 +11,11 @@ import unittest
 import flag_cases
 import native_report
 import region_fixtures as fx
-import families
-import region_graph
-from pairs import DIVREM, PAIRS
-import region_program
 import test_flags
+from test_multi_result import DIVREM, PAIRS
 import test_vector
 import vector_ops_cases
-from test_vector import allowed, entry_types, flat, function_of, graph, lanes_of, lean, machine_errors
+from test_vector import allowed, entry_types, flat, function_of, lanes_of, lean, machine_errors
 
 TRAP = test_flags.TRAP
 signed = test_flags.signed
@@ -34,8 +31,8 @@ FOLDS = dict(ADD=lambda x, y: x + y, MUL=lambda x, y: x * y, AND=lambda x, y: x 
 
 
 def constructor(name):
-    """The name of `Op` in the Lean text `.bin .NAME {0} {1}` of the family."""
-    return families.OPERATIONS["G_" + name].lean.split()[1].removeprefix(".")
+    """The name in `Op` of GMIR. Two of the names are keywords of Lean."""
+    return {"AND": "«and»", "OR": "«or»"}.get(name, name.lower())
 
 
 def clamp(x, low, high):
@@ -276,9 +273,6 @@ class Meaning(unittest.TestCase):
 class Import(unittest.TestCase):
     V = "<4 x i32>"
 
-    def program(self, types, code, to):
-        return region_program.Program(graph(function_of(types, code, to)))
-
     @unittest.skipUnless(fx.LLC, "no llc: set LLC or PATH")
     def test_the_machine_verifier(self):
         """The MachineVerifier of `LLC` accepts each pair and conversion of this stage, and it rejects each illegal form.
@@ -325,10 +319,6 @@ class Import(unittest.TestCase):
                 lanes = {"$vgpr0": [255, 1]}
                 self.assertEqual([*run(code(name), lanes, 0).values()], [low])
                 self.assertEqual([*run(code(name), lanes, -1).values()], [low | 0xff00])
-
-    @staticmethod
-    def source(text):
-        return region_graph.Source(text, "f", "old", None)
 
 
 @fx.real_library_check
@@ -388,10 +378,11 @@ class Production(test_vector.Production):
         self.assertEqual(rows[names[1]]["status"], "PROVED")
         self.assertEqual(rows["c10_add"]["status"], "PROVED")
 
-    def test_an_opcode_without_a_fixed_meaning_has_no_proof(self):
+    def test_an_opcode_with_the_meaning_of_the_pin_has_a_proof(self):
         """The rule of the scalar operation is also the rule of the lanes."""
-        rows = self.unclaimed(vector_ops_cases.unstable())
-        self.assertEqual({(r["status"], r["reason"]) for r in rows.values()}, {("UNSUPPORTED", "opcode-not-revision-stable")})
+        cases = vector_ops_cases.unstable()
+        _, rows = self.diff("pinned", cases)
+        self.assertEqual({n: r["status"] for n, r in rows.items()}, {n: c[2] for n, c in cases.items()})
         self.assertEqual(len(rows), len(vector_ops_cases.UNSTABLE))
 
     # These need compositions of vector_cases.py.

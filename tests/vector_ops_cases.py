@@ -255,12 +255,12 @@ def casts(add, both):
     dead = (op("u", "G_TRUNC %x(i32)", "i8") + op("k", "G_CONSTANT i8 8", "i8") + op("z", "G_SHL %u, %k(i8)", "i8") +
             join("u", "u", "u", "z", ty="i8", name="v"))
     again = op("i", "G_BITCAST %v(<4 x i8>)") + op("r", "G_BITCAST %i(i32)", B4)
-    both("c15_poison_spreads", dead + again, dead + op("r", "COPY %v(<4 x i8>)", B4), PROVED, OPEN, B4)
+    both("c15_poison_spreads", dead + again, dead + op("r", "COPY %v(<4 x i8>)", B4), PROVED, REFUTED, B4)
     pairs = dead + op("w", "G_BITCAST %v(<4 x i8>)", H2)
     low = op("n", "G_EXTRACT_VECTOR_ELT %w(<2 x i16>), #{}", "i16") + op("r", "G_ZEXT %n(i16)")
     scalar = op("m", "G_AND %x, #255") + op("t", "G_SHL %m, #8") + op("r", "G_OR %m, %t")
     both("c15_other_group_stays", pairs + low.format(0), scalar, PROVED, PROVED)
-    both("c15_same_group_is_poison", pairs + low.format(1), scalar, PROVED, OPEN)
+    both("c15_same_group_is_poison", pairs + low.format(1), scalar, PROVED, REFUTED)
     # The same size and another structure.
     swap = op("i", "G_BITCAST %e(<2 x i16>)") + op("m", "G_SHL %i, #16") + op("n", "G_LSHR %i, #16") + op("j", "G_OR %m, %n") + \
         op("r", "G_BITCAST %j(i32)", H2)
@@ -298,14 +298,14 @@ def casts(add, both):
 POISON_ENTRY = ("c10_packed_xor_i16", "c10_packed_xor_i8", "c15_round_trip_back",
                 "c15_rotate_is_shuffle_back", "c16_high_half_is_lane_1_back")
 
-# `Operation.stable`: an LLVM revision can give these opcodes another meaning. A proof needs a capture of the pinned
-# compiler, for a scalar as for a vector (stage B4). A refutation does not need it.
+# An LLVM revision can give these opcodes another meaning. The driver reads each file with the LLVM of its pin and
+# decides them with the meaning of this revision (docs/supported.md).
 UNSTABLE = ("ABDS ABDU CLMUL CLMULH CLMULR CTLS CTLZ_ZERO_POISON CTTZ_ZERO_POISON SAVGCEIL SAVGFLOOR SCMP TRUNC_SSAT_S TRUNC_SSAT_U "
             "TRUNC_USAT_U UAVGCEIL UAVGFLOOR UCMP").split()
 
 
 def unstable():
-    """Right pairs that get no verdict, because the revision of LLVM is not known."""
+    """Right pairs of the opcodes of `UNSTABLE`."""
     out = {}
 
     def add(name, source, target, expected, ty):

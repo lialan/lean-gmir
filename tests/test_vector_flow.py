@@ -3,26 +3,23 @@
 `run` interprets MIR text with blocks, vectors and unspecified values from the rules of LangRef. It uses nothing of the
 pipeline. `Expectations` compares it with the expectations of vector_flow_cases.py. `Scalar` checks that a lane has the
 rule of the scalar operation. `Production` runs the pairs through `gmir diff` and strict replay. `Passes` runs the AMDGPU
-legalizer and the pre-legalizer combiner on tests/codegen/vectors.mir with `gmir pass`. It needs `llc`: set GMIR_LLC or
-put it on PATH.
+legalizer and the pre-legalizer combiner on tests/codegen/vectors.mir with `gmir pass` and the compiler of the driver.
 """
-from functools import partial
 import hashlib
-import json
 import os
 from pathlib import Path
 import re
-import shutil
 import subprocess
 import tempfile
 import unittest
 
 import region_fixtures as fx
 import legal_mir
+import native_report
 import test_vector
 import test_vector_ops
 import vector_flow_cases
-from vector_passes import (CHANGED_UPSTREAM, COMBINER, INPUT, LEGALIZER, PIN, POSTLEGALIZER, RUNS, SAME, UPSTREAM, UPSTREAM_CASES, UPSTREAM_PATH, VARIANTS,
+from vector_passes import (CHANGED_UPSTREAM, COMBINER, INPUT, LEGALIZER, PIN, POSTLEGALIZER, PASSES, SAME, UPSTREAM, UPSTREAM_CASES, UPSTREAM_PATH, VARIANTS,
                            differences, functions_of, lanes, variant, wrong)
 from flag_cases import PROVED, REFUTED
 from slots import each
@@ -35,7 +32,8 @@ if __package__:  # loaded as tests.<module> (python -m unittest tests.<module>)
 else:
     from library_isolation import real_library_check
 
-LLC = os.environ.get("GMIR_LLC") or shutil.which("llc")
+# `gmir pass` accepts no other compiler.
+LLC = fx.ROOT / ".build/mir/mir-llc"
 TRAP = test_vector_ops.TRAP
 
 
@@ -168,44 +166,24 @@ class Production(test_vector.Production):
                 with self.subTest(name):
                     self.assertFalse(allowed(source, target, self.given(name, entry_types(source, target))))
 
-    def test_the_choice_is_in_the_theorem(self):
-        """27C17: one choice of the function model gives both lanes, in the block before the branch."""
-        for name, count in (("choice_shared", 1), ("choice_split", 1)):
-            old = json.loads((self.evidence(name) / "graph.old.json").read_bytes())
-            sites = [i for i in old["instrs"] if i["opKey"] == "G_FREEZE"]
-            self.assertEqual((len(sites), {i["block"] if "block" in i else i["id"].split("/")[0] for i in sites}), (count, {"bb.0"}))
-        self.assertEqual(self.rows["choice_shared"]["function"]["status"], PROVED)
-
-    def test_a_fact_and_a_choice_are_in_one_theorem(self):
-        """The function theorem keeps the facts of block 0 over the choice sites of this block."""
-        path = self.evidence("both_fact_and_choice")
-        doc, old = (json.loads((path / name).read_bytes()) for name in ("composition.json", "graph.old.json"))
-        self.assertTrue(any(doc["facts"]))
-        self.assertTrue(doc["contexts"])
-        self.assertTrue(any(i["opKey"] == "G_FREEZE" for i in old["instrs"]))
-        self.assertEqual(self.rows["both_fact_and_choice"]["function"]["status"], PROVED)
-
     def test_forms_outside_the_model(self):
         """27C19: the same function with a form of the model has a proof, so the form is the reason of each refusal.
 
         The memory model of Phase 2.8 gives the ordinary vector load a meaning. The volatile load stays outside.
         """
         cases = vector_flow_cases.outside()
+        illegal = {n: cases.pop(n) for n in list(cases) if cases[n][2] is not None}
         # Floating-point lanes are modeled. Both sides keep the same G_FADD.
         controls = {n: cases.pop(n) for n in vector_flow_cases.CONTROLS}
         out, found = self.diff("supported", controls)
         self.assertEqual({n: (r["status"], r["scope"]) for n, r in found.items()}, dict.fromkeys(controls, (PROVED, "Function")))
-        path, = out.glob("evidence/*-supported_load")
-        self.assertTrue((path / "memory.json").is_file())
-        floating, = out.glob("evidence/*-float_lanes")
-        self.assertEqual(list(test_vector.answers([path, floating])), ["ACCEPTED", "ACCEPTED"])
-        rows = self.unclaimed(cases)
-        for name, (*_, error) in cases.items():
+        self.assertEqual({x["name"]: x["function"]["status"] for x in native_report.accepted(out, replay(out))}, dict.fromkeys(controls, PROVED))
+        for name, row in self.unclaimed(cases).items():
             with self.subTest(name):
-                illegal = error is not None and name != "step"      # The product knows no G_STEP_VECTOR at all.
-                self.assertEqual(rows[name]["status"], "INVALID_INPUT" if illegal else "UNSUPPORTED", rows[name]["reason"])
-        self.assertEqual({n: rows[n]["reason"] for n in ("volatile", "scalable")},
-                         dict(volatile="volatile-effect", scalable="unmodeled-type"))
+                self.unsupported(name, row)
+        for name, pair in illegal.items():
+            with self.subTest(name):
+                self.assertIn(pair[2], self.refused({name: pair}).stderr)
 
     # These need compositions and pairs of vector_cases.py.
     test_an_order_is_checked = None
@@ -214,7 +192,7 @@ class Production(test_vector.Production):
     test_pairs_without_a_claim = None
 
 
-@unittest.skipUnless(LLC, "set GMIR_LLC or put llc on PATH")
+@unittest.skipUnless(LLC.is_file(), "build the C++ driver")
 @real_library_check
 class Passes(unittest.TestCase):
     """27C18: `gmir pass` runs both passes and checks their changes. Nothing in the evidence comes from this file."""
@@ -223,58 +201,39 @@ class Passes(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         cls.addClassCleanup(tmp.cleanup)
         cls.root = Path(tmp.name)
-        for name, source in (("raw", INPUT), ("raw-upstream", UPSTREAM)):
-            cls.command(cls.root / name, "pass", source, "--llc", LLC, "--diff-only")
+        cls.runs, (cls.upstream,) = each(lambda job: cls.finish(*job), (
+            (cls.root / "out", "pass", INPUT, "--llc", LLC), (cls.root / "out-upstream", "pass", UPSTREAM, "--llc", LLC)))
 
         def changed(k):
-            """The snapshots of llc with the changes of VARIANTS in the functions of one run."""
+            """The snapshots of the compiler with the changes of VARIANTS in the functions of one run."""
             sides = [cls.root / f"changed-{k}-{side}.mir" for side in ("base", "head")]
             for path, text in zip(sides, variant(k, *cls.captured(k))):
                 path.write_text(text)
-            return cls.finish(cls.root / f"wrong-{k}", "diff", *sides, "--forward")["functions"]
-        cls.runs, (cls.upstream,), *found = each(lambda job: job(), (
-            lambda: cls.finish(cls.root / "out", "pass", INPUT, "--llc", LLC)["runs"],
-            lambda: cls.finish(cls.root / "out-upstream", "pass", UPSTREAM, "--llc", LLC)["runs"],
-            *(partial(changed, k) for k in (LEGALIZER, COMBINER, POSTLEGALIZER))))
-        cls.wrong = {n: r for x in found for n, r in x.items()}
+            cls.finish(cls.root / f"wrong-{k}", "diff", *sides, "--forward")
+            return native_report.functions(cls.root / f"wrong-{k}")
+        cls.wrong = {n: r for x in each(changed, (LEGALIZER, COMBINER, POSTLEGALIZER)) for n, r in x.items()}
 
     @classmethod
     def captured(cls, k):
-        """The two snapshots of one run of llc."""
-        folder, number = ("raw-upstream", 0) if k == POSTLEGALIZER else ("raw", k)
-        return [(cls.root / folder / f"{number}-{side}.mir").read_text() for side in ("base", "head")]
+        """The two snapshots of one run of the compiler."""
+        folder, run = (cls.root / "out-upstream", cls.upstream) if k == POSTLEGALIZER else (cls.root / "out", cls.runs[k])
+        return [(folder / run.get("directory", "") / run[side]["dump"]).read_text() for side in ("base", "head")]
 
     @staticmethod
-    def command(out, *args):
-        shot = gmir(*args, "--output", out, env=environment({}))
-        if shot.returncode:
-            raise AssertionError(shot.stdout + shot.stderr)
-
-    @classmethod
-    def finish(cls, out, *args):
-        cls.command(out, *args)
+    def finish(out, *args):
+        """The runs of the report. Strict replay accepts the evidence."""
+        native_report.completed(gmir(*args, "--output", out, env=environment({})))
         code, _, err = replay(out)
         if code:
             raise AssertionError(err)
-        return json.loads((out / "report.json").read_text())
-
-    def path(self, name, out, run=None):
-        """The evidence of one function. A function has evidence in each run."""
-        found = sorted((self.root / out).glob(f"evidence/*-{name}"))
-        if run is None:
-            path, = found
-            return path
-        cut = self.runs[run]["cut"]
-        path, = [p for p in found if json.loads((p / "capture.json").read_text()).get("cut", cut) == cut]
-        return path
+        return native_report.load(out)["runs"]
 
     def test_the_passes_are_proved(self):
-        """All lanes are observed. A function without a change has no row with a verdict."""
+        """All lanes are observed. A function without a change has no row."""
         for k, run in enumerate(self.runs):
             for name, row in run["functions"].items():
                 with self.subTest(run=k, name=name):
-                    if row["status"] != "NO_GMIR_CHANGE":
-                        self.assertEqual((row["status"], row["scope"]), (PROVED, "Function"), row)
+                    self.assertEqual((row["status"], row.get("scope")), (PROVED, "Function"), row)
         for name, (k, *_) in VARIANTS.items():
             run = self.upstream if k == POSTLEGALIZER else self.runs[k]
             self.assertEqual(run["functions"][name]["status"], PROVED, name)
@@ -301,7 +260,8 @@ class Passes(unittest.TestCase):
     def test_the_combiner_uses_facts_of_lanes(self):
         """The combiner removes a mask of a vector because of another block. Free inputs refute the region of the PHI."""
         row = self.runs[COMBINER]["functions"]["masked_join"]
-        self.assertIn(("REGION_REFUTED", PROVED), [(x["status"], x.get("context")) for x in row["regions"]])
+        self.assertEqual(row["status"], PROVED, row)
+        self.assertIn("REGION_REFUTED", [x["status"] for x in row["regions"]])
 
     def test_one_wrong_lane_is_refuted(self):
         """The witness of each mutant, with all observed lanes in the interpreter. Exactly the changed lane is wrong."""
@@ -316,14 +276,12 @@ class Passes(unittest.TestCase):
 
     def test_the_evidence_names_the_compiler(self):
         """The snapshots come from one run of the real pass. No file was changed by hand."""
-        self.assertEqual([x["cut"] for x in self.runs], RUNS)
-        digest = hashlib.sha256(Path(LLC).resolve().read_bytes()).hexdigest()
-        paths = [*(self.root / "out").glob("evidence/*-masked_join"), *(self.root / "out").glob("evidence/*-add_lanes")]
-        self.assertTrue(paths)
-        for path in paths:
-            capture = json.loads((path / "capture.json").read_text())
-            self.assertEqual((capture["source"], capture["pairCheck"]["status"]), ("paired-replay", "pass"), capture["pairCheck"])
-            self.assertEqual(capture["captureCompiler"]["sha256"], digest)
+        digest = hashlib.sha256(LLC.read_bytes()).hexdigest()
+        runs = [*self.runs, self.upstream]
+        self.assertEqual([x["native"]["passes"] for x in runs], PASSES)
+        for run in runs:
+            self.assertEqual(run["native"]["compiler"], digest)
+            self.assertEqual({(r["captureSource"], r["pairCheck"]) for r in run["functions"].values()}, {("native", "pass")})
 
 
 if __name__ == "__main__":

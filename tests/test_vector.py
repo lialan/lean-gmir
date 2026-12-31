@@ -2,13 +2,12 @@
 
 `run` interprets MIR text from the rules of MachineVerifier.cpp, LangRef and GenericOpcode.md. It uses
 nothing of the pipeline. `Meaning` compares it with the typed operations of GMIR/Vector.lean. `Import` checks forms without a claim. `Choices` checks
-the correlation of lanes with the model of region_choice.py. `Production` runs the pairs of vector_cases.py
+the correlation of lanes. `Production` runs the pairs of vector_cases.py
 through `gmir diff` and strict replay.
 """
 import os
 from pathlib import Path
 import re
-import shutil
 import subprocess
 import tempfile
 import unittest
@@ -17,13 +16,9 @@ import flag_cases
 import legal_mir
 import native_report
 import region_fixtures as fx
-import region_graph
-import region_program
 import test_flags
 import vector_cases
 from vector_cases import lanes_of
-from region_core.storage import view
-from test_region_replay import answers, forged
 
 AXIOMS = {"propext", "Classical.choice", "Quot.sound"}
 OPCODE = re.compile(r"(?:[a-z]+ )*(G_[A-Z_]+|COPY|IMPLICIT_DEF)")
@@ -156,8 +151,10 @@ def entry_types(*sides):
     return {m[2]: m[1] for lines in sides for s in lines if (m := re.search(r"_\((.*)\) = COPY (\$\w+)$", s))}
 
 
-def graph(lines, side="old"):
-    return region_graph.graph_of(fx.module({"f": lines}), "f", side).doc
+def place_of(name):
+    """The register and the lane of an input of a counterexample. `$vgpr0[1:2xi16]` is the lane 1 of two lanes."""
+    register, _, lane = name.partition("[")
+    return register, int(lane.partition(":")[0]) if lane else None
 
 
 def machine_errors(functions):
@@ -275,11 +272,6 @@ class Meaning(unittest.TestCase):
 
 
 class Import(unittest.TestCase):
-    V = "<4 x i32>"
-
-    def program(self, types, code, to):
-        return region_program.Program(graph(function_of(types, code, to)))
-
     @unittest.skipUnless(fx.LLC, "no llc: set LLC or PATH")
     def test_the_pairs_are_legal_machine_code(self):
         """MachineVerifier accepts each pair of this stage. It rejects the index of 64 bits with the reason of the importer."""
@@ -345,9 +337,7 @@ class Production(test_flags.Pairs, unittest.TestCase):
         for name in sorted(same):
             with self.subTest(name):
                 row = self.rows[name]
-                self.assertEqual((row["status"], row["scope"]), (vector_cases.SAME, None))
-                self.assertNotIn((row.get("function") or {}).get("status"), ("PROVED", "REFUTED"))
-                self.assertFalse(row["regionInstances"])
+                self.assertEqual((row["status"], row["function"]), (vector_cases.SAME, None))
         everything = self.cases, self.rows
         self.cases, self.rows = ({n: x for n, x in part.items() if n not in same} for part in everything)
         super().test_verdicts_and_strict_replay()
@@ -375,28 +365,12 @@ class Production(test_flags.Pairs, unittest.TestCase):
         """The input of the kernel theorem. A register that it does not name is poison."""
         out = {r: None if lanes_of(t)[0] is None else [None] * lanes_of(t)[0] for r, t in types.items()}
         for place, x in self.rows[name]["function"]["inputs"].items():
-            register, form = view(place) or (place, None)
-            if form is None:
+            register, lane = place_of(place)
+            if lane is None:
                 out[register] = x
             else:
-                out[register][int(re.search(r"\[(\d+):", place)[1])] = x
+                out[register][lane] = x
         return out
-
-    def evidence(self, name):
-        path, = self.root.glob(f"*/out/evidence/*-{name}")
-        return path
-
-    def rejects(self, path, **changes):
-        """Each change has correct digests in all files, so the check of the composition decides."""
-        copies = forged(path, changes)
-        for copied in copies:
-            self.addCleanup(shutil.rmtree, copied)
-        *found, last = answers([*copies, path], jobs=4)
-        for name, answer in zip(changes, found, strict=True):
-            with self.subTest(name):
-                self.assertRegex(answer, "^REJECTED ")
-                self.assertNotIn("proof-plan", answer)
-        self.assertEqual(last, "ACCEPTED")
 
     def diff(self, folder, cases):
         """The output directory and the report rows of one more run."""
@@ -410,7 +384,19 @@ class Production(test_flags.Pairs, unittest.TestCase):
 
     def test_pairs_without_a_claim(self):
         """Two names of one register, and an index that the verifier rejects."""
-        self.unclaimed(vector_cases.rejected())
+        cases = vector_cases.rejected()
+        illegal = {"wide_index_lanes": cases.pop("wide_index_lanes")}
+        self.unclaimed(cases)
+        run = self.refused(illegal)
+        self.assertIn("Index type must match VectorIdxTy", run.stderr)
+
+    def refused(self, cases):
+        """LLVM does not accept the file, so the driver gives no report."""
+        here = Path(tempfile.mkdtemp(prefix="refused-", dir=self.root))
+        run = self.compare(here, *(self.MODULE({n: c[side] for n, c in cases.items()}) for side in (0, 1)))
+        self.assertEqual((run.returncode, run.stdout), (2, ""), run.stderr)
+        self.assertFalse((here / "out/report.json").exists())
+        return run
 
     def unclaimed(self, cases):
         """The report rows of one more run, in which no function has a claim."""

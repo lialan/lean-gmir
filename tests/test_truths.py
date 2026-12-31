@@ -11,7 +11,6 @@ import legal_pairs
 import region_fixtures as fx
 import test_flags
 import truth_cases
-from region_core.exec import POISON
 from test_scalar_domains import reference
 from truth_cases import PROVED, REFUTED
 
@@ -185,7 +184,7 @@ class Production(legal_pairs.Verified, test_flags.Pairs, unittest.TestCase):
         for name, (source, target, expected) in self.cases.items():
             if expected == REFUTED:
                 given = registers((None,) * 3)
-                given.update({k: None if v == POISON else v for k, v in self.rows[name]["function"]["inputs"].items()})
+                given.update(self.rows[name]["function"]["inputs"])
                 with self.subTest(name):
                     self.assertIs(allowed(run(source, given), run(target, given)), False, given)
 

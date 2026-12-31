@@ -80,6 +80,7 @@ COMPARED = """
     test_memory_kernel
     test_memory_model
     test_multi_result
+    test_objects
     test_phase26_fixes
     test_pipeline
     test_pointers
@@ -138,7 +139,7 @@ EXCLUDED = dict(
     bench_wordsym="A benchmark, not a test.",
 )
 # Case tables that `verdicts.tables` cannot write, because their functions have stack objects. The test module gives the requests.
-OWN = dict(generic_cases="test_cli", acceptance_cases_27="test_acceptance_27", mixed_cases="test_deferred_27", memory_cases="test_memory", load_cases="test_loads", form_cases="test_memory_forms", memory_context_cases="test_memory_context",
+OWN = dict(object_cases="test_objects", generic_cases="test_cli", acceptance_cases_27="test_acceptance_27", mixed_cases="test_deferred_27", memory_cases="test_memory", load_cases="test_loads", form_cases="test_memory_forms", memory_context_cases="test_memory_context",
            historical_cases="test_historical_loads", store_cases="test_stores", resize_cases="test_resize",
            summary_cases="test_summary", discovery_cases="test_region_discovery", bulk_cases="test_bulk", composition_cases="test_composition",
            free_cases="test_free", acceptance_cases="test_memory_acceptance", width_cases="test_widths")
