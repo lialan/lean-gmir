@@ -21,7 +21,7 @@ def replay(path, error=None):
         assert result.returncode == 0, result.stderr
         report = json.loads(result.stdout)
         assert report["status"] == "ACCEPTED" and report["libraryChecks"] == 0
-        assert report["summary"]["verdict"] == "UNKNOWN"
+        assert report["summary"]["verdict"] == "TIMEOUT"
 
 
 with tempfile.TemporaryDirectory() as directory:
@@ -40,7 +40,7 @@ with tempfile.TemporaryDirectory() as directory:
                              "--output", output], env=env, capture_output=True, check=True)
     row = json.loads(result.stdout)["runs"][0]["functions"]["long_chain"]
     for part in (row, row["reverse"]):
-        assert part["status"] == "UNKNOWN" and part["reason"] == "verifier-timeout"
+        assert part["status"] == "TIMEOUT" and part["reason"] == "time limit of a Lean process: increase it with --lean-seconds"
     local = row["regions"][0]
     assert local["status"] == "UNKNOWN"
     assert local["reason"] == "kernel did not discharge the complete claim"

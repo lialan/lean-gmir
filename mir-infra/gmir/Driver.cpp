@@ -84,6 +84,20 @@ static O counterexample(const O &Binding, const A &Witness, unsigned Slot) {
            {"output", Slot * (Factor ? Factor : 1)}};
 }
 
+// The reasons of the verdict TIMEOUT. Each one names the limit that ended.
+constexpr StringLiteral LeanLimit =
+    "time limit of a Lean process: increase it with --lean-seconds";
+constexpr StringLiteral BindLimit =
+    "time limit of 180 seconds for the two functions of a rewrite: no option "
+    "changes it";
+constexpr StringLiteral CheckLimit =
+    "time limit of 180 seconds for the check of a rewrite: no option changes "
+    "it";
+// LLVM reports the end of a time limit with this text.
+static bool isExpired(int Code, StringRef Error) {
+  return Code == -2 && Error == "Child timed out";
+}
+
 // A malformed rewrite must not discard other rows in the batch. Isolate
 // LLVM diagnostics and validate the decoded statement before proof search.
 O checkRewrite(const Options &Opt, const fs::path &Source, O *Checked) {
@@ -91,9 +105,11 @@ O checkRewrite(const Options &Opt, const fs::path &Source, O *Checked) {
   auto Log = Opt.tmp / "check.log";
   std::string Error;
   fs::remove(Log);
-  int Code = runCommand(
-      {(Opt.bin / "gmir-native").string(), "check", Source.string()}, Output,
-      {}, 180, Log, Error);
+  int Code =
+      runCommand({(Opt.bin / "gmir-native").string(), "check", Source.string()},
+                 Output, {}, 180, Log, Error);
+  if (isExpired(Code, Error))
+    return O{{"status", "TIMEOUT"}, {"reason", CheckLimit}};
   if (Code) {
     auto Data = readFile(Output.native());
     if ((Code == 2 || Code == 3) && !Data.empty()) {
@@ -133,8 +149,7 @@ static std::string pathFailure(int Code, StringRef Error) {
 }
 // The texts of pathFailure. A process can stop in one run and not in the next.
 static bool isPathFailure(StringRef Reason) {
-  if (Reason == pathFailure(-1, "") ||
-      Reason == pathFailure(-2, "Child timed out"))
+  if (Reason == pathFailure(-1, ""))
     return true;
   for (int Signal = 1; Signal < NSIG; ++Signal)
     if (const char *Name = strsignal(Signal))
@@ -155,6 +170,8 @@ static O bindFunctionPath(const Options &Opt, StringRef Text, bool Reverse) {
   int Code = runCommand({(Opt.bin / "gmir-native").string(), "check-functions",
                          Source.string(), Reverse ? "reverse" : "forward"},
                         Output, {}, 180, Log, Error);
+  if (isExpired(Code, Error))
+    return O{{"reason", BindLimit}};
   if (Code == 2 || Code == 3) {
     // The rewrite reader or LLVM rejected the pair.
     auto Messages = readFile(Log.native());
@@ -227,26 +244,56 @@ constexpr StringLiteral NoSolver = "solver cadical not found at ";
 // Lean checked a counterexample, but its text has an unexpected form. The claim
 // stays open, and the other claims of the run keep their verdicts.
 constexpr StringLiteral NoWitness = "the counterexample cannot be shown: ";
-// The reason of an unresolved claim. Without the solver no counterexample can
-// be found, so the report must name the file that is missing.
+// The reason of an unresolved claim. A checked counterexample stays one with
+// more time, so its reason is first. Then a time limit is the cause if it ended
+// one attempt or more, because a larger limit can change the answer. Without
+// the solver no counterexample can be found, so the report must name the file
+// that is missing.
 std::string searchReason(const A &Failures, StringRef Otherwise) {
-  bool TimedOut = false;
+  std::string Limit, Solver;
   for (const auto &Failure : Failures) {
     auto Response = obj(Failure).getString("response").value_or("");
-    for (StringRef Cause : {NoSolver, NoWitness})
-      if (auto Detail = Response.split(Cause).second; !Detail.empty())
-        return (Cause + Detail.split('\n').first).str();
-    TimedOut |= obj(Failure).getBoolean("timeout").value_or(false);
+    auto Find = [&](StringRef Cause) {
+      auto Detail = Response.split(Cause).second.split('\n').first;
+      return Detail.empty() ? std::string() : (Cause + Detail).str();
+    };
+    if (auto Reason = Find(NoWitness); !Reason.empty())
+      return Reason;
+    if (Solver.empty())
+      Solver = Find(NoSolver);
+    if (obj(Failure).getBoolean("timeout").value_or(false) &&
+        Limit != LeanLimit)
+      Limit = (Response == BindLimit ? BindLimit : LeanLimit).str();
   }
-  return TimedOut ? "verifier-timeout" : Otherwise.str();
+  if (Limit.empty())
+    return Solver.empty() ? Otherwise.str() : Solver;
+  return Solver.empty() ? Limit : Limit + "; " + Solver;
 }
 // A reason that depends on the run of a search and not on the claim.
 static bool isSearchReason(StringRef Reason) {
-  if (Reason == "verifier-timeout")
-    return true;
   // The path of a missing solver belongs to the machine of the first run.
   return (Reason.consume_front(NoSolver) || Reason.consume_front(NoWitness)) &&
          !Reason.empty() && !Reason.contains('\n');
+}
+// A reason of the verdict TIMEOUT for a claim. It can also name the missing
+// solver.
+static bool isTimeReason(StringRef Reason) {
+  auto [Limit, Solver] = Reason.split("; ");
+  return (Limit == LeanLimit || Limit == BindLimit) &&
+         (Limit == Reason ||
+          (Solver.starts_with(NoSolver) && isSearchReason(Solver)));
+}
+// The verdict of a claim without a proof and without a counterexample.
+static StringRef openStatus(StringRef Reason) {
+  return isTimeReason(Reason) ? "TIMEOUT" : "UNKNOWN";
+}
+static bool isOpen(StringRef Status) {
+  return Status == "UNKNOWN" || Status == "TIMEOUT";
+}
+// Why a recorded claim has no result on replay.
+static std::string rejection(const A &Failures, StringRef Otherwise) {
+  auto Reason = searchReason(Failures, Otherwise);
+  return isTimeReason(Reason) ? Reason : Otherwise.str();
 }
 // A list that a checked claim printed after this key.
 static std::optional<A> printedList(StringRef Response, StringRef Key) {
@@ -409,9 +456,13 @@ struct Session {
     fs::remove(path);
     save(path, Source);
     auto log = opt.tmp / "response";
-    int Status = execute(args, log, path, Seconds + 30);
+    // The bridge ends Lean at the limit. The second limit ends the bridge.
+    std::string Error;
+    int Status = runCommand(args, log, path, Seconds + 30, {}, Error);
+    bool Expired = isExpired(Status, Error);
+    require(Status >= 0 || Expired, describeCrash(args.front(), Status, Error));
     Result = readFile(log.native());
-    if (Status == 124)
+    if (Status == 124 || Expired)
       return KernelResult::Timeout;
     if (Status || !StringRef(Result).ends_with(Total ? "TOTAL_KERNEL_CHECKED\n"
                                                      : "KERNEL_CHECKED\n"))
@@ -461,11 +512,14 @@ struct Session {
       return;
     auto args = bridge;
     args.push_back("library");
-    require(execute(args, opt.tmp / "audit", {}, 1850) == 0,
-            "library check failed");
+    int Status = execute(args, opt.tmp / "audit", {}, 1850);
+    require(Status != 124, "time limit of 1800 seconds for the library check");
+    require(Status == 0, "library check failed");
     args.back() = "trust";
-    require(execute(args, opt.tmp / "trust", {}, 150) == 0,
-            "model trust check failed");
+    Status = execute(args, opt.tmp / "trust", {}, 150);
+    require(Status != 124,
+            "time limit of 120 seconds for the model trust check");
+    require(Status == 0, "model trust check failed");
     audited = true;
   }
   V SavedReport = nullptr;
@@ -540,10 +594,12 @@ struct Session {
   std::string unresolvedReason(const O &Binding, bool Reverse, bool Local) {
     const auto *Entry = &savedEntry(Binding, Reverse, Local);
     StringRef Key = Entry->get("forwardStatus") ? "forwardStatus" : "status";
-    require(Entry->getString(Key) == "UNKNOWN" && !Entry->get("claim"),
-            "missing recorded claim");
+    auto Status = Entry->getString(Key).value_or("");
+    require(isOpen(Status) && !Entry->get("claim"), "missing recorded claim");
     auto Reason = str(*Entry, "reason");
-    require(isSearchReason(Reason) || Reason == undischarged(Binding),
+    require(Status == openStatus(Reason) && Reason != BindLimit &&
+                (Status == "TIMEOUT" || isSearchReason(Reason) ||
+                 Reason == undischarged(Binding)),
             "invalid unresolved proof diagnostic");
     return Reason;
   }
@@ -610,8 +666,9 @@ struct Session {
     }
     if (opt.replay && !recorded) {
       Proof.Fields["code"] = "LEAN_REPLAY_REJECTED";
-      row["reason"] = unresolvedReason(binding, reverse, local);
-      return "UNKNOWN";
+      auto Reason = unresolvedReason(binding, reverse, local);
+      row["reason"] = Reason;
+      return openStatus(Reason).str();
     }
     // Try the claim for each entry state first. If it has no proof and no
     // counterexample with defined live-ins, assume the entry contract.
@@ -634,8 +691,7 @@ struct Session {
       if (Negative && Opaque)
         continue;
       // The same is true for one selected order of a reduction.
-      if (Negative &&
-          (binding.get("freeOrder") || binding.get("openRanges")))
+      if (Negative && (binding.get("freeOrder") || binding.get("openRanges")))
         continue;
       if (const auto *Atomics = binding.getObject("atomics"))
         if (Negative && Atomics->get("open"))
@@ -821,14 +877,16 @@ struct Session {
       return "LICENSED";
     }
     auto Reason = searchReason(Failures, undischarged(binding));
+    auto Status = openStatus(Reason).str();
+    auto Rejection = rejection(Failures, "claim rejected");
     Proof.Fields["attempts"] = std::move(Failures);
-    Proof.Fields["code"] = recorded   ? "LEAN_REPLAY_REJECTED"
-                           : TimedOut ? "LEAN_TIMEOUT"
-                                      : "LEAN_UNDISCHARGED";
-    require(!recorded, "claim rejected");
+    Proof.Fields["code"] = recorded              ? "LEAN_REPLAY_REJECTED"
+                           : Status == "TIMEOUT" ? "LEAN_TIMEOUT"
+                                                 : "LEAN_UNDISCHARGED";
+    require(!recorded, Rejection);
     Proof.emit(Reason);
     row["reason"] = Reason;
-    return "UNKNOWN";
+    return Status;
   }
   O rewriteDirection(StringRef Text, bool Reverse, const V &Saved,
                      V &Certificate, bool Explain) {
@@ -1013,8 +1071,15 @@ struct Session {
                 "invalid rewrite witness");
         if (!Replay) {
           Claim = leanSource(Binding, true, &arr(arr(*Witness)[0]));
-          require(kernel(Claim, Response, false, opt.LeanSeconds) ==
-                          KernelResult::Checked &&
+          auto Second = kernel(Claim, Response, false, opt.LeanSeconds);
+          if (Second == KernelResult::Timeout) {
+            Failures.push_back(O{{"refutation", true},
+                                 {"timeout", true},
+                                 {"response", Response}});
+            Status = "UNKNOWN";
+            continue;
+          }
+          require(Second == KernelResult::Checked &&
                       StringRef(Response).contains("WITNESS " +
                                                    bytes(*Witness) + "\n"),
                   "concrete witness check failed");
@@ -1069,7 +1134,8 @@ struct Session {
       Certificate = std::move(Evidence);
       break;
     }
-    require(!Replay || Status != "UNKNOWN", "rewrite claim rejected");
+    require(!Replay || Status != "UNKNOWN",
+            rejection(Failures, "rewrite claim rejected"));
     if (Explain) {
       A Trace(Failures);
       if (Status != "UNKNOWN")
@@ -1077,8 +1143,10 @@ struct Session {
       Row["explain"] = std::move(Trace);
     }
     if (Status == "UNKNOWN") {
-      Row["reason"] =
+      auto Reason =
           searchReason(Failures, "neither proof nor counterexample checked");
+      Status = openStatus(Reason).str();
+      Row["reason"] = Reason;
       Row["failures"] = std::move(Failures);
     }
     Row["status"] = Status;
@@ -1283,6 +1351,15 @@ struct Session {
         if (Key == "declined")
           Row[Key] = true;
         Row["reason"] = Reason->str();
+        if (*Reason == BindLimit) {
+          A Failures{O{{"refutation", false},
+                       {"timeout", true},
+                       {"response", BindLimit}}};
+          if (Explain)
+            Row["explain"] = A(Failures);
+          Row["failures"] = std::move(Failures);
+          Row["status"] = "TIMEOUT";
+        }
         return Row;
       }
     auto &Binding = *Form.getObject("binding");
@@ -1439,12 +1516,28 @@ struct Session {
       }
       return Row;
     }
-    require(!Replay, "rewrite claim rejected");
-    Row["reason"] = searchReason(Failures, str(Row, "reason"));
+    require(!Replay, rejection(Failures, "rewrite claim rejected"));
+    auto Reason = searchReason(Failures, str(Row, "reason"));
+    Row["status"] = openStatus(Reason);
+    Row["reason"] = Reason;
     if (Explain)
       Row["explain"] = A(Failures);
     Row["failures"] = std::move(Failures);
     return Row;
+  }
+
+  // Add the attempts of the other path that stopped at a time limit.
+  static void addTimeouts(O &Row, const A &Others) {
+    A Failures(array(Row, "failures"));
+    for (const auto &Failure : Others)
+      if (obj(Failure).getBoolean("timeout").value_or(false))
+        Failures.push_back(Failure);
+    auto Reason = searchReason(Failures, str(Row, "reason"));
+    Row["status"] = openStatus(Reason);
+    Row["reason"] = Reason;
+    if (Row.get("explain"))
+      Row["explain"] = A(Failures);
+    Row["failures"] = std::move(Failures);
   }
 
   // Which paths can decide a rewrite. Replay uses the path that the evidence
@@ -1461,12 +1554,17 @@ struct Session {
     };
     // Keep the answer of the rewrite path unless the other path has a verdict.
     auto Retry = [&](bool Reverse, O &Row, V &Result) {
-      if (Use != Paths::Fallback || str(Row, "status") != "UNKNOWN")
+      if (Use != Paths::Fallback || !isOpen(str(Row, "status")))
         return;
       V Found(nullptr);
       auto Other = functionDirection(Text, Reverse, nullptr, Found, Explain);
-      if (!isVerdict(Other) && str(Other, "status") != "TOOL_ERROR")
+      if (!isVerdict(Other) && str(Other, "status") != "TOOL_ERROR") {
+        // More time can give a verdict on the other path.
+        if (str(Other, "status") == "TIMEOUT" &&
+            str(Row, "status") == "UNKNOWN")
+          addTimeouts(Row, array(Other, "failures"));
         return;
+      }
       Row = std::move(Other);
       Result = std::move(Found);
     };
@@ -1497,6 +1595,15 @@ struct Session {
                    : Decide(Reverse, Proof, Result);
       if (Side.getString("scope") == "ValueSlice")
         Row["scope"] = "ValueSlice";
+      // The pair names each direction that stopped at a time limit. This is no
+      // claim, and replay checks only its form.
+      if (const auto *Limits = Replay ? obj(Saved).getObject("open") : nullptr)
+        if (auto Reason = Limits->getString(Name)) {
+          require(Proof == Empty && isTimeReason(*Reason),
+                  "invalid time limit of a direction");
+          Side["status"] = "TIMEOUT";
+          Side["reason"] = Reason->str();
+        }
       Row[Name] = std::move(Side);
       Pair[Name] = std::move(Result);
     }
@@ -1516,14 +1623,21 @@ struct Session {
       for (StringRef Name : {"forward", "reverse"})
         if (str(object(Row, Name), "status") == "TOOL_ERROR")
           Row["reason"] = str(object(Row, Name), "reason");
-    const char *Status = Policy                  ? "UNSUPPORTED"
-                         : Defect                ? "TOOL_ERROR"
-                         : Refuted               ? "REFUTED"
-                         : Unknown               ? "UNKNOWN"
-                         : HasStatus("LICENSED") ? "LICENSED"
-                                                 : "PROVED";
+    const char *Status = Policy                            ? "UNSUPPORTED"
+                         : Defect                          ? "TOOL_ERROR"
+                         : Refuted                         ? "REFUTED"
+                         : Unknown && HasStatus("TIMEOUT") ? "TIMEOUT"
+                         : Unknown                         ? "UNKNOWN"
+                         : HasStatus("LICENSED")           ? "LICENSED"
+                                                           : "PROVED";
     Row["status"] = Status;
     Pair["status"] = Status;
+    O Limits;
+    for (StringRef Name : {"forward", "reverse"})
+      if (str(object(Row, Name), "status") == "TIMEOUT")
+        Limits[Name] = field(object(Row, Name), "reason");
+    if (!Limits.empty())
+      Pair["open"] = std::move(Limits);
     if (Checked && !Defect)
       Certificate = std::move(Pair);
     if (Replay) {
@@ -1554,6 +1668,18 @@ struct Session {
     const auto *Side = &Row;
     if (const auto *Forward = Row.getObject("forward"))
       Side = Forward;
+    // More time can give a verdict for the file.
+    if (str(Row, "status") == "TIMEOUT") {
+      const auto *Stopped = Side;
+      if (str(*Side, "status") != "TIMEOUT")
+        Stopped = &object(Row, "reverse");
+      O Result{{"status", "TIMEOUT"}, {"reason", field(*Stopped, "reason")}};
+      for (StringRef Key : {"licence", "explain"})
+        if (const auto *Value = Side->get(Key);
+            Value && (Key != "explain" || Explain))
+          Result[Key] = *Value;
+      return Result;
+    }
     auto Reason = Side->getString("reason");
     // Only the function path has a model of the rewrite flags. So its answer is
     // the answer for the file.
@@ -1670,22 +1796,42 @@ struct Session {
 
   O translationGoal(StringRef Text, StringRef Stem) {
     auto File = (Stem + ".mir").str();
+    auto Path = opt.out / (Stem + ".gmir").str();
     artifact(opt, File, Text);
+    if (opt.replay && fs::exists(Path)) {
+      // A time limit left no claim, so there is nothing to check again.
+      auto Open = parse(readFile(Path.native()), true, 264);
+      for (StringRef Limit : {LeanLimit, CheckLimit})
+        if (O Row{{"status", "TIMEOUT"}, {"reason", Limit}};
+            Open == V(O(Row))) {
+          expected.insert(Path);
+          return Row;
+        }
+    }
     if (auto Error = checkRewrite(opt, opt.out / File); !Error.empty()) {
+      if (str(Error, "status") == "TIMEOUT") {
+        artifact(opt, (Stem + ".gmir").str(), bytes(O(Error)) + "\n");
+        return Error;
+      }
       require(Error.getString("status") != "TOOL_ERROR", str(Error, "reason"));
       Error["status"] = "UNSUPPORTED";
       return Error;
     }
     auto Cert = (Stem + ".gmir").str();
-    auto Path = opt.out / Cert;
     if (!opt.replay) {
       V Evidence(nullptr);
       opt.command = "prove";
-      rewriteGoal(Text, true, nullptr, Evidence, false);
+      auto Row = rewriteGoal(Text, true, nullptr, Evidence, false);
+      // Two open directions have no certificate.
+      if (Evidence == V(nullptr) && str(Row, "status") == "TIMEOUT") {
+        O Open{{"status", "TIMEOUT"}, {"reason", LeanLimit}};
+        artifact(opt, Cert, bytes(O(Open)) + "\n");
+        return Open;
+      }
       save(Path, bytes(Evidence) + "\n");
     }
     // Reconstruct both directions even on the producing run. An unchecked
-    // direction stays UNKNOWN and has no replay claim.
+    // direction stays open and has no replay claim.
     expected.insert(Path);
     auto Saved = parse(readFile(Path.native()), true, 264);
     if (Saved == V(nullptr))
@@ -1756,7 +1902,7 @@ struct Session {
   // Only the original search diagnostics are opaque. Rebuild all semantic
   // fields, including the assumptions and direction of an unresolved row.
   static void restoreDiagnostics(O &Row, const O &Saved, bool Explain) {
-    bool Unknown = Row.getString("status") == "UNKNOWN";
+    bool Unknown = isOpen(str(Row, "status"));
     if (!Unknown && (!Explain || !Row.get("replay")))
       return;
     A Trace(array(Saved, Unknown ? "failures" : "explain"));
@@ -1772,15 +1918,19 @@ struct Session {
               "invalid rewrite diagnostic");
     }
     if (Unknown) {
-      Row["reason"] = searchReason(Trace, str(Row, "reason"));
+      auto Found = searchReason(Trace, str(Row, "reason"));
       auto Reason = Saved.getString("reason");
-      if (Row.getString("path") == "function" && Reason &&
-          isPathFailure(*Reason)) {
+      bool Failed = Reason && isPathFailure(*Reason);
+      if (Row.getString("path") == "function" &&
+          (Failed || Found == BindLimit)) {
         // The first run had no binding of this direction.
-        Row["reason"] = Reason->str();
+        if (Failed)
+          Found = Reason->str();
         for (StringRef Key : {"assumptions", "layout", "declined"})
           Row.erase(Key);
       }
+      Row["reason"] = Found;
+      Row["status"] = openStatus(Found);
       Row["failures"] = A(Trace);
     } else {
       Trace.push_back(
@@ -1811,8 +1961,32 @@ struct Session {
     Error["functionReason"] = Reason->str();
   }
 
+  // Take the time limit of the first run for a file without a claim. Only a
+  // direction that starts a search can stop at the limit of a Lean process.
+  static void restoreTimeout(O &Row, const O &Saved) {
+    auto Reason = str(Saved, "reason");
+    require(isTimeReason(Reason), "invalid time limit of a rewrite");
+    for (StringRef Name : {"", "forward", "reverse"}) {
+      auto *Side = Name.empty() ? &Row : Row.getObject(Name);
+      if (!Side || Side->getString("status") != "UNKNOWN")
+        continue;
+      auto Known = Side->getString("reason").value_or("");
+      if (Reason != BindLimit && !Side->get("licence") &&
+          Known != "neither proof nor counterexample checked" &&
+          !Known.starts_with("no proof for one order"))
+        continue;
+      (*Side)["status"] = "TIMEOUT";
+      (*Side)["reason"] = Reason;
+      Row["status"] = "TIMEOUT";
+      return;
+    }
+  }
+
   O replayRewrite(StringRef Text, StringRef Stem, bool Equiv, bool Explain,
                   const O &Saved) {
+    bool Stopped = str(Saved, "status") == "TIMEOUT";
+    if (Stopped && Saved.getString("reason") == CheckLimit)
+      return O{{"status", "TIMEOUT"}, {"reason", CheckLimit}};
     auto Cert = (Stem + ".gmir").str();
     V Proof(nullptr);
     bool Open = true;
@@ -1839,6 +2013,8 @@ struct Session {
         rewriteGoal(Text, Equiv, Proof, Rebuilt, false, /*BatchReplay=*/true,
                     Error.empty() ? Paths::Rewrite : Paths::Function);
     if (!Error.empty() && !Proof.getAsObject()) {
+      if (Stopped)
+        restoreTimeout(Row, Saved);
       Error = rejectRewrite(std::move(Error), Row);
       restoreFunctionReason(Error, Saved);
       return Error;
@@ -1846,6 +2022,16 @@ struct Session {
     if (Equiv) {
       for (StringRef Side : {"forward", "reverse"})
         restoreDiagnostics(*Row.getObject(Side), object(Saved, Side), Explain);
+      const auto *Limits =
+          Proof.getAsObject() ? obj(Proof).getObject("open") : nullptr;
+      for (StringRef Side : {"forward", "reverse"}) {
+        bool Limited = str(object(Row, Side), "status") == "TIMEOUT";
+        require(!Proof.getAsObject() ||
+                    Limited == (Limits && Limits->get(Side)),
+                "rewrite time limit mismatch");
+        if (Limited && str(Row, "status") == "UNKNOWN")
+          Row["status"] = "TIMEOUT";
+      }
     } else {
       restoreDiagnostics(Row, Saved, Explain);
     }
@@ -2045,9 +2231,12 @@ struct Session {
         opt.strict = true;
       } else {
         auto Error = checkRewrite(opt, opt.source);
-        if (!lacksSemantics(Error))
+        bool Expired = Error.getString("status") == "TIMEOUT";
+        if (!Expired && !lacksSemantics(Error))
           Error = {};
-        Row = proveRewrite(Text, Equiv, Explain, Certificate.str(), Error);
+        Row = Expired ? std::move(Error)
+                      : proveRewrite(Text, Equiv, Explain, Certificate.str(),
+                                     Error);
         // The rewrite path reports an invalid input on stderr.
         if (str(Row, "status") == "INVALID_INPUT")
           bindRewrite(opt, Text);
@@ -2334,6 +2523,8 @@ struct Session {
         row["comparison"] = "equivalence";
         if (ReverseStatus == "REFUTED" || status == "REFUTED")
           status = "REFUTED";
+        else if (ReverseStatus == "TIMEOUT" || status == "TIMEOUT")
+          status = "TIMEOUT";
         else if (ReverseStatus == "UNKNOWN" || status == "UNKNOWN")
           status = "UNKNOWN";
         else if (ReverseStatus == "LICENSED")
@@ -2343,9 +2534,9 @@ struct Session {
                             : status == "LICENSED" ? "licensed_equivalence"
                             : status == "REFUTED"  ? "counterexample"
                                                    : "unresolved";
-        row["basis"] = status == "REFUTED"   ? "function-refutation"
-                       : status == "UNKNOWN" ? "incomplete"
-                                             : "two-function-theorems";
+        row["basis"] = status == "REFUTED" ? "function-refutation"
+                       : isOpen(status)    ? "incomplete"
+                                           : "two-function-theorems";
       };
       if (o.diffOnly && !Failed)
         status = "GMIR_CHANGE";
@@ -2634,7 +2825,7 @@ struct Session {
                 auto &answer = it->second;
                 auto verdict = prove(local, answer, i, false, true);
                 answer["status"] =
-                    verdict == "UNKNOWN" ? verdict : "REGION_" + verdict;
+                    isOpen(verdict) ? verdict : "REGION_" + verdict;
               }
               item = it->second;
               item["id"] = num(local, "region");

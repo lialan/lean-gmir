@@ -825,10 +825,10 @@ limits the queries that make a counterexample smaller. See
 [Limits of a search](../docs/reference.md#limits-of-a-search). A reduced
 time limit is recorded in v3 capture and offline
 requests and applied again on strict replay. A timeout without a checked
-claim yields UNKNOWN with reason `verifier-timeout`. Independent local
+claim yields TIMEOUT with a reason that names the limit. Independent local
 claims retain their own budget. Strict replay rejects a timed-out check
 of a recorded theorem. An unresolved function, direction or value slice
-without a claim stays UNKNOWN. Replay retains its search diagnostic without
+without a claim stays TIMEOUT or UNKNOWN. Replay retains its search diagnostic without
 retrying the search. A missing proof or counterexample fails replay.
 The bridge source is part of the model identity,
 so proof packages from before this bridge change require regeneration.

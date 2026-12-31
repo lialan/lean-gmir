@@ -32,7 +32,7 @@ in this way keeps its value from the last model. Third, the time limit of the
 Lean process can stop the reduction. The driver then uses the last model that
 the process printed. So the value of a witness can differ between two runs. The
 time does not decide between PROVED and REFUTED: it can only stop the reduction,
-or give UNKNOWN before the first model or before the end of the kernel check. The
+or give TIMEOUT before the first model or before the end of the kernel check. The
 field `witnessSearch` of the result names the limit that stopped the reduction.
 A second process puts the model into the claim as definitions, without a query.
 The theorem after them uses the original programs and the original checker, and

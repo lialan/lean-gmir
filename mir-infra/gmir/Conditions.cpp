@@ -331,7 +331,8 @@ def solve : TermElabM (List (Nat × Nat)) := do
         type ← mkArrow (← mkEq high (toExpr (BitVec.ofNat 64 value))) type
       let goal ← mkFreshExprSyntheticOpaqueMVar type
       IO.FS.withTempFile fun _ file => do
-        let ctx ← Tactic.BVDecide.TacticContext.new file {}
+        -- The time limit of the Lean process also ends the solver.
+        let ctx ← Tactic.BVDecide.TacticContext.new file { timeout := 1000000 }
         let params ← Grind.mkDefaultParams {}
         match ← Grind.GrindM.run (params := params)
             (Tactic.BVDecide.bvDecide' (.mvarIdTarget goal.mvarId!) ctx) with

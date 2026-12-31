@@ -50,7 +50,8 @@ def verify_mir(rewrites):
             digest = hashlib.sha256(text.encode()).hexdigest()
             if row.get("file") != str(path) or row.get("rewrite") != digest + ".mir":
                 raise ValueError("rewrite batch mismatch")
-            if row["status"] != "UNKNOWN":
+            # An open row has no certificate.
+            if row["status"] not in ("UNKNOWN", "TIMEOUT"):
                 if (row["status"] not in ("PROVED", "LICENSED", "REFUTED") or row.get("replay") != "ACCEPTED"
                         or row.get("certificate") != digest + ".gmir"):
                     raise ValueError("certificate replay mismatch")

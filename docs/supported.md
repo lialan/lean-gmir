@@ -142,7 +142,8 @@ a report with more than one comparison. Diagnostics go to standard error.
 | `PROVED` | Lean accepted a proof of the statement. | The statement holds for all inputs that satisfy the assumptions. See [the trusted base](#what-a-proved-result-depends-on) and [the assumptions](#assumptions-behind-a-proved-result). |
 | `LICENSED` | Lean accepted a proof that uses a rewrite which a fast-math flag of the old side permits. The field `licence` names each flag. | The new side gives a result that the old side permits under these flags. Without the flags the change can be wrong. See [fast-math flags](#fast-math-flags). |
 | `REFUTED` | Lean accepted a counterexample. | The statement is false in the model for the inputs in `witness`. The statement can be true if the real compiler has more facts than you gave. |
-| `UNKNOWN` | The tool read the input but found no proof and no counterexample. A Lean timeout and a size limit of the proof search also give this result. | Nothing. The change can be correct or wrong. |
+| `TIMEOUT` | A time limit ended before the tool had a proof or a counterexample. `reason` names the limit and the option that increases it. See [time limits](#time-limits). | Nothing. A larger limit can change the answer. |
+| `UNKNOWN` | The tool read the input but found no proof and no counterexample, and no time limit was the cause. A limit that is a count, for example of solver conflicts or of paths, also gives this result. | Nothing. The change can be correct or wrong. |
 | `UNSUPPORTED` | The tool has no complete model for the input, the target or the shape of the program. | Nothing. `reason` names the first limit that the tool found. |
 | `PARTIAL` | Only in a summary: at least one comparison is `PROVED` or `LICENSED`, none is `REFUTED`, and at least one has a different result. An unchanged function in `verify --pr` or `review` also counts as a different result. | Only the comparisons that are `PROVED` or `LICENSED` themselves. |
 | `EMPTY` | Only in a summary: there was nothing to prove. All functions are unchanged, or you used `--diff-only`. | No change in generic MIR was checked. |
@@ -151,8 +152,24 @@ a report with more than one comparison. Diagnostics go to standard error.
 | `TOOL_ERROR` | A tool failed, or one of the compilers of `gmir review` failed. | Nothing. |
 
 A summary of more than one comparison uses the first line that applies:
-`TOOL_ERROR`, `INVALID_INPUT`, `REFUTED`, `PARTIAL`, `LICENSED`, `PROVED`, `UNKNOWN`,
-`UNSUPPORTED`, `EMPTY`. A summary is `PROVED` only if no comparison is `LICENSED`.
+`TOOL_ERROR`, `INVALID_INPUT`, `REFUTED`, `PARTIAL`, `LICENSED`, `PROVED`, `TIMEOUT`, `UNKNOWN`,
+`UNSUPPORTED`, `EMPTY`. A summary is `PROVED` only if no comparison is `LICENSED`. If a `REFUTED` or
+`PARTIAL` summary contains a `TIMEOUT`, the field `summary.timeout` gives the number.
+
+If one comparison has two directions, its status is the first of `REFUTED`, `TIMEOUT`, `UNKNOWN`,
+`LICENSED` and `PROVED` that one direction has.
+
+### Time limits
+
+One claim can have more than one attempt. The answer is `PROVED`, `LICENSED` or `REFUTED` if one attempt
+succeeds, also if a time limit ended a different attempt. If no attempt succeeds and a time limit ended one
+of them, the answer is `TIMEOUT`, also if a different attempt failed for a different cause.
+
+| Limit | Answer |
+| --- | --- |
+| 90 seconds for each Lean process, which includes the solver. `--lean-seconds` changes it. | `TIMEOUT` |
+| 180 seconds to read a rewrite file, and 180 seconds to make the two functions of a rewrite. No option changes them. | `TIMEOUT` |
+| The time of a compiler, of Git, of the analysis of an input or of the check of the Lean library | No verdict, because there is no answer for a claim yet. The command stops with exit code 2, and the reason names the program or the limit. If a compiler of `gmir review` or `gmir verify --pr` reaches its limit, the test has no comparison, as for each other failure of the compiler. |
 
 ### Other status values
 
@@ -166,7 +183,7 @@ A summary of more than one comparison uses the first line that applies:
 | `CHECKED` | `gmir check` | The rewrite is well formed. No proof was attempted. |
 | `EVALUATED` | `gmir eval` | The tool calculated both sides for the inputs that you gave. |
 | `ANALYZED` | `gmir analyze` | The tool read the MIR. The facts in the output come from LLVM and are not proved. |
-| `ACCEPTED` | `gmir replay --strict --evidence` | The replay accepted the evidence. Read the verdict in `summary`: accepted evidence can contain `REFUTED` or `UNKNOWN`. |
+| `ACCEPTED` | `gmir replay --strict --evidence` | The replay accepted the evidence. Read the verdict in `summary`: accepted evidence can contain `REFUTED`, `TIMEOUT` or `UNKNOWN`. |
 | `REPLAY_REJECTED` | `gmir replay CERTIFICATE`, on standard error | The certificate does not agree with the input, the model or the tool. |
 
 A function can have the status `UNSUPPORTED` and also have a `valueSlice` with
@@ -188,18 +205,19 @@ has effects that are not in the proof.
 | 6 | `PARTIAL` |
 | 7 | `EMPTY` |
 | 8 | `LICENSED` |
+| 9 | `TIMEOUT` |
 
 **Without `--strict-ci`, exit code 0 does not mean `PROVED`.** Use
 `--strict-ci` in each script, or read the JSON.
 
 | Command | Without `--strict-ci` | With `--strict-ci` |
 | --- | --- | --- |
-| `gmir prove FILE` | 3 for `UNSUPPORTED`. 0 for `PROVED`, `LICENSED`, `REFUTED` and `UNKNOWN`. | The table above |
+| `gmir prove FILE` | 3 for `UNSUPPORTED`. 0 for `PROVED`, `LICENSED`, `REFUTED`, `TIMEOUT` and `UNKNOWN`. | The table above |
 | `gmir verify FILE...` | 1 for `TOOL_ERROR`, 2 for `INVALID_INPUT`, 3 for `UNSUPPORTED`. 0 for all other verdicts, also for `REFUTED`. | The table above |
 | `gmir diff`, `gmir pass`, `gmir offline` | 4 for `REFUTED`. 0 for all other verdicts. | The table above |
 | `gmir verify --mir-checks`, `gmir verify --pr`, `gmir review` | 4 for `REFUTED` and `EXPECTATION_REFUTED`. 0 for all other verdicts, also if a compiler failed. | The table above |
 | `gmir validate` | 0 for all verdicts, also for `REFUTED`. | The table above |
-| `gmir export-lean` | 0 if it printed a Lean file. The file can contain a proof or a counterexample. 5 for `UNKNOWN`, 3 for `UNSUPPORTED`. | No such option |
+| `gmir export-lean` | 0 if it printed a Lean file. The file can contain a proof or a counterexample. 9 for `TIMEOUT`, 5 for `UNKNOWN`, 3 for `UNSUPPORTED`. | No such option |
 | `gmir replay CERTIFICATE` | 0 if the certificate is accepted, for each verdict. 1 if it is rejected. With `--strict`, a rejection gives 2. | No such option |
 | `gmir replay --strict --evidence DIR` | 0 if the evidence is accepted, for each verdict. 2 if it is rejected. | Same |
 | `gmir check`, `gmir eval` | 0 for `CHECKED` and `EVALUATED`. 2 for `INVALID_INPUT`, 3 for `UNSUPPORTED`. | No such option |
@@ -441,7 +459,7 @@ These limits also apply:
 - **Time.** Lean has 90 seconds for each claim by default. The option
   [`--lean-seconds`](reference.md#limits-of-a-search) changes this limit. A vector function inside
   the limits can use this time two times, for a proof and for a counterexample,
-  before the result is `UNKNOWN`. A function outside the limits gets `UNKNOWN`
+  before the result is `TIMEOUT`. A function outside the limits gets `UNKNOWN`
   immediately, for example with the reason `rule interface limit` or
   `poison case split limit`. `GMIR_LEAN_SECONDS` can decrease the default of 90
   seconds but cannot increase it.
@@ -549,7 +567,7 @@ from 0 to 128 bytes. The tool can prove that loads and stores are a correct lowe
 - **The operand for a tail call has no effect** on the verdict.
 - **The time increases with the number of parts.** A copy of 64 bytes in 4 parts gets
   a proof. A copy of 128 bytes gets a proof in 2 parts, but in 8 parts it can reach
-  the time limit and give `UNKNOWN`.
+  the time limit and give `TIMEOUT`.
 
 The result is `UNSUPPORTED` with a reason if the length is not a constant or is more
 than 128 bytes, if an access is volatile, if `G_MEMCPY_INLINE` has alias or range

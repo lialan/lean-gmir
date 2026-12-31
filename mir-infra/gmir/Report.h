@@ -7,6 +7,8 @@ struct Verdict {
   unsigned proven = 0, refuted = 0, unknown = 0, unsupported = 0, skipped = 0;
   // Proofs that use a rewrite under a fast-math flag.
   unsigned Licensed = 0;
+  // Open claims that a larger time limit can decide.
+  unsigned Timeouts = 0;
   unsigned Errors = 0;
   void add(const O &counts) {
     auto count = [&](StringRef k) { return counts.getInteger(k).value_or(0); };
@@ -15,6 +17,7 @@ struct Verdict {
     Licensed += count("LICENSED");
     refuted += count("REFUTED");
     unknown += count("UNKNOWN");
+    Timeouts += count("TIMEOUT");
     unsupported += count("UNSUPPORTED");
     skipped += count("NO_GMIR_CHANGE") + count("GMIR_CHANGE") +
                count("NO_COMPARABLE_GMIR");
@@ -25,14 +28,16 @@ struct Verdict {
     if (refuted)
       return 4;
     if (proven || Licensed)
-      return (unknown || unsupported || skipped) ? 6 : Licensed ? 8 : 0;
-    return unknown ? 5 : unsupported ? 3 : 7;
+      return (unknown || Timeouts || unsupported || skipped) ? 6
+             : Licensed                                      ? 8
+                                                             : 0;
+    return Timeouts ? 9 : unknown ? 5 : unsupported ? 3 : 7;
   }
   V summary(unsigned ExpectationRefutations = 0) const {
-    static const char *labels[] = {"PROVED",      "TOOL_ERROR", "INVALID_INPUT",
-                                   "UNSUPPORTED", "REFUTED",    "UNKNOWN",
-                                   "PARTIAL",     "EMPTY",      "LICENSED"};
-    unsigned tried = proven + Licensed + refuted + unknown;
+    static const char *labels[] = {
+        "PROVED",  "TOOL_ERROR", "INVALID_INPUT", "UNSUPPORTED", "REFUTED",
+        "UNKNOWN", "PARTIAL",    "EMPTY",         "LICENSED",    "TIMEOUT"};
+    unsigned tried = proven + Licensed + refuted + unknown + Timeouts;
     O Result{{"verdict", labels[status()]},
              {"proven", proven},
              {"refuted", refuted},
@@ -43,6 +48,8 @@ struct Verdict {
              {"discovered", tried + unsupported + skipped + Errors}};
     if (Licensed)
       Result["licensed"] = Licensed;
+    if (Timeouts)
+      Result["timeout"] = Timeouts;
     // Keep the aggregate failure code even when only the expected MIR
     // disagrees with its input. This says nothing about compiler outputs.
     if (ExpectationRefutations) {

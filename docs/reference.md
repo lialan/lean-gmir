@@ -146,7 +146,7 @@ together. See [the assumptions](supported.md#assumptions-behind-a-proved-result)
 `gmir verify`, `gmir prove` and `gmir export-lean` have two paths for a rewrite file:
 
 1. The rewrite path decides first. If it gives `PROVED` or `REFUTED`, that is the result. It never gives `LICENSED`.
-2. For `UNSUPPORTED` or `UNKNOWN`, and for a valid operation without semantics in the rewrite
+2. For `UNSUPPORTED`, `TIMEOUT` or `UNKNOWN`, and for a valid operation without semantics in the rewrite
    path, the driver writes the rewrite as two functions with the same inputs, facts and
    results. The path of [`gmir diff --interface`](#functions-with-a-virtual-interface) then
    tries them.
@@ -159,7 +159,7 @@ With `--equiv`, the second path tries only a direction without a verdict, and on
 | `functionReason` | The reason of the second path, if both paths have no verdict and the rewrite path rejects the file. It is absent if the functions cannot state the file. |
 
 The rewrite path rejects the flags `contract`, `reassoc`, `arcp` and `afn`. If the second path has a model of
-the file, its verdict is the result, also for `UNKNOWN`. Such an open row has its reason in `licence.open`.
+the file, its verdict is the result, also for `TIMEOUT` and `UNKNOWN`. Such an open row has its reason in `licence.open`.
 
 The second path supports, for example, `G_FADD` with typed values, a divisor from `inputs` and
 `G_FREEZE` with arithmetic. The functions cannot state a file with one of these features, so
@@ -917,7 +917,7 @@ Extraction or modeling errors could hide bugs.
 
 Use the equivalence verdict only when both directions hold. For one direction, write
 "lean-gmir proved that the new MIR refines the original MIR" and use **Forward refinement
-proved**. Report `UNKNOWN`, `UNSUPPORTED`, `NO_GMIR_CHANGE` and `EXPECTATION_REFUTED`
+proved**. Report `TIMEOUT`, `UNKNOWN`, `UNSUPPORTED`, `NO_GMIR_CHANGE` and `EXPECTATION_REFUTED`
 separately. They do not show that the change is correct.
 
 ## Results and replay
@@ -931,8 +931,9 @@ Each command that makes proofs returns a `summary`.
 | `verdict` | The verdict for the full request |
 | `proven`, `refuted`, `unknown`, `unsupported` | The number of units with each result |
 | `licensed` | The number of `LICENSED` units. The field is absent if there are none. |
+| `timeout` | The number of `TIMEOUT` units. They are not in `unknown`. The field is absent if there are none. |
 | `skipped` | Units without a comparison, for example unchanged functions in a PR |
-| `attempted` | `proven` + `licensed` + `refuted` + `unknown` |
+| `attempted` | `proven` + `licensed` + `refuted` + `timeout` + `unknown` |
 | `discovered` | All units |
 
 A unit is a rewrite or a changed function. The numbers do not tell you which part of a PR is
@@ -955,7 +956,7 @@ counterexample. These options change the limits of the search:
 The result is `REFUTED` when the search has a counterexample and the Lean kernel accepts it. It does
 not need the least one. If a limit stops the search, the result has the last counterexample that the
 search found. So the `witness` can be different on a slow computer, but it is always a
-counterexample. The time limit gives `UNKNOWN` only if it ends before the first counterexample, or
+counterexample. The time limit gives `TIMEOUT` only if it ends before the first counterexample, or
 before the kernel accepts it. It never changes `PROVED` into `REFUTED` or `REFUTED` into `PROVED`.
 
 A row with a `witness` from this search has the field `witnessSearch`:
@@ -974,11 +975,18 @@ Lean kernel. It makes no search, so it does not check that a witness is the leas
 If a proof needs more than 90 seconds, use the same `--lean-seconds` for its replay. The evidence
 of `gmir verify --pr` and `gmir review` records the limit, and replay uses the recorded one.
 
+A row with the status `TIMEOUT` has the reason
+`time limit of a Lean process: increase it with --lean-seconds`, or it names a limit that no option
+changes. If the solver is also not installed, the reason has this cause after a semicolon. The
+evidence records the row without a claim. Replay does not search again. It checks that the status
+agrees with the reason, it accepts the evidence, and the status stays `TIMEOUT`. This shows nothing about
+the change. Replay rejects the evidence if the status or the reason of the row is different.
+
 ### Certificates of rewrite files
 
 `gmir prove` searches for a proof and for a counterexample. The search has a fixed order and
 fixed limits. It uses no random inputs. If it finds
-nothing, the status is `UNKNOWN`, and there is no certificate.
+nothing, the status is `UNKNOWN` or `TIMEOUT`, and there is no certificate.
 
 Without `--certificate FILE`, the output contains the certificate in the field `certificate`. With
 the option, the command writes the certificate to a new file. `gmir verify` writes the
@@ -997,7 +1005,8 @@ A certificate is a JSON file with the format `NativeRewrite/v1`, or
 | `result` | The status, for `LICENSED` the field `licence`, and for a counterexample the `witness` and the failing `output` |
 
 With `--equiv`, the certificate has these fields in `forward` and `reverse`. A direction
-without evidence is `null`.
+without evidence is `null`. If a time limit ended a direction, the field `open` has the reason. Replay does
+not check that the time limit occurred.
 
 `gmir replay CERTIFICATE` makes the binding and the claim again from the text, compares
 them with the certificate, and gives the claim to Lean. Add `--rewrite FILE` to require that the

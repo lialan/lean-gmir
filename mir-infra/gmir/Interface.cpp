@@ -64,7 +64,9 @@ static O entryFacts(const Options &Opt, const A &Names, const A &Inputs,
   O Checked;
   auto Error = checkRewrite(Opt, Path, &Checked);
   if (!Error.empty()) {
-    require(str(Error, "status") != "TOOL_ERROR", str(Error, "reason"));
+    auto Status = str(Error, "status");
+    require(Status != "TOOL_ERROR" && Status != "TIMEOUT",
+            str(Error, "reason"));
     return O{{"reason", field(Error, "reason")}};
   }
   const auto &Dag = object(Checked, "dag");

@@ -1,0 +1,145 @@
+"""Check the verdict TIMEOUT: a time limit ended before the tool had a proof or a counterexample.
+
+Each hard claim is false only for the two prime factors of a number. The solver needs a time that is much larger than the small
+limit here. A quick claim needs much less than that limit. So the answers do not depend on the speed of the machine."""
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+
+from refuted import counterexample
+
+root = Path(__file__).resolve().parents[2]
+gm = ".lake/build/bin/gmir"
+os.environ["GMIR_LLC"] = str(root / ".build/llvm/out/bin/llc")
+
+HEAD = '''--- |
+  target datalayout = "e-p:64:64-p1:64:64-p2:32:32-p3:32:32-p4:64:64-p5:32:32-n32:64-S32-A5-G1"
+  target triple = "amdgcn-amd-amdhsa"
+'''
+TAIL = '''  attributes #0 = { "target-cpu"="gfx1250" "target-features"="+wavefrontsize32" }
+...
+'''
+REASON = "time limit of a Lean process: increase it with --lean-seconds"
+ONE = ["%r:_(i32) = G_CONSTANT i32 1"]
+
+
+def product(number, bits=32):
+    """%q is false only if the product of two inputs is the number."""
+    out = []
+    for value, wide in ("xa", "yb"):
+        if bits < 32:
+            out.append(f"%t{value}:_(i{bits}) = G_TRUNC %{value}(i32)")
+            value = "t" + value
+        out.append(f"%{wide}:_(i64) = G_ZEXT %{value}(i{bits})")
+    return [*out, "%m:_(i64) = G_MUL %a, %b", f"%c:_(i64) = G_CONSTANT i64 {number}",
+            "%q:_(i1) = G_ICMP intpred(ne), %m(i64), %c", "%z:_(i32) = G_ZEXT %q(i1)"]
+
+
+# The solver decides the first claim in the default limit. It cannot decide the second one in the small limit.
+SHORT = [*product(807403 * 954209, 20), "%r:_(i32) = COPY %z(i32)"]
+HARD = [*product(3307124837 * 3908420267), "%r:_(i32) = COPY %z(i32)"]
+# Only the old side can be poison, so the reverse direction has a simple counterexample.
+MIXED = [*HARD[:-1], "%k:_(i32) = G_CONSTANT i32 1", "%s:_(i32) = nuw G_ADD %x, %k", "%d:_(i32) = G_SUB %s, %x",
+         "%r:_(i32) = G_MUL %z, %d"]
+ADD, SUB, SWAPPED = [["%r:_(i32) = " + text] for text in ("G_ADD %x, %y", "G_SUB %x, %y", "G_ADD %y, %x")]
+
+
+def module(cases, side):
+    names = "".join(f"  define void @{name}() #0 {{\n    unreachable\n  }}\n" for name in cases)
+    return HEAD + names + TAIL + "".join(
+        f"---\nname: {name}\ntracksRegLiveness: true\nbody: |\n  bb.0:\n    liveins: $vgpr0, $vgpr1\n    %x:_(i32) = COPY $vgpr0\n"
+        "    %y:_(i32) = COPY $vgpr1\n" + "".join(f"    {line}\n" for line in case[side]) +
+        "    $vgpr2 = COPY %r(i32)\n    S_ENDPGM 0, implicit $vgpr2\n...\n" for name, case in cases.items())
+
+
+def rewrite(old, new):
+    return "inputs %x:_(i32), %y:_(i32)\n" + "\n".join([*old, "ret %r", "=>", *new, "ret %r"]) + "\n"
+
+
+def run(*args, code):
+    result = subprocess.run([gm, *args], capture_output=True, text=True)
+    assert result.returncode == code, (args, result.returncode, result.stdout, result.stderr)
+    return json.loads(result.stdout) if result.stdout else result.stderr
+
+
+def compare(directory, cases, code, *options):
+    paths = []
+    for side in range(2):
+        path = Path(f"{directory}-{side}.mir")
+        path.write_text(module(cases, side))
+        paths.append(path)
+    report = run("diff", *paths, *options, "--strict-ci", "--no-cache", "--output", directory, code=code)
+    return report["runs"][0]["functions"], report["summary"]
+
+
+def stopped(row):
+    assert row["status"] == "TIMEOUT" and row["reason"] == REASON, row
+    assert not {"witness", "claim", "certificate", "replay"} & row.keys(), row
+
+
+def rejected(directory, change, message):
+    """A changed report has no acceptance."""
+    path = Path(directory) / "report.json"
+    saved = path.read_text()
+    changed = change(saved)
+    assert changed != saved
+    path.write_text(changed)
+    error = run("replay", "--strict", "--evidence", directory, code=2)
+    path.write_text(saved)
+    assert message in error, error
+
+
+if __name__ == "__main__" and sys.argv[1] == "prove":
+    # The same claim with a small limit and with the default limit.
+    rows, summary = compare("stopped", {"short": (SHORT, ONE)}, 9, "--forward", "--lean-seconds", "1")
+    stopped(rows["short"])
+    assert (summary["verdict"], summary["timeout"], summary["unknown"], summary["proven"]) == ("TIMEOUT", 1, 0, 0), summary
+    rows, summary = compare("decided", {"short": (SHORT, ONE)}, 4, "--forward", "--witness-queries", "0")
+    counterexample(rows["short"], [32, 32], 1)
+    assert "timeout" not in summary, summary
+
+    # A counterexample of one direction decides the function.
+    rows, summary = compare("mixed", {"both": (MIXED, ONE), "right": (ADD, SWAPPED)}, 4, "--lean-seconds", "10")
+    row = rows["both"]
+    assert (row["status"], row["forwardStatus"], row["reverse"]["status"]) == ("REFUTED", "TIMEOUT", "REFUTED"), row
+    assert row["reason"] == REASON and rows["right"]["status"] == "PROVED", rows
+    assert (summary["refuted"], summary["proven"]) == (1, 1), summary
+
+    # Rewrite files. The verdict of the report has a fixed order.
+    files = {"hard": (HARD, ONE), "wrong": (ADD, SUB), "right": (ADD, SWAPPED), "mixed": (MIXED, ONE)}
+    for name, case in files.items():
+        Path(f"limit-{name}.mir").write_text(rewrite(*case))
+    for directory, names, code, verdict in (("files", ("hard", "wrong", "right"), 4, "REFUTED"), ("partial", ("hard", "right"), 6, "PARTIAL")):
+        report = run("verify", *(f"limit-{name}.mir" for name in names), "--lean-seconds", "10", "--strict-ci", "--output", directory, code=code)
+        stopped(report["results"][0])
+        assert [row["status"] for row in report["results"][1:]] == [{"wrong": "REFUTED", "right": "PROVED"}[name] for name in names[1:]], report
+        assert (report["summary"]["verdict"], report["summary"]["timeout"]) == (verdict, 1), report["summary"]
+    # Without --strict-ci the exit code does not show the verdict.
+    stopped(run("prove", "limit-hard.mir", "--lean-seconds", "1", code=0))
+    stopped(run("prove", "limit-hard.mir", "--lean-seconds", "1", "--strict-ci", code=9))
+    # The certificate of the refuted direction names the limit of the other direction.
+    row = run("prove", "limit-mixed.mir", "--equiv", "--lean-seconds", "10", "--strict-ci", "--certificate", "mixed.gmir", code=4)
+    stopped(row["forward"])
+    assert row["status"] == row["reverse"]["status"] == "REFUTED" and row["replay"] == "ACCEPTED", row
+    assert json.loads(Path("mixed.gmir").read_text())["open"] == {"forward": REASON}
+
+if __name__ == "__main__" and sys.argv[1] == "replay":
+    # Replay makes no search. It accepts the evidence, and the verdict stays TIMEOUT.
+    for directory, verdict in (("stopped", "TIMEOUT"), ("decided", "REFUTED"), ("mixed", "REFUTED"), ("files", "REFUTED"), ("partial", "PARTIAL")):
+        report = run("replay", "--strict", "--evidence", directory, code=0)
+        assert (report["status"], report["summary"]["verdict"]) == ("ACCEPTED", verdict), report
+    for status, message in (("PROVED", "missing recorded claim"), ("UNKNOWN", "invalid unresolved proof diagnostic")):
+        rejected("stopped", lambda text: text.replace('"status":"TIMEOUT"', f'"status":"{status}"'), message)
+        rejected("files", lambda text: text.replace('"status":"TIMEOUT"', f'"status":"{status}"'), "rewrite report digest mismatch")
+    rejected("stopped", lambda text: text.replace(REASON, "kernel did not discharge the complete claim"), "invalid unresolved proof diagnostic")
+    row = run("replay", "--strict", "mixed.gmir", code=0)
+    assert (row["status"], row["forward"]["status"], row["replay"]) == ("REFUTED", "TIMEOUT", "ACCEPTED"), row
+    Path("changed.gmir").write_text(Path("mixed.gmir").read_text().replace(REASON, "no proof"))
+    run("replay", "--strict", "changed.gmir", code=2)
+    # A claim that disappears does not become a time limit.
+    lost = shutil.copytree("decided", "lost")
+    (lost / "claim-0.lean").unlink()
+    run("replay", "--strict", "--evidence", lost, code=2)

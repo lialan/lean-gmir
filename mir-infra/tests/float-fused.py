@@ -93,7 +93,8 @@ def check_pass(width, runs, functions):
             assert products == [mi[4][0][2] for mi in old["insts"] if mi[3] == "G_FADD"]
             if width == 16 and i == 0:
                 # GFX6 promotes each operation to f32 and truncates each result.
-                assert row["status"] == "UNKNOWN" and row["reason"], row
+                # The query for one lane can use the complete time limit.
+                assert row["status"] in ("UNKNOWN", "TIMEOUT") and row["reason"], row
                 assert sum(mi[3] == "G_FPTRUNC" for mi in new["insts"]) == 2 * len(products)
             else:
                 assert row["status"] == "PROVED" and row["scope"] == "Function", row

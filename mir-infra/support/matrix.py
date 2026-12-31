@@ -199,8 +199,6 @@ class Runner:
             row["reason"] = clean(answer.get("reason") or "no reason")
             if opcode:
                 row["reason"] += f" (at {opcode})"
-            if answer.get("reason") == "verifier-timeout" or any(f.get("timeout") for f in answer.get("failures", ())):
-                row["observed"], row["reason"] = TIMEOUT, "a Lean call did not end in the time limit"
         return row
 
     def measure(self, rows, path):
