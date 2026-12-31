@@ -1,9 +1,7 @@
 """Phase 2.10.3 vector-to-word store proofs and legal counterexamples in one sequential context."""
 import hashlib
-import json
 import os
 from pathlib import Path
-import shutil
 import subprocess
 import tempfile
 import unittest
@@ -11,17 +9,13 @@ import unittest
 import legal_mir
 import native_report
 import region_fixtures as fx
-import region_memory
 import region_replay
-import test_memory
-from docs.phase28 import workloads
-from families import _packing
-from region_core import proofplan, schema
-from region_core.canon import RegionError, canonical
-from test_region_replay import edit, reseal
+from pass_captures import functions
 from test_regions import gmir
 
 FIXTURES = fx.ROOT / "tests/gmir/fixtures/memory/packing"
+TARGET = ["-mtriple=amdgcn-amd-amdhsa", "-mcpu=gfx1250"]
+PACKED_THEOREM = "GMIR.MemoryProgram.RefinesOn ⟨[]⟩ Memory.old Memory.new (GMIR.EntryContract.Holds Memory.inputs)"
 PIN = "37a1706d0eac1774701a0a44d9fb4fa542f56fde"
 SOURCE = "llvm/test/CodeGen/AMDGPU/GlobalISel/legalize-store.mir"
 REAL = {f"test_store_global_v4s8_align{a}": "PROVED" for a in (1, 2, 4)}
@@ -67,11 +61,11 @@ def controls(after):
 
 
 def capture(llc, llvm, run_pass):
-    """Follow workloads.inputs with a stable input filename and the same document split."""
+    """Run one pass of llc with a stable input filename and the same document split."""
     source = subprocess.check_output(["git", "-C", llvm, "show", f"{PIN}:{SOURCE}"])
-    data = subprocess.check_output([llc, *workloads.TARGET, "-global-isel-abort=0",
+    data = subprocess.check_output([llc, *TARGET, "-global-isel-abort=0",
                                     f"-run-pass={run_pass}", "-x", "mir", "-", "-o", "-"], input=source)
-    header, docs = workloads.functions(data.decode())
+    header, docs = functions(data.decode())
     return header + "".join(docs[k] for k in REAL)
 
 
@@ -103,23 +97,12 @@ class Stores(unittest.TestCase):
             for side in ("before", "after"):
                 with self.subTest(group=group, side=side):
                     text = (FIXTURES / f"{group}.{side}.mir").read_text()
-                    self.assertEqual(set(workloads.functions(text)[1]), set(names))
+                    self.assertEqual(set(functions(text)[1]), set(names))
                     self.assertIsNone(legal_mir.errors(fx.LLC, text))
-
-    def test_expected_results(self):
-        rows = json.loads((fx.ROOT / "docs/phase210/ledger.json").read_text())["rows"]
-        self.assertEqual(len(rows), len({r["id"] for r in rows}))
-        owned = [x for x in rows if x["owner"] == "C"]
-        self.assertCountEqual([x["id"] for x in owned], [f"210-L{n}" for n in (17, 69, 210, 212, *range(216, 223))])
-        pairs = [(name, row["expected"]) for row in owned for name in row.get("packingCases", [])]
-        self.assertCountEqual(pairs, [*REAL.items(), *((name, want) for name, (want, _) in CONTROLS.items())])
 
 
 @fx.real_library_check
 class Production(unittest.TestCase):
-    @native_report.retired(native_report.DOCUMENTS)
-    def test_gfx1250(self):
-        self.check_group("real", REAL)
 
     def test_two_bytes(self):
         """The prefix rule at another word width, with separate narrowings of physical copies."""
@@ -153,143 +136,4 @@ class Production(unittest.TestCase):
             self.assertEqual(len(answers), 2)
             for answer in answers:
                 self.assertEqual(answer["status"], "ACCEPTED")
-                self.assertEqual(answer["function"]["theorem"], workloads.PACKED_THEOREM)
-
-    def check_group(self, group, expected):
-        with tempfile.TemporaryDirectory() as tmp:
-            out = Path(tmp) / "out" / group / "out"
-            out.parent.mkdir(parents=True)
-            paths = [FIXTURES / f"{group}.{side}.mir" for side in ("before", "after")]
-            run = gmir("diff", *paths, "--forward", "--output", out)
-            native_report.completed(run)
-            rows = native_report.functions(out)
-            self.assertEqual({k: r["status"] for k, r in rows.items()}, expected)
-            replay = region_replay.strict(out)
-            self.assertEqual(replay["status"], "ACCEPTED")
-            answers = {x["name"]: x for x in replay["manifests"]}
-            self.assertCountEqual(answers, expected)
-            for name, want in expected.items():
-                with self.subTest(name=name):
-                    row, answer = rows[name], answers[name]
-                    folder, = out.glob(f"evidence/*-{name}")
-                    request = json.loads((folder / "contract.json").read_bytes())
-                    if name == "swap01":
-                        graphs = {s: json.loads((folder / f"graph.{s}.json").read_bytes()) for s in ("old", "new")}
-                        sides, _ = region_memory.programs(graphs, request)
-                        self.assertIsNone(_packing.plan(sides, request))
-                    slots = request["entry"]["inputs"]
-                    self.assertEqual(len(slots), 5)
-                    self.assertTrue(all(x["origin"] == "physicalLiveIn" for x in slots))
-                    self.assertEqual(request["admissible"], {"and": [{"defined": x["slot"]} for x in slots]})
-                    self.assertEqual(answer["status"], "ACCEPTED")
-                    self.assertEqual(answer["claim"]["status"], want)
-                    self.assertEqual(row["scope"], "Function")
-                    self.assertEqual(row["basis"], "function-theorem" if want == "PROVED" else "function-refutation")
-                    for record in (row, answer):
-                        self.assertEqual(record["entryPolicy"], "gmir-entry-v2")
-                        self.assertEqual(record["direction"], "new_refines_old")
-                        self.assertEqual(record["function"]["status"], want)
-                        self.assertIn("memory-interference:no-other-agent", record["function"]["assumptions"])
-                        self.assertEqual(record["function"]["theorem"], ("¬ " if want == "REFUTED" else "") +
-                                         workloads.PACKED_THEOREM)
-                    if want == "PROVED":
-                        self.assertTrue(workloads.packed_proof(folder, row, answer, workloads.PACKED_STORES.get(name, 1)))
-                        doc = json.loads((folder / "memory.json").read_bytes())
-                        self.assertEqual(doc["blocks"][0]["steps"][0]["rule"], "packBytes")
-                        self.assertEqual(doc["edgeProofs"], [[]])
-                        self.reject(folder, "memory.json", lambda d: d["edgeProofs"].pop())
-                        self.reject(folder, "memory.json", lambda d: d["blocks"][0]["steps"][0].update(new=0))
-                        if group == "real":
-                            self.withdrawn(name, folder, request)
-                    else:
-                        self.witness(name, folder, slots, answer["function"])
-                        self.reject(folder, "refutation.json", lambda d: d["inputs"].pop("$vgpr3"))
-
-            if group == "real":
-                self.check_reader(out, paths, run, replay)
-
-    def check_reader(self, out, paths, run, replay):
-        """Read the same output in the Legalizer workload layout, then remove a required premise."""
-        root = out.parents[2]
-        part = out.parent.name
-        captures = root / "captures/legalize-store"
-        captures.mkdir(parents=True)
-        for path, side in zip(paths, ("before", "after")):
-            shutil.copyfile(path, captures / f"{part}.{side}.mir")
-        meta = dict(source=SOURCE, before=paths[0].name, after=paths[1].name, parts=[dict(name=part, functions=list(REAL))])
-        (root / "index.json").write_text(json.dumps(dict(files={"legalize-store": meta})))
-        again = out.parents[1] / (part + ".replay")
-        again.mkdir()
-        (again / "stdout").write_text(json.dumps(replay))
-        (again / "stderr").write_text("")
-        (again / "code").write_text("0")
-        (out.parent / "code").write_text(str(run.returncode))
-        (out.parent / "stderr").write_text(run.stderr)
-        rows, bad = workloads.judge(root)
-        self.assertEqual(bad, [])
-        self.assertEqual(rows[0]["replayed"], 3)
-        edit(out, "report.json", lambda d: d["functions"][next(iter(REAL))].update(entryPolicy="gmir-entry-v1"))
-        self.assertTrue(workloads.judge(root)[1])
-
-    def withdrawn(self, name, folder, request):
-        old = json.loads((FIXTURES / "withdrawn.json").read_text())[name]
-        inputs = old["inputs"]
-        self.assertEqual(inputs, {"$vgpr0_vgpr1": 1 << 63, "$vgpr2_vgpr3_vgpr4_vgpr5[0:4xi32]": 0})
-        self.assertEqual(len({x["location"] for x in request["entry"]["inputs"]} - inputs.keys()), 3)
-        # Try the archived execution under the current contract. Rebuild the plan without a proof.
-        path = self.copy_evidence(folder)
-        def read(name):
-            return json.loads((path / f"{name}.json").read_bytes())
-        proof = read("function")
-        refutation = schema.stamp("FunctionRefutation/v1", **old, theorem="¬ " + proof["theorem"],
-                                  **{k: proof[k] for k in ("conclusion", "contractHash", "graphs", "programs", "lean", "axioms")})
-        plan = proofplan.build(read("alignment"), request, read("coverage"), read("regions")["regions"],
-                               read("relations"), read("instances")["instances"])
-        (path / "memory.json").unlink()
-        (path / "function.json").unlink()
-        (path / "refutation.json").write_bytes(canonical(refutation) + b"\n")
-        (path / "proof-plan.json").write_bytes(canonical(plan) + b"\n")
-        reseal(path)
-        with self.assertRaisesRegex((RegionError, region_replay.proof.Rejected), "Lean did not confirm the counterexample"):
-            region_replay.strict(path)
-
-    def witness(self, name, folder, slots, answer):
-        proof = json.loads((folder / "refutation.json").read_bytes())
-        inputs, memory = proof["inputs"], proof["memory"]
-        self.assertEqual(inputs, answer["inputs"])
-        self.assertEqual(answer["ends"], dict(old="returns", new="returns"))
-        self.assertEqual(inputs.keys(), {x["location"] for x in slots})
-        for x in slots:
-            v = inputs[x["location"]]
-            self.assertTrue(type(v) is int and 0 <= v < 1 << int(x["type"][1:]))
-        addr = inputs["$vgpr0_vgpr1"]
-        self.assertLessEqual(addr + 4, 1 << 64)
-        self.assertIn([0, addr, 4, 2], memory["rows"])
-        probes = {a - addr for store, a in memory["probes"] if store == 0}
-        lanes = [inputs[f"$vgpr{i}"] & 255 for i in range(2, 6)]
-        if name in ("strict_nsw", "freeze_word"):
-            self.assertEqual(inputs["$vgpr3"], 0x7fffffff)
-            defined = probes & {0, 2, 3}
-            self.assertTrue(defined)
-            if name == "freeze_word":
-                word = memory["coins"][0][-2]  # Last instruction before the store.
-                self.assertTrue(any((word >> (8 * i)) & 255 != lanes[i] for i in defined))
-        else:
-            # Read back only the observed bytes of this certificate's single legal input.
-            a, b, c, d = lanes
-            if name == "swap01":
-                a, b = b, a
-            word = (a & (254 if name == "mask254" else 255)) | (b << (9 if name == "shift9" else 8)) | (c << 16) | (d << 24)
-            self.assertTrue(any((word >> (8 * i)) & 255 != lanes[i] for i in probes & set(range(4))))
-
-    def copy_evidence(self, folder):
-        out = Path(tempfile.mkdtemp(dir=folder.parents[2])) / "forged"
-        shutil.copytree(folder.parents[1], out)
-        return out / "evidence" / folder.name
-
-    def reject(self, folder, file, change):
-        path = self.copy_evidence(folder)
-        edit(path, file, change)
-        test_memory.Forged.seal(path)
-        with self.assertRaises((RegionError, region_replay.proof.Rejected)):
-            region_replay.strict(path)
+                self.assertEqual(answer["function"]["theorem"], PACKED_THEOREM)

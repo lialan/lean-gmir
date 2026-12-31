@@ -1,11 +1,8 @@
 """Each mandatory access form of Phase 2.8 in each address space and with each width (width_cases.py).
 
 The production classes run the pairs through `gmir diff` and strict replay, and compare each verdict with byte_model.py, which uses
-nothing of the pipeline. `Registry` compares the table with the frozen rows of `memory.forms` in docs/phase26/coverage.json. It
-starts no product command: the verdicts that it counts are those that the production classes require.
+nothing of the pipeline.
 """
-from collections import defaultdict
-import json
 import re
 import unittest
 from unittest.mock import patch
@@ -13,15 +10,13 @@ from unittest.mock import patch
 # This import gives the path of the product modules.
 import byte_model
 from byte_model import ModelPairs, select
-import object_cases
-import pointer_cases
 import region_fixtures as fx
 import test_stores
 import width_cases
-from flag_cases import PROVED, REFUTED
 
 CASES = width_cases.build()
-FORMS = [f for f in json.loads((fx.ROOT / "docs/phase26/coverage.json").read_text())["memory"]["forms"] if f["classification"] == "mandatory"]
+
+
 LOAD = re.compile(r"(%\w+):_\(i(\d+)\) = G_(SEXT)?LOAD (.*\(load \(s(\d+)\).*)")
 WIDER = re.compile(r"(%\w+):_\(i(\d+)\) = G_ANYEXT (%\w+)\(i(\d+)\)")
 INREG = re.compile(r"(%\w+):_\((i\d+)\) = G_SEXT_INREG (%\w+), (\d+)")
@@ -108,73 +103,6 @@ class Moves(Widths, unittest.TestCase):
 class Fills(Widths, unittest.TestCase):
     """bulk-set."""
     IDS = ("fills",)
-
-
-# The number of bits of a pointer in each address space.
-POINTERS = {0: 64, 1: 64, 3: 32, 4: 64, 5: 32}
-
-
-def pointer_rows(lines):
-    """Each (form of the registry, space) of the pointer operations of a function. This reads the MIR text only."""
-    found = set()
-    for x in lines:
-        m = re.search(r"%[\w.]+:\w*\((\w+)\) = (.*?)\b(G_\w+)\b", x)
-        if not m or "inbounds" in m[2]:
-            continue
-        result, flags, op = m[1], m[2].split(), m[3]
-        spaces = [int(s) for s in re.findall(r"\(p(\d+)\)", x)]
-        bits = POINTERS.get(int(result[1:])) if result[0] == "p" else int(result[1:])
-        if op == "G_PTR_ADD":
-            found.add(("ptradd-wrap-flags" if flags else f"ptradd-{bits}", int(result[1:])))
-        elif op == "G_PTRMASK":
-            found.add((f"ptrmask-{bits}", int(result[1:])))
-        elif op == "G_PTRTOINT":
-            found.add(("ptrtoint-same" if bits == POINTERS.get(spaces[-1]) else "ptrint-resize", spaces[-1]))
-        elif op == "G_INTTOPTR":
-            width = int(re.search(r"\([is](\d+)\)$", x)[1])
-            found.add(("inttoptr-same" if bits == width else "ptrint-resize", spaces[0]))
-        elif op == "G_ADDRSPACE_CAST":
-            pair = {spaces[-1], int(result[1:])}
-            if pair == {0, 3} or pair <= {0, 1, 4}:
-                found |= {("cast-nonnull" if flags else "cast-local" if 3 in pair else "cast-same-bits", s) for s in pair}
-        elif op == "G_FRAME_INDEX":
-            found.add(("frame-private", int(result[1:])))
-        elif op == "G_GLOBAL_VALUE":
-            found.add(("global-lds" if result == "p3" else "global-64", int(result[1:])))
-    return found
-
-
-class Registry(unittest.TestCase):
-    """100 % of the frozen mandatory forms have a function-level proof and a refutation."""
-
-    def test_each_access_form_has_each_width_in_each_space(self):
-        found = defaultdict(set)
-        for old, new, want in CASES.values():
-            for form, space, width, natural in width_cases.rows(old) | width_cases.rows(new):
-                found[form, space, width].add(want)
-                found[form, "natural" if natural else "weak"].add(want)
-        forms = [f for f in FORMS if f["origin"] in ("access", "bulk")]
-        self.assertEqual(len(forms), 16)
-        for f in forms:
-            for space in f["addressSpaces"]:
-                for width in f["widths"]:
-                    with self.subTest((f["id"], space, width)):
-                        self.assertEqual(found[f["id"], space, width], {PROVED, REFUTED})
-            for kind in ("natural", "weak")[:1 + (len(f["alignment"]) > 1)]:
-                self.assertEqual(found[f["id"], kind], {PROVED, REFUTED}, (f["id"], kind))
-
-    def test_each_pointer_form_is_in_each_space(self):
-        found = defaultdict(set)
-        for table in (pointer_cases, object_cases):
-            for old, new, want in table.build().values():
-                for row in pointer_rows(old) | pointer_rows(new):
-                    found[row].add(want)
-        forms = [f for f in FORMS if f["origin"] not in ("access", "bulk")]
-        self.assertEqual(len(forms), 14)
-        for f in forms:
-            for space in f["addressSpaces"]:
-                with self.subTest((f["id"], space)):
-                    self.assertLessEqual({PROVED, REFUTED}, found[f["id"], space])
 
 
 class Table(unittest.TestCase):

@@ -6,7 +6,6 @@ which is written from LangRef in unbounded integers. `Production` runs the pairs
 of flag_cases.py through `gmir diff` and strict replay.
 """
 import itertools
-import json
 import os
 from pathlib import Path
 import re
@@ -20,13 +19,10 @@ import legal_mir
 import legal_pairs
 import native_report
 import region_program
-import region_replay
-from region_core.canon import RegionError
 from region_core.exec import POISON
 from explicit_semantics import Semantics
 from slots import each, slot
 from test_region_compose import AXIOMS
-from test_region_replay import edit, reseal
 from test_region_report import environment, replay
 from test_regions import gmir
 if __package__:  # loaded as tests.<module> (python -m unittest tests.<module>)
@@ -479,38 +475,6 @@ class Production(legal_pairs.Verified, Pairs, unittest.TestCase):
                         self.assertEqual((wraps[old], wraps[new]), (False, True))
                     else:
                         self.assertTrue(wraps[name.split("_")[1]])
-
-    @native_report.retired(native_report.DOCUMENTS)
-    def test_the_flag_is_in_the_theorem(self):
-        """The Lean text of each function theorem has the condition of each flag."""
-        for name, want in dict(add_both_drop=2, mul_nsw_drop=1, trunc_both_drop=2, zext_nneg_drop=1, or_disjoint_drop=1,
-                               sdiv_exact_drop=1, icmp_samesign_drop=1).items():
-            path, = self.root.glob(f"*/out/evidence/*-{name}")
-            graph = json.loads((path / "graph.old.json").read_bytes())
-            text = "".join(map(region_program.lean_inst, region_program.program(graph).blocks[0][0]))
-            self.assertEqual(text.count("requireBit"), want, name)
-
-    @native_report.retired(native_report.DOCUMENTS)
-    def test_evidence_without_the_flag_is_rejected(self):
-        """A graph that omits a flag, with correct digests, is not a graph of the captured MIR."""
-        for name, side in (("add_nuw_add", "new"), ("or_disjoint_is_add", "old"), ("trunc_nsw_drop", "old")):
-            path, = self.root.glob(f"*/out/evidence/*-{name}")
-
-            def omit(doc):
-                flagged = [x for x in doc["instrs"] if x["flags"]]
-                self.assertTrue(flagged)
-                for x in flagged:
-                    x["flags"] = []
-            before = {p: p.read_bytes() for p in path.iterdir() if p.is_file()}
-            try:
-                edit(path, f"graph.{side}.json", omit)
-                reseal(path)
-                with self.subTest(name), self.assertRaises((RegionError, region_replay.proof.Rejected)):
-                    region_replay.strict(path)
-            finally:
-                for p, data in before.items():
-                    p.write_bytes(data)
-
 
 if __name__ == "__main__":
     unittest.main()

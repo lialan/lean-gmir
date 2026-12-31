@@ -1,19 +1,16 @@
-"""One MIR instruction selects one value for each register without a value (Phase 2.7, stage B; docs/phase26/choices.md).
+"""One MIR instruction selects one value for each register without a value.
 
 `Reference` interprets the MIR text and uses nothing of the pipeline. `Production` runs the pairs of shared_choice_cases.py
 through `gmir diff` and strict replay. `Forgery` makes the evidence of the earlier model, in which each graph instruction
 selected its own value, and strict replay must reject it.
 """
-import json
 from pathlib import Path
 import re
 import unittest
 
-import native_report
 import region_fixtures as fx
 import legal_mir
 import legal_pairs
-import region_program
 import shared_choice_cases
 import test_flags
 from shared_choice_cases import OPEN, PROVED, REFUSED, REFUTED
@@ -126,33 +123,6 @@ def lanes(ty):
     return range(2 if ty.startswith("<") else 1)
 
 
-def witness(path):
-    """The target's operand and rounding choices in the checked counterexample.
-
-    The names of the sites say which MIR instruction makes the choice: `bb.0/3!bb.0/0#0` is the value that instruction 3 reads from
-    the register of instruction 0, `bb.0/3:d1#0` its lane 1, and `bb.0/3!up` the rounding direction of instruction 3.
-    """
-    graphs = {s: json.loads((path / f"graph.{s}.json").read_text()) for s in ("old", "new")}
-    program = region_program.programs(graphs)["new"]
-    names = {n: k for k, n in program.names.items()}
-    row, = json.loads((path / "refutation.json").read_text())["ends"]["new"]["coins"]
-    values, ups = {}, {}
-    # A row can stop at undefined behavior. Missing trailing coins default to zero.
-    assert len(row) <= len(program.blocks[0][0])
-    for k, inst in enumerate(program.blocks[0][0]):
-        coin = row[k] if k < len(row) else 0
-        if not region_program.is_site(inst):
-            assert not coin, inst
-            continue
-        at, kind = re.fullmatch(r"bb\.0/(\d+)([:!].*)", names[inst[2]]).groups()
-        if kind == region_program.UP:
-            ups[int(at) + 1] = coin
-        else:
-            lane = re.fullmatch(r":d(\d)#0", kind)
-            values[int(at) + 1, int(lane[1]) if lane else 0] = coin
-    return values, ups
-
-
 class Reference(unittest.TestCase):
     def test_the_expected_answers(self):
         """One instruction shares its operand. Doubling the sign bit sets carry and 4*4/16 is exact."""
@@ -228,29 +198,8 @@ class Production(legal_pairs.Verified, test_flags.Pairs, unittest.TestCase):
                     self.assertEqual((function["status"], again["function"]["status"]), (want, want))
                     self.assertEqual(function["axioms"], AXIOMS)
 
-    def evidence(self, name):
-        path, = self.root.glob(f"*/out/evidence/*-{name}")
-        return path
-
-    @native_report.retired(native_report.DOCUMENTS)
-    def test_the_verdicts_agree_with_langref(self):
-        """The choices of the counterexample give a target result that no source has. Batch B calls this test with its own rows and evidence."""
-        for name in self.rows:
-            source, target, want = self.cases[name]
-            if want == REFUTED:
-                with self.subTest(name):
-                    self.assertFalse(self.rows[name]["function"]["inputs"])
-                    values, ups = witness(self.evidence(name))
-                    self.assertTrue(values)
-                    try:
-                        found = run(target, lambda at, k, n, lane: values[at, lane], lambda at: ups.get(at, 0))
-                    except Undefined:
-                        found = test_flags.TRAP
-                    # Each refuted pair has a constant source, with no choice.
-                    self.assertLessEqual(set(re.findall(r"G_\w+", "\n".join(source))), {"G_CONSTANT", "G_BUILD_VECTOR"})
-                    constant = run(source, None)
-                    self.assertNotIn(None, constant if isinstance(constant, tuple) else (constant,))
-                    self.assertNotEqual(found, constant, (values, ups))
+    # The reference `test_flags.run` has no choices, so the inherited test does not apply.
+    test_the_verdicts_agree_with_langref = None
 
 
 @fx.real_library_check

@@ -56,27 +56,6 @@ def named(node, name):
     return (node.attr if isinstance(node, ast.Attribute) else getattr(node, "id", None)) == name
 
 
-def tampering_tests():
-    """{module: test names} of the table of tampering tests (U07) in docs/phase25/acceptance.md."""
-    text = (ROOT / "docs/phase25/acceptance.md").read_text()
-    section = text.split("### U07: tampering", 1)[1].split("\n### ", 1)[0]
-    found = {}
-    for line in section.splitlines():
-        if not line.startswith("| ") or line.startswith("|---"):
-            continue
-        cell = line.split("|")[2]
-        module = None
-        for token in re.findall(r"`(test_\w+(?:\.test_\w+)?)`", cell):
-            if "." in token:
-                module, token = token.split(".")
-                found.setdefault(module, set()).add(token)
-            elif module is None:
-                module = token
-            else:
-                found.setdefault(module, set()).add(token)
-    return found
-
-
 @functools.cache
 def imported_strict(module):
     """strict_names() of the module-level functions of another test module, without the functions that it imports."""
@@ -109,7 +88,7 @@ def isolation(text, listed=()):
     """Return (True if `setUpModule` isolates the module, the problems) of the source of one test module.
 
     A problem is a protected test (see tests/library_isolation.py) that can run with a variable of the cache.
-    `listed` holds the names of tests that are protected because docs/phase25/acceptance.md lists them.
+    `listed` holds the names of tests that are protected because library_isolation.LISTED has them.
     """
     tree = ast.parse(text)
     top = {n.name: n for n in tree.body if isinstance(n, (ast.FunctionDef, ast.ClassDef))}
@@ -169,8 +148,8 @@ def isolation(text, listed=()):
 
 
 def scan(path):
-    """isolation() of one test module, with the tests that docs/phase25/acceptance.md lists for it."""
-    return isolation(path.read_text(), tampering_tests().get(path.stem, ()))
+    """isolation() of one test module, with the tests that library_isolation.LISTED has for it."""
+    return isolation(path.read_text(), library_isolation.LISTED.get(path.stem, ()))
 
 
 def isolated_modules():
@@ -748,7 +727,7 @@ class Fake(unittest.TestCase):
             real_library_check(check)()
             with mock.patch.object(test_region_repairs, "gmir", side_effect=first), self.assertRaises(Stop):
                 test_region_repairs.Evidence("test_mixed_strict_cli").test_mixed_strict_cli()
-            # Tampering tests that the scan finds from their content or from docs/phase25/acceptance.md (U07).
+            # Tampering tests that the scan finds from their content or from library_isolation.LISTED.
             for module, cls, name, command in (("test_pipeline", "Pipeline", "test_directions_and_adapters", "gmir"),
                                                ("test_cli", "Commands", "test_binding", "cli"),
                                                ("test_cli", "Commands", "test_export_and_kernel", "cli")):
@@ -920,7 +899,7 @@ class Isolation(unittest.TestCase):
         for body, expected in cases.items():
             with self.subTest(body):
                 self.assertEqual(isolation(head + body)[1], expected)
-        # A test that docs/phase25/acceptance.md lists, with an ordinary name and body.
+        # A test of the list, with an ordinary name and body.
         listed = "class A(unittest.TestCase):\n    def test_a(self): pass\n"
         self.assertEqual(isolation(head + listed, {"test_a"})[1], ["A.test_a"])
 
@@ -964,15 +943,15 @@ class Isolation(unittest.TestCase):
             with self.subTest(name):
                 self.assertNotEqual(bare, text)  # The module has protected tests.
                 self.assertNotIn(f"{cls}.{test}",
-                                 isolation(bare, tampering_tests().get(module, ()))[1])
+                                 isolation(bare, library_isolation.LISTED.get(module, ()))[1])
                 self.assertFalse(isolation(text)[0])
                 node = next(n for n in ast.parse(text).body if isinstance(n, ast.ClassDef) and n.name == cls)
                 method = next(f for f in node.body if isinstance(f, ast.FunctionDef) and f.name == test)
                 self.assertEqual(node.decorator_list + method.decorator_list, [])
 
-    def test_each_tampering_test_of_the_acceptance_is_known(self):
-        """The scan gets each test of the table U07 in docs/phase25/acceptance.md, and each one exists."""
-        found = tampering_tests()
+    def test_each_listed_test_exists(self):
+        """library_isolation.LISTED names no test that is gone."""
+        found = library_isolation.LISTED
         self.assertEqual(sum(map(len, found.values())), 26)
         self.assertLessEqual({"test_binding", "test_export_and_kernel"}, found["test_cli"])
         self.assertIn("test_directions_and_adapters", found["test_pipeline"])

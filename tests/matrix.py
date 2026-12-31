@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The consolidated regression matrix of Phase 2.6 (spec section 11): 16 groups, their test groups and their results.
+"""The consolidated regression matrix: 16 groups, their test groups and their results.
 
     PYTHONPATH=tests:region-core/tests python3 -B -S tests/matrix.py jobs [REGEX]   the job list for run_groups.py
     python3 -B -S tests/matrix.py shard N < JOBS                                   one CI shard (0 to 15)
@@ -7,7 +7,7 @@
 
 Each test of `tests/` and `region-core/tests/` belongs to exactly one job, and each job to one of the groups 1 to 12, 14
 and 15. A name starts with its group, for example `g06-test_control-0`. The groups 13 (corpus) and 16 (long chains) are the
-two commands of docs/phase26/measure.py; the check script runs them. `heavy` jobs start several processes each.
+long measurements. No job runs them. `heavy` jobs start several processes each.
 """
 from collections import Counter, defaultdict
 from pathlib import Path
@@ -17,7 +17,6 @@ import unittest
 
 import region_fixtures  # noqa: F401 (sets the module path)
 import families
-from batch_results import cases
 
 HERE = Path(__file__).resolve().parent
 sys.path.append(str(HERE.parent))     # As in `python3 -m unittest` from the root: some tests import `bot` and `tests`.
@@ -40,7 +39,6 @@ MODULES = dict(
     test_regions=(2, 2),
     test_symbolic=(12, 2),
     test_symbolic_float=(12, 2),
-    test_live_extraction=(2, 2),
     test_region_report=(2, 2),
     test_region_capture=(2, 3),
     test_region_lean_binding=(2, 2),
@@ -84,23 +82,18 @@ MODULES = dict(
     test_region_convert=(12, 3),
     test_fastmath=(12, 3),
     test_float_modes=(12, 3),
-    test_coverage=(12, 1),
-    test_memory_registry=(12, 1),
     test_widths=(12, 1),
     test_phase26_fixes=(12, 12),
     test_facts=(12, 1),
     test_fact_directions=(12, 2),
     test_entry_parity=(12, 1),
     test_deferred_27=(12, 1),
-    test_form_evidence=(12, 1),
     test_legalizer=(14, 1),
     test_live_pr=(15, 3),
 )
 # These classes make the evidence of all their tests in `setUpClass`, so a class is one job. The class `Production` of a
 # module that a family declares needs no entry.
 WHOLE = {("test_" + m, c) for m, c in (
-    ("profile_acceptance", "History"),
-    ("phase211", "Corpus"), ("phase211", "Legalizer"),
     ("flags", "Production"), ("shifts", "Production"), ("divisions", "Production"), ("control", "Production"),
     ("choice_production", "Production"), ("multi_result", "Functions"), ("bits", "Functions"), ("entry_parity", "Examples"),
     ("facts", "Production"), ("float_modes", "Limits"), ("float_modes", "Forgery"), ("fastmath", "OtherEvidence"),
@@ -139,6 +132,14 @@ OTHER_LEAN = {"Reflection", "TrustProbe", "Veir"}
 # The owning Lean test classes run these files and check their output, so they have no job of their own.
 AUDITED = {"RegionReading", "RegionRange", "RegionScalars", "RegionFloatMode", "RegionArith", "RegionFastMath"}
 TARGET_LEAN = {"RegionLoop": 7, "RegionTotal": 7, "RegionComposition": 3, "RegionDiscovery": 5, "RegionDiscoveryGiven": 5}
+
+
+def cases(suite):
+    for x in suite:
+        if isinstance(x, unittest.TestSuite):
+            yield from cases(x)
+        else:
+            yield x
 
 
 def place(module):
@@ -191,20 +192,10 @@ def jobs():
 
 
 def partition(lines):
-    """Keep the heavy-first round robin, reserving shard 1 for the Phase 2.11 corpus."""
+    """A round robin over the 16 shards, with the heavy jobs first."""
     parts = [[] for _ in range(16)]
     for index, line in enumerate(sorted(lines, key=lambda row: "-heavy " not in row), 1):
-        cycle, shard = divmod(index, 16)
-        if line.split()[0] == "g02-test_phase211-corpus-heavy":
-            shard = 1
-        elif shard == 1:
-            # Spread only the displaced jobs across shards 0, 2, ..., 15.
-            shard = cycle % 15
-            if shard:
-                shard += 1
-        parts[shard].append(line)
-    if len(parts[1]) != 1:
-        raise ValueError("expected exactly one Phase 2.11 corpus group")
+        parts[index % 16].append(line)
     return parts
 
 
@@ -232,7 +223,7 @@ def report(folders):
     print("| Group | Subject | Jobs | Tests | Skipped |\n|---|---|---|---|---|")
     for g, row in rows.items():
         print(f"| {g} | {GROUPS[g]} | " + (f"{row['jobs']} | {row['tests']} | {row['skipped']} |" if row["jobs"] else
-              "measure.py | | |" if g in (13, 16) else "**not run** | | |"))
+              "no job | | |" if g in (13, 16) else "**not run** | | |"))
     for name, where, reason in skips:
         print(f"- skipped `{where.rpartition('.')[0].split('.')[0]}.{name}`: {reason}")
     if bad:

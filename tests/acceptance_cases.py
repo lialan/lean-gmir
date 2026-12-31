@@ -65,7 +65,7 @@ def build():
     last = good.format(12) + "store i32 %x, %a\n"
     pair("above_last_word", last + "%r = load i32 %s", last + "%r:_(i32) = COPY %y", PROVED)
     # A correct pair. No rule permits a store that only the target has, and no pass of LLVM adds one to an object. The first run
-    # expected PROVED and had no verdict: docs/phase28/acceptance.md has it as an open limit.
+    # expected PROVED and had no verdict. This is an open limit.
     pair("above_added_store", good.format(12) + "%r = load i32 %s", last + "%r = load i32 %s", OPEN)
     back = good.format(-4) + "%b = %a + 4\n%r = load i32 %b"
     pair("below_and_back", back, good.format(-4) + "%r:_(i32) = COPY %y", PROVED)

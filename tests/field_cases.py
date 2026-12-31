@@ -4,7 +4,7 @@ The format and the four expectations are those of flag_cases.py. An OPEN pair mu
 constant operands are outside the range that LLVM gives, nothing proves that operands from registers are inside it,
 or the verdict depends on the meaning of a poison operand.
 READS_MORE has pairs in which the new side reads one more input. An overflowing nsw addition makes that operand poison
-and poisons the merged or inserted value (docs/phase26/bit-composition.md, F27-045).
+and poisons the merged or inserted value (F27-045).
 """
 import region_fixtures as fx
 from flag_cases import OPEN, PROVED, REFUTED, TAIL, VALID, add

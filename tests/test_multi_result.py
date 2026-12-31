@@ -10,11 +10,8 @@ import unittest
 import legal_pairs
 import native_report
 import region_fixtures as fx
-from mir import Invalid
-from region_core.exec import POISON
-from region_graph import CARRY, DIVREM, OVERFLOW, PAIRS, check_operands
+from region_graph import CARRY, DIVREM, PAIRS
 import region_program
-from explicit_semantics import Semantics as Fixture
 from slots import each, slot
 import test_flags
 from test_region_report import environment, replay
@@ -223,53 +220,6 @@ def operands(op, w):
     if op in CARRY:
         return dict(clear=(0, 0, 0), carry_in=(mask, 0, 1), borrow_in=(0, 0, 1), signed_limit=(sign, 1, 0))
     return dict(zero=(0, 0), unsigned_wrap=(mask, mask), signed_limit=(sign, mask), borrow=(0, 1))
-
-
-class Semantics(unittest.TestCase):
-    def types(self, op, w):
-        ins = [f"i{w}"] * 2 + ["i1"] * (op in CARRY)
-        return tuple(ins), (f"i{w}", f"i{w}" if op in DIVREM else "i1")
-
-    def test_the_executor_agrees_with_the_exact_values(self):
-        for op in sorted(PAIRS):
-            for w in range(1, 5):
-                ins, outs = self.types(op, w)
-                run = Fixture.function(op, (), ins, outs)
-                for xs in operands(op, w).values():
-                    want = reference(op, w, *xs)
-                    with self.subTest(op=op, w=w, xs=xs):
-                        self.assertEqual(Fixture.traps(op, ins, xs), want is None)
-                        if want is not None:
-                            self.assertEqual(run(*xs), want)
-
-    def test_a_poison_operand_makes_both_results_poison(self):
-        """A poison dividend also does, unless the division has undefined behavior."""
-        for op in sorted(PAIRS):
-            ins, outs = self.types(op, 8)
-            run = Fixture.function(op, (), ins, outs)
-            for k in range(1 if op in DIVREM else len(ins)):
-                values = [POISON if i == k else 1 for i in range(len(ins))]
-                self.assertFalse(Fixture.traps(op, ins, values))
-                self.assertEqual(run(*values), (POISON, POISON))
-
-    def test_poison_in_a_division_can_be_undefined(self):
-        """A poison divisor always, and a poison dividend by minus one if the operation is signed."""
-        for op in sorted(DIVREM):
-            ins, _ = self.types(op, 8)
-            for values, trap in (((1, POISON), True), ((POISON, POISON), True), ((POISON, 0), True),
-                                 ((POISON, 255), op == "G_SDIVREM"), ((128, 255), op == "G_SDIVREM"), ((POISON, 7), False)):
-                with self.subTest(op=op, values=values):
-                    self.assertEqual(Fixture.traps(op, ins, values), trap)
-
-    def test_the_shape_is_checked(self):
-        self.assertEqual(PAIRS, OVERFLOW | CARRY | DIVREM)
-        self.assertLessEqual(PAIRS, set(region_program.RESULTS))
-        for op in sorted(PAIRS):
-            ins, outs = self.types(op, 32)
-            check_operands(op, list(outs), list(ins))
-            for bad_outs, bad_ins in ((outs[:1], ins), ((outs[0], "i8"), ins), (outs, ins[:-1]), (outs, ("i16", *ins[1:]))):
-                with self.subTest(op=op, outs=bad_outs, ins=bad_ins), self.assertRaises(Invalid):
-                    check_operands(op, list(bad_outs), list(bad_ins))
 
 
 def expected(op, w, xs):

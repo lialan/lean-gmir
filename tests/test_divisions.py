@@ -9,16 +9,12 @@ import unittest
 
 import division_cases
 import legal_pairs
-import native_report
 import region_fixtures as fx
 import region_program
-import region_replay
 import test_flags
 import traps
 from mir import encode_inputs, read_rewrite
 from test_worker import evaluate
-from region_core.canon import RegionError, digest, loads
-from test_region_replay import edit, reseal
 
 SOURCE = (fx.ROOT / "tests/RegionDivisions.lean").read_text()
 AXIOMS = {"propext", "Classical.choice", "Quot.sound"}
@@ -122,61 +118,6 @@ class Production(legal_pairs.Verified, test_flags.Pairs, unittest.TestCase):
                 self.assertTrue(x < 0 and x % divisor)
         x, y = self.inputs("sdiv_exact_add")
         self.assertTrue(abs(x) % abs(y))
-
-    @native_report.retired(native_report.DOCUMENTS)
-    def test_the_theorem_has_the_condition(self):
-        """B19: each trap of the new side has a reason in the composition.
-
-        A changed division has a local statement about its conditions. A division that both sides run has the
-        condition of the old side as its reason (`shared`), also if a changed region computes the divisor.
-        """
-        for name, changed in (("srem_lowered", True), ("arm_urem_lowered", True), ("urem_lowered_changed_divisor", True),
-                              ("udiv_changed_divisor", False), ("srem_changed_divisor", False)):
-            with self.subTest(name):
-                path = self.evidence(name)
-                composition = loads((path / "composition.json").read_bytes())
-                step, = [s["traps"] for b in composition["blocks"] for s in b["steps"] if "traps" in s]
-                self.assertTrue(step["all"])
-                self.assertEqual((bool(step["show"]), bool(step["shared"])), (changed, not changed))
-                marked = [p for p in path.glob("*.mir") if p.read_bytes().startswith(traps.HEADER.encode() + b"\n")]
-                self.assertEqual(bool(marked), changed)
-
-    @native_report.retired(native_report.DOCUMENTS)
-    def test_evidence_about_another_division_is_rejected(self):
-        """Another reason for a trap, no reason, a step without conditions, and a graph with another operation."""
-        def step(change):
-            def apply(doc):
-                here, = [s for b in doc["blocks"] for s in b["steps"] if "traps" in s]
-                change(here)
-            return "composition.json", apply
-
-        def exchange(doc):
-            found = [x for x in doc["instrs"] if x["opKey"] == "G_SDIV"]
-            self.assertTrue(found)
-            for ins in found:
-                ins["opKey"] = "G_UDIV"
-        path = self.evidence("srem_lowered")
-        before = {p: p.read_bytes() for p in path.rglob("*") if p.is_file()}
-        for name, (file, change) in dict(
-                no_conditions=step(lambda s: s.pop("traps")), no_reason=step(lambda s: s["traps"].update(all=[])),
-                not_shown=step(lambda s: s["traps"].update(show=[])),
-                not_assumed=step(lambda s: s["traps"].update(assume=[])),
-                other_position=step(lambda s: s["traps"].update(all=[1])),
-                other_field=step(lambda s: s["traps"].update(why="safe")),
-                unsigned_graph=("graph.new.json", exchange)).items():
-            try:
-                edit(path, file, change)
-                if file == "composition.json":
-                    composition = loads((path / file).read_bytes())
-                    edit(path, "function.json", lambda d: d.update(composition=digest(composition)))
-                reseal(path)
-                with self.subTest(name), self.assertRaises((RegionError, region_replay.proof.Rejected)):
-                    region_replay.strict(path)
-            finally:
-                for p, data in before.items():
-                    p.write_bytes(data)
-        self.assertEqual(region_replay.strict(path)["status"], "ACCEPTED")
-
 
 if __name__ == "__main__":
     unittest.main()

@@ -11,10 +11,7 @@ import tempfile
 import unittest
 
 import control_cases
-import division_cases
-import flag_cases
 import region_fixtures as fx
-import shift_cases
 import test_flags
 from flag_cases import OPEN, PROVED, REFUTED
 from test_flags import TRAP, allowed, observed, registers, seen, signed
@@ -316,28 +313,6 @@ class Production(LocalPairs, unittest.TestCase):
                 self.assertNotEqual(run(source, given), TRAP)
         given = registers((None, None)) | self.inputs("observe_poison_back")
         self.assertEqual(observed(run(self.cases["observe_poison_back"][1], given)), {"$vgpr0": None})
-
-
-class Ledger(unittest.TestCase):
-    """docs/phase26/package-b.md is the index of B01 to B28. Each row names pairs with their verdict.
-
-    The Production class of each case module checks these verdicts in the pipeline and in strict replay.
-    """
-
-    def test_each_case_has_evidence(self):
-        text = (fx.ROOT / "docs/phase26/package-b.md").read_text()
-        rows = {m[1]: m.groups()[1:] for m in re.finditer(r"^\| (B\d\d) \| (.*) \| (.*) \| (.*) \|$", text, re.M)}
-        self.assertEqual(sorted(rows), [f"B{k:02}" for k in range(1, 29)])
-        known = dict(flag=flag_cases.build(), shift=shift_cases.build(), division=division_cases.build(),
-                     control=control_cases.build())
-        for key, columns in rows.items():
-            with self.subTest(key):
-                self.assertTrue(any("`" in x for x in columns))
-                for want, cell in zip((PROVED, REFUTED, OPEN), columns, strict=True):
-                    found = re.findall(r"`(\w+):(\w+)`", cell)
-                    self.assertEqual(len(found), cell.count("`") // 2)
-                    for module, name in found:
-                        self.assertEqual(known[module][name][2], want, name)
 
 
 if __name__ == "__main__":

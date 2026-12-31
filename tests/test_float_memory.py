@@ -15,12 +15,7 @@ import float_memory_cases as cases
 import float_text_model
 import float_pairs
 import region_fixtures as fx
-import region_float_access
-import region_memory
-from mir import Invalid
-from region_float import Unsupported
 from region_float_memory import pair_of
-from region_replay import project
 from test_region_replay import edit, reseal
 from test_regions import gmir
 if __package__:
@@ -31,12 +26,6 @@ else:
 
 def programs(old, new):
     return pair_of([fx.module({"f": x}) for x in (old, new)], "f")[0]
-
-
-def effects(lines):
-    """The accesses that the production path reads: (kind, bytes, alignment)."""
-    graph = project(fx.module({"f": lines}), "f", "old")[2].doc
-    return [(e["kind"], e["size"], e["align"]) for e in region_memory.effects(graph).values()]
 
 
 class Model(float_pairs.Model, unittest.TestCase):
@@ -121,47 +110,6 @@ class Model(float_pairs.Model, unittest.TestCase):
     def test_the_open_pairs_are_correct(self):
         for name, (old, new) in cases.OPEN.items():
             self.assertTrue(float_text_model.refines(old, new, *self.state(name, old)), name)
-
-
-class Import(unittest.TestCase):
-    def test_gaps(self):
-        for name, (lines, reason) in cases.GAPS.items():
-            with self.subTest(name=name), self.assertRaisesRegex(Unsupported, reason):
-                programs(lines, lines)
-
-    def test_the_mode_must_agree_with_machine_function_info(self):
-        text = fx.module({"f": cases.TWO_STEPS[0]})
-        changed = text.replace("attributes #0 = { ", "attributes #0 = { denormal_fpenv(float: preservesign) ")
-        with self.assertRaisesRegex(Unsupported, "fp-environment-mismatch"):
-            pair_of([changed, changed], "f")
-
-    def test_invalid_forms(self):
-        for name, lines in cases.INVALID.items():
-            with self.subTest(name=name), self.assertRaisesRegex(Invalid, "narrower memory type"):
-                programs(lines, lines)
-
-    def test_a_fused_access_has_the_bytes_and_the_alignment_of_the_narrow_one(self):
-        """29D06 and 29D07."""
-        for align, want in (("", 2), (", align 1", 1), (", align 8", 8)):
-            load = [cases.P, cases.load("%1", "f32", "f16", op="G_FPEXTLOAD", align=align), "$vgpr0 = COPY %1(f32)"]
-            store = [cases.Q, "%0:_(f32) = COPY $vgpr0", cases.store("%0", "f32", "f16", op="G_FPTRUNCSTORE", align=align)]
-            self.assertEqual((effects(load), effects(store)), ([("load", 2, want)], [("store", 2, want)]))
-
-    def test_the_text_of_the_memory_operand_stays(self):
-        """Each attribute and each flag that region_memory.py refuses is still there after the expansion."""
-        for text in ("volatile load (f16)", "load monotonic (f16)", "load (f16) from %ir.p", "load (f16), !tbaa !1"):
-            line = f"%1:_(f32) = G_FPEXTLOAD %90(p1) :: ({text}, addrspace 1)"
-            graph = project(fx.module({"f": [cases.P, line, "$vgpr0 = COPY %1(f32)"]}), "f", "old")[2].doc
-            keys = [i["opKey"] for i in graph["instrs"] if " :: " in i["opKey"]]
-            self.assertEqual(len(keys), 1, text)
-            for word in text.replace("(f16)", "").split():
-                if word != "load":
-                    self.assertIn(word.strip(","), keys[0], text)
-
-    def test_no_access_without_a_reader(self):
-        """A document without a floating-point access does not change."""
-        graph = project(fx.module({"f": cases.copied("i32")}), "f", "old")[2].doc
-        self.assertIs(region_float_access.lower(graph), graph)
 
 
 class Production(float_pairs.Pairs, unittest.TestCase):

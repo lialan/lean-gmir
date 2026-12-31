@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Run the test groups of a stage check script in parallel. Optionally skip a group that already passed in the
-identical state. docs/phase26/test-groups.md is the manual.
+identical state.
 
 One group in each line of JOBS: a name, then one Lean file or unittest names. The Lean modules for leanchecker follow
 the name "leanchecker" or "leanchecker-...".

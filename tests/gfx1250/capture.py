@@ -1,12 +1,13 @@
-"""Reproduce the frozen gfx1250 MIR from the repository root, without changing the ledger."""
+"""Read the saved gfx1250 MIR of this directory, and make a snapshot again with the pinned compiler.
+
+cases.json names each input below docs/gfx1250, its place at the time of the capture.
+"""
 import hashlib
-import json
 from pathlib import Path
 import re
 import subprocess
-import sys
 
-DOCS = Path("docs/gfx1250")
+DOCS = Path(__file__).resolve().parent
 PIN = "37a1706d0eac1774701a0a44d9fb4fa542f56fde"
 
 
@@ -32,8 +33,12 @@ def verify(llc, target, data):
                    input=data, check=True)
 
 
+def source_of(recipe):
+    return DOCS / Path(recipe["input"]).relative_to("docs/gfx1250")
+
+
 def capture(llc, recipe):
-    source = Path(recipe["input"])
+    source = source_of(recipe)
     if sha(source.read_bytes()) != recipe["inputSHA256"]:
         raise ValueError(f"changed source {source}")
     target = recipe["target"]
@@ -89,20 +94,3 @@ def observed(body):
     for op in operations:
         op["observedResults"] = [i for i, reg in enumerate(op.pop("defs")) if reg in live]
     return dict(observations=outputs, operations=operations)
-
-
-def reproduce(llc, recipes, out):
-    out.mkdir(parents=True)
-    for name, recipe in recipes.items():
-        print(name, flush=True)
-        data = capture(llc, recipe)
-        (out / (name + ".mir")).write_bytes(data)
-        if sha(data) != recipe["sha256"]:
-            raise ValueError(f"changed capture {name}")
-
-
-if __name__ == "__main__":
-    llc, ir_tools, directory = sys.argv[1:]
-    ledger = json.loads((DOCS / "cases.json").read_bytes())
-    print(toolchain(llc, ir_tools))
-    reproduce(llc, ledger["snapshots"], Path(directory))

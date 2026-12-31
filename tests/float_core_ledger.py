@@ -4,7 +4,7 @@
     mathematics  theorems about one lane or about one access. They are not about a function
     refused      forms without a meaning, and pairs that the product leaves open. There is no verdict
 A name in `production` is a name of `CASES`. `FROZEN` maps each case of the frozen ledger (stage 29-G,
-docs/phase29/ledger.json) to the pairs that are its evidence. tests/float_text_model.py is the independent reference for each one.
+tests/data/float-ledger.json) to the pairs that are its evidence. tests/float_text_model.py is the independent reference for each one.
 `Ledger` in tests/test_float_vectors.py tests that each name exists, and that each case has one row.
 """
 import float_pairs

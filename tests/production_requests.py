@@ -68,7 +68,6 @@ COMPARED = """
     test_ir
     test_legalizer
     test_library_cache
-    test_live_extraction
     test_loads
     test_memory
     test_memory_context
@@ -76,14 +75,12 @@ COMPARED = """
     test_memory_contract
     test_memory_kernel
     test_memory_model
-    test_memory_registry
     test_multi_result
     test_phase26_fixes
     test_pipeline
     test_pointers
     test_pr_boundaries
     test_pr_frontend
-    test_preisel
     test_preisel_scalar
     test_refinement
     test_range_facts
@@ -107,25 +104,23 @@ COMPARED = """
     test_semantic_profiles
     test_resize
     test_scalar_pairs
+    test_shared_choices
     test_shared_semantics
     test_shifts
     test_slices
     test_smin3
     test_stores
     test_summary
+    test_truths
     test_vector_stores
     test_widths
 """.split()
 # These modules can reach the checker, but they have no request that two checkouts can answer.
 EXCLUDED = dict(
-    test_phase211="Its matrix jobs compare the same historical inputs and strict replays on three pinned products.",
     no_fuzzing="It audits the CLI with fixed fixtures and an isolated interpreter.",
     test_cut="It injects rejected candidates and checks verifier control flow in process.",
-    test_coverage="It reads the declarations and the case tables. It gives no request.",
     test_families="Its requests need a family that the other checkout does not have, or they test verdicts.py itself.",
-    test_forms="Its functions are the boundary of a rule that Phase 2.7 F0 changed, so an older checkout has other answers. "
-                        "The inventory docs/phase26/coverage.json has the answers to the probes, and `form_probes.py check` compares them.",
-    test_gisel_ops="It calls the parser of rewrites. It gives no request.",
+    test_forms="Its functions are the boundary of a rule that Phase 2.7 F0 changed, so an older checkout has other answers.",
     test_live_pr="`verify --pr` with a local repository: the PR numbers follow fixture order, and the answer names "
                  "them. test_entry_parity shows that `--pr` gives the answer of `diff`, and that one is compared.",
     test_region_choice="It calls the executor and the renderer for the pairs of choice_cases, which is a compared table.",
@@ -138,7 +133,6 @@ EXCLUDED = dict(
     test_symbolic_float="It checks generated circuits and a pair in the compared float_cases table.",
     test_statement_nodes="It checks worker registry indices and internal DAG and schedule representations. No CLI request.",
     test_worker="It tests the protocol of the worker process. It gives no request.",
-    bench_regions="A benchmark, not a test.",
     bench_wordsym="A benchmark, not a test.",
 )
 # Case tables that `verdicts.tables` cannot write, because their functions have stack objects. The test module gives the requests.
@@ -162,7 +156,7 @@ AUDIT = "(test_refinement.Refinement.test_each_function_claim_has_a_library_audi
 REACH = re.compile(r"\bBIN\b|bin/gmir\b|\bgmir\(|\bcheck_slice\(|\bfx\.extract\(|live_repo"
                    r"|^\s*(?:import|from) (?:proof|regions|gisel|verify|offline|live_pr|cli|region_replay|region_program|mir)\b", re.M)
 # Python files of the test directories that are neither a test module nor a case table.
-TOOLS = set("batch_a batch_b batch_c batch_d batch_results bench_library_cache bench_regions bench_wordsym byte_model command_time complete_domain explicit_semantics no_fuzzing float_captures float_pairs float_reference float_verdicts form_evidence form_index form_probes legal_mir legal_pairs library_isolation live_repo matrix pr_capture production_requests profile_baseline region_fixtures release27_and release27_demo reverse_requests run_groups slots support symbolic_encoding symbolic_float_encoding verdicts".split())
+TOOLS = set("bench_library_cache bench_wordsym byte_model command_time complete_domain explicit_semantics no_fuzzing float_captures float_targets float_pairs float_reference float_verdicts legal_mir legal_pairs library_isolation live_repo matrix pass_captures pr_capture production_requests region_fixtures reverse_requests run_groups slots support symbolic_encoding symbolic_float_encoding verdicts".split())
 # Commands that give an answer about a program. `replay` needs evidence: `verdicts.py record --replay` runs it.
 COMMANDS = {"analyze", "check", "diff", "eval", "export-lean", "offline", "pass", "prove", "review", "validate", "verify"}
 WRITTEN = {"--output": "{out}", "--certificate": "{out}.gmir"}

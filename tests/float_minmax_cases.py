@@ -1,6 +1,6 @@
 """MIR pairs for the open point `flush-minmax` and for G_FMAD with a register that has no value (Phase 2.9, B3).
 
-The expected verdicts come from LangRef.md, "denormal_fpenv", from docs/phase29/forms.json and from docs/phase26/choices.md, before
+The expected verdicts come from LangRef.md, "denormal_fpenv", and from tests/data/float-forms.json, before
 any run. `build` maps a name to (IDs, old body, new body, expected, attribute), as `float_wide_cases.build` does. `attribute` is the
 text of `denormal_fpenv`, or None. `mode_cases.moded` writes the text of a function with its live-ins and with the machine modes that
 belong to the attribute.

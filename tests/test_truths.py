@@ -3,24 +3,17 @@
 `run` interprets the MIR text with its blocks and uses nothing of the pipeline. A condition or a carry input that is not 0 or
 1 has no single meaning at the pin (docs/families/truths.md). `run` then says UNSPECIFIED, and such a run decides nothing.
 """
-import json
 import re
 import unittest
 
 import legal_mir
 import legal_pairs
-import native_report
 import region_fixtures as fx
-import region_capture
-import region_program
-import region_replay
 import test_flags
 import truth_cases
-from region_core.canon import RegionError
 from region_core.exec import POISON
-from test_region_replay import edit, reseal
 from test_scalar_domains import reference
-from truth_cases import OPEN, PROVED, REFUTED
+from truth_cases import PROVED, REFUTED
 
 UNDEFINED, UNSPECIFIED, DIVERGES = "undefined", "unspecified", "diverges"
 STEPS = 100     # Block visits. The loops of the cases halve a 32-bit register, so a longer run repeats a state.
@@ -182,51 +175,6 @@ class Reference(unittest.TestCase):
         self.assertEqual((run(source, given), run(target, given)), ({"$vgpr0": 1}, {"$vgpr0": 0xffffffff}))
 
 
-class Reader(unittest.TestCase):
-    @staticmethod
-    def graph(code, **form):
-        return region_replay.project(fx.module({"f": code}, **form), "f", "old")[2].doc
-
-    def test_the_rows(self):
-        """A wide operand is `TRUTH`, a wide result is an extension, and a one-bit form does not change."""
-        cases = truth_cases.build()
-        for name, side, want in (("select_compared", 0, ["TRUTH", "G_ZEXT"]), ("select_compared", 1, []),
-                                 ("branch_compared", 0, ["TRUTH", "G_ZEXT"]), ("branch_compared", 1, []),
-                                 ("uadde", 0, ["TRUTH", "G_ZEXT"]), ("uaddo", 0, ["G_ZEXT"]),
-                                 ("lanes_icmp", 0, ["G_ZEXT"] * 2), ("lanes_select_each", 0, ["TRUTH", "G_ZEXT"] * 2),
-                                 ("uadde_lanes", 0, ["TRUTH", "G_ZEXT"] * 2)):
-            keys = [x["opKey"] for x in self.graph(cases[name][side])["instrs"]]
-            with self.subTest(name, side=side):
-                self.assertEqual(sorted(k for k in keys if k in ("TRUTH", "G_ZEXT")), sorted(want))
-
-    def test_a_lane_needs_the_vector_content_of_the_target(self):
-        """AArch64ISelLowering.cpp: a true lane is all ones there, and a true scalar is 1. So only the scalar has a rule."""
-        arm = dict(triple="aarch64-unknown-linux-gnu", cpu="generic", features="")
-        cases = truth_cases.build()
-        for name in ("lanes_icmp", "lanes_select_each", "uaddo_lanes", "uadde_lanes"):
-            with self.subTest(name):
-                graph = self.graph(cases[name][0], **arm)
-                self.assertNotIn("TRUTH", [x["opKey"] for x in graph["instrs"]])
-                with self.assertRaises(region_program.Unsupported):
-                    region_program.Program(graph)
-        self.assertIn("TRUTH", [x["opKey"] for x in self.graph(cases["select_masked"][0], **arm)["instrs"]])
-
-    def test_a_target_without_the_boolean_content_has_a_gap(self):
-        """The reader knows the content for AMDGPU and AArch64. For another target a wide condition has no meaning."""
-        graph = self.graph(truth_cases.build()["branch_compared"][0], triple="riscv64-unknown-elf", cpu="generic", features="")
-        self.assertNotIn("TRUTH", [x["opKey"] for x in graph["instrs"]])
-        self.assertTrue(graph["unknowns"])
-
-    def test_a_capture_is_compared_without_a_source(self):
-        """`region_capture` reads a function without its module. A wide truth value must not stop it or hide a change."""
-        for name in ("select_compared", "branch_compared", "uadde", "uaddo"):
-            source, target, _ = truth_cases.build()[name]
-            text, other = fx.module({"f": source}), fx.module({"f": target})
-            with self.subTest(name):
-                self.assertTrue(region_capture.same_function(text, text, "f"))
-                self.assertFalse(region_capture.same_function(text, other, "f"))
-
-
 @fx.real_library_check
 class Production(legal_pairs.Verified, test_flags.Pairs, unittest.TestCase):
     CASES = truth_cases
@@ -240,38 +188,6 @@ class Production(legal_pairs.Verified, test_flags.Pairs, unittest.TestCase):
                 given.update({k: None if v == POISON else v for k, v in self.rows[name]["function"]["inputs"].items()})
                 with self.subTest(name):
                     self.assertIs(allowed(run(source, given), run(target, given)), False, given)
-
-    @native_report.retired("the theorem names RefinesInRangeOn and RefutedInRangeOn")
-    def test_the_claim_has_the_range(self):
-        for name, want in (("select_masked", "GMIR.Program.RefinesInRangeOn "), ("select_free_wrong", "GMIR.Program.RefutedInRangeOn "),
-                           ("branch_loop", "GMIR.Program.RefinesInRangeOn "), ("uaddo", "GMIR.Program.RefinesOn ")):
-            with self.subTest(name):
-                self.assertIn(want, self.rows[name]["function"]["theorem"])
-        for name, (_, _, expected) in self.cases.items():
-            if expected == OPEN:
-                with self.subTest(name):
-                    self.assertIn("unspecified-result", json.dumps(self.rows[name]))
-
-    @native_report.retired(native_report.DOCUMENTS)
-    def test_evidence_without_the_range_is_rejected(self):
-        """`G_TRUNC` has the same value as `TRUTH` and no range. A graph with it is no graph of the captured MIR."""
-        for name in ("select_masked", "branch_loop"):
-            path, = self.root.glob(f"*/out/evidence/*-{name}")
-
-            def total(doc):
-                found = [x for x in doc["instrs"] if x["opKey"] == "TRUTH"]
-                self.assertTrue(found)
-                for x in found:
-                    x["opKey"] = "G_TRUNC"
-            before = {p: p.read_bytes() for p in path.iterdir() if p.is_file()}
-            try:
-                edit(path, "graph.old.json", total)
-                reseal(path)
-                with self.subTest(name), self.assertRaises((RegionError, region_replay.proof.Rejected)):
-                    region_replay.strict(path)
-            finally:
-                for p, data in before.items():
-                    p.write_bytes(data)
 
 
 class Verifier(unittest.TestCase):

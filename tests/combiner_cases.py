@@ -1,4 +1,4 @@
-"""The real combiner input of 27A18 and its changed variants. tests/test_joins.py and tests/batch_a.py use them.
+"""The real combiner input of 27A18 and its changed variants. tests/test_joins.py uses them.
 
 llc makes both snapshots of tests/codegen/context-facts.mir. Two kinds of variant come from these snapshots:
 

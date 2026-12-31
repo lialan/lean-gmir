@@ -1,6 +1,6 @@
 """MIR pairs for 29B10 to 29B13: G_FMA, G_FMAD, the minimum and maximum operations, and products with two uses.
 
-The expected verdicts come from docs/phase29/ledger.json, GenericOpcodes.td and LangRef.md, before any run. `build` has the form of
+The expected verdicts come from tests/data/float-ledger.json, GenericOpcodes.td and LangRef.md, before any run. `build` has the form of
 `float_cases.CASES`: a name maps to (IDs of the ledger, old body, new body, expected). `expected` is PROVED, REFUTED, the start of
 the reason for "no verdict", or None for a name in OPEN. Constants are bit patterns, so no case depends on the text form of a
 number.
@@ -19,7 +19,7 @@ EXTREMA = {"G_FMINNUM": (False, "num"), "G_FMAXNUM": (True, "num"), "G_FMINNUM_I
            "G_FMAXIMUMNUM": (True, "number")}
 # 29B10: 1 + 2^-23, 1 - 2^-23 and -1. The separate result is +0, and the fused one is -2^-46.
 FUSION, FUSED = (0x3F800001, 0x3F7FFFFE, 0xBF800000), 0xA8800000
-# The open point `bf16-fused` of docs/phase29/forms.json: one rounding, and the two roundings through f32.
+# The open point `bf16-fused` of tests/data/float-forms.json: one rounding, and the two roundings through f32.
 BF16_OPEN, BF16_ONCE, BF16_TWICE = (0x3F88, 0x3F88, 0x2180), 0x3F91, 0x3F90
 PLACES = {"f32": ("$vgpr0", "$vgpr1", "$vgpr2"), "f64": ("$vgpr0_vgpr1", "$vgpr2_vgpr3", "$vgpr4_vgpr5")}
 
@@ -179,7 +179,7 @@ def extrema(c):
     # One pair of each kind in the other formats.
     for ty in ("f16", "bf16", "f64"):
         x, top = one(ty), (1 << WIDTH[ty] - 1) - (1 << FRACTION[ty])
-        # docs/phase29/forms.json: no code of the pin makes the IEEE operations in bf16.
+        # tests/data/float-forms.json: no code of the pin makes the IEEE operations in bf16.
         fold("29B12.equal", "equal_" + ty, "G_FMINNUM" if ty == "bf16" else "G_FMINNUM_IEEE", (x, x), x, PROVED, ty=ty)
         fold("29B12.one_nan", "signaling_" + ty, "G_FMINIMUMNUM", (top | 1, x), x, PROVED, ty=ty)
         fold("29B12.zeros", "zeros_" + ty, "G_FMAXIMUM", (1 << WIDTH[ty] - 1, 0), 0, PROVED, ty=ty)

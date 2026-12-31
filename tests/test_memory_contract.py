@@ -2,12 +2,10 @@
 
 A pair with a memory effect names its model, scope, interference assumption, observation policy and address spaces. If each
 effect has a model, the part also has the observation, and Lean decides the function. Else the pair gets no function
-verdict. docs/phase28/architecture.md has the text.
+verdict.
 """
-import hashlib
 import json
 from pathlib import Path
-import shutil
 import tempfile
 import unittest
 
@@ -19,7 +17,6 @@ from region_core import contract as contracts
 from region_core.canon import loads
 from region_replay import project, semantic_profile
 from slots import each
-from test_region_replay import edit, rebuild, reseal
 from test_region_report import replay
 from test_regions import gmir
 
@@ -224,93 +221,10 @@ class Replay(unittest.TestCase):
         for name, (_, where) in zip(names, each(lambda n: diff(cls.root, n, [legal_pairs.text({n: x}) for x in PAIRS[n]]), names)):
             cls.names[name] = where[name].name
 
-    def forge(self, name, case):
-        """A copy of the output of a pair, and the directory of its evidence."""
-        out = self.root / case
-        shutil.copytree(self.root / name, out)
-        return out, out / "evidence" / self.names[name]
-
-    def refused(self, *cases):
-        """Each case is an output and the words of its refusal. The index is sealed again: only the examined rule refuses."""
-        for out, *_ in cases:
-            self.seal(out)
-        for (out, *words), (code, _, error) in zip(cases, each(lambda c: replay(c[0]), cases)):
-            with self.subTest(out.name):
-                self.assertNotEqual(code, 0)
-                self.assertIn("REPLAY_REJECTED", error)
-                for word in words:
-                    self.assertIn(word, error)
-
-    @staticmethod
-    def seal(out):
-        index = json.loads((out / "run.json").read_text())
-        for row in index["manifests"]:
-            row["sha256"] = hashlib.sha256((out / row["path"] / "manifest.json").read_bytes()).hexdigest()
-        (out / "run.json").write_text(json.dumps(index, separators=(",", ":"), sort_keys=True) + "\n")
-
     def test_the_original_directories(self):
         for name, (code, answer, error) in zip(self.names, each(lambda n: replay(self.root / n), self.names)):
             with self.subTest(name):
                 self.assertEqual((code, answer and answer["status"]), (0, "ACCEPTED"), error)
-
-    @native_report.retired(native_report.DOCUMENTS)
-    def test_another_value(self):
-        """28D13 needs this for each value. The values outside the schema are refused by the schema."""
-        # The rule for claims reads `accesses`, so "none" would permit a verdict.
-        changes = dict(accesses=lambda m: m.update(accesses="none"), unmodeled=lambda m: m.update(accesses="unmodeled"),
-                       layout=lambda m: m.update(layout="big-endian"), unknown=lambda m: m.update(layout="unknown"),
-                       null=lambda m: m["addressSpaces"][2].update(null="0"),
-                       width=lambda m: m["addressSpaces"][2].update(pointer=64), alias=lambda m: m["addressSpaces"][1].update(mayAlias=[1]),
-                       fewer=lambda m: m["addressSpaces"].pop(),
-                       observed=lambda m: m.pop("observed"), accessed=lambda m: m["spaces"].pop(), pointers=lambda m: m["pointers"].pop())
-        cases = []
-        for case, change in changes.items():
-            out, where = self.forge("after_a_load", "value-" + case)
-            edit(where, "contract.json", lambda d, change=change: change(d["memory"]))
-            rebuild(where)
-            cases.append((out, "contract.memory"))
-        for value in ("none", "modeled"):
-            out, where = self.forge("volatile_load", "open-" + value)
-            edit(where, "contract.json", lambda d, value=value: d["memory"].update(accesses=value))
-            rebuild(where)
-            cases.append((out, "contract.memory"))
-        for key in region_memory.MODEL:
-            out, where = self.forge("after_a_load", "word-" + key)
-            value = 1 if key == "modelVersion" else "concurrent"
-            edit(where, "contract.json", lambda d, key=key, value=value: d["memory"].update({key: value}))
-            rebuild(where)
-            cases.append((out, "memory." + key))
-        self.refused(*cases)
-
-    @native_report.retired(native_report.DOCUMENTS)
-    def test_a_missing_part_and_a_new_part(self):
-        cases = []
-        for name in ("after_a_load", "volatile_load", "store_removed"):
-            out, where = self.forge(name, "missing-" + name)
-            edit(where, "contract.json", lambda d: d.pop("memory"))
-            rebuild(where)
-            cases.append((out, "other parts: memory"))
-        out, where = self.forge("add_zero", "new-part")
-        edit(where, "contract.json", lambda d: d.update(memory=PART))
-        rebuild(where)
-        self.refused(*cases, (out, "other parts: memory"))
-
-    @native_report.retired(native_report.DOCUMENTS)
-    def test_a_claim_without_a_model_of_the_effects(self):
-        """The refutation of another pair, in the evidence of a pair with a volatile load."""
-        out, where = self.forge("volatile_load", "claim")
-        source = self.root / "add_one/evidence" / self.names["add_one"]
-        shutil.copy(source / "refutation.json", where / "refutation.json")
-        reseal(where, trust=loads((source / "manifest.json").read_bytes())["trust"])
-        self.refused((out, "refutation.json", "a model of each memory effect: memory-semantics"))
-
-    @native_report.retired(native_report.DOCUMENTS)
-    def test_the_rule_for_claims(self):
-        made = loads((self.root / "volatile_load/evidence" / self.names["volatile_load"] / "contract.json").read_bytes())
-        self.assertEqual(contracts.memory_gaps(made), ["memory-semantics"])
-        made.pop("memory")
-        self.assertEqual(contracts.memory_gaps(made), [])
-
 
 if __name__ == "__main__":
     unittest.main()

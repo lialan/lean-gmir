@@ -1,8 +1,8 @@
 """MIR pairs for 29A09 to 29A12. The expected verdicts come from LangRef.md, before any run of the product.
 
-`build` maps a name to (cases of docs/phase29/ledger.json, attribute, old body, new body, expected). `attribute` is the text of
+`build` maps a name to (cases of tests/data/float-ledger.json, attribute, old body, new body, expected). `attribute` is the text of
 `denormal_fpenv`, or None for the default. `expected` is PROVED, REFUTED, the start of the reason for "no verdict", or None if the
-answer depends on an open point of docs/phase29/forms.json.
+answer depends on an open point of tests/data/float-forms.json.
 
 The rules of LangRef.md, "denormal_fpenv": the first entry is the output mode and the second one is the input mode. A flushed
 input "must" be zero. A flushed output "may" be zero. The entry `float:` is for f32 only.

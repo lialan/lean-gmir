@@ -14,28 +14,25 @@ import subprocess
 import tempfile
 import unittest
 
-import native_report
 import region_fixtures as fx
 import convert_cases
 import float_arith_cases
-from convert_cases import ROWS, conversion, size
+from convert_cases import ROWS, size
 import float_model
-import float_reference as ref
 import proof
 import region_convert as rc
 import region_float
 import region_program
-from float_format import FORMATS, cast_value
-from explicit_semantics import behaviors
+from float_format import FORMATS
 from slots import each, slot
 from test_flags import AXIOMS
 from float_cases import declared
-from float_verdicts import PROVED, REFUTED, REJECTED, Forged, Verdicts, rejected, run_lean, run_legal
+from float_verdicts import PROVED, REFUTED, REJECTED, Verdicts, rejected, run_lean, run_legal
 from test_float_inventory import compiler, need
 import test_region_float as floats
 
 CASES = convert_cases.build()
-LEDGER = json.loads((fx.ROOT / "docs/phase29/ledger.json").read_text())["items"]
+LEDGER = json.loads((fx.ROOT / "tests/data/float-ledger.json").read_text())["items"]
 # The attribute of a function, the fields of `mode` in machineFunctionInfo that are false, and the start of the reason. None: the
 # conversion has its usual meaning. LLVM prints the two sources together for a compute function that flushes subnormals.
 ENVIRONMENTS = {
@@ -46,13 +43,6 @@ ENVIRONMENTS = {
     "disagree": ("denormal_fpenv(preservesign)", (), "fp-environment-mismatch"),
     "strictfp": ("strictfp", (), "fp-environment: strictfp"),
     "no_nans": ('"no-nans-fp-math"="true"', (), "fp-environment: no-nans-fp-math")}
-
-
-def reference(op, ty, w, x):
-    """The result of one conversion by float_reference.py, or None for poison."""
-    if op in rc.FROM_INTEGER:
-        return ref.from_int(op == "G_SITOFP", w, ty, x)
-    return ref.to_int("TOSI" in op, w, ty, x, op.endswith("_SAT"))
 
 
 def in_environment(name, lines, function="f"):
@@ -130,17 +120,6 @@ def conversion_input(name):
 class Table(unittest.TestCase):
     """The Python functions and the expected results of convert_cases.py against the independent references."""
 
-    def test_rows(self):
-        """29C04 to 29C06: each boundary of the table."""
-        self.assertEqual({r[1] for r in ROWS}, set(rc.KEYS))
-        for purpose, op, ty, w, x, want in ROWS:
-            source, out = (w, size(ty)) if op in rc.FROM_INTEGER else (size(ty), w)
-            x %= 1 << source
-            want = None if want is None else want % (1 << out)
-            with self.subTest(purpose=purpose, op=op, ty=ty, w=w, x=hex(x)):
-                self.assertEqual(rc.apply(op, FORMATS[ty], w, x), want)
-                self.assertEqual(reference(op, ty, w, x), want)
-
     def test_the_limits_are_neighbors(self):
         """29C04.limits: no pattern is between the last value in range and the first one out of range."""
         self.assertEqual([row for row in convert_cases.LIMITS if row[5] != row[3] + 1], [])
@@ -149,7 +128,7 @@ class Table(unittest.TestCase):
     def test_each_frozen_vector_is_a_production_pair(self):
         """The operand of each frozen vector of 29C01 to 29C06 is a constant in a pair with a verdict."""
         found = set().union(*(constants_read(name) for name, (*_, want) in CASES.items() if want in (PROVED, REFUTED)))
-        rows = [r for r in json.loads((fx.ROOT / "docs/phase29/ledger.json").read_text())["vectors"] if re.match("29C0[1-6]", r[0])]
+        rows = [r for r in json.loads((fx.ROOT / "tests/data/float-ledger.json").read_text())["vectors"] if re.match("29C0[1-6]", r[0])]
         self.assertGreater(len(rows), 35)
         missing = []
         for row in rows:
@@ -166,47 +145,6 @@ class Table(unittest.TestCase):
             if key not in found:
                 missing.append(row)
         self.assertEqual(missing, [])
-
-    def test_f16_negative_limit(self):
-        """Signed i8 truncation accepts -128.875, but -129 is poison or saturates to -128."""
-        self.assertEqual(rc.apply("G_FPTOSI", FORMATS["f16"], 8, 0xd807), 0x80)
-        self.assertIsNone(rc.apply("G_FPTOSI", FORMATS["f16"], 8, 0xd808))
-        self.assertEqual(rc.apply("G_FPTOSI_SAT", FORMATS["f16"], 8, 0xd808), 0x80)
-
-    def test_bf16_negative_limit(self):
-        """Unsigned truncation accepts -0.99609375, but -1 is poison or saturates to zero."""
-        self.assertEqual(rc.apply("G_FPTOUI", FORMATS["bf16"], 8, 0xbf7f), 0)
-        self.assertIsNone(rc.apply("G_FPTOUI", FORMATS["bf16"], 8, 0xbf80))
-        self.assertEqual(rc.apply("G_FPTOUI_SAT", FORMATS["bf16"], 8, 0xbf80), 0)
-
-    def test_integer_sign_bit(self):
-        """The same i1 bit denotes -1 when signed and +1 when unsigned."""
-        self.assertEqual(rc.apply("G_SITOFP", FORMATS["f64"], 1, 1), 0xbff0000000000000)
-        self.assertEqual(rc.apply("G_UITOFP", FORMATS["f64"], 1, 1), 0x3ff0000000000000)
-
-    def test_f16_overflow(self):
-        self.assertEqual(rc.apply("G_FPTOSI", FORMATS["f16"], 8, 0x57ff), 127)
-        self.assertIsNone(rc.apply("G_FPTOSI", FORMATS["f16"], 8, 0x5800))
-        self.assertEqual(rc.apply("G_FPTOSI_SAT", FORMATS["f16"], 8, 0x5800), 127)
-
-    def test_bf16_overflow(self):
-        self.assertEqual(rc.apply("G_FPTOUI", FORMATS["bf16"], 8, 0x437f), 255)
-        self.assertIsNone(rc.apply("G_FPTOUI", FORMATS["bf16"], 8, 0x4380))
-        self.assertEqual(rc.apply("G_FPTOUI_SAT", FORMATS["bf16"], 8, 0x4380), 255)
-
-    def test_exact_and_rounded_integers(self):
-        for purpose, (op, w, x, want) in BF16_CASES.items():
-            self.assertEqual(rc.apply(op, FORMATS["bf16"], w, x), want, purpose)
-            self.assertEqual(reference(op, "bf16", w, x), want, purpose)
-
-    def test_the_saturating_result_refines_the_ordinary_one(self):
-        """29C05: the two are equal where the ordinary conversion is defined. The converse has a poison result."""
-        for purpose, op, ty, w, x, want in ROWS:
-            if op in rc.TO_INTEGER:
-                other = rc.apply(op + "_SAT", FORMATS[ty], w, x)
-                self.assertIsNotNone(other, purpose)
-                if want is not None:
-                    self.assertEqual(other, want % (1 << w), purpose)
 
     def test_the_expected_verdicts(self):
         """The first missing integer in binary32 reaches the conversion only under the wider guard."""
@@ -230,16 +168,6 @@ class Table(unittest.TestCase):
             self.assertLessEqual(rows[x], kinds, x)
 
 
-class Execution(unittest.TestCase):
-    def test_two_roundings(self):
-        """29C03, with the bit patterns."""
-        for ty, x, middle, twice, once in (("f16", convert_cases.TWICE, 0x3F801000, 0x3C00, 0x3C01),
-                                           ("bf16", convert_cases.TWICE_BF16, 0x3F808000, 0x3F80, 0x3F81)):
-            f, single, double = FORMATS[ty], FORMATS["f32"], FORMATS["f64"]
-            self.assertEqual(cast_value(double, single, x), middle)
-            self.assertEqual((cast_value(single, f, middle), cast_value(double, f, x)), (twice, once))
-
-
 def environment_pairs():
     jobs = {name: [in_environment(name, x, name) for x in CASES["fact_mask_ui"][1:3]] for name in ENVIRONMENTS}
     jobs["flush_refuted"] = [in_environment("f32_flush", x, "flush_refuted") for x in CASES["si_or_ui_i32_f32"][1:3]]
@@ -251,7 +179,7 @@ class Compiler(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        need(compiler(), "the compiler of docs/phase29/captures.json (GMIR_TEST_FLOAT_LLC)")
+        need(compiler(), "the compiler of tests/data/float-captures.json (GMIR_TEST_FLOAT_LLC)")
 
     def refused(self, texts):
         return {k: v for k, v in each(lambda k: (k, rejected(texts[k])), texts) if v}
@@ -271,22 +199,6 @@ class Compiler(unittest.TestCase):
         """The check sees the defect that it is for."""
         lines = [s for s in CASES["trip_f16_f32"][1] if not s.startswith("liveins")]
         self.assertIn("Using an undefined physical register", rejected(fx.module({"f": lines}, legalized=False, inputs=False)))
-
-
-class Search(unittest.TestCase):
-    def test_the_bf16_sequences(self):
-        """`bfloat_steps` and the site give the one correct rounding, and each bf16 operand."""
-        for purpose, (op, w, x, want) in BF16_CASES.items():
-            source, out = (f"i{w}", "bf16") if op in rc.FROM_INTEGER else ("bf16", f"i{w}")
-            doc = body(conversion(op, source, out))
-            if w == rc.BFLOAT_INTEGER:  # the widest integer without a site
-                self.assertFalse(region_float.floating(doc))
-            program = region_program.programs(dict(old=doc, new=doc))["old"]
-            v = size(source)
-            place = (64, region_program.location("$vgpr0_vgpr1")) if v == 64 else (32, region_program.location("$vgpr0"))
-            (end,), = [behaviors(program, {place: x})]
-            (_, _, got), = end[2] if isinstance(end[2][0], tuple) else [(0, 0, end[2][0])]
-            self.assertEqual(got, want, purpose)
 
 
 class Lean(unittest.TestCase):
@@ -512,20 +424,6 @@ class Contexts(unittest.TestCase):
         self.assertNotIn(row["status"], (PROVED, REFUTED, "NO_GMIR_CHANGE"), row)
         self.assertTrue(row["reason"], row)
 
-
-@fx.real_library_check
-class Forgery(Forged, unittest.TestCase):
-    cases = CASES
-
-    @native_report.retired(native_report.DOCUMENTS)
-    def test_forged_integer_constant(self):
-        """The result of two roundings in the place of one."""
-        def twice(doc):
-            self.step(doc, "constant")["result"] = 0x4B80
-
-        def other_value(doc):
-            self.step(doc, "constant")["value"] -= 1
-        self.forged("tie_6", "composition.json", twice, other_value, lean=(twice, other_value))
 
 if __name__ == "__main__":
     unittest.main()

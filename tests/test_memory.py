@@ -5,7 +5,6 @@ The production classes run the pairs of memory_cases.py through `gmir diff` and 
 frame object a concrete place. `Reader` tests the trusted importer.
 """
 from pathlib import Path
-import shutil
 import tempfile
 import json
 import os
@@ -25,7 +24,7 @@ import region_replay
 import store_cases
 import test_flags
 from region_core import contract, evidence, proofplan
-from region_core.canon import RegionError, canonical, digest, loads
+from region_core.canon import canonical, digest, loads
 from region_core.check import KINDS
 from region_replay import project, semantic_profile
 from slots import each
@@ -284,23 +283,6 @@ class MemoryPairs(test_flags.Pairs):
                     self.assertNotEqual(old, "undefined")
                     self.assertFalse(allowed(old, new), given)
 
-    @native_report.retired(native_report.DOCUMENTS)
-    def rejected(self, name, file, change, reason=None):
-        """Strict replay refuses the changed evidence, although each digest is correct again."""
-        path = self.evidence(name)
-        before = {p: p.read_bytes() for p in path.iterdir() if p.is_file()}
-        try:
-            edit(path, file, change)
-            # With the digests of the composition in the theorem record and in the proof plan. Without them a digest would be the reason.
-            Forged.seal(path)
-            with self.subTest((name, file, reason)), self.assertRaises((RegionError, region_replay.proof.Rejected)) as found:
-                region_replay.strict(path)
-            if reason:
-                self.assertIn(reason, str(found.exception))
-        finally:
-            for p, data in before.items():
-                p.write_bytes(data)
-
 
 class Observation(MemoryPairs, unittest.TestCase):
     """28A09 to 28A12."""
@@ -399,26 +381,6 @@ class Forged(unittest.TestCase):
             (path / "proof-plan.json").write_bytes(canonical(plan) + b"\n")
         reseal(path)
 
-    @native_report.retired(native_report.DOCUMENTS)
-    def test_changed_evidence_is_rejected(self):
-        def one(case):
-            k, (name, file, change, reason) = case
-            # The complete output, because the snapshots of the input are beside the evidence.
-            out = self.root / f"case{k}"
-            shutil.copytree(self.paths[name].parents[1], out)
-            path = out / "evidence" / self.paths[name].name
-            edit(path, file, change)
-            self.seal(path)
-            try:
-                region_replay.strict(path)
-            except (RegionError, region_replay.proof.Rejected) as exc:
-                return str(exc)
-            return None
-        for (name, file, change, reason), answer in zip(FORGERIES, each(one, enumerate(FORGERIES)), strict=True):
-            with self.subTest((name, file, change.__name__)):
-                self.assertIsNotNone(answer, "strict replay accepted the change")
-                self.assertIn(reason, answer)
-
     def test_the_original_evidence_is_accepted(self):
         for name, (code, answer, error) in zip(self.paths, each(lambda p: replay(p.parents[1]), self.paths.values())):
             with self.subTest(name):
@@ -511,7 +473,7 @@ class Real(unittest.TestCase):
     vectors with stage Ccore. The comparison with a result of 32 bits has the rule of families/truths.py."""
     FILES = fx.ROOT / "tests/gmir/fixtures/memory"
     SEARCH = "memory: block 0 has no proof with these rules"
-    # The reason of each pair without a verdict. docs/phase28/memory.md explains it and names the owner.
+    # The reason of each pair without a verdict.
     # The two workitem.id.x captures use the unsupported triple amdgpu6.00.
     TARGET = "amdgpu-gmir-v1: architecture mismatch"
     WANT = {

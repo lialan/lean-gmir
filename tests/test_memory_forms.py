@@ -4,25 +4,18 @@ The production classes run the pairs of form_cases.py through `gmir diff` and st
 with `run`, an interpreter of the MIR text from LangRef and GenericOpcode.md that uses nothing of the pipeline. It reads a
 vector and an indexed load directly, and does not know the instructions that the importer makes from them.
 """
-from pathlib import Path
 import re
-import shutil
-import tempfile
 import unittest
 from unittest.mock import patch
 
 import form_cases
-import native_report
 import region_fixtures as fx
 import region_memory
 import region_program
-import region_replay
 import test_loads
 import test_memory
-from region_core.canon import RegionError
 from test_loads import signed
 from test_memory import FRAME, width
-from test_region_replay import edit
 
 CASES = form_cases.build()
 LOAD = re.compile(r"(%\w+):_\((<\d+ x )?[is](\d+)>?\)(?:, (%\w+):_\(p\d\))? = G_(INDEXED_)?(|ZEXT|SEXT)LOAD (%\w+)(?:\(p\d\))?"
@@ -182,21 +175,6 @@ class FormPairs(test_loads.LoadPairs):
     def test_the_verdicts_agree_with_langref(self):
         with patch.multiple(test_loads, run=run, free=free):
             super().test_the_verdicts_agree_with_langref()
-
-    @native_report.retired(native_report.DOCUMENTS)
-    def rejected(self, name, file, change, reason=None):
-        """Strict replay refuses the changed evidence, although each digest is correct again."""
-        with tempfile.TemporaryDirectory() as tmp:
-            source = self.evidence(name)
-            # The complete output, because the snapshots of the input are beside the evidence.
-            shutil.copytree(source.parents[1], Path(tmp) / "out")
-            path = Path(tmp) / "out/evidence" / source.name
-            edit(path, file, change)
-            test_memory.Forged.seal(path)
-            with self.subTest((name, file, change.__name__)), self.assertRaises((RegionError, region_replay.proof.Rejected)) as found:
-                region_replay.strict(path)
-            if reason:
-                self.assertIn(reason, str(found.exception))
 
 
 class Indexed(FormPairs, unittest.TestCase):

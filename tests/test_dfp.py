@@ -3,7 +3,6 @@ import json
 import os
 from pathlib import Path
 import re
-import sys
 import unittest
 
 import region_fixtures as fx
@@ -16,10 +15,9 @@ import float_verdicts
 import float_wide_cases
 import mode_cases
 from float_verdicts import PROVED, REFUTED
+from tests.gfx1250.capture import PIN, verify
 
-sys.path.insert(0, str(fx.ROOT / "docs/pre-isel"))
-import benchmark
-import preisel
+TARGET = ["-mtriple=amdgcn-amd-amdhsa", "-mcpu=gfx1250", "-mattr=+wavefrontsize32"]
 
 
 def lane(ty, twice):
@@ -212,10 +210,10 @@ class Production(float_verdicts.Verdicts, unittest.TestCase):
                                  for n, row in cases.items()}) for k in (1, 2)]
         llc = os.environ["GMIR_LLC"]
         header = Path(llc).resolve().parents[1] / "include/llvm/Support/VCSRevision.h"
-        if f'#define LLVM_REVISION R"({preisel.capture.PIN})"' not in header.read_text().splitlines():
+        if f'#define LLVM_REVISION R"({PIN})"' not in header.read_text().splitlines():
             raise AssertionError("wrong Pre-ISel compiler")
         for text in texts:
-            preisel.capture.verify(llc, preisel.TARGET, text.encode())
+            verify(llc, TARGET, text.encode())
         return texts
 
     def test_verdicts(self):
@@ -235,25 +233,6 @@ class Production(float_verdicts.Verdicts, unittest.TestCase):
                 self.assertEqual(row["function"]["axioms"], float_verdicts.AXIOMS)
                 if want == REFUTED:
                     self.assertEqual(row["function"]["inputs"], again["function"]["inputs"])
-        for name in ("canonical_lane", "canonical_bfloat", "canonical_flush"):
-            self.assertIn("recanon", self.steps(name))
-        for name, outgoing, rules in (("canonical_access", [0], ("recanon",)),
-                                      ("canonical_across_edge", [1, 0], ("recanon",)),
-                                      ("round_trip_store", [0], ("site", "extend", "truncate")),
-                                      ("round_trip_across_edge", [1, 0], ("site", "extend", "truncate")),
-                                      ("round_trip_select", [1, 0], ("site", "extend", "truncate")),
-                                      ("round_trip_branches", [2, 0, 0], ("site", "twin")),
-                                      ("round_trip_copy", [2, 0, 0], ("site", "twin")),
-                                      ("round_trip_copy_use", [2, 0, 1, 0], ("site", "twin")),
-                                      ("round_trip_copy_budget", [2, 0] * 11 + [0], ("site", "twin")),
-                                      ("twin_with_guarded_store", [2, 0, 0], ("twin",)),
-                                      ("twin_store", [0], ("site", "twin"))):
-            self.assertIn("memory-interference:no-other-agent", self.rows[name]["assumptions"])
-            doc = json.loads((self.evidence(name) / "memory.json").read_bytes())
-            self.assertEqual([len(edges) for edges in doc["edgeProofs"]], outgoing)
-            steps = [s["fp"]["rule"] for s in doc["blocks"][0]["steps"] if "fp" in s]
-            for rule in rules:
-                self.assertIn(rule, steps, name)
 
 
 def select_add(a, b, addend=None):
@@ -289,13 +268,12 @@ class SelectFold(float_verdicts.Verdicts, unittest.TestCase):
         # Only some input readings preserve the subnormal. A distinct NaN
         # payload can depend on a target-specific permission.
         self.refused("flush_input", "extra_payload")
-        self.assertIn("selectFold", self.steps("ties"))
 
 
 class Evidence(unittest.TestCase):
     def test_mandatory_controls(self):
         """The production suites run these pairs with MachineVerifier and strict replay."""
-        required = set(json.loads((fx.ROOT / "docs/phase29/forms.json").read_text())["opcodes"]) - {
+        required = set(json.loads((fx.ROOT / "tests/data/float-forms.json").read_text())["opcodes"]) - {
             "G_FDIV", "G_FSQRT", "G_FCONSTANT", "G_FPEXTLOAD", "G_FPTRUNCSTORE"}
         def live(body):
             # Follow only SSA definitions that reach a physical output copy.
@@ -322,16 +300,3 @@ class Evidence(unittest.TestCase):
             old, new, want = float_vector_cases.CHOICES[name]
             self.assertEqual(want, expected)
             self.assertIn(op, live(old) ^ live(new))
-
-    def test_diagnosis_preserves_the_blocker(self):
-        for verdict, blocker, cause in (
-                ("UNSUPPORTED", "fp-format-unknown: a 16-bit type without a format", "format"),
-                ("UNSUPPORTED", "fp-environment: ieee", "environment"),
-                ("UNSUPPORTED", "fp-boundary: G_FREM (exact)", "semantics"),
-                ("UNKNOWN", "need-stronger-fact", "proof search"),
-                ("UNSUPPORTED", "nondeterministic-value: no precision contract for afn", "semantics"),
-                ("REGIONS_PROVED", "no function composition", "composition"),
-                ("PROVED", None, None), ("REFUTED", None, None)):
-            row = dict(group="changed", scopes=["exact-fp"], verdict=verdict, firstBlocker=blocker)
-            self.assertEqual(benchmark.exact_fp_cause(row), cause)
-            self.assertEqual(row["firstBlocker"], blocker)

@@ -8,7 +8,6 @@
     undecided    the other pairs of LICENCES, OPEN of fastmath_cases.py, forms of GAPS that the import refuses, and pairs of
                  convert_cases.py without a verdict
     mathematics  theorems about values. They are not about a function
-    tests        tests against the text of the pin or against a reference
     open         the missing part, with the stage that supplies it
 
 `Ledger` in tests/test_region_fastmath.py tests that each name exists, that each pair has one row, that each flag has a
@@ -31,9 +30,9 @@ def names(table, *prefixes):
     return [n for n in table if n.startswith(prefixes)]
 
 
-def row(production=(), functions=(), licences=(), undecided=(), mathematics=(), tests=(), missing=()):
+def row(production=(), functions=(), licences=(), undecided=(), mathematics=(), missing=()):
     return dict(production=list(production), functions=list(functions), licences=list(licences), undecided=list(undecided),
-                mathematics=list(mathematics), tests=list(tests), open=list(missing))
+                mathematics=list(mathematics), open=list(missing))
 
 
 def flag(item, prefixes=(), functions=(), production=(), undecided=(), **kw):
@@ -47,30 +46,23 @@ def of(item, *more):
     return [*(n for n, c in CONVERSIONS.items() if any(x.startswith(item + ".") for x in c[0])), *more]
 
 
-TABLE = "test_region_convert.Table."
-MEANING = "test_region_fastmath.Meaning."
-
 LEDGER = {
     "29C01": row(of("29C01"), mathematics=["trip_region", "FPRound.trip_16_32"]),
     "29C02": row(of("29C02")),
-    "29C03": row(of("29C03", "narrow_then_integer"), tests=["test_region_convert.Execution.test_two_roundings"]),
+    "29C03": row(of("29C03", "narrow_then_integer")),
     "29C04": row(of("29C04", "bf16_or_f16"), undecided=["si_through_f64"], mathematics=["truncate_eq", "bfloatTo_eq"],
-                 tests=[TABLE + "test_rows", TABLE + "test_f16_overflow", TABLE + "test_bf16_overflow"],
                  missing=["a rule for a conversion that only the new side has"]),
-    "29C05": row(of("29C05", "half_i64_value"), mathematics=["saturate"], tests=[TABLE + "test_the_saturating_result_refines_the_ordinary_one"]),
+    "29C05": row(of("29C05", "half_i64_value"), mathematics=["saturate"]),
     "29C06": row(of("29C06", "site_and_masks", "site_of_other_value", "mixed_neutral_f32", "mixed_sub_f32", "mixed_neutral_bf16",
                     "mixed_sub_bf16"), undecided=["type_s16", "unused_s16"],
-                 mathematics=["fromInteger_eq", "bfloatFrom_eq"], tests=[TABLE + "test_exact_and_rounded_integers"]),
+                 mathematics=["fromInteger_eq", "bfloatFrom_eq"]),
     "29C07": row(of("29C07"), functions=["guarded_phi", "guarded_phi_wide"], undecided=["fact_zext_i32_bf16"],
                  mathematics=["trip_bounded", "trip_width", "trip_masked", "trip_rule", "needs_the_fact"],
                  missing=["an alignment of the two blocks of `guarded_phi`"]),
-    "29C08": flag("29C08", ["nnan_"], undecided=["nnan_s16", "nnan_undefined"], mathematics=["guard_select"],
-                  tests=[MEANING + "test_arithmetic", MEANING + "test_extrema"]),
-    "29C09": flag("29C09", ["ninf_"], ["ninf_result_nnan"], mathematics=["guard_select"], tests=[MEANING + "test_arithmetic"]),
-    "29C10": flag("29C10", ["compare_"], ["nsz_divide_scope"], undecided=["nsz_undefined"], mathematics=["flipRun_other", "FPSim.constantMark"],
-                  tests=[MEANING + "test_arithmetic", MEANING + "test_fused"]),
-    "29C11": flag("29C11", mathematics=["holeRun_idle"],
-                  tests=["test_region_fastmath.Import.test_a_licence_of_fmad_is_on_the_product_and_on_the_sum"]),
+    "29C08": flag("29C08", ["nnan_"], undecided=["nnan_s16", "nnan_undefined"], mathematics=["guard_select"]),
+    "29C09": flag("29C09", ["ninf_"], ["ninf_result_nnan"], mathematics=["guard_select"]),
+    "29C10": flag("29C10", ["compare_"], ["nsz_divide_scope"], undecided=["nsz_undefined"], mathematics=["flipRun_other", "FPSim.constantMark"]),
+    "29C11": flag("29C11", mathematics=["holeRun_idle"]),
     "29C12": flag("29C12"),
     "29C13": flag("29C13"),
     # No text of the pin gives an accuracy, so no pair is refused by a theorem.
@@ -79,10 +71,7 @@ LEDGER = {
     "29C15": flag("29C15", ["both_", "one_", "nneg_"], ["nnan_mul_zero"], production=["ui_nneg"],
                   licences=["reassociate_ninf", "reassociate_three", "reciprocal_nnan"],
                   undecided=["ui_flag", "nneg_on_signed", "reassociate_ninf_moved", "reassociate_three_moved", "reciprocal_nnan_moved", *FORMAL_GAPS],
-                  mathematics=["holeRun_covers", "FPMark.covers_run", "FPProgram.choose_refines", "FPGuard.convert_signed"],
-                  tests=["test_region_fastmath.Execution.test_a_rewrite_does_not_move_a_value_flag",
-                         "test_region_fastmath.Import.test_fast_is_the_seven_flags", "test_region_fastmath.Import.test_the_environment",
-                         "test_region_fastmath.Import.test_each_flag_is_modeled_or_a_gap"]),
+                  mathematics=["holeRun_covers", "FPMark.covers_run", "FPProgram.choose_refines", "FPGuard.convert_signed"]),
 }
 
 # flag -> (a permitted case, the same without the flag or with a flag added, a case outside the permission).

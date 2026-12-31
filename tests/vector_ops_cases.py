@@ -276,7 +276,7 @@ def casts(add, both):
         parts = "%g:_(i32), %h:_(i32) = G_{}\n" + pick_part(k)
         both(f"c16_unmerge_{k}", parts.format("UNMERGE_VALUES %p(<2 x i32>)"), op("t", f"G_EXTRACT_VECTOR_ELT %p(<2 x i32>), #{k}") +
              op("r", "G_XOR %t, %x"), PROVED, PROVED)
-    # Parts that join lanes (`V.UNMERGE.regroup` of docs/phase27/forms.md), and parts that are vectors.
+    # Parts that join lanes, and parts that are vectors.
     parts = "%g:_(i32), %h:_(i32) = G_UNMERGE_VALUES %four(<4 x i16>)\n"
     for k in (0, 1):
         lane = "".join(op(f"m{j}", f"G_EXTRACT_VECTOR_ELT %four(<4 x i16>), #{2 * k + j}", "i16") + op(f"n{j}", f"G_ZEXT %m{j}(i16)")
@@ -385,11 +385,11 @@ def unspecified():
         "zext_is_not_anyext": (op("r", "G_ZEXT %e(<2 x i16>)", W2), op("r", "G_ANYEXT %e(<2 x i16>)", W2), W2, REFUTED),
     }
     for name in REDUCTIONS:
-        # The high bits of a wide result have any value (`V.REDUCE.wide` of docs/phase27/forms.md). The mask removes them.
+        # The high bits of a wide result have any value. The mask removes them.
         key, reduce = f"wide_{name.lower()}", f"G_VECREDUCE_{name} %e(<2 x i16>)"
         masked, narrow = op("k", reduce) + op("r", "G_AND %k, #65535"), op("m", reduce, "i16") + op("r", "G_ZEXT %m(i16)")
         rows[key] = masked, narrow, "i32", PROVED
-        # The wide result is in the target: a source with 2^16 choices is too large for a refutation (docs/phase26/choices.md).
+        # The wide result is in the target: a source with 2^16 choices is too large for a refutation.
         rows[key + "_other_lane"] = op("m", "G_EXTRACT_VECTOR_ELT %e(<2 x i16>), #0", "i16") + op("r", "G_ZEXT %m(i16)"), masked, "i32", REFUTED
         rows[key + "_high_bits"] = narrow, op("r", reduce), "i32", REFUTED
     return pairs(rows)

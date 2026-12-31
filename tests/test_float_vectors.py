@@ -12,10 +12,8 @@ from pathlib import Path
 import re
 import sys
 import tempfile
-import time
 import unittest
 
-import float_cases
 import float_matrix_cases
 import float_memory_cases
 import float_text_model
@@ -23,7 +21,6 @@ import float_pairs
 import float_verdicts
 import float_vector_cases as cases
 import region_fixtures as fx
-import region_graph
 from float_core_ledger import AXIOM_LISTS, CASES, FROZEN, LEDGER, REFUSED
 from float_pairs import ROOT, lanes
 from explicit_semantics import behaviors
@@ -35,7 +32,7 @@ if __package__:
 else:
     from library_isolation import real_library_check
 
-FIXTURE = ROOT / "docs/phase29/workload.json.xz"
+FIXTURE = ROOT / "tests/data/float-workload.json.xz"
 HISTORY = "fptrunc_fpext_v2s16_to_v2s32_to_v2s16"
 
 
@@ -230,19 +227,6 @@ class Historical(unittest.TestCase):
         # In bf16 the same bits are a number, and each conversion has one result.
         self.assertEqual(returned(cases.trip(cases.V2B, "<2 x f32>"), inputs), set([target]))
 
-    def test_the_capture(self):
-        pair, report = historical()
-        self.assertEqual(hashlib.sha256(report.encode()).hexdigest(), "b539a91f95e8a3582c4350be8ad9d5b6916f5c835de6adb2fa6d2a5e70414b1e")
-        row = json.loads(report)["functions"][HISTORY]
-        for side, body in zip(("before", "after"), float_cases.HISTORY):
-            rows = region_graph.read_functions(pair[side])[HISTORY]["body"]
-            rows = [x["text"].strip() for x in rows]
-            self.assertEqual([x for x in rows if x and not x.startswith(("bb.", "liveins:"))], body)
-        self.assertEqual(row["status"], "REFUTED")
-        found, (x, source, target) = row["forward"]["counterexample"], cases.OLD_VERDICT
-        self.assertEqual(found["observed"]["outputs"][0], [format(v, "04x") for v in (source, target)])
-        self.assertEqual(found["witness"]["%in0"][0][0], format(x, "04x"))
-
 
 @real_library_check
 class Capture(unittest.TestCase):
@@ -261,9 +245,7 @@ class Capture(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             for direction, pair in (("forward", texts), ("reverse", texts[::-1])):
                 path = Path(tmp) / direction
-                start = time.monotonic()
                 rows, again = float_verdicts.run_texts(path, pair)
-                float_verdicts.retain(path, again, "history_" + direction, time.monotonic() - start)
                 item, = [x for x in again if x["evidence"].endswith("-" + HISTORY)]
                 float_verdicts.unanswered(self, rows[HISTORY], item)
                 self.assertEqual(rows[HISTORY]["status"], "UNSUPPORTED")

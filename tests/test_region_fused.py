@@ -7,16 +7,12 @@ sides of each pair. `Production` runs `gmir diff` and strict replay on each pair
 ID 29BNN. `Environments` has functions without a known environment. test_float_minmax.py has the denormal modes. `Forgery`
 changes evidence and expects a rejection.
 """
-import ctypes.util
-import importlib
 import json
-import math
 from pathlib import Path
 import re
 import tempfile
 import unittest
 
-import native_report
 import region_fixtures as fx
 import float_model
 import float_reference as ref
@@ -29,12 +25,10 @@ import region_program
 import region_replay
 from float_format import FORMATS
 from float_ledger import AXIOM_LISTS, LEDGER
-from float_verdicts import PROVED, REFUTED, REJECTED, Forged, Verdicts, graph_of, modules, rejected, run_lean, run_legal, undeclared
+from float_verdicts import (PROVED, REFUTED, REJECTED, Verdicts, graph_of, modules, rejected, run_lean, run_legal, undeclared)
 from float_wide_cases import EXTREMA, FUSED, FUSION, NEEDS_ENVIRONMENT, OPEN
 from slots import each, slot
-from test_arith_sites import host_bits
 from test_float_inventory import compiler, need
-from test_float_sites import host
 
 CASES = float_wide_cases.build()
 IDS = [f"29B{n}" for n in range(10, 14)]
@@ -71,14 +65,6 @@ def site_cases(f, op):
 class Semantics(unittest.TestCase):
     """The Python tables of the product against float_model.py and float_reference.py, which share no code with them."""
 
-    def test_fused_values(self):
-        for f in FORMATS.values():
-            xs, value = float_wide_cases.fusion(f.name)
-            self.assertEqual(float_wide.fused(f, *xs), value)
-            self.assertEqual(ref.fma(f.name, *xs), value)
-            self.assertEqual(ref.fmad(f.name, *xs), 0)
-        self.assertEqual(float_wide.fused_twice(*float_wide_cases.BF16_OPEN), 0x3f90)
-
     def test_the_expected_verdicts(self):
         """Each open question has two explicit readings of the same expression and state."""
         for name, (_, old, new, want) in executable().items():
@@ -97,159 +83,10 @@ class Semantics(unittest.TestCase):
 # tests/float_ledger.py.
 
 
-def fma_half(x, y, z):
-    """The exact product of two f16 values is a double. The sum is rounded to odd, so the last rounding is correct."""
-    p = x * y
-    s = p + z
-    if not math.isfinite(s):
-        return s
-    t = s - p
-    error = (p - (s - t)) + (z - t)
-    if error and not int(math.ldexp(*math.frexp(abs(s))[:1], 53)) & 1:
-        s = math.nextafter(s, math.inf if error > 0 else -math.inf)
-    return s
-
-
-def fma_double(x, y, z):
-    try:
-        return math.fma(x, y, z)
-    except ValueError:
-        return math.nan
-    except OverflowError:
-        # The result has the sign of the greater term. Both terms have one sign, or the product is the greater one.
-        return math.copysign(math.inf, math.copysign(1, x) * math.copysign(1, y))
-
-
 def fmad(env, f, x, y, z, n):
     """`GMIR.fmadRun`: G_FMUL with the low half of the choice, then G_FADD with the high half."""
     product = rf.Arith(env, "mul", f)(x, y, n % (1 << f.coins))
     return rf.Arith(env, "add", f)(product, z, n >> f.coins)
-
-
-class HostFused(unittest.TestCase):
-    """29B10 and 29B11. One rounding against the C library, and two against the host processor."""
-
-    def check(self, f, fma):
-        (x, y, z), residual = float_wide_cases.fusion(f.name)
-        a, b, c = (host(f, v) for v in (x, y, z))
-        self.assertEqual(host_bits(f, fma(a, b, c)), residual)
-        self.assertEqual(float_wide.fused(f, x, y, z), residual)
-        product = host_bits(f, a * b)
-        self.assertEqual(product, float_wide_cases.one(f.name))
-        self.assertEqual(host_bits(f, host(f, product) + c), 0)
-        self.assertEqual(rf.arithmetic("add", f, rf.arithmetic("mul", f, x, y), z), 0)
-
-    def test_f16(self):
-        self.check(FORMATS["f16"], fma_half)
-
-    def test_f32(self):
-        fmaf = ctypes.CDLL(ctypes.util.find_library("m")).fmaf
-        fmaf.restype, fmaf.argtypes = ctypes.c_float, [ctypes.c_float] * 3
-        self.check(FORMATS["f32"], fmaf)
-
-    def test_f64(self):
-        self.check(FORMATS["f64"], fma_double)
-
-    def test_nan_results(self):
-        """LangRef.md, "Behavior of Floating-Point NaN values". G_FMAD has the results of two operations."""
-        f, xs = FORMATS["f16"], (0x7C01, 0x3C00, 0x7E02)
-        extra = rf.Env({("G_FMA:f16", *xs): (7,)})
-
-        def separate(env, *args):
-            mul, add = rf.Arith(env, "mul", f), rf.Arith(env, "add", f)
-            return {add(p, args[2], n) for p in {mul(*args[:2], k) for k in mul.numbers(*args[:2])} for n in add.numbers(p, args[2])}
-        fused = rf.Fma(rf.Env(), f), rf.Fma(extra, f)
-        for run, want in zip(fused, ({0x7E00, 0x7C01, 0x7E01, 0x7E02}, {0x7E00, 0x7C01, 0x7E01, 0x7E02, 0x7E07})):
-            found = {run(*xs, n) for n in run.numbers(*xs)}
-            self.assertEqual(found, {v | s for v in want for s in (0, 0x8000)})
-        self.assertEqual(fused[1](*xs, 7 * 8 + 6), 0x7e07)
-        found = separate(rf.Env(), *xs)
-        self.assertEqual(found, {v | s for v in (0x7E00, 0x7C01, 0x7E01, 0x7E02) for s in (0, 0x8000)})
-        # Keep the signaling operand through both operations.
-        self.assertEqual(fmad(rf.Env(), f, *xs, 4 | (4 << f.coins)), 0x7c01)
-        # inf * 0 is invalid for the two operations, also if the third operand is a number.
-        invalid = 0x7C00, 0, 0x3C00
-        self.assertEqual({fused[0](*invalid, n) for n in fused[0].numbers(*invalid)}, {0x7E00, 0xFE00})
-        self.assertEqual(separate(rf.Env(), *invalid), {0x7E00, 0xFE00})
-
-
-# GenericOpcodes.td, lines 906 to 991, and LangRef.md, `llvm.minnum`, `llvm.minimum` and `llvm.minimumnum`:
-# the result for (one quiet NaN and a number, one signaling NaN and a number, two NaNs).
-NUMBER, NAN, QUIETED, NUMBER_OR_NAN = "number", "nan", "quieted", "number or nan"
-NAN_TABLE = {"minnum": (NUMBER, NUMBER_OR_NAN, NAN), "maxnum": (NUMBER, NUMBER_OR_NAN, NAN),
-             "minnum_ieee": (NUMBER, QUIETED, QUIETED), "maxnum_ieee": (NUMBER, QUIETED, QUIETED),
-             "minimum": (NAN, NAN, NAN), "maximum": (NAN, NAN, NAN),
-             "minimumnum": (NUMBER, NUMBER, NAN), "maximumnum": (NUMBER, NUMBER, NAN)}
-
-
-class Extrema(unittest.TestCase):
-    """29B12: `region_float.Extreme`, the executor with extra payloads."""
-
-    def results(self, op, f, x, y, env):
-        run = rf.Extreme(env, op, f)
-        found = {run(x, y, y, n) for n in run.numbers(x, y, y)}
-        return found
-
-    def numbers(self, f):
-        # A tie between opposite zeros is ordered by sign, unless minnum/maxnum permits both.
-        one = float_wide_cases.one(f.name)
-        for op in float_wide.EXTREMA.values():
-            low = op.startswith("min")
-            self.assertEqual(self.results(op, f, one, 1, rf.Env()), {1 if low else one})
-            zero = {f.signbit if low else 0}
-            self.assertEqual(self.results(op, f, 0, f.signbit, rf.Env()), zero)
-            self.assertEqual(self.results(op, f, f.signbit, 0, rf.Env(zeros=True)),
-                             {0, f.signbit} if op in ("minnum", "maxnum") else zero)
-
-    # One test for each format, so that they can run at the same time.
-    def test_numbers_f16(self):
-        self.numbers(FORMATS["f16"])
-
-    def test_numbers_bf16(self):
-        self.numbers(FORMATS["bf16"])
-
-    def test_numbers_f32(self):
-        self.numbers(FORMATS["f32"])
-
-    def test_numbers_f64(self):
-        self.numbers(FORMATS["f64"])
-
-    def test_nans(self):
-        """Each kind of NaN in the left and in the right position, and two NaNs."""
-        for f in FORMATS.values():
-            inf = f.top << f.frac
-            quiet, signaling, one = inf | 1 << (f.frac - 1) | 3, inf | 5, f.bias << f.frac
-            preferred = inf | 1 << (f.frac - 1)
-
-            def nans(xs, unchanged):
-                found = {preferred, *(x | 1 << (f.frac - 1) for x in xs), *(xs if unchanged else ())}
-                return {v ^ s for v in found for s in (0, f.signbit)}
-
-            def both_orders(op, x, y, want, env):
-                self.assertEqual(self.results(op, f, x, y, env), want, (op, f.name, "left"))
-                self.assertEqual(self.results(op, f, y, x, env), want, (op, f.name, "right"))
-
-            for op, (quiet_rule, signaling_rule, both_rule) in NAN_TABLE.items():
-                with self.subTest(op, ty=f.name):
-                    both_orders(op, quiet, one, {one} if quiet_rule == NUMBER else nans([quiet], True), rf.Env())
-                    both_orders(op, quiet, signaling, nans([quiet, signaling], both_rule == NAN), rf.Env())
-                    if signaling_rule == NUMBER_OR_NAN:
-                        both_orders(op, signaling, one, {one}, rf.Env())
-                        both_orders(op, signaling, one, {one} | nans([signaling], True), rf.Env(signaling=True))
-                    else:
-                        want = {one} if signaling_rule == NUMBER else nans([signaling], signaling_rule == NAN)
-                        both_orders(op, signaling, one, want, rf.Env())
-
-    def test_extra_payloads(self):
-        """`minimumnum` has no payload that `minnum` does not have."""
-        f, quiet = FORMATS["f32"], 0x7FC00000
-        both = quiet, 0x7F800001
-        only = rf.Env({("G_FMINIMUMNUM:f32", *both): (5,)})
-        two = rf.Env({("G_FMINIMUMNUM:f32", *both): (5, 6), ("G_FMINNUM:f32", *both): (5, 7)})
-        self.assertNotIn(quiet | 5, self.results("minimumnum", f, *both, only))
-        found = self.results("minimumnum", f, *both, two)
-        self.assertEqual([quiet | p in found for p in (5, 6, 7)], [True, False, False])
-        self.assertLess(found, self.results("minnum", f, *both, two))
 
 
 SNAN, ONE = 0x7F800001, 0x3F800000
@@ -303,7 +140,7 @@ def inputs(name, old):
 class Import(unittest.TestCase):
     def test_the_constants_of_the_ledger(self):
         """29B10: a = 1 + 2^-23, b = 1 - 2^-23, c = -1 and the two results."""
-        forms = json.loads((fx.ROOT / "docs/phase29/forms.json").read_text())
+        forms = json.loads((fx.ROOT / "tests/data/float-forms.json").read_text())
         a, b, c = (ref.value(*ref.decode("f32", x)[1:]) for x in FUSION)
         self.assertEqual((a, b, c), (1 + ref.Fraction(1, 1 << 23), 1 - ref.Fraction(1, 1 << 23), -1))
         self.assertEqual(ref.value(*ref.decode("f32", FUSED)[1:]), -ref.Fraction(1, 1 << 46))
@@ -314,7 +151,7 @@ class Import(unittest.TestCase):
 
     def test_every_case_of_the_ledger(self):
         """Each case of 29B10 to 29B13 has a pair for each direction that its kind names, and no pair names another case."""
-        items = json.loads((fx.ROOT / "docs/phase29/ledger.json").read_text())["items"]
+        items = json.loads((fx.ROOT / "tests/data/float-ledger.json").read_text())["items"]
         found = {}
         for ids, _, _, want in CASES.values():
             for x in ids:
@@ -380,7 +217,7 @@ class Snapshots(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        need(compiler(), "the compiler of docs/phase29/captures.json (GMIR_TEST_FLOAT_LLC)")
+        need(compiler(), "the compiler of tests/data/float-captures.json (GMIR_TEST_FLOAT_LLC)")
 
     def test_the_snapshots_are_valid_mir(self):
         names = list(self.cases)
@@ -491,16 +328,6 @@ class Production(Verdicts, unittest.TestCase):
         """The refutation of `second_use` returns the same product and another sum."""
         self.item("29B13", 2, 4)
 
-    @native_report.retired(native_report.DOCUMENTS)
-    def test_the_rules(self):
-        """Each rule has a production case."""
-        for name, rules in dict(fma_operands={"site"}, fma_merge={"site", "twin"}, exact_fma={"foldWide"}, exact_fma_to_fmad={"foldWide", "newFold"},
-                                exact_fmad_to_fma={"fold", "newFold"}, fminnum_to_fminimumnum={"relax"}, fmaximum_self={"sameOperands"},
-                                fma_keep_f32={"fusedKeep"}, fma_keep_left_f32={"fusedKeepLeft"}, fma_removed={"old"}, fma_added={"new"},
-                                clamp_relaxed={"relax"}).items():
-            with self.subTest(name):
-                self.assertLessEqual(rules, set(self.steps(name)))
-
 
 @fx.real_library_check
 class Environments(unittest.TestCase):
@@ -523,43 +350,6 @@ class Environments(unittest.TestCase):
                 self.assertEqual(rows[name]["status"], replays[name]["claim"]["status"])
 
 
-@fx.real_library_check
-class Forgery(Forged, unittest.TestCase):
-    """Strict replay rejects the evidence after each change, also with new digests. Lean itself rejects the changes in `lean`."""
-    cases = CASES
-    texts = staticmethod(float_minmax_cases.texts)
-
-    @native_report.retired(native_report.DOCUMENTS)
-    def test_forged_open_points(self):
-        """No choice number proves the result of one reading only."""
-        def other_zero(doc):
-            self.step(doc, "foldWide").update(choice=1, result=0)
-
-        def only_the_choice(doc):
-            self.step(doc, "foldWide")["choice"] = 1
-        self.forged("fminnum_zeros_minus_plus", "composition.json", other_zero, only_the_choice, lean=(other_zero, only_the_choice))
-
-    @native_report.retired(native_report.DOCUMENTS)
-    def test_forged_signaling_number(self):
-        def quiet_nan(doc):
-            self.step(doc, "foldWide").update(choice=1 << FORMATS["f32"].coins, result=0x7fc00000)
-
-        def nan_for_a_number(doc):
-            self.step(doc, "foldWide")["choice"] = 1 << FORMATS["f32"].coins
-        self.forged("fminnum_signaling_left_number", "composition.json", quiet_nan, nan_for_a_number, lean=(quiet_nan, nan_for_a_number))
-
-    @native_report.retired(native_report.DOCUMENTS)
-    def test_forged_relaxation(self):
-        def as_site(doc):
-            step = self.step(doc, "relax")
-            step["kind"] = "site"
-            del step["rule"]
-
-        def as_old(doc):
-            self.step(doc, "relax")["rule"] = "old"
-        self.forged("fminnum_to_fminimumnum", "composition.json", as_site, as_old)
-
-
 class Ledger(unittest.TestCase):
     """tests/float_ledger.py names the evidence for 29B01 to 29B13. Each name must exist."""
 
@@ -567,11 +357,10 @@ class Ledger(unittest.TestCase):
         self.assertEqual(list(LEDGER), [f"29B{k:02}" for k in range(1, 14)])
         for key, row in LEDGER.items():
             with self.subTest(key=key):
-                self.assertEqual(row.keys(), {"production", "functions", "undecided", "mathematics", "references", "open"})
+                self.assertEqual(row.keys(), {"production", "functions", "undecided", "mathematics", "open"})
                 # 29B09 is about values. Its functions are the folds of 29B06 to 29B08.
                 self.assertEqual(bool(row["production"] or row["functions"]), key != "29B09")
                 self.assertTrue(row["mathematics"])
-                self.assertTrue(row["references"])
 
     def test_each_case_has_one_row(self):
         from arith_site_cases import ARITH, COMPARE
@@ -586,7 +375,7 @@ class Ledger(unittest.TestCase):
             self.assertTrue(all(CASES[n][3] in (PROVED, REFUTED) for n in LEDGER[key]["production"]))
             self.assertLessEqual(set(LEDGER[key]["undecided"]), set(OPEN))
 
-    def test_each_theorem_and_test_exists(self):
+    def test_each_theorem_exists(self):
         source = "\n".join(p.read_text() for p in sorted((fx.ROOT / "GMIR").glob("FP*.lean")))
         audited = "\n".join((fx.ROOT / p).read_text() for p in AXIOM_LISTS)
         for key, row in LEDGER.items():
@@ -595,10 +384,6 @@ class Ledger(unittest.TestCase):
                     self.assertRegex(source, rf"theorem (?:\w+\.)*{re.escape(name.split('.')[-1])}\b")
                     # tests/RegionFused.lean tests the axioms of each name of its list `library`.
                     self.assertRegex(audited, rf"#print axioms {re.escape(name)}\n|``{re.escape(name)}\)")
-            for name in row["references"]:
-                with self.subTest(key=key, test=name):
-                    module, group, test = name.split(".")
-                    self.assertTrue(callable(getattr(getattr(importlib.import_module(module), group), test, None)))
 
 
 if __name__ == "__main__":

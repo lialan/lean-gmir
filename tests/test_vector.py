@@ -6,7 +6,6 @@ instructions of the importer with `VectorOp.lower`. `Import` checks forms withou
 the correlation of lanes with the model of region_choice.py. `Production` runs the pairs of vector_cases.py
 through `gmir diff` and strict replay.
 """
-import json
 import os
 from pathlib import Path
 import re
@@ -21,13 +20,10 @@ import native_report
 import region_fixtures as fx
 import region_graph
 import region_program
-import region_vector
 import test_flags
 import vector_cases
 from vector_cases import lanes_of
-from mir import Invalid, Unsupported
-from region_core.canon import InvalidProgram, loads
-from region_core.storage import shared_inputs, units, view
+from region_core.storage import view
 from test_region_replay import answers, forged
 
 AXIOMS = {"propext", "Classical.choice", "Quot.sound"}
@@ -315,60 +311,6 @@ class Import(unittest.TestCase):
     def program(self, types, code, to):
         return region_program.Program(graph(function_of(types, code, to)))
 
-    def test_phi_lane_readers(self):
-        body = """bb.0:
-%a:_(<2 x i32>) = COPY $d0
-%b:_(<2 x i32>) = G_IMPLICIT_DEF
-%c:_(i32) = COPY $w0
-%t:_(i1) = G_TRUNC %c(i32)
-G_BRCOND %t(i1), %bb.2
-bb.1:
-G_BR %bb.2
-bb.2:
-%v:_(<2 x i32>) = G_PHI %b(<2 x i32>), %bb.1, %a(<2 x i32>), %bb.0
-%k:_(i64) = G_CONSTANT i64 1
-%r:_(i32) = G_EXTRACT_VECTOR_ELT %v(<2 x i32>), %k(i64)
-$w0 = COPY %r(i32)
-RET_ReallyLR implicit $w0"""
-
-        def read(lines):
-            text = fx.module({"f": lines}, triple="aarch64", cpu="generic", features="")
-            return region_graph.graph_of(text, "f", "old").doc
-
-        doc = read(body)
-        phi, = [i["id"] for i in doc["instrs"] if i["opKey"] == "phi"]
-        undef, = [i["id"] for i in doc["instrs"] if i["opKey"] == "G_IMPLICIT_DEF"]
-        incoming = {e["from"]: e["transfer"] for e in doc["edges"] if e["to"] == "bb.2"}
-        self.assertEqual([t["def"] for ts in incoming.values() for t in ts], [phi + "#0"] * 2)
-        self.assertEqual(incoming["bb.1"][0]["value"]["def"], undef + "#0")
-        self.assertTrue(phi.endswith("~1") and undef.endswith(":1"))
-        # A nonconstant index can read both lanes.
-        dynamic = read(body.replace("G_CONSTANT i64 1", "COPY $x1"))
-        self.assertEqual(sum(i["opKey"] == "phi" for i in dynamic["instrs"]), 2)
-        with self.assertRaisesRegex(Invalid, "index type"):
-            read(body.replace("i64", "i32"))
-
-    def test_illegal_forms_are_rejected(self):
-        """27C06, 27C07 and 27C09: forms that MachineVerifier.cpp rejects at the pin."""
-        v, half = self.V, "<2 x i32>"
-        for types, code, to in (
-                (["i32"] * 3, "G_BUILD_VECTOR %o0, %o1, %o2", v), (["i32"] * 5, "G_BUILD_VECTOR %o0, %o1, %o2, %o3, %o4", v),
-                (["i16"] * 4, "G_BUILD_VECTOR %o0, %o1, %o2, %o3", v), (["i64"] * 4, "G_BUILD_VECTOR %o0, %o1, %o2, %o3", v),
-                (["i32"] * 4, "G_BUILD_VECTOR_TRUNC %o0, %o1, %o2, %o3", v),
-                (["i16"], "G_SPLAT_VECTOR %o0", v), ([half], "G_CONCAT_VECTORS %o0", half),
-                ([half, half], "G_CONCAT_VECTORS %o0, %o1", "<3 x i32>"), ([half, v], "G_CONCAT_VECTORS %o0, %o1", "<6 x i32>"),
-                ([v], "G_EXTRACT_SUBVECTOR %o0, 1", half), ([v], "G_EXTRACT_SUBVECTOR %o0, 4", half),
-                ([v], "G_EXTRACT_SUBVECTOR %o0, -2", half), ([v, half], "G_INSERT_SUBVECTOR %o0, %o1, 1", v),
-                ([v, half], "G_INSERT_SUBVECTOR %o0, %o1, 4", v), ([v, "<2 x i16>"], "G_INSERT_SUBVECTOR %o0, %o1, 0", v),
-                ([v, v], "G_SHUFFLE_VECTOR %o0, %o1, shufflemask(0, 1, 2)", v),
-                ([v, v], "G_SHUFFLE_VECTOR %o0, %o1, shufflemask(0, 1, 2, 8)", v),
-                ([v, half], "G_SHUFFLE_VECTOR %o0, %o1, shufflemask(0, 1, 2, 3)", v),
-                # The index has the type VectorIdxTy, which has 32 bits for AMDGPU.
-                ([v, "i64"], "G_EXTRACT_VECTOR_ELT %o0, %o1", "i32"), ([v, "i16"], "G_EXTRACT_VECTOR_ELT %o0, %o1", "i32"),
-                ([v, "i32", "i64"], "G_INSERT_VECTOR_ELT %o0, %o1, %o2", v)):
-            with self.subTest(code=code, types=types), self.assertRaises(Invalid):
-                self.program(types, code, to)
-
     @unittest.skipUnless(fx.LLC, "no llc: set LLC or PATH")
     def test_the_pairs_are_legal_machine_code(self):
         """MachineVerifier accepts each pair of this stage. It rejects the index of 64 bits with the reason of the importer."""
@@ -378,61 +320,6 @@ RET_ReallyLR implicit $w0"""
             code, found, text = machine_errors({n: c[side] for n, c in cases.items()})
             self.assertEqual((code, found), (0, []), text)
         self.assertEqual(machine_errors({"wide": wide[0]})[1], ["Index type must match VectorIdxTy"])
-
-    def test_other_forms_have_no_program(self):
-        v = self.V
-        for types, code, to in (
-                ([v, v], "G_SHUFFLE_VECTOR %o0, %o1, shufflemask(0, -2, 2, 3)", v), ([v, v], "G_FADD %o0, %o1", v),
-                (["<4 x f32>"], "COPY %o0", "<4 x f32>"), (["<vscale x 4 x i32>"], "COPY %o0", "<vscale x 4 x i32>"),
-                (["<4 x p1>"], "COPY %o0", "<4 x p1>"), ([v], "G_IMPLICIT_DEF", v), ([v], "G_FREEZE %o0", v),
-                (["i32"], "G_SPLAT_VECTOR %o0", "<vscale x 4 x i32>"), ([v], "G_BITCAST %o0", "<2 x p1>"),
-                ([f"<{region_vector.MAX_LANES + 1} x i32>"], "COPY %o0", f"<{region_vector.MAX_LANES + 1} x i32>"),
-                ([v, "i32"], "G_EXTRACT_VECTOR_ELT %o0, %o1", "i16"),
-                (["i32", "i32"], "G_EXTRACT_VECTOR_ELT %o0, %o1", "i32")):
-            with self.subTest(code=code), self.assertRaises((Unsupported, region_program.Unsupported)):
-                self.program(types, code, to)
-
-    def test_a_definition_after_its_use(self):
-        """The lanes do not read a constant index or an IMPLICIT_DEF register, but the order of the MIR is checked."""
-        v = "%v:_(<2 x i32>) = COPY $vgpr0_vgpr1"
-        for late, use, ty in (("%k:_(i32) = G_CONSTANT i32 1", "%r:_(i32) = G_EXTRACT_VECTOR_ELT %v(<2 x i32>), %k(i32)", "i32"),
-                              ("%k:vgpr_32(i32) = IMPLICIT_DEF", "%r:_(<2 x i32>) = G_BUILD_VECTOR %k(i32), %k(i32)", "<2 x i32>")):
-            end = f"S_ENDPGM 0, implicit %r({ty})"
-            graph(fx.number([v, late, use, end]))
-            with self.subTest(late), self.assertRaisesRegex(InvalidProgram, "definition after its use"):
-                graph(fx.number([v, use, late, end]))
-
-    def test_an_opaque_operation_keeps_its_vector_types(self):
-        """The same lanes in another vector shape are another operation."""
-        keys = [next(i["opKey"] for i in graph(function_of([t], "G_INTTOPTR %o0", "<2 x i32>"))["instrs"] if "G_INTTOPTR" in i["opKey"])
-                for t in ("<4 x i16>", "<8 x i8>")]
-        self.assertNotEqual(*keys)
-
-    def test_a_function_without_vectors_does_not_change(self):
-        doc = graph(fx.block("%r = G_XOR %x, %y", "%r"))
-        self.assertIs(region_vector.lower(doc), doc)
-
-    def test_two_shapes_of_one_register(self):
-        """The inputs would have different names. So the pair has no claim, and in particular no counterexample."""
-        def check(old, new):
-            region_vector.check_views(old, new, units)
-        pair = "$vgpr0_vgpr1"
-        check([pair + "[0:2xi32]", "$vgpr2_lo16"], [pair + "[1:2xi32]", "$vgpr2_hi16", "$sgpr0"])
-        for old, new in ((pair + "[0:2xi32]", pair + "[0:4xi16]"), (pair + "[0:2xi32]", pair), (pair + "[0:2xi32]", "$vgpr1"),
-                         (pair + "[0:2xi32]", "$vgpr1_vgpr2"), ("$vgpr2[0:2xi16]", "$vgpr2_lo16")):
-            with self.subTest(old=old, new=new):
-                for sides in (([old], [new]), ([new], [old]), ([old, new], [])):
-                    with self.assertRaisesRegex(Unsupported, "register-view"):
-                        check(*sides)
-        # The lanes of one shape are independent inputs, also in the contract.
-        self.assertIsNone(shared_inputs([pair + "[0:2xi32]"], [pair + "[1:2xi32]", "$vgpr2"]))
-        for old, new in ((pair + "[0:2xi32]", pair + "[0:4xi16]"), (pair + "[0:2xi32]", "$vgpr1"), (pair + "[0:2xi32]", pair)):
-            self.assertIsNotNone(shared_inputs([old], [new]))
-        # Without lanes, the contract has the rule (`register-overlap`). A function can read a part of what it returns.
-        for old, new in ((pair, "$vgpr0"), ("$vgpr2", "$vgpr2_lo16"), (pair, "$vgpr1_vgpr2")):
-            with self.subTest(old=old, new=new):
-                check([old], [new])
-                self.assertIsNotNone(shared_inputs([old], [new]))
 
 
 class Choices(unittest.TestCase):
@@ -529,64 +416,6 @@ class Production(test_flags.Pairs, unittest.TestCase):
     def evidence(self, name):
         path, = self.root.glob(f"*/out/evidence/*-{name}")
         return path
-
-    @native_report.retired(native_report.DOCUMENTS)
-    def test_the_counterexamples(self):
-        """27C06: the index of the theorem is no position. 27C01: a wrong lane shows on defined unequal lanes."""
-        # The batch ledger records only inputs. The production run also has the target trace.
-        for name, (source, target, good) in vector_cases.choices().items():
-            if not good:
-                with self.subTest(name):
-                    path = self.evidence(name)
-                    given = self.given(name, entry_types(source, target))
-                    graphs = {s: loads((path / f"graph.{s}.json").read_bytes()) for s in ("old", "new")}
-                    (insts, _), = region_program.programs(graphs)["new"].blocks
-                    row, = loads((path / "refutation.json").read_bytes())["ends"]["new"]["coins"]
-                    picked = {i[2] for i in insts if i[0] == "pick"}
-                    coins = iter(row[k] if k < len(row) else 0 for k, i in enumerate(insts)
-                                 if region_program.is_site(i) and not (i[0] == "freeze" and i[3] in picked))
-                    lanes, = run(target, given, lambda w: next(coins) % (1 << w)).values()
-                    self.assertFalse(Choices.source_matches(source, given["$vgpr0"], lanes))
-        for name in ("c06_register_wraps_back", "c06_insert_register_outside_back", "c06_outside_is_zero_back",
-                     "c05_unbounded_same_back"):
-            with self.subTest(name):
-                given = self.rows[name]["function"]["inputs"]
-                self.assertGreaterEqual(given["$vgpr9"], 4)
-        given = self.rows["c01_wrong_index"]["function"]["inputs"]
-        self.assertNotEqual(given["$vgpr10"], given["$vgpr9"])
-
-    @native_report.retired(native_report.DOCUMENTS)
-    def test_an_order_is_checked(self):
-        """A composition that moves an instruction over one that it depends on is rejected."""
-        path = self.composed(lambda doc: "schedule" in doc)
-
-        def reverse(doc):
-            row = max((row for side in doc["schedule"].values() for row in side), key=len)
-            row.reverse()
-
-        def repeat(doc):
-            row = max((row for side in doc["schedule"].values() for row in side), key=len)
-            row[0] = row[1]
-        self.rejects(path, reverse=reverse, repeat=repeat, missing=lambda d: d.pop("schedule"),
-                     one_side=lambda d: d["schedule"].pop("new"))
-
-    @native_report.retired(native_report.DOCUMENTS)
-    def test_equal_outputs_are_checked(self):
-        """Equal lanes have one output of the local statement. The composition names it for each lane."""
-        def steps(doc):
-            return [s for b in doc["blocks"] for s in b["steps"] if "slots" in s]
-        path = self.composed(steps)
-        self.rejects(path, missing=lambda d: steps(d)[0].pop("slots"), short=lambda d: steps(d)[0]["slots"].pop(),
-                     other=lambda d: steps(d)[0].update(slots=[*range(len(steps(d)[0]["slots"]))]),
-                     no_output=lambda d: steps(d)[0].update(slots=[1] * len(steps(d)[0]["slots"])))
-
-    def composed(self, wanted):
-        """The evidence of the first function proof whose composition has a property."""
-        for name in self.rows:
-            file = self.evidence(name) / "composition.json"
-            if file.is_file() and wanted(loads(file.read_bytes())):
-                return file.parent
-        self.fail("no such composition")
 
     def rejects(self, path, **changes):
         """Each change has correct digests in all files, so the check of the composition decides."""

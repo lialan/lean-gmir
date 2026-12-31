@@ -142,7 +142,7 @@ class Table(unittest.TestCase):
             self.assertLessEqual({PROVED, REFUTED}, {x[2] for x in select(free_cases, (i,)).values()}, i)
 
     def test_each_operation_has_each_frozen_length(self):
-        """The rows bulk-copy, bulk-move and bulk-set of docs/phase26/coverage.json name the lengths 0, 1, 4, 8 and 16."""
+        """The lengths 0, 1, 4, 8 and 16."""
         found = {}
         for old, new, want in (*CASES.values(), *bulk_cases.build().values()):
             if want in (PROVED, REFUTED):

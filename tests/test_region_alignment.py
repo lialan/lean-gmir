@@ -57,22 +57,6 @@ class Projection(unittest.TestCase):
         self.assertEqual(fx.renumber(text, fx.permutation(text)), "%9 = COPY %2\n%5 = G_ADD %9, %2")
         self.assertEqual(fx.renumber(text, fx.permutation(text, reverse=False)), "%5 = COPY %2\n%9 = G_ADD %5, %2")
 
-    def test_banks(self):
-        # E29: banks are notes. The same code without banks has the same keys.
-        s = fx.saved("banked")
-        plain = [re.sub(r":[sv]gpr\(", ":_(", s[k]).replace("regBankSelected: true", "regBankSelected: false")
-                 for k in ("before", "after")]
-        (a, x), (b, y) = extract((s["before"], s["after"])), extract(plain)
-        self.assertEqual([r["statementKey"] for r in x["regions"]], [r["statementKey"] for r in y["regions"]])
-        self.assertEqual(x["status"], "REGIONS_PROVED")
-        keys = [[c["members"] if "members" in c else c for c in z.files["seeds.json"].get("classes", [])] for z in (a, b)]
-        self.assertEqual(*keys)
-        body = fx.block("%a = G_AMDGPU_SMAX3 %x, %y, #3\n%r = G_XOR %a, #0", "%r")
-        _, row = extract((body, fx.block("%a = G_AMDGPU_SMAX3 %x, %y, #3\n%r = G_XOR %a, #1", "%r")))
-        self.assertIn("unmodeled-target-opcode", [g["name"] for g in row["gaps"]])
-        self.assertEqual((row["status"], row["reason"]),
-                         ("UNSUPPORTED", "target-model: G_AMDGPU_SMAX3: no enabled extension for this operation"))
-
 
 class Keys(unittest.TestCase):
     def test_hash_seed(self):

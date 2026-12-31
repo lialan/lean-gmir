@@ -4,7 +4,6 @@ Lean computes the summary from the program (`MemoryProgram.summary` in GMIR/Memo
 strict replay compares it. The production classes run the pairs of summary_cases.py through `gmir diff` and strict replay,
 and compare each verdict with byte_model.py.
 """
-import json
 import unittest
 
 # This import gives the path of the product modules.
@@ -20,20 +19,6 @@ CASES = summary_cases.build()
 
 class SummaryPairs(ModelPairs):
     TABLE = summary_cases
-
-    def summary(self, name, side="old"):
-        """[(accesses, edges)] for each region."""
-        doc = json.loads((self.evidence(name) / "memory.json").read_bytes())
-        return [(b["accesses"], b["edges"]) for b in doc["summary"][side]]
-
-    def output(self, name, region, reg):
-        """What the summary says about a register at the end of a region."""
-        doc = json.loads((self.evidence(name) / "memory.json").read_bytes())
-        row, = (x for x in doc["summary"]["old"][region]["outputs"] if x["reg"] == reg)
-        return row
-
-    def changed(self, name, change):
-        self.rejected(name, "memory.json", lambda d: change(d["summary"]["old"]), "different summary")
 
 
 @fx.real_library_check

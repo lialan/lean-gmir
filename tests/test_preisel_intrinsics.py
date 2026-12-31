@@ -1,27 +1,19 @@
 """Pre-ISel verification G. Real mask folds, live mutants and missing wave state."""
 import json
-import lzma
 from pathlib import Path
-import shutil
 import subprocess
 import tempfile
 import unittest
-from unittest.mock import patch
 
-import native_report
 import region_fixtures as fx
-from families import _amdgpu_intrinsics as intrinsics
 from mir import Unsupported
-import proof
 import region_program
-from region_core import check
 from region_core.canon import digest
-from region_replay import project, strict
+from region_replay import project
 from test_choice_production import run_texts
-from test_extension_reuse import seal
 from test_region_repairs import case_of
 from test_smin3 import PIN, TARGET
-from docs.gfx1250.capture import bodies, verify
+from tests.gfx1250.capture import bodies, verify
 
 # Intrinsic ID, internal registry key, redundant mask, mask losing a live bit.
 PARAMETERS = {
@@ -213,95 +205,3 @@ class Production(unittest.TestCase):
             for side in pair:
                 verify(fx.LLC, TARGET, side.encode())
             self.assertIn("ABI workitem preload", case_of(pair, "f").reason)
-
-    @native_report.retired(native_report.DOCUMENTS)
-    def test_binding(self):
-        original = intrinsics.application
-
-        def wrong_literal(*args):
-            rows, layout = original(*args)
-            literal, = (r for row in rows for r in row["reads"] if "imm" in r)
-            literal["imm"] = "00000000"
-            return rows, layout
-
-        for name, (ident, key, _, _) in PARAMETERS.items():
-            with patch.object(intrinsics, "application", wrong_literal), self.assertRaisesRegex(
-                    Unsupported, "rejected target expansion"):
-                project(self.actual[1], name, "new")
-            if name == "item":
-                with patch.object(intrinsics, "X_INPUT", "$context.invalid"), self.assertRaisesRegex(
-                        Unsupported, "rejected target expansion"):
-                    project(self.actual[1], name, "new")
-            other = PARAMETERS["size" if name == "item" else "item"][1]
-            negative = "lost_item" if name == "item" else "allocated_size"
-            for case in (name, negative):
-                with self.subTest(name=case), tempfile.TemporaryDirectory() as tmp:
-                    out = Path(tmp)
-                    src = self.evidence(case)
-                    path = out / "evidence" / src.name
-                    shutil.copytree(src, path)
-                    shutil.copyfile(src.parents[1] / "run.json", out / "run.json")
-                    shutil.copytree(src.parents[1] / "snapshots", out / "snapshots")
-                    files, _ = check.load(path)
-                    first, last = (i for i in files["graph.new.json"]["instrs"] if "semanticOrigin" in i)
-                    self.assertEqual(first["semanticOrigin"], last["semanticOrigin"])
-                    self.assertEqual(first["semanticOrigin"]["opcode"], key)
-                    if name == "item":
-                        self.assertEqual((first["opKey"], last["opKey"]), ("COPY", "G_AND"))
-                        self.assertEqual(first["reads"], [dict(loc="$context." + ident, type="i32")])
-                        literal = last["reads"][1]
-                        self.assertEqual(literal["imm"], "000003ff")
-                    else:
-                        self.assertEqual((first["opKey"], last["opKey"]), ("const", "COPY"))
-                        literal = first["reads"][0]
-                        self.assertEqual(literal["imm"], "00000004")
-                    if case == negative:
-                        for ins in (first, last):
-                            ins["semanticOrigin"]["opcode"] = other
-                            ins["semanticOrigin"]["model"]["operations"] = [other]
-                    else:
-                        literal["imm"] = "00000000"
-                    seal(out, path, files)
-                    with self.assertRaisesRegex(proof.Rejected, "graph.new.json"):
-                        strict(out)
-
-    def test_historical_target_refusal(self):
-        from docs.phase26 import report
-        from target import subtargets
-
-        fixture = "postlegalizercombiner-and"
-        with lzma.open(fx.ROOT / "docs/phase29/workload.json.xz") as source:
-            pair = json.load(source)["pairs"][fixture]
-        expected = {"remove_and_65535_groupstaticsize", "no_remove_and_65536_groupstaticsize",
-                    "no_remove_and_32767_groupstaticsize"}
-        notes = json.loads((fx.ROOT / "docs/phase211/changes.json").read_bytes())
-        prefix = "history-" + fixture + "/"
-        for base in ("phaseStart", "before"):
-            self.assertEqual({k for k, v in notes[base].items() if k.startswith(prefix) and v["reason"]},
-                             {f"{prefix}{f}/new_refines_old/NO_GMIR_CHANGE/UNSUPPORTED" for f in expected})
-
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            (root / fixture).mkdir()
-            for path, side in (("before", "base"), ("after", "head")):
-                (root / fixture / (path + ".mir")).write_text(pair[path])
-                pair[side]["subtargets"] = subtargets(pair[path])
-            equal, legacy = report.input_facts(root, {fixture: pair})
-            self.assertEqual(legacy, {(fixture, f) for f in expected})
-            self.assertTrue(legacy <= equal)
-            pair["head"]["subtargets"]["remove_and_65535_groupstaticsize"] = {"target-cpu": "gfx1250"}
-            self.assertNotIn((fixture, "remove_and_65535_groupstaticsize"), report.input_facts(root, {fixture: pair})[1])
-
-        for name in expected:
-            case = case_of([pair["before"], pair["after"]], name)
-            case.settle({})
-            old, new = pair["functions"][name], case.report()
-            self.assertEqual((old["status"], new["status"]), ("NO_GMIR_CHANGE", "UNSUPPORTED"))
-            self.assertEqual(new["reason"], "amdgpu-gmir-v1: architecture mismatch")
-            self.assertNotIn("investigate", report.classify(old, new, True, legacy_target=True))
-            self.assertIn("investigate", report.classify(old, new, True))
-            self.assertIn("investigate", report.classify(old, new, False, legacy_target=True))
-            for change in (dict(reason="unmodeled-effect", gaps=[dict(name="unmodeled-effect")]),
-                           dict(function=dict(status="PROVED")), dict(regions=[dict(status="REGION_REFUTED")])):
-                with self.subTest(name=name, change=change):
-                    self.assertIn("investigate", report.classify(old, new | change, True, legacy_target=True))

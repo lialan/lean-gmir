@@ -4,7 +4,7 @@ A job holds a slot, which is a lock on one of `GMIR_TEST_JOBS` files (default 16
 processes of the user share. So two groups that run at the same time do not add their jobs. A slot ends with
 its process.
 
-`each`, tests/run_groups.py with `--slots`, and docs/phase26/measure.py take the slots. A test that starts several
+`each`, and tests/run_groups.py with `--slots`, take the slots. A test that starts several
 commands at the same time uses `each` and no pool of its own.
 
 `python3 tests/slots.py COMMAND..` runs a command in a slot. The command is one job: `each` then runs its

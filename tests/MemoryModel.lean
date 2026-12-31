@@ -1,7 +1,7 @@
 import GMIR.FlatMemory
 
 /-!
-Checks of the memory architecture (Phase 2.8, 28G05 and 28G06). docs/phase28/architecture.md has the text.
+Checks of the memory architecture (Phase 2.8, 28G05 and 28G06).
 
 A. The frozen definitions give the results that the plan names, for concrete bytes.
 B. An effect outside the model has no result.

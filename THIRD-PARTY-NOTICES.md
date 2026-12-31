@@ -30,12 +30,11 @@ These files contain the functions of the tests.
 
 | Path | Derived from |
 | --- | --- |
-| `docs/gfx1250/upstream/` | Copies of the tests with the same names in `GlobalISel` |
-| `docs/gfx1250/adaptations.patch`, `docs/gfx1250/inputs/` | Functions of the tests in `docs/gfx1250/upstream/`, with changes, and variants of these functions. The directory also has inputs that this project wrote |
-| `docs/gfx1250/snapshots.tar.xz` | Compiler output for the files in `docs/gfx1250/upstream/` and `docs/gfx1250/inputs/` |
-| `docs/phase29/workload.json.xz` | Compiler output for the 81 tests in `GlobalISel` that are also in `tests/gmir/fixtures/corpus5.tar.xz`, with run data that this project wrote |
-| `docs/pre-isel/captures.json.xz` | The text of 686 tests in `GlobalISel`, and compiler output for them |
-| `docs/pre-isel/functions.json.xz` | The instructions of functions in the compiler output for these tests |
+| `tests/gfx1250/upstream/` | Copies of the tests with the same names in `GlobalISel` |
+| `tests/gfx1250/adaptations.patch`, `tests/gfx1250/inputs/` | Functions of the tests in `tests/gfx1250/upstream/`, with changes, and variants of these functions. The directory also has inputs that this project wrote |
+| `tests/gfx1250/snapshots.tar.xz` | Compiler output for the files in `tests/gfx1250/upstream/` and `tests/gfx1250/inputs/` |
+| `tests/data/float-workload.json.xz` | Compiler output for the 81 tests in `GlobalISel` that are also in `tests/gmir/fixtures/corpus5.tar.xz`, with run data that this project wrote |
+| `tests/data/pass-captures.json.xz` | The text of 686 tests in `GlobalISel`, and compiler output for them |
 | `examples/scalable-gep.mir` | Compiler output for `irtranslator-scalable-vector-gep.ll`, a test in LLVM pull request 249683 |
 | `tests/codegen/postlegalizer-combiner-buildvector-identities.mir` | The test with the same name in `GlobalISel` |
 | `tests/gmir/fixtures/24.0.0git/combine-binop/` | `GlobalISel/combine-binop-s64-with-s32-mask.mir` |
@@ -58,7 +57,7 @@ are under the MIT license.
 | Path | Part from LLVM |
 | --- | --- |
 | `mir-infra/tests/test_native.py` | Two inputs, reduced from `legalize-sextload-global.mir` and `regbankselect-smin.mir` in `GlobalISel` |
-| `tests/ShuffleFreeze.lean` | Theorem statements that `docs/audits/shuffle_freeze.py` translated from the output of `GlobalISel/legalize-shuffle-vector.s16.mir` |
+| `tests/ShuffleFreeze.lean` | Theorem statements that a retired program translated from the output of `GlobalISel/legalize-shuffle-vector.s16.mir` |
 | `tests/bit_cases.py` | The `llvm_*` pairs, from the `legalize-*.mir` tests in `GlobalISel` |
 | `tests/division_cases.py` | The `REAL` pairs, from `combine-urem-pow-2.mir` and `combine-intdiv.mir` in `GlobalISel` |
 | `tests/field_cases.py` | One function of `GlobalISel/legalize-insert.mir` |
@@ -66,8 +65,7 @@ are under the MIT license.
 | `tests/shift_cases.py` | Three functions of `GlobalISel/combine-simplify-demanded-bits.mir` |
 | `tests/test_multi_result.py` | The `real_*` pairs, from `GlobalISel/postlegalizer-combiner-carry-into-uadde-usube.mir` |
 
-Some data files also quote LLVM. `docs/phase26/coverage.json` and
-`docs/phase29/forms.json` quote single lines of LLVM source files and tests. The
-lists `mir-infra/tests/mir-*.txt` and result tables in `docs/` and `results/` give
+Some data files also quote LLVM. `tests/data/float-forms.json` quotes single lines of LLVM source files and tests. The
+lists `mir-infra/tests/mir-*.txt` give
 the paths, function names and `RUN` lines of LLVM tests. The LLVM license applies
 to the quoted text.

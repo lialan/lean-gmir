@@ -15,15 +15,12 @@ from pathlib import Path
 import subprocess
 import tempfile
 import unittest
-from unittest.mock import patch
 
 # This import gives the path of the product modules.
 import native_report
 import region_fixtures as fx
 import region_graph
 import region_memory
-import region_unread
-from region_program import Rejected
 from slots import each
 from test_historical_loads import expected_output, same_output
 from test_region_report import environment, replay
@@ -115,39 +112,12 @@ class Kernel(unittest.TestCase):
         found, = (self.root / name).glob(f"**/evidence/*-{NAME}")
         return found
 
-    @native_report.retired(native_report.DOCUMENTS)
-    def test_the_operands_of_the_compiler_are_the_effects(self):
-        """Load, selection and store, with the size, the alignment and the space of each memory operand."""
-        effects = {}
-        for side in ("old", "new"):
-            graph = json.loads((self.path() / f"graph.{side}.json").read_bytes())
-            effects[side] = [(e["kind"], e["place"][1], e["size"], e["align"]) for e in region_memory.effects(graph).values()]
-        self.assertEqual(effects["new"], [("load", 3, 2, 2), ("store", 3, 2, 2)])
-        # The complete vector is the first access. It has the permission and the alignment of the instruction.
-        self.assertEqual((effects["old"][0], effects["old"][-1]), (("load", 3, 16, 8), ("store", 3, 2, 2)))
-
     def test_the_pass_is_proved_and_replayed(self):
         row, found = self.rows[None][NAME], self.answers[None][NAME]
         self.assertEqual((row["status"], row["scope"], row["basis"], row["captureSource"]),
                          ("PROVED", "Function", "function-theorem", "paired-replay"), row)
         self.assertEqual((found["status"], found["claim"]["status"]), ("ACCEPTED", "PROVED"))
         self.assertEqual(set(row["function"]["axioms"]), {"propext", "Classical.choice", "Quot.sound"})
-
-    @native_report.retired(native_report.DOCUMENTS)
-    def test_a_choice_with_a_reader_is_not_removed(self):
-        """The source has a choice of 128 bits without a reader. Another list of registers is refused by the kernel."""
-        path = self.path("value")
-        graphs, made, doc = {s: json.loads((path / f"graph.{s}.json").read_bytes()) for s in ("old", "new")}, *(
-            json.loads((path / f"{n}.json").read_bytes()) for n in ("contract", "refutation"))
-        blocks = region_memory.programs(graphs, made)[0]["old"].blocks
-        idle = region_unread.unread(blocks)
-        # The vector is one choice for each of its 8 lanes.
-        self.assertEqual([i[:2] for i in blocks[0][0] if i[0] == "pick"], [("pick", 16)] * 8)
-        self.assertEqual(len(idle), 8)
-        stored = [i[1]["reg"] for i in blocks[0][0] if i[0] == "access" and i[1]["kind"] == "store"]
-        self.assertFalse(set(stored) & set(idle))
-        with patch.object(region_unread, "unread", lambda _: [*idle, *stored]), self.assertRaisesRegex(Rejected, "did not confirm"):
-            region_memory.check_refutation(graphs, doc["inputs"], doc["ends"], doc["memory"], made)
 
     def test_each_mutant_is_refuted_and_replayed(self):
         for name, (_, _, end) in MUTANTS.items():

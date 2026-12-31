@@ -8,7 +8,7 @@ import region_fixtures as fx
 import float_verdicts
 import float_wide
 import mode_cases
-from docs.gfx1250.capture import PIN, verify
+from tests.gfx1250.capture import PIN, verify
 from float_verdicts import PROVED, REFUTED
 from test_smin3 import TARGET
 

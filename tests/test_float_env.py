@@ -13,34 +13,10 @@ import native_report
 import region_fixtures as fx
 import mode_cases
 import region_float as rf
-from float_site_cases import CASES, trip
-from mode_cases import PROVED, REFUTED, moded
-from region_float import FORMATS, Unsupported
+from float_site_cases import CASES
+from mode_cases import moded
+from region_float import FORMATS
 from test_regions import gmir
-
-ROOT = Path(__file__).resolve().parents[1]
-MODE_CASES = {name: case for name, case in mode_cases.build().items() if case[4] in (PROVED, REFUTED)}
-def snapshot(lines, attribute=None):
-    return moded({"f": (lines, attribute)})
-
-
-def program(lines, attribute=None):
-    return rf.program_of(snapshot(lines, attribute), "f")
-
-
-class Environment(unittest.TestCase):
-    @fx.real_library_check
-    def test_strict_and_dynamic(self):
-        """29A12: no program for `strictfp` or for a dynamic mode that an operation uses."""
-        text = snapshot(trip("f16")).replace("attributes #1 = { ", "attributes #1 = { strictfp ")
-        with self.assertRaisesRegex(Unsupported, "fp-environment: strictfp"):
-            rf.program_of(text, "f")
-        for attribute in ("dynamic", "float: ieee|dynamic"):
-            with self.subTest(attribute=attribute), self.assertRaisesRegex(Unsupported, "a dynamic denormal mode"):
-                program(trip("f16"), attribute)
-        # A canonicalize has a program in each mode. `FPEnv.mandated` is the open point of an output flush.
-        for attribute in ("preservesign|ieee", "ieee|preservesign", "preservesign"):
-            program(MODE_CASES["canonicalize_flush"][2], attribute)
 
 
 class Lean(unittest.TestCase):

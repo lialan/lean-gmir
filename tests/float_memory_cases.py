@@ -27,7 +27,7 @@ def copied(ty, *code, value="%1", out=None):
 
 
 FORMS = {
-    # Each mandatory form of the two fused accesses in docs/phase29/forms.json: (format of the register, format of the memory).
+    # Each mandatory form of the two fused accesses in tests/data/float-forms.json: (format of the register, format of the memory).
     "load": (("f32", "f16"), ("f64", "f32"), ("f64", "f16"), ("f32", "bf16"), ("f64", "bf16")),
     "store": (("f32", "f16"), ("f64", "f32"), ("f64", "f16"), ("f32", "bf16"), ("f64", "bf16"))}
 PLACE = {"f32": "$vgpr0", "f64": "$vgpr0_vgpr1"}

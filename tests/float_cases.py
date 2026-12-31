@@ -1,6 +1,6 @@
 """MIR pairs for 29A01 to 29A08. The expected verdicts come from LangRef.md, before any run.
 
-`CASES` maps a name to (IDs of docs/phase29/ledger.json, old body, new body, expected). `expected` is PROVED, REFUTED or the start
+`CASES` maps a name to (IDs of tests/data/float-ledger.json, old body, new body, expected). `expected` is PROVED, REFUTED or the start
 of the reason for "no verdict". `ENVIRONMENTS` has the same function in environments that are not the default one.
 """
 import re

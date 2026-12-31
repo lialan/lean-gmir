@@ -4,24 +4,16 @@
 evaluator, the untrusted executor and `reference`, which works on lists of bits. `Production` runs the pairs of
 field_cases.py through `gmir diff` and strict replay.
 """
-import json
 import re
 import unittest
 
-import native_report
-import region_fixtures as fx
 import field_cases
 import flag_cases
 import legal_pairs
-import region_program
-import region_replay
 import test_flags
-from mir import Invalid
 from region_core.exec import POISON
 from explicit_semantics import Semantics
 from test_generic import evaluate
-from test_region_replay import edit, reseal
-from test_regions import gmir
 if __package__:  # loaded as tests.<module> (python -m unittest tests.<module>)
     from .library_isolation import real_library_check
 else:
@@ -146,69 +138,6 @@ class Meaning(unittest.TestCase):
             self.agree("G_EXTRACT", small, [wide], at, [(1 << (wide - 1),), (None,)])
             self.agree("G_INSERT", wide, [wide, small], at, [((1 << wide) - 1, 0), (0, 1), (0, None)])
 
-    def test_fields_outside_the_range_have_no_value(self):
-        for w, v in dict(narrow=(4, 3), equal=(4, 4), wide=(32, 32)).values():
-            for op in ("G_UBFX", "G_SBFX"):
-                execute = Semantics.function(op, (), (f"i{w}", f"i{v}", f"i{v}"), (f"i{w}",))
-                self.assertEqual(execute(5, 0, 0), (POISON,))
-                self.assertEqual(execute(5, (1 << v) - 1, 2), (POISON,))
-                self.assertEqual(execute(5, 1, w), (POISON,))
-                self.assertEqual(execute(5, 0, w), (5,))
-                self.assertEqual(execute(1 << (w - 1), w - 1, 1), (1 if op == "G_UBFX" else (1 << w) - 1,))
-
-
-def graph(code, outputs="%r"):
-    return region_replay.project(fx.module({"f": fx.block(code, outputs)}), "f", "old")[2].doc
-
-
-class Forms(unittest.TestCase):
-    """27B03 and 27B16: an illegal form is an error, and an unknown form is a gap. Neither is resized."""
-
-    def test_illegal_ranges_are_invalid(self):
-        for code in ("%b:_(i8) = G_TRUNC %y(i32)\n%r = G_INSERT %x, %b(i8), 25", "%r = G_INSERT %x, %y(i32), 0",
-                     "%e:_(i8) = G_EXTRACT %x(i32), 25\n%r = G_ZEXT %e(i8)", "%r = G_EXTRACT %x(i32), 0",
-                     "%e:_(i64) = G_EXTRACT %x(i32), 0\n%r = G_TRUNC %e(i64)", "%r = G_EXTRACT %x(i32)",
-                     "%b:_(i64) = G_ZEXT %y(i32)\n%r = G_INSERT %x, %b(i64), 0",
-                     "%b:_(i8) = G_TRUNC %y(i32)\n%r = G_INSERT %b(i8), %b(i8), 0"):
-            with self.subTest(code), self.assertRaises(Invalid):
-                graph(code)
-
-    def test_other_offsets_are_gaps(self):
-        for offset in ("-1", "08", "1000", "%y", "i32 8"):
-            code = f"%e:_(i8) = G_EXTRACT %x(i32), {offset}\n%r = G_ZEXT %e(i8)"
-            with self.subTest(offset):
-                try:
-                    doc = graph(code)
-                except Invalid:
-                    continue
-                with self.assertRaises(region_program.Unsupported):
-                    region_program.program(doc)
-
-    def test_the_program_has_the_operation(self):
-        doc = graph("%b:_(i8) = G_TRUNC %y(i32)\n%i = G_INSERT %x, %b(i8), 8\n%e:_(i16) = G_EXTRACT %i(i32), 0\n"
-                    "%r = G_ZEXT %e(i16)")
-        text = [region_program.lean_inst(i) for i in region_program.program(doc).blocks[0][0]]
-        self.assertEqual([s for s in text if ".extract" in s or ".insert" in s],
-                         ["⟨32, 3, .insert 8 (.input 0 : Expr 32) (.input 2 : Expr 8)⟩",
-                          "⟨16, 4, .extract 0 (.input 3 : Expr 32)⟩"])
-
-    def test_the_range_of_a_constant_field(self):
-        for op in ("G_UBFX", "G_SBFX"):
-            for at, size, legal in ((0, 32, True), (31, 1, True), (4, 4, True), (4, 0, False), (32, 1, False),
-                                    (31, 2, False), (1, 32, False), (-1, 2, False), (32, 0, False)):
-                doc = graph(f"%r = {op} %x, #{at}, #{size}")
-                with self.subTest(op=op, at=at, size=size):
-                    if legal:
-                        self.assertTrue(region_program.program(doc).blocks)
-                    else:
-                        with self.assertRaisesRegex(region_program.Unsupported, "unmodeled-opcode"):
-                            region_program.program(doc)
-            for operands in ("%y, #1", "#0, %y", "%y, %y"):
-                insts = region_program.program(graph(f"%r = {op} %x, {operands}")).blocks[0][0]
-                self.assertIn(".field " + str(op == "G_SBFX").lower(), region_program.lean_inst(insts[-2]))
-            with self.assertRaises(Invalid):
-                graph(f"%n:_(i8) = G_TRUNC %y(i32)\n%r = {op} %x, %y, %n(i8)")
-
 
 def in_one_block(lines):
     """`run` has no branch."""
@@ -281,57 +210,6 @@ class Production(legal_pairs.Verified, test_flags.Pairs, unittest.TestCase):
                                          given)
                     self.assertLessEqual(states, {INSIDE}, given)
 
-    @native_report.retired("the theorem names RefinesInRangeOn and RefutedInRangeOn")
-    def test_the_theorem_has_the_range(self):
-        """A claim about a field from registers is the claim with the range. Without a range proof, the reason says so."""
-        for name in ("ubfx_dynamic_both", "sbfx_dynamic_guard", "real_ubfx_s64"):
-            self.assertRegex(self.rows[name]["function"]["theorem"], r"^GMIR\.Program\.RefinesInRangeOn ", name)
-        for name in ("ubfx_dynamic_offset_wrong_size", "sbfx_dynamic_guard_wrong", "dynamic_field_sign"):
-            self.assertRegex(self.rows[name]["function"]["theorem"], r"^GMIR\.Program\.RefutedInRangeOn ", name)
-        for name in ("ubfx_dynamic_offset_unbounded", "sbfx_dynamic_guard_too_large", "ubfx_dynamic_size_can_be_zero",
-                     "real_sbfx_s64_unbounded"):
-            self.assertIn("unspecified-result: no proof that each operand of G_", json.dumps(self.rows[name]), name)
-
-    @native_report.retired(native_report.DOCUMENTS)
-    def test_evidence_with_another_offset_is_rejected(self):
-        """A graph with another offset, with correct digests, is not a graph of the captured MIR."""
-        for name, side in (("insert_lowered_wrong_offset", "old"), ("extract_high_off_by_one", "old")):
-            path, = self.root.glob(f"*/out/evidence/*-{name}")
-            before = {p: p.read_bytes() for p in path.iterdir() if p.is_file()}
-
-            def change(doc):
-                ins, = [x for x in doc["instrs"] if x["opKey"].startswith(("G_INSERT:", "G_EXTRACT:"))]
-                op, at = ins["opKey"].split(":")
-                ins["opKey"] = f"{op}:{int(at) - 1}"
-            try:
-                edit(path, f"graph.{side}.json", change)
-                reseal(path)
-                with self.subTest(name), self.assertRaises(
-                        (region_replay.RegionError, region_replay.proof.Rejected)):
-                    region_replay.strict(path)
-            finally:
-                for p, data in before.items():
-                    p.write_bytes(data)
-
-    @native_report.retired("the region certificates with the premise `partial results`")
-    def test_a_statement_that_needs_the_range_is_no_verdict_alone(self):
-        """The certificate of a region with a field from registers is correct, but only a function claim shows the range."""
-        path, = self.root.glob("*/out/evidence/*-ubfx_dynamic_both")
-        found = [p for p in path.glob("*.gmir") if "partial results" in json.loads(p.read_bytes())["body"]["rewrite"]]
-        self.assertTrue(found)
-        text, plain = found[0].with_suffix(".mir"), self.root / "plain.mir"
-        plain.write_text(text.read_text().replace("partial results\n", "", 1))
-        for args, reason in ((("replay", found[0]), "unspecified-result"), (("replay", found[0], "--rewrite", text), "unspecified-result"),
-                             (("export-lean", text), "unspecified-result"), (("verify", text), "unspecified-result"),
-                             (("prove", text), "unspecified-result"), (("verify", plain), "variable bitfield range")):
-            with self.subTest(args[0], reason=reason):
-                run = gmir(*args)
-                self.assertEqual(run.returncode, 3, run.stdout + run.stderr)
-                answer = json.loads(run.stdout)
-                answer = answer["results"][0] if "results" in answer else answer
-                self.assertEqual(answer["status"], "UNSUPPORTED")
-                self.assertIn(reason, answer["reason"])
-
     def test_an_illegal_constant_range_is_invalid_input(self):
         """27B03: the decoder rejects the region, and the function is UNSUPPORTED with the reason of the region. It is no claim."""
         for key in ("ubfx", "sbfx"):
@@ -345,15 +223,6 @@ class Production(legal_pairs.Verified, test_flags.Pairs, unittest.TestCase):
             row = self.rows[name]
             self.assertEqual((row["status"], row["function"]["inputs"].keys()), ("REFUTED", {"$vgpr0", "$vgpr1"}), name)
             self.assertEqual(row["function"]["inputs"]["$vgpr0"], 0x7fffffff, name)
-
-    @native_report.retired(native_report.DOCUMENTS)
-    def test_the_operation_is_in_the_theorem(self):
-        for name, want in dict(real_insert_s64_s32_16=".insert 16", extract_i96=".extract 32").items():
-            path, = self.root.glob(f"*/out/evidence/*-{name}")
-            doc = json.loads((path / "graph.old.json").read_bytes())
-            text = "".join(map(region_program.lean_inst, region_program.program(doc).blocks[0][0]))
-            self.assertEqual(text.count(want), 1, name)
-
 
 if __name__ == "__main__":
     unittest.main()

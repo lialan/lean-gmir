@@ -7,6 +7,7 @@ import unittest
 from unittest.mock import patch
 
 import legal_mir
+import pass_captures
 import region_fixtures as fx
 import region_replay
 import test_vector_ops
@@ -15,7 +16,6 @@ from region_core import evidence
 from region_core.binding import BindingError
 from test_choice_production import run_texts
 from test_flags import AXIOMS
-from test_preisel import preisel
 from test_region_realign import run
 from test_vector import allowed
 
@@ -170,10 +170,10 @@ class Frozen(unittest.TestCase):
     def test_legalizer_select_anyext(self):
         """The Legalizer widens each selected i8 to i16 before the final ANYEXT."""
         name = "test_select_v2s8"
-        captures = preisel.unpack(preisel.HERE / "captures.json.xz")
-        record, = (r for r in captures["records"] if r["stage"] == "legalizer"
+        records = pass_captures.records()
+        record, = (r for r in records if r["stage"] == "legalizer"
                    and r["path"].endswith("/legalize-select.mir"))
-        texts = [preisel.split(record[side]["text"])[name] for side in preisel.SIDES]
+        texts = [pass_captures.split(record[side]["text"])[name] for side in pass_captures.SIDES]
         with tempfile.TemporaryDirectory() as tmp:
             rows, (answer,) = run_texts(Path(tmp) / "pass", texts)
         self.assertEqual(set(rows), {name})

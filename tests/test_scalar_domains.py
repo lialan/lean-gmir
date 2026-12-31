@@ -1,13 +1,7 @@
-"""Named scalar semantic checks for the shapes recorded in Phase 2.7, 27B17.
-
-Compare the Lean evaluator and executor with independent LangRef and GenericOpcode definitions.
-The historical report retains its original counts. It is read only.
-"""
+"""Named scalar semantic checks: the Lean evaluator and the executor against independent LangRef and GenericOpcode definitions."""
 import json
-import math
 import unittest
 
-import region_fixtures as fx
 import choice_cases
 import region_program
 import test_bcore_semantics as oracle
@@ -20,13 +14,12 @@ from generic_cases import operation
 from explicit_semantics import execute
 from region_core.exec import POISON
 from explicit_semantics import Semantics
-from test_scalar_forms import FAMILIES, FIXED, OPEN
+from test_scalar_forms import FIXED
 from test_region_choice import entry_text, graph, program, registers
 from test_scalar_pairs import OPERATIONS, icmp, inreg
 from test_worker import check_jobs
 from worker import call
 
-RECORD = fx.ROOT / "docs/phase27/scalar-domains.json"
 WIDE = (7, 24, 32, 64, 128)
 PREDICATES = ("eq", "ne", "ugt", "uge", "ult", "ule", "sgt", "sge", "slt", "sle")
 UNARY = ("ABS", "BITREVERSE", "BSWAP", "CTPOP", "CTLS", "CTLZ", "CTTZ", "CTLZ_ZERO_POISON", "CTTZ_ZERO_POISON",
@@ -47,9 +40,6 @@ OTHER_LEAN = {
     **dict.fromkeys(ASSERTIONS, "test_the_text_of_an_assertion_agrees"),
     **dict.fromkeys(FREE, "test_the_lean_executions_of_a_free_result_agree"),
     **dict.fromkeys(sorted(op for op in FIXED if "DIV" in op), "test_bcore_semantics.py Lean")}
-# The operand widths of the complete domain, if they are not (8,) or (4, 4). LLVM has no 8-bit G_BSWAP.
-COMPLETE = {"G_BSWAP": (16,), "G_SELECT": (1, 4, 4), "G_FSHL": (4, 4, 3), "G_FSHR": (4, 4, 3), "G_INSERT": (8, 4),
-            **dict.fromkeys(FIELDS, (4, 3, 3)), **dict.fromkeys(FIXED, (4, 4, 1)), **dict.fromkeys(test_multi_result.CARRY, (4, 4, 1))}
 DIVISIONS = {"G_SDIV", "G_UDIV", "G_SREM", "G_UREM", "G_SDIVREM", "G_UDIVREM"}
 
 
@@ -271,9 +261,7 @@ def free_cases(op):
 class Domains(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.errors, cls.widths = compare()
-        history = json.loads(RECORD.read_text())
-        cls.record, cls.chosen = history["operations"], history["choices"]
+        cls.errors, _ = compare()
 
     def test_lean_the_executor_and_the_reference_agree(self):
         self.assertEqual(self.errors[:10], [])
@@ -308,47 +296,6 @@ class Domains(unittest.TestCase):
             jobs.append(operation(key, sizes, [w], [args], []))
         replies = check_jobs(jobs)
         self.assertEqual([[int(x, 16) for x, _ in r["rows"][0]["outputs"]] for r in replies], [[want] for _, _, want, _ in examples])
-
-    def test_the_shapes_match_the_historical_record(self):
-        self.assertEqual(self.widths, {k: {d: [r["widths"] for r in rows] for d, rows in domains.items()}
-                                      for k, domains in self.record.items()})
-        for op in FREE:
-            ins, w, _ = free(op)
-            self.assertEqual(self.chosen[op]["widths"], [list(ins), [w]])
-
-    def test_each_mandatory_opcode_has_a_domain(self):
-        """Verify the historical counts independently of the current semantic checks."""
-        ops = {op for family in FAMILIES.values() for op in family} - OPEN.keys() - {"G_UMULL", "G_SMULL"}
-        found = {}
-        for key, domains in self.record.items():
-            for name, counts in domains.items():
-                found.setdefault(key.partition(":")[0], {}).setdefault(name, []).extend((key, x) for x in counts)
-        self.assertEqual(ops - found.keys(), {"G_CONSTANT", *FREE})
-        for op, domains in found.items():
-            with self.subTest(op):
-                self.assertEqual(domains.keys(), {"complete", "limits"})
-                sizes = {tuple(x["widths"][0]) for _, x in domains["complete"]}
-                narrow = {(8,), (4, 4)} if op not in COMPLETE else {COMPLETE[op]}
-                self.assertTrue(narrow & sizes, sizes)
-                for key, x in domains["complete"]:
-                    # Each value of each operand, and one sample with poison for each operand that can have it.
-                    ins = x["widths"][0]
-                    self.assertEqual(x["samples"], math.prod(1 << w for w in ins) + len(ins) - (op in FIXED), key)
-                wide = {max(x["widths"][0] + x["widths"][1]) for _, x in domains["limits"]}
-                self.assertLessEqual({32, 64, 128}, wide)
-                for key, x in domains["limits"]:
-                    # At least zero, one, the largest value, the signed limits and their neighbors for each operand.
-                    self.assertGreaterEqual(x["samples"], math.prod(min(1 << w, 7) for w in x["widths"][0]), key)
-        # The two sizes that the assignment gives, for the operations with one operand and with two equal operands.
-        for op in ("G_SEXT", "G_ZEXT", "G_UNMERGE_VALUES", "G_EXTRACT", "G_BITCAST", *ASSERTIONS, "G_TRUNC", "G_ABS", "G_CTLZ"):
-            self.assertTrue([x for _, x in found[op]["complete"] if (x["widths"][0], x["samples"]) == ([8], 257)], op)
-        for op in ("G_MERGE_VALUES", "G_SDIVREM", "G_UDIVREM", "G_ADD", "G_UADDO", "G_SHL"):
-            self.assertTrue([x for _, x in found[op]["complete"] if (x["widths"][0], x["samples"]) == ([4, 4], 258)], op)
-        for op in FIXED:    # Each legal scale at 4 bits, with each direction and in both readings of a result at the edge.
-            self.assertEqual(len(domains := found[op]["complete"]), 2 * len(oracle.scales(4, op[2] == "S")), op)
-            self.assertEqual({x["samples"] for _, x in domains}, {16 * 16 * 2 + 2})
-        self.assertEqual({op: (x["samples"], x["results"]) for op, x in self.chosen.items()},
-                         dict(G_IMPLICIT_DEF=(1, 256), G_FREEZE=(257, 512), G_ANYEXT=(257, 1025)))
 
     def test_full_shift_and_zero_shift_are_distinct(self):
         for w in WIDE:

@@ -154,7 +154,7 @@ def build():
         d03_choice_extended=(block(anyext + pair + carry, "%s", "%b"), block(zext + pair + carry, "%s", "%b"), PROVED),
         # The choice and the instruction change together, so one statement has both.
         d03_choice_mixed=(block(anyext + pair + carry, "%s", "%b"), block(zext + compare + carry, "%s", "%b"), PROVED),
-        # The unchanged addition stands between the changed code and the outputs (docs/phase26/choices.md, "Limits").
+        # The unchanged addition stands between the changed code and the outputs.
         d03_choice_merged=(block(FREEZE + second + pair + carry + "\n%d:_(i32) = G_SUB %f, %g" + use, "%s", "%b", "%e"),
                            block(FREEZE + compare + carry + "\n%d:_(i32) = COPY %zero(i32)" + use, "%s", "%b", "%e"), PROVED),
         # The operands are two choices in the old code and one choice in the new code.

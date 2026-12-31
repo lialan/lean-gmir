@@ -4,12 +4,10 @@
 lowest address. `ModelPairs` compares each verdict of a case module with it. A proof is exercised on disjoint buffers.
 For a refutation, the entry state of the kernel theorem must be a counterexample here too.
 """
-import json
 import re
 import sys
 from unittest.mock import patch
 
-import native_report
 import region_fixtures  # noqa: F401 (sets the module path)
 import test_memory
 import test_stores
@@ -184,8 +182,3 @@ class ModelPairs(test_stores.StorePairs):
         for equal in (True, False) if inline else (True,):
             with patch.object(test_stores, "run", run), patch.object(sys.modules[__name__], "EQUAL", [equal]):
                 super().test_the_verdicts_agree_with_langref()
-
-    @native_report.retired(native_report.DOCUMENTS)
-    def steps(self, name, rule):
-        doc = json.loads((self.evidence(name) / "memory.json").read_bytes())
-        return [s for b in doc["blocks"] for s in b["steps"] if s["rule"] == rule]

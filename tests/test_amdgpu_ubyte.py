@@ -9,7 +9,7 @@ import families
 import region_program
 from test_choice_production import run_texts
 from test_smin3 import TARGET
-from docs.gfx1250.capture import verify
+from tests.gfx1250.capture import verify
 
 BYTE = "G_AMDGPU_CVT_F32_UBYTE"
 RETURN = ["$vgpr0 = COPY %r(i32)", "S_ENDPGM 0, implicit $vgpr0"]

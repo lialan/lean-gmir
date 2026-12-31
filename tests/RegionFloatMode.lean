@@ -7,7 +7,7 @@ Rounding and denormal modes (Phase 2.9, 29A09 to 29A11): the theorems.
 
 The production cases are in tests/mode_cases.py. A mode is a part of the program (`castIn`, `canonIn`), so two modes give two
 claims. Each theorem about a program holds for each `FPEnv`, thus for each reading of the open points of
-docs/phase29/forms.json. tests/test_float_modes.py runs this file.
+tests/data/float-forms.json. tests/test_float_modes.py runs this file.
 -/
 
 namespace RegionFloatModeTest

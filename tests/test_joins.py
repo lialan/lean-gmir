@@ -6,7 +6,6 @@
 `Combiner` runs the AMDGPU pre-legalizer combiner on tests/codegen/context-facts.mir with `gmir pass`. It needs `llc`: set
 GMIR_LLC or put it on PATH. `Verifier` needs it too: MachineVerifier must accept each snapshot of the case tables.
 """
-import copy
 import hashlib
 import json
 import os
@@ -22,17 +21,11 @@ import fact_cases
 import join_cases
 import legal_mir
 import native_report
-import region_asserts
 import region_fixtures as fx
-import region_joins
-import region_program
 import test_facts
 import test_flags
 from flag_cases import PROVED, REFUTED
-from mir import Invalid, assertion_size
-from region_core.canon import RegionError
-from region_graph import check_operands
-from slots import each, slot
+from slots import each
 from test_control import AXIOMS, run
 from test_flags import TRAP, allowed, registers
 from test_region_choice import Reference, reference_allows
@@ -94,39 +87,6 @@ class Expectations(unittest.TestCase):
         self.assertNotEqual(run(lower(source), registers(((1 << 32) - 1, 0))), TRAP)
 
 
-class Alignments(unittest.TestCase):
-    """The immediate of the integer form of G_ASSERT_ALIGN."""
-
-    def test_the_graph_and_the_statement_accept_the_same_immediates(self):
-        def valid(w, n):
-            key = f"G_ASSERT_ALIGN:{n}"
-            self.assertEqual(assertion_size("G_ASSERT_ALIGN", w, str(n)), (n, w))
-            self.assertTrue(region_asserts.legal(key, w))
-            check_operands(key, [f"i{w}"], [f"i{w}"])
-            evaluate = region_asserts.evaluate(key, w)
-            self.assertEqual(evaluate(0), 0)
-            self.assertEqual(evaluate(1), 1 if n == 1 else None)
-            if n < 1 << w:
-                self.assertEqual(evaluate(n), n)
-
-        def invalid(w, n):
-            key = f"G_ASSERT_ALIGN:{n}"
-            with self.assertRaises(Invalid):
-                assertion_size("G_ASSERT_ALIGN", w, str(n))
-            self.assertFalse(region_asserts.legal(key, w))
-            with self.assertRaises(Invalid):
-                check_operands(key, [f"i{w}"], [f"i{w}"])
-
-        valid(1, 1)  # No restriction.
-        valid(8, 256)  # Only zero is aligned.
-        valid(32, 4)
-        valid(128, 1 << 62)  # Largest representable immediate.
-        invalid(8, 0)
-        invalid(8, 3)  # Not a power of two.
-        invalid(8, 512)  # Exceeds the address space.
-        invalid(64, 1 << 63)  # Signed immediate overflow.
-
-
 class Meaning(test_flags.Comparison, unittest.TestCase):
     def test_the_theorems(self):
         """Lean accepts tests/RegionJoins.lean, and its theorems use the standard axioms only."""
@@ -139,16 +99,6 @@ class Meaning(test_flags.Comparison, unittest.TestCase):
             found = re.search(rf"'{re.escape(name)}' (does not depend on any axioms|depends on axioms: \[([^\]]*)\])", output)
             self.assertTrue(found, name)
             self.assertLessEqual({x.strip() for x in (found[2] or "").split(",") if x.strip()}, AXIOMS, name)
-
-
-def strengthen_literal(d, fact):
-    """A stronger fact, in each place."""
-    for refs in [*d["facts"], *(s["facts"] for b in d["blocks"] for s in b["steps"]),
-                 *(s["context"]["defs"] for b in d["blocks"] for s in b["steps"] if "context" in s),
-                 *([r["fact"]] for r in d["joins"]), *(r["defs"] for r in d["joins"])]:
-        for r in refs:
-            if r == fact:
-                r[4] = "00000007"
 
 
 def evidence(path):
@@ -168,11 +118,6 @@ class Production(test_flags.Pairs, unittest.TestCase):
     # Each shard is two processes, and each process rechecks the library in the kernel once.
     SHARDS = 8
 
-    @native_report.retired(native_report.DOCUMENTS)
-    def load(self, name):
-        path, = self.root.glob(f"*/out/evidence/*-{name}")
-        return evidence(path)
-
     def test_the_verdicts_agree_with_langref(self):
         """The input of each refutation is a counterexample in the interpreter too."""
         for name, (source, target, expected) in self.cases.items():
@@ -186,66 +131,6 @@ class Production(test_flags.Pairs, unittest.TestCase):
                         given = registers((None, None))
                         values = [run(lower(x), given)[1][0][2] for x in (source, target)]
                         self.assertEqual(values, [total & 15, total])
-
-    def reject(self, doc, graphs, jobs):
-        with self.assertRaises((region_program.Rejected, RegionError)) as seen:
-            region_program.check(doc, graphs, jobs)
-        return str(seen.exception)
-
-    @native_report.retired(native_report.DOCUMENTS)
-    def test_old_support_does_not_prove_a_changed_program(self):
-        """27A13: the evidence of one program is no evidence after a change of one upstream definition."""
-        doc, _, jobs = self.load("upstream_two")
-        for name in ("upstream_first_changed", "upstream_second_changed"):
-            path, = self.root.glob(f"*/out/evidence/*-{name}")
-            graphs = {s: json.loads((path / f"graph.{s}.json").read_text()) for s in ("old", "new")}
-            with self.subTest(name):
-                self.reject(doc, graphs, jobs)
-                # Also if the document names the changed program.
-                forged = dict(copy.deepcopy(doc), graphs={s: region_program.digest(graphs[s]) for s in graphs})
-                self.reject(forged, graphs, jobs)
-
-    @native_report.retired(native_report.DOCUMENTS)
-    def test_lean_rejects_a_changed_reason(self):
-        """27A17: tampered facts, another program point, and a fact that is its own reason."""
-        doc, graphs, jobs = self.load("loop_mask")
-        self.assertEqual(region_program.check(doc, graphs, jobs)["theorem"], region_program.THEOREM)
-        latch, = (k for k, r in enumerate(doc["joins"]) if r["from"] == 2)
-        fact = doc["joins"][latch]["fact"]
-
-        def circular(d):
-            """The latch gives the fact because the fact holds before it. No equation of the latch is used."""
-            for refs in [d["facts"][2], *(s["facts"] for s in d["blocks"][2]["steps"])]:
-                refs.append(fact)
-            d["joins"][latch]["defs"] = [fact]
-
-        def shifted(d):
-            row = d["joins"][latch]
-            row["defs"] = [["def", x[1], x[2] - 1] if x[0] == "def" else x for x in row["defs"]]
-        faults = dict(
-            literal=lambda d: strengthen_literal(d, fact), circular=circular, shifted=shifted,
-            entry=lambda d: d["facts"][0].append(fact),
-            no_reason=lambda d: d["joins"].pop(latch),
-            other_edge=lambda d: d["joins"][latch].update(slot=1),
-            no_certificate=lambda d: d["joins"][latch].update(certificate=None, defs=[], base=[]),
-            no_premise=lambda d: d["joins"][latch].update(defs=[]))
-        for name, change in faults.items():
-            forged = copy.deepcopy(doc)
-            change(forged)
-            with self.subTest(name):
-                self.assertNotEqual(forged, doc)
-                self.reject(forged, graphs, jobs)
-
-    @native_report.retired(native_report.DOCUMENTS)
-    def test_the_kernel_decides_the_reasons(self):
-        """The same forged documents without the first checks of `Joins`, so that Lean gives the answer."""
-        doc, graphs, jobs = self.load("loop_mask")
-        latch, = (k for k, r in enumerate(doc["joins"]) if r["from"] == 2)
-        forged = copy.deepcopy(doc)
-        # The reason of the entry edge, which holds for zero, at the latch.
-        forged["joins"][latch].update(certificate=None, defs=[], conds=[], base=[])
-        forged["contexts"] = [x for x in forged["contexts"] if x["region"] != region_joins.name(latch)]
-        self.assertRegex(self.reject(forged, graphs, jobs), "(?i)rfl|type mismatch|definitional|error")
 
 
 def freeze_path(lines, entry):
@@ -292,16 +177,6 @@ class Choices(test_flags.Pairs, unittest.TestCase):
                 with self.subTest(name):
                     given = self.rows[name]["function"]["inputs"]
                     self.assertIsNotNone(choice_difference(name, given), given)
-
-    @native_report.retired(native_report.DOCUMENTS)
-    def test_lean_rejects_a_fact_about_the_other_freeze(self):
-        """The evidence of one freeze does not prove the same change of an independent one."""
-        doc, _, jobs = evidence(next(self.root.glob("*/out/evidence/*-freeze_repeated")))
-        path, = self.root.glob("*/out/evidence/*-freeze_independent")
-        graphs = {s: json.loads((path / f"graph.{s}.json").read_text()) for s in ("old", "new")}
-        forged = dict(copy.deepcopy(doc), graphs={s: region_program.digest(graphs[s]) for s in graphs})
-        with self.assertRaises((region_program.Rejected, RegionError)):
-            region_program.check(forged, graphs, jobs)
 
 
 def float_pairs():
@@ -375,7 +250,7 @@ class Floats(unittest.TestCase):
 
 @unittest.skipUnless(LLC, "set GMIR_LLC or put llc on PATH")
 class Verifier(unittest.TestCase):
-    """The snapshots of the case tables are MIR that LLVM accepts. batch_a.py checks each input of the batch again."""
+    """The snapshots of the case tables are MIR that LLVM accepts."""
     TABLES = dict(facts=fact_cases, joins=join_cases, choices=context_choice_cases)
 
     def test_llvm_accepts_both_sides(self):

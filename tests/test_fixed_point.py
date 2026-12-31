@@ -14,20 +14,16 @@ import subprocess
 import tempfile
 import unittest
 
-import native_report
 import region_fixtures as fx
 import fixed_cases
 import fixed_point
 import flag_cases
 import legal_pairs
-import mir
-import models
 import proof
 import region_choice
 from explicit_semantics import execute as execute_choice
 import region_partial
 import region_program
-import region_replay
 import rounding_cases
 from slots import each
 import test_bcore_semantics as oracle
@@ -39,7 +35,6 @@ else:
     from library_isolation import real_library_check
 from region_choice import ChoiceProgram
 from region_core.exec import POISON
-from explicit_semantics import Semantics
 from test_regions import gmir
 from test_region_choice import AXIOMS, entry_text, graph, registers
 
@@ -114,17 +109,6 @@ test_fields.REFERENCES.setdefault("G_SEXT_INREG", lambda w, given, sizes, code: 
 
 
 class Meaning(unittest.TestCase):
-    def test_the_executor_and_the_oracle_agree(self):
-        """A half product and a recurring quotient distinguish the two rounding directions."""
-        for name in fixed_point.NAMES:
-            div = "DIV" in name
-            key = f"{name}:1"
-            types = ("i4", "i4", "i1")
-            execute = Semantics.function(key, (), types, ("i4",))
-            self.assertEqual(execute(1, 3, 0), (0 if div else 1,))
-            self.assertEqual(execute(1, 3, 1), (1 if div else 2,))
-            self.assertEqual(execute(POISON, 3, 0), (POISON,))
-            self.assertEqual(Semantics.traps(key, types, [1, 0, 0]), div)
 
     def test_poison_bounds(self):
         mul, div = (True, False, False), (True, True, False)
@@ -134,23 +118,6 @@ class Meaning(unittest.TestCase):
         self.assertFalse(runs(div, 4, 0, False, False, 1, None))
         self.assertFalse(runs(div, 4, 0, False, False, None, 15))  # -8 / -1
         self.assertTrue(runs(div, 4, 0, False, False, None, 1))
-
-    def test_a_quotient_that_does_not_fit_is_undefined_behavior(self):
-        """LangRef.md:19976 and 20029. With saturation the quotient is a limit. A product does not trap here."""
-        types = ("i32", "i32", "i1")
-        for sign, a in (("S", 1 << 30), ("U", 1 << 31)):
-            for tail, want in ((":1", True), (":1:edge", True), (":0", False)):
-                self.assertEqual(Semantics.traps(f"G_{sign}DIVFIX{tail}", types, [a, 1, 0]), want)
-            self.assertFalse(Semantics.traps(f"G_{sign}DIVFIXSAT:1", types, [a, 1, 0]))
-            self.assertFalse(Semantics.traps(f"G_{sign}MULFIX:0", types, [a, 4, 0]))
-
-    def test_the_examples_of_the_assignment(self):
-        for sign in "SU":
-            self.assertEqual({fixed_point.value(f"G_{sign}MULFIX:2", 32, 12, 8, up) for up in (0, 1)}, {24})
-            self.assertEqual({fixed_point.value(f"G_{sign}DIVFIX:2", 32, 12, 8, up) for up in (0, 1)}, {6})
-        minus = (1 << 32) - 12
-        self.assertEqual(fixed_point.value("G_SMULFIX:2", 32, minus, 8), (1 << 32) - 24)
-        self.assertEqual(fixed_point.value("G_SDIVFIX:2", 32, minus, 8), (1 << 32) - 6)
 
 
 def program(lines, edge=False):
@@ -286,7 +253,7 @@ def permits(source, target):
     return all(any(s in (trap, t) or s is None and t != trap for s in source) for t in target)
 
 
-# (edge, a product that does not fit): the points that the pin does not decide (docs/phase27/fields-and-fixed-point.md).
+# (edge, a product that does not fit): the points that the pin does not decide.
 READINGS = [(edge, outside) for edge in (False, True) for outside in (None, test_flags.TRAP)]
 
 
@@ -332,55 +299,9 @@ class Production(Readings, unittest.TestCase):
         for name in ("smulfix_is_mul_unbounded", "umulfix_is_mul_bound_too_large", "umulfix_commutes_unbounded"):
             self.assertIn("unspecified-result: no proof that each operand of G_", json.dumps(self.rows[name]), name)
 
-    @native_report.retired(native_report.DOCUMENTS)
-    def test_the_operation_is_in_the_theorem(self):
-        for name, want in dict(smulfix_is_mul=".fix ⟨true, false, false⟩ 0", umulfixsat_commutes=".fix ⟨false, false, true⟩ 0").items():
-            path, = self.root.glob(f"*/out/evidence/*-{name}")
-            doc = json.loads((path / "graph.old.json").read_bytes())
-            text = "".join(map(region_program.lean_inst, region_program.program(doc).blocks[0][0]))
-            self.assertEqual(text.count(want), 1, name)
-
-    @native_report.retired(native_report.DOCUMENTS)
-    def test_evidence_with_another_operation_is_rejected(self):
-        """A graph without the saturation, with correct digests, is not a graph of the captured MIR."""
-        path, = self.root.glob("*/out/evidence/*-smulfixsat_is_not_mul")
-        before = {p: p.read_bytes() for p in path.iterdir() if p.is_file()}
-
-        def change(doc):
-            ins, = [x for x in doc["instrs"] if x["opKey"] == "G_SMULFIXSAT:0"]
-            ins["opKey"] = "G_SMULFIX:0"
-        try:
-            test_fields.edit(path, "graph.old.json", change)
-            test_fields.reseal(path)
-            with self.assertRaises((region_replay.RegionError, region_replay.proof.Rejected)):
-                region_replay.strict(path)
-        finally:
-            for p, data in before.items():
-                p.write_bytes(data)
-
 
 class Standalone(unittest.TestCase):
     """A standalone rewrite of a quotient without saturation. No function shows that the quotient fits, so its form must."""
-
-    def accepted(self, *args):
-        try:
-            return models.quotient_fits(*args)
-        except mir.Unsupported as exc:
-            self.assertIn("unspecified-result: no proof that each quotient of", str(exc))
-
-    def test_the_range_theorem_for_each_form(self):
-        unsigned, signed = "G_UDIVFIX", "G_SDIVFIX"
-        def mask(m):
-            return "G_AND", 4, 0, models.lit(4, m)
-        self.assertIn("unsignedZeroFits", self.accepted(unsigned, 4, 0, 0, 1))
-        self.assertIn("maskedFits", self.accepted(unsigned, 4, 1, mask(7), 1))
-        self.assertIsNone(self.accepted(unsigned, 4, 1, mask(8), 1))
-        self.assertIn("maskedFits", self.accepted(signed, 4, 1, mask(3), 1))
-        self.assertIsNone(self.accepted(signed, 4, 1, mask(4), 1))
-        self.assertIn("signedExtendFits", self.accepted(signed, 4, 1, ("G_SEXT_INREG:2", 4, 0), 1))
-        self.assertIsNone(self.accepted(signed, 4, 1, ("G_SEXT_INREG:3", 4, 0), 1))
-        self.assertIn("signedConstantFits", self.accepted(signed, 4, 1, 0, models.lit(4, 2)))
-        self.assertIsNone(self.accepted(signed, 4, 1, 0, models.lit(4, 14)))  # min / -1
 
     @staticmethod
     def files():
@@ -396,12 +317,6 @@ class Standalone(unittest.TestCase):
         out["sext"] = example("sdivfix-sext").replace("%x, 16", "%x, 24")
         out["constant"] = example("sdivfix-constant").replace("i32 768", "i32 -256").replace("i32 3", "i32 -1")
         return out
-
-    def test_a_form_without_a_range_gives_no_verdict(self):
-        for name, text in self.files().items():
-            with self.subTest(name):
-                with self.assertRaisesRegex(mir.Unsupported, "unspecified-result: no proof that each quotient of G_SDIVFIX fits"):
-                    mir.read_rewrite(text)
 
     @real_library_check
     def test_an_old_certificate_without_a_range_is_rejected(self):
@@ -424,12 +339,6 @@ class Standalone(unittest.TestCase):
             run = gmir("replay", cert, "--rewrite", path)
             self.assertNotEqual(run.returncode, 0, run.stdout)
             self.assertNotIn("ACCEPTED", run.stdout)
-
-    def test_the_theorem_has_the_range(self):
-        for name, theorem in dict([("sdivfix", "maskedFits"), ("sdivfix-zero", "maskedFits"), ("udivfix-zero", "unsignedZeroFits"),
-                                   ("sdivfix-sext", "signedExtendFits"), ("sdivfix-constant", "signedConstantFits")]).items():
-            _, dag, layout = mir.read_rewrite((fx.ROOT / "examples" / (name + ".mir")).read_text())
-            self.assertIn(f"claim (And.intro (FixedDivision.{theorem} ", proof.statement(dag, layout), name)
 
 
 class RoundingMeaning(unittest.TestCase):

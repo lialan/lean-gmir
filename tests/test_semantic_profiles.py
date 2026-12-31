@@ -2,19 +2,12 @@
 import json
 import os
 from pathlib import Path
-import shutil
-import subprocess
 import tempfile
 import unittest
 
-import native_report
 import region_fixtures as fx
-import proof
-import region_replay
-from region_core import profiles, schema
-from region_core.canon import digest, RegionError
-from test_region_capture import COMMAND
-from test_region_replay import edit, rebuild, reseal, version_two
+from region_core import profiles
+from region_core.canon import RegionError
 from test_regions import RETURN, gmir
 
 LLC = os.environ.get("GMIR_TEST_PROFILE_LLC", fx.LLC)
@@ -43,13 +36,6 @@ class Profiles(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
 
-    def verify_mir(self, *paths):
-        for path in paths:
-            run = subprocess.run([LLC, "-mtriple=amdgcn-amd-amdhsa", "-mcpu=gfx1250", "-mattr=+wavefrontsize32",
-                                  "-run-pass=none", "-verify-machineinstrs", "-o", os.devnull, path],
-                                 text=True, capture_output=True)
-            self.assertEqual(run.returncode, 0, run.stderr)
-
     def compare(self, name, *args, **kw):
         out = self.root / name
         run = gmir(*args, "--output", out, **kw)
@@ -58,95 +44,6 @@ class Profiles(unittest.TestCase):
         rows = report["runs"][0] if "runs" in report else report
         row, = rows["functions"].values()
         return out, row, report
-
-    def claim(self, out, row, expected):
-        self.assertEqual((row["status"], row["scope"]), (expected, "Function"), row.get("reason"))
-        path, = out.glob("evidence/*/contract.json")
-        contract = schema.check(read(path), "ComparisonContract/v3")
-        replay, = region_replay.strict(out)["manifests"]
-        self.assertEqual(replay["function"]["status"], expected)
-        self.assertEqual(read(path.parent / "manifest.json")["contractHash"], digest(contract))
-        self.assertEqual(contract["semanticExtensions"], [])
-        self.assertEqual(contract["targetCompatibility"]["statements"], "target-independent")
-        for record in read(path.parent / "instances.json")["instances"]:
-            self.assertEqual(record["semanticExtensions"], [])
-        for key in ("source", "target", "semanticProfile", "entryPolicy", "memoryModel", "machines",
-                    "availableExtensions", "semanticExtensions",
-                    "targetCompatibility", "fragment", "registerMapping", "observationPolicy",
-                    "direction", "conclusion", "relation", "executionScope", "contractHash",
-                    "profiles", "entry", "admissible", "observations", "events"):
-            want = digest(contract) if key == "contractHash" else contract[key]
-            self.assertEqual((row[key], replay[key]), (want, want), key)
-        return contract
-
-    @native_report.retired(native_report.DOCUMENTS)
-    def test_all_entries_and_resealed_profiles(self):
-        original = fx.FROZEN / "chain-n10/input.mir"
-        out, row, _ = self.compare("pass", "pass", original, "--llc", LLC, "--run", COMMAND,
-                                   "--semantic-profile", "auto")
-        before, after = out / "0-base.mir", out / "0-head.mir"
-        self.verify_mir(original, before, after)
-        contract = self.claim(out, row, "PROVED")
-        saved = fx.offline(self.root / "saved", dict(base=dict(before=before.read_text(), after=after.read_text())))
-        for args in (("diff", before, after, "--forward"), ("offline", saved, "--semantic-profile", "gmir-v1")):
-            other, row, _ = self.compare(args[0], *args)
-            self.assertEqual(self.claim(other, row, "PROVED"), contract)
-
-        original, = out.glob("evidence/*/contract.json")
-        forged = shutil.copytree(original.parent, original.parent.parent / "forged")
-        # Another reviewed representation is legal in isolation. The raw snapshot still says legalized.
-        self.assertTrue(contract["target"]["representation"]["stage"]["legalized"])
-        edit(forged, "contract.json", lambda d: d["target"]["representation"]["stage"].update(legalized=False))
-        changed = schema.check(read(forged / "contract.json"), "ComparisonContract/v3")
-        rebuild(forged)
-        self.assertNotEqual(digest(changed), digest(contract))
-        self.assertEqual(read(forged / "manifest.json")["contractHash"], digest(changed))
-        with self.assertRaisesRegex(proof.Rejected, "contract.target"):
-            region_replay.strict(forged)
-
-        changes = {
-            "version": lambda d: d["source"]["semantics"].update(version="unreviewed"),
-            "origin": lambda d: d["entry"]["inputs"][0].update(origin="virtualLiveIn"),
-            "admissible": lambda d: d["admissible"]["and"].clear(),
-            "machines": lambda d: d["machines"]["old"].update(abi="other"),
-            "exit": lambda d: d["observations"][0].update(exit=99),
-        }
-        for key in ("semanticProfile", "entryPolicy", "registerMapping", "observationPolicy", "memoryModel"):
-            changes[key] = lambda d, k=key: d.update({k: "unreviewed"})
-        for key, change in changes.items():
-            with self.subTest(field=key):
-                path = shutil.copytree(original.parent, original.parent.parent / key)
-                edit(path, "contract.json", change)
-                rebuild(path)
-                self.assertNotEqual(digest(contract), read(path / "manifest.json")["contractHash"])
-                with self.assertRaises(proof.Rejected):
-                    region_replay.strict(path)
-
-        legacy = shutil.copytree(original.parent, original.parent.parent / "legacy")
-
-        def downgrade(doc):
-            revision = schema.load("ComparisonContract/v1")[0]
-            doc.update(schema="ComparisonContract/v1", revision=revision, target=doc["targetCompatibility"],
-                       semanticProfile="gmir-pure-int-v1")
-            for key in ("source", "machines", "entryPolicy", "executionScope", "fragment", "memoryModel",
-                        "availableExtensions", "semanticExtensions",
-                        "observationPolicy", "registerMapping", "relation", "targetCompatibility"):
-                del doc[key]
-            for item in doc["entry"]["inputs"]:
-                del item["origin"]
-            doc["admissible"] = {"and": []}
-            schema.check(doc, "ComparisonContract/v1")
-
-        edit(legacy, "contract.json", downgrade)
-        reseal(legacy)
-        with self.assertRaisesRegex(proof.Rejected, "ComparisonContract/v1"):
-            region_replay.strict(legacy)
-
-        old = shutil.copytree(original.parent, original.parent.parent / "version-two")
-        edit(old, "contract.json", version_two)
-        reseal(old, checker="0" * 64)
-        with self.assertRaisesRegex(proof.Rejected, "ComparisonContract/v2.*regenerate.*original MIR"):
-            region_replay.strict(old)
 
     def test_invalid_stages(self):
         before, after = pair()

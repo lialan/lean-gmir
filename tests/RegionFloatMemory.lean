@@ -102,7 +102,7 @@ def negAndSub (s r : Nat) : List FPMemoryInst :=
 def out32 : List (Nat × Nat) := [(32, vgpr0)]
 def out64 : List (Nat × Nat) := [(64, vgpr0_vgpr1)]
 
-/-- The accesses of docs/phase29/forms.json. The import gives one program for the split form and for the fused form. -/
+/-- The accesses of tests/data/float-forms.json. The import gives one program for the split form and for the fused form. -/
 def forms : List (String × List (Nat × Nat) × List FPMemoryInst × List FPMemoryInst) :=
   ([("load_f32_f16", out32, widened .half .single vgpr0 2), ("load_f64_f32", out64, widened .single .double vgpr0_vgpr1 4),
     ("load_f64_f16", out64, widened .half .double vgpr0_vgpr1 2), ("load_f32_bf16", out32, widened .bfloat .single vgpr0 2),

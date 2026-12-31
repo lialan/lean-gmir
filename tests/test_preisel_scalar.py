@@ -7,11 +7,11 @@ import unittest
 
 import legal_mir
 import legal_pairs
+import pass_captures
 import region_fixtures as fx
 import test_flags
 from flag_cases import PROVED, REFUTED, shift_folds as cases
 from test_choice_production import run_texts
-from test_preisel import preisel
 
 
 @fx.real_library_check
@@ -24,11 +24,11 @@ class Production(legal_pairs.Verified, test_flags.Pairs, unittest.TestCase):
 class History(unittest.TestCase):
     def compare(self, family, names, expected, mutation=None):
         # Keep the original module header, terminator, physical outputs and choice sites.
-        with tarfile.open(preisel.HISTORY) as archive:
+        with tarfile.open(pass_captures.HISTORY) as archive:
             texts = []
-            for side in preisel.SIDES:
+            for side in pass_captures.SIDES:
                 data = archive.extractfile(f"{family}/{side}.mir").read().decode()
-                header, docs = preisel.functions(data)
+                header, docs = pass_captures.functions(data)
                 body = "".join(docs[name] for name in names)
                 if mutation and side == "after":
                     self.assertEqual(body.count(mutation[0]), 1)
@@ -49,7 +49,7 @@ class History(unittest.TestCase):
                                  ("ACCEPTED", expected, expected))
 
     def test_pure_chains(self):
-        # sshlsat_2 also calls the convergent readfirstlane intrinsic. It stays in the benchmark.
+        # sshlsat_2 also calls the convergent readfirstlane intrinsic.
         self.compare("combine-shift-imm-chain-shlsat",
                      ("sshlsat_1", "sshlsat_i32", "sshlsat_i64", "ushlsat_1", "ushlsat_2",
                       "ushlsat_i32", "ushlsat_i64"), PROVED)

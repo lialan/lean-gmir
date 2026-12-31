@@ -11,7 +11,7 @@ the operand that it does not select. A poison result of the old side permits eac
 value of its own, specified by the caller for that instruction.
 
 `Target` has the things that LangRef leaves to a target, the denormal modes, and one reading of each open point of
-docs/phase29/forms.json. A verdict must be correct for each target and each reading.
+tests/data/float-forms.json. A verdict must be correct for each target and each reading.
 """
 from fractions import Fraction
 import itertools

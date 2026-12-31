@@ -1,6 +1,6 @@
 """One register without a value that one MIR instruction reads two times (Phase 2.7, stage B).
 
-docs/phase26/choices.md: an instruction selects one value for each register of IMPLICIT_DEF that it reads. The reader writes some
+An instruction selects one value for each register of IMPLICIT_DEF that it reads. The reader writes some
 MIR instructions as several graph instructions, and all of them must read this value.
 
 `build()` maps a name to (old body, new body, expected answer). The end of a name says what the pair is:

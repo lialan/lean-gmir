@@ -2,7 +2,6 @@
 from copy import copy, deepcopy
 import os
 from pathlib import Path
-import shutil
 import subprocess
 import tempfile
 import unittest
@@ -11,16 +10,12 @@ from unittest.mock import patch
 import native_report
 import region_fixtures as fx
 import proof
-import region_capture
 import region_chunks
-import region_graph
 import region_replay
 import regions
 from region_core import check, contract, evidence, instances, profiles
-from region_core.canon import canonical, digest, sha256
-from region_core.graph.model import Graph
+from region_core.canon import digest
 from test_region_repairs import case_of
-from test_region_replay import rebuild
 from test_selected import capture, read
 from test_regions import RETURN, gmir
 from test_smin3 import TARGET
@@ -63,94 +58,6 @@ MODELS = {"E-T01": ("id", "other-gmir-v1"), "E-T02": ("version", 2),
           "E-T03": ("modelDigest", "0" * 64), "E-T04": ("operations", ["G_AMDGPU_SMED3"])}
 PROFILES = {"E-T05": ("targetId", "amdgcn-amd-amdhsa/gfx1100"), "E-T06": ("waveSize", 64),
             "E-T07": ("features", ["+wavefrontsize32", "+xnack"])}
-POLICIES = {"E-T11": ("entryPolicy", "shared-defined-physical-v1"),
-            "E-T12": ("observationPolicy", "return-and-frame-v1")}
-
-
-def mutate(case, files, out):
-    """Change one semantic input. Return the diagnostic required after resealing."""
-    request, profile, graph = (files[k + ".json"] for k in ("contract", "profile.new", "graph.new"))
-    target = request["target"]
-    if case in MODELS:
-        field, value = MODELS[case]
-        for owner in (target["semanticExtensions"], request["semanticExtensions"], request["availableExtensions"]):
-            owner[0][field] = value
-        return r"contract.target.semanticExtensions.*missing semantic dependency"
-    if case in PROFILES or case == "E-T08":
-        if case == "E-T08":
-            profile["representation"]["stage"]["legalized"] = True
-            target["representation"] = profile["representation"]
-        else:
-            field, value = PROFILES[case]
-            profile[field] = value
-            if field in request["machines"]["new"]:
-                request["machines"]["new"][field] = value
-        request["targetCompatibility"] = contract.target([files["profile.old.json"], profile], request)
-        return "profile.new.json"
-    if case == "E-T09":
-        entry = files["capture.json"]["snapshots"]["base.after"]
-        text = region_capture.fetch(out, entry["sha256"])
-        changed = text.replace("G_AMDGPU_SMIN3", "G_AMDGPU_SMED3")
-        assert changed != text
-        entry["sha256"] = region_capture.store(out, changed.encode())
-        return "graph.new.json"
-    if case == "E-T10":
-        first, last = (i for i in graph["instrs"] if "semanticOrigin" in i)
-        assert first["opKey"] == last["opKey"] == "G_SMIN"
-        first["opKey"] = "G_UMIN"
-        return "graph.new.json"
-    if case in POLICIES:
-        field, value = POLICIES[case]
-        request[field] = value
-        return "contract." + field
-    if case == "E08":
-        target["semanticExtensions"].clear()
-        request["semanticExtensions"].clear()
-        request["targetCompatibility"]["statements"] = "target-independent"
-        return r"contract.target.semanticExtensions.*missing semantic dependency"
-    raise AssertionError(case)
-
-
-def seal(out, path, files):
-    """Rebind the original bytes, profile, graph, regions, theorem or witness and run index."""
-    request, graph = files["contract.json"], files["graph.new.json"]
-    capture_doc = files["capture.json"]
-    graph["profileRef"] = request["profiles"]["new"] = digest(files["profile.new.json"])
-    graph["rawDigest"] = capture_doc["snapshots"]["base.after"]["sha256"]
-    request["graphs"]["new"] = digest(graph)
-    for name in ("alignment", "coverage", "composition", "function", "refutation"):
-        doc = files.get(name + ".json")
-        if doc:
-            doc["graphs"] = request["graphs"]
-            if "contractHash" in doc:
-                doc["contractHash"] = digest(request)
-    original = region_graph.read_functions(region_capture.fetch(out, graph["rawDigest"]))[capture_doc["pairing"]["function"]]
-    raw = region_replay.raw_record(original, Graph(graph))
-    for region in files["regions.json"]["regions"]:
-        region["control"]["graphs"] = request["graphs"]
-        region["target"].update(graph=digest(graph), profile=graph["profileRef"], raw=graph["rawDigest"],
-                                semanticExtensions=request["target"]["semanticExtensions"])
-    for record in files["instances.json"]["instances"]:
-        record["raw"]["new"] = raw(record["coveredIds"]["new"])
-    for name, doc in files.items():
-        (path / name).write_bytes(canonical(doc) + b"\n")
-    # Reconstruct alignment IDs, coverage, relations, instances, plan, composition hash and manifest.
-    rebuild(path)
-    manifest = read(path / "manifest.json")
-    sealed = {name: read(path / name) for name in files}
-    records = sealed["instances.json"]["instances"]
-    contexts = sealed.get("composition.json", {}).get("contexts", [])
-    certs = {r["certificateSha256"] for r in [*records, *contexts] if r["certificateSha256"]}
-    planned = evidence.planned(sealed.get("composition.json") or sealed.get("memory.json"))
-    certs.update(sha256((path / name).read_bytes()) for name in planned)
-    check.check_manifest(sealed, manifest, certs)
-    index = read(out / "run.json")
-    claim, = (x for x in index["manifests"] if x["function"] == manifest["identity"]["function"])
-    claim.update(sha256=digest(manifest), semanticKey=region_replay.function_key(
-        request, {side: files[f"graph.{side}.json"] for side in ("old", "new")}))
-    index["manifests"] = [claim]
-    (out / "run.json").write_bytes(canonical(index) + b"\n")
-    region_replay.check_index(out)
 
 
 @fx.real_library_check
@@ -218,48 +125,6 @@ class Production(unittest.TestCase):
         for path in self.absent.values():
             self.assertFalse(Path(path).exists())
 
-    @native_report.retired(native_report.DOCUMENTS)
-    def test_tampering(self):
-        cases = read(fx.ROOT / "docs/phase211/cases.json")["cases"]
-        mutations = {x["id"]: x["evidence"] for x in cases if x["id"].startswith("E-T")}
-        self.assertEqual(set(mutations), {f"E-T{i:02}" for i in range(1, 13)})
-        for case, statuses in mutations.items():
-            self.assertEqual(set(statuses), set(CLAIMS.values()))
-            self.reject(case)
-
-    @native_report.retired(native_report.DOCUMENTS)
-    def test_omission(self):
-        self.reject("E08")
-
-    @native_report.retired(native_report.DOCUMENTS)
-    def test_generic_substitution(self):
-        self.reject("E09")
-
-    def reject(self, case):
-        for name, status in CLAIMS.items():
-            with self.subTest(case=case, status=status), tempfile.TemporaryDirectory() as tmp:
-                out = Path(tmp)
-                source = self.root / ("donor" if case == "E09" else "warm")
-                path = directory(source, name)
-                shutil.copytree(path, out / "evidence" / path.name)
-                path = out / "evidence" / path.name
-                shutil.copyfile(source / "run.json", out / "run.json")
-                shutil.copytree(self.root / "warm/snapshots", out / "snapshots")
-                files, _ = check.load(path)
-                claim = "function.json" if status == "PROVED" else "refutation.json"
-                self.assertIn(claim, files)
-                if case == "E09":
-                    # Use an entire valid generic proof or refutation for the same normalized computation.
-                    target = directory(self.root / "warm", name)
-                    self.assertEqual(files["contract.json"]["semanticExtensions"], [])
-                    files["capture.json"] = read(target / "capture.json")
-                    reason = "graph.new.json"
-                else:
-                    reason = mutate(case, files, out)
-                seal(out, path, files)
-                with self.assertRaisesRegex(proof.Rejected, reason):
-                    region_replay.strict(out)
-
     def test_selected_isolation(self):
         """E06. Warm the GMIR caches with the addition used by the selected block."""
         with tempfile.TemporaryDirectory() as tmp:
@@ -283,47 +148,6 @@ class Production(unittest.TestCase):
             for mode in ("machine", "generic"):
                 row, = region_replay.strict(root / mode)["manifests"]
                 self.assertEqual(row["function"]["status"], "PROVED")
-
-    @native_report.retired(native_report.DOCUMENTS)
-    def test_binding(self):
-        """E07. Trace the generic statement through each independently bound application."""
-        for name, status in CLAIMS.items():
-            path = directory(self.root / "warm", name)
-            files, manifest = check.load(path)
-            request = files["contract.json"]
-            model, = request["semanticExtensions"]
-            self.assertEqual(model["operations"], ["G_AMDGPU_SMIN3"])
-            region, = files["regions.json"]["regions"]
-            record, = files["instances.json"]["instances"]
-            self.assertEqual(record["semanticExtensions"], [model])
-            self.assertEqual(manifest["checkerDeps"], proof.checker_digest())
-            self.assertEqual(record["instanceKey"], instances.instance_key(record))
-            self.assertEqual(manifest["regionHashes"], [evidence.region_hash(region)])
-            self.assertEqual(record["regionHash"], manifest["regionHashes"][0])
-            self.assertEqual(files["relations.json"]["alignmentHash"], digest(files["alignment.json"]))
-            self.assertEqual(files["relations.json"]["regionIds"], [record["regionId"]])
-            claim = files["function.json" if status == "PROVED" else "refutation.json"]
-            for doc in (record, region, files["alignment.json"], files["proof-plan.json"], claim, manifest):
-                self.assertEqual(doc["contractHash"], digest(request))
-            for node in files["proof-plan.json"]["nodes"]:
-                if node["kind"] == "local":
-                    self.assertEqual(node["statementKey"], record["statementKey"])
-                    self.assertEqual(node["semanticExtensions"], [])
-                if node["kind"] == "apply":
-                    self.assertEqual(node["instanceKey"], record["instanceKey"])
-                    self.assertEqual(node["semanticExtensions"], [model])
-            donor = directory(self.root / "donor", name)
-            self.assertNotEqual(read(donor / "manifest.json")["contractHash"], digest(request))
-            self.assertNotEqual(self.runs["warm"]["functions"][name]["semanticKey"],
-                                self.runs["donor"]["functions"][name]["semanticKey"])
-
-            def arithmetic(graph):
-                slots = {i["id"] + "#0": k for k, i in enumerate(graph["instrs"])}
-                return [(i["opKey"], [slots[r["def"]] for r in i["reads"]])
-                        for i in graph["instrs"] if i["opKey"] == "G_SMIN"]
-            lowered = arithmetic(files["graph.new.json"])
-            self.assertEqual(len(lowered), 2)
-            self.assertEqual(lowered, arithmetic(read(donor / "graph.new.json")))
 
     def test_dependency_keys(self):
         """E02. Hold the DAG and module bytes fixed while changing one semantic dependency."""

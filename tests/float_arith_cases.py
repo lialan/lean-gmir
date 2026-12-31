@@ -1,4 +1,4 @@
-"""MIR pairs for 29B01 to 29B09. The expected verdicts come from docs/phase29/ledger.json and LangRef.md, before any run.
+"""MIR pairs for 29B01 to 29B09. The expected verdicts come from tests/data/float-ledger.json and LangRef.md, before any run.
 
 `build` has the form of `float_cases.CASES`: a name maps to (IDs of the ledger, old body, new body, expected). `expected` is
 PROVED, REFUTED, the start of the reason for "no verdict", or None for a name in OPEN. Constants are bit patterns, so no case

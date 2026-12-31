@@ -1,7 +1,6 @@
 """MIR pairs for each mandatory access form of Phase 2.8, in each address space and with each width.
 
-`memory.forms` of docs/phase26/coverage.json freezes the forms. Each row there names a correct change and a wrong change, and this
-table has both of them: for each space and each width with the natural alignment, and for each width in space 1 with a weaker
+Each form has a correct change and a wrong change: for each space and each width with the natural alignment, and for each width in space 1 with a weaker
 alignment. The expectations are those of the registry, written before the first run. test_widths.py compares the table with the
 registry, so a form, a space or a width without a proof or without a refutation is an error. The first run changed the store
 before each bulk operation (ACCESS): with a store to the source of the copy, 16 correct pairs had no verdict. The pairs

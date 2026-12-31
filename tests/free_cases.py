@@ -151,7 +151,7 @@ def copies():
                 "%e:_(i32) = G_SELECT %h2(i1), %x, %h1\n", through), OPEN)
     pair("join_copy_unsure", joined("%e:_(i32) = nuw G_ADD %x, %y\n", through), joined("%e:_(i32) = nuw G_ADD %x, %y\n", through + bulk_cases.UNUSED), OPEN)
 
-    # One copy as two copies. Each new copy has its own test, and no rule removes a test of the new side (docs/phase28/bulk.md).
+    # One copy as two copies. Each new copy has its own test, and no rule removes a test of the new side.
     halves = "%a = %p + 4\n%d = %q + 4\ncopy 4 %p, %q, align 4 4\ncopy 4 %a, %d, align 4 4"
     pair("split_copy", "copy 8 %p, %q, align 4 4", halves, OPEN)
     pair("split_copy_wrong", "copy 8 %p, %q, align 4 4", halves.replace("copy 4 %p, %q", "copy 4 %a, %q"), REFUTED)

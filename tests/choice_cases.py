@@ -115,7 +115,7 @@ def legal(lines):
 
 
 # One side has a G_IMPLICIT_DEF that more than one use reads. The pin does not say if the uses read one
-# value (docs/phase26/choices.md, "Open point"). The expected result of these pairs is a result of the
+# value. The expected result of these pairs is a result of the
 # model and not a fact about LLVM, and `ChoiceProgram.require_unambiguous` rejects each of them.
 AMBIGUOUS = ("c06_use_carried", "c06_use_carried_back", "c15_def_to_use", "c15_use_outputs", "c15_use_outputs_back",
              "c15_use_phi", "c15_use_phi_back", "c15_use_place", "c15_use_place_back", "c15_use_to_def",

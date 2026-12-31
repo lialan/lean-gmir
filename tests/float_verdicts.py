@@ -5,27 +5,21 @@ the text.
 
 A class has `cases`, a table with the form of `float_cases.CASES`. These classes have no test of their own.
 """
-import json
 import os
 from pathlib import Path
 import re
-import shutil
 import subprocess
 import tempfile
-import time
 
 import native_report
 import region_float
 import region_fixtures as fx
-import region_program
 import region_replay
 from float_cases import declared
-from region_core.canon import RegionError
 from slots import each, slot
 from test_choice_production import run_texts
 from test_flags import AXIOMS, environment, gmir
 from test_float_inventory import compiler, need
-from test_region_replay import edit, reseal
 
 PROVED, REFUTED = "PROVED", "REFUTED"
 # The statement of each verdict. `Refuted` has an execution of the new program that no execution of the old program permits.
@@ -38,11 +32,6 @@ REJECTED = "undef_operand", "undef_add"
 def graph_of(name, body):
     """The graph of the production path. Generation and strict replay both call `region_replay.project`."""
     return region_replay.project(fx.module({name: body}), name, "old")[2].doc
-
-
-def model_of(name, case):
-    """The program class of the claim about a pair."""
-    return region_program.model({s: graph_of(name, case[1 + k]) for k, s in enumerate(("old", "new"))})
 
 
 def run_lean(test, *paths, text=None):
@@ -64,7 +53,7 @@ def modules(cases):
 
 def rejected(text):
     """The error of the MachineVerifier of the capture compiler, or None. llc stops at the first function that it rejects and names it."""
-    argv = [str(need(compiler(), "the compiler of docs/phase29/captures.json (GMIR_TEST_FLOAT_LLC)")), "-mtriple=amdgcn-amd-amdhsa",
+    argv = [str(need(compiler(), "the compiler of tests/data/float-captures.json (GMIR_TEST_FLOAT_LLC)")), "-mtriple=amdgcn-amd-amdhsa",
             "-mcpu=gfx1250", "-run-pass=none", "-verify-machineinstrs", "-x", "mir", "-o", os.devnull, "-"]
     run = subprocess.run(argv, input=text, capture_output=True, text=True)
     return (run.stderr or f"exit code {run.returncode}")[:600] if run.returncode else None
@@ -95,25 +84,13 @@ def illegal(text):
     return None
 
 
-def run_legal(here, texts, group="other"):
+def run_legal(here, texts):
     """`run_texts` for two texts that LLVM accepts."""
     for side, text in zip(("before", "after"), texts, strict=True):
         reason = illegal(text)
         if reason:
             raise AssertionError(f"{here.name}/{side}.mir is no legal MIR: {reason}")
-    start = time.monotonic()
-    rows, manifests = run_texts(here, texts)
-    retain(here, manifests, group, time.monotonic() - start)
-    return rows, manifests
-
-
-def retain(here, manifests, group, seconds):
-    """Keep the checked outputs of the final matrix after its temporary roots expire."""
-    if root := os.environ.get("GMIR_PHASE29_EVIDENCE"):
-        dest = Path(tempfile.mkdtemp(dir=root, prefix=group + "-"))
-        shutil.copytree(here / "out", dest / "out")
-        (dest / "seconds").write_text(str(seconds))
-        (dest / "strict.json").write_text(json.dumps(manifests))
+    return run_texts(here, texts)
 
 
 def evident(test, name, case, row, again, want):
@@ -166,11 +143,6 @@ class Verdicts(native_report.Gaps):
                 self.assertIn("Bad machine code", run.stderr)
                 self.assertFalse((here / "out/report.json").exists())
 
-    @native_report.retired(native_report.DOCUMENTS)
-    def evidence(self, name):
-        path, = self.root.glob(f"*/out/evidence/*-{name}")
-        return path
-
     def decided(self, want, *names):
         """The function verdict, its scope, its theorem, its axioms and the same verdict from strict replay."""
         for name in names:
@@ -199,43 +171,3 @@ class Verdicts(native_report.Gaps):
         found = [n for n, (ids, _, _, w) in self.cases.items() if case in ids and w == want]
         self.assertTrue(found, case)
         return found
-
-    @native_report.retired(native_report.DOCUMENTS)
-    def steps(self, name):
-        doc = json.loads((self.evidence(name) / "composition.json").read_text())
-        return [s.get("rule", s["kind"]) for b in doc["blocks"] for s in b["steps"]]
-
-
-class Forged:
-    texts = staticmethod(modules)
-
-    @native_report.retired(native_report.DOCUMENTS)
-    def forged(self, name, file, *changes, lean=()):
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        root = Path(tmp.name)
-        run_legal(root / "0", self.texts({name: self.cases[name]}))
-        out = root / "0/out"
-        source, = out.glob(f"evidence/*-{name}")
-
-        def attempt(change):
-            copy = Path(tempfile.mkdtemp(dir=root)) / "out"
-            shutil.copytree(out, copy)
-            path = copy / source.relative_to(out)
-            if change:
-                edit(path, file, change)
-            reseal(path)
-            try:
-                return region_replay.strict(path)["status"]
-            except (RegionError, region_replay.proof.Rejected) as exc:
-                return f"REJECTED: {exc}"
-        results = each(attempt, (None, *changes))
-        for change, result in zip((None, *changes), results, strict=True):
-            with self.subTest(change.__name__ if change else "unchanged"):
-                self.assertRegex(result, "^REJECTED: " if change else "^ACCEPTED$")
-                self.assertNotRegex(result, "digest|stale|hash")
-                self.assertEqual(bool(re.search(r"\berror: ", result)), change in lean, result)
-
-    @staticmethod
-    def step(doc, rule):
-        return next(s for b in doc["blocks"] for s in b["steps"] if s.get("rule") == rule)

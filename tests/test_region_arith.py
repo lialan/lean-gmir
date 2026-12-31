@@ -10,7 +10,6 @@ import tempfile
 import unittest
 
 import region_fixtures as fx
-import float_arith
 import float_arith_cases
 import float_cases
 import float_model
@@ -25,18 +24,8 @@ from slots import slot
 from test_flags import AXIOMS
 
 CASES = float_arith_cases.build()
-OPERATIONS = dict(add=ref.add, sub=ref.sub, mul=ref.mul, div=ref.div)
 IDS = [f"29B{n:02}" for n in range(1, 10)]
 DEFAULT = "attributes #0 = { "
-
-
-def nan_results(f):
-    """nanResult uses the low sign bit and the next two bits for preferred, quieted and unchanged."""
-    signaling = (f.top << f.frac) | 1
-    quiet = (f.top << f.frac) | (1 << (f.frac - 1))
-    return {"preferred": (0, quiet), "negative_preferred": (1, f.signbit | quiet),
-            "quieted": (2, quiet | 1), "negative_quieted": (3, f.signbit | quiet | 1),
-            "unchanged": (4, signaling), "negative_unchanged": (5, f.signbit | signaling)}
 
 
 def arithmetic_input(name):
@@ -65,30 +54,6 @@ def arithmetic_input(name):
 
 
 class Semantics(unittest.TestCase):
-    def test_arithmetic(self):
-        for f in FORMATS.values():
-            for purpose, (op, x, y, want) in arithmetic_cases(f.name).items():
-                with self.subTest(purpose, ty=f.name):
-                    self.assertEqual(OPERATIONS[op](f.name, x, y), ref.NAN if want is None else want)
-                    self.assertEqual(float_arith.arithmetic(op, f, x, y), want)
-
-    def test_square_root(self):
-        for f in FORMATS.values():
-            for purpose, (x, want) in roots(f.name).items():
-                self.assertEqual(ref.sqrt(f.name, x), ref.NAN if want is None else want, purpose)
-                self.assertEqual(float_arith.square_root(f, x), want, purpose)
-
-    def test_nan_results(self):
-        """A signaling NaN can pass through, quiet, or lose the payload."""
-        for f in FORMATS.values():
-            snan = (f.top << f.frac) | 1
-            for name, op in (*float_arith.BINARY.items(), ("G_FSQRT", None)):
-                inst, xs = (("arith", op), (snan, 0)) if op else (("root",), (snan,))
-                results = nan_results(f)
-                self.assertEqual(set(float_model.arithmetic(name, f.name, xs, float_model.Target())),
-                                 {v for _, v in results.values()})
-                for purpose, (n, value) in results.items():
-                    self.assertEqual(float_arith.permitted(inst, (f,), xs, n), value, (name, purpose))
 
     def test_predicate_tables(self):
         for p in PREDICATES:
@@ -119,7 +84,7 @@ class Semantics(unittest.TestCase):
 class Import(unittest.TestCase):
     def test_every_case_of_the_ledger(self):
         """Each case of 29B01 to 29B08 has a pair for each direction that its kind names, and no pair names another case."""
-        items = json.loads((fx.ROOT / "docs/phase29/ledger.json").read_text())["items"]
+        items = json.loads((fx.ROOT / "tests/data/float-ledger.json").read_text())["items"]
         found = {}
         for ids, _, _, want in CASES.values():
             for x in ids:

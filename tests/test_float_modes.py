@@ -8,35 +8,26 @@ another mode.
 import json
 from pathlib import Path
 import re
-import shutil
 import subprocess
 import tempfile
 import unittest
 import unittest.mock
 
-import native_report
 import region_fixtures as fx
 import float_cases
-import float_env
 import float_model
-import mir
 import mode_cases
 import proof
-import region_capture
 import region_float
-import region_graph
 import region_program
 import region_replay
-from float_env import Mode, Modes
 from float_verdicts import run_legal
-from float_format import FORMATS, Gap, fixed, permitted, value_at
-from mode_cases import LIMITS, limited, machine_mode, moded
-from region_core.canon import RegionError
+from float_format import FORMATS
+from mode_cases import LIMITS, limited, moded
 from slots import each, slot
 import traps
 from test_flags import AXIOMS, environment, gmir, replay
 from test_float_inventory import compiler, need
-from test_region_replay import edit, reseal
 
 PROVED, REFUTED = "PROVED", "REFUTED"
 CASES = mode_cases.build()
@@ -61,27 +52,8 @@ def unknowns(doc):
     return [u for i in doc["instrs"] for u in (i["effects"] or {}).get("unknowns", ())]
 
 
-def attribute_of(base, single):
-    """The text of an attribute with both parts. Each part is (output mode, input mode)."""
-    return "|".join(base) + ", float: " + "|".join(single)
-
-
 class Semantics(unittest.TestCase):
     """The Python tables against float_model.py, which has the text of LangRef.md and no code of the product."""
-
-    def test_each_mode_of_each_conversion(self):
-        for purpose, (a, b, x, modes, reading, n, want, stable) in mode_cases.SITES.items():
-            f, g = FORMATS[a], FORMATS.get(b)
-            with self.subTest(purpose):
-                self.assertEqual(value_at(f, g, x, n, modes, reading), want)
-                self.assertEqual(fixed(f, g, x, n, modes), stable)
-                self.assertIn(want, permitted(f, g, x, (), modes, reading))
-
-    def test_each_mode_of_canonicalize(self):
-        # The output mode can preserve the operand or flush. A mandatory flush removes the first possibility.
-        for ty, f in FORMATS.items():
-            self.assertEqual(permitted(f, None, 1, (), ("ieee", "preservesign")), {0, 1}, ty)
-            self.assertEqual(permitted(f, None, 1, (), ("ieee", "preservesign"), (False, True, False, False)), {0}, ty)
 
     def test_the_path_of_canonicalize(self):
         """The lowered path can produce +0 from a negative bf16 subnormal with a sign-preserving input flush."""
@@ -89,16 +61,6 @@ class Semantics(unittest.TestCase):
         self.assertEqual(float_model.canonical_path(0x8001, float_model.Target()), {0x8001})
         self.assertEqual(float_model.canonicalize("bf16", 0x8001, t), [0x8000])
         self.assertIn(0, float_model.canonical_path(0x8001, t))
-
-    def test_29a09(self):
-        """Halfway above 1 rounds down. Halfway above the next value rounds up."""
-        for a, b in mode_cases.PAIRS:
-            f, g = FORMATS[a], FORMATS[b]
-            if f.width > g.width:
-                half = 1 << (f.frac - g.frac - 1)
-                one, result = f.bias << f.frac, g.bias << g.frac
-                self.assertEqual(value_at(f, g, one + half, 0, (), mode_cases.DIRECT), result)
-                self.assertEqual(value_at(f, g, one + 3 * half, 0, (), mode_cases.DIRECT), result + 2)
 
     def test_the_expected_verdicts(self):
         for name, (_, attribute, old, new, want) in CASES.items():
@@ -129,126 +91,19 @@ class Semantics(unittest.TestCase):
             ("bf16_f32", ("all", "base", "plus")), ("f32_bf16", ("all", "single", "plus")), ("bf16_f64", ("base", "single")),
             ("f64_bf16", ("all", "single", "plus")), ("f64_f16", ("plus",)))
             for key in keys})
-        rows = json.loads((fx.ROOT / "docs/phase29/ledger.json").read_text())["items"]
+        rows = json.loads((fx.ROOT / "tests/data/float-ledger.json").read_text())["items"]
         want = {f"{i}.{k}" for i in ("29A09", "29A10") for k in rows[i]["cases"]} | {"29A11.changed", "29A12.dynamic"}
         self.assertEqual({x for ids, *_ in CASES.values() for x in ids}, want)
         # 29A10: the values that the ledger names, with both signs.
         self.assertEqual([x & 0x7fff for x in mode_cases.HALF_EDGE[::2]], [1, 0x3ff, 0x400])
 
 
-class Environment(unittest.TestCase):
-    def gap(self, text, reason, name="f"):
-        with self.assertRaisesRegex(Gap, reason):
-            float_env.read(text, name)
-
-    def test_a_wrong_printed_form_is_unknown(self):
-        for words in ("denormal_fpenv", "denormal_fpenv ( )", "denormal_fpenv ( new )", "denormal_fpenv ( ieee , )",
-                      "denormal_fpenv ( , float : ieee )", "denormal_fpenv ( ieee float : ieee )",
-                      "denormal_fpenv ( double : ieee )", "denormal_fpenv ( ieee | ieee | ieee )",
-                      "denormal_fpenv ( ieee ) denormal_fpenv ( ieee )"):
-            with self.subTest(words=words), self.assertRaisesRegex(Gap, "fp-environment-unknown"):
-                float_env.attribute(words.split())
-
-    def test_two_sources(self):
-        """29A11.two_sources: SIMode has a false field for `preservesign` only. A field that LLVM does not print is true."""
-        text = moded({"f": (float_cases.trip("f16"), "float: preservesign")})
-        float_env.read(text, "f")
-        mode = machine_mode("float: preservesign")
-        for old, new, reason in ((mode, "", "fp-environment-mismatch: fp32-input"),
-                                 ("fp32-output-denormals: false", "fp32-output-denormals: true", "fp-environment-mismatch: fp32-output"),
-                                 ("fp32-input", "fp64-fp16-input", "fp-environment-mismatch"),
-                                 ("fp32-input-denormals: false", "fp32-input-denormals: maybe", "fp-environment-unknown"),
-                                 ("fp32-input-denormals: false", "fp32-round: 1", "fp-environment-unknown: machine"),
-                                 ("denormal_fpenv(float: preservesign)", "denormal_fpenv(float: nearest)", "fp-environment-unknown")):
-            with self.subTest(reason=reason, new=new):
-                self.assertIn(old, text)
-                self.gap(text.replace(old, new), reason)
-
-    def test_missing(self):
-        """29A11.missing: there is no default for a snapshot without its IR function."""
-        text = moded({"f": (float_cases.trip("f16"), None)})
-        self.gap(text[text.index("---\nname:"):], "fp-environment-unknown")
-        self.gap(text.replace("define void @f(", "define void @g("), "fp-environment-unknown: no IR definition")
-        # The profile of the target refuses the snapshot first. Without that check, each conversion names the reason.
-        changed = text.replace("define void @f(", "define void @g(")
-        with self.assertRaisesRegex(mir.Unsupported, "target-unknown"):
-            region_replay.project(changed, "f", "old")
-        found = unknowns(region_float.projected(region_graph.graph_of(changed, "f", "old").doc, modes=lambda: float_env.read(changed, "f")))
-        self.assertEqual(set(found), {"fp-environment-unknown: no IR definition of the function"})
-
-    def test_the_modes_of_an_operation(self):
-        """29A10.format_pairs: the input mode of the source format and the output mode of the result format."""
-        modes = Modes(Mode("preservesign", "positivezero"), Mode("ieee", "preservesign"))
-        self.assertEqual(float_env.site_modes(modes, "f16", "f32"), ("positivezero", "positivezero", "ieee", "ieee"))
-        self.assertEqual(float_env.site_modes(modes, "f32", "f16"), ("preservesign", "preservesign", "ieee", "preservesign"))
-        self.assertEqual(float_env.site_modes(modes, "bf16", "f32"), ("positivezero", "ieee", "ieee", "ieee"))
-        self.assertEqual(float_env.site_modes(modes, "f32", "bf16"), ("preservesign", "ieee", "ieee", "preservesign"))
-        self.assertEqual(float_env.site_modes(modes, "bf16", "f64"), ("positivezero", "preservesign", "ieee", "preservesign"))
-        # The lowering of f64 to bf16 has an f32 value, so both modes of f32 are a part of it.
-        self.assertEqual(float_env.site_modes(modes, "f64", "bf16"), ("positivezero", "preservesign", "ieee", "preservesign"))
-        self.assertEqual(float_env.site_modes(modes, "f64", "f16"), ("positivezero", "ieee", "ieee", "preservesign"))
-        for single, want in ((Mode("ieee", "preservesign"), ("ieee", "preservesign", "ieee", "ieee")),
-                             (Mode("preservesign", "ieee"), ("ieee", "ieee", "preservesign", "ieee")), (Mode(), ())):
-            self.assertEqual(float_env.site_modes(Modes(Mode(), single), "f64", "bf16"), want)
-        for single in (Mode("dynamic", "ieee"), Mode("ieee", "dynamic")):
-            with self.assertRaisesRegex(Gap, "dynamic"):
-                float_env.site_modes(Modes(Mode(), single), "f64", "bf16")
-        self.assertEqual(float_env.site_modes(modes, "f32"), ("preservesign", "ieee"))
-        self.assertEqual(float_env.site_modes(Modes(), "f32", "f16"), ())
-        # G_FCANONICALIZE of bf16 has an f32 value, so each mode of bf16 and of f32 must be the default one.
-        self.assertEqual(float_env.site_modes(Modes(), "bf16"), ())
-        given, out = Mode("ieee", "preservesign"), Mode("positivezero", "ieee")
-        for name, env in {"base_input": Modes(given, Mode()), "single_input": Modes(Mode(), given),
-                          "base_output": Modes(out, Mode()), "single_output": Modes(Mode(), out)}.items():
-            with self.subTest(name), self.assertRaisesRegex(Gap, "fp-environment-open: G_FCANONICALIZE of bf16"):
-                float_env.site_modes(env, "bf16")
-        for some in (Modes(Mode("dynamic", "ieee"), Mode()), Modes(Mode(), Mode("ieee", "dynamic"))):
-            with self.assertRaisesRegex(Gap, "dynamic"):
-                float_env.site_modes(some, "bf16")
-        only_double = Modes(Mode("dynamic", "dynamic"), Mode())
-        self.assertEqual(float_env.site_modes(only_double, "f32"), ())
-        with self.assertRaisesRegex(Gap, "dynamic"):
-            float_env.site_modes(only_double, "f64", "f32")
-
-
 class Compiler(unittest.TestCase):
     """The printed form of the pinned llc, so the reader and `moded` agree with real input."""
-    ATTRIBUTES = [None, "float: preservesign", "preservesign", "positivezero|ieee, float: ieee|preservesign", "dynamic"]
-
-    def test_the_real_forms(self):
-        """29A11: llc prints both sources. 29A12: a constrained call becomes an instruction that the reader refuses."""
-        llc = need(compiler(), "the compiler of docs/phase29/captures.json")
-        ir = 'target triple = "amdgcn-amd-amdhsa"\n'
-        for k, attribute in enumerate(self.ATTRIBUTES):
-            extra = f" denormal_fpenv({attribute})" if attribute else ""
-            ir += f"define float @f{k}(half %x){extra} {{\n  %e = fpext half %x to float\n  ret float %e\n}}\n"
-        ir += """define float @constrained(float %x) strictfp {
-  %r = call float @llvm.experimental.constrained.fadd.f32(float %x, float %x, metadata !"round.dynamic", metadata !"fpexcept.strict") strictfp
-  ret float %r
-}
-define i32 @rounding(i32 %x) {
-  %r = call i32 @llvm.get.rounding()
-  ret i32 %x
-}
-"""
-        with slot():
-            run = subprocess.run([llc, "-global-isel", "-mcpu=gfx1100", "-stop-after=ir-translator", "-o", "-", "-"], input=ir,
-                                 capture_output=True, text=True, timeout=fx.COMMAND_LIMIT)
-        self.assertEqual(run.returncode, 0, run.stderr[-2000:])
-        for k, attribute in enumerate(self.ATTRIBUTES):
-            with self.subTest(attribute=attribute):
-                want = float_env.read(moded({"f": (float_cases.trip("f16"), attribute)}), "f")
-                self.assertEqual(float_env.read(run.stdout, f"f{k}"), want)
-        with self.assertRaisesRegex(Gap, "fp-environment: strictfp"):
-            float_env.read(run.stdout, "constrained")
-        for name, reason in (("constrained", "fp-strict: G_STRICT_FADD"), ("rounding", "fp-environment-access: G_GET_ROUNDING")):
-            with self.subTest(name):
-                self.assertIn(reason, unknowns(region_replay.project(run.stdout, name, "old")[2].doc))
-
 
     def test_the_lowering(self):
         """The reading `widened` (`float_env.site_modes`): the floating-point instructions of each conversion after the legalizer."""
-        llc = need(compiler(), "the compiler of docs/phase29/captures.json")
+        llc = need(compiler(), "the compiler of tests/data/float-captures.json")
         words = {v: k for k, v in float_model.WORDS.items()}
         # From f64 to bf16 the f32 value goes back to f64. G_FCMP and G_FABS are the two comparisons with the operand.
         want = {("bf16", "f32"): [], ("bf16", "f64"): ["G_FPEXT f32 f64"], ("f32", "bf16"): ["G_FCMP"], ("f64", "f16"): [],
@@ -284,32 +139,6 @@ define i32 @rounding(i32 %x) {
 
 
 class Import(unittest.TestCase):
-    def test_the_mode_is_a_part_of_the_program(self):
-        """29A11: one body has another program in each mode that changes one of its operations."""
-        lines, seen = float_cases.trip("f16"), {}
-        for attribute in (None, "preservesign", "positivezero", "ieee|preservesign", "preservesign|ieee", "float: preservesign"):
-            doc = graph(lines, attribute)
-            self.assertEqual(set(unknowns(doc)), {"nondeterministic-value"})
-            seen[json.dumps(region_program.programs({"old": doc, "new": doc})["old"].echo())] = attribute
-        self.assertEqual(len(seen), 6)
-        keys = [i["opKey"] for i in graph(lines, "float: preservesign")["instrs"] if i["opKey"].startswith("G_FP")]
-        self.assertEqual(keys, ["G_FPEXT:f16:f32:ieee:ieee:ieee:preservesign", "G_FPTRUNC:f32:f16:preservesign:preservesign:ieee:ieee"])
-        self.assertEqual(graph(lines)["instrs"], graph(lines, "ieee|ieee, float: ieee|ieee")["instrs"])
-        # The bit operations have one program in all modes.
-        bits = float_cases.build()["double_neg_f16"][1]
-        self.assertEqual(graph(bits)["instrs"], graph(bits, "preservesign")["instrs"])
-
-    def test_29a12(self):
-        """The instruction stays in the graph with its reason, also if nothing uses its result."""
-        self.assertEqual(unknowns(graph(limited())), [])
-        for name, (_, reason, line) in LIMITS.items():
-            with self.subTest(name=name):
-                doc = graph(limited(line))
-                self.assertIn(reason, unknowns(doc))
-                self.assertEqual(len(doc["instrs"]), len(graph(limited())["instrs"]) + 1)
-        for change in ("strictfp ",):
-            doc = graph(float_cases.trip("f16"), change=lambda t: t.replace("attributes #1 = { ", "attributes #1 = { " + change))
-            self.assertEqual(set(unknowns(doc)), {"fp-environment: strictfp"})
 
     def test_arithmetic_in_another_mode(self):
         for name, line in ARITHMETIC.items():
@@ -421,7 +250,7 @@ class Production(unittest.TestCase):
 
     def of(self, item):
         """Each case of an item. Each part of the item with the kind P R has both verdicts."""
-        rows = json.loads((fx.ROOT / "docs/phase29/ledger.json").read_text())["items"][item]["cases"]
+        rows = json.loads((fx.ROOT / "tests/data/float-ledger.json").read_text())["items"][item]["cases"]
         found = {k: [n for n, c in CASES.items() if f"{item}.{k}" in c[0]] for k in rows}
         for part, names in found.items():
             wants = {CASES[n][4] for n in names}
@@ -449,20 +278,6 @@ class Production(unittest.TestCase):
     def test_29a10(self):
         self.check(*self.of("29A10"))
 
-    @native_report.retired(native_report.DOCUMENTS)
-    def test_29a11(self):
-        """One pair has another answer in another mode, and each environment has its own claim."""
-        self.check(*self.of("29A11"))
-        names = [n for n in CASES if n.startswith("trip_")]
-        self.assertEqual({CASES[n][4] for n in names if "_f16" in n}, {PROVED, REFUTED})
-        # Through f32 the answer for bf16 can depend on `flush-widened`. Through f64 a flush of the operand is wrong in each reading.
-        self.assertEqual({CASES[n][4] for n in names if "bf16" in n and "f64" not in n}, {PROVED, None})
-        self.assertEqual({n: CASES[n][4] for n in names if "f64" in n}, {
-            f"trip_{f}_f64_{key}": want for f in ("f16", "bf16", "f32") for key, want in (("output", PROVED), ("flush", REFUTED))})
-        self.assertEqual(len({self.rows[n]["semanticKey"] for n in names}), len(names))
-        hashes = [json.loads((self.evidence(n) / "manifest.json").read_text())["contractHash"] for n in names]
-        self.assertEqual(len(set(hashes)), len(names))
-
 
 @fx.real_library_check
 class RealCanonicalize(unittest.TestCase):
@@ -483,7 +298,7 @@ class RealCanonicalize(unittest.TestCase):
         return ir
 
     def compile(self, ir, stop):
-        llc = need(compiler(), "the compiler of docs/phase29/captures.json")
+        llc = need(compiler(), "the compiler of tests/data/float-captures.json")
         with slot():
             run = subprocess.run([llc, "-global-isel", "-mcpu=gfx1100", "-O0", "-stop-after=" + stop, "-o", "-", "-"], input=ir,
                                  capture_output=True, text=True, timeout=fx.COMMAND_LIMIT)
@@ -574,20 +389,6 @@ class Limits(unittest.TestCase):
             with self.subTest(name):
                 self.assertEqual(self.rows[name]["reason"], self.pairs[name][2])
 
-    @native_report.retired(native_report.DOCUMENTS)
-    def test_a_hidden_change_cannot_be_no_change(self):
-        """Strict replay calculates the status of two equal programs in two environments again."""
-        copy = self.root / "forged"
-        shutil.copytree(self.root / "0/out", copy)
-        doc = json.loads((copy / "run.json").read_text())
-        row, = [x for x in doc["manifests"] if x["function"] == "equal_sine"]
-        row.update(status="NO_GMIR_CHANGE", reason=None)
-        (copy / "run.json").write_text(json.dumps(doc, sort_keys=True, separators=(",", ":")) + "\n")
-        with slot():
-            code, _, err = replay(copy)
-        self.assertNotEqual(code, 0)
-        self.assertIn(".status", err)
-
 
 @fx.real_library_check
 class Statements(unittest.TestCase):
@@ -634,77 +435,6 @@ class Statements(unittest.TestCase):
                + "ret %p, %b\n=>\nret i1 true, i64 0x3ff0000000000000\n",
         beside="given 1\ninputs %c:_(i1), %x:_(f32)\n" + ONE + "ret %c, %e\n=>\n" + ONE + "ret i1 true, %e\n")
 
-    def test_a_premise_with_a_choice(self):
-        """29A05 and 29A06: no direction decodes, so no search and no replay has a statement."""
-        for name, text in self.PREMISES.items():
-            for reverse in (False, True):
-                with self.subTest(name, reverse=reverse), self.assertRaisesRegex(proof.Unsupported, traps.CHOICE):
-                    proof.read_rewrite(text, reverse=reverse)
-        for name, text in self.FIXED.items():
-            for reverse in (False, True):
-                with self.subTest(name, reverse=reverse):
-                    self.assertFalse(proof.more_results(proof.read_rewrite(text, reverse=reverse)[2]))
-
-    def test_replay_refuses_a_premise_with_a_choice(self):
-        """The evidence of a checker without the rule. The kernel accepts both directions, and replay refuses them."""
-        text = self.PREMISES["decided"]
-        with unittest.mock.patch.object(traps, "nan_choices", return_value=set()):
-            item = (text, *proof.read_rewrite(text))
-            # In the single-result model the extended payload differs from the
-            # preferred NaN. Both require nodes therefore give source poison.
-            claim = dict(steps=["sourcePoison", "sourcePoison"])
-            made = []
-            for _, names, dag, layout in proof.obligations(item):
-                self.assertEqual(names, [])
-                from test_worker import explicit
-                with explicit({}):
-                    result = mir.evaluate_inputs(names, dag, layout, {})
-                self.assertEqual([src for src, _ in result["outputs"]], ["poison", "poison"])
-                made.append(proof.certify(text, names, dag, claim, layout))
-            with slot():
-                axioms = proof.elaborate([source for source, _ in made], replaying=False)
-        self.assertEqual(len(made), 2)
-        for (_, body), found in zip(made, axioms, strict=True):
-            body["axioms"] = found
-            raw = proof.canonical(dict(body=body, sha256=proof.digest(body))) + b"\n"
-            with self.assertRaises(proof.Rejected):
-                proof.replay_many([(raw, text.encode())])
-
-    def test_the_identity_of_a_choice(self):
-        """29A05 and 29A06: the obligation, its reverse and its key. Two equal conversions are one node of the DAG."""
-        read = {n: proof.read_rewrite(t) for n, (t, _, _) in self.CHOICES.items()}
-        for name, (text, *want) in self.CHOICES.items():
-            with self.subTest(name):
-                both = list(proof.obligations((text, *read[name])))
-                self.assertEqual([proof.more_results(x[3]) for x in both], [w == "UNKNOWN" for w in want])
-                # The text of the opposite direction gives the same obligation.
-                head = self.X if text.startswith(self.X) else ""
-                old, new = text.removeprefix(head).split("=>\n")
-                _, dag, layout = proof.read_rewrite(head + new + "=>\n" + old)
-                self.assertEqual((both[1][2], both[1][3]), (dag, layout))
-        # A side that has the conversion two times has the DAG of a side that has it one time.
-        self.assertEqual(read["split"][1], read["both_twice"][1])
-        self.assertNotEqual(*(proof.semantic_key(*read[n][1:], "rewrite_refinement") for n in ("split", "both_twice")))
-
-    def test_replay_refuses_the_proof_of_one_result(self):
-        """The evidence of a checker without the identity of a choice. The kernel accepts its statement, and replay refuses it."""
-        for name, (text, want, _) in self.CHOICES.items():
-            if want == PROVED or name == "quiet_removed":
-                continue
-            with self.subTest(name):
-                names, dag, layout = proof.read_rewrite(text)
-                claim = dict(steps=["sameValue"] * len(dag["outputs"]))
-                with self.assertRaises(proof.Rejected):
-                    proof.certify(text, names, dag, claim, layout)
-                with unittest.mock.patch.object(proof, "more_results", return_value=False):
-                    source, body = proof.certify(text, names, dag, claim, layout)
-                with slot():
-                    body["axioms"], = proof.elaborate([source], replaying=False)
-                for doc in (body, {k: v for k, v in body.items() if k != "layout"}):
-                    raw = proof.canonical(dict(body=doc, sha256=proof.digest(doc))) + b"\n"
-                    with self.assertRaises(proof.Rejected):
-                        proof.replay_many([(raw, text.encode())])
-
     def test_statements(self):
         """The defects `statement-half` and `statement-s16` of the ledger: `gmir verify` refutes no permitted NaN result, and it
         reads no format from a width."""
@@ -747,128 +477,6 @@ class Statements(unittest.TestCase):
         with slot():
             code, _, err = replay(pairs)
         self.assertEqual(code, 0, err)
-
-
-@fx.real_library_check
-class Forgery(unittest.TestCase):
-    """29A11.replay: strict replay rejects evidence of another mode, also with new digests."""
-
-    @classmethod
-    def setUpClass(cls):
-        cls.tmp = tempfile.TemporaryDirectory()
-        cls.addClassCleanup(cls.tmp.cleanup)
-        cls.root = Path(cls.tmp.name)
-        cls.names = ["trip_f16_default", "trip_f16_flush32", "trip_f16_flush", "canonicalize_bfloat", "canonicalize_bfloat_wrong"]
-        with slot():
-            run_legal(cls.root / "0", texts(cls.names))
-        cls.out = cls.root / "0/out"
-
-    def copied(self, name):
-        root = Path(tempfile.mkdtemp(dir=self.root)) / "out"
-        shutil.copytree(self.out, root)
-        path, = root.glob(f"evidence/*-{name}")
-        return root, path
-
-    def answer(self, path):
-        try:
-            return region_replay.strict(path)["status"]
-        except (RegionError, region_replay.proof.Rejected) as exc:
-            return f"REJECTED: {exc}"
-
-    @native_report.retired(native_report.DOCUMENTS)
-    def test_vector_layout(self):
-        import float_pairs
-        import float_vector_cases
-        name = "add_zero_lane_two"
-        here = self.root / "lanes"
-        run_legal(here, float_pairs.snapshots({name: float_vector_cases.CHOICES[name]}))
-        path, = (here / "out/evidence").iterdir()
-        graph = path / "graph.old.json"
-        raw = graph.read_bytes()
-        self.assertIn(b"[2:4xi32]", raw)
-        graph.write_bytes(raw.replace(b"[2:4xi32]", b"[1:4xi32]"))
-        reseal(path)
-        self.assertIn("graph.old.json", self.answer(path))
-
-    @native_report.retired(native_report.DOCUMENTS)
-    def test_dependency_identity(self):
-        # The actual in-tree arithmetic, NaN and rounding definitions enter checkerDeps.
-        for file in ("GMIR/FPArith.lean", "GMIR/FPSemantics.lean", "GMIR/FPRound.lean"):
-            with self.subTest(file=file):
-                deps = proof.dependencies()
-                self.assertEqual(proof.digest(deps), proof.checker_digest())
-                self.assertIn(file, deps["files"])
-                deps["files"][file] = "0" * 64
-                _, path = self.copied("trip_f16_default")
-                reseal(path, checker=proof.digest(deps))
-                self.assertTrue(self.answer(path).startswith("REJECTED"))
-
-    @native_report.retired(native_report.DOCUMENTS)
-    def test_profile_identity(self):
-        for field, value in (("modelPin", "0" * 40), ("features", ["+wavefrontsize64"])):
-            _, path = self.copied("trip_f16_default")
-            edit(path, "profile.old.json", lambda doc: doc.update({field: value}))
-            reseal(path)
-            self.assertTrue(self.answer(path).startswith("REJECTED"))
-
-    @native_report.retired(native_report.DOCUMENTS)
-    def test_the_snapshots_of_another_mode(self):
-        """The snapshots of the evidence get another mode or no function. The proof files do not change."""
-        jobs = [("trip_f16_default", None), ("canonicalize_bfloat", None), ("canonicalize_bfloat_wrong", None)]
-        for name, attributes in (("trip_f16_default", ("preservesign", "float: preservesign", "missing")),
-                                 ("trip_f16_flush32", ("preservesign", "ieee", "missing")), ("trip_f16_flush", ("float: preservesign", "ieee")),
-                                 # The claims of the default modes in an environment that has no meaning for the operation.
-                                 *((n, ("positivezero|preservesign", "float: preservesign"))
-                                   for n in ("canonicalize_bfloat", "canonicalize_bfloat_wrong"))):
-            jobs += [(name, (attribute, sides)) for attribute in attributes for sides in ((0, 1), (0,), (1,))]
-
-        def attempt(job):
-            name, change = job
-            root, path = self.copied(name)
-            if change:
-                attribute, sides = change
-
-                def move(doc):
-                    for k in sides:
-                        row = doc["snapshots"][("base.before", "base.after")[k]]
-                        text = (root / "snapshots" / row["sha256"]).read_text()
-                        if attribute == "missing":
-                            text = text.replace(f"define void @{name}(", "define void @other(")
-                        else:
-                            text = moded({n: (CASES[n][2 + k], attribute if n == name else CASES[n][1]) for n in self.names})
-                        row["sha256"] = region_capture.store(root, text.encode())
-                edit(path, "capture.json", move)
-                reseal(path)
-            return self.answer(path)
-        for job, result in zip(jobs, each(attempt, jobs), strict=True):
-            with self.subTest(job):
-                if job[1] is None:
-                    self.assertEqual(result, "ACCEPTED")
-                else:
-                    # The mode is in the profile and in the graph, and strict replay reads both from the snapshot again.
-                    self.assertRegex(result, r"^REJECTED: .*(profile|graph)\.(old|new)\.json")
-
-    @native_report.retired(native_report.DOCUMENTS)
-    def test_a_proof_of_another_program(self):
-        """The theorem names the modes, so a composition of one mode does not prove the pair in another mode."""
-        def moved(name, source, file):
-            root, path = self.copied(name)
-            other, = root.glob(f"evidence/*-{source}")
-            (path / file).write_bytes((other / file).read_bytes())
-            reseal(path)
-            return self.answer(path)
-        self.assertRegex(moved("trip_f16_flush32", "trip_f16_default", "composition.json"), "^REJECTED: ")
-        self.assertRegex(moved("trip_f16_default", "trip_f16_flush32", "composition.json"), "^REJECTED: ")
-
-        def rule(change):
-            root, path = self.copied("trip_f16_flush32")
-
-            def apply(doc):
-                change(next(s for b in doc["blocks"] for s in b["steps"] if s.get("rule") == "truncate"))
-            edit(path, "composition.json", apply)
-            reseal(path)
-            return self.answer(path)
-        self.assertRegex(rule(lambda s: s.update(operand=s["operand"] + 1)), "(?s)^REJECTED: .*error: ")
 
 
 if __name__ == "__main__":

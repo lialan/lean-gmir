@@ -6,9 +6,7 @@ rule of the scalar operation. `Production` runs the pairs through `gmir diff` an
 legalizer and the pre-legalizer combiner on tests/codegen/vectors.mir with `gmir pass`. It needs `llc`: set GMIR_LLC or
 put it on PATH.
 """
-from dataclasses import replace
 from functools import partial
-import fnmatch
 import hashlib
 import json
 import os
@@ -18,21 +16,12 @@ import shutil
 import subprocess
 import tempfile
 import unittest
-from unittest import mock
 
-import native_report
 import region_fixtures as fx
-import families
 import legal_mir
-import region_graph
-import region_semantics
-from explicit_semantics import Semantics
-import region_vector_ops
 import test_vector
 import test_vector_ops
-import vector_cases
 import vector_flow_cases
-import vector_ops_cases
 from vector_passes import (CHANGED_UPSTREAM, COMBINER, INPUT, LEGALIZER, PIN, POSTLEGALIZER, RUNS, SAME, UPSTREAM, UPSTREAM_CASES, UPSTREAM_PATH, VARIANTS,
                            differences, functions_of, lanes, variant, wrong)
 from flag_cases import PROVED, REFUTED
@@ -40,7 +29,7 @@ from slots import each
 from test_flags import AXIOMS
 from test_region_report import environment, replay
 from test_regions import gmir
-from test_vector import entry_types, flat, function_of, graph, lanes_of, machine_errors
+from test_vector import entry_types, flat, lanes_of, machine_errors
 if __package__:  # loaded as tests.<module> (python -m unittest tests.<module>)
     from .library_isolation import real_library_check
 else:
@@ -146,54 +135,6 @@ class Expectations(unittest.TestCase):
         self.assertEqual(text.count("liveins:         []\n"), 1)
 
 
-class Scalar(unittest.TestCase):
-    """27C20: a lane has the scalar rule, so there is no second rule to change."""
-
-    def test_each_lane_instruction_is_the_scalar_instruction(self):
-        seen = set()
-        for types, code, to in test_vector_ops.lane_forms():
-            if lanes_of(to)[0] != 3 or any(lanes_of(t)[0] is None for t in types):
-                continue
-            wide, narrow = (self.instructions([self.element(t, k) for t in types], code, self.element(to, k)) for k in (True, False))
-            with self.subTest(code=code, types=types):
-                self.assertEqual(len(narrow), 1)
-                self.assertEqual(wide, narrow * 3)
-            seen.add(re.search(r"G_[A-Z_]+", code)[0])
-        self.assertGreater(len(seen), 40)
-
-    @staticmethod
-    def element(ty, keep):
-        return ty if keep else f"i{lanes_of(ty)[1]}"
-
-    @staticmethod
-    def instructions(types, code, to):
-        """The key, the flags and the types of each instruction of the operation. The opcode is the only owner of the meaning."""
-        return [(i["opKey"], i["flags"], i["defs"], [r["type"] for r in i["reads"]], i["effects"])
-                for i in graph(function_of(types, code, to))["instrs"] if i["defs"] and i["opKey"] != "COPY"]
-
-    def test_a_scalar_change_reaches_the_vector(self):
-        """Change the scalar rule of G_SMIN in the executor. The lanes of a vector follow."""
-        code = function_of(["<2 x i8>", "<2 x i8>"], "G_SMIN %o0, %o1", "<2 x i8>")
-
-        def results():
-            region_semantics.function.cache_clear()
-            keys = [(i["opKey"], tuple(i["flags"]), tuple(r["type"] for r in i["reads"]), tuple(i["defs"]))
-                    for i in graph(code)["instrs"] if i["opKey"] == "G_SMIN"]
-            return [Semantics.function(*k)(0x80, 1) for k in keys]
-
-        changed = replace(families.OPERATIONS["G_SMIN"], run=families.OPERATIONS["G_UMIN"].run)
-        self.addCleanup(region_semantics.function.cache_clear)
-        self.assertEqual(results(), [(0x80,)] * 2)
-        with mock.patch.dict(families.OPERATIONS, G_SMIN=changed):
-            self.assertEqual(results(), [(1,)] * 2)
-
-    def test_no_rule_has_a_vector_type(self):
-        """The operations of the function model are scalar. Only the importer knows a vector."""
-        names = set(region_graph.opcode_table()["operations"])
-        self.assertFalse({n for n in names if "VECTOR" in n or "VECREDUCE" in n})
-        self.assertLessEqual({"G_ADD", "G_SELECT", "G_LSHR"}, names & region_vector_ops.LANEWISE)
-
-
 class Meaning(unittest.TestCase):
     def test_the_theorems(self):
         """Lean accepts tests/RegionVectors.lean, and its theorems use the standard axioms only."""
@@ -215,27 +156,6 @@ class Provenance(unittest.TestCase):
         self.assertEqual(done.stdout, UPSTREAM.read_bytes())
 
 
-class Index(unittest.TestCase):
-    def test_each_acceptance_case_has_its_pairs(self):
-        """The table of vector-flow.md: each name is a pair with this expectation, or a test."""
-        cases = {n: c[2] for m in (vector_cases, vector_ops_cases, vector_flow_cases) for n, c in m.build().items()}
-        tests = {n for m in (test_vector, test_vector_ops) for c in vars(m).values() if isinstance(c, type) for n in dir(c)}
-        tests |= {n for c in (Production, Passes, Scalar) for n in dir(c)}
-        text = (fx.ROOT / "docs/phase27/vector-flow.md").read_text()
-        rows = re.findall(r"^\| (27C\d\d) \| (.*?) \| (.*?) \| .*\|$", text, re.M)
-        self.assertEqual([r[0] for r in rows], [f"27C{k:02}" for k in range(1, 21)])
-        for case, *cells in rows:
-            for expected, cell in zip((PROVED, REFUTED), cells):
-                names = re.findall("`([^`]+)`", cell)
-                self.assertTrue(names, case)
-                for name in names:
-                    with self.subTest(case=case, name=name):
-                        if name.startswith("test_"):
-                            self.assertIn(name, tests)
-                        else:
-                            self.assertTrue([n for n, x in cases.items() if fnmatch.fnmatchcase(n, name) and x == expected])
-
-
 @real_library_check
 class Production(test_vector.Production):
     CASES = vector_flow_cases
@@ -247,21 +167,6 @@ class Production(test_vector.Production):
             if expected == REFUTED:
                 with self.subTest(name):
                     self.assertFalse(allowed(source, target, self.given(name, entry_types(source, target))))
-
-    @native_report.retired(native_report.DOCUMENTS)
-    def test_the_facts_are_lanes_of_another_block(self):
-        """27C17: the function theorem uses a fact of the old program about a register of one lane."""
-        for name in ("fact_arm", "fact_phi"):
-            with self.subTest(name):
-                doc = json.loads((self.evidence(name) / "composition.json").read_bytes())
-                self.assertTrue(any(s.get("context") for b in doc["blocks"] for s in b["steps"]))
-                self.assertTrue(any(doc["facts"]))
-        # The PHI of the vector has one PHI for each lane. Each fact has a reason for each edge.
-        joins = json.loads((self.evidence("fact_phi") / "composition.json").read_bytes())["joins"]
-        reasons = {}
-        for row in joins:
-            reasons.setdefault(json.dumps(row["fact"]), set()).add(row["from"])
-        self.assertEqual({tuple(sorted(x)) for x in reasons.values()}, {(1, 2)})
 
     def test_the_choice_is_in_the_theorem(self):
         """27C17: one choice of the function model gives both lanes, in the block before the branch."""

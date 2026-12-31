@@ -1,5 +1,5 @@
 """MIR pairs for 29C08 to 29C15 (Phase 2.9, C2). The expected results come from the pinned LangRef.md, "Fast-Math Flags" and
-"Rewrite-based flags", and from docs/phase29/ledger.json, before any run.
+"Rewrite-based flags", and from tests/data/float-ledger.json, before any run.
 
 CASES has the form of `float_cases.CASES`: name -> (acceptance ids, old, new, expected). The fourth field of a pair without a
 verdict is the start of its reason. GAPS has one function for each form without a meaning.
@@ -621,7 +621,7 @@ def intrinsic(name, args="%a(f32)"):
 
 
 # Section E: name -> (opcode, line). The pin gives no error bound that a proof can use, or the operation is deferred
-# (docs/phase29/forms.json, `deferredOpcodes`).
+# (tests/data/float-forms.json, `deferredOpcodes`).
 FORMS = {
     **{k[2:].lower(): (k, f"%r:_(f32) = {k} %a") for k in (
         "G_FSIN", "G_FCOS", "G_FTAN", "G_FASIN", "G_FACOS", "G_FATAN", "G_FSINH", "G_FCOSH", "G_FTANH", "G_FEXP", "G_FEXP2", "G_FEXP10",

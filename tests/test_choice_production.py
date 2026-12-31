@@ -5,7 +5,6 @@
 """
 import os
 from pathlib import Path
-import re
 import subprocess
 import tempfile
 import unittest
@@ -14,10 +13,10 @@ import choice_cases
 import choice_flows
 import legal_mir
 import native_report
+import pass_captures
 import region_fixtures as fx
 from slots import each, slot
 from test_flags import AXIOMS, environment, gmir, replay
-from test_preisel import preisel
 
 PROVED, REFUTED = "PROVED", "REFUTED"
 LLC = fx.LLC
@@ -54,10 +53,10 @@ class ExtractPlan(unittest.TestCase):
     def test_masked_choices(self):
         # Two independent ANYEXTs supply the upper halves of the target lanes.
         name = "test_zext_trunc_v2s32_to_v2s16_to_v2s64"
-        captures = preisel.unpack(preisel.HERE / "captures.json.xz")
-        record, = (r for r in captures["records"] if r["stage"] == "legalizer" and
+        records = pass_captures.records()
+        record, = (r for r in records if r["stage"] == "legalizer" and
                    r["path"].endswith("artifact-combiner-zext.mir"))
-        old, new = [preisel.split(record[side]["text"])[name] for side in preisel.SIDES]
+        old, new = [pass_captures.split(record[side]["text"])[name] for side in pass_captures.SIDES]
         lost = new.replace("G_CONSTANT i64 65535", "G_CONSTANT i64 65534")
         self.assertNotEqual(lost, new)
         for target, expected in ((new, PROVED), (lost, REFUTED)):
@@ -90,24 +89,6 @@ class ExtractPlan(unittest.TestCase):
             for name, (_, _, expected) in cases.items():
                 with self.subTest(name=name):
                     self.assertEqual(rows[name]["status"], expected, rows[name]["function"])
-
-
-class Ledger(unittest.TestCase):
-    def test_the_document_has_each_pair(self):
-        """The table of Package C in choices.md names each pair once, in the column of its verdict."""
-        want = {}
-        for module in (choice_cases, choice_flows):
-            for name, (_, _, result, *_) in module.build().items():
-                if re.match(r"c[0-9]{2}_", name):
-                    ambiguous = module is choice_cases and name in choice_cases.AMBIGUOUS
-                    none = name in OPEN or name in REFUSED or ambiguous or result == choice_flows.OPEN
-                    want[name] = name[:3].upper(), 2 if none else 0 if result in (True, PROVED) else 1
-        text = (Path(__file__).resolve().parents[1] / "docs/phase26/choices.md").read_text()
-        rows = re.findall(r"^\| (C[0-9]{2}) \| (.*) \| (.*) \| (.*) \|$", text, re.M)
-        self.assertEqual([r[0] for r in rows], [f"C{k:02d}" for k in range(1, 20)])
-        found = [(n, (case, k)) for case, *columns in rows for k, cell in enumerate(columns) for n in re.findall("`(.*?)`", cell)]
-        self.assertEqual(len(found), len(want))
-        self.assertEqual(dict(found), want)
 
 
 @fx.real_library_check

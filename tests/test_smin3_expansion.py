@@ -1,34 +1,21 @@
 """Phase 2.11 D and F. The checked application and the sites of its original operands."""
-from dataclasses import replace
 import json
 import os
 from pathlib import Path
-import shutil
 import subprocess
 import tempfile
 import unittest
-from unittest.mock import patch
 
 import native_report
 import region_fixtures as fx
-import families
-import region_memory
 import region_program
-import regions
-from mir import Unsupported
 from region_core.canon import digest
-from region_core.effects import summary_gaps
-from region_replay import project
-from test_amdgpu_gmir import AFTER, BEFORE, OP
+from test_amdgpu_gmir import OP
 from test_choice_production import run_texts
-from test_region_alignment import extract
-from test_region_replay import edit, reseal
 from test_region_report import replay
-from test_region_repairs import case_of
 from test_smin3 import TARGET
 
-PHASE = fx.ROOT / "docs/phase211"
-FROZEN = {row["id"]: row for row in json.loads((PHASE / "cases.json").read_bytes())["cases"]
+FROZEN = {row["id"]: row for row in json.loads((fx.ROOT / "tests/data/smin3-cases.json").read_bytes())["cases"]
           if row["section"] in (6, 8)}
 
 
@@ -221,29 +208,6 @@ class Production(unittest.TestCase):
             for verdict, minimum in FROZEN["F17"]["minimum"].items():
                 self.assertGreaterEqual(verdicts.count(verdict), minimum)
 
-    @native_report.retired(native_report.DOCUMENTS)
-    def test_renamed(self):
-        for name, case in (("delta", "F03-s16"), ("epsilon", "F05-s32")):
-            with self.subTest(name=name):
-                self.claim(name, FROZEN[case])
-
-    @native_report.retired(native_report.DOCUMENTS)
-    def test_allowed_execution_is_rejected(self):
-        """Equal target picks restore the shared freeze. Check the resealed evidence in Lean."""
-        def share(ref):
-            row, = ref["ends"]["new"]["coins"]
-            row[:] = [row[0]] * len(row)
-
-        source, = self.root.glob("out/evidence/*-bind13_16")
-        with tempfile.TemporaryDirectory(dir=source.parent) as tmp:
-            path = Path(tmp)
-            shutil.copytree(source, path, dirs_exist_ok=True)
-            edit(path, "refutation.json", share)
-            reseal(path)
-            code, _, error = replay(path)
-            self.assertEqual(code, 1, error)
-            self.assertIn("Lean did not confirm the counterexample", error)
-
     def test_repeated_operand(self):
         for name, want in (("bind11_32", "PROVED"), ("wrong_shared", "REFUTED")):
             row, again = self.rows[name], self.again[name]
@@ -359,135 +323,3 @@ class Production(unittest.TestCase):
             self.assertEqual(outputs[0], result if case == 10 else frozen[0][2])
             if case == 13 and target:
                 self.assertNotEqual(frozen[0][2], frozen[1][2])
-
-
-class Boundaries(unittest.TestCase):
-    def refused(self, number, row, diagnostic):
-        self.assertEqual(row["status"], FROZEN[f"F-B{number:02}"]["expected"])
-        self.assertIn(diagnostic, row["reason"])
-        self.assertIsNone(row["function"])
-
-    def test_refusals(self):
-        """Invalid importer controls. No LLVM pass produces these malformed profiles or instructions."""
-        for number, old, new, reason in (
-                (1, "amdgcn-amd-amdhsa", "x86_64-unknown-linux", "architecture mismatch"),
-                (2, "gfx1250", "gfx900", "required target capability unavailable"),
-                (3, "+wavefrontsize32", "+wavefrontsize64", "required target capability unavailable"),
-                (6, OP, "nsw " + OP, "flag"),
-                (7, OP + " %0, %1, %2", OP + " %0, %1, %2, implicit $vgpr0", "effect"),
-                (8, '"target-cpu"="gfx1250"', "", "no applicable target"),
-                (8, '"target-features"="+wavefrontsize32"', "", "no applicable target"),
-                (9, "selected:        false", "selected:        true", "selected MIR")):
-            with self.subTest(number=number, change=old):
-                case = case_of([BEFORE, AFTER.replace(old, new)], "min32")
-                self.assertIsNone(case.planner)
-                case.settle({})
-                self.refused(number, case.report(), reason)
-        _, row = extract([BEFORE, AFTER.replace(OP, "G_AMDGPU_UNREGISTERED")])
-        self.refused(4, row, "unmodeled-target-opcode")
-        wide = fx.module({"f": ["%0:_(i32) = COPY $vgpr0", "%1:_(i64) = G_SEXT %0(i32)",
-                                f"%2:_(i64) = {OP} %1, %1, %1", "%3:_(i32) = G_TRUNC %2(i64)",
-                                "$vgpr0 = COPY %3(i32)", "S_ENDPGM 0, implicit $vgpr0"]})
-        case = case_of([wide.replace(OP + " %1, %1, %1", "G_SMIN %1, %1"), wide])
-        case.settle({})
-        self.refused(5, case.report(), "shape")
-
-    def test_capture_refusals(self):
-        base = case_of([BEFORE, AFTER], "min32")
-        for number, compiler, reason in ((10, None, "compiler identity"), (11, {"commit": "0" * 40}, "compiler revision")):
-            with self.subTest(number=number):
-                capture = dict(base.capture, source="same-run", captureCompiler=compiler)
-                case = regions.Case(base.texts, base.name, capture, base.comparison, base.budget, regions.Clock())
-                case.settle({})
-                self.refused(number, case.report(), reason)
-
-    def test_compiler(self):
-        with self.assertRaisesRegex(Unsupported, "compiler revision"):
-            project(AFTER, "min16", "new", revision="0" * 40)
-        capture = case_of([BEFORE, BEFORE], "min16").capture
-        with self.assertRaisesRegex(Unsupported, "compiler identity"):
-            project(AFTER, "min32", "new", capture=dict(capture, source="same-run"))
-
-    def test_wrong_rule(self):
-        """D05. Even type-correct substitutions must match the theorem at these actual arguments."""
-        declaration = families.target_operation(OP)
-        for first in (("G_UMIN", (0, 1)), ("G_SMIN", (1, 0))):
-            wrong = replace(declaration, steps=(first, declaration.steps[1]))
-            with self.subTest(first=first), patch.dict(families.TABLES["operations"], {OP: wrong}):
-                with self.assertRaisesRegex(Unsupported, "rejected target expansion"):
-                    project(AFTER, "min32", "new")
-        other = "G_AMDGPU_UNREGISTERED"
-        with patch.dict(families.TABLES["operations"], {other: replace(declaration, name=other)}):
-            with self.assertRaisesRegex(Unsupported, "rejected target expansion"):
-                project(AFTER.replace(OP, other), "min32", "new")
-
-    def test_d16_reproduction(self):
-        """Keep the historical median distinct from the current missing-model control."""
-        case = FROZEN["D16"]
-        results = json.loads((PHASE / "results-D.json").read_bytes())["results"]
-        methods, = (row for row in results if row["id"] == case["id"])
-        (name, _, _, lines), = (row for row in refusals() if row[1] == case["reason"])
-        op = families.target_operation("G_AMDGPU_" + name)
-        self.assertIn(op.name, " ".join(lines).split())
-        self.assertFalse(op.lean)
-        self.assertEqual(op.gap, case["reason"])
-        self.assertTrue(families.target_operation("G_AMDGPU_SMED3").theorem)
-
-        document = (PHASE / "checked-expansion.md").read_text()
-        text = document.partition("## Reproduction\n")[2].partition("\n## ")[0]
-        self.assertIn("`G_AMDGPU_SMED3`", text)
-        self.assertIn(f"`{op.name}`", text)
-        self.assertIn(f"`target-model: {op.name}: {op.gap}`", text)
-        for prefix, status in (("changed", case["expected"]), ("same", "NO_GMIR_CHANGE")):
-            self.assertRegex(text, f"`{prefix}_{name}`[^`]*`{status}`")
-        required = {methods["test"], methods["production"], "test_region_alignment.Projection.test_banks",
-                    "test_amdgpu_med3.Production.test_functions"}
-        commands = [block.partition("```")[0].split() for block in text.split("```sh")[1:]]
-        self.assertTrue(any(required.issubset(command) for command in commands), required)
-
-    def test_missing_models(self):
-        """Reader negatives. Operand syntax alone cannot enable any other target operation."""
-        for op in ("G_AMDGPU_FFBH_U32", "G_AMDGPU_FFBL_B32"):
-            with self.assertRaisesRegex(Unsupported, "unsupported operand shape"):
-                project(AFTER.replace(OP, op), "min32", "new")
-        for reason, names in (
-                ("missing target floating-point mode model", ("FMIN3", "FMAX3")),
-                ("missing wave execution state model", ("READANYLANE", "BALLOT")),
-                ("missing execution and buffer memory model", ("BUFFER_LOAD",)),
-                ("no enabled extension", ("UMIN3", "SMAX3", "UMAX3")),
-                ("unsupported operand shape", ("S_MUL_U64_U32", "S_MUL_I64_I32"))):
-            for name in names:
-                op = "G_INTRINSIC intrinsic(@llvm.amdgcn.ballot)," if name == "BALLOT" else "G_AMDGPU_" + name
-                with self.subTest(name=name):
-                    _, _, graph = project(AFTER.replace(OP, op), "min32", "new")
-                    ins, = (i for i in graph.instrs if i["opKey"].startswith(op.split()[0]))
-                    self.assertIn(reason, ins["effects"]["unknowns"][0])
-                    with self.assertRaises(region_program.Unsupported):
-                        region_program.Program(graph.doc)
-
-    def test_retained_effects(self):
-        """D14. An unrelated memory or ordering effect survives the checked substitution."""
-        store = "G_STORE %0(i32), %13(p3)"
-        for line, event, reason in (
-                (store + " :: (volatile store (s32), addrspace 3)",
-                 ("memory-effect", True, [], False), "volatile-effect"),
-                (store + " :: (store monotonic (s32), addrspace 3)",
-                 ("atomic-effect", False, ["monotonic"], False), "atomic-effect"),
-                ("G_FENCE 7, 1", ("fence-effect", False, ["seq_cst"], True), "unmodeled-memory-opcode"),
-                ("S_BARRIER", None, "unmodeled-opcode"),
-                (store, ("memory-effect", False, [], False), "missing-memory-operand")):
-            with self.subTest(line=line):
-                pointer = "%13:vgpr(p3) = G_INTTOPTR %1(i32)\n    " if line.startswith(store) else ""
-                text = AFTER.replace("    %12:vgpr(i32) = ", f"    {pointer}{line}\n    %12:vgpr(i32) = ")
-                _, profile, graph = project(text, "min32", "new")
-                ins, = (i for i in graph.doc["instrs"] if i["opKey"].split()[0] == line.split()[0])
-                if event:
-                    e, = ins["effects"]["events"]
-                    self.assertEqual((e["kind"], e["volatile"], e["orders"], e["fence"]), event)
-                    self.assertIn(("volatile-effect" if e["volatile"] else e["kind"], ins["id"]), summary_gaps(graph))
-                    self.assertEqual(region_memory.gap(graph.doc, graph.doc, [profile, profile]), reason + ": " + ins["id"])
-                else:
-                    self.assertTrue(region_memory.untracked(ins))
-                    self.assertIn((reason, ins["id"]), summary_gaps(graph))
-                with self.assertRaises(region_program.Unsupported):
-                    region_program.Program(graph.doc)

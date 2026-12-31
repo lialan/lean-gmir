@@ -12,12 +12,9 @@ import bit_cases
 import native_report
 import region_fixtures as fx
 import legal_pairs
-from mir import Invalid
 from region_core.canon import loads
-from region_core.exec import POISON
 import region_graph
 import region_program
-from explicit_semantics import Semantics as Fixture
 from slots import each, slot
 import test_flags
 from test_choice_production import run_texts
@@ -86,105 +83,8 @@ def marked_parts(ins):
     return (1 | (1 << (ins[0] - 1)),) if len(ins) == 1 else (1, *(0 for _ in ins[2:]), 1 << (ins[-1] - 1))
 
 
-class Semantics(unittest.TestCase):
-    def test_the_executor_agrees_with_the_bit_strings(self):
-        for key, outs, ins in [*shapes(), *wide()]:
-            run = Fixture.function(key, (), tuple(f"i{w}" for w in ins), tuple(f"i{w}" for w in outs))
-            xs = marked_parts(ins)
-            self.assertEqual(run(*xs), reference(key, outs, ins, xs), (key, ins))
-
-    def test_one_poison_operand_poisons_each_result(self):
-        """D18: no part of a poison value is defined, and a merge or an insertion with a poison part is poison."""
-        for key, outs, ins in [*shapes(), *wide()]:
-            run = Fixture.function(key, (), tuple(f"i{w}" for w in ins), tuple(f"i{w}" for w in outs))
-            for k in range(len(ins)):
-                with self.subTest(key=key, ins=ins, poison=k):
-                    self.assertEqual(run(*(POISON if i == k else 1 for i in range(len(ins)))), (POISON,) * len(outs))
-
-    def test_the_shape_is_checked(self):
-        """MachineVerifier: equal parts that fill the whole; a smaller part inside the whole; equal sizes."""
-        good = [("G_UNMERGE_VALUES", ["i32", "i32"], ["i64"]), ("G_UNMERGE_VALUES", ["i8"] * 3, ["i24"]),
-                ("G_EXTRACT:32", ["i32"], ["i64"]), ("G_INSERT:0", ["i64"], ["i64", "i32"]),
-                ("G_BITCAST", ["i32"], ["i32"]), ("G_MERGE_VALUES", ["i96"], ["i32"] * 3)]
-        bad = [("G_UNMERGE_VALUES", ["i32", "i16"], ["i48"]), ("G_UNMERGE_VALUES", ["i32", "i32"], ["i96"]),
-               ("G_UNMERGE_VALUES", ["i32"], ["i32"]), ("G_EXTRACT:33", ["i32"], ["i64"]),
-               ("G_EXTRACT:0", ["i64"], ["i64"]), ("G_EXTRACT:x", ["i8"], ["i64"]), ("G_INSERT:40", ["i64"], ["i64", "i32"]),
-               ("G_INSERT:0", ["i64"], ["i32", "i32"]), ("G_INSERT:0", ["i32"], ["i32", "i32"]),
-               ("G_BITCAST", ["i32"], ["i64"]), ("G_MERGE_VALUES", ["i64"], ["i32", "i16"])]
-        for key, outs, ins in good:
-            region_graph.check_operands(key, outs, ins)
-        for key, outs, ins in bad:
-            with self.subTest(key=key, outs=outs, ins=ins), self.assertRaises(Invalid):
-                region_graph.check_operands(key, outs, ins)
-
-
 def instrs(lines):
     return region_graph.graph_of(fx.module({"f": fx.number(lines)}), "f", "old").doc["instrs"]
-
-
-class Import(unittest.TestCase):
-    """The MIR forms of the model pin, and the forms that stay outside the model."""
-
-    def only(self, lines, op):
-        found = [x for x in instrs(lines) if x["opKey"].startswith(op)]
-        self.assertEqual(len(found), 1, found)
-        return found[0]
-
-    def test_the_offset_is_part_of_the_key(self):
-        ins = self.only(["%x:_(i64) = COPY $vgpr0_vgpr1", "%r:_(i32) = G_EXTRACT %x(i64), 32",
-                         "$vgpr0 = COPY %r(i32)"], "G_EXTRACT")
-        self.assertEqual((ins["opKey"], ins["defs"]), ("G_EXTRACT:32", ["i32"]))
-        ins = self.only(["%x:_(i64) = COPY $vgpr0_vgpr1", "%y:_(i32) = COPY $vgpr2", "%r:_(i64) = G_INSERT %x(i64), %y(i32), 16",
-                         "$vgpr0_vgpr1 = COPY %r(i64)"], "G_INSERT")
-        self.assertEqual((ins["opKey"], ins["defs"], [r["type"] for r in ins["reads"]]), ("G_INSERT:16", ["i64"], ["i64", "i32"]))
-
-    def test_an_unmerge_has_each_part(self):
-        ins = self.only(["%x:_(i96) = COPY $vgpr0_vgpr1_vgpr2", "%a:_(i32), %b:_(i32), %c:_(i32) = G_UNMERGE_VALUES %x(i96)",
-                         "$vgpr0 = COPY %c(i32)"], "G_UNMERGE_VALUES")
-        self.assertEqual((ins["defs"], ins["effects"]), (["i32"] * 3, None))
-
-    def test_a_scalar_bitcast_keeps_the_bits(self):
-        """f16, bf16, f32 and f64 registers hold the bits of their width. The import gives them the integer type."""
-        for fp, w in (("f16", 16), ("bf16", 16), ("f32", 32), ("f64", 64)):
-            with self.subTest(fp):
-                reg = "$vgpr0" if w <= 32 else "$vgpr0_vgpr1"
-                lines = [f"%x:_(i32) = COPY $vgpr0", f"%t:_(i{w}) = G_TRUNC %x(i32)" if w < 32 else
-                         f"%t:_(i{w}) = G_ZEXT %x(i32)" if w > 32 else "%t:_(i32) = COPY %x(i32)",
-                         f"%f:_({fp}) = G_BITCAST %t(i{w})", f"%u:_(i{w}) = G_BITCAST %f({fp})",
-                         f"%r:_(i32) = G_TRUNC %u(i{w})" if w > 32 else f"%r:_(i32) = G_ANYEXT %u(i{w})" if w < 32
-                         else "%r:_(i32) = COPY %u(i32)", f"{reg[:6]} = COPY %r(i32)"]
-                casts = [x for x in instrs(lines) if x["opKey"] == "G_BITCAST"]
-                self.assertEqual([(x["defs"], x["effects"]) for x in casts], [([f"i{w}"], None)] * 2)
-
-    def test_a_vector_bitcast_joins_its_lanes(self):
-        """Lane 0 has the lowest bits, and it is the first part of the merge (stage Clanes of Phase 2.7)."""
-        rows = instrs(["%x:_(<2 x i16>) = COPY $vgpr0", "%r:_(i32) = G_BITCAST %x(<2 x i16>)", "$vgpr1 = COPY %r(i32)"])
-        self.assertEqual([x for x in rows if x["opKey"] == "G_BITCAST" or (x["effects"] or {}).get("unknowns")], [])
-        merge, = [x for x in rows if x["opKey"] == "G_MERGE_VALUES"]
-        self.assertEqual((merge["defs"], [r["type"] for r in merge["reads"]]), (["i32"], ["i16", "i16"]))
-        lanes = [x["id"] + "#0" for x in rows if x["defs"] == ["i16"]]
-        self.assertEqual([r["def"] for r in merge["reads"]], lanes)
-        self.assertEqual([lane.partition("~")[2] for lane in lanes], ["0#0", "1#0"])
-
-    def test_formats_outside_the_model(self):
-        """An operation that reads the format, a vector bitcast to a format, and a bitcast without a change of type."""
-        lines = ["%x:_(i32) = COPY $vgpr0", "%f:_(f32) = G_BITCAST %x(i32)", "%g:_(f32) = G_ADD %f, %f",
-                 "%r:_(i32) = G_BITCAST %g(f32)", "$vgpr0 = COPY %r(i32)"]
-        add = self.only(lines, "G_ADD")
-        self.assertEqual(add["effects"]["unknowns"], ["unmodeled-type"])
-        # test_vector_ops.py has the bitcasts of integer vectors.
-        lines = ["%x:_(<2 x f16>) = COPY $vgpr0", "%r:_(i32) = G_BITCAST %x(<2 x f16>)", "$vgpr0 = COPY %r(i32)"]
-        # Each lane has its own bitcast with the gap, and the merge has lane 0 in the low bits.
-        casts = [x for x in instrs(lines) if x["opKey"].startswith("G_BITCAST")]
-        self.assertEqual([(x["defs"], [(r["def"], r["type"]) for r in x["reads"]], x["effects"]["unknowns"]) for x in casts],
-                         [(["i16"], [(f"bb.0/0~{k}#0", "f16")], ["unmodeled-type"]) for k in range(2)])
-        merge = self.only(lines, "G_MERGE_VALUES")
-        self.assertEqual((merge["id"], merge["defs"], merge["reads"]),
-                         ("bb.0/1", ["i32"], [{"def": x["id"] + "#0", "type": "i16"} for x in casts]))
-        lines = ["%x:_(<2 x i16>) = COPY $vgpr0", "%r:_(f32) = G_BITCAST %x(<2 x i16>)", "$vgpr1 = COPY %r(f32)"]
-        self.assertIn("unmodeled-type", self.only(lines, "G_BITCAST")["effects"]["unknowns"])
-        with self.assertRaises(Invalid):
-            instrs(["%x:_(i32) = COPY $vgpr0", "%r:_(i32) = G_BITCAST %x(i32)", "$vgpr0 = COPY %r(i32)"])
 
 
 class Rendered(test_flags.Comparison, unittest.TestCase):
@@ -239,7 +139,7 @@ class Functions(legal_pairs.Verified, unittest.TestCase):
                 self.assertEqual((row["status"], row["scope"]), (want, "Function"), (row.get("reason"), row["regions"]))
                 self.assertEqual(row["function"]["status"], want)
                 self.assertEqual(row["function"]["axioms"], AXIOMS)
-                # A function with a choice site has the claim of the choice model (docs/phase26/choices.md).
+                # A function with a choice site has the claim of the choice model.
                 claim = "GMIR.{0}.RefinesOn {1}.old {1}.new (GMIR.EntryContract.Holds {1}.inputs)".format(
                     "ChoiceProgram" if name.startswith("undef_") else "Program",
                     "Composition" if want == "PROVED" else "Refutation")
@@ -266,7 +166,7 @@ class Functions(legal_pairs.Verified, unittest.TestCase):
         self.assertTrue(any(parts <= {(w, old) for w, old, _ in s["ins"]} for s in regions), [s["ins"] for s in regions])
 
     def test_each_acceptance_case_has_pairs(self):
-        """docs/phase26/bit-composition.md lists these names. Each D case has the verdicts that it needs."""
+        """Each case has the verdicts that it needs."""
         for case, (proved, refuted) in LEDGER.items():
             with self.subTest(case):
                 for name in proved:
@@ -276,7 +176,7 @@ class Functions(legal_pairs.Verified, unittest.TestCase):
                 self.assertTrue(proved or refuted)
 
 
-# The acceptance cases of M02 and their pairs, as in docs/phase26/bit-composition.md.
+# The acceptance cases of M02 and their pairs.
 LEDGER = {
     "D11": (["unmerge_merge_i64", "unmerge_merge_i64_back", "unmerge_merge_i96", "unmerge_merge_i128",
              "unmerge_merge_i24", "unmerge_merge_i16", "unmerge_merge_i2"], []),

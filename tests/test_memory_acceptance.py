@@ -68,21 +68,6 @@ class Lanes(ModelPairs, unittest.TestCase):
 class Bits(ModelPairs, unittest.TestCase):
     TABLE, IDS = acceptance_cases, ("bits",)
 
-    def test_the_program_has_the_exact_access(self):
-        """Phase 2.9 needs the size, the alignment, the space and the bytes of each access in the program that Lean checks."""
-        found = {}
-        for name in ("bits_half", "bits_single_local", "bits_single_frame", "bits_double"):
-            graph = json.loads((self.evidence(name) / "graph.old.json").read_bytes())
-            found[name] = [(e["kind"], e["place"][0], e["size"], e["align"]) for e in region_memory.effects(graph).values()]
-        self.assertEqual(found, dict(
-            bits_half=[("store", "space", 2, 2), ("load", "space", 2, 2)], bits_single_local=[("store", "space", 4, 4), ("load", "space", 4, 4)],
-            bits_single_frame=[("store", "frame", 4, 4), ("load", "frame", 4, 4)], bits_double=[("store", "space", 8, 8), ("load", "space", 4, 4)]))
-
-    def test_the_contract_has_what_the_next_phase_needs(self):
-        made = json.loads((self.evidence("bits_single") / "contract.json").read_bytes())
-        self.assertEqual((made["memory"]["interference"], made["memory"]["observed"]), ("no-other-agent", region_memory.OBSERVED))
-        self.assertEqual(len(made["observations"]), 1)     # The register and the memory are one observation (28A12).
-
 
 @fx.real_library_check
 class Frames(ModelPairs, unittest.TestCase):

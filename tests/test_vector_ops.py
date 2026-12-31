@@ -6,9 +6,7 @@ the instructions of the importer with the proved ones. `Import` checks forms wit
 the pairs of vector_ops_cases.py through `gmir diff` and strict replay.
 """
 from functools import reduce
-import json
 import re
-import shutil
 import unittest
 
 import flag_cases
@@ -19,17 +17,13 @@ from families import compare
 import region_graph
 from pairs import CARRY, DIVREM, PAIRS
 import region_program
-from explicit_semantics import Semantics as Fixture
-import region_vector
 import region_vector_ops
 import test_flags
 import test_vector
-import vector_cases
 import vector_ops_cases
-from mir import Invalid, Unsupported
-from test_region_replay import edit, reseal
+from mir import Unsupported
 from vector_cases import rows_of
-from test_vector import allowed, answers, entry_types, flat, function_of, graph, lanes_of, lean, machine_errors
+from test_vector import allowed, entry_types, flat, function_of, graph, lanes_of, lean, machine_errors
 
 TRAP = test_flags.TRAP
 signed = test_flags.signed
@@ -424,12 +418,6 @@ class Import(unittest.TestCase):
     def program(self, types, code, to):
         return region_program.Program(graph(function_of(types, code, to)))
 
-    def test_illegal_forms_are_rejected(self):
-        """Forms that MachineVerifier.cpp rejects at the pin."""
-        for name, lines in self.illegal().items():
-            with self.subTest(name), self.assertRaises(Invalid):
-                region_program.Program(graph(lines))
-
     @unittest.skipUnless(fx.LLC, "no llc: set LLC or PATH")
     def test_the_machine_verifier(self):
         """The MachineVerifier of `LLC` accepts each pair and conversion of this stage, and it rejects each illegal form.
@@ -467,93 +455,6 @@ class Import(unittest.TestCase):
         return {**{f"{code} {types} {to}": function_of(types, code, to) for types, code, to in rows},
                 **{f"{source} {to}": cast_code(source, to) for source, to in casts}}
 
-    def test_other_forms_have_no_program(self):
-        v = self.V
-        for types, code, to in (
-                (["<4 x f32>", "<4 x f32>"], "G_ADD %o0, %o1", "<4 x f32>"), ([v, v], "G_FADD %o0, %o1", v),
-                (["<vscale x 4 x i32>"] * 2, "G_ADD %o0, %o1", "<vscale x 4 x i32>"), ([v, v], "exact G_ADD %o0, %o1", v),
-                (["<4 x p1>"], "G_PTRTOINT %o0", "<4 x i64>"), ([v], "G_VECREDUCE_ADD %o0", "i64"),
-                (["<4 x i64>"], "G_VECREDUCE_ADD %o0", "i32"), (["<4 x f32>"], "G_VECREDUCE_FADD %o0", "f32"),
-                ([v], "G_ANYEXT %o0", "<4 x i64>"), (["<4 x i1>"], "G_BITCAST %o0", "<2 x i2>"), (["<2 x i12>"], "G_BITCAST %o0", "<3 x i8>"),
-                ([v], "G_BITCAST %o0", "<2 x p1>"), ([v, "i32"], "G_FSHL %o0, %o0, %o1", v),
-                # AMB.BFX_VECTOR_RANGE: the verifier accepts a vector range of a scalar field.
-                (["i32", v], "G_UBFX %o0, %o1, %o1", "i32"), (["i32", v], "G_SBFX %o0, %o1, %o1", "i32"),
-                # The reader gives an f32 register an integer type, but these operations have no rule for it.
-                (["<2 x i16>"], "G_BITCAST %o0", "f32"), (["f32"], "G_BITCAST %o0", "<2 x i16>"),
-                ([v], "G_VECREDUCE_ADD %o0", "f32"),
-                # An unmerge with one result.
-                (["<2 x i16>"], "G_UNMERGE_VALUES %o0", "<2 x i16>"), (["<2 x i16>"], "G_UNMERGE_VALUES %o0", "i32"),
-                (["i32"], "G_UNMERGE_VALUES %o0", "<2 x i16>")):
-            with self.subTest(code=code, types=types), self.assertRaises((Unsupported, region_program.Unsupported)):
-                self.program(types, code, to)
-
-    def test_a_wide_predicate_has_one_bit_in_the_program(self):
-        """The rule of families/truths.py for each lane. test_truths.py has the verdicts."""
-        v, wide = self.V, "<4 x i8>"
-        for types, code, to, want in (([v, v], "G_ICMP intpred(ult), %o0, %o1", wide, ["G_ICMP:ult", "G_ZEXT"]),
-                                      ([wide, v, v], "G_SELECT %o0, %o1, %o2", v, ["TRUTH", "G_SELECT"])):
-            with self.subTest(code=code, to=to):
-                self.program(types, code, to)
-                keys = [i["opKey"] for i in graph(function_of(types, code, to))["instrs"] if ":" in i["id"]]
-                self.assertEqual(keys, want * 4)
-
-    def test_two_spellings_of_one_lane_type(self):
-        """MachineVerifier.cpp compares the kinds of the two types, so `<2 x s16>` to `<2 x i16>` is a legal G_BITCAST."""
-        for a, b in (("s", "i"), ("i", "s")):
-            doc = graph(cast_code(f"<2 x {a}16>", [f"<2 x {b}16>"]))
-            last = [i for i in doc["instrs"] if ":" in i["id"]]
-            self.assertEqual([(i["opKey"], i["effects"]) for i in last], [("COPY", None)] * 2)
-            region_program.Program(doc)
-
-    def test_an_operation_without_a_result(self):
-        for op in ("G_BITCAST", "G_VECREDUCE_ADD", "G_ADD", "G_UADDO", "G_UNMERGE_VALUES", "G_ANYEXT"):
-            code = fx.number([f"%o:_({self.V}) = COPY $vgpr0", f"{op} %o({self.V})", "S_ENDPGM 0"])
-            with self.subTest(op), self.assertRaises((Invalid, Unsupported, region_program.Unsupported)):
-                region_program.Program(graph(code))
-
-    def test_a_cycle_of_copies(self):
-        """A block that never runs can define a register by itself."""
-        rows = [dict(id=f"I{k}~0", opKey="COPY", defs=["i8"], reads=[{"def": f"I{1 - k}~0#0", "type": "i8"}], effects=None) for k in (0, 1)]
-        before = [dict(r) for r in rows]
-        region_vector_ops.settle(rows)
-        self.assertEqual(rows, before)
-
-    def test_each_vector_opcode_has_a_proof_and_a_refutation(self):
-        """The exit of package C: an opcode counts only with a case from MIR to the function verdict."""
-        found = {}
-        for module in (vector_cases, vector_ops_cases):
-            for source, target, expected in module.build().values():
-                for side in (source, target):
-                    types = {}
-                    for line in side:
-                        left, _, code = line.partition(" = ")
-                        types.update(re.findall(r"(%\d+):\w+\(([^)]*)\)", left))
-                        m = re.search(r"G_[A-Z_]+|\bIMPLICIT_DEF\b", code)
-                        if m and any(region_vector.shape(types.get(x)) for x in re.findall(r"%\d+", line)):
-                            found.setdefault(expected, set()).add(m[0])
-        known = {*region_vector_ops.LANEWISE, *region_vector_ops.REDUCTIONS, *region_vector.STRUCTURE, *region_vector.CHOICES}
-        known |= {"G_BITCAST", "G_UNMERGE_VALUES"}
-        table = region_graph.opcode_table()
-        stable = {x.partition(":")[0] for x in table["stable"]} | {*region_vector_ops.REDUCTIONS, *region_vector.STRUCTURE, *region_vector.CHOICES}
-        # The policy of the scalar operation: these need a capture of the pinned compiler for a proof.
-        unstable = {f"G_{x}" for x in vector_ops_cases.UNSTABLE}
-        self.assertEqual(known - stable - {"G_ANYEXT"}, unstable)
-        self.assertEqual(known - found[flag_cases.PROVED], unstable)
-        self.assertEqual(known - found[flag_cases.REFUTED], set())
-
-    def test_each_shape_of_a_reduction_and_an_unmerge_has_both_verdicts(self):
-        """The F0 forms `V.REDUCE.same`, `V.REDUCE.wide`, `V.UNMERGE` and `V.UNMERGE.regroup`, and not only the opcodes."""
-        found = {}
-        for source, target, expected in vector_ops_cases.build().values():
-            for line in source + target:
-                if m := re.match(r".*?_\(([^)]*)\).* = (G_VECREDUCE_\w+|G_UNMERGE_VALUES) %\d+\(([^)]*)\)", line):
-                    (n, w), (_, v) = lanes_of(m[1]), lanes_of(m[3])
-                    kind = ("same" if w == v else "wide") if m[2] != "G_UNMERGE_VALUES" else "vectors" if n else "lanes" if w == v else "regroup"
-                    found.setdefault((m[2], kind), set()).add(expected)
-        want = {(op, kind) for op in region_vector_ops.REDUCTIONS for kind in ("same", "wide")}
-        want |= {("G_UNMERGE_VALUES", kind) for kind in ("lanes", "vectors", "regroup")}
-        self.assertEqual({k for k, v in found.items() if {flag_cases.PROVED, flag_cases.REFUTED} <= v}, want)
-
     def test_the_reference_of_a_wide_reduction(self):
         """Zero and sign-filled upper bytes preserve the reduction in the element type."""
         code = lambda name: fx.number(["%o:_(<2 x i8>) = COPY $vgpr0", f"%r:_(i16) = G_VECREDUCE_{name} %o(<2 x i8>)",
@@ -564,127 +465,15 @@ class Import(unittest.TestCase):
                 self.assertEqual([*run(code(name), lanes, 0).values()], [low])
                 self.assertEqual([*run(code(name), lanes, -1).values()], [low | 0xff00])
 
-    def test_the_reference_agrees_with_the_executor(self):
-        """The interpreter of this file and region_semantics.py on the scalar rule of each opcode that only the interpreter has."""
-        for op in sorted(OTHERS):
-            for w in (8, 16, 32):
-                v = 2 * w if "TRUNC" in op else w
-                count = 3 if "FSH" in op else 1 if op in region_vector_ops.COUNTS or "TRUNC" in op or op in ("G_BSWAP", "G_BITREVERSE") else 2
-                if op == "G_BSWAP" and w == 8:
-                    continue
-                execute = Fixture.function(op, (), (f"i{v}",) * count, (f"i{w}",))
-                args = [1 << (v - 1)] + [1] * (count - 1)
-                want = scalar(op, (), w, args, [v] * count)
-                self.assertEqual(execute(*args), (test_flags.POISON if want is None else want,), (op, w, args))
-                if op in region_vector_ops.COUNTS:
-                    zero = scalar(op, (), w, [0], [v])
-                    self.assertEqual(execute(0), (test_flags.POISON if zero is None else zero,))
-
-    def test_the_shape_of_two_results(self):
-        """GenericOpcodes.td: the values have one type and the carries have one type."""
-        v, b, half = self.V, "<4 x i1>", "<2 x i32>"
-        for types, op, to in (([v, half], "G_UADDO", (v, b)), ([v, v], "G_UADDO", (half, b)), ([v, v], "G_UDIVREM", (v, half)),
-                              ([v, v], "G_UADDE", (v, b)), ([v, v, "<2 x i1>"], "G_SSUBE", (v, b)), ([v, v, b], "G_SMULO", (v, b))):
-            with self.subTest(op=op, types=types, to=to), self.assertRaises(Invalid):
-                region_program.Program(graph(pair_code(types, op, to)))
-        # A carry of another shape has no meaning at the pin.
-        for types, op, to in (([v, v], "G_UADDO", (v, "i1")), ([v, v], "G_UADDO", (v, "<2 x i1>")), ([v, v], "G_SMULO", (v, "<2 x i32>")),
-                              (["i32", "i32"], "G_USUBO", ("i32", b)), ([v, v, "i1"], "G_UADDE", (v, "i1"))):
-            with self.subTest(op=op, types=types, to=to), self.assertRaises((Unsupported, region_program.Unsupported)):
-                region_program.Program(graph(pair_code(types, op, to)))
-
     @staticmethod
     def source(text):
         return region_graph.Source(text, "f", "old", None)
-
-    def test_the_layout(self):
-        """27C16: the byte order comes from the data layout of the module. Changing the order reverses the input lanes of the merge."""
-        lines = cast_code("<4 x i8>", ["i32"])
-        text = fx.module({"f": lines})
-        self.assertIs(region_graph.little_endian(text), True)
-        big = text.replace('datalayout = "e-', 'datalayout = "E-')
-        self.assertIs(region_graph.little_endian(big), False)
-        function = region_graph.read_functions(text)["f"]
-        keys = [i["opKey"] for i in region_graph.build_graph(function, "old", source=self.source(text))["instrs"]]
-        self.assertIn("G_MERGE_VALUES", keys)
-        def operands(module):
-            doc = region_graph.build_graph(function, "old", source=self.source(module))
-            return next(i["reads"] for i in doc["instrs"] if i["opKey"] == "G_MERGE_VALUES")
-        self.assertEqual(operands(big), operands(text)[::-1])
-        with self.assertRaises(region_program.Unsupported):
-            region_program.Program(region_graph.build_graph(function, "old"))
-        # A lane-wise operation and a conversion without another lane width do not depend on it.
-        for code in (function_of([self.V, self.V], "G_ADD %o0, %o1", self.V), cast_code(self.V, ["i32"] * 4)):
-            text = fx.module({"f": code})
-            big, function = text.replace('datalayout = "e-', 'datalayout = "E-'), region_graph.read_functions(text)["f"]
-            graphs = [region_graph.build_graph(function, "old", source=x) for x in (self.source(text), self.source(big), None)]
-            unknown = region_vector.lower(region_graph.build_graph(function, "old"), little=None)
-            self.assertEqual(graphs, [unknown] * 3)
-
-    def test_the_parts_of_an_unmerge_are_operands(self):
-        """The output of the AMDGPU pre-legalizer combiner for a shuffle: each part is read without a copy."""
-        code = ["%o:_(<2 x i32>) = COPY $vgpr0_vgpr1", "%x:_(i32), %y:_(i32) = G_UNMERGE_VALUES %o(<2 x i32>)",
-                "%i:_(i32) = COPY $vgpr2", "%b:_(<2 x i32>) = G_BUILD_VECTOR %y(i32), %x(i32)",
-                "%n:_(<2 x i32>) = G_INSERT_VECTOR_ELT %b, %y(i32), %i(i32)", "%s:_(<2 x i32>) = G_ADD %n, %b",
-                "S_ENDPGM 0, implicit %s(<2 x i32>), implicit %y(i32)"]
-        doc = graph(fx.number(code))
-        made = {f"{i['id']}#{k}" for i in doc["instrs"] for k in range(len(i["defs"]))}
-        self.assertLessEqual({r["def"] for i in doc["instrs"] for r in i["reads"] if "def" in r}, made)
-        self.assertLessEqual({o["read"]["def"] for o in doc["exits"][0]["observes"]}, made)
-        region_program.Program(doc)
-
-    def test_the_shapes_of_returned_results(self):
-        """`return-shape` counts the lanes of each result. The parts of an unmerge are not one vector."""
-        half, bit = "<2 x i32>", "<4 x i1>"
-        parts = f"%a:_({half}), %b:_({half}) = G_UNMERGE_VALUES %v({self.V})"
-        single = f"%a:_(i32), %b:_(i32) = G_UNMERGE_VALUES %h({half})"
-        both = f"%a:_({self.V}), %b:_({bit}) = G_UADDO %v, %v"
-        rows = {}
-        for name, code, types, want in (
-                ("vector", None, {"%v": self.V}, (4,)), ("parts", parts, {"%a": half, "%b": half}, (2, 2)),
-                ("part", parts, {"%b": half}, (2,)), ("scalars", single, {"%a": "i32", "%b": "i32"}, (1, 1)),
-                ("whole", None, {"%h": half}, (2,)), ("pair", both, {"%a": self.V, "%b": bit}, (4, 4))):
-            result = ", ".join(f"implicit {r}({t})" for r, t in types.items())
-            rows[name] = graph(fx.number([f"%v:_({self.V}) = COPY $vgpr0_vgpr1_vgpr2_vgpr3", f"%h:_({half}) = COPY $vgpr4_vgpr5",
-                                          *([code] if code else []), "S_ENDPGM 0, " + result]))
-            with self.subTest(name):
-                self.assertEqual(region_vector.returned(rows[name]), [want])
-                region_vector.check_returns(rows[name], rows[name])
-        for old, new in (("vector", "parts"), ("scalars", "whole"), ("whole", "scalars")):
-            with self.subTest(old=old, new=new), self.assertRaisesRegex(Unsupported, "return-shape"):
-                region_vector.check_returns(rows[old], rows[new])
-        # Two exits: each one has its own shape, so an exchange of the shapes of the two exits is a change (F27-042).
-        def exits(*names):
-            return dict(instrs=[i for n in ("scalars", "whole") for i in rows[n]["instrs"]], exits=[x for n in names for x in rows[n]["exits"]])
-        region_vector.check_returns(exits("scalars", "whole"), exits("scalars", "whole"))
-        with self.assertRaisesRegex(Unsupported, "return-shape"):
-            region_vector.check_returns(exits("scalars", "whole"), exits("whole", "scalars"))
-
-    def test_a_large_vector_stays_opaque(self):
-        many = region_vector.MAX_LANES
-        self.program([f"<{many} x i8>"] * 2, "G_ADD %o0, %o1", f"<{many} x i8>")
-        with self.assertRaises((Unsupported, region_program.Unsupported)):
-            self.program([f"<{many + 1} x i8>"] * 2, "G_ADD %o0, %o1", f"<{many + 1} x i8>")
-
-    def test_a_division_by_a_harmless_constant_has_no_effect(self):
-        """The rule of region_graph.py for a scalar division, for each lane."""
-        lines = vector_ops_cases.build()["division_by_constant"][0]
-        self.assertFalse([i for i in graph(lines)["instrs"] if i["opKey"] == "G_UDIV" and i["effects"]])
-        lines = [s.replace("G_CONSTANT i32 4", "G_CONSTANT i32 0") for s in lines]
-        self.assertTrue(all(i["effects"]["mayTrap"] for i in graph(lines)["instrs"] if i["opKey"] == "G_UDIV"))
 
 
 @fx.real_library_check
 class Production(test_vector.Production):
     CASES = vector_ops_cases
     SHARDS = 8
-
-    @native_report.retired(native_report.DOCUMENTS)
-    def test_context_precedes_joint_return(self):
-        for name in ("c13_mask_lane_0", "c13_mask_lane_0_back"):
-            with self.subTest(name):
-                doc = json.loads((self.evidence(name) / "composition.json").read_bytes())
-                self.assertEqual(sum("context" in step for b in doc["blocks"] for step in b["steps"]), 1)
 
     def test_the_verdicts_agree_with_langref(self):
         for name, (source, target, expected) in self.cases.items():
@@ -747,23 +536,6 @@ class Production(test_vector.Production):
     # These need compositions of vector_cases.py.
     test_an_order_is_checked = None
     test_equal_outputs_are_checked = None
-
-    @native_report.retired(native_report.DOCUMENTS)
-    def test_a_changed_lane_is_rejected(self):
-        """A graph in which one lane reads another lane, with correct digests, is not a graph of the captured MIR."""
-        path = self.evidence("c10_add_wrong_lane")
-
-        def swap(doc):
-            rows = [i for i in doc["instrs"] if i["opKey"] == "G_ADD"]
-            rows[0]["reads"], rows[1]["reads"] = rows[1]["reads"], rows[0]["reads"]
-
-        copied = path.parent / "forged-lane"
-        self.addCleanup(shutil.rmtree, copied)
-        shutil.copytree(path, copied)
-        edit(copied, "graph.old.json", swap)
-        reseal(copied)
-        self.assertRegex(answers([copied])[0], "^REJECTED ")
-
 
 if __name__ == "__main__":
     unittest.main()

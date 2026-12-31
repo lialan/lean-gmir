@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Run each floating-point form of docs/phase29/forms.json through the real AMDGPU legalizer (29G02, 29G03).
+"""Run each floating-point form of tests/data/float-forms.json through the real AMDGPU legalizer (29G02, 29G03).
 
     python3 -B tests/float_captures.py LLC [--output OBSERVED.json]     compare the forms with this compiler
     python3 -B tests/float_captures.py LLC --mir CPU                    print the input of one subtarget
 
-The expected end of each form comes from the rules of the pinned source (`actions` in forms.json) and the features of the
+The expected end of each form comes from the rules of the pinned source (`actions` in float-forms.json) and the features of the
 subtarget (`CPUS`). It was written before the first capture. The end `fails` is the exception: the source gave no certain
 answer, and the captures decided it. This program does not read an expectation from the compiler.
 """
@@ -19,7 +19,7 @@ import sys
 
 from slots import each
 
-FORMS = Path(__file__).resolve().parents[1] / "docs/phase29/forms.json"
+FORMS = Path(__file__).resolve().parents[1] / "tests/data/float-forms.json"
 # One subtarget for each set of features that the rules read. GCNFeatures.td gives the features.
 VI = {"has16BitInsts", "hasMadMacF32Insts", "hasMadF16"}
 GFX9 = VI | {"hasVOP3PInsts"}
@@ -243,18 +243,6 @@ def printed_modes(llc):
     return [out[k] for k in range(len(ATTRIBUTES))]
 
 
-def pass_log(llc, text, name):
-    """(before, after, log): the MIR before and after a pass, and the machine code that the pass printed."""
-    argv = [str(llc), "-mtriple=amdgcn-amd-amdhsa", "-mcpu=gfx1250", "-x", "mir", "-o", "-", "-"]
-    out = []
-    for own in ("-run-pass=none", f"-run-pass={name}"):
-        run = subprocess.run([*argv, own, f"-print-before={name}", f"-print-after={name}"], input=text, capture_output=True, text=True)
-        if run.returncode:
-            raise RuntimeError(run.stderr[:4000])
-        out.append(run)
-    return out[0].stdout, out[1].stdout, out[1].stderr
-
-
 # LLVM IR for each opcode that the IR translator makes. The MIR of the pass shows which type token identifies the format.
 CALLS = {"G_FCANONICALIZE": "canonicalize", "G_FSQRT": "sqrt", "G_FABS": "fabs", "G_FCOPYSIGN": "copysign", "G_FMA": "fma",
          "G_FMINNUM": "minnum", "G_FMAXNUM": "maxnum", "G_FMINIMUM": "minimum", "G_FMAXIMUM": "maximum",
@@ -345,7 +333,7 @@ def compact(seen):
 
 
 def record(llc, doc):
-    """The content of docs/phase29/captures.json that comes from the compiler."""
+    """The content of tests/data/float-captures.json that comes from the compiler."""
     seen = observe(llc, doc)
     return {"llcSha256": identity(llc), "version": subprocess.run([str(llc), "--version"], capture_output=True, text=True).stdout.splitlines()[1].strip(),
             "subtargets": list(CPUS), "letters": {"s": "stays", "c": "changes", "f": "fails", "x": "stops"},

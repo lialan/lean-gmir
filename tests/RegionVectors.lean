@@ -1,7 +1,7 @@
 import GMIR
 
 /-!
-The general theorems that acceptance batch C (tests/batch_c.py) names, and two examples about the correlation of lanes.
+The general theorems about vectors, and two examples about the correlation of lanes.
 `test_vector_flow.Meaning` reads the axioms.
 -/
 

@@ -934,7 +934,7 @@ ret %r, %c, %a
     @real_library_check
     def test_signaling_nan(self):
         # LangRef.md permits the unchanged NaN 0x7c01 as the result of the two conversions, so the removal is valid
-        # (`statement-half` in docs/phase29/ledger.json). Only the function path states this choice.
+        # (`statement-half` in tests/data/float-ledger.json). Only the function path states this choice.
         removal = self.cli("prove", EX/"nan.mir")
         self.assertEqual((removal["status"], removal["path"]), ("PROVED", "function"))
         # The opposite direction adds the quiet NaN 0x7e01.

@@ -9,7 +9,6 @@ import unittest
 from byte_model import ModelPairs, select
 import bulk_cases
 import memory_cases
-import native_report
 import region_fixtures as fx
 import region_graph
 import test_memory
@@ -37,7 +36,7 @@ class Copies(ModelPairs, unittest.TestCase):
         self.unsupported("copy_known_source", self.rows["copy_known_source"])
 
     def test_no_verdict_depends_on_equal_ranges_of_an_inline_copy(self):
-        """Row bulk-copy-inline-equal of coverage.json. The other inline pairs have a verdict that is right for both readings."""
+        """The other inline pairs have a verdict that is right for both readings."""
         for name in ("copy_inline_new", "copy_inline_equal"):
             self.unsupported(name, self.rows[name])
         self.reasons(dict(copy_inline_itself="unmodeled-bulk-operation"))
@@ -51,41 +50,6 @@ class Copies(ModelPairs, unittest.TestCase):
             self.assertTrue(self.witness(name)[1]["probes"], name)
             # The search prefers an entry state in which both sides return, also if the source never touches the byte.
             self.assertEqual(self.rows[name]["function"]["ends"], dict(old="returns", new="returns"), name)
-
-    @native_report.retired(native_report.DOCUMENTS)
-    def test_a_changed_test_is_rejected(self):
-        """The two cases of the copy are a part of the evidence, and the kernel computes each one again."""
-        def cases(d):
-            return [b["cases"] for b in d["blocks"] if "cases" in b]
-
-        def swap(d):
-            for c in cases(d):
-                c["same"], c["apart"] = c["apart"], c["same"]
-
-        def length(d):
-            # The step `distant` computes the length from the constants of the test.
-            tests = [s["test"] for c in cases(d) for s in c["apart"]["chain"]["steps"] if "test" in s]
-            self.assertTrue(tests)
-            for x in tests:
-                x["n"] += 1
-
-        def unused(d):
-            # The split itself does not need the length. The proof text in the evidence contains it.
-            for c in cases(d):
-                c["test"]["n"] += 1
-
-        def known(d):
-            # As if the ranges had no common byte without a test.
-            for c in cases(d):
-                c["same"] = c["apart"]
-        for change in (swap, length, known):
-            self.rejected("copy_two", "memory.json", change, "Lean rejected")
-        self.rejected("copy_two", "memory.json", unused, "function.lean")
-
-        def shorter(d):
-            for x in d["instrs"]:
-                x["opKey"] = x["opKey"].replace("(s64)", "(s56)")
-        self.rejected("copy_two", "graph.old.json", shorter, "graph.")
 
 
 @fx.real_library_check

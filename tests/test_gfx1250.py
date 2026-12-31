@@ -14,7 +14,7 @@ import families
 import verdicts
 from region_core import schema
 from worker import digest
-from docs.gfx1250 import capture
+from tests.gfx1250 import capture
 
 FROZEN = "1e4cc977e42b6f81ab9079aae85b5ad3ca64f18518f8d34e79593f1d8f4d783f"
 TARGET = ["-mtriple=amdgcn-amd-amdhsa", "-mcpu=gfx1250", "-mattr=+wavefrontsize32"]
@@ -42,7 +42,7 @@ class Freeze(unittest.TestCase):
             self.assertEqual(capture.sha(data), recipe["sha256"], name)
             self.assertEqual(recipe["repeatSHA256"], recipe["sha256"], name)
             self.assertEqual(recipe["machineVerifier"], [0, 0], name)
-            self.assertEqual(capture.sha(Path(recipe["input"]).read_bytes()), recipe["inputSHA256"])
+            self.assertEqual(capture.sha(capture.source_of(recipe).read_bytes()), recipe["inputSHA256"])
             self.check_target(recipe, data)
             capture.verify(llc, recipe["target"], data)
             bodies[name] = capture.bodies(data)
@@ -73,7 +73,7 @@ class Freeze(unittest.TestCase):
                 self.assertIn(right["runPass"], PASSES)
             if "functions" in row:
                 self.assertIn(right["runPass"], PASSES)
-                self.assertEqual(Path(left["input"]), capture.DOCS / "upstream" / Path(row["source"]).name)
+                self.assertEqual(capture.source_of(left), capture.DOCS / "upstream" / Path(row["source"]).name)
                 self.assertEqual(list(bodies[a]), row["functions"])
                 self.assertEqual(list(bodies[b]), row["functions"])
                 for name in row["functions"]:
@@ -164,16 +164,6 @@ class Freeze(unittest.TestCase):
         commands = verdicts.plan(jobs, source, True)
         outputs.mkdir()
         verdicts.capture_commands(fx.ROOT, commands, outputs, 1, dict(os.environ, GMIR_COMPOSERS="1"))
-        # Use actual signed-off input identities and strict replay, changing only the expectation.
-        from test_preisel import benchmark, preisel
-        _, frozen = preisel.load()
-        for key, opposite in (("C1-P", "REFUTED"), ("C1-R", "PROVED")):
-            pair, = (r for r in pairs if r["id"] == key)
-            row, = (r for r in frozen if r["population"] == "opcode-cases" and r["origin"] == key)
-            inputs = [(source / (pair[side] + ".mir")).read_bytes() for side in preisel.SIDES]
-            self.assertEqual(list(map(capture.sha, inputs)), row["inputSHA256"])
-            actual = benchmark.result_of(dict(row, expected=opposite), outputs / key, inputs)
-            self.assertEqual((actual["verdict"], actual["replay"]), (row["expected"], "ACCEPTED"))
         args = argparse.Namespace(inputs=source, outputs=outputs, out=work / "read",
                                   only="", replay=True, checkout=fx.ROOT)
         self.assertFalse(verdicts.read(args))

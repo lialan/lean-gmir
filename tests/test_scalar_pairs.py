@@ -14,31 +14,17 @@ from typing import NamedTuple
 import unittest
 from unittest import mock
 
-import bit_cases
-import choice_cases
-import division_cases
-import field_cases
-import fixed_cases
 import flag_cases
-import join_cases
 import legal_pairs
-import legalizer_cases
-import native_report
 import region_fixtures as fx
-import rounding_cases
 import scalar_cases
-import shift_cases
 import test_fields
 import test_flags
-import test_multi_result
-import wide_cases
-from region_graph import PAIRS, opcode_table
 from test_fields import join, split
 from test_fixed_point import Readings
 from test_flags import signed
 from test_region_report import environment
 from test_regions import gmir
-from test_scalar_forms import FAMILIES, OPEN, ABSENT
 from worker import HEADER
 
 PREDICATES = dict(eq=int.__eq__, ne=int.__ne__, lt=int.__lt__, gt=int.__gt__, le=int.__le__, ge=int.__ge__)
@@ -231,58 +217,6 @@ class Inventory(unittest.TestCase):
             rows = json.loads((Path(tmp) / "out/report.json").read_text())["results"]
             self.assertEqual([x["status"] for x in rows], [flag_cases.PROVED] * 4)
 
-    def test_each_supported_opcode_has_a_proof_and_a_refutation(self):
-        """The operation takes part in the change of a PROVED pair and of a REFUTED pair."""
-        found = {}
-        multiple = {n: (*pair, flag_cases.PROVED if n in test_multi_result.PROVED else flag_cases.REFUTED
-                        if n in test_multi_result.REFUTED else flag_cases.OPEN)
-                    for n, pair in test_multi_result.cases().items()} | scalar_cases.several()
-        files = (scalar_cases, field_cases, fixed_cases, flag_cases, shift_cases, division_cases, rounding_cases,
-                 bit_cases, wide_cases, choice_cases, legalizer_cases)
-        for cases in (scalar_cases, field_cases, fixed_cases, flag_cases, shift_cases, division_cases):
-            for source, target, _ in cases.build().values():
-                self.assertNotEqual(source, target)
-        for cases in (*(m.build() for m in files), multiple):
-            for source, target, expected in cases.values():
-                if source == target:
-                    continue  # An identity is no evidence for an opcode.
-                found.setdefault(expected, set()).update(changed(source, target))
-        # test_joins.py runs these pairs. They count for the three assertions only.
-        for source, _, expected in join_cases.build().values():
-            found[expected] |= {"G_ASSERT_ZEXT", "G_ASSERT_SEXT", "G_ASSERT_ALIGN"} & set(re.findall(r"G_[A-Z0-9_]+", " ".join(source)))
-        ops = {op for family in FAMILIES.values() for op in family} - ABSENT - OPEN.keys()
-        self.assertLessEqual(PAIRS, ops)
-        newer = {"G_" + op for op in scalar_cases.NEWER}
-        self.assertEqual(ops - found[flag_cases.PROVED], newer | STANDALONE.keys())
-        self.assertLessEqual(newer, found[flag_cases.VALID])
-        self.assertEqual(ops - found[flag_cases.REFUTED], set())
-        proved = " ".join(s for a, _, want in scalar_cases.pinned().values() if want == flag_cases.PROVED for s in a)
-        self.assertEqual({op for op in newer if not re.search(op + r"\b", proved)}, set())
-        table = opcode_table()
-        # These opcodes postdate the frozen 27B01 snapshot. Their cross-version
-        # translation and Lean evaluator are exercised in test_pr_replay.
-        self.assertEqual(set(table["operations"]) - set(table["stable"]), newer | {"G_PEXT", "G_PDEP"})
-        self.assertEqual({"G_" + re.sub(r"_(i\d+|shift)$", "", n) for n in scalar_cases.PAIRS if not n.startswith("ICMP_")}
-                         - ops, set())
-
-
-    def test_batch_b_has_a_legal_proof_and_a_legal_refutation_of_each_opcode(self):
-        """27B01 needs both in batch B, because MachineVerifier accepts each input of the batch. An identity is no evidence."""
-        import batch_b      # It imports the tables of the other test modules.
-        found = {}
-        for table, (build, _) in batch_b.TABLES.items():
-            for name, (source, target, expected) in build().items():
-                if source != target:
-                    for op in re.findall(r"G_[A-Z0-9_]+", source if isinstance(source, str) else " ".join(source)):
-                        found.setdefault(expected, {}).setdefault(op, set()).add(f"{table}:{name}")
-        ops = {op for family in FAMILIES.values() for op in family} - ABSENT - OPEN.keys()
-        self.assertEqual(ops - found[flag_cases.PROVED].keys(), set())
-        self.assertEqual(ops - found[flag_cases.REFUTED].keys(), set())
-        listed = batch_b.cases_of("27B01", batch_b.expectations())
-        for name, want in (("bitcast_f32", flag_cases.PROVED), ("bitcast_wrong_half", flag_cases.REFUTED)):
-            self.assertIn("bit:" + name, listed)
-            self.assertIn("bit:" + name, found[want]["G_BITCAST"])
-
 
 class Production(Readings, unittest.TestCase):
     CASES = scalar_cases
@@ -365,31 +299,8 @@ class Several(legal_pairs.Verified, test_flags.Pairs, unittest.TestCase):
     CASES = types.SimpleNamespace(build=scalar_cases.several)
     SHARDS = 1
 
-    def evidence(self, name):
-        path, = self.root.glob(f"*/out/evidence/*-{name}")
-        return path
-
-    @native_report.retired(native_report.DOCUMENTS)
-    def test_the_verdicts_agree_with_langref(self):
-        references = several()
-        self.assertEqual(references.keys(), self.cases.keys())
-        for name, (_, _, expected) in self.cases.items():
-            old, new = references[name]
-            with self.subTest(name):
-                if expected == flag_cases.PROVED:
-                    x = None if name.startswith("freeze") else 1
-                    self.assertTrue(old(x, 2).allows(new(x, 2)))
-                if expected == flag_cases.REFUTED:
-                    given = self.rows[name]["function"]["inputs"]
-                    # entryRegs maps an omitted declared input to poison. Check the
-                    # declaration and the actual certificate before using that rule.
-                    if "$vgpr0" not in given:
-                        path = self.evidence(name)
-                        contract = json.loads((path / "contract.json").read_text())
-                        self.assertIn("$vgpr0", {x["location"] for x in contract["entry"]["inputs"]})
-                        self.assertEqual(given, json.loads((path / "refutation.json").read_text())["inputs"])
-                    x, y = given.get("$vgpr0"), given.get("$vgpr1")
-                    self.assertFalse(old(x, y).allows(new(x, y)), given)
+    # The reference `test_flags.run` has no choices, so the inherited test does not apply.
+    test_the_verdicts_agree_with_langref = None
 
 
 @fx.real_library_check

@@ -1,7 +1,7 @@
 """MIR pairs and tables for 29C01 to 29C07. The expected results come from LangRef.md, before any run.
 
 `ROWS` has single conversions (purpose, operation, FP format, integer width, operand, result). The result None is poison.
-`CASES` maps a name to (IDs of docs/phase29/ledger.json, old body, new body, expected), as in float_cases.py. `expected` is
+`CASES` maps a name to (IDs of tests/data/float-ledger.json, old body, new body, expected), as in float_cases.py. `expected` is
 PROVED, REFUTED, the start of the reason for "no verdict", or None for a correct pair that gets no verdict (`OPEN`).
 """
 from float_cases import KEYWORD, WIDTH, live, number

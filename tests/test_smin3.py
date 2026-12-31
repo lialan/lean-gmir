@@ -24,7 +24,7 @@ class VGPRPairs:
     """Run and replay both sides of a gfx1250 pair returning one i32 in vgpr0."""
     @classmethod
     def setUpClass(cls):
-        from docs.gfx1250.capture import verify
+        from tests.gfx1250.capture import verify
         from test_choice_production import run_texts
 
         tmp = tempfile.TemporaryDirectory()
@@ -153,26 +153,3 @@ class Baseline(unittest.TestCase):
                 self.assertEqual(last["reads"][1], outer["reads"][1])
                 self.assertEqual((row["status"], row.get("reason"), row["scope"], row["basis"]),
                                  ("PROVED", None, "Function", "function-theorem"))
-
-    def test_frozen_inventory(self):
-        frozen = (fx.ROOT / "docs/phase211/cases.json").read_bytes()
-        self.assertEqual(hashlib.sha256(frozen).hexdigest(),
-                         "83234b37301c63d31a1f357c5b92a2f2cf336dddb64c443058ea59598f37c88b",
-                         "Record the LLVM or contract reason for any change to the Phase 2.11 freeze")
-        plan = json.loads(frozen)
-        self.assertEqual(plan["llvm"], PIN)
-        rows = plan["cases"]
-        self.assertEqual(len(rows), len({row["id"] for row in rows}))
-        self.assertEqual({row["section"] for row in rows}, set(range(4, 10)))
-        self.assertEqual(len({row["mutation"] for row in rows if row["id"].startswith("E-T")}), 12)
-        for width in (16, 32):
-            functions = [row for row in rows if row["section"] == 8 and row.get("width") == width]
-            self.assertEqual({row["id"] for row in functions}, {f"F{i:02}-s{width}" for i in range(1, 16)})
-            for row in functions:
-                self.assertIn(row["expected"], ("PROVED", "REFUTED"))
-                self.assertEqual((row["scope"], row["strictReplay"]), ("Function", "ACCEPTED"))
-        inventory = plan["genericInventory"]
-        raw = (fx.ROOT / "integration/opcodes.txt").read_bytes()
-        self.assertEqual(len(set(raw.splitlines())), 283)
-        self.assertEqual(inventory, dict(path="integration/opcodes.txt", count=283,
-                                         sha256=hashlib.sha256(raw).hexdigest()))

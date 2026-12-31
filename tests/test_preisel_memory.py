@@ -4,6 +4,7 @@ import tempfile
 import unittest
 
 import native_report
+import pass_captures
 import region_fixtures as fx
 import legal_mir
 import region_memory
@@ -12,7 +13,6 @@ import test_choice_production
 import test_memory
 from flag_cases import PROVED, REFUTED
 from region_core.canon import RegionError
-from test_preisel import preisel
 from test_region_replay import edit
 
 
@@ -146,12 +146,12 @@ class Production(unittest.TestCase):
             self.assertEqual([a["status"] for a in answers], ["ACCEPTED", "ACCEPTED"])
 
     def test_widened_load(self):
-        captures = preisel.unpack(preisel.HERE / "captures.json.xz")
+        records = pass_captures.records()
         for space in ("constant", "global"):
             name = f"test_load_{space}_v3s64_align32"
-            capture, = (r for r in captures["records"] if r["stage"] == "legalizer" and
+            capture, = (r for r in records if r["stage"] == "legalizer" and
                         r["path"].endswith(f"legalize-load-{space}.mir"))
-            texts = [preisel.split(capture[side]["text"])[name] for side in preisel.SIDES]
+            texts = [pass_captures.split(capture[side]["text"])[name] for side in pass_captures.SIDES]
             with self.subTest(space), tempfile.TemporaryDirectory() as tmp:
                 rows, (answer,) = test_choice_production.run_texts(Path(tmp) / "widen", texts)
                 self.assertEqual(rows[name]["status"], "UNKNOWN")
@@ -162,9 +162,9 @@ class Production(unittest.TestCase):
     def test_frozen_legalizer_load(self):
         """The pinned pass changes an i128 load to four i32 lanes and a bitcast."""
         name = "test_load_global_s128_align16"
-        captures = preisel.unpack(preisel.HERE / "captures.json.xz")
-        record, = (r for r in captures["records"] if r["stage"] == "legalizer" and r["path"].endswith("legalize-load-global.mir"))
-        texts = [preisel.split(record[side]["text"])[name] for side in preisel.SIDES]
+        records = pass_captures.records()
+        record, = (r for r in records if r["stage"] == "legalizer" and r["path"].endswith("legalize-load-global.mir"))
+        texts = [pass_captures.split(record[side]["text"])[name] for side in pass_captures.SIDES]
         for text in texts:
             self.assertIsNone(legal_mir.errors(fx.LLC, text))
         with tempfile.TemporaryDirectory() as tmp:
@@ -177,12 +177,12 @@ class Production(unittest.TestCase):
     def test_frozen_pointer_store(self):
         """The Legalizer stores two local or flat addresses as two or four words."""
         names = [f"test_store_global_v2p{space}_align{align}" for space in (0, 3) for align in (1, 2, 4, 8, 16)]
-        captures = preisel.unpack(preisel.HERE / "captures.json.xz")
-        record, = (r for r in captures["records"] if r["stage"] == "legalizer" and
+        records = pass_captures.records()
+        record, = (r for r in records if r["stage"] == "legalizer" and
                    r["path"].endswith("legalize-store-global.mir"))
         texts = []
-        for side in preisel.SIDES:
-            header, docs = preisel.functions(record[side]["text"])
+        for side in pass_captures.SIDES:
+            header, docs = pass_captures.functions(record[side]["text"])
             text = header + "".join(docs[name] for name in names)
             self.assertIsNone(legal_mir.errors(fx.LLC, text))
             texts.append(text)
@@ -259,7 +259,7 @@ class Production(unittest.TestCase):
                 region_replay.strict(path)
 
     def test_inbounds_split(self):
-        captures = preisel.unpack(preisel.HERE / "captures.json.xz")
+        records = pass_captures.records()
         pairs = {}
         groups = {
             "load-constant": ["test_load_constant_s24_align1", "test_load_constant_s24_align2"],
@@ -278,9 +278,9 @@ class Production(unittest.TestCase):
                                  "test_store_global_v2s128_align32"],
         }
         for kind, names in groups.items():
-            record, = (r for r in captures["records"] if r["stage"] == "legalizer" and
+            record, = (r for r in records if r["stage"] == "legalizer" and
                        r["path"].endswith(f"legalize-{kind}.mir"))
-            sides = [preisel.split(record[side]["text"]) for side in preisel.SIDES]
+            sides = [pass_captures.split(record[side]["text"]) for side in pass_captures.SIDES]
             for name in names:
                 pairs[name] = [side[name] for side in sides]
         for name, texts in pairs.items():

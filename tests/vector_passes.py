@@ -1,4 +1,4 @@
-"""The real vector input of 27C18 and its changed variants. tests/test_vector_flow.py and tests/batch_c.py use them.
+"""The real vector input of 27C18 and its changed variants. tests/test_vector_flow.py uses them.
 
 `gmir pass` runs the AMDGPU legalizer and the pre-legalizer combiner of `llc` on tests/codegen/vectors.mir. A variant is
 the pair of snapshots of one run with one changed text in each function, so that one lane is wrong.

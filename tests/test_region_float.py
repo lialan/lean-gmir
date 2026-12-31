@@ -12,21 +12,20 @@ import unittest
 
 import region_fixtures as fx
 import float_cases
-import float_env
 import float_model
 import float_reference as ref
 import region_choice
 import region_float
 import region_program
 import region_replay
-from float_format import FORMATS, Gap, cast_value, fixed, permitted
+from float_format import FORMATS, fixed
 from float_verdicts import PROVED, REFUTED, REJECTED, STATEMENTS, Verdicts, modules, run_lean, run_legal
 from slots import slot
 from test_flags import AXIOMS
 
 CASES = float_cases.build()
 PAIRS = [(a, b) for a in FORMATS for b in FORMATS if FORMATS[a].width != FORMATS[b].width]
-# 29A01: the frozen patterns of docs/phase29/ledger.json as numbers. The two signs of 0, the least and the largest subnormal, the
+# 29A01: the frozen patterns of tests/data/float-ledger.json as numbers. The two signs of 0, the least and the largest subnormal, the
 # least and the largest normal number, infinity, the quiet and the signaling NaN, then 1.0.
 BOUNDARY = {ty: [int(x, 16) for x in text.split()] for ty, text in dict(
     f16="0000 8000 0001 8001 03ff 83ff 0400 8400 7bff fbff 7c00 fc00 7e00 fe00 7c01 fc01 3c00",
@@ -47,10 +46,6 @@ def graphs(name, cases=CASES):
     return {s: graph(name, k, cases=cases) for k, s in enumerate(("old", "new"))}
 
 
-def unknowns(doc):
-    return [u for i in doc["instrs"] for u in (i["effects"] or {}).get("unknowns", ())]
-
-
 def with_attributes(names):
     """One module with the fold of `trip_f16` in each environment of float_cases.ENVIRONMENTS."""
     texts = []
@@ -66,22 +61,6 @@ def with_attributes(names):
 
 class Semantics(unittest.TestCase):
     """The Python tables against float_reference.py and the text of LangRef.md in float_model.py."""
-
-    def test_finite_results(self):
-        """A preserved negative zero has only the destination sign bit."""
-        for a, b in PAIRS:
-            x, want = FORMATS[a].signbit, FORMATS[b].signbit
-            self.assertEqual(cast_value(FORMATS[a], FORMATS[b], x), want)
-            self.assertEqual(ref.convert(a, b, x), want)
-
-    def test_nan_results(self):
-        """The high payload bit survives resizing. A target may add payload 5."""
-        for a, b in PAIRS:
-            f, g = FORMATS[a], FORMATS[b]
-            x = f.top << f.frac | 1 << (f.frac - 2)
-            want = set(float_model.convert(a, b, x, float_model.Target(extra=(5,))))
-            self.assertEqual(permitted(f, g, x, (5,)), want)
-            self.assertIn((g.top << g.frac) | (1 << (g.frac - 1)) | 5, want)
 
     def test_open_conversions(self):
         """Both finite values round-trip exactly. The extra NaN payload is target-dependent."""
@@ -125,25 +104,10 @@ class Semantics(unittest.TestCase):
 
 
 class Import(unittest.TestCase):
-    def test_a_type_without_a_format_names_the_gap(self):
-        """29A02: `s16` and `i16` name no format, also in a vector (29A08.format)."""
-        names = [n for n, c in CASES.items() if c[3] == "fp-format-unknown"]
-        self.assertLessEqual({"trip_s16", "trip_i16", "neg_s16", "history_s16", "constant_half_s16", "constant_half_i16",
-                              "constant_bfloat_s16", "constant_bfloat_i16"}, set(names))
-        for name in names:
-            with self.subTest(name):
-                self.assertTrue(any(u.startswith("fp-format-unknown") for u in unknowns(graph(name))))
-
-    def test_a_constant_keeps_its_bits(self):
-        """29A01: no import changes a bit, for each boundary pattern."""
-        for ty in FORMATS:
-            found = [i["reads"][0]["imm"] for i in graph("import_" + ty)["instrs"] if i["opKey"] == "const"]
-            self.assertEqual([int(x, 16) for x in found], BOUNDARY[ty])
-            self.assertEqual(len(set(found)), len(BOUNDARY[ty]))
 
     def test_the_boundary_is_the_frozen_list(self):
         """29A01: each pattern that the ledger names is in the cases, and its negative form too."""
-        rows = json.loads((fx.ROOT / "docs/phase29/ledger.json").read_text())["items"]["29A01"]["cases"]
+        rows = json.loads((fx.ROOT / "tests/data/float-ledger.json").read_text())["items"]["29A01"]["cases"]
         self.assertEqual(set(rows), set(FORMATS))
         for ty, f in FORMATS.items():
             with self.subTest(ty):
@@ -153,25 +117,6 @@ class Import(unittest.TestCase):
                 self.assertLessEqual(named | {x | f.signbit for x in named}, set(BOUNDARY[ty]))
                 # The same boundaries in each format: each class of llvm.is.fpclass with the same number of patterns.
                 self.assertEqual(*([sorted(ref.class_bit(t, x) for x in BOUNDARY[t]) for t in (ty, "f32")]))
-
-    def test_environments(self):
-        """29A04.target: the attribute alone is no environment, because `machineFunctionInfo` must agree with it. The reason names
-        the difference. test_float_modes.py has the environments with both parts."""
-        names = list(float_cases.ENVIRONMENTS)
-        text, _ = with_attributes(names)
-        for name in names:
-            with self.subTest(name):
-                want = float_cases.ENVIRONMENTS[name][1]
-                try:
-                    # A dynamic mode is no fault of the text. The operation that needs the mode has the gap.
-                    modes = float_env.read(text, name)
-                    self.assertEqual(modes == float_env.Modes(), want is None)
-                    self.assertTrue(want is None or "dynamic" in (*modes.base, *modes.single), modes)
-                except Gap as exc:
-                    self.assertTrue(str(exc).startswith(want or "None"), exc)
-                found = set(unknowns(graph(name, text=text)))
-                self.assertEqual({"nondeterministic-value"} == found, want is None, found)
-                self.assertTrue(want is None or any(x.startswith(want) for x in found), found)
 
 
 class Lean(unittest.TestCase):

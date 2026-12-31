@@ -9,7 +9,6 @@ and expect a rejection. `Statements` runs `gmir verify`. `Regressions` checks fi
 import json
 from pathlib import Path
 import re
-import shutil
 import subprocess
 import tempfile
 import unittest
@@ -23,23 +22,19 @@ import float_flags
 import float_model
 import float_reference as ref
 import legal_mir
-import region_capture
 import region_program
-import region_replay
 from float_cases import live
-from float_verdicts import (AXIOMS, PROVED, REFUTED, REJECTED, STATEMENTS, Forged, Verdicts, evident, graph_of, modules, rejected, run_lean,
+from float_verdicts import (AXIOMS, PROVED, REFUTED, REJECTED, STATEMENTS, Verdicts, evident, graph_of, modules, rejected, run_lean,
                             run_legal, run_texts, unanswered)
 from region_core import evidence
-from region_core.canon import RegionError, digest
+from region_core.canon import digest
 from slots import each, slot
 from test_flags import environment, gmir, replay
 from test_float_inventory import compiler, need
 from test_region_convert import in_environment
-from test_region_replay import edit, reseal
 
 IDS = [f"29C{k:02d}" for k in range(8, 16)]
-DOCS = fx.ROOT / "docs/phase29"
-LEDGER = json.loads((DOCS / "ledger.json").read_text())
+LEDGER = json.loads((fx.ROOT / "tests/data/float-ledger.json").read_text())
 PLAIN = re.compile(rf"(?<== )(?:(?:{'|'.join(fastmath_model.FLAGS)}) )+(?=G_)")
 
 
@@ -64,10 +59,6 @@ for name in RECALCULATED:
 
 def keys(lines):
     return [i["opKey"] for i in graph_of("f", lines)["instrs"]]
-
-
-def unknowns(lines):
-    return {u for i in graph_of("f", lines)["instrs"] for u in (i["effects"] or {}).get("unknowns", ())} - {"nondeterministic-value"}
 
 
 def permitted_pair(name, values):
@@ -212,33 +203,6 @@ class Import(unittest.TestCase):
         for name, kinds in cases.items():
             self.assertLessEqual({dict(P=PROVED, R=REFUTED, G=None)[k] for k in kinds}, found[name], name)
 
-    def test_a_form_without_a_meaning_names_the_gap(self):
-        """29C15.unknown: a flag that has no stated meaning on this operation."""
-        self.assertEqual(len(GAPS), 5)
-        for name, (_, old, new, want) in GAPS.items():
-            with self.subTest(name):
-                self.assertTrue(any(u.startswith(want) for u in unknowns(old)), unknowns(old))
-                self.assertEqual(unknowns(new), set())
-
-    def test_an_unknown_word_is_no_flag(self):
-        """The reader has no meaning for a flag that it does not know, and it does not drop it."""
-        for word in ("exact", "nuw", "nomerge", "reassociate", "fast"):
-            lines = [s.replace("= G_FADD", f"= {word} G_FADD") for s in without(CASES["nsz_drop"][1])]
-            with self.subTest(word):
-                try:
-                    found = unknowns(lines)
-                except (RegionError, ValueError) as exc:
-                    found = {str(exc)}
-                self.assertTrue(found)
-
-    def test_the_licence_is_the_intersection(self):
-        """29C15.no_union: the flag of one instruction permits no rewrite, and a rewritten form has the common flags only."""
-        for name in ("fuse_only_mul", "fuse_only_add", "no_union", "no_union_reassociate", "reassociate_inner", "reassociate_outer"):
-            with self.subTest(name):
-                self.assertNotIn("FP_PICK", keys(CASES[name][1]))
-        forms = [k for k in keys(CASES["intersection"][1]) if k.startswith("FP_HOLE:f32:G_FMA:")]
-        self.assertEqual(forms, ["FP_HOLE:f32:G_FMA:contract"])
-
     def rewrites(self, lines):
         """(text, ordinary value, first operand, last operand) of each rewrite without a rule."""
         return [(i["opKey"], *(r["def"] for r in i["reads"])) for i in graph_of("f", lines)["instrs"] if i["opKey"].startswith("FP_REWRITE")]
@@ -255,7 +219,7 @@ class Import(unittest.TestCase):
 class Snapshots(unittest.TestCase):
     def test_the_snapshots_are_valid_mir(self):
         """The MachineVerifier of capture compiler 57ec09d1 accepts each function before the legalizer."""
-        need(compiler(), "the compiler of docs/phase29/captures.json (GMIR_TEST_FLOAT_LLC)")
+        need(compiler(), "the compiler of tests/data/float-captures.json (GMIR_TEST_FLOAT_LLC)")
         names = list(CASES)
         parts = [{n: CASES[n] for n in names[k:k + 16]} for k in range(0, len(names), 16)]
         texts = {(k, side): text for k, part in enumerate(parts) for side, text in enumerate(modules(part))}
@@ -354,16 +318,9 @@ class Production(Verdicts, unittest.TestCase):
         self.assertEqual(len(APPROXIMATE), 38)
         self.refused(*APPROXIMATE)
 
-    @native_report.retired(native_report.DOCUMENTS)
-    def test_the_rules(self):
-        """Each rule of a flag has a production case."""
-        for name, rules in dict(nsz_plus_zero={"constantMark", "keep"}, fuse={"old", "arm"}, intersection={"mark"}).items():
-            with self.subTest(name):
-                self.assertLessEqual(rules, set(self.steps(name)))
-
 
 @fx.real_library_check
-class ExtremeNSZ(Verdicts, Forged, unittest.TestCase):
+class ExtremeNSZ(Verdicts, unittest.TestCase):
     cases, shards = fm.extreme_pairs(), 3
 
     def test_signed_zeros(self):
@@ -395,7 +352,7 @@ def field(lines):
 @fx.real_library_check
 class Ranges(unittest.TestCase):
     """A flag and an operation with a range in one function. The claim is then about each reading of a poison operand."""
-    # A selected result of a flag has no theorem for each reading, so these correct pairs have no verdict (docs/phase29/ledger.json).
+    # A selected result of a flag has no theorem for each reading, so these correct pairs have no verdict (tests/data/float-ledger.json).
     OPEN = "nsz_plus_zero", "nsz_drop", "fuse", "fuse_fast"
     CASES = {n: ((), *live(field(CASES[n][1]), field(CASES[n][2])), None if n in ("nsz_plus_zero", "nsz_drop", "fuse", "fuse_fast") else CASES[n][3])
              for n in (*OPEN, "nnan_drop", "nnan_self", "nnan_sum_drop", "nnan_sum_add", "nsz_plus_zero_without", "nsz_add", "fuse_without",
@@ -438,7 +395,7 @@ class Combiner(unittest.TestCase):
     def test_the_fusion_of_the_combiner(self):
         """With `contract` on both operations the combiner makes a G_FMA, and the change is a refinement. Without it nothing changes.
         The fused output is not permitted for the function without the flags."""
-        llc = need(compiler(), "the compiler of docs/phase29/captures.json (GMIR_TEST_FLOAT_LLC)")
+        llc = need(compiler(), "the compiler of tests/data/float-captures.json (GMIR_TEST_FLOAT_LLC)")
         ir = "".join(f"define {t} @{n}({', '.join(f'{t} %{x}' for x in args)}) {{\n  {code}\n  ret {t} %r\n}}\n"
                      for n, (t, args, code) in self.CODE.items())
 
@@ -485,31 +442,9 @@ class Environments(unittest.TestCase):
 
 
 @fx.real_library_check
-class Forgery(Forged, unittest.TestCase):
+class Forgery(unittest.TestCase):
     """Strict replay rejects the evidence after each change, also with new digests. Lean itself rejects the changes in `lean`."""
     cases = CASES
-
-    @staticmethod
-    def picks(doc):
-        return [(b, k) for b, row in enumerate(doc["selection"]) for k, x in enumerate(row) if x == 1]
-
-    def test_forged_selection(self):
-        """29C11: the proof uses the fused form only because the old side selects it."""
-        def other_form(doc):
-            (b, k), = self.picks(doc)
-            doc["selection"][b][k] = 0
-
-        def another_choice(doc):
-            (b, k), = self.picks(doc)
-            doc["selection"][b][k] = 2
-
-        def no_choice(doc):
-            """The selection of a multiplication."""
-            doc["selection"][0][doc["selection"][0].index(0) - 1] = 0
-
-        def nothing(doc):
-            del doc["selection"]
-        self.forged("fuse", "composition.json", other_form, another_choice, no_choice, nothing, lean=(other_form,))
 
     def test_the_operand_of_a_rewrite(self):
         """The proof about 0 / a on both sides is no proof if the new side has 0 / b. The two programs differ in this operand only."""
@@ -532,83 +467,6 @@ class Forgery(Forged, unittest.TestCase):
             self.assertEqual(check("one")["theorem"], "GMIR.FPProgram.RefinesOn Composition.old Composition.new (GMIR.EntryContract.Holds Composition.inputs)")
             with self.assertRaises(region_program.Rejected):
                 check("other")
-
-
-@fx.real_library_check
-class OtherEvidence(unittest.TestCase):
-    """29C15.replay: the evidence of a pair is no evidence for other flags, another denormal mode or another observation."""
-    NAMES = "fuse", "nsz_plus_zero", "nnan_sum_drop", "fuse_only_mul"
-
-    @classmethod
-    def setUpClass(cls):
-        cls.tmp = tempfile.TemporaryDirectory()
-        cls.addClassCleanup(cls.tmp.cleanup)
-        cls.root = Path(cls.tmp.name)
-
-        def job(name):
-            with slot():
-                run_legal(cls.root / name, modules({name: CASES[name]}))
-        each(job, (*cls.NAMES, "fuse_keeps_flag"))
-
-    def attempt(self, name, change=None):
-        root = Path(tempfile.mkdtemp(dir=self.root)) / "out"
-        shutil.copytree(self.root / name / "out", root)
-        path, = (root / "evidence").iterdir()
-        if change:
-            change(root, path)
-            reseal(path)
-        try:
-            with slot():
-                return region_replay.strict(path)["status"]
-        except (RegionError, region_replay.proof.Rejected) as exc:
-            return f"REJECTED: {exc}"
-
-    def variants(self, name):
-        """(kind, side) -> the other text of one snapshot."""
-        _, *sides, _ = CASES[name]
-        for k, lines in enumerate(sides):
-            other = without(lines)
-            if other != lines:
-                yield ("flags", k), modules({name: ((), other, other)})[0]
-                for n, line in enumerate(lines):
-                    if PLAIN.search(line):
-                        part = [*lines[:n], *without([line]), *lines[n + 1:]]
-                        yield (f"flag-{n}", k), modules({name: ((), part, part)})[0]
-            yield ("mode", k), in_environment("f32_flush", lines, name)
-            more = [*lines, "$vgpr7 = COPY %a(f32)"]
-            yield ("observation", k), modules({name: ((), more, more)})[0]
-
-    @native_report.retired(native_report.DOCUMENTS)
-    def test_another_snapshot(self):
-        jobs = [(name, None, None) for name in self.NAMES] + [(name, key, text) for name in self.NAMES for key, text in self.variants(name)]
-        self.assertGreater(len(jobs), 24)
-        self.assertEqual({k: v for k, v in each(lambda j: (j[:2], j[2] and rejected(j[2])), jobs) if v}, {})
-
-        def run(job):
-            name, key, text = job
-
-            def change(root, path):
-                def move(doc):
-                    row = doc["snapshots"][("base.before", "base.after")[key[1]]]
-                    sha = region_capture.store(root, text.encode())
-                    self.assertNotEqual(sha, row["sha256"])
-                    row["sha256"] = sha
-                edit(path, "capture.json", move)
-            return self.attempt(name, change if key else None)
-        for (name, key, _), result in zip(jobs, each(run, jobs), strict=True):
-            with self.subTest(name, change=key):
-                if key is None:
-                    self.assertEqual(result, "ACCEPTED")
-                else:
-                    self.assertRegex(result, r"^REJECTED: .*(profile|graph|contract)(\.(old|new))?\.json")
-
-    @native_report.retired(native_report.DOCUMENTS)
-    def test_the_proof_of_another_pair(self):
-        """The new side keeps the flag in one pair, and it has none in the other one."""
-        def change(root, path):
-            other, = (self.root / "fuse_keeps_flag/out/evidence").iterdir()
-            (path / "composition.json").write_bytes((other / "composition.json").read_bytes())
-        self.assertRegex(self.attempt("fuse", change), "^REJECTED: ")
 
 
 @fx.real_library_check

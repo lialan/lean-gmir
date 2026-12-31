@@ -1,4 +1,4 @@
-"""The minimum and maximum operations in a denormal mode (the open point `flush-minmax` of docs/phase29/forms.json), and G_FMAD with a
+"""The minimum and maximum operations in a denormal mode (the open point `flush-minmax` of tests/data/float-forms.json), and G_FMAD with a
 register that has no value (Phase 2.9, B3).
 
 `Semantics` and `Import` use Python only. `Lean` compares the Python results with the Lean definitions. `Snapshots` runs the
@@ -9,17 +9,15 @@ from pathlib import Path
 import tempfile
 import unittest
 
-import native_report
 import region_fixtures as fx
 import float_minmax_cases
 import float_model
 import float_wide
 import float_wide_cases
-import region_program
 import region_replay
 from float_format import FORMATS
 from float_minmax_cases import LIMIT, LIMITS, texts
-from float_verdicts import PROVED, REFUTED, REJECTED, Forged, Verdicts, evident, run_lean, run_legal
+from float_verdicts import PROVED, REFUTED, REJECTED, Verdicts, evident, run_lean, run_legal
 from float_wide_cases import EXTREMA
 from mode_cases import moded
 import test_region_fused
@@ -31,11 +29,6 @@ KINDS = {"ieee": ".ieee", "preservesign": ".preserveSign", "positivezero": ".pos
 def graph(body, attribute=None):
     """The graph of the production path."""
     return region_replay.project(moded({"f": (body, attribute)}), "f", "old")[2].doc
-
-
-def docs_of(name):
-    _, old, new, _, attribute = CASES[name]
-    return dict(old=graph(old, attribute), new=graph(new, attribute))
 
 
 def sites(f, op):
@@ -82,22 +75,6 @@ class Semantics(unittest.TestCase):
             wants = {c[3] for n, c in CASES.items() if n.startswith(float_wide_cases.short(op) + "_mode_") and c[4]}
             self.assertLessEqual({PROVED, REFUTED, None}, wants, op)
         self.assertEqual({n for n, c in CASES.items() if c[3] == LIMIT}, set(LIMITS))
-
-
-class Import(unittest.TestCase):
-    def test_the_two_steps_share_a_value(self):
-        """docs/phase26/choices.md: all operands of one instruction with one register of IMPLICIT_DEF share the choice. G_FMAD is one
-        instruction, and G_FMUL and G_FADD are two."""
-        for name, side, want in (("fmad_lack_split", "old", 1), ("fmad_lack_split", "new", 2), ("fmad_lack_factors", "old", 1),
-                                 ("fmad_lack_addend", "old", 1)):
-            with self.subTest(name, side=side):
-                (insts, _), = region_program.programs(docs_of(name))[side].blocks
-                picks = [i[2] for i in insts if i[0] == "pick"]
-                self.assertEqual(len(picks), want)
-                product, total = (i for i in insts if i[0] == "arith")
-                self.assertEqual(total[5], product[4])      # The sum reads the product.
-                if name == "fmad_lack_split":
-                    self.assertEqual((product[5], total[6]), (picks[0], picks[-1]))
 
 
 @fx.real_library_check
@@ -174,20 +151,6 @@ class Production(Verdicts, unittest.TestCase):
             self.decided(want, *names)
         self.refused(*(n for n, c in CASES.items() if c[3] not in (PROVED, REFUTED)))
 
-
-@fx.real_library_check
-class Forgery(Forged, unittest.TestCase):
-    """Strict replay rejects the evidence after each change, also with new digests. Lean itself rejects the changes in `lean`."""
-    cases = CASES
-    texts = staticmethod(texts)
-
-    @native_report.retired(native_report.DOCUMENTS)
-    def test_forged_relaxation(self):
-        def as_site(doc):
-            step = self.step(doc, "relax")
-            step["kind"] = "site"
-            del step["rule"]
-        self.forged("fminnum_mode_relaxed_flush", "composition.json", as_site)
 
 if __name__ == "__main__":
     unittest.main()

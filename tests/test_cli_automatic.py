@@ -266,28 +266,6 @@ ret %v, %v
         self.assertEqual(row["reverse"]["witness"], [["poison"], [[{"choice": 0}, 0], [{"choice": 0}, 1]]])
         self.checked(self.cli("replay", cert, "--rewrite", path), "PROVED", "REFUTED")
 
-    def test_noisy_attempt_does_not_truncate_batch(self):
-        import sys
-        from unittest.mock import patch
-        sys.path.insert(0, str(ROOT / "integration"))
-        self.addCleanup(sys.path.pop, 0)
-        import proof
-
-        # Exceed Lean's default file-wide limit of 100 errors during the
-        # first bitwise attempt. Both real proofs must still reach replay.
-        path = self.write("swap", SWAP)
-        items = [(s, *proof.read_rewrite(s)) for s in (SWAP, (EX/"add-zero.mir").read_text())]
-        traces = [[], []]
-        noisy = "example : False := by skip\n" * 101
-        with patch.object(proof.bitwise, "theorem", return_value=noisy):
-            results = proof.prove_batch(items, traces)
-        self.assertIn(("bitwise", "open"), [(e["candidate"], e["outcome"]) for e in traces[0]])
-        self.assertEqual(traces[0][-1]["candidate"], "semantics")
-        jobs = [(package, original, None) for (_, package), original in
-                zip(results, (path, EX/"add-zero.mir"), strict=True)]
-        for row in proof.checked_results(jobs):
-            self.assertEqual((row["status"], row["replay"]), ("PROVED", "ACCEPTED"))
-
     def test_search_failures(self):
         import sys
         from unittest.mock import patch

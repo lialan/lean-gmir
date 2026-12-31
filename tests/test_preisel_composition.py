@@ -226,40 +226,6 @@ class Production(unittest.TestCase):
         with self.assertRaisesRegex((RegionError, proof.Rejected), reason):
             region_replay.strict(path)
 
-    @native_report.retired(native_report.DOCUMENTS)
-    def test_predecessors_and_reachability(self):
-        self.assertGreaterEqual(len(self.report["functions"]["chain"]["regions"]), 2)
-        # The only differing bit of the first result is masked away in bb.1.
-        # Its second user still observes it.
-        witness = read(evidence(self.out, "live_bit"), "refutation.json")
-        self.assertEqual(witness["inputs"]["$vgpr0"] & 8, 8)
-        name = "join_edge_and_mask"
-        doc = read(evidence(self.out, name), "composition.json")
-        self.assertCountEqual([x["from"] for x in doc["joins"]], [1, 2])
-        self.reject(name, "composition.json", lambda d: d["joins"][0].update({"from": 0}),
-                    "composition fact without a reason")
-        # The changed arm requires both x < 5 and x > 3. A local difference at x = 0 cannot refute it.
-        witness = read(evidence(self.out, "arm_reachable"), "refutation.json")
-        self.assertEqual(witness["inputs"]["$vgpr0"], 4)
-        self.reject("arm_reachable", "refutation.json", lambda d: d["inputs"].update({"$vgpr0": 0}),
-                    "refutation|Lean rejected")
-
-    @native_report.retired(native_report.DOCUMENTS)
-    def test_edge_proofs(self):
-        for name, block in (("conditional", 0), ("mixed", 0), ("rotate", 1)):
-            doc = read(evidence(self.out, name), "memory.json")
-            self.assertEqual(doc["blocks"][block]["steps"][-1]["rule"], "invert")
-            yes, no = doc["edgeProofs"][block]
-            self.assertEqual([yes["targetSlot"], no["targetSlot"]], [1, 0])
-            self.assertEqual([yes["targetGuard"][-1], no["targetGuard"][-1]], [False, True])
-            if not block:
-                self.assertEqual((len(yes["newPhi"]), len(no["newPhi"])), (0, 1))
-        self.reject("conditional", "memory.json", lambda d: d["edgeProofs"][0][1].update(targetSlot=1), "edgeProofs")
-        self.reject("conditional", "memory.json", lambda d: d["edgeProofs"][0][1]["newPhi"].clear(), "edgeProofs")
-        # The inversion must actually consume the original pair of instructions.
-        self.reject("rotate", "memory.json", lambda d: d["blocks"][1]["steps"][-1].update(rule="newOnly"),
-                    "memory step size")
-
     def test_loop_duties(self):
         path = evidence(self.out, "rotate")
         duties = read(path, "relations.json")["obligations"]

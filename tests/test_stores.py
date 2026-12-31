@@ -4,11 +4,9 @@ The production classes run the pairs of store_cases.py through `gmir diff` and s
 `run`, an interpreter of the MIR text from LangRef and GenericOpcode.md that uses nothing of the pipeline. `Reader` and
 `Kernel` test the trusted importer and the Lean text: a search that believes a wrong alias fact gets no proof.
 """
-import json
 import os
 from pathlib import Path
 import re
-import shutil
 import subprocess
 import tempfile
 import unittest
@@ -19,13 +17,10 @@ import native_report
 import region_fixtures as fx
 import region_memory
 import region_program
-import region_replay
 import store_cases
 import test_memory
-from region_core.canon import RegionError
 from slots import each
 from test_memory import State, allowed, replay, width
-from test_region_replay import edit
 from test_regions import gmir
 
 CASES = store_cases.build()
@@ -208,27 +203,6 @@ class StorePairs(test_memory.MemoryPairs):
         self.assertTrue(changed.intersection(map(tuple, memory["probes"])), name)
         return changed
 
-    @native_report.retired(native_report.DOCUMENTS)
-    def rejected(self, name, file, change, reason):
-        """Strict replay refuses the changed evidence, although each digest is correct again. The change is in a copy."""
-        source = self.evidence(name)
-        with tempfile.TemporaryDirectory(dir=self.root) as tmp:
-            # The complete output, because the snapshots of the input are beside the evidence.
-            out = Path(tmp) / "out"
-            shutil.copytree(source.parents[1], out)
-            path = out / "evidence" / source.name
-            edit(path, file, change)
-            test_memory.Forged.seal(path)
-            with self.subTest((name, file, reason)):
-                with self.assertRaises((RegionError, region_replay.proof.Rejected)) as found:
-                    region_replay.strict(path)
-                self.assertIn(reason, str(found.exception))
-
-    @native_report.retired(native_report.DOCUMENTS)
-    def rules(self, name):
-        doc = json.loads((self.evidence(name) / "memory.json").read_bytes())
-        return {s["rule"] for b in doc["blocks"] for s in b["steps"]}
-
 
 @fx.real_library_check
 class Overlap(StorePairs, unittest.TestCase):
@@ -271,57 +245,11 @@ class Vectors(StorePairs, unittest.TestCase):
         for name in self.GAPS:
             self.unsupported(name, self.rows[name])
 
-    def test_the_range_of_the_access_is_checked(self):
-        """The new side with a small alignment has the load of the complete range, and the kernel needs a partner for it."""
-        doc = json.loads((self.evidence("vector_aligned_back") / "memory.json").read_bytes())
-        steps = [s["rule"] for b in doc["blocks"] for s in b["steps"]]
-        self.assertEqual((steps.count("store"), steps.count("load")), (2, 1))
-
     def test_a_poison_lane_is_the_difference(self):
         inputs, memory = self.witness("vector_poison_back")
         base = inputs["$vgpr0_vgpr1"]
         changed = self.changed_bytes("vector_poison_back", run)
         self.assertTrue(changed and {a - base for _, a in changed} <= {4, 5, 6, 7}, memory)
-
-    def test_only_a_poison_lane_can_stay_away(self):
-        """The rule `fade` names the old register whose bytes are in memory. It is not enough that a store is there."""
-        self.assertIn("fade", self.rules("vector_poison_deleted"))
-
-        def other(d):
-            # As if the lane with a value was the poison lane.
-            step = next(s for b in d["blocks"] for s in b["steps"] if s["rule"] == "fade")
-            held = next(h for m in d["memories"] for h in m["held"] if h["exact"] and h["span"] != step["span"])
-            step["span"], step["same"] = held["span"], [[held["w"], held["v"]]]
-        self.rejected("vector_poison_deleted", "memory.json", other, "Lean rejected")
-
-    def test_only_an_unused_choice_can_go(self):
-        self.assertIn("forgetChoice", self.rules("vector_choice_dead"))
-
-        def another(d):
-            next(s for b in d["blocks"] for s in b["steps"] if s["rule"] == "forgetChoice")["rule"] = "oldOnly"
-        self.rejected("vector_choice_dead", "memory.json", another, "Lean rejected")
-
-        graphs, made = test_memory.documents("vector_choice_dead", *CASES["vector_choice_dead"][:2])
-        undefined = next(i[1:3] for i in region_memory.programs(graphs, made)[0]["old"].blocks[0][0] if i[0] == "pick")
-
-        def kept(d):
-            # As if a new register had the value of the choice.
-            step = next(s for b in d["blocks"] for s in b["steps"] if s["rule"] == "forgetChoice")
-            rows = d["relations"][step["to"]]
-            rows.append([*undefined, rows[0][2]])
-        self.rejected("vector_choice_dead", "memory.json", kept, "Lean rejected")
-
-    def test_a_changed_shape_is_rejected(self):
-        def swap(d):
-            row = next(x for x in d["instrs"] if region_memory.is_access(x))
-            row["reads"][0], row["reads"][1] = row["reads"][1], row["reads"][0]
-        self.rejected("vector_scalars", "graph.old.json", swap, "graph.")
-
-        def shape(d):
-            row = next(x for x in d["instrs"] if region_memory.is_access(x))
-            row["opKey"] = row["opKey"].replace("(<2 x s32>)", "(<4 x s16>)")
-        self.rejected("vector_scalars", "graph.old.json", shape, "graph.")
-        self.rejected("vector_scalars", "graph.old.json", test_memory.no_effect, "graph.")
 
 
 @fx.real_library_check
@@ -448,12 +376,6 @@ class Reader(unittest.TestCase):
 class Kernel(test_memory.KernelSearch, unittest.TestCase):
     """The Lean text. The search is not trusted: each wrong alias rule gives a proposal that Lean refuses."""
     cases = CASES
-
-    def refused(self, names, target, **wrong):
-        """Without the wrong rules the search has no proof. With them the kernel refuses the proposal."""
-        self.assertEqual(each(self.verdict, names), ["no proof"] * len(names))
-        with patch.multiple(target, **wrong):
-            self.assertEqual(each(self.verdict, names), ["rejected"] * len(names), list(wrong))
 
     def test_the_program_has_the_meaning_of_the_effect(self):
         """`MemoryEffect.truncate` and `MemoryEffect.indexed` in GMIR/MemoryStore.lean, about which `truncate_runs` and

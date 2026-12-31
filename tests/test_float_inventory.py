@@ -1,12 +1,10 @@
-"""The frozen scope of Phase 2.9 (29G01 to 29G05): documents, compiler captures, the independent reference and rejections.
+"""The compiler captures of the floating-point forms, the independent reference and rejections.
 
-The tests need the compiler of docs/phase29/captures.json and two checkouts. Without them they are skipped, or they fail if
+The tests of the captures need the compiler of tests/data/float-captures.json. Without it they are skipped, or they fail if
 GMIR_TEST_FLOAT_REQUIRED is set.
 """
 import ast
-import copy
 import functools
-import importlib.util
 import json
 import math
 import os
@@ -29,26 +27,12 @@ from region_core.canon import loads
 from slots import each
 from test_region_replay import edit, reseal
 
-DOCS = fx.ROOT / "docs/phase29"
 BIN = fx.ROOT / ".lake/build/bin/gmir"
-# The checkouts that have the pinned commits. They are only read.
-LLVM = Path(os.environ.get("GMIR_LLVM_CHECKOUT", "/home/nod/llvm-project"))
-ARITH = Path(os.environ.get("GMIR_ARITH_CHECKOUT", "/home/nod/lean-migration-4.37.0/lean-rj-arith"))
-
-
-def load_freeze():
-    spec = importlib.util.spec_from_file_location("float_freeze", DOCS / "freeze.py")
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
-
-freeze = load_freeze()
 
 
 @functools.cache
 def documents():
-    return freeze.load()
+    return {name: json.loads((fx.ROOT / f"tests/data/float-{name}.json").read_text()) for name in ("forms", "captures", "ledger")}
 
 
 def need(found, what):
@@ -70,131 +54,15 @@ def compiler():
     """The compiler of the captures: GMIR_TEST_FLOAT_LLC, or LLC if it is the same program."""
     want, own = documents()["captures"]["llcSha256"], os.environ.get("GMIR_TEST_FLOAT_LLC")
     if own and (not Path(own).is_file() or fc.identity(own) != want and not makes_the_captures(own)):
-        raise AssertionError(f"GMIR_TEST_FLOAT_LLC={own} is not the compiler of docs/phase29/captures.json")
+        raise AssertionError(f"GMIR_TEST_FLOAT_LLC={own} is not the compiler of tests/data/float-captures.json")
     return own or (fx.LLC if fx.LLC and Path(fx.LLC).is_file() and fc.identity(fx.LLC) == want else None)
-
-
-class Freeze(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        need((LLVM / ".git").exists() and (ARITH / ".git").exists(), "the checkouts of LLVM and lean-rj-arith")
-        cls.repos = freeze.Repo(LLVM, freeze.LLVM), freeze.Repo(ARITH, freeze.ARITH), freeze.Repo(fx.ROOT, freeze.GMIR_SOURCES)
-
-    def problems(self, change=None):
-        docs = documents()
-        if change:
-            docs = copy.deepcopy(docs)
-            change(docs)
-        return freeze.problems(docs, *self.repos)
-
-    def test_comparison_table(self):
-        import verdicts
-        table, = [pairs for name, pairs, _ in verdicts.tables() if name == "floats"]
-        self.assertEqual(len(table), 15)
-        self.assertEqual(table, rejects.build())
-
-    def test_the_real_files(self):
-        self.assertEqual(self.problems(), [])
-
-    def test_each_missing_or_wrong_entry_is_an_error(self):
-        """The two blocking findings of the preparatory review are the first four changes."""
-        def forms(d, op):
-            return d["forms"]["opcodes"][op]["forms"]
-
-        def drop(op, keep):
-            def change(d):
-                d["forms"]["opcodes"][op]["forms"] = [f for f in forms(d, op) if keep(f)]
-            return change
-
-        def cite(**new):
-            def change(d):
-                c = d["forms"]["opcodes"]["G_FADD"]["definition"]
-                c.update(new)
-                for k in [k for k, v in new.items() if v is None]:
-                    del c[k]
-            return change
-
-        def case(name, key, **new):
-            return lambda d: d["ledger"]["items"][name]["cases"][key].update(new)
-
-        changes = {
-            "G_FCMP i32 vectors": (drop("G_FCMP", lambda f: f["dst"] != "i32" or f["lanes"] == 1), "'i32', 'f16', 2"),
-            "G_FCMP i32 scalars": (drop("G_FCMP", lambda f: f["dst"] != "i32" or f["lanes"] != 1), "'i32', 'f32', 1"),
-            "citation without file": (cite(file=None, line=1), "needs file, line and text"),
-            "citation without text": (cite(text=None), "definition"),
-            "citation without line": (cite(line=None), "needs file, line and text"),
-            "wrong line": (cite(line=1), "does not contain the cited text"),
-            "wrong blob": (lambda d: d["forms"]["files"].update({"llvm/docs/LangRef.md": "0" * 40}), "has not the blob"),
-            "s16 as a format": (lambda d: next(f for f in forms(d, "G_FADD") if f["dst"] == "s16").update(status="mandatory"), "does not identify a format"),
-            "deferred mandatory form": (lambda d: forms(d, "G_FADD")[0].update(status="deferred"), "is in the matrix"),
-            "excluded form that LLVM IR makes": (lambda d: next(f for f in forms(d, "G_FDIV") if f["dst"] == "bf16").update(status="version-inapplicable"), "so it is mandatory"),
-            "excluded conversion to bf16": (lambda d: next(f for f in forms(d, "G_SITOFP") if (f["dst"], f["src"]) == ("bf16", "i32")).update(status="version-inapplicable"), "so it is mandatory"),
-            "excluded form without evidence": (lambda d: next(f for f in forms(d, "G_FMINNUM_IEEE") if f["dst"] == "bf16").pop("evidence"), "so it is mandatory"),
-            "hidden failure of the legalizer": (lambda d: next(f for f in forms(d, "G_FDIV") if f["dst"] == "bf16").update(legalizes=True), "legalizes does not agree"),
-            "form without an origin": (lambda d: forms(d, "G_FADD")[0].pop("origin"), "needs an origin"),
-            "G_FCOPYSIGN with another sign format": (drop("G_FCOPYSIGN", lambda f: (f["dst"], f.get("src")) != ("f64", "f32")), "('f64', 'f32', 2)"),
-            "G_FCOPYSIGN without the ambiguous sign": (drop("G_FCOPYSIGN", lambda f: f.get("src") != "s16"), "wrong operand"),
-            "excluded memory opcode": (lambda d: forms(d, "G_FPEXTLOAD")[0].update(status="version-inapplicable"), "needs an action, or evidence"),
-            "capture with another answer": (lambda d: d["captures"]["answers"].update(G_FADD_f32_x1="fssssssss"), "gfx600 answers fails"),
-            "capture without a form": (lambda d: d["captures"]["answers"].pop("G_FADD_f32_x1"), "other subtargets or forms"),
-            "source difference without a reason": (lambda d: next(r for r in d["captures"]["compiler"]["sources"].values() if not r["same"]).pop("difference"), "a difference without a reason"),
-            "wrong theorem line": (lambda d: d.update(assets=d["assets"].replace("RoundTheory.lean:479", "RoundTheory.lean:480")), "does not declare"),
-            "theorem without an audit": (lambda d: d["arith-build"]["audit"]["declarations"].pop("RjArith.Float.Format.IsIeee.decode_encode"), "no audit"),
-            "missing acceptance ID": (lambda d: d["ledger"]["items"].pop("29B07"), "the IDs differ"),
-            "PASS without evidence": (case("29A01", "f32", status="PASS", evidence=[]), "PASS needs evidence"),
-            "evidence that does not exist": (case("29A01", "f32", status="PASS", evidence=["test_float_inventory.Freeze.test_nothing"]), "does not exist"),
-            "waiting without an owner": (case("29G05", "reuse", status="WAITS FOR 2.8", closes=None), "needs the stage that closes it"),
-            "marker without an owner": (lambda d: d["ledger"]["waits"][0].update(closes=""), "the stage that closes it")}
-        self.assertGreater(len(changes), 25)
-        for name, (change, text) in changes.items():
-            with self.subTest(name):
-                found = self.problems(change)
-                self.assertTrue(any(text in x for x in found), found[:5])
-
-    def fails(self, check, document, change, text):
-        """One check of freeze.py rejects the changed document."""
-        doc = copy.deepcopy(documents()[document])
-        change(doc)
-        found = list(check(doc))
-        self.assertTrue(any(text in x for x in found), found[:5])
-
-    def test_each_part_of_the_environment_is_necessary(self):
-        """29G03: without a value, a use, a mode pair or an open point the freeze fails."""
-        doc = documents()["forms"]
-        for name, entry in doc["environmentValues"].items():
-            for value in entry["values"]:
-                with self.subTest(name, value=value):
-                    self.fails(freeze.check_forms, "forms", lambda d: d["environmentValues"][name]["values"].pop(value), "environmentValues")
-        for op, entry in doc["opcodes"].items():
-            for part in ("rounding", "input", "output", "ieee"):
-                with self.subTest(op, part=part):
-                    self.fails(lambda d: freeze.check_environment(op, d["opcodes"][op], d), "forms", lambda d: d["opcodes"][op]["environment"].pop(part),
-                               "the environment is not complete")
-            for pair in entry["environment"]["modes"]:
-                with self.subTest(op, pair=pair):
-                    self.fails(lambda d: freeze.check_environment(op, d["opcodes"][op], d), "forms",
-                               lambda d: d["opcodes"][op]["environment"]["modes"].pop(pair), "the denormal modes")
-        # The extension from bf16 to f32 reads the base pair and writes with the f32 pair.
-        self.assertEqual(doc["opcodes"]["G_FPEXT"]["environment"]["modes"]["f32<-bf16"], {"input": "base", "output": "float"})
-        for k, point in enumerate(doc["openPoints"]):
-            with self.subTest(point["id"]):
-                self.fails(freeze.check_forms, "forms", lambda d: d["openPoints"].pop(k), "the open points differ")
-
-    def test_each_case_of_the_assignment_is_necessary(self):
-        items = documents()["ledger"]["items"]
-        self.assertEqual(list(freeze.REQUIRED), list(items))
-        for name, cases in freeze.REQUIRED.items():
-            self.assertTrue(cases, name)
-            for case in cases:
-                with self.subTest(name, case=case):
-                    self.fails(freeze.check_ledger, "ledger", lambda d: d["items"][name]["cases"].pop(case), f"{name}.{case}: this case")
 
 
 class Compiler(unittest.TestCase):
     """The frozen forms against a real AMDGPU compiler."""
     @classmethod
     def setUpClass(cls):
-        cls.llc = need(compiler(), "the compiler of docs/phase29/captures.json (GMIR_TEST_FLOAT_LLC)")
+        cls.llc = need(compiler(), "the compiler of tests/data/float-captures.json (GMIR_TEST_FLOAT_LLC)")
         cls.doc = documents()["forms"]
         cls.rows = list(fc.forms(cls.doc))
 
@@ -235,23 +103,6 @@ class Compiler(unittest.TestCase):
     def test_printed_modes(self):
         """29G03: the mode text shows preservesign for each of the four fields, and it does not show positivezero and dynamic."""
         self.assertEqual(fc.printed_modes(self.llc), [set(off) for _, off in fc.ATTRIBUTES])
-
-    def test_a_lost_flag_in_the_pass_log(self):
-        """29G02: a snapshot that lost one flag of an operation is not the program that the compiler printed."""
-        body = {op: rejects.add(" ".join([*rejects.FLAGS, op])) for op in ("G_FADD", "G_FMUL")}
-        text = snapshot(body, "").replace("  bb.0:\n", "  bb.0:\n    liveins: $vgpr0, $vgpr1\n\n")
-        before, after, log = fc.pass_log(self.llc, text, "amdgpu-prelegalizer-combiner")
-        for op in body:
-            def status(a, b):
-                return region_capture.pair_check(a, b, log, op, passes=["amdgpu-prelegalizer-combiner"])
-            self.assertEqual(status(before, after)["status"], "pass")
-            for flag in rejects.FLAGS:
-                with self.subTest(op, flag=flag):
-                    lost = [re.sub(rf"\b{flag} (?=[a-z ]*{op}\b)", "", x) for x in (before, after)]
-                    self.assertTrue(lost[0] != before and lost[1] != after)
-                    for texts in ((lost[0], after), (before, lost[1])):
-                        found = status(*texts)
-                        self.assertEqual((found["status"], found["checks"]["reason"]), ("fail", "snapshot differs from its dump frame"))
 
     def test_translator(self):
         """29G02 and 29G03: the IR translator prints the format of each operand, and `origin` names the forms that it makes."""
@@ -415,6 +266,14 @@ class Reference(unittest.TestCase):
                 result = ref.compare("f32", p, a, b)
                 self.assertEqual(ref.compare("f32", swapped, b, a), result, p)
                 self.assertEqual(ref.compare("f32", inverse, a, b), not result, p)
+
+
+class Tables(unittest.TestCase):
+    def test_comparison_table(self):
+        import verdicts
+        table, = [pairs for name, pairs, _ in verdicts.tables() if name == "floats"]
+        self.assertEqual(len(table), 15)
+        self.assertEqual(table, rejects.build())
 
 
 def snapshot(bodies, attributes):
