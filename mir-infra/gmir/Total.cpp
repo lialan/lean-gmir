@@ -148,7 +148,14 @@ std::string totalClaim(const O &Binding, bool Negative, bool Cycles) {
     OS << "(" << R.first << "," << R.second << ")";
   });
   OS << "]\n";
-  if (Negative) {
+  if (Negative && Binding.get("ranged")) {
+    OS << R"(theorem totalVerified : beforeP.TotalRefutedInRange afterP (DefinedOn admissibleInputs) zbad :=
+  ⟨DefinedOn.of_entryRegs (xs:=badValues) (by decide +kernel),
+    Program.not_totalInSomeAt (eo:=.stop 32) (ends:=fun _ => .stop 32) (by decide +kernel),
+    programVerified.2.2⟩
+#eval IO.println "ENDS [\"returns\",\"returns\"]"
+)";
+  } else if (Negative) {
     OS << "def witnessRegs : List (Nat × Nat × Nat) := [";
     unsigned Index = 0;
     interleaveComma(Inputs, OS, [&](auto R) {

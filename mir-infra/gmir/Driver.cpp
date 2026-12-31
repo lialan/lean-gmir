@@ -609,7 +609,17 @@ struct Session {
     }
     return *Entry;
   }
+  static std::string rangedNames(const O &Binding) {
+    std::string Names;
+    for (const auto &Name : array(Binding, "ranged"))
+      Names += (" " + *Name.getAsString()).str();
+    return Names;
+  }
   static std::string undischarged(const O &Binding) {
+    if (Binding.get("ranged"))
+      return "no proof that includes a range proof for the operands, and no "
+             "counterexample with operands in the range:" +
+             rangedNames(Binding);
     if (const auto *Free = Binding.getArray("freeOrder")) {
       std::string Reason = "no proof for one order of the steps, and no "
                            "counterexample because the order is free:";
@@ -655,6 +665,10 @@ struct Session {
              llvm::join(Facts.Machine, ", ");
     if (isRegion(Binding, Local))
       return undischarged(Binding);
+    if (opt.Total && Binding.get("ranged"))
+      return "no proof of the total conclusion, which has no range proof for "
+             "the operands, and no counterexample with operands in the range:" +
+             rangedNames(Binding);
     if (auto Gap = Facts.proofGap(Reverse); !Gap.empty())
       return Gap;
     if (auto Gap = Facts.refutationGap(Binding, opt.Total); !Gap.empty())
@@ -790,6 +804,9 @@ struct Session {
       // The same is true for one selected order of a reduction.
       if (Negative && (binding.get("freeOrder") || binding.get("openRanges")))
         continue;
+      // The certificate for the end of the old side has no fact about a range.
+      if (Total && !Negative && binding.get("ranged"))
+        continue;
       if (const auto *Atomics = binding.getObject("atomics"))
         if (Negative && Atomics->get("open"))
           continue;
@@ -797,6 +814,9 @@ struct Session {
       const auto *Stated = Negative && !isRegion(binding, local)
                                ? Facts.statedFacts(binding, Total, reverse)
                                : nullptr;
+      // The statement about ranges has no place for a fact of a result.
+      if (Stated && binding.get("ranged"))
+        continue;
       bool ConcreteWitness =
           Negative && (isFPChoiceProgram(binding) || binding.get("conditions"));
       const A *Inputs = nullptr, *Choices = nullptr;
@@ -816,8 +836,9 @@ struct Session {
                        ? selectedSource(binding, Negative, Inputs)
                    : binding.getArray("effects")
                        ? effectSource(binding, Negative, Inputs, Choices)
-                   : Negative && (Total || CFG || binding.getObject("slice") ||
-                                  TrapSearch || Stated)
+                   : Negative && !binding.get("ranged") &&
+                           (Total || CFG || binding.getObject("slice") ||
+                            TrapSearch || Stated)
                        ? programRefutation(binding, Cycles, Total, Stated)
                    : CFG || Branch
                        ? controlSource(binding)
@@ -3297,7 +3318,7 @@ struct Session {
           for (const auto *Key :
                {"wave", "ldsSize", "workitemX", "frexp", "sourceNumberChoices",
                 "opaque", "freeOrder", "openRanges", "copies", "atomics",
-                "interface", "inputs", "undeclaredBits"})
+                "interface", "inputs", "undeclaredBits", "ranged"})
             if (const auto *Context = b.get(Key))
               reverse[Key] = *Context;
           auto &programs = array(b, "programs");

@@ -225,6 +225,10 @@ struct Scalar {
   // A read has bits that the list of live-ins does not declare. The entry
   // contract does not cover them.
   bool UndeclaredBits = false;
+  // The claim can say that each operation has operands in its range
+  // (GMIR/InRange.lean). Ranged has the names of these operations.
+  bool ProvesRange = false;
+  std::set<std::string> Ranged;
   DivisionGuards Guards;
   std::map<std::string, unsigned> ports;
   std::map<std::string, std::array<std::optional<unsigned>, 2>> EntryReads;
@@ -702,6 +706,10 @@ struct Scalar {
            flag(mi, "mayRaiseFPException") || n.inputs.size() + 1 != a.size()))
         return fail("unsupported implicit observation");
       auto op = FPProgram ? fpProgramOp(mi) : scalarOp(g, i);
+      if (auto Exact = exactProduct(mi); ProvesRange && !Exact.empty()) {
+        op = std::move(Exact);
+        Ranged.insert(n.op);
+      }
       if (op.empty() && num(mi, "flags")) {
         O Plain = mi;
         Plain["flags"] = 0;
@@ -2355,14 +2363,21 @@ struct Scalar {
           // The pin gives no result outside this range. Do not assume
           // that a dynamic field is in bounds, even for a dead result.
           auto &offset = arr(args[1]), &size = arr(args[2]);
-          if (offset[0] != "lit" || size[0] != "lit")
-            return fail("dynamic bitfield range");
-          unsigned start, count;
-          if (offset[1] != size[1] ||
-              offset[2].getAsString()->getAsInteger(16, start) ||
-              size[2].getAsString()->getAsInteger(16, count) || !count ||
-              start >= w || count > w - start)
-            return fail("bitfield range");
+          if (offset[0] != "lit" || size[0] != "lit") {
+            if (!ProvesRange)
+              return fail("dynamic bitfield range");
+            if (width.at(num(obj(a[2]), "vreg")) !=
+                width.at(num(obj(a[3]), "vreg")))
+              return fail("bitfield operand widths");
+            Ranged.insert(n.op);
+          } else {
+            unsigned start, count;
+            if (offset[1] != size[1] ||
+                offset[2].getAsString()->getAsInteger(16, start) ||
+                size[2].getAsString()->getAsInteger(16, count) || !count ||
+                start >= w || count > w - start)
+              return fail("bitfield range");
+          }
         }
         // AArch64 vector comparisons produce all ones in each true lane.
         // SI and AArch64 scalar comparisons represent true as one.
@@ -3432,6 +3447,10 @@ static V bindModel(const Pair &P, const O &Analysis, O &Location,
        flag(now.mi(NewEnd - 1), "return")) &&
       OldLast.op != NewLast.op)
     return gap("different return instruction");
+  // Only the claim of a deterministic function has a statement about ranges.
+  s.ProvesRange = !Interface && !s.FPProgram && !s.choice && !s.memory &&
+                  !s.Division && !Frexp && !s.Wave && !s.Group && !s.Workitem &&
+                  !s.ThreadPointer;
   A x, y;
   std::string left, right;
   bool OldOK = s.project(old, true, x, left);
@@ -3441,6 +3460,9 @@ static V bindModel(const Pair &P, const O &Analysis, O &Location,
       Locate(OldOK ? now : old, *s.CurrentMI);
     return gap(s.error);
   }
+  if (!s.Ranged.empty() && s.Vector)
+    return gap(*s.Ranged.begin() + ": the range of its operands has no claim "
+                                   "in a function with vectors");
   if (!s.NumberChoices.empty() &&
       (s.choice || s.memory || s.Division || s.Wave || s.Vector || Frexp))
     return gap("unsupported minnum choice context");
@@ -3794,7 +3816,7 @@ static V bindModel(const Pair &P, const O &Analysis, O &Location,
   auto dag = encoder.dag(s.inputs, roots);
   auto LocalRegions =
       Interface || Frexp || s.Wave || s.Group || s.Workitem ||
-              s.ThreadPointer || f.get("opaqueSlots")
+              s.ThreadPointer || f.get("opaqueSlots") || !s.Ranged.empty()
           ? A{}
           : projectRegions(old, now, Analysis, s.origins, s.nodes,
                            array(obj(dag), "nodes").size() <= 64);
@@ -3936,6 +3958,14 @@ static V bindModel(const Pair &P, const O &Analysis, O &Location,
     Result["profile"] = "amdgpu-static-lds/v1";
     Result["ldsSize"] = num(object(f, "amdgpu"), "ldsSize");
   }
+  if (!s.Ranged.empty()) {
+    if (Result.getObject("slice"))
+      return gap("operand ranges require the whole program");
+    A Names;
+    for (const auto &Name : s.Ranged)
+      Names.push_back(Name);
+    Result["ranged"] = std::move(Names);
+  }
   if (!s.NumberChoices.empty()) {
     if (Result.getObject("slice"))
       return gap("minnum choice requires whole program");
@@ -4075,8 +4105,9 @@ static V bindExpanded(const Pair &P, const O &Analysis, O &Location,
   auto &Result = *Binding.getAsObject();
   auto Name = *Opaque->Operations.front().getAsString();
   bool Special = false;
-  for (const auto *Key : {"wave", "frexp", "sourceNumberChoices", "reverseDag",
-                          "workitemX", "ldsSize", "entryPolicy", "memory"})
+  for (const auto *Key :
+       {"wave", "frexp", "sourceNumberChoices", "reverseDag", "workitemX",
+        "ldsSize", "entryPolicy", "memory", "ranged"})
     Special |= Result.get(Key) != nullptr;
   if (Special ||
       !(Found == "Rule" || (Found == "Choice" && isFPChoiceProgram(Result))))

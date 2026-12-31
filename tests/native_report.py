@@ -49,12 +49,16 @@ OPAQUE = r"GMIR\.Opaque\.Refines \(GMIR\.Opaque\.code beforeCode beforeOps\) \(G
 STATEMENTS = dict(
     PROVED=rf"{TOTAL}|beforeP\.Refines(?: contract)? afterP|beforeP\.RefinesOn(?: contract)? afterP(?:{ON}|{GUARD})|{OPAQUE}"
            rf"|{WAVE.format(chr(92) + '1')}|beforeRead\.Refines afterRead beforeP afterP"
-           r"|beforeRead\.RefinesWith afterRead \(beforeP\.RefinesOn afterP\)",
+           r"|beforeRead\.RefinesWith afterRead \(beforeP\.RefinesOn afterP\)"
+           # Each execution has operands in the range of each operation that LLVM defines on a range only.
+           r"|beforeP\.RefinesInRange afterP",
     # The new program refines a program that the named flags make from the old one.
     LICENSED=r"GMIR\.Permit\.(?:Licensed \[([.\w,]+)\] \(fun _ => True\)|FlowLicensed \[([.\w,]+)\] contract) beforeP afterP",
     REFUTED=rf"¬{TOTAL}|¬beforeP\.Refines(?: contract)? afterP|¬beforeP\.RefinesOn(?: contract)? afterP(?:{ON}|{GUARD})"
             rf"|beforeP\.Refuted afterP|beforeP\.RefutedOn afterP{ON}|beforeP\.RefutedIdleOn contract afterP{ON}"
-            rf"|¬{WAVE.format(chr(92) + '1')}|¬{READ}")
+            rf"|¬{WAVE.format(chr(92) + '1')}|¬{READ}"
+            rf"|beforeP\.RefutedInRangeOn afterP{ON} zbad"
+            r"|beforeP\.TotalRefutedInRange afterP \(DefinedOn admissibleInputs\) zbad")
 # The driver counts the registers of the entry block from this number.
 ENTRY = 1 << 20
 

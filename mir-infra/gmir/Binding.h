@@ -55,6 +55,18 @@ inline bool isFixedPoint(StringRef Op) {
   return Op == "G_SMULFIX" || Op == "G_UMULFIX" || Op == "G_SMULFIXSAT" ||
          Op == "G_UMULFIXSAT" || isFixedDivision(Op);
 }
+// A fixed-point product without fraction bits, or an empty string. It has no
+// rounding. LangRef: "It is undefined behavior if the result value does not fit
+// within the range of the fixed point type." So a claim must also prove that
+// the product fits, and only bindPrograms makes such a claim.
+inline std::string exactProduct(const llvm::json::Object &MI) {
+  auto Op = str(MI, "mnemonic");
+  if ((Op != "G_SMULFIX" && Op != "G_UMULFIX") || num(MI, "flags") ||
+      array(MI, "operands").size() != 4 ||
+      obj(array(MI, "operands")[3]).getString("imm") != "0")
+    return {};
+  return Op + ":0";
+}
 // The operands of a value opcode relative to its result.
 enum class ValueShape {
   Unary,    // one integer with the width of the result
@@ -180,6 +192,9 @@ void refuteTuple(raw_ostream &, const O &, const O *);
 void emitBadReturn(raw_ostream &, const O *, StringRef);
 void linkProgram(raw_ostream &, const A &, const A &, bool, const O *, bool,
                  const O *);
+void emitRangedPrograms(raw_ostream &, const A &Pair, const A &Inputs);
+void linkRangedProgram(raw_ostream &, const A &Pair, const A &Inputs,
+                       bool Refute);
 void emitWaveClaim(raw_ostream &, const O &, bool Choice, bool Negative);
 void emitWaveProof(raw_ostream &, const O &, bool);
 bool isOpaqueFunction(StringRef Op);

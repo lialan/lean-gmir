@@ -17,4 +17,15 @@ elab "kernel_rfl" : tactic => do
   goal.assign (mkExpectedPropHint (← mkEqRefl a) type)
   replaceMainGoal []
 
+/-- `kernel_rfl` with an answer at once. The kernel compares the two sides here, so a false equation fails in this step and
+`first` can select the next form. The kernel compares them again when the theorem is added. -/
+elab "kernel_rfl_or_fail" : tactic => do
+  let goal ← getMainGoal
+  let type ← whnfR (← instantiateMVars (← goal.getType))
+  let some (_, a, b) := type.eq? | throwError "kernel_rfl_or_fail needs an equation"
+  if type.hasExprMVar || type.hasFVar then throwError "kernel_rfl_or_fail needs a closed equation"
+  unless ← ofExceptKernelException (Kernel.isDefEq (← getEnv) {} a b) do throwError "the two sides are different"
+  goal.assign (mkExpectedPropHint (← mkEqRefl a) type)
+  replaceMainGoal []
+
 end GMIR

@@ -1057,6 +1057,29 @@ std::string laneQuery(const A &Pairs) {
 }
 
 // Each lane has its own choices and reads exactly one independent input.
+// The rule of a function with operations that have a result on a range of
+// operands only. Both sides become functions on bits.
+static void emitRangedValid(raw_ostream &S, const O &Dag) {
+  S << R"(theorem verified : rewrite.Valid := by
+  intro e _ _ o ho
+  simp only [rewrite, List.mem_cons, List.not_mem_nil, or_false] at ho
+  rcases ho with rfl)";
+  for (unsigned K = 1; K < array(Dag, "outputs").size(); ++K)
+    S << " | rfl";
+  // Decide a shift by a literal first. The theorem about a product applies to
+  // two values, not to two conditions.
+  S << R"(
+  all_goals try with_reducible exact Refines.refl _
+  all_goals simp only [Expr.eval, Op.eval]
+  all_goals )";
+  const auto &Inputs = array(Dag, "inputs");
+  for (unsigned I : referencedInputs(Dag))
+    S << "cases e.read " << integer(Inputs[I]) << " " << I << " <;> ";
+  S << R"(
+    (try simp only [shift, BitVec.toNat_ofNat, Nat.reducePow, Nat.reduceMod, Nat.reduceLT, ite_true]) <;> rangeFold
+)";
+}
+
 // A refutation projects the offending lane out of the full conjunction.
 static void emitFPSelect(raw_ostream &OS, const A &Pairs, const A *Witness) {
   OS << "def proposition : Prop := ";
@@ -1138,6 +1161,9 @@ set_option linter.unusedSimpArgs false
   if (Factor)
     s << "namespace Pointwise\n";
   unsigned Choices = 0;
+  bool Ranged = Binding.get("ranged");
+  if (Ranged)
+    emitRangedPrograms(s, array(Binding, "programs"), array(Whole, "inputs"));
   if (Dag.getString("model") == "storeInterleave") {
     if (Refute != storeMismatch(Dag).has_value())
       return {};
@@ -1157,6 +1183,8 @@ set_option linter.unusedSimpArgs false
   } else if (Dag.get("freeze")) {
     require(Refute == bool(Dag.get("conflict")), "wrong freeze claim");
     emitFrozenRule(s, Dag);
+  } else if (!Refute && Ranged) {
+    emitRangedValid(s, Dag);
   } else if (!Refute) {
     if (auto *Resizes = Binding.getArray("frexpResizes"))
       for (const auto &Resize : *Resizes) {
@@ -1266,7 +1294,10 @@ def firstFailure (a : Assignment) : Nat :=
       s << "]\ndef poisonInputs : List Nat := " << V(A(Poison)) << "\n";
     } else {
       // The live-ins of a function are defined, so the query has no poison.
-      s << "run_cmd GMIR.Separate.solveRewrite rewrite "
+      // Without defined operands in the range there is no counterexample.
+      s << "run_cmd GMIR.Separate.solveRewrite "
+        << (Ranged ? "(rewrite.decided beforeInsts afterInsts ins) "
+                   : "rewrite ")
         << (Standalone ? "true" : "false")
         << (Operands ? " (some ⟨operands, finiteOperands, groups⟩) ["
                      : " none [");
@@ -1362,7 +1393,9 @@ theorem programVerified : ¬ returned :=
 )";
   }
   auto *Programs = Binding.getArray("programs");
-  if (Programs && Binding.getObject("interface"))
+  if (Ranged)
+    linkRangedProgram(s, *Programs, array(Whole, "inputs"), Refute);
+  else if (Programs && Binding.getObject("interface"))
     linkInterface(s, *Programs, array(Dag, "inputs"), Refute,
                   Binding.getObject("reverseDag"));
   else if (DefinedEntry)

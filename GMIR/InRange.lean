@@ -882,4 +882,13 @@ def ChoiceProgram.RefutedInRange (old new : ChoiceProgram) (z : Regs) (coins : L
 theorem ChoiceProgram.RefutedInRange.not_refines {old new : ChoiceProgram} {z : Regs} {coins : List (List Nat)}
     (h : old.RefutedInRange new z coins) : ¬ old.RefinesInSome new := fun g => h.1 (g.allows z coins)
 
+/-- The registers that a straight program writes. `rangesOK` can keep a fact about each of them. -/
+def definedRegisters (A : List Inst) : List (Nat × Nat) := A.map fun i => (i.w, i.dst)
+
+/-- The rule for the search of a counterexample. Each output of the old side also needs that each operation of BOTH sides
+    has a result. A failing input of this rule thus fails the original rule with operands in the range. -/
+def Rule.decided (r : Rule) (old new : List Inst) (ins : List (Nat × Nat × Nat)) : Rule :=
+  let needs := (oldNeeds old ins [] ++ newNeeds new ins []).map (·.2)
+  { r with outputs := r.outputs.map fun o => ⟨o.width, needs.foldl (fun a c => .requireBit c a) o.src, o.dst⟩ }
+
 end GMIR

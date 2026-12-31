@@ -1,6 +1,7 @@
 """Check the value opcodes that whole-function binding accepts from the shared opcode table."""
 import json
 from pathlib import Path
+import re
 import subprocess
 import sys
 
@@ -46,8 +47,8 @@ UNSUPPORTED = {
     "udivfix": ("G_UDIVFIX", 2, "division trap and unspecified rounding"),
     "sdivfixsat": ("G_SDIVFIXSAT", 2, "division trap and unspecified rounding"),
     "udivfixsat": ("G_UDIVFIXSAT", 2, "division trap and unspecified rounding"),
-    "smulfix": ("G_SMULFIX", 0, "unspecified rounding or overflow"),
-    "umulfix": ("G_UMULFIX", 0, "unspecified rounding or overflow"),
+    "smulfix_scaled": ("G_SMULFIX", 2, "unspecified rounding or overflow"),
+    "umulfix_scaled": ("G_UMULFIX", 2, "unspecified rounding or overflow"),
     "smulfixsat_scaled": ("G_SMULFIXSAT", 2, "unspecified rounding or overflow"),
     "umulfixsat_scaled": ("G_UMULFIXSAT", 2, "unspecified rounding or overflow"),
 }
@@ -57,6 +58,56 @@ FLAGS = {
     "smulfixsat_flag": ("%r:_(i32) = nsw G_SMULFIXSAT %x, %y, 0", "unsupported G_SMULFIXSAT: instruction flags"),
     "umulfixsat_flag": ("%r:_(i32) = nuw G_UMULFIXSAT %x, %y, 0", "unsupported G_UMULFIXSAT: instruction flags"),
 }
+
+# LLVM gives these operations a result on a range of operands only. A proof shows that all operands are in the range, and in a
+# counterexample they are. %o is from 0 to 15, %z is from 1 to 16, and a product of %p and %q has at most 32 bits.
+RANGE = """%m:_(i32) = G_CONSTANT i32 15
+%o:_(i32) = G_AND %y, %m
+%c:_(i32) = G_CONSTANT i32 28
+%h:_(i32) = G_LSHR %y, %c(i32)
+%i:_(i32) = G_CONSTANT i32 1
+%z:_(i32) = G_ADD %h, %i
+%f:_(i32) = G_CONSTANT i32 4
+%g:_(i32) = G_CONSTANT i32 16
+%w:_(i32) = G_CONSTANT i32 32
+%p:_(i32) = G_{} %x, %g(i32)
+%q:_(i32) = G_{} %y, %g(i32)
+"""
+SIGNED, UNSIGNED = RANGE.replace("{}", "ASHR"), RANGE.replace("{}", "LSHR")
+COPIED = "\n%r:_(i32) = COPY %x"
+
+
+def shifts(op, offset, size):
+    """A field as shifts: the field moves to the top and back."""
+    return (f"%n:_(i32) = G_SUB %w, {size}\n%a:_(i32) = G_{op} %x, {offset}(i32)\n%b:_(i32) = G_SHL %a, %n(i32)\n"
+            f"%r:_(i32) = G_{op} %b, %n(i32)")
+
+
+RANGED = {
+    "PROVED": {
+        "ubfx_offset": (UNSIGNED + "%r:_(i32) = G_UBFX %x, %o(i32), %f", UNSIGNED + shifts("LSHR", "%o", "%f")),
+        "sbfx_both": (UNSIGNED + "%r:_(i32) = G_SBFX %x, %o(i32), %z", UNSIGNED + shifts("ASHR", "%o", "%z")),
+        "ubfx_dead": (UNSIGNED + "%d:_(i32) = G_UBFX %x, %o(i32), %i" + COPIED, UNSIGNED + COPIED[1:]),
+        "smulfix_commutes": (SIGNED + "%r:_(i32) = G_SMULFIX %p, %q, 0", SIGNED + "%r:_(i32) = G_SMULFIX %q, %p, 0"),
+        "umulfix_is_mul": (UNSIGNED + "%r:_(i32) = G_UMULFIX %p, %q, 0", UNSIGNED + "%r:_(i32) = G_MUL %p, %q"),
+        "smulfix_dead": (SIGNED + "%d:_(i32) = G_SMULFIX %p, %q, 0" + COPIED, SIGNED + COPIED[1:]),
+    },
+    "REFUTED": {
+        "field_sign": (UNSIGNED + "%r:_(i32) = G_UBFX %x, %o(i32), %f", UNSIGNED + "%r:_(i32) = G_SBFX %x, %o(i32), %f"),
+        "field_size": (UNSIGNED + "%r:_(i32) = G_UBFX %x, %y(i32), %i", UNSIGNED + "%r:_(i32) = G_UBFX %x, %y(i32), %f"),
+        "umulfix_operand": ("%r:_(i32) = G_UMULFIX %x, %y, 0", "%r:_(i32) = G_UMULFIX %x, %x, 0"),
+    },
+    # No bound, a product with 34 bits, a size of zero, and a field that only the new side has.
+    "UNKNOWN": {
+        "ubfx_unbounded": (UNSIGNED + "%r:_(i32) = G_UBFX %x, %y(i32), %f", UNSIGNED + shifts("LSHR", "%y", "%f")),
+        "smulfix_unbounded": ("%r:_(i32) = G_SMULFIX %x, %y, 0", "%r:_(i32) = G_MUL %x, %y"),
+        "umulfix_large": tuple(UNSIGNED.replace("G_CONSTANT i32 16", "G_CONSTANT i32 15") + "%r:_(i32) = " + code
+                               for code in ("G_UMULFIX %p, %q, 0", "G_MUL %p, %q")),
+        "ubfx_no_size": (UNSIGNED + "%r:_(i32) = G_UBFX %x, %f(i32), %o", UNSIGNED + shifts("LSHR", "%f", "%o")),
+        "ubfx_new": (UNSIGNED + COPIED[1:], UNSIGNED + "%d:_(i32) = G_UBFX %x, %o(i32), %i" + COPIED),
+    },
+}
+OPEN = "no proof that includes a range proof for the operands, and no counterexample with operands in the range: "
 
 
 def function(body, ty="i32", result="i32", extra=False):
@@ -84,7 +135,7 @@ def chain(op, order="abcd"):
 
 
 def cases():
-    """Name: (first function, second function), in the groups PROVED, REFUTED and UNSUPPORTED."""
+    """Name: (first function, second function), in the groups PROVED, REFUTED, UNSUPPORTED and UNKNOWN."""
     good, bad, gaps = {}, {}, {}
     for name, (body, wrong) in SCALAR.items():
         good[name] = tuple(function("\n".join([*pair, body, "%n:_(i32) = G_OR %u, %v"]), extra=True) for pair in SWAPPED)
@@ -112,7 +163,9 @@ def cases():
         gaps[name] = tuple(function(f"{pair[0]}\n{pair[1]}\n{body}\n%n:_(i32) = G_OR %u, %v", extra=True) for pair in SWAPPED)
     wide = "%t:_(<8 x i16>) = G_BITCAST %x\n%r:_(i32) = G_VECREDUCE_ADD %t(<8 x i16>)\n%m:_(<4 x i32>) = G_XOR {}\n%n:_(i32) = G_VECREDUCE_ADD %m"
     gaps["reduce_wide"] = tuple(function(wide.format(args), V4, extra=True) for args in ("%x, %y", "%y, %x"))
-    return good, bad, gaps
+    gaps["smulfix_lanes"] = tuple(function(f"%r:_({V4}) = G_SMULFIX {args}, 0", V4, V4) for args in ("%x, %y", "%y, %x"))
+    ranged = {status: {name: tuple(function(body) for body in pair) for name, pair in group.items()} for status, group in RANGED.items()}
+    return good | ranged["PROVED"], bad | ranged["REFUTED"], gaps, ranged["UNKNOWN"]
 
 
 def check(group, code, output):
@@ -132,7 +185,7 @@ def check(group, code, output):
 
 
 if sys.argv[1] == "prove":
-    good, bad, gaps = cases()
+    good, bad, gaps, unproved = cases()
     for name, row in check(good, 0, "value-proofs").items():
         assert row["status"] == "PROVED" and row["scope"] == "Function", (name, row)
         assert row["basis"] == "function-theorem" and row["direction"] == "new_refines_old", (name, row)
@@ -143,10 +196,16 @@ if sys.argv[1] == "prove":
         assert row["status"] == "UNSUPPORTED", (name, row)
         if name in FLAGS:
             reason = FLAGS[name][1]
+        elif name == "smulfix_lanes":
+            reason = "G_SMULFIX: the range of its operands has no claim in a function with vectors"
         else:
             op, _, why = UNSUPPORTED.get(name, (None, None, None))
             reason = f"unsupported {op}: {why}" if op else "unsupported G_VECREDUCE_ADD operand shape"
         assert row["reason"] == reason, (name, row)
+    for name, row in check(unproved, 5, "value-unproved").items():
+        assert row["status"] == "UNKNOWN" and "witness" not in row, (name, row)
+        operation = re.search(r"G_[SU](?:BFX|MULFIX)", "\n".join(RANGED["UNKNOWN"][name]))[0]
+        assert row["reason"] == OPEN + operation, (name, row)
 else:
     for path in ("value-proofs", "value-wrong"):
         result = json.loads(subprocess.check_output([gm, "replay", "--strict", "--evidence", path]))

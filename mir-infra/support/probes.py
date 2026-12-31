@@ -305,6 +305,14 @@ def build(example):
         constants = [f"%lsb:_({ty}) = G_CONSTANT {ty} 4", f"%width:_({ty}) = G_CONSTANT {ty} 8"]
         add("SBFX UBFX", f"{ty}, constant range", ty, [*constants, f"%r:_({ty}) = OP %x, %lsb, %width"], ty)
     add("SBFX UBFX", "i32, register range", "i32; i32; i32", "%r:_(i32) = OP %x, %y, %z", "i32")
+    # The operands of these functions are in the range for which LLVM gives a result.
+    add("SBFX UBFX", "i32, bounded register offset", "i32; i32",
+        ["%m:_(i32) = G_CONSTANT i32 15", "%lsb:_(i32) = G_AND %y, %m", "%width:_(i32) = G_CONSTANT i32 4",
+         "%r:_(i32) = OP %x, %lsb, %width"], "i32", paths=FUNCTION)
+    for op, narrow in (("SMULFIX", "ASHR"), ("UMULFIX", "LSHR")):
+        add(op, "i32, scale 0, factors of 16 bits", "i32; i32",
+            ["%s:_(i32) = G_CONSTANT i32 16", f"%p:_(i32) = G_{narrow} %x, %s", f"%q:_(i32) = G_{narrow} %y, %s",
+             "%r:_(i32) = OP %p, %q, 0"], "i32", paths=FUNCTION)
 
     # Division. A constant divisor that cannot trap, and a register divisor.
     for ty in ("i8", "i32", "i64", V4):

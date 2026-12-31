@@ -311,8 +311,9 @@ std::optional<O> assumeEntryPolicy(const O &Binding) {
   if (!Binding.get("programs") || Binding.get("interface") ||
       Binding.get("wave") || Binding.get("selected") ||
       Binding.getObject("slice") || Binding.get("opaque") ||
-      selectsSource(Binding) || Binding.get("registry") ||
-      Binding.get("wordSym") || Binding.get("undeclaredBits") ||
+      Binding.get("ranged") || selectsSource(Binding) ||
+      Binding.get("registry") || Binding.get("wordSym") ||
+      Binding.get("undeclaredBits") ||
       array(object(Binding, "dag"), "inputs").empty())
     return {};
   O Result = Binding;

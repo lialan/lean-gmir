@@ -648,6 +648,8 @@ V program(const Graph &g, const std::map<std::string, unsigned> &entry,
     // Keep both operands of an FP choice. The number-only specialization
     // is justified separately for the restricted median profile.
     auto Opcode = FP ? fpProgramOp(mi) : scalarOp(g, i);
+    if (auto Exact = exactProduct(mi); !Exact.empty())
+      Opcode = std::move(Exact);
     if (NEONPred)
       Opcode = "G_FCMP:" + std::to_string(*NEONPred);
     auto Append = [&](unsigned Width, unsigned Dst, StringRef Op, A Args) {
@@ -891,7 +893,9 @@ V program(const Graph &g, const std::map<std::string, unsigned> &entry,
       literals.emplace(dst, args[0]);
     else if (Opcode == "COPY" && literals.count(integer(arr(args[0])[2])))
       literals.emplace(dst, literals.at(integer(arr(args[0])[2])));
-    else if (op == "G_UBFX" || op == "G_SBFX")
+    else if ((op == "G_UBFX" || op == "G_SBFX") &&
+             literals.count(integer(arr(args[1])[2])) &&
+             literals.count(integer(arr(args[2])[2])))
       for (unsigned k : {1u, 2u})
         args[k] = literals.at(integer(arr(args[k])[2]));
     if (op == "G_SELECT" && integer(arr(args[0])[1]) != 1) {
@@ -1042,8 +1046,18 @@ void emitInstruction(raw_ostream &s, const A &mi) {
   unsigned close = 0;
   if (op == "G_UBFX" || op == "G_SBFX") {
     auto &args = arr(mi[4]);
-    s << ".bfx " << (op == "G_SBFX" ? "true" : "false") << " (.input (n:=" << w
-      << ") " << arr(args[0])[2] << ")";
+    // A field with an operand from a register has a result in its range only.
+    bool Dynamic = arr(args[1])[0] == "read";
+    s << (Dynamic ? ".field " : ".bfx ") << (op == "G_SBFX" ? "true" : "false")
+      << (Dynamic ? " false" : "") << " (.input (n:=" << w << ") "
+      << arr(args[0])[2] << ")";
+    if (Dynamic) {
+      for (unsigned k : {1u, 2u})
+        s << " (.input (n:=" << arr(args[k])[1] << ") " << arr(args[k])[2]
+          << ")";
+      s << "⟩";
+      return;
+    }
     for (unsigned k : {1u, 2u}) {
       auto &lit = arr(args[k]);
       s << " (0x" << *lit[2].getAsString() << "#" << lit[1] << ")";
@@ -1300,6 +1314,77 @@ theorem legal : GMIR.EntryContract.Holds entryContract zbad :=
   obtain ⟨x,hx,rel⟩ := h.returns zbad legal _ ()";
   }
   S << Returns << " zbad)\n";
+}
+// The two programs and their inputs, for a claim that also says that each
+// operation has operands in its range (GMIR/InRange.lean).
+void emitRangedPrograms(raw_ostream &S, const A &Pair, const A &Inputs) {
+  S << "open RegionCore\n";
+  emitProgram(S, "beforeP", obj(Pair[0]));
+  emitProgram(S, "afterP", obj(Pair[1]));
+  S << "def beforeInsts := (beforeP.blocks[0]'(by decide)).insts\n"
+       "def afterInsts := (afterP.blocks[0]'(by decide)).insts\n"
+       "def ins : List (Nat × Nat × Nat) := [";
+  for (auto [I, Width] : llvm::enumerate(Inputs))
+    S << (I ? ",(" : "(") << Width << "," << 1048576 + I << "," << 1048576 + I
+      << ")";
+  S << "]\n";
+}
+void linkRangedProgram(raw_ostream &S, const A &Pair, const A &Inputs,
+                       bool Refute) {
+  const auto &Old = obj(Pair[0]), &New = obj(Pair[1]);
+  for (auto Key : {"width", "location", "terminal", "observations"})
+    require((Old.get(Key) ? *Old.get(Key) : V(nullptr)) ==
+                (New.get(Key) ? *New.get(Key) : V(nullptr)),
+            "incompatible observation");
+  if (Refute) {
+    emitEntryContract(S, Inputs);
+    S << "def badValues : List (Nat × Nat × Nat) := [";
+    for (auto [I, Width] : llvm::enumerate(Inputs))
+      S << (I ? ",(" : "(") << Width << "," << 1048576 + I
+        << ",nativeWitnessInputs[" << I << "]?.getD 0)";
+    // The four readings of an operation without a result agree here, because
+    // each such operation has defined operands in its range.
+    S << R"(]
+def zbad : Regs := entryRegs badValues
+theorem programVerified : beforeP.RefutedInRangeOn afterP (GMIR.EntryContract.Holds entryContract) zbad :=
+  ⟨GMIR.EntryContract.of_values (by decide +kernel),
+    Program.not_refinesInSomeAt (eo:=.stop 32) (ends:=fun _ => .stop 32) (by decide +kernel),
+    ChoiceProgram.decidedAt_of_decides (fuel:=32) (by decide +kernel),
+    ChoiceProgram.decidedAt_of_decides (fuel:=32) (by decide +kernel)⟩
+)";
+    return;
+  }
+  S << "def outs : List (Nat × Nat × Nat) := [";
+  if (const auto *List = Old.getArray("observations"))
+    interleaveComma(*List, S, [&](const V &Value) {
+      S << "(" << arr(Value)[0] << "," << arr(Value)[1] << "," << arr(Value)[1]
+        << ")";
+    });
+  else
+    S << "(" << num(Old, "width") << "," << num(Old, "location") << ","
+      << num(Old, "location") << ")";
+  // Each condition of the new side is the condition of the old side with the
+  // same number, also with exchanged factors of a product. The
+  // tactic asks the kernel at once, so a failure selects the next form.
+  S << "]\ndef pre : Rel := {}\ndef post : Rel := {kill := 2^"
+    << std::max(array(Old, "insts").size(), array(New, "insts").size())
+    << R"(-1, pairs := outs}
+theorem link : regionRule beforeInsts afterInsts ins [] [] outs = rewrite := by kernel_rfl
+theorem bodySim : InstsSim pre beforeInsts afterInsts post :=
+  InstsSim.region (ins:=ins) (ca:=[]) (cb:=[]) (outs:=outs) (link ▸ verified) (by decide +kernel)
+def sameNeeds (exchanged : Bool) : List (Nat × Bool) :=
+  (List.range (newNeeds afterInsts ins []).length).map fun k => (k, exchanged)
+theorem eachSim : EachSim pre beforeInsts afterInsts post := by
+  first
+  | exact EachSim.plain bodySim (by decide +kernel)
+  | exact EachSim.region (ins:=ins) (ca:=[]) (cb:=[]) (ks:=sameNeeds false) bodySim (by kernel_rfl_or_fail) (by decide +kernel)
+  | exact EachSim.region (ins:=ins) (ca:=[]) (cb:=[]) (ks:=sameNeeds true) bodySim (by kernel_rfl_or_fail) (by decide +kernel)
+theorem programVerified : beforeP.RefinesInRange afterP :=
+  ⟨Program.refinesInEach_of_blocks (fun _ => pre) (by decide)
+      (.cons (.mk eachSim (by decide +kernel)) (.nil 1)),
+    ChoiceProgram.inRange_of_rangesOK (T:=definedRegisters beforeInsts) (Γ:=[]) (by decide +kernel),
+    ChoiceProgram.inRange_of_rangesOK (T:=definedRegisters afterInsts) (Γ:=[]) (by decide +kernel)⟩
+)";
 }
 void linkProgram(raw_ostream &s, const A &pair, const A &inputs, bool refute,
                  const O *plan, bool Division, const O *Wave) {
