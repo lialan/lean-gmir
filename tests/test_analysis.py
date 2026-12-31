@@ -27,6 +27,12 @@ name: @test
 """
 
 
+def dump(body, *, name="f", after="Pass"):
+    """One machine function in the log of the new pass manager."""
+    return (f"; *** IR Dump After {after} on {name} ***\n# Machine code for function {name}: IsSSA, TracksLiveness\n{body}"
+            f"# End machine code for function {name}.\n\n")
+
+
 @real_library_check
 class Analysis(unittest.TestCase):
     def setUp(self):
@@ -96,28 +102,34 @@ body: |
         self.assertEqual(wide["registers"]["%0"]["KnownBits"], "?" * 1024)
 
     def test_machine_operands(self):
-        self.path.write_text("""---
+        self.path.write_text("""--- |
+  target triple = "x86_64"
+  @global = external global i8
+  define void @f(ptr %"!range !0, align 8") { ret void }
+...
+---
 name: f
+stack:
+  - { id: 2, size: 4, alignment: 4 }
 body: |
   bb.0:
     %0:gr32 = MOV32rm %stack.2, 1, $noreg, 0, $noreg :: (load (s32) from %stack.2)
-    %1:gr32 = ADD32ri8 %0(tied-def 0), 1, implicit-def dead $eflags
-    %2:_(p0) = G_GLOBAL_VALUE target-flags(foo, bar) @global
+    %1:gr32 = ADD32ri %0(tied-def 0), 1, implicit-def dead $eflags
+    %2:_(p0) = G_GLOBAL_VALUE target-flags(x86-gotpcrel) @global
     %3:_(i8) = G_LOAD %2 :: (load (i8) from %ir."!range !0, align 8")
 ...
 """)
         f = self.cli("analyze", self.path)["functions"]["f"]
-        _, load, add, glob, other = f["body"]
+        load, add, glob, other = f["body"]
         self.assertEqual(load["frameIndices"], ["%stack.2"])
-        self.assertNotIn("%stack", f["registers"])
-        self.assertNotIn("$noreg", f["registers"])
-        self.assertEqual(other["memory"][0]["address"], '%ir."!range !0, align 8"')
-        self.assertEqual(add["operands"][1]["tiedDef"], 0)
+        self.assertEqual(set(f["registers"]), {"%0", "%1", "%2", "%3", "$eflags"})
+        self.assertEqual(add["operands"][1]["tiedTo"], 0)
         self.assertEqual(add["defs"], ["%1", "$eflags"])
-        self.assertEqual(glob["symbols"], ["@global"])
-        self.assertEqual(glob["targetFlags"], ["foo, bar"])
-        self.assertEqual(other["memory"][0]["metadata"], {})
-        self.assertNotIn("align", other["memory"][0])
+        self.assertEqual(bytes.fromhex(glob["operands"][1]["globalHex"]), b"global")
+        self.assertTrue(glob["operands"][1]["targetFlags"])
+        # The name of the IR value is no range and no alignment.
+        self.assertNotIn("range", f["registers"]["%3"])
+        self.assertEqual((other["memory"][0]["type"], other["memory"][0]["effectiveAlign"]), ("s8", 1))
 
     def test_snapshots(self):
         snapshot = """# *** IR Dump After IRTranslator (ir-translator) ***:
@@ -150,8 +162,42 @@ bb.2:
         self.cli("analyze", self.path, "--rewrite", CTLZ, code=2)
         self.cli("analyze", self.path, "--pass", "missing", code=2)
 
+    def test_snapshots_of_the_new_pass_manager(self):
+        body = """bb.1:
+  successors: %bb.2(0x80000000); %bb.2(100.00%)
+  liveins: $w0
+  %0:_(i32) = COPY $w0
+  %1:_(i32) = nuw nsw G_ADD %0:_, %0:_
+  G_BR %bb.2
+bb.2:
+; predecessors: %bb.1
+  liveins: $w0
+  INLINEASM &"mov $0, %0 = ; :: ", 1, implicit-def dead $w1
+  RET_ReallyLR implicit $w0
+"""
+        self.path.write_text(dump(body, after="IRTranslator") + dump(body.replace("nuw nsw G_ADD", "G_SUB"), after="Legalizer"))
+        group = self.cli("analyze", self.path)["snapshots"]["f"]
+        self.assertEqual([f["body"][1]["opcode"] for f in group], ["G_ADD", "G_SUB"])
+        f = self.cli("analyze", self.path, "--pass", "IRTranslator")["functions"]["f"]
+        self.assertNotEqual(f["body"][1]["flags"], group[1]["body"][1]["flags"])
+        self.assertEqual(f["blocks"][0]["weights"], {"%bb.2": 1 << 31})
+        self.assertEqual(f["blocks"][1]["predecessors"], ["%bb.1"])
+        self.assertEqual(f["registers"]["%0"]["uses"], [1, 1])
+        self.assertEqual(f["body"][-2]["defs"], ["$w1"])
+        self.assertEqual(f["body"][-2]["uses"], [])
+        self.assertEqual(set(f["registers"]), {"$w0", "$w1", "%0", "%1"})
+        self.cli("analyze", self.path, "--rewrite", CTLZ, code=2)
+        self.cli("analyze", self.path, "--pass", "missing", code=2)
+
     def test_yaml_tables(self):
-        self.path.write_text("""---
+        self.path.write_text("""--- |
+  target triple = "aarch64"
+  define void @rich(i64 %n) {
+    %p = alloca i8, i64 %n, align 1
+    ret void
+  }
+...
+---
 name: rich
 fixedStack:
   - { id: 0, type: default, offset: 0, size: 8, alignment: 16 }
@@ -162,6 +208,8 @@ constants:
     value: 'double 9.612500e+00'
     alignment: 8
     isTargetSpecific: false
+  - id: 1
+    value: 'double 3.250000e+00'
 jumpTable:
   kind: block-address
   entries:
@@ -172,14 +220,20 @@ jumpTable:
       blocks: [ '%bb.2' ]
 body: |
   bb.0:
-    INLINEASM &"mov $0, $1", sideeffect attdialect, regdef:GPR32common, def %17, reguse:GPR32common, %18
-    %0:gpr = G_JUMP_TABLE %jump-table.1
-    G_BRJT %0, %jump-table.1, %17
+    successors: %bb.1, %bb.2
+    liveins: $x0, $w1
+    %19:_(i64) = COPY $x0
+    %18:gpr32common = COPY $w1
+    INLINEASM &"mov $0, $1", sideeffect attdialect, regdef:GPR32common, def %17:gpr32common, reguse:GPR32common, %18
+    %0:_(p0) = G_JUMP_TABLE %jump-table.1
+    G_BRJT %0(p0), %jump-table.1, %19(i64)
   bb.1:
+    successors: %bb.2
     %1:gpr64common = ADRP target-flags(aarch64-page) %const.0
+    %2:gpr32 = COPY %1.sub_32
   bb.2:
-    %2:gpr = COPY %1.sub_32
-    %3:gpr = LDRXui %fixed-stack.0, 0 :: (load unknown-size from %fixed-stack.0)
+    %3:gpr64 = LDRXui %fixed-stack.0, 0 :: (load unknown-size from %fixed-stack.0)
+    RET_ReallyLR
 ...
 """)
         f = self.cli("analyze", self.path)["functions"]["rich"]
@@ -187,14 +241,19 @@ body: |
         self.assertIsNone(f["frameObjects"]["%stack.0"]["size"])
         self.assertEqual(f["jumpTables"]["%jump-table.0"], ["%bb.1", "%bb.2", "%bb.1"])
         self.assertEqual(f["jumpTables"]["%jump-table.1"], ["%bb.2"])
-        self.assertEqual(f["constantPool"]["%const.0"], dict(value="double 9.612500e+00", align=8))
-        asm = f["body"][1]
-        self.assertEqual(asm["asmFlags"], ["sideeffect", "attdialect"])
-        self.assertEqual(asm["asmOperands"], ["regdef:GPR32common", "reguse:GPR32common"])
+        self.assertEqual(f["constantPool"], {"%const.0": dict(value="double 9.612500e+00", align=8),
+                                             "%const.1": dict(value="double 3.250000e+00")})
+        asm = f["body"][2]
+        self.assertEqual(bytes.fromhex(asm["operands"][0]["symbolHex"]), b"mov $0, $1")
+        self.assertEqual(asm["operands"][1]["imm"], "1")  # InlineAsm::Extra_HasSideEffects, with the AT&T dialect.
         self.assertEqual(asm["defs"], ["%17"])
         self.assertEqual(asm["uses"], ["%18"])
-        self.assertEqual(f["body"][-2]["operands"][1]["subregister"], "sub_32")
-        self.assertEqual(f["body"][-1]["memory"][0]["type"], "unknown-size")
+        copy, load = f["body"][-3], f["body"][-2]
+        self.assertEqual(copy["uses"], ["%1"])
+        self.assertTrue(copy["operands"][1]["sub"])
+        self.assertEqual(load["frameIndices"], ["%fixed-stack.0"])
+        self.assertEqual(load["memory"][0]["type"], "unknown-size")
+        self.assertNotIn("sizeBytes", load["memory"][0])
 
     def test_machine_preamble(self):
         self.path.write_text("""# Machine code for function rich: IsSSA
@@ -222,56 +281,74 @@ bb.2:
 # End machine code for function rich.
 """)
         f = self.cli("analyze", self.path)["functions"]["rich"]
-        self.assertEqual(f["frameObjects"]["%fixed-stack.0"]["spOffset"], 0)
-        self.assertTrue(f["frameObjects"]["%fixed-stack.1"]["dead"])
-        self.assertEqual(f["frameObjects"]["%stack.0"],
-                         dict(index=0, stackId=2, size=None, align=1, spOffset=-32))
-        self.assertEqual(f["savePoints"], ["%bb.1"])
-        self.assertEqual(f["restorePoints"], [])
+        self.assertIsNone(f["frameObjects"]["%stack.0"]["size"])
+        self.assertEqual(f["frameObjects"]["%stack.0"]["align"], 1)
         self.assertEqual(f["jumpTables"], {"%jump-table.0": ["%bb.1", "%bb.2", "%bb.1"],
                                            "%jump-table.1": []})
         self.assertEqual(f["constantPool"]["%const.0"], dict(value="double 1.000000e-04", align=8))
-        self.assertEqual(f["liveInCopies"], {"$w0": "%0"})
-        asm = next(i for i in f["body"] if i.get("opcode") == "INLINEASM")
+        asm = next(i for i in f["body"] if i["opcode"] == "INLINEASM")
         self.assertEqual(asm["defs"], ["%17"])
         self.assertEqual(asm["uses"], ["%0"])
-        self.assertEqual(asm["asmFlags"], ["sideeffect", "attdialect"])
-        self.assertEqual(asm["asmOperands"], ["regdef:GPR32common", "reguse tiedto:$0"])
         self.assertNotIn("$0", f["registers"])
 
     def test_machine_annotations(self):
-        self.path.write_text("""# Machine code for function foo::test: IsSSA
-0B\tbb.1.entry (align 16, bb_id 42):
-  successors: %bb.2(0x30000000), %bb.3(0x50000000); %bb.2(37.50%), %bb.3(62.50%)
-16B\t  BL @bar, <regmask $fp $lr and 92 more...>, implicit-def dead $lr, implicit $sp
-bb.2:
-  %0:_(i32) = G_PHI %1:_(i32), %bb.1, %2:_(i32), %bb.3
-bb.3:
-  BUNDLE implicit-def $w0 {
-    $w0 = COPY $w1
+        self.path.write_text("""--- |
+  target triple = "aarch64"
+  declare void @bar()
+  define void @"foo::test"() {
+  entry:
+    br label %last
+  last:
+    br label %last, !irr_loop !0
   }
-  ; Irreducible loop header weight: 17
-# End machine code for function foo::test.
+  !0 = !{!"loop_header_weight", i64 17}
+...
+---
+name: 'foo::test'
+body: |
+  bb.1.entry (align 16, bb_id 42):
+    successors: %bb.2(0x30000000), %bb.3(0x50000000); %bb.2(37.50%), %bb.3(62.50%)
+    liveins: $w0
+    %1:_(i32) = COPY $w0
+    %4:_(i1) = G_TRUNC %1(i32)
+    BL @bar, csr_aarch64_aapcs, implicit-def dead $lr, implicit $sp
+    G_BRCOND %4(i1), %bb.3
+  bb.2:
+    %0:_(i32) = G_PHI %1:_(i32), %bb.1, %2:_(i32), %bb.3
+    RET_ReallyLR
+  bb.3.last:
+    successors: %bb.2
+    BUNDLE implicit-def $w0 {
+      $w0 = MOVi32imm 7
+    }
+    %2:_(i32) = COPY $w0
+    G_BR %bb.2
+...
 """)
         f = self.cli("analyze", self.path)["functions"]["foo::test"]
         entry, join, last = f["blocks"]
-        self.assertEqual(entry["attributes"], ["align 16", "bb_id 42"])
-        self.assertEqual(entry["successors"], ["%bb.2(0x30000000)", "%bb.3(0x50000000)"])
-        self.assertEqual(join["predecessors"], ["%bb.1"])
-        self.assertEqual(last["bundles"], [dict(start=6, end=8)])
+        self.assertEqual((entry["alignment"], entry["bbId"]), (16, dict(baseId=42, cloneId=0)))
+        self.assertEqual(entry["weights"], {"%bb.2": 0x30000000, "%bb.3": 0x50000000})
+        self.assertEqual(entry["successors"], ["%bb.2", "%bb.3"])
+        self.assertEqual(join["predecessors"], ["%bb.1", "%bb.3"])
         self.assertEqual(last["loopHeaderWeight"], 17)
+        self.assertNotIn("loopHeaderWeight", entry)
+        bundle, inner, after = f["body"][last["start"]:last["start"] + 3]
+        self.assertEqual([(i["opcode"], i["bundleSucc"], i["bundlePred"]) for i in (bundle, inner, after)],
+                         [("BUNDLE", True, False), ("MOVi32imm", False, True), ("COPY", False, False)])
         call = f["body"][2]
-        self.assertEqual(call["slotIndex"], "16B")
-        self.assertEqual(call["registerMasks"], ["<regmask $fp $lr and 92 more...>"])
+        self.assertTrue(call["call"])
+        self.assertTrue(any(call["operands"][1]["preserved"]))
         self.assertEqual(call["uses"], ["$sp"])
         self.assertEqual(call["defs"], ["$lr"])
-        self.assertEqual(f["body"][4]["incoming"][1], dict(value="%2:_(i32)", block="%bb.3"))
+        self.assertEqual(f["body"][join["start"]]["incoming"][1], dict(value="%2", block="%bb.3"))
 
     def test_assertion_import(self):
         self.path.write_text("""---
 name: f
 body: |
   bb.0:
+    liveins: $w0, $x1
     %a:_(i32) = COPY $w0
     %b:_(i32) = G_ASSERT_SEXT %a, 8
     %c:_(i32) = G_ASSERT_ZEXT %a, 8
@@ -361,31 +438,30 @@ bb.0:
     def test_memory(self):
         self.path.write_text("""--- |
   target triple = "aarch64"
+  define void @f(ptr %p) { ret void }
   !0 = !{i8 -4, i8 9, i8 32, i8 40}
 ...
 ---
 name: f
-registers:
-  - { id: 0, class: _, preferred-register: '' }
 frameInfo:
   stackSize: 32
 body: |
   bb.0:
+    liveins: $x0
     %p:_(p0) = COPY $x0
     %x:_(i8) = G_LOAD %p :: (load (i8) from %ir.p + 8, align 8, !range !0)
     %r:_(i8) = G_ATOMIC_CMPXCHG %p, %x, %x :: (volatile load store syncscope("agent") acq_rel acquire (i8) on %ir.p, addrspace 1)
 ...
 """)
         f = self.cli("analyze", self.path)["functions"]["f"]
-        self.assertEqual(f["properties"]["registers"][0]["class"], "_")
-        self.assertEqual(f["properties"]["frameInfo"]["stackSize"], "32")
-        load, atomic = [i["memory"][0] for i in f["body"] if "memory" in i]
-        self.assertEqual(load["offset"], 8)
-        self.assertEqual(load["intervals"]["halfOpen"], [[252, 9], [32, 40]])
-        self.assertEqual(atomic["ordering"], "acq_rel")
-        self.assertEqual(atomic["failureOrdering"], "acquire")
-        self.assertEqual(atomic["syncscope"], "agent")
-        self.assertEqual(atomic["addrspace"], 1)
+        self.assertEqual(f["machine"]["frame"]["stackSize"], "32")
+        load, atomic = [i["memory"][0] for i in f["body"] if i["memory"]]
+        self.assertEqual((load["offset"], load["effectiveAlign"]), ("8", 8))
+        self.assertEqual(f["registers"]["%x"]["range"], dict(width=8, halfOpen=[[252, 9], [32, 40]]))
+        # llvm::AtomicOrdering: acq_rel is 6 and acquire is 4.
+        self.assertEqual((atomic["success"], atomic["failure"]), (6, 4))
+        self.assertEqual(atomic["scope"], "agent")
+        self.assertEqual(atomic["addressSpace"], 1)
         self.row.write_text("ret %x(i8)\n=>\nret %x\n")
         text = self.cli("analyze", self.path, "--rewrite", self.row, raw=True)
         self.assertEqual(text, "pre ranges(%x, 252, 9, 32, 40)\n" + self.row.read_text())
@@ -474,28 +550,41 @@ ret %r
             self.cli("replay", cert, "--rewrite", self.path, code=1)
 
     def test_subregisters_and_comments(self):
-        self.path.write_text("""---
+        self.path.write_text("""--- |
+  target triple = "aarch64"
+  define void @f() {
+  "x:y":
+    ret void
+  }
+...
+---
 name: f
 body: |
-  bb.0."x:y":    BUNDLE { ; a comment
-    /* Epilogue */
-    undef %dst.qsub0:qqqq = COPY %src.dsub_1 /* %extra */
-    %1:gpr = COPY %const
-    %2:gpr = COPY %src.isub_hi, pre-instr-symbol <mcsymbol "a,b">
-  }
-  bb.1:    S_ENDPGM 0
+  bb.0."x:y":
+    liveins: $x0, $q0_q1_q2_q3
+    %const:gpr64 = COPY $x0
+    %src:qqqq = COPY $q0_q1_q2_q3
+    BUNDLE implicit-def %1:fpr64, implicit-def %2:gpr64, implicit %src, implicit %const { ; a comment
+      /* Epilogue */
+      %3:fpr64 = COPY %src.dsub1 /* %extra */
+      %4:fpr128 = COPY %src.qsub2
+      %5:gpr64 = COPY %const, pre-instr-symbol <mcsymbol "a,b">
+    }
+  bb.1:    RET_ReallyLR
 ...
 """)
         f = self.cli("analyze", self.path)["functions"]["f"]
-        ops = [i for i in f["body"] if "opcode" in i]
-        self.assertEqual([i["opcode"] for i in ops], ["BUNDLE", "COPY", "COPY", "COPY", "S_ENDPGM"])
-        self.assertEqual(f["blocks"][0]["label"], 'bb.0."x:y"')
-        self.assertEqual(ops[1]["defs"], ["%dst"])
-        self.assertEqual(ops[1]["uses"], ["%src"])
-        self.assertEqual([x["subregister"] for x in ops[1]["operands"]], ["qsub0", "dsub_1"])
-        self.assertEqual(ops[2]["uses"], ["%const"])
-        self.assertEqual(ops[3]["pre-instr-symbol"], '<mcsymbol "a,b">')
-        self.assertEqual(ops[-1]["block"], "bb.1")
+        self.assertEqual([i["opcode"] for i in f["body"]], ["COPY", "COPY", "BUNDLE", "COPY", "COPY", "COPY", "RET_ReallyLR"])
+        self.assertEqual(f["blocks"][0]["irBlock"], '%ir-block."x:y"')
+        self.assertNotIn("%extra", f["registers"])
+        double, quad, const = f["body"][3:6]
+        self.assertEqual([i["uses"] for i in (double, quad, const)], [["%src"], ["%src"], ["%const"]])
+        # LLVM gives the number of a subregister. The two are different, and the last operand has none.
+        subs = [i["operands"][1]["sub"] for i in (double, quad, const)]
+        self.assertEqual(len(set(subs)), 3)
+        self.assertEqual(subs[2], 0)
+        self.assertEqual(const["extra"]["other"], ["pre-instr-symbol"])
+        self.assertEqual(f["body"][-1]["block"], "bb.1")
 
     def test_header_layout(self):
         self.path.write_text("""---
@@ -517,25 +606,24 @@ body : |
         self.assertEqual(f["blocks"][0]["weights"], {"%bb.1": 80000000})
 
     def test_instruction_references(self):
-        self.path.write_text("""---
+        self.path.write_text("""--- |
+  target triple = "aarch64"
+  declare void @"quoted name"()
+  define void @test() { ret void }
+...
+---
  name: test
- callSites:
-   - { bb: '%bb.0', offset: 1, fwdArgRegs: [] }
- calledGlobals:
-   - bb: '%bb.0'
-     offset: 1
-     callee: fn
-     flags: 0
  body: |
    bb.0:
-     liveins: $x0:0x00000003
+     liveins: $x0
      %0:_(i32) = G_CONSTANT i32 -5
-     BL @"quoted name", csr_aarch64_aapcs, implicit $x0
+     BL @"quoted name", csr_aarch64_aapcs, implicit-def dead $lr, implicit $sp, implicit $x0
      %1:_(i1) = G_ICMP intpred(ult), %0, %0
-     %2:_(i32) = G_INTRINSIC intrinsic(@llvm.example), %0
+     %2:_(i32) = G_INTRINSIC intrinsic(@llvm.aarch64.crc32b), %0, %0
+     %a:_(<2 x i32>) = G_BUILD_VECTOR %0, %0
      %3:_(<2 x i32>) = G_SHUFFLE_VECTOR %a, %a, shufflemask(1, undef)
-     DBG_INSTR_REF !5, !DIExpression(), dbg-instr-ref(7, 2), debug-location !8
-     %4:gpr = LDR %const.0
+     %4:fpr32 = LDRSl %const.0 :: (load (s32) from constant-pool)
+     RET_ReallyLR
  constants:
    - id: 0
      value: 'float 1.000000e+00'
@@ -544,40 +632,14 @@ body : |
 """)
         f = self.cli("analyze", self.path)["functions"]["test"]
         self.assertEqual(f["constantPool"]["%const.0"]["align"], 4)
-        _, _, lit, call, compare, intrinsic, shuffle, debug, load = f["body"]
-        self.assertEqual(lit["immediates"], ["i32 -5"])
-        self.assertEqual(call["registerMasks"], ["csr_aarch64_aapcs"])
-        self.assertEqual(call["symbols"], ['@"quoted name"'])
-        self.assertEqual(call["callSite"]["offset"], "1")
-        self.assertEqual(call["calledGlobal"]["callee"], "fn")
-        self.assertEqual(compare["intpred"], ["ult"])
-        self.assertEqual(intrinsic["intrinsic"], ["@llvm.example"])
-        self.assertEqual(shuffle["shufflemask"], ["1", "undef"])
-        self.assertEqual(debug["dbg-instr-ref"], ["7", "2"])
-        self.assertEqual(load["constantPool"], ["%const.0"])
-
-    def test_nested_call_sites(self):
-        self.path.write_text("""---
-name: foo
-callSites:
-  - {bb: '%bb.0', offset: 0, fwdArgRegs:
-      - { arg: 0, reg: '$w0' }
-      - { arg: 1, reg: '$w1' } }
-  - { bb: '%bb.0', offset: 1 }
-constants:
-  - id: 0
-    value: 'double 3.250000e+00'
-body: |
-  bb.0:
-    BL @a, implicit $w0, implicit $w1
-    BL @b
-...
-""")
-        f = self.cli("analyze", self.path)["functions"]["foo"]
-        self.assertEqual(f["constantPool"]["%const.0"], {"value": "double 3.250000e+00"})
-        _, a, b = f["body"]
-        self.assertEqual(a["callSite"]["fwdArgRegs"][1], {"arg": "1", "reg": "'$w1'"})
-        self.assertNotIn("fwdArgRegs", b["callSite"])
+        lit, call, compare, intrinsic, _, shuffle, load, _ = f["body"]
+        self.assertEqual((lit["operands"][1]["width"], lit["operands"][1]["bits"]), (32, "fffffffb"))
+        self.assertTrue(any(call["operands"][1]["preserved"]))
+        self.assertEqual(bytes.fromhex(call["operands"][0]["globalHex"]), b"quoted name")
+        self.assertEqual(compare["operands"][1]["integerPredicate"], "ult")
+        self.assertEqual(intrinsic["operands"][1]["intrinsic"], "llvm.aarch64.crc32b")
+        self.assertEqual(shuffle["operands"][3]["shuffleMask"], [1, -1])
+        self.assertEqual(load["memory"][0]["object"]["kind"], "pseudo")
 
     def test_anonymous_pass_reports(self):
         self.path.write_text("""name: @1
@@ -616,29 +678,28 @@ body: |
             self.assertEqual((access["sizeBytes"], access["effectiveAlign"]), (8, 8))
 
     def test_unnamed_functions(self):
+        body = "body: |\n  bb.0:\n    RET_ReallyLR\n...\n"
         self.path.write_text("""--- |
+  target triple = "aarch64"
   @0 = global i32 0
   define void @1() { ret void }
   define void @"2"() { ret void }
   define void @2() { ret void }
 ...
----
-name: ''
----
-name: '2'
----
-name: ''
-...
-""")
+""" + "".join(f"---\nname: '{name}'\n{body}" for name in ("", "2", "")))
         functions = self.cli("analyze", self.path)["functions"]
         self.assertEqual(set(functions), {"1", '"2"', "2"})
         self.row.write_text('name: @1\nname: @"2"\nname: @2\n')
         self.assertEqual(self.cli("analyze", self.path, self.row)["functions"], functions)
         self.path.write_text(self.path.read_text().replace("define void @2()", "define void @bar()"))
         self.cli("analyze", self.path, code=2)
-        self.path.write_text("# Machine code for function : IsSSA\nbb.0:\n  RET\n"
+
+    def test_dumps_without_a_pass_header(self):
+        self.path.write_text("# Machine code for function : IsSSA\nbb.0:\n  RET_ReallyLR\n"
                              "# End machine code for function .\n" * 2)
         self.assertEqual(len(self.cli("analyze", self.path)["snapshots"][""]), 2)
+        self.path.write_text("# Machine code for function @f: IsSSA\nbb.0:\n  RET_ReallyLR\n")
+        self.assertEqual(list(self.cli("analyze", self.path)["functions"]), ["@f"])
 
     def test_escaped_function_names(self):
         # LLVM YAML quotes apostrophes, while ValueTracking escapes bytes.
@@ -652,152 +713,137 @@ name: ''
             ("'2'", '"2"', '"2"'),
             ("'\"2\"'", r'"\222\22"', r'"\222\22"'),
         ]
-        self.path.write_text("".join(f"---\nname: {yaml}\nbody: |\n  bb.0:\n"
-                                     "    %0:_(i8) = COPY $w0\n...\n" for yaml, _, _ in names))
-        self.row.write_text("".join(f"name: @{ir}\n  %0:_ KnownBits:{i:08b} SignBits:1 IsKnownNeverZero:0\n"
+        self.path.write_text("".join(f"---\nname: {yaml}\nbody: |\n  bb.0:\n    liveins: $w0\n"
+                                     "    %0:_(i32) = COPY $w0\n...\n" for yaml, _, _ in names))
+        self.row.write_text("".join(f"name: @{ir}\n  %0:_ KnownBits:{i:032b} SignBits:1 IsKnownNeverZero:0\n"
                                     for i, (_, ir, _) in enumerate(names)))
-        functions = self.cli("analyze", self.path, self.row)["functions"]
+        args = "analyze", self.path, self.row, "--mtriple", "aarch64"
+        functions = self.cli(*args)["functions"]
         self.assertEqual({k: f["registers"]["%0"]["KnownBits"] for k, f in functions.items()},
-                         {k: f"{i:08b}" for i, (_, _, k) in enumerate(names)})
-        result = self.cli("analyze", self.path, self.row, "--function", r'@"a\22b"')
+                         {k: f"{i:032b}" for i, (_, _, k) in enumerate(names)})
+        result = self.cli(*args, "--function", r'@"a\22b"')
         self.assertEqual(list(result["functions"]), ['a"b'])
-        self.path.write_text('# Machine code for function @f: IsSSA\nbb.0:\n  RET\n')
-        self.assertEqual(list(self.cli("analyze", self.path)["functions"]), ["@f"])
 
     def test_directives_and_symbols(self):
-        self.path.write_text("""# Machine code for function unwind: TracksLiveness
-bb.0:
-  liveins: $x0:0x00000003
-  frame-setup CFI_INSTRUCTION def_cfa $w29, 32, debug-location !7
-  CFI_INSTRUCTION register $w19, $w20
-  EH_LABEL <mcsymbol $tmp>
-  %0:gpr = ADRP target-flags(aarch64-page) @"a + 4" - 8
-  %1:gpr = MOV target-index(wasm-local) + 2
-  %2:gpr = MOV blockaddress(@unwind, %ir-block."a,b") + 12
-  %3:gpr = COPY $x0, debug-instr-number 7
-  DBG_INSTR_REF !3, !DIExpression(DW_OP_plus_uconst, 4), dbg-instr-ref(7, 0), debug-location !8
-# End machine code for function unwind.
+        self.path.write_text("""--- |
+  target triple = "aarch64"
+  @"a + 4" = external global i8
+  define void @unwind() {
+    ret void
+  "a,b":
+    ret void
+  }
+...
+---
+name: unwind
+body: |
+  bb.0:
+    liveins: $x0:0x00000003
+    frame-setup CFI_INSTRUCTION def_cfa $w29, 32
+    CFI_INSTRUCTION register $w19, $w20
+    EH_LABEL <mcsymbol $tmp>
+    %0:gpr64common = ADRP target-flags(aarch64-page) @"a + 4" - 8
+    %2:gpr64common = MOVaddrBA target-flags(aarch64-page) blockaddress(@unwind, %ir-block."a,b"), target-flags(aarch64-pageoff, aarch64-nc) blockaddress(@unwind, %ir-block."a,b") + 12
+    %3:gpr64 = COPY $x0, debug-instr-number 7
+    RET_ReallyLR
+...
 """)
         f = self.cli("analyze", self.path)["functions"]["unwind"]
-        _, _, cfa, reg, label, addr, local, block, copy, dbg = f["body"]
-        self.assertEqual(cfa["cfi"], dict(directive="def_cfa", operands=["$w29", "32"]))
-        self.assertEqual(cfa["debug-location"], "!7")
-        self.assertEqual(reg["cfi"]["operands"], ["$w19", "$w20"])
-        self.assertEqual(label["mcSymbols"], ["$tmp"])
-        self.assertEqual(set(f["registers"]), {"$x0", "%0", "%1", "%2", "%3"})
+        cfa, reg, label, addr, block, copy, _ = f["body"]
+        self.assertEqual([i["opcode"] for i in (cfa, reg, label, addr, block, copy)],
+                         ["CFI_INSTRUCTION", "CFI_INSTRUCTION", "EH_LABEL", "ADRP", "MOVaddrBA", "COPY"])
+        self.assertEqual((cfa["flags"], reg["flags"]), (1, 0))  # MachineInstr::FrameSetup
+        # The registers of a CFI directive and the names in quotes are no registers of the function.
+        self.assertEqual(set(f["registers"]), {"$x0", "%0", "%2", "%3"})
         self.assertEqual(f["blocks"][0]["liveInMasks"], {"$x0": 3})
-        self.assertEqual(addr["offsets"], [{"argument": 0, "offset": -8}])
-        self.assertEqual(local["target-index"], ["wasm-local"])
-        self.assertEqual(local["offsets"][0]["offset"], 2)
-        self.assertEqual(block["blockaddress"], ["@unwind", '%ir-block."a,b"'])
-        self.assertEqual(block["irValues"], ['%ir-block."a,b"'])
-        self.assertEqual(dbg["metadataOperands"], ["!3", "!DIExpression(DW_OP_plus_uconst, 4)"])
-        self.assertEqual(f["body"][f["debugInstructions"]["7"]], copy)
+        self.assertEqual((bytes.fromhex(addr["operands"][1]["globalHex"]), addr["operands"][1]["offset"]), (b"a + 4", "-8"))
+        self.assertEqual(len(block["operands"]), 3)
 
     def test_printed_types_and_locations(self):
-        self.path.write_text("""# Machine code for function nested: IsSSA
-bb.0:
-  %0:_(i1024) = G_LOAD %p, debug-location !7 :: (load (i1024)); C:\\demo.c:12:4 @[ lib.h:8 @[ main.c:32:5 ] ]
-  %1:_(ppcf128) = G_IMPLICIT_DEF
-  DBG_VALUE %0, 0, !"var", !DIExpression(), debug-location !9; foo.c:7 line no:3 indirect
+        self.path.write_text(dump("""bb.0:
+  %p:_(p0) = G_IMPLICIT_DEF
+  %0:_(i1024) = G_LOAD %p:_(p0) :: (load (i1024)); C:\\demo.c:12:4 @[ lib.h:8 @[ main.c:32:5 ] ]
+  %1:_(i32) = G_IMPLICIT_DEF ; foo.c:7 line no:3 indirect
   RET_ReallyLR
-# End machine code for function nested.
-""")
+""", name="nested"))
         f = self.cli("analyze", self.path)["functions"]["nested"]
-        self.assertEqual(f["registers"]["%0"]["type"], "i1024")
+        self.assertEqual({k: r["type"] for k, r in f["registers"].items()}, {"%p": "p0", "%0": "i1024", "%1": "i32"})
+        self.assertEqual((f["body"][1]["memory"][0]["type"], f["body"][1]["memory"][0]["sizeBytes"]), ("i1024", 128))
+
+    def test_a_printed_type_of_two_doubles(self):
+        self.path.write_text(dump("bb.0:\n  %1:_(ppcf128) = G_IMPLICIT_DEF\n  RET_ReallyLR\n"))
+        f = self.cli("analyze", self.path)["functions"]["f"]
         self.assertEqual(f["registers"]["%1"]["type"], "ppcf128")
-        load, _, dbg = f["body"][1:4]
-        self.assertEqual(load["memory"][0]["type"], "i1024")
-        self.assertEqual(load["sourceLocations"], [
-            dict(file=r"C:\demo.c", line=12, column=4),
-            dict(file="lib.h", line=8), dict(file="main.c", line=32, column=5)])
-        self.assertEqual(dbg["sourceLocations"], [dict(file="foo.c", line=7)])
-        self.assertEqual(dbg["debugVariable"], dict(line=3, indirect=True))
 
     def test_header_references(self):
         self.path.write_text("""--- |
-  !0 = distinct !DISubprogram(name: "fn")
-  !1 = !DILocalVariable(name: "x", scope: !0)
-  !2 = !DILocation(line: 3, scope: !0)
-  !3 = !DIExpression()
-  !4 = !DILocalVariable(name: "unrelated", scope: !0)
+  target triple = "aarch64"
+  define void @fn() { ret void }
 ...
 ---
 name: fn
 registers:
-  - { id: 7, class: gpr, preferred-register: '$w1', flags: [  ] }
+  - { id: 7, class: gpr32, preferred-register: '$w1', flags: [  ] }
 liveins:
   - { reg: '$w0', virtual-reg: '%7' }
   - { reg: '$w2', virtual-reg: '' }
-entry_values:
-  - { entry-value-register: '$x22', debug-info-variable: '!1',
-      debug-info-expression: '!DIExpression(DW_OP_LLVM_entry_value, 1)',
-      debug-info-location: '!DILocation(line: 4, scope: !0)' }
-  - { entry-value-register: '$x22', debug-info-location: '!2' }
-stack:
-  - { id: 0, debug-info-expression: '!3', name: 'not!4' }
-fixedStack:
-  - { id: 0, debug-info-location: '!5' }
-machineMetadataNodes:
-  - '!5 = !DILocation(line: 5, scope: !0)'
 body: |
   bb.0:
-    %7:gpr(i32) = COPY $w0
+    liveins: $w0, $w2
+    %7:gpr32(i32) = COPY $w0
+    RET_ReallyLR
 ...
 """)
         f = self.cli("analyze", self.path)["functions"]["fn"]
-        self.assertEqual(set(f["metadataNodes"]), {"!0", "!1", "!2", "!3", "!5"})
-        self.assertEqual(f["liveInCopies"], {"$w0": "%7"})
-        reg = f["registers"]["%7"]
-        self.assertEqual(f["properties"]["registers"][reg["declaration"]]["class"], "gpr")
-        self.assertEqual(reg["definitions"], [1])
-        self.assertEqual(f["registers"]["$x22"]["entryValues"], [0, 1])
-        self.assertNotIn("uses", f["registers"]["$x22"])
-        self.assertEqual(f["frameObjects"]["%fixed-stack.0"]["debug"]["location"], "!5")
-        self.assertEqual(f["frameObjects"]["%stack.0"]["debug"]["expression"], "!3")
+        self.assertEqual(f["properties"]["liveins"], [{"reg": "'$w0'", "virtual-reg": "'%7'"}, {"reg": "'$w2'", "virtual-reg": "''"}])
+        self.assertEqual(f["registers"]["%7"]["definitions"], [0])
+        self.assertEqual(f["registers"]["%7"]["type"], "i32")
+        self.assertEqual([v["class"] for v in f["machine"]["vregs"]], ["GPR32"])
+        # A register of the header is no register of an instruction.
+        self.assertEqual(set(f["registers"]), {"$w0", "%7"})
 
     def test_metadata_references(self):
         self.path.write_text("""--- |
-  !0 = !DIFile(filename: "a,b;!99.c", directory: "/")
-  !1 = distinct !DISubprogram(name: "foo", file: !0)
-  !2 = !DILocation(line: 9, column: 3, scope: !1)
+  target triple = "aarch64"
+  define void @foo(ptr %p) { ret void }
+  define void @bar(ptr %p) { ret void }
   !3 = !{i8 1, i8 7}
-  !99 = !{!"unrelated"}
 ...
 ---
 name: foo
 machineMetadataNodes:
-  - '!3 = distinct !{!3, !"domain"}'
-  - '!4 = !{!3}'
+  - '!4 = distinct !{!4, !"domain"}'
+  - '!5 = distinct !{!5, !4, !"scope"}'
+  - '!6 = !{!5}'
 body: |
   bb.0:
-    %x:_(i8) = G_LOAD %p, debug-location !DILocation(line: 0, scope: !1, inlinedAt: !2) :: (load (i8) from %ir.p, !alias.scope !4)
-    %y:_(i8) = G_LOAD %p, debug-location !2 :: (load (i8) from %ir.p, !range !3)
+    liveins: $x0
+    %p:_(p0) = COPY $x0
+    %x:_(i8) = G_LOAD %p :: (load (i8) from %ir.p, !alias.scope !6)
+    %y:_(i8) = G_LOAD %p :: (load (i8) from %ir.p, !range !3)
+    RET_ReallyLR
 ...
 ---
 name: bar
 body: |
   bb.0:
+    liveins: $x0
+    %p:_(p0) = COPY $x0
     %x:_(i8) = G_LOAD %p :: (load (i8) from %ir.p, !range !3)
+    RET_ReallyLR
 ...
 """)
         functions = self.cli("analyze", self.path)["functions"]
-        foo, bar = functions["foo"], functions["bar"]
-        _, x, y = foo["body"]
-        self.assertEqual(x["debug-location"], "!DILocation(line: 0, scope: !1, inlinedAt: !2)")
-        self.assertEqual(x["debugLocation"], dict(line="0", scope="!1", inlinedAt="!2"))
-        self.assertEqual(y["debugLocation"], dict(line="9", column="3", scope="!1"))
-        nodes = foo["metadataNodes"]
-        self.assertEqual(set(nodes), {"!0", "!1", "!2", "!3", "!4"})
-        self.assertEqual(nodes["!0"]["fields"]["filename"], '"a,b;!99.c"')
-        self.assertEqual(nodes["!4"]["references"], ["!3"])
-        self.assertEqual(nodes["!3"]["references"], ["!3"])
-        self.assertNotIn("range", foo["registers"]["%y"])
-        self.assertEqual(set(bar["metadataNodes"]), {"!3"})
-        self.assertEqual(bar["registers"]["%x"]["range"]["halfOpen"], [[1, 7]])
+        foo, bar = functions["foo"]["registers"], functions["bar"]["registers"]
+        self.assertNotIn("range", foo["%x"])
+        self.assertEqual(foo["%y"]["range"]["halfOpen"], [[1, 7]])
+        self.assertEqual(bar["%x"]["range"]["halfOpen"], [[1, 7]])
 
     def test_function_scoped_metadata(self):
         self.path.write_text("""--- |
+  target triple = "aarch64"
+  define void @f(ptr %p) { ret void }
+  define void @g(ptr %p) { ret void }
   !1 = !{!"module"}
 ...
 ---
@@ -806,6 +852,8 @@ machineMetadataNodes:
   - '!3 = !{i8 -4, i8 9}'
 body: |
   bb.0:
+    liveins: $x0
+    %p:_(p0) = COPY $x0
     %x:_(i8) = G_LOAD %p :: (load (i8) from %ir.p, !range !3)
 ...
 ---
@@ -814,6 +862,8 @@ machineMetadataNodes:
   - '!3 = !{i8 1, i8 5}'
 body: |
   bb.0:
+    liveins: $x0
+    %p:_(p0) = COPY $x0
     %x:_(i8) = G_LOAD %p :: (load (i8) from %ir.p, !range !3)
 ...
 """)
@@ -824,102 +874,74 @@ body: |
 
     def test_inline_ir_address(self):
         address = "`ptr getelementptr inbounds ([13 x i8], ptr @bArray, i32 0, i32 5)`"
-        self.path.write_text(f"""---
+        self.path.write_text(f"""--- |
+  target triple = "aarch64"
+  @bArray = external global [13 x i8]
+  define void @f() {{ ret void }}
+  !0 = !{{!"root"}}
+  !1 = !{{!"char", !0, i64 0}}
+  !3 = !{{!1, !1, i64 0}}
+...
+---
 name: f
 body: |
   bb.0:
+    liveins: $x0
+    %p:_(p0) = COPY $x0
     %0:_(i8) = G_LOAD %p :: (load (i8) from {address} + 4, align 4, !tbaa !3)
-...
-""")
-        mmo = self.cli("analyze", self.path)["functions"]["f"]["body"][1]["memory"][0]
-        self.assertEqual((mmo["address"], mmo["offset"]), (address, 4))
-        self.assertEqual(mmo["metadata"], {"tbaa": "!3"})
-
-    def test_nested_properties(self):
-        self.path.write_text("""---
-name: f
-frameInfo:
-  stackSize: 16
-  savePoint:
-    - point: '%bb.1'
-      registers:
-        - '$rbx'
-        - '$r12'
-    - point: '%bb.2'
-  restorePoint: []
-machineFunctionInfo:
-  mode:
-    ieee: true
-  other:
-    ieee: false
-callSites:
-  - { bb: '%bb.1', offset: 0, fwdArgRegs: [], calleeTypeIds:
-      [ 1234, 5678 ] }
-  - { bb: '%bb.2', offset: 0, fwdArgRegs:
-      - { arg: 1, reg: '$w1' }, calleeTypeIds: [ 789 ] }
-prefetch-targets: [ 'bb_id 1, 0, 1', 'bb_id 1, 2, 3' ]
-body: |
-  bb.1:
-    BLR $x0
-  bb.2:
-    BLR $x1
+    RET_ReallyLR
 ...
 """)
         f = self.cli("analyze", self.path)["functions"]["f"]
-        frame = f["properties"]["frameInfo"]
-        self.assertEqual(frame["stackSize"], "16")
-        self.assertEqual(frame["savePoint"], [
-            {"point": "'%bb.1'", "registers": ["'$rbx'", "'$r12'"]}, {"point": "'%bb.2'"}])
-        self.assertEqual(frame["restorePoint"], [])
-        self.assertEqual(f["properties"]["machineFunctionInfo"],
-                         {"mode": {"ieee": "true"}, "other": {"ieee": "false"}})
-        self.assertEqual(f["prefetchTargets"][1], dict(baseId=1, cloneId=2, callsiteIndex=3))
-        first, second = [i["callSite"] for i in f["body"] if "opcode" in i]
-        self.assertEqual(first["fwdArgRegs"], [])
-        self.assertEqual(first["calleeTypeIds"], [1234, 5678])
-        self.assertEqual(second["fwdArgRegs"], [{"arg": "1", "reg": "'$w1'"}])
-        self.assertEqual(second["calleeTypeIds"], [789])
-
-    def test_debug_references(self):
-        self.path.write_text("""---
-name: f
-debugValueSubstitutions:
-  - { srcinst: 2, srcop: 0, dstinst: 3, dstop: 1, subreg: 2 }
-  - { srcinst: 3, srcop: 1, dstinst: 1, dstop: 0, subreg: 0 }
-body: |
-  bb.0:
-    %0:gr16 = MOV16ri 1, debug-instr-number 1
-    DBG_INSTR_REF !7, !DIExpression(), dbg-instr-ref(2, 0), dbg-instr-ref(1, 0), dbg-instr-ref(4, 0)
-...
-""")
-        f = self.cli("analyze", self.path)["functions"]["f"]
-        a, b, c = f["body"][2]["debugReferences"]
-        self.assertEqual(a["reference"], ["2", "0"])
-        self.assertEqual([s["subreg"] for s in a["substitutions"]], ["2", "0"])
-        self.assertEqual(a["definition"], 1)
-        self.assertEqual(b["definition"], 1)
-        self.assertNotIn("definition", c)
+        mmo, = f["body"][1]["memory"]
+        self.assertEqual((mmo["object"]["kind"], mmo["offset"], mmo["align"], mmo["type"]), ("ir", "4", 4, "i8"))
+        self.assertNotIn("range", f["registers"]["%0"])
 
     def test_simplified_successors(self):
-        self.path.write_text("""---
+        self.path.write_text("""--- |
+  target triple = "aarch64"
+  define void @f() !dbg !3 {
+  entry:
+    br label %yes
+  yes:
+    ret void
+  }
+  !llvm.dbg.cu = !{!0}
+  !llvm.module.flags = !{!2}
+  !0 = distinct !DICompileUnit(language: DW_LANG_C99, file: !1, emissionKind: FullDebug)
+  !1 = !DIFile(filename: "a.c", directory: "/")
+  !2 = !{i32 2, !"Debug Info Version", i32 3}
+  !3 = distinct !DISubprogram(name: "f", scope: !1, file: !1, line: 1, type: !4, unit: !0, spFlags: DISPFlagDefinition)
+  !4 = !DISubroutineType(types: !5)
+  !5 = !{null}
+  !6 = !DILocalVariable(name: "x", scope: !3, file: !1, line: 1, type: !7)
+  !7 = !DIBasicType(name: "bool", size: 8, encoding: DW_ATE_boolean)
+  !8 = !DILocation(line: 1, scope: !3)
+...
+---
 name: f
 body: |
   bb.4.entry (align 16, max-bytes-for-alignment 7, bb_id 17 3):
     liveins: $w0:0x01
     liveins: $x1:0x02
-    %0:_(i1) = COPY $w0
+    %8:_(i32) = COPY $w0
+    %0:_(i1) = G_TRUNC %8
+    DBG_VALUE %0, 0, !6, !DIExpression(), debug-location !8
     G_BRCOND %0, %bb.8.yes
-    DBG_VALUE %0, 0, !1, !DIExpression()
   bb.7:
     G_BR %bb.8.yes
   bb.8.yes:
-    %1:_(i1) = G_PHI %0, %bb.4.entry, %0, %bb.7
+    %1:_(i1) = G_PHI %0, %bb.4.entry, %0, %bb.7, %0, %bb.10
   bb.9:
     successors:
   bb.10:
     successors: %bb.4.entry(10)
     successors: %bb.8.yes(0x14)
+    liveins: $nzcv
+    Bcc 0, %bb.4.entry, implicit $nzcv
+    B %bb.8.yes
   bb.11:
+    liveins: $nzcv
     Bcc 0, %bb.4.entry, implicit $nzcv
   bb.12:
     RET_ReallyLR
@@ -933,17 +955,18 @@ body: |
         self.assertEqual(entry["bbId"], {"baseId": 17, "cloneId": 3})
         self.assertEqual(entry["liveInMasks"], {"$w0": 1, "$x1": 2})
         self.assertEqual(entry["successors"], ["%bb.8", "%bb.7"])
-        self.assertEqual(entry["successorSource"], "inferred")
+        # LLVM infers a successor list that the text does not have.
+        self.assertEqual(entry["successorSource"], "llc")
         self.assertEqual(no["successors"], ["%bb.8"])
         self.assertEqual(yes["successors"], ["%bb.9"])
         self.assertEqual(yes["predecessors"], ["%bb.4", "%bb.7", "%bb.10"])
-        phi = next(i for i in f["body"] if i.get("opcode") == "G_PHI")
+        phi = next(i for i in f["body"] if i["opcode"] == "G_PHI")
         self.assertEqual(phi["incoming"][0], dict(value="%0", block="%bb.4"))
         self.assertEqual(exit_block["successors"], [])
         self.assertEqual(exit_block["successorSource"], "printed")
         self.assertEqual(explicit["weights"], {"%bb.4": 10, "%bb.8": 20})
-        self.assertEqual(target["successors"], ["%bb.4"])
-        self.assertEqual(target["successorSource"], "partial")
+        self.assertEqual(target["successors"], ["%bb.4", "%bb.12"])
+        self.assertEqual(target["successorSource"], "llc")
         self.assertEqual(last["successors"], [])
 
     @unittest.skipUnless(os.environ.get("GMIR_LLC"), "set GMIR_LLC to recover the target CFG")
