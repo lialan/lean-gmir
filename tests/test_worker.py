@@ -1,6 +1,6 @@
 """The protocol and the methods of the Lean worker, and the functions that the other tests use to send a request to it.
 
-The C++ driver uses the methods `eval`, `validate`, `wordSymKind` and `capabilities`.
+The C++ driver uses the methods `eval`, `validate` and `proofChoice`.
 """
 import json
 from pathlib import Path
@@ -101,6 +101,18 @@ class Protocol(unittest.TestCase):
             self.assertEqual({c["status"] for c in certs}, {"proved"})
             self.assertEqual(call("replay", [dict(x, certificate=c) for x, c in zip(batch, certs, strict=True)]),
                              [dict(status="replay_accepted", checked=c) for c in certs])
+
+    def test_proof_choice(self):
+        dags = call("capabilities", [])["checked"]
+        for i in range(0, len(dags), 64):
+            rules = dags[i:i+64]
+            kinds = call("wordSymKind", rules)
+            self.assertEqual(call("proofChoice", rules),
+                             [kind if kind is not None else i + j for j, kind in enumerate(kinds)])
+
+        miss, invalid = call("proofChoice", [xor(24)["dag"], {}])
+        self.assertIsNone(miss)
+        self.assertEqual(invalid["diagnostic"], "malformed")
 
     def test_known_bits(self):
         job = xor()

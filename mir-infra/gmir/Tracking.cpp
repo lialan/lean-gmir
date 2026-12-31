@@ -969,8 +969,6 @@ static V
 workerBatch(const Options &Opt, StringRef Method, A Items,
             function_ref<std::string(size_t, StringRef)> Locate = nullptr) {
   size_t Count = Items.size();
-  if (Method == "capabilities")
-    return askWorker(Opt, Method, std::move(Items));
   // The decoder reads the same statement in each item of one request.
   const auto &First = obj(Items.front());
   O Dag(First.get("dag") ? object(First, "dag") : First);
@@ -3120,18 +3118,13 @@ O selectRewriteProof(const Options &Opt, O Binding) {
   // the same predicate on the complete decoded statement in the kernel.
   if (Opt.command == "prove" || Opt.command == "verify" ||
       Opt.command == "export-lean") {
-    auto Kind = runWorker(Opt, "wordSymKind", O(object(Binding, "dag")));
-    if (Kind.getAsString()) {
-      Binding["wordSym"] = std::move(Kind);
-    } else {
-      auto Catalog = workerBatch(Opt, "capabilities", {});
-      for (auto [Index, Candidate] :
-           llvm::enumerate(array(obj(Catalog), "checked")))
-        if (Candidate == field(Binding, "dag")) {
-          Binding["registry"] = Index;
-          break;
-        }
-    }
+    auto Choice = runWorker(Opt, "proofChoice", O(object(Binding, "dag")));
+    if (Choice.getAsString())
+      Binding["wordSym"] = std::move(Choice);
+    else if (auto Index = Choice.getAsInteger())
+      Binding["registry"] = *Index;
+    else
+      require(Choice == V(nullptr), "invalid proof selector");
   }
   return Binding;
 }

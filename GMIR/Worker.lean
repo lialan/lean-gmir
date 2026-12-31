@@ -93,8 +93,8 @@ def query (method : String) (j : Json) : Result Json := do
   return verdict "proved"
 
 -- Index once per worker. The key retains the entire canonical statement.
-def theoremIndex : Std.HashMap String String :=
-  Std.HashMap.ofList (checkedRules.map fun c => (c.rule.json.compress, c.lemmaName))
+def theoremIndex : Std.HashMap String (Nat × String) :=
+  Std.HashMap.ofList (checkedRules.zipIdx.map fun (c, i) => (c.rule.json.compress, i, c.lemmaName))
 
 def resultOf (hw : Hardware) (method : String) (j : Json) : Result Json := do
   if method == "evalFold" || method == "evalPinnedFold" then
@@ -103,11 +103,14 @@ def resultOf (hw : Hardware) (method : String) (j : Json) : Result Json := do
   if method == "feasible" || method == "implies" then return ← query method j
   -- Candidate selection only. Certificates reduce the check again in the kernel.
   if method == "wordSym" then return toJson (WordSym.check (← GMIR.decode j))
-  if method == "wordSymKind" then
+  if method == "wordSymKind" || method == "proofChoice" then
     let r ← hw.decode j
     if WordSym.check r then return .str "eq-v1"
     if WordSym.checkRefine r then return .str "refine-v1"
     if WordSym.checkGuard r then return .str "guard-v1"
+    -- The native driver only needs the index, not the entire catalog.
+    if method == "proofChoice" then
+      return toJson (theoremIndex[j.compress]?.map Prod.fst)
     return .null
   let dag ← j.getObjVal? "dag"
   let r ← hw.decode dag
@@ -135,7 +138,7 @@ def resultOf (hw : Hardware) (method : String) (j : Json) : Result Json := do
                             ("witness",witness),("observed",row)]
   else
     if !replay && j != Json.mkObj fields then throw "unexpected field"
-    if let some lemmaName := theoremIndex[dag.compress]? then
+    if let some (_, lemmaName) := theoremIndex[dag.compress]? then
       answer := Json.mkObj [("status",.str "proved"),("lemma",.str lemmaName),("dag",dag)]
   if replay then
     if j != Json.mkObj (("certificate",cert)::fields) || cert != answer ||
@@ -154,7 +157,7 @@ def request (hw : Hardware) (j : Json) : Result Json := do
       ("maxNodes",toJson 64), ("queries",toJson ["defined-mask-cube"]),("flags",toJson ([] : List String)),("effects",.str "pure"),
       ("gfx1100IEEE",toJson hw.names),
       ("checked",toJson (checkedRules.map fun c => c.rule.json))]
-  if !["evalFold","evalPinnedFold","evalIntrinsic","verifyBatch","validate","eval","checkWitness","wordSym","wordSymKind","replay","implies","feasible"].contains method then throw "unsupported"
+  if !["evalFold","evalPinnedFold","evalIntrinsic","verifyBatch","validate","eval","checkWitness","wordSym","wordSymKind","proofChoice","replay","implies","feasible"].contains method then throw "unsupported"
   if items.isEmpty then throw "empty"
   return .arr (items.map fun i => match resultOf hw method i with
     | .ok j => j

@@ -127,6 +127,7 @@ requests, and no request tries input values.
 | `verifyBatch` | a | Find the exact canonical statement in `checkedRules`, the list of the registered theorems. A statement that is not in the list gives `unknown`, without an evaluation. |
 | `implies`, `feasible` | c | Decide the inclusion of two sets of known bits from their masks. The answer is no verdict about a rewrite. |
 | `wordSym`, `wordSymKind` | f | Select a proof form for a rule. The kernel reduces the check again in the certificate. |
+| `proofChoice` | f | Try `wordSymKind` first, then look up the complete canonical statement in `checkedRules`. Return the proof form, the rule index or null. |
 | `validate` | f | Decode the rule and evaluate nothing. |
 | `eval` | b | Evaluate one row that the request supplies. The request must state its purpose: `user-eval`, `check-model` or `replay-witness`. |
 | `checkWitness`, `replay` | b | Check one recorded witness, or compare a certificate with the rule. |

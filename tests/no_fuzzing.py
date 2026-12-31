@@ -304,8 +304,8 @@ EXCEPTIONS = {
     ("GMIR/WordSym.lean", "eval", "c1af8e9159ac8958c9f71a43"): "evaluate normalized expressions in the certificate environment",
     ("GMIR/Worker.lean", "Hardware", "01db843fd000ded59fd7f0fc"): "interface for user-supplied intrinsic requests",
     ("GMIR/Worker.lean", "evaluate", "c5dcf03f050d495ae0f80b81"): "decode one user input, solver model or certificate witness",
-    ("GMIR/Worker.lean", "resultOf", "29ffdb2b155f04143aa87ddd"): "dispatch a user query, certificate row or solver witness",
-    ("GMIR/Worker.lean", "request", "96e277a01d5d43f8ae01269f"): "dispatch user-supplied protocol operands or certificate rows",
+    ("GMIR/Worker.lean", "resultOf", "1d7746ae8c44e456d4441472"): "dispatch a user query, certificate row or solver witness",
+    ("GMIR/Worker.lean", "request", "4e47a6f333bff401459936ba"): "dispatch user-supplied protocol operands or certificate rows",
     ("GMIR/Worker.lean", "parse", "0ec03f5aadae1be8b8336cf3"): "decode a user-supplied protocol frame",
     ("GMIR/X86.lean", "lane", "9fdad89bafeb2d964ec1dc80"): "single lane arithmetic on the supplied user operands",
     ("Main.lean", "main", "d85413e268d2a02cff75f1a0"): "dispatch user-supplied worker commands",
@@ -528,7 +528,7 @@ class Sites:
 
 # These worker queries have no execution path. Dynamic method names and
 # references to the transport itself must still pass the sink check.
-QUERIES = {"validate", "capabilities", "implies", "feasible", "wordSym", "wordSymKind"}
+QUERIES = {"validate", "capabilities", "implies", "feasible", "wordSym", "wordSymKind", "proofChoice"}
 TRANSPORTS = {"call", "exchange", "issue", "replay", "check_refutations", "evaluate_for"}
 DIRECT = {"eval", "evaluate", "evaluate_inputs", "execute", "simulate", "refines", "probe"}
 ROW_FIELDS = {"rows", "samples"}
