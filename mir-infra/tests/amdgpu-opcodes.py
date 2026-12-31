@@ -36,6 +36,9 @@ def scans():
             yield f"{name}_zero_poison_cap_{width}", undefined, capped, PROVED
             yield f"{name}_zero_poison_back_{width}", raw, undefined, REFUTED
         yield f"{name}_of_zero", [constant("r", -1)], [constant("x", 0), f"%r:_(i32) = {op} %x(i32)"], PROVED
+    # A counterexample next to a division executes both programs.
+    quotient = [*X, "%y:_(i32) = COPY $vgpr1", "%q:_(i32) = G_UDIV %x, %y"]
+    yield "of_quotient", *([*quotient, f"%r:_(i32) = {op} %q(i32)"] for op in (HIGH, LOW)), REFUTED
     yield "directions", [*X, f"%r:_(i32) = {HIGH} %x(i32)"], [*X, f"%r:_(i32) = {LOW} %x(i32)"], REFUTED
 
 
@@ -146,7 +149,31 @@ def files():
     return known, unsupported
 
 
+# The legalizer changes two regions, and the second one gets the scan. The proof is a sequence of both regions.
+SEQUENCE = """define i32 @scan(i32 %x, i32 %y) {
+  %low = trunc i32 %x to i8
+  %a = zext i8 %low to i32
+  %sum = add i32 %a, %y
+  %count = call i32 @llvm.ctlz.i32(i32 %sum, i1 false)
+  %result = add i32 %count, %y
+  ret i32 %result
+}
+"""
+
+
+def sequence():
+    Path("amdgpu-scan.ll").write_text(SEQUENCE)
+    report = run("pass", "amdgpu-scan.ll", "--pass", "legalizer", "--file-diff", "--run",
+                 "llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx1250 -global-isel -global-isel-abort=1 %s",
+                 "--strict-ci", "--output", f"{evidence}-sequence", code=0)
+    row = report["runs"][0]["functions"]["scan"]
+    assert (row["status"], row["proofPlan"], row["segments"]) == (PROVED, "region-sequence", 2), row
+    [claim] = Path(f"{evidence}-sequence").rglob("claim-0.lean")
+    assert MEANING[HIGH] in claim.read_text()
+
+
 if __name__ == "__main__" and sys.argv[1] == "prove":
+    sequence()
     known, unsupported = files()
     rows = run("diff", "amdgpu-before.mir", "amdgpu-after.mir", "--forward", "--strict-ci", "--output", evidence,
                code=4)["runs"][0]["functions"]
@@ -163,4 +190,5 @@ if __name__ == "__main__" and sys.argv[1] == "prove":
     assert {name: (rows[name]["status"], rows[name]["reason"]) for name in unsupported} == {
         name: ("UNSUPPORTED", reason) for name, reason in unsupported.items()}
 elif __name__ == "__main__":
-    assert run("replay", "--strict", "--evidence", evidence, code=0)["status"] == "ACCEPTED"
+    for path in (evidence, f"{evidence}-sequence"):
+        assert run("replay", "--strict", "--evidence", path, code=0)["status"] == "ACCEPTED"

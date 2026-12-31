@@ -152,14 +152,8 @@ theorem Piece.sim (p : Piece) (d e : Rel) {r : Rule} (v : r.Valid)
   tree(tree, 0, k + 1, 1);
   s << "\ntheorem programVerified : beforeP.Refines afterP := wrap ";
   tree(tree, 0, k + 1, 2);
-  s << R"(
-open Lean
-run_cmd do
-  for ax in (← collectAxioms ``programVerified) do
-    unless [``propext, ``Classical.choice, ``Quot.sound].contains ax do
-      throwError "unexpected axiom {ax}"
-  IO.println "KERNEL_CHECKED"
-)";
+  s << "\n";
+  emitProgramAudit(s, emitExpansions(s, binding, ps));
   return code;
 }
 } // namespace mir

@@ -263,14 +263,11 @@ def observation (p : Program) : List (Option Nat) :=
 #eval IO.println ("WITNESS " ++ (GMIR.witnessJson (inputs, (observation beforeP).zip (observation afterP))).compress)
 )";
   }
-  if (!Total)
-    s << R"(open Lean
-run_cmd do
-  for ax in (← collectAxioms ``programVerified) do
-    unless [``propext, ``Classical.choice, ``Quot.sound].contains ax do
-      throwError "unexpected axiom {ax}"
-  IO.println "KERNEL_CHECKED"
-)";
+  // totalClaim has these theorems for a claim about the end of the programs.
+  if (!Total) {
+    const auto *Programs = Binding.getArray("programs");
+    emitProgramAudit(s, Programs ? emitExpansions(s, Binding, *Programs) : 0);
+  }
   return code;
 }
 static std::string branchSource(const O &Binding) {

@@ -70,6 +70,8 @@ std::string programRefutation(const O &, bool Cycles, bool Total,
 std::string totalClaim(const O &Binding, bool Negative, bool Cycles);
 void emitInstruction(raw_ostream &, const A &);
 unsigned emitExpansions(raw_ostream &, const O &, const A &);
+// Check the axioms of programVerified and of the expansion theorems.
+void emitProgramAudit(raw_ostream &, unsigned Expansions);
 void emitRewrite(raw_ostream &, const O &, bool GFX1100 = false);
 bool emitWordProof(raw_ostream &, const O &, const A &Target = {},
                    bool DefinedEntry = false);

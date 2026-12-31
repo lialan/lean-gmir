@@ -1006,6 +1006,18 @@ unsigned emitExpansions(raw_ostream &S, const O &Binding, const A &Programs) {
   return Count;
 }
 
+void emitProgramAudit(raw_ostream &S, unsigned Expansions) {
+  S << "open Lean\nrun_cmd do\n  for theoremName in [``programVerified";
+  for (unsigned I = 0; I < Expansions; ++I)
+    S << ", ``expansion" << I;
+  S << R"(] do
+    for ax in (← collectAxioms theoremName) do
+      unless [``propext, ``Classical.choice, ``Quot.sound].contains ax do
+        throwError "unexpected axiom {ax}"
+  IO.println "KERNEL_CHECKED"
+)";
+}
+
 // Each read carries its original lane and the identity of the freeze.
 static void emitFrozenRule(raw_ostream &S, const O &Dag) {
   S << "open GMIR.Freeze\ndef outputs : List (Read × Read) := [";
