@@ -25,7 +25,7 @@ and `pass.log` are the digests in the `capture.json` files of that run. These fi
 commands above. They have no digest of `input.mir`. The function names and the targets are those of
 `tests/test_legalizer.py` in the Phase 2.6 tree, so a run of that test is the probable origin.
 
-This is a run of the frozen compiler. It is not a run of the model pin (`HEADER["llvm"]` in integration/worker.py).
+This is a run of the frozen compiler. It is not a run of the model pin (`pin` in mir-infra/build.sh).
 
 ## Results
 

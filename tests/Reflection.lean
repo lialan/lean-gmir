@@ -2,7 +2,7 @@ import Std.Tactic.BVDecide
 import Lean.Util.CollectAxioms
 import Lean.Elab.Command
 
--- Run via integration/reflection.sh. The replay process replaces only the tactic.
+-- Run via tests/reflection.sh. The replay process replaces only the tactic.
 open Lean
 
 theorem reflected (a b : BitVec 1) (h : a &&& b = 0) : a ||| b = a ^^^ b := by

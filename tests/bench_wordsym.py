@@ -105,23 +105,6 @@ def measure_all(directory):
                 print(json.dumps(dict(iteration=iteration, **row)), flush=True)
 
 
-def profile(directory):
-    # Profile the current checkout even when the benchmark lives in another tree.
-    import cProfile
-    sys.path.insert(0, str(Path.cwd() / "integration"))
-    import proof
-    for path in sorted(directory.glob("wordsym-*.mir")):
-        text = path.read_text()
-        with cProfile.Profile() as profiler:
-            (_, package), = proof.prove_many([(text, *proof.read_rewrite(text))])
-        stats = {entry.code: entry for entry in profiler.getstats()}
-        row = dict(name=path.stem, status=package["body"]["status"] if package else "UNKNOWN")
-        for fn in (proof.search, proof.specialize, proof.call, proof.check_sources):
-            entry = stats.get(fn.__code__)
-            row[fn.__name__] = dict(count=entry.callcount, seconds=entry.totaltime) if entry else None
-        print(json.dumps(row), flush=True)
-
-
 def report(directory):
     seen = set()
     for row in json.loads((directory / "report.json").read_bytes())["results"]:
@@ -150,4 +133,4 @@ def report(directory):
 
 if __name__ == "__main__":
     action, path = sys.argv[1:]
-    {"freeze": freeze, "measure": measure_all, "report": report, "profile": profile}[action](Path(path))
+    {"freeze": freeze, "measure": measure_all, "report": report}[action](Path(path))

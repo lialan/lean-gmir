@@ -3,7 +3,6 @@ import json
 import os
 from pathlib import Path
 import re
-import shutil
 import subprocess
 import tempfile
 import threading
@@ -20,8 +19,6 @@ from slots import slot
 from test_region_report import compared, replay
 from test_regions import gmir
 
-PIN = fx.PIN
-
 
 def setUpModule():
     fx.real_library_checks()
@@ -32,101 +29,6 @@ class Folder(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
-
-
-@fx.real_library_check
-class InstallScript(Folder):
-    """F26-002: integration/ir_tools.sh replaces only a directory that it wrote."""
-    FILES = ("bin/llvm-as", "bin/llvm-dis", "include/llvm/Support/VCSRevision.h")
-
-    def setUp(self):
-        super().setUp()
-        # Stand-ins for the commands that take minutes. They write what the script reads.
-        tools = self.root / "tools"
-        tools.mkdir()
-        for name, code in dict(
-                git=f'case "$*" in *rev-parse*) echo {PIN};; *) tar -c -T /dev/null;; esac',
-                cmake='while [ "$1" != -B ]; do shift; done; mkdir -p "$2"',
-                ninja=f'mkdir -p "$2/bin" "$2/include/llvm/Support"; echo new > "$2/bin/llvm-as"; '
-                      f'echo new > "$2/bin/llvm-dis"; echo {PIN} > "$2/{self.FILES[2]}"').items():
-            (tools / name).write_text("#!/bin/bash\n" + code + "\n")
-            (tools / name).chmod(0o755)
-        self.env = dict(os.environ, PATH=f"{tools}:{os.environ['PATH']}", TMPDIR=str(self.root))
-
-    def install(self, output):
-        return subprocess.run(["bash", fx.ROOT / "integration/ir_tools.sh", self.root, output], env=self.env,
-                              capture_output=True, text=True, timeout=60)
-
-    def content(self, output):
-        return {p: p.read_bytes() for p in output.rglob("*") if p.is_file()}
-
-    def refused(self, output):
-        """The script stops and changes nothing."""
-        before = self.content(output)
-        run = self.install(output)
-        self.assertNotEqual(run.returncode, 0)
-        self.assertIn("not a directory of this script", run.stderr)
-        self.assertEqual(self.content(output), before)
-
-    def fill(self, output, *more):
-        for name in (*self.FILES, *more):
-            (output / name).parent.mkdir(parents=True, exist_ok=True)
-            (output / name).write_text(PIN)
-
-    def test_other_files_stay(self):
-        """A build directory of LLVM has the revision header too. It is not a directory of the script."""
-        self.fill(self.root / "build", "bin/clang")
-        self.refused(self.root / "build")
-        # The names of the script alone say nothing about the owner: these files have no record.
-        self.fill(self.root / "same-names")
-        self.refused(self.root / "same-names")
-        alone = self.root / "alone/bin/llvm-as"
-        alone.parent.mkdir(parents=True)
-        alone.write_text("mine")
-        self.refused(self.root / "alone")
-
-    def test_a_changed_directory_stays(self):
-        """The record has to agree with each file, and there is no other file, directory or link."""
-        own = self.root / "own"
-        self.assertEqual(self.install(own).returncode, 0)
-
-        def link(path, name):
-            moved = self.root / ("moved-" + path.name)
-            (path / name).rename(moved)
-            (path / name).symlink_to(moved)
-        for name, change in dict(
-                file=lambda p: (p / "bin/llvm-as").write_text("mine"), more=lambda p: (p / "notes").write_text("mine"),
-                directory=lambda p: (p / "mine").mkdir(), missing=lambda p: (p / "bin/llvm-dis").unlink(),
-                no_record=lambda p: (p / "ir_tools.sha256").unlink(),
-                record=lambda p: (p / "ir_tools.sha256").write_text(""), link=lambda p: link(p, "bin/llvm-as"),
-                dir_link=lambda p: link(p, "include"), record_link=lambda p: link(p, "ir_tools.sha256"),
-                hidden=lambda p: (p / ".extra\nfile").touch()).items():
-            with self.subTest(name):
-                path = self.root / ("own-" + name)
-                shutil.copytree(own, path)
-                change(path)
-                self.refused(path)
-        (self.root / "link").symlink_to(own)
-        self.refused(self.root / "link")
-        self.assertTrue((self.root / "link").is_symlink())
-
-    def test_own_directory_is_replaced(self):
-        neighbor = self.root / "tools-out.tmp/keep"
-        neighbor.parent.mkdir()
-        neighbor.write_text("x")
-        output = self.root / "tools-out"
-        for state in ("missing", "written", "empty"):
-            if state == "empty":
-                shutil.rmtree(output)
-                output.mkdir()
-            with self.subTest(state):
-                run = self.install(output)
-                self.assertEqual((run.returncode, run.stdout), (0, f"{output}\n"), run.stderr)
-                self.assertEqual({str(p.relative_to(output)) for p in output.rglob("*") if p.is_file()},
-                                 {*self.FILES, "ir_tools.sha256"})
-                self.assertEqual((output / "bin/llvm-as").read_text(), "new\n")
-        self.assertEqual(neighbor.read_text(), "x")
-        self.assertEqual({p.name for p in self.root.iterdir()}, {"tools", "tools-out", "tools-out.tmp"})
 
 
 class SameTarget(Folder):

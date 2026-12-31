@@ -7,7 +7,6 @@ import re
 import shutil
 import subprocess
 import sys
-import tempfile
 
 if __package__:  # loaded as tests.region_fixtures
     from .library_isolation import COMMAND_LIMIT, real_library_check, real_library_checks  # noqa: F401 (used as fx.<name>)
@@ -371,30 +370,6 @@ def saved(name):
             (("before", "before.mir"), ("after", "after.mir"), ("log", "pass.log"))}
 
 
-# The profile of a graph has the digest of all instruction families. The conformance files show the format and not the
-# families, so they have this fixed digest. A new family thus does not change them.
-SAMPLE_TABLE = "0805420073d885f5800f78127029cb9447226a5eb679e553125ed45493c52ea0"
-
-
-def projected():
-    """Graph pairs that come from real or frozen MIR, for the public package."""
-    from unittest import mock
-    import region_graph
-    from region_replay import project
-    small = pairs()
-    sources = {"SA01/chain": saved("chain-n10"), "SA01/count_mask": saved("count-mask")}
-    for case, name in (("two_consumers", "two_consumers_wrong"), ("suffix", "suffix_mask")):
-        # The public files have a frozen digest. They keep the text that they were made from.
-        sources["SA04/" + case] = {k: module(dict(f=small[name][i]), legalized=True, inputs=False)
-                                   for i, k in enumerate(("before", "after"))}
-    for path, texts in sources.items():
-        for side, key in (("old", "before"), ("new", "after")):
-            name = re.search(r"^name: +(\S+)", texts[key], re.M)[1]
-            with mock.patch.object(region_graph, "declarations", return_value=SAMPLE_TABLE):
-                doc = project(texts[key], name, side)[2].doc
-            yield f"{path}.{side}.json", doc
-
-
 def lean(path):
     """Run one test file against the built library, with bounded error output."""
     run = subprocess.run(["lake", "env", "lean", str(path)], cwd=ROOT, capture_output=True, text=True,
@@ -402,53 +377,3 @@ def lean(path):
     if run.returncode:
         raise AssertionError(f"lean exited with {run.returncode}\n{run.stdout[:6000]}\n{run.stderr[:2000]}")
     return run.stdout
-
-
-def prove_local(case, directory, answers=None):
-    import regions
-    batch = regions.Batch(directory, "diff", cache=False)
-    if answers is None:
-        batch.cases.append((case, None))
-        batch.prove()
-    else:
-        # Only extraction tests share answers. Rebind every instance, including each mutant.
-        batch.answers = answers
-        batch.prove_more([case])
-    case.answers = batch.answers
-    case.settle(batch.answers)
-
-
-def extract(pair, *, answers=None, **kw):
-    """Bind only the actual local proof results."""
-    import region_capture
-    import regions
-    from region_core import evidence
-    from region_core.canon import sha256
-    texts = pair if isinstance(pair[0], str) else [module(dict(f=x)) for x in pair]
-    name = re.search(r"^name: +(\S+)", texts[0], re.M)[1]
-    capture = region_capture.document(
-        pairing=regions.pairing(name, source="x"), source="supplied", pair=dict(status="not-run", checks={}),
-        snapshots={k: dict(sha256=sha256(t.encode())) for k, t in zip(("base.before", "base.after"), texts)})
-    case = regions.Case(texts, name, capture, "base.after_refines_base.before", evidence.budget(), regions.Clock(), **kw)
-    with tempfile.TemporaryDirectory() as tmp:
-        prove_local(case, Path(tmp), answers)
-    return case, case.report()
-
-
-if __name__ == "__main__":
-    # Write the projections into the conformance directory.
-    sys.path.insert(0, str(ROOT / "region-core/conformance"))
-    import cases
-    for file, doc in projected():
-        cases.write(cases.ROOT / file, doc)
-
-
-def check_slice(directory, row):
-    """Check both directions of an extracted local statement."""
-    import regions
-    import tempfile
-    batch = regions.Batch(Path(tempfile.mkdtemp(dir=directory)), "verify", equiv=True)
-    result = {}
-    batch.local(row["obligation"], "f", "fixture", result.update)
-    batch.finish()
-    return result

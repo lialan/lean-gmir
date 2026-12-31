@@ -1219,7 +1219,7 @@ statements are reconstructed in fresh Lean processes by
 decoder, translation from the consumer and the correspondence with LLVM
 remain part of the trust or review boundary.
 
-[Context.lean](../integration/Context.lean) proves substitution for pure
+[Context.lean](../tests/Context.lean) proves substitution for pure
 scalar contexts satisfying `Expr.noWithin`. For unequal addresses,
 `within` can return false for a poison bound and true after refining
 that bound, so the check excludes this operation at any depth. Under a
@@ -1228,7 +1228,7 @@ index and width in one environment on each side. Repeated reads share the
 same binding. Other reads use a common frame. The new environment discards
 analysis facts, so another rewrite must establish its guard afresh. The result
 does not cover per-use choices or establish that a compiler edit
-preserved the frame. Run `lake env lean integration/Context.lean` after
+preserved the frame. Run `lake env lean tests/Context.lean` after
 building to check the proof and its axiom report.
 
 The same file proves `flaggedSource` for an ordered sequence of scalar
@@ -1241,7 +1241,7 @@ the same target. A counterexample checks why adding such a flag to the
 target is unsafe. This argument excludes immediate UB and does not
 justify omitting flags from an instruction reused by the target.
 
-Run `bash integration/reflection.sh` to compare search, LRAT replay
+Run `bash tests/reflection.sh` to compare search, LRAT replay
 and a direct kernel proof of the same one-bit identity. Both
 `bv_decide?` and `bv_check` introduce an extra native axiom on
 the pinned toolchain. Kernel reduction of the reflected check stops at
@@ -1269,7 +1269,7 @@ that has them. Its reference page tells how to run them, and its directory
 [results](https://github.com/lialan/lean-gmir/tree/463b4c95/results) has the
 saved reports.
 
-[Intrinsic.lean](../integration/Intrinsic.lean) relates the gfx1100 adapter
+[Intrinsic.lean](../tests/Intrinsic.lean) relates the gfx1100 adapter
 to the generic Lean operations for defined inputs. It checks 24-bit
 multiplication, signed and unsigned field extraction with masked controls,
 floating classification and conversion of the low signed nibble to
@@ -1277,17 +1277,17 @@ binary32 scaled by 1/16. The scaling step raises no exception.
 The paired `frexp` proof checks mantissa and exponent against the exact
 magnitude in least-subnormal units for binary16, binary32 and binary64.
 It covers signed zero, infinities, NaN quieting and exponent storage.
-Run `lake env lean integration/Intrinsic.lean` after building.
+Run `lake env lean tests/Intrinsic.lean` after building.
 
-[VectorIndex.lean](../integration/VectorIndex.lean) proves the bounds of a
+[VectorIndex.lean](../tests/VectorIndex.lean) proves the bounds of a
 dynamic vector index, the unchanged lanes for a defined narrow index and the
 elimination of unreachable fallbacks. For two lanes, Lean also proves that
 reading back at the same index refines to the inserted value. Run
-`lake env lean integration/VectorIndex.lean` after building.
+`lake env lean tests/VectorIndex.lean` after building.
 
 ## Optional comparisons
 
-Run `bash integration/veir.sh` to build the pinned VeIR integer bridge in
+Run `bash tests/veir.sh` to build the pinned VeIR integer bridge in
 isolation. The core library uses Lean BitVec. The script checks the Lean,
 VeIR and Coinductive revisions and rejects extra axioms in the XOR and
 refinement bridge proofs. It records and checks the sorted transitive

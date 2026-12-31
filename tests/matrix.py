@@ -16,7 +16,6 @@ import sys
 import unittest
 
 import region_fixtures  # noqa: F401 (sets the module path)
-import families
 
 HERE = Path(__file__).resolve().parent
 sys.path.append(str(HERE.parent))     # As in `python3 -m unittest` from the root: some tests import `bot` and `tests`.
@@ -26,8 +25,8 @@ GROUPS = {
     9: "Incremental verification", 10: "Strict replay and tampering", 11: "Isolated RegionCore",
     12: "New P0 acceptance cases", 13: "Historical AMDGPU MIR corpus", 14: "Integer Legalizer cases",
     15: "Non-AMDGPU GMIR", 16: "Long chains"}
-# Module to (group, number of parallel parts), one in each line. A module that a family declares needs no line: it is in
-# group 12 with one part (`place`). Another module of tests/ is in group 2 with one part.
+# Module to (group, number of parallel parts), one in each line. A module of `P0` needs no line: it is in group 12 with
+# one part (`place`). Another module of tests/ is in group 2 with one part.
 MODULES = dict(
     test_no_fuzzing=(1, 1),
     test_library_cache=(1, 4),
@@ -83,8 +82,19 @@ MODULES = dict(
     test_legalizer=(14, 1),
     test_live_pr=(15, 3),
 )
+# The modules with the P0 acceptance cases of one group of instructions.
+P0 = {"test_" + x for x in """
+    amdgpu_gmir amdgpu_integer amdgpu_med3 amdgpu_scan amdgpu_ubyte arith_sites bits bulk bulk_legalizer
+    choice_production contract_v3 control dfp divisions dround extension_reuse fastmath fields fixed_point flags
+    float_env float_joined float_matrix float_memory float_minmax float_modes float_release float_sites float_vectors
+    historical_loads integer_flows joins memory_context memory_forms memory_lanes multi_result objects placement
+    pointers preisel_composition preisel_intrinsics preisel_memory preisel_scalar preisel_vectors readings
+    region_alignment region_arith region_choice region_convert region_fastmath region_float region_fused
+    register_views selected shared_choices shifts smin3_expansion store_packing truths vector vector_flow vector_ops
+    vector_stores
+""".split()}
 # These classes make the evidence of all their tests in `setUpClass`, so a class is one job. The class `Production` of a
-# module that a family declares needs no entry.
+# module of `P0` needs no entry.
 WHOLE = {("test_" + m, c) for m, c in (
     ("flags", "Production"), ("shifts", "Production"), ("divisions", "Production"), ("control", "Production"),
     ("choice_production", "Production"), ("multi_result", "Functions"), ("bits", "Functions"), ("entry_parity", "Examples"),
@@ -113,13 +123,15 @@ WHOLE = {("test_" + m, c) for m, c in (
 # Tests in another group than their module.
 COUNT_MASK = re.compile(r"RD02|loop_duty|total_conclusion|straight_line_branch_and_loop|test_machine_loops")
 FOREIGN = re.compile(r"aarch64|riscv|mips|test_pack|test_known_tuple", re.I)
-# The generated Lean files of the P0 acceptance cases, with those that a family declares (`p0_lean`). Each other file of
-# tests/ is in group 1.
-P0_LEAN = {"RegionBehavior", "RegionFlags", "RegionShifts", "RegionDivisions", "RegionControl", "RegionChoice",
-           "RegionFacts"}
-# Reflection.lean writes a proof file next to itself, so integration/reflection.sh runs a copy of it.
+# The Lean files of the P0 acceptance cases. Each other file of tests/ is in group 1.
+P0_LEAN = {
+    "PreISelComposition", "RegionArith", "RegionArithSites", "RegionBehavior", "RegionBulk", "RegionChoice",
+    "RegionControl", "RegionConvert", "RegionDivisions", "RegionFacts", "RegionFastMath", "RegionFlags",
+    "RegionFloat", "RegionFloatMatrix", "RegionFloatMemory", "RegionFloatMode", "RegionFloatUnary",
+    "RegionFloatVector", "RegionForms", "RegionFused", "RegionPacking", "RegionShifts"}
+# Reflection.lean writes a proof file next to itself, so tests/reflection.sh runs a copy of it.
 # TrustProbe.lean shows that the audit finds bad proofs, so its output names `sorryAx`: the gate runs it directly.
-# Veir.lean needs the VeIR checkout of integration/veir.sh and is not run.
+# Veir.lean needs the VeIR checkout of tests/veir.sh and is not run.
 OTHER_LEAN = {"Reflection", "TrustProbe", "Veir"}
 # The owning Lean test classes run these files and check their output, so they have no job of their own.
 AUDITED = {"RegionReading", "RegionRange", "RegionScalars", "RegionFloatMode", "RegionArith", "RegionFastMath"}
@@ -136,11 +148,7 @@ def cases(suite):
 
 def place(module):
     """The group and the number of parts of a test module."""
-    return MODULES.get(module) or ((12, 1) if module in families.tests() else (2, 1))
-
-
-def p0_lean():
-    return P0_LEAN | {Path(x).stem for x in families.tests() if x.endswith(".lean")}
+    return MODULES.get(module) or ((12, 1) if module in P0 else (2, 1))
 
 
 def jobs():
@@ -148,14 +156,11 @@ def jobs():
     libraries = ("GMIR", "RegionCore", "AMDGCN")
     yield "leanchecker-g01", " ".join(libraries)     # run_groups.py knows this command by its name.
     for path in sorted(p for p in HERE.glob("*.lean") if p.stem not in OTHER_LEAN | AUDITED):
-        group = 12 if path.stem in p0_lean() else TARGET_LEAN.get(path.stem, 1)
+        group = 12 if path.stem in P0_LEAN else TARGET_LEAN.get(path.stem, 1)
         yield f"g{group:02d}-lean-{path.stem}", f"tests/{path.name}"
-    for name in ("Context", "Intrinsic", "VectorIndex"):     # The Lean files of integration/check.sh
-        yield f"g01-lean-integration-{name}", f"integration/{name}.lean"
     modules = [p.stem for d in (HERE, HERE.parent / "region-core/tests") for p in sorted(d.glob("test_*.py"))]
-    if unknown := MODULES.keys() - set(modules):
+    if unknown := (MODULES.keys() | P0) - set(modules):
         sys.exit(f"unknown modules: {sorted(unknown)}")
-    declared = set(families.tests())
     for module in modules:
         group, count = place(module)
         tests = list(cases(unittest.defaultTestLoader.loadTestsFromName(module)))
@@ -166,7 +171,7 @@ def jobs():
         parts = defaultdict(list)
         for name in names:
             cls = name.split(".")[1]
-            if (module, cls) in WHOLE or cls == "Production" and module in declared:
+            if (module, cls) in WHOLE or cls == "Production" and module in P0:
                 parts[group, cls.lower() + "-heavy"].append(name)
             elif COUNT_MASK.search(name):
                 parts[7, "0"].append(name)
