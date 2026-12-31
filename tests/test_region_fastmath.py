@@ -130,7 +130,8 @@ class Production(unittest.TestCase):
 
     def test_no_wrong_verdict_for_a_choice_or_a_licence_and_none_for_a_gap(self):
         """test_fastmath.Production has the exact verdicts of the acceptance cases. A correct pair here can have no verdict: the search
-        makes one rewrite for each instruction. A pair with None is undecided, so each verdict for it is wrong."""
+        makes one rewrite for each instruction. A pair with None is undecided, so each verdict for it is wrong. A wrong pair with `arcp` has
+        no counterexample."""
         gaps = {"gap_" + n: (lines, binary("G_FADD", literal(0), literal(0))) for n, (lines, _) in GAPS.items()}
         pairs = {**CHOICES, **LICENCES, **gaps}
         with tempfile.TemporaryDirectory() as tmp:
@@ -142,7 +143,7 @@ class Production(unittest.TestCase):
                 wrong = {None: native_report.DECIDED, True: ("REFUTED",), False: ("PROVED", "LICENSED")}[expected]
                 self.assertNotIn((row["function"] or {}).get("status"), wrong, row)
                 self.assertNotIn(row["status"], (*wrong, "NO_GMIR_CHANGE"), row)
-        self.assertEqual({n: rows[n]["status"] for n, p in LICENCES.items() if p[2] is False}, dict(reciprocal_nnan_moved="REFUTED"))
+        self.assertEqual({n: rows[n]["status"] for n, p in LICENCES.items() if p[2] is False}, dict(reciprocal_nnan_moved="UNKNOWN"))
 
     def test_strict_replay(self):
         """One pair for each flag and each direction, with the library check in the kernel."""

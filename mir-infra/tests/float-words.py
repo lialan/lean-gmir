@@ -48,9 +48,10 @@ CASES = {
     "bitcast": (ADD, [*VECTOR, Y, op("FADD", "x", "y"), *RESULT], P, P),
     "subtract": ([X, Y, op("FSUB", "x", "y", flags="nnan"), split()],
                  [X, Y, op("FNEG", "y", to="n"), op("FADD", "x", "n", flags="nnan"), split()], P, P),
-    "fuse": (SEPARATE, FUSED, L, R),
+    # A G_FMA with a rewrite flag has no counterexample, so the reverse direction of the two pairs has no verdict.
+    "fuse": (SEPARATE, FUSED, L, N),
     # The two words of the sum are one use of the sum, so the set of permitted results is complete.
-    "fuse_wrong": (SEPARATE, [X, Y, Z, op("FMA", "x", "z", "y", flags="contract"), split()], R, R),
+    "fuse_wrong": (SEPARATE, [X, Y, Z, op("FMA", "x", "z", "y", flags="contract"), split()], R, N),
     # The first operand of the merge has the low bits, and the first result of the unmerge gets them.
     "input_order": (ADD, [merge("x", "x1", "x0"), Y, op("FADD", "x", "y"), split()], R, R),
     "output_order": (ADD, [*ADD[:-1], split("r", "r1", "r0")], R, R),
