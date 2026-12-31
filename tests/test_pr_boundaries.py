@@ -15,9 +15,9 @@ class Boundaries(unittest.TestCase):
             line = f"%r:_({returns}) = {op}\nret %r\n"
             text = "inputs %v:_(<2 x i8>), %i:_(i32), %x:_(i8)\n" + line + "=>\n" + line
             dag = mir.read_rewrite(text)[1]
-            from replay import binding
+            from catalog import bits
             from tests.test_worker import evaluate
-            result = evaluate(dag, [binding(8, 1), binding(8, 2), binding(32, 2), binding(8, 5)])
+            result = evaluate(dag, [[bits(w, n) for n in (x, 0, 0)] for w, x in ((8, 1), (8, 2), (32, 2), (8, 5))])
             expected = ["02", "poison"] if "undef" in op else ["poison"] * (2 if "<2" in returns else 1)
             self.assertEqual(result["outputs"], [[x, x] for x in expected])
             if "undef" in op:

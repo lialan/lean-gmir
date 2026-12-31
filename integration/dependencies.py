@@ -39,9 +39,7 @@ OTHER = (
     "region-core/reports/*",
     "integration/*.lean", "integration/*.sh", "integration/policy.json",
     *(f"integration/{n}.py" for n in (
-        "applications", "candidates", "catalog", "coverage_report", "discover", "emit", "fold_hooks",
-        "fold_regions", "generic", "instances", "intrinsics", "logic_audit", "materialize", "opcheck",
-        "pilot", "replay")))
+        "candidates", "catalog", "coverage_report", "generic", "intrinsics", "logic_audit", "opcheck")))
 
 
 def ensure_region_core():
