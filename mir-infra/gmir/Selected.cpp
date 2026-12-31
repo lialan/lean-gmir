@@ -277,11 +277,15 @@ static void emitCode(raw_ostream &OS, StringRef Name, const O &Program) {
 
 // The query compares the cells of the two actual programs. Only a kernel proof
 // of Separates for its answer can give REFUTED.
+// A splice $[...] can have only one computed term $(...). Lean drops the
+// definitions of the others, so the two arrays have names.
 static constexpr StringLiteral WitnessQuery = R"(open Lean Elab Command in
 run_cmd do
   let (mask, scc, values, reg, lane) ← GMIR.Separate.selected before after
+  let regs := values.toArray.map fun x => quote (k := `term) x.1
+  let words := values.toArray.map fun x => quote (k := `term) x.2
   elabCommand (← `(def $(mkIdent `witness) : Witness :=
-    ⟨$(quote mask), $(quote scc), [$[($(values.toArray.map (quote ·.1)), $(values.toArray.map (quote ·.2)))],*],
+    ⟨$(quote mask), $(quote scc), [$[($regs, $words)],*],
       $(quote reg), $(quote lane)⟩))
 )";
 
