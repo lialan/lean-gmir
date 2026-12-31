@@ -225,6 +225,9 @@ struct ExpandedPair {
   std::string Unproved;
 };
 std::optional<ExpandedPair> expandOperations(const Pair &P, const O &Analysis);
+// Make a G_PHI without flags and a G_SELECT with its flags from each
+// floating-point G_PHI. `Origin` gives the original number of each instruction.
+V splitPhis(const O &Facts, std::vector<unsigned> &Origin);
 StringRef atomicUse(const V &Endpoint);
 void appendOpaque(const A &Operations, unsigned MI,
                   const std::map<std::string, unsigned> &Entry,

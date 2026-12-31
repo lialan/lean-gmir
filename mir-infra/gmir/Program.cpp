@@ -6,8 +6,14 @@ namespace mir {
 std::vector<bool> usedTwice(const Graph &G, std::vector<bool> Result) {
   std::map<std::pair<unsigned, unsigned>, unsigned> Uses;
   for (const auto &N : G.nodes)
-    for (const auto &R : N.inputs)
-      ++Uses[{R.def, R.slot}];
+    for (auto [K, R] : llvm::enumerate(N.inputs)) {
+      // A G_SELECT uses one of its two values.
+      bool Same = N.op == "G_SELECT" && K && N.inputs[K - 1].operand == 2 &&
+                  N.inputs[K - 1].def == R.def &&
+                  N.inputs[K - 1].slot == R.slot;
+      if (!Same)
+        ++Uses[{R.def, R.slot}];
+    }
   Result.resize(G.nodes.size());
   for (const auto &[Def, Count] : Uses)
     if (Count > 1)
@@ -937,7 +943,8 @@ V program(const Graph &g, const std::map<std::string, unsigned> &entry,
       unsigned Lanes = Shapes.at(num(Def, "vreg")).Count;
       require(List.size() >= Lanes, "missing lanes of a flagged operation");
       for (unsigned Step : ArrayRef(List).take_back(Lanes))
-        Licences.push_back(A{Step, rewriteFlags(g.mi(I)), g.nodes[I].op,
+        Licences.push_back(A{Step, rewriteFlags(g.mi(I)),
+                             g.mi(I).get("phiValue") ? "G_PHI" : g.nodes[I].op,
                              bool(Twice[I]), bool(Tested[I])});
     }
   }

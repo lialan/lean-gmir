@@ -242,7 +242,8 @@ std::string fpProgramOp(const O &MI) {
     Op = scalarOp(Compare);
     if (Op.empty())
       return {};
-  } else if (Op == "G_SELECT" || isIntToFP(Op)) {
+  } else if (Op == "G_SELECT") {
+  } else if (isIntToFP(Op)) {
     if (Flags & MachineInstr::FmNsz)
       return {};
   } else if (fpArithmetic(Op).empty() && fpRounding(Op).empty() &&

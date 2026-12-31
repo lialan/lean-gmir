@@ -452,7 +452,7 @@ A expandSites(const O &P, const O *Env, bool Single) {
       // Even repeated uses of one register may choose different zero signs.
       // Each execution still produces one shared result for all its users.
       A Args = arr(MI[4]);
-      for (auto &Operand : Args) {
+      for (auto &Operand : llvm::drop_begin(Args, Op == "G_SELECT")) {
         auto &Read = *Operand.getAsArray();
         Code.push_back(A{MI[0], Read[1], Next, "flip", A{Operand}});
         Read[2] = Next++;

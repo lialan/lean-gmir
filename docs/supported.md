@@ -940,9 +940,15 @@ This change is `LICENSED` with `"licence": {"flags": ["reassoc"]}`:
   result can go to another block, to a loop or to a store. A flag in one part permits nothing in another part. LLVM also
   permits a rewrite of instructions in different parts, or in different iterations of a loop. For these the verdict is
   `UNKNOWN`, and the reason names the instructions. The definition is `FlowLicensed` in `GMIR/PermitFlow.lean`.
-  `G_FDIV`, `G_FREM` and `G_FSQRT` with `afn` give `UNSUPPORTED` in such a function. A flag on a `G_PHI`, a branch, a load,
+  `G_FDIV`, `G_FREM` and `G_FSQRT` with `afn` give `UNSUPPORTED` in such a function. A flag on a branch, a load,
   a store or a constant also gives `UNSUPPORTED`, and the reason names the flag. The
   [other limits](#floating-point-functions-with-blocks-loads-or-stores) also apply.
+- **`G_PHI` and `G_SELECT`.** `nnan`, `ninf` and `nsz` are about the value that the instruction selects. A NaN that it
+  does not select has no effect. A rewrite flag on one of these instructions permits nothing alone, but LLVM permits a
+  rewrite through the instruction. So the set is not complete if this instruction and an instruction before or after it
+  have a common rewrite flag. `reassoc` or `afn` on the old side also makes the set not complete.
+  LLVM copies the flags of an IR `select` to the `G_SELECT`, but it does not copy the flags of an IR `phi`. So a `G_PHI` with
+  flags occurs only in MIR that a person wrote.
 - **Limits.** There is a limit of 4 rewrites on the new side and 24 on the old side of a function or part. For a
   counterexample the limit on the old side is 6 for the function. The flags also have no support on `G_FCOPYSIGN`, and on `G_FCMP` only `reassoc` has
   an effect and is `UNSUPPORTED`.

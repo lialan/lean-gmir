@@ -41,8 +41,14 @@ static std::string flagText(unsigned Flags) {
   return Text;
 }
 
+bool hasFlaggedPhi(const Graph &G) {
+  return llvm::any_of(llvm::enumerate(G.nodes), [&](auto Item) {
+    return Item.value().op == "G_PHI" && num(G.mi(Item.index()), "flags");
+  });
+}
+
 bool needsFloatFlow(const Graph &G) {
-  bool Memory = false, Float = false;
+  bool Memory = false, Float = hasFlaggedPhi(G);
   for (auto [I, N] : llvm::enumerate(G.nodes)) {
     Memory |= isPlainLoad(N.op) || N.op == "G_STORE";
     Float |= rewriteFlags(G.mi(I)) || !fpArithmetic(N.op).empty() ||
@@ -139,6 +145,10 @@ class Lowering {
   void findUses();
   bool runsLater(unsigned I, unsigned J) const;
   std::string openReason() const;
+  // The opcode in the text of a reason.
+  std::string name(unsigned I) const {
+    return G.mi(I).get("phiValue") ? "G_PHI" : G.nodes[I].op;
+  }
 
 public:
   std::string Error;
@@ -686,14 +696,20 @@ std::string Lowering::openReason() const {
     To.insert(From.begin(), From.end());
     Changed |= To.size() != Size;
   };
-  auto Merge = [&](unsigned I, unsigned J) {
+  auto Merge = [&](unsigned I, unsigned J, bool Value) {
     auto &To = Part(I) == ~0u || Part(I) != Part(J) ? Across[I] : Inside[I];
     Add(Across[I], Across[J]);
     Add(To, Inside[J]);
     if (rewriteFlags(G.mi(J)))
       Changed |= To.insert(J).second;
-    if (FromConstant[J] && !FromConstant[I])
+    if (Value && FromConstant[J] && !FromConstant[I])
       FromConstant[I] = Changed = true;
+  };
+  auto IsLiteral = [&](unsigned Reg) {
+    unsigned J = Def.at(Reg);
+    while (G.nodes[J].op == "COPY" && G.nodes[J].inputs.size() == 1)
+      J = G.nodes[J].inputs[0].def;
+    return isConstant(G.nodes[J].op);
   };
   // Lowering::lower copies a constant to each reader, so only a value that an
   // instruction computes from constants is of interest.
@@ -704,15 +720,18 @@ std::string Lowering::openReason() const {
       const auto &MI = G.nodes[I];
       if (isConstant(MI.op) && !FromConstant[I])
         FromConstant[I] = Changed = true;
-      for (const auto &Arg : operands(I))
+      // The condition of a G_SELECT can be a literal, as for the value of a
+      // G_PHI. Then no operand depends on it.
+      for (auto [K, Arg] : llvm::enumerate(operands(I)))
         if (auto Reg = reg(Arg); Reg && !flag(obj(Arg), "def"))
-          Merge(I, Def.at(*Reg));
+          Merge(I, Def.at(*Reg),
+                !(MI.op == "G_SELECT" && K == 1 && IsLiteral(*Reg)));
       if (!isPlainLoad(MI.op))
         continue;
       // Each store that can run before the load can write the loaded value.
       for (unsigned J = 0; J < N; ++J)
         if (G.nodes[J].op == "G_STORE" && runsLater(J, I))
-          Merge(I, J);
+          Merge(I, J, true);
     }
   }
   auto Tested = openedByTest(G);
@@ -747,7 +766,7 @@ std::string Lowering::openReason() const {
     }
     for (unsigned J : Across[I])
       if (Flags & rewriteFlags(G.mi(J)))
-        return "a common flag of " + G.nodes[J].op + " and " + G.nodes[I].op +
+        return "a common flag of " + name(J) + " and " + name(I) +
                " permits a rewrite across blocks, iterations or accesses";
   }
   return {};

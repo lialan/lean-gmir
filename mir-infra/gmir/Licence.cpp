@@ -106,6 +106,9 @@ struct Choice {
 using ChoiceKeys = std::set<std::pair<unsigned, unsigned>>;
 
 struct Side {
+  // The opcode of each instruction with a rewrite flag. A G_PHI has its flags
+  // on a G_SELECT.
+  std::map<unsigned, std::string> Opcodes;
   // Each side has its outputs, its choices and the instructions to print.
   O Program;
   A Code;
@@ -343,12 +346,20 @@ class Expander {
     for (auto [I, Step] : llvm::enumerate(Insts)) {
       const auto &MI = arr(Step);
       FromConstant[I] = MI[3] == "G_CONSTANT";
-      for (const auto &Arg : arr(MI[4]))
+      // The condition of a G_SELECT can be a literal, as for the value of a
+      // G_PHI. Then no operand depends on it.
+      bool Select = Operation(MI).Base == "G_SELECT";
+      if (Select) {
+        auto J = definition(arr(MI[4])[0], I);
+        Select = J && arr(Insts[*J])[3] == "G_CONSTANT";
+      }
+      for (auto [K, Arg] : llvm::enumerate(arr(MI[4])))
         if (auto J = At(Arg, I)) {
           Reach[I].insert(Reach[*J].begin(), Reach[*J].end());
           if (flags(*J))
             Reach[I].insert(*J);
-          FromConstant[I] = FromConstant[I] || FromConstant[*J];
+          if (K || !Select)
+            FromConstant[I] = FromConstant[I] || FromConstant[*J];
         }
     }
     for (auto [I, Licence] : Flags)
@@ -467,6 +478,7 @@ public:
         unsigned I = integer(arr(Row)[0]);
         Flags[I] = integer(arr(Row)[1]);
         Names[I] = arr(Row)[2].getAsString()->str();
+        S.Opcodes[integer(arr(Insts[I])[0])] = Names[I];
         if (*arr(Row)[3].getAsBoolean())
           UsedTwice.insert(I);
         if (*arr(Row)[4].getAsBoolean())
@@ -840,7 +852,17 @@ Match match(const Side &Old, const Target &New, const A &Outputs,
         Copy(Dst, readReg(arr(MI[4])[It->second.isZero() ? 2 : 1]));
         continue;
       }
-    if (!Same(MI) && !Fold(MI))
+    if (Same(MI))
+      continue;
+    // The new side can drop a test of nnan or ninf. The last operand is the
+    // value that the test returns.
+    if (MI[3] == "guard")
+      if (auto Found = Find(readReg(arr(MI[4]).back()))) {
+        Links << LinkComma << ".test " << *Found;
+        Value[Dst] = *Found;
+        continue;
+      }
+    if (!Fold(MI))
       Links << LinkComma << ".skip";
   }
   Result.Complete = llvm::all_of(Outputs, [&](const V &Item) {
@@ -884,14 +906,18 @@ static A fixChoices(const Side &S, unsigned Selection) {
 
 // Name a new instruction with a flag that no old instruction is known to have.
 static std::string uncoveredFlag(const A &Code, const Target &New,
-                                 const Match &M) {
+                                 const Match &M, const Side &S) {
   for (const auto &Step : Code) {
     const auto &MI = arr(Step);
     if (MI[3] == "mark" && New.Live.count(integer(MI[2])) &&
-        !M.Marks.count(integer(MI[2])))
+        !M.Marks.count(integer(MI[2]))) {
+      auto Name = S.Opcodes.find(integer(MI[0]));
       return "no equal instruction of the old side is known to have each "
              "rewrite flag of the new " +
-             MI[6].getAsString()->str() + ": " + flagNames(integer(MI[7]));
+             (Name == S.Opcodes.end() ? MI[6].getAsString()->str()
+                                      : Name->second) +
+             ": " + flagNames(integer(MI[7]));
+    }
   }
   return {};
 }
@@ -1278,7 +1304,7 @@ static LicencePlan makePlan(const O &Binding) {
     P.Equal &= M.Complete;
     if (!M.SameValues || !P.Uncovered.empty())
       continue;
-    P.Uncovered = uncoveredFlag(Code, Target(Code, Outputs), M);
+    P.Uncovered = uncoveredFlag(Code, Target(Code, Outputs), M, P.New);
   }
   const ChoiceKeys None;
   Expander(P.Before, obj(Programs[0])).run(Env, /*Expand=*/true, &None);
@@ -1767,7 +1793,7 @@ private:
     for (auto [K, M] : llvm::enumerate(P.Matches)) {
       A Code = fixChoices(S.New, K);
       Target New(Code, FlowProof::outputs(FlowProof::definitions(Code)));
-      if (auto Why = uncoveredFlag(Code, New, M); !Why.empty())
+      if (auto Why = uncoveredFlag(Code, New, M, S.New); !Why.empty())
         return Why;
     }
     return {};

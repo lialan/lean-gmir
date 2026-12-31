@@ -11,6 +11,7 @@ gives `none`, so the links are only a proposal. The new list can have another or
 | `skip` | none. The old result has no claim |
 | `same k f` | the new instruction `k` is the old one with the registers `f`, and the operands are related |
 | `copy y` | the old instruction is a copy, or a G_SELECT with a known condition, of a register that `y` refines |
+| `test y` | the old instruction gives poison or the value of a register that `y` refines. This is a test of `nnan` or `ninf` that the new side does not have |
 | `fold n k` | the old operation on constants gives the literal of the new instruction `k` with the choice `n` |
 
 The instructions of `same` are compared by `rfl` in the generated file (`matchedOld`, `matchedNew`).
@@ -161,6 +162,7 @@ inductive Link where
   /-- `f` has a pair of registers for each operand and for the result. -/
   | same (k : Nat) (f : List (Nat × Nat))
   | copy (y : Nat)
+  | test (y : Nat)
   | fold (n k : Nat)
 
 /-- The register that the list gives for `r`. -/
@@ -199,6 +201,17 @@ def FPInst.source (cs : List (Nat × Nat × Nat)) : FPInst → Option Nat
   | .base (.det ⟨_, _, .input x⟩) => some x
   | .base (.det ⟨_, _, .select (.input c) (.input a) (.input b)⟩) =>
     (constOf cs 1 c).map fun k => if k % 2 = 1 then a else b
+  | _ => none
+
+/-- The register whose value the tests return. -/
+def testedInput : Expr n → Option Nat
+  | .requireBit _ e => testedInput e
+  | .input x => some x
+  | _ => none
+
+/-- The register whose value the instruction gives if each of its tests is true. -/
+def FPInst.tested : FPInst → Option Nat
+  | .base (.det ⟨_, _, e⟩) => testedInput e
   | _ => none
 
 /-- The operands of the instruction, in one environment. The list does not depend on the environment. -/
@@ -250,6 +263,10 @@ def Link.claim (T : Table) (S : Linked) (i : FPInst) : Link → Option (Option N
   | .copy y =>
     match i.source S.consts with
     | some x => if S.related T i.def.1 x y then some (some y, constOf S.consts i.def.1 x) else none
+    | none => none
+  | .test y =>
+    match i.tested with
+    | some x => if S.related T i.def.1 x y then some (some y, none) else none
     | none => none
   | .fold n k =>
     match i.folded S.consts n, T.new[k]?.bind FPInst.literal with
@@ -319,6 +336,19 @@ theorem source_value {cs : List (Nat × Nat × Nat)} {i : FPInst} {x : Nat} (h :
     · have e : BitVec.ofNat 1 k = 0#1 := by apply BitVec.eq_of_toNat_eq; simp; omega
       simp only [constVal, choose, e, o, ite_false]; rfl
   · cases h
+
+theorem testedInput_refines : ∀ {n : Nat} {e : Expr n} {x : Nat}, testedInput e = some x → ∀ s : Regs,
+    Refines (e.eval s.env) (s n x)
+  | _, .requireBit c e, x, h, s => by
+    have r := testedInput_refines (e := e) h s
+    show Refines (choose (c.eval s.env) (e.eval s.env) .poison) _
+    cases c.eval s.env with
+    | poison => trivial
+    | val b =>
+      by_cases one : b = 1
+      · simpa only [choose, one, ite_true] using r
+      · simp only [choose, one, ite_false]; trivial
+  | _, .input _, _, h, _ => by cases h; exact .refl _
 
 /-- A register and the register that it copies have one final value. -/
 def RootsAt (R : List (Nat × Nat × Nat)) (t : Regs) : Prop := ∀ w r x, (w, r, x) ∈ R → t w r = t w x
@@ -507,6 +537,27 @@ theorem claim_sound {env : FPEnv} {S : Linked} {T : Table} {z s t : Regs} (h : S
         refine ⟨0, .inr ⟨_, source_value src h.consts env 0, fun b q => ?_, fun k q => ?_⟩⟩
         · cases q; rw [d]; exact h.related hr hroot rel
         · rw [d]; exact h.consts _ _ _ (constOf_mem q)
+      · cases e
+    · cases e
+  | test b =>
+    simp only [Link.claim] at e
+    split at e
+    · next x src =>
+      split at e
+      · next rel =>
+        cases e
+        have d := compile_def env i
+        have lift := h.related hr hroot rel
+        unfold FPInst.tested at src
+        split at src
+        · next w a e' =>
+          refine ⟨0, ?_⟩
+          by_cases trap : e'.traps s.env = true
+          · exact .inl (ite_eq_left trap)
+          · refine .inr ⟨e'.eval s.env, ite_eq_right trap, fun b q => ?_, fun _ q => (by cases q)⟩
+            cases q
+            exact .trans (testedInput_refines src s) lift
+        · cases src
       · cases e
     · cases e
   | fold n k =>

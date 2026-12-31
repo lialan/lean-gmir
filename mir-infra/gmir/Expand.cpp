@@ -1044,6 +1044,53 @@ struct Expander {
     return true;
   }
 
+  // LangRef permits the flags on a phi and on a select, and gives one rule for
+  // both. A phi gives the value of one edge, and the flags are about this
+  // value. The flagged G_SELECT has the same meaning if its two values are the
+  // result of the phi.
+  void splitPhis() {
+    struct Copy {
+      unsigned Row, To, From;
+    };
+    SmallVector<Copy> Copies;
+    auto Flush = [&] {
+      unsigned Saved = Current;
+      for (const auto &C : Copies) {
+        Current = C.Row;
+        unsigned Test = literal(APInt(1, 1));
+        emit(TargetOpcode::G_SELECT, "G_SELECT",
+             num(obj(array(Facts, "mi")[C.Row]), "flags"), C.To,
+             {Test, C.From, C.From});
+        Rows.back().getAsObject()->insert({"phiValue", true});
+      }
+      Copies.clear();
+      Current = Saved;
+    };
+    for (const auto &Row : array(Facts, "mi")) {
+      const auto &MI = obj(Row);
+      bool Phi = str(MI, "mnemonic") == "G_PHI";
+      if (!Phi ||
+          (!Copies.empty() &&
+           num(MI, "bb") != num(obj(array(Facts, "mi")[Copies[0].Row]), "bb")))
+        Flush();
+      std::optional<int64_t> Dst;
+      if (Phi && !array(MI, "operands").empty())
+        Dst = obj(array(MI, "operands")[0]).getInteger("vreg");
+      if (Dst && type(*Dst).contains('f')) {
+        O Plain = MI;
+        Plain["flags"] = 0;
+        unsigned From = clone(*Dst);
+        (*(*Plain.getArray("operands"))[0].getAsObject())["vreg"] = From;
+        push(std::move(Plain));
+        Copies.push_back({Current, unsigned(*Dst), From});
+      } else {
+        push(MI);
+      }
+      ++Current;
+    }
+    Flush();
+  }
+
   // Number the rows and make the register index of the snapshot again.
   O finish() {
     std::map<unsigned, unsigned> Position;
@@ -1081,6 +1128,13 @@ struct Expander {
   }
 };
 } // namespace
+
+V splitPhis(const O &Facts, std::vector<unsigned> &Origin) {
+  Expander E(Facts);
+  E.splitPhis();
+  Origin = std::move(E.Origin);
+  return O{{"facts", E.finish()}};
+}
 
 std::optional<ExpandedPair> expandOperations(const Pair &P, const O &Analysis) {
   const V *Endpoints[] = {&P.old, &P.now};

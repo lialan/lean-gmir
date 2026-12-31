@@ -12,6 +12,8 @@ inline bool isFloatFlow(const O &Binding) {
   const auto *Memory = Binding.getObject("memory");
   return Memory && Memory->getString("model") == FloatFlowModel;
 }
+// True if a G_PHI has a flag for floating-point values.
+bool hasFlaggedPhi(const Graph &G);
 // True for a function that needs this model.
 bool needsFloatFlow(const Graph &G);
 // \p New and \p At give the side and the instruction of a missing feature.

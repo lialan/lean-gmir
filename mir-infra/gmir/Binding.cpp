@@ -2266,8 +2266,8 @@ struct Scalar {
           if (GuardedFP && Sign && BFloatRegisters.count(d) && !Flip) {
             if (!BFloatRegisters.count(Reg))
               return fail("requires matching bfloat operands");
-          } else if (Flip ||
-                     (GuardedFP && !FPCompare && !(Select && Index == 1))) {
+          } else if ((Flip || (GuardedFP && !FPCompare)) &&
+                     !(Select && Index == 1)) {
             // Both value promises and zero-sign choices use the IEEE
             // format selected by width. Raw s16 is ambiguous with bfloat.
             auto IsIEEE = [&](unsigned R) {
@@ -4041,7 +4041,17 @@ static V bindPrograms(const Pair &P, const O &Analysis, O &Location,
   Graph Old(P.old), Now(P.now);
   bool New = false;
   std::optional<unsigned> At;
-  auto Result = bindFloatFlow(Old, Now, New, At);
+  V Result = nullptr;
+  if (hasFlaggedPhi(Old) || hasFlaggedPhi(Now)) {
+    std::vector<unsigned> Origin[2];
+    V Sides[] = {splitPhis(Old.facts, Origin[0]),
+                 splitPhis(Now.facts, Origin[1])};
+    Result = bindFloatFlow(Graph(Sides[0]), Graph(Sides[1]), New, At);
+    if (At)
+      At = Origin[New][*At];
+  } else {
+    Result = bindFloatFlow(Old, Now, New, At);
+  }
   Location = {};
   if (At) {
     const auto &G = New ? Now : Old;

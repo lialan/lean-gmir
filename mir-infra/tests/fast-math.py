@@ -286,9 +286,9 @@ def store(value, address="q", kind="store (f32), addrspace 1"):
     return f"G_STORE %{value}(f32), %{address}(p1) :: ({kind})"
 
 
-def branch(first, second, third):
+def branch(first, second, third, literals=()):
     """bb.0 goes to bb.1 or to bb.2, and bb.1 goes to bb.2."""
-    return [*first, "%t:_(i32) = G_CONSTANT i32 0", "%b:_(i1) = G_ICMP intpred(eq), %n(i32), %t", "G_BRCOND %b(i1), %bb.2", "G_BR %bb.1",
+    return [*first, *literals, "%t:_(i32) = G_CONSTANT i32 0", "%b:_(i1) = G_ICMP intpred(eq), %n(i32), %t", "G_BRCOND %b(i1), %bb.2", "G_BR %bb.1",
             "bb.1:", *second, "bb.2:", *third]
 
 
@@ -415,20 +415,91 @@ FLOW |= {
     "test_branch_range": (decide([THIRD, test("floatpred(olt)")], TESTED), decide([THIRD, test("floatpred(olt)")], FOLDED), R, None),
     "test_store": tested(THIRD, test(), end=(pick("d", to="s"), store("s"))),
     "test_store_range": tested(THIRD, test("floatpred(ogt)"), status=R, detail=None, end=(pick("d", to="s"), store("s"))),
+    # The constant is the numerator on one path. The condition of a G_SELECT can also come from a register.
+    "test_operand_store": ([THIRD, test(), pick("x", to="s"), op("FDIV", "s", "z", flags=A, to="d"), store("d")],
+                           [THIRD, test(), *FOLDED, op("FDIV", "y", "z", to="f"), pick("d", "f", to="s"), store("s")], N, GIVES),
     # The two loads read the same value.
     "test_load": ([load("u"), load("w"), THIRD, test(left="w"), op("FDIV", "u", "z", flags=A, to="d"), pick("d")],
                   [load("u"), load("w"), THIRD, test(left="w"), *FOLDED, pick("d")], N, GIVES),
 }
+
+
+def phi(flags, value="s", other="z"):
+    return [line.replace("G_PHI", flags + " G_PHI") for line in choose(value, other)]
+
+
+def chosen(flags):
+    """A function with loads, stores and a branch. Only the G_PHI can have a flag."""
+    return branch([], [op("FMUL", "x", "y", to="s")], phi(flags) if flags else choose("s"))
+
+
+LOOP_SUM = [op("FMUL", "x", "y", flags="nnan contract", to="m"), op("FADD", "a", "m", flags="nnan contract")]
+LOOP_FUSED = [op("FMA", "x", "y", "a", flags="nnan contract")]
+
+
+def selected(flags):
+    return branch([], [op("FMUL", "x", "y", to="s")], [choose("s")[0].replace("%r:", "%a:"), f"%r:_(f32) = {flags}G_SELECT %b(i1), %a, %x"])
+
+
+def flagged_loop(flags, body):
+    return [line.replace("= G_PHI %z", f"= {flags} G_PHI %z") for line in loop(body)]
+
+
+def crossed(first, second, body):
+    return [times(2), "%o:_(i32) = G_CONSTANT i32 1", "%t:_(i32) = G_CONSTANT i32 0", *body, "G_BR %bb.1",
+            "bb.1:", f"%a:_(f32) = {first} G_PHI %s(f32), %bb.0, %r(f32), %bb.1", f"%r:_(f32) = {second} G_PHI %z(f32), %bb.0, %a(f32), %bb.1",
+            "%i:_(i32) = G_PHI %c(i32), %bb.0, %j(i32), %bb.1", "%j:_(i32) = G_SUB %i, %o", "%b:_(i1) = G_ICMP intpred(ne), %j(i32), %t",
+            "G_BRCOND %b(i1), %bb.1", "G_BR %bb.2", "bb.2:"]
+
+
+HALF = number("h", "5.000000e-01")
+# The flags of a G_PHI are about the value that it selects.
+for flag in ("nnan", "ninf", "nsz"):
+    FLOW |= {f"phi_{flag}": (chosen(flag), chosen(""), P, None), f"phi_new_{flag}": (chosen(""), chosen(flag), R, None),
+             f"phi_kept_{flag}": (branch([], SPLIT_SUM, phi(flag)), branch([], FUSED_SUM, phi(flag)), L, [C])}
+FLOW |= {
+    "phi_all": (chosen("nnan ninf nsz"), chosen("nsz"), P, None),
+    "phi_wrong": (chosen("nnan nsz"), branch([], [op("FMUL", "x", "z", to="s")], phi("nnan nsz")), R, None),
+    # A rewrite flag on a G_PHI permits nothing alone.
+    "phi_contract": (branch([], SPLIT_SUM, phi(C)), branch([], FUSED_SUM, phi(C)), L, [C]),
+    "phi_kept_dropped": (branch([], SPLIT_SUM, phi("nnan ninf nsz")), branch([], FUSED_SUM, choose("s")), L, [C]),
+    "phi_contract_alone": (chosen(C), branch([], [op("FMUL", "x", "z", to="s")], choose("s")), R, None),
+    "phi_contract_dropped": (chosen(C), chosen(""), P, None),
+    "phi_new_contract": (chosen(""), chosen(C), N, "each rewrite flag of the new G_PHI: contract"),
+    # LangRef permits a fusion through the G_PHI, and the model does not have it.
+    "phi_through": (branch([], [op("FMUL", "x", "y", flags=C, to="s")], [phi(C)[0].replace("%r:", "%a:"), op("FADD", "a", "z", flags=C)]),
+                    branch([op("FADD", "z", "z", to="d")], fused_to("s"), choose("s", "d")), N,
+                    "permits a rewrite across blocks, iterations or accesses"),
+    "phi_loop": (flagged_loop("nnan", LOOP_SUM), flagged_loop("nnan", LOOP_FUSED), L, [C]),
+    # A test that only the old side has is no condition of the new side, but a value without the test is not poison.
+    "phi_nnan_other": (chosen("nnan"), branch([], [op("FMUL", "x", "z", to="s")], choose("s")), R, None),
+    "phi_loop_dropped": (flagged_loop("nnan", LOOP_SUM), loop(LOOP_FUSED), L, [C]),
+    "select_flow_nsz": (selected("nsz "), selected(""), P, None),
+}
+# One value of a flagged G_PHI has one use in the G_PHI, and each use after it is a use of the value.
+FAST = "nnan nsz arcp contract"
+QUOTIENT_PHI = [op("FDIV", "x", "y", flags=A, to="s")]
+FLOW |= {
+    "phi_two_uses": (branch([], QUOTIENT_PHI, [*phi("nnan"), op("FSUB", "r", "r", to="e"), store("e")]),
+                     branch([], LOOP_FORMS, ["%w:_(f32) = nnan G_PHI %z(f32), %bb.0, %d(f32), %bb.1", "%r:_(f32) = nnan G_PHI %z(f32), %bb.0, %e(f32), %bb.1",
+                                                op("FSUB", "r", "w", to="k"), store("k")]), N, "permits a different rewrite for each use"),
+    "phi_one_use": (branch([], QUOTIENT_PHI, phi("nnan")), branch([], [op("FDIV", "y", "x", to="s")], phi("nnan")), R, None),
+    "phi_quotient": (branch([], QUOTIENT_PHI, phi("nnan")), branch([], [*inverse()[:-1], op("FMUL", "x", "i", to="s")], phi("nnan")), L, [A]),
+    "phi_most_flags": (branch([], [op("FMUL", "x", "y", flags=FAST, to="m"), op("FADD", "m", "z", flags=FAST, to="s")], phi(FAST)),
+                       branch([], [op("FMA", "x", "y", "z", flags=FAST, to="s")], phi(FAST)), L, [C]),
+    "phi_literal": (branch([], SPLIT_SUM, ["%r:_(f32) = nnan G_PHI %h(f32), %bb.0, %s(f32), %bb.1"], [HALF]),
+                    branch([], FUSED_SUM, ["%r:_(f32) = nnan G_PHI %h(f32), %bb.0, %s(f32), %bb.1"], [HALF]), L, [C]),
+    # Each G_PHI reads the value that the other one had before.
+    "phi_exchange": (crossed("nnan", "nsz", SPLIT_SUM), crossed("nnan", "nsz", FUSED_SUM), L, [C]),
+}
+FLOW["select_flow_new_nsz"] = (selected(""), selected("nsz "), R, None)
+for name, old, new, status in (("", "nsz ", "", P), ("_new", "", "nsz ", R)):
+    TEST = "%b:_(i1) = G_FCMP floatpred(olt), %x(f32), %y"
+    CASES[f"select_zero{name}"] = *([TEST, f"%r:_(f32) = {flags}G_SELECT %b(i1), %y, %z"] for flags in (old, new)), status, None
 # A flag that has no model is never ignored.
 FLOW |= {f"flag_{case}": (EVERY, flagged(start), U, f"the flag nnan of {name} has no model") for case, name, start in (
-    ("phi", "G_PHI", "%r:_(f32) = G_PHI"), ("load", "G_LOAD", "%u:_(f32) = G_LOAD"), ("store", "G_STORE", "G_STORE"),
-    ("jump", "G_BR", "G_BR %bb.1"), ("branch", "G_BRCOND", "G_BRCOND"), ("constant", "G_CONSTANT", "%t:_(i32) = G_CONSTANT"))}
-# With nsz, the sign of a zero that a G_PHI gives is not specified.
-CHOICE = choose("s", "x")
-FLOW["flag_phi_zero"] = (branch([], [op("FNEG", "x", to="s")], [line.replace("G_PHI", "nsz G_PHI") for line in CHOICE]),
-                         branch([], [op("FNEG", "x", to="s")], [line.replace("%r", "%a") for line in CHOICE] + [number("o", "0.000000e+00"), op("FADD", "a", "o")]),
-                         U, "the flag nsz of G_PHI has no model")
-FLOW["flag_old_phi"] = (*FLOW["flag_phi"][1::-1], *FLOW["flag_phi"][2:])
+    ("load", "G_LOAD", "%u:_(f32) = G_LOAD"), ("store", "G_STORE", "G_STORE"), ("jump", "G_BR", "G_BR %bb.1"),
+    ("branch", "G_BRCOND", "G_BRCOND"), ("constant", "G_CONSTANT", "%t:_(i32) = G_CONSTANT"))}
 EQUIV = {
     # Forward and reverse status, and the status of the two directions together.
     "quotient": (QUOTIENT, inverse(A), L, L, L),
