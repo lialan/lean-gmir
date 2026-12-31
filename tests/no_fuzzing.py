@@ -495,7 +495,7 @@ EXCEPTIONS = {
     ("tests/test_cli.py", "Commands.test_scalable_shapes", "806e0929c1e346468d5d4ba2"): "explicit --inputs fixture for scalable shapes",
     ("tests/test_cli.py", "Commands.test_scalable_guard", "13a7056d468345b324442c8a"): "explicit --inputs fixture for scalable guard",
     ("tests/test_cli.py", "Commands.test_scalable_guard", "da1de92570e047d490426fd2"): "explicit --inputs fixture for scalable guard",
-    ("tests/test_cli.py", "Commands.test_vector_routing", "027c27f86a29e129b3e75e62"): "explicit --inputs fixture for vector routing",
+    ("tests/test_cli.py", "Commands.test_vector_routing", "21436feaed7725d4cccfcabb"): "explicit --inputs fixture for vector routing",
     ("tests/test_cli.py", "Commands.test_pointer_flags", "8bbe82308fc8fa8c7bf6091f"): "each pointer flag, base and offset has an expected poison bit and modular sum with specified bounds",
     ("tests/test_cli.py", "Commands.test_pointer_lanes", "70c977a07858c905f40565a7"): "explicit --inputs fixture for pointer lanes",
     ("tests/test_cli.py", "Commands.test_pointer_lanes", "360fc0cdd4ca92c00e5bc46e"): "explicit --inputs fixture for pointer lanes",

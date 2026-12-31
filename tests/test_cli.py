@@ -590,17 +590,24 @@ ret %x
         for old,new,code in [("5, 3)", "8, 3)", 2), ("5, 3)", "5)", 2),
                              ("G_SHUFFLE_VECTOR", "G_SHUFFLE_VECTOR:3.0.5.3", 2),
                              ("i32 3","i32 4",3),
-                             ("<4 x i8>", "<vscale x 4 x i8>", 3),
                              ("<4 x i8>", "<4 x f32>", 2)]:
             self.path.write_text(text.replace(old,new))
             self.cli("check", self.path, code=code)
+        # The MachineVerifier of LLVM, which each llc runs on this text, stops on a shuffle of scalable vectors.
+        self.path.write_text(text.replace("<4 x i8>", "<vscale x 4 x i8>"))
+        refused = self.cli("check", self.path, code=2)
+        self.assertEqual(refused["status"], "INVALID_INPUT")
+        self.assertIn("Possible incorrect use of LLT::getNumElements() for scalable vector", refused["reason"])
         # A register index is valid. Reading past the last lane must produce poison.
         self.path.write_text(text.replace("i32 0", "%a"))
         checked = self.cli("check", self.path)
         self.assertEqual(checked["status"], "CHECKED")
-        self.assertEqual(checked["dag"]["nodes"][:2], [
-            ["G_ICMP:ult", [1], [["in", 3, 8], ["lit", 8, "04"]]],
-            ["require", [8], [["n", 0, 0], ["in", 3, 8]]]])
+        # LLVM gives the index the type i64. The selection of the lane is a value only if the index is less than 4.
+        nodes = checked["dag"]["nodes"]
+        self.assertEqual(nodes[:2], [["G_ZEXT", [64], [["in", 3, 8]]],
+                                     ["G_ICMP:ult", [1], [["n", 0, 0], ["lit", 64, f"{4:016x}"]]]])
+        self.assertEqual(nodes[-1], ["require", [8], [["n", 1, 0], ["n", 7, 0]]])
+        self.assertEqual(checked["dag"]["outputs"][1], [["n", 8, 0], ["in", 0, 8]])
 
     def test_pointer_flags(self):
         assignment_file = self.work / "inputs.json"
