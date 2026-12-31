@@ -170,7 +170,7 @@ class Production(unittest.TestCase):
             with self.subTest(name):
                 want, row, again = CASES[name][4], self.rows[name], self.replays[name]
                 if want not in (PROVED, REFUTED):
-                    self.assertIn(row["status"], ("UNSUPPORTED", "UNKNOWN"), row)
+                    self.assertIn(row["status"], native_report.OPEN, row)
                     self.assertTrue(row["reason"], row)      # An open pair also names a reason.
                     unanswered(self, row, again)
                     continue

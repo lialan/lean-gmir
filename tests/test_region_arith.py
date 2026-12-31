@@ -248,7 +248,7 @@ class Environments(unittest.TestCase):
             with self.subTest(name):
                 self.assertEqual(rows[name]["status"], replays[name]["claim"]["status"])
                 if needed:
-                    self.assertIn(rows[name]["status"], ("UNSUPPORTED", "UNKNOWN"), rows[name])
+                    self.assertIn(rows[name]["status"], native_report.OPEN, rows[name])
                 else:
                     self.assertEqual(rows[name]["status"], PROVED, rows[name])
                     self.assertTrue(native_report.stated(rows[name]["function"]), rows[name]["function"]["theorem"])
@@ -282,7 +282,7 @@ class Memory(unittest.TestCase):
             with self.subTest(name):
                 self.assertEqual(rows[name]["status"], replays[name]["claim"]["status"])
                 if want == "UNKNOWN":
-                    self.assertIn(rows[name]["status"], ("UNSUPPORTED", "UNKNOWN"), rows[name])
+                    self.assertIn(rows[name]["status"], native_report.OPEN, rows[name])
                 else:
                     self.assertEqual(rows[name]["status"], want, rows[name])
                     self.assertTrue(native_report.stated(rows[name]["function"]), rows[name]["function"]["theorem"])

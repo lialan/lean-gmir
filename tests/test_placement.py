@@ -81,7 +81,7 @@ class Pressure(unittest.TestCase):
             jobs = [(count, first) for count in (3, 80) for first in (True, False)]
             for (count, first), (row, (claim,)) in zip(jobs, each(run, jobs)):
                 with self.subTest(count=count, first=first):
-                    self.assertIn(row["status"], ("UNSUPPORTED", "UNKNOWN", "PROVED"))
+                    self.assertIn(row["status"], ("PROVED", *native_report.OPEN))
                     self.assertEqual(bool(claim["function"]), row["status"] == "PROVED")
 
 

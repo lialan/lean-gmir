@@ -307,7 +307,7 @@ class Refinement(unittest.TestCase):
         rows = self.machines(**machine, flags=(flags(0), flags(1)))
         for name, row in rows.items():
             with self.subTest(name):
-                self.assertIn(row["status"], ("UNKNOWN", "UNSUPPORTED"))
+                self.assertIn(row["status"], native_report.OPEN)
                 self.assertEqual((row["function"], row["machineFacts"]), (None, ["module flag amdgpu.xnack (0 and 1)"]))
         for name in ("a01_narrowing", "a08_undefined"):
             self.assertEqual(rows[name]["status"], "UNKNOWN")

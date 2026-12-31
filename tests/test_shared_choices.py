@@ -11,6 +11,7 @@ import unittest
 import region_fixtures as fx
 import legal_mir
 import legal_pairs
+import native_report
 import shared_choice_cases
 import test_flags
 from shared_choice_cases import OPEN, PROVED, REFUSED, REFUTED
@@ -225,7 +226,7 @@ class Phis(unittest.TestCase):
             for name, sides in (("new", (zero, xor)), ("old", (xor, zero))):
                 with self.subTest(side=name):
                     rows, (manifest,) = run_texts(Path(tmp) / name, sides)
-                    self.assertIn(rows["f"]["status"], ("UNSUPPORTED", "UNKNOWN"))
+                    self.assertIn(rows["f"]["status"], native_report.OPEN)
                     self.assertTrue(rows["f"]["reason"])
                     self.assertEqual(manifest["status"], "ACCEPTED")
                     self.assertIsNone(manifest["function"])

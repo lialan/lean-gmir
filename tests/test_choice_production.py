@@ -135,7 +135,7 @@ class Production(native_report.Gaps, unittest.TestCase):
                 if status == "NO_GMIR_CHANGE":
                     self.assertEqual(want, PROVED)
                 elif status not in (PROVED, REFUTED):
-                    self.assertIn(status, ("UNSUPPORTED", "UNKNOWN"))
+                    self.assertIn(status, native_report.OPEN)
                     self.assertTrue(self.rows[name]["reason"])
                     self.assertFalse(self.replays[name].get("function"))
                 elif want == choice_flows.OPEN:

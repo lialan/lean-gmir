@@ -117,7 +117,7 @@ class Contract(unittest.TestCase):
                 if want := (PURE | MODELED).get(name):
                     self.assertEqual((row["status"], row["scope"]), (want, "Function"))
                 else:
-                    self.assertIn(row["status"], ("UNSUPPORTED", "UNKNOWN"))
+                    self.assertIn(row["status"], native_report.OPEN)
                     self.assertTrue(row["reason"])
                     self.assertIsNone(row["function"])
 

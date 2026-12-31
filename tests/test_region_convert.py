@@ -300,7 +300,7 @@ class Contexts(unittest.TestCase):
                     self.assertEqual((again["status"], (again["function"] or {}).get("status")), ("ACCEPTED", want))
                     self.assertEqual((row["function"] or {}).get("axioms"), AXIOMS)
                 else:
-                    self.assertIn(row["status"], ("UNSUPPORTED", "UNKNOWN"), row)
+                    self.assertIn(row["status"], native_report.OPEN, row)
                     self.assertEqual(again["claim"]["status"], row["status"])
                     self.assertTrue(row["reason"], row)
 

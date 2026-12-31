@@ -6,6 +6,7 @@ import unittest
 import pass_captures
 import region_fixtures as fx
 import legal_mir
+import native_report
 import test_choice_production
 from flag_cases import PROVED, REFUTED
 
@@ -149,7 +150,7 @@ class Production(unittest.TestCase):
             with self.subTest(space), tempfile.TemporaryDirectory() as tmp:
                 rows, (answer,) = test_choice_production.run_texts(Path(tmp) / "widen", texts)
                 # The new code reads 8 bytes after the old load. The alignment lets the hardware do it, and LangRef does not.
-                self.assertIn(rows[name]["status"], ("UNKNOWN", "UNSUPPORTED"))
+                self.assertIn(rows[name]["status"], native_report.OPEN)
                 self.assertTrue(rows[name]["reason"])
                 self.assertEqual((answer["status"], answer["claim"]["status"]), ("ACCEPTED", rows[name]["status"]))
 

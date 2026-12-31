@@ -237,7 +237,7 @@ class Pairs(native_report.Gaps):
     REFUSED = "Bad machine code"
     SHARDS = SHARDS
     # The results of a correct pair that the tool does not prove.
-    UNDECIDED = ("PROVED", "REGIONS_PROVED", "UNKNOWN", "UNSUPPORTED")
+    UNDECIDED = ("PROVED", "REGIONS_PROVED", *native_report.OPEN)
 
     @classmethod
     def setUpClass(cls):

@@ -10,6 +10,7 @@ import float_memory_cases as memory
 import float_pairs
 import float_model
 import float_text_model
+import native_report
 from float_arith_cases import ONE, folded
 from float_joined_cases import (ARITHMETIC, EXPANDED, FLAGGED, FLAGS, INFINITIES, NORMAL, PRESERVE, SHARED,
                                 SHARED_FMAD, repeated)
@@ -113,7 +114,7 @@ class Joined(unittest.TestCase):
         for m in replay:
             name = m["name"]
             self.assertEqual(rows[name]["status"], m["claim"]["status"])
-            self.assertIn(rows[name]["status"], ("PROVED", "UNSUPPORTED", "UNKNOWN"))
+            self.assertIn(rows[name]["status"], ("PROVED", *native_report.OPEN))
 
     def test_expanded(self):
         self.checked(EXPANDED)

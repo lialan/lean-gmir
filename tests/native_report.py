@@ -336,7 +336,7 @@ class Gaps:
 
     def unsupported(self, name, row):
         """The driver names the first limit that it finds (docs/supported.md), so the text is not the one of the case table."""
-        self.assertIn(row["status"], ("UNSUPPORTED", "UNKNOWN"), (name, row))
+        self.assertIn(row["status"], OPEN, (name, row))
         self.assertTrue(row["reason"], name)
         self.assertIsNone(row["function"], name)
 

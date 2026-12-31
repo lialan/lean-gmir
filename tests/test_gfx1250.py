@@ -155,7 +155,7 @@ class Freeze(unittest.TestCase):
                         continue
                     self.assertEqual(again[name]["claim"]["status"], status)
                     if status not in native_report.DECIDED:
-                        self.assertIn(status, ("UNSUPPORTED", "UNKNOWN"), row)
+                        self.assertIn(status, native_report.OPEN, row)
                         self.assertTrue(row["reason"], row)
                     elif "expected" in pair:
                         self.assertEqual(status, pair["expected"], row)

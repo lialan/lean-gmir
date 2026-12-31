@@ -19,6 +19,7 @@ import float_reference as ref
 import float_wide
 import float_minmax_cases
 import float_wide_cases
+import native_report
 from float_format import FORMATS
 from float_ledger import AXIOM_LISTS, LEDGER
 from float_verdicts import PROVED, REFUTED, REJECTED, Verdicts, modules, rejected, run_lean, run_legal, undeclared
@@ -319,7 +320,7 @@ class Environments(unittest.TestCase):
             replays = {x["name"]: x for x in manifests}
             for name in NEEDS_ENVIRONMENT:
                 with self.subTest(name, attribute=attribute):
-                    self.assertIn(rows[name]["status"], ("UNSUPPORTED", "UNKNOWN"), rows[name])
+                    self.assertIn(rows[name]["status"], native_report.OPEN, rows[name])
                     self.assertEqual(rows[name]["status"], replays[name]["claim"]["status"])
 
 

@@ -213,7 +213,7 @@ class Tables(unittest.TestCase):
         for n, (*_, expected) in table.items():
             with self.subTest(n):
                 if expected == flag_cases.VALID:
-                    self.assertIn(rows[n]["status"], ("PROVED", "UNKNOWN", "UNSUPPORTED"))
+                    self.assertIn(rows[n]["status"], ("PROVED", *native_report.OPEN))
                 else:
                     self.assertEqual((rows[n]["status"], rows[n]["scope"]), (expected, "Function"))
 
@@ -273,7 +273,7 @@ class RD05(Tables):
     def test_RD05_equal_values_of_two_reads_are_no_fact_yet(self):
         """A correct pair without a proof: no rule takes the equality of two loaded values from the condition of a branch."""
         row = report("slot")["fallback"]
-        self.assertIn(row["status"], ("UNKNOWN", "UNSUPPORTED"))
+        self.assertIn(row["status"], native_report.OPEN)
         self.assertIsNone(row["function"])
 
 

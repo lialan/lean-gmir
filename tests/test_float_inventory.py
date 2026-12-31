@@ -315,7 +315,7 @@ class Rejected(unittest.TestCase):
         self.assertLessEqual(names, set(self.rows))
         for name in sorted(names):
             with self.subTest(name):
-                self.assertIn(self.rows[name]["status"], ("UNSUPPORTED", "UNKNOWN"))
+                self.assertIn(self.rows[name]["status"], native_report.OPEN)
                 self.assertTrue(self.rows[name].get("reason"))
 
     def test_a_function_without_its_ir_is_refused(self):
@@ -350,7 +350,7 @@ class Rejected(unittest.TestCase):
             native_report.completed(found.pop(("complete", "")))
             row = native_report.functions(Path(tmp, "complete-", "out"))["f"]
         self.assertEqual(row["pairCheck"], "pass")
-        self.assertIn(row["status"], ("UNSUPPORTED", "UNKNOWN", "REFUTED"))
+        self.assertIn(row["status"], ("REFUTED", *native_report.OPEN))
         for key, run in found.items():
             with self.subTest(key):
                 self.assertEqual(native_report.rejected(run), ("INVALID_REQUEST", "snapshot differs from its dump frame"))
@@ -362,7 +362,7 @@ class Rejected(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             top = Path(tmp)
             row = self.answers(top / "pair", ("", ""), {"f": (old, new)})["f"]
-            self.assertIn(row["status"], ("UNSUPPORTED", "UNKNOWN", "REFUTED"))
+            self.assertIn(row["status"], ("REFUTED", *native_report.OPEN))
 
             def replay(path):
                 return subprocess.run([str(BIN), "replay", "--evidence", str(path), "--strict"], capture_output=True, text=True,
@@ -379,7 +379,7 @@ class Rejected(unittest.TestCase):
         for name in rejects.FLAG_ONLY:
             for row in (name, name + "_added"):
                 with self.subTest(row):
-                    self.assertIn(self.rows[row]["status"], ("PROVED", "REFUTED", "UNSUPPORTED", "UNKNOWN"))
+                    self.assertIn(self.rows[row]["status"], ("PROVED", "REFUTED", *native_report.OPEN))
 
 
 if __name__ == "__main__":

@@ -211,7 +211,7 @@ class Environments(unittest.TestCase):
                 row, again = rows[name], replays[name]
                 self.assertEqual(row["status"], again["claim"]["status"], row)
                 if want:
-                    self.assertIn(row["status"], ("UNSUPPORTED", "UNKNOWN"), row)
+                    self.assertIn(row["status"], native_report.OPEN, row)
                     self.assertTrue(row["reason"], row)
                     self.assertFalse(again.get("function"))
                 else:

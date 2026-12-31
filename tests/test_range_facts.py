@@ -208,7 +208,7 @@ def orders():
 class Production(legal_pairs.Verified, test_flags.Pairs, unittest.TestCase):
     CASES = types.SimpleNamespace(build=build)
     SHARDS = 1
-    UNDECIDED = ("PROVED", "REGIONS_REFUTED", "REGIONS_PROVED", "UNKNOWN", "UNSUPPORTED")
+    UNDECIDED = ("PROVED", "REGIONS_REFUTED", "REGIONS_PROVED", *native_report.OPEN)
 
     def test_the_verdicts_agree_with_langref(self):
         """The sign bit can change a higher field only when the bound admits negative bytes."""
