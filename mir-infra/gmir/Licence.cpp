@@ -14,6 +14,8 @@
 // GMIR/Licence.lean has the theorem for the set of results, and GMIR/Match.lean
 // checks the selection and the links that this file proposes. A wrong proposal
 // can lose a proof but cannot make one.
+// A counterexample needs more: this file must know each permitted form of the
+// old side. findOpen makes this decision, and Lean does not check it.
 namespace mir {
 static constexpr unsigned Contract = MachineInstr::FmContract;
 static constexpr unsigned Arcp = MachineInstr::FmArcp;
@@ -246,42 +248,108 @@ class Expander {
     return Result;
   }
 
-  // Rewrites that the program does not have. Without them a difference is no
-  // counterexample.
+  // A counterexample is sound only if the program has every form that the
+  // flags permit. The Lean theorem is about the forms of the program, so it
+  // cannot find a missing one. Each expression is open by default. It is closed
+  // only in the shapes below. LangRef, "Rewrite-based flags": "When multiple
+  // instructions are involved in an expression, it is necessary that all of
+  // the instructions have the necessary rewrite-based flag present on them".
+  //
+  // 1. One instruction whose value does not depend, on any path, on another
+  //    instruction with a common flag.
+  // 2. contract: G_FADD or G_FSUB with one operand from a G_FMUL.
+  // 3. arcp: G_FMUL with one operand from a G_FDIV of the constant 1.
   void findOpen() {
-    auto Set = [&](const Twine &Why) {
-      if (S.Open.empty())
-        S.Open = Why.str();
+    // The instructions with a flag, and the constants, that reach each
+    // instruction. The path can have operations of all kinds.
+    std::vector<std::set<unsigned>> Reach(Insts.size());
+    std::vector<bool> FromConstant(Insts.size());
+    auto At = [&](const V &Arg) {
+      auto It = Def.find(readReg(Arg));
+      return It == Def.end() ? std::nullopt : std::optional(It->second);
     };
+    for (auto [I, Step] : llvm::enumerate(Insts)) {
+      const auto &MI = arr(Step);
+      FromConstant[I] = MI[3] == "G_CONSTANT";
+      for (const auto &Arg : arr(MI[4]))
+        if (auto J = At(Arg)) {
+          Reach[I].insert(Reach[*J].begin(), Reach[*J].end());
+          if (flags(*J))
+            Reach[I].insert(*J);
+          FromConstant[I] = FromConstant[I] || FromConstant[*J];
+        }
+    }
     for (auto [I, Licence] : Flags)
-      if (Licence & Reassoc)
-        Set("the flag reassoc of " + Names.at(I) +
-            " permits rewrites that have no model");
+      if (Licence & Reassoc) {
+        S.Open = "the flag reassoc of " + Names.at(I) +
+                 " permits rewrites that have no model";
+        return;
+      }
     for (auto [I, Licence] : Flags) {
       const auto &MI = arr(Insts[I]);
-      Operation Op(MI);
       const auto &Args = arr(MI[4]);
-      bool Sum = Op.Base == "G_FADD" || Op.Base == "G_FSUB";
-      for (const auto &Arg : Args) {
-        auto J = definition(Arg);
-        if (!J)
-          continue;
-        unsigned Both = Licence & flags(*J);
-        Operation Inner(arr(Insts[*J]));
-        bool Plain = !fpArithmetic(Inner.Base).empty() ||
-                     Inner.Base == "G_FMA" || Inner.Base == "G_FSQRT";
-        if (Sum && (Both & Contract) && !Plain)
-          Set("the flag contract permits a rewrite through " + Inner.Base +
-              " that has no model");
-        if (Sum && (Both & Contract) && Inner.Base == "G_FDIV" &&
-            (flags(*J) & Arcp))
-          Set("the flags arcp and contract together permit a rewrite that has "
-              "no model");
-        if (Op.Base == "G_FDIV" && (Both & Arcp) && Inner.Base == "G_FDIV" &&
-            &Arg == &Args[1])
-          Set("the flag arcp permits a rewrite of a nested division that has "
-              "no model");
+      Operation Op(MI);
+      auto Constant = [&](const V &Arg) {
+        auto J = At(Arg);
+        return J && FromConstant[*J];
+      };
+      auto Set = [&](const Twine &Why) { S.Open = Why.str(); };
+      auto Alone = [&](unsigned Flag, const Twine &Why) {
+        Set("the flag " + flagNames(Flag) + " of " + Names.at(I) + " " + Why);
+      };
+      if (Licence & Afn)
+        return Alone(Afn, "permits an approximation that has no model");
+      SmallVector<unsigned> Others;
+      for (unsigned J : Reach[I])
+        if (Licence & flags(J))
+          Others.push_back(J);
+      if (!Others.empty()) {
+        unsigned J = Others.front(), Common = Licence & flags(J);
+        auto Open = [&](const Twine &Why) {
+          Set("the flag " + flagNames(Common, " and the flag ") + " of " +
+              Names.at(J) + " and " + Names.at(I) + " " + Why);
+        };
+        Operation Inner(arr(Insts[J]));
+        unsigned Direct = 0;
+        bool Other = false, OtherConstant = false;
+        for (const auto &Arg : Args) {
+          if (definition(Arg) == J) {
+            ++Direct;
+            continue;
+          }
+          auto K = At(Arg);
+          Other |= K && Reach[*K].count(J);
+          OtherConstant |= Constant(Arg);
+        }
+        bool Pair = Others.size() == 1 && Direct == 1 && !Other &&
+                    arr(Insts[J])[1] == MI[1];
+        bool Fused = (Op.Base == "G_FADD" || Op.Base == "G_FSUB") &&
+                     Inner.Base == "G_FMUL" && (Common & Contract);
+        const auto &Div = arr(Insts[J]);
+        bool Quotient = Op.Base == "G_FMUL" && Inner.Base == "G_FDIV" &&
+                        Common == Arcp && isOne(Div, arr(Div[4])[0]) &&
+                        !OtherConstant && !Constant(arr(Div[4])[1]);
+        if (!Pair || !(Fused || Quotient))
+          return Open("permits a rewrite that has no model");
+        // The second form has nsz only if both instructions have it.
+        if (Op.NSZ != Inner.NSZ)
+          return Open("permits a rewrite with a part of the nsz flags");
+        continue;
       }
+      if (!(Licence & Arcp))
+        continue;
+      // The value of `1 / b` or `b / c` can be in the program as a constant.
+      if (Op.Base == "G_FMUL" && llvm::any_of(Args, Constant))
+        return Alone(Arcp,
+                     "permits a division by the reciprocal of a constant");
+      if (Op.Base != "G_FDIV")
+        continue;
+      if (Constant(Args[1]))
+        return Alone(Arcp, "permits other reciprocals of a constant");
+      // The product of the second form has no nsz.
+      if (Op.NSZ && !isOne(MI, Args[0]))
+        return Alone(Arcp, "together with nsz permits a rewrite that has no "
+                           "model");
     }
   }
 
@@ -465,10 +533,12 @@ struct Match {
   std::string Fixes, Links;
   unsigned Used = 0;
   std::set<unsigned> Marks;
+  // The choices for which the old side takes the second expression.
+  std::set<unsigned> Taken;
 };
 
 Match match(const Side &Old, const Target &New, const A &Outputs,
-            bool PreferRewrite) {
+            bool PreferRewrite, const std::set<unsigned> &Ordinary = {}) {
   Match Result;
   raw_string_ostream Fixes(Result.Fixes), Links(Result.Links);
   ListSeparator FixComma(","), LinkComma(",");
@@ -582,9 +652,12 @@ Match match(const Side &Old, const Target &New, const A &Outputs,
       };
       unsigned First = PreferRewrite ? 1 : 2;
       bool Take = IsLive(First) ? First == 1 : IsLive(3 - First) && First == 2;
+      Take &= !Ordinary.count(Dst);
       Fixes << FixComma << ".pick " << unsigned(Take);
-      if (Take)
+      if (Take) {
         Result.Used |= Flag.at(Dst);
+        Result.Taken.insert(Dst);
+      }
       Constant.emplace(Dst, APInt(1, Take));
       A Literal{MI[0], 1, Dst, "G_CONSTANT", A{A{"lit", 1, Take ? "1" : "0"}}};
       if (!Same(Literal))
@@ -672,13 +745,58 @@ static A fixChoices(const Side &S, unsigned Selection) {
   return Code;
 }
 
+// The choices of which no result of the function depends.
+static std::set<unsigned> deadChoices(const Side &S, const Match &M,
+                                      const A &Outputs) {
+  std::map<unsigned, const A *> Def;
+  std::set<unsigned> Dead, Live;
+  for (const auto &Step : S.Code)
+    Def[integer(arr(Step)[2])] = &arr(Step);
+  for (const auto &C : S.Choices)
+    Dead.insert(C.Reg);
+  SmallVector<unsigned> Work;
+  for (const auto &Item : Outputs)
+    Work.push_back(integer(arr(Item)[1]));
+  while (!Work.empty()) {
+    unsigned Reg = Work.pop_back_val();
+    auto It = Def.find(Reg);
+    if (!Live.insert(Reg).second || It == Def.end())
+      continue;
+    const auto &MI = *It->second;
+    if (MI[3] == "G_SELECT") {
+      const auto &Args = arr(MI[4]);
+      if (unsigned Pick = readReg(Args[0]); Dead.erase(Pick)) {
+        Work.push_back(readReg(Args[M.Taken.count(Pick) ? 1 : 2]));
+        continue;
+      }
+    }
+    append_range(Work, Target::reads(MI));
+  }
+  return Dead;
+}
+
 static Match bestMatch(const Side &Old, const A &NewCode, const A &Outputs) {
   Target New(NewCode, Outputs);
-  auto Result = match(Old, New, Outputs, /*PreferRewrite=*/false);
-  if (Result.Complete || Old.Choices.empty())
-    return Result;
-  auto Other = match(Old, New, Outputs, /*PreferRewrite=*/true);
-  return Other.Complete ? Other : Result;
+  Match First;
+  for (bool PreferRewrite : {false, true}) {
+    auto Result = match(Old, New, Outputs, PreferRewrite);
+    if (Result.Complete) {
+      // A rewrite of a dead value is no part of the proof.
+      auto Dead = deadChoices(Old, Result, Outputs);
+      if (llvm::any_of(Result.Taken,
+                       [&](unsigned Reg) { return Dead.count(Reg); })) {
+        auto Other = match(Old, New, Outputs, PreferRewrite, Dead);
+        if (Other.Complete)
+          return Other;
+      }
+      return Result;
+    }
+    if (Old.Choices.empty())
+      return Result;
+    if (!PreferRewrite)
+      First = std::move(Result);
+  }
+  return First;
 }
 
 static LicencePlan makePlan(const O &Binding) {

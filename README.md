@@ -229,11 +229,12 @@ reports a proof or a counterexample. No manual replay is needed.
 | Status | Meaning |
 | --- | --- |
 | `PROVED` | Lean checked a proof for all inputs that satisfy the assumptions. |
+| `LICENSED` | Lean checked a proof that uses a rewrite which a fast-math flag of the old side permits. The field `licence` names the flag. |
 | `REFUTED` | Lean checked a counterexample that satisfies the assumptions. |
 | `UNKNOWN` | The checker found neither a proof nor a counterexample. |
 | `UNSUPPORTED` | The checker has no complete model for this input. |
 
-By default, the exit code is 0 for `PROVED`, `REFUTED` and `UNKNOWN`. Read the JSON
+By default, the exit code is 0 for `PROVED`, `LICENSED`, `REFUTED` and `UNKNOWN`. Read the JSON
 `status`, or add `--strict-ci`. With `--strict-ci`, only `PROVED` gives exit code 0. See
 [all verdicts and exit codes](docs/supported.md#verdicts-and-exit-codes).
 

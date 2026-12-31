@@ -638,7 +638,7 @@ instruction. The new side must give only results that the old side permits.
 | `nnan`, `ninf` | Exact. The result is poison if an operand or the result is a NaN or an infinity. |
 | `nsz` | Exact. The sign of a zero is not specified. |
 | `contract` | A `G_FMUL` and a `G_FADD` or `G_FSUB` that uses its result can also be one `G_FMA`. Both instructions need the flag. |
-| `arcp` | `G_FDIV x, y` can also be `x * (1 / y)`, and the opposite. All instructions of the expression need the flag. |
+| `arcp` | `G_FDIV x, y` can also be `x * (1 / y)`, and the opposite. All instructions of the expression need the flag. LLVM also permits `x / (y / z)` as `x * (z / y)`, and the opposite. The tool has no model of this rewrite, and the verdict is `UNKNOWN`. |
 | `reassoc` | No model of its rewrites. The tool only checks that the flag is kept. |
 | `afn` | On `G_FDIV`, `G_FREM` and `G_FSQRT` the value is not known, so they are in the [preservation tier](#operations-without-a-bit-exact-meaning). On other operations the tool only checks that the flag is kept. |
 
@@ -652,22 +652,31 @@ For example, this change is `LICENSED` with `"licence": {"flags": ["contract"]}`
 ```
 
 - **`LICENSED` is not `PROVED`.** The proof uses a rewrite that the flag permits. If the two sides
-  have the same flags and the proof needs no such rewrite, the verdict is `PROVED`.
+  have the same flags and the proof needs no such rewrite, the verdict is `PROVED`. A rewrite of a value
+  that no result uses does not count.
 - **A flag of the new side needs the same flag on the old side.** A new instruction with `contract`,
   `reassoc`, `arcp` or `afn` needs an old instruction with the same operation, equal operands and this flag.
   If the tool cannot show this, the verdict is `UNKNOWN`, and the reason names the instruction and
   its flags. If the values of the two sides are different, the verdict can be `REFUTED`. A pass can
   remove one of these flags, but not `afn` on an operation with an unknown value.
 - **`REFUTED` means that no permitted form of the old side gives the result.** Lean checks the
-  witness against each form.
+  witness against each form that the model has. The C++ driver decides if the model has all permitted forms.
+  Lean does not check this decision.
 - **The opposite of a contraction is not a contraction.** A change from `G_FMA` to `G_FMUL` and
   `G_FADD` is `REFUTED`, also with `contract`.
 - **`ninf` on a new `G_FMA` can be wrong.** The fused result can be infinite when the two separate
   results are finite. With `ninf contract` on all instructions, the change of the example is `REFUTED`.
-- **No counterexample exists if the set of permitted forms is not complete.** This applies to
-  `reassoc` on the old side, to `arcp` on a nested division, to `arcp` and `contract` on
-  one expression, and to `contract` through an operation such as `G_FNEG` or `G_FPEXT`. The reason
-  names the flag.
+- **There is a counterexample only if the set of permitted forms is complete.** If not, the verdict is
+  `UNKNOWN`, and the reason names the flag and the instructions. The set is complete only if each instruction
+  of the old side with one of these flags is in one of these groups:
+  - It is alone: its value does not depend on another instruction with the same flag, also not through other
+    operations such as `G_BITCAST`, `G_FNEG` or `G_SELECT`.
+  - It is a `G_FADD` or `G_FSUB` with `contract`, and the only such instruction that it depends on is a `G_FMUL` that is
+    one of its operands.
+  - It is a `G_FMUL` with `arcp`, and the only such instruction that it depends on is `1 / y`, which is one of its operands.
+
+  The set is never complete with `reassoc` or `afn` on the old side, with `arcp` and a constant divisor or factor, or
+  with `arcp nsz` on a division. It is also not complete if only one instruction of a pair has `nsz`.
 - **Equal instructions have their operands in the same order.** The tool does not
   use `x + y = y + x` together with a kept flag. The result is `UNKNOWN`.
 - **The other flags must agree.** A new `G_FMA` or `G_FDIV` in place of two instructions needs `nnan` and `nsz`

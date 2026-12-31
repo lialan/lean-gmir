@@ -45,6 +45,7 @@ def inverse(flags="", args="xy", divide=None):
 
 C, A = "contract", "arcp"
 THREE, THIRD = number("c", "3.000000e+00"), number("i", "0x3FD5555560000000")
+PLAIN_PRODUCT = op("FMUL", "x", "y", to="m")
 QUOTIENT, WRONG = [op("FDIV", "x", "y", flags=A)], [op("FDIV", "y", "x", flags="afn")]
 NEGATED = op("FNEG", "z", to="n")
 
@@ -78,7 +79,13 @@ CASES = {
     # The flag does not permit these results.
     "fuse_wrong": (separate(C), fused(args="xzy"), R, None),
     "reciprocal_wrong": (QUOTIENT, inverse(args="yx"), R, None),
-    "wrong_constant": ([THREE, op("FDIV", "x", "c", flags=A)], [THREE, op("FMUL", "x", "c")], R, None),
+    # Each use of a product has its own fusion.
+    "second_use": ([*separate(C)[:1], op("FADD", "m", "z", flags=C, to="s"), op("FSUB", "s", "m")],
+                   [PLAIN_PRODUCT, op("FMA", "x", "y", "z", to="s"), op("FSUB", "s", "m")], L, [C]),
+    "second_use_wrong": ([*separate(C)[:1], op("FADD", "m", "z", flags=C, to="s"), op("FSUB", "s", "m")],
+                         [PLAIN_PRODUCT, op("FMA", "x", "z", "y", to="s"), op("FSUB", "s", "m")], R, None),
+    # The old side has a permitted fusion, but no result depends on it.
+    "dead_rewrite": ([*separate(C)[:1], op("FADD", "m", "z", flags=C, to="d"), *fused()], fused(), P, "programVerified"),
     # The new side permits a rewrite that the old side does not permit.
     "contract_added": (separate(""), separate(C), R, None),
     "arcp_added": ([op("FDIV", "x", "y")], QUOTIENT, R, None),
@@ -101,6 +108,26 @@ CASES |= {
     # An approximate value is not known. The same operation has the same value.
     "approximate": ([op("FDIV", "x", "y", flags="afn"), NEGATED], [op("FDIV", "x", "y", flags="afn")], P, "opaqueVerified"),
     "approximate_other": ([op("FDIV", "x", "y", flags="afn")], WRONG, N, "value of an operation is not known: G_FDIV with the flag afn"),
+    # The model does not have each permitted form of these old sides, so a difference is no counterexample.
+    "divide_to_multiply": ([op("FDIV", "y", "z", flags=A, to="p"), op("FDIV", "x", "p", flags=A)],
+                           [op("FDIV", "z", "y", flags=A, to="q"), op("FMUL", "x", "q", flags=A)], N, "the flag arcp of G_FDIV and G_FDIV"),
+    "multiply_to_divide": ([op("FDIV", "z", "y", flags=A, to="q"), op("FMUL", "x", "q", flags=A)],
+                           [op("FDIV", "y", "z", flags=A, to="p"), op("FDIV", "x", "p", flags=A)], N, "the flag arcp of G_FDIV and G_FMUL"),
+    "two_reciprocals": ([number("o", "1.000000e+00"), THREE, number("b", "7.000000e+00"), op("FDIV", "o", "c", flags=A, to="i"),
+                         op("FMUL", "b", "i", flags=A, to="d"), op("FDIV", "x", "d", flags=A)],
+                        [THREE, number("b", "7.000000e+00"), op("FDIV", "c", "b", flags=A, to="q"), op("FMUL", "x", "q", flags=A)], N,
+                        "other reciprocals of a constant"),
+    "through_integer": ([*separate(C)[:1], "%i:_(i32) = G_BITCAST %m(f32)", "%w:_(i64) = G_ZEXT %i(i32)", "%t:_(i32) = G_TRUNC %w(i64)",
+                         "%n:_(f32) = G_BITCAST %t(i32)", op("FADD", "n", "z", flags=C)], fused(C), N, "the flag contract of G_FMUL and G_FADD"),
+    "through_negation": ([*separate(C)[:1], op("FNEG", "m", to="n"), op("FSUB", "z", "n", flags=C)], fused(C), N,
+                         "the flag contract of G_FMUL and G_FSUB"),
+    "through_product": ([number("o", "1.000000e+00"), *separate(C)[:1], op("FMUL", "m", "o", to="n"), op("FADD", "n", "z", flags=C)], fused(C), N,
+                        "the flag contract of G_FMUL and G_FADD"),
+    "three_products": ([op("FMUL", "x", "y", flags=C, to="m"), op("FMUL", "m", "z", flags=C)],
+                       [op("FMUL", "y", "z", flags=C, to="m"), op("FMUL", "x", "m", flags=C)], N, "the flag contract of G_FMUL and G_FMUL"),
+    "nsz_of_sum": (separate(C, "nsz contract"), [op("FMA", "x", "y", "z", flags="nsz contract")], N, "a part of the nsz flags"),
+    "wrong_constant": ([THREE, op("FDIV", "x", "c", flags=A)], [THREE, op("FMUL", "x", "c")], N, "other reciprocals of a constant"),
+    "constant_factor": ([THIRD, op("FMUL", "x", "i", flags=A)], [THREE, op("FDIV", "x", "c")], N, "by the reciprocal of a constant"),
     "approximate_root": ([op("FSQRT", "x", flags="afn")], [op("FSQRT", "x")], N, "G_FSQRT"),
 }
 EQUIV = {
@@ -161,8 +188,9 @@ def decided(name, row, status, detail):
         assert row["theorem"] == detail, (name, row)
 
 
-def rewrite(old, new):
-    return "inputs %x:_(f32), %y:_(f32), %z:_(f32)\n" + "\n".join([*old, "ret %r", "=>", *new, "ret %r"]) + "\n"
+def rewrite(name, old, new):
+    text = "inputs %x:_(f32), %y:_(f32), %z:_(f32)\n" + "\n".join([*old, "ret %r", "=>", *new, "ret %r"]) + "\n"
+    return text.replace("i32", "i16").replace("i64", "i32").replace("f32", "f16") if name in HALF else text
 
 
 def rejected(directory, name, change, message):
@@ -179,6 +207,8 @@ def rejected(directory, name, change, message):
 # The rewrite path has no model of these flags. Its fallback gives the answer of the functions. A function of the fallback has no
 # G_FCONSTANT.
 FILES = {name: CASES[name] for name in ("fuse", "split", "contract_dropped", "contract_new", "reassociate")}
+HALF = "fuse_product", "multiply_to_divide", "through_integer", "through_negation", "fuse_commuted"
+FILES |= {name: CASES[name] for name in HALF}
 FILES["reciprocal"] = (QUOTIENT, ["%k:_(i32) = G_CONSTANT i32 1065353216", "%o:_(f32) = G_BITCAST %k(i32)", *inverse(A)[1:]], L, [A])
 
 if __name__ == "__main__" and sys.argv[1] == "prove":
@@ -202,7 +232,7 @@ if __name__ == "__main__" and sys.argv[1] == "prove":
         if status != R:
             assert row["conclusion"] == ("licensed_equivalence" if status == L else "behavioral_equivalence"), (name, row)
     for name, (old, new, _, _) in FILES.items():
-        Path(f"file-{name}.mir").write_text(rewrite(old, new))
+        Path(f"file-{name}.mir").write_text(rewrite(name, old, new))
     report = run("verify", *(f"file-{name}.mir" for name in FILES), "--strict-ci", "--output", "files", code=4)
     for (name, (_, _, status, detail)), row in zip(FILES.items(), report["results"], strict=True):
         assert row["status"] == status, (name, row)
