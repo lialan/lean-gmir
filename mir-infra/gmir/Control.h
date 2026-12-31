@@ -26,6 +26,10 @@ void emitCanonicalization(raw_ostream &S, const O &Binding, bool Negative,
                           const A *WitnessInputs, const A *WitnessChoices);
 // The address spaces whose final bytes are no observation of a counterexample.
 A hiddenSpaces(const O &Binding);
+// The side `New` has a load with more bytes than a load of the other side.
+bool hasWiderLoad(const O &Binding, unsigned New);
+// The new side can read the aligned block of a load of the old side.
+bool readsBlocks(const O &Binding);
 // The final bytes of a hidden space are no observation. A proof keeps them,
 // because a flat pointer can name the same bytes (GMIR/FlatMemory.lean).
 void emitContract(raw_ostream &S, const A &Hidden);

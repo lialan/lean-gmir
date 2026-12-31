@@ -519,6 +519,17 @@ These limits also apply:
   [preservation tier](#operations-without-a-bit-exact-meaning), and not
   together with a load or a store. A function that has
   both memory and `G_IMPLICIT_DEF` or `G_FREEZE` is usually `UNSUPPORTED`.
+- **A load that becomes wider.** An AMDGPU pass can make a load wider if the alignment is at least the new size,
+  because the complete aligned block is then readable. LangRef gives this only to a target that knows it. So the
+  additional bytes are no counterexample on AMDGPU: the memory of a counterexample lets the new side read them, and
+  Lean checks this (`blocksReadable` in the claim). The rule covers only what LLVM needs. The new load has the same
+  address and address space, and it is not volatile and not atomic. Its size is at most the next power of two, or 4 bytes
+  for a load of 1 or 2 bytes from address space 1 or 4. A load of 12 bytes can become wider only in address space 1 or
+  4. The rule takes all AMDGPU subtargets together. It does not test the CPU, if the address is uniform, or if LLVM
+  calls the new access fast. The largest load of the address spaces 0, 3 and 5 counts as 16 bytes. So some pairs that
+  one subtarget never makes are `UNKNOWN` and not `REFUTED`. A wrong value is `REFUTED`. If the value is right, the
+  result is `UNKNOWN`, because the claim of a proof is for each memory. For all other wider loads, and on other targets,
+  a byte that only the new side reads can be a counterexample.
 - **Loops and branches.** Both sides must have blocks that agree. A pass that
   changes the control flow usually gets no verdict. A function with floating-point operations has
   [separate limits](#floating-point-functions-with-blocks-loads-or-stores).

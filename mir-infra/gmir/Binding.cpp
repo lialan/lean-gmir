@@ -3685,6 +3685,12 @@ static V bindModel(const Pair &P, const O &Analysis, O &Location,
       return gap("unresolved effect");
     if (!Interface)
       (*Binding.getAsObject())["entryPolicy"] = EntryPolicy;
+    // AMDGPU code can read the aligned block of a load, see
+    // MemoryEffect.block. Other targets do not have this rule. The binding of
+    // the other direction keeps the key.
+    if (IsAMDGCN && !s.choice &&
+        (hasWiderLoad(obj(Binding), 0) || hasWiderLoad(obj(Binding), 1)))
+      (*Binding.getAsObject())["alignedBlocks"] = true;
     if (s.OrderedStores) {
       auto &B = *Binding.getAsObject();
       B["storeFormat"] = s.Straight         ? "StraightMemory/v1"

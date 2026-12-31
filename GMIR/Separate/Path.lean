@@ -77,6 +77,7 @@ structure Path where
   clean : Bit := tt
   regs : File := {}
   stores : Array Stored := #[]
+  loads : Array (Address × MemoryEffect) := #[]
   pc : Nat := 0
   /-- The return that ended this path. -/
   ended : Option Jump := none
@@ -91,8 +92,13 @@ def Path.byte (p : Path) (store : Nat) (addr : Address) : S Val := do
     v ← Val.mux (← sameAddress addr s.addr) s.byte v
   return v
 
+/-- The permission of a byte for `e`. -/
+def permitted (e : MemoryEffect) (c : Cell) : S Bit :=
+  if e.place.view == 4 then Bit.and c.reads c.writes.not
+  else return if e.kind == .load then c.reads else c.writes
+
 def access (new : Bool) (e : MemoryEffect) (p : Path) : S Path := do
-  let .space view := e.place | throw "frame object"
+  let .space _ := e.place | throw "frame object"
   unless e.supported do throw "memory effect"
   let store := e.place.store
   let a ← p.regs.read e.aw e.addr
@@ -102,19 +108,30 @@ def access (new : Bool) (e : MemoryEffect) (p : Path) : S Path := do
     ← below a.x (2 ^ e.aw - e.size + 1), ← anyB a.x]
   for i in [0:e.size] do
     let c ← entryCell store (word, i)
-    fine ← Bit.and fine (← if view == 4 then Bit.and c.reads c.writes.not
-      else pure (if e.kind == .load then c.reads else c.writes))
+    fine ← Bit.and fine (← permitted e c)
   let p := { p with trap := ← Bit.or p.trap fine.not }
   if e.kind == .load then
     let bytes ← (Array.range e.size).mapM fun i => p.byte store (word, slot e.big e.size i)
     let ok ← allB (bytes.map Val.ok)
     let v : Val := ⟨ok, resize (bytes.foldl (fun x b => x ++ b.x) #[]) e.w⟩
     let clean ← if new then Bit.and p.clean (← Bit.or p.trap ok) else pure p.clean
-    return { p with regs := p.regs.insert (e.w, e.reg) v, clean }
+    return { p with regs := p.regs.insert (e.w, e.reg) v, clean, loads := p.loads.push ((word, 0), e) }
   let v ← p.regs.read e.w e.reg
   let bytes := (Array.range e.size).map fun i =>
     ⟨store, (word, i), ⟨v.ok, resize (drop v.x (8 * slot e.big e.size i)) 8⟩⟩
   return { p with stores := p.stores ++ bytes }
+
+/-- `MemoryProgram.grantsBlocks` for two executions. -/
+def grantsBlocks (old new : Path) : S Lit := do
+  let mut all := 1
+  for (a, e) in old.loads do
+    for (b, f) in new.loads do
+      if e.widens f then
+        let mut reads := 1
+        for i in [0:f.size] do
+          reads ← andL reads (← (← permitted f (← entryCell f.place.store (b.1, b.2 + i))).must)
+        all ← andL all (← orL (-(← (← sameAddress a b).must)) reads)
+  return all
 
 /-! ## The precision of the kernel test
 

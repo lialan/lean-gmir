@@ -836,14 +836,17 @@ class NativeBatch(unittest.TestCase):
             self.assertEqual(narrow["forwardStatus"], "PROVED", narrow)
             self.assertEqual(narrow["scope"], "Function")
             self.assertIn("MemorySim.narrow", (out / narrow["claim"]).read_text())
-            self.assertEqual(narrow["status"], "REFUTED")
-            for bad in (narrow["reverse"], rows["wider_read"], rows["more_aligned"], rows["narrow_aligned"]):
+            # The other direction makes the load wider inside its aligned block, which AMDGPU permits.
+            self.assertEqual(narrow["status"], "UNKNOWN")
+            self.assertEqual(narrow["reverse"]["status"], "UNKNOWN")
+            self.assertIn("can read the aligned block of a load", narrow["reverse"]["reason"])
+            self.assertNotIn("witness", narrow["reverse"])
+            for bad in (rows["wider_read"], rows["more_aligned"], rows["narrow_aligned"]):
                 self.assertEqual(bad.get("forwardStatus", bad["status"]), "REFUTED", bad)
                 self.assertEqual(bad["scope"], "Function")
                 self.assertEqual(bad["ends"], {"old": "returns", "new": "undefined"})
                 self.assertEqual(bad["witness"][1][1], [])
                 self.assertIn("theorem targetEnding", (out / bad["claim"]).read_text())
-            self.assertEqual(narrow["reverse"]["witness"][0][1][0], [[0, [4, [1, 1]]]])
             self.assertEqual(rows["more_aligned"]["witness"][0][1][0], [[0, [1, [1, 1]]]])
             self.assertEqual(rows["narrow_aligned"]["witness"][0][1][0], [[0, [4, [4, 1]]]])
             self.assertEqual(rows["more_aligned"]["reverse"]["status"], "PROVED")

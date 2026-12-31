@@ -952,7 +952,11 @@ static void emitMemoryQuery(raw_ostream &S, const O &Binding, StringRef Source,
       S << "none";
     S << "⟩";
   }
-  S << "] " << (Normal ? "true" : "false") << "\n";
+  bool Blocks = !Normal && readsBlocks(Binding);
+  S << "] " << (Normal ? "true" : "false") << (Blocks ? " true" : "") << "\n";
+  if (Blocks)
+    S << "theorem blocksReadable : MemoryProgram.grantsBlocks contract beforeP "
+         "afterP witness = true := by decide +kernel\n";
 }
 
 void emitContract(raw_ostream &S, const A &Hidden) {
@@ -1868,6 +1872,27 @@ V effectBinding(bool choice, A &streams, const A &inputs, const A &widths,
   b["effects"] = std::move(streams);
   return b;
 }
+bool hasWiderLoad(const O &Binding, unsigned New) {
+  unsigned Narrow = ~0u, Wide = 0;
+  for (auto [Side, P] : llvm::enumerate(array(Binding, "effects"))) {
+    auto Add = [&, IsNew = Side == New](unsigned Bits) {
+      if (IsNew)
+        Wide = std::max(Wide, Bits);
+      else
+        Narrow = std::min(Narrow, Bits);
+    };
+    if (const auto *Loads = obj(P).getArray("loads"))
+      for (const auto &Load : *Loads)
+        Add(integer(arr(Load)[3]) * integer(arr(Load)[4]));
+    for (const auto &Inst : array(obj(P), "insts"))
+      if (arr(Inst)[3] == "G_LOAD")
+        Add(integer(arr(Inst)[1]));
+  }
+  return Wide > Narrow;
+}
+bool readsBlocks(const O &Binding) {
+  return Binding.get("alignedBlocks") && hasWiderLoad(Binding, /*New=*/1);
+}
 A hiddenSpaces(const O &Binding) {
   const auto *Memory = Binding.getObject("memory");
   const auto *Hidden = Memory ? Memory->getArray("hidden") : nullptr;
@@ -1973,6 +1998,8 @@ std::string effectSource(const O &b, bool negative, const A *Inputs,
                           ? "``targetEnding"
                           : "``returnsNormally")
                    : "``verified");
+  if (StringRef(source).contains("\ntheorem blocksReadable :"))
+    s << ", ``blocksReadable";
   if (b.getString("frexp") == "source-specialization")
     s << ", ``AMDGCN.frexpSpecialize";
   for (unsigned I = 0; I < Expansions; ++I)

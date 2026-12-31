@@ -710,6 +710,10 @@ struct Session {
     if (isLicensed(Binding))
       if (auto Reason = licenceReason(Binding); !Reason.empty())
         return Reason;
+    if (readsBlocks(Binding))
+      return "no proof, and no counterexample in which the new side can read "
+             "the aligned block of a load: AMDGPU can read more bytes than the "
+             "old side reads";
     if (!hiddenSpaces(Binding).empty())
       return "no proof, and no counterexample because the final private memory "
              "of a kernel or a shader is not an observation";

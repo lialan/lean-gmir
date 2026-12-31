@@ -45,9 +45,9 @@ def solveFloating (old new : FPProgram) (entries : List (Nat × Nat)) (fuel : Na
   define `coins coins
 
 /-- `witness`, and `targetTraps` for the end of the new side. -/
-def solveMemory (C : MemoryContract) (old new : MemoryProgram) (entries : List Entry) (normal : Bool) :
-    CommandElabM Unit := do
-  let w := (← memory old new entries normal (hidden := C.hidden)).witness
+def solveMemory (C : MemoryContract) (old new : MemoryProgram) (entries : List Entry) (normal : Bool)
+    (blocks := false) : CommandElabM Unit := do
+  let w := (← memory old new entries normal (hidden := C.hidden) (blocks := blocks)).witness
   define `witness w
   define `targetTraps (MemoryProgram.traps C new w)
 

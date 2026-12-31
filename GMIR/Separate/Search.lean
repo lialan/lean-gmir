@@ -198,9 +198,10 @@ def joinRows (rows : List (Nat × Nat × Nat)) : List (Nat × Nat × Nat × Nat)
 def ordered (xs : List (Nat × Nat × Nat)) : List (Nat × Nat × Nat) :=
   (xs.eraseDups.toArray.qsort fun a b => a.1 < b.1 || a.1 == b.1 && a.2.1 < b.2.1).toList
 
-/-- With `normal`, the new side has no undefined behavior. -/
+/-- With `normal`, the new side has no undefined behavior. With `blocks`, it can read the block of each load of the old
+    side. -/
 def memoryForms (old new : List Straight) (entries : List Entry) (normal := false) (fuel := 1)
-    (hidden : List Nat := []) : IO MemoryAnswer :=
+    (hidden : List Nat := []) (blocks := false) : IO MemoryAnswer :=
   answer do
     let i ← inputs entries false
     let after ← walkPaths true new i.file fuel
@@ -208,6 +209,9 @@ def memoryForms (old new : List Straight) (entries : List Entry) (normal := fals
     let mut goal ← separated before after hidden
     if normal then
       for p in after do goal ← andL goal (← orL (-p.cond) (← p.trap.not.must))
+    if blocks then
+      for p in before do
+        for q in after do goal ← andL goal (← grantsBlocks p q)
     let s ← get
     let writes := (before ++ after).flatMap (·.stores.map fun x => (x.store, x.addr))
     let place (m : Model) (a : Address) : Nat := (m.word s.words[a.1]! + a.2) % 2 ^ 64
@@ -224,9 +228,9 @@ def memoryForms (old new : List Straight) (entries : List Entry) (normal := fals
        (writes.toList.map fun (st, a) => (st, place m a)).eraseDups))
 
 def memory (old new : MemoryProgram) (entries : List Entry) (normal := false) (fuel := 1)
-    (hidden : List Nat := []) : IO MemoryAnswer :=
+    (hidden : List Nat := []) (blocks := false) : IO MemoryAnswer :=
   let form (p : MemoryProgram) := p.blocks.map fun b => ⟨b.insts.map memoryItem, b.term⟩
-  memoryForms (form old) (form new) entries normal fuel hidden
+  memoryForms (form old) (form new) entries normal fuel hidden blocks
 
 def floatingMemoryItem : FPMemoryInst → Item
   | .fp i => .site i

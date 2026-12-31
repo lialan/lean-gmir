@@ -271,6 +271,66 @@ def MemoryProgram.traps (C : MemoryContract) (new : MemoryProgram) (w : MemoryWi
   | .undef => true
   | _ => false
 
+/-! ## The aligned block of a load
+
+LangRef, "load": a larger alignment "does *not* imply (without target-specific knowledge) that memory up to the alignment
+value bytes can be safely loaded without trapping". AMDGPU has this knowledge. `shouldWidenLoad` in
+AMDGPULegalizerInfo.cpp says "A load is known dereferenceable up to the alignment, so it's legal to widen to it", and
+`WidenMMOToS32` in AMDGPURegBankLegalizeRules.cpp uses the same fact.
+
+The refinement of `MemoryProgram` has no such fact. A proof holds without it. A counterexample must satisfy it: the entry
+state must let the new side read the block. -/
+
+/-- The bytes that a wider load at the same address can read, if AMDGPU code can execute `e`. This is what the two places
+    in LLVM need, and not the complete alignment:
+
+    * The size becomes the next power of two. The size is less than the largest load of the space, over all subtargets
+      (`maxSizeForAddrSpace`). A load of 12 bytes becomes wider only in global and constant memory: a subtarget with a
+      larger load in another space has loads of 12 bytes too (`hasDwordx3LoadStores`).
+    * A load of 1 or 2 bytes from global or constant memory becomes a load of 4 bytes.
+
+    The alignment must be at least the new size. -/
+def MemoryEffect.block (e : MemoryEffect) : Nat :=
+  match e.kind, e.order, e.place with
+  | .load, .plain, .space n =>
+    let wideSpace := n == 1 || n == 4
+    let largest := if wideSpace then 64 else 16
+    let wide := if e.size ≤ 2 && wideSpace then 4 else ([1, 2, 4, 8, 16, 32, 64].find? (e.size ≤ ·)).getD 0
+    if e.size < largest && (e.size != 12 || wideSpace) && wide ≤ e.align then max e.size wide else e.size
+  | _, _, _ => e.size
+
+/-- `f` is a wider load in the block of `e`, if the addresses are equal. -/
+def MemoryEffect.widens (e f : MemoryEffect) : Bool :=
+  e.kind == .load && f.kind == .load && f.order == .plain && e.place == f.place && e.size < f.size && f.size ≤ e.block
+
+/-- The loads of one execution and their addresses. The last one can be undefined. -/
+def loadsIn : List MemoryInst → List Nat → World → List (MemoryEffect × Nat)
+  | [], _, _ => []
+  | i :: rest, ns, x =>
+    let here := match i with
+      | .access e => if e.kind == .load then ((e.cell x.regs).map (e, ·)).toList else []
+      | .pure _ => []
+    here ++ match i.run x (ns.headD 0) with
+      | none => []
+      | some y => loadsIn rest ns.tail y
+
+def MemoryProgram.loads (p : MemoryProgram) : List (List Nat) → MemoryConfig → List (MemoryEffect × Nat)
+  | [], _ => []
+  | ns :: rest, c =>
+    match p.blocks[c.pc]? with
+    | none => []
+    | some b => loadsIn b.insts ns c.world ++
+      match p.next ns c with
+      | .next d => MemoryProgram.loads p rest d
+      | _ => []
+
+/-- The entry state of the evidence lets the new side read the block of each load of the old side. The choices of the old
+    side are 0 here. -/
+def MemoryProgram.grantsBlocks (C : MemoryContract) (old new : MemoryProgram) (w : MemoryWitness) : Bool :=
+  let start := init (w.entry C)
+  (old.loads (w.coins.map fun _ => []) start).all fun (e, a) => (new.loads w.coins start).all fun (f, b) =>
+    !(e.widens f && a == b) || start.world.mem.allows 1 f.place.view b f.size
+
 theorem MemoryProgram.not_refinesOn_of_refutes {C : MemoryContract} {old new : MemoryProgram} {w : MemoryWitness}
     {A : Regs → Prop} (legal : A (entryRegs w.regs))
     (h : MemoryProgram.refutes C old new w = true) : ¬ old.RefinesOn C new A := by
