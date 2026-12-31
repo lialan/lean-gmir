@@ -479,6 +479,50 @@ These limits also apply:
   `poison case split limit`. `GMIR_LEAN_SECONDS` can decrease the default of 90
   seconds but cannot increase it.
 
+### Facts of the LLVM IR part
+
+A MIR file can have an LLVM IR part. The IR function can state facts that the
+MIR body does not show. The claims do not use these facts, with the exceptions
+in this table:
+
+| Fact | What the tool does |
+| --- | --- |
+| Target, CPU, features, data layout | LLVM reads them for the machine function. The claim depends on them. |
+| `denormal_fpenv`, `"amdgpu-ieee"`, `"amdgpu-dx10-clamp"`, `strictfp` | The floating-point profiles read them and refuse an environment that they do not support. |
+| `vscale_range` | The profile for a scalable vector refuses it. |
+| An integer result narrower than its register, without `zeroext` or `signext` | A counterexample must show a difference in the bits of the IR type. |
+
+Each other fact is **open**, unless the tool has a reason why the fact cannot
+make a counterexample wrong. An open fact has these effects:
+
+- **The function cannot be `REFUTED`.** The input of the counterexample can
+  violate the fact, or the caller cannot see the difference. The verdict is
+  `UNKNOWN`, and the reason names the fact. Examples are `dead_on_return`,
+  `range`, `nonnull`, `align`, `dereferenceable`, `noalias`, `noreturn`, an
+  attribute that the tool does not know, and `!range` or `!noalias` on a memory
+  access.
+- **The function can be `PROVED`.** The proof is for each input and for each
+  observation, so it uses no such fact. There is one exception: if only the new
+  side has the open fact, the two sides have different premises, and the verdict
+  is `UNKNOWN`.
+- The field `irFacts` of the function in the report lists the open facts of each side.
+
+These facts are harmless, so a function with them can be `REFUTED`:
+
+- `noundef` on an argument, because each physical live-in register is defined
+- `noundef` on a result that is in one register
+- `zeroext` or `signext` on an argument that fills its register, and on a result
+- a fact about memory, if no side has an access that it limits. An example is
+  `memory(none)` or `noalias` for a function without a memory access.
+- `willreturn` and `mustprogress`, if the control flow has no cycle
+- `nounwind`, `nofree`, `norecurse` and `nosync`, if there is no call and no
+  ordered access
+- attributes that only control later passes, the frame, the code size or the
+  resources, for example `noinline`, `optnone` and `"frame-pointer"`
+
+A kernel or a shader with a store to private memory (address space 5) also has
+an open fact, because its private memory ends with it.
+
 ## Opcodes
 
 The [opcode matrix](opcode-matrix.md) lists each generic opcode and the support

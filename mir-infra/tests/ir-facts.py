@@ -1,0 +1,139 @@
+"""Check the facts of the LLVM IR part of a function.
+
+A counterexample can be wrong if the tool ignores a premise or a permission of the IR part. So each fact that the tool does not use and
+that is not harmless prevents a refutation, and the reason names it. A proof stays valid, because its statement uses no such fact."""
+import json
+from pathlib import Path
+import subprocess
+import sys
+
+gm = ".lake/build/bin/gmir"
+P, R, N = "PROVED", "REFUTED", "UNKNOWN"
+GPU = '"target-cpu"="gfx1100" "target-features"="+wavefrontsize32"'
+WORD = ["liveins: $vgpr0", "%0:_(i32) = COPY $vgpr0"]
+POINTER = ["liveins: $vgpr0, $vgpr1", "%0:_(p5) = COPY $vgpr0", "%1:_(i32) = COPY $vgpr1"]
+GLOBAL = ["liveins: $vgpr0_vgpr1, $vgpr2", "%0:_(p1) = COPY $vgpr0_vgpr1", "%1:_(i32) = COPY $vgpr2"]
+RETURN = ["$vgpr0 = COPY %9(i32)", "SI_RETURN implicit $vgpr0"]
+
+
+def add(number):
+    return [*WORD, f"%1:_(i32) = G_CONSTANT i32 {number}", "%9:_(i32) = G_ADD %0, %1", *RETURN]
+
+
+def store(value, space=5, offset=0, end="SI_RETURN"):
+    """Store %1 or zero behind the pointer %0."""
+    code = ["%2:_(i32) = G_CONSTANT i32 0", f"%3:_(i{64 if space == 1 else 32}) = G_CONSTANT i{64 if space == 1 else 32} {offset}",
+            f"%4:_(p{space}) = G_PTR_ADD %0, %3"]
+    return [*(GLOBAL if space == 1 else POINTER), *code, f"G_STORE {value}, %4 :: (store (i32), addrspace {space})", end]
+
+
+def load(metadata):
+    """The value of a load and the same value without its high bits."""
+    first = [*WORD[:1], "%0:_(p5) = COPY $vgpr0", f"%1:_(i32) = G_LOAD %0 :: (load (i32), {metadata}addrspace 5)"]
+    return ([*first, "%9:_(i32) = COPY %1", *RETURN],
+            [*first, "%2:_(i32) = G_CONSTANT i32 15", "%9:_(i32) = G_AND %1, %2", *RETURN])
+
+
+def loop(value):
+    return ["liveins: $vgpr0", "successors: %bb.1", "%0:_(i32) = COPY $vgpr0", "%1:_(i32) = G_CONSTANT i32 0", "G_BR %bb.1", "bb.1:",
+            "successors: %bb.1, %bb.2", "%2:_(i1) = G_ICMP intpred(eq), %0, %1", "G_BRCOND %2(i1), %bb.1", "G_BR %bb.2", "bb.2:",
+            f"%9:_(i32) = G_CONSTANT i32 {value}", RETURN[0], "S_ENDPGM 0, implicit $vgpr0"]
+
+
+WRONG = add(1), add(2)
+EQUAL = add(1), [*WORD, "%1:_(i32) = G_CONSTANT i32 1", "%9:_(i32) = G_ADD %1, %0", *RETURN]
+DEAD = store("%1"), store("%2")
+HIGH = ([*WORD, "%1:_(i32) = G_CONSTANT i32 65535", "%9:_(i32) = G_AND %0, %1", *RETURN], [*WORD, "%9:_(i32) = COPY %0", *RETURN])
+WORDS = "ptr addrspace(5) {}%p, i32 %x"
+FIVE = "dead_on_return(4) "
+RANGE = "range(i32 0, 10) of argument 0"
+# Name: the result and the attributes of the result, the arguments, the function attributes, the two bodies, the status, the fact in the
+# reason. A list of two items has one text for each side.
+CASES = {
+    # The caller cannot read these bytes after the return.
+    "dead_on_return": ("void", WORDS.format(FIVE), "", DEAD, N, FIVE + "of argument 0"),
+    "dead_all": ("void", WORDS.format("dead_on_return "), "", DEAD, N, "dead_on_return of argument 0"),
+    "dead_outside": ("void", WORDS.format(FIVE), "", (store("%1", offset=4), store("%2", offset=4)), N, FIVE + "of argument 0"),
+    "dead_unused": ("i32", "i32 %x, ptr addrspace(5) dead_on_return(4) %p", "", WRONG, R, None),
+    "observed": ("void", WORDS.format(""), "", DEAD, R, None),
+    # The tool does not know an attribute. It can still prove the pair.
+    "unknown": ("i32", "i32 %x", '"new-fact"="7"', WRONG, N, '"new-fact"="7"'),
+    "unknown_argument": ("i32", 'i32 "new-fact" %x', "", WRONG, N, '"new-fact" of argument 0'),
+    "unknown_equal": ("i32", "i32 %x", '"new-fact"="7"', EQUAL, P, None),
+    # Premises of the inputs. A witness can violate each one.
+    "range": ("i32", "i32 range(i32 0, 10) %x", "", WRONG, N, RANGE),
+    "range_equal": ("i32", "i32 range(i32 0, 10) %x", "", EQUAL, P, None),
+    "nonnull": ("void", WORDS.format("nonnull "), "", DEAD, N, "nonnull of argument 0"),
+    "align": ("void", WORDS.format("align 16 "), "", DEAD, N, "align 16 of argument 0"),
+    "dereferenceable": ("void", WORDS.format("dereferenceable(4) "), "", DEAD, N, "dereferenceable(4) of argument 0"),
+    "noalias": ("void", WORDS.format("noalias "), "", DEAD, N, "noalias of argument 0"),
+    "zeroext": ("i32", "i8 zeroext %x", "", WRONG, N, "zeroext of argument 0"),
+    "returned": ("i32", "i32 returned %x", "", WRONG, N, "returned of argument 0"),
+    "load_range": ("i32", "ptr addrspace(5) %p", "", load("!range !0, "), N, "!range !0 of a memory access"),
+    "load_plain": ("i32", "ptr addrspace(5) %p", "", load(""), R, None),
+    # These cannot exclude a witness: the entry contract gives a defined value, and the type fills its register.
+    "noundef": ("noundef i32", "i32 noundef %x", "", WRONG, R, None),
+    "signext": ("i32", "i32 signext %x", "", WRONG, R, None),
+    "noalias_unused": ("i32", "i32 %x, ptr noalias %p", "", WRONG, R, None),
+    # Premises of the behavior.
+    "result_range": ("range(i32 0, 10) i32", "i32 %x", "", WRONG, N, "range(i32 0, 10) of the result"),
+    "noreturn": ("i32", "i32 %x", "noreturn", WRONG, N, "noreturn"),
+    "strictfp": ("i32", "i32 %x", "strictfp", WRONG, N, "strictfp"),
+    "straight": ("i32", "i32 %x", "mustprogress nofree norecurse nosync nounwind willreturn memory(none)", WRONG, R, None),
+    "loop": ("i32", "i32 %x", "mustprogress", (loop(1), loop(2)), N, "mustprogress"),
+    "loop_plain": ("i32", "i32 %x", "", (loop(1), loop(2)), R, None),
+    "read_only": ("void", WORDS.format(""), "memory(read)", DEAD, N, "memory(read)"),
+    # The private memory ends with a kernel, and the global memory does not.
+    "kernel_private": ("amdgpu_kernel void", WORDS.format(""), "", (store("%1", end="S_ENDPGM 0"), store("%2", end="S_ENDPGM 0")), N,
+                       "the private memory of an entry function"),
+    "kernel_global": ("amdgpu_kernel void", "ptr addrspace(1) %p, i32 %x", "",
+                      (store("%1", 1, end="S_ENDPGM 0"), store("%2", 1, end="S_ENDPGM 0")), R, None),
+    # The caller does not read the high half of a register with an i16.
+    "narrow_high": ("i16", "i32 %x", "", HIGH, N, "the results can be equal in the 16 bits of the IR result type"),
+    "narrow_low": ("i16", "i32 %x", "", WRONG, R, None),
+    "narrow_extended": ("zeroext i16", "i32 %x", "", HIGH, R, None),
+    # The two sides have different IR parts. A fact of only the old side cannot make a proof wrong.
+    "old_only": ("i32", ["i32 range(i32 0, 10) %x", "i32 %x"], "", EQUAL, P, None),
+    "new_only": ("i32", ["i32 %x", "i32 range(i32 0, 10) %x"], "", EQUAL, N, "only the target side has a fact"),
+    "different_wrong": ("i32", ["i32 %x", "i32 range(i32 0, 10) %x"], "", WRONG, N, RANGE),
+    "different_harmless": ("i32", ["i32 %x", "i32 noundef %x"], ["", "nounwind"], WRONG, R, None),
+}
+
+
+def write():
+    paths = Path("ir-facts-old.mir"), Path("ir-facts-new.mir")
+    for side, path in enumerate(paths):
+        heads, groups, bodies = [], [], []
+        for index, (name, (result, args, attributes, code, *_)) in enumerate(CASES.items()):
+            args, attributes = (x[side] if isinstance(x, list) else x for x in (args, attributes))
+            heads.append(f"  define {result} @{name}({args}) #{index} {{ unreachable }}\n")
+            # The control flow profile is for gfx1250.
+            gpu = GPU.replace("gfx1100", "gfx1250") if name.startswith("loop") else GPU
+            groups.append(f"  attributes #{index} = {{ {attributes} {gpu} }}\n")
+            lines = "".join(f"  {x}\n" if x.startswith("bb.") else f"    {x}\n" for x in code[side])
+            bodies.append(f"---\nname: {name}\ntracksRegLiveness: true\nbody: |\n  bb.0:\n{lines}...\n")
+        text = '--- |\n  target triple = "amdgcn-amd-amdhsa"\n' + "".join(heads + groups) + "  !0 = !{i32 0, i32 10}\n...\n" + "".join(bodies)
+        path.write_text(text)
+    return paths
+
+
+def check(report):
+    rows = report["runs"][0]["functions"]
+    assert set(rows) == set(CASES), rows
+    for name, (*_, status, fact) in CASES.items():
+        row = rows[name]
+        assert row["status"] == status, (name, row)
+        assert ("reason" in row) == (status == N), (name, row)
+        if fact:
+            assert fact in row["reason"], (name, row["reason"])
+
+
+if __name__ == "__main__":
+    if sys.argv[1] == "prove":
+        result = subprocess.run([gm, "diff", *write(), "--forward", "--strict-ci", "--output", "ir-facts"], stdout=subprocess.PIPE)
+        assert result.returncode == 4, result.stdout
+        check(json.loads(result.stdout))
+    else:
+        result = json.loads(subprocess.check_output([gm, "replay", "--strict", "--evidence", "ir-facts"]))
+        assert result["status"] == "ACCEPTED", result
+        check(json.loads(Path("ir-facts", "report.json").read_bytes()))

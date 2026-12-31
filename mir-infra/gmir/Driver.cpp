@@ -1,4 +1,5 @@
 #include "Diagnostic.h"
+#include "IRFacts.h"
 #include "Licence.h"
 #include "Projection.h"
 #include "Report.h"
@@ -443,6 +444,9 @@ struct Session {
   void (*ReplayError)(StringRef) = nullptr;
   V identity = nullptr;
   std::string Function, Manifest;
+  ModuleCache Modules;
+  // The facts of the current pair.
+  IRFacts Facts;
   void bindModel() {
     if (identity == V(nullptr))
       identity = model(opt);
@@ -620,6 +624,24 @@ struct Session {
       Reason += (" " + *Name.getAsString()).str();
     return Reason;
   }
+  // A region has its own inputs and results. A fact of the function does not
+  // apply to them.
+  static bool isRegion(const O &Binding, bool Local) {
+    return Local && Binding.get("region");
+  }
+  std::string openReason(const O &Binding, bool Reverse, bool Local) const {
+    if (isRegion(Binding, Local))
+      return undischarged(Binding);
+    if (auto Gap = Facts.proofGap(Reverse); !Gap.empty())
+      return "no proof, because only the target side has a fact of the LLVM IR "
+             "that the tool does not use: " +
+             Gap;
+    if (auto Gap = Facts.refutationGap(); !Gap.empty())
+      return "no proof, and no counterexample because the tool does not use a "
+             "fact of the LLVM IR: " +
+             Gap;
+    return undischarged(Binding);
+  }
   // The proof can use a rewrite that a flag of the old side permits. Then the
   // answer names each such flag, and it is not PROVED.
   static bool recordLicence(O &Row, const O &Binding) {
@@ -640,7 +662,7 @@ struct Session {
     auto Reason = str(*Entry, "reason");
     require(Status == openStatus(Reason) && Reason != BindLimit &&
                 (Status == "TIMEOUT" || isSearchReason(Reason) ||
-                 Reason == undischarged(Binding)),
+                 Reason == openReason(Binding, Reverse, Local)),
             "invalid unresolved proof diagnostic");
     return Reason;
   }
@@ -722,6 +744,10 @@ struct Session {
       if (Assumed && TimedOut)
         break;
       bool Negative = Attempt != 0 && !Assumed;
+      // Each refutation of a function passes this line.
+      if (!isRegion(binding, local) &&
+          !(Negative ? Facts.refutationGap() : Facts.proofGap(reverse)).empty())
+        continue;
       // A counterexample to one permitted source choice cannot exclude
       // the other non-finite results.
       if (Negative && (Branch || Specialized ||
@@ -831,6 +857,19 @@ struct Session {
           continue;
         }
       }
+      if (Negative && Facts.ResultBits && !isRegion(binding, local)) {
+        auto Printed = printedList(response, "WITNESS ").value_or(A{});
+        auto Ends = printedList(response, "ENDS ").value_or(A{});
+        bool SameEnd = Ends.size() != 2 || Ends[0] == Ends[1];
+        const auto *Outputs =
+            Printed.size() == 2 ? Printed[1].getAsArray() : nullptr;
+        if (SameEnd && (!Outputs || !Facts.hasLowDifference(*Outputs))) {
+          Failures.push_back(openWitness(
+              "the results can be equal in the " + Twine(*Facts.ResultBits) +
+              " bits of the IR result type"));
+          continue;
+        }
+      }
       Proof.Fields["code"] = "LEAN_AUDIT";
       audit(recorded);
       Proof.Fields["code"] =
@@ -917,7 +956,7 @@ struct Session {
       row["conclusion"] = "licensed_refinement";
       return "LICENSED";
     }
-    auto Reason = searchReason(Failures, undischarged(binding));
+    auto Reason = searchReason(Failures, openReason(binding, reverse, local));
     auto Status = openStatus(Reason).str();
     Proof.Fields["attempts"] = std::move(Failures);
     Proof.Fields["code"] = recorded              ? "LEAN_REPLAY_REJECTED"
@@ -2688,6 +2727,7 @@ struct Session {
       }
       auto &analysis = object(obj(pairs[i]), "analysis");
       Function = fn;
+      Facts = readIRFacts(p, !InterfaceSpec.empty(), Modules);
       O Location;
       auto Profile = obj(req).getString("semanticProfile").value_or("auto");
       bool Failed = FailedISel.count(str(p.identity, "fn"));
@@ -2748,6 +2788,10 @@ struct Session {
                             {"gaps", A(array(analysis, "gaps"))}};
       if (Profile != "auto")
         row["requestedProfile"] = Profile.str();
+      // The facts that the claims do not use, for each side.
+      if (Facts.any())
+        row["irFacts"] =
+            O{{"old", A(Facts.Open[0])}, {"new", A(Facts.Open[1])}};
       if (const auto *Fields = InterfaceSpec.getArray("facts"))
         row["interface"] = O{{"inputs", field(InterfaceSpec, "inputs")},
                              {"facts", A(*Fields)},
