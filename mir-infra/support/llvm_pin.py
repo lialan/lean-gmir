@@ -20,7 +20,6 @@ def check(pin):
             raise SystemExit(f"{path}: expected LLVM revision {pin} for {pattern}")
 
     expect("GMIR/Worker.lean", r'^def pin := "([^"]+)"$')
-    expect("mir-infra/gmir/LLVMPin.h", r'"([0-9a-f]{40})"')
     ci = ".github/workflows/ci.yml"
     expect(ci, r"name: pin, key: \w+, revision: (\w+),")
     expect(ci, r"^ +revisions=\((\w+)\)$")

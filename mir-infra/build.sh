@@ -14,8 +14,11 @@ build=${MIR_BUILD:-$here/../.build/mir}
 mkdir -p "$build"
 build=$(cd "$build" && pwd)
 cxx=${CXX:-/usr/bin/c++}
-compile() {
-  "$cxx" -std=c++17 -O1 -DNDEBUG -fno-rtti -fno-exceptions -I"$out/include" -I"$src/include" -I"$here/llvm" -I"$src/tools/llc/lib" "$@"
+compile() { cxx_command command "$@"; }
+cxx_command() {
+  action=$1
+  shift
+  "$action" "$cxx" -std=c++17 -O1 -DNDEBUG -fno-rtti -fno-exceptions -I"$out/include" -I"$src/include" -I"$here/llvm" -I"$src/tools/llc/lib" "$@"
 }
 case "${1:-all}" in
   prepare|capture|tools|all) ;;
@@ -92,36 +95,35 @@ if [ "${1:-all}" != capture ]; then
     objs="lib/Support/SHA256.cpp.o"
   fi
   bridge=""
-  pids=""
-  count=0
-  for file in src/*.cpp src/Main.check gmir/*.cpp; do
-    obj="$(basename "$file").o"
-    extra=""
-    case "$file" in
-      src/Main.check) extra=-DMIR_CHECK_ONLY; file=src/Main.cpp; checker=$obj ;;
-      gmir/*) bridge="${bridge:-} $obj" ;;
-      src/Align.cpp) search=$obj ;;
-      src/Main.cpp) main=$obj ;;
-      *) objs="$objs $obj" ;;
-    esac
-    obj="$build/$obj"
-    generated=""
-    if [ "$file" = gmir/CombinerRules.cpp ]; then generated=$rules; fi
-    for dep in "$file" src/*.h gmir/*.h llvm/Preserved.h build.sh "${generated:-$file}"; do
-      if [ ! -f "$obj" ] || [ "$dep" -nt "$obj" ]; then
-        compile $extra -I"$build" -I"$out/lib/Target/AArch64" -I"$here/src" -c "$file" -o "$obj" &
-        pids="$pids $!"
-        count=$((count+1))
-        if [ "$count" -ge "${JOBS:-3}" ]; then
-          for pid in $pids; do wait "$pid"; done
-          count=0
-          pids=""
-        fi
-        break
-      fi
+  # Quote each compiler argument for the shell, then escape Ninja's dollars.
+  ninja_command() {
+    printf '%s\n' "$@" | sed "s/'/'\\\\''/g; s/^/'/; s/$/'/" | sed 's/\$/$$/g' | tr '\n' ' '
+  }
+  {
+    printf 'builddir = %s\n' "$build" | sed 's/\$/$$/g'
+    printf 'rule compile\n  command = '
+    cxx_command ninja_command "-DMIR_LLVM_PIN=\"$pin\"" -I"$build" -I"$out/lib/Target/AArch64" -I"$here/src"
+    # Publish only successful compiles. Ninja records the dependencies for
+    # each output separately, including the two variants of Main.cpp.
+    echo '$extra -MMD -MF $out.d -MQ $out -c $in -o $out.tmp && test -s $out.d && mv $out.tmp $out'
+    echo '  depfile = $out.d'
+    echo '  deps = gcc'
+    echo '  description = CXX $out'
+    for file in src/*.cpp src/Main.check gmir/*.cpp; do
+      obj="$(basename "$file").o"
+      extra=""
+      case "$file" in
+        src/Main.check) extra=-DMIR_CHECK_ONLY; file=src/Main.cpp; checker=$obj ;;
+        gmir/*) bridge="${bridge:-} $obj" ;;
+        src/Align.cpp) search=$obj ;;
+        src/Main.cpp) main=$obj ;;
+        *) objs="$objs $obj" ;;
+      esac
+      echo "build \$builddir/$obj: compile $file | build.sh"
+      echo "  extra = $extra"
     done
-  done
-  for pid in $pids; do wait "$pid"; done
+  } > "$build/tools.ninja"
+  ninja -f "$build/tools.ninja" -j "${JOBS:-3}"
   cd "$build"
   compile "$main" "$search" $objs "$out/lib/libLLVMSupport.a" "$out/lib/libLLVMDemangle.a" -o "$build/mir"
   compile "$checker" $objs "$out/lib/libLLVMSupport.a" "$out/lib/libLLVMDemangle.a" -o "$build/mir-check"
