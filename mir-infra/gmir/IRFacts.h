@@ -52,6 +52,8 @@ struct IRFacts {
   // The two results differ in a bit that the caller reads.
   bool hasLowDifference(const A &Outputs) const;
 };
+// Why LLVM selects no code for the target features of a side, or nothing.
+std::string refusedFeatures(const Pair &P);
 // Commands has the recorded compiler commands of an offline capture.
 IRFacts readIRFacts(const Pair &P, bool Interface, ModuleCache &Modules,
                     ArrayRef<Strings> Commands);

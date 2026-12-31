@@ -9,7 +9,7 @@ import subprocess
 import sys
 
 gm = ".lake/build/bin/gmir"
-P, R, N = "PROVED", "REFUTED", "UNKNOWN"
+P, R, N, U = "PROVED", "REFUTED", "UNKNOWN", "UNSUPPORTED"
 GPU = '"target-cpu"="gfx1100" "target-features"="+wavefrontsize32"'
 WORD = ["liveins: $vgpr0", "%0:_(i32) = COPY $vgpr0"]
 POINTER = ["liveins: $vgpr0, $vgpr1", "%0:_(p5) = COPY $vgpr0", "%1:_(i32) = COPY $vgpr1"]
@@ -159,8 +159,10 @@ CASES = {
 
 
 XNACK = "amdgpu.xnack"
+SIZES = "exactly one of +wavefrontsize32 and +wavefrontsize64"
 OPTION = "no counterexample because the tool does not use a fact of the LLVM IR: recorded option -fp-contract=fast"
-# The module flags of the two sides or the recorded commands, the status of the equal pair, the status of the wrong pair, the fact.
+# The module flags or the target features of the two sides, or the recorded commands. Then the status of the equal pair, the status of
+# the wrong pair and the fact.
 MACHINES = {
     "xnack-differs": (((XNACK, 0), (XNACK, 1)), N, N, "module flag amdgpu.xnack (0 and 1)"),
     "xnack-absent": (((XNACK, 1), None), N, N, "module flag amdgpu.xnack (1 and absent)"),
@@ -168,6 +170,9 @@ MACHINES = {
     "unknown-flag": ((("new-flag", 1), ("new-flag", 1)), P, N, "module flag new-flag"),
     "xnack-option": ([["llc", "-mcpu=gfx1100", "-amdgpu-xnack=0", "in.ll"]], P, R, None),
     "unknown-option": ([["llc", "-fp-contract=fast", "in.ll"]], P, N, OPTION),
+    # LLVM selects no code for a function with both sizes. The last entry of a size counts.
+    "both-sizes": (("+wavefrontsize32,+wavefrontsize64",) * 2, U, U, SIZES),
+    "one-size": (("+wavefrontsize32,+wavefrontsize64,-wavefrontsize64",) * 2, P, R, None),
     "two-commands": ([["llc", "-amdgpu-xnack=0", "in.ll"], ["llc", "in.ll"]], N, N, "option -amdgpu-xnack=0 of only some"),
 }
 
@@ -180,7 +185,9 @@ def machine(name):
     texts = []
     for side in (0, 1):
         head = "".join(f"  define i32 @{x}(i32 %x) #0 {{ unreachable }}\n" for x in ("equal", "wrong")) + f"  attributes #0 = {{ {GPU} }}\n"
-        if isinstance(facts, tuple) and facts[side]:
+        if isinstance(facts, tuple) and isinstance(facts[side], str):
+            head = head.replace("+wavefrontsize32", facts[side])
+        elif isinstance(facts, tuple) and facts[side]:
             head += '  !llvm.module.flags = !{!0}\n  !0 = !{i32 1, !"%s", i32 %d}\n' % facts[side]
         bodies = "".join(f"---\nname: {x}\ntracksRegLiveness: true\nbody: |\n  bb.0:\n" + "".join(f"    {y}\n" for y in code[side]) + "...\n"
                          for x, code in (("equal", EQUAL), ("wrong", WRONG)))
@@ -203,7 +210,7 @@ def check_machine(name, report):
     rows = report["runs"][0]["functions"]
     assert {x: rows[x]["status"] for x in rows} == dict(equal=equal, wrong=wrong), (name, rows)
     for row in rows.values():
-        assert row["status"] != N or fact in row["reason"], (name, row)
+        assert row["status"] in (P, R) or fact in row["reason"], (name, row)
 
 
 def write():

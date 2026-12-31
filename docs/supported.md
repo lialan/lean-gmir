@@ -487,7 +487,7 @@ in this table:
 
 | Fact | What the tool does |
 | --- | --- |
-| Target, CPU, features, data layout | LLVM reads them for the machine function. The claim depends on them. |
+| Target, CPU, features, data layout | LLVM reads them for the machine function. The claim depends on them. An AMDGPU function with both `+wavefrontsize32` and `+wavefrontsize64` is `UNSUPPORTED`, because LLVM selects no code for it. |
 | `denormal_fpenv`, `"amdgpu-ieee"`, `"amdgpu-dx10-clamp"`, `strictfp` | The floating-point profiles read them and refuse an environment that they do not support. |
 | `vscale_range` | The profile for a scalable vector refuses it. |
 | An integer result narrower than its register, without `zeroext` or `signext` | A counterexample must show a difference in the bits of the IR type. |

@@ -2756,8 +2756,11 @@ struct Session {
       O Location;
       auto Profile = obj(req).getString("semanticProfile").value_or("auto");
       bool Failed = FailedISel.count(str(p.identity, "fn"));
+      auto Refused = refusedFeatures(p);
       V binding = Failed ? V(O{{"kind", "UNSUPPORTED"},
                                {"reason", "failed GlobalISel compilation"}})
+                  : !Refused.empty()
+                      ? V(O{{"kind", "UNSUPPORTED"}, {"reason", Refused}})
                   : !InterfaceGap.empty()
                       ? V(O{{"kind", "UNSUPPORTED"}, {"reason", InterfaceGap}})
                       : bindGMIR(p, analysis, Location, Profile, FileDiff);

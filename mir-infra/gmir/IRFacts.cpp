@@ -572,6 +572,34 @@ const Module *ModuleCache::parse(const std::string &Text) {
   return Slot->M.get();
 }
 
+// GCNSubtarget::checkSubtargetFeatures gives an error for a function with both
+// wavefront sizes, so the function has no machine. The last entry of a size
+// counts. If the list has "+wavefrontsize" for only one size, LLVM removes the
+// size that the CPU gives.
+std::string refusedFeatures(const Pair &P) {
+  for (const auto *Side : {&P.old, &P.now}) {
+    const auto &Facts = object(obj(*Side), "facts");
+    if (!Triple(str(Facts, "triple")).isAMDGCN())
+      continue;
+    auto List = StringRef(str(Facts, "features")).lower();
+    bool Wave32 = false, Wave64 = false;
+    for (StringRef Feature : llvm::split(List, ',')) {
+      Feature = Feature.trim();
+      bool On = Feature.consume_front("+");
+      if (!On && !Feature.consume_front("-"))
+        continue;
+      if (Feature == "wavefrontsize32")
+        Wave32 = On;
+      else if (Feature == "wavefrontsize64")
+        Wave64 = On;
+    }
+    if (Wave32 && Wave64)
+      return "contradictory target features: LLVM requires exactly one of "
+             "+wavefrontsize32 and +wavefrontsize64";
+  }
+  return {};
+}
+
 IRFacts readIRFacts(const Pair &P, bool Interface, ModuleCache &Modules,
                     ArrayRef<Strings> Commands) {
   IRFacts Result;
