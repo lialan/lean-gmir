@@ -1,4 +1,4 @@
-#include "Binding.h"
+#include "Licence.h"
 #include "llvm/ADT/APInt.h"
 #include "llvm/ADT/FloatingPointMode.h"
 #include "llvm/ADT/StringSwitch.h"
@@ -223,6 +223,12 @@ std::string fpProgramOp(const O &MI) {
   if (Op == "G_FCMP")
     Flags &= ~(MachineInstr::FmNsz | MachineInstr::FmArcp |
                MachineInstr::FmContract | MachineInstr::FmAfn);
+  // The program records these flags apart from the operation (Licence.cpp).
+  if (unsigned Rewrites = rewriteFlags(MI)) {
+    O Plain = MI;
+    Plain["flags"] = Flags & ~Rewrites;
+    return fpProgramOp(Plain);
+  }
   if (Flags &
       ~(MachineInstr::FmNsz | MachineInstr::FmNoNans | MachineInstr::FmNoInfs))
     return scalarOp(MI);

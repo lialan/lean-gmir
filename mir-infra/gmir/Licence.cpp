@@ -1,0 +1,909 @@
+//===- Licence.cpp - Rewrites that a fast-math flag permits ---------------===//
+//
+// SPDX-License-Identifier: MIT
+//
+//===----------------------------------------------------------------------===//
+
+#include "Licence.h"
+#include "llvm/ADT/APFloat.h"
+#include "llvm/ADT/StringExtras.h"
+#include "llvm/CodeGen/MachineInstr.h"
+// The flags contract, reassoc, arcp and afn permit another expression for the
+// same value. A program gets the second expression, one choice and a select for
+// each rewrite that the model knows, and a mark for each flag.
+// GMIR/Licence.lean has the theorem for the set of results, and GMIR/Match.lean
+// checks the selection and the links that this file proposes. A wrong proposal
+// can lose a proof but cannot make one.
+namespace mir {
+static constexpr unsigned Contract = MachineInstr::FmContract;
+static constexpr unsigned Arcp = MachineInstr::FmArcp;
+static constexpr unsigned Reassoc = MachineInstr::FmReassoc;
+static constexpr unsigned Afn = MachineInstr::FmAfn;
+// Temporary registers are above the ones of expandSites.
+static constexpr unsigned FirstTemp = 8192, FirstEntry = 1u << 20;
+// A register that the function returns gets its own name. So its entry value
+// stays readable.
+static constexpr unsigned OutputShift = 1u << 21;
+
+unsigned rewriteFlags(const O &MI) {
+  unsigned Flags = num(MI, "flags");
+  auto Op = str(MI, "mnemonic");
+  if (fpArithmetic(Op).empty() && fpRounding(Op).empty() &&
+      fpExtreme(Op).empty() && !isIntToFP(Op) && Op != "G_FABS" &&
+      Op != "G_FNEG" && Op != "G_FMA" && Op != "G_FSQRT" && Op != "G_FPEXT" &&
+      Op != "G_FPTRUNC" && Op != "G_FCANONICALIZE" && Op != "G_SELECT")
+    return 0;
+  // The name of an operation without a known value contains its flags.
+  if (isApproximate(MI))
+    return 0;
+  return Flags & (Contract | Arcp | Reassoc | Afn);
+}
+
+bool isApproximate(const O &MI) {
+  auto Op = str(MI, "mnemonic");
+  return (num(MI, "flags") & Afn) &&
+         (Op == "G_FDIV" || Op == "G_FREM" || Op == "G_FSQRT");
+}
+
+static std::string flagNames(unsigned Flags, StringRef Separator = " ",
+                             StringRef Prefix = "") {
+  std::string Text;
+  for (auto [Flag, Name] :
+       {std::pair(Contract, "contract"), std::pair(Reassoc, "reassoc"),
+        std::pair(Arcp, "arcp"), std::pair(Afn, "afn")})
+    if (Flags & Flag)
+      Text += (Twine(Text.empty() ? "" : Separator) + Prefix + Name).str();
+  return Text;
+}
+
+std::string licenceList(unsigned Flags) { return flagNames(Flags, ",", "."); }
+
+bool isLicensed(const O &Binding) {
+  const auto *Sides = Binding.getArray("effects");
+  return Sides && llvm::any_of(*Sides, [](const V &Side) {
+           const auto *P = Side.getAsObject();
+           return P && P->get("licences");
+         });
+}
+
+namespace {
+struct Operation {
+  StringRef Base;
+  bool NNaN = false, NInf = false, NSZ = false;
+  explicit Operation(const A &MI) {
+    auto [Op, Flags] = MI[3].getAsString()->split('!');
+    Base = Op;
+    SmallVector<StringRef> Parts;
+    Flags.split(Parts, '!');
+    NNaN = llvm::is_contained(Parts, "nnan");
+    NInf = llvm::is_contained(Parts, "ninf");
+    NSZ = llvm::is_contained(Parts, "nsz");
+  }
+};
+
+std::string withFlags(StringRef Op, bool NNaN, bool NInf, bool NSZ) {
+  return (Op + (NNaN ? "!nnan" : "") + (NInf ? "!ninf" : "") +
+          (NSZ ? "!nsz" : ""))
+      .str();
+}
+
+// One rewrite in the expanded program.
+struct Choice {
+  // The register of the choice, and the flag that permits the rewrite.
+  unsigned Reg, Flag;
+};
+
+struct Side {
+  // Each side has its outputs, its choices and the instructions to print.
+  O Program;
+  A Code;
+  std::vector<Choice> Choices;
+  // Why the set of permitted results is not complete.
+  std::string Open;
+  std::string Unsupported;
+};
+
+APInt literal(const A &Arg) {
+  return APInt(integer(Arg[1]), *Arg[2].getAsString(), 16);
+}
+
+unsigned readReg(const V &Arg) {
+  const auto &Read = arr(Arg);
+  return Read[0] == "read" ? integer(Read[2]) : ~0u;
+}
+
+const fltSemantics &semantics(const A &MI, unsigned Width) {
+  if (Width == 16)
+    return MI.size() > 5 && MI[5] == "bf16" ? APFloat::BFloat()
+                                            : APFloat::IEEEhalf();
+  return Width == 32 ? APFloat::IEEEsingle() : APFloat::IEEEdouble();
+}
+
+class Expander {
+  Side &S;
+  const A Insts;
+  std::map<unsigned, unsigned> Def, Flags;
+  std::map<unsigned, std::string> Names;
+  unsigned Next = FirstTemp;
+  A Out;
+
+  // The defining instruction of a register, without the copies.
+  std::optional<unsigned> definition(const V &Arg) const {
+    auto Reg = readReg(Arg);
+    while (true) {
+      auto It = Def.find(Reg);
+      if (It == Def.end())
+        return std::nullopt;
+      const auto &MI = arr(Insts[It->second]);
+      if (MI[3] != "COPY")
+        return It->second;
+      Reg = readReg(arr(MI[4])[0]);
+    }
+  }
+  std::optional<APInt> constant(const V &Arg) const {
+    auto I = definition(Arg);
+    if (!I || arr(Insts[*I])[3] != "G_CONSTANT")
+      return std::nullopt;
+    return literal(arr(arr(arr(Insts[*I])[4])[0]));
+  }
+  bool isOne(const A &MI, const V &Arg) const {
+    auto C = constant(Arg);
+    return C &&
+           APFloat(semantics(MI, C->getBitWidth()), *C).isExactlyValue(1.0);
+  }
+  unsigned flags(unsigned I) const {
+    auto It = Flags.find(I);
+    return It == Flags.end() ? 0 : It->second;
+  }
+
+  V emit(const A &Like, const Twine &Op, A Args) {
+    A MI{Like[0], Like[1], Next, Op.str(), std::move(Args)};
+    if (Like.size() > 5)
+      MI.push_back(Like[5]);
+    Out.push_back(std::move(MI));
+    return A{"read", Like[1], Next++};
+  }
+  V mark(const A &Like, V Value, StringRef Name, unsigned Licence) {
+    if (!Licence)
+      return Value;
+    Out.push_back(A{Like[0], Like[1], Next, "mark", A{std::move(Value)},
+                    Like.size() > 5 ? Like[5] : V(""), Name.str(), Licence});
+    return A{"read", Like[1], Next++};
+  }
+
+  struct Rewrite {
+    V Value;
+    unsigned Flag;
+  };
+  std::vector<Rewrite> rewrites(unsigned I) {
+    std::vector<Rewrite> Result;
+    const auto &MI = arr(Insts[I]);
+    const auto &Args = arr(MI[4]);
+    Operation Op(MI);
+    bool Sub = Op.Base == "G_FSUB";
+    if ((Op.Base == "G_FADD" || Sub) && (flags(I) & Contract))
+      for (unsigned Slot : {0u, 1u}) {
+        auto J = definition(Args[Slot]);
+        if (!J || !(flags(*J) & Contract) || arr(Insts[*J])[1] != MI[1])
+          continue;
+        const auto &Mul = arr(Insts[*J]);
+        Operation Product(Mul);
+        if (Product.Base != "G_FMUL")
+          continue;
+        V X = arr(Mul[4])[0], Y = arr(Mul[4])[1], Z = Args[1 - Slot];
+        if (Sub)
+          (Slot ? X : Z) = emit(MI, "G_FNEG", A{Slot ? X : Z});
+        // The fused result can be infinite when the two separate results are
+        // finite. So the second expression has no ninf.
+        auto Value = emit(MI,
+                          withFlags("G_FMA", Op.NNaN && Product.NNaN, false,
+                                    Op.NSZ && Product.NSZ),
+                          A{X, Y, Z});
+        Result.push_back(
+            {mark(MI, Value, "G_FMA", flags(I) & flags(*J)), Contract});
+      }
+    if (Op.Base == "G_FDIV" && (flags(I) & Arcp) && !isOne(MI, Args[0])) {
+      unsigned Width = integer(MI[1]);
+      APFloat One(semantics(MI, Width), 1), Inverse = One;
+      SmallString<32> Bits;
+      One.bitcastToAPInt().toStringUnsigned(Bits, 16);
+      auto Unit = emit(MI, "G_CONSTANT", A{A{"lit", Width, Bits.str().str()}});
+      bool Normal = false;
+      if (auto C = constant(Args[1])) {
+        Inverse.divide(APFloat(One.getSemantics(), *C),
+                       APFloat::rmNearestTiesToEven);
+        Normal = Inverse.isNormal();
+      }
+      auto R = emit(
+          MI, withFlags("G_FDIV", !Normal && Op.NNaN, false, !Normal && Op.NSZ),
+          A{Unit, Args[1]});
+      R = mark(MI, R, "G_FDIV", flags(I));
+      // Zero times an infinite reciprocal is a NaN. A normal reciprocal gives a
+      // NaN or a zero for the same operands as the division.
+      bool Small = Normal && !(abs(Inverse) > One);
+      auto Value = emit(MI,
+                        withFlags("G_FMUL", Normal && Op.NNaN, Small && Op.NInf,
+                                  Normal && Op.NSZ),
+                        A{Args[0], R});
+      Result.push_back({mark(MI, Value, "G_FMUL", flags(I)), Arcp});
+    }
+    if (Op.Base == "G_FMUL" && (flags(I) & Arcp))
+      for (unsigned Slot : {1u, 0u}) {
+        auto J = definition(Args[Slot]);
+        if (!J || !(flags(*J) & Arcp) || arr(Insts[*J])[1] != MI[1])
+          continue;
+        const auto &Div = arr(Insts[*J]);
+        Operation Inverse(Div);
+        if (Inverse.Base != "G_FDIV" || !isOne(Div, arr(Div[4])[0]))
+          continue;
+        auto Value = emit(MI,
+                          withFlags("G_FDIV", Op.NNaN && Inverse.NNaN, false,
+                                    Op.NSZ && Inverse.NSZ),
+                          A{Args[1 - Slot], arr(Div[4])[1]});
+        Result.push_back(
+            {mark(MI, Value, "G_FDIV", flags(I) & flags(*J)), Arcp});
+      }
+    return Result;
+  }
+
+  // Rewrites that the program does not have. Without them a difference is no
+  // counterexample.
+  void findOpen() {
+    auto Set = [&](const Twine &Why) {
+      if (S.Open.empty())
+        S.Open = Why.str();
+    };
+    for (auto [I, Licence] : Flags)
+      if (Licence & Reassoc)
+        Set("the flag reassoc of " + Names.at(I) +
+            " permits rewrites that have no model");
+    for (auto [I, Licence] : Flags) {
+      const auto &MI = arr(Insts[I]);
+      Operation Op(MI);
+      const auto &Args = arr(MI[4]);
+      bool Sum = Op.Base == "G_FADD" || Op.Base == "G_FSUB";
+      for (const auto &Arg : Args) {
+        auto J = definition(Arg);
+        if (!J)
+          continue;
+        unsigned Both = Licence & flags(*J);
+        Operation Inner(arr(Insts[*J]));
+        bool Plain = !fpArithmetic(Inner.Base).empty() ||
+                     Inner.Base == "G_FMA" || Inner.Base == "G_FSQRT";
+        if (Sum && (Both & Contract) && !Plain)
+          Set("the flag contract permits a rewrite through " + Inner.Base +
+              " that has no model");
+        if (Sum && (Both & Contract) && Inner.Base == "G_FDIV" &&
+            (flags(*J) & Arcp))
+          Set("the flags arcp and contract together permit a rewrite that has "
+              "no model");
+        if (Op.Base == "G_FDIV" && (Both & Arcp) && Inner.Base == "G_FDIV" &&
+            &Arg == &Args[1])
+          Set("the flag arcp permits a rewrite of a nested division that has "
+              "no model");
+      }
+    }
+  }
+
+public:
+  Expander(Side &S, const O &P) : S(S), Insts(array(P, "insts")) {
+    S.Program = P;
+    if (const auto *Rows = P.getArray("licences"))
+      for (const auto &Row : *Rows) {
+        unsigned I = integer(arr(Row)[0]);
+        Flags[I] = integer(arr(Row)[1]);
+        Names[I] = arr(Row)[2].getAsString()->str();
+      }
+    for (auto [I, Step] : llvm::enumerate(Insts))
+      if (!Def.emplace(integer(arr(Step)[2]), I).second)
+        S.Unsupported = "a register with two definitions";
+  }
+
+  // With `Expand` the program has the marks and the rewrites. Without it the
+  // rewrite flags have no effect.
+  void run(const O *Env, bool Expand) {
+    std::map<unsigned, unsigned> Moved;
+    if (S.Program.get("undefPC") || S.Program.get("loads") ||
+        S.Program.get("accesses"))
+      S.Unsupported = "a rewrite flag together with an effect";
+    for (auto [I, Step] : llvm::enumerate(Insts)) {
+      A MI = arr(Step);
+      unsigned Dst = integer(MI[2]), Licence = Expand ? flags(I) : 0;
+      for (const auto &Arg : arr(MI[4]))
+        if (readReg(Arg) != ~0u && Moved.count(readReg(Arg)))
+          S.Unsupported = "a read of a returned register";
+      if (Dst >= FirstEntry) {
+        Moved[Dst] = Dst + OutputShift;
+        MI[2] = Dst + OutputShift;
+      }
+      unsigned Width = integer(MI[1]);
+      if (!Licence) {
+        Out.push_back(std::move(MI));
+        continue;
+      }
+      if (Width != 16 && Width != 32 && Width != 64) {
+        S.Unsupported = "a rewrite flag on a value without a format";
+        continue;
+      }
+      auto Mnemonic = Operation(arr(Insts[I])).Base.str();
+      MI[2] = Next;
+      V Value = A{"read", Width, Next++};
+      A Like = MI;
+      // The type of the registers selects the format of a sign operation.
+      Out.push_back(std::move(MI));
+      auto Others = rewrites(I);
+      if (Others.empty()) {
+        Out.push_back(A{Like[0], Width, Dst, "mark", A{std::move(Value)},
+                        Like.size() > 5 ? Like[5] : V(""), Mnemonic, Licence});
+        continue;
+      }
+      Value = mark(Like, std::move(Value), Mnemonic, Licence);
+      for (auto [K, Other] : llvm::enumerate(Others)) {
+        unsigned Pick = Next++;
+        S.Choices.push_back({Pick, Other.Flag});
+        Out.push_back(A{Like[0], 1, Pick, "pick", A{}});
+        unsigned To = K + 1 == Others.size() ? Dst : Next++;
+        Out.push_back(A{Like[0], Width, To, "G_SELECT",
+                        A{A{"read", 1, Pick}, Other.Value, Value}});
+        Value = A{"read", Width, To};
+      }
+    }
+    // The table of the operations without a known value has the old names.
+    if (const auto *Ops = S.Program.getArray("opaque"))
+      for (const auto &Row : *Ops)
+        for (const auto &Arg : array(obj(Row), "args"))
+          if (Moved.count(integer(arr(Arg)[1])))
+            S.Unsupported = "a read of a returned register";
+    auto Rename = [&](V &Loc) {
+      if (auto It = Moved.find(integer(Loc)); It != Moved.end())
+        Loc = It->second;
+    };
+    if (auto *List = S.Program.getArray("observations")) {
+      for (auto &Item : *List)
+        Rename((*Item.getAsArray())[1]);
+    } else {
+      Rename(S.Program["location"]);
+    }
+    findOpen();
+    S.Program["insts"] = std::move(Out);
+    S.Program.erase("licences");
+    S.Code = expandSites(S.Program, Env, /*Single=*/true);
+  }
+};
+
+A observed(const O &P) {
+  if (const auto *List = P.getArray("observations"))
+    return *List;
+  return A{A{field(P, "width"), field(P, "location")}};
+}
+
+// The new side of a comparison. The lists of Lean have the same meaning:
+// a root is the first register with the value of a copy or of a literal.
+struct Target {
+  const A &Code;
+  std::map<unsigned, unsigned> Def, Root;
+  std::map<unsigned, std::pair<unsigned, APInt>> Constant;
+  std::set<unsigned> Live;
+  std::multimap<std::string, unsigned> Keys;
+
+  unsigned root(unsigned Reg) const {
+    auto It = Root.find(Reg);
+    return It == Root.end() ? Reg : It->second;
+  }
+  static std::string key(const A &MI, ArrayRef<unsigned> Args) {
+    A Key{MI[1], MI[3]};
+    unsigned K = 0;
+    for (const auto &Arg : arr(MI[4])) {
+      A Item = arr(Arg);
+      if (Item[0] == "read")
+        Item[2] = Args[K++];
+      else if (Item[0] == "lit")
+        Item[2] = toString(literal(Item), 16, /*Signed=*/false);
+      Key.push_back(std::move(Item));
+    }
+    for (unsigned I = 5; I < MI.size(); ++I)
+      Key.push_back(MI[I]);
+    return bytes(V(std::move(Key)));
+  }
+  static SmallVector<unsigned> reads(const A &MI) {
+    SmallVector<unsigned> Regs;
+    for (const auto &Arg : arr(MI[4]))
+      if (readReg(Arg) != ~0u)
+        Regs.push_back(readReg(Arg));
+    return Regs;
+  }
+  // The operand that the instruction copies.
+  std::optional<unsigned> source(const A &MI) const {
+    const auto &Args = arr(MI[4]);
+    if (MI[3] == "COPY")
+      return readReg(Args[0]);
+    if (MI[3] == "G_SELECT")
+      if (auto It = Constant.find(readReg(Args[0])); It != Constant.end())
+        return readReg(Args[It->second.second.isZero() ? 2 : 1]);
+    return std::nullopt;
+  }
+
+  Target(const A &Code, const A &Outputs) : Code(Code) {
+    for (auto [I, Step] : llvm::enumerate(Code)) {
+      const auto &MI = arr(Step);
+      unsigned Dst = integer(MI[2]), Width = integer(MI[1]);
+      Def[Dst] = I;
+      if (auto From = source(MI)) {
+        Root[Dst] = root(*From);
+      } else if (MI[3] == "G_CONSTANT") {
+        APInt Bits = literal(arr(arr(MI[4])[0]));
+        for (const auto &[Reg, Other] : Constant)
+          if (Other.first == Width && Other.second == Bits &&
+              Def.at(Reg) < Def.at(root(Dst)))
+            Root[Dst] = Reg;
+        Constant.emplace(Dst, std::pair(Width, Bits));
+      }
+      SmallVector<unsigned> Args;
+      for (unsigned Reg : reads(MI))
+        Args.push_back(root(Reg));
+      Keys.emplace(key(MI, Args), I);
+    }
+    SmallVector<unsigned> Work;
+    for (const auto &Item : Outputs)
+      Work.push_back(root(integer(arr(Item)[1])));
+    while (!Work.empty()) {
+      unsigned Reg = Work.pop_back_val();
+      auto It = Def.find(Reg);
+      if (!Live.insert(Reg).second || It == Def.end())
+        continue;
+      for (unsigned Arg : reads(arr(Code[It->second])))
+        Work.push_back(root(Arg));
+    }
+  }
+};
+
+struct Match {
+  bool Complete = false;
+  // Only the flags of the new side prevent a proof. The values are equal, so
+  // there is no counterexample.
+  bool SameValues = false;
+  std::string Fixes, Links;
+  unsigned Used = 0;
+  std::set<unsigned> Marks;
+};
+
+Match match(const Side &Old, const Target &New, const A &Outputs,
+            bool PreferRewrite) {
+  Match Result;
+  raw_string_ostream Fixes(Result.Fixes), Links(Result.Links);
+  ListSeparator FixComma(","), LinkComma(",");
+  std::map<unsigned, unsigned> Value;
+  std::map<unsigned, APInt> Constant;
+  std::map<unsigned, const A *> Select;
+  std::map<unsigned, unsigned> Flag;
+  std::set<unsigned> OldDefs;
+  for (const auto &C : Old.Choices)
+    Flag[C.Reg] = C.Flag;
+  for (const auto &Step : Old.Code) {
+    const auto &MI = arr(Step);
+    OldDefs.insert(integer(MI[2]));
+    if (MI[3] == "G_SELECT" && Flag.count(readReg(arr(MI[4])[0])))
+      Select[readReg(arr(MI[4])[0])] = &MI;
+  }
+  auto Find = [&](unsigned Reg) -> std::optional<unsigned> {
+    if (auto It = Value.find(Reg); It != Value.end())
+      return It->second;
+    if (!OldDefs.count(Reg) && !New.Def.count(Reg))
+      return Reg;
+    return std::nullopt;
+  };
+  auto Same = [&](const A &MI) -> bool {
+    SmallVector<unsigned> Args;
+    auto Reads = Target::reads(MI);
+    for (unsigned Reg : Reads) {
+      auto Found = Find(Reg);
+      if (!Found)
+        return false;
+      Args.push_back(*Found);
+    }
+    std::optional<unsigned> Best;
+    std::map<unsigned, unsigned> Names;
+    auto [Begin, End] = New.Keys.equal_range(Target::key(MI, Args));
+    for (auto It = Begin; It != End; ++It) {
+      const auto &Other = arr(New.Code[It->second]);
+      unsigned Dst = integer(Other[2]);
+      std::map<unsigned, unsigned> Map;
+      bool Ok = true;
+      for (auto [From, To] : llvm::zip_equal(Reads, Target::reads(Other))) {
+        Ok &= Map.emplace(From, To).first->second == To;
+        auto Later = New.Def.find(To);
+        Ok &= Later == New.Def.end() || Later->second < It->second;
+      }
+      Ok &= Map.emplace(integer(MI[2]), Dst).second;
+      if (!Ok || (Best && !New.Live.count(New.root(Dst))))
+        continue;
+      bool Live = New.Live.count(New.root(Dst));
+      Best = It->second;
+      Names = std::move(Map);
+      if (Live)
+        break;
+    }
+    if (!Best)
+      return false;
+    unsigned Dst = integer(arr(New.Code[*Best])[2]);
+    Links << LinkComma << ".same " << *Best << " [";
+    ListSeparator Comma(",");
+    for (auto [From, To] : Names)
+      Links << Comma << "(" << From << "," << To << ")";
+    Links << "]";
+    Value[integer(MI[2])] = New.root(Dst);
+    if (arr(New.Code[*Best])[3] == "mark")
+      Result.Marks.insert(Dst);
+    return true;
+  };
+  auto Copy = [&](unsigned Dst, unsigned From) {
+    if (auto It = Constant.find(From); It != Constant.end())
+      Constant.emplace(Dst, It->second);
+    auto Found = Find(From);
+    if (!Found) {
+      Links << LinkComma << ".skip";
+      return;
+    }
+    Links << LinkComma << ".copy " << *Found;
+    Value[Dst] = *Found;
+  };
+  // A division of two constants gives the reciprocal of a second expression.
+  auto Fold = [&](const A &MI) -> bool {
+    if (MI[3] != "G_FDIV")
+      return false;
+    auto X = Constant.find(readReg(arr(MI[4])[0]));
+    auto Y = Constant.find(readReg(arr(MI[4])[1]));
+    if (X == Constant.end() || Y == Constant.end())
+      return false;
+    unsigned Width = integer(MI[1]);
+    APFloat Quotient(semantics(MI, Width), X->second);
+    Quotient.divide(APFloat(Quotient.getSemantics(), Y->second),
+                    APFloat::rmNearestTiesToEven);
+    if (!Quotient.isNormal())
+      return false;
+    for (const auto &[Reg, C] : New.Constant)
+      if (C.first == Width && C.second == Quotient.bitcastToAPInt() &&
+          New.root(Reg) == Reg) {
+        Links << LinkComma << ".fold 0 " << New.Def.at(Reg);
+        Value[integer(MI[2])] = Reg;
+        Constant.emplace(integer(MI[2]), C.second);
+        return true;
+      }
+    return false;
+  };
+  for (const auto &Step : Old.Code) {
+    const auto &MI = arr(Step);
+    unsigned Dst = integer(MI[2]);
+    if (MI[3] == "pick") {
+      const auto &Args = arr((*Select.at(Dst))[4]);
+      auto IsLive = [&](unsigned Slot) {
+        auto Found = Find(readReg(Args[Slot]));
+        return Found && New.Live.count(*Found);
+      };
+      unsigned First = PreferRewrite ? 1 : 2;
+      bool Take = IsLive(First) ? First == 1 : IsLive(3 - First) && First == 2;
+      Fixes << FixComma << ".pick " << unsigned(Take);
+      if (Take)
+        Result.Used |= Flag.at(Dst);
+      Constant.emplace(Dst, APInt(1, Take));
+      A Literal{MI[0], 1, Dst, "G_CONSTANT", A{A{"lit", 1, Take ? "1" : "0"}}};
+      if (!Same(Literal))
+        Links << LinkComma << ".skip";
+      continue;
+    }
+    if (MI[3] == "mark") {
+      // Keep the largest part of the flags that one new instruction has.
+      unsigned Own = integer(MI[7]), From = readReg(arr(MI[4])[0]);
+      bool Done = false;
+      if (auto Found = Find(From))
+        for (const auto &[Reg, I] : New.Def) {
+          const auto &Other = arr(New.Code[I]);
+          if (Other[3] != "mark" || !New.Live.count(Reg) || Other[6] != MI[6] ||
+              Other[5] != MI[5] || Other[1] != MI[1] ||
+              (integer(Other[7]) & ~Own) ||
+              New.root(readReg(arr(Other[4])[0])) != *Found)
+            continue;
+          A Lower = MI;
+          Lower[7] = Other[7];
+          if (!Same(Lower))
+            continue;
+          if (Lower[7] == MI[7])
+            Fixes << FixComma << ".keep";
+          else
+            Fixes << FixComma << ".lower ⟨\"" << *MI[6].getAsString() << "\",["
+                  << licenceList(integer(Lower[7])) << "]⟩";
+          Done = true;
+          break;
+        }
+      if (!Done) {
+        Fixes << FixComma << ".drop";
+        Copy(Dst, From);
+      }
+      continue;
+    }
+    Fixes << FixComma << ".keep";
+    if (MI[3] == "G_CONSTANT")
+      Constant.emplace(Dst, literal(arr(arr(MI[4])[0])));
+    if (MI[3] == "COPY") {
+      Copy(Dst, readReg(arr(MI[4])[0]));
+      continue;
+    }
+    if (MI[3] == "G_SELECT")
+      if (auto It = Constant.find(readReg(arr(MI[4])[0]));
+          It != Constant.end()) {
+        Copy(Dst, readReg(arr(MI[4])[It->second.isZero() ? 2 : 1]));
+        continue;
+      }
+    if (!Same(MI) && !Fold(MI))
+      Links << LinkComma << ".skip";
+  }
+  Result.Complete = llvm::all_of(Outputs, [&](const V &Item) {
+    unsigned Reg = integer(arr(Item)[1]);
+    auto Found = Find(Reg);
+    return Found && *Found == New.root(Reg);
+  });
+  return Result;
+}
+
+// The first selection has the ordinary form of each instruction.
+constexpr unsigned MaxNewChoices = 4, MaxOldChoices = 6;
+
+struct LicencePlan {
+  Side Old, New;
+  std::string Unsupported, Uncovered;
+  std::vector<Match> Matches;
+  // Every form of the new side has equal expressions on the old side.
+  bool Equal = false;
+  // The new side has no rewrite flag.
+  bool PlainNew = false;
+};
+} // namespace
+
+static A fixChoices(const Side &S, unsigned Selection) {
+  A Code = S.Code;
+  for (auto &Step : Code) {
+    auto &MI = *Step.getAsArray();
+    if (MI[3] != "pick")
+      continue;
+    MI[3] = "G_CONSTANT";
+    MI[4] = A{A{"lit", 1, Selection & 1 ? "1" : "0"}};
+    Selection >>= 1;
+  }
+  return Code;
+}
+
+static Match bestMatch(const Side &Old, const A &NewCode, const A &Outputs) {
+  Target New(NewCode, Outputs);
+  auto Result = match(Old, New, Outputs, /*PreferRewrite=*/false);
+  if (Result.Complete || Old.Choices.empty())
+    return Result;
+  auto Other = match(Old, New, Outputs, /*PreferRewrite=*/true);
+  return Other.Complete ? Other : Result;
+}
+
+static LicencePlan makePlan(const O &Binding) {
+  LicencePlan P;
+  const auto &Programs = array(Binding, "effects");
+  const auto *Env = Binding.getObject("environment");
+  for (bool New : {false, true}) {
+    auto &S = New ? P.New : P.Old;
+    Expander(S, obj(Programs[New])).run(Env, /*Expand=*/true);
+    if (P.Unsupported.empty())
+      P.Unsupported = S.Unsupported;
+  }
+  P.PlainNew = !obj(Programs[1]).get("licences");
+  if (P.New.Choices.size() > MaxNewChoices ||
+      P.Old.Choices.size() > MaxOldChoices * 4)
+    P.Unsupported = "too many rewrites under fast-math flags";
+  if (!P.Unsupported.empty())
+    return P;
+  auto Outputs = observed(P.New.Program);
+  if (Outputs != observed(P.Old.Program)) {
+    P.Unsupported = "different outputs under fast-math flags";
+    return P;
+  }
+  P.Equal = true;
+  for (unsigned K = 0; K < 1u << P.New.Choices.size(); ++K) {
+    auto Code = fixChoices(P.New, K);
+    P.Matches.push_back(bestMatch(P.Old, Code, Outputs));
+    auto &M = P.Matches.back();
+    if (!M.Complete) {
+      A Plain = Code;
+      for (auto &Step : Plain)
+        if (auto &MI = *Step.getAsArray(); MI[3] == "mark")
+          MI = A{MI[0], MI[1], MI[2], "COPY", MI[4]};
+      M.SameValues = bestMatch(P.Old, Plain, Outputs).Complete;
+    }
+    P.Equal &= M.Complete;
+    if (!M.SameValues || !P.Uncovered.empty())
+      continue;
+    Target New(Code, Outputs);
+    for (const auto &Step : Code) {
+      const auto &MI = arr(Step);
+      if (MI[3] == "mark" && New.Live.count(integer(MI[2])) &&
+          !M.Marks.count(integer(MI[2]))) {
+        P.Uncovered = "no equal instruction of the old side is known to have "
+                      "each rewrite flag of the new " +
+                      MI[6].getAsString()->str() + ": " +
+                      flagNames(integer(MI[7]));
+        break;
+      }
+    }
+  }
+  return P;
+}
+
+std::string licenceProblem(const O &Binding) {
+  return isLicensed(Binding) ? makePlan(Binding).Unsupported : std::string();
+}
+
+A licenceFlags(const O &Binding) {
+  A Names;
+  if (!isLicensed(Binding))
+    return Names;
+  auto P = makePlan(Binding);
+  if (!P.Equal)
+    return Names;
+  for (unsigned Flag : {Contract, Arcp})
+    if (P.Matches.front().Used & Flag)
+      Names.push_back(flagNames(Flag));
+  return Names;
+}
+
+std::string licenceReason(const O &Binding) {
+  auto P = makePlan(Binding);
+  std::string Reason;
+  if (!P.Old.Open.empty())
+    Reason = "no proof, and no counterexample because " + P.Old.Open;
+  if (!P.Uncovered.empty())
+    Reason += (Reason.empty() ? "" : "; ") + P.Uncovered;
+  return Reason;
+}
+
+unsigned licensedRow(const O &Binding) {
+  auto P = makePlan(Binding);
+  return P.New.Code.size();
+}
+
+static void emitMask(raw_ostream &OS, const Side &S) {
+  std::set<unsigned> Regs;
+  for (const auto &C : S.Choices)
+    Regs.insert(C.Reg);
+  OS << "[";
+  if (!Regs.empty())
+    interleaveComma(S.Code, OS, [&](const V &Step) {
+      OS << (Regs.count(integer(arr(Step)[2])) ? "true" : "false");
+    });
+  OS << "]";
+}
+
+static void emitCertificates(raw_ostream &OS, ArrayRef<Match> Matches) {
+  OS << "def certificates : Certificates := [";
+  interleave(
+      Matches, OS,
+      [&](const Match &M) {
+        OS << "([" << M.Fixes << "],\n  [" << M.Links << "])";
+      },
+      ",\n ");
+  OS << "]\n";
+}
+
+bool emitLicensed(raw_ostream &OS, const O &Binding, bool Negative,
+                  const A *Inputs, const A *Choices) {
+  auto P = makePlan(Binding);
+  if (!P.Unsupported.empty())
+    return false;
+  const auto *Env = Binding.getObject("environment");
+  auto Print = [&](StringRef Name, const Side &S) {
+    emitBlock(OS, Name, S.Program, S.Code, Env);
+    OS << "def " << Name << "Choices : List Bool := ";
+    emitMask(OS, S);
+    OS << "\n";
+  };
+  auto Tag = str(P.Old.Program, "terminal");
+  require(Tag == str(P.New.Program, "terminal"), "different terminals");
+  if (!Negative) {
+    bool Compose = !P.Equal && P.PlainNew;
+    if (!P.Equal && !Compose)
+      return false;
+    if (Compose) {
+      // The old function without its rewrite flags is one permitted form. The
+      // ordinary proof compares it with the new function.
+      O Plain = Binding;
+      for (auto &Program : *Plain.getArray("effects")) {
+        Side S;
+        Expander(S, obj(Program)).run(Env, /*Expand=*/false);
+        Program = std::move(S.Program);
+      }
+      Plain["singleDefinitions"] = true;
+      const auto &Middle = obj(array(Plain, "effects")[0]);
+      auto Outputs = observed(Middle);
+      auto M = bestMatch(P.Old, expandSites(Middle, Env, true), Outputs);
+      if (!M.Complete)
+        return false;
+      OS << "namespace Plain\n";
+      emitCanonicalization(OS, Plain, false, nullptr, nullptr);
+      OS << "end Plain\n";
+      Print("before", P.Old);
+      OS << "abbrev afterP := Plain.afterP\n";
+      emitCertificates(OS, M);
+      bool Defined = Plain.getString("entryPolicy") == EntryPolicy;
+      OS << "theorem withoutFlags : beforeP.Refines Plain.beforeP :=\n"
+            "  refines_of_matches [] certificates (by decide +kernel) (by "
+            "kernel_rfl)\n"
+         << "theorem programVerified : beforeP.Refines"
+         << (Defined
+                 ? "On afterP (GMIR.EntryContract.Holds Plain.inputs) :=\n  "
+                   "withoutFlags.transOn"
+                 : " afterP :=\n  withoutFlags.trans")
+         << " Plain.programVerified\n"
+         << "theorem licenceUse : usesLicence certificates = false := by "
+            "decide +kernel\n";
+      return true;
+    }
+    Print("before", P.Old);
+    Print("after", P.New);
+    emitCertificates(OS, P.Matches);
+    if (unsigned Used = P.Matches.front().Used)
+      OS << "-- This proof uses a rewrite that these flags of the old side "
+            "permit: "
+         << flagNames(Used, ", ") << ".\n";
+    OS << "theorem programVerified : beforeP.Refines afterP :=\n"
+          "  refines_of_matches afterChoices certificates (by decide +kernel) "
+          "(by kernel_rfl)\n"
+       << "theorem licenceUse : usesLicence certificates = "
+       << (P.Matches.front().Used ? "true" : "false")
+       << " := by decide +kernel\n";
+    return true;
+  }
+  if (!P.Old.Open.empty() || P.Old.Choices.size() > MaxOldChoices ||
+      llvm::all_of(P.Matches,
+                   [](const Match &M) { return M.Complete || M.SameValues; }))
+    return false;
+  Print("before", P.Old);
+  Print("after", P.New);
+  const auto &Widths = array(Binding, "widths");
+  auto Entry = [&] {
+    interleaveComma(llvm::seq<unsigned>(0, Widths.size()), OS, [&](unsigned I) {
+      OS << "(" << Widths[I] << "," << (FirstEntry + I) << ")";
+    });
+  };
+  bool Defined = str(Binding, "profile") != "interface-fp-choice/v1";
+  auto Outputs = observed(P.Old.Program);
+  OS << "def outputs : List (Nat × Nat) := [";
+  interleaveComma(Outputs, OS, [&](const V &Item) {
+    OS << "(" << arr(Item)[0] << "," << arr(Item)[1] << ")";
+  });
+  OS << "]\ndef inputs : GMIR.EntryContract := ⟨[";
+  Entry();
+  OS << "]⟩\n";
+  if (Inputs) {
+    require(Choices, "floating witness: missing choices");
+    emitAssignment(OS, Widths, *Inputs, *Choices);
+  } else {
+    OS << "run_cmd GMIR.Separate.solveLicensed \"" << Tag
+       << "\" outputs beforeA afterA beforeChoices afterChoices [";
+    ListSeparator Comma(",");
+    for (auto [K, M] : llvm::enumerate(P.Matches))
+      if (!M.Complete && !M.SameValues)
+        OS << Comma << K;
+    OS << "] [";
+    Entry();
+    OS << "]\n";
+  }
+  OS << "theorem programVerified : beforeP.RefutedOn afterP "
+     << (Defined ? "(GMIR.EntryContract.Holds inputs)" : "(fun _ => True)")
+     << " :=\n  refutedOn_of_variants (z:=regs) (fuel:=1) (coins:=coins)\n    "
+        "(db':=by decide +kernel) "
+     << (Defined ? "(GMIR.EntryContract.of_entryRegs inputs (by decide "
+                   "+kernel))"
+                 : "trivial")
+     << " beforeChoices (fixesOf afterChoices (coins.headD [])) rfl (by decide "
+        "+kernel)\n";
+  OS << R"(#eval IO.println ("WITNESS " ++ (GMIR.witnessJson (regs,
+  ((beforeP.at .none).traceEnd [[]] (entryRegs regs), (afterP.at .none).traceEnd coins (entryRegs regs)))).compress)
+#eval IO.println ("CHOICES " ++ (Lean.toJson (coins.map fun row => row.map (toString ·))).compress)
+)";
+  return true;
+}
+} // namespace mir

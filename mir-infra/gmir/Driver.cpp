@@ -1,5 +1,5 @@
-#include "Control.h"
 #include "Diagnostic.h"
+#include "Licence.h"
 #include "Projection.h"
 #include "Report.h"
 #include "llvm/ADT/APInt.h"
@@ -414,6 +414,9 @@ struct Session {
     if (Binding.get("openRanges"))
       return "no proof, and no counterexample because equal ranges have two "
              "rules: G_MEMCPY_INLINE";
+    if (isLicensed(Binding))
+      if (auto Reason = licenceReason(Binding); !Reason.empty())
+        return Reason;
     if (!Binding.get("opaque"))
       return "kernel did not discharge the complete claim";
     std::string Reason = "no proof, and no counterexample because the value of "
@@ -421,6 +424,15 @@ struct Session {
     for (const auto &Name : array(Binding, "opaque"))
       Reason += (" " + *Name.getAsString()).str();
     return Reason;
+  }
+  // The proof can use a rewrite that a flag of the old side permits. Then the
+  // answer names each such flag, and it is not PROVED.
+  static bool recordLicence(O &Row, const O &Binding) {
+    auto Flags = licenceFlags(Binding);
+    if (Flags.empty())
+      return false;
+    Row["licence"] = O{{"flags", std::move(Flags)}};
+    return true;
   }
   // An unsuccessful search has no theorem to recheck. Keep its diagnostic
   // only for the same unresolved obligation. All other fields, including
@@ -694,7 +706,12 @@ struct Session {
           row["ends"] = O{{"old", "returns"}, {"new", "returns"}};
         }
       }
-      return Negative ? "REFUTED" : "PROVED";
+      if (Negative)
+        return "REFUTED";
+      if (!recordLicence(row, binding))
+        return "PROVED";
+      row["conclusion"] = "licensed_refinement";
+      return "LICENSED";
     }
     auto Reason = searchReason(Failures, undischarged(binding));
     Proof.Fields["attempts"] = std::move(Failures);
@@ -961,7 +978,7 @@ struct Session {
   }
   static bool isVerdict(const O &Row) {
     auto Status = Row.getString("status");
-    return Status == "PROVED" || Status == "REFUTED";
+    return Status == "PROVED" || Status == "LICENSED" || Status == "REFUTED";
   }
 
   // Why the text of a checked counterexample has no form that a report can
@@ -1165,6 +1182,11 @@ struct Session {
     Row["reason"] = Binding.get("freeOrder")
                         ? undischarged(Binding)
                         : "neither proof nor counterexample checked";
+    if (isLicensed(Binding)) {
+      if (auto Reason = licenceReason(Binding); !Reason.empty())
+        Row["reason"] = Reason;
+      Row["licence"] = O{{"open", field(Row, "reason")}};
+    }
     if (opt.replay && !Replay)
       return Row;
     // The selection of a library theorem is a search. Replay restores it, and
@@ -1267,9 +1289,11 @@ struct Session {
       }
       audit();
       require(identity == model(opt), "model changed during rewrite");
-      for (StringRef Key : {"reason", "failures", "explain"})
+      for (StringRef Key : {"reason", "failures", "explain", "licence"})
         Row.erase(Key);
-      Row["status"] = Negative ? "REFUTED" : "PROVED";
+      Row["status"] = Negative                      ? "REFUTED"
+                      : recordLicence(Row, Binding) ? "LICENSED"
+                                                    : "PROVED";
       if (Negative) {
         if (FP)
           Row["choices"] = std::move(Choices);
@@ -1374,11 +1398,12 @@ struct Session {
       for (StringRef Name : {"forward", "reverse"})
         if (str(object(Row, Name), "status") == "TOOL_ERROR")
           Row["reason"] = str(object(Row, Name), "reason");
-    const char *Status = Policy    ? "UNSUPPORTED"
-                         : Defect  ? "TOOL_ERROR"
-                         : Refuted ? "REFUTED"
-                         : Unknown ? "UNKNOWN"
-                                   : "PROVED";
+    const char *Status = Policy                  ? "UNSUPPORTED"
+                         : Defect                ? "TOOL_ERROR"
+                         : Refuted               ? "REFUTED"
+                         : Unknown               ? "UNKNOWN"
+                         : HasStatus("LICENSED") ? "LICENSED"
+                                                 : "PROVED";
     Row["status"] = Status;
     Pair["status"] = Status;
     if (Checked && !Defect)
@@ -1412,6 +1437,12 @@ struct Session {
     if (const auto *Forward = Row.getObject("forward"))
       Side = Forward;
     auto Reason = Side->getString("reason");
+    // Only the function path has a model of the rewrite flags. So its answer is
+    // the answer for the file.
+    if (const auto *Licence = Side->getObject("licence"))
+      Error = O{{"status", "UNKNOWN"},
+                {"reason", field(*Licence, "open")},
+                {"licence", O(*Licence)}};
     if (Reason && Side->getBoolean("declined") != true &&
         Error.getString("reason") != Reason)
       Error["functionReason"] = Reason->str();
@@ -1650,6 +1681,10 @@ struct Session {
       Error["functionReason"] = Reason->str();
       return;
     }
+    if (Error.get("licence") && Reason && isSearchReason(*Reason)) {
+      Error["functionReason"] = Reason->str();
+      return;
+    }
     if (!Known || !Reason ||
         (Known != "neither proof nor counterexample checked" &&
          !Known->starts_with("no proof for one order")) ||
@@ -1883,7 +1918,7 @@ struct Session {
         Row = rewriteGoal(Text, false, nullptr, Evidence, false, false,
                           Rejected ? Paths::Function : Paths::Fallback);
         // The rewrite path reports its own rejection.
-        if (Rejected && Evidence == V(nullptr))
+        if (Rejected && Evidence == V(nullptr) && !Row.get("licence"))
           bindRewrite(opt, Text);
         if (Evidence != V(nullptr)) {
           outs() << str(obj(Evidence), "claim");
@@ -2181,15 +2216,18 @@ struct Session {
         row["comparison"] = "equivalence";
         if (ReverseStatus == "REFUTED" || status == "REFUTED")
           status = "REFUTED";
-        else if (ReverseStatus != "PROVED" || status != "PROVED")
+        else if (ReverseStatus == "UNKNOWN" || status == "UNKNOWN")
           status = "UNKNOWN";
-        row["conclusion"] = o.Total               ? "total_on_admissible_inputs"
-                            : status == "PROVED"  ? "behavioral_equivalence"
-                            : status == "REFUTED" ? "counterexample"
-                                                  : "unresolved";
-        row["basis"] = status == "PROVED"    ? "two-function-theorems"
-                       : status == "REFUTED" ? "function-refutation"
-                                             : "incomplete";
+        else if (ReverseStatus == "LICENSED")
+          status = "LICENSED";
+        row["conclusion"] = o.Total              ? "total_on_admissible_inputs"
+                            : status == "PROVED" ? "behavioral_equivalence"
+                            : status == "LICENSED" ? "licensed_equivalence"
+                            : status == "REFUTED"  ? "counterexample"
+                                                   : "unresolved";
+        row["basis"] = status == "REFUTED"   ? "function-refutation"
+                       : status == "UNKNOWN" ? "incomplete"
+                                             : "two-function-theorems";
       };
       if (o.diffOnly && !Failed)
         status = "GMIR_CHANGE";

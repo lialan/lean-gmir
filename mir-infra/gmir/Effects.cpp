@@ -1,4 +1,4 @@
-#include "Control.h"
+#include "Licence.h"
 #include "Projection.h"
 namespace mir {
 namespace {
@@ -1868,6 +1868,9 @@ std::string effectSource(const O &b, bool negative, const A *Inputs,
     if (FPControl) {
       if (!emitFPControl(s, b, negative))
         return {};
+    } else if (isLicensed(b)) {
+      if (!emitLicensed(s, b, negative, Inputs, Choices))
+        return {};
     } else {
       emitCanonicalization(s, b, negative, Inputs, Choices);
     }
@@ -1906,6 +1909,8 @@ std::string effectSource(const O &b, bool negative, const A *Inputs,
     emitWaveProof(s, *Wave, true);
   unsigned Expansions = Context ? 0 : emitExpansions(s, b, array(b, "effects"));
   s << "open Lean\nrun_cmd do\n  for theoremName in [``programVerified";
+  if (isLicensed(b) && !negative)
+    s << ", ``licenceUse";
   if (b.get("sharedPicks"))
     s << ", ``Shared.programVerified, ``Shared.verified";
   if (b.get("volatilePrefix"))

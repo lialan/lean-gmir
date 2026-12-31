@@ -5,11 +5,14 @@ namespace mir {
 // follow the original gmir strict-ci contract.
 struct Verdict {
   unsigned proven = 0, refuted = 0, unknown = 0, unsupported = 0, skipped = 0;
+  // Proofs that use a rewrite under a fast-math flag.
+  unsigned Licensed = 0;
   unsigned Errors = 0;
   void add(const O &counts) {
     auto count = [&](StringRef k) { return counts.getInteger(k).value_or(0); };
     Errors += count("COMPILATION_FAILURE");
     proven += count("PROVED");
+    Licensed += count("LICENSED");
     refuted += count("REFUTED");
     unknown += count("UNKNOWN");
     unsupported += count("UNSUPPORTED");
@@ -21,15 +24,15 @@ struct Verdict {
       return 1;
     if (refuted)
       return 4;
-    if (proven)
-      return (unknown || unsupported || skipped) ? 6 : 0;
+    if (proven || Licensed)
+      return (unknown || unsupported || skipped) ? 6 : Licensed ? 8 : 0;
     return unknown ? 5 : unsupported ? 3 : 7;
   }
   V summary(unsigned ExpectationRefutations = 0) const {
     static const char *labels[] = {"PROVED",      "TOOL_ERROR", "INVALID_INPUT",
                                    "UNSUPPORTED", "REFUTED",    "UNKNOWN",
-                                   "PARTIAL",     "EMPTY"};
-    unsigned tried = proven + refuted + unknown;
+                                   "PARTIAL",     "EMPTY",      "LICENSED"};
+    unsigned tried = proven + Licensed + refuted + unknown;
     O Result{{"verdict", labels[status()]},
              {"proven", proven},
              {"refuted", refuted},
@@ -38,6 +41,8 @@ struct Verdict {
              {"skipped", skipped},
              {"attempted", tried},
              {"discovered", tried + unsupported + skipped + Errors}};
+    if (Licensed)
+      Result["licensed"] = Licensed;
     // Keep the aggregate failure code even when only the expected MIR
     // disagrees with its input. This says nothing about compiler outputs.
     if (ExpectationRefutations) {

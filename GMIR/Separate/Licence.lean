@@ -31,12 +31,13 @@ def joinRow : List Bool → List Nat → List Nat → List Nat
   | b :: bs, picks, row => (if b then picks.headD 0 else row.headD 0) :: joinRow bs picks.tail row.tail
   | [], _, row => row
 
-/-- `regs` and `coins`. The original selection of the new side is the first one. -/
+/-- `regs` and `coins`. The query looks only at the selections `ks` of the new side. For each other one the driver knows an
+equal form of the old side. -/
 def solveLicensed (tag : String) (obs : List (Nat × Nat)) (A B : List FPInst) (as bs : List Bool)
-    (entries : List (Nat × Nat)) : CommandElabM Unit := do
+    (ks : List Nat) (entries : List (Nat × Nat)) : CommandElabM Unit := do
   let olds := variantBlocks tag obs A as
   let mut failure := "no selection of the new side"
-  for k in List.range (2 ^ bs.count true) do
+  for k in ks do
     let row := pickRow bs k
     let B' := fixInsts B (fixesOf bs row)
     if h : B'.all FPInst.direct = true then

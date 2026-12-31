@@ -1,4 +1,4 @@
-#include "Control.h"
+#include "Licence.h"
 #include "Preserved.h"
 #include "Projection.h"
 #include "llvm/ADT/APInt.h"
@@ -3279,7 +3279,8 @@ static V bindPrograms(const Pair &P, const O &Analysis, O &Location,
     for (auto [I, N] : llvm::enumerate(G.nodes)) {
       if (N.op != "G_FNEG" && N.op != "G_FABS" && N.op != "G_SELECT")
         continue;
-      if (StringRef(fpProgramOp(G.mi(I))).contains('!'))
+      if (rewriteFlags(G.mi(I)) ||
+          StringRef(fpProgramOp(G.mi(I))).contains('!'))
         return true;
     }
     return llvm::any_of(G.nodes, [](const Node &N) {
@@ -3297,7 +3298,8 @@ static V bindPrograms(const Pair &P, const O &Analysis, O &Location,
              unsigned I = &N - G.nodes.data();
              if (N.op == "G_FNEG" || N.op == "G_FABS" || N.op == "G_SELECT" ||
                  N.op == "G_FCMP")
-               return StringRef(fpProgramOp(G.mi(I))).contains('!');
+               return rewriteFlags(G.mi(I)) ||
+                      StringRef(fpProgramOp(G.mi(I))).contains('!');
              return N.op == "G_FPEXT" || N.op == "G_FPTRUNC" ||
                     N.op == "G_FMA" || N.op == "G_FMAD" || N.op == "G_FSQRT" ||
                     !fpRounding(N.op).empty() || isIntToFP(N.op) ||
@@ -3490,6 +3492,10 @@ static V bindPrograms(const Pair &P, const O &Analysis, O &Location,
                             {"pointerSpace", 1},
                             {"transaction", array(old.mi(1), "memory")[0]}};
     }
+    if (auto Problem = licenceProblem(Binding); !Problem.empty())
+      return gap(Problem);
+    if (ReadFP && isLicensed(Binding))
+      return gap("a rewrite flag after a volatile read");
     // An interface input can be poison. Never assume a defined entry.
     if (s.PacksLanes && !Interface && !s.UndeclaredBits)
       Binding["entryPolicy"] = EntryPolicy;

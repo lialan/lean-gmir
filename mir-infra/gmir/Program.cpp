@@ -1,4 +1,4 @@
-#include "Control.h"
+#include "Licence.h"
 #include "llvm/ADT/SmallSet.h"
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/CodeGen/MachineMemOperand.h"
@@ -883,6 +883,21 @@ V program(const Graph &g, const std::map<std::string, unsigned> &entry,
     }
     Append(w, dst, Opcode, std::move(args));
   }
+  // The last instructions of an operation give its lanes.
+  A Licences;
+  if (FP) {
+    std::map<unsigned, SmallVector<unsigned>> Steps;
+    for (auto [I, Step] : llvm::enumerate(insts))
+      if (rewriteFlags(g.mi(integer(arr(Step)[0]))))
+        Steps[integer(arr(Step)[0])].push_back(I);
+    for (const auto &[I, List] : Steps) {
+      const auto &Def = obj(array(g.mi(I), "operands")[0]);
+      unsigned Lanes = Shapes.at(num(Def, "vreg")).Count;
+      require(List.size() >= Lanes, "missing lanes of a flagged operation");
+      for (unsigned Step : ArrayRef(List).take_back(Lanes))
+        Licences.push_back(A{Step, rewriteFlags(g.mi(I)), g.nodes[I].op});
+    }
+  }
   if (Exit == "memory") {
     require(observations.empty() && !insts.empty() &&
                 (Straight || arr(insts.back())[3] == "G_STORE"),
@@ -907,6 +922,8 @@ V program(const Graph &g, const std::map<std::string, unsigned> &entry,
                                                         : "fallthrough"}};
   if (Mixed)
     result["store"] = std::move(Store);
+  if (!Licences.empty())
+    result["licences"] = std::move(Licences);
   if (!Loads.empty())
     result["loads"] = std::move(Loads);
   if (Last.op == "S_SETPC_B64_return") {

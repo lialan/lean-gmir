@@ -73,8 +73,9 @@ names this section.
 | `supportsReferenceLayout` in `RunOptions.cpp` | f | The list has the integer types whose alignment the data layout must limit. |
 | `Projection.h`, set of freezes | f | One bit of a set for each freeze that an output uses. |
 | `inferIndexTarget` in `mir-infra/llvm/Tracking.h` | f | One bit of a set for each LLVM target that knows the register or the opcode name. |
-| `leanSource`, `emitCanonicalization`, `emitConditions`, `totalClaim` | f | These definitions put the answer of a query or the recorded certificate into the claim. The kernel checks them. |
+| `leanSource`, `emitCanonicalization`, `emitAssignment`, `emitConditions`, `totalClaim` | f | These definitions put the answer of a query or the recorded certificate into the claim. The kernel checks them. |
 | `emitFixedProof`, `emitReadProof` | f | `input` converts the answer of the query to registers. The address of a volatile request is the declared alignment, which is legal for the request, and the reply comes from the query. |
+| `makePlan` in `Licence.cpp` | f | A fast-math flag permits a finite number of other forms of the new function. The loop compares the instructions of each form with the old function. It has no operand value. |
 | `emitFinalBytes` in `Effects.cpp` | b | Print the bytes at the addresses that the programs of the checked witness write. |
 
 ### Audit scope

@@ -1,4 +1,4 @@
-#include "Control.h"
+#include "Licence.h"
 #include "Preserved.h"
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/CodeGen/MachineInstr.h"
@@ -187,7 +187,7 @@ struct Side {
       const auto &N = G.nodes[I];
       const auto &MI = G.mi(I);
       const auto &Ops = array(MI, "operands");
-      if (isOpaqueFunction(N.op) || isOpaqueEvent(N.op)) {
+      if (isOpaqueFunction(N.op) || isApproximate(MI) || isOpaqueEvent(N.op)) {
         if (isOpaqueEvent(N.op)) {
           First = First.value_or(I);
           Last = I;
@@ -404,9 +404,12 @@ std::optional<OpaquePair> bindOpaque(const Pair &P) {
   std::set<std::string> Names;
   for (const auto *G : {&Old, &New})
     for (auto [I, N] : llvm::enumerate(G->nodes)) {
-      Pure |= isOpaqueFunction(N.op);
+      bool Approximate = isApproximate(G->mi(I));
+      Pure |= isOpaqueFunction(N.op) || Approximate;
       Events |= isOpaqueEvent(N.op);
-      if (isOpaqueFunction(N.op) || isOpaqueEvent(N.op))
+      if (Approximate)
+        Names.insert(N.op + " with the flag afn");
+      else if (isOpaqueFunction(N.op) || isOpaqueEvent(N.op))
         Names.insert(N.op);
       else if (flag(G->mi(I), "load") || flag(G->mi(I), "store") ||
                flag(G->mi(I), "call"))

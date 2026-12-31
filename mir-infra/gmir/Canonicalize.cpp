@@ -4,7 +4,7 @@
 //
 //===----------------------------------------------------------------------===//
 
-#include "Control.h"
+#include "Licence.h"
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/ADT/APFloat.h"
 #include "llvm/ADT/FloatingPointMode.h"
@@ -434,7 +434,7 @@ static std::string unaryOperation(const O &Env, const A &MI) {
 // Expand value promises before matching choice indices. A non-NaN pair
 // can still produce a NaN (for instance, infinity times zero). Check the
 // actual result of the site as well as its operands, separately per lane.
-static A expandSites(const O &P, const O *Env) {
+A expandSites(const O &P, const O *Env, bool Single) {
   A Code;
   // Temporaries are above the 128 program slots and below the entry registers.
   unsigned Next = 128;
@@ -442,6 +442,8 @@ static A expandSites(const O &P, const O *Env) {
     const auto &MI = arr(Step);
     auto [Op, Flags] = MI[3].getAsString()->split('!');
     bool Flip = Flags.consume_back("nsz");
+    // The register of the result before the tests.
+    V Result = MI[2];
     if (Flip) {
       Flags.consume_back("!");
       // Even repeated uses of one register may choose different zero signs.
@@ -452,7 +454,10 @@ static A expandSites(const O &P, const O *Env) {
         Code.push_back(A{MI[0], Read[1], Next, "flip", A{Operand}});
         Read[2] = Next++;
       }
-      Code.push_back(A{MI[0], MI[1], MI[2], Op.str(), std::move(Args)});
+      A Site{MI[0], MI[1], MI[2], Op.str(), std::move(Args)};
+      if (Single && !Flags.empty())
+        Site[2] = Result = Next++;
+      Code.push_back(std::move(Site));
       if (Flags.empty())
         continue;
     }
@@ -482,14 +487,17 @@ static A expandSites(const O &P, const O *Env) {
       Code.push_back(Step);
       continue;
     }
-    if (!Flip)
-      Code.push_back(A{MI[0], MI[1], MI[2], Op.str(), MI[4]});
+    if (!Flip) {
+      if (Single)
+        Result = Next++;
+      Code.push_back(A{MI[0], MI[1], Result, Op.str(), MI[4]});
+    }
     // Flipping a zero never changes whether it is finite. Test the original
     // reads and the single shared result, including overflow and invalid ops.
     // A select tests only the selected result. An integer conversion
     // can overflow to infinity but its input is not a floating value.
     A Reads = Op == "G_SELECT" || isIntToFP(Op) ? A{} : arr(MI[4]);
-    Reads.push_back(A{"read", MI[1], MI[2]});
+    Reads.push_back(A{"read", MI[1], Result});
     Code.push_back(A{MI[0], MI[1], MI[2], "guard", std::move(Reads), Mask});
   }
   return Code;
@@ -523,9 +531,9 @@ static std::string wideOperation(StringRef Op, StringRef Modes) {
 // Track the last choice reaching each output through unary operations.
 // This map only proposes witnesses. Lean executes the full instructions,
 // including earlier choices and all intermediate register writes.
-static std::map<unsigned, unsigned> emitBlock(raw_ostream &OS, StringRef Name,
-                                              const O &P, const A &Code,
-                                              const O *Env) {
+std::map<unsigned, unsigned> emitBlock(raw_ostream &OS, StringRef Name,
+                                       const O &P, const A &Code,
+                                       const O *Env) {
   std::map<unsigned, unsigned> Sites;
   OS << "def " << Name << "A : List FPInst := [";
   for (auto [I, Value] : llvm::enumerate(Code)) {
@@ -538,9 +546,17 @@ static std::map<unsigned, unsigned> emitBlock(raw_ostream &OS, StringRef Name,
       Sites[Dst] = I;
       continue;
     }
+    if (MI[3] == "pick") {
+      OS << ".base (.pick " << Width << " " << Dst << ")";
+      continue;
+    }
     const auto &Arg = arr(arr(MI[4])[0]);
     auto Op = MI[3].getAsString()->split('!').first;
-    if (Op == "flip") {
+    if (Op == "mark") {
+      OS << ".mark (.hole ⟨\"" << *MI[6].getAsString() << "\",["
+         << licenceList(integer(MI[7])) << "]⟩ ." << formatName(MI, Width)
+         << ") " << Dst << " " << Arg[2];
+    } else if (Op == "flip") {
       OS << ".mark (.flip ." << formatName(MI, Width) << ") " << Dst << " "
          << Arg[2];
       Sites[Dst] = I;
@@ -549,7 +565,10 @@ static std::map<unsigned, unsigned> emitBlock(raw_ostream &OS, StringRef Name,
       for (const auto &Read : arr(MI[4]))
         OS << ".requireBit (.fpClass " << MI[5]
            << " (.input (n:=" << arr(Read)[1] << ") " << arr(Read)[2] << ")) (";
-      OS << ".input " << Dst << std::string(arr(MI[4]).size(), ')') << "⟩)";
+      unsigned Tested = integer(arr(arr(MI[4]).back())[2]);
+      OS << ".input " << Tested << std::string(arr(MI[4]).size(), ')') << "⟩)";
+      if (Sites.count(Tested))
+        Sites[Dst] = Sites.at(Tested);
     } else if (isIntToFP(Op) || isFPToInt(Op)) {
       emitConversion(OS, MI);
       Sites.erase(Dst);
@@ -647,14 +666,34 @@ std::string floatingAssignmentProblem(const O &Binding, const A &Inputs,
       return "invalid bits of input " + std::to_string(I);
   }
   const auto *Row = Choices.size() == 1 ? Choices[0].getAsArray() : nullptr;
-  const auto Target = expandSites(obj(array(Binding, "effects")[1]),
-                                  Binding.getObject("environment"));
-  if (!Row || Row->size() > Target.size() ||
-      !llvm::all_of(*Row, [](const V &Choice) {
+  unsigned Sites = isLicensed(Binding)
+                       ? licensedRow(Binding)
+                       : expandSites(obj(array(Binding, "effects")[1]),
+                                     Binding.getObject("environment"))
+                             .size();
+  if (!Row || Row->size() > Sites || !llvm::all_of(*Row, [](const V &Choice) {
         return Choice.getAsString() && printedBits(Choice, 256);
       }))
     return "invalid choices of the new side";
   return {};
+}
+
+void emitAssignment(raw_ostream &OS, const A &Widths, const A &Inputs,
+                    const A &Choices) {
+  OS << "def regs : List (Nat × Nat × Nat) := [";
+  for (auto [I, W] : llvm::enumerate(Widths)) {
+    // Only the bits come from the certificate. Reconstruct the register
+    // and width from the independently checked program.
+    const auto &Reg = arr(arr(Inputs[I])[1]);
+    OS << (I ? "," : "") << "(" << W << "," << (1048576 + I) << ","
+       << *printedBits(Reg[1], integer(W)) << ")";
+  }
+  // A row has no trailing zeros. The Lean definitions of an execution
+  // use zero for each instruction after the end of the row.
+  OS << "]\ndef coins : List (List Nat) := [[";
+  interleaveComma(arr(Choices.front()), OS,
+                  [&](const V &Choice) { OS << *Choice.getAsString(); });
+  OS << "]]\n";
 }
 
 void emitCanonicalization(raw_ostream &OS, const O &Binding, bool Negative,
@@ -663,8 +702,9 @@ void emitCanonicalization(raw_ostream &OS, const O &Binding, bool Negative,
   const auto &Old = obj(Programs[0]);
   const auto &New = obj(Programs[1]);
   const auto *Env = Binding.getObject("environment");
-  const auto Source = expandSites(Old, Env);
-  const auto Target = expandSites(New, Env);
+  bool Single = Binding.get("singleDefinitions");
+  const auto Source = expandSites(Old, Env, Single);
+  const auto Target = expandSites(New, Env, Single);
   auto Before = emitBlock(OS, "before", Old, Source, Env);
   auto After = emitBlock(OS, "after", New, Target, Env);
   const auto &Widths = array(Binding, "widths");
@@ -723,20 +763,7 @@ void emitCanonicalization(raw_ostream &OS, const O &Binding, bool Negative,
                                                      *WitnessChoices)
                          : "missing choices";
       require(Problem.empty(), "floating witness: " + Problem);
-      OS << "def regs : List (Nat × Nat × Nat) := [";
-      for (auto [I, W] : llvm::enumerate(Widths)) {
-        // Only the bits come from the certificate. Reconstruct the register
-        // and width from the independently checked program.
-        const auto &Reg = arr(arr((*WitnessInputs)[I])[1]);
-        OS << (I ? "," : "") << "(" << W << "," << (1048576 + I) << ","
-           << *printedBits(Reg[1], integer(W)) << ")";
-      }
-      // A row has no trailing zeros. The Lean definitions of an execution
-      // use zero for each instruction after the end of the row.
-      OS << "]\ndef coins : List (List Nat) := [[";
-      interleaveComma(arr(WitnessChoices->front()), OS,
-                      [&](const V &Choice) { OS << *Choice.getAsString(); });
-      OS << "]]\n";
+      emitAssignment(OS, Widths, *WitnessInputs, *WitnessChoices);
     } else {
       // Solve for the entry and the choices of the target. No permitted
       // result of the source can allow the result of this execution.
