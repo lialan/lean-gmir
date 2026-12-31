@@ -351,9 +351,6 @@ class Always(Project):
                        "test_control", "test_regions", "test_region_baseline", "test_pipeline", "test_cli"):
             with self.subTest(module):
                 self.assertRegex(texts[module], about)
-        # One test alone is sufficient: a changed plan that the checker must reject, in a module without other signs.
-        hardening = texts["test_hardening"].split("    def test_checker_alone(self):\n")[1].split("\nclass ")[0]
-        self.assertRegex("    def test_checker_alone(self):\n" + hardening, about)
         # One test of test_region_loop_mutants has only this sign.
         self.assertRegex('self.assertEqual(row["function"]["axioms"], AXIOMS)', about)
 

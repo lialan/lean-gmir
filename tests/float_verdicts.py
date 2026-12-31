@@ -86,11 +86,11 @@ def run_legal(here, texts):
 
 def evident(test, name, case, row, again, want):
     """The function verdict, its scope, its theorem, its axioms and the same verdict from strict replay."""
-    test.assertEqual((row["status"], row["scope"], row["function"]["status"]), (want, "Function", want), row)
-    test.assertEqual((again["status"], again["claim"]["status"], again["function"]["status"]), ("ACCEPTED", want, want))
+    test.assertEqual((row["status"], row["scope"], (row["function"] or {}).get("status")), (want, "Function", want), row)
+    test.assertEqual((again["status"], again["claim"]["status"], (again["function"] or {}).get("status")), ("ACCEPTED", want, want))
     if want == REFUTED:
         test.assertEqual(row["function"]["inputs"], again["function"]["inputs"])
-    test.assertEqual(row["function"]["axioms"], AXIOMS)
+    test.assertEqual((row["function"] or {}).get("axioms"), AXIOMS)
     test.assertTrue(native_report.stated(row["function"]), row["function"]["theorem"])
 
 
@@ -153,7 +153,7 @@ class Verdicts(native_report.Gaps):
                 if name in native_report.NOW_DECIDED:
                     evident(self, name, self.cases[name], row, again, native_report.NOW_DECIDED[name])
                     continue
-                self.assertIn(row["status"], ("UNSUPPORTED", "UNKNOWN"))
+                self.assertIn(row["status"], native_report.OPEN)
                 self.assertFalse(row["function"], row)
                 self.assertTrue(row["reason"])
                 unanswered(self, row, again)

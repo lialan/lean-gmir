@@ -146,17 +146,26 @@ class Tampering(unittest.TestCase):
 
     def test_no_altered_claim_inherits_the_proof(self):
         def attempt(item):
-            (source, good), (target, _) = self.places(item)
+            (source, good), (target, bad) = self.places(item)
             if "claim" not in good:
                 return None
             root = Path(tempfile.mkdtemp(dir=self.root))
             here = root / "row"
 
+            text = native_report.claim(self.root / source, good)
+
             def claim_it(report):
                 rows, = [run["functions"] for run in report["runs"] if item in run["functions"]]
-                rows[item] = {k: v for k, v in good.items() if k != "function"}
+                if item != "direction":
+                    rows[item] = {k: v for k, v in good.items() if k != "function"}
+                    return
+                # The claim of the other direction is a part of the row, with a file of its own.
+                back = rows[item]["reverse"]
+                rows[item]["reverse"] = dict({k: good[k] for k in ("digest", "scope", "status", "theorem")}, claim=back["claim"],
+                                             direction=REVERSE, basis="function-theorem", conclusion="behavioral_refinement")
+                rows[item].update(status=PROVED, basis="two-function-theorems", conclusion="behavioral_equivalence")
             native_report.forged(self.root / target, here, "report.json", claim_it)
-            (here / good["claim"]).write_text(native_report.claim(self.root / source, good))
+            (here / (bad if item == "direction" else good)["claim"]).write_text(text)
             return gmir("replay", "--strict", "--evidence", here)
         for item, answer in zip(self.cases, each(attempt, self.cases), strict=True):
             with self.subTest(item):

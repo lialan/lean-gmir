@@ -9,25 +9,20 @@ import subprocess
 import tempfile
 import unittest
 
+import native_report
 import region_fixtures as fx
 
 XY = "inputs %x:_(i4), %y:_(i4)\n"
 X = "inputs %x:_(i4)\n"
-TRAP = "undefined division\n"
-BELOW = "%c:_(i1) = G_ICMP intpred(ult), %x, i4 "
 CASES = dict(
     # The reviewed defect: without the premise, x = 15 refuted the reverse direction.
-    extend="given 1\n" + X + BELOW + "-8\n%r:_(i8) = G_ZEXT %x\nret %c, %r\n=>\n%r:_(i8) = G_SEXT %x\nret i1 true, %r\n",
-    nuw="given 1\n" + X + BELOW + "-8\n%r:_(i4) = nuw G_ADD %x, i4 1\nret %c, %r\n=>\n"
-        "%r:_(i4) = G_ADD %x, i4 1\nret i1 true, %r\n",
-    exact="given 1\n" + X + BELOW + "4\n%r:_(i4) = exact G_LSHR %x, i4 1\nret %c, %r\n=>\n"
-          "%r:_(i4) = G_LSHR %x, i4 1\nret i1 true, %r\n",
-    remainder=TRAP + XY + "%r:_(i4) = G_UREM %x, %y\nret %r\n=>\n%q:_(i4) = G_UDIV %x, %y\n%m:_(i4) = G_MUL %q, %y\n"
+    extend=X + "pre %x KnownBits:0??? && %x defined\n%r:_(i8) = G_ZEXT %x\nret %r\n=>\n%r:_(i8) = G_SEXT %x\nret %r\n",
+    nuw=X + "pre %x KnownBits:0??? && %x defined\n%r:_(i4) = nuw G_ADD %x, i4 1\nret %r\n=>\n%r:_(i4) = G_ADD %x, i4 1\nret %r\n",
+    exact=X + "pre %x KnownBits:00?? && %x defined\n%r:_(i4) = exact G_LSHR %x, i4 1\nret %r\n=>\n%r:_(i4) = G_LSHR %x, i4 1\nret %r\n",
+    remainder=XY + "%r:_(i4) = G_UREM %x, %y\nret %r\n=>\n%q:_(i4) = G_UDIV %x, %y\n%m:_(i4) = G_MUL %q, %y\n"
               "%r:_(i4) = G_SUB %x, %m\nret %r\n",
-    by_one=TRAP + "given 1\n" + XY + "%c:_(i1) = G_ICMP intpred(eq), %y, i4 1\n%r:_(i4) = G_UDIV %x, %y\nret %c, %r\n=>\n"
-           "ret i1 true, %x\n",
-    by_zero_or_one=TRAP + "given 1\n" + XY + "%c:_(i1) = G_ICMP intpred(ult), %y, i4 2\n%r:_(i4) = G_UDIV %x, %y\n"
-                   "ret %c, %r\n=>\nret i1 true, %x\n")
+    by_one=XY + "pre %y KnownBits:0001 && %y defined\n%r:_(i4) = G_UDIV %x, %y\nret %r\n=>\nret %x\n",
+    by_zero_or_one=XY + "pre %y KnownBits:000? && %y defined\n%r:_(i4) = G_UDIV %x, %y\nret %r\n=>\nret %x\n")
 
 
 def lift(f):
@@ -82,12 +77,11 @@ class Search(unittest.TestCase):
             rows = self.gmir("verify", *paths, "--equiv", "--output", work / "out")["results"]
             for name, row in zip(CASES, rows, strict=True):
                 with self.subTest(name):
-                    self.assertEqual((row["replay"], row["forward"]["status"], row["reverse"]["status"]),
-                                     ("ACCEPTED", "PROVED", REVERSE[name]))
+                    found = {k: row.get(k, {}).get("status") for k in ("forward", "reverse")}
+                    self.assertEqual((row.get("replay"), found), ("ACCEPTED", dict(forward="PROVED", reverse=REVERSE[name])), row.get("reason"))
                     if REVERSE[name] == "REFUTED":
                         # The counterexample satisfies the premise.
-                        found = row["reverse"]["proof"]["witness"]
-                        point = [int(found[n][0], 16) for n in ("%x", "%y") if n in found]
+                        point = [native_report.number(x) for x in row["reverse"]["witness"][0]]
                         self.assertFalse(holds(name, "reverse", point), point)
             self.assertEqual(self.gmir("replay", "--strict", "--evidence", work / "out")["status"], "ACCEPTED")
 

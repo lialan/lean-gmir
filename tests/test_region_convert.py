@@ -296,9 +296,9 @@ class Contexts(unittest.TestCase):
             with self.subTest(name):
                 row, again = self.rows[name], self.replays[name]
                 if want in (PROVED, REFUTED):
-                    self.assertEqual((row["status"], row["function"]["status"]), (want, want), row)
-                    self.assertEqual((again["status"], again["function"]["status"]), ("ACCEPTED", want))
-                    self.assertEqual(row["function"]["axioms"], AXIOMS)
+                    self.assertEqual((row["status"], (row["function"] or {}).get("status")), (want, want), row)
+                    self.assertEqual((again["status"], (again["function"] or {}).get("status")), ("ACCEPTED", want))
+                    self.assertEqual((row["function"] or {}).get("axioms"), AXIOMS)
                 else:
                     self.assertIn(row["status"], ("UNSUPPORTED", "UNKNOWN"), row)
                     self.assertEqual(again["claim"]["status"], row["status"])
@@ -307,13 +307,13 @@ class Contexts(unittest.TestCase):
     def test_a_trip_with_a_bound_from_a_branch(self):
         """The edge bound proves the narrow trip. Both wider trips lose precision."""
         row, again = self.rows["guarded_trip"], self.replays["guarded_trip"]
-        self.assertEqual((row["status"], row["scope"], again["status"], again["function"]["status"]), (PROVED, "Function", "ACCEPTED", PROVED), row)
-        self.assertEqual(row["function"]["axioms"], AXIOMS)
+        self.assertEqual((row["status"], row["scope"], again["status"], (again["function"] or {}).get("status")), (PROVED, "Function", "ACCEPTED", PROVED), row)
+        self.assertEqual((row["function"] or {}).get("axioms"), AXIOMS)
         for name in ("guarded_trip_wide", "guarded_phi_wide"):
             with self.subTest(name):
                 wide, again = self.rows[name], self.replays[name]
                 self.assertEqual((wide["status"], wide["scope"], wide["basis"]), (REFUTED, "Function", "function-refutation"), wide)
-                self.assertEqual((again["status"], again["claim"]["status"], again["function"]["status"]),
+                self.assertEqual((again["status"], again["claim"]["status"], (again["function"] or {}).get("status")),
                                  ("ACCEPTED", REFUTED, REFUTED))
 
     def test_a_guarded_trip_has_no_wrong_verdict(self):

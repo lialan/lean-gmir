@@ -365,7 +365,7 @@ class Captured:
                 elif name in self.UNCHANGED:
                     self.assertNotEqual(row["status"], REFUTED)
                 else:
-                    self.assertEqual((row["status"], row["scope"], row["function"]["axioms"]),
+                    self.assertEqual((row["status"], row["scope"], (row["function"] or {}).get("axioms")),
                                      (PROVED, "Function", test_flags.AXIOMS), row.get("reason"))
 
     def test_each_mutant_is_refuted(self):
@@ -373,7 +373,7 @@ class Captured:
         for name in self.MUTANTS:
             with self.subTest(name):
                 row = self.rows["mutant"][name]
-                self.assertEqual((row["status"], row["function"]["status"]), (REFUTED, REFUTED), row.get("reason"))
+                self.assertEqual((row["status"], (row["function"] or {}).get("status")), (REFUTED, REFUTED), row.get("reason"))
                 given = dict.fromkeys(inputs(before[name] + after[name]))
                 for place, value in row["function"]["inputs"].items():
                     for k, r in enumerate(parts(place)):
@@ -389,7 +389,7 @@ class Captured:
                         self.assertEqual(again["claim"]["status"], rows[name]["status"])
                         self.assertFalse(again["function"])
                         continue
-                    self.assertEqual((again["status"], again["claim"]["status"], again["function"]["status"]),
+                    self.assertEqual((again["status"], again["claim"]["status"], (again["function"] or {}).get("status")),
                                      ("ACCEPTED", want, want))
 
 

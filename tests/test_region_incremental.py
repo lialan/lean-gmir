@@ -159,7 +159,8 @@ class Shared(unittest.TestCase):
     def test_one_of_32_independent_distinct_regions_changes(self):
         """One fragment gets a new constant on both sides: 99 & 255 == 99, so its statement is still true."""
         before, after = self.claims("many"), self.claims("edited")
-        self.assertEqual((len(before), len(after), len(before.items() & after.items())), (COUNT, COUNT, COUNT - 1))
+        # The claim files belong to one function, so only the statements can be equal.
+        self.assertEqual((len(before), len(after), len(before.keys() & after.keys())), (COUNT, COUNT, COUNT - 1))
         for name in ("many", "edited"):
             self.assertEqual((self.rows[name]["status"], self.rows[name]["scope"]), ("PROVED", "Function"))
             self.assertEqual({r["status"] for r in self.rows[name]["regions"]}, {"REGION_PROVED"})

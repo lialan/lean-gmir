@@ -27,8 +27,8 @@ class Production(unittest.TestCase):
             out = Path(tmp) / "out"
             run = gmir("offline", source, "--output", out, "--no-cache")
             self.assertEqual(run.returncode, 0, run.stderr)
-            row, = native_report.accepted(out, replay(out))
-            self.assertEqual((row["name"], row["function"]["status"]), ("min32", "PROVED"))
+            rows = {r["name"]: r for r in native_report.accepted(out, replay(out))}
+            self.assertEqual(rows["min32"]["claim"]["status"], "PROVED", rows["min32"]["reason"])
             copy = native_report.forged(out, Path(tmp) / "copy", "capture.json",
                                         lambda doc: doc["captureCompiler"].update(sourceCommit="0" * 40))
             native_report.rejected(gmir("replay", "--strict", "--evidence", copy))

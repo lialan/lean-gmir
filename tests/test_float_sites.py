@@ -47,8 +47,8 @@ class Production(unittest.TestCase):
                         self.assertNotIn(found, ("PROVED", "REFUTED"), row)
                         self.assertNotIn(row["status"], ("PROVED", "REFUTED", "NO_GMIR_CHANGE"), row)
                     elif expected[name] is None:
-                        # Both sides are one program of bits.
-                        self.assertEqual(row["status"], "NO_GMIR_CHANGE", row)
+                        # Both sides are one program of bits. Their texts are different, so there is a claim (c558532b).
+                        self.assertEqual((row["status"], found), ("PROVED",) * 2, row)
                     else:
                         self.assertEqual((row["status"], found), ("PROVED",) * 2 if expected[name] else ("REFUTED",) * 2, row)
             replay = gmir("replay", "--evidence", d / "out", "--strict")

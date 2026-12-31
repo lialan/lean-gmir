@@ -20,6 +20,8 @@ import unittest
 
 DECIDED = ("PROVED", "LICENSED", "REFUTED")
 UNCHANGED = "NO_GMIR_CHANGE"
+# A claim without an answer. A time limit depends on the computer.
+OPEN = ("UNSUPPORTED", "UNKNOWN", "TIMEOUT")
 NOW_DECIDED = dict(
     neg_s16="PROVED",                   # G_FNEG inverts one bit in each 16-bit format, so two of them are the identity.
     trip_to_empty_branch="PROVED",      # The conversions of `trip`, on one edge. The other edge has the value itself.
@@ -30,9 +32,12 @@ LISTED = json.loads((Path(__file__).resolve().parent / "native_gaps.json").read_
 # With --total a claim is about the entry states with a value in each input that the program needs.
 ON = r"(?: \(GMIR\.EntryContract\.Holds [^()]*\))"
 TOTAL = r"beforeP\.Total afterP \(DefinedOn admissibleInputs\)"
-PROOF = rf"{TOTAL}|beforeP\.Refines(?: contract)? afterP|beforeP\.RefinesOn(?: contract)? afterP{ON}"
+# A function with operations that the claim keeps as names has the statement of GMIR.Opaque.
+OPAQUE = r"GMIR\.Opaque\.Refines \(GMIR\.Opaque\.code beforeCode beforeOps\) \(GMIR\.Opaque\.code afterCode afterOps\)"
+PROOF = rf"{TOTAL}|beforeP\.Refines(?: contract)? afterP|beforeP\.RefinesOn(?: contract)? afterP{ON}|{OPAQUE}"
 STATEMENTS = dict(PROVED=PROOF, LICENSED=PROOF,
-                  REFUTED=rf"¬{TOTAL}|¬beforeP\.RefinesOn(?: contract)? afterP{ON}|beforeP\.RefutedOn afterP{ON}")
+                  REFUTED=rf"¬{TOTAL}|¬beforeP\.Refines(?: contract)? afterP|¬beforeP\.RefinesOn(?: contract)? afterP{ON}"
+                          rf"|beforeP\.Refuted afterP|beforeP\.RefutedOn afterP{ON}")
 # The driver counts the registers of the entry block from this number.
 ENTRY = 1 << 20
 
@@ -57,10 +62,15 @@ def completed(run):
     return report
 
 
-def load(out):
+def load(out, form="NativeEvidence/v1"):
     report = json.loads((Path(out) / "report.json").read_bytes())
-    assert report["format"] == "NativeEvidence/v1", report["format"]
+    assert report["format"] == form, report["format"]
     return report
+
+
+def batch(out):
+    """The runs of a `gmir pass` with more than one run of a pass. Each run has its own evidence in the folder `directory`."""
+    return load(out, "NativeBatch/v1")["runs"]
 
 
 def number(x):
@@ -159,8 +169,8 @@ def counterexample(out, row):
         found["memory"] = dict(ranges=[pairs(x) for x in parts["witness.rows"]], cells=[pairs(x) for x in parts["witness.cells"]],
                                probes=differences(observed))
     elif "finalBytes" in parts:
-        # A function that only stores. The counterexample needs only the bytes of the results. They are writable, and zero is one
-        # of their possible values.
+        # A function that only stores. The claim prints the bytes after the function and not the ones of the entry state, so the entry
+        # value of a byte is not known here. A reader that takes zero can miss a difference in a byte that one side does not write.
         found["memory"] = dict(ranges=[[space, at, 1, 2] for (space, at), _ in observed], cells=[], probes=differences(observed))
     for name in ("witness.coins", "coins", "picks"):
         if name in parts:
@@ -220,13 +230,14 @@ def functions(out):
 
 
 def claims(out):
-    """(name, direction) -> the claim, with `function`. A run without --forward has the two directions of each function."""
+    """(name, direction) -> the claim, with `function`. A run without --forward has the two directions of each function. A claim without a
+    verdict can have no scope, no basis and no key, and the value of such a field is None here."""
     found = {}
     for run in load(out)["runs"]:
         for name, row in run["functions"].items():
             for direction, one in directions(row).items():
                 assert (name, direction) not in found, "one name in two runs"
-                found[name, direction] = dict(one, function=verdict(out, one))
+                found[name, direction] = dict(dict(scope=None, basis=None, semanticKey=None) | one, function=verdict(out, one))
     return found
 
 

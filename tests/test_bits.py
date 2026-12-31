@@ -83,8 +83,8 @@ class Functions(legal_pairs.Verified, unittest.TestCase):
             with self.subTest(name):
                 row = self.rows[name]
                 self.assertEqual((row["status"], row["scope"]), (want, "Function"), row.get("reason"))
-                self.assertEqual(row["function"]["status"], want)
-                self.assertEqual(row["function"]["axioms"], AXIOMS)
+                self.assertEqual((row["function"] or {}).get("status"), want)
+                self.assertEqual((row["function"] or {}).get("axioms"), AXIOMS)
                 self.assertTrue(native_report.stated(row["function"]), row["function"]["theorem"])
 
     def test_strict_replay_decides_again(self):

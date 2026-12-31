@@ -286,19 +286,16 @@ class Production(Verdicts, unittest.TestCase):
             inputs = self.inputs(name)
             bits = [inputs[f"$vgpr{k}"] for k in range(3)]
             self.assertNotEqual(ref.fma("f32", *bits), ref.fmad("f32", *bits), [hex(x) for x in bits])
-        # G_TRUNC takes the low half of each physical input. Check the replayed
-        # witnesses for overflow cancellation without requiring a specific model.
+        # G_TRUNC takes the low half of each physical input. The search chooses the input: it can be another one than an overflow.
         for ty in ("f16", "bf16"):
             for name in ("fuse_" + ty, "split_" + ty):
                 with self.subTest(name):
                     inputs = self.inputs(name)
                     bits = [inputs[f"$vgpr{k}"] & 0xffff for k in range(3)]
-                    product = ref.mul(ty, *bits[:2])
-                    self.assertEqual(ref.decode(ty, product)[0], "inf")
-                    self.assertEqual(ref.fmad(ty, *bits), product)
-                    self.assertEqual(ref.decode(ty, ref.fma(ty, *bits))[0], "num")
+                    apart = ref.fmad(ty, *bits)
+                    self.assertNotEqual(ref.fma(ty, *bits), apart, [hex(x) for x in bits])
                     if ty == "bf16":
-                        self.assertEqual(ref.decode(ty, float_wide.fused_twice(*bits))[0], "num")
+                        self.assertNotEqual(float_wide.fused_twice(*bits), apart, [hex(x) for x in bits])
 
     def test_29b11(self):
         self.item("29B11", 18, 10, 2)

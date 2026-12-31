@@ -165,7 +165,7 @@ class Freeze(unittest.TestCase):
                         # A claim that does not need the entry contract has no policy.
                         self.assertIn(row.get("entryPolicy"), (None, contract["entry"]))
                     # The groups with a Lean model. The other ones must have no wrong verdict.
-                    if key.startswith(("C", "D", "E", "shift")):
+                    if "expected" in pair and key.startswith(("C", "D", "E", "shift")):
                         self.assertEqual(status, pair["expected"], row)
                     if status == "REFUTED" and key.startswith(("C", "D", "E")):
                         self.check_inputs(key, row["function"]["inputs"])

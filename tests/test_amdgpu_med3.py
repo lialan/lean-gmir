@@ -37,9 +37,9 @@ class Production(VGPRPairs, unittest.TestCase):
         for name, _, _, expected in pairs():
             with self.subTest(name=name):
                 row, again = self.rows[name], self.again[name]
-                self.assertEqual((row["status"], row["scope"], row["function"]["status"]),
+                self.assertEqual((row["status"], row["scope"], (row["function"] or {}).get("status")),
                                  (expected, "Function", expected))
-                self.assertEqual((again["status"], again["claim"]["status"], again["function"]["status"]),
+                self.assertEqual((again["status"], again["claim"]["status"], (again["function"] or {}).get("status")),
                                  ("ACCEPTED", expected, expected))
         self.assertGreater(self.rows["invertedU"]["function"]["inputs"]["$vgpr0"], 17)
         for order in "SU":

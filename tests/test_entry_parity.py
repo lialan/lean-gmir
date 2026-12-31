@@ -74,7 +74,7 @@ def live_test(pairs):
         first, *rest = ["liveins: $vgpr0, $vgpr1", "{{  $}}", *expectation(new)]
         text += (f"---\nname: {name}\nbody: |\n  bb.0:\n    liveins: $vgpr0, $vgpr1\n"
                  f"    ; CHECK-LABEL: name: {name}\n    ; CHECK: {first}\n"
-                 + "".join(f"    ; CHECK-NEXT: {x}\n" for x in rest) + "".join(f"    {x}\n" for x in old) + "...\n")
+                 + "".join(f"    ; CHECK-NEXT: {x}\n" for x in rest) + "".join(f"    {x}\n" for x in old) + "    SI_RETURN implicit $vgpr0\n...\n")
     return text
 
 

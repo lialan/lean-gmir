@@ -262,7 +262,7 @@ class Combined(legal_pairs.Verified, native_report.Gaps):
                     continue
                 self.assertEqual((row["status"], row["scope"], again["function"]["status"]), (expected, "Function", expected), row)
                 self.assertEqual(function["axioms"], AXIOMS)
-                self.assertRegex(function["theorem"], r"^¬?beforeP\.Refines\b" if expected == PROVED else r"^(¬beforeP\.Refines|beforeP\.Refuted)\b")
+                self.assertTrue(native_report.stated(function), function["theorem"])
 
 
 @fx.real_library_check

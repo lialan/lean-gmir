@@ -296,9 +296,7 @@ class NativeCompute(unittest.TestCase):
         saved = fx.offline(root / "in", dict(base=dict(before=before.read_text(), after=after,
                            log=(fixture / "pass.log").read_text())), name="amdgpu-prelegalizer-combiner")
         changes = {
-            "value": {"add_twice": (4096, 144, 145), "load_compute_store": (4096, 3, 5)},
-            "extension": {"load_compute_store": (4097, 8, 248)},
-            "address": {"add_twice": (4100, 128, 144), "load_compute_store": (4100, 128, 3)},
+            "value": ("add_twice", "load_compute_store"), "extension": ("load_compute_store",), "address": ("add_twice", "load_compute_store"),
         }
 
         def check(case):
@@ -316,14 +314,14 @@ class NativeCompute(unittest.TestCase):
             rows = report["runs"][0]["functions"]
             self.assertEqual(set(rows), set(Compute.FUNCTIONS))
             for name, row in rows.items():
-                change = changes.get(case, {}).get(name)
+                change = name in changes.get(case, ())
                 self.assertEqual(row["status"], "REFUTED" if change else "PROVED", row)
                 self.assertEqual(row["scope"], "Function")
                 self.assertEqual(row["memory"]["spaces"], [1])
                 if change:
-                    addr, old, new = change
                     self.assertEqual(row["ends"], {"old": "returns", "new": "returns"})
-                    self.assertIn([[0, addr], [old, new]], row["witness"][1])
+                    # The search chooses the input. At least one byte of the memory is different.
+                    self.assertTrue(any(old != new for _, (old, new) in row["witness"][1]), row["witness"][1])
                 binding = out / f"binding-{row['index']}.json"
                 for stream in json.loads(binding.read_text())["effects"]:
                     load, = stream["loads"]

@@ -279,11 +279,14 @@ def dump(text, position):
 @fx.real_library_check
 class Rejected(unittest.TestCase):
     """29G02: `gmir diff` for functions whose floating-point meaning is not in the MIR."""
+    WITHOUT_IR = "attributes_missing"       # LLVM refuses the file, so the command has no report.
+
     @classmethod
     def setUpClass(cls):
         groups = {}
         for name, (old, new, a, b, _) in rejects.REJECT.items():
-            groups.setdefault((a, b), {})[name] = old, new
+            if name != cls.WITHOUT_IR:
+                groups.setdefault((a, b), {})[name] = old, new
         for name, (old, new) in rejects.FLAG_ONLY.items():
             groups.setdefault(("", ""), {}).update({name: (old, new), name + "_added": (new, old)})
         with tempfile.TemporaryDirectory() as tmp:
@@ -291,12 +294,16 @@ class Rejected(unittest.TestCase):
         cls.rows = {k: v for part in parts for k, v in part.items()}
 
     @staticmethod
-    def answers(folder, attributes, pairs):
+    def compare(folder, attributes, pairs):
         folder.mkdir()
         for k, side in enumerate(("old", "new")):
             (folder / f"{side}.mir").write_text(snapshot({n: p[k] for n, p in pairs.items()}, attributes[k]))
-        run = subprocess.run([str(BIN), "diff", str(folder / "old.mir"), str(folder / "new.mir"), "--forward", "--output", str(folder / "out")],
-                             capture_output=True, text=True, timeout=fx.COMMAND_LIMIT)
+        return subprocess.run([str(BIN), "diff", str(folder / "old.mir"), str(folder / "new.mir"), "--forward", "--output", str(folder / "out")],
+                              capture_output=True, text=True, timeout=fx.COMMAND_LIMIT)
+
+    @classmethod
+    def answers(cls, folder, attributes, pairs):
+        run = cls.compare(folder, attributes, pairs)
         report = folder / "out/report.json"
         if not report.exists():
             raise AssertionError(f"gmir diff, exit code {run.returncode}: {run.stderr[-2000:]}")
@@ -304,11 +311,22 @@ class Rejected(unittest.TestCase):
 
     def test_no_verdict(self):
         """A stage that models these operations must keep each pair without a verdict."""
-        self.assertLessEqual(set(rejects.REJECT), set(self.rows))
-        for name in rejects.REJECT:
+        names = set(rejects.REJECT) - {self.WITHOUT_IR}
+        self.assertLessEqual(names, set(self.rows))
+        for name in sorted(names):
             with self.subTest(name):
                 self.assertIn(self.rows[name]["status"], ("UNSUPPORTED", "UNKNOWN"))
                 self.assertTrue(self.rows[name].get("reason"))
+
+    def test_a_function_without_its_ir_is_refused(self):
+        """The environment is a part of the IR function. LLVM does not read a machine function without it."""
+        old, new, a, b, _ = rejects.REJECT[self.WITHOUT_IR]
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp, "pair")
+            code, reason = native_report.rejected(self.compare(folder, (a, b), {self.WITHOUT_IR: (old, new)}))
+            self.assertFalse((folder / "out/report.json").exists())
+        self.assertEqual(code, "LLVM_CAPTURE")
+        self.assertIn(f"function '{self.WITHOUT_IR}' isn't defined in the provided LLVM IR", reason)
 
     def test_a_capture_that_lost_a_flag(self):
         """29G02: the pass log has the original MI. A snapshot of the same side without one of its flags gets no answer."""

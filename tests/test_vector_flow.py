@@ -226,7 +226,7 @@ class Passes(unittest.TestCase):
         code, _, err = replay(out)
         if code:
             raise AssertionError(err)
-        return native_report.load(out)["runs"]
+        return native_report.batch(out) if args[0] == "pass" and args[1] == INPUT else native_report.load(out)["runs"]
 
     def test_the_passes_are_proved(self):
         """All lanes are observed. A function without a change has no row."""

@@ -302,7 +302,8 @@ class Limits(unittest.TestCase):
         self.refused("two_modes", "two_modes_single", "equal_sine", "equal_addition", "equal_conversion")
         self.assertNotIn(self.rows["neutral_flush"]["status"], (PROVED, REFUTED))
         self.assertNotIn(self.replays["neutral_flush"]["claim"]["status"], (PROVED, REFUTED))
-        self.assertEqual(self.rows["same_mode"]["status"], "NO_GMIR_CHANGE")
+        # Equal functions in two modules with a different text have a claim (c558532b).
+        self.assertEqual(self.rows["same_mode"]["status"], PROVED)
 
     def test_29a12(self):
         """Also if only one side has the instruction and nothing uses its result."""

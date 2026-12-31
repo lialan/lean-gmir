@@ -70,9 +70,9 @@ class ZeroPoison(unittest.TestCase):
             for name, _, expected, reg in cases:
                 with self.subTest(name=name):
                     row, again = rows[name], checked[name]
-                    self.assertEqual((row["status"], row["scope"], row["function"]["status"]),
+                    self.assertEqual((row["status"], row["scope"], (row["function"] or {}).get("status")),
                                      (expected, "Function", expected))
-                    self.assertEqual((again["status"], again["claim"]["status"], again["function"]["status"]),
+                    self.assertEqual((again["status"], again["claim"]["status"], (again["function"] or {}).get("status")),
                                      ("ACCEPTED", expected, expected))
                     if expected == "REFUTED":
                         self.assertEqual(row["function"]["inputs"], {reg: 0})
@@ -87,9 +87,9 @@ class Production(VGPRPairs, unittest.TestCase):
         for name, _, _, expected in pairs():
             with self.subTest(name=name):
                 row, again = self.rows[name], self.again[name]
-                self.assertEqual((row["status"], row["scope"], row["function"]["status"]),
+                self.assertEqual((row["status"], row["scope"], (row["function"] or {}).get("status")),
                                  (expected, "Function", expected))
-                self.assertEqual((again["status"], again["claim"]["status"], again["function"]["status"]),
+                self.assertEqual((again["status"], again["claim"]["status"], (again["function"] or {}).get("status")),
                                  ("ACCEPTED", expected, expected))
         row = self.rows["swap"]
         x = row["function"]["inputs"]["$vgpr0"]

@@ -73,7 +73,7 @@ class Replay(unittest.TestCase):
             region=(binding, lambda d: d.update(regions=[]), ("REPLAY_FAILED", "mismatched " + binding)),
             direction=(binding, lambda d: d.update(direction="old_refines_new"), ("REPLAY_FAILED", "mismatched " + binding)),
             claim=(proved["claim"], lambda text: "theorem programVerified : True := trivial\n", ("LEAN_REPLAY_REJECTED", "claim rejected")),
-            request=("request.json", lambda d: d.update(forward=False), ("REPLAY_FAILED", "mismatched report.json"))))
+            request=("request.json", lambda d: d.update(forward=False), ("LEAN_REPLAY_REJECTED", "missing reverse"))))
 
     def test_borrowed_certificate(self):
         """One claim about a region can not serve a region with another statement."""
@@ -90,7 +90,8 @@ class Replay(unittest.TestCase):
             name=("report.json", borrow, ("REPLAY_FAILED", "mismatched report.json"))))
 
     def test_an_extra_or_missing_file_is_rejected(self):
-        for name in ("extra", "missing"):
+        # The replay reads a claim before it compares the list of the files.
+        for name, code in (("extra", "REPLAY_FAILED"), ("missing", "LEAN_REPLAY_REJECTED")):
             with self.subTest(name):
                 copy = self.root / name
                 shutil.copytree(self.out, copy)
@@ -98,7 +99,7 @@ class Replay(unittest.TestCase):
                     (copy / "claim-99.lean").write_text("theorem verified : True := trivial\n")
                 else:
                     (copy / self.rows["proved"]["claim"]).unlink()
-                self.assertEqual(native_report.rejected(gmir("replay", "--evidence", copy, "--strict"))[0], "REPLAY_FAILED")
+                self.assertEqual(native_report.rejected(gmir("replay", "--evidence", copy, "--strict"))[0], code)
 
 
 if __name__ == "__main__":

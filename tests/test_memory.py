@@ -400,7 +400,10 @@ class Real(unittest.TestCase):
                     with self.subTest(function):
                         self.assertEqual((row["status"], row["scope"]), ("PROVED", "Function"))
                         self.assertEqual((again[function]["claim"]["status"], again[function]["function"]["status"]), ("PROVED", "PROVED"))
-                        self.assertEqual(row["memory"]["interference"], "no-other-agent")
+                        if function.endswith("_volatile"):
+                            self.assertEqual(row["memory"], dict(model="volatile-read", spaces=[1]))
+                        else:
+                            self.assertEqual(row["memory"]["interference"], "no-other-agent")
 
 
 def frame_pairs():

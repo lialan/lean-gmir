@@ -20,5 +20,5 @@ class Contracts(unittest.TestCase):
                     out = Path(tmp) / old
                     run = gmir("diff", FIXTURE / (old + ".mir"), FIXTURE / (new + ".mir"), "--forward", "--output", out)
                     native_report.completed(run)
-                    rows = {r["name"]: r["function"]["status"] for r in native_report.accepted(out, replay(out))}
+                    rows = {r["name"]: r["claim"]["status"] for r in native_report.accepted(out, replay(out))}
                     self.assertEqual(rows, dict(min16="PROVED", min32="PROVED"))
