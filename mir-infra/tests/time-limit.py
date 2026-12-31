@@ -264,6 +264,12 @@ def library_store():
     assert check(*replay, "checked-first", real=1, env=more) is None
     module.write_bytes(prefix + b"a")
     assert check(*replay, "checked-first", real=0, env=more)
+    # Even a link with an unrelated extension disables the store for this search directory.
+    link = extra / "alias"
+    link.symlink_to(module)
+    assert check(*replay, "checked-first", real=1, env=more) is None
+    link.unlink()
+    assert check(*replay, "checked-first", real=0, env=more)
     # Another program is another content. A failure is not stored, and it uses no success of the first program.
     names = {path.name for path in store.iterdir()}
     failed = dict(env, PATH=toolchain("failed-checker", checker=f"{count}\nexit 1")["PATH"])

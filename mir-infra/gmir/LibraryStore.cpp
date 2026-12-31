@@ -127,19 +127,22 @@ static bool scan(const fs::path &Root, bool Toolchain,
   size_t First = Entries.size();
   fs::recursive_directory_iterator It(Root, Error), End;
   for (; !Error && It != End; It.increment(Error)) {
-    auto Status = It->symlink_status(Error);
-    if (Error || Entries.size() > MaxEntries)
+    // Use the type from the directory entry when available. Only the
+    // toolchain can have links, and each must point to a regular file.
+    bool Link = It->is_symlink(Error);
+    if (Error || (Link && !Toolchain) || Entries.size() > MaxEntries)
+      return false;
+    bool Regular = It->is_regular_file(Error);
+    if (Error)
       return false;
     auto Path = It->path().native();
     auto Name = Path.substr(Root.native().size());
-    if (fs::is_directory(Status)) {
+    if (!Regular) {
+      if (Link || !It->is_directory(Error) || Error)
+        return false;
       Entries.push_back({Name + "/", "", ""});
       continue;
     }
-    if (fs::is_symlink(Status) ? !Toolchain : !fs::is_regular_file(Status))
-      return false;
-    if (!fs::is_regular_file(It->path(), Error) || Error)
-      return false;
     auto File = It->path().filename().native();
     if (llvm::any_of(
             ModuleFiles,
