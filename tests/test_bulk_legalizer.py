@@ -1,12 +1,14 @@
 """Copies, moves and fills that LLVM's Legalizer wrote as loads and stores for AMDGPU (28D09, with 28D01 to 28D04).
 
 The fixture is the output of one run of the pass, and nothing in it was changed. The first class compares it through `gmir diff`
-and strict replay. Then one operand of each expansion is different, and the function must be refuted.
+and strict replay. Then one operand of each expansion is different. The IR body has facts that a counterexample could violate, so
+there is no verdict. Without the IR bodies the function must be refuted.
 """
 import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import tempfile
 import unittest
@@ -44,13 +46,20 @@ class Legalizer(unittest.TestCase):
         cls.before, cls.after = ((FIXTURE / f"{side}.mir").read_text() for side in ("before", "after"))
         cls.changed = test_memory_kernel.changed_text(cls.after, {n: row[1:3] for n, row in FUNCTIONS.items()})
         (cls.root / "mutant.mir").write_text(cls.changed)
+        for name, text in dict(before=cls.before, mutant=cls.changed).items():
+            text, count = re.subn(r"    call void @llvm\.mem.*\n    ret void\n", "    unreachable\n", text)
+            assert count == len(FUNCTIONS) + len(OPEN), count
+            (cls.root / f"{name}-stubs.mir").write_text(text)
 
-        def one(new):
+        def one(pair):
+            old, new = pair
             out = cls.root / new.stem
-            run = gmir("diff", FIXTURE / "before.mir", new, "--forward", "--output", out, env=environment({}))
+            run = gmir("diff", old, new, "--forward", "--output", out, env=environment({}))
             kernel = test_memory_kernel.Kernel
             return kernel.report(run, out), kernel.accepted(out)
-        cls.real, cls.wrong = each(one, (FIXTURE / "after.mir", cls.root / "mutant.mir"))
+        old = FIXTURE / "before.mir"
+        cls.real, cls.stated, cls.wrong = each(one, ((old, FIXTURE / "after.mir"), (old, cls.root / "mutant.mir"),
+                                                     (cls.root / "before-stubs.mir", cls.root / "mutant-stubs.mir")))
 
     def test_the_provenance_is_complete(self):
         doc = json.loads((FIXTURE / "provenance.json").read_text())
@@ -75,12 +84,21 @@ class Legalizer(unittest.TestCase):
                 self.assertEqual((answers[name]["status"], answers[name]["claim"]["status"]), ("ACCEPTED", "PROVED"))
 
     def test_an_attribute_without_a_model_is_the_reason(self):
-        for rows, answers in (self.real, self.wrong):
+        for rows, answers in (self.real, self.stated, self.wrong):
             for name, reason in OPEN.items():
                 self.assertEqual(rows[name]["status"], "UNSUPPORTED", rows[name])
                 self.assertEqual(rows[name]["reason"], reason, name)
                 self.assertEqual((answers[name]["status"], answers[name]["claim"]["status"]), ("ACCEPTED", "UNSUPPORTED"))
                 self.assertFalse(answers[name].get("function"))
+
+    def test_a_fact_of_the_body_prevents_a_refutation(self):
+        rows, answers = self.stated
+        for name, (opcode, *_) in FUNCTIONS.items():
+            with self.subTest(name):
+                self.assertEqual(rows[name]["status"], "UNKNOWN", rows[name])
+                self.assertIn("align 4 of an argument of a call in the LLVM IR", rows[name]["reason"])
+                self.assertEqual("a call of llvm.memcpy" in rows[name]["reason"], opcode.startswith("G_MEMCPY"), rows[name])
+                self.assertEqual((answers[name]["status"], answers[name]["claim"]["status"]), ("ACCEPTED", "UNKNOWN"))
 
     def test_each_mutant_is_refuted_and_replayed(self):
         rows, answers = self.wrong

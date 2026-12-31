@@ -14,20 +14,27 @@
 #include "IRFacts.h"
 #include "FloatFlow.h"
 #include "llvm/ADT/APInt.h"
+#include "llvm/ADT/SCCIterator.h"
 #include "llvm/ADT/STLExtras.h"
+#include "llvm/ADT/SetVector.h"
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/ADT/StringSet.h"
 #include "llvm/AsmParser/Parser.h"
 #include "llvm/CodeGen/MachineMemOperand.h"
 #include "llvm/CodeGen/PseudoSourceValue.h"
 #include "llvm/IR/AutoUpgrade.h"
+#include "llvm/IR/CFG.h"
 #include "llvm/IR/Constants.h"
 #include "llvm/IR/DataLayout.h"
 #include "llvm/IR/Function.h"
 #include "llvm/IR/InstIterator.h"
 #include "llvm/IR/IntrinsicInst.h"
+#include "llvm/IR/IntrinsicsAArch64.h"
+#include "llvm/IR/IntrinsicsAMDGPU.h"
+#include "llvm/IR/IntrinsicsRISCV.h"
 #include "llvm/IR/LLVMContext.h"
 #include "llvm/IR/Module.h"
+#include "llvm/IR/Operator.h"
 #include "llvm/Support/AMDGPUAddrSpace.h"
 #include "llvm/Support/Regex.h"
 #include "llvm/Support/SourceMgr.h"
@@ -109,8 +116,8 @@ std::string objectKind(const O &Facts, const O &Mem) {
 struct BodyUse {
   bool Loads = false, Stores = false, Ordered = false, Calls = false,
        Loops = false, PrivateStores = false, UnwrittenLoads = false,
-       UnwrittenAllocas = false, Traps = false, Undefined = false,
-       Intrinsics = false, Blocks = false;
+       Allocas = false, UnwrittenAllocas = false, Traps = false,
+       Undefined = false, Intrinsics = false, Blocks = false;
   std::set<std::string> Inputs;
   bool memory() const { return Loads || Stores; }
   // An undefined result is the only difference that needs the old result: no
@@ -169,6 +176,7 @@ struct BodyUse {
             (Flags & MachineMemOperand::MOVolatile) || num(Mem, "success");
         bool Private = num(Mem, "addressSpace") == AMDGPUAS::PRIVATE_ADDRESS;
         bool Alloca = objectKind(Facts, Mem) == "alloca";
+        Allocas |= Alloca;
         if (!Private && !Alloca)
           continue;
         uint64_t Bytes = 0;
@@ -204,8 +212,10 @@ struct Reader {
   const Function &F;
   const BodyUse &Use;
   bool Interface;
+  // Each side has an IR function with only unreachable.
+  bool Stubs;
   Triple Target;
-  std::set<std::string> Open, Unlike;
+  std::set<std::string> Open, Unlike, Statements, Body;
   bool PrivateEnds = false;
   ResultFacts Result;
 
@@ -479,7 +489,8 @@ struct Reader {
     case Attribute::NoCallback:
     case Attribute::NoFree:
       return !Use.Calls;
-    // Without a cycle the body returns.
+    // The machine code returns if it has no cycle and no call. body() has the
+    // loops and the calls that only the LLVM IR has.
     case Attribute::WillReturn:
     case Attribute::MustProgress:
       return !Use.Calls && !Use.Loops;
@@ -499,10 +510,10 @@ struct Reader {
     }
   }
 
-  // LLVM gives most instructions of the body machine code, and the claim is
-  // about this code. The rest are facts about a value: a call that has no
-  // machine code, metadata of an instruction, and an attribute of the result of
-  // a call. For example, llvm.assume can exclude a value that a load reads.
+  // The claim is about the machine code. The body can say more about a value
+  // than the machine code. Its calls of intrinsics, its terminators, the
+  // metadata of an instruction and the attributes of the result of a call are
+  // open, unless a list below has them.
   void body() {
     SmallVector<StringRef> Kinds;
     F.getContext().getMDKindNames(Kinds);
@@ -511,38 +522,878 @@ struct Reader {
       // The text does not have the condition or the operands.
       Unlike.insert((Fact + " in the LLVM IR").str());
     };
-    for (const Instruction &I : instructions(F)) {
-      SmallVector<std::pair<unsigned, MDNode *>> Metadata;
-      I.getAllMetadataOtherThanDebugLoc(Metadata);
-      for (const auto &Entry : Metadata)
-        if (!harmlessMetadata(Kinds[Entry.first]))
-          Add("!" + Kinds[Entry.first] + " of an instruction");
-      const auto *Call = dyn_cast<CallBase>(&I);
-      if (!Call)
+    // For these facts the tool compares the two bodies.
+    auto Compare = [&](const Twine &Fact) {
+      Body.insert((Fact + " in the LLVM IR").str());
+    };
+    auto Limit = [&](const Twine &Fact) {
+      Open.insert((Fact + " in the LLVM IR").str());
+      Compare(Fact);
+    };
+    bool Cycle = false;
+    for (auto It = scc_begin(&F); !It.isAtEnd(); ++It)
+      Cycle |= It.hasCycle();
+    // The compiler can remove a loop that must end, and then its condition of
+    // the end has no machine code. A loop of the machine code can be another
+    // loop, and nothing here compares them.
+    if (Cycle && (F.hasFnAttribute(Attribute::WillReturn) ||
+                  F.hasFnAttribute(Attribute::MustProgress)))
+      Limit("a loop that must end");
+    if (isStub(F) && !Stubs)
+      Limit("a body with only unreachable");
+    for (const BasicBlock &B : F) {
+      // No execution comes to this block.
+      if (!B.isEntryBlock() && pred_empty(&B))
         continue;
-      auto ID = Call->getIntrinsicID();
-      if (ID && I.getType()->isVoidTy() &&
-          Call->onlyAccessesInaccessibleMemory() && !statesNothing(ID))
-        Add("a call of " + Intrinsic::getBaseName(ID));
-      // The definition of these operations gives the range of the result.
-      bool Counts = ID == Intrinsic::ctlz || ID == Intrinsic::cttz ||
-                    ID == Intrinsic::ctpop;
-      for (Attribute Attr : Call->getAttributes().getRetAttrs())
-        if (Attr.isStringAttribute() ||
-            !(Attr.hasAttribute(Attribute::NoUndef) ||
-              (Counts && Attr.hasAttribute(Attribute::Range))))
-          Add(Attr.getAsString() + " of the result of a call");
+      // After a call that does not return, no execution comes to the end.
+      bool Ended = false;
+      for (const Instruction &I : B) {
+        SmallVector<std::pair<unsigned, MDNode *>> Metadata;
+        I.getAllMetadataOtherThanDebugLoc(Metadata);
+        for (const auto &Entry : Metadata) {
+          StringRef Kind = Kinds[Entry.first];
+          std::string Fact = ("!" + Kind + " of an instruction").str();
+          if (Kind == "llvm.loop") {
+            if (mustEnd(*Entry.second))
+              Limit(Fact);
+            else if (!hintsOnly(*Entry.second))
+              Compare(Fact);
+          } else if (Kind == "range") {
+            Limit(Fact);
+          } else if (Kind == "noundef") {
+            // The bytes of a counterexample are defined.
+            Compare(Fact);
+          } else if (!harmlessMetadata(Kind)) {
+            Add(Fact);
+          } else if (!silentMetadata(Kind)) {
+            Compare(Fact);
+          }
+        }
+        if (I.hasPoisonGeneratingFlags())
+          Compare(Twine("a flag of ") + I.getOpcodeName());
+        if (isa<FPMathOperator>(I) && I.getFastMathFlags().any())
+          Compare(Twine("a fast-math flag of ") + I.getOpcodeName());
+        if (StringRef Fact = undefinedBehavior(I); !Ended && !Fact.empty())
+          Limit(Fact);
+        if (const auto *Call = dyn_cast<CallBase>(&I)) {
+          auto ID = Call->getIntrinsicID();
+          // AMDGPUUnifyDivergentExitNodes writes this call in the place of
+          // unreachable.
+          if (ID == Intrinsic::amdgcn_unreachable) {
+            if (!Ended)
+              Limit("a branch to unreachable");
+          } else if (ID == Intrinsic::assume) {
+            Add("a call of llvm.assume");
+          } else if (ID && !harmlessIntrinsic(*Call, ID)) {
+            Limit("a call of " + Intrinsic::getBaseName(ID));
+          }
+          callAttributes(*Call, Compare);
+          argumentAttributes(*Call, Limit, Compare);
+          for (Attribute Attr : resultAttributes(*Call))
+            if (!harmlessCallResult(*Call, Attr))
+              Limit(Attr.getAsString() + " of the result of a call");
+          if (!Ended && mustReturn(*Call))
+            Limit("a call that must return");
+          Ended |= Call->doesNotReturn();
+        }
+        if (I.isTerminator())
+          terminator(I, Ended, Limit);
+      }
     }
   }
 
-  static bool statesNothing(Intrinsic::ID ID) {
+  // An execution that stays in the called function has undefined behavior,
+  // because F has willreturn or mustprogress. The tool does not read a called
+  // function, and it can call F again.
+  bool mustReturn(const CallBase &Call) const {
+    const Function *Callee = Call.getCalledFunction();
+    bool Unread = Callee && !Callee->isDeclaration();
+    if (F.hasFnAttribute(Attribute::WillReturn))
+      return !Callee || Unread || !Call.hasFnAttr(Attribute::WillReturn);
+    // A called function without mustprogress can stay in a loop.
+    return F.hasFnAttribute(Attribute::MustProgress) && Unread &&
+           Callee->hasFnAttribute(Attribute::MustProgress);
+  }
+
+  // Many MIR files have such a body for each function. It says nothing about
+  // the inputs if the two sides have it.
+  static bool isStub(const Function &F) {
+    return !F.isDeclaration() && F.size() == 1 &&
+           isa<UnreachableInst>(F.getEntryBlock().front());
+  }
+
+  static bool amountInRange(const Value *Amount) {
+    unsigned Bits = Amount->getType()->getScalarSizeInBits();
+    auto Small = [&](const Constant *C) {
+      const auto *Number = dyn_cast_or_null<ConstantInt>(C);
+      return Number && Number->getValue().ult(Bits);
+    };
+    const auto *C = dyn_cast<Constant>(Amount);
+    if (!C)
+      return false;
+    if (const auto *Vector = dyn_cast<FixedVectorType>(C->getType()))
+      return llvm::all_of(llvm::seq(Vector->getNumElements()), [&](unsigned I) {
+        return Small(C->getAggregateElement(I));
+      });
+    return Small(C);
+  }
+  // The operation can give undef or poison for operands that are defined.
+  // canCreateUndefOrPoison (ValueTracking.cpp) has the same list. It takes
+  // noundef of the result of a call as true, and here noundef is the question.
+  static bool createsPoison(const Instruction &I) {
+    if (I.hasPoisonGeneratingAnnotations())
+      return true;
+    auto IndexInRange = [&](unsigned Operand) {
+      auto *Vector = cast<VectorType>(I.getOperand(0)->getType());
+      const auto *Index = dyn_cast<ConstantInt>(I.getOperand(Operand));
+      return Index && Index->getValue().ult(
+                          Vector->getElementCount().getKnownMinValue());
+    };
+    switch (I.getOpcode()) {
+    case Instruction::Shl:
+    case Instruction::LShr:
+    case Instruction::AShr:
+      return !amountInRange(I.getOperand(1));
+    case Instruction::ExtractElement:
+      return !IndexInRange(1);
+    case Instruction::InsertElement:
+      return !IndexInRange(2);
+    case Instruction::ShuffleVector:
+      return llvm::is_contained(cast<ShuffleVectorInst>(I).getShuffleMask(),
+                                PoisonMaskElem);
+    case Instruction::Call:
+      switch (const auto &Call = cast<CallBase>(I); Call.getIntrinsicID()) {
+      case Intrinsic::not_intrinsic:
+        return true;
+      case Intrinsic::ushl_sat:
+      case Intrinsic::sshl_sat:
+        return !amountInRange(Call.getArgOperand(1));
+      default:
+        return !Call.hasFnAttr(Attribute::NoCreateUndefOrPoison);
+      }
+    // A result that is not in the range of the type is poison.
+    case Instruction::FPToSI:
+    case Instruction::FPToUI:
+    // The address can have no meaning in the other address space.
+    case Instruction::AddrSpaceCast:
+      return true;
+    case Instruction::FNeg:
+    case Instruction::PHI:
+    case Instruction::Select:
+    case Instruction::ExtractValue:
+    case Instruction::InsertValue:
+    case Instruction::ICmp:
+    case Instruction::FCmp:
+    case Instruction::GetElementPtr:
+      return false;
+    default:
+      return !I.isBinaryOp() && !I.isCast();
+    }
+  }
+  static bool isDefined(const Constant *C) {
+    if (isa<GlobalValue, ConstantInt, ConstantFP, ConstantPointerNull,
+            ConstantAggregateZero, ConstantDataSequential>(C))
+      return true;
+    return isa<ConstantAggregate>(C) &&
+           llvm::all_of(C->operand_values(), [](const Value *Part) {
+             return isDefined(cast<Constant>(Part));
+           });
+  }
+  // The value is not undef or poison for each input of the function. False is
+  // always permitted.
+  bool isDefined(const Value *V, SmallPtrSetImpl<const Value *> &Seen) const {
+    if (const auto *C = dyn_cast<Constant>(V))
+      return isDefined(C);
+    // The entry contract gives each physical live-in a defined value.
+    if (isa<Argument>(V))
+      return !Interface;
+    const auto *I = dyn_cast<Instruction>(V);
+    if (!I)
+      return false;
+    if (isa<AllocaInst, FreezeInst>(I))
+      return true;
+    // The caller gives defined bytes, but the body can store poison. The first
+    // bytes of an alloca and some bytes of a global variable are undefined, and
+    // also those of the local memory of a kernel. A value that does not fill
+    // its bytes is poison if one of the other bits is not zero. The size of a
+    // structure or an array does not show this for its members.
+    if (const auto *Load = dyn_cast<LoadInst>(I)) {
+      const Value *Base = Load->getPointerOperand();
+      while (const auto *Address = dyn_cast<GEPOperator>(Base))
+        Base = Address->getPointerOperand();
+      Type *Ty = I->getType();
+      TypeSize Bits = F.getDataLayout().getTypeSizeInBits(Ty);
+      unsigned Space = Load->getPointerAddressSpace();
+      bool First = F.getCallingConv() == CallingConv::AMDGPU_KERNEL &&
+                   (Space == AMDGPUAS::LOCAL_ADDRESS ||
+                    Space == AMDGPUAS::PRIVATE_ADDRESS);
+      return isa<Argument>(Base) && !Interface && !First &&
+             (Ty->isIntOrIntVectorTy() || Ty->isFPOrFPVectorTy() ||
+              Ty->isPtrOrPtrVectorTy()) &&
+             !I->hasPoisonGeneratingAnnotations() && !Bits.isScalable() &&
+             Bits.getFixedValue() % 8 == 0 &&
+             llvm::none_of(instructions(F), [](const Instruction &Other) {
+               return Other.mayWriteToMemory();
+             });
+    }
+    // Around a cycle, another operation must give the first poison.
+    if (!Seen.insert(I).second)
+      return true;
+    return !createsPoison(*I) &&
+           llvm::all_of(I->operand_values(),
+                        [&](const Value *Op) { return isDefined(Op, Seen); });
+  }
+  bool isDefined(const Value *V) const {
+    SmallPtrSet<const Value *, 8> Seen;
+    return isDefined(V, Seen);
+  }
+
+  // The names of the options of a loop. The first operand is the loop, and a
+  // source location is no option.
+  static SmallVector<StringRef> loopOptions(const MDNode &Loop) {
+    SmallVector<StringRef> Names;
+    for (const MDOperand &Op : llvm::drop_begin(Loop.operands())) {
+      const auto *Option = dyn_cast_or_null<MDNode>(Op.get());
+      if (isa_and_nonnull<DILocation>(Option))
+        continue;
+      const auto *Name = Option && Option->getNumOperands()
+                             ? dyn_cast<MDString>(Option->getOperand(0))
+                             : nullptr;
+      Names.push_back(Name ? Name->getString() : "");
+    }
+    return Names;
+  }
+  static bool mustEnd(const MDNode &Loop) {
+    return llvm::is_contained(loopOptions(Loop), "llvm.loop.mustprogress");
+  }
+  // These options select a transformation that is always correct.
+  // "llvm.loop.vectorize.enable" is not one of them: it also permits another
+  // order of floating-point operations (LoopVectorizeHints::allowReordering).
+  // A "followup" option has all options of the next loop.
+  static bool hintsOnly(const MDNode &Loop) {
+    return llvm::all_of(loopOptions(Loop), [](StringRef Name) {
+      if (Name.contains("followup"))
+        return false;
+      return Name.starts_with("llvm.loop.unroll.") ||
+             Name.starts_with("llvm.loop.unroll_and_jam.") ||
+             Name == "llvm.loop.distribute.enable" ||
+             Name == "llvm.loop.isvectorized" ||
+             Name == "llvm.loop.peeled.count" ||
+             Name == "llvm.loop.estimated_trip_count" ||
+             Name == "llvm.loop.disable_nonforced" ||
+             Name == "llvm.licm.disable";
+    });
+  }
+
+  // The value is undef or poison, or these instructions calculate it from such
+  // a value. Some operations of this list can give a defined value for it, and
+  // then the fact only prevents a counterexample.
+  static bool undefined(const Value *V, SmallPtrSetImpl<const Value *> &Seen) {
+    if (const auto *C = dyn_cast<Constant>(V))
+      return isa<UndefValue>(C) || C->containsUndefOrPoisonElement();
+    if (!isa<UnaryOperator, BinaryOperator, CmpInst, CastInst, SelectInst,
+             GetElementPtrInst>(V) ||
+        !Seen.insert(V).second)
+      return false;
+    return llvm::any_of(cast<Instruction>(V)->operand_values(),
+                        [&](const Value *Op) { return undefined(Op, Seen); });
+  }
+  static bool undefined(const Value *V) {
+    SmallPtrSet<const Value *, 8> Seen;
+    return undefined(V, Seen);
+  }
+  static bool hasZero(const Value *V) {
+    const auto *C = dyn_cast<Constant>(V);
+    if (!C)
+      return false;
+    if (const auto *Vector = dyn_cast<FixedVectorType>(C->getType()))
+      return llvm::any_of(llvm::seq(Vector->getNumElements()), [&](unsigned I) {
+        const auto *Lane = C->getAggregateElement(I);
+        return Lane && Lane->isNullValue();
+      });
+    return C->isNullValue();
+  }
+  bool badPointer(const Value *Pointer) const {
+    const auto *Base = Pointer->stripPointerCastsSameRepresentation();
+    return undefined(Pointer) ||
+           (isa<ConstantPointerNull>(Base) &&
+            !NullPointerIsDefined(&F,
+                                  Base->getType()->getPointerAddressSpace()));
+  }
+  // The undefined behavior that this file finds. Its block then has no defined
+  // execution, as a block with unreachable. docs/supported.md has this list.
+  StringRef undefinedBehavior(const Instruction &I) const {
+    if (const auto *Branch = dyn_cast<CondBrInst>(&I))
+      return undefined(Branch->getCondition()) ? "a branch on poison or undef"
+                                               : "";
+    if (const auto *Switch = dyn_cast<SwitchInst>(&I))
+      return undefined(Switch->getCondition()) ? "a branch on poison or undef"
+                                               : "";
+    if (I.isIntDivRem())
+      return hasZero(I.getOperand(1)) || undefined(I.getOperand(1))
+                 ? "a division by zero, poison or undef"
+                 : "";
+    const StringRef Access =
+        "an access through a null, poison or undef pointer";
+    if (const auto *Pointer = getLoadStorePointerOperand(&I))
+      return badPointer(Pointer) ? Access : "";
+    if (const auto *RMW = dyn_cast<AtomicRMWInst>(&I))
+      return badPointer(RMW->getPointerOperand()) ? Access : "";
+    if (const auto *Exchange = dyn_cast<AtomicCmpXchgInst>(&I))
+      return badPointer(Exchange->getPointerOperand()) ? Access : "";
+    if (const auto *Memory = dyn_cast<AnyMemIntrinsic>(&I)) {
+      const auto *Length = dyn_cast<ConstantInt>(Memory->getLength());
+      const auto *Transfer = dyn_cast<AnyMemTransferInst>(Memory);
+      return Length && !Length->isZero() &&
+                     (badPointer(Memory->getRawDest()) ||
+                      (Transfer && badPointer(Transfer->getRawSource())))
+                 ? Access
+                 : "";
+    }
+    if (const auto *Call = dyn_cast<CallBase>(&I)) {
+      const auto *Callee = Call->getCalledOperand()->stripPointerCasts();
+      return isa<ConstantPointerNull>(Callee) || undefined(Callee)
+                 ? "a call of a null, poison or undef pointer"
+                 : "";
+    }
+    return "";
+  }
+
+  // These say nothing about the behavior. Each other metadata of only the new
+  // side prevents a proof, for example:
+  //
+  // * !tbaa, !tbaa.struct, !alias.scope, !noalias and !llvm.access.group: two
+  //   accesses do not overlap or do not depend on each other.
+  // * !invariant.load: the memory never changes.
+  // * !mmra: it relaxes the order of an atomic operation or a fence.
+  // * !amdgpu.uniform: the threads of a wave have equal values. The selection
+  //   of a scalar instruction depends on it (AMDGPUInstrInfo::isUniformMMO).
+  static bool silentMetadata(StringRef Kind) {
+    static const StringSet<> Names{
+        // Counts and locations of the source.
+        "prof", "srcloc",
+        // The cost of a branch.
+        "unpredictable",
+        // Text for remarks. "does not impact the semantics" (LangRef).
+        "annotation",
+        // A pass for a sanitizer does not add a check here.
+        "nosanitize",
+        // The cache does not keep the bytes. It does not change them.
+        "nontemporal"};
+    return Names.contains(Kind);
+  }
+
+  // These also say nothing about the behavior. An attribute of this list
+  // selects a register, advises the compiler, or permits it less.
+  static bool silentAttribute(Attribute Attr) {
+    if (Attr.isStringAttribute()) {
+      static const StringSet<> Names{
+          // The machine facts of each side have the target and its state.
+          "target-cpu", "target-features", "tune-cpu", "amdgpu-ieee",
+          "amdgpu-dx10-clamp", "amdgpu-lds-size",
+          // The frame, the registers and the schedule of a later pass.
+          "frame-pointer", "stack-protector-buffer-size",
+          "min-legal-vector-width", "no-jump-tables", "amdgpu-agpr-alloc",
+          "amdgpu-num-sgpr", "amdgpu-num-vgpr", "amdgpu-memory-bound",
+          "amdgpu-wave-limiter",
+          // The model does not observe the exception flags.
+          "no-trapping-math"};
+      StringRef Name = Attr.getKindAsString();
+      return Names.contains(Name) ||
+             ((Name.ends_with("-fp-math") || Name == "less-precise-fpmad") &&
+              Attr.getValueAsString() == "false");
+    }
+    switch (Attr.getKindAsEnum()) {
+    case Attribute::InReg:
+    case Attribute::AlwaysInline:
+    case Attribute::NoInline:
+    case Attribute::InlineHint:
+    case Attribute::OptimizeNone:
+    case Attribute::OptimizeForSize:
+    case Attribute::MinSize:
+    case Attribute::Cold:
+    case Attribute::Hot:
+    case Attribute::NoOutline:
+    case Attribute::NoMerge:
+    case Attribute::NoDuplicate:
+    case Attribute::Convergent:
+    case Attribute::NoBuiltin:
+    case Attribute::NoImplicitFloat:
+    case Attribute::NoRedZone:
+    case Attribute::NonLazyBind:
+    case Attribute::StackProtect:
+    case Attribute::StackProtectReq:
+    case Attribute::StackProtectStrong:
+    case Attribute::UWTable:
+    // More executions are defined.
+    case Attribute::NullPointerIsValid:
+    // The mode of each side is in its claim (fpEnvironment).
+    case Attribute::DenormalFPEnv:
+      return true;
+    default:
+      return false;
+    }
+  }
+
+  // The attributes of an argument exclude each input for which the value does
+  // not have them. The machine code does not have this premise.
+  void argumentAttributes(const CallBase &Call,
+                          function_ref<void(const Twine &)> Limit,
+                          function_ref<void(const Twine &)> Compare) const {
+    const Function *Callee = Call.getCalledFunction();
+    for (unsigned I = 0, E = Call.arg_size(); I != E; ++I) {
+      auto Read = [&](AttributeSet Set, bool Same) {
+        for (Attribute Attr : Set)
+          if (!harmlessCallArgument(*Call.getArgOperand(I), Attr))
+            Limit(Attr.getAsString() + " of an argument of a call");
+          else if (!Same && !silentAttribute(Attr))
+            Compare(Attr.getAsString() + " of an argument of a call");
+      };
+      Read(Call.getAttributes().getParamAttrs(I), false);
+      if (Callee)
+        Read(Callee->getAttributes().getParamAttrs(I), Callee->isIntrinsic());
+    }
+  }
+  bool harmlessCallArgument(const Value &Arg, Attribute Attr) const {
+    if (Attr.isStringAttribute())
+      return false;
+    switch (Attr.getKindAsEnum()) {
+    // These select the register or its high bits, or the type of an operand.
+    case Attribute::InReg:
+    case Attribute::ZExt:
+    case Attribute::SExt:
+    case Attribute::NoExt:
+    case Attribute::ElementType:
+    case Attribute::ImmArg:
+    // The callee keeps these. None is a premise for the value of the pointer.
+    // For llvm.memcpy, noalias is one, and the call is open.
+    case Attribute::Captures:
+    case Attribute::NoAlias:
+    case Attribute::NoFree:
+    case Attribute::ReadNone:
+    case Attribute::ReadOnly:
+    case Attribute::WriteOnly:
+      return true;
+    case Attribute::Alignment:
+      return Attr.getValueAsInt() == 1;
+    case Attribute::NoUndef:
+      return isDefined(&Arg);
+    default:
+      return false;
+    }
+  }
+
+  // LLVM defines the result of an intrinsic, so its declaration adds nothing.
+  static SmallVector<Attribute> resultAttributes(const CallBase &Call) {
+    SmallVector<Attribute> Result;
+    llvm::append_range(Result, Call.getAttributes().getRetAttrs());
+    const Function *Callee = Call.getCalledFunction();
+    if (Callee && !Callee->isIntrinsic())
+      llvm::append_range(Result, Callee->getAttributes().getRetAttrs());
+    return Result;
+  }
+  bool harmlessCallResult(const CallBase &Call, Attribute Attr) const {
+    auto ID = Call.getIntrinsicID();
+    // The definition of these operations gives the range of the result.
+    if (Attr.hasAttribute(Attribute::Range))
+      return ID == Intrinsic::ctlz || ID == Intrinsic::cttz ||
+             ID == Intrinsic::ctpop;
+    if (!Attr.hasAttribute(Attribute::NoUndef))
+      return false;
+    // Another module selects a defined result.
+    if (!ID) {
+      const Function *Callee = Call.getCalledFunction();
+      return Callee && Callee->isDeclaration();
+    }
+    return !createsPoison(Call) &&
+           llvm::all_of(Call.args(),
+                        [&](const Value *Arg) { return isDefined(Arg); });
+  }
+
+  // The attributes of the call, of its result and of the declaration of its
+  // callee. LLVM gives an intrinsic the same declaration in each module.
+  static void callAttributes(const CallBase &Call,
+                             function_ref<void(const Twine &)> Compare) {
+    SmallVector<AttributeList, 2> Lists{Call.getAttributes()};
+    const Function *Callee = Call.getCalledFunction();
+    if (Callee && !Callee->isIntrinsic())
+      Lists.push_back(Callee->getAttributes());
+    for (const AttributeList &List : Lists)
+      for (const AttributeSet &Set : {List.getRetAttrs(), List.getFnAttrs()})
+        for (Attribute Attr : Set)
+          if (!silentAttribute(Attr))
+            Compare(Attr.getAsString() + " of a call");
+  }
+
+  // One text for two bodies that state the same facts. A body refers to types,
+  // global variables and other functions, so the text has the content of each
+  // of them. A number of a metadata node or of an
+  // attribute group belongs to its module, so the text has their content.
+  class BodyText {
+    std::string Text;
+    raw_string_ostream OS{Text};
+    SmallSetVector<const GlobalValue *, 8> Reached;
+    SmallPtrSet<const Constant *, 16> Seen;
+    DenseMap<const Metadata *, unsigned> Nodes;
+    SmallVector<StringRef> Kinds;
+
+    // The name of a type does not have its content.
+    void type(Type *Ty) {
+      if (!hasNamedType(Ty))
+        return;
+      if (auto *Struct = dyn_cast<StructType>(Ty))
+        OS << (Struct->isOpaque()   ? "opaque{"
+               : Struct->isPacked() ? "<{"
+                                    : "{");
+      for (Type *Part : Ty->subtypes()) {
+        Part->print(OS, false, /*NoDetails=*/true);
+        type(Part);
+        OS << ' ';
+      }
+      OS << '}';
+    }
+    void attributes(const AttributeList &List) {
+      List.print(OS);
+      for (unsigned Index : List.indexes())
+        for (Attribute Attr : List.getAttributes(Index))
+          if (Attr.isTypeAttribute() && Attr.getValueAsType())
+            type(Attr.getValueAsType());
+    }
+    void node(const Metadata *Node) {
+      if (const auto *String = dyn_cast_or_null<MDString>(Node)) {
+        OS << toHex(String->getString()) << "s ";
+      } else if (const auto *Value = dyn_cast_or_null<ValueAsMetadata>(Node)) {
+        Value->getValue()->printAsOperand(OS);
+        operand(Value->getValue());
+        OS << ' ';
+      } else if (const auto *Tuple = dyn_cast_or_null<MDNode>(Node)) {
+        auto [It, New] = Nodes.try_emplace(Node, Nodes.size());
+        OS << Tuple->getMetadataID() << ':' << It->second;
+        if (New && !isa<DILocation>(Tuple)) {
+          OS << (Tuple->isDistinct() ? "d(" : "(");
+          for (const MDOperand &Op : Tuple->operands())
+            node(Op.get());
+          OS << ')';
+        }
+        OS << ' ';
+      } else {
+        OS << "none ";
+      }
+    }
+    void metadata(ArrayRef<std::pair<unsigned, MDNode *>> Entries) {
+      for (const auto &Entry : Entries)
+        if (Entry.first != LLVMContext::MD_dbg &&
+            !silentMetadata(Kinds[Entry.first])) {
+          OS << Kinds[Entry.first] << ' ';
+          node(Entry.second);
+        }
+    }
+    void operand(const Value *V) {
+      type(V->getType());
+      if (const auto *Data = dyn_cast<MetadataAsValue>(V))
+        node(Data->getMetadata());
+      if (const auto *Address = dyn_cast<GEPOperator>(V))
+        type(Address->getSourceElementType());
+      const auto *C = dyn_cast<Constant>(V);
+      if (const auto *Global = dyn_cast<GlobalValue>(V))
+        Reached.insert(Global);
+      else if (C && Seen.insert(C).second)
+        for (const Value *Op : C->operand_values())
+          operand(Op);
+    }
+    // The printed text without the numbers of the module. The facts of the
+    // compared function have its own attributes, so its first line does not
+    // count.
+    void print(const GlobalValue &Global, bool First) {
+      std::string Printed;
+      raw_string_ostream(Printed) << Global;
+      static const Regex Number("(![a-zA-Z][-a-zA-Z0-9_.]* !| #)[0-9]+");
+      SmallVector<StringRef> Lines;
+      StringRef(Printed).split(Lines, '\n');
+      for (StringRef Line : Lines) {
+        StringRef Rest = Line.ltrim();
+        if (Rest.starts_with(";") || Rest.starts_with("#dbg_") ||
+            (First && Rest.starts_with("define ")))
+          continue;
+        SmallVector<StringRef> Match;
+        // A string can have the same characters as a number of a node. Then the
+        // complete line counts.
+        while (!Line.contains('"') && Number.match(Rest, &Match)) {
+          OS << Rest.take_front(Match[1].end() - Rest.begin());
+          Rest = Rest.drop_front(Match[0].end() - Rest.begin());
+        }
+        OS << Rest << '\n';
+      }
+    }
+    void instruction(const Instruction &I) {
+      SmallVector<std::pair<unsigned, MDNode *>> Entries;
+      I.getAllMetadataOtherThanDebugLoc(Entries);
+      metadata(Entries);
+      if (const auto *Call = dyn_cast<CallBase>(&I))
+        attributes(Call->getAttributes());
+      type(I.getType());
+      if (const auto *Address = dyn_cast<GEPOperator>(&I))
+        type(Address->getSourceElementType());
+      if (const auto *Alloca = dyn_cast<AllocaInst>(&I))
+        type(Alloca->getAllocatedType());
+      for (const Value *Op : I.operand_values())
+        operand(Op);
+      OS << '\n';
+    }
+    void global(const GlobalValue &Global, bool First) {
+      print(Global, First);
+      type(Global.getValueType());
+      if (const auto *Object = dyn_cast<GlobalObject>(&Global);
+          Object && !First) {
+        SmallVector<std::pair<unsigned, MDNode *>> Entries;
+        Object->getAllMetadata(Entries);
+        metadata(Entries);
+        if (const Comdat *Group = Object->getComdat())
+          Group->print(OS);
+      }
+      if (const auto *Variable = dyn_cast<GlobalVariable>(&Global))
+        OS << Variable->getAttributes().getAsString();
+      // The initializer, the target of an alias, or the personality.
+      for (const Value *Op : Global.operand_values())
+        operand(Op);
+      const auto *Body = dyn_cast<Function>(&Global);
+      if (!Body)
+        return;
+      if (!First)
+        attributes(Body->getAttributes());
+      for (const Argument &Arg : Body->args()) {
+        Arg.printAsOperand(OS);
+        OS << '\n';
+      }
+      for (const Instruction &I : instructions(*Body))
+        instruction(I);
+    }
+
+  public:
+    std::string read(const Function &F) {
+      F.getContext().getMDKindNames(Kinds);
+      Reached.insert(&F);
+      // The list grows in this loop.
+      for (unsigned I = 0; I != Reached.size(); ++I)
+        global(*Reached[I], I == 0);
+      return Text;
+    }
+  };
+
+  static void terminator(const Instruction &I, bool Ended,
+                         function_ref<void(const Twine &)> Add) {
+    switch (I.getOpcode()) {
+    // read() has the facts of the result.
+    case Instruction::Ret:
+    // A branch without a condition.
+    case Instruction::UncondBr:
+    // Each value of the condition selects a block. For some inputs the
+    // condition can be poison, and undefinedBehavior finds only some of these
+    // forms.
+    case Instruction::CondBr:
+    case Instruction::Switch:
+      return;
+    // The compiler can remove a branch to this block and its condition. In the
+    // first block, no execution is defined. body() has the rule for a stub.
+    case Instruction::Unreachable:
+      if (!Ended && !isStub(*I.getFunction()))
+        Add(I.getParent()->isEntryBlock() ? "an execution to unreachable"
+                                          : "a branch to unreachable");
+      return;
+    // The address is one of the listed blocks, or the execution unwinds.
+    default:
+      Add(Twine("a terminator ") + I.getOpcodeName());
+    }
+  }
+
+  // The IRTranslator gives a call of a listed intrinsic one of these results.
+  // Each other intrinsic is open, for example llvm.assume, llvm.invariant.start
+  // and llvm.experimental.noalias.scope.decl.
+  bool harmlessIntrinsic(const CallBase &Call, Intrinsic::ID ID) const {
     switch (ID) {
+    // The execution ends here for each value. The machine code has the trap.
+    case Intrinsic::trap:
+    // The operand is only the number of the failed check in the trap.
+    case Intrinsic::ubsantrap:
+    // The thread ends here for each value.
+    case Intrinsic::amdgcn_endpgm:
+    // This is llvm.cond.loop(true). An execution that comes here stays in a
+    // loop without an end, so the call excludes no input.
+    case Intrinsic::looptrap:
+    // The execution continues after this trap.
+    case Intrinsic::debugtrap:
+    // The call reads its operands, and each value of them is permitted.
+    case Intrinsic::fake_use:
+    // The operands are constants for the profile, and none is a program value.
+    case Intrinsic::pseudoprobe:
+    // These calls have no effect.
     case Intrinsic::donothing:
     case Intrinsic::sideeffect:
+    // Debug data.
     case Intrinsic::dbg_assign:
     case Intrinsic::dbg_declare:
     case Intrinsic::dbg_label:
     case Intrinsic::dbg_value:
+    // The result is the first operand. The expected value is a probability.
+    case Intrinsic::expect:
+    case Intrinsic::expect_with_probability:
+    // The result is the first operand. The text is for a tool.
+    case Intrinsic::annotation:
+    case Intrinsic::ptr_annotation:
+    case Intrinsic::var_annotation:
+      return true;
+    // The bytes of the object are undefined outside of its lifetime.
+    case Intrinsic::lifetime_start:
+    case Intrinsic::lifetime_end:
+      return !Use.Allocas;
+    // If the flag is set, the least number or zero gives poison. After the
+    // legalizer the machine code can give this input a value.
+    case Intrinsic::abs:
+    case Intrinsic::ctlz:
+    case Intrinsic::cttz:
+      return cast<ConstantInt>(Call.getArgOperand(1))->isZero();
+    // The same for a large amount or index.
+    case Intrinsic::ushl_sat:
+    case Intrinsic::sshl_sat:
+    case Intrinsic::vector_extract:
+    case Intrinsic::vector_insert:
+      return !createsPoison(Call);
+    // One generic instruction calculates the result, and it has all operands of
+    // the call.
+    case Intrinsic::ctpop:
+    case Intrinsic::bitreverse:
+    case Intrinsic::bswap:
+    case Intrinsic::fshl:
+    case Intrinsic::fshr:
+    case Intrinsic::umin:
+    case Intrinsic::umax:
+    case Intrinsic::smin:
+    case Intrinsic::smax:
+    case Intrinsic::umulh:
+    case Intrinsic::smulh:
+    case Intrinsic::ucmp:
+    case Intrinsic::scmp:
+    case Intrinsic::uadd_sat:
+    case Intrinsic::sadd_sat:
+    case Intrinsic::usub_sat:
+    case Intrinsic::ssub_sat:
+    case Intrinsic::uadd_with_overflow:
+    case Intrinsic::sadd_with_overflow:
+    case Intrinsic::usub_with_overflow:
+    case Intrinsic::ssub_with_overflow:
+    case Intrinsic::umul_with_overflow:
+    case Intrinsic::smul_with_overflow:
+    case Intrinsic::ptrmask:
+    // The same for a floating-point value. The flags are on the instruction.
+    case Intrinsic::fabs:
+    case Intrinsic::copysign:
+    case Intrinsic::canonicalize:
+    case Intrinsic::is_fpclass:
+    case Intrinsic::minnum:
+    case Intrinsic::maxnum:
+    case Intrinsic::minimum:
+    case Intrinsic::maximum:
+    case Intrinsic::minimumnum:
+    case Intrinsic::maximumnum:
+    case Intrinsic::fma:
+    case Intrinsic::fmuladd:
+    case Intrinsic::sqrt:
+    case Intrinsic::ldexp:
+    case Intrinsic::frexp:
+    case Intrinsic::modf:
+    case Intrinsic::ceil:
+    case Intrinsic::floor:
+    case Intrinsic::trunc:
+    case Intrinsic::rint:
+    case Intrinsic::nearbyint:
+    case Intrinsic::round:
+    case Intrinsic::roundeven:
+    case Intrinsic::fptosi_sat:
+    case Intrinsic::fptoui_sat:
+    // The approximate functions, also as one instruction.
+    case Intrinsic::sin:
+    case Intrinsic::cos:
+    case Intrinsic::exp:
+    case Intrinsic::exp2:
+    case Intrinsic::log:
+    case Intrinsic::log2:
+    case Intrinsic::log10:
+    case Intrinsic::pow:
+    case Intrinsic::powi:
+    // The same for a vector.
+    case Intrinsic::vector_reduce_add:
+    case Intrinsic::vector_reduce_mul:
+    case Intrinsic::vector_reduce_and:
+    case Intrinsic::vector_reduce_or:
+    case Intrinsic::vector_reduce_xor:
+    case Intrinsic::vector_reduce_umin:
+    case Intrinsic::vector_reduce_umax:
+    case Intrinsic::vector_reduce_smin:
+    case Intrinsic::vector_reduce_smax:
+    case Intrinsic::vector_reduce_fadd:
+    case Intrinsic::vector_reduce_fmul:
+    case Intrinsic::vector_reduce_fmin:
+    case Intrinsic::vector_reduce_fmax:
+    case Intrinsic::vector_reduce_fminimum:
+    case Intrinsic::vector_reduce_fmaximum:
+    case Intrinsic::stepvector:
+    case Intrinsic::vscale:
+    // These permit each two ranges. llvm.memcpy does not: the ranges must be
+    // equal or have no common byte, and its loads and stores do not show this.
+    case Intrinsic::memmove:
+    case Intrinsic::memset:
+    case Intrinsic::memset_inline:
+    // The number of an input register. "amdgpu-flat-work-group-size" limits it.
+    case Intrinsic::amdgcn_workitem_id_x:
+    case Intrinsic::amdgcn_workitem_id_y:
+    case Intrinsic::amdgcn_workitem_id_z:
+    // The control flow of a wave. The machine code has a branch for it.
+    case Intrinsic::amdgcn_if:
+    case Intrinsic::amdgcn_else:
+    case Intrinsic::amdgcn_if_break:
+    case Intrinsic::amdgcn_loop:
+    case Intrinsic::amdgcn_end_cf:
+    // The thread waits, and no value changes.
+    case Intrinsic::amdgcn_s_barrier:
+    case Intrinsic::amdgcn_s_sleep:
+    // The model has the instruction for each of these (Binding.cpp,
+    // ScalarOps.cpp, ClosedRewrite.cpp, Tracking.cpp).
+    case Intrinsic::amdgcn_readfirstlane:
+    case Intrinsic::amdgcn_readlane:
+    case Intrinsic::amdgcn_groupstaticsize:
+    case Intrinsic::amdgcn_frexp_exp:
+    case Intrinsic::amdgcn_frexp_mant:
+    case Intrinsic::amdgcn_sffbh:
+    case Intrinsic::amdgcn_cvt_pk_bf8_f32:
+    case Intrinsic::amdgcn_cvt_pk_fp8_f32:
+    case Intrinsic::riscv_orc_b:
+    // The same for the saturating operations of RegisterBytes.cpp and the
+    // stores of Interleave.cpp.
+    case Intrinsic::aarch64_neon_facge:
+    case Intrinsic::aarch64_neon_facgt:
+    case Intrinsic::aarch64_neon_sqabs:
+    case Intrinsic::aarch64_neon_sqneg:
+    case Intrinsic::aarch64_neon_sqadd:
+    case Intrinsic::aarch64_neon_uqadd:
+    case Intrinsic::aarch64_neon_sqsub:
+    case Intrinsic::aarch64_neon_uqsub:
+    case Intrinsic::aarch64_neon_suqadd:
+    case Intrinsic::aarch64_neon_usqadd:
+    case Intrinsic::aarch64_neon_sqdmulh:
+    case Intrinsic::aarch64_neon_sqrdmulh:
+    case Intrinsic::aarch64_neon_sqrdmlah:
+    case Intrinsic::aarch64_neon_sqrdmlsh:
+    case Intrinsic::aarch64_neon_sshl:
+    case Intrinsic::aarch64_neon_ushl:
+    case Intrinsic::aarch64_neon_srshl:
+    case Intrinsic::aarch64_neon_urshl:
+    case Intrinsic::aarch64_neon_sqshl:
+    case Intrinsic::aarch64_neon_uqshl:
+    case Intrinsic::aarch64_neon_sqrshl:
+    case Intrinsic::aarch64_neon_uqrshl:
+    case Intrinsic::aarch64_neon_st2:
+    case Intrinsic::aarch64_neon_st3:
+    case Intrinsic::aarch64_neon_st4:
       return true;
     default:
       return false;
@@ -553,12 +1404,8 @@ struct Reader {
     static const StringSet<> Names{
         // Debug data, profiles, sanitizers and inline assembly.
         "prof", "unpredictable", "nosanitize", "srcloc", "annotation",
-        // A counterexample is an execution that ends.
-        "llvm.loop",
-        // The bytes of a counterexample are defined.
-        "noundef",
         // The memory operand has these, and readIRFacts reads them there.
-        "tbaa", "tbaa.struct", "alias.scope", "noalias", "range", "nontemporal",
+        "tbaa", "tbaa.struct", "alias.scope", "noalias", "nontemporal",
         "invariant.load", "mmra", "llvm.access.group",
         // All threads of a wave have the same value. The claim is about one
         // thread.
@@ -591,10 +1438,14 @@ struct Reader {
   void read() {
     auto Attrs = F.getAttributes();
     for (const auto &Arg : F.args())
-      for (Attribute Attr : Attrs.getParamAttrs(Arg.getArgNo()))
+      for (Attribute Attr : Attrs.getParamAttrs(Arg.getArgNo())) {
+        auto Name = Attr.getAsString() + " of argument " +
+                    std::to_string(Arg.getArgNo());
         if (Attr.isStringAttribute() || !harmlessArgument(Attr, Arg.getType()))
-          open(Attr, Attr.getAsString() + " of argument " +
-                         std::to_string(Arg.getArgNo()));
+          open(Attr, Name);
+        else if (!silentAttribute(Attr))
+          Statements.insert(Name);
+      }
     for (Attribute Attr : Attrs.getRetAttrs())
       if (Attr.isStringAttribute() ||
           !harmlessResult(Attr, F.getReturnType())) {
@@ -603,6 +1454,8 @@ struct Reader {
           Result.Names.push_back(Name);
         else
           open(Attr, Name);
+      } else if (!silentAttribute(Attr)) {
+        Statements.insert(Attr.getAsString() + " of the result");
       }
     for (Attribute Attr : Attrs.getFnAttrs())
       if (!harmlessFunction(Attr)) {
@@ -610,6 +1463,8 @@ struct Reader {
           Result.Names.push_back(Attr.getAsString());
         else
           open(Attr, Attr.getAsString());
+      } else if (!silentAttribute(Attr)) {
+        Statements.insert(Attr.getAsString());
       }
     convention();
     body();
@@ -1046,6 +1901,17 @@ std::string refusedConvention(const Pair &P, ModuleCache &Modules) {
          " and " + Show(1);
 }
 
+// The triple and the data layout of the text. LLVM replaces the layout of a
+// file before it reads the functions. A file without a layout has the one of
+// the target.
+static std::string writtenLayout(const O &Side) {
+  const auto &Facts = object(Side, "facts");
+  auto TT = str(Facts, "triple"), Target = str(Facts, "layout");
+  auto File = Facts.getString("fileLayout").value_or("");
+  return TT + '\n' +
+         UpgradeDataLayoutString(File.empty() ? StringRef(Target) : File, TT);
+}
+
 IRFacts readIRFacts(const Pair &P, bool Interface, ModuleCache &Modules,
                     ArrayRef<Strings> Commands) {
   IRFacts Result;
@@ -1065,6 +1931,9 @@ IRFacts readIRFacts(const Pair &P, bool Interface, ModuleCache &Modules,
     Functions[I] = Parsed[I] ? Parsed[I]->getFunction(Name) : nullptr;
   }
   bool Ends[2] = {};
+  std::set<std::string> BodyFacts[2];
+  bool Stubs = llvm::all_of(
+      Functions, [](const Function *F) { return F && Reader::isStub(*F); });
   readMachine(Result, Parsed[0], Parsed[1], Shared);
   readCommands(Result, Commands, Functions, Shared);
   for (unsigned I : {0u, 1u}) {
@@ -1077,6 +1946,7 @@ IRFacts readIRFacts(const Pair &P, bool Interface, ModuleCache &Modules,
       Reader Read{*F,
                   Use,
                   Interface,
+                  Stubs,
                   Triple(str(object(*Sides[I], "facts"), "triple")),
                   {}};
       Read.read();
@@ -1084,6 +1954,10 @@ IRFacts readIRFacts(const Pair &P, bool Interface, ModuleCache &Modules,
       // One module gives each number and each name one meaning.
       if (Parsed[0] != Parsed[1])
         Unlike = std::move(Read.Unlike);
+      Read.Statements.insert(Read.Body.begin(), Read.Body.end());
+      Result.Statements[I].assign(Read.Statements.begin(),
+                                  Read.Statements.end());
+      BodyFacts[I] = std::move(Read.Body);
       Result.Result[I] = std::move(Read.Result);
       Ends[I] = Read.PrivateEnds;
       // The caller does not read the register bits above a narrow result.
@@ -1148,6 +2022,17 @@ IRFacts readIRFacts(const Pair &P, bool Interface, ModuleCache &Modules,
         Side.push_back("the different result types " + L + " and " + R);
     }
   }
+  // The names of these facts do not have the instruction or the operands.
+  // One module can come from two files with different layouts.
+  if (Functions[0] && Functions[1] &&
+      !(BodyFacts[0].empty() && BodyFacts[1].empty()) &&
+      (writtenLayout(*Sides[0]) != writtenLayout(*Sides[1]) ||
+       (Parsed[0] != Parsed[1] && Reader::BodyText().read(*Functions[0]) !=
+                                      Reader::BodyText().read(*Functions[1]))))
+    for (unsigned I : {0u, 1u})
+      for (const auto &Fact : BodyFacts[I])
+        if (!llvm::is_contained(Result.Unlike[I], Fact))
+          Result.Unlike[I].push_back(Fact);
   Result.PrivateEnds = Ends[0] && Ends[1];
   for (unsigned I : {0u, 1u})
     if (Ends[I] && !Result.PrivateEnds)
@@ -1199,10 +2084,11 @@ std::string IRFacts::proofGap(bool Reverse) const {
   Strings Only;
   auto Add = [&](const Strings &New, const Strings &Old) {
     for (const auto &Fact : New)
-      if (!llvm::is_contained(Old, Fact))
+      if (!llvm::is_contained(Old, Fact) && !llvm::is_contained(Only, Fact))
         Only.push_back(Fact);
   };
   Add(Open[!Reverse], Open[Reverse]);
+  Add(Statements[!Reverse], Statements[Reverse]);
   Add(Result[!Reverse].Names, Result[Reverse].Names);
   if (!Only.empty())
     return "no proof, because only the target side has a fact of the LLVM IR "

@@ -26,6 +26,10 @@ struct IRFacts {
   // number of a metadata node. The other side can have the same text for a
   // different fact, or for the same fact at a different access.
   Strings Unlike[2];
+  // Each fact of a side that can limit its defined executions or its
+  // observations. They limit only a proof, and only if the source side does not
+  // have the same fact.
+  Strings Statements[2];
   // The loads that can have a value which the caller does not select. A proof
   // is for each content of the memory, so they limit only a counterexample.
   Strings Loads[2];

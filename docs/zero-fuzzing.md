@@ -77,6 +77,7 @@ names this section.
 | `volatileHalfwords` in `Policies.cpp` | f | The list has the alignments of the three loads at the byte offsets 0, 2 and 4. The function compares the LLVM text with them. |
 | `firstFPRWidth` in `RegisterBytes.cpp` | f | The lists have the byte sizes of the AArch64 register classes and of the instruction names. The function compares names. |
 | `supportsReferenceLayout` in `RunOptions.cpp` | f | The list has the integer types whose alignment the data layout must limit. |
+| `harmlessIntrinsic` in `IRFacts.cpp` | f | One case of a `switch` has the LLVM name of an intrinsic for profile data. The audit reads this name as a trial. No program is executed. |
 | `Projection.h`, set of freezes | f | One bit of a set for each freeze that an output uses. |
 | `inferIndexTarget` in `mir-infra/llvm/Tracking.h` | f | One bit of a set for each LLVM target that knows the register or the opcode name. |
 | `leanSource`, `emitCanonicalization`, `emitAssignment`, `emitConditions`, `bindConditions`, `totalClaim` | f | These definitions put the answer of a query or the recorded certificate into the claim. The kernel checks them. |

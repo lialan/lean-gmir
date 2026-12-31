@@ -65,6 +65,7 @@ EXCEPTIONS = {
     ("mir-infra/gmir/Effects.cpp", "emitFixedProof", "85d3867222dbe91d0ae29f80"): "docs/zero-fuzzing.md, Permitted sites in the C++ driver: the entry registers of the query",
     ("mir-infra/gmir/Effects.cpp", "emitReadProof", "104b34a1590f622a71363089"): "docs/zero-fuzzing.md, Permitted sites in the C++ driver: the reply from the answer of the query",
     ("mir-infra/gmir/Effects.cpp", "emitReadProof", "b56e807f6bf64d352cbffdd0"): "docs/zero-fuzzing.md, Permitted sites in the C++ driver: a legal address of the volatile request, from its alignment",
+    ("mir-infra/gmir/IRFacts.cpp", "objectKind", "a1f43f5cdf187e0d24679483"): "docs/zero-fuzzing.md, Permitted sites in the C++ driver: the LLVM name of an intrinsic for the profile, which is no value",
     ("mir-infra/gmir/Lanes.cpp", "emitLanes", "7a92ad4d36cfa8ead73fab50"): "docs/zero-fuzzing.md, Permitted sites in the C++ driver: the answer of the query for one lane as an assignment of the complete rule",
     ("mir-infra/gmir/Lanes.cpp", "emitLanes", "2574838411783900599ed802"): "docs/zero-fuzzing.md, Permitted sites in the C++ driver: print the inputs of the checked assignment",
     ("mir-infra/gmir/Policies.cpp", "volatileHalfwords", "7650710927185703d5a6445c"): "docs/zero-fuzzing.md, Permitted sites in the C++ driver: the alignments of the three loads in the expected LLVM text",

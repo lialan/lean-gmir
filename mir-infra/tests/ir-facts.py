@@ -88,6 +88,13 @@ def loop(value, test="G_ICMP intpred(eq), %0, %1"):
             f"%9:_(i32) = G_CONSTANT i32 {value}", RETURN[0], "S_ENDPGM 0, implicit $vgpr0"]
 
 
+def ends(mask):
+    """A loop that always ends, and then the low bits of the input."""
+    return ["liveins: $vgpr0", "successors: %bb.1", "%0:_(i32) = COPY $vgpr0", "G_BR %bb.1", "bb.1:", "successors: %bb.1, %bb.2",
+            "%2:_(i1) = G_CONSTANT i1 0", "G_BRCOND %2(i1), %bb.1", "G_BR %bb.2", "bb.2:", f"%5:_(i32) = G_CONSTANT i32 {mask}",
+            "%9:_(i32) = G_AND %0, %5", RETURN[0], "S_ENDPGM 0, implicit $vgpr0"]
+
+
 def low(register, masks):
     """The low bits of one input register."""
     return [[f"liveins: ${register}", f"%0:_(i32) = COPY ${register}", f"%1:_(i32) = G_CONSTANT i32 {mask}", "%9:_(i32) = G_AND %0, %1", *RETURN]
@@ -107,6 +114,21 @@ EQUAL = add(1), [*WORD, "%1:_(i32) = G_CONSTANT i32 1", "%9:_(i32) = G_ADD %1, %
 NULL = ([*WORD, "%1:_(i32) = G_CONSTANT i32 0", "%2:_(i1) = G_ICMP intpred(eq), %0(i32), %1", "%9:_(i32) = G_ZEXT %2(i1)", *RETURN],
         [*WORD, "%9:_(i32) = G_CONSTANT i32 0", *RETURN])
 DEAD = store("%1"), store("%2")
+# Each counterexample has two addresses with the distance one.
+NEAR = (["liveins: $vgpr0, $vgpr1", "%0:_(i32) = COPY $vgpr0", "%1:_(i32) = COPY $vgpr1", "%2:_(i32) = G_SUB %0, %1", "%3:_(i32) = G_CONSTANT i32 1",
+         "%4:_(i1) = G_ICMP intpred(eq), %2(i32), %3", "%9:_(i32) = G_ZEXT %4(i1)", *RETURN],
+        ["liveins: $vgpr0, $vgpr1", "%9:_(i32) = G_CONSTANT i32 0", *RETURN])
+# The complete word, and the word without the bits 1 to 7. They are equal if the first byte is 0 or 1.
+BIT = [["liveins: $vgpr0", "%0:_(p5) = COPY $vgpr0", "%1:_(i32) = G_LOAD %0 :: (load (i32) from %ir.p, addrspace 5)", *lines, *RETURN]
+       for lines in (["%9:_(i32) = COPY %1"], ["%2:_(i32) = G_CONSTANT i32 -255", "%9:_(i32) = G_AND %1, %2"])]
+KERNEL = [[*lines[:-1], "S_ENDPGM 0, implicit $vgpr0"] for lines in WRONG]
+# The number of the trailing zeros. Only zero gives two results.
+COUNT = ([*WORD, "%9:_(i32) = G_CTTZ %0(i32)", *RETURN],
+         [*WORD, "%1:_(i32) = G_CONSTANT i32 0", "%2:_(i32) = G_SUB %1, %0", "%3:_(i32) = G_AND %0, %2", "%4:_(i32) = G_CTLZ %3(i32)",
+          "%5:_(i32) = G_CONSTANT i32 31", "%9:_(i32) = G_SUB %5, %4", *RETURN])
+# Only a NaN gives another result.
+UNORDERED = ([*WORD, "%1:_(i32) = G_CONSTANT i32 2147483647", "%2:_(i32) = G_AND %0, %1", "%3:_(i32) = G_CONSTANT i32 2139095040",
+              "%4:_(i1) = G_ICMP intpred(ugt), %2(i32), %3", "%9:_(i32) = G_ZEXT %4(i1)", *RETURN], NULL[1])
 ENDS = loop(1), loop(1, "G_CONSTANT i1 0")
 ONE = [*WORD, "%9:_(i32) = COPY %0", *RETURN], [*WORD, "%1:_(i32) = G_CONSTANT i32 1", "%9:_(i32) = G_UMAX %0, %1", *RETURN]
 TWO = "ptr addrspace(5) %p, ptr addrspace(5) %q"
@@ -191,6 +213,123 @@ CASES = {
     "body_nonnull": ("i32", "ptr addrspace(5) %p", "", load_of("%ir.p", load("")), N, "!nonnull of an instruction in the LLVM IR"),
     "body_noundef": ("i32", "ptr addrspace(5) %p", "", load_of("%ir.p", load("")), R, None),
     "body_range": ("i32", "i32 %x", "", WRONG, N, "range(i32 0, 10) of the result of a call in the LLVM IR"),
+    # The IR load has the range, and the memory operand of the machine code does not have it.
+    "load_range_body": ("i32", "ptr addrspace(5) %p", "", load_of("%ir.p", load("")), N, "!range of an instruction in the LLVM IR"),
+    # A premise of only the new side: the two sides have the same machine code, but the new side has fewer defined executions.
+    "range_new": ("i32", TWO, "", EQUAL, N, "only the target side has a fact"),
+    "range_old": ("i32", TWO, "", EQUAL, P, None),
+    "noundef_new": ("i32", TWO, "", EQUAL, N, "only the target side has a fact"),
+    "noundef_old": ("i32", TWO, "", EQUAL, P, None),
+    "noundef_both": ("i32", TWO, "", EQUAL, P, None),
+    "range_both": ("i32", TWO, "", EQUAL, P, None),
+    # The machine code does not have the condition, and only the other branch has a defined execution.
+    "branch_unreachable": ("i32", "i32 %x", "", keep(15), N, "a branch to unreachable in the LLVM IR"),
+    "branch_unreachable_both": ("i32", "i32 %x", "", EQUAL, P, None),
+    # No branch goes to the block with unreachable.
+    "branch_dead": ("i32", "i32 %x", "", WRONG, R, None),
+    "branch_trap": ("i32", "i32 %x", "", keep(15), R, None),
+    # The form of the same branches after the IR passes of AMDGPU: the block has a call and then a branch.
+    "wave_unreachable": ("i32", "i32 %x", "", keep(15), N, "a branch to unreachable in the LLVM IR"),
+    "wave_unreachable_new": ("i32", "i32 %x", "", EQUAL, N, "only the target side has a fact"),
+    "wave_unreachable_old": ("i32", "i32 %x", "", EQUAL, P, None),
+    "wave_trap": ("i32", "i32 %x", "", keep(15), R, None),
+    # Other undefined behavior that the tool finds in the body.
+    "branch_poison": ("i32", "i32 %x", "", keep(15), N, "a branch on poison or undef in the LLVM IR"),
+    "branch_poison_new": ("i32", "i32 %x", "", EQUAL, N, "only the target side has a fact"),
+    "branch_poison_both": ("i32", "i32 %x", "", EQUAL, P, None),
+    "branch_poison_select": ("i32", "i32 %x", "", keep(15), N, "a branch on poison or undef in the LLVM IR"),
+    "branch_null": ("i32", "i32 %x", "", keep(15), N, "an access through a null, poison or undef pointer in the LLVM IR"),
+    # Address zero of the global memory is not known to be invalid.
+    "branch_null_global": ("i32", "i32 %x", "", keep(15), R, None),
+    "branch_divide": ("i32", "i32 %x", "", keep(15), N, "a division by zero, poison or undef in the LLVM IR"),
+    "branch_call": ("i32", "i32 %x", "", keep(15), N, "a call of a null, poison or undef pointer in the LLVM IR"),
+    # After a call that does not return, no other instruction has a defined execution.
+    "branch_trap_null": ("i32", "i32 %x", "", keep(15), R, None),
+    # Each call of an intrinsic is open unless the tool has a reason.
+    "call_open": ("i32", "ptr %q, i32 %x", "", WRONG, N, "a call of llvm.invariant.start in the LLVM IR"),
+    "call_open_new": ("i32", "ptr %q, i32 %x", "", EQUAL, N, "only the target side has a fact"),
+    "call_open_both": ("i32", "ptr %q, i32 %x", "", EQUAL, P, None),
+    # The compiler can remove a loop that must end. The loop of the machine code is another one.
+    "loop_other": ("i32", "i32 %x", "mustprogress", (ends(-1), ends(15)), N, "a loop that must end in the LLVM IR"),
+    "loop_other_option": ("i32", "i32 %x", "", (ends(-1), ends(15)), N, "!llvm.loop of an instruction in the LLVM IR"),
+    "loop_other_plain": ("i32", "i32 %x", "", (ends(-1), ends(15)), R, None),
+    "loop_option": ("i32", "i32 %x", "", ENDS, N, "!llvm.loop of an instruction in the LLVM IR"),
+    # The two ranges of llvm.memcpy are equal or have no common byte. The ranges of llvm.memmove can overlap.
+    "copy_apart": ("i32", TWO, "", NEAR, N, "a call of llvm.memcpy in the LLVM IR"),
+    "copy_inline_apart": ("i32", TWO, "", NEAR, N, "a call of llvm.memcpy.inline in the LLVM IR"),
+    "move_apart": ("i32", TWO, "", NEAR, R, None),
+    # The attributes of an argument of a call exclude inputs.
+    "call_nonnull": ("i32", "ptr addrspace(5) %p", "", NULL, N, "nonnull of an argument of a call in the LLVM IR"),
+    "fill_nonnull": ("i32", "ptr addrspace(5) %p", "", NULL, N, "nonnull of an argument of a call in the LLVM IR"),
+    "fill_plain": ("i32", "ptr addrspace(5) %p", "", NULL, R, None),
+    "declared_nonnull": ("i32", "ptr addrspace(5) %p", "", NULL, N, "nonnull of an argument of a call in the LLVM IR"),
+    "call_range": ("i32", "i32 %x", "", keep(15), N, "range(i32 0, 16) of an argument of a call in the LLVM IR"),
+    "call_class": ("i32", "float %x", "", UNORDERED, N, "nofpclass(nan) of an argument of a call in the LLVM IR"),
+    "call_undefined": ("i32", "i32 %x", "", keep(15), N, "noundef of an argument of a call in the LLVM IR"),
+    "call_defined": ("i32", "i32 %x", "", keep(15), R, None),
+    # The caller gives defined bytes, but the first bytes of an alloca are undefined.
+    "call_loaded": ("i32", "i32 %x, ptr addrspace(5) %p", "", keep(15), R, None),
+    "call_alloca": ("i32", "i32 %x", "", keep(15), N, "noundef of an argument of a call in the LLVM IR"),
+    "call_bit": ("i32", "ptr addrspace(5) %p", "", BIT, N, "noundef of an argument of a call in the LLVM IR"),
+    "call_bit_member": ("i32", "ptr addrspace(5) %p", "", BIT, N, "noundef of an argument of a call in the LLVM IR"),
+    "call_bit_element": ("i32", "ptr addrspace(5) %p", "", BIT, N, "noundef of an argument of a call in the LLVM IR"),
+    "call_byte": ("i32", "ptr addrspace(5) %p", "", BIT, R, None),
+    # The local memory of a kernel has no defined first value.
+    "call_kernel_local": ("amdgpu_kernel void", "ptr addrspace(3) %p", "", KERNEL, N, "noundef of an argument of a call in the LLVM IR"),
+    "call_kernel_global": ("amdgpu_kernel void", "ptr addrspace(1) %p", "", KERNEL, R, None),
+    "return_trap": ("i32", "i32 %x", "willreturn", keep(15), N, "a call that must return in the LLVM IR"),
+    "return_loop_trap": ("i32", "i32 %x", "willreturn", keep(15), N, "a call that must return in the LLVM IR"),
+    "return_self": ("i32", "i32 %x", "willreturn", keep(15), N, "a call that must return in the LLVM IR"),
+    "return_self_progress": ("i32", "i32 %x", "mustprogress", keep(15), N, "a call that must return in the LLVM IR"),
+    "return_call": ("i32", "i32 %x", "willreturn", keep(15), R, None),
+    # The result of the shift is poison if the amount is 32 or more.
+    "shift_noundef": ("i32", "i32 %x", "", keep(31), N, "noundef of the result of a call in the LLVM IR"),
+    "shift_noundef_equal": ("i32", "i32 %x", "", EQUAL, P, None),
+    "call_noundef_body": ("i32", "i32 %x", "", EQUAL, P, None),
+    "call_noundef_body_differs": ("i32", "i32 %x", "", EQUAL, N, COMPARE + "noundef of a call"),
+    "shift_open": ("i32", "i32 %x", "", keep(31), N, "a call of llvm.sshl.sat in the LLVM IR"),
+    "shift_constant": ("i32", "i32 %x", "", keep(31), R, None),
+    # Zero gives poison, and the two sides give it two values.
+    "count_poison": ("i32", "i32 %x", "", COUNT, N, "a call of llvm.cttz in the LLVM IR"),
+    "count_plain": ("i32", "i32 %x", "", COUNT, R, None),
+    # A body with only unreachable says nothing if the two sides have it.
+    "stub_new": ("i32", "i32 %x", "", EQUAL, N, "a body with only unreachable in the LLVM IR"),
+    "stub_old": ("i32", "i32 %x", "", EQUAL, P, None),
+    "stub_old_wrong": ("i32", "i32 %x", "", WRONG, N, "a body with only unreachable in the LLVM IR"),
+    "entry_unreachable": ("i32", "i32 %x", "", WRONG, N, "an execution to unreachable in the LLVM IR"),
+    # The two bodies have the same text, but not the same type, global variable, function or target of an alias.
+    "refer_type": ("i32", "i32 %x, ptr %q", "", EQUAL, N, COMPARE + "a flag of add in the LLVM IR"),
+    "refer_global": ("i32", "i32 %x", "", EQUAL, N, COMPARE + "a flag of getelementptr in the LLVM IR"),
+    "refer_function": ("i32", "i32 %x", "", EQUAL, N, COMPARE + "a flag of add in the LLVM IR"),
+    "refer_alias": ("i32", "i32 %x", "", EQUAL, N, COMPARE + "a flag of add in the LLVM IR"),
+    "refer_equal": ("i32", "i32 %x", "", EQUAL, P, None),
+    # A fact of only the new side prevents a proof, also if it cannot make a counterexample wrong.
+    "flag_new": ("i32", "i32 %x", "", EQUAL, N, "a flag of add in the LLVM IR"),
+    "flag_old": ("i32", "i32 %x", "", EQUAL, P, None),
+    "flag_both": ("i32", "i32 %x", "", EQUAL, P, None),
+    "flag_wrong": ("i32", "i32 %x", "", WRONG, R, None),
+    # The two bodies have this flag, but on different values.
+    "flag_other": ("i32", "i32 %x", "", EQUAL, N, COMPARE + "a flag of add in the LLVM IR"),
+    "address_new": ("i32", TWO, "", EQUAL, N, "a flag of getelementptr in the LLVM IR"),
+    "tbaa_new": ("i32", TWO, "", EQUAL, N, "!tbaa of an instruction in the LLVM IR"),
+    "tbaa_old": ("i32", TWO, "", EQUAL, P, None),
+    "tbaa_both": ("i32", TWO, "", EQUAL, P, None),
+    "uniform_new": ("i32", TWO, "", EQUAL, N, "!amdgpu.uniform of an instruction in the LLVM IR"),
+    # One number, but the two nodes have different content.
+    "uniform_both": ("i32", TWO, "", EQUAL, N, COMPARE + "!amdgpu.uniform of an instruction in the LLVM IR"),
+    "call_noundef_new": ("i32", "i32 %x", "", EQUAL, N, "noundef of an argument of a call in the LLVM IR"),
+    "call_noundef_both": ("i32", "i32 %x", "", EQUAL, P, None),
+    "argument_noundef_new": ("i32", ["i32 %x", "i32 noundef %x"], "", EQUAL, N, "noundef of argument 0"),
+    "result_noundef_new": (["i32", "noundef i32"], "i32 %x", "", EQUAL, N, "noundef of the result"),
+    "function_nounwind_new": ("i32", "i32 %x", ["", "nounwind"], EQUAL, N, "nounwind"),
+    # These say nothing about the behavior.
+    "hint_new": ("i32", TWO, "", EQUAL, P, None),
+    "loop_hint_new": ("i32", "i32 %x", "", EQUAL, P, None),
+    "loop_order_new": ("i32", "i32 %x", "", EQUAL, N, "!llvm.loop of an instruction in the LLVM IR"),
+    "function_noinline_new": ("i32", "i32 %x", ["", "noinline"], EQUAL, P, None),
+    # These calls state nothing about a value.
+    "body_trap": ("i32", "i32 %x", "", WRONG, R, None),
+    "body_fake_use": ("i32", "i32 %x", "", WRONG, R, None),
     "body_count": ("i32", "i32 %x", "", WRONG, R, None),
     "body_sideeffect": ("i32", "i32 %x", "", WRONG, R, None),
     "load_plain": ("i32", "ptr addrspace(5) %p", "", load(""), R, None),
@@ -283,9 +422,25 @@ CASES = {
 }
 
 
-# The IR body of a function. The other functions have no instruction before the end.
+# The IR body of a function, or one for each side. Each other function has only unreachable.
 SPACE = "ptr addrspace(5)"
 LIMITED = "%c = icmp ult i32 {}, 16\n    call void @llvm.assume(i1 %c)"
+BRANCH = "%c = icmp ult i32 %x, 16\n    br i1 %c, label %ok, label %no\n  ok:\n    ret i32 %x\n  no:"
+READ = f"%a = load i32, {SPACE} %p, "
+WAVE = ("%c = icmp uge i32 %x, 16\n    %q = call {{ i1, i32 }} @llvm.amdgcn.if.i32(i1 %c)\n    %d = extractvalue {{ i1, i32 }} %q, 0\n"
+        "    %e = extractvalue {{ i1, i32 }} %q, 1\n    br i1 %d, label %no, label %out\n  no:\n    {}call void @llvm.amdgcn.unreachable()\n"
+        "    br label %out\n  out:\n    call void @llvm.amdgcn.end.cf.i32(i32 %e)\n    ret i32 %x\n  end:")
+POISON = "br i1 {}, label %ok, label %no\n  ok:\n    ret i32 %x\n  no:\n    ret i32 0\n  end:"
+START = "%a = call ptr @llvm.invariant.start.p0(i64 4, ptr %q)"
+LOOP = "br label %l\n  l:\n    br i1 true, label %e, label %l, !llvm.loop !{}\n  e:\n    ret i32 %x\n  end:"
+VALUE = "%a = call i32 @value(i32 {}%x)"
+SPIN = "%c = icmp ult i32 %x, 16\n    br i1 %c, label %ok, label %no\n  no:\n    br label %no{}\n  ok:\n    ret i32 %x\n  end:"
+WAIT = "br label %l\n  l:\n    %c = icmp eq i32 %x, 0\n    br i1 %c, label %l, label %e, !llvm.loop !11\n  e:\n    ret i32 1\n  end:"
+COPY = f"call void @llvm.mem{{}}.p5.p5.i32({SPACE} %p, {SPACE} %q, i32 4, i1 false)"
+FILL = f"call void @llvm.memset.p5.i32({SPACE} {{}}%p, i8 0, i32 4, i1 false)"
+EXPECT = "\n    %u = call i1 @llvm.expect.i1(i1 noundef %v, i1 true)"
+SHIFT = "%a = call {}i32 @llvm.sshl.sat.i32(i32 1, i32 {})"
+TRAILING = "%a = call i32 @llvm.cttz.i32(i32 %x, i1 {})"
 BODIES = {
     "assume_load": f"%a = load i32, {SPACE} %p\n    " + LIMITED.format("%a"),
     "assume_argument": LIMITED.format("%x"),
@@ -293,6 +448,96 @@ BODIES = {
     "assume_equal": LIMITED.format("%x"),
     "body_nonnull": f"%a = load {SPACE}, {SPACE} %p, !nonnull !{{}}",
     "body_noundef": f"%a = load i32, {SPACE} %p, !noundef !{{}}",
+    "load_range_body": READ + "!range !0",
+    "range_new": ["", READ + "!range !0"],
+    "range_old": [READ + "!range !0", ""],
+    "noundef_new": ["", READ + "!noundef !{}"],
+    "noundef_old": [READ + "!noundef !{}", ""],
+    "noundef_both": READ + "!noundef !{}",
+    "range_both": READ + "!range !10",
+    "branch_unreachable": BRANCH,
+    "branch_unreachable_both": BRANCH,
+    "branch_dead": "ret i32 %x\n  dead:",
+    "branch_trap": BRANCH + "\n    call void @llvm.trap()",
+    "wave_unreachable": WAVE.format(""),
+    "wave_unreachable_new": ["", WAVE.format("")],
+    "wave_unreachable_old": [WAVE.format(""), ""],
+    "wave_trap": WAVE.format("call void @llvm.trap()\n    "),
+    "branch_poison": POISON.format("poison"),
+    "branch_poison_new": ["", POISON.format("poison")],
+    "branch_poison_both": POISON.format("poison"),
+    "branch_poison_select": "%c = icmp ult i32 %x, 16\n    %d = select i1 %c, i1 true, i1 poison\n    " + POISON.format("%d"),
+    "branch_null": BRANCH + "\n    store i32 0, ptr null\n    ret i32 %x\n  end:",
+    "branch_null_global": BRANCH + "\n    store i32 0, ptr addrspace(1) null\n    ret i32 %x\n  end:",
+    "branch_divide": BRANCH + "\n    %a = udiv i32 %x, 0\n    ret i32 %x\n  end:",
+    "branch_call": BRANCH + "\n    call void null()\n    ret i32 %x\n  end:",
+    "branch_trap_null": BRANCH + "\n    call void @llvm.trap()\n    store i32 0, ptr null",
+    "loop_other": SPIN.format(""),
+    "loop_other_option": SPIN.format(", !llvm.loop !11"),
+    "loop_other_plain": SPIN.format(""),
+    "loop_option": WAIT,
+    "copy_apart": COPY.format("cpy"),
+    "copy_inline_apart": COPY.format("cpy.inline"),
+    "move_apart": COPY.format("move"),
+    "call_nonnull": f"%a = call i32 @length({SPACE} nonnull %p)",
+    "fill_nonnull": FILL.format("noundef nonnull align 4 dereferenceable(4) "),
+    "fill_plain": FILL.format("noundef "),
+    "declared_nonnull": f"%a = call i32 @present({SPACE} %p)",
+    "call_range": "%a = call i32 @llvm.umin.i32(i32 noundef range(i32 0, 16) %x, i32 100)",
+    "call_class": "%a = call float @llvm.fabs.f32(float noundef nofpclass(nan) %x)",
+    "call_undefined": "%c = icmp ult i32 %x, 16\n    %b = select i1 %c, i32 1, i32 undef\n    %a = call i32 @llvm.umin.i32(i32 noundef %b, i32 100)",
+    "call_defined": "%b = and i32 %x, 7\n    %a = call noundef i32 @llvm.umin.i32(i32 noundef %b, i32 100)",
+    "call_loaded": READ + "align 4\n    %b = call i32 @llvm.umin.i32(i32 noundef %a, i32 100)",
+    "call_alloca": "%q = alloca i32, addrspace(5)\n    %a = load i32, ptr addrspace(5) %q\n    %b = call i32 @llvm.umin.i32(i32 noundef %a, i32 100)",
+    "call_bit": f"%v = load i1, {SPACE} %p" + EXPECT,
+    "call_bit_member": f"%a = load {{ i1 }}, {SPACE} %p\n    %v = extractvalue {{ i1 }} %a, 0" + EXPECT,
+    "call_bit_element": f"%a = load [4 x i1], {SPACE} %p\n    %v = extractvalue [4 x i1] %a, 0" + EXPECT,
+    "call_byte": f"%w = load i8, {SPACE} %p\n    %v = trunc i8 %w to i1" + EXPECT,
+    "call_kernel_local": "%a = load i32, ptr addrspace(3) %p\n    %b = call i32 @llvm.umin.i32(i32 noundef %a, i32 100)\n    ret void\n  end:",
+    "call_kernel_global": "%a = load i32, ptr addrspace(1) %p\n    %b = call i32 @llvm.umin.i32(i32 noundef %a, i32 100)\n    ret void\n  end:",
+    "return_trap": BRANCH + "\n    call void @llvm.trap()",
+    "return_loop_trap": BRANCH + "\n    call void @llvm.looptrap()\n    ret i32 0\n  end:",
+    "return_self": BRANCH + "\n    %a = call i32 @return_self(i32 %x)\n    ret i32 %a\n  end:",
+    "return_self_progress": BRANCH + "\n    %a = call i32 @return_self_progress(i32 %x)\n    ret i32 %a\n  end:",
+    "return_call": "%a = call i32 @llvm.umin.i32(i32 %x, i32 100)",
+    "shift_noundef": SHIFT.format("noundef ", "%x"),
+    "shift_noundef_equal": SHIFT.format("noundef ", "%x"),
+    "call_noundef_body": "%a = call noundef i32 @twice(i32 %x)",
+    "call_noundef_body_differs": "%a = call noundef i32 @inner(i32 %x)",
+    "shift_open": SHIFT.format("", "%x"),
+    "shift_constant": SHIFT.format("noundef ", 31),
+    "count_poison": TRAILING.format("true"),
+    "count_plain": TRAILING.format("false"),
+    "stub_new": ["ret i32 %x", ""],
+    "stub_old": ["", "ret i32 %x"],
+    "stub_old_wrong": ["", "ret i32 %x"],
+    "entry_unreachable": "%a = add i32 %x, 1\n    unreachable\n  end:",
+    "refer_type": "%b = add nuw i32 %x, 1\n    %a = getelementptr %S, ptr %q, i32 1",
+    "refer_global": f"%a = getelementptr inbounds i8, {SPACE} @sized, i32 4",
+    "refer_function": "%a = add nuw i32 %x, 1\n    %b = call i32 @inner(i32 %x)",
+    "refer_alias": f"%a = add nuw i32 %x, 1\n    %b = ptrtoint {SPACE} @other to i32",
+    "refer_equal": f"%a = add nuw i32 %x, 1\n    %b = ptrtoint {SPACE} @constant to i32\n    %c = call i32 @value(i32 %x)",
+    "call_open": START,
+    "call_open_new": ["", START],
+    "call_open_both": START,
+    "flag_new": ["", "%a = add nuw i32 %x, 1"],
+    "flag_old": ["%a = add nuw i32 %x, 1", ""],
+    "flag_both": "%a = add nuw i32 %x, 1",
+    "flag_wrong": "%a = add nuw i32 %x, 1",
+    "flag_other": ["%a = add nuw i32 %x, 1", "%a = add nuw i32 %x, 2"],
+    "address_new": ["", f"%a = getelementptr inbounds i8, {SPACE} %p, i32 4"],
+    "tbaa_new": ["", READ + "!tbaa !2"],
+    "tbaa_old": [READ + "!tbaa !2", ""],
+    "tbaa_both": READ + "!tbaa !2",
+    "uniform_new": ["", READ + "!amdgpu.uniform !{}"],
+    "uniform_both": READ + "!amdgpu.uniform !1",
+    "call_noundef_new": [VALUE.format(""), VALUE.format("noundef ")],
+    "call_noundef_both": VALUE.format("noundef "),
+    "hint_new": ["", READ + '!annotation !5'],
+    "loop_hint_new": ["", LOOP.format(6)],
+    "loop_order_new": ["", LOOP.format(8)],
+    "body_trap": "call void @llvm.trap()",
+    "body_fake_use": "call void (...) @llvm.fake.use(i32 %x)",
     "body_range": "%a = call range(i32 0, 10) i32 @llvm.bitreverse.i32(i32 %x)",
     "body_count": "%a = call range(i32 0, 33) i32 @llvm.ctpop.i32(i32 %x)",
     "body_sideeffect": "call void @llvm.sideeffect()",
@@ -319,6 +564,9 @@ MACHINES = {
     "unknown-option": ([["llc", "-fp-contract=fast", "in.ll"]], P, N, OPTION),
     # The two sides have one module, so one number has one meaning.
     "one-module": (("!new_fact",) * 2, P, N, "!new_fact"),
+    # The two bodies have the same text, and the type i64 has another alignment.
+    "layout-differs": (("e-n32:64-i64:64", "e-n32:64-i64:32"), N, R, COMPARE + "a flag of add"),
+    "layout-equal": (("e-n32:64-i64:64",) * 2, P, R, None),
     # LLVM selects no code for a function with both sizes. The last entry of a size counts.
     "both-sizes": (("+wavefrontsize32,+wavefrontsize64",) * 2, U, U, SIZES),
     "one-size": (("+wavefrontsize32,+wavefrontsize64,-wavefrontsize64",) * 2, P, R, None),
@@ -336,6 +584,8 @@ def machine(name):
         head = "".join(f"  define i32 @{x}(i32 %x) #0 {{ unreachable }}\n" for x in ("equal", "wrong")) + f"  attributes #0 = {{ {GPU} }}\n"
         if facts[side:] and str(facts[side]).startswith("!"):
             head = head.replace("#0 {", f"#0 {facts[side]} !0 {{") + "  !0 = !{i32 1}\n"
+        elif isinstance(facts, tuple) and str(facts[side]).startswith("e-"):
+            head = f'  target datalayout = "{facts[side]}"\n' + head.replace("unreachable", "\n    %a = add nuw i32 %x, 1\n    ret i32 %a\n ")
         elif isinstance(facts, tuple) and isinstance(facts[side], str):
             head = head.replace("+wavefrontsize32", facts[side])
         elif isinstance(facts, tuple) and facts[side]:
@@ -364,6 +614,12 @@ def check_machine(name, report):
         assert row["status"] in (P, R) or fact in row["reason"], (name, row)
 
 
+NODES = ('  !10 = !{i32 0, i32 20}\n  !2 = !{!3, !3, i64 0}\n  !3 = !{!"int", !4, i64 0}\n  !4 = !{!"root"}\n  !5 = !{!"text"}\n'
+         '  !6 = distinct !{!6, !7}\n  !7 = !{!"llvm.loop.unroll.count", i32 4}\n'
+         '  !11 = distinct !{!11, !12}\n  !12 = !{!"llvm.loop.mustprogress"}\n'
+         '  !8 = distinct !{!8, !9}\n  !9 = !{!"llvm.loop.vectorize.enable"}\n')
+
+
 def write():
     paths = Path("ir-facts-old.mir"), Path("ir-facts-new.mir")
     for side, path in enumerate(paths):
@@ -372,7 +628,11 @@ def write():
             result, args, attributes = (x[side] if isinstance(x, list) else x for x in (result, args, attributes))
             metadata, attributes = (attributes, "") if attributes.startswith("!") else ("", attributes)
             body = BODIES.get(name, "")
-            heads.append(f"  define {result} @{name}({args}) #{index} {metadata} {{\n    {body}\n    unreachable\n  }}\n")
+            body = body[side] if isinstance(body, list) else body
+            # A body with only unreachable is on both sides or on none.
+            stub = name not in BODIES or not body and name.startswith("stub")
+            end = "unreachable" if stub or body.endswith((":", "@llvm.trap()")) else "ret i32 0"
+            heads.append(f"  define {result} @{name}({args}) #{index} {metadata} {{\n    {body}\n    {end}\n  }}\n")
             # The control flow profile is for gfx1250.
             gpu = GPU.replace("gfx1100", "gfx1250") if name.startswith("loop") else GPU
             groups.append(f"  attributes #{index} = {{ {attributes} {gpu} }}\n")
@@ -380,9 +640,15 @@ def write():
             bodies.append(f"---\nname: {name}\ntracksRegLiveness: true\nbody: |\n  bb.0:\n{lines}...\n")
         # The two modules give one name and one number different meanings.
         heads.insert(0, f"  %S = type {{ i{32 << side} }}\n")
-        heads.insert(1, "  @constant = addrspace(5) constant i32 3\n  @global = addrspace(5) global i32 3\n  @internal = internal addrspace(5) global i32 3\n")
-        nodes = f"  !0 = !{{i32 0, i32 {100 - 90 * side}}}\n  !1 = !{{i32 {side + 1}}}\n"
-        text = '--- |\n  target triple = "amdgcn-amd-amdhsa"\n' + "".join(heads + groups) + nodes + "...\n" + "".join(bodies)
+        heads.insert(1, "  @constant = addrspace(5) constant i32 3\n  @global = addrspace(5) global i32 3\n  @internal = internal addrspace(5) global i32 3\n"
+                     f"  declare i32 @value(i32)\n  declare i32 @length({SPACE})\n  declare i32 @present({SPACE} nonnull)\n"
+                     f"  @sized = addrspace(5) global [{4 << side} x i8] zeroinitializer\n"
+                     f"  @other = alias i32, {SPACE} @{'constant' if side else 'global'}\n"
+                     f"  define internal i32 @inner(i32 %x) {{\n    ret i32 {side}\n  }}\n"
+                     "  define internal i32 @twice(i32 %x) {\n    %a = shl i32 %x, 1\n    ret i32 %a\n  }\n")
+        # LLVM numbers a node when it reads it. So the nodes are before their uses, and !0 has one number in the two modules.
+        nodes = f"  !0 = !{{i32 0, i32 {100 - 90 * side}}}\n  !1 = !{{i32 {side + 1}}}\n" + NODES
+        text = '--- |\n  target triple = "amdgcn-amd-amdhsa"\n' + nodes + "".join(heads + groups) + "...\n" + "".join(bodies)
         path.write_text(text)
     return paths
 

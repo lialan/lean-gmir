@@ -633,9 +633,8 @@ make a counterexample wrong. An open fact has these effects:
   `UNKNOWN`, and the reason names the fact. Examples are `dead_on_return`,
   `range`, `nonnull`, `align`, `dereferenceable`, `noalias`, `noreturn`, an
   attribute that the tool does not know, and `!range` or `!noalias` on a memory
-  access. In the body of the IR function, these facts are open: a call without
-  machine code, such as `llvm.assume`, metadata of an instruction, such as
-  `!nonnull`, and an attribute of the result of a call, such as `range`. A load is also open, unless the caller can select the bytes (see
+  access. The section [The body of the IR function](#the-body-of-the-ir-function) lists the open facts of the body.
+  A load is also open, unless the caller can select the bytes (see
   [below](#loads-and-the-objects-of-the-llvm-ir)). `null_pointer_is_valid` is open if a side has a memory access.
   `"amdgpu-flat-work-group-size"` with a range smaller than 1 to 1024, and
   `"amdgpu-max-num-workgroups"`, are open if a side reads an input register
@@ -643,16 +642,51 @@ make a counterexample wrong. An open fact has these effects:
 - **The function can be `PROVED`.** The proof is for each input and for each
   observation, so it uses no such fact. There are two exceptions, and in both
   the verdict is `UNKNOWN`. The same is true for `LICENSED`.
-  - Only the new side has the open fact. Then the two sides have different
-    premises.
+  - Only the new side has the fact. Then the two sides have different premises. This is also true for a fact that is harmless
+    for a counterexample, such as `noundef`, `nounwind` or a flag of an IR instruction. Only these say nothing about the
+    behavior: `inreg`, the denormal mode, the attributes that select the target, and the attributes that only control later passes,
+    the frame or the code size.
   - The new side has a fact that the tool cannot compare with the facts of the
     old side, also if the text is the same. Metadata of a memory access, such as
     `!range !0`, is always such a fact: the number is not the meaning, and the
-    text does not say which access has it. Function metadata, the facts in the
-    body and an attribute with a named type, such as `byval(%S)`, are such facts
-    if the LLVM IR of the two sides is not the same text.
-- The field `irFacts` of the function in the report lists the open facts of each side. It does not list the loads that only
-  prevent a counterexample.
+    text does not say which access has it. Function metadata, `llvm.assume`, a metadata kind of an instruction such as `!nonnull` and an attribute with a named type, such as `byval(%S)`, are such facts if the LLVM IR of the two sides is
+    not the same text. For each other fact in the body, the tool compares the two bodies. The function can be `PROVED` if they
+    are equal, also with other numbers of the metadata nodes. The comparison includes everything that the body refers to:
+    types, global variables with their initial value, called functions with their attributes and their body, aliases, metadata and the data
+    layout. Two bodies with different names of values or blocks are not equal.
+- The field `irFacts` of the function in the report lists the open facts of each side. It does not list the loads
+  that only prevent a counterexample, or the facts that only prevent a proof.
+
+#### The body of the IR function
+
+The machine code is the program, and the claim is about it. The tool reads only these parts of the IR body:
+
+| Part of the body | What the tool does |
+| --- | --- |
+| A call of an intrinsic | Open, for example `llvm.assume`, unless the tool has a reason. The harmless intrinsics are: integer, floating-point and vector operations that LLVM translates to one instruction with all operands, `llvm.memmove`, `llvm.memset`, `llvm.expect`, debug and profile data, `llvm.trap`, `llvm.ubsantrap`, `llvm.looptrap`, `llvm.debugtrap`, `llvm.amdgcn.endpgm`, `llvm.fake.use`, `llvm.sideeffect`, `llvm.donothing`, and the target intrinsics with a model |
+| `llvm.memcpy` and `llvm.memcpy.inline` | Open. The two ranges must be equal or have no common byte, and the loads and stores of the machine code do not show this. |
+| `llvm.abs`, `llvm.ctlz` or `llvm.cttz` with the flag for poison, `llvm.ushl.sat` or `llvm.sshl.sat` with an amount that is not a small constant, `llvm.vector.extract` and `llvm.vector.insert` | Open, because the result is poison for some inputs |
+| A branch to a block that ends in `unreachable` | Open. The AMDGPU form is the call `llvm.amdgcn.unreachable`. |
+| A branch or a `switch` on `poison` or `undef` | Open, also if operations, `select` or casts calculate the condition from such a value |
+| An access through a pointer that is `null` in address space 0, `poison` or `undef` | Open |
+| An integer division or remainder by a constant zero, `poison` or `undef` | Open |
+| A call of `null`, `poison` or `undef` | Open |
+| `indirectbr`, `invoke`, `callbr` and the other terminators for exceptions | Open |
+| Metadata of an instruction | Open, for example `!nonnull` or `!range`, with the exceptions in the list of harmless facts |
+| An attribute of an argument of a call, also in the declaration of the called function | Open, for example `nonnull`, `range`, `nofpclass`, `align` or `dereferenceable`. `noundef` is harmless if the tool can show that the value is defined for each input. The attributes that select the register or limit only the called function are harmless: `inreg`, `zeroext`, `signext`, `noext`, `elementtype`, `immarg`, `captures`, `noalias`, `nofree`, `readnone`, `readonly` and `writeonly`. |
+| An attribute of the result of a call | Open, except `range` on `llvm.ctlz`, `llvm.cttz` and `llvm.ctpop`. `noundef` is harmless for a call of a function that has a name and no body in this file, and for an intrinsic if the tool can show that the result is defined for each input. So it is open for an indirect call. |
+| A call in a function with `willreturn` | Open, if the called function has a body in this file, has no `willreturn`, or is not known. An execution that does not return, for example because of `llvm.trap`, has undefined behavior. In a function with only `mustprogress`, a call is open if the called function has a body in this file and `mustprogress`. |
+| A loop in a function with `mustprogress` or `willreturn`, or with the option `llvm.loop.mustprogress` | Open, also if the machine code has a loop. The tool does not know if it is the same loop. |
+| A body with only `unreachable` | Says nothing if the two sides have it, because many MIR files have such a body. It is open if only one side has it. |
+| Flags such as `nuw`, `nsw`, `exact` and `inbounds`, fast-math flags, the other attributes of a call, `!noundef`, `!tbaa`, `!alias.scope`, `!noalias`, `!invariant.load`, `!llvm.access.group`, `!mmra`, `!amdgpu.uniform`, and an `!llvm.loop` with more than hints | Harmless for a counterexample. They prevent a proof if only the new side has them. |
+
+These rules have two exceptions. A block that no branch goes to says nothing. After a call that does not return, such as `llvm.trap`, undefined
+behavior and `unreachable` in the rest of the block say nothing.
+
+The tool does not read other undefined behavior of the IR body. Examples are a branch on a shift by a large amount or on a `phi` with a `poison` value, a
+division by a variable that is zero, a load with a wrong alignment, a store to a `readonly` argument, a length of `llvm.memset` that is
+`poison` and a returned `poison`. It also does not look for undefined behavior in a called function. If the IR body and the machine code do not agree, for example because the body has a call of
+`llvm.trap` that the machine code does not have, the verdict is about the machine code.
 
 #### Loads and the objects of the LLVM IR
 
@@ -701,12 +735,11 @@ These facts are harmless, so a function with them can be `REFUTED`:
 - `zeroext` or `signext` on an argument that fills its register, and on a result
 - a fact about memory, if no side has an access that it limits. An example is
   `memory(none)` or `noalias` for a function without a memory access.
-- `willreturn` and `mustprogress`, if the control flow has no cycle and no call
+- `willreturn` and `mustprogress`, if the machine code has no cycle and no call, and the body has no loop or call that
+  the [table of the body](#the-body-of-the-ir-function) names as open
 - `nounwind`, `nofree`, `norecurse` and `nosync`, if there is no call and no
   ordered access
-- in the body: debug and profile data, `llvm.sideeffect`, `!noundef`,
-  `!llvm.loop`, `!amdgpu.uniform`, and `range` on the result of `llvm.ctlz`,
-  `llvm.cttz` or `llvm.ctpop`
+- in the body: the parts that the [table of the body](#the-body-of-the-ir-function) names as harmless
 - attributes that only control later passes, the frame, the code size or the
   resources, for example `noinline`, `optnone` and `"frame-pointer"`
 
