@@ -89,7 +89,7 @@ unsigned pointerWidth(StringRef Type, StringRef Layout) {
 static bool preservesDenormals(const O &Facts, unsigned Width) {
   // bindPrograms accepts an interface only in the default environment.
   if (Facts.get("interface"))
-    return true;
+    return InterfaceEnvironment == "ieee-preserve";
   const auto *Mode = Facts.getObject("amdgpu");
   return snapshotVersion(Facts) >= 13 && Mode &&
          Mode->getString(Width == 32 ? "fp32Input" : "fp64FP16Input") ==
@@ -3042,10 +3042,13 @@ static V bindModel(const Pair &P, const O &Analysis, O &Location,
     auto IsCompare = [](const Node &N) {
       return N.op == "G_FCMP" || neonFPredicate(N.op);
     };
+    StringRef Environment = "ieee-preserve";
+    if (Interface)
+      Environment = InterfaceEnvironment;
     if (Interface || llvm::any_of(old.nodes, IsCompare) ||
         llvm::any_of(now.nodes, IsCompare))
       for (const auto *Side : {&a, &b})
-        if (fpEnvironment(*Side, str(P.identity, "fn")) != V("ieee-preserve"))
+        if (fpEnvironment(*Side, str(P.identity, "fn")) != V(Environment))
           return gap("unsupported floating-point environment");
   }
   if (gpu && !Interface && (needsFloatFlow(old) || needsFloatFlow(now)))

@@ -786,6 +786,10 @@ because no fact of the target reaches a claim:
 | Alignment and alias rules of memory accesses | The function is `UNSUPPORTED`, because an interface has no memory |
 | Legal types | Not recorded |
 
+The file `binding-N.json` of each function has these fixed values in the field `interfaceTarget`. The command
+`gmir replay --strict` rejects evidence whose values are different from the values of the installed version, and
+evidence that does not have this field. Run `gmir diff --interface` again in these cases.
+
 #### Regions of a changed function
 
 The driver divides each changed function into regions. A region is a small set of

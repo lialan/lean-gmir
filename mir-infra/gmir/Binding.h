@@ -250,6 +250,9 @@ void appendOpaque(const A &Operations, unsigned MI,
 std::string opaqueClaim(const O &Binding);
 // The exit of a program with a virtual interface. The capture cannot make it.
 inline constexpr StringLiteral InterfaceExit = "INTERFACE_RET";
+// The floating-point environment of a virtual interface.
+inline constexpr StringLiteral InterfaceEnvironment = "ieee-preserve";
+O interfaceTarget();
 std::string bindInterface(Pair &P, const O &Interface);
 void linkInterface(raw_ostream &, const A &Programs, const A &Inputs,
                    bool Refute, bool Division, bool Physical = false);

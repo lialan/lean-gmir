@@ -325,6 +325,21 @@ void artifact(const Options &o, const std::string &name, StringRef content) {
   else
     save(o.out / name, content);
 }
+// Write the fixed target values of an interface into the binding. The captured
+// facts have the target of the parser, and a claim does not name these values.
+void stateInterfaceTarget(const Options &Opt, const std::string &Name,
+                          O &Binding) {
+  auto Fixed = interfaceTarget();
+  if (Opt.replay) {
+    auto Saved = load(Opt.out / Name);
+    const auto *Old = obj(Saved).getObject("interfaceTarget");
+    require(Old, "the evidence does not have the fixed target values of the "
+                 "interface: make the evidence again");
+    require(*Old == Fixed, "the evidence has other fixed target values for the "
+                           "interface: make the evidence again");
+  }
+  Binding["interfaceTarget"] = std::move(Fixed);
+}
 // Lean checked a counterexample, but its text has an unexpected form. The claim
 // stays open, and the other claims of the run keep their verdicts.
 constexpr StringLiteral NoWitness = "the counterexample cannot be shown: ";
@@ -3237,8 +3252,10 @@ struct Session {
       Facts.hidePrivateMemory(*binding.getAsObject());
       Facts.limitChoices(*binding.getAsObject());
       auto kind = str(obj(binding), "kind");
-      artifact(o, "binding-" + std::to_string(i) + ".json",
-               bytes(binding) + "\n");
+      auto BindingFile = "binding-" + std::to_string(i) + ".json";
+      if (!InterfaceSpec.empty())
+        stateInterfaceTarget(o, BindingFile, *binding.getAsObject());
+      artifact(o, BindingFile, bytes(binding) + "\n");
       if (kind == "UNSUPPORTED" || kind == "UNKNOWN") {
         Drain();
         bool Right = Location.getString("side") == "new";

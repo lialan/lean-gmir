@@ -6,6 +6,26 @@ namespace mir {
 // The fixed values of the target facts in a virtual interface.
 static constexpr StringLiteral InterfaceTriple = "aarch64";
 static constexpr StringLiteral InterfaceLayout = "e-p:64:64";
+static constexpr unsigned InterfacePointerWidth = 64;
+
+// Each fixed value that an interface uses in place of a fact of the target. The
+// binding has this list, so strict replay rejects the evidence of a version
+// that used other values.
+O interfaceTarget() {
+  return O{{"facts", O{{"triple", InterfaceTriple.str()},
+                       {"layout", InterfaceLayout.str()},
+                       {"fileLayout", ""},
+                       {"cpu", ""},
+                       {"features", ""},
+                       {"amdgpu", nullptr},
+                       {"callFrameSetup", UINT32_MAX},
+                       {"callFrameDestroy", UINT32_MAX}}},
+           {"pointer", O{{"width", InterfacePointerWidth},
+                         {"layoutWidth", InterfacePointerWidth},
+                         {"indexWidth", InterfacePointerWidth},
+                         {"integral", true}}},
+           {"environment", InterfaceEnvironment.str()}};
+}
 
 // A program with a virtual interface has no target conventions. The file has
 // the header lines of a rewrite and one line for the results:
@@ -213,13 +233,9 @@ static bool removeTarget(O &Side) {
       (Target != "aarch64" && Target != "amdgcn-amd-amdhsa") ||
       !StringRef(str(Facts, "layout")).starts_with("e-"))
     return false;
-  Facts["triple"] = InterfaceTriple.str();
-  Facts["layout"] = InterfaceLayout.str();
-  Facts["fileLayout"] = "";
-  Facts["cpu"] = "";
-  Facts["features"] = "";
-  Facts["amdgpu"] = nullptr;
-  Facts["callFrameSetup"] = Facts["callFrameDestroy"] = UINT32_MAX;
+  const O Fixed = interfaceTarget();
+  for (const auto &Fact : object(Fixed, "facts"))
+    Facts[Fact.first] = Fact.second;
   // The printed module has the same two facts of the target.
   auto Text = str(Side, "module");
   std::string Module;
@@ -254,6 +270,7 @@ static std::string bindSide(V &Side, const O &Interface) {
   if (!array(obj(Blocks[0]), "live").empty())
     return "physical live-in in a virtual interface";
   std::map<unsigned, std::string> Types;
+  const O Fixed = interfaceTarget();
   for (const auto &Reg : array(Facts, "vregs")) {
     const auto &R = obj(Reg);
     if (field(R, "class") != V(nullptr) || field(R, "bank") != V(nullptr))
@@ -262,8 +279,8 @@ static std::string bindSide(V &Side, const O &Interface) {
     if (auto Reason = targetPointer(Type); !Reason.empty())
       return Reason;
     if (const auto *Pointer = R.getObject("pointer"))
-      for (const auto *Key : {"width", "layoutWidth", "indexWidth"})
-        if (num(*Pointer, Key) != 64 || !flag(*Pointer, "integral"))
+      for (const auto &Item : object(Fixed, "pointer"))
+        if (field(*Pointer, Item.first) != Item.second)
           return "unexpected interface capture";
     Types.emplace(num(R, "vreg"), Type.str());
   }

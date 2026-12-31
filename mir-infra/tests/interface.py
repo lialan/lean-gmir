@@ -13,6 +13,7 @@ type, poison included, unless a pre line limits it. A pre line has the meaning t
 lines contradict each other, each claim is true and the status is PROVED, as for a rewrite. One file applies to
 all functions of the pair. Memory, physical registers, effects and operations without a bit-exact meaning are
 outside the interface."""
+import hashlib
 import json
 from pathlib import Path
 import shutil
@@ -335,3 +336,23 @@ if __name__ == "__main__":
         path.write_text(text.replace("zero(%y)", "zero(%x)"))
         result = subprocess.run([gm, "replay", "--strict", "--evidence", "interface-forged"], stderr=subprocess.PIPE, text=True)
         assert result.returncode == 2 and "REPLAY" in result.stderr, result
+        # The binding states the fixed target values. Evidence with a different value or without them is not valid, also with correct digests.
+        for change, reason in ((lambda fixed: fixed["facts"].update(cpu="generic"), "has other fixed target values"),
+                               (lambda fixed: fixed.clear(), "has other fixed target values"),
+                               (None, "does not have the fixed target values")):
+            shutil.rmtree("interface-target", ignore_errors=True)
+            shutil.copytree("interface-xor", "interface-target")
+            path, report = Path("interface-target/binding-0.json"), Path("interface-target/report.json")
+            before = path.read_text().removesuffix("\n")
+            binding = json.loads(before)
+            if change:
+                change(binding["interfaceTarget"])
+            else:
+                del binding["interfaceTarget"]
+            after = json.dumps(binding, separators=(",", ":"), ensure_ascii=False)
+            path.write_text(after + "\n")
+            digests = [hashlib.sha256(text.encode()).hexdigest() for text in (before, after)]
+            assert digests[0] in report.read_text(), digests
+            report.write_text(report.read_text().replace(*digests))
+            result = subprocess.run([gm, "replay", "--strict", "--evidence", "interface-target"], stderr=subprocess.PIPE, text=True)
+            assert result.returncode == 2 and reason in result.stderr, result
