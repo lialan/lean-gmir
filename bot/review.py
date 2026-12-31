@@ -51,9 +51,12 @@ def verify_mir(rewrites):
             if row.get("file") != str(path) or row.get("rewrite") != digest + ".mir":
                 raise ValueError("rewrite batch mismatch")
             if row["status"] != "UNKNOWN":
-                if (row["status"] not in ("PROVED", "REFUTED") or row.get("replay") != "ACCEPTED"
+                if (row["status"] not in ("PROVED", "LICENSED", "REFUTED") or row.get("replay") != "ACCEPTED"
                         or row.get("certificate") != digest + ".gmir"):
                     raise ValueError("certificate replay mismatch")
+                # The proof of a LICENSED row, and of no other row, uses fast-math flags.
+                if (row["status"] == "LICENSED") != bool(row.get("licence", {}).get("flags")):
+                    raise ValueError("licence mismatch")
                 with path.with_suffix(".gmir").open("xb") as f:
                     f.write((batch / row["certificate"]).read_bytes())
             results[path] = row
@@ -67,6 +70,8 @@ def direction(result):
         inputs = ", ".join(f"{k} = {v}" for k, v in proof["witness"].items())
         src, dst = proof["observed"]["outputs"][0]
         return f"{status} ({inputs}, {src} => {dst})"
+    if status == "LICENSED":
+        return f"{status} (fast-math flags: {', '.join(result['licence']['flags'])})"
     return status
 
 
@@ -82,7 +87,7 @@ def check_tablegen(llvm, rev, selector, out):
             rewrites[out / f"{name}-reverse.mir"] = rule["reverse"]
     results = verify_mir(rewrites)
     details = []
-    proved = 0
+    proved = licensed = 0
     for rule in rules:
         name = rule["name"]
         if "reason" in rule:
@@ -91,6 +96,8 @@ def check_tablegen(llvm, rev, selector, out):
         forward = direction(results[out / f"{name}.mir"])
         reverse = direction(results[out / f"{name}-reverse.mir"])
         proved += forward == reverse == "PROVED"
+        statuses = {results[out / f"{name}{side}.mir"]["status"] for side in ("", "-reverse")}
+        licensed += "LICENSED" in statuses <= {"PROVED", "LICENSED"}
         details.append(f"**`{name}`** — forward {forward}, reverse {reverse}\n\n"
                        f"```llvm\n{rule['forward']}```")
     origin = (f"[Combine.td]({LLVM}/blob/{rev}/llvm/include/{tablegen.COMBINE})"
@@ -100,6 +107,9 @@ def check_tablegen(llvm, rev, selector, out):
                 if proved == len(rules) else ". Some checks did not establish equivalence.")
     summary += (f"\n\n**{proved}/{len(rules)}** scalar `i1` rewrites proved equivalent in both directions, "
                 "including poison inputs. Matcher behavior and target legality are outside the proof.")
+    if licensed:
+        summary += (f"\n\n**{licensed}/{len(rules)}** other rewrites are LICENSED. Their proofs use the fast-math "
+                    "flags that the results name, so they do not count as proved.")
     report = [summary, "<details>\n<summary>Extracted GMIR and certificate replay results</summary>",
               *details, "</details>"]
     if rev:

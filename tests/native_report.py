@@ -15,7 +15,7 @@ from pathlib import Path
 import re
 import unittest
 
-DECIDED = ("PROVED", "REFUTED")
+DECIDED = ("PROVED", "LICENSED", "REFUTED")
 UNCHANGED = "NO_GMIR_CHANGE"
 NOW_DECIDED = dict(
     neg_s16="PROVED",                   # G_FNEG inverts one bit in each 16-bit format, so two of them are the identity.
@@ -114,6 +114,8 @@ def verdict(out, row):
     found = dict(status=row["status"], theorem=" ".join(statement[1].split()).removeprefix(": "), axioms=sorted(x.strip().lstrip("`") for x in allowed.split(",")))
     if "ends" in row:
         found["ends"] = row["ends"]
+    if row["status"] == "LICENSED":
+        found["licence"] = row["licence"]
     if row["status"] == "REFUTED":
         found |= counterexample(out, row)
     return found
