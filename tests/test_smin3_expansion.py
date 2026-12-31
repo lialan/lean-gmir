@@ -86,13 +86,13 @@ def refusals():
     yield "BUFFER_LOAD", "requires single-block effect-free SSA", "i32", [
         "%4:_(i128) = G_MERGE_VALUES %0(i32), %1, %2, %0",
         "%3:_(i32) = G_AMDGPU_BUFFER_LOAD %4(i128), %0(i32), %1, %2, 0, 0, 0 :: (load (s32), addrspace 8)"]
-    yield "SMAX3", "unsupported G_AMDGPU_SMAX3", "i32", ["%3:_(i32) = G_AMDGPU_SMAX3 %0, %1, %2"]
 
 
-def floats():
-    """G_AMDGPU_FMED3 and G_AMDGPU_CLAMP have a model. The other side of each pair returns %0."""
+def modeled():
+    """These operations have a model. The other side of each pair returns %0."""
     yield "FMED3", None, "f32", ["%3:_(f32) = G_AMDGPU_FMED3 %0, %1, %2"]
     yield "CLAMP", None, "f32", ["%3:_(f32) = G_AMDGPU_CLAMP %0"]
+    yield "SMAX3", None, "i32", ["%3:_(i32) = G_AMDGPU_SMAX3 %0, %1, %2"]
 
 
 def snapshots():
@@ -116,7 +116,7 @@ def snapshots():
         pairs["wrong_shared"] = body(32, 11, True) if target else [
             *fx.block("%r = G_CONSTANT i32 0", "%r", entry=3), "S_ENDPGM 0, implicit $vgpr0"]
         controls = {f"generic{int(wrong)}_{w}": control(w, wrong, target) for w in (16, 32) for wrong in (True, False)}
-        for op, _, ty, lines in (*refusals(), *floats()):
+        for op, _, ty, lines in (*refusals(), *modeled()):
             inputs = [f"%{k}:_({ty}) = COPY $vgpr{k}" for k in range(3)]
             end = "S_ENDPGM 0, implicit $vgpr0"
             same = [*inputs, *lines, f"$vgpr0 = COPY %3({ty})", end]
@@ -220,14 +220,14 @@ class Production(unittest.TestCase):
                 self.assertEqual((again["status"], again["claim"]["status"], again["function"]),
                                  ("ACCEPTED", "UNSUPPORTED", None))
 
-    def test_float_operations(self):
-        for op, *_ in floats():
+    def test_modeled_operations(self):
+        for op, *_ in modeled():
             with self.subTest(op):
                 self.claim("changed_" + op, "REFUTED")
 
     def test_identical_programs(self):
         """Equal texts need no model of the operation."""
-        for name in ("same_smin3", *("same_" + op for op, *_ in (*refusals(), *floats()))):
+        for name in ("same_smin3", *("same_" + op for op, *_ in (*refusals(), *modeled()))):
             with self.subTest(name):
                 row, again = self.rows[name], self.again[name]
                 self.assertEqual((row["status"], row["function"]), ("NO_GMIR_CHANGE", None))
