@@ -298,10 +298,6 @@ class Production(LocalPairs, unittest.TestCase):
                 self.assertNotIn(None, (before, after))
                 self.assertEqual(allowed(before, after), expected != REFUTED, given)
 
-    def evidence(self, name):
-        path, = self.root.glob(f"*/out/evidence/*-{name}")
-        return path
-
     def test_poison_and_undefined_behavior_are_distinct(self):
         """A dead poison value is no counterexample. A branch on poison and a division by poison are."""
         self.assertEqual(self.function("dead_poison_back")["status"], "PROVED")
