@@ -146,6 +146,47 @@ static bool ignoresShuffleInput(const Graph &G, unsigned I, unsigned Operand,
          });
 }
 
+// Name the first property of an instruction that the scalar projection does
+// not have. Only the text of a refusal depends on it, never the refusal. An
+// empty result means that no single property explains the refusal.
+static StringRef missingProperty(const O &MI, const Node &N, bool HasRule,
+                                 bool PlainHasRule, bool Access, bool Effect,
+                                 bool IsReturn) {
+  bool Memory = flag(MI, "load") || flag(MI, "store") || num(MI, "mmoCount");
+  if (!Access && Memory)
+    return "no model of this memory access";
+  if (Access && num(MI, "mmoCount") != 1)
+    return "a memory access without exactly one memory operand";
+  if (!HasRule && num(MI, "flags") && PlainHasRule)
+    return "instruction flags";
+  if (Effect) {
+    if (flag(MI, "bundlePred") || flag(MI, "bundleSucc"))
+      return "an instruction bundle";
+    if (flag(MI, "call"))
+      return "a call";
+    if (flag(MI, "convergent"))
+      return "a convergent operation";
+    if (flag(MI, "mayRaiseFPException"))
+      return "floating-point exceptions";
+    if (N.op == "G_FREEZE" || N.op == "IMPLICIT_DEF" ||
+        N.op == "G_IMPLICIT_DEF")
+      return "no choice of an undefined value in this function";
+    if (flag(MI, "sideEffects"))
+      return "side effects";
+    for (const auto &Operand : array(MI, "operands")) {
+      const auto &Op = obj(Operand);
+      if (flag(Op, "undef") || flag(Op, "internal") || flag(Op, "earlyClobber"))
+        return "an undef, internal or early-clobber register";
+    }
+  }
+  if (flag(MI, "return") != IsReturn || flag(MI, "branch") ||
+      flag(MI, "terminator") != IsReturn || flag(MI, "barrier") != IsReturn)
+    return "control flow at this position";
+  if (!HasRule && !num(MI, "flags"))
+    return "no rule for its predicate or immediate operand";
+  return {};
+}
+
 // Whole-function binding. No hypothesis about a matched instruction is
 // introduced into the proof. Both sides are lowered from scratch.
 struct Scalar {
@@ -783,12 +824,23 @@ struct Scalar {
            flag(mi, "sideEffects") || flag(mi, "convergent") != Lane ||
            flag(mi, "mayRaiseFPException")))
         return fail("unexpected effect");
-      if ((n.uncertain && !Site && !Store && !Load && !Div && !Lane && !SetPC &&
-           !Nop && !ScalarBFE) ||
-          op.empty() || num(mi, "mmoCount") != unsigned(Store || Load) ||
+      bool Effect = n.uncertain && !Site && !Store && !Load && !Div && !Lane &&
+                    !SetPC && !Nop && !ScalarBFE;
+      if (Effect || op.empty() ||
+          num(mi, "mmoCount") != unsigned(Store || Load) ||
           flag(mi, "branch") || flag(mi, "return") != IsReturn ||
-          flag(mi, "terminator") != IsReturn || flag(mi, "barrier") != IsReturn)
-        return fail("effects or flags");
+          flag(mi, "terminator") != IsReturn ||
+          flag(mi, "barrier") != IsReturn) {
+        O Plain = mi;
+        Plain["flags"] = 0;
+        auto Property = missingProperty(
+            mi, n, !op.empty(),
+            !(FPProgram ? fpProgramOp(Plain) : scalarOp(Plain)).empty(),
+            Store || Load, Effect, IsReturn);
+        if (Property.empty())
+          return fail("effects or flags");
+        return fail("unsupported " + n.op + ": " + Property.str());
+      }
       for (unsigned j = 0; j < a.size(); ++j) {
         auto &o = obj(a[j]);
         if (o.get("def")) {
@@ -1183,7 +1235,8 @@ struct Scalar {
           if (old || OneSidedRead || RepeatedRead || Straight)
             LoadedWidths.push_back(Storage);
           else if (Loaded >= LoadedWidths.size())
-            return fail("different load count");
+            return fail(n.op +
+                        ": the two sides load a different number of lanes");
           else if (LoadedWidths[Loaded] != Storage &&
                    (FinalStore || LoadChoice || LoadedWidths.size() != 1))
             return fail("different load widths");
@@ -1429,8 +1482,24 @@ struct Scalar {
           return fail("memory operands");
         if (!merge && !ComputeAddress && !PointerInput && pointers.count(d) &&
             (n.op != "COPY" || !x.get("phys") ||
-             !StringRef(str(x, "phys")).starts_with("VGPR")))
-          return fail("pointer producer");
+             !StringRef(str(x, "phys")).starts_with("VGPR"))) {
+          bool Computes = n.op == "G_CONSTANT" || n.op == "G_PTR_ADD" ||
+                          n.op == "G_INTTOPTR";
+          std::string Property = "a pointer result in a function with a "
+                                 "memory access";
+          if (n.op == "COPY")
+            Property = x.get("phys")
+                           ? "a pointer from the register " + str(x, "phys")
+                           : "a copy of a pointer";
+          else if (Computes && Mixed)
+            Property = "computed address in a function where a store is not "
+                       "the last operation";
+          else if (Computes && !FinalStore)
+            Property = "computed address in a function without a store";
+          else if (Computes && Reads && !Straight)
+            Property = "computed address in a function with loads and stores";
+          return fail("unsupported " + n.op + ": " + Property);
+        }
         for (unsigned k = 1; k < a.size(); ++k)
           if ((obj(a[k]).get("vreg") &&
                pointers.count(num(obj(a[k]), "vreg")) &&
@@ -2471,7 +2540,7 @@ struct Scalar {
       return fail("missing corresponding store");
     if (!OneSidedRead && !RepeatedRead && !Straight &&
         Loaded != LoadedWidths.size())
-      return fail("different load count");
+      return fail("the two sides load a different number of lanes");
     origins.push_back(std::move(source));
     return !ret.empty() || fail("no observable output");
   }

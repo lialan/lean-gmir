@@ -43,7 +43,7 @@ def prove():
     for name, row in rows.items():
         assert row["status"] == cases[name][2], (name, row)
         if name == "unmodeled":
-            assert row["reason"] == "effects or flags"
+            assert row["reason"] == "unsupported G_FMA: instruction flags"
             continue
         assert row["scope"] == "Function" and row["direction"] == "new_refines_old"
         assert row["theorem"] == "programVerified"

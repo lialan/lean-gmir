@@ -71,7 +71,8 @@ def check_pass(op):
         for name, row in run["functions"].items():
             assert row["pairCheck"] == "pass" and row["direction"] == "new_refines_old"
             if "_nsz_" in name:
-                assert row["status"] == "UNSUPPORTED" and "effects or flags" in row["reason"], row
+                assert row["status"] == "UNSUPPORTED", row
+                assert f"unsupported G_{op.upper()}: instruction flags" in row["reason"], row
                 continue
             assert row["status"] == "PROVED" and row["scope"] == "Function", row
             assert row["theorem"] == "programVerified"

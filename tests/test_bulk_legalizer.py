@@ -31,7 +31,7 @@ FUNCTIONS = {
     "fill_word": ("G_MEMSET", "G_CONSTANT i32 16843009", "G_CONSTANT i32 16843008", "returns"),
     "fill_zero": ("G_MEMSET", "G_CONSTANT i64 0", "G_CONSTANT i64 1", "returns")}
 # These expansions are correct and have no verdict: the reason is an attribute without a model, and it is named.
-OPEN = {"copy_two_accesses": "effects or flags", "copy_constant": "G_MEMCPY: unsupported memory operand"}
+OPEN = {"copy_two_accesses": "unsupported G_PTR_ADD: instruction flags", "copy_constant": "G_MEMCPY: unsupported memory operand"}
 
 
 @fx.real_library_check

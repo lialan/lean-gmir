@@ -39,4 +39,4 @@ class Slices(unittest.TestCase):
             data = json.loads(subprocess.check_output([*cmd, d/"out"], stderr=subprocess.PIPE))
             self.assertEqual(data["engine"], "llvm-cpp")
             self.assertEqual(data["counts"], {"UNSUPPORTED": 1})
-            self.assertEqual(data["runs"][0]["functions"]["f"]["reason"], "effects or flags")
+            self.assertEqual(data["runs"][0]["functions"]["f"]["reason"], "unsupported G_LOAD: no model of this memory access")

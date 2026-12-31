@@ -108,7 +108,7 @@ body: |
     assert row["scope"] == "Function" and row["status"] == "REFUTED", row
     assert row["witness"] == [[], [[7, 3]]], row
     row = rows["extra_flag"]
-    assert row["status"] == "UNSUPPORTED" and row["reason"] == "effects or flags", row
+    assert row["status"] == "UNSUPPORTED" and row["reason"] == "unsupported G_SELECT: instruction flags", row
     row = rows["nonzero"]
     assert row["status"] == "REFUTED" and row["witness"] == [[], [[0, 0], [2, 0]]], row
 else:

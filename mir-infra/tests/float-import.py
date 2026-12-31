@@ -140,7 +140,7 @@ if sys.argv[1] == "prove":
     # The function has no input, so there is only one witness.
     assert [end[2] for end in rows["trip_at_2_24_1"]["witness"][1]] == [[1 << 24], [(1 << 24) + 1]]
     assert rows["site_and_masks"]["exit"] == "VGPR0,VGPR1"
-    assert "effects or flags" in rows["ui_flag"]["reason"]
+    assert "unsupported G_UITOFP: instruction flags" in rows["ui_flag"]["reason"]
     assert "typed IEEE conversion" in rows["unused_s16"]["reason"]
     for name in TARGET:
         assert "G_AMDGPU_" in cases[f"branch_{name}"][2]
