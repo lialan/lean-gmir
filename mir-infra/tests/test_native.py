@@ -2831,8 +2831,8 @@ body: |
             (source, target.replace("%2:vgpr", "%2:sgpr"), "lane-varying input to scalar bank"),
             (source.replace("$vgpr0 = COPY", "$sgpr0 = COPY"),
              target.replace("$vgpr0 = COPY", "$sgpr0 = COPY"), "lane-varying input to scalar bank"),
-            (target, source, "profile"),
-            (source.replace("legalized: true", "legalized: false"), target, "profile"),
+            (target, source, "the two sides have different machine function properties"),
+            (source.replace("legalized: true", "legalized: false"), target, "the two sides have different machine function properties"),
         )):
             with self.subTest(case=i):
                 left.write_text(before)

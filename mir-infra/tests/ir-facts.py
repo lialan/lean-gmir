@@ -5,6 +5,7 @@ that is not harmless prevents a refutation, and the reason names it. A proof sta
 import hashlib
 import json
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 
@@ -318,6 +319,40 @@ def write():
     return paths
 
 
+# LLVM reads each of these triples as AMDGPU. The size of the local memory is a number for two operating systems only.
+SYMBOL = "the size of the local memory is a symbol for the target triple "
+TRIPLES = {
+    "bare": (("amdgcn",) * 2, P, R, U, SYMBOL + "amdgcn"),
+    "mesa": (("amdgcn-mesa-mesa3d",) * 2, P, R, U, SYMBOL + "amdgcn-mesa-mesa3d"),
+    "pal": (("amdgcn-amd-amdpal",) * 2, P, R, P, None),
+    "two": (("amdgcn", "amdgcn-amd-amdhsa"), U, U, U, "target or SSA transition"),
+    "no-cpu": (("amdgcn",) * 2, U, U, U, 'the CPU "generic" of the target triple amdgcn is not a gfx processor'),
+}
+SIZE = [*WORD, "%1:_(i32) = G_INTRINSIC intrinsic(@llvm.amdgcn.groupstaticsize)"]
+SIZE_PAIR = ([*SIZE, "%2:_(i32) = G_CONSTANT i32 65535", "%9:_(i32) = G_AND %1, %2", *RETURN], [*SIZE, "%9:_(i32) = COPY %1", *RETURN])
+
+
+def triple(name):
+    """Write one pair with an equal function, a wrong function and one that reads the size of the local memory."""
+    code = dict(equal=EQUAL, wrong=WRONG, size=SIZE_PAIR)
+    paths = [Path(f"ir-triple-{name}-{x}.mir") for x in ("old", "new")]
+    for side, path in enumerate(paths):
+        heads = "".join(f"  define i32 @{x}(i32 %x) #0 {{ unreachable }}\n" for x in code) + "  declare i32 @llvm.amdgcn.groupstaticsize()\n"
+        cpu = '"no-cpu"' if name == "no-cpu" else GPU
+        bodies = "".join(f"---\nname: {x}\ntracksRegLiveness: true\nbody: |\n  bb.0:\n" + "".join(f"    {y}\n" for y in body[side]) + "...\n"
+                         for x, body in code.items())
+        path.write_text(f'--- |\n  target triple = "{TRIPLES[name][0][side]}"\n{heads}  attributes #0 = {{ {cpu} }}\n...\n{bodies}')
+    return paths
+
+
+def check_triple(name, report):
+    _, *status, fact = TRIPLES[name]
+    rows = report["runs"][0]["functions"]
+    assert {x: rows[x]["status"] for x in rows} == dict(zip(("equal", "wrong", "size"), status)), (name, rows)
+    for row in rows.values():
+        assert row["status"] in (P, R) or row["reason"] == fact, (name, row)
+
+
 # The calling convention puts each narrow result in a wider integer register, and the high bits have no meaning.
 NARROW = "the results can be equal in the 32 bits of the IR result type"
 SOFT = {"float": (N, NARROW), "i32": (N, NARROW), "i64": (R, None)}
@@ -365,6 +400,10 @@ if __name__ == "__main__":
             result = subprocess.run([gm, *machine(name), "--output", "ir-out-" + name], stdout=subprocess.PIPE)
             assert result.returncode == (4 if wrong == R else 0), (name, result.stdout)
             check_machine(name, json.loads(result.stdout))
+        for name, (_, _, wrong, *_) in TRIPLES.items():
+            result = subprocess.run([gm, "diff", *triple(name), "--forward", "--output", "ir-triple-" + name], stdout=subprocess.PIPE)
+            assert result.returncode == (4 if wrong == R else 0), (name, result.stdout)
+            check_triple(name, json.loads(result.stdout))
     else:
         result = json.loads(subprocess.check_output([gm, "replay", "--strict", "--evidence", "ir-facts"]))
         assert result["status"] == "ACCEPTED", result
@@ -376,3 +415,16 @@ if __name__ == "__main__":
             result = json.loads(subprocess.check_output([gm, "replay", "--strict", "--evidence", "ir-out-" + name]))
             assert result["status"] == "ACCEPTED", result
             check_machine(name, json.loads(Path("ir-out-" + name, "report.json").read_bytes()))
+        for name in TRIPLES:
+            result = json.loads(subprocess.check_output([gm, "replay", "--strict", "--evidence", "ir-triple-" + name]))
+            assert result["status"] == "ACCEPTED", result
+            check_triple(name, json.loads(Path("ir-triple-" + name, "report.json").read_bytes()))
+        # The evidence of one triple is not evidence for another one, also if only the operating system is new.
+        changed = Path("ir-triple-changed")
+        shutil.copytree("ir-triple-bare", changed)
+        for side in ("input.mir", "right.mir"):
+            text = (changed / side).read_text()
+            assert text.count('"amdgcn"') == 1
+            (changed / side).write_text(text.replace('"amdgcn"', '"amdgcn-amd-amdhsa"'))
+        result = subprocess.run([gm, "replay", "--strict", "--evidence", changed], stdout=subprocess.PIPE)
+        assert result.returncode not in (0, 4) and b"ACCEPTED" not in result.stdout, result

@@ -6,6 +6,7 @@
 
 #include "Binding.h"
 #include "llvm/CodeGen/MachineInstr.h"
+#include "llvm/TargetParser/Triple.h"
 #include <optional>
 
 namespace mir {
@@ -199,10 +200,16 @@ V bindSelected(const O &Old, const O &New, bool Cross, O &Location) {
   auto Gap = [](StringRef Why) -> V {
     return O{{"kind", "UNSUPPORTED"}, {"reason", Why.str()}};
   };
-  if (str(Old, "cpu") != "gfx1250" ||
-      str(Old, "triple") != "amdgcn-amd-amdhsa" ||
+  // The features of the subtarget depend on the operating system, and the model
+  // below has the set of HSA only.
+  auto Target = str(Old, "triple"), CPU = str(Old, "cpu");
+  Triple Parsed(Target);
+  if (CPU != "gfx1250" || !Parsed.isAMDGCN() ||
+      Parsed.getOS() != Triple::AMDHSA ||
       !StringRef(str(Old, "layout")).starts_with("e-"))
-    return Gap("selected target requires little-endian gfx1250 HSA");
+    return Gap("selected instructions need the default features of gfx1250 for "
+               "amdhsa, and the target triple is " +
+               Target + " with the CPU \"" + CPU + "\"");
   // The pinned GCNSubtarget prepends HSA defaults and disables the
   // other two sizes when Wave32 is explicitly requested.
   auto Features = str(Old, "features");
@@ -245,7 +252,7 @@ V bindSelected(const O &Old, const O &New, bool Cross, O &Location) {
           {"origin", Reads.count(R) ? "physicalLiveIn" : "incomingFrame"}});
   return O{{"kind", "Selected"},
            {"selected", Cross ? "gmir-to-machine-v1" : "machine-v1"},
-           {"target", "amdgcn-amd-amdhsa/gfx1250"},
+           {"target", Target + "/" + CPU},
            {"features", Features},
            {"waveSize", 32},
            {"entry", std::move(Entry)},

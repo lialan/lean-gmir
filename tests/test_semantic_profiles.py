@@ -36,7 +36,8 @@ class Profiles(unittest.TestCase):
 
     def test_stages_without_a_claim(self):
         for name, change, reason in (
-                ("failed", ("failedISel:      false", "failedISel:      true"), "profile"),
+                ("failed", ("failedISel:      false", "failedISel:      true"),
+                 "the two sides have different machine function properties"),
                 ("nonssa", ("isSSA:           true", "isSSA:           false"), "target or SSA transition")):
             with self.subTest(name):
                 out, run = self.compare(name, change)

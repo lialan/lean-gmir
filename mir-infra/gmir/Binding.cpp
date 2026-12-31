@@ -11,6 +11,7 @@
 #include "llvm/IR/Intrinsics.h"
 #include "llvm/IR/IntrinsicsAMDGPU.h"
 #include "llvm/Support/MathExtras.h"
+#include "llvm/TargetParser/Triple.h"
 #include <array>
 #include <optional>
 namespace mir {
@@ -2894,14 +2895,15 @@ static V bindModel(const Pair &P, const O &Analysis, O &Location,
       normalizeMIR(str(a, "mir")) == normalizeMIR(str(b, "mir")) &&
       field(a, "module") == field(b, "module"))
     return O{{"kind", "NO_GMIR_CHANGE"}};
-  bool wave32 = StringRef(str(f, "triple")).starts_with("amdgcn-") &&
-                str(f, "cpu") == "gfx1250" &&
+  auto Target = str(f, "triple"), CPU = str(f, "cpu");
+  // LLVM reads the names amdgcn and amdgpu*, also without a vendor and an
+  // operating system. No profile assumes an operating system: the capture has
+  // each fact that depends on it (AMDGPUFacts.h).
+  bool IsAMDGCN = Triple(Target).isAMDGCN();
+  bool gpu = IsAMDGCN && StringRef(CPU).starts_with("gfx");
+  bool wave32 = gpu && CPU == "gfx1250" &&
                 StringRef(str(f, "features")).contains("+wavefrontsize32");
-  bool gpu = (StringRef(str(f, "triple")).starts_with("amdgcn-") ||
-              StringRef(str(f, "triple")).starts_with("amdgpu")) &&
-             StringRef(str(f, "cpu")).starts_with("gfx");
-  auto Triple = str(f, "triple");
-  auto Arch = StringRef(Triple).split('-').first;
+  auto Arch = StringRef(Target).split('-').first;
   unsigned XLen = Arch == "riscv64" ? 64 : Arch == "riscv32" ? 32 : 0;
   bool AArch64 = Arch.starts_with("aarch64") || Arch == "arm64";
   bool BankSelection =
@@ -2910,9 +2912,14 @@ static V bindModel(const Pair &P, const O &Analysis, O &Location,
       StringRef(str(h, "properties")).contains(", Legalized") &&
       PropertiesOf(h) == PropertiesOf(f) + ", RegBankSelected" &&
       array(f, "blocks").size() == 1 && array(h, "blocks").size() == 1;
-  if ((!gpu && (!XLen || ToMachine) && !AArch64) ||
-      (!ToMachine && !BankSelection && PropertiesOf(f) != PropertiesOf(h)))
-    return gap("profile");
+  if (IsAMDGCN && !gpu)
+    return gap("the CPU \"" + CPU + "\" of the target triple " + Target +
+               " is not a gfx processor");
+  if (!gpu && (!XLen || ToMachine) && !AArch64)
+    return gap("no semantic profile for the target triple " + Target +
+               (XLen ? " after instruction selection" : ""));
+  if (!ToMachine && !BankSelection && PropertiesOf(f) != PropertiesOf(h))
+    return gap("the two sides have different machine function properties");
   if (!ToMachine && flag(f, "ssa") && f.getObject("frame") &&
       h.getObject("frame") && num(object(f, "frame"), "objects") &&
       num(object(h, "frame"), "objects") &&
@@ -3198,11 +3205,16 @@ static V bindModel(const Pair &P, const O &Analysis, O &Location,
       s.Preload = str(*X, "reg");
       s.EntryReads.try_emplace(s.Preload);
     }
-    if (s.Group &&
-        (!flag(*GPU, "immediateSize") || flag(*GPU, "localGlobals") ||
-         flag(*GPU, "ldsAttribute") || str(*GPU, "dynamicAlign") != "1" ||
-         num(*GPU, "ldsSize") > num(*GPU, "ldsLimit") ||
-         num(*GPU, "ldsSize") > 327680))
+    // selectGroupStaticSize gives a number for two operating systems only. The
+    // code for the others has a symbol, and the linker gives its value.
+    if (s.Group && !flag(*GPU, "immediateSize"))
+      return gap("the size of the local memory is a symbol for the target "
+                 "triple " +
+                 Target);
+    if (s.Group && (flag(*GPU, "localGlobals") || flag(*GPU, "ldsAttribute") ||
+                    str(*GPU, "dynamicAlign") != "1" ||
+                    num(*GPU, "ldsSize") > num(*GPU, "ldsLimit") ||
+                    num(*GPU, "ldsSize") > 327680))
       return gap("unresolved static LDS size");
     if (s.Wave && num(*GPU, "waveSize") != 32 && num(*GPU, "waveSize") != 64)
       return gap("unsupported wave width");

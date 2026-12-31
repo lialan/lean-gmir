@@ -415,8 +415,22 @@ if the full function is in one of these profiles:
 | AMDGPU with a `gfx` CPU | One block with integer and floating-point operations, some loads and stores, some fixed vectors, and a small number of intrinsics. More than one block with [floating-point operations](#floating-point-functions-with-blocks-loads-or-stores). Without them, more than one block only for `gfx1250` with Wave32, or for one supported branch pattern. |
 | AArch64 | One block with integer operations, fixed vectors in NEON registers, floating-point comparisons, minimum and maximum, and stores. |
 | RISC-V, 32-bit and 64-bit | One block with integer operations, some floating-point operations, and one pattern for scalable vector insertion. |
-| X86, ARM, MIPS | The tool can read the MIR, but there is no profile. Each changed function is `UNSUPPORTED` with the reason `profile`. |
+| X86, ARM, MIPS | The tool can read the MIR, but there is no profile. Each changed function is `UNSUPPORTED`, and the reason starts with `no semantic profile for the target triple`. |
 | Other targets | Not in the LLVM build. The tool cannot read the MIR. |
+
+A function is an AMDGPU function if LLVM reads its triple as AMDGPU, for example
+`amdgcn`, `amdgpu11.00`, `amdgcn-mesa-mesa3d`, `amdgcn-amd-amdpal` or
+`amdgcn-amd-amdhsa`. The meaning of the generic opcodes does not depend on the
+operating system. The tool reads from the LLVM capture the facts that can depend
+on it, and it does not assume the facts of `amdhsa`:
+
+- `llvm.amdgcn.groupstaticsize` is a number for `amdhsa` and `amdpal` only. For
+  the other systems it is a symbol that the linker replaces, so the function is
+  `UNSUPPORTED` and the reason names the triple.
+- The profiles after instruction selection are for `amdhsa` only.
+- The two sides must have the same text of the triple. For `amdgcn` against
+  `amdgcn-amd-amdhsa` the function is `UNSUPPORTED` with the reason
+  `target or SSA transition`.
 
 These limits also apply:
 
