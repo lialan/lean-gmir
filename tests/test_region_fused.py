@@ -16,11 +16,10 @@ import unittest
 import region_fixtures as fx
 import float_model
 import float_reference as ref
-import float_wide
 import float_minmax_cases
 import float_wide_cases
 import native_report
-from float_format import FORMATS
+from float_cases import FRACTION, LEAN, WIDTH
 from float_ledger import AXIOM_LISTS, LEDGER
 from float_verdicts import PROVED, REFUTED, REJECTED, Verdicts, modules, rejected, run_lean, run_legal, undeclared
 from float_wide_cases import EXTREMA, FUSED, FUSION, NEEDS_ENVIRONMENT, OPEN
@@ -32,18 +31,23 @@ IDS = [f"29B{n}" for n in range(10, 14)]
 DEFAULT = "attributes #0 = { "
 
 
-def site_cases(f, op):
+def lean_name(op):
+    """The name of a minimum or maximum operation in `GMIR.FPExtreme`."""
+    return op.removeprefix("G_F").lower()
+
+
+def site_cases(ty, op):
     """For each named expression give operands, reading, choice, result, fixed result and exact result."""
-    one = float_wide_cases.one(f.name)
-    sign = f.signbit
-    inf = (1 << (f.width - 1)) - (1 << f.frac)
-    preferred = inf | 1 << (f.frac - 1)
+    one = float_wide_cases.one(ty)
+    sign = 1 << WIDTH[ty] - 1
+    inf = ref.infinity(ty)
+    preferred = inf | 1 << FRACTION[ty] - 1
     if op == "fma":
-        xs, value = float_wide_cases.fusion(f.name)
+        xs, value = float_wide_cases.fusion(ty)
         yield "cancellation", xs, {}, 0, value, value, value
         yield "invalid", (inf, 0, one), {}, 0, preferred, preferred, None
         yield "negative_zero", (sign, one, sign), {}, 0, sign, sign, sign
-        if f.name == "bf16":
+        if ty == "bf16":
             yield "one_rounding", float_wide_cases.BF16_OPEN, {}, 0, 0x3f91, None, None
             yield "through_single", float_wide_cases.BF16_OPEN, {"doubled": True}, 0, 0x3f90, None, None
     else:
@@ -91,18 +95,18 @@ def inputs(name, old):
     registers = sorted(set(re.findall(r"= COPY (\$\w+)", text)))
     if not registers:
         return {}
-    ty = next(t for t in re.findall(r"_\((\w+)\)", text) if t in FORMATS)
-    f, one = FORMATS[ty], float_wide_cases.one(ty)
-    snan = (f.top << f.frac) | 1
-    quiet = (f.top << f.frac) | (1 << (f.frac - 1))
+    ty = next(t for t in re.findall(r"_\((\w+)\)", text) if t in WIDTH)
+    one, sign = float_wide_cases.one(ty), 1 << WIDTH[ty] - 1
+    snan = ref.infinity(ty) | 1
+    quiet = ref.infinity(ty) | 1 << FRACTION[ty] - 1
     # Distinct finite numbers separate minimum from maximum and expose a lost second use.
-    values = (one, one | f.signbit, one)
+    values = (one, one | sign, one)
     if name.startswith(("fuse", "split", "fma_to_fmad", "fmad_to_fma", "second_use")):
         values = float_wide_cases.fusion(ty)[0]
     elif name.startswith("fma_plus_zero"):
-        values = (f.signbit,)
+        values = (sign,)
     elif name == "clamp_exchanged":
-        values = (0, one, one | f.signbit)
+        values = (0, one, one | sign)
     elif name in ("fma_exchanged", "minimum_exchanged"):
         values = (SNAN, ONE, ONE)
     elif name == "fma_one_to_add":
@@ -120,7 +124,7 @@ def inputs(name, old):
         if left[:4] == right[:4]:
             # A propagating operation returns NaN instead of the number. IEEE quiets a signaling operand.
             if OPEN.get(name) == "zeros":
-                values = (0, f.signbit)
+                values = (0, sign)
             elif left.endswith("imum") or right.endswith("imum"):
                 values = (quiet, one)
             else:
@@ -164,10 +168,10 @@ class Lean(unittest.TestCase):
     def test_the_python_results_are_the_lean_results(self):
         """`Semantics` compares the same Python functions with the reference."""
         rows = []
-        for f in FORMATS.values():
-            for name, op in float_wide.WIDE.items():
-                lean = f"(FPWide.{'fma' if op == 'fma' else 'extreme .' + op} {f.lean})"
-                for _, xs, reading, n, want, fixed, exact in site_cases(f, op):
+        for ty, f in LEAN.items():
+            for op in ("fma", *map(lean_name, EXTREMA)):
+                lean = f"(FPWide.{'fma' if op == 'fma' else 'extreme .' + op} {f})"
+                for _, xs, reading, n, want, fixed, exact in site_cases(ty, op):
                     args = " ".join(map(str, xs))
                     env = "{ FPEnv.none with doubled := true }" if reading else "FPEnv.none"
                     rows.append((f"{lean}.run {env} {args} {n}", str(want)))
@@ -181,15 +185,15 @@ class Lean(unittest.TestCase):
         """`fmaRun`, `fmadRun` and `extremeRun` for a target that has the extra payload 5."""
         rows = []
         # Choice 46 asks for the extra payload of the target. Both halves of FMAD use this choice.
-        for f in FORMATS.values():
-            x, y, z = (f.top << f.frac) | 1, 0, 0
+        for ty, f in LEAN.items():
+            x, y, z = ref.infinity(ty) | 1, 0, 0
             extra = 8 * 5 + 6
-            want = (f.top << f.frac) | (1 << (f.frac - 1)) | 5
+            want = ref.infinity(ty) | 1 << FRACTION[ty] - 1 | 5
             target = "{ FPEnv.none with extra := fun _ _ p => p == 5 }"
-            n = extra | extra << f.coins
-            rows += [(f"fmaRun {target} {f.lean} {x} {y} {z} {extra}", want), (f"fmadRun {target} {f.lean} {x} {y} {z} {n}", want)]
-            for op in float_wide.EXTREMA.values():
-                rows.append((f"extremeRun {target} .{op} {f.lean} {x} {x} {extra}", want))
+            n = f"({extra} + {extra} * 2 ^ FPFormat.coins {f})"
+            rows += [(f"fmaRun {target} {f} {x} {y} {z} {extra}", want), (f"fmadRun {target} {f} {x} {y} {z} {n}", want)]
+            for op in map(lean_name, EXTREMA):
+                rows.append((f"extremeRun {target} .{op} {f} {x} {x} {extra}", want))
         tests = [f"({a} == {b})" for a, b in rows]
         run_lean(self, text="import GMIR.FPWideRules\nopen GMIR\n" + "".join(
             f"example : ([{', '.join(tests[k:k + 100])}] : List Bool).all id = true := by decide +kernel\n" for k in range(0, len(tests), 100)))
@@ -296,7 +300,7 @@ class Production(Verdicts, unittest.TestCase):
                     apart = ref.fmad(ty, *bits)
                     self.assertNotEqual(ref.fma(ty, *bits), apart, [hex(x) for x in bits])
                     if ty == "bf16":
-                        self.assertNotEqual(float_wide.fused_twice(*bits), apart, [hex(x) for x in bits])
+                        self.assertNotIn(apart, float_model.wide("G_FMA", ty, bits, float_model.Target(doubled=True)), [hex(x) for x in bits])
 
     def test_29b11(self):
         self.item("29B11", 18, 10, 2)

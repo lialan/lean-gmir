@@ -14,6 +14,7 @@ import region_fixtures as fx
 from float_cases import KEYWORD, WIDTH, canonical, declared, keep, live, number, observed, trip
 
 PROVED, REFUTED = "PROVED", "REFUTED"
+KINDS = {"ieee": ".ieee", "preservesign": ".preserveSign", "positivezero": ".positiveZero"}     # The names of `GMIR.Flush`.
 PAIRS = [(a, b) for a in WIDTH for b in WIDTH if WIDTH[a] != WIDTH[b]]
 
 

@@ -9,6 +9,7 @@ PROVED, REFUTED = "PROVED", "REFUTED"
 KEYWORD = dict(f16="half", bf16="bfloat", f32="float", f64="double")
 FRACTION = dict(f16=10, bf16=7, f32=23, f64=52)
 WIDTH = dict(f16=16, bf16=16, f32=32, f64=64)
+LEAN = dict(f16=".half", bf16=".bfloat", f32=".single", f64=".double")     # The names of `GMIR.FPFormat`.
 
 
 def boundary(ty):

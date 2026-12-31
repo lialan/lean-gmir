@@ -57,9 +57,11 @@ for name in RECALCULATED:
 #   with `contract`, and for a sum with `contract` and a constant operand. a / (b / c) has no model, so it has no proof.
 #   One product with `contract` alone has no rewrite, so the wrong pair has a counterexample.
 # - 21d418bb: an operation without a meaning is equal to the same operation with equal operands.
+# - `fuse_bf16` is LICENSED too. G_FADD and G_FMUL on bf16 have their model (`arithRun`), G_FMA on bf16 permits one rounding and two
+#   (`fmaValue` in GMIR/FPFused.lean), and the fused form that `contract` permits is the same operation as the new G_FMA.
 # - 6f0b880b, 270ebaac and 214f8860 give G_FREM, G_FLDEXP and G_FMODF their exact meaning.
 ANSWERS = {
-    **dict.fromkeys(("fuse", "fuse_f64", "fuse_keeps_flag", "fuse_older_types", "intersection", "reciprocal", "reciprocal_f16", "reciprocal_back",
+    **dict.fromkeys(("fuse", "fuse_bf16", "fuse_f64", "fuse_keeps_flag", "fuse_older_types", "intersection", "reciprocal", "reciprocal_f16", "reciprocal_back",
                      "five_thirds_f16", "five_thirds_f32", "five_thirds_f64", "divisor_subnormal", "reassociate", "reassociate_product",
                      "kept_reassociate"), LICENSED),
     **dict.fromkeys(("fuse_witness_kept", "approx_fsin_kept", "approx_flog2_kept"), PROVED),
@@ -308,7 +310,7 @@ class Production(Verdicts, unittest.TestCase):
 
     def test_29c11(self):
         """The refutation without the flag has operands for which one rounding and two differ."""
-        self.item("29C11", 3, 6, 6, licensed=4)
+        self.item("29C11", 3, 6, 5, licensed=5)
         for name in ("fuse_without", "fuse_only_mul", "fuse_only_add"):
             inputs = self.rows[name]["function"]["inputs"]
             bits = [inputs[f"$vgpr{k}"] for k in range(3)]

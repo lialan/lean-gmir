@@ -17,7 +17,7 @@ import float_reference as ref
 import memory_cases
 import native_report
 from float_arith_cases import (arithmetic_cases, comparison_cases, roots, CLASSES, NEEDS_ENVIRONMENT, PREDICATES, inverse, swapped)
-from float_format import FORMATS
+from float_cases import LEAN, WIDTH
 from float_verdicts import PROVED, REFUTED, REJECTED, Verdicts, modules, run_lean, run_legal
 from slots import slot
 from test_flags import AXIOMS
@@ -137,18 +137,18 @@ example (x : BitVec 16) :
     def test_the_python_results_are_the_lean_results(self):
         """29B09: `Semantics` compares the same Python functions with the reference."""
         rows = []
-        for f in FORMATS.values():
-            for op, x, y, want in arithmetic_cases(f.name).values():
-                rows.append((f"FPFormat{f.lean}.arith .{op} {x} {y}", want, "some "))
+        for ty, f in LEAN.items():
+            for op, x, y, want in arithmetic_cases(ty).values():
+                rows.append((f"FPFormat{f}.arith .{op} {x} {y}", want, "some "))
                 if want is not None:
-                    rows.append((f"arithRun .none .{op} {f.lean} {x} {y} 0", want, ""))
-            for x, want in roots(f.name).values():
-                rows.append((f"FPFormat{f.lean}.root {x}", want, "some "))
+                    rows.append((f"arithRun .none .{op} {f} {x} {y} 0", want, ""))
+            for x, want in roots(ty).values():
+                rows.append((f"FPFormat{f}.root {x}", want, "some "))
                 if want is not None:
-                    rows.append((f"rootRun .none {f.lean} {x} 0", want, ""))
-            if f.name != "bf16":
-                bits = f"BitVec.ofNat {f.width}"
-                rows += [(f"FPBits.orderBit ({bits} {x}) ({bits} {y})", bit, "") for x, y, bit in comparison_cases(f.name).values()]
+                    rows.append((f"rootRun .none {f} {x} 0", want, ""))
+            if ty != "bf16":
+                bits = f"BitVec.ofNat {WIDTH[ty]}"
+                rows += [(f"FPBits.orderBit ({bits} {x}) ({bits} {y})", bit, "") for x, y, bit in comparison_cases(ty).values()]
         rows += [(f"FPBits.classBit ({x}#32)", 1 << k, "") for k, x in enumerate(CLASSES.values())]
         tests = [f"({a} == {'none' if b is None else some + str(b)})" for a, b, some in rows]
         run_lean(self, text="import GMIR.FPProgram\nopen GMIR\n" + "".join(
@@ -192,7 +192,7 @@ class Production(Verdicts, unittest.TestCase):
 
     def test_29b03(self):
         self.item("29B03", 3, 2)
-        self.assertTrue(FORMATS["f32"].is_nan(self.witness("self_equal")))
+        self.assertEqual(ref.decode("f32", self.witness("self_equal"))[0], ref.NAN)
 
     def test_29b04(self):
         self.item("29B04", 19, 24)
@@ -216,7 +216,7 @@ class Production(Verdicts, unittest.TestCase):
 
     def test_29b08(self):
         self.item("29B08", 12, 5)
-        self.assertEqual(FORMATS["f32"].sign(self.witness("sqrt_of_abs")), 1)
+        self.assertEqual(self.witness("sqrt_of_abs") >> 31, 1)
 
     def test_29b09(self):
         """One exact and one rounded result in each format. f32 has its cases in the other items."""

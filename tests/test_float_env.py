@@ -12,10 +12,9 @@ import unittest
 import native_report
 import region_fixtures as fx
 import mode_cases
-import region_float as rf
 from float_site_cases import CASES
-from mode_cases import moded
-from region_float import FORMATS
+from mode_cases import KINDS, moded
+from float_cases import LEAN
 from test_regions import gmir
 
 
@@ -26,9 +25,9 @@ class Lean(unittest.TestCase):
         rows, want = [], []
         for a, b, x, modes, reading, n, result, _ in mode_cases.SITES.values():
             flags = " ".join(str(v).lower() for v in reading)
-            formats = " ".join(FORMATS[t].lean for t in (a, b) if t)
+            formats = " ".join(LEAN[t] for t in (a, b) if t)
             name = "castIn" if b else "canonIn"
-            rows.append(f"{name} (env {flags}) {' '.join(rf.LEAN[m] for m in modes)} {formats} {x} {n}")
+            rows.append(f"{name} (env {flags}) {' '.join(KINDS[m] for m in modes)} {formats} {x} {n}")
             want.append(result)
         parts = [rows[k:k + 100] for k in range(0, len(rows), 100)]
         text = ("import GMIR.FPMode\nopen GMIR Lean\nset_option maxRecDepth 100000\n"

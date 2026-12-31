@@ -12,31 +12,31 @@ import unittest
 import region_fixtures as fx
 import float_minmax_cases
 import float_model
-import float_wide
 import float_wide_cases
-from float_format import FORMATS
+from float_cases import LEAN, WIDTH
+from mode_cases import KINDS
 from float_minmax_cases import LIMIT, LIMITS, texts
 from float_verdicts import PROVED, REFUTED, REJECTED, Verdicts, evident, run_lean, run_legal
 from float_wide_cases import EXTREMA
 import test_region_fused
 
 CASES = float_minmax_cases.build()
-KINDS = {"ieee": ".ieee", "preservesign": ".preserveSign", "positivezero": ".positiveZero"}
 
 
-def sites(f, op):
+def sites(ty, op):
     """Use the opposite normal operand so that the extremum returns the small operand."""
-    other = float_wide_cases.one(f.name) | (0 if op.startswith("min") else f.signbit)
-    tiny, negative = (1, other, other), (f.signbit | 1, other, other)
+    sign = 1 << WIDTH[ty] - 1
+    other = float_wide_cases.one(ty) | (0 if op.startswith("min") else sign)
+    tiny, negative = (1, other, other), (sign | 1, other, other)
     given, made = ("preservesign", "ieee"), ("ieee", "preservesign")
     # Operands, modes, honors mode, choice, result, fixed, exact.
     return {
         "input_ignored": (tiny, given, False, 0, 1, None, None),
         "input_flushed": (tiny, given, True, 0, 0, None, None),
-        "negative_zero": (negative, given, True, 0, f.signbit, None, None),
+        "negative_zero": (negative, given, True, 0, sign, None, None),
         "sign_lost": (negative, ("positivezero", "ieee"), True, 0, 0, None, None),
         "output_kept": (tiny, made, True, 0, 1, 1, None),
-        "output_flushed": (tiny, made, True, 2 << f.coins, 0, None, None),
+        "output_flushed": (tiny, made, True, f"(2 * 2 ^ FPFormat.coins {LEAN[ty]})", 0, None, None),
         "equal_normals": ((other,) * 3, made, True, 0, other, other, other),
     }
 
@@ -103,10 +103,10 @@ example : run .none 0x7f800005 4 (.maximum 0) = 0x7f800005 := by decide +kernel
 
     def test_the_python_results_are_the_lean_results(self):
         tests = []
-        for f in FORMATS.values():
-            for op in float_wide.EXTREMA.values():
-                for xs, modes, obeyed, n, result, fixed, exact in sites(f, op).values():
-                    lean = f"(FPWide.extremeIn {' '.join(KINDS[m] for m in modes)} .{op} {f.lean})"
+        for ty, f in LEAN.items():
+            for op in map(test_region_fused.lean_name, EXTREMA):
+                for xs, modes, obeyed, n, result, fixed, exact in sites(ty, op).values():
+                    lean = f"(FPWide.extremeIn {' '.join(KINDS[m] for m in modes)} .{op} {f})"
                     args = " ".join(map(str, xs))
                     env = f"{{ FPEnv.none with flushed := {str(obeyed).lower()} }}"
                     tests.append(f"({lean}.run {env} {args} {n} == {result})")

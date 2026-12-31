@@ -28,6 +28,8 @@ NOW_DECIDED = dict(
     remainder="PROVED",                 # The same G_FREM with the same operands after two G_FNEG (6f0b880b).
     double_remainder="PROVED",          # The same, with the same value in both operands (6f0b880b).
     abs_by_register="PROVED",           # A mask of the complete register clears the two sign bits (910259f7).
+    # G_ADD on <2 x f16> is legal MIR, and it adds the bits of each lane as integers. The new side inverts the bits.
+    gap_integer_add="REFUTED",
     fmad_lack_fuse="PROVED")            # G_FMAD is the product and then the sum, and its operand is one of the two reads (b54ac1fb).
 LISTED = json.loads((Path(__file__).resolve().parent / "native_gaps.json").read_text())
 # The text of the theorem of each verdict about a function. A proof is about each entry state, or about each one that the entry

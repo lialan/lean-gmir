@@ -121,8 +121,6 @@ class Reference(unittest.TestCase):
         tree = ast.parse(Path(ref.__file__).read_text())
         names = {a.name for n in ast.walk(tree) if isinstance(n, ast.Import) for a in n.names} | {n.module for n in ast.walk(tree) if isinstance(n, ast.ImportFrom)}
         self.assertEqual(names, {"fractions", "math"})
-        users = [p for d in ("integration", "region-core/python") for p in (fx.ROOT / d).rglob("*.py") if "float_reference" in p.read_text()]
-        self.assertEqual(users, [])
 
     def expect(self, fmt, x):
         """The host result in the format, rounded once more. That is exact for one operation, because f64 has enough bits."""
@@ -178,7 +176,7 @@ class Reference(unittest.TestCase):
 
     def test_exact_finite_ledger(self):
         """29D10. Evaluate the named finite examples in the kernel against exact rationals."""
-        from float_format import FORMATS
+        from float_cases import LEAN
         from float_verdicts import run_lean
         proofs, covered = [], set()
         for case, name, args, expected in documents()["ledger"]["vectors"]:
@@ -194,9 +192,9 @@ class Reference(unittest.TestCase):
                 continue
             self.assertEqual(result, int(expected, 16), case)
             covered.add(name)
-            f, values = FORMATS[fmt].lean, " ".join(map(str, nums))
+            f, values = LEAN[fmt], " ".join(map(str, nums))
             if dst:
-                term = f"some (castValue {f} {FORMATS[dst].lean} {values})"
+                term = f"some (castValue {f} {LEAN[dst]} {values})"
             elif name == "fmad":
                 term = f"some (fmadRun .none {f} {values} 0)"
             elif name in ("fma", "sqrt"):

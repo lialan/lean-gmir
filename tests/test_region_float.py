@@ -15,13 +15,13 @@ import float_cases
 import float_model
 import float_reference as ref
 import native_report
-from float_format import FORMATS
+from float_cases import FRACTION, LEAN, WIDTH
 from float_verdicts import PROVED, REFUTED, REJECTED, Verdicts, modules, run_lean, run_legal
 from slots import slot
 from test_flags import AXIOMS
 
 CASES = float_cases.build()
-PAIRS = [(a, b) for a in FORMATS for b in FORMATS if FORMATS[a].width != FORMATS[b].width]
+PAIRS = [(a, b) for a in WIDTH for b in WIDTH if WIDTH[a] != WIDTH[b]]
 # 29A01: the frozen patterns of tests/data/float-ledger.json as numbers. The two signs of 0, the least and the largest subnormal, the
 # least and the largest normal number, infinity, the quiet and the signaling NaN, then 1.0.
 BOUNDARY = {ty: [int(x, 16) for x in text.split()] for ty, text in dict(
@@ -95,13 +95,13 @@ class Import(unittest.TestCase):
     def test_the_boundary_is_the_frozen_list(self):
         """29A01: each pattern that the ledger names is in the cases, and its negative form too."""
         rows = json.loads((fx.ROOT / "tests/data/float-ledger.json").read_text())["items"]["29A01"]["cases"]
-        self.assertEqual(set(rows), set(FORMATS))
-        for ty, f in FORMATS.items():
+        self.assertEqual(set(rows), set(WIDTH))
+        for ty, w in WIDTH.items():
             with self.subTest(ty):
                 self.assertEqual(float_cases.boundary(ty), BOUNDARY[ty])
                 named = {int(x, 16) for x in re.findall(r"0x([0-9a-f]+)", rows[ty]["expected"])}
                 self.assertEqual(bool(named), ty != "f64")
-                self.assertLessEqual(named | {x | f.signbit for x in named}, set(BOUNDARY[ty]))
+                self.assertLessEqual(named | {x | 1 << w - 1 for x in named}, set(BOUNDARY[ty]))
                 # The same boundaries in each format: each class of llvm.is.fpclass with the same number of patterns.
                 self.assertEqual(*([sorted(ref.class_bit(t, x) for x in BOUNDARY[t]) for t in (ty, "f32")]))
 
@@ -114,19 +114,18 @@ class Lean(unittest.TestCase):
     def test_the_lean_functions_give_the_stated_results(self):
         rows = []
         for a, b in PAIRS:
-            f, g = FORMATS[a], FORMATS[b]
+            f, g = LEAN[a], LEAN[b]
             # Choice 4 carries the high payload and the signaling bit, even with discarded high choice bits.
-            nan = (f.top << f.frac) | (1 << (f.frac - 2))
-            want = (g.top << g.frac) | (1 << (g.frac - 2))
-            n = 4 + (1 << g.coins)
-            rows.append(f"(castRun .none {f.lean} {g.lean} {nan} ({n} % 2 ^ FPFormat.coins {g.lean}), {want})")
-            rows.append(f"(castRun .none {f.lean} {g.lean} {f.signbit} 0, {g.signbit})")
+            nan = ref.infinity(a) | 1 << FRACTION[a] - 2
+            want = ref.infinity(b) | 1 << FRACTION[b] - 2
+            rows.append(f"(castRun .none {f} {g} {nan} ((4 + 2 ^ FPFormat.coins {g}) % 2 ^ FPFormat.coins {g}), {want})")
+            rows.append(f"(castRun .none {f} {g} {1 << WIDTH[a] - 1} 0, {1 << WIDTH[b] - 1})")
         parts = [rows[k:k + 200] for k in range(0, len(rows), 200)]
         text = "import GMIR.FPProgram\nopen GMIR\n" + "".join(
             f"example : ([{', '.join(p)}] : List (Nat × Nat)).all (fun x => x.1 == x.2) = true := by decide +kernel\n" for p in parts)
         # 29A01: `boundary_classes` is about the frozen patterns.
-        text += "".join(f"example : (FPFormat.boundary {f.lean}).map Prod.fst = {BOUNDARY[f.name]} := by decide +kernel\n"
-                        for f in FORMATS.values())
+        text += "".join(f"example : (FPFormat.boundary {f}).map Prod.fst = {BOUNDARY[ty]} := by decide +kernel\n"
+                        for ty, f in LEAN.items())
         run_lean(self, text=text)
 
 
@@ -150,7 +149,7 @@ class Production(Verdicts, unittest.TestCase):
         self.assertEqual({n for n, c in CASES.items() if c[3] is None}, float_cases.OPEN)
 
     def test_29a01(self):
-        for ty in FORMATS:
+        for ty in WIDTH:
             self.decided(PROVED, "import_" + ty)
             self.decided(REFUTED, "import_quieted_" + ty)
 

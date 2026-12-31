@@ -16,7 +16,8 @@ import native_report
 import region_fixtures as fx
 from float_arith_cases import arithmetic_cases
 from arith_site_cases import ARITH, COMPARE, inverse, swapped
-from region_float import BFLOAT, FORMATS
+from float_cases import FRACTION, LEAN, WIDTH
+import float_reference as ref
 from test_float_sites import AXIOMS
 from test_regions import gmir
 
@@ -81,20 +82,20 @@ class Lean(unittest.TestCase):
 
     def test_the_lean_functions_give_the_same_results(self):
         rows, want = [], []
-        for f in FORMATS.values():
-            name, w = "FPFormat" + f.lean, f.width
-            for op, x, y, expected in arithmetic_cases(f.name).values():
+        for ty, f in LEAN.items():
+            name, w, sign = "FPFormat" + f, WIDTH[ty], 1 << WIDTH[ty] - 1
+            for op, x, y, expected in arithmetic_cases(ty).values():
                 # Choice zero is the preferred NaN for an invalid operation.
-                value = (f.top << f.frac | 1 << (f.frac - 1)) if expected is None else expected
+                value = ref.infinity(ty) | 1 << FRACTION[ty] - 1 if expected is None else expected
                 rows.append(f"arithRun env .{op} {name} {x} {y} 0")
                 want.append(value)
-                if f is not BFLOAT:
+                if ty != "bf16":
                     rows.append(f'(FloatingFold.binary "F{op.upper()}" 1 {x}#{w} {y}#{w}).1.toNat')
                     want.append(value)
-            rows.append(f"rootRun env {name} {f.signbit} 0")
-            want.append(f.signbit)
-            if f is not BFLOAT:
-                rows += [f"FPBits.orderBit 0#{w} {f.signbit}#{w}", f"FPBits.classBit {f.signbit}#{w}"]
+            rows.append(f"rootRun env {name} {sign} 0")
+            want.append(sign)
+            if ty != "bf16":
+                rows += [f"FPBits.orderBit 0#{w} {sign}#{w}", f"FPBits.classBit {sign}#{w}"]
                 want += [1, 32]
         # One list for each group of rows, because the elaborator reads a long list slowly.
         parts = [rows[k:k + 100] for k in range(0, len(rows), 100)]

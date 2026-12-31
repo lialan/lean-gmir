@@ -18,8 +18,8 @@ import float_model
 import mode_cases
 import native_report
 from float_verdicts import run_legal, unanswered
-from float_format import FORMATS
-from mode_cases import LIMITS, limited, moded
+from float_cases import LEAN
+from mode_cases import KINDS, LIMITS, limited, moded
 from slots import each, slot
 from test_flags import AXIOMS, environment, gmir, replay
 from test_float_inventory import compiler, need
@@ -136,10 +136,9 @@ class Lean(unittest.TestCase):
 
     def test_the_python_results_are_the_lean_results(self):
         rows = []
-        names = {"ieee": ".ieee", "preservesign": ".preserveSign", "positivezero": ".positiveZero"}
         for a, b, x, modes, reading, n, want, stable in mode_cases.SITES.values():
-            given = " ".join(names[m] for m in modes)
-            formats = " ".join(FORMATS[t].lean for t in (a, b) if t)
+            given = " ".join(KINDS[m] for m in modes)
+            formats = " ".join(LEAN[t] for t in (a, b) if t)
             kind = "castIn" if b else "canonIn"
             result = f"some {stable}" if stable is not None else "none"
             rows.append(f"(FPOp.fixed (.{kind} {given} {formats}) {x} {n} == {result})")
