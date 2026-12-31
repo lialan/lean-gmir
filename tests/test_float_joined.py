@@ -133,7 +133,9 @@ class Joined(unittest.TestCase):
             text = float_pairs.snapshots({"open_root": (stored_sum(root), stored_sum(approximate), None)})
             rows, (again,) = run_legal(Path(tmp) / "access", text)
         unanswered(self, rows["open_root"], again)
-        self.assertEqual(rows["open_root"]["status"], "UNKNOWN")
+        # An operation without a bit-exact meaning has no model together with a memory access (21d418bb).
+        self.assertEqual((rows["open_root"]["status"], rows["open_root"]["reason"]),
+                         ("UNSUPPORTED", "G_FSQRT with the flag afn together with a memory access or a call: G_STORE"))
 
     def test_two_stores(self):
         # Opposite signs of the preferred quiet NaN can be stored only by two choices.
