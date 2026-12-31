@@ -27,10 +27,12 @@ NOW_DECIDED = dict(
 LISTED = json.loads((Path(__file__).resolve().parent / "native_gaps.json").read_text())
 # The text of the theorem of each verdict about a function. A proof is about each entry state, or about each one that the entry
 # contract permits. A counterexample is an entry state that the contract permits. A LICENSED claim has the statement of a proof.
+# With --total a claim is about the entry states with a value in each input that the program needs.
 ON = r"(?: \(GMIR\.EntryContract\.Holds [^()]*\))"
-PROOF = rf"beforeP\.Refines(?: contract)? afterP|beforeP\.RefinesOn(?: contract)? afterP{ON}"
+TOTAL = r"beforeP\.Total afterP \(DefinedOn admissibleInputs\)"
+PROOF = rf"{TOTAL}|beforeP\.Refines(?: contract)? afterP|beforeP\.RefinesOn(?: contract)? afterP{ON}"
 STATEMENTS = dict(PROVED=PROOF, LICENSED=PROOF,
-                  REFUTED=rf"¬beforeP\.RefinesOn(?: contract)? afterP{ON}|beforeP\.RefutedOn afterP{ON}")
+                  REFUTED=rf"¬{TOTAL}|¬beforeP\.RefinesOn(?: contract)? afterP{ON}|beforeP\.RefutedOn afterP{ON}")
 # The driver counts the registers of the entry block from this number.
 ENTRY = 1 << 20
 
@@ -167,17 +169,18 @@ def counterexample(out, row):
 
 
 def directions(row):
-    """The direction of each claim of a row, with the claim. A row of `gmir diff` without --forward has two claims, and its own status
-    is about both of them."""
-    found = {"new_refines_old": dict(row, status=row.get("forwardStatus", row["status"]))}
-    if "reverse" in row:
-        found["old_refines_new"] = dict(row["reverse"], index=row["index"])
-    return found
+    """The direction of each claim of a row, with the claim. A row of `gmir diff` without --forward has two claims. Its own status,
+    basis and conclusion are about both of them, so the first claim has only its status here."""
+    if "forwardStatus" not in row:
+        return {row["direction"]: row}
+    first = {k: v for k, v in row.items() if k not in ("basis", "conclusion", "reverse")}
+    return dict(new_refines_old=dict(first, status=row["forwardStatus"], direction="new_refines_old"),
+                old_refines_new=dict(row["reverse"], index=row["index"]))
 
 
 def verdict(out, row):
     """What the kernel checked about the complete function, or None. `row` has one direction."""
-    if row["status"] not in DECIDED or row["scope"] != "Function":
+    if row["status"] not in DECIDED or row.get("scope") != "Function":
         return None
     text = claim(out, row)
     allowed, = set(re.findall(r"unless \[(.*?)\]\.contains ax", text))
@@ -199,9 +202,10 @@ def stated(function):
 
 
 def decided(out, row):
-    """The row with `function`, the verdict about the complete function. The claim `reverse` of the row has its own `function`."""
-    first, *other = (verdict(out, x) for x in directions(row).values())
-    return dict(row, function=first, **{"reverse": dict(row["reverse"], function=x) for x in other})
+    """The row with `function`, the verdict about the complete function. The claim `reverse` of the row has its own `function`.
+    A row without a claim about the function has no scope and no basis."""
+    first, *other = (dict(x, function=verdict(out, x)) for x in directions(row).values())
+    return dict(dict(scope=None, basis=None) | row, function=first["function"], **{"reverse": x for x in other})
 
 
 def functions(out):
@@ -213,6 +217,25 @@ def functions(out):
         assert not rows.keys() & new.keys(), "one name in two runs"
         rows |= new
     return rows
+
+
+def claims(out):
+    """(name, direction) -> the claim, with `function`. A run without --forward has the two directions of each function."""
+    found = {}
+    for run in load(out)["runs"]:
+        for name, row in run["functions"].items():
+            for direction, one in directions(row).items():
+                assert (name, direction) not in found, "one name in two runs"
+                found[name, direction] = dict(one, function=verdict(out, one))
+    return found
+
+
+def accepted(out, reply):
+    """The manifests of a strict replay that accepts all rows. `reply` is the exit code, the answer and stderr."""
+    code, answer, error = reply
+    if code:
+        raise AssertionError(f"exit code {code}: {error}"[:3000])
+    return manifests(out, answer)
 
 
 def manifests(out, answer):

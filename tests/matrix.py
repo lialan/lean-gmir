@@ -106,7 +106,7 @@ WHOLE = {("test_" + m, c) for m, c in (
     *(("historical_loads", x) for x in ("Historical", "Demonstration", "Mutants")),
     *(("bulk", x) for x in ("Copies", "Moves", "Fills")), *(("composition", x) for x in ("Regions", "Loops", "Refusals")),
     *(("free", x) for x in ("Values", "Copies")), *(("memory_kernel", x) for x in ("Kernel", "Compute")), ("memory_model", "Model"), ("bulk_legalizer", "Legalizer"),
-    *(("memory_acceptance", x) for x in ("Lanes", "Bits", "Frames", "Entries", "Cache")),
+    *(("memory_acceptance", x) for x in ("Lanes", "Bits", "Frames", "Entries")),
     *(("widths", x) for x in ("Scalar", "AnyExtended", "ZeroExtended", "SignExtended", "Stores", "Copies", "Moves", "Fills")),
     *(("resize", x) for x in ("Forward", "Parts", "Dead", "Merged")), *(("summary", x) for x in ("Regions", "Order")),
     *(("stores", x) for x in ("Overlap", "Narrow", "Indexed", "Vectors", "Widths", "Order", "Ranges", "Paths", "Real")),

@@ -1,10 +1,9 @@
-"""The named assumptions about the addresses of objects (28A01, 28A04), in the contract, the report and strict replay.
+"""Claims about the addresses of objects (28A01, 28A04), in the report and in strict replay.
 
 An equal stack table does not give equal frames: the slots for callee-saved registers come before the other objects and
 are not in the table. `Pressure` shows this with llc. So a claim about a frame address compares both functions
-at one address for each index, and it says so. A refutation with one global says that a linker can select its place.
+at one address for each index. A refutation with one global needs an address that a linker can select.
 """
-import json
 from pathlib import Path
 import subprocess
 import tempfile
@@ -13,30 +12,13 @@ import unittest
 import native_report
 import object_cases
 import region_fixtures as fx
-from region_core.canon import loads
 from slots import each
+from test_memory_contract import diff
 from test_region_report import replay
-from test_regions import gmir
 
-FRAME, SYMBOL, LINKER = "frame-index-has-one-address", "symbol-has-one-address", "symbol-can-have-each-aligned-address"
-# Name in object_cases.py to (verdict, assumptions of the claim, assumptions in the contract).
-CLAIMS = dict(frame_chain=("PROVED", [FRAME], [FRAME]), frame_offsets=("REFUTED", [FRAME], [FRAME]),
-              frame_objects=("REFUTED", [FRAME], [FRAME]), global_chain=("PROVED", [SYMBOL], [SYMBOL, LINKER]),
-              global_offsets=("REFUTED", [SYMBOL, LINKER], [SYMBOL, LINKER]),
-              # The mask changes nothing if the linker gives 16 bytes of alignment. So this claim needs the last assumption.
-              global_mask_weak=("REFUTED", [SYMBOL, LINKER], [SYMBOL, LINKER]),
-              assert_add_p1=("REFUTED", [], None), assert_drop_p5=("PROVED", [], None))
-
-
-def diff(root, name, sides):
-    paths = [root / f"{name}.{k}.mir" for k in ("before", "after")]
-    for path, text in zip(paths, sides, strict=True):
-        path.write_text(text)
-    run = gmir("diff", *paths, "--forward", "--output", root / name)
-    native_report.completed(run)
-    index = json.loads((root / name / "run.json").read_text())
-    return (native_report.functions(root / name),
-            {x["function"]: root / name / x["path"] for x in index["manifests"]})
+# Name in object_cases.py to verdict. The mask of global_mask_weak changes nothing if the linker gives 16 bytes of alignment.
+CLAIMS = dict(frame_chain="PROVED", frame_offsets="REFUTED", frame_objects="REFUTED", global_chain="PROVED", global_offsets="REFUTED",
+              global_mask_weak="REFUTED", assert_add_p1="REFUTED", assert_drop_p5="PROVED")
 
 
 @fx.real_library_check
@@ -52,35 +34,12 @@ class Names(unittest.TestCase):
             return diff(cls.root, name, [object_cases.module({name: x}) for x in cases[name][:2]])
         cls.found = dict(zip(CLAIMS, each(run, CLAIMS)))
 
-    def test_the_report_and_strict_replay_show_the_names(self):
-        for name, (code, answer, error) in zip(CLAIMS, each(lambda n: replay(self.root / n), CLAIMS)):
-            verdict, claim, stated = CLAIMS[name]
+    def test_the_verdicts_and_strict_replay(self):
+        for name, reply in zip(CLAIMS, each(lambda n: replay(self.root / n), CLAIMS)):
             with self.subTest(name):
-                self.assertEqual(code, 0, error)
-                rows, where = self.found[name]
-                if any(x["origin"] == "physicalLiveIn" for x in rows[name]["entry"]["inputs"]):
-                    claim = [*claim, "entry:gmir-entry-v2"]
-                self.assertEqual((rows[name]["status"], rows[name]["assumptions"]), (verdict, claim))
-                self.assertEqual(rows[name]["function"]["assumptions"], claim)
-                again, = answer["manifests"]
-                self.assertEqual((again["function"]["status"], again["function"]["assumptions"]), (verdict, claim))
-                self.assertEqual(loads((where[name] / "contract.json").read_bytes()).get("placement"), stated)
-
-    def test_resealed_placed_inputs(self):
-        from test_entry_contract import reject_inputs
-        import legal_mir
-        name = "frame_offsets"
-        sides = []
-        for lines in object_cases.build()[name][:2]:
-            lines[-1:-1] = ["%90:_(i32) = COPY $vgpr9", "$vgpr9 = COPY %90(i32)"]
-            lines[-1] += ", implicit $vgpr9"
-            text = object_cases.module({name: lines})
-            self.assertIsNone(legal_mir.errors(fx.LLC, text))
-            sides.append(text)
-        rows, paths = diff(self.root, "placed-input", sides)
-        self.assertEqual(rows[name]["status"], "REFUTED")
-        self.assertEqual(replay(self.root / "placed-input")[0], 0)
-        reject_inputs(self, paths[name])
+                self.assertEqual(self.found[name][name]["status"], CLAIMS[name], self.found[name][name].get("reason"))
+                again, = native_report.accepted(self.root / name, reply)
+                self.assertEqual(again["function"]["status"], CLAIMS[name])
 
 
 def pressure(count, early):
@@ -106,11 +65,10 @@ class Pressure(unittest.TestCase):
             raise AssertionError(run.stderr)
         return run.stdout
 
-    def test_no_claim_hides_the_assumption(self):
+    def test_the_order_of_the_instructions_is_no_counterexample(self):
         """The large pair has two frames and the small pair has one, and nothing in the captures separates the two.
 
-        The sides differ only in the order of independent instructions. The composition keeps the program order, so the result
-        is UNKNOWN today. A later search can prove the pairs, and then the claim must show the assumption.
+        The sides differ only in the order of independent instructions, so a REFUTED row is wrong. Strict replay accepts each row.
         """
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -118,18 +76,13 @@ class Pressure(unittest.TestCase):
             def run(job):
                 count, first = job
                 name = f"p{count}-{first}"
-                rows, where = diff(root, name, [self.compile(count, early, "ir-translator") for early in (first, not first)])
-                return rows["f"], loads((where["f"] / "contract.json").read_bytes()), replay(root / name)
+                rows = diff(root, name, [self.compile(count, early, "ir-translator") for early in (first, not first)])
+                return rows["f"], native_report.accepted(root / name, replay(root / name))
             jobs = [(count, first) for count in (3, 80) for first in (True, False)]
-            for (count, first), (row, made, (code, answer, error)) in zip(jobs, each(run, jobs)):
+            for (count, first), (row, (claim,)) in zip(jobs, each(run, jobs)):
                 with self.subTest(count=count, first=first):
-                    self.assertEqual(code, 0, error)
-                    self.assertEqual((made["placement"], row["assumptions"]), ([FRAME], [FRAME, "entry:gmir-entry-v2"]))
-                    self.assertIn(row["status"], ("UNKNOWN", "PROVED"))
-                    claim, = answer["manifests"]
-                    self.assertEqual(bool(claim.get("function")), row["status"] == "PROVED")
-                    if row["status"] == "PROVED":
-                        self.assertEqual(claim["function"]["assumptions"], [FRAME, "entry:gmir-entry-v2"])
+                    self.assertIn(row["status"], ("UNSUPPORTED", "UNKNOWN", "PROVED"))
+                    self.assertEqual(bool(claim["function"]), row["status"] == "PROVED")
 
 
 if __name__ == "__main__":

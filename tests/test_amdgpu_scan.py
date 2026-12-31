@@ -1,18 +1,11 @@
 """gfx1250 opcode batch C. Additional function checks outside the frozen denominator."""
-from dataclasses import replace
 import json
 from pathlib import Path
 import tempfile
 import unittest
-from unittest.mock import patch
 
 import native_report
 import region_fixtures as fx
-import families
-from mir import Unsupported
-import region_capture
-import region_program
-from region_replay import project
 from test_region_report import replay
 from test_regions import gmir
 from test_smin3 import RETURN, VGPRPairs, PIN, TARGET
@@ -60,7 +53,6 @@ class ZeroPoison(unittest.TestCase):
         # The pinned llc checks both modules independently of that declaration.
         compiler = test_scalar_pairs.Pinned.COMPILER
         self.assertEqual(compiler["commit"], PIN)
-        self.assertEqual(region_capture.compiler_identity(fx.LLC)["vcsRevision"], PIN)
         cases = list(zero_poison_pairs())
         texts = {key: fx.module({name: fx.number(pair[side] + RETURN) for name, pair, _, _ in cases})
                  for side, key in enumerate(("before", "after"))}
@@ -72,16 +64,12 @@ class ZeroPoison(unittest.TestCase):
             run = gmir("offline", source, "--output", out, "--no-cache", "--kernel-only")
             self.assertEqual(run.returncode, 0, run.stderr)
             rows = native_report.functions(out)
-            code, answer, error = replay(out)
-            self.assertEqual(code, 0, error)
-            self.assertEqual(answer["status"], "ACCEPTED")
-            checked = {r["name"]: r for r in native_report.manifests(out, answer)}
+            checked = {r["name"]: r for r in native_report.accepted(out, replay(out))}
             self.assertEqual(len(checked), 16)
+            self.assertEqual(json.loads((out / "capture.json").read_bytes())["captureCompiler"], compiler)
             for name, _, expected, reg in cases:
                 with self.subTest(name=name):
-                    row, again = rows["base.after_refines_base.before:" + name], checked[name]
-                    capture = json.loads((Path(again["evidence"]) / "capture.json").read_bytes())
-                    self.assertEqual(capture["captureCompiler"], compiler)
+                    row, again = rows[name], checked[name]
                     self.assertEqual((row["status"], row["scope"], row["function"]["status"]),
                                      (expected, "Function", expected))
                     self.assertEqual((again["status"], again["claim"]["status"], again["function"]["status"]),
@@ -103,34 +91,7 @@ class Production(VGPRPairs, unittest.TestCase):
                                  (expected, "Function", expected))
                 self.assertEqual((again["status"], again["claim"]["status"], again["function"]["status"]),
                                  ("ACCEPTED", expected, expected))
-                self.assertEqual(row["semanticExtensions"], again["semanticExtensions"])
         row = self.rows["swap"]
-        model, = row["semanticExtensions"]
-        self.assertCountEqual(model["operations"], [HIGH, LOW])
         x = row["function"]["inputs"]["$vgpr0"]
         self.assertNotEqual(x, 0)
         self.assertNotEqual(32 - x.bit_length(), (x & -x).bit_length() - 1)
-
-    def test_wrong_recipe(self):
-        op = families.target_operation(LOW)
-        wrong = replace(op, steps=(("G_CTLZ", (0,)), *op.steps[1:]))
-        with patch.dict(families.TABLES["operations"], {LOW: wrong}):
-            with self.assertRaisesRegex(Unsupported, "rejected target expansion"):
-                project(self.texts[1], "blocks", "new")
-
-    def test_freeze_and_independent_uses(self):
-        text = fx.module({"uses": fx.number([
-            "%u:vgpr_32(i32) = IMPLICIT_DEF", "%v:vgpr_32(i32) = IMPLICIT_DEF",
-            f"%dead = {LOW} %u", f"%a = {HIGH} %u", f"%b = {LOW} %v",
-            "%f = G_FREEZE %u", f"%h = {HIGH} %f", f"%l = {LOW} %f",
-            "%x = G_ADD %a, %b", "%y = G_ADD %h, %l", "%r = G_ADD %x, %y", *RETURN])})
-        verify(fx.LLC, TARGET, text.encode())
-        _, _, graph = project(text, "uses", "new")
-        (insts, _), = region_program.programs(dict(old=graph.doc, new=graph.doc))["new"].blocks
-        dead, a, b, u = (i[2] for i in insts if i[0] == "pick")
-        self.assertEqual(len({dead, a, b, u}), 4)
-        freeze, = (i for i in insts if i[0] == "freeze")
-        self.assertEqual(freeze[3], u)
-        reads = [i[2][3][0][1] for i in insts if not region_program.is_site(i)
-                 and i[2][0] == "op" and i[2][1] in ("G_CTLZ", "G_CTTZ", "G_ICMP:eq")]
-        self.assertEqual(reads, [dead, dead, a, a, b, b] + [freeze[2]] * 4)

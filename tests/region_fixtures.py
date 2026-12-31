@@ -1,4 +1,6 @@
 """Build small YAML MIR snapshots for the region tests."""
+import hashlib
+import json
 import os
 from pathlib import Path
 import re
@@ -13,6 +15,7 @@ else:
     from library_isolation import COMMAND_LIMIT, real_library_check, real_library_checks  # noqa: F401 (used as fx.<name>)
 
 ROOT = Path(__file__).resolve().parents[1]
+BIN = ROOT / ".lake/build/bin/gmir"
 # The compiler for the tests that run one. A check script sets LLC, because llc is often not on PATH.
 LLC = os.environ.get("LLC") or shutil.which("llc")
 for p in ("integration", "region-core/python"):
@@ -320,19 +323,20 @@ def count_mask(which):
 
 FROZEN = ROOT / "tests/gmir/fixtures/24.0.0git"
 PASS = "amdgpu-postlegalizer-combiner"
+# The commit of LLVM that the model states.
+PIN = "37a1706d0eac1774701a0a44d9fb4fa542f56fde"
 
 
-def offline(directory, sides, *, patch=None, paths=(), occurrence=0, head=None, name=PASS, compiler=None):
-    """Write a saved directory. `sides` maps base or patched to raw texts, `paths` are recorded sensitive paths.
+def offline(directory, sides, *, patch=None, untrusted=(), occurrence=0, head=None, name=PASS, compiler=None):
+    """Write a saved directory: the files, their digests and the record Capture/v1 that `gmir offline` reads. The record decides
+    nothing: the driver compares the snapshots with the log.
 
-    `compiler` replaces the identity of the frozen llc. It is a statement of the test: no compiler wrote the texts.
+    `sides` maps base or patched to raw texts. `compiler` replaces the identity of the frozen llc: it is a statement of the test, no
+    compiler wrote the texts. `untrusted` are the paths of a patch that changed the compiler or the capture, so the capture has no trust.
     """
-    import hashlib
-    import json
-    import region_capture
-    import regions
     directory.mkdir(parents=True)
-    snapshots, logs = {}, {}
+    snapshots = {f"{side}.{kind}": dict(missing="not captured") for side in ("base", "patched") for kind in ("before", "after")}
+    logs = {}
     for side, texts in sides.items():
         for kind, text in texts.items():
             file = f"{side}.{kind}" + (".mir" if kind != "log" else "")
@@ -346,11 +350,14 @@ def offline(directory, sides, *, patch=None, paths=(), occurrence=0, head=None, 
             else:
                 snapshots[f"{side}.{kind}"] = entry
     identity = json.loads((FROZEN / "identity.json").read_text())["llc"]
-    pairing = dict(regions.pairing(None, source=directory.name, passes=name, occurrence=occurrence, head=head),
-                   logFiles=logs)
-    capture = region_capture.document(
-        pairing=pairing, source="paired-replay" if logs else "supplied", snapshots=snapshots, compiler=compiler or identity,
-        pair=dict(status="not-run", checks={}), manager="legacy", paths=paths)
+    pairing = dict(build=None, input=directory.name, pipeline=None, passName=None, occurrence=occurrence, function=None, log=None,
+                   head=head, logFiles=logs, **{"pass": name})
+    capture = dict(
+        schema="Capture/v1", revision=1, pairing=pairing, source="paired-replay" if logs else "supplied", argv=[],
+        captureCompiler=compiler or identity, modelPin=PIN, passManager="legacy", snapshots=snapshots,
+        pairCheck=dict(status="not-run", checks={}), structuralChecks={}, changedList=[],
+        limits=dict(wallSeconds=30, addressSpaceBytes=32 << 30, outputBytes=512 << 20, testFiles=256, functions=4096),
+        trust=dict(capture="pr-modified-format-or-opcodes", paths=list(untrusted)) if untrusted else dict(capture="local-files"))
     (directory / "capture.json").write_text(json.dumps(capture))
     if patch is not None:
         (directory / "patch.diff").write_text(patch)

@@ -140,9 +140,9 @@ ONLY = dict(test_library_cache="Production")
 UNSEEN = {
     "test_refinement.Refinement.test_each_function_claim_has_a_library_audit":
         "The test stops at the audit that `collect` turns off (AUDIT). Its last call is a strict replay.",
-    # `each` runs these strict replays in other threads, so the recorder does not see the test on the stack.
-    **{f"test_memory_contract.Replay.{name}": "It asks only for strict replay, which `verdicts.py record --replay` runs."
-       for name in ("test_another_value", "test_a_missing_part_and_a_new_part", "test_a_claim_without_a_model_of_the_effects")},
+    # `each` starts these commands in other threads, so the recorder does not see the test on the stack.
+    "test_memory_contract.Replay.test_the_original_directories":
+        "Its four pairs are also in the pair of files of the class Contract.",
 }
 # This test reads the audit that `collect` turns off, so it fails there. It gives no request: `setUpClass` makes its outputs.
 AUDIT = "(test_refinement.Refinement.test_each_function_claim_has_a_library_audit)"

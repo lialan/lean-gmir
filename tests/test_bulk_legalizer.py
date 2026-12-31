@@ -31,7 +31,7 @@ FUNCTIONS = {
     "fill_word": ("G_MEMSET", "G_CONSTANT i32 16843009", "G_CONSTANT i32 16843008", "returns"),
     "fill_zero": ("G_MEMSET", "G_CONSTANT i64 0", "G_CONSTANT i64 1", "returns")}
 # These expansions are correct and have no verdict: the reason is an attribute without a model, and it is named.
-OPEN = {"copy_two_accesses": "instruction-flags", "copy_constant": "unmodeled-bulk-operation"}
+OPEN = {"copy_two_accesses": "effects or flags", "copy_constant": "G_MEMCPY: unsupported memory operand"}
 
 
 @fx.real_library_check
@@ -49,7 +49,7 @@ class Legalizer(unittest.TestCase):
             out = cls.root / new.stem
             run = gmir("diff", FIXTURE / "before.mir", new, "--forward", "--output", out, env=environment({}))
             kernel = test_memory_kernel.Kernel
-            return kernel.report(run, out)["functions"], kernel.accepted(out)
+            return kernel.report(run, out), kernel.accepted(out)
         cls.real, cls.wrong = each(one, (FIXTURE / "after.mir", cls.root / "mutant.mir"))
 
     def test_the_provenance_is_complete(self):
@@ -78,11 +78,9 @@ class Legalizer(unittest.TestCase):
         for rows, answers in (self.real, self.wrong):
             for name, reason in OPEN.items():
                 self.assertEqual(rows[name]["status"], "UNSUPPORTED", rows[name])
-                self.assertIn(reason, (rows[name].get("function") or {}).get("reason") or rows[name]["reason"], name)
-            name = "copy_two_accesses"
-            self.assertIn("inbounds: missing entry pointer or constant subaccess", rows[name]["function"]["reason"])
-            self.assertEqual((answers[name]["status"], answers[name]["claim"]["status"]), ("ACCEPTED", "UNSUPPORTED"))
-            self.assertFalse(answers[name].get("function"))
+                self.assertEqual(rows[name]["reason"], reason, name)
+                self.assertEqual((answers[name]["status"], answers[name]["claim"]["status"]), ("ACCEPTED", "UNSUPPORTED"))
+                self.assertFalse(answers[name].get("function"))
 
     def test_each_mutant_is_refuted_and_replayed(self):
         rows, answers = self.wrong

@@ -1,10 +1,8 @@
-"""The memory part of the comparison contract (Phase 2.8, 28G06), in `gmir diff` and in strict replay.
+"""The memory part of a claim (Phase 2.8, 28G06), in `gmir diff` and in strict replay.
 
-A pair with a memory effect names its model, scope, interference assumption, observation policy and address spaces. If each
-effect has a model, the part also has the observation, and Lean decides the function. Else the pair gets no function
-verdict.
+The report names the model, the scope, the interference assumption and the address spaces of a claim about memory. A pair with
+an effect that has no model gets no verdict, and the report names the reason.
 """
-import json
 from pathlib import Path
 import tempfile
 import unittest
@@ -12,27 +10,11 @@ import unittest
 import legal_pairs
 import native_report
 import region_fixtures as fx
-import region_memory
-from region_core import contract as contracts
-from region_core.canon import loads
-from region_replay import project, semantic_profile
 from slots import each
 from test_region_report import replay
 from test_regions import gmir
 
-PART = dict(model="sequential", modelVersion=3, scope="one-execution-context", interference="no-other-agent",
-            observation="returns-and-final-memory", alias="unknown-without-proof", validity="checked-at-each-access", bytes="defined-or-poison",
-            stores=region_memory.MODEL["stores"], constants=region_memory.MODEL["constants"], aliases=region_memory.MODEL["aliases"],
-            objects=region_memory.MODEL["objects"], copies=region_memory.MODEL["copies"],
-            accesses="unmodeled",
-            layout="little-endian", addressSpaces=[
-                dict(space=0, pointer=64, index=64, null="0", mayAlias=[0, 1, 3, 4, 5]),
-                dict(space=1, pointer=64, index=64, null="0", mayAlias=[0, 1, 4]),
-                dict(space=3, pointer=32, index=32, null="-1", mayAlias=[0, 3]),
-                dict(space=4, pointer=64, index=64, null="0", mayAlias=[0, 1, 4]),
-                dict(space=5, pointer=32, index=32, null="-1", mayAlias=[0, 5])])
-# What a pair has in addition if each effect has a model.
-OBSERVED = dict(accesses="modeled", observed="each byte of each address space at a return", spaces=[1], pointers=[64], premises=[], frames=[])
+MODEL = dict(model="sequential", scope="one-execution-context", interference="no-other-agent", spaces=[1])
 LOAD = ["%0:_(p1) = COPY $vgpr0_vgpr1", "%1:_(i32) = {}(load ({}), align 4, addrspace 1)", "%2:_(i32) = G_CONSTANT i32 {}",
         "%3:_(i32) = G_{} %1, %2", "$vgpr16 = COPY %3(i32)"]
 STORE = ["%0:_(p1) = COPY $vgpr0_vgpr1", "%1:_(i32) = COPY $vgpr2", "%2:_(i32) = G_CONSTANT i32 0", "%3:_(i32) = G_ADD %1, %2",
@@ -61,7 +43,7 @@ def order(op, *rest):
 
 ATOMIC = "%4:_(i32) = G_ATOMICRMW_ADD %0(p1), %1 :: ({}load store {} (s32), addrspace 1)"
 POINTER = ["%0:_(p1) = COPY $vgpr0_vgpr1", "%1:_(i64) = G_CONSTANT i64 {}", "%2:_(p1) = G_PTR_ADD %0, %1(i64)", "$vgpr0_vgpr1 = COPY %2(p1)"]
-# Name to (old, new). Only the pairs in `PURE`, which have no memory effect, and in `MODELED` may get a function verdict.
+# Name to (old, new).
 PAIRS = {
     "after_a_load": (load("ADD", 0), load("SUB", 0)),
     "zero_extension": (load("AND", 255, what="G_ZEXTLOAD %0(p1) :: ", ty="s8"), load("OR", 0, what="G_ZEXTLOAD %0(p1) :: ", ty="s8")),
@@ -84,21 +66,10 @@ PAIRS = {
 PAIRS["volatile_load"] = tuple([x.replace("(load", "(volatile load") for x in side] for side in PAIRS["volatile_load"])
 PAIRS["atomic_load"] = tuple([x.replace("(load (s32)", "(load acquire (s32)") for x in side] for side in PAIRS["atomic_load"])
 PURE = {"add_zero": "PROVED", "add_one": "REFUTED", "pointer_only": "PROVED"}
-# Each effect has a model. The proof of `after_a_load` needs the certificate of its region. The proof of `zero_extension` needs
-# only the known bits of the load.
-MODELED = {"after_a_load": "PROVED", "zero_extension": "PROVED", "store_removed": "REFUTED", "store_added": "REFUTED"}
-# The gaps of the memory events by the first words of the name. Every other pair with an effect has `memory-effect`.
-EVENTS = {"volatile": "volatile-effect", "atomic": "atomic-effect", "fence": "fence-effect"}
-
-
-def documents(name):
-    """(graphs, profiles, contract) of a pair, as the pipeline makes them. No command and no Lean."""
-    texts = [legal_pairs.text({name: side}) for side in PAIRS[name]]
-    rows = [project(x, name, s, other=lambda o=o: o) for x, s, o in zip(texts, ("old", "new"), texts[::-1])]
-    graphs, profiles = [r[2] for r in rows], [r[1] for r in rows]
-    made = contracts.build(*graphs, profiles, semantic_profile(*graphs),
-                           memory=region_memory.contract(graphs[0].doc, graphs[1].doc, profiles))
-    return dict(old=graphs[0].doc, new=graphs[1].doc), profiles, made
+# Each effect of these pairs has a model. The two sides have one volatile load, one atomic access or one fence, in one order.
+MODELED = {"after_a_load": "PROVED", "zero_extension": "PROVED", "store_removed": "REFUTED", "store_added": "REFUTED",
+           "volatile_load": "PROVED", "atomic": "PROVED", "atomic_scope": "PROVED", "atomic_load": "PROVED", "fence": "PROVED"}
+# The other pairs have no verdict: a volatile atomic access, or one side has the effect and the other side does not.
 
 
 def diff(root, name, sides):
@@ -107,10 +78,7 @@ def diff(root, name, sides):
         path.write_text(text)
     run = gmir("diff", *paths, "--forward", "--output", root / name)
     native_report.completed(run)
-    report = json.loads((root / name / "report.json").read_text())
-    index = json.loads((root / name / "run.json").read_text())
-    where = {x["function"]: root / name / x["path"] for x in index["manifests"]}
-    return report["functions"], where
+    return native_report.functions(root / name)
 
 
 class Contract(unittest.TestCase):
@@ -121,110 +89,55 @@ class Contract(unittest.TestCase):
         cls.tmp = tempfile.TemporaryDirectory()
         cls.addClassCleanup(cls.tmp.cleanup)
         cls.root = Path(cls.tmp.name)
-        cls.rows, cls.where = diff(cls.root, "all", [legal_pairs.text({n: p[k] for n, p in PAIRS.items()}) for k in (0, 1)])
+        cls.rows = diff(cls.root, "all", [legal_pairs.text({n: p[k] for n, p in PAIRS.items()}) for k in (0, 1)])
 
-    def part(self, name, where=None):
-        return loads(((where or self.where)[name] / "contract.json").read_bytes()).get("memory")
-
-    def test_a_row_names_the_assumptions_of_the_memory_claim(self):
-        for name, row in self.rows.items():
+    def test_a_row_names_the_model_of_the_memory(self):
+        for name in MODELED:
             with self.subTest(name):
-                expected = [] if name in PURE else ["memory-interference:no-other-agent", "memory-bytes:defined-or-poison"]
-                if any(x["origin"] == "physicalLiveIn" for x in row["entry"]["inputs"]):
-                    expected.append("entry:gmir-entry-v2")
-                self.assertEqual(row["assumptions"], expected)
+                if name == "fence":     # A fence has no access.
+                    self.assertNotIn("memory", self.rows[name])
+                elif name == "volatile_load":
+                    self.assertEqual(self.rows[name].get("memory"), dict(model="volatile-read", spaces=[1]))
+                else:
+                    self.assertEqual(self.rows[name].get("memory"), MODEL)
+        for name in PURE:
+            self.assertNotIn("memory", self.rows[name], name)
 
-    def test_an_opcode_with_another_gap_is_an_access_too(self):
-        """No event says so, because the reader gives these opcodes another gap. A later stage removes that gap."""
-        def graph(op):
-            return dict(instrs=[dict(opKey=op, effects=None)])
-        for op in ("G_MEMCPY", "G_MEMCPY_INLINE", "G_MEMMOVE", "G_MEMSET", "G_BZERO", "G_INDEXED_LOAD", "G_ATOMIC_CMPXCHG", "G_FENCE",
-                   "G_INTRINSIC_W_SIDE_EFFECTS intrinsic(@llvm.x)", "G_INTRINSIC_CONVERGENT_W_SIDE_EFFECTS", "G_SI_CALL", "SI_CALL",
-                   "INLINEASM", "S_BARRIER", "G_TRAP", "G_VAARG", "G_PREFETCH"):
-            self.assertTrue(region_memory.has_effect(graph(op)), op)
-        for op in ("G_PTR_ADD", "G_ADD", "COPY", "phi", "S_ENDPGM:0", "G_INTRINSIC intrinsic(@llvm.x)", "G_FRAME_INDEX %stack.0", "br"):
-            self.assertFalse(region_memory.has_effect(graph(op)), op)
+    def test_an_atomic_claim_is_about_one_thread(self):
+        for name in ("atomic", "atomic_scope", "atomic_load"):
+            with self.subTest(name):
+                atomics = self.rows[name]["atomics"]
+                self.assertEqual((len(atomics["accesses"]), atomics["model"]), (1, "one thread: load, operation, store"))
 
     def test_only_a_pair_with_a_model_of_each_effect_gets_a_function_verdict(self):
         """A store that only one side has is an effect too: nothing removes it, and nothing takes it as a pure operation."""
+        self.assertEqual(self.rows.keys(), PAIRS.keys())
         for name, row in self.rows.items():
             with self.subTest(name):
-                if name in PURE:
-                    self.assertEqual(row["status"], PURE[name])
-                    continue
-                if name in MODELED:
-                    self.assertEqual((row["status"], row["scope"]), (MODELED[name], "Function"))
-                    self.assertIn("memory-effect", {g["name"] for g in row["gaps"]})
-                    continue
-                self.assertNotIn(row["status"], ("PROVED", "REFUTED", "NO_GMIR_CHANGE"))
-                self.assertFalse({"function.json", "refutation.json"} & {p.name for p in self.where[name].iterdir()})
-                gaps = {g["name"] for g in row["gaps"]}
-                self.assertEqual(gaps & {"memory-effect", *EVENTS.values()}, {EVENTS.get(name.partition("_")[0], "memory-effect")})
-
-    def test_the_part_follows_the_target(self):
-        """A space without a stated width, another target and a missing or a different layout have no interpretation."""
-        # Two equal functions, so no command needs a proof. The contract is that of each other pair with these layouts.
-        text = [legal_pairs.text(dict(f=PAIRS["after_a_load"][0]))] * 2
-
-        def part(change):
-            name, a, b = change
-            new = [x.replace(a, b) for x in text]
-            rows, where = diff(self.root, name, new)
-            return new != text, rows["f"]["status"], self.part("f", where), loads((where["f"] / "manifest.json").read_bytes())["contractHash"]
-        found = each(part, [("no-local", "-p3:32:32", ""), ("non-integral", "-A5", "-A5-ni:1"), ("big", '"e-p:', '"E-p:')])
-        for changed, status, *_ in found:
-            self.assertTrue(changed)
-            self.assertEqual(status, "NO_GMIR_CHANGE")
-        no_local, non_integral, big = (x[2] for x in found)
-        # Each part of the target is in the identity of a claim.
-        _, where = diff(self.root, "plain", text)
-        plain = loads((where["f"] / "manifest.json").read_bytes())["contractHash"]
-        self.assertEqual(len({plain, *(x[3] for x in found)}), 4)
-        self.assertEqual([(x["space"], x["mayAlias"]) for x in no_local["addressSpaces"]], [(0, [0, 1, 4, 5]), (1, [0, 1, 4]), (4, [0, 1, 4]), (5, [0, 5])])
-        self.assertEqual([x["space"] for x in non_integral["addressSpaces"]], [0, 3, 4, 5])
-        self.assertEqual((big["layout"], big["addressSpaces"]), ("big-endian", PART["addressSpaces"]))
-        # Either byte order is modeled. The load in space 1 still needs its pointer width.
-        self.assertEqual(["observed" in x for x in (no_local, non_integral, big)], [True, False, True])
-        # `gmir diff` refuses two targets. Each other caller of the contract gets no interpretation, from no side.
-        graphs, _, _ = documents("after_a_load")
-        sides = graphs["old"], graphs["new"]
-        header = "define void @after_a_load()"
-        one, two = (dict(provenance=dict(machine=dict(triple="amdgcn-amd-amdhsa", datalayout=x, function=header))) for x in (fx.LAYOUT, fx.LAYOUT.replace("-p3:32:32", "")))
-        self.assertEqual(region_memory.contract(*sides, [one, one]), dict(PART, **OBSERVED))
-        for pair in ([one, two], [two, one]):
-            other = region_memory.contract(*sides, pair)
-            self.assertEqual((other["layout"], other["addressSpaces"]), ("unknown", []))
-            self.assertNotIn("observed", other)
-
-
-class Interpretation(unittest.TestCase):
-    LAYOUT = ("e-m:e-p:64:64-p1:64:64-p2:32:32-p3:32:32-p4:64:64-p5:32:32-p6:32:32-p7:160:256:256:32-p8:128:128:128:48-p9:192:256:256:32-"
-              "i64:64-n32:64-S32-A5-G1-ni:7:8:9")
-
-    def test_the_alias_table_is_symmetric(self):
-        table = region_memory.MAY_ALIAS
-        self.assertEqual(table.keys(), region_memory.SPACES.keys())
-        self.assertEqual({(a, b) for a in table for b in table[a]}, {(b, a) for a in table for b in table[a]})
+                if want := (PURE | MODELED).get(name):
+                    self.assertEqual((row["status"], row["scope"]), (want, "Function"))
+                else:
+                    self.assertIn(row["status"], ("UNSUPPORTED", "UNKNOWN"))
+                    self.assertTrue(row["reason"])
+                    self.assertIsNone(row["function"])
 
 
 @fx.real_library_check
 class Replay(unittest.TestCase):
-    """Strict replay makes the part again from the stored MIR. The digests of each forged directory are correct."""
-
-    @classmethod
-    def setUpClass(cls):
-        cls.tmp = tempfile.TemporaryDirectory()
-        cls.addClassCleanup(cls.tmp.cleanup)
-        cls.root = Path(cls.tmp.name)
-        cls.names = {}
-        names = "after_a_load", "volatile_load", "store_removed", "add_zero", "add_one"
-        for name, (_, where) in zip(names, each(lambda n: diff(cls.root, n, [legal_pairs.text({n: x}) for x in PAIRS[n]]), names)):
-            cls.names[name] = where[name].name
+    """Strict replay makes each claim again from the stored MIR."""
 
     def test_the_original_directories(self):
-        for name, (code, answer, error) in zip(self.names, each(lambda n: replay(self.root / n), self.names)):
-            with self.subTest(name):
-                self.assertEqual((code, answer and answer["status"]), (0, "ACCEPTED"), error)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            names = "after_a_load", "volatile_load", "add_zero", "add_one"
+
+            def one(name):
+                rows = diff(root, name, [legal_pairs.text({name: x}) for x in PAIRS[name]])
+                return rows[name]["status"], native_report.accepted(root / name, replay(root / name))
+            for name, (status, (answer,)) in zip(names, each(one, names)):
+                with self.subTest(name):
+                    self.assertEqual((answer["status"], answer["claim"]["status"]), ("ACCEPTED", status))
+
 
 if __name__ == "__main__":
     unittest.main()

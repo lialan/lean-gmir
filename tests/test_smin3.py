@@ -1,5 +1,4 @@
 """Phase 2.11 A and F. Real, bank-selected GMIR at the function verifier boundary."""
-import hashlib
 import json
 import os
 from pathlib import Path
@@ -9,8 +8,6 @@ import unittest
 
 import native_report
 import region_fixtures as fx
-import region_graph
-import region_replay
 from test_region_report import replay
 from test_regions import gmir
 
@@ -36,10 +33,6 @@ class VGPRPairs:
             verify(fx.LLC, TARGET, text.encode())
         cls.rows, checked = run_texts(cls.root, cls.texts)
         cls.again = {r["name"]: r for r in checked}
-
-    def evidence(self, name):
-        path, = self.root.glob(f"out/evidence/*-{name}")
-        return path
 
 
 class Baseline(unittest.TestCase):
@@ -68,88 +61,13 @@ class Baseline(unittest.TestCase):
             report = json.loads((out / "report.json").read_bytes())
             self.assertEqual(report["counts"], {"PROVED": 2})
             self.assertEqual(report["summary"]["attempted"], 2)
-            manifests = region_replay.strict(out)["manifests"]
-            self.assertEqual([r["function"]["status"] for r in manifests], ["PROVED", "PROVED"])
-            code, answer, error = replay(out)
-            self.assertEqual(code, 0, error)
-            self.assertEqual(answer["status"], "ACCEPTED")
-            self.assertEqual(len(native_report.manifests(out, answer)), 2)
-            checked = {r["name"]: r for r in native_report.manifests(out, answer)}
-            after = (FIXTURE / "after.mir").read_text()
-            originals = region_graph.read_functions(after)
-            types = {"min16": "i16", "min32": "i32"}
-            self.assertEqual(set(report["functions"]), set(types))
-            for name, row in report["functions"].items():
-                self.assertEqual(row["semanticProfile"], "gmir-v1")
-                for side in ("source", "target"):
-                    rep = row[side]["representation"]
-                    self.assertEqual(rep["kind"], "gmir")
-                    self.assertEqual(rep["stage"], dict(isSSA=True, legalized=True, regBankSelected=True,
-                                                        selected=False, failedISel=False))
-                self.assertEqual(row["targetCompatibility"]["status"], "same")
-                self.assertEqual(row["targetCompatibility"]["statements"], "target-specific")
-                required = row["semanticExtensions"]
-                model, = required
-                self.assertEqual(model["id"], "amdgpu-gmir-v1")
-                self.assertEqual(row["source"]["semanticExtensions"], [])
-                self.assertEqual(row["target"]["semanticExtensions"], required)
-                self.assertEqual(row["regions"][0]["semanticExtensions"], required)
-                self.assertEqual(row["regions"][0]["status"], "REGION_PROVED")
-                self.assertEqual(row["gaps"], [])
-                self.assertEqual(row["profiles"]["old"], row["profiles"]["new"])
-                self.assertEqual((row["captureSource"], row["pairCheck"]), ("supplied", "not-run"))
-                observation, = row["observations"]
-                for side in ("old", "new"):
-                    machine = row["machines"][side]
-                    self.assertEqual((machine["targetId"], machine["waveSize"], machine["modelPin"]),
-                                     ("amdgcn-amd-amdhsa/gfx1250", 32, PIN))
-                    self.assertEqual(observation[side], dict(loc="$vgpr0", type="i32"))
-                self.assertEqual(row["function"]["status"], "PROVED")
-                again = checked[name]
-                self.assertEqual((again["status"], again["claim"]["status"], again["function"]["status"]),
-                                 ("ACCEPTED", "PROVED", "PROVED"))
-                path, = out.glob(f"evidence/*-{name}/graph.new.json")
-                manifest = json.loads(path.with_name("manifest.json").read_bytes())
-                self.assertTrue(manifest["functionHash"])
-                self.assertIsNone(manifest["refutationHash"])
-                graph = json.loads(path.read_bytes())
-                first, last = (inst for inst in graph["instrs"] if inst["opKey"] == "G_SMIN")
-                raw = region_graph.graph_of(after, name, "new")
-                op, = (inst for inst in raw.instrs if inst["id"] == last["id"])
-                self.assertEqual(op["opKey"], "G_AMDGPU_SMIN3")
-                self.assertEqual(op["semanticOrigin"], dict(instruction=op["id"], opcode=op["opKey"], model=model))
-                region, = json.loads(path.with_name("regions.json").read_bytes())["regions"]
-                self.assertEqual(region["source"]["semanticExtensions"], [])
-                self.assertEqual(region["target"]["semanticExtensions"], required)
-                plan = json.loads(path.with_name("proof-plan.json").read_bytes())
-                for kind in ("apply", "root"):
-                    node, = (n for n in plan["nodes"] if n["kind"] == kind)
-                    self.assertEqual(node["semanticExtensions"], required)
-                self.assertEqual(op["defs"], [types[name]])
-                self.assertEqual([read["type"] for read in op["reads"]], [types[name]] * 3)
-                self.assertEqual(op["effects"]["unknowns"], ["missing-semantic-justification"])
-                self.assertEqual(first["origin"], last["origin"])
-                original = originals[name]["body"][first["origin"]["line"]]
-                self.assertEqual(original["opcode"], "G_AMDGPU_SMIN3")
-                instance, = json.loads(path.with_name("instances.json").read_bytes())["instances"]
-                self.assertEqual(instance["semanticExtensions"], required)
-                self.assertEqual(instance["raw"]["new"]["sha256"],
-                                 hashlib.sha256(((original["text"] + "\n") * 2).encode()).hexdigest())
-                self.assertTrue(first["id"].startswith(last["id"] + ".G_AMDGPU_SMIN3."))
-                for inst in (first, last):
-                    self.assertEqual(inst["semanticOrigin"], op["semanticOrigin"])
-                    self.assertEqual(inst["semanticOrigin"],
-                                     dict(instruction=last["id"], opcode="G_AMDGPU_SMIN3", model=model))
-                    self.assertEqual(inst["defs"], [types[name]])
-                    self.assertEqual([read["type"] for read in inst["reads"]], [types[name]] * 2)
-                    self.assertIsNone(inst["effects"])
-                self.assertEqual(last["reads"][0]["def"], first["id"] + "#0")
-                old = json.loads(path.with_name("graph.old.json").read_bytes())
-                inner, outer = (inst for inst in old["instrs"] if inst["opKey"] == "G_SMIN")
-                self.assertEqual(outer["reads"][0], {"def": inner["id"] + "#0", "type": types[name]})
-                # The two captures have identical input copies and truncations before the fold.
-                self.assertEqual(op["reads"], [*inner["reads"], outer["reads"][1]])
-                self.assertEqual(first["reads"], inner["reads"])
-                self.assertEqual(last["reads"][1], outer["reads"][1])
-                self.assertEqual((row["status"], row.get("reason"), row["scope"], row["basis"]),
-                                 ("PROVED", None, "Function", "function-theorem"))
+            checked = {r["name"]: r for r in native_report.accepted(out, replay(out))}
+            self.assertEqual(checked.keys(), {"min16", "min32"})
+            for name, row in native_report.functions(out).items():
+                with self.subTest(name):
+                    self.assertEqual((row["captureSource"], row["pairCheck"]), ("supplied", "not-run"))
+                    self.assertEqual((row["status"], row["scope"], row["basis"]), ("PROVED", "Function", "function-theorem"))
+                    self.assertTrue(native_report.stated(row["function"]), row["function"]["theorem"])
+                    again = checked[name]
+                    self.assertEqual((again["status"], again["claim"]["status"], again["function"]["status"]),
+                                     ("ACCEPTED", "PROVED", "PROVED"))

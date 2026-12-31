@@ -8,8 +8,7 @@ import unittest
 
 import native_report
 import region_fixtures as fx
-from region_core.canon import loads
-from worker import BIN
+from region_fixtures import BIN
 if __package__:  # loaded as tests.<module> (python -m unittest tests.<module>)
     from .library_isolation import real_library_check
 else:
@@ -1703,7 +1702,7 @@ class Batch(unittest.TestCase):
 
     def document(self, name, file):
         path, = self.out.glob(f"evidence/*-{name}")
-        return loads((path / file).read_bytes())
+        return json.loads((path / file).read_bytes())
 
     def test_chains(self):
         # E01
@@ -1745,7 +1744,7 @@ class Batch(unittest.TestCase):
         self.assertEqual([r["status"] for r in row["alignmentRounds"]], ["REGIONS_REFUTED", "UNKNOWN"])
         self.assertEqual((row["scope"], row["basis"]), ("ValueSlice", "regions"))
         path, = self.out.glob("evidence/*-seventeen_live_ins/attempts.jsonl")
-        attempts = [loads(s) for s in path.read_bytes().splitlines()]
+        attempts = [json.loads(s) for s in path.read_bytes().splitlines()]
         self.assertIn(("verifier-limit", "inputs"), [(a["failure"], a["detail"]) for a in attempts])
         r = self.region("changed_70")
         self.assertEqual((r["status"], r["reason"], r["limit"]), ("UNKNOWN", "verifier-limit", "instructionsPerSide"))
@@ -1831,7 +1830,7 @@ class Batch(unittest.TestCase):
 
     def test_index(self):
         # E26
-        run = loads((self.out / "run.json").read_bytes())
+        run = json.loads((self.out / "run.json").read_bytes())
         self.assertEqual(len(run["manifests"]), len(self.rows))
         states = {m["function"]: m["status"] for m in run["manifests"]}
         self.assertEqual([states[n] for n in ("chain_n100", "unchanged", "no_observation")],

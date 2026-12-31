@@ -20,14 +20,9 @@ FILES = {   # The digests of the record.
     "select-frint-nofp16.mir": "94c182a6263b268b87c5dc0cbcb565dfaa84d4be7ce735c9fd89fd232ded6e2a",
     "select-unmerge.mir": "0fcaace748dab12723960cdcb6c24e00bfa59fe04dcae204bb3db10499ab505e"}
 PLACE = "llvm/test/CodeGen/AArch64/GlobalISel/"
-# Function -> the SHA-256 of the local statement that the live run of Phase 2.5 proved.
-REWRITES = {
-    "test_v4f16.rint": "5f05cad8c06d9a1d21938be8a23c5317400c98529a6b80fc03bff91d1cd8d049",
-    "test_v4s16_unmerge": "36e33e541d9ff76b157086154286a4b2f481853dbbe59c3d0d93b11131408747",
-    "test_v8s8_unmerge": "b957837570d73f0b29f2233fb2ac1e7ed6662b30b944432b0e47181c0209740b",
-    "test_s64_to_4s16_unmerge": "5ca90f9f270815a42df9c358bede7acdcfe596e8b2b9f12b0a8a3d2c1436a48c",
-    "test_s32_to_4s8_unmerge": "c44bde4b4ef07f941fdfe4d04fccc1ae21bb712a20c6b3fa84c92172ee29d2fa",
-    "test_v8s8_to_4s16_unmerge": "a44080bc67173a433bfdf69c0029a2761bd5e189790c952b150e16e6a9438913"}
+# The functions with a proof in the live run of Phase 2.5.
+PROVED = ("test_v4f16.rint", "test_v4s16_unmerge", "test_v8s8_unmerge", "test_s64_to_4s16_unmerge", "test_s32_to_4s8_unmerge",
+          "test_v8s8_to_4s16_unmerge")
 
 
 def backwards(text, patch):

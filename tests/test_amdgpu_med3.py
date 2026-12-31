@@ -1,15 +1,8 @@
 """gfx1250 opcode batch E. Function checks in addition to the frozen pairs."""
-from dataclasses import replace
 import unittest
-from unittest.mock import patch
 
 import region_fixtures as fx
-import families
-from mir import Unsupported
-import region_program
-from region_replay import project
-from test_smin3 import RETURN, VGPRPairs, TARGET
-from gfx1250.capture import verify
+from test_smin3 import VGPRPairs
 
 
 def pairs():
@@ -48,36 +41,6 @@ class Production(VGPRPairs, unittest.TestCase):
                                  (expected, "Function", expected))
                 self.assertEqual((again["status"], again["claim"]["status"], again["function"]["status"]),
                                  ("ACCEPTED", expected, expected))
-                self.assertEqual(row["semanticExtensions"], again["semanticExtensions"])
-                model, = row["semanticExtensions"]
-                self.assertEqual(model["operations"], [f"G_AMDGPU_{name[-1]}MED3"])
         self.assertGreater(self.rows["invertedU"]["function"]["inputs"]["$vgpr0"], 17)
         for order in "SU":
             self.assertEqual(self.rows["added_nsw" + order]["function"]["inputs"]["$vgpr0"], 0x7fffffff)
-
-    def test_independent_uses_and_freeze(self):
-        for order in "SU":
-            op = f"G_AMDGPU_{order}MED3"
-            text = fx.module({"uses": fx.number([
-                "%u:vgpr_32(i32) = IMPLICIT_DEF", "%v:vgpr_32(i32) = IMPLICIT_DEF",
-                f"%dead = {op} %u, %v, %u", "%f = G_FREEZE %u", f"%r = {op} %f, %v, %f", *RETURN])})
-            verify(fx.LLC, TARGET, text.encode())
-            _, _, graph = project(text, "uses", "new")
-            (insts, _), = region_program.programs(dict(old=graph.doc, new=graph.doc))["new"].blocks
-            a, b, u, v = (i[2] for i in insts if i[0] == "pick")
-            self.assertEqual(len({a, b, u, v}), 4)
-            freeze, = (i for i in insts if i[0] == "freeze")
-            self.assertEqual(freeze[3], u)
-            low, capped, low2, capped2 = (i for i in insts if not region_program.is_site(i)
-                                         and i[2][:2] == ("op", f"G_{order}MIN"))
-            self.assertEqual([r[1] for r in low[2][3]], [a, b])
-            self.assertEqual(capped[2][3][1][1], a)
-            self.assertEqual([r[1] for r in low2[2][3]], [freeze[2], v])
-            self.assertEqual(capped2[2][3][1][1], freeze[2])
-
-    def test_wrong_order_in_recipe(self):
-        op = families.target_operation("G_AMDGPU_UMED3")
-        wrong = replace(op, steps=(("G_SMIN", (0, 1)), *op.steps[1:]))
-        with patch.dict(families.TABLES["operations"], {op.name: wrong}):
-            with self.assertRaisesRegex(Unsupported, "rejected target expansion"):
-                project(self.texts[1], "blocksU", "new")

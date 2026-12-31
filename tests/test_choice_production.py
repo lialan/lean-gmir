@@ -24,6 +24,8 @@ SHARDS = 6
 # Correct pairs without a verdict. In c05 the target has fewer blocks. In c06 a freeze leaves a loop, and a
 # relation cannot say that the register before the loop is defined.
 OPEN = {"c05_other", "c05_taken", "c06_hoisted", "c06_use_hoisted"}
+# The MachineVerifier rejects a generic operation with an `undef` operand.
+ILLEGAL = "c15_operand_mixed_value",
 # The pin has no rule for these forms, so the pipeline refuses them and the model test alone examines the pairs.
 REFUSED = {**dict.fromkeys(("c15_operand_mixed", "c15_operand_mixed_back"), "implicit-def-undef-operand: "),
            **dict.fromkeys(("c15_undef_phi", "c15_undef_phi_back", "c15_undef_phi_value"), "implicit-def-copy: ")}
@@ -43,10 +45,7 @@ def run_texts(here, texts):
         (here / (which + ".mir")).write_text(text)
     run = gmir("diff", here / "before.mir", here / "after.mir", "--forward", "--output", here / "out", env=env)
     native_report.completed(run)
-    code, answer, err = replay(here / "out")
-    if code:
-        raise AssertionError(err)
-    return native_report.functions(here / "out"), native_report.manifests(here / "out", answer)
+    return native_report.functions(here / "out"), native_report.accepted(here / "out", replay(here / "out"))
 
 
 class ExtractPlan(unittest.TestCase):
@@ -100,7 +99,7 @@ class Production(native_report.Gaps, unittest.TestCase):
         cls.root = Path(cls.tmp.name)
         cls.cases = choice_cases.production({**choice_cases.build(), **choice_flows.build()})
         assert len(cls.cases) == len(choice_cases.build()) + len(choice_flows.build())
-        names = list(cls.cases)
+        names = [n for n in cls.cases if n not in ILLEGAL]
 
         def shard(k):
             return run_pairs(cls.root / str(k), {n: cls.cases[n] for n in names[k::SHARDS]})
@@ -122,16 +121,13 @@ class Production(native_report.Gaps, unittest.TestCase):
                 self.assertEqual((again["status"], again["claim"]["status"], again["function"]["status"]),
                                  ("ACCEPTED", want, want))
                 self.assertEqual(row["function"]["axioms"], AXIOMS)
-                self.assertEqual(row["function"]["theorem"], ("¬" if want == REFUTED else "") + "beforeP.Refines afterP")
-
-    def evidence(self, name):
-        path, = self.root.glob(f"*/out/evidence/*-{name}")
-        return path
+                self.assertTrue(native_report.stated(row["function"]), row["function"]["theorem"])
 
     def test_no_wrong_verdict(self):
         """Each pair has its expected verdict or none. Only the listed pairs have none."""
-        self.assertEqual(set(self.rows), set(self.cases))
-        for name, (_, _, expected) in self.cases.items():
+        self.assertEqual(set(self.rows), set(self.cases) - set(ILLEGAL))
+        for name in self.rows:
+            _, _, expected = self.cases[name]
             with self.subTest(name):
                 want = {True: PROVED, False: REFUTED}.get(expected, expected)
                 status = self.rows[name]["status"]
@@ -146,6 +142,17 @@ class Production(native_report.Gaps, unittest.TestCase):
                     self.assertEqual(status, REFUTED)
                 else:
                     self.decided(want, name)
+
+    def test_the_tool_refuses_an_illegal_pair(self):
+        """No report and no verdict, because LLVM does not accept the file."""
+        for name in ILLEGAL:
+            with self.subTest(name), tempfile.TemporaryDirectory() as tmp:
+                here = Path(tmp)
+                for which, side in zip(("before", "after"), self.cases[name]):
+                    (here / (which + ".mir")).write_text(fx.module({name: legal_mir.wide(side)}))
+                run = gmir("diff", here / "before.mir", here / "after.mir", "--forward", "--output", here / "out", env=environment({}))
+                self.assertEqual((run.returncode, run.stdout), (2, ""), run.stderr)
+                self.assertIn("Bad machine code", run.stderr)
 
     def test_c01(self):
         self.decided(PROVED, "c01_defined", "c01_defined_back", "c01_constant", "c01_constant_back")

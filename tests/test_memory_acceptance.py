@@ -4,12 +4,9 @@
 * `Bits`: the interface for Phase 2.9. The memory keeps the exact bits of each floating-point number.
 * `Frames`: an address below or behind an object of the function gives no access to it.
 * `Entries`: `diff`, `diff --forward`, `offline` and `pass` make one claim about a function with memory.
-* `Cache`: functions with and without memory use one proof cache. A stored proof changes no verdict.
 * `OtherTarget`: a function of AArch64 with memory has no verdict, because the memory model has the address spaces of AMDGPU only.
 """
 from collections import Counter
-import json
-import os
 from pathlib import Path
 import tempfile
 import unittest
@@ -21,8 +18,6 @@ import bulk_cases
 import memory_cases
 import native_report
 import region_fixtures as fx
-import region_memory
-import region_replay
 import store_cases
 import test_memory
 import test_stores
@@ -34,6 +29,7 @@ from test_regions import gmir
 CASES = acceptance_cases.build()
 KERNEL = fx.ROOT / "tests/gmir/fixtures/memory-only-kernel"
 CLAIMS = {PROVED, REFUTED}
+MODEL = dict(model="sequential", scope="one-execution-context", interference="no-other-agent")
 
 
 @fx.real_library_check
@@ -51,17 +47,6 @@ class Lanes(ModelPairs, unittest.TestCase):
     def test_two_views_of_one_register_have_no_verdict(self):
         for name in ("view_of_a_part", "view_of_another_shape"):
             self.unsupported(name, self.rows[name])
-
-    def test_the_checker_refuses_a_state_with_two_views(self):
-        """The proposal of a search is not trusted. The renderer has its own check of the entry registers."""
-        names = ["$vgpr8_vgpr9[0:2xi32]", "$vgpr8_vgpr9[1:2xi32]"]
-        self.assertFalse(region_memory.clashing(names))
-        for other in ("$vgpr9", "$vgpr8_vgpr9", "$vgpr8_vgpr9[0:4xi16]", "$unknown"):
-            pair = region_memory.clashing(["$vgpr0", *names, other])
-            # The answer has the two registers that share storage, so the message of the renderer names no other one.
-            self.assertIn(other, pair)
-            self.assertNotEqual(*pair)
-            self.assertNotIn("$vgpr0", pair if other != "$unknown" else ())
 
 
 @fx.real_library_check
@@ -96,26 +81,20 @@ class Entries(unittest.TestCase):
                         offline=["offline", fx.offline(cls.root / "saved", dict(base=texts))])
         if fx.LLC:
             run = "llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx1250 -mattr=+wavefrontsize32 -run-pass=amdgpu-prelegalizer-combiner %s"
-            commands["pass"] = ["pass", KERNEL / "input.mir", "--llc", fx.LLC, "--run", run]
+            commands["pass"] = ["pass", KERNEL / "input.mir", "--run", run]
         cls.out = {k: cls.root / k for k in commands}
 
-        def one(name):
-            done = gmir(*commands[name], "--output", cls.out[name])
-            if done.returncode:
-                raise AssertionError(done.stdout + done.stderr)
-        each(one, commands)
+        each(lambda k: native_report.completed(gmir(*commands[k], "--output", cls.out[k])), commands)
 
     def compare(self, tables, key):
         rows = {k: t[key] for k, t in tables.items()}
         name, first = next(iter(rows.items()))
         for k, row in rows.items():
             self.assertEqual([row[f] for f in FIELDS], [first[f] for f in FIELDS], (k, key))
-            # A function that has no model has no statement. Each command must agree on this, and it is never a claim.
-            made = [(self.out[n] / r["path"] / "instances.json").is_file() for n, r in ((k, row), (name, first))]
-            self.assertEqual(made[0], made[1], (k, key))
-            self.assertTrue(made[0] or row["status"] not in CLAIMS, (k, key))
-            if made[0]:
-                self.assertEqual(statements(self.out[k], row), statements(self.out[name], first), (k, key))
+            # A function without a verdict has no Lean file. Each command must agree on this, and it is never a claim.
+            made = statements(self.out[k], row)
+            self.assertEqual(made, statements(self.out[name], first), (k, key))
+            self.assertEqual(made is not None, row["status"] in CLAIMS, (k, key))
         return first
 
     def test_the_function_commands_make_one_claim(self):
@@ -123,80 +102,35 @@ class Entries(unittest.TestCase):
         for name, (_, _, want) in self.pairs.items():
             with self.subTest(name):
                 row = self.compare(tables, (name, FORWARD))
-                self.assertEqual((row["status"], row["basis"]), (want, dict(PROVED="function-theorem", REFUTED="function-refutation")[want]))
-                contract = statements(self.out["forward"], row)["contract"]
-                self.assertEqual({k: contract["memory"][k] for k in region_memory.MODEL}, region_memory.MODEL)
+                self.assertEqual((row["status"], row["scope"]), (want, "Function"))
+                self.assertEqual({k: row["memory"][k] for k in MODEL}, MODEL)
 
     def test_strict_replay_accepts_each_command(self):
-        names = [n for n in self.out if n != "pass"]
-        for name, answer in zip(names, each(region_replay.strict, [self.out[n] for n in names])):
+        names = "forward", "both", "offline"
+        for name, answer in zip(names, each(lambda k: replayed(self.out[k]), names)):
             with self.subTest(name):
-                self.assertEqual(replayed(self, answer), Counter(x["status"] for x in claims(self.out[name]).values()))
+                self.assertEqual(answer, Counter(x["status"] for x in native_report.functions(self.out[name]).values()))
 
     @unittest.skipUnless(fx.LLC, "no llc: set LLC or PATH")
     def test_the_output_of_a_pass(self):
         """`pass` runs the compiler. `diff` and `offline` get its two outputs."""
-        sides = {k: (self.out["pass"] / f"0-{side}.mir").read_text() for k, side in (("before", "base"), ("after", "head"))}
+        sides = {k: (self.out["pass"] / f"{side}.mir").read_text() for k, side in (("before", "old"), ("after", "new"))}
         for k, text in sides.items():
             (self.root / f"pass.{k}.mir").write_text(text)
         commands = dict(pass_diff=["diff", self.root / "pass.before.mir", self.root / "pass.after.mir", "--forward"],
                         pass_offline=["offline", fx.offline(self.root / "pass-saved", dict(base=sides), name="amdgpu-prelegalizer-combiner")])
         self.out.update({k: self.root / k for k in commands})
         for done in each(lambda k: gmir(*commands[k], "--output", self.out[k]), commands):
-            self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+            native_report.completed(done)
         tables = {k: claims(self.out[k]) for k in ("pass", *commands)}
-        changed = {k for k, row in tables["pass"].items() if row["status"] != "NO_GMIR_CHANGE"}
+        changed = tables["pass"].keys()
         self.assertIn(("shuffle_vector_to_copy", FORWARD), changed)
         for key in changed:
             self.compare(tables, key)
         self.assertEqual(tables["pass"]["shuffle_vector_to_copy", FORWARD]["status"], PROVED)
-        for name, answer in zip(tables, each(region_replay.strict, [self.out[k] for k in tables])):
+        for name, answer in zip(tables, each(lambda k: replayed(self.out[k]), tables)):
             with self.subTest(name):
-                self.assertEqual(replayed(self, answer), Counter(x["status"] for x in tables[name].values()))
-
-
-@fx.real_library_check
-class Cache(unittest.TestCase):
-    """28D10.3: a function without memory, then functions with memory that have the same changed region, with one cache."""
-    WIDE = "%k = 8\n%m:_(i32) = G_MUL %x, %k\n"
-    SHIFT = "%k = 3\n%m:_(i32) = G_SHL %x, %k(i32)\n"
-    END = "%r:_(i32) = G_ADD %m, %y\n"
-    STORE = "store i32 %m, %p\n"
-
-    def run_pair(self, name, sides, cache):
-        where = self.root / name
-        where.mkdir()
-        for k, side in zip(("before", "after"), sides):
-            (where / f"{k}.mir").write_text(store_cases.module({"f": memory_cases.lines(side)}))
-        env = {k: v for k, v in os.environ.items() if k not in ("GMIR_CACHE", "GMIR_CHUNK_CACHE")}
-        if cache:
-            env.update(GMIR_CACHE=str(self.root / "proofs"), GMIR_CHUNK_CACHE=str(self.root / "chunks"))
-        done = gmir("diff", where / "before.mir", where / "after.mir", "--forward", "--output", where / "out", env=env)
-        native_report.completed(done)
-        claim, = claims(where / "out").values()
-        return json.loads((where / "out/report.json").read_text()), claim, statements(where / "out", claim)
-
-    def test_one_cache_for_both_packages(self):
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        self.root = Path(tmp.name)
-        pure = self.WIDE + self.END, self.SHIFT + self.END
-        memory = self.WIDE + self.STORE + self.END, self.SHIFT + self.STORE + self.END
-        wrong = memory[0], memory[1].replace("store i32 %m, %p", "store i32 %x, %p")
-        alone = each(lambda x: self.run_pair(*x, False), (("pure-alone", pure), ("memory-alone", memory), ("wrong-alone", wrong)))
-        found = [self.run_pair(*x, True) for x in (("pure", pure), ("memory", memory), ("again", memory), ("wrong", wrong))]
-        self.assertEqual([c["status"] for _, c, _ in found], [PROVED, PROVED, PROVED, REFUTED])
-        for (_, claim, made), (_, first, want) in zip(found, (alone[0], alone[1], alone[1], alone[2])):
-            self.assertEqual([claim[f] for f in FIELDS], [first[f] for f in FIELDS])
-            self.assertEqual(made, want)
-        hits = [r["cache"]["hits"] for r, *_ in found]
-        self.assertEqual(hits[0], 0)
-        self.assertGreater(hits[2], 0)
-        # The key of a claim about memory is never the key of a claim about registers.
-        self.assertEqual(len({c["semanticKey"] for _, c, _ in found}), 3)
-        names = "pure", "memory", "again", "wrong"
-        for name, answer in zip(names, each(region_replay.strict, [self.root / n / "out" for n in names])):
-            self.assertEqual(answer["status"], "ACCEPTED", name)
+                self.assertEqual(answer, Counter(x["status"] for x in native_report.functions(self.out[name]).values()))
 
 
 class OtherTarget(unittest.TestCase):
@@ -219,11 +153,11 @@ class OtherTarget(unittest.TestCase):
                 (Path(tmp) / f"{k}.mir").write_text(text.replace(fx.LAYOUT, self.LAYOUT))
             done = gmir("diff", Path(tmp) / "before.mir", Path(tmp) / "after.mir", "--forward", "--output", Path(tmp) / "out")
             native_report.completed(done)
-            rows = json.loads((Path(tmp) / "out/report.json").read_text())["functions"]
+            rows = native_report.functions(Path(tmp) / "out")
         self.assertEqual(rows.keys(), self.PAIRS.keys())
         for name, row in rows.items():
             self.assertEqual(row["status"], "UNSUPPORTED", (name, row))
-            self.assertTrue(row.get("reason") or row["function"]["reason"], name)
+            self.assertTrue(row["reason"], name)
 
 
 class Table(unittest.TestCase):

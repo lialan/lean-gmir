@@ -40,7 +40,7 @@ class EndianReplay(unittest.TestCase):
         modules = [big(store_cases.module({n: p[k] for n, p in cases.items()})) for k in (0, 1)]
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            rows, _ = test_memory_contract.diff(root, "big", modules)
+            rows = test_memory_contract.diff(root, "big", modules)
             # The LE fixture called overlay_any_wrong changes the high-middle
             # byte, which is exactly the byte at offset one on BE.
             proved = {"copy_itself", "fill_word", "endian_big", "endian_high_byte", "high_prefix", "c16_big_endian",

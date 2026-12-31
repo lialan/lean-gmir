@@ -251,10 +251,7 @@ class Pairs(native_report.Gaps):
             here.mkdir()
             run = cls.compare(here, *(cls.MODULE({n: c[side] for n, c in part.items()}) for side in (0, 1)))
             native_report.completed(run)
-            code, answer, err = replay(here / "out")
-            if code:
-                raise AssertionError(err)
-            return native_report.functions(here / "out"), native_report.manifests(here / "out", answer)
+            return native_report.functions(here / "out"), native_report.accepted(here / "out", replay(here / "out"))
         # Each shard rechecks the Lean library with a time limit. On a busy machine only four run at the same time.
         # A gate can limit the number of shards at the same time.
         busy = os.getloadavg()[0] > (os.cpu_count() or 1)
