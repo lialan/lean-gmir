@@ -131,9 +131,10 @@ struct UndefinedUses {
     std::optional<APInt> Constant;
     // The number of a G_SEXT_INREG.
     std::optional<unsigned> Immediate;
-    // Only these low bits of each lane of the result have a value: G_ANYEXT,
-    // and a G_LOAD of a smaller type (GenericOpcode, G_LOAD: "the high bits are
-    // undefined").
+    // Only these low bits of each lane of the first result have a value:
+    // G_ANYEXT, and a G_LOAD or G_INDEXED_LOAD of a smaller type
+    // (GenericOpcode, G_LOAD: "the high bits are undefined"). The second result
+    // of a G_INDEXED_LOAD is the address.
     std::optional<unsigned> Low;
     // A G_STORE writes only these low bits of its value.
     std::optional<unsigned> Stored;
@@ -300,16 +301,17 @@ struct UndefinedUses {
       In.push_back(bits(Sets, Use));
       Any |= !In.back().isZero();
     }
-    auto Whole = Any || R.Low ? Result.all() : Result.none();
+    bool Low = R.Low && !D;
+    auto Whole = Any || Low ? Result.all() : Result.none();
     if (!Result.known())
       return Whole;
     unsigned Width = Result.Width, Size = Result.size();
     auto High = [&](unsigned From) {
       return APInt::getHighBitsSet(Width, From < Width ? Width - From : 0);
     };
-    if (R.Low && R.Op == "G_LOAD")
+    if (Low && R.Op != "G_ANYEXT")
       return Any ? Whole : APInt::getSplat(Size, High(*R.Low));
-    if (!Any && !R.Low)
+    if (!Any && !Low)
       return Whole;
     auto Bits = Result.none();
     if (joins(R)) {
@@ -2504,12 +2506,14 @@ struct Expander {
     bool Extends = false;
     for (unsigned I = 0; I < All.size(); ++I) {
       auto &Row = Table.Rows[I];
-      if (Row.Defs.size() != 1 || Row.Uses.size() != 1)
+      // The operands of a G_INDEXED_LOAD are the base and the offset.
+      unsigned Count = Is(I, "G_INDEXED_LOAD") ? 2 : 1;
+      if (Row.Defs.size() != Count || Row.Uses.size() != Count)
         continue;
       auto Result = Table.shape(Row.Defs[0]);
       if (Is(I, "G_ANYEXT")) {
         Row.Low = Table.shape(Row.Uses[0]).Width;
-      } else if (Is(I, "G_LOAD") && Result.known()) {
+      } else if ((Is(I, "G_LOAD") || Count == 2) && Result.known()) {
         const auto &Memory = array(obj(All[I]), "memory");
         IntegerShape Type;
         if (Memory.size() == 1)
@@ -2628,7 +2632,8 @@ struct Expander {
       for (const auto &Arg : array(MI, "operands"))
         if (auto Other = obj(Arg).getInteger("vreg");
             Other && flag(obj(Arg), "def"))
-          Results += !Uses[*Other].empty() && Tainted.count(*Other);
+          Results += !Uses[*Other].empty() && Tainted.count(*Other) &&
+                     !Tainted.at(*Other).isZero();
       if (Counted.size() > 1)
         Report(Row, Reg, "it has more than one use");
       else if (Reloads.count(Row))

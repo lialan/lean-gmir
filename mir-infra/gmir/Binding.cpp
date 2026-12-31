@@ -1211,6 +1211,9 @@ struct Scalar {
         if (n.op == "G_LOAD" && Type.Width < Result.Width) {
           // The selected extension is a candidate source witness only. Keep the
           // choice in each program and never project it as a pure rewrite.
+          // A G_INDEXED_LOAD of a smaller type also stops here. Without this
+          // check, two uses of its high bits are right only because
+          // splitUndefined marks these bits (Row::Low).
           if (FinalStore || Mixed)
             return fail("unresolved load extension");
           LoadChoice = true;

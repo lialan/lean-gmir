@@ -46,6 +46,8 @@ def load(name):
 
 
 BYTE = "%a:_(i32) = G_LOAD %p(p1) :: (load (s8), addrspace 1)"
+INDEXED = ("%o:_(i64) = G_CONSTANT i64 4",
+           "%a:_(i32), %s:_(p1) = G_INDEXED_LOAD %p, %o(i64), 1 :: (load (s8), addrspace 1)")
 
 
 def flow(body):
@@ -265,6 +267,9 @@ CASES = {
     "extend_apart_flow": (flow(one(X, HALF, EXTEND, "%e1:_(i32) = G_ANYEXT %h(i16)", *ret("%e", "%e1"))),
                           flow(one(X, HALF, EXTEND, *ret("%e", "%e"))), P, N),
     "extend_load": (one(PTR, X, ZERO, BYTE, *ret("%z")), one(PTR, X, BYTE, "%r:_(i32) = G_XOR %a, %a", *ret("%r")), N, N),
+    # The model of an indexed access has no load that leaves high bits undefined.
+    "extend_indexed": (one(PTR, X, ZERO, *INDEXED, *ret("%z")),
+                       one(PTR, X, *INDEXED, "%r:_(i32) = G_XOR %a, %a", *ret("%r")), S, None),
     # No use reads the high bits.
     "extend_low": (one(X, MASK, "%a:_(i32) = G_AND %x, %m", *ret("%a", "%a")),
                    one(X, MASK, HALF, EXTEND, "%a:_(i32) = G_AND %e, %m", "%b:_(i32) = G_AND %e, %m", *ret("%a", "%b")), P, P),
