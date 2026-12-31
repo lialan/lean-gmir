@@ -232,6 +232,11 @@ constexpr llvm::StringLiteral InBoundsCheck = "G_PTR_ADD.inbounds";
 // and the expansion keeps their complete meaning.
 std::optional<ExpandedPair> expandPointerFlags(const Pair &P,
                                                const O &Analysis);
+// The pair with the form that keeps each access at its place, if one side has
+// one load or store, and the other side has smaller accesses of the same kind
+// at one pointer plus constants. This only selects the claim: dividedOK in
+// GMIR/MemorySplit.lean checks the bytes, the alignment and the values.
+std::optional<ExpandedPair> selectDivided(const Pair &P, const O &Analysis);
 // The number of an instruction and the reason, if a value that depends on a
 // register without a value has more than one use, and splitUndefined does not
 // give each use another value.

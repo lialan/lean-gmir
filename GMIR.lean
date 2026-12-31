@@ -164,6 +164,7 @@ import GMIR.MemoryResize
 import GMIR.MemorySites
 import GMIR.MemoryUnread
 import GMIR.MemoryBulk
+import GMIR.MemorySplit
 import GMIR.MemoryBulkSpec
 import GMIR.MemoryOverlap
 import GMIR.MemoryChoice

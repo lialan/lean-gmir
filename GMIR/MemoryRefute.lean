@@ -299,10 +299,6 @@ def MemoryEffect.block (e : MemoryEffect) : Nat :=
     if e.size < largest && (e.size != 12 || wideSpace) && wide ≤ e.align then max e.size wide else e.size
   | _, _, _ => e.size
 
-/-- `f` is a wider load in the block of `e`, if the addresses are equal. -/
-def MemoryEffect.widens (e f : MemoryEffect) : Bool :=
-  e.kind == .load && f.kind == .load && f.order == .plain && e.place == f.place && e.size < f.size && f.size ≤ e.block
-
 /-- The loads of one execution and their addresses. The last one can be undefined. -/
 def loadsIn : List MemoryInst → List Nat → World → List (MemoryEffect × Nat)
   | [], _, _ => []
@@ -324,12 +320,15 @@ def MemoryProgram.loads (p : MemoryProgram) : List (List Nat) → MemoryConfig �
       | .next d => MemoryProgram.loads p rest d
       | _ => []
 
-/-- The entry state of the evidence lets the new side read the block of each load of the old side. The choices of the old
-    side are 0 here. -/
+/-- The entry state of the evidence lets the new side read the block of each load of the old side. This holds for each byte that
+    an ordinary load of the new side reads in the same address space, so the number, the sizes and the addresses of the new
+    loads have no influence. A store gets no permission. The choices of the old side are 0 here. -/
 def MemoryProgram.grantsBlocks (C : MemoryContract) (old new : MemoryProgram) (w : MemoryWitness) : Bool :=
   let start := init (w.entry C)
-  (old.loads (w.coins.map fun _ => []) start).all fun (e, a) => (new.loads w.coins start).all fun (f, b) =>
-    !(e.widens f && a == b) || start.world.mem.allows 1 f.place.view b f.size
+  let added := (new.loads w.coins start).filter (·.1.order == .plain)
+  (old.loads (w.coins.map fun _ => []) start).all fun (e, a) => added.all fun (f, b) =>
+    e.place != f.place || (List.range f.size).all fun i =>
+      b + i < a || a + e.block ≤ b + i || start.world.mem.allows 1 f.place.view (b + i) 1
 
 theorem MemoryProgram.not_refinesOn_of_refutes {C : MemoryContract} {old new : MemoryProgram} {w : MemoryWitness}
     {A : Regs → Prop} (legal : A (entryRegs w.regs))

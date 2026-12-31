@@ -206,6 +206,8 @@ struct Scalar {
   // Each access stays at its place in the independent programs. The DAG only
   // checks the interface.
   bool Straight = false;
+  // One access and its parts, see selectDivided.
+  bool Divided = false;
   unsigned VolatilePrefix = 0;
   bool Reads = false, FinalStore = false, OneSidedRead = false;
   bool Mixed = false;
@@ -1214,7 +1216,7 @@ struct Scalar {
           // A G_INDEXED_LOAD of a smaller type also stops here. Without this
           // check, two uses of its high bits are right only because
           // splitUndefined marks these bits (Row::Low).
-          if (FinalStore || Mixed)
+          if ((FinalStore && !Divided) || Mixed)
             return fail("unresolved load extension");
           LoadChoice = true;
         }
@@ -3055,6 +3057,7 @@ static V bindModel(const Pair &P, const O &Analysis, O &Location,
   bool AnyExt = false, Frexp = false, SourceFrexp = false;
   unsigned OldLoads = 0, NewLoads = 0;
   s.Straight = f.get("straightMemory");
+  s.Divided = f.get("divided");
   if (gpu || s.Straight)
     for (auto *g : {&old, &now})
       for (auto &n : g->nodes) {
@@ -3150,8 +3153,8 @@ static V bindModel(const Pair &P, const O &Analysis, O &Location,
             ("address spaces 0 and " + Twine(AS) + " can name the same memory")
                 .str());
   }
-  if (s.Straight && (AnyExt || s.choice || s.Wave || s.Workitem || s.Group ||
-                     Frexp || (!gpu && !AArch64)))
+  if (s.Straight && ((AnyExt && !s.Divided) || s.choice || s.Wave ||
+                     s.Workitem || s.Group || Frexp || (!gpu && !AArch64)))
     return gap("a nondeterministic operation or a context value together with "
                "an indexed access or a block operation");
   // The single-store proof may only move a total computation into its prefix.
@@ -3729,14 +3732,16 @@ static V bindModel(const Pair &P, const O &Analysis, O &Location,
     // AMDGPU code can read the aligned block of a load, see
     // MemoryEffect.block. Other targets do not have this rule. The binding of
     // the other direction keeps the key.
-    if (IsAMDGCN && !s.choice &&
-        (hasWiderLoad(obj(Binding), 0) || hasWiderLoad(obj(Binding), 1)))
+    if (IsAMDGCN &&
+        (hasAlignedLoad(obj(Binding), 0) || hasAlignedLoad(obj(Binding), 1)))
       (*Binding.getAsObject())["alignedBlocks"] = true;
     if (s.OrderedStores) {
       auto &B = *Binding.getAsObject();
       B["storeFormat"] = s.Straight         ? "StraightMemory/v1"
                          : left == "memory" ? "OrderedStores/v1"
                                             : "OrderedStores/v2";
+      if (s.Divided)
+        B["divided"] = true;
       if (s.VolatilePrefix) {
         A Prefix;
         for (unsigned I = 0; I < s.VolatilePrefix; ++I)
@@ -4338,10 +4343,18 @@ static V bindFlags(const Pair &P, const O &Analysis, O &Location,
   auto Binding = bindSteps(P, Analysis, Location, Profile, ComposeRegions);
   if (str(obj(Binding), "kind") != "UNSUPPORTED")
     return Binding;
+  O Place;
+  if (auto Divided = selectDivided(P, Analysis)) {
+    auto Checked = bindExpanded(Divided->Pairing, Divided->Analysis, Place,
+                                Profile, /*ComposeRegions=*/false);
+    if (str(obj(Checked), "kind") == "UNSUPPORTED")
+      return Binding;
+    Location = std::move(Place);
+    return Checked;
+  }
   auto Expanded = expandPointerFlags(P, Analysis);
   if (!Expanded || !Expanded->Unsupported.empty())
     return Binding;
-  O Place;
   auto Checked = bindExpanded(Expanded->Pairing, Expanded->Analysis, Place,
                               Profile, /*ComposeRegions=*/false);
   if (str(obj(Checked), "kind") == "UNSUPPORTED")

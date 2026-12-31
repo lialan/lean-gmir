@@ -3074,6 +3074,112 @@ std::optional<ExpandedPair> expandPointerFlags(const Pair &P,
   return Result;
 }
 
+// The size of each access and its address: the first register that is not a
+// copy or a sum with a constant, and the sum of the constants.
+struct PlainAccess {
+  bool Store;
+  uint64_t Bytes, Offset;
+  unsigned Root;
+};
+
+static std::optional<std::vector<PlainAccess>> plainAccesses(const O &Facts) {
+  const auto &Rows = array(Facts, "mi");
+  std::map<unsigned, const O *> Defs;
+  for (const auto &Row : Rows) {
+    const auto &Args = array(obj(Row), "operands");
+    // An immediate has no field `def`.
+    if (Args.empty() || !obj(Args[0]).getBoolean("def").value_or(false))
+      continue;
+    if (auto Reg = obj(Args[0]).getInteger("vreg"))
+      Defs[*Reg] = &obj(Row);
+  }
+  auto Source = [](const O &MI, unsigned I) -> std::optional<unsigned> {
+    const auto &Args = array(MI, "operands");
+    if (Args.size() <= I)
+      return std::nullopt;
+    return obj(Args[I]).getInteger("vreg");
+  };
+  std::vector<PlainAccess> Result;
+  for (const auto &Row : Rows) {
+    const auto &MI = obj(Row);
+    if (!flag(MI, "load") && !flag(MI, "store"))
+      continue;
+    auto Name = str(MI, "mnemonic");
+    auto Reg = Source(MI, 1);
+    PlainAccess Access{Name == "G_STORE", 0, 0, 0};
+    if ((!Access.Store && !isPlainLoad(Name)) || !Reg ||
+        array(MI, "memory").size() != 1 ||
+        obj(array(MI, "memory")[0])
+            .getString("bytes")
+            .value_or("")
+            .getAsInteger(10, Access.Bytes))
+      return std::nullopt;
+    for (auto It = Defs.find(*Reg); It != Defs.end(); It = Defs.find(*Reg)) {
+      const O &Def = *It->second;
+      auto Op = str(Def, "mnemonic");
+      auto Next = Source(Def, 1);
+      if (!Next || (Op != "COPY" && Op != "G_PTR_ADD"))
+        break;
+      if (Op == "G_PTR_ADD") {
+        auto Offset = Source(Def, 2);
+        auto Constant = Offset ? Defs.find(*Offset) : Defs.end();
+        APInt Value;
+        if (Constant == Defs.end() ||
+            str(*Constant->second, "mnemonic") != "G_CONSTANT" ||
+            obj(array(*Constant->second, "operands")[1])
+                .getString("bits")
+                .value_or("")
+                .getAsInteger(16, Value) ||
+            Value.getActiveBits() > 64)
+          break;
+        Access.Offset += Value.getZExtValue();
+      }
+      Reg = Next;
+    }
+    Access.Root = *Reg;
+    Result.push_back(Access);
+  }
+  return Result;
+}
+
+std::optional<ExpandedPair> selectDivided(const Pair &P, const O &Analysis) {
+  std::optional<std::vector<PlainAccess>> Sides[2];
+  for (unsigned Side : {0u, 1u}) {
+    const auto &Facts = object(obj(Side ? P.now : P.old), "facts");
+    if (Facts.get("interface") || !flag(Facts, "ssa") ||
+        array(Facts, "blocks").size() != 1)
+      return std::nullopt;
+    Sides[Side] = plainAccesses(Facts);
+    if (!Sides[Side])
+      return std::nullopt;
+  }
+  bool Merge = Sides[1]->size() == 1;
+  const auto &Whole = *Sides[Merge], &Parts = *Sides[!Merge];
+  if (Whole.size() != 1 || Parts.size() < 2 ||
+      !llvm::all_of(Parts,
+                    [&](const PlainAccess &A) {
+                      return A.Store == Whole[0].Store &&
+                             A.Bytes < Whole[0].Bytes &&
+                             A.Root == Parts[0].Root;
+                    }) ||
+      llvm::all_of(Parts, [&](const PlainAccess &A) {
+        return A.Offset == Parts[0].Offset;
+      }))
+    return std::nullopt;
+  ExpandedPair Result{P, {}, {}, {}, {}, {}};
+  for (V *Endpoint : {&Result.Pairing.old, &Result.Pairing.now}) {
+    auto &Facts = *Endpoint->getAsObject()->getObject("facts");
+    Facts["straightMemory"] = true;
+    Facts["divided"] = true;
+  }
+  Result.Analysis = O{{"context", A{}},
+                      {"joints", A{}},
+                      {"ports", A{}},
+                      {"regions", A{}},
+                      {"gaps", A(array(Analysis, "gaps"))}};
+  return Result;
+}
+
 // The analysis of the same functions after splitUndefined. The pairs of the
 // context keep their instructions, and the checker makes the rest again.
 static O moveAnalysis(const O &Analysis, const Pair &P,

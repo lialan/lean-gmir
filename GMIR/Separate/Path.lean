@@ -121,16 +121,19 @@ def access (new : Bool) (e : MemoryEffect) (p : Path) : S Path := do
     ⟨store, (word, i), ⟨v.ok, resize (drop v.x (8 * slot e.big e.size i)) 8⟩⟩
   return { p with stores := p.stores ++ bytes }
 
-/-- `MemoryProgram.grantsBlocks` for two executions. -/
+/-- `MemoryProgram.grantsBlocks` for two executions. The old side reads its own bytes, so only the other bytes of the block need
+    the permission. -/
 def grantsBlocks (old new : Path) : S Lit := do
   let mut all := 1
   for (a, e) in old.loads do
-    for (b, f) in new.loads do
-      if e.widens f then
-        let mut reads := 1
-        for i in [0:f.size] do
-          reads ← andL reads (← (← permitted f (← entryCell f.place.store (b.1, b.2 + i))).must)
-        all ← andL all (← orL (-(← (← sameAddress a b).must)) reads)
+    for j in [e.size:e.block] do
+      for (b, f) in new.loads do
+        if f.order == .plain && e.place == f.place then
+          for i in [0:f.size] do
+            let same ← sameAddress (a.1, a.2 + j) (b.1, b.2 + i)
+            if same != ff then
+              let reads ← permitted f (← entryCell f.place.store (b.1, b.2 + i))
+              all ← andL all (← orL (-(← same.must)) (← reads.must))
   return all
 
 /-! ## The precision of the kernel test

@@ -7,7 +7,7 @@ open Lean GMIR
 
 run_cmd do
   let proofs := [``ChoicesSim.insertFreezes, ``ChoicesSim.fixSource,
-                 ``MemorySim.storeLanes, ``MemorySim.sameReads, ``BankLegalize.widenFreeze, ``BankLegalize.splitFreeze, ``BankLegalize.scalarFreeze,
+                 ``MemorySim.storeLanes, ``MemorySim.sameReads, ``MemoryProgram.refines_of_divided, ``BankLegalize.widenFreeze, ``BankLegalize.splitFreeze, ``BankLegalize.scalarFreeze,
                  ``BankLegalize.addStore, ``BankLegalize.mulStore, ``BankLegalize.maskReturn,
                  ``testField, ``AMDGPU.packedMask, ``AMDGPU.stackCapture, ``AMDGPU.staleRead,
                  ``WordSym.norm_sound, ``WordSym.same_sound, ``WordSym.check_sound,

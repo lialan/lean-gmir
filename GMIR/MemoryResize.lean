@@ -1,4 +1,5 @@
 import GMIR.MemoryOrigin
+import GMIR.Flags
 
 /-!
 Accesses with other sizes on the new side (Phase 2.8, C3): merged and divided loads and stores, and forwarding of a
@@ -443,7 +444,7 @@ theorem MemRel.trim_sound {J : MemRel} {so : Regs} {mo mn : MemoryState} (h : J.
       | true => exact absurd (l.covers_sound y so fits own) out
     · exact ⟨d, List.mem_flatMap.2 ⟨d, m, by rw [ite_eq_right c, ite_eq_right k]; exact List.mem_singleton.2 rfl⟩, has⟩
 
-/-! ## One new instruction -/
+/-! ## The kept bits of an extension -/
 
 /-- Only the preserved bits of an extension are determined. High bits may depend on
 the execution, but all subsequent reads still refer to the same register. -/
@@ -462,10 +463,87 @@ theorem Weave.extend_down {v w : Nat} {f : Weave} {s : Regs} {x : Value v}
     simpa [low, hi] using bits i low
   · trivial
 
+/-! ## A sum with `nuw`
+
+The legalizer writes the address of a part as `nuw G_PTR_ADD`. The sum is poison if it wraps. The old access has a range that
+does not go around the end of the address space, so a sum inside of this range does not wrap. -/
+
+/-- The registers of `nuw G_ADD`, as the renderer writes it. -/
+def Expr.nuwSum : {w : Nat} → Expr w → Option (Nat × Nat)
+  | w, .requireBit c (.bin .add (.input p) (.input q)) =>
+    if c = Flags.fits (w := w) .uadd (.input p) (.input q) then some (p, q) else none
+  | _, _ => none
+
+theorem Expr.nuwSum_eq {w : Nat} {e : Expr w} {p q : Nat} (h : e.nuwSum = some (p, q)) :
+    e = Flags.addNUW (.input p) (.input q) := by
+  unfold Expr.nuwSum at h
+  split at h
+  · split at h
+    · rename_i c
+      cases h
+      rw [c]
+      rfl
+    · cases h
+  · cases h
+
+/-- The sum is the sum without the flag, or it is poison. -/
+theorem Expr.nuwSum_eval {w : Nat} {e : Expr w} {p q : Nat} (h : e.nuwSum = some (p, q)) {s : Regs} {x y : BitVec w}
+    (hx : s w p = .val x) (hy : s w q = .val y) :
+    (x.toNat + y.toNat < 2 ^ w → e.eval s.env = .val (x + y)) ∧ (¬ x.toNat + y.toNat < 2 ^ w → e.eval s.env = .poison) := by
+  rw [Expr.nuwSum_eq h]
+  have key := Flags.add_nuw_iff s.env (a := .input (n := w) p) (b := .input q) (x := x) (y := y) hx hy (.bin .add (.input (n := w) p) (.input q))
+  refine ⟨fun f => (key.1 f).trans ?_, fun f => key.2 f⟩
+  simp [Expr.eval, Regs.env, hx, hy, Op.eval, add, strict]
+
+/-- An old access has the address of the root and the `k` bytes after it in its range. -/
+def MemRel.room (J : MemRel) (w : Nat) (r : Option Nat × Nat) (k : Nat) : Bool :=
+  J.beside { kind := .load, place := .space 0, aw := w, addr := 0, size := 0, align := 1, w := 0, reg := 0 } r
+    fun g d => decide (d + k < g.size)
+
+theorem MemRel.room_sound {J : MemRel} {so : Regs} {mo : MemoryState} (hf : ∀ f ∈ J.facts, f.Holds so)
+    (hg : ∀ g ∈ J.done, g.Runs so mo) {w : Nat} {r : Option Nat × Nat} {k : Nat} (ok : J.room w r k = true) :
+    ∃ v : BitVec w, rootValue so w r = .val v ∧ v.toNat + k < 2 ^ w := by
+  obtain ⟨g, _, d, p, u, v, hv, ev, _, fit⟩ := J.beside_sound hf hg ok
+  refine ⟨v, hv, ?_⟩
+  have p := of_decide_eq_true p
+  dsimp only at ev fit
+  rw [Nat.mod_eq_of_lt (by omega)] at ev
+  omega
+
+/-- The root of a sum with `nuw`, if an old access shows that the sum does not wrap. -/
+def nuwRoot (D : Rel) (J : MemRel) (E : List Fresh) (i : Inst) : Option (Option Nat × Nat) :=
+  match i.e.nuwSum with
+  | none => none
+  | some (p, q) => match rootAt D J E i.w p, rootAt D J E i.w q with
+    | some r, some (none, k) => if J.room i.w r (k % 2 ^ i.w) then some (r.1, r.2 + k) else none
+    | _, _ => none
+
+theorem nuwRoot_sound {D : Rel} {J : MemRel} {E : List Fresh} {i : Inst} {so sn t : Regs} {mo mn : MemoryState}
+    (hd : D.Holds so sn) (hj : J.Holds so mo mn) (hk : Known E so sn t) {r : Option Nat × Nat}
+    (e : nuwRoot D J E i = some r) {v : BitVec i.w} (hv : rootValue so i.w r = .val v) : i.e.eval t.env = .val v := by
+  unfold nuwRoot at e
+  split at e
+  · cases e
+  rename_i p q sum
+  split at e
+  · rename_i a k ea ek
+    split at e
+    · rename_i room
+      cases e
+      obtain ⟨x, hx, fit⟩ := J.room_sound hj.facts hj.done room
+      have hp := rootAt_sound hd hj.facts hk ea hx
+      have hq := rootAt_sound hd hj.facts hk ek (v := BitVec.ofNat _ k) rfl
+      rw [(Expr.nuwSum_eval sum hp hq).1 (by simpa using fit), ← hv, ← rootValue_plus, hx]
+      rfl
+    · cases e
+  · cases e
+
+/-! ## One new instruction, with its accesses -/
+
 /-- What is known after one new instruction. `none` has no rule. Only the dirty ranges of `J` change. -/
 def fuseOne (D : Rel) (n : Nat) (E : List Fresh) (J : MemRel) : MemoryInst → Option (List Fresh × MemRel)
   | .pure (.det i) => if i.e.canTrap then none else
-      some (⟨i.w, i.dst, i.e.root (rootAt D J E), i.e.weave (bitsAt D J n E)⟩ :: E, J)
+      some (⟨i.w, i.dst, (i.e.root (rootAt D J E)).or (nuwRoot D J E i), i.e.weave (bitsAt D J n E)⟩ :: E, J)
   | .pure (.anyext v w d a) =>
     some (⟨w, d, none, (bitsAt D J n E v a).map (·.extend v w)⟩ :: E, J)
   | .pure _ => none
@@ -504,7 +582,10 @@ theorem fuseOne_sound {D : Rel} {n : Nat} {E E' : List Fresh} {J J' : MemRel} {i
       refine ⟨⟨t.set i.w i.dst (i.e.eval t.env), mn⟩, ?_, ?_, hj⟩
       · show (i.exec t).map _ = _
         rw [run]; rfl
-      · exact hk.push (fun a ea v hv => Expr.root_sound look ea hv) fun g eg => Expr.weave_sound (up := false) bits i.e g eg
+      · refine hk.push (fun a ea v hv => ?_) fun g eg => Expr.weave_sound (up := false) bits i.e g eg
+        rcases Option.or_eq_some_iff.1 ea with ea | ⟨_, ea⟩
+        · exact Expr.root_sound look ea hv
+        · exact nuwRoot_sound hd hj hk ea hv
   · rename_i v w d a
     cases e
     refine ⟨⟨t.set w d (anyext (t v a) (BitVec.ofNat w c)), mn⟩, rfl, ?_, hj⟩

@@ -963,7 +963,7 @@ struct Session {
     if (isLicensed(Binding))
       if (auto Reason = licenceReason(Binding); !Reason.empty())
         return Reason;
-    if (readsBlocks(Binding))
+    if (readsBlocks(Binding) && readsMoreBytes(Binding))
       return "no proof, and no counterexample in which the new side can read "
              "the aligned block of a load: AMDGPU can read more bytes than the "
              "old side reads";
@@ -1298,8 +1298,7 @@ struct Session {
       }
       bool PrintsEnds = Total || CFG || Stated || Pointers ||
                         binding.getObject("slice") || TrapSearch ||
-                        binding.get("separateReads") ||
-                        !hiddenSpaces(binding).empty();
+                        findsUndefinedEnd(binding);
       if (Negative && !Store && !Registers) {
         auto Problem =
             printedProblem(response, PrintsEnds, Cycles, binding.get("insert"),

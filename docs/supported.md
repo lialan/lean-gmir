@@ -613,17 +613,19 @@ These limits also apply:
   [preservation tier](#operations-without-a-bit-exact-meaning), and not
   together with a load or a store. A function that has
   both memory and `G_IMPLICIT_DEF` or `G_FREEZE` is usually `UNSUPPORTED`.
-- **A load that becomes wider.** An AMDGPU pass can make a load wider if the alignment is at least the new size,
-  because the complete aligned block is then readable. LangRef gives this only to a target that knows it. So the
-  additional bytes are no counterexample on AMDGPU: the memory of a counterexample lets the new side read them, and
-  Lean checks this (`blocksReadable` in the claim). The rule covers only what LLVM needs. The new load has the same
-  address and address space, and it is not volatile and not atomic. Its size is at most the next power of two, or 4 bytes
-  for a load of 1 or 2 bytes from address space 1 or 4. A load of 12 bytes can become wider only in address space 1 or
-  4. The rule takes all AMDGPU subtargets together. It does not test the CPU, if the address is uniform, or if LLVM
-  calls the new access fast. The largest load of the address spaces 0, 3 and 5 counts as 16 bytes. So some pairs that
-  one subtarget never makes are `UNKNOWN` and not `REFUTED`. A wrong value is `REFUTED`. If the value is right, the
-  result is `UNKNOWN`, because the claim of a proof is for each memory. For all other wider loads, and on other targets,
-  a byte that only the new side reads can be a counterexample.
+- **A load that becomes wider.** An AMDGPU pass can make a load wider if the alignment is at least the new size, because
+  the complete aligned block is then readable. LangRef gives this only to a target that knows it. So the additional
+  bytes are no counterexample on AMDGPU: the memory of a counterexample lets the new side read them, and Lean checks
+  this (`blocksReadable` in the claim). The rule is about bytes and not about pairs of loads: the number, the sizes and
+  the addresses of the new loads have no influence. So it also covers a wide load that a later pass divides. It covers
+  only what LLVM needs. The new load has the same address space, and it is not volatile and not atomic. The block has
+  the address of the old load. Its size is the next power of two, or 4 bytes for a load of 1 or 2 bytes from address
+  space 1 or 4. A load of 12 bytes has a larger block only in address space 1 or 4. A store never has this permission.
+  The rule takes all AMDGPU subtargets together. It does not test the CPU, if the address is uniform, or if LLVM calls
+  the new access fast. The largest load of the address spaces 0, 3 and 5 counts as 16 bytes. So some pairs that one
+  subtarget never makes are `UNKNOWN` and not `REFUTED`. A wrong value is `REFUTED`. If the value is right, the result
+  is `UNKNOWN`, because the claim of a proof is for each memory. Outside such a block, and on other targets, a byte that
+  only the new side reads can be a counterexample.
 - **A load on one side only.** A load has undefined behavior if its address has no
   permission or a wrong alignment. In a function with one block and without a store, a
   new version that adds an ordinary load is `REFUTED`, also if nothing uses the value.
@@ -1122,6 +1124,29 @@ address can be a computed value. A proof needs the same order of the accesses on
 sides. The result is `UNSUPPORTED` with a reason if the function also has a
 floating-point arithmetic operation, `G_ANYEXT`, `G_IMPLICIT_DEF`, `G_FREEZE`, a volatile or
 atomic access, or a load that leaves high bits undefined.
+
+### Split and merged accesses
+
+The tool compares one load or store with smaller accesses of the same bytes, in both directions (a split and a merge). It
+selects this form if all of these conditions hold:
+
+- Both functions have one block.
+- One side has one load or one store. The other side has two or more accesses of the same kind, and each one is smaller.
+- Each address of these accesses is one pointer plus constants (`G_PTR_ADD`, `G_CONSTANT`), and the constants differ. A `COPY` of an
+  address between virtual registers is `UNSUPPORTED`.
+- The usual model gives `UNSUPPORTED`.
+
+The Lean kernel checks the rest with `dividedOK` (`GMIR/MemorySplit.lean`): the old side permits each byte, the old accesses
+give the alignment of each new access, and each bit of a stored or returned value is equal. The old access also shows
+that a new `nuw G_PTR_ADD` does not wrap. The flag `inbounds` on only the new side has no proof here.
+
+Limits:
+
+- On AMDGPU, the new loads can read the complete [aligned block](#input-form-2-real-llvm-mir) of an old load. If the sides
+  differ only in such bytes, the result is `UNKNOWN`.
+- A function with `G_ANYEXT`, or with a load that leaves high bits undefined, can be `PROVED` but not `REFUTED`. On the
+  old side, this instruction must be the last one before the result.
+- A volatile or atomic access, a store to constant memory, `G_IMPLICIT_DEF` and `G_FREEZE` are `UNSUPPORTED`.
 
 ### Block copies and fills
 

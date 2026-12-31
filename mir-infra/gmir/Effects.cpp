@@ -1459,7 +1459,9 @@ def observed (p : Program) : List (Option Nat) :=
 )";
   return true;
 }
-static void emitWrite(raw_ostream &S, StringRef Name, const A &Store) {
+// If `Address` is set, each lane has its own address temporary from there.
+static void emitWrite(raw_ostream &S, StringRef Name, const A &Store,
+                      std::optional<unsigned> Address = std::nullopt) {
   unsigned Count = Store.size() == 9 ? integer(Store[8]) : 1;
   unsigned LaneBits = integer(Store[1]) / Count;
   S << "def " << Name << "Store : MemoryEffect := {kind := ."
@@ -1473,10 +1475,10 @@ static void emitWrite(raw_ostream &S, StringRef Name, const A &Store) {
     // Use the same fresh address temporary on both sides. The trailing
     // range check rejects wrapping even when the access is underaligned.
     S << "def " << Name << "Lanes : List (Nat × Nat) := (List.range " << Count
-      << ").map fun k => (" << first + 2048 << ", " << Name
-      << "Store.reg + k)\ndef " << Name << "Writes := (" << Name
-      << "Store.vector " << LaneBits / 8 << " " << Name << "Lanes (some "
-      << first + 2049 << ")).get (by decide +kernel)\n";
+      << ").map fun k => (" << Address.value_or(first + 2048)
+      << (Address ? " + k, " : ", ") << Name << "Store.reg + k)\ndef " << Name
+      << "Writes := (" << Name << "Store.vector " << LaneBits / 8 << " " << Name
+      << "Lanes (some " << first + 2049 << ")).get (by decide +kernel)\n";
   } else
     S << "def " << Name << "Writes : List MemoryInst := [.access " << Name
       << "Store]\n";
@@ -1523,12 +1525,15 @@ static void emitOrderedStores(raw_ostream &S, const O &Binding, bool Negative) {
         llvm::any_of(array(obj(array(Binding, "effects")[Side]), "insts"),
                      [&](const V &MI) { return IsTest(arr(MI)); });
   bool Opens = Tests[0] && !Tests[1];
+  // dividedOK reads the address of each old lane after the complete old side.
+  bool Divided = Binding.get("divided");
   std::string Definitions;
   for (unsigned Side : {0u, 1u}) {
     auto &P = obj(array(Binding, "effects")[Side]);
     StringRef Name = Side ? "after" : "before";
     std::string Body, Open;
     raw_string_ostream Code(Body), Rest(Open);
+    unsigned Temporary = 0;
     for (auto [I, Item] : llvm::enumerate(array(P, "insts"))) {
       auto &MI = arr(Item);
       if (Opens && !Side && !IsTest(MI) && MI[3] != "G_STORE" &&
@@ -1544,13 +1549,21 @@ static void emitOrderedStores(raw_ostream &S, const O &Binding, bool Negative) {
       }
       if (MI[3] == "G_STORE" || MI[3] == "G_LOAD") {
         auto Prefix = (Name + Twine(I)).str();
-        emitWrite(S, Prefix, MI);
+        emitWrite(S, Prefix, MI,
+                  Divided ? std::optional(first + 4096 + Temporary)
+                          : std::nullopt);
+        if (MI.size() == 9)
+          Temporary += integer(MI[8]);
         Definitions += ", " + Prefix + "Writes, " + Prefix + "Store";
         if (MI.size() == 9)
           Definitions += ", " + Prefix + "Lanes";
         Code << Prefix << "Writes ++ ";
         if (Opens && !Side)
           Rest << Prefix << "Writes ++ ";
+      } else if (MI[3] == "G_ANYEXT") {
+        const auto &Src = arr(arr(MI[4])[0]);
+        Code << ".pure (.anyext " << Src[1] << " " << MI[1] << " " << MI[2]
+             << " " << Src[2] << ") :: ";
       } else {
         Code << ".pure (.det ";
         emitInstruction(Code, MI);
@@ -1566,6 +1579,18 @@ static void emitOrderedStores(raw_ostream &S, const O &Binding, bool Negative) {
   }
   if (Negative)
     return;
+  if (Divided) {
+    S << "def contract : MemoryContract := {frames := []}\n"
+         "def entries : List (Nat × Nat) := [";
+    for (auto [I, W] : llvm::enumerate(array(Binding, "widths")))
+      S << (I ? "," : "") << "(" << W << "," << first + I << ")";
+    S << R"(]
+theorem verified : dividedOK entries obs beforeCode afterCode = true := by decide +kernel
+theorem programVerified : beforeP.Refines contract afterP :=
+  MemoryProgram.refines_of_divided (A:=beforeCode) (B:=afterCode) entries verified
+)";
+    return;
+  }
   if (Returns) {
     S << "def exitTerm := Jump.ret \"" << Tags[0] << "\" " << Observed[0] << R"(
 def contract : MemoryContract := {frames := []}
@@ -1756,9 +1781,9 @@ static void emitStoreWitness(raw_ostream &S, const O &Binding) {
   bool TargetChoice = hasAnyExt(obj(array(Binding, "effects")[1]));
   auto Hidden = hiddenSpaces(Binding);
   emitContract(S, Hidden);
-  // An access to a hidden space can still have undefined behavior.
-  emitMemoryQuery(S, Binding, "beforeP", Hidden.empty());
-  if (Hidden.empty())
+  bool Normal = !findsUndefinedEnd(Binding);
+  emitMemoryQuery(S, Binding, "beforeP", Normal);
+  if (Normal)
     S << R"(theorem returnsNormally : MemoryProgram.traps contract afterP witness = false := by decide +kernel
 )";
   else
@@ -1920,31 +1945,55 @@ V effectBinding(bool choice, A &streams, const A &inputs, const A &widths,
   b["effects"] = std::move(streams);
   return b;
 }
-bool hasWiderLoad(const O &Binding, unsigned New) {
-  unsigned Narrow = ~0u, Wide = 0;
-  for (auto [Side, P] : llvm::enumerate(array(Binding, "effects"))) {
-    auto Add = [&, IsNew = Side == New](unsigned Bits) {
-      if (IsNew)
-        Wide = std::max(Wide, Bits);
-      else
-        Narrow = std::min(Narrow, Bits);
-    };
-    if (const auto *Loads = obj(P).getArray("loads"))
-      for (const auto &Load : *Loads)
-        Add(integer(arr(Load)[3]) * integer(arr(Load)[4]));
-    for (const auto &Inst : array(obj(P), "insts"))
+namespace {
+struct LoadSize {
+  unsigned Bits, Align;
+};
+} // namespace
+static SmallVector<LoadSize> loadSizes(const O &Binding, unsigned Side) {
+  SmallVector<LoadSize> Sizes;
+  auto Add = [&](unsigned Bits, const V &Align) {
+    Sizes.push_back({Bits, unsigned(std::stoul(Align.getAsString()->str()))});
+  };
+  const auto &P = obj(array(Binding, "effects")[Side]);
+  if (const auto *Loads = P.getArray("loads"))
+    for (const auto &Load : *Loads)
+      Add(integer(arr(Load)[3]) * integer(arr(Load)[4]), arr(Load)[5]);
+  if (const auto *Insts = P.getArray("insts"))
+    for (const auto &Inst : *Insts)
       if (arr(Inst)[3] == "G_LOAD")
-        Add(integer(arr(Inst)[1]));
-  }
-  return Wide > Narrow;
+        Add(integer(arr(Inst)[1]), arr(Inst)[5]);
+  return Sizes;
+}
+bool hasAlignedLoad(const O &Binding, unsigned Side) {
+  return llvm::any_of(loadSizes(Binding, Side), [](const LoadSize &Load) {
+    return Load.Align * 8 > Load.Bits;
+  });
 }
 bool readsBlocks(const O &Binding) {
-  return Binding.get("alignedBlocks") && hasWiderLoad(Binding, /*New=*/1);
+  return Binding.get("alignedBlocks") && hasAlignedLoad(Binding, 0) &&
+         !loadSizes(Binding, 1).empty();
+}
+bool readsMoreBytes(const O &Binding) {
+  unsigned Bits[2] = {}, Narrow = ~0u, Wide = 0;
+  for (unsigned Side : {0u, 1u})
+    for (const auto &Load : loadSizes(Binding, Side)) {
+      Bits[Side] += Load.Bits;
+      if (Side)
+        Wide = std::max(Wide, Load.Bits);
+      else
+        Narrow = std::min(Narrow, Load.Bits);
+    }
+  return Wide > Narrow || Bits[1] > Bits[0];
 }
 A hiddenSpaces(const O &Binding) {
   const auto *Memory = Binding.getObject("memory");
   const auto *Hidden = Memory ? Memory->getArray("hidden") : nullptr;
   return Hidden ? *Hidden : A{};
+}
+bool findsUndefinedEnd(const O &Binding) {
+  return Binding.get("separateReads") || Binding.get("divided") ||
+         !hiddenSpaces(Binding).empty();
 }
 std::string effectSource(const O &b, bool negative, const A *Inputs,
                          const A *Choices) {
@@ -2007,6 +2056,9 @@ std::string effectSource(const O &b, bool negative, const A *Inputs,
   } else if (memory) {
     if (FinalStore && negative && hasAnyExt(obj(array(b, "effects")[0])))
       return {};
+    // The evidence of this form has no place for a choice of the new side.
+    if (b.get("divided") && negative && hasAnyExt(obj(array(b, "effects")[1])))
+      return {};
     if (Ordered)
       emitOrderedStores(s, b, negative);
     else if (FinalStore)
@@ -2031,10 +2083,9 @@ std::string effectSource(const O &b, bool negative, const A *Inputs,
     s << ", ``suffixVerified";
   if (!Canon && !Flow)
     s << ", "
-      << (negative ? (b.get("separateReads") || !hiddenSpaces(b).empty()
-                          ? "``targetEnding"
-                          : "``returnsNormally")
-                   : "``verified");
+      << (negative
+              ? (findsUndefinedEnd(b) ? "``targetEnding" : "``returnsNormally")
+              : "``verified");
   if (StringRef(source).contains("\ntheorem blocksReadable :"))
     s << ", ``blocksReadable";
   if (b.getString("frexp") == "source-specialization")

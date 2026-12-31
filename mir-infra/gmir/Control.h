@@ -26,10 +26,19 @@ void emitCanonicalization(raw_ostream &S, const O &Binding, bool Negative,
                           const A *WitnessInputs, const A *WitnessChoices);
 // The address spaces whose final bytes are no observation of a counterexample.
 A hiddenSpaces(const O &Binding);
-// The side `New` has a load with more bytes than a load of the other side.
-bool hasWiderLoad(const O &Binding, unsigned New);
-// The new side can read the aligned block of a load of the old side.
+// Does the search for a counterexample of this memory claim also find undefined
+// behavior of the new side? The new side can access a hidden space, or need a
+// permission or an alignment that the old side does not give.
+bool findsUndefinedEnd(const O &Binding);
+// Does this side have a load with an alignment greater than its size? Only the
+// block of such a load has more bytes than the load, see MemoryEffect.block.
+bool hasAlignedLoad(const O &Binding, unsigned Side);
+// The memory of a counterexample must let the new side read the aligned block
+// of each load of the old side. The new loads can have each size and address.
 bool readsBlocks(const O &Binding);
+// The new side has a wider load, or its loads together have more bytes. This
+// selects only the text of a reason.
+bool readsMoreBytes(const O &Binding);
 // The final bytes of a hidden space are no observation. A proof keeps them,
 // because a flat pointer can name the same bytes (GMIR/FlatMemory.lean).
 void emitContract(raw_ostream &S, const A &Hidden);
