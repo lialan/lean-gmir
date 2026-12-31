@@ -741,6 +741,97 @@ The result is `UNSUPPORTED` with a reason if the function also has one of these:
   marks the frame of a function with `G_DYN_STACKALLOC` in this way, so such
   a function from a complete pipeline does not reach this tier.
 
+### Opcodes of AMDGPU
+
+These opcodes have a full meaning. The three columns are the function path of
+[real LLVM MIR](#input-form-2-real-llvm-mir), a pair with a
+[virtual interface](reference.md#functions-with-a-virtual-interface), and a
+[rewrite file](#input-form-1-a-rewrite-file).
+
+| Opcode | Meaning | Function | Interface | Rewrite |
+| --- | --- | --- | --- | --- |
+| `G_AMDGPU_FFBH_U32`, `G_AMDGPU_FFBL_B32` | The number of leading or trailing zeros, and -1 for the input 0. The operand has 32 or 64 bits, and the result has 32 bits. | yes | yes | yes |
+| `G_AMDGPU_CVT_F32_UBYTE0` to `UBYTE3` | The selected byte of a 32-bit value as an unsigned number, converted to `f32`. The conversion is exact. | yes | yes | yes |
+| `G_AMDGPU_SMIN3`, `G_AMDGPU_SMAX3`, `G_AMDGPU_UMIN3`, `G_AMDGPU_UMAX3` | The minimum or the maximum of three integers of 16 or 32 bits. | yes | yes | yes |
+| `G_AMDGPU_SMED3`, `G_AMDGPU_UMED3` | The median of three integers of 16 or 32 bits. | yes | yes | yes |
+| `G_AMDGPU_FMED3` | The median of three `f16` or `f32` values. | with limits | no | with limits |
+| `G_AMDGPU_CLAMP` | The value, limited to the range from 0 to 1. A NaN gives 0. | `gfx1250` only | no | no |
+
+- The operands and the result are scalar. The one exception is `G_AMDGPU_CLAMP` on `<2 x f16>`.
+- An instruction flag on an integer opcode, a byte conversion or `G_AMDGPU_CLAMP` gives `UNSUPPORTED`.
+- **`G_AMDGPU_FMED3`.** For `gfx1250`, a function can have any three operands, but no flag on the instruction.
+  For the other CPUs, and in a rewrite file, the second and the third operand must be positive normal
+  constants, and the third is not smaller than the second. If not, the reason is
+  `expected positive normal floating bounds`. In a rewrite file, the first operand must also not be a signaling NaN, for
+  example because of the flag `nnan`.
+- `G_AMDGPU_READANYLANE`, `G_AMDGPU_COPY_SCC_VCC` and `G_AMDGPU_COPY_VCC_SCC` have support only in some functions after
+  register bank selection.
+
+The tool has no rule for these opcodes, and a function with one of them is `UNSUPPORTED`:
+`G_AMDGPU_FMIN3`, `G_AMDGPU_FMAX3`, `G_AMDGPU_CVT_PK_I16_I32`, `G_AMDGPU_MAD_U64_U32`, `G_AMDGPU_MAD_I64_I32`,
+`G_AMDGPU_S_MUL_U64_U32` and `G_AMDGPU_S_MUL_I64_I32`. The same is true in a function for each
+`G_AMDGPU_` opcode that this page does not name. LLVM does not say which result `G_AMDGPU_FMIN3` and `G_AMDGPU_FMAX3` have for a NaN.
+
+### Bit counts
+
+The result type of `G_CTPOP`, `G_CTLZ`, `G_CTTZ`, `G_CTLS` and of the forms with `_ZERO_POISON` must be able to hold the
+largest possible count. For `G_CTPOP`, `G_CTLZ` and `G_CTTZ` this is the width of the operand. For `G_CTLS` and the
+`_ZERO_POISON` forms it is the width minus one. For example, `G_CTPOP` of an `i32` value needs at least 6 result bits, and
+`G_CTLZ_ZERO_POISON` needs at least 5. If the type is too small, the reason is `count result too narrow`. The
+status is `UNSUPPORTED` for a function and `INVALID_INPUT` for a rewrite file. In a rewrite file, a literal operand
+is permitted if its count fits.
+
+### Truth values of more than one bit
+
+LLVM lets the target decide which value a register of more than one bit has for "true".
+
+| Place | Value for "true" |
+| --- | --- |
+| AArch64, scalar result of `G_ICMP` with more than one bit | 1, and 0 for "false" |
+| AArch64, lane of a vector result with more than one bit | all bits are ones |
+| AMDGPU, `i32` result of `G_FCMP` or `G_IS_FPCLASS` | 1, and 0 for "false" |
+| AMDGPU, `i32` result of `G_ICMP` in an SGPR after register bank selection | 1, and 0 for "false" |
+
+The driver makes this choice when it binds the comparison (`mir-infra/gmir/Binding.cpp`, the comment "vector comparisons
+produce all ones"). The claim has the one-bit result and its extension, but Lean does not check the choice of the target.
+For all other AMDGPU functions a `G_ICMP` result with more than one bit is `UNSUPPORTED`. A `G_SELECT` with
+such a condition also has support only in some functions after register bank selection.
+A [virtual interface](reference.md#functions-with-a-virtual-interface) has no target, so there each condition must be `i1`.
+
+### NaN results
+
+A floating-point operation that returns a NaN can return each NaN of this set. The sign is always free.
+
+1. The quiet NaN with a payload of zeros.
+2. The payload of an operand that is a NaN, with the quiet bit set.
+3. The payload and the quiet bit of an operand that is a NaN, without a change. So the result can be a signaling NaN.
+4. A quiet NaN with a payload that the target adds. LLVM does not list these payloads for AMDGPU, so a claim is for each
+   possible list.
+
+If the operation changes the format, the payload is the one in the format of the result. The new side is correct
+only if the old side permits each of its results. `G_FNEG`, `G_FABS`, `G_FCOPYSIGN` and `G_BITCAST` are not in this group:
+they are bit operations, and only the first three change the sign bit. The definition is `NaNAllowed` in
+`GMIR/FPSemantics.lean`.
+
+### Integer to floating-point conversion
+
+`G_SITOFP` and `G_UITOFP` round one time, to nearest with ties to even. The result is never a NaN. A number that is too
+large for the format gives an infinity, for example 65520 as `f16`. A poison operand gives poison. The definitions are
+`fromInteger` and `convert` in `GMIR/Conversion.lean`.
+
+In a function these limits apply:
+
+- The operand has at most 64 bits. If not, the reason is `unsupported integer conversion operand`.
+- The result is `f16`, `bf16`, `f32` or `f64`. For AMDGPU, a 32-bit result can also have the type `i32` or `s32`, and it is an
+  `f32` value.
+- The function keeps the denormal values of the result format. If not, the reason is
+  `requires typed IEEE conversion with preserved denormals`.
+- For `bf16`, an operand of more than 24 bits cannot have a flag on the instruction.
+- With `nneg` on `G_UITOFP`, a negative operand gives poison.
+
+A conversion in two steps can have no verdict. For example, `G_UITOFP` from `i32` to `f64` with a `G_FPTRUNC` to `f32` is
+`UNKNOWN` in place of one `G_UITOFP` to `f32`.
+
 ### Indexed loads and stores
 
 `G_INDEXED_LOAD`, `G_INDEXED_SEXTLOAD`, `G_INDEXED_ZEXTLOAD` and `G_INDEXED_STORE`
