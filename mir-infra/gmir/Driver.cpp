@@ -4,6 +4,7 @@
 #include "Licence.h"
 #include "Projection.h"
 #include "Report.h"
+#include "Workers.h"
 #include "llvm/ADT/APInt.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/StringExtras.h"
@@ -13,7 +14,6 @@
 #include <csignal>
 #include <cstdlib>
 #include <cstring>
-#include <deque>
 #include <fcntl.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -211,100 +211,6 @@ static O bindFunctionPath(const Options &Opt, StringRef Text, bool Reverse) {
 }
 
 namespace {
-// The paths below are created by this process only. Never execute a source
-// file from the evidence directory, even following a successful comparison.
-fs::path scratch;
-
-// A proof can exit through require() or stopReplay(). Even on these paths the
-// parent must wait for its workers before removing their scratch directories.
-struct WorkerProcess {
-  pid_t PID;
-  fs::path Dir;
-  std::string Name;
-  std::set<std::string> Statements;
-  std::optional<int> ExitCode;
-
-  int wait() const {
-    if (ExitCode)
-      return *ExitCode;
-    int Status;
-    while (::waitpid(PID, &Status, 0) < 0)
-      if (errno != EINTR)
-        return -1;
-    return WIFEXITED(Status) ? WEXITSTATUS(Status) : -1;
-  }
-};
-std::deque<WorkerProcess> Workers;
-
-// Keep diagnostics private until the parent reaches this input.
-pid_t startWorker(const fs::path &Dir) {
-  outs().flush();
-  pid_t Child = ::fork();
-  if (Child)
-    return Child;
-  Workers.clear();
-  scratch.clear();
-  std::error_code Error;
-  if (!fs::create_directory(Dir, Error))
-    ::_exit(127);
-  int File = ::open((Dir / "log").c_str(), O_CREAT | O_WRONLY, 0600);
-  if (File < 0 || ::dup2(File, STDERR_FILENO) < 0)
-    ::_exit(127);
-  if (File != STDERR_FILENO)
-    ::close(File);
-  return 0;
-}
-
-WorkerProcess finishWorker(StringRef Error) {
-  auto Worker = std::move(Workers.front());
-  Workers.pop_front();
-  int Status = Worker.wait();
-  auto Log = Worker.Dir / "log";
-  if (fs::exists(Log))
-    errs() << readFile(Log.native());
-  require(Status >= 0 && Status != 127, Error);
-  if (Status)
-    std::exit(Status);
-  return Worker;
-}
-
-// Wait for any free slot, but publish completed results in input order.
-void waitForSlot(unsigned &Running, unsigned Jobs,
-                 function_ref<void()> Collect) {
-  if (Running < Jobs)
-    return;
-  int Status;
-  pid_t Child;
-  do {
-    Child = ::waitpid(-1, &Status, 0);
-  } while (Child < 0 && errno == EINTR);
-  auto It = llvm::find_if(Workers, [&](const WorkerProcess &Worker) {
-    return !Worker.ExitCode && Worker.PID == Child;
-  });
-  require(It != Workers.end(), "lost worker");
-  It->ExitCode = WIFEXITED(Status) ? WEXITSTATUS(Status) : -1;
-  --Running;
-  while (!Workers.empty() && Workers.front().ExitCode)
-    Collect();
-}
-
-unsigned functionJobs() {
-  unsigned Jobs;
-  if (const char *Limit = std::getenv("GMIR_JOBS")) {
-    require(!StringRef(Limit).getAsInteger(10, Jobs) && Jobs && Jobs <= 4,
-            "GMIR_JOBS must be an integer from 1 to 4");
-    return Jobs;
-  }
-  return std::clamp<long>(::sysconf(_SC_NPROCESSORS_ONLN), 1, 4);
-}
-
-void cleanup() {
-  for (const auto &Worker : Workers)
-    Worker.wait();
-  std::error_code ec;
-  if (!scratch.empty())
-    fs::remove_all(scratch, ec);
-}
 V model(const Options &o) {
   O files;
   auto add = [&](const fs::path &file) {
@@ -351,7 +257,7 @@ Inventory inventory(const fs::path &root) {
   ::_exit(0);
 }
 
-O readAnswer(const Options &Opt, const WorkerProcess &Worker) {
+O readAnswer(const Options &Opt, const WorkerResult &Worker) {
   auto Reply = parse(readFile((Worker.Dir / "answer").native()), true, 264);
   for (const auto &File : array(obj(Reply), "files"))
     expected.insert(Opt.out / File.getAsString()->str());
@@ -887,8 +793,6 @@ struct Session {
         save(Dir / "keyed", "");
       ::_exit(0);
     }
-    if (Child > 0)
-      Workers.push_back({Child, Dir, {}, {}, {}});
     if (NeedsLibrary) {
       bool Keyed = Check(LibraryStore::Library, "library check", 1800);
       ++LibraryRuns;
@@ -2549,9 +2453,10 @@ struct Session {
     require(Child >= 0, "cannot start the process of a replay");
     if (!Child) {
       // The exit of the child removes only its own files.
-      scratch = opt.tmp = Dir / "files";
+      opt.tmp = Dir / "files";
+      setWorkerScratch(opt.tmp);
       int File = ::open(Log.c_str(), O_CREAT | O_WRONLY | O_TRUNC, 0600);
-      if (!fs::create_directory(scratch, Error) || File < 0 ||
+      if (!fs::create_directory(opt.tmp, Error) || File < 0 ||
           ::dup2(File, STDERR_FILENO) < 0)
         ::_exit(127);
       V Rebuilt(nullptr);
@@ -3073,7 +2978,7 @@ struct Session {
               "new output directory required");
     }
     if (!opt.NoCache && opt.sources.size() > 1)
-      ImportDir = scratch / "imports";
+      ImportDir = workerScratch() / "imports";
     opt.Evidence = opt.out;
     A Rows;
     Verdict Summary;
@@ -3123,14 +3028,13 @@ struct Session {
           return false;
         waitForSlot(Running, Jobs, Collect);
         auto Dir = opt.tmp / ("rewrite-" + std::to_string(Index));
-        pid_t Child = startWorker(Dir);
+        pid_t Child = startWorker(Dir, Stem);
         if (Child > 0) {
-          Workers.push_back({Child, Dir, Stem, {}, {}});
           ++Running;
           return true;
         }
         if (Child < 0) {
-          while (!Workers.empty())
+          while (hasWorkers())
             Collect();
           Jobs = 1;
         } else {
@@ -3150,7 +3054,7 @@ struct Session {
       if (InWorker)
         sendAnswer(opt, std::move(It->second));
     }
-    while (!Workers.empty())
+    while (hasWorkers())
       Collect();
 
     for (auto [I, File] : llvm::enumerate(opt.sources)) {
@@ -3547,7 +3451,7 @@ struct Session {
     }
     // Avoid the cost of saving the imports for a single function.
     if (!o.NoCache && pairs.size() > 1)
-      ImportDir = scratch / "imports";
+      ImportDir = workerScratch() / "imports";
     else
       ImportDir.clear();
     bool needsModel = false;
@@ -3583,7 +3487,7 @@ struct Session {
     };
     unsigned Running = 0;
     auto Drain = [&] {
-      while (!Workers.empty())
+      while (hasWorkers())
         Collect();
       Running = 0;
     };
@@ -3685,17 +3589,12 @@ struct Session {
               if (!localClaims.count(Statement))
                 Statements.insert(std::move(Statement));
             }
-        if (llvm::any_of(Workers, [&](const WorkerProcess &Worker) {
-              return llvm::any_of(Statements, [&](const std::string &Key) {
-                return Worker.Statements.count(Key);
-              });
-            }))
+        if (hasPendingStatement(Statements))
           Drain();
 
         auto Dir = o.tmp / ("pair-" + std::to_string(i));
-        pid_t Child = startWorker(Dir);
+        pid_t Child = startWorker(Dir, fn, std::move(Statements));
         if (Child > 0) {
-          Workers.push_back({Child, Dir, fn, std::move(Statements), {}});
           ++Running;
           continue;
         }
@@ -4641,8 +4540,8 @@ int mainImpl(int argc, char **argv) {
   require(!sys::fs::createUniqueDirectory("gmir-native", TempPath),
           "temporary directory");
   o.tmp = TempPath.str().str();
-  scratch = o.tmp;
-  std::atexit(cleanup);
+  setWorkerScratch(o.tmp);
+  std::atexit(cleanupWorkers);
   // The child of bindFunctionPath, see there.
   if (o.command == "check-functions") {
     require(argc == 4, "expected a rewrite and a direction");
@@ -4824,38 +4723,10 @@ int mainImpl(int argc, char **argv) {
   }
   o.Evidence = o.out;
   int Status = Session{o}.run(std::move(Numbers));
-  cleanup();
-  scratch.clear();
+  cleanupWorkers();
   return Status;
 }
 } // namespace
 
-void importPair(const Options &Opt, function_ref<void(unsigned)> Import,
-                O &Failure) {
-  // Each compiler needs its own working directory, environment and timeout.
-  auto Dir = Opt.tmp / "import";
-  pid_t Child = functionJobs() > 1 ? startWorker(Dir) : -1;
-  if (!Child) {
-    Import(1);
-    save(Dir / "answer", bytes(std::move(Failure)));
-    ::_exit(0);
-  }
-  if (Child > 0)
-    Workers.push_back({Child, Dir, {}, {}, {}});
-  Import(0);
-  if (Child < 0) {
-    if (Failure.empty())
-      Import(1);
-    return;
-  }
-  if (Failure.empty()) {
-    finishWorker("import worker stopped");
-    Failure = obj(parse(readFile((Dir / "answer").native())));
-  } else {
-    Workers.front().wait();
-    Workers.pop_front();
-  }
-  fs::remove_all(Dir);
-}
 } // namespace mir
 int main(int argc, char **argv) { return mir::mainImpl(argc, argv); }
