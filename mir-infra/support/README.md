@@ -19,16 +19,22 @@ need 4 GB of memory. For a part of the table, give a regular expression:
 python3 -B mir-infra/support/matrix.py run --only '^G_(ADD|PHI)$' --json part.json --markdown part.md
 ```
 
-The exit code of `run` is 1 if the table has anomalies. The other commands start no `gmir` process:
+`run --shard N/TOTAL --json PART.json` measures one part of the probes, and `join` makes the complete table from all parts. The
+split is a fixed round robin over the probes. A mutant runs in the shard of its probe. Both commands stop if the shards do not
+have each probe exactly one time. The table of `join` is equal to the table of one complete run.
+
+The exit code of `run` without `--shard`, and of `join`, is 1 if the table has anomalies. The other commands start no `gmir` process:
 
 | Command | Purpose |
 | --- | --- |
+| `matrix.py list --shard N/TOTAL` | list the probes of one shard |
+| `matrix.py join PART.json ... --json FILE.json --markdown FILE.md` | make the table from the files of all shards |
 | `matrix.py render FILE.json --markdown FILE.md` | write the Markdown table again |
 | `matrix.py compare OLD.json NEW.json` | exit with 1 and list the differences, if the results are different |
 | `matrix.py anomalies FILE.json` | list the anomalies |
 
-The CI job `support` makes the table for each push to main and keeps it as the artifact `opcode-matrix`. If
-`docs/opcode-matrix.json` is in the repository, the job fails when the new table is different. After an intended change of the
+For each push to main, the CI jobs `support-part` measure the parts. The job `support` joins them to
+the table and keeps it as the artifact `opcode-matrix`. If `docs/opcode-matrix.json` is in the repository, the job fails when the new table is different. After an intended change of the
 product, copy the two files of the artifact to `docs/`.
 
 ## What it measures

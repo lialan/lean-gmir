@@ -361,10 +361,14 @@ jobs:
         uses: actions/upload-artifact@v4
         with: {name: 'logs-${{ matrix.shard }}', path: .build/ci-logs, retention-days: 7}
 
-  support:
+  support-part:
     needs: [llvm, lean, native]
     runs-on: ubuntu-22.04
-    timeout-minutes: 90
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3, 4, 5, 6, 7]
     steps:
       - uses: actions/checkout@v4
         with: {persist-credentials: false}
@@ -372,10 +376,33 @@ jobs:
       - uses: actions/download-artifact@v4
         with: {name: native}
       - run: tar --zstd -xf native.tar.zst && rm native.tar.zst
-      - name: Measure the support for each opcode
+      - name: Measure the support for one part of the opcode probes
         run: |
           mkdir -p .build/support
-          python3.13 -B mir-infra/support/matrix.py run --json .build/support/opcode-matrix.json --markdown .build/support/opcode-matrix.md
+          python3.13 -B mir-infra/support/matrix.py run --shard ${{ strategy.job-index }}/${{ strategy.job-total }} --batch 25 --json .build/support/part-${{ strategy.job-index }}.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: support-part-${{ strategy.job-index }}
+          path: .build/support/part-${{ strategy.job-index }}.json
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 7
+
+  support:
+    needs: support-part
+    # A lost shard must give a failure here, not a skipped job.
+    if: ${{ !cancelled() && needs.support-part.result != 'skipped' }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with: {persist-credentials: false}
+      - uses: actions/setup-python@v5
+        with: {python-version: '3.13'}
+      - uses: actions/download-artifact@v4
+        with: {pattern: support-part-*, merge-multiple: true, path: .build/support/parts}
+      - name: Join the parts to the table of all opcodes
+        run: python3.13 -B mir-infra/support/matrix.py join .build/support/parts/*.json --json .build/support/opcode-matrix.json --markdown .build/support/opcode-matrix.md
       - uses: actions/upload-artifact@v4
         if: always()
         with:

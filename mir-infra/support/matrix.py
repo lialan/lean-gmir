@@ -3,6 +3,9 @@
 
     python3 -B mir-infra/support/matrix.py run --json docs/opcode-matrix.json --markdown docs/opcode-matrix.md
     python3 -B mir-infra/support/matrix.py run --only '^G_(ADD|PHI)$' --json part.json --markdown part.md
+    python3 -B mir-infra/support/matrix.py run --shard 0/8 --json part-0.json
+    python3 -B mir-infra/support/matrix.py join part-*.json --json docs/opcode-matrix.json --markdown docs/opcode-matrix.md
+    python3 -B mir-infra/support/matrix.py list --shard 0/8
     python3 -B mir-infra/support/matrix.py render docs/opcode-matrix.json --markdown docs/opcode-matrix.md
     python3 -B mir-infra/support/matrix.py compare docs/opcode-matrix.json new.json
     python3 -B mir-infra/support/matrix.py anomalies new.json
@@ -28,6 +31,7 @@ import probes
 
 ROOT = Path(__file__).resolve().parents[2]
 FORMAT = "OpcodeSupport/v1"
+PART = "OpcodeSupportPart/v1"
 PATHS = ("rewrite", "function")
 # How many probes one process gets. A process checks the Lean library one time.
 BATCH = 48
@@ -290,27 +294,79 @@ def provenance():
     return dict(llvm=pin[1] if pin else None, commit=commit.stdout.strip() or None)
 
 
-def run(args):
+def plan(only="", paths=PATHS):
+    """The opcodes and one row for each probe and path. A row has no result here."""
     names = (ROOT / "integration/opcodes.txt").read_text().split()
     category = probes.category()
     if set(category) != set(names):
         sys.exit(f"probes.py and integration/opcodes.txt are different: {sorted(set(category) ^ set(names))}")
-    if not args.gmir.is_file():
-        sys.exit(f"{args.gmir} is not there. Run `lake build` and mir-infra/build.sh first.")
     made = probes.build(lambda name: (ROOT / "examples" / f"{name}.mir").read_text())
-    wanted = [n for n in names if re.search(args.only, n)]
+    wanted = [n for n in names if re.search(only, n)]
     for path in PATHS:
         if missing := set(names) - {p.opcode for p in made if path in p.paths}:
             sys.exit(f"no probe on the {path} path: {sorted(missing)}")
     rows = []
     for k, probe in enumerate(made):
         for path in probe.paths:
-            if probe.opcode in wanted and path in args.paths:
+            if probe.opcode in wanted and path in paths:
                 rows.append(dict(opcode=probe.opcode, path=path, types=probe.types, kind="pattern" if probe.pattern else "identity",
                                  expected=LICENSED if probe.licence else PROVED, probe=probe, wrong=False, name=f"p{k:04}i"))
-    keys = Counter((r["opcode"], r["path"], r["types"]) for r in rows)
+    keys = Counter(label(r) for r in rows)
     if double := [k for k, n in keys.items() if n > 1]:
         sys.exit(f"two probes have the same label: {double}")
+    return wanted, category, rows
+
+
+def label(row):
+    return row["opcode"], row["path"], row["types"]
+
+
+def partition(rows, total):
+    """A round robin over the shards for each path. The mutant of a probe runs in the shard of the probe."""
+    lanes = [[r for r in rows if r["path"] == path] for path in PATHS]
+    return [[r for lane in lanes for r in lane[k::total]] for k in range(total)]
+
+
+def uncovered(rows, parts):
+    """Why the parts do not have each probe exactly one time, or None. An empty part is a shard without work."""
+    if sorted(label(r) for part in parts for r in part) != sorted(map(label, rows)):
+        return "the parts and the probe list are different"
+    if not all(parts):
+        return f"part {[bool(part) for part in parts].index(False)} is empty"
+    return None
+
+
+def shard(text):
+    """`2/8` is the third of eight shards."""
+    found = re.fullmatch(r"(\d+)/(\d+)", text)
+    if not found or int(found[1]) >= int(found[2]):
+        raise argparse.ArgumentTypeError("expected NUMBER/TOTAL with a number from 0 to TOTAL-1")
+    return int(found[1]), int(found[2])
+
+
+def selected(rows, part):
+    """The rows of one shard, after a check of all shards."""
+    number, total = part
+    parts = partition(rows, total)
+    if why := uncovered(rows, parts):
+        sys.exit(why)
+    return parts[number]
+
+
+def listed(args):
+    for row in selected(plan()[2], args.shard):
+        print(*label(row), sep=" / ")
+    return 0
+
+
+def run(args):
+    if args.shard and (args.only or list(args.paths) != list(PATHS) or args.markdown):
+        sys.exit("--shard is a part of the complete table: it permits no --only, --paths or --markdown")
+    if not args.gmir.is_file():
+        sys.exit(f"{args.gmir} is not there. Run `lake build` and mir-infra/build.sh first.")
+    wanted, category, rows = plan(args.only, args.paths)
+    if args.shard:
+        rows = selected(rows, args.shard)
     start = time.monotonic()
     with tempfile.TemporaryDirectory(prefix="opcode-support-") as work:
         runner = Runner(args.gmir.resolve(), Path(work), args.jobs, args.batch, sys.stderr)
@@ -326,22 +382,62 @@ def run(args):
                 runner.measure(wrong, path)
             rows += wrong
         print(f"{runner.count} gmir processes, {time.monotonic() - start:.0f} s", file=sys.stderr)
-    order = {n: k for k, n in enumerate(names)}
-    rows.sort(key=lambda r: (order[r["opcode"]], PATHS.index(r["path"]), r["name"]))
-    results = [{k: v for k, v in r.items() if k not in ("probe", "wrong", "name")} | dict(engine=runner.engines.get(r["path"])) for r in rows]
+    rows = [{k: v for k, v in r.items() if k not in ("probe", "wrong")} for r in rows]
+    if args.shard:
+        # The table and its anomalies come from `join`.
+        part = dict(format=PART, shard=args.shard, provenance=provenance(), engines=runner.engines, results=rows)
+        args.json.write_text(json.dumps(part, indent=1, sort_keys=True) + "\n")
+        print(f"shard {args.shard[0]} of {args.shard[1]}: {len(rows)} results")
+        return 0
+    return write(args, rows, runner.engines, provenance(), wanted, category)
+
+
+def write(args, rows, engines, source, wanted, category):
+    """Write the table of the measured rows. The exit code is 1 if there are anomalies."""
+    order = {n: k for k, n in enumerate(wanted)}
+    rows = sorted(rows, key=lambda r: (order[r["opcode"]], PATHS.index(r["path"]), r["name"]))
+    results = [{k: v for k, v in r.items() if k != "name"} | dict(engine=engines.get(r["path"])) for r in rows]
+    paths = [p for p in PATHS if p in getattr(args, "paths", PATHS)]
     opcodes = {}
     for name in wanted:
         opcodes[name] = dict(category=category[name])
-        for path in args.paths:
+        for path in paths:
             opcodes[name][path] = state([r for r in results if r["opcode"] == name and r["path"] == path])
-    doc = dict(format=FORMAT, provenance=provenance(), opcodes=opcodes, results=results,
+    doc = dict(format=FORMAT, provenance=source, opcodes=opcodes, results=results,
                anomalies=[dict(r, anomaly=why) for r in results if (why := anomaly(r))])
-    if set(args.paths) == set(PATHS):
+    if set(paths) == set(PATHS):
         doc["summary"] = summary(opcodes)
     args.json.write_text(json.dumps(doc, indent=1, sort_keys=True) + "\n")
     if args.markdown and "summary" in doc:
         args.markdown.write_text(markdown(doc))
     return report(doc)
+
+
+def join(args):
+    """Make the complete table from the files of all shards. Each probe must have exactly one result."""
+    wanted, category, rows = plan()
+    parts = [json.loads(path.read_text()) for path in args.sources]
+    if any(part.get("format") != PART for part in parts):
+        sys.exit(f"a file does not have the format {PART}")
+    total = parts[0]["shard"][1]
+    if sorted(part["shard"] for part in parts) != [[k, total] for k in range(total)]:
+        sys.exit(f"expected each of the {total} shards one time, found {sorted(part['shard'] for part in parts)}")
+    if any(part["provenance"] != parts[0]["provenance"] for part in parts):
+        sys.exit("the shards are from different commits")
+    parts.sort(key=lambda part: part["shard"])
+    first = [[r for r in part["results"] if r["kind"] != "mutant"] for part in parts]
+    if why := uncovered(rows, first):
+        sys.exit(why)
+    for part, probed in zip(parts, first, strict=True):
+        mutants = [label(r) for r in part["results"] if r["kind"] == "mutant"]
+        if len(mutants) != len(set(mutants)) or not set(mutants) <= set(map(label, probed)):
+            sys.exit(f"shard {part['shard'][0]}: a mutant is not of one probe of the shard")
+    engines = {}
+    for part in parts:
+        for path, engine in part["engines"].items():
+            if engines.setdefault(path, engine) != engine:
+                sys.exit(f"the shards have different engines on the {path} path")
+    return write(args, [r for part in parts for r in part["results"]], engines, parts[0]["provenance"], wanted, category)
 
 
 def report(doc):
@@ -437,7 +533,16 @@ def main():
     p.add_argument("--batch", type=int, default=BATCH, help="probes in one process")
     p.add_argument("--only", default="", help="a regular expression for the opcode names. The table is then not complete")
     p.add_argument("--paths", nargs="+", choices=PATHS, default=PATHS)
+    p.add_argument("--shard", type=shard, metavar="N/TOTAL", help="measure one part of the probes. `join` makes the table")
     p.set_defaults(action=run)
+    p = commands.add_parser("list", help="print the probes of one shard. It starts no gmir process")
+    p.add_argument("--shard", type=shard, metavar="N/TOTAL", default=(0, 1))
+    p.set_defaults(action=listed)
+    p = commands.add_parser("join", help="write the table from the files of all shards")
+    p.add_argument("sources", type=Path, nargs="+")
+    p.add_argument("--json", type=Path, required=True)
+    p.add_argument("--markdown", type=Path)
+    p.set_defaults(action=join)
     p = commands.add_parser("render", help="write the Markdown table of a JSON file")
     p.add_argument("source", type=Path)
     p.add_argument("--markdown", type=Path, required=True)
