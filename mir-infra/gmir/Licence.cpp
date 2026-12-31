@@ -175,7 +175,7 @@ class Expander {
   std::map<unsigned, unsigned> Def, Flags;
   std::map<unsigned, std::string> Names;
   // The instructions whose value has more than one use.
-  std::set<unsigned> UsedTwice;
+  std::set<unsigned> UsedTwice, Tested;
   // The register of the second grouping of an instruction.
   std::map<unsigned, unsigned> Grouped;
   unsigned Next = FirstTemp, NextAdded = FirstSecond;
@@ -321,6 +321,8 @@ class Expander {
   // instruction and rewrite one copy, so a second use opens the expression.
   // This also holds if the second use is a use of a value that depends on it.
   //
+  // A comparison can give an operand another expression (TestedValues.cpp).
+  //
   // `b / 1` and `1 * (1 / b)` are not in the program, because they are `b` and
   // `1 / b`. That is true only if the input mode and the output mode are equal:
   // * Both are ieee: no value changes.
@@ -376,6 +378,9 @@ class Expander {
       const char *Copies = "permits a different rewrite for each use";
       if (Licence & Afn)
         return Alone(Afn, "permits an approximation that has no model");
+      if (Tested.count(I))
+        return Alone(Licence, "permits a rewrite with a value that a "
+                              "comparison or a condition gives");
       SmallVector<unsigned> Others;
       for (unsigned J : Reach[I])
         if (Licence & flags(J))
@@ -464,6 +469,8 @@ public:
         Names[I] = arr(Row)[2].getAsString()->str();
         if (*arr(Row)[3].getAsBoolean())
           UsedTwice.insert(I);
+        if (*arr(Row)[4].getAsBoolean())
+          Tested.insert(I);
       }
     if (const auto *Rows = P.getArray("grouped"))
       for (const auto &Row : *Rows)
@@ -1200,7 +1207,7 @@ public:
                 std::move(Args)};
           if (MI.size() > 5)
             New.push_back(MI[5]);
-          Licences.push_back(A{Code.size(), G.Flags, Op, false});
+          Licences.push_back(A{Code.size(), G.Flags, Op, false, false});
           Code.push_back(std::move(New));
           return A{"read", MI[1], Next++};
         };
@@ -1208,8 +1215,8 @@ public:
         Grouped.push_back(A{Code.size(), arr(Root)[2]});
       }
       if (auto It = Names.find(I); It != Names.end())
-        Licences.push_back(
-            A{Code.size(), It->second[1], It->second[2], It->second[3]});
+        Licences.push_back(A{Code.size(), It->second[1], It->second[2],
+                             It->second[3], It->second[4]});
       Code.push_back(Step);
     }
     Result["insts"] = std::move(Code);

@@ -233,6 +233,51 @@ CASES |= {
 }
 
 
+def test(predicate="floatpred(oeq)", left="x", right="i", to="b"):
+    return f"%{to}:_(i1) = G_{'ICMP' if 'int' in predicate else 'FCMP'} {predicate}, %{left}, %{right}"
+
+
+def pick(value, other="y", condition="b", to="r"):
+    return f"%{to}:_(f32) = G_SELECT %{condition}(i1), %{value}, %{other}"
+
+
+# If %x is the constant 1/3, a compiler can change %x / %z to (1 / %z) / 3.
+TESTED, FOLDED = [op("FDIV", "x", "z", flags=A, to="d")], [UNIT, THREE, op("FDIV", "o", "z", to="e"), op("FDIV", "e", "c", to="d")]
+GIVES = "with a value that a comparison or a condition gives"
+
+
+def tested(*tests, status=N, detail=GIVES, end=(pick("d"),)):
+    return [*tests, *TESTED, *end], [*tests, *FOLDED, *end], status, detail
+
+
+BITS = "%j:_(i32) = G_BITCAST %x(f32)", "%k:_(i32) = G_CONSTANT i32 1051372203"
+CASES |= {
+    "test_equal": tested(THIRD, test()),
+    "test_equal_unordered": tested(THIRD, test("floatpred(une)")),
+    "test_integer": tested(*BITS, test("intpred(eq)", "j", "k")),
+    # The compiler can compute %x from the operand of the comparison.
+    "test_offset": tested(*BITS, "%l:_(i32) = G_ADD %j, %k", test("intpred(eq)", "l", "k")),
+    "test_two_ranges": tested(THIRD, test("floatpred(oge)"), test("floatpred(ole)", to="g"), "%f:_(i1) = G_AND %b, %g", end=(pick("d", condition="f"),)),
+    "test_third_value": tested(THIRD, test(right="v"), test(left="v", to="g"), end=(pick("d", to="s"), pick("s", condition="g"))),
+    # The constant is an operand of the division on one path.
+    "test_operand": ([THIRD, test(), pick("x", to="s"), op("FDIV", "s", "z", flags=A)],
+                     [THIRD, test(), *FOLDED, op("FDIV", "y", "z", to="f"), pick("d", "f")], N, "the flag arcp of G_FDIV"),
+    "test_constant": ([THIRD, test(), pick("i", to="s"), op("FDIV", "s", "z", flags=A)],
+                      [THIRD, test(), *FOLDED, op("FDIV", "y", "z", to="f"), pick("d", "f")], N, "the flag arcp of G_FDIV"),
+    # The other operand of the sum is equal to a product.
+    "test_product": ([op("FMUL", "x", "y", flags=C, to="m"), test(left="z", right="m"), op("FADD", "z", "v", flags=C, to="d"), pick("d")],
+                     [PLAIN_PRODUCT, test(left="z", right="m"), op("FMA", "x", "y", "v", to="d"), pick("d")], N, GIVES),
+    "test_sum": ([HUNDREDTH, test(right="h"), op("FADD", "x", "z", flags=C, to="d"), pick("d")],
+                 [HUNDREDTH, test(right="h"), TENTH, op("FMA", "t", "t", "z", to="d"), pick("d")], N, GIVES),
+    # A product of two constants is a constant.
+    "constant_product": ([TENTH, op("FMUL", "t", "t", flags=C, to="m"), op("FADD", "m", "z", flags=C)],
+                         [TENTH, op("FMA", "t", "z", "t")], N, GIVES),
+    # These comparisons do not give %x one value.
+    "test_range": tested(THIRD, test("floatpred(olt)"), status=R, detail=None),
+    "test_equal_inputs": tested(test(right="y"), status=R, detail=None),
+}
+
+
 def load(to, address="p", kind="load (f32), addrspace 1"):
     return f"%{to}:_(f32) = G_LOAD %{address}(p1) :: ({kind})"
 
@@ -356,6 +401,23 @@ FLOW = {
     "loop_other_flag": (loop([op("FMUL", "a", "y", to="m"), op("FADD", "m", "z")], "c", [times(1), op("FMUL", "x", "y", flags=C, to="e")]) + [store("e")],
                         loop([op("FMA", "a", "y", "z")], "c", [times(1), op("FMUL", "x", "y", flags=C, to="e")]) + [store("e")], R, None),
     "volatile": ([VOLATILE, *LOADED], [VOLATILE, load("u"), op("FMA", "u", "y", "z", to="s"), store("s")], U, "a volatile access"),
+}
+
+
+def decide(tests, first):
+    """bb.1 has the division, and bb.2 has another value."""
+    return [*tests, "G_BRCOND %b(i1), %bb.1", "G_BR %bb.2", "bb.1:", *first, "G_BR %bb.3", "bb.2:", op("FNEG", "y", to="f"), "bb.3:",
+            "%r:_(f32) = G_PHI %d(f32), %bb.1, %f(f32), %bb.2"]
+
+
+FLOW |= {
+    "test_branch": (decide([THIRD, test()], TESTED), decide([THIRD, test()], FOLDED), N, GIVES),
+    "test_branch_range": (decide([THIRD, test("floatpred(olt)")], TESTED), decide([THIRD, test("floatpred(olt)")], FOLDED), R, None),
+    "test_store": tested(THIRD, test(), end=(pick("d", to="s"), store("s"))),
+    "test_store_range": tested(THIRD, test("floatpred(ogt)"), status=R, detail=None, end=(pick("d", to="s"), store("s"))),
+    # The two loads read the same value.
+    "test_load": ([load("u"), load("w"), THIRD, test(left="w"), op("FDIV", "u", "z", flags=A, to="d"), pick("d")],
+                  [load("u"), load("w"), THIRD, test(left="w"), *FOLDED, pick("d")], N, GIVES),
 }
 # A flag that has no model is never ignored.
 FLOW |= {f"flag_{case}": (EVERY, flagged(start), U, f"the flag nnan of {name} has no model") for case, name, start in (

@@ -30,6 +30,9 @@ inline bool isAdded(unsigned Reg) {
 // directly or through the instructions that read it. Each result of an
 // instruction counts alone. `Known` has instructions for which this is true.
 std::vector<bool> usedTwice(const Graph &G, std::vector<bool> Known = {});
+// TestedValues.cpp. The instructions with a rewrite flag for which a comparison
+// or a condition can give an operand another expression.
+std::vector<bool> openedByTest(const Graph &G);
 // Canonicalize.cpp. The denormal mode for the operands, or for the result, of a
 // format.
 StringRef flushMode(const O &Env, unsigned Width, bool Input);

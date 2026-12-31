@@ -927,14 +927,18 @@ V program(const Graph &g, const std::map<std::string, unsigned> &entry,
     for (auto [I, Step] : llvm::enumerate(insts))
       if (rewriteFlags(g.mi(integer(arr(Step)[0]))))
         Steps[integer(arr(Step)[0])].push_back(I);
-    auto Twice = Steps.empty() ? std::vector<bool>() : usedTwice(g);
+    std::vector<bool> Twice, Tested;
+    if (!Steps.empty()) {
+      Twice = usedTwice(g);
+      Tested = openedByTest(g);
+    }
     for (const auto &[I, List] : Steps) {
       const auto &Def = obj(array(g.mi(I), "operands")[0]);
       unsigned Lanes = Shapes.at(num(Def, "vreg")).Count;
       require(List.size() >= Lanes, "missing lanes of a flagged operation");
       for (unsigned Step : ArrayRef(List).take_back(Lanes))
-        Licences.push_back(
-            A{Step, rewriteFlags(g.mi(I)), g.nodes[I].op, bool(Twice[I])});
+        Licences.push_back(A{Step, rewriteFlags(g.mi(I)), g.nodes[I].op,
+                             bool(Twice[I]), bool(Tested[I])});
     }
   }
   if (Exit == "memory") {

@@ -587,6 +587,8 @@ bool Lowering::lower(const Part &P, A Observations, StringRef Tag, O &Result) {
       auto &Row = *Item.getAsArray();
       const auto &Step = arr(array(Result, "insts")[integer(Row[0])]);
       Row[3] = bool(Twice[*Origin[integer(Step[0])]]);
+      // Lowering::openReason has the tests of the complete function.
+      Row[4] = false;
     }
     Result["licences"] = std::move(*Licences);
   }
@@ -713,10 +715,15 @@ std::string Lowering::openReason() const {
           Merge(I, J);
     }
   }
+  auto Tested = openedByTest(G);
   for (unsigned I = 0; I < N; ++I) {
     unsigned Flags = rewriteFlags(G.mi(I));
     if (!Flags)
       continue;
+    if (Tested[I])
+      return "a flag of " + G.nodes[I].op +
+             " permits a rewrite with a value that a comparison or a condition "
+             "gives";
     for (const auto &Arg : operands(I)) {
       auto Reg = reg(Arg);
       if (!Reg || flag(obj(Arg), "def"))

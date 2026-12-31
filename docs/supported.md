@@ -924,6 +924,12 @@ This change is `LICENSED` with `"licence": {"flags": ["reassoc"]}`:
   complete if only one instruction of a pair has `nsz`. A constant can be the value of an expression that a compiler
   folded. So the set is not complete with a constant operand of a `G_FADD` or `G_FSUB` with `contract`, or of a
   `G_FMUL` or `G_FDIV` with `arcp`. The numerator 1 is the only exception.
+
+  A comparison can also give an operand another expression. On the path where `x == 0.1` is true, a compiler can change
+  `x / z` to `0.1 / z`. So the set is not complete with `contract` on `G_FADD` or `G_FSUB`, or with `arcp` on `G_FMUL` or `G_FDIV`, if
+  a comparison or a condition in the function reads a value that an operand depends on. An equality of two registers opens the set
+  only if one of them depends on a constant or on an instruction with the same flag. One comparison for less or greater does not open the
+  set if its operands are inputs, loaded values or usual constants and no other comparison reads them.
 - **Equal instructions have their operands in the same order.** The tool does not
   use `x + y = y + x` together with a kept flag. The result is `UNKNOWN`. With `reassoc` on `G_FADD` or `G_FMUL`, the order is a rewrite
   that the flag permits.
