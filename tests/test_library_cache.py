@@ -27,26 +27,31 @@ def named(node, name):
 
 @functools.cache
 def imported_strict(module):
-    """strict_names() of the module-level functions of another test module, without the functions that it imports."""
+    """Module-level helpers that replay, including calls through gmir_cli.
+    Stop at other test imports to avoid cycles between test modules.
+    """
     tree = ast.parse((ROOT / "tests" / f"{module}.py").read_text())
-    return strict_names(tree, imports=False) & {n.name for n in tree.body if isinstance(n, ast.FunctionDef)}
+    return strict_names(tree, test_imports=False) & {n.name for n in tree.body if isinstance(n, ast.FunctionDef)}
 
 
-def strict_names(tree, imports=True):
+def strict_names(tree, test_imports=True):
     """The names of the functions of a module whose source matches library_isolation.CONTENT, or that call such
     a function (also indirectly). Include helpers imported from test modules or gmir_cli under their local names.
     The match is by name, so it can only find more functions."""
+    def follow(module):
+        return module == "gmir_cli" or test_imports and (module or "").startswith("test_")
+
     defs = {}
     for n in ast.walk(tree):
         if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)):
             defs.setdefault(n.name, []).append(n)
     marked = {k for k, v in defs.items() if any(library_isolation.CONTENT.search(ast.unparse(d)) for d in v)}
     for n in ast.walk(tree):
-        if imports and isinstance(n, ast.Import):
+        if isinstance(n, ast.Import):
             for alias in n.names:
-                if alias.name == "gmir_cli":
+                if follow(alias.name):
                     marked.update(f"{alias.asname or alias.name}.{name}" for name in imported_strict(alias.name))
-        if imports and isinstance(n, ast.ImportFrom) and (n.module == "gmir_cli" or (n.module or "").startswith("test_")):
+        if isinstance(n, ast.ImportFrom) and follow(n.module):
             strict = imported_strict(n.module)
             marked |= {a.asname or a.name for a in n.names if a.name in strict}
     calls = {k: {c for d in v for c in ast.walk(d) if isinstance(c, ast.Call)} for k, v in defs.items()}
@@ -178,6 +183,11 @@ class Isolation(unittest.TestCase):
             # `replay` of the worker is another function.
             "import gmir_cli as cli\nclass A(unittest.TestCase):\n    def test_a(self): worker.replay(out)\n": [],
             "from worker import replay\nclass A(unittest.TestCase):\n    def test_a(self):\n        replay(out)\n": [],
+            # The imported function calls the shared replay wrapper.
+            "from test_choice_production import run_texts as compare\nclass A(unittest.TestCase):\n"
+            "    def test_a(self): compare(tmp, texts)\n": ["A.test_a"],
+            "import test_choice_production as choices\nclass A(unittest.TestCase):\n"
+            "    def test_a(self): choices.run_texts(tmp, texts)\n": ["A.test_a"],
             # A setUpClass that replays protects each test of its class.
             "class A(unittest.TestCase):\n    @classmethod\n    def setUpClass(cls):\n        region_replay.strict(o)\n"
             "    def test_a(self): pass\n": ["A.test_a"],
