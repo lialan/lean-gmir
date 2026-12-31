@@ -33,7 +33,7 @@ class Pipeline(unittest.TestCase):
     def test_missing_arguments(self):
         # No request was made, so there is no report and no scope.
         rewrite, files = "expected a rewrite or certificate", "one local pass input or two MIR files"
-        for args, reason in ((("verify", "--strict-ci"), rewrite), (("verify",), rewrite), (("prove", "--strict-ci"), rewrite),
+        for args, reason in ((("verify", "--strict-ci"), rewrite), (("verify",), "expected a command and arguments"), (("prove", "--strict-ci"), rewrite),
                              (("diff", "--strict-ci"), files)):
             result = gmir(*args)
             self.assertEqual((result.returncode, result.stdout), (2, ""), args)

@@ -289,10 +289,11 @@ def forged(out, copy, file, change):
     if path.suffix == ".json":
         doc = json.loads(old)
         new = change(doc) or doc
-        # The form that the driver writes. Without a change the bytes are equal.
-        as_text = [json.dumps(x, separators=(",", ":"), sort_keys=True, ensure_ascii=False) + "\n" for x in (json.loads(old), new)]
-        assert as_text[0].rstrip() == old.rstrip(), file
-        new = as_text[1]
+        # The form that the driver writes, or the form of a capture that a test wrote. Without a change the bytes are equal.
+        forms = [lambda x: json.dumps(x, separators=(",", ":"), sort_keys=True, ensure_ascii=False) + "\n", json.dumps]
+        same = [f for f in forms if f(json.loads(old)).rstrip() == old.rstrip()]
+        assert same, file
+        new = same[0](new)
     else:
         new = change(old)
     assert new != old, f"no change of {file}"

@@ -12,6 +12,7 @@ from functools import partial
 import json
 from pathlib import Path
 import re
+import subprocess
 import tempfile
 import unittest
 
@@ -67,14 +68,29 @@ def expectation(lines):
     return out
 
 
+def printed(bodies):
+    """The body of each function as LLVM prints it, because FileCheck compares complete lines."""
+    text = "".join(f"---\nname: {name}\nbody: |\n  bb.0:\n    liveins: $vgpr0, $vgpr1\n" + "".join(f"    {x}\n" for x in body) + "...\n"
+                   for name, body in bodies.items())
+    out = subprocess.run([live_repo.LLC, "-x", "mir", "-mtriple=amdgcn", "-mcpu=gfx1250", "-run-pass=none", "-", "-o", "-"],
+                         input=text, capture_output=True, text=True, check=True).stdout
+    found = {}
+    for part in out.split("\n---\n")[1:]:
+        lines = part[part.index("\nbody:"):part.index("\n...")].splitlines()
+        found[re.search(r"^name: +(\S+)$", part, re.M)[1]] = [x.strip() for x in lines[lines.index("    liveins: $vgpr0, $vgpr1") + 1:] if x.strip()]
+    return found
+
+
 def live_test(pairs):
     """A MIR test of LLVM with one function for each pair: the input, and the expected output in comments."""
     text = "# RUN: llc -mtriple=amdgcn -mcpu=gfx1250 -run-pass=amdgpu-prelegalizer-combiner %s -o - | FileCheck %s\n"
-    for name, (old, new) in pairs.items():
-        first, *rest = ["liveins: $vgpr0, $vgpr1", "{{  $}}", *expectation(new)]
+    end = "SI_RETURN implicit $vgpr0"
+    results = printed({name: [*new, end] for name, (_, new) in pairs.items()})
+    for name, (old, _) in pairs.items():
+        first, *rest = ["liveins: $vgpr0, $vgpr1", "{{  $}}", *expectation(results[name])]
         text += (f"---\nname: {name}\nbody: |\n  bb.0:\n    liveins: $vgpr0, $vgpr1\n"
                  f"    ; CHECK-LABEL: name: {name}\n    ; CHECK: {first}\n"
-                 + "".join(f"    ; CHECK-NEXT: {x}\n" for x in rest) + "".join(f"    {x}\n" for x in old) + "    SI_RETURN implicit $vgpr0\n...\n")
+                 + "".join(f"    ; CHECK-NEXT: {x}\n" for x in rest) + "".join(f"    {x}\n" for x in [*old, end]) + "...\n")
     return text
 
 

@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -173,7 +174,7 @@ class Slots(Folder):
         code = ("import sys; sys.path.insert(0, sys.argv[1])\nfrom slots import slot\n"
                 "with slot(sys.argv[2]) as k:\n    print(k, flush=True)\n    sys.stdin.read()\n")
         with patch.dict(os.environ, GMIR_TEST_JOBS="2"):
-            with subprocess.Popen([fx.sys.executable, "-c", code, fx.ROOT / "tests", self.root], text=True,
+            with subprocess.Popen([sys.executable, "-c", code, fx.ROOT / "tests", self.root], text=True,
                                   stdin=subprocess.PIPE, stdout=subprocess.PIPE) as other:
                 self.assertEqual(other.stdout.readline(), "0\n")
                 with slot(self.root) as k:
@@ -187,8 +188,8 @@ class Slots(Folder):
         """A group in a slot runs its jobs one after the other. A group without a slot takes one for each job."""
         running = self.root / "running"
         running.mkdir()
-        code = [fx.sys.executable, "-c", self.JOBS, fx.ROOT / "tests", running]
-        command = [fx.sys.executable, fx.ROOT / "tests/slots.py", *code]
+        code = [sys.executable, "-c", self.JOBS, fx.ROOT / "tests", running]
+        command = [sys.executable, fx.ROOT / "tests/slots.py", *code]
         with patch.dict(os.environ, GMIR_TEST_JOBS="4"):
             groups = [subprocess.Popen(c, text=True, stdout=subprocess.PIPE) for c in (command, command, code, code)]
             rows = [tuple(map(int, g.communicate(timeout=60)[0].split())) for g in groups]
@@ -210,12 +211,12 @@ class Slots(Folder):
         """With one slot in total, a second one would never come."""
         code = ("import sys; sys.path.insert(0, sys.argv[1])\nimport slots\nwith slots.slot() as a, slots.slot() as b:\n"
                 "    print(a, b, slots.each(abs, [-1, -2]))\n")
-        run = subprocess.run([fx.sys.executable, fx.ROOT / "tests/slots.py", fx.sys.executable, "-c", code, fx.ROOT / "tests"],
+        run = subprocess.run([sys.executable, fx.ROOT / "tests/slots.py", sys.executable, "-c", code, fx.ROOT / "tests"],
                              env=dict(os.environ, GMIR_TEST_JOBS="1"), capture_output=True, text=True, timeout=20)
         self.assertEqual((run.returncode, run.stdout), (0, "0 0 [1, 2]\n"), run.stderr)
 
     def test_the_command(self):
-        run = subprocess.run([fx.sys.executable, fx.ROOT / "tests/slots.py", "bash", "-c", "echo text; exit 3"],
+        run = subprocess.run([sys.executable, fx.ROOT / "tests/slots.py", "bash", "-c", "echo text; exit 3"],
                              env=dict(os.environ, TMPDIR=str(self.root)), capture_output=True, text=True, timeout=20)
         self.assertEqual((run.returncode, run.stdout), (3, "text\n"), run.stderr)
 
@@ -270,7 +271,7 @@ def job(kind):
         put("tests/test_heavy.py", self.TEST.format("each(lambda _: job('heavy'), range(5))"))
         lists = {kind: put(f"jobs.{kind}", "".join(f"{kind}{k} test_{kind}\n" for k in range(n)))
                  for kind, n in (("main", 8), ("heavy", 3))}
-        python = [fx.sys.executable, "-B", "-S"]
+        python = [sys.executable, "-B", "-S"]
         groups = {k: [*python, "tests/run_groups.py", path, "--logs", self.root / ".build/logs" / k, "--jobs", "16", "--full"]
                   for k, path in lists.items()}
         commands = [[*groups["main"], "--slots"], groups["heavy"]]
@@ -287,11 +288,9 @@ def job(kind):
 
     def test_no_test_has_a_pool_of_its_own(self):
         """`each` is the only way to start several commands at the same time."""
-        # These pools have short jobs that start no Lean process: Git commands and calls with a stand-in for the check.
-        known = {"test_library_cache.py"}
         found = {p.name for p in (fx.ROOT / "tests").glob("test_*.py")
                  if re.search(r"^(?:from|import) (?:concurrent|multiprocessing)", p.read_text(), re.M)}
-        self.assertEqual(found, known)
+        self.assertEqual(found, set())
 
 
 @fx.real_library_check

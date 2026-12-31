@@ -62,7 +62,7 @@ class ZeroPoison(unittest.TestCase):
             source = fx.offline(Path(tmp) / "pair", dict(base=texts), compiler=compiler, name="legalizer")
             out = Path(tmp) / "out"
             run = gmir("offline", source, "--output", out, "--no-cache", "--kernel-only")
-            self.assertEqual(run.returncode, 0, run.stderr)
+            native_report.completed(run)
             rows = native_report.functions(out)
             checked = {r["name"]: r for r in native_report.accepted(out, replay(out))}
             self.assertEqual(len(checked), 16)
