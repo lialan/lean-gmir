@@ -1052,7 +1052,7 @@ Both settings also apply to strict replay of these comparisons.
 
 ### Results that depend on an undefined value
 
-LLVM has two readings for the result of an instruction with an undefined operand
+LLVM has two readings for the result of an instruction with an undefined operand, and for the high bits of a `G_ANYEXT`
 ([the rule](supported.md#a-value-that-depends-on-an-undefined-value)). If they differ for a pair of functions, the
 row has the field `undefinedUses`:
 

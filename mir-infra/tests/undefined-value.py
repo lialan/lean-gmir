@@ -45,6 +45,9 @@ def load(name):
     return f"{name}:_(i32) = G_LOAD %p(p1) :: (load (s32), addrspace 1)"
 
 
+BYTE = "%a:_(i32) = G_LOAD %p(p1) :: (load (s8), addrspace 1)"
+
+
 def flow(body):
     """The same body with one floating-point result. Only the model for such functions has choices with blocks or memory."""
     lines = []
@@ -131,6 +134,21 @@ def inverted(lines):
     """The same function with the opposite condition and the two destinations exchanged."""
     swap = {"G_BRCOND %c(i1), %bb.1": "G_BRCOND %c(i1), %bb.2", "G_BR %bb.2": "G_BR %bb.1"}
     return [swap.get(line, line).replace("intpred(eq)", "intpred(ne)") for line in lines]
+
+
+# G_ANYEXT, "leaving the high bits unspecified" (GenericOpcode). The low 16 bits have a value.
+MASK = "%m:_(i32) = G_CONSTANT i32 65535"
+HALF, EXTEND = "%h:_(i16) = G_TRUNC %x(i32)", "%e:_(i32) = G_ANYEXT %h(i16)"
+
+
+def extended(*body, value="%e"):
+    """0, and a value of the extended register that is 0 if its two uses are equal."""
+    return one(X, ZERO, *ret("%z")), one(X, HALF, EXTEND, *body, f"%r:_(i32) = G_XOR {value}, {value}", *ret("%r"))
+
+
+def low(last):
+    """The low 16 bits of an operation on the extended register."""
+    return flow(one(X, ONE, MASK, HALF, EXTEND, f"%a:_(i32) = {last}", "%r:_(i32) = G_AND %a, %m", *ret("%r")))
 
 
 SUM_TWICE = doubled(undefined(V), f"%a:_({V}) = G_ADD %n, %u")[1]
@@ -235,6 +253,22 @@ CASES = {
     "wrong": (*doubled(f"%a:_({V}) = G_ADD %n, %k", ops=("G_SHL %a, %k", "G_SUB %a, %n")), R, R),
     # Two uses of the undefined register itself, and one use of each result.
     "wrong_direct": (*doubled(undefined(V), f"%a:_({V}) = G_ADD %n, %u", ops=("G_SHL %n, %k", "G_XOR %a, %u")), R, N),
+    "return_twice": (one(X, "%y:_(i32) = COPY $vgpr2", *ret("%x", "%y")), one(X, "%y:_(i32) = COPY $vgpr2", UNDEF, *ret("%u", "%u")), R, N),
+    # Two uses of the high bits can read other values.
+    "extend_twice": (*extended(), N, P),
+    "extend_shifted": (*extended("%t:_(i32) = G_CONSTANT i32 3", "%a:_(i32) = G_SHL %e, %t", value="%a"), N, P),
+    "extend_vector": (*doubled("%b:_(<2 x i16>) = G_TRUNC %n", f"%a:_({V}) = G_ANYEXT %b"), N, N),
+    # One value for both results is one of the results of two values. LLVM can give two uses of the old side two values, so
+    # the reverse direction has no counterexample.
+    "extend_apart": (one(X, HALF, EXTEND, "%e1:_(i32) = G_ANYEXT %h(i16)", *ret("%e", "%e1")),
+                     one(X, HALF, EXTEND, *ret("%e", "%e")), P, N),
+    "extend_apart_flow": (flow(one(X, HALF, EXTEND, "%e1:_(i32) = G_ANYEXT %h(i16)", *ret("%e", "%e1"))),
+                          flow(one(X, HALF, EXTEND, *ret("%e", "%e"))), P, N),
+    "extend_load": (one(PTR, X, ZERO, BYTE, *ret("%z")), one(PTR, X, BYTE, "%r:_(i32) = G_XOR %a, %a", *ret("%r")), N, N),
+    # No use reads the high bits.
+    "extend_low": (one(X, MASK, "%a:_(i32) = G_AND %x, %m", *ret("%a", "%a")),
+                   one(X, MASK, HALF, EXTEND, "%a:_(i32) = G_AND %e, %m", "%b:_(i32) = G_AND %e, %m", *ret("%a", "%b")), P, P),
+    "extend_wrong": (low("G_SHL %e, %k1"), low("G_SUB %e, %e"), R, N),
     # LangRef: "Branching on an undefined value is undefined behavior."
     "branch_new": (branch("%x"), branch("%a"), N, N),
     "branch_old": (branch("%a"), branch("%x", "%k1"), N, R),
@@ -259,14 +293,17 @@ def module(side):
     return text
 
 
-# The old side returns the low half of one G_ANYEXT two times. TargetOpcodes.def: each use of an IMPLICIT_DEF register "may
+# The old side returns one G_ANYEXT two times. TargetOpcodes.def: each use of an IMPLICIT_DEF register "may
 # observe a different value".
 PAD = ["%pad:fpr128 = IMPLICIT_DEF"]
 INSERT = "%{}:fpr128 = INSERT_SUBREG %{}, %a, %subreg.bsub"
 BYTES = {
     "two_uses": ([*PAD, INSERT.format("q", "pad"), INSERT.format("r", "pad")], "q", "r", "%1 has undefined bytes, and they have more than one use"),
     "result_twice": ([*PAD, INSERT.format("q", "pad")], "q", "q", "%2 has undefined bytes, and they have more than one use"),
-    "two_definitions": ([*PAD, "%pad2:fpr128 = IMPLICIT_DEF", INSERT.format("q", "pad"), INSERT.format("r", "pad2")], "q", "r", R),
+    # LLVM can give the two uses of the G_ANYEXT other high bits, so two different high bytes are not a counterexample.
+    "two_definitions": ([*PAD, "%pad2:fpr128 = IMPLICIT_DEF", INSERT.format("q", "pad"), INSERT.format("r", "pad2")], "q", "r", (N, None)),
+    # The low byte has a value.
+    "low_undefined": ([*PAD, "%pad2:fpr128 = IMPLICIT_DEF", INSERT.format("q", "pad")], "q", "pad2", R),
 }
 
 

@@ -586,7 +586,12 @@ std::optional<O> bindRegisterBytes(const O &Old, const O &New, bool Reverse,
   // Each source choice has to match every occurrence. Two distinct
   // target bytes can be separated with one nonzero input or choice.
   const auto &Source = array(Dag, "source"), &Target = array(Dag, "target");
+  // LLVM can give each use of the high bits of a G_ANYEXT another value. So a
+  // choice of the old side in two places is not a counterexample. A choice of
+  // the new side in two places needs two equal choices of the old side, and
+  // each one of these has one use.
   std::map<int, unsigned> First;
+  bool Repeated = false;
   for (auto [I, Item] : llvm::enumerate(Source)) {
     int S = *Item.getAsInteger(), T = *Target[I].getAsInteger();
     int Other = S;
@@ -595,7 +600,9 @@ std::optional<O> bindRegisterBytes(const O &Old, const O &New, bool Reverse,
       J = First.emplace(S, I).first->second;
       Other = *Target[J].getAsInteger();
     }
-    if (Other != T) {
+    if (Other != T && I != J) {
+      Repeated = true;
+    } else if (Other != T) {
       int One = T ? T : Other;
       Dag["witness"] = A{O{{"inputByte", One > 0 ? V(One - 1) : V(nullptr)},
                            {"targetChoice", One < 0 ? V(-One) : V(nullptr)},
@@ -615,16 +622,23 @@ std::optional<O> bindRegisterBytes(const O &Old, const O &New, bool Reverse,
              {"observations", O{{"terminalFPRBytes", std::move(L.Outputs)},
                                 {"byteOrder", "little-endian"}}},
              {"dag", std::move(Dag)}};
-  return O{{"kind", "Selected"},
-           {"selected", "gmir-to-machine-v1"},
-           {"target", str(Old, "triple")},
-           {"features", str(Old, "features")},
-           {"entry", std::move(L.Inputs)},
-           {"returns", std::move(L.Returns)},
-           {"observations", O{{"physicalWrites", std::move(L.Writes)},
-                              {"byteOrder", "little-endian"}}},
-           {"assumptions", A{"defined physical live-ins", "normal return"}},
-           {"dag", std::move(Dag)}};
+  bool Open = Repeated && !Dag.get("witness");
+  O Binding{{"kind", "Selected"},
+            {"selected", "gmir-to-machine-v1"},
+            {"target", str(Old, "triple")},
+            {"features", str(Old, "features")},
+            {"entry", std::move(L.Inputs)},
+            {"returns", std::move(L.Returns)},
+            {"observations", O{{"physicalWrites", std::move(L.Writes)},
+                               {"byteOrder", "little-endian"}}},
+            {"assumptions", A{"defined physical live-ins", "normal return"}},
+            {"dag", std::move(Dag)}};
+  if (Open) {
+    Binding["undefinedUses"] = "old G_ANYEXT: the result has high bits without "
+                               "a value, and they have more than one use";
+    Binding["conclusions"] = "proof";
+  }
+  return Binding;
 }
 
 std::string transferTerm(const O &Dag) {

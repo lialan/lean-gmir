@@ -123,7 +123,7 @@ choice that permits it.
 | --- | --- |
 | `G_IMPLICIT_DEF` | A register without a value. Each use reads one arbitrary defined value, and two uses can read different values. The value is not poison. |
 | `G_FREEZE` | The operand, if it is defined. If the operand is poison, one arbitrary defined value that all uses share. |
-| `G_ANYEXT` | The operand in the low bits and arbitrary high bits that all uses share. Poison if the operand is poison. |
+| `G_ANYEXT` | The operand in the low bits and arbitrary high bits. Two uses can read [different high bits](#a-value-that-depends-on-an-undefined-value). Poison if the operand is poison. |
 
 An `undef` "variable" of LLVM can change its value over its live range (LangRef, "Undefined Values"). These
 rules follow:
@@ -152,7 +152,7 @@ The tool gives a verdict only if it is right in both readings:
 | `REFUTED` | An arbitrary value for each use of a result | One value for all uses of a result |
 
 If neither claim has a proof, the answer is `UNKNOWN`, and the reason names the register. The readings differ only for a result that depends on a
-`G_IMPLICIT_DEF` without a `G_FREEZE` between them, and only if one of these conditions is true:
+`G_IMPLICIT_DEF` or on the high bits of a `G_ANYEXT`, without a `G_FREEZE` between them, and only if one of these conditions is true:
 
 - The result has more than one use, or its use can execute more than one time.
 - The result comes from a load after a store of such a value. The tool does not compare the addresses.
@@ -164,7 +164,15 @@ If neither claim has a proof, the answer is `UNKNOWN`, and the reason names the 
 - The result is the condition of a branch or the address of an access. This is undefined behavior. So there is no proof if the new side
   has it, and no counterexample if the old side has it.
 
-For a vector, the tool uses this rule for each lane. The arbitrary value of a use is poison if the result is poison.
+The tool uses this rule for each bit of a register:
+
+- All bits of a `G_IMPLICIT_DEF` are undefined. Of a `G_ANYEXT`, and of a `G_LOAD` from a type that is smaller than its result, only the
+  high bits are undefined.
+- The tool finds the bits of each result that depend on an undefined bit. For example, `G_AND` with a constant removes bits, and `G_ADD`
+  depends on each lower bit. If the tool has no rule for an opcode, or the instruction has a flag such as `nuw`, all bits of the result depend.
+- A use counts only if it reads a bit that depends. A `G_TRUNC` to the low bits of a `G_ANYEXT` does not count, because LLVM must keep these
+  bits.
+- The arbitrary value of a use has the other bits of the result. It is poison if the result is poison.
 
 If the two functions are equal, each reading gives them the same results, so the answer can be `PROVED`. The Lean proof is then about
 the first reading, and `undefinedUses.equalFunctions` is `true` in the report. The function `equalFunctions` in `mir-infra/gmir/Binding.cpp`
@@ -178,8 +186,8 @@ These forms are `UNSUPPORTED` if a value that depends on an undefined value has 
 - The value is in a rewrite file, except in a rewrite with `G_FREEZE` and in the RISC-V slide lowering.
 - An atomic access, a volatile load or a call can read a stored value of this type.
 
-**Limit:** all uses of a `G_ANYEXT` read the same high bits in the model. LLVM does not promise this: some combines replace a `G_ANYEXT` of
-an undefined value by a `G_IMPLICIT_DEF`, and `merge_of_x_and_undef` makes a `G_ANYEXT` from an undefined part.
+For selected AArch64 register transfers, there is no counterexample that needs one undefined byte of the old side in two places. A rewrite file with
+a `G_ANYEXT` matches only lowerings that use its result one time, or that replace its high bits.
 
 ## Verdicts and exit codes
 
