@@ -6,6 +6,7 @@
 #include "llvm/IR/InstrTypes.h"
 #include "llvm/Support/AtomicOrdering.h"
 #include <array>
+#include <utility>
 // Instructions that LLVM defines by other generic instructions. Replace each
 // one with these instructions in the facts, before the binding reads them. So
 // the independent program, the proof and the search for a counterexample use
@@ -1282,5 +1283,249 @@ std::optional<ExpandedPair> expandOperations(const Pair &P, const O &Analysis) {
                       {"regions", A{}},
                       {"gaps", std::move(Gaps)}};
   return Result;
+}
+
+// LangRef "Undefined Values": 'an `undef` "variable" can arbitrarily change its
+// value over its "live range"', and the result of an operation on such a value
+// can also be undefined ("%A = add %X, undef ... Safe: %A = undef"). The models
+// give one value to all uses of a register. The two readings agree if each
+// value that depends on an undefined one is read one time, so refuse any other
+// function. G_FREEZE gives one value to all uses (LangRef, `freeze`).
+namespace {
+struct UndefinedUses {
+  struct Row {
+    std::string Op;
+    unsigned Block = 0;
+    // One list of values for each operand. A physical register has several.
+    std::vector<std::vector<std::string>> Defs, Uses;
+    // The block at whose end a G_PHI reads each operand.
+    std::vector<unsigned> From;
+    bool Phi = false, Undefined = false, Reads = false, Writes = false;
+  };
+  std::vector<Row> Rows;
+  std::map<unsigned, std::vector<unsigned>> Next;
+  // The values of physical registers that another block can read.
+  std::set<std::string> Escapes;
+  // The registers with a use that has the flag `undef`.
+  std::set<std::string> Flagged;
+
+  // The blocks that an execution can enter after `Block`. The walk does not
+  // continue after a block of `Stop`.
+  std::set<unsigned> after(unsigned Block,
+                           const std::set<unsigned> &Stop = {}) const {
+    std::set<unsigned> Seen;
+    SmallVector<unsigned> Work{Block};
+    while (!Work.empty()) {
+      auto It = Next.find(Work.pop_back_val());
+      if (It == Next.end())
+        continue;
+      for (unsigned To : It->second)
+        if (Seen.insert(To).second && !Stop.count(To))
+          Work.push_back(To);
+    }
+    return Seen;
+  }
+
+  // The row and the reason of the first value that the models cannot give.
+  std::optional<std::pair<unsigned, std::string>> find() const {
+    std::set<std::string> Tainted;
+    std::vector<bool> Depends(Rows.size());
+    for (bool Changed = true; Changed;) {
+      Changed = false;
+      for (auto [I, R] : llvm::enumerate(Rows)) {
+        if (Depends[I] || R.Op == "G_FREEZE")
+          continue;
+        auto IsTainted = [&](const std::vector<std::string> &Values) {
+          return llvm::any_of(Values, [&](const std::string &Value) {
+            return Tainted.count(Value) != 0;
+          });
+        };
+        if (!R.Undefined && !llvm::any_of(R.Uses, IsTainted))
+          continue;
+        Changed = Depends[I] = true;
+        for (const auto &Def : R.Defs)
+          Tainted.insert(Def.begin(), Def.end());
+      }
+    }
+    if (Tainted.empty() && Flagged.empty())
+      return std::nullopt;
+    std::map<std::string, std::set<unsigned>> DefinedIn;
+    // The operands of one G_PHI are one read for each execution.
+    std::map<std::string, std::set<std::pair<unsigned, unsigned>>> Reads;
+    std::map<std::string, std::set<unsigned>> ReadIn;
+    for (auto [I, R] : llvm::enumerate(Rows)) {
+      for (const auto &Def : R.Defs)
+        for (const auto &Value : Def)
+          DefinedIn[Value].insert(R.Block);
+      for (auto [K, Use] : llvm::enumerate(R.Uses))
+        for (const auto &Value : Use) {
+          Reads[Value].insert({I, R.Phi ? 0 : K});
+          ReadIn[Value].insert(R.From[K]);
+        }
+    }
+    auto Name = [](StringRef Value) { return Value.split('@').first.str(); };
+    const std::string Source = " depends on a register without a value, and ";
+    for (const auto &Value : Flagged)
+      if (const auto &Uses = Reads.at(Value); Uses.size() > 1)
+        return std::make_pair(Uses.begin()->first,
+                              Value + " has a use with the flag undef, and it "
+                                      "has more than one use");
+    for (auto [I, R] : llvm::enumerate(Rows)) {
+      if (!Depends[I])
+        continue;
+      unsigned Read = 0;
+      for (const auto &Def : R.Defs) {
+        Read += llvm::any_of(Def, [&](const std::string &Value) {
+          return Reads.count(Value) != 0;
+        });
+        for (const auto &Value : Def) {
+          if (Escapes.count(Value))
+            return std::make_pair(unsigned(I), Name(Value) + Source +
+                                                   "another block can read it");
+          auto Uses = Reads.find(Value);
+          if (Uses == Reads.end())
+            continue;
+          if (Uses->second.size() > 1)
+            return std::make_pair(unsigned(I), Name(Value) + Source +
+                                                   "it has more than one use");
+          const auto &Blocks = DefinedIn[Value];
+          for (unsigned Block : ReadIn[Value])
+            if (!Blocks.count(Block) && after(Block, Blocks).count(Block))
+              return std::make_pair(unsigned(I),
+                                    Name(Value) + Source +
+                                        "its use can execute more than one "
+                                        "time");
+        }
+      }
+      // The parts of one value are independent. Other results are not.
+      if (Read > 1 && R.Op != "G_UNMERGE_VALUES")
+        return std::make_pair(unsigned(I),
+                              Name(R.Defs.front().front()) + Source +
+                                  "the instruction has another result with a "
+                                  "use");
+      if (!R.Writes)
+        continue;
+      auto Later = after(R.Block);
+      for (auto [J, Other] : llvm::enumerate(Rows))
+        if (Other.Reads &&
+            (Later.count(Other.Block) || (Other.Block == R.Block && J > I)))
+          return std::make_pair(unsigned(I), "a stored value" + Source +
+                                                 "a later " + Other.Op +
+                                                 " can read it");
+    }
+    return std::nullopt;
+  }
+};
+} // namespace
+
+std::optional<std::pair<unsigned, std::string>>
+sharedUndefined(const O &Facts) {
+  UndefinedUses Values;
+  for (const auto &Item : array(Facts, "blocks"))
+    for (const auto &To : array(obj(Item), "succ"))
+      Values.Next[num(obj(Item), "bb")].push_back(integer(To));
+  // The current value of each register unit in the block, the values at the end
+  // of each block, and the units that a block reads before it writes them.
+  std::map<unsigned, std::string> Unit;
+  std::map<unsigned, std::map<unsigned, std::string>> AtEnd;
+  std::map<unsigned, std::set<unsigned>> Exposed;
+  const auto &Code = array(Facts, "mi");
+  for (auto [I, Item] : llvm::enumerate(Code)) {
+    const auto &MI = obj(Item);
+    UndefinedUses::Row R;
+    R.Op = str(MI, "mnemonic");
+    R.Block = num(MI, "bb");
+    if (I && num(obj(Code[I - 1]), "bb") != R.Block)
+      AtEnd[num(obj(Code[I - 1]), "bb")] = std::exchange(Unit, {});
+    R.Reads = flag(MI, "load") || flag(MI, "call");
+    R.Writes = flag(MI, "store") || flag(MI, "call");
+    R.Phi = R.Op == "G_PHI" || R.Op == "PHI";
+    R.Undefined = R.Op == "G_IMPLICIT_DEF" || R.Op == "IMPLICIT_DEF";
+    const auto &Args = array(MI, "operands");
+    std::vector<std::pair<unsigned, std::string>> Written;
+    for (auto [K, Arg] : llvm::enumerate(Args)) {
+      const auto &Op = obj(Arg);
+      if (!Op.get("def") || Op.get("noreg") || flag(Op, "debug"))
+        continue;
+      R.Undefined |= flag(Op, "undef");
+      bool Def = flag(Op, "def");
+      bool NoValue = !Def && flag(Op, "undef");
+      if (!Def && !NoValue && !flag(Op, "readsReg"))
+        continue;
+      std::vector<std::string> Keys;
+      if (auto Reg = Op.getInteger("vreg")) {
+        Keys.push_back("%" + utostr(uint32_t(*Reg) & 0x7fffffff));
+        if (NoValue)
+          Values.Flagged.insert(Keys.back());
+      } else if (!NoValue) {
+        for (const auto &U : array(Op, "units")) {
+          unsigned ID = integer(U);
+          std::string Name;
+          if (Def) {
+            Name = "$" + str(Op, "phys") + "@" + utostr(ID) + "." + utostr(I);
+            Written.emplace_back(ID, Name);
+          } else if (auto It = Unit.find(ID); It != Unit.end()) {
+            Name = It->second;
+          } else {
+            Exposed[ID].insert(R.Block);
+            continue;
+          }
+          Keys.push_back(std::move(Name));
+        }
+      }
+      if (Keys.empty())
+        continue;
+      if (Def) {
+        R.Defs.push_back(std::move(Keys));
+      } else {
+        R.From.push_back(R.Phi ? num(obj(Args[K + 1]), "block") : R.Block);
+        R.Uses.push_back(std::move(Keys));
+      }
+    }
+    for (auto &[U, Name] : Written)
+      Unit[U] = std::move(Name);
+    Values.Rows.push_back(std::move(R));
+  }
+  if (!Code.empty())
+    AtEnd[num(obj(Code.back()), "bb")] = std::move(Unit);
+  for (const auto &[Block, Units] : AtEnd) {
+    auto Later = Values.after(Block);
+    for (const auto &[ID, Value] : Units)
+      if (auto It = Exposed.find(ID);
+          It != Exposed.end() && llvm::any_of(It->second, [&](unsigned At) {
+            return Later.count(At) != 0;
+          }))
+        Values.Escapes.insert(Value);
+  }
+  return Values.find();
+}
+
+// The same for one side of a rewrite. The first rows are its inputs, and an
+// input is a register with a value.
+std::optional<std::pair<unsigned, std::string>>
+sharedUndefined(const O &Function, unsigned Inputs,
+                ArrayRef<StringRef> Returns) {
+  UndefinedUses Values;
+  for (auto [I, Item] : llvm::enumerate(array(Function, "body"))) {
+    const auto &MI = obj(Item);
+    UndefinedUses::Row R;
+    R.Op = str(MI, "opcode");
+    R.Undefined = I >= Inputs && R.Op == "G_IMPLICIT_DEF";
+    for (const auto &Def : array(MI, "defs"))
+      R.Defs.push_back({Def.getAsString()->str()});
+    for (const auto &Arg : array(MI, "operands"))
+      if (auto Name = obj(Arg).getString("register");
+          Name && !flag(obj(Arg), "def"))
+        R.Uses.push_back({Name->str()});
+    R.From.resize(R.Uses.size());
+    Values.Rows.push_back(std::move(R));
+  }
+  UndefinedUses::Row Return;
+  Return.Op = "ret";
+  for (StringRef Name : Returns)
+    Return.Uses.push_back({Name.str()});
+  Return.From.resize(Return.Uses.size());
+  Values.Rows.push_back(std::move(Return));
+  return Values.find();
 }
 } // namespace mir

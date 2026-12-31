@@ -19,18 +19,19 @@ def run(path, code, *args):
 def check_splats():
     path = source / "postlegalizer-lowering-shuffle-splat.mir"
     command = next(line[7:] for line in path.read_text().splitlines() if line.startswith("# RUN: "))
-    rows = run("splat", 0, "pass", path, "--run", command)
+    rows = run("splat", 6, "pass", path, "--run", command)
     assert len(rows) == 15
-    for row in rows.values():
+    # In the other functions the insert and the shuffle read one undefined register. LLVM can give each of the two uses
+    # another value, and the model has one value.
+    proved = {name for name, row in rows.items() if row["status"] != "UNSUPPORTED"}
+    assert proved == {"build_vector", "build_vector_rhs"}, proved
+    for name, row in rows.items():
+        if name not in proved:
+            assert row["reason"].endswith("depends on a register without a value, and it has more than one use"), row
+            continue
         assert row["scope"] == "Function" and row["status"] == "PROVED", row
         assert row["direction"] == "new_refines_old" and row["pairCheck"] == "pass"
         assert row["composition"] == "choice-value" and row["theorem"] == "programVerified"
-    index = rows["splat_8xi8"]["index"]
-    binding = json.loads(Path(f"splat/binding-{index}.json").read_bytes())
-    before = binding["effects"][0]["insts"]
-    assert sum(inst[3] == "G_IMPLICIT_DEF" for inst in before) == 8
-    assert [inst[4] for inst in before if inst[3] == "G_TRUNC"] == [[["read", 32, 0]]]
-    assert ["G_TRUNC", [8], [["in", 0, 32]]] in binding["dag"]["nodes"]
 
 
 def check_controls():
@@ -87,4 +88,4 @@ else:
         if name == "controls":
             assert replay["summary"]["refuted"] == 1 and replay["summary"]["unsupported"] == 1
         else:
-            assert replay["summary"]["proven"] == 15
+            assert replay["summary"]["proven"] == 2 and replay["summary"]["unsupported"] == 13

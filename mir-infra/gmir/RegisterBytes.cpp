@@ -154,6 +154,30 @@ struct Block {
   A Inputs, Writes, Returns, Result, Outputs;
   int NextInput = 1, NextChoice = -1;
   unsigned WiderReturnBits = 0;
+  // The bytes of IMPLICIT_DEF, the ones that an instruction took from each
+  // register, and the first register from which it took one again.
+  std::set<int> Undefined;
+  std::set<std::pair<unsigned, int>> Taken;
+  std::string Shared;
+
+  // TargetOpcodes.def: each use of a register of IMPLICIT_DEF "may observe a
+  // different value". One choice for each byte is correct only for one use.
+  void take(ArrayRef<unsigned> Sources, ArrayRef<int> Bytes) {
+    std::set<int> Here;
+    for (int B : Bytes) {
+      if (!Undefined.count(B))
+        continue;
+      bool Again = !Here.insert(B).second;
+      for (unsigned Reg : Sources) {
+        auto It = Values.find(Reg);
+        if (It == Values.end() || !llvm::is_contained(It->second, B))
+          continue;
+        if ((!Taken.insert({Reg, B}).second || Again) && Shared.empty())
+          Shared = "%" + utostr(Reg & 0x7fffffff);
+        Again = true;
+      }
+    }
+  }
 
   bool registers(const O &Facts, bool Machine) {
     for (const auto &Item : array(Facts, "vregs")) {
@@ -329,6 +353,7 @@ struct Block {
             return false;
           CrossBankReturn = true;
         }
+        take(Src, Values.at(Src));
         Writes.push_back(field(obj(Ops[0]), "phys"));
         for (int B : Values.at(Src))
           Result.push_back(B);
@@ -400,6 +425,11 @@ struct Block {
           return false;
         }
       }
+      SmallVector<unsigned> Sources;
+      for (unsigned J = Defs; J < Ops.size(); ++J)
+        if (Reg(J))
+          Sources.push_back(Reg(J));
+      take(Sources, V);
       if (V.size() != N || !Values.emplace(Dst, std::move(V)).second)
         return false;
     }
@@ -456,8 +486,10 @@ struct Block {
                 function_ref<ArrayRef<int>(unsigned)> Read,
                 function_ref<unsigned(unsigned)> Imm, Bytes &V) {
     if (Op == "IMPLICIT_DEF" && Count == 1 && N == 16) {
-      for (unsigned J = 0; J < N; ++J)
+      for (unsigned J = 0; J < N; ++J) {
+        Undefined.insert(NextChoice);
         V.push_back(NextChoice--);
+      }
       return true;
     }
     if (Op == "INSERT_SUBREG" && Count == 4 && N == 16 && Read(1).size() == N &&
@@ -510,6 +542,12 @@ std::optional<O> bindRegisterBytes(const O &Old, const O &New, bool Reverse,
       L.Inputs != R.Inputs || L.Outputs != R.Outputs || L.Writes != R.Writes ||
       L.Returns != R.Returns || L.Result.size() != R.Result.size())
     return std::nullopt;
+  for (const Block *Side : {&L, &R})
+    if (!Side->Shared.empty())
+      return O{{"kind", "UNSUPPORTED"},
+               {"reason", "IMPLICIT_DEF: " + Side->Shared +
+                              " has undefined bytes, and they have more than "
+                              "one use"}};
   if (const Transfer *T = L.Operation) {
     // The bank theorem permits copies around exactly one operation.
     for (const O *Side : {&Old, &New})

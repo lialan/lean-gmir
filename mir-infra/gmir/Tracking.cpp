@@ -3022,9 +3022,12 @@ static O importAArch64(const Options &Opt, StringRef Text, bool Reverse,
     return object(object(obj(Run.imports[I]), "side"), "facts");
   };
   if (Banks) {
-    if (auto Selection =
-            bindRegisterBytes(Facts(0), Facts(1), Reverse, /*Standalone=*/true))
+    if (auto Selection = bindRegisterBytes(Facts(0), Facts(1), Reverse,
+                                           /*Standalone=*/true)) {
+      if (auto Reason = Selection->getString("reason"))
+        unsupportedRewrite(*Reason);
       return std::move(*Selection);
+    }
     unsupportedRewrite(
         "unsupported AArch64 selection or physical register boundary: " +
         opcodes(Facts(0)) + " => " + opcodes(Facts(1)));
@@ -3574,6 +3577,12 @@ O bindRewrite(const Options &Opt, StringRef Text, bool Reverse) {
         lowerRewrite(obj(Side), Rule.Sides[I], Rule.Inputs, GFX1100, Nodes,
                      Pointers, Rule.Frozen, BFloatResult, Results[Reverse],
                      Insert, FPSelect, Map, Places.Nodes);
+    if (auto Shared = sharedUndefined(obj(Side), Rule.Inputs.size(),
+                                      Rule.Sides[I].Returns)) {
+      const auto &MI = obj(array(obj(Side), "body")[Shared->first]);
+      instructionPlace(MI, Rule.Sides[I], Map).use();
+      unsupportedRewrite(str(MI, "opcode") + ": " + Shared->second);
+    }
   }
   require(Rest.empty(), "unexpected rewrite side");
   Pointers.bind(Nodes, Inputs, Names, Widths, Rule);

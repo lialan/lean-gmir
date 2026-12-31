@@ -7,16 +7,23 @@ import sys
 gm = ".lake/build/bin/gmir"
 source = Path(__file__).resolve().parents[2] / ".build/llvm/src/llvm/test/CodeGen/AMDGPU/GlobalISel"
 folder = Path("select-folds")
+REPEATED = "depends on a register without a value, and it has more than one use"
 
 
 def check_pass():
-    report = json.loads(subprocess.check_output(
+    result = subprocess.run(
         [gm, "pass", source / "combine-fold-binop-into-select.mir",
-         "--forward", "--strict-ci", "--no-cache", "--output", folder]))
-    assert report["counts"] == {"PROVED": 45}
+         "--forward", "--strict-ci", "--no-cache", "--output", folder], stdout=subprocess.PIPE)
+    assert result.returncode == 6, result.stdout
+    report = json.loads(result.stdout)
+    assert report["counts"] == {"PROVED": 44, "UNSUPPORTED": 1}
     run, = report["runs"]
     assert len(run["unchangedFunctions"]) == 10
     rows = run["functions"]
+    # LLVM can give each use of the undefined lane another value.
+    undef = rows.pop("fold_add_into_select_v2s32_nonsplat_undef")
+    assert undef["status"] == "UNSUPPORTED" and "claim" not in undef
+    assert undef["reason"].endswith(REPEATED), undef
     for row in rows.values():
         assert row["scope"] == "Function" and row["theorem"] == "programVerified"
         assert row["pairCheck"] == "pass" and row["direction"] == "new_refines_old"
@@ -27,11 +34,6 @@ def check_pass():
     assert binding("fold_ptr_add_into_select_p3_0")["exit"] == "virtual0.p3"
     rem = rows["fold_frem_into_select_s32_0"]
     assert ".arith .rem .single" in (folder / rem["claim"]).read_text()
-    dual = binding("fold_add_into_select_v2s32_nonsplat_undef")
-    for model, count in ((dual, 3), (dual["sharedPicks"], 1)):
-        assert len(model["pickWitnesses"]) == count
-        for program in model["effects"]:
-            assert sum(mi[3] == "G_IMPLICIT_DEF" for mi in program["insts"]) == count
 
 
 def compare(name, old, new, code):
@@ -67,14 +69,14 @@ def check_controls():
     # The function has no input, so there is only one witness.
     assert [end[2] for end in row["witness"][1]] == [[0x80000000], [0]]
 
-    # Independent target lanes can disagree, but a shared source pick cannot.
+    # Two uses of one undefined register can have two values, so the model with one value has no answer.
     shared = """    %x:_(i32) = G_IMPLICIT_DEF
     %r:_(<2 x i32>) = G_BUILD_VECTOR %x, %x
     S_ENDPGM 0, implicit %r"""
     split = shared.replace("    %r:", "    %y:_(i32) = G_IMPLICIT_DEF\n    %r:")
-    row = compare("split_pick", shared, split.replace("%x, %x", "%x, %y"), 5)
-    assert row["status"] == "UNKNOWN" and "claim" not in row
-    assert "sharedPicks" in json.loads(Path("split_pick/binding-0.json").read_bytes())
+    row = compare("split_pick", shared, split.replace("%x, %x", "%x, %y"), 3)
+    assert row["status"] == "UNSUPPORTED" and "claim" not in row
+    assert row["reason"].endswith(REPEATED), row
 
     pointer = """    %p:_(p3) = G_CONSTANT i32 7
     S_ENDPGM 0, implicit %p"""
@@ -90,13 +92,3 @@ else:
     for path in ("zero_sign", folder):
         replay = json.loads(subprocess.check_output([gm, "replay", "--strict", "--evidence", path]))
         assert replay["status"] == "ACCEPTED" and replay["libraryChecks"] == 1
-    rows = json.loads((folder / "report.json").read_bytes())["runs"][0]["functions"]
-    path = folder / rows["fold_add_into_select_v2s32_nonsplat_undef"]["claim"]
-    original = path.read_text()
-    try:
-        assert original.count("theorem programVerified") == 2
-        path.write_text(original.split("namespace Shared")[0] + original.split("end Shared")[1])
-        bad = subprocess.run([gm, "replay", "--strict", "--evidence", folder], capture_output=True)
-        assert bad.returncode != 0 and b"claim rejected" in bad.stderr, bad.stderr
-    finally:
-        path.write_text(original)

@@ -121,14 +121,27 @@ choice that permits it.
 
 | Operation | Result in the model |
 | --- | --- |
-| `G_IMPLICIT_DEF` | One arbitrary defined value for each execution of the instruction. It is not poison. All uses read the same value. |
+| `G_IMPLICIT_DEF` | One arbitrary defined value for each execution of the instruction. It is not poison. |
 | `G_FREEZE` | The operand, if it is defined. If the operand is poison, one arbitrary defined value that all uses share. |
 | `G_ANYEXT` | The operand in the low bits and arbitrary high bits. Poison if the operand is poison. |
 
-LLVM IR `undef` can give each use a different value. The model of
-`G_IMPLICIT_DEF` does not do this. If a proof for a function lets separate
-uses of one old `G_IMPLICIT_DEF` take separate values, the tool also requires
-a proof in which all uses share one value.
+LLVM can give each use of an undefined value a different value, and the result of
+an operation on such a value can also be undefined (LangRef, "Undefined Values").
+The model gives one value to all uses. So a function or a rewrite is `UNSUPPORTED`
+if on one side a value depends on a `G_IMPLICIT_DEF`, an `IMPLICIT_DEF` or an operand
+with the flag `undef`, and one of these conditions is true:
+
+- The value has more than one use. The operands of one `G_PHI` are one use.
+- Its use can execute more than one time, for example in a loop.
+- Another result of the same instruction also has a use. The results of
+  `G_UNMERGE_VALUES` do not have this limit.
+- The function stores the value, and a later instruction can load from memory.
+- A physical register holds the value at the end of a block, and a later block
+  can read this register.
+
+The reason names the register. The result of `G_FREEZE` is one value and has none of
+these limits. For selected AArch64 register transfers, the tool counts the uses of
+each undefined byte, and not the uses of the register.
 
 ## Verdicts and exit codes
 

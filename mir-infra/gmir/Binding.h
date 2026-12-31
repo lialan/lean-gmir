@@ -225,6 +225,13 @@ struct ExpandedPair {
   std::string Unproved;
 };
 std::optional<ExpandedPair> expandOperations(const Pair &P, const O &Analysis);
+// The number of an instruction and the reason, if a value that depends on a
+// register without a value has more than one use. LLVM can give each use
+// another value, and the models cannot.
+std::optional<std::pair<unsigned, std::string>> sharedUndefined(const O &Facts);
+std::optional<std::pair<unsigned, std::string>>
+sharedUndefined(const O &Function, unsigned Inputs,
+                ArrayRef<StringRef> Returns);
 // Make a G_PHI without flags and a G_SELECT with its flags from each
 // floating-point G_PHI. `Origin` gives the original number of each instruction.
 V splitPhis(const O &Facts, std::vector<unsigned> &Origin);

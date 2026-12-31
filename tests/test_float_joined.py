@@ -69,25 +69,27 @@ class Joined(unittest.TestCase):
                 self.assertEqual((rows[n]["status"], (rows[n]["function"] or {}).get("status"), again[n]), (want,) * 3,
                                  (n, rows[n].get("reason")))
 
+    def refused(self, cases):
+        """LLVM can give each use of a register without a value another value, and the model has one value for all uses."""
+        with tempfile.TemporaryDirectory() as tmp:
+            rows, replay = run_legal(Path(tmp) / "pairs", float_pairs.snapshots(cases))
+        self.assertEqual((rows.keys(), {m["name"] for m in replay}), (cases.keys(), set(cases)))
+        for m in replay:
+            row = rows[m["name"]]
+            with self.subTest(m["name"]):
+                self.assertEqual((row["status"], m["claim"]["status"], row["function"]), ("UNSUPPORTED", "UNSUPPORTED", None), row)
+                self.assertIn("depends on a register without a value, and it has more than one use", row["reason"])
+
     def test_i32(self):
         # Equal signed zeros separate ordered less-than from less-than-or-equal.
         self.checked(WIDE)
 
     def test_shared(self):
-        self.checked(SHARED)
+        self.refused(SHARED)
 
     def test_repeated_fmad_source(self):
-        """The rounded square plus its shared operand cannot return minus one
-        for any source choice in either environment, independently per lane.
-        """
-        old = ["%0:vreg_64(<2 x f32>) = IMPLICIT_DEF", "%1:_(<2 x f32>) = G_FMAD %0, %0, %0",
-               "$vgpr0_vgpr1 = COPY %1(<2 x f32>)"]
-        new = ["%0:_(f32) = G_FCONSTANT float f0xBF800000",
-               "%1:_(<2 x f32>) = G_BUILD_VECTOR %0(f32), %0", "$vgpr0_vgpr1 = COPY %1(<2 x f32>)"]
-        cases = {name + suffix: (a, b, False, *mode)
-                 for name, a, b in (("scalar", *SHARED_FMAD[:2]), ("vector", old, new))
-                 for suffix, mode in (("", ()), ("_flush", (PRESERVE,)))}
-        self.checked(cases, "shared_fmad")
+        """The rounded square plus the same value cannot be minus one. With another value for each use it can."""
+        self.refused({"scalar" + suffix: (*SHARED_FMAD[:2], False, *mode) for suffix, mode in (("", ()), ("_flush", (PRESERVE,)))})
 
     def test_independent_fmad_choices(self):
         # Separate reads can choose zero for the square and minus one for the addend.
@@ -109,7 +111,7 @@ class Joined(unittest.TestCase):
             self.assertIn(rows[name]["status"], ("PROVED", *native_report.OPEN))
 
     def test_expanded(self):
-        self.checked(EXPANDED)
+        self.refused(EXPANDED)
 
     def test_flags(self):
         self.checked(FLAGS)

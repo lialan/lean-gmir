@@ -14,5 +14,11 @@
   "UNKNOWN": {
    "kernel did not discharge the complete claim": "or_disjoint_is_add or_disjoint_is_xor or_masked"
   }
+ },
+ "test_float_minmax.Production": {
+  "UNSUPPORTED": {
+   "IMPLICIT_DEF: %0 depends on a register without a value, and it has more than one use": "fmad_lack_same",
+   "IMPLICIT_DEF: %1 depends on a register without a value, and it has more than one use": "fmad_lack_factors fmad_lack_factors_back"
+  }
  }
 }

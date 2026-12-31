@@ -4178,8 +4178,8 @@ static V bindExpanded(const Pair &P, const O &Analysis, O &Location,
   return Binding;
 }
 
-V bindGMIR(const Pair &P, const O &Analysis, O &Location, StringRef Profile,
-           bool ComposeRegions) {
+static V bindSteps(const Pair &P, const O &Analysis, O &Location,
+                   StringRef Profile, bool ComposeRegions) {
   auto Expanded = expandOperations(P, Analysis);
   if (!Expanded)
     return bindExpanded(P, Analysis, Location, Profile, ComposeRegions);
@@ -4235,6 +4235,33 @@ V bindGMIR(const Pair &P, const O &Analysis, O &Location, StringRef Profile,
     Result["copies"] =
         "a copy moves each part of its source as one value, so a "
         "part with an undefined byte is undefined";
+  return Binding;
+}
+
+V bindGMIR(const Pair &P, const O &Analysis, O &Location, StringRef Profile,
+           bool ComposeRegions) {
+  auto Binding = bindSteps(P, Analysis, Location, Profile, ComposeRegions);
+  auto Kind = str(obj(Binding), "kind");
+  if (Kind == "UNSUPPORTED" || Kind == "UNKNOWN" || Kind == "NO_GMIR_CHANGE")
+    return Binding;
+  // bindRegisterBytes counts the uses of each byte.
+  if (const auto *Dag = obj(Binding).getObject("dag"))
+    if (Dag->getString("model") == "registerBytes")
+      return Binding;
+  for (bool New : {false, true}) {
+    const auto &Facts = object(obj(New ? P.now : P.old), "facts");
+    auto Shared = sharedUndefined(Facts);
+    if (!Shared)
+      continue;
+    const auto &MI = obj(array(Facts, "mi")[Shared->first]);
+    Location = O{{"side", New ? "new" : "old"},
+                 {"mi", Shared->first},
+                 {"block", "bb." + std::to_string(num(MI, "bb"))},
+                 {"opcode", str(MI, "mnemonic")},
+                 {"instruction", O(MI)}};
+    return O{{"kind", "UNSUPPORTED"},
+             {"reason", str(MI, "mnemonic") + ": " + Shared->second}};
+  }
   return Binding;
 }
 

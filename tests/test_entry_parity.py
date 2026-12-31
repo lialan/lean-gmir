@@ -187,15 +187,13 @@ class UnreadChoices(unittest.TestCase):
 
     def test_float_with_wide_unread_vector(self):
         import float_pairs
-        from test_float_joined import ARITHMETIC, JOINT, SHARED_FMAD
+        from test_float_joined import ARITHMETIC, JOINT
 
         pad = "%pad:_(<2 x i256>) = G_IMPLICIT_DEF"
         cases = {}
         for name, table in (("fadd_wrong", ARITHMETIC), ("nnan_wrong_store", JOINT)):
             old, new, *mode = table[name]
             cases[name] = old, [pad, *new], *mode
-        square, literal, want = SHARED_FMAD
-        cases["shared_fmad"] = [pad, *square], literal, want
         out = self.run_diff(float_pairs.snapshots(cases))
         index = claims(out)
         self.assertEqual(set(index), {(name, d) for name in cases for d in (FORWARD, REVERSE)})

@@ -101,7 +101,7 @@ def undefined(c):
 
 
 # The answer is known, and the product does not find it. Each such pair has no verdict: a value that is chosen for a register is not a
-# known operand of the refutation test, and no rule makes two choices equal. The C++ product decides `fmad_lack_fuse` (native_report.NOW_DECIDED).
+# known operand of the refutation test, and no rule makes two choices equal.
 LIMIT = "nondeterministic-value"
 LIMITS = {"fmad_lack_split": REFUTED, "fmad_lack_one": REFUTED, "fmad_lack_fuse": PROVED}
 
