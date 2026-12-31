@@ -224,6 +224,12 @@ def VolatileRead.RefinesWith (a b : VolatileRead) (continuation : (Regs → Prop
 def VolatileRead.Refines (a b : VolatileRead) (p q : Program) : Prop :=
   a.RefinesWith b (p.RefinesOn q)
 
+/-- The same statement for the entry states in `A`. The reply is not a part of the entry state. -/
+def VolatileRead.RefinesWithOn (a b : VolatileRead) (A : Regs → Prop) (continuation : (Regs → Prop) → Prop) : Prop :=
+  a.dst = b.dst ∧ ∀ z, A z → a.request z = b.request z ∧
+    ∀ reply : Nat → Value a.width, (a.request z).isSome = true →
+      continuation (fun s => s = a.resume z reply)
+
 theorem VolatileRead.sameChoices {r : VolatileRead} {p q : ChoiceProgram} (h : p.Refines q) :
     r.RefinesWith r (p.RefinesOn q) :=
   ⟨rfl, fun _ => ⟨rfl, fun _ _ _ _ => h _ trivial⟩⟩

@@ -3537,9 +3537,7 @@ static V bindPrograms(const Pair &P, const O &Analysis, O &Location,
                                  s.nodes, left, s.FixChoices);
     if (!Binding.getAsObject())
       return gap("unresolved effect");
-    // The claim of a volatile read states its own entry.
-    auto *Access = Binding.getAsObject()->getObject("memory");
-    if (!Interface && (!Access || str(*Access, "model") != "volatile-read"))
+    if (!Interface)
       (*Binding.getAsObject())["entryPolicy"] = EntryPolicy;
     if (s.OrderedStores) {
       auto &B = *Binding.getAsObject();

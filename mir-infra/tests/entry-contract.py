@@ -53,6 +53,22 @@ CASES = {
     "overflow": (WORD + "%1:_(i32) = G_CONSTANT i32 1\n%9:_(i32) = G_ADD %0, %1",
                  WORD + "%1:_(i32) = G_CONSTANT i32 1\n%9:_(i32) = nuw G_ADD %0, %1", "i32", R, P, True, False),
 }
+# Name: old body, new body, type of the result %9, forward status, reverse status. A volatile read gives an arbitrary
+# reply to an address that is legal. The contract applies to each other live-in of such a function.
+READ = """liveins: $vgpr0_vgpr1, $vgpr2
+%0:_(p1) = COPY $vgpr0_vgpr1
+%1:_(i32) = COPY $vgpr2
+"""
+WHOLE = READ + "%2:_(i32) = G_LOAD %0 :: (volatile load (i32), addrspace 1)\n"
+HALF = READ + "%2:_(i16) = G_LOAD %0 :: (volatile load (i16), addrspace 1)\n"
+READS = {
+    # Only a poison $vgpr2 separates the two sides. The proof of the old side against the new side has no place for the contract.
+    "read_unused": (WHOLE + "%9:_(i32) = COPY %2", WHOLE + "%3:_(i32) = G_XOR %1, %1\n%9:_(i32) = G_OR %2, %3", N, P),
+    "read_changed": (WHOLE + "%9:_(i32) = G_ADD %2, %1", WHOLE + "%9:_(i32) = G_SUB %2, %1", R, R),
+    # The high bits of G_ANYEXT are a choice of the new side.
+    "read_extended": (HALF + "%3:_(i32) = G_ZEXT %2\n%9:_(i32) = G_ADD %3, %1",
+                      HALF + "%3:_(i32) = G_ANYEXT %2\n%9:_(i32) = G_ADD %3, %1", R, P),
+}
 STORE = """    liveins: $vgpr0_vgpr1, $vgpr2
     %0:_(p1) = COPY $vgpr0_vgpr1
     %1:_(i32) = COPY $vgpr2
@@ -66,6 +82,9 @@ STORE = """    liveins: $vgpr0_vgpr1, $vgpr2
 def body(name, side):
     if name == "store":
         return STORE.format(("ADD", "SUB")[side])
+    if name in READS:
+        lines = [*READS[name][side].split("\n"), "$vgpr0 = COPY %9(i32)", "S_ENDPGM 0, implicit $vgpr0"]
+        return "".join(f"    {line}\n" for line in lines)
     code, ty = CASES[name][side], CASES[name][2]
     live = "$vgpr0, $vgpr1" if "$vgpr1" in code or "_vgpr1" in code else "$vgpr0"
     lines = [f"liveins: {live}", *code.split("\n"), f"$vgpr2 = COPY %9({ty})", "S_ENDPGM 0, implicit $vgpr2"]
@@ -73,7 +92,7 @@ def body(name, side):
 
 
 def functions():
-    names = [*CASES, "store"]
+    names = [*CASES, *READS, "store"]
     header = '--- |\n  target triple = "amdgcn-amd-amdhsa"\n' + "".join(f"  define void @{name}() #0 {{ ret void }}\n" for name in names)
     header += '  attributes #0 = { "target-cpu"="gfx1250" "target-features"="+wavefrontsize32" }\n...\n'
     paths = Path("entry-old.mir"), Path("entry-new.mir")
@@ -99,6 +118,23 @@ def functions():
                 inputs, outputs = verdict["witness"]
                 assert inputs and None not in inputs, (name, verdict)
                 assert any(old is not None and old != new for old, new in outputs), (name, verdict)
+    for name, (_, _, forward, reverse) in READS.items():
+        row = rows[name]
+        assert (row["composition"], row["forwardStatus"], row["reverse"]["status"]) == ("volatile-read", forward, reverse), (name, row)
+        if forward == N:
+            assert row["reason"] == "kernel did not discharge the complete claim", (name, row)
+        for verdict, status in ((row, forward), (row["reverse"], reverse)):
+            assert verdict.get("entryPolicy") == (POLICY if status == R else None), (name, verdict)
+            if status == R:
+                claim = Path("entry", verdict["claim"]).read_text()
+                assert f"¬beforeRead.RefinesWithOn afterRead {CONTRACT} (beforeP.RefinesOn afterP)" in claim, claim
+                # The request has the address. The last item has the width, the register and the value of $vgpr2.
+                (_, (_, live)), (old, new) = verdict["witness"]
+                if name == "read_extended":
+                    live = live[1]
+                (width, (_, value)), = live
+                assert width == 32 and value is not None, (name, verdict)
+                assert old != new and None not in old, (name, verdict)
     # A memory program states the same contract.
     row = rows["store"]
     assert (row["status"], row["entryPolicy"]) == (R, POLICY), row

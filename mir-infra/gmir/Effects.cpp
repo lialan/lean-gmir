@@ -1216,52 +1216,85 @@ theorem programVerified : beforeP.Refines contract afterP :=
   }
   if (Volatile && Negative) {
     // The request is legal at each nonzero multiple of its alignment. The
-    // query gives the reply of each lane and the choices of the new side.
+    // query gives the other live-ins, the reply of each lane and the choices of
+    // the new side. Its programs first set the address to the alignment.
+    for (unsigned K : {0u, 1u}) {
+      const auto *Name = K ? "after" : "before";
+      const auto &Read = arr(array(obj(Streams[K]), "loads")[0]);
+      bool Sites = K ? TargetChoice : SourceChoice;
+      S << "def " << Name
+        << "Query : " << (Choices ? "ChoiceProgram" : "Program") << " := ⟨[⟨"
+        << (Choices ? ".det " : "") << "⟨64," << Read[1] << ",.lit "
+        << *Read[5].getAsString() << "⟩ :: " << Name
+        << (Sites     ? "Sites"
+            : Choices ? ".map ChoiceInst.det"
+                      : "")
+        << ", .ret \"" << str(obj(Streams[K]), "terminal")
+        << "\" obs⟩], by decide +kernel⟩\n";
+    }
+    // The request shows the address. Print each other live-in after the reply.
+    StringRef Live = array(Binding, "widths").size() > 1 ? ", live" : "";
+    emitEntryContract(S, array(Binding, "widths"));
     S << R"(def input := entryRegs [(64, beforeRead.addr, beforeRead.align)]
 def replies := (List.range beforeRead.lanes).map fun k => (beforeRead.width, beforeRead.dst + k)
-)" << "run_cmd GMIR.Separate."
-      << (TargetChoice ? "solveChoice beforeP afterP" : "solveProgram beforeP afterP")
-      << " replies false" << (TargetChoice ? "" : " none") << "\n";
-    S << "def reply := " << (TargetChoice ? "regs.map (·.2.2)" : "inputs")
+def others := entryContract.defined.erase (64, beforeRead.addr)
+def asked := others ++ replies
+run_cmd GMIR.Separate.)"
+      << (TargetChoice ? "solveChoice" : "solveProgram")
+      << " beforeQuery afterQuery asked false" << (TargetChoice ? "" : " none")
+      << "\ndef found : List ((Nat × Nat) × Nat) := "
+      << (TargetChoice ? "regs.map fun x => ((x.1, x.2.1), x.2.2)\n"
+                         "def picks := coins.map (·.drop 1)"
+                       : "asked.zip inputs")
       << R"(
+def value (e : Nat × Nat) : Nat := (found.lookup e).getD 0
+def entry : Regs := others.foldl (fun s e => s.set e.1 e.2 (.val (BitVec.ofNat _ (value e)))) input
+def live := others.map fun e => (e.1, e.2, match entry e.1 e.2 with
+  | .val bits => some bits.toNat
+  | .poison => none)
+theorem legal : GMIR.EntryContract.Holds entryContract entry :=
+  GMIR.EntryContract.of_values (by decide +kernel)
+def reply := replies.map value
 def response (k : Nat) : Value beforeRead.width :=
   .val (BitVec.ofNat _ (reply[k]?.getD 0))
-def resumed := beforeRead.resume input response
+def resumed := beforeRead.resume entry response
 )";
     if (TargetChoice) {
-      S << R"(theorem returnsNormally : (match afterP.follow coins (Program.init resumed) with
+      S << R"(theorem returnsNormally : (match afterP.follow picks (Program.init resumed) with
     | .done _ => true | _ => false) = true := by decide +kernel
-theorem programVerified : ¬beforeRead.RefinesWith afterRead (beforeP.RefinesOn afterP) := by
+theorem programVerified : ¬beforeRead.RefinesWithOn afterRead (GMIR.EntryContract.Holds entryContract) (beforeP.RefinesOn afterP) := by
   intro h
   exact ChoiceProgram.not_refinesOn_of_refutes (p:=beforeP) (q:=afterP) (z:=resumed)
-    (A:=fun s => s = resumed) (fuel:=1) (coins:=coins) rfl (by decide +kernel)
-    ((h.2 input).2 response (by decide +kernel))
+    (A:=fun s => s = resumed) (fuel:=1) (coins:=picks) rfl (by decide +kernel)
+    ((h.2 entry legal).2 response (by decide +kernel))
 def observed (p : ChoiceProgram) (cs : List (List Nat)) : List (Option Nat) :=
   match p.follow cs (Program.init resumed) with
   | .done o => o.values.map fun v => match v.value with
     | .val bits => some bits.toNat
     | .poison => none
   | _ => []
-#eval IO.println ("WITNESS " ++ (GMIR.witnessJson ((beforeRead.request input, reply, coins),
-  (observed beforeP [[]], observed afterP coins))).compress)
+#eval IO.println ("WITNESS " ++ (GMIR.witnessJson ((beforeRead.request entry, reply, picks)"
+        << Live << R"(),
+  (observed beforeP [[]], observed afterP picks))).compress)
 )";
       return true;
     }
     S << R"(def ending := Ending.stop 1
 theorem returnsNormally : beforeP.endsAs resumed ending .returns = true ∧
     afterP.endsAs resumed ending .returns = true := by decide +kernel
-theorem programVerified : ¬beforeRead.Refines afterRead beforeP afterP := by
+theorem programVerified : ¬beforeRead.RefinesWithOn afterRead (GMIR.EntryContract.Holds entryContract) (beforeP.RefinesOn afterP) := by
   intro h
   exact Program.not_refinesOn_of_refutes (old:=beforeP) (new:=afterP)
     (A:=fun s => s = resumed) (z:=resumed) (eo:=ending) (en:=ending)
-    rfl (by decide +kernel) ((h.2 input).2 response (by decide +kernel))
+    rfl (by decide +kernel) ((h.2 entry legal).2 response (by decide +kernel))
 def observed (p : Program) : List (Option Nat) :=
   match p.fate resumed ending with
   | some (.returns o) => o.values.map fun v => match v.value with
     | .val bits => some bits.toNat
     | .poison => none
   | _ => []
-#eval IO.println ("WITNESS " ++ (GMIR.witnessJson ((beforeRead.request input, reply),
+#eval IO.println ("WITNESS " ++ (GMIR.witnessJson ((beforeRead.request entry, reply)"
+      << Live << R"(),
   (observed beforeP, observed afterP))).compress)
 )";
     return true;
