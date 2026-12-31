@@ -59,8 +59,8 @@ def rewrite(old, new):
     return "inputs %x:_(i32), %y:_(i32)\n" + "\n".join([*old, "ret %r", "=>", *new, "ret %r"]) + "\n"
 
 
-def run(*args, code):
-    result = subprocess.run([gm, *args], capture_output=True, text=True)
+def run(*args, code, env=None):
+    result = subprocess.run([gm, *args], capture_output=True, text=True, env=env)
     assert result.returncode == code, (args, result.returncode, result.stdout, result.stderr)
     return json.loads(result.stdout) if result.stdout else result.stderr
 
@@ -78,6 +78,16 @@ def compare(directory, cases, code, *options):
 def stopped(row):
     assert row["status"] == "TIMEOUT" and row["reason"] == REASON, row
     assert not {"witness", "claim", "certificate", "replay"} & row.keys(), row
+
+
+def bridge(name, script):
+    """An environment in which this script starts instead of the process that starts Lean."""
+    directory = Path(name).resolve()
+    directory.mkdir()
+    program = directory / "python3"
+    program.write_text(f"#!/bin/sh\n{script}\n")
+    program.chmod(0o700)
+    return dict(os.environ, PATH=f"{directory}:{os.environ['PATH']}")
 
 
 def rejected(directory, change, message):
@@ -125,6 +135,11 @@ if __name__ == "__main__" and sys.argv[1] == "prove":
     stopped(row["forward"])
     assert row["status"] == row["reverse"]["status"] == "REFUTED" and row["replay"] == "ACCEPTED", row
     assert json.loads(Path("mixed.gmir").read_text())["open"] == {"forward": REASON}
+    # The command replays its certificate. Lean checks the claim, and the limit ends the second check.
+    later = bridge("later", f"""case "$*" in *" kernel "*) [ -e later/called ] && exit 124; : > later/called ;; esac
+exec {sys.executable} "$@\"""")
+    error = run("prove", "limit-right.mir", code=9, env=later)
+    assert "[REPLAY_INCOMPLETE]" in error and "increase it with --lean-seconds" in error, error
 
 if __name__ == "__main__" and sys.argv[1] == "replay":
     # Replay makes no search. It accepts the evidence, and the verdict stays TIMEOUT.
@@ -143,3 +158,17 @@ if __name__ == "__main__" and sys.argv[1] == "replay":
     lost = shutil.copytree("decided", "lost")
     (lost / "claim-0.lean").unlink()
     run("replay", "--strict", "--evidence", lost, code=2)
+    # Only an answer of Lean rejects the evidence. A process that stops, or a library that another process builds, does not.
+    missing = "object file 'Core.olean' of module GMIR.Core does not exist"
+    for name, script, cause in (
+            ("limit", "exit 124", "time limit of 7 seconds of a Lean process: increase it with --lean-seconds"),
+            ("build", f'echo "Claim.lean:1:0: error: {missing}"; exit 1', missing),
+            ("crash", "exit 139", "Lean stopped with exit status 139"),
+            ("refusal", 'echo "Claim.lean:9:0: error: unsolved goals"; exit 1', None)):
+        env = bridge(name, script)
+        for evidence in (["--evidence", "decided"], ["--evidence", "files"], ["mixed.gmir"]):
+            error = run("replay", "--strict", *evidence, "--lean-seconds", "7", code=9 if cause else 2, env=env)
+            assert ("[REPLAY_INCOMPLETE]" in error, "claim rejected" in error) == (bool(cause), not cause), error
+            assert not cause or "replay did not finish: " in error and cause in error, error
+        error = json.loads(run("replay", "mixed.gmir", "--lean-seconds", "7", code=9 if cause else 1, env=env))
+        assert error["diagnostic"] == ("REPLAY_INCOMPLETE" if cause else "REPLAY_REJECTED"), error

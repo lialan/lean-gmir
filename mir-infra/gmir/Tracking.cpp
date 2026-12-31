@@ -15,6 +15,7 @@
 #include "llvm/IR/IntrinsicsAMDGPU.h"
 #include "llvm/IR/IntrinsicsRISCV.h"
 #include "llvm/Support/Endian.h"
+#include "llvm/Support/Path.h"
 #include "llvm/Support/Regex.h"
 #include <algorithm>
 
@@ -88,6 +89,8 @@ static O readTracking(Diagnostic &Context, const Options &Opt, StringRef Text,
     std::string Error;
     auto Log = Path.string() + ".log";
     int Status = runCommand(Args, Path, {}, 120, Log, Error);
+    if (isExpired(Status, Error))
+      Error = stepLimit(sys::path::filename(Args.front()), 120) + "\n";
     if (Status) {
       Context.Fields["tool"] = Args.front();
       Context.Fields["status"] = Status;
@@ -465,8 +468,10 @@ static void importMIR(const Options &Opt, const Strings &Args, fs::path Output,
   if (!Status)
     return;
   LLVMMessage Message(Messages);
-  auto Reason =
-      Status < 0 ? describeCrash(Args.front(), Status, Error) : Rejected.str();
+  auto Reason = Status < 0 ? describeCrash(Args.front(), Status, Error, 180)
+                           : Rejected.str();
+  if (isExpired(Status, Error) && Opt.command == "replay")
+    stopReplay(Reason);
   if (!Message.Text.empty())
     Reason += ": " + Message.Text;
   Locate(Message);

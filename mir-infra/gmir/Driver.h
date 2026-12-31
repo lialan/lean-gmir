@@ -62,7 +62,15 @@ int analyzeTracking(const Options &Opt, ArrayRef<char *> Args);
 void save(fs::path path, StringRef text);
 int execute(Strings args, fs::path output, fs::path input = {},
             unsigned timeout = 180);
-std::string describeCrash(StringRef Tool, int Status, StringRef Error);
+/// \p Seconds is the time limit of the process.
+std::string describeCrash(StringRef Tool, int Status, StringRef Error,
+                          unsigned Seconds);
+/// True if the time limit of runCommand ended the process.
+bool isExpired(int Status, StringRef Error);
+/// The error of a step that has no claim, so it gives no verdict.
+std::string stepLimit(StringRef Step, unsigned Seconds);
+/// End a replay for a cause that says nothing about the evidence.
+[[noreturn]] void stopReplay(StringRef Cause);
 O parseRunText(StringRef Mode, StringRef Text);
 Strings commands(StringRef Text, unsigned *RunCount = nullptr,
                  bool AllowSed = false);

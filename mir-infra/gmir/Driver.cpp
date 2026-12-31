@@ -93,9 +93,18 @@ constexpr StringLiteral BindLimit =
 constexpr StringLiteral CheckLimit =
     "time limit of 180 seconds for the check of a rewrite: no option changes "
     "it";
-// LLVM reports the end of a time limit with this text.
-static bool isExpired(int Code, StringRef Error) {
-  return Code == -2 && Error == "Child timed out";
+
+// A replay without --strict reports its error as one JSON line.
+static bool JSONReplay = false;
+constexpr int IncompleteReplay = 9;
+void stopReplay(StringRef Cause) {
+  auto Reason = ("replay did not finish: " + Cause).str();
+  constexpr StringLiteral Code = "REPLAY_INCOMPLETE";
+  if (JSONReplay)
+    errs() << V(O{{"diagnostic", Code}, {"reason", Reason}}) << '\n';
+  else
+    Diagnostic("replay", Code, "evidence").emit(Reason);
+  std::exit(IncompleteReplay);
 }
 
 // A malformed rewrite must not discard other rows in the batch. Isolate
@@ -143,7 +152,7 @@ static std::string pathFailure(int Code, StringRef Error) {
   if (Code == -1)
     return ("subprocess failed: " + PathTool + " did not start").str();
   if (Code < 0)
-    return describeCrash(PathTool, Code, Error);
+    return describeCrash(PathTool, Code, Error, 180);
   return ("subprocess failed: " + PathTool + " exit status " + Twine(Code))
       .str();
 }
@@ -289,11 +298,6 @@ static StringRef openStatus(StringRef Reason) {
 }
 static bool isOpen(StringRef Status) {
   return Status == "UNKNOWN" || Status == "TIMEOUT";
-}
-// Why a recorded claim has no result on replay.
-static std::string rejection(const A &Failures, StringRef Otherwise) {
-  auto Reason = searchReason(Failures, Otherwise);
-  return isTimeReason(Reason) ? Reason : Otherwise.str();
 }
 // A list that a checked claim printed after this key.
 static std::optional<A> printedList(StringRef Response, StringRef Key) {
@@ -447,6 +451,25 @@ struct Session {
   Strings bridge = {"python3", "-I", "-S",
                     (opt.root / "integration/lean_bridge.py").string()};
   enum class KernelResult { Checked, Rejected, Timeout };
+  // Why the last Lean process ended before it could decide the claim.
+  std::string Unfinished;
+  static std::string unfinished(int Status, StringRef Response) {
+    // Lean exits with 1 if it refuses a claim, and the bridge exits with 2 if
+    // it does not accept the text. Each other status shows a process that
+    // stopped.
+    if (Status > 2)
+      return "Lean stopped with exit status " + std::to_string(Status);
+    // Lake removes the file of a module before it compiles the module again.
+    // Lean then reports the import, which is the first line of each claim.
+    auto Message =
+        Response.split('\n').first.split(".lean:1:0: error: ").second;
+    if (Status && (Message.starts_with("object file '") ||
+                   Message.starts_with("failed to read file '")))
+      return ("Lean cannot load the library, or another process builds it: " +
+              Message)
+          .str();
+    return {};
+  }
   KernelResult kernel(const std::string &Source, std::string &Result,
                       bool Total, unsigned Seconds) {
     auto args = bridge;
@@ -460,14 +483,28 @@ struct Session {
     std::string Error;
     int Status = runCommand(args, log, path, Seconds + 30, {}, Error);
     bool Expired = isExpired(Status, Error);
-    require(Status >= 0 || Expired, describeCrash(args.front(), Status, Error));
+    require(Status >= 0 || Expired,
+            describeCrash(args.front(), Status, Error, Seconds + 30));
     Result = readFile(log.native());
+    Unfinished = Status == 124 || Expired
+                     ? "time limit of " + std::to_string(Seconds) +
+                           " seconds of a Lean process: increase it with "
+                           "--lean-seconds"
+                     : unfinished(Status, Result);
     if (Status == 124 || Expired)
       return KernelResult::Timeout;
     if (Status || !StringRef(Result).ends_with(Total ? "TOTAL_KERNEL_CHECKED\n"
                                                      : "KERNEL_CHECKED\n"))
       return KernelResult::Rejected;
     return KernelResult::Checked;
+  }
+  // Check a recorded claim. Only an answer of Lean can reject the evidence.
+  KernelResult replayClaim(const std::string &Claim, std::string &Result,
+                           bool Total, unsigned Seconds) {
+    auto Check = kernel(Claim, Result, Total, Seconds);
+    if (!Unfinished.empty())
+      stopReplay(Unfinished);
+    return Check;
   }
   // Check a claim. If it has a query, one process searches for the model, and
   // a second one checks the claim with the last model that the first one
@@ -507,18 +544,22 @@ struct Session {
           {"refutation", true}, {"timeout", Timeout}, {"response", Response}});
     return {};
   }
-  void audit() {
+  void audit(bool Replay) {
     if (audited)
       return;
+    auto Limit = [&](int Status, StringRef Step, unsigned Seconds) {
+      if (Status == 124 && Replay)
+        stopReplay(stepLimit(Step, Seconds));
+      require(Status != 124, stepLimit(Step, Seconds));
+    };
     auto args = bridge;
     args.push_back("library");
     int Status = execute(args, opt.tmp / "audit", {}, 1850);
-    require(Status != 124, "time limit of 1800 seconds for the library check");
+    Limit(Status, "the library check", 1800);
     require(Status == 0, "library check failed");
     args.back() = "trust";
     Status = execute(args, opt.tmp / "trust", {}, 150);
-    require(Status != 124,
-            "time limit of 120 seconds for the model trust check");
+    Limit(Status, "the model trust check", 120);
     require(Status == 0, "model trust check failed");
     audited = true;
   }
@@ -731,7 +772,7 @@ struct Session {
       if (Claim.empty() || (recorded && Claim != expected))
         continue;
       std::string response, Search;
-      auto Result = recorded ? kernel(Claim, response, Total, Seconds)
+      auto Result = recorded ? replayClaim(Claim, response, Total, Seconds)
                              : solve(Claim, response, Search, Total, Seconds);
       if (Result != KernelResult::Checked) {
         TimedOut |= Result == KernelResult::Timeout;
@@ -791,7 +832,7 @@ struct Session {
         }
       }
       Proof.Fields["code"] = "LEAN_AUDIT";
-      audit();
+      audit(recorded);
       Proof.Fields["code"] =
           opt.replay ? "LEAN_REPLAY_REJECTED" : "LEAN_RESULT";
       artifact(opt, name, Claim);
@@ -878,12 +919,11 @@ struct Session {
     }
     auto Reason = searchReason(Failures, undischarged(binding));
     auto Status = openStatus(Reason).str();
-    auto Rejection = rejection(Failures, "claim rejected");
     Proof.Fields["attempts"] = std::move(Failures);
     Proof.Fields["code"] = recorded              ? "LEAN_REPLAY_REJECTED"
                            : Status == "TIMEOUT" ? "LEAN_TIMEOUT"
                                                  : "LEAN_UNDISCHARGED";
-    require(!recorded, Rejection);
+    require(!recorded, "claim rejected");
     Proof.emit(Reason);
     row["reason"] = Reason;
     return Status;
@@ -1023,7 +1063,8 @@ struct Session {
       if (Replay && str(obj(Saved), "claim") != Claim)
         continue;
       std::string Response;
-      auto Check = Replay || (Negative && FPSelect)
+      auto Check = Replay ? replayClaim(Claim, Response, false, opt.LeanSeconds)
+                   : Negative && FPSelect
                        ? kernel(Claim, Response, false, opt.LeanSeconds)
                        : solve(Claim, Response, Search, false, opt.LeanSeconds);
       if (Check != KernelResult::Checked) {
@@ -1034,7 +1075,7 @@ struct Session {
                              {"response", Response}});
         continue;
       }
-      audit();
+      audit(Replay);
       require(Model == model(opt), "model changed during rewrite");
       Status = Negative ? "REFUTED" : "PROVED";
       Row["status"] = Status;
@@ -1134,8 +1175,7 @@ struct Session {
       Certificate = std::move(Evidence);
       break;
     }
-    require(!Replay || Status != "UNKNOWN",
-            rejection(Failures, "rewrite claim rejected"));
+    require(!Replay || Status != "UNKNOWN", "rewrite claim rejected");
     if (Explain) {
       A Trace(Failures);
       if (Status != "UNKNOWN")
@@ -1323,6 +1363,9 @@ struct Session {
                       V &Certificate, bool Explain) {
     bool Replay = Saved != V(nullptr);
     auto Form = bindFunctionPath(opt, Text, Reverse);
+    if (auto Reason = Form.getString("reason");
+        Replay && Reason && (Reason == BindLimit || isPathFailure(*Reason)))
+      stopReplay(*Reason);
     require(!Replay || Form.getObject("binding"),
             "rewrite certificate without a function binding");
     O Row{{"scope", "Rewrite"},
@@ -1441,7 +1484,7 @@ struct Session {
               "rewrite claim mismatch");
       std::string Response, Search;
       auto Check = Replay
-                       ? kernel(Claim, Response, false, opt.LeanSeconds)
+                       ? replayClaim(Claim, Response, false, opt.LeanSeconds)
                        : solve(Claim, Response, Search, false, opt.LeanSeconds);
       if (Check != KernelResult::Checked) {
         require(Check == KernelResult::Timeout || !Response.empty(),
@@ -1481,7 +1524,7 @@ struct Session {
           continue;
         }
       }
-      audit();
+      audit(Replay);
       require(identity == model(opt), "model changed during rewrite");
       for (StringRef Key : {"reason", "failures", "explain", "licence"})
         Row.erase(Key);
@@ -1516,7 +1559,7 @@ struct Session {
       }
       return Row;
     }
-    require(!Replay, rejection(Failures, "rewrite claim rejected"));
+    require(!Replay, "rewrite claim rejected");
     auto Reason = searchReason(Failures, str(Row, "reason"));
     Row["status"] = openStatus(Reason);
     Row["reason"] = Reason;
@@ -2006,6 +2049,9 @@ struct Session {
     O Error;
     if (Open)
       Error = checkRewrite(opt, opt.out / (Stem + ".mir").str());
+    // The first run had an answer, or replay stops before this check.
+    if (Error.getString("status") == "TIMEOUT")
+      stopReplay(CheckLimit);
     if (!Error.empty() && !lacksSemantics(Error))
       return Error;
     V Rebuilt(nullptr);
@@ -2184,6 +2230,7 @@ struct Session {
     if (Replay && !StrictReplay) {
       // The original certificate CLI reports rejections as a single JSON
       // diagnostic. Both modes rebuild and check the same evidence.
+      JSONReplay = true;
       ReplayError = [](StringRef Reason) {
         errs() << V(O{{"diagnostic", "REPLAY_REJECTED"},
                       {"reason", Reason.str()}})

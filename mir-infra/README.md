@@ -826,8 +826,8 @@ limits the queries that make a counterexample smaller. See
 time limit is recorded in v3 capture and offline
 requests and applied again on strict replay. A timeout without a checked
 claim yields TIMEOUT with a reason that names the limit. Independent local
-claims retain their own budget. Strict replay rejects a timed-out check
-of a recorded theorem. An unresolved function, direction or value slice
+claims retain their own budget. If a check of a recorded theorem reaches
+the limit, replay reports `REPLAY_INCOMPLETE` and not a rejection. An unresolved function, direction or value slice
 without a claim stays TIMEOUT or UNKNOWN. Replay retains its search diagnostic without
 retrying the search. A missing proof or counterexample fails replay.
 The bridge source is part of the model identity,

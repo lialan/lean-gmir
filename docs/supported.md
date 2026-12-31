@@ -185,6 +185,7 @@ of them, the answer is `TIMEOUT`, also if a different attempt failed for a diffe
 | `ANALYZED` | `gmir analyze` | The tool read the MIR. The facts in the output come from LLVM and are not proved. |
 | `ACCEPTED` | `gmir replay --strict --evidence` | The replay accepted the evidence. Read the verdict in `summary`: accepted evidence can contain `REFUTED`, `TIMEOUT` or `UNKNOWN`. |
 | `REPLAY_REJECTED` | `gmir replay CERTIFICATE`, on standard error | The certificate does not agree with the input, the model or the tool. |
+| `REPLAY_INCOMPLETE` | `gmir replay`, `gmir prove` and `gmir verify`, on standard error | A replay did not finish. A time limit ended a process, Lean stopped, or Lean could not read its library because another process was building it. This says nothing about the evidence. The reason names the cause. |
 
 A function can have the status `UNSUPPORTED` and also have a `valueSlice` with
 the status `PROVED`. In that case the tool proved one value, but the function
@@ -218,15 +219,19 @@ has effects that are not in the proof.
 | `gmir verify --mir-checks`, `gmir verify --pr`, `gmir review` | 4 for `REFUTED` and `EXPECTATION_REFUTED`. 0 for all other verdicts, also if a compiler failed. | The table above |
 | `gmir validate` | 0 for all verdicts, also for `REFUTED`. | The table above |
 | `gmir export-lean` | 0 if it printed a Lean file. The file can contain a proof or a counterexample. 9 for `TIMEOUT`, 5 for `UNKNOWN`, 3 for `UNSUPPORTED`. | No such option |
-| `gmir replay CERTIFICATE` | 0 if the certificate is accepted, for each verdict. 1 if it is rejected. With `--strict`, a rejection gives 2. | No such option |
-| `gmir replay --strict --evidence DIR` | 0 if the evidence is accepted, for each verdict. 2 if it is rejected. | Same |
+| `gmir replay CERTIFICATE` | 0 if the certificate is accepted, for each verdict. 1 if it is rejected. With `--strict`, a rejection gives 2. 9 if the replay did not finish. | No such option |
+| `gmir replay --strict --evidence DIR` | 0 if the evidence is accepted, for each verdict. 2 if it is rejected. 9 if the replay did not finish. | Same |
 | `gmir check`, `gmir eval` | 0 for `CHECKED` and `EVALUATED`. 2 for `INVALID_INPUT`, 3 for `UNSUPPORTED`. | No such option |
 | `gmir analyze` | 0 for `ANALYZED`, 2 for `INVALID_INPUT`. | No such option |
 
 In all commands, an error that stops the command before it has a verdict gives
-exit code 2. Examples are an incorrect option, a file that does not exist, a
+exit code 2. A time limit of a compiler, of Git or of the library check is such an error, and the
+text names the step and the limit. Other examples are an incorrect option, a file that does not exist, a
 command line in a test that the tool cannot read, and a Lean installation that
 does not work. Exit code 1 also occurs if the C++ backend is not built.
+
+`gmir prove` and `gmir verify` replay each certificate before they report it. If this replay does not
+finish, the command prints `REPLAY_INCOMPLETE`, reports no verdict and gives exit code 9.
 
 ## What a `PROVED` result depends on
 

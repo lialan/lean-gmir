@@ -1013,6 +1013,11 @@ them with the certificate, and gives the claim to Lean. Add `--rewrite FILE` to 
 certificate is for that file. The comparison includes comments and line endings. A
 rejection prints `REPLAY_REJECTED` and the reason on standard error.
 
+A replay that does not finish is not a rejection. It prints `REPLAY_INCOMPLETE` with the cause and
+gives exit code 9. If the cause is the time limit of a Lean process, increase it with `--lean-seconds`.
+Do not run `lake build` in the same directory during a replay. Lake removes the compiled file of a
+module while it builds the module, so Lean cannot load the library at that time.
+
 A certificate is valid only for the same lean-gmir revision. To check it on another
 computer, build the same revision there.
 [What replay checks](supported.md#what-replay-checks) lists what a replay does not show.

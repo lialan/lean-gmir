@@ -157,7 +157,7 @@ gmir replay "$work/xor.gmir" --rewrite examples/xor.mir
 ```
 
 Expect `PROVED` for `x XOR y = x` under `pre zero(%y)` and
-`"replay": "ACCEPTED"` on replay. If the result is `UNKNOWN`, there is
+`"replay": "ACCEPTED"` on replay. If the result is `TIMEOUT` or `UNKNOWN`, there is
 no certificate to replay. See [Results and replay](docs/reference.md#results-and-replay).
 
 ### `gmir analyze`
@@ -231,10 +231,11 @@ reports a proof or a counterexample. No manual replay is needed.
 | `PROVED` | Lean checked a proof for all inputs that satisfy the assumptions. |
 | `LICENSED` | Lean checked a proof that uses a rewrite which a fast-math flag of the old side permits. The field `licence` names the flag. |
 | `REFUTED` | Lean checked a counterexample that satisfies the assumptions. |
+| `TIMEOUT` | A time limit ended the search. A larger limit can give a verdict. |
 | `UNKNOWN` | The checker found neither a proof nor a counterexample. |
 | `UNSUPPORTED` | The checker has no complete model for this input. |
 
-By default, the exit code is 0 for `PROVED`, `LICENSED`, `REFUTED` and `UNKNOWN`. Read the JSON
+By default, the exit code is 0 for `PROVED`, `LICENSED`, `REFUTED`, `TIMEOUT` and `UNKNOWN`. Read the JSON
 `status`, or add `--strict-ci`. With `--strict-ci`, only `PROVED` gives exit code 0. See
 [all verdicts and exit codes](docs/supported.md#verdicts-and-exit-codes).
 

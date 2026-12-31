@@ -8,6 +8,7 @@
 #include "Driver.h"
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/Support/FileSystem.h"
+#include "llvm/Support/Path.h"
 #include <cstdlib>
 
 namespace mir {
@@ -334,6 +335,8 @@ static unsigned compareCompilers(const Options &Opt, const fs::path &Repo,
     Args.insert(Args.end(), {Stop.str(), "-o", "-", "-"});
     std::string Error;
     int Status = runCommand(Args, Output, Input, 180, Dir / "stderr", Error);
+    if (isExpired(Status, Error))
+      Error = stepLimit(sys::path::filename(Args.front()), 180);
     O Result{{"stop", Stop.str()},
              {"exit", Status},
              {"sha256", sha(readFile(Output.native()))}};

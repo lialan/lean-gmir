@@ -39,14 +39,29 @@ int runCommand(const Strings &Args, fs::path Output, fs::path Input,
 int execute(Strings Args, fs::path Output, fs::path Input, unsigned Timeout) {
   std::string Error;
   int Status = runCommand(Args, Output, Input, Timeout, {}, Error);
-  require(Status >= 0, describeCrash(Args.front(), Status, Error));
+  // The script is the step, and not its shell.
+  StringRef Tool = Args.front() == "sh" ? Args[1] : Args.front();
+  require(Status >= 0, describeCrash(Tool, Status, Error, Timeout));
   return Status;
+}
+
+// LLVM reports the end of a time limit with this text.
+bool isExpired(int Status, StringRef Error) {
+  return Status == -2 && Error == "Child timed out";
+}
+std::string stepLimit(StringRef Step, unsigned Seconds) {
+  return ("time limit of " + Twine(Seconds) + " seconds for " + Step +
+          ": no option changes it")
+      .str();
 }
 
 // Name the tool that stopped. The text about a core file depends on the
 // settings of the machine, and replay compares recorded reasons.
-std::string describeCrash(StringRef Tool, int Status, StringRef Error) {
+std::string describeCrash(StringRef Tool, int Status, StringRef Error,
+                          unsigned Seconds) {
   auto Name = sys::path::filename(Tool);
+  if (isExpired(Status, Error))
+    return stepLimit(Name, Seconds);
   Error = Error.split(" (core dumped)").first;
   // LLVM returns -1 if the program did not start, and -2 after a signal or
   // a timeout.
@@ -817,6 +832,8 @@ Run capture(const Options &o, const O &req, O &Failure) {
     auto Printed = Dir / "printed.mir";
     int Status = runCommand(args, Expectation && I ? Printed : fs::path(), {},
                             180, Log, Error);
+    if (isExpired(Status, Error))
+      Error = stepLimit(sys::path::filename(args.front()), 180);
     unsetenv("MIR_CAPTURE");
     unsetenv("MIR_PASSES");
     fs::current_path(cwd);
