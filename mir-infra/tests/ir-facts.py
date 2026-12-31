@@ -70,6 +70,10 @@ def sum_of_loads(first, second, swap):
             "%9:_(i32) = G_ADD %3, %2" if swap else "%9:_(i32) = G_ADD %2, %3", *RETURN]
 
 
+def load_of(name, sides):
+    return tuple([x.replace("(load (i32)", f"(load (i32) from @{name}") for x in side] for side in sides)
+
+
 def pair(number, amount):
     """Two result registers. The second one is poison if the amount is 32."""
     return ["liveins: $vgpr0, $vgpr1", "%0:_(i32) = COPY $vgpr0", "%1:_(i32) = COPY $vgpr1", f"%2:_(i32) = G_CONSTANT i32 {number}",
@@ -160,6 +164,11 @@ CASES = {
     "metadata_number": ("i32", "i32 %x", "!new_fact !1", EQUAL, N, COMPARE + "!new_fact"),
     "named_type": ("i32", "i32 %x, ptr addrspace(5) byval(%S) %p", "", EQUAL, N, COMPARE + "byval(%S) of argument 1"),
     "plain_type": ("i32", "i32 %x, ptr addrspace(5) byval(i32) %p", "", EQUAL, P, None),
+    # The module has the bytes of a constant, and the caller can write the other global.
+    "load_constant": ("i32", "ptr addrspace(5) %p", "", load_of("constant", load("")), N, "the constant @constant of a memory access"),
+    "load_constant_equal": ("i32", TWO, "", load_of("constant", (sum_of_loads("", "", 0), sum_of_loads("", "", 1))), N,
+                            COMPARE + "the constant @constant of a memory access"),
+    "load_global": ("i32", "ptr addrspace(5) %p", "", load_of("global", load("")), R, None),
     "load_plain": ("i32", "ptr addrspace(5) %p", "", load(""), R, None),
     # These cannot exclude a witness: the entry contract gives a defined value, and the type fills its register.
     "noundef": ("noundef i32", "i32 noundef %x", "", WRONG, R, None),
@@ -313,6 +322,7 @@ def write():
             bodies.append(f"---\nname: {name}\ntracksRegLiveness: true\nbody: |\n  bb.0:\n{lines}...\n")
         # The two modules give one name and one number different meanings.
         heads.insert(0, f"  %S = type {{ i{32 << side} }}\n")
+        heads.insert(1, "  @constant = addrspace(5) constant i32 3\n  @global = addrspace(5) global i32 3\n")
         nodes = f"  !0 = !{{i32 0, i32 {100 - 90 * side}}}\n  !1 = !{{i32 {side + 1}}}\n"
         text = '--- |\n  target triple = "amdgcn-amd-amdhsa"\n' + "".join(heads + groups) + nodes + "...\n" + "".join(bodies)
         path.write_text(text)

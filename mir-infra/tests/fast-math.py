@@ -241,9 +241,9 @@ def pick(value, other="y", condition="b", to="r"):
     return f"%{to}:_(f32) = G_SELECT %{condition}(i1), %{value}, %{other}"
 
 
-# If %x is the constant 1/3, a compiler can change %x / %z to (1 / %z) / 3.
+# If %x can be the constant 1/3, a compiler can change %x / %z to (1 / %z) / 3.
 TESTED, FOLDED = [op("FDIV", "x", "z", flags=A, to="d")], [UNIT, THREE, op("FDIV", "o", "z", to="e"), op("FDIV", "e", "c", to="d")]
-GIVES = "with a value that a comparison or a condition gives"
+GIVES = "permits a rewrite with another form of an operand"
 
 
 def tested(*tests, status=N, detail=GIVES, end=(pick("d"),)):
@@ -272,9 +272,16 @@ CASES |= {
     # A product of two constants is a constant.
     "constant_product": ([TENTH, op("FMUL", "t", "t", flags=C, to="m"), op("FADD", "m", "z", flags=C)],
                          [TENTH, op("FMA", "t", "z", "t")], N, GIVES),
-    # These comparisons do not give %x one value.
-    "test_range": tested(THIRD, test("floatpred(olt)"), status=R, detail=None),
-    "test_equal_inputs": tested(test(right="y"), status=R, detail=None),
+    # Each comparison of an operand opens the set.
+    "test_range": tested(THIRD, test("floatpred(olt)")),
+    "test_equal_inputs": tested(test(right="y")),
+    # Nothing compares %x or %z.
+    "test_other_value": tested(THIRD, test(left="y"), status=R, detail=None),
+    # The only result of x / x that is not poison is 1, and a compiler can write 1 as a product.
+    "value_nnan": ([op("FDIV", "x", "x", flags="nnan", to="h"), op("FADD", "h", "z", flags=C)],
+                   [number("k", "0x3FF8000020000000"), number("l", "0x3FE5555540000000"), op("FMA", "k", "l", "z")], N, GIVES),
+    "value_computed": ([op("FADD", "x", "x", to="h"), op("FDIV", "h", "z", flags=A)],
+                       [op("FADD", "x", "x", to="h"), op("FDIV", "z", "h")], N, GIVES),
 }
 
 
@@ -412,12 +419,16 @@ def decide(tests, first):
 
 FLOW |= {
     "test_branch": (decide([THIRD, test()], TESTED), decide([THIRD, test()], FOLDED), N, GIVES),
-    "test_branch_range": (decide([THIRD, test("floatpred(olt)")], TESTED), decide([THIRD, test("floatpred(olt)")], FOLDED), R, None),
+    "test_branch_range": (decide([THIRD, test("floatpred(olt)")], TESTED), decide([THIRD, test("floatpred(olt)")], FOLDED), N, GIVES),
+    "test_branch_other": (decide([THIRD, test(left="y")], TESTED), decide([THIRD, test(left="y")], FOLDED), R, None),
     "test_store": tested(THIRD, test(), end=(pick("d", to="s"), store("s"))),
-    "test_store_range": tested(THIRD, test("floatpred(ogt)"), status=R, detail=None, end=(pick("d", to="s"), store("s"))),
     # The constant is the numerator on one path. The condition of a G_SELECT can also come from a register.
     "test_operand_store": ([THIRD, test(), pick("x", to="s"), op("FDIV", "s", "z", flags=A, to="d"), store("d")],
-                           [THIRD, test(), *FOLDED, op("FDIV", "y", "z", to="f"), pick("d", "f", to="s"), store("s")], N, GIVES),
+                           [THIRD, test(), *FOLDED, op("FDIV", "y", "z", to="f"), pick("d", "f", to="s"), store("s")], N, "permits a rewrite with a constant"),
+    "test_store_range": tested(THIRD, test("floatpred(ogt)"), end=(pick("d", to="s"), store("s"))),
+    # The value that the store gives is the only value of %u.
+    "value_loaded": ([store("y", "p"), load("u"), op("FDIV", "u", "z", flags=A, to="s"), store("s")],
+                     [store("y", "p"), load("u"), op("FDIV", "z", "u", to="s"), store("s")], N, GIVES),
     # The two loads read the same value.
     "test_load": ([load("u"), load("w"), THIRD, test(left="w"), op("FDIV", "u", "z", flags=A, to="d"), pick("d")],
                   [load("u"), load("w"), THIRD, test(left="w"), *FOLDED, pick("d")], N, GIVES),
@@ -480,10 +491,12 @@ FLOW |= {
 FAST = "nnan nsz arcp contract"
 QUOTIENT_PHI = [op("FDIV", "x", "y", flags=A, to="s")]
 FLOW |= {
-    "phi_two_uses": (branch([], QUOTIENT_PHI, [*phi("nnan"), op("FSUB", "r", "r", to="e"), store("e")]),
-                     branch([], LOOP_FORMS, ["%w:_(f32) = nnan G_PHI %z(f32), %bb.0, %d(f32), %bb.1", "%r:_(f32) = nnan G_PHI %z(f32), %bb.0, %e(f32), %bb.1",
+    "phi_two_uses": (branch([], QUOTIENT_PHI, [*phi("nsz"), op("FSUB", "r", "r", to="e"), store("e")]),
+                     branch([], LOOP_FORMS, ["%w:_(f32) = nsz G_PHI %z(f32), %bb.0, %d(f32), %bb.1", "%r:_(f32) = nsz G_PHI %z(f32), %bb.0, %e(f32), %bb.1",
                                                 op("FSUB", "r", "w", to="k"), store("k")]), N, "permits a different rewrite for each use"),
-    "phi_one_use": (branch([], QUOTIENT_PHI, phi("nnan")), branch([], [op("FDIV", "y", "x", to="s")], phi("nnan")), R, None),
+    "phi_one_use": (branch([], QUOTIENT_PHI, phi("nsz")), branch([], [op("FDIV", "y", "x", to="s")], phi("nsz")), R, None),
+    # The rule for free values has no proof for a test after the expression.
+    "phi_one_use_nnan": (branch([], QUOTIENT_PHI, phi("nnan")), branch([], [op("FDIV", "y", "x", to="s")], phi("nnan")), N, GIVES),
     "phi_quotient": (branch([], QUOTIENT_PHI, phi("nnan")), branch([], [*inverse()[:-1], op("FMUL", "x", "i", to="s")], phi("nnan")), L, [A]),
     "phi_most_flags": (branch([], [op("FMUL", "x", "y", flags=FAST, to="m"), op("FADD", "m", "z", flags=FAST, to="s")], phi(FAST)),
                        branch([], [op("FMA", "x", "y", "z", flags=FAST, to="s")], phi(FAST)), L, [C]),

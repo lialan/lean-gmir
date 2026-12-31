@@ -552,7 +552,8 @@ make a counterexample wrong. An open fact has these effects:
   `UNKNOWN`, and the reason names the fact. Examples are `dead_on_return`,
   `range`, `nonnull`, `align`, `dereferenceable`, `noalias`, `noreturn`, an
   attribute that the tool does not know, and `!range` or `!noalias` on a memory
-  access. `null_pointer_is_valid` is open if a side has a memory access.
+  access. A load from a constant of the module (`from @name`) is also open: the
+  module has the bytes, and the caller cannot change them. `null_pointer_is_valid` is open if a side has a memory access.
   `"amdgpu-flat-work-group-size"` with a range smaller than 1 to 1024, and
   `"amdgpu-max-num-workgroups"`, are open if a side reads an input register
   that can have a workitem or workgroup number.
@@ -942,11 +943,18 @@ This change is `LICENSED` with `"licence": {"flags": ["reassoc"]}`:
   folded. So the set is not complete with a constant operand of a `G_FADD` or `G_FSUB` with `contract`, or of a
   `G_FMUL` or `G_FDIV` with `arcp`. The numerator 1 is the only exception.
 
-  A comparison can also give an operand another expression. On the path where `x == 0.1` is true, a compiler can change
-  `x / z` to `0.1 / z`. So the set is not complete with `contract` on `G_FADD` or `G_FSUB`, or with `arcp` on `G_FMUL` or `G_FDIV`, if
-  a comparison or a condition in the function reads a value that an operand depends on. An equality of two registers opens the set
-  only if one of them depends on a constant or on an instruction with the same flag. One comparison for less or greater does not open the
-  set if its operands are inputs, loaded values or usual constants and no other comparison reads them.
+  Also other operands can be a constant: `x / x` with `nnan` has only the result 1, and on the path where `x == 0.1` is true, a
+  compiler can change `x / z` to `0.1 / z`. So with `contract` on `G_FADD` or `G_FSUB`, and with `arcp` on `G_FMUL` or `G_FDIV`, the
+  set is complete only if each operand is a **free value**. The product and the reciprocal of the groups above are the exception, and
+  their operands must be free values. The free values are:
+  - a register that is an input of the function,
+  - a floating-point value that the first block loads before a store or a call, from an address that depends only on inputs and offsets,
+  - a copy, a bit cast, a truncation, or a join of different free values.
+
+  In addition, no comparison, condition or address and no operation outside a short list can read the value or a result that depends
+  on it. An instruction with `nnan` or `ninf` can read it only if this is the rewritten sum, product or quotient itself, its operands have
+  no common input, and no other instruction with these flags uses the same values. For each other operand the verdict is `UNKNOWN` in place of `REFUTED`. This has no effect
+  on `PROVED` and `LICENSED`.
 - **Equal instructions have their operands in the same order.** The tool does not
   use `x + y = y + x` together with a kept flag. The result is `UNKNOWN`. With `reassoc` on `G_FADD` or `G_FMUL`, the order is a rewrite
   that the flag permits.

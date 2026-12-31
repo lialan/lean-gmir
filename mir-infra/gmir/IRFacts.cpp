@@ -849,6 +849,24 @@ IRFacts readIRFacts(const Pair &P, bool Interface, ModuleCache &Modules,
       auto [Line, Tail] = Rest.split('\n');
       Rest = Tail;
       StringRef Access = Line.split(":: (").second;
+      // The module has the bytes of a constant, so a caller cannot change them.
+      SmallVector<StringRef> Globals;
+      Access.split(Globals, " from @");
+      for (StringRef Item : ArrayRef(Globals).drop_front()) {
+        bool Quoted = Item.consume_front("\"");
+        auto Global = Item.take_until([&](char C) {
+          return Quoted ? C == '"' : StringRef(" ,+)").contains(C);
+        });
+        const auto *Variable =
+            Parsed[I] ? Parsed[I]->getGlobalVariable(Global, true) : nullptr;
+        if (Variable && !Variable->isConstant())
+          continue;
+        auto Fact = "the constant @" + Global.str() + " of a memory access";
+        Open.insert(Fact);
+        // Two modules can have different bytes.
+        if (Parsed[0] != Parsed[1])
+          Unlike.insert(Fact);
+      }
       SmallVector<StringRef> Match;
       while (Metadata.match(Access, &Match)) {
         // The text does not say which access has the fact, so it has no equal

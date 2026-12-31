@@ -734,15 +734,10 @@ std::string Lowering::openReason() const {
           Merge(I, J, true);
     }
   }
-  auto Tested = openedByTest(G);
   for (unsigned I = 0; I < N; ++I) {
     unsigned Flags = rewriteFlags(G.mi(I));
     if (!Flags)
       continue;
-    if (Tested[I])
-      return "a flag of " + G.nodes[I].op +
-             " permits a rewrite with a value that a comparison or a condition "
-             "gives";
     for (const auto &Arg : operands(I)) {
       auto Reg = reg(Arg);
       if (!Reg || flag(obj(Arg), "def"))
@@ -769,6 +764,11 @@ std::string Lowering::openReason() const {
         return "a common flag of " + name(J) + " and " + name(I) +
                " permits a rewrite across blocks, iterations or accesses";
   }
+  auto Open = hasOpenOperand(G);
+  for (unsigned I = 0; I < N; ++I)
+    if (Open[I])
+      return "a flag of " + G.nodes[I].op +
+             " permits a rewrite with another form of an operand";
   return {};
 }
 

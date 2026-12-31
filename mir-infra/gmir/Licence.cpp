@@ -178,7 +178,7 @@ class Expander {
   std::map<unsigned, unsigned> Def, Flags;
   std::map<unsigned, std::string> Names;
   // The instructions whose value has more than one use.
-  std::set<unsigned> UsedTwice, Tested;
+  std::set<unsigned> UsedTwice, OpenOperand;
   // The register of the second grouping of an instruction.
   std::map<unsigned, unsigned> Grouped;
   unsigned Next = FirstTemp, NextAdded = FirstSecond;
@@ -324,7 +324,8 @@ class Expander {
   // instruction and rewrite one copy, so a second use opens the expression.
   // This also holds if the second use is a use of a value that depends on it.
   //
-  // A comparison can give an operand another expression (TestedValues.cpp).
+  // An operand that is not a free value can have another form
+  // (FreeOperands.cpp).
   //
   // `b / 1` and `1 * (1 / b)` are not in the program, because they are `b` and
   // `1 / b`. That is true only if the input mode and the output mode are equal:
@@ -389,9 +390,6 @@ class Expander {
       const char *Copies = "permits a different rewrite for each use";
       if (Licence & Afn)
         return Alone(Afn, "permits an approximation that has no model");
-      if (Tested.count(I))
-        return Alone(Licence, "permits a rewrite with a value that a "
-                              "comparison or a condition gives");
       SmallVector<unsigned> Others;
       for (unsigned J : Reach[I])
         if (Licence & flags(J))
@@ -468,6 +466,11 @@ class Expander {
       if (UsedTwice.count(I) && !isInverse(I))
         return Alone(Arcp, Copies);
     }
+    if (!OpenOperand.empty()) {
+      unsigned I = *OpenOperand.begin();
+      S.Open = "the flag " + flagNames(Flags.at(I)) + " of " + Names.at(I) +
+               " permits a rewrite with another form of an operand";
+    }
   }
 
 public:
@@ -482,7 +485,7 @@ public:
         if (*arr(Row)[3].getAsBoolean())
           UsedTwice.insert(I);
         if (*arr(Row)[4].getAsBoolean())
-          Tested.insert(I);
+          OpenOperand.insert(I);
       }
     if (const auto *Rows = P.getArray("grouped"))
       for (const auto &Row : *Rows)
