@@ -29,7 +29,15 @@ if sys.argv[1] == "prove":
         "self_not_equivalent_overwrite_w0", "self_not_equivalent_overwrite_w0_implicit"]
     rows = report["runs"][0]["functions"]
     assert rows["different"]["basis"] == "function-refutation"
-    assert rows["different"]["witness"] == [[1, 0], [[0, 1]]]
+    # Each witness that Lean accepts is correct. Strict replay checks it again.
+    (old, new), = rows["different"]["witness"][1]
+    assert old != new and rows["different"]["witnessSearch"]
+    # Keep the first counterexample. It has a nonzero input, so the search is open.
+    run = subprocess.run([gm, "verify", "--mir-checks", test, "--strict-ci", "--no-cache",
+                          "--witness-queries", "0", "--output", "select-first"], stdout=subprocess.PIPE)
+    assert run.returncode == 4, run.stdout
+    row = json.loads(run.stdout)["runs"][0]["functions"]["different"]
+    assert row["status"] == "REFUTED" and row["witnessSearch"] == "not proved least: query limit", row
     for name in ("self", "self_with_copy", "self_not_equivalent_different_copies",
                  "self_with_assert_zext"):
         assert rows[name]["theorem"] == "programVerified"
@@ -104,7 +112,7 @@ body: |
     row = rows["nonzero"]
     assert row["status"] == "REFUTED" and row["witness"] == [[], [[0, 0], [2, 0]]], row
 else:
-    for name in (output, "zero", "nonzero"):
+    for name in (output, "select-first", "zero", "nonzero"):
         result = json.loads(subprocess.check_output([gm, "replay", "--strict", "--evidence", name]))
         assert result["status"] == "ACCEPTED" and result["libraryChecks"] == 1
         assert result["summary"] == json.loads(Path(name, "report.json").read_bytes())["summary"]
