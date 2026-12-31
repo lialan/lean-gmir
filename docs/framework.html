@@ -189,16 +189,28 @@ gmir replay --strict --evidence "$work/proof"</code></pre>
         <li><b>范围。</b>局部证明覆盖值切片，<code>programVerified</code> 定理覆盖函数。在 <code>report.json</code> 的 <code>runs[0].functions.narrow</code> 中核对方向、范围和依据。</li>
         <li><b>重放。</b>驱动重新捕获输入，直接复核已保存的结构对应关系，无需再次搜索。随后重新生成 Lean 源码并在独立目录检查。本地编译器、语义映射和 Lean 安装仍需信任。</li>
       </ol>
-      <h3><span lang="en">A counterexample in the reverse direction</span><span lang="zh">反向精化的反例</span></h3>
-      <p lang="en">Compare the two supplied AArch64 snapshots in both directions. This <a href="https://github.com/lialan/lean-gmir/blob/main/mir-infra/tests/file-diff.py">regression</a> intentionally exits with code 4. Inspect <code>copy_chain</code> separately from the second function.</p>
-      <p lang="zh">双向比较仓库中的两份 AArch64 快照。此<a href="https://github.com/lialan/lean-gmir/blob/main/mir-infra/tests/file-diff.py">回归测试</a>预期以状态码 4 退出。分别查看 <code>copy_chain</code> 和第二个函数。</p>
+      <h3><span lang="en">A counterexample against a free choice</span><span lang="zh">存在任意选择时的反例</span></h3>
+      <p lang="en">Compare the two supplied AArch64 snapshots in both directions. This <a href="https://github.com/lialan/lean-gmir/blob/main/mir-infra/tests/file-diff.py">regression</a> intentionally exits with code 4. Inspect <code>copy_chain</code> and <code>changed_low</code> separately.</p>
+      <p lang="zh">双向比较仓库中的两份 AArch64 快照。此<a href="https://github.com/lialan/lean-gmir/blob/main/mir-infra/tests/file-diff.py">回归测试</a>预期以状态码 4 退出。分别查看 <code>copy_chain</code> 和 <code>changed_low</code>。</p>
       <pre><code>cases=mir-infra/tests
 out=$(mktemp -d)
 gmir diff "$cases/return-anyext.mir" "$cases/return-wide.mir" \
   --strict-ci --output "$out/choices"
 gmir replay --strict --evidence "$out/choices"</code></pre>
-      <p lang="en">For <code>copy_chain</code>, the original G_ANYEXT can choose any high 16 bits. Returning the input unchanged is one allowed choice. In reverse, input 0 can produce 65536 with G_ANYEXT, while a direct copy returns 0. This witness observes the full W0 register under the model. An ABI that only observes the low 16 bits would need a different claim.</p>
-      <p lang="zh">在 <code>copy_chain</code> 中，原程序的 G_ANYEXT 可以任意选择高 16 位，直接返回输入属于允许的选择。反过来，输入 0 时，G_ANYEXT 可以产生 65536，而直接复制只能返回 0。这个反例在模型中观察整个 W0 寄存器。如果 ABI 仅观察低 16 位，需要另立命题。</p>
+      <p lang="en">Both functions return an <code>i16</code> in the 32-bit register W0. In the original program, G_ANYEXT can choose any high 16 bits. The report has these results for the direction <code>new_refines_old</code>:</p>
+      <p lang="zh">两个函数都用 32 位寄存器 W0 返回 <code>i16</code>。原程序的 G_ANYEXT 可以任意选择高 16 位。报告中 <code>new_refines_old</code> 方向的结果如下：</p>
+      <pre><code>copy_chain   PROVED
+changed_low  REFUTED   input 0: the old side returns 0, the new side returns 1</code></pre>
+      <ol lang="en">
+        <li><b><code>copy_chain</code>.</b> The new program returns the input unchanged. This is one of the permitted choices.</li>
+        <li><b><code>changed_low</code>.</b> The new program sets bit 0. No choice of the high bits can do this. The report shows one run of the old side, and the theorem <code>resultDiffers</code> in <code>claim-1.lean</code> covers each choice: the low 16 bits always differ.</li>
+        <li><b>The reverse direction.</b> It is <code>UNKNOWN</code> for both functions. The counterexample that the tool finds differs only in the high 16 bits, and the caller of a function that returns <code>i16</code> does not read them.</li>
+      </ol>
+      <ol lang="zh">
+        <li><b><code>copy_chain</code>。</b>新程序原样返回输入，这是允许的选择之一。</li>
+        <li><b><code>changed_low</code>。</b>新程序将第 0 位置 1，高位怎样选择都做不到这一点。报告只给出旧程序的一次执行，而 <code>claim-1.lean</code> 中的定理 <code>resultDiffers</code> 覆盖每一种选择：低 16 位总是不同。</li>
+        <li><b>反方向。</b>两个函数的结论都是 <code>UNKNOWN</code>。工具找到的反例只在高 16 位有差别，而返回 <code>i16</code> 的函数，其调用者不会读取这些位。</li>
+      </ol>
       <a class="next" href="index.html#limits"><span lang="en">Understand the limits</span><span lang="zh">了解证明边界</span> →</a>
     </section>
   </article>
