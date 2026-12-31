@@ -790,9 +790,16 @@ Run capture(const Options &o, const O &req, O &Failure) {
   }
   if (CheckLog)
     Flags.push_back("-print-before=machineverifier");
-  // The interface has no target. Use the layout that a rewrite uses.
-  if (Interface)
-    Flags.push_back("-mtriple=aarch64");
+  // The interface has no target. Only the AMDGPU parser knows the opcodes of
+  // AMDGPU. A comment or a name can also have this text, but the choice cannot
+  // change an answer, because bindInterface removes the facts of the target.
+  if (Interface) {
+    bool GPU = false;
+    for (const auto &Path : {o.replay ? o.out / "input.mir" : o.source,
+                             o.replay ? o.out / "right.mir" : o.other})
+      GPU |= StringRef(readFile(Path.native())).contains("G_AMDGPU_");
+    Flags.push_back(GPU ? "-mtriple=amdgcn-amd-amdhsa" : "-mtriple=aarch64");
+  }
   for (unsigned I = 0; I < (Diff ? 2 : 1); ++I) {
     const auto *FileName = I ? "right.mir" : File ? "input.mir" : "input.ll";
     const auto *RunName = I ? "right.run" : "input.run";

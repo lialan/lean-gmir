@@ -57,6 +57,9 @@ def compare(pred, left, value):
 
 SPACE = "pointer of address space {} in a virtual interface"
 ZERO = "%b:_(i32) = G_CONSTANT i32 0"
+LANES = ("%l:_(<2 x i32>) = G_BUILD_VECTOR %x(i32), %y(i32)\n%p:_(<2 x p3>) = G_INTTOPTR %l(<2 x i32>)\n"
+         "%v:_(<2 x i32>) = G_PTRTOINT %p(<2 x p3>)\n%a:_(i32), %b:_(i32) = G_UNMERGE_VALUES %v(<2 x i32>)",
+         "", ("%b", "%y"), U, SPACE.format(3))
 # Name: old body, new body, results, forward status, reverse status or reason.
 # The files xor, weak, add-zero, drop-nuw, add-nuw and knownbits in examples/ state the same rules as the pairs
 # with these names (knownbits: "mask"). "gmir verify --equiv" gives them the same statuses.
@@ -168,6 +171,22 @@ GROUPS = {
         "undefined": ("%u:_(i8) = G_IMPLICIT_DEF\n%r:_(i8) = G_AND %u, %y", "", ("%r", "%y"), U,
                       "entry facts with a nondeterministic operation"),
     }),
+    # Only the AMDGPU parser knows these opcodes. The other function keeps its answer.
+    "amdgpu": ("inputs %x:_(i32), %y:_(i32), %z:_(i32)\nret i32", {
+        "generic": ("%r:_(i32) = G_ADD %x, %y", "%r:_(i32) = G_ADD %y, %x", "%r", P, P),
+        "scan": ("%r:_(i32) = G_CTLZ %x(i32)", "%k:_(i32) = G_CONSTANT i32 32\n%n:_(i32) = G_AMDGPU_FFBH_U32 %x(i32)\n"
+                 "%r:_(i32) = G_UMIN %n, %k", "%r", P, P),
+        "scan_zero": ("%r:_(i32) = G_CTTZ %x(i32)", "%r:_(i32) = G_AMDGPU_FFBL_B32 %x(i32)", "%r", R, R),
+        "minimum": ("%t:_(i32) = G_SMIN %y, %z\n%r:_(i32) = G_SMIN %x, %t", "%r:_(i32) = G_AMDGPU_SMIN3 %x, %y, %z", "%r", P, P),
+        "maximum_sign": ("%r:_(i32) = G_AMDGPU_SMAX3 %x, %y, %z", "%r:_(i32) = G_AMDGPU_UMAX3 %x, %y, %z", "%r", R, R),
+        "median": ("%r:_(i32) = G_AMDGPU_UMED3 %x, %y, %z", "%r:_(i32) = G_AMDGPU_UMED3 %z, %x, %y", "%r", P, P),
+        "byte": ("%m:_(i32) = G_CONSTANT i32 255\n%b:_(i32) = G_AND %x, %m\n%f:_(f32) = G_UITOFP %b(i32)\n"
+                 "%r:_(i32) = G_BITCAST %f", "%f:_(f32) = G_AMDGPU_CVT_F32_UBYTE0 %x\n%r:_(i32) = G_BITCAST %f", "%r", P, P),
+        "byte_next": ("%r:_(i32) = G_AMDGPU_CVT_F32_UBYTE0 %x", "%r:_(i32) = G_AMDGPU_CVT_F32_UBYTE1 %x", "%r", R, R),
+        # The clamp depends on the mode of a target.
+        "clamp": ("%f:_(f32) = G_BITCAST %x\n%c:_(f32) = G_AMDGPU_CLAMP %f\n%r:_(i32) = G_BITCAST %c", "", ("%r", "%x"), U,
+                  "unsupported G_AMDGPU_CLAMP in a virtual interface"),
+    }),
     "pointer": ("inputs %x:_(i32), %p:_(p0)\npre align(%p, 8)\nret p0", {"same": ("", "", "%p", P, P)}),
     # Only a target gives a width to a pointer of a different address space.
     "spaces": ("inputs %x:_(i32), %y:_(i32)\nret i32", {
@@ -178,9 +197,7 @@ GROUPS = {
         "ptr5_wide": (pointer(5), "", ("%b", "%y"), U, SPACE.format(5)),
         "ptr270_zero": (pointer(270), ZERO, "%b", U, SPACE.format(270)),
         "new_side": ("", pointer(270), ("%y", "%b"), U, SPACE.format(270)),
-        "ptr3_lanes": ("%l:_(<2 x i32>) = G_BUILD_VECTOR %x(i32), %y(i32)\n%p:_(<2 x p3>) = G_INTTOPTR %l(<2 x i32>)\n"
-                       "%v:_(<2 x i32>) = G_PTRTOINT %p(<2 x p3>)\n%a:_(i32), %b:_(i32) = G_UNMERGE_VALUES %v(<2 x i32>)",
-                       "", ("%b", "%y"), U, SPACE.format(3)),
+        "ptr3_lanes": LANES,
     }),
     "class_bfloat": ("inputs %x:_(bf16)\npre fpclasses(%x, 516)\nret i1", {
         "infinity": ("%b:_(i16) = G_BITCAST %x\n" + INFINITY, ONE, "%r", U, NO_FORMAT.format("bf16", "fpclasses(%x, 516)"))}),
@@ -191,6 +208,62 @@ GROUPS = {
     "payload": ("inputs %x:_(bf16), %y:_(bf16)\npre quietpayload(%x, %y)\nret bf16", {
         "same": ("", "", "%x", U, "unsupported entry fact quietpayload")}),
 }
+
+
+# Each function of the first group is generic. The second group has the same functions, but LLVM reads its files as
+# AMDGPU code because of the two other functions. The target of the parser cannot change an answer.
+def intrinsic(name, opcode="G_INTRINSIC", rest=""):
+    return f"%r:_(i32) = {opcode} intrinsic(@llvm.amdgcn.{name}){rest}"
+
+
+COMMUTE = ("%r:_(i32) = G_ADD %x, %y", "%r:_(i32) = G_ADD %y, %x", "%r", P, None)
+GENERIC = {
+    "add": COMMUTE,
+    "flag": ("%r:_(i32) = nsw G_ADD %x, %y", "%r:_(i32) = nuw G_ADD %x, %y", "%r", R, None),
+    "divide": ("%r:_(i32) = G_UDIV %x, %y", "%r:_(i32) = G_SDIV %x, %y", "%r", R, None),
+    "ptr0_wide": (pointer(0), "", ("%b", "%y"), P, None),
+    "ptr0_zero": (pointer(0), ZERO, "%b", R, None),
+    "ptr0_add": ("%p:_(p0) = G_INTTOPTR %x(i32)\n%o:_(i64) = G_SEXT %y(i32)\n%q:_(p0) = G_PTR_ADD %p, %o(i64)\n"
+                 "%r:_(i32) = G_PTRTOINT %q(p0)", "%r:_(i32) = G_ADD %x, %y", "%r", P, None),
+    "ptr3_zero": (pointer(3), ZERO, "%b", U, SPACE.format(3)),
+    "ptr5_wide": (pointer(5), "", ("%b", "%y"), U, SPACE.format(5)),
+    "ptr270_zero": (pointer(270), ZERO, "%b", U, SPACE.format(270)),
+    "ptr3_lanes": LANES,
+    "lanes": ("%v:_(<2 x i16>) = G_BITCAST %x\n%a:_(i16), %b:_(i16) = G_UNMERGE_VALUES %v(<2 x i16>)\n%r:_(i32) = G_ZEXT %a(i16)",
+              "%m:_(i32) = G_CONSTANT i32 65535\n%r:_(i32) = G_AND %x, %m", "%r", P, None),
+    "canonical": ("%f:_(f32) = G_BITCAST %x\n%g:_(f32) = G_FCANONICALIZE %f\n%r:_(i32) = G_BITCAST %g", "", ("%r", "%x"), R, None),
+    "minimum": ("%f:_(f32) = G_BITCAST %x\n%g:_(f32) = G_FMINNUM_IEEE %f, %f\n%r:_(i32) = G_BITCAST %g", "", ("%r", "%x"), U,
+                "requires scalar FP bounds with preserved denormals"),
+    "convert": ("%f:_(f32) = G_UITOFP %x(i32)\n%r:_(i32) = G_BITCAST %f",
+                "%f:_(f32) = G_SITOFP %x(i32)\n%r:_(i32) = G_BITCAST %f", "%r", R, None),
+    "freeze": ("%r:_(i32) = COPY %x", "%r:_(i32) = G_FREEZE %x", "%r", P, None),
+    "undefined": ("%u:_(i32) = G_IMPLICIT_DEF\n%r:_(i32) = G_AND %u, %x", ZERO.replace("%b", "%r"), "%r", P, None),
+    # An operation that reads a fact of the target.
+    "local_size": (intrinsic("groupstaticsize"), ZERO.replace("%b", "%r"), "%r", U, "non-register"),
+    "work_item": (intrinsic("workitem.id.x"), ZERO.replace("%b", "%r"), "%r", U, "non-register"),
+    "first_lane": (intrinsic("readfirstlane", "G_INTRINSIC_CONVERGENT", ", %x(i32)"), "", ("%r", "%x"), U,
+                   "a virtual interface does not observe effects: G_INTRINSIC_CONVERGENT"),
+}
+GROUPS["generic"] = "inputs %x:_(i32), %y:_(i32)\nret i32", GENERIC
+GROUPS["parser"] = GROUPS["generic"][0], GENERIC | {
+    "named_G_AMDGPU_": COMMUTE,
+    "opcode": ("%t:_(i32) = G_UMIN %x, %y\n%r:_(i32) = G_UMIN %t, %x", "%r:_(i32) = G_AMDGPU_UMIN3 %x, %y, %x", "%r", P, None),
+}
+
+
+def same_answers():
+    """Compare the complete rows and claims of the two groups."""
+    rows, claims = [], []
+    for name in ("generic", "parser"):
+        found = json.loads(Path(f"interface-{name}/report.json").read_text())["runs"][0]["functions"]
+        claims.append({key: Path(f"interface-{name}", row["claim"]).read_text() for key, row in found.items() if "claim" in row})
+        rows.append(found)
+    for key, row in rows[0].items():
+        for field in ("index", "claim"):
+            row.pop(field, None)
+            rows[1][key].pop(field, None)
+        assert row == rows[1][key], (key, row, rows[1][key])
+        assert claims[0].get(key) == claims[1].get(key), key
 
 
 def command(name):
@@ -211,7 +284,7 @@ def command(name):
     limits = Path(f"interface-{name}.txt")
     limits.write_text(interface + "\n")
     return [gm, "diff", *map(str, paths), "--interface", str(limits), "--strict-ci", "--output", f"interface-{name}",
-            *(["--forward"] if name == "forward" else [])]
+            *(["--forward"] if name in ("forward", "generic", "parser") else [])]
 
 
 def check(name, result):
@@ -249,8 +322,9 @@ if __name__ == "__main__":
     if sys.argv[1] == "prove":
         for name in GROUPS:
             check(name, subprocess.run(command(name), stdout=subprocess.PIPE))
+        same_answers()
     else:
-        for name in ("bytes", "facts"):
+        for name in ("bytes", "facts", "amdgpu"):
             result = json.loads(subprocess.check_output([gm, "replay", "--strict", "--evidence", f"interface-{name}"]))
             assert result["status"] == "ACCEPTED" and result["libraryChecks"] == 1, result
         # The facts are part of the statement, so evidence with a different fact is not valid.

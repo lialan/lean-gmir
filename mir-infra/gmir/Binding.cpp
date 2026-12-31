@@ -2090,8 +2090,9 @@ struct Scalar {
         auto IsShape = [&](ValueShape Shape) {
           return Value && Value->Shape == Shape;
         };
-        bool Scan = gpu && isScan(n.op) && w == 32;
-        bool Byte = gpu && FPProgram && convertedByte(n.op) && w == 32;
+        bool Scan = (gpu || Interface) && isScan(n.op) && w == 32;
+        bool Byte = (gpu || Interface) && FPProgram && convertedByte(n.op) &&
+                    w == 32;
         bool ToFP = isIntToFP(n.op) || Byte;
         bool Convert = FPProgram && (ToFP || isFPToInt(n.op));
         bool Cast = FPProgram && (n.op == "G_FPEXT" || n.op == "G_FPTRUNC");
@@ -2157,7 +2158,7 @@ struct Scalar {
                     (w != 32 && w != 16) || !preservesDenormals(f, w))) {
           return fail("requires scalar FP bounds with preserved denormals");
         }
-        bool Median = gpu && (w == 16 || w == 32) &&
+        bool Median = (gpu || Interface) && (w == 16 || w == 32) &&
                       (isIntegerMedian(n.op) || n.op == "G_AMDGPU_FMED3" ||
                        !extremeOfThree(n.op).empty());
         uint64_t bits;
@@ -2225,7 +2226,8 @@ struct Scalar {
             unsigned Int = ToFP ? Reg : d;
             // The width selects the format of an AMDGPU result of 32 bits, also
             // if the register has the type i32.
-            bool Word = gpu && ToFP && w == 32 && IntegerOperands.count(d);
+            bool Word =
+                (gpu || Byte) && ToFP && w == 32 && IntegerOperands.count(d);
             if ((!Word && !FPType(FP)) || !preservesIEEE(f, width.at(FP)))
               return fail(
                   "requires typed IEEE conversion with preserved denormals");
@@ -3399,8 +3401,8 @@ static V bindModel(const Pair &P, const O &Analysis, O &Location,
              return N.op == "G_FPEXT" || N.op == "G_FPTRUNC" ||
                     N.op == "G_FMA" || N.op == "G_FMAD" || N.op == "G_FSQRT" ||
                     !fpRounding(N.op).empty() || isIntToFP(N.op) ||
-                    isFPToInt(N.op) || !fpArithmetic(N.op).empty() ||
-                    !fpExtreme(N.op).empty();
+                    convertedByte(N.op) || isFPToInt(N.op) ||
+                    !fpArithmetic(N.op).empty() || !fpExtreme(N.op).empty();
            });
   };
   // Keep deterministic AArch64 comparisons on the ordinary DAG path.

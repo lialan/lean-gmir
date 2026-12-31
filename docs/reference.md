@@ -761,9 +761,27 @@ and the status is `PROVED`, as for a rewrite. The field
 Memory, physical registers, effects and operations without a bit-exact meaning are outside the
 interface.
 
-An interface has no target. The width of a pointer comes from the data layout of a target, so a
-function with a pointer, or a vector of pointers, of an address space other than 0 is
-`UNSUPPORTED`. A pointer of address space 0 has 64 bits.
+An interface has no target. It accepts these opcodes of AMDGPU, because their meaning does not
+depend on a mode of the target: `G_AMDGPU_FFBH_U32`, `G_AMDGPU_FFBL_B32`, `G_AMDGPU_CVT_F32_UBYTE0`
+to `UBYTE3`, and the minimum, maximum and median of three integers. A function with another opcode
+of AMDGPU is `UNSUPPORTED`.
+
+LLVM needs a target to read a file. It reads both files as AMDGPU code if one of them contains the
+text `G_AMDGPU_`, and as AArch64 code if not. An opcode or a register that this target does not have
+stops the command with exit code 2. The choice does not change the answer for a generic function,
+because no fact of the target reaches a claim:
+
+| Fact of the target | In an interface |
+| --- | --- |
+| Triple, CPU, features, opcodes of the call frame | Replaced by fixed values |
+| Data layout, also for the IR of the file | Replaced by little-endian order and 64-bit pointers |
+| Width, index width and integral property of a pointer | Address space 0 always has 64 bits and is integral. A function with a pointer, or a vector of pointers, of a different address space is `UNSUPPORTED`. |
+| Floating-point mode and denormal mode | Removed. The environment is the default one, as for a rewrite. |
+| Wave size, preloaded registers, size of the local memory | Removed. An operation that reads them is `UNSUPPORTED`. |
+| Value of a condition that is wider than `i1` | The function is `UNSUPPORTED` |
+| Register classes, register banks and physical registers | The function is `UNSUPPORTED` |
+| Alignment and alias rules of memory accesses | The function is `UNSUPPORTED`, because an interface has no memory |
+| Legal types | Not recorded |
 
 #### Regions of a changed function
 

@@ -3,6 +3,10 @@
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/CodeGen/TargetOpcodes.h"
 namespace mir {
+// The fixed values of the target facts in a virtual interface.
+static constexpr StringLiteral InterfaceTriple = "aarch64";
+static constexpr StringLiteral InterfaceLayout = "e-p:64:64";
+
 // A program with a virtual interface has no target conventions. The file has
 // the header lines of a rewrite and one line for the results:
 //
@@ -199,6 +203,39 @@ static std::string targetPointer(StringRef Type) {
          " in a virtual interface";
 }
 
+// The target only selects the parser. Give each fact that the capture reads
+// from it one fixed value, so that a generic function is the same input for the
+// two parsers. docs/reference.md lists these facts.
+static bool removeTarget(O &Side) {
+  auto &Facts = *Side.getObject("facts");
+  auto Target = str(Facts, "triple");
+  if (snapshotVersion(Facts) < 13 ||
+      (Target != "aarch64" && Target != "amdgcn-amd-amdhsa") ||
+      !StringRef(str(Facts, "layout")).starts_with("e-"))
+    return false;
+  Facts["triple"] = InterfaceTriple.str();
+  Facts["layout"] = InterfaceLayout.str();
+  Facts["cpu"] = "";
+  Facts["features"] = "";
+  Facts["amdgpu"] = nullptr;
+  Facts["callFrameSetup"] = Facts["callFrameDestroy"] = UINT32_MAX;
+  // The printed module has the same two facts of the target.
+  auto Text = str(Side, "module");
+  std::string Module;
+  for (StringRef Line : llvm::split(Text, '\n')) {
+    if (Line.starts_with("  target datalayout = "))
+      Module += ("  target datalayout = \"" + InterfaceLayout + "\"").str();
+    else if (Line.starts_with("  target triple = "))
+      Module += ("  target triple = \"" + InterfaceTriple + "\"").str();
+    else
+      Module += Line;
+    Module += "\n";
+  }
+  Module.pop_back();
+  Side["module"] = std::move(Module);
+  return true;
+}
+
 // Give the input definitions and the result list their interface meaning.
 // Each instruction keeps its number, so the structural analysis still
 // applies. Everything that could carry a target convention is refused.
@@ -206,9 +243,6 @@ static std::string bindSide(V &Side, const O &Interface) {
   auto &Facts = *Side.getAsObject()->getObject("facts");
   const auto &Inputs = array(Interface, "inputs");
   const auto &Results = array(Interface, "results");
-  if (snapshotVersion(Facts) < 13 || str(Facts, "triple") != "aarch64" ||
-      !StringRef(str(Facts, "layout")).starts_with("e-"))
-    return "unexpected interface capture";
   StringRef Properties = *Facts.getString("properties");
   if (Properties.contains("Selected") || Properties.contains("FailedISel") ||
       !flag(Facts, "ssa"))
@@ -226,6 +260,10 @@ static std::string bindSide(V &Side, const O &Interface) {
     auto Type = R.getString("llt").value_or("");
     if (auto Reason = targetPointer(Type); !Reason.empty())
       return Reason;
+    if (const auto *Pointer = R.getObject("pointer"))
+      for (const auto *Key : {"width", "layoutWidth", "indexWidth"})
+        if (num(*Pointer, Key) != 64 || !flag(*Pointer, "integral"))
+          return "unexpected interface capture";
     Types.emplace(num(R, "vreg"), Type.str());
   }
   auto &Rows = *Facts.getArray("mi");
@@ -259,7 +297,10 @@ static std::string bindSide(V &Side, const O &Interface) {
         return "expected a final FAKE_USE with the declared results";
       continue;
     }
-    if (Op != "COPY" && str(MI, "domain") != "pre-isel-generic")
+    // These opcodes of AMDGPU have one meaning in each mode of the target.
+    bool Value = isScan(Op) || isIntegerMedian(Op) ||
+                 !extremeOfThree(Op).empty() || convertedByte(Op);
+    if (Op != "COPY" && !Value && str(MI, "domain") != "pre-isel-generic")
       return "unsupported " + Op + " in a virtual interface";
     if (num(MI, "mmoCount"))
       return "a virtual interface does not observe memory: " + Op;
@@ -307,6 +348,9 @@ static std::string bindSide(V &Side, const O &Interface) {
 }
 
 std::string bindInterface(Pair &P, const O &Interface) {
+  for (auto *Side : {&P.old, &P.now})
+    if (!removeTarget(*Side->getAsObject()))
+      return "unexpected interface capture";
   if (auto Reason = Interface.getString("reason"))
     return Reason->str();
   auto Reason = bindSide(P.old, Interface);
