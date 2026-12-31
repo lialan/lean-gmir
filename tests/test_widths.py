@@ -47,7 +47,7 @@ def simple(lines):
 
 
 class Widths(ModelPairs):
-    TABLE, SHARDS = width_cases, 4
+    TABLE, SHARDS, MODULE = width_cases, 4, staticmethod(width_cases.module)
 
     def test_the_verdicts_agree_with_langref(self):
         """One value for the high bits on both sides. For a proof this is a legal choice of the old side for each choice of the new
@@ -85,6 +85,15 @@ class SignExtended(Widths, unittest.TestCase):
 class Stores(Widths, unittest.TestCase):
     """store-scalar, store-trunc, store-trunc-s16, store-trunc-s64 and store-vector-16."""
     IDS = ("stores",)
+
+    def test_the_private_memory_of_a_kernel_ends_with_it(self):
+        """The two sides differ only in the final private memory. For an ordinary function the same pair has a counterexample."""
+        names = [n for n in self.rows if n + width_cases.FUNCTION in self.rows]
+        self.assertEqual(len(names), 4)
+        for name in names:
+            with self.subTest(name):
+                self.assertEqual(self.rows[name]["status"], "UNKNOWN")
+                self.assertIn("the final private memory of a kernel or a shader is not an observation", self.rows[name]["reason"])
 
 
 @fx.real_library_check

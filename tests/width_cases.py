@@ -8,18 +8,23 @@ before each bulk operation (ACCESS): with a store to the source of the copy, 16 
 
 A name is FORM_wWIDTH_pSPACE, with `weak` for the weaker alignment, and `_wrong` for the wrong change. The short forms are those of
 store_cases.py and bulk_cases.py.
+
+`module` writes kernels. The private memory of a kernel ends with it, so a difference in its final private memory only is OPEN. The
+same pair with `_function` in its name is an ordinary function, and there the difference is an observation.
 """
 import re
 
 import bulk_cases
 import store_cases
-from flag_cases import PROVED, REFUTED
+from flag_cases import OPEN, PROVED, REFUTED
 
 # A pointer of each space: an input of the function.
 POINTER = {1: "%p", 3: "%l", 4: "%c", 5: "%z"}
 READ, WRITE = (1, 3, 4, 5), (1, 3, 5)
 # An operation of length 0 is no access, and a function without an access has no observation. So each side has this store.
 ACCESS = "store i32 %y, %l\n"
+# The end of the name of a pair that is no kernel.
+FUNCTION = "_function"
 
 
 def cells(spaces, widths, weak="align 1"):
@@ -92,6 +97,10 @@ def stores():
         both = value("%v", ty, "%x") + value("%w", ty, "%y")
         one = f"store {ty} %v, {p}{flags}"
         pair("store_scalar_" + tag, both + one + "\n" + one, both + one, both + one.replace("%v", "%w"))
+        if space == 5:
+            name = f"store_scalar_{tag}_wrong"
+            source, target, _ = found[name]
+            found[name], found[name + FUNCTION] = (source, target, OPEN), (source, target, REFUTED)
     for bits, widths in ((32, (1, 2)), (16, (1,)), (64, (1, 2, 4))):
         ty = f"i{bits}"
         for tag, space, w, flags in cells(WRITE, widths):
@@ -143,6 +152,17 @@ def bulk():
                     parts = "\n".join([x for x in rows if "store" not in x] + [x for x in rows if "store" in x])
             pair(f"{kind}_{tag}", op, parts, long)
     return found
+
+
+def module(functions):
+    """store_cases.module, where a function with the name end FUNCTION is no kernel."""
+    text = store_cases.module(functions)
+    for name in functions:
+        if name.endswith(FUNCTION):
+            head = f"  define amdgpu_kernel void @{name}() "
+            assert text.count(head) == 1, name
+            text = text.replace(head, head.replace("amdgpu_kernel ", ""))
+    return text
 
 
 def build():
