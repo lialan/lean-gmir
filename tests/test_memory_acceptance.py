@@ -4,7 +4,7 @@
 * `Bits`: the interface for Phase 2.9. The memory keeps the exact bits of each floating-point number.
 * `Frames`: an address below or behind an object of the function gives no access to it.
 * `Entries`: `diff`, `diff --forward`, `offline` and `pass` make one claim about a function with memory.
-* `OtherTarget`: a function of AArch64 with memory has no verdict, because the memory model has the address spaces of AMDGPU only.
+* `OtherTarget`: a function of AArch64 with memory has no verdict, or a verdict that is correct and that strict replay accepts.
 """
 from collections import Counter
 from pathlib import Path
@@ -133,8 +133,9 @@ class Entries(unittest.TestCase):
                 self.assertEqual(answer, Counter(x["status"] for x in native_report.functions(self.out[name]).values()))
 
 
+@fx.real_library_check
 class OtherTarget(unittest.TestCase):
-    """28D09.3 with the scope decision of the user: no verdict is sufficient for another architecture. A claim would be an error."""
+    """28D09.3, "by scope decision 1 of the user: a result, or no verdict". A result must be the correct one."""
     LAYOUT = "e-m:e-p270:32:32-p271:32:32-p272:64:64-i8:8:32-i16:16:32-i64:64-i128:128-n32:64-S128-Fn32"
     HEAD = "%0:_(p0) = COPY $x0\n%1:_(s32) = COPY $w1\nG_STORE %1(s32), %0(p0) :: (store (s32))\n"
     LOAD = HEAD + "%2:_(s32) = G_LOAD %0(p0) :: (load (s32))\n$w0 = COPY %2(s32)\nRET_ReallyLR implicit $w0"
@@ -145,7 +146,9 @@ class OtherTarget(unittest.TestCase):
                           "%0:_(p0) = COPY $x0\n%1:_(s32) = COPY $w1\n%2:_(s64) = G_CONSTANT i64 4\n"
                           "%3:_(p0) = G_INDEXED_STORE %1(s32), %0, %2(s64), 1 :: (store (s32))\n$x0 = COPY %3(p0)\nRET_ReallyLR implicit $x0"))
 
-    def test_a_function_with_memory_has_no_verdict(self):
+    WANT = dict(right=PROVED, wrong=REFUTED, indexed=PROVED)
+
+    def test_a_function_with_memory_has_a_correct_verdict_or_none(self):
         with tempfile.TemporaryDirectory() as tmp:
             for i, k in enumerate(("before", "after")):
                 text = fx.module({n: p[i] for n, p in self.PAIRS.items()}, cpu="generic", features="", triple="aarch64-unknown-linux-gnu")
@@ -154,10 +157,16 @@ class OtherTarget(unittest.TestCase):
             done = gmir("diff", Path(tmp) / "before.mir", Path(tmp) / "after.mir", "--forward", "--output", Path(tmp) / "out")
             native_report.completed(done)
             rows = native_report.functions(Path(tmp) / "out")
+            self.assertEqual(replayed(Path(tmp) / "out"), Counter(row["status"] for row in rows.values()))
         self.assertEqual(rows.keys(), self.PAIRS.keys())
         for name, row in rows.items():
-            self.assertEqual(row["status"], "UNSUPPORTED", (name, row))
-            self.assertTrue(row["reason"], name)
+            with self.subTest(name):
+                if row["status"] in native_report.OPEN:
+                    self.assertTrue(row["reason"])
+                    self.assertIsNone(row["function"])
+                else:
+                    self.assertEqual((row["status"], row["scope"]), (self.WANT[name], "Function"))
+                    self.assertTrue(native_report.stated(row["function"]), row["function"]["theorem"])
 
 
 class Table(unittest.TestCase):
