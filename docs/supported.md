@@ -730,8 +730,10 @@ This change is `LICENSED` with `"licence": {"flags": ["reassoc"]}`:
     one of its operands.
   - It is a `G_FMUL` with `arcp`, and the only such instruction that it depends on is `1 / y`, which is one of its operands.
 
-  The set is never complete with `reassoc` or `afn` on the old side, with `arcp` and a constant divisor or factor, or
-  with `arcp nsz` on a division. It is also not complete if only one instruction of a pair has `nsz`.
+  The set is never complete with `reassoc` or `afn` on the old side, or with `arcp nsz` on a division. It is also not
+  complete if only one instruction of a pair has `nsz`. A constant can be the value of an expression that a compiler
+  folded. So the set is not complete with a constant operand of a `G_FADD` or `G_FSUB` with `contract`, or of a
+  `G_FMUL` or `G_FDIV` with `arcp`. The numerator 1 is the only exception.
 - **Equal instructions have their operands in the same order.** The tool does not
   use `x + y = y + x` together with a kept flag. The result is `UNKNOWN`. With `reassoc` on `G_FADD` or `G_FMUL`, the order is a rewrite
   that the flag permits.

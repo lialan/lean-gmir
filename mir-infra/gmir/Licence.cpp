@@ -290,6 +290,9 @@ class Expander {
   //    instruction with a common flag.
   // 2. contract: G_FADD or G_FSUB with one operand from a G_FMUL.
   // 3. arcp: G_FMUL with one operand from a G_FDIV of the constant 1.
+  //
+  // In each shape a constant operand opens the expression, except a factor of
+  // the product in shape 2 and the constant 1 of a reciprocal.
   void findOpen() {
     // The instructions with a flag, and the constants, that reach each
     // instruction. The path can have operations of all kinds.
@@ -367,11 +370,19 @@ class Expander {
         // The second form has nsz only if both instructions have it.
         if (Op.NSZ != Inner.NSZ)
           return Open("permits a rewrite with a part of the nsz flags");
+        // The other operand of the sum can be the value of a second product.
+        if (Fused && OtherConstant)
+          return Alone(Contract, "permits a fusion with a constant product");
         continue;
       }
+      // A constant can be the value of an expression that a compiler folded:
+      // `a * b` for contract, and `1 / b` or `b / c` for arcp. The program does
+      // not have that expression.
+      if ((Licence & Contract) && isSum(Op.Base) &&
+          llvm::any_of(Args, Constant))
+        return Alone(Contract, "permits a fusion with a constant product");
       if (!(Licence & Arcp))
         continue;
-      // The value of `1 / b` or `b / c` can be in the program as a constant.
       if (Op.Base == "G_FMUL" && llvm::any_of(Args, Constant))
         return Alone(Arcp,
                      "permits a division by the reciprocal of a constant");
@@ -379,6 +390,9 @@ class Expander {
         continue;
       if (Constant(Args[1]))
         return Alone(Arcp, "permits other reciprocals of a constant");
+      if (Constant(Args[0]) && !isOne(MI, Args[0]))
+        return Alone(Arcp, "permits other quotients with the value of the "
+                           "constant");
       // The product of the second form has no nsz.
       if (Op.NSZ && !isOne(MI, Args[0]))
         return Alone(Arcp, "together with nsz permits a rewrite that has no "

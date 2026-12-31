@@ -45,6 +45,8 @@ def inverse(flags="", args="xy", divide=None):
 
 C, A = "contract", "arcp"
 THREE, THIRD = number("c", "3.000000e+00"), number("i", "0x3FD5555560000000")
+UNIT, TENTH = number("o", "1.000000e+00"), number("t", "0x3FB99999A0000000")
+HUNDREDTH = number("h", "0x3F847AE160000000")
 PLAIN_PRODUCT = op("FMUL", "x", "y", to="m")
 QUOTIENT, WRONG = [op("FDIV", "x", "y", flags=A)], [op("FDIV", "y", "x", flags="afn")]
 NEGATED = op("FNEG", "z", to="n")
@@ -125,6 +127,18 @@ CASES |= {
     "nsz_of_sum": (separate(C, "nsz contract"), [op("FMA", "x", "y", "z", flags="nsz contract")], N, "a part of the nsz flags"),
     "wrong_constant": ([THREE, op("FDIV", "x", "c", flags=A)], [THREE, op("FMUL", "x", "c")], N, "other reciprocals of a constant"),
     "constant_factor": ([THIRD, op("FMUL", "x", "i", flags=A)], [THREE, op("FDIV", "x", "c")], N, "by the reciprocal of a constant"),
+    # A constant can be the value of a folded expression. The two steps of the first pair are the next two pairs.
+    "constant_numerator": ([THIRD, op("FDIV", "i", "y", flags=A)], [UNIT, THREE, op("FDIV", "o", "y", to="p"), op("FDIV", "p", "c")], N,
+                           "other quotients with the value of the constant"),
+    "constant_numerator_product": ([THIRD, op("FDIV", "i", "y", flags=A)],
+                                   [UNIT, THIRD, op("FDIV", "o", "y", flags=A, to="p"), op("FMUL", "i", "p", flags=A)], L, [A]),
+    "constant_numerator_quotient": ([UNIT, THIRD, op("FDIV", "o", "y", flags=A, to="p"), op("FMUL", "i", "p", flags=A)],
+                                    [UNIT, THREE, op("FDIV", "o", "y", to="p"), op("FDIV", "p", "c")], N, "the flag arcp of G_FDIV and G_FMUL"),
+    "reciprocal_of_input": ([UNIT, op("FDIV", "o", "y", flags=A)], [UNIT, op("FDIV", "y", "o")], R, None),
+    # The constant is the rounded product of 0.1 and 0.1.
+    "constant_addend": ([HUNDREDTH, op("FADD", "h", "z", flags=C)], [TENTH, op("FMA", "t", "t", "z")], N, "a fusion with a constant product"),
+    "constant_addend_fused": ([HUNDREDTH, *separate(C, args="mh")], [TENTH, PLAIN_PRODUCT, op("FMA", "t", "t", "m")], N,
+                              "a fusion with a constant product"),
     "approximate_root": ([op("FSQRT", "x", flags="afn")], [op("FSQRT", "x")], N, "G_FSQRT"),
 }
 
