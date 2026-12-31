@@ -2276,7 +2276,8 @@ struct Session {
   // Decide a rewrite, and check its facts if the answer has evidence.
   O rewriteGoal(StringRef Text, bool Equiv, const V &Saved, V &Certificate,
                 bool Explain, bool BatchReplay = false,
-                Paths Use = Paths::Rewrite) {
+                Paths Use = Paths::Rewrite,
+                function_ref<bool()> Dispatch = nullptr) {
     V Proof(Saved), Recorded(nullptr);
     if (auto *Fields = Proof.getAsObject())
       if (auto *Premises = Fields->get("premises")) {
@@ -2285,10 +2286,14 @@ struct Session {
       }
     Stated.reset();
     auto Row = rewriteSides(Text, Equiv, Proof, Certificate, Explain,
-                            BatchReplay, Use);
+                            BatchReplay, Use, Dispatch);
     auto *Evidence = Certificate.getAsObject();
     if (!Evidence)
       return Row;
+    // A worker can finish the premises and replay while the parent
+    // starts another rewrite. Only the parent returns an empty row.
+    if (!BatchReplay && Dispatch && Dispatch())
+      return {};
     const auto *Side = Evidence;
     if (Equiv)
       Side = Evidence->getObject("forward") ? Evidence->getObject("forward")
@@ -2345,7 +2350,8 @@ struct Session {
   }
 
   O rewriteSides(StringRef Text, bool Equiv, const V &Saved, V &Certificate,
-                 bool Explain, bool BatchReplay, Paths Use) {
+                 bool Explain, bool BatchReplay, Paths Use,
+                 function_ref<bool()> Dispatch) {
     auto Decide = [&](bool Reverse, const V &Proof, V &Result) {
       return Use == Paths::Function || usesFunctionPath(Proof)
                  ? functionDirection(Text, Reverse, Proof, Result, Explain)
@@ -2378,6 +2384,10 @@ struct Session {
     O Row{{"scope", Policy ? "Policy" : "Rewrite"}, {"goal", "equivalence"}};
     const V Empty(nullptr);
     for (bool Reverse : {false, true}) {
+      // If the forward direction passed the audit, the worker can
+      // take over before we start the reverse direction.
+      if (Reverse && Dispatch && Dispatch())
+        return {};
       StringRef Name = Reverse ? "reverse" : "forward";
       const auto &Proof = Replay ? field(obj(Saved), Name) : Empty;
       if (Policy && Reverse) {
@@ -2585,12 +2595,15 @@ struct Session {
   // The rewrite path decides first, and the function path is the fallback. If
   // the rewrite path rejected the file, `Rejected` has its answer.
   O proveRewrite(StringRef Text, bool Equiv, bool Explain, const fs::path &Path,
-                 const O &Rejected = {}, Paths Use = Paths::Fallback) {
+                 const O &Rejected = {}, Paths Use = Paths::Fallback,
+                 function_ref<bool()> Dispatch = nullptr) {
     if (!Rejected.empty())
       Use = Paths::Function;
     V Certificate(nullptr);
     auto Row = rewriteGoal(Text, Equiv, nullptr, Certificate, Explain,
-                           /*BatchReplay=*/false, Use);
+                           /*BatchReplay=*/false, Use, Dispatch);
+    if (Row.empty())
+      return {};
     if (Certificate == V(nullptr)) {
       // A report has no trace of a rejected file, because no replay can check
       // it.
@@ -2621,7 +2634,8 @@ struct Session {
     return Row;
   }
 
-  O verifyRewrite(StringRef Text, StringRef Stem, bool Equiv, bool Explain) {
+  O verifyRewrite(StringRef Text, StringRef Stem, bool Equiv, bool Explain,
+                  function_ref<bool()> Dispatch) {
     auto Source = opt.out / (Stem + ".mir").str();
     auto Error = checkRewrite(opt, Source);
     if (!Error.empty() && !lacksSemantics(Error))
@@ -2629,7 +2643,8 @@ struct Session {
     auto Cert = (Stem + ".gmir").str();
     if (std::getenv("GMIR_FUNCTION_FIRST"))
       return comparePaths(Text, Equiv, opt.out / Cert, Error);
-    auto Row = proveRewrite(Text, Equiv, Explain, opt.out / Cert, Error);
+    auto Row = proveRewrite(Text, Equiv, Explain, opt.out / Cert, Error,
+                            Paths::Fallback, Dispatch);
     if (Row.get("certificate"))
       Row["certificate"] = Cert;
     return Row;
@@ -2926,7 +2941,7 @@ struct Session {
   }
 
   O replayRewrite(StringRef Text, StringRef Stem, bool Equiv, bool Explain,
-                  const O &Saved) {
+                  const O &Saved, function_ref<bool()> Dispatch) {
     bool Stopped = str(Saved, "status") == "TIMEOUT";
     if (Stopped && Saved.getString("reason") == CheckLimit)
       return O{{"status", "TIMEOUT"}, {"reason", CheckLimit}};
@@ -2957,7 +2972,9 @@ struct Session {
     V Rebuilt(nullptr);
     auto Row =
         rewriteGoal(Text, Equiv, Proof, Rebuilt, false, /*BatchReplay=*/true,
-                    Error.empty() ? Paths::Rewrite : Paths::Function);
+                    Error.empty() ? Paths::Rewrite : Paths::Function, Dispatch);
+    if (Row.empty())
+      return {};
     if (!Error.empty() && !Proof.getAsObject()) {
       if (Stopped)
         restoreTimeout(Row, Saved);
@@ -3041,7 +3058,7 @@ struct Session {
     unsigned Invalid = 0, Errors = 0;
     std::map<std::string, O> Cache;
     A Files;
-    unsigned Jobs = opt.sources.size() > 2 ? functionJobs() : 1;
+    unsigned Jobs = opt.sources.size() > 1 ? functionJobs() : 1;
     unsigned Running = 0;
     auto Collect = [&] {
       auto Worker = finishWorker("rewrite worker stopped");
@@ -3075,14 +3092,20 @@ struct Session {
       if (!Request)
         save(opt.out / (Stem + ".mir"), Text);
       bool InWorker = false;
-      if (Jobs > 1 && audited) {
+      // Before the first audit, keep working in the parent. After it,
+      // fork at most once per rewrite, including the one that ran the
+      // audit. The parent fills its cache entry when it collects the row.
+      auto Dispatch = [&, Index = I] {
+        if (!audited || Jobs == 1 || InWorker ||
+            (Index + 1 == opt.sources.size() && !Running))
+          return false;
         waitForSlot(Running, Jobs, Collect);
-        auto Dir = opt.tmp / ("rewrite-" + std::to_string(I));
+        auto Dir = opt.tmp / ("rewrite-" + std::to_string(Index));
         pid_t Child = startWorker(Dir);
         if (Child > 0) {
           Workers.push_back({Child, Dir, Stem, {}, {}});
           ++Running;
-          continue;
+          return true;
         }
         if (Child < 0) {
           while (!Workers.empty())
@@ -3093,10 +3116,15 @@ struct Session {
           expected.clear();
           InWorker = true;
         }
-      }
-      It->second = Request ? replayRewrite(Text, Stem, Equiv, Explain,
-                                           obj(array(obj(Saved), "results")[I]))
-                           : verifyRewrite(Text, Stem, Equiv, Explain);
+        return false;
+      };
+      if (Dispatch())
+        continue;
+      It->second =
+          Request
+              ? replayRewrite(Text, Stem, Equiv, Explain,
+                              obj(array(obj(Saved), "results")[I]), Dispatch)
+              : verifyRewrite(Text, Stem, Equiv, Explain, Dispatch);
       if (InWorker)
         sendAnswer(opt, std::move(It->second));
     }

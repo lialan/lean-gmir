@@ -80,6 +80,19 @@ else:
     finally:
         report.write_bytes(original)
         request.write_bytes(index)
+    # The first successful forward check can hand its reverse check to
+    # a worker. A failure there must still reject the entire batch.
+    first = directory / rows[1]["certificate"]
+    original_cert = first.read_bytes()
+    altered = json.loads(original_cert)
+    altered["reverse"]["rewriteHash"] = "0" * 64
+    try:
+        first.write_text(json.dumps(altered, ensure_ascii=False, separators=(",", ":")) + "\n")
+        for jobs in (1, 2):
+            rejected = run(*args, code=2, jobs=jobs)
+            assert "rewrite binding, source or model mismatch" in rejected.stderr, rejected.stderr
+    finally:
+        first.write_bytes(original_cert)
     cert = directory / rows[2]["certificate"]
     # A worker validates this certificate after the first successful proof.
     data = cert.read_bytes()
