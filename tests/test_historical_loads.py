@@ -60,7 +60,7 @@ def expected_output(text):
 
 def same_output(patterns, body):
     """The body of the function has exactly the lines that the test expects. The names of the registers can differ."""
-    names, k = {}, 0
+    names = {}
     body = [x for x in body if not x.startswith("bb.")]
     patterns = [x for x in patterns if x != "{{  $}}"]
     if len(body) != len(patterns):

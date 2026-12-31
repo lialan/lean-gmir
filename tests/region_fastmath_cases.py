@@ -130,10 +130,6 @@ def three(*code):
     return ["%0:_(f32) = COPY $vgpr0", "%1:_(f32) = COPY $vgpr1", "%2:_(f32) = COPY $vgpr2", *code, "$vgpr0 = COPY %4(f32)"]
 
 
-def separate(mul="", add=""):
-    return three(f"%3:_(f32) = {mul}G_FMUL %0, %1", f"%4:_(f32) = {add}G_FADD %3, %2")
-
-
 def left(inner="", outer=""):
     return three(f"%3:_(f32) = {inner}G_FADD %0, %1", f"%4:_(f32) = {outer}G_FADD %3, %2")
 
@@ -171,7 +167,7 @@ LICENCES = {
     "reassociate_ninf": (left("reassoc ", "reassoc ninf "), right(), True),
     "reassociate_ninf_moved": (left("reassoc ", "reassoc ninf "), right("", "ninf "), None),
     # Three rewrites, one after the other. With x = -M and y = M each original value is finite, and x + (y + y) is an infinity.
-    # `nnan` on the second sum: without it, its second calculation has a choice, and the import refuses the last sum (THREE_LOOSE).
+    # `nnan` on the second sum: without it, its second calculation has a choice, and the import refuses the last sum.
     "reassociate_three": (twice("reassoc ", "reassoc nnan ", "reassoc ninf "), nested(), True),
     "reassociate_three_moved": (twice("reassoc ", "reassoc nnan ", "reassoc ninf "), twice_moved(), None),
     # +0 / 2^-149 is +0, and +0 * (1 / 2^-149) is a NaN. The new product has no `nnan`.
@@ -179,10 +175,6 @@ LICENCES = {
     # With `nnan` on the new product this NaN is poison, and the old value is +0. The other flags are no part of a rewrite permission.
     "reciprocal_nnan_moved": (binary("arcp nnan G_FDIV", ARG0, ARG1), reciprocal("nnan "), False),
 }
-# The old side of `reassociate_three` without `nnan`.
-THREE_LOOSE = twice("reassoc ", "reassoc ", "reassoc ninf ")
-# name -> the arguments for which the original value is a number, and the rewritten value is not.
-LOST = {"reassociate_ninf": (0xFF7FFFFF, HUGE, HUGE), "reassociate_three": (0xFF7FFFFF, HUGE, ZERO), "reciprocal_nnan": (ZERO, 1, ZERO)}
 
 
 def undefined(flags):

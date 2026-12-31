@@ -136,11 +136,6 @@ $vgpr0_vgpr1 = COPY %r(p1)
 S_ENDPGM 0, implicit $vgpr0_vgpr1""")
 
 
-def legalized(x, y):
-    """The input and the output of the legalizer for one cast that keeps the bits, as in legalize-addrspacecast.mir."""
-    return [Side(code(x, f"%r:_(p{y}) = {op} %p(P)", ty=f"p{y}")) for op in ("G_ADDRSPACE_CAST", "G_BITCAST")]
-
-
 def build():
     out = {}
 
@@ -294,7 +289,7 @@ def build():
         paths(promise.format("%a"), copy.format("%b")), REFUTED)
     # 28A07: the legalizer writes the casts that keep the bits as G_BITCAST. Null is 0 in these spaces.
     for x, y in ((0, 1), (1, 0), (0, 4), (4, 0), (1, 4), (4, 1)):
-        # The two casts alone are one model graph (`legalized` below), so each side also has offsets.
+        # The two casts alone are one model graph, so each side also has offsets.
         end = f"\n%k:_(i64) = G_CONSTANT i64 {{}}\n%r:_(p{y}) = G_PTR_ADD %x, %k(i64)"
         add(f"legalized_{x}_{y}", code(x, f"%q = %p + 4\n%x:_(p{y}) = G_ADDRSPACE_CAST %q(P)" + end.format(8), ty=f"p{y}"),
             code(x, f"%x:_(p{y}) = G_BITCAST %p(P)" + end.format(12), ty=f"p{y}"), PROVED)

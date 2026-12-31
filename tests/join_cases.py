@@ -4,7 +4,7 @@ The format and the expectations are those of flag_cases.py.
 """
 import region_fixtures as fx
 from control_cases import HEAD, END, branch, diamond, graph, loop, straight
-from flag_cases import OPEN, PROVED, REFUTED, TAIL, VALID
+from flag_cases import PROVED, REFUTED, TAIL, VALID
 from fact_cases import constant, less
 
 PHI = "%p:_(i32) = G_PHI %a(i32), %bb.1, %b(i32), %bb.2\n"

@@ -16,7 +16,6 @@ import json
 from pathlib import Path
 import re
 import shutil
-import unittest
 
 DECIDED = ("PROVED", "LICENSED", "REFUTED")
 UNCHANGED = "NO_GMIR_CHANGE"
@@ -60,16 +59,6 @@ STATEMENTS = dict(
             r"|beforeP\.TotalRefutedInRange afterP \(DefinedOn admissibleInputs\) zbad")
 # The driver counts the registers of the entry block from this number.
 ENTRY = 1 << 20
-
-
-def retired(what):
-    """The decorator for a test of something that only the Python driver had. A helper with it skips each test that calls it."""
-    return unittest.skip(f"retired Python driver: dd15add6 removed {what}")
-
-
-# The documents of one function in the evidence of the Python driver. NativeEvidence/v1 has no such files: it has the statement
-# and the proof as one Lean file. test_native.py test_strict_evidence has the changed files of the native evidence.
-DOCUMENTS = "the evidence directory of each function (proof-plan, composition, instances, graph, refutation and function .json)"
 
 
 def completed(run):

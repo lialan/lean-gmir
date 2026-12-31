@@ -52,11 +52,6 @@ CHAIN = ("%a = G_AND %x, #255\n%b = G_AND %a, #15\n%m = G_XOR %b, %y\n%c = G_AND
          "%b = G_AND %x, #15\n%m = G_XOR %b, %y\n%d = G_AND %m, #7\n%r = G_XOR %d, %x")
 
 
-def replaced(lines, old, new):
-    assert sum(old in s for s in lines) == 1, (old, lines)
-    return [s.replace(old, new) for s in lines]
-
-
 def wrong_programs():
     """name -> (correct pair, wrong new function)."""
     one = [diamonds(1, new) for new in (False, True)]

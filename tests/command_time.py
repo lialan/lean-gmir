@@ -7,13 +7,6 @@ import sys
 import time
 
 
-def prefix(output, fields):
-    if fields == "json" or sys.platform == "darwin":
-        # macOS /usr/bin/time has neither GNU format strings nor quiet mode.
-        return [sys.executable, "-IS", str(Path(__file__).resolve()), str(output), fields]
-    return ["/usr/bin/time", "-q", "-f", fields, "-o", str(output)]
-
-
 def peak_bytes(maxrss):
     """Darwin reports ru_maxrss in bytes, Linux reports KiB."""
     return maxrss if sys.platform == "darwin" else maxrss * 1024

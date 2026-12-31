@@ -4,7 +4,7 @@ The format and the expectations are those of flag_cases.py. In a `diamond` the s
 entry block, and the change is in block 1 (false edge) or in block 2 (true edge).
 """
 from control_cases import diamond, straight
-from flag_cases import OPEN, PROVED, REFUTED, TAIL, VALID, add
+from flag_cases import PROVED, REFUTED, TAIL, VALID, add
 
 OTHER = "%a:_(i32) = COPY %y(i32)\n"
 SMALL = "%h:_(i8) = G_TRUNC %x(i32)\n"

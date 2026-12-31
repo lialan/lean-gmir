@@ -313,10 +313,6 @@ def special():
     return p
 
 
-def count_mask(which):
-    return (ROOT / "tests/gmir/fixtures/24.0.0git/count-mask" / (which + ".mir")).read_text()
-
-
 FROZEN = ROOT / "tests/gmir/fixtures/24.0.0git"
 PASS = "amdgpu-postlegalizer-combiner"
 # The commit of LLVM that the model states.

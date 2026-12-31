@@ -18,7 +18,6 @@ import GMIR.AMDGPUScan
 import GMIR.AMDGPUUByte
 import GMIR.Machine.Selected
 import GMIR.Bridge.Edge
-import GMIR.Machine.Selected
 import GMIR.FPRefine
 import GMIR.FloatScale
 import GMIR.WaveExit
@@ -172,7 +171,6 @@ import GMIR.MemorySummary
 import GMIR.FPLane
 import GMIR.FPMemory
 import GMIR.FPMemoryRefute
-import GMIR.MemoryProjection
 import GMIR.Above
 import GMIR.TruthFolds
 import GMIR.FieldFolds

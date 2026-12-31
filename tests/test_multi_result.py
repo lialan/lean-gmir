@@ -17,8 +17,6 @@ from test_regions import gmir
 SHARDS = 6
 AXIOMS = ["Classical.choice", "Quot.sound", "propext"]
 FOUR = "%s:_(i32), %c:_(i1) = "
-CARRY = {"G_UADDE", "G_SADDE", "G_USUBE", "G_SSUBE"}
-DIVREM = {"G_SDIVREM", "G_UDIVREM"}
 
 
 def halves(op):
