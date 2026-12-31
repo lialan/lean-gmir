@@ -22,7 +22,7 @@ import fastmath_cases as fm
 from flag_ledger import AXIOM_LISTS, CONVERSIONS, LEDGER, MINIMUM, UNDECIDED
 from float_reject_cases import FLAGS
 from region_fastmath_cases import CHOICES, GAPS, LICENCES, PAIRS, binary, literal
-from test_float_sites import AXIOMS
+from lean_audit import AXIOMS, axiom_rows
 from test_region_report import replay
 from test_regions import gmir
 
@@ -167,10 +167,10 @@ class Lean(unittest.TestCase):
         if run.returncode:
             self.fail(f"lean exited with {run.returncode}\n{run.stdout[:6000]}\n{run.stderr[:2000]}")
         self.assertNotIn("sorry", run.stdout)
-        audits = re.findall(r"'([\w.'₂]+)' (?:depends on axioms: \[([^\]]*)\]|does not depend on any axioms)", run.stdout)
+        audits = axiom_rows(run.stdout)
         self.assertEqual(len(audits), count)
         for name, axioms in audits:
-            self.assertLessEqual({a.strip() for a in axioms.split(",") if a.strip()}, AXIOMS, name)
+            self.assertLessEqual(axioms, AXIOMS, name)
         found, = [json.loads(x) for x in run.stdout.splitlines() if x.startswith("{")]
         return found
 

@@ -13,6 +13,7 @@ import control_cases
 import region_fixtures as fx
 import test_flags
 from flag_cases import OPEN, PROVED, REFUTED
+from lean_audit import check_axioms
 from test_regions import gmir
 if __package__:  # loaded as tests.<module> (python -m unittest tests.<module>)
     from .library_isolation import real_library_check
@@ -20,7 +21,6 @@ else:
     from library_isolation import real_library_check
 
 SOURCE = (fx.ROOT / "tests/RegionControl.lean").read_text()
-AXIOMS = {"propext", "Classical.choice", "Quot.sound"}
 
 
 class Meaning(test_flags.Comparison, unittest.TestCase):
@@ -31,9 +31,7 @@ class Meaning(test_flags.Comparison, unittest.TestCase):
         named = re.findall(r"^#print axioms (\S+)$", SOURCE, re.M)
         self.assertEqual(len(named), 24)
         for name in named:
-            found = re.search(rf"'{re.escape(name)}' (does not depend on any axioms|depends on axioms: \[([^\]]*)\])", output)
-            self.assertTrue(found, name)
-            self.assertLessEqual({x.strip() for x in (found[2] or "").split(",") if x.strip()}, AXIOMS, name)
+            check_axioms(self, output, name)
 
 
 @real_library_check

@@ -12,10 +12,8 @@ import region_fixtures as fx
 import test_flags
 import test_vector
 import vector_ops_cases
+from lean_audit import check_axioms
 from test_vector import agree, entry_types, function_of, lean, machine_errors
-
-AXIOMS = {"propext", "Classical.choice", "Quot.sound"}
-
 
 
 # (type of the operand, types of the results). One result is G_BITCAST, and several are G_UNMERGE_VALUES.
@@ -61,9 +59,7 @@ class Meaning(unittest.TestCase):
             self.assertIn("GMIR." + name, names)
         text = lean("\n".join(f"#print axioms {n}" for n in names))
         for name in names:
-            found = re.search(rf"'{re.escape(name)}' (does not depend on any axioms|depends on axioms: \[([^\]]*)\])", text)
-            self.assertTrue(found, name)
-            self.assertLessEqual({x.strip() for x in (found[2] or "").split(",") if x.strip()}, AXIOMS, name)
+            check_axioms(self, text, name)
 
     def test_the_typed_operations_give_the_stated_results(self):
         """`Lanes.regroup`, `Lanes.regroupEndian` and `Lanes.reduce` on defined and poison lanes."""

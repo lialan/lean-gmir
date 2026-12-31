@@ -16,9 +16,8 @@ import native_report
 import region_fixtures as fx
 import test_flags
 import vector_cases
+from lean_audit import check_axioms
 from vector_cases import lanes_of
-
-AXIOMS = {"propext", "Classical.choice", "Quot.sound"}
 
 
 def entry_types(*sides):
@@ -103,9 +102,7 @@ class Meaning(unittest.TestCase):
             self.assertIn(name, names)
         text = lean("\n".join(f"#print axioms {n}" for n in names))
         for name in names:
-            found = re.search(rf"'{re.escape(name)}' (does not depend on any axioms|depends on axioms: \[([^\]]*)\])", text)
-            self.assertTrue(found, name)
-            self.assertLessEqual({x.strip() for x in (found[2] or "").split(",") if x.strip()}, AXIOMS, name)
+            check_axioms(self, text, name)
 
     def test_the_typed_operations_give_the_stated_results(self):
         """`VectorOp.eval` on defined and poison lanes, and on each kind of index."""

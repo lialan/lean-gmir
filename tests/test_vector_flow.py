@@ -20,8 +20,8 @@ import vector_flow_cases
 from vector_passes import (CHANGED_UPSTREAM, COMBINER, INPUT, LEGALIZER, PIN, POSTLEGALIZER, PASSES, SAME, UPSTREAM, UPSTREAM_CASES, UPSTREAM_PATH, VARIANTS,
                            differences, variant, wrong)
 from flag_cases import PROVED, REFUTED
+from lean_audit import check_axioms
 from slots import each
-from test_flags import AXIOMS
 from test_region_report import environment, replay
 from test_regions import gmir
 from test_vector import machine_errors
@@ -71,9 +71,7 @@ class Meaning(unittest.TestCase):
         named = re.findall(r"^#print axioms (\S+)$", source, re.M)
         self.assertGreater(len(named), 20)
         for name in named:
-            found = re.search(rf"'{re.escape(name)}' (does not depend on any axioms|depends on axioms: \[([^\]]*)\])", output)
-            self.assertTrue(found, name)
-            self.assertLessEqual({x.strip() for x in (found[2] or "").split(",") if x.strip()}, set(AXIOMS), name)
+            check_axioms(self, output, name)
 
 
 class Provenance(unittest.TestCase):

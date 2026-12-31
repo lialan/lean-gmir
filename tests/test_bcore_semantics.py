@@ -3,14 +3,17 @@
 `Lean` compares GMIR/BitRange.lean and GMIR/FixedPoint.lean with the examples of LangRef in `EXAMPLES`. It runs `lake env lean`, so it needs `lake build GMIR.BitRange GMIR.FixedPoint` first.
 """
 import os
-import re
 import subprocess
 import tempfile
 import unittest
 from pathlib import Path
 
+if __package__:
+    from .lean_audit import AXIOMS, axiom_rows
+else:
+    from lean_audit import AXIOMS, axiom_rows
+
 ROOT = Path(__file__).resolve().parents[1]
-AXIOMS = {"propext", "Classical.choice", "Quot.sound"}
 
 
 # LangRef.md, "Fixed Point Arithmetic Intrinsics": operation, a, b, scale, permitted results.
@@ -104,10 +107,10 @@ class Lean(unittest.TestCase):
 
     def test_axioms(self):
         output = self.lean([f"#print axioms {name}" for name in THEOREMS])
-        audits = re.findall(r"'([\w.']+)' (?:depends on axioms: \[([^\]]*)\]|does not depend on any axioms)", output)
+        audits = axiom_rows(output)
         self.assertEqual(len(audits), len(THEOREMS))
         for name, axioms in audits:
-            self.assertLessEqual({a.strip() for a in axioms.split(",") if a.strip()}, AXIOMS, name)
+            self.assertLessEqual(axioms, AXIOMS, name)
 
 
 if __name__ == "__main__":

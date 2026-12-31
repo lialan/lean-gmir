@@ -10,8 +10,8 @@ import legal_pairs
 import region_fixtures as fx
 import shift_cases
 import test_flags
+from lean_audit import check_axioms
 SOURCE = (fx.ROOT / "tests/RegionShifts.lean").read_text()
-AXIOMS = {"propext", "Classical.choice", "Quot.sound"}
 
 
 class Meaning(test_flags.Comparison, unittest.TestCase):
@@ -22,9 +22,7 @@ class Meaning(test_flags.Comparison, unittest.TestCase):
         named = re.findall(r"^#print axioms (\S+)$", SOURCE, re.M)
         self.assertGreater(len(named), 10)
         for name in named:
-            found = re.search(rf"'{re.escape(name)}' (does not depend on any axioms|depends on axioms: \[([^\]]*)\])", output)
-            self.assertTrue(found, name)
-            self.assertLessEqual({x.strip() for x in (found[2] or "").split(",") if x.strip()}, AXIOMS, name)
+            check_axioms(self, output, name)
 
 
 @fx.real_library_check

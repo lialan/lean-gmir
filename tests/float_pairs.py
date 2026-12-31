@@ -11,11 +11,11 @@ import region_fixtures as fx
 import float_cases
 import float_verdicts
 import mode_cases
+from lean_audit import AXIOMS, axiom_rows
 from test_region_report import replay
 from test_regions import gmir
 
 ROOT = fx.ROOT
-AXIOMS = {"propext", "Classical.choice", "Quot.sound"}
 DECIDED = native_report.DECIDED
 
 
@@ -122,9 +122,9 @@ class Theorems:
                              env=dict(os.environ, LEAN_NUM_THREADS=os.environ.get("LEAN_NUM_THREADS", "4")))
         self.assertEqual(run.returncode, 0, run.stdout[:6000] + run.stderr[:2000])
         self.assertNotIn("sorry", run.stdout)
-        audits = dict(re.findall(r"'([\w.']+)' (?:depends on axioms: \[([^\]]*)\]|does not depend on any axioms)", run.stdout))
+        audits = dict(axiom_rows(run.stdout))
         for name, axioms in audits.items():
-            self.assertLessEqual({a.strip() for a in axioms.split(",") if a.strip()}, AXIOMS, name)
+            self.assertLessEqual(axioms, AXIOMS, name)
         self.assertLessEqual({f"{self.SPACE}.{n}" for n in self.CASES.CHOICES}, audits.keys())
         # The theorem says what the table of the cases expects.
         source = (ROOT / self.FILE).read_text()

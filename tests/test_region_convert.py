@@ -16,6 +16,7 @@ import region_fixtures as fx
 import convert_cases
 import float_arith_cases
 from convert_cases import size
+import lean_audit
 import native_report
 from slots import each, slot
 from test_flags import AXIOMS
@@ -143,9 +144,9 @@ class Lean(unittest.TestCase):
         output = self.lean("tests/RegionConvert.lean")
         self.assertEqual(output.strip().splitlines()[-1], "5 theorems here, 23 in the library")
         self.assertNotIn("sorry", output)
-        audits = dict(re.findall(r"'([\w.']+)' (?:depends on axioms: \[([^\]]*)\]|does not depend on any axioms)", output))
+        audits = dict(lean_audit.axiom_rows(output))
         for name, axioms in audits.items():
-            self.assertLessEqual({a.strip() for a in axioms.split(",") if a.strip()}, {"propext", "Classical.choice", "Quot.sound"}, name)
+            self.assertLessEqual(axioms, lean_audit.AXIOMS, name)
         table, = [json.loads(x) for x in output.splitlines() if x.startswith("{")]
         self.assertEqual(len(table), 17)
         self.assertLessEqual({"RegionConvertTest.Functions." + name for name in table}, audits.keys())

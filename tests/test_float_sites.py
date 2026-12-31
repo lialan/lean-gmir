@@ -7,17 +7,16 @@ The references here use the host only to test the integer code. The product code
 """
 import json
 from pathlib import Path
-import re
 import tempfile
 import unittest
 
 import native_report
 import region_fixtures as fx
+from lean_audit import AXIOMS, axiom_rows
 from float_site_cases import BITS, CASES, GAPS, HISTORY
 from test_regions import gmir
 
 ROOT = Path(__file__).resolve().parents[1]
-AXIOMS = {"propext", "Classical.choice", "Quot.sound"}
 
 
 class Production(unittest.TestCase):
@@ -62,9 +61,9 @@ class Lean(unittest.TestCase):
     def test_theorems(self):
         output = fx.lean("tests/RegionFloatSites.lean")
         self.assertNotIn("sorry", output)
-        audits = dict(re.findall(r"'([\w.']+)' (?:depends on axioms: \[([^\]]*)\]|does not depend on any axioms)", output))
+        audits = dict(axiom_rows(output))
         for name, axioms in audits.items():
-            self.assertLessEqual({a.strip() for a in axioms.split(",") if a.strip()}, AXIOMS, name)
+            self.assertLessEqual(axioms, AXIOMS, name)
         self.assertGreaterEqual(len(audits), 46)
         self.assertLessEqual({"RegionFloatSitesTest." + name for name in CASES}, audits.keys())
 

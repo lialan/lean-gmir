@@ -21,8 +21,8 @@ import native_report
 import region_fixtures as fx
 import test_flags
 from flag_cases import PROVED, REFUTED
+from lean_audit import check_axioms
 from slots import each
-from test_control import AXIOMS
 from test_region_report import environment, replay
 from test_regions import gmir
 
@@ -39,9 +39,7 @@ class Meaning(test_flags.Comparison, unittest.TestCase):
         self.assertEqual(len(named), 20)
         for name in named:
             name = name if name.startswith("GMIR.") else "RegionJoins." + name
-            found = re.search(rf"'{re.escape(name)}' (does not depend on any axioms|depends on axioms: \[([^\]]*)\])", output)
-            self.assertTrue(found, name)
-            self.assertLessEqual({x.strip() for x in (found[2] or "").split(",") if x.strip()}, AXIOMS, name)
+            check_axioms(self, output, name)
 
 
 @fx.real_library_check

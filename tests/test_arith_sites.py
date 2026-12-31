@@ -7,7 +7,6 @@ tests/RegionArithSites.lean and compares the Lean functions with stated results.
 """
 import json
 from pathlib import Path
-import re
 import tempfile
 import unittest
 
@@ -16,7 +15,7 @@ import region_fixtures as fx
 from float_arith_cases import arithmetic_cases
 from arith_site_cases import ARITH, COMPARE, inverse, swapped
 from float_cases import FRACTION, INFINITY, LEAN, WIDTH
-from test_float_sites import AXIOMS
+from lean_audit import AXIOMS, axiom_rows
 from test_regions import gmir
 
 
@@ -72,9 +71,9 @@ class Lean(unittest.TestCase):
     def test_theorems(self):
         output = fx.lean("tests/RegionArithSites.lean")
         self.assertNotIn("sorry", output)
-        audits = dict(re.findall(r"'([\w.'₂]+)' (?:depends on axioms: \[([^\]]*)\]|does not depend on any axioms)", output))
+        audits = dict(axiom_rows(output))
         for name, axioms in audits.items():
-            self.assertLessEqual({a.strip() for a in axioms.split(",") if a.strip()}, AXIOMS, name)
+            self.assertLessEqual(axioms, AXIOMS, name)
         self.assertLessEqual({"RegionArithSitesTest." + name for name in ARITH}, audits.keys())
         self.assertEqual(len(audits), 56)
 

@@ -12,7 +12,7 @@ import fact_cases
 import legal_mir
 import region_fixtures as fx
 import test_flags
-from test_control import AXIOMS
+from lean_audit import check_axioms
 
 
 class Meaning(test_flags.Comparison, unittest.TestCase):
@@ -23,9 +23,7 @@ class Meaning(test_flags.Comparison, unittest.TestCase):
         named = re.findall(r"^#print axioms (\S+)$", source, re.M)
         self.assertEqual(len(named), 21)
         for name in named:
-            found = re.search(rf"'{re.escape(name)}' (does not depend on any axioms|depends on axioms: \[([^\]]*)\])", output)
-            self.assertTrue(found, name)
-            self.assertLessEqual({x.strip() for x in (found[2] or "").split(",") if x.strip()}, AXIOMS, name)
+            check_axioms(self, output, name)
 
 
 @fx.real_library_check

@@ -10,10 +10,10 @@ import unittest
 import object_cases
 import region_fixtures as fx
 import test_flags
+from lean_audit import check_axioms
 from flag_cases import OPEN
 
 SOURCE = (fx.ROOT / "GMIR/Pointer.lean").read_text()
-AXIOMS = {"propext", "Classical.choice", "Quot.sound"}
 
 
 class Theorems(test_flags.Comparison, unittest.TestCase):
@@ -24,9 +24,7 @@ class Theorems(test_flags.Comparison, unittest.TestCase):
         output = "\n".join(self.lean("".join(f"#print axioms GMIR.Pointer.{n}\n" for n in names)))
         for name in names:
             with self.subTest(name):
-                m = re.search(rf"'GMIR\.Pointer\.{re.escape(name)}' (does not depend on any axioms|depends on axioms: \[([^\]]*)\])",
-                              output)
-                self.assertLessEqual({x.strip() for x in (m[2] or "").split(",") if x.strip()}, AXIOMS)
+                check_axioms(self, output, "GMIR.Pointer." + name)
 
 
 class Group:
