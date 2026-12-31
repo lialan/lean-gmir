@@ -151,7 +151,7 @@ body: |
 def check_return_extension():
     fixtures = ROOT / "mir-infra/tests"
     report = check(GMIR, "diff", fixtures / "return-anyext.mir", fixtures / "return-wide.mir",
-                   "--strict-ci", "--output", "choices", code=5)
+                   "--strict-ci", "--output", "choices", code=4)
     rows = report["runs"][0]["functions"]
     row = rows["copy_chain"]
     assert row["forwardStatus"] == "PROVED" and row["status"] == "UNKNOWN"
@@ -161,8 +161,10 @@ def check_return_extension():
     assert reverse == {"direction": "old_refines_new", "status": "UNKNOWN", "reason":
                        "the counterexample cannot be shown: the results can be equal in the 16 bits of the IR result type"}
     # Choosing the high bits cannot justify changing the low bit.
-    assert rows["changed_low"]["forwardStatus"] in {"UNKNOWN", "REFUTED"}
-    assert "claim" not in rows["changed_low"] or rows["changed_low"]["forwardStatus"] == "REFUTED"
+    row = rows["changed_low"]
+    assert row["forwardStatus"] == row["status"] == "REFUTED" and row["basis"] == "function-refutation"
+    # The kernel checks a difference in the 16 bits of the result for each choice of the old side.
+    assert "theorem resultDiffers (ns : List Nat) : ChoiceProgram.separateBelow 16 " in (Path("choices") / row["claim"]).read_text()
 
 
 def check_signed_extension():
@@ -307,7 +309,7 @@ if __name__ == "__main__":
         replay("both", "PROVED")
         replay("negative", "REFUTED")
         replay("masked", "UNKNOWN")
-        replay("choices", "UNKNOWN")
+        replay("choices", "REFUTED")
         replay("signed", "REFUTED")
         binding = Path("signed/binding-0.json")
         changed = binding.read_bytes().replace(b'"fixExtensions":"sign"', b'"fixExtensions":"zero"')

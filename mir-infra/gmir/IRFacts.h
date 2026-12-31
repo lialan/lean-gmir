@@ -37,6 +37,9 @@ struct IRFacts {
   bool PrivateEnds = false;
   // State this in the claim. If it has no form for it, the fact is open.
   void hidePrivateMemory(O &Binding);
+  // Let the counterexample of a program with choices state the bits of the
+  // result that the caller reads.
+  void limitChoices(O &Binding) const;
   // The open facts and the stated facts of one side.
   A names(unsigned Side) const {
     A Names(Open[Side]);

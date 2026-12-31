@@ -9,6 +9,32 @@ def separateReturns : Step Config Obs → Step Config Obs → Prop
   | .done a, .done b => ¬ a.refinesB b = true
   | _, _ => False
 
+/-- Both sides return one value, and the low `n` bits differ. The caller does not read the other bits of the register. A new
+    value that is poison differs in each bit. -/
+def differsBelow (n : Nat) (a b : Obs) : Prop :=
+  match a.values, b.values with
+  | [x], [y] => match x.value, y.value with
+    | .val u, .val v => u.setWidth n ≠ v.setWidth n
+    | .val _, .poison => True
+    | .poison, _ => False
+  | _, _ => False
+
+def separateBelow (n : Nat) : Step Config Obs → Step Config Obs → Prop
+  | .done a, .done b => differsBelow n a b
+  | _, _ => False
+
+theorem separateBelow.returns {n : Nat} {r s : Step Config Obs} (h : separateBelow n r s) : separateReturns r s := by
+  match r, s, h with
+  | .done ⟨_, [⟨_, w, x⟩]⟩, .done ⟨_, [⟨_, w', y⟩]⟩, h =>
+    intro same
+    simp only [Obs.refinesB, seenAllB, Seen.refinesB, Bool.and_eq_true] at same
+    obtain ⟨_, ⟨_, eq⟩, _⟩ := same
+    split at eq
+    · rename_i e
+      cases e
+      cases x <;> cases y <;> simp_all [separateBelow, differsBelow, Value.refinesB]
+    · cases eq
+
 /-- A symbolic proof about every list of source coins avoids enumerating a wide
     pick. The target coins and entry are fixed by a single solver model. -/
 theorem not_refinesOn_of_returns {p q : ChoiceProgram} {z : Regs} {A : Regs → Prop}

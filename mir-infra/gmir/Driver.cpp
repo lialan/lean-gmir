@@ -901,7 +901,12 @@ struct Session {
         bool SameEnd = Ends.size() != 2 || Ends[0] == Ends[1];
         const auto *Outputs =
             Printed.size() == 2 ? Printed[1].getAsArray() : nullptr;
-        if (SameEnd && (!Outputs || !Facts.hasLowDifference(*Outputs))) {
+        // The kernel checked the difference for each choice of the old side.
+        bool EachChoice = StringRef(Claim).contains(
+            ("ChoiceProgram.separateBelow " + Twine(*Facts.ResultBits) + " (")
+                .str());
+        if (!EachChoice && SameEnd &&
+            (!Outputs || !Facts.hasLowDifference(*Outputs))) {
           Failures.push_back(openWitness("the results can be equal in the " +
                                          Twine(*Facts.ResultBits) +
                                          " bits of the IR result type"));
@@ -2999,6 +3004,7 @@ struct Session {
                       ? V(O{{"kind", "UNSUPPORTED"}, {"reason", InterfaceGap}})
                       : bindGMIR(p, analysis, Location, Profile, FileDiff);
       Facts.hidePrivateMemory(*binding.getAsObject());
+      Facts.limitChoices(*binding.getAsObject());
       auto kind = str(obj(binding), "kind");
       artifact(o, "binding-" + std::to_string(i) + ".json",
                bytes(binding) + "\n");
@@ -3198,6 +3204,7 @@ struct Session {
             reverse = std::move(*Back.getAsObject());
             if (Facts.PrivateEnds && reverse.getObject("memory"))
               Facts.hidePrivateMemory(reverse);
+            Facts.limitChoices(reverse);
           } else if (kind == "Branch") {
             std::swap(reverse["old"], reverse["new"]);
           } else if (kind == "Memory" &&

@@ -111,6 +111,9 @@ COMPARE = "the tool cannot compare a fact of the LLVM IR between the two sides: 
 KEEPS = "no counterexample in which the old side keeps a fact of the LLVM IR: "
 HIGH = ([*WORD, "%1:_(i32) = G_CONSTANT i32 65535", "%9:_(i32) = G_AND %0, %1", *RETURN], [*WORD, "%9:_(i32) = COPY %0", *RETURN])
 BYTE = ([*WORD, "%1:_(i32) = G_CONSTANT i32 255", "%9:_(i32) = G_AND %0, %1", *RETURN], HIGH[1])
+# The high half of the old result is a choice. The new side changes one bit.
+FREE = [*WORD, "%1:_(i16) = G_TRUNC %0(i32)", "%9:_(i32) = G_ANYEXT %1(i16)", *RETURN]
+FLIPS = {bit: (FREE, [*WORD, f"%1:_(i32) = G_CONSTANT i32 {1 << bit}", "%9:_(i32) = G_XOR %0, %1", *RETURN]) for bit in (0, 8, 16)}
 NAN = [*WORD, "%5:_(i16) = G_TRUNC %0(i32)", "%6:_(f16) = G_BITCAST %5(i16)", "%7:_(f16) = G_FCONSTANT half 0xH7E00",
        "%8:_(f16) = G_FADD %6, %7"]
 UNDEFINED = ([*NAN, "%1:_(i32) = G_IMPLICIT_DEF", "%2:_(i32) = G_CONSTANT i32 1", "%9:_(i32) = G_AND %1, %2", *RETURN],
@@ -217,6 +220,11 @@ CASES = {
     "narrow_high": ("i16", "i32 %x", "", HIGH, N, "the results can be equal in the 16 bits of the IR result type"),
     "narrow_low": ("i16", "i32 %x", "", WRONG, R, None),
     "narrow_extended": ("zeroext i16", "i32 %x", "", HIGH, R, None),
+    # A counterexample shows the difference in these bits for each choice of the old side.
+    "narrow_choice": ("i16", "i32 %x", "", FLIPS[0], R, None),
+    "narrow_choice_last": ("i16", "i32 %x", "", FLIPS[8], R, None),
+    "narrow_choice_above": ("i8", "i32 %x", "", FLIPS[8], N, "kernel did not discharge the complete claim"),
+    "narrow_choice_free": ("i16", "i32 %x", "", FLIPS[16], P, None),
     # The smaller width of two integer types counts. The tool cannot compare the results of two other types.
     "two_widths": (["i8", "i16"], "i32 %x", "", BYTE, N, "the results can be equal in the 8 bits of the IR result type"),
     "two_widths_new": (["i16", "i8"], "i32 %x", "", BYTE, N, "the results can be equal in the 8 bits of the IR result type"),

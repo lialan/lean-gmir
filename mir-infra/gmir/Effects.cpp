@@ -567,8 +567,9 @@ theorem )"
 }
 // When both sides return defined words, a differing low bit can rule out
 // every choice of high bits in a source extension.
-static void emitSeparateReturns(raw_ostream &S) {
-  S << R"(    simp (disch := decide) only [beforeP, afterP, beforeSites, afterSites, input, regs, coins,
+static void emitSeparateReturns(raw_ostream &S, const Twine &After) {
+  S << "    simp (disch := decide) only [beforeP, afterP, beforeSites, "
+    << After << R"(, input, regs, coins,
       ChoiceProgram.next, ChoiceProgram.follow, Program.init, List.getElem?_cons_zero,
       Jump.after, Jump.exec, ↓runWith_det, runWith, ChoiceInst.run, Inst.exec, Expr.traps,
       Expr.eval, Pieces.eval, Regs.env, Regs.set_same, Regs.set_other, Nat.reduceBEq,
@@ -694,22 +695,35 @@ theorem returnsNormally : (match afterP.follow coins (Program.init input) with
   · intro ns
 )";
       if (FreeHigh)
-        emitSeparateReturns(S);
+        emitSeparateReturns(S, "afterSites");
       else
         S << "    exact Bool.false_ne_true\n";
       S << R"(  · rintro z rfl
     exact hr
 )";
     } else if (SourceChoice) {
+      // The old side keeps its choices, so the goal can contain them.
+      std::string After = Paired ? "afterSites" : "after";
+      auto Bits = Binding.getInteger("resultBits");
+      if (Bits) {
+        // One run of the old side is not sufficient for a narrow result. Each
+        // choice must give a difference in the bits that the caller reads.
+        S << "theorem resultDiffers (ns : List Nat) : "
+          << "ChoiceProgram.separateBelow " << *Bits
+          << " (beforeP.next ns (Program.init input))\n"
+          << "    (afterP.follow coins (Program.init input)) := by\n";
+        emitSeparateReturns(S, After + ", ChoiceProgram.separateBelow, "
+                                       "ChoiceProgram.differsBelow");
+      }
       S << "theorem programVerified : " << Claim
         << " := by\n  apply ChoiceProgram.not_refinesOn_of_returns (A:="
         << Domain << ") (z:=input) (coins:=coins) " << Legal
         << "\n  intro ns\n";
-      if (Paired) {
-        S << "  try exact Bool.false_ne_true\n  all_goals\n";
-        emitSeparateReturns(S);
+      if (Bits) {
+        S << "  exact (resultDiffers ns).returns\n";
       } else {
-        S << "  exact Bool.false_ne_true\n";
+        S << "  try exact Bool.false_ne_true\n  all_goals\n";
+        emitSeparateReturns(S, After);
       }
     } else {
       S << "theorem programVerified : " << Claim

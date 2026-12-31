@@ -99,7 +99,7 @@ EXCEPTIONS = {
     ("mir-infra/tests/file-diff.py", "", "7e14b978164dc0ef7f15839a"): "strict replay of recorded file differences and verdicts",
     ("mir-infra/tests/file-diff.py", "", "2af5b1e5d8ffc08c2100f2ea"): "strict replay of recorded file differences and verdicts",
     ("mir-infra/tests/file-diff.py", "", "f79a63c7f0e9987305532639"): "strict replay of recorded file differences and verdicts",
-    ("mir-infra/tests/file-diff.py", "", "5bf1371c1b6f9b5e83dbf785"): "strict replay of recorded file differences and verdicts",
+    ("mir-infra/tests/file-diff.py", "", "97e11b8dad175b535ca7803b"): "strict replay of recorded file differences and verdicts",
     ("mir-infra/tests/file-diff.py", "", "7e84b527ae7e30c07974ee9c"): "strict replay of recorded file differences and verdicts",
     ("mir-infra/tests/file-diff.py", "", "85637ea5b9d4d98844f8095b"): "strict replay of recorded file differences and verdicts",
     ("mir-infra/tests/file-diff.py", "", "52c8592b855c8c0bebdca01b"): "strict replay of recorded file differences and verdicts",

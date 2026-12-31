@@ -903,6 +903,11 @@ void IRFacts::hidePrivateMemory(O &Binding) {
       Side.push_back(EndedMemory.str());
 }
 
+void IRFacts::limitChoices(O &Binding) const {
+  if (ResultBits && (Binding.get("fixExtensions") || Binding.get("fixChoices")))
+    Binding["resultBits"] = *ResultBits;
+}
+
 std::string IRFacts::refutationGap(const O &Binding, bool Total) const {
   std::set<std::string> All(Open[0].begin(), Open[0].end());
   All.insert(Open[1].begin(), Open[1].end());
