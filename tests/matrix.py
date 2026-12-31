@@ -126,8 +126,7 @@ P0_LEAN = {
     "RegionFloatVector", "RegionForms", "RegionFused", "RegionPacking", "RegionShifts"}
 # Reflection.lean writes a proof file next to itself, so tests/reflection.sh runs a copy of it.
 # TrustProbe.lean shows that the audit finds bad proofs, so its output names `sorryAx`: the gate runs it directly.
-# Veir.lean needs the VeIR checkout of tests/veir.sh and is not run.
-OTHER_LEAN = {"Reflection", "TrustProbe", "Veir"}
+OTHER_LEAN = {"Reflection", "TrustProbe"}
 # The owning Lean test classes run these files and check their output, so they have no job of their own.
 AUDITED = {"RegionReading", "RegionRange", "RegionScalars", "RegionFloatMode", "RegionArith", "RegionFastMath"}
 TARGET_LEAN = {"RegionLoop": 7, "RegionTotal": 7, "RegionComposition": 3, "RegionDiscovery": 5, "RegionDiscoveryGiven": 5}
