@@ -179,7 +179,7 @@ def branch_sizes(out, op, right):
 def dynamic(out):
     """27B02 and 27B03: an offset or a size from a register.
 
-    A claim about such a function also says that no execution leaves the range (integration/region_partial.py). So a
+    A claim about such a function also says that no execution leaves the range. So a
     pair with an operand that the program does not bound is OPEN, also if the two sides are equal in each reading.
     A pair is also OPEN if only the new side has the field: its operand can be poison.
     """

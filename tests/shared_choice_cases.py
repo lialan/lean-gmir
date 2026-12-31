@@ -12,7 +12,7 @@ MIR instructions as several graph instructions, and all of them must read this v
              say how many values the readers of its result see
 
 OPEN: the pair is correct where the instruction has a meaning. A condition or a carry input of 32 bits that is neither 0 nor 1 has
-none (docs/families/truths.md), and the same is true for a field outside its register. An undefined register can have such a
+none, and the same is true for a field outside its register. An undefined register can have such a
 value. So no proof exists, and no refutation may exist. The same answer is for a correct pair with a division by such a register.
 """
 import region_fixtures as fx

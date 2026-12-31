@@ -406,7 +406,7 @@ def more(c):
 
 def refused(c):
     """Forms without a verdict. The first two are correct pairs, and the others have no meaning."""
-    # The new side adds a conversion that no old conversion covers (docs/families/floats.md).
+    # The new side adds a conversion that no old conversion covers.
     c["si_through_f64"] = (), conversion("G_FPTOSI", "f32", "i32"), function(
         "f32", "%1:_(f64) = G_FPEXT %0(f32)", "%2:_(i32) = G_FPTOSI %1(f64)", result="%2", ty="i32"), None
     # An i32 value to bf16 is one site. The rules for a trip are for expressions, and the integer has 8 bits only by a fact.

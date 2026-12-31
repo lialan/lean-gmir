@@ -19,4 +19,4 @@ The 11 parent separations cover three unsigned ANDs, unsigned XOR, three signed 
 
 Each JSON records the capture manifest, compiler version, exact command and hashes. Each log contains 15 adjacent Before/After pairs from that run. Restore the original trailing newline count from the manifest before hashing. The common IR header in `module.mir` comes from the emitted YAML with line-end blanks removed. Each After frame matched its emitted function at extraction.
 
-Run `PYTHONPATH=tests python3.13 -B -S -m unittest -v test_symbolic.Historical` after `lake build`. The test checks frame pairing and solves each direction from Before to After within one log. For a whole-file comparison concatenate the header and all corresponding frame bodies in log order. Keep the revisions separate.
+mir-infra/tests/census.py reads `fix.json`. For a whole-file comparison concatenate the header and all corresponding frame bodies in log order. Keep the revisions separate.

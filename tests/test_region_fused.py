@@ -2,9 +2,8 @@
 
 `Import` uses Python only. `Lean` compares the Lean definitions with stated results. The theorems and
 their axioms are in tests/RegionFused.lean, which is a test of its own. `Snapshots` runs the MachineVerifier of llc on both
-sides of each pair. `Production` runs `gmir diff` and strict replay on each pair of float_wide_cases.py. `HostFused` and
-`Extrema` test the executor of region_float.py, and `Ledger` tests float_ledger.py. A method `test_29bNN` has the acceptance
-ID 29BNN. `Environments` has functions without a known environment. test_float_minmax.py has the denormal modes. `Forgery`
+sides of each pair. `Production` runs `gmir diff` and strict replay on each pair of float_wide_cases.py. `Ledger` tests
+float_ledger.py. A method `test_29bNN` has the acceptance ID 29BNN. `Environments` has functions without a known environment. test_float_minmax.py has the denormal modes. `Forgery`
 changes evidence and expects a rejection.
 """
 import json

@@ -310,7 +310,7 @@ jobs:
         run: |
           test -x "$GMIR_LLC"
           test -x "$GMIR_TEST_FLOAT_LLC"
-          PYTHONPATH=tests:region-core/tests python3 -B -S tests/matrix.py jobs > .build/ci.jobs
+          PYTHONPATH=tests python3 -B -S tests/matrix.py jobs > .build/ci.jobs
           python3 -B -S tests/matrix.py shard ${{ strategy.job-index }} ${{ strategy.job-total }} < .build/ci.jobs > .build/part.jobs
           test -s .build/part.jobs
       - name: Prepare the source objects for the capture comparison
@@ -343,7 +343,7 @@ jobs:
           fi
       - name: Run one part of the matrix
         env:
-          PYTHONPATH: tests:region-core/tests
+          PYTHONPATH: tests
         run: python3 -B -S tests/run_groups.py .build/part.jobs --logs .build/ci-logs --jobs 4 --serial=-heavy$ --timeout 10800
       - name: Archive gfx1250 comparisons and strict replays
         if: always() && hashFiles('.build/phase21/ci/**/*.json') != ''

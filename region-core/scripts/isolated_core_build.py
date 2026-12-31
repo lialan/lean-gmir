@@ -6,7 +6,7 @@ The script never changes the repository. It writes only below `--work` and to `-
 1. It copies `region-core/lean/RegionCore.lean`, `region-core/lean/RegionCore/` and `lean-toolchain`
    to the root of `--work`. It writes a new `lakefile.toml` with the single library `RegionCore`.
    It copies `lake-manifest.json` only if the root package has a Lake dependency.
-   It copies no file of `GMIR/`, `AMDGCN/`, `integration/` and no `Main*.lean`.
+   It copies no file of `GMIR/`, `AMDGCN/` and no `Main*.lean`.
 2. Import scan (text): each copied file must import only `RegionCore.*` or a library of the
    toolchain (`Init`, `Std`, `Lean`). The script records the Lake dependencies of the root package
    (`[[require]]` in the lakefile, `packages` in `lake-manifest.json`) with their revisions.

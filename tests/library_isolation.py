@@ -24,10 +24,10 @@ import re
 import unittest
 from unittest import mock
 
-# The two variables of integration/library_cache.py. This module imports nothing from integration/.
+# The two variables of a stored library check. No present command reads them, and a test must not set them.
 NAMES = ("GMIR_TEST_LIBRARY_CACHE", "GMIR_TEST_LIBRARY_CACHE_REPLAY")
 # Seconds for one `gmir` command of a test. A command can make a real library check, and production gives that check
-# up to worker.LIBRARY_LIMIT. A smaller limit here fails on a busy machine. A command that reaches the limit fails.
+# up to 1800 s. A smaller limit here fails on a busy machine. A command that reaches the limit fails.
 COMMAND_LIMIT = 2400
 # Tests of changed evidence with an ordinary name: {module: names}.
 LISTED = {

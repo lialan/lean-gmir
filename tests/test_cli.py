@@ -191,7 +191,7 @@ ret %e
         self.path = self.work / "case.mir"
 
     def cli(self, *args, code=0):
-        # The library check of the command has a limit of 1800 s (LIBRARY_LIMIT in integration/worker.py).
+        # The library check of the command has a limit of 1800 s.
         result = subprocess.run([BIN, *args], cwd=self.work, capture_output=True,
                                 timeout=COMMAND_LIMIT, text=True)
         self.assertEqual(result.returncode, code, (result.stdout, result.stderr))

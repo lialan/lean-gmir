@@ -14,7 +14,6 @@ repository root.
   and [LLVM PRs](#live-llvm-prs) with a [PR reply template](#pr-reply-template)
 - [MIR dump analysis](#mir-dump-analysis), [results and replay](#results-and-replay)
   and [TableGen rewrites](#check-globalisel-tablegen-rewrites)
-- [Instruction families](families.md)
 - [Research tools and historical results](#research-tools-and-historical-results)
 
 ## Scope

@@ -7,7 +7,7 @@ import Lean.Elab.Command
 /-!
 The fast-math flags (Phase 2.9, 29C08 to 29C15): the theorems of the kind T, the limits of each flag, and the refutation test.
 
-The production cases are in tests/fastmath_cases.py. `integration/float_flags.py` writes the instructions that stand for a flag.
+The production cases are in tests/fastmath_cases.py.
 The end of this file checks the number of theorems and their axioms.
 -/
 

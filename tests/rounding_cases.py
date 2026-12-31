@@ -3,7 +3,7 @@
 The rounding direction is a choice of each execution, so a claim is about a set of results. A target is wrong only
 if a result is outside the set that the source permits. The format is that of flag_cases.py.
 
-Without saturation, a claim of a proof also says that each result fits (integration/region_partial.py). `bounded`
+Without saturation, a claim of a proof also says that each result fits. `bounded`
 gives operands for which it does. The same pairs without the bounds are OPEN.
 """
 from flag_cases import OPEN, PROVED, REFUTED, TAIL, VALID, add

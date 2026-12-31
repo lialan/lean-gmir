@@ -49,7 +49,7 @@ theorem merge_valid :
   · obtain rfl := List.mem_singleton.1 ho
     exact r
 
-/-! ## The local freeze model (`GMIR/Freeze.lean`, `integration/frozen.py`) -/
+/-! ## The local freeze model (`GMIR/Freeze.lean`) -/
 
 /-- One freeze of a definition: the local readings without a live-in are the
     values that the runs give. -/

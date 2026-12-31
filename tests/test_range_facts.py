@@ -117,7 +117,7 @@ def fused():
 
 
 def integers():
-    """Conversions of an integer (families/conversions.py) with an operation of $vgpr0 and $vgpr1 on both sides.
+    """Conversions of an integer with an operation of $vgpr0 and $vgpr1 on both sides.
 
     A conversion to f32 is an expression of the program and no site. An i32 value to bf16 is a site of `FPProgram`. The operands of
     the field and of the product are always in the range.

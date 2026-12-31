@@ -59,7 +59,7 @@ class Compiler(unittest.TestCase):
     """The printed form of the pinned llc, so the reader and `moded` agree with real input."""
 
     def test_the_lowering(self):
-        """The reading `widened` (`float_env.site_modes`): the floating-point instructions of each conversion after the legalizer."""
+        """The floating-point instructions of each conversion after the legalizer."""
         llc = need(compiler(), "the compiler of tests/data/float-captures.json")
         words = dict(f16="half", bf16="bfloat", f32="float", f64="double")
         # From f64 to bf16 the f32 value goes back to f64. G_FCMP and G_FABS are the two comparisons with the operand.

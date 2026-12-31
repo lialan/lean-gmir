@@ -101,7 +101,7 @@ set -- lean-toolchain lakefile.toml lake-manifest.json GMIR.lean GMIR \
   mir-infra/lean_bridge.py mir-infra/build-pr.sh mir-infra/package.sh \
   examples tests/gmir/legalize-i8.ll README.md mir-infra/README.md
 for file in LICENSE LICENSE-LLVM.txt THIRD-PARTY-NOTICES.md docs/install.md \
-  docs/reference.md docs/supported.md docs/symbolic.md docs/symbolic-float.md \
+  docs/reference.md docs/supported.md \
   docs/verification-scope.md docs/opcode-matrix.md docs/opcode-matrix.json; do
   if git cat-file -e "$commit:$file" 2>/dev/null; then set -- "$@" "$file"; fi
 done

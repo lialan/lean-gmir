@@ -3,9 +3,7 @@ import GMIR
 /-!
 Shifts and their flags in complete programs (I02).
 
-The renderer (`flag_tree` in `integration/region_program.py`) writes the
-definitions of this file, and `tests/test_shifts.py` makes Lean compare each
-rendered shift with them. The theorems give the meaning in integers, with the
+The theorems give the meaning in integers, with the
 words of LangRef. They hold for each width of the value and of the amount.
 
 The amount is unsigned. An amount that is not less than the width gives poison,
