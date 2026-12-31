@@ -30,7 +30,7 @@ EXCEPTIONS = {
     ("GMIR/Separate/Float.lean", "squareRootOf", "7153bb73da145389a9124233"): "docs/zero-fuzzing.md, C++ driver: one circuit step for each result bit",
     ("GMIR/Separate/Path.lean", "runLine", "010fdbff5dbe412787d39201"): "docs/zero-fuzzing.md, C++ driver: execute the instructions of one block in the circuit",
     ("GMIR/Separate/Path.lean", "siteBits", "c2a734f726bfed25ebf4dcab"): "docs/zero-fuzzing.md, C++ driver: the positions of the choice bits of one instruction",
-    ("GMIR/Separate/Path.lean", "step", "f753a1458348b8afca7fc58d"): "docs/zero-fuzzing.md, C++ driver: the terms of one instruction in the circuit",
+    ("GMIR/Separate/Path.lean", "step", "cd84a57c9dc67b595ec690d4"): "docs/zero-fuzzing.md, C++ driver: the terms of one instruction in the circuit",
     ("GMIR/Separate/Scalar.lean", "quotients", "498942a4d4a27a7c4ef6faff"): "docs/zero-fuzzing.md, C++ driver: one circuit step for each quotient bit",
     ("GMIR/Separate/Scalar.lean", "traps", "1483c177365d45d00bcfdf77"): "docs/zero-fuzzing.md, C++ driver: the trap condition of each expression in the circuit",
     ("GMIR/Separate/Scalar.lean", "zeros", "53030bc4891ea54a1f4868a9"): "docs/zero-fuzzing.md, C++ driver: select the position of the first one bit in the circuit",

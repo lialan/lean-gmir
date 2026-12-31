@@ -448,9 +448,9 @@ def difference(flags="", first="x", second="z", to="m"):
     return op("FSUB", first, second, flags=flags, to=to)
 
 
-def top(value):
-    """The sign bit of the value."""
-    return [f"%i:_(i32) = G_BITCAST %{value}(f32)", "%c:_(i32) = G_CONSTANT i32 31", "%j:_(i32) = G_LSHR %i, %c(i32)", "%r:_(f32) = G_BITCAST %j(i32)"]
+def top(value, at=31):
+    """The sign bit of the value, or the bits from `at`."""
+    return [f"%i:_(i32) = G_BITCAST %{value}(f32)", f"%c:_(i32) = G_CONSTANT i32 {at}", "%j:_(i32) = G_LSHR %i, %c(i32)", "%r:_(f32) = G_BITCAST %j(i32)"]
 
 
 # The sign of a zero result with nsz. LLVM changes -(x - z) to z - x if the difference has nsz, and for x = z the two forms are -0 and +0.
@@ -459,6 +459,7 @@ SIGN = "a zero result with nsz: "
 MINUS, SWITCHED = op("FNEG", "m"), difference(first="z", second="x", to="r")
 INVERTED = op("FNEG", "m", to="n")
 KEPT, DOUBLED, SAME = "$vgpr0 = COPY %m(f32)", "$vgpr0 = COPY %d(f32)", "%r:_(f32) = COPY %x(f32)"
+READS = difference("nsz"), op("FDIV", "y", "m", to="d"), INVERTED, KEPT, "$vgpr1 = COPY %d(f32)", "$vgpr2 = COPY %n(f32)"
 LESS, ARM, NEGATED_Y = test("floatpred(olt)", right="y"), "%m:_(f32) = nsz G_SELECT %b(i1), %x, %y", op("FNEG", "y", to="o")
 ZERO, PLUS = number("k", "0.000000e+00"), op("FADD", "m", "k")
 FLAGGED = {"product": ("FMUL", "xy"), "quotient": ("FDIV", "xy"), "fused": ("FMA", "xyz")}
@@ -510,6 +511,8 @@ CASES |= {
     "sign_many": ([op("FMUL", "x", "y", flags="nsz", to="m"), op("FADD", "m", "z", flags="nsz")],
                   [op("FMUL", "x", "y", flags="nsz", to="m"), op("FSUB", "m", "z", flags="nsz")], R, None),
     "sign_many_kept": ([difference("nsz"), op("FSUB", "m", "y", flags="nsz")], [difference(first="z", second="x"), op("FSUB", "m", "y")], R, None),
+    # Here the search stops at a limit in each form that has the free signs. Then it finds an entry where no free sign reads a zero.
+    "sign_many_reads": ([*READS, *top("m")], [*READS, *top("m", 30)], R, None),
     "sign_bf16": (brain("nsz G_FADD %a, %b"), brain("G_FADD %a, %b"), U, "requires IEEE floating LLT"),
 }
 
@@ -763,6 +766,8 @@ FLOW |= {
                        branch([difference()], [difference(first="z", second="x", to="s")], choose("s", "m")), N, SIGN + "G_FSUB"),
     "sign_store_many": ([load("u"), op("FMUL", "u", "y", flags="nsz", to="m"), op("FADD", "m", "z", flags="nsz", to="s"), store("s")],
                         [load("u"), op("FMUL", "u", "y", flags="nsz", to="m"), op("FSUB", "m", "z", flags="nsz", to="s"), store("s")], R, None),
+    "sign_many_stores": (*([ZERO, difference("nsz", "k", "x"), op("FDIV", "y", "m", to="d"), op("FSQRT", "m", to="s"), MINUS, store("m", "p"), store(value),
+                            KEPT, "$vgpr1 = COPY %d(f32)", "$vgpr2 = COPY %s(f32)"] for value in "rm"), R, None),
     "sign_flow_no_flag": (branch([], [difference(), op("FNEG", "m", to="s")], choose("s")),
                           branch([], [difference(first="z", second="x", to="s")], choose("s")), R, None),
     "sign_flow_wrong": (branch([], [difference("nsz"), op("FNEG", "m", to="s")], choose("s")),
@@ -797,7 +802,7 @@ def successors(lines):
 
 def body(name, lines):
     """The function reads only the inputs that it uses. The name of the case can select a type with 64 bits."""
-    kept = "implicit $vgpr0, " * any(line.startswith("$vgpr0 =") for line in lines)
+    kept = "".join(f"implicit {line.split()[0]}, " for line in lines if line.startswith("$vgpr"))
     ty = "f64" if name.endswith("_double") else "<2 x f32>" if name.endswith("_vector") else "f32"
 
     def register(at):

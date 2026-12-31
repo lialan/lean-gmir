@@ -35,15 +35,26 @@ def answer {α : Type} (build : S (Lit × Array (Array Lit) × (Model → α))) 
 def literals (x : Word) : Array Lit := x.map (·.v)
 
 /-- The old side has a `flip` for each read of a value with `nsz`, and each one can double the paths. If there are many, look
-    first for an entry whose difference does not depend on the sign of a zero (`Signs.loose`). A query that used all its conflicts
-    has no repetition in another form. -/
+    first for an entry whose difference does not depend on the sign of a zero (`Signs.loose`), and then use all paths. If these
+    forms stop at a limit, look for an entry where no added flip reads a zero (`Signs.apart`): there the flips do nothing. A query
+    that used all its conflicts has no repetition in another form. The error names the limit of the queries with the flips. -/
 def withSigns {α : Type} (signs : Bool) (query : Signs → IO α) : IO α := do
-  if signs then
-    try return ← query .few
-    catch e => if e.toString != "paths" then throw e
-    try return ← query .loose
-    catch e => if e.toString == "conflicts" then throw e
-  query .each
+  unless signs do return ← query .each
+  let mut why := nothing
+  for form in [Signs.few, .loose, .each, .apart] do
+    if form == .each && why != "paths" then continue
+    match ← (query form).toBaseIO with
+    | .ok x => return x
+    | .error e =>
+      let text := toString e
+      unless [nothing, "paths", "conflicts", "circuit size"].contains text do throw e
+      if text == "conflicts" then throw e
+      match form with
+      | .few | .each =>
+        if text == nothing then throw e
+        why := text
+      | _ => pure ()
+  missing why
 
 /-- An entry register. The contract can give its greatest value. -/
 structure Entry where

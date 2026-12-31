@@ -37,9 +37,10 @@ structure Split where
   number : Word
 
 /-- A `flip` of the old side can make two paths, one for each sign of the zero (`each`, and `few` with a small limit). With
-    `loose`, it makes the sign a free bit and no second path. -/
+    `loose`, it makes the sign a free bit and no second path. With `apart`, a flip that only the claim of a counterexample has
+    (`isAddedFlip`) reads no zero, so it does nothing. -/
 inductive Signs
-  | each | few | loose
+  | each | few | loose | apart
   deriving BEq
 
 structure State where

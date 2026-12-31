@@ -1450,8 +1450,9 @@ struct Session {
     }
     auto Open = openReason(Whole, reverse, local);
     if (Open == Undischarged && !freeResultSigns(Whole).empty()) {
-      bool Limit =
-          searchError(Failures, "conflicts") || searchError(Failures, "paths");
+      bool Limit = searchError(Failures, "conflicts") ||
+                   searchError(Failures, "paths") ||
+                   searchError(Failures, "circuit size");
       if (Limit || searchError(Failures, "no separating entry"))
         Open = signReason(Whole, Limit);
     }

@@ -1376,7 +1376,8 @@ This change is `LICENSED` with `"licence": {"flags": ["reassoc"]}`:
   choice, because a comparison does not see the sign of a zero. This rule permits more than the flag: a pair can lose the answer
   `REFUTED` also if the result with `nsz` is not a zero, but a value that is computed from it is a zero. An example is a product
   with `nsz` that a `G_FSUB` without the flag reads. If the sign of such a zero is the only difference, the verdict is `UNKNOWN` or
-  `TIMEOUT`, never `REFUTED`. The reason of `UNKNOWN` names the instruction with the flag. The flag must be on an old instruction.
+  `TIMEOUT`, never `REFUTED`. The reason of `UNKNOWN` names the instruction with the flag if the search for a
+  counterexample ended or stopped at a limit. The flag must be on an old instruction.
   `nsz` on only the new side permits nothing.
 - **`ninf` on a new `G_FMA` can be wrong.** The fused result can be infinite when the two separate
   results are finite. With `ninf contract` on all instructions, the change of the example is `REFUTED`.

@@ -286,6 +286,11 @@ def wideOperands (o : FPWide) (x y z : Word) : M (Array NaNOperand) := do
   | .moded _ _ (.arith _) _ => nanOperands f #[x, y]
   | .moded .. | .integral .. => nanOperands f #[x]
 
+/-- The flips that the driver adds to the old side for a result with `nsz` (`splitSigns` in Canonicalize.cpp and `FlowSigns` in
+    Licence.cpp) write a register from `FirstSplit` to `FirstAdded` of Licence.h, or a register that other blocks or the
+    observation read. The flips for the operands of an instruction with `nsz` write other registers. -/
+def isAddedFlip (dst : Nat) : Bool := (2 ^ 14 ≤ dst && dst < 2 ^ 15) || 2 ^ 18 ≤ dst
+
 /-- The results of a floating-point instruction that is not `base`, for its
     operands. `none` is an instruction whose results are not known. -/
 def siteResults (i : FPInst) (read : Reader) (coin : Coin) : M Alternatives := do
@@ -327,8 +332,9 @@ def siteResults (i : FPInst) (read : Reader) (coin : Coin) : M Alternatives := d
     for (c, r) in distinctOutcomes (← wideOutcomes o x.x y.x z.x coin) do
       out := out ++ (← onlyIf c (← outcome f ins coin r))
     guarded #[x, y, z] out
-  | .mark (.flip f) _ s => do
+  | .mark (.flip f) d s => do
     let x ← read f.width s
+    if coin.isNone && isAddedFlip d && (← get).signs == .apart then return #[(1, x)]
     let other := x.x.pop.push (msb x.x).not
     let zero ← isZero f x.x
     match coin with
