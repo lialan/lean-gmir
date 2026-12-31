@@ -531,6 +531,10 @@ O bindRewriteFunctions(const Options &Opt, StringRef Text, bool Reverse) {
     else
       Binding = Bind(P.now, P.old);
   }
+  // The certificate of a rewrite has one program pair.
+  if (obj(Binding).get("undefinedUses"))
+    return O{{"reason", "the LLVM readings of an undefined value differ: " +
+                            str(obj(Binding), "undefinedUses")}};
   O Result{{"inputs", field(Interface, "names")},
            {"guard", field(Interface, "guard")},
            {"interfaceTarget", interfaceTarget()}};

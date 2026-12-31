@@ -195,7 +195,6 @@ struct Scalar {
   unsigned InsertFactor = 0, InsertWidth = 0;
   bool gpu = false, choice = false, memory = false;
   bool FixChoices = false, PairedChoices = false;
-  bool SharePicks = false, RepeatedSource = false;
   bool NopExit = false;
   A CoinWidths, PickWidths, NumberChoices;
   std::set<unsigned> IndexPicks;
@@ -450,7 +449,7 @@ struct Scalar {
                   StringRef(Properties).contains("RegBankSelected");
     std::set<unsigned> ScalarClass, ConstantWords, LiteralRegisters;
     std::map<unsigned, V> values;
-    std::set<unsigned> Scalable, RepeatedPicks, UsedPicks;
+    std::set<unsigned> Scalable;
     std::optional<unsigned> Base, Inserted;
     for (auto &v : array(f, "vregs")) {
       auto &o = obj(v);
@@ -1053,9 +1052,6 @@ struct Scalar {
         if (Pick) {
           unsigned Uses = 0;
           bool MaskedUse = false;
-          bool IndependentLanes =
-              FixChoices && Shapes.at(d).Count == 1 &&
-              (!old || (PairedChoices && !FPProgram && !Wave && !InsertReturn));
           for (unsigned K = 0; K < g.nodes.size(); ++K)
             for (const auto &Arg : array(g.mi(K), "operands"))
               if (obj(Arg).getInteger("vreg") == d && !flag(obj(Arg), "def")) {
@@ -1072,21 +1068,10 @@ struct Scalar {
                     g.nodes[K].op == "G_EXTRACT_VECTOR_ELT" &&
                     num(obj(Arg), "operand") == 2)
                   IndexPicks.insert(PickWidths.size());
-                IndependentLanes &=
-                    g.nodes[K].op == "G_BUILD_VECTOR" ||
-                    (FPProgram &&
-                     (g.nodes[K].op == "G_FCMP" || g.nodes[K].op == "G_FPEXT" ||
-                      g.nodes[K].op == "G_FPTRUNC" ||
-                      g.nodes[K].op == "G_FSQRT" ||
-                      !fpRounding(g.nodes[K].op).empty()));
               }
-          if ((!Uses && !MaskedUse) || (Uses > 1 && !IndependentLanes))
+          // splitUndefined gives each use a definition of its own.
+          if (Uses > 1 || (!Uses && !MaskedUse))
             return fail("choice use count");
-          if (Uses > 1 && PairedChoices) {
-            RepeatedSource |= old;
-            if (!SharePicks)
-              RepeatedPicks.insert(d);
-          }
         } else {
           auto Src = obj(a[1]).getInteger("vreg");
           if (!Src || !values.count(*Src) ||
@@ -1820,14 +1805,6 @@ struct Scalar {
             return fail("vector element");
           if (!SameElementType(*Src))
             return fail("pointer element mismatch");
-          // Each later operand has its own site in the per-use program.
-          // The shared program reads the original definition each time.
-          if (RepeatedPicks.count(*Src) && !UsedPicks.insert(*Src).second) {
-            auto &Widths = old ? PickWidths : CoinWidths;
-            Lanes.push_back(A{"in", inputs.size() + Widths.size(), w});
-            Widths.push_back(w);
-            continue;
-          }
           auto &Value = values.at(*Src);
           Lanes.push_back(width[*Src] == w ? Value
                                            : appendScalar(nodes, "G_TRUNC",
@@ -2389,12 +2366,6 @@ struct Scalar {
                     ? width[Reg] > 0
                     : width[Reg] == w))
             return fail("width or use");
-          if (RepeatedPicks.count(Reg) && !UsedPicks.insert(Reg).second) {
-            Arguments.front().push_back(
-                A{"in", inputs.size() + CoinWidths.size(), width.at(Reg)});
-            CoinWidths.push_back(width.at(Reg));
-            continue;
-          }
           auto &Value = values.at(Reg);
           for (unsigned K = 0; K < Count; ++K)
             Arguments[K].push_back(N == 1 ? Value : arr(arr(Value)[1])[K]);
@@ -2922,13 +2893,9 @@ std::string lowerFloatPart(const V &Side, O &Program,
   return {};
 }
 
-static V bindPrograms(const Pair &P, const O &Analysis, O &Location,
-                      StringRef Profile, bool ComposeRegions, bool SharePicks);
-
 // \p Flow is true if the function has a form that bindFloatFlow can have.
 static V bindModel(const Pair &P, const O &Analysis, O &Location,
-                   StringRef Profile, bool ComposeRegions, bool SharePicks,
-                   bool &Flow) {
+                   StringRef Profile, bool ComposeRegions, bool &Flow) {
   auto &a = obj(P.old), &b = obj(P.now);
   auto &f = object(a, "facts"), &h = object(b, "facts");
   const auto *Interface = f.getObject("interface");
@@ -3082,7 +3049,6 @@ static V bindModel(const Pair &P, const O &Analysis, O &Location,
       return gap("unsupported control or effect");
   }
   Scalar s;
-  s.SharePicks = SharePicks;
   bool AnyExt = false, Frexp = false, SourceFrexp = false;
   unsigned OldLoads = 0, NewLoads = 0;
   s.Straight = f.get("straightMemory");
@@ -3732,10 +3698,9 @@ static V bindModel(const Pair &P, const O &Analysis, O &Location,
         inputs.size() > InputLimit || old.nodes.size() > ProgramLimit ||
         now.nodes.size() > ProgramLimit)
       return gap("effect profile");
-    A Streams{program(old, s.ports, left, s.Mixed, false, false,
-                      s.VolatilePrefix, SharePicks),
-              program(now, s.ports, right, s.Mixed, false, false,
-                      s.VolatilePrefix, SharePicks)};
+    A Streams{
+        program(old, s.ports, left, s.Mixed, false, false, s.VolatilePrefix),
+        program(now, s.ports, right, s.Mixed, false, false, s.VolatilePrefix)};
     if (ReturnChoice) {
       // The final observation in each independently lowered program is
       // the return address. Pair its source pick with the target coin.
@@ -3892,16 +3857,6 @@ static V bindModel(const Pair &P, const O &Analysis, O &Location,
       if (Nodes.size() > NodeLimit || referencedInputs(obj(Dag)).size() > Limit)
         return gap(s.FixChoices ? "choice rule budget" : "memory rule budget");
       (*Binding.getAsObject())["dag"] = std::move(Dag);
-      // Expanding a repeated source pick admits more source behaviors.
-      // Require a second whole-program proof with one pick per definition.
-      if (s.RepeatedSource && !SharePicks) {
-        auto Shared = bindPrograms(P, Analysis, Location, Profile,
-                                   ComposeRegions, /*SharePicks=*/true);
-        if (obj(Shared).getString("fixChoices") != "paired" ||
-            obj(Binding).getString("fixChoices") != "paired")
-          return gap("unsupported shared source picks");
-        (*Binding.getAsObject())["sharedPicks"] = std::move(Shared);
-      }
       if (s.FinalStore || s.Mixed || s.Vector || s.FixChoices || s.LoadChoice ||
           s.OneSidedRead) {
         (*Binding.getAsObject())["regions"] = A{};
@@ -4130,10 +4085,10 @@ static StringRef jumpTableUse(const Pair &P) {
 // The model of functions with floating-point operations and with blocks or
 // memory is the last one. So it changes no answer of another model.
 static V bindPrograms(const Pair &P, const O &Analysis, O &Location,
-                      StringRef Profile, bool ComposeRegions, bool SharePicks) {
+                      StringRef Profile, bool ComposeRegions) {
   bool Flow = false;
-  auto Binding = bindModel(P, Analysis, Location, Profile, ComposeRegions,
-                           SharePicks, Flow);
+  auto Binding =
+      bindModel(P, Analysis, Location, Profile, ComposeRegions, Flow);
   requireRanges(Binding);
   if (!Flow || str(obj(Binding), "kind") != "UNSUPPORTED")
     return Binding;
@@ -4183,8 +4138,7 @@ static std::string scalableUse(const Pair &P) {
 static V bindExpanded(const Pair &P, const O &Analysis, O &Location,
                       StringRef Profile, bool ComposeRegions) {
   O First;
-  auto Binding = bindPrograms(P, Analysis, First, Profile, ComposeRegions,
-                              /*SharePicks=*/false);
+  auto Binding = bindPrograms(P, Analysis, First, Profile, ComposeRegions);
   auto Kind = [](const V &B) { return str(obj(B), "kind"); };
   std::optional<OpaquePair> Opaque;
   // The preservation claim has no place for the entry facts of an interface.
@@ -4228,7 +4182,7 @@ static V bindExpanded(const Pair &P, const O &Analysis, O &Location,
     return Gap("UNSUPPORTED", Opaque->Unsupported);
   }
   Binding = bindPrograms(Opaque->Pairing, Analysis, Location, Profile,
-                         ComposeRegions, /*SharePicks=*/false);
+                         ComposeRegions);
   auto Found = Kind(Binding);
   if (Found == "UNSUPPORTED" || Found == "UNKNOWN")
     return Binding;
@@ -4251,8 +4205,13 @@ static V bindExpanded(const Pair &P, const O &Analysis, O &Location,
 }
 
 // Report the instruction of the input file.
-static void locateSource(const Pair &P, const ExpandedPair &Expanded,
-                         O &Location) {
+static void restoreLocation(O &Location, const ExpandedPair &Expanded,
+                            const Pair &P) {
+  if (auto *Gaps = Location.getArray("gaps"))
+    for (auto &Gap : *Gaps)
+      if (auto *Item = Gap.getAsArray(); Item && Item->size() == 3)
+        (*Item)[1] =
+            Expanded.Origin[(*Item)[0] == "new"].at(integer((*Item)[1]));
   auto Row = Location.getInteger("mi");
   if (!Row)
     return;
@@ -4288,7 +4247,7 @@ static V bindSteps(const Pair &P, const O &Analysis, O &Location,
   }
   auto Binding = bindExpanded(Expanded->Pairing, Expanded->Analysis, Location,
                               Profile, ComposeRegions);
-  locateSource(P, *Expanded, Location);
+  restoreLocation(Location, *Expanded, P);
   if (!Expanded->Unproved.empty() && !IsUnsupported(Binding))
     return O{{"kind", "UNKNOWN"}, {"reason", Expanded->Unproved}};
   auto &Result = *Binding.getAsObject();
@@ -4316,47 +4275,176 @@ static V bindSteps(const Pair &P, const O &Analysis, O &Location,
   return Binding;
 }
 
+// The pointer flags change no answer of another model. Their expansion refuses
+// a function with a register without a value, so splitUndefined does not change
+// such a function.
+static V bindFlags(const Pair &P, const O &Analysis, O &Location,
+                   StringRef Profile, bool ComposeRegions) {
+  auto Binding = bindSteps(P, Analysis, Location, Profile, ComposeRegions);
+  if (str(obj(Binding), "kind") != "UNSUPPORTED")
+    return Binding;
+  auto Expanded = expandPointerFlags(P, Analysis);
+  if (!Expanded || !Expanded->Unsupported.empty())
+    return Binding;
+  O Place;
+  auto Checked = bindExpanded(Expanded->Pairing, Expanded->Analysis, Place,
+                              Profile, /*ComposeRegions=*/false);
+  if (str(obj(Checked), "kind") == "UNSUPPORTED")
+    return Binding;
+  restoreLocation(Place, *Expanded, P);
+  Location = std::move(Place);
+  return Checked;
+}
+
+// Are the two functions equal if each virtual register has the number of its
+// first operand? This test is trusted: bindGMIR uses it to select a claim for
+// two equal functions (docs/supported.md).
+static bool equalFunctions(const Pair &P) {
+  if (field(obj(P.old), "module") != field(obj(P.now), "module"))
+    return false;
+  O Sides[2];
+  for (unsigned Side : {0u, 1u}) {
+    const auto &Facts = object(obj(Side ? P.now : P.old), "facts");
+    std::map<int64_t, unsigned> Number;
+    A Rows, Registers;
+    std::map<int64_t, const O *> Info;
+    for (const auto &Item : array(Facts, "vregs"))
+      Info.emplace(num(obj(Item), "vreg"), &obj(Item));
+    for (const auto &Item : array(Facts, "mi")) {
+      O MI = obj(Item);
+      for (auto &Arg : *MI.getArray("operands")) {
+        auto &Op = *Arg.getAsObject();
+        auto Reg = Op.getInteger("vreg");
+        if (!Reg)
+          continue;
+        auto [It, Fresh] = Number.try_emplace(*Reg, Number.size());
+        Op["vreg"] = It->second;
+        auto Known = Info.find(*Reg);
+        if (Known == Info.end())
+          return false;
+        if (Fresh)
+          Registers.push_back(A{field(*Known->second, "llt"),
+                                field(*Known->second, "bank"),
+                                field(*Known->second, "class")});
+      }
+      Rows.push_back(std::move(MI));
+    }
+    Sides[Side] = Facts;
+    Sides[Side]["mi"] = std::move(Rows);
+    Sides[Side]["vregs"] = std::move(Registers);
+    Sides[Side].erase("properties");
+  }
+  return Sides[0] == Sides[1];
+}
+
+static bool isBound(const V &Binding) {
+  auto Kind = str(obj(Binding), "kind");
+  return Kind != "UNSUPPORTED" && Kind != "UNKNOWN" && Kind != "NO_GMIR_CHANGE";
+}
+
+// A proof must hold for the most behaviors of the new side and the fewest of
+// the old side, and a counterexample for the opposite. If the readings of an
+// undefined value differ, the binding has the program pair of the proof, and
+// the pair of the counterexample in the key "refutation". "conclusions" names
+// the answers that the binding can give.
 V bindGMIR(const Pair &P, const O &Analysis, O &Location, StringRef Profile,
            bool ComposeRegions) {
-  auto Binding = bindSteps(P, Analysis, Location, Profile, ComposeRegions);
-  auto Kind = str(obj(Binding), "kind");
-  // The pointer flags change no answer of another model.
-  if (Kind == "UNSUPPORTED")
-    if (auto Expanded = expandPointerFlags(P, Analysis)) {
-      O Place;
-      V Checked = O{{"kind", "UNSUPPORTED"}, {"reason", Expanded->Unsupported}};
-      if (Expanded->Unsupported.empty()) {
-        Checked = bindExpanded(Expanded->Pairing, Expanded->Analysis, Place,
-                               Profile, /*ComposeRegions=*/false);
-        locateSource(P, *Expanded, Place);
-      }
-      if (str(obj(Checked), "kind") != "UNSUPPORTED") {
-        Binding = std::move(Checked);
-        Location = std::move(Place);
-        Kind = str(obj(Binding), "kind");
-      }
+  UndefinedReading Readings[2];
+  auto Bind = [&](bool EveryOld, bool EveryNew, O &Place) -> V {
+    UndefinedReading Again[2];
+    auto Split = splitUndefined(P, Analysis, {EveryOld, EveryNew}, Again);
+    if (!EveryOld && !EveryNew)
+      for (unsigned Side : {0u, 1u})
+        Readings[Side] = Again[Side];
+    if (!Split)
+      return bindFlags(P, Analysis, Place, Profile, ComposeRegions);
+    if (!Split->Unsupported.empty()) {
+      Place = std::move(Split->Location);
+      return O{{"kind", "UNSUPPORTED"}, {"reason", Split->Unsupported}};
     }
-  if (Kind == "UNSUPPORTED" || Kind == "UNKNOWN" || Kind == "NO_GMIR_CHANGE")
+    auto Binding = bindSteps(Split->Pairing, Split->Analysis, Place, Profile,
+                             ComposeRegions);
+    restoreLocation(Place, *Split, P);
+    return Binding;
+  };
+  auto Locate = [&](bool New, unsigned Row) {
+    const auto &MI =
+        obj(array(object(obj(New ? P.now : P.old), "facts"), "mi")[Row]);
+    Location = O{{"side", New ? "new" : "old"},
+                 {"mi", Row},
+                 {"block", "bb." + std::to_string(num(MI, "bb"))},
+                 {"opcode", str(MI, "mnemonic")},
+                 {"instruction", O(MI)}};
+  };
+  auto Binding = Bind(false, false, Location);
+  if (!isBound(Binding))
     return Binding;
   // bindRegisterBytes counts the uses of each byte.
   if (const auto *Dag = obj(Binding).getObject("dag"))
     if (Dag->getString("model") == "registerBytes")
       return Binding;
-  for (bool New : {false, true}) {
-    const auto &Facts = object(obj(New ? P.now : P.old), "facts");
-    auto Shared = sharedUndefined(Facts);
-    if (!Shared)
-      continue;
-    const auto &MI = obj(array(Facts, "mi")[Shared->first]);
-    Location = O{{"side", New ? "new" : "old"},
-                 {"mi", Shared->first},
-                 {"block", "bb." + std::to_string(num(MI, "bb"))},
-                 {"opcode", str(MI, "mnemonic")},
-                 {"instruction", O(MI)}};
-    return O{{"kind", "UNSUPPORTED"},
-             {"reason", str(MI, "mnemonic") + ": " + Shared->second}};
+  for (bool New : {false, true})
+    if (auto Shared =
+            sharedUndefined(object(obj(New ? P.now : P.old), "facts"))) {
+      Locate(New, Shared->first);
+      return O{{"kind", "UNSUPPORTED"},
+               {"reason", str(object(Location, "instruction"), "mnemonic") +
+                              ": " + Shared->second}};
+    }
+  auto Differs = [](const UndefinedReading &R) { return R.Every || R.Trap; };
+  if (!Differs(Readings[0]) && !Differs(Readings[1]))
+    return Binding;
+  bool New = !Differs(Readings[0]);
+  auto Reason = (New ? "new " : "old ") + Readings[New].Reason;
+  auto Kind = str(obj(Binding), "kind");
+  if (Kind != "Choice" && Kind != "Memory") {
+    Locate(New, Readings[New].Row);
+    return O{{"kind", "UNSUPPORTED"}, {"reason", Readings[New].Reason}};
   }
-  return Binding;
+  auto Finish = [&](V Result, StringRef Conclusions) {
+    auto &B = *Result.getAsObject();
+    B["undefinedUses"] = Reason;
+    B["conclusions"] = Conclusions.str();
+    // The programs of a proof and of a counterexample are different, so a
+    // region has no claim of its own.
+    B["regions"] = A{};
+    return Result;
+  };
+  // Each reading gives two equal functions the same behaviors.
+  if (equalFunctions(P))
+    return Finish(std::move(Binding), "equal");
+  // Undefined behavior on the new side has no proof, and on the old side no
+  // counterexample.
+  std::optional<V> Pairs[2];
+  for (bool Refute : {false, true}) {
+    if (Readings[!Refute].Trap)
+      continue;
+    O Place;
+    auto Found = Readings[!Refute].Every
+                     ? Bind(/*EveryOld=*/Refute, /*EveryNew=*/!Refute, Place)
+                     : Binding;
+    if (isBound(Found) && str(obj(Found), "kind") == Kind)
+      Pairs[Refute] = std::move(Found);
+  }
+  if (Pairs[0] && Pairs[1]) {
+    auto Result = Finish(std::move(*Pairs[0]), "both");
+    (*Result.getAsObject())["refutation"] =
+        Finish(std::move(*Pairs[1]), "refutation");
+    return Result;
+  }
+  if (Pairs[0])
+    return Finish(std::move(*Pairs[0]), "proof");
+  if (Pairs[1])
+    return Finish(std::move(*Pairs[1]), "refutation");
+  Locate(New, Readings[New].Row);
+  return O{{"kind", "UNKNOWN"}, {"reason", undefinedReason(Reason)}};
+}
+
+std::string undefinedReason(StringRef Uses) {
+  return ("no proof and no counterexample that is right in each LLVM reading "
+          "of an undefined value: " +
+          Uses)
+      .str();
 }
 
 bool selectsSource(const O &Binding) {
@@ -4370,6 +4458,9 @@ bool needsReverseBinding(const O &Binding) {
   // binding of an added load does not have it.
   if (Binding.get("separateReads") &&
       !obj(array(Binding, "effects")[0]).get("loads"))
+    return true;
+  // The programs of the two directions are different.
+  if (Binding.get("undefinedUses"))
     return true;
   auto Choices = Binding.getString("fixChoices");
   return Binding.getString("fixExtensions") == "paired" ||

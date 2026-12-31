@@ -31,15 +31,11 @@ def run(*args, code=0):
 
 def check():
     path = Path("rvv-input.mir")
-    # Both slides read the undefined tail, and LLVM can give each use another value.
-    path.write_text(active)
-    result = run("check", path, code=3)
-    assert result["status"] == "UNSUPPORTED" and "%tail depends on a register without a value" in result["reason"], result
-    for text in (mask, slide, identity, zero, mask.replace("i32", "i64")):
+    for text in (mask, slide, identity, zero, active, mask.replace("i32", "i64")):
         path.write_text(text)
         result = run("check", path)
         assert result["dag"]["model"] == "scalableInsert"
-        assert ("laneCountLessThan" in result["layout"]) == (text == slide)
+        assert ("laneCountLessThan" in result["layout"]) == (text in (slide, active))
     for text, old, new in (
         (mask, "i8 1", "i8 2"), (mask, "intpred(ne)", "intpred(eq)"),
         (mask, "%elt, %i", "%elt, i32 0"),

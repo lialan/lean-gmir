@@ -926,7 +926,8 @@ steps leaves the result UNKNOWN. Memory, wave and choice bindings lack
 this termination contract and report UNSUPPORTED.
 
 Integer lowering preserves modeled overflow and comparison flags through
-explicit poison guards. An aligned single-use G_IMPLICIT_DEF can use
+explicit poison guards. Each use of a G_IMPLICIT_DEF gets a definition of
+its own. If the two sides align, such a choice can use
 ChoiceProgram with a deterministic prefix, a fresh choice and a common
 suffix. The value is never treated as a shared deterministic constant.
 

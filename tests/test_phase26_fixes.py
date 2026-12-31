@@ -451,7 +451,6 @@ ret %a, %b, %a
     TWO = SHARED.replace("%a:_", "%y:_(i32) = G_IMPLICIT_DEF\n%a:_", 1).replace("%b:_(i32) = G_FREEZE %x", "%b:_(i32) = G_FREEZE %y")
     # A second freeze of a frozen value makes no choice.
     AGAIN = SHARED.replace("%b:_(i32) = G_FREEZE %x", "%b:_(i32) = G_FREEZE %a")
-    REASON = "ambiguous-undefined-value: shared implicit definition"
 
     def write(self, name, *sides):
         path = self.root / (name + ".mir")
@@ -465,13 +464,13 @@ ret %a, %b, %a
         out = self.root / "out"
         run = gmir("verify", *(self.write(n, *pair) for n, pair in cases.items()), "--equiv", "--output", out)
         rows = dict(zip(cases, json.loads(run.stdout)["results"], strict=True))
-        for name in ("split", "join", "splat", "same", "one"):
-            self.assertEqual(rows[name]["status"], "UNSUPPORTED", name)
-            self.assertIn(self.REASON, rows[name]["reason"], name)
-        self.assertEqual({n: rows[n]["status"] for n in ("two", "again", "wrong")},
-                         dict(two="PROVED", again="PROVED", wrong="REFUTED"))
+        # LLVM can give each use of a register without a value another value, so each G_FREEZE of it is a choice of its own.
+        self.assertEqual({n: rows[n]["status"] for n in cases},
+                         {**dict.fromkeys(("split", "join", "splat", "same", "two", "again"), "PROVED"),
+                          **dict.fromkeys(("one", "wrong"), "REFUTED")})
         # One value for two outputs is a possible result of two values, and not the other way round.
         self.assertEqual([rows["wrong"][d]["status"] for d in ("forward", "reverse")], ["PROVED", "REFUTED"])
+        self.assertEqual([rows["one"][d]["status"] for d in ("forward", "reverse")], ["REFUTED", "PROVED"])
         code, answer, err = replay(out)
         self.assertEqual(code, 0, err)
         self.assertEqual(answer["status"], "ACCEPTED")

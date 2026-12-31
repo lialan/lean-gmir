@@ -1013,6 +1013,8 @@ struct Session {
              llvm::join(Facts.Machine, ", ");
     if (isRegion(Binding, Local))
       return undischarged(Binding);
+    if (auto Uses = Binding.getString("undefinedUses"))
+      return undefinedReason(*Uses);
     if (opt.Total && Binding.get("ranged"))
       return "no proof of the total conclusion, which has no range proof for "
              "the operands, and no counterexample with operands in the range:" +
@@ -1054,8 +1056,37 @@ struct Session {
             "invalid unresolved proof diagnostic");
     return Reason;
   }
-  std::string prove(const O &binding, O &row, unsigned i, bool reverse = false,
-                    bool local = false) {
+  // If the readings of an undefined value differ, a proof and a counterexample
+  // have different program pairs (bindGMIR).
+  std::string prove(const O &Binding, O &Row, unsigned I, bool Reverse = false,
+                    bool Local = false) {
+    auto Conclusions = Binding.getString("conclusions");
+    if (!Conclusions || Local)
+      return proveOne(Binding, Row, I, Reverse, Local, std::nullopt, Binding,
+                      {});
+    bool Open =
+        opt.replay && !fs::exists(opt.out / ((Reverse ? "reverse-" : "claim-") +
+                                             std::to_string(I) + ".lean"));
+    Row["undefinedUses"] = O{{"value", field(Binding, "undefinedUses")},
+                             {"equalFunctions", *Conclusions == "equal"}};
+    const auto *Refutation = Binding.getObject("refutation");
+    if (Open || !Refutation)
+      return proveOne(Binding, Row, I, Reverse, Local,
+                      *Conclusions == "refutation", Binding, {});
+    A Failures;
+    auto Status = proveOne(Binding, Row, I, Reverse, Local, false, Binding, {},
+                           &Failures);
+    if (!Status.empty())
+      return Status;
+    return proveOne(*Refutation, Row, I, Reverse, Local, true, Binding,
+                    std::move(Failures));
+  }
+  // \p Only selects the proof (false) or the counterexample (true). \p Whole
+  // has the reason of an open claim. With \p Rest, an open claim has no answer
+  // yet, and the function returns the attempts in it.
+  std::string proveOne(const O &binding, O &row, unsigned i, bool reverse,
+                       bool local, std::optional<bool> Only, const O &Whole,
+                       A Failures, A *Rest = nullptr) {
     auto name = std::string(local     ? "local-"
                             : reverse ? "reverse-"
                                       : "claim-") +
@@ -1068,7 +1099,6 @@ struct Session {
     Proof.Fields["function"] = Function;
     Proof.Fields["pair"] = i;
     Proof.Fields["claim"] = name;
-    A Failures;
     bool recorded = opt.replay && fs::exists(opt.out / name);
     auto expected =
         recorded ? readFile((opt.out / name).native()) : std::string();
@@ -1117,7 +1147,7 @@ struct Session {
     }
     if (opt.replay && !recorded) {
       Proof.Fields["code"] = "LEAN_REPLAY_REJECTED";
-      auto Reason = unresolvedReason(binding, reverse, local);
+      auto Reason = unresolvedReason(Whole, reverse, local);
       row["reason"] = Reason;
       return openStatus(Reason).str();
     }
@@ -1154,6 +1184,8 @@ struct Session {
       bool Negative = Step == Attempt::Refutation || Cycles;
       if ((Cycles && (!CFG || Restricted)) || (Long && !Deferred) ||
           (Assumed && (!Restricted || TimedOut)))
+        continue;
+      if (Only && *Only != Negative)
         continue;
       // A proof or a counterexample is about one machine.
       if (!Facts.Machine.empty())
@@ -1384,7 +1416,11 @@ struct Session {
       row["conclusion"] = "licensed_refinement";
       return "LICENSED";
     }
-    auto Reason = searchReason(Failures, openReason(binding, reverse, local));
+    if (Rest) {
+      *Rest = std::move(Failures);
+      return {};
+    }
+    auto Reason = searchReason(Failures, openReason(Whole, reverse, local));
     auto Status = openStatus(Reason).str();
     Proof.Fields["attempts"] = std::move(Failures);
     Proof.Fields["code"] = recorded              ? "LEAN_REPLAY_REJECTED"
@@ -1479,9 +1515,13 @@ struct Session {
       Row["layout"] = O(*Layout);
     // Reconstruct the scope and assumptions even for an unresolved direction.
     // A missing certificate cannot trigger a fresh proof search during replay.
+    auto Uses = Binding.getString("undefinedUses");
+    auto OpenReason =
+        Uses ? undefinedReason(*Uses)
+             : std::string("neither proof nor counterexample checked");
     if (opt.replay && !Replay) {
       Row["status"] = "UNKNOWN";
-      Row["reason"] = "neither proof nor counterexample checked";
+      Row["reason"] = OpenReason;
       return Row;
     }
     // A certificate selects a theorem, never a program to execute. Regenerate
@@ -1493,6 +1533,8 @@ struct Session {
       bool Negative = Step == Attempt::Refutation;
       bool Long = Step == Attempt::LongProof;
       if (Long && !Deferred)
+        continue;
+      if (Uses)
         continue;
       if (FPSelect    ? Negative != !LaneWitness.empty()
           : Store     ? Negative != storeMismatch(Dag).has_value()
@@ -1669,8 +1711,7 @@ struct Session {
       Row["explain"] = std::move(Trace);
     }
     if (Status == "UNKNOWN") {
-      auto Reason =
-          searchReason(Failures, "neither proof nor counterexample checked");
+      auto Reason = searchReason(Failures, OpenReason);
       Status = openStatus(Reason).str();
       Row["reason"] = Reason;
       Row["failures"] = std::move(Failures);
@@ -3528,8 +3569,15 @@ struct Session {
                   : !InterfaceGap.empty()
                       ? V(O{{"kind", "UNSUPPORTED"}, {"reason", InterfaceGap}})
                       : bindGMIR(p, analysis, Location, Profile, FileDiff);
-      Facts.hidePrivateMemory(*binding.getAsObject());
-      Facts.limitChoices(*binding.getAsObject());
+      auto LimitObservations = [&](O &Binding, bool Hide) {
+        for (auto *Program : {&Binding, Binding.getObject("refutation")})
+          if (Program) {
+            if (Hide)
+              Facts.hidePrivateMemory(*Program);
+            Facts.limitChoices(*Program);
+          }
+      };
+      LimitObservations(*binding.getAsObject(), /*Hide=*/true);
       auto kind = str(obj(binding), "kind");
       auto BindingFile = "binding-" + std::to_string(i) + ".json";
       if (!InterfaceSpec.empty())
@@ -3770,9 +3818,8 @@ struct Session {
             auto Back = bindGMIR({p.identity, p.now, p.old}, analysis,
                                  ReverseLocation, Profile, FileDiff);
             reverse = std::move(*Back.getAsObject());
-            if (Facts.PrivateEnds && reverse.getObject("memory"))
-              Facts.hidePrivateMemory(reverse);
-            Facts.limitChoices(reverse);
+            LimitObservations(reverse,
+                              Facts.PrivateEnds && reverse.getObject("memory"));
           } else if (kind == "Branch") {
             std::swap(reverse["old"], reverse["new"]);
           } else if (kind == "Memory" &&

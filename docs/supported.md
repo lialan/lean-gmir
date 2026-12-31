@@ -121,32 +121,65 @@ choice that permits it.
 
 | Operation | Result in the model |
 | --- | --- |
-| `G_IMPLICIT_DEF` | One arbitrary defined value for each execution of the instruction. It is not poison. |
+| `G_IMPLICIT_DEF` | A register without a value. Each use reads one arbitrary defined value, and two uses can read different values. The value is not poison. |
 | `G_FREEZE` | The operand, if it is defined. If the operand is poison, one arbitrary defined value that all uses share. |
-| `G_ANYEXT` | The operand in the low bits and arbitrary high bits. Poison if the operand is poison. |
+| `G_ANYEXT` | The operand in the low bits and arbitrary high bits that all uses share. Poison if the operand is poison. |
 
-LLVM can give each use of an undefined value a different value, and the result of
-an operation on such a value can also be undefined (LangRef, "Undefined Values").
-The model gives one value to all uses. So a function or a rewrite is `UNSUPPORTED`
-if on one side a value depends on a `G_IMPLICIT_DEF`, an `IMPLICIT_DEF` or an operand
-with the flag `undef`, and one of these conditions is true:
+An `undef` "variable" of LLVM can change its value over its live range (LangRef, "Undefined Values"). These
+rules follow:
 
-- The value has more than one use. The operands of one `G_PHI` are one use.
-- Its use can execute more than one time, for example in a loop.
-- Another result of the same instruction also has a use. The results of
-  `G_UNMERGE_VALUES` do not have this limit.
-- An instruction copies one part of the value to more than one place, for example a `G_SHUFFLE_VECTOR` that repeats a lane
-  without a value. The tool has a list of the opcodes that do not copy a part. Each other opcode counts as an instruction that
-  copies.
-- LLVM replaces the operation by an undefined value, but the operation cannot give each value: `G_FPTOSI`, `G_FPTOUI`, a
-  pointer cast to a larger type, and a shift or a lane read whose undefined operand is always in range.
-- The function stores the value, and a later instruction can load from memory.
-- A physical register holds the value at the end of a block, and a later block
-  can read this register.
+- A use is one operand of one instruction. So `G_XOR %u, %u` can have each value, if `%u` is a `G_IMPLICIT_DEF`. In a loop, each
+  execution of the use reads another value.
+- `COPY` and `G_PHI` are not uses. Their result also has no value, and each use of the result reads its own value. If only
+  some edges of a `G_PHI` bring a register without a value, this is true only for an execution through such an edge. A `G_PHI`
+  of this type with a floating-point flag and more than one use is `UNSUPPORTED`.
+- All uses of a `G_FREEZE` read one value.
 
-The reason names the register. The result of `G_FREEZE` is one value and has none of
-these limits. For selected AArch64 register transfers, the tool counts the uses of
-each undefined byte, and not the uses of the register.
+#### A value that depends on an undefined value
+
+LLVM uses two readings for the result of an instruction that has an undefined operand:
+
+1. The result is one value for all its uses. The GlobalISel combine `same_val_zero` uses this reading: it replaces
+   `G_XOR %a, %a` by 0 for each `%a`.
+2. The result is also undefined, and each use can read another value. LangRef: "%A = add %X, undef ... Safe: %A = undef", and a
+   load after `store undef` gives `undef`. The combine `propagate_undef_any_op` uses this reading.
+
+The tool gives a verdict only if it is right in both readings:
+
+| Verdict | Old side | New side |
+| --- | --- | --- |
+| `PROVED` | One value for all uses of a result | An arbitrary value for each use of a result |
+| `REFUTED` | An arbitrary value for each use of a result | One value for all uses of a result |
+
+If neither claim has a proof, the answer is `UNKNOWN`, and the reason names the register. The readings differ only for a result that depends on a
+`G_IMPLICIT_DEF` without a `G_FREEZE` between them, and only if one of these conditions is true:
+
+- The result has more than one use, or its use can execute more than one time.
+- The result comes from a load after a store of such a value. The tool does not compare the addresses.
+- Another result of the same instruction also has a use. The results of `G_UNMERGE_VALUES` do not have this condition.
+- The instruction copies one part of an undefined operand to more than one place, for example a `G_SHUFFLE_VECTOR` that repeats a lane
+  without a value. The tool has a list of the opcodes that do not copy a part. Each other opcode counts as an instruction that copies.
+- LLVM replaces the operation by an undefined value, but the operation cannot give each value: `G_FPTOSI`, `G_FPTOUI`, a pointer cast to
+  a larger type, and a shift or a lane read whose undefined operand is always in range.
+- The result is the condition of a branch or the address of an access. This is undefined behavior. So there is no proof if the new side
+  has it, and no counterexample if the old side has it.
+
+For a vector, the tool uses this rule for each lane. The arbitrary value of a use is poison if the result is poison.
+
+If the two functions are equal, each reading gives them the same results, so the answer can be `PROVED`. The Lean proof is then about
+the first reading, and `undefinedUses.equalFunctions` is `true` in the report. The function `equalFunctions` in `mir-infra/gmir/Binding.cpp`
+compares the two functions after it gives the registers new numbers. It is trusted code, and Lean does not check its answer.
+
+These forms are `UNSUPPORTED` if a value that depends on an undefined value has more than one use, or if an instruction copies a part of it:
+
+- The undefined value comes from an `IMPLICIT_DEF` or from an operand with the flag `undef`. For selected AArch64 register transfers, the tool
+  counts the uses of each undefined byte, and not the uses of the register.
+- A physical register holds the value, or the function is not in SSA form.
+- The value is in a rewrite file, except in a rewrite with `G_FREEZE` and in the RISC-V slide lowering.
+- An atomic access, a volatile load or a call can read a stored value of this type.
+
+**Limit:** all uses of a `G_ANYEXT` read the same high bits in the model. LLVM does not promise this: some combines replace a `G_ANYEXT` of
+an undefined value by a `G_IMPLICIT_DEF`, and `merge_of_x_and_undef` makes a `G_ANYEXT` from an undefined part.
 
 ## Verdicts and exit codes
 

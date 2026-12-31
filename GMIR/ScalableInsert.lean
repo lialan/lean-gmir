@@ -62,25 +62,34 @@ theorem slideZero (tail src : Nat → Value 64) (x : Value 64) (j : Nat) :
   · simp [twoSlides, down2, words32, h, show 2*j ≠ 1 by omega,
       show 2*j ≠ 0 by omega, show (2*j+1)/2 = j by omega, rejoin]
 
+/-- Each of the two slides reads a value of its own for the undefined tail. -/
+def undefSlides (first second src : Nat → Value 64) (x : Value 64) (j : Nat) :=
+  let lo := down2 (words32 first) (words32 src) (half false x)
+  let hi := down2 (words32 second) lo (half true x)
+  pack (hi (2*j)) (hi (2*j+1))
+
+theorem undefSlides_zero (first second src : Nat → Value 64) (x : Value 64) :
+    undefSlides first second src x 0 = x := rejoin x
+
 theorem slideInsert {n : Nat} (v : Nat → Value 64)
-    (tmp : Nat → Value 64) (x : Value 64) (idx : Fin (n)) :
-    slide (fun i => v i.val) (twoSlides tmp v x) idx.val (idx.val+1) =
+    (first second : Nat → Value 64) (x : Value 64) (idx : Fin (n)) :
+    slide (fun i => v i.val) (undefSlides first second v x) idx.val (idx.val+1) =
       insertLane (fun i => v i.val) x idx.val (n := n) := by
   funext i
   by_cases he : i.val = idx.val
-  · simp [slide, insertLane, idx.isLt, he, slideZero]
+  · simp [slide, insertLane, idx.isLt, he, undefSlides_zero]
   · simp [slide, insertLane, idx.isLt, he, show ¬(idx.val ≤ i.val ∧ i.val < idx.val + 1) by omega]
 
 
-theorem slideRV32 {n : Nat} (hn : n < 2^32) (v tmp : Nat → Value 64)
+theorem slideRV32 {n : Nat} (hn : n < 2^32) (v first second : Nat → Value 64)
     (x : Value 64) (idx : BitVec 32) (i : Fin n) :
     Refines (insertLane (fun j => v j.val) x idx.toNat i)
-      (slide (fun j => v j.val) (twoSlides tmp v x) idx.toNat (idx+1).toNat i) := by
+      (slide (fun j => v j.val) (undefSlides first second v x) idx.toNat (idx+1).toNat i) := by
   by_cases h : idx.toNat < n
   · have hvl : (idx + 1).toNat = idx.toNat + 1 := by
       simp [BitVec.toNat_add, Nat.mod_eq_of_lt (show idx.toNat + 1 < 2^32 by omega)]
     rw [hvl]
-    have eq := slideInsert v tmp x (⟨idx.toNat, h⟩ : Fin n)
+    have eq := slideInsert v first second x (⟨idx.toNat, h⟩ : Fin n)
     rw [eq]
     exact selfRefines _
   · simp [insertLane, h, Refines]

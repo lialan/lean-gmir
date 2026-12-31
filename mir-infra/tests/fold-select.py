@@ -7,7 +7,6 @@ import sys
 gm = ".lake/build/bin/gmir"
 source = Path(__file__).resolve().parents[2] / ".build/llvm/src/llvm/test/CodeGen/AMDGPU/GlobalISel"
 folder = Path("select-folds")
-REPEATED = "depends on a register without a value, and it has more than one use"
 
 
 def check_pass():
@@ -16,14 +15,14 @@ def check_pass():
          "--forward", "--strict-ci", "--no-cache", "--output", folder], stdout=subprocess.PIPE)
     assert result.returncode == 6, result.stdout
     report = json.loads(result.stdout)
-    assert report["counts"] == {"PROVED": 44, "UNSUPPORTED": 1}
+    assert report["counts"] == {"PROVED": 44, "UNKNOWN": 1}
     run, = report["runs"]
     assert len(run["unchangedFunctions"]) == 10
     rows = run["functions"]
-    # LLVM can give each use of the undefined lane another value.
+    # The new code reads %const_vec3 two times, and one of its lanes has no value. There is no proof if each use reads
+    # another value.
     undef = rows.pop("fold_add_into_select_v2s32_nonsplat_undef")
-    assert undef["status"] == "UNSUPPORTED" and "claim" not in undef
-    assert undef["reason"].endswith(REPEATED), undef
+    assert undef["status"] == "UNKNOWN" and "in each LLVM reading of an undefined value: new G_BUILD_VECTOR" in undef["reason"], undef
     for row in rows.values():
         assert row["scope"] == "Function" and row["theorem"] == "programVerified"
         assert row["pairCheck"] == "pass" and row["direction"] == "new_refines_old"
@@ -69,14 +68,13 @@ def check_controls():
     # The function has no input, so there is only one witness.
     assert [end[2] for end in row["witness"][1]] == [[0x80000000], [0]]
 
-    # Two uses of one undefined register can have two values, so the model with one value has no answer.
+    # Two uses of one G_IMPLICIT_DEF read two values, so a second definition changes nothing.
     shared = """    %x:_(i32) = G_IMPLICIT_DEF
     %r:_(<2 x i32>) = G_BUILD_VECTOR %x, %x
     S_ENDPGM 0, implicit %r"""
     split = shared.replace("    %r:", "    %y:_(i32) = G_IMPLICIT_DEF\n    %r:")
-    row = compare("split_pick", shared, split.replace("%x, %x", "%x, %y"), 3)
-    assert row["status"] == "UNSUPPORTED" and "claim" not in row
-    assert row["reason"].endswith(REPEATED), row
+    row = compare("split_pick", shared, split.replace("%x, %x", "%x, %y"), 0)
+    assert row["status"] == "PROVED" and row["scope"] == "Function", row
 
     pointer = """    %p:_(p3) = G_CONSTANT i32 7
     S_ENDPGM 0, implicit %p"""

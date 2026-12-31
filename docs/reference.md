@@ -1050,6 +1050,21 @@ dependencies change, Lean loads the imports normally. `--no-cache` has two effec
 and it turns off the store of [the library check](#the-check-of-the-lean-library).
 Both settings also apply to strict replay of these comparisons.
 
+### Results that depend on an undefined value
+
+LLVM has two readings for the result of an instruction with an undefined operand
+([the rule](supported.md#a-value-that-depends-on-an-undefined-value)). If they differ for a pair of functions, the
+row has the field `undefinedUses`:
+
+```json
+"undefinedUses": {"equalFunctions": false,
+ "value": "new G_ADD: %3 depends on a register without a value, and it has more than one use"}
+```
+
+`value` names the side, the instruction and the register. If `equalFunctions` is `true`, the two functions are equal, and the proof is about one of
+the readings. The file `binding-N.json` has the programs of the proof, and in `refutation` the programs of a counterexample.
+Replay makes both again. A rewrite that this rule leaves open has only a reason.
+
 ### Limits of a search
 
 `prove`, `verify`, `diff`, `pass`, `offline`, `review` and `validate` search for a proof and for a

@@ -1996,15 +1996,6 @@ std::string effectSource(const O &b, bool negative, const A *Inputs,
   } else if (Context) {
     emitStoreContext(s, b);
   } else if (Fixed) {
-    if (const auto *Shared = b.getObject("sharedPicks")) {
-      // A counterexample under one interpretation alone is inconclusive.
-      if (negative)
-        return {};
-      s << "namespace Shared\n";
-      if (!emitFixedProof(s, *Shared, false))
-        return {};
-      s << "end Shared\n";
-    }
     if (!emitFixedProof(s, b, negative))
       return {};
   } else if (Reads) {
@@ -2033,8 +2024,6 @@ std::string effectSource(const O &b, bool negative, const A *Inputs,
     if (isLicensed(b) &&
         StringRef(source).contains(("\ntheorem " + Name + " :").str()))
       s << ", ``" << Name;
-  if (b.get("sharedPicks"))
-    s << ", ``Shared.programVerified, ``Shared.verified";
   if (b.get("volatilePrefix"))
     s << ", ``suffixVerified";
   if (!Canon && !Flow)

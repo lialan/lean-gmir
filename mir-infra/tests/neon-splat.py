@@ -21,24 +21,28 @@ def check_splats():
     command = next(line[7:] for line in path.read_text().splitlines() if line.startswith("# RUN: "))
     rows = run("splat", 6, "pass", path, "--run", command)
     assert len(rows) == 15
-    # In the other functions the insert and the shuffle read one undefined register. LLVM can give each of the two uses
-    # another value, and the model has one value.
-    proved = {name for name, row in rows.items() if row["status"] != "UNSUPPORTED"}
-    assert proved == {"build_vector", "build_vector_rhs"}, proved
-    for name, row in rows.items():
-        if name not in proved:
-            assert row["reason"].endswith("depends on a register without a value, and it has more than one use"), row
-            continue
+    # The new code uses the result of an insert into an undefined vector two times, and one of its lanes has no value. There is
+    # no proof if each use reads another value.
+    row = rows.pop("not_all_zeros_with_undefs")
+    assert row["status"] == "UNKNOWN" and "in each LLVM reading of an undefined value: new G_INSERT_VECTOR_ELT" in row["reason"], row
+    for row in rows.values():
         assert row["scope"] == "Function" and row["status"] == "PROVED", row
         assert row["direction"] == "new_refines_old" and row["pairCheck"] == "pass"
         assert row["composition"] == "choice-value" and row["theorem"] == "programVerified"
+    index = rows["splat_8xi8"]["index"]
+    binding = json.loads(Path(f"splat/binding-{index}.json").read_bytes())
+    before = binding["effects"][0]["insts"]
+    assert sum(inst[3] == "G_IMPLICIT_DEF" for inst in before) == 8
+    assert [inst[4] for inst in before if inst[3] == "G_TRUNC"] == [[["read", 32, 0]]]
+    assert ["G_TRUNC", [8], [["in", 0, 32]]] in binding["dag"]["nodes"]
 
 
 def check_controls():
     paths = Path("old.mir"), Path("new.mir")
     for after, path in enumerate(paths):
-        # Selecting even one lane from the second operand reads the undef
-        # twice, once in the insert and again in the shuffle.
+        # The insert and the shuffle read the undefined vector, and each
+        # one reads its own value. So the old lane 1 can have each defined
+        # value. The proof does not use that $w0 is defined, so it stays open.
         path.write_text(f"""--- |
   target triple = "aarch64"
   define void @selected() {{ ret void }}
@@ -71,8 +75,7 @@ body: |
 ...
 """)
     rows = run("controls", 4, "diff", *paths, "--forward")
-    assert rows["selected"]["status"] == "UNSUPPORTED"
-    assert rows["selected"]["reason"] == "choice use count"
+    assert rows["selected"]["status"] == "UNKNOWN", rows["selected"]
     row = rows["misplaced"]
     assert row["status"] == "REFUTED" and row["scope"] == "Function", row
     assert row["witness"] == [[], [[0x5678, 0], [0, 0x5678], [0, 0], [0, 0]]], row
@@ -86,6 +89,6 @@ else:
         replay = json.loads(subprocess.check_output([gm, "replay", "--strict", "--evidence", name]))
         assert replay["status"] == "ACCEPTED" and replay["libraryChecks"] == 1
         if name == "controls":
-            assert replay["summary"]["refuted"] == 1 and replay["summary"]["unsupported"] == 1
+            assert replay["summary"]["refuted"] == 1 and replay["summary"]["unknown"] == 1
         else:
-            assert replay["summary"]["proven"] == 2 and replay["summary"]["unsupported"] == 13
+            assert replay["summary"]["proven"] == 14 and replay["summary"]["unknown"] == 1

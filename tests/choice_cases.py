@@ -70,7 +70,8 @@ bb.3:
 %b:_(i2) = G_SUB %p, %zero
 %r:_(i2) = G_XOR %a, %b
 S_ENDPGM 0, implicit %r(i2)"""
-# IMPLICIT_DEF gives each use a new value. The model of G_IMPLICIT_DEF gives the definition one value.
+# IMPLICIT_DEF gives each use a new value. The Lean model of G_IMPLICIT_DEF gives the definition one value, and the
+# import makes one definition for each use (splitUndefined in mir-infra/gmir/Expand.cpp).
 EACH_USE = "%u:vgpr_32(i2) = IMPLICIT_DEF\n"
 ONE_VALUE = "%u:_(i2) = G_IMPLICIT_DEF\n"
 FREEZE_UNDEFINED = "%f:_(i2) = G_FREEZE %u\n"

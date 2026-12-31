@@ -14,7 +14,7 @@ result to a register. The consequences are the choice rules of the model:
 
 | Site | Operation | Result |
 |---|---|---|
-| `pick` | `G_IMPLICIT_DEF`, an `undef` operand, one use of an `IMPLICIT_DEF` register | any defined value |
+| `pick` | one use of a `G_IMPLICIT_DEF` or `IMPLICIT_DEF` register, an `undef` operand | any defined value |
 | `freeze` | `G_FREEZE` | the operand, or any defined value for poison |
 | `anyext` | `G_ANYEXT` | the operand in the low bits, any high bits, poison for poison |
 | `use` | one use of a register that `IMPLICIT_DEF` defines on some paths only | the register, or any defined value if its flag is 1 |
@@ -32,9 +32,10 @@ Thus there is one contract for deterministic and nondeterministic programs.
 `Program.withChoices_refinesOn` proves that a program without sites has the
 same claim in both models.
 
-For `G_IMPLICIT_DEF`, `pick` gives one value to all reads of a definition. LLVM
-`undef` can give each read another value. A program for which the two readings
-can differ must not get a function verdict from this model.
+`G_IMPLICIT_DEF` has the same rule: LangRef "Undefined Values" lets an `undef`
+"variable" change its value over its "live range". Here `pick` gives one value to
+all reads of its result, so the importer (`splitUndefined` in
+`mir-infra/gmir/Expand.cpp`) gives each use a `pick` of its own.
 
 This file adds only the sites. The meaning of each other instruction, its flags
 and its traps are `Inst.exec`, and a branch on poison is undefined by `Jump.exec`.

@@ -186,7 +186,7 @@ struct DivisionGuards {
 };
 V program(const Graph &, const std::map<std::string, unsigned> &, StringRef,
           bool Mixed = false, bool PickAddress = false, bool FP = false,
-          unsigned VolatilePrefix = 0, bool SharePicks = false);
+          unsigned VolatilePrefix = 0);
 V splicePlan(A &, const O &, const A &);
 void refuteTuple(raw_ostream &, const O &, const O *);
 void emitBadReturn(raw_ostream &, const O *, StringRef);
@@ -233,12 +233,27 @@ constexpr llvm::StringLiteral InBoundsCheck = "G_PTR_ADD.inbounds";
 std::optional<ExpandedPair> expandPointerFlags(const Pair &P,
                                                const O &Analysis);
 // The number of an instruction and the reason, if a value that depends on a
-// register without a value has more than one use. LLVM can give each use
-// another value, and the models cannot.
+// register without a value has more than one use, and splitUndefined does not
+// give each use another value.
 std::optional<std::pair<unsigned, std::string>> sharedUndefined(const O &Facts);
 std::optional<std::pair<unsigned, std::string>>
-sharedUndefined(const O &Function, unsigned Inputs,
-                ArrayRef<StringRef> Returns);
+sharedUndefined(const O &Function, unsigned Inputs, ArrayRef<StringRef> Returns,
+                bool EachUse);
+// LLVM has two readings for a value that depends on a G_IMPLICIT_DEF: it is one
+// value for all uses, or each use has another value. `Every`: the readings
+// differ for one side of the pair. `Trap`: this side branches on such a value
+// or uses it as an address, and this is undefined behavior.
+struct UndefinedReading {
+  bool Every = false, Trap = false;
+  unsigned Row = 0;
+  std::string Reason;
+};
+// Give each use of a G_IMPLICIT_DEF a definition of its own. For a side with
+// `Every`, also give each use of a value that depends on one an arbitrary
+// value. Nothing, if no side changes.
+std::optional<ExpandedPair> splitUndefined(const Pair &P, const O &Analysis,
+                                           std::array<bool, 2> Every,
+                                           UndefinedReading (&Readings)[2]);
 // Make a G_PHI without flags and a G_SELECT with its flags from each
 // floating-point G_PHI. `Origin` gives the original number of each instruction.
 V splitPhis(const O &Facts, std::vector<unsigned> &Origin);
@@ -266,6 +281,8 @@ V bindGMIR(const Pair &P, const O &Analysis, O &Location, StringRef Profile,
 // The binding states one permitted behavior of the old side. A proof is valid,
 // but a counterexample or a claim with swapped sides is not.
 bool selectsSource(const O &Binding);
+// The reason of an open claim, if the readings of an undefined value differ.
+std::string undefinedReason(StringRef Uses);
 // Swap the two programs of a choice or memory claim. A claim that fixes the
 // choices of one direction needs a new binding instead.
 bool needsReverseBinding(const O &Binding);

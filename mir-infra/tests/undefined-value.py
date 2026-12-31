@@ -1,8 +1,9 @@
-"""A value that depends on a register without a value and that has more than one use gets no verdict.
+"""Check the two readings of an undefined value.
 
-LangRef, "Undefined Values": 'an `undef` "variable" can arbitrarily change its value over its "live range"', and an operation on
-such a value can also have an undefined result. The models give one value to all uses of a register, so an answer can be wrong
-for such a function. The result of G_FREEZE is one value, and a value with one use has the same meaning in both readings."""
+LangRef, "Undefined Values": 'an `undef` "variable" can arbitrarily change its value over its "live range"'. So each use of a
+G_IMPLICIT_DEF reads its own value. For the result of an instruction with an undefined operand, LLVM has two readings: one value
+for all uses (the combine same_val_zero), or an undefined result ("%A = add %X, undef ... Safe: %A = undef", and
+propagate_undef_any_op). A proof and a counterexample must be right in both. G_FREEZE makes one value for all its uses."""
 import json
 from pathlib import Path
 import subprocess
@@ -13,12 +14,6 @@ generic, selected, rewrites = Path("undefined-generic"), Path("undefined-selecte
 interface = Path("undefined-interface")
 aarch64, amdgpu = Path("undefined-aarch64"), Path("undefined-amdgpu")
 P, R, N, S = "PROVED", "REFUTED", "UNKNOWN", "UNSUPPORTED"
-USES = "depends on a register without a value, and it has more than one use"
-AGAIN = "depends on a register without a value, and its use can execute more than one time"
-READ = "a stored value depends on a register without a value, and a later G_LOAD can read it"
-COUNT = "choice use count"
-COPIES = "depends on a register without a value, and the instruction copies a part of it to more than one place"
-LIMITED = "depends on a register without a value, and LLVM can give the result a value that the operation cannot give"
 HEAD = """--- |
   target triple = "amdgcn-amd-amdhsa"
 """
@@ -71,6 +66,12 @@ def diamond(entry, join, value):
                  "successors: %bb.3", "G_BR %bb.3", "bb.3:", *join, *ret(value)])
 
 
+def flag(name):
+    """A G_PHI with an undefined value on one edge and two uses."""
+    lines = diamond(["%u:_(f32) = G_IMPLICIT_DEF"], [f"%q:_(f32) = {name}G_PHI %u(f32), %bb.1, %fx(f32), %bb.2"], "%x")
+    return [*lines[:-3], "$vgpr0 = COPY %q(f32)", "$vgpr3 = COPY %q(f32)", lines[-1]]
+
+
 def loop(entry, phis, body, value):
     """The loop ends after its first iteration if %x is 0 or 1."""
     return flow(["bb.0:", "successors: %bb.1", X, ZERO, ONE, *entry, "G_BR %bb.1", "bb.1:", "successors: %bb.1, %bb.2",
@@ -78,12 +79,21 @@ def loop(entry, phis, body, value):
                  "%c:_(i1) = G_ICMP intpred(ult), %n1(i32), %x", "G_BRCOND %c(i1), %bb.1", "G_BR %bb.2", "bb.2:", *ret(value)])
 
 
-NOTHING = one(ZERO, *ret("%z"))
-PART = "%q:_(i32) = G_PHI %u(i32), %bb.1, %x(i32), %bb.2"
+def twice(entry, body):
+    """The loop has two iterations. The search has one step for each block, so two blocks after the loop make it long enough."""
+    return flow(["bb.0:", "successors: %bb.1", X, ZERO, ONE, "%k2:_(i32) = G_CONSTANT i32 2", *entry, "G_BR %bb.1", "bb.1:",
+                 "successors: %bb.1, %bb.2", "%n:_(i32) = G_PHI %z(i32), %bb.0, %n1(i32), %bb.1",
+                 "%s:_(i32) = G_PHI %z(i32), %bb.0, %t(i32), %bb.1", *body, "%n1:_(i32) = G_ADD %n, %k1",
+                 "%c:_(i1) = G_ICMP intpred(ult), %n1(i32), %k2", "G_BRCOND %c(i1), %bb.1", "G_BR %bb.2", "bb.2:",
+                 "successors: %bb.3, %bb.4", "%d:_(i1) = G_ICMP intpred(eq), %x(i32), %z", "G_BRCOND %d(i1), %bb.3", "G_BR %bb.4",
+                 "bb.3:", "successors: %bb.4", "G_BR %bb.4", "bb.4:", *ret("%t")])
+
+
 V = "<2 x i32>"
 PAIR = ["%x:_(i32) = COPY $vgpr0", "%y:_(i32) = COPY $vgpr1", f"%n:_({V}) = G_BUILD_VECTOR %x(i32), %y(i32)",
         "%k1:_(i32) = G_CONSTANT i32 1", f"%k:_({V}) = G_BUILD_VECTOR %k1(i32), %k1(i32)"]
-WIDE = f"%u:_({V}) = G_IMPLICIT_DEF"
+
+
 RESULT = [f"$vgpr0_vgpr1 = COPY %r({V})", "S_ENDPGM 0, implicit $vgpr0_vgpr1"]
 # Copy each lane of %a, and add the two copies.
 PARTS = [f"%s:_(<4 x i32>) = G_SHUFFLE_VECTOR %a({V}), %n, shufflemask(0, 0, 1, 1)",
@@ -91,42 +101,149 @@ PARTS = [f"%s:_(<4 x i32>) = G_SHUFFLE_VECTOR %a({V}), %n, shufflemask(0, 0, 1, 
          "%r1:_(i32) = G_ADD %b2, %b3", f"%r:_({V}) = G_BUILD_VECTOR %r0(i32), %r1(i32)", *RESULT]
 
 
-def doubled(*body):
-    """2 * %a as a shift and as a sum of two uses of %a."""
-    return [one(*PAIR, *body, f"%r:_({V}) = {last}", *RESULT) for last in ("G_SHL %a, %k", "G_ADD %a, %a")]
+def doubled(*body, ops=("G_SHL %a, %k", "G_ADD %a, %a")):
+    """2 * %a as a shift and as a sum of two uses of %a. The sum is odd for two different values of %a."""
+    return [one(*PAIR, *body, f"%r:_({V}) = {last}", *RESULT) for last in ops]
 
 
-# The old side, the new side and the answer. For UNSUPPORTED, the end of the reason.
+def copied(*body):
+    """2 * %a as a shift and as a sum of two lanes that one shuffle copies from %a. Each register has one use."""
+    return doubled(*body)[0], one(*PAIR, *body, *PARTS)
+
+
+def undefined(kind, name="%u"):
+    return f"{name}:_({kind}) = G_IMPLICIT_DEF"
+
+
+def folded(kind, op, back=P):
+    """An operation that the combiner replaces by G_IMPLICIT_DEF, because its operands are undefined."""
+    return (*doubled(undefined(kind), f"%a:_({V}) = {op}"), N, back)
+
+
+def branch(value, result="%z"):
+    """The branch reads %u + %x or %x, and each way gives the same result."""
+    return flow(["bb.0:", "successors: %bb.1, %bb.2", X, ZERO, ONE, UNDEF, "%a:_(i32) = G_ADD %x, %u",
+                 f"%c:_(i1) = G_ICMP intpred(eq), {value}(i32), %z", "G_BRCOND %c(i1), %bb.1", "G_BR %bb.2", "bb.1:",
+                 "successors: %bb.2", "G_BR %bb.2", "bb.2:", *ret(result)])
+
+
+def inverted(lines):
+    """The same function with the opposite condition and the two destinations exchanged."""
+    swap = {"G_BRCOND %c(i1), %bb.1": "G_BRCOND %c(i1), %bb.2", "G_BR %bb.2": "G_BR %bb.1"}
+    return [swap.get(line, line).replace("intpred(eq)", "intpred(ne)") for line in lines]
+
+
+SUM_TWICE = doubled(undefined(V), f"%a:_({V}) = G_ADD %n, %u")[1]
+NOTHING = one(ZERO, *ret("%z"))
+SAME = "%t:_(i32) = COPY %s(i32)"
+SUM = "%s:_(i32) = G_PHI %z(i32), %bb.0, %t(i32), %bb.1"
+PART = "%q:_(i32) = G_PHI %u(i32), %bb.1, %x(i32), %bb.2"
+# The old side, the new side, the answer and the answer of the other direction.
 CASES = {
-    # The sum is odd for two different values of %a.
-    "vector_sum": (*doubled(WIDE, f"%a:_({V}) = G_ADD %n, %u"), USES),
-    "vector_copy": (*doubled(WIDE, f"%b:_({V}) = G_ADD %n, %u", f"%a:_({V}) = COPY %b({V})"), USES),
-    "vector_lane": (*doubled(UNDEF, f"%a:_({V}) = G_BUILD_VECTOR %u(i32), %x(i32)"), USES),
-    # Each register has one use, but the shuffle puts one undefined lane into two lanes. The combiner makes such a shuffle a
-    # G_IMPLICIT_DEF (propagate_undef_all_ops_shuffle_vector), so the two lanes can be different.
-    "copied": (doubled(WIDE, f"%a:_({V}) = G_ADD %n, %u")[0], one(*PAIR, WIDE, f"%a:_({V}) = G_ADD %n, %u", *PARTS), COPIES),
+    # The two operands are different, so the result can be each value.
+    "xor": (NOTHING, one(UNDEF, XOR, *ret("%r")), R, P),
+    "copy": (NOTHING, one(UNDEF, "%v:_(i32) = COPY %u(i32)", "%r:_(i32) = G_XOR %v, %v", *ret("%r")), R, P),
+    # LangRef: %E and %F of the example are not opposite.
+    "compare": (NOTHING, one("%k:_(i32) = G_CONSTANT i32 4", UNDEF, "%a:_(i1) = G_ICMP intpred(ult), %u(i32), %k",
+                             "%b:_(i1) = G_ICMP intpred(uge), %u(i32), %k", "%o:_(i1) = G_AND %a, %b",
+                             "%r:_(i32) = G_ZEXT %o(i1)", *ret("%r")), R, P),
+    # The combiner makes the G_ADD a G_IMPLICIT_DEF (propagate_undef_any_op). With two uses, this change is right only if the
+    # result of the G_ADD is undefined. With one use it is right in both readings, but the tool has no proof.
+    "propagate": (flow(one(X, UNDEF, "%a:_(i32) = G_ADD %u, %x", *ret("%a"))),
+                  flow(one(X, "%a:_(i32) = G_IMPLICIT_DEF", *ret("%a"))), N, N),
+    "propagate_twice": (flow(one(X, UNDEF, "%a:_(i32) = G_ADD %u, %x", "%r:_(i32) = G_XOR %a, %a", *ret("%r"))),
+                        flow(one(X, "%a:_(i32) = G_IMPLICIT_DEF", "%r:_(i32) = G_XOR %a, %a", *ret("%r"))), N, N),
+    # All uses of a G_FREEZE read one value.
+    "frozen": (NOTHING, one(UNDEF, FREEZE, "%r:_(i32) = G_XOR %f, %f", *ret("%r")), P, N),
+    # A store is a use, and the result is another use. A load after the store does not give one value.
+    "store_result": (flow(one(PTR, X, UNDEF, store("%u"), *ret("%u"))),
+                     flow(one(PTR, X, UNDEF, store("%u"), "%v:_(i32) = G_IMPLICIT_DEF", *ret("%v"))), P, P),
+    "store_inputs": (flow(one(PTR, X, UNDEF, store("%u"), *ret("%u"))),
+                     flow(one(PTR, X, "%y:_(i32) = COPY $vgpr2", store("%x"), *ret("%y"))), N, R),
+    "store_read": (flow(one(PTR, X, ZERO, store("%x"), *ret("%z"))),
+                   flow(one(PTR, X, UNDEF, store("%u"), load("%a"), load("%b"), "%r:_(i32) = G_XOR %a, %b", store("%x"),
+                            *ret("%r"))), N, N),
+    # Only one edge has no value. On the other edge the two operands are equal.
+    "store_forward": (flow(one(PTR, X, UNDEF, store("%u"), load("%a"), *ret("%a"))),
+                      flow(one(PTR, X, UNDEF, "%w:_(i32) = G_IMPLICIT_DEF", store("%u"), *ret("%w"))), N, N),
+    "phi": (diamond([], ["%q:_(i32) = G_PHI %z(i32), %bb.1, %z(i32), %bb.2"], "%q"),
+            diamond([UNDEF], [PART, "%r:_(i32) = G_XOR %q, %q"], "%r"), R, N),
+    # The new side inverts the branch, and one way brings a register without a value. The two readings differ only in
+    # "inverted_twice". The model for it, with a floating-point operation, needs the same branch on both sides.
+    "inverted": (diamond([UNDEF], [PART], "%q"), inverted(diamond([UNDEF], [PART], "%q")), P, P),
+    "inverted_wrong": (diamond([UNDEF], [PART], "%q"),
+                       [line.replace("(eq)", "(ne)") for line in diamond([UNDEF], [PART], "%q")], R, R),
+    "inverted_twice": (diamond([], [], "%z"), inverted(diamond([UNDEF, "%a:_(i32) = G_ADD %x, %u"],
+                                                               ["%r:_(i32) = G_XOR %a, %a"], "%r")), S, None),
+    # A flag can make the value of one use poison and not the value of the other use. The model has no such value.
+    "phi_flag": (flag(""), flag("nnan "), S, None),
+    # Two uses in one iteration, and a G_PHI that has no value in all iterations, or in the first one only.
+    "loop": (loop([], [], [], "%z"),
+             loop([UNDEF], [], ["%a:_(i32) = G_XOR %n, %u", "%b:_(i32) = G_XOR %a, %u", "%t:_(i32) = G_XOR %b, %n"], "%t"), R, N),
+    "loop_phi": (loop([], [], [], "%z"),
+                 loop([UNDEF], ["%s:_(i32) = G_PHI %u(i32), %bb.0, %s(i32), %bb.1"], ["%r:_(i32) = G_XOR %s, %s"], "%r"), R, N),
+    "loop_first": (loop([], [], [], "%z"),
+                   loop([UNDEF], ["%s:_(i32) = G_PHI %u(i32), %bb.0, %n1(i32), %bb.1"], ["%r:_(i32) = G_XOR %s, %s"], "%r"), R, N),
+    # One use that each iteration executes: the same as a definition in the loop, so there is no counterexample. The proof
+    # method for loops does not show it. A G_FREEZE before the loop is one value.
+    "loop_moved": (loop([UNDEF], [SUM], ["%t:_(i32) = G_XOR %s, %u"], "%t"),
+                   loop([], [SUM], [UNDEF, "%t:_(i32) = G_XOR %s, %u"], "%t"), N, N),
+    "loop_twice": (twice([], [SAME]), twice([UNDEF], ["%t:_(i32) = G_XOR %s, %u"]), R, N),
+    "loop_frozen": (twice([], [SAME]), twice([UNDEF, FREEZE], ["%t:_(i32) = G_XOR %s, %f"]), N, N),
+    # Only the proof with one value for all uses of %a exists. The other direction is right in both readings.
+    "sum": (*doubled(undefined(V), f"%a:_({V}) = G_ADD %n, %u"), N, P),
+    "sum_copy": (*doubled(undefined(V), f"%b:_({V}) = G_ADD %n, %u", f"%a:_({V}) = COPY %b({V})"), N, P),
+    # nuw can make the sum poison, and a poison value stays poison for each use.
+    "sum_poison": (*doubled(undefined(V), f"%a:_({V}) = nuw G_ADD %n, %u"), N, P),
+    # The combiner can make each of these a G_IMPLICIT_DEF.
+    "trunc": folded("<2 x i64>", "G_TRUNC %u"),
+    "bitcast": folded("i64", "G_BITCAST %u"),
+    "anyext": (*doubled(undefined("<2 x i16>"), f"%a:_({V}) = G_ANYEXT %u"), S, None),
+    "fptosi": folded("<2 x f32>", "G_FPTOSI %u", N),
+    "fptoui": folded("<2 x f32>", "G_FPTOUI %u", N),
+    "ptrtoint": folded("<2 x p3>", "G_PTRTOINT %u"),
+    "inttoptr": (*doubled(undefined(V), "%p:_(<2 x p3>) = G_INTTOPTR %u", f"%a:_({V}) = G_PTRTOINT %p"), N, P),
+    "unmerge": (*doubled(undefined("<4 x i32>"), f"%a:_({V}), %o:_({V}) = G_UNMERGE_VALUES %u"), N, P),
+    "build": (*doubled(UNDEF, f"%a:_({V}) = G_BUILD_VECTOR %u(i32), %u(i32)"), N, P),
+    "shuffle": (*doubled(undefined(V), f"%a:_({V}) = G_SHUFFLE_VECTOR %u, %u, shufflemask(0, 3)"), N, P),
+    # One lane is undefined and has two uses, or only the other lane has two uses.
+    "lane": (*doubled(UNDEF, f"%a:_({V}) = G_BUILD_VECTOR %u(i32), %x(i32)"), N, P),
+    "other_lane": (*doubled(UNDEF, f"%b:_({V}) = G_BUILD_VECTOR %u(i32), %x(i32)",
+                            f"%a:_({V}) = G_SHUFFLE_VECTOR %b, %n, shufflemask(1, 3)"), P, P),
+    # The combiner makes the shuffle a G_IMPLICIT_DEF (propagate_undef_all_ops_shuffle_vector), so two copies of one undefined
+    # lane can be different.
+    "copied": (*copied(undefined(V), f"%a:_({V}) = G_ADD %n, %u"), N, P),
+    "copied_direct": (*copied(undefined(V, "%a")), N, P),
+    "copied_unmerge": (one(*PAIR, undefined(V), f"%a:_({V}) = G_ADD %n, %u", f"%a0:_(i32), %a1:_(i32) = G_UNMERGE_VALUES %a({V})",
+                           "%r0:_(i32) = G_SHL %a0, %k1", "%r1:_(i32) = G_SHL %a1, %k1",
+                           f"%r:_({V}) = G_BUILD_VECTOR %r0(i32), %r1(i32)", *RESULT),
+                       copied(undefined(V), f"%a:_({V}) = G_ADD %n, %u")[1], N, P),
+    # The real change of that combine. The old side has each pair of values in one reading only. The other direction is right in
+    # both readings, but the tool has no proof.
+    "copied_combine": (one(undefined(V), f"%r:_({V}) = G_SHUFFLE_VECTOR %u, %u, shufflemask(0, 0)", *RESULT),
+                       one(undefined(V, "%r"), *RESULT), N, N),
     # The shuffle copies the lane that has a value.
     "copied_defined": (one(*PAIR, f"%r:_({V}) = G_BUILD_VECTOR %x(i32), %x(i32)", *RESULT),
                        one(*PAIR, UNDEF, f"%w:_({V}) = G_BUILD_VECTOR %x(i32), %u(i32)",
-                           f"%r:_({V}) = G_SHUFFLE_VECTOR %w({V}), %n, shufflemask(0, 0)", *RESULT), P),
-    # unary_undef_to_undef: an integer that no f32 has is a possible result in LLVM and not in the model.
+                           f"%r:_({V}) = G_SHUFFLE_VECTOR %w({V}), %n, shufflemask(0, 0)", *RESULT), P, P),
+    # unary_undef_to_undef: LLVM can give an integer that no f32 has. In the other direction, an f32 that is out of the range gives
+    # poison.
     "limited": (one(X, "%u:_(f32) = G_IMPLICIT_DEF", "%r:_(i32) = G_FPTOSI %u(f32)", *ret("%r")),
-                one(X, "%r:_(i32) = G_IMPLICIT_DEF", *ret("%r")), LIMITED),
+                one(X, "%r:_(i32) = G_IMPLICIT_DEF", *ret("%r")), N, R),
     # The same pairs without an undefined value.
-    "vector_defined": (*doubled(f"%a:_({V}) = G_ADD %n, %k"), P),
-    "vector_wrong": (doubled(f"%a:_({V}) = G_ADD %n, %k")[0], doubled(f"%a:_({V}) = G_SUB %n, %k")[1], R),
-    "xor": (NOTHING, one(UNDEF, XOR, *ret("%r")), COUNT),
-    "frozen": (NOTHING, one(UNDEF, FREEZE, "%r:_(i32) = G_XOR %f, %f", *ret("%r")), P),
-    "result_twice": (flow(one(X, "%r:_(i32) = G_CONSTANT i32 0", *ret("%r"))),
-                     flow(one(X, UNDEF, "%a:_(i32) = G_ADD %u, %x", "%r:_(i32) = G_XOR %a, %a", *ret("%r"))), USES),
-    "store_result": (flow(one(PTR, X, UNDEF, store("%u"), *ret("%u"))),
-                     flow(one(PTR, X, UNDEF, store("%u"), "%v:_(i32) = G_IMPLICIT_DEF", *ret("%v"))), USES),
-    # LangRef: a load after `store undef` gives undef. So the new side is correct.
-    "store_forward": (flow(one(PTR, X, UNDEF, store("%u"), load("%a"), *ret("%a"))),
-                      flow(one(PTR, X, UNDEF, "%w:_(i32) = G_IMPLICIT_DEF", store("%u"), *ret("%w"))), READ),
-    "phi": (diamond([], ["%q:_(i32) = G_PHI %z(i32), %bb.1, %z(i32), %bb.2"], "%q"),
-            diamond([UNDEF], [PART, "%r:_(i32) = G_XOR %q, %q"], "%r"), USES),
-    "loop": (loop([], [], [], "%z"), loop([UNDEF], [], ["%t:_(i32) = G_XOR %n, %u"], "%t"), AGAIN),
+    "defined": (*doubled(f"%a:_({V}) = G_ADD %n, %k"), P, P),
+    "wrong": (*doubled(f"%a:_({V}) = G_ADD %n, %k", ops=("G_SHL %a, %k", "G_SUB %a, %n")), R, R),
+    # Two uses of the undefined register itself, and one use of each result.
+    "wrong_direct": (*doubled(undefined(V), f"%a:_({V}) = G_ADD %n, %u", ops=("G_SHL %n, %k", "G_XOR %a, %u")), R, N),
+    # LangRef: "Branching on an undefined value is undefined behavior."
+    "branch_new": (branch("%x"), branch("%a"), N, N),
+    "branch_old": (branch("%a"), branch("%x", "%k1"), N, R),
+    # An access through an undefined address is also undefined behavior.
+    "address_old": (flow(one(PTR, X, "%w:_(i64) = G_IMPLICIT_DEF", "%o:_(i64) = G_SHL %w, %w", "%q:_(p1) = G_PTR_ADD %p, %o(i64)",
+                             load("%a").replace("%p", "%q"), *ret("%a"))),
+                    flow(one(PTR, X, ONE, load("%a"), *ret("%k1"))), N, R),
+    # Each reading gives two equal functions the same results.
+    "renamed": (SUM_TWICE, [line.replace("%a", "%e") for line in SUM_TWICE], P, P),
 }
 
 
@@ -254,46 +371,16 @@ def run(*args, code):
     return json.loads(result.stdout)
 
 
-def check(out, sides, wants, *options):
-    files = [Path(f"{out}-{side}.mir") for side in (0, 1)]
-    for path, text in zip(files, sides):
-        path.write_text(text)
-    rows = run("diff", *files, "--forward", "--strict-ci", *options, "--output", out, code=4)["runs"][0]["functions"]
-    assert set(rows) == set(wants)
-    for name, want in wants.items():
-        row = rows[name]
-        if want in (P, R):
-            assert (row["status"], row["scope"]) == (want, "Function"), (name, row)
-        else:
-            assert row["status"] == S and "claim" not in row and row["reason"].endswith(want), (name, row)
-    return rows
-
-
-# The case "copied" with a virtual interface, and the same functions without an undefined value. The G_IMPLICIT_DEF of an input
-# is a register with a value.
-INPUTS = [f"%{name}:_(i32) = G_IMPLICIT_DEF" for name in "xyz"] + PAIR[2:]
-ENDS = [[f"%r:_({V}) = G_SHL %a, %k"], PARTS[:-len(RESULT)]]
-ADDED = {"copied": ([WIDE, f"%a:_({V}) = G_ADD %n, %u"], S, COPIES), "defined": ([f"%a:_({V}) = G_ADD %n, %k"], P, "")}
-
-
-def check_interface():
-    files = [Path(f"{interface}-{side}.mir") for side in (0, 1)]
-    for path, end in zip(files, ENDS):
-        path.write_text("".join(f"---\nname: {name}\nbody: |\n" + "".join(f"  {line}\n" for line in one(
-            *INPUTS, *body, *end, "%e0:_(i32), %e1:_(i32) = G_UNMERGE_VALUES %r", "FAKE_USE %e0")) + "...\n"
-            for name, (body, _, _) in ADDED.items()))
-    header = Path(f"{interface}.txt")
-    header.write_text("inputs %x:_(i32), %y:_(i32), %z:_(i32)\nret i32\n")
-    report = run("diff", *files, "--interface", header, "--forward", "--strict-ci", "--output", interface, code=3)
-    rows = report["runs"][0]["functions"]
-    for name, (_, want, reason) in ADDED.items():
-        assert rows[name]["status"] == want and rows[name].get("reason", "").endswith(reason), (name, rows[name])
-
-
-# A lane that two G_FREEZE read, and a tail that two operations read.
+# The same rule in a rewrite. An operation that moves lanes has a result that depends on the undefined value.
 LANES = """%x:_(<2 x i32>) = G_IMPLICIT_DEF
 %v:_(<2 x i32>) = G_FREEZE %x
 %a:_(i32), %b:_(i32) = G_UNMERGE_VALUES %v
+ret %a, %b
+"""
+TWICE = """%x:_(i32) = G_IMPLICIT_DEF
+%c:_(i32) = COPY %x
+%a:_(i32) = G_FREEZE %x
+%b:_(i32) = G_FREEZE %c
 ret %a, %b
 """
 SPLAT = """%x:_(i32) = G_IMPLICIT_DEF
@@ -302,28 +389,85 @@ SPLAT = """%x:_(i32) = G_IMPLICIT_DEF
 %a:_(i32), %b:_(i32) = G_UNMERGE_VALUES %v
 ret %a, %b
 """
-APART = SPLAT.replace("%s:_", "%y:_(i32) = G_IMPLICIT_DEF\n%s:_").replace("%x, %x", "%x, %y")
-REWRITES = {"splat": (LANES, SPLAT, S), "apart": (LANES, APART, P)}
+ONCE = """%x:_(i32) = G_IMPLICIT_DEF
+%a:_(i32) = G_FREEZE %x
+ret %a, %a
+"""
+MOVED = """%x:_(<2 x i32>) = G_IMPLICIT_DEF
+%s:_(i32), %t:_(i32) = G_UNMERGE_VALUES %x
+%a:_(i32) = G_FREEZE %s
+%b:_(i32) = G_FREEZE %s
+ret %a, %b
+"""
+# A value that is not in a freeze region has one model, so two uses have no answer.
+SUM = """%u:_(i32) = G_IMPLICIT_DEF
+%a:_(i32) = G_ADD %x, %u
+%r:_(i32) = G_ADD %a, %a
+ret %r
+"""
+SHIFT = SUM.replace("%r:_", "%k:_(i32) = G_CONSTANT i32 1\n%r:_").replace("%a, %a", "%a, %k").replace("= G_ADD %a", "= G_SHL %a")
+# The rewrite and its answers with --equiv. One value for both results is one of the results of two values. The two G_FREEZE of
+# MOVED read %s, and LLVM can give them one value or two.
+REWRITES = {"twice": (LANES, TWICE, P, P), "splat": (LANES, SPLAT, P, P), "once": (TWICE, ONCE, P, R),
+            "moved": (LANES, MOVED, P, N), "moved_once": (MOVED, ONCE, P, N), "sum": ("inputs %x:_(i32)\n" + SHIFT, SUM, S, None)}
 
 
-def check_rewrites():
-    files = [Path(f"undefined-{name}.mir") for name in REWRITES]
-    for path, (old, new, _) in zip(files, REWRITES.values()):
-        path.write_text(old + "=>\n" + new)
-    results = run("verify", *files, "--equiv", "--output", rewrites, code=0)["results"]
-    for row, (name, (_, _, want)) in zip(results, REWRITES.items(), strict=True):
-        assert row["status"] == want, (name, row)
-        assert (row["replay"] == "ACCEPTED") if want == P else "register without a value" in row["reason"] or "undefined" in row["reason"], row
+def check(out, sides, wants, *options):
+    files = [Path(f"{out}-{side}.mir") for side in (0, 1)]
+    for path, text in zip(files, sides):
+        path.write_text(text)
+    rows = run("diff", *files, "--strict-ci", *options, "--output", out, code=4)["runs"][0]["functions"]
+    assert set(rows) == set(wants)
+    for name, want in wants.items():
+        row = rows[name]
+        found = row.get("forwardStatus", row["status"]), row.get("reverse", {}).get("status")
+        if isinstance(want, tuple):
+            assert found == want, (name, row)
+        elif want in (P, R):
+            assert found[0] == want, (name, row)
+        else:
+            assert found[0] == S and "claim" not in row and row["reason"].endswith(want), (name, row)
+        if found[0] == R:
+            assert row["scope"] == "Function" and row["witness"], row
+    return rows
+
+
+# The case "copied" with a virtual interface, and the same functions without an undefined value. The G_IMPLICIT_DEF of an input
+# is a register with a value.
+INPUTS = [f"%{name}:_(i32) = G_IMPLICIT_DEF" for name in "xyz"] + PAIR[2:]
+ENDS = [[f"%r:_({V}) = G_SHL %a, %k"], PARTS[:-len(RESULT)]]
+ADDED = {"copied": ([undefined(V), f"%a:_({V}) = G_ADD %n, %u"], N), "defined": ([f"%a:_({V}) = G_ADD %n, %k"], P)}
+
+
+def check_interface():
+    files = [Path(f"{interface}-{side}.mir") for side in (0, 1)]
+    for path, end in zip(files, ENDS):
+        path.write_text("".join(f"---\nname: {name}\nbody: |\n" + "".join(f"  {line}\n" for line in one(
+            *INPUTS, *body, *end, "%e0:_(i32), %e1:_(i32) = G_UNMERGE_VALUES %r", "FAKE_USE %e0")) + "...\n"
+            for name, (body, _) in ADDED.items()))
+    header = Path(f"{interface}.txt")
+    header.write_text("inputs %x:_(i32), %y:_(i32), %z:_(i32)\nret i32\n")
+    report = run("diff", *files, "--interface", header, "--strict-ci", "--output", interface, code=6)
+    for name, (_, want) in ADDED.items():
+        row = report["runs"][0]["functions"][name]
+        assert (row.get("forwardStatus", row["status"]), row["reverse"]["status"]) == (want, P), (name, row)
 
 
 if __name__ == "__main__" and sys.argv[1] == "prove":
-    check(generic, [module(side) for side in (0, 1)], {name: case[2] for name, case in CASES.items()})
-    check(selected, [selection(new) for new in (False, True)], {name: case[3] for name, case in BYTES.items()})
-    for out, cases in ((aarch64, AARCH64), (amdgpu, AMDGPU)):
-        rows = check(out, [untyped(cases, new) for new in (False, True)], {name: case[2] for name, case in cases.items()})
-        assert cases is AMDGPU or rows["transfer"]["valueSlice"]["status"] == P, rows["transfer"]
     check_interface()
-    check_rewrites()
+    check(generic, [module(side) for side in (0, 1)], {name: case[2:] for name, case in CASES.items()})
+    check(selected, [selection(new) for new in (False, True)], {name: case[3] for name, case in BYTES.items()}, "--forward")
+    for out, cases in ((aarch64, AARCH64), (amdgpu, AMDGPU)):
+        rows = check(out, [untyped(cases, new) for new in (False, True)], {name: case[2] for name, case in cases.items()}, "--forward")
+        assert cases is AMDGPU or rows["transfer"]["valueSlice"]["status"] == P, rows["transfer"]
+    paths = []
+    for name, (old, new, _, _) in REWRITES.items():
+        paths.append(Path(f"undefined-{name}.mir"))
+        paths[-1].write_text(old + "=>\n" + new)
+    rows = run("verify", *paths, "--equiv", "--output", rewrites, code=0)["results"]
+    for (name, case), row in zip(REWRITES.items(), rows, strict=True):
+        found = row.get("forward", row)["status"], row.get("reverse", {}).get("status")
+        assert found == case[2:], (name, row)
 if __name__ == "__main__" and sys.argv[1] == "replay":
     for evidence in (generic, selected, aarch64, amdgpu, interface, rewrites):
         assert run("replay", "--strict", "--evidence", evidence, code=0)["status"] == "ACCEPTED", evidence

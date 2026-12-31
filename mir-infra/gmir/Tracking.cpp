@@ -1993,18 +1993,33 @@ static V lowerBuffer(StringRef Op, StringRef Out, ArrayRef<StringRef> Types,
 }
 
 namespace {
-// Preserve identity before DAG interning. An undef lane may feed one
-// independent freeze. Re-freezing the resulting value reuses its choice.
+// Preserve identity before DAG interning. An "undef" lane has no value: each
+// G_FREEZE of it makes a choice. An operation that moves lanes reads the lane,
+// and its result depends on it (a "read" lane). LLVM has two readings: all
+// freezes of the result have one value, or with `Every` each one has another.
+// Re-freezing a frozen value reuses its choice.
 struct FrozenLanes {
-  unsigned Definitions = 0, Choices = 0;
-  std::set<unsigned> Used;
+  bool Every = false;
+  unsigned Reads = 0, Choices = 0;
+  std::map<unsigned, unsigned> ReadChoices;
+
+  void read(A &Groups, A &Args) {
+    require(Groups.size() == Args.size(), "invalid freeze operands");
+    for (unsigned K = 0; K < Groups.size(); ++K) {
+      auto &Lanes = *Groups[K].getAsArray();
+      for (auto &Lane : Lanes)
+        if (arr(Lane)[0] == "undef")
+          Lane = A{"read", Reads++, arr(Lane)[1]};
+      Args[K] = Lanes.front();
+    }
+  }
 
   A lower(StringRef Op, IntegerShape Result, const A &Groups) {
     A Values;
     if (Op == "G_IMPLICIT_DEF") {
       require(Groups.empty(), "unexpected undef operand");
       for (unsigned I = 0; I < Result.Count; ++I)
-        Values.push_back(A{"undef", Definitions++, Result.Width});
+        Values.push_back(A{"undef", Result.Width});
       return Values;
     }
     require(Groups.size() == 1 && arr(Groups[0]).size() == Result.Count,
@@ -2020,15 +2035,18 @@ struct FrozenLanes {
         require(Lane[4] == Result.Width, "inconsistent freeze width");
         Values.push_back(Item);
       } else {
-        if (Lane[0] != "in" && Lane[0] != "undef")
+        bool Read = Lane[0] == "read", Undef = Lane[0] == "undef";
+        if (Lane[0] != "in" && !Read && !Undef)
           unsupportedRewrite("expected a live-in or implicit definition");
-        require(Lane[2] == Result.Width, "invalid freeze width");
-        bool Undef = Lane[0] == "undef";
-        if (Undef && !Used.insert(integer(Lane[1])).second)
-          unsupportedRewrite(
-              "ambiguous-undefined-value: shared implicit definition");
-        Values.push_back(A{"frozen", Undef ? V(nullptr) : Lane[1], Choices++,
-                           Result.Width, Result.Width});
+        require(Lane.back() == Result.Width, "invalid freeze width");
+        unsigned Choice = Choices;
+        if (Read && !Every)
+          Choice =
+              ReadChoices.try_emplace(integer(Lane[1]), Choices).first->second;
+        if (Choice == Choices)
+          ++Choices;
+        Values.push_back(A{"frozen", Read || Undef ? V(nullptr) : Lane[1],
+                           Choice, Result.Width, Result.Width});
       }
     }
     return Values;
@@ -2166,8 +2184,10 @@ static A lowerRewrite(const O &Function, const RewriteSide &Side,
                       ArrayRef<StringRef> Inputs, bool GFX1100, A &Nodes,
                       RewritePointers &Pointers, bool Frozen, bool BFloatResult,
                       const A &Source, bool Insert, bool FPSelect,
-                      const SourceMap &Map, std::vector<SourcePlace> &Places) {
+                      const SourceMap &Map, std::vector<SourcePlace> &Places,
+                      bool Every = false) {
   FrozenLanes LanesByChoice;
+  LanesByChoice.Every = Every;
   unsigned MaxWidth = Frozen ? 1024 : 256;
   const auto &Regs = object(Function, "registers");
   std::map<StringRef, A> Values;
@@ -2389,6 +2409,9 @@ static A lowerRewrite(const O &Function, const RewriteSide &Side,
           Op != "G_INSERT_VECTOR_ELT" && Op != "G_CONSTANT" &&
           !(Op == "G_ZEXT" && Args.size() == 1 && arr(Args[0])[0] == "lit"))
         unsupportedRewrite("unsupported operation in freeze region");
+      // A COPY does not read the value.
+      if (Op != "COPY")
+        LanesByChoice.read(Groups, Args);
     }
     if (UsesMaskExtension &&
         (Args.size() != 2 || Args[1] != V(A{"lit", 64, "ffff000000000000"})))
@@ -3561,7 +3584,8 @@ O bindRewrite(const Options &Opt, StringRef Text, bool Reverse) {
   constexpr StringLiteral BufferLayout = "p8:128:128:128:48";
   auto Data = readFile(Path.native());
   StringRef Rest = Data;
-  A Results[2];
+  // The other reading of an undefined value in a freeze region.
+  A Results[2], EveryUse[2];
   for (unsigned I : {0u, 1u}) {
     auto [Line, Tail] = Rest.split('\n');
     Rest = Tail;
@@ -3577,8 +3601,18 @@ O bindRewrite(const Options &Opt, StringRef Text, bool Reverse) {
         lowerRewrite(obj(Side), Rule.Sides[I], Rule.Inputs, GFX1100, Nodes,
                      Pointers, Rule.Frozen, BFloatResult, Results[Reverse],
                      Insert, FPSelect, Map, Places.Nodes);
-    if (auto Shared = sharedUndefined(obj(Side), Rule.Inputs.size(),
-                                      Rule.Sides[I].Returns)) {
+    if (Rule.Frozen) {
+      // The two readings have different claims.
+      EveryUse[I] = lowerRewrite(obj(Side), Rule.Sides[I], Rule.Inputs, GFX1100,
+                                 Nodes, Pointers, Rule.Frozen, BFloatResult, {},
+                                 Insert, FPSelect, Map, Places.Nodes,
+                                 /*Every=*/true);
+      continue;
+    }
+    // GMIR/ScalableInsert.lean has a tail for each slide.
+    if (auto Shared =
+            sharedUndefined(obj(Side), Rule.Inputs.size(),
+                            Rule.Sides[I].Returns, /*EachUse=*/Insert)) {
       const auto &MI = obj(array(obj(Side), "body")[Shared->first]);
       instructionPlace(MI, Rule.Sides[I], Map).use();
       unsupportedRewrite(str(MI, "opcode") + ": " + Shared->second);
@@ -3616,7 +3650,26 @@ O bindRewrite(const Options &Opt, StringRef Text, bool Reverse) {
       Places.Nodes.front().use();
       unsupportedRewrite("nonconstant routing in freeze region");
     }
-    auto Dag = frozenRule(Widths, Roots);
+    // A proof has the most behaviors of the new side and the fewest of the old
+    // side, and a counterexample has the opposite.
+    auto Compare = [&](const A &Old, const A &New) {
+      A Pairs;
+      for (const auto &[X, Y] : llvm::zip_equal(Old, New))
+        Pairs.push_back(A{X, Y});
+      return frozenRule(Widths, Pairs);
+    };
+    if (Reverse)
+      std::swap(EveryUse[0], EveryUse[1]);
+    auto Dag = Compare(Results[0], EveryUse[1]);
+    if (Dag.get("conflict")) {
+      Dag = Compare(EveryUse[0], Results[1]);
+      if (!Dag.get("conflict"))
+        return O{{"dag", std::move(Dag)},
+                 {"inputs", std::move(Names)},
+                 {"undefinedUses",
+                  "two G_FREEZE read one value that depends on "
+                  "a register without a value"}};
+    }
     return O{{"dag", std::move(Dag)},
              {"inputs", std::move(Names)},
              {"layout", O{{"inputs", std::move(Inputs)},

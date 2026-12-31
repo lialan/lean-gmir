@@ -403,10 +403,6 @@ def freeze_inputs():
     assert dag["freeze"] == 1024 and dag["outputs"] == [[[1, 1], [1, 0]]] * 2
 
     invalid = Path("invalid-freeze.mir")
-    lanes = (examples / "freeze-lanes.mir").read_text()
-    invalid.write_text(lanes.replace("%y:_(s1024) = G_IMPLICIT_DEF\n", "").replace(
-        "G_FREEZE %y", "G_FREEZE %x"))
-    assert "ambiguous-undefined-value" in run("check", invalid, code=3)["reason"]
     trunc = (examples / "freeze-trunc.mir").read_text()
     invalid.write_text(trunc.replace("%a:_(i96) = G_FREEZE %x\n%t:_(i32) = G_TRUNC %a",
                                      "%t:_(i32) = G_TRUNC %x"))

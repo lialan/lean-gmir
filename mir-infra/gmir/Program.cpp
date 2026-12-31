@@ -33,12 +33,12 @@ std::vector<bool> usedTwice(const Graph &G, std::vector<bool> Result) {
 // returns the result of the DAG, via definitional equality on both sides.
 V program(const Graph &g, const std::map<std::string, unsigned> &entry,
           StringRef Exit, bool Mixed, bool PickAddress, bool FP,
-          unsigned VolatilePrefix, bool SharePicks) {
+          unsigned VolatilePrefix) {
   constexpr unsigned first = 1 << 20;
   std::map<unsigned, unsigned> width, reg;
   std::map<unsigned, unsigned> PointerSpaces;
   std::map<unsigned, V> literals;
-  std::set<unsigned> UsedPicks, BFloatRegisters, Implicit;
+  std::set<unsigned> BFloatRegisters, Implicit;
   std::map<unsigned, IntegerShape> Shapes;
   for (auto &v : array(g.facts, "vregs")) {
     auto &o = obj(v);
@@ -749,16 +749,6 @@ V program(const Graph &g, const std::map<std::string, unsigned> &entry,
           Args[0] = A{"read", 1, *Conditions + K};
         if (Fixed)
           Args.push_back(A{"lit", 1, "0"});
-        // The per-use program lets each undef operand choose independently.
-        // The shared program keeps the COPY from the original definition.
-        if (!SharePicks && Op == "G_BUILD_VECTOR") {
-          unsigned Loc = integer(arr(Args[0])[2]);
-          if (Loc < insts.size() && arr(insts[Loc])[3] == "G_IMPLICIT_DEF" &&
-              !UsedPicks.insert(Loc).second) {
-            insts.push_back(A{i, Shape.Width, Dst, "G_IMPLICIT_DEF", A{}});
-            continue;
-          }
-        }
         if (Build || Splat)
           Op = integer(arr(Args[0])[1]) == Shape.Width ? "COPY" : "G_TRUNC";
         Append(WideMask ? 1 : Shape.Width, Dst, Op, std::move(Args));
@@ -874,17 +864,6 @@ V program(const Graph &g, const std::map<std::string, unsigned> &entry,
       else if (Operand.get("vreg")) {
         unsigned VReg = num(Operand, "vreg");
         unsigned Loc = reg.at(VReg);
-        // Scalarization may reuse one undef in several lane operations.
-        // Let every use choose independently, just as each vector lane can.
-        if ((g.nodes[i].op == "G_FCMP" || g.nodes[i].op == "G_FPEXT" ||
-             g.nodes[i].op == "G_FPTRUNC" || g.nodes[i].op == "G_FSQRT" ||
-             !fpRounding(g.nodes[i].op).empty()) &&
-            Loc < insts.size() && arr(insts[Loc])[3] == "G_IMPLICIT_DEF" &&
-            !Implicit.count(VReg) && !UsedPicks.insert(Loc).second) {
-          Loc = insts.size();
-          insts.push_back(A{i, width.at(VReg), Loc, "G_IMPLICIT_DEF", A{}});
-          reg.at(Reg) = dst = insts.size();
-        }
         args.push_back(A{"read", width.at(VReg), Loc});
       } else
         args.push_back(A{"lit", w, str(Operand, "bits")});
