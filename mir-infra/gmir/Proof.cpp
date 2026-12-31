@@ -890,6 +890,20 @@ void emitValid(raw_ostream &S, const O &Dag, unsigned CoinCount,
   else if (!emitWordProof(S, Dag, {}, DefinedEntry))
     S << "  all_goals " << ScalarProof << "\n";
 }
+// The instruction lists of all sides. The profile amdgpu-fp-cfg/v1 has an array
+// of blocks for each side. The other profiles have one list for each side.
+static SmallVector<const A *> instructionLists(const A &Programs) {
+  SmallVector<const A *> Lists;
+  for (const auto &Side : Programs) {
+    if (const auto *Blocks = Side.getAsArray())
+      for (const auto &Block : *Blocks)
+        Lists.push_back(&array(obj(Block), "insts"));
+    else
+      Lists.push_back(&array(obj(Side), "insts"));
+  }
+  return Lists;
+}
+
 // Check the actual instructions emitted for each context read, including
 // the input register and temporary freshness, in both proof directions.
 static unsigned emitContextReads(raw_ostream &S, const O &Binding,
@@ -898,8 +912,8 @@ static unsigned emitContextReads(raw_ostream &S, const O &Binding,
   if (!X && !Binding.get("ldsSize"))
     return 0;
   unsigned Count = 0;
-  for (const auto &P : Programs) {
-    const auto &Code = array(obj(P), "insts");
+  for (const A *List : instructionLists(Programs)) {
+    const auto &Code = *List;
     for (unsigned I = 1; I < Code.size(); ++I) {
       const auto &Prev = arr(Code[I - 1]), &Inst = arr(Code[I]);
       if (Prev[0] != Inst[0] || Inst[3] != (X ? "G_AND" : "COPY"))
@@ -928,8 +942,8 @@ static unsigned emitContextReads(raw_ostream &S, const O &Binding,
 unsigned emitExpansions(raw_ostream &S, const O &Binding, const A &Programs) {
   unsigned Count = emitContextReads(S, Binding, Programs);
   std::set<std::pair<std::string, unsigned>> Seen;
-  for (const auto &P : Programs) {
-    const auto &Code = array(obj(P), "insts");
+  for (const A *List : instructionLists(Programs)) {
+    const auto &Code = *List;
     for (unsigned I = 0; I < Code.size(); ++I) {
       const auto &Inst = arr(Code[I]);
       StringRef Op = *Inst[3].getAsString();

@@ -18,6 +18,13 @@ cases = {}
 cases["branch_write"] = (), folded, kept.replace("i32 7", "i32 9"), "REFUTED"
 cases["branch_bfloat"] = (), folded.replace("f16", "bf16"), kept.replace("f16", "bf16"), "PROVED"
 cases["branch_untyped"] = (), folded.replace("f16", "s16"), kept.replace("f16", "s16"), "fp-format-unknown"
+# The proof of branches with conversions has no opcode of AMDGPU. The answer must name no verdict.
+TARGET = {"scan": "%20:_(i32) = G_AMDGPU_FFBH_U32 %5(i32)", "byte": "%20:_(f32) = G_AMDGPU_CVT_F32_UBYTE1 %5",
+          "minimum": "%20:_(i32) = G_AMDGPU_SMIN3 %5, %5, %5"}
+for name, line in TARGET.items():
+    ty = "f32" if name == "byte" else "i32"
+    cases[f"branch_{name}"] = (), *(body.replace("$vgpr0 = COPY %5(i32)", f"{line}\n$vgpr0 = COPY %20({ty})")
+                                   for body in (folded, kept)), "target-opcode"
 cases.update((k, v) for k, v in base.items() if k != "undef_operand")
 conversions = convert_cases.build()
 assert cases.keys().isdisjoint(conversions)
@@ -135,6 +142,9 @@ if sys.argv[1] == "prove":
     assert rows["site_and_masks"]["exit"] == "VGPR0,VGPR1"
     assert "effects or flags" in rows["ui_flag"]["reason"]
     assert "typed IEEE conversion" in rows["unused_s16"]["reason"]
+    for name in TARGET:
+        assert "G_AMDGPU_" in cases[f"branch_{name}"][2]
+        assert rows[f"branch_{name}"]["reason"] == "unsupported control or effect", rows[f"branch_{name}"]
     for name in ("trip_in_branch", "reverse_in_branch", "branch_bfloat", "branch_write"):
         assert rows[name]["profile"] == "amdgpu-fp-cfg/v1" and rows[name]["blocks"] == 3
         assert rows[name]["exit"] == "VGPR0,VGPR3"
