@@ -752,7 +752,7 @@ void emitCanonicalization(raw_ostream &OS, const O &Binding, bool Negative,
   bool FromInt = false, ToInt = false, Byte = false;
   bool Guarded = false, Arithmetic = false, HasExtreme = false, Compare = false;
   bool Selection = false, Flip = false, Select = false;
-  std::set<StringRef> Formats, Fused, Subtractions;
+  std::set<StringRef> Formats, Fused, Subtractions, Medians;
   for (const auto *Code : {&Source, &Target})
     for (const auto &Step : *Code) {
       auto [Op, Flags] = arr(Step)[3].getAsString()->split('!');
@@ -766,6 +766,8 @@ void emitCanonicalization(raw_ostream &OS, const O &Binding, bool Negative,
                     !fpRounding(Op).empty() || !fpArithmetic(Op).empty();
       if (Op == "G_FSUB")
         Subtractions.insert(formatName(arr(Step), integer(arr(Step)[1])));
+      if (Op == "G_AMDGPU_FMED3")
+        Medians.insert(formatName(arr(Step), integer(arr(Step)[1])));
       if (Op == "G_FMA" || Op == "G_FMUL")
         Fused.insert(formatName(arr(Step), integer(arr(Step)[1])));
       FromInt |= isIntToFP(Op);
@@ -1432,6 +1434,16 @@ void emitCanonicalization(raw_ostream &OS, const O &Binding, bool Negative,
 )";
   OS << R"(    | exact refines_iff.mpr (.inl rfl)
 )";
+  // One of the first two operands is a number, so they can change places. A
+  // result of 16 bits is observed in a wider register.
+  for (StringRef Format : Medians)
+    for (StringRef Side : {"inl", "inr"})
+      for (StringRef Step :
+           {"", "apply mono1 (f:=resizeVal false) rfl\n      "})
+        OS << "    | " << Step
+           << "exact refines_iff.mpr (.inr (median_exchange (f:=." << Format
+           << ") (by decide) _ _ _ _ _ (." << Side
+           << " ⟨_, rfl, by decide +kernel⟩)))\n";
   // The IEEE result is observed only on ordered inputs. The source can
   // choose a canonical NaN on the other path with zero choice bits.
   for (StringRef Op : {"minnum_ieee", "maxnum_ieee"}) {

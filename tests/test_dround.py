@@ -42,6 +42,24 @@ def med3(x, y, z, chain=False):
     return result(*args, "%3:_(f32) = G_AMDGPU_FMED3 %0, %1, %2", reg=3)
 
 
+def ordered(*order):
+    """The operands are 0 and 1 for the first two registers, and an input for the third one."""
+    args = [const(0, 0), const(1, ONE), "%2:_(f32) = COPY $vgpr0"]
+    return result(*args, "%3:_(f32) = G_AMDGPU_FMED3 " + ", ".join(f"%{k}" for k in order), reg=3)
+
+
+def ordered_half(*order):
+    return ["%0:_(f16) = G_FCONSTANT half f0x0000", "%1:_(f16) = G_FCONSTANT half f0x3C00", "%5:_(i32) = COPY $vgpr0",
+            "%6:_(i16) = G_TRUNC %5(i32)", "%2:_(f16) = G_BITCAST %6(i16)",
+            "%3:_(f16) = G_AMDGPU_FMED3 " + ", ".join(f"%{k}" for k in order), "%7:_(i16) = G_BITCAST %3(f16)",
+            "%4:_(i32) = G_ZEXT %7(i16)", "$vgpr0 = COPY %4(i32)", EXIT]
+
+
+def three_inputs(*order):
+    return result(*(f"%{k}:_(f32) = COPY $vgpr{k}" for k in range(3)),
+                  "%3:_(f32) = G_AMDGPU_FMED3 " + ", ".join(f"%{k}" for k in order), reg=3)
+
+
 def shared(copy):
     lines = ["%0:vgpr_32(f32) = IMPLICIT_DEF", "%1:_(f32) = G_AMDGPU_FMED3 %0, %0, %0"]
     if copy:
@@ -124,6 +142,13 @@ def controls():
         reversed_bounds=((), med3(HALF, TWO, 0, True), med3(HALF, TWO, 0), REFUTED),
         clamp_order=((), maximum, unary(CLAMP, 0x7FC00005), REFUTED),
         clamp_negative_zero=((), unary(CLAMP, 0x80000000), literal(0), PROVED),
+        # One of the first two operands is a number, so they can change places. A signaling NaN in the last place is different.
+        median_exchanged=((), ordered(0, 2, 1), ordered(2, 0, 1), PROVED),
+        median_exchanged_input_only=((), ordered(0, 2, 1), ordered(2, 0, 1), PROVED),
+        median_half_exchanged=((), ordered_half(0, 2, 1), ordered_half(2, 0, 1), PROVED),
+        # Three NaNs give the payload of the first operand.
+        median_inputs_exchanged=((), three_inputs(0, 1, 2), three_inputs(1, 0, 2), REFUTED),
+        median_last_exchanged=((), ordered(0, 1, 2), ordered(2, 0, 1), "proof: a signaling NaN"),
         median_zero=((), med3(0x80000000, ONE, 0), literal(0x80000000), REFUTED),
         median_output_only=((), literal(0), med3(1, 0, ONE), REFUTED),
         clamp_output_only=((), literal(0), unary(CLAMP, 1), REFUTED),

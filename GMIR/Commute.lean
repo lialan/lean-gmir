@@ -421,4 +421,33 @@ theorem FPInst.exchange_run (env : FPEnv) (i : FPInst) (s : Regs) (n : Nat) :
     simp only [FPInst.compile, ChoiceInst.run, Inst.exec, exchangeTests_eval, exchangeTests_traps]
   · exact same _
 
+/-! ## The median -/
+
+/-- The order of two operands has no effect on the minimum if one of them is a number. -/
+theorem minimum_exchange {f : FPFormat} (h : f ∈ FPFormat.all) {x y : Nat} (hx : x < 2 ^ f.width) (hy : y < 2 ^ f.width)
+    (one : f.isNaN x = false ∨ f.isNaN y = false) (p : Bool) :
+    FPIntegral.minimum p f x y = FPIntegral.minimum p f y x := by
+  have w : ∀ g ∈ FPFormat.all, 0 < g.width := by decide
+  have c := FPFormat.pick_comm (w f h) hx hy false
+  cases a : f.isNaN x <;> cases b : f.isNaN y <;> cases p <;> simp_all [FPIntegral.minimum]
+
+/-- The first two operands of `G_AMDGPU_FMED3` can be exchanged if one of them is a number. If all three operands are NaNs, the
+result has the payload of the first one, so this is false without the condition. -/
+theorem median_exchange {f : FPFormat} (h : f ∈ FPFormat.all) (env : FPEnv) (i o : Flush) (m : AMDGPUFPMode) (n : Nat)
+    {a b c : Value f.width}
+    (one : (∃ v, a = .val v ∧ f.isNaN (i.input f v.toNat) = false) ∨ ∃ v, b = .val v ∧ f.isNaN (i.input f v.toNat) = false) :
+    siteValue₃ f.width ((FPWide.integral i o (.med3 m) f).run env) n a b c =
+      siteValue₃ f.width ((FPWide.integral i o (.med3 m) f).run env) n b a c := by
+  have w : ∀ g ∈ FPFormat.all, 0 < g.width := by decide
+  cases a <;> cases b <;> cases c <;> try rfl
+  next x y z =>
+    have hx := i.input_lt h x.isLt
+    have hy := i.input_lt h y.isLt
+    have one : f.isNaN (i.input f x.toNat) = false ∨ f.isNaN (i.input f y.toNat) = false := one.imp
+      (fun ⟨_, e, k⟩ => by cases e; exact k) (fun ⟨_, e, k⟩ => by cases e; exact k)
+    refine congrArg (fun v => Value.val (BitVec.ofNat f.width v))
+      (?_ : FPIntegral.median m env.med3Number f _ _ _ = FPIntegral.median m env.med3Number f _ _ _)
+    simp only [FPIntegral.median, Bool.or_comm (f.isNaN (i.input f x.toNat)) (f.isNaN (i.input f y.toNat)),
+      minimum_exchange h hx hy one, FPFormat.pick_comm (w f h) hx hy]
+
 end GMIR

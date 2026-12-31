@@ -827,6 +827,10 @@ These opcodes have a full meaning. The three columns are the function path of
 - The operands and the result are scalar. The one exception is `G_AMDGPU_CLAMP` on `<2 x f16>`.
 - An instruction flag on an integer opcode, a byte conversion or `G_AMDGPU_CLAMP` gives `UNSUPPORTED`.
 - **`G_AMDGPU_FMED3`.** For `gfx1250`, a function can have any three operands, but no flag on the instruction.
+  An exchange of the first two operands is `PROVED` if one of these two is a constant number. It is `REFUTED` if the three
+  operands are inputs, also with a NaN constant in place of an input: three NaNs give the payload of the first operand. Other
+  changes of the order have no proof, and the result is usually `UNKNOWN`. Examples are an exchange of the first two operands when
+  only the third one is a constant number, and a change of the place of the third operand.
   For the other CPUs, and in a rewrite file, the second and the third operand must be positive normal
   constants, and the third is not smaller than the second. If not, the reason is
   `expected positive normal floating bounds`. In a rewrite file, the first operand must also not be a signaling NaN, for
