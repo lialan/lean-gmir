@@ -1,0 +1,52 @@
+import GMIR.Licence
+import GMIR.Separate.Command
+
+/-!
+The query for a refutation under a licence. The new side has one selection of its rewrites, and its result must differ
+from the results of ALL variants of the old side.
+-/
+
+namespace GMIR.Separate
+open Lean Elab Command
+
+def floatingEach (olds : List FPProgram) (new : FPProgram) (entries : List Entry) (fuel := 1) : IO (Registers × Coins) :=
+  answer do
+    let form (p : FPProgram) := p.blocks.map fun b => ⟨b.insts.map .site, b.term⟩
+    let i ← inputs entries false
+    let after ← walkPaths true (form new) i.file fuel
+    let mut before := #[]
+    for old in olds do before := before ++ (← walkPaths false (form old) i.file fuel)
+    let goal ← separated before after
+    let s ← get
+    return (goal, i.keys ++ coinKeys s, fun m => (i.regs m, coinsOf s fuel (longest (form new)) m))
+
+/-- The numbers for selection `k`: one bit of `k` for each marked pick. -/
+def pickRow : List Bool → Nat → List Nat
+  | true :: bs, k => k % 2 :: pickRow bs (k / 2)
+  | false :: bs, k => 0 :: pickRow bs k
+  | [], _ => []
+
+/-- Put the selected picks into the row of the other choices. -/
+def joinRow : List Bool → List Nat → List Nat → List Nat
+  | b :: bs, picks, row => (if b then picks.headD 0 else row.headD 0) :: joinRow bs picks.tail row.tail
+  | [], _, row => row
+
+/-- `regs` and `coins`. The original selection of the new side is the first one. -/
+def solveLicensed (tag : String) (obs : List (Nat × Nat)) (A B : List FPInst) (as bs : List Bool)
+    (entries : List (Nat × Nat)) : CommandElabM Unit := do
+  let olds := variantBlocks tag obs A as
+  let mut failure := "no selection of the new side"
+  for k in List.range (2 ^ bs.count true) do
+    let row := pickRow bs k
+    let B' := fixInsts B (fixesOf bs row)
+    if h : B'.all FPInst.direct = true then
+      try
+        let (regs, coins) ← floatingEach olds (oneBlock tag obs B' h) (entriesOf entries)
+        let full := joinRow bs row (coins.headD [])
+        define `regs regs
+        define `coins [(full.reverse.dropWhile (· == 0)).reverse]
+        return
+      catch e => failure ← e.toMessageData.toString
+  throwError failure
+
+end GMIR.Separate
