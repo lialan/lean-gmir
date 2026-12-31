@@ -2785,8 +2785,10 @@ std::string lowerFloatPart(const V &Side, O &Program,
   Graph G(Side);
   for (auto [I, N] : llvm::enumerate(G.nodes)) {
     // A division can trap, and Lean does not move a trap (singleDefs).
+    // Lowering::classify checks the mode that a minimum or maximum needs.
     if (N.op == "G_PTR_ADD" || N.op == "G_MUL" || N.op == "G_ASHR" ||
-        N.op == "G_INTTOPTR" || N.op == "G_PTRTOINT")
+        N.op == "G_INTTOPTR" || N.op == "G_PTRTOINT" ||
+        !fpExtreme(N.op).empty())
       continue;
     if (isDivision(N.op) || !isFloatOperation(G.facts, N, /*ReadFP=*/false,
                                               /*Selection=*/false,

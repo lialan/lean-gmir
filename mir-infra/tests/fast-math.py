@@ -333,6 +333,8 @@ FLOW = {
     "two_uses_memory": ([*SPLIT_SUM, store("s", "p"), load("u"), op("FSUB", "s", "u")],
                         [PLAIN_PRODUCT, op("FADD", "m", "z", to="s"), *fused_to("h"), store("h", "p"), load("u"), op("FSUB", "s", "u")], N,
                         "a different rewrite for each use"),
+    "minimum_ieee": ([*SPLIT_SUM, op("FMINNUM_IEEE", "s", "y"), store("r")], [*FUSED_SUM, op("FMINNUM_IEEE", "s", "y"), store("r")], L, [C]),
+    "minimum_ieee_wrong": ([op("FMINNUM_IEEE", "x", "y"), store("r")], [op("FMAXNUM_IEEE", "x", "y"), store("r")], R, None),
     "stores_exchanged": ([store("x", "p"), store("y"), op("FADD", "x", "y")], [store("y"), store("x", "p"), op("FADD", "x", "y")], R, None),
     # The product of one iteration is an operand of the sum in the next one.
     "loop_next": (loop([op("FADD", "a", "z", flags=C, to="e"), op("FMUL", "x", "y", flags=C)], "c", [times(2)]) + [store("e")],
