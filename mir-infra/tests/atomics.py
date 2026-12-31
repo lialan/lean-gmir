@@ -96,6 +96,14 @@ WIDE = ["%c:_(i32) = G_ANYEXT %a(i8)", "%d:_(i32) = G_ANYEXT %b(i8)"]
 LOW = ["%t:_(i8) = G_TRUNC %r(i32)", "%z:_(i32) = G_ZEXT %t(i8)"]
 HALF, LONG = "%h:_(i16) = G_TRUNC %x(i32)", "%l:_(i64) = G_ZEXT %x(i32)"
 MASK = "%m:_(i32) = G_CONSTANT i32 255"
+
+
+def half(ty):
+    """The memory type is s16 for each `ty`."""
+    return [HALF, f"%v:_({ty}) = G_BITCAST %h(i16)", update("FADD", "v", ty, size=16), f"%u:_(i16) = G_BITCAST %r({ty})",
+            "%z:_(i32) = G_ZEXT %u(i16)"]
+
+
 INTEGER = "XCHG ADD SUB AND NAND OR XOR MAX MIN UMAX UMIN UINC_WRAP UDEC_WRAP USUB_COND USUB_SAT".split()
 FLOAT = "FADD FSUB FMAX FMIN FMAXIMUM FMINIMUM FMAXIMUMNUM FMINIMUMNUM".split()
 
@@ -116,6 +124,7 @@ EQUAL = {
     "xchg_widened": pair([*SMALL, update("XCHG", "a", "i8", size=8), OLD], [*SMALL, WIDE[0], update("XCHG", "c", size=8), *LOW], ["z"]),
     **{op.lower(): pair([update(op, "f", "f32"), DEAD], [update(op, "f", "f32")], ["r:f32"], "PROVED",
                        "G_ATOMICRMW_" + op) for op in FLOAT},
+    "fadd_half": pair([*half("f16"), DEAD], half("f16"), ["z"], "PROVED", "G_ATOMICRMW_FADD"),
     "load": pair([LOAD, DEAD], [LOAD]),
     "store": pair([STORE, DEAD], [STORE], []),
     "add_i16": pair([HALF, update("ADD", "h", "i16", size=16), "%z:_(i32) = G_ZEXT %r(i16)", DEAD],
@@ -179,6 +188,8 @@ OPEN = {
                             detail="kernel did not discharge the complete claim"),
     "float_operand": pair([update("FADD", "f", "f32")], ["%g:_(f32) = G_FNEG %f", update("FADD", "g", "f32")], ["r:f32"], "UNKNOWN",
                           "the value that an atomic operation writes is not known: G_ATOMICRMW_FADD"),
+    # Two different additions with one memory type.
+    "half_to_bfloat": pair(half("f16"), half("bf16"), ["z"], "UNKNOWN", "G_ATOMICRMW_FADD" + ACCESSES),
 }
 LOOP = ["bb.0:", "successors: %bb.1", "liveins: $vgpr0_vgpr1, $vgpr4", "%p:_(p1) = COPY $vgpr0_vgpr1", "%x:_(i32) = COPY $vgpr4",
         "%i:_(i32) = G_LOAD %p(p1) :: (load (s32), addrspace 1)", "bb.1:", "successors: %bb.1, %bb.2",

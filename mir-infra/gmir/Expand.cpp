@@ -953,9 +953,13 @@ struct Expander {
       } else if (Op.starts_with("F")) {
         // LangRef permits several results: the payload of a NaN, and the sign
         // of a zero for some operations. So the written value is one unknown
-        // value for equal operations on both sides.
+        // value for equal operations on both sides. The type of the register
+        // selects the operation: the memory type is s16 for f16 and for bf16.
+        auto Format = type(Regs->back());
+        if (Wide != Width || Format != type(Dst) || bits(Format) != Width)
+          return fail("unsupported operands");
         Next = any(Args[0]);
-        Kind = ("atomicrmw " + Op + " " + Type).str();
+        Kind = ("atomicrmw " + Op + " " + Format + " " + Type).str();
         Open.push_back(str(MI, "mnemonic"));
         Compared.push_back(Args[0]);
       } else {

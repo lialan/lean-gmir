@@ -587,7 +587,8 @@ Special cases:
 - **Floating-point operations.** These are `FADD`, `FSUB`, `FMAX`, `FMIN`, `FMAXIMUM`,
   `FMINIMUM`, `FMAXIMUMNUM` and `FMINIMUMNUM`. LLVM permits more than one result, for
   example a different NaN. So the written value is not known, and both sides must have the
-  same opcode and operand. A wrong change is `UNKNOWN`. The field `atomics` lists
+  same opcode, the same type of the operand register and the same operand. For example,
+  `f16` and `bf16` are different types, although the memory type is `s16` for both. A wrong change is `UNKNOWN`. The field `atomics` lists
   these opcodes in `open`.
 - **`weak`.** The MIR opcodes have no `weak` form. The instruction translator of LLVM
   drops the flag. So `G_ATOMIC_CMPXCHG` fails only if the values are different.

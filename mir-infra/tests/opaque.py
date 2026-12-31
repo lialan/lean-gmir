@@ -152,7 +152,16 @@ EVENTS = {
 # A wrong change, or a change that is correct only for some functions. No case is a counterexample.
 VALUE = "value of an operation is not known: "
 ORDER = ": the order, the operands or the number of the ordered effects is different"
+
+
+def half(ty):
+    """The registers have equal widths for `f16` and `bf16`, but the functions are different."""
+    return ["%h:_(i16) = G_TRUNC %n(i32)", f"%b:_({ty}) = G_BITCAST %h(i16)", f"%s:_({ty}) = G_FSIN %b", f"%t:_(i16) = G_BITCAST %s({ty})",
+            "%z:_(i32) = G_ZEXT %t(i16)"]
+
+
 OPEN = {
+    "half_to_bfloat": pair(half("f16"), half("bf16"), [("z", "i32")], "UNKNOWN", VALUE + "G_FSIN"),
     # The replay accepts a proof and an open result in one report.
     "kept": pair([SIN], None, ["r"]),
     "removed": pair([SIN], [], (["r"], ["x"]), "UNKNOWN", VALUE + "G_FSIN"),
