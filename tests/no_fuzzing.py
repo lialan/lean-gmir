@@ -524,7 +524,7 @@ EXCEPTIONS = {
     ("tests/test_facts.py", "Expectations.test_the_named_witnesses", "d0adcc91cf6bda083c0c251b"): "algebraic transfer or a recorded fact witness",
     ("tests/test_facts.py", "Expectations.test_the_named_witnesses", "31c3f714a45b716f21bc3937"): "algebraic transfer or a recorded fact witness",
     ("tests/test_facts.py", "Production.test_the_verdicts_agree_with_langref", "83a7be84828adaf589ce54d6"): "algebraic transfer or a recorded fact witness",
-    ("tests/test_fastmath.py", "Forgery.test_the_operand_of_a_rewrite.lines", "15784ef6a1f003de2bcc2943"): "flag lowering and certificate replay",
+    ("tests/test_fastmath.py", "Forgery.test_the_operand_of_a_rewrite.lines", "8e313d6419caab3ae2f3318b"): "flag lowering and certificate replay",
     ("tests/test_fastmath.py", "Regressions.test_a_chain_longer_than_the_limit.chain", "a3502af05b6af7baf0285334"): "flag lowering and certificate replay",
     ("tests/test_fields.py", "Meaning.agree", "6643b14f3e283eabd0945d8c"): "extract and insert semantics regression",
     ("tests/test_fields.py", "Cases.test_the_expectations_agree_with_the_reference", "35b7be8090ab51b6a22c41ea"): "extract and insert semantics regression",

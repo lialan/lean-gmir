@@ -9,6 +9,7 @@ and expect a rejection. `Statements` runs `gmir verify`. `Regressions` checks fi
 import json
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -21,7 +22,7 @@ import float_model
 import float_reference as ref
 import legal_mir
 from float_cases import live
-from float_verdicts import (AXIOMS, PROVED, REFUTED, REJECTED, Verdicts, evident, modules, rejected, run_lean, run_legal,
+from float_verdicts import (AXIOMS, LICENSED, PROVED, REFUTED, REJECTED, Verdicts, evident, modules, rejected, run_lean, run_legal,
                             run_texts, unanswered)
 from slots import each, slot
 from test_flags import environment, gmir, replay
@@ -48,6 +49,25 @@ CASES = {**fm.CASES, **fm.OPEN, **GAPS, **APPROXIMATE}
 RECALCULATED = (set(fm.ONE_CHOICE) - {"undefined_free", "undefined_mixed"}) | {"fast_chain"}
 for name in RECALCULATED:
     CASES[name] = (*CASES[name][:3], "fp-flags: a second calculation of G_")
+
+# The fourth field of CASES comes from the pin. The driver has another answer for the pairs below, by decision:
+# - ffd02951: a proof that uses a rewrite of `contract` or `arcp` has the verdict LICENSED, and 3aee9182: the same for `reassoc`. If the
+#   proof uses no rewrite, the verdict is PROVED, also if the new side does not have the flag.
+# - d8aa3630 and 198c02bd: a flag gives no counterexample if a rewrite without a model is possible. This is so for each `reassoc`, for two sums
+#   with `contract`, and for a sum with `contract` and a constant operand. a / (b / c) has no model, so it has no proof.
+#   One product with `contract` alone has no rewrite, so the wrong pair has a counterexample.
+# - 21d418bb: an operation without a meaning is equal to the same operation with equal operands.
+# - 6f0b880b, 270ebaac and 214f8860 give G_FREM, G_FLDEXP and G_FMODF their exact meaning.
+ANSWERS = {
+    **dict.fromkeys(("fuse", "fuse_f64", "fuse_keeps_flag", "fuse_older_types", "intersection", "reciprocal", "reciprocal_f16", "reciprocal_back",
+                     "five_thirds_f16", "five_thirds_f32", "five_thirds_f64", "divisor_subnormal", "reassociate", "reassociate_product",
+                     "kept_reassociate"), LICENSED),
+    **dict.fromkeys(("fuse_witness_kept", "approx_fsin_kept", "approx_flog2_kept"), PROVED),
+    **dict.fromkeys(("minnum_inverse_mixed", "maxnum_inverse_mixed", "nsz_fneg_inverse_mixed", "nsz_fmul_inverse_mixed",
+                     "approx_frem", "approx_fldexp", "approx_fmodf"), REFUTED),
+    **dict.fromkeys(("fuse_reassociate", "fuse_witness_only_add", "contract_2_24", "reassociate_inner", "reassociate_outer",
+                     "reassociate_two_uses", "no_union_reassociate", "reciprocal_nested"), None)}
+ANSWERED = {n: (*c[:3], ANSWERS.get(n, c[3])) for n, c in CASES.items()}
 
 
 def permitted_pair(name, values):
@@ -212,15 +232,25 @@ class Lean(unittest.TestCase):
 
 @fx.real_library_check
 class Production(Verdicts, unittest.TestCase):
-    cases, shards = CASES, 12
+    cases, shards = ANSWERED, 12
 
     def test_no_wrong_verdict(self):
         """Each pair has its expected verdict, and each other pair has none."""
         self.assertEqual(set(self.rows), set(CASES) - set(REJECTED))
-        for want in (PROVED, REFUTED):
-            self.decided(want, *(n for n, c in CASES.items() if c[3] == want))
-        self.refused(*(n for n, c in CASES.items() if c[3] not in (PROVED, REFUTED)))
+        for want in native_report.DECIDED:
+            self.decided(want, *(n for n, c in self.cases.items() if c[3] == want))
+        self.refused(*(n for n, c in self.cases.items() if c[3] not in native_report.DECIDED))
         self.assertEqual({n for n, c in CASES.items() if c[3] is None}, set(fm.OPEN) - RECALCULATED)
+
+    def test_the_answers_agree_with_the_pin(self):
+        """No answer is the opposite of the expected result of the pin, and each verdict for a pair without one agrees with the model."""
+        for name, want in ANSWERS.items():
+            with self.subTest(name):
+                first = CASES[name][3]
+                self.assertNotEqual(first, want)
+                self.assertNotEqual({first, want} - {LICENSED}, {PROVED, REFUTED})
+                if name.endswith("_mixed"):
+                    self.assertFalse(permitted_pair(name, {}))
 
     def test_the_original_value(self):
         """The pairs that a rewritten value in the test of a value flag makes correct. Strict replay repeats that there is no proof."""
@@ -229,13 +259,17 @@ class Production(Verdicts, unittest.TestCase):
     def test_two_expressions_with_one_ordinary_result(self):
         """Both sides have the flags, and the new side has another constant, operand, order or grouping. Strict replay repeats that there is no
         verdict. An unchanged expression of one operation keeps its verdict."""
-        self.refused(*fm.ALIAS, "original_drop", "kept_chain", "kept_reassociate", "kept_fusion")
+        self.refused(*fm.ALIAS, "original_drop", "kept_chain", "kept_fusion")
+        self.decided(LICENSED, "kept_reassociate")
         self.decided(PROVED, *("kept_" + n for n in fm.KEPT))
 
     def test_one_execution_has_one_choice(self):
         """No proof and no refutation has two choices of one execution. Strict replay repeats that there is no verdict. The function has a
         verdict if the second calculation has no choice, or if only the test of a value flag reads it."""
-        self.refused(*fm.ONE_CHOICE, "fast_chain")
+        zeros = [n for n in fm.ONE_CHOICE if n.endswith("_inverse_mixed")]
+        self.assertEqual(len(zeros), 4)
+        self.refused(*(n for n in fm.ONE_CHOICE if n not in zeros), "fast_chain")
+        self.decided(REFUTED, *zeros)
         self.decided(PROVED, "original_chain", "original_minimum", "original_division", "original_f16", "original_bf16", "fuse_fast")
 
     def test_the_fixed_numbers(self):
@@ -245,16 +279,18 @@ class Production(Verdicts, unittest.TestCase):
         for name in self.FIXED:
             self.assertEqual(self.rows[name]["function"]["inputs"], {}, name)
         self.decided(PROVED, "ninf_overflow_class", "ninf_finite_sum", "nsz_users_plus", "nsz_users_minus", "divisor_zero", "divisor_zero_without",
-                     "divisor_infinity", "divisor_infinity_without", "divisor_subnormal", *(
-                         f"five_thirds_{ty}{n}" for ty in fm.FIVE for n in ("", "_kept", "_other", "_same")))
+                     "divisor_infinity", "divisor_infinity_without", *(
+                         f"five_thirds_{ty}{n}" for ty in fm.FIVE for n in ("_kept", "_other", "_same")))
+        self.decided(LICENSED, "divisor_subnormal", *(f"five_thirds_{ty}" for ty in fm.FIVE))
+        self.refused("contract_2_24")       # A constant operand of a sum with `contract` can be a product that LLVM folded.
     FIXED = ("ninf_overflow_class_without", "nsz_infinity_times_zero", "nsz_nan_times_zero", "nsz_users_equal", "nsz_users_equal_minus",
-             "nsz_users_without", "nsz_inverse_of_zero_without", "divisor_subnormal_without", "fuse_witness_without", "contract_2_24", *(
+             "nsz_users_without", "nsz_inverse_of_zero_without", "divisor_subnormal_without", "fuse_witness_without", *(
                  f"five_thirds_{ty}_{n}" for ty in fm.FIVE for n in ("without", "changed")))
 
-    def item(self, item, proved, refuted, undecided=0):
+    def item(self, item, proved, refuted, undecided=0, licensed=0):
         """All pairs of a ledger item. The numbers are written here, so a lost pair is an error."""
-        for want, count in ((PROVED, proved), (REFUTED, refuted), (None, undecided)):
-            names = [n for n, c in CASES.items() if (c[3] == want or want is None and c[3] not in (PROVED, REFUTED)) and any(
+        for want, count in ((PROVED, proved), (REFUTED, refuted), (LICENSED, licensed), (None, undecided)):
+            names = [n for n, c in self.cases.items() if (c[3] == want or want is None and c[3] not in native_report.DECIDED) and any(
                 x.startswith(item + ".") for x in c[0])]
             self.assertEqual(len(names), count, (item, want))
             self.refused(*names) if want is None else self.decided(want, *names)
@@ -272,28 +308,31 @@ class Production(Verdicts, unittest.TestCase):
 
     def test_29c11(self):
         """The refutation without the flag has operands for which one rounding and two differ."""
-        self.item("29C11", 6, 9, 4)
+        self.item("29C11", 3, 6, 6, licensed=4)
         for name in ("fuse_without", "fuse_only_mul", "fuse_only_add"):
             inputs = self.rows[name]["function"]["inputs"]
             bits = [inputs[f"$vgpr{k}"] for k in range(3)]
             self.assertNotEqual(ref.fma("f32", *bits), ref.fmad("f32", *bits), [hex(x) for x in bits])
 
     def test_29c12(self):
-        self.item("29C12", 6, 7, 4)
+        self.item("29C12", 4, 4, 6, licensed=3)
 
     def test_29c13(self):
-        self.item("29C13", 26, 11, 4)
+        self.item("29C13", 18, 11, 5, licensed=7)
 
     def test_29c14(self):
         self.item("29C14", 1, 1, 2)
 
     def test_29c15(self):
-        self.item("29C15", 22, 3, 58)
+        self.item("29C15", 21, 6, 55, licensed=1)
 
     def test_section_e(self):
-        """No approximate operation has a verdict, also with `afn` and with the same operation on both sides."""
+        """No approximate operation has a value, also with `afn`. The same G_FSIN or G_FLOG2 on both sides gives one value. G_FREM, G_FLDEXP
+        and G_FMODF are exact, and their result is not their operand."""
         self.assertEqual(len(APPROXIMATE), 38)
-        self.refused(*APPROXIMATE)
+        self.decided(PROVED, "approx_fsin_kept", "approx_flog2_kept")
+        self.decided(REFUTED, "approx_frem", "approx_fldexp", "approx_fmodf")
+        self.refused(*(n for n in APPROXIMATE if n not in ANSWERS))
 
 
 @fx.real_library_check
@@ -388,12 +427,12 @@ class Combiner(unittest.TestCase):
                 with slot():
                     return run_texts(Path(tmp) / str(k), [(old, new), (lost, new)][k])
             found = each(job, range(2))
-        for (rows, manifests), want in zip(found, (PROVED, REFUTED), strict=True):
+        for (rows, manifests), want in zip(found, (LICENSED, REFUTED), strict=True):
             replays = {x["name"]: x for x in manifests}
             for name in ("fuse_f32", "fuse_f16"):
                 with self.subTest(name, want=want):
                     row, again = rows[name], replays[name]
-                    self.assertEqual((row["status"], row["scope"], row["function"]["status"]), (want, "Function", want), row)
+                    self.assertEqual((row["status"], row["scope"]), (want, "Function"), row)
                     self.assertEqual((again["status"], again["claim"]["status"], again["function"]["status"]), ("ACCEPTED", want, want), again)
         rows = found[0][0]
         self.assertEqual([rows[n]["status"] for n in ("separate_f32", "only_add_f32")], ["NO_GMIR_CHANGE"] * 2)
@@ -402,7 +441,8 @@ class Combiner(unittest.TestCase):
 @fx.real_library_check
 class Environments(unittest.TestCase):
     def test_no_verdict_in_another_environment(self):
-        """29C15.replay: a pair that is proved in the default environment has no verdict in another one."""
+        """29C15.replay: a pair that is proved in the default environment has no verdict in another one. The exception is the fusion of a sum in
+        a mode that flushes the inputs and the results of f32 (f7312373): the pair has one permitted fusion there too."""
         jobs = [(name, mode) for name in ("fuse", "nsz_plus_zero") for mode in ("f32_flush", "strictfp")]
         self.assertEqual({CASES[n][3] for n, _ in jobs}, {PROVED})
         with tempfile.TemporaryDirectory() as tmp:
@@ -412,6 +452,11 @@ class Environments(unittest.TestCase):
                     return run_legal(Path(tmp) / "-".join(item), [in_environment(mode, CASES[name][k], name) for k in (1, 2)])
             for (name, mode), (rows, (again,)) in zip(jobs, each(job, jobs), strict=True):
                 with self.subTest(name, mode=mode):
+                    if (name, mode) == ("fuse", "f32_flush"):
+                        evident(self, name, CASES[name], rows[name], again, LICENSED)
+                        self.assertEqual(rows[name]["environment"], dict(fp32Input="preservesign", fp32Output="preservesign",
+                                                                         fp64FP16Input="ieee", fp64FP16Output="ieee"))
+                        continue
                     self.assertEqual((rows[name]["status"], again["claim"]["status"]), ("UNSUPPORTED",) * 2, rows[name])
                     self.assertTrue(rows[name]["reason"])
 
@@ -422,20 +467,22 @@ class Forgery(unittest.TestCase):
     cases = CASES
 
     def test_the_operand_of_a_rewrite(self):
-        """The proof about 0 / a on both sides is no proof if the new side has 0 / b. The two programs differ in this operand only."""
-        def lines(y, twice=()):
-            return fm.run("ab", fm.number("z", 0), fm.op("r", "G_FDIV", "z", y, flags=fm.A), *twice, out=("p" if twice else "r",))
-        twice = fm.op("n", "G_FNEG", "r"), fm.op("p", "G_FNEG", "n")
-        pairs = {n: ((), *live(lines("a"), lines(y, twice)), None) for n, y in (("one", "a"), ("other", "b"))}
+        """The proof about 0 / a on both sides is no proof if the new side has 0 / b. The two programs differ in this operand only. The new side
+        does not have the flag of the old side."""
+        def lines(y, flags=""):
+            return fm.run("ab", fm.number("z", 0), fm.op("r", "G_FDIV", "z", y, flags=flags))
+        pairs = {n: ((), *live(lines("a", fm.A), lines(y)), None) for n, y in (("one", "a"), ("other", "b"))}
         with tempfile.TemporaryDirectory() as tmp, slot():
             rows, _ = run_legal(Path(tmp) / "run", modules(pairs))
             self.assertNotIn(rows["other"]["status"], native_report.DECIDED, rows)
-            self.assertIn(rows["one"]["status"], (PROVED, "LICENSED"), rows)
+            self.assertEqual(rows["one"]["status"], PROVED, rows)
 
             def claim_it(report):
                 functions = report["runs"][0]["functions"]
-                functions["other"] = dict(functions["one"], index=functions["other"]["index"])
-            native_report.rejected(gmir("replay", "--strict", "--evidence", native_report.forged(Path(tmp) / "run/out", Path(tmp) / "forged", "report.json", claim_it)))
+                functions["other"] = dict(functions["one"], index=functions["other"]["index"], claim="claim-other.lean")
+            changed = native_report.forged(Path(tmp) / "run/out", Path(tmp) / "forged", "report.json", claim_it)
+            shutil.copy(changed / rows["one"]["claim"], changed / "claim-other.lean")
+            native_report.rejected(gmir("replay", "--strict", "--evidence", changed))
 
 
 @fx.real_library_check
@@ -462,7 +509,7 @@ class Statements(unittest.TestCase):
         s16_test=(TEST.format("s16"), "INVALID_INPUT", FORMAT), i16_test=(TEST.format("i16"), None, ""), f16_test=(TEST.format("f16"), PROVED, ""),
         # Flags.
         nsz_sum=(PAIR.format("nsz G_FADD", "G_FADD"), PROVED, ""),
-        contract_sum=(PAIR.format("contract G_FADD", "G_FADD"), "UNSUPPORTED", "unmodeled floating-point flag contract"),
+        contract_sum=(PAIR.format("contract G_FADD", "G_FADD"), PROVED, ""),     # ffd02951: a removed flag.
         nnan_drop=(ONE.format("nnan G_FNEG", "G_FNEG"), PROVED, ""), nnan_add=(ONE.format("G_FNEG", "nnan G_FNEG"), REFUTED, ""),
         ninf_drop=(ONE.format("ninf G_FNEG", "G_FNEG"), PROVED, ""), ninf_add=(ONE.format("G_FNEG", "ninf G_FNEG"), None, ""))
 
@@ -499,12 +546,14 @@ class Regressions(unittest.TestCase):
         for name, case in cases.items():
             with self.subTest(name):
                 row, again = rows[name], replays[name]
-                if case[3] in (PROVED, REFUTED):
+                if case[3] in native_report.DECIDED:
                     evident(self, name, case, row, again, case[3])
                 else:
                     unanswered(self, row, again)
                     if name in fm.OPEN:
-                        self.assertEqual(row["status"], "UNSUPPORTED")
+                        # ffd02951: the flags have a model. The reason names the flag or the instruction without a proof.
+                        self.assertIn(row["status"], ("UNKNOWN", "UNSUPPORTED"))
+                        self.assertTrue(row["reason"])
 
     def test_both_sides_have_flags(self):
         """Reassociation of 2^24 + 1 rounds away the unit before subtraction."""
@@ -515,10 +564,10 @@ class Regressions(unittest.TestCase):
 
         # Keep the two-sided permissions, identity, operand and grouping controls
         # from the named corpus, including the wrong-verdict regressions.
-        cases = {n: c for n, c in (fm.CASES | fm.OPEN).items() if all(side != without(side) for side in c[1:3])}
+        cases = {n: (*c[:3], ANSWERS.get(n, c[3])) for n, c in (fm.CASES | fm.OPEN).items() if all(side != without(side) for side in c[1:3])}
         cases.update(fm.FLAGGED_SUMS)
         self.assertIn("alias_difference", cases)
-        self.assertGreater(sum(c[3] == PROVED for c in cases.values()), 15)
+        self.assertGreater(sum(c[3] in (PROVED, LICENSED) for c in cases.values()), 15)
         self.assertGreater(sum(c[3] is None for c in cases.values()), 40)
         self.check_pairs(cases)
 
@@ -536,7 +585,7 @@ class Regressions(unittest.TestCase):
         # A positive finite divisor preserves the zero sign, even on the last division.
         negative = chain("", 0x80000000)
         zero, minus_zero = fm.bits("", 0), fm.bits("", 0x80000000)
-        cases = {"drop_chain": ((), flagged, plain, None),
+        cases = {"drop_chain": ((), flagged, plain, PROVED),      # The new side is the old one without the flag (ffd02951).
                  "preserve_positive_zero": ((), plain, zero, PROVED),
                  "preserve_negative_zero": ((), negative, minus_zero, PROVED),
                  "wrong_chain_result": ((), plain, fm.bits("", fm.ONE["f32"]), REFUTED),
