@@ -11,6 +11,7 @@ import sys
 gm = ".lake/build/bin/gmir"
 generic, selected, rewrites = Path("undefined-generic"), Path("undefined-selected"), Path("undefined-rewrites")
 interface = Path("undefined-interface")
+aarch64, amdgpu = Path("undefined-aarch64"), Path("undefined-amdgpu")
 P, R, N, S = "PROVED", "REFUTED", "UNKNOWN", "UNSUPPORTED"
 USES = "depends on a register without a value, and it has more than one use"
 AGAIN = "depends on a register without a value, and its use can execute more than one time"
@@ -166,6 +167,87 @@ def selection(new):
     return text
 
 
+# Selected functions. A register that has only a class has no type, and its parts are not known. The models of these pairs
+# accept no undefined value, so this analysis changes no answer.
+BOUNDARY = "unsupported AArch64 selection or physical register boundary"
+TYPES, FRAME = "requires integer LLT and modeled bank", "missing or nonempty frame"
+SLICE = "NEON status and exceptional state outside value slice"
+ADDR = ["%x:gpr(i32) = COPY $w0", "%y:gpr(i32) = COPY $w1"], ["%x:gpr32 = COPY $w0", "%y:gpr32 = COPY $w1"]
+SUMS = "%r:gpr(i32) = G_ADD %x, %y", "%r:gpr32 = ADDWrr %x, %y"
+RETURN = ["$w0 = COPY %r", "RET_ReallyLR implicit $w0"]
+UNO = ["%0:fpr(f32) = COPY $s0", "%1:fpr(f32) = G_FCONSTANT float 0.000000e+00",
+       "%2:gpr(i32) = G_FCMP floatpred(uno), %0(f32), %1", "$w1 = COPY %2", "$s0 = COPY %0", "RET_ReallyLR implicit $s0"]
+
+
+def flags(condition, *before, source="$wzr"):
+    return ["%0:fpr32 = COPY $s0", *before, "nofpexcept FCMPSri %0, implicit-def $nzcv, implicit $fpcr",
+            f"%2:gpr32 = CSINCWr {source}, {source}, {condition}, implicit $nzcv", *UNO[3:]]
+
+
+def summed(*between, new=True):
+    return [*ADDR[new], SUMS[new], *between, *RETURN]
+
+
+CALL = "BL &callee, csr_aarch64_aapcs, implicit-def $lr, implicit $sp"
+GENERIC = [*ADDR[0], "%r:gpr(i32) = G_INTRINSIC intrinsic(@llvm.aarch64.neon.uqadd), %x(i32), %y(i32)", *RETURN]
+UQADD = [line.replace("gpr32", "gpr32all") for line in ADDR[1]] + [
+    "%a:fpr32 = COPY %x", "%b:fpr32 = COPY %y", "%s:fpr32 = UQADDv1i32 %a, %b", "%r:gpr32all = COPY %s", *RETURN]
+AARCH64 = {
+    "condition": (UNO, flags(7), P),
+    "condition_wrong": (UNO, flags(14), R),
+    "condition_undefined": (UNO, flags(7, "%u:gpr32 = IMPLICIT_DEF", source="%u"), BOUNDARY),
+    "condition_dead": (UNO, flags(7, "%u:gpr32 = IMPLICIT_DEF"), BOUNDARY),
+    # The value of the operation is PROVED.
+    "transfer": (GENERIC, UQADD, SLICE),
+    "selected": (summed(new=False), summed(), BOUNDARY),
+    # One side still has a generic instruction.
+    "partly": (summed(new=False), [*ADDR[1], "%s:gpr(i32) = COPY %x", "%t:gpr(i32) = COPY %y", "%q:gpr(i32) = G_ADD %s, %t",
+                                   "%r:gpr32 = COPY %q", *RETURN], TYPES),
+    "physical": (summed("$w5 = COPY %r", new=False), summed("$w5 = COPY %r"), BOUNDARY),
+    "frame": (summed("%f:gpr(p0) = G_FRAME_INDEX %stack.0", new=False), summed("%f:gpr64sp = ADDXri %stack.0, 0, 0"), FRAME),
+    "call": (summed(CALL, new=False), summed(CALL), BOUNDARY),
+}
+WORDS = ["%x:{} = COPY $vgpr0", "%y:{} = COPY $vgpr1"]
+OUT = ["$vgpr0 = COPY %r", "SI_RETURN implicit $vgpr0"]
+PLUS = [*[line.format("_(i32)") for line in WORDS], "%r:_(i32) = G_ADD %x, %y", *OUT]
+
+
+def added(*args, before=()):
+    return [*[line.format("vgpr_32") for line in WORDS], *before,
+            f"%r:vgpr_32 = V_ADD_U32_e64 {', '.join(args)}, 0, implicit $exec", *OUT]
+
+
+AMDGPU = {
+    "selected": (PLUS, added("%x", "%y"), P),
+    "selected_swap": (added("%x", "%y"), added("%y", "%x"), P),
+    "selected_wrong": (PLUS, added("%x", "%x"), R),
+    "selected_undefined": (PLUS, added("%x", "%u", before=["%u:vgpr_32 = IMPLICIT_DEF"]),
+                           "unsupported selected block at IMPLICIT_DEF"),
+    "selected_flag": (PLUS, added("%x", "undef %u:vgpr_32"), "unsupported selected block at V_ADD_U32_e64"),
+    "partly": (PLUS, [*[line.format("vgpr_32") for line in WORDS], "%s:_(i32) = COPY %x", "%t:_(i32) = COPY %y",
+                     "%q:_(i32) = G_ADD %s, %t", "%r:vgpr_32 = COPY %q", *OUT], TYPES),
+    "frame": (PLUS, added("%x", "%y", before=["%f:vgpr_32 = V_MOV_B32_e32 %stack.0, implicit $exec"]), FRAME),
+    "call": (PLUS, added("%x", "%y", before=["%g:sreg_64_xexec = IMPLICIT_DEF",
+                                                 "$sgpr30_sgpr31 = SI_CALL %g, 0, csr_amdgpu"]), "unsupported selected block context"),
+}
+
+
+def untyped(cases, new):
+    gpu = cases is AMDGPU
+    text = '--- |\n  target triple = "' + ("amdgcn-amd-amdhsa" if gpu else "aarch64") + '"\n'
+    text += "".join(f"  define void @{name}() #0 {{ ret void }}\n" for name in cases)
+    text += '  attributes #0 = { ' + ('"target-cpu"="gfx1250" "target-features"="+wavefrontsize32" ' if gpu else "nounwind ") + "}\n...\n"
+    for name, case in cases.items():
+        lines = case[new]
+        machine = not any("(i32) = G_" in line or "(f32) = G_" in line for line in lines)
+        live = [line.split("COPY ")[1] for line in lines[:2] if "= COPY $" in line]
+        text += (f"---\nname: {name}\nlegalized: true\nregBankSelected: {'true' if machine or not gpu else 'false'}\n"
+                 f"selected: {'true' if machine else 'false'}\ntracksRegLiveness: true\n"
+                 + ("stack:\n  - { id: 0, size: 4, alignment: 4 }\n" if name == "frame" else "")
+                 + f"body: |\n  bb.0:\n    liveins: {', '.join(live)}\n" + "".join(f"    {line}\n" for line in lines) + "...\n")
+    return text
+
+
 def run(*args, code):
     result = subprocess.run([gm, *args], capture_output=True, text=True)
     assert result.returncode == code, (args, result.returncode, result.stdout[:3000], result.stderr[:3000])
@@ -184,6 +266,7 @@ def check(out, sides, wants, *options):
             assert (row["status"], row["scope"]) == (want, "Function"), (name, row)
         else:
             assert row["status"] == S and "claim" not in row and row["reason"].endswith(want), (name, row)
+    return rows
 
 
 # The case "copied" with a virtual interface, and the same functions without an undefined value. The G_IMPLICIT_DEF of an input
@@ -236,8 +319,11 @@ def check_rewrites():
 if __name__ == "__main__" and sys.argv[1] == "prove":
     check(generic, [module(side) for side in (0, 1)], {name: case[2] for name, case in CASES.items()})
     check(selected, [selection(new) for new in (False, True)], {name: case[3] for name, case in BYTES.items()})
+    for out, cases in ((aarch64, AARCH64), (amdgpu, AMDGPU)):
+        rows = check(out, [untyped(cases, new) for new in (False, True)], {name: case[2] for name, case in cases.items()})
+        assert cases is AMDGPU or rows["transfer"]["valueSlice"]["status"] == P, rows["transfer"]
     check_interface()
     check_rewrites()
 if __name__ == "__main__" and sys.argv[1] == "replay":
-    for evidence in (generic, selected, interface, rewrites):
+    for evidence in (generic, selected, aarch64, amdgpu, interface, rewrites):
         assert run("replay", "--strict", "--evidence", evidence, code=0)["status"] == "ACCEPTED", evidence

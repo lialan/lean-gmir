@@ -1442,6 +1442,9 @@ struct LaneShape {
   // Zero for a scalable vector or an unknown type, and for an unknown width.
   unsigned Count = 0, Width = 0;
 
+  // An unknown type: a physical register, and a register that has only a class
+  // or a bank, as in a selected function. All its parts depend on an undefined
+  // value together.
   LaneShape() = default;
   LaneShape(StringRef Type, unsigned PointerWidth) {
     if (Type.empty())
@@ -1854,10 +1857,11 @@ struct UndefinedUses {
                  ? StringRef(Copies)
                  : StringRef();
     }
-    // The parts of the result of an unknown instruction can be copies. A
-    // generic operation with one lane has one part.
-    if (!Op.starts_with("G_") || Op == "G_INTRINSIC" ||
-        Op.starts_with("G_INTRINSIC_W_") ||
+    // The parts of the result of an unknown instruction can be copies, and the
+    // parts of a result without a type too. A generic operation with one lane
+    // has one part.
+    if (!Op.starts_with("G_") || (!Result.Count && Result.Lanes.empty()) ||
+        Op == "G_INTRINSIC" || Op.starts_with("G_INTRINSIC_W_") ||
         Op.starts_with("G_INTRINSIC_CONVERGENT"))
       return Copies;
     if (llvm::all_of(R.Defs, [&](const std::vector<std::string> &Def) {
@@ -2027,9 +2031,9 @@ sharedUndefined(const O &Facts) {
   for (const auto &Item : array(Facts, "vregs")) {
     const auto &Reg = obj(Item);
     const auto *Pointer = Reg.getObject("pointer");
-    Values.Shapes.emplace(
-        "%" + utostr(uint32_t(num(Reg, "vreg")) & 0x7fffffff),
-        LaneShape(str(Reg, "llt"), Pointer ? num(*Pointer, "width") : 0));
+    Values.Shapes.emplace("%" + utostr(uint32_t(num(Reg, "vreg")) & 0x7fffffff),
+                          LaneShape(Reg.getString("llt").value_or(""),
+                                    Pointer ? num(*Pointer, "width") : 0));
   }
   for (auto [I, Item] : llvm::enumerate(Code)) {
     const auto &MI = obj(Item);
@@ -2126,9 +2130,9 @@ sharedUndefined(const O &Function, unsigned Inputs,
   for (const auto &[Name, Item] : object(Function, "registers")) {
     const auto &Reg = obj(Item);
     const auto *Pointer = Reg.getObject("pointer");
-    Values.Shapes.emplace(
-        Name.str(),
-        LaneShape(str(Reg, "type"), Pointer ? num(*Pointer, "width") : 0));
+    Values.Shapes.emplace(Name.str(),
+                          LaneShape(Reg.getString("type").value_or(""),
+                                    Pointer ? num(*Pointer, "width") : 0));
   }
   UndefinedUses::Row Return;
   Return.Op = "ret";
