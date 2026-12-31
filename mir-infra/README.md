@@ -806,7 +806,7 @@ still require format review. Strict replay checks the ordered builds against
 the same manifest in each run. Older offline requests lack this build binding
 and require recapture.
 For proof jobs the only Python process in the native workflow is
-`python3 -I -S integration/lean_bridge.py`. It transports a fresh task to
+`python3 -I -S mir-infra/lean_bridge.py`. It transports a fresh task to
 Lean, runs leanchecker and the model trust check, and enforces timeouts.
 
 Evidence contains the request, inputs, run streams, structural report,

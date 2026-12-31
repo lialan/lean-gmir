@@ -35,17 +35,16 @@ for name do
 done
 mkdir "$target"
 target=$(cd "$target" && pwd)
-mkdir -p "$target"/.lake/build/bin "$target"/.build/mir "$target"/integration \
+mkdir -p "$target"/.lake/build/bin "$target"/.build/mir \
          "$target"/tests "$target"/region-core
 mkdir -p "$target"/.build/llvm/out/bin
 mkdir "$target"/mir-infra
-cp mir-infra/build-pr.sh "$target"/mir-infra/
+cp mir-infra/build-pr.sh mir-infra/lean_bridge.py "$target"/mir-infra/
 cp .build/llvm/out/bin/FileCheck "$target"/.build/llvm/out/bin/
 cp lean-toolchain lakefile.toml lake-manifest.json GMIR.lean AMDGCN.lean "$target/"
 cp -R GMIR "$target/"
 cp -R region-core/lean "$target/region-core/"
 cp tests/Trust.lean "$target/tests/"
-cp integration/lean_bridge.py "$target/integration/"
 ln -s "$root/.lake/build/lib" "$target/.lake/build/lib"
 cp .lake/build/bin/gmir "$target/.lake/build/bin/"
 # CI installs a leanchecker that checks each library content one time.

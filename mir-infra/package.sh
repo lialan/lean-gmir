@@ -98,7 +98,7 @@ mkdir -p "$root/bin" "$root/.lake/build/bin" "$root/.build/mir" \
 # project files. The other sources let a user read and rebuild the library.
 set -- lean-toolchain lakefile.toml lake-manifest.json GMIR.lean GMIR \
   AMDGCN.lean region-core/lean Main.lean MainCore.lean tests/Trust.lean \
-  integration/lean_bridge.py mir-infra/build-pr.sh mir-infra/package.sh \
+  mir-infra/lean_bridge.py mir-infra/build-pr.sh mir-infra/package.sh \
   examples tests/gmir/legalize-i8.ll README.md mir-infra/README.md
 for file in LICENSE LICENSE-LLVM.txt THIRD-PARTY-NOTICES.md docs/install.md \
   docs/reference.md docs/supported.md docs/symbolic.md docs/symbolic-float.md \

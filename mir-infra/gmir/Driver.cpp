@@ -222,7 +222,7 @@ V model(const Options &o) {
   for (const auto *Path :
        {"lean-toolchain", "lakefile.toml", "lake-manifest.json", "GMIR.lean",
         "AMDGCN.lean", "region-core/lean/RegionCore.lean",
-        "integration/lean_bridge.py", "tests/Trust.lean"})
+        "mir-infra/lean_bridge.py", "tests/Trust.lean"})
     add(o.root / Path);
   for (auto dir : {"GMIR", "region-core/lean/RegionCore"})
     for (auto &e : fs::recursive_directory_iterator(o.root / dir))
@@ -457,7 +457,7 @@ struct Session {
     artifact(opt, "model.json", bytes(identity) + "\n");
   }
   Strings bridge = {"python3", "-I", "-S",
-                    (opt.root / "integration/lean_bridge.py").string()};
+                    (opt.root / "mir-infra/lean_bridge.py").string()};
   enum class KernelResult { Checked, Rejected, Timeout };
   // Why the last Lean process ended before it could decide the claim.
   std::string Unfinished;

@@ -115,7 +115,7 @@ class Composition(unittest.TestCase):
 
     @staticmethod
     def kernel(source):
-        return subprocess.run([sys.executable, "-I", "-S", fx.ROOT / "integration/lean_bridge.py", "kernel"],
+        return subprocess.run([sys.executable, "-I", "-S", fx.ROOT / "mir-infra/lean_bridge.py", "kernel"],
                               input=source, capture_output=True, timeout=fx.COMMAND_LIMIT)
 
     def reject_control_proposal(self, old, replacement, diagnostic):
