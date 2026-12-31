@@ -1023,6 +1023,8 @@ struct Reader {
         address(Called, "a call of", Limit);
       return;
     }
+    // An undefined weak function has the address zero.
+    address(Callee, "a call of", Limit);
     // The body can have undefined behavior or no end, and its attributes are
     // facts of it. The tool does not read them.
     if (!Callee->isDeclaration())

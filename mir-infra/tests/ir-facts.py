@@ -313,6 +313,8 @@ CASES = {
     "null_load": ("i32", "ptr %p", "", NULL, N, NULLED),
     "null_store": ("i32", "ptr %p", "", NULL, N, NULLED),
     "null_call": ("i32", "ptr %p", "", NULL, N, "a call of a pointer that can be null in the LLVM IR"),
+    "null_function": ("i32", "i32 %x", "", keep(15), N, "a call of a pointer that can be null in the LLVM IR"),
+    "null_function_new": ("i32", "i32 %x", "", EQUAL, N, "a call of a pointer that can be null in the LLVM IR"),
     "null_loaded": ("i32", "i32 %x, ptr addrspace(5) %p", "", keep(15), N, NULLED),
     "null_new": ("i32", "i32 %x, ptr %q", "", EQUAL, N, NULLED),
     "null_unread": ("i32", "ptr %p", "", NULL, R, None),
@@ -576,6 +578,8 @@ BODIES = {
     "null_load": "%a = load i8, ptr %p",
     "null_store": "store i8 0, ptr %p",
     "null_call": "call void %p()",
+    "null_function": "call void @weak.function()",
+    "null_function_new": ["", "call void @weak.function()"],
     "null_loaded": f"%q = load ptr, {SPACE} %p\n    %a = load i8, ptr %q",
     "null_new": ["", "%c = icmp ult i32 %x, 16\n    %s = select i1 %c, ptr %q, ptr null\n    %r = freeze ptr %s\n    store i8 0, ptr %r"],
     "null_unread": "%a = ptrtoint ptr %p to i64",
@@ -732,7 +736,7 @@ def write():
             bodies.append(f"---\nname: {name}\ntracksRegLiveness: true\nbody: |\n  bb.0:\n{lines}...\n")
         # The two modules give one name and one number different meanings.
         heads.insert(0, f"  %S = type {{ i{32 << side} }}\n")
-        heads.insert(1, "  @weak = extern_weak global i8\n  @flat = global i8 0\n  @flat.other = global i8 0\n")
+        heads.insert(1, "  @weak = extern_weak global i8\n  declare extern_weak void @weak.function()\n  @flat = global i8 0\n  @flat.other = global i8 0\n")
         heads.insert(2, "  @constant = addrspace(5) constant i32 3\n  @global = addrspace(5) global i32 3\n  @internal = internal addrspace(5) global i32 3\n"
                      f"  declare i32 @value(i32)\n  declare i32 @length({SPACE})\n  declare i32 @present({SPACE} nonnull)\n"
                      f"  @sized = addrspace(5) global [{4 << side} x i8] zeroinitializer\n"

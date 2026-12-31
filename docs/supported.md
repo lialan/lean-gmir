@@ -714,7 +714,7 @@ The machine code is the program, and the claim is about it. The tool reads only 
 | `sdiv` and `srem` | Open, unless the divisor is a constant that is not zero and not -1 |
 | `ret` in a function with a `noundef` result | Open, unless the tool can show that the value is defined |
 | The length of `llvm.memset` | Open, unless the tool can show that it is defined |
-| A call through a pointer | Open, unless the tool can show that the pointer is defined and, in address space 0, that it is not null |
+| A call through a pointer, or of a function with `extern_weak` linkage | Open, unless the tool can show that the pointer is defined and, in address space 0, that it is not null. An undefined weak function has the address zero. |
 | A call of a function with a body in this file, or of an alias | Open. The body can have undefined behavior or no end, and the tool does not read it. |
 | A call with another type or calling convention than the function, inline assembly, and an operand bundle that is not `deopt` or `convergencectrl` | Open |
 | `alloca` with a variable size | Open |
