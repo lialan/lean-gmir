@@ -299,7 +299,11 @@ A `PROVED` result is correct only if these parts are correct.
 4. **The installation.** The compiler that built the C++ code, `lake`, `python3`
    and your copy of the compiled Lean library. If the tool uses a stored
    success, also your cache directory: a program that can write there as your
-   user can make a false success. `--check-library` makes the real check.
+   user can make a false success. Before it stores a success, the tool compares
+   the content before and after the check. This does not show that the content
+   was the same during the check, so a program of your user that changes a file
+   and restores it in that time can also cause a false success.
+   `--check-library` makes the real check.
 
 The kernel of Lean protects you from a mistake in the proof search. It does not
 protect you from a mistake in parts 2 and 3.

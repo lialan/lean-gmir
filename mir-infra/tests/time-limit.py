@@ -239,7 +239,16 @@ def library_store():
     # Other users must not be able to write in the store.
     store.chmod(0o770)
     assert check(*replay, "checked-first", real=1) is None
+    # The setgid bit of a parent directory gives nobody a permission.
+    store.chmod(0o2700)
+    assert check(*replay, "checked-first", real=0) == stored
     store.chmod(0o700)
+    # The evidence must not contain the store.
+    inside = dict(env, XDG_CACHE_HOME=str(Path("checked-inside/cache").resolve()))
+    assert check(*verify, "checked-inside", real=1, env=inside) is None and not Path("checked-inside/cache").exists()
+    # The output of export-lean is a Lean file, so standard error names the stored successes.
+    lean = subprocess.run([gm, "export-lean", "stored.mir"], capture_output=True, text=True, env=env, check=True)
+    assert all(key in lean.stderr and key not in lean.stdout for key in stored.values()), lean.stderr
     # Another module below the library is another content, also if no module imports it.
     extra = Path("extra-modules").resolve()
     extra.mkdir()

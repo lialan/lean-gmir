@@ -282,6 +282,19 @@ std::string LibraryStore::trustKey(StringRef Library) const {
   return digest({{"library", "", Library.str()}, {"trust", "", File}});
 }
 
+// True if the path is the directory or is below it. The path need not exist.
+static bool isInside(const fs::path &Path, const fs::path &Dir) {
+  std::error_code Failure;
+  auto Outer = fs::weakly_canonical(Dir, Failure);
+  if (Failure)
+    return true;
+  auto Inner = fs::weakly_canonical(Path, Failure);
+  if (Failure)
+    return true;
+  return std::mismatch(Outer.begin(), Outer.end(), Inner.begin(), Inner.end())
+             .first == Outer.end();
+}
+
 // Only this user can change the store. Do not repair a wrong mode or owner.
 bool LibraryStore::openStore() {
   const char *Cache = std::getenv("XDG_CACHE_HOME");
@@ -293,17 +306,22 @@ bool LibraryStore::openStore() {
     Base = fs::path(Home) / ".cache";
   else
     return false;
+  auto Path = Base / "lean-gmir/library-checks";
+  // Strict replay rejects evidence with other files, so write nothing there.
+  if (!Opt.Evidence.empty() && isInside(Path, Opt.Evidence))
+    return false;
   std::error_code Failure;
   fs::create_directories(Base, Failure);
-  auto Path = Base / "lean-gmir";
-  ::mkdir(Path.c_str(), 0700);
-  Path /= "library-checks";
+  ::mkdir(Path.parent_path().c_str(), 0700);
   ::mkdir(Path.c_str(), 0700);
   Directory =
       ::open(Path.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
   struct stat Info;
+  // A new directory gets the setgid bit of its parent. The bit only selects the
+  // group of a new entry. It gives the group no permission here, and each entry
+  // has the mode 0600.
   if (Directory < 0 || ::fstat(Directory, &Info) ||
-      Info.st_uid != ::geteuid() || (Info.st_mode & 07777) != 0700)
+      Info.st_uid != ::geteuid() || (Info.st_mode & 07777 & ~S_ISGID) != 0700)
     return false;
   LockFile = ::openat(Directory, "lock",
                       O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0600);

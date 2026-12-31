@@ -1112,11 +1112,12 @@ The JSON of a command shows which of the two occurred:
 
 | Field | Meaning |
 | --- | --- |
-| `libraryChecks` | The number of real library checks in this command |
+| `libraryChecks` | The number of times that this command started the program of the check `library`. If the first `leanchecker` that `lake env` finds is a script with its own memory, for example the one of the CI, the script can give a remembered answer. The number counts this start too. |
 | `storedChecks` | The keys of the stored successes that this command used, with the names `library` and `trust`. The field is absent if the command used none. |
 
 If `libraryChecks` is 0 and `storedChecks` is absent, the command had no claim to accept. The output of `gmir prove` and
-`gmir replay CERTIFICATE` has only `storedChecks`. The output of `gmir export-lean` is a Lean file and has no field.
+`gmir replay CERTIFICATE` has only `storedChecks`. The output of `gmir export-lean` is a Lean file and has no field. The command prints one line with the content of
+`storedChecks` on standard error if it used a stored success.
 The file `report.json` of the evidence has the two fields of the run that made it. Replay checks only the form of
 `storedChecks` in this file and shows its own fields in its output.
 
@@ -1135,9 +1136,11 @@ the key is the same. It stores a success of the trust check only after a success
 library. The key does not include the C library and the kernel of the operating system.
 
 A success is a file in `lean-gmir/library-checks` below `XDG_CACHE_HOME`, or below `~/.cache` without this variable. The
-directory has the mode 0700. `gmir` makes a real check, without an error, in each of these cases:
+directory has the mode 0700, and it can also have the setgid bit of its parent directory. `gmir` makes a real check, without an error, in each of these cases:
 
 - It cannot read the store, or the store has a different owner or mode, or the file has unexpected content.
+- The store is in the directory of `--output` or `--evidence`. `gmir` then writes nothing there, because replay
+  rejects evidence that contains other files.
 - The directory of a module contains a symbolic link.
 - The first `leanchecker` or `lean` that `lake env` finds is not the program of the toolchain. In this case `gmir` also
   stores nothing.

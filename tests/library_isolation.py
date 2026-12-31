@@ -50,6 +50,8 @@ CONTENT = re.compile(r"""\bstrict\(|\bregion_replay\.strict\b|(?<!region_partial
 def remove():
     for name in NAMES:
         os.environ.pop(name, None)
+    # `gmir` must make each check, also if it has a stored success. See "The check of the Lean library" in docs/reference.md.
+    os.environ["GMIR_LIBRARY_STORE"] = "0"
 
 
 def real_library_checks():

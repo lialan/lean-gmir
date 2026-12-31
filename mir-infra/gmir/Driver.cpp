@@ -2994,6 +2994,7 @@ struct Session {
     }
     if (!opt.NoCache && opt.sources.size() > 1)
       ImportDir = scratch / "imports";
+    opt.Evidence = opt.out;
     A Rows;
     Verdict Summary;
     unsigned Invalid = 0, Errors = 0;
@@ -3202,6 +3203,10 @@ struct Session {
         if (Rejected && Evidence == V(nullptr) && !Row.get("licence"))
           bindRewrite(opt, Text);
         if (Evidence != V(nullptr)) {
+          // The standard output is a Lean file.
+          if (!StoredChecks.empty())
+            errs() << "gmir: used stored successes of the library check: "
+                   << V(O(StoredChecks)) << '\n';
           outs() << str(obj(Evidence), "claim");
           return 0;
         }
@@ -4719,6 +4724,7 @@ int mainImpl(int argc, char **argv) {
       o.out = o.tmp / "evidence";
     require(fs::create_directory(o.out), "new output directory required");
   }
+  o.Evidence = o.out;
   int Status = Session{o}.run(std::move(Numbers));
   cleanup();
   scratch.clear();

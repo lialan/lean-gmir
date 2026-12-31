@@ -9,6 +9,8 @@ export GMIR_LLC="$PWD/../.build/llvm/out/bin/llc"
 bin=$(cd ../.lake/build/bin && pwd)
 export PATH="$bin:$PATH"
 unset GMIR_TEST_LIBRARY_CACHE GMIR_TEST_LIBRARY_CACHE_REPLAY
+# Some cases count the library checks of a command.
+export GMIR_LIBRARY_STORE=0
 test -x "$LLC"
 test -x "$bin/gmir"
 if [ "$#" -gt 0 ]; then

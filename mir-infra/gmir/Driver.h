@@ -40,6 +40,8 @@ struct Options {
   // Use and remember successes of the library check, and make the real check
   // also if there is one. See LibraryStore.h.
   bool Store = true, CheckLibrary = false;
+  // The complete evidence directory, or empty. `out` can be a part of it.
+  fs::path Evidence;
   bool Total = false;
   bool forward = false, replay = false, diffOnly = false, strict = false;
 };
