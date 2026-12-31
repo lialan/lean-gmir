@@ -103,6 +103,17 @@ def bridge(name, script):
     return dict(os.environ, PATH=f"{directory}:{os.environ['PATH']}")
 
 
+def programs(name, lake=None, mode=0o700):
+    """An environment that has Python and this `lake`, and no other program."""
+    directory = Path(name).resolve()
+    directory.mkdir()
+    (directory / "python3").symlink_to(sys.executable)
+    if lake:
+        (directory / "lake").write_text(f"#!/bin/sh\n{lake}\n")
+        (directory / "lake").chmod(mode)
+    return dict(os.environ, PATH=str(directory))
+
+
 def repeated(name, answer):
     """The bridge for a run whose first replay gets this answer. A replay sends a claim that Lean checked before."""
     return bridge(name, f"""directory=$(dirname "$0")
@@ -225,6 +236,17 @@ exec {sys.executable} "$@\"""")
     for command in (["prove", right], ["verify", right, wrong], ["diff", "stopped-0.mir", "stopped-1.mir", "--output", "no-verdict"]):
         error = run(*command, code=2, env=lost)
         assert "[LEAN_LIBRARY]" in error and "Lean cannot load the library" in error and MISSING in error, error
+    # The same is true if Lean does not start. Without a toolchain, `lake` gives the status of a rejected claim.
+    for name, env, cause in (
+            ("missing", programs("no-lake"), "lake: No such file or directory"),
+            ("mode", programs("fixed-lake", "exit 0", 0o600), "lake: Permission denied"),
+            ("toolchain", programs("no-toolchain", 'echo "error: no such release" >&2; exit 1'),
+             "exit status 1 of lake env lean --version, and standard error has the cause"),
+            ("shell", programs("no-lean", "exit 127"), "lake: exit status 127")):
+        for k, command in enumerate((["prove", right], ["verify", right, wrong], ["diff", "stopped-0.mir", "stopped-1.mir"])):
+            output = [] if k < 2 else ["--output", f"no-start-{name}"]
+            error = run(*command, *output, code=2, env=env)
+            assert "[LEAN_START]" in error and "Lean did not start: " + cause in error, error
 
 if __name__ == "__main__" and sys.argv[1] == "replay":
     # Replay makes no search. It accepts the evidence, and the verdict stays TIMEOUT.
@@ -264,6 +286,7 @@ if __name__ == "__main__" and sys.argv[1] == "replay":
             ("limit", "exit 124", "time limit of 7 seconds of a Lean process: increase it with --lean-seconds"),
             ("build", f'echo "Claim.lean:1:0: error: {MISSING}"; exit 1', MISSING),
             ("crash", "exit 139", "Lean stopped with exit status 139"),
+            ("start", 'echo "lean-gmir: cannot start lake: no such file"; exit 125', "Lean did not start: lake: no such file"),
             ("refusal", 'echo "Claim.lean:9:0: error: unsolved goals"; exit 1', None)):
         env = bridge(name, script)
         for evidence in (["--evidence", "decided"], ["--evidence", "files"], ["mixed.gmir"]):

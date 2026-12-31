@@ -1099,6 +1099,9 @@ A new proof also needs the library. If Lean cannot load it, `gmir` stops with th
 exit code 2. It then writes no report, also if other files of the batch had an answer. Start the command again
 after the build.
 
+If `lake` or `lean` does not start, for example because it is not in `PATH`, `gmir` stops in the same way with the
+diagnostic `LEAN_START`. The text names the program or the exit status. A replay then gives `REPLAY_INCOMPLETE`.
+
 A certificate is valid only for the same lean-gmir revision. To check it on another
 computer, build the same revision there.
 [What replay checks](supported.md#what-replay-checks) lists what a replay does not show.

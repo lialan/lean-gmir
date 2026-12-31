@@ -150,7 +150,7 @@ O checkRewrite(const Options &Opt, const fs::path &Source, O *Checked) {
 // Bind one direction of a rewrite on the function path in a separate process,
 // for the same reason. The result has a binding, a reason of the function path,
 // "declined": the two functions cannot state the file, or "error": the driver
-// has a defect.
+// has a defect or did not start.
 constexpr int DriverDefect = 4;
 constexpr StringLiteral PathTool = "gmir-native";
 static std::string pathFailure(int Code, StringRef Error) {
@@ -163,8 +163,6 @@ static std::string pathFailure(int Code, StringRef Error) {
 }
 // The texts of pathFailure. A process can stop in one run and not in the next.
 static bool isPathFailure(StringRef Reason) {
-  if (Reason == pathFailure(-1, ""))
-    return true;
   for (int Signal = 1; Signal < NSIG; ++Signal)
     if (const char *Name = strsignal(Signal))
       if (Reason == pathFailure(-2, Name))
@@ -197,6 +195,9 @@ static O bindFunctionPath(const Options &Opt, StringRef Text, bool Reverse) {
       Reason += ": " + StringRef(Messages).rtrim().rsplit('\n').second.str();
     return O{{"declined", Reason}};
   }
+  // A program that did not start says nothing about the rewrite.
+  if (Code == -1)
+    return O{{"error", pathFailure(Code, Error)}};
   if (Code && Code != DriverDefect)
     return O{{"reason", pathFailure(Code, Error)}};
   auto Reply = obj(parse(readFile(Output.native()), true, 264));
@@ -459,11 +460,40 @@ struct Session {
   Strings bridge = {"python3", "-I", "-S",
                     (opt.root / "mir-infra/lean_bridge.py").string()};
   enum class KernelResult { Checked, Rejected, Timeout };
+  // The bridge gives this status if it cannot start `lake`.
+  static constexpr int NotStarted = 125;
+  static constexpr StringLiteral NoStart = "Lean did not start: ";
+  static std::string startError(int Status, StringRef Response) {
+    auto Program = Response.split("lean-gmir: cannot start ").second;
+    if (Status == NotStarted && !Program.empty())
+      return (NoStart + Program.split('\n').first).str();
+    return (NoStart + "exit status " + Twine(Status) +
+            " of lake env lean --version, and standard error has the cause")
+        .str();
+  }
+  // The cause if Lean did not start. `lake` without a toolchain has the exit
+  // status of a refused claim. But Lean names the file in each message about a
+  // claim, so ask for the version if there is no such message.
+  std::string missingLean(int Status, StringRef Response) {
+    if (Status == NotStarted)
+      return startError(Status, Response);
+    if ((Status != 1 && Status != 2) || Response.contains(".lean:"))
+      return {};
+    auto Args = bridge;
+    Args.push_back("version");
+    auto Output = opt.tmp / "version";
+    std::string Error;
+    Status = runCommand(Args, Output, {}, 150, {}, Error);
+    return Status ? startError(Status, readFile(Output.native()))
+                  : std::string();
+  }
   // Why the last Lean process ended before it could decide the claim.
   std::string Unfinished;
   static constexpr StringLiteral LostLibrary =
       "Lean cannot load the library, or another process builds it: ";
-  static std::string unfinished(int Status, StringRef Response) {
+  std::string unfinished(int Status, StringRef Response) {
+    if (auto Cause = missingLean(Status, Response); !Cause.empty())
+      return Cause;
     // Lean exits with 1 if it refuses a claim, and the bridge exits with 2 if
     // it does not accept the text. Each other status shows a process that
     // stopped.
@@ -507,13 +537,16 @@ struct Session {
       return KernelResult::Rejected;
     return KernelResult::Checked;
   }
-  // Check a new claim. If Lean cannot load its library, this is an error of the
-  // installation and no answer for the claim.
+  // Check a new claim. If Lean does not start or cannot load its library, this
+  // is an error of the installation and no answer for the claim.
   KernelResult kernel(const std::string &Source, std::string &Result,
                       bool Total, unsigned Seconds) {
     auto Check = askLean(Source, Result, Total, Seconds);
-    if (StringRef(Unfinished).starts_with(LostLibrary)) {
-      Diagnostic("proof", "LEAN_LIBRARY", opt.source.native()).emit(Unfinished);
+    bool Missing = StringRef(Unfinished).starts_with(NoStart);
+    if (Missing || StringRef(Unfinished).starts_with(LostLibrary)) {
+      Diagnostic("proof", Missing ? "LEAN_START" : "LEAN_LIBRARY",
+                 opt.source.native())
+          .emit(Unfinished);
       std::exit(2);
     }
     return Check;
@@ -567,7 +600,12 @@ struct Session {
   void audit(bool Replay) {
     if (audited)
       return;
-    auto Limit = [&](int Status, StringRef Step, unsigned Seconds) {
+    auto Limit = [&](int Status, StringRef Step, unsigned Seconds,
+                     const fs::path &Output) {
+      auto Cause = missingLean(Status, readFile(Output.native()));
+      if (!Cause.empty() && Replay)
+        stopReplay(Cause);
+      require(Cause.empty(), Cause);
       if (Status == 124 && Replay)
         stopReplay(stepLimit(Step, Seconds));
       require(Status != 124, stepLimit(Step, Seconds));
@@ -575,11 +613,11 @@ struct Session {
     auto args = bridge;
     args.push_back("library");
     int Status = execute(args, opt.tmp / "audit", {}, 1850);
-    Limit(Status, "the library check", 1800);
+    Limit(Status, "the library check", 1800, opt.tmp / "audit");
     require(Status == 0, "library check failed");
     args.back() = "trust";
     Status = execute(args, opt.tmp / "trust", {}, 150);
-    Limit(Status, "the model trust check", 120);
+    Limit(Status, "the model trust check", 120, opt.tmp / "trust");
     require(Status == 0, "model trust check failed");
     audited = true;
   }

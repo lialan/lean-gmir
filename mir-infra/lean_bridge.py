@@ -9,6 +9,12 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def not_started(program, cause):
+    # The driver reads this line and this status.
+    print(f"lean-gmir: cannot start {program}: {cause}", flush=True)
+    return 125
+
+
 def run():
     with tempfile.TemporaryDirectory(prefix="lean-gmir-") as directory:
         if sys.argv[1:2] == ["kernel"] and len(sys.argv) in (2, 3):
@@ -24,14 +30,22 @@ def run():
         elif sys.argv[1:] == ["trust"]:
             cmd = ["lake", "env", "lean", "tests/Trust.lean"]
             limit = 120
+        elif sys.argv[1:] == ["version"]:
+            cmd = ["lake", "env", "lean", "--version"]
+            limit = 120
         elif sys.argv[1:] == ["library"]:
             cmd = ["lake", "env", "leanchecker", "GMIR", "RegionCore", "AMDGCN"]
             limit = 1800
         else:
             return 2
-        child = subprocess.Popen(cmd, cwd=ROOT, stdin=subprocess.DEVNULL, start_new_session=True)
         try:
-            return child.wait(timeout=limit)
+            child = subprocess.Popen(cmd, cwd=ROOT, stdin=subprocess.DEVNULL, start_new_session=True)
+        except OSError as error:
+            return not_started(cmd[0], error.strerror)
+        try:
+            status = child.wait(timeout=limit)
+            # A shell gives these two if it cannot start a program. LLVM would report them for Python.
+            return not_started(cmd[0], f"exit status {status}") if status in (126, 127) else status
         except subprocess.TimeoutExpired:
             return 124
         finally:
