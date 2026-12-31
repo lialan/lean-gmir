@@ -321,6 +321,9 @@ REFUSED = {
     "copy_private_to_flat": pair(local_copy(), [DEAD, *local_copy()], [], "UNSUPPORTED",
                                  "G_MEMCPY: a flat pointer can name the bytes of the other pointer"),
     "copy_inline_alias": pair(block("G_MEMCPY_INLINE", 8), [DEAD, *ALIAS], [], "UNSUPPORTED", "unsupported attribute memory operand metadata"),
+    # The same if only the old side has the operation.
+    "copy_inline_alias_lowered": pair(ALIAS, steps("l0 s0 l4 s4"), [], "UNSUPPORTED",
+                                      "G_MEMCPY_INLINE: unsupported attribute memory operand metadata"),
     # The fraction of a denormal is a denormal. The model has no choice to flush it.
     "modf_flushed": pair([MODF.format(""), *NEGATE], [MODF.format("")], (["m", "s"], ["r", "s"]), "UNSUPPORTED",
                          "requires preserved denormal results for G_FMODF"),

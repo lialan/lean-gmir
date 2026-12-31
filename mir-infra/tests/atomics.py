@@ -39,7 +39,9 @@ def module(cases, side):
     """The cases of one file have one target. An AArch64 body has its own return."""
     arm = any("RET_ReallyLR" in line for case in cases.values() for line in case[side])
     head, tail = ('--- |\n  target triple = "aarch64-linux-gnu"\n', "...\n") if arm else (HEAD, TAIL)
-    names = "".join(f"  define void @{name}() {'' if arm else '#0 '}{{\n    unreachable\n  }}\n" for name in cases)
+    # A memory operand can have the name of an argument only if the function has this argument.
+    arguments = {name: "ptr addrspace(1) %a, ptr addrspace(1) %b, ptr addrspace(1) %0" if name.startswith("object") else "" for name in cases}
+    names = "".join(f"  define void @{name}({arguments[name]}) {'' if arm else '#0 '}{{\n    unreachable\n  }}\n" for name in cases)
     functions = "".join(f"---\nname: {name}\ntracksRegLiveness: true\nbody: |\n" +
                         "".join(("  " if line.startswith("bb.") else "    ") + line + "\n" for line in case[side]) + "...\n"
                         for name, case in cases.items())
@@ -88,6 +90,11 @@ def cmpxchg(success=False, compare="x", new="y", order="acq_rel monotonic", ty="
             f"(load store {order} (s{size}), addrspace 1)")
 
 
+def on(line, name):
+    """The memory operand has the name of an IR object."""
+    return line.replace("), addrspace", f") {'into' if 'G_STORE' in line else 'on'} %ir.{name}, addrspace")
+
+
 LOAD, STORE = "%r:_(i32) = G_LOAD %p(p1) :: (load acquire (s32), addrspace 1)", "G_STORE %x(i32), %p(p1) :: (store release (s32), addrspace 1)"
 PLAIN = "G_STORE %y(i32), %q(p1) :: (store (s32), addrspace 1)"
 DEAD = "%dead:_(i32) = G_ADD %x, %x"
@@ -127,6 +134,8 @@ EQUAL = {
     **{op.lower(): pair([update(op, "f", "f32"), DEAD], [update(op, "f", "f32")], ["r:f32"], "PROVED",
                        "G_ATOMICRMW_" + op) for op in FLOAT},
     "fadd_half": pair([*half("f16"), DEAD], half("f16"), ["z"], "PROVED", "G_ATOMICRMW_FADD"),
+    "object": pair([on(PLAIN, "b"), on(update("ADD"), "a"), DEAD], [on(PLAIN, "b"), on(update("ADD"), "a")]),
+    "object_number": pair([on(update("ADD"), "0"), DEAD], [on(update("ADD"), "0")]),
     "load": pair([LOAD, DEAD], [LOAD]),
     "store": pair([STORE, DEAD], [STORE], []),
     "add_i16": pair([HALF, update("ADD", "h", "i16", size=16), "%z:_(i32) = G_ZEXT %r(i16)", DEAD],
@@ -179,6 +188,11 @@ OPEN = {
     "split": pair([update("ADD")], ["%r:_(i32) = G_LOAD %p(p1) :: (load (s32), addrspace 1)", "%n:_(i32) = G_ADD %r, %x",
                                     "G_STORE %n(i32), %p(p1) :: (store (s32), addrspace 1)"], status="UNKNOWN",
                   detail="G_ATOMICRMW_ADD" + ACCESSES),
+    "object_changed": pair([on(update("ADD"), "a")], [on(update("ADD"), "b")], status="UNKNOWN", detail="G_ATOMICRMW_ADD" + ACCESSES),
+    "object_offset": pair([on(update("ADD"), "a")], [on(update("ADD"), "a + 4")], status="UNKNOWN", detail="G_ATOMICRMW_ADD" + ACCESSES),
+    # The claim names each access of the function, also the plain ones.
+    "object_plain": pair([on(PLAIN, "a"), update("ADD")], [on(PLAIN, "b"), update("ADD")], status="UNKNOWN",
+                         detail="G_ATOMICRMW_ADD" + ACCESSES),
     "tag": pair([update("ADD")], [update("ADD", more=", mmra !0")], status="UNKNOWN", detail="G_ATOMICRMW_ADD" + ACCESSES),
     "removed": pair([update("ADD")], [DEAD], ["x"], "UNKNOWN", "G_ATOMICRMW_ADD" + ACCESSES),
     "duplicated": pair([update("OR")], [update("OR"), update("OR", result="s")], status="UNKNOWN", detail="G_ATOMICRMW_OR" + ACCESSES),

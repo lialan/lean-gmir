@@ -17,6 +17,7 @@
 #include "llvm/IR/Intrinsics.h"
 #include "llvm/IR/MemoryModelRelaxationAnnotations.h"
 #include "llvm/IR/Metadata.h"
+#include "llvm/IR/ModuleSlotTracker.h"
 #include "llvm/Support/JSON.h"
 #include "llvm/Target/TargetMachine.h"
 #include <map>
@@ -117,6 +118,12 @@ llvm::json::Object machineFacts(const llvm::MachineFunction &MF) {
                     [](const MachineMemOperand *M) { return M->isAtomic(); });
     });
   });
+  // The claim about atomic accesses compares the IR object of each access. The
+  // numbers above cannot show a different object. An object without a name has
+  // the number that MIR prints.
+  ModuleSlotTracker Slots(MF.getFunction().getParent());
+  if (Atomic)
+    Slots.incorporateFunction(MF.getFunction());
   json::Array blocks, rows, regs;
   for (const auto &B : MF) {
     json::Array succ, pred, live;
@@ -199,6 +206,12 @@ llvm::json::Object machineFacts(const llvm::MachineFunction &MF) {
         if (auto *base = M->getValue()) {
           auto id = bases.emplace(base, bases.size()).first->second;
           mem["object"] = json::Object{{"kind", "ir"}, {"local", id}};
+          if (Atomic) {
+            std::string Text;
+            raw_string_ostream Stream(Text);
+            base->printAsOperand(Stream, false, Slots);
+            mem["objectName"] = toHex(Text, /*LowerCase=*/true);
+          }
         } else if (auto *psv = M->getPseudoValue()) {
           auto id = pseudos.emplace(psv, pseudos.size()).first->second;
           mem["object"] = json::Object{
@@ -376,7 +389,7 @@ llvm::json::Object machineFacts(const llvm::MachineFunction &MF) {
                      {"frameAddress", frame.isFrameAddressTaken()},
                      {"returnAddress", frame.isReturnAddressTaken()},
                      {"winCFI", MF.hasWinCFI()}};
-  return json::Object{{"format", "MachineSnapshot/v17"},
+  return json::Object{{"format", "MachineSnapshot/v18"},
                       {"callFrameSetup", TII.getCallFrameSetupOpcode()},
                       {"callFrameDestroy", TII.getCallFrameDestroyOpcode()},
                       {"amdgpu", mircapture::amdgpuFacts(MF)},

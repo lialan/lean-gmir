@@ -476,6 +476,14 @@ struct Expander {
     if (!Regs || Regs->size() != (Zero ? 2u : 3u) ||
         Memory.size() != (Reads ? 2u : 1u))
       return fail("unsupported operands");
+    // The loads and stores have no place for the metadata of this operation. An
+    // object without a name is not a promise about the bytes.
+    if (const auto *Extra = MI.getObject("extra");
+        Extra && Name == "G_MEMCPY_INLINE")
+      if (const auto *Rest = Extra->getArray("other"))
+        for (const auto &Item : *Rest)
+          if (Item != "memory operand without a name")
+            return fail("unsupported attribute " + *Item.getAsString());
     auto Length = constant(Regs->back());
     if (!Length)
       return fail("the length is not a constant");
@@ -713,6 +721,17 @@ struct Expander {
     raw_string_ostream OS(Name);
     OS << Kind << " align " << str(Mem, "align") << " addrspace "
        << num(Mem, "addressSpace");
+    // Write an ordinary name as text, and each other name as its bytes.
+    if (auto Hex = Mem.getString("objectName")) {
+      auto Text = fromHex(*Hex);
+      if (StringRef(Text).starts_with("%") &&
+          isWord(StringRef(Text).drop_front()))
+        OS << " object " << Text;
+      else
+        OS << " object bytes " << *Hex;
+    }
+    if (str(Mem, "offset") != "0")
+      OS << " offset " << str(Mem, "offset");
     if (unsigned Success = num(Mem, "success")) {
       auto Scope = Mem.getString("scope");
       if (!Scope || !isWord(*Scope))
@@ -754,7 +773,7 @@ struct Expander {
       fail("unsupported memory operand");
       return std::nullopt;
     }
-    if (snapshotVersion(Facts) < 17) {
+    if (snapshotVersion(Facts) < 18) {
       fail("a snapshot without the attributes of the access");
       return std::nullopt;
     }

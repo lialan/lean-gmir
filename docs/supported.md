@@ -545,9 +545,10 @@ from 0 to 128 bytes. The tool can prove that loads and stores are a correct lowe
   the time limit and give `UNKNOWN`.
 
 The result is `UNSUPPORTED` with a reason if the length is not a constant or is more
-than 128 bytes, if an access is volatile, if a write comes before a copy with parts
-of more than one byte, or if a flat pointer can name the bytes of a local or private
-pointer. The limits of [indexed accesses](#indexed-loads-and-stores) also apply.
+than 128 bytes, if an access is volatile, if `G_MEMCPY_INLINE` has alias or range
+metadata, if a write comes before a copy with parts of more than one byte, or if a flat
+pointer can name the bytes of a local or private pointer. The limits of [indexed
+accesses](#indexed-loads-and-stores) also apply.
 
 ### Atomic accesses
 
@@ -566,6 +567,7 @@ model: the field `atomics` has the model and the list of the accesses.
 includes the accesses that are not atomic. The tool compares for each access:
 
 - the kind, the size, the alignment and the address space
+- the IR object of the memory operand, for example `%ir.a`, and the offset
 - the orderings, the name of the synchronization scope and the `mmra` annotation
 - the address, and the written value or the operands
 - for a read-modify-write, the written value for each value that the memory can
