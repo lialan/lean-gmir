@@ -1591,7 +1591,7 @@ ret i16 0
         cases = [
             ("frexp-sext", "G_SEXT", "G_ZEXT", [[1], [[14336, 14336], [2**64 - 23, 65513]]]),
             ("frexp-sext", "G_SEXT %wide", "G_SEXT %r", [[1], [[14336, 14336], [2**64 - 23, 14336]]]),
-            ("ldexp-sext", "G_SEXT", "G_ZEXT", [[65535, 65535], [[0x8000, 0x7F800000]]]),
+            ("ldexp-sext", "G_SEXT", "G_ZEXT", [[1, 0x8000], [[0, 0x7F800000]]]),
         ]
         for k in (2, 3, 4):
             old, new = ("%y, %x", "%x, %y") if k == 2 else (f"st{k}), %a, %b", f"st{k}), %b, %a")

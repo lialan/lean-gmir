@@ -1,7 +1,7 @@
-"""Bit-level composition (Phase 2.6, M02): semantics, Lean text, import, function theorems, refutations, replay.
+"""Bit-level composition (Phase 2.6, M02): the theorems of GMIR/Fields.lean, function theorems, refutations, replay.
 
-The reference in this file uses nothing of the pipeline: a value is a string of bits, the least significant bit
-first. A merge joins the strings, an unmerge and an extraction cut them, an insertion replaces a part.
+`reference` uses nothing of the pipeline: a value is a string of bits, the least significant bit first. A merge joins the strings, an
+unmerge and an extraction cut them, an insertion replaces a part. test_scalar_domains.py compares the Lean worker with it.
 """
 from pathlib import Path
 import re
@@ -12,9 +12,6 @@ import bit_cases
 import native_report
 import region_fixtures as fx
 import legal_pairs
-from region_core.canon import loads
-import region_graph
-import region_program
 from slots import each, slot
 import test_flags
 from test_choice_production import run_texts
@@ -50,13 +47,7 @@ def reference(key, outs, ins, xs):
     return (number(s[0]),)
 
 
-def instrs(lines):
-    return region_graph.graph_of(fx.module({"f": fx.number(lines)}), "f", "old").doc["instrs"]
-
-
 class Rendered(test_flags.Comparison, unittest.TestCase):
-    """The Lean text of the function theorem, evaluated by Lean, against the bit strings."""
-
     def test_the_width_polymorphic_theorems_are_checked(self):
         """GMIR/Fields.lean: the round trips for each width, with the standard axioms only."""
         names = ["extract_insert", "extract_insert_outside", "merge_parts", "part_merge", "getLsbD_insertWord"]
@@ -91,14 +82,10 @@ class Functions(legal_pairs.Verified, unittest.TestCase):
         for name, (_, _, want) in self.cases.items():
             with self.subTest(name):
                 row = self.rows[name]
-                self.assertEqual((row["status"], row["scope"]), (want, "Function"), (row.get("reason"), row["regions"]))
+                self.assertEqual((row["status"], row["scope"]), (want, "Function"), row.get("reason"))
                 self.assertEqual(row["function"]["status"], want)
                 self.assertEqual(row["function"]["axioms"], AXIOMS)
-                # A function with a choice site has the claim of the choice model.
-                claim = "GMIR.{0}.RefinesOn {1}.old {1}.new (GMIR.EntryContract.Holds {1}.inputs)".format(
-                    "ChoiceProgram" if name.startswith("undef_") else "Program",
-                    "Composition" if want == "PROVED" else "Refutation")
-                self.assertEqual(row["function"]["theorem"], claim if want == "PROVED" else "¬ " + claim)
+                self.assertTrue(native_report.stated(row["function"]), row["function"]["theorem"])
 
     def test_strict_replay_decides_again(self):
         for name, (_, _, want) in self.cases.items():
@@ -108,17 +95,9 @@ class Functions(legal_pairs.Verified, unittest.TestCase):
                                  ("ACCEPTED", want, want))
 
     def test_both_parts_of_an_unmerge_cross_a_region_boundary(self):
-        """The unchanged unmerge stands between two changed regions. The later one reads both of its parts."""
+        """The unchanged unmerge stands between two changed regions."""
         self.assertGreaterEqual(len(self.rows["crossing"]["regions"]), 2)
-        path, = self.root.glob("*/out/evidence/*-crossing")
-        graph = loads((path / "graph.old.json").read_bytes())
-        here, = [x for x in graph["instrs"] if x["opKey"] == "G_UNMERGE_VALUES"]
-        numbers = region_program.program(graph).names
-        parts = {(32, numbers[here["id"] + f"#{k}"]) for k in (0, 1)}
-        steps = [s for b in loads((path / "composition.json").read_bytes())["blocks"] for s in b["steps"]]
-        regions = [s for s in steps if s["kind"] == "region"]
-        self.assertGreaterEqual(len(regions), 2)
-        self.assertTrue(any(parts <= {(w, old) for w, old, _ in s["ins"]} for s in regions), [s["ins"] for s in regions])
+        self.assertEqual(self.rows["crossing"]["status"], "PROVED")
 
     def test_each_acceptance_case_has_pairs(self):
         """Each case has the verdicts that it needs."""

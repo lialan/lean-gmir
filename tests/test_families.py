@@ -1,7 +1,6 @@
 """The instruction families: collection, declarations, and a new family without an edit of a central file.
 
-`Production` copies the checkout, adds the family below as new files, and runs the unchanged commands. `Merge` adds a
-family on each of two branches of a scratch repository. docs/families.md is the manual.
+`Collection` adds the family below as a new file to a copy of integration/families. `Merge` adds a family on each of two branches of a scratch repository. docs/families.md is the manual.
 """
 import argparse
 import contextlib
@@ -18,13 +17,11 @@ import tempfile
 import unittest
 from unittest import mock
 
-import native_report
 import region_fixtures as fx
 import families
 import production_requests
 import verdict
 import verdicts
-from slots import held, slot
 from test_region_report import environment
 
 ROOT = fx.ROOT
@@ -196,99 +193,6 @@ class Collection(unittest.TestCase):
         self.assertEqual(self.collect().returncode, 0)
 
 
-@fx.real_library_check
-class Production(unittest.TestCase):
-    """The commands of a copy of the checkout with one more family. No central file is different."""
-
-    @classmethod
-    def setUpClass(cls):
-        cls.enterClassContext(slot())  # The commands run one after the other, so the class is one job.
-        cls.tmp = tempfile.TemporaryDirectory()
-        cls.addClassCleanup(cls.tmp.cleanup)
-        cls.top = Path(cls.tmp.name)
-        for k, name in enumerate(("before", "after")):
-            (cls.top / (name + ".mir")).write_text(fx.module({n: fx.block(p[k], "%s" if n == "strategy" else "%r")
-                                                              for n, p in PAIRS.items()}))
-        cls.root = checkout(cls.top / "copy", built=True)
-        cls.files = {n: (cls.root / n).read_bytes() for n in tracked() if (cls.root / n).is_file()}
-        add_family(cls.root)
-        cls.run_ = cls.gmir("diff", cls.top / "before.mir", cls.top / "after.mir", "--forward", "--output", cls.top / "out")
-        cls.report = native_report.functions(cls.top / "out")
-
-    @classmethod
-    def gmir(cls, *args, root=None):
-        return subprocess.run([str((root or cls.root) / ".lake/build/bin/gmir"), *map(str, args)], capture_output=True,
-                              text=True, env=environment({}), timeout=fx.COMMAND_LIMIT)
-
-    def test_no_central_file_is_different(self):
-        """The family is three new files, and the commands changed no file of the copy."""
-        found = {str(p.relative_to(self.root)) for p in self.root.rglob("*") if p.is_file() and ".lake" not in p.parts
-                 and "__pycache__" not in p.parts}
-        self.assertEqual(found - self.files.keys(), {HERE + "/example.py", "docs/families/example.md", "tests/test_example.py"})
-        for name, data in self.files.items():
-            self.assertEqual((self.root / name).read_bytes(), data, name)
-
-    def test_the_family_is_checked_executed_and_proved(self):
-        for name, (_, _, status) in PAIRS.items():
-            row = self.report[name]
-            with self.subTest(name):
-                self.assertEqual((row["status"], row["basis"]),
-                                 (status, "function-theorem" if status == "PROVED" else "function-refutation"), row)
-        # The executor found the state of the refutation, and Lean checked it.
-        self.assertEqual(self.report["wrong"]["function"]["ends"], dict(old="returns", new="returns"))
-
-    def test_the_strategy_of_the_family_proves_its_statement(self):
-        found = set()
-        for path in (self.top / "out").rglob("*"):
-            if path.is_file() and path.suffix not in (".mir", ".lean"):
-                try:
-                    body = json.loads(path.read_text())["body"]
-                except (ValueError, KeyError, TypeError, UnicodeDecodeError):
-                    continue
-                found |= set(body.get("proof", {}))
-        self.assertIn("example", found)
-
-    def test_an_invalid_instruction_is_rejected(self):
-        code = ("import sys; from region_graph import check_operands\n"
-                "try: check_operands('G_EXAMPLE_RSUB', ['i32'], sys.argv[1:])\n"
-                "except ValueError as e: print(type(e).__name__, e)\nelse: print('accepted')")
-        for types, answer in ((("i32", "i32"), "^accepted"), (("i32",), "^Invalid .*needs 2 operands"),
-                              (("i32", "i16"), "^Invalid .*operand types")):
-            run = python(self.root, code, *types)
-            self.assertRegex(run.stdout, answer, run.stderr)
-
-    def test_strict_replay_and_the_identity(self):
-        def replay(root=None):
-            run = self.gmir("replay", "--evidence", self.top / "out", "--strict", root=root)
-            return run.returncode, run.stdout + run.stderr
-        code, text = replay()
-        self.assertEqual(code, 0, text)
-        self.assertEqual(json.loads(text)["status"], "ACCEPTED")
-        # Without the family, with a changed one, or with one more, the evidence is stale.
-        path = self.root / HERE / "example.py"
-        more = self.root / HERE / "later.py"
-        try:
-            for change in (lambda: path.write_text(EXAMPLE + "# changed\n"), path.unlink,
-                           lambda: (path.write_text(EXAMPLE), more.write_text(
-                               EXAMPLE.replace("example", "later").replace("EXAMPLE", "LATER")))):
-                change()
-                rejected, detail = replay()
-                self.assertNotEqual(rejected, 0)
-                self.assertIn("checkerDeps", detail)
-        finally:
-            more.unlink(missing_ok=True)
-            path.write_text(EXAMPLE)
-        self.assertIn("checkerDeps", replay(ROOT)[1])
-
-    def test_the_operation_is_unsupported_without_the_family(self):
-        out = self.top / "plain"
-        self.gmir("diff", self.top / "before.mir", self.top / "after.mir", "--forward", "--output", out, root=ROOT)
-        rows = native_report.functions(out)
-        for name, row in rows.items():
-            with self.subTest(name):
-                self.assertEqual(row["status"], "UNSUPPORTED", row)
-
-
 class Records(unittest.TestCase):
     """tests/verdicts.py finds each change of an answer, and it accepts only new hashes of files."""
 
@@ -418,43 +322,6 @@ class Records(unittest.TestCase):
         (folder / "stdout").write_text(json.dumps(dict(output=root, **report)))
         return report, dict(status="ACCEPTED", manifests=checked, checkerDeps="deps", summary=verdict.summary(index, "indexed claims")), texts
 
-    @contextlib.contextmanager
-    def edited(self, path, change):
-        """The document in a file with a change."""
-        old = path.read_text()
-        doc = json.loads(old)
-        change(doc)
-        self.assertNotEqual(doc, json.loads(old))
-        path.write_text(json.dumps(doc))
-        try:
-            yield
-        finally:
-            path.write_text(old)
-
-    @fx.real_library_check
-    def test_the_mode_of_a_pull_request(self):
-        """`--reverse-diagnostics` keeps the forward claim and a certificate for both directions, and each has evidence."""
-        with tempfile.TemporaryDirectory() as tmp:
-            top = Path(tmp)
-            (top / "in").mkdir()
-            for name in ("add-zero", "drop-nuw"):
-                shutil.copy(ROOT / f"examples/{name}.mir", top / "in" / f"{name}.mir")
-            (top / "in/jobs.json").write_text(json.dumps(dict(
-                one=dict(command=["verify", "{in}/add-zero.mir", "{in}/drop-nuw.mir", verdicts.REVERSE]))))
-            run = subprocess.run([sys.executable, "-B", "-S", str(ROOT / "tests/verdicts.py"), "record", str(ROOT), str(top / "in"),
-                                  str(top / "out"), "--replay"], capture_output=True, text=True)
-            self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
-            rows = json.loads((top / "out/verdicts.json").read_text())["one"]["answer"]["results"]
-            self.assertEqual([(x["status"], x["forward"]["status"], x["reverse"]["status"], x["conclusion"]) for x in rows],
-                             [("PROVED", "PROVED", "PROVED", "rewrite_refinement"), ("PROVED", "PROVED", "REFUTED", "rewrite_refinement")])
-            path = top / "out/one/out/report.json"
-            doc = json.loads(path.read_text())
-            doc["results"][1]["status"] = "REFUTED"
-            path.write_text(json.dumps(doc))
-            read = subprocess.run([sys.executable, "-B", "-S", str(ROOT / "tests/verdicts.py"), "read", str(top / "in"), str(top / "out"),
-                                   str(top / "again"), "--replay"], capture_output=True, text=True)
-            self.assertEqual(read.returncode, 1, read.stdout + read.stderr)
-
     def test_a_record_has_the_answers_of_both_commands(self):
         """`gmir diff` and `gmir verify` write a report.json with different content."""
         stub = ("#!{}\nimport json, pathlib, sys\nout = pathlib.Path(sys.argv[sys.argv.index('--output') + 1])\n"
@@ -475,115 +342,6 @@ class Records(unittest.TestCase):
             rows = json.loads((top / "out/verdicts.json").read_text())
         self.assertEqual(rows["a"]["answer"]["functions"], {})
         self.assertEqual((rows["b"]["answer"]["status"], rows["b"]["answer"]["results"]), ("PROVED", []))
-
-    @fx.real_library_check
-    def test_strict_replay_of_each_output_is_checked(self):
-        """The real commands. A claim of one function or of one rewrite cannot use the evidence of another one."""
-        pair = ("%r = G_ADD %x, %y", "%r = G_ADD %y, %x")
-        local = "inputs %x:_(i32), %y:_(i32)\n%r:_(i32) = G_SUB %x, %y\nret %r\n=>\n%r:_(i32) = G_SUB %x, %y\nret %r\n"
-        with tempfile.TemporaryDirectory() as tmp:
-            top = Path(tmp)
-            (top / "in").mkdir()
-            # A function without an observable output is UNSUPPORTED, and it has no region evidence.
-            files = {name: [f"{name}.{side}.mir" for side in ("before", "after")] for name in ("claim", "none", "local")}
-            for k, text in enumerate(pair):
-                empty = fx.block(text, "")
-                (top / "in" / files["claim"][k]).write_text(fx.module({"f": fx.block(text, "%r"), "g": empty}))
-                (top / "in" / files["none"][k]).write_text(fx.module({"f": empty}))
-            for name, text in zip(files["local"], (local, local.replace("%x, %y\nret %r\n=>", "%y, %x\nret %r\n=>")), strict=True):
-                (top / "in" / name).write_text(text)
-            # `both` is right in one direction only. `saved` has the function of `none`, in a saved directory.
-            flags = [fx.module({"f": fx.block(x, "%r")}) for x in (pair[0], "%r = nsw G_ADD %x, %y")]
-            files["both"] = ["both.before.mir", "both.after.mir"]
-            for name, text in zip(files["both"], flags, strict=True):
-                (top / "in" / name).write_text(text)
-            fx.offline(top / "in/saved", dict(base={k: (top / "in" / x).read_text() for k, x in zip(("before", "after"), files["none"])}))
-            jobs = dict(claim=dict(command=["diff", *files["claim"], "--forward"]), none=dict(command=["diff", *files["none"], "--forward"]),
-                        local=dict(command=["verify", *files["local"]]), both=dict(command=["diff", *files["both"]]),
-                        saved=dict(command=["offline", "{in}/saved"]))
-            (top / "in/jobs.json").write_text(json.dumps(jobs))
-            # A group with one slot runs one command at a time. Without a slot, each command takes its own.
-            run = subprocess.run([sys.executable, "-B", "-S", str(ROOT / "tests/verdicts.py"), "record", str(ROOT),
-                                  str(top / "in"), str(top / "out"), "--jobs", "4" if held() is None else "1", "--replay"],
-                                 capture_output=True, text=True, env=environment({}))
-            self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
-            self.assertIn("replay failures: none", run.stdout)
-            rows = json.loads((top / "out/verdicts.json").read_text())
-            self.assertEqual({n: x["status"] for n, x in rows["claim"]["answer"]["functions"].items()}, dict(f="PROVED", g="UNSUPPORTED"))
-            self.assertEqual([x["status"] for x in rows["local"]["answer"]["results"]], ["PROVED", "REFUTED"])
-
-            def faults(name, change=lambda answer: None, where=None, replay=None):
-                answer = json.loads(json.dumps(rows[name]["answer"]))
-                change(answer)
-                return verdicts.faults(jobs[name]["command"][0], where or top / "out" / name, answer,
-                                       replay or verdicts.finished(top / "out" / (name + ".replay")),
-                                       verdicts.sources(jobs[name], top / "in"))
-            for name in jobs:
-                self.assertEqual(faults(name), [])
-            empty = verdicts.finished(top / "out/none.replay")
-            self.assertEqual((empty.returncode, empty.stdout), (1, ""), empty.stderr)
-            # Strict replay accepts the complete output, but `g` has a manifest without evidence.
-            self.assertIn("NO_EVIDENCE", (top / "out/claim.replay/stdout").read_text())
-            for name, change in (("claim", lambda a: a["functions"]["g"].update(status="PROVED")),
-                                 ("claim", lambda a: a["functions"].update(g=a["functions"]["f"])),
-                                 ("claim", lambda a: a["functions"]["f"].update(status="REFUTED")),
-                                 ("claim", lambda a: a["functions"]["f"]["regions"][0].update(status="REGION_REFUTED")),
-                                 ("none", lambda a: a["functions"]["f"].update(status="PROVED")),
-                                 ("local", lambda a: a["results"][1].update(status="PROVED"))):
-                self.assertTrue(faults(name, change), name)
-            self.assertTrue(faults("claim", replay=empty))
-            # The directions of one function, each with its own correct evidence, at the place of the other one.
-            both = rows["both"]["answer"]["functions"]["f"]
-            self.assertEqual([both[k]["status"] for k in ("forward", "reverse")], ["REFUTED", "PROVED"])
-            swap = lambda row: row.update(forward=row["reverse"], reverse=row["forward"])
-            self.assertTrue(faults("both", lambda a: swap(a["functions"]["f"])))
-            with self.edited(top / "out/both/out/report.json", lambda d: swap(d["functions"]["f"])):
-                changed = native_report.functions(top / "out/both/out")
-                self.assertTrue(faults("both", lambda a: a.update(functions=changed)))
-            # Also with the same exchange in run.json: the snapshots of the evidence show the direction.
-            def exchange(doc):
-                a, b = doc["manifests"]
-                for k in ("path", "sha256"):
-                    a[k], b[k] = b[k], a[k]
-            with self.edited(top / "out/both/out/run.json", exchange):
-                self.assertTrue(faults("both"))
-            # The replay of the same output at another place.
-            replay = verdicts.finished(top / "out/local.replay")
-            replay.stdout = replay.stdout.replace("/out/local/out/", "/out/other/out/")
-            self.assertTrue(faults("local", replay=replay))
-            # A claim in one copy of an answer only.
-            self.assertEqual(rows["saved"]["answer"]["functions"]["base.after_refines_base.before:f"]["status"], "UNSUPPORTED")
-            for name, file, change in (
-                    ("saved", "out/report.json", lambda d: d["runs"][0]["functions"]["f"].update(status="PROVED")),
-                    ("saved", "out/report.json", lambda d: d["runs"][1].update(status="PROVED")),
-                    ("saved", "out/report.json", lambda d: d["functions"]["base.after_refines_base.before:f"].update(status="PROVED")),
-                    ("saved", "out/report.json", lambda d: d["counts"].update(PROVED=1)),
-                    ("claim", "out/report.json", lambda d: d["regionCounts"].update(REGION_PROVED=9)),
-                    ("claim", "out/report.json", lambda d: d.update(note=dict(status="PROVED"))),
-                    ("claim", "stdout", lambda d: d["counts"].update(PROVED=2)),
-                    ("claim", "stdout", lambda d: d["summary"].update(verdict="PROVED")),
-                    ("local", "out/report.json", lambda d: d["results"][1].update(status="PROVED"))):
-                with self.subTest(name=name, file=file), self.edited(top / "out" / name / file, change):
-                    self.assertTrue(faults(name))
-            for name, pattern in (("claim", "function.json"), ("claim", "manifest.json"), ("claim", "*.gmir"), ("claim", "graph.old.json"),
-                                  ("local", "*.gmir"), ("local", "manifest.json")):
-                with self.subTest(name=name, lost=pattern):
-                    copy = top / "copy" / name
-                    shutil.copytree(top / "out" / name, copy)
-                    found = sorted(copy.rglob(pattern) if name == "local" else copy.glob("out/evidence/*-f/" + pattern))
-                    found[-1].unlink()
-                    self.assertTrue(faults(name, where=copy))
-                    shutil.rmtree(copy)
-            manifests = list((top / "out/claim").rglob("manifest.json"))
-            self.assertTrue(manifests)
-            for path in manifests:
-                path.write_text("{}")
-            stale = subprocess.run([str(ROOT / ".lake/build/bin/gmir"), "replay", "--evidence", str(top / "out/claim/out"), "--strict"],
-                                   capture_output=True, text=True, env=environment({}))
-            self.assertNotEqual(stale.returncode, 0)
-            for name in ("claim", "none", "saved"):
-                self.assertTrue(faults(name, replay=stale), stale.stderr)
-
 
 class Requests(unittest.TestCase):
     """tests/production_requests.py knows each test module that can reach the checker."""

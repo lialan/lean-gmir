@@ -1,8 +1,7 @@
 """Both directions of a local statement with premises or with divisions that can trap (`--equiv`).
 
 The reverse direction has the same premises as the forward direction, and its outputs count where no division of its
-own source traps (integration/traps.py). `Encoding` compares each direction with the meaning below on the named premise and trap cases. The meaning uses nothing of the pipeline. `Certificate` checks which evidence the decoder of
-replay accepts. `Search` runs `gmir verify --equiv` and strict replay.
+own source traps. `Search` runs `gmir verify --equiv` and strict replay.
 """
 import json
 from pathlib import Path
@@ -11,8 +10,6 @@ import tempfile
 import unittest
 
 import region_fixtures as fx
-import proof
-from mir import read_rewrite
 
 XY = "inputs %x:_(i4), %y:_(i4)\n"
 X = "inputs %x:_(i4)\n"
@@ -66,11 +63,6 @@ def holds(name, direction, point):
     if new_trap and new_trap(*point):
         return False
     return value(*point) is None or value(*point) == new_value(*point)
-
-
-def directions(name):
-    text = CASES[name]
-    return dict(zip(proof.DIRECTIONS, proof.obligations((text, *read_rewrite(text))), strict=True))
 
 
 @fx.real_library_check

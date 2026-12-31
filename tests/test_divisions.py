@@ -51,10 +51,6 @@ class Production(legal_pairs.Verified, test_flags.Pairs, unittest.TestCase):
         given = super().inputs(name)
         return [test_flags.signed(given[x], 32) if x in given else None for x in ("$vgpr0", "$vgpr1")]
 
-    def evidence(self, name):
-        path, = self.root.glob(f"*/out/evidence/*-{name}")
-        return path
-
     def test_the_counterexamples_are_at_the_limit(self):
         """B16 and B20: the input of the theorem traps in the target, or it shows the rounding."""
         for op in division_cases.OPS:

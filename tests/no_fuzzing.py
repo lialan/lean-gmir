@@ -744,7 +744,6 @@ STRUCTURAL = {
     "region_core.relations.refines", "region_choice.refines", "symbolic_ops.traps", "symbolic_float.execute",
     "region_core.discovery.relfind.Discovery.run", "region_core.binding.audit.Audit.run",
     "families.floats.call", "live_pr.run", "offline.run",
-    "tests.test_families.Production.test_strict_replay_and_the_identity.replay",
     "tests.test_float_inventory.Rejected.test_evidence_that_lost_a_flag.replay",
     "tests.test_region_discovery.replay",
     "tests.test_region_report.replay", "tests.test_flags.replay", "tests.test_memory.replay",

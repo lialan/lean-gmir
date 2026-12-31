@@ -209,7 +209,7 @@ class Production(unittest.TestCase):
         cls.tmp = tempfile.TemporaryDirectory()
         cls.addClassCleanup(cls.tmp.cleanup)
         cls.root = Path(cls.tmp.name)
-        parts = each(lambda k: run_legal(cls.root / str(k), texts(list(CASES)[k::SHARDS]), cls.__module__), range(SHARDS))
+        parts = each(lambda k: run_legal(cls.root / str(k), texts(list(CASES)[k::SHARDS])), range(SHARDS))
         cls.enterClassContext(slot())
         cls.rows = {n: r for rows, _ in parts for n, r in rows.items()}
         cls.replays = {x["name"]: x for _, found in parts for x in found}

@@ -63,7 +63,7 @@ REWRITES = {
 class Joined(unittest.TestCase):
     def checked(self, cases, group="other"):
         with tempfile.TemporaryDirectory() as tmp:
-            rows, replay = run_legal(Path(tmp) / "pairs", float_pairs.snapshots(cases), group)
+            rows, replay = run_legal(Path(tmp) / "pairs", float_pairs.snapshots(cases))
         self.assertEqual(rows.keys(), cases.keys())
         again = {x["name"]: x["claim"]["status"] for x in replay}
         self.assertEqual(again.keys(), cases.keys())

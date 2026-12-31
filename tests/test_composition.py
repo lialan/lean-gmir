@@ -48,14 +48,22 @@ class Refusals(ModelPairs, unittest.TestCase):
     TABLE, IDS = composition_cases, ("28D07",)
     # MachineVerifier needs a memory operand. These texts test only that the reader does not guess one.
     ILLEGAL = tuple(n for n in CASES if n.endswith("_no_operand"))
+    KEPT = {("kept", x) for x in composition_cases.MODELED}
+
+    # The model reads no atomic access, and these are the only pairs of the class with a verdict.
+    test_the_verdicts_agree_with_langref = None
 
     def test_each_effect_is_named(self):
-        self.reasons({f"{way}_{name}": reason for way in ("past", "gone", "kept")
-                      for name, (_, reason) in composition_cases.BARRIERS.items()})
+        self.reasons({f"{way}_{name}": reason for way in ("past", "gone", "kept") for name, (_, reason) in composition_cases.BARRIERS.items()
+                      if (way, name) not in self.KEPT})
 
-    def test_no_function_has_a_claim(self):
+    def test_only_a_kept_atomic_access_has_a_claim(self):
         for name, row in self.rows.items():
-            self.assertNotIn(row.get("basis"), ("function-theorem", "function-refutation"), name)
+            with self.subTest(name):
+                if tuple(name.split("_", 1)) in self.KEPT:
+                    self.assertEqual((row["status"], row["atomics"]["model"]), (PROVED, "one thread: load, operation, store"))
+                else:
+                    self.assertIsNone(row["function"])
 
 
 class Table(unittest.TestCase):

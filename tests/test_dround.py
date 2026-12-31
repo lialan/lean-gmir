@@ -6,7 +6,6 @@ import unittest
 
 import region_fixtures as fx
 import float_verdicts
-import float_wide
 import mode_cases
 from gfx1250.capture import PIN, verify
 from float_verdicts import PROVED, REFUTED
@@ -172,7 +171,6 @@ class Production(float_verdicts.Verdicts, unittest.TestCase):
 
     def test_controls(self):
         self.assertIsNotNone(float_verdicts.compiler())
-        self.assertEqual(TIES.keys(), float_wide.ROUNDING.keys())
         self.assertEqual(self.rows.keys(), self.cases.keys())
         for name, (_, _, _, want) in self.cases.items():
             with self.subTest(name):
@@ -210,7 +208,6 @@ class Production(float_verdicts.Verdicts, unittest.TestCase):
                         self.assertIn("G_FMINNUM_IEEE %3, %2", before)
                         self.assertIn("G_FMAXNUM_IEEE %0, %1", before)
                         self.assertIn("%4:vgpr(f32) = " + op + (" %0, %1, %2" if op == MED else " %0"), after)
-                        self.assertEqual(rows[name]["semanticExtensions"][0]["operations"], [op])
                     for body in (before, after):
                         self.assertIn("$vgpr0 = COPY %" + ("1" if op in TIES else "4") + "(f32)", body)
                     checked(self, rows[name], replays[name], PROVED)

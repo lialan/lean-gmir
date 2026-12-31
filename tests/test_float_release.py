@@ -38,7 +38,7 @@ class Production(unittest.TestCase):
                     for side, text in (("before", before), ("after", after)):
                         self.assertIsNone(legal_mir.errors(llc, text))
                         self.assertEqual(hashlib.sha256(text.encode()).hexdigest(), frozen["files"][f"{tag}.{side}.mir"])
-                    rows, manifests = float_verdicts.run_legal(root / tag, (before, after), "release_" + tag)
+                    rows, manifests = float_verdicts.run_legal(root / tag, (before, after))
                     self.assertEqual(rows.keys(), expected.keys())
                     self.assertEqual(len(manifests), len(expected))
                     replay = {m["name"]: m for m in manifests}

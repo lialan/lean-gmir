@@ -76,6 +76,9 @@ BARRIERS = {
     "no_operand": ("G_STORE %y(i32), %q(p1)", "missing-memory-operand"),
 }
 
+# An atomic access has a model with one thread. So a pair that keeps each access, its order and its attributes has a proof.
+MODELED = "atomic_load", "atomic_store", "atomic_rmw", "atomic_exchange"
+
 
 def build():
     found = {}
@@ -138,7 +141,7 @@ def build():
     for name, (text, _) in BARRIERS.items():
         pair(f"past_{name}", f"store i32 %x, %p\n{text}\n%r = load i32 %p", f"store i32 %x, %p\n{text}\n%r:_(i32) = COPY %x", OPEN, "%r")
         pair(f"gone_{name}", f"store i32 %x, %p\n{text}", "store i32 %x, %p", OPEN)
-        pair(f"kept_{name}", f"store i32 %x, %p\n{text}", f"store i32 %x, %p\n%a = %p + 0\n{text}", OPEN)
+        pair(f"kept_{name}", f"store i32 %x, %p\n{text}", f"store i32 %x, %p\n%a = %p + 0\n{text}", PROVED if name in MODELED else OPEN)
     return found
 
 

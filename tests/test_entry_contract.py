@@ -1,7 +1,5 @@
 """Phase 2.10.2. The function boundary is common to the two snapshots and to replay."""
-import json
 from pathlib import Path
-import shutil
 import tempfile
 import unittest
 
@@ -10,11 +8,8 @@ import region_fixtures as fx
 import choice_cases
 import float_memory_cases
 import legal_mir
-import proof
-import region_replay
 import vector_store_cases
-from region_core.canon import RegionError
-from test_region_replay import edit, reseal
+from test_region_report import replay
 from test_regions import RETURN, gmir
 
 
@@ -40,19 +35,6 @@ def snapshots():
         "void @noundef_input()", "void @noundef_input(ptr addrspace(3) %p, i32 noundef %x)") for k in (0, 1)]
 
 
-def reject_inputs(test, folder):
-    """Omission and explicit poison both contradict the same physical entry."""
-    request = json.loads((folder / "contract.json").read_bytes())
-    name = next(x["location"] for x in request["entry"]["inputs"] if x["origin"] == "physicalLiveIn")
-    for change in (lambda d: d["inputs"].pop(name), lambda d: d["inputs"].update({name: "poison"})):
-        with tempfile.TemporaryDirectory(dir=folder.parent) as tmp:
-            forged = shutil.copytree(folder, Path(tmp) / folder.name)
-            edit(forged, "refutation.json", change)
-            reseal(forged)
-            with test.assertRaises(proof.Rejected):
-                region_replay.strict(forged)
-
-
 class Entry(unittest.TestCase):
     def test_undeclared_read(self):
         # LLVM permits incomplete live-ins with tracking off. An explicit
@@ -70,8 +52,7 @@ class Entry(unittest.TestCase):
             run = gmir("diff", *paths, "--forward", "--output", out)
             native_report.completed(run)
             row = native_report.functions(out)["f"]
-            self.assertEqual(row["status"], "UNSUPPORTED")
-            self.assertIn("missing or conflicting live-in declaration: $vgpr1", row["gaps"][0]["name"])
+            self.assertEqual((row["status"], row["reason"]), ("UNSUPPORTED", "unbound GPU register"))
 
     @fx.real_library_check
     def test_function_boundary(self):
@@ -85,29 +66,28 @@ class Entry(unittest.TestCase):
             run = gmir("diff", *paths, "--forward", "--output", out)
             native_report.completed(run)
             rows = native_report.functions(out)
-            self.assertEqual(region_replay.strict(out)["status"], "ACCEPTED")
+            again = {x["name"]: x for x in native_report.accepted(out, replay(out))}
             for name, (_, _, want) in examples().items():
                 with self.subTest(name=name):
                     row = rows[name]
-                    folder, = out.glob(f"evidence/*-{name}")
-                    request = json.loads((folder / "contract.json").read_bytes())
-                    self.assertEqual(request["entryPolicy"], "gmir-entry-v2")
                     if want is None:
-                        self.assertNotIn(row["status"], {"PROVED", "REFUTED"}, row)
+                        self.assertNotIn(row["status"], native_report.DECIDED, row)
                         continue
-                    self.assertEqual((row["status"], row["scope"]), (want, "Function"), row.get("function"))
-                    self.assertIn("GMIR.EntryContract.Holds", row["function"]["theorem"])
+                    self.assertEqual((row["status"], row["scope"]), (want, "Function"), row.get("reason"))
+                    self.assertTrue(native_report.stated(row["function"]), row["function"]["theorem"])
+                    self.assertEqual(again[name]["function"], row["function"])
                     if want == "REFUTED":
-                        required = {x["location"] for x in request["entry"]["inputs"] if x["origin"] == "physicalLiveIn"}
-                        self.assertTrue(required and required <= row["function"]["inputs"].keys())
-                        self.reject(folder, "refutation.json", lambda doc: doc["inputs"].pop(min(required)))
-                        self.reject(folder, "refutation.json", lambda doc: doc["inputs"].update({min(required): "poison"}))
-                        self.reject(folder, "contract.json", lambda doc: doc.update(admissible={"and": []}))
-                    self.reject(folder, "contract.json", lambda doc: doc.update(entryPolicy="gmir-entry-v1"))
+                        # The counterexample gives a value to each entry register, because the contract permits no poison there.
+                        self.assertEqual(row["entryPolicy"], "gmir-entry-v2")
+                        self.assertIn("GMIR.EntryContract.Holds", row["function"]["theorem"])
+                        self.assertEqual(len(row["function"]["inputs"]), len(native_report.binding(out, row)["entry"]))
 
-    def reject(self, folder, name, change):
-        forged = shutil.copytree(folder, Path(tempfile.mkdtemp(dir=folder.parent)) / folder.name)
-        edit(forged, name, change)
-        reseal(forged)
-        with self.assertRaises((RegionError, proof.Rejected)):
-            region_replay.strict(forged)
+            def poison(report):
+                report["runs"][0]["functions"]["overflow"]["witness"][0][0] = None
+
+            def other(report):
+                report["runs"][0]["functions"]["overflow"]["entryPolicy"] = "gmir-entry-v1"
+            for k, change in enumerate((poison, other)):
+                with self.subTest(change.__name__):
+                    copy = native_report.forged(out, root / f"copy-{k}", "report.json", change)
+                    native_report.rejected(gmir("replay", "--strict", "--evidence", copy))

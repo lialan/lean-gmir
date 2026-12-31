@@ -241,8 +241,9 @@ ret %b
         result, = self.cli("verify", bad, "--equiv", "--explain", "--output", self.work/"out", code=3)["results"]
         self.assertEqual(result["status"], "UNSUPPORTED")
         self.assertEqual(result["explain"][0]["outcome"], "unavailable")
-        self.assertEqual(self.cli("prove", self.write("broken", "missing"), "--equiv",
-                                  code=2)["status"], "INVALID_INPUT")
+        broken = subprocess.run([BIN, "prove", self.write("broken", "missing"), "--equiv"], cwd=self.work, capture_output=True, text=True)
+        self.assertEqual((broken.returncode, broken.stdout), (2, ""), broken.stderr)
+        self.assertIn("[INVALID_INPUT]: expected assignment or ret at line 1", broken.stderr)
         row = self.cli("prove", EX/"policy-wave.mir", "--equiv", code=3)
         self.checked(row, "PROVED", "UNSUPPORTED", directions=("forward", "reverse"))
 

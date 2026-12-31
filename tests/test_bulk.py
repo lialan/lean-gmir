@@ -1,19 +1,17 @@
 """Copies, moves and fills of a fixed length in the function theorem (28D01 to 28D04).
 
 The production classes run the pairs of bulk_cases.py through `gmir diff` and strict replay, and compare each verdict with
-byte_model.py, which copies byte after byte and knows nothing of region_bulk.py.
+byte_model.py, which copies byte after byte and uses nothing of the product.
 """
 import unittest
 
 # This import gives the path of the product modules.
 from byte_model import ModelPairs, select
 import bulk_cases
-import memory_cases
 import region_fixtures as fx
-import region_graph
 import test_memory
 import test_stores
-from flag_cases import OPEN, PROVED, REFUTED
+from flag_cases import PROVED, REFUTED
 
 CASES = bulk_cases.build()
 
@@ -86,15 +84,7 @@ class Fills(ModelPairs, unittest.TestCase):
         self.assertTrue(self.witness("nothing_one")[1]["probes"])
 
 
-class Reader(unittest.TestCase):
-    """The importer. No Lean."""
-
-    def keys(self, *text, name="f"):
-        lines = bulk_cases.lines("\n".join(text), "%x", framed=any("%s" in x for x in text))
-        texts = [memory_cases.module({name: lines})] * 2
-        graph, = [test_memory.project(texts[0], name, "old", other=lambda: texts[1])[2]]
-        return [x["opKey"].split(" [")[0] for x in graph.doc["instrs"]]
-
+class Table(unittest.TestCase):
     def test_each_pair_belongs_to_an_acceptance_id(self):
         self.assertEqual(set(select(bulk_cases, bulk_cases.ID)), set(CASES))
         self.assertEqual([*Copies.IDS, *Moves.IDS, *Fills.IDS], sorted(bulk_cases.ID))

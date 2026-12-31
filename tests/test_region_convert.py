@@ -299,7 +299,7 @@ class Contexts(unittest.TestCase):
         root = Path(tmp.name)
         jobs = environment_pairs()
         jobs["guarded"] = [declared(fx.module({n: c[k] for n, c in convert_cases.GUARDED.items()}, legalized=False)) for k in (0, 1)]
-        found = each(lambda name: run_legal(root / name, jobs[name], "contexts"), jobs)
+        found = each(lambda name: run_legal(root / name, jobs[name]), jobs)
         cls.enterClassContext(slot())
         cls.rows = {n: r for rows, _ in found for n, r in rows.items()}
         cls.replays = {x["name"]: x for _, more in found for x in more}

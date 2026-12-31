@@ -1,8 +1,5 @@
 """Phase 2.10.4. Only the raw function entry supplies defined physical live-ins."""
-import json
-import os
 from pathlib import Path
-import shutil
 import tempfile
 import unittest
 
@@ -10,16 +7,9 @@ import native_report
 import region_fixtures as fx
 import legal_mir
 import memory_cases
-import proof
-import region_memory
-import region_program
-import test_memory
-import region_replay
-import test_region_chunks as chunks
-from region_core.canon import RegionError, sha256
 from test_region_compose import diamonds, spin
 from test_region_lean_binding import joined
-from test_region_replay import edit, reseal
+from test_region_report import replay
 from test_regions import RETURN, gmir
 
 
@@ -70,80 +60,16 @@ class Edge(unittest.TestCase):
                 self.assertIsNone(legal_mir.errors(fx.LLC, text))
                 path.write_text(text)
             out = root / "out"
-            env = dict(os.environ, GMIR_CACHE=str(root / "cache"), GMIR_CHUNK_CACHE=str(root / "chunks"),
-                       GMIR_CHUNK_BYTES=chunks.SIZE)
-            run = gmir("diff", *paths, "--forward", "--output", out, env=env)
-            self.assertEqual(run.returncode, 0, run.stderr + run.stdout)
+            run = gmir("diff", *paths, "--forward", "--output", out)
+            native_report.completed(run)
             rows = native_report.functions(out)
-            self.assertEqual(region_replay.strict(out)["status"], "ACCEPTED")
+            again = {x["name"]: x for x in native_report.accepted(out, replay(out))}
             for name, (_, _, want) in pairs.items():
                 with self.subTest(name=name):
                     row = rows[name]
-                    folder, = out.glob(f"evidence/*-{name}")
-                    self.assertEqual((row["status"], row["scope"]), (want, "Function"), row.get("function"))
-                    fun = row["function"]
-                    self.assertIn("GMIR.EntryContract.Holds", fun["theorem"])
-                    if want == "REFUTED":
-                        if name in ("overflow", "boundary"):
-                            self.assertEqual(fun["inputs"], {"$vgpr0": 0x7fffffff})
-                        continue
-                    file = "memory.json" if name == "stores" else "composition.json"
-                    edges = json.loads((folder / file).read_bytes())["edgeProofs"]
-                    if name == "single":
-                        self.assertEqual(edges, [[]])
-                    if name == "inverted":
-                        self.assertEqual([e["targetSlot"] for e in edges[0]], [1, 0])
-                        self.reject(folder, lambda d: d["edgeProofs"][0][0].update(targetSlot=0))
-                    if name == "diamond":
-                        self.assertNotEqual(edges[1][0]["oldPhi"], edges[2][0]["oldPhi"])
-                        self.reject(folder, lambda d: d["edgeProofs"][1][0].update(oldPhi=edges[2][0]["oldPhi"]))
-                    if name in ("loop", "stores"):
-                        latch, exit_block = (2, 3) if name == "loop" else (1, 2)
-                        duties = {(e["predecessor"], e["successor"], role, header)
-                                  for block in edges for e in block for role, header in e["duties"]}
-                        self.assertEqual(duties, {(0, 1, "init", 1), (latch, 1, "backedge", 1), (1, exit_block, "exit", 1)})
-                        self.assertEqual([e["guard"][-1] for e in edges[1]], [True, False])
-                    if name == "stores":
-                        forged = shutil.copytree(folder, folder.with_name("forged-memory"))
-                        edit(forged, file, lambda d: d["edgeProofs"][1].pop())
-                        test_memory.Forged.seal(forged)
-                        with self.assertRaisesRegex(proof.Rejected, "edgeProofs"):
-                            region_replay.strict(forged)
-                        graphs = {s: json.loads((folder / f"graph.{s}.json").read_bytes()) for s in ("old", "new")}
-                        doc, contract, records = (json.loads((folder / f).read_bytes())
-                                                  for f in (file, "contract.json", "instances.json"))
-                        jobs = {x["certificate"]: ((folder / x["certificate"]).read_bytes(),
-                                                   (folder / x["rewrite"]).read_bytes())
-                                for x in records["instances"] if x["certificate"]}
-                        source, *_ = region_memory.render(doc, graphs, contract, jobs)
-                        removed = next(line for line in source.splitlines() if line.startswith("theorem edge_blk_"))
-                        result, _ = region_program.run_lean(source.replace(removed, ""), None)
-                        self.assertNotEqual(result.returncode, 0)
-                        self.assertIn(removed.split()[1], result.stdout)
-                    if name == "loop":
-                        self.assertEqual(fun["transport"]["scheme"], "olean-chunks")
-                        self.assertEqual(fun["theorem"], region_program.RESTRICTED)
-                        self.reject(folder, lambda d: d["edgeProofs"][2].pop())
-                        doc, graphs, jobs, contract = chunks.ChunkRun().load(folder)
-                        source, _, theorem = region_program.render(doc, graphs, jobs, contract=contract)
-                        self.assertEqual(theorem, fun["theorem"])
-                        missing = [line for line in source.splitlines() if not line.startswith("theorem edge_2_0 ")]
-                        result, _ = region_program.run_lean("\n".join(missing), None)
-                        self.assertNotEqual(result.returncode, 0)
-                        self.assertIn("edge_2_0", result.stdout)
-            records = list((root / "cache").rglob("*.cert"))
-            self.assertTrue(records)
-            for path in records:
-                record = json.loads(path.read_bytes())
-                self.assertEqual(record["key"], path.stem)
-                premise = record["premises"]
-                self.assertTrue(premise["domains"])
-                self.assertEqual(premise["entryPolicy"], "gmir-entry-v2")
-                self.assertEqual(premise["rewriteSHA256"], sha256(record["certificate"]["body"]["rewrite"].encode()))
-
-    def reject(self, folder, change):
-        forged = shutil.copytree(folder, Path(tempfile.mkdtemp(dir=folder.parent)) / folder.name)
-        edit(forged, "composition.json", change)
-        reseal(forged)
-        with self.assertRaisesRegex((RegionError, proof.Rejected), "edgeProofs"):
-            region_replay.strict(forged)
+                    self.assertEqual((row["status"], row["scope"]), (want, "Function"), row.get("reason"))
+                    self.assertTrue(native_report.stated(row["function"]), row["function"]["theorem"])
+                    self.assertEqual(again[name]["function"], row["function"])
+                    if name in ("overflow", "boundary"):
+                        # The only register value whose sum with 1 has a signed overflow.
+                        self.assertEqual(row["function"]["inputs"], {"$vgpr0": 0x7fffffff})

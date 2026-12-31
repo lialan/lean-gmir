@@ -12,7 +12,6 @@ import subprocess
 import tempfile
 
 import native_report
-import region_float
 import region_fixtures as fx
 import region_replay
 from float_cases import declared
@@ -124,7 +123,7 @@ class Verdicts(native_report.Gaps):
         def job(k):
             # Each replay checks the library, so few groups are faster than many.
             names = [n for n in cls.cases if n not in REJECTED]
-            return run_legal(cls.root / str(k), cls.texts({n: cls.cases[n] for n in names[k::cls.shards]}), cls.__module__)
+            return run_legal(cls.root / str(k), cls.texts({n: cls.cases[n] for n in names[k::cls.shards]}))
         found = each(job, range(cls.shards))
         cls.enterClassContext(slot())
         cls.rows = {n: row for rows, _ in found for n, row in rows.items()}
