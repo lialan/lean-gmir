@@ -114,6 +114,25 @@ def programs(name, lake=None, mode=0o700):
     return dict(os.environ, PATH=str(directory))
 
 
+def toolchain(name, solver=None, mode=0o700):
+    """An environment with the Lean toolchain of the project, but with this script as the solver, or with no solver."""
+    root = Path(__file__).resolve().parents[2]
+    prefix = Path(subprocess.check_output(["lake", "env", "lean", "--print-prefix"], cwd=root, text=True).strip())
+    copy = Path(name).resolve()
+    (copy / "bin").mkdir(parents=True)
+    for path in [*prefix.iterdir(), *(prefix / "bin").iterdir()]:
+        target = copy / path.relative_to(prefix)
+        # Each of these two looks for the other files next to its own file.
+        if path.name in ("lean", "lake") and path.parent.name == "bin":
+            shutil.copy(path, target)
+        elif path.name not in ("bin", "cadical"):
+            target.symlink_to(path)
+    if solver:
+        (copy / "bin/cadical").write_text(f"#!/bin/sh\n{solver}\n")
+        (copy / "bin/cadical").chmod(mode)
+    return dict(os.environ, PATH=f"{copy}/bin:{os.environ['PATH']}")
+
+
 def repeated(name, answer):
     """The bridge for a run whose first replay gets this answer. A replay sends a claim that Lean checked before."""
     return bridge(name, f"""directory=$(dirname "$0")
@@ -247,6 +266,23 @@ exec {sys.executable} "$@\"""")
             output = [] if k < 2 else ["--output", f"no-start-{name}"]
             error = run(*command, *output, code=2, env=env)
             assert "[LEAN_START]" in error and "Lean did not start: " + cause in error, error
+    # The same is true if the solver does not start, also for a claim that needs no solver.
+    for name, env, cause in (("no-solver", toolchain("no-solver"), "No such file or directory"),
+                             ("fixed-solver", toolchain("fixed-solver", "exit 0", 0o600), "Permission denied")):
+        for k, command in enumerate((["prove", right], ["verify", right, wrong], ["diff", "stopped-0.mir", "stopped-1.mir"])):
+            output = [] if k < 2 else ["--output", f"no-start-{name}"]
+            error = run(*command, *output, code=2, env=env)
+            assert "[SOLVER_START]" in error and f"solver cadical did not start: {Path(name).resolve()}/bin/cadical: {cause}" in error, error
+    # A solver that starts and then fails, or that a signal ends, gives no answer for the claim.
+    for name, end in (("failed-solver", "exit 3"), ("killed-solver", "kill -9 $$")):
+        env = toolchain(name, f'[ "$1" = --version ] && exit 0\n{end}')
+        row = run("prove", wrong, code=0, env=env)
+        assert (row["status"], row["reason"]) == ("UNKNOWN", "neither proof nor counterexample checked"), row
+    # Lean has no proof that these facts contradict each other, so a replay makes the query again.
+    Path("undecided.mir").write_text(rewrite(ADD, SWAPPED).replace("\n", "\npre powerof2(%x)\npre urange(%x, 5, 7)\n", 1))
+    for name, file, status in (("undecided", "undecided.mir", "PROVED"), ("refuted", wrong, "REFUTED")):
+        row = run("prove", file, "--certificate", f"{name}.gmir", code=0)
+        assert (row["status"], row.get("premises", {}).get("status")) == (status, "undecided" if name == "undecided" else None), row
 
 if __name__ == "__main__" and sys.argv[1] == "replay":
     # Replay makes no search. It accepts the evidence, and the verdict stays TIMEOUT.
@@ -281,6 +317,18 @@ if __name__ == "__main__" and sys.argv[1] == "replay":
     lost = Path(shutil.copytree("decided", "lost"))
     (lost / "claim-0.lean").unlink()
     run("replay", "--strict", "--evidence", lost, code=2)
+    # A replay needs the solver only for facts without an answer.
+    env = toolchain("replay-solver")
+    error = run("replay", "--strict", "undecided.gmir", code=9, env=env)
+    assert "[REPLAY_INCOMPLETE]" in error and f"solver cadical did not start: {Path('replay-solver').resolve()}/bin/cadical: " in error, error
+    run("replay", "--strict", "refuted.gmir", code=0, env=env)
+    # Evidence of an earlier version can say that the solver was missing. This is no answer for the claim.
+    old = Path(shutil.copytree("stopped", "old-solver")) / "report.json"
+    text = old.read_text()
+    assert REASON in text
+    old.write_text(text.replace(REASON, "solver cadical not found at /missing/cadical"))
+    error = run("replay", "--strict", "--evidence", old.parent, code=9)
+    assert "[REPLAY_INCOMPLETE]" in error and "did not find the solver cadical" in error, error
     # Only an answer of Lean rejects the evidence. A process that stops, or a library that another process builds, does not.
     for name, script, cause in (
             ("limit", "exit 124", "time limit of 7 seconds of a Lean process: increase it with --lean-seconds"),

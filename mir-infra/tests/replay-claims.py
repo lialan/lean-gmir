@@ -28,9 +28,11 @@ with tempfile.TemporaryDirectory() as directory:
     root = Path(directory)
     calls = root / "calls"
     probe = root / "python3"
-    # Simulate a timeout for the one-second function budget and a failed
-    # attempt for the independent local budget.
-    probe.write_text('#!/bin/sh\necho "$@" >> "$CALLS"\n[ "$5" = 1 ] && exit 124\nexit 1\n')
+    # Simulate a timeout for the one-second function budget and a claim that
+    # Lean refuses for the independent local budget. Lean names the file of
+    # the claim. An exit status without this text is a program that did not start.
+    probe.write_text('#!/bin/sh\necho "$@" >> "$CALLS"\n[ "$5" = 1 ] && exit 124\n'
+                     'echo "Claim.lean:9:0: error: unsolved goals"\nexit 1\n')
     probe.chmod(0o700)
     env = dict(os.environ, PATH=f"{root}:{os.environ['PATH']}", CALLS=str(calls),
                GMIR_LEAN_SECONDS="1")

@@ -1117,8 +1117,29 @@ A new proof also needs the library. If Lean cannot load it, `gmir` stops with th
 exit code 2. It then writes no report, also if other files of the batch had an answer. Start the command again
 after the build.
 
-If `lake` or `lean` does not start, for example because it is not in `PATH`, `gmir` stops in the same way with the
-diagnostic `LEAN_START`. The text names the program or the exit status. A replay then gives `REPLAY_INCOMPLETE`.
+#### Programs that do not start
+
+If one of these programs is missing or is not executable, `gmir` stops with exit code 2. It gives no verdict and writes no
+report, also if other files of the batch had an answer.
+
+| Program | Used for | Diagnostic |
+| --- | --- | --- |
+| `lake` | Starts `lean` | `LEAN_START` with the name of the program |
+| `lean` | Checks each claim | `LEAN_START` with the exit status of `lake env lean --version` |
+| `cadical` | Finds counterexamples, and checks if facts can be true together | `SOLVER_START` with the path of the program |
+| `python3` | Starts `lake` | `LEAN_BRIDGE` with the name of the program |
+| `mir-llc` | Reads the MIR files | `LLVM_CAPTURE` with the error of the system |
+| Compiler of `--base-llc` or `--head-llc` | Compiles the tests of a PR | `missing trusted compiler`, without a code. A file that is not executable does not stop `gmir`: the test gets the status `COMPILATION_FAILURE` |
+
+`gmir` looks for `cadical` one time in each command, before the first new claim, next to the `lean` program of
+the toolchain. It does this also if no claim needs a counterexample.
+
+If `lake`, `lean` or `cadical` does not start in a replay, the replay gives `REPLAY_INCOMPLETE` and exit code 9. A
+replay uses `cadical` only for facts with the answer `undecided`. A solver that starts and then fails is not such an
+error: the claim keeps the verdict `UNKNOWN`, or `witnessSearch` names the cause.
+
+An earlier version gave `UNKNOWN` with the reason `solver cadical not found at` if the solver was missing. A replay of
+such evidence is never accepted. Make the evidence again.
 
 A certificate is valid only for the same lean-gmir revision. To check it on another
 computer, build the same revision there.

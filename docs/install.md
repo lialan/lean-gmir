@@ -139,8 +139,8 @@ gmir verify examples/weak.mir
 ```
 
 gmir starts `cadical` from the directory that contains the `lean` program of
-the toolchain. If the file is not there, a wrong rewrite gets `UNKNOWN` with
-the reason `solver cadical not found at` and the path. Install the complete
+the toolchain. If this program does not start, each command that checks a claim
+stops with the diagnostic `SOLVER_START` and the path. Install the complete
 toolchain again with `elan toolchain uninstall` and `elan toolchain install`.
 
 ## Live LLVM PRs

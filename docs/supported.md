@@ -187,6 +187,7 @@ of them, the answer is `TIMEOUT`, also if a different attempt failed for a diffe
 | `REPLAY_REJECTED` | `gmir replay CERTIFICATE`, on standard error | The certificate does not agree with the input, the model or the tool. |
 | `REPLAY_INCOMPLETE` | `gmir replay`, `gmir prove` and `gmir verify`, on standard error | A replay did not finish. A time limit ended a process, Lean stopped, or Lean could not read its library because another process was building it. This says nothing about the evidence. The reason names the cause. |
 | `LEAN_LIBRARY` | each command that starts a new proof, on standard error | Lean could not load a file of the library. The reason names the file. The usual cause is a `lake build` in the same directory. The command stops with exit code 2 and gives no verdict, because this says nothing about the claim. |
+| `LEAN_START`, `SOLVER_START` | each command that starts a new proof, on standard error | Lean, or the solver `cadical`, is missing or is not executable. The reason names the program. The command stops with exit code 2 and gives no verdict, because this says nothing about the claim. |
 
 A function can have the status `UNSUPPORTED` and also have a `valueSlice` with
 the status `PROVED`. In that case the tool proved one value, but the function

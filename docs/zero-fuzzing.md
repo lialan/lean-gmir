@@ -47,8 +47,8 @@ A second process puts the model into the claim as definitions, without a query.
 The theorem after them uses the original programs and the original checker, and
 the kernel must accept it. An unsatisfiable query, an exhausted conflict budget and an
 operation without a circuit give an error. The claim then has no refutation and
-the verdict stays UNKNOWN. If the solver is not installed, the reason of the
-verdict is `solver cadical not found at` and the path.
+the verdict stays UNKNOWN. If the solver does not start, the command stops with
+exit code 2 and the diagnostic `SOLVER_START`, and the claim gets no verdict.
 
 | Function in `mir-infra/gmir` | Removed search | Source | Constraint or check |
 | --- | --- | --- | --- |

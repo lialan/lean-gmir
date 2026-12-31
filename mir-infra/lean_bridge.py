@@ -15,7 +15,28 @@ def not_started(program, cause):
     return 125
 
 
+def solver():
+    """Start the solver of the toolchain one time. Lean starts the same file, next to its own program."""
+    try:
+        lean = subprocess.run(["lake", "env", "lean", "--print-prefix"], cwd=ROOT, stdin=subprocess.DEVNULL,
+                              stdout=subprocess.PIPE, text=True, timeout=120)
+    except (OSError, subprocess.TimeoutExpired):
+        return 1
+    if lean.returncode:
+        return 1
+    path = Path(lean.stdout.strip()) / "bin/cadical"
+    try:
+        status = subprocess.run([path, "--version"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, timeout=20).returncode
+    except OSError as error:
+        return not_started(path, error.strerror)
+    except subprocess.TimeoutExpired:
+        return 1
+    return not_started(path, f"exit status {status}") if status in (126, 127) else 0
+
+
 def run():
+    if sys.argv[1:] == ["solver"]:
+        return solver()
     with tempfile.TemporaryDirectory(prefix="lean-gmir-") as directory:
         if sys.argv[1:2] == ["kernel"] and len(sys.argv) in (2, 3):
             path = Path(directory) / "Claim.lean"

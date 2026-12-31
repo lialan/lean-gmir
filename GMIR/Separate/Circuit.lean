@@ -270,11 +270,16 @@ def Problem.solve (p : Problem) (facts : Array Lit) (conflicts := 400000) : IO F
     file.putStr (facts.foldl (fun text l => text ++ s!"{l} 0\n") "")
     file.flush
     let solver := ((← IO.appPath).parent.getD ".") / "cadical"
-    -- The driver reads this text and reports it as the reason of the verdict.
-    unless ← solver.pathExists do
-      throw <| IO.userError s!"solver cadical not found at {solver}"
-    let found ← IO.Process.output
-      { cmd := solver.toString, args := options ++ #["-c", toString conflicts, path.toString] }
+    -- The driver reads this text. A solver that does not start is an error of the installation.
+    let missing (cause : String) :=
+      IO.userError s!"solver cadical did not start: {solver}: {cause}"
+    let found ← match ← (IO.Process.output
+        { cmd := solver.toString, args := options ++ #["-c", toString conflicts, path.toString] }).toBaseIO with
+      | .ok found => pure found
+      | .error e => throw (missing (((toString e).splitOn "\n").headD ""))
+    -- The system gives these two if it cannot load the program.
+    if found.exitCode == 126 || found.exitCode == 127 then
+      throw (missing s!"exit status {found.exitCode}")
     if found.exitCode != 10 then
       if found.exitCode == 20 then return .none
       if found.exitCode == 0 then return .unknown

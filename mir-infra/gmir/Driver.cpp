@@ -14,6 +14,7 @@
 #include <fcntl.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#include <utility>
 namespace mir {
 
 // Format the checked assignment for gmir eval. A bare hex value carries
@@ -255,48 +256,40 @@ void artifact(const Options &o, const std::string &name, StringRef content) {
   else
     save(o.out / name, content);
 }
-constexpr StringLiteral NoSolver = "solver cadical not found at ";
 // Lean checked a counterexample, but its text has an unexpected form. The claim
 // stays open, and the other claims of the run keep their verdicts.
 constexpr StringLiteral NoWitness = "the counterexample cannot be shown: ";
 // The reason of an unresolved claim. A checked counterexample stays one with
 // more time, so its reason is first. Then a time limit is the cause if it ended
-// one attempt or more, because a larger limit can change the answer. Without
-// the solver no counterexample can be found, so the report must name the file
-// that is missing.
+// one attempt or more, because a larger limit can change the answer.
 std::string searchReason(const A &Failures, StringRef Otherwise) {
-  std::string Limit, Solver;
+  std::string Limit;
   for (const auto &Failure : Failures) {
     auto Response = obj(Failure).getString("response").value_or("");
-    auto Find = [&](StringRef Cause) {
-      auto Detail = Response.split(Cause).second.split('\n').first;
-      return Detail.empty() ? std::string() : (Cause + Detail).str();
-    };
-    if (auto Reason = Find(NoWitness); !Reason.empty())
-      return Reason;
-    if (Solver.empty())
-      Solver = Find(NoSolver);
+    auto Detail = Response.split(NoWitness).second.split('\n').first;
+    if (!Detail.empty())
+      return (NoWitness + Detail).str();
     if (obj(Failure).getBoolean("timeout").value_or(false) &&
         Limit != LeanLimit)
       Limit = (Response == BindLimit ? BindLimit : LeanLimit).str();
   }
-  if (Limit.empty())
-    return Solver.empty() ? Otherwise.str() : Solver;
-  return Solver.empty() ? Limit : Limit + "; " + Solver;
+  return Limit.empty() ? Otherwise.str() : Limit;
+}
+// Earlier versions gave UNKNOWN if the solver was missing. Such evidence has no
+// answer for the claim, so replay does not accept or reject it.
+static void requireSearch(StringRef Reason) {
+  if (Reason.contains("solver cadical not found at "))
+    stopReplay("the run that made this evidence did not find the solver "
+               "cadical: make the evidence again");
 }
 // A reason that depends on the run of a search and not on the claim.
 static bool isSearchReason(StringRef Reason) {
-  // The path of a missing solver belongs to the machine of the first run.
-  return (Reason.consume_front(NoSolver) || Reason.consume_front(NoWitness)) &&
-         !Reason.empty() && !Reason.contains('\n');
+  return Reason.consume_front(NoWitness) && !Reason.empty() &&
+         !Reason.contains('\n');
 }
-// A reason of the verdict TIMEOUT for a claim. It can also name the missing
-// solver.
+// A reason of the verdict TIMEOUT for a claim.
 static bool isTimeReason(StringRef Reason) {
-  auto [Limit, Solver] = Reason.split("; ");
-  return (Limit == LeanLimit || Limit == BindLimit) &&
-         (Limit == Reason ||
-          (Solver.starts_with(NoSolver) && isSearchReason(Solver)));
+  return Reason == LeanLimit || Reason == BindLimit;
 }
 // The verdict of a claim without a proof and without a counterexample.
 static StringRef openStatus(StringRef Reason) {
@@ -487,6 +480,8 @@ struct Session {
     return Status ? startError(Status, readFile(Output.native()))
                   : std::string();
   }
+  // Lean and `requireSolver` give this text if the solver did not start.
+  static constexpr StringLiteral NoSolver = "solver cadical did not start: ";
   // Why the last Lean process ended before it could decide the claim.
   std::string Unfinished;
   static constexpr StringLiteral LostLibrary =
@@ -494,6 +489,9 @@ struct Session {
   std::string unfinished(int Status, StringRef Response) {
     if (auto Cause = missingLean(Status, Response); !Cause.empty())
       return Cause;
+    auto Solver = Response.split(NoSolver).second.split('\n').first;
+    if (Status && !Solver.empty())
+      return (NoSolver + Solver).str();
     // Lean exits with 1 if it refuses a claim, and the bridge exits with 2 if
     // it does not accept the text. Each other status shows a process that
     // stopped.
@@ -537,18 +535,49 @@ struct Session {
       return KernelResult::Rejected;
     return KernelResult::Checked;
   }
-  // Check a new claim. If Lean does not start or cannot load its library, this
-  // is an error of the installation and no answer for the claim.
+  // The diagnostic if a program did not start, or if Lean could not load its
+  // library. This is an error of the installation and no answer for a claim.
+  StringRef installationError() const {
+    StringRef Cause = Unfinished;
+    return Cause.starts_with(NoStart)       ? "LEAN_START"
+           : Cause.starts_with(NoSolver)    ? "SOLVER_START"
+           : Cause.starts_with(LostLibrary) ? "LEAN_LIBRARY"
+                                            : "";
+  }
+  void requireInstallation() const {
+    auto Code = installationError();
+    if (Code.empty())
+      return;
+    Diagnostic("proof", Code.str(), opt.source.native()).emit(Unfinished);
+    std::exit(2);
+  }
+  // Look for the solver one time, before the first new claim. A proof does not
+  // need it, but a batch must not lose its answers at a later claim. If Lean
+  // does not start, the claim reports it.
+  void requireSolver() {
+    if (std::exchange(SolverChecked, true))
+      return;
+    auto Args = bridge;
+    Args.push_back("solver");
+    auto Output = opt.tmp / "solver";
+    std::string Error;
+    if (runCommand(Args, Output, {}, 150, {}, Error) != NotStarted)
+      return;
+    auto Text = readFile(Output.native());
+    Unfinished = (NoSolver + StringRef(Text)
+                                 .split("lean-gmir: cannot start ")
+                                 .second.split('\n')
+                                 .first)
+                     .str();
+    requireInstallation();
+  }
+  bool SolverChecked = false;
+  // Check a new claim.
   KernelResult kernel(const std::string &Source, std::string &Result,
                       bool Total, unsigned Seconds) {
+    requireSolver();
     auto Check = askLean(Source, Result, Total, Seconds);
-    bool Missing = StringRef(Unfinished).starts_with(NoStart);
-    if (Missing || StringRef(Unfinished).starts_with(LostLibrary)) {
-      Diagnostic("proof", Missing ? "LEAN_START" : "LEAN_LIBRARY",
-                 opt.source.native())
-          .emit(Unfinished);
-      std::exit(2);
-    }
+    requireInstallation();
     return Check;
   }
   // Check a recorded claim. Only an answer of Lean can reject the evidence.
@@ -582,7 +611,7 @@ struct Session {
   }
   // Solve for one lane, its input and its choice. The claim then checks the
   // lane against every source choice. A failed query leaves the witness empty.
-  // Record a timeout or a missing solver in `Failures`.
+  // Record a timeout in `Failures`.
   A laneWitness(const A &Pairs, A &Failures, std::string &Search) {
     std::string Response, Query = laneQuery(Pairs);
     bool Timeout = solve(Query, Response, Search, false, opt.LeanSeconds) ==
@@ -592,9 +621,9 @@ struct Session {
     if (Witness && Witness->getAsArray())
       return std::move(*Witness->getAsArray());
     llvm::consumeError(Witness.takeError());
-    if (Timeout || StringRef(Response).contains(NoSolver))
-      Failures.push_back(O{
-          {"refutation", true}, {"timeout", Timeout}, {"response", Response}});
+    if (Timeout)
+      Failures.push_back(
+          O{{"refutation", true}, {"timeout", true}, {"response", Response}});
     return {};
   }
   void audit(bool Replay) {
@@ -737,6 +766,7 @@ struct Session {
     auto Status = Entry->getString(Key).value_or("");
     require(isOpen(Status) && !Entry->get("claim"), "missing recorded claim");
     auto Reason = str(*Entry, "reason");
+    requireSearch(Reason);
     require(Status == openStatus(Reason) && Reason != BindLimit &&
                 (Status == "TIMEOUT" || isSearchReason(Reason) ||
                  Reason == openReason(Binding, Reverse, Local)),
@@ -1746,9 +1776,7 @@ struct Session {
   // answer here, and it does not reject the evidence.
   void recheckPremises(const V &Guard, const A &Widths, const A &Lines,
                        const O &Saved) {
-    auto Again = checkPremises(Guard, Widths, Lines, nullptr);
-    if (StringRef(Unfinished).starts_with(LostLibrary))
-      stopReplay(Unfinished);
+    auto Again = checkPremises(Guard, Widths, Lines, nullptr, true);
     auto Status = str(Again, "status");
     require(Status != "contradictory",
             "the facts contradict each other, but the evidence says undecided");
@@ -1768,7 +1796,12 @@ struct Session {
   // undecided check. A row without a certificate has no claim, because the
   // answer is sufficient to make the claim again.
   O checkPremises(const V &Guard, const A &Widths, const A &Lines,
-                  const O *Saved) {
+                  const O *Saved, bool Replay = false) {
+    auto RequireInstallation = [&] {
+      if (Replay && !installationError().empty())
+        stopReplay(Unfinished);
+      requireInstallation();
+    };
     auto Facts = guardFacts(Guard);
     // Name each line one time, also if it gives facts for many lanes.
     auto Name = [&](O &Answer, const A &Core) {
@@ -1844,13 +1877,16 @@ struct Session {
       return Answer;
     };
     askLean(Query, Response, false, Seconds);
+    RequireInstallation();
     auto Values = printedList(Response, "VALUES ");
     auto Core = printedList(Response, "CORE ");
     if (!Values && !Core)
       return Open("the solver gave no answer");
     Answer = Decide(Values.has_value(), Values ? *Values : *Core);
     auto Claim = str(Answer, "claim");
-    if (askLean(Claim, Response, false, Seconds) != KernelResult::Checked) {
+    auto Check = askLean(Claim, Response, false, Seconds);
+    RequireInstallation();
+    if (Check != KernelResult::Checked) {
       Answer.erase("values");
       return Open(Values ? "Lean did not accept the input of the solver"
                          : "the solver found no input with defined values that "
@@ -2435,6 +2471,7 @@ struct Session {
     if (Unknown) {
       auto Found = searchReason(Trace, str(Row, "reason"));
       auto Reason = Saved.getString("reason");
+      requireSearch(Reason.value_or(""));
       bool Failed = Reason && isPathFailure(*Reason);
       if (Row.getString("path") == "function" &&
           (Failed || Found == BindLimit)) {
@@ -2460,6 +2497,7 @@ struct Session {
   static void restoreFunctionReason(O &Error, const O &Saved) {
     auto Known = Error.getString("functionReason");
     auto Reason = Saved.getString("functionReason");
+    requireSearch(Reason.value_or(""));
     if (Reason && isPathFailure(*Reason)) {
       Error["functionReason"] = Reason->str();
       return;
@@ -2480,6 +2518,7 @@ struct Session {
   // direction that starts a search can stop at the limit of a Lean process.
   static void restoreTimeout(O &Row, const O &Saved) {
     auto Reason = str(Saved, "reason");
+    requireSearch(Reason);
     require(isTimeReason(Reason), "invalid time limit of a rewrite");
     for (StringRef Name : {"", "forward", "reverse"}) {
       auto *Side = Name.empty() ? &Row : Row.getObject(Name);
