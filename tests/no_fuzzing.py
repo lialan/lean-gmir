@@ -59,6 +59,7 @@ EXCEPTIONS = {
     ("mir-infra/gmir/Conditions.cpp", "bindConditions", "408caa3b2a0e0d4074ff94b0"): "docs/zero-fuzzing.md, Permitted sites in the C++ driver: the answer of the solver query",
     ("mir-infra/gmir/Conditions.cpp", "emitConditions", "2813660193ddcb8c8b629de6"): "docs/zero-fuzzing.md, Permitted sites in the C++ driver: the recorded assignment of a certificate",
     ("mir-infra/gmir/Conditions.cpp", "emitConditions", "4f9e4a70e60503740cbaaf9c"): "docs/zero-fuzzing.md, Permitted sites in the C++ driver: the entry registers of the solver query",
+    ("mir-infra/gmir/Expand.cpp", "expandOperations", "feea3eef50ad2b6d106eab90"): "docs/zero-fuzzing.md, Permitted sites in the C++ driver: the set of vector lanes that depend on an undefined value (dependentLanes)",
     ("mir-infra/gmir/Effects.cpp", "emitFinalBytes", "a0bc5daf466cf5f9048eabd4"): "docs/zero-fuzzing.md, Permitted sites in the C++ driver: print the bytes that the programs of the checked witness write",
     ("mir-infra/gmir/Effects.cpp", "emitFixedProof", "706d0f42ae05a53833ce0ed2"): "docs/zero-fuzzing.md, Permitted sites in the C++ driver: the answer of the query as registers",
     ("mir-infra/gmir/Effects.cpp", "emitFixedProof", "85d3867222dbe91d0ae29f80"): "docs/zero-fuzzing.md, Permitted sites in the C++ driver: the entry registers of the query",

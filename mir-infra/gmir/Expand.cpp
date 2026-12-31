@@ -1,10 +1,12 @@
 #include "Control.h"
 #include "llvm/ADT/StringExtras.h"
+#include "llvm/ADT/StringSet.h"
 #include "llvm/CodeGen/MachineInstr.h"
 #include "llvm/CodeGen/MachineMemOperand.h"
 #include "llvm/CodeGen/TargetOpcodes.h"
 #include "llvm/IR/InstrTypes.h"
 #include "llvm/Support/AtomicOrdering.h"
+#include "llvm/Support/MathExtras.h"
 #include <array>
 #include <utility>
 // Instructions that LLVM defines by other generic instructions. Replace each
@@ -1289,9 +1291,39 @@ std::optional<ExpandedPair> expandOperations(const Pair &P, const O &Analysis) {
 // value over its "live range"', and the result of an operation on such a value
 // can also be undefined ("%A = add %X, undef ... Safe: %A = undef"). The models
 // give one value to all uses of a register. The two readings agree if each
-// value that depends on an undefined one is read one time, so refuse any other
-// function. G_FREEZE gives one value to all uses (LangRef, `freeze`).
+// value that depends on an undefined one is read one time, and no instruction
+// copies a part of it, so refuse any other function. G_FREEZE gives one value
+// to all uses (LangRef, `freeze`).
 namespace {
+// The parts of a register that an instruction can move apart.
+struct LaneShape {
+  // The text of the lane count, for example "vscale x 4". Empty for a scalar.
+  std::string Lanes;
+  // Zero for a scalable vector or an unknown type, and for an unknown width.
+  unsigned Count = 0, Width = 0;
+
+  LaneShape() = default;
+  LaneShape(StringRef Type, unsigned PointerWidth) {
+    if (Type.empty())
+      return;
+    Count = 1;
+    if (Type.consume_front("<") && Type.consume_back(">")) {
+      auto [Before, Element] = Type.rsplit(" x ");
+      Lanes = Before.str();
+      if (Before.getAsInteger(10, Count) || Count > 64)
+        Count = 0;
+      Type = Element;
+    }
+    if (Type.starts_with("p"))
+      Width = PointerWidth;
+    else if (Type.drop_until(isDigit).getAsInteger(10, Width))
+      Width = 0;
+  }
+  uint64_t all() const {
+    return Count ? maskTrailingOnes<uint64_t>(Count) : ~uint64_t(0);
+  }
+};
+
 struct UndefinedUses {
   struct Row {
     std::string Op;
@@ -1301,8 +1333,25 @@ struct UndefinedUses {
     // The block at whose end a G_PHI reads each operand.
     std::vector<unsigned> From;
     bool Phi = false, Undefined = false, Reads = false, Writes = false;
+    std::vector<int64_t> Mask;
+    // The value of a G_CONSTANT.
+    std::optional<unsigned> Constant;
+
+    void setConstants(const A &Args) {
+      for (const auto &Arg : Args) {
+        if (const auto *Lanes = obj(Arg).getArray("shuffleMask"))
+          for (const auto &Lane : *Lanes)
+            Mask.push_back(Lane.getAsInteger().value_or(-1));
+        unsigned Value;
+        if (auto Bits = obj(Arg).getString("bits");
+            Bits && Op == "G_CONSTANT" && !Bits->getAsInteger(16, Value))
+          Constant = Value;
+      }
+    }
   };
   std::vector<Row> Rows;
+  // The virtual registers with a type.
+  std::map<std::string, LaneShape> Shapes;
   std::map<unsigned, std::vector<unsigned>> Next;
   // The values of physical registers that another block can read.
   std::set<std::string> Escapes;
@@ -1324,6 +1373,404 @@ struct UndefinedUses {
           Work.push_back(To);
     }
     return Seen;
+  }
+
+  using LaneSets = std::map<std::string, uint64_t>;
+
+  LaneShape shape(const std::vector<std::string> &Values) const {
+    auto It = Shapes.find(Values.front());
+    return It == Shapes.end() ? LaneShape() : It->second;
+  }
+  static uint64_t lanes(const LaneSets &Sets,
+                        const std::vector<std::string> &Values) {
+    uint64_t Result = 0;
+    for (const auto &Value : Values)
+      if (auto It = Sets.find(Value); It != Sets.end())
+        Result |= It->second;
+    return Result;
+  }
+  std::optional<unsigned> position(const Row &R, unsigned Use) const {
+    for (const auto &Other : Rows)
+      if (Other.Constant && Other.Defs.front() == R.Uses[Use])
+        return Other.Constant;
+    return std::nullopt;
+  }
+
+  // The lanes of result `D` that depend on an undefined value. All lanes, if
+  // the opcode does not say more.
+  uint64_t dependentLanes(const Row &R, unsigned D,
+                          const LaneSets &Sets) const {
+    if (R.Undefined)
+      return ~uint64_t(0);
+    auto Result = shape(R.Defs[D]);
+    uint64_t Any = 0;
+    for (const auto &Use : R.Uses)
+      Any |= lanes(Sets, Use);
+    uint64_t Whole = Any ? Result.all() : 0;
+    if (!Any || !Result.Count || R.Uses.empty())
+      return Whole;
+    auto Source = shape(R.Uses[0]);
+    if (!Source.Count)
+      return Whole;
+    unsigned Count = Result.Count, From = Source.Count;
+    if ((R.Op == "G_BUILD_VECTOR" || R.Op == "G_BUILD_VECTOR_TRUNC" ||
+         R.Op == "G_CONCAT_VECTORS") &&
+        Count == From * R.Uses.size()) {
+      uint64_t Lanes = 0;
+      for (auto [K, Use] : llvm::enumerate(R.Uses))
+        Lanes |= (lanes(Sets, Use) & Source.all()) << (K * From);
+      return Lanes;
+    }
+    if (R.Op == "G_UNMERGE_VALUES" && From == Count * R.Defs.size())
+      return lanes(Sets, R.Uses[0]) >> (D * Count) & Result.all();
+    if (R.Op == "G_INSERT_VECTOR_ELT" && R.Uses.size() == 3)
+      if (auto Lane = position(R, 2); Lane && *Lane < Count)
+        return (lanes(Sets, R.Uses[0]) & Result.all() &
+                ~(uint64_t(1) << *Lane)) |
+               (lanes(Sets, R.Uses[1]) ? uint64_t(1) << *Lane : 0);
+    if (R.Op == "G_EXTRACT_VECTOR_ELT" && R.Uses.size() == 2)
+      if (auto Lane = position(R, 1); Lane && *Lane < From)
+        return lanes(Sets, R.Uses[0]) >> *Lane & 1;
+    if (R.Op == "G_SHUFFLE_VECTOR" && R.Uses.size() == 2 &&
+        R.Mask.size() == Count) {
+      uint64_t Lanes = 0;
+      for (auto [K, Lane] : llvm::enumerate(R.Mask))
+        if (Lane >= 0 && lanes(Sets, R.Uses[Lane >= From]) >> (Lane % From) & 1)
+          Lanes |= uint64_t(1) << K;
+      return Lanes;
+    }
+    bool Same = llvm::all_of(R.Uses, [&](const std::vector<std::string> &Use) {
+      return shape(Use).Lanes == Result.Lanes;
+    });
+    return Same && (R.Op == "COPY" || R.Phi || isLaneWise(R.Op))
+               ? Any & Result.all()
+               : Whole;
+  }
+
+  // Each lane of the result depends only on the same lane of the operands.
+  static bool isLaneWise(StringRef Op) {
+    static const StringSet<> Names = {"G_ABDS",
+                                      "G_ABDU",
+                                      "G_ABS",
+                                      "G_ADD",
+                                      "G_AMDGPU_CLAMP",
+                                      "G_AMDGPU_FMED3",
+                                      "G_AND",
+                                      "G_ANYEXT",
+                                      "G_ASHR",
+                                      "G_ASSERT_ALIGN",
+                                      "G_ASSERT_SEXT",
+                                      "G_ASSERT_ZEXT",
+                                      "G_BITREVERSE",
+                                      "G_BSWAP",
+                                      "G_CLMUL",
+                                      "G_CLMULH",
+                                      "G_CLMULR",
+                                      "G_CTLS",
+                                      "G_CTLZ",
+                                      "G_CTLZ_ZERO_POISON",
+                                      "G_CTPOP",
+                                      "G_CTTZ",
+                                      "G_CTTZ_ZERO_POISON",
+                                      "G_FABS",
+                                      "G_FACOS",
+                                      "G_FADD",
+                                      "G_FASIN",
+                                      "G_FATAN",
+                                      "G_FATAN2",
+                                      "G_FCANONICALIZE",
+                                      "G_FCEIL",
+                                      "G_FCMEQ",
+                                      "G_FCMGE",
+                                      "G_FCMGT",
+                                      "G_FCMP",
+                                      "G_FCOPYSIGN",
+                                      "G_FCOS",
+                                      "G_FCOSH",
+                                      "G_FDIV",
+                                      "G_FEXP",
+                                      "G_FEXP10",
+                                      "G_FEXP2",
+                                      "G_FFLOOR",
+                                      "G_FFREXP",
+                                      "G_FLDEXP",
+                                      "G_FLOG",
+                                      "G_FLOG10",
+                                      "G_FLOG2",
+                                      "G_FMA",
+                                      "G_FMAD",
+                                      "G_FMAXIMUM",
+                                      "G_FMAXIMUMNUM",
+                                      "G_FMAXNUM",
+                                      "G_FMAXNUM_IEEE",
+                                      "G_FMINIMUM",
+                                      "G_FMINIMUMNUM",
+                                      "G_FMINNUM",
+                                      "G_FMINNUM_IEEE",
+                                      "G_FMODF",
+                                      "G_FMUL",
+                                      "G_FNEARBYINT",
+                                      "G_FNEG",
+                                      "G_FPEXT",
+                                      "G_FPOW",
+                                      "G_FPOWI",
+                                      "G_FPTOSI",
+                                      "G_FPTOSI_SAT",
+                                      "G_FPTOUI",
+                                      "G_FPTOUI_SAT",
+                                      "G_FPTRUNC",
+                                      "G_FREM",
+                                      "G_FRINT",
+                                      "G_FSHL",
+                                      "G_FSHR",
+                                      "G_FSIN",
+                                      "G_FSINCOS",
+                                      "G_FSINH",
+                                      "G_FSQRT",
+                                      "G_FSUB",
+                                      "G_FTAN",
+                                      "G_FTANH",
+                                      "G_ICMP",
+                                      "G_INTRINSIC_ROUND",
+                                      "G_INTRINSIC_ROUNDEVEN",
+                                      "G_INTRINSIC_TRUNC",
+                                      "G_INTTOPTR",
+                                      "G_IS_FPCLASS",
+                                      "G_LSHR",
+                                      "G_MUL",
+                                      "G_OR",
+                                      "G_ORC_B",
+                                      "G_PDEP",
+                                      "G_PEXT",
+                                      "G_PTRMASK",
+                                      "G_PTRTOINT",
+                                      "G_PTR_ADD",
+                                      "G_ROTL",
+                                      "G_ROTR",
+                                      "G_SADDE",
+                                      "G_SADDO",
+                                      "G_SADDSAT",
+                                      "G_SAVGCEIL",
+                                      "G_SAVGFLOOR",
+                                      "G_SBFX",
+                                      "G_SCMP",
+                                      "G_SDIV",
+                                      "G_SDIVFIX",
+                                      "G_SDIVFIXSAT",
+                                      "G_SDIVREM",
+                                      "G_SELECT",
+                                      "G_SEXT",
+                                      "G_SEXT_INREG",
+                                      "G_SHL",
+                                      "G_SITOFP",
+                                      "G_SMAX",
+                                      "G_SMIN",
+                                      "G_SMULFIX",
+                                      "G_SMULFIXSAT",
+                                      "G_SMULH",
+                                      "G_SMULL",
+                                      "G_SMULO",
+                                      "G_SREM",
+                                      "G_SSHLSAT",
+                                      "G_SSUBE",
+                                      "G_SSUBO",
+                                      "G_SSUBSAT",
+                                      "G_STRICT_FADD",
+                                      "G_STRICT_FDIV",
+                                      "G_STRICT_FLDEXP",
+                                      "G_STRICT_FMA",
+                                      "G_STRICT_FMUL",
+                                      "G_STRICT_FREM",
+                                      "G_STRICT_FSQRT",
+                                      "G_STRICT_FSUB",
+                                      "G_SUB",
+                                      "G_TRUNC",
+                                      "G_TRUNC_SSAT_S",
+                                      "G_TRUNC_SSAT_U",
+                                      "G_TRUNC_USAT_U",
+                                      "G_UADDE",
+                                      "G_UADDO",
+                                      "G_UADDSAT",
+                                      "G_UAVGCEIL",
+                                      "G_UAVGFLOOR",
+                                      "G_UBFX",
+                                      "G_UCMP",
+                                      "G_UDIV",
+                                      "G_UDIVFIX",
+                                      "G_UDIVFIXSAT",
+                                      "G_UDIVREM",
+                                      "G_UITOFP",
+                                      "G_UMAX",
+                                      "G_UMIN",
+                                      "G_UMULFIX",
+                                      "G_UMULFIXSAT",
+                                      "G_UMULH",
+                                      "G_UMULL",
+                                      "G_UMULO",
+                                      "G_UREM",
+                                      "G_USHLSAT",
+                                      "G_USUBE",
+                                      "G_USUBO",
+                                      "G_USUBSAT",
+                                      "G_XOR",
+                                      "G_ZEXT"};
+    return Names.count(Op);
+  }
+
+  // An instruction that moves parts and gives each one to at most one place.
+  static bool movesOnce(StringRef Op) {
+    static const StringSet<> Names = {"COPY",
+                                      "PHI",
+                                      "REG_SEQUENCE",
+                                      "INSERT_SUBREG",
+                                      "EXTRACT_SUBREG",
+                                      "SUBREG_TO_REG",
+                                      "G_PHI",
+                                      "G_BITCAST",
+                                      "G_BUILD_VECTOR",
+                                      "G_BUILD_VECTOR_TRUNC",
+                                      "G_CONCAT_VECTORS",
+                                      "G_MERGE_VALUES",
+                                      "G_UNMERGE_VALUES",
+                                      "G_EXTRACT",
+                                      "G_INSERT",
+                                      "G_EXTRACT_SUBVECTOR",
+                                      "G_INSERT_SUBVECTOR",
+                                      "G_EXTRACT_VECTOR_ELT",
+                                      "G_INSERT_VECTOR_ELT",
+                                      "G_EXT",
+                                      "G_REV32",
+                                      "G_REV64",
+                                      "G_TRN1",
+                                      "G_TRN2",
+                                      "G_UZP1",
+                                      "G_UZP2",
+                                      "G_ZIP1",
+                                      "G_ZIP2",
+                                      "G_SADDLP",
+                                      "G_UADDLP",
+                                      "G_VSLIDEUP_VL",
+                                      "G_VSLIDE1DOWN_VL"};
+    return Names.count(Op);
+  }
+
+  // Why one use of the result can still give another answer than the models.
+  // The operands depend on an undefined value.
+  StringRef oneUseDiffers(const Row &R, const LaneSets &Sets) const {
+    constexpr StringLiteral Copies =
+        "the instruction copies a part of it to more than one place";
+    constexpr StringLiteral Limited =
+        "LLVM can give the result a value that the operation cannot give";
+    // A byte that is written to many places.
+    if (R.Defs.empty() && StringRef(R.Op).starts_with("G_MEMSET") &&
+        R.Uses.size() > 1 && lanes(Sets, R.Uses[1]))
+      return Copies;
+    // An undefined address does not go into the value of a load.
+    StringRef Op = R.Op;
+    if (R.Defs.empty() || Op == "G_IMPLICIT_DEF" || Op == "IMPLICIT_DEF" ||
+        (Op.starts_with("G_") &&
+         (Op.ends_with("LOAD") || Op.starts_with("G_ATOMIC"))))
+      return {};
+    auto Result = shape(R.Defs[0]);
+    auto Affects = [&](unsigned Use) {
+      return Use < R.Uses.size() && lanes(Sets, R.Uses[Use]) != 0;
+    };
+    // Combine.td unary_undef_to_undef, binop_right_undef_to_undef and
+    // extract_vector_element_undef give G_IMPLICIT_DEF. The result of the
+    // operation has each value (or poison) only under these conditions.
+    if (R.Op == "G_FPTOSI" || R.Op == "G_FPTOUI")
+      return Limited;
+    if (R.Op == "G_PTRTOINT" || R.Op == "G_INTTOPTR") {
+      auto Source = shape(R.Uses[0]);
+      if (!Source.Width || !Result.Width || Result.Width > Source.Width)
+        return Limited;
+    }
+    bool Shift = R.Op == "G_SHL" || R.Op == "G_LSHR" || R.Op == "G_ASHR";
+    if ((Shift || R.Op == "G_EXTRACT_VECTOR_ELT") && Affects(1)) {
+      unsigned Bits = shape(R.Uses[1]).Width;
+      unsigned Limit = Shift ? Result.Width : shape(R.Uses[0]).Count;
+      if (!Bits || !Limit || (Bits < 32 && (uint64_t(1) << Bits) <= Limit))
+        return Limited;
+    }
+
+    if (movesOnce(R.Op))
+      return {};
+    if (R.Op == "G_SHUFFLE_VECTOR") {
+      auto Source = shape(R.Uses[0]);
+      if (R.Uses.size() != 2 || !Source.Count)
+        return Copies;
+      std::set<int64_t> Seen;
+      for (int64_t Lane : R.Mask)
+        if (Lane >= 0 &&
+            lanes(Sets, R.Uses[Lane >= Source.Count]) >> (Lane % Source.Count) &
+                1 &&
+            !Seen.insert(Lane).second)
+          return Copies;
+      return {};
+    }
+    if (Op.starts_with("G_DUPLANE")) {
+      auto Lane = position(R, 1);
+      return !Lane || *Lane >= 64 || lanes(Sets, R.Uses[0]) >> *Lane & 1
+                 ? StringRef(Copies)
+                 : StringRef();
+    }
+    // The parts of the result of an unknown instruction can be copies. A
+    // generic operation with one lane has one part.
+    if (!Op.starts_with("G_") || Op == "G_INTRINSIC" ||
+        Op.starts_with("G_INTRINSIC_W_") ||
+        Op.starts_with("G_INTRINSIC_CONVERGENT"))
+      return Copies;
+    if (llvm::all_of(R.Defs, [&](const std::vector<std::string> &Def) {
+          return shape(Def).Count == 1;
+        }))
+      return {};
+    // A scalar operand of a vector operation goes to each lane.
+    for (const auto &Use : R.Uses)
+      if (lanes(Sets, Use) &&
+          (!isLaneWise(Op) || shape(Use).Lanes != Result.Lanes))
+        return Copies;
+    return {};
+  }
+
+  // The first instruction for which one use of the result is not enough.
+  std::optional<std::pair<unsigned, std::string>>
+  findCopy(const std::vector<bool> &Depends,
+           const std::set<std::string> &Read) const {
+    LaneSets Sets;
+    for (bool Changed = true; Changed;) {
+      Changed = false;
+      for (auto [I, R] : llvm::enumerate(Rows)) {
+        if (!Depends[I])
+          continue;
+        for (unsigned D = 0; D < R.Defs.size(); ++D) {
+          uint64_t Lanes = dependentLanes(R, D, Sets);
+          for (const auto &Value : R.Defs[D]) {
+            auto &Old = Sets[Value];
+            Changed |= (Old | Lanes) != Old;
+            Old |= Lanes;
+          }
+        }
+      }
+    }
+    for (auto [I, R] : llvm::enumerate(Rows)) {
+      if (!Depends[I] || (!R.Undefined && llvm::none_of(R.Uses, [&](auto &Use) {
+            return lanes(Sets, Use) != 0;
+          })))
+        continue;
+      auto Why = oneUseDiffers(R, Sets);
+      if (Why.empty())
+        continue;
+      const auto *Value = R.Defs.empty() ? &R.Uses[1] : nullptr;
+      for (const auto &Def : R.Defs)
+        if (llvm::any_of(Def, [&](auto &Name) { return Read.count(Name); }))
+          Value = &Def;
+      if (Value)
+        return std::make_pair(
+            unsigned(I), StringRef(Value->front()).split('@').first.str() +
+                             " depends on a register without a value, and " +
+                             Why.str());
+    }
+    return std::nullopt;
   }
 
   // The row and the reason of the first value that the models cannot give.
@@ -1397,7 +1844,11 @@ struct UndefinedUses {
                                         "time");
         }
       }
-      // The parts of one value are independent. Other results are not.
+      // The results of G_UNMERGE_VALUES are different parts of one value. They
+      // are independent, because findCopy refuses each instruction that puts
+      // one undefined part into two places. The same is true for a scalar: LLVM
+      // replaces each part by an undefined value (unmerge_undef). Other
+      // results depend on the same parts.
       if (Read > 1 && R.Op != "G_UNMERGE_VALUES")
         return std::make_pair(unsigned(I),
                               Name(R.Defs.front().front()) + Source +
@@ -1413,7 +1864,10 @@ struct UndefinedUses {
                                                  "a later " + Other.Op +
                                                  " can read it");
     }
-    return std::nullopt;
+    std::set<std::string> Read;
+    for (const auto &Item : Reads)
+      Read.insert(Item.first);
+    return findCopy(Depends, Read);
   }
 };
 } // namespace
@@ -1430,6 +1884,13 @@ sharedUndefined(const O &Facts) {
   std::map<unsigned, std::map<unsigned, std::string>> AtEnd;
   std::map<unsigned, std::set<unsigned>> Exposed;
   const auto &Code = array(Facts, "mi");
+  for (const auto &Item : array(Facts, "vregs")) {
+    const auto &Reg = obj(Item);
+    const auto *Pointer = Reg.getObject("pointer");
+    Values.Shapes.emplace(
+        "%" + utostr(uint32_t(num(Reg, "vreg")) & 0x7fffffff),
+        LaneShape(str(Reg, "llt"), Pointer ? num(*Pointer, "width") : 0));
+  }
   for (auto [I, Item] : llvm::enumerate(Code)) {
     const auto &MI = obj(Item);
     UndefinedUses::Row R;
@@ -1443,6 +1904,7 @@ sharedUndefined(const O &Facts) {
     R.Undefined = R.Op == "G_IMPLICIT_DEF" || R.Op == "IMPLICIT_DEF";
     const auto &Args = array(MI, "operands");
     std::vector<std::pair<unsigned, std::string>> Written;
+    R.setConstants(Args);
     for (auto [K, Arg] : llvm::enumerate(Args)) {
       const auto &Op = obj(Arg);
       if (!Op.get("def") || Op.get("noreg") || flag(Op, "debug"))
@@ -1518,7 +1980,15 @@ sharedUndefined(const O &Function, unsigned Inputs,
           Name && !flag(obj(Arg), "def"))
         R.Uses.push_back({Name->str()});
     R.From.resize(R.Uses.size());
+    R.setConstants(array(MI, "operands"));
     Values.Rows.push_back(std::move(R));
+  }
+  for (const auto &[Name, Item] : object(Function, "registers")) {
+    const auto &Reg = obj(Item);
+    const auto *Pointer = Reg.getObject("pointer");
+    Values.Shapes.emplace(
+        Name.str(),
+        LaneShape(str(Reg, "type"), Pointer ? num(*Pointer, "width") : 0));
   }
   UndefinedUses::Row Return;
   Return.Op = "ret";

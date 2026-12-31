@@ -10,11 +10,14 @@ import sys
 
 gm = ".lake/build/bin/gmir"
 generic, selected, rewrites = Path("undefined-generic"), Path("undefined-selected"), Path("undefined-rewrites")
+interface = Path("undefined-interface")
 P, R, N, S = "PROVED", "REFUTED", "UNKNOWN", "UNSUPPORTED"
 USES = "depends on a register without a value, and it has more than one use"
 AGAIN = "depends on a register without a value, and its use can execute more than one time"
 READ = "a stored value depends on a register without a value, and a later G_LOAD can read it"
 COUNT = "choice use count"
+COPIES = "depends on a register without a value, and the instruction copies a part of it to more than one place"
+LIMITED = "depends on a register without a value, and LLVM can give the result a value that the operation cannot give"
 HEAD = """--- |
   target triple = "amdgcn-amd-amdhsa"
 """
@@ -80,12 +83,16 @@ V = "<2 x i32>"
 PAIR = ["%x:_(i32) = COPY $vgpr0", "%y:_(i32) = COPY $vgpr1", f"%n:_({V}) = G_BUILD_VECTOR %x(i32), %y(i32)",
         "%k1:_(i32) = G_CONSTANT i32 1", f"%k:_({V}) = G_BUILD_VECTOR %k1(i32), %k1(i32)"]
 WIDE = f"%u:_({V}) = G_IMPLICIT_DEF"
+RESULT = [f"$vgpr0_vgpr1 = COPY %r({V})", "S_ENDPGM 0, implicit $vgpr0_vgpr1"]
+# Copy each lane of %a, and add the two copies.
+PARTS = [f"%s:_(<4 x i32>) = G_SHUFFLE_VECTOR %a({V}), %n, shufflemask(0, 0, 1, 1)",
+         "%b0:_(i32), %b1:_(i32), %b2:_(i32), %b3:_(i32) = G_UNMERGE_VALUES %s(<4 x i32>)", "%r0:_(i32) = G_ADD %b0, %b1",
+         "%r1:_(i32) = G_ADD %b2, %b3", f"%r:_({V}) = G_BUILD_VECTOR %r0(i32), %r1(i32)", *RESULT]
 
 
 def doubled(*body):
     """2 * %a as a shift and as a sum of two uses of %a."""
-    end = [f"$vgpr0_vgpr1 = COPY %r({V})", "S_ENDPGM 0, implicit $vgpr0_vgpr1"]
-    return [one(*PAIR, *body, f"%r:_({V}) = {last}", *end) for last in ("G_SHL %a, %k", "G_ADD %a, %a")]
+    return [one(*PAIR, *body, f"%r:_({V}) = {last}", *RESULT) for last in ("G_SHL %a, %k", "G_ADD %a, %a")]
 
 
 # The old side, the new side and the answer. For UNSUPPORTED, the end of the reason.
@@ -94,6 +101,16 @@ CASES = {
     "vector_sum": (*doubled(WIDE, f"%a:_({V}) = G_ADD %n, %u"), USES),
     "vector_copy": (*doubled(WIDE, f"%b:_({V}) = G_ADD %n, %u", f"%a:_({V}) = COPY %b({V})"), USES),
     "vector_lane": (*doubled(UNDEF, f"%a:_({V}) = G_BUILD_VECTOR %u(i32), %x(i32)"), USES),
+    # Each register has one use, but the shuffle puts one undefined lane into two lanes. The combiner makes such a shuffle a
+    # G_IMPLICIT_DEF (propagate_undef_all_ops_shuffle_vector), so the two lanes can be different.
+    "copied": (doubled(WIDE, f"%a:_({V}) = G_ADD %n, %u")[0], one(*PAIR, WIDE, f"%a:_({V}) = G_ADD %n, %u", *PARTS), COPIES),
+    # The shuffle copies the lane that has a value.
+    "copied_defined": (one(*PAIR, f"%r:_({V}) = G_BUILD_VECTOR %x(i32), %x(i32)", *RESULT),
+                       one(*PAIR, UNDEF, f"%w:_({V}) = G_BUILD_VECTOR %x(i32), %u(i32)",
+                           f"%r:_({V}) = G_SHUFFLE_VECTOR %w({V}), %n, shufflemask(0, 0)", *RESULT), P),
+    # unary_undef_to_undef: an integer that no f32 has is a possible result in LLVM and not in the model.
+    "limited": (one(X, "%u:_(f32) = G_IMPLICIT_DEF", "%r:_(i32) = G_FPTOSI %u(f32)", *ret("%r")),
+                one(X, "%r:_(i32) = G_IMPLICIT_DEF", *ret("%r")), LIMITED),
     # The same pairs without an undefined value.
     "vector_defined": (*doubled(f"%a:_({V}) = G_ADD %n, %k"), P),
     "vector_wrong": (doubled(f"%a:_({V}) = G_ADD %n, %k")[0], doubled(f"%a:_({V}) = G_SUB %n, %k")[1], R),
@@ -169,6 +186,27 @@ def check(out, sides, wants, *options):
             assert row["status"] == S and "claim" not in row and row["reason"].endswith(want), (name, row)
 
 
+# The case "copied" with a virtual interface, and the same functions without an undefined value. The G_IMPLICIT_DEF of an input
+# is a register with a value.
+INPUTS = [f"%{name}:_(i32) = G_IMPLICIT_DEF" for name in "xyz"] + PAIR[2:]
+ENDS = [[f"%r:_({V}) = G_SHL %a, %k"], PARTS[:-len(RESULT)]]
+ADDED = {"copied": ([WIDE, f"%a:_({V}) = G_ADD %n, %u"], S, COPIES), "defined": ([f"%a:_({V}) = G_ADD %n, %k"], P, "")}
+
+
+def check_interface():
+    files = [Path(f"{interface}-{side}.mir") for side in (0, 1)]
+    for path, end in zip(files, ENDS):
+        path.write_text("".join(f"---\nname: {name}\nbody: |\n" + "".join(f"  {line}\n" for line in one(
+            *INPUTS, *body, *end, "%e0:_(i32), %e1:_(i32) = G_UNMERGE_VALUES %r", "FAKE_USE %e0")) + "...\n"
+            for name, (body, _, _) in ADDED.items()))
+    header = Path(f"{interface}.txt")
+    header.write_text("inputs %x:_(i32), %y:_(i32), %z:_(i32)\nret i32\n")
+    report = run("diff", *files, "--interface", header, "--forward", "--strict-ci", "--output", interface, code=3)
+    rows = report["runs"][0]["functions"]
+    for name, (_, want, reason) in ADDED.items():
+        assert rows[name]["status"] == want and rows[name].get("reason", "").endswith(reason), (name, rows[name])
+
+
 # A lane that two G_FREEZE read, and a tail that two operations read.
 LANES = """%x:_(<2 x i32>) = G_IMPLICIT_DEF
 %v:_(<2 x i32>) = G_FREEZE %x
@@ -198,7 +236,8 @@ def check_rewrites():
 if __name__ == "__main__" and sys.argv[1] == "prove":
     check(generic, [module(side) for side in (0, 1)], {name: case[2] for name, case in CASES.items()})
     check(selected, [selection(new) for new in (False, True)], {name: case[3] for name, case in BYTES.items()})
+    check_interface()
     check_rewrites()
 if __name__ == "__main__" and sys.argv[1] == "replay":
-    for evidence in (generic, selected, rewrites):
+    for evidence in (generic, selected, interface, rewrites):
         assert run("replay", "--strict", "--evidence", evidence, code=0)["status"] == "ACCEPTED", evidence

@@ -135,6 +135,11 @@ with the flag `undef`, and one of these conditions is true:
 - Its use can execute more than one time, for example in a loop.
 - Another result of the same instruction also has a use. The results of
   `G_UNMERGE_VALUES` do not have this limit.
+- An instruction copies one part of the value to more than one place, for example a `G_SHUFFLE_VECTOR` that repeats a lane
+  without a value. The tool has a list of the opcodes that do not copy a part. Each other opcode counts as an instruction that
+  copies.
+- LLVM replaces the operation by an undefined value, but the operation cannot give each value: `G_FPTOSI`, `G_FPTOUI`, a
+  pointer cast to a larger type, and a shift or a lane read whose undefined operand is always in range.
 - The function stores the value, and a later instruction can load from memory.
 - A physical register holds the value at the end of a block, and a later block
   can read this register.
