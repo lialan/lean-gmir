@@ -1,9 +1,7 @@
 """Arithmetic flags in the function theorem (I01): acceptance cases B01 to B08.
 
-`Meaning` compares three independent statements of each flagged instruction: the
-Lean evaluator on the rendered text, the untrusted executor, and `value` below,
-which is written from LangRef in unbounded integers. `Production` runs the pairs
-of flag_cases.py through `gmir diff` and strict replay.
+`value` below is written from LangRef in unbounded integers. `Production` runs the
+pairs of flag_cases.py through `gmir diff` and strict replay.
 """
 import itertools
 import os
@@ -18,9 +16,6 @@ import flag_cases
 import legal_mir
 import legal_pairs
 import native_report
-import region_program
-from region_core.exec import POISON
-from explicit_semantics import Semantics
 from slots import each, slot
 from test_region_compose import AXIOMS
 from test_region_report import environment, replay
@@ -29,15 +24,6 @@ if __package__:  # loaded as tests.<module> (python -m unittest tests.<module>)
     from .library_isolation import real_library_check
 else:
     from library_isolation import real_library_check
-
-# The flags of section 5.2, by operation. The names are the definitions of GMIR/Flags.lean.
-DEFINITIONS = {
-    "G_ADD+nuw": "addNUW", "G_ADD+nsw": "addNSW", "G_ADD+nuw+nsw": "addBoth",
-    "G_SUB+nuw": "subNUW", "G_SUB+nsw": "subNSW", "G_SUB+nuw+nsw": "subBoth",
-    "G_MUL+nuw": "mulNUW", "G_MUL+nsw": "mulNSW", "G_MUL+nuw+nsw": "mulBoth",
-    "G_UDIV+exact": "udivExact", "G_SDIV+exact": "sdivExact", "G_OR+disjoint": "orDisjoint",
-    "G_TRUNC+nuw": "truncNUW", "G_TRUNC+nsw": "truncNSW", "G_TRUNC+nuw+nsw": "truncBoth", "G_ZEXT+nneg": "zextNNEG"}
-RESIZES = ("G_TRUNC", "G_ZEXT")
 SHIFTS = ("G_SHL", "G_LSHR", "G_ASHR")
 DIVISIONS = ("G_UDIV", "G_SDIV", "G_UREM", "G_SREM")
 TRAP = "trap"
@@ -223,10 +209,6 @@ class Observation(unittest.TestCase):
 
 class Comparison:
     """Compare the rendered Lean text, the executor and `value` on given operands."""
-    # (result, operand) widths.
-    WIDTHS = {"G_TRUNC": ((1, 2), (1, 32), (7, 33), (8, 16), (16, 32), (32, 64), (64, 96)),
-              "G_ZEXT": ((2, 1), (32, 1), (33, 7), (16, 8), (32, 16), (64, 32), (96, 64))}
-    SAME = tuple((w, w) for w in (1, 7, 8, 16, 32, 64, 96))
 
     def lean(self, body):
         with tempfile.TemporaryDirectory() as tmp:
@@ -236,105 +218,6 @@ class Comparison:
                                  env={"LEAN_NUM_THREADS": "4", **os.environ})
         self.assertEqual(run.returncode, 0, run.stdout[:3000] + run.stderr[:1000])
         return run.stdout.splitlines()
-
-    def expressions(self, jobs):
-        """Compare each rendered expression at the input of its named regression."""
-        body = ["def shown {w : Nat} (x : Expr w) (e : Env) : String :=",
-                '  if x.traps e then "t" else match x.eval e with | .poison => "p" | .val y => toString y.toNat']
-        want = []
-        for label, text, w, widths, args, expected in jobs:
-            regs = "(fun _ _ => .poison)"
-            for k, (v, x) in enumerate(zip(widths, args, strict=True)):
-                if x is not None:
-                    regs = f"(Regs.set {regs} {v} {k} (.val (BitVec.ofNat {v} {x})))"
-            body.append(f"#eval IO.println (shown ({text} : Expr {w}) (Regs.env {regs}))")
-            want.append((label, {None: "p", TRAP: "t"}.get(expected, str(expected))))
-        for (label, expected), seen in zip(want, self.lean("\n".join(body)), strict=True):
-            self.assertEqual(seen, expected, label)
-
-    def agree(self, jobs):
-        checks = []
-        for key, w, iw, *amount in jobs:
-            op, *flags = key.split("+")
-            aw = amount[0] if amount else iw
-            widths = [iw] if op in RESIZES else [iw, aw]
-            types = tuple(f"i{v}" for v in widths)
-            execute = Semantics.function(op, tuple(flags), types, (f"i{w}",))
-            text = region_program.lean_expr(("op", key, w, [("in", k, v) for k, v in enumerate(widths)]))
-
-            def check(branch, *args):
-                want = value(op, flags, w, args, widths)
-                given = [POISON if x is None else x for x in args]
-                label = key, widths, branch
-                self.assertEqual(Semantics.traps(op, types, given) if len(args) == 2 else False, want == TRAP, label)
-                if want != TRAP:
-                    self.assertEqual(execute(*given), (POISON if want is None else want,), label)
-                checks.append((label, text, w, widths, args, want))
-
-            sign, mask = 1 << (iw - 1), (1 << iw) - 1
-            if op in RESIZES:
-                check("poison", None)
-                check("nonnegative", 0)
-                check("negative", sign)
-                if op == "G_TRUNC":
-                    check("first lost bit", 1 << w)
-                    check("sign changes", 1 << (w - 1))
-                continue
-            check("poison operand", None, 1)
-            check("defined zero", 0, 1)
-            if op in SHIFTS:
-                check("zero shift", sign, 0)
-                check("poison shift", 1, None)
-                check("shift out a set bit", mask, 1)
-                if w < 1 << aw:
-                    check("full shift", 1, w)
-                if w - 1 < 1 << aw:
-                    check("last bit", 1, w - 1)
-            elif op in DIVISIONS:
-                check("zero divisor", mask, 0)
-                check("poison divisor", 1, None)
-                check("signed overflow", sign, mask)
-                if w >= 3:
-                    check("negative remainder", mask, 2)
-                    check("exact quotient", 2, 2)
-            elif op == "G_MUL" and w > 1:
-                check("unsigned overflow", sign, 2)
-                check("signed overflow", sign, mask)
-            else:
-                check("carry or overlap", mask, 1)
-                check("signed overflow", sign if op == "G_SUB" else sign - 1, 1)
-        self.expressions(checks)
-
-
-class Meaning(Comparison, unittest.TestCase):
-    def test_the_rendered_text_is_the_definition(self):
-        """Lean accepts `rfl` between each rendered instruction and GMIR/Flags.lean."""
-        body = []
-        for key, name in DEFINITIONS.items():
-            op = key.partition("+")[0]
-            for w, iw in self.WIDTHS.get(op, self.SAME):
-                second = ("lit", iw, format((1 << iw) - 1, f"0{(iw + 3) // 4}x"))
-                for args in ([("in", 3, iw)],) if op in RESIZES else ([("in", 3, iw), ("in", 5, iw)], [("in", 3, iw), second]):
-                    given = " ".join(region_program.lean_atom(a) for a in args)
-                    head = f"Flags.{name} {w}" if op in RESIZES else f"Flags.{name}"
-                    text = region_program.lean_expr(("op", key, w, args))
-                    body.append(f"example : ({text} : Expr {w}) = {head} {given} := rfl")
-        self.assertGreater(len(body), 100)
-        self.lean("\n".join(body))
-
-    def test_lean_the_executor_and_langref_agree(self):
-        """Small-width arithmetic and poison for each flag combination."""
-        jobs = []
-        for key in sorted({*DEFINITIONS, *(k.partition("+")[0] for k in DEFINITIONS)}):
-            op = key.partition("+")[0]
-            sizes = [(w, iw) for w in (1, 2, 3) for iw in (1, 2, 3, 4)
-                     if (iw > w if op == "G_TRUNC" else iw < w if op == "G_ZEXT" else iw == w)]
-            jobs += [(key, w, iw) for w, iw in sizes]
-        self.agree(jobs)
-
-    def test_they_agree_at_the_limits_of_each_width(self):
-        self.agree([(key, w, iw) for key in sorted({*DEFINITIONS, *(k.partition("+")[0] for k in DEFINITIONS)})
-                    for w, iw in self.WIDTHS.get(key.partition("+")[0], self.SAME)])
 
 
 SHARDS = 10

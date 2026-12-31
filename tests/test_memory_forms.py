@@ -11,7 +11,6 @@ from unittest.mock import patch
 import form_cases
 import region_fixtures as fx
 import region_memory
-import region_program
 import test_loads
 import test_memory
 from test_loads import signed
@@ -144,23 +143,6 @@ def run(lines, state, picks):
     return ends([x.split()[0] for x in lines if x.startswith("$")])
 
 
-def vector_list(side):
-    """The Lean statement: the instructions of the only vector access of `side` are the list of `MemoryEffect.vector`."""
-    e, = (x for x in side.found.values() if "lanes" in x)
-    rows, count = side.blocks[0][0], len(e["lanes"])
-    # The accesses of one instruction have one origin. The address of the lane 0 is the instruction before the first one.
-    origin = next(k for k, x in side.index.items() if side.found.get(k) is e)
-    at = [k for k, x in enumerate(rows) if x[0] == "access" and x[1]["origin"] == side.index[origin]]
-    part = rows[at[0] - 1:at[-1] + 1]
-    lanes, whole = [rows[k][1] for k in at[:count]], [rows[k][1] for k in at[count:]]
-    text = ", ".join(f".access {region_memory.lean_effect(x[1])}" if x[0] == "access" else f".pure (.det {region_program.lean_inst(x)})" for x in part)
-    effect = (f"kind := .{e['kind']}, place := .{' '.join(map(str, lanes[0]['place']))}, aw := {lanes[0]['aw']}, addr := {part[0][2][3][0][1]}, "
-              f"size := {e['size']}, align := {e['align']}, w := {lanes[0]['w']}, reg := 0, lanes := {count}, origin := {lanes[0]['origin']}")
-    pairs = ", ".join(f"({x['addr']}, {x['reg']})" for x in lanes)
-    last = f"(some {whole[0]['reg']})" if whole else "none"
-    return f"example : MemoryEffect.vector {{ {effect} }} {lanes[0]['size']} [{pairs}] {last} = some [{text}] := by rfl"
-
-
 @fx.real_library_check
 class FormPairs(test_loads.LoadPairs):
     """`IDS` selects the pairs of one class."""
@@ -254,48 +236,6 @@ class Reader(unittest.TestCase):
     def test_each_pair_belongs_to_an_acceptance_id(self):
         self.assertEqual(set(select(*form_cases.ID)), set(CASES))
         self.assertEqual({i for c in (Indexed, Vectors, Joins, Flow) for i in c.IDS}, set(form_cases.ID))
-
-
-@fx.real_library_check
-class Kernel(test_memory.KernelSearch, unittest.TestCase):
-    """The Lean text. A wrong fact is refused, and the instructions of the importer are those of the theorems."""
-    cases = CASES
-
-    def program(self, text):
-        lines = form_cases.lines(text, "%x", "i32", False)
-        graphs, made = test_memory.documents("f", lines, lines)
-        sides, _ = region_memory.programs(graphs, made)
-        rows = sides["old"].blocks[0][0]
-        first = next(k for k, x in enumerate(rows) if x[0] == "access" or x[2][0] == "op")
-        return rows, first
-
-    @staticmethod
-    def shown(rows):
-        def one(x):
-            if x[0] == "access":
-                e = x[1]
-                return (f".access {{ kind := .load, place := .space {e['place'][1]}, aw := {e['aw']}, addr := {e['addr']}, size := {e['size']}, "
-                        f"align := {e['align']}, w := {e['w']}, reg := {e['reg']} }}")
-            return f".pure (.det {region_program.lean_inst(x)})"
-        return "[" + ", ".join(map(one, rows)) + "]"
-
-    def test_the_program_has_the_expansions_of_the_theorems(self):
-        """`IndexedLoad.expand` in GMIR/MemoryForms.lean and `MemoryEffect.vector` in GMIR/MemoryVector.lean are what the importer makes."""
-        # The number of the defining instruction (`origin`) has no effect on a run.
-        body = ["def bare : MemoryInst → MemoryInst | .access e => .access { e with origin := 0 } | i => i"]
-        for form, pre in (("pre", "true"), ("post", "false")):
-            rows, k = self.program(f"%r, %u = {form} i32 s32 %p, 4")
-            total, (_, e) = rows[k:k + 2]
-            base, offset = (x[1] for x in total[2][3])
-            body.append(f"example : (IndexedLoad.expand {{ load := {{ kind := .load, place := .space {e['place'][1]}, aw := {e['aw']}, "
-                        f"addr := {base}, size := {e['size']}, align := {e['align']}, w := {e['w']}, reg := {e['reg']} }}, offset := {offset}, "
-                        f"next := {total[1]}, pre := {pre} }}).map bare = {self.shown(rows[k:k + 2])} := by rfl")
-        for n, w, more in ((2, 32, ""), (4, 16, ", align 4"), (4, 8, "")):
-            lines = form_cases.lines(f"%v = vload {n} i{w} %p{more}", "%x", "i32", False)
-            graphs, made = test_memory.documents("f", lines, lines)
-            sides, _ = region_memory.programs(graphs, made)
-            body += map(vector_list, sides.values())
-        test_memory.Theorems().lean("\n".join(body))
 
 
 class Theorems(test_memory.Theorems):

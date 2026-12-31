@@ -1,7 +1,7 @@
 """`G_EXTRACT`, `G_INSERT` and the bit fields in the function theorem (Phase 2.7, 27B02 to 27B04).
 
 `Meaning` and `Forms` use the built worker and do not start Lean. `Meaning` compares the compiled Lean
-evaluator, the untrusted executor and `reference`, which works on lists of bits. `Production` runs the pairs of
+evaluator and `reference`, which works on lists of bits. `Production` runs the pairs of
 field_cases.py through `gmir diff` and strict replay.
 """
 import re
@@ -11,8 +11,6 @@ import field_cases
 import flag_cases
 import legal_pairs
 import test_flags
-from region_core.exec import POISON
-from explicit_semantics import Semantics
 from test_generic import evaluate
 if __package__:  # loaded as tests.<module> (python -m unittest tests.<module>)
     from .library_isolation import real_library_check
@@ -118,12 +116,9 @@ def forms(top):
 
 class Meaning(unittest.TestCase):
     def agree(self, op, w, widths, at, rows):
-        execute = Semantics.function(f"{op}:{at}", (), tuple(f"i{v}" for v in widths), (f"i{w}",))
         lean = evaluate(f"{op}:{at}", widths, [w], rows)
         for row, (seen,) in zip(rows, lean, strict=True):
             want = reference(op, w, row, widths, at)
-            mine, = execute(*(POISON if x is None else x for x in row))
-            self.assertEqual(None if mine == POISON else mine, want, (op, w, widths, at, row))
             self.assertEqual(None if seen == "poison" else int(seen, 16), want, (op, w, widths, at, row))
 
     def test_small_fields_clear_and_replace(self):

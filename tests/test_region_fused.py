@@ -186,8 +186,7 @@ class Lean(unittest.TestCase):
         run_lean(self, text="import GMIR.FPWideRules\nopen GMIR\n" + "".join(
             f"example : ([{', '.join(tests[k:k + 100])}] : List Bool).all id = true := by decide +kernel\n" for k in range(0, len(tests), 100)))
 
-
-    def test_the_executor_gives_the_lean_results(self):
+    def test_the_lean_functions_use_the_extra_payload(self):
         """`fmaRun`, `fmadRun` and `extremeRun` for a target that has the extra payload 5."""
         rows = []
         # Choice 46 asks for the extra payload of the target. Both halves of FMAD use this choice.
@@ -195,15 +194,10 @@ class Lean(unittest.TestCase):
             x, y, z = (f.top << f.frac) | 1, 0, 0
             extra = 8 * 5 + 6
             want = (f.top << f.frac) | (1 << (f.frac - 1)) | 5
-            env = rf.Env({("G_FMA:" + f.name, x, y, z): (5,), ("G_FMUL:" + f.name, x, y): (5,),
-                          ("G_FADD:" + f.name, want, z): (5,), **{(key + ":" + f.name, x, x): (5,) for key in EXTREMA}})
             target = "{ FPEnv.none with extra := fun _ _ p => p == 5 }"
-            self.assertEqual(rf.Fma(env, f)(x, y, z, extra), want)
             n = extra | extra << f.coins
-            self.assertEqual(fmad(env, f, x, y, z, n), want)
             rows += [(f"fmaRun {target} {f.lean} {x} {y} {z} {extra}", want), (f"fmadRun {target} {f.lean} {x} {y} {z} {n}", want)]
             for op in float_wide.EXTREMA.values():
-                self.assertEqual(rf.Extreme(env, op, f)(x, x, x, extra), want)
                 rows.append((f"extremeRun {target} .{op} {f.lean} {x} {x} {extra}", want))
         tests = [f"({a} == {b})" for a, b in rows]
         run_lean(self, text="import GMIR.FPWideRules\nopen GMIR\n" + "".join(

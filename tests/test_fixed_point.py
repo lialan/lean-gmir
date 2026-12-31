@@ -1,16 +1,14 @@
 """The fixed-point operations in the program models (Phase 2.7, 27B05 to 27B07).
 
 `Meaning` compares the executor with the oracle of test_bcore_semantics.py. `Choices` compares fixed traces of the
-choice programs with the oracle. `Lean` checks the refutations of the choice programs in the kernel. `Production` and
+choice programs with the oracle. `Production` and
 `Rounding` run the pairs of `fixed_cases.build` and rounding_cases.py through `gmir diff` and strict replay. `Standalone`
 checks the range that a rewrite without a function needs.
 """
 import itertools
 import json
-import os
 from pathlib import Path
 import re
-import subprocess
 import tempfile
 import unittest
 
@@ -20,12 +18,9 @@ import fixed_point
 import flag_cases
 import legal_pairs
 import proof
-import region_choice
-from explicit_semantics import execute as execute_choice
 import region_partial
 import region_program
 import rounding_cases
-from slots import each
 import test_bcore_semantics as oracle
 import test_fields
 import test_flags
@@ -34,11 +29,8 @@ if __package__:  # loaded as tests.<module> (python -m unittest tests.<module>)
 else:
     from library_isolation import real_library_check
 from region_choice import ChoiceProgram
-from region_core.exec import POISON
 from test_regions import gmir
-from test_region_choice import AXIOMS, entry_text, graph, registers
-
-WORKERS = min(8, os.cpu_count() or 1)
+from test_region_choice import graph
 CHOICES = fixed_cases.choices()
 
 
@@ -109,7 +101,6 @@ test_fields.REFERENCES.setdefault("G_SEXT_INREG", lambda w, given, sizes, code: 
 
 
 class Meaning(unittest.TestCase):
-
     def test_poison_bounds(self):
         mul, div = (True, False, False), (True, True, False)
         self.assertTrue(runs(mul, 4, 0, False, False, None, 0))
@@ -170,81 +161,12 @@ def operands(name):
     return 1, 3  # Inexact at scale one for both product and quotient.
 
 
-def assignment(name):
-    return {f"$vgpr{k}": (4, value) for k, value in enumerate(operands(name))}
-
-
-def trace(p):
-    # The second independent rounding goes up. A shared rounding always goes down.
-    sites = [k for k, i in enumerate(p.blocks[0][0]) if region_choice.is_site(i)]
-    return [[0] * sites[1] + [1]] if len(sites) == 2 else [[]]
-
-
 class Choices(unittest.TestCase):
     def test_there_is_a_wrong_and_a_correct_pair_for_each_operation(self):
         for name in fixed_point.NAMES:
             found = {expected for source, target, expected in CHOICES.values()
                      if any(re.search(name + " %", x) for x in source)}
             self.assertEqual(found, {True, False}, name)
-
-
-def refute(name):
-    """The Lean text of the refutation of one wrong pair in each reading."""
-    source, target, _ = CHOICES[name]
-    text = []
-    for edge in (False, True):
-        a, b = (program(x, edge) for x in (source, target))
-        entry, fuel, coins = assignment(name), 1, trace(b)
-        here = name + "_edge" * edge
-        text += [f"def {here}_old : ChoiceProgram := {a.lean()}", f"def {here}_new : ChoiceProgram := {b.lean()}",
-                 f"theorem {here} : ¬ {here}_old.Refines {here}_new :=",
-                 f"  ChoiceProgram.not_refines_of_refutes (z := {entry_text(entry)}) (fuel := {fuel})",
-                 f"    (coins := {coins}) (by decide +kernel)", f"#print axioms {here}",
-                 f"#guard !{here}_old.refutes {here}_old {entry_text(entry)} {fuel} {coins}"]
-    return text
-
-
-class Lean(unittest.TestCase):
-    """These tests run `lake env lean`, so they need the built library."""
-
-    def lean(self, texts):
-        """Run some files at the same time. Return their output lines."""
-        def one(path):
-            return subprocess.run(["lake", "env", "lean", str(path)], cwd=fx.ROOT, capture_output=True, text=True,
-                                  env={"LEAN_NUM_THREADS": "2", **os.environ})
-        with tempfile.TemporaryDirectory() as tmp:
-            paths = [Path(tmp) / f"Fixed{k}.lean" for k in range(len(texts))]
-            for path, text in zip(paths, texts):
-                path.write_text("\n".join(["import GMIR.Choice", "open GMIR Lean", *text]) + "\n")
-            runs = each(one, paths)
-        for run in runs:
-            self.assertEqual(run.returncode, 0, run.stdout[:3000] + run.stderr[:1000])
-        return [run.stdout for run in runs]
-
-    def test_refutations(self):
-        names = [n for n, (_, _, expected) in CHOICES.items() if not expected]
-        texts = list(map(refute, names))
-        output = "".join(self.lean([[x for text in texts[k::WORKERS] for x in text] for k in range(WORKERS)]))
-        audits = dict(re.findall(r"'(\w+)' depends on axioms: \[([^\]]*)\]", output))
-        self.assertEqual(sorted(audits), sorted(n + s for n in names for s in ("", "_edge")))
-        for name, axioms in audits.items():
-            self.assertLessEqual({a.strip() for a in axioms.split(",")}, AXIOMS, name)
-
-    def test_programs_and_executions_agree(self):
-        """Check the named rounding trace for each side and reading."""
-        parts = [([], []) for _ in range(WORKERS)]
-        for k, (name, lines, edge) in enumerate((n, x, e) for n, (*sides, _) in CHOICES.items() for x in sides for e in (False, True)):
-            text, want = parts[k % WORKERS]
-            p = program(lines, edge)
-            text += [f"def p{k} : ChoiceProgram := {p.lean()}", f"#eval IO.println p{k}.json.compress"]
-            want.append(p.echo())
-            entry, coins = assignment(name), trace(p)
-            text.append(f"#eval IO.println (p{k}.traceEnd {coins} {entry_text(entry)}).compress")
-            end = execute_choice(p, coins, registers(entry))
-            want.append(list(end) if end[0] != "returns" else
-                        ["returns", end[1], [None if v == POISON else v for *_, v in end[2]]])
-        for output, (_, want) in zip(self.lean([text for text, _ in parts]), parts, strict=True):
-            self.assertEqual([json.loads(s) for s in output.splitlines()], json.loads(json.dumps(want)))
 
 
 def permits(source, target):

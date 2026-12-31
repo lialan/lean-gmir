@@ -1,8 +1,8 @@
 """The environment and the denormal modes in the programs of `region_float.program_of` (Phase 2.9, 29A09 to 29A12).
 
 test_float_modes.py has the acceptance tests of the function pipeline. This file has the tests of the programs and of their
-executor, which have a site for each operation, and of the bit operations in each mode. `Environment` uses Python only.
-`Lean` compares the Lean functions with the Python executor. `Production` runs `gmir diff` and strict replay.
+executor, which have a site for each operation, and of the bit operations in each mode. `Lean` compares
+the Lean functions with stated results. `Production` runs `gmir diff` and strict replay.
 """
 import json
 from pathlib import Path

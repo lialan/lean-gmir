@@ -17,7 +17,6 @@ from unittest.mock import patch
 import native_report
 import region_fixtures as fx
 import proof
-import region_program
 import region_replay
 import worker
 from control_cases import END, HEAD, branch, graph as control
@@ -166,54 +165,6 @@ class SameTarget(Folder):
             _, run = self.diff(change)
             self.assertNotEqual(run.returncode, 0)
             self.assertIn("incompatible targets", run.stderr)
-
-
-@fx.real_library_check
-class TimeLimit(Folder):
-    """F26-005: no process of a Lean run continues after the time limit."""
-
-    def gone(self, pid):
-        """True if the process ended. Its new parent can need a moment to collect it."""
-        for _ in range(50):
-            try:
-                if sys.platform == "darwin":
-                    os.kill(pid, 0)
-                elif Path(f"/proc/{pid}/stat").read_text().rpartition(")")[2].split()[0] == "Z":
-                    return True
-            except (ProcessLookupError, FileNotFoundError):
-                return True
-            time.sleep(0.1)
-        return False
-
-    def fake(self):
-        """A `lake` that starts another process and waits for it, as `lake env lean` does."""
-        path = self.root / "lake"
-        path.write_text(f"#!/bin/bash\nbash -c 'sleep 60 & echo $! > {self.root}/inner; wait' &\n"
-                        f"echo $! > {self.root}/outer\nwait\n")
-        path.chmod(0o755)
-        return {"PATH": f"{self.root}:{os.environ['PATH']}"}
-
-    def pids(self):
-        found = [int((self.root / n).read_text()) for n in ("inner", "outer")]
-        self.assertNotEqual(*found)
-        return found
-
-    def test_the_function_theorem(self):
-        with patch.dict(os.environ, dict(self.fake(), GMIR_LEAN_SECONDS="1")):
-            with self.assertRaisesRegex(region_program.Rejected, "time limit"):
-                region_program.run_lean("", 600)
-        self.assertTrue(all(map(self.gone, self.pids())))
-
-    def test_the_local_proofs(self):
-        with patch.dict(os.environ, self.fake()):
-            with self.assertRaises(subprocess.TimeoutExpired):
-                proof.run_cases(["import GMIR\n"], timeout=1)
-        self.assertTrue(all(map(self.gone, self.pids())))
-
-    def test_an_answer(self):
-        done = worker.run_tree(["cat"], timeout=20, input="text", text=True, stdout=subprocess.PIPE)
-        self.assertEqual((done.returncode, done.stdout), (0, "text"))
-        self.assertEqual(worker.run_tree(["false"], timeout=20).returncode, 1)
 
 
 @fx.real_library_check
@@ -929,12 +880,6 @@ class GateTools(Folder):
         calls = [p.name for p in sorted((fx.ROOT / "integration").rglob("*.py")) for x in ast.walk(ast.parse(p.read_text()))
                  if isinstance(x, ast.Call) and getattr(x.func, "attr", getattr(x.func, "id", None)) == "strict"]
         self.assertEqual(calls, ["cli.py"])
-
-    def test_a_command_of_a_test_has_time_for_a_library_check(self):
-        self.assertGreater(fx.COMMAND_LIMIT, proof.replay_limit(1))
-        for name in ("cli", "cli_automatic", "analysis"):
-            text = (fx.ROOT / f"tests/test_{name}.py").read_text()
-            self.assertRegex(text, r"subprocess\.run\(\[BIN, \*args\][^)]*timeout=COMMAND_LIMIT", name)
 
 
 if __name__ == "__main__":

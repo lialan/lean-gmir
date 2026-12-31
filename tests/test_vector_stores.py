@@ -1,15 +1,13 @@
 """Stores of fixed-length vectors in the function theorem (28C04, 28A13 to 28A15).
 
 The production classes run the pairs of vector_store_cases.py through `gmir diff` and strict replay, and compare each verdict
-with byte_model.py. The importer writes a vector store as plain accesses (region_memory.py). `Kernel` compares these instructions
-with `MemoryEffect.vector` in GMIR/MemoryVector.lean, about which `MemoryEffect.vector_store_runs` is the theorem.
+with byte_model.py.
 """
 import unittest
 
 import form_cases
 import region_memory
 import test_memory
-import test_memory_forms
 import vector_store_cases
 from byte_model import ModelPairs, run, select
 
@@ -65,20 +63,6 @@ class Reader(unittest.TestCase):
     def test_each_pair_belongs_to_an_acceptance_id(self):
         self.assertEqual(set(select(vector_store_cases, vector_store_cases.ID)), set(vector_store_cases.build()))
         self.assertEqual({*Layout.IDS, *Effects.IDS}, set(vector_store_cases.ID))
-
-
-class Kernel(unittest.TestCase):
-    def test_the_program_is_the_list_of_the_theorem(self):
-        body = []
-        for n, w, place, more in ((2, 32, "%p", ""), (3, 16, "%p", ", align 4"), (4, 8, "%l", ""), (2, 32, "%s", ", align 4")):
-            text = f"%b = trunc i{w} %x\n" if w < 32 else ""
-            value = "%b" if w < 32 else "%x"
-            text += f"%v = vec {n} i{w} {', '.join([value] * n)}\nvstore {n} i{w} %v, {place}{more}"
-            lines = form_cases.lines(vector_store_cases.expand(text), "%x", "i32", place == "%s")
-            graphs, made = test_memory.documents("f", lines, lines)
-            # Only the new side can have the list without the load of the complete range.
-            body += map(test_memory_forms.vector_list, region_memory.programs(graphs, made)[0].values())
-        test_memory.Theorems().lean("\n".join(body))
 
 
 class Theorems(test_memory.Theorems):

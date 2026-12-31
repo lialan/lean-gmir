@@ -1,9 +1,7 @@
-"""Named scalar semantic checks: the Lean evaluator and the executor against independent LangRef and GenericOpcode definitions."""
+"""Named scalar semantic checks: the Lean evaluator against independent LangRef and GenericOpcode definitions."""
 import json
 import unittest
 
-import choice_cases
-import region_program
 import test_bcore_semantics as oracle
 import test_bits
 import test_fields
@@ -11,11 +9,7 @@ import test_fixed_point
 import test_flags
 import test_multi_result
 from generic_cases import operation
-from explicit_semantics import execute
-from region_core.exec import POISON
-from explicit_semantics import Semantics
 from test_scalar_forms import FIXED
-from test_region_choice import entry_text, graph, program, registers
 from test_scalar_pairs import OPERATIONS, icmp, inreg
 from test_worker import check_jobs
 from worker import call
@@ -32,14 +26,8 @@ BINARY = ("ADD", "SUB", "MUL", "AND", "OR", "XOR", "ABDS", "ABDU", "SMIN", "SMAX
 BITS = ("G_MERGE_VALUES", "G_UNMERGE_VALUES", "G_EXTRACT", "G_INSERT", "G_BITCAST")
 FIELDS = ("G_UBFX", "G_SBFX")
 ASSERTIONS = ("G_ASSERT_ZEXT", "G_ASSERT_SEXT", "G_ASSERT_ALIGN")
-FREE = ("G_IMPLICIT_DEF", "G_FREEZE", "G_ANYEXT")
-# The evaluator of single statements has no such operation. Another test compares its Lean text with the reference.
-OTHER_LEAN = {
-    "G_CONSTANT_FOLD_BARRIER": "The program model renders it as a copy: test_the_barrier_is_a_copy",
-    "G_BITCAST": "The program model renders it as a copy: test_bits.py Rendered",
-    **dict.fromkeys(ASSERTIONS, "test_the_text_of_an_assertion_agrees"),
-    **dict.fromkeys(FREE, "test_the_lean_executions_of_a_free_result_agree"),
-    **dict.fromkeys(sorted(op for op in FIXED if "DIV" in op), "test_bcore_semantics.py Lean")}
+# The evaluator of single statements has no such operation.
+OTHER_LEAN = {"G_CONSTANT_FOLD_BARRIER", "G_BITCAST", *ASSERTIONS, *(op for op in FIXED if "DIV" in op)}
 DIVISIONS = {"G_SDIV", "G_UDIV", "G_SREM", "G_UREM", "G_SDIVREM", "G_UDIVREM"}
 
 
@@ -196,18 +184,10 @@ def compare():
     """(errors, record) over all shapes."""
     errors, record, jobs, wants = [], {}, [], []
     for key, sizes, outs, domain in shapes():
-        execute = Semantics.function(key, (), tuple(f"i{w}" for w in sizes), tuple(f"i{w}" for w in outs))
-        types, defined = [f"i{w}" for w in sizes], []
-        for purpose, args in scenarios(key, sizes):
+        defined = []
+        for _, args in scenarios(key, sizes):
             want = reference(key, sizes, outs, args)
-            given = [POISON if x is None else x for x in args]
-            trap = want == test_flags.TRAP
-            if Semantics.traps(key, types, given) != trap:
-                errors.append(f"{key} {sizes} {purpose} {args}: undefined behavior {not trap}, reference {trap}")
-            elif not trap:
-                got = tuple(None if x == POISON else x for x in execute(*given))
-                if got != want:
-                    errors.append(f"{key} {sizes} {purpose} {args}: executor {got}, reference {want}")
+            if want != test_flags.TRAP:
                 defined.append((args, want))
         record.setdefault(key, {}).setdefault(domain, []).append([list(sizes), list(outs)])
         if key.partition(":")[0] in OTHER_LEAN:
@@ -239,46 +219,13 @@ def compare():
     return errors, record
 
 
-def free(op):
-    """(operand widths, result width, MIR lines) of an operation with a free result."""
-    ins, w = dict(G_IMPLICIT_DEF=((), 8), G_FREEZE=((8,), 8), G_ANYEXT=((8,), 10))[op]
-    entry = tuple(f"%x:_(i{v}) = COPY $vgpr0" for v in ins)
-    return ins, w, choice_cases.block(f"%r:_(i{w}) = {op}" + " %x(i8)" * bool(ins), ("%r", w), entry=entry)
-
-
-def free_cases(op):
-    """A free byte may be one. ANYEXT takes bit eight from the choice."""
-    if op == "G_IMPLICIT_DEF":
-        yield {}, 1, 1
-    elif op == "G_FREEZE":
-        yield {"$vgpr0": (8, None)}, 1, 1
-        yield {"$vgpr0": (8, 42)}, 1, 42
-    else:
-        yield {"$vgpr0": (8, 42)}, 256, 298
-        yield {"$vgpr0": (8, None)}, 256, None
-
-
 class Domains(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.errors, _ = compare()
 
-    def test_lean_the_executor_and_the_reference_agree(self):
+    def test_lean_and_the_reference_agree(self):
         self.assertEqual(self.errors[:10], [])
-        for op in FREE:
-            p = program(free(op)[2])
-            for entry, coin, want in free_cases(op):
-                end = execute(p, [[coin] * len(p.blocks[0][0])], registers(entry))
-                self.assertEqual(end[2][0][-1], POISON if want is None else want, op)
-
-    def test_the_barrier_is_a_copy(self):
-        """The function theorem has the same instruction for both. The executor compares its values in `compare`."""
-        for w in (1, 7, 32, 128):
-            line = f"%x:_(i32) = COPY $vgpr0\n%a:_(i{w}) = G_CONSTANT i{w} 1\n%b:_(i{w}) = "
-            end = f"\n%c:_(i{w}) = G_ADD %b, %b\n%t:_(i1) = G_ICMP intpred(eq), %c(i{w}), %b\n%r:_(i32) = G_ZEXT %t(i1)\n$vgpr0 = COPY %r(i32)"
-            texts = [list(map(region_program.lean_inst, region_program.program(graph((line + x + end).split("\n"))).blocks[0][0]))
-                     for x in (f"COPY %a(i{w})", "G_CONSTANT_FOLD_BARRIER %a")]
-            self.assertEqual(*texts)
 
     def test_the_examples_of_the_assignment(self):
         """The bytes that section 8 of the assignment names, with their results written here as numbers."""
@@ -292,7 +239,6 @@ class Domains(unittest.TestCase):
             sizes = [8] * len(args)
             with self.subTest(key=key, args=args):
                 self.assertEqual(reference(key, sizes, [w], args), (want,))
-                self.assertEqual(tuple(Semantics.function(key, (), ("i8",) * len(args), (f"i{w}",))(*args)), (want,))
             jobs.append(operation(key, sizes, [w], [args], []))
         replies = check_jobs(jobs)
         self.assertEqual([[int(x, 16) for x, _ in r["rows"][0]["outputs"]] for r in replies], [[want] for _, _, want, _ in examples])
@@ -302,33 +248,6 @@ class Domains(unittest.TestCase):
             args = (w, w)
             self.assertEqual(reference("G_SHL", args, (w,), (1, 0)), (1,))
             self.assertEqual(reference("G_SHL", args, (w,), (1, w)), (None,))
-
-
-class Lean(test_flags.Comparison, unittest.TestCase):
-    """The operations that the evaluator of single statements does not have. These tests run `lake env lean`."""
-
-    def test_the_text_of_an_assertion_agrees(self):
-        jobs = []
-        for key, sizes, outs, _ in shapes():
-            if key.partition(":")[0] in ASSERTIONS:
-                w, = sizes
-                expr = region_program.lean_expr(("op", key, w, [("in", 0, w)]))
-                for purpose, args in scenarios(key, sizes):
-                    jobs.append(((key, purpose), expr, w, sizes, args, reference(key, sizes, outs, args)[0]))
-        self.expressions(jobs)
-
-    def test_the_lean_executions_of_a_free_result_agree(self):
-        body, wants = ["open Lean"], []
-        for op in FREE:
-            p = program(free(op)[2])
-            body.append(f"def p_{op} : ChoiceProgram := {p.lean()}")
-            for entry, coin, want in free_cases(op):
-                coins = [[coin] * len(p.blocks[0][0])]
-                body.append(f"#eval IO.println (p_{op}.traceEnd {coins} {entry_text(entry)}).compress")
-                wants.append((op, want))
-        for (op, want), line in zip(wants, self.lean("\n".join(body)), strict=True):
-            end = json.loads(line)
-            self.assertEqual((end[0], end[2]), ("returns", [want]), op)
 
 
 if __name__ == "__main__":

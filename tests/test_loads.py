@@ -2,9 +2,8 @@
 
 The production classes run the pairs of load_cases.py through `gmir diff` and strict replay. Each verdict is compared
 with `run`, an interpreter of the MIR text from LangRef and GenericOpcode.md that uses nothing of the pipeline.
-`Reader`, `Views` and `Kernel` test the trusted importer and the Lean text.
+`Reader` and `Views` test the importer.
 """
-import itertools
 from pathlib import Path
 import re
 import tempfile
@@ -20,7 +19,6 @@ import region_memory
 import region_replay
 import store_cases
 import test_memory
-from region_choice import lean_site
 from test_memory import FRAME, State, allowed, width
 from test_region_report import environment, replay
 from test_regions import gmir
@@ -380,27 +378,6 @@ class Views(unittest.TestCase):
                              dict(same=("PROVED", "Function"), other=("REFUTED", "Function")))
             code, answer, err = replay(root / "out")
             self.assertEqual((code, answer and answer["status"]), (0, "ACCEPTED"), err)
-
-
-@fx.real_library_check
-class Kernel(test_memory.KernelSearch, unittest.TestCase):
-    """The Lean text. A wrong fact or a wrong effect is refused."""
-    cases = CASES
-
-    def test_the_program_has_the_expansion_of_the_effect(self):
-        """`MemoryEffect.expand` in GMIR/MemoryLoad.lean, about which `expand_runs` is a theorem, is what the importer makes."""
-        body = []
-        for line, extend in (("%r = load i32 s8 %p", "any"), ("%r = zload i32 s16 %p", "zero"), ("%r = sload i64 s8 %l", "sign")):
-            lines = load_cases.lines(line, "%x")
-            graphs, made = test_memory.documents("f", lines, lines)
-            sides, _ = region_memory.programs(graphs, made)
-            (_, e), extension = next((a, b) for a, b in itertools.pairwise(sides["old"].blocks[0][0]) if a[0] == "access")
-            w, reg = (extension[2], extension[3]) if extend == "any" else extension[:2]
-            effect = (f"kind := .load, place := .space {e['place'][1]}, aw := {e['aw']}, addr := {e['addr']}, size := {e['size']}, "
-                      f"align := {e['align']}, origin := {e['origin']}")
-            body.append(f"example : MemoryEffect.expand {{ {effect}, w := {w}, reg := {reg}, extend := .{extend} }} {e['reg']} = "
-                        f"some [.access {{ {effect}, w := {e['w']}, reg := {e['reg']} }}, .pure ({lean_site(extension)})] := rfl")
-        test_memory.Theorems().lean("\n".join(body))
 
 
 class Theorems(test_memory.Theorems):

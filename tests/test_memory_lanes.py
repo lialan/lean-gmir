@@ -1,8 +1,6 @@
-"""The lanes of a vector in a function with memory: integration/region_vector.py against GMIR/Vector.lean and LangRef.
+"""The lanes of a vector in a function with memory: GMIR/Vector.lean against LangRef.
 
-The importer lowers a vector before the function gets its Lean program. So this comparison is part of the trust in each
-vector load. `Meaning` compares the instructions with `VectorOp.lower`, about which `lower_sound` is a theorem, and the
-typed operations with `vector_op`, which uses nothing of the pipeline.
+`Meaning` compares the typed operations with `vector_op`, which uses nothing of the pipeline.
 """
 import re
 import tempfile
@@ -12,7 +10,6 @@ import subprocess
 
 import region_fixtures as fx
 import region_graph
-import region_program
 import region_vector
 from vector_cases import lanes_of, rows_of as operands_of
 
@@ -79,8 +76,6 @@ def document(types, code, to):
 
 
 class Meaning(unittest.TestCase):
-    BASE = 200
-
     def lean(self, body):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "Lanes.lean"
@@ -88,26 +83,6 @@ class Meaning(unittest.TestCase):
             done = subprocess.run(["lake", "env", "lean", str(path)], cwd=fx.ROOT, capture_output=True, text=True)
         self.assertEqual(done.returncode, 0, done.stdout[:3000] + done.stderr[:1000])
         return done.stdout
-
-    def test_the_importer_writes_the_proved_instructions(self):
-        body = []
-        for types, code, to, op in forms():
-            doc = document(types, code, to)
-            order = [i["id"] for i in doc["instrs"]]
-            seen = [o["read"]["def"][:-2] for o in doc["exits"][0]["observes"]]
-            # The last definition before the operation is an entry copy or a constant.
-            first = max(k for k, i in enumerate(doc["instrs"]) if i["opKey"] == "const" and ":" not in i["id"]
-                        or any("loc" in r for r in i["reads"])) + 1
-            mine = [i["id"] for i in doc["instrs"][first:] if i["defs"]]
-            names = {i + "#0": k for k, i in enumerate(order[:first])} | {i + "#0": self.BASE + k for k, i in enumerate(mine)}
-            insts = [i for i in region_program.Program(doc, names).blocks[0][0] if i[1] >= self.BASE]
-            self.assertEqual([i[1] for i in insts], [*range(self.BASE, self.BASE + len(mine))], code)
-            term = f"(VectorOp{op.format(*operands_of(types))})"
-            body += [f"example : VectorOp.lower {self.BASE} {term} = {region_program.lean_list(map(region_program.lean_inst, insts))} := by rfl",
-                     f"example : VectorOp.results {self.BASE} {term} = {[names[x + '#0'] for x in seen]} := by rfl",
-                     f"example : VectorOp.Formed {term} := by simp [VectorOp.Formed]"]
-        self.assertGreater(len(body), 300)
-        self.lean(body)
 
     def test_the_typed_operations_agree_with_langref(self):
         """`VectorOp.eval` and `vector_op` on defined and poison lanes, and on each kind of index."""

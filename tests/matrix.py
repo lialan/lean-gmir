@@ -30,7 +30,6 @@ GROUPS = {
 # group 12 with one part (`place`). Another module of tests/ is in group 2 with one part.
 MODULES = dict(
     test_no_fuzzing=(1, 1),
-    test_cut=(1, 1),
     test_library_cache=(1, 4),
     test_run_groups=(1, 3),
     test_cli=(2, 104),
@@ -38,7 +37,6 @@ MODULES = dict(
     test_pipeline=(2, 4),
     test_regions=(2, 2),
     test_symbolic=(12, 2),
-    test_symbolic_float=(12, 2),
     test_region_report=(2, 2),
     test_region_capture=(2, 3),
     test_region_lean_binding=(2, 2),
@@ -49,7 +47,6 @@ MODULES = dict(
     test_region_alignment=(4, 3),
     test_region_realign=(4, 3),
     test_region_handover=(4, 1),
-    test_autoalign=(4, 1),
     test_region_discovery=(5, 6),
     test_relfind=(5, 1),
     test_control=(6, 1),
@@ -65,8 +62,6 @@ MODULES = dict(
     test_region_isolated_core=(11, 1),
     test_region_core_exe=(11, 1),
     test_conformance=(11, 1),
-    test_fuzz=(11, 1),
-    test_graph=(11, 1),
     test_schema=(11, 1),
     test_refinement=(12, 8),
     test_flags=(12, 1),
@@ -114,7 +109,7 @@ WHOLE = {("test_" + m, c) for m, c in (
     *(("memory_acceptance", x) for x in ("Lanes", "Bits", "Frames", "Entries", "Cache")),
     *(("widths", x) for x in ("Scalar", "AnyExtended", "ZeroExtended", "SignExtended", "Stores", "Copies", "Moves", "Fills")),
     *(("resize", x) for x in ("Forward", "Parts", "Dead", "Merged")), *(("summary", x) for x in ("Regions", "Order")),
-    *(("stores", x) for x in ("Overlap", "Narrow", "Indexed", "Vectors", "Widths", "Order", "Ranges", "Paths", "Kernel", "Real")),
+    *(("stores", x) for x in ("Overlap", "Narrow", "Indexed", "Vectors", "Widths", "Order", "Ranges", "Paths", "Real")),
     ("shared_choices", "Forgery"), ("fixed_point", "Rounding"), ("scalar_pairs", "Several"), ("scalar_pairs", "Pinned"), ("scalar_pairs", "Production"),
     *(("range_facts", x) for x in ("Production", "Conversions", "Modes", "Fused", "Integers", "Memory", "Transfers", "Orders")),
     *(("integer_flows", x) for x in ("Wide", "Legalizer", "Copies", "Combiner", "RealLegalizer", "RealCarry")))}

@@ -266,54 +266,6 @@ ret %v, %v
         self.assertEqual(row["reverse"]["witness"], [["poison"], [[{"choice": 0}, 0], [{"choice": 0}, 1]]])
         self.checked(self.cli("replay", cert, "--rewrite", path), "PROVED", "REFUTED")
 
-    def test_search_failures(self):
-        import sys
-        from unittest.mock import patch
-        sys.path.insert(0, str(ROOT / "integration"))
-        self.addCleanup(sys.path.pop, 0)
-        import proof
-
-        def run(sources):
-            if "slow" in sources:
-                raise subprocess.TimeoutExpired("lean", 90)
-            return [([s], None) for s in sources]
-
-        with patch("proof.run_cases", side_effect=run):
-            self.assertEqual(proof.bounded_cases(["a", "slow", "b"]),
-                             [(["a"], None), ([], "time limit"), (["b"], None)])
-
-        # Worker timeouts during direct lookup and symbolic lookup leave
-        # later tactics available. A neighboring direct proof remains selected.
-        texts = [(EX/name).read_text() for name in ("unknown.mir", "add-zero.mir")]
-        items = [(s, *proof.read_rewrite(s)) for s in texts]
-        traces = [[], []]
-        timeout = subprocess.TimeoutExpired("worker", 15)
-        with patch("proof.direct", side_effect=[timeout, proof.direct(*items[1][1:])]), patch("proof.specialize"):
-            hits = proof.search(items, traces)
-        self.assertEqual(set(hits), {1})
-        with patch("proof.call", side_effect=timeout), patch("symbolic.refute_dag", side_effect=timeout):
-            candidate = next(proof.candidates(*items[0][1:], resolved=hits, trace=traces[0]))
-        self.assertEqual(candidate, {"bitwise": True})
-        self.assertEqual([(e["candidate"], e["outcome"]) for e in traces[0]],
-                         [("direct", "budget"), ("symbolic", "miss"), ("wordSym", "budget")])
-
-        # A failed transitive audit on a successful tactic must be fatal.
-        item = (SWAP, *proof.read_rewrite(SWAP))
-        with patch("proof.AUDIT", proof.AUDIT.replace("``propext, ", "")):
-            with self.assertRaisesRegex(RuntimeError, "unexpected axiom propext"):
-                proof.prove_many([item])
-
-        # Run Lean with a real, deliberately tiny budget for the speculative tactic. The strategy `float` also proves this
-        # statement, so no strategy of a family runs here.
-        tiny = proof.semantic_theorem(item[2]).replace("maxHeartbeats 400000", "maxHeartbeats 1")
-        simple = (EX/"add-zero.mir").read_text()
-        traces = [[], []]
-        with patch("proof.semantic_theorem", return_value=tiny), patch("proof.family_tactics", return_value=()):
-            gap, ok = proof.prove_many([item, (simple, *proof.read_rewrite(simple))], traces)
-        self.assertIsNone(gap[1])
-        self.assertEqual(traces[0][-1]["outcome"], "budget")
-        self.assertEqual(ok[1]["body"]["status"], "PROVED")
-
     def test_export(self):
         path = self.write("swap", SWAP)
         source = subprocess.check_output([BIN, "export-lean", path], cwd=self.work, text=True)

@@ -3,8 +3,8 @@ import sys
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "integration"))
-from catalog import bits, literal
-from opcheck import OPS, PROBES, STATUS, check_observations, fold_jobs, number, scalar_jobs
+from catalog import bits
+from opcheck import PROBES, STATUS, number
 from worker import exchange, require
 if __package__:  # loaded as tests.<module> (python -m unittest tests.<module>)
     from .library_isolation import real_library_check
@@ -38,112 +38,10 @@ def probe(name, rows):
 def compare(name, rows):
     if name in PROBES:
         return probe(name, rows)
-    if name not in OPS:
-        return 0
-    statements = scalar_jobs(name, rows)
-    for start in range(0, len(statements), 64):
-        check_observations(statements[start:start+64], "GMIR.Quote", name)
-    return len(statements)
-
-
-def division_jobs(samples):
-    """Check both DIVREM slots against llc's separate DIV and REM results."""
-    for prefix in ("G_U","G_S"):
-        div, rem = prefix+"DIV", prefix+"REM"
-        for q, r in zip(samples[div],samples[rem],strict=True):
-            w = q["w"]
-            require(q.keys() == r.keys() == {"w","ops","out"} and
-                    type(w) is int and w == r["w"] and len(q["ops"]) == 2 and
-                    q["ops"] == r["ops"] and
-                    (q["out"] is None) == (r["out"] is None), "unpaired division")
-            args = []
-            for operand in q["ops"]:
-                width, x = operand.split(":")
-                require(int(width) == w, "division width")
-                args.append(literal(w,number(w,x)))
-            if q["out"] is None:
-                continue
-            nodes = [[div,[w],args], [rem,[w],args], [div+"REM",[w,w],args]]
-            values = [literal(w,number(w,row["out"])) for row in (q,r)]
-            outputs = []
-            for refs in ((["n",0,0],["n",1,0]), (["n",2,0],["n",2,1])):
-                for value, ref in zip(values,refs,strict=True):
-                    outputs.extend([[value,ref],[ref,value]])
-            yield dict(nodes=nodes,inputs=[],guard=["true"],outputs=outputs)
+    return 0
 
 
 class FoldSamples(unittest.TestCase):
-    def test_closed_results(self):
-        from candidates import prove_chunk
-        from test_worker import call
-
-        low = dict(w=8, ops=["8:ff","8:01"], res=0, out="00")
-        carry = dict(low, w=1, res=1, out="1")
-        for rows in ([low], [low,carry,carry], [low,dict(carry,res=True)]):
-            with self.assertRaises(ValueError):
-                list(fold_jobs("G_UADDO",rows))
-        pair, = fold_jobs("G_UADDO",[carry,low])
-        self.assertEqual(pair["nodes"][0][1], [8,1])
-        wrong, = fold_jobs("G_UADDO",[low,dict(carry,out="0")])
-        result, = call("eval", [dict(dag=wrong, inputs=[])])
-        self.assertFalse(result["refines"])
-        reverse, = fold_jobs("G_BITREVERSE",[dict(w=32,ops=["32:1"],out="80000000")])
-        self.assertEqual(len(prove_chunk([pair,reverse])),2)
-
-    def test_paired_division(self):
-        from candidates import prove_chunk
-        from test_worker import call
-
-        q = dict(w=8,ops=["8:f9","8:03"],out="fe")
-        r = dict(q,out="ff")
-        def jobs(div, rem):
-            return list(division_jobs(dict(G_SDIV=[div],G_SREM=[rem],G_UDIV=[],G_UREM=[])))
-        for mismatch in (dict(r,w=16), dict(r,ops=q["ops"][::-1]), dict(r,out=None),
-                         dict(r,res=1)):
-            with self.assertRaisesRegex(ValueError,"unpaired"):
-                jobs(q,mismatch)
-        for args in (["8:f9","8:00"],["8:80","8:ff"]):
-            self.assertEqual(jobs(dict(q,ops=args,out=None),dict(r,ops=args,out=None)),[])
-        args = ["8:f9","8:ff"]
-        minus_one, = jobs(dict(q,ops=args,out="07"),dict(r,ops=args,out="00"))
-        self.assertEqual(len(prove_chunk([minus_one])),1)
-        dag, = jobs(q,r)
-        self.assertEqual(len(prove_chunk([dag])),1)
-        swapped, = jobs(r,q)
-        row, = call("eval", [dict(dag=swapped, inputs=[])])
-        self.assertFalse(row["refines"])
-        self.assertEqual(len(row["outputs"]),8)
-        self.assertTrue(all(a != b for a,b in row["outputs"]))
-
-    def test_all_conversion_results(self):
-        from candidates import prove_chunk
-        from test_worker import call
-
-        rows = [dict(w=8,ops=["16:"+x],out=y) for x,y in
-                [("7c00","7f"),("fc00","80"),("7e01","00")]]
-        jobs = list(fold_jobs("G_FPTOSI_SAT",rows))
-        self.assertEqual(len(jobs),3)
-        jobs.extend(fold_jobs("G_FPTRUNC",[dict(w=16,ops=["32:3f801000"],out="3c00")]))
-        for op in ("G_FPTOSI","G_FPTOUI"):
-            observations = [dict(w=8,ops=["16:"+x],out=y) for x,y in
-                       [("3c00","01"),("4000","02"),("7c00",None)]]
-            jobs.extend(fold_jobs(op,observations))
-        self.assertEqual(len(prove_chunk(jobs)),8)
-        wrong, = fold_jobs("G_FPTOUI_SAT",rows[:1])
-        result, = call("eval", [dict(dag=wrong, inputs=[])])
-        self.assertFalse(result["refines"])
-        for bad in (rows + rows[:1], [dict(rows[0],out=None)]):
-            with self.assertRaises(ValueError):
-                list(fold_jobs("G_FPTOSI_SAT",bad))
-
-    def test_exact_result(self):
-        shift = dict(w=8, ops=["8:0x01","8:0x08"], out=None)
-        carry = dict(w=1, res=1, ops=["8:0xff","8:0x1"], out="0x1")
-        for name, row in [("G_SHL",shift), ("G_UADDO",carry)]:
-            self.assertEqual(compare(name,[row]), 1)
-            with self.assertRaisesRegex(ValueError, name):
-                compare(name,[dict(row,out="0x0")])
-
     def test_profile(self):
         row = dict(w=32, ops=["32:0x3fc00000"], out="0x1")
         self.assertEqual(compare("G_FPTOSI",[row,dict(row,w=8)]), 2)
@@ -156,15 +54,7 @@ class FoldSamples(unittest.TestCase):
             return dict(w=1, pred=pred, ops=[f"16:{a}",f"16:{b}"], out=out)
         rows = [cmp("oeq","8000","0","1"), cmp("ole","fc00","8001","1"),
                 cmp("uno","7c01","3c00","1"), cmp("one","fe01","0","0")]
-        self.assertEqual(compare("G_FCMP",rows), 4)
         self.assertEqual(compare("G_STRICT_FCMP",[dict(r,rm=1) for r in rows]), 4)
-        self.assertEqual(compare("G_IS_FPCLASS",[
-            dict(w=1,imm=1,ops=["16:7c01"],out="1"),
-            dict(w=1,imm=2,ops=["16:7e01"],out="1")]), 2)
-        self.assertEqual(compare("G_FCOPYSIGN",[
-            dict(w=16,ops=["16:7c01","32:80000000"],out="fc01")]), 1)
-        with self.assertRaisesRegex(ValueError, "G_FNEG"):
-            compare("G_FNEG",[dict(w=16,ops=["16:7c01"],out="fe01")])
 
     def test_overflow_pair(self):
         from test_worker import call

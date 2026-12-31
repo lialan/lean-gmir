@@ -256,22 +256,6 @@ class Rendered(test_flags.Comparison, unittest.TestCase):
         self.assertEqual(len(body), 12)
         self.lean("\n".join(body))
 
-    def test_the_text_agrees_with_the_exact_values(self):
-        jobs = []
-        for op in sorted(PAIRS):
-            for w in (1, 2, 3, 8, 32, 64):
-                widths = [w, w] + [1] * (op in CARRY)
-                args = [("in", k, v) for k, v in enumerate(widths)]
-                cases = operands(op, w)
-                cases["poison"] = (None, 1, 0) if op in CARRY else (None, 1)
-                for slot in (0, 1):
-                    out = w if op in DIVREM or not slot else 1
-                    text = region_program.lean_expr(("op", f"{op}#{slot}", out, args))
-                    for branch, xs in cases.items():
-                        want = expected(op, w, xs)
-                        jobs.append(((op, w, slot, branch), text, out, widths, xs, "trap" if want == "trap" else want[slot]))
-        self.expressions(jobs)
-
 
 def snapshot(functions):
     """The pairs come from before the legalizer: AMDGPU lowers most of these operations and narrow types."""

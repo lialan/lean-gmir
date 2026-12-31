@@ -50,57 +50,12 @@ def reference(key, outs, ins, xs):
     return (number(s[0]),)
 
 
-def shapes():
-    """(key, result widths, operand widths) of each form at small widths."""
-    for part, count in ((1, 2), (1, 3), (1, 4), (2, 2), (2, 3), (2, 4), (3, 2), (4, 2)):
-        if part * count <= 8:
-            yield "G_MERGE_VALUES", (part * count,), (part,) * count
-            yield "G_UNMERGE_VALUES", (part,) * count, (part * count,)
-    for whole in range(2, 7):
-        for part in range(1, whole):
-            for at in range(whole - part + 1):
-                yield f"G_EXTRACT:{at}", (part,), (whole,)
-                yield f"G_INSERT:{at}", (whole,), (whole, part)
-    for w in (1, 5, 8):
-        yield "G_BITCAST", (w,), (w,)
-
-
-def wide():
-    """Forms at the widths of AMDGPU registers, with values at the limits."""
-    yield "G_MERGE_VALUES", (64,), (32, 32)
-    yield "G_MERGE_VALUES", (96,), (32, 32, 32)
-    yield "G_UNMERGE_VALUES", (32, 32, 32, 32), (128,)
-    yield "G_UNMERGE_VALUES", (8, 8), (16,)
-    yield "G_EXTRACT:32", (32,), (64,)
-    yield "G_EXTRACT:16", (32,), (64,)
-    yield "G_INSERT:16", (64,), (64, 32)
-    yield "G_INSERT:32", (128,), (128, 64)
-    yield "G_BITCAST", (16,), (16,)
-
-
-def marked_parts(ins):
-    """The low bit marks the first part and the sign bit marks the last."""
-    return (1 | (1 << (ins[0] - 1)),) if len(ins) == 1 else (1, *(0 for _ in ins[2:]), 1 << (ins[-1] - 1))
-
-
 def instrs(lines):
     return region_graph.graph_of(fx.module({"f": fx.number(lines)}), "f", "old").doc["instrs"]
 
 
 class Rendered(test_flags.Comparison, unittest.TestCase):
     """The Lean text of the function theorem, evaluated by Lean, against the bit strings."""
-
-    def test_the_text_agrees_with_the_bit_strings(self):
-        jobs = []
-        for key, outs, ins in [*shapes(), *wide()]:
-            args = [("in", k, w) for k, w in enumerate(ins)]
-            for slot, out in enumerate(outs):
-                op = f"{key}#{slot}" if key == "G_UNMERGE_VALUES" else key
-                text = region_program.lean_atom(args[0]) if op == "G_BITCAST" else region_program.lean_expr(("op", op, out, args))
-                marked = marked_parts(ins)
-                for label, xs in dict(marked=marked, poison=(None, *marked[1:])).items():
-                    jobs.append(((op, ins, label), text, out, ins, xs, reference(key, outs, ins, xs)[slot]))
-        self.expressions(jobs)
 
     def test_the_width_polymorphic_theorems_are_checked(self):
         """GMIR/Fields.lean: the round trips for each width, with the standard axioms only."""

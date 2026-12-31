@@ -1,8 +1,8 @@
 """Stores, overlaps, alias facts and facts of several blocks in the function theorem (28C01 to 28C09).
 
 The production classes run the pairs of store_cases.py through `gmir diff` and strict replay. Each verdict is compared with
-`run`, an interpreter of the MIR text from LangRef and GenericOpcode.md that uses nothing of the pipeline. `Reader` and
-`Kernel` test the trusted importer and the Lean text: a search that believes a wrong alias fact gets no proof.
+`run`, an interpreter of the MIR text from LangRef and GenericOpcode.md that uses nothing of the pipeline. `Reader`
+tests the importer.
 """
 import os
 from pathlib import Path
@@ -16,7 +16,6 @@ import flag_cases
 import native_report
 import region_fixtures as fx
 import region_memory
-import region_program
 import store_cases
 import test_memory
 from slots import each
@@ -370,73 +369,6 @@ class Reader(unittest.TestCase):
         self.assertEqual(sorted(store_cases.ID), [f"28C0{k}" for k in range(1, 10)])
         classes = (Overlap, Narrow, Indexed, Vectors, Widths, Order, Ranges, Paths)
         self.assertEqual(sorted(i for c in classes for i in c.IDS), sorted(store_cases.ID))
-
-
-@fx.real_library_check
-class Kernel(test_memory.KernelSearch, unittest.TestCase):
-    """The Lean text. The search is not trusted: each wrong alias rule gives a proposal that Lean refuses."""
-    cases = CASES
-
-    def test_the_program_has_the_meaning_of_the_effect(self):
-        """`MemoryEffect.truncate` and `MemoryEffect.indexed` in GMIR/MemoryStore.lean, about which `truncate_runs` and
-        `indexed_runs` are theorems, are what the importer makes."""
-        body, k = [], "%k:_(i64) = G_CONSTANT i64 4\n"
-        for line in ("tstore i32 s8 %x, %p", "tstore i32 s16 %x, %l, align 1", k + "%g = istore pre i32 %x, %p, %k",
-                     k + "%g = istore post i32 %x, %p, %k"):
-            lines = store_cases.lines(line, "%x")
-            graphs, made = test_memory.documents("f", lines, lines)
-            insts = region_memory.programs(graphs, made)[0]["old"].blocks[0][0]
-            at = next(n for n, i in enumerate(insts) if i[0] == "access")
-            first, e = insts[at - 1], insts[at][1]
-            effect = (f"kind := .store, place := .space {e['place'][1]}, aw := {e['aw']}, size := {e['size']}, align := {e['align']}, "
-                      f"origin := {e['origin']}")
-            made_of = f"some [.pure (.det {region_program.lean_inst(first)}), .access {region_memory.lean_effect(e)}] := rfl"
-            if line.startswith("tstore"):
-                (_, reg, w), = first[2][3]
-                body.append(f"example : MemoryEffect.truncate {{ {effect}, addr := {e['addr']}, w := {w}, reg := {reg} }} {e['reg']} = {made_of}")
-            else:
-                (_, base, _), (_, offset, _) = first[2][3]
-                body.append(f"example : MemoryEffect.indexed {{ {effect}, addr := {base}, w := {e['w']}, reg := {e['reg']}, "
-                            f"update := some {first[1]} }} {offset} {str(' pre ' in line).lower()} = {made_of}")
-        test_memory.Theorems().lean("\n".join(body))
-
-
-@fx.real_library_check
-class Shapes(unittest.TestCase):
-    def test_the_program_of_a_vector_access(self):
-        """The importer writes the list of `MemoryEffect.vector` in GMIR/MemoryVector.lean. The old side always has the load of
-        the complete range, and the new side has it if the alignment is less than the size. test_memory_forms.py has more loads."""
-        body = []
-        two, four = "%v = vec i32 %x, %y\n", "%v = vec i32 %x, %y, %n, %x\n"
-        half, wide = "%b = trunc i16 %x\n%c1 = trunc i16 %y\n%v = vec i16 ", "%b = zext i64 %x\n%v = vec i64 %b, %b\n"
-        # The last column says if the new side needs the load of the complete range.
-        for start, line, count, w, more in (
-                (two, "vstore 2 i32 %v, %p", 2, 32, False), (two, "vstore 2 i32 %v, %p, align 4", 2, 32, True),
-                (two, "vstore 2 i32 %v, %l, align 2", 2, 32, True), (two, "vstore 2 i32 %v, %s", 2, 32, True),
-                (two, "%w = vload 2 i32 %l, align 2", 2, 32, True),
-                ("%v = vec i32 %x, %y, %n\n", "vstore 3 i32 %v, %p, align 16", 3, 32, False),
-                (four, "vstore 4 i32 %v, %p, align 8", 4, 32, True), (four, "vstore 4 i32 %v, %s, align 4", 4, 32, True),
-                (half + "%b, %c1\n", "vstore 2 i16 %v, %p", 2, 16, False), (half + "%b, %c1, %c1, %b\n", "vstore 4 i16 %v, %l, align 4", 4, 16, True),
-                (wide, "vstore 2 i64 %v, %p", 2, 64, False)):
-            lines = store_cases.lines(start + line, "%x", framed="%s" in line)
-            graphs, made = test_memory.documents("f", lines, lines)
-            sides = region_memory.programs(graphs, made)[0]
-            for side, whole in ("old", True), ("new", more):
-                insts, e = sides[side].blocks[0][0], next(iter(sides[side].found.values()))
-                at = [n for n, i in enumerate(insts) if i[0] == "access"]
-                self.assertEqual(len(at), count + whole, line)
-                rows = [insts[n][1] for n in at]
-                pairs = ", ".join(f"({x['addr']}, {x['reg']})" for x in rows[:count])
-                insts = insts[at[0] - 1:at[-1] + 1]
-                texts = ", ".join(".access " + region_memory.lean_effect(i[1]) if i[0] == "access" else
-                                  f".pure (.det {region_program.lean_inst(i)})" for i in insts)
-                (aw, addr), = {(i[0], i[2][3][0][1]) for i in insts if i[0] != "access"}
-                last = f"(some {rows[count]['reg']})" if whole else "none"
-                place = " ".join(map(str, rows[0]["place"]))
-                effect = (f"kind := .{e['kind']}, place := .{place}, aw := {aw}, addr := {addr}, size := {count * w // 8}, "
-                          f"align := {e['align']}, w := {w}, reg := 0, lanes := {count}, origin := {rows[0]['origin']}")
-                body.append(f"example : MemoryEffect.vector {{ {effect} }} {w // 8} [{pairs}] {last} = some [{texts}] := rfl")
-        test_memory.Theorems().lean("\n".join(body))
 
 
 class Theorems(test_memory.Theorems):

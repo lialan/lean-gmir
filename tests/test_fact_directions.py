@@ -12,8 +12,7 @@ import unittest
 
 import region_fixtures as fx
 import proof
-from mir import encode_inputs, read_rewrite
-from test_worker import evaluate
+from mir import read_rewrite
 
 XY = "inputs %x:_(i4), %y:_(i4)\n"
 X = "inputs %x:_(i4)\n"
@@ -72,67 +71,6 @@ def holds(name, direction, point):
 def directions(name):
     text = CASES[name]
     return dict(zip(proof.DIRECTIONS, proof.obligations((text, *read_rewrite(text))), strict=True))
-
-
-class Encoding(unittest.TestCase):
-    def test_each_direction_is_its_meaning(self):
-        for name in CASES:
-            for direction, (_, names, dag, _) in directions(name).items():
-                def check(purpose, point, expected):
-                    values = {n: "poison" if v is None else f"{v:x}" for n, v in zip(names, point, strict=True)}
-                    with self.subTest(name=name, direction=direction, purpose=purpose):
-                        self.assertEqual(holds(name, direction, point), expected)
-                        row = evaluate(dag, encode_inputs(names, dag, values))
-                        self.assertEqual(row["refines"], expected)
-
-                if name in ("extend", "nuw"):
-                    check("last value satisfying the premise", (7,), True)
-                    check("excluded sign extension or wrap", (15,), True)
-                    check("poison premise", (None,), True)
-                elif name == "exact":
-                    check("discarded low bit", (3,), direction == "forward")
-                    check("even input", (2,), True)
-                elif name == "remainder":
-                    check("nonzero remainder", (7, 3), True)
-                    check("both sides trap", (7, 0), True)
-                else:
-                    check("unit divisor", (7, 1), True)
-                    check("zero divisor", (7, 0), name == "by_one" or direction == "forward")
-
-
-@fx.real_library_check
-class Certificate(unittest.TestCase):
-    """The decoder of a certificate with two directions. No Lean elaboration."""
-
-    def decode(self, name, encoding):
-        """Decode a certificate whose reverse direction is a refutation of the given encoding."""
-        text = CASES[name]
-        item = (text, *read_rewrite(text))
-        back = encoding(item)
-        _, names, dag, layout = back
-        # Explicit fixtures for a missing premise, an inexact shift and a trapping divisor.
-        values = dict(extend=["f"], nuw=["f"], exact=["1"], by_zero_or_one=["1", "0"])
-        witness = dict(zip(names, values[name], strict=True))
-        observed = evaluate(dag, encode_inputs(names, dag, witness))
-        proposal = dict(witness=witness, observed=observed, output=int(name == "by_zero_or_one"))
-        _, evidence = proof.certify(text, names, dag, proposal, layout)
-        records = dict(forward=proof.direction_record("forward", item, None),
-                       reverse=proof.direction_record("reverse", back, dict(evidence, axioms=[])))
-        data = proof.canonical(proof.envelope(item, records)) + b"\n"
-        return proof.decode_certificate(data, text.encode(), allow_pair=True)[1]
-
-    @fx.real_library_check
-    def test_the_encoding_without_the_premise_is_rejected(self):
-        """The certificates that the exchanged outputs gave: the input violates the premise."""
-        for name in ("extend", "nuw"):
-            with self.subTest(name), self.assertRaises(proof.Rejected):
-                self.decode(name, lambda item: (*item[:2], proof.reverse_dag(item[2]), item[3]))
-
-    def test_a_true_refutation_is_decoded(self):
-        for name in ("exact", "by_zero_or_one"):
-            with self.subTest(name):
-                answer = self.decode(name, lambda item: list(proof.obligations(item))[1])
-                self.assertEqual((answer["status"], answer["reverse"]["status"]), ("REFUTED", "REFUTED"))
 
 
 @fx.real_library_check

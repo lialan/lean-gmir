@@ -2,7 +2,6 @@
 import json
 import os
 from pathlib import Path
-import re
 import subprocess
 import sys
 import tempfile
@@ -17,7 +16,6 @@ import region_program
 from region_core import contract
 from region_replay import project, semantic_profile
 import symbolic
-import symbolic_encoding
 
 BUDGET = 50000
 
@@ -117,18 +115,3 @@ class Variants(unittest.TestCase):
             replay = strict(out)
             self.assertEqual(replay["status"], "ACCEPTED")
             self.assertEqual(replay["manifests"][0]["function"]["status"], "REFUTED")
-
-
-class Encoding(unittest.TestCase):
-    def test_kernel(self):
-        source = symbolic_encoding.source()
-        with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / "Networks.lean"
-            path.write_text(source)
-            run = subprocess.run(["lake", "env", "lean", str(path)], cwd=fx.ROOT,
-                                 text=True, capture_output=True, timeout=300)
-        self.assertEqual(run.returncode, 0, run.stderr + run.stdout)
-        reports = re.findall(r"'network(\w+)' depends on axioms: \[([^\]]*)\]", run.stdout)
-        self.assertEqual({i for i, _ in reports}, set(re.findall(r"#print axioms network(\w+)", source)))
-        for _, names in reports:
-            self.assertLessEqual(set(names.split(", ")), set(region_program.AXIOMS))

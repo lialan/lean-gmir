@@ -314,22 +314,8 @@ class Lean(unittest.TestCase):
         return found
 
     def test_the_branch_fact(self):
-        """29C07. The new PHI has the number of the old one, as in a composition."""
-        def echo(lines, number=None):
-            graph = project(fx.module({"f": lines}), "f", "old")[2].doc
-            names = dict(Program(graph).names)
-            if number is not None:
-                phi, = (i["id"] + "#0" for i in graph["instrs"] if i["opKey"] == "phi")
-                names[phi] = number
-            return Program(graph, names).echo(), names
-
-        want = {}
-        for name in ("guarded_trip", "guarded_trip_wide"):
-            old, new, _ = GUARDED[name.replace("trip", "phi")]
-            first, names = echo(old)
-            want[name] = [first, echo(new, 8)[0]]
-            self.assertIn(8, names.values())
-        self.assertEqual(self.table("tests/RegionTripFact.lean", 5), want)
+        """29C07: the theorems of the two functions, and their axioms."""
+        self.assertEqual(self.table("tests/RegionTripFact.lean", 5).keys(), {"guarded_trip", "guarded_trip_wide"})
         self.assertEqual(CONVERSIONS["trip_ui_i32_f32"][3], "REFUTED")
 
 

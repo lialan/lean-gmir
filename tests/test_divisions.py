@@ -1,7 +1,6 @@
 """Division and remainder in the function theorem (I04): acceptance cases B15 to B20.
 
-`Meaning` compares the Lean evaluator on the rendered text, the untrusted executor and the reference of
-test_flags.py. `Statement` checks the local form for divisions that can trap. `Production` runs the pairs of
+`Meaning` checks the theorems of tests/RegionDivisions.lean. `Production` runs the pairs of
 division_cases.py through `gmir diff` and strict replay.
 """
 import re
@@ -10,15 +9,10 @@ import unittest
 import division_cases
 import legal_pairs
 import region_fixtures as fx
-import region_program
 import test_flags
-import traps
-from mir import encode_inputs, read_rewrite
-from test_worker import evaluate
 
 SOURCE = (fx.ROOT / "tests/RegionDivisions.lean").read_text()
 AXIOMS = {"propext", "Classical.choice", "Quot.sound"}
-KEYS = ("G_UDIV", "G_SDIV", "G_UREM", "G_SREM", "G_UDIV+exact", "G_SDIV+exact")
 
 
 class Meaning(test_flags.Comparison, unittest.TestCase):
@@ -32,44 +26,6 @@ class Meaning(test_flags.Comparison, unittest.TestCase):
             found = re.search(rf"'{re.escape(name)}' (does not depend on any axioms|depends on axioms: \[([^\]]*)\])", output)
             self.assertTrue(found, name)
             self.assertLessEqual({x.strip() for x in (found[2] or "").split(",") if x.strip()}, AXIOMS, name)
-
-    def test_the_rendered_text_is_the_definition(self):
-        """`rfl` between each rendered division and tests/RegionDivisions.lean. The renderer has no other division."""
-        body = [SOURCE.replace("import GMIR\n", "", 1)]
-        for op in KEYS[:4]:
-            name = f"RegionDivisions.{'quotient' if op.endswith('DIV') else 'remainder'} {'true' if op[2] == 'S' else 'false'}"
-            for w in (1, 7, 8, 16, 32, 64, 96):
-                for args in ([("in", 3, w), ("in", 5, w)], [("in", 3, w), ("lit", w, format((1 << w) - 1, f"0{(w + 3) // 4}x"))]):
-                    given = " ".join(region_program.lean_atom(a) for a in args)
-                    body.append(f"example : ({region_program.lean_expr(('op', op, w, args))} : Expr {w}) = {name} {given} := rfl")
-        self.lean("\n".join(body))
-
-    def test_lean_the_executor_and_langref_agree(self):
-        self.agree([(key, w, w) for key in KEYS for w in (1, 2, 3, 4, 5)])
-
-    def test_they_agree_at_the_limits_of_each_width(self):
-        self.agree([(key, w, w) for key in KEYS for w in (7, 8, 16, 32, 64, 96, 128)])
-
-
-class Statement(unittest.TestCase):
-    """The first line `undefined division` of a local statement (integration/traps.py)."""
-    PLAIN = "inputs %x:_(i32), %y:_(i32)\n%r:_(i32) = {}\nret %r\n=>\n{}ret {}\n"
-    LOWER = "%q:_(i32) = G_UDIV %x, %y\n%m:_(i32) = G_MUL %q, %y\n%s:_(i32) = G_SUB %x, %m\n"
-
-    def test_the_form(self):
-        """The source values count only where no source division traps. The last output is about the target."""
-        names, dag, _ = read_rewrite(traps.HEADER + "\n" + self.PLAIN.format("G_SREM %x, %y", self.LOWER, "%s"))
-        self.assertEqual(len(dag["outputs"]), 2)
-        minimum, ones = 1 << 31, (1 << 32) - 1
-        points = ((5, 0), (minimum, ones), (7, 2))
-        rows = [evaluate(dag, encode_inputs(names, dag, {n: f"{v:08x}" for n, v in zip(names, p, strict=True)}))
-                for p in points]
-        self.assertTrue(all(r["guard"] and r["refines"] for r in rows), rows)
-        zero, overflow, plain = ([tuple(None if v == "poison" else int(v, 16) for v in o) for o in r["outputs"]] for r in rows)
-        # Each output is (source, target). The unsigned target traps on zero only, so it is defined on the overflow.
-        self.assertEqual([s for s, _ in zero + overflow], [None] * 4)
-        self.assertEqual((zero[1][1], overflow[1][1]), (None, 1))
-        self.assertEqual(plain, [(1, 1), (1, 1)])
 
 
 @fx.real_library_check

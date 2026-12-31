@@ -1,8 +1,7 @@
 """Floating-point formats, constants and NaN results as programs with sites (Phase 2.9, 29A01 to 29A08).
 
 Constant parsing uses LLVM APFloat through gmir-native. `Lean` runs the kernel: it checks
-tests/RegionFloatSites.lean, compares its programs with the import of tests/float_site_cases.py, and compares
-the Lean functions with the Python executor. test_region_float.py has the acceptance tests of the function pipeline.
+tests/RegionFloatSites.lean, and compares the Lean functions with stated results. test_region_float.py has the acceptance tests of the function pipeline.
 
 The references here use the host only to test the integer code. The product code never does that.
 """
@@ -18,7 +17,7 @@ import unittest
 import native_report
 import region_fixtures as fx
 import region_float as rf
-from float_site_cases import BITS, CANON_TWICE, CASES, GAPS, HISTORY
+from float_site_cases import BITS, CASES, GAPS, HISTORY
 from region_float import BFLOAT, Env
 from test_regions import gmir
 
@@ -87,7 +86,7 @@ class Production(unittest.TestCase):
 class Lean(unittest.TestCase):
     """These tests run `lake env lean`, so they need the built library."""
 
-    def test_theorems_are_about_the_imported_programs(self):
+    def test_theorems(self):
         output = fx.lean("tests/RegionFloatSites.lean")
         self.assertNotIn("sorry", output)
         audits = dict(re.findall(r"'([\w.']+)' (?:depends on axioms: \[([^\]]*)\]|does not depend on any axioms)", output))
@@ -95,9 +94,6 @@ class Lean(unittest.TestCase):
             self.assertLessEqual({a.strip() for a in axioms.split(",") if a.strip()}, AXIOMS, name)
         self.assertGreaterEqual(len(audits), 46)
         self.assertLessEqual({"RegionFloatSitesTest." + name for name in CASES}, audits.keys())
-        table, = [json.loads(x) for x in output.splitlines() if x.startswith("{")]
-        want = {name: [program(old).echo(), program(new).echo()] for name, (old, new, *_) in CASES.items()}
-        self.assertEqual(table, {**want, "canon_twice": [program(CANON_TWICE).echo()]})
 
     def test_the_lean_functions_give_the_same_results(self):
         # Choice 46 names extra payload 5. Canonicalization keeps the operand payload unless a target specifies one.

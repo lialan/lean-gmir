@@ -1,13 +1,12 @@
 """The rules of tests/run_groups.py: when is a test group reused, and when does it run?
 
-Most tests make a small project with its own toolchain and tools, and start the real runner in it. The project has fake
-test modules with the names of modules that can be reused.
+Most tests make a small project with its own toolchain and tools, and start the runner in it. The project has two fake
+test modules, test_fuzz and test_graph, and its copy of the runner has them in REUSABLE.
 """
 import json
 import os
 from pathlib import Path
 import re
-import shutil
 import signal
 import subprocess
 import sys
@@ -69,7 +68,9 @@ class Project(unittest.TestCase):
         self.tool("lean", f'if [ "$1" = --print-prefix ]; then echo {self.top}/toolchain; else cat "$1"; fi')
         self.tool("lake", 'shift; exec "$@"')
         self.tool("llc", "echo 1")
-        shutil.copy(HERE / "run_groups.py", self.root / "tests/run_groups.py")
+        runner = (HERE / "run_groups.py").read_text()
+        self.assertEqual(runner.count("REUSABLE = set()\n"), 1)
+        self.put("project/tests/run_groups.py", runner.replace("REUSABLE = set()\n", 'REUSABLE = {"test_fuzz", "test_graph"}\n'))
         self.env = dict(PATH=f"{self.top}/bin:/usr/bin:/bin", LANG="C.UTF-8")
         self.jobs = dict(a="test_graph.T.test_x")
 
@@ -347,13 +348,12 @@ class Always(Project):
         for module in ("test_region_replay", "test_region_compose", "test_refinement", "test_region_incremental",
                        "test_region_chunks", "test_region_loop_mutants", "test_region_lean_binding",
                        "test_region_isolated_core", "test_region_choice", "test_shifts", "test_divisions", "test_flags",
-                       "test_control", "test_regions", "test_region_baseline", "test_pipeline", "test_cli",
-                       "test_autoalign"):
+                       "test_control", "test_regions", "test_region_baseline", "test_pipeline", "test_cli"):
             with self.subTest(module):
                 self.assertRegex(texts[module], about)
         # One test alone is sufficient: a changed plan that the checker must reject, in a module without other signs.
         hardening = texts["test_hardening"].split("    def test_checker_alone(self):\n")[1].split("\nclass ")[0]
-        self.assertRegex(texts["test_fuzz"] + "    def test_checker_alone(self):\n" + hardening, about)
+        self.assertRegex("    def test_checker_alone(self):\n" + hardening, about)
         # One test of test_region_loop_mutants has only this sign.
         self.assertRegex('self.assertEqual(row["function"]["axioms"], AXIOMS)', about)
 

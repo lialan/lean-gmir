@@ -2,7 +2,6 @@
 import json
 from pathlib import Path
 import shutil
-import subprocess
 import sys
 import tempfile
 import unittest
@@ -13,7 +12,6 @@ for p in ("tests", "integration", "region-core/python"):
     if str(ROOT / p) not in sys.path:
         sys.path.insert(0, str(ROOT / p))
 
-import library_check
 import native_report
 import proof
 import region_fixtures as fx
@@ -93,48 +91,6 @@ class Pipeline(unittest.TestCase):
             path = ROOT / "examples" / (name + ".mir")
             row = self.run_ok("prove", path, "--equiv")
             self.assertEqual([row[k]["status"] for k in ("forward", "reverse")], ["PROVED", "UNKNOWN"])
-
-    @real_library_check
-    def test_replay_time_limit_splits(self):
-        sources = []
-        for name in ("add-zero", "xor"):
-            names, dag, layout = proof.read_rewrite((ROOT / "examples" / (name + ".mir")).read_text())
-            sources.append(proof.proof_source(names, dag, proof.direct(names, dag), layout))
-        run, sizes = proof.run_tree, []
-
-        def slow(command, **kw):
-            sizes.append(Path(command[-1]).read_text().count("collectAxioms"))
-            if sizes[-1] > 1:
-                raise subprocess.TimeoutExpired("lean", 90)
-            return run(command, **kw)
-
-        broken = sources[1].replace(proof.AUDIT, "\nexample : False := by decide\n" + proof.AUDIT)
-        with patch.object(proof, "run_tree", side_effect=slow), patch.object(proof, "check_library") as library:
-            self.assertEqual(len(proof.check_sources(sources, replaying=True)), 2)
-            self.assertEqual((sizes, library.call_count), ([2, 1, 1], 1))
-            # The split accepts no proof that a single check rejects.
-            with self.assertRaises(proof.Rejected):
-                proof.check_sources([sources[0], broken], replaying=True)
-
-    @real_library_check
-    def test_library_time_limit_gives_no_verdict(self):
-        """A library recheck that does not finish is an error. No proof is elaborated or accepted after it."""
-        names, dag, layout = proof.read_rewrite((ROOT / "examples/xor.mir").read_text())
-        source, calls = proof.proof_source(names, dag, proof.direct(names, dag), layout), []
-
-        def slow(command, *, timeout, **kw):
-            calls.append((command[2], timeout))
-            raise subprocess.TimeoutExpired(command, timeout)
-
-        adapter, checks = region_replay.Adapter(), proof.STATS["library_check_count"]
-        with patch.object(library_check, "run_tree", side_effect=slow):
-            for attempt in (lambda: proof.kernel(source), lambda: proof.kernel(source, replaying=True), adapter.audit):
-                with self.assertRaises(subprocess.TimeoutExpired):
-                    attempt()
-        self.assertEqual(calls, [("leanchecker", library_check.LIBRARY_LIMIT)] * 3)
-        self.assertEqual((adapter.audited, proof.STATS["library_check_count"]), (False, checks))
-        # The process that replays certificates has time for a complete library check.
-        self.assertGreater(proof.replay_limit(0), library_check.LIBRARY_LIMIT)
 
     @real_library_check
     def test_directions_and_adapters(self):

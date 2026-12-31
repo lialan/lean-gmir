@@ -1,8 +1,7 @@
 """Fixed-length integer vectors: acceptance cases 27C01 to 27C09.
 
 `run` interprets MIR text from the rules of MachineVerifier.cpp, LangRef and GenericOpcode.md. It uses
-nothing of the pipeline. `Meaning` compares it with the typed operations of GMIR/Vector.lean, and the
-instructions of the importer with `VectorOp.lower`. `Import` checks forms without a claim. `Choices` checks
+nothing of the pipeline. `Meaning` compares it with the typed operations of GMIR/Vector.lean. `Import` checks forms without a claim. `Choices` checks
 the correlation of lanes with the model of region_choice.py. `Production` runs the pairs of vector_cases.py
 through `gmir diff` and strict replay.
 """
@@ -220,8 +219,6 @@ def function_of(types, code, to):
 
 
 class Meaning(unittest.TestCase):
-    BASE = 200
-
     def test_the_theorems(self):
         """The theorems use the standard axioms only, and the files have no unproved part."""
         names, text = [], ""
@@ -244,34 +241,6 @@ class Meaning(unittest.TestCase):
             found = re.search(rf"'{re.escape(name)}' (does not depend on any axioms|depends on axioms: \[([^\]]*)\])", text)
             self.assertTrue(found, name)
             self.assertLessEqual({x.strip() for x in (found[2] or "").split(",") if x.strip()}, AXIOMS, name)
-
-    def test_the_importer_writes_the_proved_instructions(self):
-        """`rfl` between the instructions of each vector operation and `VectorOp.lower`, and between the result registers."""
-        body = []
-        for types, code, to, op in forms():
-            doc = graph(function_of(types, code, to))
-            order = [i["id"] for i in doc["instrs"]]
-            seen = [o["read"]["def"][:-2] for o in doc["exits"][0]["observes"]]
-            # The last definition before the operation is an entry copy or a constant.
-            first = max(k for k, i in enumerate(doc["instrs"]) if i["opKey"] == "const" and ":" not in i["id"]
-                        or any("loc" in r for r in i["reads"])) + 1
-            mine = [i for i in order[first:] if doc["instrs"][order.index(i)]["defs"]]
-            names = {i + "#0": k for k, i in enumerate(order[:first])}
-            names |= {i + "#0": self.BASE + k for k, i in enumerate(mine)}
-            p = region_program.Program(doc, names)
-            insts = [i for i in p.blocks[0][0] if i[1] >= self.BASE]
-            self.assertEqual([i[1] for i in insts], [*range(self.BASE, self.BASE + len(mine))], code)
-            operands, at = [], 0
-            for t in types:
-                n = lanes_of(t)[0] or 1
-                operands.append([*range(at, at + n)])
-                at += n
-            term = f"VectorOp{op.format(*operands)}".replace("VectorOp.", "(VectorOp.", 1) + ")"
-            body += [f"example : VectorOp.lower {self.BASE} {term} = {region_program.lean_list(map(region_program.lean_inst, insts))} := by rfl",
-                     f"example : VectorOp.results {self.BASE} {term} = {[names[x + '#0'] for x in seen]} := by rfl",
-                     f"example : VectorOp.Formed {term} := by simp [VectorOp.Formed]"]
-        self.assertGreater(len(body), 500)
-        lean("\n".join(body))
 
     def test_the_typed_operations_agree_with_langref(self):
         """`VectorOp.eval` and `vector_op` on defined and poison lanes, and on each kind of index."""

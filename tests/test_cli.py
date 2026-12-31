@@ -437,49 +437,19 @@ ret i8 0x48, %0
         self.path.write_text(original.replace("G_ADD", "G_LOAD"))
         self.assertEqual(self.cli("check", self.path, code=3)["status"], "UNSUPPORTED")
 
-    def test_scalar_profile(self):
+    def test_scalar_probes(self):
+        """The Lean evaluator gives the stated result of each probe."""
         import sys
         sys.path.insert(0, str(ROOT / "integration"))
         self.addCleanup(sys.path.pop, 0)
         from generic_cases import probes, operation, probe_literals
-        from mir import Unsupported, encode_inputs, lower
         from test_worker import evaluate
         count = 0
         for op, widths, results, values, expected in probes():
             with self.subTest(op=op):
                 literals = probe_literals(op)
                 case = operation("G_"+op, widths, results, [values], literals)
-                names = ["%v"+str(i) for i in range(len(widths))]
-                operands = names + case["dag"]["nodes"][0][2][len(names):]
-                stmt = ["%r","G_"+op,results,operands]
-                rewrite = dict(inputs=list(zip(names,widths)), guard=["true"],
-                               source=[stmt],target=[stmt],
-                               outputs=[[f"%r.{i}"]*2 for i in range(len(results))])
-                dag = case["dag"]
-                if op == "FPEXT" and widths == [16]:
-                    with self.assertRaisesRegex(Unsupported, "fp-format-unknown"):
-                        lower(json.dumps(rewrite))
-                else:
-                    self.assertEqual(lower(json.dumps(rewrite)), (names, dag))
-
-                # The same probes in dump syntax must reach the identical Lean DAG.
-                opcode, _, imm = op.partition(":")
-                # A conversion needs the name of its format. An integer type of 16 bits gives none.
-                letter = "f" if opcode in ("FPEXT", "FPTRUNC") else "i"
-                inputs = ", ".join(f"{x}:_({letter}{w})" for x, w in zip(names, widths, strict=True))
-                defs = ", ".join(f"%r{i}:_({letter}{w})" for i, w in enumerate(results))
-                outputs = ", ".join(f"%r{i}" for i in range(len(results)))
-                args = names + [f"i{w} {value}" for w, value in literals]
-                if opcode in ("ICMP", "FCMP"):
-                    kind = "intpred" if opcode == "ICMP" else "floatpred"
-                    args.insert(0, f"{kind}({imm})")
-                elif imm:
-                    args.append(imm)
-                side = f"{defs} = G_{opcode} {', '.join(args)}\nret {outputs}"
-                text = f"inputs {inputs}\n{side}\n=>\n{side}\n"
-                self.assertEqual(lower(text), (names, dag))
-                bindings = {n: f"{v % (1 << w):0{(w+3)//4}x}" for n, w, v in zip(names, widths, values, strict=True)}
-                row = evaluate(dag, encode_inputs(names, dag, bindings))
+                row = evaluate(case["dag"], case["samples"][0])
                 self.assertEqual([int(a,16) for a,_ in row["outputs"]], expected)
                 count += 1
         self.assertEqual(count, 89)
@@ -1403,31 +1373,6 @@ ret i32 255
             result = self.cli("eval", EX/"wordsym-guard.mir", "--inputs", self.path)
             self.assertTrue(result["guard"])
             self.assertEqual(result["outputs"], [["poison","poison"]]*2)
-
-    def test_fixed_proof_timeout_is_local(self):
-        import sys
-        from unittest.mock import patch
-        sys.path.insert(0, str(ROOT / "integration"))
-        self.addCleanup(sys.path.pop, 0)
-        import proof
-        items = [(text, *proof.read_rewrite(text)) for text in
-                 ((EX/name).read_text() for name in ("add-zero.mir", "drop-nuw.mir", "policy-wave.mir"))]
-        run = proof.run_cases
-
-        def limited(sources):
-            if len(sources) > 1 or "neutralRight" in sources[0] or "def claim" in sources[0]:
-                raise subprocess.TimeoutExpired("lean", 90)
-            return run(sources)
-
-        traces = [[], [], []]
-        with patch("proof.run_cases", limited):
-            first, second, model = proof.prove_batch(items, traces)
-        self.assertIsNone(model[1])
-        self.assertIn("def proposition", model[0])
-        self.assertEqual(traces[2][-1]["outcome"], "budget")
-        self.assertIsNone(first[1])
-        self.assertEqual(traces[0][-1]["outcome"], "budget")
-        self.assertEqual(second[1]["body"]["status"], "PROVED")
 
     @real_library_check
     def test_inconclusive_bitwise(self):

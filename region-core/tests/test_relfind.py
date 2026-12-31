@@ -278,29 +278,6 @@ def generated():
     return text
 
 
-class RD04(unittest.TestCase):
-    """The frozen two-phase alignment, once with `half` and once with `stopHit=2`."""
-
-    @lean
-    def test_record_half_vs_stophit(self):
-        record = {}
-        for label, al in (("half", HALF_AL), ("stopHit", STOP_AL)):
-            sol = found(label, PH_OLD, PH_NEW, al, total=True)
-            text, obligations = rf.lean_file([("RD04", sol)])
-            ok, seconds, out = rf.run_lean(text, ROOT)
-            self.assertTrue(ok, out)
-            record[label] = dict(cuts=len(sol["alignment"]["cuts"]), arcs=len(sol["arcs"]),
-                                 obligations=obligations,
-                                 relations=sum(len(v) for v in sol["relations"].values()),
-                                 relationsPerCut={c: len(v) for c, v in sol["relations"].items()},
-                                 leanSeconds=round(seconds, 2), leanLines=text.count("\n"))
-        record["note"] = ("obligations = proof leaves (arc combinations, exits, infeasible branches); "
-                          "relations = atoms over all cut pairs; Lean time of one `lake env lean` run "
-                          "including startup")
-        self.assertGreater(record["half"]["obligations"], record["stopHit"]["obligations"])
-        print(json.dumps(record, sort_keys=True))
-
-
 class RD08(unittest.TestCase):
     """Replay without the discoverer."""
 

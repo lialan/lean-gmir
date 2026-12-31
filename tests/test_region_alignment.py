@@ -13,13 +13,9 @@ import unittest
 import command_time
 import native_report
 import region_fixtures as fx
-import families
 import region_graph
 import regions
 from region_replay import project
-from region_semantics import Semantics
-from region_core.exec import POISON
-from region_core.exec import Unsupported as NotExecutable
 from test_regions import gmir
 
 LLC = fx.LLC
@@ -72,114 +68,6 @@ class Keys(unittest.TestCase):
                               env=dict(os.environ, PYTHONHASHSEED=seed)).stdout for seed in "12"]
         self.assertTrue(out[0])
         self.assertEqual(*out)
-
-
-class Evaluator(unittest.TestCase):
-    """The untrusted table of operations agrees with the Lean evaluator."""
-
-    def test_operand_semantics(self):
-        from mir import PARTIAL, Invalid, Unsupported, is_partial, encode_inputs, read_rewrite
-        from test_worker import exchange, explicit
-        jobs = []
-        closed = set()
-        for op in region_graph.opcode_table()["operations"]:
-            flags_for_op = [(), ("nuw",), ("nsw",)] if op in ("G_ADD", "G_SUB", "G_MUL", "G_SHL") else [()]
-            for shape, result, flags in ((s, r, f) for s, r in self.shapes(op) for f in flags_for_op):
-                # `i32=7` is a constant operand.
-                fixed = [int(t.partition("=")[2]) if "=" in t else None for t in shape]
-                types = tuple(t.partition("=")[0] for t in shape)
-                immediate = families.split(op)[0].immediate
-                key = op + (":5" if shape[0] == "i8" else ":8") if immediate and not immediate.values else op
-                args = [f"%x{k}" if c is None else region_graph.Syntax.literal(t, f"{c:x}")
-                        for k, (t, c) in enumerate(zip(types, fixed))]
-                free = [k for k, c in enumerate(fixed) if c is None]
-                line = region_graph.Syntax.render(key, flags, args)
-                outs = tuple(result.split())  # An operation with two results names both types.
-                results = [f"%{{0}}{k}" for k in range(len(outs))]
-                side = f"{', '.join(f'{n}:_({t})' for n, t in zip(results, outs))} = {line}\nret {', '.join(results)}\n"
-                try:
-                    f = Semantics.function(key, flags, types, outs)
-                    # An operation without a result for some operands needs this line. Both sides give poison there.
-                    head = f"{PARTIAL}\n" * is_partial(key, [args[k] if c is None else ["lit"] for k, c in enumerate(fixed)])
-                    names, dag, _ = read_rewrite(head + "inputs " + ", ".join(f"{args[k]}:_({types[k]})" for k in free) +
-                                                 "\n\n" + side.format("a") + "=>\n" + side.format("b"))
-                except NotExecutable:
-                    closed.add(op)
-                    continue
-                except (Invalid, Unsupported):
-                    continue
-                widths = [int(t[1:]) for t in types]
-                rows = [[x if c is None else c for x, c in zip(row, fixed, strict=True)]
-                        for row in self.operands(widths)]
-                inputs = [encode_inputs(names, dag, {n: POISON if row[k] == POISON else
-                          f"{row[k]:0{(widths[k] + 3) // 4}x}" for n, k in zip(names, free, strict=True)}) for row in rows]
-                for start in range(0, len(rows), 64):
-                    jobs.append((op, types, flags, f, rows[start:start+64],
-                                 [dict(dag=dag, inputs=r) for r in inputs[start:start+64]]))
-        # The worker takes at most 256 requests at a time.
-        answers = [x for k in range(0, len(jobs), 256)
-                   for x in exchange([("eval", j[-1]) for j in jobs[k:k + 256]], timeout=60)]
-        checked = set()
-        for (op, types, flags, f, rows, _), answer in zip(jobs, answers, strict=True):
-            if any("diagnostic" in r for r in answer):
-                continue
-            checked.add(op)
-            for row, out in zip(rows, answer, strict=True):
-                lean = [old for old, _ in out["outputs"]]
-                with self.subTest(op=op, types=types, flags=flags, row=row), explicit(row):
-                    self.assertEqual(list(f(*row)), [POISON if x == POISON else int(x, 16) for x in lean])
-        missing = set(region_graph.opcode_table()["operations"]) - checked
-        self.assertEqual(missing, closed - checked)
-        self.assertEqual(missing, set())
-
-    def operands(self, widths):
-        """Check each bit in isolation, both polarities, plus operand-specific poison."""
-        for k in range(len(widths)):
-            yield [POISON if j == k else 1 for j in range(len(widths))]
-        for bit in range(max(widths)):
-            single = [1 << (bit % w) for w in widths]
-            yield single
-            yield [((1 << w) - 1) ^ x for w, x in zip(widths, single)]
-            # Contrast equal operands with a carry or borrow across this bit.
-            yield [x - 1 if k == 0 else 1 for k, x in enumerate(single)]
-        yield [0] * len(widths)
-        yield [(1 << w) - 1 for w in widths]
-
-    def shapes(self, op):
-        widths = ("i8", "i16", "i32", "i64")
-        if op.startswith("G_ICMP"):
-            return [((w, w), "i1") for w in widths]
-        if op == "G_SELECT":
-            return [(("i1", w, w), w) for w in widths]
-        if op in ("G_SEXT", "G_ZEXT"):
-            return [(("i8",), "i32"), (("i16",), "i64"), (("i1",), "i32")]
-        if op in ("G_UDIV", "G_SDIV", "G_UREM", "G_SREM"):
-            return [((w, f"{w}={c}"), w) for w in ("i16", "i32") for c in (1, 7, 8)]
-        if op in region_graph.DIVREM:
-            return [((w, f"{w}={c}"), f"{w} {w}") for w in ("i16", "i32") for c in (1, 7, 8)]
-        if op in region_graph.OVERFLOW:
-            return [((w, w), f"{w} i1") for w in ("i8", "i32")]
-        if op in region_graph.CARRY:
-            return [((w, w, "i1"), f"{w} i1") for w in ("i8", "i32")]
-        if op in ("G_UBFX", "G_SBFX"):
-            return [(("i32", "i32=3", "i32=9"), "i32"), (("i32", "i32=3", "i32"), "i32"), (("i8", "i8", "i8"), "i8")]
-        if op in ("G_UCMP", "G_SCMP"):
-            return [(("i32", "i32"), "i8"), (("i16", "i16"), "i32")]
-        if op in families.OPERATIONS and families.OPERATIONS[op].immediate and op not in ("G_EXTRACT", "G_INSERT"):
-            return [(("i32",), "i32")]
-        if op.startswith("G_TRUNC"):
-            return [(("i32",), "i8"), (("i64",), "i16"), (("i32",), "i1")]
-        if op == "G_MERGE_VALUES":
-            return [(("i16", "i16"), "i32"), (("i32", "i32"), "i64")]
-        # M02: the offset of G_EXTRACT and G_INSERT is 8 (`key` above).
-        if op == "G_UNMERGE_VALUES":
-            return [(("i32",), "i16 i16"), (("i64",), "i16 i16 i16 i16"), (("i24",), "i8 i8 i8")]
-        if op == "G_EXTRACT":
-            return [(("i32",), "i16"), (("i64",), "i32"), (("i16",), "i8"), (("i32",), "i8"), (("i96",), "i7")]
-        if op == "G_INSERT":
-            return [(("i32", "i16"), "i32"), (("i64", "i32"), "i64"), (("i16", "i8"), "i16"), (("i32", "i8"), "i32"),
-                    (("i96", "i7"), "i96")]
-        return [((w,) * n, w) for w in ("i16", "i32") for n in (1, 2, 3)]
 
 
 class Legacy(unittest.TestCase):

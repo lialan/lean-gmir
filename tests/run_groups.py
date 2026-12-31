@@ -26,12 +26,13 @@ import threading
 import time
 
 ROOT = Path(__file__).resolve().parents[1]
-# Only groups of these test modules can be reused. All other groups always run. A reviewer read each module: it has no
+# Only groups of these test modules can be reused. All other groups always run. No module is in the list now.
+# A reviewer must read a module before it goes into the list. It must have no
 # test of strict replay, tampering or a library or axiom audit, it reads no file outside the state, and it starts no
 # program. A module that uses integration/target.py for LLVM IR reads its tools from a cache in the home directory. A
 # module that starts lean, lake or leanchecker reads all directories in LEAN_PATH, also directories outside the state.
 # These modules are not in the list.
-REUSABLE = {"test_fuzz", "test_graph"}
+REUSABLE = set()
 # The full names of the tests that can skip themselves in a complete pass. No test of these modules does that.
 EXPECTED_SKIPS = set()
 # The groups do not get these variables, and they are not in the state. Most change in each process or service.

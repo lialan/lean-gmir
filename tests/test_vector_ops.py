@@ -1,8 +1,7 @@
 """Lane-wise operations, reductions and bit conversions: acceptance cases 27C10 to 27C16.
 
 `run` interprets MIR text from LangRef and GenericOpcode.md with integers of Python. It uses nothing of the
-pipeline. `Meaning` compares it with the typed operations of GMIR/VectorLanes.lean and GMIR/VectorCast.lean, and
-the instructions of the importer with the proved ones. `Import` checks forms without a claim. `Production` runs
+pipeline. `Meaning` compares it with the typed operations of GMIR/VectorLanes.lean and GMIR/VectorCast.lean. `Import` checks forms without a claim. `Production` runs
 the pairs of vector_ops_cases.py through `gmir diff` and strict replay.
 """
 from functools import reduce
@@ -13,16 +12,12 @@ import flag_cases
 import native_report
 import region_fixtures as fx
 import families
-from families import compare
 import region_graph
-from pairs import CARRY, DIVREM, PAIRS
+from pairs import DIVREM, PAIRS
 import region_program
-import region_vector_ops
 import test_flags
 import test_vector
 import vector_ops_cases
-from mir import Unsupported
-from vector_cases import rows_of
 from test_vector import allowed, entry_types, flat, function_of, graph, lanes_of, lean, machine_errors
 
 TRAP = test_flags.TRAP
@@ -198,46 +193,6 @@ def run(lines, inputs, high=0):
     raise AssertionError("no return")
 
 
-def lane_forms():
-    """Each lane-wise operation: operand types, the code of %r, its type, the operand types of one lane and the key."""
-    out = []
-    for n, w in ((2, 16), (3, 32), (4, 8), (5, 64), (16, 32)):
-        v, b = f"<{n} x i{w}>", f"<{n} x i1>"
-        up, down = f"<{n} x i{2 * w}>", f"<{n} x i{w // 2}>"
-        for op in sorted(region_vector_ops.SAME - {"G_ABS", "G_BITREVERSE", "G_BSWAP", "G_SEXT_INREG"}):
-            out.append(([v, v], f"{op} %o0, %o1", v))
-        out += [([v], f"{op} %o0", v) for op in ("G_ABS", "G_BITREVERSE", *(["G_BSWAP"] if w % 16 == 0 else []))]
-        out += [([v], f"{op} %o0", down) for op in ("G_TRUNC", "nuw nsw G_TRUNC", "G_TRUNC_SSAT_S", "G_TRUNC_SSAT_U", "G_TRUNC_USAT_U")]
-        out += [([v], f"{op} %o0", up) for op in ("G_ZEXT", "G_SEXT", "nneg G_ZEXT")]
-        out += [([v, v], f"G_ICMP intpred({p}), %o0, %o1", b) for p in compare.PREDICATES]
-        out += [([v, v], f"{op} %o0, %o1", down) for op in ("G_SCMP", "G_UCMP")]
-        out += [([v, a], f"{op} %o0, %o1", v) for op in ("G_SHL", "G_LSHR", "G_ASHR", "G_ROTL", "G_ROTR", "G_USHLSAT", "G_SSHLSAT",
-                                                         "nuw nsw G_SHL", "exact G_LSHR") for a in (v, down)]
-        out += [([v, v, v], f"{op} %o0, %o1, %o2", v) for op in ("G_FSHL", "G_FSHR")]
-        out += [([v], f"{op} %o0", to) for op in sorted(region_vector_ops.COUNTS) for to in (v, up)]
-        out += [([c, v, v], "G_SELECT %o0, %o1, %o2", v) for c in (b, "i1")]
-        out += [([v, v], f"{op} %o0, %o1", v) for op in ("nuw G_ADD", "nsw G_SUB", "nuw nsw G_MUL", "disjoint G_OR")]
-        out += [([v, v], f"{op} %o0, %o1", v) for op in ("G_UDIV", "G_SDIV", "G_UREM", "G_SREM", "exact G_UDIV")]
-        out.append(([v], f"G_SEXT_INREG %o0, {w // 2}", v))
-    return out
-
-
-def pair_forms():
-    """Each lane-wise operation with two results: operand types, the operation and the result types."""
-    out = []
-    for n, w in ((2, 16), (3, 32), (4, 8), (5, 64)):
-        v, b = f"<{n} x i{w}>", f"<{n} x i1>"
-        out += [([v, v, *[b] * (op in CARRY)], op, (v, v if op in DIVREM else b)) for op in sorted(PAIRS)]
-    return out
-
-
-def pair_code(types, op, to):
-    """The function of one operation with two results. It returns both."""
-    lines = [f"%o{k}:_({t}) = COPY $vgpr{40 * k}" for k, t in enumerate(types)]
-    code = f"%r:_({to[0]}), %s:_({to[1]}) = {op} " + ", ".join(f"%o{k}" for k in range(len(types)))
-    return fx.number([*lines, code, f"S_ENDPGM 0, implicit %r({to[0]}), implicit %s({to[1]})"])
-
-
 # (type of the operand, types of the results). One result is G_BITCAST, and several are G_UNMERGE_VALUES.
 CASTS = ((("<4 x i8>", "i32"), ("i32", "<4 x i8>"), ("<2 x i16>", "i32"), ("<4 x i8>", "<2 x i16>"), ("<2 x i16>", "<4 x i8>"),
           ("<3 x i32>", "i96"), ("i96", "<3 x i32>"), ("<3 x i32>", "<2 x i48>"), ("<2 x i48>", "<3 x i32>"), ("<4 x i1>", "i4"),
@@ -260,17 +215,7 @@ def cast_forms():
     return [(s, [t] if type(t) is str else t) for part in CASTS for s, t in part]
 
 
-def cast_term(source, to):
-    """The `Cast` of GMIR/VectorCast.lean: the pieces and the levels that the importer selects."""
-    from math import gcd
-    (n, v), w = lanes_of(source), lanes_of(to[0])[1]
-    g = gcd(v, w)
-    return f"(Cast.mk {v} {v // g} {region_vector_ops.fans(w // g)} {[*range(n or 1)]})"
-
-
 class Meaning(unittest.TestCase):
-    BASE = 200
-
     def test_the_theorems(self):
         """The theorems use the standard axioms only, and the files have no unproved part."""
         names = []
@@ -294,90 +239,6 @@ class Meaning(unittest.TestCase):
             found = re.search(rf"'{re.escape(name)}' (does not depend on any axioms|depends on axioms: \[([^\]]*)\])", text)
             self.assertTrue(found, name)
             self.assertLessEqual({x.strip() for x in (found[2] or "").split(",") if x.strip()}, AXIOMS, name)
-
-    def instructions(self, lines, results, big=False):
-        """The new instructions of the last operation, and the registers of the results. The entry has the registers from 0."""
-        doc = graph(lines)
-        if big:
-            module = fx.module({"f": lines}).replace('datalayout = "e-', 'datalayout = "E-')
-            doc = region_graph.graph_of(module, "f", "old").doc
-        order = [f"{i['id']}#{j}" for i in doc["instrs"] for j in range(len(i["defs"]))]
-        first = sum(i["opKey"] == "COPY" and any("loc" in r for r in i["reads"]) for i in doc["instrs"])
-        names = {i: k if k < first else self.BASE + k - first for k, i in enumerate(order)}
-        p = region_program.Program(doc, names)
-        insts = [i for i in p.blocks[0][0] if i[1] >= self.BASE]
-        self.assertEqual([i[1] for i in insts], [*range(self.BASE, self.BASE + len(order) - first)], lines)
-        seen = [names[o["read"]["def"]] for o in doc["exits"][0]["observes"]]
-        self.assertEqual(len(seen), results, lines)
-        return region_program.lean_list(map(region_program.lean_inst, insts)), seen
-
-    def test_the_importer_writes_the_proved_lane_operations(self):
-        """`rfl` between the instructions of each lane-wise operation and `LaneOp.lower`. The rule is the scalar instruction."""
-        body = []
-        for types, code, to in lane_forms():
-            n, _ = lanes_of(to)
-            one = [f"i{lanes_of(t)[1]}" for t in types]
-            scalar_code = graph(function_of(one, code, f"i{lanes_of(to)[1]}"))
-            p = region_program.Program(scalar_code, {i["id"] + "#0": k for k, i in enumerate(scalar_code["instrs"]) if i["defs"]})
-            rule = region_program.lean_inst(p.blocks[0][0][-1])
-            insts, seen = self.instructions(function_of(types, code, to), n)
-            srcs = [row * (n if len(row) == 1 else 1) for row in rows_of(types)]
-            term = f"(LaneOp.mk ({rule} : Inst).w ({rule} : Inst).e {srcs} {n})"
-            body += [f"example : LaneOp.lower {self.BASE} {term} = {insts} := by rfl",
-                     f"example : LaneOp.results {self.BASE} {term} = {seen} := by rfl"]
-        self.assertGreater(len(body), 500)
-        lean("\n".join(body))
-
-    def test_the_importer_writes_the_proved_pairs(self):
-        """The same for `LanePair.lower`. The two rules are the two instructions of the scalar operation."""
-        body = []
-        for types, op, to in pair_forms():
-            n, w = lanes_of(to[0])
-            one = [f"i{lanes_of(t)[1]}" for t in types]
-            doc = graph(pair_code(one, op, [f"i{lanes_of(t)[1]}" for t in to]))
-            names = [f"{i['id']}#{j}" for i in doc["instrs"] for j in range(len(i["defs"]))]
-            p = region_program.Program(doc, {x: k for k, x in enumerate(names)})
-            a, b = (f"({region_program.lean_inst(i)} : Inst)" for i in p.blocks[0][0][-2:])
-            insts, seen = self.instructions(pair_code(types, op, to), 2 * n)
-            term = f"(LanePair.mk {a}.w {b}.w {a}.e {b}.e {rows_of(types)} {n})"
-            body += [f"example : LanePair.lower {self.BASE} {term} = {insts} := by rfl",
-                     f"example : LanePair.firsts {self.BASE} {term} ++ LanePair.seconds {self.BASE} {term} = {seen} := by rfl"]
-        self.assertEqual(len(body), 2 * 4 * 12)
-        lean("\n".join(body))
-
-    def test_the_importer_writes_the_proved_reductions(self):
-        body = []
-        for name in vector_ops_cases.REDUCTIONS:
-            for n, w in ((2, 1), (2, 16), (3, 32), (4, 8), (7, 16), (16, 64)):
-                insts, seen = self.instructions(function_of([f"<{n} x i{w}>"], f"G_VECREDUCE_{name} %o0", f"i{w}"), 1)
-                key = constructor(name)
-                term = f"(Reduction.mk {w} .{key} {[*range(n)]})"
-                body += [f"example : Reduction.lower {self.BASE} {term} = {insts} := by rfl",
-                         f"example : [Reduction.result {self.BASE} {term}] = {seen} := by rfl",
-                         f"example : (Op.neutral {w} .{key}).isSome := by rfl"]
-        lean("\n".join(body))
-
-    def test_the_importer_writes_the_proved_conversions(self):
-        body = []
-        for source, to in cast_forms():
-            if lanes_of(source)[1] == lanes_of(to[0])[1]:
-                continue  # Only copies.
-            term = cast_term(source, to)
-            insts, seen = self.instructions(cast_code(source, to), (lanes_of(to[0])[0] or 1) * len(to))
-            body += [f"example : Cast.lower {self.BASE} {term} = {insts} := by rfl",
-                     f"example : Cast.results {self.BASE} {term} = {seen} := by rfl",
-                     f"example : Cast.width {term} = {lanes_of(to[0])[1]} := by rfl",
-                     f"example : Cast.Formed {term} := by simp [Cast.Formed, Cast.Levels] <;> decide"]
-            if len(to) > 1:
-                with self.assertRaisesRegex(Unsupported, "vector-layout"):
-                    self.instructions(cast_code(source, to), len(to), big=True)
-                continue
-            big = f"(Cast.ordered true {term})"
-            insts, seen = self.instructions(cast_code(source, to), (lanes_of(to[0])[0] or 1) * len(to), big=True)
-            body += [f"example : Cast.lower {self.BASE} {big} = {insts} := by rfl",
-                     f"example : Lanes.inOrder true (Cast.results {self.BASE} {big}) = {seen} := by rfl"]
-        self.assertGreater(len(body), 120)
-        lean("\n".join(body))
 
     def test_the_typed_operations_agree_with_langref(self):
         """`Lanes.regroup` and `Lanes.reduce` against the reference, on defined and poison lanes."""

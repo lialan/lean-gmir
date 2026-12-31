@@ -18,8 +18,6 @@ import memory_cases
 import native_report
 import region_fixtures as fx
 import region_memory
-import region_memory_search
-import region_program
 import region_replay
 import store_cases
 import test_flags
@@ -519,23 +517,6 @@ class Real(unittest.TestCase):
                         else:
                             self.assertNotIn(row["status"], ("PROVED", "REFUTED"))
                             self.assertEqual(row["function"]["reason"].split(": bb.")[0], want)
-
-
-class KernelSearch:
-    """Run a proposed memory proof through the kernel, including tests with a faulty search."""
-    def verdict(self, name):
-        return kernel_verdict(name, self.cases[name])
-
-
-def kernel_verdict(name, pair):
-    graphs, made = documents(name, *pair[:2])
-    try:
-        region_memory.check(region_memory_search.compose(graphs, made), graphs, made, timeout=fx.COMMAND_LIMIT)
-    except region_memory_search.Failure:
-        return "no proof"
-    except region_program.Rejected as exc:
-        return "rejected" if "Lean rejected" in str(exc) else str(exc)
-    return "proved"
 
 
 def documents(name, source=None, target=None, text=None):

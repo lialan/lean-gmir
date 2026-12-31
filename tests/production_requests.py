@@ -79,7 +79,6 @@ COMPARED = """
     test_phase26_fixes
     test_pipeline
     test_pointers
-    test_pr_boundaries
     test_pr_frontend
     test_preisel_scalar
     test_refinement
@@ -118,20 +117,16 @@ COMPARED = """
 # These modules can reach the checker, but they have no request that two checkouts can answer.
 EXCLUDED = dict(
     no_fuzzing="It audits the CLI with fixed fixtures and an isolated interpreter.",
-    test_cut="It injects rejected candidates and checks verifier control flow in process.",
     test_families="Its requests need a family that the other checkout does not have, or they test verdicts.py itself.",
     test_forms="Its functions are the boundary of a rule that Phase 2.7 F0 changed, so an older checkout has other answers.",
     test_live_pr="`verify --pr` with a local repository: the PR numbers follow fixture order, and the answer names "
                  "them. test_entry_parity shows that `--pr` gives the answer of `diff`, and that one is compared.",
-    test_region_choice="It calls the executor and the renderer for the pairs of choice_cases, which is a compared table.",
-    test_ranges="It calls the renderer and the search for bounds, and checks their text with Lean. It gives no request.",
+    test_region_choice="It checks a Lean file and has a reference for other tests. It gives no request.",
     test_region_core_exe="It tests the second executable `gmir-core`. Its pair is the count-mask fixture, which is compared.",
     test_symbolic="It calls the symbolic engine and the witness checkers in its own process. It gives no gmir request.",
-    test_scalar_domains="It compares the evaluators of the operations with a reference. It gives no request.",
+    test_scalar_domains="It compares the Lean evaluator of the operations with a reference. It gives no request.",
     test_scalar_forms="It calls the reader and the renderer for each legal form. It gives no request.",
     test_region_search="It calls search and the witness checkers in its own process. It gives no gmir request.",
-    test_symbolic_float="It checks generated circuits and a pair in the compared float_cases table.",
-    test_statement_nodes="It checks worker registry indices and internal DAG and schedule representations. No CLI request.",
     test_worker="It tests the protocol of the worker process. It gives no request.",
     bench_wordsym="A benchmark, not a test.",
 )
@@ -156,7 +151,7 @@ AUDIT = "(test_refinement.Refinement.test_each_function_claim_has_a_library_audi
 REACH = re.compile(r"\bBIN\b|bin/gmir\b|\bgmir\(|\bcheck_slice\(|\bfx\.extract\(|live_repo"
                    r"|^\s*(?:import|from) (?:proof|regions|gisel|verify|offline|live_pr|cli|region_replay|region_program|mir)\b", re.M)
 # Python files of the test directories that are neither a test module nor a case table.
-TOOLS = set("bench_library_cache bench_wordsym byte_model command_time complete_domain explicit_semantics no_fuzzing float_captures float_targets float_pairs float_reference float_verdicts legal_mir legal_pairs library_isolation live_repo matrix pass_captures pr_capture production_requests region_fixtures reverse_requests run_groups slots support symbolic_encoding symbolic_float_encoding verdicts".split())
+TOOLS = set("bench_library_cache bench_wordsym byte_model command_time complete_domain explicit_semantics no_fuzzing float_captures float_targets float_pairs float_reference float_verdicts legal_mir legal_pairs library_isolation live_repo matrix pass_captures pr_capture production_requests region_fixtures reverse_requests run_groups slots support verdicts".split())
 # Commands that give an answer about a program. `replay` needs evidence: `verdicts.py record --replay` runs it.
 COMMANDS = {"analyze", "check", "diff", "eval", "export-lean", "offline", "pass", "prove", "review", "validate", "verify"}
 WRITTEN = {"--output": "{out}", "--certificate": "{out}.gmir"}

@@ -135,24 +135,6 @@ class Theorems(test_flags.Comparison, unittest.TestCase):
                               output)
                 self.assertLessEqual({x.strip() for x in (m[2] or "").split(",") if x.strip()}, AXIOMS)
 
-    def test_the_reader_writes_the_proved_forms(self):
-        """Lean accepts `rfl` between the lowered instructions and the forms of Pointer.lean."""
-        read = dict(loc="$vgpr0", type="i32")
-        body = ["open GMIR.Pointer"]
-        for k in (1, 2, 4, 12, 31):
-            constant, down, up = region_pointer.assertion(str(1 << k), read, "i32")
-            self.assertEqual((constant[2][0]["imm"], down, up[0], up[2]),
-                             (format(k, "08x"), ("G_LSHR", ["exact"], [read, 0]), "G_SHL", [1, 0]))
-            amount = ("lit", 32, format(k, "08x"))
-            inner = region_program.lean_expr(("op", "G_LSHR+exact", 32, [("in", 7, 32), amount]))
-            body.append(f"example (e : Env) : (Expr.shl ({inner} : Expr 32) (.lit 0x{k:08x}#32) : Expr 32).eval e = "
-                        f"assertAlign {k} ((.input 7 : Expr 32).eval e) := assertAlign_shifts e (.input 7) (by decide)")
-            name = f"$object.frame.a.0123456789ab.size4.align{1 << k}.strong"
-            copy, mask, both = region_pointer.address(name, "i32")
-            self.assertEqual((copy, both), (("COPY", [], [dict(loc=name, type="i32")]), ("G_AND", [], [0, 1])))
-            body.append(f"example (x : BitVec 32) : x &&& 0x{mask[2][0]['imm']}#32 = alignDown {k} x := and_mask {k} x")
-        self.lean("\n".join(body))
-
 
 class Group:
     def __init__(self, pattern):

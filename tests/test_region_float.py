@@ -14,11 +14,10 @@ import region_fixtures as fx
 import float_cases
 import float_model
 import float_reference as ref
-import region_choice
 import region_float
 import region_program
 import region_replay
-from float_format import FORMATS, fixed
+from float_format import FORMATS
 from float_verdicts import PROVED, REFUTED, REJECTED, STATEMENTS, Verdicts, modules, run_lean, run_legal
 from slots import slot
 from test_flags import AXIOMS
@@ -104,7 +103,6 @@ class Semantics(unittest.TestCase):
 
 
 class Import(unittest.TestCase):
-
     def test_the_boundary_is_the_frozen_list(self):
         """29A01: each pattern that the ledger names is in the cases, and its negative form too."""
         rows = json.loads((fx.ROOT / "tests/data/float-ledger.json").read_text())["items"]["29A01"]["cases"]
@@ -124,16 +122,14 @@ class Lean(unittest.TestCase):
         """29A01, 29A04, 29A05, 29A07 and 29A08: the theorems, and their axioms."""
         self.assertEqual(run_lean(self, "tests/RegionFloat.lean").strip(), "5 theorems here, 20 in the library")
 
-    def test_the_python_results_are_the_lean_results(self):
+    def test_the_lean_functions_give_the_stated_results(self):
         rows = []
         for a, b in PAIRS:
             f, g = FORMATS[a], FORMATS[b]
             # Choice 4 carries the high payload and the signaling bit, even with discarded high choice bits.
             nan = (f.top << f.frac) | (1 << (f.frac - 2))
             want = (g.top << g.frac) | (1 << (g.frac - 2))
-            inst, n = ("cast", a, b, g.width, 1, 0), 4 + (1 << g.coins)
-            self.assertEqual(region_choice.run_one(inst, {(f.width, 0): nan}, n)[g.width, 1], want)
-            self.assertEqual(fixed(f, g, nan, 4), want)
+            n = 4 + (1 << g.coins)
             rows.append(f"(castRun .none {f.lean} {g.lean} {nan} ({n} % 2 ^ FPFormat.coins {g.lean}), {want})")
             rows.append(f"(castRun .none {f.lean} {g.lean} {f.signbit} 0, {g.signbit})")
         parts = [rows[k:k + 200] for k in range(0, len(rows), 200)]

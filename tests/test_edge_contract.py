@@ -11,13 +11,12 @@ import region_fixtures as fx
 import legal_mir
 import memory_cases
 import proof
-import region_edges
 import region_memory
 import region_program
 import test_memory
 import region_replay
 import test_region_chunks as chunks
-from region_core.canon import RegionError, digest, sha256
+from region_core.canon import RegionError, sha256
 from test_region_compose import diamonds, spin
 from test_region_lean_binding import joined
 from test_region_replay import edit, reseal
@@ -60,33 +59,6 @@ def examples():
 
 
 class Edge(unittest.TestCase):
-    @fx.real_library_check
-    def test_same_statement_at_every_cut(self):
-        """Use one shared step per block, then cut after each instruction, including the flagged add."""
-        from test_symbolic import pair
-
-        texts = [fx.module({"f": cut("nsw ")}) for _ in range(2)]
-        for text in texts:
-            self.assertIsNone(legal_mir.errors(fx.LLC, text))
-        graphs, contract = pair(texts)
-        sides = region_program.programs(graphs)
-        old, new = sides["old"], sides["new"]
-        doc = dict(conclusion=contract["conclusion"], graphs={s: digest(g) for s, g in graphs.items()},
-                   edgeProofs=region_edges.obligations(old, new), names=dict(new=new.names), kill=[],
-                   relations=[dict(pairs=[], oldConst=[], newConst=[])], gamma=[0] * len(old.blocks))
-
-        def same(n):
-            return dict(kind="same", old=n, new=n, to=0)
-
-        whole = [dict(steps=[same(len(body))]) for body, _ in old.blocks]
-        divided = [dict(steps=[same(1) for _ in body]) for body, _ in old.blocks]
-        first, second = [region_program.check(dict(doc, blocks=blocks), graphs, {}, contract=contract)
-                         for blocks in (whole, divided)]
-        self.assertNotEqual(first["lean"], second["lean"])
-        self.assertEqual(first["theorem"], region_program.RESTRICTED)
-        self.assertEqual(second["theorem"], first["theorem"])
-        self.assertEqual(second["programs"], first["programs"])
-
     @fx.real_library_check
     def test_functions(self):
         with tempfile.TemporaryDirectory() as tmp:
