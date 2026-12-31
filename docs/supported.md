@@ -369,7 +369,7 @@ functions, no blocks and no physical registers. To check a real MIR file, use
 | --- | --- |
 | Header lines | `target`, then `inputs`, then `pre`, all optional. A comment starts with `;`. |
 | Scalar types | `iN` and `sN` with a width from 1 to 256 (1024 in a rewrite with `G_FREEZE`), `f16`, `bf16`, `f32`, `f64` |
-| 16-bit floating point | Operations need `f16`. `s16` and `i16` do not name a format, and the tool rejects them there. `bf16` works only in some conversions and copies. |
+| 16-bit floating point | Operations need `f16`. `s16` and `i16` do not name a format, and the tool rejects them there. `bf16` has the arithmetic operations, for example `G_FADD`, `G_FMUL` and `G_FMA`, and some conversions and copies. |
 | `f128`, `x86_fp80`, `ppc_fp128` | Not supported |
 | Fixed vectors | 2 to 8 lanes of the scalar types above or of `p0` |
 | Scalable vectors | `<vscale x N x T>` with N from 1 to 64. All scalable types must have the same N, all results must be scalable, and each lane must be independent. There is no `target` line. One pattern for an element insertion into a scalable vector is also supported. |
@@ -409,7 +409,7 @@ if the full function is in one of these profiles:
 
 | Target | Supported before instruction selection |
 | --- | --- |
-| AMDGPU with a `gfx` CPU | One block with integer and floating-point operations, some loads and stores, some fixed vectors, and a small number of intrinsics. More than one block only for `gfx1250` with Wave32, or for one supported branch pattern. |
+| AMDGPU with a `gfx` CPU | One block with integer and floating-point operations, some loads and stores, some fixed vectors, and a small number of intrinsics. More than one block with [floating-point operations](#floating-point-functions-with-blocks-loads-or-stores). Without them, more than one block only for `gfx1250` with Wave32, or for one supported branch pattern. |
 | AArch64 | One block with integer operations, fixed vectors in NEON registers, floating-point comparisons, minimum and maximum, and stores. |
 | RISC-V, 32-bit and 64-bit | One block with integer operations, some floating-point operations, and one pattern for scalable vector insertion. |
 | X86, ARM, MIPS | The tool can read the MIR, but there is no profile. Each changed function is `UNSUPPORTED` with the reason `profile`. |
@@ -471,13 +471,15 @@ These limits also apply:
   0 and address space 3 or 5, the result is `UNSUPPORTED` and the reason names the
   two address spaces.
 - **Memory.** Only some shapes with a small number of loads and stores. Unknown
-  memory effects have no model. [Atomic accesses](#atomic-accesses) have a model
+  memory effects have no model. A function with floating-point operations has
+  [separate limits](#floating-point-functions-with-blocks-loads-or-stores). [Atomic accesses](#atomic-accesses) have a model
   with one thread. A fence has only the
   [preservation tier](#operations-without-a-bit-exact-meaning), and not
   together with a load or a store. A function that has
   both memory and `G_IMPLICIT_DEF` or `G_FREEZE` is usually `UNSUPPORTED`.
 - **Loops and branches.** Both sides must have blocks that agree. A pass that
-  changes the control flow usually gets no verdict.
+  changes the control flow usually gets no verdict. A function with floating-point operations has
+  [separate limits](#floating-point-functions-with-blocks-loads-or-stores).
 - **Instruction selection.** AMDGPU and AArch64 have a small number of patterns that
   compare generic MIR with selected instructions. RISC-V has none.
 - **`RUN` lines.** `pass`, `--mir-checks`, `--pr` and `review` read the `RUN` line but
@@ -795,6 +797,21 @@ alias or range metadata, and if an atomic access has a flag such as `dereference
 `G_JUMP_TABLE` and `G_BRJT` are `UNSUPPORTED`. The model has only branches with two
 targets.
 
+### Floating-point functions with blocks, loads or stores
+
+These rules are for [real LLVM MIR](#input-form-2-real-llvm-mir) for AMDGPU, with or without fast-math flags. A function with
+floating-point operations can also have branches, loops, loads and stores. If no other profile accepts the function, these
+limits apply:
+
+- The two sides have the same blocks with the same branches, and the same number of loads and stores in each block.
+  A pass that inverts a branch gets no verdict.
+- The accesses are scalar loads and stores. A volatile or atomic access, a call, and an operation in the
+  [preservation tier](#operations-without-a-bit-exact-meaning) give `UNSUPPORTED`.
+- The function keeps denormal operands and results. A function with a different denormal mode gets no verdict.
+- A register with a class or a bank gives `UNSUPPORTED`.
+- The search for a counterexample runs at most as many blocks as the function has. A block that runs two times counts
+  two times. So a wrong change that only a later iteration of a loop shows is usually `UNKNOWN`.
+
 ### Fast-math flags
 
 These rules are for [real LLVM MIR](#input-form-2-real-llvm-mir), and for a rewrite file that the
@@ -897,19 +914,14 @@ This change is `LICENSED` with `"licence": {"flags": ["reassoc"]}`:
   that the flag permits.
 - **The other flags must agree.** A new `G_FMA` or `G_FDIV` in place of two instructions needs `nnan` and `nsz`
   exactly if both old instructions have them. For other combinations the result is usually `UNKNOWN`.
-- **Functions with more than one block, a load or a store.** Each block is a list of parts. A load or a store ends a part.
-  A rewrite must be in one part: all instructions of its two expressions are in one block, and no access is between them. An
-  operand can come from another block or from a load, and the result can go to another block, to a loop or to a store. A
-  flag in one part permits nothing in another part. LLVM also permits a rewrite of instructions in different parts, or in different
-  iterations of a loop. For these the verdict is `UNKNOWN`, and the reason names the instructions. The definition is `FlowLicensed` in
-  `GMIR/PermitFlow.lean`. These functions have more limits:
-  - The two sides have the same blocks with the same branches, and the same number of loads and stores in each block.
-    A pass that inverts a branch gets no verdict.
-  - The accesses are scalar loads and stores. A volatile or atomic access, a call, and an operation in the
-    [preservation tier](#operations-without-a-bit-exact-meaning) give `UNSUPPORTED`.
-  - `G_FDIV`, `G_FREM` and `G_FSQRT` with `afn` give `UNSUPPORTED`.
-  - A flag on a `G_PHI`, a branch, a load, a store or a constant gives `UNSUPPORTED`, and the reason names the flag.
-  - A register with a class or a bank gives `UNSUPPORTED`.
+- **Functions with more than one block, a load or a store.** A rewrite must be in one part of a block: all instructions of its
+  two expressions are in one block, and no access is between them. An operand can come from another block or from a load, and the
+  result can go to another block, to a loop or to a store. A flag in one part permits nothing in another part. LLVM also
+  permits a rewrite of instructions in different parts, or in different iterations of a loop. For these the verdict is
+  `UNKNOWN`, and the reason names the instructions. The definition is `FlowLicensed` in `GMIR/PermitFlow.lean`.
+  `G_FDIV`, `G_FREM` and `G_FSQRT` with `afn` give `UNSUPPORTED` in such a function. A flag on a `G_PHI`, a branch, a load,
+  a store or a constant also gives `UNSUPPORTED`, and the reason names the flag. The
+  [other limits](#floating-point-functions-with-blocks-loads-or-stores) also apply.
 - **Limits.** There is a limit of 4 rewrites on the new side and 24 on the old side of a function or part. For a
   counterexample the limit on the old side is 6 for the function. The flags also have no support on `G_FCOPYSIGN`, and on `G_FCMP` only `reassoc` has
   an effect and is `UNSUPPORTED`.

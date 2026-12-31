@@ -105,8 +105,9 @@ legalizer patterns](#check-a-legalizer-rewrite).
   to 256. In a rewrite with `G_FREEZE`, `N` can be up to 1024. `f128` is not
   supported. `G_BITCAST` must change the type, and `COPY` must keep the width.
 - An operation on a 16-bit floating-point value needs the type `f16`. The types `i16` and
-  `s16` do not tell the tool if the value is `f16` or `bf16`. `bf16` works only
-  in a copy, a bitcast and some [conversion patterns](#check-a-legalizer-rewrite).
+  `s16` do not tell the tool if the value is `f16` or `bf16`. `bf16` has the
+  arithmetic operations, for example `G_FADD`, `G_FMUL` and `G_FMA`, a copy, a bitcast and some
+  [conversion patterns](#check-a-legalizer-rewrite).
 - Write a literal inline as `i8 -3`, `i8 253` or `i8 0xfd`. All three
   encode the same bits. You can also copy `%k:_(i8) = G_CONSTANT i8 -3`
   and use `%k` on that side.
