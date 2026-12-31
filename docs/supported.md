@@ -218,7 +218,7 @@ has effects that are not in the proof.
 | `gmir verify FILE...` | 1 for `TOOL_ERROR`, 2 for `INVALID_INPUT`, 3 for `UNSUPPORTED`. 0 for all other verdicts, also for `REFUTED`. | The table above |
 | `gmir diff`, `gmir pass`, `gmir offline` | 4 for `REFUTED`. 0 for all other verdicts. | The table above |
 | `gmir verify --mir-checks`, `gmir verify --pr`, `gmir review` | 4 for `REFUTED` and `EXPECTATION_REFUTED`. 0 for all other verdicts, also if a compiler failed. | The table above |
-| `gmir validate` | 0 for all verdicts, also for `REFUTED`. | The table above |
+| `gmir validate` | 0 for all verdicts, also for `REFUTED`. A replay that is not `ACCEPTED` changes this, see below. | The table above |
 | `gmir export-lean` | 0 if it printed a Lean file. The file can contain a proof or a counterexample. 9 for `TIMEOUT`, 5 for `UNKNOWN`, 3 for `UNSUPPORTED`. | No such option |
 | `gmir replay CERTIFICATE` | 0 if the certificate is accepted, for each verdict. 1 if it is rejected. With `--strict`, a rejection gives 2. 9 if the replay did not finish. | No such option |
 | `gmir replay --strict --evidence DIR` | 0 if the evidence is accepted, for each verdict. 2 if it is rejected. 9 if the replay did not finish. | Same |
@@ -231,8 +231,8 @@ text names the step and the limit. Other examples are an incorrect option, a fil
 command line in a test that the tool cannot read, and a Lean installation that
 does not work. Exit code 1 also occurs if the C++ backend is not built.
 
-`gmir prove` and `gmir verify` replay each certificate before they report it. The field `replay` of a
-result has the answer:
+`gmir prove`, `gmir verify` and `gmir validate` replay each certificate before they report it, and
+`gmir review` does so for the rows in `validation`. The field `replay` of a result has the answer:
 
 | `replay` | Meaning | Exit code |
 | --- | --- | --- |
@@ -242,11 +242,11 @@ result has the answer:
 
 The last two states have the cause in the field `replayReason`, and the field `replay` of the summary
 counts them. The exit code is not 0, also without `--strict-ci`. `gmir verify` reports all files of
-the batch. If the files have different states, the first line of this list that applies gives the exit code:
+the batch, and `gmir validate` and `gmir review` report all functions. If the results have different states, the first line of this list that applies gives the exit code:
 
 1. 2 for a rejected certificate.
 2. 1 for `TOOL_ERROR`, then 2 for `INVALID_INPUT`.
-3. 4 for `REFUTED` with `--strict-ci`.
+3. 4 for `REFUTED` with `--strict-ci`, and in `gmir review` also without it.
 4. 9 for a replay that did not finish.
 5. The exit code of the verdict.
 

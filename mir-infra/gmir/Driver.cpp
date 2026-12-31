@@ -2216,12 +2216,13 @@ struct Session {
       return Error;
     }
     auto Cert = (Stem + ".gmir").str();
+    O First;
     if (!opt.replay) {
       V Evidence(nullptr);
       opt.command = "prove";
-      auto Row = rewriteGoal(Text, true, nullptr, Evidence, false);
+      First = rewriteGoal(Text, true, nullptr, Evidence, false);
       // Two open directions have no certificate.
-      if (Evidence == V(nullptr) && str(Row, "status") == "TIMEOUT") {
+      if (Evidence == V(nullptr) && str(First, "status") == "TIMEOUT") {
         O Open{{"status", "TIMEOUT"}, {"reason", LeanLimit}};
         artifact(opt, Cert, bytes(O(Open)) + "\n");
         return Open;
@@ -2229,15 +2230,65 @@ struct Session {
       save(Path, bytes(Evidence) + "\n");
     }
     // Reconstruct both directions even on the producing run. An unchecked
-    // direction stays open and has no replay claim.
+    // direction stays open and has no replay claim. If this replay does not
+    // finish, the row keeps the first answer, and one more file has the state.
     expected.insert(Path);
     auto Saved = parse(readFile(Path.native()), true, 264);
     if (Saved == V(nullptr))
       return O{{"status", "UNKNOWN"}, {"reason", "no checked evidence"}};
-    V Rebuilt(nullptr);
-    auto Row = rewriteGoal(Text, true, Saved, Rebuilt, false);
+    auto State = (Stem + ".replay.json").str();
+    O Row;
+    if (opt.replay) {
+      V Rebuilt(nullptr);
+      Row = rewriteGoal(Text, true, Saved, Rebuilt, false);
+      if (fs::exists(opt.out / State)) {
+        expected.insert(opt.out / State);
+        auto Recorded = load(opt.out / State);
+        require(obj(Recorded).size() == 2 &&
+                    str(obj(Recorded), "replay") != "ACCEPTED",
+                "invalid replay state");
+        restoreReplay(Row, obj(Recorded));
+      }
+    } else {
+      auto Replay = replayOwn(Text, true, Saved);
+      if (Replay.State == "ACCEPTED" &&
+          str(Replay.Answer, "status") != str(First, "status"))
+        Replay = {"REJECTED", "replay status mismatch", {}};
+      if (Replay.State == "ACCEPTED") {
+        Row = std::move(Replay.Answer);
+      } else {
+        O Recorded{{"replay", Replay.State}, {"replayReason", Replay.Reason}};
+        Row = checkedPart(std::move(First), obj(Saved));
+        for (const auto &KV : Recorded)
+          Row[KV.first] = KV.second;
+        artifact(opt, State, bytes(V(std::move(Recorded))) + "\n");
+      }
+    }
     Row["certificate"] = Cert;
     return Row;
+  }
+
+  // Give the row of a first check the form that a replay of its certificate
+  // makes. A direction without evidence has only its status and its reason.
+  static O checkedPart(O Row, const O &Certificate) {
+    const auto *Limits = Certificate.getObject("open");
+    Row["scope"] = "Rewrite";
+    for (StringRef Name : {"forward", "reverse"}) {
+      if (field(Certificate, Name) == V(nullptr)) {
+        auto Limit = Limits ? Limits->getString(Name) : std::nullopt;
+        Row[Name] = O{{"status", Limit ? "TIMEOUT" : "UNKNOWN"},
+                      {"reason", Limit.value_or("no checked evidence").str()}};
+      }
+      if (object(Row, Name).getString("scope") == "ValueSlice")
+        Row["scope"] = "ValueSlice";
+    }
+    return Row;
+  }
+
+  // Count the states of the replays in the rows of a translation check.
+  static void countReplays(V &Summary, const O &Rows) {
+    for (const auto &KV : Rows)
+      Verdict::countReplay(Summary, obj(KV.second));
   }
 
   void checkTranslation(StringRef IR, StringRef Dump, O &Report, O &Counts) {
@@ -2280,7 +2331,9 @@ struct Session {
     Summary.add(Counts);
     Request["format"] = "NativeTranslation/v1";
     Request["counts"] = std::move(Counts);
-    Request["summary"] = Summary.summary();
+    auto Totals = Summary.summary();
+    countReplays(Totals, object(Request, "functions"));
+    Request["summary"] = Totals;
     Request["libraryChecks"] = unsigned(audited);
     artifact(opt, "report.json", bytes(O(Request)) + "\n");
     require(inventory(opt.out) == expected, "unexpected evidence entries");
@@ -2288,13 +2341,13 @@ struct Session {
       require(identity == model(opt), "model changed during proof");
     if (opt.replay) {
       outs() << V(O{{"status", "ACCEPTED"},
-                    {"summary", Summary.summary()},
+                    {"summary", std::move(Totals)},
                     {"libraryChecks", unsigned(audited)}})
              << '\n';
       return 0;
     }
     outs() << V(std::move(Request)) << '\n';
-    return opt.strict ? Summary.status() : 0;
+    return replayStatus(opt.strict ? Summary.status() : 0, Totals);
   }
 
   // Only the original search diagnostics are opaque. Rebuild all semantic
@@ -3716,13 +3769,15 @@ struct Session {
       Verdict v;
       v.add(counts);
       v.add(ValidationCounts);
-      result = O{{"format", "NativeBatch/v1"},
-                 {"engine", "llvm-cpp"},
-                 {"runs", std::move(runs)},
-                 {"digests", std::move(digests)},
-                 {"counts", std::move(counts)},
-                 {"summary", v.summary(ExpectationRefutations)},
-                 {"libraryChecks", unsigned(audited)}};
+      auto Totals = v.summary(ExpectationRefutations);
+      for (const auto &Run : runs)
+        if (const auto *Rows = obj(Run).getObject("validation"))
+          countReplays(Totals, *Rows);
+      result = O{
+          {"format", "NativeBatch/v1"},        {"engine", "llvm-cpp"},
+          {"runs", std::move(runs)},           {"digests", std::move(digests)},
+          {"counts", std::move(counts)},       {"summary", std::move(Totals)},
+          {"libraryChecks", unsigned(audited)}};
       if (PR) {
         auto &Report = *result.getAsObject();
         bool Review = !Base.BaseLLC.empty();
@@ -3757,7 +3812,10 @@ struct Session {
     v.add(object(obj(Result), "counts"));
     if (const auto *Validation = obj(Result).getObject("validationCounts"))
       v.add(*Validation);
-    return Base.strict ? v.status() : v.refuted ? 4 : 0;
+    return replayStatus(Base.strict ? v.status()
+                        : v.refuted ? 4
+                                    : 0,
+                        field(obj(Result), "summary"));
   }
 };
 

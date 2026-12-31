@@ -46,6 +46,17 @@ HARD = [*product(3307124837 * 3908420267), "%r:_(i32) = COPY %z(i32)"]
 # Only the old side can be poison, so the reverse direction has a simple counterexample.
 MIXED = [*HARD[:-1], "%k:_(i32) = G_CONSTANT i32 1", "%s:_(i32) = nuw G_ADD %x, %k", "%d:_(i32) = G_SUB %s, %x",
          "%r:_(i32) = G_MUL %z, %d"]
+# The IR translator gives these operations. The test then exchanges the operands, so the claims of the two directions differ.
+IR = """target triple = "aarch64-unknown-linux-gnu"
+define i32 @right(i32 %x, i32 %y) {
+  %r = add i32 %x, %y
+  ret i32 %r
+}
+define i32 @wrong(i32 %x, i32 %y) {
+  %r = sub i32 %x, %y
+  ret i32 %r
+}
+"""
 ADD, SUB, SWAPPED = [["%r:_(i32) = " + text] for text in ("G_ADD %x, %y", "G_SUB %x, %y", "G_ADD %y, %x")]
 
 
@@ -103,6 +114,14 @@ case "$*" in *" kernel "*)
   exec {sys.executable} "$@" <"$directory/claim" ;;
 esac
 exec {sys.executable} "$@\"""")
+
+
+def translated(row, status, replay):
+    """A row of `gmir validate`. A replay that did not finish accepts no direction."""
+    assert (row["status"], row.get("replay")) == (status, replay), row
+    for side in ("forward", "reverse"):
+        assert row[side]["status"] == status and row[side].get("replay") == ("ACCEPTED" if replay == "ACCEPTED" else None), row
+    assert ("replayReason" in row) == (replay != "ACCEPTED"), row
 
 
 def rejected(directory, change, message):
@@ -172,6 +191,34 @@ if __name__ == "__main__" and sys.argv[1] == "prove":
     first, second = report["results"]
     assert (first["status"], first["replay"], first["replayReason"]) == ("PROVED", "REJECTED", "rewrite claim rejected"), report
     assert (second["status"], second["replay"]) == ("REFUTED", "ACCEPTED"), report
+    # The translation check also replays its certificates. Each function keeps its verdict.
+    Path("translated.ll").write_text(IR)
+    subprocess.run([os.environ["GMIR_LLC"], "-O0", "-global-isel", "-stop-after=ir-translator", "translated.ll", "-o", "translated.mir"], check=True)
+    text = Path("translated.mir").read_text()
+    for name in ("ADD", "SUB"):
+        assert text.count(f"G_{name} %0, %1") == 1, text
+        text = text.replace(f"G_{name} %0, %1", f"G_{name} %1, %0")
+    Path("translated.mir").write_text(text)
+    for name, options, answer, code, state in (
+            ("later-ir", [], "exit 124", 9, "NOT_FINISHED"), ("later-ir-strict", ["--strict-ci"], "exit 124", 4, "NOT_FINISHED"),
+            ("refused-ir", ["--strict-ci"], "echo 'Claim.lean:9:0: error: unsolved goals'; exit 1", 2, "REJECTED")):
+        report = run("validate", "translated.ll", "translated.mir", *options, "--output", name + "-files", code=code, env=repeated(name, answer))
+        translated(report["functions"]["right"], "PROVED", state)
+        translated(report["functions"]["wrong"], "REFUTED", "ACCEPTED")
+        assert (report["counts"], report["summary"]["replay"]) == ({"PROVED": 1, "REFUTED": 1}, {state: 1}), report
+    # `gmir review` makes the same check for the output of the head compiler. Both compilers here exchange the operands.
+    exchange = Path("exchange").resolve()
+    exchange.write_text(f"""#!/bin/sh
+set -eu
+"{os.environ['GMIR_LLC']}" "$@" >exchange.out
+sed 's/G_ADD %0, %1/G_ADD %1, %0/' exchange.out
+""")
+    exchange.chmod(0o700)
+    Path("review.ll").write_text("; RUN: llc -O0 -global-isel -stop-after=ir-translator %s -o -\n" + IR.split("define i32 @wrong")[0])
+    report = run("review", "review.ll", "--base-llc", exchange, "--head-llc", exchange, "--output", "later-review-files", code=9,
+                 env=repeated("later-review", "exit 124"))
+    translated(report["runs"][0]["validation"]["right"], "PROVED", "NOT_FINISHED")
+    assert (report["validationCounts"], report["summary"]["replay"]) == ({"PROVED": 1}, {"NOT_FINISHED": 1}), report
     # A library that Lean cannot load is an error of the installation. It gives no verdict for a new claim.
     lost = bridge("no-library", f"""case "$*" in *" kernel "*) echo "Claim.lean:1:0: error: {MISSING}"; exit 1 ;; esac
 exec {sys.executable} "$@\"""")
@@ -185,9 +232,21 @@ if __name__ == "__main__" and sys.argv[1] == "replay":
         report = run("replay", "--strict", "--evidence", directory, code=0)
         assert (report["status"], report["summary"]["verdict"]) == ("ACCEPTED", verdict), report
     # The state of a replay belongs to the run that made the evidence. This replay checks each certificate.
-    for name in ("later", "later-equiv"):
+    for name in ("later", "later-equiv", "later-ir", "later-ir-strict"):
         report = run("replay", "--strict", "--evidence", name + "-files", code=0)
         assert (report["status"], report["summary"]["replay"]) == ("ACCEPTED", {"NOT_FINISHED": 1}), report
+    # Replay of a review needs the same compilers.
+    report = run("replay", "--strict", "--evidence", "later-review-files", "--base-llc", Path("exchange").resolve(),
+                 "--head-llc", Path("exchange").resolve(), code=0)
+    assert (report["status"], report["summary"]["replay"]) == ("ACCEPTED", {"NOT_FINISHED": 1}), report
+    error = run("replay", "--strict", "--evidence", "refused-ir-files", code=2)
+    assert "the run that made this evidence rejected a certificate" in error, error
+    # The report has the state, so the evidence cannot lose its file.
+    lost = Path(shutil.copytree("later-ir-files", "lost-state"))
+    state, = lost.glob("*.replay.json")
+    state.unlink()
+    error = run("replay", "--strict", "--evidence", lost, code=2)
+    assert "mismatched report.json" in error, error
     for status, message in (("PROVED", "missing recorded claim"), ("UNKNOWN", "invalid unresolved proof diagnostic")):
         rejected("stopped", lambda text: text.replace('"status":"TIMEOUT"', f'"status":"{status}"'), message)
         rejected("files", lambda text: text.replace('"status":"TIMEOUT"', f'"status":"{status}"'), "rewrite report digest mismatch")

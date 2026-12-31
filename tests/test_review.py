@@ -51,3 +51,53 @@ class Review(unittest.TestCase):
                     with self.assertRaisesRegex(ValueError, "mismatch"):
                         review.verify_mir({path: text})
                 self.assertFalse(path.with_suffix(".gmir").exists())
+
+    def report(self, **rows):
+        """The report of the bot for one rule. The product answers with these fields for its two directions."""
+        rule = {"name": "rule", "forward": "forward text", "reverse": "reverse text"}
+
+        def product(*args):
+            files = args[2:args.index("--output")]
+            batch = Path(args[-1])
+            batch.mkdir()
+            results = []
+            for file, side in zip(files, ("forward", "reverse"), strict=True):
+                digest = hashlib.sha256(rule[side].encode()).hexdigest()
+                (batch / f"{digest}.gmir").write_text(side)
+                results.append(dict(file=str(file), rewrite=f"{digest}.mir", certificate=f"{digest}.gmir",
+                                    status="PROVED", replay="ACCEPTED") | rows.get(side, {}))
+            return json.dumps({"results": results})
+
+        with tempfile.TemporaryDirectory() as tmp, patch.object(review.tablegen, "extract", return_value=[rule]), \
+                patch.object(review, "run", side_effect=product):
+            text, success = review.check_tablegen(None, None, "rule", Path(tmp))
+            return text, success, {path.name: path.read_text() for path in Path(tmp).glob("*.gmir")}
+
+    def test_proved(self):
+        text, success, certificates = self.report()
+        self.assertTrue(success)
+        self.assertIn("forward PROVED, reverse PROVED", text)
+        self.assertIn("**1/1** scalar", text)
+        self.assertEqual(certificates, {"rule.gmir": "forward", "rule-reverse.gmir": "reverse"})
+
+    def test_replay_not_finished(self):
+        for status, licence in (("PROVED", {}), ("LICENSED", {"licence": {"flags": ["nsz"]}})):
+            with self.subTest(status=status):
+                text, success, certificates = self.report(
+                    reverse=dict(status=status, replay="NOT_FINISHED", replayReason="the cause", **licence))
+                self.assertFalse(success)
+                self.assertIn(f"forward PROVED, reverse REPLAY NOT FINISHED ({status}, the cause)", text)
+                self.assertIn("**0/1** scalar", text)
+                self.assertNotIn("other rewrites are LICENSED", text)
+                self.assertEqual(certificates, {"rule.gmir": "forward"})
+
+    def test_licensed(self):
+        text, success, certificates = self.report(forward=dict(status="LICENSED", licence={"flags": ["nsz", "nnan"]}))
+        self.assertFalse(success)
+        self.assertIn("forward LICENSED (fast-math flags: nsz, nnan), reverse PROVED", text)
+        self.assertIn("**0/1** scalar", text)
+        self.assertIn("**1/1** other rewrites are LICENSED", text)
+        self.assertEqual(certificates, {"rule.gmir": "forward", "rule-reverse.gmir": "reverse"})
+        for change in (dict(status="LICENSED"), dict(licence={"flags": ["nsz"]})):
+            with self.subTest(change=change), self.assertRaisesRegex(ValueError, "licence mismatch"):
+                self.report(forward=change)
