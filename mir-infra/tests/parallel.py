@@ -1,4 +1,5 @@
 """Function workers share local claims and produce evidence that replays serially."""
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -48,6 +49,30 @@ else:
     replay = ["replay", "--strict", "--evidence", output]
     report = json.loads(run(1, 0, *replay, "--no-cache").stdout)
     assert report["status"] == "ACCEPTED" and report["libraryChecks"] == 1
+    # A changed model.json does not agree with the report. If both agree, the evidence is from another revision.
+    model, saved = output / "model.json", output / "report.json"
+    texts = model.read_bytes(), saved.read_bytes()
+    changed = texts[0].replace(b'"mir-infra/lean_bridge.py":"', b'"mir-infra/lean_bridge.py":"0', 1)
+    digests = [hashlib.sha256(text.rstrip(b"\n")).hexdigest().encode() for text in (texts[0], changed)]
+    assert changed != texts[0] and texts[1].count(digests[0]) == 1
+    try:
+        model.write_bytes(changed)
+        assert b"mismatched model.json" in run(1, 2, *replay).stderr
+        saved.write_bytes(texts[1].replace(*digests))
+        assert b"another revision of lean-gmir: make the evidence again" in run(1, 2, *replay).stderr
+    finally:
+        model.write_bytes(texts[0])
+        saved.write_bytes(texts[1])
+    # The capture names the build of mir-llc.
+    capture = output / "input.run"
+    data = capture.read_bytes()
+    start = data.index(b'"compiler":"') + len(b'"compiler":"')
+    try:
+        capture.write_bytes(data[:start] + (b"1" if data[start:start + 1] == b"0" else b"0") + data[start + 1:])
+        stderr = run(1, 2, *replay).stderr
+        assert b"CAPTURE_MISMATCH" in stderr and b"another build of mir-llc: make the evidence again" in stderr, stderr
+    finally:
+        capture.write_bytes(data)
     claim = output / "claim-1.lean"
     original = claim.read_bytes()
     try:

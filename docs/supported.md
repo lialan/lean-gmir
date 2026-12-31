@@ -361,8 +361,12 @@ Replay does these checks:
 - It reads the saved MIR again and makes the statement again.
 - It requires that the statement and the generated Lean text are the same as in
   the evidence.
-- It requires that the Lean sources of the model have the same SHA-256 digests as
-  in the evidence.
+- It requires that the model identity is the same as in the evidence. The identity has the SHA-256 digest of each of
+  these files of `lean-gmir`:
+  - each `.lean` file in `GMIR/` and in `region-core/lean/RegionCore/`
+  - `GMIR.lean`, `AMDGCN.lean` and `region-core/lean/RegionCore.lean`
+  - `lean-toolchain`, `lakefile.toml` and `lake-manifest.json`
+  - `mir-infra/lean_bridge.py`, which starts Lean, and `tests/Trust.lean`, which checks the axioms
 - It gives the Lean text to Lean again. For a counterexample, Lean checks the
   recorded inputs.
 - It makes the check of the Lean library, or it uses a success that is stored on

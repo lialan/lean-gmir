@@ -1243,8 +1243,9 @@ error: the claim keeps the verdict `UNKNOWN`, or `witnessSearch` names the cause
 An earlier version gave `UNKNOWN` with the reason `solver cadical not found at` if the solver was missing. A replay of
 such evidence is never accepted. Make the evidence again.
 
-A certificate is valid only for the same lean-gmir revision. To check it on another
+A certificate or an evidence directory is valid only for the same lean-gmir revision. To check it on another
 computer, build the same revision there.
+[Evidence directories](#evidence-directories) lists the reasons for evidence of another revision.
 [What replay checks](supported.md#what-replay-checks) lists what a replay does not show.
 
 ### Evidence directories
@@ -1258,9 +1259,17 @@ pass again. A replay of `gmir verify --pr` needs the same LLVM objects and compi
 If the directory contains `input.run`, replay also needs the same build of `mir-llc`. See
 [What replay checks](supported.md#what-replay-checks).
 
-Evidence of a function with loads or stores has a version of its memory accesses (`accessFormat` in
-`binding-N.json`). If a different version of gmir made the evidence, replay rejects it and the reason says so. Run the
-command again to make the evidence again.
+Replay rejects evidence from another revision of lean-gmir with exit code 2. In these three cases the reason names the
+cause. Run the command again to make the evidence again.
+
+| What is different | Reason |
+| --- | --- |
+| The build of `mir-llc`, which `input.run` and `right.run` name | `the evidence was made with another build of mir-llc` |
+| The form of the memory accesses of a function with loads or stores (`accessFormat` in `binding-N.json`) | `the evidence is from another version of gmir, with a different form of the memory accesses` |
+| The [model identity](supported.md#what-replay-checks) in `model.json`, for example a Lean source or `lean_bridge.py` | `the evidence is from another revision of lean-gmir` |
+
+Replay stops at the first difference that it finds. If another revision makes a different file in another way, the
+reason is `mismatched` with the name of the file, as for a changed file.
 
 The result `ACCEPTED` means that the evidence agrees with the inputs. Read the verdict in
 `summary`.

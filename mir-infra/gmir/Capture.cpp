@@ -908,6 +908,11 @@ Run capture(const Options &o, const O &req, O &Failure) {
       auto Stored = decode((o.out / RunName).native());
       Frozen.header.erase("cwd");
       Stored.header.erase("cwd");
+      // The digest of mir-llc. A different build is not damaged evidence.
+      require(field(Stored.header, "compiler") ==
+                  field(Frozen.header, "compiler"),
+              "the evidence was made with another build of mir-llc: make the "
+              "evidence again");
       require(Frozen.header == Stored.header && Frozen.skips == Stored.skips &&
                   Frozen.timeline == Stored.timeline &&
                   Frozen.imports == Stored.imports &&

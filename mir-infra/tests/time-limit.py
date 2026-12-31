@@ -321,7 +321,7 @@ if __name__ == "__main__" and sys.argv[1] == "prove":
     counterexample(rows["wide"], [32, 32], 1)
     kinds = attempts("wide-claims")
     assert kinds[0] == "first" and "search" in kinds and "complete" not in kinds, kinds
-    # The bridge reuses the imports only for this beginning of a claim.
+    # The lines that change the last step come after this beginning of a claim.
     assert Path("wide-claims/0.lean").read_text().startswith("import GMIR\nimport GMIR.Simulation\nopen GMIR"), kinds
     # If the first attempt stops at that step and the search finds nothing, the complete proof still gives the verdict.
     refusal = f"echo 'Claim.lean:9:0: error: unsolved goals'; echo {MARK}; exit 1"

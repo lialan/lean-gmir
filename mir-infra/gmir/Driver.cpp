@@ -275,6 +275,16 @@ void artifact(const Options &o, const std::string &name, StringRef content) {
   else
     save(o.out / name, content);
 }
+// Tell if a different revision of the tool made the evidence. The digests of
+// its own files are then different, but model.json still agrees with the
+// report. A changed model.json does not agree.
+static bool isOtherRevision(const Options &Opt, StringRef Model) {
+  auto Saved = readFile((Opt.out / "model.json").native());
+  if (Saved == Model)
+    return false;
+  auto Report = load(Opt.out / "report.json");
+  return obj(Report).getString("model") == sha(StringRef(Saved).rtrim("\n"));
+}
 // Compare the fixed target values in the binding of saved evidence with the
 // values of this version.
 static void checkInterfaceTarget(const O &Saved) {
@@ -552,7 +562,11 @@ struct Session {
   void bindModel() {
     if (identity == V(nullptr))
       identity = model(opt);
-    artifact(opt, "model.json", bytes(identity) + "\n");
+    auto Model = bytes(identity) + "\n";
+    require(!opt.replay || !isOtherRevision(opt, Model),
+            "the evidence is from another revision of lean-gmir: make the "
+            "evidence again");
+    artifact(opt, "model.json", Model);
   }
   Strings bridge = {"python3", "-I", "-S",
                     (opt.root / "mir-infra/lean_bridge.py").string()};
