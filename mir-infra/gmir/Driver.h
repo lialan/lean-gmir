@@ -1,5 +1,6 @@
 #pragma once
 #include "Binding.h"
+#include "llvm/ADT/STLFunctionalExtras.h"
 #include <filesystem>
 namespace llvm {
 class APInt;
@@ -118,5 +119,7 @@ StringRef prepareExpectation(const Options &Opt, StringRef Run, Strings &Args,
 V prepareComparison(const Options &Opt, const O *Saved,
                     std::vector<Options> &Jobs, StringRef Main = {});
 V request(const Options &opt);
+void importPair(const Options &Opt, function_ref<void(unsigned)> Import,
+                O &Failure);
 Run capture(const Options &opt, const O &req, O &Failure);
 } // namespace mir

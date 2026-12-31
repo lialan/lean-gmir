@@ -800,7 +800,7 @@ Run capture(const Options &o, const O &req, O &Failure) {
       GPU |= StringRef(readFile(Path.native())).contains("G_AMDGPU_");
     Flags.push_back(GPU ? "-mtriple=amdgcn-amd-amdhsa" : "-mtriple=aarch64");
   }
-  for (unsigned I = 0; I < (Diff ? 2 : 1); ++I) {
+  auto Import = [&](unsigned I) {
     const auto *FileName = I ? "right.mir" : File ? "input.mir" : "input.ll";
     const auto *RunName = I ? "right.run" : "input.run";
     fs::path Path = o.replay ? o.out / FileName : (I ? o.other : o.source);
@@ -876,7 +876,8 @@ Run capture(const Options &o, const O &req, O &Failure) {
           (Code == "LLVM_YAML_INPUT" || Code == "LLVM_MIR_INPUT" ||
            Code == "LLVM_IR_INPUT")) {
         Context.emit(Reason);
-        return Unsupported(Code, Reason);
+        Unsupported(Code, Reason);
+        return;
       }
       require(false, Reason);
     }
@@ -885,9 +886,11 @@ Run capture(const Options &o, const O &req, O &Failure) {
       FileCheckArgs.insert(FileCheckArgs.begin(), Tool.string());
       FileCheckArgs.push_back("--match-full-lines");
       FileCheckArgs.push_back((o.out / "input.mir").string());
-      if (execute(FileCheckArgs, {}, Printed))
-        return Unsupported("FILECHECK_MISMATCH",
-                           "LLVM FileCheck rejected the MIR expectation");
+      if (execute(FileCheckArgs, {}, Printed)) {
+        Unsupported("FILECHECK_MISMATCH",
+                    "LLVM FileCheck rejected the MIR expectation");
+        return;
+      }
     }
     Context.Fields["code"] = "CAPTURE_MISMATCH";
     auto Frozen = decode((Dir / RunName).native());
@@ -914,10 +917,24 @@ Run capture(const Options &o, const O &req, O &Failure) {
       };
       CheckEndpoints(Frozen.pairs, Stored.pairs);
       CheckEndpoints(Frozen.Modules, Stored.Modules);
-    } else {
+    } else if (!I) {
       fs::copy_file(Dir / Argument, o.out / FileName);
       fs::copy_file(Dir / RunName, o.out / RunName);
     }
+  };
+  // FileCheck reads the first endpoint. Logged imports share the dump pair.
+  if (Diff && !Expectation && !CheckLog && !Interface) {
+    importPair(o, Import, Failure);
+  } else {
+    Import(0);
+    if (Diff && Failure.empty())
+      Import(1);
+  }
+  if (!Failure.empty())
+    return {};
+  if (Diff && !o.replay) {
+    fs::copy_file(o.tmp / "right/input.mir", o.out / "right.mir");
+    fs::copy_file(o.tmp / "right/right.run", o.out / "right.run");
   }
   auto left = (o.out / "input.run").string();
   auto result =

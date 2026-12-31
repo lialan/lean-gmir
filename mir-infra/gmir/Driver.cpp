@@ -12,6 +12,7 @@
 #include <csignal>
 #include <cstdlib>
 #include <cstring>
+#include <deque>
 #include <fcntl.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -215,13 +216,16 @@ fs::path scratch;
 
 // A proof can exit through require() or stopReplay(). Even on these paths the
 // parent must wait for its workers before removing their scratch directories.
-struct FunctionWorker {
+struct WorkerProcess {
   pid_t PID;
   fs::path Dir;
   std::string Name;
   std::set<std::string> Statements;
+  std::optional<int> ExitCode;
 
   int wait() const {
+    if (ExitCode)
+      return *ExitCode;
     int Status;
     while (::waitpid(PID, &Status, 0) < 0)
       if (errno != EINTR)
@@ -229,7 +233,39 @@ struct FunctionWorker {
     return WIFEXITED(Status) ? WEXITSTATUS(Status) : -1;
   }
 };
-SmallVector<FunctionWorker, 4> Workers;
+std::deque<WorkerProcess> Workers;
+
+// Keep diagnostics private until the parent reaches this input.
+pid_t startWorker(const fs::path &Dir) {
+  outs().flush();
+  pid_t Child = ::fork();
+  if (Child)
+    return Child;
+  Workers.clear();
+  scratch.clear();
+  std::error_code Error;
+  if (!fs::create_directory(Dir, Error))
+    ::_exit(127);
+  int File = ::open((Dir / "log").c_str(), O_CREAT | O_WRONLY, 0600);
+  if (File < 0 || ::dup2(File, STDERR_FILENO) < 0)
+    ::_exit(127);
+  if (File != STDERR_FILENO)
+    ::close(File);
+  return 0;
+}
+
+WorkerProcess finishWorker(StringRef Error) {
+  auto Worker = std::move(Workers.front());
+  Workers.pop_front();
+  int Status = Worker.wait();
+  auto Log = Worker.Dir / "log";
+  if (fs::exists(Log))
+    errs() << readFile(Log.native());
+  require(Status >= 0 && Status != 127, Error);
+  if (Status)
+    std::exit(Status);
+  return Worker;
+}
 
 unsigned functionJobs() {
   unsigned Jobs;
@@ -3153,15 +3189,7 @@ struct Session {
       counts[Status] = counts.getInteger(Status).value_or(0) + 1;
     };
     auto Collect = [&] {
-      FunctionWorker Worker = std::move(Workers.front());
-      Workers.erase(Workers.begin());
-      int Status = Worker.wait();
-      auto Log = Worker.Dir / "log";
-      if (fs::exists(Log))
-        errs() << readFile(Log.native());
-      require(Status >= 0 && Status != 127, "function worker stopped");
-      if (Status)
-        std::exit(Status);
+      auto Worker = finishWorker("function worker stopped");
       auto Reply = parse(readFile((Worker.Dir / "answer").native()), true, 264);
       for (const auto &File : array(obj(Reply), "files"))
         expected.insert(o.out / File.getAsString()->str());
@@ -3170,9 +3198,11 @@ struct Session {
       Record(Worker.Name, std::move(*Reply.getAsObject()->getObject("row")));
       fs::remove_all(Worker.Dir);
     };
+    unsigned Running = 0;
     auto Drain = [&] {
       while (!Workers.empty())
         Collect();
+      Running = 0;
     };
     for (unsigned i = 0; i < pairs.size(); i++) {
       auto &p = r.pairs[i];
@@ -3247,8 +3277,23 @@ struct Session {
       bool InWorker = false;
       if (Jobs > 1 && audited && needsModel && kind != "UNKNOWN" &&
           kind != "UNSUPPORTED") {
-        if (Workers.size() == Jobs)
-          Collect();
+        // A slow first function must not leave a slot idle. Keep completed
+        // workers in input order until their diagnostics and claims are due.
+        if (Running == Jobs) {
+          int Status;
+          pid_t Child;
+          do {
+            Child = ::waitpid(-1, &Status, 0);
+          } while (Child < 0 && errno == EINTR);
+          auto It = llvm::find_if(Workers, [&](const WorkerProcess &Worker) {
+            return !Worker.ExitCode && Worker.PID == Child;
+          });
+          require(It != Workers.end(), "lost function worker");
+          It->ExitCode = WIFEXITED(Status) ? WEXITSTATUS(Status) : -1;
+          --Running;
+          while (!Workers.empty() && Workers.front().ExitCode)
+            Collect();
+        }
         // A repeated statement must use the first local theorem and its
         // original claim path, including during strict replay.
         std::set<std::string> Statements;
@@ -3259,7 +3304,7 @@ struct Session {
               if (!localClaims.count(Statement))
                 Statements.insert(std::move(Statement));
             }
-        if (llvm::any_of(Workers, [&](const FunctionWorker &Worker) {
+        if (llvm::any_of(Workers, [&](const WorkerProcess &Worker) {
               return llvm::any_of(Statements, [&](const std::string &Key) {
                 return Worker.Statements.count(Key);
               });
@@ -3267,29 +3312,19 @@ struct Session {
           Drain();
 
         auto Dir = o.tmp / ("pair-" + std::to_string(i));
-        outs().flush();
-        pid_t Child = ::fork();
+        pid_t Child = startWorker(Dir);
         if (Child > 0) {
-          Workers.push_back({Child, Dir, fn, std::move(Statements)});
+          Workers.push_back({Child, Dir, fn, std::move(Statements), {}});
+          ++Running;
           continue;
         }
         if (Child < 0) {
           Drain();
           Jobs = 1;
         } else {
-          Workers.clear();
-          scratch.clear();
           expected.clear();
           InWorker = true;
           o.tmp = Dir;
-          std::error_code Error;
-          if (!fs::create_directory(Dir, Error))
-            ::_exit(127);
-          int File = ::open((Dir / "log").c_str(), O_CREAT | O_WRONLY, 0600);
-          if (File < 0 || ::dup2(File, STDERR_FILENO) < 0)
-            ::_exit(127);
-          if (File != STDERR_FILENO)
-            ::close(File);
         }
       }
       O NewClaims;
@@ -4386,5 +4421,33 @@ int mainImpl(int argc, char **argv) {
   return Status;
 }
 } // namespace
+
+void importPair(const Options &Opt, function_ref<void(unsigned)> Import,
+                O &Failure) {
+  // Each compiler needs its own working directory, environment and timeout.
+  auto Dir = Opt.tmp / "import";
+  pid_t Child = functionJobs() > 1 ? startWorker(Dir) : -1;
+  if (!Child) {
+    Import(1);
+    save(Dir / "answer", bytes(std::move(Failure)));
+    ::_exit(0);
+  }
+  if (Child > 0)
+    Workers.push_back({Child, Dir, {}, {}, {}});
+  Import(0);
+  if (Child < 0) {
+    if (Failure.empty())
+      Import(1);
+    return;
+  }
+  if (Failure.empty()) {
+    finishWorker("import worker stopped");
+    Failure = obj(parse(readFile((Dir / "answer").native())));
+  } else {
+    Workers.front().wait();
+    Workers.pop_front();
+  }
+  fs::remove_all(Dir);
+}
 } // namespace mir
 int main(int argc, char **argv) { return mir::mainImpl(argc, argv); }
