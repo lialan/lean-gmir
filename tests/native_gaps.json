@@ -12,7 +12,7 @@
  },
  "test_flags.Production": {
   "UNKNOWN": {
-   "kernel did not discharge the complete claim": "i64_add_nsw_drop i64_add_nuw_drop i64_sub_nsw_drop i96_add_nsw_drop i96_add_nuw_drop i96_sub_nsw_drop or_disjoint_is_add or_disjoint_is_xor or_masked"
+   "kernel did not discharge the complete claim": "or_disjoint_is_add or_disjoint_is_xor or_masked"
   }
  }
 }

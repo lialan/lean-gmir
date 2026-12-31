@@ -119,6 +119,36 @@ def byteCovered (z o m r : BitVec w) (i : Fin w) : Bool :=
     m.getLsbD i.val && (if r.getLsbD i.val then o.extractLsb' j 8 != 0
       else z.extractLsb' j 8 == BitVec.allOnes 8)
 
+/-- The same for a word with known bits. -/
+theorem orcWordMask (x z o m r : BitVec w) (hxz : x &&& z = 0) (hxo : x &&& o = o)
+    (hc : ∀ j, byteCovered z o m r j = true) : orcWord x &&& m = r := by
+  apply BitVec.eq_of_getLsbD_eq
+  intro j hj
+  rw [BitVec.getLsbD_and, orcBit x j hj]
+  have a := congrArg (fun v : BitVec w => v.extractLsb' (j / 8 * 8) 8) hxz
+  have b := congrArg (fun v : BitVec w => v.extractLsb' (j / 8 * 8) 8) hxo
+  simp only [BitVec.extractLsb'_and] at a b
+  specialize hc ⟨j,hj⟩
+  cases hm : m.getLsbD j <;> cases hr : r.getLsbD j <;>
+    simp [byteCovered, hm, hr] at hc ⊢
+  · rw [show (255#8) = BitVec.allOnes 8 from rfl] at hc
+    rw [hc, BitVec.and_allOnes] at a
+    simpa using a
+  · intro h
+    exact hc (by simpa [h] using b.symm)
+
+/-- One bits of an operand of `G_OR` are known. -/
+theorem orcOr (v : Value w) (o m r : BitVec w) (hc : ∀ j, byteCovered 0 o m r j = true) :
+    Refines (band (orcVal (bor v (.val o))) (.val m)) (.val r) := by
+  cases v with
+  | poison => trivial
+  | val x =>
+    refine orcWordMask (x ||| o) 0 o m r (by simp) ?_ hc
+    apply BitVec.eq_of_getLsbD_eq
+    intro i hi
+    simp only [BitVec.getLsbD_and, BitVec.getLsbD_or]
+    cases x.getLsbD i <;> cases o.getLsbD i <;> rfl
+
 theorem orcMask (e : Env) (w i : Nat) (z o m r : BitVec w)
     (he : (e.facts w i).Contains (e.read w i))
     (hg : (Guard.knownBits w i z o).holds e)
@@ -132,20 +162,6 @@ theorem orcMask (e : Env) (w i : Nat) (z o m r : BitVec w)
     simp only [Guard.holds, Bool.and_eq_true, beq_iff_eq] at hg
     have hxz : x &&& z = 0 := by rw [← hg.1, ← BitVec.and_assoc, hz]; simp
     have hxo : x &&& o = o := by rw [← hg.2, ← BitVec.and_assoc, ho]
-    change orcWord x &&& m = r
-    apply BitVec.eq_of_getLsbD_eq
-    intro j hj
-    rw [BitVec.getLsbD_and, orcBit x j hj]
-    have a := congrArg (fun v : BitVec w => v.extractLsb' (j / 8 * 8) 8) hxz
-    have b := congrArg (fun v : BitVec w => v.extractLsb' (j / 8 * 8) 8) hxo
-    simp only [BitVec.extractLsb'_and] at a b
-    specialize hc ⟨j,hj⟩
-    cases hm : m.getLsbD j <;> cases hr : r.getLsbD j <;>
-      simp [byteCovered, hm, hr] at hc ⊢
-    · rw [show (255#8) = BitVec.allOnes 8 from rfl] at hc
-      rw [hc, BitVec.and_allOnes] at a
-      simpa using a
-    · intro h
-      exact hc (by simpa [h] using b.symm)
+    exact orcWordMask x z o m r hxz hxo hc
 
 end GMIR.Transfer

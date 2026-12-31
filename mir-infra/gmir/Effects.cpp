@@ -770,24 +770,27 @@ theorem verified : ChoiceValid (before.map ChoiceInst.det) afterSites ins outs :
     Op.eval, strict, add, sub, extractBits, band, bor, compareVal, requireBit, resizeVal, choose, anyext,
     reverseVal, Count.eval,
     Flags.maskedDisjoint, BitVec.ofBool, BitVec.setWidth_add, BitVec.setWidth_setWidth_of_le]
-  all_goals simp [Refines]
 )";
-    if (llvm::any_of(Before, [](const V &MI) {
-          return arr(MI)[3] == "G_UNMERGE_VALUES";
-        }))
+    auto Has = [&](std::initializer_list<StringRef> Ops) {
+      return llvm::any_of(Before, [&](const V &MI) {
+        return llvm::is_contained(Ops, *arr(MI)[3].getAsString());
+      });
+    };
+    // Without another proof below, compare the low bits of the narrow values.
+    bool Words = Has({"G_AND", "G_BITREVERSE", "G_BSWAP", "G_SMIN", "G_SMAX"});
+    if (Words || Has({"G_UNMERGE_VALUES", "G_FCOPYSIGN"}))
+      S << "  all_goals simp [Refines]\n";
+    else
+      S << "  all_goals try simp [Refines]\n  all_goals narrowWords\n";
+    if (Has({"G_UNMERGE_VALUES"}))
       S << R"(  all_goals repeat' apply And.intro
   all_goals
     congr 1 <;> apply BitVec.eq_of_getLsbD_eq <;> intro i hi <;>
       simp only [BitVec.getLsbD_setWidth, BitVec.getLsbD_ushiftRight, hi] <;> grind
 )";
-    if (llvm::any_of(Before,
-                     [](const V &MI) { return arr(MI)[3] == "G_FCOPYSIGN"; }))
+    if (Has({"G_FCOPYSIGN"}))
       emitSignBits(S);
-    else if (llvm::any_of(Before, [](const V &MI) {
-               const auto &Op = arr(MI)[3];
-               return Op == "G_AND" || Op == "G_BITREVERSE" ||
-                      Op == "G_BSWAP" || Op == "G_SMIN" || Op == "G_SMAX";
-             }))
+    else if (Words)
       emitWordProof(S, object(Binding, "dag"), array(obj(Streams[1]), "insts"));
     S << R"(theorem programVerified : beforeP.Refines afterP :=
   ChoiceProgram.refines_of_blocks (fun _ => {}) (by decide +kernel)

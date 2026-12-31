@@ -422,7 +422,8 @@ void emitValid(raw_ostream &S, const O &Dag, unsigned CoinCount,
   bool Saturating = false, Modular = false, Division = false;
   bool Population = false, Unmerge = false, MultiplyOverflow = false;
   bool FPCompare = false;
-  bool SplitWord = false, Carry = false, Compare = false, BooleanXor = false;
+  bool SplitWord = false, Carry = false, Overflow = false, Compare = false,
+       BooleanXor = false;
   std::set<unsigned> RotateWidths;
   bool SignedMinMax = false, UnsignedMinMax = false, BitOps = false,
        TrailingPoison = false;
@@ -439,6 +440,9 @@ void emitValid(raw_ostream &S, const O &Dag, unsigned CoinCount,
     MultiplyOverflow |= Op == "G_SMULO" || Op == "G_UMULO";
     Unmerge |= Op == "G_UNMERGE_VALUES";
     Carry |= Op == "G_UADDE" || Op == "G_USUBE";
+    Overflow |= llvm::is_contained(
+        {"G_UADDO", "G_USUBO", "G_SADDO", "G_SSUBO", "G_UMULO", "G_SMULO"},
+        *Op.getAsString());
     SplitWord |=
         Op == "G_SELECT" || Op.getAsString()->starts_with("G_SEXT_INREG:");
     TrailingPoison |= Coins && Op == "G_CTTZ_ZERO_POISON";
@@ -594,6 +598,8 @@ void emitValid(raw_ostream &S, const O &Dag, unsigned CoinCount,
     S << R"(  all_goals try
     simp only [RISCV.orcTrunc]
     exact Refines.refl _
+  all_goals try
+    exact Transfer.orcOr _ _ _ _ (by decide)
 )";
   if (Intrinsic)
     S << R"(  all_goals try
@@ -646,7 +652,7 @@ void emitValid(raw_ostream &S, const O &Dag, unsigned CoinCount,
       band, bor, bxor, add, sub, strict, choose, shift, compareVal, requireBit,
       Count.eval, Refines] at *
   all_goals repeat' (split <;> try simp [Refines, strict, compareVal, choose])
-  all_goals grind
+  all_goals first | knownWords | grind
 )";
     return;
   }
@@ -697,7 +703,8 @@ void emitValid(raw_ostream &S, const O &Dag, unsigned CoinCount,
   // A lane of the target can come from several parts, each with its own tests
   // of the index. Decide them from the tests of the source lane, before each
   // case split on a lane value makes a copy of all tests.
-  bool Indexed = Repack && !Coins && !Division && !DefinedEntry &&
+  // The test of an overflow flag is not a test of an index.
+  bool Indexed = Repack && !Overflow && !Coins && !Division && !DefinedEntry &&
                  !FreezeInputs && Guard[0] == "true" &&
                  llvm::any_of(array(Dag, "nodes"), [](const V &Node) {
                    return arr(Node)[0] == "require";
@@ -738,6 +745,25 @@ void emitValid(raw_ostream &S, const O &Dag, unsigned CoinCount,
   if (Division) {
     divisionProof(S, Dag);
     return;
+  }
+  // An overflow flag and the comparisons that compute it, a wide sum and its
+  // lanes, or the parts of a word. The bit expansion below does not close these.
+  // Each step has its own limit, so that a failure does not end the proof.
+  bool Parts = Unmerge || llvm::any_of(array(Dag, "nodes"), [](const V &Node) {
+                 return arr(Node)[0] == "G_MERGE_VALUES";
+               });
+  if (Carry || Overflow ||
+      (Parts && Used.size() <= 4 && array(Dag, "nodes").size() <= 16)) {
+    S << "try\n    first\n";
+    if (Carry && Parts)
+      S << "    | (within 400 carryChain; done)\n";
+    if (MultiplyOverflow)
+      S << "    | (within 400 overflowWords; done)\n"
+           "    | (within 200 wordArith; done)\n";
+    else
+      S << "    | (within 200 wordArith; done)\n"
+           "    | (within 400 overflowWords; done)\n";
+    S << "  all_goals ";
   }
   // Simplify the widened operations and their truncations together,
   // before expanding the arithmetic into individual bit obligations.

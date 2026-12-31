@@ -180,6 +180,9 @@ import GMIR.Interval
 import GMIR.InRange
 import GMIR.KernelRfl
 import GMIR.LaneIndex
+import GMIR.NarrowWords
+import GMIR.CarryChain
+import GMIR.WordArith
 import GMIR.LaneLift
 import GMIR.FPReading
 import GMIR.MemoryReading
