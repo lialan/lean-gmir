@@ -186,6 +186,7 @@ of them, the answer is `TIMEOUT`, also if a different attempt failed for a diffe
 | `ACCEPTED` | `gmir replay --strict --evidence` | The replay accepted the evidence. Read the verdict in `summary`: accepted evidence can contain `REFUTED`, `TIMEOUT` or `UNKNOWN`. |
 | `REPLAY_REJECTED` | `gmir replay CERTIFICATE`, on standard error | The certificate does not agree with the input, the model or the tool. |
 | `REPLAY_INCOMPLETE` | `gmir replay`, `gmir prove` and `gmir verify`, on standard error | A replay did not finish. A time limit ended a process, Lean stopped, or Lean could not read its library because another process was building it. This says nothing about the evidence. The reason names the cause. |
+| `LEAN_LIBRARY` | each command that starts a new proof, on standard error | Lean could not load a file of the library. The reason names the file. The usual cause is a `lake build` in the same directory. The command stops with exit code 2 and gives no verdict, because this says nothing about the claim. |
 
 A function can have the status `UNSUPPORTED` and also have a `valueSlice` with
 the status `PROVED`. In that case the tool proved one value, but the function
@@ -230,8 +231,24 @@ text names the step and the limit. Other examples are an incorrect option, a fil
 command line in a test that the tool cannot read, and a Lean installation that
 does not work. Exit code 1 also occurs if the C++ backend is not built.
 
-`gmir prove` and `gmir verify` replay each certificate before they report it. If this replay does not
-finish, the command prints `REPLAY_INCOMPLETE`, reports no verdict and gives exit code 9.
+`gmir prove` and `gmir verify` replay each certificate before they report it. The field `replay` of a
+result has the answer:
+
+| `replay` | Meaning | Exit code |
+| --- | --- | --- |
+| `ACCEPTED` | The replay checked the certificate. | From the tables above |
+| `NOT_FINISHED` | The replay stopped before it had an answer. The verdict stays, because Lean checked the claim before the replay. Run `gmir replay` on the certificate. | 9, or 4 for a counterexample with `--strict-ci` |
+| `REJECTED` | The replay rejected the certificate. This is a defect of the tool. Do not use the verdict. | 2 |
+
+The last two states have the cause in the field `replayReason`, and the field `replay` of the summary
+counts them. The exit code is not 0, also without `--strict-ci`. `gmir verify` reports all files of
+the batch. If the files have different states, the first line of this list that applies gives the exit code:
+
+1. 2 for a rejected certificate.
+2. 1 for `TOOL_ERROR`, then 2 for `INVALID_INPUT`.
+3. 4 for `REFUTED` with `--strict-ci`.
+4. 9 for a replay that did not finish.
+5. The exit code of the verdict.
 
 ## What a `PROVED` result depends on
 

@@ -1047,6 +1047,10 @@ rejection prints `REPLAY_REJECTED` and the reason on standard error.
 
 A replay that does not finish is not a rejection. It prints `REPLAY_INCOMPLETE` with the cause and
 gives exit code 9. If the cause is the time limit of a Lean process, increase it with `--lean-seconds`.
+In `gmir prove` and `gmir verify`, the result keeps its verdict and has `"replay": "NOT_FINISHED"`. See
+[the states of a replay](supported.md#exit-codes). A report of `gmir verify` keeps this state, and
+`gmir replay --strict --evidence` accepts the report if it can check each certificate. It rejects a
+report with the state `REJECTED`.
 Do not run `lake build` in the same directory during a replay. Lake removes the compiled file of a
 module while it builds the module, so Lean cannot load the library at that time.
 

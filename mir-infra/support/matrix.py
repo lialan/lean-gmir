@@ -239,6 +239,8 @@ def anomaly(row):
             if row["observed"] in (PROVED, LICENSED):
                 return "a wrong rewrite was proved"
             return "an identity was refuted" if row["expected"] in (PROVED, LICENSED) else "a counterexample depends on a value that is not known"
+        if row["replay"] == "NOT_FINISHED":
+            return "the replay of the evidence did not finish"
         if row["replay"] != "ACCEPTED":
             return "replay did not accept the evidence"
         if row["scope"] not in ("Rewrite", "Function"):

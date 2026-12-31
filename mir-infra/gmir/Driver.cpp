@@ -11,6 +11,9 @@
 #include <csignal>
 #include <cstdlib>
 #include <cstring>
+#include <fcntl.h>
+#include <sys/wait.h>
+#include <unistd.h>
 namespace mir {
 
 // Format the checked assignment for gmir eval. A bare hex value carries
@@ -98,8 +101,9 @@ constexpr StringLiteral CheckLimit =
 // A replay without --strict reports its error as one JSON line.
 static bool JSONReplay = false;
 constexpr int IncompleteReplay = 9;
+constexpr StringLiteral IncompletePrefix = "replay did not finish: ";
 void stopReplay(StringRef Cause) {
-  auto Reason = ("replay did not finish: " + Cause).str();
+  auto Reason = (IncompletePrefix + Cause).str();
   constexpr StringLiteral Code = "REPLAY_INCOMPLETE";
   if (JSONReplay)
     errs() << V(O{{"diagnostic", Code}, {"reason", Reason}}) << '\n';
@@ -457,6 +461,8 @@ struct Session {
   enum class KernelResult { Checked, Rejected, Timeout };
   // Why the last Lean process ended before it could decide the claim.
   std::string Unfinished;
+  static constexpr StringLiteral LostLibrary =
+      "Lean cannot load the library, or another process builds it: ";
   static std::string unfinished(int Status, StringRef Response) {
     // Lean exits with 1 if it refuses a claim, and the bridge exits with 2 if
     // it does not accept the text. Each other status shows a process that
@@ -469,13 +475,12 @@ struct Session {
         Response.split('\n').first.split(".lean:1:0: error: ").second;
     if (Status && (Message.starts_with("object file '") ||
                    Message.starts_with("failed to read file '")))
-      return ("Lean cannot load the library, or another process builds it: " +
-              Message)
-          .str();
+      return (LostLibrary + Message).str();
     return {};
   }
-  KernelResult kernel(const std::string &Source, std::string &Result,
-                      bool Total, unsigned Seconds) {
+  // Start Lean one time. `Unfinished` tells if Lean had no answer.
+  KernelResult askLean(const std::string &Source, std::string &Result,
+                       bool Total, unsigned Seconds) {
     auto args = bridge;
     args.push_back("kernel");
     args.push_back(std::to_string(Seconds));
@@ -502,10 +507,21 @@ struct Session {
       return KernelResult::Rejected;
     return KernelResult::Checked;
   }
+  // Check a new claim. If Lean cannot load its library, this is an error of the
+  // installation and no answer for the claim.
+  KernelResult kernel(const std::string &Source, std::string &Result,
+                      bool Total, unsigned Seconds) {
+    auto Check = askLean(Source, Result, Total, Seconds);
+    if (StringRef(Unfinished).starts_with(LostLibrary)) {
+      Diagnostic("proof", "LEAN_LIBRARY", opt.source.native()).emit(Unfinished);
+      std::exit(2);
+    }
+    return Check;
+  }
   // Check a recorded claim. Only an answer of Lean can reject the evidence.
   KernelResult replayClaim(const std::string &Claim, std::string &Result,
                            bool Total, unsigned Seconds) {
-    auto Check = kernel(Claim, Result, Total, Seconds);
+    auto Check = askLean(Claim, Result, Total, Seconds);
     if (!Unfinished.empty())
       stopReplay(Unfinished);
     return Check;
@@ -1729,14 +1745,14 @@ struct Session {
       Answer.erase("claim");
       return Answer;
     };
-    kernel(Query, Response, false, Seconds);
+    askLean(Query, Response, false, Seconds);
     auto Values = printedList(Response, "VALUES ");
     auto Core = printedList(Response, "CORE ");
     if (!Values && !Core)
       return Open("the solver gave no answer");
     Answer = Decide(Values.has_value(), Values ? *Values : *Core);
     auto Claim = str(Answer, "claim");
-    if (kernel(Claim, Response, false, Seconds) != KernelResult::Checked) {
+    if (askLean(Claim, Response, false, Seconds) != KernelResult::Checked) {
       Answer.erase("values");
       return Open(Values ? "Lean did not accept the input of the solver"
                          : "the solver found no input with defined values that "
@@ -1942,6 +1958,76 @@ struct Session {
     return Error;
   }
 
+  // The replay of a certificate that this process made. `State` is ACCEPTED,
+  // REJECTED or NOT_FINISHED, and `Reason` has the cause of the last two.
+  struct OwnReplay {
+    StringRef State;
+    std::string Reason;
+    O Answer;
+  };
+
+  // Rebuild the binding and check the exact evidence that will be returned. A
+  // rejection or a limit ends the process of a replay. So a child process does
+  // it, and the verdict of this process and the other files of a batch stay.
+  // The child has the library check of this process.
+  OwnReplay replayOwn(StringRef Text, bool Equiv, const V &Saved) {
+    auto Dir = opt.tmp / "replay";
+    std::error_code Error;
+    fs::remove_all(Dir, Error);
+    require(fs::create_directory(Dir, Error), "replay directory");
+    auto Log = Dir / "log", Answer = Dir / "answer";
+    outs().flush();
+    pid_t Child = ::fork();
+    require(Child >= 0, "cannot start the process of a replay");
+    if (!Child) {
+      // The exit of the child removes only its own files.
+      scratch = opt.tmp = Dir / "files";
+      int File = ::open(Log.c_str(), O_CREAT | O_WRONLY | O_TRUNC, 0600);
+      if (!fs::create_directory(scratch, Error) || File < 0 ||
+          ::dup2(File, STDERR_FILENO) < 0)
+        ::_exit(127);
+      V Rebuilt(nullptr);
+      auto Checked = rewriteGoal(Text, Equiv, Saved, Rebuilt, false);
+      save(Answer, bytes(V(std::move(Checked))));
+      std::exit(0);
+    }
+    int Status = 0;
+    while (::waitpid(Child, &Status, 0) < 0)
+      require(errno == EINTR, "lost the process of a replay");
+    auto Messages = fs::exists(Log) ? readFile(Log.native()) : std::string();
+    errs() << Messages;
+    if (!WIFEXITED(Status) || WEXITSTATUS(Status) == 127)
+      return {"NOT_FINISHED", "the process of the replay stopped", {}};
+    if (!WEXITSTATUS(Status))
+      return {"ACCEPTED", "",
+              O(obj(parse(readFile(Answer.native()), true, 264)))};
+    // The last diagnostic has the cause.
+    std::string Reason = "no reason";
+    auto Last = StringRef(Messages).rsplit("mir-diagnostic: ").second;
+    if (auto Record = json::parse(Last.split('\n').first)) {
+      if (const auto *Fields = Record->getAsObject())
+        Reason = Fields->getString("reason").value_or(Reason).str();
+    } else {
+      llvm::consumeError(Record.takeError());
+    }
+    if (WEXITSTATUS(Status) != IncompleteReplay)
+      return {"REJECTED", Reason, {}};
+    StringRef Cause = Reason;
+    Cause.consume_front(IncompletePrefix);
+    return {"NOT_FINISHED", Cause.str(), {}};
+  }
+
+  // A replay that rejected a certificate or did not finish changes the exit
+  // code of the command, but not the verdict. A counterexample keeps its code.
+  static int replayStatus(int Code, const V &Summary) {
+    const auto *States = obj(Summary).getObject("replay");
+    if (!States)
+      return Code;
+    if (States->get("REJECTED"))
+      return 2;
+    return Code == 1 || Code == 2 || Code == 4 ? Code : IncompleteReplay;
+  }
+
   // The rewrite path decides first, and the function path is the fallback. If
   // the rewrite path rejected the file, `Rejected` has its answer.
   O proveRewrite(StringRef Text, bool Equiv, bool Explain, const fs::path &Path,
@@ -1960,17 +2046,18 @@ struct Session {
                                  Explain && opt.command == "prove");
     if (!Path.empty())
       save(Path, bytes(Certificate) + "\n");
-    // Rebuild the binding and check the exact evidence that will be returned.
     V Saved = Path.empty() ? std::move(Certificate)
                            : parse(readFile(Path.native()), true, 264);
-    V Rebuilt(nullptr);
-    auto Checked = rewriteGoal(Text, Equiv, Saved, Rebuilt, false);
-    require(str(Checked, "status") == str(Row, "status"),
-            "replay status mismatch");
-    Row["replay"] = "ACCEPTED";
-    if (Equiv)
+    auto Replay = replayOwn(Text, Equiv, Saved);
+    if (Replay.State == "ACCEPTED" &&
+        str(Replay.Answer, "status") != str(Row, "status"))
+      Replay = {"REJECTED", "replay status mismatch", {}};
+    Row["replay"] = Replay.State;
+    if (Replay.State != "ACCEPTED")
+      Row["replayReason"] = Replay.Reason;
+    else if (Equiv)
       for (StringRef Name : {"forward", "reverse"})
-        if (object(Checked, Name).get("replay"))
+        if (object(Replay.Answer, Name).get("replay"))
           (*Row.getObject(Name))["replay"] = "ACCEPTED";
     if (Path.empty())
       Row["certificate"] = std::move(Saved);
@@ -2285,9 +2372,30 @@ struct Session {
     } else {
       restoreDiagnostics(Row, Saved, Explain);
     }
-    if (Proof.getAsObject())
+    if (Proof.getAsObject()) {
       Row["certificate"] = Cert;
+      restoreReplay(Row, Saved);
+    }
     return Row;
+  }
+
+  // The state is about the run that made the evidence, so the report keeps it.
+  // This replay checked the certificate without regard to the state.
+  static void restoreReplay(O &Row, const O &Saved) {
+    auto State = str(Saved, "replay");
+    if (State == "ACCEPTED")
+      return;
+    require(State != "REJECTED",
+            "the run that made this evidence rejected a certificate");
+    auto Reason = str(Saved, "replayReason");
+    require(State == "NOT_FINISHED" && !Reason.empty() &&
+                !StringRef(Reason).contains('\n'),
+            "invalid replay state");
+    Row["replay"] = State;
+    Row["replayReason"] = Reason;
+    for (StringRef Side : {"forward", "reverse"})
+      if (auto *Direction = Row.getObject(Side))
+        Direction->erase("replay");
   }
 
   int verifyRewrites(bool Equiv, bool Explain, const O *Request = nullptr) {
@@ -2358,8 +2466,10 @@ struct Session {
       Rows.push_back(std::move(Row));
     }
     auto Totals = Summary.summary();
-    for (const auto &Row : Rows)
+    for (const auto &Row : Rows) {
       Verdict::countPremises(Totals, obj(Row));
+      Verdict::countReplay(Totals, obj(Row));
+    }
     auto &Counts = *Totals.getAsObject();
     Counts["requestedScope"] = "supplied rewrites";
     Counts["coverage"] = double(num(Counts, "attempted")) / Rows.size();
@@ -2384,10 +2494,13 @@ struct Session {
     if (Request)
       return finish(opt, V(std::move(Report)));
     Report["output"] = opt.out.string();
+    int Code = Errors                                  ? 1
+               : Invalid                               ? 2
+               : opt.strict || Status == "UNSUPPORTED" ? Summary.status()
+                                                       : 0;
+    Code = replayStatus(Code, field(Report, "summary"));
     outs() << V(std::move(Report)) << '\n';
-    if (Errors || Invalid)
-      return Errors ? 1 : 2;
-    return opt.strict || Status == "UNSUPPORTED" ? Summary.status() : 0;
+    return Code;
   }
   int rewrite(ArrayRef<char *> Args) {
     const bool Replay = opt.command == "replay";
@@ -2504,10 +2617,13 @@ struct Session {
     Summary.add(O{{str(Row, "status"), 1}});
     auto Totals = Summary.summary();
     Verdict::countPremises(Totals, Row);
-    Row["summary"] = std::move(Totals);
+    Verdict::countReplay(Totals, Row);
     bool Unsupported = Row.getString("status") == "UNSUPPORTED";
+    int Code = replayStatus(
+        opt.strict || (!Replay && Unsupported) ? Summary.status() : 0, Totals);
+    Row["summary"] = std::move(Totals);
     outs() << V(std::move(Row)) << '\n';
-    return opt.strict || (!Replay && Unsupported) ? Summary.status() : 0;
+    return Code;
   }
   // The lines of an interface apply to each function of the pair, so all the
   // functions have the same answer and one file with its proof.

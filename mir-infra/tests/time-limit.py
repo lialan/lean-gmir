@@ -24,6 +24,7 @@ TAIL = '''  attributes #0 = { "target-cpu"="gfx1250" "target-features"="+wavefro
 ...
 '''
 REASON = "time limit of a Lean process: increase it with --lean-seconds"
+MISSING = "object file 'Core.olean' of module GMIR.Core does not exist"
 ONE = ["%r:_(i32) = G_CONSTANT i32 1"]
 
 
@@ -91,6 +92,19 @@ def bridge(name, script):
     return dict(os.environ, PATH=f"{directory}:{os.environ['PATH']}")
 
 
+def repeated(name, answer):
+    """The bridge for a run whose first replay gets this answer. A replay sends a claim that Lean checked before."""
+    return bridge(name, f"""directory=$(dirname "$0")
+case "$*" in *" kernel "*)
+  cat >"$directory/claim"
+  key=$directory/$(sha256sum <"$directory/claim" | cut -c 1-64)
+  if [ -e "$key" ] && ! [ -e "$directory/done" ]; then : >"$directory/done"; {answer}; fi
+  : >"$key"
+  exec {sys.executable} "$@" <"$directory/claim" ;;
+esac
+exec {sys.executable} "$@\"""")
+
+
 def rejected(directory, change, message):
     """A changed report has no acceptance."""
     path = Path(directory) / "report.json"
@@ -136,17 +150,39 @@ if __name__ == "__main__" and sys.argv[1] == "prove":
     stopped(row["forward"])
     assert row["status"] == row["reverse"]["status"] == "REFUTED" and row["replay"] == "ACCEPTED", row
     assert json.loads(Path("mixed.gmir").read_text())["open"] == {"forward": REASON}
-    # The command replays its certificate. Lean checks the claim, and the limit ends the second check.
-    later = bridge("later", f"""case "$*" in *" kernel "*) [ -e later/called ] && exit 124; : > later/called ;; esac
+    # A command replays its certificates. If a replay does not finish, each file keeps its verdict and the exit code is not zero.
+    # A counterexample keeps its exit code.
+    wrong, right = "limit-wrong.mir", "limit-right.mir"
+    for name, options, code in (("later-refuted", ["--strict-ci"], 4), ("later-default", [], 9)):
+        row = run("prove", wrong, *options, code=code, env=repeated(name, "exit 124"))
+        assert (row["status"], row["replay"], row["summary"]["replay"]) == ("REFUTED", "NOT_FINISHED", {"NOT_FINISHED": 1}), row
+        assert "witness" in row and row["replayReason"].startswith("time limit of 90 seconds of a Lean process: "), row
+    for name, options in (("later", []), ("later-equiv", ["--equiv", "--explain"])):
+        report = run("verify", right, wrong, *options, "--output", name + "-files", code=9, env=repeated(name, "exit 124"))
+        first, second = report["results"]
+        assert (first["status"], first["replay"], second["status"], second["replay"]) == ("PROVED", "NOT_FINISHED", "REFUTED", "ACCEPTED"), report
+        assert (report["summary"]["verdict"], report["summary"]["replay"]) == ("REFUTED", {"NOT_FINISHED": 1}), report["summary"]
+    # A rejection has priority over each other exit code.
+    report = run("verify", right, wrong, "--strict-ci", code=2, env=repeated("refused", "echo 'Claim.lean:9:0: error: unsolved goals'; exit 1"))
+    first, second = report["results"]
+    assert (first["status"], first["replay"], first["replayReason"]) == ("PROVED", "REJECTED", "rewrite claim rejected"), report
+    assert (second["status"], second["replay"]) == ("REFUTED", "ACCEPTED"), report
+    # A library that Lean cannot load is an error of the installation. It gives no verdict for a new claim.
+    lost = bridge("no-library", f"""case "$*" in *" kernel "*) echo "Claim.lean:1:0: error: {MISSING}"; exit 1 ;; esac
 exec {sys.executable} "$@\"""")
-    error = run("prove", "limit-right.mir", code=9, env=later)
-    assert "[REPLAY_INCOMPLETE]" in error and "increase it with --lean-seconds" in error, error
+    for command in (["prove", right], ["verify", right, wrong], ["diff", "stopped-0.mir", "stopped-1.mir", "--output", "no-verdict"]):
+        error = run(*command, code=2, env=lost)
+        assert "[LEAN_LIBRARY]" in error and "Lean cannot load the library" in error and MISSING in error, error
 
 if __name__ == "__main__" and sys.argv[1] == "replay":
     # Replay makes no search. It accepts the evidence, and the verdict stays TIMEOUT.
     for directory, verdict in (("stopped", "TIMEOUT"), ("decided", "REFUTED"), ("mixed", "REFUTED"), ("files", "REFUTED"), ("partial", "PARTIAL")):
         report = run("replay", "--strict", "--evidence", directory, code=0)
         assert (report["status"], report["summary"]["verdict"]) == ("ACCEPTED", verdict), report
+    # The state of a replay belongs to the run that made the evidence. This replay checks each certificate.
+    for name in ("later", "later-equiv"):
+        report = run("replay", "--strict", "--evidence", name + "-files", code=0)
+        assert (report["status"], report["summary"]["replay"]) == ("ACCEPTED", {"NOT_FINISHED": 1}), report
     for status, message in (("PROVED", "missing recorded claim"), ("UNKNOWN", "invalid unresolved proof diagnostic")):
         rejected("stopped", lambda text: text.replace('"status":"TIMEOUT"', f'"status":"{status}"'), message)
         rejected("files", lambda text: text.replace('"status":"TIMEOUT"', f'"status":"{status}"'), "rewrite report digest mismatch")
@@ -160,10 +196,9 @@ if __name__ == "__main__" and sys.argv[1] == "replay":
     (lost / "claim-0.lean").unlink()
     run("replay", "--strict", "--evidence", lost, code=2)
     # Only an answer of Lean rejects the evidence. A process that stops, or a library that another process builds, does not.
-    missing = "object file 'Core.olean' of module GMIR.Core does not exist"
     for name, script, cause in (
             ("limit", "exit 124", "time limit of 7 seconds of a Lean process: increase it with --lean-seconds"),
-            ("build", f'echo "Claim.lean:1:0: error: {missing}"; exit 1', missing),
+            ("build", f'echo "Claim.lean:1:0: error: {MISSING}"; exit 1', MISSING),
             ("crash", "exit 139", "Lean stopped with exit status 139"),
             ("refusal", 'echo "Claim.lean:9:0: error: unsolved goals"; exit 1', None)):
         env = bridge(name, script)

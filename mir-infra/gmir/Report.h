@@ -44,6 +44,16 @@ struct Verdict {
     auto Status = str(*Premises, "status");
     Counts[Status] = Counts.getInteger(Status).value_or(0) + 1;
   }
+  // Count the certificates that the replay of this run did not accept.
+  static void countReplay(V &Summary, const O &Row) {
+    auto State = Row.getString("replay");
+    if (!State || *State == "ACCEPTED")
+      return;
+    auto &Counts = *Summary.getAsObject()
+                        ->try_emplace("replay", O{})
+                        .first->second.getAsObject();
+    Counts[*State] = Counts.getInteger(*State).value_or(0) + 1;
+  }
   V summary(unsigned ExpectationRefutations = 0) const {
     static const char *labels[] = {
         "PROVED",  "TOOL_ERROR", "INVALID_INPUT", "UNSUPPORTED", "REFUTED",

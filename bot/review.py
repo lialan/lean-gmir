@@ -23,8 +23,12 @@ LLVM = "https://github.com/llvm/llvm-project"
 def run(*args):
     # Live IR verification may need to build LLVM twice. The verifier
     # enforces separate time limits for each build and proof.
-    timeout = None if args[:2] == (GMIR, "verify") else 180
-    return subprocess.check_output(args, cwd=ROOT, text=True, timeout=timeout)
+    verify = args[:2] == (GMIR, "verify")
+    result = subprocess.run(args, cwd=ROOT, text=True, stdout=subprocess.PIPE, timeout=None if verify else 180)
+    # With exit code 9 the report is complete, and the rows name each replay that did not finish.
+    if result.returncode not in ((0, 9) if verify else (0,)):
+        raise subprocess.CalledProcessError(result.returncode, args, result.stdout)
+    return result.stdout
 
 
 def revision(endpoint):
@@ -52,20 +56,24 @@ def verify_mir(rewrites):
                 raise ValueError("rewrite batch mismatch")
             # An open row has no certificate.
             if row["status"] not in ("UNKNOWN", "TIMEOUT"):
-                if (row["status"] not in ("PROVED", "LICENSED", "REFUTED") or row.get("replay") != "ACCEPTED"
+                if (row["status"] not in ("PROVED", "LICENSED", "REFUTED") or row.get("replay") not in ("ACCEPTED", "NOT_FINISHED")
                         or row.get("certificate") != digest + ".gmir"):
                     raise ValueError("certificate replay mismatch")
                 # The proof of a LICENSED row, and of no other row, uses fast-math flags.
                 if (row["status"] == "LICENSED") != bool(row.get("licence", {}).get("flags")):
                     raise ValueError("licence mismatch")
-                with path.with_suffix(".gmir").open("xb") as f:
-                    f.write((batch / row["certificate"]).read_bytes())
+                if row["replay"] == "ACCEPTED":
+                    with path.with_suffix(".gmir").open("xb") as f:
+                        f.write((batch / row["certificate"]).read_bytes())
             results[path] = row
         return results
 
 
 def direction(result):
     status = result["status"]
+    # Without an accepted replay the verdict does not count, and the report does not have the certificate.
+    if result.get("replay") == "NOT_FINISHED":
+        return f"REPLAY NOT FINISHED ({status}, {result['replayReason']})"
     if status == "REFUTED":
         proof = result["counterexample"]
         inputs = ", ".join(f"{k} = {v}" for k, v in proof["witness"].items())
@@ -97,8 +105,10 @@ def check_tablegen(llvm, rev, selector, out):
         forward = direction(results[out / f"{name}.mir"])
         reverse = direction(results[out / f"{name}-reverse.mir"])
         proved += forward == reverse == "PROVED"
-        statuses = {results[out / f"{name}{side}.mir"]["status"] for side in ("", "-reverse")}
-        licensed += "LICENSED" in statuses <= {"PROVED", "LICENSED"}
+        sides = [results[out / f"{name}{side}.mir"] for side in ("", "-reverse")]
+        statuses = {row["status"] for row in sides}
+        licensed += ("LICENSED" in statuses <= {"PROVED", "LICENSED"}
+                     and all(row.get("replay") != "NOT_FINISHED" for row in sides))
         details.append(f"**`{name}`** — forward {forward}, reverse {reverse}\n\n"
                        f"```llvm\n{rule['forward']}```")
     origin = (f"[Combine.td]({LLVM}/blob/{rev}/llvm/include/{tablegen.COMBINE})"
