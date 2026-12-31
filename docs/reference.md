@@ -1158,9 +1158,9 @@ predicates and nested groups are unsupported.
 # Research tools and historical results
 
 The rest of this page is for work on the Lean library and for the reproduction of old
-measurements. `gmir` does not use these tools. The Python programs in
-[integration](../integration) read MIR with a separate reader, which is no longer a
-part of the product. A number below is a result of the named revision and of that reader. It
+measurements. `gmir` does not use these tools. The Python programs that made many of these
+measurements read MIR with a separate reader. They are deleted, and the revision
+[029a2012](https://github.com/lialan/lean-gmir/tree/029a2012/integration) is the last one that has them. A number below is a result of the named revision and of that reader. It
 says nothing about the inputs that `gmir` supports now.
 
 ## Additional Lean checks

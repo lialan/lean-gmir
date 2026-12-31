@@ -244,16 +244,16 @@ class NoFuzzing(unittest.TestCase):
                            "db.execute(program, row)\nother.step(row)\n", lambda n, _: errors.append(n), None)
         self.assertEqual(errors, [4, 5])
         errors.clear()
-        gate.python_source("import region_choice as choices\nchoices.refines(old, new)\n"
-                           "def check(choices): choices.refines(p, row)\n"
-                           "def inspect(region_context): region_context.Facts().step(row)\n",
+        gate.python_source("import unittest as u\nu.TextTestRunner().run(suite)\n"
+                           "def check(u): u.TextTestRunner().run(row)\n"
+                           "def inspect(unittest): unittest.TextTestRunner().run(row)\n",
                            lambda n, _: errors.append(n), None)
         self.assertEqual(errors, [3, 4])
         for path, source in [
-            ("tests/region_context.py", "class Facts:\n def use(self): self.step(row)"),
-            ("integration/pointer_cases.py", "def step(x): return x\nstep(row)"),
-            ("integration/generic.py", "def timing(samples): return samples[0]"),
-            ("integration/offline.py", "def run(rows): return dict(rows=rows)"),
+            ("tests/other_verdicts.py", "class Forged:\n def use(self): self.step(row)"),
+            ("mir-infra/pointer_cases.py", "def step(x): return x\nstep(row)"),
+            ("mir-infra/generic.py", "def timing(samples): return samples[0]"),
+            ("mir-infra/offline.py", "def run(rows): return dict(rows=rows)"),
         ]:
             with self.subTest(path=path):
                 errors.clear()
@@ -372,7 +372,6 @@ class NoFuzzing(unittest.TestCase):
                 ("py", "unbound evaluator evaluate", "row = [1]\nif ok: row = call('implies', q)[0]['value']\nevaluate(d, [row])"),
                 ("py", "unbound evaluator evaluate", "def build(): return call('implies', q)[0]['value']\nevaluate(d, [build()])"),
                 ("py", "unbound evaluator evaluate", "row = call('implies', q)[0]['value']\nlist(map(lambda row: evaluate(d, [row]), xs))"),
-                ("py", "unbound evaluator region_semantics.function", "from region_semantics import function as semantics\nsemantics(op, t)(42)"),
                 ("py", "evaluator reference worker.call", "from worker import call as send\npartial(send, 'evalBatch')"),
                 ("py", "unbound evaluator worker.evaluate_for", "worker.evaluate_for('check-model', [1], action)"),
                 ("py", "unbound evaluator evaluate", "reply = call('implies', q)\nevaluate(d, [[1]])"),
@@ -505,27 +504,23 @@ call("evalBatch", [dict(dag=d, samples=list(rows_for(d)))])"""),
                 "row = call('implies', q)[0]['value']\nif len(row): evaluate(d, [row])",
                 "row = call('implies', q)[0]['value']\nout = evaluate(d, [row])\nassert_valid(out)",
                 "row = call('implies', q)[0]['value']\nassert_valid(evaluate(d, [row]))",
-                "def f():\n from worker import call as send\n row = call('implies', q)[0]['value']\n"
-                " send('evalBatch', [dict(dag=d, rows=[row])])",
+                "def f():\n row = call('implies', q)[0]['value']\n call('evalBatch', [dict(dag=d, rows=[row])])",
                 "from proof import evaluate as check\ncheck(d, [])",
                 "from worker import call as ask\nask('verifyBatch', [dict(dag=d, samples=[])])",
                 "from worker import exchange\nexchange([('evalBatch', [{'dag':d, 'rows':[]}])])",
                 "row = call('implies', queries)[0]['value']\n"
-                "worker.evaluate_for('check-model', row, lambda: evaluate(d, [row]))",
-                "from worker import call\nreply = call('implies', queries)[0]\n"
+                "evaluate_for('check-model', row, lambda: evaluate(d, [row]))",
+                "reply = call('implies', queries)[0]\n"
                 "row = reply['value']\ncall('evalBatch', [dict(dag=d, rows=[row])])",
             ]:
                 with self.subTest(source=source):
                     path.write_text(source + "\n")
                     self.assertEqual(gate.inspect_source(path), [])
         for filename, source in [
-            ("integration/proof.py", "def decode_certificate(data):\n"
-             "    package = parse(data.decode())\n    proof = package['body']['proof']\n"
-             "    return evaluate(d, [proof['witness']])"),
-            ("integration/mir.py", "def evaluate(dag, row):\n"
+            ("tests/test_worker.py", "def evaluate(dag, row):\n"
              "    return call('eval', [dict(dag=dag, inputs=row)])"),
-            ("integration/worker.py", "def call(method, items):\n    return exchange(items)"),
-            ("integration/worker.py", "def exchange(requests): pass\n"
+            ("tests/test_worker.py", "def call(method, items):\n    return exchange(items)"),
+            ("tests/test_worker.py", "def exchange(requests): pass\n"
              "def call(method, items):\n    return exchange([(method, items)])[0]"),
         ]:
             errors = []

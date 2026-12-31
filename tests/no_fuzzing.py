@@ -305,49 +305,6 @@ EXCEPTIONS = {
     ("GMIR/X86.lean", "lane", "9fdad89bafeb2d964ec1dc80"): "single lane arithmetic on the supplied user operands",
     ("Main.lean", "main", "d85413e268d2a02cff75f1a0"): "dispatch user-supplied worker commands",
     ("tests/Context.lean", "bind", "18d07850427a024fe41d2c8a"): "bind the supplied user definition in the expression environment",
-    ("integration/families/assertions.py", "assertion", "40ba0ef3d1ee4ea94cf7fb0a"): "instruction semantics on user input, solver model or certificate operands",
-    ("integration/families/division.py", "operations.trap", "71f4a04cbd0acd01873f3bfd"): "instruction semantics on user input, solver model or certificate operands",
-    ("integration/families/fixedpoint.py", "operation.traps", "6764f108138bc3ae3d7125ef"): "instruction semantics on user input, solver model or certificate operands",
-    ("integration/families/floats.py", "call.run", "b82c5094e9574fd222079279"): "instruction semantics on user input, solver model or certificate operands",
-    ("integration/families/floats.py", "wide_run", "b966eaaa6dd80ca31acd04c1"): "instruction semantics on user input, solver model or certificate operands",
-    ("integration/family.py", "Operation.__post_init__", "4bef7eee790c188f93117a3f"): "register the evaluator that consumes a user input, solver model or certificate row",
-    ("integration/family.py", "Operation.__post_init__", "705cfdc5d0d3ead570a79203"): "register the evaluator that consumes a user input, solver model or certificate row",
-    ("integration/family.py", "Operation.__post_init__.scoped", "de788b1b5b10779beff32bf3"): "register the evaluator that consumes a user input, solver model or certificate row",
-    ("integration/family.py", "check", "2de6d85afa468190c3446f29"): "register the evaluator that consumes a user input, solver model or certificate row",
-    ("integration/mir.py", "evaluate", "8aa943d67f8faa42b5000b2b"): "encode the bound user input, solver model or certificate row including its vector lanes",
-    ("integration/mir.py", "evaluate_inputs", "f990ec7f5c19bc18f76008e4"): "encode the bound user input, solver model or certificate row including its vector lanes",
-    ("integration/mir.py", "evaluate_inputs.lanes", "9c05d2c9da5898aee809304a"): "encode the bound user input, solver model or certificate row including its vector lanes",
-    ("integration/proof.py", "model_witness", "38ae814c23e1466f21260f79"): "refute_dag solver model or unique empty assignment of a closed user rule",
-    ("integration/proof.py", "decode_certificate.restore", "3dd9bf276b609094c0815141"): "digest-bound certificate witness row restored by the decoder",
-    ("integration/region_choice.py", "evaluate", "3ea377c335b7706c7397ac04"): "one solver model or certificate entry and its explicit choices, including per-path state transitions",
-    ("integration/region_choice.py", "evaluate", "b151b8c34feebde4b45435c1"): "one solver model or certificate entry and its explicit choices, including per-path state transitions",
-    ("integration/region_choice.py", "run_one", "7189b65f6983a9c4f1df8ca3"): "one solver model or certificate entry and its explicit choices, including per-path state transitions",
-    ("integration/region_choice.py", "run_one", "d9bafabd1765fb6377ce5945"): "one solver model or certificate entry and its explicit choices, including per-path state transitions",
-    ("integration/region_choice.py", "jump", "c0a1289bd8674981f12cd6ed"): "one solver model or certificate entry and its explicit choices, including per-path state transitions",
-    ("integration/region_choice.py", "execute", "64d2f718e89a3e7e606dc6ce"): "one solver model or certificate entry and its explicit choices, including per-path state transitions",
-    ("integration/region_choice.py", "execute", "6faeb32ea20be27a9810b22a"): "one solver model or certificate entry and its explicit choices, including per-path state transitions",
-    ("integration/region_choice.py", "behaviors.successors", "0a61ffbc6cdebbec1e246573"): "one solver model or certificate entry and its explicit choices, including per-path state transitions",
-    ("integration/region_choice.py", "behaviors.successors", "02cbe7832620d29062e03b30"): "one solver model or certificate entry and its explicit choices, including per-path state transitions",
-    ("integration/region_choice.py", "paths", "6c76d279995860f5c8308e1f"): "one solver model or certificate entry and its explicit choices, including per-path state transitions",
-    ("integration/region_choice.py", "paths", "0029d6b7ad5c8d0ce6e119db"): "one solver model or certificate entry and its explicit choices, including per-path state transitions",
-    ("integration/region_graph.py", "Builder.operation", "b3e457a258df85e3158c051f"): "inspect trap metadata on the user-supplied instruction",
-    ("integration/region_partial.py", "follow", "5f6f97bb1f323bf270ec4429"): "follow the supplied solver model or certificate row to check lane poison and definedness",
-    ("integration/region_partial.py", "follow", "6faeb32ea20be27a9810b22a"): "follow the supplied solver model or certificate row to check lane poison and definedness",
-    ("integration/region_partial.py", "require_whole_lanes", "d9ebe6cdcb7775fbc523c40d"): "follow the supplied solver model or certificate row to check lane poison and definedness",
-    ("integration/region_partial.py", "require_decided", "e3df023af9ee71f0e3a965fa"): "follow the supplied solver model or certificate row to check lane poison and definedness",
-    ("integration/region_program.py", "can_trap", "462cc5a36f3603a0dc91075c"): "read trap metadata from the parsed user program",
-    ("integration/region_program.py", "Program.instructions", "aebf151c0035e401d9f5d30f"): "read trap metadata from the parsed user program",
-    ("integration/region_semantics.py", "function", "1fc10de787d32e2dda7ec9c1"): "compile instruction semantics for the bound user input, solver model or certificate row",
-    ("integration/region_semantics.py", "compile_operation", "d71c17ce8c0f88cf273947d9"): "compile instruction semantics for the bound user input, solver model or certificate row",
-    ("integration/region_semantics.py", "compile_operation", "075452bc1b4b307b37b8c433"): "compile instruction semantics for the bound user input, solver model or certificate row",
-    ("integration/region_semantics.py", "compile_operation", "d2d5c77c0b5b39a1f6c0bcd5"): "compile instruction semantics for the bound user input, solver model or certificate row",
-    ("integration/region_semantics.py", "compile_operation", "1fc10de787d32e2dda7ec9c1"): "compile instruction semantics for the bound user input, solver model or certificate row",
-    ("integration/region_semantics.py", "traps", "ab95a5e67b2b37c85d69196b"): "trap semantics for a bound user input, solver model or certificate row",
-    ("integration/region_semantics.py", "Semantics", "54909032ee67feb6bab27a65"): "trap semantics for a bound user input, solver model or certificate row",
-    ("integration/traps.py", "", "ad5f2289b95a04decab66471"): "division opcode metadata for user program trap checks, no operand evaluation",
-    ("integration/worker.py", "issue", "ce6dca61867882f71a1173d7"): "worker certificate row or submitted solver witness checked on the bound DAG",
-    ("integration/worker.py", "replay", "0a838a92eb7341f530c77603"): "worker certificate row or submitted solver witness checked on the bound DAG",
-    ("integration/worker.py", "replay", "6303e7eae6963b73e155ee82"): "worker certificate row or submitted solver witness checked on the bound DAG",
     ("region-core/lean/RegionCore/Behavior.lean", "Returns", "01082571cd68db6e2d5dbc37"): "return behavior of the supplied machine as a proposition",
     ("region-core/lean/RegionCore/Behavior.lean", "Undefined", "d668bad39947200fd832d508"): "undefined behavior of the supplied machine as a proposition",
     ("region-core/lean/RegionCore/Behavior.lean", "Path", "9a218f9e56c0c084da4792f4"): "quantified path relation for the submitted machine",
@@ -358,10 +315,6 @@ EXCEPTIONS = {
     ("region-core/lean/RegionCore/Relation.lean", "test", "f1812d75f2e0362c3cf9d3da"): "interpret certificate relations with supplied old and new readers",
     ("region-core/lean/RegionCore/Simulation.lean", "Returns", "e3d2378b6f5157c73ec1e7a1"): "return behavior of the supplied machine as a proposition",
     ("region-core/lean/RegionCore/Simulation.lean", "run", "ebc5559bf082b83349429832"): "bounded transition relation on the supplied certificate state",
-    ("region-core/python/region_core/exec/__init__.py", "trap_test", "07d7f9fe6e1e1511745ff0fd"): "execute the supplied entry and memory from a user input, solver model or certificate row",
-    ("region-core/python/region_core/exec/__init__.py", "run", "8f9bbcce1f4b28fbadbc6846"): "execute the supplied entry and memory from a user input, solver model or certificate row",
-    ("region-core/python/region_core/exec/__init__.py", "run", "a08821fbbc0d14fa7567a920"): "execute the supplied entry and memory from a user input, solver model or certificate row",
-    ("region-core/python/region_core/exec/__init__.py", "run", "85baa7954f2b105dffedba96"): "execute the supplied entry and memory from a user input, solver model or certificate row",
     ("tests/Reflection.lean", "steps", "e2e0fd2a1c4ae7137aa198ea"): "reflection proof steps",
     ("tests/RegionBehavior.lean", "", "98e5fc7ccf792f5984d365a2"): "print the behavior theorem indices",
     ("tests/RegionBehavior.lean", "Lat", "23d685a61522f09301f6f97d"): "nondeterministic behavior set fixture for poison refinement",
@@ -405,11 +358,6 @@ EXCEPTIONS = {
     ("tests/Trust.lean", "", "88caa6b392b1192211a5a52d"): "explicit alignment fold result regression",
     ("tests/Trust.lean", "", "8b2a084a429eff6e58ad58e1"): "explicit alignment fold result regression",
     ("tests/WordSym.lean", "pair", "92e7c7b6d598c0be6719ca10"): "typed WordSym fixture for pair",
-    ("tests/explicit_semantics.py", "Semantics.function", "5cca34cbd0e88b38cdb10a94"): "one bound test assignment per semantic operation",
-    ("tests/explicit_semantics.py", "Semantics.traps", "051de3f50cdeec786ec1b932"): "one bound test assignment per semantic operation",
-    ("tests/explicit_semantics.py", "behaviors", "00fd73fbd912d55f5dafaf66"): "one bound test assignment per semantic operation",
-    ("tests/explicit_semantics.py", "paths", "0bd2b56cc174bb770f10ef7e"): "one bound test assignment per semantic operation",
-    ("tests/explicit_semantics.py", "execute", "38da55ab7f9023611fed24bb"): "one bound test assignment per semantic operation",
     ("tests/fastmath_model.py", "Function.results.twice", "2346356bc50847b733281135"): "possible results of the specified rounding relation",
     ("tests/fastmath_model.py", "Function.results.twice", "45a3e37f25a9fdbfbcac22e4"): "possible results of the specified rounding relation",
     ("tests/float_pairs.py", "Model.test_the_expected_results", "5e83bdfe1c633044158ecc71"): "compare the two specified sets of observations",
@@ -644,11 +592,6 @@ ROW_FIELDS = {"rows", "samples"}
 PARAMETERS = {
     "test_worker.check_jobs": "jobs", "test_worker.evaluations": "assignments",
     "test_worker.exchange": "requests", "test_worker.call": "items", "test_worker.evaluate": "row",
-    "worker.call": "items", "worker.exchange": "requests", "worker.issue": "items",
-    "worker.replay": "items", "worker.evaluate_for": "inputs",
-    "mir.evaluate": "row", "proof.observe": "row", "proof.evaluate": "rows", "mir.evaluate_inputs": "bindings",
-    "region_core.exec.run": "inputs", "region_program.check_refutation": "inputs",
-    "region_choice.execute": "entry",
 }
 
 
@@ -673,7 +616,6 @@ PROCESSES.update("os." + family + suffix for family in ("exec", "spawn")
 STRUCTURAL = {
     "sqlite3.Connection.execute", "sqlite3.Cursor.execute",
     "tests.float_verdicts.Forged.step", "tests.pointer_cases.step",
-    "region_context.Facts.step", "region_convert.bfloat_steps.step", "region_choice.refines", "families.floats.call",
     "tests.test_float_inventory.Rejected.test_evidence_that_lost_a_flag.replay",
     "tests.test_region_discovery.replay",
     "tests.test_region_report.replay", "tests.test_flags.replay", "tests.test_memory.replay",
@@ -708,17 +650,10 @@ class Python(ast.NodeVisitor):
     def __init__(self, report, path, sites):
         self.report = report
         # Only the actual transports can forward their parameters.
-        self.module = ""
-        if path == "region-core/python/region_core/exec/__init__.py":
-            self.module = "region_core.exec"
-        elif path and Path(path).parent == Path("integration"):
-            self.module = Path(path).stem
-        elif path == "tests/test_worker.py":
-            self.module = "test_worker"
+        self.module = "test_worker" if path == "tests/test_worker.py" else ""
         self.owner = ""
         if path and "/" in path:
-            module = path.removeprefix("integration/").removeprefix("region-core/python/")
-            self.owner = module.removesuffix(".py").removesuffix("/__init__").replace("/", ".")
+            self.owner = path.removesuffix(".py").removesuffix("/__init__").replace("/", ".")
         self.objects = {}
         self.parameters = {}
         self.scope = []
@@ -727,7 +662,6 @@ class Python(ast.NodeVisitor):
         self.function = ""
         self.origins = {}
         self.loops = 0
-        self.evaluators = BARE.union(*EVALUATORS.values())
         self.names = {}
         self.locals = set()
         self.commands = set()
@@ -775,7 +709,7 @@ class Python(ast.NodeVisitor):
                 if target in self.objects:
                     return self.objects[target]
                 if self.external_name(node.func) and self.imported(target):
-                    return target.removeprefix("integration.")
+                    return target
         return self.objects.get(self.name(node))
 
     def imported(self, name):
@@ -793,8 +727,8 @@ class Python(ast.NodeVisitor):
         if root in self.locals or not self.imported(name):
             return False
         if self.owner.startswith("tests.") and (ROOT / "tests" / (root + ".py")).is_file():
-            return "tests." + name in STRUCTURAL and not (ROOT / "integration" / (root + ".py")).exists()
-        return name.removeprefix("integration.") in STRUCTURAL
+            return "tests." + name in STRUCTURAL
+        return name in STRUCTURAL
 
     def sink(self, name, expr=None):
         module, _, last = name.rpartition(".")
@@ -805,17 +739,12 @@ class Python(ast.NodeVisitor):
         if module.rpartition(".")[2] == "explicit_semantics" and last in {"behaviors", "paths"}:
             return last
         if "." not in name:
-            if last in self.evaluators and (last not in self.locals or last in EVALUATORS.get(self.module, ())):
+            if last in EVALUATORS and last not in self.locals:
                 return last
-        elif any((module == m or module.endswith("." + m)) and last in functions
-                 for m, functions in EVALUATORS.items()):
-            return last
         if (name in {"semantics.function", "Semantics.function"}
                 or name.endswith(".Semantics.function")):
             return last
         if last == "run" and "." in name and module != "subprocess":
-            return last
-        if name.removeprefix("integration.") in {"vectors.feedback", "region_semantics.function"}:
             return last
 
     def external_name(self, func):
@@ -826,11 +755,8 @@ class Python(ast.NodeVisitor):
         if not isinstance(root, ast.Name):
             return ""
         if root.id in self.locals:
-            if root is func and (root.id in EVALUATORS.get(self.module, ()) or
-                                 self.module == "worker" and root.id in TRANSPORTS):
-                return self.module + "." + root.id
             return ""
-        return self.name(func).removeprefix("integration.")
+        return self.name(func)
 
     def unstable_names(self, scope):
         # Check the whole scope before accepting even the first use. A later
@@ -844,11 +770,7 @@ class Python(ast.NodeVisitor):
             # A method spelling alone (e.g. mut.run) is enough to require
             # a sink check, but cannot guarantee read-only arguments.
             name = self.external_name(call.func)
-            module, _, method = name.rpartition(".")
-            if not module:
-                return bool(self.sink(name))
-            return (method in EVALUATORS.get(module, ()) or
-                    module == "worker" and method in TRANSPORTS | BATCH_METHODS)
+            return "." not in name and bool(self.sink(name))
 
         def references(expr):
             # Observations returned by an evaluator do not alias its inputs.
@@ -950,18 +872,15 @@ class Python(ast.NodeVisitor):
                 return self.origins[node.id]
         if isinstance(node, ast.Call):
             name = self.external_name(node.func)
-            if name in {"worker.call", "call"} and node.args and self.literal(node.args[0]) == "implies":
+            if name == "call" and node.args and self.literal(node.args[0]) == "implies":
                 return "replies"
-            if self.function == "proof.decode_certificate" and name == "parse" and (
-                    ast.unparse(node) == "parse(data.decode())"):
-                return "package"
         if isinstance(node, ast.Subscript) and isinstance(node.slice, ast.Constant):
             base = self.origin(node.value)
             key = node.slice.value
             if base == "replies" and type(key) is int:
                 return "reply"
-            return {("reply", "value"): "input", ("package", "body"): "body",
-                    ("body", "proof"): "certificate", ("certificate", "witness"): "input"}.get((base, key))
+            if (base, key) == ("reply", "value"):
+                return "input"
 
     def rows_ok(self, node, *, executing=False):
         if isinstance(node, (ast.List, ast.Tuple)):
@@ -1037,8 +956,7 @@ class Python(ast.NodeVisitor):
             statement = "with " + ", ".join(map(ast.unparse, self.context.items)) + ": " + statement
         # A data field, certificate step or transport can get its input
         # earlier in the function. Pin that context for the whole statement.
-        if (self.module and self.function and ("check_refutation(" in statement or "'check-model'" in statement)
-                or self.scope and (reason == "CLI eval" or "test_worker." in reason or "explicit_semantics." in reason or
+        if (self.scope and (reason == "CLI eval" or "test_worker." in reason or "explicit_semantics." in reason or
                                    reason == "evaluator reference step" or "rows=rows" in statement or
                                    self.module == "test_worker" or reason.startswith("unbound evaluator check_jobs") or
                                    any(isinstance(n, ast.Name) and (self.name(n).startswith("test_worker.") or
@@ -1059,9 +977,7 @@ class Python(ast.NodeVisitor):
                 if forbidden(name) or isinstance(node, ast.Name) and forbidden(node.id):
                     self.site("forbidden load " + name)
                 callee = isinstance(parent, ast.Call) and parent.func is node
-                local = (isinstance(node, ast.Name) and node.id in self.locals and node.id not in self.names
-                         and node.id not in EVALUATORS.get(self.module, ())
-                         and not (self.module == "worker" and node.id in TRANSPORTS))
+                local = (isinstance(node, ast.Name) and node.id in self.locals and node.id not in self.names)
                 data = (isinstance(parent, ast.Attribute) and parent.value is node and
                         name in {"traps", "self.run", "x.call"})
                 if not callee and not local and not data and self.sink(name, node):
@@ -1127,8 +1043,7 @@ class Python(ast.NodeVisitor):
             if isinstance(stmt, (ast.ImportFrom, ast.Import)):
                 self.visit(stmt)
         definitions = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
-        self.locals.update(stmt.name for stmt in node.body if isinstance(stmt, definitions)
-                           and stmt.name not in EVALUATORS.get(self.module, ()))
+        self.locals.update(stmt.name for stmt in node.body if isinstance(stmt, definitions))
         self.collect_locals(node)
         for stmt in node.body:
             if isinstance(stmt, definitions):
@@ -1258,8 +1173,8 @@ class Python(ast.NodeVisitor):
         name = self.name(node.func)
         last = name.split(".")[-1]
         # Framed worker requests have their own method and row checks.
-        worker = name.removeprefix("integration.").rpartition(".")[0] or self.module
-        if name and not (worker in {"worker", "test_worker"} and last in TRANSPORTS):
+        worker = name.rpartition(".")[0] or self.module
+        if name and not (worker == "test_worker" and last in TRANSPORTS):
             if name in PROCESSES:
                 target = name
                 args = node.args[:1] if name.startswith("subprocess.") else node.args
@@ -1916,17 +1831,11 @@ def sources():
                         yield path
 
 
-# The names of the concrete evaluators for the static rules. A call of a function with one of the names of BARE needs a check too.
-BARE = {"find", "draw", "apply", "step", "executions", "grant", "separate", "one_run", "excludes", "special"}
+# The names of concrete evaluators. A call of a function with one of these names, or a reference to it, needs a check.
 EVALUATORS = {
-    "region_core.exec": {"run", "check_statement", "insert", "step", "execute", "evaluate"},
-    "region_pointer": {"evaluate"},
-    "region_program": {"check_refutation"},
-    "proof": {"evaluate"},
-    "mir": {"evaluate", "evaluate_inputs"},
-    "region_choice": {"run_one", "evaluate", "jump", "execute", "behaviors", "paths", "refutation"},
-    "region_partial": {"follow"},
-    "region_semantics": {"apply", "rounded", "traps"},
+    "apply", "behaviors", "check_refutation", "check_statement", "draw", "evaluate", "evaluate_inputs", "excludes", "execute",
+    "executions", "find", "follow", "grant", "insert", "jump", "one_run", "paths", "refutation", "rounded", "run", "run_one",
+    "separate", "special", "step", "traps",
 }
 
 
