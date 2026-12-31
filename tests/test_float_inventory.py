@@ -310,8 +310,11 @@ class Rejected(unittest.TestCase):
         self.assertLessEqual(names, set(self.rows))
         for name in sorted(names):
             with self.subTest(name):
-                self.assertIn(self.rows[name]["status"], native_report.OPEN)
-                self.assertTrue(self.rows[name].get("reason"))
+                row = self.rows[name]
+                if name in rejects.SIGN_ONLY and row["status"] == "REFUTED":
+                    continue
+                self.assertIn(row["status"], native_report.OPEN)
+                self.assertTrue(row.get("reason"))
 
     def test_a_function_without_its_ir_is_refused(self):
         """The environment is a part of the IR function. LLVM does not read a machine function without it."""

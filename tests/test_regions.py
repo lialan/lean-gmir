@@ -68,6 +68,10 @@ def cases():
     return pairs
 
 
+UNWRITTEN = ("no proof, and no counterexample because the tool does not use a fact of the LLVM IR: "
+             "a load of private memory that the entry function did not write")
+
+
 def gmir(*args, **kw):
     return subprocess.run([str(BIN), *map(str, args)], capture_output=True, text=True, **kw)
 
@@ -410,9 +414,13 @@ class NativeBatch(unittest.TestCase):
             self.assertEqual(set(rows), set(pairs))
             for name, (space, width, store) in pairs.items():
                 row = rows[name]
+                self.assertEqual(row["memory"]["spaces"], [space])
+                if name == "space_private_wrong":
+                    # b0bccf8e: the entry function did not write the byte, so a refutation needs a fact of the LLVM IR.
+                    self.assertEqual((row["status"], row["reason"]), ("UNKNOWN", UNWRITTEN))
+                    continue
                 self.assertEqual(row["status"], cases[name][2], row)
                 self.assertEqual(row["scope"], "Function")
-                self.assertEqual(row["memory"]["spaces"], [space])
                 binding = json.loads((out / f"binding-{row['index']}.json").read_text())
                 self.assertEqual(binding["loadFormat"], "OrderedLoads/v2")
                 for stream in binding["effects"]:

@@ -52,7 +52,7 @@ class Production(unittest.TestCase):
     def test_the_target_operation_and_its_expansion(self):
         """E05. One verdict for the two texts, two claims, and strict replay of each."""
         before = mir(self.root / "before.mir", pair(False), *TARGET)
-        keys = set()
+        texts = set()
         for name, generic in (("target", False), ("expansion", True)):
             rows = run(self.root, name, before, mir(self.root / (name + "-after.mir"), pair(True, generic), *TARGET))
             again = {x["name"]: x for x in native_report.accepted(self.root / name, replay(self.root / name))}
@@ -61,8 +61,11 @@ class Production(unittest.TestCase):
                     row = rows[function]
                     self.assertEqual((row["status"], row["scope"]), (status, "Function"), row.get("reason"))
                     self.assertEqual(again[function]["function"], row["function"])
-                    keys.add(row["semanticKey"])
-        self.assertEqual(len(keys), 2 * len(CLAIMS))
+                    text = native_report.claim(self.root / name, row)
+                    # The claim of the target operation also proves that its expansion has the meaning of the operation.
+                    self.assertEqual("AMDGPUGMIR.smin3" in text, name == "target")
+                    texts.add(text)
+        self.assertEqual(len(texts), 2 * len(CLAIMS))
 
     def test_selected_isolation(self):
         """E06. The addition before and after instruction selection."""

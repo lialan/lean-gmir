@@ -1,4 +1,5 @@
-"""Pairs of functions whose floating-point meaning cannot be read from the MIR (29G02). No stage may give them a verdict.
+"""Pairs of functions whose floating-point meaning cannot be read from the MIR (29G02). No stage may give them a verdict,
+except a refutation of the pairs in SIGN_ONLY.
 
 Each pair is (old body, new body, old attributes, new attributes, what is missing). An attribute text is added to the IR
 function of the snapshot, and `None` removes the IR module. The pairs stay without a verdict also when the operations have
@@ -70,6 +71,8 @@ REJECT = {
     "mode_dynamic": (add("G_FADD"), add("G_FMUL"), DYNAMIC, DYNAMIC, "environment"),
     "mode_strict": (add("G_FADD"), add("G_FMUL"), "strictfp", "strictfp", "environment"),
 }
+# These pairs change only the sign of the result. The sign is the highest bit in each format, so REFUTED is correct (fb8b5bfb).
+SIGN_ONLY = "format_missing_magnitude", "format_missing_sign"
 # A change of only one flag. The two sides are different programs, so the answer is never "unchanged". A later stage can
 # prove or refute them. A pair drops the flag, and the test also adds it.
 FLAGS = "nnan", "ninf", "nsz", "arcp", "contract", "afn", "reassoc"
