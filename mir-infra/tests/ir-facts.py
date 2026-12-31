@@ -133,6 +133,36 @@ def halves(registers, *positions):
              "%9:_(i32) = G_ZEXT %7(i1)", *RETURN], [code[0], "%9:_(i32) = G_CONSTANT i32 0", *RETURN])
 
 
+def kept(*memory, wrong=True, swap=False):
+    """Load a word with a memory operand and add a number to it. The two sides can have two operands."""
+    return tuple(["liveins: $vgpr0", "%0:_(p5) = COPY $vgpr0", f"%1:_(i32) = G_CONSTANT i32 {1 + side * wrong}",
+                  f"%2:_(i32) = G_LOAD %0 :: ({operand}, addrspace 5)", f"%9:_(i32) = G_ADD {'%2, %1' if side and swap else '%1, %2'}", *RETURN]
+                 for side, operand in enumerate(memory * 2 if len(memory) == 1 else memory))
+
+
+def parts(second):
+    """Load two floats. The two sides have two operations on them."""
+    return tuple(["liveins: $vgpr0", "%0:_(p5) = COPY $vgpr0", f"%1:_(i32) = G_CONSTANT i32 {second}", "%2:_(p5) = G_PTR_ADD %0, %1(i32)",
+                  "%3:_(f32) = G_LOAD %0 :: (load (f32) from %ir.p, addrspace 5)",
+                  f"%4:_(f32) = G_LOAD %2 :: (load (f32) from %ir.p + {second}, addrspace 5)", f"%5:_(f32) = {op} %3, %4",
+                  "$vgpr0 = COPY %5(f32)", RETURN[1]] for op in ("G_FADD", "G_FMUL"))
+
+
+def updated(operand):
+    """Add one to a word of the local memory with one operation, and add a number to the result."""
+    return tuple(["liveins: $vgpr0", "%0:_(p3) = COPY $vgpr0", "%1:_(i32) = G_CONSTANT i32 1", f"%2:_(i32) = G_CONSTANT i32 {number}",
+                  f"%3:_(i32) = G_ATOMICRMW_ADD %0(p3), %1 :: (load store seq_cst (i32) on %ir.p{operand}, addrspace 3)",
+                  "%9:_(i32) = G_ADD %3, %2", *RETURN] for number in (1, 2))
+
+
+def branched(operand):
+    """Load a float in the second block, and give two results there."""
+    return tuple(["successors: %bb.1, %bb.2", "liveins: $vgpr0, $vgpr1", "%0:_(p5) = COPY $vgpr0", "%1:_(i32) = COPY $vgpr1", "%2:_(i32) = G_CONSTANT i32 16",
+                  "%3:_(i1) = G_ICMP intpred(ult), %1(i32), %2", "G_BRCOND %3(i1), %bb.1", "G_BR %bb.2", "bb.1.ok:",
+                  f"%4:_(f32) = G_LOAD %0 :: ({operand}, addrspace 5)", f"%5:_(f32) = {op} %4, %4", "$vgpr0 = COPY %5(f32)", RETURN[1],
+                  "bb.2.no:", "$vgpr0 = COPY %1(i32)", RETURN[1]] for op in ("G_FADD", "G_FMUL"))
+
+
 WRONG = add(1), add(2)
 EQUAL = add(1), [*WORD, "%1:_(i32) = G_CONSTANT i32 1", "%9:_(i32) = G_ADD %1, %0", *RETURN]
 NULL = ([*WORD, "%1:_(i32) = G_CONSTANT i32 0", "%2:_(i1) = G_ICMP intpred(eq), %0(i32), %1", "%9:_(i32) = G_ZEXT %2(i1)", *RETURN],
@@ -164,6 +194,11 @@ LIMIT = "!range !0, "
 ACCESS = "!range !"
 BRANCHED = "a branch on a value that can be poison or undef in the LLVM IR"
 ACCESSED = "an access through a pointer that can be poison or undef in the LLVM IR"
+MISSING = "an access in the LLVM IR that the claim does not have"
+UNMATCHED = "an access in the LLVM IR that the old side of the claim does not have"
+OUTSIDE = "an access outside of its object in the LLVM IR"
+ANYWHERE = "an access that can be outside of its object in the LLVM IR"
+WORD_OF = "load (i32) from %ir.p"
 NULLED = "an access through a pointer that can be null in the LLVM IR"
 CALLED = "a call of a function with a body in this file in the LLVM IR"
 COMPARE = "the tool cannot compare a fact of the LLVM IR between the two sides: "
@@ -270,8 +305,8 @@ CASES = {
     "branch_poison_both": ("i32", "i32 %x", "", EQUAL, P, None),
     "branch_poison_select": ("i32", "i32 %x", "", keep(15), N, BRANCHED),
     "branch_null": ("i32", "i32 %x", "", keep(15), N, NULLED),
-    # Address zero of the global memory is not known to be invalid.
-    "branch_null_global": ("i32", "i32 %x", "", keep(15), R, None),
+    # Zero can be an address of the global memory, but LLVM knows no object there.
+    "branch_null_global": ("i32", "i32 %x", "", keep(15), N, ANYWHERE),
     "branch_divide": ("i32", "i32 %x", "", keep(15), N, "a division by a value that can be zero, poison or undef in the LLVM IR"),
     "branch_call": ("i32", "i32 %x", "", keep(15), N, "a call of a pointer that can be null in the LLVM IR"),
     # After a call that does not return, no other instruction has a defined execution.
@@ -527,6 +562,54 @@ CASES = {
     "old_only": ("i32", ["i32 range(i32 0, 10) %x", "i32 %x"], "", EQUAL, P, None),
     "new_only": ("i32", ["i32 %x", "i32 range(i32 0, 10) %x"], "", EQUAL, N, "only the target side has a fact"),
     "different_wrong": ("i32", ["i32 %x", "i32 range(i32 0, 10) %x"], "", WRONG, N, RANGE),
+    # The size and the alignment of an access of the body. An equal access of the old machine code excludes the same addresses.
+    "size_missing": ("i32", "ptr addrspace(5) %p", "", WRONG, N, MISSING),
+    "size_byte": ("i32", "ptr addrspace(5) %p", "", WRONG, R, None),
+    "size_kept": ("i32", "ptr addrspace(5) %p", "", kept(WORD_OF), R, None),
+    "size_align": ("i32", "ptr addrspace(5) %p", "", kept(WORD_OF), N, UNMATCHED),
+    "size_align_kept": ("i32", "ptr addrspace(5) %p", "", kept(WORD_OF + ", align 8"), R, None),
+    "size_align_old": ("i32", "ptr addrspace(5) %p", "", kept(WORD_OF + ", align 8", WORD_OF), R, None),
+    "size_align_target": ("i32", "ptr addrspace(5) %p", "", kept(WORD_OF, WORD_OF + ", align 8"), N, UNMATCHED),
+    "size_wide": ("i32", "ptr addrspace(5) %p", "", kept(WORD_OF), N, UNMATCHED),
+    "size_wide_parts": ("float", "ptr addrspace(5) %p", "", parts(4), R, None),
+    "size_wide_gap": ("float", "ptr addrspace(5) %p", "", parts(8), N, UNMATCHED),
+    "size_other_pointer": ("i32", TWO, "", kept(WORD_OF), N, UNMATCHED),
+    "size_store": ("i32", "ptr addrspace(5) %p", "", kept(WORD_OF), N, UNMATCHED),
+    "size_offset": ("i32", "ptr addrspace(5) %p", "", kept("load (i32) from %ir.a"), R, None),
+    "size_offset_base": ("i32", "ptr addrspace(5) %p", "", kept(WORD_OF), N, UNMATCHED),
+    "size_block": ("float", "ptr addrspace(5) %p, i32 %x", "", branched("load (f32) from %ir.p, align 8"), R, None),
+    "size_block_other": ("float", "ptr addrspace(5) %p, i32 %x", "", branched("load (f32) from %ir.p, align 8"), N, UNMATCHED),
+    "size_atomic": ("i32", "ptr addrspace(3) %p", "", updated(", align 8"), R, None),
+    "size_atomic_align": ("i32", "ptr addrspace(3) %p", "", updated(""), N, UNMATCHED),
+    "size_new": ("i32", "ptr addrspace(5) %p", "", EQUAL, N, "only the target side has a fact of the LLVM IR that the tool does not use: " +
+                 "an access in the LLVM IR that the machine code does not have"),
+    "size_old": ("i32", "ptr addrspace(5) %p", "", EQUAL, P, None),
+    "size_both": ("i32", "ptr addrspace(5) %p", "", EQUAL, P, None),
+    "size_new_kept": ("i32", "ptr addrspace(5) %p", "", kept(WORD_OF, wrong=False, swap=True), P, None),
+    # The two bodies are equal, and only the old machine code has the access.
+    "size_lost": ("i32", "ptr addrspace(5) %p", "", kept(WORD_OF, "load (i32)", wrong=False), P, None),
+    "size_lost_new": ("i32", "ptr addrspace(5) %p", "", kept(WORD_OF, "load (i32)", wrong=False), N,
+                      "only the target side has a fact of the LLVM IR that the tool does not use: an access in the LLVM IR that the machine code does not have"),
+    "size_new_wrong": ("i32", "ptr addrspace(5) %p", "", kept(WORD_OF), R, None),
+    "size_length": ("i32", "ptr addrspace(5) %p, i32 %x", "", WRONG, N, "an access with a variable size in the LLVM IR"),
+    "size_flat": ("i32", "i32 %x, ptr %p", "", WRONG, R, None),
+    "size_flat_align": ("i32", "i32 %x, ptr %p", "", WRONG, N, MISSING),
+    # The object of an address. No register shows a variable offset.
+    "object_inside": ("i32", "i32 %x", "", WRONG, R, None),
+    "object_wide": ("i32", "i32 %x", "", WRONG, N, OUTSIDE),
+    "object_after": ("i32", "i32 %x", "", WRONG, N, OUTSIDE),
+    "object_index": ("i32", "i32 %x", "", WRONG, N, ANYWHERE),
+    "object_index_local": ("i32", "i32 %x", "", WRONG, N, ANYWHERE),
+    "object_align": ("i32", "i32 %x", "", WRONG, N, "an access with a larger alignment than its object in the LLVM IR"),
+    "object_constant": ("i32", "i32 %x", "", WRONG, N, "a store to a constant in the LLVM IR"),
+    "object_local": ("i32", "i32 %x", "", WRONG, R, None),
+    # The machine code does not have these effects of the body, and the attribute excludes them.
+    "effect_readonly": ("i32", "i32 %x, ptr addrspace(5) readonly %p", "", WRONG, N, "readonly of argument 1"),
+    "effect_readonly_load": ("i32", "i32 %x, ptr addrspace(5) readonly %p", "", WRONG, R, None),
+    "effect_memory": ("i32", "i32 %x, ptr addrspace(5) %p", "memory(none)", WRONG, N, "memory(none)"),
+    "effect_memory_local": ("i32", "i32 %x", "memory(none)", WRONG, R, None),
+    "effect_order": ("i32", "i32 %x, ptr addrspace(5) %p", "nosync", WRONG, N, "nosync"),
+    "effect_call": ("i32", "i32 %x", "norecurse", WRONG, N, "norecurse"),
     "different_harmless": ("i32", ["i32 %x", "i32 noundef %x"], ["", "nounwind"], WRONG, R, None),
 }
 
@@ -546,7 +629,7 @@ VALUE = "%a = call i32 @value(i32 {}%x)"
 SPIN = "%c = icmp ult i32 %x, 16\n    br i1 %c, label %ok, label %no\n  no:\n    br label %no{}\n  ok:\n    ret i32 %x\n  end:"
 WAIT = "br label %l\n  l:\n    %c = icmp eq i32 %x, 0\n    br i1 %c, label %l, label %e, !llvm.loop !11\n  e:\n    ret i32 1\n  end:"
 COPY = f"call void @llvm.mem{{}}.p5.p5.i32({SPACE} %p, {SPACE} %q, i32 4, i1 false)"
-FILL = f"call void @llvm.memset.p5.i32({SPACE} {{}}%p, i8 0, i32 4, i1 false)"
+FILL = f"call void @llvm.memset.p5.i32({SPACE} {{}}%p, i8 0, i32 1, i1 false)"
 DECIDE = "%d = icmp eq i32 %b, 4\n    " + POISON.format("%d")
 EXPECT = "\n    %u = call i1 @llvm.expect.i1(i1 noundef %v, i1 true)"
 SHIFT = "%a = call {}i32 @llvm.sshl.sat.i32(i32 1, i32 {})"
@@ -588,7 +671,7 @@ BODIES = {
     "loop_option": WAIT,
     "copy_apart": COPY.format("cpy"),
     "copy_inline_apart": COPY.format("cpy.inline"),
-    "move_apart": COPY.format("move"),
+    "move_apart": COPY.format("move").replace("i32 4", "i32 1"),
     "call_nonnull": f"%a = call i32 @length({SPACE} nonnull %p)",
     "fill_nonnull": FILL.format("noundef nonnull align 4 dereferenceable(4) "),
     "fill_plain": FILL.format("noundef "),
@@ -597,14 +680,14 @@ BODIES = {
     "call_class": "%a = call float @llvm.fabs.f32(float noundef nofpclass(nan) %x)",
     "call_undefined": "%c = icmp ult i32 %x, 16\n    %b = select i1 %c, i32 1, i32 undef\n    %a = call i32 @llvm.umin.i32(i32 noundef %b, i32 100)",
     "call_defined": "%b = and i32 %x, 7\n    %a = call noundef i32 @llvm.umin.i32(i32 noundef %b, i32 100)",
-    "call_loaded": READ + "align 4\n    %b = call i32 @llvm.umin.i32(i32 noundef %a, i32 100)",
+    "call_loaded": f"%w = load i8, {SPACE} %p\n    %a = zext i8 %w to i32\n    %b = call i32 @llvm.umin.i32(i32 noundef %a, i32 100)",
     "call_alloca": "%q = alloca i32, addrspace(5)\n    %a = load i32, ptr addrspace(5) %q\n    %b = call i32 @llvm.umin.i32(i32 noundef %a, i32 100)",
     "call_bit": f"%v = load i1, {SPACE} %p" + EXPECT,
     "call_bit_member": f"%a = load {{ i1 }}, {SPACE} %p\n    %v = extractvalue {{ i1 }} %a, 0" + EXPECT,
     "call_bit_element": f"%a = load [4 x i1], {SPACE} %p\n    %v = extractvalue [4 x i1] %a, 0" + EXPECT,
     "call_byte": f"%w = load i8, {SPACE} %p\n    %v = trunc i8 %w to i1" + EXPECT,
-    "call_kernel_local": "%a = load i32, ptr addrspace(3) %p\n    %b = call i32 @llvm.umin.i32(i32 noundef %a, i32 100)\n    ret void\n  end:",
-    "call_kernel_global": "%a = load i32, ptr addrspace(1) %p\n    %b = call i32 @llvm.umin.i32(i32 noundef %a, i32 100)\n    ret void\n  end:",
+    "call_kernel_local": "%w = load i8, ptr addrspace(3) %p\n    %a = zext i8 %w to i32\n    %b = call i32 @llvm.umin.i32(i32 noundef %a, i32 100)\n    ret void\n  end:",
+    "call_kernel_global": "%w = load i8, ptr addrspace(1) %p\n    %a = zext i8 %w to i32\n    %b = call i32 @llvm.umin.i32(i32 noundef %a, i32 100)\n    ret void\n  end:",
     "return_trap": BRANCH + "\n    call void @llvm.trap()",
     "return_loop_trap": BRANCH + "\n    call void @llvm.looptrap()\n    ret i32 0\n  end:",
     "return_self": BRANCH + "\n    %a = call i32 @return_self(i32 %x)\n    ret i32 %a\n  end:",
@@ -669,7 +752,7 @@ BODIES = {
     "address_freeze": "%c = icmp ult i32 %x, 16\n    %s = select i1 %c, ptr @flat, ptr @flat.other\n    %r = freeze ptr %s\n    store i8 0, ptr %r",
     "address_poison": "%w = add nuw i32 %x, -16\n    %c = icmp ult i32 %w, 16\n    %s = select i1 %c, ptr @flat, ptr @flat.other\n    %r = freeze ptr %s\n    store i8 0, ptr %r",
     "address_alloca": "%a = alloca i32, addrspace(5)\n    store i32 0, ptr addrspace(5) %a",
-    "call_shader_local": "%a = load i32, ptr addrspace(3) %p\n    %b = call i32 @llvm.umin.i32(i32 noundef %a, i32 100)\n    ret void\n  end:",
+    "call_shader_local": "%w = load i8, ptr addrspace(3) %p\n    %a = zext i8 %w to i32\n    %b = call i32 @llvm.umin.i32(i32 noundef %a, i32 100)\n    ret void\n  end:",
     "result_flag": "%a = add nuw i32 %x, -16\n    ret i32 %a\n  end:",
     "result_defined": "%a = add i32 %x, -16\n    ret i32 %a\n  end:",
     "result_flag_equal": "%a = add nuw i32 %x, -16\n    ret i32 %a\n  end:",
@@ -710,7 +793,7 @@ BODIES = {
     "uniform_both": READ + "!amdgpu.uniform !1",
     "call_noundef_new": [VALUE.format(""), VALUE.format("noundef ")],
     "call_noundef_both": VALUE.format("noundef "),
-    "hint_new": ["", READ + '!annotation !5'],
+    "hint_new": ["", READ.replace("i32", "i8") + '!annotation !5'],
     "loop_hint_new": ["", LOOP.format(6)],
     "loop_order_new": ["", LOOP.format(8)],
     "body_trap": "call void @llvm.trap()",
@@ -718,6 +801,35 @@ BODIES = {
     "body_range": "%a = call range(i32 0, 10) i32 @llvm.bitreverse.i32(i32 %x)",
     "body_count": "%a = call range(i32 0, 33) i32 @llvm.ctpop.i32(i32 %x)",
     "body_sideeffect": "call void @llvm.sideeffect()",
+    **dict.fromkeys(("size_missing", "size_kept", "size_old", "size_both"), f"%a = load i32, {SPACE} %p"),
+    "size_byte": f"%a = load i8, {SPACE} %p",
+    **dict.fromkeys(("size_align", "size_align_kept", "size_align_old", "size_align_target"), READ + "align 8"),
+    "size_wide": f"%a = load i64, {SPACE} %p, align 4",
+    **dict.fromkeys(("size_wide_parts", "size_wide_gap"), f"%a = load i64, {SPACE} %p, align 4\n    ret float 0.0\n  end:"),
+    "size_other_pointer": f"%a = load i32, {SPACE} %q",
+    "size_lost": f"%a = load i32, {SPACE} %p",
+    "size_store": f"store i32 0, {SPACE} %p",
+    **dict.fromkeys(("size_offset", "size_offset_base"), f"%a = getelementptr i8, {SPACE} %p, i32 8\n    %b = load i32, {SPACE} %a"),
+    "size_block": BRANCH.replace("ret i32 %x", READ + "align 8\n    ret float 0.0") + "\n    ret float 0.0\n  end:",
+    "size_block_other": BRANCH.replace("ret i32 %x", "ret float 0.0") + "\n    " + READ + "align 8\n    ret float 0.0\n  end:",
+    **dict.fromkeys(("size_new", "size_new_kept", "size_new_wrong", "size_lost_new"), ["", f"%a = load i32, {SPACE} %p"]),
+    **dict.fromkeys(("size_atomic", "size_atomic_align"), "%a = atomicrmw add ptr addrspace(3) %p, i32 1 seq_cst, align 8"),
+    "size_length": f"call void @llvm.memset.p5.i32({SPACE} %p, i8 0, i32 %x, i1 false)",
+    "size_flat": "store i32 0, ptr %p, align 1",
+    "size_flat_align": "store i32 0, ptr %p",
+    "object_inside": f"%a = load i32, {SPACE} @global",
+    "object_wide": f"%a = load i64, {SPACE} @global, align 4",
+    "object_after": f"%s = getelementptr i8, {SPACE} @global, i32 1\n    %a = load i32, {SPACE} %s, align 1",
+    "object_index": f"%s = getelementptr i8, {SPACE} @global, i32 %x\n    %a = load i8, {SPACE} %s",
+    "object_index_local": f"%l = alloca [4 x i8], addrspace(5)\n    %s = getelementptr i8, {SPACE} %l, i32 %x\n    store i8 0, {SPACE} %s",
+    "object_align": f"%a = load i32, {SPACE} @global, align 64",
+    "object_constant": BRANCH + f"\n    store i32 0, {SPACE} @constant\n    ret i32 %x\n  end:",
+    "object_local": f"%l = alloca [4 x i8], addrspace(5)\n    %s = getelementptr i8, {SPACE} %l, i32 3\n    store i8 0, {SPACE} %s",
+    "effect_readonly": f"store i8 0, {SPACE} %p",
+    **dict.fromkeys(("effect_readonly_load", "effect_memory"), f"%a = load i8, {SPACE} %p"),
+    "effect_memory_local": f"%l = alloca i32, addrspace(5)\n    store i32 0, {SPACE} %l",
+    "effect_order": f"%a = load volatile i8, {SPACE} %p",
+    "effect_call": "%a = call i32 @value(i32 %x)",
     "load_offset_constant": f"%a = getelementptr i8, {SPACE} @constant, i32 4",
     "load_offset_argument": f"%a = getelementptr i8, {SPACE} %p, i32 4",
     "load_unknown_object": f"%a = load {SPACE}, {SPACE} %p",

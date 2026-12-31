@@ -1021,7 +1021,8 @@ struct Session {
              rangedNames(Binding);
     if (auto Gap = Facts.proofGap(Reverse); !Gap.empty())
       return Gap;
-    if (auto Gap = Facts.refutationGap(Binding, opt.Total); !Gap.empty())
+    if (auto Gap = Facts.refutationGap(Binding, opt.Total, Reverse);
+        !Gap.empty())
       return "no proof, and no counterexample because the tool does not use a "
              "fact of the LLVM IR: " +
              Gap;
@@ -1029,6 +1030,13 @@ struct Session {
       return "no proof, and no counterexample in which the old side keeps a "
              "fact of the LLVM IR: " +
              llvm::join(Stated->Names, ", ");
+    // Without a place for the premise about null, the fact is open. For
+    // example, the claim reads a register of 128 bits.
+    if (Facts.hasPointers() &&
+        !(Binding.get("notNull") && statesResultFacts(Binding)))
+      return "no proof, and no counterexample because the tool does not use a "
+             "fact of the LLVM IR: " +
+             Facts.pointerNames();
     if (Facts.hasPointers())
       return "no proof, and no counterexample with only pointers that are not "
              "null: " +
@@ -1158,7 +1166,7 @@ struct Session {
     // Each refutation passes these conditions.
     auto CanRefute = [&] {
       if (!isRegion(binding, local) &&
-          !Facts.refutationGap(binding, Total).empty())
+          !Facts.refutationGap(binding, Total, reverse).empty())
         return false;
       // A counterexample to one permitted source choice cannot exclude
       // the other non-finite results.

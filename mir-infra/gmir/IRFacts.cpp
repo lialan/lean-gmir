@@ -262,15 +262,95 @@ struct BodyUse {
   }
 };
 
+// No execution comes to this block.
+bool isUnreached(const BasicBlock &B) {
+  return !B.isEntryBlock() && pred_empty(&B);
+}
+
+// The value without the constant offsets and the casts of an address.
+const Value *baseOf(const Value *Pointer, const DataLayout &Layout,
+                    uint64_t &Offset) {
+  APInt Sum(Layout.getIndexTypeSizeInBits(Pointer->getType()), 0);
+  const auto *Base = Pointer->stripAndAccumulateConstantOffsets(
+      Layout, Sum, /*AllowNonInbounds=*/true);
+  Offset = Sum.getSExtValue();
+  return Base;
+}
+
+// The address is in an alloca of the function. The attributes about memory do
+// not count these accesses (LangRef, "memory(...)").
+bool isOwnMemory(const Value *Pointer) {
+  for (;;) {
+    Pointer = Pointer->stripPointerCasts();
+    const auto *Address = dyn_cast<GEPOperator>(Pointer);
+    if (!Address)
+      return isa<AllocaInst>(Pointer);
+    Pointer = Address->getPointerOperand();
+  }
+}
+
+// Add what the LLVM IR body does. The compiler can remove an access or a call,
+// and an attribute is a premise for each of them. An intrinsic that is not in
+// harmlessIntrinsic is open, so its calls do not count here.
+void addBody(BodyUse &Use, const Function &F) {
+  for (const BasicBlock &B : F) {
+    if (isUnreached(B))
+      continue;
+    for (const Instruction &I : B) {
+      const auto *Call = dyn_cast<CallBase>(&I);
+      if (Call && !Call->getIntrinsicID())
+        Use.Calls = true;
+      if (!Call)
+        Use.Ordered |= I.isVolatile() || I.isAtomic();
+      if (!I.mayReadOrWriteMemory() ||
+          (Call && Call->onlyAccessesInaccessibleMemory()))
+        continue;
+      auto Add = [&](const Value *Pointer) {
+        if (Pointer && isOwnMemory(Pointer)) {
+          Use.Allocas = true;
+          return;
+        }
+        Use.Loads |= I.mayReadFromMemory();
+        Use.Stores |= I.mayWriteToMemory();
+      };
+      if (!Call) {
+        const Value *Pointer = getLoadStorePointerOperand(&I);
+        if (isa<AtomicCmpXchgInst, AtomicRMWInst>(I))
+          Pointer = I.getOperand(0);
+        Add(Pointer);
+        continue;
+      }
+      if (!Call->getIntrinsicID())
+        Add(nullptr);
+      for (const Value *Arg : Call->args())
+        if (Arg->getType()->isPointerTy())
+          Add(Arg);
+    }
+  }
+}
+
+// An access of the LLVM IR body. The behavior is undefined if the address does
+// not have the alignment, or if an object does not have all bytes.
+struct IRAccess {
+  const Value *Base;
+  uint64_t Offset, Size, Align;
+  unsigned Space, Block;
+  bool Load, Store;
+};
+
 struct Reader {
   const Function &F;
+  // The effects of the machine code of the two sides.
   const BodyUse &Use;
+  // These and the effects of the LLVM IR body of this side.
+  const BodyUse &Effects;
   bool Interface;
   // Each side has an IR function with only unreachable.
   bool Stubs;
   Triple Target;
   std::set<std::string> Open, Unlike, Statements, Body, Pointers;
   std::set<uint64_t> Offsets;
+  std::vector<IRAccess> Accesses;
   bool PrivateEnds = false;
   ResultFacts Result;
 
@@ -377,7 +457,7 @@ struct Reader {
     case Attribute::NoFree:
     case Attribute::NoFreeObj:
     case Attribute::DeadOnUnwind:
-      return !Use.Calls;
+      return !Effects.Calls;
     // The bits above the type are not zero or sign bits. There are none here.
     case Attribute::ZExt:
     case Attribute::SExt:
@@ -385,15 +465,15 @@ struct Reader {
     case Attribute::Alignment:
       return Attr.getValueAsInt() == 1;
     case Attribute::DeadOnReturn:
-      return !Use.Stores || Attr.getValueAsInt() == 0;
+      return !Effects.Stores || Attr.getValueAsInt() == 0;
     case Attribute::NoAlias:
     case Attribute::ReadNone:
-      return !Use.memory();
+      return !Effects.memory();
     case Attribute::ReadOnly:
     case Attribute::Writable:
-      return !Use.Stores;
+      return !Effects.Stores;
     case Attribute::WriteOnly:
-      return !Use.Loads;
+      return !Effects.Loads;
     default:
       return false;
     }
@@ -451,8 +531,8 @@ struct Reader {
 
   // An execution without an end makes the behavior of the old side undefined.
   bool stateReturn(Attribute Attr) {
-    if (Use.Calls || !(Attr.hasAttribute(Attribute::WillReturn) ||
-                       Attr.hasAttribute(Attribute::MustProgress)))
+    if (Effects.Calls || !(Attr.hasAttribute(Attribute::WillReturn) ||
+                           Attr.hasAttribute(Attribute::MustProgress)))
       return false;
     Result.Returns = true;
     return true;
@@ -500,13 +580,13 @@ struct Reader {
     return Names.contains(Name);
   }
 
-  bool harmlessMemory(MemoryEffects Effects) const {
+  bool harmlessMemory(MemoryEffects Permitted) const {
     for (auto Where : MemoryEffects::locations()) {
       if (Where == IRMemLocation::InaccessibleMem)
         continue;
-      auto Allowed = Effects.getModRef(Where);
-      if ((Use.Loads && !isRefSet(Allowed)) ||
-          (Use.Stores && !isModSet(Allowed)))
+      auto Allowed = Permitted.getModRef(Where);
+      if ((Effects.Loads && !isRefSet(Allowed)) ||
+          (Effects.Stores && !isModSet(Allowed)))
         return false;
     }
     return true;
@@ -543,21 +623,22 @@ struct Reader {
     case Attribute::NoRecurse:
     case Attribute::NoCallback:
     case Attribute::NoFree:
-      return !Use.Calls;
+      return !Effects.Calls;
     // The machine code returns if it has no cycle and no call. body() has the
     // loops and the calls that only the LLVM IR has.
     case Attribute::WillReturn:
     case Attribute::MustProgress:
-      return !Use.Calls && !Use.Loops;
+      return !Effects.Calls && !Effects.Loops;
     case Attribute::NoSync:
-      return !Use.Calls && !Use.Ordered;
+      return !Effects.Calls && !Effects.Ordered;
     case Attribute::Memory:
-      return !Use.Calls && harmlessMemory(Attr.getMemoryEffects());
+      return !Effects.Calls && harmlessMemory(Attr.getMemoryEffects());
     // The driver reads these: fpEnvironment (Canonicalize.cpp) and the claim of
     // a scalable vector (Binding.cpp).
     case Attribute::DenormalFPEnv:
     case Attribute::VScaleRange:
       return true;
+    // More executions of the body are defined.
     case Attribute::NullPointerIsValid:
       return !Use.memory();
     default:
@@ -597,8 +678,7 @@ struct Reader {
     if (isStub(F) && !Stubs)
       Limit("a body with only unreachable");
     for (const BasicBlock &B : F) {
-      // No execution comes to this block.
-      if (!B.isEntryBlock() && pred_empty(&B))
+      if (isUnreached(B))
         continue;
       // After a call that does not return, no execution comes to the end.
       bool Ended = false;
@@ -924,28 +1004,144 @@ struct Reader {
   // bit-value 0 are only assumed to be non-dereferenceable in address space 0,
   // unless the function is marked with the null_pointer_is_valid attribute".
   // So zero can be the address of an object in each other address space.
-  void address(const Value *Pointer, StringRef Use,
-               function_ref<void(const Twine &)> Limit) {
+  // Return true if the premise about null has each of the offsets.
+  bool address(const Value *Pointer, StringRef Use,
+               function_ref<void(const Twine &)> Limit,
+               const OffsetSet &Bytes) {
     if (!isDefined(Pointer))
       Limit(Use + " a pointer that can be poison or undef");
     if (NullPointerIsDefined(&F, Pointer->getType()->getPointerAddressSpace()))
-      return;
-    auto NotNull = [&](OffsetSet *Inputs) {
-      DenseMap<const Value *, OffsetSet> Seen;
-      return isNotNull(Pointer, {0}, Seen, Inputs);
-    };
-    if (NotNull(nullptr))
-      return;
-    auto Fact = Use + " a pointer that can be null";
+      return false;
     OffsetSet Inputs;
-    if (!NotNull(&Inputs))
-      return Limit(Fact);
+    auto NotNull = [&](const OffsetSet &Offsets, OffsetSet *Inputs) {
+      DenseMap<const Value *, OffsetSet> Seen;
+      return isNotNull(Pointer, Offsets, Seen, Inputs);
+    };
+    if (NotNull({0}, nullptr))
+      return false;
+    auto Fact = Use + " a pointer that can be null";
+    bool All = NotNull(Bytes, &Inputs);
+    if (!All) {
+      Inputs.clear();
+      if (!NotNull({0}, &Inputs)) {
+        Limit(Fact);
+        return false;
+      }
+    }
     // For a proof the two sides must have the same body, as for an open fact.
     auto Text = (Fact + " in the LLVM IR").str();
     Pointers.insert(Text);
     Body.insert(Text);
     Offsets.insert(Inputs.begin(), Inputs.end());
+    return All;
   }
+  // The value depends on the address of an object whose size the caller does
+  // not select. Another value comes from the caller: an argument, a loaded
+  // value or the result of a call.
+  static bool dependsOnObject(const Value *V,
+                              SmallPtrSetImpl<const Value *> &Seen) {
+    if (isa<AllocaInst, GlobalValue>(V))
+      return true;
+    const auto *U = dyn_cast<User>(V);
+    if (!U || isa<LoadInst>(V) || !Seen.insert(V).second)
+      return false;
+    return llvm::any_of(U->operand_values(), [&](const Value *Op) {
+      return dependsOnObject(Op, Seen);
+    });
+  }
+  // The premises of an access: address() and the size, the alignment and the
+  // object of the address.
+  //
+  // * A constant offset in a global variable or an alloca: LLVM has the size
+  //   and the alignment.
+  // * A variable offset in it, or a choice between two objects: open, because
+  //   the claim has no object.
+  // * An address from the caller: the caller selects the object, so only the
+  //   alignment and the end of the address space stay. readIRFacts looks for an
+  //   access of the machine code that has them.
+  void access(const Instruction &I, const Value *Pointer, TypeSize Size,
+              Align Alignment, bool Load, bool Store,
+              function_ref<void(const Twine &)> Limit) {
+    static constexpr StringRef Through = "an access through";
+    const auto &Layout = F.getDataLayout();
+    unsigned Space = Pointer->getType()->getPointerAddressSpace();
+    if (Size.isScalable())
+      Limit("an access with a scalable size");
+    uint64_t Bytes = Size.getKnownMinValue();
+    // Without an alignment, only the end of the address space is a premise. No
+    // byte has the address zero, so the premise about null can have it. Two
+    // offsets have no reason for an alloca and a global variable.
+    OffsetSet All{0};
+    if (Alignment == 1 && Bytes <= 16)
+      for (uint64_t Byte = 1; Byte < Bytes; ++Byte)
+        All.insert(Byte);
+    if (address(Pointer, Through, Limit, All) && All.size() > 1)
+      return;
+    DenseMap<const Value *, uint64_t> Seen;
+    // Alignment 1: each address can be the one of an object with one byte.
+    if (!fitsObject(Pointer, 0, Bytes, Alignment, Store, Seen, Limit) ||
+        (Alignment == 1 && Bytes <= 1))
+      return;
+    uint64_t Offset;
+    const Value *Base = baseOf(Pointer, Layout, Offset);
+    unsigned Block = std::distance(F.begin(), I.getParent()->getIterator());
+    Accesses.push_back(
+        {Base, Offset, Bytes, Alignment.value(), Space, Block, Load, Store});
+  }
+  // Compare the access with each object that LLVM knows. Return true if the
+  // caller selects an address, so that the machine code must have the access.
+  bool fitsObject(const Value *Pointer, uint64_t Distance, uint64_t Bytes,
+                  Align Alignment, bool Store,
+                  DenseMap<const Value *, uint64_t> &Seen,
+                  function_ref<void(const Twine &)> Limit) {
+    static constexpr StringRef Anywhere =
+        "an access that can be outside of its object";
+    const auto &Layout = F.getDataLayout();
+    uint64_t Offset;
+    const Value *Base = baseOf(Pointer, Layout, Offset);
+    Offset += Distance;
+    if (isa<AllocaInst, GlobalVariable>(Base)) {
+      bool CanBeNull;
+      uint64_t Object =
+          Base->getPointerDereferenceableBytes(Layout, CanBeNull, nullptr);
+      if (Offset > Object || Bytes > Object - Offset)
+        Limit("an access outside of its object");
+      if (commonAlignment(Base->getPointerAlignment(Layout), Offset) <
+          Alignment)
+        Limit("an access with a larger alignment than its object");
+      // LangRef, section "Global Variables": the contents of a constant "will
+      // never be modified".
+      const auto *Global = dyn_cast<GlobalVariable>(Base);
+      if (Store && Global && Global->isConstant())
+        Limit("a store to a constant");
+      return false;
+    }
+    if (isa<PHINode, SelectInst, FreezeInst>(Base)) {
+      // Around a cycle, the offset must be the same.
+      auto [Known, New] = Seen.try_emplace(Base, Offset);
+      if (!New) {
+        if (Known->second != Offset)
+          Limit(Anywhere);
+        return false;
+      }
+      const auto *I = cast<Instruction>(Base);
+      if (isa<FreezeInst>(I) && !isDefined(I->getOperand(0)))
+        Limit(Anywhere);
+      bool Selected = false;
+      for (const Value *Arm :
+           llvm::drop_begin(I->operand_values(), isa<SelectInst>(I)))
+        Selected |=
+            fitsObject(Arm, Offset, Bytes, Alignment, Store, Seen, Limit);
+      return Selected;
+    }
+    SmallPtrSet<const Value *, 8> Parts;
+    if (isa<Constant>(Base) || dependsOnObject(Base, Parts)) {
+      Limit(Anywhere);
+      return false;
+    }
+    return true;
+  }
+
   // Each lane is a constant that is not zero, and for a signed division not -1.
   // The least number divided by -1 has no result.
   static bool isDivisor(const Value *V, bool Signed) {
@@ -970,7 +1166,6 @@ struct Reader {
   // (ValueTracking.cpp) has the same places, but only the pointer of cmpxchg
   // and atomicrmw. docs/supported.md has this list.
   void premises(const Instruction &I, function_ref<void(const Twine &)> Limit) {
-    static constexpr StringRef Access = "an access through";
     static constexpr StringRef Condition =
         "a branch on a value that can be poison or undef";
     auto Need = [&](bool Holds, StringRef Fact) {
@@ -1009,14 +1204,23 @@ struct Reader {
           "a division by a value that can be zero, -1, poison or undef");
     case Instruction::Load:
     case Instruction::Store:
-      return address(getLoadStorePointerOperand(&I), Access, Limit);
+      return access(I, getLoadStorePointerOperand(&I),
+                    F.getDataLayout().getTypeStoreSize(getLoadStoreType(&I)),
+                    getLoadStoreAlignment(&I), isa<LoadInst>(I),
+                    isa<StoreInst>(I), Limit);
     // LangRef does not give a result for a comparison with poison.
     case Instruction::AtomicCmpXchg:
-    case Instruction::AtomicRMW:
-      address(I.getOperand(0), Access, Limit);
+    case Instruction::AtomicRMW: {
+      const auto *Exchange = dyn_cast<AtomicCmpXchgInst>(&I);
+      access(I, I.getOperand(0),
+             F.getDataLayout().getTypeStoreSize(I.getOperand(1)->getType()),
+             Exchange ? Exchange->getAlign()
+                      : cast<AtomicRMWInst>(I).getAlign(),
+             true, true, Limit);
       return Need(llvm::all_of(llvm::drop_begin(I.operand_values()),
                                [&](const Value *V) { return isDefined(V); }),
                   "an atomic operation on a value that can be poison or undef");
+    }
     case Instruction::Alloca:
       return Need(isa<ConstantInt>(cast<AllocaInst>(I).getArraySize()),
                   "an alloca with a variable size");
@@ -1095,11 +1299,11 @@ struct Reader {
       else if (Call.isInlineAsm())
         Limit("inline assembly");
       else
-        address(Called, "a call of", Limit);
+        address(Called, "a call of", Limit, {0});
       return;
     }
     // An undefined weak function has the address zero.
-    address(Callee, "a call of", Limit);
+    address(Callee, "a call of", Limit, {0});
     // The body can have undefined behavior or no end, and its attributes are
     // facts of it. The tool does not read them.
     if (!Callee->isDeclaration())
@@ -1116,11 +1320,28 @@ struct Reader {
       const auto *Length = dyn_cast<ConstantInt>(Memory->getLength());
       if (Length && Length->isZero())
         return;
+      if (Length && Length->getValue().getActiveBits() <= 32) {
+        auto Size = TypeSize::getFixed(Length->getZExtValue());
+        access(Call, Memory->getRawDest(), Size,
+               Memory->getDestAlign().valueOrOne(), false, true, Limit);
+        if (const auto *Move = dyn_cast<AnyMemTransferInst>(&Call))
+          access(Call, Move->getRawSource(), Size,
+                 Move->getSourceAlign().valueOrOne(), true, false, Limit);
+        return;
+      }
+      Limit("an access with a variable size");
     }
-    if (Call.mayReadOrWriteMemory() && !Call.onlyAccessesInaccessibleMemory())
-      for (const Value *Arg : Call.args())
-        if (Arg->getType()->isPointerTy())
-          address(Arg, "an access through", Limit);
+    if (!Call.mayReadOrWriteMemory() || Call.onlyAccessesInaccessibleMemory())
+      return;
+    for (const Value *Arg : Call.args())
+      if (Arg->getType()->isPointerTy()) {
+        address(Arg, "an access through", Limit, {0});
+        // These have no access. The lifetime has a rule of its own.
+        if (!isa<LifetimeIntrinsic, AnyMemIntrinsic>(Call) &&
+            Call.getIntrinsicID() != Intrinsic::ptr_annotation &&
+            Call.getIntrinsicID() != Intrinsic::var_annotation)
+          Limit("an access with an unknown size");
+      }
   }
 
   // These say nothing about the behavior. Each other metadata of only the new
@@ -1466,7 +1687,7 @@ struct Reader {
     // The bytes of the object are undefined outside of its lifetime.
     case Intrinsic::lifetime_start:
     case Intrinsic::lifetime_end:
-      return !Use.Allocas;
+      return !Effects.Allocas;
     // If the flag is set, the least number or zero gives poison. After the
     // legalizer the machine code can give this input a value.
     case Intrinsic::abs:
@@ -1914,6 +2135,161 @@ void readLoads(const O &Facts, const Function *F, const BodyUse &Use,
   }
 }
 
+// The name of an argument or an instruction, as in the snapshot. Two functions
+// with the same text have the same names.
+using ValueName = std::pair<std::string, uint64_t>;
+ValueName nameOf(const Function &F, const Value *V) {
+  if (const auto *Arg = dyn_cast<Argument>(V))
+    return {"argument", Arg->getArgNo()};
+  uint64_t Position = 0;
+  for (const Instruction &I : instructions(F)) {
+    if (&I == V)
+      break;
+    ++Position;
+  }
+  return {"instruction", Position};
+}
+
+// An access of the machine code with an address from the LLVM IR.
+struct MachineAccess {
+  ValueName Base;
+  uint64_t Offset, Size, Alignment;
+  unsigned Space;
+  // The LLVM IR block, if only one machine block comes from it.
+  std::optional<unsigned> Block;
+  bool First, Load, Store;
+};
+
+// An older snapshot does not have the names, so it gives no access.
+std::vector<MachineAccess> machineAccesses(const O &Facts, const Function &F) {
+  std::vector<MachineAccess> Result;
+  const auto &Blocks = array(Facts, "blocks");
+  const auto *Objects = Facts.getArray("memoryObjects");
+  if (snapshotVersion(Facts) < 21 || !Objects || Blocks.empty())
+    return Result;
+  std::map<unsigned, unsigned> Count;
+  std::map<unsigned, unsigned> Origin;
+  for (const auto &B : Blocks)
+    if (auto Position = obj(B).getInteger("irBlock")) {
+      ++Count[*Position];
+      Origin[num(obj(B), "bb")] = *Position;
+    }
+  SmallVector<const Instruction *> Instructions;
+  for (const Instruction &I : instructions(F))
+    Instructions.push_back(&I);
+  for (const auto &Row : array(Facts, "mi")) {
+    const auto &MI = obj(Row);
+    if (flag(MI, "return") || flag(MI, "call"))
+      continue;
+    unsigned Block = num(MI, "bb");
+    for (const auto &V : array(MI, "memory")) {
+      const auto &Mem = obj(V);
+      const auto *Object = Mem.getObject("object");
+      uint64_t Bytes, Alignment;
+      int64_t Offset;
+      if (!Object || str(*Object, "kind") != "ir" || !flag(Mem, "precise") ||
+          !Mem.getString("bytes") || flag(Mem, "scalable") ||
+          Mem.getString("bytes")->getAsInteger(10, Bytes) ||
+          StringRef(str(Mem, "align")).getAsInteger(10, Alignment) ||
+          StringRef(str(Mem, "offset")).getAsInteger(10, Offset))
+        continue;
+      const auto *Name =
+          obj((*Objects)[num(*Object, "local")]).getArray("value");
+      if (!Name)
+        continue;
+      uint64_t Position = *(*Name)[1].getAsUINT64();
+      const Value *Pointer = nullptr;
+      if ((*Name)[0] == "argument") {
+        if (Position < F.arg_size())
+          Pointer = F.getArg(Position);
+      } else if (Position < Instructions.size()) {
+        Pointer = Instructions[Position];
+      }
+      if (!Pointer || !Pointer->getType()->isPointerTy())
+        continue;
+      uint64_t Constant;
+      const auto *Base = baseOf(Pointer, F.getDataLayout(), Constant);
+      if (!isa<Argument, Instruction>(Base))
+        continue;
+      unsigned Flags = num(Mem, "flags");
+      auto From = Origin.find(Block);
+      bool One = From != Origin.end() && Count[From->second] == 1;
+      Result.push_back({nameOf(F, Base), Constant + Offset, Bytes, Alignment,
+                        unsigned(num(Mem, "addressSpace")),
+                        One ? std::optional(From->second) : std::nullopt,
+                        Block == num(obj(Blocks[0]), "bb"),
+                        (Flags & MachineMemOperand::MOLoad) != 0,
+                        (Flags & MachineMemOperand::MOStore) != 0});
+    }
+  }
+  return Result;
+}
+
+// Each execution that comes to the access of the LLVM IR makes an access of the
+// machine code with these bytes and at least this alignment. SameBody: the
+// names of the instructions and the blocks have one meaning. Without it, only
+// an argument has one.
+bool hasAccess(const IRAccess &A, const ValueName &Base,
+               ArrayRef<MachineAccess> Machine, bool SameBody) {
+  bool Input = Base.first == "argument";
+  if (!Input && !SameBody)
+    return false;
+  // The distance from the access of the LLVM IR.
+  auto Distance = [&](const MachineAccess &M) {
+    return static_cast<int64_t>(M.Offset - A.Offset);
+  };
+  uint64_t Alignment = 1;
+  auto Covers = [&](bool MachineAccess::*Direction) {
+    SmallVector<const MachineAccess *> Good;
+    for (const auto &M : Machine)
+      if (M.Base == Base && M.Space == A.Space && M.*Direction &&
+          ((Input && M.First) || (SameBody && M.Block == A.Block))) {
+        Good.push_back(&M);
+        Alignment = std::max(Alignment, MinAlign(M.Alignment, Distance(M)));
+      }
+    uint64_t End = 0;
+    for (bool More = true; More && End < A.Size;) {
+      More = false;
+      for (const auto *M : Good) {
+        int64_t Start = Distance(*M);
+        if (Start > static_cast<int64_t>(End) ||
+            Start + static_cast<int64_t>(M->Size) <= static_cast<int64_t>(End))
+          continue;
+        End = Start + M->Size;
+        More = true;
+      }
+    }
+    return End >= A.Size;
+  };
+  return (!A.Load || Covers(&MachineAccess::Load)) &&
+         (!A.Store || Covers(&MachineAccess::Store)) && Alignment >= A.Align;
+}
+
+constexpr StringRef LostAccess =
+    "an access in the LLVM IR that the machine code does not have";
+
+// The program of the old side has each access of its machine code. Only these
+// two kinds of claims have the address and the alignment of an access.
+bool claimsEachAccess(const O &Binding, unsigned Accesses) {
+  const auto *Memory = Binding.getObject("memory");
+  if (!Memory || (Memory->getString("model") != "sequential" &&
+                  Memory->getString("model") != FloatFlowModel))
+    return false;
+  const auto &Old = obj(array(Binding, "effects")[0]);
+  unsigned Count = 0;
+  if (const auto *Loads = Old.getArray("loads"))
+    Count += Loads->size();
+  if (const auto *Insts = Old.getArray("insts"))
+    for (const auto &Inst : *Insts)
+      Count += arr(Inst)[3] == "G_LOAD" || arr(Inst)[3] == "G_STORE";
+  if (const auto *Blocks = Old.getArray("blocks"))
+    for (const auto &Block : *Blocks)
+      if (const auto *Steps = obj(Block).getArray("steps"))
+        for (const auto &Step : *Steps)
+          Count += obj(Step).get("access") != nullptr;
+  return Count >= Accesses;
+}
+
 void readMachine(IRFacts &Facts, const Module *Old, const Module *New,
                  std::set<std::string> (&Open)[2]) {
   if (!Old || !New)
@@ -2165,6 +2541,11 @@ IRFacts readIRFacts(const Pair &P, bool Interface, ModuleCache &Modules,
   bool Ends[2] = {};
   StringRef Units[2];
   std::set<std::string> BodyFacts[2];
+  std::vector<IRAccess> Accesses[2];
+  BodyUse Effects[2] = {Use, Use};
+  for (unsigned I : {0u, 1u})
+    if (Functions[I])
+      addBody(Effects[I], *Functions[I]);
   bool Stubs = llvm::all_of(
       Functions, [](const Function *F) { return F && Reader::isStub(*F); });
   readMachine(Result, Parsed[0], Parsed[1], Shared);
@@ -2176,14 +2557,20 @@ IRFacts readIRFacts(const Pair &P, bool Interface, ModuleCache &Modules,
     if (!F) {
       Open.insert("no IR function with the name of the machine function");
     } else {
-      Reader Read{*F,
-                  Use,
-                  Interface,
-                  Stubs,
-                  Triple(str(object(*Sides[I], "facts"), "triple")),
+      Reader Read{*F,         Use,
+                  Effects[I], Interface,
+                  Stubs,      Triple(str(object(*Sides[I], "facts"), "triple")),
                   {}};
       Read.read();
       Open = std::move(Read.Open);
+      Accesses[I] = std::move(Read.Accesses);
+      auto Machine = machineAccesses(object(*Sides[I], "facts"), *F);
+      // For a proof, the target side has the premise if its own machine code
+      // has it.
+      if (llvm::any_of(Accesses[I], [&](const IRAccess &A) {
+            return !hasAccess(A, nameOf(*F, A.Base), Machine, true);
+          }))
+        Read.Body.insert(LostAccess.str());
       // One module gives each number and each name one meaning.
       if (Parsed[0] != Parsed[1])
         Unlike = std::move(Read.Unlike);
@@ -2267,12 +2654,53 @@ IRFacts readIRFacts(const Pair &P, bool Interface, ModuleCache &Modules,
     Result.PointerUnits = Units[Units[0].empty()];
   // The names of these facts do not have the instruction or the operands.
   // One module can come from two files with different layouts.
-  if (Functions[0] && Functions[1] &&
-      !(BodyFacts[0].empty() && BodyFacts[1].empty()) &&
-      (writtenLayout(*Sides[0]) != writtenLayout(*Sides[1]) ||
-       (Parsed[0] != Parsed[1] &&
-        Reader::BodyText(Modules.printed(*Parsed[0])).read(*Functions[0]) !=
-            Reader::BodyText(Modules.printed(*Parsed[1])).read(*Functions[1]))))
+  bool SameBody =
+      Functions[0] && Functions[1] &&
+      !(BodyFacts[0].empty() && BodyFacts[1].empty() && Accesses[0].empty() &&
+        Accesses[1].empty()) &&
+      writtenLayout(*Sides[0]) == writtenLayout(*Sides[1]) &&
+      (Parsed[0] == Parsed[1] ||
+       Reader::BodyText(Modules.printed(*Parsed[0])).read(*Functions[0]) ==
+           Reader::BodyText(Modules.printed(*Parsed[1])).read(*Functions[1]));
+  // Two equal bodies have the same accesses, so this is no fact of one side.
+  if (SameBody)
+    for (unsigned I : {0u, 1u})
+      if (llvm::is_contained(Result.Statements[I], LostAccess) &&
+          !llvm::is_contained(Result.Statements[!I], LostAccess))
+        Result.Statements[!I].push_back(LostAccess.str());
+  // Two functions with the same type have each argument in the same registers.
+  bool SameInputs =
+      Functions[0] && Functions[1] &&
+      (Parsed[0] == Parsed[1] ||
+       (!llvm::any_of(Functions[0]->args(),
+                      [](const Argument &Arg) {
+                        return Reader::hasNamedType(Arg.getType());
+                      }) &&
+        typeText(Functions[0]->getFunctionType()) ==
+            typeText(Functions[1]->getFunctionType())));
+  for (unsigned Old : {0u, 1u}) {
+    const auto &Facts = object(*Sides[Old], "facts");
+    for (const auto &Row : array(Facts, "mi"))
+      Result.MachineAccesses[Old] +=
+          !array(obj(Row), "memory").empty() && !flag(obj(Row), "return");
+    std::vector<MachineAccess> Machine;
+    if (Functions[Old])
+      Machine = machineAccesses(Facts, *Functions[Old]);
+    for (unsigned I : {0u, 1u})
+      for (const auto &A : Accesses[I]) {
+        if (Result.AllAccesses.empty())
+          Result.AllAccesses.push_back(
+              "an access in the LLVM IR that the claim does not have");
+        if ((I == Old || SameBody || SameInputs) &&
+            hasAccess(A, nameOf(*Functions[I], A.Base), Machine,
+                      I == Old || SameBody))
+          continue;
+        if (Result.Accesses[Old].empty())
+          Result.Accesses[Old].push_back("an access in the LLVM IR that the "
+                                         "old side of the claim does not have");
+      }
+  }
+  if (Functions[0] && Functions[1] && !SameBody)
     for (unsigned I : {0u, 1u})
       for (const auto &Fact : BodyFacts[I])
         if (!llvm::is_contained(Result.Unlike[I], Fact))
@@ -2336,9 +2764,14 @@ std::string IRFacts::pointerNames() const {
   return llvm::join(All, ", ");
 }
 
-std::string IRFacts::refutationGap(const O &Binding, bool Total) const {
+std::string IRFacts::refutationGap(const O &Binding, bool Total,
+                                   bool Reverse) const {
   std::set<std::string> All(Open[0].begin(), Open[0].end());
   All.insert(Open[1].begin(), Open[1].end());
+  const auto &Missing = claimsEachAccess(Binding, MachineAccesses[Reverse])
+                            ? Accesses[Reverse]
+                            : AllAccesses;
+  All.insert(Missing.begin(), Missing.end());
   for (const auto &Side : Loads)
     All.insert(Side.begin(), Side.end());
   if (Total || !statesResultFacts(Binding))

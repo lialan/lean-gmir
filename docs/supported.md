@@ -103,7 +103,8 @@ than one block, because most of those proofs cannot use the contract.
 The contract does not cover these values:
 
 - **The inputs of a region or of a value slice.** Other instructions can
-  produce them. Thus a `REGION_REFUTED` result can depend on a poison input.
+  produce them. Thus a `REGION_REFUTED` result can depend on a poison input, or on an
+  input that the LLVM IR excludes, for example a null pointer.
 - **Bits of an AArch64 register that the list of live-ins does not declare.** If the
   list has `$w0` and the function reads `$x0`, no proof assumes that `$x0` is
   defined, except with `--total`. A counterexample still gives all 64 bits a defined value. A function
@@ -712,11 +713,11 @@ The machine code is the program, and the claim is about it. The tool reads only 
 | `llvm.abs`, `llvm.ctlz` or `llvm.cttz` with the flag for poison, `llvm.ushl.sat` or `llvm.sshl.sat` with an amount that is not a small constant, `llvm.vector.extract` and `llvm.vector.insert` | Open, because the result is poison for some inputs |
 | A branch to a block that ends in `unreachable` | Open. The AMDGPU form is the call `llvm.amdgcn.unreachable`. |
 | A branch or a `switch` | Open, unless the tool can show that the condition is defined for each input |
-| `load`, `store`, `cmpxchg`, `atomicrmw`, and an intrinsic that accesses memory | Open, unless the tool can show that the pointer is defined and, in address space 0, that it is not null (see below). For an argument, a counterexample can state this. For `cmpxchg` and `atomicrmw` the other operands must also be defined. |
+| `load`, `store`, `cmpxchg`, `atomicrmw`, and an intrinsic that accesses memory | Open, unless the tool can show that the pointer is defined and, in address space 0, that it is not null (see below). For an argument, a counterexample can state this. For `cmpxchg` and `atomicrmw` the other operands must also be defined. The size, the alignment and the object of the address are the subject of [the next section](#the-size-and-the-alignment-of-an-access). |
 | `udiv` and `urem` | Open, unless the divisor is a constant that is not zero |
 | `sdiv` and `srem` | Open, unless the divisor is a constant that is not zero and not -1 |
 | `ret` in a function with a `noundef` result | Open, unless the tool can show that the value is defined |
-| The length of `llvm.memset` | Open, unless the tool can show that it is defined |
+| The length of `llvm.memset` and `llvm.memmove` | Open, unless it is a constant. A length of zero has no access. |
 | A call through a pointer, or of a function with `extern_weak` linkage | Open, unless the tool can show that the pointer is defined and, in address space 0, that it is not null. An undefined weak function has the address zero. |
 | A call of a function with a body in this file, or of an alias | Open. The body can have undefined behavior or no end, and the tool does not read it. |
 | A call with another type or calling convention than the function, inline assembly, and an operand bundle that is not `deopt` or `convergencectrl` | Open |
@@ -755,9 +756,39 @@ address are not null. LLVM says that the result of `getelementptr` is based on i
 LLVM says that an access through a null pointer is undefined behavior only in address space 0, and not in a function with `null_pointer_is_valid`. In each
 other address space, for example 1, 3 and 5 of AMDGPU, a pointer with the value zero is a permitted input.
 
-The tool does not read the size, the alignment and the range of an access in the IR body. Examples are a load with a wrong alignment, a load after the end of
-an object, a store to a constant global variable, and a store to a `readonly` argument that the machine code does not have. If the IR body and the machine code do not agree, for example because the body has a call of
-`llvm.trap` that the machine code does not have, the verdict is about the machine code.
+If the IR body and the machine code do not agree, for example because the body has a call of `llvm.trap` that the machine code does not have, the
+verdict is about the machine code.
+
+An attribute about memory or calls, such as `readonly`, `memory(none)`, `noalias` or `nosync`, is a premise for the effects of the IR body too. So it is
+open if the machine code or the IR body of that side has an effect that it limits. An access to an `alloca` of the function does not count for the body.
+
+#### The size and the alignment of an access
+
+An access has undefined behavior if the address does not have its alignment, or if one object does not have all of its bytes. The machine code can show
+nothing of it, because the compiler can remove the access. The tool uses the address of the access in the IR body:
+
+| Address | What the tool does |
+| --- | --- |
+| A global variable or an `alloca` with a constant offset | Harmless, if the object has all bytes and the alignment, and the access is not a store to a `constant`. Else open. No machine code is necessary. |
+| A `phi`, a `select` or a `freeze` of addresses | Each of them must follow this table. |
+| A global variable or an `alloca` with a variable offset | Open, also if the machine code has the access. The claim has no object with a size. |
+| An argument, a loaded pointer, or a constant or variable offset from one of them | The caller selects the object, so its size is no premise. One byte with the alignment 1 is harmless. For 2 to 16 bytes with the alignment 1 in address space 0, a counterexample states that no byte has the address zero, if the address is an argument with a constant offset. Each other access is open, unless the old side has an equal access in its machine code. |
+| Each other address, for example a constant one such as `null`, or a scalable size | Open |
+
+The machine code of the old side has an equal access if all of this is true:
+
+- Its memory operands name the same IR value (`into %ir.p`), after the constant offsets, with the same address space and direction. Together they have all bytes
+  of the access, and one of them shows the alignment.
+- They are in the first machine block and the address is an argument, or they are in the only machine block that comes from the IR block of the access
+  (`bb.1 (%ir-block.3)`).
+- The claim has the addresses of all accesses of this side. This is true for the sequential model of memory and for floating-point functions with loads or
+  stores, but not for a claim with a volatile access.
+
+Then the model excludes the same addresses, because in a counterexample each access of the old side has a permitted and aligned address. The new side is not
+sufficient: a counterexample can be an input for which only the new side has undefined behavior. If the two IR bodies are not equal, an access of the new body
+also needs an equal access in the old machine code, and only an argument has the same meaning in the two.
+
+For a proof, the target side needs the equal access in its own machine code. If it does not have it, the two bodies must be equal.
 
 #### Loads and the objects of the LLVM IR
 
@@ -794,16 +825,17 @@ argument in address space 0, or a call of it, then no 64-bit pointer in the inpu
 plus the offset is also not zero. The claim does not know which registers have the argument, so the fact is about each place that the calling convention
 permits:
 
-- AArch64: each X register that a side reads with 64 bits.
+- AArch64: each register that a side reads with 64 bits. This includes a D register, which cannot have the pointer. Only the C
+  convention and `fastcc` have this place.
 - AMDGPU: each two different registers of 32 bits, in the two orders. A read of 64 bits is a read of two registers, so its halves can be parts of two arguments.
 
 The consequences are:
 
 - A pair that differs only if these registers are zero is `UNKNOWN`, also if they do not have the pointer.
 - If no side reads one half of the pointer, the caller can select it, and the fact says nothing about the other half.
-- The function has the field [`inputPremises`](reference.md) in the report.
+- A `REFUTED` row has the field [`inputPremises`](reference.md) in the report if its counterexample states the fact. No other row has it.
 - A proof does not use the fact. If only the new side has the access, or the two bodies are not equal, the function cannot be `PROVED`.
-- The access stays open for a kernel, for `byval` and similar arguments, for a function that reads an argument from the stack, for a target with pointers of
+- The access stays open for each other calling convention, for example `coldcc` and `preserve_mostcc` on AArch64, for a kernel, for `byval` and similar arguments, for a function that reads an argument from the stack, for a target with pointers of
   another size, for each target but AArch64 and AMDGPU, for AMDGPU if a read of an input does not have 32 or 64 bits, for AArch64 if it has more than 64
   bits, and for each form of claim that has no place for the fact, for example with
   `--total`.

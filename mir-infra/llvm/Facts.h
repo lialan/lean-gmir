@@ -105,21 +105,33 @@ llvm::json::Object extraInfo(const llvm::MachineInstr &I, bool Atomic) {
   return Extra;
 }
 
+// The positions of the instructions in the LLVM IR function. A name is no
+// identity, because a block or a value can have none.
+using IRPositions = llvm::DenseMap<const llvm::Value *, unsigned>;
+
 // The object that the IR value of a memory operand points into. The kind is
-// "unknown" if LLVM does not find one object.
-llvm::json::Object objectFacts(const llvm::Value *Base) {
+// "unknown" if LLVM does not find one object. "value" names the IR value itself
+// if it is an argument or an instruction.
+llvm::json::Object objectFacts(const llvm::Value *Base,
+                               const IRPositions &Positions) {
   using namespace llvm;
+  json::Value Name = nullptr;
+  if (const auto *Arg = dyn_cast<Argument>(Base))
+    Name = json::Array{"argument", Arg->getArgNo()};
+  else if (auto It = Positions.find(Base); It != Positions.end())
+    Name = json::Array{"instruction", It->second};
   const Value *Root =
       Base->getType()->isPointerTy() ? getUnderlyingObject(Base) : nullptr;
   if (const auto *Global = dyn_cast_or_null<GlobalVariable>(Root))
     return json::Object{{"kind", "global"},
+                        {"value", std::move(Name)},
                         {"name", toHex(Global->getName(), /*LowerCase=*/true)},
                         {"constant", Global->isConstant()},
                         {"local", Global->hasLocalLinkage()}};
   StringRef Kind = isa_and_nonnull<Argument>(Root)     ? "argument"
                    : isa_and_nonnull<AllocaInst>(Root) ? "alloca"
                                                        : "unknown";
-  return json::Object{{"kind", Kind}};
+  return json::Object{{"kind", Kind}, {"value", std::move(Name)}};
 }
 
 llvm::json::Object machineFacts(const llvm::MachineFunction &MF) {
@@ -149,6 +161,13 @@ llvm::json::Object machineFacts(const llvm::MachineFunction &MF) {
   ModuleSlotTracker Slots(MF.getFunction().getParent());
   if (Atomic)
     Slots.incorporateFunction(MF.getFunction());
+  IRPositions Positions;
+  DenseMap<const BasicBlock *, unsigned> IRBlocks;
+  for (const BasicBlock &B : MF.getFunction()) {
+    IRBlocks.try_emplace(&B, IRBlocks.size());
+    for (const Instruction &I : B)
+      Positions.try_emplace(&I, Positions.size());
+  }
   json::Array blocks, rows, regs;
   for (const auto &B : MF) {
     json::Array succ, pred, live;
@@ -160,10 +179,15 @@ llvm::json::Object machineFacts(const llvm::MachineFunction &MF) {
                        {"lanes", std::to_string(V.LaneMask.getAsInteger())}});
     for (auto *D : B.successors())
       succ.push_back(D->getNumber());
+    // The position of the IR block that the machine block comes from.
+    json::Value irBlock = nullptr;
+    if (auto It = IRBlocks.find(B.getBasicBlock()); It != IRBlocks.end())
+      irBlock = It->second;
     blocks.push_back(json::Object{{"bb", B.getNumber()},
                                   {"pred", std::move(pred)},
                                   {"succ", std::move(succ)},
                                   {"live", std::move(live)},
+                                  {"irBlock", std::move(irBlock)},
                                   {"eh", B.isEHPad()}});
     unsigned k = 0;
     for (const auto &I : B.instrs()) {
@@ -404,7 +428,7 @@ llvm::json::Object machineFacts(const llvm::MachineFunction &MF) {
   for (unsigned Count = bases.size(); Count; --Count)
     Objects.push_back(nullptr);
   for (const auto &[Base, Number] : bases)
-    Objects[Number] = objectFacts(Base);
+    Objects[Number] = objectFacts(Base, Positions);
   std::string Props;
   raw_string_ostream OS(Props);
   MF.getProperties().print(OS);
@@ -420,7 +444,7 @@ llvm::json::Object machineFacts(const llvm::MachineFunction &MF) {
                      {"frameAddress", frame.isFrameAddressTaken()},
                      {"returnAddress", frame.isReturnAddressTaken()},
                      {"winCFI", MF.hasWinCFI()}};
-  return json::Object{{"format", "MachineSnapshot/v20"},
+  return json::Object{{"format", "MachineSnapshot/v21"},
                       {"callFrameSetup", TII.getCallFrameSetupOpcode()},
                       {"callFrameDestroy", TII.getCallFrameDestroyOpcode()},
                       {"amdgpu", mircapture::amdgpuFacts(MF)},

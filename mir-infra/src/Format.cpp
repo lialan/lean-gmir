@@ -243,7 +243,7 @@ unsigned snapshotVersion(const O &Facts) {
   unsigned Number;
   require(Version.consume_front("MachineSnapshot/v") &&
               !Version.starts_with("0") && !Version.getAsInteger(10, Number) &&
-              Number >= 1 && Number <= 20,
+              Number >= 1 && Number <= 21,
           "snapshot version");
   return Number;
 }
@@ -383,6 +383,20 @@ static void checkSnapshot(const O &S) {
           require(str(*Object, "kind") != "ir" ||
                       num(*Object, "local") < Objects.size(),
                   "memory object number");
+  }
+  if (Version >= 21) {
+    auto Position = [](const O &Item, StringRef Key) {
+      return field(Item, Key) == V(nullptr) || num(Item, Key) < ~0u;
+    };
+    for (const auto &B : array(Facts, "blocks"))
+      require(Position(obj(B), "irBlock"), "IR block");
+    for (const auto &Item : array(Facts, "memoryObjects")) {
+      const auto *Name = field(obj(Item), "value").getAsArray();
+      require(field(obj(Item), "value") == V(nullptr) ||
+                  (Name && Name->size() == 2 && (*Name)[1].getAsUINT64() &&
+                   ((*Name)[0] == "argument" || (*Name)[0] == "instruction")),
+              "IR value of a memory operand");
+    }
   }
 }
 static V side(const O &Event) {

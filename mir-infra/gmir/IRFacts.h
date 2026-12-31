@@ -44,6 +44,14 @@ struct IRFacts {
   // offsets, because a longer list only makes the premise stronger.
   Strings Pointers[2];
   std::set<uint64_t> Offsets;
+  // The accesses of the LLVM IR that have no equal access in the machine code
+  // of a side. They limit a counterexample whose old side is this one: only an
+  // access that the old side executes excludes an address for the witness.
+  Strings Accesses[2];
+  // Each access that needs such an equal one, for a claim without addresses.
+  Strings AllAccesses;
+  // The number of machine instructions with a memory operand of each side.
+  unsigned MachineAccesses[2] = {};
   // The width of a result that does not fill its register.
   std::optional<unsigned> ResultBits;
   // The facts that make two machines of the two sides.
@@ -69,6 +77,8 @@ struct IRFacts {
   // The open facts and the stated facts of one side.
   A names(unsigned Side) const {
     A Names(Open[Side]);
+    for (const auto &Name : Accesses[Side])
+      Names.push_back(Name);
     for (const auto &Name : Pointers[Side])
       if (!llvm::is_contained(Open[Side], Name))
         Names.push_back(Name);
@@ -78,7 +88,7 @@ struct IRFacts {
   }
   bool any() const { return !names(0).empty() || !names(1).empty(); }
   // The facts that can make a counterexample wrong.
-  std::string refutationGap(const O &Binding, bool Total) const;
+  std::string refutationGap(const O &Binding, bool Total, bool Reverse) const;
   // The facts that the counterexample of this direction states.
   const ResultFacts *statedFacts(const O &Binding, bool Total,
                                  bool Reverse) const;
