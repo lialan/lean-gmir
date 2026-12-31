@@ -112,10 +112,13 @@ def gaps():
     yield ("field_undefined", "%u:_(i32) = G_IMPLICIT_DEF\n%k:_(i32) = G_CONSTANT i32 4\n%d:_(i32) = G_UBFX %x, %u(i32), %k\n"
            "%r:_(i32) = COPY %x", "dynamic bitfield range")
     yield "byte_flag", f"%r:_(i32) = nneg {BYTE}0 %x", f"unsupported {BYTE}0: instruction flags"
+    # The symbol is no register operand. The report must still have a row for each other function of the file.
+    yield ("symbol_operand", "%p:_(p1) = G_GLOBAL_VALUE @word\n%r:_(i32) = G_LOAD %p(p1) :: (load (i32) from @word, addrspace 1)",
+           "unsupported G_GLOBAL_VALUE: an operand that has no model")
 
 
 def module(functions):
-    text = '--- |\n  target triple = "amdgcn-amd-amdhsa"\n'
+    text = '--- |\n  target triple = "amdgcn-amd-amdhsa"\n  @word = external addrspace(1) global i32\n'
     text += "".join(f"  define void @{name}() #0 {{ ret void }}\n" for name in functions)
     text += '  attributes #0 = { "target-cpu"="gfx1250" }\n...\n'
     for name, (lines, ty) in functions.items():

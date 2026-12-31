@@ -175,6 +175,12 @@ static StringRef missingProperty(const O &MI, const Node &N, bool HasRule,
       return "side effects";
     for (const auto &Operand : array(MI, "operands")) {
       const auto &Op = obj(Operand);
+      // Only a register operand has the fields below.
+      if (!Op.get("def")) {
+        if (Op.get("detail") || Op.get("preserved") || Op.get("liveOut"))
+          return "an operand that has no model";
+        continue;
+      }
       if (flag(Op, "undef") || flag(Op, "internal") || flag(Op, "earlyClobber"))
         return "an undef, internal or early-clobber register";
     }
