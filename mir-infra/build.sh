@@ -25,7 +25,8 @@ if [ "${1:-all}" != tools ]; then
   hash=$(cat llvm/*.h llvm/hooks.patch build.sh | shasum -a 256 | cut -d' ' -f1)
   objs=""
   files="lib/CodeGen/MIRParser/MIRParser.cpp lib/CodeGen/MIRParser/MIParser.cpp
-         lib/CodeGen/MachineFunctionPass.cpp tools/llc/lib/NewPMDriver.cpp tools/llc/lib/llcdriver.cpp"
+         lib/CodeGen/MachineFunctionPass.cpp tools/llc/lib/NewPMDriver.cpp tools/llc/lib/llcdriver.cpp
+         lib/Support/SHA256.cpp"
   for file in $files; do
     mkdir -p "$build/$(dirname "$file")"
     git --git-dir="$repo" cat-file blob "$pin:llvm/$file" > "$build/$file"
@@ -33,15 +34,19 @@ if [ "${1:-all}" != tools ]; then
   done
   patch -s -d "$build" -p1 < llvm/hooks.patch
   for file in $files; do
+    # The capture hashes each byte that it writes. The LLVM archives have this file at -O0.
+    speed=""
+    case "$file" in lib/Support/SHA256.cpp) speed=-O2 ;; esac
     file="$build/$file"
-    compile -I"$src/lib/CodeGen/MIRParser" -I"$src/lib/Target/AMDGPU" -I"$out/lib/Target/AMDGPU" -I"$src/lib/Target/AArch64" -I"$out/lib/Target/AArch64" "-DMIR_LLVM_PIN=\"$pin\"" "-DMIR_ADAPTER_HASH=\"$hash\"" -c "$file" -o "$file.o" &
+    compile $speed -I"$src/lib/CodeGen/MIRParser" -I"$src/lib/Target/AMDGPU" -I"$out/lib/Target/AMDGPU" -I"$src/lib/Target/AArch64" -I"$out/lib/Target/AArch64" "-DMIR_LLVM_PIN=\"$pin\"" "-DMIR_ADAPTER_HASH=\"$hash\"" -c "$file" -o "$file.o" &
     objs="$objs $!"
   done
   for pid in $objs; do wait "$pid"; done
   if [ "${1:-all}" = prepare ]; then exit 0; fi
   ninja -C "$out" -t commands bin/llc | grep ' -o bin/llc ' | sed 's/.* -o bin\/llc //;s/ \&\& :$//' > "$build/libs.rsp"
   test -s "$build/libs.rsp"
-  (cd "$out" && "$cxx" tools/llc/CMakeFiles/llc.dir/llc.cpp.o "$build"/lib/CodeGen/MIRParser/*.cpp.o "$build"/lib/CodeGen/*.cpp.o "$build"/tools/llc/lib/*.cpp.o @"$build/libs.rsp" -o "$build/mir-llc.new" && mv "$build/mir-llc.new" "$build/mir-llc")
+  # The objects come before the archives. Then the linker does not take the archive copy of a file.
+  (cd "$out" && "$cxx" tools/llc/CMakeFiles/llc.dir/llc.cpp.o "$build"/lib/CodeGen/MIRParser/*.cpp.o "$build"/lib/CodeGen/*.cpp.o "$build"/tools/llc/lib/*.cpp.o "$build"/lib/Support/SHA256.cpp.o @"$build/libs.rsp" -o "$build/mir-llc.new" && mv "$build/mir-llc.new" "$build/mir-llc")
 fi
 if [ "${1:-all}" != capture ]; then
   # Release llc accepts numeric combiner rule IDs. Reuse TableGen's name

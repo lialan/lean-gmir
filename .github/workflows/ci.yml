@@ -92,7 +92,7 @@ jobs:
           key: native-llvm-37a1706d0eac1774701a0a44d9fb4fa542f56fde-${{ hashFiles('mir-infra/bootstrap.sh') }}-v1
       - name: Fetch the LLVM sources
         env:
-          # With a restored build, build.sh reads only five source files.
+          # With a restored build, build.sh reads only six source files.
           FILTER: ${{ steps.llvm.outputs.cache-hit == 'true' && '--filter=blob:none' || '' }}
         run: |
           sudo apt-get update -q && sudo apt-get install -qy ninja-build clang
