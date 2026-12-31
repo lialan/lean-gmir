@@ -903,6 +903,23 @@ ret %r, %c, %a
         self.assertEqual(self.cli("replay", self.path.with_suffix(".gmir"))["status"], "PROVED")
 
     @real_library_check
+    def test_interface_target(self):
+        """A certificate of the function path has the fixed target values of the interface, and replay compares them."""
+        reply = self.cli("prove", EX/"nan.mir")
+        self.assertEqual((reply["status"], reply["path"]), ("PROVED", "function"))
+        proof = reply["certificate"]
+        values = proof["binding"]["interfaceTarget"]
+        facts = dict(values["facts"], layout="E-p:64:64")
+        without = {k: v for k, v in proof["binding"].items() if k != "interfaceTarget"}
+        for binding, reason in ((dict(proof["binding"], interfaceTarget=dict(values, facts=facts)),
+                                 "the evidence has other fixed target values for the interface"),
+                                (without, "the evidence does not have the fixed target values of the interface")):
+            self.write_certificate(dict(proof, binding=binding))
+            error = self.cli("replay", self.path, code=1)
+            self.assertEqual(error["diagnostic"], "REPLAY_REJECTED")
+            self.assertIn(reason, error["reason"])
+
+    @real_library_check
     def test_signaling_nan(self):
         # LangRef.md permits the unchanged NaN 0x7c01 as the result of the two conversions, so the removal is valid
         # (`statement-half` in tests/data/float-ledger.json). Only the function path states this choice.

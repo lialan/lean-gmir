@@ -325,20 +325,25 @@ void artifact(const Options &o, const std::string &name, StringRef content) {
   else
     save(o.out / name, content);
 }
+// Compare the fixed target values in the binding of saved evidence with the
+// values of this version.
+static void checkInterfaceTarget(const O &Saved) {
+  const auto *Old = Saved.getObject("interfaceTarget");
+  require(Old, "the evidence does not have the fixed target values of the "
+               "interface: make the evidence again");
+  require(*Old == interfaceTarget(),
+          "the evidence has other fixed target values for the interface: make "
+          "the evidence again");
+}
 // Write the fixed target values of an interface into the binding. The captured
 // facts have the target of the parser, and a claim does not name these values.
 void stateInterfaceTarget(const Options &Opt, const std::string &Name,
                           O &Binding) {
-  auto Fixed = interfaceTarget();
   if (Opt.replay) {
     auto Saved = load(Opt.out / Name);
-    const auto *Old = obj(Saved).getObject("interfaceTarget");
-    require(Old, "the evidence does not have the fixed target values of the "
-                 "interface: make the evidence again");
-    require(*Old == Fixed, "the evidence has other fixed target values for the "
-                           "interface: make the evidence again");
+    checkInterfaceTarget(obj(Saved));
   }
-  Binding["interfaceTarget"] = std::move(Fixed);
+  Binding["interfaceTarget"] = interfaceTarget();
 }
 // Lean checked a counterexample, but its text has an unexpected form. The claim
 // stays open, and the other claims of the run keep their verdicts.
@@ -1634,6 +1639,8 @@ struct Session {
       stopReplay(*Reason);
     require(!Replay || Form.getObject("binding"),
             "rewrite certificate without a function binding");
+    if (Replay)
+      checkInterfaceTarget(object(obj(Saved), "binding"));
     if (!Stated && Form.get("guard") && Form.get("widths"))
       Stated.emplace(field(Form, "guard"), array(Form, "widths"));
     O Row{{"scope", "Rewrite"},

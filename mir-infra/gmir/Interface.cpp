@@ -532,7 +532,8 @@ O bindRewriteFunctions(const Options &Opt, StringRef Text, bool Reverse) {
       Binding = Bind(P.now, P.old);
   }
   O Result{{"inputs", field(Interface, "names")},
-           {"guard", field(Interface, "guard")}};
+           {"guard", field(Interface, "guard")},
+           {"interfaceTarget", interfaceTarget()}};
   A Inputs, Outputs, Widths, Results, PointerInputs, PointerOutputs;
   bool Vector = false;
   auto Lanes = [&](const V &Item, A &List, A &Pointers, const V &Name) {
