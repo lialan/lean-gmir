@@ -15,7 +15,6 @@ from unittest.mock import patch
 import flag_cases
 import native_report
 import region_fixtures as fx
-import region_memory
 import store_cases
 import test_memory
 from slots import each
@@ -280,7 +279,7 @@ class Real(unittest.TestCase):
                 self.assertEqual(code, 0, error)
                 again = {x["name"]: x["claim"]["status"] for x in native_report.manifests(folder / "out", answer)}
                 self.assertEqual({n: rows[n]["status"] for n in self.PROVED}, {n: again[n] for n in self.PROVED})
-                return {n: rows[n]["status"] for n in self.PROVED if rows[n]["scope"] == "Function"}
+                return {n: rows[n]["status"] for n in self.PROVED if rows[n].get("scope") == "Function"}
             real, null, moved, wrong = each(one, (
                 ("real", *texts), ("null", texts[0], at(1, 8)), ("moved", at(0, 4096), at(1, 4108)), ("wrong", at(0, 4096), at(1, 4104))))
         self.assertEqual(real, dict.fromkeys(self.PROVED, "PROVED"))
@@ -317,7 +316,7 @@ class Real(unittest.TestCase):
                 code, answer, error = replay(folder / "out")
                 self.assertEqual(code, 0, error)
                 again = {x["name"]: x["claim"]["status"] for x in native_report.manifests(folder / "out", answer)}
-                return {n: (rows[n]["status"], rows[n]["scope"], again[n]) for n in changes}
+                return {n: (rows[n]["status"], rows[n].get("scope"), again[n]) for n in changes}
             right, other = each(one, (("right", after), ("wrong", wrong)))
         self.assertIn("IMPLICIT_DEF", before)
         self.assertEqual(right, dict.fromkeys(changes, ("PROVED", "Function", "PROVED")))
@@ -358,11 +357,6 @@ class Paths(StorePairs, unittest.TestCase):
 
 class Reader(unittest.TestCase):
     """The importer. No Lean."""
-
-    def effect(self, line):
-        lines = store_cases.lines(line, "%x")
-        graphs, _ = test_memory.documents("f", lines, lines)
-        return next(iter(region_memory.effects(graphs["old"]).values()))
 
     def test_each_pair_belongs_to_an_acceptance_id(self):
         self.assertEqual(set(select(*store_cases.ID)), set(CASES))

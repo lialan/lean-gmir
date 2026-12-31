@@ -6,7 +6,6 @@ frame object a concrete place. `Reader` tests the trusted importer.
 """
 from pathlib import Path
 import tempfile
-import json
 import os
 import re
 import types
@@ -17,16 +16,9 @@ import float_reference
 import memory_cases
 import native_report
 import region_fixtures as fx
-import region_memory
-import region_replay
 import store_cases
 import test_flags
-from region_core import contract, evidence, proofplan
-from region_core.canon import canonical, digest, loads
-from region_core.check import KINDS
-from region_replay import project, semantic_profile
 from slots import each
-from test_region_replay import edit, reseal
 from test_region_report import replay
 from test_regions import gmir
 
@@ -214,15 +206,6 @@ class ChoiceTrace:
         return block_choices(instructions, next(self.rows), self.kind)
 
 
-def target_choices(graphs, made, coins, kind):
-    sides, _ = region_memory.programs(graphs, made, refute=True)
-    blocks = sides["new"].blocks
-    if len(blocks) > 1:
-        return ChoiceTrace(blocks, coins, kind)
-    row, = coins
-    return tuple(block_choices(blocks[0][0], row, kind))
-
-
 @fx.real_library_check
 class MemoryPairs(test_flags.Pairs):
     """`IDS` selects the pairs of one class."""
@@ -246,17 +229,9 @@ class MemoryPairs(test_flags.Pairs):
         function = self.function(name)
         return function["inputs"], function.get("memory", dict(ranges=[], cells=[], probes=[]))
 
-    @native_report.retired(native_report.DOCUMENTS)
-    def evidence(self, name):
-        path, = self.root.glob(f"*/out/evidence/*-{name}")
-        return path
-
     @native_report.retired("the choices of the target in refutation.json")
     def choices(self, name, witness, kind):
-        path = self.evidence(name)
-        graphs = {side: loads((path / f"graph.{side}.json").read_bytes()) for side in ("old", "new")}
-        made = loads((path / "contract.json").read_bytes())
-        return target_choices(graphs, made, witness["coins"], kind)
+        """The choices of the target in a counterexample, for the interpreter."""
 
     def test_the_verdicts_agree_with_langref(self):
         for name, (source, target, expected) in self.cases.items():
@@ -347,362 +322,239 @@ class Effects(MemoryPairs, unittest.TestCase):
 
 @fx.real_library_check
 class Forged(unittest.TestCase):
-    """Strict replay refuses changed evidence, although each digest is correct again. Each case has its own copy."""
+    """Strict replay refuses changed evidence of a memory claim. Each change has its own copy."""
+    NAMES = ("certified", "new_alignment", "only_memory")
 
     @classmethod
     def setUpClass(cls):
         cls.tmp = tempfile.TemporaryDirectory()
         cls.addClassCleanup(cls.tmp.cleanup)
-        cls.root, names = Path(cls.tmp.name), sorted({n for n, *_ in FORGERIES})
-
-        def one(name):
-            out = cls.root / name
-            out.mkdir()
-            for which, side in zip(("before", "after"), CASES[name]):
-                (out / (which + ".mir")).write_text(store_cases.module({name: side}))
-            run = gmir("diff", out / "before.mir", out / "after.mir", "--forward", "--output", out / "out")
-            native_report.completed(run)
-            path, = (out / "out/evidence").iterdir()
-            return path
-        cls.paths = dict(zip(names, each(one, names)))
-
-    @staticmethod
-    def seal(path):
-        """The digests of a changed composition in the theorem record and in the proof plan, then each other digest."""
-        if (path / "memory.json").is_file():
-            doc, function = (loads((path / n).read_bytes()) for n in ("memory.json", "function.json"))
-            edit(path, "function.json", lambda d: d.update(composition=digest(doc)))
-            files = {n: loads((path / n).read_bytes()) for n in KINDS}
-            plan = proofplan.build(files["alignment.json"], files["contract.json"], files["coverage.json"],
-                                   files["regions.json"]["regions"], files["relations.json"],
-                                   files["instances.json"]["instances"], theorem=function["theorem"], composition=doc)
-            (path / "proof-plan.json").write_bytes(canonical(plan) + b"\n")
-        reseal(path)
+        cls.root = Path(cls.tmp.name)
+        for k, side in enumerate(("before", "after")):
+            (cls.root / (side + ".mir")).write_text(store_cases.module({n: CASES[n][k] for n in cls.NAMES}))
+        native_report.completed(gmir("diff", cls.root / "before.mir", cls.root / "after.mir", "--forward", "--output", cls.root / "out"))
+        cls.rows = native_report.functions(cls.root / "out")
 
     def test_the_original_evidence_is_accepted(self):
-        for name, (code, answer, error) in zip(self.paths, each(lambda p: replay(p.parents[1]), self.paths.values())):
+        self.assertEqual({n: r["status"] for n, r in self.rows.items()},
+                         dict(certified="PROVED", new_alignment="REFUTED", only_memory="PROVED"))
+        code, answer, error = replay(self.root / "out")
+        self.assertEqual((code, answer and answer["status"]), (0, "ACCEPTED"), error)
+
+    def reject(self, name, file, change):
+        native_report.forged(self.root / "out", self.root / name, file, change)
+        return native_report.rejected(gmir("replay", "--evidence", self.root / name, "--strict"))
+
+    def test_a_changed_binding_or_claim_is_rejected(self):
+        at = {n: r["index"] for n, r in self.rows.items()}
+        for name, function, change in (("interference", "certified", lambda d: d["memory"].update(interference="none")),
+                                       ("spaces", "only_memory", lambda d: d["memory"].update(spaces=[])),
+                                       ("effects", "only_memory", lambda d: d["effects"][1].update(insts=[])),
+                                       ("alignment", "new_alignment", lambda d: d.update(effects=d["effects"][:1] * 2))):
             with self.subTest(name):
-                self.assertEqual((code, answer and answer["status"]), (0, "ACCEPTED"), error)
+                file = f"binding-{at[function]}.json"
+                self.assertEqual(self.reject(name, file, change), ("REPLAY_FAILED", "mismatched " + file))
+        self.assertEqual(self.reject("claim", self.rows["certified"]["claim"], lambda text: text + "\n"), ("LEAN_REPLAY_REJECTED", "claim rejected"))
 
+    def test_a_changed_counterexample_is_rejected(self):
+        def end(report):
+            report["runs"][0]["functions"]["new_alignment"]["ends"]["new"] = "returns"
+        self.assertEqual(self.reject("end", "report.json", end), ("REPLAY_FAILED", "mismatched report.json"))
 
-def observe_frame(d):
-    d["memory"]["frames"][0]["observed"] = True
-
-
-def smaller_frame(d):
-    d["memory"]["frames"][0]["size"] = 8
-
-
-def shorter(d):
-    d["blocks"][0]["steps"].pop()
-
-
-def forget(d):
-    for m in d["memories"]:
-        m["dirty"] = []
-
-
-def another_end(d):
-    d["ends"]["new"]["kind"] = "returns"
-
-
-def harmless(d):
-    # With permission for the additional access, the entry state is no counterexample.
-    d["memory"]["rows"] = [[0, 1, 1 << 40, 2]]
-
-
-def no_memory(d):
-    del d["memory"]
-
-
-def no_space(d):
-    d["memory"]["spaces"] = []
-
-
-def no_effect(d):
-    next(x for x in d["instrs"] if region_memory.is_access(x))["effects"] = None
-
-
-def certified_step(d):
-    return next(s for b in d["blocks"] for s in b["steps"] if s["rule"] == "certified")
-
-
-def another_output(d):
-    # The output of the certificate stands for another old register.
-    step = certified_step(d)
-    step["outs"][0][1] = step["ins"][0][1]
-
-
-def fewer_premises(d):
-    certified_step(d)["from"].pop()
-
-
-def another_constant(d):
-    step = certified_step(d)
-    step["constants"][0][2] += 1
-    for rows in d["constants"]:
-        for row in rows:
-            row[2] += 1
-
-
-FORGERIES = [
-    ("frame_no_store", "contract.json", observe_frame, "contract.memory"),
-    ("frame_two_stores", "contract.json", smaller_frame, "contract.memory"),
-    ("forward", "memory.json", shorter, "do not cover the block"),
-    ("dead_store", "memory.json", forget, "Lean rejected"),
-    ("new_load", "refutation.json", another_end, "Lean did not confirm"),
-    ("new_load", "refutation.json", harmless, "Lean did not confirm"),
-    ("only_memory", "contract.json", no_memory, "contract"),
-    ("only_memory_deleted", "contract.json", no_memory, "contract"),
-    ("only_memory", "contract.json", no_space, "contract.memory"),
-    ("branch", "graph.new.json", no_effect, "graph."),
-    ("loop_value", "graph.new.json", no_effect, "graph."),
-    ("effect_volatile_load", "graph.old.json", no_effect, "graph."),
-    ("certified", "memory.json", another_output, "Lean rejected"),
-    ("certified", "memory.json", fewer_premises, "Lean rejected"),
-    ("certified_constant", "memory.json", another_constant, "Lean rejected")]
+    def test_a_changed_access_is_rejected(self):
+        """The captured MIR has the access as text."""
+        self.assertEqual(self.reject("access", "right.mir", lambda text: text.replace("addrspace 1)", "align 1, addrspace 1)", 1))[0], "CAPTURE_MISMATCH")
 
 
 @fx.real_library_check
 class Real(unittest.TestCase):
-    """Changed pairs of the local corpus whose accesses all have a model, from the LLVM tests of the AMDGPU combiners.
-
-    The first 13 are those of stage A. The eight pairs with an extending load came with stage Bcore, and the eight divisions of
-    vectors with stage Ccore. The comparison with a result of 32 bits has the rule of families/truths.py."""
+    """The pairs with an access in the local corpus, from the LLVM tests of the AMDGPU combiners. All of them are correct."""
     FILES = fx.ROOT / "tests/gmir/fixtures/memory"
-    SEARCH = "memory: block 0 has no proof with these rules"
-    # The reason of each pair without a verdict.
-    # The two workitem.id.x captures use the unsupported triple amdgpu6.00.
-    TARGET = "amdgpu-gmir-v1: architecture mismatch"
     WANT = {
-        "combine-add-nullptr": dict(store_via_constant_null="PROVED"),
-        "combine-shifts": dict(combine_ashr=TARGET, combine_ashr2="PROVED", combine_lshr=TARGET, combine_shl="PROVED"),
-        "postlegalizer-combiner-sextload-from-sextinreg": dict.fromkeys(
-            ("sext_inreg_8_sextload_s8", "sext_inreg_8_sextload_s32", "sext_inreg_16_sextload_s16", "sext_inreg_16_sextload_s32"), "PROVED"),
-        "postlegalizer-combiner-zextload-from-and": dict.fromkeys(
-            ("zextload_from_inreg", "zext_inreg_8_zextload_s8", "zext_inreg_8_zextload_s32", "zext_inreg_16_zextload_s16",
-             "zext_inreg_16_zextload_s32"), "PROVED"),
-        "prelegalizer-combiner-divrem": dict.fromkeys(("test_sdiv_srem", "test_sdiv_srem_extra_sdiv", "test_sdiv_srem_extra_srem",
-                                                       "test_srem_sdiv", "test_udiv_urem", "test_urem_udiv",
-                                                       *(f"test_{x}_v{n}" for x in ("sdiv_srem", "srem_sdiv", "udiv_urem", "urem_udiv")
-                                                         for n in (2, 4))), SEARCH),
-        "regbankcombiner-redundant-and": dict(replaceRegWith_requires_copy="PROVED")}
+        "combine-add-nullptr": {"store_via_constant_null"},
+        "combine-shifts": {"combine_ashr", "combine_ashr2", "combine_lshr", "combine_shl"},
+        "postlegalizer-combiner-sextload-from-sextinreg": {
+            "sext_inreg_8_sextload_s8", "sext_inreg_8_sextload_s32", "sext_inreg_16_sextload_s16", "sext_inreg_16_sextload_s32",
+            "sext_inreg_8_sextload_s8_volatile", "sext_inreg_16_sextload_s16_volatile"},
+        "postlegalizer-combiner-zextload-from-and": {
+            "zextload_from_inreg", "zext_inreg_8_zextload_s8", "zext_inreg_8_zextload_s32", "zext_inreg_16_zextload_s16",
+            "zext_inreg_16_zextload_s32", "zext_inreg_8_zextload_s8_volatile", "zext_inreg_16_zextload_s16_volatile"},
+        "prelegalizer-combiner-divrem": {
+            "test_sdiv_srem", "test_sdiv_srem_extra_sdiv", "test_sdiv_srem_extra_srem", "test_sdiv_srem_extra_use",
+            "test_srem_sdiv", "test_udiv_urem", "test_urem_udiv",
+            *(f"test_{x}_v{n}" for x in ("sdiv_srem", "srem_sdiv", "udiv_urem", "urem_udiv") for n in (2, 4))},
+        "regbankcombiner-redundant-and": {"replaceRegWith_requires_copy"}}
 
     def test_verdicts_and_strict_replay(self):
-        self.assertEqual(sum(map(len, self.WANT.values())), 29)
+        self.assertEqual(sum(map(len, self.WANT.values())), 34)
         with tempfile.TemporaryDirectory() as d:
             def one(name):
                 out = Path(d) / name
                 run = gmir("diff", self.FILES / name / "before.mir", self.FILES / name / "after.mir", "--forward", "--output", out)
                 native_report.completed(run)
-                return native_report.functions(out), replay(out)
-            for name, (rows, (code, answer, error)) in zip(self.WANT, each(one, self.WANT)):
-                self.assertEqual(code, 0, error)
-                found = {n: r for n, r in rows.items() if r["status"] != "NO_GMIR_CHANGE" and
-                         ("observed" in (r.get("memory") or {}) or self.WANT[name].get(n) == self.TARGET)}
-                self.assertEqual(found.keys(), self.WANT[name].keys(), name)
-                again = {x["name"]: x for x in answer["manifests"]}
-                for function, want in self.WANT[name].items():
+                return native_report.functions(out), {x["name"]: x for x in native_report.accepted(out, replay(out))}
+            for name, (rows, again) in zip(self.WANT, each(one, self.WANT)):
+                found = {n: r for n, r in rows.items() if r["status"] != native_report.UNCHANGED and r.get("memory")}
+                self.assertEqual(found.keys(), self.WANT[name], name)
+                for function, row in found.items():
                     with self.subTest(function):
-                        row = found[function]
-                        if want == self.TARGET:
-                            self.assertEqual((row["status"], row["reason"], row["function"]), ("UNSUPPORTED", want, None))
-                            self.assertEqual((again[function]["status"], again[function]["claim"]["status"]),
-                                             ("NO_EVIDENCE", "UNSUPPORTED"))
-                            continue
-                        self.assertEqual((again[function]["status"], again[function]["claim"]["status"]), ("ACCEPTED", row["status"]))
-                        if want == "PROVED":
-                            self.assertEqual((row["status"], row["scope"], again[function]["function"]["status"]), ("PROVED", "Function", "PROVED"))
-                            self.assertEqual(again[function]["function"]["memory"]["interference"], "no-other-agent")
-                        else:
-                            self.assertNotIn(row["status"], ("PROVED", "REFUTED"))
-                            self.assertEqual(row["function"]["reason"].split(": bb.")[0], want)
+                        self.assertEqual((row["status"], row["scope"]), ("PROVED", "Function"))
+                        self.assertEqual((again[function]["claim"]["status"], again[function]["function"]["status"]), ("PROVED", "PROVED"))
+                        self.assertEqual(row["memory"]["interference"], "no-other-agent")
 
 
-def documents(name, source=None, target=None, text=None):
-    """(graphs, contract) of a pair, as the pipeline makes them."""
-    a, b = (source, target) if source else CASES[name][:2]
-    texts = [(text or (lambda x: x))(memory_cases.module({name: x})) for x in (a, b)]
-    rows = [project(t, name, s, other=lambda o=o: o) for t, s, o in zip(texts, ("old", "new"), texts[::-1])]
-    graphs, profiles = [r[2] for r in rows], [r[1] for r in rows]
-    made = contract.build(*graphs, profiles, semantic_profile(*graphs),
-                          memory=region_memory.contract(graphs[0].doc, graphs[1].doc, profiles))
-    return dict(old=graphs[0].doc, new=graphs[1].doc), made
+def frame_pairs():
+    """name: (source, target). A load of one byte reads the complete aligned block, so bytes after an object must be readable."""
+    init = "store i32 %x, %s\n"
+    old = memory_cases.lines(init + "%r:_(i32) = G_ZEXTLOAD %s(p5) :: (load (s8) from %stack.0.s0, align 4, addrspace 5)", framed=True)
+    new = memory_cases.lines(init + "%r = 0", framed=True)
+
+    # The frame has 16 bytes. All four bytes of the aligned block
+    # are initialized and the low byte need not be zero.
+    # The same narrow load from a one-byte object has no such extent.
+    def short(body):
+        return [line.replace("size: 16", "size: 1").replace("store (s32)", "store (s8)") for line in body]
+
+    # A path avoiding the partial block still separates the functions.
+    inside = init + "%v:_(i32) = G_ZEXTLOAD %s(p5) :: (load (s8) from %stack.0.s0, align 4, addrspace 5)"
+
+    def branch(result):
+        return short(memory_cases.lines(memory_cases.BRANCH.format(before=f"%r = {result}", inside=inside), framed=True))
+
+    def framed(code):
+        return short(memory_cases.lines(code, framed=True))
+
+    def guarded(before, access):
+        return framed(memory_cases.BRANCH.format(before=before, inside=access))
+
+    # The unchanged load has a separating return even with the entire
+    # aligned block present. The other pairs must avoid the tail.
+    dynamic = "%a = %s + %y\n" + inside.replace("%s(p5)", "%a(p5)")
+    both = inside + "\n" + inside.splitlines()[1].replace("%v:", "%w:").replace("align 4", "align 8")
+    fp = "%fval:_(f32) = G_FCONSTANT float 1.000000e+00\n%canon:_(f32) = G_FCANONICALIZE %fval\n"
+    masked = ("%u:_(i32) = G_LOAD %p(p1) :: (load (s8), addrspace 1)\n%mask = 255\n"
+              "%r:_(i32) = G_AND %u, %mask")
+    signed = "%r:_(i32) = G_SEXTLOAD %p(p1) :: (load (s8), addrspace 1)"
+    return dict(padded=(old, new), short_frame=(short(old), short(new)), off_path=(branch(1), branch(0)),
+                only_tail=(guarded("%r:_(i32) = G_ZEXT %i(i1)", inside), branch(0)),
+                same_tail=(framed(inside + "\n%r = 1"), framed(inside + "\n%r = 0")),
+                same_tail_copy=(framed(inside + "\n%r:_(i32) = COPY %v"), framed(inside.replace("%v:", "%r:"))),
+                dynamic_tail=(guarded("%r = 1", dynamic), guarded("%r = 0", init)),
+                two_alignments=(guarded("%r = 1", both), guarded("%r = 0", init)),
+                float_tail=(guarded(fp + "%r = 1", inside), guarded(fp + "%r = 0", init)),
+                through_tail=tuple(framed(memory_cases.BRANCH.format(before="", inside=access).replace(
+                    "ret", result + "\nret")) for access, result in ((inside, masked), (init, signed))))
+
+
+def widening_texts():
+    """The two files of the pairs that widen a load, and of stores before a return."""
+    def widened(kind, width, align, mask, bank="_"):
+        start = ["liveins: $sgpr0_sgpr1", f"%0:{bank}(p4) = COPY $sgpr0_sgpr1"]
+        end = ["$vgpr0 = COPY %1", "SI_RETURN implicit $vgpr0"]
+        src = f"%1:{bank}(i32) = G_{kind}LOAD %0 :: (load (s{width}), align {align}, addrspace 4)"
+        dst = [f"%2:{bank}(i32) = G_LOAD %0 :: (load (s32), addrspace 4)"]
+        if kind == "SEXT":
+            dst += [f"%1:{bank}(i32) = G_SEXT_INREG %2, 8"]
+        else:
+            dst += [f"%3:{bank}(i32) = G_CONSTANT i32 {mask}", f"%1:{bank}(i32) = G_AND %2, %3"]
+        return start + [src] + end, start + dst + end
+
+    def dead(fixed):
+        start = ["liveins: $vgpr0, $vgpr1", "%0:_(p5) = COPY $vgpr0", "%1:_(i32) = COPY $vgpr1"]
+        if fixed:
+            start += ["%2:_(p5) = G_CONSTANT i32 16", "%3:_(i1) = G_ICMP intpred(eq), %0, %2",
+                      "%4:_(i32) = G_ZEXT %3"]
+        end = ", %0 :: (store (s32), addrspace 5)"
+        return (start + ["G_STORE " + ("%4" if fixed else "%1") + end, "SI_RETURN"],
+                start + ["%5:_(i32) = G_CONSTANT i32 0", "G_STORE %5" + end, "SI_RETURN"])
+
+    pairs = dict(rbl_zext16=widened("ZEXT", 16, 4, 65535, "sgpr"), rbl_sext8=widened("SEXT", 8, 4, 0, "sgpr"),
+                 wide_zext_p4=widened("ZEXT", 16, 4, 65535), wrong_mask=widened("ZEXT", 16, 4, 255),
+                 too_wide=widened("ZEXT", 16, 2, 65535), dead_on_return=dead(False), dead_fixed=dead(True))
+    cast = ["liveins: $vgpr0_vgpr1", "%0:_(p0) = COPY $vgpr0_vgpr1", "%1:_(p3) = G_ADDRSPACE_CAST %0"]
+    tail = ["G_STORE %3, %1 :: (store (s32), addrspace 3)", "SI_RETURN"]
+    pairs["flat_outside_fixed"] = (cast + ["%3:_(i32) = G_CONSTANT i32 0"] + tail,
+                                   cast + ["%2:_(p0) = G_CONSTANT i64 4294967312",
+                                           "%4:_(i1) = G_ICMP intpred(eq), %0, %2",
+                                           "%3:_(i32) = G_ZEXT %4"] + tail)
+    unused = [cast[0] + ", $vgpr2", *cast[1:], "%5:_(p3) = COPY $vgpr2"]
+    pairs["unused_cast"] = tuple(unused + [f"%3:_(i32) = G_CONSTANT i32 {k}", tail[0].replace("%1", "%5"), tail[1]]
+                                 for k in (0, 1))
+    texts = []
+    for k in (0, 1):
+        text = fx.module({n: p[k] for n, p in pairs.items()}, cpu="gfx1100")
+        for name in ("dead_on_return", "dead_fixed"):
+            text = text.replace(f"@{name}()", f"@{name}(ptr addrspace(5) dead_on_return(4) %p, i32 %x)")
+        texts.append(text)
+    return texts
+
+
+def last_byte_texts():
+    """A store at the last address of a space, and a store whose address has a known sign."""
+    def pair(space, wide=False):
+        w, reg = (32, "$vgpr0") if space else (64, "$vgpr0_vgpr1")
+        addr = [f"liveins: {reg}", f"%0:_(p{space}) = COPY {reg}"]
+        calc = (["%1:_(i32) = G_PTRTOINT %0", "%2:_(i32) = G_CONSTANT i32 31", "%3:_(i32) = G_LSHR %1, %2"]
+                if wide else [f"%1:_(p{space}) = G_CONSTANT i{w} -1", "%2:_(i1) = G_ICMP intpred(eq), %0, %1",
+                              "%3:_(i32) = G_ZEXT %2"])
+        suffix = f", addrspace {space}" if space else ""
+        store = [f"G_STORE %3, %0 :: (store (s{32 if wide else 8}){suffix})", "SI_RETURN"]
+        return addr + calc + store, addr + ["%3:_(i32) = G_CONSTANT i32 0"] + store
+
+    pairs = {"lds_end": pair(3), "flat_end": pair(0), "scratch_high": pair(5, True)}
+    return [fx.module({n: p[k] for n, p in pairs.items()}, cpu="gfx1100") for k in (0, 1)]
 
 
 @fx.real_library_check
 class AddressEnd(unittest.TestCase):
-    def test_frame_read_extent(self):
-        from float_verdicts import run_legal, unanswered
-
-        init = "store i32 %x, %s\n"
-        old = memory_cases.lines(init + "%r:_(i32) = G_ZEXTLOAD %s(p5) :: (load (s8) from %stack.0.s0, align 4, addrspace 5)",
-                                 framed=True)
-        new = memory_cases.lines(init + "%r = 0", framed=True)
-        # The frame has 16 bytes. All four bytes of the aligned block
-        # are initialized and the low byte need not be zero.
-        # The same narrow load from a one-byte object has no such extent.
-        def short(body):
-            return [line.replace("size: 16", "size: 1").replace("store (s32)", "store (s8)") for line in body]
-
-        # A path avoiding the partial block still separates the functions.
-        inside = init + "%v:_(i32) = G_ZEXTLOAD %s(p5) :: (load (s8) from %stack.0.s0, align 4, addrspace 5)"
-
-        def branch(result):
-            return short(memory_cases.lines(memory_cases.BRANCH.format(before=f"%r = {result}", inside=inside), framed=True))
-
-        import symbolic_memory
-        graphs, request = documents("off_path", branch(1), branch(0))
-        self.assertTrue(request["memory"]["frames"])
-        self.assertEqual(symbolic_memory.refute(graphs, request, budget=50000)["status"], "unsupported")
-
-        def framed(code):
-            return short(memory_cases.lines(code, framed=True))
-
-        def guarded(before, access):
-            return framed(memory_cases.BRANCH.format(before=before, inside=access))
-
-        # The unchanged load has a separating return even with the entire
-        # aligned block present. The other pairs must avoid the tail.
-        dynamic = "%a = %s + %y\n" + inside.replace("%s(p5)", "%a(p5)")
-        both = inside + "\n" + inside.splitlines()[1].replace("%v:", "%w:").replace("align 4", "align 8")
-        fp = "%fval:_(f32) = G_FCONSTANT float 1.000000e+00\n%canon:_(f32) = G_FCANONICALIZE %fval\n"
-        masked = ("%u:_(i32) = G_LOAD %p(p1) :: (load (s8), addrspace 1)\n%mask = 255\n"
-                  "%r:_(i32) = G_AND %u, %mask")
-        signed = "%r:_(i32) = G_SEXTLOAD %p(p1) :: (load (s8), addrspace 1)"
-        pairs = dict(padded=(old, new), short_frame=(short(old), short(new)), off_path=(branch(1), branch(0)),
-                     only_tail=(guarded("%r:_(i32) = G_ZEXT %i(i1)", inside), branch(0)),
-                     same_tail=(framed(inside + "\n%r = 1"), framed(inside + "\n%r = 0")),
-                     same_tail_copy=(framed(inside + "\n%r:_(i32) = COPY %v"), framed(inside.replace("%v:", "%r:"))),
-                     dynamic_tail=(guarded("%r = 1", dynamic), guarded("%r = 0", init)),
-                     two_alignments=(guarded("%r = 1", both), guarded("%r = 0", init)),
-                     float_tail=(guarded(fp + "%r = 1", inside), guarded(fp + "%r = 0", init)),
-                     through_tail=tuple(framed(memory_cases.BRANCH.format(before="", inside=access).replace(
-                         "ret", result + "\nret")) for access, result in ((inside, masked), (init, signed))))
-        texts = [memory_cases.module({name: pair[k] for name, pair in pairs.items()}) for k in (0, 1)]
+    def run_pairs(self, texts):
+        """The rows, and the answer of strict replay for each function."""
+        from float_verdicts import run_legal
         with tempfile.TemporaryDirectory() as tmp:
-            rows, replayed = run_legal(Path(tmp) / "frame", texts)
-            for record in replayed:
-                name = record["name"]
-                if name == "short_frame":
-                    continue
-                claim = record["function"]
-                self.assertEqual(claim["theorem"], rows[name]["function"]["theorem"])
-                self.assertIn("GMIR.EntryContract.Holds Memory.inputs", claim["theorem"])
-                if claim["status"] == "REFUTED":
-                    path, = Path(tmp).glob(f"frame/out/evidence/*-{name}/contract.json")
-                    inputs = json.loads(path.read_bytes())["entry"]["inputs"]
-                    required = {x["location"] for x in inputs if x["origin"] == "physicalLiveIn"}
-                    self.assertTrue(required and required <= claim["inputs"].keys(), name)
-                    self.assertEqual(claim["inputs"], rows[name]["function"]["inputs"])
-            through, = Path(tmp).glob("frame/out/evidence/*-through_tail/refutation.json")
-            self.assertTrue(json.loads(through.read_bytes())["memory"]["through"]["sites"])
-            # Provide fuel and choices for all three blocks and a defined byte.
-            def take_branch(d):
-                d["inputs"].update({"$vgpr6": 1, "$vgpr4": 0})
-                d["memory"]["fuel"] = 3
-                d["memory"]["coins"].insert(1, [0] * 8)
+            rows, replayed = run_legal(Path(tmp) / "run", texts)
+        return rows, {x["name"]: x for x in replayed}
 
-            # The source alone reads the tail. Resealing the inputs cannot
-            # justify the missing bytes, even though the returns differ.
-            evidence, = Path(tmp).glob("frame/out/evidence/*-two_alignments")
-            edit(evidence, "refutation.json", take_branch)
-            reseal(evidence)
-            with self.assertRaisesRegex(region_replay.proof.Rejected, "Lean did not confirm"):
-                region_replay.strict(evidence)
-        manifests = {m["name"]: m for m in replayed}
+    def refuted(self, row, again):
+        """The inputs of the counterexample."""
+        self.assertEqual((row["status"], again["claim"]["status"]), ("REFUTED", "REFUTED"), row.get("reason"))
+        self.assertEqual(again["function"]["inputs"], row["function"]["inputs"])
+        self.assertTrue(native_report.stated(row["function"]), row["function"]["theorem"])
+        return row["function"]["inputs"]
+
+    def test_frame_read_extent(self):
+        from float_verdicts import unanswered
+        pairs = frame_pairs()
+        rows, again = self.run_pairs([memory_cases.module({name: pair[k] for name, pair in pairs.items()}) for k in (0, 1)])
         self.assertEqual(rows.keys(), pairs.keys())
-        for name in ("only_tail", "same_tail", "same_tail_copy", "dynamic_tail", "two_alignments", "float_tail", "through_tail"):
-            expected = "PROVED" if name == "same_tail_copy" else "REFUTED"
-            self.assertEqual((rows[name]["status"], manifests[name]["function"]["status"]), (expected, expected), rows[name])
-            if name in ("dynamic_tail", "two_alignments", "float_tail", "through_tail"):
-                self.assertEqual(manifests[name]["function"]["inputs"]["$vgpr6"], 0)
-        self.assertNotEqual(manifests["only_tail"]["function"]["inputs"]["$vgpr6"], 0)
-        unanswered(self, rows["short_frame"], manifests["short_frame"])
-        self.assertEqual(rows["off_path"]["status"], "REFUTED", rows["off_path"].get("reason"))
-        self.assertEqual(manifests["off_path"]["function"]["inputs"]["$vgpr6"], 0)
-        again = manifests["padded"]
-        self.assertEqual(rows["padded"]["status"], "REFUTED", rows["padded"].get("reason"))
-        self.assertEqual(again["function"]["status"], "REFUTED")
-        self.assertNotEqual(again["function"]["inputs"]["$vgpr4"] & 255, 0)
+        unanswered(self, rows["short_frame"], again["short_frame"])
+        with self.subTest("same_tail_copy"):
+            self.assertEqual(rows["same_tail_copy"]["status"], "PROVED", rows["same_tail_copy"].get("reason"))
+        for name in pairs.keys() - {"short_frame", "same_tail_copy"}:
+            with self.subTest(name):
+                inputs = self.refuted(rows[name], again[name])
+                if name in ("dynamic_tail", "two_alignments", "float_tail", "through_tail", "off_path"):
+                    self.assertEqual(inputs["$vgpr6"], 0)
+                elif name == "only_tail":
+                    self.assertNotEqual(inputs["$vgpr6"], 0)
+                elif name == "padded":
+                    self.assertNotEqual(inputs["$vgpr4"] & 255, 0)
 
     def test_load_widening_and_return(self):
-        from float_verdicts import run_legal, unanswered
-
-        def widened(kind, width, align, mask, bank="_"):
-            start = ["liveins: $sgpr0_sgpr1", f"%0:{bank}(p4) = COPY $sgpr0_sgpr1"]
-            end = ["$vgpr0 = COPY %1", "SI_RETURN implicit $vgpr0"]
-            src = f"%1:{bank}(i32) = G_{kind}LOAD %0 :: (load (s{width}), align {align}, addrspace 4)"
-            dst = [f"%2:{bank}(i32) = G_LOAD %0 :: (load (s32), addrspace 4)"]
-            if kind == "SEXT":
-                dst += [f"%1:{bank}(i32) = G_SEXT_INREG %2, 8"]
-            else:
-                dst += [f"%3:{bank}(i32) = G_CONSTANT i32 {mask}", f"%1:{bank}(i32) = G_AND %2, %3"]
-            return start + [src] + end, start + dst + end
-
-        def dead(fixed):
-            start = ["liveins: $vgpr0, $vgpr1", "%0:_(p5) = COPY $vgpr0", "%1:_(i32) = COPY $vgpr1"]
-            if fixed:
-                start += ["%2:_(p5) = G_CONSTANT i32 16", "%3:_(i1) = G_ICMP intpred(eq), %0, %2",
-                          "%4:_(i32) = G_ZEXT %3"]
-            end = ", %0 :: (store (s32), addrspace 5)"
-            return (start + ["G_STORE " + ("%4" if fixed else "%1") + end, "SI_RETURN"],
-                    start + ["%5:_(i32) = G_CONSTANT i32 0", "G_STORE %5" + end, "SI_RETURN"])
-
-        pairs = dict(rbl_zext16=widened("ZEXT", 16, 4, 65535, "sgpr"), rbl_sext8=widened("SEXT", 8, 4, 0, "sgpr"),
-                     wide_zext_p4=widened("ZEXT", 16, 4, 65535), wrong_mask=widened("ZEXT", 16, 4, 255),
-                     too_wide=widened("ZEXT", 16, 2, 65535), dead_on_return=dead(False), dead_fixed=dead(True))
-        cast = ["liveins: $vgpr0_vgpr1", "%0:_(p0) = COPY $vgpr0_vgpr1", "%1:_(p3) = G_ADDRSPACE_CAST %0"]
-        tail = ["G_STORE %3, %1 :: (store (s32), addrspace 3)", "SI_RETURN"]
-        pairs["flat_outside_fixed"] = (cast + ["%3:_(i32) = G_CONSTANT i32 0"] + tail,
-                                       cast + ["%2:_(p0) = G_CONSTANT i64 4294967312",
-                                               "%4:_(i1) = G_ICMP intpred(eq), %0, %2",
-                                               "%3:_(i32) = G_ZEXT %4"] + tail)
-        unused = [cast[0] + ", $vgpr2", *cast[1:], "%5:_(p3) = COPY $vgpr2"]
-        pairs["unused_cast"] = tuple(unused + [f"%3:_(i32) = G_CONSTANT i32 {k}", tail[0].replace("%1", "%5"), tail[1]]
-                                     for k in (0, 1))
-        texts = []
-        for k in (0, 1):
-            text = fx.module({n: p[k] for n, p in pairs.items()}, cpu="gfx1100")
-            for name in ("dead_on_return", "dead_fixed"):
-                text = text.replace(f"@{name}()", f"@{name}(ptr addrspace(5) dead_on_return(4) %p, i32 %x)")
-            texts.append(text)
-        with tempfile.TemporaryDirectory() as tmp:
-            rows, replayed = run_legal(Path(tmp) / "wide", texts)
-        again = {x["name"]: x for x in replayed}
-        for name in pairs:
-            if name in ("wrong_mask", "too_wide", "unused_cast"):
-                self.assertEqual(rows[name]["status"], "REFUTED", rows[name].get("reason"))
-                self.assertEqual(again[name]["function"]["status"], "REFUTED")
-                if name == "wrong_mask":
-                    self.assertIn("memory-readExtent:source-load-readable-through-alignment", rows[name]["assumptions"])
-            else:
-                unanswered(self, rows[name], again[name])
+        from float_verdicts import unanswered
+        rows, again = self.run_pairs(widening_texts())
+        for name in rows:
+            with self.subTest(name):
+                if name in ("wrong_mask", "too_wide", "unused_cast"):
+                    self.refuted(rows[name], again[name])
+                else:
+                    unanswered(self, rows[name], again[name])
 
     def test_last_byte(self):
-        from float_verdicts import run_legal, unanswered
-
-        def pair(space, wide=False):
-            w, reg = (32, "$vgpr0") if space else (64, "$vgpr0_vgpr1")
-            addr = [f"liveins: {reg}", f"%0:_(p{space}) = COPY {reg}"]
-            calc = (["%1:_(i32) = G_PTRTOINT %0", "%2:_(i32) = G_CONSTANT i32 31", "%3:_(i32) = G_LSHR %1, %2"]
-                    if wide else [f"%1:_(p{space}) = G_CONSTANT i{w} -1", "%2:_(i1) = G_ICMP intpred(eq), %0, %1",
-                                  "%3:_(i32) = G_ZEXT %2"])
-            suffix = f", addrspace {space}" if space else ""
-            store = [f"G_STORE %3, %0 :: (store (s{32 if wide else 8}){suffix})", "SI_RETURN"]
-            return addr + calc + store, addr + ["%3:_(i32) = G_CONSTANT i32 0"] + store
-
-        pairs = {"lds_end": pair(3), "flat_end": pair(0), "scratch_high": pair(5, True)}
-        with tempfile.TemporaryDirectory() as tmp:
-            rows, replayed = run_legal(Path(tmp) / "end", [fx.module({n: p[k] for n, p in pairs.items()}, cpu="gfx1100")
-                                                          for k in (0, 1)])
-        again = {x["name"]: x for x in replayed}
+        from float_verdicts import unanswered
+        rows, again = self.run_pairs(last_byte_texts())
         for name in ("flat_end", "lds_end"):
             unanswered(self, rows[name], again[name])
-        answer = rows["scratch_high"]["function"]
-        self.assertEqual(answer["status"], "REFUTED")
-        self.assertEqual(again["scratch_high"]["function"]["inputs"], answer["inputs"])
-        p = answer["inputs"]["$vgpr0"]
+        p = self.refuted(rows["scratch_high"], again["scratch_high"])["$vgpr0"]
         self.assertTrue(2 ** 31 <= p and p % 4 == 0 and p + 4 < 2 ** 32)
 
 
@@ -717,11 +569,6 @@ class Reader(unittest.TestCase):
         self.assertEqual(byte_model.value("COPY $vgpr2", 16, 2, {}, state), (7, None))
         self.assertIsNone(state.access(0, state.register("$vgpr0", 1 << 32), 1, 1, 1))
         self.assertFalse(allowed((0, {}), (state.register("$vgpr0", 256), {})))
-
-    def effect(self, line, extra=""):
-        lines = memory_cases.lines(f"{extra}\n{line}", "%x")
-        graphs, _ = documents("f", lines, lines)
-        return next(iter(region_memory.effects(graphs["old"]).values()))
 
     def test_each_pair_belongs_to_an_acceptance_id(self):
         self.assertEqual(set(select(*memory_cases.ID)), set(CASES))

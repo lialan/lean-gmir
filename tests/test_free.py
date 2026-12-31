@@ -62,13 +62,12 @@ class Values(test_loads.LoadPairs, unittest.TestCase):
             self.assertEqual(old[0], 42)
             self.assertEqual(old, new)
 
-    def test_the_report_names_the_rule_of_constant_memory(self):
-        """Only a pair that can read space 4 and write space 0 or 1 has the condition."""
-        rule = "memory-constants:space-4-is-not-written-through-space-0-or-1"
+    def test_the_report_names_the_space_of_constant_memory(self):
+        """The rule of the contract is about a pair that reads space 4 and writes space 1."""
         for name in self.known(*self.CONSTANT, "constant_other", "choice_masked"):
             row = self.rows[name]
             self.assertIn(row["status"], (PROVED, REFUTED), name)
-            self.assertEqual(rule in row["assumptions"], name in self.CONSTANT, name)
+            self.assertEqual(row["memory"]["spaces"], [1, 4] if name in self.CONSTANT else [1], name)
 
     def test_no_verdict_depends_on_a_poison_or_fresh_byte(self):
         for name in ("part_of_wide", "fresh_wide"):

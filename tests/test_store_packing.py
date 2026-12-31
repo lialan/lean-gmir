@@ -9,13 +9,12 @@ import unittest
 import legal_mir
 import native_report
 import region_fixtures as fx
-import region_replay
 from pass_captures import functions
+from test_region_report import replay
 from test_regions import gmir
 
 FIXTURES = fx.ROOT / "tests/gmir/fixtures/memory/packing"
 TARGET = ["-mtriple=amdgcn-amd-amdhsa", "-mcpu=gfx1250"]
-PACKED_THEOREM = "GMIR.MemoryProgram.RefinesOn ⟨[]⟩ Memory.old Memory.new (GMIR.EntryContract.Holds Memory.inputs)"
 PIN = "37a1706d0eac1774701a0a44d9fb4fa542f56fde"
 SOURCE = "llvm/test/CodeGen/AMDGPU/GlobalISel/legalize-store.mir"
 REAL = {f"test_store_global_v4s8_align{a}": "PROVED" for a in (1, 2, 4)}
@@ -131,9 +130,9 @@ class Production(unittest.TestCase):
             rows = native_report.functions(out)
             self.assertEqual(set(rows), {"two", "lds"})
             for row in rows.values():
-                self.assertEqual((row["scope"], row["status"]), ("Function", "PROVED"), row.get("function"))
-            answers = region_replay.strict(out)["manifests"]
+                self.assertEqual((row.get("scope"), row["status"]), ("Function", "PROVED"), row.get("reason"))
+            answers = native_report.accepted(out, replay(out))
             self.assertEqual(len(answers), 2)
             for answer in answers:
                 self.assertEqual(answer["status"], "ACCEPTED")
-                self.assertEqual(answer["function"]["theorem"], PACKED_THEOREM)
+                self.assertTrue(native_report.stated(answer["function"]), answer["function"]["theorem"])

@@ -583,7 +583,6 @@ EXCEPTIONS = {
     ("tests/test_joins.py", "Expectations.test_the_named_witnesses", "e5d58c16195d2f97f80f8741"): "branch condition and assertion semantics",
     ("tests/test_joins.py", "Production.test_the_verdicts_agree_with_langref", "9a3b85940e86f65ba9ef7c00"): "fixed regression for the verdicts agree with langref",
     ("tests/test_joins.py", "Production.test_the_verdicts_agree_with_langref", "6b68cf1af8329c933d9ac9bb"): "branch condition and assertion semantics",
-    ("tests/test_memory.py", "harmless", "3e1b85adf1b1cf98385c2c03"): "memory contract evidence and malformed permissions",
     ("tests/test_memory_acceptance.py", "Table.test_result_register_has_distinct_entry_lanes", "ccdb95c6279edb3424053253"): "memory acceptance witness validation",
     ("tests/test_opcheck.py", "probe", "a7bce97b73b8ace4b25d19f3"): "compare pinned compiler observations on the identical typed operands",
     ("tests/test_opcheck.py", "compare", "e937346c0468832b6f0e871e"): "compare pinned compiler observations on the identical typed operands",

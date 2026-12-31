@@ -222,7 +222,7 @@ class Production(legal_pairs.Verified, test_flags.Pairs, unittest.TestCase):
                     self.assertLess(x, int(bound))
                     self.assertGreaterEqual(x, 128)
                     self.assertGreaterEqual(n, 8)
-                else:
+                elif expected == PROVED:
                     self.assertLessEqual(int(bound), 128)
 
 

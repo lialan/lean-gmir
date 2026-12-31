@@ -5,8 +5,6 @@ with byte_model.py.
 """
 import unittest
 
-import form_cases
-import region_memory
 import test_memory
 import vector_store_cases
 from byte_model import ModelPairs, run, select
@@ -54,11 +52,6 @@ class Effects(ModelPairs, unittest.TestCase):
 
 class Reader(unittest.TestCase):
     """The importer. No Lean."""
-
-    def accesses(self, text, framed=False):
-        lines = form_cases.lines(vector_store_cases.expand(text), "%x", "i32", framed)
-        graphs, made = test_memory.documents("f", lines, lines)
-        return [x[1] for x in region_memory.programs(graphs, made)[0]["old"].blocks[0][0] if x[0] == "access"]
 
     def test_each_pair_belongs_to_an_acceptance_id(self):
         self.assertEqual(set(select(vector_store_cases, vector_store_cases.ID)), set(vector_store_cases.build()))

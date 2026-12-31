@@ -10,7 +10,6 @@ from unittest.mock import patch
 
 import form_cases
 import region_fixtures as fx
-import region_memory
 import test_loads
 import test_memory
 from test_loads import signed
@@ -226,12 +225,6 @@ class Flow(FormPairs, unittest.TestCase):
 
 class Reader(unittest.TestCase):
     """The importer. No Lean."""
-
-    def accesses(self, *text):
-        lines = form_cases.lines("\n".join(text), "%x", "i32", False)
-        graphs, made = test_memory.documents("f", lines, lines)
-        sides, _ = region_memory.programs(graphs, made)
-        return sides["old"].blocks[0][0]
 
     def test_each_pair_belongs_to_an_acceptance_id(self):
         self.assertEqual(set(select(*form_cases.ID)), set(CASES))

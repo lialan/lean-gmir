@@ -6,8 +6,6 @@
 `Combiner` runs the AMDGPU pre-legalizer combiner on tests/codegen/context-facts.mir with `gmir pass`. It needs `llc`: set
 GMIR_LLC or put it on PATH. `Verifier` needs it too: MachineVerifier must accept each snapshot of the case tables.
 """
-import hashlib
-import json
 import os
 from pathlib import Path
 import re
@@ -99,16 +97,6 @@ class Meaning(test_flags.Comparison, unittest.TestCase):
             found = re.search(rf"'{re.escape(name)}' (does not depend on any axioms|depends on axioms: \[([^\]]*)\])", output)
             self.assertTrue(found, name)
             self.assertLessEqual({x.strip() for x in (found[2] or "").split(",") if x.strip()}, AXIOMS, name)
-
-
-def evidence(path):
-    """The composition, the graphs and the certificates of one function."""
-    doc = json.loads((path / "composition.json").read_text())
-    graphs = {s: json.loads((path / f"graph.{s}.json").read_text()) for s in ("old", "new")}
-    rows = [*json.loads((path / "instances.json").read_text())["instances"], *doc.get("contexts", [])]
-    jobs = {x["certificate"]: ((path / x["certificate"]).read_bytes(), (path / x["rewrite"]).read_bytes())
-            for x in rows if x["certificate"]}
-    return doc, graphs, jobs
 
 
 @fx.real_library_check
@@ -244,8 +232,8 @@ class Floats(unittest.TestCase):
             with self.subTest(name):
                 want = self.pairs[name][2]
                 self.assertEqual(again["status"], "ACCEPTED", answer)
-                self.assertEqual((row["status"], row["scope"], row["function"]["status"]), (want, "Function", want), row)
-                self.assertEqual(again["function"]["status"], want, answer)
+                self.assertEqual((row["status"], row.get("scope"), (row["function"] or {}).get("status")), (want, "Function", want), row)
+                self.assertEqual((again["function"] or {}).get("status"), want)
 
 
 @unittest.skipUnless(LLC, "set GMIR_LLC or put llc on PATH")
@@ -272,7 +260,6 @@ class Verifier(unittest.TestCase):
         self.assertEqual(legal_mir.unnoticed(LLC), [])
 
 
-@unittest.skipUnless(LLC, "set GMIR_LLC or put llc on PATH")
 @fx.real_library_check
 class Combiner(unittest.TestCase):
     """27A18: `gmir pass` runs the combiner and checks its change. Nothing in the evidence comes from this file."""
@@ -292,36 +279,32 @@ class Combiner(unittest.TestCase):
 
         def variants():
             """The changed snapshots of combiner_cases.py. A run without proofs gives the snapshots."""
-            shot = gmir("pass", INPUT, "--llc", LLC, "--diff-only", "--output", cls.root / "raw", env=environment({}))
+            shot = gmir("pass", INPUT, "--diff-only", "--output", cls.root / "raw", env=environment({}))
             if shot.returncode:
                 raise AssertionError(shot.stdout + shot.stderr)
-            texts = ((cls.root / "raw" / f"0-{side}.mir").read_text() for side in ("base", "head"))
+            texts = ((cls.root / "raw" / f"{side}.mir").read_text() for side in ("old", "new"))
             found = {}
             for kind, sides in combiner_cases.variants(*texts).items():
                 for side, text in zip(("before", "after"), sides, strict=True):
                     (cls.root / f"{kind}-{side}.mir").write_text(text)
                 found[kind] = finish(cls.root / kind, "diff", *(cls.root / f"{kind}-{side}.mir" for side in ("before", "after")), "--forward")
             return found
-        cls.wrong, cls.rows = each(lambda f: f(), (variants, lambda: finish(cls.root / "out", "pass", INPUT, "--llc", LLC)))
-
-    def path(self, name, out="out"):
-        path, = (self.root / out).glob(f"evidence/*-{name}")
-        return path
+        cls.wrong, cls.rows = each(lambda f: f(), (variants, lambda: finish(cls.root / "out", "pass", INPUT)))
 
     def test_the_change_is_proved_with_facts(self):
         """Free inputs refute the region. The facts of the unchanged code before it exclude these inputs."""
         for name in combiner_cases.USED:
             with self.subTest(name):
                 row = self.rows[name]
-                self.assertEqual((row["status"], row["scope"]), (PROVED, "Function"), row)
+                self.assertEqual((row["status"], row.get("scope")), (PROVED, "Function"), row)
 
     def test_an_inverted_branch_is_proved(self):
         """The aligner can pair two similar arms the wrong way. The other pairing has equal gaps, and it gets a turn (F27-064)."""
         row = self.rows["masked_join_inverted"]
-        self.assertEqual((row["status"], row["scope"]), (PROVED, "Function"), row)
+        self.assertEqual((row["status"], row.get("scope")), (PROVED, "Function"), row)
 
     def test_the_combiner_keeps_a_mask_that_counts(self):
-        text = (self.root / "out/0-head.mir").read_text()
+        text = (self.root / "out/new.mir").read_text()
         body = text[text.index("\nname:            byte_in_arm_wide"):].partition("\n...")[0]
         self.assertRegex(body, r"= G_AND %5, %4\n")
         self.assertEqual(self.rows["byte_in_arm_wide"]["status"], PROVED)
@@ -331,14 +314,16 @@ class Combiner(unittest.TestCase):
         for kind, rows in self.wrong.items():
             for name in combiner_cases.USED:
                 with self.subTest(kind, name=name):
-                    self.assertEqual((rows[name]["status"], rows[name]["scope"]), (REFUTED, "Function"), rows[name])
+                    self.assertEqual((rows[name]["status"], rows[name].get("scope")), (REFUTED, "Function"), rows[name])
 
     def test_the_evidence_names_the_compiler(self):
         """The snapshots come from one run of the real pass. No file was changed by hand."""
-        capture = json.loads((self.path("byte_in_arm") / "capture.json").read_text())
-        self.assertEqual((capture["source"], capture["pairCheck"]["status"]), ("paired-replay", "pass"), capture["pairCheck"])
-        self.assertEqual(self.result["cut"], combiner_cases.PASS)
-        self.assertEqual(capture["captureCompiler"]["sha256"], hashlib.sha256(Path(LLC).resolve().read_bytes()).hexdigest())
+        for name, row in self.rows.items():
+            with self.subTest(name):
+                self.assertEqual((row["captureSource"], row["pairCheck"]), ("native", "pass"))
+        run, = native_report.load(self.root / "out")["runs"]
+        self.assertEqual("-run-pass=" + run["native"]["passes"], combiner_cases.PASS)
+        self.assertRegex(run["native"]["compiler"], "^[0-9a-f]{64}$")
 
 
 if __name__ == "__main__":

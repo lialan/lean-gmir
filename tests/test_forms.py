@@ -64,7 +64,13 @@ class Production(unittest.TestCase):
 
     def replay(self, out):
         done = subprocess.run([fx.ROOT / ".lake/build/bin/gmir", "replay", "--evidence", out, "--strict"], capture_output=True, text=True)
-        self.assertEqual(json.loads(done.stdout)["status"], "ACCEPTED", done.stdout[-2000:] + done.stderr[-2000:])
+        self.assertEqual(done.returncode, 0, done.stderr[-2000:])
+        self.assertEqual(json.loads(done.stdout)["status"], "ACCEPTED", done.stdout[-2000:])
+
+    def outside(self, name, row):
+        """The driver refuses the function, and the reason is the range."""
+        reason = "bitfield range" if "field" in name or "BFX" in name else "count result too narrow"
+        self.assertEqual((row["status"], row["reason"], row["function"]), ("UNSUPPORTED", reason, None), row)
 
     @fx.real_library_check
     def test_the_range_that_llvm_defines(self):
@@ -80,22 +86,17 @@ class Production(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             for name, row in self.diff(Path(tmp) / "kept", KEPT).items():
                 with self.subTest(name):
-                    # Only the region of the other instruction has a certificate. That is no claim about the function.
-                    self.assertEqual((row["status"], row["basis"], row["function"]["reason"]),
-                                     ("REGIONS_PROVED", "regions", "composition: unmodeled-opcode"), row)
+                    # Both sides have the instruction, but its result can change on each side. So there is no claim.
+                    self.outside(name, row)
 
     @fx.real_library_check
     def test_a_changed_instruction_outside_the_range(self):
-        """The local decoder refuses the changed region, so there is no local claim too. """
         with tempfile.TemporaryDirectory() as tmp:
             rows = self.diff(Path(tmp) / "changed", CHANGED)
             self.replay(Path(tmp) / "changed/out")
             for name, row in rows.items():
                 with self.subTest(name):
-                    self.assertIn(row["status"], ("UNKNOWN", "UNSUPPORTED"), row)
-                    self.assertNotEqual((row["function"] or {}).get("status"), "REGIONS_PROVED", row)
-                    self.assertEqual([r["reason"] for r in row["regions"]],
-                                     ["bitfield range" if name.startswith("field") else "count result too narrow"], row)
+                    self.outside(name, row)
 
 
 if __name__ == "__main__":

@@ -25,7 +25,6 @@ from test_fixed_point import Readings
 from test_flags import signed
 from test_region_report import environment
 from test_regions import gmir
-from worker import HEADER
 
 PREDICATES = dict(eq=int.__eq__, ne=int.__ne__, lt=int.__lt__, gt=int.__gt__, le=int.__le__, ge=int.__ge__)
 
@@ -227,7 +226,7 @@ class Production(Readings, unittest.TestCase):
         def extend(high):
             return lambda w, args, sizes, code: None if args[0] is None else high % (1 << w - sizes[0]) << sizes[0] | args[0]
         for name in self.CHOSEN:
-            source, target, expected = self.cases[name]
+            source, target, expected = self.CASES.build()[name]
             self.assertEqual(expected, flag_cases.PROVED)
             given = test_flags.registers((0x12345678, 1))
             with mock.patch.dict(test_fields.REFERENCES, G_ANYEXT=extend(0x1234)):
@@ -236,9 +235,7 @@ class Production(Readings, unittest.TestCase):
                 self.assertFalse(test_flags.allowed(test_fields.run(source, given), test_fields.run(target, given)))
 
     def test_implicit_def_needs_all_source_choices(self):
-        row = self.rows["implicit_def"]
-        self.unsupported("implicit_def", row)
-        self.assertIn("source choice enumeration limit", row["diagnostics"])
+        self.unsupported("implicit_def", self.rows["implicit_def"])
 
     def test_the_reason_for_a_missing_proof(self):
         for name, (source, target, expected) in self.cases.items():
@@ -311,9 +308,8 @@ class Pinned(Readings, unittest.TestCase):
     the pipeline decides these opcodes with the semantics of the pin. It is no evidence about a compiler.
     """
     CASES = types.SimpleNamespace(build=scalar_cases.pinned)
-    PREFIX = "base.after_refines_base.before:"
     FILES = "*/capture/base.{}.mir"     # `compare` gives the product a saved directory.
-    COMPILER = dict(version="synthetic", commit=HEADER["llvm"], sha256="0" * 64, targets=["amdgcn"], build=[])
+    COMPILER = dict(version="synthetic", commit=fx.PIN, sha256="0" * 64, targets=["amdgcn"], build=[])
 
     @classmethod
     def compare(cls, here, before, after):

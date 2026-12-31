@@ -15,8 +15,6 @@ import load_cases
 import memory_cases
 import native_report
 import region_fixtures as fx
-import region_memory
-import region_replay
 import store_cases
 import test_memory
 from test_memory import FRAME, State, allowed, width
@@ -288,61 +286,8 @@ class Repeated(LoadPairs, unittest.TestCase):
             self.unsupported(name, self.rows[name])
 
 
-def flip_bits(d):
-    for r in (r for m in d["memories"] for r in m["bits"]):
-        r["bits"] = " ".join("1" if b == "0" else b for b in r["bits"].split(" "))
-
-
-def wrong_word(d):
-    next(r for m in d["memories"] for r in m["bits"])["bits"] = "0 sorry"
-
-
-def drop_bits(d):
-    for m in d["memories"]:
-        m["bits"] = []
-
-
-def zero_extension(d):
-    row = next(x for x in d["instrs"] if region_memory.is_access(x))
-    row["opKey"] = row["opKey"].replace("G_LOAD", "G_ZEXTLOAD")
-
-
-def step_of(d, rule):
-    return next(s for b in d["blocks"] for s in b["steps"] if s["rule"] == rule)
-
-
-def another_wide_value(d):
-    step_of(d, "narrow")["value"] += 1
-
-
-def another_choice(d):
-    step_of(d, "choose")["value"] += 1
-
-
-class Forged(test_memory.Forged):
-    """Strict replay refuses changed evidence of the rules for loads, although each digest is correct again."""
-    FORGERIES = [
-        ("range_after_store", "memory.json", flip_bits, "Lean rejected"),
-        ("range_after_store", "memory.json", wrong_word, "memory bits"),
-        ("range_after_store", "memory.json", drop_bits, "Lean rejected"),
-        ("narrow_read", "memory.json", another_wide_value, "Lean rejected"),
-        ("any_to_zero", "memory.json", another_choice, "Lean rejected"),
-        ("zero_to_any", "graph.new.json", zero_extension, "graph."),
-        ("any_mask", "graph.old.json", zero_extension, "graph.")]
-
-    @classmethod
-    def setUpClass(cls):
-        cls.enterClassContext(patch.multiple(test_memory, CASES=CASES, FORGERIES=cls.FORGERIES))
-        super().setUpClass()
-
-
 class Reader(unittest.TestCase):
     """The importer. No Lean."""
-
-    def effect(self, line):
-        lines = load_cases.lines(line, "%x")
-        graphs, _ = test_memory.documents("f", lines, lines)
-        return next(iter(region_memory.effects(graphs["old"]).values()))
 
     def test_each_pair_belongs_to_an_acceptance_id(self):
         self.assertEqual(set(select(*load_cases.ID)), set(CASES))
@@ -353,13 +298,9 @@ class Reader(unittest.TestCase):
 
 @fx.real_library_check
 class Views(unittest.TestCase):
-    """Two names of one register: when the order of the accesses makes them harmless (region_graph.Builder.separate)."""
+    """Two names of one register: when the order of the accesses makes them harmless."""
     LOAD = "%1:_(i32) = G_LOAD %0(p1) :: (load (s32), addrspace 1)"
     RET = "S_ENDPGM 0, implicit $vgpr0"
-
-    def unknown(self, *lines):
-        graph = region_replay.project(memory_cases.module(dict(f=list(lines))), "f", "old")[2].doc
-        return [x["detail"] for x in graph["unknowns"] if x["kind"] == "register-alias"]
 
     def test_a_function_without_memory(self):
         """The condition also holds for a function that only calculates."""
