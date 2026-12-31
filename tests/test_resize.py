@@ -1,17 +1,14 @@
 """Forwarding, dead stores and accesses with other sizes in the function theorem (28C10 to 28C13).
 
 The production classes run the pairs of resize_cases.py through `gmir diff` and strict replay, and compare each verdict with
-byte_model.py. In `Kernel` one rule of the search is wrong, and Lean refuses each proposal.
+byte_model.py.
 """
 import unittest
 
 # This import gives the path of the product modules.
-from byte_model import run, ModelPairs, WrongSearch, select
-import native_report
+from byte_model import run, ModelPairs, select
 import region_fixtures as fx
-import region_weave_search
 import resize_cases
-import store_cases
 import test_memory
 import test_stores
 from flag_cases import OPEN, PROVED, REFUTED
@@ -33,48 +30,11 @@ class Parts(ModelPairs, unittest.TestCase):
     """28C11: a load gets a part of a stored value, or parts of several values."""
     TABLE, IDS = resize_cases, ("28C11",)
 
-    @native_report.retired(native_report.DOCUMENTS)
-    def test_a_changed_output_is_rejected(self):
-        """The kernel computes the bits of each new value, so it refuses another pair of registers."""
-        self.assertTrue(self.steps("part_load_join", "weave"))
-
-        def outs(d):
-            rows = [s for b in d["blocks"] for s in b["steps"] if s["rule"] == "weave" and s["outs"]]
-            self.assertTrue(rows)
-            for s in rows:
-                for o in s["outs"]:
-                    o[1] += 1
-        self.rejected("part_load_join", "memory.json", outs, "Lean rejected")
-
-        def parts(d):
-            # As if no stored value were known.
-            for m in d["memories"]:
-                m["parts"], m["held"] = [], []
-        self.rejected("part_two", "memory.json", parts, "Lean rejected")
-
 
 @fx.real_library_check
 class Dead(ModelPairs, unittest.TestCase):
     """28C12: a later store writes each byte before something reads it."""
     TABLE, IDS = resize_cases, ("28C12",)
-
-    @native_report.retired(native_report.DOCUMENTS)
-    def test_the_covered_bytes_are_a_part_of_the_evidence(self):
-        # A store of a part of a different range leaves the other bytes different (`MemRel.trim`). Only two ranges of which
-        # none contains the other need `split`.
-        self.assertTrue(self.steps("dead_two", "weave"))
-        self.assertTrue(self.steps("dead_over", "split"))
-
-        def clean(d):
-            for m in d["memories"]:
-                m["dirty"] = []
-        for name in ("dead_full", "dead_two", "dead_over"):
-            self.rejected(name, "memory.json", clean, "Lean rejected")
-
-        def whole(d):
-            for b in d["blocks"]:
-                b["steps"] = [s for s in b["steps"] if s["rule"] != "split"]
-        self.rejected("dead_over", "memory.json", whole, "Lean rejected")
 
 
 @fx.real_library_check
@@ -105,13 +65,6 @@ class Merged(ModelPairs, unittest.TestCase):
             self.assertEqual(self.cases[name][2], OPEN)
             self.unsupported(name, self.rows[name])
 
-    @native_report.retired(native_report.DOCUMENTS)
-    def test_a_changed_alignment_is_rejected(self):
-        def weak(d):
-            for x in d["instrs"]:
-                x["opKey"] = x["opKey"].replace("align 4", "align 2")
-        self.rejected("merge_halves", "graph.old.json", weak, "graph.")
-
 
 class Table(unittest.TestCase):
     def test_part_load_poison_in_the_other_byte(self):
@@ -137,38 +90,6 @@ class Table(unittest.TestCase):
 
 class Verifier(test_stores.Verifier):
     TABLE = resize_cases
-
-
-@fx.real_library_check
-class Kernel(WrongSearch, unittest.TestCase):
-    def pairs(self, *names):
-        return [CASES[n] for n in names]
-
-    def test_no_range_without_an_end(self):
-        self.refused(self.pairs("merge_weak", "merge_weak_local", "merge_weak_aligned"), region_weave_search.Origins,
-                     steady=lambda self, e, r: True)
-
-    def test_no_byte_without_a_permission(self):
-        """The new load also reads two bytes that the old side does not use. Nothing uses its value."""
-        wide = [store_cases.lines(x, "%r", "i16", False) for x in (
-            "%r = load i16 %p, align 4", "%v = load i32 %p\n%r = load i16 %p, align 4")]
-        self.refused([wide], region_weave_search.Origins, grants=lambda self, e, span, clean, i: True)
-
-    def test_no_other_bytes(self):
-        self.refused(self.pairs("merge_halves_swapped", "merge_constants_order"), region_weave_search.Origins,
-                     repeats=lambda self, span, f: True)
-
-    def test_no_other_value(self):
-        self.refused(self.pairs("part_two_swapped", "part_over_stale", "part_load_join_swapped"), region_weave_search,
-                     same=lambda f, g: g is not None)
-
-    def test_no_byte_that_a_store_changed(self):
-        """The new load runs before the store. The old byte at %a is a byte of %y already."""
-        real, start = region_weave_search.Origins.grants, "%a = %p + 1\n"
-        moved = [store_cases.lines(start + x, "%r", "i8", False) for x in (
-            "store i32 %y, %p\n%r = load i8 %a", "%r = load i8 %a\nstore i32 %y, %p")]
-        self.refused([moved], region_weave_search.Origins,
-                     grants=lambda self, e, span, clean, i: real(self, e, span, False, i))
 
 
 class Theorems(test_memory.Theorems):

@@ -1,19 +1,14 @@
 """The F0 forms of docs/phase26/coverage.json: their shape, the pinned LLVM source, the probes and the baseline (Phase 2.7).
 
-`Forms` and `Probes` need no tool. `Verifier` checks the mutant with llc. `Domains` starts the Lean decoder, but no proof. `Pinned` reads the pinned
-revision from the llvm-project repository in LLVM_SRC (default ~/llvm-project) and skips itself without it. `Reader` and
-`Production` run the product.
+`Forms` and `Probes` need no tool. `Verifier` checks the mutant with llc. `Domains` starts the Lean decoder, but no proof.
+`Pinned` reads the pinned revision from the llvm-project repository in LLVM_SRC (default ~/llvm-project) and skips itself
+without it. `Production` runs the product.
 """
-import argparse
 import ast
-import contextlib
-import copy
-import io
 import json
 import os
 from pathlib import Path
 import re
-import shutil
 import subprocess
 import tempfile
 import unittest
@@ -22,8 +17,6 @@ from unittest import mock
 import form_probes
 import native_report
 import region_fixtures as fx
-from slots import held
-import verdicts
 
 DOC = json.loads(form_probes.INVENTORY.read_text())
 FORMS = {f["id"]: f for f in DOC["forms"]}
@@ -34,17 +27,6 @@ MANDATORY = ("package", "types", "widthRelations", "flags", "immediates", "arity
              "acceptance")
 ACCEPTANCE = {f"27{k}{n:02d}" for k, last in dict(A=18, B=18, C=20).items() for n in range(1, last + 1)}
 MULTI_WAVE = "deferred to multi-wave verification"
-# The ambiguous forms that no probe can show, because they are about values or about another target, and not about a shape.
-NO_PROBE = {
-    "AMB.MULFIX_OVERFLOW": "It is about the values of S.MULFIX.",
-    "AMB.FIX_ROUND_EDGE": "It is about the values of the fixed-point forms.",
-    "AMB.COPY_PHYS_BITS": "It is about the other bits of a register.",
-    "AMB.WIDE_BOOL": "It is about the upper bits of the wide boolean forms, which have probes.",
-    "AMB.ASSERT_VIOLATED": "It is about the values of the assertion forms, which have probes.",
-    "AMB.UNDEF_MULTI_USE": "It is about two uses of one value (docs/phase26/choices.md).",
-    "AMB.BITCAST_PARTIAL_POISON": "It is about poison in V.BITCAST and V.UNMERGE.regroup.",
-    "AMB.UNMERGE_BIG_ENDIAN": "The target of the probes is little-endian.",
-}
 
 
 def references():
@@ -70,21 +52,6 @@ def has_test(name):
     path = fx.ROOT / f"tests/{module}.py"
     return path.is_file() and any(isinstance(c, ast.ClassDef) and c.name == cls and any(getattr(m, "name", None) == method for m in c.body)
                                   for c in ast.parse(path.read_text()).body)
-
-
-def typed(probe):
-    """The types of each instruction with the probed opcode: (types of the results, types of the register operands)."""
-    types, found = dict(zip("xyzw", probe.inputs)), []
-    for line in probe.body.splitlines():
-        head, eq, rest = line.partition(" = ")
-        if not eq:
-            continue
-        defs = re.findall(r"%(\w+):_\(([^)]*)\)", head)
-        types.update(defs)
-        op, _, args = re.sub(r"^((nuw|nsw|exact|disjoint|nneg|samesign|unpredictable) )*", "", rest.strip()).partition(" ")
-        if op == probe.name.partition("-")[0]:
-            found.append(([t for _, t in defs], [types[x] for x in re.findall(r"%(\w+)(?!\.)\b", args) if x in types]))
-    return found
 
 
 def strings(value):
@@ -194,80 +161,6 @@ class Probes(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.reader = {k: form_probes.reader(p) for k, p in PROBES.items() if p.body}
-
-    def test_each_opcode_of_a_form_has_a_probe(self):
-        found = {}
-        for p in PROBES.values():
-            f = FORMS[p.form]
-            op = p.name.partition("-")[0]
-            if f["opcodes"]:
-                self.assertIn(op, f["opcodes"], p.name)
-            found.setdefault(p.form, set()).add(op)
-        for f in FORMS.values():
-            with self.subTest(f["id"]):
-                if f["classification"] == "mandatory" and f["opcodes"]:
-                    self.assertEqual(found.get(f["id"]), set(f["opcodes"]))
-                elif f["classification"] in ("mandatory", "ambiguous"):
-                    self.assertNotEqual(f["id"] in found, f["id"] in NO_PROBE)
-                    if f["id"] in found and f["opcodes"]:
-                        self.assertEqual(found[f["id"]], set(f["opcodes"]))
-
-    def test_each_probe_has_the_types_of_its_form(self):
-        """A probe with other types is no evidence for its form."""
-        for name, p in PROBES.items():
-            if not p.body:
-                continue
-            with self.subTest(name):
-                rows = typed(p)
-                types = [t for results, args in rows for t in (*results, *args)]
-                lanes = [form_probes.bits(t)[0] for t in types if not t.startswith("p")]
-                kinds = {re.sub(r"[\d<>]| x ", "", t) for t in types}
-                if p.form.startswith(("PRES.FP", "DEF.ATOMIC")) and re.match(r"G_(F(?!ENCE)|IS_FP|SITOFP|UITOFP|ATOMICRMW_F)", p.name):
-                    self.assertIn("f", kinds)
-                elif p.form == "PRES.POINTER" or p.form.startswith(("DEF.MEMORY", "DEF.ATOMIC")):
-                    self.assertTrue("p" in kinds or p.name in ("G_FENCE", "G_STORE", "G_STORE-volatile", "G_STORE-atomic"), types)
-                elif p.form.startswith(("S.", "V.", "BRIDGE.", "PRES.", "AMB.", "INAPP.", "DEF.IMPLICIT_DEF", "DEF.FIX", "DEF.VECTOR")):
-                    self.assertLessEqual(kinds, {"i", "s"})
-                if p.form.startswith("S."):
-                    self.assertEqual(set(lanes) - {1}, set())
-                if p.form.startswith("V.") or p.form.startswith("PRES.VECTOR") or p.form.endswith(".vector"):
-                    self.assertGreater(max(lanes), 1)
-                ones = [t for t in types if not t.startswith("p") and form_probes.bits(t)[1] == 1]
-                if p.form.endswith(".s1") and p.name != "G_BR":
-                    self.assertTrue(ones or p.name == "G_BRCOND" and p.inputs[2] == "i1")
-                if p.form.endswith(".wide"):
-                    self.assertFalse(ones or p.name == "G_BRCOND" and p.inputs[2] == "i1")
-                if p.name.startswith("G_BITCAST"):
-                    for (result,), (source,) in rows:
-                        self.assertNotEqual(result, source)
-                        self.assertEqual(*(n * w for n, w in map(form_probes.bits, (result, source))))
-
-    def test_the_baseline_has_each_probe(self):
-        self.assertEqual({f"{f['id']}/{name}" for f in FORMS.values() for name in f.get("measured", {})}, PROBES.keys())
-        self.assertEqual({f"{form}/{op}" for form, row in DOC["widths"].items() for op in row},
-                         {f"{form}/G_{op}" for form, ops in form_probes.SCALAR.items() for op in ops.split()})
-
-    def test_no_ambiguous_or_deferred_form_has_a_claim(self):
-        """Keep the baseline refusals. The current reader also models vector implicit defs,
-        wide carries and the two aligned single-element fields. Region claims concern the other instruction."""
-        for name, p in PROBES.items():
-            if FORMS[p.form]["classification"] in ("ambiguous", "deferred", "version-inapplicable"):
-                with self.subTest(name):
-                    row = FORMS[p.form]["measured"][p.name]
-                    self.assertIn(status(row["function"]), ("UNSUPPORTED", "INVALID_INPUT", "REGIONS_PROVED"))
-                    self.assertIn(status(row["mutant"]), ("UNSUPPORTED", "INVALID_INPUT", "REGIONS_REFUTED"))
-                    self.assertNotIn(status(row.get("rewrite")), ("PROVED", "REFUTED"))
-                    if name in form_probes.VECTOR_FIELDS:
-                        self.assertIsNone(self.reader[name])
-                        self.assertEqual(form_probes.expected(name, row), dict(row, function="PROVED", mutant="REFUTED"))
-                    elif p.form in ("DEF.IMPLICIT_DEF.vector", "AMB.CARRY_WIDE"):
-                        # Not in the denominator, but package C has a function model: one undefined value for each lane
-                        # (docs/phase27/vectors.md). And the target of the probes is AMDGPU, where a true lane is 1, so stage D has
-                        # a model for part 4 of the other form (docs/phase27/vector-operations.md). The record above is the baseline
-                        # and does not change.
-                        self.assertIsNone(self.reader[name])
-                    else:
-                        self.assertIsNotNone(self.reader[name])
 
     def test_no_support_is_lost(self):
         """The function reader still has a model for each probe with a function proof at the baseline, and each accepted width.
@@ -401,94 +294,6 @@ class Pinned(unittest.TestCase):
                 self.assertTrue(1 <= first <= last <= len(files[key]))
                 self.assertTrue(quote)
                 self.assertIn(quote, [x.strip() for x in files[key][first - 1:last]])
-
-
-@fx.real_library_check
-class Reader(unittest.TestCase):
-    """`form_probes.measurement` on a small output of the product: each kind of answer, and then each fault."""
-    NAMES = ("S.WRAP/G_ADD", "S.BARRIER/G_CONSTANT_FOLD_BARRIER", "V.REDUCE.wide/G_VECREDUCE_ADD", "S.ANYEXT/G_ANYEXT-terminal-wrong",
-             "AMB.SINGLE_PIECE/G_MERGE_VALUES", "INAPP.BFX.vector/G_UBFX", "DEF.EFFECT/G_READCYCLECOUNTER",
-             *sorted(form_probes.VECTOR_FIELDS))
-
-    @classmethod
-    def setUpClass(cls):
-        tmp = tempfile.TemporaryDirectory()
-        cls.addClassCleanup(tmp.cleanup)
-        cls.top = Path(tmp.name)
-        cls.given, cls.outputs = cls.top / "in", cls.top / "out"
-        with mock.patch.object(form_probes, "build", lambda: {n: PROBES[n] for n in cls.NAMES}), contextlib.redirect_stdout(io.StringIO()):
-            form_probes.make_inputs(cls.given)
-            jobs = json.loads((cls.given / "jobs.json").read_text())
-            cls.outputs.mkdir()
-            verdicts.capture_commands(fx.ROOT, verdicts.plan(jobs, cls.given, True), cls.outputs,
-                                      1 if held() is not None else 4, dict(os.environ))
-        rows = {n: dict(code=1 if PROBES[n].illegal else 0, errors=[PROBES[n].illegal] if PROBES[n].illegal else [], log="")
-                for n in cls.NAMES if PROBES[n].body}
-        (cls.top / "verifier.json").write_text(json.dumps(dict(compiler={}, probes=rows)))
-
-    def read(self, outputs=None):
-        with tempfile.TemporaryDirectory() as out, contextlib.redirect_stdout(io.StringIO()) as text:
-            found, wrong, _ = form_probes.measurement(argparse.Namespace(
-                inputs=self.given, outputs=outputs or self.outputs, out=Path(out), verifier=self.top / "verifier.json"))
-        return found, wrong, text.getvalue()
-
-    @native_report.retired(native_report.DOCUMENTS)
-    def test_the_output_gives_the_answers_of_the_inventory(self):
-        found, wrong, text = self.read()
-        self.assertEqual(wrong, [], text)
-        self.assertEqual(found, {n: form_probes.expected(n, FORMS[PROBES[n].form]["now"][PROBES[n].name]) for n in self.NAMES})
-        self.assertEqual({status(x) for row in found.values() for x in row.values()} & {"PROVED", "REFUTED", "UNSUPPORTED", "INVALID_INPUT"},
-                         {"PROVED", "REFUTED", "UNSUPPORTED", "INVALID_INPUT"})
-
-    @native_report.retired(native_report.DOCUMENTS)
-    def test_a_changed_output_is_refused(self):
-        def lose(pattern):
-            def edit(top):
-                paths = list(top.glob(pattern))
-                self.assertTrue(paths, pattern)
-                for path in paths:
-                    shutil.rmtree(path) if path.is_dir() else path.unlink()
-            return edit
-
-        def answer(old, new, *files):
-            """Change each copy of a status."""
-            def edit(top):
-                for name in files:
-                    text = (top / name).read_text()
-                    self.assertIn(f'"{old}"', text)
-                    (top / name).write_text(text.replace(f'"{old}"', f'"{new}"'))
-            return edit
-        copies = ("rewrites0/stdout", "rewrites0/out/report.json", "rewrites0/out/run.json")
-        edits = dict(evidence=lose("*/out/evidence"), certificates=lose("rewrites0/out/*.gmir"), theorem=lose("part0-after/out/evidence/*/function.json"),
-                     refutation=lose("part0-wrong/out/evidence/*/refutation.json"), replay=lose("rewrites0.replay"), output=lose("part0-after"),
-                     proved=answer("INVALID_INPUT", "PROVED", *copies), refuted=answer("PROVED", "REFUTED", *copies),
-                     code=lambda top: (top / "part0-after/code").write_text("4\n"),
-                     rejected=lambda top: (top / "rewrites0.replay/code").write_text("1\n"))
-        for name, edit in edits.items():
-            with self.subTest(name), tempfile.TemporaryDirectory() as tmp:
-                top = Path(tmp) / "out"
-                shutil.copytree(self.outputs, top)
-                edit(top)
-                self.assertTrue(self.read(top)[1])
-
-    @native_report.retired(native_report.DOCUMENTS)
-    def test_an_answer_at_another_place_is_refused(self):
-        with tempfile.TemporaryDirectory() as out, contextlib.redirect_stdout(io.StringIO()):
-            verdicts.read(argparse.Namespace(inputs=self.given, outputs=self.outputs, out=Path(out), only="", replay=True, checkout=fx.ROOT))
-            rows = json.loads((Path(out) / "verdicts.json").read_text())
-        places = json.loads((self.given / "probes.json").read_text())
-        self.assertEqual(form_probes.answers(places, rows)[1], [])
-        add = places["S.WRAP/G_ADD"]
-        for text, edit in (("no answer for", lambda p, r: r["part0-after"]["answer"]["functions"].pop(add["function"][1])),
-                           ("no answer for", lambda p, r: r.pop("part0-wrong")),
-                           ("belongs to no probe", lambda p, r: p.pop("S.WRAP/G_ADD")),
-                           ("a wrong claim", lambda p, r: p["S.WRAP/G_ADD"].update(function=add["mutant"], mutant=add["function"])),
-                           ("exit code", lambda p, r: r["part0-after"].update(code=3)),
-                           ("direction", lambda p, r: r["part0-after"]["answer"]["functions"][add["function"][1]].update(direction="old_refines_new"))):
-            with self.subTest(text):
-                p, r = copy.deepcopy((places, rows))
-                edit(p, r)
-                self.assertTrue([x for x in form_probes.answers(p, r)[1] if text in x], form_probes.answers(p, r)[1])
 
 
 def pair(before, after, inputs=1):

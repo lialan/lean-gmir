@@ -8,7 +8,7 @@ Abstract-machine tests for the loop rule and the phased alignment of plan 02.
 * a. `count_mask` with a 1-to-1 loop (section 6.2), by `LoopProof`.
 * b. the fused 2-to-1 shape (section 6.4, S05), with the phases `sync` and
   `half`, and again with one cut and an old leg of two iterations.
-* c. the Phase 1 handwritten shape of `region-core/tests/test_phases.py`
+* c. the Phase 1 handwritten shape of two phases
   (RD04), with the cut pairs `P`, `H`, `half`, `tail`, `X`.
 * d. negative variants and the S22 regressions for the optional conclusion.
 
@@ -329,7 +329,7 @@ theorem lex_tail {sn : KA} (h : sn.1 ≠ 0#32) : LexLt (lexB .sync (T sn)) (lexB
   have := toNat_ne_zero h
   omega
 
-/-! ## c. The Phase 1 handwritten shape (`region-core/tests/test_phases.py`)
+/-! ## c. The Phase 1 handwritten shape
 
 The body is `a + k` without a mask. The new side keeps the exit test between
 the two copies of the body: block `B` tests `k - 1 = 0`. -/

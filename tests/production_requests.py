@@ -47,7 +47,6 @@ COMPARED = """
     test_bits
     test_bulk
     test_bulk_legalizer
-    test_cfg
     test_choice_production
     test_cli
     test_cli_automatic
@@ -56,6 +55,7 @@ COMPARED = """
     test_deferred_27
     test_dfp
     test_divisions
+    test_dround
     test_edge_contract
     test_entry_contract
     test_entry_parity
@@ -80,9 +80,11 @@ COMPARED = """
     test_multi_result
     test_phase26_fixes
     test_pipeline
+    test_pointers
     test_pr_boundaries
     test_pr_frontend
     test_preisel
+    test_preisel_scalar
     test_refinement
     test_range_facts
     test_region_alignment
@@ -95,13 +97,12 @@ COMPARED = """
     test_region_incremental
     test_region_lean_binding
     test_region_loop_mutants
-    test_region_mutants
     test_region_realign
     test_region_repairs
     test_region_replay
     test_region_report
-    test_region_schedule
     test_region_scope
+    test_register_views
     test_regions
     test_semantic_profiles
     test_resize
@@ -136,7 +137,6 @@ EXCLUDED = dict(
     test_region_search="It calls search and the witness checkers in its own process. It gives no gmir request.",
     test_symbolic_float="It checks generated circuits and a pair in the compared float_cases table.",
     test_statement_nodes="It checks worker registry indices and internal DAG and schedule representations. No CLI request.",
-    test_target_slices="It calls the MIR reader and checks the generated Lean source in process. No CLI request.",
     test_worker="It tests the protocol of the worker process. It gives no request.",
     bench_regions="A benchmark, not a test.",
     bench_wordsym="A benchmark, not a test.",
@@ -162,7 +162,7 @@ AUDIT = "(test_refinement.Refinement.test_each_function_claim_has_a_library_audi
 REACH = re.compile(r"\bBIN\b|bin/gmir\b|\bgmir\(|\bcheck_slice\(|\bfx\.extract\(|live_repo"
                    r"|^\s*(?:import|from) (?:proof|regions|gisel|verify|offline|live_pr|cli|region_replay|region_program|mir)\b", re.M)
 # Python files of the test directories that are neither a test module nor a case table.
-TOOLS = set("batch_a batch_b batch_c batch_d batch_results bench_library_cache bench_regions bench_wordsym byte_model command_time complete_domain explicit_semantics no_fuzzing float_captures float_pairs float_reference float_verdicts form_evidence form_index form_probes legal_mir legal_pairs library_isolation live_repo matrix pr_capture production_requests profile_baseline region_fixtures release27_and release27_demo reverse_requests run_groups slots support symbolic_encoding symbolic_float_cases symbolic_float_encoding verdicts".split())
+TOOLS = set("batch_a batch_b batch_c batch_d batch_results bench_library_cache bench_regions bench_wordsym byte_model command_time complete_domain explicit_semantics no_fuzzing float_captures float_pairs float_reference float_verdicts form_evidence form_index form_probes legal_mir legal_pairs library_isolation live_repo matrix pr_capture production_requests profile_baseline region_fixtures release27_and release27_demo reverse_requests run_groups slots support symbolic_encoding symbolic_float_encoding verdicts".split())
 # Commands that give an answer about a program. `replay` needs evidence: `verdicts.py record --replay` runs it.
 COMMANDS = {"analyze", "check", "diff", "eval", "export-lean", "offline", "pass", "prove", "review", "validate", "verify"}
 WRITTEN = {"--output": "{out}", "--certificate": "{out}.gmir"}

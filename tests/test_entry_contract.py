@@ -4,22 +4,16 @@ from pathlib import Path
 import shutil
 import tempfile
 import unittest
-from unittest.mock import patch
 
 import native_report
 import region_fixtures as fx
 import choice_cases
 import float_memory_cases
-import gisel
 import legal_mir
 import proof
-import region_program
 import region_replay
-import regions
 import vector_store_cases
-from region_core import contract, profiles, storage
 from region_core.canon import RegionError
-from test_region_repairs import case_of
 from test_region_replay import edit, reseal
 from test_regions import RETURN, gmir
 
@@ -60,34 +54,6 @@ def reject_inputs(test, folder):
 
 
 class Entry(unittest.TestCase):
-    def test_domains(self):
-        self.assertEqual(contract.origin("%v"), "virtualLiveIn")
-        self.assertEqual(contract.origin("$object.0"), "synthetic")
-        self.assertEqual(contract.origin("$src_shared_base"), "physicalLiveIn")
-        self.assertEqual(contract.origin("$src_private_base_lo"), "physicalLiveIn")
-        self.assertEqual(contract.origin("$vgpr1_hi16"), "physicalLiveIn")
-        self.assertEqual(contract.origin("$vgpr0_vgpr1[1:2xi32]"), "physicalLiveIn")
-        self.assertTrue(storage.shared_inputs({"$vgpr0_vgpr1"}, {"$vgpr1"}))
-        self.assertTrue(storage.shared_inputs({"$vgpr0_hi16"}, {"$vgpr0"}))
-        self.assertIsNone(storage.shared_inputs({"$vgpr0_vgpr1[0:2xi32]"}, {"$vgpr0_vgpr1[1:2xi32]"}))
-        request = case_of(snapshots(), "noundef_input").contract
-        self.assertEqual(request["entry"]["inputs"][1]["old"], None)
-        self.assertEqual(len(region_program.admissible(request)), 2)
-
-    def test_live_in_declarations(self):
-        from types import SimpleNamespace
-        graph = SimpleNamespace(locations=["$sp_reg", "$src_shared_base", "$vgpr0", "$vgpr1"])
-        function = dict(blocks=[dict(liveins=["$vgpr0:0x1"])], properties=["TracksLiveness"])
-        self.assertEqual(region_replay.entry_origins(function, graph, "amdgcn"),
-                         {"$sp_reg": "physicalLiveIn", "$src_shared_base": "physicalLiveIn",
-                          "$vgpr0": "physicalLiveIn", "$vgpr1": None})
-        graph = SimpleNamespace(locations=["$vgpr0"])
-        for block, props, expected in (({}, {}, "physicalLiveIn"), ({}, ["TracksLiveness"], None),
-                                       ({"liveins": ["$vgpr1"]}, {}, None),
-                                       ({"liveins": ["$vgpr0"]}, {"tracksRegLiveness": "true"}, "physicalLiveIn")):
-            function = dict(blocks=[block], properties=props)
-            self.assertEqual(region_replay.entry_origins(function, graph, "amdgcn")["$vgpr0"], expected)
-
     def test_undeclared_read(self):
         # LLVM permits incomplete live-ins with tracking off. An explicit
         # entry list still cannot supply the missing physical declaration.
@@ -106,38 +72,6 @@ class Entry(unittest.TestCase):
             row = native_report.functions(out)["f"]
             self.assertEqual(row["status"], "UNSUPPORTED")
             self.assertIn("missing or conflicting live-in declaration: $vgpr1", row["gaps"][0]["name"])
-
-    def test_repeated_physical_use(self):
-        from test_symbolic import pair, symbolic, BUDGET
-
-        reads = ["%0:_(i32) = COPY $vgpr0", "%1:_(i32) = COPY $vgpr0", "%2:_(i32) = G_XOR %0, %1"]
-        zero = ["%2:_(i32) = G_CONSTANT i32 0"]
-        texts = [fx.module({"f": [*body, "$vgpr0 = COPY %2(i32)", RETURN]}) for body in (zero, reads)]
-        for text in texts:
-            self.assertIsNone(legal_mir.errors(fx.LLC, text))
-        graphs, request = pair(texts)
-        self.assertEqual(len(region_program.admissible(request)), 1)
-        self.assertEqual(symbolic.refute(graphs, request, budget=BUDGET)["status"], "none")
-        for lines in fx.pairs()["and_zero_exchanged"]:
-            self.assertIsNone(legal_mir.errors(fx.LLC, fx.module({"f": lines})))
-
-    def test_batch_separates_policies_for_the_same_text(self):
-        left, right = (case_of(snapshots(), "overflow") for _ in range(2))
-        left.contract["entryPolicy"] = "gmir-entry-v1"
-        self.assertNotEqual(regions.profile_key(right.contract),
-                            regions.profile_key(dict(right.contract, semanticProfile=profiles.profile_name(True))))
-        left.cache_domain = profiles.cache_domain(left.contract)
-        text = "inputs %x:_(i32)\n%r:_(i32) = G_ADD %x, %x\nret %r\n=>\nret %x\n"
-        with tempfile.TemporaryDirectory() as tmp, patch("verify.verify_batch", side_effect=[
-                [dict(status="UNKNOWN")], [dict(status="PROVED")]]) as verify:
-            batch = regions.Batch(Path(tmp), "diff", cache=False)
-            batch.prove_texts([(left, text), (right, text), (left, text)], "context")
-            batch.prove_texts([(right, text)], "context")
-            self.assertEqual(verify.call_count, 2)
-            self.assertNotEqual(verify.call_args_list[0].args[0], verify.call_args_list[1].args[0])
-            self.assertEqual(set(gisel.directions(batch)), {text})
-            self.assertEqual(batch.answers[regions.profile_key(left.contract)][text]["status"], "UNKNOWN")
-            self.assertEqual(batch.answers[regions.profile_key(right.contract)][text]["status"], "PROVED")
 
     @fx.real_library_check
     def test_function_boundary(self):

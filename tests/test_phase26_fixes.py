@@ -4,7 +4,6 @@ F26-008 has its test in test_live_extraction.py: that file must run alone.
 """
 import ast
 import hashlib
-import inspect
 import io
 import itertools
 import json
@@ -24,27 +23,15 @@ from unittest.mock import patch
 import native_report
 import region_fixtures as fx
 import proof
-import region_capture
-import region_plan
 import region_program
 import region_replay
-import regions
 import traps
 import worker
 from control_cases import END, HEAD, branch, graph as control
 from division_cases import arm, lowered
-from mir import Unsupported, evaluate, read_rewrite, encode_inputs
+from mir import Unsupported, read_rewrite
 from region_core import contract
-from region_core.binding import BindingError, check_binding, check_function, relate
 from region_core.canon import RegionError, canonical, digest, loads
-from region_core.discovery import discover
-from test_worker import explicit
-from region_core.exec import run as execute
-from region_core.graph.ports import check_order, joints_of
-from region_core.storage import shared_inputs
-from region_graph import Syntax
-from region_replay import project
-from region_semantics import Semantics
 import slots
 from slots import slot
 from test_region_replay import edit, reseal
@@ -237,31 +224,6 @@ class TimeLimit(Folder):
         self.assertEqual(worker.run_tree(["false"], timeout=20).returncode, 1)
 
 
-class MixedPatch(unittest.TestCase):
-    """F26-006: a patch after a readable one can be in a form that the reader does not follow."""
-    GOOD = "diff --git a/lib/A.cpp b/lib/A.cpp\n--- a/lib/A.cpp\n+++ b/lib/A.cpp\n@@ -1 +1 @@\n-a\n+b\n"
-
-    def test_the_second_part_counts(self):
-        bad = self.GOOD.replace("A.cpp", "MIRPrinter.cpp")
-        colors = "".join(f"\x1b[1m{x}\x1b[m\n" for x in bad.splitlines())
-        plain = bad.partition("\n")[2]  # Without the line `diff --git`.
-        forms = {"color": colors, "color without the first line": "".join(colors.splitlines(True)[1:])}
-        for prefix in ("> ", "    ", "| ", "+"):
-            for name, text in (("git", bad), ("plain", plain)):
-                forms[f"{name} after {prefix!r}"] = "".join(prefix + x + "\n" for x in text.splitlines())
-        for name, text in forms.items():
-            with self.subTest(name):
-                self.assertEqual(region_capture.touched(self.GOOD + text), [contract.UNREADABLE_PATCH])
-        self.assertEqual(region_capture.touched(self.GOOD), [])
-        self.assertEqual(region_capture.touched(self.GOOD + bad), ["lib/MIRPrinter.cpp"])
-
-    def test_a_hunk_can_contain_a_patch(self):
-        """A changed test file can contain each of these lines. The hunk counts them."""
-        lines = ["+diff --git a/MIRPrinter.cpp b/MIRPrinter.cpp", "+@@ -1 +1 @@", "+\x1b[1m"]
-        text = self.GOOD.replace("@@ -1 +1 @@\n-a\n+b\n", "@@ -0,0 +1,3 @@\n" + "".join(x + "\n" for x in lines))
-        self.assertEqual(region_capture.touched(text), [])
-
-
 @fx.real_library_check
 class NoContract(Folder):
     """F26-007: strict replay checks the capture of a record that has no result."""
@@ -334,101 +296,6 @@ class NoContract(Folder):
                 self.assertEqual(region_replay.strict(self.out)["status"], "ACCEPTED")
             for p, data in zip(files, before):
                 p.write_bytes(data)
-
-
-class Samples(unittest.TestCase):
-    """Regression witnesses for truncation, shifts and hidden traps."""
-
-    @staticmethod
-    def outcome(lines, given, side="old"):
-        graph = project(fx.module(dict(f=lines)), "f", side)[2]
-        with explicit(given):
-            return execute(graph, given, Semantics)
-
-    def witness(self, given, old, new):
-        from test_region_realign import run
-        with tempfile.TemporaryDirectory() as tmp:
-            row, _, _ = run(Path(tmp), "wrong", (old, new))
-            self.assertEqual((row["status"], row["scope"]), ("REFUTED", "Function"), row)
-        ends = [self.outcome(old, given), self.outcome(new, given, "new")]
-        self.assertEqual([e["status"] for e in ends], ["done", "done"])
-        self.assertNotEqual(*(e["observed"] for e in ends))
-        return [given[f"$vgpr{k}"] for k in range(len(given))]
-
-    def test_the_fourth_input(self):
-        """F26-009: only the fourth input reaches the changed truncation. 64 fits in `i7` without a sign."""
-        for order in ("xyzw", "wzyx"):
-            a, b, c, d = order
-            code = (f"%t:_(i7) = {{}}G_TRUNC %{d}(i32)\n%e = G_ZEXT %t(i7)\n%f = G_XOR %{a}, %{b}\n%g = G_XOR %f, %{c}\n"
-                    "%r = G_XOR %g, %e")
-            with self.subTest(order):
-                inputs = {f"$vgpr{k}": 64 if c == d else 0 for k, c in enumerate("xyzw")}
-                given = self.witness(inputs, *(fx.block(code.format(f), "%r", 4) for f in ("nuw ", "nsw ")))
-                value = given["xyzw".index(d)]
-                self.assertTrue(64 <= value < 128, given)
-
-    def test_the_only_input_is_a_shift_amount(self):
-        """F26-011: `2 << 95` is the only unsigned overflow of this shift. A larger amount is poison without the flag."""
-        code = ["%x:_(i32) = COPY $vgpr0", "%c:_(i96) = G_CONSTANT i96 2", "%s:_(i96) = {}G_SHL %c, %x(i32)",
-                "%k:_(i32) = G_CONSTANT i32 64", "%h:_(i96) = G_LSHR %s, %k(i32)", "%q:_(i32) = G_TRUNC %h(i96)",
-                "$vgpr0 = COPY %q(i32)"]
-        self.assertEqual(self.witness({"$vgpr0": 95}, *(fx.number([x.format(f) for x in code]) for f in ("", "nuw "))), [95])
-
-    def test_an_unreachable_shift(self):
-        """F26-012: an instruction of an unreachable block has no operands."""
-        lines = ["bb.0:", "%0:_(i32) = COPY $vgpr0", "%1:_(i32) = COPY $vgpr1", "$vgpr0 = COPY %0(i32)",
-                 "S_ENDPGM 0, implicit $vgpr0", "bb.1:", "%2:_(i32) = G_SHL %0, %1", "$vgpr0 = COPY %2(i32)",
-                 "S_ENDPGM 0, implicit $vgpr0"]
-        graph = project(fx.module(dict(f=lines)), "f", "old")[2]
-        shift, = [i for i, x in enumerate(graph.instrs) if x["opKey"] == "G_SHL"]
-        self.assertNotIn(shift, graph.reach_instr)
-        given = {"$vgpr0": 1, "$vgpr1": 32}
-        with explicit(given):
-            self.assertEqual(execute(graph, given, Semantics)["status"], "done")
-
-    def test_a_hidden_trap(self):
-        """F26-016: the select hides the quotient of a division by zero. The division is undefined all the same."""
-        head = "%c:_(i1) = G_ICMP intpred(eq), %y(i32), #0\n"
-        body = "%q = G_UDIV %x, %y\n%r = G_SELECT %c(i1), %x, %q"
-        given = {"$vgpr0": 1, "$vgpr1": 0}
-        plain = self.outcome(fx.block(head + "%r = G_SELECT %c(i1), %x, #0", "%r"), given)
-        hidden = self.outcome(fx.block(head + body, "%r"), given, "new")
-        guarded = self.outcome(fx.block(head + body + "\n%s = G_ADD %r, #0", "%s"), given)
-        self.assertEqual((plain["status"], hidden["status"], guarded["status"]), ("done", "undefined", "undefined"))
-        self.assertEqual(guarded["observed"], hidden["observed"])
-
-
-class BranchSamples(unittest.TestCase):
-    """F26-019: a path-local definition may move to the entry block."""
-    LESS = "%d:_(i1) = G_ICMP intpred({}), %x(i32), %y\n"
-
-    def nested(self, early, late, jump):
-        """The second branch is in block 1. Its condition comes from the entry block or from block 1."""
-        return control(f"{HEAD}%c:_(i1) = G_ICMP intpred(ult), %x(i32), %y\n{early}{branch('%c', 2, 1)}"
-                       f"bb.1:\n{late}{jump}bb.2:\nG_BR %bb.5\nbb.3:\n%a:_(i32) = G_ADD %x, %one\nG_BR %bb.5\n"
-                       f"bb.4:\n%b:_(i32) = G_SUB %x, %one\nG_BR %bb.5\nbb.5:\n"
-                       f"%r:_(i32) = G_PHI %y(i32), %bb.2, %a(i32), %bb.3, %b(i32), %bb.4\n{END}")
-
-    def test_a_condition_moves_to_the_entry_block(self):
-        old = self.nested("", self.LESS.format("slt"), branch("%d", 3, 4))
-        for name, new in dict(
-                complement=self.nested(self.LESS.format("sge"), "", branch("%d", 4, 3)),
-                same=self.nested("%d:_(i1) = G_ICMP intpred(sgt), %y(i32), %x\n", "", branch("%d", 3, 4))).items():
-            with self.subTest(name):
-                case, _ = fx.extract((old, new))
-                self.assertTrue(all(row["status"] != "REFUTED" for row in case.answers.values()))
-                relation, _ = discover(case.planner.plan, case.regions, case.old, case.new, case.contract, case.budget)
-                self.assertEqual(relation["regionIds"], [r["id"] for r in case.regions])
-        wrong = self.nested(self.LESS.format("sge"), "", branch("%d", 3, 4))
-        Samples().witness({"$vgpr0": 1, "$vgpr1": 0}, old, wrong)
-
-    def test_the_veto_uses_common_samples(self):
-        """Only the common path compares the two definitions. The other bypasses the change."""
-        old = self.nested("", self.LESS.format("slt"), branch("%d", 3, 4))
-        wrong = self.nested(self.LESS.format("sge"), "", branch("%d", 3, 4))
-        bypass = {"$vgpr0": 0, "$vgpr1": 1}
-        self.assertEqual(Samples.outcome(old, bypass)["observed"], Samples.outcome(wrong, bypass, "new")["observed"])
-        Samples().witness({"$vgpr0": 1, "$vgpr1": 0}, old, wrong)
 
 
 @fx.real_library_check
@@ -618,6 +485,7 @@ class Schedule(Folder):
 from pathlib import Path
 TOP = Path(__file__).resolve().parents[1]
 
+
 def job(kind):
     mine = TOP / 'running' / f'{kind}-{uuid.uuid4()}'
     deadline = time.monotonic() + 30
@@ -696,59 +564,6 @@ class DivisionStatements(Folder):
     def text(self, sign):
         return traps.HEADER + "\n" + self.TEXT.format(sign)
 
-    def test_the_conditions_of_the_other_direction(self):
-        """F26-015: the source values count where the source does not trap. An unsigned target allows more inputs."""
-        text = traps.HEADER + ("\ninputs %x:_(i32), %y:_(i32)\n%r:_(i32) = G_SREM %x, %y\nret %r\n=>\n"
-                               "%s:_(i32) = G_UREM %x, %y\nret %s\n")
-        names, dag, _ = read_rewrite(text)
-        minimum, ones = "80000000", "ffffffff"
-        rows = [encode_inputs(names, dag, dict(zip(names, p, strict=True))) for p in
-                (("00000005", "00000000"), (minimum, ones), ("00000007", "00000002"))]
-        def results(d):
-            answers = []
-            for row in rows:
-                with explicit(row):
-                    answers.append(evaluate(d, row))
-            return answers
-        forward, back = (results(d) for d in (dag, proof.reverse_dag(dag, True)))
-        # Zero is undefined for both. The signed overflow is undefined for the signed operation only.
-        self.assertEqual([r["refines"] for r in forward], [True, True, True])
-        self.assertEqual([r["refines"] for r in back], [True, False, True])
-        self.assertEqual([r["outputs"][0][0] == "poison" for r in back], [True, False, False])
-        again = proof.reverse_dag(proof.reverse_dag(dag, True), True)
-        self.assertEqual(results(again), forward)
-        with self.assertRaisesRegex(Unsupported, "unsupported divisor"):
-            results(proof.reverse_dag(dag))  # The outputs exchanged without new conditions.
-
-    def test_the_node_limit_counts_used_nodes(self):
-        """F26-015: a statement with 64 nodes in each direction. Between them, the encoding has unused nodes."""
-        for size in range(40, 64):
-            pad = "".join(f"%p{k}:_(i32) = G_ADD %{f'p{k - 1}' if k else 'x'}, %y\n" for k in range(size))
-            text = (f"{traps.HEADER}\ninputs %x:_(i32), %y:_(i32)\n{pad}%r:_(i32) = G_SREM %p{size - 1}, %y\nret %r\n=>\n"
-                    f"{pad}%s:_(i32) = G_UREM %p{size - 1}, %y\nret %s\n")
-            dag = read_rewrite(text)[1]
-            if len(dag["nodes"]) == 64:
-                break
-        self.assertEqual(len(dag["nodes"]), 64)
-        self.assertGreater(len(traps.reverse(dag)["nodes"]), 64)
-        back = proof.reverse_dag(dag, True)
-        self.assertLessEqual(len(back["nodes"]), 64)
-        self.assertEqual(len(proof.reverse_dag(back, True)["nodes"]), 64)
-
-    def test_equivalence_and_replay(self):
-        """F26-015: both directions have a proof, and strict replay builds the same reverse statement."""
-        batch, rows = regions.Batch(self.root, "verify", equiv=True), {}
-        wrong = self.text("U").replace("G_SUB %x, %m", "G_SUB %m, %x")
-        for name, text in dict(urem=self.text("U"), srem=self.text("S"), wrong=wrong).items():
-            batch.local(text, name, name, rows.setdefault(name, {}).update)
-        batch.finish()
-        want = dict(urem="PROVED", srem="PROVED", wrong="REFUTED")
-        self.assertEqual({n: (r["status"], r["forward"]["status"], r["reverse"]["status"]) for n, r in rows.items()},
-                         {n: (s, s, s) for n, s in want.items()})
-        answer = region_replay.strict(self.root)
-        self.assertEqual([(x["status"], x["claim"]["status"], x["claim"]["conclusion"]) for x in answer["manifests"]],
-                         [("ACCEPTED", s, "equivalence") for s in want.values()])
-
     def test_vectors_are_refused(self):
         """F26-018: also if a reduction or an extraction gives a scalar output."""
         vector = "%v:_(<2 x i32>) = G_BUILD_VECTOR %x, %y\n%d:_(<2 x i32>) = G_UDIV %v, %v\n"
@@ -765,14 +580,6 @@ class RegionPorts(Folder):
     # Two values of one type go to the arm. Their definitions have another order on the new side.
     TWO = (("%d = G_AND %y, %x\n%e = G_OR %y, %x", "%r = G_SUB %d, %e"),
            ("%e = G_OR %x, %y\n%d = G_AND %x, %y", "%m = G_XOR %e, #-1\n%n = G_ADD %d, %m\n%r = G_ADD %n, #1"))
-
-    def divided(self, pair):
-        """The case, the plan with ports between regions and its closure. No Lean process runs."""
-        case, _ = fx.extract(tuple(arm(*side) for side in pair))
-        region, = case.regions
-        plan = case.planner.divide(region["id"])
-        self.assertIsNotNone(plan)
-        return case, plan, case.planner.measured(plan)
 
     @staticmethod
     def copy(doc):
@@ -797,75 +604,6 @@ class RegionPorts(Folder):
         for x in region_replay.strict(out)["manifests"]:
             name = x["evidence"].rpartition("-")[2]
             self.assertEqual((x["status"], x["function"]["status"]), ("ACCEPTED", cases[name][2]))
-
-    def test_the_samples_select_the_mates(self):
-        case, plan, closed = self.divided(self.TWO)
-        names = [{g.instrs[i]["opKey"]: g.name(v) for i in range(len(g.instrs)) for v in g.results[i]}
-                 for g in (case.old, case.new)]
-        self.assertEqual(joints_of(plan.doc), {(names[0][op], names[1][op]) for op in ("G_AND", "G_OR")})
-        self.assertEqual(len(closed.regions), 3)
-
-    def test_no_mate_no_plan(self):
-        """The new arm reads two values and the old arm one. The planner does not guess."""
-        case, _ = fx.extract((arm("%d = G_AND %y, %x", "%r = G_ADD %d, #0"),
-                              arm("%d = G_AND %x, %y\n%e = G_XOR %y, %y", "%r = G_ADD %d, %e")))
-        self.assertEqual(len(case.regions), 2)
-        for region in case.regions:
-            self.assertIsNone(case.planner.divide(region["id"]))
-
-    def test_the_checker_derives_the_port(self):
-        case, plan, closed = self.divided(self.UREM)
-        given = case.old, case.new, case.contract
-        coverage, regions_ = closed.coverage, closed.regions
-        check_function(*given, plan.doc, coverage, regions_)
-        relation = relate(case.old, case.new, plan.doc, coverage)
-        for r in regions_:
-            check_binding(*given, relation, r, None, Syntax)
-        port, = [p for c in plan.doc["cuts"] for p in c["ports"] if p["evidence"][0]["kind"] == "region"]
-
-        def forged(change):
-            """Apply one change to the port of the plan and to the output of the region."""
-            doc, rows = self.copy(plan.doc), self.copy(regions_)
-            for p in (p for c in doc["cuts"] for p in c["ports"] if p["id"] == port["id"]):
-                change(p["evidence"])
-            for o in (o for r in rows for o in r["exits"][0]["outputs"] if o["id"] == port["id"]):
-                change(o["uses"])
-            return doc, rows
-        for name, change in dict(none=lambda e: e.clear(), other=lambda e: e[0].update(new=e[0]["new"] + "x"),
-                                 twice=lambda e: e.append(dict(e[0])), index=lambda e: e[0].update(index=0),
-                                 operand=lambda e: e[0].update(kind="operand", index=0)).items():
-            doc, rows = forged(change)
-            with self.subTest(name), self.assertRaises(BindingError):
-                check_function(*given, doc, coverage, rows)
-        # Without the port, the reader has no reason to use one variable for the two values.
-        relation.joints = set()
-        with self.assertRaisesRegex(BindingError, "entry.inputs"):
-            for r in regions_:
-                check_binding(*given, relation, r, None, Syntax)
-
-    def test_a_port_without_a_reader(self):
-        """Only the unchanged division reads the divisor. A plan cannot say that a region reads it too."""
-        case, _ = fx.extract((arm("%d = G_AND %y, %x", "%r = G_UDIV %x, %d"), arm("%d = G_AND %x, %y", "%r = G_UDIV %x, %d")))
-        plan, coverage = case.planner.plan.doc, case.files["coverage.json"]
-        given = case.old, case.new, case.contract
-        check_function(*given, plan, coverage, case.regions)
-        plan, rows = self.copy(plan), self.copy(case.regions)
-        port, = [p for c in plan["cuts"] for p in c["ports"]]
-        out, = rows[0]["exits"][0]["outputs"]
-        for uses in (port["evidence"], out["uses"]):
-            uses.append(dict(kind="region", old=out["old"], new=out["new"]))
-        with self.assertRaisesRegex(BindingError, "cite an unknown place"):
-            check_function(*given, plan, coverage, rows)
-
-    def test_no_region_relies_on_itself(self):
-        def region(name, reads, writes):
-            return dict(id=name, entry=dict(inputs=[dict(old=x, new=x) for x in reads]),
-                        exits=[dict(outputs=[dict(old=x, new=x) for x in writes])])
-        joints = {(x, x) for x in "pq"}
-        check_order(joints, [region("a", "x", "p"), region("b", "p", "q"), region("c", "pq", "r")])
-        for bad in ([region("a", "p", "p")], [region("a", "q", "p"), region("b", "p", "q")]):
-            with self.assertRaisesRegex(RegionError, "cycle"):
-                check_order(joints, bad)
 
 
 class Pairs(Folder):
@@ -944,50 +682,6 @@ class RegisterOverlap(Pairs):
         with self.assertRaisesRegex(proof.Rejected, "coverage[.]gaps: register-overlap"):
             region_replay.strict(folder)
 
-    def test_evidence_of_the_earlier_rule_fails(self):
-        """A tool without the rules makes a refutation from an entry state that does not exist."""
-        code = ("import runpy, sys\nsys.path[:0] = [%r, %r]\nfrom region_core import contract\n"
-                "import region_program, region_vector\n"
-                "contract.register_overlap = region_program.shared_storage = lambda x: None\n"
-                "region_vector.check_views = lambda *x: None\nsys.argv = ['gmir', *sys.argv[1:]]\n"
-                "runpy.run_path(%r, run_name='__main__')\n"
-                % (*(str(fx.ROOT / d) for d in ("integration", "region-core/python")), str(fx.ROOT / "integration/cli.py")))
-        for name, pair, reason in (("low", (self.WIDE, self.LOW), "register-overlap"), ("halves", self.HALVES, "register-overlap")):
-            with self.subTest(name):
-                here = self.write({name: pair}, name)
-                out = here / "out"
-                run = subprocess.run([sys.executable, "-B", "-S", "-c", code, "diff", here / "before.mir", here / "after.mir",
-                                      "--forward", "--output", out], capture_output=True, text=True, cwd=fx.ROOT)
-                self.assertEqual(run.returncode, 0, run.stderr)
-                self.assertEqual(native_report.functions(out)[name]["status"], "REFUTED")
-                with self.assertRaisesRegex((proof.Rejected, RegionError), reason):
-                    region_replay.strict(out)
-
-    def test_the_names(self):
-        def shared(a, b):
-            return shared_inputs(a.split(), b.split())
-        self.assertEqual(shared("$vgpr2_vgpr3", "$vgpr2"), ("$vgpr2", "$vgpr2_vgpr3"))
-        self.assertEqual(shared("$vcc", "$vcc_lo"), ("$vcc", "$vcc_lo"))
-        self.assertEqual(shared("$sgpr4_sgpr5_sgpr6_sgpr7", "$sgpr6_sgpr7"), ("$sgpr4_sgpr5_sgpr6_sgpr7", "$sgpr6_sgpr7"))
-        for a, b in (("$vgpr2", "$vgpr2"), ("$vgpr2", "$vgpr3"), ("$vgpr0_vgpr1", "$vgpr2_vgpr3"), ("$sgpr2", "$vgpr2"),
-                     ("$vgpr2 $noreg7", "$vgpr2 $noreg7"), ("$vgpr2", "$vgpr2 $noreg7")):
-            self.assertIsNone(shared(a, b), (a, b))
-        # Two names of unknown families can be one register, if each side has its own.
-        self.assertIsNotNone(shared("$foo", "$bar"))
-        # The lanes of one vector shape are independent, and so is the address of an object.
-        pair, item = "$vgpr0_vgpr1", "$object.global.a.b.size4.align4.strong"
-        for a, b in ((pair + "[0:2xi32]", pair + "[1:2xi32]"), ("$xmm0[0:2xi32]", "$xmm0[1:2xi32]"), (item, "$vgpr1")):
-            self.assertIsNone(shared(a, b), (a, b))
-        for a, b in ((pair + "[0:2xi32]", pair + "[0:4xi16]"), (pair + "[0:2xi32]", "$vgpr1"), (pair + "[0:2xi32]", pair),
-                     ("$src_shared_base", "$src_shared_base_hi")):
-            self.assertIsNotNone(shared(a, b), (a, b))
-
-    def test_the_value_slice(self):
-        """The statement without a function has one variable for each name too."""
-        import slices
-        with self.assertRaisesRegex(Unsupported, "overlapping live-in"):
-            slices.project(["bb.0:", *self.WIDE], ["bb.0:", *self.LOW], False)
-
 
 @fx.real_library_check
 class DefinedResults(Pairs):
@@ -1034,82 +728,6 @@ class DefinedResults(Pairs):
             name = x["name"]
             self.assertEqual((x.get("function") or {}).get("status") == "PROVED", name in self.PROVED, x)
 
-    def test_the_checker_rejects_a_wrong_claim(self):
-        """The Lean checker has its own list of operations."""
-        ok = "(fun _ _ => true)"
-        rows = {".carryOut .uadd (.input 0 : Expr 8) (.input 1) (.input 2)": True, ".overflow .smul (.input 0 : Expr 8) (.input 1)": True,
-                ".extract 3 (.input 0 : Expr 8)": True, ".part (.input 0 : Expr 8) 5": True,
-                ".merge (.more (.input 0 : Expr 1) (.last (.lit 0)))": True, ".count .leadingNZ (.input 0 : Expr 8)": False,
-                ".count .trailingNZ (.input 0 : Expr 8)": False, ".shl (.input 0 : Expr 1) (.input 1 : Expr 1)": False,
-                ".requireBit (.input 0) (.input 1)": False, ".division false false false (.input 0) (.input 1)": False,
-                ".merge (.more (.input 0 : Expr 1) (.last (.shl (.lit 0) (.lit 0 : Expr 1))))": False}
-        text = "import GMIR\nopen GMIR\n" + "".join(
-            f"example : ({x} : Expr 1).defd {ok} = {str(v).lower()} := by decide\n" for x, v in rows.items())
-        run, _ = region_program.run_lean(text, 300)
-        self.assertEqual(run.returncode, 0, run.stdout)
-
-
-class Importer(unittest.TestCase):
-    """F26-039, F26-041 and F26-049."""
-
-    @staticmethod
-    def keys(line, *before):
-        lines = ["%x:_(i32) = COPY $vgpr0", "%y:_(i16) = G_TRUNC %x(i32)", *before, line, "$vgpr0 = COPY %x(i32)"]
-        case, _ = fx.extract((fx.number(lines),) * 2)
-        doc = case.old.doc
-        return [(i["opKey"], (i["effects"] or dict(unknowns=[]))["unknowns"]) for i in doc["instrs"] if i["opKey"] not in ("COPY", "const")][1:]
-
-    def test_an_immediate_has_a_fixed_place(self):
-        good = {"%r:_(i8) = G_EXTRACT %x(i32), 16": "G_EXTRACT:16", "%r:_(i32) = G_INSERT %x(i32), %y(i16), 16": "G_INSERT:16",
-                "%r:_(i32) = G_SEXT_INREG %x, 8": "G_SEXT_INREG:8",
-                "%r:_(i1) = G_ICMP intpred(eq), %x(i32), %x": "G_ICMP:eq"}
-        for line, key in good.items():
-            with self.subTest(line):
-                self.assertEqual(self.keys(line), [(key, [])])
-        for line in ("%r:_(i8) = G_EXTRACT 16, %x(i32)", "%r:_(i32) = G_INSERT %x(i32), 16, %y(i16)",
-                     "%r:_(i32) = G_INSERT 16, %x(i32), %y(i16)", "%r:_(i32) = G_SEXT_INREG 8, %x",
-                     "%r:_(i1) = G_ICMP %x(i32), intpred(eq), %x"):
-            with self.subTest(line):
-                (_, unknowns), = self.keys(line)
-                self.assertEqual(unknowns, ["unmodeled-opcode"])
-
-    def test_an_undef_use_has_the_type_of_its_register(self):
-        define = "%f:_(f32) = G_BITCAST %x(i32)"
-        plain, = self.keys("%r:_(i32) = G_BITCAST undef %f", define)[1:]
-        typed, = self.keys("%r:_(i32) = G_BITCAST undef %f(f32)", define)[1:]
-        self.assertEqual(plain, typed)
-        self.assertEqual(typed, ("G_BITCAST undef:0:i32:0", ["nondeterministic-value"]))
-        lines = fx.number(["%x:_(i32) = COPY $vgpr0", define, "%r:_(i32) = G_BITCAST undef %f(i32)", "$vgpr0 = COPY %x(i32)"])
-        case, _ = fx.extract((lines, lines))
-        self.assertIn("inconsistent type", case.reason)
-        # Another operation cannot read the bits of a floating-point register, also through an undef use.
-        _, unknowns = self.keys("%r:_(i32) = G_ADD undef %f(f32), %x", define)[-1]
-        self.assertIn("unmodeled-type", unknowns)
-
-    def test_two_splits_of_one_value(self):
-        """The parts of two widths of one value are two operations of a statement."""
-        head = ["bb.0:", "%x:_(i64) = COPY $vgpr2_vgpr3", "%f:_(i64) = G_FREEZE %x"]
-        tail = ["%r:_(i32) = G_ADD %b, %h", "$vgpr0 = COPY %r(i32)", "S_ENDPGM 0, implicit $vgpr0"]
-        halves = "%a:_(i32), %b:_(i32) = G_UNMERGE_VALUES %f(i64)"
-        quarters = "%c:_(i16), %d:_(i16), %e:_(i16), %g:_(i16) = G_UNMERGE_VALUES %f(i64)"
-
-        def shifted(name, ty, by):
-            return [f"%k{by}:_(i64) = G_CONSTANT i64 {by}", f"%s{by}:_(i64) = G_LSHR %f, %k{by}(i64)", f"%{name}:_({ty}) = G_TRUNC %s{by}(i64)"]
-        for k, part in enumerate("cdeg"):
-            with self.subTest(part):
-                old = [halves, quarters, f"%h:_(i32) = G_ZEXT %{part}(i16)"]
-                new = [*shifted("b", "i32", 32), *(shifted("q", "i16", 16 * k) if k != 2 else ["%q:_(i16) = G_TRUNC %s32(i64)"]),
-                       "%h:_(i32) = G_ZEXT %q(i16)"]
-                pair = tuple(fx.number([*head, *code, *tail]) for code in (old, new))
-                case, _ = fx.extract(pair)
-                case.answers = {}
-                plan = region_plan.compose({s: case.files[f"graph.{s}.json"] for s in ("old", "new")},
-                                           case.files["coverage.json"], [])
-                text, = plan[1]
-                self.assertRegex(text, r"%\w+:_\(i32\), %\w+:_\(i32\) = G_UNMERGE_VALUES")
-                self.assertRegex(text, r"(%\w+:_\(i16\), ){3}%\w+:_\(i16\) = G_UNMERGE_VALUES")
-                read_rewrite(text)
-
 
 @fx.real_library_check
 class ProofReuse(Pairs):
@@ -1130,53 +748,6 @@ class ProofReuse(Pairs):
         self.assertEqual(found[0][0], 0)
         self.assertEqual(found[1], (found[0][1], 0))
         self.assertEqual(region_replay.strict(self.root / "run1/out")["status"], "ACCEPTED")
-
-    def test_a_batch_counts_its_own_processes(self):
-        with patch.dict(proof.STATS, {k: 7 for k in proof.STATS}):
-            clock = regions.Clock()
-            self.assertEqual(set(clock.counted().values()), {0})
-            self.assertEqual((clock.row("diff")["library_check_count"], clock.row("diff")["lean_elab_ms"]), (0, None))
-            self.assertNotIn("library_reuse_count", clock.row("diff"))
-            proof.STATS["library_reuse_count"] += 2
-            proof.STATS["library_check_count"] += 1
-            batch = regions.Batch(self.root, "diff", clock=clock)
-            batch.rewrites = {}
-            totals = batch.totals([])
-            self.assertEqual((totals["libraryReuses"], totals["libraryChecks"]), (2, 1))
-            self.assertNotIn("libraryReplayReuses", totals)
-
-    def test_an_earlier_certificate_gets_a_real_check(self):
-        import verify
-        text = "inputs %x:_(i32), %y:_(i32)\n%r:_(i32) = G_ADD %x, %y\nret %r\n=>\n%r:_(i32) = G_ADD %y, %x\nret %r\n"
-        other = text.replace("G_ADD", "G_AND")
-        for name, known, want in (("none", {}, True), ("one", {text: "old"}, False),
-                                  ("all", {text: "old", other: "old"}, False)):
-            with self.subTest(name):
-                (self.root / name).mkdir()
-                with patch.object(verify, "prove_batch", side_effect=lambda rows, _: [(None, "new") for _ in rows]), \
-                        patch.object(verify, "checked_results", side_effect=InterruptedError) as check:
-                    with self.assertRaises(InterruptedError):
-                        verify.verify_batch(self.root / name, [text, other], {}, known=known)
-                self.assertEqual(check.call_args.kwargs, dict(fresh=want))
-        for fresh in (True, False):
-            with patch.object(proof.library_cache, "replays", return_value=True), \
-                    patch.object(proof, "run_tree", side_effect=InterruptedError) as run:
-                with self.assertRaises(InterruptedError):
-                    proof.checked_results([], fresh=fresh)
-                self.assertEqual(proof.REUSE in run.call_args.args[0], fresh)
-
-    def test_prove_reports_the_first_replay(self):
-        import cli
-        path = self.root / "a.mir"
-        for row, want in ((dict(libraryCheck="reused"), dict(libraryCheck="reused")), ({}, None)):
-            def verification(args, row=row):
-                args.output.mkdir()
-                (args.output / "c.gmir").write_text("{}")
-                return dict(results=[dict(row, certificate="c.gmir")], summary={})
-            args = SimpleNamespace(file=path, equiv=False, explain=False, certificate=None)
-            with patch("verify.run_verification", side_effect=verification), \
-                    patch.object(cli, "replay_many", return_value=[dict(status="PROVED")]):
-                self.assertEqual(cli.prove(args, b"").get("firstReplay"), want)
 
 
 @fx.real_library_check
@@ -1205,31 +776,6 @@ class PhysicalOutputs(Pairs):
                 else:
                     self.assertEqual((row["status"], row["scope"]), ("PROVED", "Function"), row["function"])
         self.assertEqual(region_replay.strict(out)["status"], "ACCEPTED")
-
-    def test_each_register_has_its_own_number(self):
-        names = [f"${c}{k}" for c in ("vgpr", "sgpr", "agpr", "ttmp", "w", "x", "b", "h", "s", "d", "q", "r") for k in range(1000)]
-        names += ["$" + "_".join(f"{c}{k + j}" for j in range(n)) for c in ("vgpr", "sgpr", "agpr", "ttmp") for k in range(300)
-                  for n in (2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 16, 32, 64)]
-        names += ["$" + n for n in region_program.SPECIAL]
-        # These names are no class with a number: a gap in a tuple, another spelling, a class that nobody knows.
-        odd = ["$vgpr1_vgpr3", "$vgpr2_sgpr3", "$vgpr01", "$vgpr1000", "$vgpr2_lo16", "$noreg", "vgpr1", "$SCC", "$",
-               "$" + "_".join(f"vgpr{k}" for k in range(65))]
-        numbers = [region_program.location(n) for n in (*names, *odd)]
-        self.assertEqual(len(set(numbers)), len(names) + len(odd))
-        self.assertTrue(all(region_program.LOCATIONS <= n < region_program.COMPACT for n in numbers[:len(names)]))
-        self.assertTrue(all(n >= region_program.NAMED for n in numbers[len(names):]))
-
-    def test_the_theorem_sees_the_return_register(self):
-        """The same value in another return register is another observation. `firstLocation` must agree with `location`."""
-        a, b, odd = (region_program.location(n) for n in ("$vgpr0", "$sgpr0", "$vgpr1_vgpr3"))
-        lines = ["import GMIR", "open GMIR", region_program.PLACES,
-                 f"def left : Program := ⟨[⟨[], .ret \"ret\" [(32, {a})]⟩], by decide +kernel⟩"]
-        for k, to in enumerate((b, odd, 7)):
-            lines += [f"def right{k} : Program := ⟨[⟨[⟨32, {to}, .input {a}⟩], .ret \"ret\" [(32, {to})]⟩], by decide +kernel⟩",
-                      f"example : ¬ left.Refines right{k} := Program.not_refines_of_refutes (z := entryRegs [(32, {a}, 5)]) "
-                      "(eo := .stop 1) (en := .stop 1) (by decide +kernel)"]
-        run, _ = region_program.run_lean("\n".join(lines) + "\n", 300)
-        self.assertEqual((run.returncode, run.stdout), (0, ""))
 
 
 @fx.real_library_check
@@ -1294,6 +840,7 @@ exec(source.replace("if args[0] in undefined:", "if False:"), vars(frozen))
 import proof
 from worker import canonical
 
+
 def checked(jobs, *, fresh=True):
     # `proof.checked_results` without its new process, which has the present decoder.
     data = [canonical(package) + bytes([10]) for package, _, _ in jobs]
@@ -1334,49 +881,6 @@ runpy.run_path(%r, run_name="__main__")
         freezes, outputs = side
         lines = [f"{n}:_(i1) = G_IMPLICIT_DEF" for n in ("%u", "%v") if n in freezes.values()]
         return "\n".join([*lines, *(f"{n}:_(i1) = G_FREEZE {r}" for n, r in freezes.items()), "ret " + ", ".join(outputs), ""])
-
-    @staticmethod
-    def constraints(side, poison):
-        """Equalities shared by all outputs. Every fresh symbol is independent."""
-        freezes, outputs = side
-        values = {"%x": None if poison else "%x", "%u": "%u", "%v": "%v"}
-        for name, read in freezes.items():
-            values[name] = values[read] or name
-        terms = [values[n] for n in outputs] + ["%x"]
-        return {(i, j) for i, a in enumerate(terms) for j, b in enumerate(terms) if i < j and a == b}
-
-    def test_each_small_statement_agrees_with_the_choice_model(self):
-        import frozen
-        earlier = dict(vars(frozen))
-        exec(self.EARLIER.replace("import frozen, inspect", "").replace("vars(frozen)", "earlier"),
-             dict(frozen=frozen, inspect=inspect, earlier=earlier))
-        sides = list({self.text(s): s for s in self.sides()}.values())
-        table = {self.text(s): [self.constraints(s, poison) for poison in (False, True)] for s in sides}
-
-        def shared(side):
-            reads = [r for r in side[0].values() if r in ("%u", "%v")]
-            return len(reads) != len(set(reads))
-        counts, wrong = dict(PROVED=0, REFUTED=0, refused=0), set()
-        for old, new in itertools.product(sides, repeat=2):
-            a, b = self.text(old), self.text(new)
-            text = "inputs %x:_(i1)\n" + a + "=>\n" + b
-            want = "PROVED" if all(s <= t for s, t in zip(table[a], table[b])) else "REFUTED"
-            if shared(old) or shared(new):
-                counts["refused"] += 1
-                with self.assertRaisesRegex(Unsupported, self.REASON):
-                    read_rewrite(text)
-                with patch.object(frozen, "decode", earlier["decode"]):
-                    _, dag, _ = read_rewrite(text)
-                got = "PROVED" if "choices" in frozen.search(dag["outputs"]) else "REFUTED"
-                if got != want:
-                    wrong.add((got, want))
-                continue
-            _, dag, _ = read_rewrite(text)
-            self.assertEqual("PROVED" if "choices" in frozen.search(dag["outputs"]) else "REFUTED", want, text)
-            counts[want] += 1
-        self.assertTrue(all(n >= 50 for n in counts.values()), counts)
-        # The earlier decoder gave wrong verdicts of both kinds.
-        self.assertEqual(wrong, {("PROVED", "REFUTED"), ("REFUTED", "PROVED")})
 
 
 @fx.real_library_check

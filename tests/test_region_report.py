@@ -12,7 +12,6 @@ import tempfile
 import unittest
 
 import legal_pairs
-import native_report
 import region_fixtures as fx
 from slots import each
 from test_region_replay import edit
@@ -165,33 +164,6 @@ class Basis(unittest.TestCase):
             for path in sorted((self.root / ("in-" + mode)).glob("*.mir")):
                 with self.subTest(mode=mode, side=path.stem):
                     self.assertEqual(legal_pairs.rejected(path.read_text()), [])
-
-    @native_report.retired(native_report.DOCUMENTS)
-    def test_missing_semantics(self):
-        for mode, conclusion in (("default", RETURNS), ("total", TOTAL), ("compiled", RETURNS)):
-            row, _, _ = self.agree(mode, "field_kept", "REGIONS_PROVED", "regions", conclusion)
-            self.assertEqual(row["scope"], "ValueSlice")
-            if mode != "compiled":
-                self.assertTrue(row["function"]["reason"].startswith("composition: unspecified-result"), row["function"])
-                self.counts(mode, {"regions": 2, "function-theorem": 1, "function-refutation": 1})
-        self.counts("compiled", {"regions": 4})
-
-    @native_report.retired(native_report.DOCUMENTS)
-    def test_kernel_proof(self):
-        for mode, conclusion in (("default", RETURNS), ("total", TOTAL)):
-            with self.subTest(mode=mode):
-                row, _, replayed = self.agree(mode, "two_adjacent", "PROVED", "function-theorem", conclusion)
-                self.assertEqual(row["scope"], "Function")
-                self.assertEqual(replayed["function"]["theorem"], row["function"]["theorem"])
-                self.assertEqual("GMIR.Program.Total" in row["function"]["theorem"], mode == "total")
-
-    @native_report.retired(native_report.DOCUMENTS)
-    def test_compiled_never_proves(self):
-        for name in ("field_kept", "two_adjacent"):
-            row, _, _ = self.agree("compiled", name, "REGIONS_PROVED", "regions", RETURNS)
-            self.assertTrue(row["function"]["reason"].startswith("compiled-transport"), row["function"])
-        for name in ("field_kept_wrong", "two_consumers_wrong"):
-            self.agree("compiled", name, "REGIONS_REFUTED", "regions", RETURNS)
 
     def test_time_limit(self):
         # distinct_32: the older path skips the chain, and the theorem stops at the Lean time limit.

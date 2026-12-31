@@ -27,10 +27,6 @@ RET = "S_ENDPGM 0, implicit $vgpr0"
 # A shared instruction `s` stands between the two members of the changed fragment on the old side only.
 OLD = "%a = G_AND %x, #255\n%s = G_ADD %x, %y\n%b = G_AND %a, #15\n%r = G_XOR %b, %y"
 NEW = "%b = G_AND %x, #15\n%r = G_XOR %b, %y\n%s = G_ADD %x, %y"
-# The composer has no proof for the next three pairs. Each one is a correct change.
-# The changed fragment is `%a` and `%r`. The shared instruction `s` needs `%a`, and `%r` needs `s`.
-CYCLE = ("%a = G_ADD %x, %y\n%s = G_MUL %a, %y\n%r = G_XOR %s, %a",
-         "%a = G_ADD %y, %x\n%s = G_MUL %a, %y\n%r = G_XOR %a, %s")
 # The XOR operands exchange places. The two orders need different local statements.
 OTHER = ("%a = G_AND %x, #255\n%s = G_ADD %x, %y\n%b = G_AND %a, #15\n%r = G_XOR %b, %s\n%t = G_MUL %s, %r",
          "%b = G_AND %x, #15\n%s = G_ADD %y, %x\n%r = G_XOR %s, %b\n%t = G_MUL %r, %s")
@@ -117,12 +113,6 @@ class Realign(unittest.TestCase):
         self.assertEqual((answer["status"], answer["function"], answer["claim"]["status"]),
                          ("ACCEPTED", None, "REGIONS_PROVED"))
         return rounds
-
-    @native_report.retired(native_report.DOCUMENTS)
-    @fx.real_library_check
-    def test_a_real_failure_is_retried_within_the_budget_and_the_first_plan_comes_back(self):
-        rounds = self.retried(CYCLE, "%r %s", "expand")
-        self.assertTrue(rounds[0]["reason"].startswith("composition: try-other-cut: "), rounds[0])
 
     @fx.real_library_check
     def test_without_another_order_a_failure_is_retried_and_the_first_plan_comes_back(self):

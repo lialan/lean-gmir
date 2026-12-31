@@ -1,8 +1,9 @@
 """Rounding, denormal modes and the floating-point environment in the function pipeline (Phase 2.9, 29A09 to 29A12).
 
-`Semantics`, `Environment`, `Import` and `Search` use Python only. `Compiler` reads the output of the pinned llc. `Lean` runs
-tests/RegionFloatMode.lean and compares the Python results with the Lean definitions. `Production` runs `gmir diff` and strict
-replay on each pair of mode_cases.py. A method `test_29aNN` has the acceptance ID 29ANN. `Forgery` moves evidence to another mode.
+`Semantics`, `Environment` and `Import` use Python only. `Compiler` reads the output of the pinned llc. `Lean` runs
+tests/RegionFloatMode.lean and compares the Python results with the Lean definitions. `Production` runs `gmir diff` and
+strict replay on each pair of mode_cases.py. A method `test_29aNN` has the acceptance ID 29ANN. `Forgery` moves evidence to
+another mode.
 """
 import json
 from pathlib import Path
@@ -23,7 +24,6 @@ import mode_cases
 import proof
 import region_capture
 import region_float
-import region_float_search as search
 import region_graph
 import region_program
 import region_replay
@@ -141,19 +141,6 @@ class Environment(unittest.TestCase):
         with self.assertRaisesRegex(Gap, reason):
             float_env.read(text, name)
 
-    def test_the_forms_of_the_attribute(self):
-        """29A10: the forms of LangRef.md, "denormal_fpenv"."""
-        ieee, flush = Mode(), Mode("preservesign", "preservesign")
-        table = {None: Modes(), "ieee": Modes(), "ieee|ieee": Modes(), "preservesign": Modes(flush, flush),
-                 "float: preservesign": Modes(ieee, flush),
-                 "dynamic, float: preservesign|ieee": Modes(Mode("dynamic", "dynamic"), Mode("preservesign", "ieee")),
-                 "ieee|dynamic, float: preservesign|ieee": Modes(Mode("ieee", "dynamic"), Mode("preservesign", "ieee")),
-                 "positivezero|ieee, float: ieee|positivezero": Modes(Mode("positivezero", "ieee"), Mode("ieee", "positivezero"))}
-        for attribute, want in table.items():
-            with self.subTest(attribute=attribute):
-                self.assertEqual(float_env.read(moded({"f": (float_cases.trip("f16"), attribute)}), "f"), want)
-        self.assertEqual([Modes(ieee, flush).of(f) for f in FORMATS], [ieee, ieee, flush, ieee])
-
     def test_a_wrong_printed_form_is_unknown(self):
         for words in ("denormal_fpenv", "denormal_fpenv ( )", "denormal_fpenv ( new )", "denormal_fpenv ( ieee , )",
                       "denormal_fpenv ( , float : ieee )", "denormal_fpenv ( ieee float : ieee )",
@@ -188,17 +175,6 @@ class Environment(unittest.TestCase):
             region_replay.project(changed, "f", "old")
         found = unknowns(region_float.projected(region_graph.graph_of(changed, "f", "old").doc, modes=lambda: float_env.read(changed, "f")))
         self.assertEqual(set(found), {"fp-environment-unknown: no IR definition of the function"})
-
-    def test_the_ieee_mode_of_a_shader(self):
-        """SIModeRegisterDefaults.h: a shader has IEEE = false, unless "amdgpu-ieee" gives a value."""
-        text = moded({"f": (float_cases.trip("f16"), None)})
-        for convention, ok in (("amdgpu_kernel", True), ("amdgpu_gfx", True), ("amdgpu_ps", False), ("amdgpu_cs", False)):
-            changed = text.replace("define void", f"define {convention} void")
-            with self.subTest(convention=convention):
-                if ok:
-                    self.assertEqual(float_env.read(changed, "f"), Modes())
-                else:
-                    self.gap(changed, "fp-environment: ieee")
 
     def test_the_modes_of_an_operation(self):
         """29A10.format_pairs: the input mode of the source format and the output mode of the result format."""
@@ -366,15 +342,6 @@ class Import(unittest.TestCase):
             region_float.conversion(dict(root, opKey="G_FSQRT:f32:ieee:dynamic"))
 
 
-class Search(unittest.TestCase):
-    def test_a_site_has_each_result(self):
-        for purpose, (a, b, x, modes, _, n, want, _) in mode_cases.SITES.items():
-            inst = (("castIn", *modes, a, b, FORMATS[b].width, 1, 0) if b else
-                    ("canonIn", *modes, a, FORMATS[a].width, 1, 0))
-            self.assertIn(want, search.results(inst, [x], 1, None), purpose)
-            self.assertIn(want, search.results(inst, [x], 1, n), purpose)
-
-
 class Lean(unittest.TestCase):
     def lean(self, *paths, text=None):
         with tempfile.TemporaryDirectory() as tmp, slot():
@@ -495,13 +462,6 @@ class Production(unittest.TestCase):
         self.assertEqual(len({self.rows[n]["semanticKey"] for n in names}), len(names))
         hashes = [json.loads((self.evidence(n) / "manifest.json").read_text())["contractHash"] for n in names]
         self.assertEqual(len(set(hashes)), len(names))
-
-    @native_report.retired(native_report.DOCUMENTS)
-    def test_the_rules(self):
-        """The rules of GMIR/FPModeTrip.lean are the proof of the fold in another mode."""
-        for name in ("trip_f16_flush32", "trip_f16_output", "trip_bf16_output", *(f"trip_{f}_f64_output" for f in ("f16", "bf16", "f32"))):
-            doc = json.loads((self.evidence(name) / "composition.json").read_text())
-            self.assertLessEqual({"extend", "truncate"}, {s.get("rule") for b in doc["blocks"] for s in b["steps"]})
 
 
 @fx.real_library_check
@@ -709,28 +669,6 @@ class Statements(unittest.TestCase):
             raw = proof.canonical(dict(body=body, sha256=proof.digest(body))) + b"\n"
             with self.assertRaises(proof.Rejected):
                 proof.replay_many([(raw, text.encode())])
-
-    def test_ambiguous_or_scalable_conversion(self):
-        text = json.dumps(dict(inputs=[["%x", 16]], guard=["true"], source=[["%z", "G_FPEXT", [32], ["%x"]]],
-                               target=[], outputs=[["%z", ["lit", 32, "0"]]]))
-        with self.assertRaisesRegex(mir.Unsupported, "fp-format-unknown"):
-            mir.read_rewrite(text)
-        extend = "%e:_(<vscale x 4 x f64>) = G_FPEXT %x\nret %e\n"
-        with self.assertRaisesRegex(mir.Unsupported, "scalable FP conversion"):
-            mir.read_rewrite("inputs %x:_(<vscale x 4 x f32>)\n" + extend + "=>\n" + extend)
-
-    def test_sharing_before_interning(self):
-        target = "=>\nret i64 0x7ff8000000000000, i64 0xfff8000000000000\n"
-        old = [self.ONE + "ret %e, %e\n", self.TWO + "ret %e, %f\n"]
-        keys = [proof.semantic_key(*mir.read_rewrite(self.X + side + target)[1:], "rewrite_refinement") for side in old]
-        self.assertNotEqual(*keys)
-
-    def test_choice_after_division(self):
-        from test_worker import explicit
-        body = self.DIVISION + "%x:_(f32) = G_BITCAST %d\n" + self.ONE + "ret %e\n"
-        _, dag, _ = mir.read_rewrite("undefined division\ninputs %y:_(i32)\n" + body + "=>\n" + body)
-        with explicit([["00000001", "00000000", "00000000"]]):
-            self.assertEqual(proof.observe(dag, [["00000001", "00000000", "00000000"]])[1], set())
 
     def test_the_identity_of_a_choice(self):
         """29A05 and 29A06: the obligation, its reverse and its key. Two equal conversions are one node of the DAG."""

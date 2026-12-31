@@ -6,7 +6,7 @@
     PYTHONPATH=tests:region-core/tests python3 -B -S tests/matrix.py report LOGS..  one Markdown row for each group
 
 Each test of `tests/` and `region-core/tests/` belongs to exactly one job, and each job to one of the groups 1 to 12, 14
-and 15. A name starts with its group, for example `g06-test_cfg-0`. The groups 13 (corpus) and 16 (long chains) are the
+and 15. A name starts with its group, for example `g06-test_control-0`. The groups 13 (corpus) and 16 (long chains) are the
 two commands of docs/phase26/measure.py; the check script runs them. `heavy` jobs start several processes each.
 """
 from collections import Counter, defaultdict
@@ -54,25 +54,21 @@ MODULES = dict(
     test_autoalign=(4, 1),
     test_region_discovery=(5, 6),
     test_relfind=(5, 1),
-    test_cfg=(6, 4),
     test_control=(6, 1),
     test_region_baseline=(7, 2),
     test_region_loop_mutants=(8, 3),
-    test_region_mutants=(8, 2),
     test_region_incremental=(9, 2),
     test_region_chunks=(9, 3),
     test_region_replay=(10, 5),
     test_region_hardening=(10, 3),
     test_memory_contract=(10, 3),
     test_acceptance_27=(10, 1),
-    test_forgery=(10, 1),
     test_hardening=(10, 1),
     test_region_isolated_core=(11, 1),
     test_region_core_exe=(11, 1),
     test_conformance=(11, 1),
     test_fuzz=(11, 1),
     test_graph=(11, 1),
-    test_phases=(11, 1),
     test_schema=(11, 1),
     test_refinement=(12, 8),
     test_flags=(12, 1),
@@ -103,8 +99,7 @@ MODULES = dict(
 # These classes make the evidence of all their tests in `setUpClass`, so a class is one job. The class `Production` of a
 # module that a family declares needs no entry.
 WHOLE = {("test_" + m, c) for m, c in (
-    ("profile_acceptance", "Timing"), ("profile_acceptance", "Corpus"),
-    ("profile_acceptance", "History"), ("profile_acceptance", "Batches"),
+    ("profile_acceptance", "History"),
     ("phase211", "Corpus"), ("phase211", "Legalizer"),
     ("flags", "Production"), ("shifts", "Production"), ("divisions", "Production"), ("control", "Production"),
     ("choice_production", "Production"), ("multi_result", "Functions"), ("bits", "Functions"), ("entry_parity", "Examples"),
@@ -121,11 +116,11 @@ WHOLE = {("test_" + m, c) for m, c in (
     *(("memory_forms", x) for x in ("Indexed", "Vectors", "Joins", "Flow")),
     *(("memory_context", x) for x in ("Paths", "Values", "Kept")),
     *(("historical_loads", x) for x in ("Historical", "Demonstration", "Mutants")),
-    *(("bulk", x) for x in ("Copies", "Moves", "Fills", "Kernel")), *(("composition", x) for x in ("Regions", "Loops", "Refusals")),
-    *(("free", x) for x in ("Values", "Copies", "Kernel")), *(("memory_kernel", x) for x in ("Kernel", "Compute")), ("memory_model", "Model"), ("bulk_legalizer", "Legalizer"),
+    *(("bulk", x) for x in ("Copies", "Moves", "Fills")), *(("composition", x) for x in ("Regions", "Loops", "Refusals")),
+    *(("free", x) for x in ("Values", "Copies")), *(("memory_kernel", x) for x in ("Kernel", "Compute")), ("memory_model", "Model"), ("bulk_legalizer", "Legalizer"),
     *(("memory_acceptance", x) for x in ("Lanes", "Bits", "Frames", "Entries", "Cache")),
     *(("widths", x) for x in ("Scalar", "AnyExtended", "ZeroExtended", "SignExtended", "Stores", "Copies", "Moves", "Fills")),
-    *(("resize", x) for x in ("Forward", "Parts", "Dead", "Merged", "Kernel")), *(("summary", x) for x in ("Regions", "Order", "Kernel")),
+    *(("resize", x) for x in ("Forward", "Parts", "Dead", "Merged")), *(("summary", x) for x in ("Regions", "Order")),
     *(("stores", x) for x in ("Overlap", "Narrow", "Indexed", "Vectors", "Widths", "Order", "Ranges", "Paths", "Kernel", "Real")),
     ("shared_choices", "Forgery"), ("fixed_point", "Rounding"), ("scalar_pairs", "Several"), ("scalar_pairs", "Pinned"), ("scalar_pairs", "Production"),
     *(("range_facts", x) for x in ("Production", "Conversions", "Modes", "Fused", "Integers", "Memory", "Transfers", "Orders")),

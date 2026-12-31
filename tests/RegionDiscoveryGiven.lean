@@ -710,7 +710,7 @@ theorem noKeep_rejected (swap : Bool) :
 
 end RD03
 
-/-! ## RD04: the Phase 1 two-phase shape (`region-core/tests/test_phases.py`)
+/-! ## RD04: the Phase 1 two-phase shape
 
 The generated file proves the frozen alignment of this shape both ways:
 `RegionDiscovery.RD04_Half.refines` and `.total` (cut pairs `P`, `H`,

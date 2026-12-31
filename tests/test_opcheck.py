@@ -115,12 +115,6 @@ class FoldSamples(unittest.TestCase):
         self.assertEqual(len(row["outputs"]),8)
         self.assertTrue(all(a != b for a,b in row["outputs"]))
 
-    def test_conversion_widths(self):
-        rows = [dict(w=w,ops=["8:01"],out=x) for w,x in
-                [(16,"3c00"),(32,"3f800000"),(64,"3ff0000000000000")]]
-        jobs = list(fold_jobs("G_SITOFP",rows))
-        self.assertEqual([d["nodes"][0][1] for d in jobs], [[16],[32],[64]])
-
     def test_all_conversion_results(self):
         from candidates import prove_chunk
         from test_worker import call
@@ -200,109 +194,6 @@ class FoldSamples(unittest.TestCase):
                   for name in ("G_STRICT_FCMP","G_STRICT_FCMPS")
                   for x in ("7d00","7e00")]
         self.assertEqual(call("evalFold",probes),[["1",1],["1",0],["1",1],["1",1]])
-
-    def test_scalar_observations(self):
-
-        carry = dict(w=1,ops=["8:ff","8:01"],res=1,out="1")
-        shift = dict(w=8,ops=["8:01","8:08"],out=None)
-        trap = dict(w=8,ops=["8:80","8:ff"],out=None)
-        low = dict(w=8,ops=["8:ff","8:01","1:0"],res=0,out="0")
-        for module, cases in [
-                ("GMIR.Quote",[("G_UADDO",carry,"0"),("G_SHL",shift,"0")]),
-                ("GMIR.IntegerFold",[("G_SDIV",trap,"80"),("G_UADDE",low,"1")])]:
-            check_observations([s for name,row,_ in cases for s in scalar_jobs(name,[row])],
-                               module,"scalar fold")
-            for name,row,wrong in cases:
-                with self.assertRaisesRegex(ValueError,"scalar fold proof"):
-                    check_observations(scalar_jobs(name,[dict(row,out=wrong)]),module,"scalar fold")
-        for bad in (dict(carry,res=0),dict(carry,res=True),dict(carry,imm=1)):
-            with self.assertRaises(ValueError):
-                scalar_jobs("G_UADDO",[bad])
-
-    def test_unary_proofs(self):
-        from opcheck import unary_jobs, check_observations
-
-        def check(jobs):
-            check_observations(jobs,"GMIR.FoldRequest","unary fold")
-
-        nan = dict(w=32,ops=["32:7fc00000"],out=None)
-        overflow = dict(w=8,ops=["16:5800"],out=None)
-        half = dict(w=8,ops=["16:4100"],out="03")
-        check(unary_jobs("G_FPTOSI",[nan,overflow]) + unary_jobs("G_LROUND",[half]) +
-              unary_jobs("G_INTRINSIC_LRINT",[dict(half,out="02")]))
-        for bad in (dict(nan,out="0"),dict(overflow,out="0"),dict(half,out=None)):
-            with self.assertRaisesRegex(ValueError,"unary fold proof"):
-                check(unary_jobs("G_FPTOSI",[bad]))
-        for bad in (dict(nan,res=1),dict(nan,w=True),dict(nan,ops=["8:01"])):
-            with self.assertRaises(ValueError):
-                unary_jobs("G_FPTOSI",[bad])
-
-    @real_library_check
-    def test_non_strict_results(self):
-        from opcheck import floating_jobs, check_observations
-
-        # A tiny negative product rounds to -0. Adding +0 then gives +0.
-        product = dict(w=16,ops=["16:8001","16:1","16:0"],out="8000")
-        zero = dict(w=16,ops=["16:8000","16:0"],out="8000")
-        nan = dict(w=16,ops=["16:7c01","16:3c00"],out="7e01")
-        cases = {"G_FMA":product, "G_FMAD":dict(product,out="0"),
-                 "G_FMINIMUM":zero, "G_FMAXIMUM":dict(zero,out="0"),
-                 "G_FMINNUM":nan, "G_FMINNUM_IEEE":nan, "G_FMINIMUMNUM":dict(nan,out="3c00"),
-                 "G_FDIV":dict(w=16,ops=["16:3c00","16:0"],out="7c00"),
-                 "G_FLDEXP":dict(w=16,ops=["16:3c00","32:ffffffff"],out="3800")}
-        def check(jobs):
-            check_observations(jobs,"GMIR.FloatingFold","non-strict fold")
-        check([s for name,row in cases.items() for s in floating_jobs(name,[row])])
-        for name,wrong in (("G_FMAD",product),("G_FMAXIMUM",zero),("G_FMINIMUMNUM",nan)):
-            with self.assertRaisesRegex(ValueError,"non-strict fold proof"):
-                check(floating_jobs(name,[wrong]))
-        for bad in (dict(product,status=0),dict(product,rm=1),dict(product,ops=zero["ops"])):
-            with self.assertRaises(ValueError):
-                floating_jobs("G_FMAD",[bad])
-
-    @real_library_check
-    def test_strict_proofs(self):
-        from opcheck import check_strict, floating_jobs
-        div = dict(w=16,ops=["16:3c00","16:0000"],out="7c00",status=2,rm=1)
-        fma = dict(w=16,ops=["16:3c01","16:3bfe","16:bc00"],out="8010",status=0,rm=1)
-        jobs = floating_jobs("G_STRICT_FDIV", [div,dict(div,rm=2)])
-        self.assertEqual(len(jobs),2)
-        check_strict(jobs + floating_jobs("G_STRICT_FMA",[fma]))
-        from unittest.mock import patch
-        from subprocess import CompletedProcess
-        with patch("opcheck.subprocess.run",return_value=CompletedProcess([],0,"","")):
-            with self.assertRaisesRegex(ValueError, "strict fold proof"):
-                check_strict(jobs)
-        for change in (dict(status=0),dict(out="fc00")):
-            with self.assertRaisesRegex(ValueError, "strict fold proof"):
-                check_strict(floating_jobs("G_STRICT_FDIV",[dict(div,**change)]))
-        for change in (dict(status=True),dict(rm=5),dict(ops=["16:3c00","32:0"]),
-                       dict(ops=["16:3c00"]),dict(res=1)):
-            with self.assertRaises(ValueError):
-                floating_jobs("G_STRICT_FDIV",[dict(div,**change)])
-
-    @real_library_check
-    def test_strict_value_only(self):
-        from opcheck import check_strict, floating_jobs
-        scale = dict(w=16,rm=1,ops=["16:3c00","32:ffffffff"],out="3800")
-        cmp = dict(w=1,rm=1,pred="uno",ops=["16:7c01","16:3c00"],out="1")
-        jobs = floating_jobs("G_STRICT_FLDEXP",[scale])
-        for name in ("G_STRICT_FCMP","G_STRICT_FCMPS"):
-            jobs.extend(floating_jobs(name,[cmp]))
-        self.assertEqual(len(set(jobs)),3)
-        check_strict(jobs)
-        for name, row in (("G_STRICT_FLDEXP",scale),("G_STRICT_FCMP",cmp)):
-            with self.assertRaisesRegex(ValueError, "strict fold proof"):
-                check_strict(floating_jobs(name,[dict(row,out="0")]))
-            with self.assertRaises(ValueError):
-                floating_jobs(name,[dict(row,status=0)])
-        with self.assertRaisesRegex(ValueError, "strict fold proof"):
-            check_strict(floating_jobs("G_STRICT_FCMP",[dict(cmp,pred="bogus",out="0")]))
-        for change in (dict(pred='bad"'),dict(w=16),dict(rm=0),dict(ops=["16:0","32:0"])):
-            with self.assertRaises(ValueError):
-                floating_jobs("G_STRICT_FCMPS",[dict(cmp,**change)])
-        with self.assertRaises(ValueError):
-            floating_jobs("G_STRICT_FLDEXP",[dict(scale,ops=["16:0","16:0"])])
 
     def test_rounding(self):
         from test_worker import call

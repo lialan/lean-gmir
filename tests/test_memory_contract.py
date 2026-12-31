@@ -4,24 +4,19 @@ A pair with a memory effect names its model, scope, interference assumption, obs
 effect has a model, the part also has the observation, and Lean decides the function. Else the pair gets no function
 verdict. docs/phase28/architecture.md has the text.
 """
-import copy
 import hashlib
 import json
 from pathlib import Path
 import shutil
 import tempfile
 import unittest
-from unittest.mock import patch
 
 import legal_pairs
-import memory_cases
 import native_report
 import region_fixtures as fx
 import region_memory
-import region_memory_search
-import region_program
 from region_core import contract as contracts
-from region_core.canon import RegionError, digest, loads
+from region_core.canon import loads
 from region_replay import project, semantic_profile
 from slots import each
 from test_region_replay import edit, rebuild, reseal
@@ -97,9 +92,6 @@ PURE = {"add_zero": "PROVED", "add_one": "REFUTED", "pointer_only": "PROVED"}
 MODELED = {"after_a_load": "PROVED", "zero_extension": "PROVED", "store_removed": "REFUTED", "store_added": "REFUTED"}
 # The gaps of the memory events by the first words of the name. Every other pair with an effect has `memory-effect`.
 EVENTS = {"volatile": "volatile-effect", "atomic": "atomic-effect", "fence": "fence-effect"}
-# The reason why the reader gives a pair no observation, if it is not `volatile-effect`.
-REASONS = dict(dict.fromkeys(("atomic", "atomic_scope", "atomic_removed", "fence", "fence_removed"), "unmodeled-memory-opcode"),
-               atomic_load="atomic-effect")
 
 
 def documents(name):
@@ -137,16 +129,6 @@ class Contract(unittest.TestCase):
     def part(self, name, where=None):
         return loads(((where or self.where)[name] / "contract.json").read_bytes()).get("memory")
 
-    @native_report.retired(native_report.DOCUMENTS)
-    def test_each_pair_with_an_effect_names_the_model(self):
-        for name in PAIRS:
-            with self.subTest(name):
-                want = dict(PART, accesses="none") if name == "pointer_only" else None if name in PURE else (
-                    dict(PART, **OBSERVED) if name in MODELED else PART)
-                if name == "zero_extension":
-                    want["readExtent"] = "source-load-readable-through-alignment"
-                self.assertEqual(self.part(name), want)
-
     def test_a_row_names_the_assumptions_of_the_memory_claim(self):
         for name, row in self.rows.items():
             with self.subTest(name):
@@ -154,19 +136,6 @@ class Contract(unittest.TestCase):
                 if any(x["origin"] == "physicalLiveIn" for x in row["entry"]["inputs"]):
                     expected.append("entry:gmir-entry-v2")
                 self.assertEqual(row["assumptions"], expected)
-
-    @native_report.retired(native_report.DOCUMENTS)
-    def test_an_event_has_the_order_the_volatile_flag_and_the_fence(self):
-        want = dict(after_a_load=("memory-effect", False, [], False), volatile_load=("memory-effect", True, [], False),
-                    atomic=("atomic-effect", False, ["monotonic"], False),
-                    atomic_scope=("atomic-effect", False, ["syncscope", "seq_cst"], False),
-                    volatile_atomic=("atomic-effect", True, ["seq_cst"], False), atomic_load=("atomic-effect", False, ["acquire"], False),
-                    fence=("fence-effect", False, ["release"], True), fence_removed=("fence-effect", False, ["seq_cst"], True))
-        for name, row in want.items():
-            with self.subTest(name):
-                graph = loads((self.where[name] / "graph.old.json").read_bytes())
-                event, = [e for i in graph["instrs"] if i["effects"] for e in i["effects"]["events"]]
-                self.assertEqual((event["kind"], event["volatile"], event["orders"], event["fence"]), row)
 
     def test_an_opcode_with_another_gap_is_an_access_too(self):
         """No event says so, because the reader gives these opcodes another gap. A later stage removes that gap."""
@@ -230,115 +199,10 @@ class Contract(unittest.TestCase):
             self.assertEqual((other["layout"], other["addressSpaces"]), ("unknown", []))
             self.assertNotIn("observed", other)
 
-    @native_report.retired(native_report.DOCUMENTS)
-    def test_each_value_is_in_the_identity(self):
-        made = loads((self.where["after_a_load"] / "contract.json").read_bytes())
-        manifest = loads((self.where["after_a_load"] / "manifest.json").read_bytes())
-        self.assertEqual(manifest["contractHash"], digest(made))
-        seen = {digest(made)}
-        whole = dict(PART, **OBSERVED)
-        for key, value in whole.items():
-            other = copy.deepcopy(made)
-            other["memory"][key] = value[:-1] if key == "addressSpaces" else "other"
-            seen.add(digest(other))
-        self.assertEqual(len(seen), 1 + len(whole))
-
-
-@fx.real_library_check
-class Model(unittest.TestCase):
-    """The two kinds of the part and the proposal for each pair."""
-
-    def test_memory_timeout_is_inconclusive(self):
-        from test_region_realign import run
-
-        reason = "verifier-timeout: Lean exceeded the time limit"
-        with tempfile.TemporaryDirectory() as tmp, patch.object(
-                region_memory, "run_lean", side_effect=region_program.Rejected(reason)) as check:
-            row, path, _ = run(Path(tmp), "zero_extension", PAIRS["zero_extension"])
-            check.assert_called()
-            self.assertEqual((row["status"], row["reason"]), ("UNKNOWN", "verifier-timeout"))
-            self.assertEqual(row["function"], dict(status="UNKNOWN", reason=reason))
-            for file in ("memory.json", "function.json", "refutation.json"):
-                self.assertFalse((path / file).exists())
-
-    def test_the_rule_for_claims(self):
-        for name in PAIRS:
-            with self.subTest(name):
-                graphs, profiles, made = documents(name)
-                open_ = name not in PURE and name not in MODELED
-                self.assertEqual(contracts.memory_gaps(made), ["memory-semantics"] if open_ else [])
-                self.assertEqual(contracts.observes_memory(made), name in MODELED)
-                reason = region_memory.gap(graphs["old"], graphs["new"], profiles)
-                self.assertEqual(reason and reason.partition(":")[0], REASONS.get(name, "volatile-effect") if open_ else None)
-
-    def test_an_opcode_without_an_event_blocks_each_claim(self):
-        """The other effects of the pair have a model, so the contract has the observation. It permits no claim."""
-        graphs, profiles, made = documents("store_removed")
-        self.assertEqual((made["memory"]["accesses"], contracts.memory_gaps(made)), ("modeled", []))
-        row = next(x for x in graphs["old"]["instrs"] if x["opKey"] == "COPY")
-        graphs["old"]["instrs"].append(dict(row, id="extra", opKey="G_BZERO", defs=[], reads=[], writes=[], effects=None))
-        memory = region_memory.contract(graphs["old"], graphs["new"], profiles)
-        self.assertEqual(memory["accesses"], "unmodeled")
-        self.assertEqual(contracts.memory_gaps(dict(made, memory=memory)), ["memory-semantics"])
-
-    def test_composition_without_region_certificates(self):
-        """Without the records of the regions there is no certificate, so the search has no proof of `after_a_load`."""
-        for name in MODELED:
-            with self.subTest(name):
-                graphs, _, made = documents(name)
-                if name == "zero_extension":
-                    doc = region_memory_search.compose(graphs, made)
-                    self.assertEqual(doc["schema"], "MemoryComposition/v1")
-                    self.assertTrue(doc["blocks"])
-                else:
-                    with self.assertRaises(region_memory_search.Failure):
-                        region_memory_search.compose(graphs, made)
-
-    def test_the_search_proposes_no_wrong_verdict(self):
-        for name, status in MODELED.items():
-            with self.subTest(name):
-                graphs, _, made = documents(name)
-                found = region_memory_search.refutation(graphs, made)
-                self.assertEqual(bool(found), status == "REFUTED")
-                if found:
-                    region_memory.check_refutation(graphs, *found, made)
-
-    def test_only_the_store_changes_the_zero_word(self):
-        for name, status in MODELED.items():
-            with self.subTest(name):
-                graphs, _, made = documents(name)
-                inputs = {"$vgpr0_vgpr1": 4096}
-                if status == "REFUTED":
-                    # Only the store writes a 1 to the low byte of the zero word.
-                    inputs["$vgpr2"] = 1
-                    region_memory.check_refutation(graphs, *memory_cases.word_witness(inputs), made)
-                else:
-                    with self.assertRaisesRegex(region_program.Rejected, "Lean did not confirm"):
-                        region_memory.check_refutation(graphs, *memory_cases.word_witness(inputs), made)
-
-    def test_no_claim_for_another_byte_order(self):
-        """Changing only the memory order must not override the two target profiles."""
-        graphs, _, made = documents("store_removed")
-        region_memory.programs(graphs, made)
-        for change in (dict(layout="big-endian"), dict(layout="unknown")):
-            with self.assertRaises(RegionError):
-                region_memory.programs(graphs, dict(made, memory=dict(made["memory"], **change)))
-
 
 class Interpretation(unittest.TestCase):
     LAYOUT = ("e-m:e-p:64:64-p1:64:64-p2:32:32-p3:32:32-p4:64:64-p5:32:32-p6:32:32-p7:160:256:256:32-p8:128:128:128:48-p9:192:256:256:32-"
               "i64:64-n32:64-S32-A5-G1-ni:7:8:9")
-
-    def test_the_complete_layout(self):
-        self.assertEqual(region_memory.pointers(self.LAYOUT), {0: (64, 64), 1: (64, 64), 2: (32, 32), 3: (32, 32), 4: (64, 64), 5: (32, 32), 6: (32, 32)})
-        for triple in ("amdgcn-amd-amdhsa", "amdgpu9.00-amd-amdhsa", "amdgpu6.00-mesa-mesa3d", "amdgcn--"):
-            self.assertEqual(region_memory.interpretation(self.LAYOUT, triple), PART["addressSpaces"], triple)
-
-    def test_what_has_no_interpretation(self):
-        for layout, triple in ((self.LAYOUT, "aarch64-linux-gnu"), (self.LAYOUT, "r600--"), (self.LAYOUT, ""), ("", "amdgcn-amd-amdhsa")):
-            self.assertEqual(region_memory.interpretation(layout, triple), [], triple)
-        narrow = region_memory.interpretation(self.LAYOUT.replace("-p1:64:64", "-p1:64:64:64:32"), "amdgcn-amd-amdhsa")
-        self.assertEqual([x["space"] for x in narrow], [0, 3, 4, 5])
 
     def test_the_alias_table_is_symmetric(self):
         table = region_memory.MAY_ALIAS

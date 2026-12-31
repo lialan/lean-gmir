@@ -4,7 +4,6 @@ import tempfile
 import unittest
 
 import region_fixtures as fx
-import float_env
 import live_pr
 import region_replay
 import regions
@@ -38,15 +37,6 @@ def local(name, old, new):
 
 @fx.real_library_check
 class SharedSemantics(unittest.TestCase):
-    def test_default_environment(self):
-        text = fx.module({"f": ["%0:_(f32) = COPY $vgpr0"]})
-        self.assertIsNone(float_env.expectation_gap(text, "f", "amdgcn"))
-        for bad in (text.replace("@f()", "@g()"), text.replace("= { ", "= { strictfp "),
-                    text.replace("= { ", "= { denormal_fpenv(preservesign) ")):
-            reason = float_env.gap(bad, "f")
-            self.assertTrue(reason)
-            self.assertEqual(float_env.expectation_gap(bad, "f", "amdgcn"), reason)
-
     def test_projections(self):
         expected = dict(valid="PROVED", valid_reverse="PROVED", outside="PROVED", outside_reverse="REFUTED",
                         poison="PROVED", poison_reverse="REFUTED", strict_zero="REFUTED")

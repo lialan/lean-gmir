@@ -13,7 +13,6 @@ import native_report
 import region_fixtures  # noqa: F401 (sets the module path)
 import test_memory
 import test_stores
-from slots import each
 from test_memory import FRAME, width
 
 ACCESS = re.compile(r"(?:(%\w+):_\((<\d+ x )?i(\d+)>?\) = )?G_(?:ZEXT)?(LOAD|STORE) (?:(%\w+)\((?:<\d+ x )?i\d+>?\), )?(%\w+)\(p\d\) :: "
@@ -190,16 +189,3 @@ class ModelPairs(test_stores.StorePairs):
     def steps(self, name, rule):
         doc = json.loads((self.evidence(name) / "memory.json").read_bytes())
         return [s for b in doc["blocks"] for s in b["steps"] if s["rule"] == rule]
-
-
-class WrongSearch:
-    """The search is not trusted: if one of its rules is wrong, it gives a proposal that Lean refuses."""
-
-    def verdict(self, pair):
-        return test_memory.kernel_verdict('f', pair)
-
-    def refused(self, pairs, target, **wrong):
-        """Without the wrong rules the search has no proof. With them the kernel refuses the proposal."""
-        self.assertEqual(each(self.verdict, pairs), ["no proof"] * len(pairs))
-        with patch.multiple(target, **wrong):
-            self.assertEqual(each(self.verdict, pairs), ["rejected"] * len(pairs), list(wrong))

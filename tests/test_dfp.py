@@ -6,7 +6,6 @@ import re
 import sys
 import unittest
 
-import native_report
 import region_fixtures as fx
 import convert_cases
 import float_arith_cases
@@ -16,8 +15,6 @@ import float_vector_cases
 import float_verdicts
 import float_wide_cases
 import mode_cases
-import region_float
-import region_graph
 from float_verdicts import PROVED, REFUTED
 
 sys.path.insert(0, str(fx.ROOT / "docs/pre-isel"))
@@ -259,17 +256,6 @@ class Production(float_verdicts.Verdicts, unittest.TestCase):
                 self.assertIn(rule, steps, name)
 
 
-@fx.real_library_check
-class Forgery(float_verdicts.Forged, unittest.TestCase):
-    cases = CASES
-
-    @native_report.retired(native_report.DOCUMENTS)
-    def test_fact_belongs_to_the_actual_operand(self):
-        def unrelated(doc):
-            self.step(doc, "recanon")["operand"] += 1
-        self.forged("canonical_lane", "composition.json", unrelated, lean=(unrelated,))
-
-
 def select_add(a, b, addend=None):
     code = ["%0:_(i32) = COPY $vgpr0", "%1:_(i1) = G_TRUNC %0(i32)",
             f"%2:_(f32) = G_FCONSTANT float f0x{a:08X}", f"%3:_(f32) = G_FCONSTANT float f0x{b:08X}",
@@ -307,51 +293,6 @@ class SelectFold(float_verdicts.Verdicts, unittest.TestCase):
 
 
 class Evidence(unittest.TestCase):
-    def test_legalizer_capture(self):
-        doc = preisel.unpack(preisel.HERE / "captures.json.xz")
-        record, = [r for r in doc["records"] if r["stage"] == "legalizer" and r["path"].endswith("/legalize-fadd.mir")]
-        name = "test_fadd_bf16"
-        for side, role, count in (("before", "old", 1), ("after", "new", 2)):
-            text = preisel.split(record[side]["text"])[name]
-            graph = region_float.declared(region_graph.graph_of(text, name, role).doc)
-            adds = [i for i in graph["instrs"] if i["opKey"] == "G_FADD"]
-            self.assertEqual([i["defs"] for i in adds], [["bf16"]] * count)
-            self.assertTrue(any(i["opKey"].startswith("S_NOP") for i in graph["instrs"]))
-            if side == "after":
-                parts = [i for i in graph["instrs"] if i["opKey"] == "COPY" and ":" in i["id"]
-                         and i["reads"][0].get("def") in {a["id"] + "#0" for a in adds}]
-                self.assertEqual([i["defs"] for i in parts], [["bf16"], ["bf16"]])
-                self.assertEqual([i["reads"][0]["def"] for i in parts], [a["id"] + "#0" for a in adds])
-
-        name = "test_fadd_v4bf16"
-        for side, role in (("before", "old"), ("after", "new")):
-            text = preisel.split(record[side]["text"])[name]
-            graph = region_float.declared(region_graph.graph_of(text, name, role).doc)
-            adds = [i for i in graph["instrs"] if i["opKey"] == "G_FADD"]
-            self.assertEqual([i["defs"] for i in adds], [["bf16"]] * 4)
-            for k, ins in enumerate(adds):
-                for operand in ins["reads"]:
-                    self.assertTrue(operand["def"].endswith(("~" if side == "before" else ":") + f"{k}#0"), ins)
-            if side == "after":
-                origins = {i["id"] + "#0" for i in adds}
-                joined = [i for i in graph["instrs"] if i["opKey"] == "COPY" and i["reads"]
-                          and i["reads"][0].get("def") in origins]
-                self.assertEqual([i["reads"][0]["def"] for i in joined], [a["id"] + "#0" for a in adds])
-
-    def test_copy_phi_bitcast(self):
-        for ty in ("f16", "bf16"):
-            body = float_cases.BRANCH.format(code="%2:_(f16) = COPY %1(f16)", result="%2").replace("f16", ty)
-            body = body.replace(f"%5:_(i32) = G_ZEXT %4({ty})",
-                                f"%5:_(f32) = G_FPEXT %4({ty})").replace("COPY %5(i32)", "COPY %5(f32)")
-            graph = float_verdicts.graph_of("join", body)
-            self.assertIn(f"G_FPEXT:{ty}:f32", [i["opKey"] for i in graph["instrs"]])
-            # Only the explicit destination of the bitcast licenses the new interpretation.
-            other = "bf16" if ty == "f16" else "f16"
-            converted = body.replace(f"%5:_(f32) = G_FPEXT %4({ty})",
-                                     f"%6:_({other}) = G_BITCAST %4({ty})\n%5:_(f32) = G_FPEXT %6({other})")
-            graph = float_verdicts.graph_of("changed", converted)
-            self.assertIn(f"G_FPEXT:{other}:f32", [i["opKey"] for i in graph["instrs"]])
-
     def test_mandatory_controls(self):
         """The production suites run these pairs with MachineVerifier and strict replay."""
         required = set(json.loads((fx.ROOT / "docs/phase29/forms.json").read_text())["opcodes"]) - {

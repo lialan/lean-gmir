@@ -7,33 +7,17 @@ import unittest
 
 import legal_mir
 import legal_pairs
-import native_report
 import region_fixtures as fx
-import region_replay
 import test_flags
 from flag_cases import PROVED, REFUTED, shift_folds as cases
-from region_core.canon import RegionError
 from test_choice_production import run_texts
 from test_preisel import preisel
-from test_region_replay import edit, reseal
 
 
 @fx.real_library_check
 class Production(legal_pairs.Verified, test_flags.Pairs, unittest.TestCase):
     CASES = types.SimpleNamespace(build=cases)
     SHARDS = 2
-
-    @native_report.retired(native_report.DOCUMENTS)
-    def test_saturation_signedness_is_bound(self):
-        def exchange(graph):
-            shift, = [x for x in graph["instrs"] if x["opKey"] == "G_SSHLSAT"]
-            shift["opKey"] = "G_USHLSAT"
-
-        path, = self.root.glob("*/out/evidence/*-signed_endpoint")
-        edit(path, "graph.new.json", exchange)
-        reseal(path)
-        with self.assertRaises((RegionError, region_replay.proof.Rejected)):
-            region_replay.strict(path)
 
 
 @fx.real_library_check

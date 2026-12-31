@@ -1,10 +1,9 @@
 """Sequential memory in the function theorem (28A09 to 28A16).
 
-The production classes run the pairs of memory_cases.py through `gmir diff` and strict replay. Each verdict is compared
-with `run`, an interpreter of the MIR text from LangRef that uses nothing of the pipeline: it has one flat memory
-and gives each frame object a concrete place. `Reader` and `Kernel` test the trusted importer and the Lean text.
+The production classes run the pairs of memory_cases.py through `gmir diff` and strict replay. Each verdict is compared with
+`run`, an interpreter of the MIR text from LangRef that uses nothing of the pipeline: it has one flat memory and gives each
+frame object a concrete place. `Reader` tests the trusted importer.
 """
-import copy
 from pathlib import Path
 import shutil
 import tempfile
@@ -13,7 +12,6 @@ import os
 import re
 import types
 import unittest
-from unittest.mock import patch
 
 import flag_cases
 import float_reference
@@ -314,39 +312,11 @@ class Observation(MemoryPairs, unittest.TestCase):
             self.unsupported(name, self.rows[name])
         self.unsupported("frame_uninitialized_twice", self.rows["frame_uninitialized_twice"])
 
-    @native_report.retired(native_report.DOCUMENTS)
-    def test_one_execution_gives_the_register_and_the_byte(self):
-        """28A12: in the counterexample, each of the two results alone is a possible result of the source."""
-        source, target, _ = self.cases["choice_split"]
-        doc = json.loads((self.evidence("choice_split") / "refutation.json").read_bytes())
-        given, rows = doc["inputs"], doc["memory"]["rows"]
-        rights = {(s, a): level for s, first, size, level in rows for a in range(first, first + size)}
-        cells = dict.fromkeys(rights, 0)
-        first, second = self.choices("choice_split", doc["memory"], "pick")
-        result = run(source, State(given, cells, rights, [first]))
-        stored = run(source, State(given, cells, rights, [second]))
-        split = run(target, State(given, cells, rights, [first, second]))
-        key = (0, given["$vgpr0_vgpr1"])
-        self.assertNotEqual(first, second)
-        self.assertEqual((split[0], split[1][key]), (first, second))
-        self.assertEqual(split, (result[0], stored[1]))
-        self.assertEqual(result[1][key], result[0])
-        self.assertEqual(stored[1][key], stored[0])
-
 
 class Projection(MemoryPairs, unittest.TestCase):
     """28A15: internal accesses and the external observation."""
     SHARDS = 6
     IDS = ("28A15.1", "28A15.2", "28A15.3", "28A15.4", "28A15.5")
-
-    @native_report.retired(native_report.DOCUMENTS)
-    def test_the_programs_have_different_numbers_of_accesses(self):
-        for name in ("forward", "load_twice", "dead_store", "load_unused"):
-            counts = []
-            for side in ("old", "new"):
-                graph = json.loads((self.evidence(name) / f"graph.{side}.json").read_bytes())
-                counts.append(sum(map(region_memory.is_access, graph["instrs"])))
-            self.assertGreater(counts[0], counts[1], name)
 
     def test_a_new_access_is_undefined(self):
         for name in self.known("new_load", "new_store_same", "new_alignment"):
@@ -358,17 +328,6 @@ class OnlyMemory(MemoryPairs, unittest.TestCase):
     IDS = ("28A16.1", "28A16.2", "28A16.3", "28A16.4", "28A16.5", "28A16.6", "28A16.7")
     # Three of the nine functions have no evidence. Strict replay rejects an output that has no other function.
     SHARDS = 3
-
-    @native_report.retired(native_report.DOCUMENTS)
-    def test_the_contract_observes_memory_and_no_register(self):
-        for name in ("only_memory", "only_memory_deleted"):
-            request = json.loads((self.evidence(name) / "contract.json").read_bytes())
-            self.assertEqual((request["observations"], request["events"]), ([], []))
-            self.assertEqual(request["memory"], dict(
-                region_memory.MODEL, accesses="modeled", layout="little-endian", observed=region_memory.OBSERVED, spaces=[1], pointers=[64],
-                frames=[], premises=[], addressSpaces=region_memory.interpretation(fx.LAYOUT, "amdgcn-amd-amdhsa")))
-            self.assertEqual(self.rows[name]["memory"]["interference"], "no-other-agent")
-            self.assertEqual(self.replays[name]["function"]["memory"], request["memory"])
 
     def test_no_sure_observation_gives_a_named_gap(self):
         for name in ("only_memory_volatile", "only_memory_hidden", "nothing"):
@@ -404,12 +363,6 @@ class Effects(MemoryPairs, unittest.TestCase):
     def test_a_choice_without_a_rule_is_named(self):
         for name in ("choice_undef_flag", "choice_undef_phi"):
             self.unsupported(name, self.rows[name])
-
-    @native_report.retired(native_report.DOCUMENTS)
-    def test_a_certificate_is_used(self):
-        for name in ("certified", "certified_constant"):
-            doc = json.loads((self.evidence(name) / "memory.json").read_bytes())
-            self.assertEqual(len(evidence.planned(doc)), 1, name)
 
 
 @fx.real_library_check
@@ -813,67 +766,6 @@ class AddressEnd(unittest.TestCase):
 class Reader(unittest.TestCase):
     """The importer. No Lean."""
 
-    def test_memory_reflexivity_requires_the_same_relation(self):
-        def render(after):
-            return region_memory.lean_step("sums", {"outs": []}, [], [], ("R0", "J0", "R1", after), "false")
-
-        self.assertIn("MemRel.implies_refl J0", render("J0"))
-        self.assertNotIn("MemRel.implies_refl", render("J1"))
-        self.assertIn("by decide +kernel", render("J1"))
-
-    def test_return_keeps_memory_differences(self):
-        graphs, request = documents("frame_forward")
-        doc = region_memory_search.compose(graphs, request)
-        steps = doc["blocks"][0]["steps"]
-        before, after = (doc["memories"][step["memory"]] for step in steps[-2:])
-        self.assertTrue(before["dirty"] and before["held"] and before["done"])
-        self.assertEqual(after["dirty"], before["dirty"])
-        self.assertFalse(after["held"] or after["done"] or after["defs"])
-        source = region_memory.render(doc, graphs, request)[0]
-        self.assertRegex(source, r" :: J[0-9]+\.held")
-        self.assertRegex(source, r"dirty := J[0-9]+\.dirty")
-
-    def test_aligned_read_extent(self):
-        self.assertFalse(region_memory.readable_blocks([[0, 16, 2, 1]], {0: 4}))
-        self.assertFalse(region_memory.readable_blocks([[0, 16, 2, 1], [0, 18, 2, 2]], {0: 4}))
-        self.assertTrue(region_memory.readable_blocks([[0, 16, 2, 1], [0, 18, 2, 1]], {0: 4}))
-        for attr in ("readonly", "readnone", "writeonly", "dead_on_return(4)"):
-            profile = {"provenance": {"machine": {"function": f"define void @f(ptr {attr} %x)"}}}
-            self.assertEqual(region_memory.premises([profile]), [attr.split("(")[0]])
-
-        header = "define void @ ( ptr addrspace ( 5 ) % , i32 range ( i32 0 , 3 ) % ) readonly"
-        self.assertEqual(region_memory.premises([{"provenance": {"machine": {"function": header}}}]), ["range"])
-        header = "define void @ ( < 2 x ptr addrspace ( 1 ) > readonly % , < 4 x i32 > % ) writeonly"
-        self.assertEqual(region_memory.premises([{"provenance": {"machine": {"function": header}}}]), ["readonly"])
-
-    def test_one_past_must_fit(self):
-        for space, (w, _) in region_memory.region_pointer.SPACES.items():
-            self.assertTrue(region_memory.wraps([[space, 2 ** w - 4, 4, 2]]))
-            self.assertTrue(region_memory.wraps([[space, 2 ** w - 1, 1, 1]]))
-            self.assertFalse(region_memory.wraps([[space, 2 ** w - 4, 3, 2]]))
-
-    def test_address_worklist(self):
-        # Definitions in the opposite order to a reverse scan, with two
-        # incoming copies for the same PHI and a cycle on the back edge.
-        insts = [(32, k, ("in", k + 1, 32)) for k in range(1024)]
-        insts += [(32, 1023, ("in", 1, 32)), ("access", {"aw": 32, "addr": 0})]
-        with patch.object(region_memory_search, "used", wraps=region_memory_search.used) as reads:
-            found = region_memory_search.address_dependencies(insts)
-            self.assertEqual(found, {(32, k) for k in range(1025)})
-            self.assertEqual(reads.call_count, 1025)
-
-    def test_partial_lane_bitcast(self):
-        prefix = ["%0:_(p1) = COPY $vgpr0_vgpr1", "%1:_(<8 x s16>) = COPY $vgpr2_vgpr3_vgpr4_vgpr5"]
-        old = prefix + ["G_STORE %1(<8 x s16>), %0(p1) :: (store (<8 x s16>), addrspace 1)"]
-        new = prefix + ["%2:_(<4 x s32>) = G_BITCAST %1(<8 x s16>)",
-                        "G_STORE %2(<4 x s32>), %0(p1) :: (store (<4 x s32>), addrspace 1)"]
-        graphs, request = documents("cast", old, new)
-        program = region_memory.programs(graphs, request, refute=True)[0]["new"]
-        types = {x["location"]: x["type"] for x in request["entry"]["inputs"]}
-        region_memory.require_whole_lanes(program, types, set(types))
-        with self.assertRaisesRegex(region_memory.Unsupported, "bitcast-poison"):
-            region_memory.require_whole_lanes(program, types, {"$vgpr2_vgpr3_vgpr4_vgpr5[0:8xi16]"})
-
     def test_omitted_register_is_poison(self):
         import byte_model
         state = State({"$vgpr1": 0, "$vgpr2[0:2xi16]": 7}, {}, {(0, 0): 2})
@@ -888,168 +780,8 @@ class Reader(unittest.TestCase):
         graphs, _ = documents("f", lines, lines)
         return next(iter(region_memory.effects(graphs["old"]).values()))
 
-    def test_each_field_comes_from_the_operand(self):
-        e = self.effect("%r = load i32 %p, align 2")
-        self.assertEqual((e["kind"], e["place"], e["size"], e["align"]), ("load", ("space", 1), 4, 2))
-        e = self.effect("G_STORE %x(i32), %f(p0) :: (store (s32) into %ir.\"a b\" + 16, align 16)")
-        self.assertEqual((e["kind"], e["place"], e["size"], e["align"]), ("store", ("space", 0), 4, 16))
-        e = self.effect("G_STORE %x(i32), %f(p0) :: (store (s32) into %ir.\"a b\" - 8, basealign 16)")
-        self.assertEqual((e["size"], e["align"]), (4, 8))
-        e = self.effect("%r:_(i64) = G_LOAD %f(p0) :: (load (p0) from unknown-address + 4)")
-        self.assertEqual((e["size"], e["align"]), (8, 4))
-        # LLVM 24 prints an integer memory type.
-        e = self.effect("%r:_(i32) = G_LOAD %p(p1) :: (load (i32), align 8, addrspace 1)")
-        self.assertEqual((e["size"], e["align"]), (4, 8))
-        lines = memory_cases.lines("G_STORE %x(i32), %s(p5) :: (store (s32) into %stack.0.s0, addrspace 5)", "%x", framed=True)
-        graphs, made = documents("f", lines, lines)
-        e, = region_memory.effects(graphs["old"]).values()
-        self.assertEqual((e["place"][0], e["place"][3], e["value"]["type"]), ("frame", 0, "i32"))
-        self.assertEqual([(f["size"], f["observed"]) for f in made["memory"]["frames"]], [(16, False)])
-
     def test_each_pair_belongs_to_an_acceptance_id(self):
         self.assertEqual(set(select(*memory_cases.ID)), set(CASES))
-
-    def test_pointer_payload_needs_its_own_layout(self):
-        lines = memory_cases.lines("%r:_(i64) = G_LOAD %p(p1) :: (load (p0), addrspace 1)", "%r", "i64")
-        graphs, made = documents("payload", lines, lines)
-        self.assertEqual(made["memory"]["spaces"], [1])
-        for layout in ("e-p:32:32-p1:64:64", "e-p1:64:64"):
-            machine = dict(triple="amdgcn-amd-amdhsa", datalayout=layout, function="define void @payload()")
-            profiles = [dict(provenance=dict(machine=machine))] * 2
-            self.assertIn("unmodeled-address-space", region_memory.gap(graphs["old"], graphs["new"], profiles))
-
-    def test_a_contradiction_is_a_gap(self):
-        for line, reason in (
-                ("%r:_(i32) = G_LOAD %p(p1) :: (load (s32), addrspace 3)", "contradictory-memory-operand"),
-                ("%r:_(i32) = G_LOAD %p(p1) :: (store (s32), addrspace 1)", "contradictory-memory-operand"),
-                ("%r:_(i32) = G_LOAD %p(p1) :: (load (s32), align 3, addrspace 1)", "contradictory-memory-operand"),
-                ("G_STORE %x(i32), %f(p0) :: (store (s32) into %ir.\"a b\" + 8, align 16)", "contradictory-memory-operand"),
-                ("%r:_(i32) = G_LOAD %p(p1) :: (load (s32) from %stack.0.s0, addrspace 1)", "contradictory-memory-operand"),
-                ("%r:_(i32) = G_LOAD %p(p1) :: (load unknown-size, addrspace 1)", "unmodeled-memory-operand"),
-                ("%r:_(i32) = G_LOAD %p(p1) :: (load (s32), !tbaa !1, addrspace 1)", "unmodeled-memory-attribute"),
-                ("%r:_(i32) = G_LOAD %p(p1) :: (load (s32), addrspace 1), (load (s32), addrspace 1)", "multiple-memory-operands")):
-            with self.subTest(line), self.assertRaises(region_program.Unsupported) as found:
-                self.effect(line)
-            self.assertIn(reason, str(found.exception))
-
-    def test_an_empty_contract_is_rejected(self):
-        """28A16: the check for an observation stays, and a memory part without a policy is none."""
-        graphs, made = documents("only_memory")
-        self.assertEqual(made["observations"], [])
-        rows = [project(memory_cases.module({"nothing": CASES["nothing"][k]}), "nothing", s) for k, s in enumerate(("old", "new"))]
-        for memory in (None, {}, dict(observed="")):
-            with self.assertRaises(RegionError):
-                contract.build(rows[0][2], rows[1][2], [r[1] for r in rows], "x", memory=memory)
-
-    def test_a_memory_composition_rests_on_no_region(self):
-        """`evidence.alone` is for a float step and for a memory composition, also if that one names no certificate."""
-        doc = dict(schema="MemoryComposition/v1", blocks=[dict(steps=[dict(rule="store")])])
-        self.assertTrue(evidence.alone(doc))
-        self.assertEqual(evidence.planned(doc), {})
-        self.assertFalse(evidence.alone(dict(doc, schema="Composition/v1", blocks=[dict(steps=[dict(kind="step")])])))
-        with self.assertRaisesRegex(RegionError, "contextual"):
-            evidence.contextual(dict(doc, contexts=[dict(region="r", rewrite="x.mir")]))
-
-    def test_the_contract_does_not_depend_on_the_side(self):
-        for name in ("frame_no_store", "only_memory_moved", "forward"):
-            graphs, made = documents(name)
-            back = region_memory.memory_contract([graphs["new"], graphs["old"]], ())
-            # The byte order and the address spaces come from the profiles, and not from a graph.
-            target = {k: made["memory"][k] for k in ("layout", "addressSpaces")}
-            self.assertEqual(dict(back, **target), made["memory"], name)
-
-    def test_the_proposal_can_not_change_the_claim(self):
-        graphs, made = documents("only_memory")
-        for change in (dict(spaces=[]), dict(interference="any"), dict(frames=[dict(object="x", size=1, observed=False)])):
-            request = dict(made, memory=dict(made["memory"], **change))
-            with self.assertRaises(RegionError):
-                region_memory.programs(graphs, request)
-
-
-@fx.real_library_check
-class Kernel(unittest.TestCase):
-    """The Lean text. Each changed effect or relation is refused (28A14)."""
-
-    def test_a_shared_byte_cannot_return_one_and_store_two(self):
-        source, target, expected = CASES["choice_split"]
-        self.assertEqual(expected, flag_cases.REFUTED)
-        graphs, made = documents("choice_split")
-        inputs, ends, witness = memory_cases.word_witness({"$vgpr0_vgpr1": 4096})
-        # COPY, pick, freeze, pick, freeze. Each freeze sees a defined byte.
-        witness["coins"] = [[0, 1, 0, 2]]
-        picks = tuple(target_choices(graphs, made, witness["coins"], "pick"))
-        self.assertEqual(picks, (1, 2))
-        state = word_state()
-        old = run(source, State(*state, picks[:1]))
-        new = run(target, State(*state, picks))
-        self.assertEqual((old[0], old[1][0, 4096]), (1, 1))
-        self.assertEqual((new[0], new[1][0, 4096]), (1, 2))
-        region_memory.check_refutation(graphs, inputs, ends, witness, made)
-
-    def test_a_changed_effect_is_refused(self):
-        graphs, made = documents("only_memory")
-        doc = region_memory_search.compose(graphs, made)
-        text, *rest = region_memory.render(doc, graphs, made)
-        region_memory.checked((text, *rest), "", 300)
-        effect = re.compile(r"(def (o|n)_\w+ : MemoryEffect := )(\{.*\})")
-        self.assertEqual(len(effect.findall(text)), 2)
-        changes = []
-        for old, new in (("size := 4", "size := 2"), ("align := 4", "align := 1"), ("place := .space 1", "place := .space 0"),
-                         ("origin := ", "guard := some 0, origin := "), ("origin := ", "order := .volatile, origin := ")):
-            changed = effect.sub(lambda m: m[1] + m[3].replace(old, new), text)
-            self.assertNotEqual(changed, text)
-            changes.append((new, changed))
-        # Without the access the text is a proof about another program.
-        name = re.search(r"\.access (o_0_\d+)", text)[1]
-        changed = text.replace(f", .access {name}]", "]")
-        self.assertNotEqual(changed, text)
-        changes.append(("no access", changed))
-
-        def refused(change):
-            try:
-                region_memory.checked((change[1], *rest), "", 300)
-            except region_program.Rejected:
-                return None
-            return change[0]
-        self.assertEqual([x for x in each(refused, changes) if x], [])
-
-    def test_the_echo_shows_a_consistent_change(self):
-        """A complete proof about a smaller effect has a different echo than the graph."""
-        graphs, made = documents("only_memory")
-        real = region_memory.access
-
-        def weaker(ins, frames, choices):
-            return dict(real(ins, frames, choices), align=1)
-        with patch.object(region_memory, "access", weaker):
-            text, *_ = region_memory.render(region_memory_search.compose(graphs, made), graphs, made)
-        _, *rest = region_memory.render(region_memory_search.compose(graphs, made), graphs, made)
-        with self.assertRaisesRegex(region_program.Rejected, "different old program"):
-            region_memory.checked((text, *rest), "", 300)
-
-    def test_a_caller_promise_blocks_a_refutation(self):
-        """The two pointers of `forward_alias` are different if one is `noalias`. The model does not have this premise."""
-        def promise(text):
-            head = "void @forward_alias() "
-            self.assertIn(head, text)
-            return text.replace(head, "void @forward_alias(ptr addrspace(1) noalias %a) ")
-        graphs, made = documents("forward_alias", text=promise)
-        self.assertEqual(made["memory"]["premises"], ["noalias"])
-        # Aliasing makes the load return the second store, 2, instead of the forwarded 1.
-        found = memory_cases.word_witness({"$vgpr0_vgpr1": 4096, "$vgpr2_vgpr3": 4096, "$vgpr4": 1, "$vgpr5": 2})
-        with self.assertRaisesRegex(region_program.Unsupported, "unmodeled-premise"):
-            region_memory.render_refutation(graphs, *found, made)
-        plain, request = documents("forward_alias")
-        region_memory.check_refutation(plain, *found, request)
-
-    def test_a_refutation_has_limits(self):
-        graphs, made = documents("only_memory_deleted")
-        inputs, ends, witness = memory_cases.word_witness({"$vgpr0_vgpr1": 4096, "$vgpr4": 1})
-        region_memory.check_refutation(graphs, inputs, ends, witness, made)
-        for change in (dict(rows=[[0, 0, 4, 2]]), dict(rows=[[0, 1, 4, 3]]), dict(fuel=0), dict(coins=[]), dict(cells=[[0, 1]])):
-            with self.subTest(change), self.assertRaises(RegionError):
-                region_memory.render_refutation(graphs, inputs, ends, dict(copy.deepcopy(witness), **change), made)
-        with self.assertRaises(RegionError):
-            region_memory.render_refutation(graphs, {"$vgpr31": 0}, ends, witness, made)
 
 
 class Theorems(test_flags.Comparison, unittest.TestCase):

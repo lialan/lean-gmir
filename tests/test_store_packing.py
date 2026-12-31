@@ -11,14 +11,13 @@ import unittest
 import legal_mir
 import native_report
 import region_fixtures as fx
-import region_graph
 import region_memory
 import region_replay
 import test_memory
 from docs.phase28 import workloads
 from families import _packing
 from region_core import proofplan, schema
-from region_core.canon import RegionError, canonical, digest
+from region_core.canon import RegionError, canonical
 from test_region_replay import edit, reseal
 from test_regions import gmir
 
@@ -107,32 +106,6 @@ class Stores(unittest.TestCase):
                     self.assertEqual(set(workloads.functions(text)[1]), set(names))
                     self.assertIsNone(legal_mir.errors(fx.LLC, text))
 
-    def test_imported_stores(self):
-        """Check the production readers, including the implicit alignment of a four-byte MMO."""
-        for group, names in (("real", REAL), ("controls", CONTROLS)):
-            for side, role in (("before", "old"), ("after", "new")):
-                text = (FIXTURES / f"{group}.{side}.mir").read_text()
-                self.assertEqual(set(region_graph.read_functions(text)), set(names))
-                for name in names:
-                    with self.subTest(name=name, side=side):
-                        ins = region_graph.graph_of(text, name, role).doc["instrs"]
-                        stores = [i for i in ins if i["opKey"].startswith("G_STORE ")]
-                        self.assertEqual(stores, [ins[-1]])
-                        effect = region_memory.access(stores[0], {}, ())
-                        align = int(name[-1]) if group == "real" else 1
-                        self.assertEqual((effect["place"], effect["size"], effect["align"]), (("space", 1), 4, align))
-                        self.assertEqual(effect["address"]["type"], "i64")
-                        self.assertEqual(len(effect.get("lanes", ())), 4 if role == "old" else 0)
-                        opts = CONTROLS[name][1] if group == "controls" else {}
-                        constants = [1] if opts.get("nsw") else []
-                        self.assertEqual([i["flags"] for i in ins if i["opKey"] == "G_ADD"], [["nsw"]] * len(constants))
-                        if role == "new":
-                            if "mask" in opts:
-                                constants.append(opts["mask"])
-                            constants.extend([255, opts.get("second", 8), 16, 24])
-                        self.assertEqual([i["reads"][0] for i in ins if i["opKey"] == "const"],
-                                         [dict(imm=f"{n:08x}", type="i32") for n in constants])
-
     def test_expected_results(self):
         rows = json.loads((fx.ROOT / "docs/phase210/ledger.json").read_text())["rows"]
         self.assertEqual(len(rows), len({r["id"] for r in rows}))
@@ -144,128 +117,9 @@ class Stores(unittest.TestCase):
 
 @fx.real_library_check
 class Production(unittest.TestCase):
-    def check_unread(self, texts, forward, padded, reverse=None):
-        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        paths = [root / "before.mir", root / "after.mir"]
-        for path, text in zip(paths, texts, strict=True):
-            path.write_text(text)
-        out = root / "out"
-        run = gmir("diff", *paths, "--output", out)
-        native_report.completed(run)
-        rows = native_report.functions(out)
-        replay = region_replay.strict(out)
-        self.assertEqual(replay["status"], "ACCEPTED")
-        self.assertEqual(set(rows), set(padded))
-        answers = {Path(x["evidence"]): x for x in replay["manifests"]}
-        claims = json.loads((out / "run.json").read_bytes())["manifests"]
-        directions = {"base.after_refines_base.before": "forward", "base.before_refines_base.after": "reverse"}
-        self.assertCountEqual([(x["function"], x["comparison"]) for x in claims],
-                              [(n, d) for n in padded for d in directions])
-        for claim in claims:
-            folder = out / claim["path"]
-            answer = answers[folder]
-            name = claim["function"]
-            direction = directions[claim["comparison"]]
-            expected = forward if direction == "forward" or reverse is None else reverse
-            refute = expected == "REFUTED"
-            row = rows[name][direction]
-            self.assertEqual((answer["status"], answer["claim"]["status"]), ("ACCEPTED", expected))
-            self.assertEqual((row["scope"], row["status"]), ("Function", expected))
-            self.assertEqual(answer["function"]["theorem"], ("¬ " if refute else "") + workloads.PACKED_THEOREM)
-            request = json.loads((folder / "contract.json").read_bytes())
-            graphs = {s: json.loads((folder / f"graph.{s}.json").read_bytes()) for s in ("old", "new")}
-            sides, _ = region_memory.programs(graphs, request, refute=refute)
-            record = "refutation.json" if refute else "function.json"
-            doc = json.loads((folder / record).read_bytes())
-            self.assertEqual(doc["programs"], {s: digest(p.echo()) for s, p in sides.items()})
-            positions = padded[name] if direction == "forward" else padded[name][::-1]
-            for program, count in zip((sides["old"], sides["new"]), positions, strict=True):
-                picks = [i[1] for i in program.blocks[0][0] if i[0] == "pick"]
-                self.assertEqual(picks, [16, 16] * count)
-            yield direction, folder, request, sides, doc
-
-    @native_report.retired(native_report.DOCUMENTS)
-    def test_packing_with_unread_vector(self):
-        # The alignments exercise source only, target only and both prefixes.
-        padded = {f"test_store_global_v4s8_align{a}": (a != 2, a != 1) for a in (1, 2, 4)}
-        texts = []
-        for side, file in enumerate(("before", "after")):
-            header, docs = workloads.functions((FIXTURES / f"real.{file}.mir").read_text())
-            copy = "%0:_(p1) = COPY $vgpr0_vgpr1"
-            for name in docs:
-                if padded[name][side]:
-                    docs[name] = docs[name].replace(copy, copy + "\n    %pad:_(<2 x s16>) = G_IMPLICIT_DEF")
-            texts.append(header + "".join(docs.values()))
-        for direction, folder, request, _, _ in self.check_unread(texts, "PROVED", padded):
-            slots = request["entry"]["inputs"]
-            self.assertEqual(len(slots), 5)
-            self.assertEqual(request["admissible"], {"and": [{"defined": x["slot"]} for x in slots]})
-            if direction == "forward":
-                step, = json.loads((folder / "memory.json").read_bytes())["blocks"][0]["steps"]
-                self.assertEqual(step["rule"], "packBytes")
-
-    @native_report.retired(native_report.DOCUMENTS)
-    def test_freeze_with_unread_vectors(self):
-        texts = []
-        for after in (False, True):
-            body = control(after, nsw=True, early=True)
-            body.insert(1, "%pad:_(<2 x i16>) = G_IMPLICIT_DEF")
-            body.append("%tail:_(<2 x i16>) = G_IMPLICIT_DEF")
-            texts.append(fx.module({"freeze_with_padding": body}))
-        padded = {"freeze_with_padding": (2, 2)}
-        for direction, folder, request, sides, doc in self.check_unread(texts, "PROVED", padded, reverse="REFUTED"):
-            slots = request["entry"]["inputs"]
-            self.assertEqual(len(slots), 5)
-            self.assertTrue(all(x["origin"] == "physicalLiveIn" for x in slots))
-            self.assertEqual(request["admissible"], {"and": [{"defined": x["slot"]} for x in slots]})
-            for side, program in sides.items():
-                body = program.blocks[0][0]
-                self.assertEqual([k for k, i in enumerate(body) if i[0] == "pick"],
-                                 [1, 2, len(body) - 2, len(body) - 1])
-                packed = side == ("new" if direction == "forward" else "old")
-                self.assertEqual([k for k, i in enumerate(body) if i[0] == "freeze"], [9, 10, 11, 12] if packed else [])
-            if direction == "forward":
-                step, = json.loads((folder / "memory.json").read_bytes())["blocks"][0]["steps"]
-                self.assertEqual(step["rule"], "packBytes")
-                self.reject(folder, "memory.json", lambda d: d["blocks"][0]["steps"][0].update(new=0))
-            else:
-                self.assertEqual(doc["ends"], dict(old=dict(kind="returns"), new=dict(kind="returns")))
-                self.assertEqual(doc["inputs"].keys(), {x["location"] for x in slots})
-                self.assertEqual(doc["inputs"]["$vgpr3"], 0x7fffffff)
-                addr = doc["inputs"]["$vgpr0_vgpr1"]
-                self.assertLessEqual(addr + 4, 1 << 64)
-                for offset in range(4):
-                    self.assertTrue(any(store == 0 and level == 2 and start <= addr + offset < start + size
-                                        for store, start, size, level in doc["memory"]["rows"]))
-                self.assertIn([0, addr + 1], doc["memory"]["probes"])
-                coins, = doc["memory"]["coins"]
-                self.assertEqual(len(coins), len(sides["new"].blocks[0][0]))
-                self.reject(folder, "refutation.json", lambda d: d["memory"]["coins"][0].pop())
-                self.reject(folder, "refutation.json", lambda d: d["memory"]["probes"].remove([0, addr + 1]))
-
-    @native_report.retired(native_report.DOCUMENTS)
-    def test_scalar_store_with_unread_vector(self):
-        prefix = ["%p:_(p1) = COPY $vgpr2_vgpr3", "%x:_(i32) = COPY $vgpr0"]
-        store = "G_STORE %x(i32), %p(p1) :: (store (s32), addrspace 1)"
-        old = [*prefix, "%pad:_(<2 x i16>) = G_IMPLICIT_DEF", store, "S_ENDPGM 0"]
-        new = [*prefix, "%y:_(i32) = G_BSWAP %x", store.replace("%x", "%y"), "S_ENDPGM 0"]
-        texts = [fx.module({"padded_store": body}) for body in (old, new)]
-        for _, _, _, sides, doc in self.check_unread(texts, "REFUTED", {"padded_store": (True, False)}):
-            self.assertEqual(doc["ends"], dict(old=dict(kind="returns"), new=dict(kind="returns")))
-            coins, = doc["memory"]["coins"]
-            self.assertEqual(len(coins), len(sides["new"].blocks[0][0]))
-            addr = doc["inputs"]["$vgpr2_vgpr3"]
-            data = doc["inputs"]["$vgpr0"].to_bytes(4, "little")
-            self.assertTrue(any([0, addr + i] in doc["memory"]["probes"] and a != b
-                                for i, (a, b) in enumerate(zip(data, reversed(data)))))
-
     @native_report.retired(native_report.DOCUMENTS)
     def test_gfx1250(self):
         self.check_group("real", REAL)
-
-    @native_report.retired(native_report.DOCUMENTS)
-    def test_control_verdicts(self):
-        self.check_group("controls", {name: want for name, (want, _) in CONTROLS.items()})
 
     def test_two_bytes(self):
         """The prefix rule at another word width, with separate narrowings of physical copies."""

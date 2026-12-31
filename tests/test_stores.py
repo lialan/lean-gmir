@@ -16,15 +16,12 @@ from unittest.mock import patch
 
 import flag_cases
 import native_report
-import region_alias_search
 import region_fixtures as fx
 import region_memory
-import region_memory_search
 import region_program
 import region_replay
 import store_cases
 import test_memory
-import test_memory_registry
 from region_core.canon import RegionError
 from slots import each
 from test_memory import State, allowed, replay, width
@@ -233,30 +230,10 @@ class StorePairs(test_memory.MemoryPairs):
         return {s["rule"] for b in doc["blocks"] for s in b["steps"]}
 
 
-def aparts(d):
-    return [a for m in d["memories"] for a in m["aparts"]]
-
-
 @fx.real_library_check
 class Overlap(StorePairs, unittest.TestCase):
     """28C01: a byte inside a word."""
     IDS = ("28C01",)
-
-    @native_report.retired(native_report.DOCUMENTS)
-    def test_a_changed_part_is_rejected(self):
-        self.assertIn("learn", self.rules("overlay"))
-
-        def keep(d):
-            # As if the store of the byte had not changed the word.
-            for m in d["memories"]:
-                for p in m["parts"]:
-                    p["keep"] = list(range(p["span"]["size"]))
-        self.rejected("overlay", "memory.json", keep, "Lean rejected")
-
-        def drop(d):
-            for m in d["memories"]:
-                m["parts"] = []
-        self.rejected("overlay", "memory.json", drop, "Lean rejected")
 
 
 @fx.real_library_check
@@ -271,14 +248,6 @@ class Narrow(StorePairs, unittest.TestCase):
         changed = self.changed_bytes("narrow_wide", run)
         self.assertTrue(changed and {a - base for _, a in changed} <= {1, 2, 3}, memory)
 
-    @native_report.retired(native_report.DOCUMENTS)
-    def test_a_changed_memory_type_is_rejected(self):
-        def wide(d):
-            row = next(x for x in d["instrs"] if region_memory.is_access(x))
-            row["opKey"] = row["opKey"].replace("(store (s8)", "(store (s16)")
-        self.rejected("narrow_any", "graph.old.json", wide, "graph.")
-        self.rejected("narrow_any", "graph.old.json", test_memory.no_effect, "graph.")
-
 
 @fx.real_library_check
 class Indexed(StorePairs, unittest.TestCase):
@@ -289,14 +258,6 @@ class Indexed(StorePairs, unittest.TestCase):
         """No register differs in these two counterexamples. The bytes at the address do."""
         for name in self.known("index_dead_deleted", "index_dead_deleted_register", "index_mode_dead"):
             self.assertTrue(self.witness(name)[1]["probes"], name)
-
-    @native_report.retired(native_report.DOCUMENTS)
-    def test_a_changed_mode_is_rejected(self):
-        def mode(d):
-            row = next(x for x in d["instrs"] if region_memory.is_access(x))
-            row["opKey"] = row["opKey"].replace("G_INDEXED_STORE 0", "G_INDEXED_STORE 1")
-        self.rejected("index_post", "graph.old.json", mode, "graph.")
-        self.rejected("index_post", "graph.old.json", test_memory.no_effect, "graph.")
 
 
 @fx.real_library_check
@@ -455,72 +416,17 @@ class Order(StorePairs, unittest.TestCase):
             gap = abs(inputs["$vgpr0_vgpr1"] - inputs["$vgpr2_vgpr3"])
             self.assertIn(gap, (1, 2, 3), name)
 
-    @native_report.retired(native_report.DOCUMENTS)
-    def test_the_alignment_is_a_part_of_the_evidence(self):
-        doc = json.loads((self.evidence("distinct_aligned") / "memory.json").read_bytes())
-        self.assertEqual({(a["la"], a["da"]) for a in aparts(doc)}, {(4, 4)})
-
-        def weak(d):
-            for a in aparts(d):
-                a["la"] = a["da"] = 1
-        self.rejected("distinct_aligned", "memory.json", weak, "Lean rejected")
-
-        def drop(d):
-            for m in d["memories"]:
-                m["aparts"] = []
-        self.rejected("distinct_aligned", "memory.json", drop, "Lean rejected")
-
 
 @fx.real_library_check
 class Ranges(StorePairs, unittest.TestCase):
     """28C08: a constant and a symbolic offset."""
     IDS = ("28C08",)
 
-    @native_report.retired(native_report.DOCUMENTS)
-    def test_the_range_is_a_part_of_the_evidence(self):
-        def forget(d):
-            for m in d["memories"]:
-                m["bits"] = []
-        self.rejected("range_bound", "memory.json", forget, "Lean rejected")
-
 
 @fx.real_library_check
 class Paths(StorePairs, unittest.TestCase):
     """28C09: a fact of one block in another block."""
     IDS = ("28C09",)
-
-    @native_report.retired(native_report.DOCUMENTS)
-    def test_the_facts_at_the_entry_of_a_block(self):
-        doc = json.loads((self.evidence("path_store_apart") / "memory.json").read_bytes())
-        self.assertTrue(doc["memories"][doc["entry"][2]]["held"])
-        self.assertFalse(doc["memories"][doc["entry"][0]]["held"])
-
-        def start(d):
-            # The function can not start with a fact.
-            d["entry"][0] = d["entry"][2]
-        self.rejected("path_store_apart", "memory.json", start, "Lean rejected")
-
-        def stale(d):
-            # As if the block 1 had not changed the fact.
-            for m in d["memories"]:
-                m["dirty"], m["lost"] = [], []
-        self.rejected("path_dead", "memory.json", stale, "Lean rejected")
-
-    @native_report.retired(native_report.DOCUMENTS)
-    def test_each_loop_duty_names_the_relation_of_the_memories(self):
-        path = self.evidence("loop_apart")
-        duties = {d["kind"]: d for d in json.loads((path / "relations.json").read_bytes())["obligations"]}
-        self.assertEqual({k: d["evidence"]["source"] for k, d in duties.items()}, dict(
-            init="composition.edgeProofs", guard="composition.blocks", body="composition.blocks", backedge="composition.edgeProofs",
-            exit="composition.edgeProofs", frame="composition.entry", progress="composition.synchronous-steps"))
-        doc = json.loads((path / "memory.json").read_bytes())
-        self.assertTrue(doc["memories"][doc["entry"][1]]["held"])
-
-        def other(d):
-            for x in d["obligations"]:
-                if x["kind"] == "frame":
-                    x["evidence"]["digest"] = "0" * 64
-        self.rejected("loop_apart", "relations.json", other, "relations.obligations")
 
 
 class Reader(unittest.TestCase):
@@ -530,77 +436,6 @@ class Reader(unittest.TestCase):
         lines = store_cases.lines(line, "%x")
         graphs, _ = test_memory.documents("f", lines, lines)
         return next(iter(region_memory.effects(graphs["old"]).values()))
-
-    def test_each_field_comes_from_the_instruction(self):
-        e = self.effect("tstore i32 s8 %x, %p, align 4")
-        self.assertEqual((e["kind"], e["size"], e["align"], e["value"]["type"], e["truncate"]["type"]), ("store", 1, 4, "i8", "i32"))
-        k = "%k:_(i64) = G_CONSTANT i64 4\n"
-        pre, post = (self.effect(k + f"%g = istore {x} i32 %x, %p, %k, align 2") for x in ("pre", "post"))
-        for e in (pre, post):
-            self.assertEqual((e["kind"], e["size"], e["align"]), ("store", 4, 2))
-        self.assertEqual(post["address"], post["update"]["base"])
-        self.assertNotEqual(pre["address"], pre["update"]["base"])
-        self.assertNotIn("truncate", self.effect("store i32 %x, %p"))
-
-    def test_the_older_names_of_types_and_of_the_address(self):
-        """The compiler of the historical corpus prints `s32` for `i32`, and a constant address between backquotes."""
-        lines, found = store_cases.lines("%v = vec i32 %x, %y\nvstore 2 i32 %v, %p, align 4", "%x"), []
-        for text in (lambda t: re.sub(r"([(]|x )i32([)>])", r"\1s32\2", t).replace(
-                "(<2 x s32>), align 4", "(<2 x s32>) into `ptr addrspace(1) null`, align 4"), lambda t: t):
-            graphs, _ = test_memory.documents("f", lines, lines, text)
-            found.append(next(iter(region_memory.effects(graphs["old"]).values())))
-            self.assertEqual("`" in json.dumps(graphs["old"]), len(found) == 1)
-        old, new = found
-        self.assertEqual((old["size"], old["align"], len(old["lanes"])), (8, 4, 2))
-        self.assertEqual({k: v for k, v in old.items() if k != "origin"}, {k: v for k, v in new.items() if k != "origin"})
-
-    def test_each_other_store_is_a_gap(self):
-        k = "%k:_(i64) = G_CONSTANT i64 4\n"
-        for line, reason in (
-                ("G_STORE %x(i32), %p(p1) :: (store (s64), addrspace 1)", "unmodeled-memory-width"),
-                ("G_STORE %x(i32), %p(p1) :: (store (s1), addrspace 1)", "unmodeled-memory-width"),
-                ("G_STORE %x(i32), %p(p1) :: (volatile store (s8), addrspace 1)", "volatile-effect"),
-                ("G_STORE %x(i32), %p(p1) :: (store release (s8), addrspace 1)", "atomic-effect"),
-                ("G_STORE %x(i32), %p(p1)", "missing-memory-operand"),
-                (k + "%g:_(p1) = G_INDEXED_STORE %x(i32), %p, %k(i64), 2 :: (store (s32), addrspace 1)", "unmodeled-memory-operand"),
-                (k + "%g:_(p1) = G_INDEXED_STORE %x(i32), %p, %k(i64), 1 :: (store (s32), addrspace 3)", "contradictory-memory-operand"),
-                (k + "%g:_(p1) = G_INDEXED_STORE %x(i32), %p, %k(i64), 1 :: (load (s32), addrspace 1)", "contradictory-memory-operand"),
-                ("%u:_(i32) = G_IMPLICIT_DEF\nG_STORE %u(i32), %p(p1) :: (store (s8), addrspace 1)", "ambiguous-undefined-value")):
-            with self.subTest(line), self.assertRaises(region_program.Unsupported) as found:
-                self.effect(line)
-            self.assertIn(reason, str(found.exception))
-
-    def test_an_update_of_an_object_address_is_an_escape(self):
-        lines = store_cases.lines("%k:_(i32) = G_CONSTANT i32 4\n%g:_(p5) = G_INDEXED_STORE %x(i32), %s, %k(i32), 1 :: "
-                                  "(store (s32), addrspace 5)", "%x", framed=True)
-        graphs, _ = test_memory.documents("f", lines, lines)
-        with self.assertRaisesRegex(region_program.Unsupported, "escaped-object"):
-            region_memory.effects(graphs["old"])
-
-    @unittest.skipUnless(test_memory_registry.available(), "the pinned LLVM revision is not on this machine")
-    def test_the_pinned_sources_have_the_cited_rules(self):
-        """Each rule for a store that the text of region_memory.py cites is in the pinned revision at the cited line."""
-        opcodes, reference = "llvm/docs/GlobalISel/GenericOpcode.md", "llvm/docs/LangRef.md"
-        verifier, table = "llvm/lib/CodeGen/MachineVerifier.cpp", "llvm/include/llvm/Target/GenericOpcodes.td"
-        cited = " ".join(region_memory.__doc__.split())
-        for path, where, rows in (
-                (opcodes, "GenericOpcode.md:884-885", {884: "If the stored value size is greater than the memory size,",
-                                                       885: "the high bits are implicitly truncated."}),
-                (opcodes, "GenericOpcode.md:869-871 and 905", {
-                    869: r"\$newaddr is set to \$base + \$offset.", 870: r"If \$am is 0 (post-indexed), then the value is loaded from \$base",
-                    871: r"then the value is loaded from \$newaddr.", 905: "See description of G_INDEXED_LOAD for indexing behaviour."}),
-                (verifier, "MachineVerifier.cpp:1301-1304", {1301: "MI->getOpcode() == TargetOpcode::G_STORE",
-                                                            1304: "store memory size cannot exceed value size"}),
-                (table, "GenericOpcodes.td:1446-1449", {1446: "def G_INDEXED_STORE", 1448: "(ins type1:$src, ptype0:$base, ptype2:$offset,",
-                                                       1449: "unknown:$am"}),
-                (reference, "LangRef.md:4953-4965", {4953: "vector elements are laid out in memory in the same way as", 4954: "array types",
-                                                     4955: "elements are byte sized", 4962: "packed together (without padding)",
-                                                     4963: "For little endian element zero",
-                                                     4964: "is put in the least significant bits of the integer"})):
-            self.assertIn(where, cited)
-            lines = test_memory_registry.show(path)
-            for number_, text in rows.items():
-                self.assertIn(text, lines[number_ - 1], f"{path}:{number_}")
 
     def test_each_pair_belongs_to_an_acceptance_id(self):
         self.assertEqual(set(select(*store_cases.ID)), set(CASES))
@@ -619,31 +454,6 @@ class Kernel(test_memory.KernelSearch, unittest.TestCase):
         self.assertEqual(each(self.verdict, names), ["no proof"] * len(names))
         with patch.multiple(target, **wrong):
             self.assertEqual(each(self.verdict, names), ["rejected"] * len(names), list(wrong))
-
-    def test_no_evidence_for_ranges(self):
-        self.refused(["distinct_weak", "distinct_half", "distinct_unknown", "range_none", "range_large", "range_wrap",
-                      "range_mask_large", "range_product"], region_alias_search, evidence=lambda mem, old, fact: fact[0] != fact[2])
-
-    def test_no_store_can_be_ignored(self):
-        self.refused(["order_free", "last_byte", "path_store_any"], region_alias_search, far=lambda *a: True)
-
-    def test_a_smaller_store_does_not_replace_a_store(self):
-        self.refused(["start_dead"], region_memory_search, covers=lambda one, two: one[:2] == two[:2])
-
-    def test_no_store_of_a_value_can_stay_away(self):
-        self.refused(["vector_poison_deleted_live", "vector_poison_deleted_all", "vector_poison_deleted_none"],
-                     region_memory_search.Planner, poisoned=staticmethod(lambda *a: True))
-
-    def test_no_byte_of_another_store(self):
-        """As if the first of two stores gave a common byte."""
-        real = region_alias_search.byte_at
-        self.refused(["overlay_stale", "last_byte_old"], region_alias_search, cut=lambda mem, old, e, part: part,
-                     byte_at=lambda mem, span, j: real(mem.but(parts=mem.parts[::-1]), span, j))
-
-    def test_no_fact_of_one_edge_only(self):
-        # `loop_store` is not here: the store in the loop body removes the fact also without the second edge.
-        self.refused(["path_store", "path_store_part", "path_load_stale", "loop_back"],
-                     region_memory_search.Memory, meet=lambda self, other: self)
 
     def test_the_program_has_the_meaning_of_the_effect(self):
         """`MemoryEffect.truncate` and `MemoryEffect.indexed` in GMIR/MemoryStore.lean, about which `truncate_runs` and

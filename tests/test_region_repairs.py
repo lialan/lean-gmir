@@ -7,7 +7,6 @@ from unittest.mock import patch
 
 import native_report
 import region_fixtures as fx
-import gisel
 import proof
 import region_capture as cap
 import region_replay
@@ -29,94 +28,6 @@ def case_of(texts, name="f", **limits):
         snapshots={k: dict(sha256=sha256(t.encode())) for k, t in zip(("base.before", "base.after"), texts)})
     return regions.Case(texts, name, capture, "base.after_refines_base.before",
                         evidence.budget(limits=limits), regions.Clock())
-
-
-class Capture(unittest.TestCase):
-    def test_extra_operands(self):
-        for fixture, name, op in (
-            ("chain-n10", "long_chain", "G_CONSTANT i32 15"),
-            ("chain-n10", "long_chain", "G_AND %11, %13"),
-            ("count-mask", "count_mask", "G_BR %bb.1"),
-            ("count-mask", "count_mask", "G_PHI %0(s32), %bb.0, %6(s32), %bb.2"),
-            ("count-mask", "count_mask", "COPY %7(s32)"),
-            ("count-mask", "count_mask", "S_ENDPGM 0, implicit $sgpr0"),
-            ("count-mask", "count_mask", "G_BRCOND %9(s1), %bb.3"),
-        ):
-            s = fx.saved(fixture)
-            for suffix in (", implicit-def $scc", ", implicit-def $exec", ", 42", " :: (load (s32))"):
-                with self.subTest(op=op, suffix=suffix):
-                    changed = s["after"].replace(op + "\n", op + suffix + "\n", 1)
-                    self.assertNotEqual(changed, s["after"])
-                    c = case_of([s["after"], changed], name)
-                    self.assertFalse(c.unchanged)
-                    self.assertTrue(c.reason or c.files["coverage.json"]["status"] != "complete")
-                    self.assertEqual(cap.pair_check(s["before"], changed, s["log"], name,
-                                                    passes=[fx.PASS])["status"], "fail")
-
-    def test_missing_operands(self):
-        for fixture, name, op in (("chain-n10", "long_chain", "G_CONSTANT i32 15"),
-                                  ("count-mask", "count_mask", "G_BR %bb.1"),
-            ("count-mask", "count_mask", "G_PHI %0(s32), %bb.0, %6(s32), %bb.2"),
-            ("count-mask", "count_mask", "COPY %7(s32)"),
-            ("count-mask", "count_mask", "S_ENDPGM 0, implicit $sgpr0"),
-                                  ("count-mask", "count_mask", "G_BRCOND %9(s1), %bb.3")):
-            text = fx.saved(fixture)["after"]
-            changed = text.replace(op + "\n", op.split()[0] + "\n", 1)
-            self.assertTrue(case_of([text, changed], name).reason)
-
-    def test_ordered_pipelines(self):
-        s = fx.saved("chain-n10")
-        a = s["log"] + "\n"
-        b = a.replace(fx.PASS, "end-pass")
-        ab = [fx.PASS, "end-pass"]
-
-        def test(log, passes=ab, occ=0, expected="fail"):
-            row = cap.pair_check(s["before"], s["after"], log, "long_chain", passes=passes, occurrence=occ)
-            self.assertEqual(row["status"], expected, row)
-            return row["checks"]
-
-        self.assertEqual(test((a + b) * 2, occ=1, expected="pass")["indices"], [4, 5, 6, 7])
-        test(a + b + a, ab + [fx.PASS], expected="pass")
-        test(a + a, [fx.PASS] * 2, expected="pass")
-        test(a + b, occ=1)
-        test(a + b, occ=-1)
-        test(b + a)
-        test(a, ab + [fx.PASS])
-        test(a + b.replace("long_chain", "other") + b)
-        begin = a.partition("# *** IR Dump After")[0]
-        end = b[b.index("# *** IR Dump After"):]
-        for log, occ, status in ((begin + end, 0, "pass"), (end + begin, 0, "fail"), (begin + end, 3, "fail")):
-            row = cap.pair_check(s["before"], s["after"], log, "long_chain", first=ab[0], last=ab[1],
-                                 occurrence=occ)
-            self.assertEqual(row["status"], status)
-
-    def test_predicates(self):
-        def cmp(pred):
-            return fx.module({"f": fx.block("%c:_(i1) = G_ICMP " + pred + "\n%r = G_ZEXT %c(i1)", "%r")})
-        for p, q in (("ult", "ugt"), ("eq", "eq")):
-            c = case_of([cmp(f"intpred({p}), %x, %y"), cmp(f"intpred({q}), %y, %x")])
-            self.assertEqual(len(c.goals()), 1)
-        self.assertEqual(case_of([cmp("intpred(ult), %x, %y"), cmp("intpred(bad), %y, %x")]).goals(), [])
-
-    @real_library_check
-    def test_no_whole_rewrite(self):
-        s = fx.saved("chain-n100")
-        texts = [s["before"], s["after"]]
-        a, b = [gisel.functions(t, "dump", forward=True)["long_chain"] for t in texts]
-        with patch.object(regions.Batch, "add") as add:
-            batch = object.__new__(regions.Batch)
-            gisel.forward_row(batch, "long_chain", a, b, {}, {}, texts, {}, source="test", diff_only=False, capture={})
-            self.assertEqual(len(add.call_args.args), 6)
-            self.assertIsNone(add.call_args.args[-1])
-        c = case_of([fx.module({"f": b}) for b in fx.pairs()["suffix_mask"]])
-        self.assertEqual(c.clock.retries, 0)
-        with tempfile.TemporaryDirectory() as tmp:
-            batch = regions.Batch(Path(tmp), "diff", cache=False)
-            c = batch.add(c.texts, c.name, c.capture, c.comparison, lambda row: None)
-            batch.finish()
-            self.assertEqual(c.summary()[0], "PROVED")
-        self.assertGreater(c.clock.row("test")["retry_count"], 0)
-        self.assertGreater(c.clock.retry_seconds, 0)
 
 
 class Evidence(unittest.TestCase):

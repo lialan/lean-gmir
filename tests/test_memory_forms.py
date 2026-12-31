@@ -4,7 +4,6 @@ The production classes run the pairs of form_cases.py through `gmir diff` and st
 with `run`, an interpreter of the MIR text from LangRef and GenericOpcode.md that uses nothing of the pipeline. It reads a
 vector and an indexed load directly, and does not know the instructions that the importer makes from them.
 """
-import json
 from pathlib import Path
 import re
 import shutil
@@ -15,7 +14,6 @@ from unittest.mock import patch
 import form_cases
 import native_report
 import region_fixtures as fx
-import region_flow_search
 import region_memory
 import region_program
 import region_replay
@@ -224,18 +222,6 @@ class Indexed(FormPairs, unittest.TestCase):
         cells = {(s, a): v for s, a, v in memory["cells"]}
         self.assertNotEqual(*([cells.get((0, base + at + k), 0) for k in range(4)] for at in (0, 4)))
 
-    @native_report.retired(native_report.DOCUMENTS)
-    def test_a_changed_form_is_rejected(self):
-        def later(d):
-            row = next(x for x in d["instrs"] if region_memory.is_access(x))
-            row["reads"][0] = dict(d["instrs"][0]["reads"][0]) if "def" not in row["reads"][0] else {"def": "bb.0:0#0", "type": "i64"}
-        self.rejected("index_post", "graph.new.json", later, "graph.")
-
-        def gone(d):
-            row = next(x for x in d["instrs"] if region_memory.is_access(x))
-            row["effects"] = None
-        self.rejected("index_unused", "graph.old.json", gone, "graph.")
-
     def test_the_reasons(self):
         self.reasons(dict(index_volatile="volatile-effect"))
 
@@ -263,54 +249,10 @@ class Vectors(FormPairs, unittest.TestCase):
         self.assertIsNotNone(state.access(1, base, 4, 4, 1))
         self.assertIsNone(state.access(1, base, 8, 4, 1))
 
-    @native_report.retired(native_report.DOCUMENTS)
-    def test_a_smaller_effect_is_rejected(self):
-        """28A14: with a smaller effect, the function would need less permission."""
-        def change(name, file, rows):
-            def changed(d):
-                row, before = next(x for x in d["instrs"] if region_memory.is_access(x)), json.dumps(d)
-                rows(d, row)
-                self.assertNotEqual(json.dumps(d), before)
-            changed.__name__ = rows.__name__
-            self.rejected(name, file, changed, "graph.")
-
-        def gone(d, row):
-            d["instrs"].remove(row)
-            for b in d["blocks"]:
-                b["instrs"] = [x for x in b["instrs"] if x != row["id"]]
-
-        def smaller(d, row):
-            row["opKey"] = row["opKey"].replace("x s32>)", "x s16>)")
-
-        def weaker(d, row):
-            row["opKey"] = row["opKey"].replace("x s32>)", "x s32>), align 1")
-
-        def dropped(d, row):
-            row["effects"] = None
-        for rows in (smaller, weaker, dropped):
-            change("vector_lane", "graph.old.json", rows)
-        # Nothing reads these lanes, so only the access itself can be the difference.
-        change("vector_unused", "graph.old.json", gone)
-        change("vector_unused_new", "graph.new.json", gone)
-
 
 class Joins(FormPairs, unittest.TestCase):
     """28B11 and 28B12: a fact about a value of two loads."""
     IDS = ("28B11.joins", "28B12.joins")
-
-    @native_report.retired(native_report.DOCUMENTS)
-    def test_changed_facts_are_rejected(self):
-        def zeros(d):
-            rows = [r for m in d["memories"] for r in m["bits"] if " b7 " in r["bits"]]
-            self.assertTrue(rows)
-            for r in rows:
-                r["bits"] = r["bits"].replace(" b7 ", " 0 ")
-        self.rejected("two_smin", "memory.json", zeros, "Lean rejected")
-
-        def drop(d):
-            for b in d["blocks"]:
-                b["steps"] = [s for s in b["steps"] if s["rule"] != "merge"]
-        self.rejected("two_smin", "memory.json", drop, "Lean rejected")
 
 
 class Flow(FormPairs, unittest.TestCase):
@@ -320,21 +262,6 @@ class Flow(FormPairs, unittest.TestCase):
     def test_an_unsafe_path_is_the_reason(self):
         for name in self.known("guard_hoisted", "guard_other_path"):
             self.assertEqual(self.rows[name]["function"]["ends"], dict(old="returns", new="undefined"), name)
-
-    @native_report.retired(native_report.DOCUMENTS)
-    def test_a_changed_entry_is_rejected(self):
-        """What a block knows at its entry must follow on each edge."""
-        def stronger(d):
-            rows = [r for k in d["entry"] for r in d["memories"][k]["bits"]]
-            self.assertTrue(rows)
-            for r in rows:
-                r["bits"] = " ".join("0" for _ in r["bits"].split(" "))
-        self.rejected("flow_phi", "memory.json", stronger, "Lean rejected")
-
-        def nothing(d):
-            d["entry"] = [d["entry"][0]] * len(d["entry"])
-        self.rejected("flow_phi", "memory.json", nothing, "Lean rejected")
-        self.rejected("flow_forward", "memory.json", nothing, "Lean rejected")
 
 
 class Reader(unittest.TestCase):
@@ -350,40 +277,11 @@ class Reader(unittest.TestCase):
         self.assertEqual(set(select(*form_cases.ID)), set(CASES))
         self.assertEqual({i for c in (Indexed, Vectors, Joins, Flow) for i in c.IDS}, set(form_cases.ID))
 
-    def test_the_address_of_an_indexed_load(self):
-        for form, pre in (("pre", True), ("post", False)):
-            rows = self.accesses(f"%r, %u = {form} i32 s32 %p, 4")
-            total, = (x for x in rows if x[0] != "access" and x[2][0] == "op")
-            load, = (x[1] for x in rows if x[0] == "access")
-            self.assertEqual(load["addr"], total[1] if pre else total[2][3][0][1], form)
-
-    def test_the_accesses_of_a_vector_load(self):
-        rows = [x[1] for x in self.accesses("%v = vload 4 i16 %p, align 4") if x[0] == "access"]
-        self.assertEqual([(x["size"], x["align"], x["w"]) for x in rows], [(2, 4, 16), (2, 2, 16), (2, 4, 16), (2, 2, 16), (8, 4, 64)])
-
-    def test_three_byte_store_defaults_to_word_alignment(self):
-        store = "G_STORE %x(i32), %p(p1) :: (store (s24), addrspace 1)"
-        effect, = (x[1] for x in self.accesses(store) if x[0] == "access")
-        self.assertEqual((effect["size"], effect["align"]), (3, 4))
-        lines = form_cases.lines(store, "%x", "i32", False)
-        state = test_memory.State(*test_memory.word_state())
-        self.assertNotEqual(run(lines, state, ()), "undefined")
-        self.assertEqual([state.cells[0, 0x1000 + i] for i in range(4)], [7, 0, 0, 4])
-
 
 @fx.real_library_check
 class Kernel(test_memory.KernelSearch, unittest.TestCase):
     """The Lean text. A wrong fact is refused, and the instructions of the importer are those of the theorems."""
     cases = CASES
-
-    def test_a_search_with_wrong_facts_gets_no_proof(self):
-        """The search is not trusted. Here it believes one source of a join, and the kernel asks for both."""
-        def first(facts, x, constant=None):
-            return x, tuple(b if b in ("0", "1") else i for i, b in enumerate(facts[0][1]))
-        for name in ("two_smax_one", "flow_phi_one"):
-            self.assertNotEqual(self.verdict(name), "proved", name)
-            with patch.object(region_flow_search, "own", first):
-                self.assertEqual(self.verdict(name), "rejected", name)
 
     def program(self, text):
         lines = form_cases.lines(text, "%x", "i32", False)

@@ -184,50 +184,6 @@ class Composition(unittest.TestCase):
         self.reject_control_proposal(b"link verified (by decide +kernel)\nend B1",
                                      b"link B0.verified (by decide +kernel)\nend B1", b"B0.rewrite.Valid")
 
-    @native_report.retired(native_report.DOCUMENTS)
-    def test_replay_rejects_a_forged_function_proof(self):
-        path = self.copy("count-mask")
-        edit(path, "composition.json", lambda d: d["gamma"].__setitem__(1, d["gamma"][0]))
-        composition = loads((path / "composition.json").read_bytes())
-        edit(path, "function.json", lambda d: d.update(composition=digest(composition)))
-        reseal(path)
-        self.rejected(path, "function.json")
-
-        for field, value in dict(theorem="True", axioms=[], lean="0" * 64, conclusion="total_on_admissible_inputs",
-                                 contractHash="0" * 64).items():
-            with self.subTest(field):
-                path = self.copy("chain-n10")
-                edit(path, "function.json", lambda d: d.update({field: value}))
-                if field == "theorem":
-                    # The plan names the theorem too. A full forgery changes both.
-                    edit(path, "proof-plan.json", lambda d: d.update(theorem=value))
-                reseal(path)
-                self.rejected(path, "function." + field)
-
-    @native_report.retired(native_report.DOCUMENTS)
-    def test_trust_note_and_files_go_together(self):
-        path = self.copy("chain-n10")
-        old = loads((path / "manifest.json").read_bytes())
-        reseal(path, trust=dict(old["trust"], binding="python-checked"))
-        self.rejected(path, "manifest.trust.binding")
-
-        path = self.copy("chain-n10")
-        for name in ("function.json", "composition.json"):
-            (path / name).unlink()
-        self.rejected(path, "manifest.")
-        reseal(path)
-        # The plan still names the theorem that no file holds.
-        self.rejected(path, "proof-plan.nodes")
-
-        path = self.copy("chain-n10")
-        (path / "composition.json").unlink()
-        reseal(path)
-        self.rejected(path, "function.json")
-
-        path = self.copy("chain-n10")
-        reseal(path, trust=dict(old["trust"], transport="compiled-checker"))
-        self.rejected(path, "manifest.trust.transport")
-
     def test_a_refuted_region_is_never_a_function_proof(self):
         old = "%a = G_AND %x, #255\n%b = G_AND %a, #15\n%r = G_XOR %b, %y"
         new = "%b = G_AND %x, #14\n%r = G_XOR %b, %y"

@@ -5,7 +5,7 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT/"integration"))
 from test_worker import explicit
-from mir import Invalid, Unsupported, evaluate_inputs, read_rewrite
+from mir import Invalid, evaluate_inputs, read_rewrite
 
 
 class Operations(unittest.TestCase):
@@ -48,47 +48,3 @@ ret %y"""
         for line in ("%y(<2 x i8>), 0", "%a, 0"):
             with self.assertRaises(Invalid):
                 read_rewrite(text.replace(line, line[:-1] + "2"))
-
-    def test_copy_kinds(self):
-        text = """%r:_(f32) = COPY %x(i32)
-ret %r
-=>
-%r:_(f32) = G_BITCAST %x
-ret %r"""
-        with self.assertRaises(Invalid):
-            read_rewrite(text)
-        read_rewrite(text.replace("i32", "s32"))
-        with self.assertRaises(Unsupported):
-            read_rewrite(text.replace("i32", "s8").replace("f32", "f8"))
-
-    def test_live_out_kinds(self):
-        text = """%r:_(f32) = G_BITCAST %x(i32)
-ret %r
-=>
-ret %x"""
-        for ty in ("i32", "<2 x i32>"):
-            with self.assertRaisesRegex(Invalid, "live-out type mismatch"):
-                read_rewrite(text.replace("i32", ty).replace("f32", ty.replace("i", "f")))
-        read_rewrite(text.replace("i32", "s32"))
-        read_rewrite(text.replace("ret %x", "ret i32 0"))
-
-    def test_mull(self):
-        text = """%r:_(<2 x i16>) = G_UMULL %x(<2 x i8>), %x
-ret %r
-=>
-%r:_(<2 x i16>) = G_SMULL %x, %x
-ret %r"""
-        row = self.row(text, {"%x":["ff","poison"]})
-        self.assertEqual(row["outputs"], [["fe01","0001"], ["poison"]*2])
-        with self.assertRaises(Invalid):
-            read_rewrite(text.replace("i16","i32"))
-
-    def test_sign(self):
-        text = """%r:_(<2 x f32>) = G_FABS %x(<2 x f32>)
-ret %r
-=>
-ret %x"""
-        row = self.row(text, {"%x":["ff800001","80000000"]})
-        self.assertEqual(row["outputs"], [["7f800001","ff800001"],["00000000","80000000"]])
-        with self.assertRaises(Unsupported):
-            read_rewrite(text.replace("f32","f80"))

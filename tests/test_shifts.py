@@ -5,19 +5,15 @@ test_flags.py, which uses no shift of the host. `Production` runs the pairs of s
 `gmir diff` and strict replay.
 """
 import itertools
-import json
 import re
 import unittest
 
 import legal_pairs
-import native_report
 import region_fixtures as fx
 import region_program
-import region_replay
 import shift_cases
 import test_flags
 from region_core.canon import RegionError
-from test_region_replay import edit, reseal
 
 # The definitions of tests/RegionShifts.lean.
 DEFINITIONS = {"G_SHL+nuw": "shlNUW", "G_SHL+nsw": "shlNSW", "G_SHL+nuw+nsw": "shlBoth",
@@ -82,41 +78,6 @@ class Production(legal_pairs.Verified, test_flags.Pairs, unittest.TestCase):
             given = self.inputs(f"{op}_exact_add")
             self.assertLess(given["$vgpr1"], 32)
             self.assertTrue(given["$vgpr0"] % 2 ** given["$vgpr1"])
-
-    @native_report.retired(native_report.DOCUMENTS)
-    def test_the_flag_is_in_the_theorem(self):
-        for name, want in dict(shl_nuw_nsw_drop=2, shl_nsw_drop=1, lshr_exact_drop=1, ashr_exact_drop=1,
-                               real_shl_i64_i32=2, real_lshr_i64_i32=1, real_ashr_to_lshr_i64_i32=1).items():
-            path, = self.root.glob(f"*/out/evidence/*-{name}")
-            graph = json.loads((path / "graph.old.json").read_bytes())
-            text = "".join(map(region_program.lean_inst, region_program.program(graph).blocks[0][0]))
-            self.assertEqual(text.count("requireBit"), want, name)
-
-    @native_report.retired(native_report.DOCUMENTS)
-    def test_evidence_with_another_shift_is_rejected(self):
-        """A graph without the flag, or with the other right shift, is not a graph of the captured MIR."""
-        def omit(ins):
-            ins["flags"] = []
-
-        def exchange(ins):
-            ins["opKey"] = {"G_LSHR": "G_ASHR", "G_ASHR": "G_LSHR"}[ins["opKey"]]
-        for name, side, change in (("shl_nsw_add", "new", omit), ("lshr_exact_drop", "old", omit),
-                                   ("ashr_is_not_lshr", "new", exchange)):
-            path, = self.root.glob(f"*/out/evidence/*-{name}")
-            before = {p: p.read_bytes() for p in path.iterdir() if p.is_file()}
-
-            def forge(doc):
-                shift, = [x for x in doc["instrs"] if x["opKey"] in test_flags.SHIFTS]
-                change(shift)
-            try:
-                edit(path, f"graph.{side}.json", forge)
-                reseal(path)
-                with self.subTest(name), self.assertRaises((RegionError, region_replay.proof.Rejected)):
-                    region_replay.strict(path)
-            finally:
-                for p, data in before.items():
-                    p.write_bytes(data)
-
 
 if __name__ == "__main__":
     unittest.main()

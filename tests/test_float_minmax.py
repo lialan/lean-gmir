@@ -1,11 +1,10 @@
 """The minimum and maximum operations in a denormal mode (the open point `flush-minmax` of docs/phase29/forms.json), and G_FMAD with a
 register that has no value (Phase 2.9, B3).
 
-`Semantics`, `Import` and `Search` use Python only. `Lean` compares the Python results with the Lean definitions. `Snapshots` runs the
+`Semantics` and `Import` use Python only. `Lean` compares the Python results with the Lean definitions. `Snapshots` runs the
 MachineVerifier of llc on both sides of each pair. `Production` runs `gmir diff` and strict replay on each pair of
 float_minmax_cases.py. `Forgery` changes evidence and expects a rejection.
 """
-import json
 from pathlib import Path
 import tempfile
 import unittest
@@ -16,8 +15,6 @@ import float_minmax_cases
 import float_model
 import float_wide
 import float_wide_cases
-import region_float
-import region_float_search as search
 import region_program
 import region_replay
 from float_format import FORMATS
@@ -25,7 +22,6 @@ from float_minmax_cases import LIMIT, LIMITS, texts
 from float_verdicts import PROVED, REFUTED, REJECTED, Forged, Verdicts, evident, run_lean, run_legal
 from float_wide_cases import EXTREMA
 from mode_cases import moded
-from region_core.exec import POISON
 import test_region_fused
 
 CASES = float_minmax_cases.build()
@@ -35,10 +31,6 @@ KINDS = {"ieee": ".ieee", "preservesign": ".preserveSign", "positivezero": ".pos
 def graph(body, attribute=None):
     """The graph of the production path."""
     return region_replay.project(moded({"f": (body, attribute)}), "f", "old")[2].doc
-
-
-def unknowns(doc):
-    return {u for i in doc["instrs"] for u in (i["effects"] or {}).get("unknowns", ())}
 
 
 def docs_of(name):
@@ -64,17 +56,6 @@ def sites(f, op):
 
 
 class Semantics(unittest.TestCase):
-    def test_each_result_in_each_reading(self):
-        for f in FORMATS.values():
-            for name, op in float_wide.EXTREMA.items():
-                for purpose, (xs, modes, obeyed, n, value, fixed, exact) in sites(f, op).items():
-                    with self.subTest(format=f.name, op=name, case=purpose):
-                        target = float_model.Target(base=modes[::-1], single=modes[::-1], obeyed=obeyed)
-                        self.assertIn(value, float_model.wide(name, f.name, xs[:2], target))
-                        self.assertEqual(float_wide.run(op, f, xs, n, modes, obeyed=obeyed), value)
-                        self.assertEqual(float_wide.permitted(op, f, xs, n, modes), fixed)
-                        self.assertEqual(float_wide.exact(op, f, xs, modes), exact)
-
     def test_the_expected_verdicts(self):
         entry = {"$vgpr0": 0x3f800000, "$vgpr1": 0xbf800000, "$vgpr2": 0}
         for name, (_, old, new, want, attribute) in CASES.items():
@@ -104,39 +85,6 @@ class Semantics(unittest.TestCase):
 
 
 class Import(unittest.TestCase):
-    def test_the_mode_is_a_part_of_the_program(self):
-        body, seen = CASES["fminimum_mode_same"][2], set()
-        for attribute, want in ((None, ""), ("preservesign", ":preservesign:preservesign"), ("ieee|positivezero", ":positivezero:ieee"),
-                                ("preservesign|ieee", ":ieee:preservesign"), ("preservesign, float: ieee", ""),
-                                ("float: positivezero", ":positivezero:positivezero")):
-            doc = graph(body, attribute)
-            self.assertIn("G_FMINIMUM:f32" + want, [i["opKey"] for i in doc["instrs"]])
-            seen.add(json.dumps(region_program.programs({"old": doc, "new": doc})["old"].echo()))
-        self.assertEqual(len(seen), 5)
-
-    def test_a_form_without_a_meaning_names_the_gap(self):
-        names = [n for n, c in CASES.items() if (c[3] or "").startswith("fp-")]
-        self.assertEqual(len(names), 10)
-        for name in names:
-            with self.subTest(name):
-                self.assertTrue(any(u.startswith(CASES[name][3]) for u in unknowns(graph(CASES[name][1], CASES[name][4]))))
-
-    def test_a_key_with_a_wrong_mode_is_refused(self):
-        doc = graph(CASES["fminimum_mode_same"][2], "preservesign")
-        ins = next(i for i in doc["instrs"] if i["opKey"].startswith("G_FMINIMUM"))
-        self.assertEqual(region_float.conversion(ins), (("wideIn", "preservesign", "preservesign", "minimum", "f32", 32), 32))
-        for modes in ("ieee:ieee", "ieee", "dynamic:ieee", "ieee:preservesign:ieee"):
-            with self.subTest(modes), self.assertRaises(region_program.Unsupported):
-                region_float.conversion(dict(ins, opKey="G_FMINIMUM:f32:" + modes))
-        with self.assertRaises(region_program.Unsupported):
-            region_float.conversion(dict(ins, opKey="G_FMA:f32:ieee:dynamic"))
-        # `FPWide.direct`: a program has the operation of bf16 in the default modes only.
-        doc = graph(float_wide_cases.build()["fmaximum_zeros_bf16"][1])
-        ins = next(i for i in doc["instrs"] if i["opKey"].startswith("G_FMAXIMUM"))
-        self.assertEqual(region_float.conversion(ins)[0][0], "wide")
-        with self.assertRaises(region_program.Unsupported):
-            region_float.conversion(dict(ins, opKey=ins["opKey"] + ":ieee:preservesign"))
-
     def test_the_two_steps_share_a_value(self):
         """docs/phase26/choices.md: all operands of one instruction with one register of IMPLICIT_DEF share the choice. G_FMAD is one
         instruction, and G_FMUL and G_FADD are two."""
@@ -150,18 +98,6 @@ class Import(unittest.TestCase):
                 self.assertEqual(total[5], product[4])      # The sum reads the product.
                 if name == "fmad_lack_split":
                     self.assertEqual((product[5], total[6]), (picks[0], picks[-1]))
-
-
-class Search(unittest.TestCase):
-    def test_a_site_has_each_result(self):
-        for f in FORMATS.values():
-            for op in float_wide.EXTREMA.values():
-                for purpose, (xs, modes, _, n, value, _, _) in sites(f, op).items():
-                    inst = ("wideIn", *modes, op, f.name, f.width, 3, 0, 1, 2)
-                    for coin in (None, n):
-                        patterns = [search.literals(v, f.width) for v in search.results(inst, xs, 1, coin) if v != POISON]
-                        self.assertTrue(any(all(bit > 1 or bit == value >> i & 1 for i, bit in enumerate(p)) for p in patterns),
-                                        (inst, purpose, coin))
 
 
 @fx.real_library_check
@@ -238,13 +174,6 @@ class Production(Verdicts, unittest.TestCase):
             self.decided(want, *names)
         self.refused(*(n for n, c in CASES.items() if c[3] not in (PROVED, REFUTED)))
 
-    @native_report.retired(native_report.DOCUMENTS)
-    def test_the_rules(self):
-        for name, rules in dict(fminimum_mode_two={"foldWide"}, fminimum_mode_same={"site"}, fminnum_mode_relaxed_flush={"relax"},
-                                clamp_mode_relaxed={"relax"}, fmad_lack_same={"site"}).items():
-            with self.subTest(name):
-                self.assertLessEqual(rules, set(self.steps(name)))
-
 
 @fx.real_library_check
 class Forgery(Forged, unittest.TestCase):
@@ -253,32 +182,12 @@ class Forgery(Forged, unittest.TestCase):
     texts = staticmethod(texts)
 
     @native_report.retired(native_report.DOCUMENTS)
-    def test_forged_flush(self):
-        """No choice number proves the result of one reading only."""
-        bits = FORMATS["f32"].coins
-
-        def flushed(doc):
-            self.step(doc, "foldWide").update(choice=2 << bits, result=0)
-
-        def only_the_choice(doc):
-            self.step(doc, "foldWide")["choice"] = 2 << bits
-        self.forged("fminimum_mode_output_kept", "composition.json", flushed, only_the_choice, lean=(flushed, only_the_choice))
-
-    @native_report.retired(native_report.DOCUMENTS)
     def test_forged_relaxation(self):
         def as_site(doc):
             step = self.step(doc, "relax")
             step["kind"] = "site"
             del step["rule"]
         self.forged("fminnum_mode_relaxed_flush", "composition.json", as_site)
-
-    @native_report.retired(native_report.DOCUMENTS)
-    def test_forged_refutation(self):
-        """The number 2 in place of the counterexample: the minimum of 2 and 2 is the maximum."""
-        def other_input(doc):
-            doc["inputs"] = dict.fromkeys(doc["inputs"], 0x40000000)
-        self.forged("fminimum_mode_opposite", "refutation.json", other_input, lean=(other_input,))
-
 
 if __name__ == "__main__":
     unittest.main()

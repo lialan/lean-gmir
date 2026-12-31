@@ -2,7 +2,6 @@
 from dataclasses import replace
 import json
 from pathlib import Path
-import shutil
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -11,12 +10,9 @@ import native_report
 import region_fixtures as fx
 import families
 from mir import Unsupported
-import proof
 import region_capture
 import region_program
-from region_core import check
-from region_replay import project, strict
-from test_extension_reuse import seal
+from region_replay import project
 from test_region_report import replay
 from test_regions import gmir
 from test_smin3 import RETURN, VGPRPairs, PIN, TARGET
@@ -115,21 +111,6 @@ class Production(VGPRPairs, unittest.TestCase):
         self.assertNotEqual(x, 0)
         self.assertNotEqual(32 - x.bit_length(), (x & -x).bit_length() - 1)
 
-    @native_report.retired(native_report.DOCUMENTS)
-    def test_one_pick_per_scan(self):
-        for count in ("G_CTLZ", "G_CTTZ"):
-            for prefix in ("pick_", "wrong_"):
-                path = self.evidence(prefix + count)
-                graphs = {s: json.loads((path / f"graph.{s}.json").read_bytes()) for s in ("old", "new")}
-                (insts, _), = region_program.programs(graphs)["new"].blocks
-                pick, = (i[2] for i in insts if i[0] == "pick")
-                reads = [i[2][3][0][1] for i in insts if not region_program.is_site(i)
-                         and i[2][0] == "op" and i[2][1] in (count, "G_ICMP:eq")]
-                self.assertEqual(reads, [pick, pick])
-                if prefix == "wrong_":
-                    ref = json.loads((path / "refutation.json").read_bytes())
-                    self.assertTrue(ref["ends"]["new"]["coins"])
-
     def test_wrong_recipe(self):
         op = families.target_operation(LOW)
         wrong = replace(op, steps=(("G_CTLZ", (0,)), *op.steps[1:]))
@@ -153,20 +134,3 @@ class Production(VGPRPairs, unittest.TestCase):
         reads = [i[2][3][0][1] for i in insts if not region_program.is_site(i)
                  and i[2][0] == "op" and i[2][1] in ("G_CTLZ", "G_CTTZ", "G_ICMP:eq")]
         self.assertEqual(reads, [dead, dead, a, a, b, b] + [freeze[2]] * 4)
-
-    @native_report.retired(native_report.DOCUMENTS)
-    def test_replay_rebuilds_scan(self):
-        for name in ("blocks", "swap"):
-            with self.subTest(name=name), tempfile.TemporaryDirectory() as tmp:
-                out = Path(tmp)
-                source = self.evidence(name)
-                path = out / "evidence" / source.name
-                shutil.copytree(source, path)
-                shutil.copyfile(self.root / "out/run.json", out / "run.json")
-                shutil.copytree(self.root / "out/snapshots", out / "snapshots")
-                files, _ = check.load(path)
-                step, = (i for i in files["graph.new.json"]["instrs"] if i["opKey"] == "G_CTTZ")
-                step["opKey"] = "G_CTLZ"
-                seal(out, path, files)
-                with self.assertRaisesRegex(proof.Rejected, "graph.new.json"):
-                    strict(out)

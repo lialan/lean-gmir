@@ -224,19 +224,6 @@ class Compute(unittest.TestCase):
             self.assertEqual(hashlib.sha256((self.FIXTURE / name).read_bytes()).hexdigest(), row["sha256"], name)
         self.assertRegex(doc["compiler"]["sha256"], "^[0-9a-f]{64}$")
 
-    @native_report.retired(native_report.DOCUMENTS)
-    def test_the_effects_are_a_load_and_a_store_in_global_memory(self):
-        for name, size in dict(load_compute_store=1, add_twice=4).items():
-            path, = (self.root / "out").glob(f"**/evidence/*-{name}")
-            contract = json.loads((path / "contract.json").read_bytes())
-            self.assertEqual((contract["observations"], contract["memory"]["spaces"]), ([], [1]))
-            self.assertEqual({k: contract["memory"][k] for k in region_memory.MODEL}, region_memory.MODEL)
-            for side in ("old", "new"):
-                graph = json.loads((path / f"graph.{side}.json").read_bytes())
-                self.assertEqual([(e["kind"], e["place"], e["size"], e["align"]) for e in region_memory.effects(graph).values()],
-                                 [("load", ("space", 1), size, size), ("store", ("space", 1), 4, 4)], (name, side))
-                self.assertIn("G_ADD", [x["opKey"] for x in graph["instrs"]])
-
     def test_the_pass_is_proved_and_replayed(self):
         rows, answers = self.found[None]
         for name in self.FUNCTIONS:

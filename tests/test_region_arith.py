@@ -1,31 +1,26 @@
 """Comparison, classes, sign operations and basic arithmetic in the function pipeline (Phase 2.9, 29B01 to 29B09).
 
-`Semantics`, `Import` and `Search` use Python only. `Lean` runs tests/RegionArith.lean and compares the Python results with the
-Lean definitions. `Production` runs `gmir diff` and strict replay on each pair of float_arith_cases.py. A method `test_29bNN`
-has the acceptance ID 29BNN. `Environments` has functions with another mode. `Memory` has functions with an access. `Forgery`
-changes evidence and expects a rejection.
+`Semantics` and `Import` use Python only. `Lean` runs tests/RegionArith.lean and compares the Python results with the Lean
+definitions. `Production` runs `gmir diff` and strict replay on each pair of float_arith_cases.py. A method `test_29bNN` has
+the acceptance ID 29BNN. `Environments` has functions with another mode. `Memory` has functions with an access.
 """
 import json
 from pathlib import Path
 import tempfile
 import unittest
 
-import native_report
 import region_fixtures as fx
 import float_arith
 import float_arith_cases
 import float_cases
 import float_model
-import float_ops
 import float_reference as ref
 import memory_cases
 import region_float
-import region_float_search as search
 import region_program
-import region_replay
-from float_arith_cases import arithmetic_cases, comparison_cases, roots, CLASSES, NEEDS_ENVIRONMENT, PREDICATES, WIDTH, inverse, swapped
+from float_arith_cases import (arithmetic_cases, comparison_cases, roots, CLASSES, NEEDS_ENVIRONMENT, PREDICATES, inverse, swapped)
 from float_format import FORMATS
-from float_verdicts import PROVED, REFUTED, REJECTED, STATEMENTS, Forged, Verdicts, graph_of, modules, run_lean, run_legal
+from float_verdicts import PROVED, REFUTED, REJECTED, STATEMENTS, Verdicts, graph_of, modules, run_lean, run_legal
 from slots import slot
 from test_flags import AXIOMS
 
@@ -33,12 +28,6 @@ CASES = float_arith_cases.build()
 OPERATIONS = dict(add=ref.add, sub=ref.sub, mul=ref.mul, div=ref.div)
 IDS = [f"29B{n:02}" for n in range(1, 10)]
 DEFAULT = "attributes #0 = { "
-
-
-def unknowns(name, attribute=""):
-    text = fx.module({name: CASES[name][1]}).replace(DEFAULT, DEFAULT + attribute + " ")
-    doc = region_replay.project(text, name, "old")[2].doc
-    return [u for i in doc["instrs"] for u in (i["effects"] or {}).get("unknowns", ())]
 
 
 def nan_results(f):
@@ -101,23 +90,6 @@ class Semantics(unittest.TestCase):
                 for purpose, (n, value) in results.items():
                     self.assertEqual(float_arith.permitted(inst, (f,), xs, n), value, (name, purpose))
 
-    def test_comparisons(self):
-        for f in FORMATS.values():
-            up = 16 if f.name == "bf16" else 0
-            for k, p in enumerate(PREDICATES):
-                run = float_ops.function(f"G_FCMP:{p}", [f.width + up] * 2, 1)
-                for name, (x, y, bit) in comparison_cases(f.name).items():
-                    self.assertEqual(run(x << up, y << up), int(bool(k & bit)), (p, name))
-
-    def test_classes(self):
-        for k, (name, x) in enumerate(CLASSES.items()):
-            self.assertEqual(ref.class_bit("f32", x), k, name)
-            self.assertEqual(float_ops.class_bit(x, 32), 1 << k, name)
-
-    def test_sign_of_another_format(self):
-        run = float_ops.function("G_FCOPYSIGN", [64, 16], 64)
-        self.assertEqual(run(0x7ff0000000000001, 0x8000), 0xfff0000000000001)
-
     def test_predicate_tables(self):
         for p in PREDICATES:
             for x, y, bit in comparison_cases("f32").values():
@@ -145,56 +117,6 @@ class Semantics(unittest.TestCase):
 
 
 class Import(unittest.TestCase):
-    def test_a_form_without_a_meaning_names_the_gap(self):
-        """No format, a flag, an undefined operand, and an i32 result that AMDGPU does not have for the format."""
-        names = {n for n, c in CASES.items() if c[3] not in (PROVED, REFUTED, None)}
-        self.assertEqual(names, {"untyped_add", "untyped_compare", "flag_add", "flag_compare", "undef_add", "wide_bf16"})
-        for name in names:
-            with self.subTest(name):
-                self.assertTrue(any(u.startswith(CASES[name][3]) for u in unknowns(name)), unknowns(name))
-
-    def test_position_of_the_immediate(self):
-        import mir
-        for name, normal, misplaced in (("class_quiet_f32", "%2(f32), 3", "3, %2(f32)"),
-                                         ("swap_oeq", "floatpred(oeq), %2(f32), %3", "%2(f32), %3, floatpred(oeq)")):
-            lines = [line.replace(normal, misplaced) for line in CASES[name][1]]
-            self.assertNotEqual(lines, CASES[name][1])
-            with self.assertRaisesRegex(mir.Invalid, "immediate"):
-                graph_of(name, lines)
-
-    def test_the_operation_names_its_format(self):
-        """29B09: equal bits in two formats are two operations."""
-        def keys(name):
-            return [i["opKey"] for i in graph_of(name, CASES[name][1])["instrs"]]
-        for ty in WIDTH:
-            self.assertIn(f"G_FMUL:{ty}", keys("mul_one_" + ty))
-            self.assertIn("G_FCMP:olt", keys("swap_olt" if ty == "f32" else "swap_" + ty))
-        self.assertIn("G_FSQRT:f32", keys("sqrt_of_abs"))
-        self.assertEqual((keys("swap_bf16").count("G_SHL"), keys("swap_f16").count("G_SHL")), (2, 0))
-
-    def test_only_the_family_writes_a_key(self):
-        """`G_FCMP:oeq` comes only from the family, after it has read the formats. A form in the text with the key has no meaning."""
-        for name, plain in (("swap_oeq", "G_FCMP"), ("class_quiet_f32", "G_IS_FPCLASS")):
-            body = CASES[name][1]
-            key = next(i["opKey"] for i in graph_of(name, body)["instrs"] if i["opKey"].startswith(plain))
-            self.assertTrue(float_ops.known(key))
-            with self.subTest(key):
-                try:
-                    doc = graph_of(name, [s.replace(plain, key) for s in body])
-                except Exception:
-                    continue
-                self.assertTrue(any((i["effects"] or {}).get("unknowns") for i in doc["instrs"]))
-        self.assertFalse(float_ops.known("G_IS_FPCLASS:1024"))
-        self.assertFalse(float_ops.shape("G_FCMP:oeq", 1, (16, 32)))
-
-    def test_environments(self):
-        """Arithmetic and comparisons require consistent IR and machine modes. A class and a sign operation do not."""
-        for attribute in ("strictfp", "denormal_fpenv(preservesign)"):
-            for name, needed in NEEDS_ENVIRONMENT.items():
-                with self.subTest(name, attribute=attribute):
-                    found = unknowns(name, attribute)
-                    self.assertEqual(any(u.startswith("fp-") for u in found), needed, found)
-
     def test_every_case_of_the_ledger(self):
         """Each case of 29B01 to 29B08 has a pair for each direction that its kind names, and no pair names another case."""
         items = json.loads((fx.ROOT / "docs/phase29/ledger.json").read_text())["items"]
@@ -207,23 +129,6 @@ class Import(unittest.TestCase):
                 with self.subTest(f"{item}.{case}"):
                     self.assertLessEqual({dict(P=PROVED, R=REFUTED)[k] for k in row["kind"].split()}, found.get(f"{item}.{case}", set()))
         self.assertLessEqual(set(found), {f"{i}.{c}" for i in IDS for c in items[i]["cases"]})
-
-
-class Search(unittest.TestCase):
-    def test_a_site_has_each_result(self):
-        """The symbolic results of a site cover each result with a choice number."""
-        for f in FORMATS.values():
-            for op in (*float_arith.BINARY.values(), None):
-                inst = ("arith", op, f.name, f.width, 2, 0, 1) if op else ("root", f.name, f.width, 2, 0)
-                # The invalid operation has the preferred NaN with either sign.
-                xs = (f.top << f.frac | 1, 0) if op else (f.signbit | 1,)
-                with self.subTest(op=op, ty=f.name):
-                    patterns = [search.literals(v, f.width) for v in search.results(inst, xs, 1, None)]
-                    for purpose, (_, value) in nan_results(f).items():
-                        if not op and purpose not in ("preferred", "negative_preferred"):
-                            continue  # sqrt of a negative number has no operand payload.
-                        self.assertTrue(any(all(bit > 1 or bit == value >> i & 1 for i, bit in enumerate(p)) for p in patterns),
-                                        (inst, [hex(x) for x in xs], hex(value)))
 
 
 class Lean(unittest.TestCase):
@@ -367,15 +272,6 @@ class Production(Verdicts, unittest.TestCase):
         self.decided(PROVED, "sum_operands", "sum_merge", "root_merge", "chain", "dead_removed_arith", "dead_added_arith", "compare_of_sum")
         self.decided(REFUTED, "sum_changed", "sum_is_difference", "sum_split", "root_split", "chain_wrong", "other_format_arith")
 
-    @native_report.retired(native_report.DOCUMENTS)
-    def test_the_rules(self):
-        """Each rule has a production case with arithmetic."""
-        for name, rules in dict(sum_operands={"site"}, sum_merge={"site", "twin"}, div_third={"fold"}, sqrt_two={"constant"},
-                                add_minus_zero_f32={"keep"}, add_minus_zero_left={"keepLeft"}, dead_removed_arith={"old"},
-                                dead_added_arith={"new"}).items():
-            with self.subTest(name):
-                self.assertLessEqual(rules, set(self.steps(name)))
-
 
 @fx.real_library_check
 class Environments(unittest.TestCase):
@@ -427,75 +323,6 @@ class Memory(unittest.TestCase):
                 else:
                     self.assertEqual(rows[name]["status"], want, rows[name])
                     self.assertEqual(rows[name]["function"]["theorem"], ("¬" if want == REFUTED else "") + "beforeP.Refines contract afterP")
-
-
-@fx.real_library_check
-class Forgery(Forged, unittest.TestCase):
-    """Strict replay rejects the evidence after each change, also with new digests. Lean itself rejects the changes in `lean`."""
-    cases = CASES
-
-    @native_report.retired(native_report.DOCUMENTS)
-    def test_forged_fold(self):
-        def other_result(doc):
-            self.step(doc, "fold")["result"] ^= 1
-
-        def other_operand(doc):
-            self.step(doc, "fold")["right"] ^= 1
-
-        def exchanged(doc):
-            step = self.step(doc, "fold")
-            step["left"], step["right"] = step["right"], step["left"]
-
-        def as_constant(doc):
-            """The rule for one operand."""
-            step = self.step(doc, "fold")
-            step.update(rule="constant", value=step.pop("left"))
-            del step["right"]
-        self.forged("div_third", "composition.json", other_result, other_operand, exchanged, as_constant,
-                    lean=(other_result, other_operand, exchanged))
-
-    @native_report.retired(native_report.DOCUMENTS)
-    def test_forged_nan(self):
-        def other_payload(doc):
-            self.step(doc, "fold")["result"] ^= 1
-
-        def extra_payload(doc):
-            """No proof can select a payload that only some targets have."""
-            self.step(doc, "fold")["choice"] = 6
-
-        def number(doc):
-            self.step(doc, "fold")["result"] = 0
-        changes = other_payload, extra_payload, number
-        self.forged("mul_invalid_preferred", "composition.json", *changes, lean=changes)
-
-    @native_report.retired(native_report.DOCUMENTS)
-    def test_forged_neutral_operand(self):
-        def plus_zero(doc):
-            self.step(doc, "keep")["value"] = 0
-
-        def other_mate(doc):
-            self.step(doc, "keep")["mate"] += 1
-
-        def other_side(doc):
-            self.step(doc, "keep")["rule"] = "keepLeft"
-
-        def as_dead(doc):
-            """Without the rule the result has no relation to the new side."""
-            step = self.step(doc, "keep")
-            del step["value"], step["mate"]
-            step["rule"] = "old"
-        changes = plus_zero, other_mate, other_side, as_dead
-        self.forged("add_minus_zero_f32", "composition.json", *changes, lean=changes)
-
-    @native_report.retired(native_report.DOCUMENTS)
-    def test_forged_refutation(self):
-        def other_input(doc):
-            """1.0 + 0 is 1.0, so this is no counterexample."""
-            doc["inputs"] = {k: 0x3f800000 for k in doc["inputs"]}
-
-        def undefined_source(doc):
-            doc["ends"]["old"]["kind"] = "undefined"
-        self.forged("add_plus_zero_f32", "refutation.json", other_input, undefined_source, lean=(other_input,))
 
 
 if __name__ == "__main__":

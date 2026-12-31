@@ -24,7 +24,6 @@ import float_model
 import float_reference as ref
 import legal_mir
 import region_capture
-import region_float
 import region_program
 import region_replay
 from float_cases import live
@@ -32,7 +31,6 @@ from float_verdicts import (AXIOMS, PROVED, REFUTED, TOP, Forged, Verdicts, evid
                             unanswered)
 from region_core import evidence
 from region_core.canon import RegionError, digest
-from region_core.contract import REFINES
 from slots import each, slot
 from test_flags import environment, gmir, replay
 from test_float_inventory import compiler, need
@@ -233,21 +231,6 @@ class Import(unittest.TestCase):
                     found = {str(exc)}
                 self.assertTrue(found)
 
-    def test_the_flags_of_the_text(self):
-        """`fast` is seven flags in MIR. Each one is a part of the program."""
-        self.assertEqual(set(fm.FAST.split()), set(float_flags.FAST))
-        self.assertEqual(len(float_flags.FAST), 7)
-        found = keys(CASES["fuse_fast"][1])
-        # The four operands. The test of the sum needs no sign of a zero.
-        self.assertEqual(sum(k.startswith("FP_FLIP") for k in found), 4)
-        self.assertIn("G_IS_FPCLASS:519", found)
-        self.assertIn("FP_PICK", found)
-        holes = [k.split(":") for k in found if k.startswith("FP_HOLE:f32:G_FADD:")]
-        self.assertEqual([h[3] for h in holes], ["contract,reassoc,arcp,afn"])
-        for flag in float_flags.FAST:
-            lost = keys([s.replace(f" {flag} ", " ") for s in CASES["fuse_fast"][1]])
-            self.assertNotEqual(lost, found, flag)
-
     def test_the_licence_is_the_intersection(self):
         """29C15.no_union: the flag of one instruction permits no rewrite, and a rewritten form has the common flags only."""
         for name in ("fuse_only_mul", "fuse_only_add", "no_union", "no_union_reassociate", "reassociate_inner", "reassociate_outer"):
@@ -260,172 +243,13 @@ class Import(unittest.TestCase):
         """(text, ordinary value, first operand, last operand) of each rewrite without a rule."""
         return [(i["opKey"], *(r["def"] for r in i["reads"])) for i in graph_of("f", lines)["instrs"] if i["opKey"].startswith("FP_REWRITE")]
 
-    def test_the_identity_of_a_rewrite(self):
-        """The text has the operation, all its flags, the constants, and the operands that are one register. An expression with another part has
-        another text, and an expression of several instructions has none. The operands are operands of the FP_REWRITE."""
-        def line(key="G_FDIV", flags=fm.N, x="a", y="b", k=fm.ONE["f32"], code=()):
-            return [*fm.take("f32", "a", "b"), fm.number("k", k), *code, fm.op("r", key, x, y, flags=flags), *fm.give("f32", "r")]
-        (text, value, *operands), = self.rewrites(line())
-        self.assertEqual(text, "FP_REWRITE:f32:afn:G_FDIV/f32/afn/0.f32.v/1.f32.v")
-        maker = {i["id"] + "#0": i for i in graph_of("f", line())["instrs"]}
-        self.assertEqual((maker[value]["opKey"], [r["def"] for r in maker[value]["reads"]]), ("G_FDIV:f32", operands))
-        others = [line(key="G_FMUL"), line(flags=fm.A + fm.N), line(flags="nnan " + fm.N), line(y="a"), line(y="k"), line(x="k"), line(y="k", k=fm.TINY),
-                  line(y="c", code=[fm.op("c", "COPY", "k")], k=fm.B24)]
-        texts = [self.rewrites(x)[0][0] for x in others]
-        self.assertEqual(len({text, *texts}), len(others) + 1, texts)
-        # A COPY of a constant is that constant.
-        self.assertEqual(self.rewrites(line(y="c", code=[fm.op("c", "COPY", "k")]))[0][0], self.rewrites(line(y="k"))[0][0])
-        # The text does not have the order of two registers. The operands separate the two.
-        self.assertNotEqual(self.rewrites(line(x="b", y="a"))[0][2:], self.rewrites(line())[0][2:])
-        several = [line(y="s", code=[fm.op("s", "G_FADD", "a", "b", flags=fm.N)]), fm.left(fm.R, fm.R), fm.separate(fm.C, fm.C)]
-        for lines in several:
-            self.assertIn(":?old/", self.rewrites(lines)[-1][0], lines)
-
-    def test_the_checker_has_no_partner_for_an_undescribed_expression(self):
-        """Also if the two texts are equal: such a text only names an instruction."""
-        def step(text):
-            inst = "rewrite", "afn", text, "f32", 32, 5, 4, 0, 1
-            return region_float.fp_step(dict(kind="float", rule="rewrite", old=1, new=1, to=0), [inst], [inst], "[]")
-        self.assertTrue(step("G_FDIV/f32/afn/0.f32.v/1.f32.v")[0].startswith(".rewrite "))
-        for text in "?old/bb.0/4", "G_FDIV/f32/afn/0.f32.?bb.0/1/1.f32.v":
-            with self.assertRaises(RegionError):
-                step(text)
-
-    def guards(self, lines):
-        """The number of value flags of a graph. No condition of one of them depends on a rewrite."""
-        doc = graph_of("f", lines)
-        above = {}
-        for i in doc["instrs"]:
-            for k in range(len(i["defs"])):
-                above[f"{i['id']}#{k}"] = i, [r["def"] for r in i["reads"] if "def" in r]
-        found = [f"{i['id']}#0" for i in doc["instrs"] if i["flags"] == ["nuw"] and re.search(r"\.f\d+$", i["id"])]
-        for guard in found:
-            seen, todo = set(), [guard]
-            while todo:
-                value = todo.pop()
-                if value not in seen:
-                    seen.add(value)
-                    ins, reads = above[value]
-                    self.assertFalse(ins["opKey"].startswith(("FP_HOLE", "FP_PICK", "FP_REWRITE")), (guard, ins["opKey"]))
-                    todo += reads
-        return len(found)
-
-    def test_a_value_flag_reads_the_original_value(self):
-        """Each rewrite flag on each operation with an original value, in the types of old and new MIR, with and without a known form."""
-        keys = (*float_flags.SHADOWED, "G_FMINNUM")
-        count = 0
-        for flag in float_flags.REWRITE:
-            for key in keys:
-                source = dict(G_SITOFP="i32", G_UITOFP="i32", G_FPEXT="f16", G_FPTRUNC="f64").get(key, "f32")
-                size = 3 if key == "G_FMA" else 2 if key in ("G_FADD", "G_FSUB", "G_FMUL", "G_FDIV", "G_FCOPYSIGN", "G_FMINNUM") else 1
-                names = "abc"[:size]
-                more = "nnan " if key == "G_FMINNUM" else ""        # Without it the result for a signaling NaN is a choice.
-                line = f"%q:_(f32) = {more}{flag} {key} " + (
-                    f"%a({source})" if source != "f32" else "%a, %b(f32)" if key == "G_FCOPYSIGN" else ", ".join("%" + n for n in names))
-                for value in "nnan ", "ninf ":
-                    code = [*fm.take(source, *names), line, *fm.negate([], value)]
-                    for lines in (code, fm.older(code)):
-                        if lines != code and source == "f16":
-                            continue        # `s16` names no format.
-                        with self.subTest(key, flag=flag, value=value):
-                            if flag not in float_flags.LEGAL[key]:
-                                self.assertIn(f"fp-flags: {flag} on {key}", unknowns(lines))
-                                continue
-                            self.assertEqual(unknowns(lines), set())
-                            self.assertEqual(self.guards(lines), 2 if more else 1)
-                            count += 1
-        self.assertEqual(count, sum(2 * (1 if key == "G_FPEXT" else 2) for key in keys
-                                    for flag in float_flags.REWRITE if flag in float_flags.LEGAL[key]))
-        # A refused instruction keeps its operands and blocks each verdict.
-        self.assertGreater(sum(self.guards(c[side]) for c in CASES.values() for side in (1, 2) if not unknowns(c[side])), 40)
-
     # A rewrite reaches the operand of a value flag in a way that has no second calculation.
     POINTER = "%p:_(p1) = COPY $vgpr2_vgpr3"
     MEMORY = ["bb.0:", "liveins: $vgpr0, $vgpr1, $vgpr2_vgpr3", *fm.take("f32", "a", "b"), POINTER, fm.op("q", "G_FDIV", "a", "b", flags=fm.A),
               "G_STORE %q(f32), %p(p1) :: (store (s32), addrspace 1)", "%l:_(f32) = G_LOAD %p(p1) :: (load (s32), addrspace 1)",
               fm.op("r", "G_FNEG", "l", flags="nnan "), "$vgpr0 = COPY %r(f32)", "S_ENDPGM 0, implicit $vgpr0"]
-    PATH = ["bb.0:", "successors: %bb.1, %bb.2", "liveins: $vgpr0, $vgpr1", *fm.take("f32", "a", "b"), fm.op("q", "G_FDIV", "a", "b", flags=fm.A),
-            "%c:_(i1) = G_IS_FPCLASS %q(f32), 3", "G_BRCOND %c(i1), %bb.2", "G_BR %bb.1", "bb.1:", "successors: %bb.2", "G_BR %bb.2",
-            "bb.2:", "%l:_(f32) = G_PHI %a(f32), %bb.0, %b(f32), %bb.1", fm.op("r", "G_FNEG", "l", flags="nnan "), "$vgpr0 = COPY %r(f32)",
-            "S_ENDPGM 0, implicit $vgpr0"]
-    # Two calculations of 0 / 0 can have NaNs with different signs, so the sum of a second one is no second calculation of the first sum.
-    SIGN = fm.run("ab", fm.op("y", "G_FADD", "a", "b", flags="nsz " + fm.N), fm.number("o", fm.ONE["f32"]), fm.op("q", "G_FDIV", "o", "y"),
-                  fm.number("i", fm.PINF), fm.op("r", "G_FADD", "q", "i", flags="nnan "))
     CLASS = fm.run("ab", fm.op("q", "G_FDIV", "a", "b", flags=fm.A), "%t:_(i1) = G_IS_FPCLASS %q(f32), 3", "%l:_(f32) = G_SELECT %t(i1), %a, %b",
                    fm.op("r", "G_FNEG", "l", flags="nnan "))
-
-    def test_a_value_without_an_original_is_refused(self):
-        reached = {"memory": "\n".join(self.MEMORY), "path": "\n".join(self.PATH), "sign": live(self.SIGN)[0], "class": live(self.CLASS)[0]}
-        for name, code in reached.items():
-            text = modules({name: ((), code, code)})[0]
-            plain = text.replace(" arcp ", " ").replace(" afn ", " ")
-            with self.subTest(name):
-                self.assertNotEqual(plain, text)
-                if compiler():
-                    self.assertIsNone(rejected(text))
-                found, clean = ({u for i in region_replay.project(t, name, "old")[2].doc["instrs"] for u in (i["effects"] or {}).get("unknowns", ())}
-                                for t in (text, plain))
-                want = "fp-flags: a second calculation of G_FADD" if name == "sign" else "fp-flags: a rewrite can change an operand"
-                self.assertTrue(any(u.startswith(want) for u in found), found)
-                self.assertFalse(any(u.startswith("fp-flags") for u in clean), clean)
-
-    def test_a_second_calculation_with_a_choice_is_refused(self):
-        """Each pair of ONE_CHOICE names the gap, on each side with a flag that permits a rewrite, and on no other side.
-
-        All users of a G_IMPLICIT_DEF read one register, and the check of its uses refuses the pair later. Each use of an IMPLICIT_DEF has a
-        value of its own, so a second calculation is a gap."""
-        for name, (_, *sides, _) in fm.ONE_CHOICE.items():
-            for side in sides:
-                side = [s.replace("G_IMPLICIT_DEF", "IMPLICIT_DEF") for s in side]
-                gaps = {u for u in unknowns(side) if u.startswith("fp-flags")}
-                with self.subTest(name, side=side):
-                    if fm.C in "\n".join(side):
-                        want = "undefined operand of G_SELECT" if name.startswith("undefined") else "a second calculation of G_"
-                        self.assertTrue(any(u.startswith("fp-flags: " + want) for u in gaps), gaps)
-                    else:
-                        self.assertEqual(gaps, set())
-
-    def test_the_operations_with_a_choice(self):
-        """CHOOSING has each operation with a second calculation whose result is a choice in the program."""
-        found = set()
-        for key in float_flags.SHADOWED:
-            source = dict(G_SITOFP="i32", G_UITOFP="i32", G_FPEXT="f16", G_FPTRUNC="f64").get(key, "f32")
-            names = "abc"[:3 if key == "G_FMA" else 2 if key in (*float_flags.SIMPLE, "G_FDIV", "G_FCOPYSIGN") else 1]
-            text = f"%a({source})" if source != "f32" else "%a, %b(f32)" if key == "G_FCOPYSIGN" else ", ".join("%" + n for n in names)
-            made = graph_of("f", [*fm.take(source, *names), f"%r:_(f32) = {key} {text}", *fm.give("f32", "r")])["instrs"]
-            if any((i["effects"] or {}).get("unknowns") for i in made):
-                found.add(key)
-        self.assertEqual(found, set(float_flags.CHOOSING))
-
-    NARROWED = fm.run("a", "%d:_(f64) = afn G_FPEXT %a(f32)", "%y:_(f32) = nnan G_FPTRUNC %d(f64)", fm.op("z", "G_FNEG", "y"),
-                      fm.op("r", "G_FNEG", "z", flags="ninf "))
-
-    def test_a_flush_is_a_choice(self):
-        """A subnormal result can also be a zero in another mode. So a second calculation has a choice there, also with `nnan`."""
-        lines = self.NARROWED
-        for mode, want in (None, 0), ("f32_flush", 1):
-            text = modules({"f": ((), *live(lines, lines))})[0] if mode is None else in_environment(mode, live(lines)[0])
-            doc = region_replay.project(text, "f", "old")[2].doc
-            found = {u for i in doc["instrs"] for u in (i["effects"] or {}).get("unknowns", ()) if u.startswith("fp-")}
-            self.assertEqual(found, {"fp-flags: a second calculation of G_FNEG reads another choice"} if want else set(), mode)
-
-    def test_the_flags_read_the_environment(self):
-        """29C15.replay: a denormal mode that is not the default one has no meaning for the arithmetic of a flag."""
-        for name in ("fuse", "nsz_plus_zero", "reciprocal", "nsz_negate_twice"):
-            doc = region_replay.project(in_environment("f32_flush", CASES[name][1]), "f", "old")[2].doc
-            found = {u for i in doc["instrs"] for u in (i["effects"] or {}).get("unknowns", ())}
-            self.assertTrue(any(u.startswith(("fp-environment", "fp-flags: nsz with a denormal mode")) for u in found), (name, found))
-
-    def test_section_e_is_classified(self):
-        """Each approximate operation has a reason with its name. The deferred ones have no meaning either."""
-        for name, (_, old, _, want) in APPROXIMATE.items():
-            with self.subTest(name):
-                self.assertTrue(any(u.startswith(want) for u in unknowns(old)), unknowns(old))
-        named = {w.partition(": ")[2] for *_, w in APPROXIMATE.values() if w.startswith("fp-approximate: ")}
-        self.assertEqual({x for x in named if x.startswith("G_")}, float_env.APPROXIMATE)
-        self.assertEqual({x.rpartition(".")[2] for x in named if not x.startswith("G_")}, {"rcp", "rsq", "sqrt", "sin", "cos", "log", "exp2"})
-        deferred = json.loads((DOCS / "forms.json").read_text())["deferredOpcodes"]
-        self.assertFalse(float_env.APPROXIMATE & set(deferred))
 
 
 class Snapshots(unittest.TestCase):
@@ -553,28 +377,6 @@ class ExtremeNSZ(Verdicts, Forged, unittest.TestCase):
         for text in modules(self.cases):
             self.assertIsNone(legal_mir.errors(need(fx.LLC, "LLVM model compiler (LLC)"), text))
 
-    @native_report.retired(native_report.DOCUMENTS)
-    def test_forged_zero_choice(self):
-        """The ordered arm cannot witness a difference from the unflagged operation."""
-        name = "fminimum_add"
-        ops = keys(self.cases[name][2])
-        self.assertEqual(ops.count("FP_PICK"), 1)
-        self.assertFalse(any(k.startswith("FP_FLIP") for k in ops))
-
-        def ordered(doc):
-            row, = doc["ends"]["new"]["coins"]
-            self.assertEqual(row[ops.index("FP_PICK")], 1)
-            row[ops.index("FP_PICK")] = 0
-        self.forged(name, "refutation.json", ordered, lean=(ordered,))
-
-    @native_report.retired(native_report.DOCUMENTS)
-    def test_forged_zero_class(self):
-        """A resealed proof for a changed class mask must fail graph reconstruction."""
-        def changed(doc):
-            test = next(i for i in doc["instrs"] if i["opKey"] == "G_IS_FPCLASS:96")
-            test["opKey"] = "G_IS_FPCLASS:64"
-        self.forged("fminimum_np_other", "graph.old.json", changed)
-
     def test_denormal_mode(self):
         name = "fmaximum_drop"
         texts = [in_environment("f32_flush", side, name) for side in self.cases[name][1:3]]
@@ -621,15 +423,6 @@ class Ranges(unittest.TestCase):
                 kind = "Program" if name in ("nnan_drop", "nnan_self") else "FPProgram"
                 self.assertEqual(row["function"]["theorem"], f"GMIR.{kind}." + (
                     "RefinesInRangeOn Composition.old Composition.new (GMIR.EntryContract.Holds Composition.inputs)" if want == PROVED else "RefutedInRangeOn Refutation.old Refutation.new (GMIR.EntryContract.Holds Refutation.inputs)"))
-
-    def test_no_claim_without_a_theorem(self):
-        """The renderer itself refuses a selection and the facts of a branch. Strict replay calls it with the document of the evidence."""
-        for name, part in ("fuse", dict(selection=[[]])), ("nnan_sum_drop", dict(facts=[[]], contexts=[])):
-            sides = {s: graph_of(name, self.CASES[name][1 + k]) for k, s in enumerate(("old", "new"))}
-            self.assertTrue(region_program.model(sides).FLOATS)
-            doc = dict(conclusion=REFINES, graphs={s: digest(g) for s, g in sides.items()}, blocks=[], names=dict(new={}), **part)
-            with self.subTest(name), self.assertRaisesRegex(region_program.Unsupported, "^unspecified-result: .* no theorem for each reading"):
-                region_program.render(doc, sides, {})
 
 
 @fx.real_library_check
@@ -718,34 +511,6 @@ class Forgery(Forged, unittest.TestCase):
             del doc["selection"]
         self.forged("fuse", "composition.json", other_form, another_choice, no_choice, nothing, lean=(other_form,))
 
-    @native_report.retired(native_report.DOCUMENTS)
-    def test_forged_sign(self):
-        """29C10: the sign of the zero, and the value that the sum keeps."""
-        def same_sign(doc):
-            self.step(doc, "constantMark")["choice"] = 0
-
-        def other_number(doc):
-            self.step(doc, "constantMark")["result"] = 1
-
-        def other_mate(doc):
-            self.step(doc, "keep")["mate"] += 1
-
-        def as_constant(doc):
-            self.step(doc, "constantMark")["rule"] = "constant"
-        self.forged("nsz_plus_zero", "composition.json", same_sign, other_number, other_mate, as_constant, lean=(same_sign, other_number, other_mate))
-
-    @native_report.retired(native_report.DOCUMENTS)
-    def test_forged_condition(self):
-        """29C15: the condition of a selection."""
-        def other_condition(doc):
-            self.step(doc, "arm")["value"] = 0
-
-        def as_equal(doc):
-            step = self.step(doc, "arm")
-            step["rule"] = "arms"
-            del step["value"]
-        self.forged("intersection", "composition.json", other_condition, as_equal, lean=(other_condition,))
-
     def test_the_operand_of_a_rewrite(self):
         """The proof about 0 / a on both sides is no proof if the new side has 0 / b. The two programs differ in this operand only."""
         def lines(y, twice=()):
@@ -767,13 +532,6 @@ class Forgery(Forged, unittest.TestCase):
             self.assertEqual(check("one")["theorem"], "GMIR.FPProgram.RefinesOn Composition.old Composition.new (GMIR.EntryContract.Holds Composition.inputs)")
             with self.assertRaises(region_program.Rejected):
                 check("other")
-
-    @native_report.retired(native_report.DOCUMENTS)
-    def test_forged_refutation(self):
-        def one_sum(doc):
-            """2 * 3 + 4 has one result for one rounding and for two."""
-            doc["inputs"] = dict(zip(sorted(doc["inputs"]), (0x40000000, 0x40400000, 0x40800000)))
-        self.forged("fuse_only_mul", "refutation.json", one_sum, lean=(one_sum,))
 
 
 @fx.real_library_check

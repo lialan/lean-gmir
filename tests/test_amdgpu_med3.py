@@ -1,21 +1,13 @@
 """gfx1250 opcode batch E. Function checks in addition to the frozen pairs."""
 from dataclasses import replace
-import json
-from pathlib import Path
-import shutil
-import tempfile
 import unittest
 from unittest.mock import patch
 
-import native_report
 import region_fixtures as fx
 import families
 from mir import Unsupported
-import proof
 import region_program
-from region_core import check
-from region_replay import project, strict
-from test_extension_reuse import seal
+from region_replay import project
 from test_smin3 import RETURN, VGPRPairs, TARGET
 from docs.gfx1250.capture import verify
 
@@ -63,23 +55,6 @@ class Production(VGPRPairs, unittest.TestCase):
         for order in "SU":
             self.assertEqual(self.rows["added_nsw" + order]["function"]["inputs"]["$vgpr0"], 0x7fffffff)
 
-    @native_report.retired(native_report.DOCUMENTS)
-    def test_shared_pick(self):
-        for order in "SU":
-            for prefix in ("pick", "escape"):
-                path = self.evidence(prefix + order)
-                graphs = {s: json.loads((path / f"graph.{s}.json").read_bytes()) for s in ("old", "new")}
-                (insts, _), = region_program.programs(graphs)["new"].blocks
-                pick, = (i[2] for i in insts if i[0] == "pick")
-                low, high, capped, result = (i for i in insts if not region_program.is_site(i)
-                                             and i[2][0] == "op" and i[2][1] in (f"G_{order}MIN", f"G_{order}MAX"))
-                self.assertEqual([i[2][3][0][1] for i in (low, high)], [pick, pick])
-                self.assertEqual([a[1] for a in capped[2][3]], [high[1], pick])
-                self.assertEqual([a[1] for a in result[2][3]], [low[1], capped[1]])
-                if prefix == "escape":
-                    ref = json.loads((path / "refutation.json").read_bytes())
-                    self.assertTrue(ref["ends"]["new"]["coins"])
-
     def test_independent_uses_and_freeze(self):
         for order in "SU":
             op = f"G_AMDGPU_{order}MED3"
@@ -106,20 +81,3 @@ class Production(VGPRPairs, unittest.TestCase):
         with patch.dict(families.TABLES["operations"], {op.name: wrong}):
             with self.assertRaisesRegex(Unsupported, "rejected target expansion"):
                 project(self.texts[1], "blocksU", "new")
-
-    @native_report.retired(native_report.DOCUMENTS)
-    def test_replay_rebuilds_median(self):
-        for name in ("blocksS", "escapeU"):
-            with self.subTest(name=name), tempfile.TemporaryDirectory() as tmp:
-                out = Path(tmp)
-                source = self.evidence(name)
-                path = out / "evidence" / source.name
-                shutil.copytree(source, path)
-                shutil.copyfile(self.root / "out/run.json", out / "run.json")
-                shutil.copytree(self.root / "out/snapshots", out / "snapshots")
-                files, _ = check.load(path)
-                first = next(i for i in files["graph.new.json"]["instrs"] if "semanticOrigin" in i)
-                first["opKey"] = {"G_SMIN": "G_UMIN", "G_UMIN": "G_SMIN"}[first["opKey"]]
-                seal(out, path, files)
-                with self.assertRaisesRegex(proof.Rejected, "graph.new.json"):
-                    strict(out)

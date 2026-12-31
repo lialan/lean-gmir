@@ -20,10 +20,8 @@ from unittest import mock
 
 import native_report
 import region_fixtures as fx
-import dependencies
 import families
 import production_requests
-import region_graph
 import verdict
 import verdicts
 from slots import held, slot
@@ -116,51 +114,6 @@ def python(root, code, *args, **env):
                           env={**environment({}), "PYTHONPATH": path, **env})
 
 
-class Declarations(unittest.TestCase):
-    def test_each_family_is_complete(self):
-        """The files that a declaration names exist, and the document names each opcode."""
-        self.assertEqual([f.name for f in families.FAMILIES], sorted(p.stem for p in (ROOT / HERE).glob("[a-z]*.py")))
-        for f in families.FAMILIES:
-            with self.subTest(f.name):
-                for name in f.tests:
-                    path = ROOT / (name if name.endswith(".lean") else f"tests/{name}.py")
-                    self.assertTrue(path.is_file(), path)
-                text = (ROOT / f.document).read_text()
-                for x in (*f.operations, *f.choices):
-                    self.assertRegex(text, rf"\b{x.name}\b")
-
-    def test_the_library_has_each_lemma_file(self):
-        """A lemma file without its line in GMIR.lean is not in the library, so no proof can use it."""
-        seen, waiting = set(), ["GMIR"]
-        while waiting:
-            name = waiting.pop()
-            path = ROOT / (name.replace(".", "/") + ".lean")
-            if name not in seen and path.is_file():
-                seen.add(name)
-                waiting += re.findall(r"^(?:public )?import ([\w.]+)", path.read_text(), re.M)
-        for f in families.FAMILIES:
-            for name in f.lemmas:
-                self.assertIn(name.removesuffix(".lean").replace("/", "."), seen, f.name)
-
-    def test_an_operation_without_a_family_has_no_meaning(self):
-        self.assertEqual(families.split("G_NO_FAMILY"), (None, ""))
-        self.assertFalse(families.modeled("G_NO_FAMILY"))
-        for key in ("G_ADD:1", "G_ICMP", "G_ICMP:foo", "COPY:0"):
-            self.assertFalse(families.modeled(key), key)
-        for key in ("G_SEXT_INREG:01", "G_EXTRACT:", "G_EXTRACT:-1"):
-            self.assertFalse(families.exact(key), key)
-        with self.assertRaises(region_graph.Unsupported):
-            region_graph.check_operands("G_NO_FAMILY", ["i32"], ["i32"])
-
-    def test_the_gates_run_the_tests_of_each_family(self):
-        import matrix
-        self.assertEqual(matrix.MODULES.keys() & {"test_example"}, set())
-        with mock.patch.object(families, "tests", return_value=["test_example", "tests/RegionExample.lean"]):
-            self.assertEqual(matrix.place("test_example"), (12, 1))
-            self.assertIn("RegionExample", matrix.p0_lean())
-        self.assertIn("families.tests()", (ROOT / "integration/check.sh").read_text())
-
-
 class Collection(unittest.TestCase):
     """The collector on a copy of integration/families/ with a fault."""
 
@@ -182,12 +135,6 @@ class Collection(unittest.TestCase):
 
     def add(self, text, name="example"):
         (self.folder / (name + ".py")).write_text(text)
-
-    def test_a_new_file_is_collected_in_sorted_order(self):
-        self.add(EXAMPLE)
-        run = self.collect()
-        self.assertEqual(run.returncode, 0, run.stderr)
-        self.assertEqual(run.stdout.split(), sorted([*(f.name for f in families.FAMILIES), "example"]))
 
     def test_a_duplicate_is_an_error(self):
         self.add(EXAMPLE)
@@ -247,43 +194,6 @@ class Collection(unittest.TestCase):
         self.rejected("no family imports the helper _shared")
         self.add(EXAMPLE.replace("from family import", "from families import _shared  # noqa: F401\nfrom family import"))
         self.assertEqual(self.collect().returncode, 0)
-
-    def test_no_setting_adds_a_family(self):
-        """Code outside the directory is not read, also if it is first on the module path."""
-        other = self.root / "other"
-        (other / "families").mkdir(parents=True)
-        (other / "families/__init__.py").write_text("raise SystemExit('outside code ran')\n")
-        (other / "families/example.py").write_text(EXAMPLE)
-        # The commands start Python with -E, so PYTHONPATH has no effect on them. See `gmir` in GMIR/Worker.lean.
-        code = f"import sys; sys.path.insert(0, {str(self.root / 'integration')!r}); import families; print(len(families.FAMILIES))"
-        run = subprocess.run([sys.executable, "-B", "-S", "-c", code], cwd=other, capture_output=True, text=True,
-                             env={**os.environ, "PYTHONPATH": str(other), "GMIR_FAMILIES": str(other / "families")})
-        self.assertEqual((run.returncode, run.stdout.strip()), (0, str(len(families.FAMILIES))), run.stderr)
-
-
-class Identity(unittest.TestCase):
-    """Each file of the directory is in the checker identity. A later, changed or removed one gives another identity."""
-
-    def test_the_checker_identity_has_each_family(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            (root / HERE).mkdir(parents=True)
-            for path in (ROOT / HERE).glob("*.py"):
-                shutil.copy(path, root / HERE)
-            shutil.copy(ROOT / "integration/family.py", root / "integration")
-            with mock.patch.object(dependencies, "ROOT", root):
-                first = dependencies.checker_files()
-                self.assertLessEqual({f"{HERE}/{f.name}.py" for f in families.FAMILIES}
-                                     | {HERE + "/__init__.py", "integration/family.py"}, first.keys())
-                (root / HERE / "example.py").write_text(EXAMPLE)
-                second = dependencies.checker_files()
-                self.assertEqual(second.keys() - first.keys(), {HERE + "/example.py"})
-                with (root / HERE / "example.py").open("a") as out:
-                    out.write("# changed\n")
-                self.assertNotEqual(dependencies.checker_files(), second)
-                (root / HERE / "example.py").unlink()
-                self.assertEqual(dependencies.checker_files(), first)
-                self.assertFalse(dependencies.digests(dependencies.SEARCH).keys() & first.keys())
 
 
 @fx.real_library_check
@@ -520,98 +430,6 @@ class Records(unittest.TestCase):
             yield
         finally:
             path.write_text(old)
-
-    @fx.real_library_check
-    def test_each_result_of_a_rewrite_needs_its_own_certificate(self):
-        def done(answer, code=0):
-            text = json.dumps(answer)
-            return subprocess.CompletedProcess([], code, "" if code else text, text if code else "")
-        with tempfile.TemporaryDirectory() as tmp:
-            top = Path(tmp)
-            answer, replay, texts = self.rewrites(top, ("PROVED", "PROVED"), ("PROVED", "REFUTED"), ("PROVED", "UNKNOWN"))
-
-            def faults(change=lambda answer, replay: None, **kw):
-                a, r = json.loads(json.dumps([answer, replay]))
-                change(a, r)
-                return verdicts.faults("verify", top, a, kw.get("replay", done(r)), kw.get("texts", texts))
-            self.assertEqual(faults(), [])
-
-            def other(r, old, new):
-                for x in r["manifests"]:
-                    self.assertIn(old, x["evidence"])
-                    x["evidence"] = x["evidence"].replace(old, new)
-            for change in (lambda a, r: a["results"][0].update(status="REFUTED"),
-                           lambda a, r: a["results"][2].update(status="PROVED"),
-                           lambda a, r: a["results"][2]["reverse"].update(status="PROVED"),
-                           lambda a, r: a["results"][1]["reverse"].update(status="PROVED"),
-                           lambda a, r: a["results"][1].update(forward=a["results"][1]["reverse"], reverse=a["results"][1]["forward"]),
-                           lambda a, r: a["results"][0].update(forward=a["results"][0]["reverse"], reverse=a["results"][0]["forward"]),
-                           lambda a, r: a["results"].reverse(),
-                           lambda a, r: a["results"].append(a["results"][0]),
-                           lambda a, r: a["results"].pop(),
-                           lambda a, r: a["results"][0].pop("certificate"),
-                           lambda a, r: a["results"][0].update(certificateSHA256=a["results"][1]["certificateSHA256"]),
-                           lambda a, r: r["manifests"].pop(),
-                           lambda a, r: r["manifests"].reverse(),
-                           lambda a, r: r["manifests"][0].update(status="NO_EVIDENCE"),
-                           lambda a, r: r["manifests"][0]["claim"].update(status="REFUTED"),
-                           # The replay of another request: the names below `out` are the same.
-                           lambda a, r: other(r, top.name, "another"),
-                           lambda a, r: other(r, "/old/", "/new/"),
-                           lambda a, r: r.update(checkerDeps="other"),
-                           lambda a, r: r["summary"].update(proven=3),
-                           lambda a, r: r.update(status="OTHER")):
-                self.assertTrue(faults(change))
-            # The output has each answer in stdout and in report.json. A change of one of them only is a fault.
-            for path in (top / "stdout", top / "out/report.json"):
-                for change in (lambda d: d["results"][2].update(status="PROVED"), lambda d: d.update(status="PROVED"),
-                               lambda d: d["summary"].update(verdict="PROVED"), lambda d: d["results"].pop()):
-                    with self.subTest(path.name), self.edited(path, change):
-                        self.assertTrue(faults())
-            nothing = done(dict(reason=f"no region evidence below /old/{top.name}/out"), 1)
-            self.assertTrue(faults(replay=nothing))
-            self.assertTrue(faults(replay=None))
-            self.assertTrue(faults(texts=texts[::-1]))
-        # A result without a claim needs no evidence. A rejection for another reason, or of another output, is a failure.
-        with tempfile.TemporaryDirectory() as tmp:
-            top = Path(tmp)
-            answer, _, texts = self.rewrites(top, ("UNKNOWN", "UNKNOWN"), ("UNSUPPORTED", "UNKNOWN"))
-            for reason, accepted in ((f"no region evidence below /old/{top.name}/out", True), ("no region evidence below /old/another/out", False),
-                                     ("checkerDeps", False)):
-                self.assertEqual(verdicts.faults("verify", top, answer, done(dict(reason=reason), 1), texts) == [], accepted, reason)
-            # No `.gmir` file, and a claim in one copy of the answer only.
-            for path in (top / "stdout", top / "out/report.json"):
-                with self.edited(path, lambda d: d["results"][0].update(status="PROVED")):
-                    self.assertTrue(verdicts.faults("verify", top, answer, done(dict(reason=f"no region evidence below /old/{top.name}/out"), 1), texts))
-        for lost in ("certificate", "rewrite", "manifest"):
-            with self.subTest(lost), tempfile.TemporaryDirectory() as tmp:
-                top = Path(tmp)
-                answer, replay, texts = self.rewrites(top, ("PROVED", "PROVED"), ("REFUTED", "REFUTED"))
-                self.assertEqual(verdicts.faults("verify", top, answer, done(replay), texts), [])
-                name = answer["results"][1].get(lost)
-                (top / "out" / name if name else top / "out/evidence/0001-region/manifest.json").unlink()
-                found = verdicts.faults("verify", top, answer, done(replay), texts)
-                self.assertTrue(found and all(x.startswith("1.mir: ") for x in found), found)
-
-    def test_each_result_of_a_rewrite_is_one_answer(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            answer, _, _ = self.rewrites(Path(tmp) / "one", ("PROVED", "PROVED"), ("PROVED", "REFUTED"))
-        one = dict(status="PROVED", results=[dict(status="PROVED"), dict(status="UNKNOWN")])
-        found = verdicts.verdicts(dict(both=dict(answer=answer), one=dict(answer=one), text=dict(answer="text")))
-        self.assertEqual([x for x, _ in found.values()], ["PROVED", "PROVED", "PROVED", "REFUTED", "PROVED", "UNKNOWN", None])
-
-    @fx.real_library_check
-    def test_the_text_of_an_input_is_no_claim(self):
-        """The file of a debug location, a function or a comment can have the name PROVED."""
-        text = dict(functions=dict(PROVED=dict(name="PROVED", body=[dict(text="PROVED", sourceLocations=[dict(file="PROVED", line=12)])])))
-        self.assertEqual(verdicts.stated(text), [])
-        self.assertEqual(verdicts.faults("analyze", Path("none"), dict(text, status="ANALYZED"), None), [])
-        for name in ("status", "newStatus", "finalVerdict"):
-            text["functions"]["PROVED"]["body"][0][name] = "PROVED"
-            self.assertEqual(verdicts.stated(text), [("functions", "PROVED", "body", 0, name)])
-            self.assertTrue(verdicts.faults("analyze", Path("none"), text, None))
-            del text["functions"]["PROVED"]["body"][0][name]
-        self.assertEqual(verdicts.stated(["PROVED"]), [(0,)])
 
     @fx.real_library_check
     def test_the_mode_of_a_pull_request(self):

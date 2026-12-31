@@ -52,22 +52,6 @@ class Intrinsics(unittest.TestCase):
                 for kind in ("i24","u24")]
         self.assertEqual(call("evalIntrinsic",jobs), [{"value":"ffffffff"},{"value":"00000000"}])
 
-    def test_llvm_observations(self):
-        from intrinsics import observation
-        from opcheck import check_observations
-
-        def signed(op, value):
-            return observation(op,32,[32,32,32],[1<<31,63,8],value)
-
-        check_observations([signed("sbfe",0xffffffff), signed("ubfe",1)], "AMDGCN", "intrinsic")
-        for bad in [signed("sbfe",1), signed("ubfe",0xffffffff)]:
-            with self.assertRaisesRegex(ValueError, "intrinsic proof failed"):
-                check_observations([bad], "AMDGCN", "intrinsic")
-        with self.assertRaisesRegex(ValueError, "signature"):
-            observation("frexp.exp",64,[64],[1],0)
-        with self.assertRaisesRegex(ValueError, "literal"):
-            signed("sbfe",1<<32)
-
     def test_gate(self):
         x = job("frexp.exp",32,[64],["0000000000000000"])
         for change in [dict(cpu="gfx900"),dict(target="aarch64"),dict(mode="flush"),

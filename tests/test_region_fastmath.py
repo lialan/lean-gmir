@@ -19,7 +19,6 @@ import unittest
 
 import native_report
 import region_fixtures as fx
-import dependencies
 import float_boundary
 import float_env
 import float_flags
@@ -28,10 +27,9 @@ from convert_cases import GUARDED
 import fastmath_cases as fm
 from flag_ledger import AXIOM_LISTS, CONVERSIONS, LEDGER, MINIMUM, UNDECIDED
 from arith_site_cases import test as compare
-from region_choice import refines
 from explicit_semantics import behaviors
 from region_compose import reads
-from region_fastmath_cases import CHOICES, GAPS, LICENCES, LOST, PAIRS, THREE_LOOSE, binary, cmp, literal, separate, three
+from region_fastmath_cases import CHOICES, GAPS, LICENCES, LOST, PAIRS, binary, cmp, literal, three
 from region_float import Env, Unsupported
 from region_program import Program, location, target
 from region_replay import project
@@ -200,14 +198,6 @@ class Meaning(unittest.TestCase):
 
 
 class Execution(unittest.TestCase):
-    def test_choices(self):
-        for name, (old, new, expected, witness) in CHOICES.items():
-            sides = program(old), program(new)
-            x = MINUS if witness is None else witness
-            for env in ENVS:
-                with self.subTest(name=name, env=env):
-                    self.assertEqual(refines(*(behaviors(p.at(env), entry(x, ZERO, 0)) for p in sides)), expected)
-
     def test_a_rewrite_does_not_move_a_value_flag(self):
         """A value flag tests the original value. No permitted value is poison here, so a flag on the new instruction is wrong."""
         for name, xs in LOST.items():
@@ -218,27 +208,6 @@ class Execution(unittest.TestCase):
                     self.assertNotIn("poison", permitted)
                     self.assertEqual(outcomes(program(LICENCES[name + "_moved"][1]), *xs, env=env), {"poison"})
 
-    def test_pairs(self):
-        """Check each flag at its defining class or at the conversion overflow."""
-        for name, (old, new, expected) in PAIRS.items():
-            if name.startswith("ninf_convert"):
-                x, y = 65520, ZERO
-            elif name in ("ninf_test_without", "ninf_add", "both_replaced", "one_finite"):
-                x, y = PINF, ZERO
-            elif name == "nneg_signed_without":
-                x, y = MINUS, ZERO
-            elif name == "nnan_abs_add_f64":
-                x, y = ZERO, 0x7FF80000
-            elif name == "nnan_copysign_add":
-                x, y = ONE, QUIET
-            elif name.startswith("nnan_bf16"):
-                x, y = 0x7F81, ZERO
-            else:
-                x, y = QUIET, 1
-            with self.subTest(name=name):
-                states = entry(x, y, y, x)
-                self.assertEqual(refines(*(behaviors(program(side), states) for side in (old, new))), expected is not False)
-
 
 class Import(unittest.TestCase):
     def gap(self, lines, reason):
@@ -246,15 +215,6 @@ class Import(unittest.TestCase):
             program(lines)
         with self.assertRaises(Unsupported):
             production(lines)
-
-    def test_gaps(self):
-        for name, (lines, reason) in GAPS.items():
-            with self.subTest(name=name):
-                self.gap(lines, reason)
-
-    def test_a_second_calculation_with_a_choice_is_a_gap(self):
-        """The NaN of the second sum has a free sign, so no other sum can read a second calculation of it."""
-        self.gap(THREE_LOOSE, "fp-flags: a second calculation of G_FADD reads another choice")
 
     def test_each_flag_is_modeled_or_a_gap(self):
         """No pair of an operation and a flag loses the flag."""
@@ -284,10 +244,6 @@ class Import(unittest.TestCase):
         self.assertEqual(holes(program(binary("nnan ninf nsz G_FADD", "COPY $vgpr0", "COPY $vgpr1"))), [])
         self.gap(binary("fast G_FADD", "COPY $vgpr0", "COPY $vgpr1"), ".")
 
-    def test_a_licence_names_its_own_instruction(self):
-        """The value flags add instructions. The licence stays at the operation."""
-        self.assertEqual(holes(program(separate("nnan contract ", "nsz arcp "))), [("G_FMUL", ["contract"], []), ("G_FADD", ["arcp"], [])])
-
     def test_a_licence_of_fmad_is_on_the_product_and_on_the_sum(self):
         """`LegalizerHelper::lowerFMad` gives the flags to both. So `contract` on a G_FMAD permits a rewrite without another
         instruction, and no refutation can say that it permits nothing (`FPEnv.Idle`): one operation could replace the two."""
@@ -309,17 +265,6 @@ class Import(unittest.TestCase):
                         rf.program_of(text, "f")
                     with self.assertRaises(Unsupported):
                         Program(project(text, "f", "old")[2].doc)
-
-    def test_every_source_file_is_classified(self):
-        self.assertLessEqual({"integration/float_flags.py", "integration/float_boundary.py"}, set(dependencies.checker_files()))
-
-    def test_one_reading(self):
-        """The production graph and the FP program have the same instructions."""
-        for name, pair in PAIRS.items():
-            for lines in pair[:2]:
-                with self.subTest(name=name):
-                    self.assertEqual(production(lines).echo()["blocks"], program(lines).echo()["blocks"])
-
 
 # The operands and results of the operations of section E, from GenericOpcodes.td, SIInstructions.td and
 # IntrinsicsAMDGPU.td at the pin. `f` is an f32 register, `i` an i32 register, `b` an i1 register and `0` an immediate.

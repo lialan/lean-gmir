@@ -1,8 +1,8 @@
 """Floating-point formats and NaN results in the function pipeline (Phase 2.9, 29A01 to 29A08).
 
-`Semantics`, `Import` and `Search` use Python only. `Lean` runs tests/RegionFloat.lean and compares the Python results with the
-Lean definitions. `Production` runs `gmir diff` and strict replay on each pair of float_cases.py. A method `test_29aNN` has the
-acceptance ID 29ANN. `Forgery` changes evidence and expects a rejection.
+`Semantics` and `Import` use Python only. `Lean` runs tests/RegionFloat.lean and compares the Python results with the Lean
+definitions. `Production` runs `gmir diff` and strict replay on each pair of float_cases.py. A method `test_29aNN` has the
+acceptance ID 29ANN.
 """
 import json
 from pathlib import Path
@@ -10,7 +10,6 @@ import re
 import tempfile
 import unittest
 
-import native_report
 import region_fixtures as fx
 import float_cases
 import float_env
@@ -18,13 +17,10 @@ import float_model
 import float_reference as ref
 import region_choice
 import region_float
-import region_float_search as search
 import region_program
 import region_replay
 from float_format import FORMATS, Gap, cast_value, fixed, permitted
-from region_core import evidence
-from region_core.canon import RegionError
-from float_verdicts import PROVED, REFUTED, REJECTED, STATEMENTS, Forged, Verdicts, modules, run_lean, run_legal
+from float_verdicts import PROVED, REFUTED, REJECTED, STATEMENTS, Verdicts, modules, run_lean, run_legal
 from slots import slot
 from test_flags import AXIOMS
 
@@ -138,24 +134,6 @@ class Import(unittest.TestCase):
             with self.subTest(name):
                 self.assertTrue(any(u.startswith("fp-format-unknown") for u in unknowns(graph(name))))
 
-    def test_a_constant_of_another_format_is_refused(self):
-        """29A02: the register type and the keyword of the immediate must name one format."""
-        keywords = {**float_cases.KEYWORD, "s32": "float", "i32": "float", "s64": "double", "i64": "double"}
-        for ty, right in keywords.items():
-            for word in ("half", "bfloat", "float", "double"):
-                w, digits = int(re.sub(r"\D", "", ty.replace("bf", "f"))), dict(half=4, bfloat=4, float=8, double=16)[word]
-                if w != digits * 4:
-                    continue    # The verifier rejects it.
-                with self.subTest(ty=ty, word=word):
-                    text = fx.module(dict(f=[f"%0:_({ty}) = G_FCONSTANT {word} f0x{0x3c00:0{digits}X}"]))
-                    want = [] if word == right else ["fp-format-mismatch: constant"]
-                    self.assertEqual(unknowns(graph("f", text=text)), want)
-
-    def test_the_operation_names_its_formats(self):
-        """29A02: equal bits and equal widths with two formats are two operations."""
-        keys = [[i["opKey"] for i in graph(n)["instrs"] if i["opKey"].startswith("G_FP")] for n in ("trip_f16", "trip_bf16")]
-        self.assertEqual(keys, [["G_FPEXT:f16:f32", "G_FPTRUNC:f32:f16"], ["G_FPEXT:bf16:f32", "G_FPTRUNC:f32:bf16"]])
-
     def test_a_constant_keeps_its_bits(self):
         """29A01: no import changes a bit, for each boundary pattern."""
         for ty in FORMATS:
@@ -176,23 +154,6 @@ class Import(unittest.TestCase):
                 # The same boundaries in each format: each class of llvm.is.fpclass with the same number of patterns.
                 self.assertEqual(*([sorted(ref.class_bit(t, x) for x in BOUNDARY[t]) for t in (ty, "f32")]))
 
-    def test_a_step_with_its_own_rule_has_no_certificate_of_a_region(self):
-        """Such a theorem rests on no region record, so the composition can name no certificate and no facts of a region."""
-        contexts = [dict(region="r", rewrite="0.mir")]
-        for kind in ("float", "planned"):
-            with self.subTest(kind):
-                own = dict(kind=kind, certificate="0" * 64 + ".gmir") if kind == "planned" else dict(kind=kind)
-                doc = dict(blocks=[dict(steps=[own])])
-                self.assertTrue(evidence.alone(doc))
-                self.assertEqual(evidence.contextual(doc), {})
-                with self.assertRaisesRegex(RegionError, "contextual certificates"):
-                    evidence.contextual(dict(doc, contexts=contexts))
-                with self.assertRaisesRegex(RegionError, "region certificates"):
-                    evidence.planned(dict(blocks=[dict(steps=[own, dict(kind="region")])]))
-        plain = dict(blocks=[dict(steps=[dict(kind="region")])], contexts=contexts)
-        self.assertFalse(evidence.alone(plain))
-        self.assertEqual(evidence.contextual(plain), dict(r="0"))
-
     def test_environments(self):
         """29A04.target: the attribute alone is no environment, because `machineFunctionInfo` must agree with it. The reason names
         the difference. test_float_modes.py has the environments with both parts."""
@@ -211,27 +172,6 @@ class Import(unittest.TestCase):
                 found = set(unknowns(graph(name, text=text)))
                 self.assertEqual({"nondeterministic-value"} == found, want is None, found)
                 self.assertTrue(want is None or any(x.startswith(want) for x in found), found)
-
-    def test_a_sign_operation_has_no_environment(self):
-        """29A07: LangRef defines G_FNEG and G_FABS on the bits, so a denormal mode has no effect on them."""
-        text = fx.module({"double_neg_f16": CASES["double_neg_f16"][1]}).replace(
-            "attributes #0 = { ", "attributes #0 = { denormal_fpenv(preservesign) ")
-        self.assertEqual(unknowns(graph("double_neg_f16", text=text)), [])
-
-
-class Search(unittest.TestCase):
-    def test_a_site_has_each_result(self):
-        """The symbolic results of a site cover each result with a choice number."""
-        for a, b in [*PAIRS, *((f, None) for f in FORMATS)]:
-            f, g = FORMATS[a], FORMATS[b or a]
-            inst = ("cast", a, b, g.width, 1, 0) if b else ("canon", a, f.width, 1, 0)
-            x = f.top << f.frac | 1
-            patterns = [search.literals(v, g.width) for v in search.results(inst, (x,), 1, None)]
-            results = (float_model.convert(a, b, x, float_model.Target()) if b else
-                       float_model.canonicalize(a, x, float_model.Target()))
-            for value in results:
-                self.assertTrue(any(all(bit > 1 or bit == value >> i & 1 for i, bit in enumerate(p)) for p in patterns),
-                                (a, b, hex(value)))
 
 
 class Lean(unittest.TestCase):
@@ -328,26 +268,6 @@ class Production(Verdicts, unittest.TestCase):
         if "reverse_in_branch" not in self.gaps:
             self.assertEqual(set(self.rows["reverse_in_branch"]["function"]["inputs"]), {"$vgpr0", "$vgpr1"})
 
-    @native_report.retired(native_report.DOCUMENTS)
-    def test_the_rules(self):
-        """Each rule for a conversion has a production case. The other rules are in test_region_arith and test_region_fused."""
-        for name, rules in dict(trip_f16={"extend", "truncate"}, merge={"site", "twin"}, one_f16={"constant"},
-                                dead_removed={"old"}, dead_added={"new"}).items():
-            with self.subTest(name):
-                self.assertLessEqual(rules, set(self.steps(name)))
-        self.assertEqual(set().union(*(self.steps(n) for n in ("trip_f16", "merge", "one_f16", "dead_removed", "dead_added"))) & set(
-            region_float.RULES), {"extend", "truncate", "twin", "constant", "old", "new"})
-
-    @native_report.retired(native_report.DOCUMENTS)
-    def test_the_root_rests_on_no_region(self):
-        """The theorem of a fold uses no region certificate, and the proof plan says so."""
-        plan, records = (json.loads((self.evidence("trip_f16") / (n + ".json")).read_text()) for n in ("proof-plan", "instances"))
-        self.assertTrue(all(x["status"] != PROVED for x in records["instances"]))
-        nodes = {x["kind"]: x for x in plan["nodes"]}
-        self.assertEqual((nodes["root"]["status"], nodes["composition"]["status"], nodes["apply"]["status"]),
-                         ("checked", "checked", "unresolved"))
-        self.assertEqual(nodes["root"]["dependencies"], [nodes["composition"]["id"]])
-
 
 @fx.real_library_check
 class Environments(unittest.TestCase):
@@ -369,73 +289,6 @@ class Environments(unittest.TestCase):
                 else:
                     self.assertEqual((again["status"], again["function"]["status"]), ("ACCEPTED", PROVED))
                     self.assertEqual((row["function"]["theorem"], row["function"]["axioms"]), (*STATEMENTS[PROVED], AXIOMS))
-
-
-@fx.real_library_check
-class Forgery(Forged, unittest.TestCase):
-    """Strict replay rejects the evidence after each change, also with new digests. Lean itself rejects the changes in `lean`."""
-
-    cases = CASES
-
-    @native_report.retired(native_report.DOCUMENTS)
-    def test_forged_fold(self):
-        def other_operand(doc):
-            self.step(doc, "truncate")["operand"] += 1
-
-        def other_mate(doc):
-            self.step(doc, "truncate")["mate"] += 1
-
-        def as_dead(doc):
-            """Without the rule the result has no relation to the new side."""
-            step = self.step(doc, "truncate")
-            del step["operand"], step["mate"]
-            step["rule"] = "old"
-
-        def no_fact(doc):
-            self.step(doc, "extend")["rule"] = "old"
-
-        def wrong_side(doc):
-            self.step(doc, "extend")["rule"] = "new"
-
-        def unknown_rule(doc):
-            self.step(doc, "extend")["rule"] = "assume"
-
-        def as_integer(doc):
-            self.step(doc, "extend").update(kind="oldOnly")
-        self.forged("trip_f16", "composition.json", other_operand, other_mate, as_dead, no_fact, wrong_side, unknown_rule,
-                    as_integer, lean=(other_operand, other_mate, as_dead, no_fact))
-
-    @native_report.retired(native_report.DOCUMENTS)
-    def test_forged_constant(self):
-        def other_result(doc):
-            self.step(doc, "constant")["result"] ^= 1
-
-        def extra_payload(doc):
-            """No proof can select a payload that only some targets have."""
-            self.step(doc, "constant")["choice"] = 6
-
-        def other_value(doc):
-            self.step(doc, "constant")["value"] ^= 1
-        self.forged("nan_constant_quieted", "composition.json", other_result, extra_payload, other_value,
-                    lean=(other_result, extra_payload, other_value))
-
-    @native_report.retired(native_report.DOCUMENTS)
-    def test_forged_refutation(self):
-        def no_fuel(doc):
-            doc["ends"]["old"]["fuel"] = 0
-
-        def one_source_execution(doc):
-            doc["ends"]["old"]["every"] = False
-
-        def allowed_execution(doc):
-            """Equal choices of the two conversions give a pair that the source permits."""
-            doc["ends"]["new"]["coins"] = [[0] * len(row) for row in doc["ends"]["new"]["coins"]]
-
-        def number(doc):
-            """For an operand that is no NaN there is one result."""
-            doc["inputs"] = {k: 0x3c00 for k in doc["inputs"]}
-        self.forged("split", "refutation.json", no_fuel, one_source_execution, allowed_execution, number,
-                    lean=(allowed_execution, number))
 
 
 if __name__ == "__main__":

@@ -13,11 +13,9 @@ import tempfile
 import unittest
 
 import command_time
-import legal_mir
 import native_report
 import region_fixtures as fx
 import profile_baseline
-import region_capture
 import region_pointer
 import verdicts
 from docs.phase28 import workloads
@@ -79,40 +77,6 @@ def corpus_inputs(root):
     for path in pairs:
         jobs["history-" + path.parent.name] = dict(command=["diff", str(path), str(path.with_name("after.mir")), "--forward"])
 
-    return jobs
-
-
-def control_inputs(root):
-    import float_verdicts
-    import test_region_convert
-    jobs = {}
-
-    def pair(name, texts, verify=None):
-        paths = [root / f"{name}.{s}.mir" for s in ("before", "after")]
-        for path, text in zip(paths, texts, strict=True):
-            if verify and (error := verify(text)):
-                raise ValueError(f"{path}: {error}")
-            path.write_text(text)
-        jobs[name] = dict(command=["diff", *map(str, paths), "--forward"])
-
-    history = FIXTURES / "pr-241191"
-    for build in ("parent", "fix"):
-        meta = load(history / (build + ".json"))
-        log = (history / (build + ".log")).read_text().rstrip("\n") + "\n" * meta["snapshotTrailingNewlines"]
-        frames = region_capture.instances(region_capture.frames(log))
-        header = (history / "module.mir").read_text()
-        if (workloads.sha(log.encode()) != meta["files"]["snapshots.log"] or
-                workloads.sha(header.encode()) != meta["moduleSHA256"] or len(frames) != 15):
-            raise ValueError("changed historical capture: " + build)
-        pair(build, [header + "".join(f[s] for f in frames) for s in ("before", "after")])
-    fp = {k: test_region_convert.CASES[k] for k in ("twice_bf16", "trip_f32_f64")}
-    pair("fp", float_verdicts.modules(fp), float_verdicts.rejected)
-
-    def verify(text):
-        return legal_mir.errors(fx.LLC, text)
-
-    pair("loop", [fx.saved("count-mask")[s] for s in ("before", "after")], verify)
-    pair("controls", [(FIXTURES / "memory/packing" / f"controls.{s}.mir").read_text() for s in ("before", "after")], verify)
     return jobs
 
 
@@ -343,28 +307,6 @@ def compare(root, make_inputs, timed=False):
 
 
 @fx.real_library_check
-class Timing(unittest.TestCase):
-    @native_report.retired(native_report.DOCUMENTS)
-    def test_controls_and_cost(self):
-        rows = compare(CI / "timing", control_inputs, timed=True)
-        changed = {(r["job"], r["function"]): r["new"] for r in rows}
-        self.assertEqual(changed["parent", "ushlsat_and_2"], "REFUTED")
-        self.assertEqual(changed["parent", "shl_and_positive_control"], "PROVED")
-        self.assertEqual(changed["fix", "ushlsat_and_2"], "NO_GMIR_CHANGE")
-        self.assertEqual(changed["loop", "count_mask"], "PROVED")
-        self.assertEqual(changed["fp", "twice_bf16"], "REFUTED")
-        self.assertEqual(changed["fp", "trip_f32_f64"], "PROVED")
-
-
-@fx.real_library_check
-class Corpus(unittest.TestCase):
-    @native_report.retired(native_report.DOCUMENTS)
-    def test_historical_pairs(self):
-        rows = compare(CI / "corpus", corpus_inputs)
-        self.assertEqual(len({r["job"] for r in rows}), 81)
-
-
-@fx.real_library_check
 class History(unittest.TestCase):
     @native_report.retired(native_report.DOCUMENTS)
     def test_directed_comparisons(self):
@@ -380,39 +322,3 @@ class History(unittest.TestCase):
         self.assertFalse(errors, errors)
         self.assertEqual({r["name"] for r in counts}, {r["name"] for r in workloads.registry()})
         save(root / "workload-changes.json", list(workloads.changes(root / "before", root / "after")))
-
-
-@fx.real_library_check
-class Batches(unittest.TestCase):
-    @native_report.retired(native_report.DOCUMENTS)
-    def test_saved_function_claims(self):
-        import batch_a
-        import batch_b
-        import batch_c
-        import batch_d
-
-        for key, module in zip("abc", (batch_a, batch_b, batch_c), strict=True):
-            with self.subTest(batch=key):
-                root = CI / ("batch-" + key)
-                args = argparse.Namespace(inputs=root / "inputs", outputs=root / "out", read=root / "read", times=None)
-                module.make_inputs(args.inputs, str(fx.LLC))
-                with tempfile.TemporaryDirectory() as tmp:
-                    capture(ROOT, args.inputs, args.outputs, Path(tmp), load(args.inputs / "jobs.json"))
-                rows, wrong = module.measure(args)
-                self.assertFalse(wrong, wrong)
-                record = module.document(rows)
-                save(root / "batch.json", record)
-                prior = load(module.RECORD)
-                comparisons = {}
-                for name, current in record["cases"].items():
-                    before, row = prior["cases"][name], rows[name]
-                    comparison = dict(old=before, new=current, sources=row["sources"], manifest=row.get("manifest"))
-                    if before.get("inputs") is not None and row.get("evidence"):
-                        request = load(args.outputs / row["evidence"] / "contract.json")
-                        missing = sorted(x["location"] for x in request["entry"]["inputs"]
-                                         if x["origin"] == "physicalLiveIn" and x["location"] not in before["inputs"])
-                        if missing:
-                            comparison["reason"] = "Withdrawn witness omitted defined bits for " + ", ".join(missing)
-                    comparisons[name] = comparison
-                save(root / "functions.json", comparisons)
-                self.assertFalse(batch_d.compare_batch(prior, record, migration=True, logs=False))

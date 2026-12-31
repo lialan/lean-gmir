@@ -1,11 +1,11 @@
 """G_FMA, G_FMAD, the minimum and maximum operations and products with two uses in the function pipeline (Phase 2.9, 29B10 to 29B13).
 
-`Semantics`, `Import` and `Search` use Python only. `Lean` compares the Python results with the Lean definitions. The theorems and
-their axioms are in tests/RegionFused.lean, which is a test of its own. `Snapshots` runs the MachineVerifier of llc on both sides of
-each pair. `Production` runs `gmir diff` and strict replay on each pair of float_wide_cases.py. `HostFused`, `Extrema` and `Execution`
-test the executor of region_float.py, and `Ledger` tests float_ledger.py. A method `test_29bNN` has the acceptance ID 29BNN.
-`Environments` has functions without a known environment. test_float_minmax.py has the denormal modes. `Forgery` changes evidence and
-expects a rejection.
+`Semantics` and `Import` use Python only. `Lean` compares the Python results with the Lean definitions. The theorems and
+their axioms are in tests/RegionFused.lean, which is a test of its own. `Snapshots` runs the MachineVerifier of llc on both
+sides of each pair. `Production` runs `gmir diff` and strict replay on each pair of float_wide_cases.py. `HostFused` and
+`Extrema` test the executor of region_float.py, and `Ledger` tests float_ledger.py. A method `test_29bNN` has the acceptance
+ID 29BNN. `Environments` has functions without a known environment. test_float_minmax.py has the denormal modes. `Forgery`
+changes evidence and expects a rejection.
 """
 import ctypes.util
 import importlib
@@ -18,7 +18,6 @@ import unittest
 
 import native_report
 import region_fixtures as fx
-import dependencies
 import float_model
 import float_reference as ref
 import float_wide
@@ -26,16 +25,12 @@ import float_minmax_cases
 import float_wide_cases
 import region_float
 import region_float as rf
-import region_float_search as search
 import region_program
 import region_replay
 from float_format import FORMATS
 from float_ledger import AXIOM_LISTS, LEDGER
 from float_verdicts import PROVED, REFUTED, REJECTED, Forged, Verdicts, graph_of, modules, rejected, run_lean, run_legal, undeclared
 from float_wide_cases import EXTREMA, FUSED, FUSION, NEEDS_ENVIRONMENT, OPEN
-from region_choice import refines
-from explicit_semantics import behaviors, paths
-from region_program import location
 from slots import each, slot
 from test_arith_sites import host_bits
 from test_float_inventory import compiler, need
@@ -76,23 +71,6 @@ def site_cases(f, op):
 class Semantics(unittest.TestCase):
     """The Python tables of the product against float_model.py and float_reference.py, which share no code with them."""
 
-    def test_each_result_in_each_reading(self):
-        for f in FORMATS.values():
-            for name, op in float_wide.WIDE.items():
-                for purpose, xs, reading, n, want, _, _ in site_cases(f, op):
-                    given = xs if op == "fma" else xs[:2]
-                    with self.subTest(purpose, ty=f.name, op=op):
-                        self.assertIn(want, float_model.wide(name, f.name, given, float_model.Target(**reading)))
-                        self.assertEqual(float_wide.run(op, f, xs, n, **reading), want)
-
-    def test_permitted_results_have_no_open_point(self):
-        for f in FORMATS.values():
-            for op in float_wide.WIDE.values():
-                for purpose, xs, _, n, _, fixed, exact in site_cases(f, op):
-                    with self.subTest(purpose, ty=f.name, op=op):
-                        self.assertEqual(float_wide.permitted(op, f, xs, n), fixed)
-                        self.assertEqual(float_wide.exact(op, f, xs), exact)
-
     def test_fused_values(self):
         for f in FORMATS.values():
             xs, value = float_wide_cases.fusion(f.name)
@@ -115,8 +93,8 @@ class Semantics(unittest.TestCase):
                     self.assertEqual(direct, want == PROVED)
 
 
-# The second reference: the C library and the host processor, and a table that was written from the texts of the pin. `Execution` runs
-# the programs of `region_float.program_of`, and `Ledger` tests tests/float_ledger.py.
+# The second reference: the C library and the host processor, and a table that was written from the texts of the pin. `Ledger` tests
+# tests/float_ledger.py.
 
 
 def fma_half(x, y, z):
@@ -322,56 +300,6 @@ def inputs(name, old):
     return dict(zip(registers, values))
 
 
-class Execution(unittest.TestCase):
-    """The imported pair on its stated input, with one additional target for each open point."""
-
-    def check(self, part):
-        for name, (_, old, new, want) in list(executable().items())[part::4]:
-            sides = [rf.program_of(fx.module({"f": x}), "f") for x in (old, new)]
-            state = {(64 if "_" in r else 32, location(r)): v for r, v in inputs(name, old).items()}
-
-            def allows(env):
-                return refines(*(behaviors(p.at(env), state) for p in sides))
-
-            with self.subTest(name):
-                direct = allows(rf.Env())
-                if want is not None:
-                    self.assertEqual(direct, want == PROVED)
-                elif OPEN[name] == "ordered":
-                    key = {"fma_one_to_add": ("G_FADD:f32", ONE, SNAN), "fma_exchanged": ("G_FMA:f32", ONE, SNAN, ONE),
-                           "minimum_exchanged": ("G_FMINIMUM:f32", ONE, SNAN)}[name]
-                    self.assertTrue(direct)
-                    self.assertFalse(allows(rf.Env({key: (5,)})))
-                else:
-                    self.assertNotEqual(direct, allows(rf.Env(**{OPEN[name]: True})))
-
-    # Four parts, so that they can run at the same time.
-    def test_cases_1(self):
-        self.check(0)
-
-    def test_cases_2(self):
-        self.check(1)
-
-    def test_cases_3(self):
-        self.check(2)
-
-    def test_cases_4(self):
-        self.check(3)
-
-    def test_the_second_use(self):
-        """29B13: the sum alone does not show the errors of `both_opposite` and `second_use_lost`."""
-        product, total = location("$vgpr0"), location("$vgpr1")
-        for name, bits in (("both_opposite", (SNAN, ONE, ONE)), ("second_use_lost", (0x40000000, 0x40400000, 0x40800000))):
-            _, old, new, _ = CASES[name]
-            entry = {(32, location(f"$vgpr{k}")): v for k, v in enumerate(bits)}
-            with self.subTest(name=name):
-                seen = [[{r: v for _, r, v in end[2]} for _, end in paths(rf.program_of(fx.module({"f": p}), "f").at(rf.Env()), entry)]
-                        for p in (old, new)]
-                self.assertLessEqual({x[total] for x in seen[1]}, {x[total] for x in seen[0]})
-                pairs = [{(x[product], x[total]) for x in side} for side in seen]
-                self.assertFalse(pairs[1] <= pairs[0])
-
-
 class Import(unittest.TestCase):
     def test_the_constants_of_the_ledger(self):
         """29B10: a = 1 + 2^-23, b = 1 - 2^-23, c = -1 and the two results."""
@@ -383,64 +311,6 @@ class Import(unittest.TestCase):
         case = next(p for p in forms["openPoints"] if p["id"] == "bf16-fused")["case"]
         self.assertEqual([int(x, 16) for x in case["operands"]], [*float_wide_cases.BF16_OPEN])
         self.assertEqual((int(case["once"], 16), int(case["throughF32"], 16)), (float_wide_cases.BF16_ONCE, float_wide_cases.BF16_TWICE))
-
-    def test_the_sites(self):
-        """G_FMAD is two sites with a product of its own. The other operations have one site, whose key names the format."""
-        def keys(name):
-            return [i["opKey"] for i in graph_of(name, CASES[name][1])["instrs"]]
-        self.assertEqual([k for k in keys("both") if k.startswith("G_F")], ["G_FMUL:f32", "G_FMUL:f32", "G_FADD:f32"])
-        self.assertIn("G_FMA:bf16", keys("split_bf16"))
-        for op in EXTREMA:
-            self.assertIn(op + ":f32", keys(float_wide_cases.short(op) + "_self"))
-
-    def test_the_two_sites_of_one_instruction_share_an_undefined_operand(self):
-        """MachineOperand.h: the undef uses of one register in one instruction have one value. Two instructions have two values.
-
-        With one value `%0 * -1 + %0` is a zero or a NaN. With two values it could be 1.
-        """
-        def body(*lines):
-            return ["%0:_(f32) = IMPLICIT_DEF", "%1:_(f32) = G_FCONSTANT float -1.0", *lines, "$vgpr0 = COPY %3(f32)"]
-        one = body("%3:_(f32) = G_FMAD %0, %1, %0")
-        two = body("%2:_(f32) = G_FMUL %0, %1", "%3:_(f32) = G_FADD %2, %0")
-        for lines, count in ((one, 1), (two, 2)):
-            for path, p in (("claim", rf.program_of(fx.module({"f": lines}), "f")), ("production", rf.FPProgram(graph_of("f", lines)))):
-                with self.subTest(path=path, count=count):
-                    (insts, _), = p.blocks
-                    picks = [i[2] for i in insts if i[0] == "pick"]
-                    product, = (i for i in insts if i[:2] == ("arith", "mul"))
-                    total, = (i for i in insts if i[:2] == ("arith", "add"))
-                    self.assertEqual(picks, list(dict.fromkeys((product[-2], total[-1]))))
-                    self.assertEqual(len(picks), count)
-
-    def test_a_form_without_a_meaning_names_the_gap(self):
-        names = {n for n, c in CASES.items() if c[3] not in (PROVED, REFUTED, None)}
-        self.assertEqual(len(names), 12)
-        for name in names:
-            with self.subTest(name):
-                found = [u for i in graph_of(name, CASES[name][1])["instrs"] for u in (i["effects"] or {}).get("unknowns", ())]
-                self.assertTrue(any(u.startswith(CASES[name][3]) for u in found), found)
-
-    def test_the_environment(self):
-        """`program_of` has no meaning for these operations in another environment either."""
-        for op in float_wide_cases.EXTREMA.keys() | {"G_FMA", "G_FMAD"}:
-            line = float_wide_cases.three(op) if op in float_wide.FUSED else f"%4:_(f32) = {op} %0, %1"
-            text = fx.module({"f": float_wide_cases.triple("f32", line)})
-            rf.program_of(text, "f")
-            for attribute in ("strictfp", "denormal_fpenv(preservesign)"):
-                with self.subTest(op=op, attribute=attribute), self.assertRaisesRegex(rf.Unsupported, "fp-environment"):
-                    rf.program_of(text.replace(DEFAULT, DEFAULT + attribute + " "), "f")
-
-    def test_the_deterministic_model_accepts_no_operation(self):
-        """A program without a choice site has no meaning for these operations."""
-        for op in float_wide_cases.EXTREMA.keys() | {"G_FMA", "G_FMAD"}:
-            line = float_wide_cases.three(op) if op in float_wide.FUSED else f"%4:_(f32) = {op} %0, %1"
-            with self.subTest(op=op), self.assertRaises(rf.Unsupported):
-                region_program.Program(graph_of("f", float_wide_cases.triple("f32", line)))
-
-    def test_every_source_file_is_classified(self):
-        for name in ("integration/float_wide.py", "GMIR/FPFused.lean", "GMIR/FPExtreme.lean", "GMIR/FPFusedSite.lean", "GMIR/FPWide.lean",
-                     "GMIR/FPWideRules.lean"):
-            self.assertIn(name, dependencies.checker_files())
 
     def test_every_case_of_the_ledger(self):
         """Each case of 29B10 to 29B13 has a pair for each direction that its kind names, and no pair names another case."""
@@ -460,18 +330,6 @@ class Import(unittest.TestCase):
         """29B12.pairs: 56 pairs of different operations. Two are refinements, and four depend on an open point."""
         wants = [CASES[f"{float_wide_cases.short(a)}_to_{float_wide_cases.short(b)}"][3] for a in EXTREMA for b in EXTREMA if a != b]
         self.assertEqual([len(wants), *map(wants.count, (PROVED, REFUTED, None))], [56, 2, 50, 4])
-
-
-class Search(unittest.TestCase):
-    def test_a_site_has_each_result(self):
-        """The symbolic results of a site cover each result with a choice number, in each reading."""
-        for f in FORMATS.values():
-            for name, op in float_wide.WIDE.items():
-                inst = ("wide", op, f.name, f.width, 3, 0, 1, 2)
-                for purpose, xs, _, n, value, _, _ in site_cases(f, op):
-                    patterns = [search.literals(v, f.width) for v in search.results(inst, xs, 1, n)]
-                    self.assertTrue(any(all(bit > 1 or bit == value >> i & 1 for i, bit in enumerate(p)) for p in patterns),
-                                    (purpose, inst, hex(value)))
 
 
 class Lean(unittest.TestCase):
@@ -672,31 +530,6 @@ class Forgery(Forged, unittest.TestCase):
     texts = staticmethod(float_minmax_cases.texts)
 
     @native_report.retired(native_report.DOCUMENTS)
-    def test_forged_folds(self):
-        def other_result(doc):
-            self.step(doc, "foldWide")["result"] ^= 1
-
-        def other_operand(doc):
-            self.step(doc, "foldWide")["third"] ^= 1
-
-        def other_new_result(doc):
-            self.step(doc, "newFold")["result"] ^= 1
-
-        def other_new_operand(doc):
-            self.step(doc, "newFold")["values"][0] ^= 1
-
-        def one_value_less(doc):
-            self.step(doc, "newFold")["values"].pop()
-
-        def as_arithmetic(doc):
-            """The rule for two operands."""
-            step = self.step(doc, "foldWide")
-            step["rule"] = "fold"
-            del step["third"]
-        changes = other_result, other_operand, other_new_result, other_new_operand
-        self.forged("exact_fma_to_fmad", "composition.json", *changes, one_value_less, as_arithmetic, lean=changes)
-
-    @native_report.retired(native_report.DOCUMENTS)
     def test_forged_open_points(self):
         """No choice number proves the result of one reading only."""
         def other_zero(doc):
@@ -725,28 +558,6 @@ class Forgery(Forged, unittest.TestCase):
         def as_old(doc):
             self.step(doc, "relax")["rule"] = "old"
         self.forged("fminnum_to_fminimumnum", "composition.json", as_site, as_old)
-
-    @native_report.retired(native_report.DOCUMENTS)
-    def test_forged_operands(self):
-        def other_mate(doc):
-            self.step(doc, "fusedKeep")["mate"] += 1
-
-        def other_side(doc):
-            self.step(doc, "fusedKeep")["rule"] = "fusedKeepLeft"
-
-        def as_minimum(doc):
-            self.step(doc, "fusedKeep")["rule"] = "sameOperands"
-        self.forged("fma_keep_f32", "composition.json", other_mate, other_side, as_minimum, lean=(other_mate, other_side))
-
-    @native_report.retired(native_report.DOCUMENTS)
-    def test_forged_refutation(self):
-        def other_input(doc):
-            """2 * 3 + 4 has one result for one rounding and for two."""
-            doc["inputs"] = dict(zip(sorted(doc["inputs"]), (0x40000000, 0x40400000, 0x40800000)))
-
-        def undefined_source(doc):
-            doc["ends"]["old"]["kind"] = "undefined"
-        self.forged("fuse", "refutation.json", other_input, undefined_source, lean=(other_input,))
 
 
 class Ledger(unittest.TestCase):

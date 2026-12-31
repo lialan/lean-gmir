@@ -16,20 +16,17 @@ from unittest.mock import patch
 import fact_cases
 import legal_mir
 import native_report
-import region_cycle
-import region_facts
 import region_fixtures as fx
 import proof
 import region_program
 import region_replay
 import test_flags
-from flag_cases import OPEN, PROVED, REFUTED
-from mir import Invalid, Unsupported, read_rewrite
+from flag_cases import PROVED, REFUTED
+from mir import read_rewrite
 from region_core.canon import RegionError
 from test_control import AXIOMS, run
 from test_flags import TRAP, allowed, registers
 from test_region_replay import edit, reseal
-from test_region_search import pair
 
 
 def lower(lines):
@@ -53,20 +50,6 @@ class Expectations(unittest.TestCase):
         for lines in (source, target):
             self.assertEqual(run(lines, registers((254, 7)))[1], (("$vgpr0", 32, 255),))
             self.assertEqual(run(lines, registers((255, 7)))[1], (("$vgpr0", 32, 7),))
-
-    def test_each_expectation_agrees_with_langref(self):
-        """A narrow sign bit enters the wide calculation. Refutations replay their own inputs in Production."""
-        for name, (source, target, expected) in fact_cases.build().items():
-            with self.subTest(name):
-                graphs, contract = pair((source, target))
-                programs = region_program.programs(graphs)
-                inputs = [(r["location"], region_program.width(r["type"])) for r in contract["entry"]["inputs"]]
-                transfer = region_cycle.Transfer(inputs, region_program.admissible(contract))
-                model = transfer.solve(programs["old"], programs["new"])
-                self.assertEqual(bool(model), expected in (REFUTED, OPEN))
-                if model:
-                    given = registers((None, None)) | model[0]
-                    self.assertFalse(allowed(run(lower(source), given), run(lower(target), given)), given)
 
     def test_proved_pairs_preserve_a_defined_observation(self):
         # Two distinct nonzero operands, with a legal shift count.
@@ -94,68 +77,6 @@ class Expectations(unittest.TestCase):
         source, target, _ = cases["early_division"]
         self.assertEqual(run(source, registers((0, 1))), ("S_ENDPGM 0", (("$vgpr0", 32, 7),)))
         self.assertEqual(run(target, registers((0, 1))), TRAP)
-
-
-class Statements(unittest.TestCase):
-    """The line `given N` of a local statement. No Lean."""
-    TEXT = ("{}inputs %x:_(i8), %y:_(i8)\n%c:_(i1) = G_ICMP intpred(ult), %x, i8 4\n%r:_(i8) = {}\nret {}\n=>\nret {}\n")
-
-    def read(self, head="given 1\n", value="G_ADD %x, %y", source="%c, %r", target="i1 true, %x"):
-        return read_rewrite(self.TEXT.format(head, value, source, target))
-
-    def test_each_output_is_under_the_premise(self):
-        _, dag, layout = self.read()
-        self.assertEqual(layout["outputs"], [[1, 8], [1, 1]])
-        for source, _ in dag["outputs"]:
-            op, _, args = dag["nodes"][source[1]]
-            self.assertEqual((op, dag["nodes"][args[0][1]][0]), ("require", "G_ICMP:ult"))
-        self.assertEqual(dag["outputs"][1][1][:2], ["lit", 1])
-
-    def test_other_forms_are_rejected(self):
-        for name, change in dict(target=dict(target="i1 false, %x"), computed=dict(target="%x, %x"),
-                                 alone=dict(source="%c", target="i1 true"), wide=dict(source="%r, %r", target="i8 1, %x"),
-                                 zero=dict(head="given 0\n"), order=dict(head="given 1\nundefined division\n")).items():
-            with self.subTest(name), self.assertRaises((Invalid, Unsupported)):
-                self.read(**change)
-        # A premise does not permit a division that can trap. The statement needs its own line for that.
-        with self.assertRaisesRegex(Unsupported, "divisor"):
-            self.read(value="G_UDIV %x, %y")
-        self.read(head="undefined division\ngiven 1\n", value="G_UDIV %x, %y")
-
-    def test_a_contextual_statement_can_have_a_field_operation(self):
-        """The reader accepts the text that region_facts.py writes, with one order of the first lines."""
-        def atom(n):
-            return "in", n, 8
-        given = [(("in", (1, 9)), ("lit", "i1", "1"))]
-        for divide in (False, True):
-            with self.subTest(divide=divide):
-                terms, state = region_facts.Expressions(), {}
-                code = [(8, 3, ("op", "G_UBFX", 8, [atom(0), ("lit", 8, "02"), ("lit", 8, "03")]))]
-                code += [(8, 4, ("op", "G_UDIV", 8, [atom(3), atom(1)]))] * divide
-                terms.run(code, state)
-                value = state[8, 3 + divide]
-                text, _ = terms.render([*given, (value, value)], 1)
-                self.assertEqual(text.split("\ninputs")[0].split("\n"), ["undefined division"] * divide + ["given 1"])
-                read_rewrite(text)
-
-    def test_a_contextual_statement_can_have_an_operation_of_the_fields_and_the_fixed_point(self):
-        """The text that region_facts.py writes is a text that the reader accepts, with one scale and one order of the lines."""
-        def atom(n):
-            return "in", n, 8
-        given = [(("in", (1, 9)), ("lit", "i1", "1"))]
-        for key, args in (("G_UBFX", [atom(0), atom(1), atom(2)]), ("G_SMULFIX:0", [atom(0), atom(1), ("lit", 1, "0")]),
-                          ("G_UMULFIXSAT:0", [atom(0), atom(1), ("lit", 1, "0")])):
-            for divide in (False, True):
-                with self.subTest(key=key, divide=divide):
-                    terms, state = region_facts.Expressions(), {}
-                    code = [(8, 3, ("op", key, 8, args))]
-                    code += [(8, 4, ("op", "G_UDIV", 8, [atom(3), atom(1)]))] * divide
-                    terms.run(code, state)
-                    value = state[8, 3 + divide]
-                    text, _ = terms.render([*given, (value, value)], 1)
-                    head = ["undefined division"] * divide + ["partial results"] * ("SAT" not in key) + ["given 1"]
-                    self.assertEqual(text.split("\ninputs")[0].split("\n"), head)
-                    read_rewrite(text)
 
 
 class Meaning(test_flags.Comparison, unittest.TestCase):

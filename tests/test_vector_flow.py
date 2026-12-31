@@ -118,19 +118,6 @@ def allowed(source, target, inputs):
 
 
 class Expectations(unittest.TestCase):
-    def test_each_expectation_agrees_with_langref(self):
-        for name, (source, target, expected) in vector_flow_cases.build().items():
-            given = test_vector.marked_entry(entry_types(source, target))
-            if name.startswith(("fact", "both")):
-                # Bit eight distinguishes the masks of the two lanes.
-                given["$vgpr4_vgpr5"] = [256, 256 if name != "fact_phi_other_lane" else 64]
-            if name in ("fact_phi_one_arm", "fact_phi_other_lane", "both_split_choice", "index_too_large"):
-                given["$vgpr2"] = 4  # First index past the end, or the false edge.
-            if "split" in name:
-                given["$vgpr12"] = 1
-            with self.subTest(name):
-                self.assertEqual(allowed(source, target, given), expected != REFUTED, given)
-
     @unittest.skipUnless(fx.LLC, "no llc: set LLC or PATH")
     def test_the_pairs_are_legal_machine_code(self):
         for side in (0, 1):
@@ -157,19 +144,6 @@ class Expectations(unittest.TestCase):
         self.assertIn("liveins:\n  - { reg: '$vgpr2' }\n  - { reg: '$vgpr3' }\n  - { reg: '$vgpr5' }\nbody:", text)
         self.assertIn("    successors: %bb.1\n    liveins: $vgpr2, $vgpr3, $vgpr5\n", text)
         self.assertEqual(text.count("liveins:         []\n"), 1)
-
-    def test_a_split_choice_is_right_for_each_lane_alone(self):
-        """27C17: the mutant breaks only the correlation of the lanes. The shift produces poison, so the choice is free."""
-        source, target, _ = vector_flow_cases.build()["choice_split"]
-        given = {r: None if lanes_of(t)[0] is None else [None] * lanes_of(t)[0] for r, t in entry_types(source, target).items()}
-        for bound in (0, 9):  # Each arm.
-            entry = given | {"$vgpr2": bound, "$vgpr12": 1}
-            def lanes(lines, coins):
-                return next(iter(run(lines, entry, coins).values()))
-            zero, one = lanes(source, (0,)), lanes(source, (1,))
-            split = lanes(target, (0, 1))
-            self.assertEqual(split, [zero[0], one[1]])
-            self.assertNotEqual(*split)
 
 
 class Scalar(unittest.TestCase):

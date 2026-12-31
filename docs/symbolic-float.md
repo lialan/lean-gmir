@@ -89,11 +89,6 @@ WholeMemory checks an overlapping store and load, including poison and a
 separate permission for the last byte, against MemoryEffect.run and
 MemoryInst.readsDefined.
 
-`tests/symbolic_float_cases.py` uses the saved Search regression manifest,
-six FP tables, fast-math and four memory tables. It records the original
-and additional regressions, retained FP witnesses, deterministic
-witnesses and positive controls separately.
-Positive controls test absence of a candidate. They do not rerun proofs.
 The memory bridge delegates ordinary acyclic programs to symbolic_memory. It
 linearizes a loop only if the successor at every visit follows from a
 constant Boolean literal even with unconstrained loads. For lowered

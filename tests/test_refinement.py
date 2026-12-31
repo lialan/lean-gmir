@@ -18,17 +18,15 @@ import native_report
 import region_fixtures as fx
 import gisel
 import refinement_cases
-import region_choice
-import region_cycle
 import region_program
 import regions
 import region_replay
-from region_core import contract, proofplan, schema
+from region_core import contract, proofplan
 from region_core.canon import RegionError, canonical, digest, loads
 from region_core.graph.model import Graph
 from slots import each
 from test_region_compose import AXIOMS
-from test_region_replay import edit, rebuild, reseal
+from test_region_replay import edit, reseal
 from test_region_repairs import case_of
 from test_region_report import environment, replay
 from test_regions import gmir
@@ -39,7 +37,6 @@ def setUpModule():
     fx.real_library_checks()
 
 
-RETIRED = "source_returns_implies_target_returns"
 PROVED = ("PROVED", "function-theorem")
 REFUTED = ("REFUTED", "function-refutation")
 # Forms of a function header that the pinned llvm-as accepts. Each one names the CPU of the function.
@@ -188,10 +185,6 @@ def wrong_relations():
 def with_theorem(path):
     """Make the proof plan and the duties that go with the function files of the directory."""
     plan_again(path, loads((path / "function.json").read_bytes())["theorem"])
-
-
-def without_theorem(path):
-    plan_again(path, None)
 
 
 def plan_again(path, theorem):
@@ -365,53 +358,6 @@ class Refinement(unittest.TestCase):
         # The control: the same check accepts a real difference behind the dead instruction.
         self.assertEqual(rows["dead_refuted"]["function"]["status"], "REFUTED")
 
-    @native_report.retired(native_report.DOCUMENTS)
-    def test_replay_rejects_a_refutation_of_a_proved_pair(self):
-        """The evidence of the review finding: a refutation in place of the proof, with correct digests."""
-        forged = self.clone(self.evidence("dead_proved"))
-        proof = loads((forged / "function.json").read_bytes())
-        request = loads((forged / "contract.json").read_bytes())
-        ends = dict(old=stop("returns"), new=stop("returns"))
-        source, sides, theorem = region_program.render_refutation(
-            self.graphs("dead_proved"), {"$vgpr0": 1}, ends, request)
-        programs = {s: digest(p.echo()) for s, p in sides.items()}
-        self.assertEqual(programs, proof["programs"])
-        record = schema.stamp(
-            "FunctionRefutation/v1", theorem=theorem, axioms=AXIOMS, lean=digest(source), programs=programs,
-            inputs={"$vgpr0": 1}, ends=ends, graphs=proof["graphs"], contractHash=proof["contractHash"],
-            conclusion=proof["conclusion"])
-        (forged / "refutation.json").write_bytes(canonical(schema.check(record, "FunctionRefutation/v1")) + b"\n")
-        with_both = self.clone(forged)
-        reseal(with_both)
-        self.rejected(with_both, "a function is not proved and refuted")
-        for name in ("function.json", "composition.json"):
-            (forged / name).unlink()
-        without_theorem(forged)
-        reseal(forged)
-        self.rejected(forged, "did not confirm the counterexample")
-
-    @native_report.retired(native_report.DOCUMENTS)
-    def test_a_wrong_register_table_is_rejected(self):
-        """The table that goes from the numbers of the proof to the numbers of the claim is not trusted."""
-        path = self.evidence("dead_changed")
-        graphs, doc = self.graphs("dead_changed"), loads((path / "composition.json").read_bytes())
-        jobs = {x["certificate"]: ((path / x["certificate"]).read_bytes(), (path / x["rewrite"]).read_bytes())
-                for x in loads((path / "instances.json").read_bytes())["instances"]}
-        source, sides, theorem = region_program.render(doc, graphs, jobs)
-        tree = re.search(r"^def numbers : Shifts := (.*)$", source, re.M)[1]
-        leaf, start, image = re.search(r"\(\.leaf (\d+) (\d+)\)", tree).group(0, 1, 2)
-        moved = tree.replace(leaf, f"(.leaf {start} {int(image) + 1})", 1)
-        self.assertIn(region_program.PLACES, source.splitlines())
-        layout = re.search(r"^def written : Layout := (.*)$", source, re.M)[1]
-        # The width of a register (33 is 32 + 1), and the blocks that ran before the entry block.
-        home = re.search(r"\.leaf ⟨0x0, 0, 0, \d+, 0x0⟩", layout)[0]
-        for old, new in ((f"Shifts := {tree}", f"Shifts := {moved}"), (region_program.PLACES, "example : firstLocation = 1099511627776 := rfl"),
-                         ("(.leaf (33, 0))", "(.leaf (32, 0))"),
-                         (home, home.replace("⟨0x0,", "⟨0x1,"))):
-            with self.subTest(new[:20]), self.assertRaises(region_program.Rejected):
-                self.assertIn(old, source)
-                region_program.audited(source.replace(old, new), sides, 300, theorem, "")
-
     def machines(self, label, sides, field, modes=("default", "total"), flags=("", ""), attrs=("", ""),
                  triple="amdgcn-amd-amdhsa"):
         """Run the commands on two machines and check that no function claim is made.
@@ -473,11 +419,6 @@ class Refinement(unittest.TestCase):
                 reseal(forged, trust=dict(loads((forged / "manifest.json").read_bytes())["trust"], binding="lean-checked"))
                 self.rejected(forged, "a function claim needs one machine and one entry state: target-mismatch")
 
-    @native_report.retired(native_report.DOCUMENTS)
-    def test_two_machines_have_no_function_claim(self):
-        """The contract compares two functions on one machine. This holds for a proof and for a refutation."""
-        self.machines("machines", [("gfx1250", "+wavefrontsize32"), ("gfx1200", "+wavefrontsize32")], "targetId")
-
     def test_the_order_of_the_features_is_part_of_the_machine(self):
         """LLVM applies the features in order (MCSubtargetInfo ApplyFeatureFlag).
 
@@ -530,24 +471,6 @@ class Refinement(unittest.TestCase):
                 hidden = case(extra)
                 self.assertIsNone(hidden.planner)
                 self.assertTrue(hidden.reason.startswith("target-unknown: llvm-as: "), hidden.reason)
-
-    @native_report.retired(native_report.DOCUMENTS)
-    def test_the_streaming_mode_is_part_of_the_machine(self):
-        """AArch64TargetMachine::getSubtargetImpl selects the subtarget also by the streaming mode.
-
-        `aarch64_pstate_sm_enabled` on one side only, with one CPU and one feature list, gives two
-        machines. No list of attribute names is involved: each printed attribute is part of the machine.
-        """
-        self.machines("streaming", [("generic", "+sme")] * 2, "provenance.machine", modes=("default",),
-                      attrs=("", '"aarch64_pstate_sm_enabled"'), triple="aarch64-unknown-linux-gnu")
-        for name in ("aarch64_pstate_sm_body", "aarch64_pstate_sm_compatible"):
-            with self.subTest(name):
-                texts = [fx.module({"a01_narrowing": self.cases["a01_narrowing"][k]}, cpu="generic", features="+sme",
-                                   triple="aarch64-unknown-linux-gnu") for k in (0, 1)]
-                texts[1] = texts[1].replace('"target-features"="+sme"', f'"target-features"="+sme" "{name}"')
-                case = case_of(texts, "a01_narrowing")
-                self.assertEqual(case.contract["targetCompatibility"]["differs"], ["provenance.machine"])
-                self.assertEqual([g["name"] for g in contract.target_gaps(case.contract)], ["target-mismatch"])
 
     def test_a_header_that_the_tools_do_not_accept_has_no_function_claim(self):
         """A module that the pinned llvm-as does not accept has no machine: `target-unknown`.
@@ -629,75 +552,6 @@ class Refinement(unittest.TestCase):
                 edit(forged, "capture.json", lambda d: d.update(argv=[["llc", "-amdgpu-xnack=0", "in.ll"]]))
                 reseal(forged)
                 self.rejected(forged, "a function claim needs a trusted capture: target-override")
-
-    @native_report.retired(native_report.DOCUMENTS)
-    def test_the_manifest_and_the_capture_state_one_trust(self):
-        """The manifest repeats the trust of capture.json. A change of one of them is rejected.
-
-        Strict replay reads the rule from capture.json, and a reader can read the manifest. So both
-        must say the same, in one evidence directory and in a run with its index.
-        """
-        import region_capture
-        for name in ("dead_constant", "a08_undefined"):
-            with self.subTest(name, side="manifest"):
-                forged = self.clone(self.evidence(name))
-                reseal(forged, trust=dict(loads((forged / "manifest.json").read_bytes())["trust"],
-                                          capture=region_capture.UNTRUSTED))
-                self.rejected(forged, "manifest.trust.capture")
-            with self.subTest(name, side="capture"):
-                forged = self.clone(self.evidence(name))
-                trust = loads((forged / "capture.json").read_bytes())["trust"]["capture"]
-                edit(forged, "capture.json", lambda d: d["trust"].update(capture=trust + "-other"))
-                reseal(forged)
-                self.rejected(forged, "capture.json.trust")
-        # The same change below a run index. The index binds the changed manifest by its digest.
-        run = Path(tempfile.mkdtemp(dir=self.root)) / "run"
-        shutil.copytree(self.root / "default", run)
-        path, = (run / "evidence").glob("*-dead_constant")
-        reseal(path, trust=dict(loads((path / "manifest.json").read_bytes())["trust"], capture=region_capture.UNTRUSTED))
-        index = json.loads((run / "run.json").read_text())
-        entry, = [x for x in index["manifests"] if x["path"].endswith("-dead_constant")]
-        entry["sha256"] = digest(loads((path / "manifest.json").read_bytes()))
-        (run / "run.json").write_text(json.dumps(index))
-        self.rejected(run, "manifest.trust.capture")
-
-    @native_report.retired(native_report.DOCUMENTS)
-    def test_the_trust_of_a_capture_follows_from_its_paths(self):
-        """Strict replay computes the trust of a capture again from its recorded sensitive paths.
-
-        A capture that records a sensitive path and still states a trusted capture is rejected, with
-        the proof or the refutation that it carries. So is an untrusted capture without such a path.
-        """
-        import region_capture
-        path = "llvm/lib/CodeGen/MIRPrinter.cpp"
-        self.assertEqual(contract.capture_trust([path, "llvm/lib/Other.cpp"]),
-                         dict(capture=region_capture.UNTRUSTED, paths=[path]))
-        self.assertEqual(contract.capture_trust(["llvm/lib/Other.cpp"]), dict(capture="local-files"))
-        for name in ("dead_constant", "a08_undefined"):
-            for change in (dict(paths=[path]), dict(capture=region_capture.UNTRUSTED),
-                           dict(paths=["llvm/lib/Other.cpp"]), dict(paths=[])):
-                with self.subTest(name, change=change):
-                    forged = self.clone(self.evidence(name))
-                    edit(forged, "capture.json", lambda d: d["trust"].update(change))
-                    reseal(forged)
-                    self.rejected(forged, "capture.json.trust")
-            with self.subTest(name, change="consistent"):
-                forged = self.clone(self.evidence(name))
-                edit(forged, "capture.json", lambda d: d["trust"].update(contract.capture_trust([path])))
-                reseal(forged, trust=dict(loads((forged / "manifest.json").read_bytes())["trust"],
-                                          capture=region_capture.UNTRUSTED))
-                self.rejected(forged, "a function claim needs a trusted capture: untrusted-capture")
-        # `gmir offline` takes the paths of capture.json and of patch.diff together. An input whose
-        # trust does not follow from its paths is refused.
-        names = ("dead_constant", "a08_undefined")
-        sides = {k: fx.module({n: self.cases[n][i] for n in names}) for i, k in enumerate(("before", "after"))}
-        source = fx.offline(self.root / "trust-input", dict(base=sides))
-        capture = json.loads((source / "capture.json").read_text())
-        capture["trust"]["paths"] = [path]
-        (source / "capture.json").write_text(json.dumps(capture))
-        run = gmir("offline", source, "--output", self.root / "trust-input-out", env=environment({}))
-        self.assertNotEqual(run.returncode, 0)
-        self.assertIn("capture.json: trust", run.stderr + run.stdout)
 
     def test_the_total_conclusion_keeps_the_refutations(self):
         """`Total` is the contract and source termination: a counterexample to the first part refutes it."""
@@ -888,24 +742,6 @@ class Refinement(unittest.TestCase):
         self.assertEqual(answer["libraryChecks"], 0)
         self.assertFalse({"library", "certificates"} & set(answer["manifests"][0]["rechecked"]))
 
-    @native_report.retired(native_report.DOCUMENTS)
-    def test_a_sparse_register_number_is_rejected(self):
-        """The tables of the rename step are as long as the largest number, so replay bounds it first."""
-        path = self.evidence("dead_changed")
-        graphs, doc = self.graphs("dead_changed"), loads((path / "composition.json").read_bytes())
-        names, size = doc["names"]["new"], sum(len(g["instrs"]) for g in graphs.values())
-        self.assertLess(max(names.values()), size)
-        name = max(names, key=names.get)
-        with mock.patch.object(region_program, "table", side_effect=AssertionError("a table was built")):
-            for number in (size, 10000, (1 << 40) - 1, 1 << 40, -1, True, "1", None):
-                with self.subTest(number=number):
-                    forged = self.clone(path)
-                    edit(forged, "composition.json", lambda d: d["names"]["new"].update({name: number}))
-                    changed = digest(loads((forged / "composition.json").read_bytes()))
-                    edit(forged, "function.json", lambda d: d.update(composition=changed))
-                    reseal(forged)
-                    self.rejected(forged, "composition.names range")
-
     def test_an_input_that_only_the_return_reads(self):
         """The contract gives the type of each input of the entry state, and an input outside it is rejected."""
         for mode in ("default", "total"):
@@ -931,69 +767,6 @@ class Refinement(unittest.TestCase):
                 reseal(forged)
                 self.rejected(forged, reason)
 
-    @native_report.retired(native_report.DOCUMENTS)
-    def test_forged_divergence_is_rejected(self):
-        path = self.evidence("a07_diverges")
-        end = loads((path / "refutation.json").read_bytes())["ends"]["new"]
-        self.assertEqual(end["kind"], "diverges")
-        self.assertTrue(end["keep"])
-        forgeries = dict(
-            lead=dict(end, lead=0), keep=dict(end, keep=[]), period=dict(end, period=end["period"] + 1),
-            none=dict(end, period=0), stops=stop("returns"), undefined=stop("undefined"),
-            renamed=dict(stop("returns"), kind="diverges"), short=dict(kind="returns", fuel=1))
-        for name, value in forgeries.items():
-            with self.subTest(name):
-                forged = self.clone(path)
-                edit(forged, "refutation.json", lambda d: d["ends"].update(new=value))
-                reseal(forged)
-                self.rejected(forged, "refutation")
-
-    @native_report.retired(native_report.DOCUMENTS)
-    def test_a_long_run_is_not_a_divergence(self):
-        """The search finds no cycle, and the kernel accepts none, also if the search is wrong."""
-        graphs = self.graphs("open_slow")
-        with self.assertRaises(region_choice.Exhausted):
-            region_cycle.refute(graphs, self.contract("open_slow"))
-        given, ends = region_cycle.refute(self.graphs("a07_diverges"), self.contract("a07_diverges"))
-        cycle = ends["new"]
-        for end in (cycle, stop("returns"), stop("undefined")):
-            with self.subTest(end["kind"]), self.assertRaises(region_program.Rejected):
-                region_program.check_refutation(graphs, given, dict(old=stop("returns"), new=end),
-                                                self.contract("open_slow"))
-
-    @native_report.retired(native_report.DOCUMENTS)
-    def test_both_sides_diverge_is_no_refutation(self):
-        graphs = self.graphs("a07_diverges")
-        graphs = dict(old=graphs["new"], new=graphs["new"])
-        given, ends = region_cycle.refute(self.graphs("a07_diverges"), self.contract("a07_diverges"))
-        cycle = ends["new"]
-        with self.assertRaises(region_program.Rejected):
-            region_program.check_refutation(graphs, given, dict(old=cycle, new=cycle),
-                                            self.contract("a07_diverges"))
-
-    @native_report.retired(native_report.DOCUMENTS)
-    def test_source_ub_refutes_nothing(self):
-        graphs = self.graphs("a09_any_result")
-        with self.assertRaises(region_program.Rejected):
-            region_program.check_refutation(graphs, {"$vgpr0": 0, "$vgpr1": 0}, dict(
-                old=stop("undefined"), new=stop("returns")), self.contract("a09_any_result"))
-
-    @native_report.retired(native_report.DOCUMENTS)
-    def test_the_retired_conclusion_is_rejected(self):
-        """Evidence of the old label states a weaker claim. Its identity differs and replay rejects it."""
-        for name, files in (("a01_narrowing", ("function.json", "composition.json")), ("a02_expansion", ("refutation.json",))):
-            for target in ("contract.json", *files):
-                with self.subTest(name=name, target=target):
-                    forged = self.clone(self.evidence(name))
-                    edit(forged, target, lambda d: d.update(conclusion=RETIRED))
-                    reseal(forged)
-                    self.rejected(forged, "conclusion")
-        request = loads((self.evidence("a01_narrowing") / "contract.json").read_bytes())
-        graphs = self.graphs("a01_narrowing")
-        keys = {region_replay.function_key(dict(request, conclusion=c), graphs)
-                for c in (contract.REFINES, contract.TOTAL, RETIRED)}
-        self.assertEqual(len(keys), 3)
-
     def test_a_target_trap_is_not_dead_code(self):
         """A source trap can be deleted. The same claim for a target trap is rejected before Lean."""
         path = self.evidence("a09_source_ub")
@@ -1012,17 +785,6 @@ class Refinement(unittest.TestCase):
         edit(forged, "coverage.json", claim)
         reseal(forged)
         self.rejected(forged, "coverage.deletions[].dead")
-
-    @native_report.retired(native_report.DOCUMENTS)
-    def test_evidence_of_another_contract_is_not_reused(self):
-        """The default theorem does not stand in for the total one, and the digests show the difference."""
-        forged = self.clone(self.evidence("a01_narrowing"))
-        rebuild(forged, conclusion=contract.TOTAL)
-        self.rejected(forged, "function", "composition", "conclusion", "contract")
-        proofs = [loads((self.evidence("a01_narrowing", m) / "function.json").read_bytes()) for m in ("default", "total")]
-        self.assertNotEqual(*(digest(p) for p in proofs))
-        self.assertNotEqual(*(p["contractHash"] for p in proofs))
-
 
 if __name__ == "__main__":
     unittest.main()

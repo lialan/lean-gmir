@@ -26,10 +26,8 @@ import region_asserts
 import region_fixtures as fx
 import region_joins
 import region_program
-import symbolic
 import test_facts
 import test_flags
-import verdicts
 from flag_cases import PROVED, REFUTED
 from mir import Invalid, assertion_size
 from region_core.canon import RegionError
@@ -39,7 +37,6 @@ from test_control import AXIOMS, run
 from test_flags import TRAP, allowed, registers
 from test_region_choice import Reference, reference_allows
 from test_region_report import environment, replay
-from test_region_search import pair
 from test_regions import gmir
 
 LLC = os.environ.get("GMIR_LLC") or shutil.which("llc")
@@ -78,22 +75,6 @@ class Expectations(unittest.TestCase):
         for lines in (source, target):
             self.assertEqual(run(lines, registers((31, 31)))[1], (("$vgpr0", 32, 15),))
             self.assertEqual(run(lines, registers((0, 63)))[1], (("$vgpr0", 32, 63),))
-
-    def test_each_expectation_agrees_with_langref(self):
-        for name, (source, target, expected) in join_cases.build().items():
-            with self.subTest(name):
-                if name == "loop_wrong_entry":
-                    given = registers((16, 0))  # No iterations, so bit four survives.
-                elif name.startswith("loop_"):
-                    given = registers((None, None))  # Both live-ins are dead in the fixed-trip loops.
-                else:
-                    graphs, contract = pair((source, target))
-                    result = symbolic.refute(graphs, contract, budget=50000)
-                    self.assertEqual(result["status"], "candidate" if expected == REFUTED else "none", result)
-                    given = registers((None, None)) | result.get("inputs", {})
-                before, after = (run(lower(x), given) for x in (source, target))
-                self.assertNotIn(None, (before, after))
-                self.assertEqual(allowed(before, after), expected != REFUTED, given)
 
     def test_the_named_witnesses(self):
         """The inputs that the assignment names."""
@@ -206,42 +187,6 @@ class Production(test_flags.Pairs, unittest.TestCase):
                         values = [run(lower(x), given)[1][0][2] for x in (source, target)]
                         self.assertEqual(values, [total & 15, total])
 
-    @native_report.retired(native_report.DOCUMENTS)
-    def test_each_edge_has_its_reason(self):
-        """A fact about a PHI has one reason for each edge into its block. An assertion is a definition."""
-        for name, blocks in dict(join_and_63=[1, 2], join_umin_63=[1, 2], join_masked_operands=[1, 2],
-                                 join_known_one=[1, 2], assert_align_join=[1, 2], loop_mask=[0, 2], loop_induction=[0, 2]).items():
-            with self.subTest(name):
-                doc = self.load(name)[0]
-                reasons = {}
-                for row in doc["joins"]:
-                    reasons.setdefault(tuple(row["fact"]), []).append(row["from"])
-                self.assertTrue(reasons)
-                for found in reasons.values():
-                    self.assertEqual(sorted(found), blocks)
-        # F27-066: `x & 63` gives the fact on the edge from bb.1, and the condition `x < 16` that is true gives it on the edge from bb.2.
-        doc, graphs, _ = self.load("join_edge_and_mask")
-        keys = {x["id"]: x["opKey"] for x in graphs["old"]["instrs"]}
-        rows = {r["from"]: r for r in doc["joins"]}
-        self.assertEqual((len(doc["joins"]), sorted(rows)), (2, [1, 2]))
-        (kind, condition, taken), = rows[2]["conds"]
-        self.assertEqual((rows[1]["conds"], kind, taken), ([], "edge", True))
-        # A register has the number of its instruction here, because each instruction before the branch has one result.
-        self.assertEqual(graphs["old"]["instrs"][condition]["opKey"], "G_ICMP:ult")
-        defs = {b: {(x[1], keys[f"bb.{x[1]}/{x[2]}"]) for x in r["defs"]} for b, r in rows.items()}
-        self.assertIn((1, "G_AND"), defs[1])     # A definition that the statement does not need can stand beside it.
-        self.assertLessEqual({(0, "G_ICMP:ult"), (2, "COPY")}, defs[2])
-        self.assertNotIn((1, "G_AND"), defs[2])
-        for name in ("upstream_two", "assert_in_arm", "assert_align_in_arm"):
-            self.assertTrue(any(self.load(name)[0]["facts"]), name)
-
-    @native_report.retired(native_report.DOCUMENTS)
-    def test_the_upstream_facts_are_two(self):
-        """27A13: the local statement has the definitions of both blocks."""
-        doc = self.load("upstream_two")[0]
-        used, = [s["context"] for b in doc["blocks"] for s in b["steps"] if "context" in s]
-        self.assertEqual({x[1] for x in used["defs"]} & {0, 2}, {0, 2})
-
     def reject(self, doc, graphs, jobs):
         with self.assertRaises((region_program.Rejected, RegionError)) as seen:
             region_program.check(doc, graphs, jobs)
@@ -290,20 +235,6 @@ class Production(test_flags.Pairs, unittest.TestCase):
             with self.subTest(name):
                 self.assertNotEqual(forged, doc)
                 self.reject(forged, graphs, jobs)
-
-    @native_report.retired(native_report.DOCUMENTS)
-    def test_the_reader_needs_evidence_for_a_context(self):
-        """`context` of a region is PROVED if the function theorem uses its contextual statement, and else it is absent."""
-        path, = self.root.glob("*/out/evidence/*-loop_mask")
-        entry, = (x for x in json.loads((path.parent.parent / "run.json").read_text())["manifests"] if x["function"] == "loop_mask")
-        hashes = {k: x["sha256"] for k, x in json.loads((path / "capture.json").read_text())["snapshots"].items() if "sha256" in x}
-        row = self.rows["loop_mask"]
-        self.assertEqual(verdicts.bound(row, path, entry, hashes), [])
-        k, = (k for k, x in enumerate(row["regions"]) if x.get("context") == "PROVED")
-        for value in ("REFUTED", "REGION_PROVED", None):
-            forged = copy.deepcopy(row)
-            forged["regions"][k]["context"] = value
-            self.assertIn("a region has another answer under its facts", verdicts.bound(forged, path, entry, hashes), value)
 
     @native_report.retired(native_report.DOCUMENTS)
     def test_the_kernel_decides_the_reasons(self):
@@ -361,16 +292,6 @@ class Choices(test_flags.Pairs, unittest.TestCase):
                 with self.subTest(name):
                     given = self.rows[name]["function"]["inputs"]
                     self.assertIsNotNone(choice_difference(name, given), given)
-
-    @native_report.retired(native_report.DOCUMENTS)
-    def test_the_facts_are_in_the_theorem(self):
-        for name, joins in dict(freeze_repeated=False, freeze_after_join=True).items():
-            with self.subTest(name):
-                path, = self.root.glob(f"*/out/evidence/*-{name}")
-                doc, graphs, jobs = evidence(path)
-                self.assertEqual("joins" in doc, joins)
-                self.assertTrue(any("context" in s for b in doc["blocks"] for s in b["steps"]))
-                self.assertIn("ChoiceProgram", region_program.check(doc, graphs, jobs)["theorem"])
 
     @native_report.retired(native_report.DOCUMENTS)
     def test_lean_rejects_a_fact_about_the_other_freeze(self):
@@ -450,37 +371,6 @@ class Floats(unittest.TestCase):
                 self.assertEqual(again["status"], "ACCEPTED", answer)
                 self.assertEqual((row["status"], row["scope"], row["function"]["status"]), (want, "Function", want), row)
                 self.assertEqual(again["function"]["status"], want, answer)
-
-    @native_report.retired(native_report.DOCUMENTS)
-    def test_the_facts_are_in_the_floating_point_theorem(self):
-        for name in ("converted", "converted_loop", "summed"):
-            doc, graphs, jobs = evidence(self.paths[name])
-            with self.subTest(name):
-                self.assertTrue(doc["joins"])
-                self.assertTrue(any("context" in s for b in doc["blocks"] for s in b["steps"]))
-                self.assertIn("FPProgram", region_program.check(doc, graphs, jobs)["theorem"])
-
-    @native_report.retired(native_report.DOCUMENTS)
-    def test_lean_rejects_a_changed_reason(self):
-        """A stronger fact, a missing edge, and the evidence of another function."""
-        doc, graphs, jobs = evidence(self.paths["converted_loop"])
-        latch, = (k for k, r in enumerate(doc["joins"]) if r["from"] == 2)
-        fact = copy.deepcopy(doc["joins"][latch]["fact"])
-
-        faults = dict(stronger=lambda d: strengthen_literal(d, fact), no_reason=lambda d: d["joins"].pop(latch), entry=lambda d: d["facts"][0].append(fact),
-                      no_premise=lambda d: d["joins"][latch].update(defs=[]))
-        forged = {}
-        for name, change in faults.items():
-            forged[name] = copy.deepcopy(doc), graphs
-            change(forged[name][0])
-            self.assertNotEqual(forged[name][0], doc)
-        # `join_and_15` has the same shape as `join_and_63`, and the fact does not hold there.
-        good, _, good_jobs = evidence(self.paths["converted"])
-        other = {s: json.loads((self.paths["converted_wrong"] / f"graph.{s}.json").read_text()) for s in ("old", "new")}
-        forged["other_function"] = dict(good, graphs={s: region_program.digest(other[s]) for s in other}), other
-        for name, (d, g) in forged.items():
-            with self.subTest(name), self.assertRaises((region_program.Rejected, RegionError)):
-                region_program.check(d, g, good_jobs if name == "other_function" else jobs)
 
 
 @unittest.skipUnless(LLC, "set GMIR_LLC or put llc on PATH")

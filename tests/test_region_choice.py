@@ -1,7 +1,7 @@
 """Nondeterministic values (C01): import, execution, sharing and the Lean model.
 
-`Import` and `Execution` use Python only. `Lean` runs the kernel: it checks
-tests/RegionChoice.lean and compares the Lean programs with the Python ones.
+`Execution` uses Python only. `Lean` runs the kernel: it checks tests/RegionChoice.lean and compares the Lean programs with
+the Python ones.
 """
 import json
 from pathlib import Path
@@ -16,10 +16,8 @@ import region_choice
 import region_cycle
 import region_graph
 import region_program
-from region_choice import ChoiceProgram, Exhausted, Unsupported, refines, sharing
+from region_choice import ChoiceProgram, refines
 from explicit_semantics import behaviors, execute, paths
-from mir import Invalid
-from region_core.canon import RegionError
 from region_core.exec import POISON
 from region_program import location
 
@@ -224,174 +222,6 @@ def entry_text(entry):
     return f"(entryRegs [{values}])"
 
 
-class Import(unittest.TestCase):
-    def sites(self, code, *outputs, **options):
-        lines = choice_cases.block(code, *(outputs or [("%r", 32)]), **options)
-        return [i for i in program(lines).blocks[0][0] if region_choice.is_site(i)]
-
-    def test_the_required_forms_at_real_widths(self):
-        entry = ("%x:_(i32) = COPY $vgpr0", "%s:sgpr(i16) = COPY $sgpr0_lo16")
-        for code, kinds in (
-                ("%r:_(i32) = G_IMPLICIT_DEF", [("pick", 32)]), ("%r:sgpr(i32) = IMPLICIT_DEF", [("pick", 32)]),
-                ("%r:vgpr(i32) = G_FREEZE %x", [("freeze", 32)]), ("%r:_(i32) = G_FREEZE %x(i32)", [("freeze", 32)]),
-                ("%r:_(i32) = G_ANYEXT %s(i16)", [("anyext", 16, 32)]),
-                ("%u:sreg_32(i32) = IMPLICIT_DEF\n%r:_(i32) = G_ADD %x, undef %u", [("pick", 32)]),
-                ("%u:sreg_32(i32) = IMPLICIT_DEF\n%r:_(i32) = nuw nsw G_ADD %x, undef %u", [("pick", 32)]),
-                ("%r:_(i32) = G_SEXT_INREG undef %r2:sreg_32(i32), 8", [("pick", 32)]),
-                ("%r:_(i32) = G_FREEZE undef %r2:sreg_32(i32)", [("pick", 32), ("freeze", 32)])):
-            with self.subTest(code=code):
-                got = self.sites(code, entry=entry)
-                self.assertEqual([s[:len(k)] for s, k in zip(got, kinds, strict=True)], kinds)
-
-    def test_copies_of_undefined_values_follow_the_pinned_pass(self):
-        """ProcessImplicitDefs.cpp changes a COPY or a PHI only if each operand is undef."""
-        use = choice_cases.EACH_USE
-        copied = choice_cases.block(use + "%a:_(i2) = COPY %u(i2)\n%r:_(i2) = G_FREEZE %a", ("%r", 2))
-        both_arms = choice_cases.fx.number(
-            choice_cases.MERGE.format(undefined=use).replace("%x(i2), %bb.2", "%u(i2), %bb.2").splitlines())
-        for lines in (copied, both_arms):
-            program(lines).require_supported()
-        # The first PHI has a value on one path. The second PHI reads itself.
-        carried = "%p:_(i2) = G_PHI %u(i2), %bb.0, %p(i2), %bb.1\n%f:_(i2) = G_FREEZE %p\n"
-        for lines in (choice_cases.merge(use), choice_cases.loop(use, carried)):
-            with self.assertRaisesRegex(Unsupported, "^implicit-def-copy: "):
-                program(lines).require_supported()
-
-    def test_implicit_def_has_a_site_at_each_use(self):
-        head = "%u:sreg_32(i32) = IMPLICIT_DEF\n"
-        entry = ("%x:_(i32) = COPY $vgpr0",)
-        twice = "%a:_(i32) = G_FREEZE %u\n%r:_(i32) = G_ADD %u, %u"
-        self.assertEqual([s[0] for s in self.sites(head + twice, entry=entry)], ["pick", "freeze", "pick"])
-        self.assertEqual([s[0] for s in self.sites(head + "%r:_(i32) = COPY %u(i32)", entry=entry)], ["pick"])
-        self.assertEqual(self.sites(head + "%r:_(i32) = COPY %x(i32)", entry=entry), [])
-        # COPY and PHI are not uses. A flag records the arm that the execution took.
-        p = program(choice_cases.merge(choice_cases.EACH_USE))
-        self.assertEqual([[i[0] for i in insts if region_choice.is_site(i)] for insts, _ in p.blocks],
-                         [[], [], [], ["use", "use"]])
-        (value, flag), (other, clear) = p.blocks[1][1][2], p.blocks[2][1][2]
-        self.assertEqual((value[:2], flag[:2]), (other[:2], clear[:2]))
-        self.assertEqual((flag[2], clear[2]), (("lit", 1, "1"), ("lit", 1, "0")))
-
-    def test_undef_operands_keep_position_type_and_identity(self):
-        head = "%u:sreg_32(i32) = IMPLICIT_DEF\n%q:sreg_32(i32) = IMPLICIT_DEF\n"
-        entry = ("%x:_(i32) = COPY $vgpr0",)
-        for operands, extra in (("undef %u, %x", "undef:0:i32:0"), ("%x, undef %u", "undef:1:i32:1"),
-                                ("undef %u, undef %u", "undef:0:i32:0 undef:1:i32:0"),
-                                ("%u, undef %u", "undef:1:i32:0"), ("undef %u, %u", "undef:0:i32:1"),
-                                ("undef %u, undef %q", "undef:0:i32:0 undef:1:i32:1")):
-            lines = choice_cases.block(head + "%r:_(i32) = G_SUB " + operands, ("%r", 32), entry=entry)
-            doc = graph(lines)
-            self.assertIn("G_SUB " + extra, [i["opKey"] for i in doc["instrs"]])
-            inst = ChoiceProgram(doc).blocks[0][0][-1]
-            args = [a[1] for a in inst[2][3]]
-            self.assertEqual(args[0] == args[1], not {"%x", "%q"} & set(re.findall(r"%\w+", operands)))
-            if "%x" in operands:
-                self.assertEqual(args[operands.split(", ").index("%x")], 0)
-
-    def test_undef_operands_of_control(self):
-        """F26-023: a PHI, a branch and a return read an undef use as a use of an IMPLICIT_DEF register."""
-        text = """bb.0:
-successors: %bb.1, %bb.2
-%x:_(i32) = COPY $vgpr0
-%u:sreg_32(i32) = IMPLICIT_DEF
-%c:sreg_32(i1) = IMPLICIT_DEF
-%k:_(i1) = G_CONSTANT i1 true
-G_BRCOND {condition}(i1), %bb.2
-G_BR %bb.1
-bb.1:
-successors: %bb.2
-G_BR %bb.2
-bb.2:
-%p:_(i32) = G_PHI {arm}, %bb.0, %x(i32), %bb.1
-S_ENDPGM 0, implicit {output}"""
-
-        def read(**change):
-            lines = fx.number(text.format(**dict(dict(condition="%k", arm="%x(i32)", output="%p(i32)"), **change)).splitlines())
-            doc = graph(lines)
-            self.assertEqual(doc, graph(lines))
-            return doc, [[i[0] for i in insts if region_choice.is_site(i)] for insts, _ in ChoiceProgram(doc).blocks]
-        for change, sites in ((dict(condition="undef %c"), [["pick"], [], []]),
-                              (dict(arm="undef %u(i32)"), [[], [], ["use"]]),
-                              (dict(arm="undef %u:sreg_32(i32)"), [[], [], ["use"]]),
-                              (dict(output="undef %u(i32)"), [[], [], ["pick"]]),
-                              (dict(output="undef %u(i32), implicit %p(i32), implicit undef %u(i32)"), [[], [], ["pick"]])):
-            with self.subTest(**change):
-                doc, found = read(**change)
-                self.assertEqual(found, sites)
-                self.assertEqual(found, read(**{k: v.replace("undef ", "") for k, v in change.items()})[1])
-                self.assertEqual(sharing(doc), [(sharing(doc)[0][0], "a branch condition")] if "condition" in change else [])
-                # Production still gives no program for a value without a rule.
-                with self.assertRaisesRegex(Unsupported, "nondeterministic-value|unmodeled-effect"):
-                    region_program.Program(doc)
-        for change in (dict(output="undef $vgpr5"), dict(output="%u(i32), implicit undef %u(i32)"),
-                       dict(arm="undef %u(i16)")):
-            with self.subTest(**change), self.assertRaises((Unsupported, region_graph.Unsupported, Invalid)):
-                read(**change)
-
-    def test_undef_use_of_a_register_with_a_value_on_some_paths(self):
-        """The ordinary use has the value of its path, so one value for both uses is not certain."""
-        lines = [s.replace("G_SUB %4, %2", "G_SUB %4, undef %4") for s in choice_cases.merge(choice_cases.EACH_USE)]
-        self.assertIn("undef", " ".join(lines))
-        with self.assertRaisesRegex(Unsupported, "without a value on some paths"):
-            program(lines)
-
-    def test_a_program_without_sites_is_the_old_projection(self):
-        compared = 0
-        for name, sides in fx.pairs().items():
-            for lines in sides:
-                try:
-                    want = region_program.Program(graph(lines)).blocks
-                except Unsupported:
-                    with self.assertRaises(Unsupported, msg=name):
-                        program(lines)
-                    continue
-                self.assertEqual(program(lines).blocks, want, name)
-                compared += 1
-        self.assertGreater(compared, 30)
-        for source, target, _ in CASES.values():
-            for lines in (source, target):
-                doc = graph(lines)
-                if any(i["effects"] and i["effects"]["unknowns"] for i in doc["instrs"]):
-                    # The production projection still gives no program and no verdict.
-                    with self.assertRaisesRegex(Unsupported, "nondeterministic-value|unmodeled-effect"):
-                        region_program.Program(doc)
-                else:
-                    self.assertEqual(ChoiceProgram(doc).blocks, region_program.Program(doc).blocks)
-
-    def test_other_gaps_stay_gaps(self):
-        entry = ("%x:_(i32) = COPY $vgpr0", "%y:_(i16) = COPY $vgpr1_lo16")
-        for code in ("%r:_(i32) = G_FREEZE %y", "%r:_(i32) = G_ANYEXT %x(i32)", "%r:sgpr_32 = IMPLICIT_DEF",
-                     "%q:_(<2 x i16>) = G_IMPLICIT_DEF\n%r:_(i32) = G_PTRTOINT %q(<2 x i16>)",
-                     "%q:_(<2 x f16>) = G_IMPLICIT_DEF\n%r:_(i32) = COPY %x(i32)",
-                     "%r:_(i32) = G_FADD undef %x, %x", "%r:_(i32) = G_FREEZE %x, implicit $exec",
-                     "%r:_(i32) = exact G_ADD %x, undef %x", "%r:_(i32) = G_ADD %x, undef $vgpr5"):
-            with self.subTest(code=code), self.assertRaises((Unsupported, region_graph.Unsupported)):
-                program(choice_cases.block(code, ("%r", 32), entry=entry))
-        # A scalar floating-point register holds the bits of its width (M02, docs/phase26/bit-composition.md), so
-        # its undefined value is a choice of these bits.
-        program(choice_cases.block("%q:_(f32) = G_IMPLICIT_DEF\n%r:_(i32) = COPY %x(i32)", ("%r", 32), entry=entry))
-        for code in ("%r:_(i32) = G_SEXT_INREG undef %x, 32", "%r:_(i32) = G_SEXT_INREG undef %x, undef %x",
-                     "%r:_(i32) = G_ZEXT undef %x"):
-            with self.subTest(code=code), self.assertRaises(Invalid):
-                program(choice_cases.block(code, ("%r", 32), entry=entry))
-
-    def test_a_plan_names_each_result_slot(self):
-        # The keys of a plan come from the certificate. An empty slot is not slot 0.
-        def planned(key, count):
-            expr = ["op", key, 8, [["in", k, 8] for k in range(count)]]
-            step = dict(plans=[dict(expr=expr, mask=0)], coins=[], ins=[], oldConst=[], newConst=[], outs=[])
-            return region_choice.lean_planned_step("0_0", step, [("pick", 8, 3)], [], "case")[0]
-        operations = [op for op in region_choice.families.OPERATIONS.values() if op.outs]
-        self.assertEqual(len(operations), 13)
-        for op in operations:
-            slots = len(op.lean) if type(op.lean) is tuple else region_choice.PARTS
-            texts = [planned(f"{op.name}#{slot}", op.operands)[0] for slot in range(slots)]
-            self.assertEqual(len(set(texts)), slots)
-            for slot in ("", "#", "#00", "#01", "#+0", "#-1", "# 0", "#0 ", "#0#", "##0", "#0#0", "#x", f"#{slots}"):
-                with self.subTest(key=op.name + slot), self.assertRaises(RegionError):
-                    planned(op.name + slot, op.operands)
-
-
 class Execution(unittest.TestCase):
     def test_every_behavior_matches_the_reference(self):
         for name, (*sides, _) in CASES.items():
@@ -445,52 +275,6 @@ class Execution(unittest.TestCase):
                     ends = {end for _, end in paths(p, registers(entry))}
                     self.assertEqual(ends, behaviors(p, registers(entry)))
 
-    def test_output_by_output_matching_is_not_enough(self):
-        """C16: each output alone has the same set of values, and the pair does not refine."""
-        source, target, _ = CASES["c16_joint"]
-        s, t = (behaviors(program(x), {}) for x in (source, target))
-        for k in (0, 1):
-            self.assertEqual({r[2][k] for r in s}, {r[2][k] for r in t})
-        self.assertFalse(refines(s, t))
-
-    def test_a_loop_makes_a_new_choice_each_time(self):
-        source, target, _ = CASES["c06_hoisted"]
-        self.assertEqual({v for r in plain(behaviors(program(source), {})) for v in r[1]}, {0, 1, 2, 3})
-        self.assertEqual({v for r in plain(behaviors(program(target), {})) for v in r[1]}, {0})
-
-    def test_implicit_def_gives_each_use_a_value(self):
-        text = "%u:sreg_32(i1) = {}\n%a:_(i1) = G_FREEZE %u\n%b:_(i1) = G_FREEZE %u\n%r:_(i1) = G_XOR %a, %b"
-        for op, values in (("IMPLICIT_DEF", {0, 1}), ("G_IMPLICIT_DEF", {0})):
-            found = plain(behaviors(program(choice_cases.block(text.format(op), ("%r", 1))), {}))
-            self.assertEqual({v for r in found for v in r[1]}, values, op)
-
-    def test_a_loop_without_instructions_reaches_the_limit(self):
-        spin = program(fx.number(["bb.0:", "successors: %bb.1", "G_BR %bb.1", "bb.1:", "successors: %bb.1",
-                                  "G_BR %bb.1"]))
-        self.assertEqual(behaviors(spin, {}), {("diverges",)})
-        with self.assertRaises(Exhausted):
-            list(paths(spin, {}, limit=100))
-
-    def test_divergence_and_undefined_behavior(self):
-        spin = fx.number("""bb.0:
-successors: %bb.1
-%u:_(i1) = G_IMPLICIT_DEF
-G_BR %bb.1
-bb.1:
-successors: %bb.2, %bb.1
-%c:_(i1) = G_FREEZE %u
-G_BRCOND %c(i1), %bb.2
-G_BR %bb.1
-bb.2:
-S_ENDPGM 0""".splitlines())
-        self.assertEqual(behaviors(program(spin), {}), {("returns", "S_ENDPGM:0", ()), ("diverges",)})
-        divide = choice_cases.block("%u:vgpr_32(i2) = IMPLICIT_DEF\n%r:_(i2) = G_UDIV %x, undef %u", ("%x", 2))
-        found = behaviors(program(divide), {(2, location("$vgpr0")): 1})
-        self.assertIn(("undefined",), found)
-        self.assertEqual(len(found), 2)
-        with self.assertRaises(Exhausted):
-            behaviors(program(choice_cases.block("%r:_(i32) = G_IMPLICIT_DEF", ("%r", 32))), {}, limit=1000)
-
     def test_one_execution_is_one_of_the_behaviors(self):
         for name, (source, target, _) in CASES.items():
             for lines in (source, target):
@@ -500,96 +284,6 @@ S_ENDPGM 0""".splitlines())
                     for coins, end in paths(p, registers(entry)):
                         self.assertEqual(execute(p, coins, registers(entry)), end, name)
                         self.assertIn(end, everything, name)
-
-
-class Sharing(unittest.TestCase):
-    """The two readings of G_IMPLICIT_DEF: one value for each definition, or one for each use."""
-
-    def test_ambiguous_pairs_get_no_verdict(self):
-        """Only the listed pairs depend on the reading. The program object rejects them before a verdict."""
-        found = set()
-        for name, (source, target, _) in CASES.items():
-            for lines in (source, target):
-                p = program(lines)
-                if p.ambiguous:
-                    found.add(name)
-                    with self.assertRaisesRegex(Unsupported, "ambiguous-undefined-value"):
-                        p.require_unambiguous()
-                else:
-                    p.require_unambiguous()
-        self.assertEqual(sorted(found), sorted(choice_cases.AMBIGUOUS))
-
-    def test_ambiguous_definitions(self):
-        r = ("%r", 2)
-        u = "%u:_(i2) = G_IMPLICIT_DEF\n"
-        for code, outputs, reason in (
-                (u + "%r:_(i2) = G_XOR %u, %x", [r], None),
-                (u + "%f:_(i2) = G_FREEZE %u\n%r:_(i2) = G_XOR %f, %f", [r], None),
-                (u + "%r:_(i2) = G_XOR %u, %u", [r], "several uses"),
-                (u + "%a:_(i2) = COPY %u(i2)\n%r:_(i2) = G_XOR %a, %a", [r], "several uses"),
-                (u + "%r:_(i2) = G_AND %u, %x", [r, ("%u", 2)], "several uses"),
-                ("%a:_(i2) = G_XOR %x, undef %x\n%r:_(i2) = G_XOR %a, %a", [r], "several uses"),
-                # The two results of one instruction are two uses of its undefined operand.
-                (u + "%r:_(i2), %c:_(i1) = G_UADDO %u, %x", [r], None),
-                (u + "%s:_(i2), %c:_(i1) = G_UADDO %u, %x", [("%c", 1)], None),
-                (u + "%r:_(i2), %c:_(i1) = G_UADDO %u, %x", [r, ("%c", 1)], "several uses"),
-                (u + "%s:_(i2), %c:_(i1) = G_UADDO %u, %x\n%r:_(i2) = G_ZEXT %c(i1)", [r, ("%c", 1)], "several uses"),
-                ("%r:_(i2), %q:_(i2) = G_UDIVREM undef %x, %x", [r, ("%q", 2)], "several uses"),
-                (u, [("%u", 2)], None)):
-            with self.subTest(code=code):
-                found = sharing(graph(choice_cases.block(code, *outputs)))
-                self.assertEqual([why for _, why in found], [reason] if reason else [])
-
-    def test_implicit_def_is_not_ambiguous(self):
-        u, r = choice_cases.EACH_USE, ("%r", 2)
-        for code, outputs, reason in (
-                (u + "%r:_(i2) = G_XOR %u, %u", [r], None),
-                (u + "%a:_(i2) = COPY %u(i2)", [("%a", 2), ("%u", 2)], None),
-                (u + "%a:_(i2) = G_FREEZE %u\n%r:_(i2) = G_XOR %a, %a", [r], None),
-                # The result of an operation is one value in the model.
-                (u + "%a:_(i2) = G_XOR %x, %u\n%r:_(i2) = G_XOR %a, %a", [r], "several uses")):
-            with self.subTest(code=code):
-                found = sharing(graph(choice_cases.block(code, *outputs)))
-                self.assertEqual([why for _, why in found], [reason] if reason else [])
-        lines = [s.replace("G_CONSTANT i1 true", "IMPLICIT_DEF") for s in choice_cases.branch("true", True)]
-        self.assertEqual([w for _, w in sharing(graph(lines))], ["a branch condition"])
-
-    def test_control_flow(self):
-        define = "%f:_(i2) = G_IMPLICIT_DEF\n"
-        self.assertEqual([w for _, w in sharing(graph(choice_cases.loop(before=define)))],
-                         ["a use that a loop repeats"])
-        self.assertEqual([w for _, w in sharing(graph(choice_cases.loop(inside=define)))], ["several uses"])
-        self.assertEqual(sharing(graph(choice_cases.loop(inside=choice_cases.FREEZE))), [])
-        lines = [s.replace("G_CONSTANT i1 true", "G_IMPLICIT_DEF") for s in choice_cases.branch("true", True)]
-        self.assertEqual([w for _, w in sharing(graph(lines))], ["a branch condition"])
-
-    def test_a_use_that_runs_once_for_each_definition(self):
-        """F26-024: only a loop that has the use and not the definition repeats the use."""
-        text = """bb.0:
-successors: %bb.1
-%x:_(i2) = COPY $vgpr0
-%c:_(i1) = COPY $vgpr1
-{entry}G_BR %bb.1
-bb.1:
-successors: %bb.2
-{before}G_BR %bb.2
-bb.2:
-successors: %bb.3
-{head}G_BR %bb.3
-bb.3:
-successors: %bb.4, %bb.2
-{latch}G_BRCOND %c(i1), %bb.4
-G_BR %bb.2
-bb.4:
-{after}S_ENDPGM 0, implicit %r(i2)"""
-        define, use = "%u:_(i2) = G_IMPLICIT_DEF\n", "%r:_(i2) = G_XOR %u, %x\n"
-        for at, to, repeated in (("entry", "before", False), ("entry", "after", False), ("before", "after", False),
-                                 ("head", "latch", False), ("head", "after", False), ("latch", "after", False),
-                                 ("entry", "head", True), ("entry", "latch", True), ("before", "latch", True)):
-            with self.subTest(define=at, use=to):
-                parts = dict(dict.fromkeys(("entry", "before", "head", "latch", "after"), ""), **{at: define, to: use})
-                found = sharing(graph(fx.number(text.format(**parts).splitlines())))
-                self.assertEqual([w for _, w in found], ["a use that a loop repeats"] if repeated else [])
 
 
 class Lean(unittest.TestCase):

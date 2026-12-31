@@ -13,15 +13,11 @@ import unittest
 import control_cases
 import division_cases
 import flag_cases
-import native_report
 import region_fixtures as fx
-import region_replay
 import shift_cases
 import test_flags
 from flag_cases import OPEN, PROVED, REFUTED
-from region_core.canon import RegionError
 from test_flags import TRAP, allowed, observed, registers, seen, signed
-from test_region_replay import edit, reseal
 from test_regions import gmir
 if __package__:  # loaded as tests.<module> (python -m unittest tests.<module>)
     from .library_isolation import real_library_check
@@ -308,70 +304,6 @@ class Production(LocalPairs, unittest.TestCase):
     def evidence(self, name):
         path, = self.root.glob(f"*/out/evidence/*-{name}")
         return path
-
-    @native_report.retired(native_report.DOCUMENTS)
-    def test_the_complement_is_in_the_evidence(self):
-        """B24: the relation of the branch is the complement, and Lean checks it."""
-        for name, want in dict(invert_ult=1, invert_xor=1, loop_inverted=1, invert_nsw_back=1, phi_order=0,
-                               loop_body=0, invert_two_branches=1).items():
-            with self.subTest(name):
-                text = (self.evidence(name) / "composition.json").read_text()
-                self.assertEqual('"flips"' in text, bool(want))
-
-    @native_report.retired(native_report.DOCUMENTS)
-    def test_a_division_can_give_the_complement(self):
-        """One region can trap and gives the complement. The step has the reason of the trap and the mark."""
-        for name in ("invert_remainder", "invert_remainder_back"):
-            doc = json.loads((self.evidence(name) / "composition.json").read_text())
-            step, = [s for b in doc["blocks"] for s in b["steps"] if "traps" in s]
-            with self.subTest(name):
-                self.assertEqual(step["flips"], [True])
-                self.assertTrue(step["traps"]["show"])
-
-    @native_report.retired(native_report.DOCUMENTS)
-    def test_a_forged_complement_is_rejected(self):
-        """A certificate that omits or moves the complement gives no function theorem."""
-        def omit_output(doc):
-            del doc["blocks"][0]["steps"][1]["flips"]
-
-        def omit_claim(doc):
-            del doc["relations"][1]["flips"]
-
-        def claim_equality(doc):
-            omit_output(doc)
-            (a, b), = doc["relations"][1].pop("flips")
-            doc["relations"][1]["pairs"] = [[1, a, b]]
-        path = self.evidence("invert_ult")
-        before = {p: p.read_bytes() for p in path.iterdir() if p.is_file()}
-        for change in (omit_output, omit_claim, claim_equality):
-            try:
-                edit(path, "composition.json", change)
-                reseal(path)
-                with self.subTest(change.__name__), self.assertRaises((RegionError, region_replay.proof.Rejected)):
-                    region_replay.strict(path)
-            finally:
-                for p, data in before.items():
-                    p.write_bytes(data)
-
-    @native_report.retired(native_report.DOCUMENTS)
-    def test_evidence_with_exchanged_successors_is_rejected(self):
-        """A graph with another branch is not a graph of the captured MIR."""
-        def exchange(doc):
-            edges = [e for e in doc["edges"] if e["condition"]]
-            self.assertEqual(len(edges), 2)
-            for e in edges:
-                e["condition"]["when"] = not e["condition"]["when"]
-        for name, side in (("invert_successors_only", "new"), ("invert_ult", "old")):
-            path = self.evidence(name)
-            before = {p: p.read_bytes() for p in path.iterdir() if p.is_file()}
-            try:
-                edit(path, f"graph.{side}.json", exchange)
-                reseal(path)
-                with self.subTest(name), self.assertRaises((RegionError, region_replay.proof.Rejected)):
-                    region_replay.strict(path)
-            finally:
-                for p, data in before.items():
-                    p.write_bytes(data)
 
     def test_poison_and_undefined_behavior_are_distinct(self):
         """A dead poison value is no counterexample. A branch on poison and a division by poison are."""

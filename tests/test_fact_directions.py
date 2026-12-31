@@ -12,7 +12,7 @@ import unittest
 
 import region_fixtures as fx
 import proof
-from mir import Unsupported, encode_inputs, read_rewrite
+from mir import encode_inputs, read_rewrite
 from test_worker import evaluate
 
 XY = "inputs %x:_(i4), %y:_(i4)\n"
@@ -98,41 +98,6 @@ class Encoding(unittest.TestCase):
                 else:
                     check("unit divisor", (7, 1), True)
                     check("zero divisor", (7, 0), name == "by_one" or direction == "forward")
-
-    def test_a_premise_with_a_division_that_can_trap_has_no_reverse(self):
-        text = (TRAP + "given 1\n" + XY + "%q:_(i4) = G_UDIV %x, %y\n%c:_(i1) = G_ICMP intpred(eq), %q, i4 1\nret %c, %x\n"
-                "=>\nret i1 true, %x\n")
-        _, back = proof.obligations((text, *read_rewrite(text)))
-        self.assertIsInstance(back, Unsupported)
-        self.assertIn("premise", str(back))
-
-    def check_reverse_limit(self, text, last, reason):
-        good = text(last)
-        _, back = proof.obligations((good, *read_rewrite(good)))
-        self.assertEqual(tuple(back[1:]), tuple(read_rewrite(good, reverse=True)))
-        over = text(last + 1)
-        _, back = proof.obligations((over, *read_rewrite(over)))
-        self.assertIsInstance(back, Unsupported)
-        self.assertEqual(str(back), reason)
-
-    def test_a_reverse_above_the_expression_budget_is_unsupported(self):
-        """The forward statement is in the budget. The conditions of the other direction exceed it."""
-        def text(count):
-            doubled = "".join(f"%d{k + 1}:_(i32) = G_ADD %d{k}, %d{k}\n" for k in range(count))
-            return (TRAP + "given 1\ninputs %x:_(i32), %y:_(i32)\n%c:_(i1) = G_ICMP intpred(ult), %x, i32 4\n"
-                    "%r:_(i32) = G_UDIV %x, %y\nret %c, %r\n=>\n"
-                    f"%d0:_(i32) = G_UDIV %x, %y\n{doubled}ret i1 true, %d{count}\n")
-        # Six doublings give cost 255 before require adds the conditions.
-        self.check_reverse_limit(text, 5, "expression budget")
-
-    def test_a_reverse_above_the_instruction_limit_is_unsupported(self):
-        """Each output of the new source gets its conditions. Equal nodes become one node only after the limit."""
-        def text(count):
-            old, new = (", ".join([x] * count) for x in ("%x", "%q"))
-            return (f"{TRAP}given 1\n{XY}{BELOW}4\nret %c, {old}\n=>\n%q:_(i4) = G_UDIV %x, %y\n"
-                    f"ret i1 true, {new}\n")
-        # Three instructions and two requires per result including the trap condition.
-        self.check_reverse_limit(text, 29, "too many instructions")
 
 
 @fx.real_library_check

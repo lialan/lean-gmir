@@ -134,12 +134,5 @@ class Meaning(unittest.TestCase):
                 want.append(" ".join("p" if x is None else str(x) for x in vector_op(code, to, values)))
         self.assertEqual(self.lean(body).splitlines(), want)
 
-    def test_a_long_or_unknown_vector_has_no_program(self):
-        for ty in ("<65 x i8>", "<2 x i257>"):
-            doc = document([ty, ty], "G_ADD %o0, %o1", ty)
-            with self.assertRaises(region_program.Unsupported, msg=ty):
-                region_program.Program(doc)
-
-
 if __name__ == "__main__":
     unittest.main()

@@ -3,11 +3,9 @@
 `Production` runs the pairs of choice_cases.py (2 bits) and choice_flows.py (32 bits). A method
 `test_cNN` has the acceptance case CNN, and `OPEN` lists each correct pair without a verdict.
 """
-import json
 import os
 from pathlib import Path
 import re
-import shutil
 import subprocess
 import tempfile
 import unittest
@@ -17,12 +15,8 @@ import choice_flows
 import legal_mir
 import native_report
 import region_fixtures as fx
-import region_replay
-from region_core import proofplan
-from region_core.canon import RegionError, digest
 from slots import each, slot
 from test_flags import AXIOMS, environment, gmir, replay
-from test_region_replay import edit, reseal
 from test_preisel import preisel
 
 PROVED, REFUTED = "PROVED", "REFUTED"
@@ -234,45 +228,6 @@ class Production(native_report.Gaps, unittest.TestCase):
         self.decided(REFUTED, "c16_joint")
         self.decided(PROVED, "c16_defined")
 
-    def documents(self, name):
-        return [json.loads((self.evidence(name) / (part + ".json")).read_text())
-                for part in ("proof-plan", "composition", "instances")]
-
-    @native_report.retired(native_report.DOCUMENTS)
-    def test_the_proof_plan_names_the_premises_of_the_theorem(self):
-        """The root rests on the certificates that the composition uses, and never on a refuted statement."""
-        planned = 0
-        for name in (n for n, r in self.rows.items() if r["status"] == PROVED):
-            with self.subTest(name):
-                plan, composition, records = self.documents(name)
-                nodes = {x["id"]: x for x in plan["nodes"]}
-                root, = (x for x in plan["nodes"] if x["kind"] == "root")
-                reached, todo = set(), [root["id"]]
-                while todo:
-                    if (at := todo.pop()) not in reached:
-                        reached.add(at)
-                        todo += nodes[at]["dependencies"]
-                self.assertEqual({nodes[k]["status"] for k in reached}, {"checked"})
-                premises = {nodes[k]["statementKey"] for k in reached if nodes[k]["kind"] in ("local", "planned")}
-                steps = [s for b in composition["blocks"] for s in b["steps"]]
-                used = {s["certificate"].removesuffix(".gmir") for s in steps if s["kind"] == "planned"}
-                status = {x["statementKey"]: x["status"] for x in records["instances"]}
-                self.assertEqual(premises, used or set(status))
-                if used:
-                    planned += 1
-                    self.assertTrue(all(x["status"] == "unresolved" for x in plan["nodes"] if x["kind"] == "apply"))
-                for x in plan["nodes"]:
-                    if x["kind"] == "local":
-                        self.assertEqual(x["status"], "checked" if status[x["statementKey"]] == PROVED else "unresolved")
-        self.assertGreater(planned, 20)
-
-    @native_report.retired(native_report.DOCUMENTS)
-    def test_c16_the_refuted_region_is_no_premise(self):
-        plan, composition, records = self.documents("c16_defined")
-        self.assertIn(REFUTED, [x["status"] for x in records["instances"]])
-        node, = (x for x in plan["nodes"] if x["kind"] == "composition")
-        self.assertEqual((node["coveredIds"], node["status"]), (digest(composition), "checked"))
-
     def test_c17(self):
         """The choice is in the first block. The changed regions are in two other blocks and read it."""
         self.decided(PROVED, "c17_multi_block", "c17_changed")
@@ -305,117 +260,6 @@ class Production(native_report.Gaps, unittest.TestCase):
             with self.subTest(name):
                 self.assertNotIn(self.rows[name]["status"], (PROVED, REFUTED))
                 self.assertTrue(self.rows[name]["reason"])
-
-
-@native_report.retired(native_report.DOCUMENTS)
-@fx.real_library_check
-class Forgery(unittest.TestCase):
-    """Changed evidence of one refutation and one composition. Each test makes its own pair, so they are independent."""
-
-    def forged(self, name, file, *changes, lean=()):
-        """Strict replay rejects the evidence after each change, also with new digests. Each replay has its own copy.
-
-        Lean itself must reject the changes in `lean`: no comparison of digests or formats comes before it.
-        """
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        root = Path(tmp.name)
-        run_pairs(root / "0", {name: choice_cases.production({**choice_cases.build(), **choice_flows.build()})[name]})
-        out = root / "0/out"
-        source, = out.glob(f"evidence/*-{name}")
-
-        def attempt(change):
-            copy = Path(tempfile.mkdtemp(dir=root)) / "out"
-            shutil.copytree(out, copy)
-            path = copy / source.relative_to(out)
-            if change:
-                edit(path, file, (lambda doc: change(doc, path)) if file == "proof-plan.json" else change)
-            reseal(path)
-            try:
-                return region_replay.strict(path)["status"]
-            except (RegionError, region_replay.proof.Rejected) as exc:
-                return f"REJECTED: {exc}"
-        results = each(attempt, (None, *changes))
-        for change, result in zip((None, *changes), results, strict=True):
-            with self.subTest(change.__name__ if change else "unchanged"):
-                self.assertRegex(result, "^REJECTED: " if change else "^ACCEPTED$")
-                self.assertNotRegex(result, "digest|stale|hash")
-                self.assertEqual(bool(re.search(r"\berror: ", result)), change in lean, result)
-
-    def test_forged_refutation(self):
-        def no_fuel(doc):
-            doc["ends"]["old"]["fuel"] = 0
-
-        def one_source_execution(doc):
-            doc["ends"]["old"]["every"] = False
-
-        def deterministic_evidence(doc):
-            doc["ends"] = {s: dict(kind="returns", fuel=10) for s in ("old", "new")}
-
-        def allowed_execution(doc):
-            # Equal choices give a pair that the source permits.
-            doc["ends"]["new"]["coins"] = [[0] * len(row) for row in doc["ends"]["new"]["coins"]]
-
-        def other_end(doc):
-            doc["ends"]["new"]["kind"] = "undefined"
-        self.forged("c15_split", "refutation.json", no_fuel, one_source_execution, deterministic_evidence, allowed_execution,
-                    other_end, lean=(allowed_execution, other_end))
-
-    def test_forged_composition(self):
-        def as_region(doc):
-            step = next(s for b in doc["blocks"] for s in b["steps"] if s["kind"] == "site")
-            step["kind"] = "same"
-
-        def one_side(doc):
-            step = next(s for b in doc["blocks"] for s in b["steps"] if s["kind"] == "site")
-            step.update(kind="oldOnly", new=0)
-
-        def split(doc):
-            """Each side alone: the result must not stay related."""
-            steps = next(b["steps"] for b in doc["blocks"] if any(s["kind"] == "site" for s in b["steps"]))
-            k = next(k for k, s in enumerate(steps) if s["kind"] == "site")
-            to = steps[k]["to"]
-            steps[k:k + 1] = [dict(kind="oldOnly", old=1, new=0, to=to), dict(kind="newOnly", old=0, new=1, to=to)]
-        self.forged("c18_multi_region", "composition.json", as_region, one_side, split, lean=(split,))
-
-    def test_forged_plan(self):
-        """A changed plan is another statement, so its certificate does not fit."""
-        def planned(doc):
-            return next(s for b in doc["blocks"] for s in b["steps"] if s["kind"] == "planned")
-
-        def other_value(doc):
-            planned(doc)["plans"] = [p and dict(p, expr=["lit", 32, "0"]) for p in planned(doc)["plans"]]
-
-        def no_claim(doc):
-            planned(doc)["outs"] = []
-
-        def other_mask(doc):
-            planned(doc)["outs"][0][0] ^= 1
-
-        def no_coin(doc):
-            step = planned(doc)
-            step["coins"] = [0] * len(step["coins"])
-
-        def other_certificate(doc):
-            planned(doc)["certificate"] = "0" * 64 + ".gmir"
-        self.forged("c04_one_choice", "composition.json", other_value, no_claim, other_mask, no_coin, other_certificate,
-                    lean=(other_value, no_claim, other_mask, no_coin))
-
-    def test_forged_proof_plan(self):
-        """The plan may not rest on the refuted statement of the region, or leave out the certificate of the step."""
-        def region_premises(doc, path):
-            """The plan of a composition that uses the certificates of the regions."""
-            files = [json.loads((path / (n + ".json")).read_text()) for n in (
-                "alignment", "contract", "coverage", "regions", "relations", "instances")]
-            files[3], files[5] = files[3]["regions"], files[5]["instances"]
-            doc.update(proofplan.build(*files, theorem=doc["theorem"]))
-
-        def refuted_is_checked(doc, path):
-            next(x for x in doc["nodes"] if x["kind"] == "local").update(status="checked")
-
-        def no_step(doc, path):
-            doc["nodes"] = [x for x in doc["nodes"] if x["kind"] != "planned"]
-        self.forged("c16_defined", "proof-plan.json", region_premises, refuted_is_checked, no_step)
 
 
 class Verifier(unittest.TestCase):

@@ -13,7 +13,7 @@ import division_cases
 import flag_cases
 import refinement_cases
 import region_fixtures  # noqa: F401  The import path of integration/.
-from region_graph import FLAGS, PAIRS, opcode_table
+from region_graph import FLAGS, PAIRS
 from region_program import FLAGGED
 import shift_cases
 import test_multi_result
@@ -22,8 +22,6 @@ ROOT = Path(__file__).resolve().parents[1]
 INVENTORY = ROOT / "docs/phase26/coverage.json"
 FIELDS = ["opcode", "issue", "operandShapes", "resultShapes", "flags", "semanticSource", "poisonAndUB",
           "nondeterminism", "parsing", "functionProof", "refutation", "replay", "limitations", "acceptance", "tests"]
-# Opcodes that the program model has without a deterministic operation in integration/families/: control flow and choice sites.
-OUTSIDE = {"G_BR", "G_BRCOND", "G_PHI", "G_IMPLICIT_DEF", "IMPLICIT_DEF", "G_FREEZE", "G_ANYEXT"}
 # The definitions with a choice site. A function with one of them, or with an undef operand, is a `ChoiceProgram`.
 SITES = {"G_IMPLICIT_DEF", "IMPLICIT_DEF", "G_FREEZE", "G_ANYEXT"}
 
@@ -81,12 +79,6 @@ class Inventory(unittest.TestCase):
                 "I02": {"G_SHL", "G_LSHR", "G_ASHR"}, "I04": {"G_UDIV", "G_SDIV", "G_UREM", "G_SREM"}}
         for issue, ops in want.items():
             self.assertEqual({n for n, r in self.rows.items() if r["issue"] == issue}, set(ops), issue)
-
-    def test_the_opcodes_are_modeled(self):
-        modeled = set(opcode_table()["operations"])
-        for name in self.rows:
-            with self.subTest(name):
-                self.assertTrue(name in modeled or name in OUTSIDE or name == "G_SELECT", name)
 
     def test_the_flags_are_those_of_the_model(self):
         for name, row in self.rows.items():

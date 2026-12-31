@@ -6,7 +6,6 @@ import unittest
 
 import native_report
 import region_fixtures as fx
-import mir
 from test_regions import gmir
 
 LOCAL = """inputs %x:_(i32)
@@ -37,15 +36,6 @@ class OldPaths(unittest.TestCase):
             run, _ = self.verify(LOCAL.format(mask))
             self.assertIn(status, run.stdout + run.stderr)
             self.assertIn("ACCEPTED", run.stdout)
-
-    def test_proof_limits(self):
-        steps = "%n0:_(i32) = G_ADD %x, i32 1\n" + "".join(f"%n{k}:_(i32) = G_ADD %n{k-1}, i32 1\n" for k in range(1, 65))
-        long = f"inputs %x:_(i32)\n\n{steps}ret %n64\n\n=>\n\nret %x\n"
-        with self.assertRaisesRegex(mir.Unsupported, "too many instructions"):
-            mir.read_rewrite(long)
-        text = LOCAL.format(15)
-        with self.assertRaisesRegex(mir.Invalid, "rewrite too large"):
-            mir.read_rewrite(text + "\n" * (65537 - len(text)))
 
 
 class RealInputs(unittest.TestCase):

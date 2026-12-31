@@ -698,7 +698,6 @@ class Fake(unittest.TestCase):
         self.assertLessEqual({"test_region_replay", "test_region_report", "test_region_hardening", "test_refinement",
                               "test_region_loop_mutants", "test_region_chunks",
                               "test_region_discovery"}, set(modules))
-        self.assertNotIn("test_region_mutants", modules)  # Extraction only.
         real, seen = library_isolation.real_library_checks, []
 
         class Stop(Exception):

@@ -7,9 +7,7 @@ import unittest
 from unittest.mock import patch
 
 import legal_mir
-import native_report
 import region_fixtures as fx
-import region_program
 import region_replay
 import test_vector_ops
 from families import vectors
@@ -19,7 +17,6 @@ from test_choice_production import run_texts
 from test_flags import AXIOMS
 from test_preisel import preisel
 from test_region_realign import run
-from test_region_replay import answers, forged
 from test_vector import allowed
 
 
@@ -229,15 +226,6 @@ class Production(unittest.TestCase):
                 self.assertFalse(allowed(left, right))
                 self.assertEqual(left["$vgpr2_vgpr3"][0], right["$vgpr2_vgpr3"][0])
 
-    @native_report.retired(native_report.DOCUMENTS)
-    def test_complete_pack(self):
-        path, = (self.root / "pair/out/evidence").glob("*-wide_container")
-        graphs = {s: json.loads((path / f"graph.{s}.json").read_bytes()) for s in ("old", "new")}
-        body, term = region_program.programs(graphs)["old"].blocks[0]
-        pack, = [expr for w, _, expr in body if w == 512 and region_program.opcode(expr) == "G_MERGE_VALUES"]
-        self.assertEqual(len(pack[3]), 16)
-        self.assertEqual(len(term[2]), 16)
-
     def test_unaligned_field(self):
         for name, op in (("extract_ordered", "G_EXTRACT"), ("insert_ordered", "G_INSERT")):
             text = fx.module({name: self.cases[name][0]}).replace(", 32\n", ", 1\n")
@@ -268,32 +256,3 @@ class Production(unittest.TestCase):
         self.assertIsNotNone(doc)
         with self.assertRaisesRegex(BindingError, "opcode-not-revision-stable: G_ABDU"):
             region_replay.Adapter().function_check(doc, graphs, {}, contract, capture)
-
-    @native_report.retired(native_report.DOCUMENTS)
-    def test_resealed_anyext_lane(self):
-        original, = (self.root / "pair/out/evidence").glob("*-shared_select")
-
-        def redirect(doc):
-            step, = doc["blocks"][0]["steps"]
-            self.assertEqual(step["kind"], "jointReturn")
-            first, second = step["witnesses"]
-            self.assertEqual(second[1:], ["output", 1])
-            self.assertIn(first[2], (0, 2))
-            first[2] = second[2]
-
-        changed = forged(original, {"wrong_lane": redirect})
-        self.assertRegex(answers(changed)[0], "^REJECTED .*jointReturn")
-
-    @native_report.retired(native_report.DOCUMENTS)
-    def test_resealed_witness(self):
-        original, = (self.root / "pair/out/evidence").glob("*-free_high")
-
-        def redirect(doc):
-            step, = doc["blocks"][0]["steps"]
-            self.assertEqual(step["kind"], "jointReturn")
-            witness, = step["witnesses"]
-            self.assertEqual(witness[1:], ["output", 1])
-            witness[2] = 0
-
-        changed = forged(original, {"redirect": redirect})
-        self.assertRegex(answers(changed)[0], "^REJECTED .*jointReturn")

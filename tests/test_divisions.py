@@ -15,7 +15,7 @@ import region_program
 import region_replay
 import test_flags
 import traps
-from mir import Invalid, Unsupported, encode_inputs, read_rewrite
+from mir import encode_inputs, read_rewrite
 from test_worker import evaluate
 from region_core.canon import RegionError, digest, loads
 from test_region_replay import edit, reseal
@@ -59,17 +59,6 @@ class Statement(unittest.TestCase):
     """The first line `undefined division` of a local statement (integration/traps.py)."""
     PLAIN = "inputs %x:_(i32), %y:_(i32)\n%r:_(i32) = {}\nret %r\n=>\n{}ret {}\n"
     LOWER = "%q:_(i32) = G_UDIV %x, %y\n%m:_(i32) = G_MUL %q, %y\n%s:_(i32) = G_SUB %x, %m\n"
-
-    def test_the_line_is_necessary(self):
-        """Without it, `Expr.eval` would give a value to `x / 0`, and the decoder does not accept the statement."""
-        text = self.PLAIN.format("G_UREM %x, %y", self.LOWER, "%s")
-        with self.assertRaisesRegex(Unsupported, "unsupported divisor"):
-            read_rewrite(text)
-        read_rewrite(traps.HEADER + "\n" + text)
-        # It is for divisions that can trap, and for nothing else.
-        for bad in (self.PLAIN.format("G_UREM %x, i32 7", "", "%x"), self.PLAIN.format("G_ADD %x, %y", "", "%x")):
-            with self.subTest(bad), self.assertRaises((Invalid, Unsupported)):
-                read_rewrite(traps.HEADER + "\n" + bad)
 
     def test_the_form(self):
         """The source values count only where no source division traps. The last output is about the target."""

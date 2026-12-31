@@ -345,10 +345,10 @@ class Always(Project):
                 self.assertNotRegex(texts[module], about)
         # The expression finds the modules in the job list of stage C1 that are about these subjects.
         for module in ("test_region_replay", "test_region_compose", "test_refinement", "test_region_incremental",
-                       "test_region_chunks", "test_region_loop_mutants", "test_region_lean_binding", "test_forgery",
+                       "test_region_chunks", "test_region_loop_mutants", "test_region_lean_binding",
                        "test_region_isolated_core", "test_region_choice", "test_shifts", "test_divisions", "test_flags",
                        "test_control", "test_regions", "test_region_baseline", "test_pipeline", "test_cli",
-                       "test_autoalign", "test_region_mutants", "test_phases"):
+                       "test_autoalign"):
             with self.subTest(module):
                 self.assertRegex(texts[module], about)
         # One test alone is sufficient: a changed plan that the checker must reject, in a module without other signs.

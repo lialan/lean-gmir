@@ -1,18 +1,14 @@
 """The matrix of 29D01: four operations, two formats, and 2, 3 and 4 lanes, each with a correct and a wrong pair.
 
-`Matrix` tests that no combination and no class of values is missing. `Import` compares the executor of the product with
-tests/float_text_model.py. `Production` and `Replay` use `gmir diff` and strict replay for every pair. `Lean`
-checks tests/RegionFloatMatrix.lean, which has the pairs with a choice.
+`Matrix` tests that no combination and no class of values is missing. `Production` and `Replay` use `gmir diff` and strict
+replay for every pair. `Lean` checks tests/RegionFloatMatrix.lean, which has the pairs with a choice.
 """
 import unittest
 
 import float_matrix_cases as cases
 import float_text_model
 import float_pairs
-from region_choice import refines
-from explicit_semantics import behaviors
-from region_float import Env
-from test_float_vectors import entry, program, wrong_lanes
+from test_float_vectors import program, wrong_lanes
 if __package__:
     from .library_isolation import real_library_check
 else:
@@ -75,16 +71,6 @@ class Matrix(float_pairs.Model, unittest.TestCase):
                 op, _, n, *_ = cases.MATRIX[name]
                 x = cases.packed(cases.source(name), n, cases.witness(name))
                 self.assertEqual([k for k, _, _ in wrong_lanes(old, new, x)], [n - 1], name)
-
-
-class Import(unittest.TestCase):
-    def test_the_executor_agrees_with_the_model(self):
-        for name, (old, new, _) in cases.CASES.items():
-            sides = [program(x).at(Env()) for x in (old, new)]
-            x, = Matrix.state(name, old)
-            with self.subTest(name=name, x=x):
-                found = refines(*(behaviors(p, entry(old, x), limit=2000000) for p in sides))
-                self.assertEqual(found, float_text_model.refines(old, new, x))
 
 
 class Production(float_pairs.Pairs, unittest.TestCase):

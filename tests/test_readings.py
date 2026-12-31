@@ -85,13 +85,6 @@ class Production(unittest.TestCase):
             self.assertTrue(function["theorem"].startswith(theorem), function["theorem"])
             self.assertEqual((again[name]["status"], again[name]["function"]["status"]), ("ACCEPTED", status))
 
-    @native_report.retired(native_report.DOCUMENTS)
-    def test_resealed_range_inputs(self):
-        from test_entry_contract import reject_inputs
-        for mode in ("default", "total"):
-            path, = (self.root / mode).glob("evidence/*-umulfix_wrong_operand")
-            reject_inputs(self, path)
-
     def test_the_theorem_is_about_each_reading(self):
         for mode in ("default", "chunks"):
             for name in PARTIAL:

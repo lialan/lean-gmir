@@ -65,8 +65,6 @@ are under the MIT license.
 | `tests/historical_cases.py` | Functions of `postlegalizercombiner-and.mir` and `combine-sext-inreg.mir` in `GlobalISel` |
 | `tests/shift_cases.py` | Three functions of `GlobalISel/combine-simplify-demanded-bits.mir` |
 | `tests/test_multi_result.py` | The `real_*` pairs, from `GlobalISel/postlegalizer-combiner-carry-into-uadde-usube.mir` |
-| `tests/test_pr_embedded.py` | The `OWNERS` table: reduced LLVM IR of tests in `llvm/test/CodeGen` |
-| `tests/test_pr_check_routes.py`, `tests/test_pr_diagnostics.py`, `tests/test_pr_partial.py`, `tests/test_pr_stages.py` | The tables of `RUN` and `CHECK` lines of tests in `llvm/test/CodeGen` |
 | `tests/pr_ir_prefixes.tsv`, `tests/pr_replay_profiles.tsv` | `RUN` and `CHECK` lines of tests in `llvm/test/CodeGen` |
 
 Some data files also quote LLVM. `docs/phase26/coverage.json` and

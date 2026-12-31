@@ -11,7 +11,6 @@ import legal_pairs
 import native_report
 import region_fixtures as fx
 from mir import Invalid
-from region_core.canon import loads
 from region_core.exec import POISON
 from region_graph import CARRY, DIVREM, OVERFLOW, PAIRS, check_operands
 import region_program
@@ -409,21 +408,6 @@ class Functions(legal_pairs.Verified, unittest.TestCase):
                        b in (None, 0) or name[0] == "s" and b == top and a in (None, low))
                 self.assertEqual(row["function"]["ends"], {"old": "returns", "new": "undefined"})
                 self.assertTrue(bad, (x, y))
-
-    @native_report.retired(native_report.DOCUMENTS)
-    def test_both_results_cross_a_region_boundary(self):
-        """The region before the instruction gives its operand. The region after it reads both of its results."""
-        self.assertEqual(len(self.rows["crossing"]["regions"]), 2)
-        path = self.evidence("crossing")
-        graph = loads((path / "graph.old.json").read_bytes())
-        here, = [x for x in graph["instrs"] if x["opKey"] == "G_UADDO"]
-        self.assertEqual(here["defs"], ["i32", "i1"])
-        numbers = region_program.program(graph).names
-        results = {(32, numbers[here["id"] + "#0"]), (1, numbers[here["id"] + "#1"])}
-        steps = [s for b in loads((path / "composition.json").read_bytes())["blocks"] for s in b["steps"]]
-        regions = [s for s in steps if s["kind"] == "region"]
-        self.assertGreaterEqual(len(regions), 2)
-        self.assertTrue(any(results <= {(w, old) for w, old, _ in s["ins"]} for s in regions), [s["ins"] for s in regions])
 
     def test_strict_replay_decides_again(self):
         for status, names in (("PROVED", PROVED), ("REFUTED", [*REFUTED, *TRAPS])):

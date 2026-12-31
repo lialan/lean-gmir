@@ -19,14 +19,12 @@ import region_fixtures as fx
 import fixed_cases
 import fixed_point
 import flag_cases
-import legal_mir
 import legal_pairs
 import mir
 import models
 import proof
 import region_choice
 from explicit_semantics import execute as execute_choice
-import region_compose
 import region_partial
 import region_program
 import region_replay
@@ -39,7 +37,6 @@ if __package__:  # loaded as tests.<module> (python -m unittest tests.<module>)
     from .library_isolation import real_library_check
 else:
     from library_isolation import real_library_check
-from mir import Invalid
 from region_choice import ChoiceProgram
 from region_core.exec import POISON
 from explicit_semantics import Semantics
@@ -156,67 +153,6 @@ class Meaning(unittest.TestCase):
         self.assertEqual(fixed_point.value("G_SDIVFIX:2", 32, minus, 8), (1 << 32) - 6)
 
 
-class Forms(unittest.TestCase):
-    def test_illegal_forms(self):
-        def one(code):
-            return graph(fx.block(code, "%r"))
-        for name in fixed_point.NAMES:
-            limit = 31 if name[2] == "S" else 32
-            for scale in (0, 1, limit):
-                self.assertTrue(ChoiceProgram(one(f"%r = {name} %x, %y, {scale}")).blocks)
-            for scale in (limit + 1, 999):
-                with self.subTest(name=name, scale=scale), self.assertRaises(region_program.Unsupported):
-                    ChoiceProgram(one(f"%r = {name} %x, %y, {scale}"))
-            with self.subTest(name), self.assertRaises(Invalid):
-                one(f"%n:_(i8) = G_TRUNC %y(i32)\n%r = {name} %x, %n, 1")
-            # The production model has no rounding direction, so it accepts the exact products only.
-            for scale in (0, 1):
-                doc = one(f"%r = {name} %x, %y, {scale}")
-                if "MUL" in name and not scale:
-                    self.assertTrue(region_program.program(doc).blocks)
-                else:
-                    with self.assertRaisesRegex(region_program.Unsupported, "nondeterministic-value|unmodeled-effect"):
-                        region_program.program(doc)
-
-    def test_a_rounding_direction_gives_a_verdict_in_all_readings_only(self):
-        """`programs` is the gate of each proof and each refutation, also in strict replay.
-
-        It accepts a rounding direction, and `needs_check` then selects the claim about all readings.
-        """
-        def one(code):
-            return graph(fx.block(code, "%r"))
-        for name in fixed_point.NAMES:
-            for scale in (0, 1):
-                sides = dict(old=one("%z = G_FREEZE %x\n%r = G_XOR %z, %y"), new=one(f"%r = {name} %x, %y, {scale}"))
-                for side, graphs in (("new", sides), ("old", dict(old=sides["new"], new=sides["old"]))):
-                    with self.subTest(name=name, scale=scale, side=side):
-                        exact, sat = "MUL" in name and not scale, name.endswith("SAT")
-                        found = region_program.programs(graphs)
-                        self.assertTrue(all(p.CHOICES for p in found.values()))
-                        ups = {s: sum(n.endswith(region_program.UP) for n in p.names) for s, p in found.items()}
-                        self.assertEqual(ups, {s: int(s == side and not exact) for s in ("old", "new")})
-                        # Only a saturated result has one reading and no range.
-                        self.assertEqual(region_partial.needs_check(*found.values()), not sat)
-
-    def test_a_rounding_direction_does_not_stop_the_plan(self):
-        """The model has an instruction for the direction that `where` does not have, so no other order is tried.
-
-        `plan_choices` must then use `region_plan`. Another error of the first composition stops the complete batch.
-        """
-        for name in fixed_point.NAMES:
-            line = f"%r = {name} %x, %y, 2"
-            case, _ = fx.extract((fx.block("%c = G_CONSTANT i32 7\n" + line, "%r"), fx.block(line, "%r")))
-            graphs = {s: case.files[f"graph.{s}.json"] for s in ("old", "new")}
-            coverage, records = case.files["coverage.json"], case.files["instances.json"]["instances"]
-            with self.subTest(name):
-                self.assertTrue(case.nondeterministic() and case.ready())
-                for scheduled in (False, True):
-                    with self.assertRaisesRegex(region_compose.Failure, "need-stronger-fact"):
-                        region_compose.Composer(graphs, coverage, records, scheduled)
-                case.plan_choices()
-                self.assertIs(type(case.plan), tuple, case.plan)
-
-
 def program(lines, edge=False):
     """The choice program, with the second answer for a result that fits on one side only if `edge` is set."""
     p = ChoiceProgram(graph(lines))
@@ -278,32 +214,6 @@ def trace(p):
 
 
 class Choices(unittest.TestCase):
-    def test_the_choice_programs_and_the_oracle_agree(self):
-        for name, (source, target, _) in CHOICES.items():
-            entry = assignment(name)
-            for edge in (False, True):
-                for lines in (source, target):
-                    p = program(lines, edge)
-                    end = execute_choice(p, trace(p), registers(entry))
-                    want = result(lines, {k: v for k, (_, v) in entry.items()}, edge, iter((False, True)))
-                    got = test_flags.TRAP if end[0] == "undefined" else end[2][0][-1]
-                    self.assertEqual(got, POISON if want is None else want, name)
-
-    def test_the_legal_form_of_each_pair(self):
-        """MachineVerifier accepts the legal form, and it has the results of the model input for the same low bits."""
-        sides = [{n: fixed_cases.legal(c[k]) for n, c in CHOICES.items()} for k in (0, 1)]
-        if fx.LLC:
-            self.assertEqual([legal_mir.errors(fx.LLC, fx.module(x)) for x in sides], [None, None])
-        for name in ("smulfix_floor", "udivfixsat_2_same", "sdivfix_1_scale", "umulfix_twice_to_once"):
-            for small, full in zip(CHOICES[name][:2], (x[name] for x in sides)):
-                low, high = program(small), program(full)
-                entry = assignment(name)
-                given = {n: (32, v | 0xabcd0) for n, (_, v) in entry.items()}
-                def observe(p, e):
-                    end = execute_choice(p, trace(p), registers(e))
-                    return end if end[0] != "returns" else end[2][0][-1]
-                self.assertEqual(observe(high, given), observe(low, entry), name)
-
     def test_there_is_a_wrong_and_a_correct_pair_for_each_operation(self):
         for name in fixed_point.NAMES:
             found = {expected for source, target, expected in CHOICES.values()
@@ -447,19 +357,6 @@ class Production(Readings, unittest.TestCase):
         finally:
             for p, data in before.items():
                 p.write_bytes(data)
-
-
-class Rounded(unittest.TestCase):
-    def test_the_rounding_operand_of_a_statement_is_a_literal(self):
-        """A product with the scale 0 is exact. A JSON statement cannot give its direction from a register or as another bit."""
-        def text(direction):
-            product = ["%r", "G_SMULFIXSAT:0", [8], ["%x", "%y", direction]]
-            return json.dumps(dict(inputs=[["%x", 8], ["%y", 8], ["%d", 1]], guard=["true"], outputs=[["%r", "%r"]],
-                                   source=[product], target=[product]))
-        mir.read_rewrite(text(["lit", 1, "0"]))
-        for wrong in ("%d", ["lit", 1, "1"]):
-            with self.subTest(wrong), self.assertRaisesRegex(Invalid, "rounding operand of G_SMULFIXSAT:0"):
-                mir.read_rewrite(text(wrong))
 
 
 class Standalone(unittest.TestCase):

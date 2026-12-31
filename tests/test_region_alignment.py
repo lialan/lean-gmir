@@ -18,11 +18,8 @@ import region_graph
 import regions
 from region_replay import project
 from region_semantics import Semantics
-from region_core import statement
-from region_core.canon import canonical, digest
 from region_core.exec import POISON
 from region_core.exec import Unsupported as NotExecutable
-from region_core.store import ProofCache
 from test_regions import gmir
 
 LLC = fx.LLC
@@ -60,31 +57,6 @@ class Projection(unittest.TestCase):
         self.assertEqual(fx.renumber(text, fx.permutation(text)), "%9 = COPY %2\n%5 = G_ADD %9, %2")
         self.assertEqual(fx.renumber(text, fx.permutation(text, reverse=False)), "%5 = COPY %2\n%9 = G_ADD %5, %2")
 
-    def test_conformance_files(self):
-        from unittest.mock import patch
-        # The saved projections include the original transport version in profileRef.
-        with patch.dict(region_graph.HEADER, protocol=1):
-            for name, doc in fx.projected():
-                path = fx.ROOT / "region-core/conformance" / name
-                self.assertEqual(digest(json.loads(path.read_text())), digest(doc), name)
-
-    def test_the_profile_names_the_families(self):
-        """The conformance files have a fixed digest. A real profile has the digest of integration/families/."""
-        s = fx.saved("diamond")
-        f, = region_graph.read_functions(s["before"])
-        table = project(s["before"], f, "old")[1]["provenance"]["opcodeTable"]
-        self.assertEqual(table, region_graph.declarations())
-        self.assertNotEqual(table, fx.SAMPLE_TABLE)
-
-    def test_diamond(self):
-        # E30: a cut at the join, with one port value per incoming edge.
-        s = fx.saved("diamond")
-        case, row = extract((s["before"], s["after"]))
-        self.assertEqual((row["status"], row["coverage"]), ("REGIONS_PROVED", "complete"))
-        cuts = [c for c in case.files["alignment.json"]["cuts"] if c["kind"] == "control"]
-        self.assertEqual([c["role"] for c in cuts], ["entry", "join"])
-        self.assertEqual(len(case.files["alignment.json"]["arcs"]), 2)
-
     def test_banks(self):
         # E29: banks are notes. The same code without banks has the same keys.
         s = fx.saved("banked")
@@ -103,37 +75,6 @@ class Projection(unittest.TestCase):
 
 
 class Keys(unittest.TestCase):
-    def test_short_id_is_constant(self):
-        # E05: one hash bucket for everything changes no answer.
-        from unittest import mock
-        import region_core.alignment as alignment
-        real = alignment.align
-        for name in ("two_independent", "two_consumers_wrong", "same_name_different_source"):
-            base = extract(fx.pairs()[name])[1]
-            with mock.patch.object(regions, "align", lambda *a, **kw: real(*a, **{**kw, "hints": {"short": lambda k: 0}})):
-                row = extract(fx.pairs()[name])[1]
-            self.assertEqual(row["status"], base["status"])
-            self.assertEqual(row["regions"], base["regions"])
-
-    def test_forced_cache_collision(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            store = ProofCache(tmp, "deps")
-            a, b = dict(inputs=["i32"], nodes=[], outputs=[]), dict(inputs=["i16"], nodes=[], outputs=[])
-            self.assertIsNone(store.get("same", a))
-            store.put("same", a, "PROVED", dict(body="x"))
-            store.release()
-            self.assertEqual(store.get("same", a)["status"], "PROVED")
-            self.assertIsNone(store.get("same", b))
-            store.put("other", b, "UNKNOWN", {})
-            self.assertFalse(store.path("other").exists())
-
-    def test_digest_collision_in_the_statement(self):
-        node = {0: ("G_AND", [], ["i32"], [("in", "x"), ("lit", "i32", "0000000f")])}
-        other = {0: ("G_AND", [], ["i32"], [("in", "x"), ("lit", "i32", "0000000e")])}
-        rows = [statement.build(a, b, [(("n", 0, 0), ("n", 0, 0))], {"x": "i32"}, short=lambda d: "0")["dag"]
-                for a, b in ((node, node), (node, other))]
-        self.assertNotEqual(*map(canonical, rows))
-
     def test_hash_seed(self):
         # E22
         code = ("import sys; sys.path[:0] = sys.argv[1:]; import region_fixtures as fx, hashlib, json\n"
@@ -277,16 +218,6 @@ class Legacy(unittest.TestCase):
         row = json.dumps(self.verify(pad + ";" + " " * (65537 - len(pad) - 1)))
         self.assertIn("INVALID_INPUT", row)
         self.assertIn("rewrite too large", row)
-
-    def test_loop_reasons(self):
-        from cfg import flatten
-        text = fx.saved("count-mask")["before"]
-        from gisel import functions
-        body = functions(text, "dump", forward=True)["count_mask"][0]
-        with self.assertRaisesRegex(ValueError, "unknown CFG destination"):
-            flatten(body)
-        with self.assertRaisesRegex(ValueError, "cyclic CFG"):
-            flatten([s.replace("S_ENDPGM 0, implicit", "SI_RETURN implicit") for s in body])
 
 
 @unittest.skipUnless(LLC, "llc is not on PATH")

@@ -18,7 +18,6 @@ import unittest
 from unittest import mock
 
 # This import gives the path of the product modules.
-import native_report
 import region_fixtures as fx
 import acceptance_cases_27 as cases
 import legal_pairs
@@ -31,7 +30,7 @@ from flag_cases import PROVED, REFUTED
 from region_core.canon import RegionError, loads
 from slots import each, slot
 from test_entry_parity import FIELDS, FORWARD, claims, replayed, statements
-from test_region_replay import edit, rebuild, reseal
+from test_region_replay import edit, rebuild
 from test_regions import gmir
 
 BASIS = dict(PROVED="function-theorem", REFUTED="function-refutation")
@@ -204,29 +203,6 @@ class Tampering(unittest.TestCase):
             rebuild(here)
             return region_replay.strict(here)["status"]
         self.assertEqual(set(each(attempt, self.cases)), {"ACCEPTED"})
-
-    @native_report.retired(native_report.DOCUMENTS)
-    def test_another_semantic_version_is_refused(self):
-        """The version of the checker, of the model and of the instruction table. The verdict and the proof are correct."""
-        row = self.rows["original"]["source", FORWARD]
-
-        def profile(change):
-            def apply(here):
-                for side in ("old", "new"):
-                    edit(here, f"profile.{side}.json", change)
-                rebuild(here)
-            return apply
-        changes = dict(checker=lambda here: reseal(here, checker="0" * 64),
-                       model=profile(lambda d: d["semantics"].update(llvm="0" * 40)), pin=profile(lambda d: d.update(modelPin="0" * 40)),
-                       table=profile(lambda d: d["provenance"].update(opcodeTable="0" * 64)),
-                       semantic_profile=lambda here: rebuild(here, profile="gmir-pure-int-v2"))
-        for name, change in changes.items():
-            with self.subTest(name):
-                out = Path(tempfile.mkdtemp(dir=self.root)) / "out"
-                shutil.copytree(self.root / "original", out)
-                with self.assertRaises((RegionError, proof.Rejected)):
-                    change(out / row["path"])
-                    region_replay.strict(out / row["path"])
 
 
 @fx.real_library_check

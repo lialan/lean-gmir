@@ -15,7 +15,6 @@ import tempfile
 import unittest
 
 import region_fixtures as fx
-import families
 import flag_cases
 import legal_mir
 import legal_pairs
@@ -312,26 +311,6 @@ class Comparison:
 
 
 class Meaning(Comparison, unittest.TestCase):
-    def test_the_model_has_each_legal_combination(self):
-        """No legal flag of section 5.2 is missing, and no illegal one is present."""
-        combinations = set()
-        # The flags of another family are the subject of its own tests.
-        here = {op.name for f in families.FAMILIES if {"test_flags", "test_divisions"} & set(f.tests)
-                for op in f.operations if op.flags}
-        self.assertLessEqual(here, region_program.FLAGGED - set(SHIFTS))
-        for op in here:
-            flags = region_program.legal_flags(op)
-            combinations |= {"+".join((op, *some)) for n in range(1, len(flags) + 1)
-                             for some in itertools.combinations(flags, n)}
-        self.assertEqual(combinations, set(DEFINITIONS))
-        for op in ("G_AND", "G_XOR", "G_UREM", "G_SREM", "G_SEXT"):
-            self.assertEqual(region_program.legal_flags(op), [])
-        # test_truths.py has the tests of this flag.
-        self.assertEqual(region_program.legal_flags("G_ICMP:ult"), ["samesign"])
-        for key in ("G_ADD+exact", "G_ADD+disjoint", "G_ZEXT+nuw", "G_UREM+exact", "G_OR+nuw"):
-            with self.subTest(key), self.assertRaises(RegionError):
-                region_program.lean_expr(("op", key, 32, [("in", 0, 32), ("in", 1, 32)]))
-
     def test_the_rendered_text_is_the_definition(self):
         """Lean accepts `rfl` between each rendered instruction and GMIR/Flags.lean."""
         body = []

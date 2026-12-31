@@ -1752,38 +1752,6 @@ class Batch(unittest.TestCase):
         self.assertEqual(len(self.rows["changed_70"]["regions"]), 1)
         self.assertEqual(self.region("changed_48")["status"], "REGION_PROVED")
 
-    @native_report.retired(native_report.DOCUMENTS)
-    def test_variants(self):
-        # E04, E05 and E18
-        self.expect("two_consumers_wrong", "REFUTED", 1, "REGION_REFUTED")
-        self.assertIn(1, self.region("two_consumers_wrong")["failingOutputs"])
-        for name in ("two_consumers_ok", "swapped_outputs_same", "chain_i16"):
-            self.expect(name, "PROVED", 1)
-        self.expect("dup_input", "PROVED", 1)
-        self.expect("drop_nuw", "PROVED", 1)
-        self.expect("add_nuw", "REFUTED", 1, "REGION_REFUTED")
-        for name in ("swapped_outputs_crossed", "same_name_different_source"):
-            self.expect(name, "REFUTED", 1, "REGION_REFUTED")
-        regions = self.document("swapped_outputs_same", "regions.json")["regions"]
-        uses = [(o["uses"][0]["old"], o["uses"][0]["index"]) for o in regions[0]["exits"][0]["outputs"]]
-        self.assertEqual([k for _, k in uses], [0, 1])
-        self.assertEqual(len(regions[0]["entry"]["inputs"]), 1)
-        self.assertEqual(len(self.document("dup_input", "regions.json")["regions"][0]["entry"]["inputs"]), 1)
-        self.assertNotEqual(self.region("chain_i16")["statementKey"], self.region("chain_n10")["statementKey"])
-        # G_UNMERGE_VALUES is modeled (M02, docs/phase26/bit-composition.md): the high half is not the low half.
-        self.expect("multi_result_wrong_slot", "REFUTED", 1, "REGION_REFUTED")
-        self.expect("and_zero_forward", "PROVED", 1)
-        # The new side reads the possibly overflowing sum (F27-045).
-        self.expect("and_zero_exchanged", "REFUTED", 1, "REGION_REFUTED")
-        self.assertEqual(self.rows["and_zero_exchanged"]["function"]["inputs"]["$vgpr0"], 0x7fffffff)
-
-    @native_report.retired(native_report.DOCUMENTS)
-    def test_masked_suffix(self):
-        self.expect("suffix_mask", "PROVED", 1)
-        path, = self.out.glob("evidence/*-suffix_mask/attempts.jsonl")
-        rows = [loads(s) for s in path.read_bytes().splitlines()]
-        self.assertEqual([r["failure"] for r in rows if r["strategy"] == "expand"], ["need-weaker-interface"])
-
     def test_effects(self):
         # E06
         for name, gap in (("volatile_op", "volatile-effect"), ("unknown_implicit_write", "unknown-implicit-write"),

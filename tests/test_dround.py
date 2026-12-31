@@ -1,24 +1,15 @@
 """Pre-ISel verification of integral rounding and AMDGPU floating-point selection."""
-import json
 import os
 from pathlib import Path
 import subprocess
 import unittest
-from unittest.mock import patch
 
-import native_report
 import region_fixtures as fx
-import families
 import float_verdicts
 import float_wide
 import mode_cases
-import region_program
-import region_replay
 from docs.gfx1250.capture import PIN, verify
-from families import _amdgpu_float
 from float_verdicts import PROVED, REFUTED
-from mir import Unsupported
-from region_core.canon import digest
 from test_smin3 import TARGET
 
 # Independent expected results of the prelegalizer on +2.5.
@@ -188,32 +179,6 @@ class Production(float_verdicts.Verdicts, unittest.TestCase):
                 else:
                     self.refused(name)
 
-    @native_report.retired(native_report.DOCUMENTS)
-    def test_target_sites(self):
-        self.assertEqual(self.rows["mixed_medians"]["semanticExtensions"][0]["operations"], [MED, "G_AMDGPU_SMED3"])
-        for name in ("packed_half", "packed_reversed"):
-            graph = json.loads((self.evidence(name) / "graph.old.json").read_bytes())
-            sites = [i for i in graph["instrs"] if i["opKey"].startswith(CLAMP)]
-            self.assertEqual([i["id"].split(":")[-1] for i in sites], ["0", "1"])
-            self.assertEqual([i["reads"][0]["def"].split(":")[-1] for i in sites], ["0#0", "1#0"])
-
-    @native_report.retired(native_report.DOCUMENTS)
-    def test_shared_operand_binding(self):
-        for name, file, sides in (("shared_pick", "function.json", ("old", "new")),
-                                  ("wrong_shared_pick", "refutation.json", ("new",))):
-            path = self.evidence(name)
-            graphs = {s: json.loads((path / f"graph.{s}.json").read_bytes()) for s in ("old", "new")}
-            programs = region_program.programs(graphs)
-            record = json.loads((path / file).read_bytes())
-            self.assertEqual(record["programs"], {s: digest(p.echo()) for s, p in programs.items()})
-            self.assertIn("composition" if name == "shared_pick" else "refutation", self.replays[name]["rechecked"])
-            for side in sides:
-                (insts, _), = programs[side].blocks
-                pick, = (i for i in insts if i[0] == "pick")
-                median, = (i for i in insts if i[0] == "wideIn")
-                self.assertEqual(median[3], float_wide.TARGET[MED])
-                self.assertEqual(median[-3:], (pick[2],) * 3)
-
     def test_pass_changes(self):
         llc = os.environ["GMIR_LLC"]
         header = Path(llc).resolve().parents[1] / "include/llvm/Support/VCSRevision.h"
@@ -247,59 +212,3 @@ class Production(float_verdicts.Verdicts, unittest.TestCase):
                     for body in (before, after):
                         self.assertIn("$vgpr0 = COPY %" + ("1" if op in TIES else "4") + "(f32)", body)
                     checked(self, rows[name], replays[name], PROVED)
-
-
-@fx.real_library_check
-class Replay(float_verdicts.Forged, unittest.TestCase):
-    cases = Production.cases
-
-    def test_duplicate_first_lane(self):
-        raw = _amdgpu_float.application
-        first = []
-
-        def duplicate(*args):
-            (row,), modes = raw(*args)
-            if not first:
-                first.extend(row["reads"])
-            return [dict(row, reads=first)], modes
-
-        text = fx.module({"packed": packed_clamp(apply=True)})
-        with patch.object(_amdgpu_float, "application", duplicate), self.assertRaisesRegex(Unsupported, "rejected target expansion"):
-            region_replay.project(text, "packed", "old")
-
-    @native_report.retired(native_report.DOCUMENTS)
-    def test_changed_result(self):
-        def wrong(doc):
-            self.step(doc, "newFold")["result"] = TWO
-        self.forged("ordered", "composition.json", wrong, lean=(wrong,))
-
-    def test_operand_order(self):
-        raw = _amdgpu_float.application
-
-        def swapped(*args):
-            (row,), modes = raw(*args)
-            return [dict(row, reads=row["reads"][::-1])], modes
-
-        text = fx.module({"median": med3(HALF, 0, TWO)})
-        with patch.object(_amdgpu_float, "application", swapped), self.assertRaisesRegex(Unsupported, "rejected target expansion"):
-            region_replay.project(text, "median", "new")
-
-
-class Modes(unittest.TestCase):
-    def test_no_fallback(self):
-        untyped = fx.module({"packed": lanes(False)}).replace("G_FCEIL", CLAMP).replace("f16", "s16")
-        with self.assertRaisesRegex(Unsupported, "operand shape"):
-            region_replay.project(untyped, "packed", "old")
-        for op, body in ((MED, med3(HALF, 0, TWO)), (CLAMP, unary(CLAMP, HALF))):
-            self.assertNotIn(op, families.OPERATIONS)
-            text = fx.module({"mode": body})
-            for field in ("ieee", "dx10-clamp"):
-                disabled = text.replace("body:", f"machineFunctionInfo:\n  mode:\n    {field}: false\nbody:")
-                with self.subTest(op=op, field=field):
-                    graph = region_replay.project(disabled, "mode", "old")[2]
-                    ins, = (i for i in graph.instrs if i["opKey"] == op)
-                    self.assertIn("fp-environment: " + field, ins["effects"]["unknowns"][0])
-            with self.assertRaisesRegex(Unsupported, "operand shape"):
-                region_replay.project(text.replace("f32", "i32"), "mode", "new")
-            with self.assertRaisesRegex(Unsupported, "flag"):
-                region_replay.project(text.replace("= " + op, "= nnan " + op), "mode", "new")

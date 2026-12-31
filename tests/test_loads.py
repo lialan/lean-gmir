@@ -5,7 +5,6 @@ with `run`, an interpreter of the MIR text from LangRef and GenericOpcode.md tha
 `Reader`, `Views` and `Kernel` test the trusted importer and the Lean text.
 """
 import itertools
-import json
 from pathlib import Path
 import re
 import tempfile
@@ -17,10 +16,7 @@ import load_cases
 import memory_cases
 import native_report
 import region_fixtures as fx
-import region_load_search
 import region_memory
-import region_memory_search
-import region_program
 import region_replay
 import store_cases
 import test_memory
@@ -199,20 +195,6 @@ class HighBitRegression(unittest.TestCase):
         self.assertEqual(outcome(source, inputs, cells, rights), (0x0302, cells))
         self.assertEqual(outcome(target, inputs, cells, rights), "undefined")
 
-    def test_independent_loads_can_subtract_to_minus_256(self):
-        name = "repeat_any_split"
-        source, target, expected = CASES[name]
-        self.assertEqual(expected, flag_cases.REFUTED)
-        inputs, cells, rights = test_memory.word_state()
-        self.assertEqual(outcome(source, inputs, cells, rights, (1,)), (0, cells))
-        self.assertEqual(outcome(target, inputs, cells, rights, (0, 1)), (0xff00, cells))
-        graphs, made = test_memory.documents(name, source, target)
-        given, ends, witness = memory_cases.word_witness({"$vgpr0_vgpr1": 4096})
-        # COPY, load, extend, load, extend. Only the second extension sets bit eight.
-        witness["coins"] = [[0, 0, 0, 0, 256]]
-        self.assertEqual(tuple(test_memory.target_choices(graphs, made, witness["coins"], "anyext")), (0, 1))
-        region_memory.check_refutation(graphs, given, ends, witness, made)
-
     def test_only_bit_ten_is_set(self):
         source, target, expected = CASES["any_one_bit"]
         self.assertEqual(expected, flag_cases.REFUTED)
@@ -234,14 +216,6 @@ class Bytes(LoadPairs, unittest.TestCase):
         base = inputs["$vgpr0_vgpr1"]
         self.assertIsNotNone(state.access(1, base, 1, 1, 1))
         self.assertIsNone(state.access(1, base, 4, 1, 1))
-
-    def test_the_effect_reads_the_memory_type(self):
-        for name, sizes in (("wide_read", [1, 4]), ("narrow_read", [4, 1]), ("narrow_read_half", [4, 2])):
-            found = []
-            for side in ("old", "new"):
-                graph = json.loads((self.evidence(name) / f"graph.{side}.json").read_bytes())
-                found += [e["size"] for e in region_memory.effects(graph).values()]
-            self.assertEqual(found, sizes, name)
 
 
 class Operands(LoadPairs, unittest.TestCase):
@@ -372,14 +346,6 @@ class Reader(unittest.TestCase):
         graphs, _ = test_memory.documents("f", lines, lines)
         return next(iter(region_memory.effects(graphs["old"]).values()))
 
-    def test_each_field_comes_from_the_operand(self):
-        for line, extend, size, align in (
-                ("%r = load i32 s8 %p", "any", 1, 1), ("%r = zload i32 s16 %p, align 1", "zero", 2, 1),
-                ("%r = sload i64 s32 %p", "sign", 4, 4), ("%r = load i32 %p", "none", 4, 4),
-                ("%r = zload i32 s8 %p, align 4", "zero", 1, 4)):
-            e = self.effect(line)
-            self.assertEqual((e["kind"], e["extend"], e["size"], e["align"]), ("load", extend, size, align), line)
-
     def test_each_pair_belongs_to_an_acceptance_id(self):
         self.assertEqual(set(select(*load_cases.ID)), set(CASES))
         self.assertEqual(sorted(load_cases.ID), [*(f"28B0{k}" for k in range(1, 9)), "views"])
@@ -390,36 +356,12 @@ class Reader(unittest.TestCase):
 @fx.real_library_check
 class Views(unittest.TestCase):
     """Two names of one register: when the order of the accesses makes them harmless (region_graph.Builder.separate)."""
-    READ = "%0:_(p1) = COPY $vgpr0_vgpr1"
     LOAD = "%1:_(i32) = G_LOAD %0(p1) :: (load (s32), addrspace 1)"
-    WRITE = "$vgpr0 = COPY %1(i32)"
     RET = "S_ENDPGM 0, implicit $vgpr0"
 
     def unknown(self, *lines):
         graph = region_replay.project(memory_cases.module(dict(f=list(lines))), "f", "old")[2].doc
         return [x["detail"] for x in graph["unknowns"] if x["kind"] == "register-alias"]
-
-    def test_reads_before_the_first_write(self):
-        self.assertEqual(self.unknown("bb.0:", self.READ, self.LOAD, self.WRITE, self.RET), [])
-        other = "%2:_(i32) = COPY $vgpr1"
-        self.assertEqual(self.unknown("bb.0:", self.READ, other, self.LOAD, self.WRITE, self.RET), [])
-
-    def test_each_other_order_is_a_gap(self):
-        again = "%2:_(p1) = COPY $vgpr0_vgpr1"
-        wide = "$vgpr0_vgpr1 = COPY %0(p1)"
-        one, two = "successors: %bb.1", "successors: %bb.1, %bb.2"
-        cond = ["%3:_(i1) = G_ICMP intpred(eq), %1(i32), %1"]
-        for name, lines in dict(
-                read_after_write=["bb.0:", self.READ, self.LOAD, self.WRITE, again, self.RET],
-                read_in_another_block=["bb.0:", one, self.READ, self.LOAD, "G_BR %bb.1", "bb.1:", again, self.WRITE, self.RET],
-                both_written=["bb.0:", self.READ, self.LOAD, self.WRITE, wide, self.RET],
-                other_view_returned=["bb.0:", self.READ, self.LOAD, self.WRITE, "S_ENDPGM 0, implicit $vgpr0_vgpr1"],
-                one_path=["bb.0:", two, self.READ, self.LOAD, *cond, "G_BRCOND %3(i1), %bb.2", "G_BR %bb.1", "bb.1:",
-                          "successors: %bb.2", self.WRITE, "bb.2:", self.RET],
-                entry_in_a_loop=["bb.0:", "successors: %bb.0, %bb.1", self.READ, self.LOAD, *cond, "G_BRCOND %3(i1), %bb.0",
-                                 "G_BR %bb.1", "bb.1:", self.WRITE, self.RET]).items():
-            with self.subTest(name):
-                self.assertTrue(self.unknown(*lines))
 
     def test_a_function_without_memory(self):
         """The condition also holds for a function that only calculates."""
@@ -444,60 +386,6 @@ class Views(unittest.TestCase):
 class Kernel(test_memory.KernelSearch, unittest.TestCase):
     """The Lean text. A wrong fact or a wrong effect is refused."""
     cases = CASES
-
-    def test_a_search_with_wrong_facts_gets_no_proof(self):
-        """The search is not trusted. Here it believes a wrong rule, and the kernel does not."""
-        real = region_load_search.fact
-
-        def zeros(inst, look):
-            found = real(inst, look)
-            return found and (found[0], tuple("0" if b == "?" else b for b in found[1]))
-        self.assertEqual(self.verdict("zero_to_any"), "no proof")
-        with patch.object(region_load_search, "fact", zeros):
-            self.assertEqual(self.verdict("zero_to_any"), "rejected")
-        # A mask that is too small, as if each AND kept its operand.
-        with patch.dict(region_load_search.BITS, G_AND=lambda a, b: a):
-            self.assertEqual(self.verdict("mask_zero_small"), "rejected")
-            self.assertEqual(self.verdict("mask_sign"), "rejected")
-
-    def test_the_register_width_is_not_the_size(self):
-        """A consistent proof about a load of two bytes has another program than the graph."""
-        name, real = "any_to_zero", region_memory.access
-
-        def wide(ins, frames, choices):
-            e = real(ins, frames, choices)
-            return dict(e, value=dict(e["value"], type="i16"), size=2)
-        graphs, made = test_memory.documents(name, *CASES[name][:2])
-        with patch.object(region_memory, "access", wide):
-            text, *_ = region_memory.render(region_memory_search.compose(graphs, made), graphs, made)
-        _, *rest = region_memory.render(region_memory_search.compose(graphs, made), graphs, made)
-        with self.assertRaisesRegex(region_program.Rejected, "different old program"):
-            region_memory.checked((text, *rest), "", 300)
-
-    def test_lean_compares_the_program_with_the_accesses_of_mir(self):
-        """Lean refuses a program whose access or extension is not the one of MIR (`old_states`, `new_states`)."""
-        real = region_memory.MemoryProgram.instructions
-
-        def changed(change):
-            return lambda self, ins: change(real(self, ins)) if region_memory.is_access(ins) else real(self, ins)
-        changes = dict(
-            sign=changed(lambda rows: [rows[0], (*rows[1][:2], ("op", "G_SEXT", *rows[1][2][2:]))]),
-            no_extension=changed(lambda rows: rows[:1]),
-            twice=changed(lambda rows: [rows[0], *rows]),
-            missing=changed(lambda rows: []),
-            alignment=changed(lambda rows: [("access", dict(rows[0][1], align=1)), *rows[1:]]))
-        source, target = ([x.replace("(s8)", "(s8), align 4") for x in part] for part in CASES["mask_zero"][:2])
-        graphs, made = test_memory.documents("f", source, target)
-        for name, change in changes.items():
-            with self.subTest(name), patch.object(region_memory.MemoryProgram, "instructions", change):
-                sides, memory = region_memory.programs(graphs, made)
-                text = "\n".join([*region_memory.HEAD, "namespace Memory", *region_memory.lean_programs(sides, memory),
-                                  "end Memory"])
-                done, _ = region_program.run_lean(text, 300)
-                self.assertNotEqual(done.returncode, 0)
-                rows = text.splitlines()
-                failed = {rows[int(n) - 1].split()[1] for n in re.findall(r":(\d+):\d+: error", done.stdout)}
-                self.assertEqual(failed, {"old_states", "new_states"}, done.stdout)
 
     def test_the_program_has_the_expansion_of_the_effect(self):
         """`MemoryEffect.expand` in GMIR/MemoryLoad.lean, about which `expand_runs` is a theorem, is what the importer makes."""

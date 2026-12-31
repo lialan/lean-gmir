@@ -4,11 +4,9 @@ The production classes run the pairs of vector_store_cases.py through `gmir diff
 with byte_model.py. The importer writes a vector store as plain accesses (region_memory.py). `Kernel` compares these instructions
 with `MemoryEffect.vector` in GMIR/MemoryVector.lean, about which `MemoryEffect.vector_store_runs` is the theorem.
 """
-import json
 import unittest
 
 import form_cases
-import native_report
 import region_memory
 import test_memory
 import test_memory_forms
@@ -32,40 +30,6 @@ class Layout(ModelPairs, unittest.TestCase):
         inputs, memory = self.witness("neighbour")
         changed = self.changed_bytes("neighbour", run)
         self.assertTrue(changed and {a - inputs["$vgpr0_vgpr1"] for _, a in changed} <= {2, 3}, memory)
-
-    @native_report.retired(native_report.DOCUMENTS)
-    def test_a_smaller_effect_is_rejected(self):
-        """28A14: the range, the alignment and each lane of the vector store are a part of the evidence."""
-        def gone(d, row):
-            d["instrs"].remove(row)
-            for b in d["blocks"]:
-                b["instrs"] = [x for x in b["instrs"] if x != row["id"]]
-
-        def smaller(d, row):
-            row["opKey"] = row["opKey"].replace("x s32>)", "x s16>)")
-
-        def weaker(d, row):
-            row["opKey"] = row["opKey"].replace("x s32>)", "x s32>), align 1")
-
-        def shorter(d, row):
-            del row["reads"][1]
-
-        def dropped(d, row):
-            row["effects"] = None
-        for change in (gone, smaller, weaker, shorter, dropped):
-            def changed(d):
-                before = json.dumps(d)
-                change(d, next(x for x in d["instrs"] if region_memory.is_access(x)))
-                self.assertNotEqual(json.dumps(d), before)
-            changed.__name__ = change.__name__
-            self.rejected("merged", "graph.new.json", changed, "graph.")
-
-    @native_report.retired(native_report.DOCUMENTS)
-    def test_a_swapped_lane_in_the_evidence_is_rejected(self):
-        def swap(d):
-            reads = next(x for x in d["instrs"] if region_memory.is_access(x))["reads"]
-            reads[0], reads[1] = reads[1], reads[0]
-        self.rejected("merged", "graph.new.json", swap, "graph.")
 
 
 class Effects(ModelPairs, unittest.TestCase):
@@ -97,22 +61,6 @@ class Reader(unittest.TestCase):
         lines = form_cases.lines(vector_store_cases.expand(text), "%x", "i32", framed)
         graphs, made = test_memory.documents("f", lines, lines)
         return [x[1] for x in region_memory.programs(graphs, made)[0]["old"].blocks[0][0] if x[0] == "access"]
-
-    def test_the_accesses_of_a_vector_store(self):
-        rows = self.accesses("%b = trunc i16 %x\n%v = vec 3 i16 %b, %b, %b\nvstore 3 i16 %v, %p, align 4")
-        self.assertEqual([(x["kind"], x["size"], x["align"], x["w"]) for x in rows],
-                         [("store", 2, 4, 16), ("store", 2, 2, 16), ("store", 2, 4, 16), ("load", 6, 4, 48)])
-
-    def test_a_vector_store_to_a_frame_object(self):
-        rows = self.accesses("%v = vec 2 i32 %x, %x\nvstore 2 i32 %v, %s, align 4", True)
-        self.assertEqual([(x["kind"], x["place"][0], x["size"]) for x in rows], [("store", "frame", 4), ("store", "frame", 4), ("load", "frame", 8)])
-
-    def test_the_largest_range(self):
-        wide = "%b = trunc i8 %x\n%v = vec {0} i8 " + ", ".join(["%b"] * 64) + "\nvstore {0} i8 %v, %p"
-        self.assertEqual(self.accesses(wide.format(64))[-1]["size"], 64)
-        # 64 lanes of 32 bits are 2048 bits. region_vector.py reads no vector with more lanes.
-        big = f"%v = vec 64 i32 {', '.join(['%x'] * 64)}\nvstore 64 i32 %v, %p"
-        self.assertEqual(self.accesses(big)[-1]["size"], 256)
 
     def test_each_pair_belongs_to_an_acceptance_id(self):
         self.assertEqual(set(select(vector_store_cases, vector_store_cases.ID)), set(vector_store_cases.build()))

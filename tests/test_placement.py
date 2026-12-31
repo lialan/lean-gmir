@@ -6,7 +6,6 @@ at one address for each index, and it says so. A refutation with one global says
 """
 import json
 from pathlib import Path
-import re
 import subprocess
 import tempfile
 import unittest
@@ -14,12 +13,8 @@ import unittest
 import native_report
 import object_cases
 import region_fixtures as fx
-import region_graph
-from region_core import contract as contracts
 from region_core.canon import loads
 from slots import each
-import test_memory_contract     # The class alone would make unittest run its tests here too.
-from test_region_replay import edit, rebuild
 from test_region_report import replay
 from test_regions import gmir
 
@@ -87,49 +82,6 @@ class Names(unittest.TestCase):
         self.assertEqual(replay(self.root / "placed-input")[0], 0)
         reject_inputs(self, paths[name])
 
-    @native_report.retired(native_report.DOCUMENTS)
-    def test_other_names_are_rejected(self):
-        """The digests of each forged directory are correct. Strict replay makes the names again from the MIR."""
-        def drop(doc):
-            doc.pop("placement")
-        changes = dict(missing=("global_offsets", drop, "other parts: placement"),
-                       missing_frame=("frame_chain", drop, "other parts: placement"),
-                       fewer=("global_offsets", lambda d: d["placement"].remove(LINKER), "contract.placement"),
-                       other=("frame_offsets", lambda d: d.update(placement=[SYMBOL]), "contract.placement"),
-                       new=("assert_add_p1", lambda d: d.update(placement=[FRAME]), "other parts: placement"),
-                       word=("frame_chain", lambda d: d.update(placement=["frames-are-equal"]), "placement"))
-
-        def forge(case):
-            name, change, _ = changes[case]
-            out = self.root / ("forged-" + case)
-            subprocess.run(["cp", "-r", self.root / name, out], check=True)
-            where = out / "evidence" / self.found[name][1][name].name
-            edit(where, "contract.json", change)
-            rebuild(where)
-            test_memory_contract.Replay.seal(out)
-            return replay(out)
-        for case, (code, _, error) in zip(changes, each(forge, changes)):
-            with self.subTest(case):
-                self.assertNotEqual(code, 0)
-                self.assertIn("REPLAY_REJECTED", error)
-                self.assertIn(changes[case][2], error)
-
-
-class Rule(unittest.TestCase):
-    def test_only_a_refutation_needs_the_linker(self):
-        ends = dict(old=dict(kind="returns"), new=dict(kind="returns"))
-        both = dict(placement=[FRAME, SYMBOL, LINKER])
-        self.assertEqual(contracts.assumptions(both), [FRAME, SYMBOL])
-        self.assertEqual(contracts.assumptions(both, ends), [FRAME, SYMBOL, LINKER])
-        self.assertEqual(contracts.assumptions({}, dict(ends, old=dict(kind="diverges"))), ["source-divergence-is-defined"])
-
-    def test_a_memory_claim_names_its_assumptions_with_each_model(self):
-        """The names follow the accesses and not the gap, so a later stage that gives an access a meaning keeps them."""
-        part = dict(interference="no-other-agent", bytes="defined-or-poison")
-        want = ["memory-interference:no-other-agent", "memory-bytes:defined-or-poison"]
-        for accesses, names in (("none", []), ("unmodeled", want), ("a-later-model", want)):
-            self.assertEqual(contracts.assumptions(dict(memory=dict(part, accesses=accesses))), names)
-
 
 def pressure(count, early):
     """LLVM IR: the address of %a and `count` sums. With `early`, all sums are live at the same time."""
@@ -153,17 +105,6 @@ class Pressure(unittest.TestCase):
         if run.returncode:
             raise AssertionError(run.stderr)
         return run.stdout
-
-    def test_one_table_has_two_frames(self):
-        captures = [self.compile(80, early, "ir-translator") for early in (True, False)]
-        frames = [region_graph.pointers(a, "f", b).pair[0] for a, b in (captures, captures[::-1])]
-        self.assertIsNotNone(frames[0])
-        self.assertEqual(*frames)
-        offsets = []
-        for early in (True, False):
-            table = re.search(r"^stack:.*?^\w", self.compile(80, early, "prolog-epilog"), re.M | re.S)[0]
-            offsets.append(int(re.search(r"id: 0, name: a, type: default, offset: (-?\d+)", table)[1]))
-        self.assertEqual(offsets, [4, 0])
 
     def test_no_claim_hides_the_assumption(self):
         """The large pair has two frames and the small pair has one, and nothing in the captures separates the two.

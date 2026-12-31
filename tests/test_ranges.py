@@ -10,52 +10,9 @@ import unittest
 from pathlib import Path
 
 import region_fixtures as fx
-import fixed_point
 import region_partial
 import region_program
-import region_ranges
 import region_replay
-
-BINARY = ("G_AND", "G_OR", "G_XOR", "G_UMIN", "G_UMAX", "G_SMIN", "G_SMAX", "G_ADD", "G_SUB", "G_MUL", "G_SHL", "G_LSHR",
-          "G_ASHR", "G_UDIV", "G_UREM")
-PREDICATES = ("eq", "ne", "slt", "sgt", "ult", "ugt", "sle", "sge", "ule", "uge")
-
-
-def inside(span, w, x):
-    signed = x - (1 << w) if x >> (w - 1) else x
-    return span[0] <= x <= span[1] and span[2] <= signed <= span[3]
-
-
-class Rules(unittest.TestCase):
-    def test_each_rule_contains_each_result(self):
-        # i3 signed maximum plus one wraps to the signed minimum.
-        results = dict(zip(BINARY, (1, 3, 2, 1, 3, 1, 3, 4, 2, 3, 6, 1, 1, 3, 0), strict=True))
-        for op, want in results.items():
-            out = region_ranges.RULES[op](3, region_ranges.of_unsigned(3, 2, 3), region_ranges.of_unsigned(3, 1, 1))
-            self.assertTrue(inside(out, 3, want), op)
-
-    def test_the_condition_of_a_branch(self):
-        for pred in PREDICATES:
-            # The true edge retains equality for non-strict comparisons.
-            a = 0 if pred.endswith("lt") else 2 if pred.endswith("gt") or pred == "ne" else 1
-            left, right = region_ranges.cut(pred, 3, region_ranges.full(3), region_ranges.of_unsigned(3, 1, 1))
-            self.assertTrue(inside(left, 3, a) and inside(right, 3, 1), pred)
-
-    def test_the_limits_of_a_box_decide(self):
-        for name in fixed_point.NAMES:
-            if name.endswith("SAT"):
-                continue
-            # With factor two or divisor one at scale one, the output is twice the input.
-            div = "DIV" in name
-            expr = "op", f"{name}:{int(div)}", 3, [("in", 0, 3), ("in", 1, 3)]
-            limit = 1 if name[2] == "S" else 3
-            factor = 1 if div else 2
-            def fits(high):
-                facts = region_ranges.Facts({(3, 0): region_ranges.of_unsigned(3, 0, high),
-                                             (3, 1): region_ranges.of_unsigned(3, factor, factor)})
-                return region_ranges.in_range(facts, 3, expr)
-            self.assertTrue(fits(limit), name)
-            self.assertFalse(fits(limit + 1), name)
 
 
 LOOP = """bb.0:

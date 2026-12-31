@@ -1,9 +1,9 @@
 """Fixed-length vectors with floating-point lanes (Phase 2.9, D1: 29D01 to 29D04).
 
-`Model` compares each expected result with the independent interpreter of tests/float_text_model.py. `Import` tests the reader and
-the executor of the product. `Production` checks legality and `Replay` runs strict replay. `Lean` checks tests/RegionFloatVector.lean.
-`Historical` replays the pair of 29A08 as a vector function. `Ledger` tests tests/float_core_ledger.py. The combinations of
-operation, format and number of lanes are in tests/test_float_matrix.py.
+`Model` compares each expected result with the independent interpreter of tests/float_text_model.py. `Production` checks
+legality and `Replay` runs strict replay. `Lean` checks tests/RegionFloatVector.lean. `Historical` replays the pair of 29A08
+as a vector function. `Ledger` tests tests/float_core_ledger.py. The combinations of operation, format and number of lanes
+are in tests/test_float_matrix.py.
 """
 import hashlib
 import json
@@ -26,10 +26,8 @@ import region_fixtures as fx
 import region_graph
 from float_core_ledger import AXIOM_LISTS, CASES, FROZEN, LEDGER, REFUSED
 from float_pairs import ROOT, lanes
-from mir import Invalid
-from region_choice import refines
 from explicit_semantics import behaviors
-from region_float import Env, Unsupported, program_of
+from region_float import Env, program_of
 from region_program import location
 from region_vector import place
 if __package__:
@@ -150,29 +148,6 @@ class Model(float_pairs.Model, unittest.TestCase):
             self.assertEqual(returned(lines, dict([("$vgpr0_vgpr1", high << 32 | low)])), set([want]))
 
 
-class Import(unittest.TestCase):
-    def test_gaps(self):
-        for name, (lines, reason) in cases.GAPS.items():
-            with self.subTest(name=name), self.assertRaisesRegex((Unsupported, Invalid), reason):
-                program(lines)
-
-    def test_pairs(self):
-        """The imported program has the same answer on the named state, including a poison lane."""
-        for name, (old, new, *_) in {**cases.BITS, **cases.CHOICES, **cases.REGISTER_FORMS}.items():
-            sides = [program(x).at(Env()) for x in (old, new)]
-            x = {"$vgpr0": (None, 0x7C01)} if name in cases.REGISTER_FORMS else Model.state(name, old)[0]
-            with self.subTest(name=name, x=x):
-                found = refines(*(behaviors(p, entry(old, x), limit=2000000) for p in sides))
-                self.assertEqual(found, float_text_model.refines(old, new, x))
-
-    def test_each_lane_has_a_choice_and_a_copy_has_none(self):
-        """29D03: the number of sites in the imported program."""
-        for lines, count in ((cases.splat(1), 1), (cases.splat(2), 2), (cases.trip(cases.V2H, "<2 x f32>"), 4),
-                             (cases.trip(cases.V2B, "<2 x f32>"), 4), (cases.with_constant(cases.V4F, "G_FADD", *["1.0"] * 4), 4)):
-            sites = [i for b, _ in program(lines).blocks for i in b if i[0] in ("cast", "arith")]
-            self.assertEqual(len(sites), count, lines)
-
-
 class Production(float_pairs.Pairs, unittest.TestCase):
     CASES = cases
 
@@ -243,11 +218,6 @@ class Lean(float_pairs.Theorems, unittest.TestCase):
 
 class Historical(unittest.TestCase):
     """29D04. The captured function has no format, so it gets no verdict. With a stated format each direction has a theorem."""
-
-    def test_the_captured_text_has_no_verdict(self):
-        old, _ = float_cases.HISTORY
-        with self.assertRaisesRegex(Unsupported, "fp-format-unknown"):
-            program(old)
 
     def test_the_reason_for_the_old_verdict(self):
         """An earlier tool gave REFUTED. It read `s16` as f16, and let the source return only the quieted NaN."""

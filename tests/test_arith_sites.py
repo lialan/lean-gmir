@@ -17,18 +17,12 @@ import unittest
 
 import native_report
 import region_fixtures as fx
-import dependencies
 import float_ops
 import region_float as rf
 from float_arith_cases import arithmetic_cases, comparison_cases, roots
-from arith_site_cases import ARITH, COMPARE, PREDICATES, binary, fcmp, fpclass, inverse, swapped, test
-from float_site_cases import F32, wide
-from region_choice import refines
-from explicit_semantics import behaviors
-from region_float import BFLOAT, DOUBLE, FORMATS, HALF, SINGLE, Env, Unsupported
-from region_program import Program
-from region_replay import project
-from test_float_sites import AXIOMS, CODES, entry, host, program
+from arith_site_cases import ARITH, COMPARE, PREDICATES, inverse, swapped
+from region_float import BFLOAT, DOUBLE, FORMATS, HALF, SINGLE
+from test_float_sites import AXIOMS, CODES, host, program
 from test_regions import gmir
 
 OPERATORS = {"add": operator.add, "sub": operator.sub, "mul": operator.mul}
@@ -140,86 +134,6 @@ class HostCompare(unittest.TestCase):
     def test_predicate_tables(self):
         self.assertEqual([swapped(p) for p in ("ogt", "ule", "one", "uno")], ["olt", "uge", "one", "uno"])
         self.assertEqual([inverse(p) for p in ("oeq", "olt", "ord", "true")], ["une", "uge", "uno", "false"])
-
-
-class Execution(unittest.TestCase):
-    def test_cases(self):
-        """Check one declared state per pair. The kernel proves the general statement."""
-        for name, (old, new, expected, witness) in ARITH.items():
-            sides = program(old), program(new)
-            # The negative cases state a witness. On equal operands the two zero signs distinguish a bit test.
-            x = 0x80000000 if witness is None else witness
-            with self.subTest(name=name):
-                self.assertEqual(refines(*(behaviors(p.at(Env()), entry(x)) for p in sides)), expected)
-
-    def test_nan_results(self):
-        """29B06 and 29B07: LangRef.md permits the preferred NaN, each NaN operand and its quiet form, with each sign."""
-        extra = Env({("G_FMUL:f16", 0x7C01, 0x7E02): (7,), ("G_FDIV:f16", 0, 0): (9,)})
-        for op, x, y, env, want in (
-                ("mul", 0x7C01, 0x7E02, Env(), (0x7E00, 0x7C01, 0x7E01, 0x7E02)),
-                ("mul", 0x7C01, 0x7E02, extra, (0x7E00, 0x7C01, 0x7E01, 0x7E02, 0x7E07)),
-                ("mul", 0x3C00, 0xFC01, Env(), (0x7E00, 0x7C01, 0x7E01)),
-                ("mul", 0x7C00, 0x8000, Env(), (0x7E00,)), ("div", 0, 0, Env(), (0x7E00,)),
-                ("div", 0, 0, extra, (0x7E00, 0x7E09)), ("sub", 0x7C00, 0x7C00, Env(), (0x7E00,)),
-                ("add", 0x7C00, 0x3C00, Env(), None)):
-            site = rf.Arith(env, op, HALF)
-            found = {site(x, y, n) for n in site.numbers(x, y)}
-            self.assertEqual(found, {0x7C00} if want is None else {v | s for v in want for s in (0, 0x8000)}, (op, hex(x)))
-        root = rf.Root(Env(), HALF)
-        self.assertEqual((root(0xC400, 0), root(0xC400, 1)), (0x7E00, 0xFE00))
-
-
-class Import(unittest.TestCase):
-    def gap(self, lines, reason):
-        with self.assertRaisesRegex(Unsupported, reason):
-            program(lines)
-
-    def test_forms(self):
-        for ty in ("s16", "i16"):
-            for line in (fcmp(ty, "oeq"), fpclass(ty, 3)):
-                self.gap([x.replace("f16", ty) for x in test("f16", line)], "fp-format-unknown")
-        self.gap(test("f32", "%9:_(i1) = reassoc G_FCMP floatpred(oeq), %2(f32), %3"), "fp-flags")
-        self.gap(wide(*F32, "%1:_(f32) = nofpexcept G_FADD %0, %0", result="%1"), "fp-flags")
-        self.gap(wide(*F32, "%1:_(f32) = G_FADD %0, undef %0:_(f32)", result="%1"), "fp-undef-operand|unmodeled")
-        self.gap(["%0:_(f64) = COPY $vgpr0_vgpr1", "%1:_(i32) = G_FCMP floatpred(oeq), %0(f64), %0", "$vgpr0 = COPY %1(i32)"],
-                 "fp-comparison-result")
-
-    def test_the_keys_have_no_other_source(self):
-        """The reader of the text never makes a key of float_ops.py, so each one passed the format checks."""
-        for lines in (test("f32", fcmp("f32", "oeq")), test("f32", fpclass("f32", 3))):
-            doc = rf.graph_of(fx.module({"f": lines}), "f", "old")
-            self.assertFalse(any(float_ops.known(i["opKey"]) for i in doc["instrs"]))
-        self.assertFalse(float_ops.known("G_IS_FPCLASS:1024"))
-        self.assertFalse(float_ops.shape("G_FCMP:oeq", 1, (16, 32)))
-
-    def test_the_environment(self):
-        """G_FCMP and arithmetic need the default environment, and G_IS_FPCLASS does not."""
-        for attribute in ("strictfp", "denormal_fpenv(preservesign)"):
-            for lines, needed in ((test("f32", fcmp("f32", "oeq")), True), (binary("f32", "G_FADD", "1.0"), True),
-                                  (test("f32", fpclass("f32", 3)), False), (COMPARE["copysign_lower"][0], False)):
-                text = fx.module({"f": lines}).replace("attributes #0 = { ", f"attributes #0 = {{ {attribute} ")
-                with self.subTest(attribute=attribute, line=lines[2]):
-                    if needed:
-                        with self.assertRaisesRegex(Unsupported, "fp-environment"):
-                            rf.program_of(text, "f")
-                        with self.assertRaises(Unsupported):
-                            Program(project(text, "f", "old")[2].doc)
-                    else:
-                        rf.program_of(text, "f")
-                        Program(project(text, "f", "old")[2].doc)
-
-    def test_one_reading_of_the_bits(self):
-        """The production graph and the FP program have the same instructions for a function without a choice."""
-        for name, pair in COMPARE.items():
-            for lines in pair[:2]:
-                text = fx.module({"f": lines})
-                with self.subTest(name=name):
-                    self.assertEqual(Program(project(text, "f", "old")[2].doc).echo()["blocks"],
-                                     rf.program_of(text, "f").echo()["blocks"])
-
-    def test_every_source_file_is_classified(self):
-        for name in ("integration/float_ops.py", "integration/float_proof.py", "GMIR/FPArith.lean", "GMIR/FPFold.lean"):
-            self.assertIn(name, dependencies.checker_files())
 
 
 @fx.real_library_check

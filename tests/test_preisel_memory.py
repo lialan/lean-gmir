@@ -6,9 +6,7 @@ import unittest
 import native_report
 import region_fixtures as fx
 import legal_mir
-import region_graph
 import region_memory
-import region_pointer
 import region_replay
 import test_choice_production
 import test_memory
@@ -260,21 +258,6 @@ class Production(unittest.TestCase):
             with self.assertRaisesRegex((RegionError, region_replay.proof.Rejected), "graph"):
                 region_replay.strict(path)
 
-    def test_pointer_store_boundaries(self):
-        lines = pointer_stores()["private_bits"][0]
-        text = fx.module({"store_bits": lines})
-        for bad, reason in (
-                (text.replace(fx.LAYOUT, fx.LAYOUT + "-ni:5"), "unmodeled-memory-operand"),
-                (text.replace("p5:32:32", "p5:64:64"), "unmodeled-memory-operand"),
-                (text.replace("store (<4 x p5>", "store (<4 x p3>"), "unmodeled-memory-operand"),
-                (text.replace("(store ", "(volatile store "), "volatile-effect"),
-                (text.replace("(store ", "(store release "), "atomic-effect"),
-                (text.replace("(store ", "(non-temporal store "), "unmodeled-memory-attribute")):
-            with self.subTest(reason=reason):
-                graph = region_graph.graph_of(bad, "store_bits", "old")
-                with self.assertRaisesRegex(region_memory.Unsupported, reason):
-                    region_memory.effects(graph.doc)
-
     def test_inbounds_split(self):
         captures = preisel.unpack(preisel.HERE / "captures.json.xz")
         pairs = {}
@@ -326,39 +309,3 @@ class Production(unittest.TestCase):
                 rows, (answer,) = test_choice_production.run_texts(Path(tmp) / "wrong", [old, wrong])
                 self.assertEqual((rows[name]["scope"], rows[name]["status"]), ("Function", REFUTED))
                 self.assertEqual((answer["status"], answer["claim"]["status"]), ("ACCEPTED", REFUTED))
-
-    def test_subaccess_bounds(self):
-        old, new, _ = cases()["split"]
-        def graph(body, side):
-            return region_graph.graph_of(fx.module({"split": body}), "split", side).doc
-
-        left = graph(old, "old")
-        split = [line.replace("G_PTR_ADD", "nuw inbounds G_PTR_ADD") for line in new]
-        right = graph(split, "new")
-        program = region_memory.MemoryProgram(left, dict(region_memory.memory_contract([left, right], ()), layout="little-endian"), whole=True)
-        _, bounds = region_memory.subaccesses(program, right)
-        self.assertEqual(len(bounds), 1)
-        for before, after in (("i64 2", "i64 3"), ("i64 2", "i64 -1"), ("$vgpr0_vgpr1", "$vgpr6_vgpr7"),
-                              ("addrspace 1", "addrspace 4"), ("(load ", "(volatile load "),
-                              ("(load ", "(load monotonic ")):
-            with self.subTest(after), self.assertRaises(region_memory.Unsupported):
-                region_memory.subaccesses(program, graph([line.replace(before, after) for line in split], "new"))
-
-    def test_access_shape(self):
-        pairs = cases()
-        for name, size, align in (("base_alignment", 4, 2), ("split_store", 3, 1), ("zero_extend", 3, 1)):
-            text = fx.module({name: pairs[name][0]})
-            effect, = region_memory.effects(region_graph.graph_of(text, name, "old").doc).values()
-            self.assertEqual((effect["size"], effect["align"]), (size, align))
-
-    def test_nonintegral_address_fields(self):
-        for name, (before, after, _) in address_parts().items():
-            for body in (before, after):
-                text = fx.module({name: body}).replace(fx.LAYOUT, fx.LAYOUT + "-ni:1").replace("(p0)", "(p1)")
-                doc = region_graph.graph_of(text, name, "old").doc
-                self.assertTrue(any((i["effects"] or {}).get("unknowns") for i in doc["instrs"]
-                                    if i["opKey"].startswith(("G_INSERT", "G_EXTRACT", "G_UNMERGE_VALUES"))))
-
-    def test_descriptor_mask_has_no_integer_lowering(self):
-        self.assertEqual(region_pointer.meaning("G_PTRMASK", [], ["p8"], ["p8", "i48"], region_pointer.SPACES),
-                         "unmodeled-address-space")

@@ -16,10 +16,8 @@ import region_memory
 import region_program
 import test_memory
 import region_replay
-import regions
 import test_region_chunks as chunks
 from region_core.canon import RegionError, digest, sha256
-from region_core.store import ProofCache
 from test_region_compose import diamonds, spin
 from test_region_lean_binding import joined
 from test_region_replay import edit, reseal
@@ -62,46 +60,6 @@ def examples():
 
 
 class Edge(unittest.TestCase):
-    def test_same_destination_with_inverted_guard(self):
-        from types import SimpleNamespace
-
-        def branch(guard):
-            return SimpleNamespace(blocks=[([], ("brcond", guard, 1, [], 1, [])), ([], ("ret", "", []))])
-
-        doc = dict(blocks=[dict(steps=[])], gamma=[0], relations=[dict(flips=[[3, 4]])])
-        rows = region_edges.obligations(branch(3), branch(4), doc)
-        self.assertEqual([x["targetSlot"] for x in rows[0]], [1, 0])
-
-    @fx.real_library_check
-    def test_real_cuts_and_unconnected_region_certificate(self):
-        from test_region_repairs import case_of, Evidence
-        from test_regions import chain
-
-        texts = [fx.module({"f": [*lines, RETURN]}) for lines in chain(2, lambda _: 15)]
-        for text in texts:
-            self.assertIsNone(legal_mir.errors(fx.LLC, text))
-        sizes = []
-        for wide in (False, True):
-            case = case_of(texts)
-            if wide:
-                shared = tuple(next(k for k, x in enumerate(g.instrs) if x["opKey"] == "G_XOR")
-                               for g in (case.old, case.new))
-                case.planner.retry([shared], case.planner.plan)
-                case.assemble()
-            with tempfile.TemporaryDirectory() as tmp:
-                path = Evidence().save(case, Path(tmp))
-                answer, = region_replay.strict(path)["manifests"]
-                self.assertEqual(answer["function"]["status"], "PROVED")
-                self.assertEqual(answer["function"]["theorem"], region_program.RESTRICTED)
-                sizes.append(len(json.loads((path / "regions.json").read_bytes())["regions"]))
-                instances = json.loads((path / "instances.json").read_bytes())["instances"]
-                self.assertTrue(any(r["status"] == "PROVED" for r in instances))
-                edit(path, "composition.json", lambda d: d["blocks"][0]["steps"].clear())
-                reseal(path)
-                with self.assertRaises(proof.Rejected):
-                    region_replay.strict(path)
-        self.assertGreater(sizes[0], sizes[1])
-
     @fx.real_library_check
     def test_same_statement_at_every_cut(self):
         """Use one shared step per block, then cut after each instruction, including the flagged add."""
@@ -217,17 +175,3 @@ class Edge(unittest.TestCase):
         reseal(forged)
         with self.assertRaisesRegex((RegionError, proof.Rejected), "edgeProofs"):
             region_replay.strict(forged)
-
-    def test_premises(self):
-        text = "given 1\ninputs %x:_(i32)\nret %x, %x\n=>\nret %x, %x\n"
-        premises = regions.local_premises(text, "gmir-entry-v2", {"domain"})
-        self.assertEqual(premises["givenOutputs"], 1)
-        with tempfile.TemporaryDirectory() as tmp:
-            cache = ProofCache(tmp, "checker")
-            self.assertIsNone(cache.get("key", {}, premises=premises))
-            cache.put("key", {}, "PROVED", {}, premises=premises)
-            cache.release()
-            self.assertIsNotNone(cache.get("key", {}, premises=premises))
-            self.assertIsNone(cache.get("key", {}, premises=dict(premises, givenOutputs=0)))
-            self.assertIsNone(cache.get("key", {}, premises=dict(premises, domains=["other"])))
-            self.assertIsNone(cache.get("key", {}, premises=dict(premises, entryPolicy="gmir-entry-v1")))

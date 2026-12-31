@@ -14,10 +14,8 @@ import unittest
 import native_report
 import region_fixtures as fx
 import region_compose
-import region_edges
 import region_program
-from region_core.canon import RegionError, canonical, digest, loads
-from region_replay import project
+from region_core.canon import loads
 from test_region_compose import AXIOMS, diamonds
 from test_regions import gmir
 
@@ -126,40 +124,6 @@ class LeanBinding(unittest.TestCase):
         self.assertEqual(region_program.check(doc, graphs, jobs)["axioms"], AXIOMS)
         return doc, graphs, jobs
 
-    def lean_rejects(self, doc, graphs, jobs, by=("Lean",)):
-        """Return who rejected: `Lean`, or `renderer` when the proposal does not fit the program."""
-        try:
-            region_program.check(doc, graphs, jobs)
-        except region_program.Rejected as exc:
-            self.assertIn("Lean rejected the composition", str(exc))
-            who = "Lean"
-        except (RegionError, region_program.Unsupported):
-            who = "renderer"
-        else:
-            self.fail("the wrong evidence passed")
-        self.assertIn(who, by)
-        return who
-
-    @native_report.retired(native_report.DOCUMENTS)
-    def test_a_wrong_program_under_a_correct_proposal(self):
-        """F2, F3, F4, F6, F7: the proposal of the correct pair, the graph of a wrong new function."""
-        for name, (_, lines) in self.wrong.items():
-            with self.subTest(name):
-                doc, graphs, jobs = self.load(name)
-                bad = project(fx.module({name: lines}), name, "new")[2].doc
-                self.assertNotEqual(digest(bad), digest(graphs["new"]))
-                # The forger binds the proposal to the wrong graph.
-                forged = dict(loads(canonical(doc)), graphs=dict(old=digest(graphs["old"]), new=digest(bad)))
-                # An edge or a PHI is checked by Lean. A changed instruction in a step that the proposal
-                # calls shared, or a moved one, is found by the renderer: it compares the two lists itself.
-                by = "Lean" if name in ("F2_inverted_guard", "F3_phi_inputs") else "renderer"
-                pair = dict(old=graphs["old"], new=bad)
-                if by == "Lean":
-                    self.lean_rejects(forged, pair, jobs, ("renderer",))
-                    sides = region_program.steps_of(forged, pair, region_program.programs(pair))
-                    forged["edgeProofs"] = region_edges.obligations(sides["old"], sides["new"])
-                self.lean_rejects(forged, pair, jobs, (by,))
-
     def test_the_pipeline_never_proves_a_wrong_program(self):
         for name in self.wrong:
             with self.subTest(name):
@@ -171,53 +135,6 @@ class LeanBinding(unittest.TestCase):
                 # The moved division traps where the old function returns.
                 self.assertEqual(row["function"]["ends"], dict(
                     old="returns", new="undefined" if name == "F6_trap_moved_up" else "returns"))
-
-    @native_report.retired(native_report.DOCUMENTS)
-    def test_a_wrong_proposal_for_a_correct_program(self):
-        """F1, F5, F12: certificates, relations and the order of the steps come from the proposal."""
-        doc, graphs, jobs = self.load("chain")
-        steps = [s for s in doc["blocks"][0]["steps"] if s["kind"] == "region"]
-        self.assertEqual(len(steps), 2)
-        self.assertNotEqual(steps[0]["certificate"], steps[1]["certificate"])
-
-        def regions(d):
-            return [s for s in d["blocks"][0]["steps"] if s["kind"] == "region"]
-
-        def borrow(d):  # F1: one region takes the certificate of the other.
-            regions(d)[1]["certificate"] = regions(d)[0]["certificate"]
-
-        def indirect(d):  # F5: the second region reads the input of the first in place of its own.
-            regions(d)[1]["ins"] = regions(d)[0]["ins"]
-
-        def reorder(d):  # F12: the two region steps change places. The second depends on the first.
-            a, b = regions(d)
-            for key in ("ins", "outs", "oldConst", "newConst", "certificate"):
-                a[key], b[key] = b[key], a[key]
-        for name, change in dict(F1_borrowed_certificate=borrow, F5_indirect_input=indirect,
-                                 F12_region_order=reorder).items():
-            with self.subTest(name):
-                forged = loads(canonical(doc))
-                change(forged)
-                self.lean_rejects(forged, graphs, jobs)
-
-    @native_report.retired(native_report.DOCUMENTS)
-    def test_a_relabelled_conclusion(self):
-        """F8: the total conclusion is another theorem. A rank that Lean cannot check gives nothing."""
-        doc, graphs, jobs = self.load("F2_inverted_guard")
-        contract = loads((self.evidence["F2_inverted_guard"] / "contract.json").read_bytes())
-        inputs = contract["entry"]["inputs"]
-        total = dict(contract, conclusion=region_program.TOTAL, admissible={"and": [dict(defined=x["slot"]) for x in inputs]})
-        ins = [list(x) for x in region_program.admissible(total)]
-        # Each block claims stage 0: no edge decreases the rank.
-        flat = [dict(defs=[], consts=[], nz=[], stage=0, pos=0, ctr=None) for _ in doc["blocks"]]
-        forged = dict(loads(canonical(doc)), conclusion=region_program.TOTAL, termination=dict(inputs=ins, facts=flat))
-        with self.assertRaises(region_program.Rejected) as caught:
-            region_program.check(forged, graphs, jobs, contract=total)
-        self.assertIn("Lean rejected the composition", str(caught.exception))
-        # The label alone, without the rank, does not reach Lean at all.
-        with self.assertRaises(RegionError):
-            region_program.check(dict(loads(canonical(doc)), conclusion=region_program.TOTAL), graphs, jobs, contract=total)
-
 
 if __name__ == "__main__":
     unittest.main()

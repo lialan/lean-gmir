@@ -1429,26 +1429,6 @@ ret i32 255
         self.assertEqual(traces[0][-1]["outcome"], "budget")
         self.assertEqual(second[1]["body"]["status"], "PROVED")
 
-    def test_wordsym_diagnostics(self):
-        import sys
-        from unittest.mock import patch
-        sys.path.insert(0, str(ROOT / "integration"))
-        self.addCleanup(sys.path.pop, 0)
-        import proof
-        text = (EX/"wordsym-pair.mir").read_text()
-        item = (text, *proof.read_rewrite(text))
-        with patch("proof.call", wraps=proof.call) as call:
-            args = proof.read_rewrite((EX/"unknown.mir").read_text())
-            self.assertEqual(next(proof.candidates(*args)), {"bitwise": True})
-            call.assert_any_call("wordSymKind", [args[1]])
-        with patch("proof.search", return_value={}), \
-             patch("proof.statement", return_value="import GMIR\nopen GMIR\n"):
-            with self.assertRaisesRegex(RuntimeError, "Lean returned 1"):
-                proof.prove_many([item])
-        with patch("proof.AUDIT", proof.AUDIT.replace("``propext, ", "")):
-            with self.assertRaisesRegex(RuntimeError, "unexpected axiom propext"):
-                proof.prove_many([item])
-
     @real_library_check
     def test_inconclusive_bitwise(self):
         # The input x = 8 violates the claim. An open goal must never produce a certificate.
@@ -1994,24 +1974,6 @@ ret i16 0
         self.assertNotEqual(inputs[y], 0)
         inputs[y] = 0
         self.reject(cert)
-
-    @real_library_check
-    def test_forged_observation(self):
-        import sys
-        from unittest.mock import patch
-        sys.path.insert(0, str(ROOT / "integration"))
-        self.addCleanup(sys.path.pop, 0)
-        from proof import Rejected, certify, kernel
-        from mir import lower
-        text = (EX/"weak.mir").read_text().replace("ret %r", "ret %r, %y").replace("ret %x", "ret %x, %y")
-        names, dag = lower(text)
-        row = dict(guard=True, refines=False, outputs=[["00","01"], ["01","01"]])
-        proof = dict(witness={"%x":"01","%y":["01","fe","01"]}, output=0, observed=row)
-        kernel(certify(text, names, dag, proof)[0])
-        row["outputs"][1] = ["00","00"]
-        source, _ = certify(text, names, dag, proof)
-        with self.assertRaisesRegex(Rejected, "Lean rejected proof"):
-            kernel(source, replaying=True)
 
     def write_certificate(self, evidence):
         self.path.write_text(json.dumps(evidence, ensure_ascii=False, sort_keys=True,

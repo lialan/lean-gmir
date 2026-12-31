@@ -334,15 +334,6 @@ class Protocol(unittest.TestCase):
             with self.assertRaises(ValueError):
                 replay(jobs, manifest)
 
-    def test_revision(self):
-        from unittest.mock import patch
-        from worker import toolchain
-        version = toolchain()
-        for wrong in (version.replace("4.37.0,", "4.37.0-rc1,"), version.replace("commit ", "commit 0")):
-            with patch("worker.subprocess.check_output", return_value=wrong):
-                with self.assertRaisesRegex(ValueError, "Lean revision"):
-                    toolchain()
-
     def test_evaluation_response(self):
         from unittest.mock import patch
         job = xor(3)

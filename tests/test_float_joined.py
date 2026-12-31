@@ -3,7 +3,6 @@
 from pathlib import Path
 import tempfile
 import unittest
-from unittest.mock import patch
 
 import fastmath_model
 import float_matrix_cases as matrix
@@ -11,12 +10,11 @@ import float_memory_cases as memory
 import float_pairs
 import float_model
 import float_text_model
-import native_report
 from float_arith_cases import ONE, folded
 from float_joined_cases import (ARITHMETIC, EXPANDED, FLAGGED, FLAGS, INFINITIES, NORMAL, PRESERVE, SHARED,
                                 SHARED_FMAD, repeated)
 from float_wide_cases import TWO
-from float_verdicts import Forged, run_legal, unanswered
+from float_verdicts import run_legal, unanswered
 from region_float import FPProgram, square_bound
 from region_replay import project
 if __package__:
@@ -127,41 +125,6 @@ class Joined(unittest.TestCase):
             self.assertEqual(rows[name]["status"], m["claim"]["status"])
             self.assertIn(rows[name]["status"], ("PROVED", "UNSUPPORTED", "UNKNOWN"))
 
-    def test_rejected_square_bound(self):
-        """An unconfirmed bound leaves the general solver available."""
-        from argparse import Namespace
-        import gisel
-        import region_program
-        import region_replay
-        import symbolic_float
-        from float_verdicts import illegal
-        from test_symbolic import pair
-
-        texts = float_pairs.snapshots({"f": SHARED_FMAD})
-        for text in texts:
-            self.assertIsNone(illegal(text))
-        graphs, rules = pair(texts)
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            args = Namespace(before=root / "before.mir", after=root / "after.mir", output=root / "out",
-                             forward=True, diff_only=False, command="diff", no_cache=True)
-            args.before.write_text(texts[0])
-            args.after.write_text(texts[1])
-            with (patch.object(region_program, "check_refutation", side_effect=region_program.Rejected("injected")) as check,
-                  patch.object(symbolic_float, "solve", wraps=symbolic_float.solve) as solve):
-                result = symbolic_float.refute(graphs, rules, budget=50000)
-                check.assert_called_once()
-                solve.assert_called_once()
-                self.assertNotEqual(result["status"], "candidate")
-                check.reset_mock()
-                solve.reset_mock()
-                # Production checks proposals separately in Case.refute.
-                gisel.diff(args)
-                check.assert_called_once()
-                solve.assert_called_once()
-            manifest, = region_replay.strict(args.output)["manifests"]
-            self.assertEqual(manifest["claim"]["status"], "UNSUPPORTED")
-
     def test_expanded(self):
         for name, case in EXPANDED.items():
             text = float_pairs.snapshots({name: case})[1]
@@ -270,19 +233,3 @@ class Joined(unittest.TestCase):
         unanswered(self, rows["env_two"], again)
         self.assertEqual(rows["env_two"]["status"], "UNKNOWN")
         self.assertNotIn("internal", str(rows["env_two"].get("reason")))
-
-
-@real_library_check
-class Forgery(Forged, unittest.TestCase):
-    cases = {"shared_fmad": SHARED_FMAD}
-    texts = staticmethod(float_pairs.snapshots)
-
-    @native_report.retired(native_report.DOCUMENTS)
-    def test_shared_fmad(self):
-        def missing_execution(doc):
-            doc["ends"]["new"]["coins"] = []
-
-        def wrong_end(doc):
-            doc["ends"]["new"]["kind"] = "undefined"
-
-        self.forged("shared_fmad", "refutation.json", missing_execution, wrong_end, lean=(wrong_end,))

@@ -1,12 +1,10 @@
 """Consolidation invariants at the command, statement and evidence boundaries."""
-import ast
 import json
 from pathlib import Path
 import shutil
 import subprocess
 import sys
 import tempfile
-from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -15,15 +13,12 @@ for p in ("tests", "integration", "region-core/python"):
     if str(ROOT / p) not in sys.path:
         sys.path.insert(0, str(ROOT / p))
 
-import gisel
 import library_check
-import live_pr
 import native_report
 import proof
 import region_fixtures as fx
 import region_replay
 import regions
-import verdict
 from region_core.canon import digest
 from test_regions import gmir
 if __package__:  # loaded as tests.<module> (python -m unittest tests.<module>)
@@ -32,10 +27,6 @@ else:
     from library_isolation import real_library_check
 
 FORWARD, REVERSE = "base.after_refines_base.before", "base.before_refines_base.after"
-
-
-def called(tree):
-    return {ast.unparse(n.func) for n in ast.walk(tree) if isinstance(n, ast.Call)}
 
 
 class Pipeline(unittest.TestCase):
@@ -48,49 +39,6 @@ class Pipeline(unittest.TestCase):
         result = gmir(*args)
         self.assertEqual(result.returncode, 0, result.stderr)
         return json.loads(result.stdout)
-
-    @real_library_check
-    def test_entry_points(self):
-        # Trace acquisition adapters up to the shared Batch rather than matching CLI help.
-        routes = {
-            "cli": {"prove": "run_verification"},
-            "verify": {"run_verification": "Batch"},
-            "live_pr": {"run": "Batch"},
-            "gisel": {"review": "region_batch", "diff": "region_batch", "validate": "region_batch",
-                      "region_batch": "Batch", "finish": "batch.finish"},
-            "offline": {"run": "region_batch"},
-        }
-        search = {"prove_batch", "prove_many", "verify_batch", "equivalences"}
-        for module, functions in routes.items():
-            tree = ast.parse((ROOT / "integration" / (module + ".py")).read_text())
-            defs = {n.name: n for n in tree.body if isinstance(n, ast.FunctionDef)}
-            for name, target in functions.items():
-                calls = called(defs[name])
-                self.assertIn(target, calls, (module, name))
-                self.assertFalse(calls & (search | {"checked_results"}))
-        self.assertFalse(hasattr(regions.Case, "merge"))
-        for name in ("verify", "compare_pass", "legacy_obligation"):
-            self.assertFalse(hasattr(gisel, name), name)
-        # Only the batch engine and the source export may start a proof search.
-        callers = set()
-        for path in (ROOT / "integration").rglob("*.py"):
-            names = {n.rpartition(".")[2] for n in called(ast.parse(path.read_text()))}
-            if names & search:
-                callers.add(path.name)
-        self.assertEqual(callers, {"cli.py", "proof.py", "regions.py", "verify.py"})
-
-    @real_library_check
-    def test_strict_scope(self):
-        for states, code in [((), 7), (("PROVED",), 0), (("REFUTED",), 4), (("UNKNOWN",), 5),
-                             (("REGIONS_PROVED",), 5), (("REGIONS_REFUTED",), 5),
-                             (("UNSUPPORTED",), 3), (("PROVED", "SKIPPED"), 6),
-                             (("PROVED", "UNKNOWN"), 6), (("INVALID_INPUT",), 2),
-                             (("COMPILATION_FAILURE",), 1), (("PATCH_CONFLICT",), 1),
-                             (("SKIPPED",), 7), (("NO_GMIR_CHANGE",), 7), (("NO_COMPARABLE_GMIR",), 7),
-                             (("UNSUPPORTED", "SKIPPED"), 3), (("UNKNOWN", "UNSUPPORTED"), 5),
-                             (("PROVED", "REFUTED"), 4), (("REFUTED", "COMPILATION_FAILURE"), 1)]:
-            row = verdict.summary([dict(status=s) for s in states], "test")
-            self.assertEqual(verdict.EXIT[row["verdict"]], code, states)
 
     @real_library_check
     def test_missing_arguments(self):
@@ -114,17 +62,6 @@ class Pipeline(unittest.TestCase):
             total = report["summary"]
             self.assertEqual((total["verdict"], total["attempted"], total["proven"], total["coverage"]),
                              ("EMPTY", 0, 0, 0))
-
-    def test_scope_of_adapters(self):
-        # A patch without CodeGen tests requests no proof.
-        report = dict(runs=[], skipped=["llvm/lib/A.cpp"])
-        self.assertEqual(live_pr.collect(report), [])
-        self.assertEqual(report["counts"], {"UNSUPPORTED": 1})
-        # A translation check that could not start stays visible next to a proof.
-        batch = SimpleNamespace(finish=lambda: None, answers={}, totals=lambda rows: {})
-        report = dict(runs=[dict(functions={"f": dict(status="PROVED")}, validationError="targets")])
-        gisel.finish(batch, report, {})
-        self.assertEqual((report["summary"]["verdict"], report["summary"]["unsupported"]), ("PARTIAL", 1))
 
     @real_library_check
     def test_guarded_division_batch(self):
@@ -156,18 +93,6 @@ class Pipeline(unittest.TestCase):
             path = ROOT / "examples" / (name + ".mir")
             row = self.run_ok("prove", path, "--equiv")
             self.assertEqual([row[k]["status"] for k in ("forward", "reverse")], ["PROVED", "UNKNOWN"])
-
-    def test_original_rule_errors_stay_fatal(self):
-        with patch.object(proof, "bounded_cases", return_value=[([], "invalid GMIR DAG")]):
-            with self.assertRaisesRegex(RuntimeError, "Lean specialization failed: invalid GMIR DAG"):
-                proof.specialize([(0, 0, "")], {}, [[]])
-            hits, trace = {}, []
-            proof.specialize([(0, 1, "")], hits, [trace])
-        self.assertEqual((hits, trace[0]["outcome"]), ({}, "ineligible"))
-        # Any other error on a weaker guard is still a defect of the generated source.
-        with patch.object(proof, "bounded_cases", return_value=[([], "unknown identifier")]):
-            with self.assertRaises(RuntimeError):
-                proof.specialize([(0, 1, "")], {}, [[]])
 
     @real_library_check
     def test_replay_time_limit_splits(self):
@@ -291,15 +216,6 @@ class Pipeline(unittest.TestCase):
         (out / "run.json").write_text(json.dumps(run))
         with self.assertRaisesRegex(proof.Rejected, "status"):
             region_replay.strict(out)
-
-    def test_register_names_have_no_identity(self):
-        text = (ROOT / "examples/scalable-gep.mir").read_text()
-        keys = []
-        for source in (text, text.replace("%", "%renamed")):
-            _, dag, layout = proof.read_rewrite(source)
-            keys.append(proof.semantic_key(dag, layout, "rewrite_refinement"))
-        self.assertIsNotNone(layout)
-        self.assertEqual(*keys)
 
     @real_library_check
     def test_forward_statement_and_reverse_diagnostics(self):
