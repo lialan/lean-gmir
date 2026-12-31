@@ -34,6 +34,7 @@
 #include "llvm/IR/IntrinsicsRISCV.h"
 #include "llvm/IR/LLVMContext.h"
 #include "llvm/IR/Module.h"
+#include "llvm/IR/ModuleSlotTracker.h"
 #include "llvm/IR/Operator.h"
 #include "llvm/Support/AMDGPUAddrSpace.h"
 #include "llvm/Support/Regex.h"
@@ -42,6 +43,56 @@
 #include "llvm/TargetParser/Triple.h"
 
 namespace mir {
+// The text of each global value of a module, without the numbers of the nodes
+// and the attribute groups. To give the numbers, LLVM reads the complete
+// module, and here it does this one time.
+class ModuleText {
+public:
+  struct Lines {
+    // The first line of a function, and each other line.
+    std::string Head, Rest;
+  };
+  explicit ModuleText(const Module &M) : Slots(&M) {}
+  const Lines &read(const GlobalValue &Global) {
+    auto [It, New] = Texts.try_emplace(&Global);
+    if (!New)
+      return It->second;
+    std::string Printed;
+    raw_string_ostream OS(Printed);
+    Global.print(OS, Slots);
+    static const Regex Number(
+        "(![a-zA-Z][-a-zA-Z0-9_.]* !|metadata !| #)[0-9]+");
+    SmallVector<StringRef> All;
+    StringRef(Printed).split(All, '\n');
+    for (StringRef Line : All) {
+      StringRef Rest = Line.ltrim();
+      if (Rest.starts_with(";") || Rest.starts_with("#dbg_"))
+        continue;
+      auto &Text =
+          Rest.starts_with("define ") ? It->second.Head : It->second.Rest;
+      // The text between two quotes is a string, and LLVM writes a quote in it
+      // as \22. It can have the same characters as a number.
+      SmallVector<StringRef> Parts, Match;
+      Rest.split(Parts, '"');
+      for (auto [Index, Part] : llvm::enumerate(Parts)) {
+        if (Index)
+          Text += '"';
+        while (Index % 2 == 0 && Number.match(Part, &Match)) {
+          Text += Part.take_front(Match[1].end() - Part.begin());
+          Part = Part.drop_front(Match[0].end() - Part.begin());
+        }
+        Text += Part;
+      }
+      Text += '\n';
+    }
+    return It->second;
+  }
+
+private:
+  ModuleSlotTracker Slots;
+  std::map<const GlobalValue *, Lines> Texts;
+};
+
 namespace {
 constexpr StringLiteral EndedMemory = "the private memory of an entry function";
 constexpr StringLiteral UnwrittenMemory =
@@ -573,8 +624,8 @@ struct Reader {
           Compare(Twine("a flag of ") + I.getOpcodeName());
         if (isa<FPMathOperator>(I) && I.getFastMathFlags().any())
           Compare(Twine("a fast-math flag of ") + I.getOpcodeName());
-        if (StringRef Fact = undefinedBehavior(I); !Ended && !Fact.empty())
-          Limit(Fact);
+        if (!Ended)
+          premises(I, Limit);
         if (const auto *Call = dyn_cast<CallBase>(&I)) {
           auto ID = Call->getIntrinsicID();
           // AMDGPUUnifyDivergentExitNodes writes this call in the place of
@@ -592,27 +643,15 @@ struct Reader {
           for (Attribute Attr : resultAttributes(*Call))
             if (!harmlessCallResult(*Call, Attr))
               Limit(Attr.getAsString() + " of the result of a call");
-          if (!Ended && mustReturn(*Call))
+          // An execution that stays in the called function has undefined
+          // behavior. A function with a body in this file is open.
+          if (!Ended && F.hasFnAttribute(Attribute::WillReturn) &&
+              !Call->hasFnAttr(Attribute::WillReturn))
             Limit("a call that must return");
           Ended |= Call->doesNotReturn();
         }
-        if (I.isTerminator())
-          terminator(I, Ended, Limit);
       }
     }
-  }
-
-  // An execution that stays in the called function has undefined behavior,
-  // because F has willreturn or mustprogress. The tool does not read a called
-  // function, and it can call F again.
-  bool mustReturn(const CallBase &Call) const {
-    const Function *Callee = Call.getCalledFunction();
-    bool Unread = Callee && !Callee->isDeclaration();
-    if (F.hasFnAttribute(Attribute::WillReturn))
-      return !Callee || Unread || !Call.hasFnAttr(Attribute::WillReturn);
-    // A called function without mustprogress can stay in a loop.
-    return F.hasFnAttribute(Attribute::MustProgress) && Unread &&
-           Callee->hasFnAttribute(Attribute::MustProgress);
   }
 
   // Many MIR files have such a body for each function. It says nothing about
@@ -668,6 +707,13 @@ struct Reader {
       case Intrinsic::ushl_sat:
       case Intrinsic::sshl_sat:
         return !amountInRange(Call.getArgOperand(1));
+      // The results are the condition of the thread and a mask of the wave. The
+      // operands of its threads give them.
+      case Intrinsic::amdgcn_if:
+      case Intrinsic::amdgcn_else:
+      case Intrinsic::amdgcn_if_break:
+      case Intrinsic::amdgcn_loop:
+        return false;
       default:
         return !Call.hasFnAttr(Attribute::NoCreateUndefOrPoison);
       }
@@ -714,9 +760,9 @@ struct Reader {
       return true;
     // The caller gives defined bytes, but the body can store poison. The first
     // bytes of an alloca and some bytes of a global variable are undefined, and
-    // also those of the local memory of a kernel. A value that does not fill
-    // its bytes is poison if one of the other bits is not zero. The size of a
-    // structure or an array does not show this for its members.
+    // also those of the local memory of a kernel or a shader. A value that does
+    // not fill its bytes is poison if one of the other bits is not zero. The
+    // size of a structure or an array does not show this for its members.
     if (const auto *Load = dyn_cast<LoadInst>(I)) {
       const Value *Base = Load->getPointerOperand();
       while (const auto *Address = dyn_cast<GEPOperator>(Base))
@@ -724,7 +770,7 @@ struct Reader {
       Type *Ty = I->getType();
       TypeSize Bits = F.getDataLayout().getTypeSizeInBits(Ty);
       unsigned Space = Load->getPointerAddressSpace();
-      bool First = F.getCallingConv() == CallingConv::AMDGPU_KERNEL &&
+      bool First = isEntryConvention(F.getCallingConv()) &&
                    (Space == AMDGPUAS::LOCAL_ADDRESS ||
                     Space == AMDGPUAS::PRIVATE_ADDRESS);
       return isa<Argument>(Base) && !Interface && !First &&
@@ -785,78 +831,219 @@ struct Reader {
     });
   }
 
-  // The value is undef or poison, or these instructions calculate it from such
-  // a value. Some operations of this list can give a defined value for it, and
-  // then the fact only prevents a counterexample.
-  static bool undefined(const Value *V, SmallPtrSetImpl<const Value *> &Seen) {
-    if (const auto *C = dyn_cast<Constant>(V))
-      return isa<UndefValue>(C) || C->containsUndefOrPoisonElement();
-    if (!isa<UnaryOperator, BinaryOperator, CmpInst, CastInst, SelectInst,
-             GetElementPtrInst>(V) ||
-        !Seen.insert(V).second)
+  // A reason why the address is not zero. Each other value can be null, for
+  // example an argument, a loaded pointer or the result of an operation. An
+  // address of getelementptr can wrap to null, and with inbounds the result can
+  // be poison, so it has no reason either. A freeze of poison can select null.
+  bool isNotNull(const Value *V, SmallPtrSetImpl<const Value *> &Seen) const {
+    if (isa<AllocaInst>(V))
+      return true;
+    // An undefined weak symbol and an absolute symbol can have the address
+    // zero. isKnownNonZero (ValueTracking.cpp) has the same conditions.
+    if (const auto *Global = dyn_cast<GlobalValue>(V))
+      return !isa<GlobalAlias>(Global) && !Global->isAbsoluteSymbolRef() &&
+             !Global->hasExternalWeakLinkage();
+    if (!isa<PHINode, SelectInst, FreezeInst, BitCastInst>(V))
       return false;
-    return llvm::any_of(cast<Instruction>(V)->operand_values(),
-                        [&](const Value *Op) { return undefined(Op, Seen); });
+    // Around a cycle, another arm must give the first null.
+    if (!Seen.insert(V).second)
+      return true;
+    const auto *I = cast<Instruction>(V);
+    if (isa<FreezeInst>(I) && !isDefined(I->getOperand(0)))
+      return false;
+    return llvm::all_of(
+        llvm::drop_begin(I->operand_values(), isa<SelectInst>(I)),
+        [&](const Value *Op) { return isNotNull(Op, Seen); });
   }
-  static bool undefined(const Value *V) {
+  // LangRef, section "Pointer Type": "Memory access through a
+  // non-dereferenceable pointer is undefined behavior", and "Pointers with the
+  // bit-value 0 are only assumed to be non-dereferenceable in address space 0,
+  // unless the function is marked with the null_pointer_is_valid attribute".
+  // So zero can be the address of an object in each other address space.
+  void address(const Value *Pointer, StringRef Use,
+               function_ref<void(const Twine &)> Limit) const {
     SmallPtrSet<const Value *, 8> Seen;
-    return undefined(V, Seen);
+    if (!isDefined(Pointer))
+      Limit(Use + " a pointer that can be poison or undef");
+    if (!NullPointerIsDefined(&F,
+                              Pointer->getType()->getPointerAddressSpace()) &&
+        !isNotNull(Pointer, Seen))
+      Limit(Use + " a pointer that can be null");
   }
-  static bool hasZero(const Value *V) {
+  // Each lane is a constant that is not zero, and for a signed division not -1.
+  // The least number divided by -1 has no result.
+  static bool isDivisor(const Value *V, bool Signed) {
     const auto *C = dyn_cast<Constant>(V);
+    auto Good = [&](const Constant *Lane) {
+      const auto *Number = dyn_cast_or_null<ConstantInt>(Lane);
+      return Number && !Number->isZero() && !(Signed && Number->isMinusOne());
+    };
     if (!C)
       return false;
     if (const auto *Vector = dyn_cast<FixedVectorType>(C->getType()))
-      return llvm::any_of(llvm::seq(Vector->getNumElements()), [&](unsigned I) {
-        const auto *Lane = C->getAggregateElement(I);
-        return Lane && Lane->isNullValue();
+      return llvm::all_of(llvm::seq(Vector->getNumElements()), [&](unsigned I) {
+        return Good(C->getAggregateElement(I));
       });
-    return C->isNullValue();
+    return Good(C);
   }
-  bool badPointer(const Value *Pointer) const {
-    const auto *Base = Pointer->stripPointerCastsSameRepresentation();
-    return undefined(Pointer) ||
-           (isa<ConstantPointerNull>(Base) &&
-            !NullPointerIsDefined(&F,
-                                  Base->getType()->getPointerAddressSpace()));
+
+  // The undefined behavior of one instruction. For an input that gives it, the
+  // LLVM IR has no defined execution, and the machine code can show nothing of
+  // it. So each operand that must be defined needs a reason (isDefined), and an
+  // opcode that is not here is open. handleGuaranteedWellDefinedOps
+  // (ValueTracking.cpp) has the same places, but only the pointer of cmpxchg
+  // and atomicrmw. docs/supported.md has this list.
+  void premises(const Instruction &I,
+                function_ref<void(const Twine &)> Limit) const {
+    static constexpr StringRef Access = "an access through";
+    static constexpr StringRef Condition =
+        "a branch on a value that can be poison or undef";
+    auto Need = [&](bool Holds, StringRef Fact) {
+      if (!Holds)
+        Limit(Fact);
+    };
+    switch (I.getOpcode()) {
+    // The attributes of the result are premises, and read() has the other ones.
+    case Instruction::Ret:
+      if (F.hasRetAttribute(Attribute::NoUndef))
+        Need(isDefined(I.getOperand(0)),
+             "a noundef result that can be poison or undef");
+      return;
+    // A branch without a condition.
+    case Instruction::UncondBr:
+      return;
+    case Instruction::CondBr:
+      return Need(isDefined(cast<CondBrInst>(I).getCondition()), Condition);
+    case Instruction::Switch:
+      return Need(isDefined(cast<SwitchInst>(I).getCondition()), Condition);
+    // The compiler can remove a branch to this block and its condition. In the
+    // first block, no execution is defined. body() has the rule for a stub.
+    case Instruction::Unreachable:
+      if (!isStub(F))
+        Limit(I.getParent()->isEntryBlock() ? "an execution to unreachable"
+                                            : "a branch to unreachable");
+      return;
+    case Instruction::UDiv:
+    case Instruction::URem:
+      return Need(isDivisor(I.getOperand(1), false),
+                  "a division by a value that can be zero, poison or undef");
+    case Instruction::SDiv:
+    case Instruction::SRem:
+      return Need(
+          isDivisor(I.getOperand(1), true),
+          "a division by a value that can be zero, -1, poison or undef");
+    case Instruction::Load:
+    case Instruction::Store:
+      return address(getLoadStorePointerOperand(&I), Access, Limit);
+    // LangRef does not give a result for a comparison with poison.
+    case Instruction::AtomicCmpXchg:
+    case Instruction::AtomicRMW:
+      address(I.getOperand(0), Access, Limit);
+      return Need(llvm::all_of(llvm::drop_begin(I.operand_values()),
+                               [&](const Value *V) { return isDefined(V); }),
+                  "an atomic operation on a value that can be poison or undef");
+    case Instruction::Alloca:
+      return Need(isa<ConstantInt>(cast<AllocaInst>(I).getArraySize()),
+                  "an alloca with a variable size");
+    case Instruction::Call:
+      return callPremises(cast<CallBase>(I), Limit);
+    // For poison or undef these give poison or undef, and createsPoison has the
+    // operations that give it for other operands. The place that uses the
+    // result has the premise.
+    case Instruction::FNeg:
+    case Instruction::Add:
+    case Instruction::FAdd:
+    case Instruction::Sub:
+    case Instruction::FSub:
+    case Instruction::Mul:
+    case Instruction::FMul:
+    case Instruction::FDiv:
+    case Instruction::FRem:
+    case Instruction::Shl:
+    case Instruction::LShr:
+    case Instruction::AShr:
+    case Instruction::And:
+    case Instruction::Or:
+    case Instruction::Xor:
+    case Instruction::GetElementPtr:
+    case Instruction::Trunc:
+    case Instruction::ZExt:
+    case Instruction::SExt:
+    case Instruction::FPToUI:
+    case Instruction::FPToSI:
+    case Instruction::UIToFP:
+    case Instruction::SIToFP:
+    case Instruction::FPTrunc:
+    case Instruction::FPExt:
+    case Instruction::PtrToInt:
+    case Instruction::PtrToAddr:
+    case Instruction::IntToPtr:
+    case Instruction::BitCast:
+    case Instruction::AddrSpaceCast:
+    case Instruction::ICmp:
+    case Instruction::FCmp:
+    case Instruction::PHI:
+    case Instruction::Select:
+    case Instruction::ExtractElement:
+    case Instruction::InsertElement:
+    case Instruction::ShuffleVector:
+    case Instruction::ExtractValue:
+    case Instruction::InsertValue:
+    case Instruction::Freeze:
+    // The operation has no operand.
+    case Instruction::Fence:
+      return;
+    // For example an indirect branch, whose address must be one of the listed
+    // blocks, or a terminator that unwinds.
+    default:
+      Limit((I.isTerminator() ? "a terminator " : "an instruction ") +
+            Twine(I.getOpcodeName()));
+    }
   }
-  // The undefined behavior that this file finds. Its block then has no defined
-  // execution, as a block with unreachable. docs/supported.md has this list.
-  StringRef undefinedBehavior(const Instruction &I) const {
-    if (const auto *Branch = dyn_cast<CondBrInst>(&I))
-      return undefined(Branch->getCondition()) ? "a branch on poison or undef"
-                                               : "";
-    if (const auto *Switch = dyn_cast<SwitchInst>(&I))
-      return undefined(Switch->getCondition()) ? "a branch on poison or undef"
-                                               : "";
-    if (I.isIntDivRem())
-      return hasZero(I.getOperand(1)) || undefined(I.getOperand(1))
-                 ? "a division by zero, poison or undef"
-                 : "";
-    const StringRef Access =
-        "an access through a null, poison or undef pointer";
-    if (const auto *Pointer = getLoadStorePointerOperand(&I))
-      return badPointer(Pointer) ? Access : "";
-    if (const auto *RMW = dyn_cast<AtomicRMWInst>(&I))
-      return badPointer(RMW->getPointerOperand()) ? Access : "";
-    if (const auto *Exchange = dyn_cast<AtomicCmpXchgInst>(&I))
-      return badPointer(Exchange->getPointerOperand()) ? Access : "";
-    if (const auto *Memory = dyn_cast<AnyMemIntrinsic>(&I)) {
+
+  // body() has the list of the intrinsics and the attributes of a call.
+  void callPremises(const CallBase &Call,
+                    function_ref<void(const Twine &)> Limit) const {
+    for (unsigned I = 0, E = Call.getNumOperandBundles(); I != E; ++I) {
+      auto Bundle = Call.getOperandBundleAt(I);
+      // These give a value to the runtime, or name the point of convergence.
+      if (!Bundle.isDeoptOperandBundle() &&
+          Bundle.getTagName() != "convergencectrl")
+        Limit("an operand bundle " + Bundle.getTagName() + " of a call");
+    }
+    const Value *Called = Call.getCalledOperand()->stripPointerCasts();
+    const auto *Callee = dyn_cast<Function>(Called);
+    if (!Callee) {
+      // An alias has a target in this file, and an ifunc has a resolver.
+      if (isa<GlobalValue>(Called))
+        Limit("a call of a function with a body in this file");
+      else if (Call.isInlineAsm())
+        Limit("inline assembly");
+      else
+        address(Called, "a call of", Limit);
+      return;
+    }
+    // The body can have undefined behavior or no end, and its attributes are
+    // facts of it. The tool does not read them.
+    if (!Callee->isDeclaration())
+      Limit("a call of a function with a body in this file");
+    if (Callee->getFunctionType() != Call.getFunctionType() ||
+        Callee->getCallingConv() != Call.getCallingConv())
+      Limit("a call with another type or convention than the function");
+    if (!Callee->isIntrinsic())
+      return;
+    if (const auto *Memory = dyn_cast<AnyMemIntrinsic>(&Call)) {
+      if (!isDefined(Memory->getLength()))
+        Limit("a length that can be poison or undef");
+      // Without a byte there is no access.
       const auto *Length = dyn_cast<ConstantInt>(Memory->getLength());
-      const auto *Transfer = dyn_cast<AnyMemTransferInst>(Memory);
-      return Length && !Length->isZero() &&
-                     (badPointer(Memory->getRawDest()) ||
-                      (Transfer && badPointer(Transfer->getRawSource())))
-                 ? Access
-                 : "";
+      if (Length && Length->isZero())
+        return;
     }
-    if (const auto *Call = dyn_cast<CallBase>(&I)) {
-      const auto *Callee = Call->getCalledOperand()->stripPointerCasts();
-      return isa<ConstantPointerNull>(Callee) || undefined(Callee)
-                 ? "a call of a null, poison or undef pointer"
-                 : "";
-    }
-    return "";
+    if (Call.mayReadOrWriteMemory() && !Call.onlyAccessesInaccessibleMemory())
+      for (const Value *Arg : Call.args())
+        if (Arg->getType()->isPointerTy())
+          address(Arg, "an access through", Limit);
   }
 
   // These say nothing about the behavior. Each other metadata of only the new
@@ -1030,6 +1217,7 @@ struct Reader {
   // of them. A number of a metadata node or of an
   // attribute group belongs to its module, so the text has their content.
   class BodyText {
+    ModuleText &Printed;
     std::string Text;
     raw_string_ostream OS{Text};
     SmallSetVector<const GlobalValue *, 8> Reached;
@@ -1101,30 +1289,6 @@ struct Reader {
         for (const Value *Op : C->operand_values())
           operand(Op);
     }
-    // The printed text without the numbers of the module. The facts of the
-    // compared function have its own attributes, so its first line does not
-    // count.
-    void print(const GlobalValue &Global, bool First) {
-      std::string Printed;
-      raw_string_ostream(Printed) << Global;
-      static const Regex Number("(![a-zA-Z][-a-zA-Z0-9_.]* !| #)[0-9]+");
-      SmallVector<StringRef> Lines;
-      StringRef(Printed).split(Lines, '\n');
-      for (StringRef Line : Lines) {
-        StringRef Rest = Line.ltrim();
-        if (Rest.starts_with(";") || Rest.starts_with("#dbg_") ||
-            (First && Rest.starts_with("define ")))
-          continue;
-        SmallVector<StringRef> Match;
-        // A string can have the same characters as a number of a node. Then the
-        // complete line counts.
-        while (!Line.contains('"') && Number.match(Rest, &Match)) {
-          OS << Rest.take_front(Match[1].end() - Rest.begin());
-          Rest = Rest.drop_front(Match[0].end() - Rest.begin());
-        }
-        OS << Rest << '\n';
-      }
-    }
     void instruction(const Instruction &I) {
       SmallVector<std::pair<unsigned, MDNode *>> Entries;
       I.getAllMetadataOtherThanDebugLoc(Entries);
@@ -1141,7 +1305,12 @@ struct Reader {
       OS << '\n';
     }
     void global(const GlobalValue &Global, bool First) {
-      print(Global, First);
+      // The facts of the compared function have its own attributes, so its
+      // first line does not count.
+      const auto &Lines = Printed.read(Global);
+      if (!First)
+        OS << Lines.Head;
+      OS << Lines.Rest;
       type(Global.getValueType());
       if (const auto *Object = dyn_cast<GlobalObject>(&Global);
           Object && !First) {
@@ -1170,6 +1339,7 @@ struct Reader {
     }
 
   public:
+    BodyText(ModuleText &Printed) : Printed(Printed) {}
     std::string read(const Function &F) {
       F.getContext().getMDKindNames(Kinds);
       Reached.insert(&F);
@@ -1179,32 +1349,6 @@ struct Reader {
       return Text;
     }
   };
-
-  static void terminator(const Instruction &I, bool Ended,
-                         function_ref<void(const Twine &)> Add) {
-    switch (I.getOpcode()) {
-    // read() has the facts of the result.
-    case Instruction::Ret:
-    // A branch without a condition.
-    case Instruction::UncondBr:
-    // Each value of the condition selects a block. For some inputs the
-    // condition can be poison, and undefinedBehavior finds only some of these
-    // forms.
-    case Instruction::CondBr:
-    case Instruction::Switch:
-      return;
-    // The compiler can remove a branch to this block and its condition. In the
-    // first block, no execution is defined. body() has the rule for a stub.
-    case Instruction::Unreachable:
-      if (!Ended && !isStub(*I.getFunction()))
-        Add(I.getParent()->isEntryBlock() ? "an execution to unreachable"
-                                          : "a branch to unreachable");
-      return;
-    // The address is one of the listed blocks, or the execution unwinds.
-    default:
-      Add(Twine("a terminator ") + I.getOpcodeName());
-    }
-  }
 
   // The IRTranslator gives a call of a listed intrinsic one of these results.
   // Each other intrinsic is open, for example llvm.assume, llvm.invariant.start
@@ -1748,6 +1892,7 @@ void readCommands(IRFacts &Facts, ArrayRef<Strings> Commands,
 struct ModuleCache::Entry {
   LLVMContext Context;
   std::unique_ptr<Module> M;
+  std::unique_ptr<ModuleText> Printed;
 };
 ModuleCache::ModuleCache() = default;
 ModuleCache::~ModuleCache() = default;
@@ -1756,6 +1901,16 @@ static std::string typeText(Type *Ty) {
   std::string Text;
   raw_string_ostream(Text) << *Ty;
   return Text;
+}
+
+ModuleText &ModuleCache::printed(const Module &M) {
+  for (auto &[Text, Slot] : Entries)
+    if (Slot->M.get() == &M) {
+      if (!Slot->Printed)
+        Slot->Printed = std::make_unique<ModuleText>(M);
+      return *Slot->Printed;
+    }
+  llvm_unreachable("a module that this cache does not have");
 }
 
 // Return null if the text has no module.
@@ -2027,8 +2182,9 @@ IRFacts readIRFacts(const Pair &P, bool Interface, ModuleCache &Modules,
   if (Functions[0] && Functions[1] &&
       !(BodyFacts[0].empty() && BodyFacts[1].empty()) &&
       (writtenLayout(*Sides[0]) != writtenLayout(*Sides[1]) ||
-       (Parsed[0] != Parsed[1] && Reader::BodyText().read(*Functions[0]) !=
-                                      Reader::BodyText().read(*Functions[1]))))
+       (Parsed[0] != Parsed[1] &&
+        Reader::BodyText(Modules.printed(*Parsed[0])).read(*Functions[0]) !=
+            Reader::BodyText(Modules.printed(*Parsed[1])).read(*Functions[1]))))
     for (unsigned I : {0u, 1u})
       for (const auto &Fact : BodyFacts[I])
         if (!llvm::is_contained(Result.Unlike[I], Fact))

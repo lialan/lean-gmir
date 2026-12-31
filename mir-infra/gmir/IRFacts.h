@@ -8,6 +8,7 @@ namespace llvm {
 class Module;
 }
 namespace mir {
+class ModuleText;
 // The modules of the captured functions. One module can have many functions.
 class ModuleCache {
   struct Entry;
@@ -17,6 +18,8 @@ public:
   ModuleCache();
   ~ModuleCache();
   const llvm::Module *parse(const std::string &Text);
+  // The printed text of a module of this cache.
+  ModuleText &printed(const llvm::Module &M);
 };
 // The facts of the LLVM IR part that the claims do not use.
 struct IRFacts {

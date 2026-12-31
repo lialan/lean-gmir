@@ -135,6 +135,10 @@ TWO = "ptr addrspace(5) %p, ptr addrspace(5) %q"
 CONVENTIONS = "the two sides have different calling conventions: "
 LIMIT = "!range !0, "
 ACCESS = "!range !"
+BRANCHED = "a branch on a value that can be poison or undef in the LLVM IR"
+ACCESSED = "an access through a pointer that can be poison or undef in the LLVM IR"
+NULLED = "an access through a pointer that can be null in the LLVM IR"
+CALLED = "a call of a function with a body in this file in the LLVM IR"
 COMPARE = "the tool cannot compare a fact of the LLVM IR between the two sides: "
 KEEPS = "no counterexample in which the old side keeps a fact of the LLVM IR: "
 HIGH = ([*WORD, "%1:_(i32) = G_CONSTANT i32 65535", "%9:_(i32) = G_AND %0, %1", *RETURN], [*WORD, "%9:_(i32) = COPY %0", *RETURN])
@@ -234,15 +238,15 @@ CASES = {
     "wave_unreachable_old": ("i32", "i32 %x", "", EQUAL, P, None),
     "wave_trap": ("i32", "i32 %x", "", keep(15), R, None),
     # Other undefined behavior that the tool finds in the body.
-    "branch_poison": ("i32", "i32 %x", "", keep(15), N, "a branch on poison or undef in the LLVM IR"),
+    "branch_poison": ("i32", "i32 %x", "", keep(15), N, BRANCHED),
     "branch_poison_new": ("i32", "i32 %x", "", EQUAL, N, "only the target side has a fact"),
     "branch_poison_both": ("i32", "i32 %x", "", EQUAL, P, None),
-    "branch_poison_select": ("i32", "i32 %x", "", keep(15), N, "a branch on poison or undef in the LLVM IR"),
-    "branch_null": ("i32", "i32 %x", "", keep(15), N, "an access through a null, poison or undef pointer in the LLVM IR"),
+    "branch_poison_select": ("i32", "i32 %x", "", keep(15), N, BRANCHED),
+    "branch_null": ("i32", "i32 %x", "", keep(15), N, NULLED),
     # Address zero of the global memory is not known to be invalid.
     "branch_null_global": ("i32", "i32 %x", "", keep(15), R, None),
-    "branch_divide": ("i32", "i32 %x", "", keep(15), N, "a division by zero, poison or undef in the LLVM IR"),
-    "branch_call": ("i32", "i32 %x", "", keep(15), N, "a call of a null, poison or undef pointer in the LLVM IR"),
+    "branch_divide": ("i32", "i32 %x", "", keep(15), N, "a division by a value that can be zero, poison or undef in the LLVM IR"),
+    "branch_call": ("i32", "i32 %x", "", keep(15), N, "a call of a pointer that can be null in the LLVM IR"),
     # After a call that does not return, no other instruction has a defined execution.
     "branch_trap_null": ("i32", "i32 %x", "", keep(15), R, None),
     # Each call of an intrinsic is open unless the tool has a reason.
@@ -279,14 +283,57 @@ CASES = {
     "call_kernel_global": ("amdgpu_kernel void", "ptr addrspace(1) %p", "", KERNEL, R, None),
     "return_trap": ("i32", "i32 %x", "willreturn", keep(15), N, "a call that must return in the LLVM IR"),
     "return_loop_trap": ("i32", "i32 %x", "willreturn", keep(15), N, "a call that must return in the LLVM IR"),
-    "return_self": ("i32", "i32 %x", "willreturn", keep(15), N, "a call that must return in the LLVM IR"),
-    "return_self_progress": ("i32", "i32 %x", "mustprogress", keep(15), N, "a call that must return in the LLVM IR"),
+    "return_self": ("i32", "i32 %x", "willreturn", keep(15), N, CALLED),
+    "return_self_progress": ("i32", "i32 %x", "mustprogress", keep(15), N, CALLED),
+    "call_endless": ("i32", "i32 %x", "", keep(15), N, CALLED),
+    "call_alias_nonnull": ("i32", "ptr addrspace(5) %p", "", NULL, N, CALLED),
+    "branch_shift": ("i32", "i32 %x", "", keep(31), N, BRANCHED),
+    "branch_shift_constant": ("i32", "i32 %x", "", keep(31), R, None),
+    "branch_phi": ("i32", "i32 %x", "", keep(15), N, BRANCHED),
+    "branch_element": ("i32", "i32 %x", "", keep(15), N, BRANCHED),
+    "branch_expect": ("i32", "i32 %x", "", keep(15), N, BRANCHED),
+    "branch_flag": ("i32", "i32 %x", "", keep(15), N, BRANCHED),
+    "branch_freeze": ("i32", "i32 %x", "", keep(15), R, None),
+    "switch_shift": ("i32", "i32 %x", "", keep(31), N, BRANCHED),
+    "divide_selected": ("i32", "i32 %x", "", keep(15), N, "a division by a value that can be zero, poison or undef in the LLVM IR"),
+    "divide_minus": ("i32", "i32 %x", "", keep(15), N, "a division by a value that can be zero, -1, poison or undef in the LLVM IR"),
+    "divide_constant": ("i32", "i32 %x", "", keep(15), R, None),
+    "access_selected": ("i32", "i32 %x, ptr %q", "", keep(15), N, NULLED),
+    "access_inbounds": ("i32", "i32 %x, ptr addrspace(5) %p", "", keep(15), N, ACCESSED),
+    "access_plain": ("i32", "i32 %x, ptr addrspace(5) %p", "", keep(15), R, None),
+    "null_freeze": ("i32", "i32 %x, ptr %q", "", keep(15), N, NULLED),
+    "null_member": ("i32", "i32 %x, ptr %q", "", keep(15), N, NULLED),
+    "null_lane": ("i32", "i32 %x, ptr %q", "", keep(15), N, NULLED),
+    "null_mask": ("i32", "i32 %x, ptr %q", "", keep(15), N, NULLED),
+    "null_least": ("i32", "i32 %x, ptr %q", "", keep(15), N, NULLED),
+    "null_intrinsic": ("i32", "i32 %x, ptr %q", "", keep(15), N, NULLED),
+    "null_fill": ("i32", "i32 %x, ptr %q", "", keep(15), N, NULLED),
+    "null_weak": ("i32", "i32 %x", "", keep(15), N, NULLED),
+    # The two sides differ only for a null argument.
+    "null_load": ("i32", "ptr %p", "", NULL, N, NULLED),
+    "null_store": ("i32", "ptr %p", "", NULL, N, NULLED),
+    "null_call": ("i32", "ptr %p", "", NULL, N, "a call of a pointer that can be null in the LLVM IR"),
+    "null_loaded": ("i32", "i32 %x, ptr addrspace(5) %p", "", keep(15), N, NULLED),
+    "null_new": ("i32", "i32 %x, ptr %q", "", EQUAL, N, NULLED),
+    "null_unread": ("i32", "ptr %p", "", NULL, R, None),
+    "null_permitted": ("i32", "ptr %p", "null_pointer_is_valid", NULL, R, None),
+    "address_global": ("i32", "i32 %x", "", keep(15), R, None),
+    "address_freeze": ("i32", "i32 %x", "", keep(15), R, None),
+    "address_poison": ("i32", "i32 %x", "", keep(15), N, NULLED),
+    "address_alloca": ("i32", "i32 %x", "", keep(15), R, None),
+    "call_shader_local": ("spir_kernel void", "ptr addrspace(3) %p", "", KERNEL, N, "noundef of an argument of a call in the LLVM IR"),
+    "result_flag": ("noundef i32", "i32 %x", "", keep(15), N, "a noundef result that can be poison or undef in the LLVM IR"),
+    "result_defined": ("noundef i32", "i32 %x", "", keep(15), R, None),
+    "result_flag_equal": ("noundef i32", "i32 %x", "", EQUAL, P, None),
+    "fill_poison": ("i32", "i32 %x, ptr addrspace(5) %p", "", keep(15), N, "a length that can be poison or undef in the LLVM IR"),
+    "fill_selected": ("i32", "i32 %x, ptr addrspace(5) %p", "", keep(15), N, "a length that can be poison or undef in the LLVM IR"),
+    "unlisted": ("i32", "i32 %x", "", keep(15), N, "a terminator indirectbr in the LLVM IR"),
     "return_call": ("i32", "i32 %x", "willreturn", keep(15), R, None),
     # The result of the shift is poison if the amount is 32 or more.
     "shift_noundef": ("i32", "i32 %x", "", keep(31), N, "noundef of the result of a call in the LLVM IR"),
     "shift_noundef_equal": ("i32", "i32 %x", "", EQUAL, P, None),
     "call_noundef_body": ("i32", "i32 %x", "", EQUAL, P, None),
-    "call_noundef_body_differs": ("i32", "i32 %x", "", EQUAL, N, COMPARE + "noundef of a call"),
+    "call_noundef_body_differs": ("i32", "i32 %x", "", EQUAL, N, COMPARE + CALLED),
     "shift_open": ("i32", "i32 %x", "", keep(31), N, "a call of llvm.sshl.sat in the LLVM IR"),
     "shift_constant": ("i32", "i32 %x", "", keep(31), R, None),
     # Zero gives poison, and the two sides give it two values.
@@ -300,7 +347,7 @@ CASES = {
     # The two bodies have the same text, but not the same type, global variable, function or target of an alias.
     "refer_type": ("i32", "i32 %x, ptr %q", "", EQUAL, N, COMPARE + "a flag of add in the LLVM IR"),
     "refer_global": ("i32", "i32 %x", "", EQUAL, N, COMPARE + "a flag of getelementptr in the LLVM IR"),
-    "refer_function": ("i32", "i32 %x", "", EQUAL, N, COMPARE + "a flag of add in the LLVM IR"),
+    "refer_function": ("i32", "i32 %x", "", EQUAL, N, COMPARE + CALLED),
     "refer_alias": ("i32", "i32 %x", "", EQUAL, N, COMPARE + "a flag of add in the LLVM IR"),
     "refer_equal": ("i32", "i32 %x", "", EQUAL, P, None),
     # A fact of only the new side prevents a proof, also if it cannot make a counterexample wrong.
@@ -438,6 +485,7 @@ SPIN = "%c = icmp ult i32 %x, 16\n    br i1 %c, label %ok, label %no\n  no:\n   
 WAIT = "br label %l\n  l:\n    %c = icmp eq i32 %x, 0\n    br i1 %c, label %l, label %e, !llvm.loop !11\n  e:\n    ret i32 1\n  end:"
 COPY = f"call void @llvm.mem{{}}.p5.p5.i32({SPACE} %p, {SPACE} %q, i32 4, i1 false)"
 FILL = f"call void @llvm.memset.p5.i32({SPACE} {{}}%p, i8 0, i32 4, i1 false)"
+DECIDE = "%d = icmp eq i32 %b, 4\n    " + POISON.format("%d")
 EXPECT = "\n    %u = call i1 @llvm.expect.i1(i1 noundef %v, i1 true)"
 SHIFT = "%a = call {}i32 @llvm.sshl.sat.i32(i32 1, i32 {})"
 TRAILING = "%a = call i32 @llvm.cttz.i32(i32 %x, i1 {})"
@@ -499,6 +547,50 @@ BODIES = {
     "return_loop_trap": BRANCH + "\n    call void @llvm.looptrap()\n    ret i32 0\n  end:",
     "return_self": BRANCH + "\n    %a = call i32 @return_self(i32 %x)\n    ret i32 %a\n  end:",
     "return_self_progress": BRANCH + "\n    %a = call i32 @return_self_progress(i32 %x)\n    ret i32 %a\n  end:",
+    "call_endless": BRANCH + "\n    call void @spin()\n    ret i32 %x\n  end:",
+    "call_alias_nonnull": f"call void @reads({SPACE} %p)",
+    "branch_shift": "%b = shl i32 1, %x\n    " + DECIDE,
+    "branch_shift_constant": "%b = shl i32 %x, 3\n    " + DECIDE,
+    "branch_phi": "%c = icmp ult i32 %x, 16\n    br i1 %c, label %one, label %two\n  one:\n    br label %join\n  two:\n    br label %join\n"
+                  "  join:\n    %b = phi i32 [ 1, %one ], [ poison, %two ]\n    " + DECIDE,
+    "branch_element": "%b = extractelement <16 x i32> zeroinitializer, i32 %x\n    " + DECIDE,
+    "branch_expect": "%c = icmp ult i32 %x, 16\n    %s = select i1 %c, i1 true, i1 poison\n    %e = call i1 @llvm.expect.i1(i1 %s, i1 true)\n    "
+                     + POISON.format("%e"),
+    "branch_flag": "%b = add nuw i32 %x, -16\n    " + DECIDE,
+    "branch_freeze": "%y = add nuw i32 %x, -16\n    %b = freeze i32 %y\n    " + DECIDE,
+    "switch_shift": "%b = shl i32 1, %x\n    switch i32 %b, label %no [ i32 4, label %ok ]\n  ok:\n    ret i32 %x\n  no:\n    ret i32 0\n  end:",
+    "divide_selected": "%c = icmp ult i32 %x, 16\n    %d = select i1 %c, i32 7, i32 0\n    %a = udiv i32 %x, %d",
+    "divide_minus": "%a = sdiv i32 %x, -1",
+    "divide_constant": "%a = sdiv i32 %x, 7",
+    "access_selected": "%c = icmp ult i32 %x, 16\n    %s = select i1 %c, ptr %q, ptr null\n    %a = load i8, ptr %s",
+    "access_inbounds": f"%s = getelementptr inbounds i8, {SPACE} %p, i32 %x\n    %a = load i8, {SPACE} %s",
+    "access_plain": f"%s = getelementptr i8, {SPACE} %p, i32 %x\n    %a = load i8, {SPACE} %s",
+    "null_freeze": "%c = icmp ult i32 %x, 16\n    %s = select i1 %c, ptr %q, ptr null\n    %r = freeze ptr %s\n    store i8 0, ptr %r",
+    "null_member": "%c = icmp ult i32 %x, 16\n    %s = select i1 %c, ptr %q, ptr null\n    %m = insertvalue { ptr, i32 } zeroinitializer, ptr %s, 0\n    %r = extractvalue { ptr, i32 } %m, 0\n    store i8 0, ptr %r",
+    "null_lane": "%c = icmp ult i32 %x, 16\n    %s = select i1 %c, ptr %q, ptr null\n    %m = insertelement <2 x ptr> zeroinitializer, ptr %s, i32 0\n    %r = extractelement <2 x ptr> %m, i32 0\n    store i8 0, ptr %r",
+    "null_mask": "%m = and i32 %x, 15\n    %w = zext i32 %m to i64\n    %r = inttoptr i64 %w to ptr\n    store i8 0, ptr %r",
+    "null_least": "%m = call i32 @llvm.umin.i32(i32 %x, i32 15)\n    %w = zext i32 %m to i64\n    %r = inttoptr i64 %w to ptr\n    store i8 0, ptr %r",
+    "null_intrinsic": "%w = zext i32 %x to i64\n    %r = call ptr @llvm.ptrmask.p0.i64(ptr %q, i64 %w)\n    store i8 0, ptr %r",
+    "null_fill": "%c = icmp ult i32 %x, 16\n    %s = select i1 %c, ptr %q, ptr null\n    call void @llvm.memset.p0.i32(ptr %s, i8 0, i32 4, i1 false)",
+    "null_weak": "store i8 0, ptr @weak",
+    "null_load": "%a = load i8, ptr %p",
+    "null_store": "store i8 0, ptr %p",
+    "null_call": "call void %p()",
+    "null_loaded": f"%q = load ptr, {SPACE} %p\n    %a = load i8, ptr %q",
+    "null_new": ["", "%c = icmp ult i32 %x, 16\n    %s = select i1 %c, ptr %q, ptr null\n    %r = freeze ptr %s\n    store i8 0, ptr %r"],
+    "null_unread": "%a = ptrtoint ptr %p to i64",
+    "null_permitted": "store i8 0, ptr %p",
+    "address_global": "store i8 0, ptr @flat",
+    "address_freeze": "%c = icmp ult i32 %x, 16\n    %s = select i1 %c, ptr @flat, ptr @flat.other\n    %r = freeze ptr %s\n    store i8 0, ptr %r",
+    "address_poison": "%w = add nuw i32 %x, -16\n    %c = icmp ult i32 %w, 16\n    %s = select i1 %c, ptr @flat, ptr @flat.other\n    %r = freeze ptr %s\n    store i8 0, ptr %r",
+    "address_alloca": "%a = alloca i32, addrspace(5)\n    store i32 0, ptr addrspace(5) %a",
+    "call_shader_local": "%a = load i32, ptr addrspace(3) %p\n    %b = call i32 @llvm.umin.i32(i32 noundef %a, i32 100)\n    ret void\n  end:",
+    "result_flag": "%a = add nuw i32 %x, -16\n    ret i32 %a\n  end:",
+    "result_defined": "%a = add i32 %x, -16\n    ret i32 %a\n  end:",
+    "result_flag_equal": "%a = add nuw i32 %x, -16\n    ret i32 %a\n  end:",
+    "fill_poison": BRANCH + f"\n    call void @llvm.memset.p5.i32({SPACE} %p, i8 0, i32 poison, i1 false)\n    ret i32 0\n  end:",
+    "fill_selected": f"%c = icmp ult i32 %x, 16\n    %n = select i1 %c, i32 4, i32 poison\n    call void @llvm.memset.p5.i32({SPACE} %p, i8 0, i32 %n, i1 false)",
+    "unlisted": "indirectbr ptr blockaddress(@unlisted, %ok), [ label %ok ]\n  ok:\n    ret i32 %x\n  end:",
     "return_call": "%a = call i32 @llvm.umin.i32(i32 %x, i32 100)",
     "shift_noundef": SHIFT.format("noundef ", "%x"),
     "shift_noundef_equal": SHIFT.format("noundef ", "%x"),
@@ -640,12 +732,15 @@ def write():
             bodies.append(f"---\nname: {name}\ntracksRegLiveness: true\nbody: |\n  bb.0:\n{lines}...\n")
         # The two modules give one name and one number different meanings.
         heads.insert(0, f"  %S = type {{ i{32 << side} }}\n")
-        heads.insert(1, "  @constant = addrspace(5) constant i32 3\n  @global = addrspace(5) global i32 3\n  @internal = internal addrspace(5) global i32 3\n"
+        heads.insert(1, "  @weak = extern_weak global i8\n  @flat = global i8 0\n  @flat.other = global i8 0\n")
+        heads.insert(2, "  @constant = addrspace(5) constant i32 3\n  @global = addrspace(5) global i32 3\n  @internal = internal addrspace(5) global i32 3\n"
                      f"  declare i32 @value(i32)\n  declare i32 @length({SPACE})\n  declare i32 @present({SPACE} nonnull)\n"
                      f"  @sized = addrspace(5) global [{4 << side} x i8] zeroinitializer\n"
                      f"  @other = alias i32, {SPACE} @{'constant' if side else 'global'}\n"
                      f"  define internal i32 @inner(i32 %x) {{\n    ret i32 {side}\n  }}\n"
-                     "  define internal i32 @twice(i32 %x) {\n    %a = shl i32 %x, 1\n    ret i32 %a\n  }\n")
+                     "  define internal i32 @twice(i32 %x) {\n    %a = shl i32 %x, 1\n    ret i32 %a\n  }\n"
+                     "  define internal void @spin() mustprogress {\n    br label %l\n  l:\n    br label %l\n  }\n"
+                     f"  define void @read({SPACE} nonnull %p) {{\n    ret void\n  }}\n  @reads = alias void ({SPACE}), ptr @read\n")
         # LLVM numbers a node when it reads it. So the nodes are before their uses, and !0 has one number in the two modules.
         nodes = f"  !0 = !{{i32 0, i32 {100 - 90 * side}}}\n  !1 = !{{i32 {side + 1}}}\n" + NODES
         text = '--- |\n  target triple = "amdgcn-amd-amdhsa"\n' + nodes + "".join(heads + groups) + "...\n" + "".join(bodies)

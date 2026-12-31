@@ -700,15 +700,22 @@ The machine code is the program, and the claim is about it. The tool reads only 
 | `llvm.memcpy` and `llvm.memcpy.inline` | Open. The two ranges must be equal or have no common byte, and the loads and stores of the machine code do not show this. |
 | `llvm.abs`, `llvm.ctlz` or `llvm.cttz` with the flag for poison, `llvm.ushl.sat` or `llvm.sshl.sat` with an amount that is not a small constant, `llvm.vector.extract` and `llvm.vector.insert` | Open, because the result is poison for some inputs |
 | A branch to a block that ends in `unreachable` | Open. The AMDGPU form is the call `llvm.amdgcn.unreachable`. |
-| A branch or a `switch` on `poison` or `undef` | Open, also if operations, `select` or casts calculate the condition from such a value |
-| An access through a pointer that is `null` in address space 0, `poison` or `undef` | Open |
-| An integer division or remainder by a constant zero, `poison` or `undef` | Open |
-| A call of `null`, `poison` or `undef` | Open |
-| `indirectbr`, `invoke`, `callbr` and the other terminators for exceptions | Open |
+| A branch or a `switch` | Open, unless the tool can show that the condition is defined for each input |
+| `load`, `store`, `cmpxchg`, `atomicrmw`, and an intrinsic that accesses memory | Open, unless the tool can show that the pointer is defined and, in address space 0, that it is not null (see below). So an access through an argument or a loaded pointer in address space 0 is open. For `cmpxchg` and `atomicrmw` the other operands must also be defined. |
+| `udiv` and `urem` | Open, unless the divisor is a constant that is not zero |
+| `sdiv` and `srem` | Open, unless the divisor is a constant that is not zero and not -1 |
+| `ret` in a function with a `noundef` result | Open, unless the tool can show that the value is defined |
+| The length of `llvm.memset` | Open, unless the tool can show that it is defined |
+| A call through a pointer | Open, unless the tool can show that the pointer is defined and, in address space 0, that it is not null |
+| A call of a function with a body in this file, or of an alias | Open. The body can have undefined behavior or no end, and the tool does not read it. |
+| A call with another type or calling convention than the function, inline assembly, and an operand bundle that is not `deopt` or `convergencectrl` | Open |
+| `alloca` with a variable size | Open |
+| Arithmetic, comparisons, casts, `getelementptr`, `phi`, `select`, `freeze`, `fence` and the operations on vectors and aggregates | Harmless. If the result can be `poison` or `undef`, the instruction that needs a defined value is open. |
+| Each other instruction, for example `indirectbr`, `invoke`, `callbr`, `va_arg` and the other terminators for exceptions | Open |
 | Metadata of an instruction | Open, for example `!nonnull` or `!range`, with the exceptions in the list of harmless facts |
 | An attribute of an argument of a call, also in the declaration of the called function | Open, for example `nonnull`, `range`, `nofpclass`, `align` or `dereferenceable`. `noundef` is harmless if the tool can show that the value is defined for each input. The attributes that select the register or limit only the called function are harmless: `inreg`, `zeroext`, `signext`, `noext`, `elementtype`, `immarg`, `captures`, `noalias`, `nofree`, `readnone`, `readonly` and `writeonly`. |
 | An attribute of the result of a call | Open, except `range` on `llvm.ctlz`, `llvm.cttz` and `llvm.ctpop`. `noundef` is harmless for a call of a function that has a name and no body in this file, and for an intrinsic if the tool can show that the result is defined for each input. So it is open for an indirect call. |
-| A call in a function with `willreturn` | Open, if the called function has a body in this file, has no `willreturn`, or is not known. An execution that does not return, for example because of `llvm.trap`, has undefined behavior. In a function with only `mustprogress`, a call is open if the called function has a body in this file and `mustprogress`. |
+| A call in a function with `willreturn` | Open, if the called function has no `willreturn` or is not known. An execution that does not return, for example because of `llvm.trap`, has undefined behavior. |
 | A loop in a function with `mustprogress` or `willreturn`, or with the option `llvm.loop.mustprogress` | Open, also if the machine code has a loop. The tool does not know if it is the same loop. |
 | A body with only `unreachable` | Says nothing if the two sides have it, because many MIR files have such a body. It is open if only one side has it. |
 | Flags such as `nuw`, `nsw`, `exact` and `inbounds`, fast-math flags, the other attributes of a call, `!noundef`, `!tbaa`, `!alias.scope`, `!noalias`, `!invariant.load`, `!llvm.access.group`, `!mmra`, `!amdgpu.uniform`, and an `!llvm.loop` with more than hints | Harmless for a counterexample. They prevent a proof if only the new side has them. |
@@ -716,9 +723,27 @@ The machine code is the program, and the claim is about it. The tool reads only 
 These rules have two exceptions. A block that no branch goes to says nothing. After a call that does not return, such as `llvm.trap`, undefined
 behavior and `unreachable` in the rest of the block say nothing.
 
-The tool does not read other undefined behavior of the IR body. Examples are a branch on a shift by a large amount or on a `phi` with a `poison` value, a
-division by a variable that is zero, a load with a wrong alignment, a store to a `readonly` argument, a length of `llvm.memset` that is
-`poison` and a returned `poison`. It also does not look for undefined behavior in a called function. If the IR body and the machine code do not agree, for example because the body has a call of
+The tool can show that a value is defined in these cases:
+
+- It is an argument, a constant without `undef` and `poison`, the address of a global variable or of an `alloca`, or the result of `freeze`.
+- It is a load through an argument, and no instruction of the function writes to memory. The type is a scalar or a vector that fills its bytes. The local
+  and private memory of a kernel or a shader does not count, because its first bytes are undefined.
+- It is the result of an operation that cannot give `poison` for defined operands, and each operand is defined. A flag such as `nuw` or `inbounds`, a shift by
+  an amount that is not a small constant, `fptosi`, `fptoui`, `addrspacecast`, and the result of a call of another function do not satisfy this.
+
+The tool can show that a pointer in address space 0 is not null in these cases:
+
+- It is the address of an `alloca` or of a global variable or function. A symbol with `extern_weak` linkage or an absolute symbol can have the address
+  zero, so it does not count, and neither does an alias.
+- It is a `phi`, `select`, `freeze` or `bitcast`, and each pointer that it can select is one of these. For `freeze`, the tool must also show that
+  the operand is defined.
+
+Each other pointer can be null, for example an argument, a loaded pointer, or the result of `getelementptr`, `inttoptr`, `extractvalue` or an intrinsic.
+LLVM says that an access through a null pointer is undefined behavior only in address space 0, and not in a function with `null_pointer_is_valid`. In each
+other address space, for example 1, 3 and 5 of AMDGPU, a pointer with the value zero is a permitted input.
+
+The tool does not read the size, the alignment and the range of an access in the IR body. Examples are a load with a wrong alignment, a load after the end of
+an object, a store to a constant global variable, and a store to a `readonly` argument that the machine code does not have. If the IR body and the machine code do not agree, for example because the body has a call of
 `llvm.trap` that the machine code does not have, the verdict is about the machine code.
 
 #### Loads and the objects of the LLVM IR
