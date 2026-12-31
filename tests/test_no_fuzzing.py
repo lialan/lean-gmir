@@ -262,8 +262,8 @@ class NoFuzzing(unittest.TestCase):
 
     def test_static(self):
         with tempfile.TemporaryDirectory() as tmp:
-            model = "row = symbolic.refute_dag(d)['witness']\n"
-            chain = "row = base = symbolic.refute_dag(d)['witness']\n"
+            model = "row = call('implies', q)[0]['value']\n"
+            chain = "row = base = call('implies', q)[0]['value']\n"
             fallback = "row = [0, 0]\n"
             check = "evaluate(d, [row])"
             for suffix, expected, source in [
@@ -275,9 +275,9 @@ class NoFuzzing(unittest.TestCase):
                 ("py", "unbound evaluator evaluate", model + "class C: r = row\nC.r[0] = 42\n" + check),
                 ("py", "unbound evaluator worker.evaluate_for", model + "same = worker.evaluate_for('check-model', row, lambda: row)\nsame[0] = 42\n" + check),
                 ("py", "unbound evaluator evaluate", model + "out = evaluate(d, [row])\nevaluate = twist\nmutate(out)\n" + check),
-                ("py", "unbound evaluator evaluate", "def f(*symbolic):\n " + model + " " + check),
-                ("py", "unbound evaluator evaluate", "def f(**symbolic):\n " + model + " " + check),
-                ("py", "unbound evaluator evaluate", "try: f()\nexcept E as symbolic:\n " + model + " " + check),
+                ("py", "unbound evaluator evaluate", "def f(*call):\n " + model + " " + check),
+                ("py", "unbound evaluator evaluate", "def f(**call):\n " + model + " " + check),
+                ("py", "unbound evaluator evaluate", "try: f()\nexcept E as call:\n " + model + " " + check),
                 ("py", "unbound evaluator evaluate", model + "print(row)\n" + check),
                 ("py", "unbound evaluator evaluate", model + "row.copy()\n" + check),
                 ("py", "CLI eval", "for x in range(8): subprocess.run([gmir, 'eval', path, '--inputs', x])"),
@@ -295,11 +295,11 @@ class NoFuzzing(unittest.TestCase):
                 ("py", "unbound evaluator evaluate", chain + "for i in range(64):\n flip(base, i)\n " + check),
                 ("py", "unbound evaluator evaluate", "def search():\n " + chain + " while more():\n  out = evaluate(d, [row])\n"
                        "  base[0] = neighbour(out)"),
-                ("py", "unbound evaluator evaluate", "row = (other := symbolic.refute_dag(d)['witness'])\nrow[0] = 42\nevaluate(d, [other])"),
-                ("py", "unbound evaluator region_core.exec.run", "inputs = base = symbolic.refute(gs, c)['inputs']\nbase['x'] = 42\nregion_core.exec.run(g, inputs)"),
-                ("py", "unbound evaluator evaluate", "row = cache[0] = symbolic.refute_dag(d)['witness']\ncache[0][0] = 1\n" + check),
-                ("py", "unbound evaluator evaluate", "row = (reply := symbolic.refute_dag(d))['witness']\nflip(row)\nevaluate(d, [reply['witness']])"),
-                ("py", "unbound evaluator evaluate", "flip(row := symbolic.refute_dag(d)['witness'])\n" + check),
+                ("py", "unbound evaluator evaluate", "row = (other := call('implies', q)[0]['value'])\nrow[0] = 42\nevaluate(d, [other])"),
+                ("py", "unbound evaluator region_core.exec.run", "inputs = base = call('implies', q)[0]['value']\nbase['x'] = 42\nregion_core.exec.run(g, inputs)"),
+                ("py", "unbound evaluator evaluate", "row = cache[0] = call('implies', q)[0]['value']\ncache[0][0] = 1\n" + check),
+                ("py", "unbound evaluator evaluate", "row = (reply := call('implies', q)[0])['value']\nflip(row)\nevaluate(d, [reply['value']])"),
+                ("py", "unbound evaluator evaluate", "flip(row := call('implies', q)[0]['value'])\n" + check),
                 ("py", "unbound evaluator mut.run", model + "mut.run(i, row)\n" + check),
                 ("py", "unbound evaluator mut.evaluate", model + "mut.evaluate(d, row)\n" + check),
                 ("py", "unbound evaluator evaluate", model + "def bump(r=row): r[0] += 1\nbump()\n" + check),
@@ -309,9 +309,9 @@ class NoFuzzing(unittest.TestCase):
                 ("py", "unbound evaluator evaluate", model + "def take(): return row\nflip(take())\n" + check),
                 ("py", "unbound evaluator evaluate", "def search():\n " + model + " " + check + "\n yield row\n " + check),
                 ("py", "unbound evaluator evaluate", "def search():\n " + model + " yield from [row]\n " + check),
-                ("py", "unbound evaluator evaluate", "symbolic = Table()\n" + model + check),
-                ("py", "unbound evaluator evaluate", "def search(symbolic):\n " + model + " " + check),
-                ("py", "unbound evaluator evaluate", "search = lambda symbolic: evaluate(d, [symbolic.refute_dag(d)['witness']])"),
+                ("py", "unbound evaluator evaluate", "call = Table()\n" + model + check),
+                ("py", "unbound evaluator evaluate", "def search(call):\n " + model + " " + check),
+                ("py", "unbound evaluator evaluate", "search = lambda call: evaluate(d, [call('implies', q)[0]['value']])"),
                 ("py", "unbound evaluator evaluate", model + "for i in range(64):\n out = evaluate(d, [row])\n row = neighbour(row, out)"),
                 ("py", "unbound evaluator call", model + "for i in range(64):\n out = call('evalBatch', [dict(dag=d, samples=[row])])\n"
                        " row = neighbour(row, out)"),
@@ -328,7 +328,7 @@ class NoFuzzing(unittest.TestCase):
                 ("py", "unbound evaluator evaluate", model + "for alias in [row]: flip(alias)\n" + check),
                 ("py", "unbound evaluator evaluate", model + "buf = {}\nbuf['val'] = row\nflip(buf['val'])\n" + check),
                 ("py", "unbound evaluator evaluate", model + "put = row.__setitem__\nput(0, 1)\n" + check),
-                ("py", "unbound evaluator evaluate", "reply = symbolic.refute_dag(d)\nrow = reply['witness']\nflip(reply['witness'])\n" + check),
+                ("py", "unbound evaluator evaluate", "reply = call('implies', q)[0]\nrow = reply['value']\nflip(reply['value'])\n" + check),
                 ("py", "unbound evaluator evaluate", model + "while more:\n " + check + "\n row[0] += 1"),
                 ("py", "unbound evaluator evaluate", model + "while more:\n " + check + "\n row.reverse()"),
                 ("py", "unbound evaluator evaluate", model + "while more:\n " + check + "\n row += [1]"),
@@ -369,15 +369,15 @@ class NoFuzzing(unittest.TestCase):
                 ("py", "unbound evaluator worker.call", "worker.call(method, batch)"),
                 ("py", "unbound evaluator evaluate", "def forward(rows): evaluate(d, rows)\nforward([[1]])"),
                 ("py", "unbound evaluator evaluate", "def search(rows): evaluate(d, rows)"),
-                ("py", "unbound evaluator evaluate", "row = [1]\nif ok: row = symbolic.refute_dag(d)['witness']\nevaluate(d, [row])"),
-                ("py", "unbound evaluator evaluate", "def build(): return symbolic.refute_dag(d)['witness']\nevaluate(d, [build()])"),
-                ("py", "unbound evaluator evaluate", "row = symbolic.refute_dag(d)['witness']\nlist(map(lambda row: evaluate(d, [row]), xs))"),
+                ("py", "unbound evaluator evaluate", "row = [1]\nif ok: row = call('implies', q)[0]['value']\nevaluate(d, [row])"),
+                ("py", "unbound evaluator evaluate", "def build(): return call('implies', q)[0]['value']\nevaluate(d, [build()])"),
+                ("py", "unbound evaluator evaluate", "row = call('implies', q)[0]['value']\nlist(map(lambda row: evaluate(d, [row]), xs))"),
                 ("py", "unbound evaluator region_semantics.function", "from region_semantics import function as semantics\nsemantics(op, t)(42)"),
                 ("py", "evaluator reference worker.call", "from worker import call as send\npartial(send, 'evalBatch')"),
                 ("py", "unbound evaluator worker.evaluate_for", "worker.evaluate_for('check-model', [1], action)"),
-                ("py", "unbound evaluator evaluate", "model = symbolic.refute_dag(d)\nevaluate(d, [[1]])"),
-                ("py", "unbound evaluator evaluate", "row = symbolic.refute_dag(d)['witness']\nrow = [1]\nevaluate(d, [row])"),
-                ("py", "unbound evaluator evaluate", "row = symbolic.refute_dag(d)['witness']\nrow[0] = 1\nevaluate(d, [row])"),
+                ("py", "unbound evaluator evaluate", "reply = call('implies', q)\nevaluate(d, [[1]])"),
+                ("py", "unbound evaluator evaluate", "row = call('implies', q)[0]['value']\nrow = [1]\nevaluate(d, [row])"),
+                ("py", "unbound evaluator evaluate", "row = call('implies', q)[0]['value']\nrow[0] = 1\nevaluate(d, [row])"),
                 ("py", "fixed input loop", "for x in [0, 1, -1, 255]: probe(x)"),
                 ("lean", "Lean evaluator or literal domain", "def table := [0#8, 1#8, 255#8, 128#8]"),
                 ("lean", "Lean evaluator or literal domain", "def table := [(0 : BitVec 8), (255 : BitVec 8)]"),
@@ -498,22 +498,20 @@ call("evalBatch", [dict(dag=d, samples=list(rows_for(d)))])"""),
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "good.py"
             for source in [
-                "row = base = symbolic.refute_dag(d)['witness']\nn = len(base)\nevaluate(d, [row])",
-                "if (row := symbolic.refute_dag(d)['witness']): evaluate(d, [row])",
-                "def check_model(d):\n row = symbolic.refute_dag(d)['witness']\n return evaluate(d, [row])",
-                "for d in dags:\n row = symbolic.refute_dag(d)['witness']\n evaluate(d, [row])",
-                "row = symbolic.refute_dag(d)['witness']\nif len(row): evaluate(d, [row])",
-                "row = symbolic.refute_dag(d)['witness']\nout = evaluate(d, [row])\nassert_valid(out)",
-                "row = symbolic.refute_dag(d)['witness']\nassert_valid(evaluate(d, [row]))",
-                "def f():\n from worker import call as send\n row = symbolic.refute_dag(d)['witness']\n"
+                "row = base = call('implies', q)[0]['value']\nn = len(base)\nevaluate(d, [row])",
+                "if (row := call('implies', q)[0]['value']): evaluate(d, [row])",
+                "def check_model(d):\n row = call('implies', q)[0]['value']\n return evaluate(d, [row])",
+                "for d in dags:\n row = call('implies', q)[0]['value']\n evaluate(d, [row])",
+                "row = call('implies', q)[0]['value']\nif len(row): evaluate(d, [row])",
+                "row = call('implies', q)[0]['value']\nout = evaluate(d, [row])\nassert_valid(out)",
+                "row = call('implies', q)[0]['value']\nassert_valid(evaluate(d, [row]))",
+                "def f():\n from worker import call as send\n row = call('implies', q)[0]['value']\n"
                 " send('evalBatch', [dict(dag=d, rows=[row])])",
                 "from proof import evaluate as check\ncheck(d, [])",
                 "from worker import call as ask\nask('verifyBatch', [dict(dag=d, samples=[])])",
                 "from worker import exchange\nexchange([('evalBatch', [{'dag':d, 'rows':[]}])])",
-                "from symbolic import refute_dag as solve\nreply = solve(names, d, budget=budget)\n"
-                "row = reply['witness']\nworker.evaluate_for('check-model', row, lambda: evaluate(d, [row]))",
-                "import symbolic as s\nmodel = s.refute(gs, c, budget=b)\n"
-                "inputs = model['inputs']\nregion_core.exec.run(g, inputs, semantics)",
+                "row = call('implies', queries)[0]['value']\n"
+                "worker.evaluate_for('check-model', row, lambda: evaluate(d, [row]))",
                 "from worker import call\nreply = call('implies', queries)[0]\n"
                 "row = reply['value']\ncall('evalBatch', [dict(dag=d, rows=[row])])",
             ]:

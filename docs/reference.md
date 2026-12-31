@@ -1187,34 +1187,20 @@ Use Linux, Git, Bash, Python 3.13 and elan with the toolchain in
 [lean-toolchain](../lean-toolchain). Run commands from the repository root.
 
 ```sh
-bash integration/generic.sh
-PYTHONPATH=integration python3 -S - <<'PY'
-from worker import call
-cap = call("capabilities", [])
-print(cap["profile"], len(cap["checked"]))
-PY
+lake build
+lake env lean tests/TrustProbe.lean
+PYTHONPATH=tests python3 -B -S -m unittest test_worker
 ```
 
-The script builds with Lake, checks the proof registry and exercises the
-worker. It writes `.build/generic.json`. The opcode inventory covers the 283
+The last command exercises the worker of the compiled `gmir`. The opcode inventory covers the 283
 declarations at the LLVM pin. The scalar DAG currently has executable probes
 for 89 of them. The [opcode matrix](opcode-matrix.md) has the support in `gmir`. A probe checks concrete inputs. Registry entries record
 specific proved statements.
 
 [Decode.lean](../GMIR/Decode.lean) validates the DAG. [Main.lean](../Main.lean)
-handles length-prefixed JSON. [worker.py](../integration/worker.py) checks
-framing and checker identities. [test_worker.py](../tests/test_worker.py) has
-examples including corrupted certificates. Before a refutation enters
-search feedback or the history database, [Feedback.lean](../integration/Feedback.lean)
-reconstructs the assignment from the witness. It proves that the masks
-permit the inputs, the guard holds and the named output fails refinement.
-The kernel also checks both sides of every reported output, including
-poison and unchanged values, against that same assignment. Standalone
-certificates use the same observation function. The feedback check runs
-again on resume. Registry replay uses
-`leanchecker GMIR RegionCore` and a separately interpreted registry. Other supported
-statements are reconstructed in fresh Lean processes by
-[Batch.lean](../integration/Batch.lean). The axiom allowlist contains
+handles length-prefixed JSON. [test_worker.py](../tests/test_worker.py) has
+examples of the requests, including malformed ones. The library check of `gmir`
+runs `leanchecker GMIR RegionCore AMDGCN`. The axiom allowlist contains
 `propext`, `Classical.choice` and `Quot.sound`. The Lean kernel, toolchain,
 decoder, translation from the consumer and the correspondence with LLVM
 remain part of the trust or review boundary.

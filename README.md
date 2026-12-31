@@ -288,8 +288,8 @@ These numbers are from retired collection tools at revision
 [b155276](https://github.com/lialan/lean-gmir/tree/b155276). They compare the Lean models of the
 operations with LLVM. They do not test the C++ driver that reads MIR. Lean checked **152,527 samples**
 against [LLVM `37a1706d0`](https://github.com/llvm/llvm-project/tree/37a1706d0eac1774701a0a44d9fb4fa542f56fde)
-across [120 generic opcodes](integration/opcheck.py) and
-[10 AMDGPU intrinsics](integration/intrinsics.py).
+across [120 generic opcodes](https://github.com/lialan/lean-gmir/blob/b155276/integration/opcheck.py) and
+[10 AMDGPU intrinsics](https://github.com/lialan/lean-gmir/blob/b155276/integration/intrinsics.py).
 
 | Check | Operations | Samples | Examples |
 | --- | ---: | ---: | --- |

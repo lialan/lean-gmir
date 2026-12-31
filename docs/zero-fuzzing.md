@@ -8,8 +8,15 @@ The source letters below follow the P0 order. **a** denotes a theorem or
 verified rewrite, **b** symbolic execution, **c** a decision procedure or
 solver, **d** sound abstract interpretation, **e** induction, **f** program
 structure and **g** a complete split checked in Lean. Deleted code and explicit
-evaluation make no proposals. Paths beginning with `core/` are relative to
-`region-core/python/region_core/`.
+evaluation make no proposals.
+
+The section on the C++ driver is about the product. The sections after it record
+the review of the Python driver, which is retired. They name functions and
+modules of `integration/` and `region-core/python/` that no longer exist. Paths
+beginning with `core/` were relative to `region-core/python/region_core/`. The
+revision [029a2012](https://github.com/lialan/lean-gmir/tree/029a2012) is the
+last one that has all these files. The rows for `GMIR` still describe the Lean
+library.
 
 ## C++ driver
 

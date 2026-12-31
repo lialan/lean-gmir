@@ -138,11 +138,9 @@ EXCEPTIONS = {
     ("tests/test_region_compose.py", "Composition.test_past_the_budget_the_kernel_mode_reports_timeout", "e4c34b097da7b1e2bf4bbd02"): "strict replay of the kernel budget regression and modified claims",
     ("tests/test_region_compose.py", "Composition.test_past_the_budget_the_kernel_mode_reports_timeout", "c6252b16914633e390b8552c"): "strict replay of the kernel budget regression and modified claims",
     ("GMIR/BankLegalize.lean", "writes", "37a2ba52ecc7826fd54909b3"): "assign one byte offset to each supplied 64-bit word in order",
-    ("integration/reduction_slice.py", "summary", "b70bd375e7284e04ee7c1fa7"): "track the lane indices and width of the supplied reduction instruction",
     ("GMIR/Region.lean", "maskedBits", "fc926cbb433feed5981e3ef0"): "visit each bit of the supplied PEXT or PDEP mask in rank order",
     ("tests/test_pr_replay.py", "Slices.test_bit_permutation_lean", "9c3be230be2eb1ae92528ed8"): "compare Lean with the stated results of a processor and with poison operands",
     ("tests/test_region_float.py", "Semantics.test_the_expected_verdicts", "21e7d4e615d473c02629fa59"): "fixed vector signaling NaN regression of the independent interpreter",
-    ("integration/symbolic_memory.py", "query", "b1edc7a182f2835faf2b30a4"): "check the submitted joint solver model with its registers, coins and bytes",
     ("GMIR/FPWide.lean", "run", "cb61a702bee81622239a7a66"): "the semantics of one instruction with its supplied operands and choice",
     ("GMIR/FPMemoryRefute.lean", "symLoad", "844364c150edb152d7d3e243"): "read the bytes of the submitted load",
     ("GMIR/FPMemoryRefute.lean", "symMemory", "00660e764af00571ab76798e"): "the bytes of one submitted memory access",
@@ -276,7 +274,6 @@ EXCEPTIONS = {
     ("GMIR/Region.lean", "mulLow24", "ad116bee07c75b4f11476e13"): "low-bit operation on the supplied user operands",
     ("GMIR/Region.lean", "eval", "46efca7f64e62a0c6b0b9b96"): "expression semantics in the user or certificate environment",
     ("GMIR/Region.lean", "json", "a3a2984f91b3cd444b432d86"): "serialize the supplied instruction or rule in the state monad",
-    ("GMIR/Region.lean", "Valid", "7c0fd22a762582c5e28f5c23"): "quantified refinement of the supplied rule over all sound environments",
     ("GMIR/Region.lean", "eval", "e8dadc9088c2c3f345950a36"): "evaluate expression pieces in the certificate environment",
     ("GMIR/Region.lean", "top", "c3322d9445bf078159049c20"): "inspect high or low bits of the supplied user operand",
     ("GMIR/Region.lean", "bottom", "0a2632ba2212b1a42430cb4d"): "inspect high or low bits of the supplied user operand",
@@ -307,11 +304,7 @@ EXCEPTIONS = {
     ("GMIR/Worker.lean", "parse", "0ec03f5aadae1be8b8336cf3"): "decode a user-supplied protocol frame",
     ("GMIR/X86.lean", "lane", "9fdad89bafeb2d964ec1dc80"): "single lane arithmetic on the supplied user operands",
     ("Main.lean", "main", "d85413e268d2a02cff75f1a0"): "dispatch user-supplied worker commands",
-    ("integration/Batch.lean", "proveCandidate", "b8582da3c9468dfa5e8b884f"): "elaborate the proof obligation for the supplied rule",
     ("tests/Context.lean", "bind", "18d07850427a024fe41d2c8a"): "bind the supplied user definition in the expression environment",
-    ("integration/cli.py", "dispatch", "7f7bbe5046fe9d9576aa40c7"): "user-supplied eval --inputs binding",
-    ("integration/coverage_report.py", "qualify", "14f8b9733d3ec5321d6e3eed"): "registry certificate row for the qualified DAG, no assignments",
-    ("integration/coverage_report.py", "qualify", "96d10db547407094cdccdc56"): "registry certificate row for the qualified DAG, no assignments",
     ("integration/families/assertions.py", "assertion", "40ba0ef3d1ee4ea94cf7fb0a"): "instruction semantics on user input, solver model or certificate operands",
     ("integration/families/division.py", "operations.trap", "71f4a04cbd0acd01873f3bfd"): "instruction semantics on user input, solver model or certificate operands",
     ("integration/families/fixedpoint.py", "operation.traps", "6764f108138bc3ae3d7125ef"): "instruction semantics on user input, solver model or certificate operands",
@@ -321,14 +314,11 @@ EXCEPTIONS = {
     ("integration/family.py", "Operation.__post_init__", "705cfdc5d0d3ead570a79203"): "register the evaluator that consumes a user input, solver model or certificate row",
     ("integration/family.py", "Operation.__post_init__.scoped", "de788b1b5b10779beff32bf3"): "register the evaluator that consumes a user input, solver model or certificate row",
     ("integration/family.py", "check", "2de6d85afa468190c3446f29"): "register the evaluator that consumes a user input, solver model or certificate row",
-    ("integration/gisel.py", "review", "2cf6089663c7b69c85e3569c"): "user-supplied --run pass pipeline",
-    ("integration/gisel.py", "review", "004fb72b0fa522ba1197d3c8"): "user-supplied --run pass pipeline",
     ("integration/mir.py", "evaluate", "8aa943d67f8faa42b5000b2b"): "encode the bound user input, solver model or certificate row including its vector lanes",
     ("integration/mir.py", "evaluate_inputs", "f990ec7f5c19bc18f76008e4"): "encode the bound user input, solver model or certificate row including its vector lanes",
     ("integration/mir.py", "evaluate_inputs.lanes", "9c05d2c9da5898aee809304a"): "encode the bound user input, solver model or certificate row including its vector lanes",
     ("integration/proof.py", "model_witness", "38ae814c23e1466f21260f79"): "refute_dag solver model or unique empty assignment of a closed user rule",
     ("integration/proof.py", "decode_certificate.restore", "3dd9bf276b609094c0815141"): "digest-bound certificate witness row restored by the decoder",
-    ("integration/region_bulk_search.py", "between", "6b10bce5239de742c2e5e95d"): "inspect trap metadata of the user instruction between memory operations",
     ("integration/region_choice.py", "evaluate", "3ea377c335b7706c7397ac04"): "one solver model or certificate entry and its explicit choices, including per-path state transitions",
     ("integration/region_choice.py", "evaluate", "b151b8c34feebde4b45435c1"): "one solver model or certificate entry and its explicit choices, including per-path state transitions",
     ("integration/region_choice.py", "run_one", "7189b65f6983a9c4f1df8ca3"): "one solver model or certificate entry and its explicit choices, including per-path state transitions",
@@ -340,24 +330,13 @@ EXCEPTIONS = {
     ("integration/region_choice.py", "behaviors.successors", "02cbe7832620d29062e03b30"): "one solver model or certificate entry and its explicit choices, including per-path state transitions",
     ("integration/region_choice.py", "paths", "6c76d279995860f5c8308e1f"): "one solver model or certificate entry and its explicit choices, including per-path state transitions",
     ("integration/region_choice.py", "paths", "0029d6b7ad5c8d0ce6e119db"): "one solver model or certificate entry and its explicit choices, including per-path state transitions",
-    ("integration/region_cycle.py", "refute_integer", "4e8363ef805c4878071f9669"): "integer cycle solver model from refute_choices checked against the original graphs",
-    ("integration/region_float.py", "ExtremeIn.__call__", "897a7ad0b28631de9021c601"): "floating operation on bound user input, solver model or certificate operands",
     ("integration/region_graph.py", "Builder.operation", "b3e457a258df85e3158c051f"): "inspect trap metadata on the user-supplied instruction",
-    ("integration/region_load_search.py", "chunk", "0e156dc0dc16999459c8af93"): "inspect trap metadata on the user-supplied instruction",
-    ("integration/region_memory_search.py", "World.witness", "352aedf534a67941ffb90955"): "memory solver model with register rows and address cells checked on the original graphs",
-    ("integration/region_memory_search.py", "refute_memory", "22128e85e8101f2fa130c5a2"): "memory solver model with register rows and address cells checked on the original graphs",
-    ("integration/region_memory_search.py", "Planner.document.chain_of", "0a790ecc8ca40070f7727561"): "carry a memory certificate step and its relation indices",
-    ("integration/region_memory_search.py", "Planner.document", "cc78ff65f25013fc88b7d88e"): "carry a memory certificate step and its relation indices",
     ("integration/region_partial.py", "follow", "5f6f97bb1f323bf270ec4429"): "follow the supplied solver model or certificate row to check lane poison and definedness",
     ("integration/region_partial.py", "follow", "6faeb32ea20be27a9810b22a"): "follow the supplied solver model or certificate row to check lane poison and definedness",
     ("integration/region_partial.py", "require_whole_lanes", "d9ebe6cdcb7775fbc523c40d"): "follow the supplied solver model or certificate row to check lane poison and definedness",
     ("integration/region_partial.py", "require_decided", "e3df023af9ee71f0e3a965fa"): "follow the supplied solver model or certificate row to check lane poison and definedness",
     ("integration/region_program.py", "can_trap", "462cc5a36f3603a0dc91075c"): "read trap metadata from the parsed user program",
     ("integration/region_program.py", "Program.instructions", "aebf151c0035e401d9f5d30f"): "read trap metadata from the parsed user program",
-    ("integration/region_replay.py", "Adapter.recorded_refutation", "f511962e06325bda8867020e"): "recorded refutation inputs or proof jobs from the replay certificate",
-    ("integration/region_replay.py", "Adapter.refutation_check", "213d2750032732f97837e88c"): "recorded refutation inputs or proof jobs from the replay certificate",
-    ("integration/region_replay.py", "Adapter.refutation_check", "4ee5163f41d0c4dcf2e2a5c0"): "recorded refutation inputs or proof jobs from the replay certificate",
-    ("integration/region_replay.py", "replay_directory", "3bbbac27311acba46053437f"): "recorded refutation inputs or proof jobs from the replay certificate",
     ("integration/region_semantics.py", "function", "1fc10de787d32e2dda7ec9c1"): "compile instruction semantics for the bound user input, solver model or certificate row",
     ("integration/region_semantics.py", "compile_operation", "d71c17ce8c0f88cf273947d9"): "compile instruction semantics for the bound user input, solver model or certificate row",
     ("integration/region_semantics.py", "compile_operation", "075452bc1b4b307b37b8c433"): "compile instruction semantics for the bound user input, solver model or certificate row",
@@ -365,14 +344,6 @@ EXCEPTIONS = {
     ("integration/region_semantics.py", "compile_operation", "1fc10de787d32e2dda7ec9c1"): "compile instruction semantics for the bound user input, solver model or certificate row",
     ("integration/region_semantics.py", "traps", "ab95a5e67b2b37c85d69196b"): "trap semantics for a bound user input, solver model or certificate row",
     ("integration/region_semantics.py", "Semantics", "54909032ee67feb6bab27a65"): "trap semantics for a bound user input, solver model or certificate row",
-    ("integration/region_weave_search.py", "choose", "66a86bac6c278cdc361f8b05"): "trap predicate for a user-supplied instruction signature",
-    ("integration/region_weave_search.py", "steps", "a753535eb3b01a501d22e20b"): "trap predicate for a user-supplied instruction signature",
-    ("integration/regions.py", "Case.refute", "cca106e532217f44c1af93b3"): "check one returned solver model on the two original programs under evaluate_for",
-    ("integration/regions.py", "Case.refute", "65218abda31ab8881ff9cba0"): "check one returned solver model on the two original programs under evaluate_for",
-    ("integration/regions.py", "Case.refute", "1cec4281e07c5a5a8234efdc"): "check one returned solver model on the two original programs under evaluate_for",
-    ("integration/symbolic_memory.py", "query", "7cf4e6d111b2ad22946cbaa7"): "bind the solved register assignment to the memory witness for the Lean check",
-    ("integration/symbolic_memory.py", "Entry.witness", "ca287f05f0cd55d0817aabd5"): "memory solver model with the solved byte and register rows",
-    ("integration/symbolic_program.py", "query", "42d72239397859904943909e"): "program solver model checked on the original path",
     ("integration/traps.py", "", "ad5f2289b95a04decab66471"): "division opcode metadata for user program trap checks, no operand evaluation",
     ("integration/worker.py", "issue", "ce6dca61867882f71a1173d7"): "worker certificate row or submitted solver witness checked on the bound DAG",
     ("integration/worker.py", "replay", "0a838a92eb7341f530c77603"): "worker certificate row or submitted solver witness checked on the bound DAG",
@@ -387,8 +358,6 @@ EXCEPTIONS = {
     ("region-core/lean/RegionCore/Relation.lean", "test", "f1812d75f2e0362c3cf9d3da"): "interpret certificate relations with supplied old and new readers",
     ("region-core/lean/RegionCore/Simulation.lean", "Returns", "e3d2378b6f5157c73ec1e7a1"): "return behavior of the supplied machine as a proposition",
     ("region-core/lean/RegionCore/Simulation.lean", "run", "ebc5559bf082b83349429832"): "bounded transition relation on the supplied certificate state",
-    ("region-core/python/region_core/check.py", "check", "a83c954a989dfc33b922b42e"): "adapter replays certificate rows for the recorded region jobs",
-    ("region-core/python/region_core/discovery/modular.py", "add", "9dbbff22a7f68274272a7f9c"): "affine coefficients of the user program modulo 2^32",
     ("region-core/python/region_core/exec/__init__.py", "trap_test", "07d7f9fe6e1e1511745ff0fd"): "execute the supplied entry and memory from a user input, solver model or certificate row",
     ("region-core/python/region_core/exec/__init__.py", "run", "8f9bbcce1f4b28fbadbc6846"): "execute the supplied entry and memory from a user input, solver model or certificate row",
     ("region-core/python/region_core/exec/__init__.py", "run", "a08821fbbc0d14fa7567a920"): "execute the supplied entry and memory from a user input, solver model or certificate row",
@@ -679,13 +648,11 @@ PARAMETERS = {
     "worker.replay": "items", "worker.evaluate_for": "inputs",
     "mir.evaluate": "row", "proof.observe": "row", "proof.evaluate": "rows", "mir.evaluate_inputs": "bindings",
     "region_core.exec.run": "inputs", "region_program.check_refutation": "inputs",
-    "region_choice.execute": "entry", "region_memory_search.executions": "entry",
+    "region_choice.execute": "entry",
 }
 
 
 def forbidden(name):
-    if name.endswith(("region_memory_search.entries", "region_plan.draw", "region_float_search.special")):
-        return True
     return bool(set(name.split(".")) & GENERATORS) or name.split(".")[-1] in ENTRIES
 
 
@@ -705,13 +672,8 @@ PROCESSES.update("os." + family + suffix for family in ("exec", "spawn")
 # spelling, an unrelated receiver or a shadowed import is still a sink.
 STRUCTURAL = {
     "sqlite3.Connection.execute", "sqlite3.Cursor.execute",
-    "float_flags.Expansion.step", "tests.float_verdicts.Forged.step", "tests.pointer_cases.step",
-    "region_context.Facts.step", "region_convert.bfloat_steps.step", "region_memory.frame_values.step",
-    "region_memory_search.Planner.block.proposals.step", "region_plan.Window.search.step",
-    "region_facts.Expressions.run", "region_weave_search.Chunk.run", "region_plan.Terms.refines",
-    "region_core.relations.refines", "region_choice.refines", "symbolic_ops.traps", "symbolic_float.execute",
-    "region_core.discovery.relfind.Discovery.run", "region_core.binding.audit.Audit.run",
-    "families.floats.call", "live_pr.run", "offline.run",
+    "tests.float_verdicts.Forged.step", "tests.pointer_cases.step",
+    "region_context.Facts.step", "region_convert.bfloat_steps.step", "region_choice.refines", "families.floats.call",
     "tests.test_float_inventory.Rejected.test_evidence_that_lost_a_flag.replay",
     "tests.test_region_discovery.replay",
     "tests.test_region_report.replay", "tests.test_flags.replay", "tests.test_memory.replay",
@@ -765,7 +727,7 @@ class Python(ast.NodeVisitor):
         self.function = ""
         self.origins = {}
         self.loops = 0
-        self.evaluators = set().union(*EVALUATORS.values())
+        self.evaluators = BARE.union(*EVALUATORS.values())
         self.names = {}
         self.locals = set()
         self.commands = set()
@@ -853,8 +815,7 @@ class Python(ast.NodeVisitor):
             return last
         if last == "run" and "." in name and module != "subprocess":
             return last
-        if name.removeprefix("integration.") in {"region_memory.check_refutation", "opcheck.compare", "history.attempt", "history.run",
-                                                 "vectors.feedback", "region_semantics.function"}:
+        if name.removeprefix("integration.") in {"vectors.feedback", "region_semantics.function"}:
             return last
 
     def external_name(self, func):
@@ -989,8 +950,6 @@ class Python(ast.NodeVisitor):
                 return self.origins[node.id]
         if isinstance(node, ast.Call):
             name = self.external_name(node.func)
-            if name in {"symbolic." + f for f in SOLVERS}:
-                return "model"
             if name in {"worker.call", "call"} and node.args and self.literal(node.args[0]) == "implies":
                 return "replies"
             if self.function == "proof.decode_certificate" and name == "parse" and (
@@ -1001,8 +960,7 @@ class Python(ast.NodeVisitor):
             key = node.slice.value
             if base == "replies" and type(key) is int:
                 return "reply"
-            return {("model", "inputs"): "input", ("model", "witness"): "input",
-                    ("reply", "value"): "input", ("package", "body"): "body",
+            return {("reply", "value"): "input", ("package", "body"): "body",
                     ("body", "proof"): "certificate", ("certificate", "witness"): "input"}.get((base, key))
 
     def rows_ok(self, node, *, executing=False):
@@ -1105,7 +1063,7 @@ class Python(ast.NodeVisitor):
                          and node.id not in EVALUATORS.get(self.module, ())
                          and not (self.module == "worker" and node.id in TRANSPORTS))
                 data = (isinstance(parent, ast.Attribute) and parent.value is node and
-                        name in {"traps", "region_traps.traps", "self.run", "x.call"})
+                        name in {"traps", "self.run", "x.call"})
                 if not callee and not local and not data and self.sink(name, node):
                     self.site("evaluator reference " + name)
         super().visit(node)
@@ -1958,8 +1916,8 @@ def sources():
                         yield path
 
 
-# The names of the solvers and of the concrete evaluators for the static rules.
-SOLVERS = {"refute", "refute_dag", "refute_path"}
+# The names of the concrete evaluators for the static rules. A call of a function with one of the names of BARE needs a check too.
+BARE = {"find", "draw", "apply", "step", "executions", "grant", "separate", "one_run", "excludes", "special"}
 EVALUATORS = {
     "region_core.exec": {"run", "check_statement", "insert", "step", "execute", "evaluate"},
     "region_pointer": {"evaluate"},
@@ -1967,11 +1925,7 @@ EVALUATORS = {
     "proof": {"evaluate"},
     "mir": {"evaluate", "evaluate_inputs"},
     "region_choice": {"run_one", "evaluate", "jump", "execute", "behaviors", "paths", "refutation"},
-    "region_cycle": {"find"},
-    "region_plan": {"draw", "evaluate", "apply"},
-    "region_memory_search": {"step", "executions", "grant", "separate"},
     "region_partial": {"follow"},
-    "region_float_search": {"one_run", "excludes", "special"},
     "region_semantics": {"apply", "rounded", "traps"},
 }
 
