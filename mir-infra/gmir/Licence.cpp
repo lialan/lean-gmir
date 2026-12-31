@@ -147,6 +147,24 @@ const fltSemantics &semantics(const A &MI, unsigned Width) {
   return Width == 32 ? APFloat::IEEEsingle() : APFloat::IEEEdouble();
 }
 
+// The instruction that defines the operand of the instruction \p Use, without
+// the copies. An output of a function can have the same physical register as an
+// input, so a definition after the use is a definition of another value.
+std::optional<unsigned>
+definitionBefore(const A &Insts, const std::map<unsigned, unsigned> &Def,
+                 unsigned Reg, unsigned Use, bool ThroughCopies = true) {
+  while (true) {
+    auto It = Def.find(Reg);
+    if (It == Def.end() || It->second >= Use)
+      return std::nullopt;
+    Use = It->second;
+    const auto &MI = arr(Insts[Use]);
+    if (!ThroughCopies || MI[3] != "COPY")
+      return Use;
+    Reg = readReg(arr(MI[4])[0]);
+  }
+}
+
 class Expander {
   Side &S;
   const A Insts;
@@ -157,27 +175,19 @@ class Expander {
   unsigned Next = FirstTemp;
   A Out;
 
-  // The defining instruction of a register, without the copies.
-  std::optional<unsigned> definition(const V &Arg) const {
-    auto Reg = readReg(Arg);
-    while (true) {
-      auto It = Def.find(Reg);
-      if (It == Def.end())
-        return std::nullopt;
-      const auto &MI = arr(Insts[It->second]);
-      if (MI[3] != "COPY")
-        return It->second;
-      Reg = readReg(arr(MI[4])[0]);
-    }
+  std::optional<unsigned> definition(const V &Arg, unsigned Use) const {
+    return definitionBefore(Insts, Def, readReg(Arg), Use);
   }
-  std::optional<APInt> constant(const V &Arg) const {
-    auto I = definition(Arg);
+  std::optional<APInt> constant(const V &Arg, unsigned Use) const {
+    auto I = definition(Arg, Use);
     if (!I || arr(Insts[*I])[3] != "G_CONSTANT")
       return std::nullopt;
     return literal(arr(arr(arr(Insts[*I])[4])[0]));
   }
-  bool isOne(const A &MI, const V &Arg) const {
-    auto C = constant(Arg);
+  // Is the first operand of the instruction the number one?
+  bool isInverse(unsigned I) const {
+    const auto &MI = arr(Insts[I]);
+    auto C = constant(arr(MI[4])[0], I);
     return C &&
            APFloat(semantics(MI, C->getBitWidth()), *C).isExactlyValue(1.0);
   }
@@ -213,7 +223,7 @@ class Expander {
     bool Sub = Op.Base == "G_FSUB";
     if ((Op.Base == "G_FADD" || Sub) && (flags(I) & Contract))
       for (unsigned Slot : {0u, 1u}) {
-        auto J = definition(Args[Slot]);
+        auto J = definition(Args[Slot], I);
         if (!J || !(flags(*J) & Contract) || arr(Insts[*J])[1] != MI[1])
           continue;
         const auto &Mul = arr(Insts[*J]);
@@ -232,7 +242,7 @@ class Expander {
         Result.push_back(
             {mark(MI, Value, "G_FMA", flags(I) & flags(*J)), Contract});
       }
-    if (Op.Base == "G_FDIV" && (flags(I) & Arcp) && !isOne(MI, Args[0])) {
+    if (Op.Base == "G_FDIV" && (flags(I) & Arcp) && !isInverse(I)) {
       unsigned Width = integer(MI[1]);
       APFloat One(semantics(MI, Width), 1), Inverse = One;
       SmallString<32> Bits;
@@ -240,7 +250,7 @@ class Expander {
       auto Unit =
           emit(MI, "G_CONSTANT", A{V(A{"lit", Width, Bits.str().str()})});
       bool Normal = false;
-      if (auto C = constant(Args[1])) {
+      if (auto C = constant(Args[1], I)) {
         Inverse.divide(APFloat(One.getSemantics(), *C),
                        APFloat::rmNearestTiesToEven);
         Normal = Inverse.isNormal();
@@ -260,12 +270,12 @@ class Expander {
     }
     if (Op.Base == "G_FMUL" && (flags(I) & Arcp))
       for (unsigned Slot : {1u, 0u}) {
-        auto J = definition(Args[Slot]);
+        auto J = definition(Args[Slot], I);
         if (!J || !(flags(*J) & Arcp) || arr(Insts[*J])[1] != MI[1])
           continue;
         const auto &Div = arr(Insts[*J]);
         Operation Inverse(Div);
-        if (Inverse.Base != "G_FDIV" || !isOne(Div, arr(Div[4])[0]))
+        if (Inverse.Base != "G_FDIV" || !isInverse(*J))
           continue;
         auto Value = emit(MI,
                           withFlags("G_FDIV", Op.NNaN && Inverse.NNaN, false,
@@ -298,15 +308,15 @@ class Expander {
     // instruction. The path can have operations of all kinds.
     std::vector<std::set<unsigned>> Reach(Insts.size());
     std::vector<bool> FromConstant(Insts.size());
-    auto At = [&](const V &Arg) {
-      auto It = Def.find(readReg(Arg));
-      return It == Def.end() ? std::nullopt : std::optional(It->second);
+    auto At = [&](const V &Arg, unsigned Use) {
+      return definitionBefore(Insts, Def, readReg(Arg), Use,
+                              /*ThroughCopies=*/false);
     };
     for (auto [I, Step] : llvm::enumerate(Insts)) {
       const auto &MI = arr(Step);
       FromConstant[I] = MI[3] == "G_CONSTANT";
       for (const auto &Arg : arr(MI[4]))
-        if (auto J = At(Arg)) {
+        if (auto J = At(Arg, I)) {
           Reach[I].insert(Reach[*J].begin(), Reach[*J].end());
           if (flags(*J))
             Reach[I].insert(*J);
@@ -326,7 +336,7 @@ class Expander {
       const auto &Args = arr(MI[4]);
       Operation Op(MI);
       auto Constant = [&](const V &Arg) {
-        auto J = At(Arg);
+        auto J = At(Arg, I);
         return J && FromConstant[*J];
       };
       auto Set = [&](const Twine &Why) { S.Open = Why.str(); };
@@ -349,11 +359,11 @@ class Expander {
         unsigned Direct = 0;
         bool Other = false, OtherConstant = false;
         for (const auto &Arg : Args) {
-          if (definition(Arg) == J) {
+          if (definition(Arg, I) == J) {
             ++Direct;
             continue;
           }
-          auto K = At(Arg);
+          auto K = At(Arg, I);
           Other |= K && Reach[*K].count(J);
           OtherConstant |= Constant(Arg);
         }
@@ -361,10 +371,10 @@ class Expander {
                     arr(Insts[J])[1] == MI[1];
         bool Fused = (Op.Base == "G_FADD" || Op.Base == "G_FSUB") &&
                      Inner.Base == "G_FMUL" && (Common & Contract);
-        const auto &Div = arr(Insts[J]);
+        auto Divisor = At(arr(arr(Insts[J])[4]).back(), J);
         bool Quotient = Op.Base == "G_FMUL" && Inner.Base == "G_FDIV" &&
-                        Common == Arcp && isOne(Div, arr(Div[4])[0]) &&
-                        !OtherConstant && !Constant(arr(Div[4])[1]);
+                        Common == Arcp && isInverse(J) && !OtherConstant &&
+                        !(Divisor && FromConstant[*Divisor]);
         if (!Pair || !(Fused || Quotient))
           return Open("permits a rewrite that has no model");
         // The second form has nsz only if both instructions have it.
@@ -390,11 +400,11 @@ class Expander {
         continue;
       if (Constant(Args[1]))
         return Alone(Arcp, "permits other reciprocals of a constant");
-      if (Constant(Args[0]) && !isOne(MI, Args[0]))
+      if (Constant(Args[0]) && !isInverse(I))
         return Alone(Arcp, "permits other quotients with the value of the "
                            "constant");
       // The product of the second form has no nsz.
-      if (Op.NSZ && !isOne(MI, Args[0]))
+      if (Op.NSZ && !isInverse(I))
         return Alone(Arcp, "together with nsz permits a rewrite that has no "
                            "model");
     }
@@ -897,18 +907,8 @@ class Regrouping {
   };
   std::map<unsigned, Grouping> Found;
 
-  // The instruction that defines the operand, without the copies.
-  std::optional<unsigned> definition(const V &Arg) const {
-    unsigned Reg = readReg(Arg);
-    while (true) {
-      auto It = Def.find(Reg);
-      if (It == Def.end())
-        return std::nullopt;
-      const auto &MI = arr(Insts[It->second]);
-      if (MI[3] != "COPY")
-        return It->second;
-      Reg = readReg(arr(MI[4])[0]);
-    }
+  std::optional<unsigned> definition(const V &Arg, unsigned Use) const {
+    return definitionBefore(Insts, Def, readReg(Arg), Use);
   }
   static StringRef base(const A &MI) {
     return MI[3].getAsString()->split('!').first;
@@ -927,11 +927,14 @@ class Regrouping {
            MI[1] == Like[1] && MI.size() == Like.size();
   }
   // The new register that has the value of the operand.
-  std::optional<unsigned> root(const V &Arg, const Match &M) const {
+  std::optional<unsigned> root(const V &Arg, unsigned Use,
+                               const Match &M) const {
     unsigned Reg = readReg(Arg);
     if (auto It = M.Value.find(Reg); It != M.Value.end())
       return It->second;
-    return Def.count(Reg) ? std::nullopt : std::optional(Reg);
+    auto It = Def.find(Reg);
+    return It != Def.end() && It->second < Use ? std::nullopt
+                                               : std::optional(Reg);
   }
   void collect(unsigned I, bool Negative, const Match &M, Chain &C) const {
     const auto &MI = arr(Insts[I]);
@@ -939,16 +942,16 @@ class Regrouping {
     C.NSZ &= Operation(MI).NSZ;
     for (auto [Slot, Arg] : llvm::enumerate(arr(MI[4]))) {
       bool Sign = Negative != (Slot && base(MI) == "G_FSUB");
-      auto J = definition(Arg);
+      auto J = definition(Arg, I);
       if (J && joins(*J, MI)) {
         collect(*J, Sign, M, C);
         continue;
       }
-      Leaf L{Arg, Sign, root(Arg, M), std::nullopt, std::nullopt};
+      Leaf L{Arg, Sign, root(Arg, I, M), std::nullopt, std::nullopt};
       if (J && isSum(base(MI)) && base(arr(Insts[*J])) == "G_FMUL" &&
           Flags.count(*J) && (Flags.at(*J) & Contract)) {
         const auto &Args = arr(arr(Insts[*J])[4]);
-        auto X = root(Args[0], M), Y = root(Args[1], M);
+        auto X = root(Args[0], *J, M), Y = root(Args[1], *J, M);
         if (X && Y)
           L.Factors = {*X, *Y};
       }
@@ -1072,11 +1075,10 @@ public:
   // Find one more chain that has another grouping on the new side.
   bool find(const Match &M, const Target &New) {
     std::set<unsigned> Inner;
-    for (const auto &Step : Insts)
+    for (auto [I, Step] : llvm::enumerate(Insts))
       for (const auto &Arg : arr(arr(Step)[4]))
-        if (auto J = definition(Arg);
-            J && Flags.count(*J) && Def.count(integer(arr(Step)[2])) &&
-            joins(Def.at(integer(arr(Step)[2])), arr(Insts[*J])))
+        if (auto J = definition(Arg, I);
+            J && Flags.count(*J) && joins(I, arr(Insts[*J])))
           Inner.insert(*J);
     std::set<unsigned> Matched;
     for (const auto &[Old, Root] : M.Value)

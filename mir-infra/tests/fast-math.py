@@ -192,6 +192,20 @@ CASES |= {
     "reassociate_distribute": (chain("FADD", ("m", "x", "z", "FMUL"), ("n", "y", "z", "FMUL"), ("r", "m", "n")),
                                chain("FADD", ("m", "x", "y"), ("r", "m", "z", "FMUL")), N, "the flag reassoc of G_F"),
 }
+UNIT_OUT, OUT = number("w", "1.000000e+00"), "$vgpr0 = COPY %w(f32)"
+CASES |= {
+    # The input %x and an output have the same physical register. The value of the output is not the value of %x.
+    "register_product": ([op("FMUL", "y", "z", flags=C, to="w"), op("FADD", "x", "v", flags=C), OUT],
+                         [op("FMUL", "y", "z", to="w"), op("FMA", "y", "z", "v"), OUT], R, None),
+    "register_one": ([UNIT_OUT, op("FDIV", "x", "z", flags=A, to="i"), op("FMUL", "y", "i", flags=A), OUT],
+                     [UNIT_OUT, op("FDIV", "y", "z"), OUT], N, "the flag arcp of G_FDIV and G_FMUL"),
+    "register_reciprocal": ([UNIT_OUT, op("FDIV", "x", "z", flags=A), OUT],
+                            [UNIT_OUT, op("FDIV", "w", "z", to="i"), op("FMUL", "x", "i"), OUT], L, [A]),
+    "register_reassociate": ([*chain("FADD", *LEFT), "$vgpr0 = COPY %r(f32)"], [*chain("FADD", *RIGHT, flags=""), "$vgpr0 = COPY %r(f32)"], L, [S]),
+    "register_two_uses": ([*chain("FADD", ("w", "x", "y"), ("r", "w", "z")), OUT],
+                          [*chain("FADD", ("w", "x", "y"), ("m", "y", "z"), ("r", "x", "m"), flags=""), OUT], L, [S]),
+    "register_back": ([op("FADD", "x", "y", flags=C), "$vgpr0 = COPY %x(f32)"], [op("FADD", "x", "y"), "$vgpr0 = COPY %x(f32)"], P, None),
+}
 EQUIV = {
     # Forward and reverse status, and the status of the two directions together.
     "quotient": (QUOTIENT, inverse(A), L, L, L),
@@ -211,7 +225,8 @@ def body(name, lines):
     used = set(re.findall(r"%(\w+)", " ".join(lines)))
     entry = [f"%{x}:_({ty}) = COPY {register(at)}" for at, x in enumerate("xyzv") if x in used]
     return ["bb.0:", "liveins: " + ", ".join(f"$vgpr{i}" for i in range(8)), *entry, *(line.replace("(f32)", f"({ty})") for line in lines),
-            f"{register(16)} = COPY %r({ty})", f"S_ENDPGM 0, implicit {register(16)}"]
+            f"{register(16)} = COPY %r({ty})",
+            "S_ENDPGM 0, " + "implicit $vgpr0, " * any(line.startswith("$vgpr0 =") for line in lines) + f"implicit {register(16)}"]
 
 
 def module(cases, side):
