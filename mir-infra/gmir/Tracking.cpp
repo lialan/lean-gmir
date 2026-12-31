@@ -958,16 +958,15 @@ static V askWorker(const Options &Opt, StringRef Method, A Items) {
   return parse(StringRef(Reply).drop_front(4), false, 264);
 }
 
-// The places of the canonical statement that bindRewrite built last.
-static SourcePlaces Statement;
-
 static std::string locateDecodeError(const Options &Opt, const O &Dag,
-                                     StringRef Reason);
+                                     StringRef Reason,
+                                     const SourcePlaces &Statement);
 
 // Locate gives the reason for an item with a bad input value, or no text if
 // the statement itself is wrong.
 static V
 workerBatch(const Options &Opt, StringRef Method, A Items,
+            const SourcePlaces &Statement,
             function_ref<std::string(size_t, StringRef)> Locate = nullptr) {
   size_t Count = Items.size();
   // The decoder reads the same statement in each item of one request.
@@ -983,7 +982,7 @@ workerBatch(const Options &Opt, StringRef Method, A Items,
                        Reason == "expression budget";
     auto Text = Locate ? Locate(I, Reason) : std::string();
     if (Text.empty())
-      Text = locateDecodeError(Opt, Dag, Reason);
+      Text = locateDecodeError(Opt, Dag, Reason, Statement);
     outs() << V(O{{"status", Unsupported ? "UNSUPPORTED" : "INVALID_INPUT"},
                   {"reason", std::move(Text)}})
            << '\n';
@@ -996,8 +995,9 @@ workerBatch(const Options &Opt, StringRef Method, A Items,
 static constexpr size_t MaxBatchBytes = 250000;
 static constexpr size_t MaxBatchItems = 128;
 
-static V runWorker(const Options &Opt, StringRef Method, O Item) {
-  auto Batch = workerBatch(Opt, Method, A{std::move(Item)});
+static V runWorker(const Options &Opt, StringRef Method, O Item,
+                   const SourcePlaces &Statement) {
+  auto Batch = workerBatch(Opt, Method, A{std::move(Item)}, Statement);
   return arr(Batch).front();
 }
 
@@ -1059,12 +1059,17 @@ static std::string locateBinding(const Options &Opt, const O &Item,
   return {};
 }
 
-O inspectRewrite(const Options &Opt, const O &Binding, StringRef Inputs) {
+static O bindRewrite(const Options &Opt, StringRef Text, bool Reverse,
+                     SourcePlaces &Statement);
+
+O inspectRewrite(const Options &Opt, StringRef Rewrite, StringRef Inputs) {
+  SourcePlaces Statement;
+  auto Binding = bindRewrite(Opt, Rewrite, /*Reverse=*/false, Statement);
   const auto &Dag = object(Binding, "dag");
   O Item{{"dag", O(Dag)}};
   if (Opt.command == "check") {
     if (!Dag.get("model") && !Dag.get("fixedDivision") && !Dag.get("freeze")) {
-      auto Result = runWorker(Opt, "validate", std::move(Item));
+      auto Result = runWorker(Opt, "validate", std::move(Item), Statement);
       require(obj(Result).getString("status") == "valid",
               "expected validated rule");
     }
@@ -1115,8 +1120,8 @@ O inspectRewrite(const Options &Opt, const O &Binding, StringRef Inputs) {
   std::vector<std::vector<std::string>> Slots;
   size_t Size = 0;
   auto Flush = [&]() {
-    auto Batch =
-        workerBatch(Opt, "eval", A(Items), [&](size_t Index, StringRef Reason) {
+    auto Batch = workerBatch(
+        Opt, "eval", A(Items), Statement, [&](size_t Index, StringRef Reason) {
           return locateBinding(Opt, obj(Items[Index]), Slots[Index], Reason);
         });
     for (const auto &Result : arr(Batch)) {
@@ -1282,7 +1287,8 @@ static std::string describeWidths(const A &Node) {
 // The decoder gives only the first reason, without its operation. Decode each
 // operation and each fact alone to find the one with the same reason.
 static std::string locateDecodeError(const Options &Opt, const O &Dag,
-                                     StringRef Reason) {
+                                     StringRef Reason,
+                                     const SourcePlaces &Statement) {
   const auto &Widths = array(Dag, "inputs"), &Nodes = array(Dag, "nodes");
   const V Zero = A{"lit", 1, "0"};
   std::vector<std::pair<O, SourcePlace>> Items;
@@ -3114,12 +3120,14 @@ static O importSelection(const Options &Opt, const Rewrite &Rule,
   return Binding;
 }
 
-O selectRewriteProof(const Options &Opt, O Binding) {
+static O selectRewriteProof(const Options &Opt, O Binding,
+                            const SourcePlaces &Statement) {
   // A worker result only selects a library lemma. The generated proof checks
   // the same predicate on the complete decoded statement in the kernel.
   if (Opt.command == "prove" || Opt.command == "verify" ||
       Opt.command == "export-lean") {
-    auto Choice = runWorker(Opt, "proofChoice", O(object(Binding, "dag")));
+    auto Choice =
+        runWorker(Opt, "proofChoice", O(object(Binding, "dag")), Statement);
     if (Choice.getAsString())
       Binding["wordSym"] = std::move(Choice);
     else if (auto Index = Choice.getAsInteger())
@@ -3128,6 +3136,11 @@ O selectRewriteProof(const Options &Opt, O Binding) {
       require(Choice == V(nullptr), "invalid proof selector");
   }
   return Binding;
+}
+
+O selectRewriteProof(const Options &Opt, O Binding) {
+  // A function binding has no source map for the scalar rewrite decoder.
+  return selectRewriteProof(Opt, std::move(Binding), {});
 }
 
 // Interning keeps the first of several equal operations. Name that one.
@@ -3147,7 +3160,8 @@ static SourcePlaces canonicalPlaces(const Canonical &Graph,
 
 // Numeric JSON is a named scalar SSA dialect. Resolve references separately
 // for each side before interning the observable DAG, just as for MIR input.
-static O bindJSONRewrite(StringRef Text, bool Reverse) {
+static O bindJSONRewrite(StringRef Text, bool Reverse,
+                         SourcePlaces &Statement) {
   require(Text.size() <= 65536,
           "rewrite too large: the maximum is 65536 bytes");
   // Clear the place before the caller starts the worker.
@@ -3394,15 +3408,17 @@ static O bindJSONRewrite(StringRef Text, bool Reverse) {
   return Binding;
 }
 
-O bindRewrite(const Options &Opt, StringRef Text, bool Reverse) {
+static O bindRewrite(const Options &Opt, StringRef Text, bool Reverse,
+                     SourcePlaces &Statement) {
   require(Text.size() <= 262144 && !Text.contains('\0'),
           "invalid rewrite size or encoding: expected at most 262144 bytes "
           "without a NUL byte");
   DiagnosticPlace Scope;
-  Statement = {};
   SourceMap Map(Text);
-  if (Text.ltrim().starts_with("{"))
-    return selectRewriteProof(Opt, bindJSONRewrite(Text, Reverse));
+  if (Text.ltrim().starts_with("{")) {
+    auto Binding = bindJSONRewrite(Text, Reverse, Statement);
+    return selectRewriteProof(Opt, std::move(Binding), Statement);
+  }
   if (Text.ltrim().starts_with("interleave ") ||
       Text.ltrim().starts_with("banks aarch64"))
     return importAArch64(Opt, Text, Reverse, &Map);
@@ -3817,7 +3833,12 @@ O bindRewrite(const Options &Opt, StringRef Text, bool Reverse) {
     unsupportedRewrite("shared scalable conversion choices");
   }
   bindConversionChoices(Binding, Nodes, Roots);
-  return selectRewriteProof(Opt, std::move(Binding));
+  return selectRewriteProof(Opt, std::move(Binding), Statement);
+}
+
+O bindRewrite(const Options &Opt, StringRef Text, bool Reverse) {
+  SourcePlaces Statement;
+  return bindRewrite(Opt, Text, Reverse, Statement);
 }
 
 // The two functions have the instructions that the rewrite path imports. The

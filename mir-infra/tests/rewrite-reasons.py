@@ -17,6 +17,16 @@ def statements(source, output, guard=("true",)):
                            outputs=[[output, "%x"]]))
 
 
+def bad_cast(side):
+    # The two adds share one canonical node. The bad cast keeps its original position.
+    add = ["%a", "G_ADD", [32], ["%x", "%x"]]
+    rule = dict(inputs=[["%x", 32], ["%b", 8]], guard=["true"], source=[add], target=[add])
+    rule[side].append(["%c", "G_TRUNC", [32], ["%b"]])
+    pair = ["%c", "%x"] if side == "source" else ["%x", "%c"]
+    return (json.dumps(dict(rule, outputs=[["%a", "%a"], pair])), "INVALID_INPUT",
+            f"invalid cast widths: G_TRUNC with operand width 8 and result width 32 in {side} statement 2")
+
+
 def classes(ty, fact):
     """A class fact on a type that names no IEEE format."""
     return (f"inputs %x:_({ty})\npre {fact}\nret %x\n=>\nret %x\n", "UNSUPPORTED",
@@ -65,6 +75,8 @@ cases = {
              "no scalar semantics: G_FSQRT with operand type f32 and result type f32 at line 1"),
     "cast-width": (statements([["%s", "G_TRUNC", [32], ["%b"]]], "%s"), "INVALID_INPUT",
                    "invalid cast widths: G_TRUNC with operand width 8 and result width 32 in source statement 1"),
+    "cast-source": bad_cast("source"),
+    "cast-target": bad_cast("target"),
     "select": (both("; comment\n%r:_(f32) = G_FMA %x(f32), %y(f32), %z(f32)\nret %r\n"), "INVALID_INPUT",
                "no scalar semantics: G_FMA with operand types f32, f32, f32 and result type f32 at line 2"),
     "arity": (statements([["%s", "G_ADD", [32], ["%x"] * 4]], "%s"), "INVALID_INPUT",
@@ -142,6 +154,13 @@ if sys.argv[1] == "prove":
         path.write_text(text)
         answer = run("check", path, code=3 if status == "UNSUPPORTED" else 2)
         assert (answer.get("status", answer.get("code")), answer["reason"]) == (status, reason), (name, answer)
+    # Evaluation should blame the original target line after expanding both literals.
+    Path("division.mir").write_text("inputs %x:_(i32), %y:_(i32)\n%a:_(i32) = G_ADD %x, i32 1\nret %a\n"
+                                    "=>\n%b:_(i32) = G_ADD %x, i32 1\n%c:_(i32) = G_UDIV %b, %y\nret %c\n")
+    Path("division.json").write_text(json.dumps({"%x": "00000001", "%y": "00000002"}))
+    answer = run("eval", "division.mir", "--inputs", "division.json", code=3)
+    assert answer == {"status": "UNSUPPORTED",
+                      "reason": "unsupported divisor: G_UDIV with operand types i32, i32 and result type i32 at line 6"}
     # An annotation needs no memory model. It accepts an access that a proof rejects.
     facts = f"%p KnownBits:{'?' * 63}0 SignBits:1 IsKnownNeverZero:0"
     Path("access.txt").write_text(f"name: @f\n  {facts.replace('%p', '%p:_', 1)}\n")

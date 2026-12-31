@@ -47,7 +47,7 @@ struct Options {
 };
 std::string hexBits(const APInt &Bits);
 [[noreturn]] void unsupportedRewrite(StringRef Reason);
-O inspectRewrite(const Options &Opt, const O &Binding, StringRef Inputs);
+O inspectRewrite(const Options &Opt, StringRef Rewrite, StringRef Inputs);
 O bindRewrite(const Options &Opt, StringRef Text, bool Reverse = false);
 O parseInterface(const Options &Opt, StringRef Text);
 // Select a library theorem or a word rule for the proof of a decoded rule.

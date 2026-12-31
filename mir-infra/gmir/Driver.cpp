@@ -3184,8 +3184,7 @@ struct Session {
     } else {
       auto Text = readFile(File);
       if (opt.command == "check" || opt.command == "eval") {
-        outs() << V(inspectRewrite(opt, bindRewrite(opt, Text), Inputs))
-               << '\n';
+        outs() << V(inspectRewrite(opt, Text, Inputs)) << '\n';
         return 0;
       }
       if (opt.command == "export-lean") {

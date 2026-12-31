@@ -112,6 +112,7 @@ EXCEPTIONS = {
     ("mir-infra/tests/replay-claims.py", "", "8213ae40e6d8d7416daf430c"): "strict replay of a fixed long-chain claim or its malformed variant",
     ("mir-infra/tests/replay-claims.py", "", "7a9578aa69a158bc3087ed90"): "strict replay of a fixed long-chain claim or its malformed variant",
     ("mir-infra/tests/review.py", "", "048944747eddcbf4a35ec7b2"): "strict replay of recorded review evidence",
+    ("mir-infra/tests/rewrite-reasons.py", "", "3cf3bad32fed83920700ae9e"): "fixed inputs for the literal expansion diagnostic at the target division",
     ("mir-infra/tests/rewrite-witness.py", "", "aed725c136369191635c6c26"): "evaluate the recorded certificate counterexample",
     ("mir-infra/tests/rewrite.py", "json_inputs", "ac22562d0216509b36028469"): "explicit carry and sum regression",
     ("mir-infra/tests/rewrite.py", "lane_inputs", "99b1dc324a5678de69b12a5f"): "explicit vector lane and extension regressions",
