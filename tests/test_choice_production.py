@@ -16,7 +16,8 @@ import native_report
 import pass_captures
 import region_fixtures as fx
 from slots import each, slot
-from test_flags import AXIOMS, environment, gmir, replay
+from gmir_cli import environment, gmir, replay
+from test_flags import AXIOMS
 
 PROVED, REFUTED = "PROVED", "REFUTED"
 LLC = fx.LLC

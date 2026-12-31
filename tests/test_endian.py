@@ -9,7 +9,7 @@ import load_cases
 import store_cases
 import test_memory_contract
 import vector_ops_cases
-from test_region_report import replay
+from gmir_cli import replay
 
 
 def big(text):

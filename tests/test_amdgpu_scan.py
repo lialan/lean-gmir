@@ -6,8 +6,7 @@ import unittest
 
 import native_report
 import region_fixtures as fx
-from test_region_report import replay
-from test_regions import gmir
+from gmir_cli import gmir, replay
 from test_smin3 import RETURN, VGPRPairs, PIN, TARGET
 import test_scalar_pairs
 from gfx1250.capture import verify

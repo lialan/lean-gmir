@@ -15,7 +15,7 @@ import mode_cases
 from float_site_cases import CASES
 from mode_cases import KINDS, moded
 from float_cases import LEAN
-from test_regions import gmir
+from gmir_cli import gmir
 
 
 class Lean(unittest.TestCase):

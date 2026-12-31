@@ -5,7 +5,8 @@ import tempfile
 import unittest
 
 from region_fixtures import module, pairs
-from test_regions import BIN, gmir
+from gmir_cli import gmir
+from region_fixtures import BIN
 
 TARGET = """--- |
   target triple = "{}"

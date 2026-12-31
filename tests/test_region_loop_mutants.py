@@ -10,7 +10,7 @@ import tempfile
 import unittest
 
 import region_fixtures as fx
-from test_regions import gmir
+from gmir_cli import gmir
 
 
 def setUpModule():

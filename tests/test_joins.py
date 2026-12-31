@@ -23,8 +23,7 @@ import test_flags
 from flag_cases import PROVED, REFUTED
 from lean_audit import check_axioms
 from slots import each
-from test_region_report import environment, replay
-from test_regions import gmir
+from gmir_cli import environment, gmir, replay
 
 LLC = os.environ.get("GMIR_LLC") or shutil.which("llc")
 INPUT = combiner_cases.INPUT

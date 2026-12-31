@@ -9,7 +9,8 @@ import join_cases
 import legal_mir
 import mode_cases
 from control_cases import branch, graph
-from test_flags import AXIOMS, environment, gmir, replay
+from gmir_cli import environment, gmir, replay
+from test_flags import AXIOMS
 
 INPUTS = """bb.0:
 %x:_(i32) = COPY $vgpr0

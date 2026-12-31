@@ -8,8 +8,7 @@ import native_report
 import region_fixtures as fx
 from test_machine_add import INPUT, ARGS
 from test_region_compose import AXIOMS
-from test_region_report import replay
-from test_regions import gmir
+from gmir_cli import gmir, replay
 
 
 def capture(stop):

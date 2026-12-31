@@ -16,8 +16,7 @@ import region_fixtures as fx
 import scalar_cases
 import test_flags
 from test_fields import SHARDS
-from test_region_report import environment
-from test_regions import gmir
+from gmir_cli import environment, gmir
 
 
 def changed(source, target):

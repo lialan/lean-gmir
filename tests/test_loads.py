@@ -13,8 +13,7 @@ import native_report
 import region_fixtures as fx
 import store_cases
 import test_memory
-from test_region_report import environment, replay
-from test_regions import gmir
+from gmir_cli import environment, gmir, replay
 
 CASES = load_cases.build()
 

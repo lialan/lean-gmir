@@ -22,8 +22,7 @@ from vector_passes import (CHANGED_UPSTREAM, COMBINER, INPUT, LEGALIZER, PIN, PO
 from flag_cases import PROVED, REFUTED
 from lean_audit import check_axioms
 from slots import each
-from test_region_report import environment, replay
-from test_regions import gmir
+from gmir_cli import environment, gmir, replay
 from test_vector import machine_errors
 if __package__:  # loaded as tests.<module> (python -m unittest tests.<module>)
     from .library_isolation import real_library_check

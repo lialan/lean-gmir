@@ -9,8 +9,8 @@ import legal_mir
 import memory_cases
 from test_region_compose import diamonds, spin
 from test_region_lean_binding import joined
-from test_region_report import replay
-from test_regions import RETURN, gmir
+from gmir_cli import gmir, replay
+from test_regions import RETURN
 
 
 def cut(flag):

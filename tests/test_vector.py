@@ -16,6 +16,7 @@ import native_report
 import region_fixtures as fx
 import test_flags
 import vector_cases
+from gmir_cli import environment, gmir
 from lean_audit import check_axioms
 from vector_cases import lanes_of
 
@@ -158,8 +159,8 @@ class Production(test_flags.Pairs, unittest.TestCase):
         here = Path(tempfile.mkdtemp(prefix=folder + "-", dir=self.root))
         for side, which in enumerate(("before", "after")):
             (here / (which + ".mir")).write_text(self.MODULE({n: c[side] for n, c in cases.items()}))
-        done = test_flags.gmir("diff", here / "before.mir", here / "after.mir", "--forward", "--output", here / "out",
-                               env=test_flags.environment({}))
+        done = gmir("diff", here / "before.mir", here / "after.mir", "--forward", "--output", here / "out",
+                    env=environment({}))
         native_report.completed(done)
         return here / "out", native_report.functions(here / "out")
 

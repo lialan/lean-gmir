@@ -4,7 +4,7 @@ import tempfile
 import unittest
 
 from tests.live_repo import verify
-from test_regions import BIN
+from region_fixtures import BIN
 
 MIR = """# RUN: llc -mtriple=aarch64 -run-pass=legalizer %s -o - | FileCheck %s
 ---

@@ -18,8 +18,8 @@ import bulk_cases
 import store_cases
 from slots import each
 from test_region_compose import AXIOMS, diamonds
-from test_region_report import compared, environment
-from test_regions import frozen, gmir
+from gmir_cli import compared, environment, gmir
+from test_regions import frozen
 
 STATE = {}
 

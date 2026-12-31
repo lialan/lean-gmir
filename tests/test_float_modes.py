@@ -20,7 +20,8 @@ from float_verdicts import run_legal, unanswered
 from float_cases import LEAN
 from mode_cases import KINDS, LIMITS, limited, moded
 from slots import each, slot
-from test_flags import AXIOMS, environment, gmir, replay
+from gmir_cli import environment, gmir, replay
+from test_flags import AXIOMS
 from test_float_inventory import compiler, need
 
 PROVED, REFUTED = "PROVED", "REFUTED"

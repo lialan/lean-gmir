@@ -17,8 +17,7 @@ from control_cases import END, HEAD, branch, graph as control
 from division_cases import arm, lowered
 import slots
 from slots import slot
-from test_region_report import compared, replay
-from test_regions import gmir
+from gmir_cli import compared, gmir, replay
 
 
 def setUpModule():

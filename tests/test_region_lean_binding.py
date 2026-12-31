@@ -4,7 +4,7 @@ import unittest
 
 import region_fixtures as fx
 from test_region_compose import AXIOMS, diamonds
-from test_region_report import compared
+from gmir_cli import compared
 
 HEAD = ["bb.0:", "liveins: $sgpr0, $sgpr1", "%0:_(i32) = COPY $sgpr0", "%1:_(i32) = COPY $sgpr1",
         "%2:_(i32) = G_CONSTANT i32 0", "%3:_(i32) = G_CONSTANT i32 255", "%4:_(i32) = G_CONSTANT i32 15"]

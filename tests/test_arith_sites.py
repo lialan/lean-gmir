@@ -16,7 +16,7 @@ from float_arith_cases import arithmetic_cases
 from arith_site_cases import ARITH, COMPARE, inverse, swapped
 from float_cases import FRACTION, INFINITY, LEAN, WIDTH
 from lean_audit import AXIOMS, axiom_rows
-from test_regions import gmir
+from gmir_cli import gmir
 
 
 class Tables(unittest.TestCase):

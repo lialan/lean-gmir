@@ -10,7 +10,7 @@ import unittest
 import float_memory_cases as cases
 import float_pairs
 import native_report
-from test_regions import gmir
+from gmir_cli import gmir
 if __package__:
     from .library_isolation import real_library_check
 else:

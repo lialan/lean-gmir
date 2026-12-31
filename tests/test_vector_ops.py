@@ -9,9 +9,9 @@ import unittest
 
 import native_report
 import region_fixtures as fx
-import test_flags
 import test_vector
 import vector_ops_cases
+from gmir_cli import environment, gmir
 from lean_audit import check_axioms
 from test_vector import agree, entry_types, function_of, lean, machine_errors
 
@@ -136,8 +136,8 @@ class Production(test_vector.Production):
             text = self.MODULE({n: self.cases[n][which == "after"] for n in names})
             self.assertEqual(text.count('datalayout = "e-'), 1)
             (self.root / f"big-{which}.mir").write_text(text.replace('datalayout = "e-', 'datalayout = "E-'))
-        done = test_flags.gmir("diff", self.root / "big-before.mir", self.root / "big-after.mir", "--forward",
-                               "--output", self.root / "big", env=test_flags.environment({}))
+        done = gmir("diff", self.root / "big-before.mir", self.root / "big-after.mir", "--forward",
+                    "--output", self.root / "big", env=environment({}))
         native_report.completed(done)
         rows = native_report.functions(self.root / "big")
         self.assertEqual({n: (r["status"], r["reason"]) for n, r in rows.items()},

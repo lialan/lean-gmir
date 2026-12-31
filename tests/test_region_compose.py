@@ -11,8 +11,7 @@ import unittest
 import legal_pairs
 import native_report
 import region_fixtures as fx
-from test_region_report import compared
-from test_regions import gmir
+from gmir_cli import compared, gmir
 if __package__:  # loaded as tests.<module> (python -m unittest tests.<module>)
     from .library_isolation import real_library_check
 else:

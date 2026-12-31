@@ -5,7 +5,8 @@ import tempfile
 import unittest
 
 from tests.live_repo import verify
-from test_regions import BIN, gmir
+from gmir_cli import gmir
+from region_fixtures import BIN
 
 
 class RecentFixtures(unittest.TestCase):

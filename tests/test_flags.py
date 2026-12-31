@@ -16,8 +16,7 @@ import legal_pairs
 import native_report
 from slots import each, slot
 from test_region_compose import AXIOMS
-from test_region_report import environment, replay
-from test_regions import gmir
+from gmir_cli import environment, gmir, replay
 if __package__:  # loaded as tests.<module> (python -m unittest tests.<module>)
     from .library_isolation import real_library_check
 else:

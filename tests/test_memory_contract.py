@@ -11,8 +11,7 @@ import legal_pairs
 import native_report
 import region_fixtures as fx
 from slots import each
-from test_region_report import replay
-from test_regions import gmir
+from gmir_cli import gmir, replay
 
 MODEL = dict(model="sequential", scope="one-execution-context", interference="no-other-agent", spaces=[1])
 LOAD = ["%0:_(p1) = COPY $vgpr0_vgpr1", "%1:_(i32) = {}(load ({}), align 4, addrspace 1)", "%2:_(i32) = G_CONSTANT i32 {}",

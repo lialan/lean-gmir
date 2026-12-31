@@ -576,7 +576,7 @@ STRUCTURAL = {
     "tests.float_verdicts.Forged.step", "tests.pointer_cases.step",
     "tests.test_float_inventory.Rejected.test_evidence_that_lost_a_flag.replay",
     "tests.test_region_discovery.replay",
-    "tests.test_region_report.replay", "tests.test_flags.replay", "tests.test_memory.replay",
+    "tests.gmir_cli.replay",
     "tests.test_region_realign.run", "tests.run_groups.Runner.run", "unittest.TextTestRunner.run",
     "tests.test_forms.Production.replay",
     "tests.test_divisions.Production.test_evidence_about_another_division_is_rejected.step",

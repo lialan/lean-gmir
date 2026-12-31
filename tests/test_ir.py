@@ -4,7 +4,7 @@ import subprocess
 import tempfile
 import unittest
 
-from test_regions import BIN
+from region_fixtures import BIN
 
 IR = """define <vscale x 2 x ptr> @addresses(<vscale x 2 x ptr> %p) {
   %d = getelementptr i32, <vscale x 2 x ptr> %p, i64 3

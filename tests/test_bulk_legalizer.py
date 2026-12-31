@@ -17,8 +17,7 @@ import unittest
 import region_fixtures as fx
 from slots import each
 import test_memory_kernel
-from test_region_report import environment
-from test_regions import gmir
+from gmir_cli import environment, gmir
 
 FIXTURE = fx.ROOT / "tests/gmir/fixtures/bulk-legalizer"
 # Function: (operation before the pass, old text after the pass, its mutant, end of the mutant).

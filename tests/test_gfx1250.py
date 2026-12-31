@@ -11,8 +11,7 @@ import native_report
 import region_fixtures as fx
 from gfx1250 import capture
 from slots import each, slot
-from test_region_report import replay
-from test_regions import gmir
+from gmir_cli import gmir, replay
 
 FROZEN = "1e4cc977e42b6f81ab9079aae85b5ad3ca64f18518f8d34e79593f1d8f4d783f"
 TARGET = ["-mtriple=amdgcn-amd-amdhsa", "-mcpu=gfx1250", "-mattr=+wavefrontsize32"]

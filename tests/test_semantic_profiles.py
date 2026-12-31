@@ -5,8 +5,8 @@ import unittest
 
 import native_report
 import region_fixtures as fx
-from test_region_report import replay
-from test_regions import RETURN, gmir
+from gmir_cli import gmir, replay
+from test_regions import RETURN
 
 
 def setUpModule():

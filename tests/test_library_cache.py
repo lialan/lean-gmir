@@ -19,6 +19,9 @@ SAFE = ("TemporaryDirectory", "addCleanup", "Path")
 def named(node, name):
     """True if `node` is a call of, or a reference to, `name` or `<module>.name`."""
     node = node.func if isinstance(node, ast.Call) else node
+    if "." in name:
+        return (isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name)
+                and f"{node.value.id}.{node.attr}" == name)
     return (node.attr if isinstance(node, ast.Attribute) else getattr(node, "id", None)) == name
 
 
@@ -26,20 +29,24 @@ def named(node, name):
 def imported_strict(module):
     """strict_names() of the module-level functions of another test module, without the functions that it imports."""
     tree = ast.parse((ROOT / "tests" / f"{module}.py").read_text())
-    return strict_names(tree, ()) & {n.name for n in tree.body if isinstance(n, ast.FunctionDef)}
+    return strict_names(tree, imports=False) & {n.name for n in tree.body if isinstance(n, ast.FunctionDef)}
 
 
-def strict_names(tree, imports=(ast.ImportFrom,)):
+def strict_names(tree, imports=True):
     """The names of the functions of a module whose source matches library_isolation.CONTENT, or that call such
-    a function (also indirectly). A function that the module imports from another test module counts too, under the
-    name that it has here. The match is by name, so it can only find more functions."""
+    a function (also indirectly). Include helpers imported from test modules or gmir_cli under their local names.
+    The match is by name, so it can only find more functions."""
     defs = {}
     for n in ast.walk(tree):
         if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)):
             defs.setdefault(n.name, []).append(n)
     marked = {k for k, v in defs.items() if any(library_isolation.CONTENT.search(ast.unparse(d)) for d in v)}
     for n in ast.walk(tree):
-        if isinstance(n, imports) and (n.module or "").startswith("test_"):
+        if imports and isinstance(n, ast.Import):
+            for alias in n.names:
+                if alias.name == "gmir_cli":
+                    marked.update(f"{alias.asname or alias.name}.{name}" for name in imported_strict(alias.name))
+        if imports and isinstance(n, ast.ImportFrom) and (n.module == "gmir_cli" or (n.module or "").startswith("test_")):
             strict = imported_strict(n.module)
             marked |= {a.asname or a.name for a in n.names if a.name in strict}
     calls = {k: {c for d in v for c in ast.walk(d) if isinstance(c, ast.Call)} for k, v in defs.items()}
@@ -156,14 +163,20 @@ class Isolation(unittest.TestCase):
             "    def test_a(self):\n        self.reject({})\n": ["A.test_a"],
             "class A(unittest.TestCase):\n    def reject(self, body):\n        self.cli('replay', body, code=1)\n"
             "    @real_library_check\n    def test_a(self):\n        self.reject({})\n": [],
-            # A strict replay of another test module, under its name there and under another name.
-            "from test_region_report import environment, replay\n"
+            # A strict replay through shared helpers and aliases.
+            "from gmir_cli import replay as again\ndef helper(): again(out)\n"
+            "class A(unittest.TestCase):\n    def test_a(self): helper()\n": ["A.test_a"],
+            "import gmir_cli as cli\nclass A(unittest.TestCase):\n    def test_a(self): cli.replay(out)\n": ["A.test_a"],
+            "from gmir_cli import compared as compare\nclass A(unittest.TestCase):\n    @classmethod\n"
+            "    def setUpClass(cls): compare(tmp, cases)\n    def test_a(self): pass\n": ["A.test_a"],
+            "from gmir_cli import environment, replay\n"
             "class A(unittest.TestCase):\n    def test_a(self):\n        replay(out)\n": ["A.test_a"],
-            "from test_region_report import replay as again\nclass A(unittest.TestCase):\n    @classmethod\n"
+            "from gmir_cli import replay as again\nclass A(unittest.TestCase):\n    @classmethod\n"
             "    def setUpClass(cls):\n        again(out)\n    def test_a(self): pass\n": ["A.test_a"],
-            "from test_region_report import environment\n"
+            "from gmir_cli import environment\n"
             "class A(unittest.TestCase):\n    def test_a(self):\n        environment({})\n": [],
             # `replay` of the worker is another function.
+            "import gmir_cli as cli\nclass A(unittest.TestCase):\n    def test_a(self): worker.replay(out)\n": [],
             "from worker import replay\nclass A(unittest.TestCase):\n    def test_a(self):\n        replay(out)\n": [],
             # A setUpClass that replays protects each test of its class.
             "class A(unittest.TestCase):\n    @classmethod\n    def setUpClass(cls):\n        region_replay.strict(o)\n"

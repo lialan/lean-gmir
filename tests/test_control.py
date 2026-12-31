@@ -14,7 +14,7 @@ import region_fixtures as fx
 import test_flags
 from flag_cases import OPEN, PROVED, REFUTED
 from lean_audit import check_axioms
-from test_regions import gmir
+from gmir_cli import gmir
 if __package__:  # loaded as tests.<module> (python -m unittest tests.<module>)
     from .library_isolation import real_library_check
 else:

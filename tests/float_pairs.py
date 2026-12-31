@@ -12,8 +12,7 @@ import float_cases
 import float_verdicts
 import mode_cases
 from lean_audit import AXIOMS, axiom_rows
-from test_region_report import replay
-from test_regions import gmir
+from gmir_cli import gmir, replay
 
 ROOT = fx.ROOT
 DECIDED = native_report.DECIDED

@@ -21,8 +21,7 @@ import native_report
 import region_fixtures as fx
 from slots import each
 from test_historical_loads import expected_output, function_body, same_output
-from test_region_report import environment, replay
-from test_regions import gmir
+from gmir_cli import environment, gmir, replay
 
 FIXTURE = fx.ROOT / "tests/gmir/fixtures/memory-only-kernel"
 NAME = "shuffle_vector_to_copy"

@@ -15,8 +15,7 @@ import region_fixtures as fx
 import store_cases
 import test_flags
 from slots import each
-from test_region_report import replay
-from test_regions import gmir
+from gmir_cli import gmir, replay
 
 CASES = memory_cases.build()
 JOBS = int(os.environ.get("GMIR_TEST_JOBS") or 4)     # tests/test_memory_kernel.py uses it.

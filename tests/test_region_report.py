@@ -2,8 +2,6 @@
 
 Only a function theorem or refutation can decide a function claim. Strict replay rejects a report with another claim.
 """
-import json
-import os
 from pathlib import Path
 import tempfile
 import unittest
@@ -12,7 +10,7 @@ import legal_pairs
 import native_report
 import region_fixtures as fx
 from slots import each
-from test_regions import gmir
+from gmir_cli import compared, environment, gmir
 
 
 def setUpModule():
@@ -26,12 +24,6 @@ NAMES = ("field_kept", "two_adjacent", "field_kept_wrong", "two_consumers_wrong"
 RUNS = {"default": [], "total": ["--total"]}
 
 
-def environment(extra):
-    env = {k: v for k, v in os.environ.items()
-           if k not in ("GMIR_CONCLUSION", "GMIR_TRANSPORT", "GMIR_LEAN_SECONDS", "GMIR_CHUNK_CACHE")}
-    return {**env, **extra}
-
-
 def sources():
     pairs = fx.pairs()
     # Both sides keep a field with the size 0. LLVM defines no result for it, so no execution can decide the function.
@@ -40,26 +32,6 @@ def sources():
         pairs[name] = tuple(fx.block(field + s + "\n%r = G_XOR %b, %y", "%r %k", 2)
                             for s in ("%a = G_AND %x, #255\n%b = G_AND %a, #15", f"%b = G_AND %x, #{mask}"))
     return {n: pairs[n] for n in NAMES}
-
-
-def replay(path):
-    """Strict replay through the CLI. Return the exit code, the answer and stderr."""
-    run = gmir("replay", "--evidence", path, "--strict", env=environment({}))
-    return run.returncode, json.loads(run.stdout) if run.returncode == 0 else None, run.stderr
-
-
-def compared(root, functions, *flags, module=fx.module, **form):
-    """`gmir diff --forward` for name -> (old lines, new lines) in a fresh directory below `root`, and strict replay.
-
-    Return the evidence directory, the rows of the report and the manifests of the replay, by name.
-    """
-    here = Path(tempfile.mkdtemp(dir=root))
-    for k, side in enumerate(("before", "after")):
-        (here / (side + ".mir")).write_text(module({n: p[k] for n, p in functions.items()}, **form))
-    out = here / "out"
-    run = gmir("diff", here / "before.mir", here / "after.mir", "--forward", *flags, "--output", out, env=environment({}))
-    native_report.completed(run)
-    return out, native_report.functions(out), {x["name"]: x for x in native_report.accepted(out, replay(out))}
 
 
 class Basis(unittest.TestCase):

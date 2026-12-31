@@ -14,7 +14,7 @@ import native_report
 import region_fixtures as fx
 from lean_audit import AXIOMS, axiom_rows
 from float_site_cases import BITS, CASES, GAPS, HISTORY
-from test_regions import gmir
+from gmir_cli import gmir
 
 ROOT = Path(__file__).resolve().parents[1]
 

@@ -8,8 +8,7 @@ import unittest
 
 import native_report
 import region_fixtures as fx
-from test_region_report import replay
-from test_regions import gmir
+from gmir_cli import gmir, replay
 
 FIXTURE = fx.ROOT / "tests/gmir/fixtures/phase211-smin3"
 TARGET = ["-mtriple=amdgcn-amd-amdhsa", "-mcpu=gfx1250", "-mattr=+wavefrontsize32"]

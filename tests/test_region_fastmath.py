@@ -23,8 +23,7 @@ from flag_ledger import AXIOM_LISTS, CONVERSIONS, LEDGER, MINIMUM, UNDECIDED
 from float_reject_cases import FLAGS
 from region_fastmath_cases import CHOICES, GAPS, LICENCES, PAIRS, binary, literal
 from lean_audit import AXIOMS, axiom_rows
-from test_region_report import replay
-from test_regions import gmir
+from gmir_cli import gmir, replay
 
 if __package__:
     from .library_isolation import real_library_check

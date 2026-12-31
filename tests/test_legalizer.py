@@ -10,8 +10,7 @@ import unittest
 import region_fixtures as fx
 import native_report
 from slots import each
-from test_region_report import replay
-from test_regions import gmir
+from gmir_cli import gmir, replay
 
 RUN = "llc -mtriple=amdgcn-amd-amdhsa -mcpu={} -run-pass=legalizer %s"
 CPUS = "gfx900", "gfx1250"

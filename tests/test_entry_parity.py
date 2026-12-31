@@ -20,8 +20,8 @@ import live_repo
 import native_report
 import region_fixtures as fx
 from slots import each
-from test_region_report import replay
-from test_regions import BIN, gmir
+from gmir_cli import gmir, replay
+from region_fixtures import BIN
 
 FORWARD, REVERSE = "new_refines_old", "old_refines_new"
 FIELDS = ("semanticKey", "status", "direction")

@@ -246,6 +246,12 @@ class NoFuzzing(unittest.TestCase):
                            "def inspect(unittest): unittest.TextTestRunner().run(row)\n",
                            lambda n, _: errors.append(n), None)
         self.assertEqual(errors, [3, 4])
+        errors.clear()
+        gate.python_source("from gmir_cli import replay as again\ndef outer(): again(row)\n"
+                           "import gmir_cli as cli\ndef nested(): cli.replay(row)\n"
+                           "def shadow(cli): cli.replay(row)\nfrom worker import replay\nreplay(row)\n",
+                           lambda n, _: errors.append(n), "tests/test_x.py")
+        self.assertEqual(sorted(errors), [5, 7])
         for path, source in [
             ("tests/other_verdicts.py", "class Forged:\n def use(self): self.step(row)"),
             ("mir-infra/pointer_cases.py", "def step(x): return x\nstep(row)"),

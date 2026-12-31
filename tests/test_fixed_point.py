@@ -21,7 +21,7 @@ if __package__:  # loaded as tests.<module> (python -m unittest tests.<module>)
     from .library_isolation import real_library_check
 else:
     from library_isolation import real_library_check
-from test_regions import gmir
+from gmir_cli import gmir
 CHOICES = fixed_cases.choices()
 NAMES = [f"G_{sign}{op}FIX{sat}" for sat in ("", "SAT") for op in ("MUL", "DIV") for sign in "SU"]
 

@@ -1,7 +1,7 @@
 """Phase 2.11 B. Requirements of original GMIR, before any checked target lowering."""
 import unittest
 
-from test_regions import gmir
+from gmir_cli import gmir
 from test_smin3 import FIXTURE
 
 NAME = "amdgpu-gmir-v1"

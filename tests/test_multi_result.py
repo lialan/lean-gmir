@@ -10,8 +10,7 @@ import legal_pairs
 import native_report
 import region_fixtures as fx
 from slots import each, slot
-from test_region_report import environment, replay
-from test_regions import gmir
+from gmir_cli import environment, gmir, replay
 
 # Each shard runs `gmir diff` and then strict replay on its own part of the pairs.
 SHARDS = 6

@@ -24,8 +24,7 @@ import test_flags
 import wide_cases
 from flag_cases import PROVED, REFUTED
 from slots import each
-from test_region_report import environment, replay
-from test_regions import gmir
+from gmir_cli import environment, gmir, replay
 CAPTURE = fx.FROZEN / "combine-binop"
 # Function: (old text, new text) of its mutant in the recorded output.
 MUTANTS = {

@@ -16,8 +16,7 @@ import region_fixtures as fx
 import store_cases
 import test_memory
 from slots import each
-from test_memory import replay
-from test_regions import gmir
+from gmir_cli import gmir, replay
 
 CASES = store_cases.build()
 def select(*ids):

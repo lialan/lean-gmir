@@ -16,7 +16,8 @@ import region_fixtures as fx
 from float_cases import declared
 from slots import each, slot
 from test_choice_production import run_texts
-from test_flags import AXIOMS, environment, gmir
+from gmir_cli import environment, gmir
+from test_flags import AXIOMS
 from test_float_inventory import compiler, need
 
 PROVED, LICENSED, REFUTED = native_report.DECIDED

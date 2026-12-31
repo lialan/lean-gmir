@@ -9,8 +9,7 @@ import unittest
 
 import native_report
 import region_fixtures as fx
-from test_region_report import replay
-from test_regions import gmir
+from gmir_cli import gmir, replay
 if __package__:  # loaded as tests.<module> (python -m unittest tests.<module>)
     from .library_isolation import real_library_check
 else:

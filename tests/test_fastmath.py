@@ -22,7 +22,7 @@ from float_cases import live
 from float_verdicts import (AXIOMS, LICENSED, PROVED, REFUTED, REJECTED, Verdicts, evident, modules, rejected, run_lean, run_legal,
                             run_texts, unanswered)
 from slots import each, slot
-from test_flags import environment, gmir, replay
+from gmir_cli import environment, gmir, replay
 from test_float_inventory import compiler, need
 from test_region_convert import in_environment
 

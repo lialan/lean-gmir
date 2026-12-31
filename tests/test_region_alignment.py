@@ -12,7 +12,7 @@ import unittest
 import command_time
 import native_report
 import region_fixtures as fx
-from test_regions import gmir
+from gmir_cli import gmir
 
 LLC = fx.LLC
 # The compiler of the product. It writes captures, and `mir` reads them.

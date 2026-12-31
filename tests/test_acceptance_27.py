@@ -23,7 +23,7 @@ import pr_capture
 from flag_cases import PROVED, REFUTED
 from slots import each
 from test_entry_parity import FIELDS, FORWARD, REVERSE, claims, replayed, statements
-from test_regions import gmir
+from gmir_cli import gmir
 
 
 

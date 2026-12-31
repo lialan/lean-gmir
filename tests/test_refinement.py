@@ -11,8 +11,7 @@ import region_fixtures as fx
 import refinement_cases
 from slots import each
 from test_region_compose import AXIOMS
-from test_region_report import compared, environment, replay
-from test_regions import gmir
+from gmir_cli import compared, environment, gmir, replay
 
 
 def setUpModule():

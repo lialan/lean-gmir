@@ -11,8 +11,7 @@ import unittest
 import native_report
 import region_fixtures as fx
 from test_region_compose import diamonds
-from test_region_report import compared
-from test_regions import gmir
+from gmir_cli import compared, gmir
 
 COUNT = 32
 

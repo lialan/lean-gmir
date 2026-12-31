@@ -7,7 +7,7 @@ import tempfile
 import unittest
 
 import region_fixtures as fx
-from test_region_report import compared
+from gmir_cli import compared
 
 RET = "S_ENDPGM 0, implicit $vgpr0"
 # A shared instruction `s` stands between the two members of the changed fragment on the old side only.

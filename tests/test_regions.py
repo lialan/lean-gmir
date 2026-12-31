@@ -2,13 +2,12 @@
 import json
 from pathlib import Path
 import re
-import subprocess
 import tempfile
 import unittest
 
 import native_report
 import region_fixtures as fx
-from region_fixtures import BIN
+from gmir_cli import gmir
 if __package__:  # loaded as tests.<module> (python -m unittest tests.<module>)
     from .library_isolation import real_library_check
 else:
@@ -70,10 +69,6 @@ def cases():
 
 UNWRITTEN = ("no proof, and no counterexample because the tool does not use a fact of the LLVM IR: "
              "a load of private memory that the entry function did not write")
-
-
-def gmir(*args, **kw):
-    return subprocess.run([str(BIN), *map(str, args)], capture_output=True, text=True, **kw)
 
 
 @real_library_check

@@ -18,8 +18,7 @@ from lean_audit import check_axioms
 from slots import each
 import test_flags
 from test_region_compose import AXIOMS
-from test_region_report import environment, replay
-from test_regions import gmir
+from gmir_cli import environment, gmir, replay
 
 SOURCES = [(fx.ROOT / "tests" / name).read_text() for name in ("RegionReading.lean", "RegionRange.lean", "RegionScalars.lean")]
 # The old side has an operation without a result for some operands.

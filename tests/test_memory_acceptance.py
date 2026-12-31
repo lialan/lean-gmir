@@ -21,7 +21,7 @@ import test_stores
 from flag_cases import PROVED, REFUTED
 from slots import each
 from test_entry_parity import FIELDS, FORWARD, claims, replayed, statements
-from test_regions import gmir
+from gmir_cli import gmir
 from test_memory import chosen, TablePairs
 
 CASES = acceptance_cases.build()

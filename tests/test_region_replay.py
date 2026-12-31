@@ -11,8 +11,7 @@ import unittest
 import native_report
 import region_fixtures as fx
 from slots import each
-from test_region_report import compared, replay
-from test_regions import gmir
+from gmir_cli import compared, gmir, replay
 
 
 def setUpModule():

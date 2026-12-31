@@ -3,7 +3,7 @@ import tempfile
 import unittest
 
 import region_fixtures as fx
-from test_region_report import compared
+from gmir_cli import compared
 
 
 def isolated_pair():

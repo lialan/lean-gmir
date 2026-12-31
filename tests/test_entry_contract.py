@@ -9,8 +9,8 @@ import choice_cases
 import float_memory_cases
 import legal_mir
 import vector_store_cases
-from test_region_report import replay
-from test_regions import RETURN, gmir
+from gmir_cli import gmir, replay
+from test_regions import RETURN
 
 
 def examples():

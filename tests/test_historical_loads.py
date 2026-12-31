@@ -13,8 +13,7 @@ import native_report
 import region_fixtures as fx
 import test_memory_forms
 from flag_cases import PROVED, REFUTED
-from test_region_report import environment, replay
-from test_regions import gmir
+from gmir_cli import environment, gmir, replay
 
 FIXTURE = fx.ROOT / "tests/gmir/fixtures/zextload-from-and"
 

@@ -10,7 +10,7 @@ import native_report
 import region_fixtures as fx
 import register_view_cases
 import test_vector
-from test_region_report import replay
+from gmir_cli import replay
 from test_vector import machine_errors
 
 

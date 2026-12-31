@@ -14,7 +14,7 @@ import object_cases
 import region_fixtures as fx
 from slots import each
 from test_memory_contract import diff
-from test_region_report import replay
+from gmir_cli import replay
 
 # Name in object_cases.py to verdict. The mask of global_mask_weak changes nothing if the linker gives 16 bytes of alignment.
 CLAIMS = dict(frame_chain="PROVED", frame_offsets="REFUTED", frame_objects="REFUTED", global_chain="PROVED", global_offsets="REFUTED",
