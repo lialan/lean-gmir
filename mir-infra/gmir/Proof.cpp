@@ -404,6 +404,67 @@ static void emitLaneIndex(raw_ostream &S, const O &Dag) {
     | split <;> simp (disch := omega) only [ite_eq_left, ite_eq_right]
 )";
 }
+// The operations that GMIR/WordArith.lean writes as linear arithmetic.
+static bool isWordOperation(StringRef Op) {
+  return Op.starts_with("G_ICMP:") ||
+         llvm::is_contained({"G_MERGE_VALUES", "G_UNMERGE_VALUES",
+                             "G_TRUNC",        "G_ZEXT",
+                             "G_SEXT",         "G_LSHR",
+                             "G_ASHR",         "G_SHL",
+                             "G_AND",          "G_OR",
+                             "G_XOR",          "G_ADD",
+                             "G_SUB",          "G_SELECT",
+                             "G_UADDO",        "G_USUBO",
+                             "G_SADDO",        "G_SSUBO",
+                             "G_UMULO",        "G_SMULO",
+                             "require"},
+                            Op);
+}
+// Each overflow flag has only one use: a comparison with zero that guards a
+// result. This is the form of nuw and nsw.
+static bool onlyGuards(const O &Dag) {
+  const auto &Nodes = array(Dag, "nodes");
+  auto IsResult = [](const V &Value, unsigned Node, unsigned Result) {
+    const auto &Ref = arr(Value);
+    return Ref[0] == "n" && integer(Ref[1]) == Node &&
+           integer(Ref[2]) == Result;
+  };
+  // Test each use of a result as an operand. An output is never permitted.
+  auto EachUse = [&](unsigned Node, unsigned Result, auto Permitted) {
+    for (const auto &Output : array(Dag, "outputs"))
+      for (const auto &Value : arr(Output))
+        if (IsResult(Value, Node, Result))
+          return false;
+    bool Used = false;
+    for (unsigned User = 0; User < Nodes.size(); ++User) {
+      const auto &Args = arr(arr(Nodes[User])[2]);
+      for (unsigned Slot = 0; Slot < Args.size(); ++Slot)
+        if (IsResult(Args[Slot], Node, Result)) {
+          Used = true;
+          if (!Permitted(User, Slot))
+            return false;
+        }
+    }
+    return Used;
+  };
+  auto IsGuard = [&](unsigned User, unsigned Slot) {
+    return Slot == 0 && arr(Nodes[User])[0] == "require";
+  };
+  auto IsTest = [&](unsigned User, unsigned Slot) {
+    const auto &Args = arr(arr(Nodes[User])[2]);
+    if (arr(Nodes[User])[0] != "G_ICMP:eq")
+      return false;
+    const auto &Zero = arr(Args[1 - Slot]);
+    return Zero[0] == "lit" && Zero[2] == "0" && EachUse(User, 0, IsGuard);
+  };
+  for (unsigned I = 0; I < Nodes.size(); ++I)
+    if (llvm::is_contained(
+            {"G_UADDO", "G_USUBO", "G_SADDO", "G_SSUBO", "G_UMULO", "G_SMULO"},
+            *arr(Nodes[I])[0].getAsString()) &&
+        !EachUse(I, 1, IsTest))
+      return false;
+  return true;
+}
 // A selection between all ones and a count, as in appendScalar.
 static bool hasScan(const A &Nodes) {
   return llvm::any_of(Nodes, [&](const V &Node) {
@@ -610,14 +671,16 @@ void emitValid(raw_ostream &S, const O &Dag, unsigned CoinCount,
 )";
   // The mask may itself be a constant expression. Let the kernel
   // check its value against the width of the extracted field.
-  // Equal sides need no theorem. Close them first, because each attempt to
-  // unify the theorem with two equal fields takes much time.
+  // Equal sides need no theorem. Close them first, because an attempt to unify
+  // lowField with another form takes much time. It has a limit for that reason.
   if (UnsignedField)
     S << R"(  all_goals try
     first
     | with_reducible exact Refines.refl _
-    | exact refineEq (lowField _ _ _ (by decide))
-    | exact refineEq (Eq.symm (lowField _ _ _ (by decide)))
+    | with_reducible exact refineEq (topField _ _ _ _ (by decide) (by decide) (by decide))
+    | with_reducible exact refineEq (Eq.symm (topField _ _ _ _ (by decide) (by decide) (by decide)))
+    | (within 20 exact refineEq (lowField _ _ _ (by decide)))
+    | (within 20 exact refineEq (Eq.symm (lowField _ _ _ (by decide))))
 )";
   if (Normal)
     S << "  all_goals try exact FPBits.normalBits _ _\n";
@@ -757,8 +820,20 @@ void emitValid(raw_ostream &S, const O &Dag, unsigned CoinCount,
   bool Parts = Unmerge || llvm::any_of(array(Dag, "nodes"), [](const V &Node) {
                  return arr(Node)[0] == "G_MERGE_VALUES";
                });
-  if (Carry || Overflow ||
-      (Parts && Used.size() <= 4 && array(Dag, "nodes").size() <= 16)) {
+  // Parts of a word that go to another operation, such as a count, need the
+  // theorems of that operation. These steps would only take time.
+  bool Words = llvm::all_of(array(Dag, "nodes"), [](const V &Node) {
+    return isWordOperation(*arr(Node)[0].getAsString());
+  });
+  // A flag that only guards a result does not need its definition.
+  if (Overflow && !Carry && onlyGuards(Dag)) {
+    S << "try\n    first\n    | (within 50 guardWords; done)\n";
+    if (Parts && Words && !MultiplyOverflow)
+      S << "    | (within 200 wordArith; done)\n";
+    S << "  all_goals ";
+  } else if (Carry || Overflow ||
+             (Parts && Words && Used.size() <= 4 &&
+              array(Dag, "nodes").size() <= 16)) {
     S << "try\n    first\n";
     if (Carry && Parts)
       S << "    | (within 400 carryChain; done)\n";

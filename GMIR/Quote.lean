@@ -190,6 +190,22 @@ theorem lowField (x : Value w) (size : Nat) (c : BitVec w)
   intro i hi
   simp [hi, Bool.and_comm]
 
+/-- The highest `size` bits of a word are the word after a logical right shift. -/
+theorem topField (x : Value w) (offset size : Nat) (k : BitVec w) (sum : offset + size = w)
+    (hk : k = BitVec.ofNat w offset) (small : offset < w) :
+    bitField false offset size x = shift (· >>> ·) x (.val k) := by
+  have fits : offset % 2 ^ w = offset := Nat.mod_eq_of_lt (Nat.lt_trans small Nat.lt_two_pow_self)
+  cases x with
+  | poison => simp [bitField, shift]
+  | val x =>
+    simp [bitField, shift, hk, fits, small]
+    apply BitVec.eq_of_getLsbD_eq
+    intro i hi
+    simp [hi]
+    intro h
+    have := BitVec.lt_of_getLsbD h
+    omega
+
 theorem lowFieldMasked (x : Value w) (size : Nat) (c : BitVec w)
     (hc : c &&& (BitVec.allOnes size).setWidth w = c) :
     bitField false 0 size (Op.and.eval x (.val c)) = Op.and.eval x (.val c) := by

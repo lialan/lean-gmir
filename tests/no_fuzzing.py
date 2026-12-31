@@ -297,7 +297,7 @@ EXCEPTIONS = {
     ("GMIR/VectorLanes.lean", "reduce", "c58790a054c428d33a332cbc"): "reduce the user lanes with their declared operation",
     ("GMIR/VectorLanes.lean", "lower", "bd1343bd1b128ee7a3f7f4dd"): "substitute the user lane registers in the vector rule",
     ("GMIR/VectorPairs.lean", "lower", "1a2013d6f0af41955b1fad37"): "lower each lane of the supplied user vector pair",
-    ("GMIR/WordArith.lean", "", "7b83bce4af36dbc0d297af8a"): "tactic on the supplied proof goal using dropMeaning",
+    ("GMIR/WordArith.lean", "", "3f5a93169e3d1ff87716e9d1"): "tactic on the supplied proof goal using dropMeaning",
     ("GMIR/WordFolds.lean", "", "d381834ecbfffb29ed2ab14e"): "tactic on the supplied proof goal using wordFacts",
     ("GMIR/WordSym.lean", "mkBin", "c24d202f0b5bb6e8456632d7"): "reduce literals from the supplied user expression",
     ("GMIR/WordSym.lean", "eval", "c1af8e9159ac8958c9f71a43"): "evaluate normalized expressions in the certificate environment",

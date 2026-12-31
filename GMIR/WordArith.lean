@@ -220,6 +220,16 @@ macro_rules
     wordCases
     all_goals (simp only [Refines, BitVec.reduceToNat, Nat.reduceLT, ↓reduceIte]; done)))
 
+/-- A test of an overflow flag that only guards a result. The definition of the flag stays closed: its evaluation on
+wide words takes most of the time of a proof. -/
+syntax "guardWords" : tactic
+macro_rules
+  | `(tactic| guardWords) => `(tactic| (
+    simp (disch := decide) only [*, strict, add, sub, band, bor, bxor, extractBits, resizeVal, shift, compareVal, choose,
+      requireBit, Overflow.eval, uaddo, Nat.reduceMul, BitVec.reduceToNat, Nat.reduceLT, ofBool_beq_zero, ofBool_eq_one',
+      Bool.false_eq_true, ↓reduceIte]
+    dropFlag))
+
 /-- Equality of two words with literal widths, as linear arithmetic over the values of the inputs. -/
 syntax "wordArith" : tactic
 macro_rules
