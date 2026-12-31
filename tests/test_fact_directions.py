@@ -25,39 +25,11 @@ CASES = dict(
     by_zero_or_one=XY + "pre %y KnownBits:000? && %y defined\n%r:_(i4) = G_UDIV %x, %y\nret %r\n=>\nret %x\n")
 
 
-def lift(f):
-    """An operation whose result is poison if an operand is poison. `f` can also return None."""
-    return lambda *v: None if None in v else f(*v)
-
-
-def trapping(y):
-    return y in (None, 0)
-
-
-# For each case: the premise, then for each side the undefined behavior and the value. None is poison.
-MEANING = dict(
-    extend=(lift(lambda x: x < 8), (None, lambda x: x), (None, lift(lambda x: x | 0xf0 if x & 8 else x))),
-    nuw=(lift(lambda x: x < 8), (None, lift(lambda x: x + 1 if x < 15 else None)), (None, lift(lambda x: (x + 1) % 16))),
-    exact=(lift(lambda x: x < 4), (None, lift(lambda x: None if x & 1 else x >> 1)), (None, lift(lambda x: x >> 1))),
-    remainder=(lambda x, y: True, (lambda x, y: trapping(y), lift(lambda x, y: x % y)),
-               (lambda x, y: trapping(y), lift(lambda x, y: x - x // y * y))),
-    by_one=(lambda x, y: None if y is None else y == 1, (lambda x, y: trapping(y), lift(lambda x, y: x // y)),
-            (None, lambda x, y: x)),
-    by_zero_or_one=(lambda x, y: None if y is None else y < 2,
-                    (lambda x, y: trapping(y), lift(lambda x, y: x // y)), (None, lambda x, y: x)))
 # The reverse direction is false only where the premise holds and the values differ.
 REVERSE = dict(extend="PROVED", nuw="PROVED", exact="REFUTED", remainder="PROVED", by_one="PROVED", by_zero_or_one="REFUTED")
-
-
-def holds(name, direction, point):
-    """The meaning of one direction at one input."""
-    premise, *sides = MEANING[name]
-    (trap, value), (new_trap, new_value) = sides if direction == "forward" else sides[::-1]
-    if premise(*point) is not True or trap and trap(*point):
-        return True
-    if new_trap and new_trap(*point):
-        return False
-    return value(*point) is None or value(*point) == new_value(*point)
+# The inputs that refute a reverse direction: (number of the operand, its possible values). LangRef gives poison for `lshr exact`
+# if the shift removes a bit that is not zero, and undefined behavior for `udiv` by zero.
+REFUTING = dict(exact=(0, (1, 3)), by_zero_or_one=(1, (0,)))
 
 
 @fx.real_library_check
@@ -82,7 +54,8 @@ class Search(unittest.TestCase):
                     if REVERSE[name] == "REFUTED":
                         # The counterexample satisfies the premise.
                         point = [native_report.number(x) for x in row["reverse"]["witness"][0]]
-                        self.assertFalse(holds(name, "reverse", point), point)
+                        operand, values = REFUTING[name]
+                        self.assertIn(point[operand], values, point)
             self.assertEqual(self.gmir("replay", "--strict", "--evidence", work / "out")["status"], "ACCEPTED")
 
 

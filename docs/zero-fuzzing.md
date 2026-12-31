@@ -118,6 +118,18 @@ name of a variable. The audit reads the text and does not follow a value through
 a call. A list with two literals outside nested loops is not reported. An exception has the digest of
 one statement and must name a heading of this document.
 
+### Expected answers in tests
+
+A test does not calculate the meaning of MIR in Python. Its expected answer is in a stated
+table, or it is an answer of the product that the Lean kernel checked. The audit rejects the
+names of the deleted interpreters, as a module and as an import. It also rejects a table with
+two or more functions that calculate with bits, such as one function for each opcode. This
+rule finds the usual form of an interpreter and not each possible form.
+
+The files `tests/data/scalar-results.txt`, `vector-results.txt` and `lane-results.txt` state
+results of Lean functions on fixed rows. The interpreters gave these results one time before
+their deletion, and the Lean functions gave the same results.
+
 ## Pre-ISel verification E
 
 | Function | Source | Constraint or check |

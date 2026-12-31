@@ -17,16 +17,6 @@ def lanes_of(ty):
     return (int(m[1]), int(m[2])) if m else (None, int(ty[1:]))
 
 
-def rows_of(types):
-    """The registers of each operand, from 0 on."""
-    out, at = [], 0
-    for t in types:
-        n = lanes_of(t)[0] or 1
-        out.append([*range(at, at + n)])
-        at += n
-    return out
-
-
 SAME = "NO_GMIR_CHANGE"
 Q0, Q1 = "$vgpr0_vgpr1_vgpr2_vgpr3", "$vgpr4_vgpr5_vgpr6_vgpr7"
 INPUTS = {"a": ("<4 x i32>", Q0), "b": ("<4 x i32>", Q1), "x": ("i32", "$vgpr8"), "y": ("i32", "$vgpr9"),

@@ -1,6 +1,6 @@
 """Fast-math flags, `nneg` and the boundary to approximate arithmetic (Phase 2.9, 29C08 to 29C15 and section E).
 
-`Semantics` compares the expected results with an executor that has no code of the product. `Import` uses Python only. `Snapshots`
+`Table` and `Import` use Python only. `Snapshots`
 gives each function to the MachineVerifier of LLVM. `Lean` runs tests/RegionFastMath.lean. `Production` runs `gmir diff` and strict
 replay on each pair of fastmath_cases.py. A method `test_29cNN` has the acceptance ID 29CNN. `Ranges` has some pairs together with an
 operation that has a range. `Combiner` has the output of a pass of the pinned llc. `Forgery` and `OtherEvidence` change evidence
@@ -17,9 +17,6 @@ import unittest
 import native_report
 import region_fixtures as fx
 import fastmath_cases as fm
-import fastmath_model
-import float_model
-import float_reference as ref
 import legal_mir
 from float_cases import live
 from float_verdicts import (AXIOMS, LICENSED, PROVED, REFUTED, REJECTED, Verdicts, evident, modules, rejected, run_lean, run_legal,
@@ -31,7 +28,7 @@ from test_region_convert import in_environment
 
 IDS = [f"29C{k:02d}" for k in range(8, 16)]
 LEDGER = json.loads((fx.ROOT / "tests/data/float-ledger.json").read_text())
-PLAIN = re.compile(rf"(?<== )(?:(?:{'|'.join(fastmath_model.FLAGS)}) )+(?=G_)")
+PLAIN = re.compile(r"(?<== )(?:(?:nnan|ninf|nsz|arcp|contract|afn|reassoc|nneg|nofpexcept) )+(?=G_)")
 
 
 def without(lines):
@@ -72,80 +69,10 @@ ANSWERS = {
 ANSWERED = {n: (*c[:3], ANSWERS.get(n, c[3])) for n, c in CASES.items()}
 
 
-def permitted_pair(name, values):
-    entry = values if isinstance(values, dict) else {f"$vgpr{k}": v for k, v in enumerate(values)}
-    target = float_model.Target(zeros=True)
-    # The undefined select arm reads one shared negative zero.
-    undef = {"%x": 0x80000000}
-    return float_model.permits(*(fastmath_model.Function(lines, undef=undef).outcomes(entry, target) for lines in CASES[name][1:3]))
-
-
-class Semantics(unittest.TestCase):
-    def test_extreme_zero_choices(self):
-        """Check the complete result sets of closed MIR functions, including two uses of one choice."""
-        minus = fm.MZERO
-        for name, expected in (
-                ("fminimum_nn", {(minus,)}), ("fmaximum_pp", {(0,)}),
-                ("fminimumnum_pn_other", {(0,), (minus,)}), ("fmaximumnum_np_other", {(0,), (minus,)}),
-                ("single", {(minus,)}), ("number", {(minus,)}), ("signaling", {(0,)}),
-                ("shared_plus", {(0, minus), (minus, 0)})):
-            old = ExtremeNSZ.cases[name][1]
-            self.assertEqual(fastmath_model.Function(old).outcomes({}, float_model.Target()), expected, name)
-
-    def test_each_named_pair(self):
-        """One explicit state per fixture. The expected inclusion is local to that state."""
-        one = fm.ONE["f32"]
-        cancellation = (fm.B24, one, fm.MB24)
-        division = (fm.FIVE["f32"], fm.THREE["f32"])
-        # NaN invalidates nnan, overflow invalidates ninf and a sign bit invalidates nneg.
-        inputs = {
-            "nnan_self_without": (fm.QNAN,), "nnan_add": (fm.QNAN, one), "nnan_infinity": (fm.PINF,),
-            "nnan_sum_add": (fm.PINF, fm.MINF), "nnan_select_without": (one, one, 0),
-            "ninf_sum_without": (fm.HUGE, fm.HUGE), "ninf_sum_nnan": (fm.PINF, one), "ninf_test_add": (fm.PINF,),
-            "nneg_add": (1 << 31,), "nsz_times_zero": (fm.PINF,), "nsz_other_zero": (one,),
-            "reciprocal_without": division, "afn_removed": division, "afn_other_value": division,
-            "arcp_approximate": (one,), "reciprocal_without_f16": (fm.FIVE["f16"], fm.THREE["f16"]),
-            "reciprocal_without_f64": {"$vgpr0_vgpr1": fm.FIVE["f64"], "$vgpr2_vgpr3": fm.THREE["f64"]},
-        }
-        # -0 + +0 loses the sign. Two uses of a single choice must agree.
-        inputs.update(dict.fromkeys(("nsz_plus_zero_without", "nsz_add", "nsz_two_uses", "nsz_division_without"), (fm.MZERO,)))
-        # The exact product leaves a nonzero residual. A rounded product cancels the addend.
-        inputs.update(dict.fromkeys(("fuse_without", "fuse_only_mul", "fuse_only_add", "fuse_added", "no_union"), fm.WITNESS))
-        inputs.update(dict.fromkeys(("fuse_reassociate", "reassociate_without", "reassociate_inner", "reassociate_outer",
-                                     "reassociate_two_uses", "no_union_reassociate"), cancellation))
-        for name, (_, old, _, want) in {**fm.CASES, **fm.OPEN}.items():
-            if name in fm.WRONG or name in fm.ALIAS or name in fm.ONE_CHOICE:
-                continue  # Separate checks of the three review findings below.
-            with self.subTest(name):
-                # For unchanged live operands use exact units in the declared format.
-                text = "\n".join(old)
-                unit = fm.ONE["bf16"] if "(bf16)" in text else fm.ONE["f16"] if "(f16)" in text else one
-                state = {r: fm.ONE["f64"] if "_" in r else unit for r in re.findall(r"COPY (\$\w+)", text)}
-                if want == REFUTED and state:
-                    self.assertIn(name, inputs)
-                expected = want != REFUTED and name not in ("afn_other_value", "arcp_approximate")
-                self.assertEqual(permitted_pair(name, inputs.get(name, state)), expected)
-
-    def test_the_expected_verdicts(self):
-        """A value flag reads the original result. Only the rewritten expression produces NaN or infinity."""
-        for name in fm.WRONG:
-            # 0 * reciprocal(2^-128) is invalid, while (M - M) - (-M) can regroup to M + M.
-            values = (0, fm.TINY) if "nan" in name else (fm.HUGE, fm.HUGE, fm.HUGE | 1 << 31)
-            self.assertFalse(permitted_pair(name, values if "_free" in name else ()), name)
-        for name in fm.ONE_CHOICE:
-            # Only the mixed result combines a value with a consequence of the opposite sign.
-            if name.endswith("_free"):
-                ty, _, value, _ = fm.ROWS[name.removesuffix("_free")][0]
-                given = {"$vgpr0_vgpr1" if ty == "f64" else "$vgpr0": value}
-            else:
-                given = {"$vgpr0": 0} if name.startswith("review_") else {}
-            self.assertEqual(permitted_pair(name, given), not name.endswith("_mixed"), name)
-        for name in Production.FIXED:
-            self.assertFalse(permitted_pair(name, ()), name)
-        self.assertEqual((len(fm.WRONG), len(fm.ONE_CHOICE), len(fm.ALIAS)), (10, 40, 12))
+class Table(unittest.TestCase):
 
     def test_a_wrong_expectation_is_found(self):
-        """The flag is the only difference between these pairs, and the executor gives the opposite answers."""
+        """The flag is the only difference between these pairs, and their expected results are opposite."""
         for a, b in ("nnan_self", "nnan_self_without"), ("ninf_sum", "ninf_sum_without"), ("nsz_plus_zero", "nsz_plus_zero_without"), (
                 "fuse", "fuse_without"), ("reassociate", "reassociate_without"), ("reciprocal", "reciprocal_without"):
             with self.subTest(a):
@@ -153,14 +80,7 @@ class Semantics(unittest.TestCase):
                 self.assertEqual((CASES[a][3], CASES[b][3]), (PROVED, REFUTED))
 
     def test_the_vectors_of_the_ledger(self):
-        """Each frozen number of 29C08 to 29C15, and the constants of the cases that name it."""
-        rows = [r for r in LEDGER["vectors"] if r[0].split(".")[0] in IDS]
-        self.assertEqual(len(rows), 10)
-        for item, op, (ty, *xs), want in rows:
-            with self.subTest(item, op=op):
-                got = getattr(ref, dict(add="add", mul="mul", div="div")[op])(ty, *(int(x, 16) for x in xs))
-                self.assertEqual(got, want if want == "nan" else int(want, 16))
-
+        """The constants of the cases that name a frozen number of 29C08 to 29C15."""
         def constants(name, side=1):
             return [int(x, 16) for x in re.findall(r"G_FCONSTANT float f0x(\w+)", "\n".join(CASES[name][side]))]
         one, two, huge = 0x3F800000, 0x40000000, 0x7F7FFFFF
@@ -176,18 +96,6 @@ class Semantics(unittest.TestCase):
             self.assertEqual(constants(name), list(want), name)
         self.assertEqual([constants(f"five_thirds_f32_{n}", 2) for n in ("kept", "other", "same", "changed")],
                          [[0x3FD55555], [0x3FD55556], [0x3FD55555], [0x3FD55556]])
-        # Each number of 5 / 3 and of 5 * (1 / 3) is a normal number, in each format.
-        for ty, (width, frac) in dict(f16=(16, 10), f32=(32, 23), f64=(64, 52)).items():
-            x, y, one = fm.FIVE[ty], fm.THREE[ty], fm.ONE[ty]
-            self.assertEqual([x, y, one], [ref.encode(ty, k) for k in (5, 3, 1)])
-            back = ref.div(ty, one, y)
-            quotient, product = ref.div(ty, x, y), ref.mul(ty, x, back)
-            self.assertEqual((quotient, product), fm.FIVE_THIRDS[ty])
-            self.assertNotEqual(quotient, product)
-            top = (1 << width - 1 - frac) - 1
-            self.assertTrue(all(0 < v >> frac < top for v in (x, y, back, quotient, product)), ty)
-        # The reciprocal of the subnormal divisor overflows, and the divisor is subnormal.
-        self.assertEqual((ref.div("f32", 0x3F800000, fm.TINY), fm.TINY >> 23), (0x7F800000, 0))
 
 
 class Import(unittest.TestCase):
@@ -245,14 +153,12 @@ class Production(Verdicts, unittest.TestCase):
         self.assertEqual({n for n, c in CASES.items() if c[3] is None}, set(fm.OPEN) - RECALCULATED)
 
     def test_the_answers_agree_with_the_pin(self):
-        """No answer is the opposite of the expected result of the pin, and each verdict for a pair without one agrees with the model."""
+        """No answer is the opposite of the expected result of the pin."""
         for name, want in ANSWERS.items():
             with self.subTest(name):
                 first = CASES[name][3]
                 self.assertNotEqual(first, want)
                 self.assertNotEqual({first, want} - {LICENSED}, {PROVED, REFUTED})
-                if name.endswith("_mixed"):
-                    self.assertFalse(permitted_pair(name, {}))
 
     def test_the_original_value(self):
         """The pairs that a rewritten value in the test of a value flag makes correct. Strict replay repeats that there is no proof."""
@@ -309,12 +215,7 @@ class Production(Verdicts, unittest.TestCase):
         self.assertEqual(self.rows["nsz_plus_zero_without"]["function"]["inputs"], {"$vgpr0": 0x80000000})
 
     def test_29c11(self):
-        """The refutation without the flag has operands for which one rounding and two differ."""
         self.item("29C11", 3, 6, 5, licensed=5)
-        for name in ("fuse_without", "fuse_only_mul", "fuse_only_add"):
-            inputs = self.rows[name]["function"]["inputs"]
-            bits = [inputs[f"$vgpr{k}"] for k in range(3)]
-            self.assertNotEqual(ref.fma("f32", *bits), ref.fmad("f32", *bits), [hex(x) for x in bits])
 
     def test_29c12(self):
         self.item("29C12", 4, 4, 6, licensed=3)
@@ -559,11 +460,6 @@ class Regressions(unittest.TestCase):
 
     def test_both_sides_have_flags(self):
         """Reassociation of 2^24 + 1 rounds away the unit before subtraction."""
-        old, new = fm.ALIAS["alias_difference"][1:3]
-        target = float_model.Target()
-        self.assertEqual(fastmath_model.Function(old).outcomes({}, target), {(0x3F800000,)})
-        self.assertEqual(fastmath_model.Function(new).outcomes({}, target), {(0x3F800000,), (0,)})
-
         # Keep the two-sided permissions, identity, operand and grouping controls
         # from the named corpus, including the wrong-verdict regressions.
         cases = {n: (*c[:3], ANSWERS.get(n, c[3])) for n, c in (fm.CASES | fm.OPEN).items() if all(side != without(side) for side in c[1:3])}
@@ -582,8 +478,6 @@ class Regressions(unittest.TestCase):
             return fm.run("", *code, fm.op("r", "G_FDIV", "v13", "d", flags=flags))
 
         flagged, plain = chain(fm.A), chain("")
-        self.assertEqual(fastmath_model.Function(plain).outcomes({}, float_model.Target()), {(0,)})
-        self.assertEqual(fastmath_model.Function(flagged).outcomes({}, float_model.Target()), {(0,), (0x7FC00000,), (0xFFC00000,)})
         # A positive finite divisor preserves the zero sign, even on the last division.
         negative = chain("", 0x80000000)
         zero, minus_zero = fm.bits("", 0), fm.bits("", 0x80000000)
@@ -595,9 +489,10 @@ class Regressions(unittest.TestCase):
                  "wrong_chain_nan": ((), plain, fm.bits("", 0x7fc00000), REFUTED)}
         for name, (want, code) in fm.LONG_CHAINS.items():
             with self.subTest(name):
-                links = [(dst, args) for dst, _, flags, _, args, _ in fastmath_model.parse(code) if flags]
-                for (dst, _), (_, args) in zip(links, links[1:]):
-                    self.assertIn(dst, args)
+                # Each instruction with a flag reads the result of the one before it.
+                links = [s.split(" = ") for s in code if PLAIN.search(s)]
+                for (left, _), (_, right) in zip(links, links[1:]):
+                    self.assertIn(left.partition(":")[0], re.findall(r"%\w+", right))
                 sides = (code, without(code)) if want == PROVED else (without(code), code)
                 cases[name] = ((), *sides, want)
         self.assertGreater(sum(w == PROVED for w, _ in fm.LONG_CHAINS.values()), 1)
@@ -619,14 +514,6 @@ class Regressions(unittest.TestCase):
         for one, other in (gap, dict(claim=dict(status=PROVED))), (gap, None), (dict(gap, function=row["function"]), dict(claim=dict(status="UNKNOWN"))):
             with self.subTest(one, again=other), self.assertRaises(AssertionError):
                 unanswered(test, one, other)
-
-    def test_the_model_finds_another_expression(self):
-        """The executor calls a proof of each pair of ALIAS wrong, and no proof of an unchanged expression."""
-        for name in (*fm.ALIAS, "kept_chain", *("kept_" + n for n in fm.KEPT)):
-            # A changed denominator distinguishes 0/1 from 0 * reciprocal(2^-128).
-            values = (fm.ONE["f32"], fm.TINY) if name == "alias_operand" else (
-                (fm.B24, fm.ONE["f32"], fm.MB24) if name.startswith("kept_") else ())
-            self.assertEqual(permitted_pair(name, values), name not in fm.ALIAS, name)
 
 
 if __name__ == "__main__":

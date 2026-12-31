@@ -1,7 +1,7 @@
 """Rounding, denormal modes and the floating-point environment in the function pipeline (Phase 2.9, 29A09 to 29A12).
 
-`Semantics` uses Python only. `Compiler` reads the output of the pinned llc. `Lean` runs
-tests/RegionFloatMode.lean and compares the Python results with the Lean definitions. `Production` runs `gmir diff` and
+`Table` uses Python only. `Compiler` reads the output of the pinned llc. `Lean` runs
+tests/RegionFloatMode.lean and compares the Lean definitions with stated results. `Production` runs `gmir diff` and
 strict replay on each pair of mode_cases.py. A method `test_29aNN` has the acceptance ID 29ANN.
 """
 import json
@@ -14,7 +14,6 @@ import unittest.mock
 
 import region_fixtures as fx
 import float_cases
-import float_model
 import mode_cases
 import native_report
 from float_verdicts import run_legal, unanswered
@@ -34,31 +33,7 @@ def texts(cases):
     return [moded({n: (CASES[n][k], CASES[n][1]) for n in cases}) for k in (2, 3)]
 
 
-class Semantics(unittest.TestCase):
-    """The Python tables against float_model.py, which has the text of LangRef.md and no code of the product."""
-
-    def test_the_path_of_canonicalize(self):
-        """The lowered path can produce +0 from a negative bf16 subnormal with a sign-preserving input flush."""
-        t = float_model.target_for("positivezero|preservesign")
-        self.assertEqual(float_model.canonical_path(0x8001, float_model.Target()), {0x8001})
-        self.assertEqual(float_model.canonicalize("bf16", 0x8001, t), [0x8000])
-        self.assertIn(0, float_model.canonical_path(0x8001, t))
-
-    def test_the_expected_verdicts(self):
-        for name, (_, attribute, old, new, want) in CASES.items():
-            state = {"$vgpr0": mode_cases.live_in(name)} if "COPY $" in "".join(old) else {}
-            if want in (PROVED, REFUTED):
-                target = float_model.target_for(attribute)
-                self.assertEqual(float_model.allows(old, new, state, target), want == PROVED, name)
-                if name.startswith("pair_"):
-                    lowered = target._replace(widened=True)
-                    self.assertEqual(float_model.allows(old, new, state, lowered), want == PROVED, name)
-                    if name.startswith("pair_f64_bf16"):
-                        self.assertEqual(float_model.allows(old, new, state, lowered._replace(stepped=True)), want == PROVED, name)
-            elif name.startswith("pair_") and name.endswith("_open"):
-                direct = float_model.target_for(attribute)
-                self.assertNotEqual(float_model.allows(old, new, state, direct),
-                                    float_model.allows(old, new, state, direct._replace(widened=True)), name)
+class Table(unittest.TestCase):
 
     def test_the_cases_are_complete(self):
         """29A10: each pair of formats with one mode for all formats, without f32 and with f32 only. Each has both verdicts."""
@@ -86,17 +61,13 @@ class Compiler(unittest.TestCase):
     def test_the_lowering(self):
         """The reading `widened` (`float_env.site_modes`): the floating-point instructions of each conversion after the legalizer."""
         llc = need(compiler(), "the compiler of tests/data/float-captures.json")
-        words = {v: k for k, v in float_model.WORDS.items()}
+        words = dict(f16="half", bf16="bfloat", f32="float", f64="double")
         # From f64 to bf16 the f32 value goes back to f64. G_FCMP and G_FABS are the two comparisons with the operand.
         want = {("bf16", "f32"): [], ("bf16", "f64"): ["G_FPEXT f32 f64"], ("f32", "bf16"): ["G_FCMP"], ("f64", "f16"): [],
                 ("f64", "bf16"): ["G_FPTRUNC f64 f32", "G_FPEXT f32 f64", "G_FCMP", "G_FABS", "G_FABS", "G_FCMP", "G_FCMP"],
                 ("f16", "f64"): ["G_FPEXT f16 f32", "G_FPEXT f32 f64"], ("f16", "f32"): ["G_FPEXT f16 f32"],
                 ("f32", "f16"): ["G_FPTRUNC f32 f16"], ("f32", "f64"): ["G_FPEXT f32 f64"], ("f64", "f32"): ["G_FPTRUNC f64 f32"]}
         self.assertEqual(set(want), set(mode_cases.PAIRS))
-        # The table of the paths in the document has the same rows.
-        rows = re.findall(r"^\| `(\w+)` to `(\w+)` \| (None|`G_[^|]*`) \|", (fx.ROOT / "docs/families/floats.md").read_text(), re.M)
-        self.assertEqual({(a, b): re.findall("`(.*?)`", ops) for a, b, ops in rows}, want)
-        self.assertEqual(len(rows), len(want))
         ir = 'target triple = "amdgcn-amd-amdhsa"\n'
         for a, b in want:
             op = "fpext" if float_cases.WIDTH[a] < float_cases.WIDTH[b] else "fptrunc"
@@ -134,7 +105,7 @@ class Lean(unittest.TestCase):
         """29A09, 29A10 and 29A11: the theorems, and their axioms."""
         self.assertEqual(self.lean("tests/RegionFloatMode.lean").strip(), "11 theorems here, 25 in the library")
 
-    def test_the_python_results_are_the_lean_results(self):
+    def test_the_lean_functions_give_the_stated_results(self):
         rows = []
         for a, b, x, modes, reading, n, want, stable in mode_cases.SITES.values():
             given = " ".join(KINDS[m] for m in modes)

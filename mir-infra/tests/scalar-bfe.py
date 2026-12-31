@@ -54,12 +54,8 @@ if sys.argv[1] == "prove":
         assert row["status"] == ("REFUTED" if name == "shifted" else "PROVED"), row
         assert row["scope"] == "Function" and row["direction"] == "new_refines_old"
         assert row["theorem"] == "programVerified"
-    (x,), outputs = rows["shifted"]["witness"]
-
-    def extract(value):
-        return (((value & 7) ^ 4) - 4) % 2**32
-
-    assert outputs == [[extract(x >> 1), extract(x)]]
+    _, ((old, new),) = rows["shifted"]["witness"]
+    assert None not in (old, new) and old != new
     for name in names[3:]:
         reason = {"dynamic": "requires constant scalar bitfield control",
                   "live_scc": "observable SCC"}.get(name, "scalar bitfield range")

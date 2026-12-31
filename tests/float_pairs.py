@@ -1,5 +1,4 @@
-"""The common parts of tests/test_float_vectors.py and tests/test_float_memory.py: production runs, the comparison with the
-independent model, and the Lean file with the theorems.
+"""The common parts of tests/test_float_vectors.py and tests/test_float_memory.py: production runs and the Lean file with the theorems.
 """
 import os
 from pathlib import Path
@@ -9,7 +8,6 @@ import tempfile
 
 import native_report
 import region_fixtures as fx
-import float_text_model
 import float_cases
 import float_verdicts
 import mode_cases
@@ -19,16 +17,6 @@ from test_regions import gmir
 ROOT = fx.ROOT
 AXIOMS = {"propext", "Classical.choice", "Quot.sound"}
 DECIDED = native_report.DECIDED
-
-
-def lanes(inputs):
-    """{register: value} from a counterexample of the report, which names each lane of a vector register."""
-    found = {}
-    for name, value in inputs.items():
-        m = re.fullmatch(r"(\$\w+)\[(\d+):\d+xi(\d+)\]", name)
-        register, shift = (m[1], int(m[2]) * int(m[3])) if m else (name, 0)
-        found[register] = found.get(register, 0) | value << shift
-    return found
 
 
 def table(cases):
@@ -123,20 +111,6 @@ def whole_replay(module):
         assert asked == [cls.PART], asked
         found += list(table(cls.CASES))[cls.PART[0]::count]
     return found
-
-
-class Model:
-    """Each expected result agrees with tests/float_text_model.py."""
-    CASES = None
-    def state(self, name, old):
-        raise NotImplementedError
-
-    def test_the_expected_results(self):
-        for name, (old, new, want) in {**self.CASES.BITS, **self.CASES.CHOICES}.items():
-            with self.subTest(name=name):
-                state = self.state(name, old)
-                self.assertNotIn("undefined", float_text_model.outcomes(old, *state))
-                self.assertEqual(float_text_model.refines(old, new, *state), want)
 
 
 class Theorems:

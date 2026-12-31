@@ -4,7 +4,7 @@
 tests/RegionConvert.lean and checks the 16-bit conversions. `Production` runs `gmir diff` and strict replay on each pair of convert_cases.py. A method
 `test_29cNN` has the acceptance ID 29CNN. `Forgery` changes evidence and expects a rejection.
 
-The expected results are in convert_cases.py. float_reference.py and float_model.py share no code with the product.
+The expected results are in convert_cases.py.
 """
 import json
 from pathlib import Path
@@ -16,7 +16,6 @@ import region_fixtures as fx
 import convert_cases
 import float_arith_cases
 from convert_cases import size
-import float_model
 import native_report
 from slots import each, slot
 from test_flags import AXIOMS
@@ -61,32 +60,8 @@ def constants_read(name):
     return found
 
 
-def conversion_input(name):
-    """One operand of a named conversion. The first missing integer has one bit beyond the significand."""
-    x = convert_cases.WITNESSES.get(name, 1)
-    if name.startswith("narrow_f64_"):
-        x = 0x3ff0000000000001  # the low fraction bit disappears
-    elif "_from_sat_" in name:
-        ty = name.split("_")[3]
-        x = {"f16": 0x7c00, "bf16": 0x7f80, "f32": 0x7f800000, "f64": 0x7ff0000000000000}[ty]
-    elif name.startswith(("si_or_ui_", "ui_or_si_", "mixed_sub_")):
-        width = int(name.split("_")[3][1:]) if "_or_" in name else 32
-        x = 1 << (width - 1)
-    elif name.endswith("_wide") or name in ("trip_ui_i32_f32", "trip_si_i32_f32", "trip_si_i16_f16",
-                                             "trip_si_i16_bf16", "trip_ui_i64_f64"):
-        precision = 8 if "bf16" in name else 11 if "f16" in name else 53 if "f64" in name else 24
-        x = (1 << precision) + 1
-        if name == "fact_shift_wide":
-            x <<= 7
-    else:
-        x = {"si_to_ui": 0xbf800000, "sat_s_modular": 0x43000000, "sat_u_modular": 0x43800000,
-             "half_i64_zext": 0xbc00, "bf16_or_f16": 0x3c00, "twice_bf16": 0x1010001,
-             "sext_ui": 0x8000, "bf16_sext_ui": 0x80}.get(name, x)
-    return {"$vgpr0": x, "$vgpr0_vgpr1": x, "$vgpr1": 0}
-
-
 class Table(unittest.TestCase):
-    """The Python functions and the expected results of convert_cases.py against the independent references."""
+    """The tables of convert_cases.py."""
 
     def test_the_limits_are_neighbors(self):
         """29C04.limits: no pattern is between the last value in range and the first one out of range."""
@@ -113,15 +88,6 @@ class Table(unittest.TestCase):
             if key not in found:
                 missing.append(row)
         self.assertEqual(missing, [])
-
-    def test_the_expected_verdicts(self):
-        """The first missing integer in binary32 reaches the conversion only under the wider guard."""
-        for name, (old, new, want) in convert_cases.GUARDED.items():
-            self.assertEqual(float_model.allows(old.splitlines(), new.splitlines(), {"$vgpr0": 0x1000001}), want == PROVED, name)
-        for name, (_, old, new, want) in CASES.items():
-            if want in (PROVED, REFUTED) or name in convert_cases.OPEN:
-                with self.subTest(name):
-                    self.assertEqual(float_model.allows(old, new, conversion_input(name)), want != REFUTED)
 
     def test_each_case_of_the_ledger_has_a_pair(self):
         """The IDs of the pairs are those of the ledger. `Contexts` has the pair with the fact of an edge."""

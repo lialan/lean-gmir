@@ -294,10 +294,6 @@ def casts(add, both):
     both("c16_high_half_is_lane_1", bits + op("m", "G_LSHR %i, #32", "i64") + op("r", "G_TRUNC %m(i64)"), pick("p", 1, W2), PROVED, PROVED)
 
 
-# Counterexamples only outside the entry contract. Retain them in the independent interpreter.
-POISON_ENTRY = ("c10_packed_xor_i16", "c10_packed_xor_i8", "c15_round_trip_back",
-                "c15_rotate_is_shuffle_back", "c16_high_half_is_lane_1_back")
-
 # An LLVM revision can give these opcodes another meaning. The driver reads each file with the LLVM of its pin and
 # decides them with the meaning of this revision (docs/supported.md).
 UNSTABLE = ("ABDS ABDU CLMUL CLMULH CLMULR CTLS CTLZ_ZERO_POISON CTTZ_ZERO_POISON SAVGCEIL SAVGFLOOR SCMP TRUNC_SSAT_S TRUNC_SSAT_U "
@@ -413,4 +409,4 @@ def pairs(rows):
     return out
 
 
-__all__ = ["OPEN", "POISON_ENTRY", "PROVED", "REFUTED", "SAME", "VALID", "build", "unmodeled", "unstable", "unspecified"]
+__all__ = ["OPEN", "PROVED", "REFUTED", "SAME", "VALID", "build", "unmodeled", "unstable", "unspecified"]

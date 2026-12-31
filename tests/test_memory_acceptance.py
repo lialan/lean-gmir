@@ -11,20 +11,18 @@ from pathlib import Path
 import tempfile
 import unittest
 
-# This import gives the path of the product modules.
-from byte_model import run, ModelPairs, select
 import acceptance_cases
 import bulk_cases
 import memory_cases
 import native_report
 import region_fixtures as fx
 import store_cases
-import test_memory
 import test_stores
 from flag_cases import PROVED, REFUTED
 from slots import each
 from test_entry_parity import FIELDS, FORWARD, claims, replayed, statements
 from test_regions import gmir
+from test_memory import chosen, TablePairs
 
 CASES = acceptance_cases.build()
 KERNEL = fx.ROOT / "tests/gmir/fixtures/memory-only-kernel"
@@ -33,7 +31,7 @@ MODEL = dict(model="sequential", scope="one-execution-context", interference="no
 
 
 @fx.real_library_check
-class Lanes(ModelPairs, unittest.TestCase):
+class Lanes(TablePairs, unittest.TestCase):
     TABLE, IDS = acceptance_cases, ("lanes",)
 
     def test_the_counterexample_selects_lanes(self):
@@ -50,12 +48,12 @@ class Lanes(ModelPairs, unittest.TestCase):
 
 
 @fx.real_library_check
-class Bits(ModelPairs, unittest.TestCase):
+class Bits(TablePairs, unittest.TestCase):
     TABLE, IDS = acceptance_cases, ("bits",)
 
 
 @fx.real_library_check
-class Frames(ModelPairs, unittest.TestCase):
+class Frames(TablePairs, unittest.TestCase):
     """A store below the base, across the base, or behind the end of an object of the function is undefined behavior."""
     TABLE, IDS = acceptance_cases, ("frames",)
     SHARDS = 3
@@ -170,15 +168,9 @@ class OtherTarget(unittest.TestCase):
 
 
 class Table(unittest.TestCase):
-    def test_result_register_has_distinct_entry_lanes(self):
-        inputs, cells, rights = test_memory.word_state()
-        inputs["$vgpr16_vgpr17"] = (9 << 32) | 7
-        old, new, expected = CASES["lanes_result_wrong_result"]
-        self.assertEqual(expected, REFUTED)
-        self.assertEqual([run(x, test_memory.State(inputs, cells, rights))[0] for x in (old, new)], [9, 7])
 
     def test_each_pair_is_in_a_class(self):
-        self.assertEqual(set(select(acceptance_cases, acceptance_cases.ID)), set(CASES))
+        self.assertEqual(set(chosen(acceptance_cases, acceptance_cases.ID)), set(CASES))
 
 
 class Verifier(test_stores.Verifier):

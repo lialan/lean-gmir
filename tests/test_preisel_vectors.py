@@ -7,10 +7,8 @@ import unittest
 import legal_mir
 import pass_captures
 import region_fixtures as fx
-import test_vector_ops
 from test_choice_production import run_texts
 from test_flags import AXIOMS
-from test_vector import allowed
 
 
 def body(lines, ty):
@@ -202,17 +200,6 @@ class Production(unittest.TestCase):
                 self.assertEqual((row["status"], row["scope"]), (want, "Function"), row)
                 self.assertEqual(row["function"]["axioms"], AXIOMS)
                 self.assertEqual((replay["status"], replay["function"]["status"]), ("ACCEPTED", want))
-
-    def test_counterexamples(self):
-        """Re-evaluate the actual checked model using the independent LangRef interpreter."""
-        for name in ("shift", "amount", "saturation", "mask", "poison", "overflow"):
-            with self.subTest(name):
-                old, new, _ = self.cases[name]
-                inputs = self.rows[name]["function"]["inputs"]
-                self.assertIn("$vgpr0", inputs)
-                left, right = (test_vector_ops.run(lines, inputs) for lines in (old, new))
-                self.assertFalse(allowed(left, right))
-                self.assertEqual(left["$vgpr2_vgpr3"][0], right["$vgpr2_vgpr3"][0])
 
     def test_unaligned_field(self):
         """A field that starts inside an element is not the field at the next element."""

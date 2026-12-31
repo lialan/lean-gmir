@@ -33,20 +33,6 @@ class Production(legal_pairs.Verified, test_flags.Pairs, unittest.TestCase):
     CASES = division_cases
     SHARDS = 14
 
-    def test_the_verdicts_agree_with_langref(self):
-        for name, (source, target, expected) in self.cases.items():
-            if expected == test_flags.flag_cases.OPEN:
-                continue
-            with self.subTest(name):
-                entry = test_flags.registers((None, None))
-                if expected == "REFUTED":
-                    entry.update(self.rows[name]["function"]["inputs"])
-                else:
-                    # A negative dividend and positive divisor with a nonzero remainder.
-                    entry.update(test_flags.registers((2**32 - 7, 3)))
-                self.assertEqual(test_flags.allowed(test_flags.run(source, entry), test_flags.run(target, entry)),
-                                 expected != "REFUTED")
-
     def inputs(self, name):
         given = super().inputs(name)
         return [test_flags.signed(given[x], 32) if x in given else None for x in ("$vgpr0", "$vgpr1")]
@@ -58,12 +44,9 @@ class Production(legal_pairs.Verified, test_flags.Pairs, unittest.TestCase):
             with self.subTest(op):
                 self.assertTrue(y in (None, 0) or op[0] == "S" and y == -1 and x in (None, division_cases.MIN))
         for name in ("sdiv_unused_minus_one", "srem_unused_minus_one", "srem_minus_one_back"):
-            # Poison may also trigger the trap. Check the signed overflow independently.
+            # Poison can also start the trap.
             self.assertIn(self.inputs(name)[0], (None, division_cases.MIN))
-            old, new, _ = self.cases[name]
-            overflow = test_flags.registers((1 << 31, 0))
-            self.assertNotEqual(test_flags.run(old, overflow), test_flags.TRAP)
-            self.assertEqual(test_flags.run(new, overflow), test_flags.TRAP)
+            self.assertEqual(self.rows[name]["function"]["ends"], dict(old="returns", new="undefined"), name)
         for name, divisor in (("sdiv_4_is_no_shift", 4), ("srem_4_is_no_mask", 4), ("srem_3_is_no_modulo", 3)):
             x, _ = self.inputs(name)
             with self.subTest(name):

@@ -1,23 +1,21 @@
 """Copies, moves and fills of a fixed length in the function theorem (28D01 to 28D04).
 
-The production classes run the pairs of bulk_cases.py through `gmir diff` and strict replay, and compare each verdict with
-byte_model.py, which copies byte after byte and uses nothing of the product.
+The production classes run the pairs of bulk_cases.py through `gmir diff` and strict replay.
 """
 import unittest
 
-# This import gives the path of the product modules.
-from byte_model import ModelPairs, select
 import bulk_cases
 import region_fixtures as fx
-import test_memory
 import test_stores
 from flag_cases import PROVED, REFUTED
+import test_memory
+from test_memory import chosen, TablePairs
 
 CASES = bulk_cases.build()
 
 
 @fx.real_library_check
-class Copies(ModelPairs, unittest.TestCase):
+class Copies(TablePairs, unittest.TestCase):
     """28D01: a copy between equal ranges or ranges without a common byte."""
     TABLE, IDS = bulk_cases, ("28D01",)
 
@@ -51,7 +49,7 @@ class Copies(ModelPairs, unittest.TestCase):
 
 
 @fx.real_library_check
-class Moves(ModelPairs, unittest.TestCase):
+class Moves(TablePairs, unittest.TestCase):
     """28D02 and 28D03: a move permits each overlap."""
     TABLE, IDS = bulk_cases, ("28D02", "28D03")
 
@@ -65,7 +63,7 @@ class Moves(ModelPairs, unittest.TestCase):
 
 
 @fx.real_library_check
-class Fills(ModelPairs, unittest.TestCase):
+class Fills(TablePairs, unittest.TestCase):
     """28D04: a fill, its neighbors, the length 0, and the forms without a meaning here."""
     TABLE, IDS = bulk_cases, ("28D04",)
 
@@ -86,10 +84,10 @@ class Fills(ModelPairs, unittest.TestCase):
 
 class Table(unittest.TestCase):
     def test_each_pair_belongs_to_an_acceptance_id(self):
-        self.assertEqual(set(select(bulk_cases, bulk_cases.ID)), set(CASES))
+        self.assertEqual(set(chosen(bulk_cases, bulk_cases.ID)), set(CASES))
         self.assertEqual([*Copies.IDS, *Moves.IDS, *Fills.IDS], sorted(bulk_cases.ID))
         for i in bulk_cases.ID:
-            self.assertLessEqual({PROVED, REFUTED}, {x[2] for x in select(bulk_cases, (i,)).values()}, i)
+            self.assertLessEqual({PROVED, REFUTED}, {x[2] for x in chosen(bulk_cases, (i,)).values()}, i)
 
 
 class Theorems(test_memory.Theorems):

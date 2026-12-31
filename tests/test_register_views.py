@@ -10,10 +10,8 @@ import native_report
 import region_fixtures as fx
 import register_view_cases
 import test_vector
-import test_vector_flow
-from flag_cases import REFUTED
 from test_region_report import replay
-from test_vector import entry_types, machine_errors
+from test_vector import machine_errors
 
 
 class Rules(unittest.TestCase):
@@ -29,13 +27,6 @@ class Rules(unittest.TestCase):
 class Production(test_vector.Production):
     CASES = register_view_cases
     SHARDS = 3
-
-    def test_the_verdicts_agree_with_langref(self):
-        for name, (source, target, expected) in self.cases.items():
-            types = entry_types(source, target)
-            given = self.given(name, types) if expected == REFUTED else test_vector.marked_entry(types)
-            with self.subTest(name):
-                self.assertEqual(test_vector_flow.allowed(source, target, given), expected != REFUTED, given)
 
     def test_no_aliased_function_has_a_verdict(self):
         """The registers $vgpr0 and $vgpr1 are no free inputs of a function that writes them through another view."""

@@ -1,11 +1,8 @@
-"""The behavioral contract against a reference that does not use its definition.
+"""The behavioral contract against stated tables.
 
-The Lean file proves that its table decides the contract. The reference here
-comes from the LLVM value lattice (llvm/docs/UndefinedBehavior.md at the model
-pin, lines 21-22 and 432-435): "immediate UB > poison > undef > freeze(poison)
-> concrete value", and a value may only move from left to right. The reference
-applies single replacement steps to a source set until nothing changes. A
-target refines the source if it is not empty and each entry was reached.
+The Lean file proves that its table decides the contract. The entries here come from the LLVM value lattice
+(llvm/docs/UndefinedBehavior.md at the model pin, lines 21-22 and 432-435): "immediate UB > poison > undef > freeze(poison)
+> concrete value", and a value may only move from left to right.
 """
 import os
 import re
@@ -16,35 +13,35 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 AXIOMS = {"propext", "Classical.choice", "Quot.sound"}
 
-# The order of `entries` in tests/RegionBehavior.lean: (one event first?, kind).
-ENTRIES = [(0, "false"), (0, "true"), (0, "poison"), (0, "ub"), (0, "diverge"),
-           (1, "false"), (1, "ub"), (1, "diverge")]
+# The order of `entries` in tests/RegionBehavior.lean: (one event first?, kind). For each source behavior, the target behaviors that
+# may replace it, in the same order. A concrete value and a divergence are fixed. Poison may become a value. Immediate UB may
+# become each behavior, and it does not undo an event.
+ALLOWED = {
+    (0, "false"): "10000000",
+    (0, "true"): "01000000",
+    (0, "poison"): "11100000",
+    (0, "ub"): "11111111",
+    (0, "diverge"): "00001000",
+    (1, "false"): "00000100",
+    (1, "ub"): "00000111",
+    (1, "diverge"): "00000001"}
+# Sets with several results: (source, target, allowed?). Each row excludes a simple mistake in the quantifiers.
+SETS = dict(
+    # A target does not need an answer to each source behavior.
+    source_first=([0, 1, 4], [0, 1], "1"),
+    # Each target behavior must be allowed, not only one of them.
+    one_target=([0, 1], [0, 1, 4], "0"),
+    # A target that diverges counts, not only one that returns.
+    returns_only=([0, 1], [0, 1, 4], "0"),
+    # Different source behaviors can allow the target behaviors.
+    source_choice_first=([0, 1], [0, 1], "1"),
+    # The target may have fewer behaviors than the source.
+    exchanged=([0, 1, 4], [0, 1], "1"))
 
 
-def replacements(entry):
-    """The behaviors that may replace one behavior in one step."""
-    event, kind = entry
-    if kind == "poison":                # poison > undef > concrete value
-        return [(event, "false"), (event, "true")]
-    if kind == "ub":                    # immediate UB > poison, and any continuation
-        steps = [(event, "poison"), (event, "diverge")]
-        # UB does not undo an event, but the program may show more events before it.
-        return steps + ([(1, "ub")] if event == 0 else [])
-    return []                           # a concrete value and a divergence are fixed
-
-
-def reachable(source):
-    seen, todo = set(source), list(source)
-    while todo:
-        for x in replacements(todo.pop()):
-            if x not in seen:
-                seen.add(x)
-                todo.append(x)
-    return seen
-
-
-def subset(n):
-    return {x for i, x in enumerate(ENTRIES) if n >> i & 1}
+def index(entries):
+    """The number of a set in the tables of the Lean files. They start with the set that has only the first entry."""
+    return sum(1 << i for i in entries) - 1
 
 
 class Behavior(unittest.TestCase):
@@ -57,41 +54,19 @@ class Behavior(unittest.TestCase):
             raise AssertionError(f"lean exited with {run.returncode}\n{run.stdout}\n{run.stderr}")
         cls.output = run.stdout
 
-    def test_table_matches_the_reference(self):
+    def test_the_table_has_the_stated_entries(self):
         rows = re.findall(r"^table ([01]+)$", self.output, re.M)
         self.assertEqual([len(r) for r in rows], [255] * 255)
-        accepted = 0
-        for s, row in enumerate(rows, 1):
-            allowed = reachable(subset(s))
-            for t, bit in enumerate(row, 1):
-                expected = subset(t) <= allowed
-                accepted += expected
-                self.assertEqual(bit == "1", expected, (sorted(subset(s)), sorted(subset(t))))
-        # Both verdicts occur, so a constant table cannot pass.
-        self.assertTrue(0 < accepted < 255 * 255, accepted)
+        for i, (entry, allowed) in enumerate(ALLOWED.items()):
+            self.assertEqual("".join(rows[index([i])][index([k])] for k in range(8)), allowed, entry)
+        # The number of accepted pairs of sets, so a change of another entry is visible.
+        self.assertEqual(sum(r.count("1") for r in rows), 37555)
 
     def test_wrong_set_relations_give_another_table(self):
-        """The table of sets with several results excludes the simple mistakes in the quantifiers."""
         rows = re.findall(r"^table ([01]+)$", self.output, re.M)
-        sets = [subset(n) for n in range(1, 256)]
-        one = {x: reachable({x}) for x in ENTRIES}
-        returns = {x for x in ENTRIES if x[1] in ("false", "true", "poison")}
-        wrong = dict(
-            # Each source behavior has an answer in the target, in place of the other order.
-            source_first=lambda s, t: all(one[x] & t for x in s),
-            # Some target behavior is allowed.
-            one_target=lambda s, t: any(one[x] & t for x in s),
-            # Only the target returns count.
-            returns_only=lambda s, t: all(any(y in one[x] for x in s) for y in t & returns),
-            # One source behavior must allow all target behaviors.
-            source_choice_first=lambda s, t: any(t <= one[x] for x in s),
-            exchanged=lambda s, t: s <= set().union(*(one[x] for x in t)))
-        both, with_loop = 0b11 - 1, 0b10011 - 1
-        for name, relation in wrong.items():
-            a, b = {"source_first": (with_loop, both), "exchanged": (with_loop, both),
-                    "source_choice_first": (both, both)}.get(name, (both, with_loop))
+        for name, (source, target, allowed) in SETS.items():
             with self.subTest(name):
-                self.assertNotEqual(rows[a][b] == "1", relation(sets[a], sets[b]))
+                self.assertEqual(rows[index(source)][index(target)], allowed)
 
     def test_axioms(self):
         found = re.findall(r"^'([\w.]+)' depends on axioms: \[(.*?)\]$", self.output, re.M | re.S)
@@ -101,8 +76,16 @@ class Behavior(unittest.TestCase):
         self.assertNotIn("sorry", self.output)
 
 
-# The order of `entries` in tests/RegionSets.lean: the two outputs, None is poison.
-JOINT = [(0, 0), (0, 1), (1, 0), (1, 1), (None, None), (None, 0), (1, None)]
+# The order of `entries` in tests/RegionSets.lean: the two outputs, None is poison. For each source result, the target results that
+# may replace it: a poison output may become a value, output by output.
+JOINT = {
+    (0, 0): "1000000",
+    (0, 1): "0100000",
+    (1, 0): "0010000",
+    (1, 1): "0001000",
+    (None, None): "1111111",
+    (None, 0): "1010010",
+    (1, None): "0011001"}
 
 
 class JointOutputs(unittest.TestCase):
@@ -116,41 +99,19 @@ class JointOutputs(unittest.TestCase):
         if run.returncode:
             raise AssertionError(f"lean exited with {run.returncode}\n{run.stdout}\n{run.stderr}")
         cls.rows = re.findall(r"^joint ([01]+)$", run.stdout, re.M)
-        cls.sets = [{x for i, x in enumerate(JOINT) if n >> i & 1} for n in range(1, 128)]
 
-    @staticmethod
-    def concrete(result):
-        """The defined results that one result permits, and the result itself."""
-        grid = JOINT[:4]
-        return {result} | {g for g in grid if all(x in (None, y) for x, y in zip(result, g))}
-
-    def test_table_matches_the_reference(self):
-        """A target result is allowed if poison outputs of one source result turn into it, output by output."""
+    def test_the_table_has_the_stated_entries(self):
         self.assertEqual([len(r) for r in self.rows], [127] * 127)
-        steps = {x: {y for y in JOINT if all(a in (None, b) for a, b in zip(x, y))} for x in JOINT}
-        for s, row in zip(self.sets, self.rows):
-            permitted = set().union(*(steps[x] for x in s))
-            self.assertEqual([b == "1" for b in row], [t <= permitted for t in self.sets], s)
+        for i, (entry, allowed) in enumerate(JOINT.items()):
+            self.assertEqual("".join(self.rows[index([i])][index([k])] for k in range(7)), allowed, entry)
+        self.assertEqual(sum(r.count("1") for r in self.rows), 9489)
 
     def test_wrong_relations_give_another_table(self):
-        def marginals(s, t):
-            """Each output alone, so the correlation is lost."""
-            def column(x, k):
-                return {y[k] for x_ in x for y in self.concrete(x_)}
-            return all(column(t, k) <= column(s, k) for k in (0, 1))
-        steps = {x: {y for y in JOINT if all(a in (None, b) for a, b in zip(x, y))} for x in JOINT}
-        wrong = dict(marginals=marginals, source_first=lambda s, t: all(steps[x] & t for x in s),
-                     source_choice_first=lambda s, t: any(t <= steps[x] for x in s),
-                     exchanged=lambda s, t: s <= set().union(*(steps[x] for x in t)))
-        pair, crossed = ({(0, 0), (1, 1)}, {(0, 1), (1, 0)})
-        a, b = self.sets.index(pair), self.sets.index(crossed)
-        bigger = self.sets.index(pair | crossed)
-        for name, relation in wrong.items():
-            s, t = {"marginals": (a, b), "source_choice_first": (a, a)}.get(name, (bigger, a))
-            with self.subTest(name):
-                self.assertNotEqual(self.rows[s][t] == "1", relation(self.sets[s], self.sets[t]))
-        self.assertTrue(marginals(pair, crossed))
-        self.assertEqual((self.rows[a][b], self.rows[b][a], self.rows[a][a]), ("0", "0", "1"))
+        # {(0, 0), (1, 1)} and {(0, 1), (1, 0)} have the same values of each output alone, but not the same results.
+        equal, crossed, each = index([0, 3]), index([1, 2]), index([0, 1, 2, 3])
+        self.assertEqual((self.rows[equal][crossed], self.rows[crossed][equal], self.rows[equal][equal]), ("0", "0", "1"))
+        # A source with more results allows the smaller set, and not the other way.
+        self.assertEqual((self.rows[each][equal], self.rows[equal][each]), ("1", "0"))
 
 
 if __name__ == "__main__":

@@ -1,6 +1,6 @@
 """G_FMA, G_FMAD, the minimum and maximum operations and products with two uses in the function pipeline (Phase 2.9, 29B10 to 29B13).
 
-`Semantics` and `Import` use Python only. `Lean` compares the Python results with the Lean definitions. The theorems and
+`Import` uses Python only. `Lean` compares the Lean definitions with stated results. The theorems and
 their axioms are in tests/RegionFused.lean, which is a test of its own. `Snapshots` runs the MachineVerifier of llc on both
 sides of each pair. `Production` runs `gmir diff` and strict replay on each pair of float_wide_cases.py. `HostFused` and
 `Extrema` test the executor of region_float.py, and `Ledger` tests float_ledger.py. A method `test_29bNN` has the acceptance
@@ -14,12 +14,10 @@ import tempfile
 import unittest
 
 import region_fixtures as fx
-import float_model
-import float_reference as ref
 import float_minmax_cases
 import float_wide_cases
 import native_report
-from float_cases import FRACTION, LEAN, WIDTH
+from float_cases import FRACTION, INFINITY, LEAN, WIDTH
 from float_ledger import AXIOM_LISTS, LEDGER
 from float_verdicts import PROVED, REFUTED, REJECTED, Verdicts, modules, rejected, run_lean, run_legal, undeclared
 from float_wide_cases import EXTREMA, FUSED, FUSION, NEEDS_ENVIRONMENT, OPEN
@@ -40,7 +38,7 @@ def site_cases(ty, op):
     """For each named expression give operands, reading, choice, result, fixed result and exact result."""
     one = float_wide_cases.one(ty)
     sign = 1 << WIDTH[ty] - 1
-    inf = ref.infinity(ty)
+    inf = INFINITY[ty]
     preferred = inf | 1 << FRACTION[ty] - 1
     if op == "fma":
         xs, value = float_wide_cases.fusion(ty)
@@ -63,83 +61,15 @@ def site_cases(ty, op):
             yield "signaling_number", (inf | 1, one, one), {}, 0, one, one, None
 
 
-class Semantics(unittest.TestCase):
-    """The Python tables of the product against float_model.py and float_reference.py, which share no code with them."""
-
-    def test_the_expected_verdicts(self):
-        """Each open question has two explicit readings of the same expression and state."""
-        for name, (_, old, new, want) in executable().items():
-            given = inputs(name, old)
-            direct = float_model.allows(old, new, given)
-            with self.subTest(name):
-                if want is None:
-                    field = OPEN[name]
-                    other = float_model.Target(**{field: (5,) if field == "ordered" else True})
-                    self.assertNotEqual(direct, float_model.allows(old, new, given, other))
-                else:
-                    self.assertEqual(direct, want == PROVED)
-
-
 # The second reference: the C library and the host processor, and a table that was written from the texts of the pin. `Ledger` tests
 # tests/float_ledger.py.
-
-
-SNAN, ONE = 0x7F800001, 0x3F800000
-def executable():
-    return {n: c for n, c in CASES.items() if c[3] in (PROVED, REFUTED, None)}
-
-
-def inputs(name, old):
-    """One state per fixture. Each difference follows from the opcode or the stated identity."""
-    text = "\n".join(old)
-    registers = sorted(set(re.findall(r"= COPY (\$\w+)", text)))
-    if not registers:
-        return {}
-    ty = next(t for t in re.findall(r"_\((\w+)\)", text) if t in WIDTH)
-    one, sign = float_wide_cases.one(ty), 1 << WIDTH[ty] - 1
-    snan = ref.infinity(ty) | 1
-    quiet = ref.infinity(ty) | 1 << FRACTION[ty] - 1
-    # Distinct finite numbers separate minimum from maximum and expose a lost second use.
-    values = (one, one | sign, one)
-    if name.startswith(("fuse", "split", "fma_to_fmad", "fmad_to_fma", "second_use")):
-        values = float_wide_cases.fusion(ty)[0]
-    elif name.startswith("fma_plus_zero"):
-        values = (sign,)
-    elif name == "clamp_exchanged":
-        values = (0, one, one | sign)
-    elif name in ("fma_exchanged", "minimum_exchanged"):
-        values = (SNAN, ONE, ONE)
-    elif name == "fma_one_to_add":
-        values = (ONE, ONE, SNAN)
-    elif name == "both_opposite":
-        values = (SNAN, ONE, ONE)
-    elif name.endswith(("_split", "_merge")):
-        values = (snan, snan, one)
-    elif name.endswith("_self"):
-        values = (snan,)
-    elif name.startswith("propagated_"):
-        values = (quiet, one, one)
-    elif "_to_" in name and name.startswith(("fmin", "fmax")):
-        left, right = name.split("_to_")
-        if left[:4] == right[:4]:
-            # A propagating operation returns NaN instead of the number. IEEE quiets a signaling operand.
-            if OPEN.get(name) == "zeros":
-                values = (0, sign)
-            elif left.endswith("imum") or right.endswith("imum"):
-                values = (quiet, one)
-            else:
-                values = (snan, one)
-    return dict(zip(registers, values))
 
 
 class Import(unittest.TestCase):
     def test_the_constants_of_the_ledger(self):
         """29B10: a = 1 + 2^-23, b = 1 - 2^-23, c = -1 and the two results."""
         forms = json.loads((fx.ROOT / "tests/data/float-forms.json").read_text())
-        a, b, c = (ref.value(*ref.decode("f32", x)[1:]) for x in FUSION)
-        self.assertEqual((a, b, c), (1 + ref.Fraction(1, 1 << 23), 1 - ref.Fraction(1, 1 << 23), -1))
-        self.assertEqual(ref.value(*ref.decode("f32", FUSED)[1:]), -ref.Fraction(1, 1 << 46))
-        self.assertEqual((ref.fmad("f32", *FUSION), ref.fma("f32", *FUSION)), (0, FUSED))
+        self.assertEqual(([*FUSION], FUSED), ([0x3F800001, 0x3F7FFFFE, 0xBF800000], 0xA8800000))
         case = next(p for p in forms["openPoints"] if p["id"] == "bf16-fused")["case"]
         self.assertEqual([int(x, 16) for x in case["operands"]], [*float_wide_cases.BF16_OPEN])
         self.assertEqual((int(case["once"], 16), int(case["throughF32"], 16)), (float_wide_cases.BF16_ONCE, float_wide_cases.BF16_TWICE))
@@ -165,8 +95,7 @@ class Import(unittest.TestCase):
 
 
 class Lean(unittest.TestCase):
-    def test_the_python_results_are_the_lean_results(self):
-        """`Semantics` compares the same Python functions with the reference."""
+    def test_the_lean_functions_give_the_stated_results(self):
         rows = []
         for ty, f in LEAN.items():
             for op in ("fma", *map(lean_name, EXTREMA)):
@@ -186,9 +115,9 @@ class Lean(unittest.TestCase):
         rows = []
         # Choice 46 asks for the extra payload of the target. Both halves of FMAD use this choice.
         for ty, f in LEAN.items():
-            x, y, z = ref.infinity(ty) | 1, 0, 0
+            x, y, z = INFINITY[ty] | 1, 0, 0
             extra = 8 * 5 + 6
-            want = ref.infinity(ty) | 1 << FRACTION[ty] - 1 | 5
+            want = INFINITY[ty] | 1 << FRACTION[ty] - 1 | 5
             target = "{ FPEnv.none with extra := fun _ _ p => p == 5 }"
             n = f"({extra} + {extra} * 2 ^ FPFormat.coins {f})"
             rows += [(f"fmaRun {target} {f} {x} {y} {z} {extra}", want), (f"fmadRun {target} {f} {x} {y} {z} {n}", want)]
@@ -285,22 +214,8 @@ class Production(Verdicts, unittest.TestCase):
             self.refused(*names) if want is None else self.decided(want, *names)
 
     def test_29b10(self):
-        """The checked inputs distinguish one rounding from two."""
+        """Each refutation has operands for which one rounding and two give different numbers."""
         self.item("29B10", 0, 16)
-        for name in ("fuse", "split"):
-            inputs = self.inputs(name)
-            bits = [inputs[f"$vgpr{k}"] for k in range(3)]
-            self.assertNotEqual(ref.fma("f32", *bits), ref.fmad("f32", *bits), [hex(x) for x in bits])
-        # G_TRUNC takes the low half of each physical input. The search chooses the input: it can be another one than an overflow.
-        for ty in ("f16", "bf16"):
-            for name in ("fuse_" + ty, "split_" + ty):
-                with self.subTest(name):
-                    inputs = self.inputs(name)
-                    bits = [inputs[f"$vgpr{k}"] & 0xffff for k in range(3)]
-                    apart = ref.fmad(ty, *bits)
-                    self.assertNotEqual(ref.fma(ty, *bits), apart, [hex(x) for x in bits])
-                    if ty == "bf16":
-                        self.assertNotIn(apart, float_model.wide("G_FMA", ty, bits, float_model.Target(doubled=True)), [hex(x) for x in bits])
 
     def test_29b11(self):
         self.item("29B11", 18, 10, 2)

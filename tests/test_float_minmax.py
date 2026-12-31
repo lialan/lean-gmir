@@ -1,7 +1,7 @@
 """The minimum and maximum operations in a denormal mode (the open point `flush-minmax` of tests/data/float-forms.json), and G_FMAD with a
 register that has no value (Phase 2.9, B3).
 
-`Semantics` and `Import` use Python only. `Lean` compares the Python results with the Lean definitions. `Snapshots` runs the
+`Table` uses Python only. `Lean` compares the Lean definitions with stated results. `Snapshots` runs the
 MachineVerifier of llc on both sides of each pair. `Production` runs `gmir diff` and strict replay on each pair of
 float_minmax_cases.py. `Forgery` changes evidence and expects a rejection.
 """
@@ -11,7 +11,6 @@ import unittest
 
 import region_fixtures as fx
 import float_minmax_cases
-import float_model
 import float_wide_cases
 from float_cases import LEAN, WIDTH
 from mode_cases import KINDS
@@ -41,26 +40,7 @@ def sites(ty, op):
     }
 
 
-class Semantics(unittest.TestCase):
-    def test_the_expected_verdicts(self):
-        entry = {"$vgpr0": 0x3f800000, "$vgpr1": 0xbf800000, "$vgpr2": 0}
-        for name, (_, old, new, want, attribute) in CASES.items():
-            with self.subTest(name):
-                if name.startswith("fmad_lack"):
-                    # The fused instruction uses one for both reads. Only the split side
-                    # of lack_split reads zero for the factor and one for the addend.
-                    def result(lines):
-                        factor = 0 if name == "fmad_lack_split" else 0x3f800000
-                        picks = {("%3", "%0"): factor, ("%4", "%0"): 0x3f800000}
-                        return float_model.outcomes(lines, entry, float_model.Target(), undef=picks)
-                    self.assertEqual(float_model.permits(result(old), result(new)), LIMITS.get(name, want) == PROVED)
-                elif want in (PROVED, REFUTED, None):
-                    direct = float_model.allows(old, new, entry, float_model.target_for(attribute))
-                    flushed = float_model.allows(old, new, entry, float_model.target_for(attribute, obeyed=True))
-                    if want is None:
-                        self.assertNotEqual(direct, flushed)
-                    else:
-                        self.assertEqual((direct, flushed), (want == PROVED,) * 2)
+class Table(unittest.TestCase):
 
     def test_the_cases_are_complete(self):
         """Each of the eight operations has a proof, a refutation and an open pair in a mode."""
@@ -101,7 +81,7 @@ example : run .none 0x7f800005 2 (.maximum 0) = 0x7fc00005 := by decide +kernel
 example : run .none 0x7f800005 4 (.maximum 0) = 0x7f800005 := by decide +kernel
 """)
 
-    def test_the_python_results_are_the_lean_results(self):
+    def test_the_lean_functions_give_the_stated_results(self):
         tests = []
         for ty, f in LEAN.items():
             for op in map(test_region_fused.lean_name, EXTREMA):

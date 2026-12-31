@@ -9,9 +9,7 @@ UPSTREAM is a test of the AMDGPU post-legalizer combiner in LLVM. The file is by
 import re
 
 from flag_cases import PROVED
-import legal_mir
 import region_fixtures as fx
-from test_vector import entry_types, flat, lanes_of, place_of
 
 INPUT = fx.ROOT / "tests/codegen/vectors.mir"
 PIN = "37a1706d0eac1774701a0a44d9fb4fa542f56fde"
@@ -86,39 +84,6 @@ def differences(name, captured, changed):
             yield f"{name}: the {side} side is not the capture" + (" with the one change" if where in (side, "both") else "")
 
 
-def functions_of(text):
-    """The body lines of each function of a snapshot."""
-    out = {}
-    for part in re.split(r"(?m)^(?=---\nname: )", text)[1:]:
-        body = part.partition("\nbody:")[2].partition("\n")[2].partition("\n...")[0]
-        out[re.match(r"---\nname: +(\S+)", part)[1]] = body.splitlines()
-    return out
-
-
-def values(types, inputs):
-    """The input registers of the interpreter from the input of a refutation. A lane that it does not name is poison."""
-    out = {r: None if lanes_of(t)[0] is None else [None] * lanes_of(t)[0] for r, t in types.items()}
-    for place, x in inputs.items():
-        register, lane = place_of(place)
-        if lane is None:
-            out[register] = x
-        else:
-            out[register][lane] = x
-    return out
-
-
-def lanes(sides, inputs):
-    """All observed lanes of the two functions for the input of a refutation, in the interpreter of the tests."""
-    from test_vector_flow import run
-    # The interpreter knows registers with a number and the types `iN`, and it needs an end. A function without one gives its
-    # physical registers.
-    sides = [fx.number([re.sub(r"\bs(\d+)\b", r"i\1", s.strip()) for s in x if s.strip()]) for x in sides]
-    if not any("S_ENDPGM" in s or "SI_RETURN" in s for s in sides[0]):
-        sides = [[s for s in legal_mir.valid([s for s in x if not s.startswith(("liveins", "bb."))]) if not s.startswith("liveins")] for x in sides]
-    given = values(entry_types(*sides), inputs)
-    return [[y for x in run(side, given).values() for y in flat(x)] for side in sides]
-
-
-def wrong(old, new):
+def wrong(outputs):
     """The lanes with a defined value on the old side and another value on the new side."""
-    return [j for j, (a, b) in enumerate(zip(old, new, strict=True)) if a not in (None, b)]
+    return [j for j, (a, b) in enumerate(outputs) if a not in (None, b)]

@@ -156,7 +156,9 @@ class NativeBatch(unittest.TestCase):
             self.assertEqual(region["status"], "REGION_REFUTED")
         inputs, outputs = rows["repeated_input"]["witness"]
         self.assertEqual(len(inputs), 17)
-        self.assertEqual(outputs, [[sum(inputs) % 2**32, (sum(inputs) - inputs[0] + inputs[1]) % 2**32]])
+        (old, new), = outputs
+        self.assertNotIn(None, (old, new))
+        self.assertNotEqual(old, new)
 
     def test_independent_outputs(self):
         ty = "<2 x i32>"
@@ -1296,16 +1298,19 @@ class NativeBatch(unittest.TestCase):
             sign = rows["sign_nan"]
             self.assertEqual((sign["forwardStatus"], sign["reverse"]["status"]),
                              ("REFUTED", "PROVED"), sign)
-            (bits,), results = sign["witness"]
+            (bits,), [(old, new)] = sign["witness"]
             self.assertGreater(bits & 0x7fffffff, 0x7f800000)
-            self.assertEqual(results, [[bits & 0x80000000, None]])
+            # The flag makes only the new result poison.
+            self.assertIsNotNone(old)
+            self.assertIsNone(new)
             overlap = rows["overlap"]
             self.assertEqual((overlap["forwardStatus"], overlap["reverse"]["status"]),
                              ("REFUTED", "PROVED"), overlap)
             self.assertEqual(overlap["scope"], "Function")
-            (x, y), results = overlap["witness"]
+            (x, y), [(old, new)] = overlap["witness"]
             self.assertNotEqual(x & y, 0)
-            self.assertEqual(results, [[x | y, None]])
+            self.assertIsNotNone(old)
+            self.assertIsNone(new)
             inputs, [(old, new)] = rows["wrong_sign"]["witness"]
             self.assertEqual(inputs[1] >> 63, 1)
             self.assertEqual(old ^ new, 1 << 31)

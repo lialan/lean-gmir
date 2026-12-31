@@ -9,8 +9,8 @@ returns, has immediate UB or diverges, each with or without one event before.
 `menu_refines` proves that the Boolean test `refinesB` decides the contract.
 Thus each case below is a statement about machines, not about a test function.
 
-`tests/test_behavior.py` compares `refinesB` on all pairs of nonempty subsets of
-`entries` with a reference that it derives from the LLVM lattice.
+`tests/test_behavior.py` compares `refinesB` on `entries` and on selected sets of
+them with a table that states the LLVM lattice.
 -/
 
 namespace RegionBehaviorTest

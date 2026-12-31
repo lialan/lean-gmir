@@ -234,8 +234,8 @@ def build():
     return {name: (ids, *live(old, new), want) for name, (ids, old, new, want) in c.items()}
 
 
-# The expected verdict None: the pin does not decide it for each target and each reading. The value names the field of
-# `float_model.Target` that changes the answer.
+# The expected verdict None: the pin does not decide it for each target and each reading. The value names the property of
+# the target that changes the answer.
 OPEN = {
     # The open point `bf16-fused`.
     "bf16_once": "doubled", "bf16_twice": "doubled",

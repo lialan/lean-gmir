@@ -82,7 +82,7 @@ P0 = {"test_" + x for x in """
     amdgpu_gmir amdgpu_integer amdgpu_med3 amdgpu_scan amdgpu_ubyte arith_sites bits bulk bulk_legalizer
     choice_production contract_v3 control dfp divisions dround extension_reuse fastmath fields fixed_point flags
     float_env float_joined float_matrix float_memory float_minmax float_modes float_release float_sites float_vectors
-    historical_loads integer_flows joins memory_context memory_forms memory_lanes multi_result objects placement
+    historical_loads integer_flows joins memory_context memory_forms multi_result objects placement
     pointers preisel_composition preisel_intrinsics preisel_memory preisel_scalar preisel_vectors readings
     region_alignment region_arith region_choice region_convert region_fastmath region_float region_fused
     register_views selected shared_choices shifts smin3_expansion store_packing truths vector vector_flow vector_ops

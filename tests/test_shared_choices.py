@@ -1,11 +1,10 @@
 """One MIR instruction selects one value for each register without a value.
 
-`Reference` interprets the MIR text and uses nothing of the pipeline. `Production` runs the pairs of shared_choice_cases.py
+`Production` runs the pairs of shared_choice_cases.py
 through `gmir diff` and strict replay. `Forgery` makes the evidence of the earlier model, in which each graph instruction
 selected its own value, and strict replay must reject it.
 """
 from pathlib import Path
-import re
 import unittest
 
 import region_fixtures as fx
@@ -17,165 +16,9 @@ import test_flags
 from shared_choice_cases import OPEN, PROVED, REFUSED, REFUTED
 from test_choice_production import run_texts
 from test_flags import AXIOMS
-from test_scalar_domains import reference
 
 # The pairs that the earlier model refuted wrongly. Its proof of the others was correct, or it had none.
 WRONG = ("select_false_arm_same", "select_true_arm_same", "uadde_carry_same")
-
-
-class NoMeaning(Exception):
-    """The pin gives the operation no single meaning for these operands."""
-
-
-class Undefined(Exception):
-    """Undefined behavior."""
-
-
-def size(ty):
-    return int(re.fullmatch(r"(?:<2 x )?(?:i|f|bf)(\d+)>?", ty)[1])
-
-
-def compare(ty, predicate, a, b):
-    """An ordered comparison of one value with itself or with another one. A NaN gives 0."""
-    width, mantissa = {"f32": (32, 23), "f16": (16, 10), "bf16": (16, 7)}[ty]
-    top = (1 << width - 1) - 1
-
-    def number(x):
-        """A key with the order of the numbers. Both zeros have the key 0."""
-        return -(x & top) if x >> width - 1 else x & top
-    limit = (1 << width - 1 - mantissa) - 1 << mantissa      # The bits of infinity.
-    if (a & top) > limit or (b & top) > limit:
-        return 0
-    return int(number(a) < number(b) if predicate == "olt" else number(a) == number(b))
-
-
-def apply(code, outs, sizes, args, types, up=0):
-    """The results of one instruction. A vector is a tuple of its lanes, and None is poison. `up` is a rounding direction."""
-    op = re.match(r"(?:[a-z]+ )*([A-Z_0-9]+)", code)[1]
-    if op in ("COPY", "G_FREEZE"):
-        assert None not in args
-        return args
-    if op == "G_BUILD_VECTOR":
-        return [tuple(args)]
-    if op == "G_INSERT_VECTOR_ELT":
-        vector, value, index = args
-        return [tuple(value if k == index else x for k, x in enumerate(vector)) if index < len(vector) else (None,) * len(vector)]
-    if any(type(a) is tuple for a in args):
-        return [tuple(x) for x in zip(*(apply(code, outs, sizes, list(row), types) for row in zip(*args, strict=True)))]
-    if op == "G_CONSTANT":
-        return [int(code.split()[-1]) % (1 << outs[0])]
-    if op == "G_FCMP":
-        return [compare(types[0], re.search(r"floatpred\((\w+)\)", code)[1], *args)]
-    if op in ("G_SELECT", "G_UADDE", "G_USUBE"):
-        k = 0 if op == "G_SELECT" else 2
-        if args[k] > 1:
-            raise NoMeaning(code)
-        if op == "G_SELECT":
-            return [args[1] if args[0] else args[2]]
-        exact = args[0] + args[1] + args[2] if op == "G_UADDE" else args[0] - args[1] - args[2]
-        return [exact % (1 << outs[0]), int(not 0 <= exact < 1 << outs[0])]
-    if op in ("G_UBFX", "G_SBFX") and (args[1] + args[2] > sizes[0] or not args[2]):
-        raise NoMeaning(code)
-    key = op
-    if op == "G_ICMP":
-        key += ":" + re.search(r"intpred\((\w+)\)", code)[1]
-    elif "MULFIX" in op:
-        # A saturating operation has an edge in its key (`fixed_point`).
-        scale = int(code.rpartition(", ")[2])
-        w, signed = sizes[0], op[2] == "S"
-        a, b = (test_flags.signed(x, w) if signed else x for x in args)
-        low, high = (-(1 << w - 1), (1 << w - 1) - 1) if signed else (0, (1 << w) - 1)
-        return [min(max(-(-a * b >> scale) if up else a * b >> scale, low), high) % (1 << w)]
-    found = reference(key, sizes, outs, args)
-    if found == test_flags.TRAP:
-        raise Undefined(code)
-    return list(found)
-
-
-def run(lines, choose, up=lambda line: 0):
-    """The output of a body. `choose(line, operand, register, lane)` gives the value of a register without a value for this operand,
-    and `up(line)` the rounding direction of a product."""
-    regs, types, lacking = {}, {}, {}
-    for at, line in enumerate(lines):
-        target, _, code = line.partition(" = ")
-        if not code or line.startswith(("bb.", "S_ENDPGM")):
-            continue
-        defs = re.findall(r"(%\w+):\w+\((<2 x i32>|\w+)\)", target)
-        if code == "IMPLICIT_DEF":
-            lacking[defs[0][0]] = types[defs[0][0]] = defs[0][1]
-            continue
-        names, args = re.findall(r"%\w+", code), []
-        for k, n in enumerate(names):
-            if n in lacking:
-                row = tuple(choose(at, k, n, lane) % (1 << size(lacking[n])) for lane in lanes(lacking[n]))
-                args.append(row if lacking[n].startswith("<") else row[0])
-            else:
-                args.append(regs[n])
-        if target.startswith("$"):
-            return args[0]
-        kinds = [types[n] for n in names]
-        found = apply(code, [size(t) for _, t in defs], [size(t) for t in kinds], args, kinds, up(at))
-        for (n, ty), value in zip(defs, found, strict=True):
-            regs[n], types[n] = value, ty
-    raise AssertionError("no output")
-
-
-def lanes(ty):
-    return range(2 if ty.startswith("<") else 1)
-
-
-class Reference(unittest.TestCase):
-    def test_the_expected_answers(self):
-        """One instruction shares its operand. Doubling the sign bit sets carry and 4*4/16 is exact."""
-        for name, (source, target, want) in shared_choice_cases.build().items():
-            if want == REFUSED:
-                continue
-            with self.subTest(name):
-                value = {"uaddo_differs": 1 << 31, "smulfixsat_differs": 4}.get(name, 1)
-                def shared(at, k, register, lane):
-                    return value
-                self.assertEqual(run(source, shared) == run(target, shared), want != REFUTED)
-                if name.endswith("quotient_same"):
-                    with self.assertRaises(Undefined):
-                        run(source, lambda *args: 0)
-                    with self.assertRaises(Undefined):
-                        run(target, lambda *args: 0)
-                elif name.endswith("_same"):
-                    # Split the operands of the same register. Each wrong result
-                    # below violates the shared read, even in a single lane.
-                    args, wrong = (0, 1), 1  # unequal comparison, borrow or XOR
-                    if name in ("select_false_arm_same", "vector_select_wide_same"):
-                        args = (0, 0, 1)
-                    elif name == "select_true_arm_same":
-                        args, wrong = (1, 0, 1), 0
-                    elif "uadde" in name:
-                        args = (0xffffffff, 1, 0)
-                    elif name == "merge_same":
-                        args, wrong = (1, 2), 0x00020001
-                    elif name in ("field_same", "usubsat_same"):
-                        args = (1, 0)
-                    elif name == "umulfixsat_same":
-                        args, wrong = (1, 2), 2
-                    result = run(target, lambda at, k, n, lane: args[k])
-                    self.assertEqual(result, (wrong, wrong) if name.startswith("vector_") else wrong)
-                    self.assertNotEqual(result, run(source, shared))
-
-    def test_two_registers_and_two_lanes_are_independent(self):
-        two = f"{shared_choice_cases.U32}\n{shared_choice_cases.U32.replace('%u', '%v')}\n%r:_(i32) = G_XOR %u, "
-        def distinct(at, k, register, lane):
-            return int(register[1:]) + lane
-        self.assertEqual(run(shared_choice_cases.code(two + "%u"), distinct), 0)
-        self.assertEqual(run(shared_choice_cases.code(two + "%v"), distinct), 1)
-        vector = shared_choice_cases.code(f"{shared_choice_cases.VEC}\n%r:_(<2 x i32>) = G_AND %u, %u", "<2 x i32>")
-        self.assertEqual(run(vector, distinct), (0, 1))
-        zero = shared_choice_cases.constant(0, "%z")
-        with self.assertRaises(NoMeaning):
-            run(shared_choice_cases.code(f"{zero}\n%r:_(i32) = G_UBFX %z, %z(i32), %z"), distinct)
-        product = "%a:_(i32) = G_CONSTANT i32 {}\n%b:_(i32) = G_CONSTANT i32 1\n%r:_(i32) = G_SMULFIXSAT %a, %b, 4"
-        for x, floor, ceiling in ((17, 1, 2), (-17, (1 << 32) - 2, (1 << 32) - 1)):
-            lines = shared_choice_cases.code(product.format(x))
-            self.assertEqual(run(lines, distinct), floor)
-            self.assertEqual(run(lines, distinct, lambda at: 1), ceiling)
 
 
 @fx.real_library_check
@@ -198,9 +41,6 @@ class Production(legal_pairs.Verified, test_flags.Pairs, unittest.TestCase):
                     self.assertEqual((row["status"], row["scope"]), (want, "Function"), row)
                     self.assertEqual((function["status"], again["function"]["status"]), (want, want))
                     self.assertEqual(function["axioms"], AXIOMS)
-
-    # The reference `test_flags.run` has no choices, so the inherited test does not apply.
-    test_the_verdicts_agree_with_langref = None
 
 
 @fx.real_library_check

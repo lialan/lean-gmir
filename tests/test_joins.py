@@ -1,6 +1,5 @@
 """Facts across control flow, assertions, poison and a real combiner input (A01): acceptance cases 27A11 to 27A18.
 
-`Expectations` checks symbolic witnesses and fixed loop semantics with the MIR interpreter of test_control.py.
 `Meaning` makes Lean check tests/RegionJoins.lean, which also has the cases of 27A16.
 `Production` runs the pairs through `gmir diff` and strict replay, and `Choices` those of context_choice_cases.py.
 `Combiner` runs the AMDGPU pre-legalizer combiner on tests/codegen/context-facts.mir with `gmir pass`. It needs `llc`: set
@@ -20,69 +19,15 @@ import join_cases
 import legal_mir
 import native_report
 import region_fixtures as fx
-import test_facts
 import test_flags
 from flag_cases import PROVED, REFUTED
 from slots import each
-from test_control import AXIOMS, run
-from test_flags import TRAP, allowed, registers
-from test_region_choice import Reference, reference_allows
+from test_control import AXIOMS
 from test_region_report import environment, replay
 from test_regions import gmir
 
 LLC = os.environ.get("GMIR_LLC") or shutil.which("llc")
 INPUT = combiner_cases.INPUT
-
-
-def lower(lines):
-    """Write the operations that the interpreter does not have with other ones, from their definitions.
-
-    An assertion is two shifts: the flag of the first one gives poison if a bit is lost, and the second one gives the
-    value back. For an alignment the first shift goes right and is exact. A pointer is its 64-bit address.
-    """
-    out = []
-    for line in test_facts.lower(lines):
-        line = re.sub(r"G_(?:INTTOPTR|PTRTOINT) ", "COPY ", line.replace("(p0)", "(i64)"))
-        if m := re.fullmatch(r"(%\d+):_\(i32\) = G_UMIN (%\d+), (%\d+)", line):
-            out += [f"%9002:_(i1) = G_ICMP intpred(ult), {m[2]}(i32), {m[3]}",
-                    f"{m[1]}:_(i32) = G_SELECT %9002(i1), {m[2]}, {m[3]}"]
-        elif m := re.fullmatch(r"(%\d+):_\(i32\) = G_ASSERT_([ZS])EXT (%\d+), (\d+)", line):
-            flag, back = dict(Z=("nuw", "G_LSHR"), S=("nsw", "G_ASHR"))[m[2]]
-            out += [f"%9003:_(i32) = G_CONSTANT i32 {32 - int(m[4])}", f"%9004:_(i32) = {flag} G_SHL {m[3]}, %9003(i32)",
-                    f"{m[1]}:_(i32) = {back} %9004, %9003(i32)"]
-        elif m := re.fullmatch(r"(%\d+):_\((i\d+)\) = G_ASSERT_ALIGN (%\d+), (\d+)", line):
-            _, ty, value, n = m.groups()
-            out += [f"%9003:_({ty}) = G_CONSTANT {ty} {int(n).bit_length() - 1}",
-                    f"%9004:_({ty}) = exact G_LSHR {value}, %9003({ty})", f"{m[1]}:_({ty}) = G_SHL %9004, %9003({ty})"]
-        else:
-            assert "G_ASSERT" not in line and "G_UMIN" not in line, line
-            out.append(line)
-    return out
-
-
-class Expectations(unittest.TestCase):
-    def test_join_keeps_the_mask_of_the_selected_predecessor(self):
-        source, target, _ = join_cases.build()["join_and_63"]
-        for lines in (source, target):
-            self.assertEqual(run(lines, registers((31, 31)))[1], (("$vgpr0", 32, 15),))
-            self.assertEqual(run(lines, registers((0, 63)))[1], (("$vgpr0", 32, 63),))
-
-    def test_the_named_witnesses(self):
-        """The inputs that the assignment names."""
-        cases = join_cases.build()
-        for name, point in dict(join_and_15=(0, 32), join_edge_only=(100, 0), loop_wrong_latch=(0, 0),
-                                upstream_first_changed=(256, 257), assert_zext_itself=(256, 0), assert_sext_itself=(128, 0),
-                                assert_align_itself=(1, 0), assert_align_amount=(4, 0), assert_align_too_large=(1, 0),
-                                assert_align_i64_amount=(16, 0), assert_align_join_one_edge=(8, 4),
-                                zero_of_poison_back=((1 << 32) - 1, 0), arm_reachable=(4, 9)).items():
-            source, target, expected = cases[name]
-            with self.subTest(name):
-                self.assertEqual(expected, REFUTED)
-                self.assertFalse(allowed(*(run(lower(x), registers(point)) for x in (source, target))))
-        # 27A15: the values are equal for each defined operand. The branch on poison is the difference.
-        source, target, _ = cases["branch_on_zero_of_poison_back"]
-        self.assertEqual(run(lower(target), registers(((1 << 32) - 1, 0))), TRAP)
-        self.assertNotEqual(run(lower(source), registers(((1 << 32) - 1, 0))), TRAP)
 
 
 class Meaning(test_flags.Comparison, unittest.TestCase):
@@ -106,50 +51,6 @@ class Production(test_flags.Pairs, unittest.TestCase):
     # Each shard is two processes, and each process rechecks the library in the kernel once.
     SHARDS = 8
 
-    def test_the_verdicts_agree_with_langref(self):
-        """The input of each refutation is a counterexample in the interpreter too."""
-        for name, (source, target, expected) in self.cases.items():
-            if expected == REFUTED:
-                with self.subTest(name):
-                    given = registers((None, None)) | self.rows[name]["function"]["inputs"]
-                    self.assertFalse(allowed(run(lower(source), given, 5000), run(lower(target), given, 5000)), given)
-                    if name in ("loop_wrong_latch", "loop_no_induction"):
-                        # Twenty increments of one or eight, followed by a four-bit mask only on the source.
-                        total = 20 if name == "loop_wrong_latch" else 160
-                        given = registers((None, None))
-                        values = [run(lower(x), given)[1][0][2] for x in (source, target)]
-                        self.assertEqual(values, [total & 15, total])
-
-
-def freeze_path(lines, entry):
-    # f = 1 takes block 2. g = 2 violates the one-bit mask and differs from f.
-    return Reference(lines).path(entry, [1, 2])
-
-
-def choice_difference(name, given):
-    """Check the independent freezes at the certified entry."""
-    source, target = (legal_mir.readable(x) for x in context_choice_cases.build()[name][:2])
-    entry = {n: (legal_mir.width(n), given.get(n)) for n in ("$vgpr0", "$vgpr1") if any(n in s for s in source)}
-    old, new = freeze_path(source, entry), freeze_path(target, entry)
-    return None if reference_allows(old, new) else new
-
-
-class ChoiceExpectations(unittest.TestCase):
-    def test_the_production_form_has_the_same_behaviors(self):
-        """Only the low two bits survive the input truncation."""
-        for name, sides in context_choice_cases.build().items():
-            for lines in sides[:2]:
-                small = {"$vgpr0": (2, 1), "$vgpr1": (2, 2)}
-                full = {n: (32, v | (1 << 31)) for n, (_, v) in small.items()}
-                self.assertEqual(freeze_path(legal_mir.readable(lines), full), freeze_path(lines, small), name)
-
-    def test_each_expectation_agrees_with_the_reference(self):
-        entry = {"$vgpr0": (2, None), "$vgpr1": (2, None)}
-        for name, (source, target, expected) in context_choice_cases.build().items():
-            # To match a repeated target freeze, use the same value for both source choices.
-            old = Reference(source).path(entry, [1, 1]) if name == "freeze_pair_back" else freeze_path(source, entry)
-            self.assertEqual(reference_allows(old, freeze_path(target, entry)), expected != REFUTED, name)
-
 
 @fx.real_library_check
 class Choices(test_flags.Pairs, unittest.TestCase):
@@ -157,14 +58,6 @@ class Choices(test_flags.Pairs, unittest.TestCase):
     CASES = context_choice_cases
     MODULE = staticmethod(legal_mir.module)
     SHARDS = 2
-
-    def test_the_verdicts_agree_with_langref(self):
-        """The entry state of each refutation has a target behavior that the source does not permit."""
-        for name, (_, _, expected) in self.cases.items():
-            if expected == REFUTED:
-                with self.subTest(name):
-                    given = self.rows[name]["function"]["inputs"]
-                    self.assertIsNotNone(choice_difference(name, given), given)
 
 
 def float_pairs():

@@ -71,8 +71,9 @@ define i32 @plain(i64 %input) {
         row = report["functions"][name]
         assert row[proved]["status"] == "PROVED" and row[refuted]["status"] == "REFUTED"
         assert row[proved]["replay"] == row[refuted]["replay"] == "ACCEPTED"
-        inputs, outputs = row[refuted]["witness"]
-        assert outputs == [[inputs[0] & 0xffffffff, None]]
+        _, [(old, new)] = row[refuted]["witness"]
+        # The flag makes only the new result poison.
+        assert old is not None and new is None
     source.unlink()
 
     gep = SOURCE.with_name("translate-gep.ll")

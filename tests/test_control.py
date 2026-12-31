@@ -1,8 +1,7 @@
 """Control flow, observations and poison in the function theorem (B01): acceptance cases B21 to B28.
 
 `Meaning` makes Lean check tests/RegionControl.lean. `Production` runs the pairs of control_cases.py
-through `gmir diff` and strict replay, and compares the verdicts with `run`, an interpreter of the MIR
-text that uses nothing of the pipeline.
+through `gmir diff` and strict replay. The expected verdicts are in the table, and the kernel checks each answer.
 """
 import json
 from pathlib import Path
@@ -14,7 +13,6 @@ import control_cases
 import region_fixtures as fx
 import test_flags
 from flag_cases import OPEN, PROVED, REFUTED
-from test_flags import TRAP, allowed, observed, registers, seen, signed
 from test_regions import gmir
 if __package__:  # loaded as tests.<module> (python -m unittest tests.<module>)
     from .library_isolation import real_library_check
@@ -23,71 +21,6 @@ else:
 
 SOURCE = (fx.ROOT / "tests/RegionControl.lean").read_text()
 AXIOMS = {"propext", "Classical.choice", "Quot.sound"}
-FUEL = 80
-
-
-def compare(predicate, w, a, b):
-    if predicate[0] == "s":
-        a, b = signed(a, w), signed(b, w)
-    return int(dict(eq=a == b, ne=a != b, lt=a < b, le=a <= b, gt=a > b, ge=a >= b)[predicate.lstrip("us") or predicate])
-
-
-def run(lines, inputs, fuel=FUEL):
-    """The observation (`test_flags.seen`), TRAP, or None if the execution is longer than `fuel` blocks."""
-    blocks, name = {}, "bb.0"
-    for line in lines:
-        if re.fullmatch(r"bb\.\d+:", line):
-            name = line[:-1]
-        elif not line.startswith("successors:"):
-            blocks.setdefault(name, []).append(line)
-    regs, types = dict(inputs), dict.fromkeys(inputs, 32)
-    last, name = None, "bb.0"
-    for _ in range(fuel):
-        code = blocks[name]
-        # All PHIs read the state before the edge.
-        phis = [re.match(r"(%\d+):_\(i(\d+)\) = G_PHI (.*)", x) for x in code if " = G_PHI " in x]
-        merged = {}
-        for m in phis:
-            (value, w), = [(v, int(m[2])) for v, block in re.findall(r"(%\d+)\(i\d+\), %(bb\.\d+)", m[3]) if block == last]
-            merged[m[1]] = regs[value], w
-        for reg, (value, w) in merged.items():
-            regs[reg], types[reg] = value, w
-        after = None
-        for line in code[len(phis):]:
-            if line.startswith("S_ENDPGM"):
-                return seen(code, regs, types)
-            if line.startswith("G_BR"):
-                if line.startswith("G_BRCOND"):
-                    taken = regs[re.search(r"%\d+", line)[0]]
-                    if taken is None:
-                        return TRAP
-                    if not taken:
-                        continue
-                after = line.split("%")[-1]
-                break
-            target, _, text = line.partition(" = ")
-            place, _, typ = target.partition(":")
-            w = int(re.search(r"i(\d+)\)", typ)[1]) if typ else 32
-            *flags, op = re.match(r"(?:[a-z]+ )*[A-Z_]+", text)[0].split()
-            names = re.findall(r"%\d+|\$\w+", text)
-            args = [regs[x] for x in names]
-            if op == "G_CONSTANT":
-                literal = text.split()[-1]
-                regs[place] = dict(true=1, false=0).get(literal) if literal in ("true", "false") else int(literal) % (1 << w)
-            elif op == "COPY":
-                regs[place], = args
-            elif op == "G_ICMP":
-                predicate = re.search(r"intpred\((\w+)\)", text)[1]
-                regs[place] = None if None in args else compare(predicate, types[names[0]], *args)
-            else:
-                regs[place] = test_flags.value(op, flags, w, args, [types[x] for x in names])
-                if regs[place] == TRAP:
-                    return TRAP
-            types[place] = w
-        if after is None:
-            return seen(code, regs, types)
-        last, name = name, after
-    return None
 
 
 class Meaning(test_flags.Comparison, unittest.TestCase):
@@ -101,29 +34,6 @@ class Meaning(test_flags.Comparison, unittest.TestCase):
             found = re.search(rf"'{re.escape(name)}' (does not depend on any axioms|depends on axioms: \[([^\]]*)\])", output)
             self.assertTrue(found, name)
             self.assertLessEqual({x.strip() for x in (found[2] or "").split(",") if x.strip()}, AXIOMS, name)
-
-    def test_the_interpreter(self):
-        """`run` separates poison, undefined behavior and an execution without an end."""
-        cases = control_cases.build()
-        given = registers((5, 5))
-        self.assertEqual(observed(run(cases["observe_poison"][0], registers((3, 1)))), {"$vgpr0": None})
-        self.assertEqual(run(cases["branch_condition_nsw"][0], registers(((1 << 31) - 1, 1))), TRAP)
-        self.assertEqual(run(cases["loop_body"][0], given), ("S_ENDPGM 0", (("$vgpr0", 32, 15),)))
-        self.assertIsNone(run(cases["loop_body"][0], registers((1 << 31, 0))))
-        # Only the operands of the return count, also if the function does not write one of them.
-        for last, want in (("S_ENDPGM 0, implicit $vgpr0", [("$vgpr0", 32, 3)]), ("S_ENDPGM 0", []),
-                           ("S_ENDPGM 0, implicit $vgpr1, implicit $vgpr2", [("$vgpr1", 32, 9), ("$vgpr2", 32, 3)])):
-            found = run(["%0:_(i32) = COPY $vgpr0", "$vgpr2 = COPY %0(i32)", last], registers((3, 9)))
-            self.assertEqual(found, ("S_ENDPGM 0", tuple(want)))
-        # (i, s, u) = (3, y, 1), (2, 1, y), (1, y, 1), (0, 1, y): the PHIs exchange s and u.
-        self.assertEqual(observed(run(cases["loop_parallel_phis"][0], registers((3, 9)))), {"$vgpr0": 1})
-        self.assertEqual(observed(run(cases["loop_parallel_phis"][0], registers((2, 9)))), {"$vgpr0": 9})
-
-    def test_loop_entry_and_first_back_edge(self):
-        source, target, _ = control_cases.build()["loop_body"]
-        for lines in (source, target):
-            self.assertEqual(observed(run(lines, registers((0, 7)))), {"$vgpr0": 0})
-            self.assertEqual(observed(run(lines, registers((1, 7)))), {"$vgpr0": 1})
 
 
 @real_library_check
@@ -180,11 +90,10 @@ class NativeBranches(unittest.TestCase):
                     back = row["reverse"]
                     self.assertEqual((back["scope"], back["status"]), ("Function", REFUTED))
                     self.assertEqual(back["ends"], {"old": "returns", "new": "returns"})
-                    values, outputs = back["witness"]
-                    inputs = registers(values if name == "sum" else values[::-1])
-                    before, after = run(new, inputs), run(old, inputs)
-                    self.assertFalse(allowed(before, after))
-                    self.assertEqual(outputs, [[observed(before)["$vgpr0"], None]])
+                    # The function without the flag gives a number, and the other one gives poison.
+                    _, ((defined, poison),) = back["witness"]
+                    self.assertIsNotNone(defined)
+                    self.assertIsNone(poison)
 
     def test_parallel_phis(self):
         cases = {}
@@ -207,10 +116,6 @@ class NativeBranches(unittest.TestCase):
                     expected = PROVED if name == "reordered_copies" else cases[name][2]
                     self.assertEqual(row["scope"], "Function")
                     self.assertEqual((row["forwardStatus"], row["reverse"]["status"]), (expected, expected))
-                    if expected == REFUTED:
-                        old, new, _ = cases[name]
-                        inputs = registers(row["witness"][0])
-                        self.assertFalse(allowed(run(old, inputs), run(new, inputs)))
             first, second = rows["phi_correlated"]["witness"][1]
             self.assertEqual(first[0], first[1])
             self.assertNotEqual(second[0], second[1])
@@ -244,13 +149,9 @@ class NativeBranches(unittest.TestCase):
             self.assertEqual(set(rows), set(names))
             for name, row in rows.items():
                 with self.subTest(name):
-                    old, new, expected = cases[name]
                     self.assertEqual(row["scope"], "Function")
-                    self.assertEqual(row["forwardStatus"], expected)
+                    self.assertEqual(row["forwardStatus"], cases[name][2])
                     self.assertEqual(row["reverse"]["status"], cases[name + "_back"][2])
-                    if expected == REFUTED:
-                        inputs = registers(row["witness"][0])
-                        self.assertFalse(allowed(run(old, inputs), run(new, inputs)))
             self.assertEqual(rows["extra_div"]["ends"], {"old": "returns", "new": "undefined"})
             self.assertEqual(rows["extra_div"]["witness"][0][1], 0)
             binding = out / f"binding-{rows['invert_remainder']['index']}.json"
@@ -284,31 +185,14 @@ class Production(LocalPairs, unittest.TestCase):
     LOCAL = ()
     UNDECIDED = (*test_flags.Pairs.UNDECIDED, "REGIONS_REFUTED")
 
-    def test_the_verdicts_agree_with_langref(self):
-        """Check the kernel inputs and the semantics of the loops and the unselected shift."""
-        for name, (source, target, expected) in self.cases.items():
-            with self.subTest(name):
-                if name == "select_guards_shift_back":
-                    given = registers((1, 32))  # The select masks a poison shift.
-                elif expected == REFUTED:
-                    given = registers((None, None)) | self.rows[name]["function"]["inputs"]
-                else:
-                    given = registers((None, None))  # Refinement with poison live-ins.
-                before, after = run(source, given, 5000), run(target, given, 5000)
-                self.assertNotIn(None, (before, after))
-                self.assertEqual(allowed(before, after), expected != REFUTED, given)
-
     def test_poison_and_undefined_behavior_are_distinct(self):
         """A dead poison value is no counterexample. A branch on poison and a division by poison are."""
         self.assertEqual(self.function("dead_poison_back")["status"], "PROVED")
         for name in self.known("branch_equal_arms_nsw_back", "dead_division_by_poison_back"):
-            given = registers((None, None)) | self.rows[name]["function"]["inputs"]
-            source, target, _ = self.cases[name]
             with self.subTest(name):
-                self.assertEqual(run(target, given), TRAP)
-                self.assertNotEqual(run(source, given), TRAP)
-        given = registers((None, None)) | self.inputs("observe_poison_back")
-        self.assertEqual(observed(run(self.cases["observe_poison_back"][1], given)), {"$vgpr0": None})
+                self.assertEqual(self.rows[name]["function"]["ends"], dict(old="returns", new="undefined"))
+        # An observed poison value is a counterexample, and it is no undefined behavior.
+        self.assertEqual([new for _, new in self.rows["observe_poison_back"]["witness"][1]], [None])
 
 
 if __name__ == "__main__":

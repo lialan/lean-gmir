@@ -264,8 +264,8 @@ def build():
     pair("vector_frame_scalars", framed, "%a = %s + 4\nstore i32 %x, %s, align 8\nstore i32 %y, %a\n%r = load i32 %a", PROVED)
     pair("vector_frame_round", two + "vstore 2 i32 %v, %s\n%u = vload 2 i32 %s\n" + lane.format(1), "%r:_(i32) = COPY %y", PROVED)
     pair("vector_frame_round_swapped", two + "vstore 2 i32 %v, %s\n%u = vload 2 i32 %s\n" + lane.format(0), "%r:_(i32) = COPY %y", REFUTED)
-    # The object %t has 8 bytes. The vector is 4 bytes from its start, so its last four bytes are outside. This must be the last
-    # object: the interpreter of the tests does not know from which object an address comes, and %t is directly after %s.
+    # The object %t has 8 bytes. The vector is 4 bytes from its start, so its last four bytes are outside. The last
+    # object is %t.
     pair("vector_frame_outside", "store i32 %x, %s\n%r = load i32 %s",
          two + "%a = %t + 4\nvstore 2 i32 %v, %a, align 4\nstore i32 %x, %s\n%r = load i32 %s", REFUTED)
 

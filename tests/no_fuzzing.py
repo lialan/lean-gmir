@@ -140,7 +140,6 @@ EXCEPTIONS = {
     ("GMIR/BankLegalize.lean", "writes", "37a2ba52ecc7826fd54909b3"): "assign one byte offset to each supplied 64-bit word in order",
     ("GMIR/Region.lean", "maskedBits", "fc926cbb433feed5981e3ef0"): "visit each bit of the supplied PEXT or PDEP mask in rank order",
     ("tests/test_pr_replay.py", "Slices.test_bit_permutation_lean", "9c3be230be2eb1ae92528ed8"): "compare Lean with the stated results of a processor and with poison operands",
-    ("tests/test_region_float.py", "Semantics.test_the_expected_verdicts", "21e7d4e615d473c02629fa59"): "fixed vector signaling NaN regression of the independent interpreter",
     ("GMIR/FPWide.lean", "run", "cb61a702bee81622239a7a66"): "the semantics of one instruction with its supplied operands and choice",
     ("GMIR/FPMemoryRefute.lean", "symLoad", "844364c150edb152d7d3e243"): "read the bytes of the submitted load",
     ("GMIR/FPMemoryRefute.lean", "symMemory", "00660e764af00571ab76798e"): "the bytes of one submitted memory access",
@@ -363,13 +362,6 @@ EXCEPTIONS = {
     ("tests/Trust.lean", "", "88caa6b392b1192211a5a52d"): "explicit alignment fold result regression",
     ("tests/Trust.lean", "", "8b2a084a429eff6e58ad58e1"): "explicit alignment fold result regression",
     ("tests/WordSym.lean", "pair", "92e7c7b6d598c0be6719ca10"): "typed WordSym fixture for pair",
-    ("tests/fastmath_model.py", "Function.results.twice", "2346356bc50847b733281135"): "possible results of the specified rounding relation",
-    ("tests/fastmath_model.py", "Function.results.twice", "45a3e37f25a9fdbfbcac22e4"): "possible results of the specified rounding relation",
-    ("tests/float_pairs.py", "Model.test_the_expected_results", "5e83bdfe1c633044158ecc71"): "compare the two specified sets of observations",
-    ("tests/float_text_model.py", "Run.run", "368031216a2b4faea4330edf"): "textual FP semantics on a supplied entry",
-    ("tests/float_text_model.py", "Run.run", "02e4d3a423ef922dc45141ac"): "textual FP semantics on a supplied entry",
-    ("tests/float_text_model.py", "Run.run", "27a93e36db4ce411981d563d"): "textual FP semantics on a supplied entry",
-    ("tests/float_text_model.py", "outcomes", "6d622e2f4b44690bd42b202a"): "textual FP semantics on a supplied entry",
     ("tests/generic_cases.py", "operation", "274abf3c533005654a8a3c8f"): "named opcode operands and poison expectations in the scalar regression",
     ("tests/run_groups.py", "Runner.run", "3869b6c1af4d2ad93f11ad3a"): "test group dispatch",
     ("tests/test_amdgcn.py", "Intrinsics.test_dag_signatures", "b9312dd8cb9b401c6fcb178b"): "intrinsic signature rejection for the wrong result width",
@@ -391,8 +383,8 @@ EXCEPTIONS = {
     ("tests/test_cli.py", "Commands.test_split_insert", "b31698394ec54dfdb2119ac2"): "explicit --inputs for the wrapped split index",
     ("tests/test_cli.py", "Commands.test_dynamic_element_poison", "dfb86d9da172cc8d97026d2e"): "asserted lane results for fixed boundary indices and poison",
     ("tests/test_cli.py", "Commands.test_scalar_probes", "80914167492eb82698f3e73c"): "the stated operands of each scalar probe",
-    ("tests/test_cli.py", "Commands.test_narrow_division", "74c3848fae256811df722564"): "explicit --inputs fixture for narrow division",
-    ("tests/test_cli.py", "Commands.test_narrow_division", "c68da5ae1a65696c41288088"): "explicit --inputs fixture for narrow division",
+    ("tests/test_cli.py", "Commands.test_narrow_division", "1b95bab5ffb61d3331465151"): "explicit --inputs fixture for narrow division",
+    ("tests/test_cli.py", "Commands.test_narrow_division", "4f05c1aeef59bf11183298e5"): "explicit --inputs fixture for narrow division",
     ("tests/test_cli.py", "Commands.test_poison_flags", "536393ea7acf47f6a459fecb"): "each opcode has one valid and one flag-violating operand with asserted poison and unflagged results",
     ("tests/test_cli.py", "Commands.test_known_eval", "0b0952021186dad854c82638"): "explicit --inputs fixture for known eval",
     ("tests/test_cli.py", "Commands.test_known_eval", "bd149bb8febc9cf71e52e7cb"): "explicit --inputs fixture for known eval",
@@ -416,7 +408,7 @@ EXCEPTIONS = {
     ("tests/test_cli.py", "Commands.test_vector_index", "42c106dc4e519386dc5d6e4f"): "explicit --inputs for fixed lane, past-end and poison index assertions",
     ("tests/test_cli.py", "Commands.test_vector_guard", "478ad8b175745f33db302162"): "explicit --inputs fixture for vector guard",
     ("tests/test_cli.py", "Commands.test_sign_bits", "b51b233bb94e9fa3ead40314"): "explicit --inputs fixture for sign bits",
-    ("tests/test_cli.py", "Commands.test_signaling_nan", "ee767e336970fa30c30c2d9b"): "explicit --inputs fixture for signaling nan",
+    ("tests/test_cli.py", "Commands.test_signaling_nan", "7031d7c3a4ac4b60f71fcd8a"): "explicit --inputs fixture for signaling nan",
     ("tests/test_cli.py", "Commands.test_fp_profile", "bb7b5514ac5c59cd052ef73d"): "explicit --inputs fixture for fp profile",
     ("tests/test_cli.py", "Commands.test_target_bits", "cee7be529e1b198eaca24aad"): "explicit --inputs fixture for target bits",
     ("tests/test_cli.py", "Commands.test_wordsym_poison", "d2447ed86b7e409a012a0f16"): "explicit --inputs fixture for wordsym poison",
@@ -425,43 +417,10 @@ EXCEPTIONS = {
     ("tests/test_cli.py", "Commands.test_wordsym_guard_witnesses", "3b3efc5b653f9ee553baa63c"): "explicit --inputs fixture for wordsym guard witnesses",
     ("tests/test_cli.py", "Commands.test_wordsym_guard_witnesses", "355fe00df96d1e9438be619b"): "explicit --inputs fixture for wordsym guard witnesses",
     ("tests/test_cli.py", "Commands.test_refutation", "8aa2a45bbad4a7ecc079632c"): "explicit --inputs fixture for refutation",
-    ("tests/test_divisions.py", "Production.test_the_verdicts_agree_with_langref", "fa7d95c3572d8378f98a6c59"): "division trap and witness regression",
-    ("tests/test_divisions.py", "Production.test_the_counterexamples_are_at_the_limit", "781d95ef3d531ad13384b010"): "division trap and witness regression",
-    ("tests/test_divisions.py", "Production.test_the_counterexamples_are_at_the_limit", "bc311019fa302d76ee2f856c"): "division trap and witness regression",
-    ("tests/test_facts.py", "Expectations.test_byte_increment_guard_excludes_wrap", "d1409ae62e1ba55061f3a270"): "algebraic transfer or a recorded fact witness",
-    ("tests/test_facts.py", "Expectations.test_byte_increment_guard_excludes_wrap", "f221277b06647132ffae4400"): "algebraic transfer or a recorded fact witness",
-    ("tests/test_facts.py", "Expectations.test_proved_pairs_preserve_a_defined_observation", "288bdf41e4d5d48e571ca0d4"): "algebraic transfer or a recorded fact witness",
-    ("tests/test_facts.py", "Expectations.test_proved_pairs_preserve_a_defined_observation", "81c1c211840ad550e965357a"): "algebraic transfer or a recorded fact witness",
-    ("tests/test_facts.py", "Expectations.test_the_named_witnesses", "4d84419389702e7b24642e4c"): "algebraic transfer or a recorded fact witness",
-    ("tests/test_facts.py", "Expectations.test_the_named_witnesses", "d0adcc91cf6bda083c0c251b"): "algebraic transfer or a recorded fact witness",
-    ("tests/test_facts.py", "Expectations.test_the_named_witnesses", "31c3f714a45b716f21bc3937"): "algebraic transfer or a recorded fact witness",
-    ("tests/test_facts.py", "Production.test_the_verdicts_agree_with_langref", "83a7be84828adaf589ce54d6"): "algebraic transfer or a recorded fact witness",
     ("tests/test_fastmath.py", "Forgery.test_the_operand_of_a_rewrite.lines", "8e313d6419caab3ae2f3318b"): "flag lowering and certificate replay",
     ("tests/test_fastmath.py", "Regressions.test_a_chain_longer_than_the_limit.chain", "a3502af05b6af7baf0285334"): "flag lowering and certificate replay",
-    ("tests/test_fields.py", "Meaning.agree", "6643b14f3e283eabd0945d8c"): "extract and insert semantics regression",
-    ("tests/test_fields.py", "Cases.test_the_expectations_agree_with_the_reference", "35b7be8090ab51b6a22c41ea"): "extract and insert semantics regression",
-    ("tests/test_fields.py", "Production.test_the_verdicts_agree_with_langref", "36dc911fba06542dd4692d23"): "extract and insert semantics regression",
-    ("tests/test_fixed_point.py", "result", "61541d9059182fcdab4f038d"): "fixed point rounding and trap semantics",
-    ("tests/test_fixed_point.py", "Readings.permitted", "2d1251b5ef619403936358b5"): "fixed point rounding and trap semantics",
     ("tests/test_float_inventory.py", "Rejected.test_evidence_that_lost_a_flag", "c545e86c376ba271bae067f6"): "replay of the recorded certificate",
     ("tests/test_float_inventory.py", "Rejected.test_evidence_that_lost_a_flag", "64b684b0efed3911bca809aa"): "replay of the recorded certificate",
-    ("tests/test_float_joined.py", "Joined.test_i32", "0d4eb98d229822ba2a6b7b17"): "the specified ordered comparison of the two zeros",
-    ("tests/test_float_vectors.py", "Model.test_mixed_add", "e5a13e755fe7f4f8e0378a86"): "identity on the named mixed vector",
-    ("tests/test_float_vectors.py", "Model.test_mixed_add", "90a3d286b9a6f89c63e6e89f"): "lost zero sign on lane two of that vector",
-    ("tests/test_float_joined.py", "Joined.test_flags", "1e963ee6b150fa71f0ca0611"): "the named nnan precondition at a quiet NaN",
-    ("tests/test_float_joined.py", "Joined.test_flags_and_memory", "b3ba403a45da7cf6b382b496"): "the named nnan forwarding and wrong store at x = 1",
-    ("tests/test_float_memory.py", "Model.test_access_modes", "5bac3cfa221a66850a061fa2"): "the designated exact one and negative subnormal access regressions",
-    ("tests/test_float_memory.py", "Model.test_the_open_pairs_are_correct", "8ab3b07ae140783c4175d497"): "compare the two specified sets of observations",
-    ("tests/test_float_vectors.py", "Model.test_the_witnesses", "974197512285d5921ca58b0a"): "compare the two specified sets of observations",
-    ("tests/test_float_vectors.py", "Model.test_a_poison_lane_decides_the_register_form", "c27e9bc225cf08821b5ab848"): "compare the two specified sets of observations",
-    ("tests/test_float_vectors.py", "Model.test_a_poison_lane_decides_the_register_form", "50f7ea4412811af3d650809f"): "compare the two specified sets of observations",
-    ("tests/test_free.py", "Values.test_constant_memory_needs_the_rule_of_the_contract", "b4043f351fabd7b080af649f"): "memory permissions and free byte witness validation",
-    ("tests/test_free.py", "Values.test_constant_memory_needs_the_rule_of_the_contract", "0a801fd7f009660b44f91a0f"): "memory permissions and free byte witness validation",
-    ("tests/test_free.py", "Values.test_constant_memory_needs_the_rule_of_the_contract", "d85a43eb05f83931d6f1543b"): "memory permissions and free byte witness validation",
-    ("tests/test_free.py", "Copies.test_a_known_overlap_is_undefined_in_the_model", "1ff397cfb0ab51b8483e8f83"): "memory permissions and free byte witness validation",
-    ("tests/test_free.py", "Copies.test_a_known_overlap_is_undefined_in_the_model", "5302b46b7a92b008d9fdd469"): "memory permissions and free byte witness validation",
-    ("tests/test_free.py", "Table.test_poison_gone_permits_the_old_bytes", "2128854276cb3608ab54f342"): "memory permissions and free byte witness validation",
-    ("tests/test_free.py", "Copies.test_the_verdicts_agree_with_langref", "61b5c12eec9fd4e43ee55491"): "memory permissions and free byte witness validation",
     ("tests/test_generic.py", "evaluate", "e12f57d460759559c4e111bf"): "forward generic integer fixtures from checked evaluate callers to check_jobs",
     ("tests/test_generic.py", "GenericIntegers.test_fp_conversions", "036e4e54047cf9dfbec457d6"): "fixed regression for fp conversions",
     ("tests/test_generic.py", "GenericIntegers.test_fp_conversions", "1a4069c5e175497012347e0a"): "fixed regression for fp conversions",
@@ -478,28 +437,19 @@ EXCEPTIONS = {
     ("tests/test_generic.py", "GenericIntegers.test_carry", "62b3014dd612082917dc62fb"): "fixed regression for carry",
     ("tests/test_generic.py", "GenericIntegers.test_zero_direction", "d66cd4c105d0de9c2fdfa10d"): "zero poison direction and converse witness",
     ("tests/test_generic.py", "GenericIntegers.test_zero_direction", "babeb5b948704bbfe7b4d51e"): "zero poison direction and converse witness",
-    ("tests/test_generic.py", "GenericIntegers.test_bit_order", "381863f58a77298f40099c70"): "fixed regression for bit order",
-    ("tests/test_generic.py", "GenericIntegers.test_bit_order", "77d6555e73771f869a91912e"): "fixed regression for bit order",
+    ("tests/test_generic.py", "GenericIntegers.test_bit_order", "2b420379234d8826117df47c"): "fixed regression for bit order",
+    ("tests/test_generic.py", "GenericIntegers.test_bit_order", "392ddcb2bd1b9f6d13b8a455"): "fixed regression for bit order",
     ("tests/test_generic.py", "GenericIntegers.test_mixed_binary", "e8e2deb08ad03d1cfaabd55f"): "fixed regression for mixed binary",
     ("tests/test_generic.py", "GenericIntegers.test_mixed_binary", "c9550f416776da63afc534b3"): "fixed regression for mixed binary",
     ("tests/test_generic.py", "GenericIntegers.test_mixed_binary", "1ecc4afa069c0a947f6e2dc1"): "fixed regression for mixed binary",
-    ("tests/test_generic.py", "GenericIntegers.test_fields", "50cce938824d26bd785609a0"): "fixed regression for fields",
-    ("tests/test_generic.py", "GenericIntegers.test_fields", "d415d9e6360ac2547450e223"): "fixed regression for fields",
-    ("tests/test_generic.py", "GenericIntegers.test_fields", "05a7da72e1234788d265293c"): "fixed regression for fields",
-    ("tests/test_generic.py", "GenericIntegers.test_fields", "62961c2a2b6b9be88bf048e8"): "fixed regression for fields",
+    ("tests/test_generic.py", "GenericIntegers.test_fields", "8ed7465382633b09b3a908c7"): "fixed regression for fields",
+    ("tests/test_generic.py", "GenericIntegers.test_fields", "4f06045f0e3c392dd0c6d9f0"): "fixed regression for fields",
+    ("tests/test_generic.py", "GenericIntegers.test_fields", "57ad0078849f845666c4afca"): "fixed regression for fields",
+    ("tests/test_generic.py", "GenericIntegers.test_fields", "e5513feebfe9b61ab202b805"): "fixed regression for fields",
     ("tests/test_generic.py", "GenericIntegers.test_wide_merge", "12b51fcb94d5b27975f4c7e4"): "wide bit merge and invalid merge shape fixtures",
     ("tests/test_generic.py", "GenericIntegers.test_wide_merge", "304ca273edad900e1c29a400"): "wide bit merge and invalid merge shape fixtures",
     ("tests/test_generic.py", "GenericIntegers.test_fields_from_registers", "bf002c8c411e0ccaea877348"): "fixed regression for fields from registers",
     ("tests/test_generic.py", "GenericIntegers.test_rejected_shapes", "518b12c55deeb541e5c25e64"): "rejection diagnostics for malformed integer signatures",
-    ("tests/test_historical_loads.py", "Historical.test_the_operand_of_the_old_counterexample_is_impossible", "a82796feea4ddf3a657753f4"): "historical load witness and replay",
-    ("tests/test_joins.py", "Expectations.test_join_keeps_the_mask_of_the_selected_predecessor", "ac1a5635f189ac957970890a"): "branch condition and assertion semantics",
-    ("tests/test_joins.py", "Expectations.test_join_keeps_the_mask_of_the_selected_predecessor", "ccbc906b72851a4ff7219c54"): "branch condition and assertion semantics",
-    ("tests/test_joins.py", "Expectations.test_the_named_witnesses", "4d84419389702e7b24642e4c"): "branch condition and assertion semantics",
-    ("tests/test_joins.py", "Expectations.test_the_named_witnesses", "83301d9c5a91e546d85d526a"): "branch condition and assertion semantics",
-    ("tests/test_joins.py", "Expectations.test_the_named_witnesses", "e5d58c16195d2f97f80f8741"): "branch condition and assertion semantics",
-    ("tests/test_joins.py", "Production.test_the_verdicts_agree_with_langref", "9a3b85940e86f65ba9ef7c00"): "fixed regression for the verdicts agree with langref",
-    ("tests/test_joins.py", "Production.test_the_verdicts_agree_with_langref", "6b68cf1af8329c933d9ac9bb"): "branch condition and assertion semantics",
-    ("tests/test_memory_acceptance.py", "Table.test_result_register_has_distinct_entry_lanes", "ccdb95c6279edb3424053253"): "memory acceptance witness validation",
     ("tests/test_opcheck.py", "compare", "e88b6cc60a1ef25f51672468"): "compare pinned compiler observations on the identical typed operands",
     ("tests/test_opcheck.py", "FoldSamples.test_overflow_pair", "9ae2de1ec09d328c6afd79cd"): "fixed regression for overflow pair",
     ("tests/test_opcheck.py", "FoldSamples.test_strict_status", "c9b8d8b4454a03aac037c059"): "fixed regression for strict status",
@@ -508,20 +458,8 @@ EXCEPTIONS = {
     ("tests/test_opcheck.py", "FoldSamples.test_minmax_single_nan", "5bfd52c51db03b16770c7987"): "fixed regression for minmax single nan",
     ("tests/test_opcheck.py", "FoldSamples.test_integer_fold_widths", "5318755119e405370e071c3d"): "fixed regression for integer fold widths",
     ("tests/test_opcheck.py", "FoldSamples.test_bitfield_index_types", "987c3256de54f876be539cfd"): "fixed regression for bitfield index types",
-    ("tests/test_resize.py", "Merged.test_the_reasons_of_the_counterexamples", "dfd8990bc322da7e43b64db0"): "compare final bytes of the checked memory witness",
-    ("tests/test_resize.py", "Table.test_part_load_poison_in_the_other_byte", "0902c8b572b46d67da3b373e"): "resized memory operation witness",
-    ("tests/test_resize.py", "Table.test_part_load_poison_in_the_other_byte", "58cdc0e2ef5b8242c3a48b72"): "resized memory operation witness",
-    ("tests/test_resize.py", "Table.test_part_word_byte_order", "8f16ef9c2076f0cc89199d0e"): "resized memory operation witness",
-    ("tests/test_scalar_domains.py", "compare", "ed123ac02b7fdbdb96d9152e"): "compare named scalar scenarios with Lean",
-    ("tests/test_scalar_domains.py", "Domains.test_the_examples_of_the_assignment", "76c000152d01ff15637e80bc"): "explicit examples for the scalar assignment encoding",
-    ("tests/test_scalar_pairs.py", "Production.test_a_choice_of_the_source_gives_each_result_of_the_target", "f99946b94b67db787f89e14f"): "scalar rewrite reference semantics",
-    ("tests/test_scalar_pairs.py", "Production.test_a_choice_of_the_source_gives_each_result_of_the_target", "2afe7e1c90543fecb1e68f64"): "scalar rewrite reference semantics",
-    ("tests/test_summary.py", "Table.test_read_after_write_on_alias", "efca29e92953c79cd6f6e9fd"): "memory summary regression witness",
-    ("tests/test_preisel_vectors.py", "Production.test_counterexamples", "e00fd3e883c750375e19a7d3"): "interpret only the unmodified registers in the strictly replayed function counterexample",
-    ("tests/test_vector_stores.py", "Layout.test_only_the_next_bytes_are_different", "d351f5fb298988298bfaa4ff"): "compare final bytes of the checked vector store witness",
-    ("tests/test_vector_stores.py", "Effects.test_the_new_bytes_are_the_reason", "93ef2d01e3960e739235a051"): "compare final bytes of the checked vector store witness",
-    ("tests/test_widths.py", "", "84fb464382f20134737ffd26"): "byte semantics of the width contract",
-    ("tests/test_widths.py", "Widths.test_the_verdicts_agree_with_langref", "6fc69050890e31b146d7f9bb"): "byte semantics of the width contract",
+    ("tests/test_scalar_domains.py", "Domains.test_lean_gives_the_stated_results", "896bb3bccf337be84b379e0d"): "compare named scalar scenarios with Lean",
+    ("tests/test_scalar_domains.py", "Domains.test_the_examples_of_the_assignment", "c9eb1a861b4338b0ef2b5b23"): "explicit examples for the scalar assignment encoding",
     ("tests/test_worker.py", "check_jobs", "5936b2b76f8e4fd97d4a6358"): "decode check_jobs fixtures from separately checked callers into individual assignments",
     ("tests/test_worker.py", "check_jobs", "8b6c7207f932525081e228ae"): "decode check_jobs fixtures from separately checked callers into individual assignments",
     ("tests/test_worker.py", "call", "1f29547fcb3677f52657cfe5"): "frame the method and items from separately checked call sites",
@@ -547,13 +485,12 @@ EXCEPTIONS = {
     ("tests/test_worker.py", "Protocol.test_shift_guards", "d6a9ab09732848b8f86ea71b"): "worker protocol fixture for shift guards",
     ("tests/test_worker.py", "Protocol.test_shift_guards", "ba71ee04e9cdd01c17c7fd41"): "worker protocol fixture for shift guards",
     ("tests/test_worker.py", "Protocol.test_unsigned_minmax", "9efc19cae251a7da77335760"): "worker protocol fixture for unsigned minmax",
-    ("tests/test_worker.py", "Protocol.test_float_conversions", "71f7232f9945d7578afc6eba"): "worker protocol fixture for float conversions",
+    ("tests/test_worker.py", "Protocol.test_float_conversions", "5fb9f449704c6fa6b1f8e0fa"): "worker protocol fixture for float conversions",
     ("tests/test_worker.py", "Protocol.test_round_trips", "e61271754be104628fcd5ac9"): "worker protocol fixture for round trips",
     ("tests/test_worker.py", "Protocol.test_rounding", "bb1fe2c5407cb5200f16dcaa"): "worker protocol fixture for rounding",
     ("tests/test_worker.py", "Protocol.test_tamper", "e8c2f50bdc2be79bcb196f9f"): "worker protocol fixture for tamper",
     ("tests/test_worker.py", "Protocol.test_tamper", "7edcc4a8c7c199ddc4a38eed"): "worker protocol fixture for tamper",
     ("tests/test_worker.py", "Protocol.test_tamper", "32f5b16dba0c052c87f1965d"): "worker protocol fixture for tamper",
-    ("tests/vector_passes.py", "lanes", "223f0b8b21c95249e4b4511c"): "vector pass reference observation",
 }
 
 
@@ -598,6 +535,21 @@ PARAMETERS = {
     "test_worker.check_jobs": "jobs", "test_worker.evaluations": "assignments",
     "test_worker.exchange": "requests", "test_worker.call": "items", "test_worker.evaluate": "row",
 }
+
+
+# A second implementation of the meaning of MIR in Python is not a source of an expected answer. A test takes the answer from a stated
+# table or from the product, whose answer the Lean kernel checks. These names belonged to the deleted interpreters.
+INTERPRETERS = {"byte_model", "float_model", "float_text_model", "float_reference", "fastmath_model", "explicit_semantics"}
+INTERPRETER_FUNCTIONS = {"reference", "reference_allows", "vector_op", "split_mask", "carryless",
+                         "test_the_verdicts_agree_with_langref"}
+BIT_ARITHMETIC = ast.LShift, ast.RShift, ast.BitAnd, ast.BitOr, ast.BitXor, ast.Mod, ast.FloorDiv, ast.Sub
+
+
+def operation_table(values):
+    """A table with two or more functions that calculate with bits or numbers, such as one function for each opcode."""
+    return sum(any(isinstance(part, ast.BinOp) and isinstance(part.op, BIT_ARITHMETIC)
+                   for function in ast.walk(value) if isinstance(function, ast.Lambda) for part in ast.walk(function.body))
+               for value in values) >= 2
 
 
 def forbidden(name):
@@ -740,8 +692,6 @@ class Python(ast.NodeVisitor):
         if last in {"run", "step", "replay", "refines", "execute", "call", "traps"} and self.structural(name, expr):
             return None
         if last in TRANSPORTS | DIRECT | BATCH_METHODS | {"check_jobs", "evaluations", "step", "traps"}:
-            return last
-        if module.rpartition(".")[2] == "explicit_semantics" and last in {"behaviors", "paths"}:
             return last
         if "." not in name:
             if last in EVALUATORS and last not in self.locals:
@@ -961,7 +911,7 @@ class Python(ast.NodeVisitor):
             statement = "with " + ", ".join(map(ast.unparse, self.context.items)) + ": " + statement
         # A data field, certificate step or transport can get its input
         # earlier in the function. Pin that context for the whole statement.
-        if (self.scope and (reason == "CLI eval" or "test_worker." in reason or "explicit_semantics." in reason or
+        if (self.scope and (reason == "CLI eval" or "test_worker." in reason or
                                    reason == "evaluator reference step" or "rows=rows" in statement or
                                    self.module == "test_worker" or reason.startswith("unbound evaluator check_jobs") or
                                    any(isinstance(n, ast.Name) and (self.name(n).startswith("test_worker.") or
@@ -1105,6 +1055,8 @@ class Python(ast.NodeVisitor):
     def visit_FunctionDef(self, node):
         if node.name in ENTRIES:
             self.report(node.lineno, "forbidden definition " + node.name)
+        if node.name in INTERPRETER_FUNCTIONS:
+            self.report(node.lineno, "interpreter of MIR in Python: " + node.name)
         nested = copy(self)
         for field, value in vars(self).items():
             if isinstance(value, (set, dict)):
@@ -1157,12 +1109,17 @@ class Python(ast.NodeVisitor):
             self.names[a.asname or a.name] = full
             if forbidden(full):
                 self.report(node.lineno, full)
+            if set(full.split(".")) & INTERPRETERS:
+                self.report(node.lineno, "interpreter of MIR in Python: " + full)
 
     visit_ImportFrom = visit_Import
 
     def generic_visit(self, node):
         if isinstance(node, ast.keyword) and node.arg in ROW_FIELDS and not self.rows_ok(node.value):
             self.site("unbound " + node.arg)
+        if isinstance(node, ast.Dict) and operation_table(node.values) or isinstance(node, ast.Call) and (
+                self.name(node.func) == "dict" and operation_table(part.value for part in node.keywords)):
+            self.report(node.lineno, "interpreter of MIR in Python: table of functions with bit arithmetic")
         if isinstance(node, ast.Dict):
             for key, value in zip(node.keys, node.values):
                 if self.name(key) in ROW_FIELDS and not self.rows_ok(value):
@@ -1407,6 +1364,8 @@ def python_source(source, report, path, sites=None):
     except SyntaxError as e:
         report(e.lineno, e.msg)
         return
+    if path and Path(path).stem in INTERPRETERS:
+        report(0, "interpreter of MIR in Python: " + Path(path).stem)
     visitor = Python(report, path, sites or Sites(path, report))
     visitor.visit(tree)
     if sites is None or sites.launchers is None:

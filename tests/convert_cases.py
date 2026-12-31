@@ -426,13 +426,6 @@ def build():
     for part in (precision, to_integer, from_integer, trips, more, refused):
         part(c)
     return {name: (ids, *live(old, new), want) for name, (ids, old, new, want) in c.items()}
-
-
-# Operands that are counterexamples to a refuted pair. A pair of constants fails for each operand.
-WITNESSES = {
-    "narrow_f32_f16": 0x3F800001, "narrow_f32_bf16": 0x3F800001, "tie_f16_up": 0, "tie_bf16_up": 0, "f16_point_for_bf16": 0,
-    "round_twice_f16": TWICE, "round_once_f16": TWICE, "round_twice_bf16": TWICE_BF16, "round_once_bf16": TWICE_BF16,
-    "narrow_then_integer": 0x3FFFFFFF}
 # The correct pairs without a verdict. The reason is at each pair.
 OPEN = {"si_through_f64", "fact_zext_i32_bf16"}
 # 29C07.guarded: the fact of an edge. The pairs `wide` have one bit more than the format. The narrow `guarded_phi` still lacks

@@ -59,11 +59,6 @@ def valid(lines):
     return out
 
 
-def readable(lines):
-    """The body of `valid` for the interpreters of the tests. They know no list of live-in registers."""
-    return [s for s in valid(lines) if not s.startswith("liveins")]
-
-
 def module(functions):
     return fx.module({n: valid(lines) for n, lines in functions.items()}, legalized=False)
 

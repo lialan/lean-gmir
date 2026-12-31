@@ -6,27 +6,16 @@ replay for every pair. `Lean` checks tests/RegionFloatMatrix.lean, which has the
 import unittest
 
 import float_matrix_cases as cases
-import float_text_model
 import float_pairs
-from test_float_vectors import wrong_lanes
+from float_cases import FRACTION, INFINITY, WIDTH
 if __package__:
     from .library_isolation import real_library_check
 else:
     from library_isolation import real_library_check
 
 
-class Matrix(float_pairs.Model, unittest.TestCase):
-    """The complete list of cases, and each expected result by the independent model."""
-    CASES = cases
-
-    @staticmethod
-    def state(name, old):
-        op, _, n, *_ = cases.MATRIX[name]
-        ty = cases.source(name)
-        given = cases.packed(ty, n, cases.witness(name))
-        if op == "compare_select":
-            given |= cases.packed(ty, n, [0] * n, 4)
-        return (given,)
+class Matrix(unittest.TestCase):
+    """The complete list of cases."""
 
     def test_each_combination_is_there(self):
         forms = {(op, ty, n, want) for op, ty, n, _, _, want in cases.MATRIX.values()}
@@ -57,20 +46,10 @@ class Matrix(float_pairs.Model, unittest.TestCase):
 
     def test_the_values_have_their_class(self):
         for ty, row in cases.VALUES.items():
-            e, f = float_text_model.FIELDS[ty]
-            self.assertEqual({n for n, x in row.items() if float_text_model.special(ty, x) == "nan"}, {"quiet NaN", "signaling NaN"})
-            self.assertEqual([row[n] >> f - 1 & 1 for n in ("quiet NaN", "signaling NaN")], [1, 0])
-            self.assertEqual((row["negative zero"], row["smallest"]), (1 << e + f, 1))
-            self.assertEqual(row["largest"], ((1 << e) - 1 << f) - 1)
-            self.assertEqual(float_text_model.number(ty, row["normal"]), 1.0)
-
-    def test_the_wrong_lane(self):
-        """In a wrong pair with a choice, the last lane differs and the others agree. This is the input of the theorem."""
-        for name, (old, new, want) in cases.CHOICES.items():
-            if not want:
-                op, _, n, *_ = cases.MATRIX[name]
-                x = cases.packed(cases.source(name), n, cases.witness(name))
-                self.assertEqual([k for k, _, _ in wrong_lanes(old, new, x)], [n - 1], name)
+            sign, quiet = 1 << WIDTH[ty] - 1, 1 << FRACTION[ty] - 1
+            self.assertEqual({n for n, x in row.items() if x & ~sign > INFINITY[ty]}, {"quiet NaN", "signaling NaN"})
+            self.assertEqual([bool(row[n] & quiet) for n in ("quiet NaN", "signaling NaN")], [True, False])
+            self.assertEqual((row["negative zero"], row["smallest"], row["largest"]), (sign, 1, INFINITY[ty] - 1))
 
 
 class Production(float_pairs.Pairs, unittest.TestCase):

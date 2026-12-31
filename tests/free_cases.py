@@ -3,8 +3,8 @@
 Each entry is (source, target, expectation), and the expectations were written before the first run. Three of them changed after
 it. `poison_gone` was wrong: a poison value in the memory permits each byte, also the old one. `choice_two` and
 `choice_shared_wrong` are OPEN: a counterexample needs each of the 2^24 values of the high bits, and the reader does not ignore
-them. OPEN means that the function must get no verdict. The short forms are those of bulk_cases.py. `VALUES` has pairs with integer values: test_loads.py has the
-model for the high bits that no rule fixes. `COPIES` has pairs with copies and fills, and byte_model.py is the model.
+them. OPEN means that the function must get no verdict. The short forms are those of bulk_cases.py. `VALUES` has pairs with integer values,
+and `COPIES` has pairs with copies and fills.
 """
 import re
 

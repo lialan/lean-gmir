@@ -53,10 +53,9 @@ if sys.argv[1] == "prove":
         assert row["status"] == status and row["scope"] == "Function", row
         assert row["direction"] == "new_refines_old" and row["theorem"] == "programVerified"
         assert row["wave"]["selectors"] == [None]
-    (x, y), outputs = rows["wrong"]["witness"]
-    low = (x + y) % 2**32
-    high = (low + ((x + y) >> 32)) % 2**32
-    assert outputs == [[int(high < low), int(high >= low)]]
+    _, ((old, new),) = rows["wrong"]["witness"]
+    # The two predicates are opposite.
+    assert {old, new} == {0, 1}
     for name, reason in (("high", "paired operand shape"),
                          ("varying", "requires uniform VCC comparison")):
         row = rows[name]

@@ -1,7 +1,6 @@
 """Floating-point formats and NaN results in the function pipeline (Phase 2.9, 29A01 to 29A08).
 
-`Semantics` and `Import` use Python only. `Lean` runs tests/RegionFloat.lean and compares the Python results with the Lean
-definitions. `Production` runs `gmir diff` and strict replay on each pair of float_cases.py. A method `test_29aNN` has the
+`Import` uses Python only. `Lean` runs tests/RegionFloat.lean and compares the Lean definitions with stated results. `Production` runs `gmir diff` and strict replay on each pair of float_cases.py. A method `test_29aNN` has the
 acceptance ID 29ANN.
 """
 import json
@@ -12,10 +11,8 @@ import unittest
 
 import region_fixtures as fx
 import float_cases
-import float_model
-import float_reference as ref
 import native_report
-from float_cases import FRACTION, LEAN, WIDTH
+from float_cases import FRACTION, INFINITY, LEAN, WIDTH
 from float_verdicts import PROVED, REFUTED, REJECTED, Verdicts, modules, run_lean, run_legal
 from slots import slot
 from test_flags import AXIOMS
@@ -47,50 +44,6 @@ def with_attributes(names):
     return texts
 
 
-class Semantics(unittest.TestCase):
-    """The Python tables against float_reference.py and the text of LangRef.md in float_model.py."""
-
-    def test_open_conversions(self):
-        """Both finite values round-trip exactly. The extra NaN payload is target-dependent."""
-        self.assertEqual(float_cases.OPEN, {"nan_constant_other_payload"})
-        for name in ("reverse_number_f16", "reverse_number_bf16"):
-            for side in CASES[name][1:3]:
-                self.assertEqual(float_model.outcomes(side, {}, float_model.Target()), {(0x3c01,)}, name)
-        old, new = CASES["nan_constant_other_payload"][1:3]
-        self.assertFalse(float_model.allows(old, new, {}))
-        self.assertTrue(float_model.allows(old, new, {}, float_model.Target(extra=(1,))))
-
-    def test_anyext_keeps_only_the_low_half(self):
-        """The sign of half -0 is fixed. ANYEXT permits a set upper bit that ZEXT excludes."""
-        _, _, keep, _ = CASES["trip_anyext"]
-        word = float_model.outcomes(keep, {"$vgpr0": 0x8000}, float_model.Target())
-        self.assertEqual(word, {(float_model.AnyExt(0x8000, 16),)})
-        self.assertTrue(float_model.permits(word, {(0x80008000,)}))
-        self.assertFalse(float_model.permits(word, {(0x80000000,)}))
-        self.assertFalse(float_model.permits({(0x8000,)}, word))
-
-    def test_the_expected_verdicts(self):
-        """Keeping the original signaling NaN is legal. Introducing a new sign or payload is observable."""
-        for name, (_, old, new, want) in CASES.items():
-            if want in (PROVED, REFUTED):
-                if name == "vector_f16":
-                    import float_text_model
-                    self.assertTrue(float_text_model.refines(*(lines[2:] for lines in (old, new)), {"$vgpr0": 0x3c007c01}))
-                    continue
-                # A signaling NaN separates an original payload from a quieted
-                # or independently chosen one. Use a clear branch bit to take bb.1.
-                x = 0x7f81 if "bf16" in name else 0x7c01
-                if name.endswith("f32"):
-                    x = 0x7f800001
-                if name == "drop_abs":
-                    x = 0x8000
-                if name == "other_format":
-                    x = 0x3c00  # 1 in half, 1/128 in bf16
-                state = {"$vgpr0": x, "$vgpr1": 8, "$vgpr0_vgpr1": 0x7ff0000000000001}
-                with self.subTest(name):
-                    self.assertEqual(float_model.allows(old, new, state), want == PROVED)
-
-
 class Import(unittest.TestCase):
     def test_the_boundary_is_the_frozen_list(self):
         """29A01: each pattern that the ledger names is in the cases, and its negative form too."""
@@ -102,8 +55,6 @@ class Import(unittest.TestCase):
                 named = {int(x, 16) for x in re.findall(r"0x([0-9a-f]+)", rows[ty]["expected"])}
                 self.assertEqual(bool(named), ty != "f64")
                 self.assertLessEqual(named | {x | 1 << w - 1 for x in named}, set(BOUNDARY[ty]))
-                # The same boundaries in each format: each class of llvm.is.fpclass with the same number of patterns.
-                self.assertEqual(*([sorted(ref.class_bit(t, x) for x in BOUNDARY[t]) for t in (ty, "f32")]))
 
 
 class Lean(unittest.TestCase):
@@ -116,8 +67,8 @@ class Lean(unittest.TestCase):
         for a, b in PAIRS:
             f, g = LEAN[a], LEAN[b]
             # Choice 4 carries the high payload and the signaling bit, even with discarded high choice bits.
-            nan = ref.infinity(a) | 1 << FRACTION[a] - 2
-            want = ref.infinity(b) | 1 << FRACTION[b] - 2
+            nan = INFINITY[a] | 1 << FRACTION[a] - 2
+            want = INFINITY[b] | 1 << FRACTION[b] - 2
             rows.append(f"(castRun .none {f} {g} {nan} ((4 + 2 ^ FPFormat.coins {g}) % 2 ^ FPFormat.coins {g}), {want})")
             rows.append(f"(castRun .none {f} {g} {1 << WIDTH[a] - 1} 0, {1 << WIDTH[b] - 1})")
         parts = [rows[k:k + 200] for k in range(0, len(rows), 200)]

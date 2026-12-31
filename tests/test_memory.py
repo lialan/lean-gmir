@@ -1,8 +1,6 @@
 """Sequential memory in the function theorem (28A09 to 28A16).
 
-The production classes run the pairs of memory_cases.py through `gmir diff` and strict replay. Each verdict is compared with
-`run`, an interpreter of the MIR text from LangRef that uses nothing of the pipeline: it has one flat memory and gives each
-frame object a concrete place. `Reader` tests the trusted importer.
+The production classes run the pairs of memory_cases.py through `gmir diff` and strict replay. `Reader` tests the trusted importer.
 """
 from pathlib import Path
 import tempfile
@@ -11,8 +9,6 @@ import re
 import types
 import unittest
 
-import flag_cases
-import float_reference
 import memory_cases
 import native_report
 import region_fixtures as fx
@@ -24,9 +20,6 @@ from test_regions import gmir
 
 CASES = memory_cases.build()
 JOBS = int(os.environ.get("GMIR_TEST_JOBS") or 4)     # tests/test_memory_kernel.py uses it.
-SEGMENT = {0: 0, 1: 0, 4: 0, 3: 3, 5: 5}
-# The frame objects: place in space 5 and size. No input pointer of space 5 is near them.
-FRAME = {0: (0x8000, 16), 1: (0x8010, 8)}
 
 
 def select(*ids):
@@ -36,123 +29,6 @@ def select(*ids):
 
 def width(ty):
     return int(ty[1:]) if ty[0] == "i" else {0: 64, 1: 64, 3: 32, 4: 64, 5: 32}[int(ty[1:])]
-
-
-class State:
-    """`cells` maps (segment, address) to a byte or None for poison. `rights` gives 1 for read, 2 for write."""
-
-    def __init__(self, inputs, cells, rights, choices=()):
-        self.inputs, self.cells, self.rights, self.choices = inputs, dict(cells), rights, choices
-        self.touched = []
-
-    def register(self, name, modulus):
-        """An entry register absent from the witness is poison."""
-        x = self.inputs.get(name)
-        return None if x is None else x % modulus
-
-    def access(self, space, at, size, align, need):
-        """The keys of the bytes, or None for undefined behavior."""
-        # MIParser rounds the default alignment up, leaving the byte count unchanged.
-        align = int(align) if align is not None else 1 << (size - 1).bit_length()
-        if at is None or at % align or at + size >= 1 << width(f"p{space}"):
-            return None
-        keys = [(SEGMENT[space], at + k) for k in range(size)]
-        self.touched += [(k, need) for k in keys]
-        owned = {k for base, n in FRAME.values() for k in range(base, base + n)}
-        for seg, a in keys:
-            if not (seg == 5 and a in owned) and self.rights.get((seg, a), 0) < need:
-                return None
-        return keys
-
-
-def run(lines, state):
-    """(result register or None, bytes outside the frame), or "undefined". A freeze takes the next number of `choices`."""
-    lines = [x for x in lines if not x.startswith("stack: ")]
-    regs, at, block, came = {}, 1, "bb.0", None
-    trace = state.choices if isinstance(state.choices, ChoiceTrace) else None
-    choices = trace.enter(0) if trace else iter(state.choices)
-    while True:
-        line = lines[at]
-        at += 1
-        if line.endswith(":"):
-            came, block = block, line[:-1]
-            if trace:
-                choices = trace.enter(int(block[3:]))
-            continue
-        if line.startswith("S_ENDPGM"):
-            kept = {k: v for k, v in state.cells.items() if not (k[0] == 5 and 0x8000 <= k[1] < 0x9000)}
-            return regs.get("$vgpr16"), kept
-        if line.startswith("$"):
-            regs[line.split()[0]] = regs[re.search(r"%\d+", line)[0]]
-            continue
-        if line.startswith("G_BR"):
-            if line.startswith("G_BRCOND"):
-                taken = regs[re.search(r"%\d+", line)[0]]
-                if taken is None:
-                    return "undefined"
-                if not taken:
-                    continue
-            at = lines.index(line.split("%")[-1] + ":")
-            continue
-        if m := re.fullmatch(r"(?:(%\d+):_\(i(\d+)\) = )?G_(LOAD|STORE) (?:(%\d+)\(i(\d+)\), )?(%\d+)\(p(\d)\) :: "
-                             r"\((?:load|store) \(s\d+\)(?:, align (\d+))?(?:, addrspace \d)?\)", line):
-            size = int(m[2] or m[5]) // 8
-            keys = state.access(int(m[7]), regs[m[6]], size, m[8], 1 if m[3] == "LOAD" else 2)
-            if keys is None:
-                return "undefined"
-            if m[3] == "LOAD":
-                found = [state.cells.get(k) for k in keys]
-                regs[m[1]] = None if None in found else sum(b << 8 * k for k, b in enumerate(found))
-            else:
-                x = regs[m[4]]
-                state.cells.update({k: None if x is None else x >> 8 * n & 255 for n, k in enumerate(keys)})
-            continue
-        name, ty, text = re.fullmatch(r"(%\d+):_\((\w+)\) = (.*)", line).groups()
-        size, args = 1 << width(ty), re.findall(r"%\d+", text)
-        op = re.search(r"COPY|G_[A-Z_]+", text)[0]
-        if op == "G_PHI":
-            regs[name] = regs[{b: r for r, b in re.findall(r"(%\d+)\(\w+\), %(bb\.\d+)", text)}[came]]
-            continue
-        values = [regs[x] for x in args]
-        if op == "COPY" and not args:
-            regs[name] = state.register(text.split()[1], size)
-        elif op == "G_CONSTANT":
-            regs[name] = int(text.split()[-1]) % size
-        elif op == "G_FRAME_INDEX":
-            regs[name] = FRAME[int(re.search(r"%stack\.(\d+)", text)[1])][0]
-        elif op == "G_IMPLICIT_DEF":
-            regs[name] = None
-        elif op == "G_FREEZE":
-            regs[name] = next(choices) % size if values[0] is None else values[0]
-        elif None in values:
-            regs[name] = None
-        elif op == "G_FPEXT":
-            # A NaN can choose the preferred quiet encoding, including its sign.
-            assert ty == "i64" and text.endswith("(i32)")
-            regs[name] = float_reference.convert("f32", "f64", values[0])
-            if regs[name] == float_reference.NAN:
-                regs[name] = next(choices)
-                assert regs[name] in (0x7ff8000000000000, 0xfff8000000000000)
-        elif op in ("G_ADD", "G_PTR_ADD"):
-            regs[name] = sum(values) % size
-        elif op in ("G_SUB", "G_MUL", "G_AND", "G_OR", "G_XOR"):
-            one, two = values
-            regs[name] = dict(G_SUB=one - two, G_MUL=one * two, G_AND=one & two, G_OR=one | two, G_XOR=one ^ two)[op] % size
-        elif op == "G_ICMP":
-            regs[name] = int(values[0] != values[1] if "(ne)" in text else values[0] < values[1])
-            assert "(ne)" in text or "(ult)" in text
-        else:
-            assert op in ("COPY", "G_ZEXT"), op
-            regs[name] = values[0]
-
-
-def allowed(source, target):
-    """One result of the source allows one result of the target: the register and each byte together."""
-    if source == "undefined":
-        return True
-    if target == "undefined" or source[0] not in (None, target[0]):
-        return False
-    return all(source[1].get(k) in (None, target[1].get(k)) for k in {*source[1], *target[1]})
 
 
 def memory_bytes(witness):
@@ -166,44 +42,10 @@ def memory_bytes(witness):
     return cells, rights
 
 
-def word_state():
-    """One writable little-endian word. The pointer and constant views alias."""
-    inputs = {p: 0x1000 if ty.startswith("p") else 7 for ty, p in memory_cases.INPUTS.values()}
-    cells = {(0, 0x1000): 1, (0, 0x1001): 2, (0, 0x1002): 3, (0, 0x1003): 4}
-    return inputs, cells, dict.fromkeys(cells, 2)
-
-
-def disjoint_state():
-    """Separate source and destination buffers. Halfwords have different bytes."""
-    inputs = {place: 0x1000 if ty.startswith("p") else 1 for ty, place in memory_cases.INPUTS.values()}
-    inputs.update({"$vgpr2_vgpr3": 0x2000, "$vgpr4": 0x44332211, "$vgpr5": 0x88776655})
-    inputs["$vgpr20_vgpr21"] = 4  # One aligned word of displacement for indexed loads.
-    cells = {(s, a): 0 for s in (0, 3, 5) for a in (*range(0xff0, 0x1050), *range(0x2000, 0x2040))}
-    cells.update(word_state()[1])
-    return inputs, cells, dict.fromkeys(cells, 2)
-
-
-def block_choices(instructions, row, kind):
-    """Decode one visited block. Omitted coins are zero."""
-    for k, inst in enumerate(instructions):
-        if inst[0] == kind:
-            value = row[k] if k < len(row) else 0
-            if kind == "anyext":
-                # The coin is a full word. The load supplies the low bits.
-                yield (value % (1 << inst[2])) >> inst[1]
-            else:
-                yield value % (1 << inst[1])
-
-
-class ChoiceTrace:
-    """The reference interpreter selects the block. Rows are in execution order."""
-
-    def __init__(self, blocks, coins, kind):
-        self.blocks, self.rows, self.kind = blocks, iter(coins), kind
-
-    def enter(self, block):
-        instructions, _ = self.blocks[block]
-        return block_choices(instructions, next(self.rows), self.kind)
+def chosen(table, ids):
+    """The pairs of the acceptance IDs in the case module `table`."""
+    names = [n for i in ids for n in table.ID[i]]
+    return {n: c for n, c in table.build().items() if any(n == x or x[-1] == "*" and n.startswith(x[:-1]) for x in names)}
 
 
 @fx.real_library_check
@@ -229,32 +71,15 @@ class MemoryPairs(test_flags.Pairs):
         function = self.function(name)
         return function["inputs"], function.get("memory", dict(ranges=[], cells=[], probes=[]))
 
-    @native_report.retired("the choices of the target in refutation.json")
-    def choices(self, name, witness, kind):
-        """The choices of the target in a counterexample, for the interpreter."""
 
-    def test_the_verdicts_agree_with_langref(self):
-        for name, (source, target, expected) in self.cases.items():
-            if expected == flag_cases.PROVED:
-                with self.subTest(name):
-                    old, new = (run(x, State(*disjoint_state(), choices=[1])) for x in (source, target))
-                    self.assertNotEqual(old, "undefined")
-                    self.assertTrue(allowed(old, new))
-            elif expected == flag_cases.REFUTED:
-                with self.subTest(name):
-                    # The entry state of the kernel theorem is a counterexample here too.
-                    given, witness = self.witness(name)
-                    cells, rights = memory_bytes(witness)
-                    picks = self.choices(name, witness, "pick") if any("G_IMPLICIT_DEF" in s for s in target) else ()
-                    new = run(target, State(given, cells, rights, picks))
-                    # A shared source freeze must equal the observed register.
-                    # Its store must then write exactly that byte.
-                    if name == "choice_split":
-                        self.assertEqual(new[0], picks[0])
-                        self.assertNotEqual(new[1][0, given["$vgpr0_vgpr1"]], new[0])
-                    old = run(source, State(given, cells, rights, picks[:1] if name == "choice_split" else ()))
-                    self.assertNotEqual(old, "undefined")
-                    self.assertFalse(allowed(old, new), given)
+class TablePairs(MemoryPairs):
+    """`TABLE` is a case module, and `IDS` selects the pairs of one class."""
+    TABLE = None
+
+    @classmethod
+    def setUpClass(cls):
+        cls.CASES = types.SimpleNamespace(build=lambda: chosen(cls.TABLE, cls.IDS))
+        super(MemoryPairs, cls).setUpClass()
 
 
 class Observation(MemoryPairs, unittest.TestCase):
@@ -306,14 +131,6 @@ class Effects(MemoryPairs, unittest.TestCase):
             for suffix in ("", "_new"):
                 if f"effect_{name}{suffix}" not in self.ILLEGAL:
                     self.unsupported(name, self.rows[f"effect_{name}{suffix}"])
-
-    def test_a_shared_nan_is_stored_at_the_same_address(self):
-        inputs = {"$vgpr0_vgpr1": 4096, "$vgpr4": 0x7f800001, "$vgpr5": 17}
-        rights = {(SEGMENT[1], 4096 + i): 2 for i in range(8)}
-        choice = 0xfff8000000000000
-        expected = {key: choice >> (8 * i) & 255 for i, key in enumerate(rights)}
-        for body in CASES["choice_conversion"][:2]:
-            self.assertEqual(run(body, State(inputs, {}, rights, [choice])), (17, expected))
 
     def test_a_choice_without_a_rule_is_named(self):
         for name in ("choice_undef_flag", "choice_undef_phi"):
@@ -563,15 +380,6 @@ class AddressEnd(unittest.TestCase):
 
 class Reader(unittest.TestCase):
     """The importer. No Lean."""
-
-    def test_omitted_register_is_poison(self):
-        import byte_model
-        state = State({"$vgpr1": 0, "$vgpr2[0:2xi16]": 7}, {}, {(0, 0): 2})
-        self.assertIsNone(byte_model.value("COPY $vgpr0", 32, None, {}, state))
-        self.assertEqual(byte_model.value("COPY $vgpr1", 32, None, {}, state), 0)
-        self.assertEqual(byte_model.value("COPY $vgpr2", 16, 2, {}, state), (7, None))
-        self.assertIsNone(state.access(0, state.register("$vgpr0", 1 << 32), 1, 1, 1))
-        self.assertFalse(allowed((0, {}), (state.register("$vgpr0", 256), {})))
 
     def test_each_pair_belongs_to_an_acceptance_id(self):
         self.assertEqual(set(select(*memory_cases.ID)), set(CASES))

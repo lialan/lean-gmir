@@ -1,7 +1,6 @@
 """Stores, overlaps, alias facts and facts of several blocks in the function theorem (28C01 to 28C09).
 
-The production classes run the pairs of store_cases.py through `gmir diff` and strict replay. Each verdict is compared with
-`run`, an interpreter of the MIR text from LangRef and GenericOpcode.md that uses nothing of the pipeline. `Reader`
+The production classes run the pairs of store_cases.py through `gmir diff` and strict replay. `Reader`
 tests the importer.
 """
 import os
@@ -12,152 +11,18 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-import flag_cases
 import native_report
 import region_fixtures as fx
 import store_cases
 import test_memory
 from slots import each
-from test_memory import State, allowed, replay, width
+from test_memory import replay
 from test_regions import gmir
 
 CASES = store_cases.build()
 def select(*ids):
     names = [n for i in ids for n in store_cases.ID[i]]
     return {n: c for n, c in CASES.items() if any(n == x or x[-1] == "*" and n.startswith(x[:-1]) for x in names)}
-
-
-def signed(x, bits):
-    return x - (1 << bits) if x >> bits - 1 else x
-
-
-def number(ty):
-    """The width of a printed register type."""
-    return width(ty)
-
-
-STORE = re.compile(r"(?:(%\d+):_\(p\d\) = )?G_(INDEXED_)?STORE (%\d+)\(\w+\), (%\d+)(?:\(p\d\))?(?:, (%\d+)\(i64\), ([01]))? :: "
-                   r"\(store \(s(\d+)\)(?:, align (\d+))?(?:, addrspace (\d))?\)")
-LOAD = re.compile(r"(%\d+):_\((\w+)\) = G_LOAD (%\d+)\(p\d\) :: \(load \(s(\d+)\)(?:, align (\d+))?(?:, addrspace (\d))?\)")
-
-
-VSTORE = re.compile(r"G_STORE (%\d+)\(<\d+ x i\d+>\), (%\d+)\(p\d\) :: \(store \(<(\d+) x s(\d+)>\)"
-                    r"(?:, align (\d+))?(?:, addrspace (\d))?\)")
-VLOAD = re.compile(r"(%\d+):_\(<\d+ x i\d+>\) = G_LOAD (%\d+)\(p\d\) :: \(load \(<(\d+) x s(\d+)>\)"
-                   r"(?:, align (\d+))?(?:, addrspace (\d))?\)")
-
-
-def lanes(line, regs, state):
-    """One instruction with a vector operand, on lists of lanes. "undefined", or None if this is another instruction."""
-    if m := VSTORE.fullmatch(line) or VLOAD.fullmatch(line):
-        store = line.startswith("G_STORE")
-        count, size = int(m[3]), int(m[4]) // 8
-        # One access: the alignment and the permission are those of the complete vector.
-        keys = state.access(int(m[6] or 0), regs[m[2]], count * size, m[5], 2 if store else 1)
-        if keys is None:
-            return "undefined"
-        rows = [keys[k * size:(k + 1) * size] for k in range(count)]
-        if store:
-            for row, value in zip(rows, regs[m[1]]):
-                state.cells.update({k: None if value is None else value >> 8 * n & 255 for n, k in enumerate(row)})
-        else:
-            found = [[state.cells.get(k) for k in row] for row in rows]
-            regs[m[1]] = [None if None in x else sum(b << 8 * k for k, b in enumerate(x)) for x in found]
-        return "done"
-    if m := re.fullmatch(r"(%\d+):_\([^=]*\) = (G_BUILD_VECTOR|G_SHUFFLE_VECTOR|G_EXTRACT_VECTOR_ELT) (.*)", line):
-        args = [regs[x] for x in re.findall(r"%\d+", m[3])]
-        if m[2] == "G_BUILD_VECTOR":
-            regs[m[1]] = args
-        elif m[2] == "G_SHUFFLE_VECTOR":
-            mask = re.search(r"shufflemask\((.*)\)", m[3])[1].split(", ")
-            regs[m[1]] = [None if x == "undef" else (args[0] + args[1])[int(x)] for x in mask]
-        else:
-            regs[m[1]] = args[0][args[1]] if args[1] is not None and args[1] < len(args[0]) else None
-        return "done"
-    return None
-
-
-def run(lines, state):
-    """(result register or None, bytes outside the frame), or "undefined"."""
-    lines = [x for x in lines if not x.startswith("stack: ")]
-    regs, at, block, came = {}, 1, "bb.0", None
-    while True:
-        line = lines[at]
-        at += 1
-        if line.endswith(":"):
-            came, block = block, line[:-1]
-        elif line.startswith("S_ENDPGM"):
-            kept = {k: v for k, v in state.cells.items() if not (k[0] == 5 and 0x8000 <= k[1] < 0x9000)}
-            return next((regs[x] for x in re.findall(r"\$\w+", line)), None), kept
-        elif line.startswith("$"):
-            regs[line.split()[0]] = regs[re.search(r"%\d+", line)[0]]
-        elif line.startswith("G_BR"):
-            if line.startswith("G_BRCOND"):
-                taken = regs[re.search(r"%\d+", line)[0]]
-                if taken is None:
-                    return "undefined"
-                if not taken:
-                    continue
-            came, block = block, line.split("%")[-1]
-            at = lines.index(block + ":") + 1
-        elif done := lanes(line, regs, state):
-            if done == "undefined":
-                return done
-        elif m := STORE.fullmatch(line):
-            value, base, size = regs[m[3]], regs[m[4]], int(m[7]) // 8
-            place = base
-            if m[2]:
-                # The new address is base + offset. The mode 1 uses it as the address of the access, and the mode 0 does not.
-                new = None if None in (base, regs[m[5]]) else (base + regs[m[5]]) % (1 << 64)
-                place = new if m[6] == "1" else base
-            keys = state.access(int(m[9] or 0), place, size, m[8], 2)
-            if keys is None:
-                return "undefined"
-            state.cells.update({k: None if value is None else value >> 8 * n & 255 for n, k in enumerate(keys)})
-            if m[2]:
-                regs[m[1]] = new
-        elif m := LOAD.fullmatch(line):
-            size = int(m[4]) // 8
-            assert number(m[2]) == 8 * size
-            keys = state.access(int(m[6] or 0), regs[m[3]], size, m[5], 1)
-            if keys is None:
-                return "undefined"
-            found = [state.cells.get(k) for k in keys]
-            regs[m[1]] = None if None in found else sum(b << 8 * k for k, b in enumerate(found))
-        else:
-            name, ty, text = re.fullmatch(r"(%\d+):_\((\w+)\) = (.*)", line).groups()
-            w, args = number(ty), re.findall(r"%\d+", text)
-            op = re.search(r"COPY|G_[A-Z_]+", text)[0]
-            if op == "G_PHI":
-                regs[name] = regs[{b: r for r, b in re.findall(r"(%\d+)\(\w+\), %(bb\.\d+)", text)}[came]]
-                continue
-            if op == "COPY" and not args:
-                regs[name] = state.register(text.split()[1], 1 << w)
-                continue
-            if op == "G_CONSTANT":
-                regs[name] = int(text.split()[-1]) % (1 << w)
-                continue
-            if op == "G_FRAME_INDEX":
-                regs[name] = test_memory.FRAME[int(re.search(r"%stack\.(\d+)", text)[1])][0]
-                continue
-            if op == "G_IMPLICIT_DEF":
-                regs[name] = 0      # One possible value. In the pairs with a verdict nothing uses it.
-                continue
-            values = [regs[x] for x in args]
-            if None in values:
-                regs[name] = None
-                continue
-            a, b = (*values, None)[:2]
-            narrow = int(re.search(r"\(i(\d+)\)", text)[1]) if op == "G_SEXT" else None
-            if op in ("G_SHL", "G_LSHR") and b >= w:
-                regs[name] = None
-                continue
-            kind = re.search(r"intpred\((\w+)\)", text)
-            regs[name] = {
-                "COPY": lambda: a, "G_FREEZE": lambda: a, "G_ZEXT": lambda: a, "G_TRUNC": lambda: a, "G_SEXT": lambda: signed(a, narrow),
-                "G_AND": lambda: a & b, "G_OR": lambda: a | b, "G_ADD": lambda: a + b, "G_PTR_ADD": lambda: a + b,
-                "G_SUB": lambda: a - b, "G_SHL": lambda: a << b, "G_LSHR": lambda: a >> b,
-                "G_ICMP": lambda: int({"ne": a != b, "eq": a == b, "ult": a < b}[kind[1]])}[op]() % (1 << w)
 
 
 class StorePairs(test_memory.MemoryPairs):
@@ -168,38 +33,6 @@ class StorePairs(test_memory.MemoryPairs):
     def setUpClass(cls):
         with patch.object(test_memory, "select", select):
             super().setUpClass()
-
-    def test_the_verdicts_agree_with_langref(self):
-        for name, (source, target, expected) in self.cases.items():
-            if expected == flag_cases.PROVED:
-                with self.subTest(name):
-                    inputs, cells, rights = test_memory.disjoint_state()
-                    if name == "overlap_path":
-                        inputs["$vgpr6"] = 0  # The other branch copies overlapping ranges.
-                    old, new = (run(x, State(inputs, cells, rights)) for x in (source, target))
-                    self.assertNotEqual(old, "undefined")
-                    self.assertTrue(allowed(old, new))
-            elif expected == flag_cases.REFUTED:
-                with self.subTest(name):
-                    # The entry state of the kernel theorem is a counterexample here too.
-                    given, witness = self.witness(name)
-                    cells, rights = test_memory.memory_bytes(witness)
-                    old = run(source, State(given, cells, rights))
-                    self.assertNotEqual(old, "undefined")
-                    self.assertFalse(allowed(old, run(target, State(given, cells, rights))), given)
-
-    def changed_bytes(self, name, interpret):
-        """The bytes that differ. The interpreter and the kernel must find a common one."""
-        given, memory = self.witness(name)
-        state = test_memory.memory_bytes(memory)
-        old, new = (interpret(side, State(given, *state)) for side in self.cases[name][:2])
-        self.assertNotEqual(old, "undefined", name)
-        self.assertFalse(allowed(old, new), given)
-        if new == "undefined":
-            return set()
-        changed = {key for key, byte in old[1].items() if byte is not None and byte != new[1].get(key)}
-        self.assertTrue(changed.intersection(map(tuple, memory["probes"])), name)
-        return changed
 
 
 @fx.real_library_check
@@ -217,8 +50,7 @@ class Narrow(StorePairs, unittest.TestCase):
         """The wider store also changes the next bytes. For `narrow_wide` they are the only difference."""
         inputs, memory = self.witness("narrow_wide")
         base = inputs["$vgpr0_vgpr1"]
-        changed = self.changed_bytes("narrow_wide", run)
-        self.assertTrue(changed and {a - base for _, a in changed} <= {1, 2, 3}, memory)
+        self.assertTrue(memory["probes"] and {a - base for _, a in memory["probes"]} <= {1, 2, 3}, memory)
 
 
 @fx.real_library_check
@@ -246,8 +78,7 @@ class Vectors(StorePairs, unittest.TestCase):
     def test_a_poison_lane_is_the_difference(self):
         inputs, memory = self.witness("vector_poison_back")
         base = inputs["$vgpr0_vgpr1"]
-        changed = self.changed_bytes("vector_poison_back", run)
-        self.assertTrue(changed and {a - base for _, a in changed} <= {4, 5, 6, 7}, memory)
+        self.assertTrue(memory["probes"] and {a - base for _, a in memory["probes"]} <= {4, 5, 6, 7}, memory)
 
 
 @fx.real_library_check

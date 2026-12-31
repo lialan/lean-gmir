@@ -167,32 +167,6 @@ class Freeze(unittest.TestCase):
                     # The groups with a Lean model. The other ones must have no wrong verdict.
                     if "expected" in pair and key.startswith(("C", "D", "E", "shift")):
                         self.assertEqual(status, pair["expected"], row)
-                    if status == "REFUTED" and key.startswith(("C", "D", "E")):
-                        self.check_inputs(key, row["function"]["inputs"])
-
-    def check_inputs(self, key, inputs):
-        """The two operations differ for the input of each counterexample."""
-        if key in ("C1-R", "C3-R"):
-            self.assertEqual(inputs["$vgpr0"], 0)
-        elif key == "C2-R":
-            self.assertGreater(64 - inputs["$vgpr0_vgpr1"].bit_length(), 32)
-        elif key == "C4-R":
-            x = inputs["$vgpr0_vgpr1"]
-            self.assertEqual(x & 0xffffffff, 0)
-            self.assertNotEqual(x >> 32, 0)
-        elif key.startswith("D"):
-            k, x = int(key[1]), inputs["$vgpr0"]
-            self.assertNotEqual(x >> (8 * k) & 255, x >> (8 * (k ^ 1)) & 255)
-        elif key == "E1-R":
-            x = inputs["$vgpr0"] & 0xffff
-            signed = x - 65536 if x >= 32768 else x
-            self.assertNotEqual(min(max(signed, -12), 17) & 0xffff, sorted((x, 0xfff4, 17))[1])
-        elif key == "E2-R":
-            self.assertTrue(17 <= inputs["$vgpr0"] < 1 << 31)
-        elif key == "E3-R":
-            self.assertNotEqual(inputs["$vgpr0"] & 0x8000, 0)
-        elif key == "E4-R":
-            self.assertGreater(inputs["$vgpr0"], 12)
 
     def test_unknown_byte_is_not_legal_mir(self):
         # Outside the 78 legal comparisons. LLVM rejects the name before MachineVerifier.

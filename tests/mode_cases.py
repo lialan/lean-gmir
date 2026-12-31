@@ -94,11 +94,6 @@ SITES = {
 }
 
 
-def live_in(name):
-    """The split exposes a signaling NaN. A round trip exposes the least subnormal."""
-    return 0x7c01 if name == "split_flush32" else 1
-
-
 # Each pair has a conversion whose meaning depends on the lowering only in the listed modes.
 # For an integer shift the subnormal survives. The direct operation flushes it.
 # For bf16 -> f64 only the lowered conversion reads the f32 mode.

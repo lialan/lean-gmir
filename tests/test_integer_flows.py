@@ -1,6 +1,6 @@
 """Wide integers, partial liveness, the barrier and real Combiner and Legalizer functions (Phase 2.7, 27B13 to 27B18).
 
-`Reference` interprets the MIR text on exact integers and uses nothing of the pipeline. It checks fixed carry and extension cases. `Wide`, `Legalizer` and `Combiner` run the pairs through `gmir diff` and strict replay.
+`Wide`, `Legalizer` and `Combiner` run the pairs through `gmir diff` and strict replay.
 
 The Combiner input is the frozen capture tests/gmir/fixtures/24.0.0git/combine-binop. Its two files are untouched output
 of `llc`. `RealLegalizer` has the same for the Legalizer: tests/gmir/fixtures/24.0.0git/legalizer-integer, with the dump
@@ -15,22 +15,17 @@ import tempfile
 import types
 import unittest
 
-import legal_mir
 import legal_pairs
 import legalizer_cases
 import native_report
 import region_fixtures as fx
 import scalar_cases
 import test_flags
-import test_multi_result
 import wide_cases
 from flag_cases import PROVED, REFUTED
 from slots import each
 from test_region_report import environment, replay
 from test_regions import gmir
-from test_scalar_domains import reference
-
-UNDEFINED = "undefined"
 CAPTURE = fx.FROZEN / "combine-binop"
 # Function: (old text, new text) of its mutant in the recorded output.
 MUTANTS = {
@@ -73,131 +68,6 @@ CARRY_LEGAL = {"test_add_s32", "test_add_s16", "test_add_v2s16", "test_add_s64"}
 CARRY_UNPROVED = {"test_add_v3s16"}
 
 
-def width(ty):
-    """The width of a type. A register of a floating-point type has the bits of its value."""
-    return int(re.fullmatch(r"(?:[sif]|bf)(\d+)", ty)[1])
-
-
-def parts(name):
-    """The 32-bit registers of a physical register."""
-    kind = name[1]
-    return [f"{kind}{n}" for n in re.findall(r"gpr(\d+)", name)]
-
-
-def run(lines, given, choose=lambda w: 0, *, free=None):
-    """The physical output registers of a straight-line body, by 32-bit register. None is poison.
-
-    `given` has one value for each 32-bit register. `choose` gives the value of each choice.
-    If requested, `free` receives the independent free bits of each output word.
-    """
-    regs, sizes, state, written = {}, {}, dict(given), {}
-    masks = {}
-    consumed = set()
-    for line in lines:
-        target, _, code = line.rpartition(" = ")
-        if not target:
-            continue
-        names = re.findall(r"%\w+|\$\w+", code)
-        if free is not None:
-            # A repeated use of a free word would require tracking correlations.
-            for n in names:
-                if n in masks:
-                    assert n not in consumed, line
-                    consumed.add(n)
-        if target[0] == "$":
-            value, places = regs[names[0]], parts(target)
-            assert sizes[names[0]] == 32 * len(places), line
-            for k, r in enumerate(places):
-                state[r] = written[r] = None if value is None else value >> 32 * k & 0xffffffff
-                if free is not None:
-                    free[r] = masks.get(names[0], 0) >> 32 * k & 0xffffffff
-            continue
-        defs = [(n, width(t)) for n, t in re.findall(r"(%\w+):_\((\w+)\)", target)]
-        *flags, op = re.match(r"(?:[a-z]+ )*[A-Z_0-9]+", code)[0].split()
-        out = [w for _, w in defs]
-        if op == "COPY" and names[0][0] == "$":
-            values = [state[r] for r in parts(names[0])]
-            # A narrow value has the low bits here (`scalar_cases.copies`).
-            assert out[0] <= 32 * len(values), line
-            result = [None if None in values else sum(v << 32 * k for k, v in enumerate(values)) & (1 << out[0]) - 1]
-        elif op == "G_CONSTANT":
-            result = [int(code.split()[-1]) % (1 << out[0])]
-        elif op == "G_IMPLICIT_DEF":
-            result = [choose(out[0])]
-        else:
-            args, widths = [regs[n] for n in names], [sizes[n] for n in names]
-            result = apply(op, flags, out, args, widths, code, choose)
-            if result == UNDEFINED:
-                return UNDEFINED
-        if free is not None:
-            dst, w = defs[0]
-            if op == "G_IMPLICIT_DEF" or op == "G_FREEZE" and args[0] is None:
-                masks[dst] = (1 << w) - 1
-            elif op == "G_ANYEXT":
-                masks[dst] = masks.get(names[0], 0) | ((1 << w) - (1 << widths[0]))
-            elif any(n in masks for n in names):
-                # These sources only move independent bits, never duplicate them.
-                assert op in ("G_MERGE_VALUES", "G_ZEXT", "COPY"), line
-                masks[dst] = sum(masks.get(n, 0) << (k * sizes[n]) for k, n in enumerate(names))
-        for (n, w), v in zip(defs, result, strict=True):
-            assert v is None or 0 <= v < 1 << w, (line, v)
-            regs[n], sizes[n] = v, w
-    return written
-
-
-def apply(op, flags, out, args, widths, code, choose):
-    w = out[0]
-    if op == "COPY":
-        return args
-    if op == "G_BITCAST":
-        assert widths == out, code
-        return args
-    if op == "G_FREEZE":
-        return [choose(w) if args[0] is None else args[0]]
-    if op == "G_ANYEXT":
-        return [None if args[0] is None else choose(w - widths[0]) << widths[0] | args[0]]
-    if op == "G_MERGE_VALUES":
-        return [None if None in args else sum(v << widths[0] * k for k, v in enumerate(args))]
-    if op == "G_UNMERGE_VALUES":
-        assert sum(out) == widths[0], code
-        return [None if args[0] is None else args[0] >> w * k & (1 << w) - 1 for k in range(len(out))]
-    if op in ("G_SEXT_INREG", "G_EXTRACT", "G_INSERT"):
-        if None in args:
-            return [None]
-        n = int(code.rpartition(", ")[2])
-        if op == "G_SEXT_INREG":
-            low = args[0] & (1 << n) - 1
-            return [(low - (low >> n - 1 << n)) % (1 << w)]
-        if op == "G_EXTRACT":
-            return [args[0] >> n & (1 << w) - 1]
-        return [args[0] & ~((1 << widths[1]) - 1 << n) | args[1] << n]
-    if flags:
-        assert op in ("G_ADD", "G_SUB", "G_MUL", "G_SHL"), code
-        return [test_flags.value(op, flags, w, args, widths)]
-    key = op
-    if op == "G_ICMP":
-        key += ":" + re.search(r"intpred\((\w+)\)", code)[1]
-    found = reference(key, widths, out, args)
-    return UNDEFINED if found == test_flags.TRAP else list(found)
-
-
-def allowed(source, target):
-    return source == UNDEFINED or target != UNDEFINED and all(v is None or v == target[k] for k, v in source.items())
-
-
-def permitted(source, target, given, choose=lambda w: 0):
-    """A target word must agree on every bit fixed by the source."""
-    free = {}
-    old, new = run(source, given, free=free), run(target, given, choose)
-    if UNDEFINED in (old, new):
-        return allowed(old, new)
-    return all(v is None or new[k] is not None and not ((v ^ new[k]) & ~free[k]) for k, v in old.items())
-
-
-def inputs(lines):
-    return sorted({r for line in lines if re.search(r"= COPY \$", line) for r in parts(line.rpartition("COPY ")[2])})
-
-
 def functions(path):
     """The bodies of a MIR file by function."""
     return functions_of(path.read_text())
@@ -235,74 +105,8 @@ def entered(text):
     return head + "".join(docs)
 
 
-def captured(directory, mutants):
-    """name: (input body, output body, expected verdict) of a frozen capture, with the mutants and without vectors."""
-    before, after = functions(directory / "before.mir"), functions(directory / "after.mir")
-    out = {n: (before[n], after[n], PROVED) for n in before if not any(re.search(r"<\d+ x ", s) for s in before[n])}
-    for name, (old, new) in mutants.items():
-        assert sum(s.count(old) for s in after[name]) == 1, (name, old)
-        out[name + "_mutant"] = before[name], [s.replace(old, new) for s in after[name]], REFUTED
-    return out
-
-
-class Reference(unittest.TestCase):
-    def test_the_expected_verdicts(self):
-        for group in (wide_cases.build(), legalizer_cases.build(), captured(CAPTURE, MUTANTS),
-                      captured(LEGALIZED, LEGALIZED_MUTANTS), captured(CARRY, CARRY_MUTANTS)):
-            for name, (source, target, expected) in group.items():
-                if expected != REFUTED:
-                    with self.subTest(name):
-                        # One plus one with the upper words clear, including the 33-bit add.
-                        given = {r: int(r in ("v0", "v2")) for r in inputs([*source, *target])}
-                        self.assertTrue(permitted(source, target, given))
-                # Pairs and the capture tests check the actual refutations.
-
-    def test_choices(self):
-        cases = wide_cases.build()
-        source, target, _ = cases["barrier_is_no_freeze"]
-        given = dict.fromkeys(inputs(source), (1 << 32) - 1)
-        self.assertEqual([*run(target, given).values()], [None])
-        self.assertEqual([*run(source, given, lambda w: 255).values()], [255])
-        self.assertFalse(permitted(source, target, given))
-        source, target, _ = cases["undef_high_half"]
-        given = dict.fromkeys(inputs(source), 0x10)
-        self.assertEqual([*run(target, given).values()], [0])
-        self.assertEqual(run(source, given, lambda w: 1)["v0"], 0x110)
-        self.assertFalse(permitted(source, target, given))
-        self.assertTrue(permitted(source, [s.replace("i32 15", "i32 255") for s in target], given))
-        source, target, _ = cases["anyext_low_part"]
-        self.assertFalse(permitted(source, target, dict.fromkeys(inputs(source), 1 << 16)))
-
-    def test_the_examples_of_the_assignment(self):
-        """0x00000000ffffffff + 1 needs the carry of the low word."""
-        source, target, _ = legalizer_cases.build()["add_s96"]
-        given = dict(v0=0xffffffff, v1=0, v2=0, v3=1, v4=0, v5=0)
-        self.assertEqual(run(source, given), dict(v0=0, v1=1, v2=0))
-        self.assertEqual(run(target, given), run(source, given))
-        # The same example with 64 bits. The correct chain gives the high word 1, and the chain without the carry gives 0.
-        given = dict(v0=0xffffffff, v1=0, v2=1, v3=0)
-        for name, high in (("wide_add", 1), ("broken_add", 0)):
-            source, target = (legal_mir.wide(x) for x in test_multi_result.cases()[name])
-            with self.subTest(name):
-                self.assertEqual([*run(source, given).values()], [0, 1])
-                self.assertEqual([*run(target, given).values()], [0, high])
-
-
 class Pairs(legal_pairs.Verified, test_flags.Pairs):
     """The production run of `test_flags.Pairs`. The certified counterexamples are checked with `run` of this file."""
-
-    def test_the_verdicts_agree_with_langref(self):
-        """No result of the source permits the result of the target. Three sources have a choice (`permitted`)."""
-        for name, (source, target, expected) in self.cases.items():
-            if expected != REFUTED:
-                continue  # `Reference` decides the other pairs.
-            with self.subTest(name):
-                # The input of the kernel theorem is a counterexample here too. A register without a value is poison.
-                given = dict.fromkeys(inputs([*source, *target]))
-                for place, value in self.rows[name]["function"]["inputs"].items():
-                    for k, r in enumerate(parts(place)):
-                        given[r] = None if value is None else value >> 32 * k & 0xffffffff
-                self.assertFalse(permitted(source, target, given), given)
 
 
 @fx.real_library_check
@@ -369,16 +173,10 @@ class Captured:
                                      (PROVED, "Function", test_flags.AXIOMS), row.get("reason"))
 
     def test_each_mutant_is_refuted(self):
-        before, after = functions(self.DIRECTORY / "before.mir"), functions(self.root / "mutant.mir")
         for name in self.MUTANTS:
             with self.subTest(name):
                 row = self.rows["mutant"][name]
                 self.assertEqual((row["status"], (row["function"] or {}).get("status")), (REFUTED, REFUTED), row.get("reason"))
-                given = dict.fromkeys(inputs(before[name] + after[name]))
-                for place, value in row["function"]["inputs"].items():
-                    for k, r in enumerate(parts(place)):
-                        given[r] = value >> 32 * k & 0xffffffff
-                self.assertFalse(allowed(run(before[name], given), run(after[name], given)), given)
 
     def test_strict_replay(self):
         for key, rows in self.rows.items():

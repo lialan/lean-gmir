@@ -19,7 +19,6 @@ AXIOMS = ["Classical.choice", "Quot.sound", "propext"]
 FOUR = "%s:_(i32), %c:_(i1) = "
 CARRY = {"G_UADDE", "G_SADDE", "G_USUBE", "G_SSUBE"}
 DIVREM = {"G_SDIVREM", "G_UDIVREM"}
-PAIRS = CARRY | DIVREM | {f"G_{sign}{op}O" for sign in "SU" for op in ("ADD", "SUB", "MUL")}
 
 
 def halves(op):
@@ -191,45 +190,6 @@ REFUTED = ["lower_uadde_wrong", "lower_usube_wrong", "real_add_chain_wrong", "re
            "signed_for_unsigned_mul", "udivrem_wrong", "sdivrem_wrong", "udivrem_swapped", "sdivrem_swapped"]
 # The target has undefined behavior for an input for which the source returns.
 TRAPS = [f"{s}divrem_{kind}" for s in "us" for kind in ("new_trap", "dead_back", "poison_divisor")]
-
-
-def reference(op, w, *xs):
-    """The results by the range of the exact value. The executor compares the wrapped value instead.
-
-    A division gives None when it has undefined behavior.
-    """
-    sign = op[2] == "S"
-    low, high = (-(1 << w - 1), (1 << w - 1) - 1) if sign else (0, (1 << w) - 1)
-    a, b = (x - (1 << w) if sign and x >> w - 1 else x for x in xs[:2])
-    if op in DIVREM:
-        # The quotient truncates to zero and the remainder has the sign of the dividend.
-        if not b or sign and a == low and b == -1:
-            return None
-        q = abs(a) // abs(b) * (-1 if (a < 0) != (b < 0) else 1)
-        return q % (1 << w), (a - q * b) % (1 << w)
-    c = xs[2] if len(xs) > 2 else 0
-    exact = {"ADD": a + b + c, "SUB": a - b - c, "MUL": a * b}[op[3:6]]
-    return exact % (1 << w), int(not low <= exact <= high)
-
-
-def operands(op, w):
-    sign, mask = 1 << (w - 1), (1 << w) - 1
-    if op in DIVREM:
-        return dict(exact=(1, 1), zero_divisor=(1, 0), signed_overflow=(sign, mask), remainder=(1, mask))
-    if op in CARRY:
-        return dict(clear=(0, 0, 0), carry_in=(mask, 0, 1), borrow_in=(0, 0, 1), signed_limit=(sign, 1, 0))
-    return dict(zero=(0, 0), unsigned_wrap=(mask, mask), signed_limit=(sign, mask), borrow=(0, 1))
-
-
-def expected(op, w, xs):
-    """Both results by `reference`, None for poison, or `trap`."""
-    if op in DIVREM:
-        x, y = xs
-        if not y or x is None and op[2] == "S" and y == (1 << w) - 1:
-            return "trap"  # A poison divisor can be zero, and a poison dividend can be the signed minimum.
-    if None in xs:
-        return None, None
-    return reference(op, w, *xs) or "trap"
 
 
 def snapshot(functions):

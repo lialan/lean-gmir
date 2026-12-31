@@ -1,11 +1,10 @@
 """The fixed-point operations in the program models (Phase 2.7, 27B05 to 27B07).
 
-`Meaning` and `RoundingMeaning` check the oracle of test_bcore_semantics.py and the expected verdicts. `Production` and
+`Production` and
 `Rounding` run the pairs of `fixed_cases.build` and rounding_cases.py through `gmir diff` and strict replay. `Standalone`
 checks the range that a rewrite without a function needs.
 """
 import hashlib
-import itertools
 import json
 from pathlib import Path
 import re
@@ -14,12 +13,10 @@ import unittest
 
 import region_fixtures as fx
 import fixed_cases
-import flag_cases
 import legal_pairs
 import rounding_cases
-import test_bcore_semantics as oracle
-import test_fields
 import test_flags
+from test_fields import SHARDS
 if __package__:  # loaded as tests.<module> (python -m unittest tests.<module>)
     from .library_isolation import real_library_check
 else:
@@ -27,124 +24,6 @@ else:
 from test_regions import gmir
 CHOICES = fixed_cases.choices()
 NAMES = [f"G_{sign}{op}FIX{sat}" for sat in ("", "SAT") for op in ("MUL", "DIV") for sign in "SU"]
-
-
-def rounded(name, directions=None, edge=False):
-    """The oracle as an operation of `test_fields.run`. `directions` gives the rounding of each execution."""
-    signed, div, sat = name[2] == "S", "DIV" in name, name.endswith("SAT")
-
-    def value(w, given, sizes, code):
-        scale = int(code.rpartition(", ")[2])
-        up = next(directions) if directions else False
-        if not runs((signed, div, sat), w, scale, edge, up, *given):
-            return test_flags.TRAP if div else test_fields.OUTSIDE
-        return None if None in given else oracle.value((signed, div, sat), w, scale, edge, up, *given)
-    return value
-
-
-def state(name):
-    """The state of the operands of an operation without saturation. A zero divisor is undefined behavior that LLVM states."""
-    op = name[2] == "S", "DIV" in name, False
-
-    def check(w, given, sizes, code):
-        a, b = given
-        if None in given:
-            return test_fields.UNDEFINED
-        x, y = (oracle.read(w, op[0], v) for v in given)
-        fits = op[1] and y == 0 or all(oracle.good(op, w, int(code.rpartition(", ")[2]), False, up, x, y) for up in (False, True))
-        return test_fields.INSIDE if fits else test_fields.OUTSIDE
-    return check
-
-
-def runs(op, w, scale, edge, up, a, b):
-    """The oracle: no undefined behavior for each value of a poison operand (None).
-
-    The extrema bound a product and a quotient with fixed divisor. A poison divisor can be zero.
-    """
-    signed, div, sat = op
-    if div and b in (None, 0):
-        return False
-    if sat:
-        return True
-    lo, hi = oracle.limits(w, signed)
-    if a is not None and b is not None:
-        return oracle.good(op, w, scale, edge, up, oracle.read(w, signed, a), oracle.read(w, signed, b))
-
-    # The exact result lies in [low / d, high / d] with d positive.
-    if div:
-        divisor = oracle.read(w, signed, b)
-        d = abs(divisor)
-        low, high = (lo << scale, hi << scale) if divisor > 0 else (-hi << scale, -lo << scale)
-    else:
-        d = 1 << scale
-        if a is None and b is None:
-            low, high = (lo * hi, lo * lo) if signed else (0, hi * hi)
-        else:
-            factor = oracle.read(w, signed, b if a is None else a)
-            low, high = (lo * factor, hi * factor) if factor >= 0 else (hi * factor, lo * factor)
-    # At an edge either rounding may fit. Otherwise the chosen direction must fit.
-    lower = -(-low // d) if edge or up else low // d
-    upper = high // d if edge or not up else -(-high // d)
-    return lo <= lower and upper <= hi
-
-
-test_fields.REFERENCES.update({name: rounded(name) for name in NAMES})
-test_fields.RANGES.update({name: state(name) for name in NAMES if not name.endswith("SAT")})
-# rounding_cases.py makes small signed operands with it.
-test_fields.REFERENCES.setdefault("G_SEXT_INREG", lambda w, given, sizes, code: None if given[0] is None else
-                                  oracle.read(n := int(code.rpartition(", ")[2]), True, given[0] % (1 << n)) % (1 << w))
-
-
-class Meaning(unittest.TestCase):
-    def test_poison_bounds(self):
-        mul, div = (True, False, False), (True, True, False)
-        self.assertTrue(runs(mul, 4, 0, False, False, None, 0))
-        self.assertFalse(runs(mul, 4, 0, False, False, None, None))
-        self.assertTrue(runs((False, False, True), 4, 0, False, False, None, None))
-        self.assertFalse(runs(div, 4, 0, False, False, 1, None))
-        self.assertFalse(runs(div, 4, 0, False, False, None, 15))  # -8 / -1
-        self.assertTrue(runs(div, 4, 0, False, False, None, 1))
-
-
-def result(lines, given, edge, directions, outside=None, states=None):
-    saved = dict(test_fields.REFERENCES)
-    try:
-        test_fields.REFERENCES.update({n: rounded(n, directions, edge) for n in NAMES})
-        out = test_fields.run(lines, {"$vgpr1": None, **given}, outside, states)
-        return out if out == test_flags.TRAP else test_flags.observed(out)["$vgpr0"]
-    finally:
-        test_fields.REFERENCES.update(saved)
-
-
-def results(lines, given, edge, outside=None, states=None):
-    """The single fixed-point operation in a production pair permits floor and ceiling."""
-    def endpoint(up):
-        return result(lines, given, edge, itertools.repeat(up), outside, states)
-    return {endpoint(False), endpoint(True)}
-
-
-def operands(name):
-    """Inputs for the four-bit regressions, independent of both executors."""
-    div = "div" in name
-    top = 3 if name.startswith("s") else 4
-    if name.endswith("_no_scale"):
-        return 8, 8  # The shifted operands have magnitude two.
-    if name.endswith("_scale"):
-        # Consecutive shifts of an exact power of two give one and two.
-        scale = min(int(name.split("_")[1]), top - 1)
-        return (1 if div else 2), 1 << scale
-    if name.endswith("_exchanged"):
-        return 0, 1
-    if name.endswith("_new_division"):
-        return 1, 0
-    if name.endswith("_from_sat"):
-        limit = (1 << top) - 1
-        return limit, 1 if div else limit
-    if name.endswith("_early_truncation"):
-        return 3, 3  # floor(9/4) differs from floor(3/2) squared.
-    if "_overflow_" in name:
-        return 1, 2  # xor differs from both subtraction and the false arm.
-    return 1, 3  # Inexact at scale one for both product and quotient.
 
 
 class Choices(unittest.TestCase):
@@ -155,49 +34,10 @@ class Choices(unittest.TestCase):
             self.assertEqual(found, {True, False}, name)
 
 
-def permits(source, target):
-    """Each target result has a source result that permits it."""
-    trap = test_flags.TRAP
-    return all(any(s in (trap, t) or s is None and t != trap for s in source) for t in target)
-
-
-# (edge, a product that does not fit): the points that the pin does not decide.
-READINGS = [(edge, outside) for edge in (False, True) for outside in (None, test_flags.TRAP)]
-
-
-class Readings(legal_pairs.Verified, test_flags.Pairs):
-    """`Pairs` for operations with operands without a result. `test_fields.run` decides in both readings."""
-    SHARDS = test_fields.SHARDS
-    # Pairs whose source has a choice. `test_fields.run` has one result for each input, so another test decides them.
-    CHOSEN = ()
-    READINGS = (None, test_flags.TRAP)
-
-    @staticmethod
-    def permitted(source, target, given, reading):
-        return test_flags.allowed(*(test_fields.run(x, given, reading) for x in (source, target)))
-
-    def test_the_verdicts_agree_with_langref(self):
-        for name, (source, target, expected) in self.cases.items():
-            if expected == flag_cases.OPEN or name in self.CHOSEN:
-                continue
-            with self.subTest(name):
-                given = test_flags.registers((3, 1))
-                if expected == flag_cases.REFUTED:
-                    # The input of the kernel theorem is a counterexample here too.
-                    given = test_flags.registers((None, None)) | self.rows[name]["function"]["inputs"]
-                for reading in self.READINGS:
-                    self.assertEqual(self.permitted(source, target, given, reading), expected != flag_cases.REFUTED)
-
-
 @real_library_check
-class Production(Readings, unittest.TestCase):
-    """An inexact operation has several results, so this class compares the complete sets of results."""
+class Production(legal_pairs.Verified, test_flags.Pairs, unittest.TestCase):
     CASES = fixed_cases
-    READINGS = READINGS
-
-    @staticmethod
-    def permitted(source, target, given, reading):
-        return permits(*(results(x, given, *reading) for x in (source, target)))
+    SHARDS = SHARDS
 
 
 class Standalone(unittest.TestCase):
@@ -240,52 +80,11 @@ class Standalone(unittest.TestCase):
             self.assertIn("unspecified-result", run.stdout)
 
 
-class RoundingMeaning(unittest.TestCase):
-    """The expected verdicts of rounding_cases.py and fixed_cases.py against the oracle, without the pipeline."""
-
-    def test_the_expected_verdicts(self):
-        # Refutations are checked on their certified inputs by Production and Rounding.
-        for table in (rounding_cases, fixed_cases):
-            for name, (source, target, expected) in table.build().items():
-                if expected in (flag_cases.PROVED, flag_cases.VALID):
-                    for reading in READINGS:
-                        states = set()
-                        self.assertTrue(permits(*(results(x, test_flags.registers((3, 1)), *reading, states)
-                                                  for x in (source, target))), name)
-                        self.assertNotIn(test_fields.OUTSIDE, states, name)
-
-    def test_another_scale_is_wrong_at_five_bits(self):
-        """An exact power of two has disjoint results for adjacent scales."""
-        for name in NAMES:
-            op = name[2] == "S", "DIV" in name, name.endswith("SAT")
-            top = 5 - op[0]
-            for scale in (0, 2) if op[1] else (1, top - 1):
-                a, b = (1 if op[1] else 2), 1 << scale
-                for edge in (False, True):
-                    for up in (False, True):
-                        def value(s):
-                            self.assertTrue(runs(op, 5, s, edge, up, a, b))
-                            return oracle.value(op, 5, s, edge, up, a, b)
-                        self.assertEqual((value(scale), value(scale + 1)), (1, 2) if op[1] else (2, 1))
-
-
 @real_library_check
 class Rounding(legal_pairs.Verified, test_flags.Pairs, unittest.TestCase):
     """27B05 to 27B07 for inexact results. Each verdict is about the complete set of permitted results."""
     CASES = rounding_cases
     SHARDS = 6
-
-    def test_the_verdicts_agree_with_langref(self):
-        """The input of each kernel refutation gives a target result outside the source set, in each reading."""
-        for name, (source, target, expected) in self.cases.items():
-            if expected != flag_cases.REFUTED:
-                continue
-            given = test_flags.registers((None, None)) | self.rows[name]["function"]["inputs"]
-            states = set()
-            for reading in READINGS:
-                with self.subTest(name, reading=reading):
-                    self.assertFalse(permits(*(results(x, given, *reading, states) for x in (source, target))), given)
-            self.assertLessEqual(states, {test_fields.INSIDE}, name)
 
 
 if __name__ == "__main__":

@@ -1,16 +1,15 @@
 """Stores of fixed-length vectors in the function theorem (28C04, 28A13 to 28A15).
 
-The production classes run the pairs of vector_store_cases.py through `gmir diff` and strict replay, and compare each verdict
-with byte_model.py.
+The production classes run the pairs of vector_store_cases.py through `gmir diff` and strict replay.
 """
 import unittest
 
-import test_memory
 import vector_store_cases
-from byte_model import ModelPairs, run, select
+import test_memory
+from test_memory import chosen, TablePairs
 
 
-class Layout(ModelPairs, unittest.TestCase):
+class Layout(TablePairs, unittest.TestCase):
     """28C04: layout, neighbours, poison and alignment."""
     TABLE, IDS = vector_store_cases, ("28C04",)
 
@@ -24,11 +23,10 @@ class Layout(ModelPairs, unittest.TestCase):
     def test_only_the_next_bytes_are_different(self):
         """The larger vector has the same lanes 0 and 1."""
         inputs, memory = self.witness("neighbour")
-        changed = self.changed_bytes("neighbour", run)
-        self.assertTrue(changed and {a - inputs["$vgpr0_vgpr1"] for _, a in changed} <= {2, 3}, memory)
+        self.assertTrue(memory["probes"] and {a - inputs["$vgpr0_vgpr1"] for _, a in memory["probes"]} <= {2, 3}, memory)
 
 
-class Effects(ModelPairs, unittest.TestCase):
+class Effects(TablePairs, unittest.TestCase):
     """28A14: a new vector store, and each form without a model."""
     TABLE, IDS = vector_store_cases, ("28A14.store",)
     # LLVM requires exactly one MMO for a generic store. Exercise the negative importer cases separately.
@@ -46,15 +44,14 @@ class Effects(ModelPairs, unittest.TestCase):
             inputs, memory = self.witness(name)
             self.assertEqual(self.rows[name]["function"]["ends"], dict(old="returns", new="returns"), name)
             first = 0 if name == "new_store" else 4
-            changed = self.changed_bytes(name, run)
-            self.assertTrue(changed and {a - inputs["$vgpr0_vgpr1"] for _, a in changed} <= set(range(first, 8)), memory)
+            self.assertTrue(memory["probes"] and {a - inputs["$vgpr0_vgpr1"] for _, a in memory["probes"]} <= set(range(first, 8)), memory)
 
 
 class Reader(unittest.TestCase):
     """The importer. No Lean."""
 
     def test_each_pair_belongs_to_an_acceptance_id(self):
-        self.assertEqual(set(select(vector_store_cases, vector_store_cases.ID)), set(vector_store_cases.build()))
+        self.assertEqual(set(chosen(vector_store_cases, vector_store_cases.ID)), set(vector_store_cases.build()))
         self.assertEqual({*Layout.IDS, *Effects.IDS}, set(vector_store_cases.ID))
 
 

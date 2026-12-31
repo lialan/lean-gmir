@@ -5,8 +5,7 @@ The expected results come from LangRef.md and GenericOpcode.md at the model pin,
 
 `BITS` has functions without a choice. `gmir diff` decides them, and strict replay accepts the evidence. `CHOICES` has
 functions with a NaN choice or a rounding. tests/RegionFloatVector.lean has a theorem with the name of each one, for each
-`FPEnv`. They also have a function verdict and strict replay. `WITNESS` has an input that separates each wrong pair of
-`CHOICES`: location -> value.
+`FPEnv`. They also have a function verdict and strict replay.
 """
 V2H, V2B, V2F = ("<2 x f16>", "$vgpr0"), ("<2 x bf16>", "$vgpr0"), ("<2 x f32>", "$vgpr0_vgpr1")
 V4H, V4F = ("<4 x f16>", "$vgpr0_vgpr1"), ("<4 x f32>", "$vgpr0_vgpr1_vgpr2_vgpr3")
@@ -187,18 +186,6 @@ CHOICES = {
     "history_bf16": (trip(V2B, "<2 x f32>"), SAME_B, True),
     "history_bf16_reverse": (SAME_B, trip(V2B, "<2 x f32>"), False),
 }
-WITNESS = {
-    "mul_one_lane_two": {"$vgpr0": [0x3C00, 0x3C00]},
-    "add_zero_lane_two": {"$vgpr0_vgpr1_vgpr2_vgpr3": [0x80000000] * 4},
-    "splat_split": {"$vgpr0": 0x7C01},
-    "splat_split_after_trip": {"$vgpr0": 0x7C01},
-    "splat_two_regions_split": {"$vgpr0": 0x7C01},
-    "history_f16_reverse": {"$vgpr0": [0x3C00, 0x7C01]},
-    "history_bf16_reverse": {"$vgpr0": [0x3F80, 0x7F81]},
-}
-# 29D04: the counterexample of an earlier tool for the historical pair, in corpus5/prelegalizer-combiner-fptrunc_fpext:
-# the lane 0 of the operand, the result that the tool gave to the source, and the result of the target.
-OLD_VERDICT = 0x7C01, 0x7E01, 0x7C01
 # The first lane in which the results differ, for each wrong pair with a vector result. The other lanes agree.
 WRONG_LANE = {"neg_v2f16_one_lane": 0, "abs_by_lanes_one_lane": 1, "mul_one_lane_two": 1, "add_zero_lane_two": 2}
 
@@ -206,7 +193,6 @@ WRONG_LANE = {"neg_v2f16_one_lane": 0, "abs_by_lanes_one_lane": 1, "mul_one_lane
 OPEN = {
     "abs_by_register": (unary(V2H, "%1:_(<2 x f16>) = G_FABS %0"), register_masked(2147450879, "G_AND")),
 }
-REGISTER_FORMS = {"neg_by_register": BITS["neg_by_register"][:2], **OPEN}
 
 # Forms without a meaning. Each one must prevent a verdict, and the reason is a part of the message of the reader.
 GAPS = {

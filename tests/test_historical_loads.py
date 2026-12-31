@@ -12,9 +12,7 @@ import historical_cases
 import native_report
 import region_fixtures as fx
 import test_memory_forms
-import test_memory
 from flag_cases import PROVED, REFUTED
-from test_memory_forms import run
 from test_region_report import environment, replay
 from test_regions import gmir
 
@@ -39,17 +37,6 @@ class Historical(test_memory_forms.FormPairs, unittest.TestCase):
     """28B11 and 28B12. The expected result of each case is a proof, and that of each mutant is a refutation."""
     IDS = ("28B11", "28B12")
     SELECT = staticmethod(select)
-
-    def test_the_operand_of_the_old_counterexample_is_impossible(self):
-        """An earlier tool gave 0xffffffff to the changed operation. No byte in memory gives this operand."""
-        for name, (_, old, new, _) in historical_cases.CASES.items():
-            mask = next((x for x in old if "G_AND" in x), None)
-            if not mask:
-                continue
-            # Loading the all-ones byte still clears every bit above bit seven.
-            regs = dict.fromkeys(("$vgpr0_vgpr1", "$vgpr2_vgpr3"), 0x1000) | {"$vgpr6": 0}
-            state = test_memory.State(regs, {(0, 0x1000): 255}, {(0, 0x1000): 1})
-            self.assertEqual(run(new, state, ())[0], 255, name)
 
 
 def function_body(text, name):

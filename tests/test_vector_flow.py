@@ -1,8 +1,6 @@
 """Vectors in the complete pipeline: acceptance cases 27C17 to 27C20.
 
-`run` interprets MIR text with blocks, vectors and unspecified values from the rules of LangRef. It uses nothing of the
-pipeline. `Expectations` compares it with the expectations of vector_flow_cases.py. `Scalar` checks that a lane has the
-rule of the scalar operation. `Production` runs the pairs through `gmir diff` and strict replay. `Passes` runs the AMDGPU
+`Expectations` checks that MachineVerifier accepts the pairs of vector_flow_cases.py. `Production` runs the pairs through `gmir diff` and strict replay. `Passes` runs the AMDGPU
 legalizer and the pre-legalizer combiner on tests/codegen/vectors.mir with `gmir pass` and the compiler of the driver.
 """
 import hashlib
@@ -20,13 +18,13 @@ import test_vector
 import test_vector_ops
 import vector_flow_cases
 from vector_passes import (CHANGED_UPSTREAM, COMBINER, INPUT, LEGALIZER, PIN, POSTLEGALIZER, PASSES, SAME, UPSTREAM, UPSTREAM_CASES, UPSTREAM_PATH, VARIANTS,
-                           differences, functions_of, lanes, variant, wrong)
+                           differences, variant, wrong)
 from flag_cases import PROVED, REFUTED
 from slots import each
 from test_flags import AXIOMS
 from test_region_report import environment, replay
 from test_regions import gmir
-from test_vector import entry_types, flat, lanes_of, machine_errors
+from test_vector import machine_errors
 if __package__:  # loaded as tests.<module> (python -m unittest tests.<module>)
     from .library_isolation import real_library_check
 else:
@@ -34,74 +32,6 @@ else:
 
 # `gmir pass` accepts no other compiler.
 LLC = fx.ROOT / ".build/mir/mir-llc"
-TRAP = test_vector_ops.TRAP
-
-
-def run(lines, inputs, coins=()):
-    """Execute one function. `coins` has the unspecified values, in the order of their use."""
-    blocks, here, coins = {}, "bb.0", iter(coins)
-    for s in (x.strip() for x in lines):
-        if re.fullmatch(r"bb\.\d+:", s):
-            here = s[:-1]
-        elif s and not s.startswith(("successors", "liveins")):
-            blocks.setdefault(here, []).append(s)
-    regs, types, came, here = dict(inputs), {}, None, "bb.0"
-    for _ in range(100):
-        jump, phis = None, {}
-        for s in blocks[here]:
-            if "G_PHI" not in s:  # All PHIs of a block read the values from before it.
-                regs.update(phis)
-                phis = {}
-            if s.startswith(("S_ENDPGM", "SI_RETURN")):
-                # The position is the name of an output: the two sides can number a virtual register differently.
-                return dict(enumerate(regs[x] for x in re.findall(r"implicit ([$%]\w+)", s)))
-            if s.startswith("G_BR"):
-                if s.startswith("G_BRCOND"):
-                    condition = regs[re.search(r"%\d+", s)[0]]
-                    if condition is None:
-                        return TRAP
-                    if not condition:
-                        continue
-                jump = re.search(r"%(bb\.\d+)", s)[1]
-                break
-            left, _, code = s.partition(" = ")
-            names = re.findall(r"%\d+|\$\w+", code)
-            *flags, op = re.match(r"(?:[a-z]+ )*(?:G_[A-Z_]+|COPY)", code)[0].split()
-            if left[0] == "$":
-                regs[left] = regs[names[0]]
-                continue
-            places, to = zip(*re.findall(r"(%\d+):\w+\(([^)]*)\)", left))
-            types.update(zip(places, to))
-            n, w = lanes_of(to[0])
-            if op == "G_PHI":
-                phis[places[0]] = regs[next(v for v, b in re.findall(r"(%\d+)(?:\([^)]*\))?, %(bb\.\d+)", code) if b == came)]
-                continue
-            args = [regs[x] for x in names]
-            if op == "COPY":
-                found = args
-            elif op == "G_CONSTANT":
-                found = [int(code.split()[-1]) % (1 << w)]
-            elif op == "G_FREEZE":
-                rows = [next(coins) if x is None else x for x in flat(args[0])]
-                found = [rows if n else rows[0]]
-            elif op == "G_MERGE_VALUES":
-                found = test_vector_ops.gather(test_vector_ops.spread(args, lanes_of(types[names[0]])[1]), w)
-            elif "_VECTOR" in op:
-                numbers = [int(x) for x in re.findall(r", (-?\d+)(?=,|$)", code)]
-                found = [test_vector.vector_op(op, to[0], args, numbers, test_vector.split_mask(code))]
-            else:
-                key = op + ":" + re.search(r"intpred\((\w+)\)", code)[1] if op == "G_ICMP" else op
-                found = test_vector_ops.operation(key, flags, to, args, [types[x] for x in names])
-            if TRAP in found:
-                return TRAP
-            regs.update(zip(places, found, strict=True))
-        came, here = here, jump
-    raise AssertionError("the reference needs a terminating program")
-
-
-def allowed(source, target, inputs):
-    """A split target may choose distinct bits. A shared source has equal lanes."""
-    return test_vector.allowed(run(source, inputs, (0, 0)), run(target, inputs, (0, 1)))
 
 
 class Expectations(unittest.TestCase):
@@ -158,13 +88,6 @@ class Provenance(unittest.TestCase):
 class Production(test_vector.Production):
     CASES = vector_flow_cases
     SHARDS = 4
-
-    def test_the_verdicts_agree_with_langref(self):
-        """The input of each refutation is a counterexample in the interpreter too, for every choice of the source."""
-        for name, (source, target, expected) in self.cases.items():
-            if expected == REFUTED:
-                with self.subTest(name):
-                    self.assertFalse(allowed(source, target, self.given(name, entry_types(source, target))))
 
     def test_forms_outside_the_model(self):
         """27C19: the same function with a form of the model has a proof, so the form is the reason of each refusal.
@@ -264,15 +187,13 @@ class Passes(unittest.TestCase):
         self.assertIn("REGION_REFUTED", [x["status"] for x in row["regions"]])
 
     def test_one_wrong_lane_is_refuted(self):
-        """The witness of each mutant, with all observed lanes in the interpreter. Exactly the changed lane is wrong."""
+        """The outputs in the witness of each mutant: all observed lanes of both sides. Exactly the changed lane is wrong."""
         self.assertEqual(set(self.wrong), set(VARIANTS))
         for name, (k, *_, changed) in VARIANTS.items():
             with self.subTest(name):
                 row = self.wrong[name]
                 self.assertEqual((row["status"], row["scope"]), (REFUTED, "Function"), row)
-                sides = [functions_of((self.root / f"changed-{k}-{side}.mir").read_text())[name] for side in ("base", "head")]
-                old, new = lanes(sides, row["function"]["inputs"])
-                self.assertEqual(wrong(old, new), changed, (row["function"]["inputs"], old, new))
+                self.assertEqual(wrong(row["witness"][1]), changed, row["witness"])
 
     def test_the_evidence_names_the_compiler(self):
         """The snapshots come from one run of the real pass. No file was changed by hand."""

@@ -2,14 +2,13 @@
 import types
 import unittest
 
-# This import gives the path of the product modules.
-from byte_model import ModelPairs
 import bulk_cases
 import memory_cases
 import region_fixtures as fx
 import store_cases
 import summary_cases
 from flag_cases import PROVED, REFUTED
+from test_memory import TablePairs
 
 # Name: the table that has the pair.
 PAIRS = {"forward_apart": memory_cases, "frame_forward": memory_cases, "branch_used": memory_cases, "adjacent_byte": memory_cases,
@@ -21,7 +20,7 @@ def build():
 
 
 @fx.real_library_check
-class Model(ModelPairs, unittest.TestCase):
+class Model(TablePairs, unittest.TestCase):
     TABLE, IDS = types.SimpleNamespace(build=build, ID={"28D13": tuple(PAIRS)}), ("28D13",)
 
     def test_the_table(self):

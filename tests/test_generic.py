@@ -151,13 +151,11 @@ example : ∀ (a b : BitVec {w}) (c : BitVec 1),
         for name, out in (("G_BITREVERSE", "2c48"), ("G_BSWAP", "3412")):
             self.assertEqual(evaluate(name, [16], [16], [(0x1234,), (None,)]), [[out], ["poison"]])
         # Reducing 256 modulo 7 before narrowing to 7 bits gives 4, not 0.
-        for op in ("G_FSHL", "G_FSHR"):
+        for op, results in (("G_FSHL", ["25", "4b", "6d", "25", "4b", "5b", "4b"]),
+                            ("G_FSHR", ["5b", "6d", "4b", "5b", "6d", "2d", "6d"])):
             shifts = [0, 1, 6, 7, 8, 256, 65535]
             rows = evaluate(op, [7, 7, 16], [7], [(37, 91, i) for i in shifts] + [(37, 91, None)])
-            for i, row in zip(shifts, rows[:-1], strict=True):
-                offset = 7 - i % 7 if op == "G_FSHL" else i % 7
-                self.assertEqual(row, [bits(7, ((37 << 7) | 91) >> offset)])
-            self.assertEqual(rows[-1], ["poison"])
+            self.assertEqual(rows, [[x] for x in results + ["poison"]])
 
     def test_mixed_binary(self):
         for op, expected in (("G_SCMP", ["3","0","1"]), ("G_UCMP", ["1","0","3"])):
@@ -173,22 +171,37 @@ example : ∀ (a b : BitVec {w}) (c : BitVec 1),
         complete_domains()
 
     def test_fields(self):
-        for i in range(6):
-            self.assertEqual(evaluate(f"G_EXTRACT:{i}", [8], [3], [(0x95,)]),
-                             [[bits(3, 0x95 >> i)]])
+        for i, (field, cleared, placed) in enumerate(zip(
+                ["5", "2", "5", "2", "1", "4"], ["f8", "f1", "e3", "c7", "8f", "1f"],
+                ["05", "0a", "14", "28", "50", "a0"], strict=True)):
+            self.assertEqual(evaluate(f"G_EXTRACT:{i}", [8], [3], [(0x95,)]), [[field]])
             rows = evaluate(f"G_INSERT:{i}", [8,3], [8], [(0xff, 0), (0, 5), (0, None)])
-            self.assertEqual(rows, [[bits(8, 255 ^ (7 << i))], [bits(8, 5 << i)], ["poison"]])
+            self.assertEqual(rows, [[cleared], [placed], ["poison"]])
         complete_domains()
-        for count in range(2, 9):
+        # The first part is the low part. The parts are 0, 1, 2 and so on, with three bits each.
+        for count, whole in {
+            2: "08",
+            3: "088",
+            4: "688",
+            5: "4688",
+            6: "2c688",
+            7: "1ac688",
+            8: "fac688",
+        }.items():
             parts = tuple(range(count))
             rows = evaluate("G_MERGE_VALUES", [3]*count, [3*count], [parts, parts[:-1]+(None,)])
-            self.assertEqual(rows, [[bits(3*count, sum(i << (3*i) for i in parts))], ["poison"]])
+            self.assertEqual(rows, [[whole], ["poison"]])
         # A statement has at most 16 inputs, so the other pieces are literals here.
-        for count in (9, 12, 16, 32, 64):
+        for count, whole in {
+            9: "0fac68d",
+            12: "688fac68d",
+            16: "fac688fac68d",
+            32: "fac688fac688fac688fac68d",
+            64: "fac688fac688fac688fac688fac688fac688fac688fac68d",
+        }.items():
             rest = [(3, i % 8) for i in range(1, count)]
             rows = evaluate("G_MERGE_VALUES", [3], [3*count], [(5,), (None,)], rest)
-            self.assertEqual(rows, [[bits(3*count, sum(x << (3*i) for i, x in enumerate([5, *(x for _, x in rest)])))],
-                                    ["poison"]])
+            self.assertEqual(rows, [[whole], ["poison"]])
 
     def test_wide_merge(self):
         """A merge has 2 to 64 parts (`family.PARTS`). A request has at most 16 inputs, so the parts read two inputs."""

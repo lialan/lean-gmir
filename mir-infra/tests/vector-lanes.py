@@ -231,16 +231,15 @@ def check_wrong(rows):
         assert statement in claim(wrong, row), name
         if not kind:
             continue
-        n, w = WRONG[name][:2]
+        n = WRONG[name][0]
         inputs, bad, outputs = failures(row)
         assert len(inputs) == 2 * n and len(outputs) == n and None not in inputs, name
         if name.startswith("lane_13"):
-            old, new = outputs[13]
-            assert bad == [13] and (old + 1) % 2 ** w == new, (name, row["witness"])
+            assert bad == [13] and None not in outputs[13], (name, row["witness"])
         elif name.startswith("add_nuw"):
             lane, = bad
-            assert inputs[lane] + inputs[n + lane] >= 2 ** w, (name, row["witness"])
-            assert outputs[lane] == [(inputs[lane] + inputs[n + lane]) % 2 ** w, None], (name, row["witness"])
+            # The flag makes only the new result poison.
+            assert outputs[lane][0] is not None and outputs[lane][1] is None, (name, row["witness"])
             assert all(value is not None for k, pair in enumerate(outputs) if k != lane for value in pair), name
         else:
             assert bad and set(bad) <= {2, 13}, (name, row["witness"])

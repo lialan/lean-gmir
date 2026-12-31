@@ -20,33 +20,6 @@ SHARDS = 6
 AXIOMS = ["Classical.choice", "Quot.sound", "propext"]
 
 
-def bits(x, w):
-    return format(x, f"0{w}b")[::-1]
-
-
-def number(s):
-    return int(s[::-1], 2)
-
-
-def reference(key, outs, ins, xs):
-    """The results of one operation by its bit strings. None is poison: one poison operand poisons each result."""
-    if None in xs:
-        return (None,) * len(outs)
-    name, _, at = key.partition(":")
-    s = [bits(x, w) for x, w in zip(xs, ins)]
-    if name == "G_MERGE_VALUES":
-        return (number("".join(s)),)
-    if name == "G_UNMERGE_VALUES":
-        w = outs[0]
-        return tuple(number(s[0][k * w:(k + 1) * w]) for k in range(len(outs)))
-    if name == "G_EXTRACT":
-        return (number(s[0][int(at):int(at) + outs[0]]),)
-    if name == "G_INSERT":
-        return (number(s[0][:int(at)] + s[1] + s[0][int(at) + ins[1]:]),)
-    assert name == "G_BITCAST"
-    return (number(s[0]),)
-
-
 class Rendered(test_flags.Comparison, unittest.TestCase):
     def test_the_width_polymorphic_theorems_are_checked(self):
         """GMIR/Fields.lean: the round trips for each width, with the standard axioms only."""

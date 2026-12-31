@@ -1,23 +1,21 @@
 """Composition across regions, loops with memory, and effects that nothing can cross (28D05 to 28D07).
 
-The production classes run the pairs of composition_cases.py through `gmir diff` and strict replay, and compare each verdict
-with byte_model.py.
+The production classes run the pairs of composition_cases.py through `gmir diff` and strict replay.
 """
 import types
 import unittest
 
-# This import gives the path of the product modules.
-from byte_model import ModelPairs, select
 import composition_cases
 from flag_cases import PROVED, REFUTED
 import region_fixtures as fx
 import test_stores
+from test_memory import chosen, TablePairs
 
 CASES = composition_cases.build()
 
 
 @fx.real_library_check
-class Regions(ModelPairs, unittest.TestCase):
+class Regions(TablePairs, unittest.TestCase):
     """28D05: a read, an operation and a write in three regions. The function returns the same value on both sides."""
     TABLE, IDS = composition_cases, ("28D05",)
 
@@ -29,7 +27,7 @@ class Regions(ModelPairs, unittest.TestCase):
 
 
 @fx.real_library_check
-class Loops(ModelPairs, unittest.TestCase):
+class Loops(TablePairs, unittest.TestCase):
     """28D06: no, one and several executions of a loop that changes at most 12 bytes."""
     TABLE, IDS = composition_cases, ("28D06",)
 
@@ -43,15 +41,12 @@ class Loops(ModelPairs, unittest.TestCase):
 
 
 @fx.real_library_check
-class Refusals(ModelPairs, unittest.TestCase):
+class Refusals(TablePairs, unittest.TestCase):
     """28D07: no value goes past an unknown or a synchronizing effect, and no such effect is deleted."""
     TABLE, IDS = composition_cases, ("28D07",)
     # MachineVerifier needs a memory operand. These texts test only that the reader does not guess one.
     ILLEGAL = tuple(n for n in CASES if n.endswith("_no_operand"))
     KEPT = {("kept", x) for x in composition_cases.MODELED}
-
-    # The model reads no atomic access, and these are the only pairs of the class with a verdict.
-    test_the_verdicts_agree_with_langref = None
 
     def test_each_effect_is_named(self):
         self.reasons({f"{way}_{name}": reason for way in ("past", "gone", "kept") for name, (_, reason) in composition_cases.BARRIERS.items()
@@ -68,10 +63,10 @@ class Refusals(ModelPairs, unittest.TestCase):
 
 class Table(unittest.TestCase):
     def test_each_pair_belongs_to_an_acceptance_id(self):
-        self.assertEqual(set(select(composition_cases, composition_cases.ID)), set(CASES))
+        self.assertEqual(set(chosen(composition_cases, composition_cases.ID)), set(CASES))
         self.assertEqual([*Regions.IDS, *Loops.IDS, *Refusals.IDS], sorted(composition_cases.ID))
         for i in ("28D05", "28D06"):
-            self.assertLessEqual({PROVED, REFUTED}, {x[2] for x in select(composition_cases, (i,)).values()}, i)
+            self.assertLessEqual({PROVED, REFUTED}, {x[2] for x in chosen(composition_cases, (i,)).values()}, i)
 
 
 class Verifier(test_stores.Verifier):

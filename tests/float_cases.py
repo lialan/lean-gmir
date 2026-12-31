@@ -9,6 +9,7 @@ PROVED, REFUTED = "PROVED", "REFUTED"
 KEYWORD = dict(f16="half", bf16="bfloat", f32="float", f64="double")
 FRACTION = dict(f16=10, bf16=7, f32=23, f64=52)
 WIDTH = dict(f16=16, bf16=16, f32=32, f64=64)
+INFINITY = dict(f16=0x7C00, bf16=0x7F80, f32=0x7F800000, f64=0x7FF0000000000000)     # LangRef, "Floating-Point Types".
 LEAN = dict(f16=".half", bf16=".bfloat", f32=".single", f64=".double")     # The names of `GMIR.FPFormat`.
 
 

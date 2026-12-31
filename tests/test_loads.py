@@ -1,23 +1,18 @@
 """Loads, extensions and memory operands in the function theorem (28B01 to 28B08).
 
-The production classes run the pairs of load_cases.py through `gmir diff` and strict replay. Each verdict is compared
-with `run`, an interpreter of the MIR text from LangRef and GenericOpcode.md that uses nothing of the pipeline.
+The production classes run the pairs of load_cases.py through `gmir diff` and strict replay.
 `Reader` and `Views` test the importer.
 """
 from pathlib import Path
-import re
 import tempfile
 import unittest
 from unittest.mock import patch
 
-import flag_cases
 import load_cases
-import memory_cases
 import native_report
 import region_fixtures as fx
 import store_cases
 import test_memory
-from test_memory import FRAME, State, allowed, width
 from test_region_report import environment, replay
 from test_regions import gmir
 
@@ -29,115 +24,6 @@ def select(*ids):
     return {n: c for n, c in CASES.items() if any(n == x or x[-1] == "*" and n.startswith(x[:-1]) for x in names)}
 
 
-def signed(x, bits):
-    return x - (1 << bits) if x >> bits - 1 else x
-
-
-def free(line):
-    """The number of high bits without a rule that this line produces, or 0."""
-    if m := re.search(r"_\(i(\d+)\) = G_LOAD .* \(load \(s(\d+)\)", line) or re.search(r"_\(i(\d+)\) = G_ANYEXT %\d+\(i(\d+)\)", line):
-        return int(m[1]) - int(m[2])
-    return 0
-
-
-def units(place):
-    """The 32-bit registers of a name such as $vgpr0_vgpr1, the low one first."""
-    return place[1:].split("_")
-
-
-def run(lines, state, picks):
-    """(result register or None, bytes outside the frame), or "undefined". `picks` gives the high bits without a rule.
-
-    `machine` has one cell for each 32-bit register, so two names of one register share it.
-    """
-    trace = picks if isinstance(picks, test_memory.ChoiceTrace) else None
-    regs, picks, at, block, came = {}, trace.enter(0) if trace else iter(picks), 1, "bb.0", None
-    machine = {u: x >> 32 * k & 0xffffffff for name, x in state.inputs.items() for k, u in enumerate(units(name))}
-    while True:
-        line = lines[at]
-        at += 1
-        extra = next(picks) if free(line) else 0
-        if line.startswith("liveins:"):
-            continue
-        if line.endswith(":"):
-            came, block = block, line[:-1]
-            if trace:
-                picks = trace.enter(int(block[3:]))
-            continue
-        if line.startswith("S_ENDPGM"):
-            kept = {k: v for k, v in state.cells.items() if not (k[0] == 5 and 0x8000 <= k[1] < 0x9000)}
-            return machine.get(units(line.split()[-1])[0]), kept
-        if line.startswith("$"):
-            place, value = units(line.split()[0]), regs[re.search(r"%\d+", line)[0]]
-            machine.update({u: None if value is None else value >> 32 * k & 0xffffffff for k, u in enumerate(place)})
-            continue
-        if line.startswith("G_BR"):
-            if line.startswith("G_BRCOND"):
-                taken = regs[re.search(r"%\d+", line)[0]]
-                if taken is None:
-                    return "undefined"
-                if not taken:
-                    continue
-            at = lines.index(line.split("%")[-1] + ":")
-            continue
-        if m := re.fullmatch(r"(%\d+):_\(i\d+\) = G_PHI (.*)", line):
-            regs[m[1]] = regs[{b: r for r, b in re.findall(r"(%\d+)\(\w+\), %(bb\.\d+)", m[2])}[came]]
-            continue
-        if m := re.fullmatch(r"(?:(%\d+):_\(i(\d+)\) = )?G_(LOAD|ZEXTLOAD|SEXTLOAD|STORE) (?:(%\d+)\(i\d+\), )?(%\d+)\(p(\d)\) :: "
-                             r"\((?:load|store) \(s(\d+)\)(?: from unknown-address \+ \d+)?(?:, align (\d+))?(?:, addrspace \d)?\)", line):
-            size = int(m[7]) // 8
-            keys = state.access(int(m[6]), regs[m[5]], size, m[8], 2 if m[3] == "STORE" else 1)
-            if keys is None:
-                return "undefined"
-            if m[3] == "STORE":
-                x = regs[m[4]]
-                state.cells.update({k: None if x is None else x >> 8 * n & 255 for n, k in enumerate(keys)})
-                continue
-            found = [state.cells.get(k) for k in keys]
-            value = None if None in found else sum(b << 8 * k for k, b in enumerate(found))
-            if value is not None:
-                value = signed(value, 8 * size) % (1 << int(m[2])) if m[3] == "SEXTLOAD" else value | extra << 8 * size
-            regs[m[1]] = value
-            continue
-        name, ty, text = re.fullmatch(r"(%\d+):_\((\w+)\) = (.*)", line).groups()
-        w, op, args = width(ty), re.search(r"COPY|G_[A-Z_]+", text)[0], re.findall(r"%\d+", text)
-        values = [regs[x] for x in args]
-        if op == "COPY" and not args:
-            parts = [machine.get(u) for u in units(text.split()[1])]
-            regs[name] = None if None in parts else sum(x << 32 * k for k, x in enumerate(parts)) % (1 << w)
-            continue
-        if op == "G_CONSTANT":
-            regs[name] = int(text.split()[-1]) % (1 << w)
-            continue
-        if op == "G_FRAME_INDEX":
-            regs[name] = FRAME[int(re.search(r"%stack\.(\d+)", text)[1])][0]
-            continue
-        if None in values:
-            regs[name] = None
-            continue
-        a, b = (*values, None)[:2]
-        last = int(re.search(r"\d+$", text)[0]) if op == "G_SEXT_INREG" else None
-        narrow = int(re.search(r"\(i(\d+)\)", text)[1]) if op in ("G_SEXT", "G_ANYEXT") else None
-        if op in ("G_SHL", "G_LSHR", "G_ASHR") and b >= w:
-            regs[name] = None
-            continue
-        regs[name] = {
-            "COPY": lambda: a, "G_ZEXT": lambda: a, "G_TRUNC": lambda: a, "G_ANYEXT": lambda: a | extra << narrow,
-            "G_SEXT": lambda: signed(a, narrow), "G_SEXT_INREG": lambda: signed(a % (1 << last), last),
-            "G_AND": lambda: a & b, "G_OR": lambda: a | b, "G_XOR": lambda: a ^ b, "G_ADD": lambda: a + b, "G_PTR_ADD": lambda: a + b,
-            "G_SUB": lambda: a - b, "G_SHL": lambda: a << b, "G_LSHR": lambda: a >> b, "G_ASHR": lambda: signed(a, w) >> b,
-            "G_UMIN": lambda: min(a, b), "G_ICMP": lambda: int(a != b if "(ne)" in text else a < b)}[op]() % (1 << w)
-        assert op != "G_ICMP" or "(ult)" in text or "(ne)" in text
-
-
-def outcome(lines, inputs, cells, rights, picks=None):
-    """One choice per extension in execution order. Default to zero extension."""
-    body = [x for x in lines if not x.startswith("stack: ")]
-    if picks is None:
-        picks = [0 for line in body if free(line)]
-    return run(body, State(inputs, cells, rights), picks)
-
-
 class LoadPairs(test_memory.MemoryPairs):
     """`IDS` selects the pairs of one class."""
 
@@ -145,58 +31,6 @@ class LoadPairs(test_memory.MemoryPairs):
     def setUpClass(cls):
         with patch.object(test_memory, "select", select):
             super().setUpClass()
-
-    def test_the_verdicts_agree_with_langref(self):
-        for name, (source, target, expected) in self.cases.items():
-            if expected == flag_cases.PROVED:
-                with self.subTest(name):
-                    # A nonzero upper part makes the unsigned comparison with 256 false.
-                    old = outcome(source, *test_memory.disjoint_state(), picks=(1,) if name == "choice_zero" else None)
-                    new = outcome(target, *test_memory.disjoint_state())
-                    self.assertNotEqual(old, "undefined")
-                    self.assertTrue(allowed(old, new))
-            elif expected == flag_cases.REFUTED:
-                with self.subTest(name):
-                    # The entry state of the kernel theorem is a counterexample here too.
-                    given, witness = self.witness(name)
-                    cells, rights = test_memory.memory_bytes(witness)
-                    picks = self.choices(name, witness, "anyext") if any(map(free, target)) else ()
-                    new = outcome(target, given, cells, rights, picks)
-                    old = outcome(source, given, cells, rights)
-                    self.assertNotEqual(old, "undefined")
-                    if name == "any_wrong_low":
-                        # All source choices preserve the loaded byte.
-                        self.assertNotEqual(old[0] & 255, new[0] & 255)
-                    if name == "repeat_any_split":
-                        # The source subtracts a single value from itself for every choice.
-                        self.assertEqual(old[0], 0)
-                        self.assertEqual(new[0], ((picks[0] - picks[1]) << 8) & 0xffff)
-                        self.assertNotEqual(new[0], 0)
-                    self.assertFalse(allowed(old, new), given)
-
-
-class HighBitRegression(unittest.TestCase):
-    def test_wider_access_requires_permission_for_each_byte(self):
-        source, target, _ = CASES["wide_read"]
-        inputs, cells, _ = test_memory.word_state()
-        rights = {(0, 4096): 1}
-        self.assertEqual(outcome(source, inputs, cells, rights), (1, cells))
-        self.assertEqual(outcome(target, inputs, cells, rights), "undefined")
-        self.assertEqual(outcome(target, inputs, cells, dict.fromkeys(cells, 1)), (1, cells))
-
-    def test_odd_address_breaks_the_stronger_alignment(self):
-        source, target, _ = CASES["align_raised"]
-        inputs, cells, rights = test_memory.word_state()
-        inputs["$vgpr0_vgpr1"] += 1
-        self.assertEqual(outcome(source, inputs, cells, rights), (0x0302, cells))
-        self.assertEqual(outcome(target, inputs, cells, rights), "undefined")
-
-    def test_only_bit_ten_is_set(self):
-        source, target, expected = CASES["any_one_bit"]
-        self.assertEqual(expected, flag_cases.REFUTED)
-        inputs, cells, rights = test_memory.word_state()
-        self.assertEqual(run(source, State(inputs, cells, rights), ()), (0, cells))
-        self.assertEqual(run(target, State(inputs, cells, rights), (4,)), (1, cells))
 
 
 class Bytes(LoadPairs, unittest.TestCase):
@@ -208,10 +42,10 @@ class Bytes(LoadPairs, unittest.TestCase):
         for name in self.known("wide_read", "align_raised", "align_raised_word", "extending_new", "any_extending_new"):
             self.assertEqual(self.rows[name]["function"]["ends"], dict(old="returns", new="undefined"), name)
         inputs, memory = self.witness("wide_read")
-        state = State(inputs, *test_memory.memory_bytes(memory))
+        _, rights = test_memory.memory_bytes(memory)
         base = inputs["$vgpr0_vgpr1"]
-        self.assertIsNotNone(state.access(1, base, 1, 1, 1))
-        self.assertIsNone(state.access(1, base, 4, 1, 1))
+        self.assertIn((0, base), rights)
+        self.assertFalse({(0, base + k) for k in range(4)} <= rights.keys())
 
 
 class Operands(LoadPairs, unittest.TestCase):
@@ -234,12 +68,6 @@ class Operands(LoadPairs, unittest.TestCase):
                 if f"operand_{name}{suffix}" not in self.ILLEGAL:
                     self.unsupported(name, self.rows[f"operand_{name}{suffix}"])
 
-    def test_the_verdicts_agree_with_langref(self):
-        """`run` has no load of less than one byte, so it says nothing about `operand_bit`."""
-        cases = {n: x for n, x in self.cases.items() if n not in ("operand_bit", "operand_bit_new")}
-        with patch.object(type(self), "cases", cases):
-            super().test_the_verdicts_agree_with_langref()
-
 
 class Extensions(LoadPairs, unittest.TestCase):
     """28B05: a load and its extension."""
@@ -257,14 +85,6 @@ class Shared(LoadPairs, unittest.TestCase):
     def test_the_reasons(self):
         for name in ("late", "read_later", "stale", "input", "input_wrong"):
             self.unsupported(name, self.rows["shared_" + name])
-
-    def test_the_gap_hides_a_difference(self):
-        """`shared_loop_late` would be equal if the two names were two registers. They are not, and the machine shows it."""
-        source, target, _ = self.cases["shared_loop_late"]
-        inputs = {**dict.fromkeys((p for _, p in memory_cases.INPUTS.values()), 0), "$vgpr0_vgpr1": 0x1000}
-        cells = {(0, a): 0 for a in range(256)} | {(0, 0x1000): 7}
-        old, new = (outcome(x, inputs, cells, dict.fromkeys(cells, 2)) for x in (source, target))
-        self.assertEqual((old[0], new[0]), (7, 21))
 
 
 class Ranges(LoadPairs, unittest.TestCase):

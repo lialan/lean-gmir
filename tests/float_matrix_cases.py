@@ -150,11 +150,3 @@ def packed(ty, n, lanes, first=0):
     register, shape = place(ty, n, first)
     w = 32 if "i32" in shape or ty == "f32" else 16
     return {register: sum(x << k * w for k, x in enumerate(lanes))}
-
-
-def witness(name):
-    """The lanes of an operand for which the last lane of the target is wrong."""
-    op, _, n, *_ = MATRIX[name]
-    ty = source(name)
-    one, zero = VALUES[ty]["normal"], VALUES[ty]["negative zero"]
-    return [zero] * n if op == "add" else [one] * n if op == "mul" else [*[one] * (n - 1), zero]

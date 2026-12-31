@@ -12,13 +12,25 @@ if __package__:  # loaded as tests.<module> (python -m unittest tests.<module>)
     from .library_isolation import real_library_check
 else:
     from library_isolation import real_library_check
-if __package__:
-    from .complete_domain import complete
-else:
-    from complete_domain import complete
 
 BIN = Path(__file__).resolve().parents[1] / ".lake/build/bin/gmir"
 HEADER = dict(protocol=2, llvm="37a1706d0eac1774701a0a44d9fb4fa542f56fde", profile="pure-stable-scalar-v1")
+
+# The numbers 0, 1, 127, 128 and 255 (or -128 and -1), and the least number with the sign bit for a wider operand, in the IEEE
+# formats: (opcode, bits of the integer, bits of the result), then operand: result.
+CONVERSIONS = {
+    ("G_SITOFP", 8, 16): {"00": "0000", "01": "3c00", "7f": "57f0", "80": "d800", "ff": "bc00"},
+    ("G_SITOFP", 8, 32): {"00": "00000000", "01": "3f800000", "7f": "42fe0000", "80": "c3000000", "ff": "bf800000"},
+    ("G_SITOFP", 8, 64): {"00": "0000000000000000", "01": "3ff0000000000000", "7f": "405fc00000000000", "80": "c060000000000000", "ff": "bff0000000000000"},
+    ("G_SITOFP", 16, 32): {"8000": "c7000000"},
+    ("G_SITOFP", 16, 64): {"8000": "c0e0000000000000"},
+    ("G_SITOFP", 32, 64): {"80000000": "c1e0000000000000"},
+    ("G_UITOFP", 8, 16): {"00": "0000", "01": "3c00", "7f": "57f0", "80": "5800", "ff": "5bf8"},
+    ("G_UITOFP", 8, 32): {"00": "00000000", "01": "3f800000", "7f": "42fe0000", "80": "43000000", "ff": "437f0000"},
+    ("G_UITOFP", 8, 64): {"00": "0000000000000000", "01": "3ff0000000000000", "7f": "405fc00000000000", "80": "4060000000000000", "ff": "406fe00000000000"},
+    ("G_UITOFP", 16, 32): {"8000": "47000000"},
+    ("G_UITOFP", 16, 64): {"8000": "40e0000000000000"},
+    ("G_UITOFP", 32, 64): {"80000000": "41e0000000000000"}}
 
 
 def canonical(obj):
@@ -227,16 +239,11 @@ class Protocol(unittest.TestCase):
         for d in dags:
             v, = d["inputs"]
             op, (w,), _ = d["nodes"][-1]
-            fmt = {16:">e",32:">f",64:">d"}[w]
-            # All i8 operands have an exact representation. For wider
-            # operands the sign bit distinguishes the two decoder paths.
-            values = [x for x, in complete((8,), poison=False)] if v == 8 else [1 << (v - 1)]
-            bindings = [[[format(x, f"0{v//4}x"), "0"*(v//4), "0"*(v//4)]] for x in values]
+            # The sign bit distinguishes the two decoder paths.
+            expected = CONVERSIONS[op, v, w]
+            bindings = [[[x, "0"*(v//4), "0"*(v//4)]] for x in expected]
             rows = evaluations(d, bindings)
-            for x, row in zip(values, rows, strict=True):
-                if op == "G_SITOFP" and x >= 1 << (v-1):
-                    x -= 1 << v
-                self.assertEqual(row["outputs"], [[struct.pack(fmt,x).hex()]*2])
+            self.assertEqual([row["outputs"] for row in rows], [[[y]*2] for y in expected.values()])
 
     def test_round_trips(self):
         dags = [d for d in call("capabilities", [])["checked"]

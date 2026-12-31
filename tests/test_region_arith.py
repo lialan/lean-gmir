@@ -1,7 +1,6 @@
 """Comparison, classes, sign operations and basic arithmetic in the function pipeline (Phase 2.9, 29B01 to 29B09).
 
-`Semantics` and `Import` use Python only. `Lean` runs tests/RegionArith.lean and compares the Python results with the Lean
-definitions. `Production` runs `gmir diff` and strict replay on each pair of float_arith_cases.py. A method `test_29bNN` has
+`Import` uses Python only. `Lean` runs tests/RegionArith.lean and compares the Lean definitions with stated results. `Production` runs `gmir diff` and strict replay on each pair of float_arith_cases.py. A method `test_29bNN` has
 the acceptance ID 29BNN. `Environments` has functions with another mode. `Memory` has functions with an access.
 """
 import json
@@ -12,12 +11,10 @@ import unittest
 import region_fixtures as fx
 import float_arith_cases
 import float_cases
-import float_model
-import float_reference as ref
 import memory_cases
 import native_report
-from float_arith_cases import (arithmetic_cases, comparison_cases, roots, CLASSES, NEEDS_ENVIRONMENT, PREDICATES, inverse, swapped)
-from float_cases import LEAN, WIDTH
+from float_arith_cases import (arithmetic_cases, comparison_cases, roots, CLASSES, NEEDS_ENVIRONMENT)
+from float_cases import INFINITY, LEAN, WIDTH
 from float_verdicts import PROVED, REFUTED, REJECTED, Verdicts, modules, run_lean, run_legal
 from slots import slot
 from test_flags import AXIOMS
@@ -25,59 +22,6 @@ from test_flags import AXIOMS
 CASES = float_arith_cases.build()
 IDS = [f"29B{n:02}" for n in range(1, 10)]
 DEFAULT = "attributes #0 = { "
-
-
-def arithmetic_input(name):
-    """The sign, class or relation that distinguishes a named pair."""
-    x, y = 0x3f800000, 0x40000000
-    if name.startswith("class_without_"):
-        x = CLASSES[name.removeprefix("class_without_")]
-    elif name.startswith("class_") and name.endswith("_false"):
-        x = CLASSES[name[6:-6]]
-    elif name.startswith(("class_quiet_", "unordered_", "wide_all_ones_")) or name in (
-            "self_equal", "self_wrong_guard", "sum_split", "root_split"):
-        x = 0x7fc1 if name.endswith("_bf16") else 0x7e01 if name.endswith("_f16") else 0x7fc00001
-    elif name.startswith(("add_plus_zero_", "abs_dropped_")) or name in ("integer_test", "sub_from_zero"):
-        x = 0x8000 if name.endswith(("f16", "bf16")) else 0x80000000
-    elif name.startswith("copysign_"):
-        y = 0x80000000
-    elif name == "equal_is_different":
-        y = x
-    elif name == "greater_is_different":
-        x, y = y, x
-    else:
-        x = {"one_div_x": 0, "div_self": 0, "mul_zero": 0x7f800000, "cancel": 0x7f800000,
-             "sqrt_of_abs": 0xbf800000, "div_by_reciprocal": 0x40a00000, "other_format_arith": 0x3c00}.get(name, x)
-    wide = 0x7ff8000000000001 if name in ("class_quiet_f64", "unordered_f64") else 1 << 63
-    return {"$vgpr0": x, "$vgpr1": y, "$vgpr2": y, "$vgpr0_vgpr1": wide, "$vgpr2_vgpr3": 1 << 63}
-
-
-class Semantics(unittest.TestCase):
-
-    def test_predicate_tables(self):
-        for p in PREDICATES:
-            for x, y, bit in comparison_cases("f32").values():
-                value = bool(PREDICATES.index(p) & bit)
-                self.assertEqual((ref.compare("f32", swapped(p), y, x), ref.compare("f32", inverse(p), x, y)), (value, not value))
-
-    def test_open_arithmetic(self):
-        """Only the target can allow payload 1 for zero times infinity or for the reversed sum."""
-        self.assertEqual(float_arith_cases.OPEN, {"invalid_extra_payload", "sum_exchanged"})
-        old, new = CASES["invalid_extra_payload"][1:3]
-        self.assertFalse(float_model.allows(old, new, {}))
-        self.assertTrue(float_model.allows(old, new, {}, float_model.Target(extra=(1,))))
-        old, new = CASES["sum_exchanged"][1:3]
-        # Only the exchanged side has the smaller encoding first.
-        opposite = {"$vgpr0": 0xff800000, "$vgpr1": 0x7f800000}
-        self.assertTrue(float_model.allows(old, new, opposite))
-        self.assertFalse(float_model.allows(old, new, opposite, float_model.Target(ordered=(1,))))
-
-    def test_the_expected_verdicts(self):
-        """A constant expression needs no live-in. Adding +0 to -0 loses the sign."""
-        for name, (_, old, new, want) in CASES.items():
-            if want in (PROVED, REFUTED):
-                with self.subTest(name):
-                    self.assertEqual(float_model.allows(old, new, arithmetic_input(name)), want == PROVED)
 
 
 class Import(unittest.TestCase):
@@ -134,8 +78,8 @@ example (x : BitVec 16) :
   exact ⟨classBit_half x, FPBits.class_bfloat x⟩
 """)
 
-    def test_the_python_results_are_the_lean_results(self):
-        """29B09: `Semantics` compares the same Python functions with the reference."""
+    def test_the_lean_functions_give_the_stated_results(self):
+        """29B09: the results that `arithmetic_cases`, `roots` and `comparison_cases` state."""
         rows = []
         for ty, f in LEAN.items():
             for op, x, y, want in arithmetic_cases(ty).values():
@@ -192,7 +136,7 @@ class Production(Verdicts, unittest.TestCase):
 
     def test_29b03(self):
         self.item("29B03", 3, 2)
-        self.assertEqual(ref.decode("f32", self.witness("self_equal"))[0], ref.NAN)
+        self.assertGreater(self.witness("self_equal") % 0x80000000, INFINITY["f32"])
 
     def test_29b04(self):
         self.item("29B04", 19, 24)
@@ -221,9 +165,7 @@ class Production(Verdicts, unittest.TestCase):
     def test_29b09(self):
         """One exact and one rounded result in each format. f32 has its cases in the other items."""
         self.item("29B09", 9, 3)
-        for name, op, *bits, result in (("mul_exact_f16", ref.mul, 0x3e00, 0x3e00, 0x4080), ("div_third_bf16", ref.div, 0x3f80, 0x4040, 0x3eab)):
-            self.assertEqual(op(name.rsplit("_", 1)[1], *bits), result)
-            self.decided(PROVED, name)
+        self.decided(PROVED, "mul_exact_f16", "div_third_bf16")
 
     def witness(self, name):
         """The first input of the refutation."""

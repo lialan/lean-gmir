@@ -17,13 +17,6 @@ class Mixed(test_flags.Pairs, unittest.TestCase):
     CASES = mixed_cases
     SHARDS = 1
 
-    def test_the_verdicts_agree_with_langref(self):
-        """The two lanes differ in the input of the wrong lane, and the sign bit of a number differs after G_FNEG."""
-        given = self.rows["wrong_lane"]["function"]["inputs"]
-        self.assertNotEqual(given["$vgpr0"], given["$vgpr1"])
-        half = self.rows["wrong_format"]["function"]["inputs"]["$vgpr2"] & 0x7fff
-        self.assertLessEqual(half, 0x7c00)
-
     def test_the_theorem_is_about_the_two_programs(self):
         self.assertTrue(native_report.stated(self.rows["fold"]["function"]))
 

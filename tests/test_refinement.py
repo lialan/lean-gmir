@@ -3,7 +3,6 @@
 `gmir diff` decides each pair of refinement_cases.py, and `gmir replay --strict` makes each claim again from the evidence.
 """
 from pathlib import Path
-import re
 import tempfile
 import unittest
 
@@ -52,121 +51,6 @@ MODES = dict(default=[], total=["--total"])
 CAPTURED = ("dead_proved", "a08_undefined")
 
 
-BINARY = dict(G_ADD=lambda a, b: a + b, G_AND=lambda a, b: a & b, G_OR=lambda a, b: a | b, G_XOR=lambda a, b: a ^ b,
-              G_SHL=lambda a, b: a << b if b < 32 else None, G_UDIV=lambda a, b: a // b,
-              G_ICMP=lambda a, b: a == b)
-
-
-def reference(lines, inputs, limit=400):
-    """Run MIR text. Return ("returns", values), ("undefined",), ("diverges",) or ("open",).
-
-    This interpreter uses nothing of the pipeline: not its reader, its graphs or its executor.
-    It is written from LangRef.md at the model pin. None is poison.
-    """
-    blocks, name = {}, "entry"
-    for line in lines:
-        if line.startswith("bb."):
-            name = line.rstrip(":")
-        elif not line.startswith(("successors", "liveins")):
-            blocks.setdefault(name, []).append(line)
-    # Repetition of control and trap operands suffices for divergence.
-    # A write on an exit path must not introduce a loop-carried dependency.
-    live = {b: set() for b in blocks}
-    changed = True
-    while changed:
-        changed = False
-        for b, block in blocks.items():
-            needed = set()
-            for line in reversed(block):
-                target, _, code = line.rpartition(" = ")
-                if code.startswith("G_BR"):
-                    needed.update(live[code.split()[-1][1:]])
-                place = target.split(":")[0]
-                if place in needed or code.startswith(("G_BRCOND", "G_UDIV")):
-                    needed.discard(place)
-                    needed.update(re.findall(r"%\d+|\$\w+", code))
-            if needed - live[b]:
-                live[b].update(needed)
-                changed = True
-    regs, here, came, seen, out = dict(inputs), next(iter(blocks)), None, set(), {}
-    for _ in range(limit):
-        state = (here, came, *sorted((k, v) for k, v in regs.items() if k in live[here]))
-        if state in seen:
-            return ("diverges",)
-        seen.add(state)
-        phis, jump = {}, None
-        for line in blocks[here]:
-            target, _, code = line.rpartition(" = ")
-            names = re.findall(r"%bb\.\d+|%\d+|\$\w+", code)
-            if not code.startswith("G_PHI"):
-                regs.update(phis)
-                phis = {}
-            if code.startswith("S_ENDPGM"):
-                # A virtual register has no name for the caller, only its place in the list.
-                return ("returns", tuple((x if x[0] == "$" else k, regs[x]) for k, x in enumerate(names)))
-            if code.startswith("G_BRCOND"):
-                if regs[names[0]] is None:
-                    return ("undefined",)
-                if regs[names[0]]:
-                    jump = names[1]
-                    break
-                continue
-            if code.startswith("G_BR "):
-                jump = names[0]
-                break
-            place = target.split(":")[0]
-            if code.startswith("G_PHI"):
-                phis[place] = regs[names[names.index("%" + came) - 1]]
-                continue
-            if code.startswith("G_CONSTANT"):
-                value = code.split()[-1]
-                value = int(value == "true") if value in ("true", "false") else int(value) % (1 << 32)
-            elif code.startswith("COPY"):
-                value = regs[names[0]]
-            else:
-                a, b = (regs[x] for x in names)
-                op = code.split()[0]
-                if op == "G_UDIV" and not b:
-                    return ("undefined",)
-                value = None if None in (a, b) else BINARY[op](a, b)
-                value = value if value is None else int(value) % (1 << 32)
-            regs[place] = value
-            if place.startswith("$"):
-                out[place] = value
-        if jump is None:
-            return ("returns", tuple(sorted(out.items())))
-        came, here = here, jump[1:]
-    return ("open",)
-
-
-def allowed(source, target):
-    """None if the run of one side has no known end."""
-    if "open" in (source[0], target[0]):
-        return None
-    if source[0] == "undefined":
-        return True
-    if source[0] != target[0]:
-        return False
-    return source[0] == "diverges" or all(
-        a[0] == b[0] and a[1] in (None, b[1]) for a, b in zip(source[1], target[1], strict=True))
-
-
-def wrong_relations():
-    """Relations that a wrong contract could use. Each one takes the results of one run of each side."""
-    def outputs(source, target, test):
-        return test(a[1] in (None, b[1]) for a, b in zip(source[1], target[1], strict=True))
-
-    def values(source):
-        return {a[1] for a in source[1]}
-    return dict(
-        exchanged=lambda s, t: allowed(t, s),
-        any_output=lambda s, t: outputs(s, t, any) if s[0] == t[0] == "returns" else allowed(s, t),
-        target_returns_only=lambda s, t: True if t[0] in ("undefined", "diverges") else allowed(s, t),
-        source_returns_only=lambda s, t: True if s[0] == "diverges" else allowed(s, t),
-        source_ub_is_a_value=lambda s, t: s[0] == t[0] if s[0] == "undefined" else allowed(s, t),
-        poison_is_ub=lambda s, t: True if s[0] == "returns" and None in values(s) else allowed(s, t))
-
-
 class Refinement(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -195,60 +79,6 @@ class Refinement(unittest.TestCase):
                 self.assertEqual(row["function"]["axioms"], AXIOMS)
                 if ends and ends != ["returns", "returns"]:
                     self.assertEqual(row["function"]["ends"], dict(old=ends[0], new=ends[1]))
-
-    def test_an_independent_interpreter_agrees(self):
-        """Check the odd low bit, a zero divisor and a nonzero counter."""
-        _, rows, _ = self.runs["default"]
-        for name, (status, _, *ends) in EXPECTED.items():
-            if name == "open_choice":
-                continue
-            with self.subTest(name):
-                source, target = self.fixed_run(name)
-                self.assertIs(allowed(source, target), status != "REFUTED")
-                if status == "REFUTED":
-                    self.assertEqual((source[0], target[0]), tuple(ends))
-                    if "diverges" not in ends and rows[name]["function"]:
-                        given = rows[name]["function"]["inputs"]
-                        self.assertIs(allowed(*(reference(x, {f"${r}gpr{k}": None for r in "sv" for k in (0, 1)} | given)
-                                                for x in self.cases[name])), False)
-
-    def fixed_run(self, name):
-        entry = {"$sgpr0": 16, "$sgpr1": 0, "$vgpr0": 1, "$vgpr1": 0}
-        if name == "open_slow":
-            entry["$sgpr0"] = 0  # Both versions exit immediately.
-        return tuple(reference(x, entry) for x in self.cases[name])
-
-    def test_the_cases_detect_a_wrong_relation(self):
-        runs = {name: self.fixed_run(name) for name, (status, *_) in EXPECTED.items() if status in ("PROVED", "REFUTED")}
-
-        def misses(relation):
-            return {name for name, pair in runs.items() if relation(*pair) != (EXPECTED[name][0] == "PROVED")}
-        self.assertEqual(misses(allowed), set())
-        found = {name: misses(relation) for name, relation in wrong_relations().items()}
-        for name, cases in dict(
-                exchanged={"a01_narrowing", "a02_expansion", "a05_joint_narrowing"},
-                any_output={"a05_joint_expansion"},
-                target_returns_only={"a06_division", "a07_diverges", "a08_undefined", "a08_forever"},
-                source_returns_only={"a07_removed"}, source_ub_is_a_value={"a09_source_ub"},
-                poison_is_ub={"a05_joint_expansion", "a09_poison_is_not_ub"}).items():
-            with self.subTest(name):
-                self.assertLessEqual(cases, found[name], found[name])
-
-    def test_the_outputs_are_compared_for_one_entry_state(self):
-        """A05: over all inputs each output has the same values on both sides, and only the pair differs.
-
-        This is the limit of the MIR cases. For one entry state a deterministic source permits each
-        combination of the values of its outputs, so the joint relation and the relation for each output
-        alone agree there. tests/RegionSets.lean has the sets in which they differ.
-        """
-        _, rows, _ = self.runs["default"]
-        runs = [[reference(x, {"$vgpr0": a, "$vgpr1": 0})[1] for x in self.cases["a05_correlated"]]
-                for a in (0, 1)]
-        for k in (0, 1):
-            source, target = ({run[side][k] for run in runs} for side in (0, 1))
-            self.assertEqual((source, target), ({(f"$vgpr{k}", 0), (f"$vgpr{k}", 1)},) * 2)
-        self.assertFalse({run[0] for run in runs} & {run[1] for run in runs})
-        self.assertEqual(rows["a05_correlated"]["status"], "REFUTED")
 
     def machines(self, **sides):
         """The rows of some pairs whose two sides name different machines: keyword of `region_fixtures.module` -> two values."""

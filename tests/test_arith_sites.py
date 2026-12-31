@@ -1,9 +1,8 @@
-"""Sites of arithmetic, comparison, classes and sign operations against the host (Phase 2.9, 29B01 to 29B09).
+"""Sites of arithmetic, comparison, classes and sign operations (Phase 2.9, 29B01 to 29B09).
 
 test_region_arith.py has the acceptance tests of the function pipeline.
 
-`Host*` compares the integer code with the arithmetic of the host processor: it has its own rounding, so it is an
-independent reference. `Production` uses `gmir diff` and strict replay. `Lean` runs the kernel on
+`Tables` checks the tables of the predicates. `Production` uses `gmir diff` and strict replay. `Lean` runs the kernel on
 tests/RegionArithSites.lean and compares the Lean functions with stated results.
 """
 import json
@@ -16,13 +15,12 @@ import native_report
 import region_fixtures as fx
 from float_arith_cases import arithmetic_cases
 from arith_site_cases import ARITH, COMPARE, inverse, swapped
-from float_cases import FRACTION, LEAN, WIDTH
-import float_reference as ref
+from float_cases import FRACTION, INFINITY, LEAN, WIDTH
 from test_float_sites import AXIOMS
 from test_regions import gmir
 
 
-class HostCompare(unittest.TestCase):
+class Tables(unittest.TestCase):
     """29B01, 29B02 and 29B04."""
 
     def test_predicate_tables(self):
@@ -86,7 +84,7 @@ class Lean(unittest.TestCase):
             name, w, sign = "FPFormat" + f, WIDTH[ty], 1 << WIDTH[ty] - 1
             for op, x, y, expected in arithmetic_cases(ty).values():
                 # Choice zero is the preferred NaN for an invalid operation.
-                value = ref.infinity(ty) | 1 << FRACTION[ty] - 1 if expected is None else expected
+                value = INFINITY[ty] | 1 << FRACTION[ty] - 1 if expected is None else expected
                 rows.append(f"arithRun env .{op} {name} {x} {y} 0")
                 want.append(value)
                 if ty != "bf16":

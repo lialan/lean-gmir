@@ -4,12 +4,9 @@ from pathlib import Path
 import tempfile
 import unittest
 
-import fastmath_model
 import float_matrix_cases as matrix
 import float_memory_cases as memory
 import float_pairs
-import float_model
-import float_text_model
 import native_report
 from float_arith_cases import ONE, folded
 from float_joined_cases import (ARITHMETIC, EXPANDED, FLAGGED, FLAGS, INFINITIES, NORMAL, PRESERVE, SHARED,
@@ -74,11 +71,6 @@ class Joined(unittest.TestCase):
 
     def test_i32(self):
         # Equal signed zeros separate ordered less-than from less-than-or-equal.
-        for name, (old, new, want) in WIDE.items():
-            _, ty, n = name.split("_") if name != "i32_order" else ("i32", "f32", "2")
-            n = int(n)
-            inputs = matrix.packed(ty, n, [0] * n) | matrix.packed(ty, n, [1 << (int(ty[1:]) - 1)] * n, 4)
-            self.assertEqual(float_text_model.refines(old, new, inputs), want, name)
         self.checked(WIDE)
 
     def test_shared(self):
@@ -120,17 +112,10 @@ class Joined(unittest.TestCase):
         self.checked(EXPANDED)
 
     def test_flags(self):
-        for old, new, want, _ in FLAGS.values():
-            self.assertEqual(float_text_model.refines(old, new, {"$vgpr0": 0x7FC00001}), want)
         self.checked(FLAGS)
 
     def test_infinite_result(self):
         # Two finite addends overflow. Only the result violates ninf.
-        for old, new, want, mode in INFINITIES.values():
-            for reading in (False, True):
-                target = float_model.target_for(mode, obeyed=reading)
-                results = [fastmath_model.Function(side).outcomes({"$vgpr0": 0x7F7FFFFF}, target) for side in (old, new)]
-                self.assertEqual(float_model.permits(*results), want)
         self.checked(INFINITIES)
 
     def test_rewrite_and_access(self):
@@ -160,18 +145,12 @@ class Joined(unittest.TestCase):
         # Gradual inputs add to 2 * 2^-149. Flushed inputs add to zero.
         old, new = folded("G_FADD", 1, 1), folded("", 2)
         mode = "ieee|preservesign"
-        self.assertEqual({float_model.allows(old, new, {}, float_model.target_for(mode, obeyed=b))
-                          for b in (True, False)}, {True, False})
         with tempfile.TemporaryDirectory() as tmp:
             rows, (again,) = run_legal(Path(tmp) / "input", float_pairs.snapshots({"reading": (old, new, None, mode)}))
         unanswered(self, rows["reading"], again)
 
     def test_flags_and_memory(self):
         # At x = 1 the returned sum is 2, even when the target stores 1 instead.
-        inputs = {"$vgpr0": ONE, "$vgpr4_vgpr5": 0x2000}
-        cells = dict.fromkeys(range(0x2000, 0x2004), 0)
-        for old, new, want, _ in JOINT.values():
-            self.assertEqual(float_text_model.refines(old, new, inputs, cells, dict.fromkeys(cells, 2)), want)
         self.checked(JOINT)
 
     def test_other_format_is_gradual(self):
@@ -200,10 +179,6 @@ class Joined(unittest.TestCase):
                 self.assertTrue(rows[name]["reason"])
 
     def test_arithmetic(self):
-        for n, (old, new, want, attribute) in ARITHMETIC.items():
-            for reading in (False, True):
-                target = float_model.target_for(attribute, obeyed=reading)
-                self.assertEqual(float_model.allows(old, new, {}, target), want, (n, target))
         self.checked(ARITHMETIC)
 
     def test_open_lowering(self):

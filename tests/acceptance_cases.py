@@ -1,7 +1,7 @@
 """MIR pairs of the final acceptance of Phase 2.8: lanes of an entry register, and the interface that Phase 2.9 uses.
 
 Each entry is (source, target, expectation), and the expectations were written before the first run. OPEN means that the function
-must get no verdict. The short forms are those of bulk_cases.py. byte_model.py is the model.
+must get no verdict. The short forms are those of bulk_cases.py.
 
 `bits_*` has the bit patterns of floating-point numbers. For the memory they are bytes: a load after a store returns each bit, also
 of a signaling NaN and of a negative zero (`MemoryState.load_store` in GMIR/MemoryEffect.lean). A target that quiets the NaN, or

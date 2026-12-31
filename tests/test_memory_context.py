@@ -1,7 +1,7 @@
 """Changed calculations that need a fact of their place, in functions with memory (28B10, 28A13.9, 28A14.9).
 
 `Paths`, `Values` and `Kept` run the pairs of memory_context_cases.py through `gmir diff` and strict replay, and compare each
-verdict with the interpreter of test_memory_forms.py. `Verifier` gives each production pair of the stage to MachineVerifier.
+verdict with the one that the table states. `Verifier` gives each production pair of the stage to MachineVerifier.
 """
 import unittest
 

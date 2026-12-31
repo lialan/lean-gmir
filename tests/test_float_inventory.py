@@ -1,22 +1,18 @@
-"""The compiler captures of the floating-point forms, the independent reference and rejections.
+"""The compiler captures of the floating-point forms, the frozen numbers and rejections.
 
 The tests of the captures need the compiler of tests/data/float-captures.json. Without it they are skipped, or they fail if
 GMIR_TEST_FLOAT_REQUIRED is set.
 """
-import ast
 import functools
 import json
-import math
 import os
 from pathlib import Path
 import re
-import struct
 import subprocess
 import tempfile
 import unittest
 
 import float_captures as fc
-import float_reference as ref
 import float_reject_cases as rejects
 import native_report
 import region_fixtures as fx
@@ -105,78 +101,12 @@ class Compiler(unittest.TestCase):
         self.assertGreater(len(lost), 15)
 
 
-def bits(kind, x):
-    return int.from_bytes(struct.pack(">" + kind, x), "big")
-
-
-def number(kind, x):
-    return struct.unpack(">" + kind, x.to_bytes(struct.calcsize(kind), "big"))[0]
-
-
 class Reference(unittest.TestCase):
-    """29G04: tests/float_reference.py against the host processor, and the frozen numbers against the reference."""
-    HOST = {"f16": "e", "f32": "f", "f64": "d"}
-
-    def test_independence(self):
-        tree = ast.parse(Path(ref.__file__).read_text())
-        names = {a.name for n in ast.walk(tree) if isinstance(n, ast.Import) for a in n.names} | {n.module for n in ast.walk(tree) if isinstance(n, ast.ImportFrom)}
-        self.assertEqual(names, {"fractions", "math"})
-
-    def expect(self, fmt, x):
-        """The host result in the format, rounded once more. That is exact for one operation, because f64 has enough bits."""
-        kind = self.HOST[fmt]
-        if math.isnan(x):
-            return ref.NAN
-        try:
-            return bits(kind, x)
-        except OverflowError:
-            return ref.infinity(fmt, x < 0)
-
-    def test_host_arithmetic(self):
-        from float_arith_cases import arithmetic_cases, comparison_cases, roots
-        for fmt, kind in self.HOST.items():
-            for purpose, (op, a, b, expected) in arithmetic_cases(fmt).items():
-                x, y = number(kind, a), number(kind, b)
-                want = ref.NAN if expected is None else expected
-                if op != "div" or y:
-                    run = {"add": float.__add__, "sub": float.__sub__, "mul": float.__mul__, "div": float.__truediv__}[op]
-                    self.assertEqual(self.expect(fmt, run(x, y)), want, purpose)
-                self.assertEqual(ref.FUNCTIONS[op](fmt, a, b), want, purpose)
-            for purpose, (x, expected) in roots(fmt).items():
-                if expected is not None:
-                    self.assertEqual(self.expect(fmt, math.sqrt(number(kind, x))), expected, purpose)
-                self.assertEqual(ref.sqrt(fmt, x), ref.NAN if expected is None else expected, purpose)
-            for a, b, bit in comparison_cases(fmt).values():
-                self.assertEqual([ref.compare(fmt, p, a, b) for p in ("olt", "oeq", "ogt", "uno")],
-                                 [bit == 4, bit == 1, bit == 2, bit == 8])
-
-    def test_host_conversions(self):
-        # Exact widening of the least half and an odd tie on narrowing.
-        self.assertEqual(ref.convert("f16", "f32", 1), bits("f", 2.0 ** -24))
-        self.assertEqual(ref.convert("f32", "f16", 0x3f803000), bits("e", 1 + 3 * 2.0 ** -11))
-        self.assertEqual(ref.convert("f64", "f32", 0x3ff0000010000000), bits("f", 1.0))
-        self.assertEqual(ref.convert("f64", "f16", 0x40effe0000000000), 0x7c00)
-        self.assertEqual(ref.convert("f32", "f64", 0x80000000), bits("d", -0.0))
-        self.assertEqual(ref.from_int(False, 64, "f64", 2 ** 53 + 1), bits("d", 2.0 ** 53))
-        self.assertEqual(ref.to_int(True, 32, "f64", bits("d", -1.75)), 0xffffffff)
-        self.assertIsNone(ref.to_int(True, 32, "f64", bits("d", 2.0 ** 31)))
-
-    def test_bfloat_is_the_upper_half_of_binary32(self):
-        # The least subnormal has exponent -133. Extension preserves its magnitude.
-        self.assertEqual(ref.decode("bf16", 1), ref.decode("f32", 0x10000))
-        self.assertEqual(ref.decode("bf16", 0xff81), (ref.NAN, True, None))
-        self.assertEqual(ref.decode("bf16", 0x8000), ("num", True, 0))
-
-    def test_host_fma(self):
-        # The exact residual of (1+u)(1-u)-1 is -u².
-        u = 2.0 ** -52
-        self.assertEqual(math.fma(1 + u, 1 - u, -1), -u * u)
-        self.assertEqual(ref.fma("f64", bits("d", 1 + u), bits("d", 1 - u), bits("d", -1)), bits("d", -u * u))
-        self.assertEqual(ref.fma("f64", 0x7fefffffffffffff, bits("d", 2.0), 0), 0x7ff0000000000000)
+    """29G04: the frozen numbers of the ledger."""
 
     def test_exact_finite_ledger(self):
-        """29D10. Evaluate the named finite examples in the kernel against exact rationals."""
-        from float_cases import LEAN
+        """29D10. The kernel gives the frozen result of each named finite example."""
+        from float_cases import INFINITY, LEAN
         from float_verdicts import run_lean
         proofs, covered = [], set()
         for case, name, args, expected in documents()["ledger"]["vectors"]:
@@ -185,12 +115,10 @@ class Reference(unittest.TestCase):
             fmt, *tail = args
             dst = tail.pop(0) if name == "convert" else None
             nums = [int(x, 16) for x in tail]
-            if any(ref.decode(fmt, x)[0] != "num" for x in nums):
+            # A NaN operand or result has a choice, and an infinity is no finite example.
+            if expected == "nan" or any(x & INFINITY[fmt] == INFINITY[fmt] for x in nums):
                 continue
-            result = ref.FUNCTIONS[name](fmt, *([dst] if dst else []), *nums)
-            if result == ref.NAN:
-                continue
-            self.assertEqual(result, int(expected, 16), case)
+            result = int(expected, 16)
             covered.add(name)
             f, values = LEAN[fmt], " ".join(map(str, nums))
             if dst:
@@ -205,48 +133,6 @@ class Reference(unittest.TestCase):
             proofs.append(f"-- {case}\nexample : {term} = some {result} := by decide +kernel")
         self.assertEqual(covered, {"convert", "add", "sub", "mul", "div", "sqrt", "fma", "fmad"})
         run_lean(self, text="import GMIR.FPProgram\nopen GMIR\n" + "\n".join(proofs))
-
-    def test_ledger_vectors(self):
-        """29G04: each frozen number of the ledger, and the two double roundings of forms.json."""
-        def read(x):
-            return int(x, 16) if isinstance(x, str) and x.startswith("0x") else x
-        rows = documents()["ledger"]["vectors"]
-        for case, name, args, want in rows:
-            got = ref.FUNCTIONS[name](*map(read, args))
-            self.assertEqual((type(got), got), (type(read(want)), read(want)), (case, name, args))
-        self.assertGreaterEqual(len(rows), 100)
-        points = {p["id"]: p for p in documents()["forms"]["openPoints"]}
-        narrow, extend = points["bf16-narrow"], points["flush-widened"]["extension"]
-        c = narrow["conversion"]
-        self.assertEqual(ref.convert(c["from"], c["to"], read(c["operand"])), read(c["once"]))
-        self.assertEqual(ref.convert(c["through"], c["to"], ref.convert(c["from"], c["through"], read(c["operand"]))), read(c["twice"]))
-        c = narrow["integer"]
-        self.assertEqual(ref.from_int(c["signed"], c["bits"], c["to"], c["operand"]), read(c["once"]))
-        self.assertEqual(ref.convert(c["through"], c["to"], ref.from_int(c["signed"], c["bits"], c["through"], c["operand"])), read(c["twice"]))
-        self.assertEqual(ref.convert(extend["from"], extend["to"], read(extend["operand"])), read(extend["lowering"]))
-        points = {k: p["case"] for k, p in points.items() if "case" in p}
-        self.assertEqual(set(points), {"bf16-fused", "fused-f16-widened"})
-        for c in points.values():
-            xs = [read(x) for x in c["operands"]]
-            wide = ref.fma("f32", *(ref.convert(c["format"], "f32", x) for x in xs))
-            self.assertEqual((ref.fma(c["format"], *xs), ref.convert("f32", c["format"], wide)), (read(c["once"]), read(c["throughF32"])))
-
-
-    def test_exchanged_and_negated_predicates(self):
-        """29B02: exchanged operands need the swapped predicate, and a negated result needs the inverse predicate."""
-        less = {"lt": "gt", "gt": "lt", "le": "ge", "ge": "le"}
-        negated = {"eq": "ne", "ne": "eq", "lt": "ge", "ge": "lt", "gt": "le", "le": "gt"}
-        plain = {"true": "false", "false": "true", "ord": "uno", "uno": "ord"}
-        names = [*plain, *(k + r for k in "ou" for r in negated)]
-        self.assertEqual(len(names), 16)
-        from float_arith_cases import comparison_cases
-        for p in names:
-            swapped = p if p in plain else p[0] + less.get(p[1:], p[1:])
-            inverse = plain.get(p) or ("u" if p[0] == "o" else "o") + negated[p[1:]]
-            for a, b, bit in comparison_cases("f32").values():
-                result = ref.compare("f32", p, a, b)
-                self.assertEqual(ref.compare("f32", swapped, b, a), result, p)
-                self.assertEqual(ref.compare("f32", inverse, a, b), not result, p)
 
 
 class Tables(unittest.TestCase):

@@ -210,21 +210,6 @@ class Production(legal_pairs.Verified, test_flags.Pairs, unittest.TestCase):
     SHARDS = 1
     UNDECIDED = ("PROVED", "REGIONS_REFUTED", "REGIONS_PROVED", *native_report.OPEN)
 
-    def test_the_verdicts_agree_with_langref(self):
-        """The sign bit can change a higher field only when the bound admits negative bytes."""
-        for name, (_, _, expected) in self.cases.items():
-            _, kind, bound = name.split("_")
-            with self.subTest(name):
-                if expected == REFUTED:
-                    given = self.rows[name]["function"]["inputs"]
-                    x = given["$vgpr0"] & 255
-                    n = given["$vgpr1"] & 15 if kind == "register" else 9
-                    self.assertLess(x, int(bound))
-                    self.assertGreaterEqual(x, 128)
-                    self.assertGreaterEqual(n, 8)
-                elif expected == PROVED:
-                    self.assertLessEqual(int(bound), 128)
-
 
 class Combined(legal_pairs.Verified, native_report.Gaps):
     """Run the pairs. Each class has its own test, because a tool can list the tests of a file by class.

@@ -3,10 +3,8 @@
 `value` below is written from LangRef in unbounded integers. `Production` runs the
 pairs of flag_cases.py through `gmir diff` and strict replay.
 """
-import itertools
 import os
 from pathlib import Path
-import re
 import subprocess
 import tempfile
 import unittest
@@ -24,187 +22,10 @@ if __package__:  # loaded as tests.<module> (python -m unittest tests.<module>)
     from .library_isolation import real_library_check
 else:
     from library_isolation import real_library_check
-SHIFTS = ("G_SHL", "G_LSHR", "G_ASHR")
-DIVISIONS = ("G_UDIV", "G_SDIV", "G_UREM", "G_SREM")
-TRAP = "trap"
 
 
 def signed(x, w):
     return x - (1 << w) if x >> (w - 1) else x
-
-
-def value(op, flags, w, args, widths):
-    """One instruction, from LangRef. The answer is a number, None for poison, or TRAP."""
-    iw, (a, b) = widths[0], (args[0], args[-1])
-    if op in DIVISIONS:
-        # Immediate undefined behavior. A poison operand can be each value.
-        if b in (None, 0) or op[2] == "S" and signed(b, w) == -1 and (a is None or signed(a, w) == -(1 << (w - 1))):
-            return TRAP
-    if op == "G_SELECT":
-        return None if a is None else args[1] if a else args[2]
-    if None in args:
-        return None
-    if op in ("G_SSHLSAT", "G_USHLSAT", "G_FSHL", "G_FSHR", "G_ROTL", "G_ROTR"):
-        # The scalar reference delegates ordinary flagged shifts back to this module.
-        from test_scalar_domains import reference
-        assert not flags
-        result, = reference(op, widths, (w,), args)
-        return result
-    s, t = signed(a, iw), signed(b, widths[-1])
-    low, high = -(1 << (w - 1)), (1 << (w - 1)) - 1
-    if op in ("G_ADD", "G_SUB", "G_MUL"):
-        f = dict(G_ADD=int.__add__, G_SUB=int.__sub__, G_MUL=int.__mul__)[op]
-        bad = "nuw" in flags and not 0 <= f(a, b) < 1 << w or "nsw" in flags and not low <= f(s, t) <= high
-        return None if bad else f(a, b) % (1 << w)
-    if op == "G_UDIV":
-        return None if "exact" in flags and a % b else a // b
-    if op == "G_SDIV":
-        q = abs(s) // abs(t) * (1 if (s < 0) == (t < 0) else -1)
-        return None if "exact" in flags and q * t != s else q % (1 << w)
-    if op == "G_UREM":
-        return a - a // b * b
-    if op == "G_SREM":
-        # Zero, or a value with the sign of the dividend.
-        return abs(s) % abs(t) * (-1 if s < 0 else 1) % (1 << w)
-    if op == "G_TRUNC":
-        return None if "nuw" in flags and a >= 1 << w or "nsw" in flags and not low <= s <= high else a % (1 << w)
-    if op == "G_ZEXT":
-        return None if "nneg" in flags and s < 0 else a
-    if op == "G_SEXT":
-        return s % (1 << w)
-    if op in SHIFTS:
-        # The amount is unsigned in its own type. Division and multiplication, so that no shift of the host counts.
-        if b >= w or "exact" in flags and a % 2 ** b:
-            return None
-        if op != "G_SHL":
-            return (a if op == "G_LSHR" else s) // 2 ** b % 2 ** w
-        lost = a // 2 ** (w - b)
-        sign = a * 2 ** b % 2 ** w // 2 ** (w - 1)
-        # `nuw`: no lost bit is set. `nsw`: each lost bit equals the sign bit of the result.
-        bad = "nuw" in flags and lost or "nsw" in flags and lost != sign * (2 ** b - 1)
-        return None if bad else a * 2 ** b % 2 ** w
-    if op == "G_ICMP":
-        return None if "samesign" in flags and (s < 0) != (t < 0) else int(a < b)
-    if op == "G_OR":
-        return None if "disjoint" in flags and any(a >> k & b >> k & 1 for k in range(w)) else a | b
-    return dict(G_AND=a & b, G_XOR=a ^ b)[op]
-
-
-def seen(code, regs, types):
-    """What a function shows at the end of the block `code`: the kind of the return and the list of values.
-
-    Each value has its place, its width and its bits. The order counts, and also a place that occurs twice. A
-    virtual register has no name outside the function, so its place is None. A fixture without a return shows
-    its last output copies, in the order of the names.
-    """
-    if code and code[-1].startswith("S_ENDPGM"):
-        tag, *operands = code[-1].split(", ")
-        names = [re.fullmatch(r"implicit ([$%]\w+)(?:\(i\d+\))?", x)[1] for x in operands]
-    else:
-        ends = itertools.takewhile(lambda x: re.match(r"\$\w+ = COPY ", x), reversed(code))
-        tag, names = "fixture-end", sorted({line.split()[0] for line in ends})
-    return tag, tuple((x if x[0] == "$" else None, types[x], regs[x]) for x in names)
-
-
-def observed(result):
-    """The values of a return, by place."""
-    return {place: value for place, _, value in result[1]}
-
-
-def run(lines, inputs):
-    """Run MIR text without PHIs and loops. Return TRAP or `seen`."""
-    regs, types = dict(inputs), {x: 32 for x in inputs}
-    at = 0
-    while at < len(lines):
-        line = lines[at]
-        at += 1
-        if line.startswith("S_ENDPGM"):
-            return seen(lines[:at], regs, types)
-        if line.startswith("G_BR"):
-            if line.startswith("G_BRCOND"):
-                taken = regs[re.search(r"%\d+", line)[0]]
-                if taken is None:
-                    return TRAP
-                if not taken:
-                    continue
-            at = lines.index(line.split("%")[-1] + ":")
-            continue
-        target, _, code = line.rpartition(" = ")
-        if not target:
-            continue
-        place, _, typ = target.partition(":")
-        w = int(re.search(r"i(\d+)\)", typ)[1]) if typ else 32
-        assert "G_ICMP" not in code or "intpred(ult)" in code, code
-        *flags, op = re.match(r"(?:[a-z]+ )*[A-Z_0-9a-z]+", code)[0].split()
-        names = re.findall(r"%\d+|\$\w+", code)
-        if op == "G_CONSTANT":
-            regs[place] = int(code.split()[-1]) % (1 << w)
-        elif op == "COPY":
-            regs[place] = regs[names[0]]
-        else:
-            regs[place] = value(op, flags, w, [regs[x] for x in names], [types[x] for x in names])
-            if regs[place] == TRAP:
-                return TRAP
-        types[place] = w
-    return seen(lines, regs, types)
-
-
-def registers(point):
-    """The inputs of a pair: two registers of 32 bits, the same bits as one register of 64 bits, and a third register."""
-    low, high = point
-    return {"$vgpr0": low, "$vgpr1": high, "$vgpr2": low, "$vgpr0_vgpr1": None if None in point else high << 32 | low}
-
-
-def allowed(source, target):
-    """`ObsRefines` of GMIR/Program.lean: one kind of return, the same places in one order, and nothing more."""
-    if TRAP in (source, target):
-        return source == TRAP
-    return source[0] == target[0] and len(source[1]) == len(target[1]) and all(
-        a[:2] == b[:2] and a[2] in (None, b[2]) for a, b in zip(source[1], target[1]))
-
-
-class Observation(unittest.TestCase):
-    """F26-021: the reference compares the complete observation."""
-
-    def test_dropping_nsw_at_the_last_signed_sum(self):
-        source, target, _ = flag_cases.build()["add_nsw_drop"]
-        # The last instruction XORs the sum with the second operand.
-        for lines in (source, target):
-            self.assertEqual(observed(run(lines, registers((0x7ffffffe, 1)))), {"$vgpr0": 0x7ffffffe})
-        overflow = registers((0x7fffffff, 1))
-        self.assertEqual(observed(run(source, overflow)), {"$vgpr0": None})
-        self.assertEqual(observed(run(target, overflow)), {"$vgpr0": 0x80000001})
-
-    def test_the_place_the_order_and_the_count(self):
-        code = ["%0:_(i32) = COPY $vgpr0", "%1:_(i32) = COPY $vgpr1", "$vgpr2 = COPY %0(i32)"]
-        ends = {n: f"S_ENDPGM {k}" + "".join(", implicit " + x for x in places.split()) for n, k, places in (
-            ("plain", 0, "$vgpr0 $vgpr1"), ("exchanged", 0, "$vgpr1 $vgpr0"), ("more", 0, "$vgpr0 $vgpr1 $vgpr1"),
-            ("less", 0, "$vgpr0"), ("twice", 0, "$vgpr0 $vgpr0"), ("place", 0, "$vgpr2 $vgpr1"),
-            ("kind", 1, "$vgpr0 $vgpr1"), ("virtual", 0, "%0(i32) %1(i32)"))}
-        ends["copies"] = "$vgpr3 = COPY %1(i32)"
-        # The two inputs are equal, so the values alone do not separate these returns.
-        def check(point):
-            found = {n: run([*code, end], registers(point)) for n, end in ends.items()}
-            for a, left in found.items():
-                for b, right in found.items():
-                    with self.subTest(source=a, target=b, point=point):
-                        self.assertEqual(allowed(left, right), a == b)
-            return found
-
-        check((5, 5))
-        found = check((None, None))
-        self.assertEqual(found["copies"], ("fixture-end", (("$vgpr2", 32, None), ("$vgpr3", 32, None))))
-        # The name of a virtual register does not count.
-        named = [run([f"%{k}:_(i32) = COPY $vgpr0", f"S_ENDPGM 0, implicit %{k}(i32)"], registers((3, 4))) for k in (1, 7)]
-        self.assertTrue(allowed(*named))
-
-    def test_poison_and_traps(self):
-        def result(value):
-            return "S_ENDPGM 0", (("$vgpr0", 32, value),)
-        for source, target, good in ((None, 3, True), (3, None, False), (3, 3, True), (3, 4, False)):
-            with self.subTest(source=source, target=target):
-                self.assertEqual(allowed(result(source), result(target)), good)
-        self.assertEqual([allowed(TRAP, result(3)), allowed(result(None), TRAP), allowed(TRAP, TRAP)], [True, False, True])
 
 
 class Comparison:
@@ -325,38 +146,9 @@ class Pairs(native_report.Gaps):
             with self.subTest(name):
                 self.assertIsNone(said)
 
-    def test_the_verdicts_agree_with_langref(self):
-        """`run` interprets the MIR text and uses nothing of the pipeline."""
-        for name, (source, target, expected) in self.cases.items():
-            if expected == flag_cases.OPEN:
-                continue
-            with self.subTest(name):
-                if expected != flag_cases.REFUTED:
-                    # Adding one crosses the signed 32-bit boundary.
-                    given = registers((0x7fffffff, 1))
-                    self.assertTrue(allowed(run(source, given), run(target, given)))
-                if expected == flag_cases.REFUTED:
-                    # The input of the kernel theorem is a counterexample here too.
-                    given = registers((None, None)) | self.rows[name]["function"]["inputs"]
-                    self.assertFalse(allowed(run(source, given), run(target, given)), given)
-
 
 class Production(legal_pairs.Verified, Pairs, unittest.TestCase):
     CASES = flag_cases
-
-    def test_an_overflowing_input_refutes_a_new_flag(self):
-        """B02 and B03: the counterexample overflows, in the sense of the flag that the target adds."""
-        for op, f in dict(add=int.__add__, sub=int.__sub__, mul=int.__mul__).items():
-            for name in (f"{op}_nuw_add", f"{op}_nsw_add", f"{op}_nuw_to_nsw", f"{op}_nsw_to_nuw"):
-                a, b = (self.rows[name]["function"]["inputs"][f"$vgpr{k}"] for k in (0, 1))
-                wraps = dict(nuw=not 0 <= f(a, b) < 1 << 32,
-                             nsw=not -(1 << 31) <= f(signed(a, 32), signed(b, 32)) < 1 << 31)
-                with self.subTest(name):
-                    if "_to_" in name:
-                        old, new = name.split("_")[1], name.split("_")[3]
-                        self.assertEqual((wraps[old], wraps[new]), (False, True))
-                    else:
-                        self.assertTrue(wraps[name.split("_")[1]])
 
 if __name__ == "__main__":
     unittest.main()

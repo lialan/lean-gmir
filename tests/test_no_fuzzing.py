@@ -98,9 +98,6 @@ class NoFuzzing(unittest.TestCase):
             ("test_worker.exchange", f"import test_worker as w\nw.exchange([('eval', {rows})])"),
             ("test_worker.call", f"import test_worker as w\nw.call('eval', {rows})"),
             ("test_worker.evaluate", f"import test_worker as w\nfor v in {rows}: w.evaluate(d, v)"),
-            ("explicit_semantics.behaviors", "from explicit_semantics import behaviors as observe\n"
-             "for v in range(8): observe(p, {'x': v})"),
-            ("explicit_semantics.paths", "import explicit_semantics as s\nfor v in range(8): s.paths(p, {'x': v})"),
             ("worker.call", f"worker.call('evalBatch', {rows})"),
         ]:
             with self.subTest(source=source):
@@ -209,7 +206,7 @@ class NoFuzzing(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp, patch.object(gate, "ROOT", Path(tmp).resolve()):
             path = gate.ROOT / "fixture.py"
             for call in ["self.cli('eval', path, '--inputs', data)", "w.check_jobs(data)",
-                         "explicit_semantics.paths(p, data)", "samples.append(data)",
+                         "samples.append(data)",
                          "rows = data\n    return dict(rows=rows)"]:
                 source = "import test_worker as w\ndef fixture(self):\n    data = source()\n    " + call + "\n"
                 path.write_text(source)
@@ -492,6 +489,29 @@ call("evalBatch", [dict(dag=d, samples=list(rows_for(d)))])"""),
                            "handlers = [compare]\nhandler = partial(compare, old)\n"
                            "fields = [record.samples]\n", lambda line, _: lines.add(line), None)
         self.assertEqual(lines, {1, 2, 3, 4})
+
+    def test_interpreters(self):
+        """An expected answer comes from a stated table or from the product, not from a second implementation in Python."""
+        for filename, source in [
+            ("tests/test_x.py", "import byte_model"),
+            ("tests/test_x.py", "from float_model import run"),
+            ("tests/test_x.py", "from tests import float_reference as ref"),
+            ("tests/float_text_model.py", "X = 1"),
+            ("tests/test_x.py", "def reference(op, x, y): pass"),
+            ("tests/test_x.py", "class A:\n    def test_the_verdicts_agree_with_langref(self): pass"),
+            ("tests/test_x.py", "OPS = {'G_SUB': lambda x, y: x - y, 'G_AND': lambda x, y: x & y}"),
+            ("tests/test_x.py", "OPS = dict(G_SHL=(2, lambda x, y: x << y), G_UREM=(2, lambda x, y: x % y))"),
+        ]:
+            with self.subTest(source=source):
+                errors = []
+                gate.python_source(source, lambda _, msg: errors.append(msg), filename)
+                self.assertIn("interpreter of MIR in Python", str(errors))
+        for source in ["ROWS = {'G_SUB': (5, 2, 3), 'G_AND': (6, 3, 2)}", "EDITS = {'swap': lambda x: x[::-1], 'end': lambda x: x + 'a'}",
+                       "BODY = {'low': lambda n: f'<{n // 2} x s8>'}"]:
+            with self.subTest(source=source):
+                errors = []
+                gate.python_source(source, lambda _, msg: errors.append(msg), "tests/test_x.py")
+                self.assertEqual(errors, [])
 
     def test_static_provenance(self):
         with tempfile.TemporaryDirectory() as tmp:

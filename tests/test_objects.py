@@ -1,7 +1,7 @@
 """Object identity and alignment facts in the function theorem (28A01, 28A04, 28A07, 28A08).
 
 `Theorems` checks GMIR/Pointer.lean. The production groups run the pairs of object_cases.py through `gmir diff` and strict
-replay, and compare each verdict with `run`, an interpreter of the MIR text that uses nothing of the pipeline. `Import` tests
+replay. `Import` tests
 the trusted reader without Lean proofs.
 """
 import re
@@ -10,112 +10,10 @@ import unittest
 import object_cases
 import region_fixtures as fx
 import test_flags
-from flag_cases import OPEN, REFUTED
+from flag_cases import OPEN
 
 SOURCE = (fx.ROOT / "GMIR/Pointer.lean").read_text()
 AXIOMS = {"propext", "Classical.choice", "Quot.sound"}
-WIDE = "$vgpr0_vgpr1"
-# Size and alignment in bytes. The objects of one list have no common byte.
-GLOBAL = {"@a": (64, 16), "@b": (8, 8), "@w": (8, 8), "@c": (32, 32)}
-# Objects whose address the compiler selects. A witness can show another address if the difference does not depend on it.
-LDS = {"@u": (128, 16), "@s": (8, 8)}
-# `!absolute_symbol` gives the address of these objects.
-FIXED = {"@u": 16, "@s": 64, "@llvm.amdgcn.module.lds": 16}
-
-
-def width(ty):
-    return int(ty[1:]) if ty[0] == "i" else {0: 64, 1: 64, 3: 32, 4: 64, 5: 32}[int(ty[1:])]
-
-
-def frame_objects(lines):
-    """The size and the alignment of each frame object, from the stack table. The index names the object."""
-    rows = (re.search(r"^stack: id: (\d+), .*size: (\d+), alignment: (\d+)", x) for x in lines)
-    return {"%" + m[1]: (int(m[2]), int(m[3])) for m in rows if m}
-
-
-def layout(frame):
-    """One possible address for each object: aligned, not zero and apart from the other objects.
-
-    The frame objects follow each other from one base, in the order of the index (PrologEpilogInserter.cpp). A
-    scavenging slot of 4 bytes can be before them.
-    """
-    found, at = dict(FIXED), 0x1004
-    for name in sorted(frame, key=lambda x: int(x[1:])):
-        size, align = frame[name]
-        found[name] = -(-at // align) * align
-        at = found[name] + size
-    at = 0x2000
-    for name in sorted(GLOBAL):
-        size, align = GLOBAL[name]
-        at = -(-at // align) * align
-        found[name], at = at, at + size
-    return found
-
-
-def run(lines, inputs, objects):
-    """The value that the function returns. None is poison. `inputs` has the registers and `objects` the addresses."""
-    lines = [x for x in lines if not x.startswith("stack: ")]
-    regs, at, block, came = {}, 0, "bb.0", None
-    while True:
-        line = lines[at]
-        at += 1
-        if line.endswith(":"):
-            block, came = line[:-1], block
-            continue
-        if line.startswith("$"):
-            return regs[re.search(r"%\d+", line)[0]]
-        if line.startswith("G_BR"):
-            if line.startswith("G_BRCOND"):
-                taken = regs[re.search(r"%\d+", line)[0]]
-                assert taken is not None
-                if not taken:
-                    continue
-            at = lines.index(line.split("%")[-1] + ":")
-            continue
-        name, ty, text = re.fullmatch(r"(%\d+):_\((\w+)\) = (.*)", line).groups()
-        size, args = 1 << width(ty), re.findall(r"%\d+", text)
-        op = re.search(r"COPY|G_[A-Z_]+", text)[0]
-        values = [regs[x] for x in args] if op != "G_PHI" else []
-        if op == "G_PHI":
-            regs[name] = regs[dict(re.findall(r"(?:, )?(%\d+)\(\w+\), %(bb\.\d+)", text) and
-                                   [(b, r) for r, b in re.findall(r"(%\d+)\(\w+\), %(bb\.\d+)", text)])[came]]
-        elif op == "COPY" and not args:
-            regs[name] = inputs[text.split()[1]] % size
-        elif op == "G_CONSTANT":
-            regs[name] = int(text.split()[-1]) % size
-        elif op in ("G_FRAME_INDEX", "G_GLOBAL_VALUE"):
-            regs[name] = objects[re.sub(r"^%stack\.(\d+).*", r"%\1", text.split()[1])]
-        elif op == "G_SELECT":
-            # Poison of the other operand has no effect.
-            regs[name] = None if values[0] is None else values[1] if values[0] else values[2]
-        elif None in values:
-            regs[name] = None
-        elif op == "G_PTR_ADD":
-            regs[name] = sum(values) % size
-        elif op == "G_SUB":
-            regs[name] = (values[0] - values[1]) % size
-        elif op == "G_XOR":
-            regs[name] = values[0] ^ values[1]
-        elif op == "G_PTRMASK":
-            regs[name] = values[0] & values[1]
-        elif op == "G_ASSERT_ALIGN":
-            regs[name] = None if values[0] % int(text.split()[-1]) else values[0]
-        elif op == "G_ICMP":
-            assert "intpred(eq)" in text or "intpred(ne)" in text
-            regs[name] = int((values[0] == values[1]) == ("intpred(eq)" in text))
-        elif op == "G_LSHR":
-            regs[name] = values[0] >> values[1]
-        elif op == "G_MERGE_VALUES":
-            regs[name] = values[0] | values[1] << 32
-        elif "nonnull " in text and values[0] == ((1 << 32) - 1 if f"{args[0]}:_(p3)" in " ".join(lines) else 0):
-            regs[name] = None
-        elif op == "G_ADDRSPACE_CAST" and ty == "p3":
-            regs[name] = values[0] % size if values[0] else size - 1
-        elif op == "G_ADDRSPACE_CAST" and f"{args[0]}:_(p3)" in " ".join(lines):
-            regs[name] = 0 if values[0] == (1 << 32) - 1 else inputs["$src_shared_base"] >> 32 << 32 | values[0]
-        else:
-            assert op in ("COPY", "G_ZEXT", "G_ADDRSPACE_CAST", "G_BITCAST", "G_PTRTOINT", "G_INTTOPTR", "G_TRUNC"), op
-            regs[name] = values[0] % size
 
 
 class Theorems(test_flags.Comparison, unittest.TestCase):
@@ -145,27 +43,6 @@ class Production(test_flags.Pairs):
     SHARDS = 1
     MODULE = staticmethod(object_cases.module)
     GAPS = {}
-
-    def test_the_verdicts_agree_with_langref(self):
-        def differs(source, target, point):
-            a, b = run(source, *point), run(target, *point)
-            return a is not None and a != b
-        for name, (source, target, expected) in self.cases.items():
-            if expected == OPEN:
-                continue
-            with self.subTest(name):
-                frame = frame_objects(source)
-                self.assertEqual(frame, frame_objects(target))
-                if expected != REFUTED:
-                    state = {WIDE: 16, "$vgpr0": 16, "$vgpr2": 1, "$src_shared_base": 1 << 32}
-                    self.assertFalse(differs(source, target, (state, layout(frame))))
-                    continue
-                given = self.rows[name]["function"]["inputs"]
-                # An aperture is no input of the witness. The difference exists for each aperture.
-                self.assertNotIn("$src_shared_base", given)
-                state = {"$vgpr2": 0, "$src_shared_base": 1 << 32, **given}
-                # The driver has no counterexample with the address of an object, so the state has no object.
-                self.assertTrue(differs(source, target, (state, {})), given)
 
     def test_an_open_pair_names_its_gap(self):
         self.assertEqual({k for k, v in self.cases.items() if v[2] == OPEN} - set(self.gaps), set(self.GAPS))
