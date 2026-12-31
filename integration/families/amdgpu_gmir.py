@@ -1,4 +1,4 @@
-"""AMDGPU pre-ISel value models. See docs/phase211/semantic-extensions.md."""
+"""AMDGPU pre-ISel value models."""
 from family import Extension, Family, Strategy
 from . import _amdgpu_float, _amdgpu_integer, _amdgpu_intrinsics, _amdgpu_ubyte
 

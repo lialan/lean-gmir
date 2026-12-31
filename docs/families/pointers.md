@@ -16,5 +16,4 @@ the module, and the other side for the objects that both sides share.
 | `G_ASSERT_ALIGN` | The operand, or poison |
 
 `refutation` rejects a counterexample that needs an impossible place of an object, or whose difference depends on this place.
-The proofs are in `GMIR/Pointer.lean`. [Pointers](../phase28/pointers.md) has the rules, the assumptions, the limits and
-the sources.
+The proofs are in `GMIR/Pointer.lean`.

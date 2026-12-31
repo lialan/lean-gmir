@@ -15,7 +15,7 @@ A frame object is not observed, because its lifetime ends at the return. This ne
 function (`frame_values`). Each other use of the address is the gap `escaped-object`. The two graphs and this rule
 give the contract. No document of a search and no instruction of one side can make it smaller.
 
-The memory part of the comparison contract (28G06). docs/phase28/architecture.md defines each value of `MODEL`. The part
+The memory part of the comparison contract (28G06). The part
 is in the contract, thus in its digest, in the semantic key and in each evidence manifest, and strict replay calculates it
 again from the stored MIR. Each pair with a memory effect or a pointer has it, and `accesses` says which. Only a pair whose
 effects all have a model has the observation (`observed`, `spaces`, `premises`, `frames`). Without the observation a pair with
@@ -26,7 +26,6 @@ Sources. The line numbers are those of the LLVM checkout dad0d102e174. The model
 has the same text. The directories: llvm/lib/CodeGen has Machine*.cpp, llvm/lib/CodeGen/GlobalISel has LegalizerHelper.cpp,
 llvm/lib/Target/AMDGPU has AMDGPU.h, AMDGPUAliasAnalysis.cpp and AMDGPULegalizerInfo.cpp, llvm/include/llvm/Target has
 GenericOpcodes.td, llvm/docs has LangRef.md and AMDGPUUsage.md, and llvm/docs/GlobalISel has GenericOpcode.md.
-docs/phase26/coverage.json has the quotes for `stores` and `constants`, and tests/test_memory_registry.py compares them.
 
 * llvm/lib/TargetParser/TargetDataLayout.cpp:249-253: the widths, and the non-integral spaces 7, 8 and 9.
 * llvm/include/llvm/Support/AMDGPUAddrSpace.h:198-209, getNullPointerValue: -1 for private, local, region and VGPR, and 0 for each other space.

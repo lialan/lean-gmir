@@ -13,7 +13,7 @@ Four concepts, each with one definition:
 | observation policy | `ObservationPolicy` in `MemoryModel.lean`, `MemoryContract.observes` in `MemoryProgram.lean` | the memory that a caller can see |
 
 The state is a map from a store and an address to a byte. A byte is eight bits or poison. It is never `undef`: the
-contract has this assumption about the entry state (`bytes`), and docs/phase28/architecture.md has the consequences.
+contract has this assumption about the entry state (`bytes`).
 
 * The address spaces 0, 1 and 4 have one store, because their pointers name the same bytes. The spaces
   3 and 5 have one store each. A flat address of local or private memory names a byte of another store, so

@@ -114,7 +114,6 @@ one statement and must name a heading of this document.
 | `_expansion.checked`, `_amdgpu_float.application`, `obligation` | f, a | Recount sites from MIR and check each emitted site with `AMDGPUFloat.checked` during generation and strict replay. |
 | `region_pointer.lower` | f, a | Require integral address layout and scalar field type ties. Reuse the checked fields operations without changing the operands. |
 | `region_vector_ops.accepts`, `emit`, `field` | f, a | Divide the literal bit offset by the lane width exactly. Only complete elements enter the existing subvector projection and insertion rules. |
-| `diagnosis.ordered_accesses`, `field_cause`, `cause`, `family_key`, `costs`, `reconcile`, `benchmark.exact_fp_cause` | f | Classify frozen operands, offsets, registered intrinsic IDs and existing CI evidence after collection. These reports never propose a proof or a witness. |
 | `test_dfp.Evidence.test_mandatory_controls.live` | f | Follow output copy dependencies backwards to associate named transformations with their expected verdicts. |
 
 ## Pre-ISel verification G
@@ -131,7 +130,6 @@ one statement and must name a heading of this document.
 | Function | Source | Constraint or check |
 | --- | --- | --- |
 | `region_graph.Builder.operation`, `region_float.imported` | f, a | Check declared target LLTs before format erasure. The existing `ubyte_steps` theorem checks the expansion on bits. |
-| `docs/pre-isel/benchmark.package_c` | f | Reconcile frozen case IDs, function results, rejection reasons and replay with real pass provenance after collection. No input to search. |
 
 ## Pre-ISel verification Dround
 
@@ -154,7 +152,6 @@ one statement and must name a heading of this document.
 | `region_float_search.FloatComposer.values`, `old_unit`, `region_float_memory_search.recanon` | a, f | Match the previous definition and the full canonicalization site. `FPSim.recanon` checks the surviving fact and relation. |
 | `region_float_search.FloatComposer.exacts`, `number_of` | a, b, g | Compute unary constants under `FPOp.exact`. `FPOp.values_all` covers all mode readings and choice residues. |
 | `region_float.new_fold`, `recanon` | a | Reconstruct `FPSim.newConstant` and `FPSim.recanon` with their operand and frame obligations. |
-| `docs/pre-isel/benchmark.exact_fp_cause` | f | Classify the first recorded obstacle after checking evidence. No proposals or verdicts. |
 ## Pre-ISel verification E
 
 | Function | Source | Constraint or check |
@@ -194,8 +191,8 @@ regressions and quantified Lean proofs replace input sampling.
 | --- | --- | --- |
 | `family.TargetOperation.accepts`, `region_graph.resolve_extensions`, `region_replay.target_compiler` | f | Check ordered LLTs and the original target, stage and compiler identity before projection. No candidate values or new proof search. |
 | `region_capture.compiler_identity` | f | Read the compiler version line and its own build header separately. A missing revision remains unknown. |
-| `docs/gfx1250/capture.bodies`, `representation` | f | Read named functions and printed stage flags from frozen LLVM snapshots. |
-| `docs/gfx1250/capture.observed` | f | Trace explicit physical outputs through straight-line definitions and record the observed target result indices. |
+| `tests/gfx1250/capture.bodies`, `representation` | f | Read named functions and printed stage flags from frozen LLVM snapshots. |
+| `tests/gfx1250/capture.observed` | f | Trace explicit physical outputs through straight-line definitions and record the observed target result indices. |
 | `tests/test_gfx1250.Freeze.inventory` | f | Count changed pass pairs with a new target opcode on the output path. No concrete inputs or verifier hints are generated. |
 
 ## Phase 2.10 entry counterexamples
@@ -224,9 +221,6 @@ regressions and quantified Lean proofs replace input sampling.
 Both solver preferences retain the unrestricted query on a miss or conflict
 limit. Lean checks the legal entry and the full function counterexample.
 
-`FloatSearch.test_overflow_cancellation` checks satisfiability on direct
-symbolic operands in four formats. `test_truncated_overflow_preference`
-requires the preferred branch on the projected f16 and bf16 MIR pairs.
 `test_region_fused.Production.test_29b10` checks the function verdicts
 and strictly replayed witnesses for fusion and splitting. Each narrow
 operand comes from the low 16 bits of an i32 live-in. The separate product
@@ -333,7 +327,7 @@ checks to target vector regrouping. The Lean theorem states refinement
 under the model's poison rule. It does not include this extra restriction.
 The memory check tracks copies and literals in one returning block and
 declines unclassified joins. Explicit arithmetic packing follows the
-[integer rules](phase27/vector-operations.md#bit-conversions).
+integer rules.
 
 Proof composition precedes the function query. An unconfirmed model, an
 unchecked UNSAT result or a resource limit cannot prove refinement. A
@@ -436,8 +430,8 @@ There were no interrupted commands. The UNKNOWN for
 `test_load_global_v32s1_align4` reached the structural `instructionsPerSide`
 limit with 160 target operations. Replay duration was not recorded.
 
-The tracked `docs/phase28/workloads.py read` passed on `legalizer-final`.
-It checks the frozen captures and counts, mandatory proofs, exact set of
+The check of the saved run `legalizer-final` passed.
+It covers the frozen captures and counts, mandatory proofs, exact set of
 refuted stores and strict replay. The following provisional classification
 covers all changes in the four load workloads and `legalize-store`.
 
@@ -446,13 +440,13 @@ covers all changes in the four load workloads and `legalize-store`.
   open. Four local differences depend on a free port across a
   nondeterministic padding lane. They establish no reachable
   function difference. The loss ledger includes these four local changes.
-- [Phase 2.10 B](phase210/entry-contract.md) withdraws these historical
+- Phase 2.10 B withdraws these historical
   witnesses under `gmir-entry-v2`. The three store witnesses require a **partly poison vector**. Lane 0 is
   zero and lanes 1 through 3 are poison. The old vector store defines byte
   0. Packing with `G_AND`, `G_SHL` and `G_OR` poisons the entire new word.
   This says nothing about a miscompile on a fully defined input. The
   `bitcast-poison` restriction still blocks the ambiguous `v8s16` bitcast.
-  [Phase 2.10 C](phase210/packing.md) requires three new proofs under the defined
+  Phase 2.10 C requires three new proofs under the defined
   physical entry and no-other-agent assumptions. The table below retains the P0 run.
 
 | Function | Saved | Accept | Cause |
@@ -717,7 +711,6 @@ The saved verification times were 10.424 s and 5.922 s. Replay added
 | integration/region_cycle.py | witness | Guessed a repeated state from a trace | refute **b,e** | Check a reachable cycle and its preservation. A timeout gives no behavior |
 | integration/region_memory_search.py | entries | Generated register and memory states | Deleted | Solve register, address, permission and byte constraints jointly |
 | integration/region_memory_search.py | refutation | Tried concrete memory witnesses | symbolic_memory.refute and refutation **b,c** | region_memory.check_refutation checks the complete memory witness and endings |
-| docs/phase28/workloads.py | store_sources, packed_difference | Counted defined lanes only | Structural facts **f** | Follow strict packing operands to an observed byte in an existing Lean refutation and its replay. No input discovery |
 | integration/region_pointer.py | require_each_place.evaluate | Transferred abstract addresses | transfer **d** | Track possible dependence on placement. layout_constraints restricts proposals and Lean checks the original claim |
 
 ## Rewrites and worker
@@ -951,16 +944,6 @@ The new tests use named MIR regressions and Lean proofs for parallel PHIs, overf
 
 The independent checks are general signed integer, poison and repeated-choice theorems and named MIR regressions.
 
-## Pre-ISel verification
-
-| Function | Source | Constraint or check |
-| --- | --- | --- |
-| `preisel.pass_list`, `requests`, `freeze`, `collect`, `compiler`, `machine` | f | Read the pinned pass boundaries and record both compiler outputs and verifier diagnostics on the original source. |
-| `preisel.historical`, `archives`, `split`, `pairs` | f | Bind supplied bytes to the existing ledgers and enumerate all named MachineFunctions. |
-| `preisel.intrinsic_id`, `Inventory.test_intrinsic_scopes` | f | Read complete MIR intrinsic IDs. Check the frozen scopes and exclusions against the signatures and effects in pinned IntrinsicsAMDGPU.td. |
-| `preisel.output_copies`, `facts`, `group`, `scope`, `inventory`, `denominators`, `load` | f | Index printed operands, effects, control flow, representations and identities independently of proof success. |
-| `benchmark.partition`, `produce`, `result_of`, `validate_claim`, `read`, `summarize`, `merge` | f | Submit every frozen pair once to the unified pipeline, bind the recorded evidence to strict replay and count the decisions. Expectations never guide discovery. |
-
 ## gfx1250 opcode batch C
 
 | Function | Source | Constraint or check |
@@ -993,7 +976,6 @@ sampling. The test checks the reported witness without searching for one.
 | `families._amdgpu_ubyte.candidate`, `theorem` | f, a | Identify shift, mask and conversion nodes. Simplify the actual rule using checked shift, mask and guarded choice equalities. |
 | `region_plan.Logic.from_integer`, `symbolic_ops.operation` | b, c | Existing exact symbolic integer conversion and separation constraint on the same expanded graph. The checker and Lean confirm witnesses. |
 | `UByteBridge.encodings`, `lane`, `kernel`, `bindings` | g, a | Complete kernel decision over Fin 256, a general lane theorem and definitional checks of the ISA bindings. |
-| `docs.phase26.report.input_facts`, `classify` | f | Compare digest-checked MIR documents, original target information and refusal fields for historical reporting only. No proof or witness is selected. |
 
 Universal bit and poison proofs, the finite encoding proof and named MIR
 regressions replace sampling. No host floating point is involved.

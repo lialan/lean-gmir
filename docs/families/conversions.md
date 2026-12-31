@@ -1,7 +1,7 @@
 # Conversions between integers and floating point
 
 Declaration: [conversions.py](../../integration/families/conversions.py). Manual: [Instruction families](../families.md).
-Scope: Phase 2.9, items 29C01 to 29C07. The expected results are in [ledger.json](../phase29/ledger.json) and
+The expected results are in
 [convert_cases.py](../../tests/convert_cases.py).
 
 | Opcodes | Rounding | NaN | Infinity, or out of range |
@@ -24,7 +24,7 @@ The conversions between two formats, `G_FPEXT` and `G_FPTRUNC`, are in the famil
 These conversion keys are `derived` because graph widths alone cannot distinguish all floating-point formats.
 For conversions in the original MIR, the [floats](floats.md) family's `project` hook checks the declared types and the
 floating-point environment before emitting the keys.
-The [format rules](../phase29/formats.md#formats) allow `s32` or `i32` for `f32` and `s64` or `i64` for `f64`.
+The format rules allow `s32` or `i32` for `f32` and `s64` or `i64` for `f64`.
 At 16 bits the MIR must distinguish `f16` from `bf16`.
 
 The [checked expansion](../../integration/families/_expansion.py) also emits `G_UITOFP` for
@@ -65,7 +65,7 @@ So these operations have a meaning in each denormal mode, if the function attrib
 The step `conversion` gives the first four rules. Lean checks each condition again. The opcodes of the round trip must have the
 same sign.
 
-**Facts of integers (29C07).** The strategy `roundTrip` takes the bound from an integer fact of Phase 2.7. Such a fact is an
+**Facts of integers.** The strategy `roundTrip` takes the bound from an integer fact. Such a fact is an
 equation or a premise of the local statement: a mask, a shift, an extension or a comparison. The tactic `boundFact` proves that
 the fact gives the bound, and one of the four equations `trip_ui`, `trip_ui_sat`, `trip_si` and `trip_si_sat` removes the round
 trip. There is no second analysis of known bits. If the bound is one bit too wide, the goal stays open. A bound from a branch
@@ -79,10 +79,9 @@ These correct pairs get no verdict. `OPEN` in `convert_cases.py` has the first t
 - A round trip of an integer of more than 24 bits through `bf16`, if only a fact gives the bound (`fact_zext_i32_bf16`).
 
 These forms give no verdict, with a reason: a flag without a stated meaning, an undef operand, and a vector (29D01).
-[fastmath.md](../phase29/fastmath.md) has the flags, also `nneg` on `G_UITOFP`.
 
 `gmir verify FILE` has a different reader. A conversion with a 16-bit type without a format has no verdict there
-(`fp-format-unknown`). This was the defect `statement-s16-proved` of the ledger.
+(`fp-format-unknown`).
 
 ## Tests
 
@@ -91,7 +90,7 @@ lake env lean tests/RegionConvert.lean
 GMIR_TEST_FLOAT_LLC=LLC PYTHONPATH=tests:region-core/tests python3 -B -S -m unittest test_region_convert
 ```
 
-`LLC` is the compiler of [captures.json](../phase29/captures.json). `Compiler` gives it each function of the pairs with
+`LLC` is the compiler of [float-captures.json](../../tests/data/float-captures.json). `Compiler` gives it each function of the pairs with
 `-verify-machineinstrs`. Without it `Compiler` is skipped, or it fails if `GMIR_TEST_FLOAT_REQUIRED` is set.
 
 `float_reference.py` and `float_model.py` give the expected results and share no code with the product. The test compares each

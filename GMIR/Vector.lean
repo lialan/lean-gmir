@@ -10,8 +10,7 @@ A program has no vector registers. `integration/region_vector.py` gives each
 lane a register and writes ordinary instructions, so there is one program
 model, one refinement contract and one meaning for each scalar operation.
 
-* The first part states the typed operations. The rules and their sources are
-  in `docs/phase27/vectors.md`.
+* The first part states the typed operations.
 * `VectorOp.lower` writes the instructions, in the order of the importer.
   `VectorOp.lower_sound` proves that they compute the typed operation, for each
   number of lanes and each width, poison included, and change no other register.

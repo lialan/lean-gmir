@@ -8,5 +8,3 @@ and `G_MEMSET_INLINE` with a fixed length by instructions that already have a me
 integer types of the addresses.
 
 A form that the hook does not know stays as it is, and `region_memory.py` names its gap.
-
-[Bulk](../phase28/bulk.md) has the meaning, the theorems, the sources and the limits.

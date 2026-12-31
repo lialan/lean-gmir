@@ -339,12 +339,8 @@ sees the expanded expression and not the flag. This step is part of the
 [trusted code](supported.md#what-a-proved-result-depends-on).
 
 Functions in `gmir diff` have more flags, for example `nsz` on floating-point
-arithmetic. These pages define the meaning in a function:
-[arithmetic flags](phase26/flags.md), [shifts](phase26/shifts.md),
-[division](phase26/divisions.md), [control flow](phase26/control.md),
-[vectors](phase27/vectors.md) and [fast-math flags](phase29/fastmath.md). They are design
-records. If they disagree with [supported.md](supported.md), that page
-applies.
+arithmetic. [supported.md](supported.md)
+defines what each verdict in a function covers.
 
 ### Integral pointer addresses
 
@@ -728,8 +724,7 @@ A refuted region does not refute the function. The surrounding code might not
 produce these inputs, or it might not use the wrong bits.
 
 The function rows can contain more fields for a specific model, for example `memory`,
-`wave` or `environment`. The design records for these models are [memory](phase28/architecture.md),
-[nondeterministic values](phase26/choices.md) and [floating point](phase29/README.md).
+`wave` or `environment`.
 
 #### Diagnostics
 
@@ -1058,34 +1053,6 @@ The byte-offset check ignores event boundaries and faults. The models
 do not establish memory equivalence, loop behavior, target instruction
 semantics or the correctness of the LLVM matchers.
 
-## Checked results
-
-The original [research index](../results/b155276/results.json) records the run with
-[these checker sources](https://github.com/lialan/lean-gmir/tree/b155276).
-The [operation ledger](../results/b155276/ledger.json) links 283 declarations
-to their source locations and the historical catalog and fold records. The
-[solver inventory](../results/b155276/clients.json) lists the exercised scope
-and unresolved work for each of 18 roles.
-
-| Population | Evidence | Outcome |
-| --- | --- | --- |
-| 128 ordinary rules | [Catalog](../results/b155276/inventory.json) | 557 selected clause, 38 unselected clause and 555 DNF mappings checked |
-| 21 joint rules | [Catalog](../results/b155276/inventory.json) | 42 mappings checked |
-| 177 candidate rules | [Candidate proofs](../results/b155276/candidate-proofs.json) | 49 registry matches and 269 reconstructed proofs |
-| 1,187 historical entries | [Archive replay](../results/b155276/archive-proofs.json) | 2,224 mappings proved and 142 unresolved |
-
-The populations overlap. The index lists all open historical mappings under
-`historical.replay.unresolved`. Its `artifacts` field gives the SHA-256
-of each run file. The saved JSON reports include build identities and
-proof inputs. The programs that made them are [retired](#retired-research-workflow).
-
-The [ecfe343 checker](https://github.com/lialan/lean-gmir/tree/ecfe343)
-rechecked the [318 candidate mappings](../results/ecfe343/candidate-proofs.json)
-and the [2,366 historical mappings](../results/ecfe343/archive-proofs.json).
-It preserved all 2,224 earlier successes and proved 50 more. The remaining
-92 mappings are unresolved. This update covers those two populations only.
-The compiler measurements and full research index above remain at b155276.
-
 ## Run the library
 
 Use Linux, Git, Bash, Python 3.13 and elan with the toolchain in
@@ -1170,19 +1137,9 @@ The programs that compared the Lean library with the rule synthesizer
 [gisel-egraph-synth](https://github.com/lialan/gisel-egraph-synth/tree/a7472983dd51748e8c1a8669f1335991f7c5cd4b)
 and with a compiler plugin are no longer in this repository. The revision
 [463b4c95](https://github.com/lialan/lean-gmir/tree/463b4c95) is the last one
-that has them, and its reference page tells how to run them. The saved reports
-are in [results](../results).
-
-The [saved theorems](../results/b155276/Logic.lean) and
-[axiom report](../results/b155276/logic.json) cover 29 mappings of the first
-seven logic rules at [b155276](https://github.com/lialan/lean-gmir/tree/b155276).
-To check the theorems, run the following commands after `lake build`. The
-output pairs each zero-based theorem index with its transitive axioms.
-
-```sh
-lake env leanchecker GMIR RegionCore
-lake env lean results/b155276/Logic.lean
-```
+that has them. Its reference page tells how to run them, and its directory
+[results](https://github.com/lialan/lean-gmir/tree/463b4c95/results) has the
+saved reports.
 
 [Intrinsic.lean](../integration/Intrinsic.lean) relates the gfx1100 adapter
 to the generic Lean operations for defined inputs. It checks 24-bit
@@ -1216,46 +1173,3 @@ None of those three packages enters this import closure.
 The pinned license files identify Lean and Coinductive as Apache 2.0
 and VeIR as Apache 2.0 with LLVM exceptions. The optional bridge keeps
 these extra imports out of the standalone checker.
-
-### Historical measured limits
-
-The [cold catalog run](../results/b155276/catalog-timing.json) and
-[checked comparison](../results/b155276/checked-comparison.json) use
-[b155276](https://github.com/lialan/lean-gmir/tree/b155276).
-The [earlier run](../results/9e5b415) predates patch 13, which requires all
-requested schedules outside discovery. Both ordinary runs checked singleton
-schedules. Each historical row covers five cold process pairs. Times include
-initialization, the Lean kernel audit and proof replay on the Lean side.
-The last column reproduces the historical interval for the mean wall-time
-difference in seconds. Current runs report the observed range. Negative
-differences favor Lean.
-
-| Workload | Obligations | Z3 mean (s) | Lean mean (s) | Lean minus Z3 (s) |
-| --- | ---: | ---: | ---: | ---: |
-| Ordinary | 1,150 | 18.00 | 9.20 | −9.08 to −8.51 |
-| Joint | 42 | 0.76 | 8.51 | 7.68 to 7.84 |
-| Candidates | 318 | 5.18 | 22.92 | 17.30 to 18.28 |
-
-The joint and candidate groups missed the provisional throughput and
-latency limits. All three groups exceeded the peak process RSS limit.
-Peak process RSS ranged from 2,128 to 2,170 MiB for Lean across the
-three groups and was 153 MiB for the oracle. Registry initialization
-and checking took 8.30 seconds on average for the joint group. Five pairs
-give little information about tail latency. Other verification jobs ran
-on this machine during the measurement. These measurements cannot establish
-campaign throughput.
-
-The ordinary group has 1,152 branches across 1,150 obligations.
-In the raw timings, `certificateBytes` counts serialized registry replies.
-For candidates this covers 49 mappings. The other 269 required kernel
-reconstruction, recorded separately under `kernelProofs` and `proofDigest`.
-
-For the [earlier AArch64 pilot](../results/9e5b415/mibench-results.json), 33 files across three splits produced 165 triples
-of pass-off, historical and shift-only runs. Both enabled arms preserved
-instruction count, code bytes and fallback behavior on each file.
-All three arms fell back for `bmh_init` and `bmhi_init` in the validation split.
-The observed shift in `bstr_i.ll` produced no measured code size saving.
-The external MiBench split is separate from the unqualified release
-portfolio. The measurements cover compilation only.
-
-The raw files record machine-specific timings and binary identities.

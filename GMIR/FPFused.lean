@@ -124,7 +124,7 @@ def coins (f : FPFormat) : FPFused → Nat
 
 end FPFused
 
-/-- The value of G_FMA. The pin has two texts for `bf16`, the open point `bf16-fused` of docs/phase29/forms.json:
+/-- The value of G_FMA. The pin has two texts for `bf16`, the open point `bf16-fused` of tests/data/float-forms.json:
 
     * `APFloat::fusedMultiplyAdd` and the packed instructions have one rounding (`twice = false`).
     * AMDGPULegalizerInfo.cpp, `widenScalarFor({BF16}, F32)`: G_FPEXT, G_FMA of `f32` and G_FPTRUNC, so two roundings. -/

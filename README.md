@@ -280,11 +280,6 @@ For AMDGPU, [`IntrinsicsAMDGPU.td`][intrinsics] declares the signatures.
 The [opcode matrix](docs/opcode-matrix.md) lists the generic opcodes of the pinned LLVM and
 the support in the current `gmir`.
 
-An older [semantic audit](docs/audits/generic-mir-2026-12.md) of December 2026 covers
-revision [7614052](https://github.com/lialan/lean-gmir/tree/7614052deb8cb9c9ed211fbf33771fb4b88632be). It
-tested the Python reader of that revision, which is no longer a part of `gmir`. Do not use its counts
-for the current tool.
-
 ### Historical compiler samples and Lean checks
 
 These numbers are from retired collection tools at revision
@@ -302,7 +297,7 @@ across [120 generic opcodes](integration/opcheck.py) and
 | Strict floating point | 9 | 92,394 | Rounding modes, 58,320 exception masks |
 | Non-strict floating point | 16 | 25,116 | Fused multiply-add, min/max with NaNs |
 | Unary floating point | 14 | 5,010 | Rounding, conversion to integers |
-| **Generic GMIR subtotal** | **120** | **150,123** | [Per-opcode counts](results/b155276/ledger.json) |
+| **Generic GMIR subtotal** | **120** | **150,123** | [Per-opcode counts](https://github.com/lialan/lean-gmir/blob/463b4c95/results/b155276/ledger.json) |
 | AMDGPU intrinsics | 10 | 2,404 | 24-bit multiplication, bit extraction, `frexp` |
 
 The Lean kernel verified that the models of LLVM's constant folds and
@@ -323,11 +318,6 @@ A [Lean proof](tests/Trust.lean) checks that the generic model returns
 the number for either operand order when exactly one input is NaN.
 [Regression tests](tests/test_opcheck.py) cover the distinct `_IEEE`
 rules at 16, 32 and 64 bits.
-
-Separately, the [audit at 7614052](docs/audits/generic-mir-2026-12.md) paired all 2,046 binary16 NaN encodings with
-six values (+0, −0, 1, +∞, −∞ and the negative subnormal `0x8001`).
-Both operand orders passed for all four opcodes. These **98,208 checks**
-are outside the compiler sample total.
 
 ## Further reading
 

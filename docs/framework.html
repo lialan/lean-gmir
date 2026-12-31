@@ -97,8 +97,8 @@
       <p lang="zh">对每条入边分别证明 <code>v &amp; 63 = v</code>。bb.1 的 15 已清除高位，bb.2 重复应用 63 不会改变值。Lean 用 <code>FactFlow.deduce</code> 将这两条事实传过 PHI。区域可以使用该事实，调用者无需增加前提。</p>
       <p lang="en"><b>Break the proof.</b> Feed %1 directly into the PHI on bb.2 in both programs. With %0 = 100 and %1 = 64, the unsigned comparison routes execution to bb.2. The old result is 100 and the new one is 36. The witness now reaches the return.</p>
       <p lang="zh"><b>让反例变得可达。</b>在两个程序中，将 bb.2 的 PHI 输入都换成未经掩码的 %1。取 %0 = 100、%1 = 64，无符号比较使程序进入 bb.2。旧程序返回 100，新程序返回 36，此时反例确实会影响返回值。</p>
-      <p lang="en">The <a href="https://github.com/lialan/lean-gmir/blob/main/docs/phase27/batch-a.md">regression record</a> documents the two outcomes. In the native graph, each PHI input retains its predecessor and operand index.</p>
-      <p lang="zh"><a href="https://github.com/lialan/lean-gmir/blob/main/docs/phase27/batch-a.md">回归记录</a>列出了两个结果。原生图为每个 PHI 输入保留前驱和操作数编号。</p>
+      <p lang="en">In the native graph, each PHI input retains its predecessor and operand index.</p>
+      <p lang="zh">原生图为每个 PHI 输入保留前驱和操作数编号。</p>
     </section>
     <section id="control">
       <div class="kicker">03 / Control flow</div>
@@ -125,7 +125,6 @@
       <p lang="zh">保持 x = y = 5，将新条件改为 <code>ugt</code>。原分支到达 bb.1，返回 6。新分支到达 bb.2，返回 4。这里展示的是单组输入的计算。</p>
       <p lang="en">The checker validates the complemented guard, matches the successors, then checks the PHI operands on each matched edge. All PHIs on an edge read the same pre-edge state. A poison branch condition causes immediate UB in this model, which the concrete example omits.</p>
       <p lang="zh">检查器验证互补条件、匹配后继，再检查配对边上的 PHI 操作数。同一条边上的所有 PHI 都从更新前的状态读取。模型中对 poison 条件分支会触发立即未定义行为，交互示例只演示有定义的整数。</p>
-      <a href="https://github.com/lialan/lean-gmir/blob/main/docs/phase26/control.md#branches-with-exchanged-successors"><span lang="en">Branch proof rules</span><span lang="zh">分支证明规则</span> ↗</a>
     </section>
     <section id="loop">
       <div class="kicker">04 / Induction</div>

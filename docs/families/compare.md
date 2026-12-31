@@ -10,4 +10,3 @@ Declaration: [compare.py](../../integration/families/compare.py). Manual: [Instr
 
 The flag `unpredictable` of `G_SELECT` is about speed only, so it does not change the value (LangRef.md).
 A comparison result or a condition with more than one bit is in [truths](truths.md).
-[Control flow](../phase26/control.md) has the poison rules of `G_SELECT`.

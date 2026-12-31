@@ -17,8 +17,7 @@ adapter for GMIR.
 checker and strict replay all call it. `binding/audit.py` then lists every
 place in both programs where a value, an edge or an effect matters, and
 demands unchanged context, a region port, a justified deletion or a named gap
-for each. Neither file imports the search. [The Phase 01.1
-audit](../docs/phase01-hardening.md) explains what stays trusted.
+for each. Neither file imports the search.
 
 `alignment`, `discovery` and `planner` do not import each other. The caller passes
 the first two to the planner. `binding`, `graph`,
@@ -101,7 +100,6 @@ python3 -B -S -m unittest discover -s region-core/tests -p 'test_*.py'
 GMIR_LONG=1 python3 -B -S -m unittest discover -s tests -p 'test_region*.py' -v
 python3 -B -S region-core/scripts/bench_phase1.py gmir > gmir-bench.jsonl
 python3 -B -S region-core/scripts/bench_phase1.py synthetic > transport-bench.jsonl
-python3 -B -S tests/bench_regions.py > region-count-bench.jsonl
 REGION_FUZZ=20000 python3 -B -S -m unittest discover -s region-core/tests -p test_fuzz.py
 ```
 
@@ -130,7 +128,7 @@ Lean theorem about both complete functions:
 theorem composed : GMIR.Program.Refines Composition.old Composition.new
 ```
 
-`Program.Refines` is the [behavioral contract](../docs/phase26/refinement.md):
+`Program.Refines` is the [behavioral contract](lean/RegionCore/Behavior.lean):
 from each shared entry state, the old function allows each behavior of the new
 one. If the old function returns, the new function returns and each observed
 value refines the old one. If the old function does not end, the new function
@@ -164,8 +162,7 @@ The pipeline has an untrusted and a trusted half.
 
 If this gives no theorem, `integration/region_facts.py` proposes a composition that
 uses facts of the old side: definitions before a region and branch conditions.
-`integration/region_context.py` renders them. [Contextual facts](../docs/phase27/facts.md)
-has the rules.
+`integration/region_context.py` renders them.
 
 A relation has a kill set, pairs `old ⊑ new` and constants. The kill set is a
 bit set held in one number, so a check does not grow with the function. Each

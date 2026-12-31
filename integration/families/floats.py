@@ -14,8 +14,8 @@ integration/float_ops.py has the three operations with an expression of their ow
   by zero has a result. The site records the denormal modes.
 * G_FMA and the eight minimum and maximum operations also have a site (float_wide.py). The key of a minimum or maximum operation
   names its modes, as in `G_FMINNUM:f32:preservesign:preservesign`. The pin does not say if the operation obeys them (the open point
-  `flush-minmax` of docs/phase29/forms.json), so a claim holds for both readings. In `bf16` the legalizer makes three steps with
-  three flushes, so another mode is refused there (see openForms in docs/phase29/ledger.json).
+  `flush-minmax` of tests/data/float-forms.json), so a claim holds for both readings. In `bf16` the legalizer makes three steps with
+  three flushes, so another mode is refused there (see openForms in tests/data/float-ledger.json).
   The other formats use FPModed for arithmetic and G_FMA.
 * G_FMAD is G_FMUL and then G_FADD, with one rounding each (GenericOpcodes.td, `LegalizerHelper::lowerFMad`). So it becomes these
   two instructions (`fmad_steps` in GMIR/FPWideRules.lean). They read a register without a value one time: `ChoiceProgram.uses` in

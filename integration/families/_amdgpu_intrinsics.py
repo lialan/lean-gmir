@@ -1,4 +1,4 @@
-"""Intrinsic IDs at the pre-ISel boundary. See docs/pre-isel/limitations-G.md."""
+"""Intrinsic IDs at the pre-ISel boundary."""
 from family import TargetOperation
 
 

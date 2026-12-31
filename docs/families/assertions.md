@@ -9,5 +9,4 @@ Declaration: [assertions.py](../../integration/families/assertions.py). Manual: 
 
 `expand` gives the value with other operations, so Lean has no constructor for them. `mir.py` reads the assertions of a
 local statement with its own rule, and `fixed.py` writes the same nodes. The family [pointers](pointers.md) writes the pointer
-form of `G_ASSERT_ALIGN` in the function path. [Joins and assertions](../phase27/joins.md) has the sources and the meaning of a wrong
-promise.
+form of `G_ASSERT_ALIGN` in the function path.

@@ -5,7 +5,7 @@ from .graph.relate import exit_form
 from .storage import shared_inputs
 
 DIRECTION = "new_refines_old"
-# The theorem `BehaviorRefines` (docs/phase26/refinement.md). Evidence of the retired label
+# The theorem `BehaviorRefines`. Evidence of the retired label
 # `source_returns_implies_target_returns` does not state it, and the schema rejects that label.
 REFINES = "behavioral_refinement"
 TOTAL = "total_on_admissible_inputs"

@@ -16,7 +16,6 @@ exit codes, wall time and memory measurements under `.build/clean-*`.
 Warm runs reuse `.build/warm`. The production GMIR package stays independent.
 Only this test package imports the other four libraries.
 
-The tracked lock records the [acceptance baseline](acceptance-report.md).
 A Git commit cannot embed its own SHA. The script copies the Lake files
 and replaces the historical GMIR revision with the full SHA of the
 enclosing checkout in those copies. It checks the resulting pins against

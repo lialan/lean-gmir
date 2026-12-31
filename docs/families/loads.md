@@ -11,11 +11,9 @@ value, because a vector access needs the lanes. A form that it does not know sta
 | --- | --- |
 | `G_INDEXED_LOAD`, `G_INDEXED_ZEXTLOAD`, `G_INDEXED_SEXTLOAD` | `G_PTR_ADD`, then the load at the new address (pre-indexed) or at the base (post-indexed) |
 
-Scalar loads and vector accesses need no rewrite: `region_memory.py` gives them their effect ([Loads](../phase28/loads.md),
-[Stores](../phase28/stores.md)). The proofs are in
-`GMIR/MemoryForms.lean` and `GMIR/MemoryVector.lean`. [Forms](../phase28/forms.md) has the rules, the limits and the acceptance.
-[Resize](../phase28/resize.md) has vector stores.
+Scalar loads and vector accesses need no rewrite: `region_memory.py` gives them their effect. The proofs are in
+`GMIR/MemoryForms.lean` and `GMIR/MemoryVector.lean`.
 
-[Byte packing](../phase210/packing.md) uses [the family rule](../../integration/families/_packing.py)
+Byte packing uses [the family rule](../../integration/families/_packing.py)
 and `GMIR/PackedStore.lean` to compare a vector store with a masked, shifted scalar store.
 The sequential proof uses the defined physical entry contract and excludes interference by other agents.

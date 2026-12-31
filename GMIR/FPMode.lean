@@ -15,7 +15,7 @@ Environment". A mode has two parts, and `f32` can have its own mode.
 A bit operation (`fneg`, `fabs`, `bitcast`, a copy) does not depend on the mode.
 
 The sources of the pin do not agree on three points (`openPoints` in
-docs/phase29/forms.json, `flush-widened` and `flush-canonicalize`). Each one is a
+tests/data/float-forms.json, `flush-widened` and `flush-canonicalize`). Each one is a
 field of `FPEnv`, so a claim holds for each reading.
 -/
 

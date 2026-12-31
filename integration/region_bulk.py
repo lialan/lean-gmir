@@ -18,10 +18,10 @@ takes only the alignment and the address space from them, and the range from the
 An operation with a detail that this file does not know stays as it is, and region_memory.py gives it the gap
 `unmodeled-bulk-operation`: a length that is not constant or is more than `MAX_BYTES`, a volatile operand, another
 attribute, or two parts of one frame object that overlap or have an unknown distance. G_BZERO is also one: no part of
-the AMDGPU backend has a rule for it (row bulk-bzero of coverage.json).
+the AMDGPU backend has a rule for it.
 
 **Equal ranges of an inline copy.** LangRef does not permit an overlap for llvm.memcpy.inline, and it also says that the
-behavior is that of llvm.memcpy, which permits equal ranges (row bulk-copy-inline-equal of coverage.json). So no verdict
+behavior is that of llvm.memcpy, which permits equal ranges. So no verdict
 can depend on them. `lower` writes the test of a G_MEMCPY. `reading` then removes the case of equal ranges from the side
 for which it would help the verdict: from the new side of a proof, and from the old side of a refutation. A copy between
 ranges that are known to be equal keeps the gap.

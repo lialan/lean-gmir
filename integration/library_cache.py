@@ -5,7 +5,7 @@ search. GMIR_TEST_LIBRARY_CACHE_REPLAY=1 also lets it serve the replay of new ce
 makes itself (proof.checked_results). Strict replay never calls this module.
 The key is the content of every input of the check, so a changed library, tool, module list or Lean
 setting gives a different key. Only a success is stored. If anything about the inputs or the entry is
-unclear, the caller's full check runs. See docs/phase26/library-cache.md.
+unclear, the caller's full check runs.
 """
 from concurrent.futures import ThreadPoolExecutor
 import fcntl

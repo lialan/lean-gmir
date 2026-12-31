@@ -23,7 +23,3 @@ The scalar case is a single lane. See `VectorOp.lower_sound` and
 The hook `pair` refuses two functions that read a register at the entry with different shapes, or that observe a register
 with different shapes, or that return virtual registers of different shapes. The strategy `indexed` proves
 a statement with a variable index. It runs after the case split.
-
-[Vectors](../phase27/vectors.md) and [Operations on vectors](../phase27/vector-operations.md) have the operations, the sources
-and the limits. [Vectors across blocks](../phase27/vector-flow.md) has the facts, the choices, the views of one register and
-the real passes. [Batch C](../phase27/batch-c.md) has the results of the acceptance cases.

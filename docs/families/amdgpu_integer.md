@@ -1,7 +1,6 @@
 # AMDGPU integer instructions before selection
 
-The [gfx1250 opcode batch](../gfx1250/plan.md) uses the existing
-[amdgpu-gmir-v1 extension](../phase211/semantic-extensions.md).
+These instructions use the amdgpu-gmir-v1 extension.
 The single owner [amdgpu_gmir.py](../../integration/families/amdgpu_gmir.py)
 imports the integer and byte declarations. Discovery checks uniqueness across
 all families. None of these names enters the 283 generic opcodes, the generic
@@ -10,12 +9,12 @@ standalone rewrite reader keeps its existing MINMAX3 rules. The target
 registry gives that reader no additional operations.
 
 The extension also owns `G_AMDGPU_FMED3` and `G_AMDGPU_CLAMP`.
-See [floating selection](../pre-isel/limitations-Dround.md) for the separate
-mode checks and the `AMDGPUFloat.checked` application theorem.
+They have separate mode checks and the application theorem
+`AMDGPUFloat.checked`.
 
 ## Intrinsic IDs
 
-The [Pre-ISel intrinsic contract](../pre-isel/limitations-G.md) registers
+The Pre-ISel intrinsic contract registers
 `G_AMDGPU_INTRINSIC_WORKITEM_ID_X` and `G_AMDGPU_INTRINSIC_GROUPSTATICSIZE`
 as checked reads of the workitem coordinate and machine function LDS
 size, including supplied GMIR at the model pin. `G_AMDGPU_INTRINSIC_READFIRSTLANE` and
@@ -81,7 +80,7 @@ Bare diff supplies text and leaves compiler identity null. SMIN3, the two
 medians, both scans and the four byte conversions permit supplied statements
 at the model pin. This makes no assertion about which compiler produced
 the text. Other declarations default to requiring compiler provenance.
-The [v3 contract](../phase211/checked-expansion.md) records the installed
+The v3 contract records the installed
 and required models separately. Its model digest covers all declarations.
 
 ## Existing signed minimum
@@ -121,7 +120,7 @@ The expansion uses existing revision-stable G_CTLZ or G_CTTZ, G_ICMP eq
 against an input-width zero and G_SELECT of 0xffffffff or the count. These
 integer operations have no mode-dependent inputs. The pin and model digest
 bind that interpretation even for bare diff. The four positive snapshots in
-[cases.json](../gfx1250/cases.json) additionally bind the producing pass,
+[cases.json](../../tests/gfx1250/cases.json) additionally bind the producing pass,
 compiler and byte digests. Compiler-backed comparisons still require a
 matching revision.
 
@@ -146,8 +145,7 @@ and instruction attribution remain trusted. This adds no runtime dependency,
 selected instruction, memory assumption or wave operation.
 [CI checks](../../tests/test_amdgpu_scan.py) include a successor block that
 uses the capped result, swapped scans, shared picks, a shared freeze, dead
-and independent uses, overflow poison and resealed evidence. The
-[stage record](../gfx1250/results-C.json) identifies the frozen pairs.
+and independent uses, overflow poison and resealed evidence.
 
 ## Integer medians
 
@@ -179,7 +177,7 @@ as for SMIN3. Projection and strict replay check the same application.
 word inputs against the lean-rj-isa lane functions. For halfwords it checks
 the True16 descriptors and proves equality to the lean-rj-arith element
 kernel they use with modifiers disabled. These are checks of arithmetic
-only. The [stage record](../gfx1250/results-Med3.json) gives both pins.
+only.
 
 [CI](../../tests/test_gfx1250.py) checks E1–E4 against the frozen snapshots
 and preserves `no observable output` for the original upstream functions

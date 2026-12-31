@@ -165,7 +165,7 @@ def nan_result(f, extra, ins, n):
     return f.nan(s, 1, 0)
 
 
-# The readings of the open points of docs/phase29/forms.json, as the fields of `GMIR.FPEnv`: (widened, mandated, sameSign, stepped).
+# The readings of the open points of tests/data/float-forms.json, as the fields of `GMIR.FPEnv`: (widened, mandated, sameSign, stepped).
 # `stepped` has an effect only with `widened` (`castAt_direct` in GMIR/FPMode.lean).
 READINGS = [(w, m, s, t) for w, t in ((False, False), (True, False), (True, True)) for m in (False, True) for s in (False, True)]
 CHOICES = range(4)      # The choice numbers that give each result of a pattern that is not a NaN (`GMIR.castAt_mod`).

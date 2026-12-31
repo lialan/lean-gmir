@@ -1,17 +1,14 @@
 # Floating-point formats, NaN results, denormal modes, comparison, arithmetic and fast-math flags
 
 Declaration: [floats.py](../../integration/families/floats.py). Manual: [Instruction families](../families.md).
-The sources and the limits of the other items are in [Formats](../phase29/formats.md), [Environment](../phase29/environment.md),
-[Arithmetic](../phase29/arithmetic.md), [Fused operations](../phase29/fused.md) and [Fast-math flags](../phase29/fastmath.md).
-Scope: Phase 2.9, items 29A01 to 29A12, 29B01 to 29B13, 29C01 to 29C03 and 29C08 to 29C15. The expected results are in
-[ledger.json](../phase29/ledger.json). The conversions from and to an integer are in the family [conversions](conversions.md).
+The conversions from and to an integer are in the family [conversions](conversions.md).
 This family reads their formats.
 
 | Opcodes | Meaning | Lean |
 | --- | --- | --- |
 | `G_FCEIL`, `G_FFLOOR`, `G_INTRINSIC_TRUNC` | Toward positive infinity, negative infinity and zero respectively | `FPIntegral.integral`, `FPIntegral.fixed` |
 | `G_INTRINSIC_ROUND`, `G_INTRINSIC_ROUNDEVEN` | Nearest with ties away from zero or to even | `FPIntegral.halfAway`, `FPIntegral.value` |
-| `G_FRINT`, `G_FNEARBYINT` | Nearest even in the [accepted environment](../pre-isel/limitations-Dround.md) | `FPIntegral.run` |
+| `G_FRINT`, `G_FNEARBYINT` | Nearest even in the accepted environment | `FPIntegral.run` |
 | `G_FCONSTANT` | The bit pattern of the constant | An integer constant |
 | `G_FNEG`, `G_FABS` | A change of the sign bit | `neg_xor`, `abs_and`, `sign_masks` |
 | `G_FPEXT`, `G_FPTRUNC` | One rounding, or one of a set of NaN results | `castRun`, `castRun_nan_iff`, `castValue_round` |
@@ -24,8 +21,8 @@ This family reads their formats.
 | `G_FMAD` | `G_FMUL` and then `G_FADD` | `fmadRun`, `fmad_steps` |
 | `G_FMINNUM`, `G_FMAXNUM`, `G_FMINNUM_IEEE`, `G_FMAXNUM_IEEE`, `G_FMINIMUM`, `G_FMAXIMUM`, `G_FMINIMUMNUM`, `G_FMAXIMUMNUM` | An operand, or one of a set of NaN results | `extremeRun`, `extremeRun_nan_iff` |
 
-[arithmetic.md](../phase29/arithmetic.md) has the meaning, the rules, the evidence and the limits of the comparisons and the basic
-arithmetic, and [fused.md](../phase29/fused.md) those of the last three rows. This page is about the other opcodes.
+The table has the comparisons, the basic arithmetic and the last three rows for completeness. The rest of this page is about the
+other opcodes.
 
 `G_BITCAST`, `COPY`, `G_TRUNC`, `G_ZEXT` and `G_SELECT` also accept registers with a floating-point type. They move bits.
 
@@ -100,7 +97,7 @@ the `f32` output mode in the reading `flush-widened`, and the output mode. Thus 
 evidence. Two modes give two programs, and a proof of one says nothing about the other. An operation with default modes has the
 short key.
 
-The text of the pin has open points ([README.md](../phase29/README.md)). `FPEnv` has one parameter for each of them, so a proof
+The text of the pin has open points. `FPEnv` has one parameter for each of them, so a proof
 and a refutation hold in each reading. These pairs get no verdict:
 
 - A conversion that reads a subnormal operand between `bf16` and `f32`, if the input mode of the operand format flushes
@@ -116,8 +113,7 @@ and a refutation hold in each reading. These pairs get no verdict:
 - `G_FCANONICALIZE` with an output flush and the input mode `ieee`: one text permits the flush, and one text demands it
   (`flush-canonicalize`).
 - `G_FCANONICALIZE` in the mode `positivezero`: the sign of the zero for a negative subnormal value.
-- A minimum or maximum operation that reads or returns a subnormal value, if the answer depends on the flush (`flush-minmax`,
-  [fused.md](../phase29/fused.md)).
+- A minimum or maximum operation that reads or returns a subnormal value, if the answer depends on the flush (`flush-minmax`).
 - `G_FCANONICALIZE` of `bf16`, if a mode of `bf16` or `f32` is not `ieee`: the reason is `fp-environment-open`. See the text
   below the next table.
 
@@ -125,7 +121,7 @@ and a refutation hold in each reading. These pairs get no verdict:
 
 LangRef.md gives one rounding, the input mode of the source format and the output mode of the result format. This table has the path in the
 pin for each pair of formats. A rule is a line of `AMDGPULegalizerInfo.cpp`, and a step is a line of `LegalizerHelper.cpp`. The
-rules 1186, 1188 and 1191 to 1193 have the same numbers in [forms.json](../phase29/forms.json), which cites the pin. The subtarget
+rules 1186, 1188 and 1191 to 1193 have the same numbers in [float-forms.json](../../tests/data/float-forms.json), which cites the pin. The subtarget
 changes no scalar row. `in(F)` and `out(F)` are the input mode and the output mode of the format F. The second column has the
 floating-point instructions after the legalizer, in their order. `Compiler.test_the_lowering` compares this column with the
 output of `llc` for four subtargets.
@@ -160,7 +156,7 @@ environment there is no verdict, for each operand:
 | Program of a proof or a refutation | `region_float.conversion`, and `FPInst.direct` in the type `FPProgram`: Lean has no program with this instruction in another mode |
 | Strict replay | It calculates the graph from the snapshot again, with the same functions |
 
-Stage 29-D owns the form (`openForms` in [ledger.json](../phase29/ledger.json)). `G_FCANONICALIZE` of `f16` without 16-bit
+The form has no verdict. `G_FCANONICALIZE` of `f16` without 16-bit
 instructions goes through `f32` (rule 1097), and that value is never subnormal. So the path has the results of the operation.
 
 | Rows | Product | Lean | Reference model | Cases |
@@ -268,10 +264,9 @@ two paths, and `gmir diff` refutes both directions.
 These forms give no verdict, with a reason:
 
 - An operation of `FPProgram` without a production rule, and each other floating-point operation (`unmodeled-opcode`).
-- An explicit undef operand (`fp-undef-operand`) or an unsupported vector shape. See [fixed lanes and memory](../phase29/vectors-memory.md).
-- A fast-math flag without a stated meaning on its operation (`fp-flags`). [fastmath.md](../phase29/fastmath.md) has the meaning of
-  each flag and the other forms.
-- An operation with an approximate result (`fp-approximate`, section E of the assignment, [fastmath.md](../phase29/fastmath.md)).
+- An explicit undef operand (`fp-undef-operand`) or an unsupported vector shape.
+- A fast-math flag without a stated meaning on its operation (`fp-flags`).
+- An operation with an approximate result (`fp-approximate`).
 - For a conversion or `G_FCANONICALIZE`, an environment of the table above. Sign operations and constants have no environment.
 - For `G_FCANONICALIZE` and a minimum or maximum operation of `bf16`, each denormal mode of `bf16` or `f32` that is not `ieee`
   (`fp-environment-open`).

@@ -23,14 +23,13 @@ these forms with 32 bits after the register bank selection.
 ## Range
 
 A claim about a program with `TRUTH` also says that no execution reads a value that is not 0 or 1. It uses the
-[range](../phase27/fields-and-fixed-point.md#range) of the bit fields: `Expr.truth`, with its condition in `GMIR/InRange.lean`.
+range of the bit fields: `Expr.truth`, with its condition in `GMIR/InRange.lean`.
 
 - A register from a comparison, a carry, `G_ZEXT` of one bit or `G_AND` with 1 has a proof. A PHI in a loop has one too.
 - A register that can have another value gives no verdict. The reason starts with `unspecified-result`.
 - A counterexample cannot have such a value either.
 - Poison stays poison. A branch on it is undefined behavior.
-- `TRUTH` and the operation behind it are one MIR instruction. If both read one register of `IMPLICIT_DEF`, they read one value
-  ([choices](../phase26/choices.md#one-instruction-in-several-parts)).
+- `TRUTH` and the operation behind it are one MIR instruction. If both read one register of `IMPLICIT_DEF`, they read one value.
 
 ## Proofs
 
@@ -42,7 +41,7 @@ A claim about a program with `TRUTH` also says that no execution reads a value t
 ## Limits
 
 - A wide truth value has at most 256 bits.
-- A lane of a vector has the same rule on AMDGPU ([lanes](../phase27/vector-operations.md#lanes-of-truth-values)). On AArch64 a true
+- A lane of a vector has the same rule on AMDGPU. On AArch64 a true
   lane is all ones, and the reader keeps its gap. One wide scalar condition can select between two vectors on both targets.
 
 `tests/test_truths.py` has the tests. The pairs are in `tests/truth_cases.py`.

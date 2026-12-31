@@ -18,7 +18,7 @@ Semantic sources at the model pin 37a1706d0eac1774701a0a44d9fb4fa542f56fde:
   rules for the number of lanes: the extensions and truncations, G_ICMP, G_SCMP, G_UCMP,
   G_SELECT, and "all scalars or all vectors" for a shift and a rotate. G_MERGE_VALUES has no vector form. G_UBFX and
   G_SBFX have no vector result, and the source has the type of the result. The verifier accepts a vector offset and size
-  of a scalar result, and no source gives them a meaning (AMB.BFX_VECTOR_RANGE of docs/phase27/forms.md).
+  of a scalar result, and no source gives them a meaning.
 * Utils.cpp, canCreateUndefOrPoison: no lane-wise operation here creates poison, except for
   a shift amount that is too large and for a flag. LangRef.md: these apply to each lane.
 * LangRef.md, udiv, sdiv, urem and srem: "For vectors, if any element of the divisor is zero, the operation has

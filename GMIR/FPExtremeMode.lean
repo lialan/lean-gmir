@@ -4,7 +4,7 @@ import GMIR.FPMode
 /-!
 The eight minimum and maximum operations in a denormal mode (Phase 2.9, B3, the open point `flush-minmax`).
 
-The sources of the pin do not agree (docs/phase29/forms.json):
+The sources of the pin do not agree (tests/data/float-forms.json):
 
 * LangRef.md, "denormal_fpenv": an operation reads a subnormal operand as a zero, and it can flush a subnormal result. The text
   names no exception.

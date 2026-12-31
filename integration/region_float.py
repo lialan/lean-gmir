@@ -57,7 +57,7 @@ GMIR/FPWideRules.lean those for the sites `wide`. GMIR/FPFlagRules.lean has the 
 region_float_lanes.py divides vectors into lanes, and region_float_access.py writes the loads and stores, before this
 module reads the graph. Each computed lane has its own site. Copies preserve that choice.
 
-Semantic sources: see GMIR/FPSemantics.lean and docs/phase29/formats.md.
+Semantic sources: see GMIR/FPSemantics.lean.
 """
 from copy import copy
 import re

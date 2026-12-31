@@ -14,5 +14,4 @@ other form has a rounding direction (`Operation.rounding`), and `region_choice.p
 the limits of the IR verifier is `fixed-point-scale`. A zero divisor is immediate undefined behavior, and so is a quotient
 that does not fit, if the operation does not saturate. `traps.py` does not write this condition into a local statement.
 
-The strategy `ranges` uses `GMIR/RangeFolds.lean`. [Fields and fixed point](../phase27/fields-and-fixed-point.md) has the
-sources and the range that a function claim needs.
+The strategy `ranges` uses `GMIR/RangeFolds.lean`.

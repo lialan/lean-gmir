@@ -212,7 +212,7 @@ def joined_lanes(program, graph):
 def require_whole_lanes(program, graph, entry, coins=None):
     """Raise `LookupError` if the new side of a counterexample puts poison and defined lanes in one lane.
 
-    `AMB.BITCAST_PARTIAL_POISON` of docs/phase26/coverage.json: the model makes the complete result poison. LangRef.md has this rule for
+    An open point of LangRef.md: the model makes the complete result poison. LangRef.md has this rule for
     the byte type, and for integers it says only `as if the value had been stored to memory and read back`. A proof can use the
     model, because it gives the new side less. A refutation must not depend on it. On the old side the rule only
     permits more, so a refutation holds with each other rule too.

@@ -10,5 +10,3 @@ The amount can have any width.
 | `G_USHLSAT`, `G_SSHLSAT` | A left shift, limited to the type |
 | `G_ROTL`, `G_ROTR` | A rotation. The amount is modulo the width |
 | `G_FSHL`, `G_FSHR` | A shift of two joined values. The amount is modulo the width |
-
-[Shifts](../phase26/shifts.md) has the sources and the proofs.

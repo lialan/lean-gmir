@@ -36,7 +36,6 @@ SEARCH = (
     *(f"{CORE}/{n}/*.py" for n in ("alignment", "closure", "discovery", "exec", "keys", "planner", "store")))
 OTHER = (
     "region-core/tests/**/*", "region-core/conformance/**/*", "region-core/scripts/*", "region-core/README.md",
-    "region-core/reports/*",
     "integration/*.lean", "integration/*.sh", "integration/policy.json",
     *(f"integration/{n}.py" for n in (
         "candidates", "catalog", "coverage_report", "generic", "intrinsics", "logic_audit", "opcheck")))

@@ -4,8 +4,7 @@ Declaration: [counts.py](../../integration/families/counts.py). Manual: [Instruc
 
 The result can have any width that holds the largest count of a defined input: `N` for a source of `N`
 bits, and `N - 1` for `G_CTLS` and the two `ZERO_POISON` opcodes. LLVM does not say what a count that does
-not fit gives. A function with such a type is `UNSUPPORTED` (`AMB.COUNT_NARROW` in the
-[inventory](../phase26/coverage.json)).
+not fit gives. A function with such a type is `UNSUPPORTED`.
 
 | Opcodes | Value |
 | --- | --- |

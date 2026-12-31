@@ -16,8 +16,6 @@ Each operation has one result. The operands and the result have one width. A poi
 | `G_PEXT`, `G_PDEP` | Extract mask-selected bits in increasing index order, or deposit consecutive low bits at those positions. All other result bits are zero. These opcodes postdate the frozen LLVM inventory. |
 | `G_ABS` | The absolute value. The signed minimum stays the same |
 
-[Arithmetic flags](../phase26/flags.md) has the sources and the proofs of the flags.
-
 The strategy `special` ([_special.py](../../integration/families/_special.py)) uses `GMIR/SpecialFolds.lean`. It proves the
 forms that LLVM lowers to a short sequence: averages, saturating truncations, three-way comparisons, `G_CTLS`, and
 carry-less products with a literal.
@@ -30,5 +28,5 @@ Both selected forms read EXEC and have no carry output. LLVM's
 `AMDGPU/VOP2Instructions.td` defines the no-carry forms and the tied
 `V_WRITELANE_B32`. The latter can update one returned VGPR regardless of EXEC.
 `S_CMP_EQ_U32` in `AMDGPU/SOPInstructions.td` writes SCC. Only inline constants
-are supported for these two effects. See the [function contract](../phase210/machine.md)
-for the SSA COPY and SI_RETURN requirements.
+are supported for these two effects. The function contract also has
+requirements for the SSA COPY and SI_RETURN.

@@ -10,4 +10,3 @@ Declaration: [division.py](../../integration/families/division.py). Manual: [Ins
 
 A zero divisor, a poison divisor and a signed overflow are immediate undefined behavior.
 The strategy `division` uses `GMIR/DivisionFolds.lean`. The step `narrowDiv` proves a division in a narrower type.
-[Division](../phase26/divisions.md) has the exceptional operands and the sources.

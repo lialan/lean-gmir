@@ -9,15 +9,13 @@ modules read the declarations. They have no list of operations.
 
 The [AMDGPU GMIR family](../integration/families/amdgpu_gmir.py) declares an `Extension` and owns `TargetOperation` values.
 Its namespace, version, model sources and steps determine the semantic dependencies of original operations.
-The [pure operation procedure](phase211/semantic-extensions.md#adding-a-pure-operation) covers the Lean theorem, declaration, tests and replay requirements.
 Keep these operations out of the generic opcode inventory. A target opcode can occur before selection even with a register bank.
-See the [MIN3 example](phase211/architecture.md) for the path from original reads to function composition.
 
 ## What a family declares
 
 | Subject | Field | Reader |
 | --- | --- | --- |
-| [Pre-ISel target models](phase211/semantic-extensions.md) and [contract binding](phase211/migration.md) | `Family.extension`, `TargetOperation` in `Family.operations` | `families.collect`, `region_graph.resolve_extensions`, `region_replay.project` |
+| Pre-ISel target models and contract binding | `Family.extension`, `TargetOperation` in `Family.operations` | `families.collect`, `region_graph.resolve_extensions`, `region_replay.project` |
 | Operand and type rules | `Operation.operands`, `types`, `limits`, `gap`, `declared`, `formats`, `variadic`, `literals`, `derived` | `region_graph.py`, `region_program.py` |
 | Immediate | `Operation.immediate` | `region_graph.py`, `mir.py` |
 | Results | `Operation.outs`, and one `lean` text for each result | `region_program.py` |
@@ -120,7 +118,7 @@ such an opcode no meaning. If the hook is in another family, `derived` is the na
 
 If `lower` writes several instructions for one MIR instruction, the name of each one must start with the name of the MIR
 instruction, and they must stand next to each other. Then they read one value for a register without a value, and the
-family needs no rule for it ([choices](phase26/choices.md#one-instruction-in-several-parts)).
+family needs no rule for it.
 
 ### Lines that two branches add
 

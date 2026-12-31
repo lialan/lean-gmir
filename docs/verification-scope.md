@@ -46,7 +46,7 @@ adds no scheduling, inter-wave or memory semantics to RegionCore.
 ## What a verdict states
 
 The direction stays `Behaviors(Target) ⊆ Behaviors(Source)`, under the
-[contract of Phase 2.6](phase26/refinement.md) with its rules for UB, poison, choices,
+[refinement contract](../region-core/lean/RegionCore/Behavior.lean) with its rules for UB, poison, choices,
 divergence and observations. The claim is about sequential execution of one context.
 
 A verdict makes no claim about an arbitrary concurrent environment. Example:
@@ -153,15 +153,3 @@ A successful finite model check is never a `PROVED` verdict.
 
 Until that phase starts, Quint, Veil, TLC, Apalache and Manyanlib are not dependencies of the build or
 of CI, and the Lean toolchain stays at 4.37.0.
-
-## Status of dependency markers
-
-The documents of [Phase 2.9](phase29/README.md) were written as drafts on an earlier base. Read their
-`WAITS FOR` markers with this table.
-
-| Marker | Status on 2026-12-22 |
-| --- | --- |
-| `WAITS FOR 2.6 C2` | Out of date. C2 is accepted and released with Phase 2.6. The formal stages of Phase 2.9 must connect these operations to the production entry points, with function verdicts and strict replay |
-| `WAITS FOR 2.7 A`, `WAITS FOR 2.7` | A reviewed draft exists on `main`. It is satisfied when the formal stage A of Phase 2.7 is accepted |
-| `WAITS FOR 2.9 A3` | Out of date. The formal stage A of Phase 2.9 closes it ([floats.md](families/floats.md)) |
-| `WAITS FOR 2.9 D1`, `WAITS FOR 2.9 D2` | Correct. Vectors and sequential memory. D2 does not include atomics |
