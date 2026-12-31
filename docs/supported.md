@@ -502,9 +502,16 @@ make a counterexample wrong. An open fact has these effects:
   attribute that the tool does not know, and `!range` or `!noalias` on a memory
   access.
 - **The function can be `PROVED`.** The proof is for each input and for each
-  observation, so it uses no such fact. There is one exception: if only the new
-  side has the open fact, the two sides have different premises, and the verdict
-  is `UNKNOWN`.
+  observation, so it uses no such fact. There are two exceptions, and in both
+  the verdict is `UNKNOWN`. The same is true for `LICENSED`.
+  - Only the new side has the open fact. Then the two sides have different
+    premises.
+  - The new side has a fact that the tool cannot compare with the facts of the
+    old side, also if the text is the same. Metadata of a memory access, such as
+    `!range !0`, is always such a fact: the number is not the meaning, and the
+    text does not say which access has it. Function metadata and an attribute with
+    a named type, such as `byval(%S)`, are such facts if the LLVM IR of the two
+    sides is not the same text.
 - The field `irFacts` of the function in the report lists the open facts of each side.
 
 A counterexample can **state** some facts of the old side. Then the kernel checks

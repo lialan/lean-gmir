@@ -71,9 +71,25 @@ struct Reader {
   const BodyUse &Use;
   bool Interface;
   Triple Target;
-  std::set<std::string> Open;
+  std::set<std::string> Open, Unlike;
   bool PrivateEnds = false;
   ResultFacts Result;
+
+  // A named type can have a different body in the other module.
+  static bool hasNamedType(Type *Ty) {
+    if (auto *Struct = dyn_cast<StructType>(Ty); Struct && !Struct->isLiteral())
+      return true;
+    return llvm::any_of(Ty->subtypes(), hasNamedType);
+  }
+  void open(const std::string &Text, bool Complete = true) {
+    Open.insert(Text);
+    if (!Complete)
+      Unlike.insert(Text);
+  }
+  void open(Attribute Attr, const std::string &Text) {
+    auto *Ty = Attr.isTypeAttribute() ? Attr.getValueAsType() : nullptr;
+    open(Text, !Ty || !hasNamedType(Ty));
+  }
 
   // The value uses each bit of its registers.
   bool fillsRegisters(Type *Ty) const {
@@ -324,8 +340,8 @@ struct Reader {
     for (const auto &Arg : F.args())
       for (Attribute Attr : Attrs.getParamAttrs(Arg.getArgNo()))
         if (Attr.isStringAttribute() || !harmlessArgument(Attr, Arg.getType()))
-          Open.insert(Attr.getAsString() + " of argument " +
-                      std::to_string(Arg.getArgNo()));
+          open(Attr, Attr.getAsString() + " of argument " +
+                         std::to_string(Arg.getArgNo()));
     for (Attribute Attr : Attrs.getRetAttrs())
       if (Attr.isStringAttribute() ||
           !harmlessResult(Attr, F.getReturnType())) {
@@ -333,18 +349,18 @@ struct Reader {
         if (stateResult(Attr, F.getReturnType()))
           Result.Names.push_back(Name);
         else
-          Open.insert(Name);
+          open(Attr, Name);
       }
     for (Attribute Attr : Attrs.getFnAttrs())
       if (!harmlessFunction(Attr)) {
         if (stateReturn(Attr))
           Result.Names.push_back(Attr.getAsString());
         else
-          Open.insert(Attr.getAsString());
+          open(Attr, Attr.getAsString());
       }
     convention();
     if (F.hasGC())
-      Open.insert("gc");
+      Open.insert("gc " + F.getGC());
     SmallVector<std::pair<unsigned, MDNode *>> Metadata;
     F.getAllMetadata(Metadata);
     SmallVector<StringRef> Kinds;
@@ -354,7 +370,7 @@ struct Reader {
       // Debug and profile data, and the source types for the OpenCL runtime.
       if (Kind != "dbg" && Kind != "prof" && Kind != "vec_type_hint" &&
           Kind != "work_group_size_hint" && !Kind.starts_with("kernel_arg_"))
-        Open.insert(("!" + Kind).str());
+        open(("!" + Kind).str(), /*Complete=*/false);
     }
   }
 };
@@ -609,8 +625,7 @@ IRFacts readIRFacts(const Pair &P, bool Interface, ModuleCache &Modules,
     Use.add(object(*Side, "facts"));
   // The range or the alias data of an access is in the module. The snapshot
   // does not have it, but the printed access names it.
-  Regex Metadata("!(range|tbaa(\\.struct)?|alias\\.scope|noalias(\\.addrspace)?"
-                 ") ![0-9]+");
+  Regex Metadata("![a-zA-Z][-a-zA-Z0-9_.]* *(![0-9]+)?");
   auto Name = str(P.identity, "fn");
   std::set<std::string> Shared[2];
   const Module *Parsed[2];
@@ -623,7 +638,7 @@ IRFacts readIRFacts(const Pair &P, bool Interface, ModuleCache &Modules,
   readMachine(Result, Parsed[0], Parsed[1], Shared);
   readCommands(Result, Commands, Functions, Shared);
   for (unsigned I : {0u, 1u}) {
-    std::set<std::string> Open;
+    std::set<std::string> Open, Unlike;
     const Function *F = Functions[I];
     // An unnamed function has only its number in the machine code.
     if (!F) {
@@ -636,6 +651,9 @@ IRFacts readIRFacts(const Pair &P, bool Interface, ModuleCache &Modules,
                   {}};
       Read.read();
       Open = std::move(Read.Open);
+      // One module gives each number and each name one meaning.
+      if (Parsed[0] != Parsed[1])
+        Unlike = std::move(Read.Unlike);
       Result.Result[I] = std::move(Read.Result);
       Ends[I] = Read.PrivateEnds;
       // The caller does not read the register bits above a narrow result.
@@ -650,7 +668,10 @@ IRFacts readIRFacts(const Pair &P, bool Interface, ModuleCache &Modules,
         } else {
           std::string Text;
           raw_string_ostream(Text) << *Ty;
-          Open.insert("the unused register bits of a result " + Text);
+          Text = "the unused register bits of a result " + Text;
+          Open.insert(Text);
+          if (Parsed[0] != Parsed[1] && Reader::hasNamedType(Ty))
+            Unlike.insert(Text);
         }
       }
     }
@@ -662,12 +683,17 @@ IRFacts readIRFacts(const Pair &P, bool Interface, ModuleCache &Modules,
       StringRef Access = Line.split(":: (").second;
       SmallVector<StringRef> Match;
       while (Metadata.match(Access, &Match)) {
-        Open.insert(Match[0].str() + " of a memory access");
+        // The text does not say which access has the fact, so it has no equal
+        // on the other side, also in one module.
+        auto Fact = Match[0].str() + " of a memory access";
+        Open.insert(Fact);
+        Unlike.insert(Fact);
         Access = StringRef(Match[0].end(), Access.end() - Match[0].end());
       }
     }
     Open.insert(Shared[I].begin(), Shared[I].end());
     Result.Open[I].assign(Open.begin(), Open.end());
+    Result.Unlike[I].assign(Unlike.begin(), Unlike.end());
   }
   Result.PrivateEnds = Ends[0] && Ends[1];
   for (unsigned I : {0u, 1u})
@@ -717,7 +743,15 @@ std::string IRFacts::proofGap(bool Reverse) const {
   };
   Add(Open[!Reverse], Open[Reverse]);
   Add(Result[!Reverse].Names, Result[Reverse].Names);
-  return llvm::join(Only, ", ");
+  if (!Only.empty())
+    return "no proof, because only the target side has a fact of the LLVM IR "
+           "that the tool does not use: " +
+           llvm::join(Only, ", ");
+  if (!Unlike[!Reverse].empty())
+    return "no proof, because the tool cannot compare a fact of the LLVM IR "
+           "between the two sides: " +
+           llvm::join(Unlike[!Reverse], ", ");
+  return {};
 }
 
 bool IRFacts::hasLowDifference(const A &Outputs) const {

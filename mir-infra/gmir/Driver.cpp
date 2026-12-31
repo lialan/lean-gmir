@@ -640,9 +640,7 @@ struct Session {
     if (isRegion(Binding, Local))
       return undischarged(Binding);
     if (auto Gap = Facts.proofGap(Reverse); !Gap.empty())
-      return "no proof, because only the target side has a fact of the LLVM IR "
-             "that the tool does not use: " +
-             Gap;
+      return Gap;
     if (auto Gap = Facts.refutationGap(Binding, opt.Total); !Gap.empty())
       return "no proof, and no counterexample because the tool does not use a "
              "fact of the LLVM IR: " +

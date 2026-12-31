@@ -55,6 +55,13 @@ def load(metadata):
             [*first, "%2:_(i32) = G_CONSTANT i32 15", "%9:_(i32) = G_AND %1, %2", *RETURN])
 
 
+def sum_of_loads(first, second, swap):
+    """The sum of two loads, each with its metadata."""
+    return ["liveins: $vgpr0, $vgpr1", "%0:_(p5) = COPY $vgpr0", "%1:_(p5) = COPY $vgpr1",
+            f"%2:_(i32) = G_LOAD %0 :: (load (i32), {first}addrspace 5)", f"%3:_(i32) = G_LOAD %1 :: (load (i32), {second}addrspace 5)",
+            "%9:_(i32) = G_ADD %3, %2" if swap else "%9:_(i32) = G_ADD %2, %3", *RETURN]
+
+
 def pair(number, amount):
     """Two result registers. The second one is poison if the amount is 32."""
     return ["liveins: $vgpr0, $vgpr1", "%0:_(i32) = COPY $vgpr0", "%1:_(i32) = COPY $vgpr1", f"%2:_(i32) = G_CONSTANT i32 {number}",
@@ -76,6 +83,10 @@ NULL = ([*WORD, "%1:_(i32) = G_CONSTANT i32 0", "%2:_(i1) = G_ICMP intpred(eq), 
 DEAD = store("%1"), store("%2")
 ENDS = loop(1), loop(1, "G_CONSTANT i1 0")
 ONE = [*WORD, "%9:_(i32) = COPY %0", *RETURN], [*WORD, "%1:_(i32) = G_CONSTANT i32 1", "%9:_(i32) = G_UMAX %0, %1", *RETURN]
+TWO = "ptr addrspace(5) %p, ptr addrspace(5) %q"
+LIMIT = "!range !0, "
+ACCESS = "!range !"
+COMPARE = "the tool cannot compare a fact of the LLVM IR between the two sides: "
 KEEPS = "no counterexample in which the old side keeps a fact of the LLVM IR: "
 HIGH = ([*WORD, "%1:_(i32) = G_CONSTANT i32 65535", "%9:_(i32) = G_AND %0, %1", *RETURN], [*WORD, "%9:_(i32) = COPY %0", *RETURN])
 WORDS = "ptr addrspace(5) {}%p, i32 %x"
@@ -107,7 +118,15 @@ CASES = {
     "dereferenceable": ("void", WORDS.format("dereferenceable(4) "), "", DEAD, N, "dereferenceable(4) of argument 0"),
     "noalias": ("void", WORDS.format("noalias "), "", DEAD, N, "noalias of argument 0"),
     "returned": ("i32", "i32 returned %x", "", WRONG, N, "returned of argument 0"),
-    "load_range": ("i32", "ptr addrspace(5) %p", "", load("!range !0, "), N, "!range !0 of a memory access"),
+    "load_range": ("i32", "ptr addrspace(5) %p", "", load("!range !0, "), N, ACCESS),
+    # The number of a metadata node is not its meaning: !0 is another range on the new side. The text also does not name the access.
+    "load_range_number": ("i32", TWO, "", (sum_of_loads(LIMIT, "", 0), sum_of_loads(LIMIT, "", 1)), N, COMPARE + ACCESS),
+    "load_range_moves": ("i32", TWO, "", (sum_of_loads(LIMIT, "", 0), sum_of_loads("", LIMIT, 1)), N, COMPARE + ACCESS),
+    "load_range_dropped": ("i32", TWO, "", (sum_of_loads(LIMIT, "", 0), sum_of_loads("", "", 1)), P, None),
+    "load_range_added": ("i32", TWO, "", (sum_of_loads("", "", 0), sum_of_loads(LIMIT, "", 1)), N, "only the target side has a fact"),
+    "metadata_number": ("i32", "i32 %x", "!new_fact !1", EQUAL, N, COMPARE + "!new_fact"),
+    "named_type": ("i32", "i32 %x, ptr addrspace(5) byval(%S) %p", "", EQUAL, N, COMPARE + "byval(%S) of argument 1"),
+    "plain_type": ("i32", "i32 %x, ptr addrspace(5) byval(i32) %p", "", EQUAL, P, None),
     "load_plain": ("i32", "ptr addrspace(5) %p", "", load(""), R, None),
     # These cannot exclude a witness: the entry contract gives a defined value, and the type fills its register.
     "noundef": ("noundef i32", "i32 noundef %x", "", WRONG, R, None),
@@ -170,6 +189,8 @@ MACHINES = {
     "unknown-flag": ((("new-flag", 1), ("new-flag", 1)), P, N, "module flag new-flag"),
     "xnack-option": ([["llc", "-mcpu=gfx1100", "-amdgpu-xnack=0", "in.ll"]], P, R, None),
     "unknown-option": ([["llc", "-fp-contract=fast", "in.ll"]], P, N, OPTION),
+    # The two sides have one module, so one number has one meaning.
+    "one-module": (("!new_fact",) * 2, P, N, "!new_fact"),
     # LLVM selects no code for a function with both sizes. The last entry of a size counts.
     "both-sizes": (("+wavefrontsize32,+wavefrontsize64",) * 2, U, U, SIZES),
     "one-size": (("+wavefrontsize32,+wavefrontsize64,-wavefrontsize64",) * 2, P, R, None),
@@ -185,7 +206,9 @@ def machine(name):
     texts = []
     for side in (0, 1):
         head = "".join(f"  define i32 @{x}(i32 %x) #0 {{ unreachable }}\n" for x in ("equal", "wrong")) + f"  attributes #0 = {{ {GPU} }}\n"
-        if isinstance(facts, tuple) and isinstance(facts[side], str):
+        if facts[side:] and str(facts[side]).startswith("!"):
+            head = head.replace("#0 {", f"#0 {facts[side]} !0 {{") + "  !0 = !{i32 1}\n"
+        elif isinstance(facts, tuple) and isinstance(facts[side], str):
             head = head.replace("+wavefrontsize32", facts[side])
         elif isinstance(facts, tuple) and facts[side]:
             head += '  !llvm.module.flags = !{!0}\n  !0 = !{i32 1, !"%s", i32 %d}\n' % facts[side]
@@ -219,13 +242,17 @@ def write():
         heads, groups, bodies = [], [], []
         for index, (name, (result, args, attributes, code, *_)) in enumerate(CASES.items()):
             args, attributes = (x[side] if isinstance(x, list) else x for x in (args, attributes))
-            heads.append(f"  define {result} @{name}({args}) #{index} {{ unreachable }}\n")
+            metadata, attributes = (attributes, "") if attributes.startswith("!") else ("", attributes)
+            heads.append(f"  define {result} @{name}({args}) #{index} {metadata} {{ unreachable }}\n")
             # The control flow profile is for gfx1250.
             gpu = GPU.replace("gfx1100", "gfx1250") if name.startswith("loop") else GPU
             groups.append(f"  attributes #{index} = {{ {attributes} {gpu} }}\n")
             lines = "".join(f"  {x}\n" if x.startswith("bb.") else f"    {x}\n" for x in code[side])
             bodies.append(f"---\nname: {name}\ntracksRegLiveness: true\nbody: |\n  bb.0:\n{lines}...\n")
-        text = '--- |\n  target triple = "amdgcn-amd-amdhsa"\n' + "".join(heads + groups) + "  !0 = !{i32 0, i32 10}\n...\n" + "".join(bodies)
+        # The two modules give one name and one number different meanings.
+        heads.insert(0, f"  %S = type {{ i{32 << side} }}\n")
+        nodes = f"  !0 = !{{i32 0, i32 {100 - 90 * side}}}\n  !1 = !{{i32 {side + 1}}}\n"
+        text = '--- |\n  target triple = "amdgcn-amd-amdhsa"\n' + "".join(heads + groups) + nodes + "...\n" + "".join(bodies)
         path.write_text(text)
     return paths
 

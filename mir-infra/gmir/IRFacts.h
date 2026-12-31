@@ -22,6 +22,10 @@ public:
 struct IRFacts {
   // The old side and the new side.
   Strings Open[2];
+  // The open facts whose text is not their complete meaning, for example the
+  // number of a metadata node. The other side can have the same text for a
+  // different fact, or for the same fact at a different access.
+  Strings Unlike[2];
   // The facts that a counterexample can state for its old side.
   ResultFacts Result[2];
   // The width of a result that does not fill its register.
@@ -46,8 +50,9 @@ struct IRFacts {
   // The facts that the counterexample of this direction states.
   const ResultFacts *statedFacts(const O &Binding, bool Total,
                                  bool Reverse) const;
-  // The facts of the target side only. They can make a proof wrong, because
-  // the source side does not have the same premises and observations.
+  // Why a proof can be wrong: a fact of the target side that the source side
+  // does not have, or that the tool cannot compare. Then the two sides do not
+  // have the same premises and observations.
   std::string proofGap(bool Reverse) const;
   // The two results differ in a bit that the caller reads.
   bool hasLowDifference(const A &Outputs) const;
