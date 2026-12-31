@@ -73,7 +73,7 @@ jobs:
           export MIR_LLVM_REPO="$RUNNER_TEMP/llvm.git"
           git init -q --bare "$MIR_LLVM_REPO"
           git --git-dir="$MIR_LLVM_REPO" remote add origin https://github.com/llvm/llvm-project.git
-          # With a restored build, build.sh reads only five source files.
+          # With a restored build, build.sh reads only six source files.
           filter=
           if [ "$CACHED" = true ]; then filter=--filter=blob:none; fi
           git --git-dir="$MIR_LLVM_REPO" fetch -q --depth=1 $filter origin "$LLVM_PIN"
