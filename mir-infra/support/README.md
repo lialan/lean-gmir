@@ -61,6 +61,7 @@ have the field `preservation`, and the mutant must be `UNKNOWN`.
 | `sequential model` | The same as `supported`, but only for one thread. The opcode is an atomic access. The verdict says nothing about other threads. |
 | `proof only` | The identity was proved, but the driver found no counterexample for the mutant. |
 | `sequential proof only` | The same as `proof only`, but only for one thread. The opcode is an atomic access. |
+| `licensed` | The change needs a fast-math flag of the first side. The answer is `LICENSED`, it names the flag, and replay accepted the proof. |
 | `preservation only` | The identity was proved for each possible value of the opcode, and replay accepted it. The proof shows that the change keeps the operation, its operands and its use. It says nothing about the value. |
 | `pattern only` | The driver rejects the opcode in an ordinary rewrite and accepts it in one closed library pattern. |
 | `unresolved` | The driver accepts the opcode, but it gave no proof (`UNKNOWN` or `TIMEOUT` in `results`). |

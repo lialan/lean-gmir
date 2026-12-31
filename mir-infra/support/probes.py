@@ -38,6 +38,7 @@ class Probe:
     change: tuple = ()              # (first side, second side), if the independent calculation is not possible
     ir: str = ""                    # The body of the IR function
     yaml: str = ""                  # More fields of the MIR function
+    licence: bool = False           # `change` needs a fast-math flag of the first side, on each path
 
 
 # Categories. Each opcode of integration/opcodes.txt is in exactly one of them.
@@ -126,6 +127,8 @@ def flip(name, ty):
 
 def sides(probe, wrong):
     """((lines, outputs) of the first side, the same of the second side)."""
+    if not wrong and probe.licence:
+        return tuple((lines, probe.outputs) for lines in probe.change)
     if not wrong:
         return ((probe.body, probe.outputs),) * 2
     if probe.mutant != FLIP:
@@ -424,6 +427,22 @@ def build(example):
     simple("FADD FSUB FMUL FDIV FREM FMAXIMUM FMAXIMUMNUM FMAXNUM FMAXNUM_IEEE FMINIMUM FMINIMUMNUM FMINNUM FMINNUM_IEEE FCOPYSIGN FATAN2 "
            "FPOW STRICT_FADD STRICT_FSUB STRICT_FMUL STRICT_FDIV STRICT_FREM", 2, fp)
     simple("FMA FMAD STRICT_FMA", 3, fp)
+    # Fast-math flags: the same flag on both sides, a rewrite that a flag permits, and a value that a flag makes unknown.
+    for flag, ops in (("contract", "FADD FSUB FMUL"), ("arcp", "FDIV"), ("contract", "FMA")):
+        operands = ("%x", "%y", "%z")[:3 if ops == "FMA" else 2]
+        add(ops, f"f32, kept {flag}", ("f32",) * len(operands), f"%r:_(f32) = {flag} OP {', '.join(operands)}", "f32")
+    add("FDIV FREM", "f32, kept afn", ("f32", "f32"), "%r:_(f32) = afn OP %x, %y", "f32")
+    add("FSQRT", "f32, kept afn", "f32", "%r:_(f32) = afn OP %x", "f32")
+    separate = "%m:_(f32) = contract G_FMUL %x, %y", "%r:_(f32) = contract G_FADD %m, %z"
+    add("FMA", "f32, from G_FMUL and G_FADD with contract", ("f32",) * 3, separate, "f32", licence=True,
+        change=(separate, ("%r:_(f32) = contract OP %x, %y, %z",)), mutant=(separate, ("%r:_(f32) = contract OP %x, %z, %y",)))
+    divide = ("%r:_(f32) = arcp OP %x, %y",)
+    # A rewrite file has no G_FCONSTANT on the path that decides this change.
+    inverse = ("%k:_(i32) = G_CONSTANT i32 1065353216", "%o:_(f32) = G_BITCAST %k(i32)", "%i:_(f32) = arcp OP %o, %{}",
+               "%r:_(f32) = arcp G_FMUL %{}, %i")
+    add("FDIV", "f32, to a reciprocal with arcp", ("f32", "f32"), divide, "f32", licence=True,
+        change=(divide, tuple(line.format("y" if "OP" in line else "x") for line in inverse)),
+        mutant=(divide, tuple(line.format("x" if "OP" in line else "y") for line in inverse)))
     # The rewrite path takes a number selection only with a positive normal constant bound.
     bound = ["%k:_(i32) = G_CONSTANT i32 1082130432", "%c:_(f32) = G_BITCAST %k(i32)", "%r:_(f32) = nnan OP %x, %c"]
     add("FMAXNUM FMAXNUM_IEEE FMINNUM FMINNUM_IEEE", "f32, nnan, constant bound 4.0", "f32", bound, "f32", paths=REWRITE)

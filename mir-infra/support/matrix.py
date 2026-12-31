@@ -33,7 +33,9 @@ PATHS = ("rewrite", "function")
 BATCH = 48
 # The limit for one Lean call (GMIR_LEAN_SECONDS), and the limits of a gmir process: a base and a part for each probe.
 LEAN_SECONDS, BASE_SECONDS, PROBE_SECONDS = 60, 600, 30
-PROVED, REFUTED, UNKNOWN, TIMEOUT, FAILURE = "PROVED", "REFUTED", "UNKNOWN", "TIMEOUT", "TOOL_ERROR"
+PROVED, LICENSED, REFUTED, UNKNOWN, TIMEOUT, FAILURE = "PROVED", "LICENSED", "REFUTED", "UNKNOWN", "TIMEOUT", "TOOL_ERROR"
+# The answers with a theorem.
+DECIDED = PROVED, LICENSED, REFUTED
 # The states of an opcode on a path, from the best to the worst.
 STATES = {
     "supported": "The proof was accepted by replay. The wrong mutant, if the probe has one, was refuted and accepted by replay.",
@@ -41,6 +43,8 @@ STATES = {
                         "operation and a store, and both sides must have the same accesses with equal attributes in the same order.",
     "proof only": "The proof was accepted by replay, but the driver found no counterexample for the wrong mutant.",
     "sequential proof only": "As proof only, but the verdict is about one thread, as for the sequential model.",
+    "licensed": "The change needs a fast-math flag of the first side. The answer is `LICENSED` and names the flag, and the proof was accepted "
+                "by replay.",
     "preservation only": "LLVM gives the opcode no bit-exact meaning. The tool proves only that a change keeps the operation, its operands "
                          "and its use. The proof was accepted by replay. No counterexample is possible for a wrong mutant. "
                          "For `G_ATOMICRMW_F*`, the proof is also only about one thread.",
@@ -159,7 +163,7 @@ class Runner:
         report, err = self.answer(["diff", *self.pair(rows, directory), "--forward", "--output", evidence], len(rows))
         self.engines["function"] = report["engine"]
         found = report["runs"][0]["functions"]
-        claims = [r["name"] for r in rows if found.get(r["name"], {}).get("status") in (PROVED, REFUTED)]
+        claims = [r["name"] for r in rows if found.get(r["name"], {}).get("status") in DECIDED]
         accepted = None
         if claims:
             try:
@@ -179,8 +183,10 @@ class Runner:
     @staticmethod
     def result(answer, replay, opcode=None):
         row = dict(observed=answer["status"])
-        if row["observed"] in (PROVED, REFUTED):
+        if row["observed"] in DECIDED:
             row.update(replay=replay or "none", scope=answer.get("scope"))
+            if row["observed"] == LICENSED:
+                row["licence"] = answer["licence"]["flags"]
             # The claim is about each possible value of these operations.
             if answer.get("opaque"):
                 row["preservation"] = answer["opaque"]
@@ -224,11 +230,13 @@ def anomaly(row):
     """Why a result needs an examination, or None."""
     if row["observed"] == FAILURE:
         return "the driver gave no verdict"
-    if row["observed"] in (PROVED, REFUTED):
+    if row["observed"] in DECIDED:
         if row["observed"] != row["expected"]:
-            if row["observed"] == PROVED:
+            if {row["observed"], row["expected"]} == {PROVED, LICENSED}:
+                return "the probe and the answer do not agree about the use of a fast-math flag"
+            if row["observed"] in (PROVED, LICENSED):
                 return "a wrong rewrite was proved"
-            return "an identity was refuted" if row["expected"] == PROVED else "a counterexample depends on a value that is not known"
+            return "an identity was refuted" if row["expected"] in (PROVED, LICENSED) else "a counterexample depends on a value that is not known"
         if row["replay"] != "ACCEPTED":
             return "replay did not accept the evidence"
         if row["scope"] not in ("Rewrite", "Function"):
@@ -251,6 +259,9 @@ def state(rows):
         first, mutant = kinds["identity"], kinds.get("mutant")
         if accepted(first, PROVED) and "preservation" in first:
             done["preservation only"].append(ty)
+            continue
+        if accepted(first, LICENSED):
+            done["licensed"].append(ty)
             continue
         if accepted(first, PROVED):
             full, partial = ("sequential model", "sequential proof only") if "sequential" in first else ("supported", "proof only")
@@ -298,7 +309,7 @@ def run(args):
         for path in probe.paths:
             if probe.opcode in wanted and path in args.paths:
                 rows.append(dict(opcode=probe.opcode, path=path, types=probe.types, kind="pattern" if probe.pattern else "identity",
-                                 expected=PROVED, probe=probe, wrong=False, name=f"p{k:04}i"))
+                                 expected=LICENSED if probe.licence else PROVED, probe=probe, wrong=False, name=f"p{k:04}i"))
     keys = Counter((r["opcode"], r["path"], r["types"]) for r in rows)
     if double := [k for k, n in keys.items() if n > 1]:
         sys.exit(f"two probes have the same label: {double}")
@@ -312,7 +323,7 @@ def run(args):
             # A mutant can show something only if the driver accepts the form.
             wrong = [dict(opcode=r["opcode"], path=path, types=r["types"], kind="mutant",
                           expected=UNKNOWN if "preservation" in r else REFUTED, probe=r["probe"], wrong=True,
-                          name=r["name"][:-1] + "m") for r in part if r["observed"] == PROVED and r["probe"].mutant]
+                          name=r["name"][:-1] + "m") for r in part if r["observed"] in (PROVED, LICENSED) and r["probe"].mutant]
             if wrong:
                 runner.measure(wrong, path)
             rows += wrong
@@ -351,7 +362,8 @@ def described(entry):
     """The types and the reasons of one path as the text of a table cell."""
     parts = []
     for name, types in entry["types"].items():
-        if name in ("supported", "sequential model", "proof only", "sequential proof only", "preservation only", "pattern only"):
+        if name in ("supported", "sequential model", "proof only", "sequential proof only", "licensed", "preservation only",
+                    "pattern only"):
             parts.append(("" if name == "supported" else name + ": ") + "; ".join(types))
     grouped = {}
     for row in entry.get("reasons", ()):
