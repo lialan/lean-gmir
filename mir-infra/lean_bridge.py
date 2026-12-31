@@ -1,6 +1,7 @@
 """Process transport only. The native driver supplies a fresh generated task on stdin."""
 import os
 from pathlib import Path
+import select
 import signal
 import subprocess
 import sys
@@ -39,12 +40,32 @@ def solver():
     return not_started(path, f"exit status {status}") if status in (126, 127) else 0
 
 
+def wait_for_exit(child, limit):
+    # With no pipes, Python 3.13 sleeps up to 50 ms between checks for exit.
+    # A Linux pidfd wakes immediately. Keep the same deadline if unavailable.
+    deadline = time.monotonic() + limit
+    if hasattr(os, "pidfd_open"):
+        try:
+            fd = os.pidfd_open(child.pid)
+            try:
+                poll = select.poll()
+                poll.register(fd, select.POLLIN)
+                poll.poll(max(0, deadline - time.monotonic()) * 1000)
+            finally:
+                os.close(fd)
+        except OSError:
+            pass
+    return child.wait(timeout=max(0, deadline - time.monotonic()))
+
+
 def invoke(cmd, limit, data=None):
     # Keep a snapshot attempt private until its dependencies have been checked.
     capture = subprocess.PIPE if data is not None else None
     child = subprocess.Popen(cmd, cwd=ROOT, stdin=capture or subprocess.DEVNULL, stdout=capture,
                              stderr=capture, start_new_session=True)
     try:
+        if data is None:
+            return wait_for_exit(child, limit), None, None
         out, err = child.communicate(data, timeout=limit)
         return child.returncode, out, err
     except subprocess.TimeoutExpired:

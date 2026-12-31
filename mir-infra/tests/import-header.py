@@ -41,7 +41,11 @@ case "$3" in
       stale-timeout) touch "$ROOT/module"; echo MODEL; exit 124 ;;
       *) cat "$4" ;;
     esac ;;
-  *) echo PLAIN ;;
+  *) echo PLAIN
+     case "$MODE" in
+       plain-timeout) sleep 5 ;;
+       plain-reject) exit 1 ;;
+     esac ;;
 esac
 ''')
         lake.chmod(0o700)
@@ -53,6 +57,9 @@ esac
             check("first", query, source=query)
         check("first", b"PLAIN\n", source=imports + b"import Lean\nopen GMIR\n")
         check("first", b"PLAIN\n", source=b"import GMIR\n")
+        # A plain claim inherits the output streams, even on rejection or timeout.
+        check("first", b"PLAIN\n", "plain-reject", 1, source=b"import GMIR\n")
+        check("first", b"PLAIN\n", "plain-timeout", 124, source=b"import GMIR\n")
         check("first", b"Claim.lean:4:1: error: unsolved goals\n", "reject", 1)
         check("first", b"MODEL\n", "timeout", 124)
         (root / "module").write_text("rebuilt")
