@@ -223,7 +223,7 @@ has effects that are not in the proof.
 | `gmir replay CERTIFICATE` | 0 if the certificate is accepted, for each verdict. 1 if it is rejected. With `--strict`, a rejection gives 2. 9 if the replay did not finish. | No such option |
 | `gmir replay --strict --evidence DIR` | 0 if the evidence is accepted, for each verdict. 2 if it is rejected. 9 if the replay did not finish. | Same |
 | `gmir check`, `gmir eval` | 0 for `CHECKED` and `EVALUATED`. 2 for `INVALID_INPUT`, 3 for `UNSUPPORTED`. | No such option |
-| `gmir analyze` | 0 for `ANALYZED`, 2 for `INVALID_INPUT`. | No such option |
+| `gmir analyze` | 0 for `ANALYZED`, 2 for `INVALID_INPUT`, 3 if a selected function is `UNSUPPORTED`. | No such option |
 
 In all commands, an error that stops the command before it has a verdict gives
 exit code 2. A time limit of a compiler, of Git or of the library check is such an error, and the

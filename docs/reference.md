@@ -343,6 +343,12 @@ A dump can have one of these forms:
   `llc -stop-after=PASS` to get YAML MIR with the LLVM IR for such a function.
 - If the tool cannot find the target from the registers and opcodes, supply `--mtriple`.
 
+With `--llc`, the value tracking of LLVM stops the process on `G_UNMERGE_VALUES` of a scalable vector and,
+without `--integer-only`, on `G_TRUNC`, `G_SEXT` and `G_ZEXT` of a scalable vector. A function with such an
+instruction has the status `UNSUPPORTED` and a `reason` with the instruction and the type. The other functions
+have their facts. The status of the report is then also `UNSUPPORTED`, with exit code 3. Use `--function` to
+select one function, or omit `--llc` to get the registers and the instructions of each function.
+
 The output has the status `ANALYZED` and one entry for each function in
 `functions`. To find the instruction that defines `%5`, follow the first
 definition of the register into the function body. The example returns `G_SHL` with

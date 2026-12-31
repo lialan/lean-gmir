@@ -273,6 +273,33 @@ static void addHeader(json::Object &Result,
     Result["properties"] = json::Object{{"liveins", std::move(LiveIns)}};
 }
 
+// GISelValueTracking stops the process if a query reaches one of these
+// operations with a scalable vector. A query can reach each operation of a
+// function through its operands, so find them before the first query.
+static const MachineInstr *findUntracked(const MachineFunction &MF) {
+  const auto &MRI = MF.getRegInfo();
+  for (const auto &Block : MF)
+    for (const auto &MI : Block.instrs()) {
+      switch (MI.getOpcode()) {
+      case TargetOpcode::G_UNMERGE_VALUES:
+        break;
+      // Only the search for a floating-point constant looks through a cast.
+      case TargetOpcode::G_TRUNC:
+      case TargetOpcode::G_SEXT:
+      case TargetOpcode::G_ZEXT:
+        if (Tracking != "all")
+          continue;
+        break;
+      default:
+        continue;
+      }
+      if (MRI.getType(MI.getOperand(MI.getNumOperands() - 1).getReg())
+              .isScalableVector())
+        return &MI;
+    }
+  return nullptr;
+}
+
 static void printTracking(PerFunctionMIParsingState &PFS,
                           const SourceBlocks &Source,
                           const yaml::MachineFunction &Header) {
@@ -297,6 +324,29 @@ static void printTracking(PerFunctionMIParsingState &PFS,
   DenseMap<const MachineBasicBlock *, std::string> Labels;
   for (const auto &[Slot, Block] : PFS.MBBSlots)
     Labels[Block] = "%bb." + std::to_string(Slot);
+
+  std::string Symbol;
+  raw_string_ostream OS(Symbol);
+  MF.getFunction().printAsOperand(OS, /*PrintType=*/false);
+  StringRef Name = MF.getName();
+  if (Name.empty() || Name.starts_with("\"") || llvm::all_of(Name, isDigit))
+    Name = StringRef(Symbol).drop_front();
+  if (Tracking == "all" || Tracking == "integer")
+    if (const auto *MI = findUntracked(MF)) {
+      std::string Reason;
+      raw_string_ostream(Reason)
+          << "LLVM cannot track the value of "
+          << Names.at(MI->getOperand(0).getReg()) << " through "
+          << MF.getSubtarget().getInstrInfo()->getName(MI->getOpcode())
+          << " with the scalable type "
+          << MRI.getType(MI->getOperand(MI->getNumOperands() - 1).getReg());
+      outs() << json::Value(json::Object{{"name", Name},
+                                         {"symbol", Symbol},
+                                         {"status", "UNSUPPORTED"},
+                                         {"reason", std::move(Reason)}})
+             << '\n';
+      return;
+    }
 
   DenseMap<int, std::string> FrameNames;
   for (auto [Slot, FI] : PFS.FixedStackObjectSlots)
@@ -528,12 +578,6 @@ static void printTracking(PerFunctionMIParsingState &PFS,
       Info["branchTargets"] = std::move(Targets);
     Blocks.push_back(std::move(Info));
   }
-  std::string Symbol;
-  raw_string_ostream OS(Symbol);
-  MF.getFunction().printAsOperand(OS, /*PrintType=*/false);
-  StringRef Name = MF.getName();
-  if (Name.empty() || Name.starts_with("\"") || llvm::all_of(Name, isDigit))
-    Name = StringRef(Symbol).drop_front();
   json::Object Result{
       {"name", Name},
       {"symbol", Symbol},

@@ -18,6 +18,8 @@
 #include "llvm/Support/Endian.h"
 #include "llvm/Support/Path.h"
 #include "llvm/Support/Regex.h"
+#include "llvm/Support/SourceMgr.h"
+#include "llvm/Support/YAMLParser.h"
 #include <algorithm>
 
 namespace mir {
@@ -55,6 +57,42 @@ static std::string expectedReport(const O &Function, bool IntegerOnly) {
       }
   }
   return Text;
+}
+
+// Remove the instructions of the machine functions with these numbers. The
+// blocks stay, because other fields of the function can refer to them.
+static std::string dropInstructions(StringRef Text,
+                                    const std::map<size_t, V> &Functions) {
+  std::string Result = Text.str();
+  SourceMgr Sources;
+  yaml::Stream Stream(Text, Sources);
+  size_t Index = 0;
+  for (auto &Doc : Stream) {
+    auto *Map = dyn_cast_or_null<yaml::MappingNode>(Doc.getRoot());
+    // The LLVM IR module is not a mapping.
+    if (!Map || !Functions.count(Index++))
+      continue;
+    for (auto &Entry : *Map) {
+      auto *Key = dyn_cast_or_null<yaml::ScalarNode>(Entry.getKey());
+      SmallString<32> Buffer;
+      if (!Key || Key->getValue(Buffer) != "body")
+        continue;
+      size_t Start = Key->getSourceRange().Start.getPointer() - Text.begin();
+      size_t Column = Start - (Text.take_front(Start).rfind('\n') + 1);
+      for (size_t Pos = Text.find('\n', Start); Pos != StringRef::npos;
+           Pos = Text.find('\n', Pos + 1)) {
+        auto Line = Text.drop_front(Pos + 1).split('\n').first;
+        size_t Indent = Line.find_first_not_of(' ');
+        if (Indent == StringRef::npos)
+          continue;
+        if (Indent <= Column)
+          break;
+        if (!Line.drop_front(Indent).starts_with("bb."))
+          Result.replace(Pos + 1, Line.size(), Line.size(), ' ');
+      }
+    }
+  }
+  return Result;
 }
 
 static O readTracking(Diagnostic &Context, const Options &Opt, StringRef Text,
@@ -108,6 +146,22 @@ static O readTracking(Diagnostic &Context, const Options &Opt, StringRef Text,
     }
   };
   Run(true);
+  // The printer of LLVM would stop at a function that LLVM cannot track. Remove
+  // its instructions, so that the other functions get their facts.
+  std::map<size_t, V> Untracked;
+  if (!LLC.empty()) {
+    auto Native = readFile((Opt.tmp / "native").native());
+    SmallVector<StringRef> Lines;
+    StringRef(Native).split(Lines, '\n', -1, /*KeepEmpty=*/false);
+    for (auto [I, Line] : llvm::enumerate(Lines))
+      if (auto Record = parse(Line); obj(Record).get("status"))
+        Untracked.emplace(I, std::move(Record));
+  }
+  if (!Untracked.empty()) {
+    fs::remove(Input);
+    save(Input, dropInstructions(Text, Untracked));
+    Run(true);
+  }
   auto OnError = Context.OnError;
   if (!LLC.empty()) {
     Run(false);
@@ -123,11 +177,12 @@ static O readTracking(Diagnostic &Context, const Options &Opt, StringRef Text,
   while (!Remaining.empty()) {
     auto [Line, Rest] = Remaining.split('\n');
     auto Record = parse(Line);
-    const auto &F = obj(Record);
-    (*Record.getAsObject())["index"] = Functions.size();
     if (!LLC.empty())
-      Expected += expectedReport(F, IntegerOnly);
-    auto Name = str(F, "name");
+      Expected += expectedReport(obj(Record), IntegerOnly);
+    if (auto It = Untracked.find(Functions.size()); It != Untracked.end())
+      Record = std::move(It->second);
+    (*Record.getAsObject())["index"] = Functions.size();
+    auto Name = str(obj(Record), "name");
     require(Functions.try_emplace(Name, std::move(Record)).second,
             "duplicate machine function " + Name);
     Remaining = Rest;
@@ -4648,6 +4703,8 @@ int analyzeTracking(const Options &Opt, ArrayRef<char *> Args) {
   if (!Rewrite.empty()) {
     require(Functions.size() == 1, "select one function with --function");
     const auto &Selected = obj(Functions.begin()->second);
+    if (Selected.get("status"))
+      unsupportedRewrite(str(Selected, "reason"));
     if (llvm::none_of(TargetArgs,
                       [](StringRef A) { return A.starts_with("-mtriple="); })) {
       const auto *Target = Selected.getObject("target");
@@ -4659,11 +4716,14 @@ int analyzeTracking(const Options &Opt, ArrayRef<char *> Args) {
     annotateRewrite(Opt, Selected, readFile(Rewrite), TargetArgs);
     return 0;
   }
-  outs() << V(O{{"status", "ANALYZED"},
+  bool Complete = llvm::none_of(Functions, [](const auto &Entry) {
+    return obj(Entry.second).get("status");
+  });
+  outs() << V(O{{"status", Complete ? "ANALYZED" : "UNSUPPORTED"},
                 {"functions", std::move(Functions)},
                 {"assumptions", "Imported value facts are conditional on the "
                                 "supplied LLVM analysis."}})
          << "\n";
-  return 0;
+  return Complete ? 0 : 3;
 }
 } // namespace mir

@@ -3989,6 +3989,23 @@ static V bindPrograms(const Pair &P, const O &Analysis, O &Location,
   return Result;
 }
 
+// The first scalable vector type of the two programs and its instruction.
+static std::string scalableUse(const Pair &P) {
+  for (const auto *Endpoint : {&P.old, &P.now}) {
+    const auto &Facts = object(obj(*Endpoint), "facts");
+    const auto &Rows = array(Facts, "mi");
+    for (const auto &Reg : array(Facts, "vregs")) {
+      auto Type = obj(Reg).getString("llt").value_or("");
+      auto Def = obj(Reg).getInteger("uniqueMI");
+      if (Type.starts_with("<vscale") && Def && uint64_t(*Def) < Rows.size())
+        return (obj(Rows[*Def]).getString("mnemonic").value_or("") +
+                ": the scalable type " + Type + " has no model")
+            .str();
+    }
+  }
+  return {};
+}
+
 static V bindExpanded(const Pair &P, const O &Analysis, O &Location,
                       StringRef Profile, bool ComposeRegions) {
   O First;
@@ -4022,6 +4039,11 @@ static V bindExpanded(const Pair &P, const O &Analysis, O &Location,
                            Reason == "incomplete coverage"))
       (*Binding.getAsObject())["reason"] =
           (Table + ": the branch through a jump table has no model").str();
+    if (Reason == "requires integer LLT and modeled bank" ||
+        Reason == "requires single-block effect-free SSA" ||
+        Reason == "unsupported or aliased AArch64 live-in")
+      if (auto Scalable = scalableUse(P); !Scalable.empty())
+        (*Binding.getAsObject())["reason"] = Scalable;
     return Binding;
   }
   auto Gap = [](const char *Result, StringRef Why) -> V {
