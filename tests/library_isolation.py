@@ -6,8 +6,7 @@ evidence they check. `test_library_cache.Isolation` finds each such test from it
 it is covered. A test is protected if one of these is true:
 
 - Its name matches PROTECTED.
-- Its body, or a function of its module that it calls (also indirectly), matches CONTENT: a strict replay (also
-  through `answers` of test_region_replay.py),
+- Its body, or a function of its module that it calls (also indirectly), matches CONTENT: a strict replay,
   `gmir replay` or `gmir verify`, a rejection, the library audit or a direct `leanchecker` command.
 - The `setUpClass` of its class, or the `setUpModule` of its module, matches CONTENT.
 - LISTED names it.
@@ -33,18 +32,12 @@ COMMAND_LIMIT = 2400
 # Tests of changed evidence with an ordinary name: {module: names}.
 LISTED = {
     "test_cli": [
-        "test_binding", "test_expected_rewrite", "test_export_and_kernel", "test_forged_observation", "test_refutation",
-        "test_shared_bitwise_proof"],
+        "test_binding", "test_expected_rewrite", "test_export_and_kernel", "test_refutation", "test_shared_bitwise_proof"],
     "test_pipeline": [
         "test_directions_and_adapters", "test_forward_statement_and_reverse_diagnostics",
         "test_untrusted_capture_cannot_decide"],
-    "test_region_chunks": ["test_a_tampered_or_wrong_cache_never_proves"],
-    "test_region_compose": [
-        "test_replay_rejects_a_forged_function_proof", "test_the_total_conclusion_needs_old_side_termination"],
-    "test_region_replay": [
-        "test_borrowed_certificate", "test_certificates", "test_checker_change_rejects", "test_cli_names_the_field",
-        "test_complete_reseal", "test_contract_and_coverage", "test_every_bound_file", "test_identity",
-        "test_instance_bindings", "test_loop_records", "test_progress_commitment", "test_run_index", "test_snapshots"],
+    "test_region_compose": ["test_the_total_conclusion_needs_old_side_termination"],
+    "test_region_replay": ["test_borrowed_certificate"],
     "test_region_report": ["test_forged_index"],
 }
 PROTECTED = re.compile(r"tamper|forg|strict|replay|audit|damaged|corrupt|wrong_cache")

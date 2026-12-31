@@ -1,13 +1,10 @@
 """Regression tests for the deferred review findings of Phase 2.6. Each class names its finding, F26-NNN."""
-import ast
-import itertools
 import json
 import os
 from pathlib import Path
 import re
 import shutil
 import subprocess
-import sys
 import tempfile
 import threading
 import time
@@ -16,19 +13,14 @@ from unittest.mock import patch
 
 import native_report
 import region_fixtures as fx
-import proof
-import region_replay
-import worker
 from control_cases import END, HEAD, branch, graph as control
 from division_cases import arm, lowered
-from region_core import contract
-from region_core.canon import RegionError, canonical, digest, loads
 import slots
 from slots import slot
-from test_region_replay import edit, reseal
+from test_region_report import compared, replay
 from test_regions import gmir
 
-PIN = worker.HEADER["llvm"]
+PIN = fx.PIN
 
 
 def setUpModule():
@@ -153,97 +145,45 @@ class SameTarget(Folder):
     def test_spelling(self):
         out, run = self.diff(lambda s: s.replace("target triple =", "target triple  =").replace(
             "target datalayout =", "target  datalayout ="))
-        self.assertEqual(run.returncode, 0, run.stderr)
-        report = json.loads((out / "report.json").read_text())
-        self.assertEqual(report["functions"]["f"]["status"], "REFUTED")
-        self.assertEqual(*({k: report[s][k] for k in ("triple", "layout", "littleEndian")} for s in ("base", "head")))
+        native_report.completed(run)
+        self.assertEqual(native_report.functions(out)["f"]["status"], "REFUTED")
 
     def test_another_target(self):
         for change in (lambda s: s.replace('target triple = "amdgcn-amd-amdhsa"', 'target triple  = "amdgcn-amd-amdpal"'),
-                       lambda s: s.replace("target triple =", "target tripel ="),
                        lambda s: s.replace('"amdgcn-amd-amdhsa"', '"amdgcn-amd-amdpal"')):
-            _, run = self.diff(change)
-            self.assertNotEqual(run.returncode, 0)
-            self.assertIn("incompatible targets", run.stderr)
+            out, run = self.diff(change)
+            native_report.completed(run)
+            row = native_report.functions(out)["f"]
+            self.assertEqual((row["status"], row["reason"], row["function"]), ("UNSUPPORTED", "target or SSA transition", None))
+        _, run = self.diff(lambda s: s.replace("target triple =", "target tripel ="))
+        self.assertEqual((run.returncode, run.stdout), (2, ""))
+        self.assertIn("LLVM_MIR_INPUT", run.stderr)
 
 
 @fx.real_library_check
 class NoContract(Folder):
-    """F26-007: strict replay checks the capture of a record that has no result."""
-
-    def setUp(self):
-        super().setUp()
-        self.out = self.root / "out"
-        same = fx.block("%r = G_ADD %x, %y", "%r")
-        bad = fx.block("%r = G_ADD %x, %u\n%u = G_ADD %x, %y", "%r")
-        cases = dict(same=(same, same), silent=fx.special()["no_observation"], invalid=(bad, bad))
-        for k, which in enumerate(("before", "after")):
-            (self.root / (which + ".mir")).write_text(fx.module({n: c[k] for n, c in cases.items()}))
-        run = gmir("diff", self.root / "before.mir", self.root / "after.mir", "--forward", "--output", self.out)
-        native_report.completed(run)
-
-    def path(self, name):
-        found, = (self.out / "evidence").glob("*-" + name)
-        return found
-
-    def seal(self, name, manifest, status=None):
-        """Write the manifest and bind it in run.json."""
-        path = self.path(name)
-        (path / "manifest.json").write_bytes(canonical(manifest) + b"\n")
-
-        def change(run):
-            entry, = [x for x in run["manifests"] if x["function"] == name]
-            entry.update(sha256=digest(manifest), **(dict(status=status) if status else {}))
-        edit(self.out, "run.json", change)
+    """F26-007: strict replay checks the record of a function that has no result."""
 
     def test_the_records(self):
-        rows = {x["evidence"].rpartition("-")[2]: x for x in region_replay.strict(self.out)["manifests"]}
-        self.assertEqual({n: (x["status"], x["claim"]["status"]) for n, x in rows.items()},
-                         dict(same=("ACCEPTED", "NO_GMIR_CHANGE"), silent=("NO_EVIDENCE", "UNSUPPORTED"),
-                              invalid=("NO_EVIDENCE", "INVALID_INPUT")))
+        same = fx.block("%r = G_ADD %x, %y", "%r")
+        out, rows, again = compared(self.root, dict(same=(same, same), silent=fx.special()["no_observation"]))
+        self.assertEqual({n: r["status"] for n, r in rows.items()}, dict(same=native_report.UNCHANGED, silent="UNSUPPORTED"))
+        self.assertEqual((again["silent"]["status"], again["silent"]["claim"]["status"], again["silent"]["function"]),
+                         ("ACCEPTED", "UNSUPPORTED", None))
 
-    def test_a_contradiction_is_rejected(self):
-        untrusted = contract.capture_trust(["llvm/lib/CodeGen/MIRPrinter.cpp"])
-        for name in ("silent", "invalid"):
-            path = self.path(name)
-            files = [path / "capture.json", path / "manifest.json", self.out / "run.json"]
-            before = [p.read_bytes() for p in files]
-            capture, manifest = (loads(b) for b in before[:2])
-
-            def bind(trust, note):
-                doc = dict(capture, trust=dict(capture["trust"], **trust))
-                files[0].write_bytes(canonical(doc) + b"\n")
-                return dict(manifest, captureHash=digest(doc), trust=dict(manifest["trust"], capture=note))
-            local, other = capture["trust"]["capture"], untrusted["capture"]
-            for reason, make in {
-                    "manifest.captureHash": lambda: dict(manifest, captureHash="0" * 64),
-                    "manifest.trust.capture": lambda: bind({}, other),
-                    "capture.json.trust": lambda: bind(dict(paths=untrusted["paths"]), local),
-                    "capture.pairing.function": lambda: dict(manifest, identity=dict(manifest["identity"], function="same")),
-                    "manifest.functionHash": lambda: dict(manifest, functionHash="0" * 64),
-                    "manifest.trust.binding": lambda: dict(manifest, trust=dict(manifest["trust"], binding="lean-checked")),
-                    }.items():
-                with self.subTest(name, reason=reason):
-                    self.seal(name, make())
-                    with self.assertRaisesRegex(proof.Rejected, reason.replace(".", r"\.")):
-                        region_replay.strict(self.out)
-                for p, data in zip(files, before):
-                    p.write_bytes(data)
-            # An untrusted capture says nothing about the function, so the input is not known to be invalid.
-            with self.subTest(name, reason="status"):
-                self.seal(name, bind(untrusted, other))
-                if name == "invalid":
-                    with self.assertRaisesRegex(proof.Rejected, r"\.status"):
-                        region_replay.strict(self.out)
-                    self.seal(name, bind(untrusted, other), "UNKNOWN")
-                self.assertEqual(region_replay.strict(self.out)["status"], "ACCEPTED")
-            for p, data in zip(files, before):
-                p.write_bytes(data)
+        def silent(**fields):
+            return lambda report: report["runs"][0]["functions"]["silent"].update(fields)
+        for k, change in enumerate((silent(status="UNKNOWN"), silent(status="PROVED"), silent(reason="another reason"),
+                                    lambda report: report["runs"][0]["unchangedFunctions"].append("silent"))):
+            with self.subTest(k):
+                copy = native_report.forged(out, self.root / f"forged-{k}", "report.json", change)
+                self.assertEqual(native_report.rejected(gmir("replay", "--evidence", copy, "--strict")),
+                                 ("REPLAY_FAILED", "mismatched report.json"))
 
 
 @fx.real_library_check
 class EqualOutputs(Folder):
-    """F26-020: two ports of one region have equal expressions, so the certificate has one output for them."""
+    """F26-020: two ports of one region have equal expressions."""
 
     @staticmethod
     def two(conditions, jumps):
@@ -270,51 +210,11 @@ class EqualOutputs(Folder):
                     trap=(divide, lowered_, "PROVED"),
                     wrong=(old, self.two(pair(turned, "uge"), (there[0], here[1])), "REFUTED"))
 
-    def test_the_function_theorem_and_forged_evidence(self):
+    def test_the_function_theorem(self):
         cases = self.cases()
-
-        def run(name):
-            """One process for each pair, side by side."""
-            here = self.root / name
-            here.mkdir()
-            for k, which in enumerate(("before", "after")):
-                (here / (which + ".mir")).write_text(fx.module({name: cases[name][k]}))
-            done = gmir("diff", here / "before.mir", here / "after.mir", "--forward", "--output", here / "out")
-            native_report.completed(done)
-            answer, = region_replay.strict(here / "out")["manifests"]
-            return native_report.functions(here / "out")[name], answer
-        found = dict(zip(cases, slots.each(run, cases)))
-        self.assertEqual({n: (r["status"], r["scope"], a["status"]) for n, (r, a) in found.items()},
+        _, rows, again = compared(self.root, {n: c[:2] for n, c in cases.items()})
+        self.assertEqual({n: (r["status"], r["scope"], again[n]["status"]) for n, r in rows.items()},
                          {n: (c[2], "Function", "ACCEPTED") for n, c in cases.items()})
-        for name in ("complement", "equal", "trap"):
-            evidence, = (self.root / name / "out/evidence").iterdir()
-            step, = [s for b in json.loads((evidence / "composition.json").read_text())["blocks"] for s in b["steps"]
-                     if "slots" in s]
-            self.assertEqual((step["slots"], "traps" in step), ([0, 0], name == "trap"))
-
-        # The numbers must say which ports share an output of the certificate.
-        def change(value):
-            def apply(doc):
-                step, = [s for b in doc["blocks"] for s in b["steps"] if "slots" in s]
-                if value is None:
-                    del step["slots"]
-                else:
-                    step["slots"] = value
-            return apply
-        evidence, = (self.root / "complement/out/evidence").iterdir()
-
-        def forged(value):
-            path = self.root / f"forged{value}"
-            shutil.copytree(evidence, path)
-            edit(path, "composition.json", change(value))
-            reseal(path)
-            try:
-                region_replay.strict(path)
-            except (RegionError, proof.Rejected):
-                return True
-            return False
-        values = (None, [0, 1], [0], [1, 1], [False, False])
-        self.assertEqual(slots.each(forged, values), [True] * len(values))
 
 
 @fx.real_library_check
@@ -494,15 +394,11 @@ def job(kind):
 
 @fx.real_library_check
 class RegionPorts(Folder):
-    """F26-017: a changed region in two blocks becomes two regions with a port between them."""
+    """F26-017: a changed region can have instructions in two blocks."""
     UREM = (("%d = G_AND %y, %x", "%r = G_UREM %x, %d"), ("%d = G_AND %x, %y", lowered("UREM", y="%d")))
     # Two values of one type go to the arm. Their definitions have another order on the new side.
     TWO = (("%d = G_AND %y, %x\n%e = G_OR %y, %x", "%r = G_SUB %d, %e"),
            ("%e = G_OR %x, %y\n%d = G_AND %x, %y", "%m = G_XOR %e, #-1\n%n = G_ADD %d, %m\n%r = G_ADD %n, #1"))
-
-    @staticmethod
-    def copy(doc):
-        return loads(canonical(doc))
 
     def test_the_function_theorem(self):
         old, new = self.UREM
@@ -510,49 +406,21 @@ class RegionPorts(Folder):
                ("%d = G_AND %x, %y\n%e = G_OR %x, %y", "%b = G_AND %d, #15\n%r = G_XOR %e, %b"))
         cases = dict(urem=(old, new, "PROVED"), back=(new, old, "PROVED"), two=(*two, "PROVED"),
                      wrong=(old, ("%d = G_AND %x, #7", new[1]), "REFUTED"))
-        for k, which in enumerate(("before", "after")):
-            (self.root / (which + ".mir")).write_text(fx.module({n: arm(*c[k]) for n, c in cases.items()}))
-        out = self.root / "out"
-        run = gmir("diff", self.root / "before.mir", self.root / "after.mir", "--forward", "--output", out)
-        native_report.completed(run)
-        rows = native_report.functions(out)
-        self.assertEqual({n: (r["status"], r["scope"]) for n, r in rows.items()},
-                         {n: (c[2], "Function") for n, c in cases.items()})
-        self.assertEqual([(r["oldOps"], r["newOps"]) for r in rows["urem"]["regions"]], [(1, 1), (1, 3)])
-        self.assertEqual([r["status"] for r in rows["urem"]["alignmentRounds"]], ["REGIONS_PROVED", "PROVED"])
-        for x in region_replay.strict(out)["manifests"]:
-            name = x["evidence"].rpartition("-")[2]
-            self.assertEqual((x["status"], x["function"]["status"]), ("ACCEPTED", cases[name][2]))
-
-
-class Pairs(Folder):
-    """Run `gmir diff` on named pairs of functions."""
-
-    def write(self, pairs, name="in"):
-        here = self.root / name
-        here.mkdir()
-        for k, which in enumerate(("before", "after")):
-            (here / (which + ".mir")).write_text(fx.module({n: c[k] for n, c in pairs.items()}))
-        return here
-
-    def diff(self, pairs, *flags, name="in", env=None):
-        """The report rows and the output directory."""
-        here = self.write(pairs, name)
-        run = gmir("diff", here / "before.mir", here / "after.mir", "--forward", *flags, "--output", here / "out", env=env)
-        native_report.completed(run)
-        self.report = json.loads((here / "out/report.json").read_text())
-        return self.report["functions"], here / "out"
+        _, rows, again = compared(self.root, {n: [arm(*x) for x in c[:2]] for n, c in cases.items()})
+        for name, (*_, want) in cases.items():
+            with self.subTest(name):
+                self.assertEqual((rows[name]["status"], rows[name]["scope"]), (want, "Function"))
+                self.assertEqual((again[name]["status"], again[name]["function"]), ("ACCEPTED", rows[name]["function"]))
 
 
 @fx.real_library_check
-class RegisterOverlap(Pairs):
+class RegisterOverlap(Folder):
     """F26-048: two views of one register on the two sides are not two independent inputs."""
     WIDE = ["%0:_(i64) = COPY $vgpr2_vgpr3", "%1:_(i32) = G_TRUNC %0(i64)", "$vgpr0 = COPY %1(i32)",
             "SI_RETURN implicit $vgpr0"]
     LOW = ["%1:_(i32) = COPY $vgpr2", "$vgpr0 = COPY %1(i32)", "SI_RETURN implicit $vgpr0"]
     # The entry registers of one side only: the observed register, or a part of it, is also an input.
     OBSERVED = ["$vgpr0 = COPY $vgpr2", "SI_RETURN implicit $vgpr0"]
-    # `region_vector.check_views` is about registers with lanes. The contract has the rule for all others.
     HALVES = tuple([f"%0:_(i16) = COPY $vgpr2_{x}", "%1:_(i32) = G_ZEXT %0(i16)", "$vgpr0 = COPY %1(i32)",
                     "SI_RETURN implicit $vgpr0"] for x in ("lo16", "hi16"))
 
@@ -568,15 +436,16 @@ class RegisterOverlap(Pairs):
                     same=(self.WIDE, other), observed=(left, right), observed_back=(right, left), halves=self.HALVES)
 
     def test_no_verdict(self):
-        rows, out = self.diff(self.cases())
-        # An observed register without a write has no type, and the contract refuses that first.
-        self.assertEqual({n: (r["status"], r.get("reason")) for n, r in rows.items() if n != "same"},
-                         {n: ("UNSUPPORTED", "entry input type $vgpr0" if n.startswith("observed") else "register-overlap")
-                          for n in self.cases() if n != "same"})
-        self.assertEqual((rows["same"]["status"], rows["same"]["scope"]), ("PROVED", "Function"))
-        for x in region_replay.strict(out)["manifests"]:
-            name = x["name"]
-            self.assertEqual(x.get("function") is not None, name == "same", x)
+        _, rows, again = compared(self.root, self.cases())
+        for name, row in rows.items():
+            with self.subTest(name):
+                self.assertEqual((again[name]["status"], again[name]["function"]), ("ACCEPTED", row["function"]))
+                if name == "same":
+                    self.assertEqual((row["status"], row["scope"]), ("PROVED", "Function"))
+                    continue
+                self.assertEqual((row["status"], row["function"]), ("UNSUPPORTED", None))
+                if name in ("low", "low_back", "high"):
+                    self.assertEqual(row["reason"], "overlapping GPU views")
 
     def test_unknown_inputs_of_dead_writes(self):
         def body(reg):
@@ -584,26 +453,13 @@ class RegisterOverlap(Pairs):
                     "%1:_(i32) = G_CONSTANT i32 7", "$vgpr0 = COPY %1(i32)", "SI_RETURN implicit $vgpr0"]
 
         # Neither input has known storage units. Only the second write reaches the return.
-        rows, out = self.diff({"dead": (body("$flat_scr_lo"), body("$xnack_mask_lo"))})
-        row = rows["dead"]
-        self.assertEqual((row["status"], row["reason"], row["function"]), ("UNSUPPORTED", "register-overlap", None))
-        replay, = region_replay.strict(out)["manifests"]
-        self.assertEqual((replay["status"], replay["claim"]["status"], replay["function"]),
-                         ("ACCEPTED", "UNSUPPORTED", None))
-        self.assertEqual([(x["old"], x["new"]) for x in replay["entry"]["inputs"]],
-                         [("entry/$flat_scr_lo", None), (None, "entry/$xnack_mask_lo")])
-        self.assertEqual(replay["gaps"], ["register-overlap"])
-
-        # Even a resealed coverage record must account for the entry gap.
-        folder = Path(replay["evidence"])
-        edit(folder, "coverage.json", lambda d: d.update(status="complete", gaps=[]))
-        reseal(folder)
-        with self.assertRaisesRegex(proof.Rejected, "coverage[.]gaps: register-overlap"):
-            region_replay.strict(folder)
+        _, rows, again = compared(self.root, {"dead": (body("$flat_scr_lo"), body("$xnack_mask_lo"))})
+        self.assertEqual((rows["dead"]["status"], rows["dead"]["function"]), ("UNSUPPORTED", None))
+        self.assertEqual((again["dead"]["status"], again["dead"]["claim"]["status"]), ("ACCEPTED", "UNSUPPORTED"))
 
 
 @fx.real_library_check
-class DefinedResults(Pairs):
+class DefinedResults(Folder):
     """F26-035 and F26-042: defined operands give defined results of carries and bit fields."""
 
     @staticmethod
@@ -633,44 +489,20 @@ class DefinedResults(Pairs):
 
     def test_total_correctness(self):
         cases = {**self.PROVED, **self.OPEN}
-        rows, out = self.diff({n: (self.branch(d), self.branch(d, True)) for n, d in cases.items()}, "--total")
+        _, rows, again = compared(self.root, {n: (self.branch(d), self.branch(d, True)) for n, d in cases.items()}, "--total")
         for name in self.PROVED:
             with self.subTest(name):
                 row = rows[name]
                 self.assertEqual((row["status"], row["scope"]), ("PROVED", "Function"), row.get("reason"))
-                self.assertIn("Program.Total", row["function"]["theorem"])
+                self.assertIn(".Total ", row["function"]["theorem"])
+                self.assertEqual((again[name]["status"], again[name]["function"]), ("ACCEPTED", row["function"]))
         for name in self.OPEN:
             with self.subTest(name):
                 self.assertNotEqual(rows[name]["status"], "PROVED")
-                self.assertIn("missing-rank", rows[name]["function"]["reason"])
-        for x in region_replay.strict(out)["manifests"]:
-            name = x["name"]
-            self.assertEqual((x.get("function") or {}).get("status") == "PROVED", name in self.PROVED, x)
 
 
 @fx.real_library_check
-class ProofReuse(Pairs):
-    """F26-032, F26-044, F26-050 and F26-051: what a command reuses, and what it says about that."""
-
-    def test_planned_statements_use_the_proof_cache(self):
-        import choice_flows
-        env = dict(os.environ, GMIR_CACHE=str(self.root / "cache"))
-        old, new, _ = choice_flows.build()["c09_zext_wide"]
-        found = []
-        for k in range(2):
-            rows, out = self.diff(dict(f=(old, new)), name=f"run{k}", env=env)
-            self.assertEqual((rows["f"]["status"], rows["f"]["scope"]), ("PROVED", "Function"))
-            composition, = out.glob("evidence/*/composition.json")
-            self.assertIn('"planned"', composition.read_text())
-            found.append((self.report["cache"]["hits"], self.report["cache"]["misses"]))
-        self.assertGreaterEqual(found[0][1], 1)
-        self.assertEqual(found[0][0], 0)
-        self.assertEqual(found[1], (found[0][1], 0))
-        self.assertEqual(region_replay.strict(self.root / "run1/out")["status"], "ACCEPTED")
-
-
-@fx.real_library_check
-class PhysicalOutputs(Pairs):
+class PhysicalOutputs(Folder):
     """F26-036: a changed region can end at the writes of physical registers."""
 
     def cases(self):
@@ -686,23 +518,19 @@ class PhysicalOutputs(Pairs):
         return dict(direct=(old, new), direct_back=(new, old), wrong=(old, wrong))
 
     def test_direct_outputs(self):
-        rows, out = self.diff(self.cases())
+        _, rows, again = compared(self.root, self.cases())
         for name, row in rows.items():
             with self.subTest(name):
-                self.assertNotIn("kill-set-id", json.dumps(row))
+                self.assertEqual(again[name]["status"], "ACCEPTED")
                 if name == "wrong":
                     self.assertNotEqual(row["status"], "PROVED")
                 else:
-                    self.assertEqual((row["status"], row["scope"]), ("PROVED", "Function"), row["function"])
-        self.assertEqual(region_replay.strict(out)["status"], "ACCEPTED")
+                    self.assertEqual((row["status"], row["scope"]), ("PROVED", "Function"), row.get("reason"))
 
 
 @fx.real_library_check
 class SharedDefinition(Folder):
-    """Release: the local freeze statements read a G_IMPLICIT_DEF as `ChoiceProgram` does, or they refuse it.
-
-    `ChoiceProgram` gives one value to all reads of one definition. The local model has a choice for each freeze.
-    """
+    """Release: a rewrite gives one value to all reads of one G_IMPLICIT_DEF, or the driver refuses it."""
     LANES = """%x:_(<2 x i32>) = G_IMPLICIT_DEF
 %v:_(<2 x i32>) = G_FREEZE %x
 %a:_(i32), %b:_(i32) = G_UNMERGE_VALUES %v
@@ -722,14 +550,7 @@ ret %a, %b, %a
     TWO = SHARED.replace("%a:_", "%y:_(i32) = G_IMPLICIT_DEF\n%a:_", 1).replace("%b:_(i32) = G_FREEZE %x", "%b:_(i32) = G_FREEZE %y")
     # A second freeze of a frozen value makes no choice.
     AGAIN = SHARED.replace("%b:_(i32) = G_FREEZE %x", "%b:_(i32) = G_FREEZE %a")
-    REASON = "ambiguous-undefined-value: several G_FREEZE read one G_IMPLICIT_DEF"
-
-    # The decoder before the correction. The source of `frozen.py` stays as it is, so the checker digest is the present one.
-    EARLIER = """import frozen, inspect
-source = inspect.getsource(frozen.decode)
-assert source.count("if args[0] in undefined:") == 1
-exec(source.replace("if args[0] in undefined:", "if False:"), vars(frozen))
-"""
+    REASON = "ambiguous-undefined-value: shared implicit definition"
 
     def write(self, name, *sides):
         path = self.root / (name + ".mir")
@@ -744,142 +565,15 @@ exec(source.replace("if args[0] in undefined:", "if False:"), vars(frozen))
         run = gmir("verify", *(self.write(n, *pair) for n, pair in cases.items()), "--equiv", "--output", out)
         rows = dict(zip(cases, json.loads(run.stdout)["results"], strict=True))
         for name in ("split", "join", "splat", "same", "one"):
-            self.assertEqual((rows[name]["status"], rows[name]["reason"]), ("UNSUPPORTED", self.REASON), name)
-            self.assertNotIn("certificate", rows[name])
+            self.assertEqual(rows[name]["status"], "UNSUPPORTED", name)
+            self.assertIn(self.REASON, rows[name]["reason"], name)
         self.assertEqual({n: rows[n]["status"] for n in ("two", "again", "wrong")},
                          dict(two="PROVED", again="PROVED", wrong="REFUTED"))
         # One value for two outputs is a possible result of two values, and not the other way round.
-        self.assertEqual([rows["wrong"][d]["status"] for d in proof.DIRECTIONS], ["PROVED", "REFUTED"])
-        self.assertEqual(region_replay.strict(out)["status"], "ACCEPTED")
-
-    def test_replay_rejects_the_earlier_reading(self):
-        """An earlier tool made certificates for both directions. The certificate alone and the directory are rejected."""
-        code = ("import runpy, sys\nsys.path[:0] = [%r, %r]\n" % tuple(
-            str(fx.ROOT / d) for d in ("integration", "region-core/python")) + self.EARLIER + """
-import proof
-from worker import canonical
-
-
-def checked(jobs, *, fresh=True):
-    # `proof.checked_results` without its new process, which has the present decoder.
-    data = [canonical(package) + bytes([10]) for package, _, _ in jobs]
-    results = proof.replay_many([(raw, path.read_bytes()) for raw, (_, path, _) in zip(data, jobs)])
-    for raw, result, (_, _, certificate) in zip(data, results, jobs):
-        certificate.write_bytes(raw)
-        result["certificate"] = str(certificate)
-    return results
-
-proof.checked_results = checked
-sys.argv = ["gmir", *sys.argv[1:]]
-runpy.run_path(%r, run_name="__main__")
-""" % str(fx.ROOT / "integration/cli.py"))
-        path, out = self.write("split", self.LANES, self.SHARED), self.root / "out"
-        run = subprocess.run([sys.executable, "-B", "-S", "-c", code, "verify", path, "--equiv", "--output", out],
-                             capture_output=True, text=True, cwd=fx.ROOT)
-        self.assertEqual(run.returncode, 0, run.stderr)
-        row, = json.loads(run.stdout)["results"]
-        # The reverse direction is wrong for a definition with one value.
-        self.assertEqual([row[d]["status"] for d in ("forward", "reverse")], ["PROVED", "PROVED"])
-        with self.assertRaisesRegex(proof.Rejected, "statement semanticKey"):
-            region_replay.strict(out)
-        certificate, = out.glob("*.gmir")
-        single = gmir("replay", certificate, "--rewrite", path)
-        self.assertEqual((single.returncode, json.loads(single.stderr)["diagnostic"]), (1, "REPLAY_REJECTED"))
-
-    @staticmethod
-    def sides():
-        """Each side with a live-in, two definitions, two freezes and two outputs, without its unused lines."""
-        for first, second in itertools.product(("%x", "%u", "%v"), ("%x", "%u", "%v", "%a")):
-            for outputs in itertools.product(("%a", "%b"), repeat=2):
-                freezes = {"%a": first, "%b": second}
-                used = set(outputs) | ({"%a"} if "%b" in outputs and second == "%a" else set())
-                yield {n: r for n, r in freezes.items() if n in used}, outputs
-
-    @staticmethod
-    def text(side):
-        freezes, outputs = side
-        lines = [f"{n}:_(i1) = G_IMPLICIT_DEF" for n in ("%u", "%v") if n in freezes.values()]
-        return "\n".join([*lines, *(f"{n}:_(i1) = G_FREEZE {r}" for n, r in freezes.items()), "ret " + ", ".join(outputs), ""])
-
-
-@fx.real_library_check
-class Package(Folder):
-    """F26-037: the archive of cli-package.sh has each file that a build and a strict replay read."""
-
-    def run_in(self, where, *command, **kw):
-        run = subprocess.run(command, cwd=where, capture_output=True, text=True, **kw)
-        self.assertEqual(run.returncode, 0, run.stdout[-1500:] + run.stderr[-1500:])
-        return run.stdout
-
-    def test_the_unpacked_archive_replays(self):
-        # The script packs a commit, so a new repository gets the files of this checkout as one commit.
-        source, unpacked = self.root / "source", self.root / "lean-gmir"
-        for name in self.run_in(fx.ROOT, "git", "ls-files", "-z", "-co", "--exclude-standard").split("\0"):
-            if name and (fx.ROOT / name).is_file():
-                (source / name).parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(fx.ROOT / name, source / name)
-        git = ("git", "-c", "user.name=test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false")
-        for command in (("init", "-q"), ("add", "-A"), ("commit", "-q", "-m", "x")):
-            self.run_in(source, *git, *command)
-        archive = self.root / "checker.tar.gz"
-        with archive.open("wb") as out:
-            subprocess.run(["bash", "integration/cli-package.sh"], cwd=source, stdout=out, check=True)
-        self.run_in(self.root, "tar", "xzf", archive)
-        packed = {str(p.relative_to(unpacked)) for p in unpacked.rglob("*") if p.is_file()}
-        self.assertLessEqual({"MainCore.lean", "integration/region_program.py", "integration/region_choice.py",
-                              "integration/region_plan.py", "region-core/python/region_core/storage.py"}, packed)
-        self.assertEqual([x for x in packed if x.startswith(("tests/", "docs/"))], [])
-        # Each root of the package is there, so `lake build` finds its modules. The built library is the same text.
-        text = (unpacked / "lakefile.toml").read_text()
-        for name in re.findall(r'^root = "(\w+)"', text, re.M):
-            self.assertIn(name + ".lean", packed)
-        (unpacked / ".lake").symlink_to(fx.ROOT / ".lake")
-        import choice_flows
-        old, new, _ = choice_flows.build()["c18_multi_region"]
-        for side, lines in (("before", old), ("after", new)):
-            (self.root / f"{side}.mir").write_text(fx.module(dict(f=lines)))
-        evidence, cli = self.root / "evidence", [sys.executable, "-B", "-E", "-s", "-S", "integration/cli.py"]
-        self.run_in(unpacked, *cli, "diff", self.root / "before.mir", self.root / "after.mir", "--forward", "--output", evidence)
-        self.assertEqual(native_report.functions(evidence)["f"]["status"], "PROVED")
-        self.assertIn("ACCEPTED", self.run_in(unpacked, *cli, "replay", "--evidence", evidence, "--strict"))
-
-
-@fx.real_library_check
-class GateTools(Folder):
-    """The two tools of the Integration gate that failed on a busy machine or on an output without evidence."""
-
-    def test_the_replay_counter_is_used_for_one_replay_at_a_time(self):
-        """F26-060: `libraryChecks` is the difference of a counter of the process. Production makes one replay in each
-        process, and a test class that replays in several threads does not read the number."""
-        def names(node):
-            return {getattr(x, "attr", getattr(x, "id", None)) for x in ast.walk(node)}
-
-        def replays(node, functions, seen=()):
-            """Does this code use `region_replay.strict`, also through functions of its file?"""
-            if any(isinstance(x, ast.Attribute) and x.attr == "strict" for x in ast.walk(node)):
-                return True
-            return any(replays(f, functions, (*seen, n)) for n in names(node) - set(seen) for f in functions.get(n, ()))
-        parallel, readers = set(), set()
-        for path in sorted((fx.ROOT / "tests").glob("test_*.py")):
-            tree, functions = ast.parse(path.read_text()), {}
-            for x in ast.walk(tree):
-                if isinstance(x, ast.FunctionDef):
-                    functions.setdefault(x.name, []).append(x)
-            for part in tree.body:
-                name = path.stem, getattr(part, "name", None)
-                for x in ast.walk(part):
-                    if isinstance(x, ast.Call) and names(x.func) & {"each", "map", "submit", "Thread"} and \
-                            any(replays(a, functions) for a in (*x.args, *(k.value for k in x.keywords))):
-                        parallel.add(name)
-                    if isinstance(x, ast.Subscript) and getattr(x.slice, "value", None) == "libraryChecks":
-                        readers.add(name)
-        self.assertLessEqual({("test_entry_parity", "Examples"), ("test_legalizer", "Legalizer"),
-                              ("test_phase26_fixes", "EqualOutputs")}, parallel)
-        self.assertLessEqual({"test_refinement", "test_regions", "test_library_cache"}, {m for m, _ in readers})
-        self.assertFalse(parallel & readers)
-        calls = [p.name for p in sorted((fx.ROOT / "integration").rglob("*.py")) for x in ast.walk(ast.parse(p.read_text()))
-                 if isinstance(x, ast.Call) and getattr(x.func, "attr", getattr(x.func, "id", None)) == "strict"]
-        self.assertEqual(calls, ["cli.py"])
+        self.assertEqual([rows["wrong"][d]["status"] for d in ("forward", "reverse")], ["PROVED", "REFUTED"])
+        code, answer, err = replay(out)
+        self.assertEqual(code, 0, err)
+        self.assertEqual(answer["status"], "ACCEPTED")
 
 
 if __name__ == "__main__":

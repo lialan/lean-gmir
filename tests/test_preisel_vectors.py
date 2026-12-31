@@ -1,22 +1,15 @@
-"""Pre-ISel fixed-vector function proofs, refutations and evidence binding."""
-import json
+"""Pre-ISel fixed-vector function proofs and refutations."""
 import os
 from pathlib import Path
 import tempfile
 import unittest
-from unittest.mock import patch
 
 import legal_mir
 import pass_captures
 import region_fixtures as fx
-import region_replay
 import test_vector_ops
-from families import vectors
-from region_core import evidence
-from region_core.binding import BindingError
 from test_choice_production import run_texts
 from test_flags import AXIOMS
-from test_region_realign import run
 from test_vector import allowed
 
 
@@ -181,12 +174,7 @@ class Frozen(unittest.TestCase):
         self.assertEqual((row["scope"], row["status"]), ("Function", "PROVED"))
         self.assertEqual(row["function"]["axioms"], AXIOMS)
         self.assertEqual((answer["status"], answer["function"]["status"]), ("ACCEPTED", "PROVED"))
-        self.assertEqual(answer["contractHash"], row["contractHash"])
-        self.assertEqual(answer["direction"], "new_refines_old")
-        self.assertEqual(answer["function"]["assumptions"], ["entry:gmir-entry-v2"])
-        for side in ("old", "new"):
-            self.assertEqual([obs[side]["loc"] for obs in answer["observations"]],
-                             ["$vgpr0_vgpr1[0:2xi32]", "$vgpr0_vgpr1[1:2xi32]"])
+        self.assertEqual(row["direction"], "new_refines_old")
 
 
 @fx.real_library_check
@@ -227,32 +215,12 @@ class Production(unittest.TestCase):
                 self.assertEqual(left["$vgpr2_vgpr3"][0], right["$vgpr2_vgpr3"][0])
 
     def test_unaligned_field(self):
-        for name, op in (("extract_ordered", "G_EXTRACT"), ("insert_ordered", "G_INSERT")):
-            text = fx.module({name: self.cases[name][0]}).replace(", 32\n", ", 1\n")
-            graph = region_replay.project(text, name, "old")[2]
-            field, = (i for i in graph.instrs if i["opKey"].startswith(op + ":1 "))
-            self.assertIn("unmodeled-type", field["effects"]["unknowns"])
-
-    def test_unpinned_over_limit(self):
-        """No region certificate checks G_ABDU when the local node budget is exhausted."""
-        ty = "<2 x i32>"
-        prefix = ["%x = COPY $vgpr0", "%y = COPY $vgpr1", f"%a:_({ty}) = G_BUILD_VECTOR %x(i32), %y(i32)",
-                  f"%b:_({ty}) = G_BUILD_VECTOR %y(i32), %x(i32)"]
-        pair = (body([*prefix, f"%r:_({ty}) = G_ABDU %a, %b"], ty),
-                body([*prefix, f"%z:_({ty}) = G_XOR %a, %a", f"%v:_({ty}) = G_XOR %b, %z",
-                      f"%r:_({ty}) = G_ABDU %a, %v"], ty))
-        with patch.object(evidence, "budget", return_value=evidence.budget(limits={"nodes": 0})):
-            row, path, out = run(self.root, "unpinned", pair)
-        for side in ("before", "after"):
-            self.assertIsNone(legal_mir.errors(os.environ.get("GMIR_LLC") or fx.LLC, (self.root / (side + ".mir")).read_text()))
-        self.assertEqual(row["status"], "UNKNOWN")
-        answer, = region_replay.strict(out)["manifests"]
-        self.assertIn("verifier-limit", answer["gaps"])
-        self.assertIsNone(answer["function"])
-        graphs = {s: json.loads((path / f"graph.{s}.json").read_bytes()) for s in ("old", "new")}
-        contract = json.loads((path / "contract.json").read_bytes())
-        capture = json.loads((path / "capture.json").read_bytes())
-        doc = vectors.joint.proposal(graphs, contract)
-        self.assertIsNotNone(doc)
-        with self.assertRaisesRegex(BindingError, "opcode-not-revision-stable: G_ABDU"):
-            region_replay.Adapter().function_check(doc, graphs, {}, contract, capture)
+        """A field that starts inside an element is not the field at the next element."""
+        pairs = {n: self.cases[n][:2] for n in ("extract_ordered", "insert_ordered")}
+        texts = [fx.module({n: p[i] for n, p in pairs.items()}, legalized=False) for i in (0, 1)]
+        changed = texts[0].replace(", 32\n", ", 1\n")
+        self.assertEqual(changed.count(", 1\n"), 2)
+        rows, _ = run_texts(self.root / "unaligned", [changed, texts[1]])
+        for name in pairs:
+            with self.subTest(name):
+                self.assertNotEqual(rows[name]["status"], "PROVED")

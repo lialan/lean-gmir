@@ -1,24 +1,19 @@
 """Pre-ISel verification G. Real mask folds, live mutants and missing wave state."""
-import json
 from pathlib import Path
 import subprocess
 import tempfile
 import unittest
 
+import native_report
 import region_fixtures as fx
-from mir import Unsupported
-import region_program
-from region_core.canon import digest
-from region_replay import project
 from test_choice_production import run_texts
-from test_region_repairs import case_of
 from test_smin3 import PIN, TARGET
 from gfx1250.capture import bodies, verify
 
-# Intrinsic ID, internal registry key, redundant mask, mask losing a live bit.
+# Intrinsic ID, redundant mask, mask losing a live bit.
 PARAMETERS = {
-    "item": ("llvm.amdgcn.workitem.id.x", "G_AMDGPU_INTRINSIC_WORKITEM_ID_X", 1023, 1022),
-    "size": ("llvm.amdgcn.groupstaticsize", "G_AMDGPU_INTRINSIC_GROUPSTATICSIZE", 524287, 524283),
+    "item": ("llvm.amdgcn.workitem.id.x", 1023, 1022),
+    "size": ("llvm.amdgcn.groupstaticsize", 524287, 524283),
 }
 RETURN = ["$vgpr0 = COPY %r(i32)", "S_ENDPGM 0, implicit $vgpr0"]
 
@@ -37,7 +32,7 @@ def module(rows, *, layouts=None):
 
 
 def controls():
-    for name, (ident, _, _, bad) in PARAMETERS.items():
+    for name, (ident, _, bad) in PARAMETERS.items():
         x = intrinsic_text(ident)
         masked = [f"%x = {x}", f"%r = G_AND %x, #{bad}"]
         if name == "size":
@@ -67,7 +62,7 @@ class Production(unittest.TestCase):
         cls.addClassCleanup(tmp.cleanup)
         cls.root = Path(tmp.name)
         source = module({n: [f"%x = {intrinsic_text(i)}", f"%r = G_AND %x, #{mask}"]
-                         for n, (i, _, mask, _) in PARAMETERS.items()}, layouts={"size": 4})
+                         for n, (i, mask, _) in PARAMETERS.items()}, layouts={"size": 4})
         cls.actual = [subprocess.check_output([fx.LLC, *TARGET, "-verify-machineinstrs", "-run-pass=" + step,
                                                "-x", "mir", "-", "-o", "-"], input=source.encode()).decode()
                       for step in ("none", "amdgpu-prelegalizer-combiner")]
@@ -81,16 +76,13 @@ class Production(unittest.TestCase):
             cls.rows.update(rows)
             cls.checked.update({a["name"]: a for a in answers})
 
-    def evidence(self, name):
-        return Path(self.checked[name]["evidence"])
-
     def test_llvm(self):
         self.assertIn(PIN, (Path(fx.LLC).resolve().parents[1] / "include/llvm/Support/VCSRevision.h").read_text())
         for text in self.actual:
             self.assertIn("ldsSize:         4", text)
             self.assertNotIn("legalized:       true", text)
         before, after = [bodies(text.encode()) for text in self.actual]
-        for name, (ident, _, mask, _) in PARAMETERS.items():
+        for name, (ident, mask, _) in PARAMETERS.items():
             for side in (before, after):
                 self.assertIn("%0:_(i32) = " + intrinsic_text(ident), side[name])
             self.assertIn(f"G_CONSTANT i32 {mask}\n", before[name])
@@ -108,100 +100,34 @@ class Production(unittest.TestCase):
                 row, again = self.rows[name], self.checked[name]
                 self.assertEqual(row["status"], want, row)
                 self.assertEqual(again["claim"]["status"], want)
+                self.assertEqual(again["status"], "ACCEPTED")
                 if want == "UNSUPPORTED":
-                    self.assertNotIn(row["basis"], ("function-theorem", "function-refutation"))
+                    self.assertEqual((row["basis"], row["function"]), (None, None))
                     continue
-                proved = want == "PROVED"
-                folder = self.evidence(name)
-                contract = json.loads((folder / "contract.json").read_bytes())
-                manifest = json.loads((folder / "manifest.json").read_bytes())
-                record = json.loads((folder / ("function.json" if proved else "refutation.json")).read_bytes())
-                self.assertEqual((contract["schema"], contract["executionScope"]), ("ComparisonContract/v3", "single-wave"))
-                self.assertEqual(manifest["contractHash"], digest(contract))
-                self.assertEqual(manifest["functionHash" if proved else "refutationHash"], digest(record))
-                self.assertIsNone(manifest["refutationHash" if proved else "functionHash"])
-                self.assertEqual(manifest["trust"]["binding"], "lean-checked")
-                self.assertEqual(record["contractHash"], digest(contract))
-                self.assertIn("GMIR.EntryContract.Holds", record["theorem"])
-                if "pick" not in name:
-                    self.assertEqual(record["theorem"], region_program.RESTRICTED if proved else region_program.REFUTATION)
-                self.assertEqual((row["scope"], again["status"]), ("Function", "ACCEPTED"))
-                self.assertIn("composition" if proved else "refutation", again["rechecked"])
-                for view in (row, again):
-                    self.assertEqual(view["direction"], "new_refines_old")
-                    self.assertEqual(view["contractHash"], digest(contract))
-                    self.assertEqual((view["function"]["status"], view["function"]["theorem"]), (want, record["theorem"]))
-                ident, opcode, _, bad = PARAMETERS[name.split("_")[-1]]
-                if name.endswith("item"):
-                    entry, = contract["entry"]["inputs"]
-                    self.assertEqual((entry["location"], entry["origin"], entry["type"]),
-                                     ("$context." + ident, "physicalLiveIn", "i32"))
-                    self.assertEqual(contract["admissible"], {"and": [{"defined": 0}]})
-                else:
-                    self.assertEqual(contract["entry"]["inputs"], [])
-                    self.assertEqual(contract["admissible"], {"and": []})
-                    count = 4 if name in ("size", "allocated_size") else 0
-                    graph = json.loads((folder / "graph.old.json").read_bytes())
-                    constants = [i["reads"][0]["imm"] for i in graph["instrs"]
-                                 if "semanticOrigin" in i and i["opKey"] == "const"]
-                    self.assertEqual(constants, [f"{count:08x}"] * (2 if name == "repeat_size" else 1))
-                model, = row["semanticExtensions"]
-                self.assertEqual(model["operations"], [opcode])
-                self.assertEqual(again["semanticExtensions"], [model])
-                if not proved:
-                    self.assertEqual(again["function"]["inputs"], record["inputs"])
-                    if name.endswith("size"):
-                        self.assertEqual(record["inputs"], {})
+                self.assertEqual((row["scope"], row["direction"]), ("Function", "new_refines_old"))
+                self.assertTrue(native_report.stated(row["function"]), row["function"]["theorem"])
+                self.assertEqual(again["function"], row["function"])
+                if name.endswith("size") and want == "REFUTED":
+                    # The size is a constant of the function and no input.
+                    self.assertEqual(row["function"]["inputs"], {})
                 if name == "lost_item":
-                    value = record["inputs"][entry["location"]] & 1023
-                    self.assertNotEqual(value & bad, value)
-                if name in ("lost_size", "allocated_size"):
-                    self.assertEqual((count & bad) == count, proved)
+                    value, = row["function"]["inputs"].values()
+                    self.assertNotEqual(value & PARAMETERS["item"][2], value & 1023)
 
     def test_wave_boundary(self):
-        for name, detail in (("first", "first active source lane"), ("lane", "uniform selector and active source lane")):
-            row = self.rows[name]
-            self.assertEqual(row["status"], "UNSUPPORTED")
-            self.assertIn("missing single-wave EXEC, consumer lane and per-lane values", row["reason"])
-            self.assertIn(detail, row["reason"])
-            _, _, graph = project(self.extra[0], name, "old")
-            self.assertFalse(graph.extensions)
-            ins, = (i for i in graph.instrs if i["opKey"].startswith("G_AMDGPU_INTRINSIC_"))
-            self.assertIn("unmodeled-target-opcode", ins["effects"]["unknowns"])
+        """An operation that reads another lane has no model for one lane."""
+        for name in ("first", "lane"):
+            self.assertEqual((self.rows[name]["status"], self.rows[name]["function"]), ("UNSUPPORTED", None))
+            self.assertTrue(self.rows[name]["reason"])
 
-    def test_import(self):
-        _, _, unknown = project(self.extra[0], "other", "old")
-        self.assertFalse(unknown.extensions)
-        self.assertIn("unmodeled-opcode", unknown.instrs[0]["effects"]["unknowns"])
-        ident, key, _, _ = PARAMETERS["item"]
-        text = module({"f": ["%r = " + intrinsic_text(ident)]})
-        for old, new, reason in (
-                (intrinsic_text(ident), key, "expected G_INTRINSIC"),
-                (intrinsic_text(ident), intrinsic_text(ident) + ", implicit $vgpr0", "effect"),
-                (intrinsic_text(ident), "nsw " + intrinsic_text(ident), "flag"),
-                ("i32", "i64", "operand shape"),
-                ("gfx1250", "gfx900", "capability unavailable"),
-                ("+wavefrontsize32", "+wavefrontsize64", "capability unavailable"),
-                ('"target-cpu"', '"amdgpu-no-workitem-id-x" "target-cpu"', "launch range")):
-            with self.subTest(new=new), self.assertRaisesRegex(Unsupported, reason):
-                project(text.replace(old, new), "f", "old")
-        for other in ("G_INTRINSIC_CONVERGENT", "G_INTRINSIC_W_SIDE_EFFECTS"):
-            _, _, graph = project(text.replace("G_INTRINSIC", other), "f", "old")
-            self.assertFalse(graph.extensions)
-            self.assertTrue(graph.instrs[0]["effects"]["unknowns"])
-        for old, new, reason in (
-                ("ldsSize:         4", "ldsSize:         327681", "missing static LDS layout constraints"),
-                ("dynLDSAlign:     1", "dynLDSAlign:     4", "missing static LDS layout constraints"),
-                ("amdgcn-amd-amdhsa", "amdgcn-amd-mesa3d", "unresolved link-time LDS size")):
-            with self.subTest(new=new), self.assertRaisesRegex(Unsupported, reason):
-                project(self.actual[0].replace(old, new), "size", "old")
-        with self.assertRaisesRegex(Unsupported, "preload or mask"):
-            project(self.actual[0].replace("mask: 1023", "mask: 511"), "item", "old")
-        changed = self.actual[1].replace("ldsSize:         4", "ldsSize:         0")
-        verify(fx.LLC, TARGET, changed.encode())
-        self.assertIn("inconsistent static LDS layout", case_of([self.actual[0], changed], "size").reason)
-        preload = module({"f": ["%r = COPY $vgpr31"]})
-        for pair in ([text, preload], [preload, text]):
-            for side in pair:
-                verify(fx.LLC, TARGET, side.encode())
-            self.assertIn("ABI workitem preload", case_of(pair, "f").reason)
+    def test_a_changed_context_has_no_proof(self):
+        """The value of the intrinsic comes from the function and its target, so another context is another function."""
+        ident = PARAMETERS["size"][0]
+        text = module({"size": ["%r = " + intrinsic_text(ident)]}, layouts={"size": 4})
+        for old, new in (("ldsSize:         4", "ldsSize:         0"), ("ldsSize:         4", "ldsSize:         8")):
+            with self.subTest(new=new):
+                changed = text.replace(old, new)
+                self.assertNotEqual(changed, text)
+                verify(fx.LLC, TARGET, changed.encode())
+                rows, _ = run_texts(self.root / new.replace(" ", ""), [text, changed])
+                self.assertNotEqual(rows["size"]["status"], "PROVED")

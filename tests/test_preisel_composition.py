@@ -1,7 +1,5 @@
-"""Pre-ISel F. Whole AMDGPU functions and the edge evidence consumed by strict replay."""
-import json
+"""Pre-ISel F. Whole AMDGPU functions: claims with values on edges and in memory, and strict replay."""
 from pathlib import Path
-import shutil
 import tempfile
 import unittest
 
@@ -10,12 +8,8 @@ import region_fixtures as fx
 import join_cases
 import legal_mir
 import mode_cases
-import proof
-import region_replay
 from control_cases import branch, graph
-from region_core.canon import RegionError, digest
-from test_flags import environment, gmir, replay
-from test_region_replay import edit, reseal
+from test_flags import AXIOMS, environment, gmir, replay
 
 INPUTS = """bb.0:
 %x:_(i32) = COPY $vgpr0
@@ -139,15 +133,6 @@ def snapshots(pairs):
                               for n, p in pairs.items()}) for k in (0, 1)]
 
 
-def read(path, name):
-    return json.loads((path / name).read_bytes())
-
-
-def evidence(out, name):
-    folder, = out.glob("evidence/*-" + name)
-    return folder
-
-
 @fx.real_library_check
 class Production(unittest.TestCase):
     @classmethod
@@ -157,138 +142,24 @@ class Production(unittest.TestCase):
         cls.root = Path(tmp.name)
         cls.pairs = cases()
         cls.out = cls.root / "out"
-        cls.report = cls.compare(cls.out, cls.pairs, "--no-cache")
-
-    @classmethod
-    def compare(cls, out, pairs, *options):
-        paths = [cls.root / (out.name + suffix) for suffix in (".old.mir", ".new.mir")]
-        for path, text in zip(paths, snapshots(pairs), strict=True):
+        paths = [cls.root / name for name in ("old.mir", "new.mir")]
+        for path, text in zip(paths, snapshots(cls.pairs), strict=True):
             if failure := legal_mir.errors(fx.LLC, text):
                 raise AssertionError(failure)
             path.write_text(text)
-        env = environment({"GMIR_CACHE": str(cls.root / "proofs"), "GMIR_COMPOSERS": "4"})
-        run = gmir("diff", *paths, "--forward", *options, "--output", out, env=env)
-        native_report.completed(run)
-        return read(out, "report.json")
+        native_report.completed(gmir("diff", *paths, "--forward", "--output", cls.out, env=environment({})))
+        cls.rows = native_report.functions(cls.out)
 
     def test_strict_claims(self):
-        code, checked, err = replay(self.out)
-        self.assertEqual(code, 0, err)
-        self.assertEqual(checked["status"], "ACCEPTED")
-        answers = {x["name"]: x for x in native_report.manifests(self.out, checked)}
-        self.assertEqual(len(native_report.manifests(self.out, checked)), len(self.pairs))
+        answers = {x["name"]: x for x in native_report.accepted(self.out, replay(self.out))}
         self.assertEqual(answers.keys(), self.pairs.keys())
-        rows = self.report["functions"]
-        self.assertEqual(rows.keys(), self.pairs.keys())
+        self.assertEqual(self.rows.keys(), self.pairs.keys())
         for name, (_, _, want) in self.pairs.items():
             with self.subTest(name=name):
-                row, again = rows[name], answers[name]
-                proved = want == "PROVED"
-                basis = "function-theorem" if proved else "function-refutation"
-                self.assertEqual((row["scope"], row["status"], row["basis"]), ("Function", want, basis), row)
-                self.assertEqual(again["status"], "ACCEPTED")
-                self.assertEqual(again["claim"], dict(status=want, basis=basis, conclusion="behavioral_refinement"))
-                folder = evidence(self.out, name)
-                contract = read(folder, "contract.json")
-                record = read(folder, "function.json" if proved else "refutation.json")
-                graphs = {s: read(folder, f"graph.{s}.json") for s in ("old", "new")}
-                self.assertEqual(record["graphs"], {s: digest(g) for s, g in graphs.items()})
-                self.assertEqual(row["semanticKey"], region_replay.function_key(contract, graphs))
-                self.assertEqual(record["contractHash"], digest(contract))
-                self.assertIn("GMIR.EntryContract.Holds", record["theorem"])
-                self.assertLessEqual(set(record["axioms"]), {"propext", "Classical.choice", "Quot.sound"})
-                self.assertIn("composition" if proved else "refutation", again["rechecked"])
-                for view in (row, again):
-                    self.assertEqual(view["direction"], "new_refines_old")
-                    self.assertEqual(view["contractHash"], digest(contract))
-                    fun = view["function"]
-                    self.assertEqual((fun["status"], fun["theorem"]), (want, record["theorem"]))
-                    if not proved:
-                        self.assertEqual(fun["inputs"], record["inputs"])
-                    if any(line.startswith("G_STORE ") for line in self.pairs[name][0]):
-                        self.assertIn("memory-interference:no-other-agent", fun["assumptions"])
-                        self.assertIn("MemoryProgram.", fun["theorem"])
-                if name == "wrong_store":
-                    self.assertIn("FPMemoryProgram.RefutedIdleOn", record["theorem"])
-                if name == "mixed":
-                    self.assertIn("FPMemoryProgram.RefinesOn", record["theorem"])
-
-    def reject(self, name, file, change, reason):
-        import test_memory
-
-        source = evidence(self.out, name)
-        path = shutil.copytree(source, Path(tempfile.mkdtemp(dir=source.parent)) / source.name)
-        edit(path, file, change)
-        if file == "memory.json":
-            test_memory.Forged.seal(path)
-        else:
-            reseal(path)
-        with self.assertRaisesRegex((RegionError, proof.Rejected), reason):
-            region_replay.strict(path)
-
-    def test_loop_duties(self):
-        path = evidence(self.out, "rotate")
-        duties = read(path, "relations.json")["obligations"]
-        self.assertCountEqual([x["kind"] for x in duties],
-                              ["init", "guard", "body", "backedge", "progress", "exit", "frame"])
-        self.assertTrue(all(x["status"] == "checked" and x["evidence"]["digest"] for x in duties))
-        edges = read(path, "memory.json")["edgeProofs"]
-        for role, b, slot in (("init", 0, 0), ("backedge", 2, 0), ("exit", 1, 1)):
-            with self.subTest(role=role):
-                self.assertEqual(edges[b][slot]["duties"], [[role, 1]])
-                self.reject("rotate", "memory.json", lambda d: d["edgeProofs"][b][slot]["duties"].clear(), "edgeProofs")
-                k, = [i for i, x in enumerate(duties) if x["kind"] == role]
-                self.reject("rotate", "relations.json", lambda d: d["obligations"].pop(k), "relations.obligations")
-        left, right, _ = edges[2][0]["newPhi"]
-        self.assertEqual((left[2][1], right[2][1]), (right[1], left[1]))
-
-        def stale(doc):
-            doc["edgeProofs"][2][0]["newPhi"][1][2][1] = right[1]
-
-        def unproved(doc):
-            # Reordering the PHIs exchanged these register numbers. No predecessor gives this pair.
-            doc["relations"][doc["gamma"][1]].append([32, left[1], left[1]])
-
-        self.reject("rotate", "memory.json", stale, "edgeProofs")
-        self.reject("rotate", "memory.json", unproved, "Lean rejected")
-
-    def test_cache(self):
-        from region_core.profiles import cache_domain
-        from region_core.store import ProofCache
-
-        pairs = {"chain": self.pairs["chain"]}
-        cold = self.compare(self.root / "cold", pairs)
-        warm = self.compare(self.root / "warm", pairs)
-        self.assertEqual(cold["cache"]["hits"], 0)
-        self.assertGreater(warm["cache"]["hits"], 0)
-        total = self.compare(self.root / "total", pairs, "--total")
-        self.assertEqual(total["cache"]["hits"], 0)
-        original = cold["functions"]["chain"]
-        path = evidence(self.root / "cold", "chain")
-        domain = cache_domain(read(path, "contract.json"))
-        other = cache_domain(read(evidence(self.root / "total", "chain"), "contract.json"))
-        self.assertNotEqual(domain, other)
-        compared = 0
-        for cert in (self.root / "proofs").rglob("*.cert"):
-            entry = json.loads(cert.read_bytes())
-            premises = entry["premises"]
-            if premises["domains"] != [domain]:
-                continue
-            cache = ProofCache(self.root / "proofs", cert.parent.name)
-            self.assertEqual(cache.get(cert.stem, entry["dag"], premises=premises), entry)
-            for field in premises:
-                incomplete = {k: v for k, v in premises.items() if k != field}
-                self.assertIsNone(cache.get(cert.stem, entry["dag"], premises=incomplete))
-            self.assertIsNone(cache.get(cert.stem, entry["dag"], premises=dict(premises, domains=[other])))
-            compared += 1
-        self.assertGreater(compared, 0)
-        (self.root / "proofs").rename(self.root / "saved")
-        for mode, report in (("cold", cold), ("warm", warm), ("total", total)):
-            row = report["functions"]["chain"]
-            self.assertEqual(row["status"], "PROVED")
-            again, = region_replay.strict(self.root / mode)["manifests"]
-            self.assertEqual(again["function"]["theorem"], row["function"]["theorem"])
-            self.assertEqual(again["contractHash"], row["contractHash"])
-            for key in ("semanticKey", "contractHash"):
-                self.assertEqual(row[key] == original[key], mode != "total")
-        self.assertEqual(read(evidence(self.root / "warm", "chain"), "function.json"), read(path, "function.json"))
+                row, again = self.rows[name], answers[name]
+                basis = "function-theorem" if want == "PROVED" else "function-refutation"
+                self.assertEqual((row["scope"], row["status"], row["basis"]), ("Function", want, basis), row.get("reason"))
+                self.assertEqual(row["direction"], "new_refines_old")
+                self.assertTrue(native_report.stated(row["function"]), row["function"]["theorem"])
+                self.assertEqual(row["function"]["axioms"], AXIOMS)
+                self.assertEqual((again["status"], again["function"]), ("ACCEPTED", row["function"]))

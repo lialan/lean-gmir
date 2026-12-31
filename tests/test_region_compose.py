@@ -3,7 +3,6 @@ import json
 import os
 from pathlib import Path
 import resource
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -12,12 +11,7 @@ import unittest
 import legal_pairs
 import native_report
 import region_fixtures as fx
-import proof
-import region_compose
-import region_program
-import region_replay
-from region_core.canon import canonical, digest, loads
-from test_region_replay import edit, reseal
+from test_region_report import compared
 from test_regions import gmir
 if __package__:  # loaded as tests.<module> (python -m unittest tests.<module>)
     from .library_isolation import real_library_check
@@ -25,18 +19,6 @@ else:
     from library_isolation import real_library_check
 
 AXIOMS = ["Classical.choice", "Quot.sound", "propext"]
-
-
-def rows(doc):
-    """Every function row of a report."""
-    if isinstance(doc, dict):
-        if "regions" in doc and "function" in doc:
-            yield doc
-        for value in doc.values():
-            yield from rows(value)
-    elif isinstance(doc, list):
-        for value in doc:
-            yield from rows(value)
 
 
 def diamonds(n, new):
@@ -98,34 +80,10 @@ class Composition(unittest.TestCase):
             if run.returncode:
                 raise AssertionError(run.stdout + run.stderr)
 
-    def copy(self, name):
-        target = Path(tempfile.mkdtemp(dir=self.root)) / "run"
-        shutil.copytree(self.outputs[name], target)
-        path, = target.glob("evidence/*")
-        return path
-
-    def clone(self, path):
-        """Copy one evidence directory with the raw snapshots next to it."""
-        target = Path(tempfile.mkdtemp(dir=self.root)) / "run"
-        shutil.copytree(path.parents[1], target)
-        return target / "evidence" / path.name
-
-    def load(self, path):
-        graphs = {s: loads((path / f"graph.{s}.json").read_bytes()) for s in ("old", "new")}
-        records = loads((path / "instances.json").read_bytes())["instances"]
-        jobs = {x["certificate"]: ((path / x["certificate"]).read_bytes(), (path / x["rewrite"]).read_bytes())
-                for x in records}
-        return graphs, loads((path / "coverage.json").read_bytes()), records, jobs
-
     @staticmethod
     def child_cpu():
         used = resource.getrusage(resource.RUSAGE_CHILDREN)
         return used.ru_utime + used.ru_stime
-
-    def rejected(self, path, field):
-        with self.assertRaises(proof.Rejected) as caught:
-            region_replay.strict(path)
-        self.assertIn(field, str(caught.exception))
 
     def test_straight_line_branch_and_loop_are_proved(self):
         for name, path in self.outputs.items():
@@ -184,206 +142,79 @@ class Composition(unittest.TestCase):
         self.reject_control_proposal(b"link verified (by decide +kernel)\nend B1",
                                      b"link B0.verified (by decide +kernel)\nend B1", b"B0.rewrite.Valid")
 
+    def diff(self, pairs, *flags, legal=False):
+        """The directory, the rows and the replayed rows of some function pairs. `legal` gives the text of legal_pairs.py."""
+        if legal and fx.LLC:
+            for k in (0, 1):
+                self.assertEqual(legal_pairs.rejected(legal_pairs.text({n: p[k] for n, p in pairs.items()})), [])
+        return compared(self.root, pairs, *flags, module=legal_pairs.text if legal else fx.module)
+
+    def decided(self, row, again, status):
+        self.assertEqual((row["status"], row["scope"]), (status, "Function"), row.get("reason"))
+        self.assertTrue(native_report.stated(row["function"]), row["function"]["theorem"])
+        self.assertEqual(row["function"]["axioms"], AXIOMS)
+        self.assertEqual((again["status"], again["function"]), ("ACCEPTED", row["function"]))
+
     def test_a_refuted_region_is_never_a_function_proof(self):
+        """The kernel confirms the difference on one entry state. That is a refutation, never a proof."""
         old = "%a = G_AND %x, #255\n%b = G_AND %a, #15\n%r = G_XOR %b, %y"
         new = "%b = G_AND %x, #14\n%r = G_XOR %b, %y"
-        for k, which in enumerate(("before", "after")):
-            (self.root / (which + ".mir")).write_text(fx.module(dict(f=fx.block((old, new)[k], "%r"))))
-        out = self.root / "mask14"
-        run = gmir("diff", self.root / "before.mir", self.root / "after.mir", "--forward", "--output", out)
-        row = next(r for r in rows(json.loads((out / "report.json").read_bytes())) if r["regions"])
-        # The kernel confirms the difference on one entry state. That is a refutation, never a proof.
-        self.assertEqual((row["status"], row["function"]["status"]), ("REFUTED", "REFUTED"))
-        self.assertTrue(row["function"]["theorem"].startswith("¬ "))
-        evidence, = out.glob("evidence/*")
-        self.assertFalse((evidence / "function.json").exists())
-        self.assertTrue((evidence / "refutation.json").exists())
-
-    def diff(self, name, pair, *flags, env=None, legal=False):
-        """Run `gmir diff` on one function pair. Return its row and its evidence directory. `legal` gives the text of legal_pairs.py."""
-        for k, which in enumerate(("before", "after")):
-            text = (legal_pairs.text if legal else fx.module)({name: pair[k]})
-            if legal and fx.LLC:
-                self.assertEqual(legal_pairs.rejected(text), [])
-            (self.root / (which + ".mir")).write_text(text)
-        out = Path(tempfile.mkdtemp(dir=self.root)) / "out"
-        run = gmir("diff", self.root / "before.mir", self.root / "after.mir", "--forward", *flags, "--output", out,
-                   env=env and {**os.environ, **env})
-        native_report.completed(run)
-        evidence, = out.glob("evidence/*")
-        return native_report.functions(out)[name], evidence
+        _, rows, again = self.diff(dict(f=[fx.block(x, "%r") for x in (old, new)]))
+        self.assertEqual([r["status"] for r in rows["f"]["regions"]], ["REGION_REFUTED"])
+        self.decided(rows["f"], again["f"], "REFUTED")
 
     def test_the_kernel_confirms_a_function_counterexample(self):
         """The kernel checks the model on the original functions. Strict replay uses the same entry."""
         import test_regions
-        row, path = self.diff("count_mask_bad_backedge", test_regions.cases()["count_mask_bad_backedge"])
-        self.assertEqual((row["status"], row["scope"]), ("REFUTED", "Function"))
-        given = row["function"]["inputs"]
-        self.assertNotEqual(given["$sgpr0"], 0)
-        self.assertEqual(row["function"]["axioms"], AXIOMS)
-        self.assertEqual(loads((path / "manifest.json").read_bytes())["trust"]["binding"], "lean-checked")
-        answer, = region_replay.strict(path)["manifests"]
-        self.assertEqual((answer["function"]["status"], answer["function"]["inputs"]), ("REFUTED", given))
-        self.assertIn("refutation", answer["rechecked"])
+        name = "count_mask_bad_backedge"
+        out, rows, again = self.diff({name: test_regions.cases()[name]})
+        self.decided(rows[name], again[name], "REFUTED")
+        self.assertNotEqual(rows[name]["function"]["inputs"]["$sgpr0"], 0)
 
+        def forge(change):
+            copy = Path(tempfile.mkdtemp(dir=self.root)) / "forged"
+            native_report.forged(out, copy, "report.json", lambda d: change(d["runs"][0]["functions"][name]))
+            return native_report.rejected(gmir("replay", "--strict", "--evidence", copy, timeout=fx.COMMAND_LIMIT))
         # The loop runs zero times on input 0, so both sides agree there: no counterexample.
-        forged = self.clone(path)
-        edit(forged, "refutation.json", lambda d: d["inputs"].update({"$sgpr0": 0}))
-        reseal(forged)
-        self.rejected(forged, "refutation.json")
-        short = dict(old=dict(kind="returns", fuel=1), new=dict(kind="returns", fuel=1))
-        for field, value in dict(theorem="True", ends=short, contractHash="0" * 64).items():
+        for field, change in dict(witness=lambda row: row["witness"][0].__setitem__(0, 0),
+                                  ends=lambda row: row["ends"].update(new="diverges")).items():
             with self.subTest(field):
-                forged = self.clone(path)
-                edit(forged, "refutation.json", lambda d: d.update({field: value}))
-                reseal(forged)
-                self.rejected(forged, "refutation")
-        forged = self.clone(path)
-        (forged / "refutation.json").unlink()
-        reseal(forged)
-        self.rejected(forged, "manifest.trust.binding")
+                self.assertEqual(forge(change), ("REPLAY_FAILED", "mismatched report.json"))
 
     def test_flagged_shifts_are_part_of_the_theorem(self):
-        """`exact`, `nuw`, `nsw` on a shift give poison. Lean reads the flag: it is not dropped."""
+        """`exact`, `nuw`, `nsw` on a shift give poison. The driver reads the flag: it is not dropped."""
         head = ["bb.0:", "liveins: $sgpr0", "%0:_(i32) = COPY $sgpr0", "%1:_(i32) = G_CONSTANT i32 8"]
         tail = ["$sgpr0 = COPY %9(i32)", "S_ENDPGM 0, implicit $sgpr0"]
         low = ["%2:_(i32) = G_CONSTANT i32 -256", "%3:_(i32) = G_AND %0, %2"]
         high = ["%2:_(i32) = G_CONSTANT i32 16777215", "%3:_(i32) = G_AND %0, %2"]
-        proved = dict(
-            # The masked value has no low bits, so the old shift is exact for every input.
-            exact_lshr=([*head, *low, "%9:_(i32) = exact G_LSHR %3, %1", *tail],
-                        [*head, "%9:_(i32) = G_LSHR %0, %1", *tail]),
-            both_shl=([*head, *high, "%9:_(i32) = nuw nsw G_SHL %3, %1", *tail],
-                      [*head, "%9:_(i32) = G_SHL %0, %1", *tail]))
-        for name, pair in proved.items():
-            with self.subTest(name):
-                row, path = self.diff(name, pair)
-                self.assertEqual((row["status"], row["scope"], row["function"]["status"]),
-                                 ("PROVED", "Function", "PROVED"), row["function"])
-                self.assertEqual(row["function"]["axioms"], AXIOMS)
-                self.assertIn("requireBit", self.source(path))
-                answer, = region_replay.strict(path)["manifests"]
-                self.assertEqual(answer["function"]["status"], "PROVED")
-        # The new side gains a flag: it gives poison where the old side gives a value.
-        row, _ = self.diff("gains_exact", ([*head, "%9:_(i32) = G_LSHR %0, %1", *tail],
-                                           [*head, "%9:_(i32) = exact G_LSHR %0, %1", *tail]))
-        self.assertNotEqual(row["status"], "PROVED")
-        self.assertNotEqual((row.get("function") or {}).get("status"), "PROVED")
-        # The flag of a comparison is a part of the theorem too.
         less = ["%5:_(i1) = samesign G_ICMP intpred(ult), %4(i32), %1", "%9:_(i32) = G_ZEXT %5(i1)"]
-        row, path = self.diff("samesign", ([*head, *low, "%4:_(i32) = COPY %0", *less, *tail],
-                                           [*head, *low, "%4:_(i32) = COPY %0", *[x.replace("%4(i32)", "%0(i32)") for x in less],
-                                            *tail]), legal=True)
-        self.assertEqual((row["status"], (row.get("function") or {}).get("status")), ("PROVED", "PROVED"), row)
-        self.assertIn("requireBit", self.source(path))
-        # `nnan` is a part of the theorem: the sum is poison for a NaN. Both sides keep it, and one of them has a needless COPY.
+        copy = "%4:_(i32) = COPY %0"
+
         def fast(flag, value):
             return [f"%5:_(f32) = G_BITCAST {value}(i32)", f"%6:_(f32) = {flag} G_FADD %5, %5", "%9:_(i32) = G_BITCAST %6(f32)"]
-        row, path = self.diff("nnan", ([*head, "%4:_(i32) = COPY %0", *fast("nnan", "%4"), *tail], [*head, *fast("nnan", "%0"), *tail]), legal=True)
-        self.assertEqual((row["status"], row["scope"], (row.get("function") or {}).get("status")), ("PROVED", "Function", "PROVED"), row)
-        self.assertEqual(row["function"]["axioms"], AXIOMS)
-        for side in ("old", "new"):
-            graph = loads((path / f"graph.{side}.json").read_bytes())
-            keys = [i["opKey"] for i in graph["instrs"]]
-            # The class test of the operand and of the sum, and the poison that a forbidden class gives.
-            self.assertEqual(sum(k == "G_IS_FPCLASS:3" for k in keys), 2, keys)
-            self.assertTrue(any(i["opKey"] == "G_ADD" and i["flags"] == ["nuw"] for i in graph["instrs"]), keys)
-        answer, = region_replay.strict(path)["manifests"]
-        self.assertEqual((answer["status"], answer["function"]["status"]), ("ACCEPTED", "PROVED"))
-        # The new side cannot add the flag.
-        row, path = self.diff("gains_nnan", ([*head, *fast("nsz", "%0"), *tail], [*head, *fast("nsz nnan", "%0"), *tail]), legal=True)
-        self.assertEqual((row["status"], row["scope"], (row.get("function") or {}).get("status")), ("REFUTED", "Function", "REFUTED"), row)
-        self.assertEqual((row["function"]["theorem"], row["function"]["axioms"]), ("GMIR.FPProgram.RefutedOn Refutation.old Refutation.new (GMIR.EntryContract.Holds Refutation.inputs)", AXIOMS))
-        answer, = region_replay.strict(path)["manifests"]
-        self.assertEqual((answer["status"], answer["function"]["status"], answer["function"]["inputs"]),
-                         ("ACCEPTED", "REFUTED", row["function"]["inputs"]))
-        self.assertIn("refutation", answer["rechecked"])
-        # A flag without a meaning in the model stops the composition, also if both sides have it.
-        row, _ = self.diff("nofpexcept", ([*head, "%4:_(i32) = COPY %0", *fast("nofpexcept", "%4"), *tail],
-                                          [*head, *fast("nofpexcept", "%0"), *tail]), legal=True)
-        self.assertEqual((row["status"], row["reason"]), ("UNSUPPORTED", "fp-flags: nofpexcept on G_FADD"), row)
-        self.assertFalse(row.get("function"))
-
-    def source(self, path):
-        """The Lean text that strict replay checks for this evidence."""
-        graphs = {s: loads((path / f"graph.{s}.json").read_bytes()) for s in ("old", "new")}
-        return "".join(map(region_program.lean_inst, region_program.program(graphs["old"]).blocks[0][0]))
-
-    def test_only_the_theorem_resolves_the_plan(self):
-        """S18: the root, the loop duties and the trust note follow the kernel-checked theorem."""
-        path = self.copy("count-mask")
-        plan = loads((path / "proof-plan.json").read_bytes())
-        self.assertEqual(plan["theorem"], loads((path / "function.json").read_bytes())["theorem"])
-        self.assertEqual({x["status"] for x in plan["nodes"]}, {"checked"})
-        duties = loads((path / "relations.json").read_bytes())["obligations"]
-        self.assertEqual(({x["status"] for x in duties}, len(duties)), ({"checked"}, 7))
-
-        # A function without the theorem: a refuted region. Its root may not be promoted.
-        old = "%a = G_AND %x, #255\n%b = G_AND %a, #15\n%r = G_XOR %b, %y"
-        new = "%b = G_AND %x, #14\n%r = G_XOR %b, %y"
-        row, open_path = self.diff("f", [fx.block(text, "%r") for text in (old, new)])
-        self.assertNotEqual(row["status"], "PROVED")
-        plan = loads((open_path / "proof-plan.json").read_bytes())
-        self.assertIsNone(plan["theorem"])
-        self.assertEqual([x["status"] for x in plan["nodes"] if x["kind"] == "root"], ["unresolved"])
-        faults = dict(
-            root=lambda d: [x.update(status="checked") for x in d["nodes"] if x["kind"] == "root"],
-            theorem=lambda d: d.update(theorem="GMIR.Program.Refines Composition.old Composition.new"),
-            every_node=lambda d: (d.update(theorem="T"), [x.update(status="checked") for x in d["nodes"]]))
-        for name, change in faults.items():
+        pairs = dict(
+            # The masked value has no low bits, so the old shift is exact for every input.
+            exact_lshr=([*low, "%9:_(i32) = exact G_LSHR %3, %1"], ["%9:_(i32) = G_LSHR %0, %1"], "PROVED"),
+            both_shl=([*high, "%9:_(i32) = nuw nsw G_SHL %3, %1"], ["%9:_(i32) = G_SHL %0, %1"], "PROVED"),
+            # The new side gains a flag: it gives poison where the old side gives a value.
+            gains_exact=(["%9:_(i32) = G_LSHR %0, %1"], ["%9:_(i32) = exact G_LSHR %0, %1"], "REFUTED"),
+            # The flag of a comparison is a part of the theorem too.
+            samesign=([*low, copy, *less], [*low, copy, *[x.replace("%4(i32)", "%0(i32)") for x in less]], "PROVED"),
+            # `nnan` is a part of the theorem: the sum is poison for a NaN. Both sides keep it, and one of them has a needless COPY.
+            nnan=([copy, *fast("nnan", "%4")], fast("nnan", "%0"), "PROVED"),
+            # The new side cannot add the flag.
+            gains_nnan=(fast("nsz", "%0"), fast("nsz nnan", "%0"), "REFUTED"))
+        _, rows, again = self.diff({n: [[*head, *x, *tail] for x in p[:2]] for n, p in pairs.items()}, legal=True)
+        for name, (*_, expected) in pairs.items():
             with self.subTest(name):
-                forged = self.clone(open_path)
-                edit(forged, "proof-plan.json", change)
-                reseal(forged)
-                self.rejected(forged, "proof-plan")
+                self.decided(rows[name], again[name], expected)
+        # A flag without a meaning in the model gives no verdict, also if both sides have it.
+        _, rows, _ = self.diff(dict(nofpexcept=[[*head, copy, *fast("nofpexcept", "%4"), *tail], [*head, *fast("nofpexcept", "%0"), *tail]]),
+                               legal=True)
+        self.assertEqual((rows["nofpexcept"]["status"], rows["nofpexcept"]["function"]), ("UNSUPPORTED", None))
+        self.assertTrue(rows["nofpexcept"]["reason"])
 
-        # With the theorem: a duty or a node may not go back, and the plan may not name another theorem.
-        for name, file, change in (
-                ("duty", "relations.json", lambda d: d["obligations"][0].update(status="unresolved")),
-                ("node", "proof-plan.json", lambda d: d["nodes"][-1].update(status="unresolved")),
-                ("name", "proof-plan.json", lambda d: d.update(theorem="True"))):
-            with self.subTest(name):
-                forged = self.copy("count-mask")
-                edit(forged, file, change)
-                reseal(forged)
-                self.rejected(forged, "relations.obligations" if name == "duty" else "proof-plan")
-
-    def test_compiled_mode_never_proves(self):
-        """S21: the development mode screens with compiled code. Its row stays below PROVED."""
-        pair = [diamonds(3, new) for new in (False, True)]
-        row, path = self.diff("diamonds", pair, "--compiled")
-        self.assertEqual((row["status"], row["function"]["reason"], row["function"]["compiledCheck"]),
-                         ("REGIONS_PROVED", "compiled-transport", "pass"))
-        self.assertGreater(row["function"]["nativeAxioms"], 0)
-        manifest = loads((path / "manifest.json").read_bytes())
-        self.assertEqual((manifest["trust"]["transport"], manifest["trust"]["binding"]),
-                         ("compiled-checker", "python-checked"))
-        self.assertFalse((path / "function.json").exists())
-        answer, = region_replay.strict(path)["manifests"]
-        self.assertIsNone(answer["function"])
-
-        # The default needs no switch and is the kernel alone.
-        proved, kernel = self.diff("diamonds", pair)
-        self.assertEqual((proved["status"], proved["function"]["axioms"]), ("PROVED", AXIOMS))
-        self.assertEqual(loads((kernel / "manifest.json").read_bytes())["trust"]["transport"], "kernel-chunks")
-        self.assertEqual(self.diff("diamonds", pair, "--kernel-only")[0]["status"], "PROVED")
-
-        # A proof of the kernel mode moved under a compiled manifest is not accepted.
-        for name in ("function.json", "composition.json", "proof-plan.json", "relations.json"):
-            shutil.copy(kernel / name, path / name)
-        reseal(path, trust=dict(manifest["trust"], binding="lean-checked"))
-        self.rejected(path, "manifest.trust.transport")
-
-        # `native_decide` in a formal theorem: the axiom audit rejects it.
-        graphs, coverage, records, jobs = self.load(kernel)
-        doc = region_compose.compose(graphs, coverage, records)
-        source, sides, _ = region_program.render(doc, graphs, jobs, compiled=True)
-        source = source.replace(region_program.COMPILED_TRAILER, region_program.TRAILER)
-        with self.assertRaises(region_program.Rejected) as caught:
-            region_program.audited(source, sides, 300, region_program.THEOREM, "")
-        self.assertIn("unexpected axiom", str(caught.exception))
-
-    def test_past_the_budget_the_kernel_mode_reports_unknown(self):
+    def test_past_the_budget_the_kernel_mode_reports_timeout(self):
         pair = [diamonds(40, new) for new in (False, True)]
         files = [self.root / name for name in ("budget-old.mir", "budget-new.mir")]
         for path, body in zip(files, pair):
@@ -391,10 +222,10 @@ class Composition(unittest.TestCase):
         out = self.root / "timeout"
         run = gmir("diff", *files, "--forward", "--strict-ci", "--output", out,
                    env={**os.environ, "GMIR_LEAN_SECONDS": "1"}, timeout=fx.COMMAND_LIMIT)
-        self.assertEqual(run.returncode, 5, run.stderr)
+        self.assertEqual(run.returncode, 9, run.stderr)
         self.assertIn('"code":"LEAN_TIMEOUT"', run.stderr)
         row = json.loads(run.stdout)["runs"][0]["functions"]["diamonds"]
-        self.assertEqual((row["status"], row["reason"]), ("UNKNOWN", "verifier-timeout"))
+        self.assertEqual((row["status"], row["reason"]), ("TIMEOUT", "time limit of a Lean process: increase it with --lean-seconds"))
         self.assertEqual(len(row["regions"]), 40)
         self.assertEqual({r["status"] for r in row["regions"]}, {"REGION_PROVED"})
         self.assertNotIn("theorem", row)
@@ -407,166 +238,44 @@ class Composition(unittest.TestCase):
 
         checked = replay()
         self.assertEqual(checked.returncode, 0, checked.stderr)
-        self.assertEqual(json.loads(checked.stdout)["summary"]["verdict"], "UNKNOWN")
+        self.assertEqual(json.loads(checked.stdout)["summary"]["verdict"], "TIMEOUT")
         local = out / row["regions"][0]["claim"]
         original = local.read_bytes()
         local.write_bytes(b"theorem verified : True := trivial\n")
         self.assertIn("claim rejected", replay().stderr)
         local.write_bytes(original)
-        for limit in (0, 91):
-            edit(out, "request.json", lambda d: d.update(leanSeconds=limit))
-            rejected = replay()
+        for k, limit in enumerate((0, 91)):
+            copy = native_report.forged(out, self.root / f"limit-{k}", "request.json", lambda d: d.update(leanSeconds=limit))
+            rejected = gmir("replay", "--strict", "--evidence", copy, timeout=fx.COMMAND_LIMIT)
             self.assertNotEqual(rejected.returncode, 0)
             self.assertIn("invalid Lean budget", rejected.stderr)
 
-    def test_a_block_map_is_checked_by_lean(self):
-        """Review 2.2: the new side lists its blocks in another order. Lean checks the block map."""
-        from test_region_discovery import count_mask_variants, swap_exit_and_latch
-        old, new = count_mask_variants()["cm"]
-        row, path = self.diff("cm", [old, swap_exit_and_latch(new)], "--total")
-        self.assertEqual((row["status"], row["basis"]), ("PROVED", "function-theorem"))
-        composition = loads((path / "composition.json").read_bytes())
-        self.assertEqual(composition["blockOrder"], [0, 1, 3, 2])
-        graphs, _, _, jobs = self.load(path)
-        source, sides, _ = region_program.render(composition, graphs, jobs,
-                                                 contract=loads((path / "contract.json").read_bytes()))
-        self.assertIn("def newPlaced : Program := newAligned.relabel [0, 1, 3, 2] [0, 1, 3, 2]", source)
-        self.assertRegex(source, r"def new : Program := newPlaced\.rename \(tableMap \d+ numbers\)")
-        self.assertIn("Program.Refines.relabel topAligned (by decide +kernel)", source)
-        # The program that Lean echoes is the new side in the block order and with the numbers of its snapshot.
-        self.assertEqual(sides["new"].echo(), region_program.program(graphs["new"]).echo())
-        answer, = region_replay.strict(self.clone(path))["manifests"]
-        self.assertEqual((answer["function"]["status"], answer["function"]["conclusion"]), ("PROVED", TOTAL))
-        faults = dict(
-            dropped=lambda d: d.pop("blockOrder"),
-            other=lambda d: d.update(blockOrder=[0, 2, 1, 3]),
-            entry=lambda d: d.update(blockOrder=[1, 0, 3, 2]),
-            repeated=lambda d: d.update(blockOrder=[0, 1, 3, 3]),
-            identity=lambda d: d.update(blockOrder=[0, 1, 2, 3]))
-        for name, change in faults.items():
-            with self.subTest(name):
-                forged = self.clone(path)
-                edit(forged, "composition.json", change)
-                edit(forged, "function.json",
-                     lambda d: d.update(composition=digest(loads((forged / "composition.json").read_bytes()))))
-                reseal(forged)
-                self.rejected(forged, "")
-
-    def test_each_loop_duty_names_the_evidence_that_resolves_it(self):
-        """Review 2.3: a checked duty points to the part of the composition that the theorem used."""
-        down = [spin(new, True) for new in (False, True)]
-        sources = dict(init="composition.edgeProofs", guard="composition.blocks", body="composition.blocks",
-                       backedge="composition.edgeProofs", exit="composition.edgeProofs", frame="composition.kill")
-        paths = {}
-        for flags, progress, closed in (((), "composition.synchronous-steps", []),
-                                        (("--total",), "composition.termination", ["missing-rank"])):
-            row, path = self.diff("down", down, *flags)
-            self.assertEqual(row["status"], "PROVED")
-            paths[flags] = self.clone(path)
-            duties = {d["kind"]: d for d in loads((path / "relations.json").read_bytes())["obligations"]}
-            self.assertEqual({k: d["evidence"]["source"] for k, d in duties.items()}, dict(sources, progress=progress))
-            # No final gap is left. A gap of the search stays visible as a closed gap.
-            self.assertEqual(({k for k, d in duties.items() if d["gaps"]}, duties["progress"]["closedGaps"]),
-                             (set(), closed))
-            composition = loads((path / "composition.json").read_bytes())
-            if flags:
-                self.assertEqual(duties["progress"]["evidence"]["digest"], digest([composition["termination"]]))
-            self.assertEqual(region_replay.strict(paths[flags])["manifests"][0]["function"]["status"], "PROVED")
-        other = loads((paths[()] / "relations.json").read_bytes())["obligations"]
-
-        def duty(kind, change):
-            return lambda d: [change(x) for x in d["obligations"] if x["kind"] == kind]
-        faults = dict(
-            digest=duty("progress", lambda x: x["evidence"].update(digest="0" * 64)),
-            source=duty("progress", lambda x: x["evidence"].update(source="composition.synchronous-steps")),
-            blocks=duty("body", lambda x: x["evidence"].update(blocks=[0])),
-            dropped=duty("frame", lambda x: x.update(evidence=None)),
-            reopened=duty("progress", lambda x: x.update(gaps=["missing-rank"], closedGaps=[])),
-            hidden=duty("progress", lambda x: x.update(closedGaps=[])),
-            # The duties of the default conclusion do not resolve the duties of the total one.
-            moved=lambda d: d.update(obligations=other))
-        for name, change in faults.items():
-            with self.subTest(name):
-                forged = self.clone(paths[("--total",)])
-                edit(forged, "relations.json", change)
-                reseal(forged)
-                # The ids of the duties differ between the conclusions, so the regions refuse them first.
-                self.rejected(forged, "regions[].obligationIds" if name == "moved" else "relations.obligations")
-
-        # Without the theorem no duty has evidence.
-        forever = [spin(new, False) for new in (False, True)]
-        row, path = self.diff("spin", forever, "--total")
-        self.assertNotEqual(row["status"], "PROVED")
-        duties = loads((path / "relations.json").read_bytes())["obligations"]
-        self.assertEqual(({d["status"] for d in duties}, {d["evidence"] for d in duties}), ({"unresolved"}, {None}))
-        self.assertEqual([d["gaps"] for d in duties if d["kind"] == "progress"], [["missing-rank"]])
-
     def test_the_total_conclusion_needs_old_side_termination(self):
-        """S22: `--total` is another theorem. It needs a rank for the old function, and Lean decides the rank."""
-        down = [spin(new, True) for new in (False, True)]
-        row, path = self.diff("down", down, "--total")
-        self.assertEqual((row["status"], row["conclusion"], row["function"]["axioms"]), ("PROVED", TOTAL, AXIOMS))
-        self.assertTrue(row["function"]["theorem"].startswith(
-            "GMIR.Program.Total Composition.old Composition.new (GMIR.DefinedOn [(32, "))
-        term = loads((path / "composition.json").read_bytes())["termination"]
-        self.assertEqual(([f["stage"] for f in term["facts"]], term["facts"][1]["ctr"] is not None), ([2, 1, 1, 0], True))
-        answer, = region_replay.strict(path)["manifests"]
-        self.assertEqual((answer["function"]["status"], answer["function"]["conclusion"]), ("PROVED", TOTAL))
+        """S22: `--total` is another theorem. The old function must end for each entry state that is permitted.
 
-        # Forged evidence, sealed again in full. (Later runs replace the input files of `path`.)
-        def facts(change):
-            return lambda d: change(d["termination"]["facts"])
-        faults = dict(
-            counter=("composition.json", facts(lambda f: f[1].update(ctr=None)), "function.json"),
-            nonzero=("composition.json", facts(lambda f: f[2].update(nz=[])), "function.json"),
-            stage=("composition.json", facts(lambda f: f[3].update(stage=5)), "function.json"),
-            inputs=("composition.json", lambda d: d["termination"].update(inputs=[]), "termination.inputs"),
-            dropped=("composition.json", lambda d: d.pop("termination"), "termination"),
-            weaker=("function.json", lambda d: d.update(theorem=region_program.THEOREM), "function"),
-            domain=("contract.json", lambda d: d.update(admissible={"and": []}), "contract.admissible"))
-        for name, (file, change, field) in faults.items():
-            with self.subTest(name):
-                forged = self.clone(path)
-                edit(forged, file, change)
-                if name == "weaker":
-                    edit(forged, "proof-plan.json", lambda d: d.update(theorem=region_program.THEOREM))
-                if file == "composition.json":
-                    edit(forged, "function.json",
-                         lambda d: d.update(composition=digest(loads((forged / "composition.json").read_bytes()))))
-                reseal(forged)
-                self.rejected(forged, field)
-
-        # 1. Both sides can run forever. The default conclusion holds and says what it is. The total one has no rank.
-        forever = [spin(new, False) for new in (False, True)]
-        plain, _ = self.diff("spin", forever)
-        self.assertEqual((plain["status"], plain["conclusion"], plain["function"]["theorem"]),
-                         ("PROVED", region_program.CONCLUSION, region_program.RESTRICTED))
-        open_row, open_path = self.diff("spin", forever, "--total")
-        self.assertEqual((open_row["status"], open_row["conclusion"]), ("REGIONS_PROVED", TOTAL))
-        self.assertIn("missing-rank", open_row["function"]["reason"])
-        self.assertFalse((open_path / "function.json").exists())
-
-        # 2. Equal code on both sides is not a total result either: no theorem is stated for it.
-        for pair in ([forever[0]] * 2, [down[0]] * 2):
-            same, _ = self.diff("same", pair, "--total")
-            self.assertEqual((same["status"], same["function"]), ("NO_GMIR_CHANGE", None))
-
-        # 3. A rank that does not decrease, for the loop that runs forever: the kernel rejects it.
-        graphs, coverage, records, jobs = self.load(open_path)
-        contract = loads((open_path / "contract.json").read_bytes())
-        doc = region_compose.compose(graphs, coverage, records)
-        doc.update(conclusion=TOTAL, termination=dict(term, facts=[dict(f) for f in term["facts"]]))
-        with self.assertRaises(region_program.Rejected) as caught:
-            region_program.check(doc, graphs, jobs, contract=contract)
-        self.assertIn("Lean rejected", str(caught.exception))
-
+        test_region_loop_mutants.py changes the rank of a proof, and the kernel rejects it.
+        """
+        down, forever = ([spin(new, x) for new in (False, True)] for x in (True, False))
+        pairs = dict(down=down, spin=forever, same_down=[down[0]] * 2, same_spin=[forever[0]] * 2)
+        out, rows, again = self.diff(pairs, "--total")
+        self.decided(rows["down"], again["down"], "PROVED")
+        self.assertIn("beforeP.Total afterP", rows["down"]["function"]["theorem"])
+        self.assertIn("ctr := some", native_report.claim(out, rows["down"]))
+        # Both sides can run forever. The default conclusion holds and says what it is. The total one is false.
+        self.decided(rows["spin"], again["spin"], "REFUTED")
+        self.assertEqual(rows["spin"]["function"]["ends"], dict(old="diverges", new="diverges"))
+        self.assertEqual({rows[n]["conclusion"] for n in ("down", "spin")}, {TOTAL})
+        # Equal code on both sides is not a total result either: no theorem is stated for it.
+        for name in ("same_down", "same_spin"):
+            self.assertEqual((rows[name]["status"], rows[name]["function"]), (native_report.UNCHANGED, None))
+        out, rows, again = self.diff(dict(spin=forever))
+        self.decided(rows["spin"], again["spin"], "PROVED")
+        self.assertEqual(rows["spin"]["conclusion"], "behavioral_refinement")
         # F8: evidence of the default conclusion relabelled as total.
-        forged = self.copy("count-mask")
-        edit(forged, "contract.json", lambda d: d.update(conclusion=TOTAL, admissible={"and": [dict(defined=0)]}))
-        for name in ("function.json", "composition.json"):
-            edit(forged, name, lambda d: d.update(conclusion=TOTAL))
-        reseal(forged)
-        self.rejected(forged, "")
+        copy = native_report.forged(out, self.root / "relabelled", "report.json",
+                                    lambda d: d["runs"][0]["functions"]["spin"].update(conclusion=TOTAL))
+        self.assertEqual(native_report.rejected(gmir("replay", "--strict", "--evidence", copy, timeout=fx.COMMAND_LIMIT)),
+                         ("REPLAY_FAILED", "mismatched report.json"))
 
     def test_live_across_diamonds(self):
         files = [self.root / name for name in ("old.mir", "new.mir")]
@@ -582,7 +291,7 @@ class Composition(unittest.TestCase):
         self.assertEqual((good["status"], good["scope"], good["blocks"]), ("PROVED", "Function", 7))
         self.assertEqual((bad["status"], bad["scope"]), ("REFUTED", "Function"))
         self.assertEqual(bad["ends"], dict(old="returns", new="returns"))
-        self.assertEqual(bad["witness"], [[1, 2], [[9, 8]]])
+        self.assertEqual(bad["witness"], [[0, 0], [[15, 14]]])
         path = out / f"binding-{good['index']}.json"
         binding = json.loads(path.read_bytes())
         self.assertEqual(binding["profile"], "gfx1250-scalar-cfg/v5")

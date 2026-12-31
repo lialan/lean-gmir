@@ -85,14 +85,15 @@ COMPARED = """
     test_pipeline
     test_pointers
     test_pr_frontend
+    test_preisel_memory
     test_preisel_scalar
+    test_preisel_vectors
     test_refinement
     test_range_facts
     test_region_alignment
     test_region_arith
     test_region_baseline
     test_region_capture
-    test_region_chunks
     test_region_compose
     test_region_convert
     test_region_discovery
@@ -103,7 +104,6 @@ COMPARED = """
     test_region_lean_binding
     test_region_loop_mutants
     test_region_realign
-    test_region_repairs
     test_region_replay
     test_region_report
     test_region_scope

@@ -1,34 +1,19 @@
-"""The chunk mode (GMIR_CHUNK_CACHE) with many distinct regions and with one region that others read.
+"""Many distinct regions, and one region that others read.
 
-Fields of report.json that carry the numbers of these tests:
-
-  report["cache"]["hits"], report["cache"]["misses"]   lookups in the region proof cache (GMIR_CACHE)
-  report["rewrites"]["local"]["submitted"]             local statements sent to a new proof search
-  row["function"]["transport"]["modules"|"built"|"reused"]
-                                                       Lean modules of the function theorem in the chunk mode
-  row["function"]["transport"]["invalidated"]          each built module and its reason
-  row["regions"][k]["id"|"status"|"statementKey"]      the regions, their status and their local statement
-
-The dependency structure comes from the evidence: regions.json (entry inputs and exit outputs of each region)
-and graph.old.json / graph.new.json (the operands of each instruction). The module of each region comes from
-composition.json, instances.json and the module texts of `region_chunks.split`.
+Regions with one statement share one claim in one run of the driver, also in different functions. `statementKey` names the
+statement of a region, and `claim` names the file that the kernel checked for it.
 """
 import json
-import os
 from pathlib import Path
-import re
 import tempfile
 import unittest
 
+import native_report
 import region_fixtures as fx
-import region_chunks
-import region_program
-import region_replay
-from region_core.canon import loads
+from test_region_compose import diamonds
+from test_region_report import compared
 from test_regions import gmir
-from test_region_chunks import SIZE, ChunkRun
 
-NAME = "f"
 COUNT = 32
 
 
@@ -66,10 +51,6 @@ def fan(mask=15, new_mask=None, consumers=(1, 3, 29), others=(9, 11)):
         new += [f"%g{j} = G_AND %y, #{d}", f"%h{j} = G_XOR %g{j}, %x"]
         outs.append(f"%h{j}")
     return [fx.block("\n".join(s), " ".join(outs)) for s in (old, new)]
-
-
-def instruction(value):
-    return value.partition("#")[0]
 
 
 @fx.real_library_check
@@ -156,216 +137,57 @@ class NativeIncremental(unittest.TestCase):
 
 
 @fx.real_library_check
-class Incremental(ChunkRun):
-    def run_pair(self, pair, proofs, cache):
-        report = {}
-        row, path = self.diff(pair, cache, name=NAME, proofs=proofs, report=report)
-        return row, path, report
+class Shared(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        tmp = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(tmp.cleanup)
+        cls.root = Path(tmp.name)
+        constants = [2 * k + 1 for k in range(COUNT)]
+        edited = [99 if k == 16 else c for k, c in enumerate(constants)]
+        cls.out, cls.rows, _ = compared(cls.root, dict(
+            many=independent(constants), edited=independent(edited), fan=fan(), narrow=fan(mask=7), wide=fan(new_mask=31),
+            equal=[diamonds(4, new) for new in (False, True)]))
 
-    def reads(self, path):
-        """For each region id: the ids of the other regions whose outputs reach its entry inputs, on either
-        side. The search follows the operands of all instructions back from each entry input."""
-        regions = loads((path / "regions.json").read_bytes())["regions"]
-        found = {r["id"]: set() for r in regions}
-        for side in ("old", "new"):
-            graph = loads((path / f"graph.{side}.json").read_bytes())
-            operands = {x["id"]: {instruction(a["def"]) for a in x["reads"] if a.get("def")} for x in graph["instrs"]}
-            owner = {instruction(o[side]): r["id"] for r in regions for e in r["exits"] for o in e["outputs"]}
-            for r in regions:
-                todo, seen = [instruction(x[side]) for x in r["entry"]["inputs"]], set()
-                while todo:
-                    at = todo.pop()
-                    if at in seen:
-                        continue
-                    seen.add(at)
-                    if owner.get(at, r["id"]) != r["id"]:
-                        found[r["id"]].add(owner[at])
-                    todo += operands.get(at, ())
+    def claims(self, name):
+        """statementKey -> claim. Each region has its own statement."""
+        regions = self.rows[name]["regions"]
+        found = {r["statementKey"]: r["claim"] for r in regions}
+        self.assertEqual((len(found), self.rows[name]["uniqueGoals"]), (len(regions),) * 2)
         return found
 
-    def placement(self, path):
-        """The Lean modules of the chunk mode. Return {module: text} and, for each region id, its
-        certificate module and the chunk modules that import it."""
-        doc, graphs, jobs, contract = self.load(path)
-        source, _, _ = region_program.render(doc, graphs, jobs, contract=contract)
-        modules = region_chunks.split(source, region_chunks.plan(source, int(SIZE)))
-        used = sorted({s["certificate"] for b in doc["blocks"] for s in b["steps"] if s["kind"] == "region"})
-        head = source.partition("namespace Composition\n")[0]
-        case = {used[int(m[1])]: "FnCase_" + region_chunks.sha(m[2])[:12]
-                for m in re.finditer(r"^namespace Case(\d+)\n(.*?)^end Case\1\n", head, re.M | re.S)}
-        records = loads((path / "instances.json").read_bytes())["instances"]
-        where = {}
-        for x in records:
-            name = case[x["certificate"]]
-            where[x["regionId"]] = {name} | {n for n, t in modules.items()
-                                             if n.startswith("FnChunk_") and re.search(f"^import {name}$", t, re.M)}
-        return modules, where
-
-    def affected(self, transport, before, after, changed):
-        """Assert that the built modules are FnTop, the new certificate modules of `changed` and the modules
-        that import them, and that each other module has the same text as before and was reused."""
-        new_cases = {n for n in after if n.startswith("FnCase_") and n not in before}
-        self.assertEqual(len(new_cases), len(changed))
-        expected = {"FnTop"} | new_cases | {n for n, t in after.items() if n != "FnTop" and any(
-            re.search(f"^import {c}$", t, re.M) for c in new_cases)}
-        self.assertEqual(self.rebuilt(transport), expected)
-        for name in after.keys() - expected:
-            self.assertEqual(after[name], before.get(name), name)
-        self.assertEqual(transport["reused"], len(after) - len(expected))
-        self.follows_the_rule(transport, before, after)
-        return expected
-
-    def strict(self, path, *caches):
-        """Strict replay with every cache unreadable. Return its answer for the one function."""
-        saved = {k: os.environ.get(k) for k in ("GMIR_CACHE", "GMIR_CHUNK_CACHE")}
-        for c in caches:
-            os.chmod(c, 0)
-        try:
-            os.environ["GMIR_CACHE"], os.environ["GMIR_CHUNK_CACHE"] = map(str, caches)
-            answer, = region_replay.strict(path)["manifests"]
-        finally:
-            for c in caches:
-                os.chmod(c, 0o700)
-            for k, v in saved.items():
-                if v is None:
-                    os.environ.pop(k, None)
-                else:
-                    os.environ[k] = v
-        return answer
-
     def test_one_of_32_independent_distinct_regions_changes(self):
-        """32 independent fragments with 32 distinct statements. Then one fragment gets a new constant.
-
-        Numbers and their fields (report.json):
-          regions, distinct statements   len(row["regions"]), len({r["statementKey"]})        32, 32
-          cold   cache misses / hits     report["cache"]["misses"] / ["hits"]                  32 / 0
-                 new searches            report["rewrites"]["local"]["submitted"]              32
-                 modules built           row["function"]["transport"]["built"] == ["modules"]
-          warm   cache hits / misses     report["cache"]                                       32 / 0
-                 new searches            report["rewrites"]["local"]["submitted"]              0
-                 modules built / reused  transport["built"] / ["reused"]                       1 (FnTop) / modules - 1
-          edit   cache hits / misses     report["cache"]                                       31 / 1
-                 new searches            report["rewrites"]["local"]["submitted"]              1
-                 modules built           transport["invalidated"]: FnTop, the new FnCase and the chunks that
-                                         import it. Every other module keeps its text and is reused.
-          strict replay                  region_replay.strict: regions, proved, bindingChecks and
-                                         uniqueCertificates are 32, function PROVED, caches mode 000.
-        """
-        proofs, cache = self.root / "p1-proofs", self.root / "p1-chunks"
-        constants = [2 * k + 1 for k in range(COUNT)]
-        pair = independent(constants)
-        row, path, report = self.run_pair(pair, proofs, cache)
-        # The dependency structure first.
-        self.assertEqual(len(row["regions"]), COUNT)
-        keys = {r["id"]: r["statementKey"] for r in row["regions"]}
-        self.assertEqual(len(set(keys.values())), COUNT)
-        self.assertEqual(self.reads(path), {r: set() for r in keys})
-        before, where = self.placement(path)
-        self.assertEqual(len({min(m) for m in where.values()}), COUNT)
-        # Cold.
-        cold = self.proved(row)
-        self.same_counts(cold)
-        self.assertEqual((report["cache"]["hits"], report["cache"]["misses"]), (0, COUNT))
-        self.assertEqual(report["rewrites"]["local"]["submitted"], COUNT)
-        self.assertEqual((cold["built"], cold["reused"]), (cold["modules"], 0))
-        # Warm: no search and no module but FnTop.
-        row, _, report = self.run_pair(pair, proofs, cache)
-        warm = self.proved(row)
-        self.same_counts(warm)
-        self.assertEqual((report["cache"]["hits"], report["cache"]["misses"]), (COUNT, 0))
-        self.assertEqual(report["rewrites"]["local"]["submitted"], 0)
-        self.assertEqual((warm["built"], warm["reused"], warm["invalidated"]),
-                         (1, warm["modules"] - 1, [dict(module="FnTop", reason="always")]))
-        # One fragment gets a new constant on both sides: 99 & 255 == 99, so its statement is still true.
-        constants[16] = 99
-        row, path, report = self.run_pair(independent(constants), proofs, cache)
-        edit = self.proved(row)
-        self.same_counts(edit)
-        new_keys = {r["statementKey"] for r in row["regions"]}
-        self.assertEqual((len(row["regions"]), len(new_keys), len(new_keys & set(keys.values()))),
-                         (COUNT, COUNT, COUNT - 1))
-        self.assertEqual(self.reads(path), {r["id"]: set() for r in row["regions"]})
-        self.assertEqual((report["cache"]["hits"], report["cache"]["misses"]), (COUNT - 1, 1))
-        self.assertEqual(report["rewrites"]["local"]["submitted"], 1)
-        after, where = self.placement(path)
-        changed = {r["id"] for r in row["regions"] if r["statementKey"] not in keys.values()}
-        self.assertEqual(len(changed), 1)
-        built = self.affected(edit, before, after, changed)
-        rid, = changed
-        self.assertEqual(built - {"FnTop"}, where[rid])
-        self.assertEqual(sum(n.startswith("FnChunk_") for n in built), 1)
-        # Strict replay checks the single file again and reads neither cache.
-        answer = self.strict(path, proofs, cache)
-        self.assertEqual(answer["status"], "ACCEPTED")
-        self.assertEqual((answer["function"]["status"], answer["function"]["scope"]), ("PROVED", "Function"))
-        self.assertEqual([answer[k] for k in ("regions", "proved", "bindingChecks", "uniqueCertificates", "refuted")],
-                         [COUNT, COUNT, COUNT, COUNT, 0])
-        self.assertIn("composition", answer["rechecked"])
+        """One fragment gets a new constant on both sides: 99 & 255 == 99, so its statement is still true."""
+        before, after = self.claims("many"), self.claims("edited")
+        self.assertEqual((len(before), len(after), len(before.items() & after.items())), (COUNT, COUNT, COUNT - 1))
+        for name in ("many", "edited"):
+            self.assertEqual((self.rows[name]["status"], self.rows[name]["scope"]), ("PROVED", "Function"))
+            self.assertEqual({r["status"] for r in self.rows[name]["regions"]}, {"REGION_PROVED"})
 
     def test_an_upstream_change_with_three_consumers(self):
         """U feeds three consumers through an unchanged XOR. Two other fragments do not read U.
 
-        Numbers and their fields (report.json):
-          regions, distinct statements   len(row["regions"]), len({r["statementKey"]})        6, 6
-          (a) U masks with 7 instead of 15 on both sides. U has a new true statement. The statements of the
-              consumers do not change: a local statement has no assumption about its inputs (regions.json
-              `constraints` is empty), so no consumer proof depends on U.
-                 cache hits / misses     report["cache"]                                       5 / 1
-                 new searches            report["rewrites"]["local"]["submitted"]              1
-                 modules built           transport["invalidated"]: FnTop, the new FnCase of U and the chunks
-                                         that import it. The modules of the consumers and of the other
-                                         fragments are reused unless they share the chunk of U.
-          (b) U masks with 31 on the new side only. Consumer 2 masks with 29 and sees bit 4.
-                 row["status"]           REFUTED, not PROVED
-                 failed region           row["regions"][k]: the region of U is REGION_REFUTED with
-                                         failingOutputs [0]. Its id is the id that reads() names as the
-                                         producer of the consumers. All other regions are REGION_PROVED.
+        A local statement has no assumption about its inputs, so a change of U changes no other statement.
         """
-        proofs, cache = self.root / "p2-proofs", self.root / "p2-chunks"
-        row, path, report = self.run_pair(fan(), proofs, cache)
-        self.proved(row)
-        self.assertEqual(len(row["regions"]), 6)
-        keys = {r["id"]: r["statementKey"] for r in row["regions"]}
-        self.assertEqual(len(set(keys.values())), 6)
-        found = self.reads(path)
-        upstream, = {u for v in found.values() for u in v}
-        consumers = {r for r, v in found.items() if v == {upstream}}
-        self.assertEqual(len(consumers), 3)
-        others = set(keys) - consumers - {upstream}
-        self.assertEqual({r: found[r] for r in others | {upstream}}, {r: set() for r in others | {upstream}})
-        old_key = keys[upstream]
-        before, _ = self.placement(path)
+        base = self.claims("fan")
+        self.assertEqual(len(base), 6)
+        for name, status, local in (("narrow", "PROVED", "REGION_PROVED"), ("wide", "REFUTED", "REGION_REFUTED")):
+            with self.subTest(name):
+                row, found = self.rows[name], self.claims(name)
+                self.assertEqual((row["status"], row["scope"]), (status, "Function"))
+                self.assertEqual(len(base.items() & found.items()), 5)
+                changed, = found.keys() - base.keys()
+                states = {r["statementKey"]: r["status"] for r in row["regions"]}
+                self.assertEqual(states.pop(changed), local)
+                self.assertEqual(set(states.values()), {"REGION_PROVED"})
 
-        # (a) A different mask on both sides: still true.
-        row, path, report = self.run_pair(fan(mask=7), proofs, cache)
-        edit = self.proved(row)
-        self.same_counts(edit)
-        self.assertEqual((report["cache"]["hits"], report["cache"]["misses"]), (5, 1))
-        self.assertEqual(report["rewrites"]["local"]["submitted"], 1)
-        found = self.reads(path)
-        new_keys = {r["id"]: r["statementKey"] for r in row["regions"]}
-        upstream, = {u for v in found.values() for u in v}
-        consumers = {r for r, v in found.items() if v == {upstream}}
-        self.assertEqual(len(consumers), 3)
-        self.assertNotIn(new_keys[upstream], keys.values())
-        self.assertEqual(set(new_keys.values()) - {new_keys[upstream]}, set(keys.values()) - {old_key})
-        after, where = self.placement(path)
-        built = self.affected(edit, before, after, {upstream})
-        self.assertEqual(built - {"FnTop"}, where[upstream])
-        for r in set(new_keys) - {upstream}:
-            # Measured: U has a chunk of its own, so no module of a consumer or of another fragment is built.
-            self.assertFalse(where[r] & built, r)
-
-        # (b) The new side of U keeps bit 4. Consumer 2 masks with 29 and sees it.
-        row, path, report = self.run_pair(fan(new_mask=31), proofs, cache)
-        self.assertEqual(row["status"], "REFUTED")
-        self.assertNotEqual((row.get("function") or {}).get("status"), "PROVED")
-        found = self.reads(path)
-        upstream, = {u for v in found.values() for u in v}
-        states = {r["id"]: r for r in row["regions"]}
-        self.assertEqual((states[upstream]["status"], states[upstream]["failingOutputs"]), ("REGION_REFUTED", [0]))
-        self.assertEqual({r["status"] for k, r in states.items() if k != upstream}, {"REGION_PROVED"})
-        self.assertEqual((report["cache"]["hits"], report["cache"]["misses"]), (5, 1))
+    def test_equal_regions_share_one_claim(self):
+        """Strict replay checks the shared claim again. It does not use the result of the first run."""
+        row = self.rows["equal"]
+        self.assertEqual((row["status"], row["uniqueGoals"], len(row["regions"])), ("PROVED", 1, 4))
+        claim, = {r["claim"] for r in row["regions"]}
+        copy = native_report.forged(self.out, self.root / "forged", claim, lambda text: "theorem verified : True := trivial\n")
+        self.assertEqual(native_report.rejected(gmir("replay", "--evidence", copy, "--strict")), ("LEAN_REPLAY_REJECTED", "claim rejected"))
 
 
 if __name__ == "__main__":

@@ -1,23 +1,10 @@
-"""S16: the Phase 1 checker defects F1-F8 and F12, with no Python binding check in the path.
-
-Each case takes the composition of a correct pair and gives it to the trusted renderer and
-to Lean together with a wrong program or a wrong proposal. `region_program.check` is called
-directly: `region_core.binding` and `region_core.check` do not run. The rejection must come
-from Lean, or from the renderer when the proposal does not even cover the program.
-"""
-import json
-import os
-from pathlib import Path
+"""S16: the Phase 1 checker defects F1-F8 and F12. Each case has a correct pair and the same old function with a wrong new one."""
 import tempfile
 import unittest
 
-import native_report
 import region_fixtures as fx
-import region_compose
-import region_program
-from region_core.canon import loads
 from test_region_compose import AXIOMS, diamonds
-from test_regions import gmir
+from test_region_report import compared
 
 HEAD = ["bb.0:", "liveins: $sgpr0, $sgpr1", "%0:_(i32) = COPY $sgpr0", "%1:_(i32) = COPY $sgpr1",
         "%2:_(i32) = G_CONSTANT i32 0", "%3:_(i32) = G_CONSTANT i32 255", "%4:_(i32) = G_CONSTANT i32 15"]
@@ -90,51 +77,30 @@ def wrong_programs():
 class LeanBinding(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.tmp = tempfile.TemporaryDirectory()
-        cls.addClassCleanup(cls.tmp.cleanup)
-        root = Path(cls.tmp.name)
+        tmp = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(tmp.cleanup)
         cls.wrong = wrong_programs()
-        pairs = {name: pair for name, (pair, _) in cls.wrong.items()}
-        pairs["chain"] = [fx.block(text, "%r") for text in CHAIN]
-        for k, which in enumerate(("before", "after")):
-            (root / (which + ".mir")).write_text(fx.module({name: pair[k] for name, pair in pairs.items()}))
-        run = gmir("diff", root / "before.mir", root / "after.mir", "--forward", "--output", root / "out")
-        native_report.completed(run)
-        cls.rows = native_report.functions(root / "out")
-        # The same old functions against the wrong new ones, through the whole pipeline.
-        (root / "wrong").mkdir()
-        (root / "wrong/before.mir").write_text(fx.module({name: pair[0] for name, (pair, _) in cls.wrong.items()}))
-        (root / "wrong/after.mir").write_text(fx.module({name: lines for name, (_, lines) in cls.wrong.items()}))
-        run = gmir("diff", root / "wrong/before.mir", root / "wrong/after.mir", "--forward", "--output", root / "wrong/out")
-        native_report.completed(run)
-        cls.wrong_rows = native_report.functions(root / "wrong/out")
-        cls.evidence = {p.name.split("-", 1)[1]: p for p in (root / "out/evidence").iterdir()}
+        good = {n: pair for n, (pair, _) in cls.wrong.items()} | dict(chain=[fx.block(text, "%r") for text in CHAIN])
+        _, cls.rows, _ = compared(tmp.name, good)
+        _, cls.wrong_rows, cls.again = compared(tmp.name, {n: (pair[0], lines) for n, (pair, lines) in cls.wrong.items()})
 
-    def load(self, name):
-        """The correct pair must have its function theorem first: the test is about the wrong one."""
-        row = self.rows[name]
-        self.assertEqual((row["status"], row["function"]["status"], row["function"]["axioms"]),
-                         ("PROVED", "PROVED", AXIOMS), row["function"])
-        path = self.evidence[name]
-        graphs = {s: loads((path / f"graph.{s}.json").read_bytes()) for s in ("old", "new")}
-        records = loads((path / "instances.json").read_bytes())["instances"]
-        jobs = {x["certificate"]: ((path / x["certificate"]).read_bytes(), (path / x["rewrite"]).read_bytes())
-                for x in records}
-        doc = region_compose.compose(graphs, loads((path / "coverage.json").read_bytes()), records)
-        self.assertEqual(region_program.check(doc, graphs, jobs)["axioms"], AXIOMS)
-        return doc, graphs, jobs
+    def test_the_correct_pairs_are_proved(self):
+        for name, row in self.rows.items():
+            with self.subTest(name):
+                self.assertEqual((row["status"], row["scope"]), ("PROVED", "Function"), row.get("reason"))
+                self.assertEqual(row["function"]["axioms"], AXIOMS)
 
     def test_the_pipeline_never_proves_a_wrong_program(self):
         for name in self.wrong:
             with self.subTest(name):
                 row = self.wrong_rows[name]
-                # The kernel runs both functions on one entry state and proves the difference.
-                self.assertEqual((row["status"], row["function"]["status"], row["function"]["axioms"]),
-                                 ("REFUTED", "REFUTED", AXIOMS))
-                self.assertTrue(row["function"]["theorem"].startswith("¬ GMIR.Program.Refines"))
+                self.assertEqual((row["status"], row["scope"]), ("REFUTED", "Function"), row.get("reason"))
+                self.assertEqual(row["function"]["axioms"], AXIOMS)
                 # The moved division traps where the old function returns.
                 self.assertEqual(row["function"]["ends"], dict(
                     old="returns", new="undefined" if name == "F6_trap_moved_up" else "returns"))
+                self.assertEqual((self.again[name]["status"], self.again[name]["function"]), ("ACCEPTED", row["function"]))
+
 
 if __name__ == "__main__":
     unittest.main()

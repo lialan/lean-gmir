@@ -124,6 +124,8 @@ class Directory(unittest.TestCase):
         # All hashes are correct, including those of the mismatched frames.
         for i, (log, occurrence, reason) in enumerate((
                 (wrong, 0, "snapshot differs"),
+                # The dump says a property of the function that the snapshot does not have.
+                (saved["log"].replace(": IsSSA", ": FailsVerification, IsSSA", 1), 0, "snapshot differs"),
                 (saved["log"], 1, "occurrence mismatch"),
                 (saved["log"].replace("Dump After", "Dump Before"), 0, "pass mismatch"),
                 (saved["log"] + saved["log"].splitlines()[0], 0, "incomplete offline dump"),

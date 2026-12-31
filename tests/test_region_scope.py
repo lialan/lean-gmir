@@ -1,11 +1,9 @@
-"""A local certificate cannot stand in for a missing function theorem."""
-import json
-from pathlib import Path
+"""A function without a function theorem has no verdict, also if its local change is correct."""
 import tempfile
 import unittest
 
 import region_fixtures as fx
-from test_regions import gmir
+from test_region_report import compared
 
 
 def isolated_pair():
@@ -24,21 +22,15 @@ def isolated_pair():
 
 class Scope(unittest.TestCase):
     @fx.real_library_check
-    def test_isolated_replay(self):
+    def test_an_unsupported_operation_next_to_the_change(self):
+        texts = isolated_pair()
         with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            before, after = isolated_pair()
-            paths = [root / "old.mir", root / "new.mir"]
-            for path, text in zip(paths, (before, after)):
-                path.write_text(text)
-            out = root / "evidence"
-            result = gmir("diff", *paths, "--forward", "--no-cache", "--output", out, timeout=fx.COMMAND_LIMIT)
-            self.assertTrue((out / "report.json").exists(), (result.stdout, result.stderr))
-            report = json.loads((out / "report.json").read_text())
-            row = report["functions"]["f"]
-            self.assertEqual(row["status"], "UNSUPPORTED")
-            self.assertEqual(report["summary"]["proven"], 0)
-            self.assertEqual(row["diffScope"]["local"]["status"], "PROVED")
-            replay = gmir("replay", "--strict", "--evidence", out / report["isolatedEvidence"], timeout=fx.COMMAND_LIMIT)
-            self.assertEqual(replay.returncode, 0, (replay.stdout, replay.stderr))
-            self.assertEqual(json.loads(replay.stdout)["summary"]["conclusions"], {"rewrite_refinement": 1})
+            _, rows, again = compared(tmp, dict(f=(0, 1)), module=lambda sides: texts[sides["f"]])
+            row = rows["f"]
+            self.assertEqual((row["status"], row["scope"], row["function"]), ("UNSUPPORTED", None, None))
+            self.assertTrue(row["reason"])
+            self.assertEqual((again["f"]["status"], again["f"]["function"]), ("ACCEPTED", None))
+
+
+if __name__ == "__main__":
+    unittest.main()

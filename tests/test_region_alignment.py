@@ -1,10 +1,9 @@
-"""Real and frozen MIR: projections, keys, loops, determinism and semantics."""
+"""Real and frozen MIR: keys, loops, determinism and long inputs."""
 import hashlib
 import json
 import os
 from pathlib import Path
 import re
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -13,38 +12,11 @@ import unittest
 import command_time
 import native_report
 import region_fixtures as fx
-import region_graph
-import regions
-from region_replay import project
 from test_regions import gmir
 
 LLC = fx.LLC
-
-
-def extract(pair):
-    """Bind real local certificates before inspecting alignment and keys."""
-    from test_region_repairs import case_of
-    texts = pair if isinstance(pair[0], str) else [fx.module(dict(f=x)) for x in pair]
-    case = case_of(texts, re.search(r"^name: +(\S+)", texts[0], re.M)[1])
-    with tempfile.TemporaryDirectory() as tmp:
-        batch = regions.Batch(Path(tmp), "diff", cache=False)
-        batch.cases.append((case, None))
-        batch.prove()
-        case.answers = batch.answers
-        case.settle(batch.answers)
-        if case.joined and case.planner.expansions < batch.budget["maxExpansions"]:
-            case.release = sorted(case.joined)
-            case.realign()
-            batch.prove_more([case])
-            case.settle(batch.answers)
-        return case, case.report()
-
-
-def graphs(name):
-    s = fx.saved(name)
-    for side, k in (("old", "before"), ("new", "after")):
-        for f in region_graph.read_functions(s[k]):
-            yield f, project(s[k], f, side)[2]
+# The compiler of the product. It writes captures, and `mir` reads them.
+TOOLS = fx.ROOT / ".build/mir"
 
 
 class Projection(unittest.TestCase):
@@ -55,19 +27,19 @@ class Projection(unittest.TestCase):
 
 
 class Keys(unittest.TestCase):
-    def test_hash_seed(self):
-        # E22
-        code = ("import sys; sys.path[:0] = sys.argv[1:]; import region_fixtures as fx, hashlib, json\n"
-                "from test_region_alignment import extract\n"
-                "from region_core.canon import canonical\n"
-                "for n in ('chain-n10', 'count-mask'):\n"
-                "    s = fx.saved(n); c, r = extract((s['before'], s['after']))\n"
-                "    print([hashlib.sha256(canonical(c.files[k])).hexdigest() for k in sorted(c.files)],"
-                " sorted(c.texts_of.items()), [(x['statementKey'], x['instanceKey']) for x in r['regions']])")
-        out = [subprocess.run([sys.executable, "-S", "-c", code, str(fx.ROOT / "tests")], check=True, capture_output=True,
-                              env=dict(os.environ, PYTHONHASHSEED=seed)).stdout for seed in "12"]
-        self.assertTrue(out[0])
-        self.assertEqual(*out)
+    def test_two_runs_give_the_same_evidence(self):
+        # E22. The keys and the bindings have no address, no time and no order of a hash table.
+        with tempfile.TemporaryDirectory() as tmp:
+            for name in ("chain-n10", "count-mask"):
+                base, found = fx.FROZEN / name, []
+                for k in range(2):
+                    out = Path(tmp) / f"{name}-{k}"
+                    native_report.completed(gmir("diff", base / "before.mir", base / "after.mir", "--forward", "--diff-only",
+                                                 "--output", out))
+                    found.append({p.name: p.read_bytes() for p in out.glob("binding-*.json")})
+                with self.subTest(name):
+                    self.assertTrue(found[0])
+                    self.assertEqual(*found)
 
 
 class Legacy(unittest.TestCase):
@@ -115,27 +87,18 @@ class Compiler(unittest.TestCase):
                     rows = re.findall(r"%(bb\.\d+)[^<,]*((?:<\w+>)*)", line)
                     llvm.add((next(b for b, t in rows if "<header>" in t), frozenset(b for b, t in rows if "<latch>" in t),
                               frozenset(b for b, _ in rows)))
-                if Path(LLC).name == "mir-llc":
-                    capture = Path(tmp) / "input.run"
-                    subprocess.run([LLC, *self.FLAGS, "-run-pass=none", path, "-o", "/dev/null"],
-                                   env=dict(os.environ, MIR_CAPTURE=str(capture), MIR_PASSES="@import", PATH="/missing"),
-                                   check=True)
-                    data = subprocess.check_output([Path(LLC).with_name("mir"), "graph", capture, "0", "import"],
-                                                   env=dict(os.environ, PATH="/missing"))
-                    graph = json.loads(data)
-                    self.assertEqual(graph["format"], "FlowGraph/v1")
-                    mine = {("bb." + str(x["header"]), frozenset(f"bb.{v}" for v in x["latches"]),
-                             frozenset(f"bb.{v}" for v in x["blocks"])) for x in graph["naturalLoops"]}
-                    self.assertEqual(mine, llvm)
-                    if name == "count-mask":
-                        phi = [e for e in graph["dependencies"] if "predecessor" in e]
-                        self.assertEqual(sorted(e["predecessor"] for e in phi), [0, 0, 2, 2])
-                    continue
-                f, = region_graph.read_functions(text)
-                g = project(text, f, "old")[2]
-                mine = {(g.blocks[x["header"]], frozenset(g.blocks[b] for b in x["latches"]),
-                         frozenset(g.blocks[b] for b in x["blocks"])) for x in g.loops}
+                capture = Path(tmp) / "input.run"
+                subprocess.run([TOOLS / "mir-llc", *self.FLAGS, "-run-pass=none", path, "-o", "/dev/null"],
+                               env=dict(os.environ, MIR_CAPTURE=str(capture), MIR_PASSES="@import", PATH="/missing"), check=True)
+                data = subprocess.check_output([TOOLS / "mir", "graph", capture, "0", "import"], env=dict(os.environ, PATH="/missing"))
+                graph = json.loads(data)
+                self.assertEqual(graph["format"], "FlowGraph/v1")
+                mine = {("bb." + str(x["header"]), frozenset(f"bb.{v}" for v in x["latches"]),
+                         frozenset(f"bb.{v}" for v in x["blocks"])) for x in graph["naturalLoops"]}
                 self.assertEqual(mine, llvm)
+                if name == "count-mask":
+                    phi = [e for e in graph["dependencies"] if "predecessor" in e]
+                    self.assertEqual(sorted(e["predecessor"] for e in phi), [0, 0, 2, 2])
 
     @staticmethod
     def with_successors(lines):
@@ -157,17 +120,11 @@ class Compiler(unittest.TestCase):
         identity = json.loads((fx.FROZEN / "identity.json").read_text())
         same = hashlib.sha256(Path(LLC).resolve().read_bytes()).hexdigest() == identity["llc"]["sha256"]
         sizes = (5000, 50000) if os.environ.get("GMIR_LONG") else (5000,)
-        native = Path(LLC).name == "mir-llc"
-        if native:
-            base = fx.FROZEN / "chain-n10"
-            with tempfile.TemporaryDirectory() as root:
-                out = Path(root) / "out"
-                short = gmir("diff", base / "before.mir", base / "after.mir", "--forward",
-                             "--diff-only", "--output", out)
-                native_report.completed(short)
-                reference = json.loads((out / "binding-0.json").read_bytes())["regions"][0]["dag"]
-        else:
-            small = extract([fx.saved("chain-n10")[k] for k in ("before", "after")])[1]["regions"][0]["statementKey"]
+        base = fx.FROZEN / "chain-n10"
+        with tempfile.TemporaryDirectory() as root:
+            out = Path(root) / "out"
+            native_report.completed(gmir("diff", base / "before.mir", base / "after.mir", "--forward", "--diff-only", "--output", out))
+            reference = json.loads((out / "binding-0.json").read_bytes())["regions"][0]["dag"]
         for n in sizes:
             with tempfile.TemporaryDirectory() as tmp:
                 tmp = Path(tmp)
@@ -183,31 +140,16 @@ class Compiler(unittest.TestCase):
                                          identity["generated"][f"chain-n{n}"][k], k)
                 run = gmir("diff", tmp / "before.mir", tmp / "after.mir", "--forward", "--output", tmp / "out")
                 native_report.completed(run)
-                report = json.loads((tmp / "out/report.json").read_text())
-                if native:
-                    self.assertEqual(report["engine"], "llvm-cpp")
-                    row = report["runs"][0]["functions"]["long_chain"]
-                    binding = json.loads((tmp / "out/binding-0.json").read_bytes())
-                    local, = binding["regions"]
-                    self.assertEqual(local["dag"], reference)
-                    self.assertEqual([len(local["members"][s]) for s in ("old", "new")], [3, 1])
-                    self.assertEqual(binding["slice"]["prefix"], n + 2)
-                    self.assertEqual(binding["slice"]["suffix"], n + 1)
-                    self.assertEqual((row["status"], row["scope"], row["theorem"]),
-                                     ("PROVED", "Function", "programVerified"))
-                    self.assertEqual(row["regions"][0]["status"], "REGION_PROVED")
-                    self.assertIn("theorem prefixSim", (tmp / "out" / row["claim"]).read_text())
-                    continue
-                row = report["functions"]["long_chain"]
-                # Phase 2 composes the chain. Past the time limit the row stays at the region level.
-                self.assertNotIn("legacy", row)
-                if row["status"] == "PROVED":
-                    self.assertEqual((row["scope"], row["function"]["status"]), ("Function", "PROVED"))
-                else:
-                    self.assertEqual((row["status"], row["reason"]), ("UNKNOWN", "verifier-timeout"))
-                if n <= 5000:
-                    self.assertEqual(row["status"], "PROVED")
-                self.assertEqual([(r["oldOps"], r["newOps"], r["statementKey"]) for r in row["regions"]], [(3, 1, small)])
+                row, = native_report.functions(tmp / "out").values()
+                binding = native_report.binding(tmp / "out", row)
+                local, = binding["regions"]
+                self.assertEqual(local["dag"], reference)
+                self.assertEqual([len(local["members"][s]) for s in ("old", "new")], [3, 1])
+                self.assertEqual(binding["slice"]["prefix"], n + 2)
+                self.assertEqual(binding["slice"]["suffix"], n + 1)
+                self.assertEqual((row["status"], row["scope"], row["theorem"]), ("PROVED", "Function", "programVerified"))
+                self.assertEqual(row["regions"][0]["status"], "REGION_PROVED")
+                self.assertIn("theorem prefixSim", native_report.claim(tmp / "out", row))
 
 
 SUPERVISOR = """import json, resource, subprocess, sys, time
@@ -222,27 +164,21 @@ print(json.dumps([r.returncode, time.monotonic() - start, usage.ru_utime + usage
 class FixedMachine(unittest.TestCase):
     """The four chain lengths of S02 (29, 209, 10,009 and 100,009 instructions) must give PROVED.
 
-    Only on a machine that the owner fixed for this run: test_long_inputs allows UNKNOWN/verifier-timeout
-    for the longest chain, this test does not. Each length runs once in the single-file mode (the default)
-    and once in the chunk mode (GMIR_CHUNK_CACHE). Each run starts with an empty region proof cache
-    (GMIR_CACHE) and, in the chunk mode, an empty chunk cache. A fresh Python process runs each `gmir diff`
-    and reads RUSAGE_CHILDREN: `wallSeconds`, `cpuSeconds` (all descendants) and `peakRssBytes` (ru_maxrss
-    of the largest descendant). `leanMs` is `function.leanMs` of report.json. If GMIR_BENCH_OUT names a
-    file, the test writes the rows to it as JSON.
+    Only on a machine that the owner fixed for this run. Each length runs once. A fresh Python process runs each `gmir diff` and reads RUSAGE_CHILDREN: `wallSeconds`, `cpuSeconds` (all descendants) and
+    `peakRssBytes` (ru_maxrss of the largest descendant). If GMIR_BENCH_OUT names a file, the test writes the rows to it as JSON.
     """
 
     SIZES = (29, 209, 10009, 100009)
 
-    def run_gmir(self, argv, env):
-        child = subprocess.run([sys.executable, "-S", "-c", SUPERVISOR, *map(str, argv)], env=env,
+    def run_gmir(self, argv):
+        child = subprocess.run([sys.executable, "-S", "-c", SUPERVISOR, *map(str, argv)],
                                capture_output=True, text=True, check=True)
         status, wall, cpu, rss, err = json.loads(child.stdout)
         self.assertEqual(status, 0, err)
         return dict(wallSeconds=round(wall, 2), cpuSeconds=round(cpu, 2), peakRssBytes=command_time.peak_bytes(rss))
 
-    def test_every_length_is_proved_in_both_modes(self):
+    def test_every_length_is_proved(self):
         identity = json.loads((fx.FROZEN / "identity.json").read_text())
-        base = {k: v for k, v in os.environ.items() if k not in ("GMIR_CHUNK_CACHE", "GMIR_CACHE")}
         rows = []
         with tempfile.TemporaryDirectory() as tmp:
             tmp = Path(tmp)
@@ -255,26 +191,15 @@ class FixedMachine(unittest.TestCase):
                 flags = [LLC, *identity["flags"], "input.mir", "-o"]
                 subprocess.run([*flags, "before.mir", "-run-pass=none"], cwd=folder, check=True)
                 subprocess.run([*flags, "after.mir", "-run-pass=" + fx.PASS], cwd=folder, check=True)
-                for mode in ("single", "chunks"):
-                    env = dict(base, GMIR_CACHE=str(folder / mode / "proofs"))
-                    if mode == "chunks":
-                        env["GMIR_CHUNK_CACHE"] = str(folder / mode / "chunks")
-                    out = folder / mode / "out"
-                    usage = self.run_gmir([fx.ROOT / ".lake/build/bin/gmir", "diff", folder / "before.mir",
-                                           folder / "after.mir", "--forward", "--output", out], env)
-                    row = native_report.functions(out)["long_chain"]
-                    function = row["function"] or {}
-                    rows.append(dict(instructions=row["beforeInstructions"], mode=mode, status=row["status"],
-                                     reason=row.get("reason"), leanMs=function.get("leanMs"),
-                                     transport=function.get("transport"), **usage))
-                    with self.subTest(size=size, mode=mode):
-                        self.assertEqual(row["beforeInstructions"], size)
-                        self.assertEqual((row["status"], row["scope"], function.get("status")),
-                                         ("PROVED", "Function", "PROVED"), row.get("reason"))
-                        self.assertEqual("transport" in function, mode == "chunks")
-                    if os.environ.get("GMIR_BENCH_OUT"):
-                        Path(os.environ["GMIR_BENCH_OUT"]).write_text(json.dumps(rows, indent=1))
-                    shutil.rmtree(folder / mode)
+                out = folder / "out"
+                usage = self.run_gmir([fx.ROOT / ".lake/build/bin/gmir", "diff", folder / "before.mir", folder / "after.mir",
+                                       "--forward", "--output", out])
+                row = native_report.functions(out)["long_chain"]
+                rows.append(dict(instructions=size, status=row["status"], reason=row.get("reason"), **usage))
+                with self.subTest(size=size):
+                    self.assertEqual((row["status"], row.get("scope")), ("PROVED", "Function"), row.get("reason"))
+                if os.environ.get("GMIR_BENCH_OUT"):
+                    Path(os.environ["GMIR_BENCH_OUT"]).write_text(json.dumps(rows, indent=1))
 
 
 if __name__ == "__main__":

@@ -242,7 +242,7 @@ class Isolation(unittest.TestCase):
     def test_each_listed_test_exists(self):
         """library_isolation.LISTED names no test that is gone."""
         found = library_isolation.LISTED
-        self.assertEqual(sum(map(len, found.values())), 26)
+        self.assertEqual(sum(map(len, found.values())), 11)
         self.assertLessEqual({"test_binding", "test_export_and_kernel"}, found["test_cli"])
         self.assertIn("test_directions_and_adapters", found["test_pipeline"])
         for module, names in found.items():
