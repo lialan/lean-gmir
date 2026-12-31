@@ -390,7 +390,7 @@ one RISC-V combiner run and four default-selector configurations of
 * `NativeRun/v1` uses four-byte big-endian byte counts and canonical UTF-8
   JSON frames. A trailer commits the preceding bytes. The events carry
   sequence, parent, invocation, occurrence, PM, function and selector. Each
-  `Side/v1` retains the printed module and MIR and a `MachineSnapshot/v18`
+  `Side/v1` retains the printed module and MIR and a `MachineSnapshot/v19`
   with ordered instruction, register, memory and CFG facts. Memory operands
   include LLVM's LLT or null for an invalid type. The snapshot also records
   intrinsic IDs and base names, AMDGPU wave size, whole-wave mode, LDS context and the
@@ -416,6 +416,8 @@ one RISC-V combiner run and four default-selector configurations of
   Version 14 records the LLVM type of floating immediates alongside
   their raw bits so that half and bfloat constants remain distinct.
   Version 15 records the AMDGPU DX10 clamp mode from SIMachineFunctionInfo.
+  Version 19 records the data layout text of the input file, which `llc`
+  replaces by the layout of the target triple.
   Version 16 records the attributes that MIR prints after the operands, and
   the name of each synchronization scope. Version 17 records alias and
   range metadata for more ordered effects and, in a function with an atomic

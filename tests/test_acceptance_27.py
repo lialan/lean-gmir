@@ -3,7 +3,7 @@
 * `Entries`: `diff`, `diff --forward` and `offline` make one claim about a pair of each package. Other names and another place of the
   files change nothing. The reverse direction and `--total` are other requests.
 * `Tampering`: the proof of one pair in the evidence of a pair with one change. Strict replay refuses it.
-* `Layout`: a conversion of a vector in the other byte order.
+* `Layout`: a conversion of a vector in the other byte order, which the target does not have.
 * `StrictCI`: the exit code of a scope that is empty, unsupported, open, refuted or only partly proved.
 * `PullRequest`: a stored capture of an LLVM pull request goes through the real `verify --pr` again.
 """
@@ -175,8 +175,8 @@ class Tampering(unittest.TestCase):
 
 class Layout(unittest.TestCase):
     @fx.real_library_check
-    def test_another_layout_is_another_claim(self):
-        """A conversion of a vector needs the byte order."""
+    def test_the_layout_of_another_target_has_no_claim(self):
+        """A conversion of a vector needs the byte order, and LLVM has only one layout for the triple."""
         old = cases.body("%c:_(<8 x i16>) = G_BITCAST %a(<4 x i32>)\n%d:_(<4 x i32>) = G_BITCAST %c(<8 x i16>)\n"
                          "%r:_(<4 x i32>) = G_XOR %d, %b", "<4 x i32>")
         new = cases.body("%r:_(<4 x i32>) = G_XOR %b, %a", "<4 x i32>")
@@ -191,9 +191,9 @@ class Layout(unittest.TestCase):
             big[-1].write_text(text.replace('datalayout = "e-', 'datalayout = "E-'))
         for name, pair in (("little", files), ("big", big)):
             run("diff", *pair, "--forward", "--output", root / name)
-        rows = [claims(root / name)["f", FORWARD] for name in ("little", "big")]
-        self.assertEqual([x["status"] for x in rows], [PROVED, PROVED])
-        self.assertNotEqual(*(x["semanticKey"] for x in rows))
+        rows = [native_report.functions(root / name)["f"] for name in ("little", "big")]
+        self.assertEqual(rows[0]["status"], PROVED)
+        self.assertEqual((rows[1]["status"], rows[1]["reason"]), ("UNSUPPORTED", fx.BIG_ENDIAN))
 
 
 @fx.real_library_check

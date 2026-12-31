@@ -215,6 +215,7 @@ static bool removeTarget(O &Side) {
     return false;
   Facts["triple"] = InterfaceTriple.str();
   Facts["layout"] = InterfaceLayout.str();
+  Facts["fileLayout"] = "";
   Facts["cpu"] = "";
   Facts["features"] = "";
   Facts["amdgpu"] = nullptr;

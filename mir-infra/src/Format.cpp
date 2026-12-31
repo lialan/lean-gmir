@@ -243,7 +243,7 @@ unsigned snapshotVersion(const O &Facts) {
   unsigned Number;
   require(Version.consume_front("MachineSnapshot/v") &&
               !Version.starts_with("0") && !Version.getAsInteger(10, Number) &&
-              Number >= 1 && Number <= 18,
+              Number >= 1 && Number <= 19,
           "snapshot version");
   return Number;
 }
@@ -251,6 +251,8 @@ unsigned snapshotVersion(const O &Facts) {
 static void checkSnapshot(const O &S) {
   const auto &Facts = object(S, "facts");
   unsigned Version = snapshotVersion(Facts);
+  if (Version >= 19)
+    str(Facts, "fileLayout");
   for (const auto &Entry : array(Facts, "vregs")) {
     const auto &Reg = obj(Entry);
     auto Type = Reg.getString("llt").value_or("");

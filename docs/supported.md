@@ -439,6 +439,16 @@ These limits also apply:
 - **Program state.** The functions must be in SSA form. Both sides must have the
   same triple, CPU, features and data layout. Both sides must be at compatible
   stages of the pipeline.
+- **Data layout.** LLVM ignores the `target datalayout` of a file and uses the
+  layout of the triple. If the two contradict each other, the function is
+  `UNSUPPORTED`, and the reason names the triple and the part. The parts are the
+  byte order and, for each address space that the function uses, the pointer
+  width, the index width and the integral property. The spelling of the layout
+  has no effect, and a file without a layout is permitted. `gmir validate` also
+  compares the alignments of the types in a `getelementptr`.
+- **Big-endian targets.** For `aarch64_be` only operations on scalar values in
+  registers have a claim. A vector, a memory access, `G_BITCAST`, `G_EXTRACT` and
+  `G_INSERT` need a little-endian layout, and the reason says so.
 - **Observed result.** The function must return a value in a physical register, or
   have another end that the model can observe. A test that calculates a value
   and does not return it is `UNSUPPORTED` with the reason

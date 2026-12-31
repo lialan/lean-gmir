@@ -364,7 +364,7 @@ class Production(test_vector.Production):
         self.assertEqual(set(found), set(vector_ops_cases.unmodeled()))
 
     def test_big_endian_cast_claims(self):
-        """27C16: the two conversion verdicts switch. A pair without one does not depend on the byte order."""
+        """27C16: LLVM has only the little-endian layout for this triple, so a file with another one has no verdict."""
         names = ("c16_little_endian", "c16_big_endian", "c10_add")
         for which in ("before", "after"):
             text = self.MODULE({n: self.cases[n][which == "after"] for n in names})
@@ -374,9 +374,8 @@ class Production(test_vector.Production):
                                "--output", self.root / "big", env=test_flags.environment({}))
         native_report.completed(done)
         rows = native_report.functions(self.root / "big")
-        self.assertEqual(rows[names[0]]["status"], "REFUTED")
-        self.assertEqual(rows[names[1]]["status"], "PROVED")
-        self.assertEqual(rows["c10_add"]["status"], "PROVED")
+        self.assertEqual({n: (r["status"], r["reason"]) for n, r in rows.items()},
+                         dict.fromkeys(names, ("UNSUPPORTED", fx.BIG_ENDIAN)))
 
     def test_an_opcode_with_the_meaning_of_the_pin_has_a_proof(self):
         """The rule of the scalar operation is also the rule of the lanes."""

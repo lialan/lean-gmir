@@ -379,8 +379,10 @@ struct Scalar {
     bool HasVCC = false;
     std::map<unsigned, unsigned> pointers;
     std::set<unsigned> FullIndexPointers, IntegerOperands;
-    bool AArch64 =
-        !gpu && !XLen && StringRef(str(f, "layout")).starts_with("e-");
+    bool Little = StringRef(str(f, "layout")).starts_with("e-");
+    if (!Little && memory)
+      return fail("memory access in a big-endian data layout");
+    bool AArch64 = !gpu && !XLen && Little;
     bool PointerBits = !memory && snapshotVersion(f) >= 10;
     // Loads run before the pure prefix. Only stores without reads can
     // consume addresses computed by that prefix.
@@ -479,6 +481,8 @@ struct Scalar {
           FullIndexPointers.insert(r);
         unsigned Count = Ptr && Ptr->get("lanes") ? num(*Ptr, "lanes") : 1;
         if (Count != 1) {
+          if (!Little)
+            return fail("vector in a big-endian data layout");
           if ((!gpu && !AArch64) || memory || Wave || Group || Workitem ||
               Count > 64)
             return fail("unsupported pointer vector");
@@ -540,6 +544,8 @@ struct Scalar {
         return fail("requires integer LLT and modeled bank");
       }
       if (Shape.Count > 1) {
+        if (!Little)
+          return fail("vector in a big-endian data layout");
         if ((!gpu && !AArch64) || Group || Workitem || Mixed ||
             (choice && !FixChoices) || (memory && !Reads && !FinalStore))
           return fail("unsupported vector profile");
@@ -1129,10 +1135,11 @@ struct Scalar {
         continue;
       }
       if (Load) {
+        if (!Little)
+          return fail("load in a big-endian data layout");
         if (a.size() != 2 || !obj(a[0]).get("vreg") || !obj(a[1]).get("vreg") ||
-            !writes.empty() || array(mi, "memory").size() != 1 ||
-            !StringRef(str(f, "layout")).starts_with("e-"))
-          return fail("load role or endianness");
+            !writes.empty() || array(mi, "memory").size() != 1)
+          return fail("load role");
         unsigned Dst = num(obj(a[0]), "vreg"), Ptr = num(obj(a[1]), "vreg");
         const auto &Mem = obj(array(mi, "memory")[0]);
         auto Type = integerShape(Mem.getString("llt").value_or(""));
@@ -1219,8 +1226,7 @@ struct Scalar {
                                 Storage != Type.Width)) ||
             (!FinalStore &&
              (Type.Width != width[v] || Storage != Type.Width)) ||
-            num(m, "addressSpace") != pointers.at(ptr) ||
-            !StringRef(str(f, "layout")).starts_with("e-") ||
+            num(m, "addressSpace") != pointers.at(ptr) || !Little ||
             num(m, "flags") != MachineMemOperand::MOStore ||
             num(m, "success") || num(m, "failure") || !flag(m, "precise") ||
             flag(m, "scalable") || !PlainObject(m) ||
@@ -1702,10 +1708,10 @@ struct Scalar {
         auto Offset = obj(a.back()).getString("imm");
         if (a.size() != (Insert ? 4 : 3) || !x.get("vreg") ||
             (Insert && !obj(a[2]).get("vreg")) || !Offset ||
-            Offset->getAsInteger(10, Start) ||
-            (Bits &&
-             (Start % w || !StringRef(str(f, "layout")).starts_with("e-"))))
-          return fail("unaligned vector field or byte order");
+            Offset->getAsInteger(10, Start) || (Bits && Start % w))
+          return fail("unaligned vector field");
+        if (Bits && !Little)
+          return fail("bit field in a big-endian data layout");
         if (Bits)
           Start /= w;
         unsigned Src = num(x, "vreg"),
@@ -1821,9 +1827,10 @@ struct Scalar {
       } else if (n.op == "G_BITCAST") {
         UniformOp = true;
         auto Src = x.getInteger("vreg");
-        if (a.size() != 2 || !Src || !values.count(*Src) ||
-            !StringRef(str(f, "layout")).starts_with("e-"))
-          return fail("bitcast operands or byte order");
+        if (!Little)
+          return fail("bitcast in a big-endian data layout");
+        if (a.size() != 2 || !Src || !values.count(*Src))
+          return fail("bitcast operands");
         auto Input = Shapes.at(*Src);
         if (Input.Width * Input.Count != w * Count ||
             (Input.Width % w && w % Input.Width))
@@ -1919,8 +1926,7 @@ struct Scalar {
         if (Parts < 2 || !values.count(Src) || Bits % w ||
             Shapes.at(Src).Count * (Bits / w) != Parts * Count ||
             !SameElementType(Src) ||
-            (Bits != w && (pointers.count(Src) || Count != 1 ||
-                           !StringRef(str(f, "layout")).starts_with("e-"))))
+            (Bits != w && (pointers.count(Src) || Count != 1 || !Little)))
           return fail("vector unmerge shape");
         auto Lanes = regroupLanes(nodes, arr(arr(values.at(Src))[1]), Bits, w);
         for (unsigned J = 0; J < Parts; ++J) {

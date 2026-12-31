@@ -17,6 +17,7 @@ BIN = ROOT / ".lake/build/bin/gmir"
 # The compiler for the tests that run one. A check script sets LLC, because llc is often not on PATH.
 LLC = os.environ.get("LLC") or shutil.which("llc")
 
+BIG_ENDIAN = "the data layout of the file contradicts the target triple amdgcn-amd-amdhsa: the byte order"
 LAYOUT = "e-p:64:64-p1:64:64-p2:32:32-p3:32:32-p4:64:64-p5:32:32-n32:64-S32-A5-G1"
 
 

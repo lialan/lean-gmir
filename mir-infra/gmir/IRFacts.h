@@ -62,6 +62,12 @@ struct IRFacts {
 };
 // Why LLVM selects no code for the target features of a side, or nothing.
 std::string refusedFeatures(const Pair &P);
+// The first part in which the data layout of a file contradicts the one that
+// LLVM gives for the triple, or nothing. Spaces has the address spaces in use.
+std::string layoutConflict(StringRef File, StringRef Target, StringRef Triple,
+                           const std::set<unsigned> &Spaces);
+// The same for the two sides of a pair.
+std::string refusedLayout(const Pair &P);
 // Commands has the recorded compiler commands of an offline capture.
 IRFacts readIRFacts(const Pair &P, bool Interface, ModuleCache &Modules,
                     ArrayRef<Strings> Commands);

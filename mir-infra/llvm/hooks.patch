@@ -62,7 +62,13 @@
    TPC.addMachinePostPasses(Banner);
  
    return false;
-@@ -853,6 +864,11 @@
+@@ -626,4 +637,5 @@
+   auto SetDataLayout = [&](StringRef DataLayoutTargetTriple,
+                            StringRef OldDLStr) -> std::optional<std::string> {
++    mircapture::FileLayout = OldDLStr.str();
+     // If we are supposed to override the target triple, do so now.
+     std::string IRTargetTriple = DataLayoutTargetTriple.str();
+@@ -853,6 +865,11 @@
        assert(MMIWP && "Forgot to create MMIWP?");
        if (MIR->parseMachineFunctions(*M, MMIWP->getMMI()))
          return 1;

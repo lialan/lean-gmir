@@ -2411,7 +2411,7 @@ struct Session {
   }
 
   void checkTranslation(StringRef IR, StringRef Dump, O &Report, O &Counts) {
-    StringRef Error;
+    std::string Error;
     auto Rows = translationRules(opt, IR, Dump, Error);
     if (!Error.empty()) {
       require(!opt.BaseLLC.empty(), Error);
@@ -3096,6 +3096,8 @@ struct Session {
     }
     for (unsigned i = 0; i < pairs.size(); i++) {
       auto &p = r.pairs[i];
+      // An interface replaces the layout, so read the one of the file first.
+      auto Refused = refusedLayout(p);
       auto InterfaceGap = InterfaceSpec.empty()
                               ? std::string()
                               : bindInterface(p, InterfaceSpec);
@@ -3113,7 +3115,8 @@ struct Session {
       O Location;
       auto Profile = obj(req).getString("semanticProfile").value_or("auto");
       bool Failed = FailedISel.count(str(p.identity, "fn"));
-      auto Refused = refusedFeatures(p);
+      if (Refused.empty())
+        Refused = refusedFeatures(p);
       V binding = Failed ? V(O{{"kind", "UNSUPPORTED"},
                                {"reason", "failed GlobalISel compilation"}})
                   : !Refused.empty()

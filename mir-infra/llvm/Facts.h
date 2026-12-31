@@ -21,6 +21,11 @@
 #include "llvm/Support/JSON.h"
 #include "llvm/Target/TargetMachine.h"
 #include <map>
+namespace mircapture {
+// The data layout that the input file declares. llc ignores this text and uses
+// the layout of the target triple.
+inline std::string FileLayout;
+} // namespace mircapture
 namespace {
 // The attributes that MachineInstr::print writes after the operands, without
 // the debug information. "other" has the kinds of which the content is not
@@ -389,7 +394,7 @@ llvm::json::Object machineFacts(const llvm::MachineFunction &MF) {
                      {"frameAddress", frame.isFrameAddressTaken()},
                      {"returnAddress", frame.isReturnAddressTaken()},
                      {"winCFI", MF.hasWinCFI()}};
-  return json::Object{{"format", "MachineSnapshot/v18"},
+  return json::Object{{"format", "MachineSnapshot/v19"},
                       {"callFrameSetup", TII.getCallFrameSetupOpcode()},
                       {"callFrameDestroy", TII.getCallFrameDestroyOpcode()},
                       {"amdgpu", mircapture::amdgpuFacts(MF)},
@@ -398,6 +403,7 @@ llvm::json::Object machineFacts(const llvm::MachineFunction &MF) {
                       {"cpu", MF.getSubtarget().getCPU()},
                       {"features", MF.getSubtarget().getFeatureString()},
                       {"layout", MF.getDataLayout().getStringRepresentation()},
+                      {"fileLayout", mircapture::FileLayout},
                       {"triple", MF.getTarget().getTargetTriple().str()},
                       {"ssa", MRI.isSSA()},
                       {"blocks", std::move(blocks)},

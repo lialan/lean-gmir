@@ -70,7 +70,7 @@ O bindRewriteFunctions(const Options &Opt, StringRef Text, bool Reverse);
 O checkRewrite(const Options &Opt, const std::filesystem::path &Source,
                O *Checked = nullptr);
 O translationRules(const Options &Opt, StringRef IR, StringRef Dump,
-                   StringRef &Error);
+                   std::string &Error);
 A extractCombines(StringRef IncludeDir, StringRef Selector);
 int analyzeTracking(const Options &Opt, ArrayRef<char *> Args);
 void save(fs::path path, StringRef text);

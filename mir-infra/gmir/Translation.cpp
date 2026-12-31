@@ -4,6 +4,7 @@
 //
 //===----------------------------------------------------------------------===//
 
+#include "IRFacts.h"
 #include "TextMIR.h"
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/ADT/StringSet.h"
@@ -51,7 +52,17 @@ struct Translation {
   StringRef lower(const Function &F, const DataLayout &DL, const Triple &Target,
                   const A *Live = nullptr);
   StringRef bind(const O &MF);
+  // The address of an element depends on the alignments of the types.
+  bool isSameFor(const Function &F, const DataLayout &DL, const Triple &Target,
+                 const A *Live = nullptr) const {
+    Translation Other;
+    return Other.lower(F, DL, Target, Live).empty() &&
+           Other.Reference == Reference;
+  }
 };
+constexpr StringLiteral TypeConflict =
+    "the data layout of the file contradicts the target triple: the alignment "
+    "of a type";
 } // namespace
 
 static std::string llt(Type *Ty) {
@@ -605,10 +616,19 @@ static O referenceIR(const O &Request) {
   }
   if (Target.getArchName() != "aarch64" || !supportsReferenceLayout(*DL))
     return O{{"error", "unsupported AArch64 reference layout"}};
+  auto Computed = Target.computeDataLayout();
+  if (auto Conflict = layoutConflict(str(Request, "layout"), Computed,
+                                     str(Request, "triple"), {0});
+      !Conflict.empty())
+    return O{{"error", Conflict}};
+  auto Model = DataLayout::parse(Computed);
+  require(bool(Model), "invalid data layout of the target triple");
   Translation Rule;
   if (auto Reason = Rule.lower(F, *DL, Target, &array(Request, "live"));
       !Reason.empty())
     return O{{"error", Reason}};
+  if (!Rule.isSameFor(F, *Model, Target, &array(Request, "live")))
+    return O{{"error", TypeConflict}};
   const auto &Out = Rule.Output;
   if (!Out.HighReg.empty() ||
       str(Request, "boundary") != "RET_ReallyLR implicit " + Out.Reg ||
@@ -770,7 +790,7 @@ static std::unique_ptr<Module> readModule(StringRef Text,
 }
 
 O translationRules(const Options &Opt, StringRef IR, StringRef Dump,
-                   StringRef &Error) {
+                   std::string &Error) {
   LLVMContext Context;
   auto Source = readModule(IR, Context);
   SourceMgr SM;
@@ -798,6 +818,12 @@ O translationRules(const Options &Opt, StringRef IR, StringRef Dump,
     Error = "expected little-endian AArch64 with integral p0";
     return {};
   }
+  auto Computed = Target->getTargetTriple().computeDataLayout();
+  Error = layoutConflict(Target->getDataLayoutStr(), Computed, Triple, {0});
+  if (!Error.empty())
+    return {};
+  auto Model = DataLayout::parse(Computed);
+  require(bool(Model), "invalid data layout of the target triple");
   std::map<std::string, Translation> Rules;
   O Rows;
   std::map<std::string, StringRef> Reasons;
@@ -807,6 +833,9 @@ O translationRules(const Options &Opt, StringRef IR, StringRef Dump,
     auto Name = F.getName().str();
     require(!Name.empty(), "expected named IR function");
     auto Reason = Rules[Name].lower(F, DL, Target->getTargetTriple());
+    if (Reason.empty() &&
+        !Rules[Name].isSameFor(F, *Model, Target->getTargetTriple()))
+      Reason = TypeConflict;
     Rows[Name] = O{{"status", "NO_COMPARABLE_GMIR"}};
     if (!Reason.empty())
       Reasons[Name] = Reason;

@@ -1,4 +1,4 @@
-"""Byte order at the target, graph, verifier and witness boundaries."""
+"""A byte order that the target triple does not have."""
 from pathlib import Path
 import tempfile
 import unittest
@@ -24,9 +24,9 @@ def narrow():
 
 @fx.real_library_check
 class EndianReplay(unittest.TestCase):
-    def test_big_endian_proofs_and_refutations(self):
-        # Keep the same abstract physical copies and pointer widths as the
-        # LE fixtures. This synthetic DataLayout tests semantics, not AMD hardware.
+    def test_a_big_endian_layout_of_a_little_endian_target_has_no_verdict(self):
+        # llc replaces the layout of the file with the one of the triple. An
+        # answer would be for another byte order than the file states.
         cases = {n: v for n, v in load_cases.build().items() if n.startswith("endian_")}
         cases["high_prefix"] = narrow()
         cases["split_word"] = (load_cases.lines("%r = 19088743\nstore i32 %r, %p, align 1"),
@@ -41,11 +41,7 @@ class EndianReplay(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             rows = test_memory_contract.diff(root, "big", modules)
-            # The LE fixture called overlay_any_wrong changes the high-middle
-            # byte, which is exactly the byte at offset one on BE.
-            proved = {"copy_itself", "fill_word", "endian_big", "endian_high_byte", "high_prefix", "c16_big_endian",
-                      "c15_rotate_is_shuffle", "split_word", "overlay_any_wrong"}
-            self.assertEqual({n: r["status"] for n, r in rows.items()},
-                             {n: "PROVED" if n in proved else "REFUTED" for n in cases})
+            self.assertEqual({n: (r["status"], r["reason"]) for n, r in rows.items()},
+                             dict.fromkeys(cases, ("UNSUPPORTED", fx.BIG_ENDIAN)))
             code, answer, error = replay(root / "big")
             self.assertEqual((code, answer and answer["status"]), (0, "ACCEPTED"), error)

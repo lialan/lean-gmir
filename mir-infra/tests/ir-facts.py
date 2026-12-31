@@ -363,6 +363,83 @@ def check_triple(name, report):
         assert row["status"] in (P, R) or row["reason"] == fact, (name, row)
 
 
+# llc replaces the layout of a file with the one of the triple. Each change contradicts only one part of it.
+LAYOUT = "e-p:64:64-p1:64:64-p2:32:32-p3:32:32-p4:64:64-p5:32:32-n32:64-S32-A5-G1"
+CONFLICT = "the data layout of the file contradicts the target triple amdgcn-amd-amdhsa: "
+LAYOUTS = {
+    # The layout, and the part for the functions word, global (address space 1) and local (address space 3).
+    "short": (LAYOUT, None, None, None),
+    "order": ("E" + LAYOUT[1:], *("the byte order",) * 3),
+    "pointer": ("e-p:64:64", None, None, "the pointer width of address space 3"),
+    "index": (LAYOUT.replace("p1:64:64", "p1:64:64:64:32"), None, "the index width of address space 1", None),
+    "integral": (LAYOUT + "-ni:1", None, "the integral pointers of address space 1", None),
+    "text": ("e-p:64:64-zz", *("it is not valid",) * 3),
+}
+
+
+def doubled(entry, space=None):
+    """Two forms of 2 * %1, as the result or in a store."""
+    end = [f"G_STORE %9, %0 :: (store (i32), addrspace {space})", "S_ENDPGM 0"] if space else RETURN
+    return ([*entry, "%9:_(i32) = G_ADD %1, %1", *end], [*entry, "%2:_(i32) = G_CONSTANT i32 1", "%9:_(i32) = G_SHL %1, %2(i32)", *end])
+
+
+SPACES = dict(word=doubled(["liveins: $vgpr0", "%1:_(i32) = COPY $vgpr0"]), global_store=doubled(
+    ["liveins: $vgpr0_vgpr1, $vgpr2", "%0:_(p1) = COPY $vgpr0_vgpr1", "%1:_(i32) = COPY $vgpr2"], 1), local_store=doubled(
+    ["liveins: $vgpr0, $vgpr1", "%0:_(p3) = COPY $vgpr0", "%1:_(i32) = COPY $vgpr1"], 3))
+
+# A real big-endian target. The operations on scalar values do not depend on the byte order.
+W0 = ["$w0 = COPY %9(i32)", "RET_ReallyLR implicit $w0"]
+VECTOR, FIELD, MEMORY = (x + " in a big-endian data layout" for x in ("vector", "bit field", "memory access"))
+PAIR = ["liveins: $d0", "%0:_(<2 x i32>) = COPY $d0"]
+WIDE = ["liveins: $x0", "%0:_(i64) = COPY $x0"]
+WORDS = ["liveins: $w0, $w1", "%0:_(i32) = COPY $w0", "%1:_(i32) = COPY $w1"]
+ADDRESS = ["liveins: $x0", "%0:_(p0) = COPY $x0"]
+STORED = ["liveins: $x0, $w1", "%0:_(p0) = COPY $x0", "%1:_(i32) = COPY $w1"]
+LOW = [*WIDE, "%9:_(i32) = G_TRUNC %0(i64)", *W0]
+LANE = [*PAIR, "%9:_(i32), %2:_(i32) = G_UNMERGE_VALUES %0(<2 x i32>)", *W0]
+BIG = {
+    "bitcast": ([*PAIR, "%1:_(i64) = G_BITCAST %0(<2 x i32>)", "%9:_(i32) = G_TRUNC %1(i64)", *W0], LANE, U, VECTOR),
+    "vector_unmerge": (LANE, [*PAIR, "%1:_(i64) = G_CONSTANT i64 0", "%9:_(i32) = G_EXTRACT_VECTOR_ELT %0(<2 x i32>), %1(i64)", *W0], U, VECTOR),
+    "unmerge": ([*WIDE, "%9:_(i32), %2:_(i32) = G_UNMERGE_VALUES %0(i64)", *W0], LOW, P, None),
+    "merge": ([*WORDS, "%2:_(i64) = G_MERGE_VALUES %0(i32), %1(i32)", "%9:_(i32) = G_TRUNC %2(i64)", *W0],
+              [*WORDS, "%9:_(i32) = COPY %0(i32)", *W0], P, None),
+    "extract": ([*WIDE, "%9:_(i32) = G_EXTRACT %0(i64), 0", *W0], LOW, U, FIELD),
+    "store": ([*STORED, "G_STORE %1(i32), %0(p0) :: (store (i32))", "RET_ReallyLR"],
+              [*STORED, "%2:_(i16) = G_TRUNC %1(i32)", "%3:_(i32) = G_CONSTANT i32 16", "%4:_(i32) = G_LSHR %1, %3(i32)", "%5:_(i16) = G_TRUNC %4(i32)",
+               "%6:_(i64) = G_CONSTANT i64 2", "%7:_(p0) = G_PTR_ADD %0, %6(i64)", "G_STORE %2(i16), %0(p0) :: (store (i16), align 4)",
+               "G_STORE %5(i16), %7(p0) :: (store (i16))", "RET_ReallyLR"], U, MEMORY),
+    # There is no profile for a load of AArch64, also for a little-endian one.
+    "load": ([*ADDRESS, "%1:_(i64) = G_LOAD %0(p0) :: (load (i64))", "%9:_(i32) = G_TRUNC %1(i64)", *W0],
+             [*ADDRESS, "%9:_(i32) = G_LOAD %0(p0) :: (load (i32), align 8)", *W0], U, None),
+}
+
+
+def modules(name, target, attributes, code):
+    """Write the two sides of some functions in one module form."""
+    paths = [Path(f"ir-layout-{name}-{x}.mir") for x in ("old", "new")]
+    for side, path in enumerate(paths):
+        heads = "".join(f"  define void @{x}() #0 {{ unreachable }}\n" for x in code) + f"  attributes #0 = {{ {attributes} }}\n"
+        bodies = "".join(f"---\nname: {x}\ntracksRegLiveness: true\nbody: |\n  bb.0:\n" + "".join(f"    {y}\n" for y in body[side]) + "...\n"
+                         for x, body in code.items())
+        path.write_text(f"--- |\n{target}{heads}...\n{bodies}")
+    return paths
+
+
+def layout(name):
+    if name == "big":
+        return modules(name, '  target triple = "aarch64_be-unknown-linux-gnu"\n', '"big"', BIG)
+    return modules(name, f'  target datalayout = "{LAYOUTS[name][0]}"\n  target triple = "amdgcn-amd-amdhsa"\n', GPU, SPACES)
+
+
+def check_layout(name, report):
+    rows = report["runs"][0]["functions"]
+    want = ({x: case[2:] for x, case in BIG.items()} if name == "big" else
+            {x: (U, CONFLICT + part) if part else (P, None) for x, part in zip(SPACES, LAYOUTS[name][1:])})
+    assert set(rows) == set(want), (name, rows)
+    for x, (status, reason) in want.items():
+        assert rows[x]["status"] == status and (reason is None or rows[x]["reason"] == reason), (name, x, rows[x])
+
+
 # The calling convention puts each narrow result in a wider integer register, and the high bits have no meaning.
 NARROW = "the results can be equal in the 32 bits of the IR result type"
 SOFT = {"float": (N, NARROW), "i32": (N, NARROW), "i64": (R, None)}
@@ -414,6 +491,10 @@ if __name__ == "__main__":
             result = subprocess.run([gm, "diff", *triple(name), "--forward", "--output", "ir-triple-" + name], stdout=subprocess.PIPE)
             assert result.returncode == (4 if wrong == R else 0), (name, result.stdout)
             check_triple(name, json.loads(result.stdout))
+        for name in (*LAYOUTS, "big"):
+            result = subprocess.run([gm, "diff", *layout(name), "--forward", "--output", "ir-layout-" + name], stdout=subprocess.PIPE)
+            assert result.returncode == 0, (name, result.stdout)
+            check_layout(name, json.loads(result.stdout))
     else:
         result = json.loads(subprocess.check_output([gm, "replay", "--strict", "--evidence", "ir-facts"]))
         assert result["status"] == "ACCEPTED", result
@@ -436,5 +517,18 @@ if __name__ == "__main__":
             text = (changed / side).read_text()
             assert text.count('"amdgcn"') == 1
             (changed / side).write_text(text.replace('"amdgcn"', '"amdgcn-amd-amdhsa"'))
+        result = subprocess.run([gm, "replay", "--strict", "--evidence", changed], stdout=subprocess.PIPE)
+        assert result.returncode not in (0, 4) and b"ACCEPTED" not in result.stdout, result
+        for name in (*LAYOUTS, "big"):
+            result = json.loads(subprocess.check_output([gm, "replay", "--strict", "--evidence", "ir-layout-" + name]))
+            assert result["status"] == "ACCEPTED", result
+            check_layout(name, json.loads(Path("ir-layout-" + name, "report.json").read_bytes()))
+        # The evidence for one layout is not evidence for another one.
+        changed = Path("ir-layout-changed")
+        shutil.copytree("ir-layout-short", changed)
+        for side in ("input.mir", "right.mir"):
+            text = (changed / side).read_text()
+            assert text.count('datalayout = "e-') == 1
+            (changed / side).write_text(text.replace('datalayout = "e-', 'datalayout = "E-'))
         result = subprocess.run([gm, "replay", "--strict", "--evidence", changed], stdout=subprocess.PIPE)
         assert result.returncode not in (0, 4) and b"ACCEPTED" not in result.stdout, result

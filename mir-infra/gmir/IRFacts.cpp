@@ -19,7 +19,9 @@
 #include "llvm/ADT/StringSet.h"
 #include "llvm/AsmParser/Parser.h"
 #include "llvm/CodeGen/MachineMemOperand.h"
+#include "llvm/IR/AutoUpgrade.h"
 #include "llvm/IR/Constants.h"
+#include "llvm/IR/DataLayout.h"
 #include "llvm/IR/Function.h"
 #include "llvm/IR/LLVMContext.h"
 #include "llvm/IR/Module.h"
@@ -782,6 +784,65 @@ std::string refusedFeatures(const Pair &P) {
     if (Wave32 && Wave64)
       return "contradictory target features: LLVM requires exactly one of "
              "+wavefrontsize32 and +wavefrontsize64";
+  }
+  return {};
+}
+
+std::string layoutConflict(StringRef File, StringRef Target, StringRef TT,
+                           const std::set<unsigned> &Spaces) {
+  if (File.empty())
+    return {};
+  auto Conflict = [&](const Twine &Part) {
+    return ("the data layout of the file contradicts the target triple " + TT +
+            ": " + Part)
+        .str();
+  };
+  // An old layout has no entry for a newer address space.
+  auto Declared = DataLayout::parse(UpgradeDataLayoutString(File, TT));
+  if (!Declared) {
+    consumeError(Declared.takeError());
+    return Conflict("it is not valid");
+  }
+  auto Model = DataLayout::parse(Target);
+  if (!Model) {
+    consumeError(Model.takeError());
+    return Conflict("the layout of the target is not valid");
+  }
+  if (Declared->isBigEndian() != Model->isBigEndian())
+    return Conflict("the byte order");
+  for (unsigned AS : Spaces) {
+    auto Space = " of address space " + std::to_string(AS);
+    if (Declared->getPointerSizeInBits(AS) != Model->getPointerSizeInBits(AS))
+      return Conflict("the pointer width" + Space);
+    if (Declared->getIndexSizeInBits(AS) != Model->getIndexSizeInBits(AS))
+      return Conflict("the index width" + Space);
+    if (Declared->isNonIntegralAddressSpace(AS) !=
+        Model->isNonIntegralAddressSpace(AS))
+      return Conflict("the integral pointers" + Space);
+  }
+  return {};
+}
+
+// No claim about a function reads an alignment or a native width of the data
+// layout: each memory operand has its own alignment.
+std::string refusedLayout(const Pair &P) {
+  std::set<unsigned> Spaces;
+  for (const auto *Side : {&P.old, &P.now}) {
+    const auto &Facts = object(obj(*Side), "facts");
+    for (const auto &Reg : array(Facts, "vregs"))
+      if (const auto *Pointer = obj(Reg).getObject("pointer"))
+        Spaces.insert(num(*Pointer, "addressSpace"));
+    for (const auto &MI : array(Facts, "mi"))
+      for (const auto &Access : array(obj(MI), "memory"))
+        Spaces.insert(num(obj(Access), "addressSpace"));
+  }
+  for (const auto *Side : {&P.old, &P.now}) {
+    const auto &Facts = object(obj(*Side), "facts");
+    auto Reason =
+        layoutConflict(Facts.getString("fileLayout").value_or(""),
+                       str(Facts, "layout"), str(Facts, "triple"), Spaces);
+    if (!Reason.empty())
+      return Reason;
   }
   return {};
 }

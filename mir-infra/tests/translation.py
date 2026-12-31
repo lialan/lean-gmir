@@ -170,6 +170,11 @@ body: |
     for direction in ("forward", "reverse"):
         assert row[direction]["status"] == "REFUTED" and row[direction]["replay"] == "ACCEPTED"
         assert row[direction]["witness"]
+    # With this alignment the size of the struct is 12. LLVM gives i64 the alignment of 8 bytes for the triple.
+    dump.write_text(dump.read_text().replace("e-i64:64", "e-i64:32"))
+    row = run("validate", source, dump, "--output", "bad-alignment", "--strict-ci", code=3)["functions"]["stride"]
+    assert row == {"status": "UNSUPPORTED", "reason":
+                   "the data layout of the file contradicts the target triple: the alignment of a type"}, row
     source.unlink()
     dump.unlink()
 
