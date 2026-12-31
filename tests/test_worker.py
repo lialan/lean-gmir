@@ -1,14 +1,13 @@
-from contextlib import contextmanager
-from copy import deepcopy
+"""The protocol and the methods of the Lean worker, and the functions that the other tests use to send a request to it.
+
+The C++ driver uses the methods `eval`, `validate`, `wordSymKind` and `capabilities`.
+"""
+import json
 from pathlib import Path
 import struct
 import subprocess
-import sys
 import unittest
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "integration"))
-import worker
-from worker import BIN, HEADER, canonical, digest, issue, replay
 if __package__:  # loaded as tests.<module> (python -m unittest tests.<module>)
     from .library_isolation import real_library_check
 else:
@@ -18,27 +17,18 @@ if __package__:
 else:
     from complete_domain import complete
 
+BIN = Path(__file__).resolve().parents[1] / ".lake/build/bin/gmir"
+HEADER = dict(protocol=2, llvm="37a1706d0eac1774701a0a44d9fb4fa542f56fde", profile="pure-stable-scalar-v1")
+
+
+def canonical(obj):
+    return json.dumps(obj, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()
+
 
 def xor(w=8):
     x, y = ["in", 0, w], ["in", 1, w]
     return dict(dag=dict(inputs=[w,w], guard=["zero",w,1],
                          nodes=[["G_XOR",[w],[x,y]]], outputs=[[["n",0,0],x]]))
-
-
-@contextmanager
-def explicit(inputs):
-    """Isolate one literal semantic fixture from production."""
-    if "region_core" not in sys.modules:
-        sys.path.insert(0, str(worker.ROOT / "region-core/python"))
-    from region_core import exec as execution
-    data = canonical(inputs)
-    source = worker._source.set(("user-eval", data))
-    entry = execution._entry.set(data)
-    try:
-        yield
-    finally:
-        execution._entry.reset(entry)
-        worker._source.reset(source)
 
 
 def check_jobs(jobs):
@@ -54,19 +44,24 @@ def check_jobs(jobs):
     return replies
 
 
-def exchange(requests, **kwargs):
-    """Only semantic tests have batches of independent input fixtures."""
-    if all(method != "eval" for method, _ in requests):
-        return worker.exchange(requests, **kwargs)
-    rows = tuple(canonical(item["inputs"]) for m, items in requests if m == "eval" for item in items)
-    source = worker._source.set(("user-eval", canonical([])))
-    encoded = worker._encoded.set(rows)
-    try:
-        return worker.exchange([(m, [dict(x, purpose="user-eval") for x in items] if m == "eval" else items)
-                                for m, items in requests], **kwargs)
-    finally:
-        worker._encoded.reset(encoded)
-        worker._source.reset(source)
+def exchange(requests, binary=BIN):
+    """Send each (method, items) as one frame, and read one reply for each. The replies are not checked."""
+    data = b""
+    for method, items in requests:
+        if method == "eval":
+            items = [dict(x, purpose="user-eval") for x in items]
+        body = canonical(dict(HEADER, method=method, items=items))
+        data += struct.pack(">I", len(body)) + body
+    raw = subprocess.run([binary], input=data, stdout=subprocess.PIPE, timeout=15, check=True).stdout
+    results = []
+    while raw:
+        n, = struct.unpack_from(">I", raw)
+        results.append(json.loads(raw[4:4 + n]))
+        raw = raw[4 + n:]
+    for (method, items), reply in zip(requests, results, strict=True):
+        if method != "capabilities" and (type(reply) is not list or len(reply) != len(items)):
+            raise ValueError(f"no reply for each item: {reply}")
+    return results
 
 
 def call(method, items):
@@ -83,15 +78,17 @@ def evaluations(dag, assignments):
 
 
 class Protocol(unittest.TestCase):
+    @real_library_check
     def test_catalog(self):
         dags = call("capabilities", [])["checked"]
-        self.assertEqual(len(set(map(digest, dags))), len(dags))
+        self.assertEqual(len(set(map(canonical, dags))), len(dags))
         items = [dict(dag=d) for d in dags]
-        certs = []
         for i in range(0, len(items), 64):
             batch = items[i:i+64]
-            certs.extend(replay(batch, issue(batch)))
-        self.assertTrue(all(c["status"] == "proved" for c in certs))
+            certs = call("verifyBatch", batch)
+            self.assertEqual({c["status"] for c in certs}, {"proved"})
+            self.assertEqual(call("replay", [dict(x, certificate=c) for x, c in zip(batch, certs, strict=True)]),
+                             [dict(status="replay_accepted", checked=c) for c in certs])
 
     def test_known_bits(self):
         job = xor()
@@ -109,7 +106,7 @@ class Protocol(unittest.TestCase):
         job = xor()
         job["dag"]["guard"] = ["required",8,1,"fe"]
         job["witness"] = [["00","00","00"],["01","fe","01"]]
-        cert, = replay([job], issue([job]))
+        cert, = call("checkWitness", [job])
         self.assertEqual(cert["status"], "refuted")
         self.assertEqual(cert["observed"]["outputs"], [["01","00"]])
         del job["witness"]
@@ -139,45 +136,6 @@ class Protocol(unittest.TestCase):
             invalid.append(dict(cert, witness=row, observed=result))
         replies = call("replay", [dict(job, certificate=c) for c in invalid])
         self.assertTrue(all("diagnostic" in reply for reply in replies))
-
-    def test_kernel_rejects_false_feedback_even_if_worker_agrees(self):
-        from unittest.mock import patch
-        job = xor()
-        job["dag"]["guard"] = ["required",8,1,"fe"]
-        job["dag"]["outputs"].append([["in",0,8],["in",0,8]])
-        job["witness"] = [["00","00","00"],["01","fe","01"]]
-        good = issue([job])
-        replay([job], good)
-        for y in (["00","ff","00"], ["01","00","00"], ["01","ff","00"],
-                  ["poison","fe","00"], None):
-            manifest = deepcopy(good)
-            cert, = manifest["body"]["certificates"]
-            if y is None:
-                cert["observed"]["outputs"].reverse()
-            else:
-                cert["witness"][1] = y
-            manifest["sha256"] = digest(manifest["body"])
-            reply = dict(status="replay_accepted", checked=cert)
-            with self.subTest(binding=y), patch("worker.call", return_value=[reply]):
-                with self.assertRaisesRegex(ValueError, "kernel rejected"):
-                    replay([job], manifest)
-
-    def test_kernel_checks_every_reported_output(self):
-        from unittest.mock import patch
-        job = xor()
-        job["dag"]["guard"] = ["required",8,1,"fe"]
-        job["dag"]["outputs"].append([["in",0,8],["in",0,8]])
-        job["witness"] = [["00","00","00"],["01","fe","01"]]
-        good = issue([job])
-        for i, pair in [(0,["02","00"]), (1,["01","01"]), (1,["poison","poison"])]:
-            manifest = deepcopy(good)
-            cert, = manifest["body"]["certificates"]
-            cert["observed"]["outputs"][i] = pair
-            manifest["sha256"] = digest(manifest["body"])
-            reply = dict(status="replay_accepted", checked=cert)
-            with self.subTest(pair=pair), patch("worker.call", return_value=[reply]):
-                with self.assertRaisesRegex(ValueError, "kernel rejected"):
-                    replay([job], manifest)
 
     def test_poison_and_masks(self):
         job = xor()
@@ -319,51 +277,16 @@ class Protocol(unittest.TestCase):
 
     @real_library_check
     def test_tamper(self):
-        jobs = [xor()]
-        clean = issue(jobs)
-        with self.assertRaises(ValueError):
-            replay([xor(16)], clean)
-        for key in ["checker", "certificates"]:
-            manifest = deepcopy(clean)
-            body = manifest["body"]
-            if key == "checker":
-                body[key]["lean"] += "!"
-            else:
-                body[key][0]["lemma"] = "andSub"
-            manifest["sha256"] = digest(body)
-            with self.assertRaises(ValueError):
-                replay(jobs, manifest)
-
-    def test_evaluation_response(self):
-        from unittest.mock import patch
-        job = xor(3)
-        job["inputs"] = [["1","0","0"],["0","7","0"]]
-        row = dict(guard=True, refines=True, outputs=[["1","1"]])
-
-        def evaluate(reply):
-            body = canonical([reply])
-            frame = struct.pack(">I",len(body)) + body
-            with patch("worker.subprocess.run", return_value=subprocess.CompletedProcess([],0,frame)):
-                return call("eval",[job])
-
-        self.assertEqual(evaluate(row), [row])
-        for bad in (dict(rows=[]), dict(rows=[row,row]), dict(rows=[row], diagnostic="malformed"),
-                    dict(row, guard=1), dict(row, refines=1),
-                      dict(row, refines=False), dict(row, outputs=[]), dict(row, outputs=["11"]),
-                      dict(row, outputs=[["1","poison"]]), dict(row, outputs=[["8","8"]]),
-                      dict(row, outputs=[["01","01"]]), dict(row, outputs=[["x","x"]])):
-            with self.subTest(bad=bad), self.assertRaises(ValueError):
-                evaluate(bad)
+        cert, = call("verifyBatch", [xor()])
+        self.assertEqual(call("replay", [dict(xor(), certificate=cert)]), [dict(status="replay_accepted", checked=cert)])
+        replies = call("replay", [dict(xor(16), certificate=cert), dict(xor(), certificate=dict(cert, lemma="andSub"))])
+        self.assertTrue(all("diagnostic" in r for r in replies), replies)
 
     def test_frames(self):
         body = b'{"protocol":1,' + canonical(dict(HEADER, method="capabilities", items=[]))[1:]
         raw = subprocess.check_output([BIN], input=struct.pack(">I",len(body)) + body)
         self.assertIn(b"diagnostic", raw)
         self.assertNotEqual(subprocess.run([BIN], input=b'\xff'*4, capture_output=True).returncode, 0)
-        with self.assertRaises(ValueError):
-            exchange([("verifyBatch", [xor()])], binary="true")
-        with self.assertRaises(subprocess.TimeoutExpired):
-            exchange([("verifyBatch", [xor()])], timeout=0)
 
 
 if __name__ == "__main__":

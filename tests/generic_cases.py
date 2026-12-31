@@ -1,11 +1,8 @@
-"""Named scalar opcode regressions and inventory report."""
-from collections import Counter
-import json
+"""Named scalar opcode regressions."""
 
-from catalog import bits
-from generic import inventory
-from test_worker import evaluate
-from worker import HEADER, ROOT, canonical, checked_registry, require
+
+def bits(w, x):
+    return format(x % (1 << w), f"0{(w + 3) // 4}x")
 
 
 def operation(op, inputs, outputs, values, literals=()):
@@ -78,30 +75,3 @@ def probes():
     yield "FCOPYSIGN", [32,32], [32], [0,1<<31], [1<<31]
     yield "FCMP:oeq", [32,32], [1], [0,1<<31], [1]
     yield "IS_FPCLASS:64", [32], [1], [0], [1]
-
-
-def report():
-    path = ROOT / ".build/generic.json"
-    path.parent.mkdir(exist_ok=True)
-    path.unlink(missing_ok=True)
-    registry = checked_registry()
-    occurrences = Counter()
-    for key in registry:
-        occurrences.update({n[0].partition(":")[0] for n in json.loads(key)["nodes"]})
-    entries = {op:dict(registryStatements=occurrences[op], probe=None) for op in inventory()}
-    cases = list(probes())
-    for name, ws, out, xs, expected in cases:
-        job = operation("G_"+name, ws, out, [xs, [None]+xs[1:]], probe_literals(name))
-        op = "G_" + name.partition(":")[0]
-        want = [bits(w, x) for w,x in zip(out, expected, strict=True)]
-        for row, values in zip(job["samples"], (want, ["poison"]*len(out)), strict=True):
-            result = evaluate(job["dag"], row)
-            require(result == dict(guard=True, refines=True, outputs=[[x,x] for x in values]),
-                    f"{op} probe failed {result}")
-        require(entries[op]["probe"] is None, "duplicate probe")
-        entries[op]["probe"] = dict(op="G_"+name, inputs=ws, outputs=out, values=xs, expected=want,
-                                    operands=job["dag"]["nodes"][0][2])
-    require(all(entries[op]["probe"] for op in occurrences), "missing registry probe")
-    path.write_bytes(canonical(dict(HEADER, registryStatements=len(registry), operators=entries)))
-    print(f"{len(cases)}/{len(entries)} generic opcode regressions in the scalar DAG, "
-          f"{len(registry)} checked statements mentioning {len(occurrences)} opcodes")

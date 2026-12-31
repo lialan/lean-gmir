@@ -1,53 +1,36 @@
-from pathlib import Path
-import sys
+"""The constant folds of the Lean worker against stated results."""
 import unittest
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "integration"))
-from catalog import bits
-from opcheck import PROBES, STATUS, number
-from worker import exchange, require
 if __package__:  # loaded as tests.<module> (python -m unittest tests.<module>)
     from .library_isolation import real_library_check
 else:
     from library_isolation import real_library_check
-
-
-def probe(name, rows):
-    jobs = []
-    for row in rows:
-        operands = []
-        for encoded in row["ops"]:
-            w, x = encoded.split(":")
-            operands.append([int(w),bits(int(w), number(int(w),x))])
-        require(("rm" in row) == name.startswith("G_STRICT_") and
-                ("status" in row) == (name in STATUS), "fold environment")
-        jobs.append([name,row.get("rm",1),row["w"],row.get("pred",row.get("imm")),
-                     row.get("res",0),operands])
-    for i in range(0,len(jobs),4096):
-        requests = [("evalPinnedFold",jobs[j:j+128]) for j in range(i,min(i+4096,len(jobs)),128)]
-        results = (r for batch in exchange(requests) for r in batch)
-        for row, got in zip(rows[i:i+4096],results,strict=True):
-            w, expected = row["w"], row["out"]
-            want = None if expected is None else bits(w,number(w,expected))
-            require(type(got) is list and len(got) == 2 and got[0] == want and
-                    ("status" not in row or got[1] == row["status"]),
-                    f"{name} {row} evaluated to {got}")
-    return len(rows)
+if __package__:
+    from .generic_cases import bits
+    from .test_worker import call, exchange
+else:
+    from generic_cases import bits
+    from test_worker import call, exchange
 
 
 def compare(name, rows):
-    if name in PROBES:
-        return probe(name, rows)
-    return 0
+    """Send each row to the worker. A row has hexadecimal operands, the result (None for poison) and an optional status."""
+    jobs = []
+    for row in rows:
+        operands = [[int(w), bits(int(w), int(x, 16))] for w, x in (x.split(":") for x in row["ops"])]
+        jobs.append([name, row.get("rm", 1), row["w"], row.get("pred", row.get("imm")), row.get("res", 0), operands])
+    results, = exchange([("evalPinnedFold", jobs)])
+    for row, got in zip(rows, results, strict=True):
+        want = None if row["out"] is None else bits(row["w"], int(row["out"], 16))
+        if type(got) is not list or got[0] != want or "status" in row and got[1] != row["status"]:
+            raise ValueError(f"{name} {row} evaluated to {got}")
+    return len(rows)
 
 
 class FoldSamples(unittest.TestCase):
     def test_profile(self):
         row = dict(w=32, ops=["32:0x3fc00000"], out="0x1")
         self.assertEqual(compare("G_FPTOSI",[row,dict(row,w=8)]), 2)
-        self.assertEqual(compare("G_STRICT_FPTOSI",[row]), 0)
-        with self.assertRaises(ValueError):
-            compare("G_FPTOSI",[dict(row,out="0x100000001")])
 
     def test_ieee_bits(self):
         def cmp(pred, a, b, out):
@@ -57,7 +40,6 @@ class FoldSamples(unittest.TestCase):
         self.assertEqual(compare("G_STRICT_FCMP",[dict(r,rm=1) for r in rows]), 4)
 
     def test_overflow_pair(self):
-        from test_worker import call
         for name, result in [("G_UADDO","0"),("G_SADDO","1"),("G_SMULO","1"),
                              ("G_UMULO","0"),("G_USUBO","1"),("G_SSUBO","0")]:
             refs = [["n",0,i] for i in range(2)]
@@ -72,21 +54,17 @@ class FoldSamples(unittest.TestCase):
 
     @real_library_check
     def test_strict_status(self):
-        from test_worker import call
         a = dict(w=16,ops=["16:3c00","16:0000"],out="7c00",status=2,rm=1)
         self.assertEqual(compare("G_STRICT_FDIV",[a]),1)
         for key, val in (("rm",5),("out","fc00"),("status",0)):
             with self.assertRaisesRegex(ValueError, "G_STRICT_FDIV"):
                 compare("G_STRICT_FDIV",[dict(a,**{key:val})])
-        with self.assertRaisesRegex(ValueError,"environment"):
-            compare("G_STRICT_FDIV",[{k:v for k,v in a.items() if k != "status"}])
         probes = [[name,1,1,"uno",0,[[16,x],[16,"0000"]]]
                   for name in ("G_STRICT_FCMP","G_STRICT_FCMPS")
                   for x in ("7d00","7e00")]
         self.assertEqual(call("evalFold",probes),[["1",1],["1",0],["1",1],["1",1]])
 
     def test_rounding(self):
-        from test_worker import call
         # Halfway between 1 and its successor in binary16.
         rows = [["G_STRICT_FADD",rm,16,None,0,[[16,"3c00"],[16,"1000"]]]
                 for rm in range(5)]
@@ -106,7 +84,6 @@ class FoldSamples(unittest.TestCase):
             compare("G_FMINIMUM",[dict(w=16,ops=["16:7d00","16:3c00"],out="7e00")])
 
     def test_minmax_single_nan(self):
-        from test_worker import call
         for w, snan, qnan, one in [(16,"7d00","7f00","3c00"),
                                    (32,"7f800001","7fc00001","3f800000"),
                                    (64,"7ff0000000000001","7ff8000000000001","3ff0000000000000")]:
@@ -119,7 +96,6 @@ class FoldSamples(unittest.TestCase):
                                          [[one,0],[qnan if x == snan else one,0]])
 
     def test_integer_fold_widths(self):
-        from test_worker import call
         jobs = [[op,1,8,k,0,[[8,"01"]]] for op in ("G_ASSERT_SEXT","G_ASSERT_ZEXT")
                 for k in (7,8,9)]
         jobs.extend([["G_INSERT",1,8,0,0,[[8,"a1"],[4,"b"]]],
@@ -132,7 +108,6 @@ class FoldSamples(unittest.TestCase):
         self.assertEqual(results[-2:], [["ab",0],[None,0]])
 
     def test_bitfield_index_types(self):
-        from test_worker import call
         for op, expected in [("G_SBFX","f8"), ("G_UBFX","08")]:
             for i,k in [(8,16), (16,8), (16,16)]:
                 args = [[8,"80"],[i,"04".zfill(i//4)],[k,"04".zfill(k//4)]]

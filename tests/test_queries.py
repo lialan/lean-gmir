@@ -1,10 +1,7 @@
 from complete_domain import complete
-from pathlib import Path
-import sys
 import unittest
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "integration"))
-from worker import call
+from test_worker import call
 
 
 class Queries(unittest.TestCase):

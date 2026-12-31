@@ -2,7 +2,6 @@ from functools import cache
 import re
 import subprocess
 from pathlib import Path
-import sys
 import unittest
 
 if __package__:
@@ -10,11 +9,8 @@ if __package__:
 else:
     from library_isolation import real_library_check
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "integration"))
-from catalog import bits
-from test_worker import check_jobs
-from worker import call, issue, replay
-from generic_cases import operation
+from test_worker import call, check_jobs
+from generic_cases import bits, operation
 
 
 def evaluate(*args):
@@ -143,11 +139,11 @@ example : ∀ (a b : BitVec {w}) (c : BitVec 1),
             dag["nodes"].append([op, [8], [["in", 0, 8]]])
             dag["outputs"][0][1] = ["n", 1, 0]
             unconditional = dict(dag=dag)
-            cert, = replay([unconditional], issue([unconditional]))
+            cert, = call("verifyBatch", [unconditional])
             self.assertEqual(cert["status"], "proved")
             dag["nodes"].reverse()
             job = dict(dag=dag, witness=job["samples"][0])
-            cert, = replay([job], issue([job]))
+            cert, = call("checkWitness", [job])
             self.assertEqual(cert["status"], "refuted")
             self.assertEqual(cert["observed"]["outputs"], [["08", "poison"]])
 

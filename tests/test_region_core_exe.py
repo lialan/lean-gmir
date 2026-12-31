@@ -4,12 +4,12 @@ import os
 from pathlib import Path
 import re
 import subprocess
-import sys
 import tempfile
 import unittest
 
 import native_report
 import region_fixtures as fx
+from test_worker import exchange
 if __package__:  # loaded as tests.<module> (python -m unittest tests.<module>)
     from .library_isolation import real_library_check
 else:
@@ -43,10 +43,8 @@ class CoreExecutable(unittest.TestCase):
         self.assertEqual((fx.ROOT / "Main.lean").read_text().count("import AMDGCN"), 1)
 
     def test_capabilities_have_no_intrinsic(self):
-        code = ("import sys; sys.path.insert(0, 'integration'); import worker; "
-                "print(worker.BIN.name, worker.exchange([('capabilities', [])])[0]['gfx1100IEEE'])")
-        run = subprocess.run([sys.executable, "-S", "-c", code], cwd=fx.ROOT, capture_output=True, text=True, env=env())
-        self.assertEqual(run.stdout.strip(), "gmir-core []", run.stderr)
+        found, = exchange([("capabilities", [])], binary=CORE)
+        self.assertEqual(found["gfx1100IEEE"], [])
 
     @real_library_check
     def test_main_flow_and_strict_replay(self):

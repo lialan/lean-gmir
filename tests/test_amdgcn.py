@@ -1,10 +1,16 @@
-from pathlib import Path
-import sys
 import unittest
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "integration"))
-from test_worker import check_jobs
-from worker import call
+from test_worker import call, check_jobs
+
+# The intrinsics of the worker: name, result width and operand widths.
+SIGNATURES = [
+    ("mul.u24", 32, [32, 32]), ("mul.u24", 64, [32, 32]), ("mul.i24", 32, [32, 32]), ("mul.i24", 64, [32, 32]),
+    ("mulhi.u24", 32, [32, 32]), ("mulhi.i24", 32, [32, 32]),
+    ("ubfe", 32, [32, 32, 32]), ("ubfe", 64, [64, 32, 32]), ("sbfe", 32, [32, 32, 32]), ("sbfe", 64, [64, 32, 32]),
+    ("class", 1, [16, 32]), ("class", 1, [32, 32]), ("class", 1, [64, 32]),
+    ("frexp.mant", 16, [16]), ("frexp.mant", 32, [32]), ("frexp.mant", 64, [64]),
+    ("frexp.exp", 16, [16]), ("frexp.exp", 32, [32]), ("frexp.exp", 32, [64]),
+    ("cvt.off.f32.i4", 32, [32])]
 
 
 def job(op, result, widths, values):
@@ -29,11 +35,10 @@ class Intrinsics(unittest.TestCase):
 
     def test_dag_signatures(self):
         from generic_cases import operation
-        from intrinsics import signatures
 
         prefix = "G_INTRINSIC:amdgcn-amd-amdhsa:gfx1100:ieee-preserve:llvm.amdgcn."
         jobs = []
-        for op,w,ws,_ in signatures():
+        for op, w, ws in SIGNATURES:
             rows = [[None if i == j else 0 for i in range(len(ws))] for j in range(len(ws))]
             item = operation(prefix+op, ws, [w], rows)
             jobs.append(item)

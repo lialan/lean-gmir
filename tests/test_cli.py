@@ -439,9 +439,6 @@ ret i8 0x48, %0
 
     def test_scalar_probes(self):
         """The Lean evaluator gives the stated result of each probe."""
-        import sys
-        sys.path.insert(0, str(ROOT / "integration"))
-        self.addCleanup(sys.path.pop, 0)
         from generic_cases import probes, operation, probe_literals
         from test_worker import evaluate
         count = 0
