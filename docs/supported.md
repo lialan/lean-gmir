@@ -446,6 +446,11 @@ on it, and it does not assume the facts of `amdhsa`:
   the other systems it is a symbol that the linker replaces, so the function is
   `UNSUPPORTED` and the reason names the triple.
 - The profiles after instruction selection are for `amdhsa` only.
+- The `ieee` mode of a function comes from the LLVM parser. If the subtarget has this mode, the parser reads it only from the
+  key `ieee` under `machineFunctionInfo` and `mode`, and a missing key means `true`, also for a shader such as `amdgpu_ps`. LLVM
+  itself compiles a shader with `ieee: false` if the attribute `"amdgpu-ieee"` does not change it. So write `ieee: false` in a
+  shader that you write by hand. For a subtarget without this mode, such as `gfx1250`, the parser ignores the key. A shader then
+  has the value `false`, and each other function has the value `true`.
 - The two sides must have the same text of the triple. For `amdgcn` against
   `amdgcn-amd-amdhsa` the function is `UNSUPPORTED` with the reason
   `target or SSA transition`.
@@ -564,7 +569,13 @@ These limits also apply:
   new version that adds an ordinary load is `REFUTED`, also if nothing uses the value.
   It can be `PROVED` if the old version loads the same bytes before. A new version that
   removes the load can be `PROVED`. There is no verdict if the load is volatile or
-  `dereferenceable`, or if the function has more blocks or a store.
+  `dereferenceable`, or if the function has more blocks.
+- **A load on one side only, in a function with a store.** If one side has no load, the result is `UNSUPPORTED`. If the old
+  version already loads from the same address, and the store is not the last operation before the end of the function, an
+  additional load of the same bytes can be `REFUTED`, for example if the new version returns the value that the
+  store wrote and the old version returns the value from before the store. A correct pair of this form is usually `UNKNOWN`. An
+  additional load from a different address is `UNSUPPORTED`. This limit is not for a load that only
+  becomes wider (see the item above).
 - **Loops and branches.** Both sides must have blocks that agree. A pass that
   changes the control flow usually gets no verdict. A function with floating-point operations has
   [separate limits](#floating-point-functions-with-blocks-loads-or-stores).
@@ -862,7 +873,8 @@ A floating-point operation that returns a NaN can return each NaN of this set. T
 2. The payload of an operand that is a NaN, with the quiet bit set.
 3. The payload and the quiet bit of an operand that is a NaN, without a change. So the result can be a signaling NaN.
 4. A quiet NaN with a payload that the target adds. LLVM does not list these payloads for AMDGPU, so a claim is for each
-   possible list.
+   possible list. The list of a commutative operation does not depend on the order of its operands. This is an
+   [assumption of the model](#fast-math-flags).
 
 If the operation changes the format, the payload is the one in the format of the result. The new side is correct
 only if the old side permits each of its results. `G_FNEG`, `G_FABS`, `G_FCOPYSIGN` and `G_BITCAST` are not in this group:
@@ -1031,7 +1043,7 @@ instruction. The new side must give only results that the old side permits.
 | `nsz` | Exact. If an operand is a zero, its sign is not specified. This does not apply to the sign of the result (see below). |
 | `contract` | A `G_FMUL` and a `G_FADD` or `G_FSUB` that uses its result can also be one `G_FMA`. Both instructions need the flag. |
 | `arcp` | `G_FDIV x, y` can also be `x * (1 / y)`, and the opposite. All instructions of the expression need the flag. LLVM also permits `x / (y / z)` as `x * (z / y)`, and the opposite. The tool has no model of this rewrite, and the verdict is `UNKNOWN`. |
-| `reassoc` | A chain of `G_FADD` and `G_FSUB`, or a chain of `G_FMUL`, can have each other grouping and each other order of the same operands. All instructions of the chain need the flag. LLVM permits more rewrites. For these the verdict is `UNKNOWN`. |
+| `reassoc` | A chain of `G_FADD` and `G_FSUB`, or a chain of `G_FMUL`, can have each other grouping and each other order of the same operands. All instructions of the chain need the flag. A change that subtracts a sum also needs `nsz` (see below). LLVM permits more rewrites. For these the verdict is `UNKNOWN`. |
 | `afn` | On `G_FDIV`, `G_FREM` and `G_FSQRT` the value is not known, so they are in the [preservation tier](#operations-without-a-bit-exact-meaning). On other operations the tool only checks that the flag is kept. |
 
 For example, this change is `LICENSED` with `"licence": {"flags": ["contract"]}`:
