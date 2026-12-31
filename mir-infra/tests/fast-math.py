@@ -260,6 +260,9 @@ CASES |= {
                               chain("FSUB", ("m", "x", "y"), ("r", "m", "z"), flags="nsz reassoc"), L, [S, "nsz"]),
     "reassociate_minus_sum_back": (chain("FSUB", ("m", "x", "y"), ("r", "m", "z"), flags="nsz reassoc"),
                                    chain("FSUB", ("m", "y", "z", "FADD"), ("r", "x", "m")), L, [S, "nsz"]),
+    # The negation does not move here, so the change of the inner sum does not need nsz.
+    "reassociate_subtracted_part": (chain("FADD", ("m", "x", "y"), ("n", "m", "z"), ("r", "v", "n", "FSUB")),
+                                    chain("FADD", ("m", "y", "z"), ("n", "x", "m"), ("r", "v", "n", "FSUB")), L, [S]),
     "reassociate_zero_sign": (chain("FSUB", ("m", "y", "z"), ("r", "x", "m")), chain("FSUB", ("m", "x", "z", "FADD"), ("r", "m", "y")), N,
                               "the flag reassoc of G_F"),
     "reassociate_zero_sign_back": (chain("FSUB", ("m", "x", "y"), ("r", "m", "z")), chain("FSUB", ("m", "y", "z", "FADD"), ("r", "x", "m")), N,
@@ -267,6 +270,12 @@ CASES |= {
     "reassociate_zero_sign_part": ([*chain("FADD", ("m", "y", "z"), flags="nsz reassoc"), *chain("FSUB", ("r", "x", "m"))],
                                    chain("FSUB", ("m", "x", "y"), ("r", "m", "z")), N, "the flag reassoc of G_F"),
     # The new side has the rounded sum of the two constants.
+    "reassociate_constants_minus": ([ONE, TWO, *chain("FSUB", ("m", "x", "a"), ("r", "m", "b"), flags="nsz reassoc")],
+                                    [SUM, *chain("FSUB", ("r", "x", "c"))], L, [S, "nsz"]),
+    "reassociate_constants_nsz": ([ONE, TWO, *chain("FADD", ("m", "x", "a"), ("r", "m", "b"), flags="nsz reassoc")],
+                                  [SUM, *chain("FADD", ("r", "x", "c"), flags="nsz reassoc")], L, [S]),
+    "reassociate_constants_product": ([ONE, TWO, *chain("FMUL", ("m", "x", "b"), ("r", "m", "b"), flags="nsz reassoc")],
+                                      [number("c", "4.000000e+00"), *chain("FMUL", ("r", "x", "c"))], L, [S]),
     "reassociate_constants_zero_sign": ([ONE, TWO, *chain("FSUB", ("m", "x", "a"), ("r", "m", "b"))], [SUM, *chain("FSUB", ("r", "x", "c"))], N,
                                         "the flag reassoc of G_FSUB"),
     "reassociate_constants": ([ONE, TWO, *chain("FADD", ("m", "x", "a"), ("r", "m", "b"))], [SUM, *chain("FADD", ("r", "x", "c"))], L, [S]),

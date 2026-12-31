@@ -1035,6 +1035,13 @@ class Regrouping {
            (isSum(Op) || Op == "G_FMUL") && isSum(Op) == isSum(base(Like)) &&
            MI[1] == Like[1] && MI.size() == Like.size();
   }
+  // The definition J of an operand is a part of the chain of MI. A subtracted
+  // sum without nsz is not: its negation cannot move, so it has its own chain.
+  bool isInner(std::optional<unsigned> J, const A &MI, unsigned Slot) const {
+    return J && joins(*J, MI) &&
+           (!Slot || base(MI) != "G_FSUB" ||
+            (Operation(MI).NSZ && Operation(arr(Insts[*J])).NSZ));
+  }
   // The new register that has the value of the operand.
   std::optional<unsigned> root(const V &Arg, unsigned Use,
                                const Match &M) const {
@@ -1052,7 +1059,7 @@ class Regrouping {
     for (auto [Slot, Arg] : llvm::enumerate(arr(MI[4]))) {
       bool Sign = Negative != (Slot && base(MI) == "G_FSUB");
       auto J = definition(Arg, I);
-      if (J && joins(*J, MI)) {
+      if (isInner(J, MI, Slot)) {
         C.SubtractsSum |= Slot && base(MI) == "G_FSUB";
         collect(*J, Sign, M, C);
         continue;
@@ -1169,7 +1176,7 @@ class Regrouping {
       if (!Next)
         return std::nullopt;
       Value = *Next;
-      Tree = A{Op.str(), std::move(Tree), L->Arg};
+      Tree = A{Op.str(), std::move(Tree), L->Arg, /*Folded=*/true};
     }
     if (Value != Result)
       return std::nullopt;
@@ -1192,9 +1199,9 @@ public:
   bool find(const Match &M, const Target &New) {
     std::set<unsigned> Inner;
     for (auto [I, Step] : llvm::enumerate(Insts))
-      for (const auto &Arg : arr(arr(Step)[4]))
+      for (auto [Slot, Arg] : llvm::enumerate(arr(arr(Step)[4])))
         if (auto J = definition(Arg, I);
-            J && Flags.count(*J) && joins(I, arr(Insts[*J])))
+            joins(I, arr(Step)) && isInner(J, arr(Step), Slot))
           Inner.insert(*J);
     std::set<unsigned> Matched;
     for (const auto &[Old, Root] : M.Value)
@@ -1244,7 +1251,10 @@ public:
           auto Op = Node[0].getAsString()->str();
           // A new sum can be infinite if the old sums are finite. So the new
           // operations have no nnan and no ninf.
-          A New{MI[0], MI[1], Next, withFlags(Op, false, false, G.NSZ),
+          // An operation of constants has no nsz. So its value is the constant
+          // of the new side.
+          A New{MI[0], MI[1], Next,
+                withFlags(Op, false, false, G.NSZ && Node.size() == 3),
                 std::move(Args)};
           if (MI.size() > 5)
             New.push_back(MI[5]);
