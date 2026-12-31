@@ -57,8 +57,8 @@ def solveFloatingMemory (old new : FPMemoryProgram) (entries : List (Nat × Nat)
 
 /-- `inputs`, and the lead and the period `oldTrace` and `newTrace`. -/
 def solveProgram (old new : Program) (entries : List (Nat × Nat)) (total : Bool)
-    (keep : Option (List (Nat × Nat) × List (Nat × Nat))) : CommandElabM Unit := do
-  let (xs, before, after) ← program old new entries total keep
+    (keep : Option (List (Nat × Nat) × List (Nat × Nat))) (facts : ResultFacts := {}) : CommandElabM Unit := do
+  let (xs, before, after) ← program old new entries total keep facts
   define `inputs xs
   define `oldTrace before
   define `newTrace after

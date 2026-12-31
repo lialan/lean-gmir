@@ -49,7 +49,21 @@ struct ByRegister {
 };
 using EntryRegisters = std::set<std::pair<unsigned, unsigned>, ByRegister>;
 EntryRegisters entryRegisters(const O &Binding);
-std::string programRefutation(const O &, bool Cycles, bool Total);
+// The facts of the IR result that a counterexample states for the old side
+// (GMIR/ResultFacts.lean).
+struct ResultFacts {
+  // The value is in the low bits of one register. A range has no upper value.
+  unsigned Bits = 0;
+  std::vector<std::pair<uint64_t, uint64_t>> Ranges;
+  uint64_t Align = 1;
+  bool Defined = false, Returns = false;
+  std::vector<std::string> Names;
+};
+// The counterexample of this binding is about one execution of each complete
+// program, so it can state the facts of the result.
+bool statesResultFacts(const O &Binding);
+std::string programRefutation(const O &, bool Cycles, bool Total,
+                              const ResultFacts *Facts = nullptr);
 std::string totalClaim(const O &Binding, bool Negative, bool Cycles);
 void emitInstruction(raw_ostream &, const A &);
 unsigned emitExpansions(raw_ostream &, const O &, const A &);

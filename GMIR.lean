@@ -86,6 +86,7 @@ import GMIR.ScalarFolds
 import GMIR.WordFolds
 import GMIR.SpecialFolds
 import GMIR.Refute
+import GMIR.ResultFacts
 import GMIR.Choice
 import GMIR.ChoiceMinimum
 import GMIR.Total

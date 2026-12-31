@@ -120,10 +120,37 @@ static void emitControlSlice(raw_ostream &OS, const A &Blocks, bool Old) {
       Keep, OS, [&](Reg R) { OS << "(" << R.first << "," << R.second << ")"; });
   OS << "]\n";
 }
+
+bool statesResultFacts(const O &Binding) {
+  if (Binding.get("effects") || Binding.get("selected") ||
+      Binding.get("interface") || Binding.get("opaque"))
+    return false;
+  if (Binding.get("blocks"))
+    return true;
+  // Each of these is a choice or an input outside the two programs. The binding
+  // of the reverse direction has the same keys.
+  return Binding.get("programs") && !Binding.get("sourceNumberChoices") &&
+         !Binding.get("conversionOperands") && !Binding.get("frexp") &&
+         !Binding.get("wave") && !Binding.get("workitemX") &&
+         !Binding.get("ldsSize");
+}
+
+static void emitResultFacts(raw_ostream &OS, const ResultFacts &Facts) {
+  OS << "def resultFacts : ResultFacts := {bits := " << Facts.Bits
+     << ", ranges := [";
+  interleaveComma(Facts.Ranges, OS, [&](const auto &Range) {
+    OS << "(" << Range.first << "," << Range.second << ")";
+  });
+  OS << "], align := " << Facts.Align
+     << ", defined := " << (Facts.Defined ? "true" : "false")
+     << ", returns := " << (Facts.Returns ? "true" : "false") << "}\n";
+}
+
 // A failing local rewrite or a failure to match PHIs does not establish
 // a program error. Execute the complete programs including all edge copies.
 // Totality also requires a normal return on the source side.
-std::string programRefutation(const O &Binding, bool Cycles, bool Total) {
+std::string programRefutation(const O &Binding, bool Cycles, bool Total,
+                              const ResultFacts *Facts) {
   std::string code;
   raw_string_ostream s(code);
   s << R"(import GMIR
@@ -153,9 +180,8 @@ set_option maxHeartbeats 3000000
     emitProgram(s, "afterP", obj(Programs[1]));
   }
   s << "def reads : List (Nat × Nat) := [";
-  interleaveComma(Reads, s, [&](auto R) {
-    s << "(" << R.first << "," << R.second << ")";
-  });
+  interleaveComma(
+      Reads, s, [&](auto R) { s << "(" << R.first << "," << R.second << ")"; });
   s << "]\ndef entry (xs : List Nat) : Regs := entryRegs [";
   unsigned k = 0;
   for (auto [w, i] : Reads) {
@@ -166,6 +192,24 @@ set_option maxHeartbeats 3000000
   }
   s << "]\n";
   StringRef TotalFlag = Total ? "true" : "false";
+  if (Facts)
+    emitResultFacts(s, *Facts);
+  StringRef Query = Facts ? " resultFacts" : "";
+  // The old side must keep the facts of its result in the counterexample.
+  auto Claim = [&](StringRef Old, StringRef New) {
+    s << "theorem programVerified : ¬beforeP.RefinesOn afterP "
+      << (Facts ? "(fun z => GMIR.EntryContract.Holds ⟨reads⟩ z ∧ "
+                  "beforeP.Keeps resultFacts z)"
+                : "(GMIR.EntryContract.Holds ⟨reads⟩)")
+      << " :=\n  Program.not_refinesOn_of_refutes "
+      << (Facts ? "⟨GMIR.EntryContract.of_values (by decide +kernel), "
+                  "Program.keeps_sound (e:=" +
+                      Old.str() + ") (by decide +kernel)⟩"
+                : std::string(
+                      "(GMIR.EntryContract.of_values (by decide +kernel))"))
+      << " (z:=entry inputs) (eo:=" << Old << ") (en:=" << New
+      << ") (by decide +kernel)\n";
+  };
   if (Cycles) {
     const auto &Blocks = array(Binding, "blocks");
     emitControlSlice(s, Blocks, true);
@@ -173,16 +217,14 @@ set_option maxHeartbeats 3000000
     // The query gives the entry with the lead and the period of each cycle.
     // The kernel checks the cycles on both complete programs.
     s << "run_cmd GMIR.Separate.solveProgram beforeP afterP reads " << TotalFlag
-      << " (some (beforeKeep, afterKeep))\n"
+      << " (some (beforeKeep, afterKeep))" << Query << "\n"
       << R"(def evidence (keep : List (Nat × Nat)) (e : Nat × Nat) : Ending :=
   if e.2 == 0 then .stop 32 else .cycle e.1 e.2 keep
 def oldEnd := evidence beforeKeep oldTrace
 def newEnd := evidence afterKeep newTrace
 )";
     if (!Total)
-      s << R"(theorem programVerified : ¬beforeP.RefinesOn afterP (GMIR.EntryContract.Holds ⟨reads⟩) :=
-  Program.not_refinesOn_of_refutes (GMIR.EntryContract.of_values (by decide +kernel)) (z:=entry inputs) (eo:=oldEnd) (en:=newEnd) (by decide +kernel)
-)";
+      Claim("oldEnd", "newEnd");
     s << R"(#eval IO.println ("CYCLE " ++ (Lean.toJson (oldTrace, newTrace)).compress)
 def describe (p : Program) (e : Ending) : String × List (Option Nat) :=
   match p.fate (entry inputs) e with
@@ -201,11 +243,9 @@ def right := describe afterP newEnd
   } else {
     s << "def ending := Ending.stop 32\nrun_cmd GMIR.Separate.solveProgram "
          "beforeP afterP reads "
-      << TotalFlag << " none\n";
+      << TotalFlag << " none" << Query << "\n";
     if (!Total)
-      s << R"(theorem programVerified : ¬beforeP.RefinesOn afterP (GMIR.EntryContract.Holds ⟨reads⟩) :=
-  Program.not_refinesOn_of_refutes (GMIR.EntryContract.of_values (by decide +kernel)) (z:=entry inputs) (eo:=ending) (en:=ending) (by decide +kernel)
-)";
+      Claim("ending", "ending");
     s << R"(def endingName (p : Program) : String :=
   match p.fate (entry inputs) ending with
   | some (.returns _) => "returns"

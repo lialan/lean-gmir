@@ -1,5 +1,6 @@
 #pragma once
 #include "Binding.h"
+#include "Control.h"
 #include "Driver.h"
 #include <memory>
 #include <optional>
@@ -21,6 +22,8 @@ public:
 struct IRFacts {
   // The old side and the new side.
   Strings Open[2];
+  // The facts that a counterexample can state for its old side.
+  ResultFacts Result[2];
   // The width of a result that does not fill its register.
   std::optional<unsigned> ResultBits;
   // The facts that make two machines of the two sides.
@@ -30,9 +33,19 @@ struct IRFacts {
   bool PrivateEnds = false;
   // State this in the claim. If it has no form for it, the fact is open.
   void hidePrivateMemory(O &Binding);
-  bool any() const { return !Open[0].empty() || !Open[1].empty(); }
+  // The open facts and the stated facts of one side.
+  A names(unsigned Side) const {
+    A Names(Open[Side]);
+    for (const auto &Name : Result[Side].Names)
+      Names.push_back(Name);
+    return Names;
+  }
+  bool any() const { return !names(0).empty() || !names(1).empty(); }
   // The facts that can make a counterexample wrong.
-  std::string refutationGap() const;
+  std::string refutationGap(const O &Binding, bool Total) const;
+  // The facts that the counterexample of this direction states.
+  const ResultFacts *statedFacts(const O &Binding, bool Total,
+                                 bool Reverse) const;
   // The facts of the target side only. They can make a proof wrong, because
   // the source side does not have the same premises and observations.
   std::string proofGap(bool Reverse) const;

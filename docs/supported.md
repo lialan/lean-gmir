@@ -507,14 +507,31 @@ make a counterexample wrong. An open fact has these effects:
   is `UNKNOWN`.
 - The field `irFacts` of the function in the report lists the open facts of each side.
 
+A counterexample can **state** some facts of the old side. Then the kernel checks
+that the old side keeps the facts for the inputs of the counterexample
+(`Program.Keeps` in `GMIR/ResultFacts.lean`):
+
+| Fact | What the old side must do in the counterexample |
+| --- | --- |
+| `range`, `nonnull` and `align` on a result in one register | Return a value that satisfies the fact, or poison |
+| `noundef` on a result in more than one register | Return only defined registers |
+| `willreturn` and `mustprogress`, if the control flow has a cycle | Return, or have undefined behavior |
+
+If each difference needs an old result that violates the fact, the verdict is
+`UNKNOWN`, and the reason names the fact. The field `irFacts` also lists these
+facts. This form of claim is available for the integer profiles without memory
+access, without a choice of `G_ANYEXT` or `G_IMPLICIT_DEF` and without
+`--total`. In each other profile the facts are open.
+
 These facts are harmless, so a function with them can be `REFUTED`:
 
 - `noundef` on an argument, because each physical live-in register is defined
-- `noundef` on a result that is in one register
+- `noundef` on a result that is in one register, because a counterexample needs a
+  defined old result
 - `zeroext` or `signext` on an argument that fills its register, and on a result
 - a fact about memory, if no side has an access that it limits. An example is
   `memory(none)` or `noalias` for a function without a memory access.
-- `willreturn` and `mustprogress`, if the control flow has no cycle
+- `willreturn` and `mustprogress`, if the control flow has no cycle and no call
 - `nounwind`, `nofree`, `norecurse` and `nosync`, if there is no call and no
   ordered access
 - attributes that only control later passes, the frame, the code size or the
@@ -527,7 +544,9 @@ memory, undefined behavior of an access to it, the other address spaces and the
 results stay observations. Two sides that differ only in the final private
 memory get `UNKNOWN`. The claim of a proof still compares the private memory,
 because a flat pointer can name the same bytes. In a profile without this form
-of claim, for example one with volatile accesses, the fact is open.
+of claim, for example one with volatile accesses, the fact is open. Each claim
+about memory has the text of this contract, so evidence for memory from a version
+without `hidden` does not replay. Make this evidence again.
 
 A **module flag**, and an option in the recorded compiler commands of
 `gmir offline`, can also change the machine:

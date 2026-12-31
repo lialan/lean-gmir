@@ -1,6 +1,6 @@
 import GMIR.Separate.Path
 import GMIR.Quote
-import GMIR.Refute
+import GMIR.ResultFacts
 import GMIR.FPMemory
 
 /-!
@@ -327,15 +327,39 @@ def endsClash (old new : Ends) (total : Bool) : M Lit := do
         bad ← orL bad (← andL both differs)
   return bad
 
+/-- `ResultFacts.holds` for a return of the old side. -/
+def keptAt (facts : ResultFacts) (file : File) : Jump → M Lit
+  | .ret _ xs => do
+    let values ← xs.mapM fun (w, r) => file.read w r
+    let mut kept := 1
+    if facts.defined then
+      for v in values do kept ← andL kept v.ok.v
+    if facts.ranges.isEmpty && facts.align == 1 then return kept
+    let [v] := values | return -1
+    let x := take v.x facts.bits
+    let mut fits := (← isValue (← modulo x facts.align) 0).v
+    for (lo, hi) in facts.ranges do
+      let first := (← below x lo).v
+      let last := (← below x hi).v
+      fits ← andL fits (← if lo ≤ hi then andL (-first) last else orL (-first) last)
+    andL kept (← orL (-v.ok.v) fits)
+  | _ => throw "control flow"
+
+/-- The ends of the old side that keep the facts. -/
+def Ends.kept (old : Ends) (facts : ResultFacts) : M Ends :=
+  return { old with
+    returns := ← old.returns.mapM fun (l, r, j) => return (← andL l (← keptAt facts r j), r, j)
+    cycles := if facts.returns then #[] else old.cycles }
+
 /-- The entry values, and the lead and the period of each side that diverges.
     `keep` has the registers that control the cycles of the two sides. -/
 def program (old new : Program) (entries : List (Nat × Nat)) (total : Bool)
-    (keep : Option (List (Nat × Nat) × List (Nat × Nat)) := none) :
+    (keep : Option (List (Nat × Nat) × List (Nat × Nat)) := none) (facts : ResultFacts := {}) :
     IO (List Nat × (Nat × Nat) × (Nat × Nat)) := answer do
   let i ← inputs (entries.map fun (w, r) => { w, reg := r }) false
   let before ← walk old (keep.map (·.1)) i.file
   let after ← walk new (keep.map (·.2)) i.file
-  let mut goal ← endsClash before after total
+  let mut goal ← endsClash (← before.kept facts) after total
   if keep.isSome then
     goal ← andL goal (← anyL ((before.cycles ++ after.cycles).map (·.1)))
   let repeated (e : Ends) (m : Model) : Nat × Nat :=

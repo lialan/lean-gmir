@@ -55,9 +55,17 @@ def load(metadata):
             [*first, "%2:_(i32) = G_CONSTANT i32 15", "%9:_(i32) = G_AND %1, %2", *RETURN])
 
 
-def loop(value):
+def pair(number, amount):
+    """Two result registers. The second one is poison if the amount is 32."""
+    return ["liveins: $vgpr0, $vgpr1", "%0:_(i32) = COPY $vgpr0", "%1:_(i32) = COPY $vgpr1", f"%2:_(i32) = G_CONSTANT i32 {number}",
+            f"%3:_(i32) = G_CONSTANT i32 {amount}", "%4:_(i32) = G_ADD %0, %2", "%5:_(i32) = G_SHL %1, %3(i32)", "$vgpr0 = COPY %4(i32)",
+            "$vgpr1 = COPY %5(i32)", "SI_RETURN implicit $vgpr0, implicit $vgpr1"]
+
+
+def loop(value, test="G_ICMP intpred(eq), %0, %1"):
+    """The loop has no end if the test is true."""
     return ["liveins: $vgpr0", "successors: %bb.1", "%0:_(i32) = COPY $vgpr0", "%1:_(i32) = G_CONSTANT i32 0", "G_BR %bb.1", "bb.1:",
-            "successors: %bb.1, %bb.2", "%2:_(i1) = G_ICMP intpred(eq), %0, %1", "G_BRCOND %2(i1), %bb.1", "G_BR %bb.2", "bb.2:",
+            "successors: %bb.1, %bb.2", f"%2:_(i1) = {test}", "G_BRCOND %2(i1), %bb.1", "G_BR %bb.2", "bb.2:",
             f"%9:_(i32) = G_CONSTANT i32 {value}", RETURN[0], "S_ENDPGM 0, implicit $vgpr0"]
 
 
@@ -66,6 +74,9 @@ EQUAL = add(1), [*WORD, "%1:_(i32) = G_CONSTANT i32 1", "%9:_(i32) = G_ADD %1, %
 NULL = ([*WORD, "%1:_(i32) = G_CONSTANT i32 0", "%2:_(i1) = G_ICMP intpred(eq), %0(i32), %1", "%9:_(i32) = G_ZEXT %2(i1)", *RETURN],
         [*WORD, "%9:_(i32) = G_CONSTANT i32 0", *RETURN])
 DEAD = store("%1"), store("%2")
+ENDS = loop(1), loop(1, "G_CONSTANT i1 0")
+ONE = [*WORD, "%9:_(i32) = COPY %0", *RETURN], [*WORD, "%1:_(i32) = G_CONSTANT i32 1", "%9:_(i32) = G_UMAX %0, %1", *RETURN]
+KEEPS = "no counterexample in which the old side keeps a fact of the LLVM IR: "
 HIGH = ([*WORD, "%1:_(i32) = G_CONSTANT i32 65535", "%9:_(i32) = G_AND %0, %1", *RETURN], [*WORD, "%9:_(i32) = COPY %0", *RETURN])
 WORDS = "ptr addrspace(5) {}%p, i32 %x"
 FIVE = "dead_on_return(4) "
@@ -103,11 +114,26 @@ CASES = {
     "signext": ("i32", "i32 signext %x", "", WRONG, R, None),
     "noalias_unused": ("i32", "i32 %x, ptr noalias %p", "", WRONG, R, None),
     # Premises of the behavior.
-    "result_range": ("range(i32 0, 10) i32", "i32 %x", "", WRONG, N, "range(i32 0, 10) of the result"),
+    "result_dereferenceable": ("dereferenceable(4) ptr addrspace(5)", "i32 %x", "", WRONG, N, "dereferenceable(4) of the result"),
+    # A counterexample states these. In the first pair of each fact, the old side can keep the fact. In the second pair, each difference
+    # needs an old result that violates it.
+    "result_range": ("range(i32 0, 10) i32", "i32 %x", "", WRONG, R, None),
+    "result_range_never": ("range(i32 0, 10) i32", "i32 %x", "", keep(15), N, KEEPS + "range(i32 0, 10) of the result"),
+    "result_range_wraps": ("range(i32 -4, 16) i32", "i32 %x", "", keep(15), R, None),
+    "result_align": ("align 16 ptr addrspace(5)", "i32 %x", "", WRONG, R, None),
+    "result_align_never": ("align 16 ptr addrspace(5)", "i32 %x", "", keep(-16), N, KEEPS + "align 16 of the result"),
+    "result_nonnull": ("nonnull ptr addrspace(5)", "i32 %x", "", WRONG, R, None),
+    "result_nonnull_never": ("nonnull ptr addrspace(5)", "i32 %x", "", ONE, N, KEEPS + "nonnull of the result"),
+    "result_plain": ("ptr addrspace(5)", "i32 %x", "", ONE, R, None),
+    "result_noundef": ("noundef i64", "i64 %x", "", (pair(1, 1), pair(2, 1)), R, None),
+    "result_noundef_never": ("noundef i64", "i64 %x", "", (pair(1, 32), pair(2, 32)), N, KEEPS + "noundef of the result"),
+    "result_poison": ("i64", "i64 %x", "", (pair(1, 32), pair(2, 32)), R, None),
     "noreturn": ("i32", "i32 %x", "noreturn", WRONG, N, "noreturn"),
     "strictfp": ("i32", "i32 %x", "strictfp", WRONG, N, "strictfp"),
     "straight": ("i32", "i32 %x", "mustprogress nofree norecurse nosync nounwind willreturn memory(none)", WRONG, R, None),
-    "loop": ("i32", "i32 %x", "mustprogress", (loop(1), loop(2)), N, "mustprogress"),
+    "loop": ("i32", "i32 %x", "mustprogress", (loop(1), loop(2)), R, None),
+    "loop_never": ("i32", "i32 %x", "willreturn", ENDS, N, KEEPS + "willreturn"),
+    "loop_ends": ("i32", "i32 %x", "", ENDS, R, None),
     "loop_plain": ("i32", "i32 %x", "", (loop(1), loop(2)), R, None),
     "read_only": ("void", WORDS.format(""), "memory(read)", DEAD, N, "memory(read)"),
     # The private memory ends with a kernel, and the global memory does not.

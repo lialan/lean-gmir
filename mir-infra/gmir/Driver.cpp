@@ -643,10 +643,14 @@ struct Session {
       return "no proof, because only the target side has a fact of the LLVM IR "
              "that the tool does not use: " +
              Gap;
-    if (auto Gap = Facts.refutationGap(); !Gap.empty())
+    if (auto Gap = Facts.refutationGap(Binding, opt.Total); !Gap.empty())
       return "no proof, and no counterexample because the tool does not use a "
              "fact of the LLVM IR: " +
              Gap;
+    if (const auto *Stated = Facts.statedFacts(Binding, opt.Total, Reverse))
+      return "no proof, and no counterexample in which the old side keeps a "
+             "fact of the LLVM IR: " +
+             llvm::join(Stated->Names, ", ");
     return undischarged(Binding);
   }
   // The proof can use a rewrite that a flag of the old side permits. Then the
@@ -756,7 +760,9 @@ struct Session {
         break;
       // Each refutation of a function passes this line.
       if (!isRegion(binding, local) &&
-          !(Negative ? Facts.refutationGap() : Facts.proofGap(reverse)).empty())
+          !(Negative ? Facts.refutationGap(binding, Total)
+                     : Facts.proofGap(reverse))
+               .empty())
         continue;
       // A counterexample to one permitted source choice cannot exclude
       // the other non-finite results.
@@ -774,6 +780,9 @@ struct Session {
         if (Negative && Atomics->get("open"))
           continue;
       bool Cycles = CFG && Attempt == 2;
+      const auto *Stated = Negative && !isRegion(binding, local)
+                               ? Facts.statedFacts(binding, Total, reverse)
+                               : nullptr;
       bool ConcreteWitness =
           Negative && (isFPChoiceProgram(binding) || binding.get("conditions"));
       const A *Inputs = nullptr, *Choices = nullptr;
@@ -794,8 +803,8 @@ struct Session {
                    : binding.getArray("effects")
                        ? effectSource(binding, Negative, Inputs, Choices)
                    : Negative && (Total || CFG || binding.getObject("slice") ||
-                                  TrapSearch)
-                       ? programRefutation(binding, Cycles, Total)
+                                  TrapSearch || Stated)
+                       ? programRefutation(binding, Cycles, Total, Stated)
                    : CFG || Branch
                        ? controlSource(binding)
                        : leanSource(Assumed ? *Restricted : binding, Negative);
@@ -859,7 +868,7 @@ struct Session {
           continue;
         }
       }
-      bool PrintsEnds = Total || CFG || binding.getObject("slice") ||
+      bool PrintsEnds = Total || CFG || Stated || binding.getObject("slice") ||
                         TrapSearch || binding.get("separateReads") ||
                         !hiddenSpaces(binding).empty();
       if (Negative && !Store && !Registers) {
@@ -2742,8 +2751,8 @@ struct Session {
       }
       auto &analysis = object(obj(pairs[i]), "analysis");
       Function = fn;
-      Facts = readIRFacts(p, !InterfaceSpec.empty(), Modules,
-                          o.Offline.Commands);
+      Facts =
+          readIRFacts(p, !InterfaceSpec.empty(), Modules, o.Offline.Commands);
       O Location;
       auto Profile = obj(req).getString("semanticProfile").value_or("auto");
       bool Failed = FailedISel.count(str(p.identity, "fn"));
@@ -2807,8 +2816,7 @@ struct Session {
         row["requestedProfile"] = Profile.str();
       // The facts that the claims do not use, for each side.
       if (Facts.any())
-        row["irFacts"] =
-            O{{"old", A(Facts.Open[0])}, {"new", A(Facts.Open[1])}};
+        row["irFacts"] = O{{"old", Facts.names(0)}, {"new", Facts.names(1)}};
       if (!Facts.Machine.empty())
         row["machineFacts"] = A(Facts.Machine);
       if (const auto *Fields = InterfaceSpec.getArray("facts"))

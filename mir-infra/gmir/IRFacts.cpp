@@ -73,6 +73,7 @@ struct Reader {
   Triple Target;
   std::set<std::string> Open;
   bool PrivateEnds = false;
+  ResultFacts Result;
 
   // The value uses each bit of its registers.
   bool fillsRegisters(Type *Ty) const {
@@ -101,7 +102,7 @@ struct Reader {
   }
   // The value is in one register, which is defined or poison as a whole.
   bool oneRegister(Type *Ty) const {
-    unsigned Limit = Target.isAMDGPU() ? 32 : 64;
+    unsigned Limit = Target.isAMDGPU() || Target.isRISCV32() ? 32 : 64;
     if (auto *Ptr = dyn_cast<PointerType>(Ty))
       return F.getDataLayout().getPointerTypeSizeInBits(Ptr) <= Limit;
     return Ty->isVoidTy() ||
@@ -159,6 +160,48 @@ struct Reader {
     default:
       return false;
     }
+  }
+
+  // State a fact of the result in the counterexample. A violation makes the
+  // result poison, or the behavior of the old side undefined.
+  bool stateResult(Attribute Attr, Type *Ty) {
+    if (Attr.isStringAttribute())
+      return false;
+    auto Kind = Attr.getKindAsEnum();
+    if (Kind == Attribute::NoUndef) {
+      Result.Defined = true;
+      return true;
+    }
+    if (!oneRegister(Ty) || Ty->isVoidTy())
+      return false;
+    unsigned Bits = Ty->isPointerTy()
+                        ? F.getDataLayout().getPointerTypeSizeInBits(Ty)
+                        : Ty->getIntegerBitWidth();
+    if (Kind == Attribute::Range) {
+      const auto &Range = Attr.getRange();
+      if (Range.isEmptySet() || Range.isFullSet())
+        return false;
+      Result.Ranges.emplace_back(Range.getLower().getZExtValue(),
+                                 Range.getUpper().getZExtValue());
+    } else if (Kind == Attribute::NonNull) {
+      // The null pointer of an address space is zero or has each bit set.
+      Result.Ranges.emplace_back(1, maxUIntN(Bits));
+    } else if (Kind == Attribute::Alignment) {
+      Result.Align = Attr.getValueAsInt();
+    } else {
+      return false;
+    }
+    Result.Bits = Bits;
+    return true;
+  }
+
+  // An execution without an end makes the behavior of the old side undefined.
+  bool stateReturn(Attribute Attr) {
+    if (Use.Calls || !(Attr.hasAttribute(Attribute::WillReturn) ||
+                       Attr.hasAttribute(Attribute::MustProgress)))
+      return false;
+    Result.Returns = true;
+    return true;
   }
 
   bool harmlessString(Attribute Attr) const {
@@ -284,11 +327,21 @@ struct Reader {
           Open.insert(Attr.getAsString() + " of argument " +
                       std::to_string(Arg.getArgNo()));
     for (Attribute Attr : Attrs.getRetAttrs())
-      if (Attr.isStringAttribute() || !harmlessResult(Attr, F.getReturnType()))
-        Open.insert(Attr.getAsString() + " of the result");
+      if (Attr.isStringAttribute() ||
+          !harmlessResult(Attr, F.getReturnType())) {
+        auto Name = Attr.getAsString() + " of the result";
+        if (stateResult(Attr, F.getReturnType()))
+          Result.Names.push_back(Name);
+        else
+          Open.insert(Name);
+      }
     for (Attribute Attr : Attrs.getFnAttrs())
-      if (!harmlessFunction(Attr))
-        Open.insert(Attr.getAsString());
+      if (!harmlessFunction(Attr)) {
+        if (stateReturn(Attr))
+          Result.Names.push_back(Attr.getAsString());
+        else
+          Open.insert(Attr.getAsString());
+      }
     convention();
     if (F.hasGC())
       Open.insert("gc");
@@ -555,6 +608,7 @@ IRFacts readIRFacts(const Pair &P, bool Interface, ModuleCache &Modules,
                   {}};
       Read.read();
       Open = std::move(Read.Open);
+      Result.Result[I] = std::move(Read.Result);
       Ends[I] = Read.PrivateEnds;
       // The caller does not read the register bits above a narrow result.
       auto *Ty = F->getReturnType();
@@ -607,17 +661,34 @@ void IRFacts::hidePrivateMemory(O &Binding) {
       Side.push_back(EndedMemory.str());
 }
 
-std::string IRFacts::refutationGap() const {
+std::string IRFacts::refutationGap(const O &Binding, bool Total) const {
   std::set<std::string> All(Open[0].begin(), Open[0].end());
   All.insert(Open[1].begin(), Open[1].end());
+  if (Total || !statesResultFacts(Binding))
+    for (const auto &Side : Result)
+      All.insert(Side.Names.begin(), Side.Names.end());
   return llvm::join(All, ", ");
+}
+
+// A fact of the new side gives the old side no permission, and a new side that
+// violates it does not refine a defined result either. So only the facts of
+// the old side limit a counterexample.
+const ResultFacts *IRFacts::statedFacts(const O &Binding, bool Total,
+                                        bool Reverse) const {
+  const auto &Facts = Result[Reverse];
+  return Total || Facts.Names.empty() || !statesResultFacts(Binding) ? nullptr
+                                                                     : &Facts;
 }
 
 std::string IRFacts::proofGap(bool Reverse) const {
   Strings Only;
-  for (const auto &Fact : Open[!Reverse])
-    if (!llvm::is_contained(Open[Reverse], Fact))
-      Only.push_back(Fact);
+  auto Add = [&](const Strings &New, const Strings &Old) {
+    for (const auto &Fact : New)
+      if (!llvm::is_contained(Old, Fact))
+        Only.push_back(Fact);
+  };
+  Add(Open[!Reverse], Open[Reverse]);
+  Add(Result[!Reverse].Names, Result[Reverse].Names);
   return llvm::join(Only, ", ");
 }
 
