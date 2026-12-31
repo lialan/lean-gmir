@@ -36,6 +36,12 @@ structure Split where
   nan : Word
   number : Word
 
+/-- A `flip` of the old side can make two paths, one for each sign of the zero (`each`, and `few` with a small limit). With
+    `loose`, it makes the sign a free bit and no second path. -/
+inductive Signs
+  | each | few | loose
+  deriving BEq
+
 structure State where
   size : Nat := 1
   frees : Nat := 0
@@ -43,6 +49,7 @@ structure State where
   clauses : Array (Array Lit) := #[#[1]]
   /-- The parts of the results of floating-point operations. -/
   splits : Std.HashMap Word Split := {}
+  signs : Signs := .each
 
 abbrev M := StateT State (Except String)
 
@@ -420,7 +427,10 @@ def leastModel (s : State) (goal : Lit) (keys : Array (Array Lit)) : IO (Option 
     | .propose limit => pure limit
     | .solve => pure none
   let p := problem s
-  let .model first ← p.solve #[goal] | return none
+  let first ← match ← p.solve #[goal] with
+    | .model m => pure m
+    | .none => return none
+    | .unknown => throw (IO.userError "conflicts")
   let free := s.free
   let report (m : Model) := found s.size (encode free m)
   report first

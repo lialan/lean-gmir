@@ -18,11 +18,13 @@ claim stays open.
 namespace GMIR.Separate
 open Lean GMIR.Separate.Bit
 
-def missing {α : Type} (why := "no separating entry") : IO α := throw (IO.userError why)
+def nothing := "no separating entry"
+
+def missing {α : Type} (why := nothing) : IO α := throw (IO.userError why)
 
 /-- Build the query, solve it and read the model. `keys` orders the least model. -/
-def answer {α : Type} (build : S (Lit × Array (Array Lit) × (Model → α))) : IO α := do
-  match build {} {} with
+def answer {α : Type} (build : S (Lit × Array (Array Lit) × (Model → α))) (signs := Signs.each) : IO α := do
+  match build {} { signs } with
   | .error why => missing why
   | .ok (((goal, keys, read), _), s) =>
     if goal == -1 then missing
@@ -31,6 +33,17 @@ def answer {α : Type} (build : S (Lit × Array (Array Lit) × (Model → α))) 
     return read model
 
 def literals (x : Word) : Array Lit := x.map (·.v)
+
+/-- The old side has a `flip` for each read of a value with `nsz`, and each one can double the paths. If there are many, look
+    first for an entry whose difference does not depend on the sign of a zero (`Signs.loose`). A query that used all its conflicts
+    has no repetition in another form. -/
+def withSigns {α : Type} (signs : Bool) (query : Signs → IO α) : IO α := do
+  if signs then
+    try return ← query .few
+    catch e => if e.toString != "paths" then throw e
+    try return ← query .loose
+    catch e => if e.toString == "conflicts" then throw e
+  query .each
 
 /-- An entry register. The contract can give its greatest value. -/
 structure Entry where
@@ -166,7 +179,8 @@ def plainBits (old new : Path) : S (Lit × Array (Array Lit)) := do
 /-- With `plain`, one output must differ for each choice of the old side. The
     last number is a position of a bit that differs. -/
 def flows (old new : List Straight) (entries : List Entry) (poison : Bool) (fuel : Nat)
-    (plain := false) (pointers : Option PointerPremise := none) : IO (Registers × Coins × Nat) := answer do
+    (plain := false) (pointers : Option PointerPremise := none) (signs := Signs.each) :
+    IO (Registers × Coins × Nat) := answer (signs := signs) do
   let i ← inputs entries poison pointers
   let after ← walkPaths true new i.file fuel
   let before ← walkPaths false old i.file fuel
@@ -189,10 +203,10 @@ def choice (old new : ChoiceProgram) (entries : List Entry) (poison := false) (f
   try flows (form old) (form new) entries poison fuel true pointers
   catch _ => flows (form old) (form new) entries poison fuel false pointers
 
-def floating (old new : FPProgram) (entries : List Entry) (fuel := 1) (pointers : Option PointerPremise := none) :
-    IO (Registers × Coins × Nat) :=
+def floating (old new : FPProgram) (entries : List Entry) (fuel := 1) (pointers : Option PointerPremise := none)
+    (signs := false) : IO (Registers × Coins × Nat) :=
   let form (p : FPProgram) := p.blocks.map fun b => ⟨b.insts.map .site, b.term⟩
-  flows (form old) (form new) entries false fuel false pointers
+  withSigns signs fun signs => flows (form old) (form new) entries false fuel false pointers signs
 
 def memoryItem : MemoryInst → Item
   | .pure i => .choice i
@@ -219,8 +233,9 @@ def ordered (xs : List (Nat × Nat × Nat)) : List (Nat × Nat × Nat) :=
 /-- With `normal`, the new side has no undefined behavior. With `blocks`, it can read the block of each load of the old
     side. -/
 def memoryForms (old new : List Straight) (entries : List Entry) (normal := false) (fuel := 1)
-    (hidden : List Nat := []) (blocks := false) (pointers : Option PointerPremise := none) : IO MemoryAnswer :=
-  answer do
+    (hidden : List Nat := []) (blocks := false) (pointers : Option PointerPremise := none)
+    (signs := Signs.each) : IO MemoryAnswer :=
+  answer (signs := signs) do
     let i ← inputs entries false pointers
     let after ← walkPaths true new i.file fuel
     let before ← walkPaths false old i.file fuel
@@ -255,9 +270,9 @@ def floatingMemoryItem : FPMemoryInst → Item
   | .access e => .access e
 
 def floatingMemory (old new : FPMemoryProgram) (entries : List Entry) (normal := false) (fuel := 1)
-    (hidden : List Nat := []) (pointers : Option PointerPremise := none) : IO MemoryAnswer :=
+    (hidden : List Nat := []) (pointers : Option PointerPremise := none) (signs := false) : IO MemoryAnswer :=
   let form (p : FPMemoryProgram) := p.blocks.map fun b => ⟨b.insts.map floatingMemoryItem, b.term⟩
-  memoryForms (form old) (form new) entries normal fuel hidden false pointers
+  withSigns signs fun signs => memoryForms (form old) (form new) entries normal fuel hidden false pointers signs
 
 /-! ## Control flow -/
 

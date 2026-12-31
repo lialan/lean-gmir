@@ -1227,7 +1227,7 @@ instruction. The new side must give only results that the old side permits.
 | Flag | Model |
 | --- | --- |
 | `nnan`, `ninf` | Exact. The result is poison if an operand or the result is a NaN or an infinity. |
-| `nsz` | Exact. If an operand is a zero, its sign is not specified. This does not apply to the sign of the result (see below). |
+| `nsz` | Exact. If an operand is a zero, its sign is not specified. The sign of a zero result cannot make a counterexample (see below). |
 | `contract` | A `G_FMUL` and a `G_FADD` or `G_FSUB` that uses its result can also be one `G_FMA`. Both instructions need the flag. |
 | `arcp` | `G_FDIV x, y` can also be `x * (1 / y)`, and the opposite. All instructions of the expression need the flag. LLVM also permits `x / (y / z)` as `x * (z / y)`, and the opposite. The tool has no model of this rewrite, and the verdict is `UNKNOWN`. |
 | `reassoc` | A chain of `G_FADD` and `G_FSUB`, or a chain of `G_FMUL`, can have each other grouping and each other order of the same operands. All instructions of the chain need the flag. A change that subtracts a sum also needs `nsz` (see below). LLVM permits more rewrites. For these the verdict is `UNKNOWN`. |
@@ -1294,8 +1294,21 @@ This change is `LICENSED` with `"licence": {"flags": ["reassoc"]}`:
   infinite or a NaN when the old parts are finite. Without `nnan` and `ninf` on the new side, the change can be `LICENSED`.
 - **The opposite of a contraction is not a contraction.** A change from `G_FMA` to `G_FMUL` and
   `G_FADD` is never `LICENSED`. It is `REFUTED` if the `G_FMA` has no rewrite flag, and `UNKNOWN` if it has one (see below).
-- **`nsz` is about the operands.** For `x = z`, `nsz G_FSUB x, z` is `+0`, and `G_FNEG` of it is `-0`. So a change of these two
-  instructions to `G_FSUB z, x`, which gives `+0`, is `REFUTED`. LLVM can make this change.
+- **`nsz` and the sign of a zero result.** The text of LangRef is about the sign of a zero operand, and a proof uses only this. But LLVM
+  also changes the sign of a zero result: it makes `G_FSUB z, x` from `G_FNEG` of `nsz G_FSUB x, z`. For `x = z` the
+  first form is `+0` and the second one is `-0`. LLVM can also change one use and keep the other uses: it replaces `G_FNEG` of
+  `nsz G_FSUB 0, x` by `x`, and the subtraction keeps its other uses. So this sign cannot make a counterexample. These values have a
+  free sign if they are a zero:
+  - the result of each old instruction with `nsz`
+  - each floating-point value that an old instruction computes from a value with a free sign, for example a sum, a copy or a `G_PHI`
+  - a loaded value, if the function stores a value with a free sign and the same width. With one block, the store must be before the load.
+
+  Each read of such a value can have its own sign. A read is an operand, an output or a stored value. Only a read by `G_FCMP` has no such
+  choice, because a comparison does not see the sign of a zero. This rule permits more than the flag: a pair can lose the answer
+  `REFUTED` also if the result with `nsz` is not a zero, but a value that is computed from it is a zero. An example is a product
+  with `nsz` that a `G_FSUB` without the flag reads. If the sign of such a zero is the only difference, the verdict is `UNKNOWN` or
+  `TIMEOUT`, never `REFUTED`. The reason of `UNKNOWN` names the instruction with the flag. The flag must be on an old instruction.
+  `nsz` on only the new side permits nothing.
 - **`ninf` on a new `G_FMA` can be wrong.** The fused result can be infinite when the two separate
   results are finite. With `ninf contract` on all instructions, the change of the example is `REFUTED`.
 - **There is a counterexample only if the set of permitted forms is complete.** If not, the verdict is

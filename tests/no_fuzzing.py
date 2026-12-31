@@ -28,7 +28,7 @@ EXCEPTIONS = {
     ("GMIR/Separate/Float.lean", "normalize", "e193d47069530b2a73ed36f6"): "docs/zero-fuzzing.md, C++ driver: one circuit step for each bit of the shift distance",
     ("GMIR/Separate/Float.lean", "remainder", "49461c7d4edd936d3bfcbf3a"): "docs/zero-fuzzing.md, C++ driver: one circuit step for each quotient bit",
     ("GMIR/Separate/Float.lean", "squareRootOf", "7153bb73da145389a9124233"): "docs/zero-fuzzing.md, C++ driver: one circuit step for each result bit",
-    ("GMIR/Separate/Path.lean", "runLine", "ac19e943fed7854c04642890"): "docs/zero-fuzzing.md, C++ driver: execute the instructions of one block in the circuit",
+    ("GMIR/Separate/Path.lean", "runLine", "010fdbff5dbe412787d39201"): "docs/zero-fuzzing.md, C++ driver: execute the instructions of one block in the circuit",
     ("GMIR/Separate/Path.lean", "siteBits", "c2a734f726bfed25ebf4dcab"): "docs/zero-fuzzing.md, C++ driver: the positions of the choice bits of one instruction",
     ("GMIR/Separate/Path.lean", "step", "f753a1458348b8afca7fc58d"): "docs/zero-fuzzing.md, C++ driver: the terms of one instruction in the circuit",
     ("GMIR/Separate/Scalar.lean", "quotients", "498942a4d4a27a7c4ef6faff"): "docs/zero-fuzzing.md, C++ driver: one circuit step for each quotient bit",

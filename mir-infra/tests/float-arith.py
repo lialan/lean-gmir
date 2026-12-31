@@ -66,20 +66,25 @@ def check_signed_zero():
     add = ["%0:_(f32) = G_FCONSTANT float f0x80000000", "%1:_(f32) = G_FADD %0, %0"]
     flagged = [add[0], "%1:_(f32) = nsz G_FADD %0, %0"]
     out = ["$vgpr0 = COPY %1(f32)"]
-    # The two reads may flip independently. All users see the same sum.
+    # The two reads of the operand can have different signs. LLVM can also change the sign of the sum in one use and keep the other use.
     shared = flagged + ["%2:_(f32) = G_FNEG %1", *out, "$vgpr1 = COPY %2(f32)"]
+    other = ["%0:_(f32) = G_FCONSTANT float f0x00000000", "%1:_(f32) = G_FCONSTANT float 1.000000e+00", "$vgpr0 = COPY %0(f32)", "$vgpr1 = COPY %1(f32)"]
     same = ["%0:_(f32) = G_FCONSTANT float f0x00000000", "$vgpr0 = COPY %0(f32)", "$vgpr1 = COPY %0(f32)"]
-    cases = {"enable_nsz": ((), add + out, flagged + out), "shared_sum": ((), shared, same)}
+    cases = {"enable_nsz": ((), add + out, flagged + out), "shared_sum": ((), shared, same),
+             "shared_value": ((), shared, other)}
     rows = json.loads(compare("signed-zero", cases, 4).stdout)["runs"][0]["functions"]
     assert rows.keys() == cases.keys()
-    for row in rows.values():
+    row = rows.pop("shared_sum")
+    assert row["status"] == "UNKNOWN" and row["reason"].endswith("a zero result with nsz: G_FADD") and "claim" not in row, row
+    # Each read of an operand has a choice of the sign. In a counterexample, each read of the result of the old side has one too.
+    for name, choices in ("enable_nsz", 2), ("shared_value", 4):
+        row = rows[name]
         assert row["status"] == "REFUTED" and row["scope"] == "Function", row
         assert row["theorem"] == "programVerified" and row["direction"] == "new_refines_old"
-        assert Path("signed-zero", row["claim"]).read_text().count(".mark (.flip .single)") == 2
-    # The functions have no input. Only one sign is wrong in the first pair, and only the order can change in the second.
+        assert Path("signed-zero", row["claim"]).read_text().count(".mark (.flip .single)") == choices, name
+    # The functions have no input. Only one sign is wrong in the first pair, and the second pair has another number.
     assert [end[2] for end in rows["enable_nsz"]["witness"][1]] == [[0x80000000], [0]]
-    old, new = rows["shared_sum"]["witness"][1]
-    assert sorted(old[2]) == [0, 0x80000000] and new[2] == [0, 0]
+    assert rows["shared_value"]["witness"][1][1][2] == [0, 0x3F800000]
 
 
 def check_legalizer():

@@ -104,6 +104,9 @@ constexpr StringLiteral CheckLimit =
 
 // A replay without --strict reports its error as one JSON line.
 static bool JSONReplay = false;
+// The reason of a claim without a proof and without a special limit.
+constexpr StringLiteral Undischarged =
+    "kernel did not discharge the complete claim";
 constexpr int IncompleteReplay = 9;
 constexpr int ContradictoryPremises = 10;
 constexpr StringLiteral IncompletePrefix = "replay did not finish: ";
@@ -874,6 +877,37 @@ struct Session {
       Names += (" " + *Name.getAsString()).str();
     return Names;
   }
+  // The search for a counterexample gave this error.
+  static bool searchError(const A &Failures, StringRef Error) {
+    return llvm::any_of(Failures, [&](const V &Failure) {
+      return obj(Failure).getBoolean("refutation").value_or(false) &&
+             obj(Failure)
+                 .getString("response")
+                 .value_or("")
+                 .contains(("error: " + Error).str());
+    });
+  }
+  // The sign of a zero result with nsz is in the reason only if the search
+  // ended without an entry or at its own limit. A replay has no search, so it
+  // accepts each of these reasons.
+  static std::string signReason(const O &Binding, bool Limit) {
+    std::string Reason =
+        Limit ? "no proof, and the search stopped at a limit and found no "
+                "counterexample that is independent of the sign of a zero "
+                "result with nsz:"
+              : "no proof, and the search found no counterexample that is "
+                "independent of the sign of a zero result with nsz:";
+    for (const auto &Name : freeResultSigns(Binding))
+      Reason += (" " + *Name.getAsString()).str();
+    return Reason;
+  }
+  static bool isOpenReason(StringRef Reason, StringRef Otherwise,
+                           const O &Binding) {
+    return Reason == Otherwise ||
+           (Otherwise == Undischarged && !freeResultSigns(Binding).empty() &&
+            (Reason == signReason(Binding, false) ||
+             Reason == signReason(Binding, true)));
+  }
   static std::string undischarged(const O &Binding) {
     if (Binding.get("ranged"))
       return "no proof that includes a range proof for the operands, and no "
@@ -909,7 +943,7 @@ struct Session {
       return "no proof, and no counterexample because the final private memory "
              "of a kernel or a shader is not an observation";
     if (!Binding.get("opaque"))
-      return "kernel did not discharge the complete claim";
+      return Undischarged.str();
     std::string Reason = "no proof, and no counterexample because the value of "
                          "an operation is not known:";
     for (const auto &Name : array(Binding, "opaque"))
@@ -979,7 +1013,8 @@ struct Session {
     requireSearch(Reason);
     require(Status == openStatus(Reason) && Reason != BindLimit &&
                 (Status == "TIMEOUT" || isSearchReason(Reason) ||
-                 Reason == openReason(Binding, Reverse, Local)),
+                 isOpenReason(Reason, openReason(Binding, Reverse, Local),
+                              Binding)),
             "invalid unresolved proof diagnostic");
     return Reason;
   }
@@ -1358,7 +1393,14 @@ struct Session {
       *Rest = std::move(Failures);
       return {};
     }
-    auto Reason = searchReason(Failures, openReason(Whole, reverse, local));
+    auto Open = openReason(Whole, reverse, local);
+    if (Open == Undischarged && !freeResultSigns(Whole).empty()) {
+      bool Limit =
+          searchError(Failures, "conflicts") || searchError(Failures, "paths");
+      if (Limit || searchError(Failures, "no separating entry"))
+        Open = signReason(Whole, Limit);
+    }
+    auto Reason = searchReason(Failures, Open);
     auto Status = openStatus(Reason).str();
     Proof.Fields["attempts"] = std::move(Failures);
     Proof.Fields["code"] = recorded              ? "LEAN_REPLAY_REJECTED"

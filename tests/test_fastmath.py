@@ -59,6 +59,8 @@ for name in RECALCULATED:
 # - `fuse_bf16` is LICENSED too. G_FADD and G_FMUL on bf16 have their model (`arithRun`), G_FMA on bf16 permits one rounding and two
 #   (`fmaValue` in GMIR/FPFused.lean), and the fused form that `contract` permits is the same operation as the new G_FMA.
 # - bd044829: a change that drops `nnan` or `ninf` has a proof, so `fuse_fast` is LICENSED for `contract`. `nsz` on G_SELECT has a meaning.
+# - A difference that is only the sign of a zero result with `nsz` gives no counterexample. LLVM can change this sign in one use of the result
+#   and keep the other uses (InstructionSimplify.cpp, simplifyFNegInst).
 # - 6f0b880b, 270ebaac and 214f8860 give G_FREM, G_FLDEXP and G_FMODF their exact meaning.
 ANSWERS = {
     **dict.fromkeys(("fuse", "fuse_bf16", "fuse_f64", "fuse_fast", "fuse_keeps_flag", "fuse_older_types", "intersection", "reciprocal", "reciprocal_f16",
@@ -67,7 +69,8 @@ ANSWERS = {
     **dict.fromkeys(("fuse_witness_kept", "gap_nsz_select", "approx_fsin_kept", "approx_flog2_kept"), PROVED),
     **dict.fromkeys(("approx_frem", "approx_fldexp", "approx_fmodf"), REFUTED),
     **dict.fromkeys(("fuse_reassociate", "fuse_witness_only_add", "contract_2_24", "reassociate_inner", "reassociate_outer",
-                     "reassociate_two_uses", "no_union", "no_union_reassociate", "reciprocal_nested", "fuse_witness_only_mul"), None)}
+                     "reassociate_two_uses", "no_union", "no_union_reassociate", "reciprocal_nested", "fuse_witness_only_mul",
+                     "nsz_two_uses", "nsz_users_equal", "nsz_users_equal_minus"), None)}
 ANSWERED = {n: (*c[:3], ANSWERS.get(n, c[3])) for n, c in CASES.items()}
 
 
@@ -192,7 +195,7 @@ class Production(Verdicts, unittest.TestCase):
                          f"five_thirds_{ty}{n}" for ty in fm.FIVE for n in ("_kept", "_other", "_same")))
         self.decided(LICENSED, "divisor_subnormal", *(f"five_thirds_{ty}" for ty in fm.FIVE))
         self.refused("contract_2_24")       # A constant operand of a sum with `contract` can be a product that LLVM folded.
-    FIXED = ("ninf_overflow_class_without", "nsz_infinity_times_zero", "nsz_nan_times_zero", "nsz_users_equal", "nsz_users_equal_minus",
+    FIXED = ("ninf_overflow_class_without", "nsz_infinity_times_zero", "nsz_nan_times_zero",
              "nsz_users_without", "nsz_inverse_of_zero_without", "divisor_subnormal_without", "fuse_witness_without", *(
                  f"five_thirds_{ty}_{n}" for ty in fm.FIVE for n in ("without", "changed")))
 
@@ -212,7 +215,7 @@ class Production(Verdicts, unittest.TestCase):
 
     def test_29c10(self):
         """The refutation without the flag has -0 as its input."""
-        self.item("29C10", 7, 13)
+        self.item("29C10", 7, 10, 3)
         self.assertEqual(self.rows["nsz_plus_zero_without"]["function"]["inputs"], {"$vgpr0": 0x80000000})
 
     def test_29c11(self):

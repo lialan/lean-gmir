@@ -4,10 +4,12 @@
 //
 //===----------------------------------------------------------------------===//
 
+#include "FloatFlow.h"
 #include "Licence.h"
-#include "llvm/ADT/StringExtras.h"
 #include "llvm/ADT/APFloat.h"
 #include "llvm/ADT/FloatingPointMode.h"
+#include "llvm/ADT/StringExtras.h"
+#include "llvm/ADT/StringSet.h"
 #include "llvm/AsmParser/Parser.h"
 #include "llvm/IR/Module.h"
 #include "llvm/Support/SourceMgr.h"
@@ -432,10 +434,141 @@ static std::string unaryOperation(const O &Env, const A &MI) {
       .str();
 }
 
+A freeResultSigns(const O &Binding) {
+  std::set<std::string> Names;
+  auto Read = [&](const O &Program) {
+    for (const auto &Step : array(Program, "insts")) {
+      const auto &MI = arr(Step);
+      auto [Op, Flags] = MI[3].getAsString()->split('!');
+      if (!Flags.ends_with("nsz"))
+        continue;
+      // A G_PHI with flags is a G_SELECT of two equal values (splitPhis).
+      const auto &Args = arr(MI[4]);
+      bool Phi = Op == "G_SELECT" && Args[1] == Args[2];
+      Names.insert(Phi ? "G_PHI" : Op.str());
+    }
+  };
+  const auto *Sides = Binding.getArray("effects");
+  if (!Sides || Sides->empty())
+    return {};
+  const auto &Old = obj(Sides->front());
+  if (Old.get("insts"))
+    Read(Old);
+  else if (isFloatFlow(Binding))
+    for (const auto &Block : array(Old, "blocks"))
+      for (const auto &Step : array(obj(Block), "steps"))
+        if (const auto *Part = obj(Step).getObject("part"))
+          Read(*Part);
+  return A(Names);
+}
+
+StringRef signSearch(const O &Binding) {
+  return freeResultSigns(Binding).empty() ? "" : " (signs := true)";
+}
+
+// The result is a truth value or an integer that is computed from numbers, so
+// it is not a zero with a sign. Each other operation passes a free sign on,
+// also one that only moves bits: LLVM can see the floating-point value through
+// it. An operation that is missing here can only remove a counterexample.
+static bool isIntegerResult(StringRef Op) {
+  static const StringSet<> Names = {"G_ICMP",   "G_FCMP",   "G_IS_FPCLASS",
+                                    "G_FPTOSI", "G_FPTOUI", "G_ADD",
+                                    "G_SUB",    "G_MUL"};
+  return Names.count(Op.split(':').first);
+}
+
+bool isFloatWidth(const V &Width) {
+  return Width == 16 || Width == 32 || Width == 64;
+}
+
+bool hasFreeSign(const A &MI, const std::set<unsigned> &Signs) {
+  auto [Op, Flags] = MI[3].getAsString()->split('!');
+  if (Flags.ends_with("nsz"))
+    return true;
+  return !isIntegerResult(Op) && llvm::any_of(arr(MI[4]), [&](const V &Arg) {
+    return arr(Arg)[0] == "read" && Signs.count(integer(arr(Arg)[2]));
+  });
+}
+
+// The sign of a zero operand can change only the sign of a zero result, or
+// nothing. A sum with a number that is not zero is this number, and a product
+// with a zero is a zero or a NaN. The result has a free sign (hasFreeSign), so
+// each read of the result has the choice, and the operand needs none.
+// G_FCMP: IEEE 754 compares the two zeros as equal numbers. So no predicate
+// sees the sign: each one is a set of the results less, equal, greater and
+// unordered (FPBits.compare).
+static bool hidesZeroSign(StringRef Op) {
+  static const StringSet<> Names = {"COPY",   "mark",   "G_SELECT",
+                                    "G_FNEG", "G_FABS", "G_FADD",
+                                    "G_FSUB", "G_FMUL", "G_FMA"};
+  return Names.count(Op) || Op.starts_with("G_FCMP:");
+}
+
+// Add a flip for each read of a register with a free sign, if the read can see
+// the sign (hidesZeroSign). An output reads its register one time.
+static O splitSigns(const O &P, std::set<unsigned> Signs) {
+  std::set<unsigned> Observed;
+  if (const auto *List = P.getArray("observations"))
+    for (const auto &Item : *List)
+      Observed.insert(integer(arr(Item)[1]));
+  else
+    Observed.insert(num(P, "location"));
+  A Code;
+  unsigned Next = FirstSplit;
+  auto Split = [&](const A &MI, const V &Width, V Dst, V Src) {
+    Code.push_back(A{MI[0], Width, std::move(Dst), "flip",
+                     A{V(A{"read", Width, std::move(Src)})}});
+  };
+  for (const auto &Step : array(P, "insts")) {
+    A MI = arr(Step);
+    unsigned Dst = integer(MI[2]);
+    bool Free = hasFreeSign(MI, Signs);
+    auto [Op, Flags] = MI[3].getAsString()->split('!');
+    // An instruction with nsz has a flip for each operand (expandSites).
+    if (!Flags.ends_with("nsz") && !hidesZeroSign(Op))
+      for (auto &Operand : *MI[4].getAsArray()) {
+        auto &Read = *Operand.getAsArray();
+        if (Read[0] != "read" || !Signs.count(integer(Read[2])) ||
+            !isFloatWidth(Read[1]))
+          continue;
+        Split(MI, Read[1], Next, Read[2]);
+        Read[2] = Next++;
+      }
+    if (!Free) {
+      Signs.erase(Dst);
+      Code.push_back(std::move(MI));
+      continue;
+    }
+    Signs.insert(Dst);
+    bool Output = Observed.count(Dst) && isFloatWidth(MI[1]);
+    if (Output)
+      MI[2] = Next;
+    Code.push_back(A(MI));
+    if (Output)
+      Split(MI, MI[1], Dst, Next++);
+  }
+  O Result = P;
+  Result["insts"] = std::move(Code);
+  return Result;
+}
+
 // Expand value promises before matching choice indices. A non-NaN pair
 // can still produce a NaN (for instance, infinity times zero). Check the
 // actual result of the site as well as its operands, separately per lane.
-A expandSites(const O &P, const O *Env, bool Single) {
+//
+// LangRef gives nsz a meaning for a zero operand only, but LLVM also changes
+// the sign of a zero result: it makes G_FSUB z, x from a G_FNEG of
+// nsz G_FSUB x, z (TargetLowering.cpp, getNegatedExpression). It can change one
+// use and keep the other uses (InstructionSimplify.cpp, simplifyFNegInst). With
+// FreeSigns each read of such a result has its own choice, and also each read
+// of a value that an instruction computes from it, because LLVM can replace the
+// value by the first one. The set has the registers of other parts with a free
+// sign. The program then has more results than the function, so it is only for
+// the old side of a counterexample.
+A expandSites(const O &P, const O *Env, bool Single,
+              const std::set<unsigned> *FreeSigns) {
+  if (FreeSigns)
+    return expandSites(splitSigns(P, *FreeSigns), Env, Single);
   A Code;
   // Temporaries are above the 128 program slots and below the entry registers.
   // An added instruction has other ones, so that the numbers of the original
@@ -724,7 +857,9 @@ void emitCanonicalization(raw_ostream &OS, const O &Binding, bool Negative,
   const auto &New = obj(Programs[1]);
   const auto *Env = Binding.getObject("environment");
   bool Single = Binding.get("singleDefinitions");
-  const auto Source = expandSites(Old, Env, Single);
+  const std::set<unsigned> NoSigns;
+  const auto Source =
+      expandSites(Old, Env, Single, Negative ? &NoSigns : nullptr);
   const auto Target = expandSites(New, Env, Single);
   auto Before = emitBlock(OS, "before", Old, Source, Env);
   auto After = emitBlock(OS, "after", New, Target, Env);
@@ -798,7 +933,8 @@ void emitCanonicalization(raw_ostream &OS, const O &Binding, bool Negative,
                       [&](unsigned I) {
                         OS << "(" << Widths[I] << "," << (1048576 + I) << ")";
                       });
-      OS << "] 1" << (Defined ? Premise.Query : "") << "\n";
+      OS << "] 1" << (Defined ? Premise.Query : "") << signSearch(Binding)
+         << "\n";
     }
     if (Defined)
       OS << "theorem programVerified : beforeP.RefutedOn afterP ("

@@ -37,10 +37,10 @@ def solveChoice (old new : ChoiceProgram) (entries : List (Nat × Nat)) (poison 
   define `coins coins
   define `separatingBit bit
 
-/-- `regs` and `coins`. -/
+/-- `regs` and `coins`. `signs` says that the old side has a free sign for a zero result. -/
 def solveFloating (old new : FPProgram) (entries : List (Nat × Nat)) (fuel : Nat)
-    (pointers : Option PointerPremise := none) : CommandElabM Unit := do
-  let (regs, coins, _) ← floating old new (entriesOf entries) fuel pointers
+    (pointers : Option PointerPremise := none) (signs := false) : CommandElabM Unit := do
+  let (regs, coins, _) ← floating old new (entriesOf entries) fuel pointers signs
   define `regs regs
   define `coins coins
 
@@ -53,8 +53,8 @@ def solveMemory (C : MemoryContract) (old new : MemoryProgram) (entries : List E
 
 /-- `witness`, for programs with floating-point sites. The new side has no undefined behavior. -/
 def solveFloatingMemory (C : MemoryContract) (old new : FPMemoryProgram) (entries : List (Nat × Nat)) (fuel : Nat)
-    (pointers : Option PointerPremise := none) : CommandElabM Unit := do
-  let w := (← floatingMemory old new (entriesOf entries) true fuel C.hidden pointers).witness
+    (pointers : Option PointerPremise := none) (signs := false) : CommandElabM Unit := do
+  let w := (← floatingMemory old new (entriesOf entries) true fuel C.hidden pointers signs).witness
   define `witness { w with probes := w.probes.filter fun p => C.observes p.1 }
 
 /-- `inputs`, and the lead and the period `oldTrace` and `newTrace`. -/

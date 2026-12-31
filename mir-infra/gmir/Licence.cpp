@@ -9,6 +9,7 @@
 #include "llvm/ADT/APFloat.h"
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/CodeGen/MachineInstr.h"
+#include <deque>
 // The flags contract, reassoc, arcp and afn permit another expression for the
 // same value. A program gets the second expression, one choice and a select for
 // each rewrite that the model knows, and a mark for each flag.
@@ -2232,6 +2233,89 @@ void FlowProof::emit(raw_ostream &OS, StringRef Extended) const {
   OS << "]\n";
 }
 
+// The sites of the old side in a counterexample (expandSites).
+static void addResultSigns(Side &S, const O *Env,
+                           const std::set<unsigned> &Signs = {}) {
+  S.Code = expandSites(S.Program, Env, /*Single=*/true, &Signs);
+}
+
+namespace {
+// The same for a function with blocks. A register between the parts has a free
+// sign if a part, a PHI or a load gives it one. Its reads in a part have the
+// flip there. A PHI passes the free sign on. A store reads the register between
+// the parts, so the part before it has the flip.
+struct FlowSigns {
+  // The changed accesses of the old side.
+  std::deque<A> Rows;
+
+  explicit FlowSigns(std::vector<FlowBlock> &Blocks) {
+    // A block can read a register of a block with a larger number.
+    for (size_t Size = ~size_t(0); Size != Signs.size() + Stored.size();) {
+      Size = Signs.size() + Stored.size();
+      for (const auto &Block : Blocks) {
+        // With one block, a load before the store does not read its value.
+        if (Blocks.size() == 1)
+          Stored.clear();
+        for (const auto &Step : Block.Steps)
+          if (Step.Program[0])
+            addPart(array(Step.Old.Program, "insts"));
+          else if (Step.Access[0])
+            addAccess(*Step.Access[0]);
+        if (const auto *Edges = Block.Jump[0]->getArray("edges"))
+          for (const auto &Edge : *Edges)
+            for (const auto &Copy : arr(arr(Edge)[1]))
+              if (hasFreeSign(arr(Copy), Signs))
+                Signs.insert(integer(arr(Copy)[2]));
+      }
+    }
+    unsigned Next = FirstShared + 2 * SharedSide;
+    for (auto &Block : Blocks) {
+      A *Code = nullptr;
+      for (auto &Step : Block.Steps) {
+        if (Step.Program[0]) {
+          addResultSigns(Step.Old, nullptr, Signs);
+          Code = &Step.Old.Code;
+        } else if (Step.Access[0] && isFreeStore(*Step.Access[0])) {
+          require(Code && Next < FirstEntry, "no part for the sign of a zero");
+          auto &Row = Rows.emplace_back(*Step.Access[0]);
+          Code->push_back(
+              A{0, Row[6], Next, "flip", A{V(A{"read", Row[6], Row[7]})}});
+          Row[7] = Next++;
+          Step.Access[0] = &Row;
+        }
+      }
+    }
+  }
+
+private:
+  std::set<unsigned> Signs;
+  // The widths of the stored values with a free sign. LLVM can replace a load
+  // by such a value. The addresses are not compared, so a load of another
+  // object can also have a free sign.
+  std::set<unsigned> Stored;
+
+  bool isFreeStore(const A &Row) const {
+    return Row[0] == "store" && isFloatWidth(Row[6]) &&
+           Signs.count(integer(Row[7]));
+  }
+  void addAccess(const A &Row) {
+    if (isFreeStore(Row))
+      Stored.insert(integer(Row[6]));
+    else if (Row[0] == "load" && Stored.count(integer(Row[6])))
+      Signs.insert(integer(Row[7]));
+  }
+  void addPart(const A &Insts) {
+    auto Local = Signs;
+    for (const auto &Step : Insts)
+      if (hasFreeSign(arr(Step), Local))
+        Local.insert(integer(arr(Step)[2]));
+    for (unsigned Reg : Local)
+      if (FlowProof::isShared(Reg))
+        Signs.insert(Reg);
+  }
+};
+} // namespace
+
 bool emitFloatFlow(raw_ostream &OS, const O &Binding, bool Negative) {
   FlowPlan P(Binding);
   if (!P.Unsupported.empty() || (!Negative && !P.Equal))
@@ -2294,6 +2378,7 @@ bool emitFloatFlow(raw_ostream &OS, const O &Binding, bool Negative) {
   if (!P.Open.empty() || P.OldChoices > MaxOldChoices || P.Equal ||
       P.SameValues)
     return false;
+  FlowSigns Signs(P.Full.Blocks);
   auto Hidden = hiddenSpaces(Binding);
   emitFrame(OS, Binding, P.Full.Blocks, Hidden);
   for (const auto &Parts : {FullOld, FullNew}) {
@@ -2320,7 +2405,7 @@ bool emitFloatFlow(raw_ostream &OS, const O &Binding, bool Negative) {
      << "]⟩\nrun_cmd GMIR.Separate.solveFloatingMemory contract beforeP afterP "
         "["
      << Entry << "] " << num(object(Binding, "memory"), "blocks")
-     << Premise.Query
+     << Premise.Query << signSearch(Binding)
      << "\ntheorem programVerified : beforeP.RefutedIdleOn contract afterP ("
      << Premise.Holds << R"() :=
   FPMemoryProgram.refutedOn_of_refutes (w:=witness) (trap:=false)
@@ -2544,6 +2629,7 @@ bool emitLicensed(raw_ostream &OS, const O &Binding, bool Negative,
       llvm::all_of(P.Matches,
                    [](const Match &M) { return M.Complete || M.SameValues; }))
     return false;
+  addResultSigns(P.Old, Env);
   Print("before", P.Old);
   Print("after", P.New);
   // The counterexample can use a rewrite of the new side.
@@ -2580,7 +2666,7 @@ bool emitLicensed(raw_ostream &OS, const O &Binding, bool Negative,
         OS << Comma << K;
     OS << "] [";
     Entry();
-    OS << "]" << (Defined ? Premise.Query : "") << "\n";
+    OS << "]" << (Defined ? Premise.Query : "") << signSearch(Binding) << "\n";
   }
   OS << "theorem programVerified : beforeP.RefutedOn afterP ("
      << (Defined ? Premise.Holds : "fun _ => True") << ")"

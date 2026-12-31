@@ -444,6 +444,76 @@ CASES |= {
 }
 
 
+def difference(flags="", first="x", second="z", to="m"):
+    return op("FSUB", first, second, flags=flags, to=to)
+
+
+def top(value):
+    """The sign bit of the value."""
+    return [f"%i:_(i32) = G_BITCAST %{value}(f32)", "%c:_(i32) = G_CONSTANT i32 31", "%j:_(i32) = G_LSHR %i, %c(i32)", "%r:_(f32) = G_BITCAST %j(i32)"]
+
+
+# The sign of a zero result with nsz. LLVM changes -(x - z) to z - x if the difference has nsz, and for x = z the two forms are -0 and +0.
+# No counterexample can depend on this sign. The other results of the old side are still a difference.
+SIGN = "a zero result with nsz: "
+MINUS, SWITCHED = op("FNEG", "m"), difference(first="z", second="x", to="r")
+INVERTED = op("FNEG", "m", to="n")
+KEPT, DOUBLED, SAME = "$vgpr0 = COPY %m(f32)", "$vgpr0 = COPY %d(f32)", "%r:_(f32) = COPY %x(f32)"
+LESS, ARM, NEGATED_Y = test("floatpred(olt)", right="y"), "%m:_(f32) = nsz G_SELECT %b(i1), %x, %y", op("FNEG", "y", to="o")
+ZERO, PLUS = number("k", "0.000000e+00"), op("FADD", "m", "k")
+FLAGGED = {"product": ("FMUL", "xy"), "quotient": ("FDIV", "xy"), "fused": ("FMA", "xyz")}
+CASES |= {
+    "sign_negated": ([difference("nsz"), MINUS], [SWITCHED], N, SIGN + "G_FSUB"),
+    "sign_negated_kept": ([difference("nsz"), MINUS], [difference("nsz", "z", "x", "r")], N, SIGN + "G_FSUB"),
+    "sign_negated_vector": ([difference("nsz"), MINUS], [SWITCHED], N, SIGN + "G_FSUB"),
+    "sign_negated_double": ([difference("nsz"), MINUS], [SWITCHED], N, SIGN + "G_FSUB"),
+    "sign_negated_nnan": ([difference("nnan nsz"), MINUS], [SWITCHED], N, SIGN + "G_FSUB"),
+    "sign_negated_contract": ([difference("nsz contract"), MINUS], [SWITCHED], N, SIGN + "G_FSUB"),
+    "sign_negated_sum": ([op("FADD", "x", "z", flags="nsz", to="m"), MINUS], [NEGATED, difference(first="n", second="x", to="r")], N, SIGN + "G_FADD"),
+    "sign_negated_fused": ([op("FMA", "x", "y", "z", flags="nsz", to="m"), MINUS],
+                           [op("FNEG", "x", to="a"), NEGATED, op("FMA", "a", "y", "n")], N, SIGN + "G_FMA"),
+    "sign_select": ([test("floatpred(olt)", right="y"), difference("nsz"), pick("m", to="s"), op("FNEG", "s")],
+                    [test("floatpred(olt)", right="y"), difference(first="z", second="x"), op("FNEG", "y", to="n"), pick("m", "n")], N, SIGN + "G_FSUB"),
+    # A small product is a zero with the sign of the exact value. The new side makes it +0.
+    **{f"sign_{case}": ([op(name, *args, flags="nsz")], [op(name, *args, to="m"), ZERO, PLUS], N, SIGN + "G_" + name)
+       for case, (name, args) in FLAGGED.items()},
+    # A later instruction reads the sign that the flag permits.
+    "sign_bits": ([difference("nsz"), INVERTED, *top("n")], [difference(first="z", second="x"), *top("m")], N, SIGN + "G_FSUB"),
+    # These differences do not need the sign of a zero result with nsz.
+    "sign_no_flag": ([difference(), MINUS], [SWITCHED], R, None),
+    "sign_new_flag": ([difference(), MINUS], [difference("nsz", "z", "x", "r")], R, None),
+    "sign_unread_flag": ([op("FMUL", "x", "y", flags="nsz", to="m"), KEPT, difference(to="d"), op("FNEG", "d")],
+                        [op("FMUL", "x", "y", to="m"), KEPT, SWITCHED], R, None),
+    "sign_not_negated": ([difference("nsz", to="r")], [SWITCHED], R, None),
+    "sign_other_operand": ([difference("nsz"), MINUS], [difference(first="z", second="y", to="r")], R, None),
+    "sign_bits_no_flag": ([difference(), INVERTED, *top("n")], [difference(first="z", second="x"), *top("m")], R, None),
+    "sign_other_result": ([difference("nsz"), MINUS], [op("FADD", "z", "x")], R, None),
+    # LLVM can change the sign in one use and keep the other uses. The two new differences are +0, and the old results have two signs.
+    "sign_two_uses": ([difference("nsz"), MINUS, KEPT], [difference(), SWITCHED, KEPT], N, SIGN + "G_FSUB"),
+    "sign_use_changed": ([number("k", "0.000000e+00"), difference("nsz", "k", "x"), MINUS, KEPT],
+                         [number("k", "0.000000e+00"), difference("nsz", "k", "x"), KEPT, SAME], N, SIGN + "G_FSUB"),
+    "sign_two_uses_no_flag": ([difference(), MINUS, KEPT], [difference(), SWITCHED, KEPT], R, None),
+    "sign_two_uses_wrong": ([difference("nsz"), MINUS, KEPT], [difference(), op("FADD", "x", "z"), KEPT], R, None),
+    # The free sign stays in each value that is computed from the zero. No opcode with the flag is an exception.
+    "sign_negation_kept": ([op("FNEG", "x", flags="nsz", to="m"), MINUS, KEPT], [op("FNEG", "x", flags="nsz", to="m"), KEPT, SAME], N, SIGN + "G_FNEG"),
+    "sign_select_kept": ([LESS, ARM, MINUS, KEPT], [LESS, ARM, op("FNEG", "x", to="n"), NEGATED_Y, pick("n", "o"), KEPT], N, SIGN + "G_SELECT"),
+    "sign_sum_kept": ([ZERO, difference("nsz", "k", "x"), op("FADD", "m", "m", to="d"), op("FNEG", "d"), DOUBLED],
+                      [ZERO, difference("nsz", "k", "x"), op("FADD", "m", "m", to="d"), op("FADD", "x", "x"), DOUBLED], N, SIGN + "G_FSUB"),
+    # The flag is on the product, and the zero comes from the difference without the flag. The pair is wrong. But each value that is computed
+    # from a result with nsz has a free sign, which is more than the flag permits. So the tool gives no counterexample.
+    "sign_other_flag": ([op("FMUL", "x", "y", flags="nsz", to="p"), difference(first="p"), MINUS],
+                          [op("FMUL", "x", "y", to="p"), difference(first="z", second="p", to="r")], N, SIGN + "G_FMUL"),
+    "sign_negation_wrong": ([op("FNEG", "x", flags="nsz", to="m"), MINUS, KEPT], [op("FNEG", "x", flags="nsz", to="m"), KEPT, op("FABS", "x")], R, None),
+    "sign_sum_wrong": ([difference("nsz"), op("FADD", "m", "y", to="d"), op("FNEG", "d"), DOUBLED],
+                       [difference("nsz"), op("FADD", "m", "y", to="d"), op("FSUB", "y", "m"), DOUBLED], R, None),
+    # These wrong pairs have many reads with a free sign. The search has one path for all signs.
+    "sign_many": ([op("FMUL", "x", "y", flags="nsz", to="m"), op("FADD", "m", "z", flags="nsz")],
+                  [op("FMUL", "x", "y", flags="nsz", to="m"), op("FSUB", "m", "z", flags="nsz")], R, None),
+    "sign_many_kept": ([difference("nsz"), op("FSUB", "m", "y", flags="nsz")], [difference(first="z", second="x"), op("FSUB", "m", "y")], R, None),
+    "sign_bf16": (brain("nsz G_FADD %a, %b"), brain("G_FADD %a, %b"), U, "requires IEEE floating LLT"),
+}
+
+
 def load(to, address="p", kind="load (f32), addrspace 1"):
     return f"%{to}:_(f32) = G_LOAD %{address}(p1) :: ({kind})"
 
@@ -660,8 +730,8 @@ FLOW |= {
     "phi_two_uses": (branch([], SPLIT_SUM, [*phi("nsz"), op("FSUB", "r", "r", to="e"), store("e")]),
                      branch([], LOOP_FORMS, ["%w:_(f32) = nsz G_PHI %z(f32), %bb.0, %d(f32), %bb.1", "%r:_(f32) = nsz G_PHI %z(f32), %bb.0, %e(f32), %bb.1",
                                                 op("FSUB", "r", "w", to="k"), store("k")]), N, "permits a different rewrite for each use"),
-    # The set of the forms is known here: the reason names no flag. But the search stops at its limit of paths.
-    "phi_one_use": (branch([], SPLIT_SUM, phi("nsz")), branch([], [op("FMUL", "x", "y", to="s")], phi("nsz")), N, "kernel did not discharge the complete claim"),
+    # The set of the forms is known here, and the new side has no sum.
+    "phi_one_use": (branch([], SPLIT_SUM, phi("nsz")), branch([], [op("FMUL", "x", "y", to="s")], phi("nsz")), R, None),
     # The rule for free values has no proof for a test after the expression.
     "phi_one_use_nnan": (branch([], SPLIT_SUM, phi("nnan")), branch([], [op("FMA", "x", "z", "y", to="s")], phi("nnan")), N, GIVES),
     "phi_quotient": (branch([], QUOTIENT_PHI, phi("nnan")), branch([], [*inverse()[:-1], op("FMUL", "x", "i", to="s")], phi("nnan")), L, [A]),
@@ -676,6 +746,28 @@ FLOW["select_flow_new_nsz"] = (selected(""), selected("nsz "), R, None)
 for name, old, new, status in (("", "nsz ", "", P), ("_new", "", "nsz ", R)):
     TEST = "%b:_(i1) = G_FCMP floatpred(olt), %x(f32), %y"
     CASES[f"select_zero{name}"] = *([TEST, f"%r:_(f32) = {flags}G_SELECT %b(i1), %y, %z"] for flags in (old, new)), status, None
+FLOW |= {
+    "sign_flow": (branch([], [difference("nsz"), op("FNEG", "m", to="s")], choose("s")), branch([], [difference(first="z", second="x", to="s")], choose("s")),
+                  N, SIGN + "G_FSUB"),
+    "sign_flow_after": (branch([], [difference("nsz", to="s")], ["%m:_(f32) = G_PHI %z(f32), %bb.0, %s(f32), %bb.1", MINUS]),
+                        branch([op("FNEG", "z", to="k")], [difference(first="z", second="x", to="s")], choose("s", "k")), N, SIGN + "G_FSUB"),
+    **{f"sign_store{case}": ([load("u"), difference(flags, first="u"), op("FNEG", "m", to="s"), store("s")],
+                             [load("u"), difference(first="z", second="u", to="s"), store("s")], status, detail)
+       for case, flags, status, detail in (("", "nsz", N, SIGN + "G_FSUB"), ("_no_flag", "", R, None))},
+    # LLVM can replace a loaded value by the stored value, so the sign is free at each read of the loaded value too.
+    **{f"sign_load{case}": ([ZERO, difference("nsz", "k", "x"), store("m"), load("u", "q"), op("FNEG", "u"), "$vgpr0 = COPY %u(f32)"],
+                            [ZERO, difference("nsz", "k", "x"), store("m"), new, KEPT], status, detail)
+       for case, new, status, detail in (("", SAME, N, SIGN + "G_FSUB"), ("_wrong", op("FABS", "x"), R, None))},
+    # The two edges of the phi read the same difference, and one read is after a negation.
+    "sign_flow_uses": (branch([difference("nsz")], [op("FNEG", "m", to="s")], choose("s", "m")),
+                       branch([difference()], [difference(first="z", second="x", to="s")], choose("s", "m")), N, SIGN + "G_FSUB"),
+    "sign_store_many": ([load("u"), op("FMUL", "u", "y", flags="nsz", to="m"), op("FADD", "m", "z", flags="nsz", to="s"), store("s")],
+                        [load("u"), op("FMUL", "u", "y", flags="nsz", to="m"), op("FSUB", "m", "z", flags="nsz", to="s"), store("s")], R, None),
+    "sign_flow_no_flag": (branch([], [difference(), op("FNEG", "m", to="s")], choose("s")),
+                          branch([], [difference(first="z", second="x", to="s")], choose("s")), R, None),
+    "sign_flow_wrong": (branch([], [difference("nsz"), op("FNEG", "m", to="s")], choose("s")),
+                        branch([], [op("FADD", "x", "z", to="s")], choose("s")), R, None),
+}
 # A flag that has no model is never ignored.
 FLOW |= {f"flag_{case}": (EVERY, flagged(start), U, f"the flag nnan of {name} has no model") for case, name, start in (
     ("load", "G_LOAD", "%u:_(f32) = G_LOAD"), ("store", "G_STORE", "G_STORE"), ("jump", "G_BR", "G_BR %bb.1"),
@@ -705,6 +797,7 @@ def successors(lines):
 
 def body(name, lines):
     """The function reads only the inputs that it uses. The name of the case can select a type with 64 bits."""
+    kept = "implicit $vgpr0, " * any(line.startswith("$vgpr0 =") for line in lines)
     ty = "f64" if name.endswith("_double") else "<2 x f32>" if name.endswith("_vector") else "f32"
 
     def register(at):
@@ -714,7 +807,7 @@ def body(name, lines):
         # A function without %r returns no value.
         used = set(re.findall(r"%(\w+)", " ".join(lines)))
         edges = successors(["bb.0:", *lines])
-        result = ["$vgpr16 = COPY %r(f32)", "S_ENDPGM 0, implicit $vgpr16"] if "r" in used else ["S_ENDPGM 0"]
+        result = ["$vgpr16 = COPY %r(f32)", "S_ENDPGM 0, " + kept + "implicit $vgpr16"] if "r" in used else ["S_ENDPGM 0"]
         entry = [f"%{x}:_({ty}) = COPY {at}" for x, ty, at in (("x", "f32", "$vgpr0"), ("y", "f32", "$vgpr1"), ("z", "f32", "$vgpr2"), ("n", "i32", "$vgpr3"),
                  ("p", "p1", "$vgpr4_vgpr5"), ("q", "p1", "$vgpr6_vgpr7")) if x in used]
         body = ["bb.0:", "liveins: " + ", ".join(f"$vgpr{i}" for i in range(8)), *entry, *lines, *result]
@@ -723,7 +816,7 @@ def body(name, lines):
     entry = [f"%{x}:_({ty}) = COPY {register(at)}" for at, x in enumerate("xyzv") if x in used]
     return ["bb.0:", "liveins: " + ", ".join(f"$vgpr{i}" for i in range(8)), *entry, *(line.replace("(f32)", f"({ty})") for line in lines),
             f"{register(16)} = COPY %r({ty})",
-            "S_ENDPGM 0, " + "implicit $vgpr0, " * any(line.startswith("$vgpr0 =") for line in lines) + f"implicit {register(16)}"]
+            "S_ENDPGM 0, " + kept + f"implicit {register(16)}"]
 
 
 def module(cases, side):

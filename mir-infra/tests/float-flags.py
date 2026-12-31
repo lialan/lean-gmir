@@ -13,12 +13,17 @@ from region_fixtures import module
 
 gm = ".lake/build/bin/gmir"
 directory = Path("flags")
+SIGNS = "nsz_two_uses", "nsz_users_equal", "nsz_users_equal_minus"
 
 
 def prove():
     cases = {name: (old, new, want) for name, (_, old, new, want) in CASES.items()
              if name.startswith(("nnan_", "ninf_", "nsz_"))}
     assert len(cases) == 49
+    # The two outputs need different signs of one zero result with nsz. LLVM can change the sign in one use and keep the other use.
+    for name in SIGNS:
+        assert cases[name][2] == "REFUTED"
+        cases[name] = (*cases[name][:2], "UNKNOWN")
     for name, (old, new, want) in PAIRS.items():
         # The old importer discarded comparisons differing only by inert flags.
         cases[name] = (*live(old, new), "REFUTED" if want is False else "PROVED")
@@ -45,12 +50,13 @@ def prove():
         if name == "unmodeled":
             assert row["reason"] == "unsupported G_FMA: instruction flags"
             continue
+        if name in SIGNS:
+            assert row["reason"].endswith("a zero result with nsz: G_FADD"), (name, row)
+            continue
         assert row["scope"] == "Function" and row["direction"] == "new_refines_old"
         assert row["theorem"] == "programVerified"
     # The operands of the first two are constants. The flag of the third can only add poison.
     assert [end[2] for end in rows["overflow"]["witness"][1]] == [[0x7f800000], [None]]
-    old, new = rows["nsz_users_equal"]["witness"][1]
-    assert sorted(old[2]) == [0, 0x80000000] and new[2] == [0, 0]
     assert rows["nnan_sum_add"]["witness"][1][1][2] == [None]
 
 

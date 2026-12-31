@@ -25,6 +25,8 @@ bool emitLicensed(raw_ostream &OS, const O &Binding, bool Negative,
                   const A *Inputs, const A *Choices);
 // The registers of the instructions that a rewrite adds to a program. The
 // original function does not have them.
+// expandSites uses the ones from FirstSplit for a free sign of a zero.
+constexpr unsigned FirstSplit = 1u << 14;
 constexpr unsigned FirstAdded = 1u << 15, EndAdded = 1u << 18;
 inline bool isAdded(unsigned Reg) {
   return Reg >= FirstAdded && Reg < EndAdded;
@@ -46,7 +48,18 @@ constexpr StringLiteral UnlistedForms = "permits forms that have no model";
 // format.
 StringRef flushMode(const O &Env, unsigned Width, bool Input);
 // With `Single` each register has one definition.
-A expandSites(const O &P, const O *Env, bool Single = false);
+A expandSites(const O &P, const O *Env, bool Single = false,
+              const std::set<unsigned> *FreeSigns = nullptr);
+// The zero sign of the result is free in each read, because the instruction has
+// nsz or because it reads a register of Signs.
+bool hasFreeSign(const A &MI, const std::set<unsigned> &Signs);
+// A flip of the sign of a zero exists for these widths.
+bool isFloatWidth(const llvm::json::Value &Width);
+// The opcodes of the old side with nsz whose zero result can have each sign in
+// a counterexample.
+A freeResultSigns(const O &Binding);
+// The option of the search for a counterexample of such a claim.
+StringRef signSearch(const O &Binding);
 // The list `Name`A of the instructions.
 std::map<unsigned, unsigned> emitSites(raw_ostream &OS, StringRef Name,
                                        const A &Code, const O *Env);

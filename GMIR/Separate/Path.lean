@@ -290,12 +290,13 @@ def siteBits : FPInst → List Nat
 def runLine (new : Bool) (row : Nat) (items : List Item) (start : Path) : S (Array Path) := do
   let mut paths : Array Path := #[start]
   let mut index := 0
+  let most := if (← (get : M State)).signs == .few then 16 else 256
   for item in items do
     if new then
       if let .site i := item then
         for k in siteBits i do discard <| coinBit (row, index) k
     paths := (← paths.mapM (step new (row, index) item)).flatten
-    if paths.size > 256 then throw "paths"
+    if paths.size > most then throw "paths"
     index := index + 1
   return paths
 

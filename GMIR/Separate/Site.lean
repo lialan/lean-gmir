@@ -332,7 +332,10 @@ def siteResults (i : FPInst) (read : Reader) (coin : Coin) : M Alternatives := d
     let other := x.x.pop.push (msb x.x).not
     let zero ← isZero f x.x
     match coin with
-    | none => return #[(1, x), (← zero.may, { x with x := other })]
+    | none =>
+      if (← get).signs == .loose then
+        return #[(1, { x with x := x.x.pop.push (← Bit.mux zero (← choices 1)[0]! (msb x.x)) })]
+      return #[(1, x), (← zero.may, { x with x := other })]
     | some c => return #[(1, { x with x := ← select (← Bit.and zero (← c 0)) other x.x })]
   | .mark (.hole _ f) _ s => return #[(1, ← read f.width s)]
   | .rewrite R .. => return #[(1, ⟨unknown, Array.replicate R.f.width unknown⟩)]
