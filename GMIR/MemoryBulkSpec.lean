@@ -5,7 +5,7 @@ import GMIR.MemoryStore
 /-!
 What the bulk operations of a fixed length mean, and that the instructions of the importer compute it (Phase 2.8, D1).
 
-`integration/region_bulk.py` writes G_MEMCPY, G_MEMMOVE and G_MEMSET as ordinary instructions. This file states the
+A program has G_MEMCPY, G_MEMMOVE and G_MEMSET as ordinary instructions. This file states the
 operations on bytes, without a load or a store of a wide value:
 
 * `MemoryState.moved`: each byte of the destination gets the byte at the same place of the source, as it was before the

@@ -10,7 +10,7 @@ of that rule on lane `k` of the operands. So a change of a scalar rule or of a f
 changes each vector form with it. A reduction is a chain of the scalar operation.
 
 * `LaneOp.lower_sound` and `Reduction.lower_sound` prove that the instructions of
-  the importer (`integration/region_vector_ops.py`) compute these operations, for
+  the importer compute these operations, for
   each number of lanes, each width and each poison lane.
 * The laws at the end say what a neighbor lane, the order of the lanes and the
   neutral element can change.

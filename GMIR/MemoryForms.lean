@@ -3,7 +3,7 @@ import GMIR.MemoryLoad
 /-!
 The meaning of an indexed load (Phase 2.8, B3; 28A13 and 28A14 for this form). GMIR/MemoryVector.lean has the vector accesses.
 
-The importer (`integration/region_load.py`) writes this load as ordinary instructions. This file states what it
+A program has this load as ordinary instructions. This file states what it
 means and proves that the instructions compute exactly this. So `MemoryEffect.run` stays the only definition that reads
 memory, and no rule of the proof search and no part of a refutation knows an index.
 

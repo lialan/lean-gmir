@@ -120,7 +120,7 @@ structure Program where
   closed : closedBlocks blocks = true
 
 /-- The numbers from here name physical locations. Smaller numbers are virtual registers.
-    `LOCATIONS` of `integration/region_program.py` is the same number, and `render` puts that in each proof. -/
+    The driver writes the same number into each claim. -/
 def firstLocation : Nat := 2 ^ 20
 
 /-- What an observer knows about the source of an observed value: the physical

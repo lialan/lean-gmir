@@ -7,10 +7,10 @@ Bit-level composition (Phase 2.6, M02): `G_MERGE_VALUES`, `G_UNMERGE_VALUES`, `G
 (`Expr.part`), `extractBits` for an extraction and `insertBits` for an insertion. Bit 0 is the least significant bit
 and the first operand of a merge. Poison is a property of the whole value: one poison operand makes the result
 poison, and each part of a poison value is poison. A scalar `G_BITCAST` is the copy of its operand
-(`integration/region_program.py`) and has no expression.
+and has no expression.
 
 This file gives the bit of each result (`getLsbD_insertWord`), the poison rules, and the round trips that hold for
-each width. The proof tactic `fields` (`fields_theorem` in `integration/proof.py`) uses the rewrite lemmas.
+each width. The proofs of claims use the rewrite lemmas.
 -/
 
 namespace GMIR

@@ -4,7 +4,7 @@ import Lean.Elab.Tactic
 /-!
 The tactic for rewrites with G_FCMP, G_IS_FPCLASS and G_FCOPYSIGN (Phase 2.9, B1), and with a value flag (C2).
 
-`integration/float_proof.py` writes one theorem for each local statement. After the
+The driver writes the tactic into the proof of a claim. After the
 poison cases, `fpFold` moves the sign operations out of the comparisons and the
 classes, splits on the condition of each value flag (GMIR/FPGuard.lean) and on each
 remaining relation and class, and decides the rest.
@@ -13,7 +13,7 @@ remaining relation and class, and decides the rest.
 namespace GMIR.FPFold
 open FPBits RegionCore
 
-/-! The literals that `integration/region_float.py` writes for the sign operations. -/
+/-! The literals of the sign operations in a program. -/
 theorem min16 : (0x8000#16) = BitVec.intMin 16 := rfl
 theorem min32 : (0x80000000#32) = BitVec.intMin 32 := rfl
 theorem min64 : (0x8000000000000000#64) = BitVec.intMin 64 := rfl

@@ -6,7 +6,7 @@ Fixed-length integer vectors (Phase 2.7, C1 to C3).
 A vector value is the list of its lanes, first lane first. Each lane is a
 `Value` with its own poison. Vector lanes are not the lanes of a wave.
 
-A program has no vector registers. `integration/region_vector.py` gives each
+A program has no vector registers. The importer gives each
 lane a register and writes ordinary instructions, so there is one program
 model, one refinement contract and one meaning for each scalar operation.
 

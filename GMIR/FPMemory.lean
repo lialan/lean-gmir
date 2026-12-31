@@ -12,7 +12,7 @@ GMIR/MemoryEffect.lean in one list, and `at` gives a `MemoryProgram` for each `F
 contract is `MemoryProgram.Refines`, and one execution gives the registers and the memory together
 (`MemoryObsRefines`). A choice that a function both stores and returns is one choice.
 
-`integration/region_float_access.py` writes G_FPEXTLOAD as a load of the bits and a conversion, and G_FPTRUNCSTORE as
+A program has a G_FPEXTLOAD as a load of the bits and a conversion, and a G_FPTRUNCSTORE as
 a conversion and a store of the bits. `fpextLoad_run` and `fptruncStore_run` state what the two lists compute.
 
 **Scope.** One execution context. No other agent changes the memory between two steps, and none sees an intermediate
@@ -449,7 +449,7 @@ def FPMemoryInst.json : FPMemoryInst → Json
   | .fp i => i.json
   | .access e => Json.mkObj [("access", e.json)]
 
-/-- `integration/region_float_memory.py` computes the same document from the graph. -/
+/-- The JSON form of a program. -/
 def FPMemoryProgram.json (p : FPMemoryProgram) : Json :=
   Json.mkObj [("schema", "LeanFPMemoryProgram/v1"), ("blocks", toJson (p.blocks.map fun b =>
     Json.mkObj [("insts", toJson (b.insts.map FPMemoryInst.json)), ("term", b.term.json)]))]

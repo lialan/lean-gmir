@@ -10,7 +10,7 @@ Model pin: LLVM 37a1706d0eac1774701a0a44d9fb4fa542f56fde, LangRef.md, `fptoui`,
 The integer conversions are deterministic, so a function with them is a
 `Program`. `Expr.toFP`, `Expr.fromFP` and `Expr.fromFPSat` have the meaning.
 GMIR/FPInteger.lean connects the three primitives with one rounding (`fromInteger_eq`,
-`truncate_eq`) and proves the rules of `integration/region_convert.py`.
+`truncate_eq`) and proves the rules for a round trip.
 -/
 
 namespace GMIR.FPConvert

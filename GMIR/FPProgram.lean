@@ -1176,7 +1176,7 @@ theorem abs_and {w : Nat} (e : Env) (a : Expr w) :
   simp only [Expr.eval]
   cases a.eval e <;> rfl
 
-/-- The masks that `integration/families/floats.py` writes. -/
+/-- The masks of the sign operations. -/
 theorem sign_masks : ∀ f ∈ FPFormat.all, (BitVec.intMin f.width).toNat = 2 ^ (f.width - 1) ∧
     (~~~(BitVec.intMin f.width)).toNat = 2 ^ (f.width - 1) - 1 := by decide +kernel
 
@@ -1206,7 +1206,7 @@ def FPInst.json : FPInst → Json
   | .rewrite R dst x a b => toJson [toJson "rewrite", toJson (R.flags.map FPPermit.name), toJson R.text, toJson R.f.name,
       toJson dst, toJson x, toJson a, toJson b]
 
-/-- `integration/region_float.py` computes the same document from the graph. -/
+/-- The JSON form of a program. -/
 def FPProgram.json (p : FPProgram) : Json :=
   Json.mkObj [("schema", "LeanFPProgram/v1"), ("blocks", toJson (p.blocks.map fun b =>
     Json.mkObj [("insts", toJson (b.insts.map FPInst.json)), ("term", b.term.json)]))]

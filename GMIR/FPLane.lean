@@ -4,7 +4,7 @@ import GMIR.FPRoundTrip
 /-!
 One lane of a floating-point operation on a vector (Phase 2.9, D1).
 
-`integration/region_float_lanes.py` writes a vector operation as one site for each lane. So a vector needs no rule of its
+A program has one site for each lane of a vector operation. So a vector needs no rule of its
 own: a rule for one site holds for each lane, and each lane makes its choice. The two rules here state this for `x op c`
 and for the extension to `f32` and the truncation back. The proof of a function uses them once for each lane.
 -/

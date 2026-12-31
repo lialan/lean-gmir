@@ -4,9 +4,7 @@ import GMIR.Program
 The meaning of the arithmetic flags in a complete program (I01).
 
 A flagged instruction is `requireBit condition value`: the value, or poison if the
-condition fails. The renderer (`flag_tree` in `integration/region_program.py`)
-writes the instructions of this file, and `tests/test_flags.py` makes Lean compare
-each rendered instruction with the definition here.
+condition fails. A program has the instructions of this file.
 
 Each `_iff` theorem says when the condition holds, in integers and with the words
 of LangRef. It holds for each width, so also for width one. For two flags, the

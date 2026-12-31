@@ -471,7 +471,7 @@ def back (sat s : Bool) {f v : Nat} (x : Expr f) : Expr v := if sat then .fromFP
 /-- 29C07, the interface for an integer fact: the magnitude of `x` is at most the limit of the format.
 
 `trip_width` and `trip_masked` get it from the width of the integer and from the mask of a G_AND. `boundFact` gets it from an
-equation or a premise of a local statement, so from the facts of region_facts.py. There is no second known-bits analysis. -/
+equation or a premise of a local statement, so from a fact of the program. There is no second known-bits analysis. -/
 theorem trip_bounded (e : Env) (sat s : Bool) {f v : Nat} (x : Expr v) (hf : f = 16 ∨ f = 32 ∨ f = 64)
     (fact : ∀ y, x.eval e = .val y → (number s y).natAbs ≤ exactLimit f) :
     (back sat s (.toFP s x : Expr f) : Expr v).eval e = x.eval e := by

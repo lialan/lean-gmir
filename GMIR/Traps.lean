@@ -251,8 +251,7 @@ def TrapValid (cs ct : List (Expr 1)) (r : Rule) : Prop :=
   ∀ e : Env, e.Sound → r.guard.holds e = true → Holds e cs →
     Holds e ct ∧ ∀ o ∈ r.outputs, Refines (o.src.eval e) (o.dst.eval e)
 
-/-- The statement that the local prover gets for divisions that can trap.
-    `integration/traps.py` writes this form. -/
+/-- The statement for divisions that can trap. -/
 def guardRule (cs ct : List (Expr 1)) (r : Rule) : Rule where
   inputs := r.inputs
   guard := r.guard

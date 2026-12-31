@@ -4,7 +4,7 @@ import GMIR.FixedWide
 
 LLVM gives `G_SDIVFIX` and `G_UDIVFIX` a result only if the quotient fits. The lowering theorems of
 `GMIR/FixedWide.lean` have this as the premise `defined`. A standalone rewrite has no function that shows it, so
-`integration/models.py` accepts only the forms below, for which no operand leaves the range. A zero divisor is
+this file has only the forms for which no operand leaves the range. A zero divisor is
 undefined behavior, which LLVM states, so it is not a question of the range. -/
 
 namespace GMIR.FixedDivision

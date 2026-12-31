@@ -4,7 +4,7 @@ import GMIR.Mono
 Facts for an index that a program compares with constants.
 
 A dynamic access to a vector is a chain of comparisons of the index with each
-position. `integration/indexed.py` splits on these positions. The last case is an
+position. A proof splits on these positions. The last case is an
 index that is no position. These theorems say what is known there.
 -/
 

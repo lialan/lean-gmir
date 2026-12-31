@@ -33,9 +33,8 @@ Thus there is one contract for deterministic and nondeterministic programs.
 same claim in both models.
 
 For `G_IMPLICIT_DEF`, `pick` gives one value to all reads of a definition. LLVM
-`undef` can give each read another value. The importer
-(`integration/region_choice.py`, `sharing`) reports each program for which the
-two readings can differ. Such a program must not get a function verdict.
+`undef` can give each read another value. A program for which the two readings
+can differ must not get a function verdict from this model.
 
 This file adds only the sites. The meaning of each other instruction, its flags
 and its traps are `Inst.exec`, and a branch on poison is undefined by `Jump.exec`.
@@ -1184,8 +1183,7 @@ theorem ChoiceProgram.not_refines_of_refutes {old new : ChoiceProgram} {z : Regs
 
 /-! ## Report
 
-`integration/region_choice.py` computes the same documents from the bound
-`FlowGraph/v1` files. -/
+The JSON form of a program with sites. -/
 
 def ChoiceInst.json : ChoiceInst → Json
   | .det i => i.json

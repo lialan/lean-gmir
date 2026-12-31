@@ -8,8 +8,8 @@ claim uses `FixOp.inRange`, which needs that the floor AND the ceiling fit (GMIR
 two are not the same predicate: the floor of 15 / 2 at the scale 0 is 7 and fits into four signed bits, but the ceiling 8 does not.
 
 * `fits_of_inRange`: the condition of a function claim is the stronger one.
-* `unsignedZeroBoth`, `maskedBoth`, `signedExtendBoth`, `signedConstantBoth`: each form that `integration/models.py` accepts
-  (`quotient_fits`) has a result in both directions. So a standalone claim has no operands that a function claim excludes. -/
+* `unsignedZeroBoth`, `maskedBoth`, `signedExtendBoth`, `signedConstantBoth`: each form that a standalone rewrite can have
+  (GMIR/FixedRange.lean) has a result in both directions. So a standalone claim has no operands that a function claim excludes. -/
 
 namespace GMIR.FixedDivision
 

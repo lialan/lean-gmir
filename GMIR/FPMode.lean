@@ -64,7 +64,6 @@ def oddSingle (x r : Nat) : Nat :=
     compares it with the operand. If the two values differ, it makes the last bit of the `f32` result odd. Then a second
     `G_FPTRUNC` rounds that result to `bf16`. The second one has its own choice, which is in `castAt`. If no mode changes the
     `f32` value, the two steps are one rounding (the lowering cites Boldo and Melquiond, "When double rounding is odd").
-    tests/float_model.py calculates each step.
 
     A mode can change the `f32` value only if it is subnormal. Then the comparison reads a zero, but the operand is not
     zero. So the lowering adds one to an even result, also if that result was exact or was rounded up.

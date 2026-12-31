@@ -4,8 +4,8 @@ namespace GMIR.Freeze
 
 /-- Each observation reads one live-in lane through a particular freeze
     definition. A missing live-in represents an implicit definition that only
-    this freeze reads. `integration/frozen.py` refuses a definition that several
-    freezes read, because `ChoiceProgram` gives them one value. -/
+    this freeze reads. This model has no definition that several freezes
+    read, because `ChoiceProgram` gives them one value. -/
 structure Read where
   input : Option Nat
   choice : Nat

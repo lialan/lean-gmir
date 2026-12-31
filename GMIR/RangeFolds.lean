@@ -4,7 +4,7 @@ import Lean
 /-!
 Folds of operations that have a result on a range of operands only (Phase 2.7, B2 and B3).
 
-`integration/proof.py` writes a proof with `rangeCases` and `rangeFold` for a local statement with a
+`rangeCases` and `rangeFold` are for a statement with a
 bit field whose offset or size comes from a register (`dynamicField`), or with a fixed-point
 multiplication with the scale zero. Both sides then become functions on natural numbers or on bits.
 

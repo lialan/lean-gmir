@@ -5,8 +5,8 @@ import GMIR.Fields
 Two facts about `Expr.eval` that the composition of Phase 2 needs.
 
 * Monotonicity. If each register that an expression reads is refined, the
-  value is refined. It holds for the operations of
-  `integration/families/`; `Expr.monoOn` is false for the others.
+  value is refined. It holds for each operation for which
+  `Expr.monoOn` is true.
   `freeze` and `G_IMPLICIT_DEF` are not expressions and are not monotone.
 * Substitution. Symbolic execution of a region gives one expression for each
   output, and its value is the value that the instructions compute.

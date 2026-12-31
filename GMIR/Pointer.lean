@@ -4,8 +4,8 @@ import GMIR.MemoryEffect
 /-!
 Pointers, objects, conversions and alignment (28A01 to 28A08).
 
-An address is a bit vector of the pointer width. `integration/region_pointer.py`
-replaces each supported pointer operation by integer operations on addresses.
+An address is a bit vector of the pointer width. A program has
+integer operations on addresses in the place of each supported pointer operation.
 The theorems here give the reasons for these replacements and their limits:
 
 * `ptrAdd` adds in the index width and keeps the higher bits. It is the integer

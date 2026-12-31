@@ -4,7 +4,7 @@ import Lean.Elab.Tactic
 /-!
 The condition of a value flag (Phase 2.9, C2).
 
-`integration/float_flags.py` writes `nnan`, `ninf` and `nneg` as `bad`, `nuw G_ADD bad, bad` on `i1`, and a G_SELECT with that sum
+A program states `nnan`, `ninf` and `nneg` with three instructions: `bad`, `nuw G_ADD bad, bad` on `i1`, and a G_SELECT with that sum
 as its condition. `guard_select` says what the three instructions do: poison if `bad` is 1, else the value.
 
 `fpGuard` puts `unlessBit` in the place of the last two and splits on its condition one time. So a proof does not split on the

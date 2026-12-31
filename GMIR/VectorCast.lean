@@ -11,7 +11,7 @@ has the lowest bits. GMIR.Endian adapts this tree to either lane order.
 `Lanes.regroup` is the typed operation. A lane of the result is poison if one of
 its bits comes from a poison lane, and else it has exactly the bits at its place.
 `Cast.lower_sound` proves that the instructions of the importer
-(`integration/region_vector_ops.py`) compute it, for each number of lanes, each
+compute it, for each number of lanes, each
 width and each poison lane: a split of each lane into equal pieces with
 `G_LSHR` and `G_TRUNC`, and then levels of `G_MERGE_VALUES`.
 

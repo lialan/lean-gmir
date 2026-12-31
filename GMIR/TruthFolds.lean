@@ -4,8 +4,7 @@ import GMIR.Region
 Proof steps for truth values with more than one bit, and for comparisons whose signed and unsigned orders are equal
 (Phase 2.7, 27B08 and 27B13).
 
-The lemmas are about bit vectors of any width. The tactics that use them are in integration/pairs.py and
-integration/families/_orders.py. They are no part of a trusted statement: the kernel checks each proof.
+The lemmas are about bit vectors of any width. They are no part of a trusted statement: the kernel checks each proof.
 -/
 
 namespace GMIR.TruthFolds

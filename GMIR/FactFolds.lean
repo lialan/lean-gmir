@@ -7,7 +7,7 @@ Equations for local statements with premises (A01).
 premises. The equations of this file use a bound, disjoint masks or a power of two from a premise. They hold
 for each width. `factFold` closes one goal with them.
 
-A statement over few bits needs no equation: `integration/proof.py` lets the kernel evaluate each operand.
+A statement over few bits needs no equation: the kernel can evaluate each operand.
 -/
 
 namespace GMIR.FactFolds

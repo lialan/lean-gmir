@@ -4,7 +4,7 @@ import GMIR.MemoryResize
 /-!
 Proof rules for bulk operations of fixed length (Phase 2.8, D1).
 
-`integration/region_bulk.py` writes a copy as one load and one store of the complete range, and a fill as one store.
+A program has a copy as one load and one store of the complete range, and a fill as one store.
 `MemoryBulkSpec.lean` states what the operations mean and proves that these instructions compute it. So a bulk operation has
 no second semantics of memory.
 
