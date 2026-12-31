@@ -2704,6 +2704,8 @@ struct Session {
       require(fs::create_directories(opt.out, Error),
               "new output directory required");
     }
+    if (!opt.NoCache && opt.sources.size() > 1)
+      ImportDir = scratch / "imports";
     A Rows;
     Verdict Summary;
     unsigned Invalid = 0, Errors = 0;
@@ -2813,6 +2815,8 @@ struct Session {
         Explain = true;
       } else if (Arg == "--strict-ci" && Proof) {
         opt.strict = true;
+      } else if (Arg == "--no-cache" && Verify) {
+        opt.NoCache = true;
       } else if (Arg == "--strict" && Replay) {
         StrictReplay = true;
       } else {
@@ -4175,7 +4179,7 @@ int mainImpl(int argc, char **argv) {
   }
   if (o.command == "verify" && argc == 3 && StringRef(argv[2]) == "--help") {
     outs()
-        << "usage: gmir verify FILE... [--equiv] [--explain]\n"
+        << "usage: gmir verify FILE... [--equiv] [--explain] [--no-cache]\n"
            "       gmir verify --mir-checks TEST.mir [--equiv | --diff-only]\n"
            "       gmir verify --pr NUMBER... [--pr-tools FILE | --base-llc "
            "FILE --head-llc "

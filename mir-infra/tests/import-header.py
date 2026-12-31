@@ -48,6 +48,10 @@ esac
 
         check("first", claim)
         assert (root / "saved").read_bytes() == imports
+        for mode in (b"propose none", b"propose (some 1)", b"record 63 0x2"):
+            query = imports + b"run_cmd GMIR.Separate." + mode + b"\n" + claim[len(imports):]
+            check("first", query, source=query)
+        check("first", b"PLAIN\n", source=imports + b"import Lean\nopen GMIR\n")
         check("first", b"PLAIN\n", source=b"import GMIR\n")
         check("first", b"Claim.lean:4:1: error: unsolved goals\n", "reject", 1)
         check("first", b"MODEL\n", "timeout", 124)

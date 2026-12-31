@@ -9,6 +9,9 @@ import time
 
 ROOT = Path(__file__).resolve().parents[1]
 IMPORTS = b"import GMIR\nimport GMIR.Simulation\n"
+# The driver inserts the witness mode after the imports and before open GMIR.
+CLAIM_PREFIXES = (IMPORTS + b"open GMIR", IMPORTS + b"run_cmd GMIR.Separate.propose ",
+                  IMPORTS + b"run_cmd GMIR.Separate.record ")
 
 
 def not_started(program, cause):
@@ -131,7 +134,7 @@ def run():
             limit = int(sys.argv[2]) if len(sys.argv) >= 3 else 90
             if limit < 1:
                 return 2
-            if len(sys.argv) == 5 and source.startswith(IMPORTS + b"open GMIR"):
+            if len(sys.argv) == 5 and source.startswith(CLAIM_PREFIXES):
                 started = time.monotonic()
                 status = with_imports(cmd, limit, Path(sys.argv[4]))
                 if status is not None:
