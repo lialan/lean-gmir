@@ -32,8 +32,12 @@ define i32 @asm(i32 %x) {
   %r = call i32 asm sideeffect "mov $0, $1; ldr wzr, [sp]", "=r,r"(i32 %x)
   ret i32 %r
 }
+define i32 @tied(i32 %x, i32 %y) {
+  %r = call i32 asm sideeffect "add $0, $0, $2", "=r,0,r"(i32 %x, i32 %y)
+  ret i32 %r
+}
 """
-NAMES = {"branch", "frame", "constant", "asm"}
+NAMES = {"branch", "frame", "constant", "asm", "tied"}
 # An IR value has a name in a dump, but no definition.
 LOAD = """target triple = "aarch64-unknown-linux-gnu"
 define i32 @load(ptr %p) {
@@ -113,6 +117,11 @@ if __name__ == "__main__" and sys.argv[1] == "prove":
     assert [block["irBlock"] for block in functions["branch"]["blocks"]] == ["%ir-block.entry", '%ir-block."then a"', "%ir-block.exit"]
     # The dump gives the place of an object from the stack pointer, and the text of inline assembly does not change.
     assert functions["frame"]["frameObjects"]["%fixed-stack.0"]["spOffset"] == 72 and "offset" not in functions["frame"]["frameObjects"]["%stack.0"]
+
+    # The number in `tiedto:$0` is an operand and not a register. The other registers of the function select the target.
+    assert "tiedto:$0" in log
+    function, = analyze(log, "--function", "tied")["functions"].values()
+    assert facts(function) == expected["tied"]
 
     # The complete log has LLVM IR and functions after the register allocation. A pass selects one snapshot of each function.
     _, log = compile_ir(IR, "-print-after-all")

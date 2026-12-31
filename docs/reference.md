@@ -341,8 +341,7 @@ A dump can have one of these forms:
   `(load (i32) from %ir.p)`, a global or metadata other than a debug location. The parser also does not read the
   type `ppcf128` and the register mask of a call, although LLVM prints them. Use
   `llc -stop-after=PASS` to get YAML MIR with the LLVM IR for such a function.
-- If the tool cannot find the target from the registers and opcodes, supply `--mtriple`. This is always
-  necessary for inline assembly with a tied operand (`tiedto:$0`).
+- If the tool cannot find the target from the registers and opcodes, supply `--mtriple`.
 
 The output has the status `ANALYZED` and one entry for each function in
 `functions`. To find the instruction that defines `%5`, follow the first

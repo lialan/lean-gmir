@@ -74,7 +74,13 @@ static StringRef inferIndexTarget(StringRef Text, StringRef Layout) {
         Rest = lexMIToken(Rest, Token, [](const char *, const Twine &Message) {
           report_fatal_error(Message, false);
         });
-        if (Token.is(MIToken::NamedRegister) && Token.stringValue() != "noreg")
+        // The number of a tied inline assembly operand is not a register.
+        bool Tied = Token.is(MIToken::NamedRegister) &&
+                    StringRef(Body->getValue().data(),
+                              Token.range().data() - Body->getValue().data())
+                        .ends_with("tiedto:");
+        if (Token.is(MIToken::NamedRegister) && !Tied &&
+            Token.stringValue() != "noreg")
           Registers.insert(Token.stringValue().upper());
         // A dump omits the triple. For a plain scalar COPY the destination
         // constrains the physical register class (e.g. W0 on MIPS vs AArch64).
