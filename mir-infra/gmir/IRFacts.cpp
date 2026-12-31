@@ -31,16 +31,114 @@
 namespace mir {
 namespace {
 constexpr StringLiteral EndedMemory = "the private memory of an entry function";
+constexpr StringLiteral UnwrittenMemory =
+    "a load of private memory that the entry function did not write";
+
+// The kernels and the shaders. Their private memory begins and ends with them.
+bool isEntryConvention(CallingConv::ID Convention) {
+  switch (Convention) {
+  case CallingConv::AMDGPU_KERNEL:
+  case CallingConv::SPIR_KERNEL:
+  case CallingConv::AMDGPU_VS:
+  case CallingConv::AMDGPU_LS:
+  case CallingConv::AMDGPU_HS:
+  case CallingConv::AMDGPU_ES:
+  case CallingConv::AMDGPU_GS:
+  case CallingConv::AMDGPU_PS:
+  case CallingConv::AMDGPU_CS:
+    return true;
+  default:
+    return false;
+  }
+}
+
+// The width of a return register, or nothing if its name does not show it.
+std::optional<unsigned> registerBits(StringRef Name, const Triple &Target) {
+  unsigned Index;
+  auto Numbered = [&](StringRef Prefix) {
+    StringRef Rest = Name;
+    return Rest.consume_front(Prefix) && !Rest.getAsInteger(10, Index);
+  };
+  if (Target.isAMDGPU()) {
+    unsigned Words = Name.count("VGPR") + Name.count("SGPR");
+    if (!Words)
+      return std::nullopt;
+    return Name.contains("_LO16") || Name.contains("_HI16") ? 16 : 32 * Words;
+  }
+  if (Target.isAArch64()) {
+    const std::pair<const char *, unsigned> Widths[] = {
+        {"W", 32}, {"X", 64}, {"B", 8},  {"H", 16},
+        {"S", 32}, {"D", 64}, {"Q", 128}};
+    for (const auto &Width : Widths)
+      if (Numbered(Width.first))
+        return Width.second;
+    return std::nullopt;
+  }
+  if (!Target.isRISCV())
+    return std::nullopt;
+  if (Numbered("X"))
+    return Target.isRISCV64() ? 64 : 32;
+  const std::pair<const char *, unsigned> Suffixes[] = {
+      {"_H", 16}, {"_W", 32}, {"_F", 32}, {"_D", 64}, {"_Q", 128}};
+  for (const auto &Suffix : Suffixes)
+    if (Name.consume_back(Suffix.first))
+      return Numbered("X") || Numbered("F")
+                 ? std::optional<unsigned>(Suffix.second)
+                 : std::nullopt;
+  return std::nullopt;
+}
 
 // What the two bodies do. A fact about an effect that no body has is harmless.
 struct BodyUse {
   bool Loads = false, Stores = false, Ordered = false, Calls = false,
-       Loops = false, PrivateStores = false;
+       Loops = false, PrivateStores = false, UnwrittenLoads = false,
+       Traps = false, Undefined = false, Intrinsics = false, Blocks = false;
+  std::set<std::string> Inputs;
   bool memory() const { return Loads || Stores; }
+  // An undefined result is the only difference that needs the old result: no
+  // other observation, trap or endless execution can differ. Each value is
+  // defined or poison as a whole.
+  bool onlyResult() const {
+    return !memory() && !Calls && !Traps && !Blocks && !Undefined &&
+           !Intrinsics;
+  }
+  bool reads(StringRef Register) const {
+    return llvm::any_of(Inputs, [&](StringRef Input) {
+      SmallVector<StringRef> Parts;
+      Input.split(Parts, '_');
+      return llvm::is_contained(Parts, Register);
+    });
+  }
+  bool readsKind(StringRef Prefix) const {
+    return llvm::any_of(
+        Inputs, [&](StringRef Input) { return Input.starts_with(Prefix); });
+  }
   void add(const O &Facts) {
+    // The bytes behind each address register that the function wrote.
+    std::map<uint64_t, uint64_t> Written;
+    bool OneBlock = array(Facts, "blocks").size() == 1;
+    Blocks |= !OneBlock;
     for (const auto &Row : array(Facts, "mi")) {
       const auto &MI = obj(Row);
       bool Return = flag(MI, "return");
+      std::string Mnemonic = str(MI, "mnemonic");
+      StringRef Name = Mnemonic;
+      const auto &Operands = array(MI, "operands");
+      Traps |= isDivision(Name);
+      Intrinsics |= Name.starts_with("G_INTRINSIC") || Name == "INLINEASM";
+      Undefined |= Name.ends_with("IMPLICIT_DEF") || Name == "G_ANYEXT";
+      for (const auto &Op : Operands) {
+        Undefined |= obj(Op).getBoolean("undef").value_or(false);
+        if (const auto *Mask = obj(Op).getArray("shuffleMask"))
+          Undefined |= llvm::any_of(*Mask, [](const V &Lane) {
+            return Lane.getAsInteger().value_or(-1) < 0;
+          });
+      }
+      // A plain access has the value and then the address.
+      std::optional<int64_t> Address;
+      if (Name == "G_STORE" || Name == "G_LOAD" || Name == "G_SEXTLOAD" ||
+          Name == "G_ZEXTLOAD")
+        Address = obj(Operands[1]).getInteger("vreg");
       Loads |= flag(MI, "load") && !Return;
       Stores |= flag(MI, "store") && !Return;
       Calls |= flag(MI, "call");
@@ -51,10 +149,23 @@ struct BodyUse {
         Stores |= (Flags & MachineMemOperand::MOStore) != 0;
         Ordered |=
             (Flags & MachineMemOperand::MOVolatile) || num(Mem, "success");
-        PrivateStores |= (Flags & MachineMemOperand::MOStore) &&
-                         num(Mem, "addressSpace") == AMDGPUAS::PRIVATE_ADDRESS;
+        if (num(Mem, "addressSpace") != AMDGPUAS::PRIVATE_ADDRESS)
+          continue;
+        uint64_t Bytes = 0;
+        bool Known = OneBlock && Address && Mem.getString("bytes") &&
+                     !Mem.getString("bytes")->getAsInteger(10, Bytes);
+        if (Flags & MachineMemOperand::MOLoad)
+          UnwrittenLoads |= !Known || Written[*Address] < Bytes;
+        if (Flags & MachineMemOperand::MOStore) {
+          PrivateStores = true;
+          if (Known)
+            Written[*Address] = std::max(Written[*Address], Bytes);
+        }
       }
     }
+    for (const auto &B : array(Facts, "blocks"))
+      for (const auto &Input : array(obj(B), "live"))
+        Inputs.insert(str(obj(Input), "reg"));
     // Each cycle has an edge to a block with the same or a smaller position.
     std::map<unsigned, unsigned> Position;
     const auto &Blocks = array(Facts, "blocks");
@@ -89,6 +200,45 @@ struct Reader {
   void open(Attribute Attr, const std::string &Text) {
     auto *Ty = Attr.isTypeAttribute() ? Attr.getValueAsType() : nullptr;
     open(Text, !Ty || !hasNamedType(Ty));
+  }
+
+  // The bits of a value without the padding of a structure.
+  uint64_t valueBits(Type *Ty) const {
+    if (Ty->isStructTy() || Ty->isArrayTy()) {
+      uint64_t Sum = 0, Count = Ty->isArrayTy() ? Ty->getArrayNumElements() : 1;
+      for (Type *Part : Ty->subtypes())
+        Sum += valueBits(Part);
+      return Sum * Count;
+    }
+    return F.getDataLayout().getTypeSizeInBits(Ty).getKnownMinValue();
+  }
+  // The type fills its registers, and the return registers have no other bits.
+  // A calling convention can put a small value of each type in a wider register
+  // with any high bits. A register of an unknown width does not count as full.
+  bool fillsReturn(const O &Facts) const {
+    auto *Ty = F.getReturnType();
+    if (!fillsRegisters(Ty))
+      return false;
+    if (Ty->isVoidTy() || isa<ScalableVectorType>(Ty))
+      return true;
+    for (const auto &Row : array(Facts, "mi")) {
+      if (!flag(obj(Row), "return"))
+        continue;
+      uint64_t Bits = 0;
+      for (const auto &V : array(obj(Row), "operands")) {
+        const auto &Op = obj(V);
+        if (!Op.getBoolean("implicit").value_or(false) || !Op.get("phys") ||
+            Op.getBoolean("def").value_or(false))
+          continue;
+        auto Width = registerBits(str(Op, "phys"), Target);
+        if (!Width)
+          return false;
+        Bits += *Width;
+      }
+      if (Bits > valueBits(Ty))
+        return false;
+    }
+    return true;
   }
 
   // The value uses each bit of its registers.
@@ -163,10 +313,10 @@ struct Reader {
 
   bool harmlessResult(Attribute Attr, Type *Ty) const {
     switch (Attr.getKindAsEnum()) {
-    // A difference needs a defined old result. If the value has more than one
-    // register, a poison part makes the behavior of the old side undefined.
+    // An undefined or poison bit makes the behavior of the old side undefined.
+    // A difference of one register needs an old result without poison.
     case Attribute::NoUndef:
-      return oneRegister(Ty);
+      return oneRegister(Ty) && Use.onlyResult();
     // The caller can read the extended bits, so they are an observation.
     case Attribute::ZExt:
     case Attribute::SExt:
@@ -230,15 +380,31 @@ struct Reader {
         "min-legal-vector-width", "no-jump-tables", "amdgpu-agpr-alloc",
         "amdgpu-num-sgpr", "amdgpu-num-vgpr", "amdgpu-waves-per-eu",
         "amdgpu-stack-objects", "amdgpu-calls", "amdgpu-memory-bound",
-        "amdgpu-wave-limiter", "amdgpu-max-num-workgroups",
-        "uniform-work-group-size",
+        "amdgpu-wave-limiter", "uniform-work-group-size",
         // The model does not observe the exception flags.
         "no-trapping-math"};
     StringRef Name = Attr.getKindAsString();
-    // The body names each register that it reads. A workitem number without
-    // its complete range has no binding (Binding.cpp).
-    if (Name.starts_with("amdgpu-no-") || Name == "amdgpu-flat-work-group-size")
+    // The body names each register that it reads.
+    if (Name.starts_with("amdgpu-no-"))
       return true;
+    // These limit the numbers in some input registers. The intrinsic for a
+    // workitem number needs the complete range (Binding.cpp).
+    bool Entry = isEntryConvention(F.getCallingConv());
+    if (Name == "amdgpu-flat-work-group-size") {
+      auto [Low, High] = Attr.getValueAsString().split(',');
+      unsigned Least, Most;
+      if (!Low.trim().getAsInteger(10, Least) &&
+          !High.trim().getAsInteger(10, Most) && Least <= 1 && Most >= 1024)
+        return true;
+      return Entry ? !Use.reads("VGPR0") && !Use.reads("VGPR1") &&
+                         !Use.reads("VGPR2")
+                   : !Use.reads("VGPR31");
+    }
+    if (Name == "amdgpu-max-num-workgroups")
+      return !Use.Intrinsics && !Use.readsKind("TTMP") &&
+             (Entry ? !Use.readsKind("SGPR")
+                    : !Use.reads("SGPR12") && !Use.reads("SGPR13") &&
+                          !Use.reads("SGPR14"));
     // A permission for all operations is a fact only if it is on.
     if (Name.ends_with("-fp-math") || Name == "less-precise-fpmad")
       return Name != "denormal-fp-math" && Attr.getValueAsString() == "false";
@@ -302,36 +468,33 @@ struct Reader {
     // a scalable vector (Binding.cpp).
     case Attribute::DenormalFPEnv:
     case Attribute::VScaleRange:
-    // The search uses no access to address 0 (access in Separate/Path.lean).
-    case Attribute::NullPointerIsValid:
       return true;
+    case Attribute::NullPointerIsValid:
+      return !Use.memory();
     default:
       return false;
     }
   }
 
   void convention() {
-    switch (F.getCallingConv()) {
+    auto Convention = F.getCallingConv();
+    if (isEntryConvention(Convention)) {
+      PrivateEnds = Use.PrivateStores;
+      // The first content of private memory is undefined, but the claim gives
+      // it a value.
+      if (Use.UnwrittenLoads)
+        Open.insert(UnwrittenMemory.str());
+      return;
+    }
+    switch (Convention) {
     // The convention selects the registers, and the body names the registers.
     case CallingConv::C:
     case CallingConv::Fast:
     case CallingConv::Cold:
     case CallingConv::AMDGPU_Gfx:
       return;
-    // The private memory of a wave ends with the shader or the kernel.
-    case CallingConv::AMDGPU_KERNEL:
-    case CallingConv::SPIR_KERNEL:
-    case CallingConv::AMDGPU_VS:
-    case CallingConv::AMDGPU_LS:
-    case CallingConv::AMDGPU_HS:
-    case CallingConv::AMDGPU_ES:
-    case CallingConv::AMDGPU_GS:
-    case CallingConv::AMDGPU_PS:
-    case CallingConv::AMDGPU_CS:
-      PrivateEnds = Use.PrivateStores;
-      return;
     default:
-      Open.insert("calling convention " + std::to_string(F.getCallingConv()));
+      Open.insert("calling convention " + std::to_string(Convention));
     }
   }
 
@@ -570,6 +733,12 @@ struct ModuleCache::Entry {
 ModuleCache::ModuleCache() = default;
 ModuleCache::~ModuleCache() = default;
 
+static std::string typeText(Type *Ty) {
+  std::string Text;
+  raw_string_ostream(Text) << *Ty;
+  return Text;
+}
+
 // Return null if the text has no module.
 const Module *ModuleCache::parse(const std::string &Text) {
   auto &Slot = Entries[Text];
@@ -659,16 +828,14 @@ IRFacts readIRFacts(const Pair &P, bool Interface, ModuleCache &Modules,
       // The caller does not read the register bits above a narrow result.
       auto *Ty = F->getReturnType();
       auto Attrs = F->getAttributes();
-      if (!Interface && !Read.fillsRegisters(Ty) &&
+      if (!Interface && !Read.fillsReturn(object(*Sides[I], "facts")) &&
           !Attrs.hasRetAttr(Attribute::ZExt) &&
           !Attrs.hasRetAttr(Attribute::SExt)) {
         unsigned Bits = Ty->getPrimitiveSizeInBits();
         if (Bits && Bits < 64 && !Ty->isVectorTy()) {
-          Result.ResultBits = Bits;
+          Result.ResultBits = std::min(Bits, Result.ResultBits.value_or(Bits));
         } else {
-          std::string Text;
-          raw_string_ostream(Text) << *Ty;
-          Text = "the unused register bits of a result " + Text;
+          auto Text = "the unused register bits of a result " + typeText(Ty);
           Open.insert(Text);
           if (Parsed[0] != Parsed[1] && Reader::hasNamedType(Ty))
             Unlike.insert(Text);
@@ -694,6 +861,25 @@ IRFacts readIRFacts(const Pair &P, bool Interface, ModuleCache &Modules,
     Open.insert(Shared[I].begin(), Shared[I].end());
     Result.Open[I].assign(Open.begin(), Open.end());
     Result.Unlike[I].assign(Unlike.begin(), Unlike.end());
+  }
+  // Two integers can differ in the width, and the smaller width counts. For two
+  // other types the caller does not read the same bits.
+  if (Functions[0] && Functions[1]) {
+    auto *Left = Functions[0]->getReturnType();
+    auto *Right = Functions[1]->getReturnType();
+    auto L = typeText(Left), R = typeText(Right);
+    if (Left->isIntegerTy() && Right->isIntegerTy()) {
+      if (L != R && !Interface)
+        Result.ResultBits =
+            std::min({Left->getIntegerBitWidth(), Right->getIntegerBitWidth(),
+                      Result.ResultBits.value_or(Left->getIntegerBitWidth())});
+      if (Result.ResultBits.value_or(0) >= 64)
+        Result.ResultBits.reset();
+    } else if (L != R ||
+               (Parsed[0] != Parsed[1] && Reader::hasNamedType(Left))) {
+      for (auto &Side : Result.Open)
+        Side.push_back("the different result types " + L + " and " + R);
+    }
   }
   Result.PrivateEnds = Ends[0] && Ends[1];
   for (unsigned I : {0u, 1u})

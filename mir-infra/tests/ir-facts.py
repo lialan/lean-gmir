@@ -76,6 +76,20 @@ def loop(value, test="G_ICMP intpred(eq), %0, %1"):
             f"%9:_(i32) = G_CONSTANT i32 {value}", RETURN[0], "S_ENDPGM 0, implicit $vgpr0"]
 
 
+def low(register, masks):
+    """The low bits of one input register."""
+    return [[f"liveins: ${register}", f"%0:_(i32) = COPY ${register}", f"%1:_(i32) = G_CONSTANT i32 {mask}", "%9:_(i32) = G_AND %0, %1", *RETURN]
+            for mask in masks]
+
+
+def private(first, end="S_ENDPGM 0"):
+    """Load private bytes and store them, or zero, in global memory. Fill other private bytes before."""
+    head = ["liveins: $vgpr0, $vgpr1, $vgpr2_vgpr3, $vgpr4", "%0:_(p5) = COPY $vgpr0", "%1:_(i32) = COPY $vgpr1",
+            "%2:_(p1) = COPY $vgpr2_vgpr3", "%5:_(p5) = COPY $vgpr4", "%6:_(i8) = G_CONSTANT i8 0", "%7:_(i32) = G_CONSTANT i32 4",
+            "G_MEMSET %5(p5), %6(i8), %7(i32), 0 :: (store (i32), addrspace 5)", *first, "%3:_(i32) = G_LOAD %0 :: (load (i32), addrspace 5)", "%4:_(i32) = G_CONSTANT i32 0"]
+    return [[*head, f"G_STORE {value}, %2 :: (store (i32), addrspace 1)", end] for value in ("%3", "%4")]
+
+
 WRONG = add(1), add(2)
 EQUAL = add(1), [*WORD, "%1:_(i32) = G_CONSTANT i32 1", "%9:_(i32) = G_ADD %1, %0", *RETURN]
 NULL = ([*WORD, "%1:_(i32) = G_CONSTANT i32 0", "%2:_(i1) = G_ICMP intpred(eq), %0(i32), %1", "%9:_(i32) = G_ZEXT %2(i1)", *RETURN],
@@ -89,6 +103,14 @@ ACCESS = "!range !"
 COMPARE = "the tool cannot compare a fact of the LLVM IR between the two sides: "
 KEEPS = "no counterexample in which the old side keeps a fact of the LLVM IR: "
 HIGH = ([*WORD, "%1:_(i32) = G_CONSTANT i32 65535", "%9:_(i32) = G_AND %0, %1", *RETURN], [*WORD, "%9:_(i32) = COPY %0", *RETURN])
+BYTE = ([*WORD, "%1:_(i32) = G_CONSTANT i32 255", "%9:_(i32) = G_AND %0, %1", *RETURN], HIGH[1])
+NAN = [*WORD, "%5:_(i16) = G_TRUNC %0(i32)", "%6:_(f16) = G_BITCAST %5(i16)", "%7:_(f16) = G_FCONSTANT half 0xH7E00",
+       "%8:_(f16) = G_FADD %6, %7"]
+UNDEFINED = ([*NAN, "%1:_(i32) = G_IMPLICIT_DEF", "%2:_(i32) = G_CONSTANT i32 1", "%9:_(i32) = G_AND %1, %2", *RETURN],
+             [*NAN, "%9:_(i32) = G_CONSTANT i32 5", *RETURN])
+GROUP = '"amdgpu-flat-work-group-size"="1,%d"'
+GROUPS = '"amdgpu-max-num-workgroups"="4,4,4"'
+UNWRITTEN = "a load of private memory that the entry function did not write"
 WORDS = "ptr addrspace(5) {}%p, i32 %x"
 FIVE = "dead_on_return(4) "
 RANGE = "range(i32 0, 10) of argument 0"
@@ -147,6 +169,18 @@ CASES = {
     "result_noundef": ("noundef i64", "i64 %x", "", (pair(1, 1), pair(2, 1)), R, None),
     "result_noundef_never": ("noundef i64", "i64 %x", "", (pair(1, 32), pair(2, 32)), N, KEEPS + "noundef of the result"),
     "result_poison": ("i64", "i64 %x", "", (pair(1, 32), pair(2, 32)), R, None),
+    # An undefined bit in a noundef result makes the behavior of the old side undefined.
+    "undefined_noundef": ("noundef i32", "i32 %x", "", UNDEFINED, N, "noundef of the result"),
+    "undefined_plain": ("i32", "i32 %x", "", UNDEFINED, R, None),
+    # The attribute limits the numbers in an input register that the body reads.
+    "group_size": ("i32", "", GROUP % 64, low("vgpr31", (1023, 63)), N, GROUP % 64),
+    "group_size_full": ("i32", "", GROUP % 1024, low("vgpr31", (1023, 63)), R, None),
+    "group_size_unused": ("i32", "i32 %x", GROUP % 64, WRONG, R, None),
+    "group_count": ("i32", "", GROUPS, low("sgpr12", (1023, 3)), N, GROUPS),
+    "group_count_plain": ("i32", "", "", low("sgpr12", (1023, 3)), R, None),
+    "group_count_unused": ("i32", "i32 %x", GROUPS, WRONG, R, None),
+    "null_valid": ("void", WORDS.format(""), "null_pointer_is_valid", DEAD, N, "null_pointer_is_valid"),
+    "null_valid_unused": ("i32", "i32 %x", "null_pointer_is_valid", WRONG, R, None),
     "noreturn": ("i32", "i32 %x", "noreturn", WRONG, N, "noreturn"),
     "strictfp": ("i32", "i32 %x", "strictfp", WRONG, N, "strictfp"),
     "straight": ("i32", "i32 %x", "mustprogress nofree norecurse nosync nounwind willreturn memory(none)", WRONG, R, None),
@@ -165,10 +199,19 @@ CASES = {
     "function_private": ("void", "", "", (stores("%1", "SI_RETURN"), stores("%3", "SI_RETURN")), R, None),
     "kernel_global": ("amdgpu_kernel void", "ptr addrspace(1) %p, i32 %x", "",
                       (store("%1", 1, end="S_ENDPGM 0"), store("%2", 1, end="S_ENDPGM 0")), R, None),
+    # The first bytes of the private memory of a kernel are undefined, but a caller gives a function its private memory.
+    "kernel_unwritten": ("amdgpu_kernel void", "", "", private([]), N, UNWRITTEN),
+    "kernel_written": ("amdgpu_kernel void", "", "", private(["G_STORE %1, %0 :: (store (i32), addrspace 5)"]), R, None),
+    "function_unwritten": ("void", "", "", private([], "SI_RETURN"), R, None),
     # The caller does not read the high half of a register with an i16.
     "narrow_high": ("i16", "i32 %x", "", HIGH, N, "the results can be equal in the 16 bits of the IR result type"),
     "narrow_low": ("i16", "i32 %x", "", WRONG, R, None),
     "narrow_extended": ("zeroext i16", "i32 %x", "", HIGH, R, None),
+    # The smaller width of two integer types counts. The tool cannot compare the results of two other types.
+    "two_widths": (["i8", "i16"], "i32 %x", "", BYTE, N, "the results can be equal in the 8 bits of the IR result type"),
+    "two_widths_new": (["i16", "i8"], "i32 %x", "", BYTE, N, "the results can be equal in the 8 bits of the IR result type"),
+    "two_widths_low": (["i8", "i16"], "i32 %x", "", WRONG, R, None),
+    "two_types": (["i32", "float"], "i32 %x", "", WRONG, N, "the different result types i32 and float"),
     # The two sides have different IR parts. A fact of only the old side cannot make a proof wrong.
     "old_only": ("i32", ["i32 range(i32 0, 10) %x", "i32 %x"], "", EQUAL, P, None),
     "new_only": ("i32", ["i32 %x", "i32 range(i32 0, 10) %x"], "", EQUAL, N, "only the target side has a fact"),
@@ -241,7 +284,7 @@ def write():
     for side, path in enumerate(paths):
         heads, groups, bodies = [], [], []
         for index, (name, (result, args, attributes, code, *_)) in enumerate(CASES.items()):
-            args, attributes = (x[side] if isinstance(x, list) else x for x in (args, attributes))
+            result, args, attributes = (x[side] if isinstance(x, list) else x for x in (result, args, attributes))
             metadata, attributes = (attributes, "") if attributes.startswith("!") else ("", attributes)
             heads.append(f"  define {result} @{name}({args}) #{index} {metadata} {{ unreachable }}\n")
             # The control flow profile is for gfx1250.
@@ -255,6 +298,30 @@ def write():
         text = '--- |\n  target triple = "amdgcn-amd-amdhsa"\n' + "".join(heads + groups) + nodes + "...\n" + "".join(bodies)
         path.write_text(text)
     return paths
+
+
+# The calling convention puts each narrow result in a wider integer register, and the high bits have no meaning.
+NARROW = "the results can be equal in the 32 bits of the IR result type"
+SOFT = {"float": (N, NARROW), "i32": (N, NARROW), "i64": (R, None)}
+
+
+def soft():
+    paths = Path("ir-soft-old.mir"), Path("ir-soft-new.mir")
+    for path, code in zip(paths, (["%1:_(i64) = G_CONSTANT i64 4294967295", "%9:_(i64) = G_AND %0, %1"], ["%9:_(i64) = COPY %0"])):
+        heads = "".join(f"  define {x} @{x}_result(i64 %x) #0 {{ unreachable }}\n" for x in SOFT)
+        lines = ["liveins: $x10", "%0:_(i64) = COPY $x10", *code, "$x10 = COPY %9(i64)", "PseudoRET implicit $x10"]
+        body = "tracksRegLiveness: true\nbody: |\n  bb.0:\n" + "".join(f"    {x}\n" for x in lines)
+        path.write_text('--- |\n  target triple = "riscv64-unknown-linux-gnu"\n' + heads + '  attributes #0 = { "target-features"="-f,-d" }\n...\n'
+                        + "".join(f"---\nname: {x}_result\n{body}...\n" for x in SOFT))
+    return paths
+
+
+def check_soft(report):
+    rows = report["runs"][0]["functions"]
+    assert set(rows) == {x + "_result" for x in SOFT}, rows
+    for name, (status, fact) in SOFT.items():
+        row = rows[name + "_result"]
+        assert row["status"] == status and (fact is None or fact in row["reason"]), (name, row)
 
 
 def check(report):
@@ -273,6 +340,9 @@ if __name__ == "__main__":
         result = subprocess.run([gm, "diff", *write(), "--forward", "--strict-ci", "--output", "ir-facts"], stdout=subprocess.PIPE)
         assert result.returncode == 4, result.stdout
         check(json.loads(result.stdout))
+        result = subprocess.run([gm, "diff", *soft(), "--forward", "--output", "ir-soft"], stdout=subprocess.PIPE)
+        assert result.returncode == 4, result.stdout
+        check_soft(json.loads(result.stdout))
         for name, (_, _, wrong, _) in MACHINES.items():
             result = subprocess.run([gm, *machine(name), "--output", "ir-out-" + name], stdout=subprocess.PIPE)
             assert result.returncode == (4 if wrong == R else 0), (name, result.stdout)
@@ -281,6 +351,9 @@ if __name__ == "__main__":
         result = json.loads(subprocess.check_output([gm, "replay", "--strict", "--evidence", "ir-facts"]))
         assert result["status"] == "ACCEPTED", result
         check(json.loads(Path("ir-facts", "report.json").read_bytes()))
+        result = json.loads(subprocess.check_output([gm, "replay", "--strict", "--evidence", "ir-soft"]))
+        assert result["status"] == "ACCEPTED", result
+        check_soft(json.loads(Path("ir-soft", "report.json").read_bytes()))
         for name in MACHINES:
             result = json.loads(subprocess.check_output([gm, "replay", "--strict", "--evidence", "ir-out-" + name]))
             assert result["status"] == "ACCEPTED", result

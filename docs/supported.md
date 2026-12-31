@@ -507,7 +507,8 @@ in this table:
 | Target, CPU, features, data layout | LLVM reads them for the machine function. The claim depends on them. An AMDGPU function with both `+wavefrontsize32` and `+wavefrontsize64` is `UNSUPPORTED`, because LLVM selects no code for it. |
 | `denormal_fpenv`, `"amdgpu-ieee"`, `"amdgpu-dx10-clamp"`, `strictfp` | The floating-point profiles read them and refuse an environment that they do not support. |
 | `vscale_range` | The profile for a scalable vector refuses it. |
-| An integer result narrower than its register, without `zeroext` or `signext` | A counterexample must show a difference in the bits of the IR type. |
+| An integer or floating-point result narrower than its return register, without `zeroext` or `signext` | A counterexample must show a difference in the bits of the IR type. If the two sides return integers of different widths, the smaller width counts. For another narrow result, such as a structure, the fact is open. |
+| Two result types that are different and not both integers | The function cannot be `REFUTED`. |
 
 Each other fact is **open**, unless the tool has a reason why the fact cannot
 make a counterexample wrong. An open fact has these effects:
@@ -517,7 +518,10 @@ make a counterexample wrong. An open fact has these effects:
   `UNKNOWN`, and the reason names the fact. Examples are `dead_on_return`,
   `range`, `nonnull`, `align`, `dereferenceable`, `noalias`, `noreturn`, an
   attribute that the tool does not know, and `!range` or `!noalias` on a memory
-  access.
+  access. `null_pointer_is_valid` is open if a side has a memory access.
+  `"amdgpu-flat-work-group-size"` with a range smaller than 1 to 1024, and
+  `"amdgpu-max-num-workgroups"`, are open if a side reads an input register
+  that can have a workitem or workgroup number.
 - **The function can be `PROVED`.** The proof is for each input and for each
   observation, so it uses no such fact. There are two exceptions, and in both
   the verdict is `UNKNOWN`. The same is true for `LICENSED`.
@@ -551,7 +555,10 @@ These facts are harmless, so a function with them can be `REFUTED`:
 
 - `noundef` on an argument, because each physical live-in register is defined
 - `noundef` on a result that is in one register, because a counterexample needs a
-  defined old result
+  defined old result. This is true only if the function has one block, no memory
+  access, no call, no division, no intrinsic and no source of undefined bits
+  (`G_IMPLICIT_DEF`, `G_ANYEXT`, an `undef` operand). In each other function the
+  fact is open or stated.
 - `zeroext` or `signext` on an argument that fills its register, and on a result
 - a fact about memory, if no side has an access that it limits. An example is
   `memory(none)` or `noalias` for a function without a memory access.
@@ -571,6 +578,19 @@ because a flat pointer can name the same bytes. In a profile without this form
 of claim, for example one with volatile accesses, the fact is open. Each claim
 about memory has the text of this contract, so evidence for memory from a version
 without `hidden` does not replay. Make this evidence again.
+
+The private memory of a kernel or a shader also begins with it, and its first
+bytes are undefined. The claim gives them a value. So the function cannot be
+`REFUTED` if a side loads private bytes that it did not write before. The tool
+knows such a write only in a function with one block, with a `G_STORE` of at
+least the same size to the same address register.
+
+**Input registers without a fact.** The tool gives each physical input register
+each value. The hardware or the ABI can give only some values, for example 10
+bits for a workitem number, or an aligned pointer to the kernel arguments. If no
+attribute of the function states the limit, the tool does not know it, and the
+input of a counterexample can be a value that the hardware does not give. Read
+the input of a counterexample if the body reads such a register.
 
 A **module flag**, and an option in the recorded compiler commands of
 `gmir offline`, can also change the machine:
