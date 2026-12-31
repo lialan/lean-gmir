@@ -79,11 +79,14 @@ if sys.argv[1] == "prove":
                              "--output", "fptrunc"], capture_output=True)
     assert result.returncode == 6, (result.stdout, result.stderr)
     report = json.loads(result.stdout)
-    assert report["counts"] == {"PROVED": 4, "UNKNOWN": 2, "UNSUPPORTED": 2}
+    assert report["counts"] == {"PROVED": 4, "UNKNOWN": 3, "UNSUPPORTED": 1}
     for name, row in report["runs"][0]["functions"].items():
         assert row["pairCheck"] == "pass" and row["direction"] == "new_refines_old"
-        if name.endswith("_afn"):
+        if name == "test_fptrunc_s64_to_s16_afn":
+            # The flag is also on a G_ANYEXT.
             assert row["status"] == "UNSUPPORTED" and "flags" in row["reason"]
+        elif name.endswith("_afn"):
+            assert row["status"] == "UNKNOWN" and "afn of G_FPTRUNC" in row["reason"] and "claim" not in row
         elif name.endswith(("s64_to_s16", "v2s64_to_v2s16")):
             # Keep the full integer rounding computation in the obligation.
             assert row["status"] == "UNKNOWN" and "claim" not in row
