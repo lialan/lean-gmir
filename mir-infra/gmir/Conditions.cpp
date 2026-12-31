@@ -395,11 +395,13 @@ void emitConditions(raw_ostream &OS, const O &Binding, bool Refute,
   simp only [before, after]
   try rw [swapEq 0]
   first
-  | rfl
+  | (with_reducible rfl)
+  | (within 20 rfl)
   | simp only [FPBits.orderBit]
-    repeat' first | rfl | split
-    all_goals first | rfl | contradiction | grind
-  | simp [holds, subs, word]
+    repeat' first | (with_reducible rfl) | (within 20 rfl) | split
+    all_goals first | contradiction | grind | (within 400 rfl)
+  | (simp [holds, subs, word]; done)
+  | (within 400 rfl)
 )";
     return;
   }

@@ -297,10 +297,12 @@ def route (p : Pred) (t f : Nat) (active : Bool) (x y : Word) : Destination :=
   }
   OS << R"(theorem verified : before = after := by
   funext active x y
-  cases active <;> cases x <;> cases y <;> try rfl
+  cases active <;> cases x <;> cases y <;>
+    try first | (with_reducible rfl) | (within 20 rfl) | (within 400 rfl)
   simp only [before, after, route, compareVal, BitVec.ofBool]
   simp [BitVec.slt, BitVec.sle, BitVec.ult, BitVec.ule]
-  all_goals split <;> split <;> first | rfl | omega
+  all_goals split <;> split <;>
+    first | (with_reducible rfl) | (within 20 rfl) | omega | (within 400 rfl)
 abbrev Route := Bool → Word → Word → Destination
 def dispatch {n : Nat} (r : Route) (active : Fin n → Bool) (x y : Fin n → Word) :=
   fun i => r (active i) (x i) (y i)

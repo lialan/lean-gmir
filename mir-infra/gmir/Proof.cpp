@@ -4,8 +4,11 @@
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringExtras.h"
 namespace mir {
+// An evaluation of wide words by rfl can take the complete time limit. Try it
+// with a small limit first and with a large one after all other steps.
 static constexpr StringLiteral ScalarProof =
-    "first | rfl | grind | (split <;> simp_all [Refines, choose])";
+    "first | (with_reducible rfl) | (within 20 rfl) | grind | "
+    "((split <;> simp_all [Refines, choose]); done) | (within 400 rfl)";
 // A mask of contiguous ones can be printed as two width changes. The
 // expression is a hint only. Lean proves every concrete mask identity and
 // checks extensional equality on both halves of a 64-bit merge.

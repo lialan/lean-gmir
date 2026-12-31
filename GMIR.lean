@@ -183,6 +183,7 @@ import GMIR.LaneIndex
 import GMIR.NarrowWords
 import GMIR.CarryChain
 import GMIR.WordArith
+import GMIR.Within
 import GMIR.LaneLift
 import GMIR.FPReading
 import GMIR.MemoryReading
