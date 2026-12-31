@@ -12,7 +12,6 @@ from generic_cases import operation
 from test_scalar_forms import FIXED
 from test_scalar_pairs import OPERATIONS, icmp, inreg
 from test_worker import check_jobs
-from worker import call
 
 WIDE = (7, 24, 32, 64, 128)
 PREDICATES = ("eq", "ne", "ugt", "uge", "ult", "ule", "sgt", "sge", "slt", "sle")

@@ -7,14 +7,9 @@ import re
 import unittest
 
 import region_fixtures as fx
-import region_graph
 
 ROOT = Path(__file__).resolve().parents[1]
 AXIOMS = {"propext", "Classical.choice", "Quot.sound"}
-
-
-def graph(lines, side="old"):
-    return region_graph.graph_of(fx.module({"f": lines}), "f", side).doc
 
 
 class Reference:

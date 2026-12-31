@@ -1,5 +1,5 @@
-"""Capture pairs, the saved directory entry and the profile rules."""
-import copy
+"""Saved captures for `gmir offline`, and the captures that `gmir pass` makes with its own compiler."""
+import hashlib
 import json
 from pathlib import Path
 import re
@@ -7,31 +7,21 @@ import shutil
 import tempfile
 import unittest
 
+import native_report
 import region_fixtures as fx
-import region_capture as rc
+from test_region_report import replay
 from test_regions import gmir
 if __package__:  # loaded as tests.<module> (python -m unittest tests.<module>)
     from .library_isolation import real_library_check
 else:
     from library_isolation import real_library_check
 
-LLC = fx.LLC
 NAMES = ("chain-n10", "chain-n100", "count-mask")
 COMMAND = "llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx1250 -mattr=+wavefrontsize32 -run-pass=" + fx.PASS + " %s"
 
 
-def function(name):
-    return "count_mask" if name == "count-mask" else "long_chain"
-
-
 class Frames(unittest.TestCase):
-    def check(self, name="chain-n10", **kw):
-        s = kw.pop("texts", None) or fx.saved(name)
-        kw = {**dict(first=fx.PASS, last=fx.PASS), **kw}
-        return rc.pair_check(s["before"], s["after"], s["log"], function(name), **kw)
-
     def test_frozen_files(self):
-        import hashlib
         for name in NAMES:
             for line in (fx.FROZEN / name / "SHA256SUMS").read_text().splitlines():
                 sha, file = line.split()
@@ -47,14 +37,15 @@ class Directory(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
 
-    def check(self, sides, code=0, **kw):
-        k = len(list(self.root.iterdir()))
-        source = fx.offline(self.root / f"in{k}", sides, **kw)
-        run = gmir("offline", source, "--output", self.root / f"out{k}", "--no-cache")
-        self.assertEqual(run.returncode, code, run.stderr)
-        if code:
-            return run.stderr
-        return json.loads((self.root / f"out{k}" / "report.json").read_text())
+    def offline(self, name, sides, **kw):
+        out = self.root / (name + "-out")
+        return out, gmir("offline", fx.offline(self.root / name, sides, **kw), "--output", out)
+
+    def refused(self, name, reason, sides, **kw):
+        out, run = self.offline(name, sides, **kw)
+        self.assertEqual((run.returncode, run.stdout), (2, ""), run.stderr)
+        self.assertIn(reason, run.stderr)
+        self.assertFalse((out / "report.json").exists())
 
     @real_library_check
     def test_verdict_follows_the_output(self):
@@ -153,98 +144,77 @@ class Directory(unittest.TestCase):
 
     def test_nothing_succeeds_without_evidence(self):
         s = fx.saved("chain-n10")
-        failed = dict(before=s["before"], after=None)
-        empty = dict(before="--- |\n...\n", after="--- |\n...\n")
-        mixed = dict(s, after=fx.saved("chain-n100")["after"])
-        same = dict(before=s["before"], after=s["before"])
-        report = self.check(dict(base=failed, patched=mixed))
-        self.assertEqual([r["status"] for r in report["runs"]], ["COMPILATION_FAILURE", "PAIR_UNVERIFIED"])
-        report = self.check(dict(base=empty, patched=same))
-        self.assertEqual(report["runs"][0]["status"], "UNSUPPORTED")
-        self.assertIn("indentation of the embedded IR", report["runs"][0]["reason"])
-        self.assertNotIn("PROVED", json.dumps([r.get("status") for r in report["runs"]]))
-        self.assertEqual(report["runs"][1]["functions"]["long_chain"]["status"], "NO_GMIR_CHANGE")
-        report = self.check({})
-        self.assertEqual({r["status"] for r in report["runs"]}, {"NO_COMPARABLE_GMIR"})
-        for r in (report, ):
-            self.assertEqual((r["regionInstances"], r["uniqueGoals"]), (0, 0))
+        empty = "--- |\n...\n"
+        for name, sides, reason in (("failed", dict(before=s["before"], after=None), "offline compilation failed"),
+                                    ("mixed", dict(s, after=fx.saved("chain-n100")["after"]), "snapshot differs"),
+                                    ("empty", dict(before=empty, after=empty), "missing pass or occurrence"),
+                                    ("none", None, "missing offline pair or unmatched log")):
+            with self.subTest(name):
+                self.refused(name, reason, dict(base=sides) if sides else {})
+
+    def test_an_equal_pair_has_no_claim(self):
+        text = fx.saved("chain-n10")["before"]
+        out, run = self.offline("same", dict(patched=dict(before=text, after=text)))
+        report = native_report.completed(run)
+        self.assertEqual((report["counts"], report["summary"]["verdict"]), ({"NO_GMIR_CHANGE": 1}, "EMPTY"))
+        self.assertEqual({n: r["status"] for n, r in native_report.functions(out).items()}, {"long_chain": "NO_GMIR_CHANGE"})
 
     @real_library_check
     def test_forged_function_name(self):
-        s = fx.saved("chain-n10")
-        forged = {k: v.replace("name:            long_chain", 'name: "long_chain\\n# Machine code"') for k, v in s.items()}
-        report = self.check(dict(base=forged))
-        self.assertEqual(report["runs"][0]["status"], "UNSUPPORTED")
-        self.assertIn("unsafe name", report["runs"][0]["reason"])
+        """A name with a line of a dump in it. The module has no such function."""
+        forged = {k: v.replace("name:            long_chain", 'name: "long_chain\\n# Machine code"')
+                  for k, v in fx.saved("chain-n10").items()}
+        self.refused("forged", "[LLVM_CAPTURE] old: error: input.mir: function 'long_chain", dict(base=forged))
 
     def test_wrong_digest(self):
         source = fx.offline(self.root / "x", dict(base=fx.saved("chain-n10")))
         (source / "base.after.mir").write_text("changed")
         run = gmir("offline", source, "--output", self.root / "y")
-        report = json.loads(run.stdout or "{}")
-        self.assertTrue(run.returncode or report["runs"][0]["status"] == "UNSUPPORTED", run.stdout)
+        self.assertEqual((run.returncode, run.stdout), (2, ""), run.stderr)
+        self.assertIn("offline snapshot digest", run.stderr)
 
     def test_sensitive_patch(self):
         path = "llvm/lib/CodeGen/MIRPrinter.cpp"
-        report = self.check(dict(base=fx.saved("chain-n10")), patch=f"--- a/{path}\n+++ b/{path}\n@@ -1 +1 @@\n-a\n+b\n")
-        row = report["runs"][0]["functions"]["long_chain"]
-        self.assertEqual((row["status"], row["reason"]), ("UNKNOWN", "pr-modified-format-or-opcodes"))
-        self.assertEqual(report["sensitivePaths"], [path])
-        capture, = self.root.glob("out*/evidence/*/capture.json")
-        trust = json.loads(capture.read_text())["trust"]
-        self.assertEqual((trust["capture"], trust["paths"]), ("pr-modified-format-or-opcodes", [path]))
+        self.refused("patch", "patched capture requires separate format and opcode review", dict(base=fx.saved("chain-n10")),
+                     patch=f"--- a/{path}\n+++ b/{path}\n@@ -1 +1 @@\n-a\n+b\n")
 
+    @real_library_check
     def test_three_functions(self):
-        # E26
         body = fx.pairs()["two_adjacent"]
         odd = ["%0:_(i32) = COPY $vgpr0", "S_ENDPGM 0"]
         texts = {k: fx.module(dict(changed=body[i], equal=body[0], odd=odd[i:])) for i, k in enumerate(("before", "after"))}
-        report = self.check(dict(base=texts))
-        out, = self.root.glob("out*")
-        run = json.loads((out / "run.json").read_text())
-        states = {m["function"]: m["status"] for m in run["manifests"]}
-        self.assertEqual(states, dict(changed="PROVED", equal="NO_GMIR_CHANGE", odd="UNSUPPORTED"), report)
-        snapshots = {json.dumps(json.loads(p.read_text())["snapshots"], sort_keys=True)
-                     for p in out.glob("evidence/*/capture.json")}
-        self.assertEqual((len(snapshots), len(list(out.glob("evidence/*/manifest.json")))), (1, 3))
+        out, run = self.offline("three", dict(base=texts))
+        native_report.completed(run)
+        states = {r["name"]: r["claim"]["status"] for r in native_report.accepted(out, replay(out))}
+        self.assertEqual(states, dict(changed="PROVED", equal="NO_GMIR_CHANGE", odd="UNSUPPORTED"))
 
 
-@unittest.skipUnless(LLC, "llc is not on PATH")
 class Compiler(unittest.TestCase):
     @real_library_check
     def test_llvm_ir_legalizer_refinement(self):
         """Capture real rewrites, require function proofs and reject a wrong mask."""
-        if "aarch64" not in rc.compiler_identity(LLC)["targets"]:
-            self.skipTest("need an AArch64-enabled llc")
         src = fx.ROOT / "tests/gmir/legalize-i8.ll"
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             out = root / "proof"
-            result = gmir("pass", src, "--llc", LLC, "--pass", "legalizer", "--no-cache",
+            result = gmir("pass", src, "--pass", "legalizer", "--no-cache",
                           "--strict-ci", "--output", out, timeout=fx.COMMAND_LIMIT)
             self.assertEqual(result.returncode, 0, (result.stdout, result.stderr))
             report = json.loads((out / "report.json").read_text())
             self.assertEqual(report["counts"], {"PROVED": 2})
             run, = report["runs"]
             self.assertEqual(set(run["functions"]), {"and_zext", "narrow"})
-            native = Path(LLC).resolve().name == "mir-llc"
-            if native:
-                self.assertEqual(report["engine"], "llvm-cpp")
-                self.assertEqual(run["native"]["passes"], "legalizer")
-                self.assertEqual(run["native"]["compiler"], rc.compiler_identity(LLC)["sha256"])
-                self.assertNotIn("log", run)
-                pairs = json.loads((out / "machine.json").read_text())["pairs"]
-                self.assertEqual([p["fn"] for p in pairs], ["and_zext", "narrow"])
-                self.assertEqual(pairs[1]["analysis"]["regions"],
-                                 [{"old": [2, 3, 4, 5], "new": [2, 4], "ports": [0]}])
-            else:
-                self.assertIn("-stop-before=legalizer", run["base"]["argv"])
-                self.assertIn("-stop-after=legalizer", run["head"]["argv"])
-                for key in ("base", "head", "log"):
-                    self.assertEqual(Path(run[key]["argv"][0]), Path(LLC).resolve())
+            self.assertEqual(report["engine"], "llvm-cpp")
+            self.assertEqual(run["native"]["passes"], "legalizer")
+            self.assertEqual(run["native"]["compiler"], hashlib.sha256((fx.ROOT / ".build/mir/mir-llc").read_bytes()).hexdigest())
+            self.assertNotIn("log", run)
+            pairs = json.loads((out / "machine.json").read_text())["pairs"]
+            self.assertEqual([p["fn"] for p in pairs], ["and_zext", "narrow"])
+            self.assertEqual(pairs[1]["analysis"]["regions"],
+                             [{"old": [2, 3, 4, 5], "new": [2, 4], "ports": [0]}])
             for row in run["functions"].values():
                 self.assertEqual(row["pairCheck"], "pass")
-                self.assertEqual(row["captureSource"], "native" if native else "paired-replay")
+                self.assertEqual(row["captureSource"], "native")
                 self.assertEqual(row["comparison"], "base.after_refines_base.before")
                 self.assertEqual(row["direction"], "new_refines_old")
                 self.assertEqual(row["conclusion"], "behavioral_refinement")
@@ -268,20 +238,17 @@ class Compiler(unittest.TestCase):
                           "--output", root / "negative", timeout=fx.COMMAND_LIMIT)
             self.assertEqual(result.returncode, 4, (result.stdout, result.stderr))
             self.assertEqual(json.loads(result.stdout)["counts"], {"REFUTED": 2})
-            if native:
-                checked = gmir("replay", "--strict", "--evidence", root / "negative", timeout=fx.COMMAND_LIMIT)
-                self.assertEqual(checked.returncode, 0, checked.stderr)
-                self.assertEqual(json.loads(checked.stdout)["summary"]["refuted"], 2)
-                path = out / "machine.json"
-                path.write_text(path.read_text().replace('"ports":[0]', '"ports":[]'))
-                rejected = gmir("replay", "--strict", "--evidence", out, timeout=fx.COMMAND_LIMIT)
-                self.assertNotEqual(rejected.returncode, 0)
-                self.assertIn("region or coverage mismatch", rejected.stderr)
+            checked = gmir("replay", "--strict", "--evidence", root / "negative", timeout=fx.COMMAND_LIMIT)
+            self.assertEqual(checked.returncode, 0, checked.stderr)
+            self.assertEqual(json.loads(checked.stdout)["summary"]["refuted"], 2)
+            path = out / "machine.json"
+            path.write_text(path.read_text().replace('"ports":[0]', '"ports":[]'))
+            rejected = gmir("replay", "--strict", "--evidence", out, timeout=fx.COMMAND_LIMIT)
+            self.assertNotEqual(rejected.returncode, 0)
+            self.assertIn("region or coverage mismatch", rejected.stderr)
 
     @real_library_check
     def test_ir_pass_excludes_only_unchanged_functions(self):
-        if "aarch64" not in rc.compiler_identity(LLC)["targets"]:
-            self.skipTest("need an AArch64-enabled llc")
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             src = root / "mixed.ll"
@@ -293,7 +260,7 @@ define void @unrelated() {
 }
 """)
             out = root / "proof"
-            result = gmir("pass", src, "--llc", LLC, "--pass", "legalizer", "--no-cache",
+            result = gmir("pass", src, "--pass", "legalizer", "--no-cache",
                           "--strict-ci", "--output", out, timeout=fx.COMMAND_LIMIT)
             self.assertEqual(result.returncode, 0, (result.stdout, result.stderr))
             report = json.loads((out / "report.json").read_text())
@@ -308,8 +275,6 @@ define void @unrelated() {
             self.assertEqual(json.loads(replay.stdout)["summary"]["proven"], 2)
 
     def test_ir_pass_new_pm_unchanged(self):
-        if "x86" not in rc.compiler_identity(LLC)["targets"]:
-            self.skipTest("need an X86-enabled llc")
         with tempfile.TemporaryDirectory() as tmp:
             src = Path(tmp) / "binop.ll"
             src.write_text("""; RUN: llc -mtriple=x86_64-linux-gnu -enable-new-pm -global-isel < %s
@@ -318,7 +283,7 @@ define i64 @sub(i64 %x, i64 %y) {
   ret i64 %r
 }
 """)
-            result = gmir("pass", src, "--llc", LLC, "--pass", "legalizer", "--strict-ci",
+            result = gmir("pass", src, "--pass", "legalizer", "--strict-ci",
                           "--output", Path(tmp) / "check", timeout=fx.COMMAND_LIMIT)
             self.assertEqual(result.returncode, 7, (result.stdout, result.stderr))
             report = json.loads(result.stdout)
@@ -328,73 +293,29 @@ define i64 @sub(i64 %x, i64 %y) {
 
     @real_library_check
     def test_three_entries_agree(self):
+        """The compiler, a saved capture and two files give one claim, one graph and one set of regions."""
         with tempfile.TemporaryDirectory() as tmp:
-            root, found, claims = Path(tmp), [], []
+            root, claims = Path(tmp), []
             shutil.copy(fx.FROZEN / "chain-n10/input.mir", root / "input.mir")
-            runs = (["pass", root / "input.mir", "--llc", LLC, "--run", COMMAND],
-                    ["offline", fx.offline(root / "in", dict(base=fx.saved("chain-n10")))],
-                    ["diff", fx.FROZEN / "chain-n10/before.mir", fx.FROZEN / "chain-n10/after.mir", "--forward"])
-            for k, args in enumerate(runs):
-                run = gmir(*args, "--output", root / f"o{k}")
-                self.assertEqual(run.returncode, 0, run.stderr)
-                if Path(LLC).resolve().name == "mir-llc":
-                    directory = root / f"o{k}"
-                    report = json.loads((directory / "report.json").read_text())
-                    self.assertEqual(report["engine"], "llvm-cpp")
-                    row = report["runs"][0]["functions"]["long_chain"]
-                    self.assertEqual((row["scope"], row["basis"], row["status"]),
-                                     ("Function", "function-theorem", "PROVED"))
-                    self.assertEqual(row["direction"], "new_refines_old")
-                    self.assertEqual(row["captureSource"], ("native", "paired-replay", "supplied")[k])
-                    self.assertEqual(row["pairCheck"], "pass" if k < 2 else "not-run")
-                    binding = json.loads((directory / "binding-0.json").read_text())
-                    local, = binding["regions"]
-                    self.assertTrue(local["dag"]["nodes"] and local["dag"]["outputs"])
-                    self.assertEqual(row["regions"][0]["status"], "REGION_PROVED")
-                    self.assertTrue((directory / row["claim"]).is_file())
-                    self.assertTrue((directory / row["regions"][0]["claim"]).is_file())
-                    found.append(local)
-                    claims.append((row["semanticKey"], binding["dag"], row["regions"]))
-                    continue
-                path, = (root / f"o{k}").glob("evidence/*/regions.json")
-                rows = copy.deepcopy(json.loads(path.read_text())["regions"])
-                found.append([(r["source"]["coveredIds"], r["target"]["coveredIds"], r["entry"], r["exits"]) for r in rows])
-                claims.append(self.claim(root / f"o{k}", path.parent, rows))
-            self.assertEqual(found[0], found[1])
-            self.assertEqual(found[1], found[2])
+            runs = (("native", "pass", ["pass", root / "input.mir", "--run", COMMAND]),
+                    ("paired-replay", "pass", ["offline", fx.offline(root / "in", dict(base=fx.saved("chain-n10")))]),
+                    ("supplied", "not-run", ["diff", fx.FROZEN / "chain-n10/before.mir", fx.FROZEN / "chain-n10/after.mir", "--forward"]))
+            for source, check, args in runs:
+                out = root / source
+                native_report.completed(gmir(*args, "--output", out))
+                row = native_report.functions(out)["long_chain"]
+                self.assertEqual((row["scope"], row["basis"], row["status"], row["direction"]),
+                                 ("Function", "function-theorem", "PROVED", "new_refines_old"))
+                self.assertEqual((row["captureSource"], row["pairCheck"]), (source, check))
+                self.assertEqual([r["status"] for r in row["regions"]], ["REGION_PROVED"])
+                binding = native_report.binding(out, row)
+                local, = binding["regions"]
+                self.assertTrue(local["dag"]["nodes"] and local["dag"]["outputs"])
+                for x in (row, *row["regions"]):
+                    self.assertTrue(native_report.claim(out, x))
+                claims.append((row["semanticKey"], row["function"], row["regions"], binding["dag"], local))
             self.assertEqual(claims[0], claims[1])
             self.assertEqual(claims[1], claims[2])
-
-    def claim(self, out, evidence, regions):
-        """The meaning of the one forward claim of a command, without paths, times or raw digests."""
-        report = json.loads((out / "report.json").read_text())
-        # `diff` reports functions directly. `pass` and `offline` report them per run.
-        groups = [r["functions"] for r in report["runs"]] if "runs" in report else [report["functions"]]
-        row, = [g["long_chain"] for g in groups if "long_chain" in g]
-        entry, = json.loads((out / "run.json").read_text())["manifests"]
-        self.assertEqual((entry["function"], out / entry["path"]), ("long_chain", evidence))
-        fields = ("comparison", "semanticKey", "direction", "conclusion", "basis", "status")
-        claim = {k: row[k] for k in fields}
-        self.assertEqual({k: entry[k] for k in fields}, claim)
-        self.assertRegex(claim["semanticKey"], r"\A[0-9a-f]{64}\Z")
-        # The frozen pair is a decided function proof, not only a set of proved regions.
-        self.assertEqual({k: claim[k] for k in fields if k != "semanticKey"}, dict(
-            comparison="base.after_refines_base.before", direction="new_refines_old",
-            conclusion="behavioral_refinement", basis="function-theorem", status="PROVED"))
-        self.assertEqual(row["scope"], "Function")
-        proof = json.loads((evidence / "function.json").read_text())
-        self.assertEqual((proof["theorem"], proof["conclusion"]), (row["function"]["theorem"], claim["conclusion"]))
-        # Each region has one proved statement with real operations and outputs, in region order.
-        records = json.loads((evidence / "instances.json").read_text())["instances"]
-        self.assertTrue(records)
-        self.assertEqual([x["regionId"] for x in records], [r["id"] for r in regions])
-        for x in records:
-            self.assertTrue(x["dag"]["nodes"] and x["dag"]["outputs"], x["regionId"])
-            self.assertEqual(x["status"], "PROVED")
-        keys = [x["statementKey"] for x in records]
-        self.assertEqual([r["statementKey"] for r in row["regions"]], keys)
-        self.assertEqual({r["status"] for r in row["regions"]}, {"REGION_PROVED"})
-        return dict(claim, statements=[(x["statementKey"], x["dag"]) for x in records])
 
 
 if __name__ == "__main__":

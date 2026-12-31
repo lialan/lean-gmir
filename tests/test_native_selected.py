@@ -7,6 +7,10 @@ import subprocess
 import tempfile
 import unittest
 
+if __package__:  # loaded as tests.<module> (python -m unittest tests.<module>)
+    from .library_isolation import real_library_check
+else:
+    from library_isolation import real_library_check
 from test_machine_add import ARGS, INPUT, LLC, RETURN
 
 
@@ -27,6 +31,7 @@ def module(cases, side):
     return header + "".join(functions) + attrs.split("\n---\n", 1)[0] + "\n---\n" + "---\n".join(bodies)
 
 
+@real_library_check
 class NativeSelected(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()

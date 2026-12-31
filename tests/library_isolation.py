@@ -34,7 +34,7 @@ LISTED = {
     "test_cli": [
         "test_binding", "test_expected_rewrite", "test_export_and_kernel", "test_refutation", "test_shared_bitwise_proof"],
     "test_pipeline": [
-        "test_directions_and_adapters", "test_forward_statement_and_reverse_diagnostics",
+        "test_directions_and_adapters",
         "test_untrusted_capture_cannot_decide"],
     "test_region_compose": ["test_the_total_conclusion_needs_old_side_termination"],
     "test_region_replay": ["test_borrowed_certificate"],

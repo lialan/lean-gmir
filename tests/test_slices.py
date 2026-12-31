@@ -1,13 +1,10 @@
 import json
 from pathlib import Path
 import subprocess
-import sys
 import tempfile
 import unittest
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]/"integration"))
-import gisel
-from region_fixtures import check_slice
+from region_fixtures import ROOT
 
 BODY = """bb.0:
 %0:_(p0) = COPY $x0
@@ -32,7 +29,7 @@ class Slices(unittest.TestCase):
             a.write_text(dump(BODY))
             b.write_text(dump(HEAD))
             # The native importer rejects incomplete MIR before comparing the effects.
-            cmd = [gisel.BIN, "diff", a, b, "--output"]
+            cmd = [ROOT / ".lake/build/bin/gmir", "diff", a, b, "--output"]
             incomplete = subprocess.run([*cmd, d/"incomplete"], capture_output=True, text=True)
             self.assertEqual(incomplete.returncode, 2)
             self.assertIn("LLVM_MIR_INPUT", incomplete.stderr)
@@ -43,11 +40,3 @@ class Slices(unittest.TestCase):
             self.assertEqual(data["engine"], "llvm-cpp")
             self.assertEqual(data["counts"], {"UNSUPPORTED": 1})
             self.assertEqual(data["runs"][0]["functions"]["f"]["reason"], "effects or flags")
-            # The projected value slice is checked separately from the full function.
-            row = gisel.compare(BODY.splitlines(), HEAD.splitlines(), None, None, False, "e")
-            self.assertEqual(row["boundary"]["inputs"], ["load1"])
-            result = check_slice(d, row)
-            self.assertEqual(result["scope"], "ValueSlice")
-            self.assertEqual(result["status"], "PROVED")
-            for direction in ("forward", "reverse"):
-                self.assertEqual(result[direction]["replay"], "ACCEPTED")

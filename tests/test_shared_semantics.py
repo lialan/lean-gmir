@@ -1,12 +1,9 @@
-"""Exercise the same MIR through PR expectation and whole-function verification."""
+"""Pairs that need the meaning of a vector index, of poison and of a floating-point comparison."""
 from pathlib import Path
 import tempfile
 import unittest
 
 import region_fixtures as fx
-import live_pr
-import region_replay
-import regions
 from test_choice_production import run_texts
 
 
@@ -28,34 +25,16 @@ def pairs():
                           [*fp, "%2:_(f32) = G_FMAXIMUM %0, %1", "$vgpr1 = COPY %2(f32)"])
 
 
-def local(name, old, new):
-    checks = ["; CHECK-LABEL: name: " + name, "; CHECK: bb.0:", *["; CHECK-NEXT: " + s for s in new]]
-    text = "# RUN: llc -mtriple=amdgcn-amd-amdhsa -run-pass=legalizer %s -o - | FileCheck %s\n" + fx.module({name: [*checks, *old]})
-    run, = live_pr.analyze(dict(filename="s.mir", status="added"), text, None, {})
-    return run.get("functions", {}).get(name, run)
+EXPECTED = dict(valid="PROVED", valid_reverse="PROVED", outside="PROVED", outside_reverse="REFUTED",
+                poison="PROVED", poison_reverse="REFUTED", strict_zero="REFUTED")
 
 
 @fx.real_library_check
 class SharedSemantics(unittest.TestCase):
-    def test_projections(self):
-        expected = dict(valid="PROVED", valid_reverse="PROVED", outside="PROVED", outside_reverse="REFUTED",
-                        poison="PROVED", poison_reverse="REFUTED", strict_zero="REFUTED")
+    def test_verdicts(self):
         with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            rows = {}
-            batch = regions.Batch(root, "verify", cache=False)
-            for name, pair in pairs():
-                row = local(name, *pair)
-                self.assertEqual(row["status"], "PENDING", row)
-                batch.local(row["obligation"], name, name, rows.setdefault(name, {}).update)
-            batch.finish()
-            self.assertEqual({k: (r["scope"], r["status"]) for k, r in rows.items()},
-                             {k: ("ValueSlice", v) for k, v in expected.items()})
-            answer = region_replay.strict(root)
-            self.assertEqual(answer["summary"]["skipped"], 0)
-            self.assertEqual([x["status"] for x in answer["manifests"]], ["ACCEPTED"] * len(expected))
             texts = [fx.module({k: p[i] for k, p in pairs()}) for i in (0, 1)]
-            functions, manifests = run_texts(root / "functions", texts)
+            functions, manifests = run_texts(Path(tmp) / "functions", texts)
             self.assertEqual({k: (r["scope"], r["status"]) for k, r in functions.items()},
-                             {k: ("Function", v) for k, v in expected.items()})
-            self.assertEqual([x["status"] for x in manifests], ["ACCEPTED"] * len(expected))
+                             {k: ("Function", v) for k, v in EXPECTED.items()})
+            self.assertEqual([x["status"] for x in manifests], ["ACCEPTED"] * len(EXPECTED))

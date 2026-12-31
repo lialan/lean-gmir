@@ -1,7 +1,4 @@
-"""Regressions of the Phase 01 audit on GMIR.
-
-The branch snapshots come from llc 23.1.4. See the README next to them.
-"""
+"""A function with a wrong operand list does not stop the comparison of the other functions."""
 from pathlib import Path
 import tempfile
 import unittest
@@ -9,7 +6,6 @@ import unittest
 import native_report
 import region_fixtures as fx
 from test_regions import gmir
-from worker import BIN
 
 
 def setUpModule():
@@ -18,9 +14,6 @@ def setUpModule():
 
 
 class Operands(unittest.TestCase):
-    """6.2. Wrong operand lists end in a diagnostic."""
-
-    @unittest.skipUnless(BIN.is_file(), "requires a built GMIR worker and Lean")
     def test_batch_goes_on(self):
         good = fx.pairs()["two_adjacent"]
         wrong = fx.block("%r = G_SEXT_INREG %x", "%r"), fx.block("%r = G_ADD %x", "%r")

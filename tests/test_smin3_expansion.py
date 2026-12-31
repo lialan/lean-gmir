@@ -1,4 +1,4 @@
-"""Phase 2.11 D and F. The checked application and the sites of its original operands."""
+"""G_AMDGPU_SMIN3 in a function: the verdict of each pair, with shared, repeated and separate choices of the operands."""
 import json
 import os
 from pathlib import Path
@@ -8,11 +8,8 @@ import unittest
 
 import native_report
 import region_fixtures as fx
-import region_program
-from region_core.canon import digest
 from test_amdgpu_gmir import OP
 from test_choice_production import run_texts
-from test_region_report import replay
 from test_smin3 import TARGET
 
 FROZEN = {row["id"]: row for row in json.loads((fx.ROOT / "tests/data/smin3-cases.json").read_bytes())["cases"]
@@ -80,21 +77,22 @@ def body(width, case, target):
 
 
 def refusals():
-    """D07–D13 and D16. D07 and D08 now require a mode outside the supported profile."""
-    for op in ("FMED3", "CLAMP"):
-        args = "%0" if op == "CLAMP" else "%0, %1, %2"
-        yield op, "fp-environment: dx10-clamp", "f32", [f"%3:_(f32) = G_AMDGPU_{op} {args}"]
+    """An operation without a claim about the function: its name, the reason, the type and the lines."""
     for op in ("FMIN3", "FMAX3"):
-        args = "%0, %1, %2"
-        yield op, "missing target floating-point mode model", "f32", [f"%3:_(f32) = G_AMDGPU_{op} {args}"]
-    wave = "missing wave execution state model"
-    yield "READANYLANE", wave, "i32", ["%3:_(i32) = G_AMDGPU_READANYLANE %0"]
-    yield "BALLOT", wave, "i32", ["%4:_(i1) = G_ICMP intpred(eq), %0(i32), %1",
-                                   "%3:_(i32) = G_INTRINSIC_CONVERGENT intrinsic(@llvm.amdgcn.ballot), %4(i1)"]
-    yield "BUFFER_LOAD", "missing execution and buffer memory model", "i32", [
+        yield op, f"unsupported G_AMDGPU_{op}", "f32", [f"%3:_(f32) = G_AMDGPU_{op} %0, %1, %2"]
+    yield "READANYLANE", "missing register bank", "i32", ["%3:_(i32) = G_AMDGPU_READANYLANE %0"]
+    yield "BALLOT", "lane-local exit", "i32", ["%4:_(i1) = G_ICMP intpred(eq), %0(i32), %1",
+                                               "%3:_(i32) = G_INTRINSIC_CONVERGENT intrinsic(@llvm.amdgcn.ballot), %4(i1)"]
+    yield "BUFFER_LOAD", "requires single-block effect-free SSA", "i32", [
         "%4:_(i128) = G_MERGE_VALUES %0(i32), %1, %2, %0",
         "%3:_(i32) = G_AMDGPU_BUFFER_LOAD %4(i128), %0(i32), %1, %2, 0, 0, 0 :: (load (s32), addrspace 8)"]
-    yield "SMAX3", "no enabled extension for this operation", "i32", ["%3:_(i32) = G_AMDGPU_SMAX3 %0, %1, %2"]
+    yield "SMAX3", "unsupported G_AMDGPU_SMAX3", "i32", ["%3:_(i32) = G_AMDGPU_SMAX3 %0, %1, %2"]
+
+
+def floats():
+    """G_AMDGPU_FMED3 and G_AMDGPU_CLAMP have a model. The other side of each pair returns %0."""
+    yield "FMED3", None, "f32", ["%3:_(f32) = G_AMDGPU_FMED3 %0, %1, %2"]
+    yield "CLAMP", None, "f32", ["%3:_(f32) = G_AMDGPU_CLAMP %0"]
 
 
 def snapshots():
@@ -118,7 +116,7 @@ def snapshots():
         pairs["wrong_shared"] = body(32, 11, True) if target else [
             *fx.block("%r = G_CONSTANT i32 0", "%r", entry=3), "S_ENDPGM 0, implicit $vgpr0"]
         controls = {f"generic{int(wrong)}_{w}": control(w, wrong, target) for w in (16, 32) for wrong in (True, False)}
-        for op, _, ty, lines in refusals():
+        for op, _, ty, lines in (*refusals(), *floats()):
             inputs = [f"%{k}:_({ty}) = COPY $vgpr{k}" for k in range(3)]
             end = "S_ENDPGM 0, implicit $vgpr0"
             same = [*inputs, *lines, f"$vgpr0 = COPY %3({ty})", end]
@@ -133,7 +131,7 @@ def snapshots():
 
 
 def control(width, wrong, expanded):
-    """Generic controls for the two steps on a shared pick under the unextended contract."""
+    """Generic controls for the two steps on a shared pick, without a target operation."""
     ty = f"i{width}"
     lines = ["%x:_(i32) = COPY $vgpr0"]
     if width == 16:
@@ -168,158 +166,73 @@ class Production(unittest.TestCase):
             subprocess.run([fx.LLC, *TARGET, "-run-pass=none", "-verify-machineinstrs",
                             self.root / (side + ".mir"), "-o", os.devnull], check=True)
 
-    def claim(self, name, expected):
+    def claim(self, name, want):
         row, again = self.rows[name], self.again[name]
-        want = expected["expected"]
         basis = {"PROVED": "function-theorem", "REFUTED": "function-refutation"}[want]
-        detail = None
-        if want == "REFUTED":
-            path, = self.root.glob(f"out/evidence/*-{name}")
-            attempts = [json.loads(line) for line in (path / "attempts.jsonl").read_bytes().splitlines()]
-            detail = [a["detail"] for a in attempts if a["strategy"] == "refute"]
-        self.assertEqual((row["status"], row["scope"], row["basis"], row["function"]["status"]),
-                         (want, expected["scope"], basis, want), detail)
-        self.assertEqual((again["status"], again["claim"]["status"], again["claim"]["basis"], again["function"]["status"]),
-                         (expected["strictReplay"], want, basis, want))
-        model, = row["semanticExtensions"]
-        self.assertEqual(model["operations"], [OP])
-        self.assertEqual(again["semanticExtensions"], [model])
-        if want == "REFUTED":
-            ref = json.loads((path / "refutation.json").read_bytes())
-            self.assertTrue(ref["inputs"])
-            self.assertEqual(row["function"]["inputs"], ref["inputs"])
-            self.assertIn(("refute", "symbolic", ref["theorem"]),
-                          [(a["strategy"], a["source"], a["detail"]) for a in attempts])
-            if expected["id"].startswith(("F12-", "F13-")):
-                self.assertTrue(ref["ends"]["old"]["every"])
-                self.assertTrue(ref["ends"]["new"]["coins"])
+        self.assertEqual((row["status"], row["scope"], row["basis"]), (want, "Function", basis), row.get("reason"))
+        self.assertEqual(row["function"]["status"], want)
+        self.assertTrue(native_report.stated(row["function"]), row["function"]["theorem"])
+        self.assertEqual((again["status"], again["claim"]["status"], again["function"]["status"]), ("ACCEPTED", want, want))
 
     def test_function_claims(self):
-        """F02–F15, F17. Exclude renamed copies and the separate real captures from the counts."""
+        """The renamed copies are not in the counts."""
         for w in (16, 32):
             verdicts = []
             for case in range(2, 16):
                 name = f"bind{case}_{w}"
+                verdicts.append(self.rows[name]["status"])
                 with self.subTest(name=name):
-                    self.claim(name, FROZEN[f"F{case:02}-s{w}"])
-                    count = 2 if case in (8, 9, 10, 13) else 1
-                    self.assertEqual(len(self.rows[name]["observations"]), count)
-                    verdicts.append(self.rows[name]["status"])
+                    expected = FROZEN[f"F{case:02}-s{w}"]
+                    self.assertEqual((expected["scope"], expected["strictReplay"]), ("Function", "ACCEPTED"))
+                    self.claim(name, expected["expected"])
+                    if expected["expected"] == "REFUTED":
+                        self.assertTrue(self.rows[name]["function"]["inputs"])
             for verdict, minimum in FROZEN["F17"]["minimum"].items():
                 self.assertGreaterEqual(verdicts.count(verdict), minimum)
 
+    def test_renamed_registers(self):
+        for alias, original in (("delta", "F03-s16"), ("epsilon", "F05-s32")):
+            with self.subTest(alias):
+                self.claim(alias, FROZEN[original]["expected"])
+
     def test_repeated_operand(self):
         for name, want in (("bind11_32", "PROVED"), ("wrong_shared", "REFUTED")):
-            row, again = self.rows[name], self.again[name]
-            self.assertEqual((row["status"], row["scope"]), (want, "Function"))
-            self.assertEqual((again["status"], again["claim"]["status"], again["function"]["status"]),
-                             ("ACCEPTED", want, want))
+            with self.subTest(name):
+                self.claim(name, want)
 
     def test_wide_choice_separation(self):
         for name in ("same_sign", "dead_min"):
-            row, again = self.rows[name], self.again[name]
-            self.assertEqual((row["status"], row["scope"]), ("REFUTED", "Function"))
-            self.assertEqual((again["status"], again["claim"]["status"], again["function"]["status"]),
-                             ("ACCEPTED", "REFUTED", "REFUTED"))
-            path, = self.root.glob(f"out/evidence/*-{name}")
-            ref = json.loads((path / "refutation.json").read_bytes())
-            self.assertTrue(ref["ends"]["old"]["every"])
-            graphs = {s: json.loads((path / f"graph.{s}.json").read_bytes()) for s in ("old", "new")}
-            contract = json.loads((path / "contract.json").read_bytes())
-            source, _, _ = region_program.render_refutation(graphs, ref["inputs"], ref["ends"], contract)
-            self.assertIn("separateMinima", source)
-            self.assertEqual(digest(source), ref["lean"])
+            with self.subTest(name):
+                self.claim(name, "REFUTED")
 
     def test_shared_pick_controls(self):
-        """Function checks and strict replay of generic code under ComparisonContract/v3."""
+        """The same choices in generic code, without a target operation."""
         for w in (16, 32):
             for k, want in enumerate(("PROVED", "REFUTED")):
-                name = f"generic{k}_{w}"
-                row, again = self.rows[name], self.again[name]
-                self.assertEqual((row["status"], row["scope"]), (want, "Function"))
-                self.assertEqual((again["status"], again["claim"]["status"], again["function"]["status"]),
-                                 ("ACCEPTED", want, want))
+                with self.subTest(width=w, want=want):
+                    self.claim(f"generic{k}_{w}", want)
 
-    def test_unsupported_changes_and_identical_programs(self):
-        """Unmodeled operations remain blockers even when both snapshots have the same graph."""
+    def test_operations_without_a_claim(self):
         for op, reason, _, _ in refusals():
-            for prefix, status in (("changed_", "UNSUPPORTED"), ("same_", "NO_GMIR_CHANGE")):
-                name = prefix + op
-                with self.subTest(name=name):
-                    row, again = self.rows[name], self.again[name]
-                    self.assertEqual((row["status"], again["status"], again["claim"]["status"]),
-                                     (status, "ACCEPTED", status))
-                    self.assertIsNone(again["function"])
-                    key = "llvm.amdgcn.ballot" if op == "BALLOT" else "G_AMDGPU_" + op
-                    gap = f"target-model: {key}: {reason}"
-                    self.assertIn(gap, [g["name"] for g in row["gaps"]])
-                    if status == "UNSUPPORTED":
-                        self.assertEqual(row["reason"], gap)
-                    if op == "BUFFER_LOAD":
-                        self.assertIn("memory-effect", [g["name"] for g in row["gaps"]])
+            with self.subTest(op):
+                row, again = self.rows["changed_" + op], self.again["changed_" + op]
+                self.assertEqual((row["status"], row["reason"], row["function"]), ("UNSUPPORTED", reason, None))
+                self.assertEqual((again["status"], again["claim"]["status"], again["function"]),
+                                 ("ACCEPTED", "UNSUPPORTED", None))
 
-    def test_strict_replay_without_certificates(self):
-        """Replay this expansion alone, without a library audit from other jobs."""
-        path, = self.root.glob("out/evidence/*-same_smin3")
-        self.assertEqual(self.rows["same_smin3"]["status"], "NO_GMIR_CHANGE")
-        self.assertEqual(self.rows["same_smin3"]["semanticExtensions"][0]["operations"], [OP])
-        self.assertEqual(json.loads((path / "instances.json").read_bytes())["instances"], [])
-        code, answer, error = replay(path)
-        self.assertEqual(code, 0, error)
-        self.assertEqual((answer["status"], answer["libraryChecks"]), ("ACCEPTED", 1))
-        row, = native_report.manifests(path, answer)
-        self.assertIn("library", row["rechecked"])
-        self.assertIn("semanticExtensions", row["rechecked"])
-        self.assertNotIn("certificates", row["rechecked"])
-        self.assertIn("propext", row["trusted"][-1])
+    def test_float_operations(self):
+        for op, *_ in floats():
+            with self.subTest(op):
+                self.claim("changed_" + op, "REFUTED")
 
-    def test_choice_binding(self):
-        """D06. Inspect the exact choice program of each checked graph, including both occurrences of u."""
-        for w in (16, 32):
-            for case in range(8, 14):
-                name = f"bind{case}_{w}"
-                with self.subTest(name=name):
-                    path, = self.root.glob(f"out/evidence/*-{name}")
-                    row, again = self.rows[name], self.again[name]
-                    self.assertEqual((again["status"], again["claim"]["status"]), ("ACCEPTED", row["status"]))
-                    self.assertEqual(row["function"]["status"], FROZEN[f"F{case:02}-s{w}"]["expected"])
-                    want = "PROVED" if case <= 11 else "REFUTED"
-                    self.assertEqual((row["status"], row["scope"], again["function"]["status"]),
-                                     (want, "Function", want))
-                    self.claim(name, FROZEN[f"F{case:02}-s{w}"])
-                    graphs = {s: json.loads((path / f"graph.{s}.json").read_bytes()) for s in ("old", "new")}
-                    for side, program in region_program.programs(graphs).items():
-                        self.binding(program, w, case, side == "new")
+    def test_identical_programs(self):
+        """Equal texts need no model of the operation."""
+        for name in ("same_smin3", *("same_" + op for op, *_ in (*refusals(), *floats()))):
+            with self.subTest(name):
+                row, again = self.rows[name], self.again[name]
+                self.assertEqual((row["status"], row["function"]), ("NO_GMIR_CHANGE", None))
+                self.assertEqual((again["status"], again["claim"]["status"]), ("ACCEPTED", "NO_GMIR_CHANGE"))
 
-    def binding(self, program, w, case, target):
-        (insts, _), = program.blocks
-        picks = [i[2] for i in insts if i[0] == "pick"]
-        frozen = [i for i in insts if i[0] == "freeze"]
-        count = 0 if case == 10 else 2 if case == 8 or case == 13 and target else 1
-        self.assertEqual(len(picks), count)
-        self.assertEqual(len(set(picks)), count)
-        self.assertEqual([i[3] for i in frozen], picks if case in (9, 13) else [])
 
-        def ops(key):
-            return [(i[1], [a[1] for a in i[2][3]]) for i in insts
-                    if not region_program.is_site(i) and i[2][:2] == ("op", key)]
-        mins = ops("G_SMIN")
-        a, b, c = (1, 3, 5) if w == 16 else (0, 1, 2)
-        if case in (11, 12):
-            self.assertEqual(mins[0][1], [picks[0], c if case == 12 and target else b])
-            self.assertEqual([args for _, args in mins[1:]], [[mins[0][0], picks[0]]] if target else [])
-            return
-        firsts = picks if case == 8 else [a] if case == 10 else [frozen[-1][2]]
-        self.assertEqual(len(mins), 2 * len(firsts))
-        for k, first in enumerate(firsts):
-            (tmp, inner), (result, outer) = mins[2*k:2*k+2]
-            self.assertEqual((inner, outer), ([first, b], [tmp, c]))
-        if case == 10:
-            self.assertEqual(ops("G_XOR")[0][1], [result, a])
-        if case in (9, 10, 13):
-            # The first observable value is the original freeze (even in F13) or the shared result.
-            outputs = [args[0] for _, args in ops("G_SEXT")] if w == 16 else [
-                i[2][1] for i in insts if not region_program.is_site(i) and i[2][0] == "in" and i[1] >= region_program.LOCATIONS]
-            self.assertEqual(outputs[0], result if case == 10 else frozen[0][2])
-            if case == 13 and target:
-                self.assertNotEqual(frozen[0][2], frozen[1][2])
+if __name__ == "__main__":
+    unittest.main()

@@ -534,6 +534,7 @@ ret %a, %r
             self.path.write_text("inputs %x:_(<vscale x 1 x s8>)\n" + side + "=>\n" + side)
             self.cli("check", self.path, code=3)
 
+    @real_library_check
     def test_scalable_partial_flags(self):
         text = (EX/"scalable.mir").read_text().replace("= G_MUL", "= nsw G_MUL")
         self.path.write_text(text)
@@ -1026,6 +1027,7 @@ ret %r
             cert["rewrite"] = cert["rewrite"].replace(mask, "fe")
             self.reject(cert)
 
+    @real_library_check
     def test_truncate_sum(self):
         self.path.write_text(json.dumps(dict(
             inputs=[["%a",23],["%b",23]], guard=["true"],

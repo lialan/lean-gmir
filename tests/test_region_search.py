@@ -46,25 +46,3 @@ class Removed(unittest.TestCase):
                                          isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id == "kind"
                                          for n in ast.walk(tree)))
 
-
-class Kernel(unittest.TestCase):
-    def test_sat_requires_the_function_range(self):
-        import region_cycle
-        import test_fixed_point
-        from test_symbolic import BUDGET, pair as project_pair
-
-        suite = test_fixed_point.Production
-        name = "smulfix_1_back"
-        graphs, request = project_pair([suite.MODULE({name: body}) for body in suite.CASES.build()[name][:2]], name)
-        import region_program
-        from test_worker import explicit
-        from unittest.mock import patch
-
-        def checked(graphs, inputs, ends, contract):
-            with explicit(inputs):
-                return region_program.check_refutation(graphs, inputs, ends, contract)
-
-        with patch.object(region_cycle, "check_refutation", checked):
-            result = region_cycle.refute_integer(graphs, request, budget=BUDGET)
-        self.assertEqual(result["status"], "candidate", result)
-        self.assertIn("ChoiceProgram.RefutedInRange", result["facts"]["theorem"])

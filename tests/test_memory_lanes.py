@@ -9,8 +9,6 @@ from pathlib import Path
 import subprocess
 
 import region_fixtures as fx
-import region_graph
-import region_vector
 from vector_cases import lanes_of, rows_of as operands_of
 
 
@@ -65,14 +63,6 @@ def forms():
             shown = ", ".join("none" if x is None else f"some {x}" for x in mask)
             out.append(([v, v], f"G_SHUFFLE_VECTOR %o0, %o1, shufflemask({text})", f"<{len(mask)} x i{w}>", f".shuffle {w} {{0}} {{1}} [{shown}]"))
     return out
-
-
-def document(types, code, to):
-    lines = [f"%o{k}:_({t}) = COPY $vgpr{40 * k}" for k, t in enumerate(types)]
-    lines += [f"%k{k}:_(i32) = G_CONSTANT i32 {int(k)}" for k in re.findall(r"%k(\d+)", code)]
-    lines = fx.number([*lines, f"%r:_({to}) = {code}", f"S_ENDPGM 0, implicit %r({to})"])
-    # The family `vectors` has lowered the document. A second call does not change it.
-    return region_vector.lower(region_graph.graph_of(fx.module({"f": lines}), "f", "old").doc)
 
 
 class Meaning(unittest.TestCase):

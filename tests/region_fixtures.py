@@ -327,12 +327,13 @@ PASS = "amdgpu-postlegalizer-combiner"
 PIN = "37a1706d0eac1774701a0a44d9fb4fa542f56fde"
 
 
-def offline(directory, sides, *, patch=None, untrusted=(), occurrence=0, head=None, name=PASS, compiler=None):
+def offline(directory, sides, *, patch=None, untrusted=(), occurrence=0, head=None, name=PASS, compiler=None, argv=()):
     """Write a saved directory: the files, their digests and the record Capture/v1 that `gmir offline` reads. The record decides
     nothing: the driver compares the snapshots with the log.
 
     `sides` maps base or patched to raw texts. `compiler` replaces the identity of the frozen llc: it is a statement of the test, no
     compiler wrote the texts. `untrusted` are the paths of a patch that changed the compiler or the capture, so the capture has no trust.
+    `argv` has the recorded compiler commands.
     """
     directory.mkdir(parents=True)
     snapshots = {f"{side}.{kind}": dict(missing="not captured") for side in ("base", "patched") for kind in ("before", "after")}
@@ -353,7 +354,7 @@ def offline(directory, sides, *, patch=None, untrusted=(), occurrence=0, head=No
     pairing = dict(build=None, input=directory.name, pipeline=None, passName=None, occurrence=occurrence, function=None, log=None,
                    head=head, logFiles=logs, **{"pass": name})
     capture = dict(
-        schema="Capture/v1", revision=1, pairing=pairing, source="paired-replay" if logs else "supplied", argv=[],
+        schema="Capture/v1", revision=1, pairing=pairing, source="paired-replay" if logs else "supplied", argv=list(argv),
         captureCompiler=compiler or identity, modelPin=PIN, passManager="legacy", snapshots=snapshots,
         pairCheck=dict(status="not-run", checks={}), structuralChecks={}, changedList=[],
         limits=dict(wallSeconds=30, addressSpaceBytes=32 << 30, outputBytes=512 << 20, testFiles=256, functions=4096),

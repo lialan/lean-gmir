@@ -592,7 +592,6 @@ EXCEPTIONS = {
     ("tests/test_opcheck.py", "FoldSamples.test_minmax_single_nan", "fb9c1cd406d118790264d87d"): "fixed regression for minmax single nan",
     ("tests/test_opcheck.py", "FoldSamples.test_integer_fold_widths", "f51ef05101d64866b1a7a86a"): "fixed regression for integer fold widths",
     ("tests/test_opcheck.py", "FoldSamples.test_bitfield_index_types", "90bb89d960fd335bfc36a1f2"): "fixed regression for bitfield index types",
-    ("tests/test_region_search.py", "Kernel.test_sat_requires_the_function_range.checked", "6d164a0055ae654940dce4ed"): "fixed regression for sat requires the function range checked",
     ("tests/test_resize.py", "Merged.test_the_reasons_of_the_counterexamples", "dfd8990bc322da7e43b64db0"): "compare final bytes of the checked memory witness",
     ("tests/test_resize.py", "Table.test_part_load_poison_in_the_other_byte", "0902c8b572b46d67da3b373e"): "resized memory operation witness",
     ("tests/test_resize.py", "Table.test_part_load_poison_in_the_other_byte", "58cdc0e2ef5b8242c3a48b72"): "resized memory operation witness",

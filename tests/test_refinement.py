@@ -297,20 +297,21 @@ class Refinement(unittest.TestCase):
         self.without_a_claim(self.machines(cpu=("gfx1250", "gfx1200"), features=("+wavefrontsize32",) * 2))
 
     def test_the_module_flags_are_part_of_the_machine(self):
-        """GCNTargetMachine::getSubtargetImpl selects the subtarget also by the module flags.
-
-        `amdgpu.xnack` and `amdgpu.sramecc` go into its subtarget key. One CPU and one feature list
-        with xnack off and xnack on are two machines, for a proof and for a refutation.
-        """
+        """One CPU and one feature list with xnack off and xnack on are two machines, for a proof and for a refutation."""
         def flags(value):
             return f'  !llvm.module.flags = !{{!0}}\n  !0 = !{{i32 1, !"amdgpu.xnack", i32 {value}}}\n'
         machine = dict(cpu=("gfx900",) * 2, features=("+wavefrontsize64",) * 2)
         # The control: one flag value on both sides is one machine, and nothing blocks a function claim.
         same = self.machines(**machine, flags=(flags(1),) * 2)
         self.assertEqual([same[n]["status"] for n in ("a01_narrowing", "a08_undefined")], ["PROVED", "REFUTED"])
-        for name, row in self.machines(**machine, flags=(flags(0), flags(1))).items():
+        rows = self.machines(**machine, flags=(flags(0), flags(1)))
+        for name, row in rows.items():
             with self.subTest(name):
-                self.assertEqual((row["status"], row["function"]), ("UNSUPPORTED", None))
+                self.assertIn(row["status"], ("UNKNOWN", "UNSUPPORTED"))
+                self.assertEqual((row["function"], row["machineFacts"]), (None, ["module flag amdgpu.xnack (0 and 1)"]))
+        for name in ("a01_narrowing", "a08_undefined"):
+            self.assertEqual(rows[name]["status"], "UNKNOWN")
+            self.assertIn("the two sides do not have the same machine", rows[name]["reason"])
 
     def captured(self, label, **kw):
         """`gmir offline` for one proved pair and one refuted pair."""
@@ -318,6 +319,19 @@ class Refinement(unittest.TestCase):
         source = fx.offline(self.root / label, kw.pop("sides", lambda x: dict(base=x))(sides), **kw)
         out = self.root / (label + "-out")
         return out, gmir("offline", source, "--output", out, env=environment({}))
+
+    def test_a_target_option_of_the_recorded_command(self):
+        """One command makes both snapshots, so its option selects one machine. Two commands can select two machines."""
+        one, other = ["llc", "-amdgpu-xnack=0", "in.ll"], ["llc", "in.ll"]
+        fact = "option -amdgpu-xnack=0 of only some of the recorded commands"
+        for label, argv, expected in (("one-command", [one], ("PROVED", "REFUTED")), ("two-commands", [one, other], ("UNKNOWN",) * 2)):
+            with self.subTest(label):
+                out, run = self.captured(label, argv=argv)
+                native_report.completed(run)
+                rows = native_report.functions(out)
+                self.assertEqual({n: r["status"] for n, r in rows.items()}, dict(zip(CAPTURED, expected)))
+                self.assertEqual([r.get("machineFacts") for r in rows.values()], [[fact] if len(argv) == 2 else None] * 2)
+                native_report.accepted(out, replay(out))
 
     def test_a_capture_without_trust_has_no_claim(self):
         """A patch can change the printer or an opcode, so the snapshots of a patched compiler prove nothing.

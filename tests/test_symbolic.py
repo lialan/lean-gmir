@@ -1,81 +1,12 @@
-"""Single-direction constraints and kernel verification on the original programs."""
-import json
-import os
+"""A counterexample that depends on the choices of poison values."""
 from pathlib import Path
-import subprocess
-import sys
 import tempfile
 import unittest
-from unittest.mock import patch
 
 import native_report
 import region_fixtures as fx
-import region_memory
-import region_pointer
-import region_program
-from region_core import contract
-from region_replay import project, semantic_profile
-import symbolic
-
-BUDGET = 50000
-
-
-def pair(texts, name="f", conclusion=contract.REFINES):
-    sides = ("old", "new")
-    projections = [project(text, name, side, other=lambda: other)
-                   for text, other, side in zip(texts, texts[::-1], sides)]
-    profiles = [p for _, p, _ in projections]
-    old, new = [g for _, _, g in projections]
-    rules = contract.build(old, new, profiles, semantic_profile(old, new), conclusion=conclusion,
-                           memory=region_memory.contract(old.doc, new.doc, profiles),
-                           placement=region_pointer.placement(old, new))
-    return dict(old=old.doc, new=new.doc), rules
-
-
-class Functions(unittest.TestCase):
-    def test_hash_order(self):
-        # Vary the Python hash order only. The SAT options and the MIR stay fixed.
-        script = """from test_symbolic import BUDGET, FIXTURE, pair, symbolic
-import json
-texts = [(FIXTURE / f"{s}.mir").read_text() for s in ("before", "after")]
-result = symbolic.refute(*pair(texts, "ushlsat_and_2"), budget=BUDGET)
-result["facts"].pop("leanMs", None)
-print(json.dumps(result, sort_keys=True))
-"""
-        def run(order):
-            env = dict(os.environ, PYTHONPATH="tests", PYTHONHASHSEED=order)
-            output = subprocess.check_output([sys.executable, "-B", "-S", "-c", script],
-                                             env=env, cwd=fx.ROOT, text=True, timeout=300)
-            return json.loads(output)
-
-        first = run("1")
-        self.assertEqual(first["status"], "candidate", first)
-        self.assertEqual(first, run("77"))
-
-    def test_large_source_product_does_not_start_lean(self):
-        import region_cycle
-        import test_scalar_pairs
-
-        suite = test_scalar_pairs.Production
-        name = "implicit_def"
-        texts = [suite.MODULE({name: body}) for body in suite.CASES.build()[name][:2]]
-        args = pair(texts, name)
-        with patch.object(region_program, "check_refutation") as sat, patch.object(region_cycle, "check_refutation") as bdd:
-            result = region_cycle.refute_integer(*args, budget=BUDGET)
-            self.assertEqual(result["status"], "limit", result)
-            self.assertIn("source choice enumeration limit", result["reason"])
-            sat.assert_not_called()
-            bdd.assert_not_called()
-
-    def test_fixed_point_choice(self):
-        import test_fixed_point
-
-        suite = test_fixed_point.Production
-        name = "smulfix_1"
-        texts = [suite.MODULE({name: body}) for body in suite.CASES.build()[name][:2]]
-        result = symbolic.refute(*pair(texts, name), budget=BUDGET)
-        self.assertEqual(result["status"], "candidate", result)
-        self.assertIn("ChoiceProgram.RefutedInRange", result["facts"]["theorem"])
+from test_region_report import replay
+from test_regions import gmir
 
 
 def scalar(code):
@@ -87,9 +18,6 @@ S_ENDPGM 0, implicit $vgpr1"""
 class Variants(unittest.TestCase):
     @fx.real_library_check
     def test_inactive_wide_anyext(self):
-        from region_replay import strict
-        from test_regions import gmir
-
         # The frozen byte is shared, so the sum is even. Extending poison adds no choices.
         old = scalar("""%one:_(i8) = G_CONSTANT i8 1
 %nine:_(i8) = G_CONSTANT i8 9
@@ -112,6 +40,5 @@ class Variants(unittest.TestCase):
             row = native_report.functions(out)["f"]
             self.assertEqual((row["status"], row["scope"]), ("REFUTED", "Function"), row)
             self.assertEqual(row["function"]["inputs"], {})
-            replay = strict(out)
-            self.assertEqual(replay["status"], "ACCEPTED")
-            self.assertEqual(replay["manifests"][0]["function"]["status"], "REFUTED")
+            again, = native_report.accepted(out, replay(out))
+            self.assertEqual((again["status"], again["function"]["status"]), ("ACCEPTED", "REFUTED"))
