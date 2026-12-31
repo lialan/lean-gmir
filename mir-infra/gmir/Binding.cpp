@@ -3416,9 +3416,11 @@ static V bindPrograms(const Pair &P, const O &Analysis, O &Location,
           {"unavailable", "inactive, absent or nonuniform source"}};
     Binding["regions"] = A{};
   };
-  A inputs;
+  // A witness has its values in the order of the input numbers. The names of
+  // the ports have another order, for example VGPR10 before VGPR1[0:2xi16].
+  A inputs(std::vector<V>(s.ports.size(), nullptr));
   for (auto &[reg, id] : s.ports)
-    inputs.push_back(A{reg, id});
+    inputs[id] = A{reg, id};
   // The choice programs state their claim on every entry. They have no
   // place for a fact, and a counterexample could break the fact.
   if (Interface && (s.FPProgram || s.choice || s.memory) &&

@@ -132,7 +132,7 @@ open GMIR
 set_option maxRecDepth 8192
 set_option maxHeartbeats 3000000
 )";
-  auto Reads = entryRegisters(Binding, Total);
+  auto Reads = entryRegisters(Binding);
   if (auto *Blocks = Binding.getArray("blocks")) {
     for (bool old : {true, false}) {
       if (!old && Binding.getArray("blockOrder")) {

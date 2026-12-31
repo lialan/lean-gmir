@@ -37,8 +37,16 @@ void emitContext(raw_ostream &, StringRef, StringRef, const A &, unsigned,
 void emitReturnJump(raw_ostream &, const O &);
 void emitReturn(raw_ostream &, const O &);
 void emitProgram(raw_ostream &, StringRef, const O &);
-using EntryRegisters = std::set<std::pair<unsigned, unsigned>>;
-EntryRegisters entryRegisters(const O &Binding, bool Total);
+// The width and the number of each entry register, in the order of the numbers.
+// A witness has its values in this order. The entry list has the same order.
+struct ByRegister {
+  using Reg = std::pair<unsigned, unsigned>;
+  bool operator()(const Reg &L, const Reg &R) const {
+    return std::tie(L.second, L.first) < std::tie(R.second, R.first);
+  }
+};
+using EntryRegisters = std::set<std::pair<unsigned, unsigned>, ByRegister>;
+EntryRegisters entryRegisters(const O &Binding);
 std::string programRefutation(const O &, bool Cycles, bool Total);
 std::string totalClaim(const O &Binding, bool Negative, bool Cycles);
 void emitInstruction(raw_ostream &, const A &);

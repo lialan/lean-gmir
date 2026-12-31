@@ -8,6 +8,9 @@ from pathlib import Path
 import subprocess
 import sys
 
+sys.path.append(str(Path(__file__).resolve().parent))
+from refuted import check_inputs
+
 gm = ".lake/build/bin/gmir"
 P, R, N = "PROVED", "REFUTED", "UNKNOWN"
 POLICY = "gmir-entry-v2"
@@ -98,6 +101,23 @@ FLOWS = {
              LANE + "%1:_(i32) = G_XOR %0, %0\n" + READ_LANE.format("%1"), N, P),
     "wave_changed": (LANE + "%1:_(i32) = G_CONSTANT i32 1\n%2:_(i32) = G_ADD %0, %1\n" + READ_LANE.format("%2"),
                      LANE + "%1:_(i32) = G_CONSTANT i32 2\n%2:_(i32) = G_ADD %0, %1\n" + READ_LANE.format("%2"), R, R),
+}
+# Name: the live-ins, the copies of the live-ins, the old operation, the new operation, the results, the entry list with its
+# widths. The list of a witness has one value for each item of the entry list, in the same order. Here the order of the widths,
+# the order of the names and the list of the registers with a reader are each different from that order.
+SHIFTED = "%4:_(i64) = G_CONSTANT i64 1\n%5:_(i64) = G_SHL %4, %1(i32)\n"
+REMAINDER = (SHIFTED + "%6:_(i64) = G_CONSTANT i64 -1\n%7:_(i64) = G_ADD %5, %6\n%8:_(i64) = G_AND %0, %7",
+             SHIFTED + "%8:_(i64) = G_UREM %0, %5", "$vgpr0_vgpr1 = COPY %8(i64)\nS_ENDPGM 0, implicit $vgpr0_vgpr1")
+WITNESSES = {
+    "wide_first": ("$vgpr0_vgpr1, $vgpr2", "%0:_(i64) = COPY $vgpr0_vgpr1\n%1:_(i32) = COPY $vgpr2\n", *REMAINDER,
+                   [("VGPR0_VGPR1", 64), ("VGPR2", 32)]),
+    "no_reader": ("$vgpr0_vgpr1, $vgpr2, $vgpr3", "%0:_(i64) = COPY $vgpr0_vgpr1\n%1:_(i32) = COPY $vgpr3\n", *REMAINDER,
+                  [("VGPR0_VGPR1", 64), ("VGPR2", 32), ("VGPR3", 32)]),
+    "lanes_first": ("$vgpr1, $vgpr10", f"%0:_({V2}) = COPY $vgpr1\n%1:_(i32) = COPY $vgpr10\n",
+                    "%4:_(i32) = G_CONSTANT i32 7\n%5:_(i1) = G_ICMP intpred(eq), %1(i32), %4\n%8:_(i32) = G_ZEXT %5(i1)",
+                    "%8:_(i32) = G_CONSTANT i32 0",
+                    f"$vgpr2 = COPY %0({V2})\n$vgpr3 = COPY %8(i32)\nS_ENDPGM 0, implicit $vgpr2, implicit $vgpr3",
+                    [("VGPR1[0:2xi16]", 16), ("VGPR1[1:2xi16]", 16), ("VGPR10", 32)]),
 }
 STORE = """    liveins: $vgpr0_vgpr1, $vgpr2
     %0:_(p1) = COPY $vgpr0_vgpr1
@@ -231,12 +251,47 @@ def interface():
     assert "EntryContract" not in Path("virtual", row["claim"]).read_text()
 
 
+def compare(directory, copies):
+    """The rows of WITNESSES with these copies of the live-ins."""
+    header = '--- |\n  target triple = "amdgcn-amd-amdhsa"\n' + "".join(f"  define void @{name}() #0 {{ ret void }}\n" for name in WITNESSES)
+    header += '  attributes #0 = { "target-cpu"="gfx1250" "target-features"="+wavefrontsize32" }\n...\n'
+    paths = Path(f"{directory}-old.mir"), Path(f"{directory}-new.mir")
+    for side, path in enumerate(paths):
+        text = header
+        for name, (live, _, old, new, results, _) in WITNESSES.items():
+            code = f"liveins: {live}\n{copies[name]}{(old, new)[side]}\n{results}"
+            text += f"---\nname: {name}\nbody: |\n  bb.0:\n" + "".join(f"    {line}\n" for line in code.split("\n")) + "...\n"
+        path.write_text(text)
+    result = subprocess.run([gm, "diff", *paths, "--forward", "--strict-ci", "--output", directory], stdout=subprocess.PIPE)
+    assert result.returncode == 4, result.stdout
+    rows = json.loads(result.stdout)["runs"][0]["functions"]
+    assert rows.keys() == WITNESSES.keys() and all(row["status"] == R for row in rows.values()), rows
+    return rows
+
+
+def witnesses():
+    """The values of a witness are in the order of the entry list. The product checks this pairing: it must refute the same
+    pair again with each complete live-in replaced by the constant that the witness has for its name."""
+    closed = {}
+    for name, row in compare("order", {name: case[1] for name, case in WITNESSES.items()}).items():
+        entry = json.loads(Path("order", f"binding-{row['index']}.json").read_bytes())["entry"]
+        want, values = WITNESSES[name][-1], row["witness"][0]
+        assert entry == [[register, i] for i, (register, _) in enumerate(want)], (name, entry)
+        check_inputs(values, [width for _, width in want])
+        closed[name] = WITNESSES[name][1]
+        for (register, width), value in zip(want, values):
+            closed[name] = closed[name].replace(f"COPY ${register.lower()}\n", f"G_CONSTANT i{width} {value}\n")
+        assert "G_CONSTANT" in closed[name], (name, closed[name])
+    compare("closed", closed)
+
+
 if sys.argv[1] == "prove":
     functions()
     partial()
     interface()
+    witnesses()
 else:
-    for evidence in ("entry", "partial", "virtual"):
+    for evidence in ("entry", "partial", "virtual", "order", "closed"):
         result = json.loads(subprocess.check_output([gm, "replay", "--strict", "--evidence", evidence]))
         assert result["status"] == "ACCEPTED" and result["libraryChecks"] == 1, result
     # A report cannot hide the assumption of a proof, and it cannot add one.

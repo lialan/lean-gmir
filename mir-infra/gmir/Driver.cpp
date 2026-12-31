@@ -701,7 +701,7 @@ struct Session {
     if (Total) {
       row["conclusion"] = "total_on_admissible_inputs";
       A Inputs;
-      for (auto [Width, Index] : entryRegisters(binding, true))
+      for (auto [Width, Index] : entryRegisters(binding))
         Inputs.push_back(A{Width, Index});
       row["admissible"] = O{{"definedOn", std::move(Inputs)}};
     }

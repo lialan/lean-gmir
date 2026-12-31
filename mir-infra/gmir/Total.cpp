@@ -8,23 +8,16 @@
 #include "llvm/ADT/BitVector.h"
 
 namespace mir {
-EntryRegisters entryRegisters(const O &Binding, bool Total) {
+EntryRegisters entryRegisters(const O &Binding) {
   EntryRegisters Reads;
   if (auto *Blocks = Binding.getArray("blocks")) {
     for (const auto &Input : array(obj((*Blocks)[0]), "inputs"))
       Reads.emplace(integer(arr(Input)[0]), integer(arr(Input)[1]));
-  } else if (Total) {
-    // The complete ABI includes inputs which only one side still copies.
+  } else {
+    // The complete ABI includes inputs which only one side or no side reads.
     unsigned Index = 1u << 20;
     for (const auto &Width : array(object(Binding, "dag"), "inputs"))
       Reads.emplace(integer(Width), Index++);
-  } else {
-    // An input that only the new side reads is also defined.
-    for (const auto &Program : array(Binding, "programs"))
-      for (const auto &Inst : array(obj(Program), "insts"))
-        for (const auto &Arg : arr(arr(Inst)[4]))
-          if (arr(Arg)[0] == "read" && integer(arr(Arg)[2]) >= (1u << 20))
-            Reads.emplace(integer(arr(Arg)[1]), integer(arr(Arg)[2]));
   }
   return Reads;
 }
@@ -149,7 +142,7 @@ static void emitRanks(raw_ostream &OS, const A &Blocks) {
 std::string totalClaim(const O &Binding, bool Negative, bool Cycles) {
   std::string Source;
   raw_string_ostream OS(Source);
-  auto Inputs = entryRegisters(Binding, true);
+  auto Inputs = entryRegisters(Binding);
   OS << "\ndef admissibleInputs : List (Nat × Nat) := [";
   interleaveComma(Inputs, OS, [&](auto R) {
     OS << "(" << R.first << "," << R.second << ")";
