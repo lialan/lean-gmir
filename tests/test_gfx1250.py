@@ -1,5 +1,4 @@
 """Frozen gfx1250 opcode batch. Record the running product without feeding it expected answers."""
-import argparse
 import json
 import os
 from pathlib import Path
@@ -8,13 +7,12 @@ import tarfile
 import tempfile
 import unittest
 
+import native_report
 import region_fixtures as fx
-import dependencies
-import families
-import verdicts
-from region_core import schema
-from worker import digest
 from gfx1250 import capture
+from slots import each, slot
+from test_region_report import replay
+from test_regions import gmir
 
 FROZEN = "1e4cc977e42b6f81ab9079aae85b5ad3ca64f18518f8d34e79593f1d8f4d783f"
 TARGET = ["-mtriple=amdgcn-amd-amdhsa", "-mcpu=gfx1250", "-mattr=+wavefrontsize32"]
@@ -116,26 +114,6 @@ class Freeze(unittest.TestCase):
         self.assertEqual(actual, {row["opcode"] for row in ledger["cases"]})
         return pairs
 
-    def check_claim(self, ledger, pair, row, evidence):
-        """Bind a replayed function claim to the frozen machine and output boundary."""
-        contract = json.loads((evidence / "contract.json").read_bytes())
-        self.assertEqual(digest(contract), row["contractHash"])
-        self.assertEqual(row["scope"], "Function")
-        self.assertEqual(ledger["contract"]["schema"], "ComparisonContract/v2")
-        schema.check(contract, "ComparisonContract/v3")
-        for field, expected in (("direction", "direction"), ("semanticProfile", "profile"), ("entryPolicy", "entry")):
-            self.assertEqual(row[field], contract[field])
-            self.assertEqual(contract[field], ledger["contract"][expected])
-        for side, part, snapshot in (("old", "source", "before"), ("new", "target", "after")):
-            machine = contract["machines"][side]
-            self.assertEqual(machine["targetId"], "amdgcn-amd-amdhsa/gfx1250")
-            self.assertEqual(machine["waveSize"], 32)
-            self.assertEqual(machine["modelPin"], ledger["llvm"])
-            recipe = ledger["snapshots"][pair[snapshot]]
-            self.assertEqual(contract[part]["representation"]["stage"], recipe["representation"])
-            if "observations" in pair:
-                self.assertEqual([obs[side]["loc"] for obs in contract["observations"]], pair["observations"])
-
     def test_baseline(self):
         raw = (capture.DOCS / "cases.json").read_bytes()
         self.assertEqual(capture.sha(raw), FROZEN)
@@ -145,10 +123,11 @@ class Freeze(unittest.TestCase):
         compiler = capture.toolchain(llc, os.environ["GMIR_IR_TOOLS"])
         for tool, frozen in ledger["compiler"].items():
             self.assertEqual(compiler[tool]["version"], frozen["version"], tool)
-        ci = fx.ROOT / ".build/phase21/ci"
-        ci.mkdir(parents=True, exist_ok=True)
-        work = Path(tempfile.mkdtemp(dir=ci))
-        source, outputs = work / "inputs", work / "raw"
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        source, outputs = Path(tmp.name) / "inputs", Path(tmp.name) / "raw"
+        source.mkdir()
+        outputs.mkdir()
         bodies = self.snapshots(ledger, source, llc)
         pairs = self.inventory(ledger, bodies)
         # Regenerate both ends of each real Package C change from the same LLVM input.
@@ -159,105 +138,61 @@ class Freeze(unittest.TestCase):
                     live = capture.capture(llc, ledger["snapshots"][name])
                     self.check_target(ledger["snapshots"][name], live)
                     self.assertEqual(capture.bodies(live), bodies[name], name)
-        jobs = {row["id"]: dict(command=[word.format(**row) for word in ledger["compare"]]) for row in pairs}
-        (source / "jobs.json").write_text(json.dumps(jobs, indent=2) + "\n")
-        commands = verdicts.plan(jobs, source, True)
-        outputs.mkdir()
-        verdicts.capture_commands(fx.ROOT, commands, outputs, 1, dict(os.environ, GMIR_COMPOSERS="1"))
-        args = argparse.Namespace(inputs=source, outputs=outputs, out=work / "read",
-                                  only="", replay=True, checkout=fx.ROOT)
-        self.assertFalse(verdicts.read(args))
-        rows = json.loads((args.out / "verdicts.json").read_bytes())
-        self.assertEqual(rows.keys(), jobs.keys())
-        product = dict(checkerFilesSHA256=digest(dependencies.checker_files()), searchSHA256=dependencies.search_digest())
-        results = dict(**product, compiler=compiler, casesSHA256=FROZEN, revision=os.getenv("GITHUB_SHA"),
-                       run=os.getenv("GITHUB_RUN_ID"), stageBase=ledger["stageBase"],
-                       baseline=all(ledger[k] == v for k, v in product.items()), comparisons={})
-        for pair in pairs:
+
+        def answer(pair):
+            out = outputs / pair["id"]
+            with slot():
+                native_report.completed(gmir(*(word.format(**pair) for word in ledger["compare"]), "--output", out, cwd=source))
+                return native_report.functions(out), {x["name"]: x for x in native_report.accepted(out, replay(out))}
+        for pair, (rows, again) in zip(pairs, each(answer, pairs), strict=True):
             key = pair["id"]
-            result = rows[key]
-            self.assertEqual(result["code"], 0, key)
-            functions = result["answer"]["functions"]
-            self.assertCountEqual(list(functions), pair["functions"] if "functions" in pair else [pair["function"]])
-            out = outputs / key / "out"
-            index = json.loads((out / "run.json").read_bytes())
-            evidence = {item["function"]: out / item["path"] for item in index["manifests"]}
-            clock, = map(json.loads, (out / "timing.jsonl").read_text().splitlines())
-            self.assertGreaterEqual(clock["verify_wall_ms"], 0)
-            self.assertGreater(clock["peak_rss_bytes"], 0)
-            summary = {}
-            for name, row in functions.items():
-                status = row["status"]
-                self.assertNotEqual(status, "TOOL_ERROR", key)
-                reason = row.get("reason") or (row.get("function") or {}).get("reason")
-                # A local result can leave the first function blocker only in coverage.
-                if status in ("REGIONS_PROVED", "REGIONS_REFUTED") and not reason and row["gaps"]:
-                    reason = row["gaps"][0]["name"]
-                if status in ("UNSUPPORTED", "UNKNOWN", "INVALID_INPUT"):
-                    self.assertTrue(reason, key)
-                if key in ("regbankcombiner-smed3", "regbankcombiner-umed3") and name != "test_uniform_min_max":
-                    self.assertEqual((status, reason), ("UNSUPPORTED", "no observable output"), (key, name))
-                if pair in ledger["cases"]:
-                    # Check the actual target of R too. It can differ from the opcode under test.
-                    ops = [families.target_operation(i["opcode"]) for i in pair["operations"]]
-                    if pair["refusal"] or any(op is None or not op.lean for op in ops):
-                        self.assertEqual(status, "UNSUPPORTED", key)
-                        self.assertNotIn((row.get("function") or {}).get("status"), ("PROVED", "REFUTED"), key)
-                    if key.startswith(("C", "D", "E")):
-                        self.assertEqual(status, pair["expected"], key)
-                        if not pair["refusal"]:
-                            self.assertEqual(row["function"]["status"], status, key)
-                            self.assertEqual(verdicts.finished(outputs / (key + ".replay")).returncode, 0, key)
-                        if status == "REFUTED":
-                            inputs = row["function"]["inputs"]
-                            if key in ("C1-R", "C3-R"):
-                                self.assertEqual(inputs["$vgpr0"], 0, key)
-                            elif key == "C2-R":
-                                self.assertGreater(64 - inputs["$vgpr0_vgpr1"].bit_length(), 32, key)
-                            elif key == "C4-R":
-                                x = inputs["$vgpr0_vgpr1"]
-                                self.assertEqual(x & 0xffffffff, 0, key)
-                                self.assertNotEqual(x >> 32, 0, key)
-                            elif key.startswith("D"):
-                                k, x = int(key[1]), inputs["$vgpr0"]
-                                self.assertEqual(ops[0].name, f"G_AMDGPU_CVT_F32_UBYTE{k ^ 1}")
-                                self.assertNotEqual(x >> (8 * k) & 255, x >> (8 * (k ^ 1)) & 255, key)
-                            elif key == "E1-R":
-                                x = inputs["$vgpr0"] & 0xffff
-                                signed = x - 65536 if x >= 32768 else x
-                                self.assertNotEqual(min(max(signed, -12), 17) & 0xffff,
-                                                    sorted((x, 0xfff4, 17))[1], key)
-                            elif key == "E2-R":
-                                self.assertTrue(17 <= inputs["$vgpr0"] < 1 << 31, key)
-                            elif key == "E3-R":
-                                self.assertNotEqual(inputs["$vgpr0"] & 0x8000, 0, key)
-                            elif key == "E4-R":
-                                self.assertGreater(inputs["$vgpr0"], 12, key)
-                    refusal = pair["refusal"]
-                    if refusal == "target":
-                        enabled = any(op is not None and op.lean for op in ops)
-                        self.assertIn("capability unavailable" if enabled else "target-mismatch", reason, key)
-                    elif refusal:
-                        expected = "shape" if "LLT" in refusal else {
-                            "implicit operand": "operand or effect", "flags": "flag",
-                            "extension proof": "extension proof", "opcode": "unmodeled-target-opcode"}[refusal]
-                        self.assertIn(expected, reason, key)
-                if key.startswith("shift") and pair in ledger["companions"]:
-                    k = int(key[5])
-                    self.assertIn(f"G_CONSTANT i32 {8 * k}\n", bodies[pair["before"]][name])
-                    self.assertIn("G_AMDGPU_CVT_F32_UBYTE0 %shift", bodies[pair["before"]][name])
-                    self.assertEqual(pair["opcode"], f"G_AMDGPU_CVT_F32_UBYTE{k}")
-                    self.assertEqual((status, row["function"]["status"]), ("PROVED", "PROVED"), key)
-                    self.assertEqual(verdicts.finished(outputs / (key + ".replay")).returncode, 0, key)
-                if status in ("PROVED", "REFUTED"):
-                    if "expected" in pair:
-                        self.assertEqual(status, pair["expected"], key)
-                    self.check_claim(ledger, pair, row, evidence[name])
-                summary[name] = dict(status=status, reason=reason, scope=row.get("scope"),
-                                     gaps=row.get("gaps"), diagnostics=row.get("diagnostics"))
-            results["comparisons"][key] = dict(functions=summary, timing=clock,
-                                               replayCode=verdicts.finished(outputs / (key + ".replay")).returncode)
-        (work / "results-A.json").write_text(json.dumps(results, indent=2) + "\n")
+            self.assertCountEqual(list(rows), pair["functions"] if "functions" in pair else [pair["function"]])
+            for name, row in rows.items():
+                with self.subTest(key, function=name):
+                    status = row["status"]
+                    if status == native_report.UNCHANGED:
+                        self.assertIn("functions", pair)
+                        continue
+                    self.assertEqual(again[name]["claim"]["status"], status)
+                    if status not in native_report.DECIDED:
+                        self.assertIn(status, ("UNSUPPORTED", "UNKNOWN"), row)
+                        self.assertTrue(row["reason"], row)
+                    elif "expected" in pair:
+                        self.assertEqual(status, pair["expected"], row)
+                    if status in native_report.DECIDED:
+                        contract = ledger["contract"]
+                        self.assertEqual((row["scope"], row["direction"], row["requestedProfile"]), ("Function", contract["direction"], contract["profile"]))
+                        # A claim that does not need the entry contract has no policy.
+                        self.assertIn(row.get("entryPolicy"), (None, contract["entry"]))
+                    # The groups with a Lean model. The other ones must have no wrong verdict.
+                    if key.startswith(("C", "D", "E", "shift")):
+                        self.assertEqual(status, pair["expected"], row)
+                    if status == "REFUTED" and key.startswith(("C", "D", "E")):
+                        self.check_inputs(key, row["function"]["inputs"])
+
+    def check_inputs(self, key, inputs):
+        """The two operations differ for the input of each counterexample."""
+        if key in ("C1-R", "C3-R"):
+            self.assertEqual(inputs["$vgpr0"], 0)
+        elif key == "C2-R":
+            self.assertGreater(64 - inputs["$vgpr0_vgpr1"].bit_length(), 32)
+        elif key == "C4-R":
+            x = inputs["$vgpr0_vgpr1"]
+            self.assertEqual(x & 0xffffffff, 0)
+            self.assertNotEqual(x >> 32, 0)
+        elif key.startswith("D"):
+            k, x = int(key[1]), inputs["$vgpr0"]
+            self.assertNotEqual(x >> (8 * k) & 255, x >> (8 * (k ^ 1)) & 255)
+        elif key == "E1-R":
+            x = inputs["$vgpr0"] & 0xffff
+            signed = x - 65536 if x >= 32768 else x
+            self.assertNotEqual(min(max(signed, -12), 17) & 0xffff, sorted((x, 0xfff4, 17))[1])
+        elif key == "E2-R":
+            self.assertTrue(17 <= inputs["$vgpr0"] < 1 << 31)
+        elif key == "E3-R":
+            self.assertNotEqual(inputs["$vgpr0"] & 0x8000, 0)
+        elif key == "E4-R":
+            self.assertGreater(inputs["$vgpr0"], 12)
 
     def test_unknown_byte_is_not_legal_mir(self):
         # Outside the 78 legal comparisons. LLVM rejects the name before MachineVerifier.

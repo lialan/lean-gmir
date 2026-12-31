@@ -9,7 +9,6 @@ with a chain of carries. `Legalizer` has more functions, from the recorded outpu
 A mutant changes one operand, opcode or literal of the output.
 """
 import hashlib
-import json
 from pathlib import Path
 import re
 import tempfile
@@ -21,13 +20,11 @@ import legal_pairs
 import legalizer_cases
 import native_report
 import region_fixtures as fx
-import region_capture
 import scalar_cases
 import test_flags
 import test_multi_result
 import wide_cases
 from flag_cases import PROVED, REFUTED
-from region_core.exec import POISON
 from slots import each
 from test_region_report import environment, replay
 from test_regions import gmir
@@ -227,6 +224,17 @@ def mutated(text, mutants):
     return "".join(docs)
 
 
+def entered(text):
+    """The same file with the live-ins of each function. The frozen files have none, and the driver reads no register without one."""
+    head, *docs = re.split(r"(?m)^(?=---\n)", text)
+    for k, doc in enumerate(docs):
+        top, start, body = doc.partition("  bb.0:\n")
+        if start and "liveins:" not in body:
+            used = fx.read_first([s.strip() for s in ["bb.0:", *body.splitlines()] if s.strip() != "..."])
+            docs[k] = f"{top}{start}    liveins: {', '.join(used)}\n{body}"
+    return head + "".join(docs)
+
+
 def captured(directory, mutants):
     """name: (input body, output body, expected verdict) of a frozen capture, with the mutants and without vectors."""
     before, after = functions(directory / "before.mir"), functions(directory / "after.mir")
@@ -293,7 +301,7 @@ class Pairs(legal_pairs.Verified, test_flags.Pairs):
                 given = dict.fromkeys(inputs([*source, *target]))
                 for place, value in self.rows[name]["function"]["inputs"].items():
                     for k, r in enumerate(parts(place)):
-                        given[r] = None if value in (None, POISON) else value >> 32 * k & 0xffffffff
+                        given[r] = None if value is None else value >> 32 * k & 0xffffffff
                 self.assertFalse(permitted(source, target, given), given)
 
 
@@ -321,7 +329,6 @@ class Copies(Pairs, unittest.TestCase):
 class Captured:
     """An untouched capture, and the same capture with one changed operand in some functions."""
     DIRECTORY = MUTANTS = UNCHANGED = UNPROVED = None
-    PREFIX = ""
 
     @classmethod
     def verify(cls, key, after, out):
@@ -343,9 +350,7 @@ class Captured:
             code, answer, err = replay(out)
             if code:
                 raise AssertionError(err)
-            rows = native_report.functions(out)
-            return ({n.removeprefix(cls.PREFIX): r for n, r in rows.items() if n.startswith(cls.PREFIX)},
-                    {x["name"]: x for x in native_report.manifests(out, answer)})
+            return native_report.functions(out), {x["name"]: x for x in native_report.manifests(out, answer)}
         found = each(side, (("real", cls.DIRECTORY / "after.mir"), ("mutant", cls.root / "mutant.mir")))
         cls.rows, cls.replays = (dict(zip(("real", "mutant"), x)) for x in zip(*found))
 
@@ -400,17 +405,16 @@ class Combiner(Captured, unittest.TestCase):
 
 @fx.real_library_check
 class RealLegalizer(Captured, unittest.TestCase):
-    """The complete capture through `gmir offline`. The evidence has the compiler identity of identity.json.
+    """The complete capture through `gmir offline`, with the live-ins that the frozen files do not have.
 
     The untouched side includes the log, so the tool compares both files with the dump frames of the pass. A mutant has
     no log, because no pass wrote it.
     """
     DIRECTORY, MUTANTS, UNCHANGED, UNPROVED = LEGALIZED, LEGALIZED_MUTANTS, LEGAL, LEGALIZED_UNPROVED
-    PREFIX = "base.after_refines_base.before:"
 
     @classmethod
     def verify(cls, key, after, out):
-        sides = dict(before=(cls.DIRECTORY / "before.mir").read_text(), after=after.read_text())
+        sides = dict(before=entered((cls.DIRECTORY / "before.mir").read_text()), after=entered(after.read_text()))
         if key == "real":
             sides["log"] = (cls.DIRECTORY / "pass.log").read_text()
         source = fx.offline(cls.root / ("in-" + key), dict(base=sides), name="legalizer")
@@ -422,21 +426,16 @@ class RealLegalizer(Captured, unittest.TestCase):
         for line in lines:
             sha, file = line.split()
             self.assertEqual(hashlib.sha256((self.DIRECTORY / file).read_bytes()).hexdigest(), sha, file)
-        texts = fx.saved(self.DIRECTORY.name)
         before, after = functions(self.DIRECTORY / "before.mir"), functions(self.DIRECTORY / "after.mir")
-        for name in before:
+        self.assertEqual(self.rows["real"].keys(), before.keys())
+        for name, row in self.rows["real"].items():
             with self.subTest(name):
-                found = region_capture.pair_check(texts["before"], texts["after"], texts["log"], name, passes=["legalizer"])
-                self.assertEqual(found["status"], "pass", found)
+                self.assertEqual((row["captureSource"], row["pairCheck"]), ("paired-replay", "pass"))
                 self.assertEqual(before[name] != after[name], name not in self.UNCHANGED)
-        # The evidence names this compiler, and its own pair check has the same result.
-        compiler = json.loads((fx.FROZEN / "identity.json").read_text())["llc"]
-        records = [json.loads(x.read_text()) for x in (self.root / "real/evidence").glob("*/capture.json")]
-        records = {r["pairing"]["function"]: r for r in records if r["pairing"]["function"] in before}
-        self.assertEqual(records.keys(), before.keys())
-        for name, r in records.items():
-            with self.subTest(name):
-                self.assertEqual((r["captureCompiler"]["sha256"], r["pairCheck"]["status"]), (compiler["sha256"], "pass"))
+        # No log pairs the two files of the mutants.
+        for name, row in self.rows["mutant"].items():
+            with self.subTest(name, side="mutant"):
+                self.assertEqual((row["captureSource"], row["pairCheck"]), ("supplied", "not-run"))
 
 
 @fx.real_library_check

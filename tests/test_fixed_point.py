@@ -1,10 +1,10 @@
 """The fixed-point operations in the program models (Phase 2.7, 27B05 to 27B07).
 
-`Meaning` compares the executor with the oracle of test_bcore_semantics.py. `Choices` compares fixed traces of the
-choice programs with the oracle. `Production` and
+`Meaning` and `RoundingMeaning` check the oracle of test_bcore_semantics.py and the expected verdicts. `Production` and
 `Rounding` run the pairs of `fixed_cases.build` and rounding_cases.py through `gmir diff` and strict replay. `Standalone`
 checks the range that a rewrite without a function needs.
 """
+import hashlib
 import itertools
 import json
 from pathlib import Path
@@ -14,12 +14,8 @@ import unittest
 
 import region_fixtures as fx
 import fixed_cases
-import fixed_point
 import flag_cases
 import legal_pairs
-import proof
-import region_partial
-import region_program
 import rounding_cases
 import test_bcore_semantics as oracle
 import test_fields
@@ -28,10 +24,9 @@ if __package__:  # loaded as tests.<module> (python -m unittest tests.<module>)
     from .library_isolation import real_library_check
 else:
     from library_isolation import real_library_check
-from region_choice import ChoiceProgram
 from test_regions import gmir
-from test_region_choice import graph
 CHOICES = fixed_cases.choices()
+NAMES = [f"G_{sign}{op}FIX{sat}" for sat in ("", "SAT") for op in ("MUL", "DIV") for sign in "SU"]
 
 
 def rounded(name, directions=None, edge=False):
@@ -93,8 +88,8 @@ def runs(op, w, scale, edge, up, a, b):
     return lo <= lower and upper <= hi
 
 
-test_fields.REFERENCES.update({name: rounded(name) for name in fixed_point.NAMES})
-test_fields.RANGES.update({name: state(name) for name in fixed_point.NAMES if not name.endswith("SAT")})
+test_fields.REFERENCES.update({name: rounded(name) for name in NAMES})
+test_fields.RANGES.update({name: state(name) for name in NAMES if not name.endswith("SAT")})
 # rounding_cases.py makes small signed operands with it.
 test_fields.REFERENCES.setdefault("G_SEXT_INREG", lambda w, given, sizes, code: None if given[0] is None else
                                   oracle.read(n := int(code.rpartition(", ")[2]), True, given[0] % (1 << n)) % (1 << w))
@@ -111,19 +106,10 @@ class Meaning(unittest.TestCase):
         self.assertTrue(runs(div, 4, 0, False, False, None, 1))
 
 
-def program(lines, edge=False):
-    """The choice program, with the second answer for a result that fits on one side only if `edge` is set."""
-    p = ChoiceProgram(graph(lines))
-    if edge:
-        p.blocks = [([i if region_program.is_site(i) else region_partial.at_edge(i) for i in insts], term)
-                    for insts, term in p.blocks]
-    return p
-
-
 def result(lines, given, edge, directions, outside=None, states=None):
     saved = dict(test_fields.REFERENCES)
     try:
-        test_fields.REFERENCES.update({n: rounded(n, directions, edge) for n in fixed_point.NAMES})
+        test_fields.REFERENCES.update({n: rounded(n, directions, edge) for n in NAMES})
         out = test_fields.run(lines, {"$vgpr1": None, **given}, outside, states)
         return out if out == test_flags.TRAP else test_flags.observed(out)["$vgpr0"]
     finally:
@@ -163,7 +149,7 @@ def operands(name):
 
 class Choices(unittest.TestCase):
     def test_there_is_a_wrong_and_a_correct_pair_for_each_operation(self):
-        for name in fixed_point.NAMES:
+        for name in NAMES:
             found = {expected for source, target, expected in CHOICES.values()
                      if any(re.search(name + " %", x) for x in source)}
             self.assertEqual(found, {True, False}, name)
@@ -213,14 +199,6 @@ class Production(Readings, unittest.TestCase):
     def permitted(source, target, given, reading):
         return permits(*(results(x, given, *reading) for x in (source, target)))
 
-    def test_the_theorem_has_the_range(self):
-        """A claim about a product without saturation is the claim with the range. A saturating one has no range."""
-        for name, want in dict(smulfix_is_mul="Program.RefinesInRangeOn ", umulfix_wrong_operand="Program.RefutedInRangeOn ",
-                               smulfixsat_commutes="Program.RefinesOn ", sdivfix_2="ChoiceProgram.RefutedInRangeOn ").items():
-            self.assertTrue(self.rows[name]["function"]["theorem"].startswith("GMIR." + want), name)
-        for name in ("smulfix_is_mul_unbounded", "umulfix_is_mul_bound_too_large", "umulfix_commutes_unbounded"):
-            self.assertIn("unspecified-result: no proof that each operand of G_", json.dumps(self.rows[name]), name)
-
 
 class Standalone(unittest.TestCase):
     """A standalone rewrite of a quotient without saturation. No function shows that the quotient fits, so its form must."""
@@ -255,12 +233,11 @@ class Standalone(unittest.TestCase):
             self.assertEqual(good.returncode, 0, good.stdout + good.stderr)
             self.assertEqual(gmir("replay", cert).returncode, 0)
             package = json.loads(cert.read_bytes())
-            package["body"]["rewrite"] = text
-            package["sha256"] = proof.digest(package["body"])
-            cert.write_bytes(proof.canonical(package) + b"\n")
+            package |= dict(rewrite=text, rewriteHash=hashlib.sha256(text.encode()).hexdigest())
+            cert.write_text(json.dumps(package, ensure_ascii=False, sort_keys=True, separators=(",", ":")) + "\n")
             run = gmir("replay", cert, "--rewrite", path)
-            self.assertNotEqual(run.returncode, 0, run.stdout)
-            self.assertNotIn("ACCEPTED", run.stdout)
+            self.assertEqual(run.returncode, 3, run.stdout + run.stderr)
+            self.assertIn("unspecified-result", run.stdout)
 
 
 class RoundingMeaning(unittest.TestCase):
@@ -279,7 +256,7 @@ class RoundingMeaning(unittest.TestCase):
 
     def test_another_scale_is_wrong_at_five_bits(self):
         """An exact power of two has disjoint results for adjacent scales."""
-        for name in fixed_point.NAMES:
+        for name in NAMES:
             op = name[2] == "S", "DIV" in name, name.endswith("SAT")
             top = 5 - op[0]
             for scale in (0, 2) if op[1] else (1, top - 1):

@@ -1,18 +1,10 @@
 from pathlib import Path
 import re
-import sys
 import tempfile
 import unittest
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]/"integration"))
-import gisel
-import live_pr
-import mir
 from tests.live_repo import verify
-if __package__:  # loaded as tests.<module> (python -m unittest tests.<module>)
-    from .library_isolation import real_library_check
-else:
-    from library_isolation import real_library_check
+from test_regions import BIN
 
 MIR = """# RUN: llc -mtriple=aarch64 -run-pass=legalizer %s -o - | FileCheck %s
 ---
@@ -56,7 +48,7 @@ class LivePR(unittest.TestCase):
                          "    ; CHECK-A-NEXT: $w0 = COPY %other(i32)\n"
                          "    ; CHECK-B-NEXT: $w0 = COPY [[COPY]](i32)"))
         with tempfile.TemporaryDirectory() as tmp:
-            data = verify(gisel.BIN, Path(tmp), [
+            data = verify(BIN, Path(tmp), [
                 {FILE["filename"]: case} for case in (
                     text, text.replace("identity", "renamed"), text.replace("i32 0", "i32 1"))])
             self.assertEqual([r["countsByComparison"]["expected_mir_refines_input"] for r in data["prs"]],
@@ -80,7 +72,7 @@ class LivePR(unittest.TestCase):
             initial[path] = legal(first + second).replace("FileCheck %s", "FileCheck %s " + flag)
             changes[path] = legal(changed + second).replace("FileCheck %s", "FileCheck %s " + flag)
         with tempfile.TemporaryDirectory() as tmp:
-            data = verify(gisel.BIN, Path(tmp), [changes], initial=initial)
+            data = verify(BIN, Path(tmp), [changes], initial=initial)
             # The driver reads the plain flag only. It must report each other command line, and give no verdict for it.
             plain, *quoted = changes
             run, = expected(data)
@@ -94,7 +86,7 @@ class LivePR(unittest.TestCase):
     def test_unregistered_pr(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            data = verify(gisel.BIN, root, [{FILE["filename"]: legal(MIR)}], options=["--equiv"])
+            data = verify(BIN, root, [{FILE["filename"]: legal(MIR)}], options=["--equiv"])
             # The two compilers give one output, and the FileCheck lines have a proof in both directions.
             self.assertEqual(data["countsByComparison"], {"patched_refines_main": {"NO_GMIR_CHANGE": 1},
                                                           "expected_mir_refines_input": {"PROVED": 1}})
@@ -131,7 +123,7 @@ body: |
 ...
 """
         with tempfile.TemporaryDirectory() as tmp:
-            data = verify(gisel.BIN, Path(tmp), [{FILE["filename"]: text}], options=["--equiv"])
+            data = verify(BIN, Path(tmp), [{FILE["filename"]: text}], options=["--equiv"])
             row = expected(data)[0]["functions"]["cmp"]
             self.assertEqual((row["status"], row["conclusion"]), ("PROVED", "behavioral_equivalence"), row)
             self.assertEqual((row["forwardStatus"], row["reverse"]["status"]), ("PROVED", "PROVED"))
@@ -142,7 +134,7 @@ body: |
                               "; CHECK-NEXT: [[V:%[0-9]+]]:_(i32) = G_ADD [[COPY]], i32 1\n"
                               "    ; CHECK-NEXT: $w0 = COPY [[V]](i32)"))
         with tempfile.TemporaryDirectory() as tmp:
-            data = verify(gisel.BIN, Path(tmp), [{FILE["filename"]: text}], options=["--equiv"])
+            data = verify(BIN, Path(tmp), [{FILE["filename"]: text}], options=["--equiv"])
             result = expected(data)[0]["functions"]["identity"]
             # `--equiv` asks for both directions, so the row is REFUTED. The forward proof stays visible.
             self.assertEqual(data["countsByComparison"]["expected_mir_refines_input"], {"REFUTED": 1})
@@ -160,7 +152,7 @@ body: |
                                   "    ; CHECK-NEXT: [[V:%[0-9]+]]:_(i32) = G_ADD [[A]], i32 1\n"
                                   "    ; CHECK-NEXT: $w0 = COPY [[V]](i32)")
         with tempfile.TemporaryDirectory() as tmp:
-            data = verify(gisel.BIN, Path(tmp), [{FILE["filename"]: legal(text)} for text in (MIR, partial)], options=["--equiv"])
+            data = verify(BIN, Path(tmp), [{FILE["filename"]: legal(text)} for text in (MIR, partial)], options=["--equiv"])
             for pr in data["prs"]:
                 # The two compilers give one output. That comparison has no proof and no claim.
                 run, = (r for r in pr["runs"] if r["comparison"] == "patched_refines_main")
@@ -179,7 +171,7 @@ body: |
                    td: "def Id : GICombineRule<(defs root:$r), (match (G_XOR $r, $x, 0)), "
                        "(apply (COPY $r, $x))>;\n"}
         with tempfile.TemporaryDirectory() as tmp:
-            data = verify(gisel.BIN, Path(tmp), [changes, {**changes, FILE["filename"]: legal(MIR)}],
+            data = verify(BIN, Path(tmp), [changes, {**changes, FILE["filename"]: legal(MIR)}],
                           initial={cpp: old})
             only, mixed = data["prs"]
             for entry in (only, mixed):
@@ -195,7 +187,7 @@ body: |
 
     def test_conflicting_non_test_file(self):
         with tempfile.TemporaryDirectory() as tmp:
-            error = verify(gisel.BIN, Path(tmp), [{"README": "pr", FILE["filename"]: legal(MIR)}],
+            error = verify(BIN, Path(tmp), [{"README": "pr", FILE["filename"]: legal(MIR)}],
                            conflict=True)
             self.assertIn("PATCH_CONFLICT", error)
             self.assertIn("README", error)

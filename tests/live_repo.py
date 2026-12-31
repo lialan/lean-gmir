@@ -68,7 +68,8 @@ def verify(binary, root, changes, *, initial=None, main=None, conflict=False, ta
         number = str(index)
         numbers.append(number)
         git("branch", "pr-" + number, head)
-        if not conflict:
+        # The main revision can have the change of the PR already. Then its tree has a compiler.
+        if not conflict and git("diff", "--name-only", tip, head):
             trees.append(patched(head))
         pr = dict(head=dict(sha=head), base=dict(sha=tip), changed_files=len(files))
         items = [dict(filename=f, status="modified" if f in (initial or {}) else "added") for f in files]

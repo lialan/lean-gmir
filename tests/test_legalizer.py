@@ -3,14 +3,14 @@
 The compiler makes the new side, so this test does not choose the legal form. An operation that the legalizer splits,
 widens or lowers needs the results of packages B, C and D together: carries, parts of a value, shifts and poison.
 """
-import json
 from pathlib import Path
 import tempfile
 import unittest
 
 import region_fixtures as fx
-import region_replay
+import native_report
 from slots import each
+from test_region_report import replay
 from test_regions import gmir
 
 RUN = "llc -mtriple=amdgcn-amd-amdhsa -mcpu={} -run-pass=legalizer %s"
@@ -62,16 +62,10 @@ def source():
     return fx.module(bodies, legalized=False)
 
 
-# The types of these functions are legal already.
-LEGAL = {"add_i64", "sub_i64", "and_i64", "xor_i64", "shl_i16", "zext_i64", "sext_i64"}
-PROVED = FUNCTIONS.keys() - LEGAL
-
-
 def setUpModule():
     fx.real_library_checks()
 
 
-@unittest.skipUnless(fx.LLC, "no llc: set LLC or PATH")
 class Legalizer(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -81,10 +75,9 @@ class Legalizer(unittest.TestCase):
         (cls.root / "input.mir").write_text(source())
 
         def run(cpu):
-            result = gmir("pass", cls.root / "input.mir", "--llc", fx.LLC, "--run", RUN.format(cpu), "--output", cls.root / cpu)
-            assert result.returncode == 0, result.stderr
-            data, = json.loads((cls.root / cpu / "report.json").read_text())["runs"]
-            return data["functions"]
+            result = gmir("pass", cls.root / "input.mir", "--run", RUN.format(cpu), "--output", cls.root / cpu)
+            native_report.completed(result)
+            return native_report.functions(cls.root / cpu)
         cls.rows = dict(zip(CPUS, each(run, CPUS)))
 
     def test_the_verdicts(self):
@@ -92,20 +85,15 @@ class Legalizer(unittest.TestCase):
             self.assertEqual(rows.keys(), FUNCTIONS.keys())
             for name, row in rows.items():
                 with self.subTest(name, cpu=cpu):
-                    if name in PROVED:
-                        self.assertEqual((row["status"], row["basis"], row["scope"]), ("PROVED", "function-theorem", "Function"),
-                                         row.get("reason") or row.get("function"))
-                    else:
-                        self.assertEqual(row["status"], "NO_GMIR_CHANGE")
+                    # The pass clears the property NoPHIs of each function, also of one without another change. So each function has a claim.
+                    self.assertEqual((row["status"], row["basis"], row["scope"]), ("PROVED", "function-theorem", "Function"),
+                                     row.get("reason") or row.get("function"))
 
     def test_strict_replay(self):
-        answers = dict(zip(CPUS, each(lambda cpu: region_replay.strict(self.root / cpu), CPUS)))
-        for cpu, answer in answers.items():
+        for cpu, answer in zip(CPUS, each(lambda cpu: replay(self.root / cpu), CPUS)):
             with self.subTest(cpu):
-                self.assertEqual(answer["status"], "ACCEPTED")
-                proved = {Path(x["evidence"]).name.partition("-")[2] for x in answer["manifests"]
-                          if (x["function"] or {}).get("status") == "PROVED"}
-                self.assertEqual(proved, PROVED)
+                again = {x["name"]: x["claim"]["status"] for x in native_report.accepted(self.root / cpu, answer)}
+                self.assertEqual(again, {n: row["status"] for n, row in self.rows[cpu].items()})
 
 
 if __name__ == "__main__":

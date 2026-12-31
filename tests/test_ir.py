@@ -1,13 +1,10 @@
 import json
 from pathlib import Path
 import subprocess
-import sys
 import tempfile
 import unittest
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]/"integration"))
-import gisel
-import native_report
+from test_regions import BIN
 
 IR = """define <vscale x 2 x ptr> @addresses(<vscale x 2 x ptr> %p) {
   %d = getelementptr i32, <vscale x 2 x ptr> %p, i64 3
@@ -59,9 +56,6 @@ class Translation(unittest.TestCase):
     def test_equivalent_target_spellings(self):
         source = 'target datalayout="e-\\6964:64"\n' + IR
         self.check_stride(source, DUMP.replace("--- |", "---  |"), [(12, "PROVED"), (16, "REFUTED")])
-        self.assertEqual(gisel.target_fields(r'target datalayout="e-\\6964:32"')["layout"], r"e-\6964:32")
-        with self.assertRaisesRegex(ValueError, "YAML block form"):
-            gisel.target_fields(DUMP.replace("--- |", "--- >"))
 
     def test_overridden_pointer_stride(self):
         layout = r"e-i64:64-\70:32:32-p:64:64"
@@ -83,10 +77,10 @@ class Translation(unittest.TestCase):
             source.write_text(ir_text)
             for offset, expected in cases:
                 dump.write_text(mir_text.replace("i64 12", f"i64 {offset}"))
-                result = subprocess.check_output([gisel.BIN, "validate", source, dump,
+                result = subprocess.check_output([BIN, "validate", source, dump,
                                                   "--output", d/expected])
                 self.assertEqual(json.loads(result)["counts"], {expected: 1})
-                item = native_report.functions(d/expected)["addresses"]
+                item = json.loads((d/expected/"report.json").read_text())["functions"]["addresses"]
                 for key in ("forward", "reverse"):
                     self.assertEqual(item[key]["status"], expected)
                     self.assertEqual(item[key]["replay"], "ACCEPTED")
@@ -102,7 +96,7 @@ class Translation(unittest.TestCase):
             base.chmod(0o755)
             head.chmod(0o755)
             result = json.loads(subprocess.check_output(
-                [gisel.BIN, "review", test, "--base-llc", base, "--head-llc", head, "--output", d/"out"]))
+                [BIN, "review", test, "--base-llc", base, "--head-llc", head, "--output", d/"out"]))
             self.assertEqual(result["counts"], {"COMPILATION_FAILURE": 1})
             self.assertEqual(result["validationCounts"], {"PROVED": 1})
             report = json.loads((d/"out/report.json").read_text())

@@ -67,6 +67,7 @@ COMPARED = """
     test_float_minmax
     test_float_vectors
     test_free
+    test_gfx1250
     test_gisel
     test_ir
     test_legalizer
