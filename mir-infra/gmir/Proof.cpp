@@ -534,9 +534,12 @@ void emitValid(raw_ostream &S, const O &Dag, unsigned CoinCount,
 )";
   // The mask may itself be a constant expression. Let the kernel
   // check its value against the width of the extracted field.
+  // Equal sides need no theorem. Close them first, because each attempt to
+  // unify the theorem with two equal fields takes much time.
   if (UnsignedField)
     S << R"(  all_goals try
     first
+    | with_reducible exact Refines.refl _
     | exact refineEq (lowField _ _ _ (by decide))
     | exact refineEq (Eq.symm (lowField _ _ _ (by decide)))
 )";
