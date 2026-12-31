@@ -4006,12 +4006,15 @@ V bindGMIR(const Pair &P, const O &Analysis, O &Location, StringRef Profile,
     return O{{"kind", "UNKNOWN"}, {"reason", Expanded->Unproved}};
   auto &Result = *Binding.getAsObject();
   if (Expanded->Atomics) {
-    if (const auto *Sides = Result.getArray("effects")) {
+    if (auto *Sides = Result.getArray("effects")) {
       const auto *Old = obj((*Sides)[0]).get("accesses");
       const auto *New = obj((*Sides)[1]).get("accesses");
       if (!Old || !New || *Old != *New)
         return O{{"kind", "UNSUPPORTED"},
                  {"reason", "unresolved atomic access"}};
+      for (unsigned Side : {0u, 1u})
+        (*(*Sides)[Side].getAsObject())["accessNames"] =
+            std::move(Expanded->AccessNames[Side]);
     }
     Result["atomics"] = std::move(*Expanded->Atomics);
   }

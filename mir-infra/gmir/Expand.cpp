@@ -682,6 +682,8 @@ struct Expander {
   bool readsLow(const O &MI, unsigned Reg, unsigned Width) const {
     auto Name = str(MI, "mnemonic");
     const auto &Args = array(MI, "operands");
+    if (num(MI, "flags"))
+      return false;
     if (Name == "G_SEXT_INREG") {
       unsigned Bits;
       return Args.size() == 3 &&
@@ -914,6 +916,11 @@ struct Expander {
       // GenericOpcode.md gives the high bits of the result no meaning.
       for (const auto &Use : array(Types.at(Dst), "usesNoDbg")) {
         const auto &User = obj(array(Facts, "mi")[integer(arr(Use)[0])]);
+        // The flags nuw and nsw are statements about the high bits.
+        if (unsigned Flags = num(User, "flags"); Flags && isTrunc(User))
+          return fail(Twine("the flag ") +
+                      (Flags & MachineInstr::NoUWrap ? "nuw" : "nsw") +
+                      " of a G_TRUNC of the undefined high bits of the result");
         if (!readsLow(User, Dst, Width))
           return fail("a use of the undefined high bits of the result");
         Masked |= !isTrunc(User);
@@ -1169,7 +1176,17 @@ std::optional<ExpandedPair> expandOperations(const Pair &P, const O &Analysis) {
         (*Endpoint->getAsObject()->getObject("facts"))["opaqueSlots"] =
             A(Slots);
     Result.Atomics = O{{"model", "one thread: load, operation, store"},
-                       {"accesses", std::move(Accesses[0])}};
+                       {"accesses", A(Accesses[0])}};
+    if (llvm::any_of(Accesses, [](const A &Names) {
+          return llvm::any_of(Names, [](const V &Name) {
+            return Name.getAsString()->starts_with("cmpxchg ");
+          });
+        }))
+      (*Result.Atomics)["cmpxchg"] =
+          "if a byte that a cmpxchg compares is undefined, the memory after "
+          "the operation is undefined";
+    for (unsigned Side : {0u, 1u})
+      Result.AccessNames[Side] = std::move(Accesses[Side]);
     if (!Open.empty()) {
       // The unknown value can depend on the function attributes. Equal
       // operations write equal values only in equal contexts.

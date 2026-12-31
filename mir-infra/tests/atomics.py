@@ -65,6 +65,8 @@ def compare(directory, cases, code, *options):
             # Each verdict shows the model and the accesses that it depends on.
             assert row["atomics"]["model"] == "one thread: load, operation, store" and row["atomics"]["accesses"], (name, row)
             assert row["theorem"] == "programVerified" and ("witness" in row) == (status == "REFUTED"), (name, row)
+            # A result with a cmpxchg also states the assumption about an undefined byte.
+            assert ("cmpxchg" in row["atomics"]) == any(a.startswith("cmpxchg ") for a in row["atomics"]["accesses"]), (name, row)
             assert row["atomics"].get("open", []) == ([detail] if detail else []), (name, row)
         else:
             assert detail in row["reason"] and "witness" not in row and "claim" not in row, (name, row)
@@ -159,6 +161,7 @@ WRONG = {
         ("USUB_COND", "USUB_SAT"), ("XCHG", "OR"))},
     "result": pair([update("ADD")], [update("ADD", result="o"), "%r:_(i32) = G_ADD %o, %x"], status="REFUTED"),
     "store_value": pair([STORE], [STORE.replace("%x", "%y")], [], "REFUTED"),
+    "success_true": pair([cmpxchg(True), FLAG], [cmpxchg(True), "%z:_(i32) = G_CONSTANT i32 1"], ["r", "z"], "REFUTED"),
     "load_address": pair([LOAD], [LOAD.replace("%p", "%q")], status="REFUTED"),
 }
 ACCESSES = ": the order, the number or the attributes of the memory accesses is different"
@@ -170,6 +173,12 @@ OPEN = {
     # The two names are not in the module. Each one gets the same number in its own file.
     "scope": pair([update("ADD", order='syncscope("first") monotonic')], [update("ADD", order='syncscope("second") monotonic')],
                   status="UNKNOWN", detail="G_ATOMICRMW_ADD" + ACCESSES),
+    "scope_thread": pair([update("ADD")], [update("ADD", order='syncscope("singlethread") monotonic')], status="UNKNOWN",
+                         detail="G_ATOMICRMW_ADD" + ACCESSES),
+    # Correct for one thread, but another thread can write between the load and the store.
+    "split": pair([update("ADD")], ["%r:_(i32) = G_LOAD %p(p1) :: (load (s32), addrspace 1)", "%n:_(i32) = G_ADD %r, %x",
+                                    "G_STORE %n(i32), %p(p1) :: (store (s32), addrspace 1)"], status="UNKNOWN",
+                  detail="G_ATOMICRMW_ADD" + ACCESSES),
     "tag": pair([update("ADD")], [update("ADD", more=", mmra !0")], status="UNKNOWN", detail="G_ATOMICRMW_ADD" + ACCESSES),
     "removed": pair([update("ADD")], [DEAD], ["x"], "UNKNOWN", "G_ATOMICRMW_ADD" + ACCESSES),
     "duplicated": pair([update("OR")], [update("OR"), update("OR", result="s")], status="UNKNOWN", detail="G_ATOMICRMW_OR" + ACCESSES),
@@ -181,6 +190,8 @@ OPEN = {
                             ["G_STORE %x(i32), %p(p1) :: (store (s32), addrspace 1)", LOAD.replace("%r", "%o"), "%r:_(i32) = COPY %x(i32)"],
                             status="UNKNOWN", detail="kernel did not discharge the complete claim"),
     "moved": pair([PLAIN, update("ADD")], [update("ADD"), PLAIN], status="UNKNOWN", detail="G_ATOMICRMW_ADD" + ACCESSES),
+    "moved_same_address": pair([PLAIN.replace("%q", "%p"), update("ADD")], [update("ADD"), PLAIN.replace("%q", "%p")], status="UNKNOWN",
+                               detail="G_ATOMICRMW_ADD" + ACCESSES),
     "made_plain": pair([LOAD], [LOAD.replace("acquire ", "")], status="UNKNOWN", detail="G_LOAD" + ACCESSES),
     # The value in memory is 0 for one thread. The operations are different for another value.
     "other_operation": pair(["%x0:_(i32) = G_CONSTANT i32 0", STORE.replace("%x", "%x0"), update("ADD")],
@@ -201,6 +212,16 @@ REFUSED = {
     "loop": (body([update("ADD")], ["r"]), LOOP, "UNSUPPORTED", "G_ATOMICRMW_ADD: an atomic access in a function with more than one block"),
     "volatile": pair([update("ADD", flags="volatile "), DEAD], [update("ADD", flags="volatile ")], status="UNSUPPORTED",
                      detail="G_ATOMICRMW_ADD: a volatile atomic access"),
+    "volatile_plain": pair([PLAIN.replace("(store (", "(volatile store ("), update("ADD"), DEAD],
+                           [PLAIN.replace("(store (", "(volatile store ("), update("ADD")], status="UNSUPPORTED", detail="unsupported store"),
+    "memory_flag": pair([update("ADD", flags="dereferenceable "), DEAD], [update("ADD", flags="dereferenceable ")], status="UNSUPPORTED",
+                        detail="G_ATOMICRMW_ADD: unsupported memory operand"),
+    "fence": pair(["G_FENCE 7, 1", update("ADD"), DEAD], ["G_FENCE 7, 1", update("ADD")], status="UNSUPPORTED",
+                  detail="G_FENCE together with a memory access or a call"),
+    # The high bits of the result have no meaning, so the flag can make the value poison.
+    "trunc_flag": pair([*SMALL, WIDE[0], update("ADD", "c", size=8), LOW[0].replace("G_TRUNC", "nuw G_TRUNC"), LOW[1], DEAD],
+                       [*SMALL, WIDE[0], update("ADD", "c", size=8), LOW[0].replace("G_TRUNC", "nuw G_TRUNC"), LOW[1]], ["z"],
+                       "UNSUPPORTED", "G_ATOMICRMW_ADD: the flag nuw of a G_TRUNC of the undefined high bits of the result"),
     # The claim names each access of the function, also the plain ones.
     "alias": pair([update("FADD", "f", "f32")], [DEAD, update("FADD", "f", "f32").replace(", addrspace", ", !noalias !1, addrspace")],
                   ["r:f32"], "UNSUPPORTED", "G_ATOMICRMW_FADD: unsupported attribute memory operand metadata"),

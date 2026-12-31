@@ -579,6 +579,9 @@ change removes, adds, merges, splits or moves an access, or changes one of its
 attributes. LLVM permits some of these changes, for example a new order of two
 `unordered` accesses. The tool does not prove them.
 
+The claim has the list of the accesses of each side, and the Lean kernel compares the two
+lists. The driver is trusted to read each instruction into this list.
+
 A change of a result, of a written value or of an address is `REFUTED` if the tool
 finds an input for which one thread shows the difference.
 
@@ -588,18 +591,25 @@ Special cases:
   `FMINIMUM`, `FMAXIMUMNUM` and `FMINIMUMNUM`. LLVM permits more than one result, for
   example a different NaN. So the written value is not known, and both sides must have the
   same opcode, the same type of the operand register and the same operand. For example,
-  `f16` and `bf16` are different types, although the memory type is `s16` for both. A wrong change is `UNKNOWN`. The field `atomics` lists
-  these opcodes in `open`.
+  `f16` and `bf16` are different types, although the memory type is `s16` for both. A wrong
+  change is `UNKNOWN`. The field `atomics` lists these opcodes in `open`.
 - **`weak`.** The MIR opcodes have no `weak` form. The instruction translator of LLVM
   drops the flag. So `G_ATOMIC_CMPXCHG` fails only if the values are different.
 - **An undefined value in memory.** If a byte that `G_ATOMIC_CMPXCHG` compares is
-  undefined, the tool takes the memory after the operation as undefined.
+  undefined, the tool takes the memory after the operation as undefined. The field
+  `atomics` states this assumption in `cmpxchg`.
 - **An access that is narrower than its register.** The high bits of the result have
   no meaning. Only `G_TRUNC`, `G_SEXT_INREG` and `G_AND` with a constant mask can use such a result.
+  A `G_TRUNC` with the flag `nuw` or `nsw` is `UNSUPPORTED`, because the flag is a statement
+  about the high bits.
 
 The result is `UNSUPPORTED` with a reason if a function with an atomic access also has
-more than one block, a volatile atomic access, an atomic access to a vector or a pointer
-value, or an indexed access or block operation. So a lowering to a loop with
+more than one block, a volatile access, an atomic access to a vector or a pointer
+value, a fence or a different operation of the
+[preservation tier](#operations-without-a-bit-exact-meaning), or an indexed access or
+block operation. The same is true if an access of the function, also a plain one, has
+alias or range metadata, and if an atomic access has a flag such as `dereferenceable` or
+`invariant`. So a lowering to a loop with
 `G_ATOMIC_CMPXCHG` gets no verdict. The limits of
 [indexed accesses](#indexed-loads-and-stores) also apply.
 

@@ -40,6 +40,7 @@ STATES = {
     "sequential model": "As supported, but the verdict is about one thread. The opcode is an atomic access. The tool reads it as a load, an "
                         "operation and a store, and both sides must have the same accesses with equal attributes in the same order.",
     "proof only": "The proof was accepted by replay, but the driver found no counterexample for the wrong mutant.",
+    "sequential proof only": "As proof only, but the verdict is about one thread, as for the sequential model.",
     "preservation only": "LLVM gives the opcode no bit-exact meaning. The tool proves only that a change keeps the operation, its operands "
                          "and its use. The proof was accepted by replay. No counterexample is possible for a wrong mutant. "
                          "For `G_ATOMICRMW_F*`, the proof is also only about one thread.",
@@ -252,8 +253,8 @@ def state(rows):
             done["preservation only"].append(ty)
             continue
         if accepted(first, PROVED):
-            full = "sequential model" if "sequential" in first else "supported"
-            done[full if mutant is None or accepted(mutant, REFUTED) else "proof only"].append(ty)
+            full, partial = ("sequential model", "sequential proof only") if "sequential" in first else ("supported", "proof only")
+            done[full if mutant is None or accepted(mutant, REFUTED) else partial].append(ty)
             continue
         done["unresolved" if first["observed"] in (UNKNOWN, TIMEOUT) else "unsupported"].append(ty)
         reasons.append(dict(types=ty, observed=first["observed"], reason=first.get("reason", "the result is not as expected")))
@@ -350,7 +351,7 @@ def described(entry):
     """The types and the reasons of one path as the text of a table cell."""
     parts = []
     for name, types in entry["types"].items():
-        if name in ("supported", "sequential model", "proof only", "preservation only", "pattern only"):
+        if name in ("supported", "sequential model", "proof only", "sequential proof only", "preservation only", "pattern only"):
             parts.append(("" if name == "supported" else name + ": ") + "; ".join(types))
     grouped = {}
     for row in entry.get("reasons", ()):

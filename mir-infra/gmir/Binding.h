@@ -179,6 +179,7 @@ struct ExpandedPair {
   // The accesses of a function with an atomic access, if both sides have equal
   // ones. `Unproved` has the reason if they are different.
   std::optional<O> Atomics;
+  A AccessNames[2];
   std::string Unproved;
 };
 std::optional<ExpandedPair> expandOperations(const Pair &P, const O &Analysis);

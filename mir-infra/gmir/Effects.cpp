@@ -1411,20 +1411,25 @@ static void emitOrderedStores(raw_ostream &S, const O &Binding, bool Negative) {
   else if (Returns)
     emitObservations(S, obj(array(Binding, "effects")[0]));
   // The claim about atomic accesses also compares the list of the accesses, and
-  // the registers of each access. A counterexample uses only the results and
-  // the final memory.
-  std::string Trace;
-  const auto *Atomics = Negative ? nullptr : Binding.getObject("atomics");
-  if (Atomics) {
-    for (const auto &Name : array(*Atomics, "accesses"))
-      Trace += ("; " + *Name.getAsString()).str();
-    S << "def accessRegs : List (Nat × Nat) := [";
-    for (auto [I, Slot] :
-         llvm::enumerate(array(obj(array(Binding, "effects")[0]), "accesses")))
+  // the registers of each access. Each program has the list of its own side, so
+  // the kernel rejects a claim with two different lists. A counterexample uses
+  // only the results and the final memory.
+  bool Atomics = !Negative && Binding.get("atomics");
+  std::string Tags[2], Observed[2] = {"obs", "obs"};
+  for (unsigned Side : {0u, 1u}) {
+    const auto &P = obj(array(Binding, "effects")[Side]);
+    Tags[Side] = str(P, "terminal");
+    if (!Atomics)
+      continue;
+    for (const auto &Name : array(P, "accessNames"))
+      Tags[Side] += ("; " + *Name.getAsString()).str();
+    const char *List = Side ? "afterAccess" : "beforeAccess";
+    S << "def " << List << " : List (Nat × Nat) := [";
+    for (auto [I, Slot] : llvm::enumerate(array(P, "accesses")))
       S << (I ? "," : "") << "(" << arr(Slot)[0] << "," << arr(Slot)[1] << ")";
     S << "]\n";
+    Observed[Side] = std::string("(obs ++ ") + List + ")";
   }
-  const char *Observed = Atomics ? "(obs ++ accessRegs)" : "obs";
   // The test of a block operation. Without a test on the new side, the proof
   // does not need it.
   auto IsTest = [&](const A &MI) {
@@ -1474,15 +1479,13 @@ static void emitOrderedStores(raw_ostream &S, const O &Binding, bool Negative) {
       S << "def openCode : List MemoryInst := " << Open << "[]\n";
     S << "def " << Name << "Code : List MemoryInst := " << Body << "[]\n"
       << "def " << Name << "P : MemoryProgram := ⟨[⟨" << Name << "Code, .ret \""
-      << str(P, "terminal") << Trace << "\" " << (Returns ? Observed : "[]")
+      << Tags[Side] << "\" " << (Returns ? Observed[Side] : "[]")
       << "⟩], by decide +kernel, by decide +kernel⟩\n";
   }
   if (Negative)
     return;
   if (Returns) {
-    S << "def exitTerm := Jump.ret \""
-      << str(obj(array(Binding, "effects")[0]), "terminal") << Trace << "\" "
-      << Observed << R"(
+    S << "def exitTerm := Jump.ret \"" << Tags[0] << "\" " << Observed[0] << R"(
 def contract : MemoryContract := ⟨[]⟩
 theorem verified (s : Regs) (m : MemoryState) :
     fixedExit exitTerm )" << (Opens ? "openCode" : "beforeCode")
@@ -1494,7 +1497,7 @@ theorem verified (s : Regs) (m : MemoryState) :
     MemoryEffect.spaceCell, MemoryEffect.level, MemoryEffect.vector, MemoryEffect.laneInsts,
     MemoryEffect.lane, MemoryEffect.rangeInsts, MemoryEffect.range, List.range_succ,
     Regs.set, Regs.env, Expr.traps, Expr.eval, exitTerm, Jump.close, Jump.exec, obs)"
-      << (Atomics ? ", accessRegs, Op.sub_from_zero, Op.sub_literal, "
+      << (Atomics ? ", beforeAccess, Op.sub_from_zero, Op.sub_literal, "
                      "Op.mask_low, compareVal_zext, resizeVal_back" : "") << R"(] <;> rfl
 )";
     if (Opens) {
