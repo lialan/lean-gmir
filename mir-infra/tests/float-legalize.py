@@ -10,7 +10,8 @@ source = Path(__file__).resolve().parents[2] / ".build/llvm/src/llvm/test/CodeGe
 
 def check(op, report, proven, unknown, unsupported):
     assert report["summary"]["proven"] == proven
-    assert report["summary"]["unknown"] == unknown
+    # A proof that ends at the time limit is TIMEOUT, not UNKNOWN. The speed of the computer decides between the two.
+    assert report["summary"]["unknown"] + report["summary"].get("timeout", 0) == unknown, report["summary"]
     assert report["summary"]["unsupported"] == unsupported
     assert report["summary"]["discovered"] == proven + unknown + unsupported
     assert len(report["runs"]) == 2
@@ -22,9 +23,10 @@ def check(op, report, proven, unknown, unsupported):
             if row["status"] == "UNSUPPORTED":
                 assert row["reason"]
                 continue
-            if row["status"] == "UNKNOWN":
+            if row["status"] in ("UNKNOWN", "TIMEOUT"):
                 # The new function makes the two words of a 64-bit integer with FMA and joins them.
-                assert name.endswith(("s64", "s33")) and "did not discharge" in row["reason"] and "claim" not in row, row
+                reason = "did not discharge" if row["status"] == "UNKNOWN" else "time limit of a Lean process"
+                assert name.endswith(("s64", "s33")) and reason in row["reason"] and "claim" not in row, row
                 continue
             assert row["scope"] == "Function" and row["theorem"] == "programVerified"
             assert row["status"] == "PROVED", row
