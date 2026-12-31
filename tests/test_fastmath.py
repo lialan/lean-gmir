@@ -27,8 +27,8 @@ import region_capture
 import region_program
 import region_replay
 from float_cases import live
-from float_verdicts import (AXIOMS, PROVED, REFUTED, TOP, Forged, Verdicts, evident, graph_of, modules, rejected, run_lean, run_legal, run_texts,
-                            unanswered)
+from float_verdicts import (AXIOMS, PROVED, REFUTED, REJECTED, STATEMENTS, Forged, Verdicts, evident, graph_of, modules, rejected, run_lean,
+                            run_legal, run_texts, unanswered)
 from region_core import evidence
 from region_core.canon import RegionError, digest
 from slots import each, slot
@@ -739,7 +739,7 @@ class Regressions(unittest.TestCase):
     def test_a_verdict_without_evidence_is_an_error(self):
         """For a function verdict, each part of the evidence is necessary, and a row without a verdict has no claim."""
         test, case = unittest.TestCase(), CASES["nsz_plus_zero"]
-        row = dict(status=PROVED, scope="Function", function=dict(status=PROVED, theorem=TOP.format("FPProgram"), axioms=AXIOMS))
+        row = dict(status=PROVED, scope="Function", function=dict(status=PROVED, theorem=STATEMENTS[PROVED][0], axioms=AXIOMS))
         again = dict(status="ACCEPTED", claim=dict(status=PROVED), function=dict(status=PROVED))
         evident(test, "f", case, row, again, PROVED)
         for one, other in ((dict(row, function=None), again), (dict(row, scope="ValueSlice"), again), (dict(row, function=dict(row["function"], theorem="True")), again),
