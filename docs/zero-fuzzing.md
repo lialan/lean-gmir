@@ -87,7 +87,7 @@ names this section.
 
 ### Audit scope
 
-The static part of `tests/no_fuzzing.py` reads each `.cpp`, `.h` and `.patch` file in
+`tests/no_fuzzing.py` reads each `.cpp`, `.h` and `.patch` file in
 `mir-infra`. It applies its rules to the C++ code and to the Lean text in the
 string literals. It reports these forms:
 
@@ -536,7 +536,8 @@ The saved verification times were 10.424 s and 5.922 s. Replay added
   still cause false positives. A digest of a finite-domain caller alone
   cannot detect every edit to its helper. Static resolution of dynamic
   receiver aliases, Lean indirection and closed literal construction is
-  incomplete. The runtime audit observes the exercised launches. A gate
+  incomplete. The gate has no runtime audit now: it observed the processes of the
+  retired Python driver only. A gate
   pass alone cannot establish the provenance of all future search code.
 - `test_cut`, symbolic, discovery and replay checks cover rejection,
   old caches, direction, path reachability, replay without search and

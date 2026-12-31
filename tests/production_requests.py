@@ -116,7 +116,6 @@ COMPARED = """
 """.split()
 # These modules can reach the checker, but they have no request that two checkouts can answer.
 EXCLUDED = dict(
-    no_fuzzing="It audits the CLI with fixed fixtures and an isolated interpreter.",
     test_families="Its requests need a family that the other checkout does not have, or they test verdicts.py itself.",
     test_forms="Its functions are the boundary of a rule that Phase 2.7 F0 changed, so an older checkout has other answers.",
     test_live_pr="`verify --pr` with a local repository: the PR numbers follow fixture order, and the answer names "
