@@ -24,7 +24,7 @@ class VGPRPairs:
     """Run and replay both sides of a gfx1250 pair returning one i32 in vgpr0."""
     @classmethod
     def setUpClass(cls):
-        from tests.gfx1250.capture import verify
+        from gfx1250.capture import verify
         from test_choice_production import run_texts
 
         tmp = tempfile.TemporaryDirectory()

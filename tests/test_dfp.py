@@ -15,7 +15,7 @@ import float_verdicts
 import float_wide_cases
 import mode_cases
 from float_verdicts import PROVED, REFUTED
-from tests.gfx1250.capture import PIN, verify
+from gfx1250.capture import PIN, verify
 
 TARGET = ["-mtriple=amdgcn-amd-amdhsa", "-mcpu=gfx1250", "-mattr=+wavefrontsize32"]
 

@@ -14,7 +14,7 @@ import families
 import verdicts
 from region_core import schema
 from worker import digest
-from tests.gfx1250 import capture
+from gfx1250 import capture
 
 FROZEN = "1e4cc977e42b6f81ab9079aae85b5ad3ca64f18518f8d34e79593f1d8f4d783f"
 TARGET = ["-mtriple=amdgcn-amd-amdhsa", "-mcpu=gfx1250", "-mattr=+wavefrontsize32"]

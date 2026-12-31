@@ -9,7 +9,7 @@ from mir import Unsupported
 import region_program
 from region_replay import project
 from test_smin3 import RETURN, VGPRPairs, TARGET
-from tests.gfx1250.capture import verify
+from gfx1250.capture import verify
 
 
 def pairs():

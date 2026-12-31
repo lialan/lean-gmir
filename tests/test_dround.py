@@ -8,7 +8,7 @@ import region_fixtures as fx
 import float_verdicts
 import float_wide
 import mode_cases
-from tests.gfx1250.capture import PIN, verify
+from gfx1250.capture import PIN, verify
 from float_verdicts import PROVED, REFUTED
 from test_smin3 import TARGET
 
@@ -143,10 +143,12 @@ def checked(test, row, replay, want):
     test.assertEqual((replay["status"], replay["claim"]["status"], replay["function"]["status"]),
                      ("ACCEPTED", want, want))
     test.assertEqual(row["function"]["axioms"], float_verdicts.AXIOMS)
-    theorem = (float_verdicts.TOP.format("FPProgram") if want == PROVED else
-               "GMIR.FPProgram.RefutedOn Refutation.old Refutation.new (GMIR.EntryContract.Holds Refutation.inputs)")
+    # The text of the claim in the evidence. A proof names the entry contract only if the row does. A counterexample always has it.
+    contract = " (GMIR.EntryContract.Holds inputs)"
+    theorem = ("beforeP.RefutedOn afterP" + contract if want == REFUTED else
+               "beforeP.RefinesOn afterP" + contract if row.get("entryPolicy") else "beforeP.Refines afterP")
     test.assertEqual(row["function"]["theorem"], theorem)
-    test.assertEqual(replay["function"]["theorem"], theorem)
+    test.assertEqual(replay["function"]["theorem"], row["function"]["theorem"])
     if want == REFUTED:
         test.assertEqual(row["function"]["inputs"], replay["function"]["inputs"])
 

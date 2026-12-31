@@ -17,7 +17,7 @@ from test_region_report import replay
 from test_regions import gmir
 from test_smin3 import RETURN, VGPRPairs, PIN, TARGET
 import test_scalar_pairs
-from tests.gfx1250.capture import verify
+from gfx1250.capture import verify
 
 HIGH, LOW = "G_AMDGPU_FFBH_U32", "G_AMDGPU_FFBL_B32"
 

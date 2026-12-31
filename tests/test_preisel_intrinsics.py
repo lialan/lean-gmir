@@ -13,7 +13,7 @@ from region_replay import project
 from test_choice_production import run_texts
 from test_region_repairs import case_of
 from test_smin3 import PIN, TARGET
-from tests.gfx1250.capture import bodies, verify
+from gfx1250.capture import bodies, verify
 
 # Intrinsic ID, internal registry key, redundant mask, mask losing a live bit.
 PARAMETERS = {

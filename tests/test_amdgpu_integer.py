@@ -12,7 +12,7 @@ import region_replay
 from test_region_replay import edit, reseal
 from test_regions import gmir
 from test_smin3 import FIXTURE, TARGET
-from tests.gfx1250.capture import verify
+from gfx1250.capture import verify
 
 
 @fx.real_library_check
