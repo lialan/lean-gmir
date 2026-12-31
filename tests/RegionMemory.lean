@@ -61,16 +61,22 @@ example (C : MemoryContract) (old new : MemoryProgram) (h : old.Refines C new) (
     exact .inl hs
   | div d => exact al.elim
 
--- 28A16: the observation has each byte of each address space. Only an object that does not escape is outside of it.
-example (C : MemoryContract) (st : Nat) (h : st < 16) : C.observes st = true := by simp [MemoryContract.observes, h]
-example : MemoryContract.observes ⟨[⟨4, false⟩]⟩ 16 = false := by decide
-example : MemoryContract.observes ⟨[⟨4, true⟩]⟩ 16 = true := by decide
+-- 28A16: the observation has each byte of each address space that the contract does not hide. The only other bytes outside of it
+-- are those of an object that does not escape. A proof hides no space.
+example (C : MemoryContract) (visible : C.hidden = []) (st : Nat) (h : st < 16) : C.observes st = true := by
+  simp [MemoryContract.observes, h, visible]
+example (C : MemoryContract) (st : Nat) (h : st < 16) : C.observes st = !C.hidden.contains st := by
+  simp [MemoryContract.observes, h]
+example : MemoryContract.observes {frames := [⟨4, false⟩]} 16 = false := by decide
+example : MemoryContract.observes {frames := [⟨4, true⟩]} 16 = true := by decide
+example : MemoryContract.observes {frames := [⟨4, true⟩], hidden := [5]} 5 = false := by decide
+example : MemoryContract.observes {frames := [⟨4, true⟩], hidden := [5]} 0 = true := by decide
 
 -- 28A12, 28A16: two results with one different observable byte are not related, also without a register.
-example (C : MemoryContract) (o o' : MemoryObs) (a : Nat) (x y : BitVec 8) (hx : o.mem.bytes 0 a = .val x)
+example (C : MemoryContract) (visible : C.hidden = []) (o o' : MemoryObs) (a : Nat) (x y : BitVec 8) (hx : o.mem.bytes 0 a = .val x)
     (hy : o'.mem.bytes 0 a = .val y) (ne : x ≠ y) : ¬ MemoryObsRefines C o o' := by
   intro h
-  have r := h.2 0 a (by simp [MemoryContract.policy, MemoryContract.observes])
+  have r := h.2 0 a (by simp [MemoryContract.policy, MemoryContract.observes, visible])
   rw [hx, hy] at r
   exact ne r
 
