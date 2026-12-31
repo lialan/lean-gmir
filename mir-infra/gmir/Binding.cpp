@@ -3262,9 +3262,10 @@ static V bindPrograms(const Pair &P, const O &Analysis, O &Location,
              N.op == "G_SEXT_INREG" || N.op == "G_LSHR" || N.op == "G_SHL" ||
              N.op == "G_OR" || N.op == "G_ADD" || N.op == "G_SUB" ||
              N.op == "G_SMIN" || N.op == "G_SMAX" ||
-             N.op == "G_UNMERGE_VALUES" || N.op == "G_BUILD_VECTOR" ||
-             N.op == "G_CONCAT_VECTORS" || N.op == "S_ENDPGM" ||
-             N.op == "SI_RETURN" || N.op == "G_EXTRACT_VECTOR_ELT" ||
+             N.op == "G_MERGE_VALUES" || N.op == "G_UNMERGE_VALUES" ||
+             N.op == "G_BUILD_VECTOR" || N.op == "G_CONCAT_VECTORS" ||
+             N.op == "S_ENDPGM" || N.op == "SI_RETURN" ||
+             N.op == "G_EXTRACT_VECTOR_ELT" ||
              N.op == "G_IS_FPCLASS" || N.op == "G_FCMP" || N.op == "G_ICMP" ||
              N.op == "S_NOP" || N.op == "G_IMPLICIT_DEF" ||
              N.op == "IMPLICIT_DEF" || N.op == "G_FREEZE" ||

@@ -420,6 +420,18 @@ These limits also apply:
   the function contains `G_IMPLICIT_DEF` or `G_FREEZE`, or stores a vector, the
   limit is usually 16 live-in lanes. A `G_BITCAST` that changes the width of the
   lanes needs a little-endian data layout.
+- **Floating-point values in two registers.** AMDGPU passes an `f64` value in two
+  32-bit registers. The function makes the value with `G_MERGE_VALUES` and
+  splits the result with `G_UNMERGE_VALUES`. These two instructions and
+  `G_BITCAST` have the same meaning as in an integer function: the first operand has the
+  least significant bits, and one poison part makes the full value poison.
+  Three changes of real `f64` functions still have no proof:
+  - `G_FDIV` with `f64` after the legalizer is `UNSUPPORTED` with the reason
+    `unsupported AMDGPU intrinsic`, because the legalizer uses intrinsics of the target.
+  - `G_FSUB` changed to `G_FNEG` and `G_FADD`, or the opposite, is `UNKNOWN` without `nnan`. The set of the
+    NaN results can depend on the operation. This applies to all floating-point types.
+  - `G_FNEG` with `nnan` and a `G_FADD` with `nnan` changed to `G_FSUB` with `nnan` is `UNKNOWN`. The tool does not
+    find the proof.
 - **Pointers.** The width of a pointer and of its index comes from the data
   layout that LLVM has for the function. A pointer in each address space is
   supported if the address space is integral and the width is 32 or 64 bits.

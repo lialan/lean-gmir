@@ -142,6 +142,35 @@ theorem joinParts {m n : Nat} (a : Value n) (h : n = m + m) :
       BitVec.getLsbD_ushiftRight, hi]
     grind
 
+/-- `joinParts` with the literal widths of a value in two registers. -/
+theorem joinWords (a : Value 64) : mergeStep 32 (extractBits 0 a) (resizeVal false (extractBits (v := 32) 32 a)) = a :=
+  joinParts a rfl
+
+/-- `joinParts` with the literal widths of two 16-bit values in one register. -/
+theorem joinHalfwords (a : Value 32) :
+    mergeStep 16 (extractBits 0 a) (resizeVal false (extractBits (v := 16) 16 a)) = a :=
+  joinParts a rfl
+
+/-- The low part of a merge is the first operand, or poison if one of the operands is poison. -/
+theorem lowPart {m n : Nat} (a b : Value m) (h : n = m + m) :
+    Refines (extractBits 0 (mergeStep (w := n) m a (resizeVal false b))) a := by
+  cases a <;> cases b <;> try exact True.intro
+  simp only [extractBits_val, resizeVal, mergeStep_val, Bool.false_eq_true, ↓reduceIte, Refines]
+  apply BitVec.eq_of_getLsbD_eq
+  intro i hi
+  simp only [BitVec.getLsbD_or, BitVec.getLsbD_shiftLeft, BitVec.getLsbD_setWidth, BitVec.getLsbD_ushiftRight, hi]
+  grind
+
+/-- The high part of a merge is the last operand, or poison if one of the operands is poison. -/
+theorem highPart {m n : Nat} (a b : Value m) (h : n = m + m) :
+    Refines (extractBits m (mergeStep (w := n) m a (resizeVal false b))) b := by
+  cases a <;> cases b <;> try exact True.intro
+  simp only [extractBits_val, resizeVal, mergeStep_val, Bool.false_eq_true, ↓reduceIte, Refines]
+  apply BitVec.eq_of_getLsbD_eq
+  intro i hi
+  simp only [BitVec.getLsbD_or, BitVec.getLsbD_shiftLeft, BitVec.getLsbD_setWidth, BitVec.getLsbD_ushiftRight, hi]
+  grind
+
 /-- D11: the parts of an unmerge, merged again, give the value. -/
 theorem merge_parts (a : Expr (2 * w)) (e : Env) :
     (Expr.merge (.more (.part a 0 : Expr w) (.last (.part a 1))) : Expr (2 * w)).eval e = a.eval e := by

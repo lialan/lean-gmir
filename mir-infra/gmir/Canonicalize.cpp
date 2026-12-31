@@ -696,6 +696,16 @@ void emitAssignment(raw_ostream &OS, const A &Widths, const A &Inputs,
   OS << "]]\n";
 }
 
+// An unmerge after a merge gives the words of the value again, and a merge of
+// these words gives the value.
+static bool splitsWords(const A &Code) {
+  auto Has = [&](StringRef Op) {
+    return llvm::any_of(Code,
+                        [&](const V &Step) { return arr(Step)[3] == Op; });
+  };
+  return Has("G_MERGE_VALUES") && Has("G_UNMERGE_VALUES");
+}
+
 void emitCanonicalization(raw_ostream &OS, const O &Binding, bool Negative,
                           const A *WitnessInputs, const A *WitnessChoices) {
   const auto &Programs = array(Binding, "effects");
@@ -1256,6 +1266,9 @@ void emitCanonicalization(raw_ostream &OS, const O &Binding, bool Negative,
   try simp only [List.tail_cons, List.headD_cons, List.headD_eq_head?_getD, List.head?_tail, List.getElem?_tail,
     Nat.reduceAdd, BitVec.ofNat_eq_ofNat])"
      << At << "\n";
+  bool Words = splitsWords(Source) || splitsWords(Target);
+  if (Words)
+    OS << "  try simp only [joinWords, joinHalfwords]\n";
   if (!Picks.empty())
     OS << "  simp [siteValue, siteValue₂] at" << Picks << "\n";
   for (StringRef Format : SignFormats) {
@@ -1463,6 +1476,8 @@ void emitCanonicalization(raw_ostream &OS, const O &Binding, bool Negative,
       OS << "      all_goals fpFold\n";
     OS << "      done\n";
   }
+  if (Words)
+    OS << "    | exact lowPart _ _ rfl\n    | exact highPart _ _ rfl\n";
   OS << R"(    | have viaHalf := @FPConvert.integer_half
       simp only [FPFormat.half, FPFormat.single] at viaHalf
       simp (disch := decide) only [FPConvert.mask_integer, convertExtended, convertZeroExtended, viaHalf]

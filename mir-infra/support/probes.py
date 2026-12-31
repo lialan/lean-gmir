@@ -365,6 +365,10 @@ def build(example):
     add("MERGE_VALUES", "2 x i32 to i64", "i32; i32", "%r:_(i64) = OP %x, %y", "i64")
     add("UNMERGE_VALUES", "i16 to 2 x i8", "i16", "%r:_(i8), %s:_(i8) = OP %x", (("r", "i8"), ("s", "i8")))
     add("UNMERGE_VALUES", "i64 to 2 x i32", "i64", "%r:_(i32), %s:_(i32) = OP %x", (("r", "i32"), ("s", "i32")))
+    # AMDGPU passes an f64 value in two registers.
+    add("MERGE_VALUES", "2 x i32 to f64", "i32; i32", ("%m:_(f64) = OP %x, %y", "%r:_(f64) = G_FADD %m, %m"), "f64")
+    add("UNMERGE_VALUES", "f64 to 2 x i32", "f64; f64", ("%m:_(f64) = G_FADD %x, %y", "%r:_(i32), %s:_(i32) = OP %m"),
+        (("r", "i32"), ("s", "i32")))
     # The exit of a function can have four results, and the independent calculation is one of them.
     for paths, results in ((REWRITE, "rstu"), (FUNCTION, "rsu")):
         add("UNMERGE_VALUES", f"{V4} to 4 x i32", V4, "%r:_(i32), %s:_(i32), %t:_(i32), %u:_(i32) = OP %x",
