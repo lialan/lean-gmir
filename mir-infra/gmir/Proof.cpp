@@ -360,6 +360,50 @@ bool hasPackedOutputs(const O &Dag) {
     return Src[0] == "n" && arr(Nodes[integer(Src[1])])[0] == "G_MERGE_VALUES";
   });
 }
+// The inputs of the comparisons, also through other nodes.
+static std::set<unsigned> comparedInputs(const O &Dag) {
+  const auto &Nodes = array(Dag, "nodes");
+  std::set<unsigned> Inputs, Seen;
+  std::vector<unsigned> Work;
+  auto Follow = [&](unsigned N) {
+    for (const auto &Arg : arr(arr(Nodes[N])[2])) {
+      const auto &Ref = arr(Arg);
+      if (Ref[0] == "in")
+        Inputs.insert(integer(Ref[1]));
+      else if (Ref[0] == "n" && Seen.insert(integer(Ref[1])).second)
+        Work.push_back(integer(Ref[1]));
+    }
+  };
+  for (unsigned N = 0; N < Nodes.size(); ++N)
+    if (arr(Nodes[N])[0].getAsString()->starts_with("G_ICMP:"))
+      Follow(N);
+  while (!Work.empty()) {
+    unsigned N = Work.back();
+    Work.pop_back();
+    Follow(N);
+  }
+  return Inputs;
+}
+// Write the tests of the index over natural numbers. A split on a test of one
+// side then decides the related tests of the other side with omega. If a goal
+// has another form, "try" keeps it for the general proof.
+static void emitLaneIndex(raw_ostream &S, const O &Dag) {
+  S << "  all_goals try\n";
+  for (unsigned I : comparedInputs(Dag)) {
+    auto Read = "e.read " + std::to_string(integer(array(Dag, "inputs")[I])) +
+                " " + std::to_string(I);
+    S << "    cases h" << I << " : " << Read << "\n"
+      << "    case poison => simp [Refines, strict, resizeVal, compareVal, "
+         "choose, requireBit]\n";
+  }
+  S << R"(    simp only [resizeVal, strict, add, sub, Bool.false_eq_true, ite_false,
+      LaneIndex.choose_ult, LaneIndex.choose_eq, LaneIndex.require_ult, BitVec.toNat_setWidth,
+      BitVec.toNat_add, BitVec.toNat_mul, BitVec.reduceToNat, Nat.reducePow]
+    repeat' first
+    | exact True.intro
+    | split <;> simp (disch := omega) only [ite_eq_left, ite_eq_right]
+)";
+}
 void emitValid(raw_ostream &S, const O &Dag, unsigned CoinCount,
                const A *FreezeInputs, bool DefinedEntry) {
   bool Coins = CoinCount != 0;
@@ -624,7 +668,17 @@ void emitValid(raw_ostream &S, const O &Dag, unsigned CoinCount,
   if (Coins && Compare && SplitWord && Used.size() > 4)
     S << "  all_goals try simp [compareVal, choose, resizeVal, "
          "BitVec.ofBool]\n";
-  if ((Used.size() > 4 || FPCompare) && !Division) {
+  // A lane of the target can come from several parts, each with its own tests
+  // of the index. Decide them from the tests of the source lane, before each
+  // case split on a lane value makes a copy of all tests.
+  bool Indexed = Repack && !Coins && !Division && !DefinedEntry &&
+                 !FreezeInputs && Guard[0] == "true" &&
+                 llvm::any_of(array(Dag, "nodes"), [](const V &Node) {
+                   return arr(Node)[0] == "require";
+                 });
+  if (Indexed)
+    emitLaneIndex(S, Dag);
+  if ((Used.size() > 4 || FPCompare || Indexed) && !Division) {
     // After splitting on output membership, case-split only reads still
     // present in that goal. A missing pattern leaves the goal untouched.
     bool Packed = hasPackedOutputs(Dag);
