@@ -102,6 +102,7 @@ constexpr StringLiteral CheckLimit =
 // A replay without --strict reports its error as one JSON line.
 static bool JSONReplay = false;
 constexpr int IncompleteReplay = 9;
+constexpr int ContradictoryPremises = 10;
 constexpr StringLiteral IncompletePrefix = "replay did not finish: ";
 void stopReplay(StringRef Cause) {
   auto Reason = (IncompletePrefix + Cause).str();
@@ -2191,6 +2192,24 @@ struct Session {
     return Code == 1 || Code == 2 || Code == 4 ? Code : IncompleteReplay;
   }
 
+  // A proof from facts that contradict each other keeps its verdict, but
+  // --strict-ci must not accept it. An error and a counterexample keep their
+  // codes. export-lean has its own codes and no such option.
+  static int reportStatus(const Options &Opt, int Code, const V &Summary) {
+    const auto *Facts = obj(Summary).getObject("premises");
+    auto Count = Facts ? Facts->getInteger("contradictory").value_or(0) : 0;
+    if (Count && Opt.strict && Opt.command != "export-lean") {
+      Diagnostic("premises", "CONTRADICTORY_PREMISES",
+                 (Opt.out.empty() ? Opt.source : Opt.out).native())
+          .emit(("results with facts that contradict each other: " +
+                 Twine(Count) + ", see the field premises")
+                    .str());
+      if (Code != 1 && Code != 2 && Code != 4)
+        Code = ContradictoryPremises;
+    }
+    return replayStatus(Code, Summary);
+  }
+
   // The rewrite path decides first, and the function path is the fallback. If
   // the rewrite path rejected the file, `Rejected` has its answer.
   O proveRewrite(StringRef Text, bool Equiv, bool Explain, const fs::path &Path,
@@ -2721,7 +2740,7 @@ struct Session {
                : Invalid                               ? 2
                : opt.strict || Status == "UNSUPPORTED" ? Summary.status()
                                                        : 0;
-    Code = replayStatus(Code, field(Report, "summary"));
+    Code = reportStatus(opt, Code, field(Report, "summary"));
     outs() << V(std::move(Report)) << '\n';
     return Code;
   }
@@ -2842,8 +2861,9 @@ struct Session {
     Verdict::countPremises(Totals, Row);
     Verdict::countReplay(Totals, Row);
     bool Unsupported = Row.getString("status") == "UNSUPPORTED";
-    int Code = replayStatus(
-        opt.strict || (!Replay && Unsupported) ? Summary.status() : 0, Totals);
+    int Code = reportStatus(
+        opt, opt.strict || (!Replay && Unsupported) ? Summary.status() : 0,
+        Totals);
     Row["summary"] = std::move(Totals);
     outs() << V(std::move(Row)) << '\n';
     return Code;
@@ -3917,7 +3937,8 @@ struct Session {
     v.add(object(obj(Result), "counts"));
     if (const auto *Validation = obj(Result).getObject("validationCounts"))
       v.add(*Validation);
-    return replayStatus(Base.strict ? v.status()
+    return reportStatus(Base,
+                        Base.strict ? v.status()
                         : v.refuted ? 4
                                     : 0,
                         field(obj(Result), "summary"));

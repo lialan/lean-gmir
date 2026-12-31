@@ -236,7 +236,8 @@ reports a proof or a counterexample. No manual replay is needed.
 | `UNSUPPORTED` | The checker has no complete model for this input. |
 
 By default, the exit code is 0 for `PROVED`, `LICENSED`, `REFUTED`, `TIMEOUT` and `UNKNOWN`. Read the JSON
-`status`, or add `--strict-ci`. With `--strict-ci`, only `PROVED` gives exit code 0. See
+`status`, or add `--strict-ci`. With `--strict-ci`, only `PROVED` gives exit code 0, and
+only if the facts of each claim do not [contradict each other](docs/reference.md#can-the-facts-be-true-together). See
 [all verdicts and exit codes](docs/supported.md#verdicts-and-exit-codes).
 
 With an authenticated GitHub CLI, run `gmir verify --pr <number>` to

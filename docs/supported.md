@@ -209,6 +209,7 @@ has effects that are not in the proof.
 | 7 | `EMPTY` |
 | 8 | `LICENSED` |
 | 9 | `TIMEOUT` |
+| 10 | Each verdict without a counterexample, if the facts of a result [contradict each other](reference.md#can-the-facts-be-true-together) |
 
 **Without `--strict-ci`, exit code 0 does not mean `PROVED`.** Use
 `--strict-ci` in each script, or read the JSON.
@@ -249,7 +250,8 @@ the batch, and `gmir validate` and `gmir review` report all functions. If the re
 2. 1 for `TOOL_ERROR`, then 2 for `INVALID_INPUT`.
 3. 4 for `REFUTED` with `--strict-ci`, and in `gmir review` also without it.
 4. 9 for a replay that did not finish.
-5. The exit code of the verdict.
+5. 10 for facts that contradict each other, with `--strict-ci`.
+6. The exit code of the verdict.
 
 ## What a `PROVED` result depends on
 
@@ -326,9 +328,9 @@ Replay does not do these checks:
 - **`pre` facts that contradict each other give an empty proof.** If no
   input satisfies them, the statement is empty and the result is `PROVED`. For
   example, `pre defined(%x) && zero(%x) && nonzero(%x)` gives `PROVED` for a
-  rewrite of `%x` to `%x + 1`. The verdict and the exit code do not show this. Read the
+  rewrite of `%x` to `%x + 1`. The verdict does not show this. Read the
   [field `premises`](reference.md#can-the-facts-be-true-together): `contradictory` means that no input
-  with defined values satisfies the facts.
+  with defined values satisfies the facts. With `--strict-ci` the exit code is then 10.
 - **The physical live-in registers of a function are defined.** `gmir diff`,
   `gmir pass` and the other function commands do not check a poison live-in
   register. The section [Poison](#poison) has the rule and its exceptions.

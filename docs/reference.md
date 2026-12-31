@@ -146,7 +146,7 @@ The tool assumes the `pre` facts. See
 
 A proof says nothing if its facts contradict each other. A result has the field `premises` if the
 claim has a `pre` fact, known bits on an operand or a fact in an interface file. This is also so for
-`TIMEOUT` and `UNKNOWN`. The field changes no verdict and no exit code.
+`TIMEOUT` and `UNKNOWN`. The field changes no verdict.
 
 | `status` | Meaning | Other fields |
 | --- | --- | --- |
@@ -162,6 +162,10 @@ claim has a `pre` fact, known bits on an operand or a fact in an interface file.
   "reason": "no input with defined values satisfies these facts: the result says nothing about such an input"
 }
 ```
+
+With `--strict-ci`, a result with `contradictory` gives exit code 10 and the diagnostic
+`CONTRADICTORY_PREMISES` on standard error. An error, a counterexample and a replay that did not finish keep their
+[exit codes](supported.md#exit-codes). `satisfiable` and `undecided` change no exit code. A strict replay of such evidence accepts it with exit code 0.
 
 The check uses only inputs with defined values, because a poison input satisfies most facts. A solver
 query gives the input or the facts, and Lean then checks a proof without a query. Each of the two steps has

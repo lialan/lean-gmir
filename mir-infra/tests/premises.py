@@ -1,6 +1,7 @@
 """Check the field "premises": can the facts of a claim be true together?
 
-A proof with facts that contradict each other says nothing. The verdict does not change, but the field shows it. The check
+A proof with facts that contradict each other says nothing. The verdict does not change, but the field shows it, and
+--strict-ci gives the exit code CODE. The check
 is for inputs with defined values, because a fact usually permits poison. A value that satisfies the facts is a fixed
 expectation only if no other value satisfies them."""
 import hashlib
@@ -15,6 +16,7 @@ gm = ".lake/build/bin/gmir"
 root = Path(__file__).resolve().parents[2]
 os.environ["GMIR_LLC"] = str(root / ".build/llvm/out/bin/llc")
 SAME, OTHER, FREE = "satisfiable", "contradictory", "undecided"
+CODE = 10
 ADD, SWAPPED, SUB = "G_ADD %x, %y", "G_ADD %y, %x", "G_SUB %x, %y"
 
 
@@ -60,9 +62,10 @@ HIDDEN = {"status": FREE, "reason": "the check did not finish in its limit of 15
 WRONG = rewrite("i32", "urange(%y, 5, 9)", new=SUB)
 
 
-def run(*args, code=0):
+def run(*args, code=0, noted=False):
     result = subprocess.run([gm, *args], capture_output=True, text=True)
     assert result.returncode == code, (args, result.returncode, result.stdout, result.stderr)
+    assert ("[CONTRADICTORY_PREMISES]" in result.stderr) == (noted or code == CODE), (args, result.stderr)
     return json.loads(result.stdout) if result.stdout else result.stderr
 
 
@@ -114,7 +117,7 @@ def rejected(source, change, *evidence):
 if __name__ == "__main__" and sys.argv[1] == "prove":
     for name, (text, _, _) in FILES.items():
         Path(f"premise-{name}.mir").write_text(text)
-    report = run("verify", *(f"premise-{name}.mir" for name in FILES), "--strict-ci", "--output", "premise-files")
+    report = run("verify", *(f"premise-{name}.mir" for name in FILES), "--strict-ci", "--output", "premise-files", code=CODE)
     for row, (_, status, detail) in zip(report["results"], FILES.values(), strict=True):
         assert (row["status"], row["replay"]) == ("PROVED", "ACCEPTED"), row
         check(row, status, detail)
@@ -124,24 +127,28 @@ if __name__ == "__main__" and sys.argv[1] == "prove":
         assert (row["status"], row["replay"]) == ("PROVED", "ACCEPTED"), row
         assert row["premises"] == {"status": FREE, "reason": "the tool has no check for these facts"}, row
     Path("premise-wrong.mir").write_text(WRONG)
+    # Without the option the exit code does not change. A counterexample keeps its code.
+    row = run("prove", "premise-line.mir")
+    assert row["summary"]["premises"] == {OTHER: 1}, row
+    run("verify", "premise-line.mir", "premise-wrong.mir", "--strict-ci", "--output", "premise-both", code=4, noted=True)
     # Both directions have the same facts.
-    row = run("prove", "premise-ranges.mir", "--equiv", "--strict-ci", "--certificate", "premise-ranges.gmir")
+    row = run("prove", "premise-ranges.mir", "--equiv", "--strict-ci", "--certificate", "premise-ranges.gmir", code=CODE)
     check(row, *FILES["ranges"][1:])
     assert row["summary"]["premises"] == {OTHER: 1}, row
     run("prove", "premise-one.mir", "--strict-ci", "--certificate", "premise-one.gmir")
     row = run("prove", "premise-wrong.mir", "--strict-ci", code=4)
     assert row["premises"] == {"status": SAME, "basis": "counterexample"}, row
 
-    for row in functions("premise-pair", 0, OTHER, "%x KnownBits:" + "1" + 31 * "?", "urange(%x, 1, 5)").values():
+    for row in functions("premise-pair", CODE, OTHER, "%x KnownBits:" + "1" + 31 * "?", "urange(%x, 1, 5)").values():
         assert row["status"] == "PROVED", row
         check(row, OTHER, [2, 3])
     # A claim without a proof shows the contradiction too.
-    for row in functions("premise-unproved", 5, OTHER, *CONTRADICTION, new=SUB).values():
+    for row in functions("premise-unproved", CODE, OTHER, *CONTRADICTION, new=SUB).values():
         assert row["status"] == "UNKNOWN", row
         check(row, OTHER, [3, 5])
     for name, (text, _, _) in ROWS.items():
         Path(f"premise-row-{name}.mir").write_text(text)
-    report = run("verify", *(f"premise-row-{name}.mir" for name in ROWS), "--strict-ci", "--output", "premise-rows", code=6)
+    report = run("verify", *(f"premise-row-{name}.mir" for name in ROWS), "--strict-ci", "--output", "premise-rows", code=CODE)
     for row, (_, status, lines) in zip(report["results"], ROWS.values(), strict=True):
         assert (row["status"], row.get("replay")) == (status, "ACCEPTED" if status == "PROVED" else None), row
         check(row, OTHER, lines)
