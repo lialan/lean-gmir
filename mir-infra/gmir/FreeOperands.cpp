@@ -5,7 +5,8 @@
 // `x + -0.0`, `-(-x)`) and then use a flag, also on the inserted instruction.
 // So a set of forms is closed only for the instructions in isClosedOperation:
 //
-// contract and no other rewrite flag, on G_FADD, G_FSUB and G_FMUL.
+// contract and no other rewrite flag, on G_FADD, G_FSUB and G_FMUL with the
+// type f32 or f64.
 //   The flag permits one step: the product of a sum loses its rounding. An
 //   identity adds no result: `fma(x, 1, z)` is `x + z`, `fma(x, y, -0.0)` is
 //   `x * y`, and `fma(x * y, 1, z)` is `x * y + z`.
@@ -17,6 +18,16 @@
 //   are on a sum or a product.
 // * An operation that selects, converts or negates a value. The flag can
 //   permit a rewrite through it.
+// * An operation on f16 or bf16. Without instructions for the type, LLVM
+//   calculates in f32 and puts the flags on the conversions. With contract it
+//   removes a conversion to f16 that a conversion to f32 reads (DAGCombiner,
+//   eliminateFPCastPair). Then the product of a sum has a rounding to f32 in
+//   place of the rounding to f16, and the program does not have this form. For
+//   f32 and f64, LLVM uses instructions or library calls of the same type. The
+//   exception is SparcISelLowering: an f32 product in f64, which is exact, and
+//   then its rounding to f32.
+// * An operation on a vector. LLVM can divide it into parts, and then the parts
+//   can have different forms. The program has one form for all lanes.
 //
 // The program also does not have the forms that a compiler gets when an
 // operand is a constant: it can be the value of a product or of a quotient that
@@ -105,10 +116,11 @@ class Values {
   bool areIndependent(unsigned I) const;
   bool isPartner(unsigned I, unsigned J) const;
   bool isAlone(unsigned I) const;
+  bool hasClosedType(unsigned I) const;
 
 public:
   explicit Values(const Graph &G);
-  bool opens(unsigned I) const;
+  StringRef openForms(unsigned I) const;
 };
 } // namespace
 
@@ -304,11 +316,22 @@ bool Values::isPartner(unsigned I, unsigned J) const {
          areFree(J);
 }
 
-bool Values::opens(unsigned I) const {
-  return !isClosedOperation(op(I), rewriteFlags(G.mi(I))) ||
-         llvm::any_of(G.nodes[I].inputs, [&](const Read &R) {
-           return !isFree(R.def) && !isPartner(I, throughCopies(R.def));
-         });
+bool Values::hasClosedType(unsigned I) const {
+  auto Type = Types.find(G.nodes[I].defs[0]);
+  return Type != Types.end() && llvm::StringSwitch<bool>(Type->second)
+                                    .Cases({"f32", "s32", "f64", "s64"}, true)
+                                    .Default(false);
+}
+
+StringRef Values::openForms(unsigned I) const {
+  if (!isClosedOperation(op(I), rewriteFlags(G.mi(I))))
+    return UnlistedForms;
+  if (!hasClosedType(I))
+    return "permits forms that have no model for this type";
+  bool Open = llvm::any_of(G.nodes[I].inputs, [&](const Read &R) {
+    return !isFree(R.def) && !isPartner(I, throughCopies(R.def));
+  });
+  return Open ? "permits a rewrite with another form of an operand" : "";
 }
 
 bool isClosedOperation(StringRef Op, unsigned Licence) {
@@ -316,11 +339,12 @@ bool isClosedOperation(StringRef Op, unsigned Licence) {
          (Op == "G_FADD" || Op == "G_FSUB" || Op == "G_FMUL");
 }
 
-std::vector<bool> hasOpenOperand(const Graph &G) {
-  std::vector<bool> Result(G.nodes.size());
+std::vector<StringRef> openForms(const Graph &G) {
+  std::vector<StringRef> Result(G.nodes.size());
   Values V(G);
   for (unsigned I = 0; I < Result.size(); ++I)
-    Result[I] = rewriteFlags(G.mi(I)) && V.opens(I);
+    if (rewriteFlags(G.mi(I)))
+      Result[I] = V.openForms(I);
   return Result;
 }
 } // namespace mir

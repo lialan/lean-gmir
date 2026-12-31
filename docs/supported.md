@@ -592,7 +592,9 @@ make a counterexample wrong. An open fact has these effects:
   `UNKNOWN`, and the reason names the fact. Examples are `dead_on_return`,
   `range`, `nonnull`, `align`, `dereferenceable`, `noalias`, `noreturn`, an
   attribute that the tool does not know, and `!range` or `!noalias` on a memory
-  access. A load is also open, unless the caller can select the bytes (see
+  access. In the body of the IR function, these facts are open: a call without
+  machine code, such as `llvm.assume`, metadata of an instruction, such as
+  `!nonnull`, and an attribute of the result of a call, such as `range`. A load is also open, unless the caller can select the bytes (see
   [below](#loads-and-the-objects-of-the-llvm-ir)). `null_pointer_is_valid` is open if a side has a memory access.
   `"amdgpu-flat-work-group-size"` with a range smaller than 1 to 1024, and
   `"amdgpu-max-num-workgroups"`, are open if a side reads an input register
@@ -605,9 +607,9 @@ make a counterexample wrong. An open fact has these effects:
   - The new side has a fact that the tool cannot compare with the facts of the
     old side, also if the text is the same. Metadata of a memory access, such as
     `!range !0`, is always such a fact: the number is not the meaning, and the
-    text does not say which access has it. Function metadata and an attribute with
-    a named type, such as `byval(%S)`, are such facts if the LLVM IR of the two
-    sides is not the same text.
+    text does not say which access has it. Function metadata, the facts in the
+    body and an attribute with a named type, such as `byval(%S)`, are such facts
+    if the LLVM IR of the two sides is not the same text.
 - The field `irFacts` of the function in the report lists the open facts of each side. It does not list the loads that only
   prevent a counterexample.
 
@@ -661,6 +663,9 @@ These facts are harmless, so a function with them can be `REFUTED`:
 - `willreturn` and `mustprogress`, if the control flow has no cycle and no call
 - `nounwind`, `nofree`, `norecurse` and `nosync`, if there is no call and no
   ordered access
+- in the body: debug and profile data, `llvm.sideeffect`, `!noundef`,
+  `!llvm.loop`, `!amdgpu.uniform`, and `range` on the result of `llvm.ctlz`,
+  `llvm.cttz` or `llvm.ctpop`
 - attributes that only control later passes, the frame, the code size or the
   resources, for example `noinline`, `optnone` and `"frame-pointer"`
 
@@ -1006,7 +1011,7 @@ instruction. The new side must give only results that the old side permits.
 | Flag | Model |
 | --- | --- |
 | `nnan`, `ninf` | Exact. The result is poison if an operand or the result is a NaN or an infinity. |
-| `nsz` | Exact. The sign of a zero is not specified. |
+| `nsz` | Exact. If an operand is a zero, its sign is not specified. This does not apply to the sign of the result (see below). |
 | `contract` | A `G_FMUL` and a `G_FADD` or `G_FSUB` that uses its result can also be one `G_FMA`. Both instructions need the flag. |
 | `arcp` | `G_FDIV x, y` can also be `x * (1 / y)`, and the opposite. All instructions of the expression need the flag. LLVM also permits `x / (y / z)` as `x * (z / y)`, and the opposite. The tool has no model of this rewrite, and the verdict is `UNKNOWN`. |
 | `reassoc` | A chain of `G_FADD` and `G_FSUB`, or a chain of `G_FMUL`, can have each other grouping and each other order of the same operands. All instructions of the chain need the flag. LLVM permits more rewrites. For these the verdict is `UNKNOWN`. |
@@ -1068,6 +1073,8 @@ This change is `LICENSED` with `"licence": {"flags": ["reassoc"]}`:
   infinite or a NaN when the old parts are finite. Without `nnan` and `ninf` on the new side, the change can be `LICENSED`.
 - **The opposite of a contraction is not a contraction.** A change from `G_FMA` to `G_FMUL` and
   `G_FADD` is never `LICENSED`. It is `REFUTED` if the `G_FMA` has no rewrite flag, and `UNKNOWN` if it has one (see below).
+- **`nsz` is about the operands.** For `x = z`, `nsz G_FSUB x, z` is `+0`, and `G_FNEG` of it is `-0`. So a change of these two
+  instructions to `G_FSUB z, x`, which gives `+0`, is `REFUTED`. LLVM can make this change.
 - **`ninf` on a new `G_FMA` can be wrong.** The fused result can be infinite when the two separate
   results are finite. With `ninf contract` on all instructions, the change of the example is `REFUTED`.
 - **There is a counterexample only if the set of permitted forms is complete.** If not, the verdict is
@@ -1075,6 +1082,9 @@ This change is `LICENSED` with `"licence": {"flags": ["reassoc"]}`:
   `x + -0.0`, `-(-x)`) before and after each rewrite, so the set must also contain the forms that they give. The set is complete only
   if each instruction of the old side with a rewrite flag obeys all these rules:
   - It is a `G_FADD`, `G_FSUB` or `G_FMUL`, and `contract` is its only rewrite flag.
+  - Its type is `f32` or `f64`. An `f16` or `bf16` operation is excluded, because LLVM can calculate it in `f32`, and `contract`
+    permits it to remove a rounding between two such operations. A vector is excluded, because LLVM can give its lanes different
+    forms.
   - Each operand is a **free value** (see below). A constant is not a free value: it can be the value of a product that a
     compiler folded. For a `G_FADD` or `G_FSUB`, one operand can also be a `G_FMUL` in the same block. The operands of this `G_FMUL` are then
     free values that do not have a common input.

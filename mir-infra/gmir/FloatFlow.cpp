@@ -598,7 +598,7 @@ bool Lowering::lower(const Part &P, A Observations, StringRef Tag, O &Result) {
       const auto &Step = arr(array(Result, "insts")[integer(Row[0])]);
       Row[3] = bool(Twice[*Origin[integer(Step[0])]]);
       // Lowering::openReason has the tests of the complete function.
-      Row[4] = false;
+      Row[4] = "";
     }
     Result["licences"] = std::move(*Licences);
   }
@@ -761,11 +761,10 @@ std::string Lowering::openReason() const {
         return "a common flag of " + name(J) + " and " + name(I) +
                " permits a rewrite across blocks, iterations or accesses";
   }
-  auto Open = hasOpenOperand(G);
+  auto Open = openForms(G);
   for (unsigned I = 0; I < N; ++I)
-    if (Open[I])
-      return "a flag of " + G.nodes[I].op +
-             " permits a rewrite with another form of an operand";
+    if (!Open[I].empty())
+      return "a flag of " + G.nodes[I].op + " " + Open[I].str();
   return {};
 }
 

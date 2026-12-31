@@ -182,6 +182,16 @@ CASES = {
     "load_no_object": ("i32", "ptr addrspace(5) %p", "", load(""), N, "a load without an object of the LLVM IR"),
     # The limit is only for a counterexample.
     "load_internal_equal": ("i32", TWO, "", load_of("@internal", (sum_of_loads("", "", 0), sum_of_loads("", "", 1))), P, None),
+    # The body can exclude a value. The machine code has no instruction for these facts.
+    "assume_load": ("i32", "ptr addrspace(5) %p", "", load_of("%ir.p", load("")), N, "a call of llvm.assume in the LLVM IR"),
+    "assume_argument": ("i32", "i32 %x", "", keep(15), N, "a call of llvm.assume in the LLVM IR"),
+    "assume_bundle": ("i32", "ptr addrspace(5) %p", "", keep(-16), N, "a call of llvm.assume in the LLVM IR"),
+    "assume_equal": ("i32", "i32 %x", "", EQUAL, N, COMPARE + "a call of llvm.assume in the LLVM IR"),
+    "body_nonnull": ("i32", "ptr addrspace(5) %p", "", load_of("%ir.p", load("")), N, "!nonnull of an instruction in the LLVM IR"),
+    "body_noundef": ("i32", "ptr addrspace(5) %p", "", load_of("%ir.p", load("")), R, None),
+    "body_range": ("i32", "i32 %x", "", WRONG, N, "range(i32 0, 10) of the result of a call in the LLVM IR"),
+    "body_count": ("i32", "i32 %x", "", WRONG, R, None),
+    "body_sideeffect": ("i32", "i32 %x", "", WRONG, R, None),
     "load_plain": ("i32", "ptr addrspace(5) %p", "", load(""), R, None),
     # These cannot exclude a witness: the entry contract gives a defined value, and the type fills its register.
     "noundef": ("noundef i32", "i32 noundef %x", "", WRONG, R, None),
@@ -263,7 +273,17 @@ CASES = {
 
 # The IR body of a function. The other functions have no instruction before the end.
 SPACE = "ptr addrspace(5)"
+LIMITED = "%c = icmp ult i32 {}, 16\n    call void @llvm.assume(i1 %c)"
 BODIES = {
+    "assume_load": f"%a = load i32, {SPACE} %p\n    " + LIMITED.format("%a"),
+    "assume_argument": LIMITED.format("%x"),
+    "assume_bundle": f'call void @llvm.assume(i1 true) ["align"({SPACE} %p, i32 16)]',
+    "assume_equal": LIMITED.format("%x"),
+    "body_nonnull": f"%a = load {SPACE}, {SPACE} %p, !nonnull !{{}}",
+    "body_noundef": f"%a = load i32, {SPACE} %p, !noundef !{{}}",
+    "body_range": "%a = call range(i32 0, 10) i32 @llvm.bitreverse.i32(i32 %x)",
+    "body_count": "%a = call range(i32 0, 33) i32 @llvm.ctpop.i32(i32 %x)",
+    "body_sideeffect": "call void @llvm.sideeffect()",
     "load_offset_constant": f"%a = getelementptr i8, {SPACE} @constant, i32 4",
     "load_offset_argument": f"%a = getelementptr i8, {SPACE} %p, i32 4",
     "load_unknown_object": f"%a = load {SPACE}, {SPACE} %p",

@@ -178,7 +178,9 @@ class Expander {
   std::map<unsigned, unsigned> Def, Flags;
   std::map<unsigned, std::string> Names;
   // The instructions whose value has more than one use.
-  std::set<unsigned> UsedTwice, OpenOperand;
+  std::set<unsigned> UsedTwice;
+  // The reasons of openForms (FreeOperands.cpp).
+  std::map<unsigned, std::string> OpenForms;
   // The register of the second grouping of an instruction.
   std::map<unsigned, unsigned> Grouped;
   unsigned Next = FirstTemp, NextAdded = FirstSecond;
@@ -424,14 +426,10 @@ class Expander {
       if (isSum(Op.Base) && llvm::any_of(Args, Constant))
         return Alone(Contract, "permits a fusion with a constant product");
     }
-    if (!OpenOperand.empty()) {
-      unsigned I = *OpenOperand.begin();
-      // The program has the steps of a reduction as sums.
-      StringRef Why = UnlistedForms;
-      if (isClosedOperation(Names.at(I), Flags.at(I)))
-        Why = "permits a rewrite with another form of an operand";
+    if (!OpenForms.empty()) {
+      const auto &[I, Why] = *OpenForms.begin();
       S.Open = "the flag " + flagNames(Flags.at(I)) + " of " + Names.at(I) +
-               " " + Why.str();
+               " " + Why;
     }
   }
 
@@ -446,8 +444,8 @@ public:
         S.Opcodes[integer(arr(Insts[I])[0])] = Names[I];
         if (*arr(Row)[3].getAsBoolean())
           UsedTwice.insert(I);
-        if (*arr(Row)[4].getAsBoolean())
-          OpenOperand.insert(I);
+        if (auto Why = *arr(Row)[4].getAsString(); !Why.empty())
+          OpenForms.emplace(I, Why.str());
       }
     if (const auto *Rows = P.getArray("grouped"))
       for (const auto &Row : *Rows)
@@ -1198,7 +1196,7 @@ public:
                 std::move(Args)};
           if (MI.size() > 5)
             New.push_back(MI[5]);
-          Licences.push_back(A{Code.size(), G.Flags, Op, false, false});
+          Licences.push_back(A{Code.size(), G.Flags, Op, false, ""});
           Code.push_back(std::move(New));
           return A{"read", MI[1], Next++};
         };

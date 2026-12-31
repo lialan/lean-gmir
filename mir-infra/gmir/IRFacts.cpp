@@ -25,6 +25,7 @@
 #include "llvm/IR/DataLayout.h"
 #include "llvm/IR/Function.h"
 #include "llvm/IR/InstIterator.h"
+#include "llvm/IR/IntrinsicInst.h"
 #include "llvm/IR/LLVMContext.h"
 #include "llvm/IR/Module.h"
 #include "llvm/Support/AMDGPUAddrSpace.h"
@@ -498,6 +499,73 @@ struct Reader {
     }
   }
 
+  // LLVM gives most instructions of the body machine code, and the claim is
+  // about this code. The rest are facts about a value: a call that has no
+  // machine code, metadata of an instruction, and an attribute of the result of
+  // a call. For example, llvm.assume can exclude a value that a load reads.
+  void body() {
+    SmallVector<StringRef> Kinds;
+    F.getContext().getMDKindNames(Kinds);
+    auto Add = [&](const Twine &Fact) {
+      Open.insert((Fact + " in the LLVM IR").str());
+      // The text does not have the condition or the operands.
+      Unlike.insert((Fact + " in the LLVM IR").str());
+    };
+    for (const Instruction &I : instructions(F)) {
+      SmallVector<std::pair<unsigned, MDNode *>> Metadata;
+      I.getAllMetadataOtherThanDebugLoc(Metadata);
+      for (const auto &Entry : Metadata)
+        if (!harmlessMetadata(Kinds[Entry.first]))
+          Add("!" + Kinds[Entry.first] + " of an instruction");
+      const auto *Call = dyn_cast<CallBase>(&I);
+      if (!Call)
+        continue;
+      auto ID = Call->getIntrinsicID();
+      if (ID && I.getType()->isVoidTy() &&
+          Call->onlyAccessesInaccessibleMemory() && !statesNothing(ID))
+        Add("a call of " + Intrinsic::getBaseName(ID));
+      // The definition of these operations gives the range of the result.
+      bool Counts = ID == Intrinsic::ctlz || ID == Intrinsic::cttz ||
+                    ID == Intrinsic::ctpop;
+      for (Attribute Attr : Call->getAttributes().getRetAttrs())
+        if (Attr.isStringAttribute() ||
+            !(Attr.hasAttribute(Attribute::NoUndef) ||
+              (Counts && Attr.hasAttribute(Attribute::Range))))
+          Add(Attr.getAsString() + " of the result of a call");
+    }
+  }
+
+  static bool statesNothing(Intrinsic::ID ID) {
+    switch (ID) {
+    case Intrinsic::donothing:
+    case Intrinsic::sideeffect:
+    case Intrinsic::dbg_assign:
+    case Intrinsic::dbg_declare:
+    case Intrinsic::dbg_label:
+    case Intrinsic::dbg_value:
+      return true;
+    default:
+      return false;
+    }
+  }
+
+  static bool harmlessMetadata(StringRef Kind) {
+    static const StringSet<> Names{
+        // Debug data, profiles, sanitizers and inline assembly.
+        "prof", "unpredictable", "nosanitize", "srcloc", "annotation",
+        // A counterexample is an execution that ends.
+        "llvm.loop",
+        // The bytes of a counterexample are defined.
+        "noundef",
+        // The memory operand has these, and readIRFacts reads them there.
+        "tbaa", "tbaa.struct", "alias.scope", "noalias", "range", "nontemporal",
+        "invariant.load", "mmra", "llvm.access.group",
+        // All threads of a wave have the same value. The claim is about one
+        // thread.
+        "amdgpu.uniform"};
+    return Names.contains(Kind);
+  }
+
   void convention() {
     auto Convention = F.getCallingConv();
     if (isEntryConvention(Convention)) {
@@ -544,6 +612,7 @@ struct Reader {
           open(Attr, Attr.getAsString());
       }
     convention();
+    body();
     if (F.hasGC())
       Open.insert("gc " + F.getGC());
     SmallVector<std::pair<unsigned, MDNode *>> Metadata;

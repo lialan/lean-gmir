@@ -30,10 +30,12 @@ inline bool isAdded(unsigned Reg) {
 // directly or through the instructions that read it. Each result of an
 // instruction counts alone. `Known` has instructions for which this is true.
 std::vector<bool> usedTwice(const Graph &G, std::vector<bool> Known = {});
-// FreeOperands.cpp. The instructions with a rewrite flag that can have an
-// operand with another form, because the operand is not a free value.
-std::vector<bool> hasOpenOperand(const Graph &G);
-// The model has each form that these flags permit for free operands.
+// FreeOperands.cpp. For each instruction with a rewrite flag, the reason why
+// the model does not have each permitted form. The text is empty if it has each
+// form, and for an instruction without such a flag.
+std::vector<StringRef> openForms(const Graph &G);
+// The model has each form that these flags permit for free operands of the type
+// f32 or f64.
 bool isClosedOperation(StringRef Op, unsigned Licence);
 // The reason for each other instruction.
 constexpr StringLiteral UnlistedForms = "permits forms that have no model";

@@ -154,6 +154,79 @@ CASES |= {
 }
 
 
+def half(*lines, start=("x", "y", "z")):
+    """The low halves of the inputs are 16-bit values: %ix is the integer, and %hx is the number. The lines give the number %s."""
+    code = [line for name in start for line in (f"%j{name}:_(i32) = G_BITCAST %{name}(f32)", f"%i{name}:_(i16) = G_TRUNC %j{name}(i32)",
+                                                f"%h{name}:_(f16) = G_BITCAST %i{name}(i16)")]
+    return [*code, *lines, "%is:_(i16) = G_BITCAST %s(f16)", "%js:_(i32) = G_ZEXT %is(i16)", "%r:_(f32) = G_BITCAST %js(i32)"]
+
+
+def short(name, *args, **more):
+    return op(name, *args, **more).replace("f32", "f16")
+
+
+def in_type(steps, inner, outer, prefix, to):
+    """The product and the sum, or the G_FMA, in the wider type `outer`, and then the rounding to `inner`."""
+    return [*(f"%w{name}:_({outer}) = G_FPEXT %{prefix}{name}({inner})" for name in "xyz"),
+            *(step.replace("f32", outer) for step in steps), f"%{to}:_({inner}) = G_FPTRUNC %t({outer})"]
+
+
+def at_point(ty, bits, prefix, values, special, other, to):
+    """The value `special` for one triple of inputs, and `other` for each other triple."""
+    code = [line for name, value in zip("xyz", values) for line in (f"%k{name}:_({bits}) = G_CONSTANT {bits} {value}",
+                                                                     f"%c{name}:_(i1) = G_ICMP intpred(eq), %{prefix}{name}({bits}), %k{name}")]
+    return [*code, "%cc:_(i1) = G_AND %cx, %cy", "%cd:_(i1) = G_AND %cc, %cz", f"%{to}:_({ty}) = G_SELECT %cd(i1), %{special}, %{other}"]
+
+
+EACH = "nnan ninf contract"
+TYPE = "permits forms that have no model for this type"
+TWO_STEPS, ONE_STEP = [op("FMUL", "wx", "wy", to="p"), op("FADD", "p", "wz", to="t")], [op("FMA", "wx", "wy", "wz", to="t")]
+# These bits give 0x681d with one rounding and with two roundings to f16. The calculation in f32 gives 0x681c.
+POINT = 0x503F, 0x53BF, 0x93FF - 0x10000
+
+
+def narrow(flags, name="FADD"):
+    return [short("FMUL", "hx", "hy", flags=flags, to="m"), short(name, "m", "hz", flags=flags, to="s")]
+
+
+# LLVM calculates an f16 sum in f32 if the target has no f16 instructions. With `nnan ninf contract` it can then remove a rounding between
+# the steps. With less flags LLVM does not do this, but LangRef does not exclude it.
+PLAIN = [short("FMUL", "hx", "hy", to="m"), short("FADD", "m", "hz", to="d")]
+for case, steps, flags in (("promoted", TWO_STEPS, EACH), ("promoted_fused", ONE_STEP, EACH), ("promoted_contract", TWO_STEPS, C),
+                           ("promoted_nnan", TWO_STEPS, "nnan contract"), ("promoted_ninf", TWO_STEPS, "ninf contract")):
+    CASES[case] = half(*narrow(flags)), half(*in_type(steps, "f16", "f32", "h", "s")), N, TYPE
+    CASES[case + "_point"] = (half(*narrow(flags)), half(*PLAIN, *in_type(steps, "f16", "f32", "h", "e"),
+                                                         *at_point("f16", "i16", "i", POINT, "e", "d", "s")), N, TYPE)
+CASES["promoted_difference"] = (half(*narrow(EACH, "FSUB")), half(*in_type([TWO_STEPS[0], op("FSUB", "p", "wz", to="t")], "f16", "f32", "h", "s")), N,
+                                TYPE)
+
+
+def lanes(*lines):
+    """Each input is a vector of two 16-bit values."""
+    code = [*(f"%h{name}:_(<2 x f16>) = G_BITCAST %{name}(f32)" for name in "xyz"),
+            *(line.replace("(f32)", "(<2 x f32>)").replace("(f16)", "(<2 x f16>)") for line in lines)]
+    return [*code, "%r:_(f32) = G_BITCAST %s(<2 x f16>)"]
+
+
+CASES["promoted_lanes"] = lanes(*narrow(EACH)), lanes(*in_type(TWO_STEPS, "f16", "f32", "h", "s")), N, TYPE
+for case, name in (("sum", "FADD"), ("difference", "FSUB"), ("product", "FMUL")):
+    # One operation has the same rule. Without the flag, the wrong pair has a counterexample.
+    old, new = [half(short(x, "hx", "hz", flags=C, to="s"), start="xz") for x in (name, "FDIV")]
+    CASES[f"half_{case}"] = old, new, N, TYPE
+    CASES[f"brain_{case}"] = *([line.replace("(f16)", "(bf16)") for line in side] for side in (old, new)), N, TYPE
+    CASES[f"wrong_{case}_vector"] = [op(name, "x", "z", flags=C)], [op("FDIV", "x", "z")], N, TYPE
+    CASES[f"wrong_{case}_double"] = [op(name, "x", "z", flags=C)], [op("FDIV", "x", "z")], R, None
+CASES |= {
+    "half_sum_plain": ([*half(short("FADD", "hx", "hz", to="s"), start="xz")], [*half(short("FDIV", "hx", "hz", to="s"), start="xz")], R, None),
+    "wrong_vector": (separate(C), fused(C, args="xzy"), N, TYPE),
+    "wrong_double": (separate(EACH), fused(EACH, args="xzy"), R, None),
+    # No target calculates an f32 sum in f64. These bits give 0x3fc00003 with one rounding and with two, and 0x3fc00002 in f64.
+    "wider_point": (separate(EACH), [*(f"%i{name}:_(i32) = G_BITCAST %{name}(f32)" for name in "xyz"), op("FMUL", "x", "y", to="m"),
+                                     op("FADD", "m", "z", to="d"), *in_type(TWO_STEPS, "f32", "f64", "", "e"),
+                                     *at_point("f32", "i32", "i", (0x3F800001, 0x3FC00001, 0xA87FFFF0 - (1 << 32)), "e", "d", "r")], R, None),
+}
+
+
 def chain(name, *steps, flags="reassoc"):
     """Each step is a result and two operands. An operation name in the step replaces the common one."""
     return [op(step[3] if len(step) > 3 else name, step[1], step[2], flags=flags, to=step[0]) for step in steps]

@@ -933,10 +933,11 @@ V program(const Graph &g, const std::map<std::string, unsigned> &entry,
     for (auto [I, Step] : llvm::enumerate(insts))
       if (rewriteFlags(g.mi(integer(arr(Step)[0]))))
         Steps[integer(arr(Step)[0])].push_back(I);
-    std::vector<bool> Twice, Open;
+    std::vector<bool> Twice;
+    std::vector<StringRef> Open;
     if (!Steps.empty()) {
       Twice = usedTwice(g);
-      Open = hasOpenOperand(g);
+      Open = openForms(g);
     }
     for (const auto &[I, List] : Steps) {
       const auto &Def = obj(array(g.mi(I), "operands")[0]);
@@ -945,7 +946,7 @@ V program(const Graph &g, const std::map<std::string, unsigned> &entry,
       for (unsigned Step : ArrayRef(List).take_back(Lanes))
         Licences.push_back(A{Step, rewriteFlags(g.mi(I)),
                              g.mi(I).get("phiValue") ? "G_PHI" : g.nodes[I].op,
-                             bool(Twice[I]), bool(Open[I])});
+                             bool(Twice[I]), Open[I]});
     }
   }
   if (Exit == "memory") {
