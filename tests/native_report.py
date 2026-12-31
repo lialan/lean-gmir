@@ -25,7 +25,10 @@ OPEN = ("UNSUPPORTED", "UNKNOWN", "TIMEOUT")
 NOW_DECIDED = dict(
     neg_s16="PROVED",                   # G_FNEG inverts one bit in each 16-bit format, so two of them are the identity.
     trip_to_empty_branch="PROVED",      # The conversions of `trip`, on one edge. The other edge has the value itself.
-    remainder="PROVED")                 # The same G_FREM with the same operands after two G_FNEG.
+    remainder="PROVED",                 # The same G_FREM with the same operands after two G_FNEG (6f0b880b).
+    double_remainder="PROVED",          # The same, with the same value in both operands (6f0b880b).
+    abs_by_register="PROVED",           # A mask of the complete register clears the two sign bits (910259f7).
+    fmad_lack_fuse="PROVED")            # G_FMAD is the product and then the sum, and its operand is one of the two reads (b54ac1fb).
 LISTED = json.loads((Path(__file__).resolve().parent / "native_gaps.json").read_text())
 # The text of the theorem of each verdict about a function. A proof is about each entry state, or about each one that the entry
 # contract permits. A counterexample is an entry state that the contract permits, and that can keep the facts of the results.

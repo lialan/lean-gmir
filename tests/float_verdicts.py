@@ -19,7 +19,7 @@ from test_choice_production import run_texts
 from test_flags import AXIOMS, environment, gmir
 from test_float_inventory import compiler, need
 
-PROVED, REFUTED = "PROVED", "REFUTED"
+PROVED, LICENSED, REFUTED = native_report.DECIDED
 # LLVM accepts no generic operation that reads an undefined register. The product refuses these pairs too. The test
 # test_region_convert.Compiler.test_each_pair shows that the MachineVerifier rejects these two functions and no other one.
 REJECTED = "undef_operand", "undef_add"
@@ -97,7 +97,7 @@ def evident(test, name, case, row, again, want):
 def unanswered(test, row, again):
     """Neither the report nor strict replay has a verdict about the function. Without a change there is no evidence."""
     answers = [row["status"], *((x.get("function") or {}).get("status") for x in (row, again or {}))]
-    test.assertFalse({PROVED, REFUTED} & set(answers), (answers, row.get("reason")))
+    test.assertFalse(set(native_report.DECIDED) & set(answers), (answers, row.get("reason")))
     test.assertEqual(again["claim"]["status"] if again else native_report.UNCHANGED, row["status"], row.get("reason"))
 
 
@@ -149,7 +149,7 @@ class Verdicts(native_report.Gaps):
                 continue        # test_the_tool_refuses_an_illegal_pair
             with self.subTest(name):
                 row, again = self.rows[name], self.replays[name]
-                self.assertNotIn(self.cases[name][3], (PROVED, REFUTED))
+                self.assertNotIn(self.cases[name][3], native_report.DECIDED)
                 if name in native_report.NOW_DECIDED:
                     evident(self, name, self.cases[name], row, again, native_report.NOW_DECIDED[name])
                     continue

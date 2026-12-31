@@ -15,7 +15,7 @@ from float_arith_cases import ONE, folded
 from float_joined_cases import (ARITHMETIC, EXPANDED, FLAGGED, FLAGS, INFINITIES, NORMAL, PRESERVE, SHARED,
                                 SHARED_FMAD, repeated)
 from float_wide_cases import TWO
-from float_verdicts import run_legal, unanswered
+from float_verdicts import evident, run_legal, unanswered
 if __package__:
     from .library_isolation import real_library_check
 else:
@@ -68,7 +68,7 @@ class Joined(unittest.TestCase):
         self.assertEqual(again.keys(), cases.keys())
         for n, case in cases.items():
             with self.subTest(n):
-                want = "PROVED" if case[2] else "REFUTED"
+                want = case[2] if isinstance(case[2], str) else "PROVED" if case[2] else "REFUTED"
                 self.assertEqual((rows[n]["status"], (rows[n]["function"] or {}).get("status"), again[n]), (want,) * 3,
                                  (n, rows[n].get("reason")))
 
@@ -175,12 +175,14 @@ class Joined(unittest.TestCase):
         self.checked(JOINT)
 
     def test_other_format_is_gradual(self):
-        # The float override changes only f32. The f64 contract still allows fusion.
+        # The float override changes only f32. The f64 contract still allows fusion, and the proof uses it (ffd02951).
         import fastmath_cases
         _, old, new, _ = fastmath_cases.CASES["fuse_f64"]
-        self.checked({"wide_contract": (old, new, True, "float: preservesign")})
+        self.checked({"wide_contract": (old, new, "LICENSED", "float: preservesign")})
 
     def test_rewrites_in_a_flush_mode(self):
+        """The new side is the old one without the flags. ffd02951: this needs no rewrite, so the verdict is PROVED. G_FMAD with a rewrite
+        flag and `reassoc` in this mode stay without a model."""
         cases = {name: ([s.replace(op, f"{flags} {op}") for s in code], code, None, PRESERVE)
                  for name, (flags, op, code) in REWRITES.items()}
         with tempfile.TemporaryDirectory() as tmp:
@@ -190,6 +192,9 @@ class Joined(unittest.TestCase):
         self.assertEqual(again.keys(), cases.keys())
         for name in REWRITES:
             with self.subTest(name):
+                if name in ("fma_afn", "div_arcp", "vector_contract"):
+                    evident(self, name, cases[name], rows[name], again[name], "PROVED")
+                    continue
                 unanswered(self, rows[name], again[name])
                 self.assertEqual(rows[name]["status"], "UNSUPPORTED")
                 self.assertTrue(rows[name]["reason"])

@@ -185,7 +185,6 @@ def build():
             equal_size="%a:_(i32) = G_ZEXTLOAD %p(p1) :: (load (s32), addrspace 1)",
             too_wide="%a:_(i32) = G_LOAD %p(p1) :: (load (s64), addrspace 1)",
             unknown_size="%a:_(i32) = G_LOAD %p(p1) :: (load unknown-size, addrspace 1)",
-            bit="%a:_(i32) = G_ZEXTLOAD %p(p1) :: (load (s1), addrspace 1)",
             target_flag="%a:_(i32) = G_ZEXTLOAD %p(p1) :: (\"amdgpu-noclobber\" load (s8), addrspace 1)",
             dereferenceable="%a:_(i32) = G_ZEXTLOAD %p(p1) :: (dereferenceable load (s8), addrspace 1)",
             invariant="%a:_(i32) = G_ZEXTLOAD %p(p1) :: (invariant load (s8), addrspace 1)",
@@ -193,6 +192,10 @@ def build():
             atomic="%a:_(i32) = G_ZEXTLOAD %p(p1) :: (load monotonic (s8), addrspace 1)").items():
         pair("operand_" + name, text + "\n" + more, more, OPEN)
         pair("operand_" + name + "_new", more, text + "\n" + more, OPEN)
+    # A load of one bit reads one byte (42ab747b). An unused load can go. A new load can read an address without permission.
+    bit = "%a:_(i32) = G_ZEXTLOAD %p(p1) :: (load (s1), addrspace 1)\n" + more
+    pair("operand_bit", bit, more, PROVED)
+    pair("operand_bit_new", more, bit, REFUTED)
     pair("operand_offset", "%r:_(i32) = G_ZEXTLOAD %p(p1) :: (load (s8) from unknown-address + 4, align 4, addrspace 1)",
          "%a:_(i8) = G_LOAD %p(p1) :: (load (s8) from unknown-address + 4, align 4, addrspace 1)\n%r = zext i32 %a", PROVED)
     for space, p in dict(flat="%f", local="%l", constant="%c", private="%z").items():
@@ -261,9 +264,9 @@ def build():
     pair("repeat_any", "%a = load i32 s8 %p\n%b = load i32 s8 %p\n%r = sub i32 %a, %b", "%a = load i32 s8 %p\n%r = sub i32 %a, %a", PROVED)
     pair("repeat_any_split", "%a = load i16 s8 %p\n%r = sub i16 %a, %a", "%a = load i16 s8 %p\n%b = load i16 s8 %p\n%r = sub i16 %a, %b",
          REFUTED, ty="i16")
-    # The first expectation was REFUTED. The kernel can not run the source with each of its 2^24 choices.
+    # The kernel does not run the source with each of its 2^24 choices. It compares the target with a program without a choice (c4881361).
     pair("repeat_any_split_wide", "%a = load i32 s8 %p\n%r = sub i32 %a, %a",
-         "%a = load i32 s8 %p\n%b = load i32 s8 %p\n%r = sub i32 %a, %b", OPEN)
+         "%a = load i32 s8 %p\n%b = load i32 s8 %p\n%r = sub i32 %a, %b", REFUTED)
     pair("repeat_store_other", "%a = zload i32 s8 %p\nstore i32 %x, %q\n%b = zload i32 s8 %p\n%r = sub i32 %a, %b",
          "%a = zload i32 s8 %p\nstore i32 %x, %q\n%r = sub i32 %a, %a", REFUTED)
     pair("repeat_store_local", "%a = zload i32 s8 %p\nstore i32 %x, %l\n%b = zload i32 s8 %p\n%r = sub i32 %a, %b",

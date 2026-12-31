@@ -18,7 +18,7 @@ from test_regions import gmir
 
 ROOT = fx.ROOT
 AXIOMS = {"propext", "Classical.choice", "Quot.sound"}
-DECIDED = ("PROVED", "REFUTED")
+DECIDED = native_report.DECIDED
 
 
 def lanes(inputs):
@@ -70,7 +70,7 @@ class Pairs:
             self.assertIsNone(float_verdicts.illegal(text))
 
     def undecided(self, other, invalid=()):
-        """A gap gives no verdict. `other` is the new side of each gap."""
+        """A gap gives no verdict, except the pairs of native_report.NOW_DECIDED. `other` is the new side of each gap."""
         gaps = {"gap_" + n: (lines, other) for n, (lines, _) in self.CASES.GAPS.items()}
         for n in invalid:
             text = snapshots({n: gaps.pop("gap_" + n)})[0]
@@ -83,6 +83,10 @@ class Pairs:
             rows = self.report(Path(tmp), pairs)
         for name, row in rows.items():
             with self.subTest(name=name):
+                if name in native_report.NOW_DECIDED:
+                    self.assertEqual((row["status"], row["scope"]), (native_report.NOW_DECIDED[name], "Function"), row)
+                    self.assertTrue(native_report.stated(row["function"]), row["function"]["theorem"])
+                    continue
                 self.assertNotIn((row["function"] or {}).get("status"), DECIDED, row)
                 self.assertNotIn(row["status"], (*DECIDED, "NO_GMIR_CHANGE"), row)
 

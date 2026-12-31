@@ -224,7 +224,7 @@ class Operands(LoadPairs, unittest.TestCase):
                   other_space="contradictory-memory-operand", no_space="contradictory-memory-operand",
                   store_operand="contradictory-memory-operand", equal_size="contradictory-memory-operand",
                   too_wide="contradictory-memory-operand", unknown_size="unmodeled-memory-operand",
-                  bit="unmodeled-memory-width", target_flag="unmodeled-memory-attribute",
+                  target_flag="unmodeled-memory-attribute",
                   dereferenceable="unmodeled-memory-attribute", invariant="unmodeled-memory-attribute",
                   volatile="volatile-effect", atomic="atomic-effect")
 
@@ -233,6 +233,12 @@ class Operands(LoadPairs, unittest.TestCase):
             for suffix in ("", "_new"):
                 if f"operand_{name}{suffix}" not in self.ILLEGAL:
                     self.unsupported(name, self.rows[f"operand_{name}{suffix}"])
+
+    def test_the_verdicts_agree_with_langref(self):
+        """`run` has no load of less than one byte, so it says nothing about `operand_bit`."""
+        cases = {n: x for n, x in self.cases.items() if n not in ("operand_bit", "operand_bit_new")}
+        with patch.object(type(self), "cases", cases):
+            super().test_the_verdicts_agree_with_langref()
 
 
 class Extensions(LoadPairs, unittest.TestCase):
