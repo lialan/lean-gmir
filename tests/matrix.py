@@ -32,7 +32,6 @@ GROUPS = {
 MODULES = dict(
     test_no_fuzzing=(1, 1),
     test_cut=(1, 1),
-    test_logic_audit=(1, 1),
     test_library_cache=(1, 4),
     test_run_groups=(1, 3),
     test_cli=(2, 104),
@@ -56,7 +55,6 @@ MODULES = dict(
     test_region_discovery=(5, 6),
     test_relfind=(5, 1),
     test_cfg=(6, 4),
-    test_dominance=(6, 1),
     test_control=(6, 1),
     test_region_baseline=(7, 2),
     test_region_loop_mutants=(8, 3),
@@ -102,18 +100,6 @@ MODULES = dict(
     test_legalizer=(14, 1),
     test_live_pr=(15, 3),
 )
-# These modules and tests need the consumer checkout `.consumer` of integration/setup.sh, or the compiler plugin that
-# integration/build.sh makes from it. That is another repository, and the matrix does not make it. The report lists
-# each one, so nobody can read it as a pass. integration/check.sh runs them.
-CONSUMER = {"test_" + m for m in (
-    "borrow choices dominance fact_implication history joint mibench ordinary ordinary_check predicates readback recipes results "
-    "roundtrips siblings synthesis vectors inventory joint_check setup oracle_boundary choice_windows").split()} | {
-    "test_discovery.Search.test_joint_search", "test_discovery.Search.test_parallel_emission",
-    "test_logic_audit.LogicAudit.test_exact_domain", "test_logic_audit.LogicAudit.test_wrong_theorem",
-    "test_pilot.Pilot.test_descriptors", "test_pilot.Pilot.test_direct_emission", "test_pilot.Pilot.test_domain",
-    "test_pilot.Pilot.test_selection", "test_recheck.Recheck.test_fixed_compiler_inputs",
-    "test_recheck.Recheck.test_no_sample_option",
-    "test_recheck.Recheck.test_replay_only", "test_recheck.Recheck.test_wrong_database"}
 # These classes make the evidence of all their tests in `setUpClass`, so a class is one job. The class `Production` of a
 # module that a family declares needs no entry.
 WHOLE = {("test_" + m, c) for m, c in (
@@ -182,14 +168,10 @@ def jobs():
     if unknown := MODULES.keys() - set(modules):
         sys.exit(f"unknown modules: {sorted(unknown)}")
     declared = {*families.tests(), "test_families"}
-    if (HERE.parent / ".consumer").is_dir():
-        sys.exit("the matrix is for a checkout without .consumer; use integration/check.sh")
     for module in modules:
-        if module in CONSUMER:
-            continue
         group, count = place(module)
         tests = list(cases(unittest.defaultTestLoader.loadTestsFromName(module)))
-        names = sorted({x.id() for x in tests} - CONSUMER)
+        names = sorted({x.id() for x in tests})
         for x in tests:
             if type(x).__name__ == "_FailedTest":
                 sys.exit(f"{module} does not load: {x._exception}")
@@ -258,7 +240,6 @@ def report(folders):
               "measure.py | | |" if g in (13, 16) else "**not run** | | |"))
     for name, where, reason in skips:
         print(f"- skipped `{where.rpartition('.')[0].split('.')[0]}.{name}`: {reason}")
-    print("- not run, because they need the checkout `.consumer` or its plugin: " + ", ".join(f"`{m}`" for m in sorted(CONSUMER)))
     if bad:
         print("- without a complete pass: " + ", ".join(bad))
     return bool(bad)

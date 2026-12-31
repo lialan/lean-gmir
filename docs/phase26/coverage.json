@@ -1874,13 +1874,6 @@
     "owner": "28A",
     "baseline": "The rewrite path only. The function path has no pointer type."
    },
-   {
-    "component": "Pointer rules of the e-graph search",
-    "files": ["integration/EGraphEffects.lean"],
-    "names": ["ptrAddAssoc", "ptrMaskAssoc", "ptrToIntRoundTrip"],
-    "owner": "28A",
-    "baseline": "Reuse the statements. Search only."
-   },
    {"component": "Mask of a buffer descriptor", "files": ["GMIR/PtrMask.lean"], "names": ["paddedMask"], "owner": "28A", "baseline": "Bits of p8 only."},
    {
     "component": "Control flow, branches, PHI, undefined behavior, divergence",
@@ -5854,7 +5847,7 @@
     "test_gisel_ops.Operations.test_full_subvector"
    ],
    "probes": [],
-   "unmeasured": "A proof is measured for the types of the probes only: <2 x s32> and few others, and <3 x s16> too for the preserved families. Each other shape of `shapes` is accepted by the reader and has no measured proof. Most opcodes of PRES.VECTOR.elementwise have no other test in this repository: tests/test_vectors.py needs the checkout of the rule synthesizer."
+   "unmeasured": "A proof is measured for the types of the probes only: <2 x s32> and few others, and <3 x s16> too for the preserved families. Each other shape of `shapes` is accepted by the reader and has no measured proof. Most opcodes of PRES.VECTOR.elementwise have no other test in this repository."
   },
   {
    "id": "rewrite.lanes.division",
@@ -16345,7 +16338,7 @@
     "G_VECTOR_COMPRESS"
    ],
    "classification": "preserved",
-   "reason": "The research adapter integration/vectors.py expands this opcode to selects and checks the expansion. Its tests (tests/test_vectors.py) need the checkout of the rule synthesizer, so no run of this repository alone measures it. No production path accepts the opcode.",
+   "reason": "A retired research adapter expanded this opcode to selects and checked the expansion with the rule synthesizer. No run of this repository measures it. No production path accepts the opcode.",
    "evidence": [
     "DOC:797-801"
    ],

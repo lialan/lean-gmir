@@ -574,7 +574,7 @@ def check(args):
     paths = {p.stem: p for d in FOLDERS for p in d.glob("*.py")}
     listed = {*COMPARED, *modules, *EXCLUDED}
     wrong += [f"{m}: in both lists" for m in sorted(both)] + [f"{m}: no such module" for m in sorted(listed - paths.keys())]
-    reach = {m for m, p in paths.items() if m not in matrix.CONSUMER and (m not in TOOLS or m.startswith("bench_"))
+    reach = {m for m, p in paths.items() if (m not in TOOLS or m.startswith("bench_"))
              and REACH.search(p.read_text())}
     wrong += [f"{m}: it can reach the checker, and it is in no list" for m in sorted(reach - listed)]
     # `verdicts.tables` compares a table, or the requests of a test module that has it or that a family declares.

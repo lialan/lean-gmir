@@ -308,7 +308,7 @@ across [120 generic opcodes](integration/opcheck.py) and
 The Lean kernel verified that the models of LLVM's constant folds and
 KnownBits matched the recorded results on these inputs. These checks
 do not prove a rewrite correct for all inputs.
-Current [compiler experiments](docs/reference.md#reproduce-the-compiler-experiments) use explicit regressions and proof obligations.
+The programs of these experiments are [retired](docs/reference.md#retired-research-workflow).
 
 ### When the generic rule and the compiler disagree
 

@@ -143,8 +143,7 @@ python3 -S -m unittest -v \
   tests.test_opcheck.FoldSamples.test_minmax_single_nan
 ```
 
-The [compiler experiment instructions](../reference.md#reproduce-the-compiler-experiments)
-cover the LLVM sample checks. The matrix is a snapshot. The one-off
+The programs of the LLVM sample checks are [retired](../reference.md#retired-research-workflow). The matrix is a snapshot. The one-off
 generators, complete MIR files and raw logs are outside this report.
 The commands above do not regenerate the matrix.
 

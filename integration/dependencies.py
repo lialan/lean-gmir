@@ -37,16 +37,11 @@ SEARCH = (
 OTHER = (
     "region-core/tests/**/*", "region-core/conformance/**/*", "region-core/scripts/*", "region-core/README.md",
     "region-core/reports/*",
-    "integration/*.patch", "integration/*.lean", "integration/*.sh", "integration/policy.json",
-    "integration/mibench.json", "integration/requirements.txt",
+    "integration/*.lean", "integration/*.sh", "integration/policy.json",
     *(f"integration/{n}.py" for n in (
-        "access", "applications", "archive", "archive_replay", "baseline", "borrow", "candidates", "catalog",
-        "catalog_timing", "choices", "clients", "codegen", "compare", "coverage_report", "discover", "dominance",
-        "egraph", "emit", "fact_implication", "fact_oracle", "fold_hooks", "fold_oracle",
-        "fold_regions", "freeze", "generic", "historical", "history", "history_timing", "instances", "intrinsics",
-        "joint_check", "lanes", "ledger", "logic_audit", "materialize", "mibench", "opcheck", "ordinary_check",
-        "paired", "parallel", "pilot", "projections", "recheck", "recipe_emit", "recipes", "replay", "results",
-        "roundtrips", "siblings", "synthesis", "vectors")))
+        "applications", "candidates", "catalog", "coverage_report", "discover", "emit", "fold_hooks",
+        "fold_regions", "generic", "instances", "intrinsics", "logic_audit", "materialize", "opcheck",
+        "pilot", "replay")))
 
 
 def ensure_region_core():

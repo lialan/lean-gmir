@@ -21,7 +21,7 @@ class NoFuzzing(unittest.TestCase):
             result = subprocess.run([sys.executable, "-B", "-S", script, "--stale"],
                                     capture_output=True, text=True)
             self.assertEqual(result.returncode, 1)
-            self.assertIn("integration/borrow.py:0: stale exception", result.stderr)
+            self.assertIn("integration/worker.py:0: stale exception", result.stderr)
             self.assertIn("<missing source>", result.stderr)
 
     def test_lean_roots(self):
@@ -252,8 +252,8 @@ class NoFuzzing(unittest.TestCase):
         for path, source in [
             ("tests/region_context.py", "class Facts:\n def use(self): self.step(row)"),
             ("integration/pointer_cases.py", "def step(x): return x\nstep(row)"),
-            ("integration/mibench.py", "def timing(samples): return samples[0]"),
-            ("integration/paired.py", "def run(rows): return dict(rows=rows)"),
+            ("integration/generic.py", "def timing(samples): return samples[0]"),
+            ("integration/offline.py", "def run(rows): return dict(rows=rows)"),
         ]:
             with self.subTest(path=path):
                 errors.clear()

@@ -681,7 +681,7 @@ def job(kind):
     def test_no_test_has_a_pool_of_its_own(self):
         """`each` is the only way to start several commands at the same time."""
         # These pools have short jobs that start no Lean process: Git commands and calls with a stand-in for the check.
-        known = {"test_history.py", "test_library_cache.py"}
+        known = {"test_library_cache.py"}
         found = {p.name for p in (fx.ROOT / "tests").glob("test_*.py")
                  if re.search(r"^(?:from|import) (?:concurrent|multiprocessing)", p.read_text(), re.M)}
         self.assertEqual(found, known)

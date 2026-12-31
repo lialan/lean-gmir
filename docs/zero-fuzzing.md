@@ -343,8 +343,8 @@ stall guard. A wall timeout reports `verifier-timeout`. Structural limits
 retain `verifier-limit`. The planner keeps the existing `verifier-limit`
 failure category and records the specific reason in the attempt detail.
 Solver conflicts and diagram work have separate
-deterministic budgets. The developer tools `integration/egraph.py` and
-`integration/candidates.py` retain their shorter 90 s and 180 s limits.
+deterministic budgets. The developer tool `integration/candidates.py`
+retains its shorter 180 s limit.
 
 ### Historical compiler runs
 
