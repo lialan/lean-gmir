@@ -102,6 +102,8 @@ struct Choice {
   unsigned Reg, Flag, Result;
   // The instruction, and the number of its rewrite.
   std::pair<unsigned, unsigned> Key;
+  // The rewrite moves a negation into or out of a sum. It needs nsz.
+  bool MovesSign = false;
 };
 using ChoiceKeys = std::set<std::pair<unsigned, unsigned>>;
 
@@ -181,8 +183,9 @@ class Expander {
   std::set<unsigned> UsedTwice;
   // The reasons of openForms (FreeOperands.cpp).
   std::map<unsigned, std::string> OpenForms;
-  // The register of the second grouping of an instruction.
-  std::map<unsigned, unsigned> Grouped;
+  // The register of the second grouping of an instruction, and if it moves a
+  // negation.
+  std::map<unsigned, std::pair<unsigned, bool>> Grouped;
   unsigned Next = FirstTemp, NextAdded = FirstSecond;
   // Without a value, the program gets each rewrite.
   const ChoiceKeys *Only = nullptr;
@@ -303,7 +306,7 @@ class Expander {
         Add(mark(MI, Value, "G_FDIV", flags(I) & flags(*J)), Arcp);
       }
     if (auto It = Grouped.find(I); It != Grouped.end() && !Skip())
-      Add(A{"read", MI[1], It->second}, Reassoc);
+      Add(A{"read", MI[1], It->second.first}, Reassoc);
     return Result;
   }
 
@@ -449,7 +452,8 @@ public:
       }
     if (const auto *Rows = P.getArray("grouped"))
       for (const auto &Row : *Rows)
-        Grouped[integer(arr(Row)[0])] = integer(arr(Row)[1]);
+        Grouped[integer(arr(Row)[0])] = {integer(arr(Row)[1]),
+                                         *arr(Row)[2].getAsBoolean()};
     for (auto [I, Step] : llvm::enumerate(Insts))
       if (!Def.emplace(integer(arr(Step)[2]), I).second)
         S.Unsupported = "a register with two definitions";
@@ -499,7 +503,11 @@ public:
         unsigned Pick = NextAdded++;
         Out.push_back(A{Like[0], 1, Pick, "pick", A{}});
         unsigned To = K + 1 == Others.size() ? Dst : NextAdded++;
-        S.Choices.push_back({Pick, Other.Flag, To, {I, Other.Number}});
+        S.Choices.push_back({Pick,
+                             Other.Flag,
+                             To,
+                             {I, Other.Number},
+                             Other.Flag == Reassoc && Grouped.at(I).second});
         Out.push_back(A{Like[0], Width, To, "G_SELECT",
                         A{A{"read", 1, Pick}, Other.Value, Value}});
         Value = A{"read", Width, To};
@@ -960,6 +968,8 @@ class Regrouping {
     SmallVector<Leaf> Leaves;
     unsigned Flags = ~0u;
     bool NSZ = true;
+    // The chain subtracts a sum.
+    bool SubtractsSum = false;
   };
 
   const O &Program;
@@ -971,7 +981,7 @@ class Regrouping {
   struct Grouping {
     V Tree = nullptr;
     unsigned Flags = 0;
-    bool NSZ = false;
+    bool NSZ = false, MovesSign = false;
   };
   std::map<unsigned, Grouping> Found;
 
@@ -1012,6 +1022,7 @@ class Regrouping {
       bool Sign = Negative != (Slot && base(MI) == "G_FSUB");
       auto J = definition(Arg, I);
       if (J && joins(*J, MI)) {
+        C.SubtractsSum |= Slot && base(MI) == "G_FSUB";
         collect(*J, Sign, M, C);
         continue;
       }
@@ -1098,6 +1109,12 @@ class Regrouping {
       return std::nullopt;
     return A{Op.str(), std::move(*Left), std::move(*Right)};
   }
+  static bool subtractsSum(const V &Tree) {
+    const auto &Node = arr(Tree);
+    return Node[0] != "read" &&
+           ((Node[0] == "G_FSUB" && arr(Node[2])[0] != "read") ||
+            subtractsSum(Node[1]) || subtractsSum(Node[2]));
+  }
   // All constants of the chain together give one constant of the new side.
   static std::optional<V> fold(const APInt &Result, bool Negative,
                                const A &Like, SmallVector<Leaf> &Leaves) {
@@ -1168,7 +1185,11 @@ public:
         auto Tree = build(New, Reg, /*Negative=*/false, MI, Leaves);
         if (!Tree || !Leaves.empty())
           continue;
-        Found[I] = Grouping{std::move(*Tree), C.Flags, C.NSZ};
+        // `-(a + b)` and `-a - b` have different signs for a zero.
+        bool MovesSign = C.SubtractsSum || subtractsSum(*Tree);
+        if (MovesSign && !C.NSZ)
+          continue;
+        Found[I] = Grouping{std::move(*Tree), C.Flags, C.NSZ, MovesSign};
         return true;
       }
     }
@@ -1201,7 +1222,7 @@ public:
           return A{"read", MI[1], Next++};
         };
         V Root = Emit(G.Tree);
-        Grouped.push_back(A{Code.size(), arr(Root)[2]});
+        Grouped.push_back(A{Code.size(), arr(Root)[2], G.MovesSign});
       }
       if (auto It = Names.find(I); It != Names.end())
         Licences.push_back(A{Code.size(), It->second[1], It->second[2],
@@ -1305,6 +1326,10 @@ static unsigned siteFlags(const Side &S) {
   for (const auto &C : S.Choices)
     Flags |= C.Flag;
   return Flags;
+}
+
+static bool movesSign(const Side &S) {
+  return llvm::any_of(S.Choices, [](const Choice &C) { return C.MovesSign; });
 }
 
 unsigned licensedRow(const O &Binding) {
@@ -2217,14 +2242,23 @@ A licenceFlags(const O &Binding) {
   if (!isLicensed(Binding))
     return Names;
   unsigned Used = 0;
+  bool Signs = false;
   if (isFloatFlow(Binding)) {
-    Used = FlowPlan(Binding).Used;
+    FlowPlan P(Binding);
+    Used = P.Used;
+    for (const auto &Block : P.Direct.Blocks)
+      for (const auto &Step : Block.Steps)
+        Signs |= movesSign(Step.Old);
   } else if (auto P = makePlan(Binding); P.Equal) {
     Used = P.Matches.front().Used;
+    Signs = movesSign(P.Extended);
   }
   for (unsigned Flag : {Contract, Reassoc, Arcp})
     if (Used & Flag)
       Names.push_back(flagNames(Flag));
+  // In the claim this is a condition of reassoc (Rewrites in GMIR/Permit.lean).
+  if (Signs)
+    Names.push_back("nsz");
   return Names;
 }
 

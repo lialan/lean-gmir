@@ -228,11 +228,11 @@ def verdict(out, row):
 
 def stated(function):
     """The verdict about a function and its theorem agree: the theorem has the text of a proof or the text of a counterexample, and
-    the theorem of a LICENSED claim names the flags of the report."""
+    the theorem of a LICENSED claim names the flags of the report. In the theorem, `nsz` is a condition of `reassoc`."""
     found = re.fullmatch(STATEMENTS[function["status"]], function["theorem"])
     if found is None or function["status"] != "LICENSED":
         return found is not None
-    return [x.lstrip(".") for x in (found[1] or found[2]).split(",")] == function["licence"]["flags"]
+    return [x.lstrip(".") for x in (found[1] or found[2]).split(",")] == [x for x in function["licence"]["flags"] if x != "nsz"]
 
 
 def decided(out, row):

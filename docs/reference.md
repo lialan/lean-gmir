@@ -801,7 +801,7 @@ these fields:
 | `functions` | One row for each changed function |
 | `functions[].status` | The verdict for the function |
 | `functions[].basis` | `function-theorem`, `two-function-theorems` or `function-refutation` if Lean decided the function. `incomplete` if one direction has no result. |
-| `functions[].licence` | Only with the status `LICENSED`: `flags` lists the [fast-math flags](supported.md#fast-math-flags) that the proof uses. The statement `programVerified` in the generated Lean file has the same flags, and its theorem `rewritesPermitted` shows that they permit each rewrite that the proof uses. In an equivalence check, `reverse` has its own field. |
+| `functions[].licence` | Only with the status `LICENSED`: `flags` lists the [fast-math flags](supported.md#fast-math-flags) that the proof uses. The statement `programVerified` in the generated Lean file has the same flags without `nsz`, which is a condition of `reassoc` there. Its theorem `rewritesPermitted` shows that they permit each rewrite that the proof uses. In an equivalence check, `reverse` has its own field. |
 | `functions[].conclusion` | `behavioral_refinement`, `behavioral_equivalence`, `licensed_refinement`, `licensed_equivalence`, `counterexample` or `unresolved`. With `--total` it is `total_on_admissible_inputs`. |
 | `functions[].reason` | Why there is no verdict |
 | `functions[].forwardStatus`, `reverse` | The two directions of an equivalence check |

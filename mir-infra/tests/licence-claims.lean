@@ -1,7 +1,7 @@
 import GMIR
 
 /-!
-Extensions of a function that a wrong driver could write. The flags permit only the three extensions of `Correct`.
+Extensions of a function that a driver could write. The flags permit only the ones with the result `true`.
 -/
 
 open GMIR RegionCore
@@ -122,5 +122,20 @@ example : quotientCase (unitOver 0xbf800000 ++ added [.arith .mul .single 131076
 /-! The inner sum does not have the flag. -/
 example : sumCase [] otherSum = false := by decide +kernel
 end Others
+
+section ZeroSign
+/-! `x - (y + z)` as `(x - y) - z`. With x = y = -0 and z = +0 the first one is -0 and the second one is +0. So each old
+instruction needs `nsz`, which is a `flip` on each operand. -/
+def subtractCase (first second : Bool) : Bool :=
+  let args := fun (nsz : Bool) (d a b : Nat) => if nsz then [freeSign d a, freeSign (d + 1) b] else [copyOf d a, copyOf (d + 1) b]
+  accepted [.reassoc] (inputs ++ keep (args first 8200 1 2 ++ [.arith .add .single 8192 8200 8201, flags "G_FADD" [.reassoc] 8193 8192,
+      copyOf 4 8193] ++ args second 8202 0 4 ++ [.arith .sub .single 8194 8202 8203, flags "G_FSUB" [.reassoc] 8195 8194]) ++
+    added [.arith .sub .single 65536 0 1, flags "G_FSUB" [.reassoc] 131072 65536, .arith .sub .single 65537 131072 2,
+      flags "G_FSUB" [.reassoc] 131073 65537] ++ site .reassoc 131073)
+example : subtractCase true true = true := by decide +kernel
+example : subtractCase true false = false := by decide +kernel
+example : subtractCase false true = false := by decide +kernel
+example : subtractCase false false = false := by decide +kernel
+end ZeroSign
 
 run_cmd IO.println "LICENCE_CLAIMS_CHECKED"

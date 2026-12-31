@@ -253,8 +253,23 @@ CASES |= {
     "reassociate_twice": (chain("FADD", ("r", "x", "x")), [TWO, *chain("FMUL", ("r", "x", "b"))], N, "the flag reassoc of G_FADD"),
     "reassociate_repeated": (chain("FADD", ("m", "x", "y"), ("r", "m", "x")), chain("FADD", ("m", "x", "x"), ("r", "m", "y")), L, [S]),
     "reassociate_subtract": (chain("FADD", ("m", "x", "y", "FSUB"), ("r", "m", "z")), chain("FADD", ("m", "x", "z"), ("r", "m", "y", "FSUB")), L, [S]),
-    "reassociate_minus_minus": (chain("FSUB", ("m", "y", "z"), ("r", "x", "m")), chain("FSUB", ("m", "x", "z", "FADD"), ("r", "m", "y")), L, [S]),
+    # -(a + b) and -a - b have different signs for a zero. So a change that subtracts a sum needs nsz on each old
+    # instruction, and the licence names it.
+    "reassociate_minus_minus": (chain("FSUB", ("m", "y", "z"), ("r", "x", "m"), flags="nsz reassoc"),
+                                chain("FSUB", ("m", "x", "z", "FADD"), ("r", "m", "y")), L, [S, "nsz"]),
+    "reassociate_minus_sum": (chain("FSUB", ("m", "y", "z", "FADD"), ("r", "x", "m"), flags="nsz reassoc"),
+                              chain("FSUB", ("m", "x", "y"), ("r", "m", "z"), flags="nsz reassoc"), L, [S, "nsz"]),
+    "reassociate_minus_sum_back": (chain("FSUB", ("m", "x", "y"), ("r", "m", "z"), flags="nsz reassoc"),
+                                   chain("FSUB", ("m", "y", "z", "FADD"), ("r", "x", "m")), L, [S, "nsz"]),
+    "reassociate_zero_sign": (chain("FSUB", ("m", "y", "z"), ("r", "x", "m")), chain("FSUB", ("m", "x", "z", "FADD"), ("r", "m", "y")), N,
+                              "the flag reassoc of G_F"),
+    "reassociate_zero_sign_back": (chain("FSUB", ("m", "x", "y"), ("r", "m", "z")), chain("FSUB", ("m", "y", "z", "FADD"), ("r", "x", "m")), N,
+                                   "the flag reassoc of G_FSUB"),
+    "reassociate_zero_sign_part": ([*chain("FADD", ("m", "y", "z"), flags="nsz reassoc"), *chain("FSUB", ("r", "x", "m"))],
+                                   chain("FSUB", ("m", "x", "y"), ("r", "m", "z")), N, "the flag reassoc of G_F"),
     # The new side has the rounded sum of the two constants.
+    "reassociate_constants_zero_sign": ([ONE, TWO, *chain("FSUB", ("m", "x", "a"), ("r", "m", "b"))], [SUM, *chain("FSUB", ("r", "x", "c"))], N,
+                                        "the flag reassoc of G_FSUB"),
     "reassociate_constants": ([ONE, TWO, *chain("FADD", ("m", "x", "a"), ("r", "m", "b"))], [SUM, *chain("FADD", ("r", "x", "c"))], L, [S]),
     # The other flags: a new operation keeps a rewrite flag or nsz only if each old operation has it.
     "reassociate_flags": (chain("FADD", *LEFT, flags="nsz contract reassoc"), chain("FADD", *RIGHT, flags="nsz contract reassoc"), L, [S]),

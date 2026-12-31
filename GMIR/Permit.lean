@@ -25,7 +25,7 @@ statement is: there is an extension `A` of `old`, and `new` refines `A`.
 | `contract` | `x * y + z`, `x * y - z`, `z - x * y` | `fma(x, y, z)`, `fma(x, y, -z)`, `fma(-x, y, z)` |
 | `arcp` | `x / y` | `x * (1 / y)` |
 | `arcp` | `x * (1 / y)` | `x / y` |
-| `reassoc` | a sum or a product | each expression that `Reassoc.Steps` permits |
+| `reassoc` | a sum or a product | each expression that `Reassoc.Steps` permits. To move a negation into or out of a sum, each instruction needs `nsz` |
 
 Each instruction of the first expression has the flag. A new instruction has a rewrite flag, or `nsz`, only if each instruction
 of the first expression has it. `nnan` and `ninf` are stricter, because a new result between the instructions can be a NaN or
@@ -276,7 +276,8 @@ def Rewrites (A : List FPInst) (S : List (Nat × Nat)) (w x y : Nat) : FPPermit 
   | .contract => ∃ n z, nodeOf A S w y = some n ∧ nodeOf A S w x = some z ∧ ∃ k, fused A S w n z k = true
   | .arcp => ∃ n z, nodeOf A S w y = some n ∧ nodeOf A S w x = some z ∧
       (reciprocal A S w n z = true ∨ ∃ k, quotient A S w n z k = true)
-  | .reassoc => ∃ sum, Steps (read A S w sum A.length y).1 (read A S w sum A.length x).1 ∧
+  | .reassoc => ∃ sum, Steps ((read A S w sum A.length y).2.all (Node.nsz A)) (read A S w sum A.length y).1
+        (read A S w sum A.length x).1 ∧
       regrouped A (read A S w sum A.length y).2 (read A S w sum A.length x).2 = true
   | .afn => False
 
@@ -286,7 +287,8 @@ def Permitted (A : List FPInst) (S : List (Nat × Nat)) (w x y : Nat) (p : FPPer
   flipped A w x = false ∧ flipped A w y = false ∧ Rewrites A S w x y p
 
 def rewrites (A : List FPInst) (S : List (Nat × Nat)) (w x y : Nat) (p : FPPermit) : Bool :=
-  let regroups := fun sum => sameLeaves sum (read A S w sum A.length y).1 (read A S w sum A.length x).1 &&
+  let regroups := fun sum => sameLeaves ((read A S w sum A.length y).2.all (Node.nsz A)) sum (read A S w sum A.length y).1
+      (read A S w sum A.length x).1 &&
     regrouped A (read A S w sum A.length y).2 (read A S w sum A.length x).2
   match p, nodeOf A S w y, nodeOf A S w x with
   | .contract, some n, some z => fused A S w n z false || fused A S w n z true

@@ -1069,6 +1069,11 @@ This change is `LICENSED` with `"licence": {"flags": ["reassoc"]}`:
   steps goes from one to the other. If two or more constants of the chain are one constant on the new side, it must be their
   rounded sum or product. With `reassoc` on the old side a difference is never `REFUTED`. If there is no certificate, the verdict
   is `UNKNOWN`, and the reason names `reassoc`.
+- **A change that subtracts a sum also needs `nsz`** on each old instruction of the chain, for example `x - (y + z)` as
+  `(x - y) - z`, in the two directions. The two forms can give zeros with different signs. LLVM has the same condition. Without
+  `nsz` the verdict is `UNKNOWN`. With it the field `licence` has the flags `reassoc` and `nsz`. The statement in Lean names only
+  `reassoc`, and its definition has the condition for `nsz`. A chain that subtracts only single operands does not need `nsz`.
+  The change of two constants to one constant has no proof if the chain has `nsz`, so `(x - 1) - 2` as `x - 3` is `UNKNOWN`.
 - **`reassoc` has no model of these changes:** a factor that moves out of a sum (`x * z + y * z` as `(x + y) * z`), a
   repeated sum as a product (`x + x` as `2 * x`), a pair that cancels (`x + y - y` as `x`), and a chain that goes through
   `G_FNEG` or a reduction.
