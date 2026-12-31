@@ -26,7 +26,10 @@ constexpr unsigned FirstAdded = 1u << 15, EndAdded = 1u << 18;
 inline bool isAdded(unsigned Reg) {
   return Reg >= FirstAdded && Reg < EndAdded;
 }
-// Canonicalize.cpp. With `Single` each register has one definition.
+// Canonicalize.cpp. The denormal mode for the operands, or for the result, of a
+// format.
+StringRef flushMode(const O &Env, unsigned Width, bool Input);
+// With `Single` each register has one definition.
 A expandSites(const O &P, const O *Env, bool Single = false);
 std::map<unsigned, unsigned> emitBlock(raw_ostream &OS, StringRef Name,
                                        const O &P, const A &Code, const O *Env);

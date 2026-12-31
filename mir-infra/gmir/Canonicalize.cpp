@@ -387,7 +387,7 @@ static void emitConversion(raw_ostream &OS, const A &MI) {
   OS << "⟩)";
 }
 
-static StringRef flushMode(const O &Env, unsigned Width, bool Input) {
+StringRef flushMode(const O &Env, unsigned Width, bool Input) {
   auto Mode =
       str(Env, Width == 32 ? (Input ? "fp32Input" : "fp32Output")
                            : (Input ? "fp64FP16Input" : "fp64FP16Output"));

@@ -35,12 +35,18 @@ infinite: see `fused`, `reciprocal`, `quotient` and `regrouped`.
 namespace GMIR.Permit
 open RegionCore GMIR.Reassoc
 
-/-! ## The expression that defines a register -/
+/-! ## The expression that defines a register
 
+The functions in this section read an expression from the instructions. A part that a reader does not use must not be able to
+change a value. Each reader states which parts these are, and why this is correct.
+-/
+
+/-- The instruction that defines the register. `ordered` shows that there is only one. -/
 def defOf (A : List FPInst) (w r : Nat) : Option FPInst := A.find? (·.def == (w, r))
 
-/-- The register that the value comes from without a change. A `flip` is the flag `nsz` on an operand: the result is true if there
-is one. -/
+/-- The register that the value comes from through copies, and true if there is a `flip` on the way. A copy has no other part than
+its operand. A `flip` is the flag `nsz` on an operand: it can change the sign of a zero. Its format is not used, because the
+zeros of the two formats with 16 bits have the same bits. -/
 def source (A : List FPInst) (w : Nat) : Nat → Nat → Nat × Bool
   | 0, r => (r, false)
   | fuel + 1, r => match defOf A w r with
@@ -48,17 +54,27 @@ def source (A : List FPInst) (w : Nat) : Nat → Nat → Nat × Bool
     | some (.mark (.flip _) _ x) => ((source A w fuel x).1, true)
     | _ => (r, false)
 
+/-- `base` and `same` do not see a `flip`. Each user has its own condition for `flipped`:
+* `first`: the first expression of a site has no `flip`.
+* `Permitted`: the two expressions of a site have no `flip`.
+* The operands of a new instruction (`Node.inherits`): a `flip` needs `nsz` on each old instruction.
+* The operands of an old instruction: a `flip` gives the old function more results. So the new expression can be without it.
+* `negates`: the operand of the negation has no `flip`.
+* `constant`: a `flip` changes only a zero. The users compare with 1, or need a normal reciprocal.
+* The tests of `nnan` and `ninf`: the sign of a zero does not change the result of a permitted test (`Node.testsOK`). -/
 def base (A : List FPInst) (w r : Nat) : Nat := (source A w A.length r).1
 def flipped (A : List FPInst) (w r : Nat) : Bool := (source A w A.length r).2
 def same (A : List FPInst) (w a b : Nat) : Bool := base A w a == base A w b
 
-/-- The first expression of a site. `S` has the registers of the sites. -/
+/-- The first expression of a site. `S` has the registers of the sites. The condition and the second expression are not used: each
+site has its own proof that its flag permits the second expression in place of the first one. If the first expression has a
+`flip`, the result is the site, and then `nodeOf` has no instruction. -/
 def first (A : List FPInst) (S : List (Nat × Nat)) (w : Nat) : Nat → Nat → Nat
   | 0, r => base A w r
   | fuel + 1, r =>
     let r := base A w r
     if S.contains (w, r) then match defOf A w r with
-      | some (.base (.det ⟨_, _, .select _ _ (.input y)⟩)) => first A S w fuel y
+      | some (.base (.det ⟨_, _, .select _ _ (.input y)⟩)) => if flipped A w y then r else first A S w fuel y
       | _ => r
     else r
 
@@ -84,20 +100,26 @@ structure Node where
   /-- The result before the tests. -/
   value : Nat
 
-/-- The tests, and the register that they return. -/
+/-- The tests, and the register that they return. An expression of another form has no register. `FPBits.classify` selects the
+format from the width, see `nodeOf`. -/
 def testsOf : Expr n → List (Nat × Nat × Nat) × Option Nat
   | .requireBit (.fpClass (n := k) m (.input r)) e => ((k, m, r) :: (testsOf e).1, (testsOf e).2)
   | .input x => ([], some x)
   | _ => ([], none)
 
+/-- The operation, its format, its modes and its operands. An operation with modes has three operands (GMIR/FPWide.lean). For an
+arithmetic operation the third one has no use as a number, but the result is poison if it is poison. So it must be the first
+operand again. -/
 def operationOf : FPInst → Option (Operation × FPFormat × Option (Flush × Flush) × List Nat)
   | .arith op f _ a b => some (.arith op, f, none, [a, b])
   | .wide (.fma f) _ a b c => some (.fma, f, none, [a, b, c])
-  | .wide (.moded i o (.arith op) f) _ a b _ => some (.arith op, f, some (i, o), [a, b])
+  | .wide (.moded i o (.arith op) f) _ a b c => if c == a then some (.arith op, f, some (i, o), [a, b]) else none
   | .wide (.moded i o .fma f) _ a b c => some (.fma, f, some (i, o), [a, b, c])
   | _ => none
 
-/-- The instruction that gives the value of `r`. -/
+/-- The instruction that gives the value of `r`: the operation, the tests of `nnan` and `ninf`, and the mark with the rewrite flags.
+The name and the format of the mark must be the ones of the operation. A test of 16 bits uses the format `f16`, so an
+operation of `bf16` has no tests. A `flip` on `r` itself is not visible here, see `base`. -/
 def nodeOf (A : List FPInst) (S : List (Nat × Nat)) (w r : Nat) : Option Node :=
   match defOf A w (first A S w A.length r) with
   | some (.mark (.hole L g) _ s) =>
@@ -105,7 +127,7 @@ def nodeOf (A : List FPInst) (S : List (Nat × Nat)) (w r : Nat) : Option Node :
       | some (.base (.det ⟨_, _, .requireBit c e⟩)) => testsOf (.requireBit c e)
       | _ => ([], some s)
     value.bind fun v => (defOf A w v).bind fun i => (operationOf i).bind fun (op, f, mode, args) =>
-      if L.op == op.key && g == f && f.width == w then some ⟨op, f, mode, L.flags, tests, args, v⟩ else none
+      if L.op == op.key && g == f && f.width == w && (tests.isEmpty || f != .bfloat) then some ⟨op, f, mode, L.flags, tests, args, v⟩ else none
   | _ => none
 
 namespace Node
@@ -249,8 +271,8 @@ inductive Act where
   | site (flag : FPPermit) (outer : Bool)
   deriving DecidableEq
 
-/-- The flag permits the expression `x` for the value `y`. -/
-def Permitted (A : List FPInst) (S : List (Nat × Nat)) (w x y : Nat) : FPPermit → Prop
+/-- The flag permits the expression `x` for the value `y`, if none of them has a free sign of a zero. -/
+def Rewrites (A : List FPInst) (S : List (Nat × Nat)) (w x y : Nat) : FPPermit → Prop
   | .contract => ∃ n z, nodeOf A S w y = some n ∧ nodeOf A S w x = some z ∧ ∃ k, fused A S w n z k = true
   | .arcp => ∃ n z, nodeOf A S w y = some n ∧ nodeOf A S w x = some z ∧
       (reciprocal A S w n z = true ∨ ∃ k, quotient A S w n z k = true)
@@ -258,7 +280,12 @@ def Permitted (A : List FPInst) (S : List (Nat × Nat)) (w x y : Nat) : FPPermit
       regrouped A (read A S w sum A.length y).2 (read A S w sum A.length x).2 = true
   | .afn => False
 
-def permits (A : List FPInst) (S : List (Nat × Nat)) (w x y : Nat) (p : FPPermit) : Bool :=
+/-- The flag permits the expression `x` for the value `y`. The flag `nsz` changes the sign of a zero only for the operands of an
+instruction, and not for its result. -/
+def Permitted (A : List FPInst) (S : List (Nat × Nat)) (w x y : Nat) (p : FPPermit) : Prop :=
+  flipped A w x = false ∧ flipped A w y = false ∧ Rewrites A S w x y p
+
+def rewrites (A : List FPInst) (S : List (Nat × Nat)) (w x y : Nat) (p : FPPermit) : Bool :=
   let regroups := fun sum => sameLeaves sum (read A S w sum A.length y).1 (read A S w sum A.length x).1 &&
     regrouped A (read A S w sum A.length y).2 (read A S w sum A.length x).2
   match p, nodeOf A S w y, nodeOf A S w x with
@@ -267,9 +294,12 @@ def permits (A : List FPInst) (S : List (Nat × Nat)) (w x y : Nat) (p : FPPermi
   | .reassoc, _, _ => regroups true || regroups false
   | _, _, _ => false
 
-theorem permits_sound {A : List FPInst} {S : List (Nat × Nat)} {w x y : Nat} {p : FPPermit}
-    (h : permits A S w x y p = true) : Permitted A S w x y p := by
-  unfold permits at h
+def permits (A : List FPInst) (S : List (Nat × Nat)) (w x y : Nat) (p : FPPermit) : Bool :=
+  !flipped A w x && !flipped A w y && rewrites A S w x y p
+
+theorem rewrites_sound {A : List FPInst} {S : List (Nat × Nat)} {w x y : Nat} {p : FPPermit}
+    (h : rewrites A S w x y p = true) : Rewrites A S w x y p := by
+  unfold rewrites at h
   dsimp only at h
   split at h
   · next n z hn hz =>
@@ -281,6 +311,11 @@ theorem permits_sound {A : List FPInst} {S : List (Nat × Nat)} {w x y : Nat} {p
   · simp only [Bool.or_eq_true, Bool.and_eq_true] at h
     exact h.elim (fun h => ⟨_, sameLeaves_steps h.1, h.2⟩) (fun h => ⟨_, sameLeaves_steps h.1, h.2⟩)
   · cases h
+
+theorem permits_sound {A : List FPInst} {S : List (Nat × Nat)} {w x y : Nat} {p : FPPermit}
+    (h : permits A S w x y p = true) : Permitted A S w x y p := by
+  simp only [permits, Bool.and_eq_true, Bool.not_eq_true'] at h
+  exact ⟨h.1.1, h.1.2, rewrites_sound h.2⟩
 
 /-! ## Extensions -/
 

@@ -14,9 +14,10 @@ HEAD = '''--- |
   target datalayout = "e-p:64:64-p1:64:64-p2:32:32-p3:32:32-p4:64:64-p5:32:32-n32:64-S32-A5-G1"
   target triple = "amdgcn-amd-amdhsa"
 '''
-TAIL = '''  attributes #0 = { "target-cpu"="gfx1250" "target-features"="+wavefrontsize32" }
-...
-'''
+# The modes of the function attribute: the results, then the operands. The first part of the case name selects one.
+MODES = {"": "", "flush": "preservesign|ieee", "zero": "preservesign|preservesign", "read": "ieee|preservesign"}
+TAIL = "".join(f'  attributes #{at} = {{ {mode and f"denormal_fpenv({mode}) "}"target-cpu"="gfx1250" "target-features"="+wavefrontsize32" }}\n'
+               for at, mode in enumerate(MODES.values())) + "...\n"
 P, L, R, N = "PROVED", "LICENSED", "REFUTED", "UNKNOWN"
 REWRITES = "contract", "reassoc", "arcp", "afn"
 
@@ -206,6 +207,30 @@ CASES |= {
                           [*chain("FADD", ("w", "x", "y"), ("m", "y", "z"), ("r", "x", "m"), flags=""), OUT], L, [S]),
     "register_back": ([op("FADD", "x", "y", flags=C), "$vgpr0 = COPY %x(f32)"], [op("FADD", "x", "y"), "$vgpr0 = COPY %x(f32)"], P, None),
 }
+BY_ONE = [UNIT, op("FDIV", "y", "o", to="p"), op("FDIV", "x", "p")]
+TWO_FORMS = [UNIT, op("FDIV", "x", "y", to="p"), op("FDIV", "o", "y", to="i"), op("FMUL", "x", "i", to="q")]
+CASES |= {
+    # A division by 1 changes a subnormal value if the function flushes only results.
+    "flush_by_one": (QUOTIENT, BY_ONE, N, "the flag arcp of G_FDIV permits a rewrite that has no model in this denormal mode"),
+    "flush_product_by_one": (inverse(A), BY_ONE, N, "the flag arcp of G_FDIV permits a rewrite that has no model in this denormal mode"),
+    "flush_reciprocal": (QUOTIENT, inverse(), L, [A]),
+    "flush_fuse": (separate(C), fused(), L, [C]),
+    "flush_fuse_wrong": (separate(C), fused(args="xzy"), R, None),
+    "zero_reciprocal": (QUOTIENT, inverse(), L, [A]),
+    # 1 * (1 / y) is a rewrite of 1 / y. A product reads a subnormal operand as zero.
+    "read_by_one": ([UNIT, op("FDIV", "o", "y", flags=A)], [UNIT, op("FDIV", "o", "y", to="i"), op("FMUL", "o", "i")], N,
+                    "has no model in this denormal mode"),
+    "reciprocal_zero_sign": ([UNIT, op("FDIV", "o", "y", flags="nsz arcp")], [UNIT, op("FDIV", "y", "o")], N, "together with nsz"),
+    # Two uses of one value can get two different rewrites.
+    "two_uses": ([op("FDIV", "x", "y", flags=A, to="m"), op("FSUB", "m", "m")], [*TWO_FORMS, op("FSUB", "p", "q")], N,
+                 "the flag arcp of G_FDIV permits a different rewrite for each use"),
+    "two_uses_later": ([op("FDIV", "x", "y", flags=A, to="m"), op("FADD", "m", "z", to="n"), op("FSUB", "n", "n")],
+                       [*TWO_FORMS, op("FADD", "p", "z", to="m"), op("FADD", "q", "z", to="n"), op("FSUB", "m", "n")], N,
+                       "the flag arcp of G_FDIV permits a different rewrite for each use"),
+    "two_uses_fused": ([*separate(C)[:1], op("FADD", "m", "z", flags=C, to="s"), op("FSUB", "s", "s")],
+                       [PLAIN_PRODUCT, op("FADD", "m", "z", to="s"), op("FMA", "x", "y", "z", to="t"), op("FSUB", "s", "t")], N,
+                       "the flag contract of G_FADD permits a different rewrite for each use"),
+}
 EQUIV = {
     # Forward and reverse status, and the status of the two directions together.
     "quotient": (QUOTIENT, inverse(A), L, L, L),
@@ -230,8 +255,16 @@ def body(name, lines):
 
 
 def module(cases, side):
-    names = "".join(f"  define void @{name}() #0 {{\n    unreachable\n  }}\n" for name in cases)
-    functions = "".join(f"---\nname: {name}\ntracksRegLiveness: true\nbody: |\n" +
+    modes = {name: name.split("_")[0] if name.split("_")[0] in MODES else "" for name in cases}
+    names = "".join(f"  define void @{name}() #{list(MODES).index(mode)} {{\n    unreachable\n  }}\n" for name, mode in modes.items())
+
+    def machine(mode):
+        """The same mode for the machine function."""
+        parts = zip(("output", "input"), MODES[mode].split("|"))
+        lines = [f"    {kind}-{part}-denormals: false\n" for part, value in parts for kind in ("fp32", "fp64-fp16") if value == "preservesign"]
+        return "machineFunctionInfo:\n  mode:\n" + "".join(lines) if lines else ""
+
+    functions = "".join(f"---\nname: {name}\ntracksRegLiveness: true\n{machine(modes[name])}body: |\n" +
                         "".join(("  " if line.startswith("bb.") else "    ") + line + "\n" for line in body(name, case[side])) + "...\n"
                         for name, case in cases.items())
     return HEAD + names + TAIL + functions
@@ -295,6 +328,9 @@ FORGED = [
     ("regrouped", [('"G_FADD",[.reassoc]⟩ .single) 8193 8192', '"G_FADD",[.contract]⟩ .single) 8193 8192')]),
     # The numerator is 2.
     ("inverse", [("0x3F800000", "0x40000000"), ("0x3f800000", "0x40000000")]),
+    # The function returns another value.
+    ("only", [("131073) (.input (n:=32) 8195)⟩),\n.base (.det ⟨32,3145736, (.input (n:=32) 4)", "131073) (.input (n:=32) 8195)⟩),\n.base (.det ⟨32,3145736, (.input (n:=32) 2)"),
+              (".base (.det ⟨32,3145736, (.input (n:=32) 3)", ".base (.det ⟨32,3145736, (.input (n:=32) 2)"), (",.copy 8193])]", ",.copy 1048578])]")]),
     # The second expression is not in the list, or it has another flag.
     ("only", [(".site .contract true", ".new")]),
     ("only", [(".site .contract true", ".keep")]),
@@ -339,6 +375,8 @@ if __name__ == "__main__" and sys.argv[1] == "prove":
         lean(directory, [], True)
     for directory, changes in FORGED:
         lean(directory, changes, False)
+    result = subprocess.run(["lake", "env", "lean", str(root / "mir-infra/tests/licence-claims.lean")], cwd=root, capture_output=True, text=True)
+    assert result.returncode == 0 and "LICENCE_CLAIMS_CHECKED" in result.stdout, result.stdout
     _, summary = compare("partial", {name: CASES[name] for name in ("fuse", "not_subset")}, 6, "--forward")
     assert summary["verdict"] == "PARTIAL", summary
     rows, _ = compare("both", EQUIV, 4)

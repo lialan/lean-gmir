@@ -3,6 +3,27 @@
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/CodeGen/MachineMemOperand.h"
 namespace mir {
+// The instructions with a result that has two or more uses, directly or through
+// the instructions that read it. Each result of an instruction counts alone.
+static std::vector<bool> usedTwice(const Graph &G) {
+  std::map<std::pair<unsigned, unsigned>, unsigned> Uses;
+  for (const auto &N : G.nodes)
+    for (const auto &R : N.inputs)
+      ++Uses[{R.def, R.slot}];
+  std::vector<bool> Result(G.nodes.size());
+  for (const auto &[Def, Count] : Uses)
+    if (Count > 1)
+      Result[Def.first] = true;
+  for (bool Changed = true; Changed;) {
+    Changed = false;
+    for (unsigned I = G.nodes.size(); I--;)
+      for (const auto &R : G.nodes[I].inputs)
+        if (Result[I] && !Result[R.def])
+          Changed = Result[R.def] = true;
+  }
+  return Result;
+}
+
 // A second lowering retains all instruction boundaries and physical writes.
 // Do not read the expression DAG here. Lean checks that executing this code
 // returns the result of the DAG, via definitional equality on both sides.
@@ -890,12 +911,14 @@ V program(const Graph &g, const std::map<std::string, unsigned> &entry,
     for (auto [I, Step] : llvm::enumerate(insts))
       if (rewriteFlags(g.mi(integer(arr(Step)[0]))))
         Steps[integer(arr(Step)[0])].push_back(I);
+    auto Twice = Steps.empty() ? std::vector<bool>() : usedTwice(g);
     for (const auto &[I, List] : Steps) {
       const auto &Def = obj(array(g.mi(I), "operands")[0]);
       unsigned Lanes = Shapes.at(num(Def, "vreg")).Count;
       require(List.size() >= Lanes, "missing lanes of a flagged operation");
       for (unsigned Step : ArrayRef(List).take_back(Lanes))
-        Licences.push_back(A{Step, rewriteFlags(g.mi(I)), g.nodes[I].op});
+        Licences.push_back(
+            A{Step, rewriteFlags(g.mi(I)), g.nodes[I].op, bool(Twice[I])});
     }
   }
   if (Exit == "memory") {

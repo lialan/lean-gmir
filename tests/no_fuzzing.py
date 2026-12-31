@@ -172,6 +172,7 @@ EXCEPTIONS = {
     ("GMIR/MatchFlow.lean", "linkedStepOK", "5b7dfa09df592f82f2c059a1"): "replay of the supplied links on the supplied instructions",
     ("GMIR/MemorySim.lean", "stored", "5d0ec99219c1f33b94213e13"): "the bytes of the location of one supplied store",
     ("tests/RegionFloat.lean", "shared", "f1bab28268420115426f8b87"): "one fixed program of a theorem",
+    ("tests/RegionFloat.lean", "separate", "fe28439c66f7263b5ca8ca24"): "one fixed program of a theorem",
     ("tests/RegionResize.lean", "stored", "3ba55acb5fad3f1f769653d4"): "the five bytes of one fixed store in a theorem",
     ("GMIR/Match.lean", "outcome", "4f73b7373616596186635f5b"): "instruction result for certificate registers and choice",
     ("GMIR/ChoiceReorder.lean", "value", "b10d359ac8c53aaddd2155a4"): "instruction result for certificate registers and choice",

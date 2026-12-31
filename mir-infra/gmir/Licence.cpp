@@ -173,6 +173,8 @@ class Expander {
   const A Insts;
   std::map<unsigned, unsigned> Def, Flags;
   std::map<unsigned, std::string> Names;
+  // The instructions whose value has more than one use.
+  std::set<unsigned> UsedTwice;
   // The register of the second grouping of an instruction.
   std::map<unsigned, unsigned> Grouped;
   unsigned Next = FirstTemp, NextAdded = FirstSecond;
@@ -313,7 +315,20 @@ class Expander {
   //
   // In each shape a constant operand opens the expression, except a factor of
   // the product in shape 2 and the constant 1 of a reciprocal.
-  void findOpen() {
+  //
+  // The program has one choice for each instruction. A compiler can copy an
+  // instruction and rewrite one copy, so a second use opens the expression.
+  // This also holds if the second use is a use of a value that depends on it.
+  //
+  // `b / 1` and `1 * (1 / b)` are not in the program, because they are `b` and
+  // `1 / b`. That is true only if the input mode and the output mode are equal:
+  // * Both are ieee: no value changes.
+  // * Both flush to the same zero: each operation that reads `b` or `1 / b`
+  //   makes the same change to a subnormal value.
+  // * Only the output flushes: `b / 1` can be zero for a subnormal `b`.
+  // * Only the input flushes, or the zeros are different: `1 * (1 / b)` can be
+  //   a zero that `1 / b` cannot be.
+  void findOpen(const O *Env) {
     // The instructions with a flag, and the constants, that reach each
     // instruction. The path can have operations of all kinds.
     std::vector<std::set<unsigned>> Reach(Insts.size());
@@ -353,6 +368,11 @@ class Expander {
       auto Alone = [&](unsigned Flag, const Twine &Why) {
         Set("the flag " + flagNames(Flag) + " of " + Names.at(I) + " " + Why);
       };
+      auto Mode = [&](bool Input) {
+        return Env ? flushMode(*Env, integer(MI[1]), Input)
+                   : StringRef(".ieee");
+      };
+      const char *Copies = "permits a different rewrite for each use";
       if (Licence & Afn)
         return Alone(Afn, "permits an approximation that has no model");
       SmallVector<unsigned> Others;
@@ -393,6 +413,13 @@ class Expander {
         // The other operand of the sum can be the value of a second product.
         if (Fused && OtherConstant)
           return Alone(Contract, "permits a fusion with a constant product");
+        // The fused difference has a negation, and the zero of a negated
+        // subnormal value has the sign of the value or is positive.
+        if (Fused && Op.Base == "G_FSUB" && Mode(true) == ".positiveZero")
+          return Alone(Contract, "permits another negation in this denormal "
+                                 "mode");
+        if (UsedTwice.count(I))
+          return Alone(Common, Copies);
         continue;
       }
       // A constant can be the value of an expression that a compiler folded:
@@ -413,10 +440,16 @@ class Expander {
       if (Constant(Args[0]) && !isInverse(I))
         return Alone(Arcp, "permits other quotients with the value of the "
                            "constant");
-      // The product of the second form has no nsz.
-      if (Op.NSZ && !isInverse(I))
+      // The product of the second form has no nsz. For `1 / b` it is
+      // `1 * (1 / b)`, and nsz can change the sign of its operand.
+      if (Op.NSZ)
         return Alone(Arcp, "together with nsz permits a rewrite that has no "
                            "model");
+      if (Mode(true) != Mode(false))
+        return Alone(Arcp, "permits a rewrite that has no model in this "
+                           "denormal mode");
+      if (UsedTwice.count(I) && !isInverse(I))
+        return Alone(Arcp, Copies);
     }
   }
 
@@ -428,6 +461,8 @@ public:
         unsigned I = integer(arr(Row)[0]);
         Flags[I] = integer(arr(Row)[1]);
         Names[I] = arr(Row)[2].getAsString()->str();
+        if (*arr(Row)[3].getAsBoolean())
+          UsedTwice.insert(I);
       }
     if (const auto *Rows = P.getArray("grouped"))
       for (const auto &Row : *Rows)
@@ -503,7 +538,7 @@ public:
     } else {
       Rename(S.Program["location"]);
     }
-    findOpen();
+    findOpen(Env);
     S.Program["insts"] = std::move(Out);
     S.Program.erase("licences");
     S.Program.erase("grouped");
@@ -1143,7 +1178,7 @@ public:
                 std::move(Args)};
           if (MI.size() > 5)
             New.push_back(MI[5]);
-          Licences.push_back(A{Code.size(), G.Flags, Op});
+          Licences.push_back(A{Code.size(), G.Flags, Op, false});
           Code.push_back(std::move(New));
           return A{"read", MI[1], Next++};
         };
@@ -1151,7 +1186,8 @@ public:
         Grouped.push_back(A{Code.size(), arr(Root)[2]});
       }
       if (auto It = Names.find(I); It != Names.end())
-        Licences.push_back(A{Code.size(), It->second[1], It->second[2]});
+        Licences.push_back(
+            A{Code.size(), It->second[1], It->second[2], It->second[3]});
       Code.push_back(Step);
     }
     Result["insts"] = std::move(Code);

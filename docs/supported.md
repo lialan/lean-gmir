@@ -821,14 +821,17 @@ This change is `LICENSED` with `"licence": {"flags": ["reassoc"]}`:
   input and the list of flags. The proof adds the second expression of each rewrite to the old function. Lean reads the two
   expressions from the instructions and checks the operations, the operands, the format, the denormal modes, and the
   flags of each instruction. It also checks that the function without the added instructions is the old function, and
-  that the list has each flag that a rewrite needs and no other flag. A rewrite that is wrong, or that is not
+  that the list has each flag that a rewrite needs and no other flag. If one of the two expressions has a free sign of a
+  zero that is not on the operand of an instruction with `nsz`, Lean rejects it. A rewrite that is wrong, or that is not
   in the checked list, gives no answer. The definition is `Licensed` in `GMIR/Permit.lean`.
 - **`REFUTED` means that no permitted form of the old side gives the result.** Lean checks the
   witness against each form that the model has. If the new side also has a rewrite, Lean checks that its flags permit it.
 - **The C++ driver makes these decisions, and Lean does not check them:**
   - the instructions and the flags of the two functions in Lean are the ones of the MIR input. This is the same for each verdict.
   - for `REFUTED`: the model has all permitted forms of the old side.
-  - for a new side that keeps a flag: the model has the forms that a later pass can make with this flag.
+  - for a new side that keeps a flag: Lean compares the two sides with each `contract` form and with the `arcp` forms `x / y`
+    and `x * (1 / y)`. For `reassoc` and for `x / (y / z)` there is no such form. There the protection is the rule above: an
+    instruction with the flag needs an equal old instruction with the flag.
 - **`reassoc` has a certificate and no counterexample.** The driver looks for the grouping of the new side. Lean
   checks that the two groupings have the same operands with the same signs, so that a sequence of associative and commutative
   steps goes from one to the other. If two or more constants of the chain are one constant on the new side, it must be their
@@ -853,6 +856,15 @@ This change is `LICENSED` with `"licence": {"flags": ["reassoc"]}`:
   - It is a `G_FADD` or `G_FSUB` with `contract`, and the only such instruction that it depends on is a `G_FMUL` that is
     one of its operands.
   - It is a `G_FMUL` with `arcp`, and the only such instruction that it depends on is `1 / y`, which is one of its operands.
+
+  LLVM does not say if two uses of one value can have different rewrites. A pass can copy the instruction and then rewrite one
+  copy. So the set is not complete if a value with a rewrite has two or more uses, or if this is true for a later value
+  that depends on it. The words of one value that the function returns in two registers are one use.
+
+  The denormal mode is also important. LLVM permits `x / (y / 1)` and `1 * (1 / y)`. If the function flushes operands and
+  results in the same way, or does not flush, these forms add no result. In each other mode the set is not complete
+  with `arcp` on a division. If the function flushes operands to a positive zero, the set is not complete for a product and a
+  `G_FSUB` with `contract`.
 
   The set is never complete with `reassoc` or `afn` on the old side, or with `arcp nsz` on a division. It is also not
   complete if only one instruction of a pair has `nsz`. A constant can be the value of an expression that a compiler
