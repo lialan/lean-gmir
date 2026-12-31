@@ -125,7 +125,7 @@ struct BodyUse {
       std::string Mnemonic = str(MI, "mnemonic");
       StringRef Name = Mnemonic;
       const auto &Operands = array(MI, "operands");
-      Traps |= isDivision(Name);
+      Traps |= isDivision(Name) || isDivRem(Name);
       Intrinsics |= Name.starts_with("G_INTRINSIC") || Name == "INLINEASM";
       Undefined |= Name.ends_with("IMPLICIT_DEF") || Name == "G_ANYEXT";
       for (const auto &Op : Operands) {

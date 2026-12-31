@@ -691,7 +691,7 @@ struct Scalar {
       }
       bool split = n.op == "G_UNMERGE_VALUES", merge = n.op == "G_MERGE_VALUES";
       bool Frexp = n.op == "G_FFREXP";
-      bool DivRem = OrderedStores && isDivRem(n.op);
+      bool DivRem = isDivRem(n.op);
       bool Pair = isOverflowPair(n.op) || Frexp || DivRem;
       unsigned DefCount = Pair ? 2 : split && !a.empty() ? a.size() - 1 : 1;
       bool end = gpu && n.op == "S_ENDPGM";
@@ -1972,6 +1972,7 @@ struct Scalar {
             return fail("paired operand shape");
         }
         A Words, Extra;
+        std::vector<A> Operands;
         for (unsigned K = 0; K < Count; ++K) {
           A Args;
           for (unsigned J = 2; J < a.size(); ++J) {
@@ -1980,6 +1981,7 @@ struct Scalar {
           }
           if (ScalarCarry && Args.size() == 3)
             Args[2] = appendScalar(nodes, "G_TRUNC", A{1}, A{Args[2]});
+          Operands.push_back(Args);
           Words.push_back(A{"n", nodes.size(), 0});
           Extra.push_back(A{"n", nodes.size(), 1});
           nodes.push_back(A{n.op, A{w, WideFlag ? 1u : Bits}, std::move(Args)});
@@ -1989,6 +1991,11 @@ struct Scalar {
             Extra.back() = appendScalar(nodes, Count == 1 ? "G_ZEXT" : "G_SEXT",
                                         A{Bits}, A{Extra.back()});
         }
+        // Each trapping lane ends the execution. The program has the division of
+        // each lane for the quotients, and then again for the remainders.
+        for (unsigned J = 0; DivRem && J < 2; ++J)
+          for (const A &Args : Operands)
+            Guards.record(nodes, old, n.op, w, Args);
         ref = Count == 1 ? Words[0] : V(A{"lanes", std::move(Words)});
         values.emplace(*Second,
                        Count == 1 ? Extra[0] : V(A{"lanes", std::move(Extra)}));
@@ -3322,7 +3329,8 @@ static V bindModel(const Pair &P, const O &Analysis, O &Location,
                        obj(Ops[0]).get("vreg") && obj(Ops[1]).get("phys");
       if (!(Op == InterfaceExit ||
             ((*Item)[2] == "unpaired-event" &&
-             (isDivision(Op) || (s.Wave && Op == "G_INTRINSIC_CONVERGENT"))) ||
+             (isDivision(Op) || isDivRem(Op) ||
+              (s.Wave && Op == "G_INTRINSIC_CONVERGENT"))) ||
             ((*Item)[2] == "unresolved" && (isAssertion(Op) || EntryCopy)) ||
             G.mi(Index).get("opaque"))) {
         Locate(G, Index);
@@ -3871,7 +3879,12 @@ static V bindModel(const Pair &P, const O &Analysis, O &Location,
       return budget("poison case split limit");
     for (const auto &Root : roots) {
       auto Pair = Canonical{s.nodes}.dag(s.inputs, A{Root});
-      if (referencedInputs(obj(Pair)).size() > (Packed ? 8 : 4))
+      // The carry input of a chain of words is one more bit.
+      bool Chain = llvm::any_of(array(obj(Pair), "nodes"), [](const V &Node) {
+        auto Op = *arr(Node)[0].getAsString();
+        return isOverflowPair(Op) && Op.ends_with("E");
+      });
+      if (referencedInputs(obj(Pair)).size() > (Packed ? 8u : 4u + Chain))
         return budget("poison case split limit");
     }
   }

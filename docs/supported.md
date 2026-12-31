@@ -449,7 +449,9 @@ These limits also apply:
   different calculations. If no two lanes do the same calculation, the limits
   are 32 live-in lanes, 64 result lanes and 4 live-in lanes for each result lane.
   The last limit is 8 if each result lane of the old function is one
-  `G_MERGE_VALUES`. A division has at most 16 live-in lanes. If
+  `G_MERGE_VALUES`. In a function without vectors that has more than one result,
+  a result that uses an operation with a carry input can depend on 5 live-in
+  registers. A division has at most 16 live-in lanes. If
   the function contains `G_IMPLICIT_DEF` or `G_FREEZE`, or stores a vector, the
   limit is usually 16 live-in lanes. A `G_BITCAST` that changes the width of the
   lanes needs a little-endian data layout.

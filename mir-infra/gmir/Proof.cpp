@@ -675,6 +675,11 @@ void emitValid(raw_ostream &S, const O &Dag, unsigned CoinCount,
   const auto &Outputs = array(Dag, "outputs");
   if (Outputs.size() > 1 || arr(Outputs[0])[0] == arr(Outputs[0])[1])
     S << "  all_goals try exact Refines.refl _\n";
+  // The combined division and the separate ones have equal values. Only the old
+  // value has the trap guard.
+  if (Division)
+    S << "  all_goals try\n    repeat first | exact Refines.refl _ | apply "
+         "dropCheck\n    done\n";
   if (llvm::any_of(array(Dag, "nodes"),
                    [](const V &Node) { return arr(Node)[0] == "G_SADDO"; }))
     S << R"(  all_goals try
