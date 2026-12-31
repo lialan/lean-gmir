@@ -484,6 +484,52 @@ static std::string restoreModel(std::string Claim, StringRef Saved) {
     return insertMode(Claim, "record " + Line + "\n");
   return {};
 }
+// The last alternative of a proof evaluates both sides with a large limit. That
+// can take much time, and most often it fails. If the same evaluation fails
+// before a small limit, the large limit does not change the answer. Otherwise
+// these lines in the first attempt leave the goal open and print a mark, so
+// that the search for a counterexample comes before the complete proof. They
+// change a tactic and no statement. They come after the first line below the
+// imports, because the bridge reuses the imports only for a known beginning.
+constexpr StringLiteral LongStep = "(within 400 rfl)";
+constexpr StringLiteral LongStepMark = "LONG_STEP";
+constexpr StringLiteral DeferLongStep = R"(open Lean Elab Tactic in
+local elab_rules : tactic | `(tactic| within 400 rfl) => do
+  try evalTactic (← `(tactic| within 2 rfl))
+  catch e =>
+    unless (← e.toMessageData.toString) == "the limit of this step" do throw e
+    IO.println "LONG_STEP"
+)";
+// The bridge does not accept a larger claim.
+constexpr size_t ClaimLimit = 262144;
+static bool hasLongStep(StringRef Claim) {
+  return Claim.contains(LongStep) && !hasQuery(Claim) &&
+         splitImports(Claim).second.starts_with("open ") &&
+         Claim.size() + DeferLongStep.size() <= ClaimLimit;
+}
+static std::string deferLongStep(StringRef Claim) {
+  auto [Open, Body] = splitImports(Claim).second.split('\n');
+  auto Start = Claim.drop_back(Body.size());
+  return (Start + DeferLongStep + Body).str();
+}
+// Replay generates the attempt that Lean accepted. The caller compares the two
+// texts.
+static std::string restoreProof(std::string Claim, StringRef Saved) {
+  if (hasLongStep(Claim) &&
+      splitImports(Saved).second.split('\n').second.starts_with(DeferLongStep))
+    return deferLongStep(Claim);
+  return Claim;
+}
+// The attempts for one claim, in this order. LongProof runs only if Proof
+// failed and the long step can change its answer.
+enum class Attempt { Proof, Refutation, Cycle, LongProof, AssumedProof };
+// Keep the answer of the complete proof in the place of the first attempt.
+static void addFailure(A &Failures, std::optional<unsigned> Place, O Failure) {
+  if (Place)
+    Failures[*Place] = std::move(Failure);
+  else
+    Failures.push_back(std::move(Failure));
+}
 // The values of the field "witnessSearch".
 constexpr StringLiteral LeastWitness = "least";
 constexpr StringLiteral OpenSearch = "not proved least: ";
@@ -713,6 +759,11 @@ struct Session {
     auto Check = askLean(Source, Result, Total, Seconds);
     requireInstallation();
     return Check;
+  }
+  // Tell if the complete proof can succeed after its first attempt failed. An
+  // attempt that did not end has no mark, so its answer is not known.
+  bool needsLongStep(StringRef Response, bool Timeout) const {
+    return Timeout || !Unfinished.empty() || Response.contains(LongStepMark);
   }
   // Check a recorded claim. Only an answer of Lean can reject the evidence.
   KernelResult replayClaim(const std::string &Claim, std::string &Result,
@@ -998,45 +1049,50 @@ struct Session {
       row["reason"] = Reason;
       return openStatus(Reason).str();
     }
+    // Each refutation passes these conditions.
+    auto CanRefute = [&] {
+      if (!isRegion(binding, local) &&
+          !Facts.refutationGap(binding, Total).empty())
+        return false;
+      // A counterexample to one permitted source choice cannot exclude
+      // the other non-finite results.
+      if (Branch || Specialized ||
+          (Dag && Dag->getString("model") == "neonTransfer"))
+        return false;
+      // The value of an operation without a given meaning is not known. So a
+      // difference that depends on it is not a counterexample.
+      if (Opaque)
+        return false;
+      // The same is true for one selected order of a reduction.
+      if (binding.get("freeOrder") || binding.get("openRanges"))
+        return false;
+      const auto *Atomics = binding.getObject("atomics");
+      return !Atomics || !Atomics->get("open");
+    };
     // Try the claim for each entry state first. If it has no proof and no
     // counterexample with defined live-ins, assume the entry contract.
     std::optional<O> Restricted;
     if (!Total && !local)
       Restricted = assumeEntryPolicy(binding);
-    for (unsigned Attempt = 0; Attempt < (CFG || Restricted ? 3u : 2u);
-         ++Attempt) {
-      bool Assumed = Restricted && Attempt == 2;
-      if (Assumed && TimedOut)
-        break;
-      bool Negative = Attempt != 0 && !Assumed;
+    std::optional<unsigned> Deferred;
+    for (auto Step : {Attempt::Proof, Attempt::Refutation, Attempt::Cycle,
+                      Attempt::LongProof, Attempt::AssumedProof}) {
+      bool Cycles = Step == Attempt::Cycle, Long = Step == Attempt::LongProof;
+      bool Assumed = Step == Attempt::AssumedProof;
+      bool Negative = Step == Attempt::Refutation || Cycles;
+      if ((Cycles && (!CFG || Restricted)) || (Long && !Deferred) ||
+          (Assumed && (!Restricted || TimedOut)))
+        continue;
       // A proof or a counterexample is about one machine.
       if (!Facts.Machine.empty())
         break;
-      // Each refutation of a function passes this line.
-      if (!isRegion(binding, local) &&
-          !(Negative ? Facts.refutationGap(binding, Total)
-                     : Facts.proofGap(reverse))
-               .empty())
-        continue;
-      // A counterexample to one permitted source choice cannot exclude
-      // the other non-finite results.
-      if (Negative && (Branch || Specialized ||
-                       (Dag && Dag->getString("model") == "neonTransfer")))
-        continue;
-      // The value of an operation without a given meaning is not known. So a
-      // difference that depends on it is not a counterexample.
-      if (Negative && Opaque)
-        continue;
-      // The same is true for one selected order of a reduction.
-      if (Negative && (binding.get("freeOrder") || binding.get("openRanges")))
+      if (Negative
+              ? !CanRefute()
+              : !isRegion(binding, local) && !Facts.proofGap(reverse).empty())
         continue;
       // The certificate for the end of the old side has no fact about a range.
       if (Total && !Negative && binding.get("ranged"))
         continue;
-      if (const auto *Atomics = binding.getObject("atomics"))
-        if (Negative && Atomics->get("open"))
-          continue;
-      bool Cycles = CFG && Attempt == 2;
       const auto *Stated = Negative && !isRegion(binding, local)
                                ? Facts.statedFacts(binding, Total, reverse)
                                : nullptr;
@@ -1074,9 +1130,14 @@ struct Session {
       if (Opaque && !Claim.empty())
         Claim += opaqueClaim(binding);
       if (recorded)
-        Claim = restoreModel(std::move(Claim), expected);
+        Claim = Negative ? restoreModel(std::move(Claim), expected)
+                         : restoreProof(std::move(Claim), expected);
       if (Claim.empty() || (recorded && Claim != expected))
         continue;
+      bool Short = Step == Attempt::Proof && !recorded && hasLongStep(Claim) &&
+                   CanRefute();
+      if (Short)
+        Claim = deferLongStep(Claim);
       // The kernel must check a counterexample against the same observations.
       if (Negative && !hiddenSpaces(binding).empty() &&
           !StringRef(Claim).contains(", hidden := ["))
@@ -1085,10 +1146,15 @@ struct Session {
       auto Result = recorded ? replayClaim(Claim, response, Total, Seconds)
                              : solve(Claim, response, Search, Total, Seconds);
       if (Result != KernelResult::Checked) {
-        TimedOut |= Result == KernelResult::Timeout;
-        Failures.push_back(O{{"refutation", Negative},
-                             {"timeout", Result == KernelResult::Timeout},
-                             {"response", response}});
+        bool Timeout = Result == KernelResult::Timeout;
+        if (Short && needsLongStep(response, Timeout))
+          Deferred = Failures.size();
+        else
+          TimedOut |= Timeout;
+        addFailure(Failures, Long ? Deferred : std::nullopt,
+                   O{{"refutation", Negative},
+                     {"timeout", Timeout},
+                     {"response", response}});
         continue;
       }
       if (ConcreteWitness && !recorded) {
@@ -1349,7 +1415,13 @@ struct Session {
     // A certificate selects a theorem, never a program to execute. Regenerate
     // its exact source from LLVM and check it against the local Lean model.
     std::string Status = "UNKNOWN";
-    for (bool Negative : {false, true}) {
+    std::optional<unsigned> Deferred;
+    for (auto Step :
+         {Attempt::Proof, Attempt::Refutation, Attempt::LongProof}) {
+      bool Negative = Step == Attempt::Refutation;
+      bool Long = Step == Attempt::LongProof;
+      if (Long && !Deferred)
+        continue;
       if (FPSelect    ? Negative != !LaneWitness.empty()
           : Store     ? Negative != storeMismatch(Dag).has_value()
           : Registers ? Negative != bool(Dag.get("witness"))
@@ -1391,8 +1463,15 @@ struct Session {
         }
       }
       auto Claim = leanSource(Binding, Negative, InputsToReplay);
+      if (Replay && !Negative)
+        Claim = restoreProof(std::move(Claim), str(obj(Saved), "claim"));
       if (Replay && str(obj(Saved), "claim") != Claim)
         continue;
+      // The other claims have no search for a counterexample.
+      bool Short = Step == Attempt::Proof && !Replay && !FPSelect && !Store &&
+                   !Registers && !Closed && !Frozen && hasLongStep(Claim);
+      if (Short)
+        Claim = deferLongStep(Claim);
       std::string Response;
       auto Check = Replay ? replayClaim(Claim, Response, false, opt.LeanSeconds)
                    : Negative && FPSelect
@@ -1401,9 +1480,13 @@ struct Session {
       if (Check != KernelResult::Checked) {
         require(Check == KernelResult::Timeout || !Response.empty(),
                 "Lean bridge failed without diagnostics");
-        Failures.push_back(O{{"refutation", Negative},
-                             {"timeout", Check == KernelResult::Timeout},
-                             {"response", Response}});
+        bool Timeout = Check == KernelResult::Timeout;
+        if (Short && needsLongStep(Response, Timeout))
+          Deferred = Failures.size();
+        addFailure(Failures, Long ? Deferred : std::nullopt,
+                   O{{"refutation", Negative},
+                     {"timeout", Timeout},
+                     {"response", Response}});
         continue;
       }
       audit(Replay);
@@ -1783,11 +1866,18 @@ struct Session {
     bool Effects = Binding.getArray("effects");
     bool FP = isFPChoiceProgram(Binding);
     A Failures;
-    for (bool Negative : {false, true}) {
+    std::optional<unsigned> Deferred;
+    for (auto Step :
+         {Attempt::Proof, Attempt::Refutation, Attempt::LongProof}) {
+      bool Negative = Step == Attempt::Refutation;
+      bool Long = Step == Attempt::LongProof;
+      if (Long && !Deferred)
+        continue;
       const O *Result = Replay ? &object(obj(Saved), "result") : nullptr;
       if (Replay && Negative != (str(*Result, "status") == "REFUTED"))
         continue;
-      if (Negative && (selectsSource(Binding) || opaquePrograms(Binding)))
+      bool CanRefute = !selectsSource(Binding) && !opaquePrograms(Binding);
+      if (Negative && !CanRefute)
         continue;
       // These claims contain the assignment. The first claim searches for it.
       bool Concrete = Negative && (FP || !Effects);
@@ -1813,8 +1903,14 @@ struct Session {
       auto Claim = Source(Replay && Concrete);
       if (Claim.empty())
         continue;
+      bool Short =
+          Step == Attempt::Proof && !Replay && CanRefute && hasLongStep(Claim);
+      if (Short)
+        Claim = deferLongStep(Claim);
       if (Replay)
-        Claim = restoreModel(std::move(Claim), str(obj(Saved), "claim"));
+        Claim = Negative
+                    ? restoreModel(std::move(Claim), str(obj(Saved), "claim"))
+                    : restoreProof(std::move(Claim), str(obj(Saved), "claim"));
       require(!Replay || str(obj(Saved), "claim") == Claim,
               "rewrite claim mismatch");
       std::string Response, Search;
@@ -1824,9 +1920,13 @@ struct Session {
       if (Check != KernelResult::Checked) {
         require(Check == KernelResult::Timeout || !Response.empty(),
                 "Lean bridge failed without diagnostics");
-        Failures.push_back(O{{"refutation", Negative},
-                             {"timeout", Check == KernelResult::Timeout},
-                             {"response", Response}});
+        bool Timeout = Check == KernelResult::Timeout;
+        if (Short && needsLongStep(Response, Timeout))
+          Deferred = Failures.size();
+        addFailure(Failures, Long ? Deferred : std::nullopt,
+                   O{{"refutation", Negative},
+                     {"timeout", Timeout},
+                     {"response", Response}});
         continue;
       }
       A Witness;

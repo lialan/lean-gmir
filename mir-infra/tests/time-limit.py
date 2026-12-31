@@ -1,4 +1,5 @@
-"""Check the verdict TIMEOUT: a time limit ended before the tool had a proof or a counterexample.
+"""Check the verdict TIMEOUT: a time limit ended before the tool had a proof or a counterexample. Check also that the
+slow step of a proof comes after the search for a counterexample.
 
 Each hard claim is false only for the two prime factors of a number. The solver needs a time that is much larger than the small
 limit here. A quick claim needs much less than that limit. So the answers do not depend on the speed of the machine."""
@@ -59,6 +60,13 @@ define i32 @wrong(i32 %x, i32 %y) {
 """
 ADD, SUB, SWAPPED = [["%r:_(i32) = " + text] for text in ("G_ADD %x, %y", "G_SUB %x, %y", "G_ADD %y, %x")]
 
+# The sum of the two words in the high halves can wrap. So a flag that only the new side has is wrong.
+WIDE = ["%a:_(i64) = G_ZEXT %x(i32)", "%b:_(i64) = G_ZEXT %y(i32)", "%k:_(i64) = G_CONSTANT i64 32", "%s:_(i64) = G_SHL %a, %k",
+        "%t:_(i64) = G_SHL %b, %k", "%u:_(i64) = G_ADD %s, %t", "%v:_(i64) = G_LSHR %u, %k", "%r:_(i32) = G_TRUNC %v(i64)"]
+WRAPS = [line.replace("= G_ADD", "= nuw G_ADD") for line in WIDE]
+# The slow last step of a proof, the line that defers it in the first attempt, and the mark that Lean prints if it can be necessary.
+LONG, DEFER, MARK = "(within 400 rfl)", "local elab_rules : tactic | `(tactic| within 400 rfl) => do\n", "LONG_STEP"
+
 
 def module(cases, side):
     names = "".join(f"  define void @{name}() #0 {{\n    unreachable\n  }}\n" for name in cases)
@@ -78,13 +86,13 @@ def run(*args, code, env=None):
     return json.loads(result.stdout) if result.stdout else result.stderr
 
 
-def compare(directory, cases, code, *options):
+def compare(directory, cases, code, *options, env=None):
     paths = []
     for side in range(2):
         path = Path(f"{directory}-{side}.mir")
         path.write_text(module(cases, side))
         paths.append(path)
-    report = run("diff", *paths, *options, "--strict-ci", "--no-cache", "--output", directory, code=code)
+    report = run("diff", *paths, *options, "--strict-ci", "--no-cache", "--output", directory, code=code, env=env)
     return report["runs"][0]["functions"], report["summary"]
 
 
@@ -146,6 +154,25 @@ esac
 exec {sys.executable} "$@\"""")
 
 
+def observed(name, answer=""):
+    """The bridge for a run that saves each claim in the directory. This answer replaces the check of a first attempt."""
+    return bridge(name, f"""directory=$(dirname "$0")
+case "$*" in *" kernel "*)
+  number=$(ls "$directory" | grep -c lean)
+  claim=$directory/$number.lean
+  cat >"$claim"
+  if grep -q '^local elab_rules' "$claim"; then :; {answer or ':'}; fi
+  exec {sys.executable} "$@" <"$claim" ;;
+esac
+exec {sys.executable} "$@\"""")
+
+
+def attempts(name):
+    """The kind of each saved claim, in the order of the run."""
+    texts = [path.read_text() for path in sorted(Path(name).glob("*.lean"), key=lambda path: int(path.stem))]
+    return ["first" if DEFER in text else "complete" if LONG in text else "search" for text in texts]
+
+
 def translated(row, status, replay):
     """A row of `gmir validate`. A replay that did not finish accepts no direction."""
     assert (row["status"], row.get("replay")) == (status, replay), row
@@ -181,6 +208,35 @@ if __name__ == "__main__" and sys.argv[1] == "prove":
     assert (row["status"], row["forwardStatus"], row["reverse"]["status"]) == ("REFUTED", "TIMEOUT", "REFUTED"), row
     assert row["reason"] == REASON and rows["right"]["status"] == "PROVED", rows
     assert (summary["refuted"], summary["proven"]) == (1, 1), summary
+
+    # The slow last step of a proof runs only if there is no counterexample. So a wrong wide sum does not wait for it.
+    rows, summary = compare("wide", {"wide": (WIDE, WRAPS)}, 4, "--forward", env=observed("wide-claims"))
+    counterexample(rows["wide"], [32, 32], 1)
+    kinds = attempts("wide-claims")
+    assert kinds[0] == "first" and "search" in kinds and "complete" not in kinds, kinds
+    # The bridge reuses the imports only for this beginning of a claim.
+    assert Path("wide-claims/0.lean").read_text().startswith("import GMIR\nimport GMIR.Simulation\nopen GMIR"), kinds
+    # If the first attempt stops at that step and the search finds nothing, the complete proof still gives the verdict.
+    refusal = f"echo 'Claim.lean:9:0: error: unsolved goals'; echo {MARK}; exit 1"
+    rows, summary = compare("late", {"right": (ADD, SWAPPED)}, 0, "--forward", env=observed("late-claims", refusal))
+    # The complete proof comes before the claim that assumes the entry contract.
+    assert rows["right"]["status"] == "PROVED" and "entryPolicy" not in rows["right"], rows
+    assert attempts("late-claims") == ["first", "search", "complete"], attempts("late-claims")
+    assert DEFER not in Path("late/claim-0.lean").read_text()
+    # A rewrite file has the same order.
+    Path("late.mir").write_text(rewrite(ADD, SWAPPED))
+    row = run("prove", "late.mir", "--certificate", "late.gmir", code=0, env=observed("late-rewrite", refusal))
+    assert (row["status"], row["replay"]) == ("PROVED", "ACCEPTED"), row
+    kinds = attempts("late-rewrite")
+    assert kinds[0] == "first" and "search" in kinds and kinds[-1] == "complete", kinds
+
+    # A first attempt that does not end also gets a complete proof.
+    rows, summary = compare("ended", {"right": (ADD, SWAPPED)}, 0, "--forward", env=observed("ended-claims", "exit 124"))
+    assert rows["right"]["status"] == "PROVED" and "complete" in attempts("ended-claims"), rows
+    # Without the mark, the complete proof has the same answer as the first attempt. So it does not run.
+    row = run("prove", "late.mir", "--strict-ci", code=5, env=observed("same-claims", refusal.replace(MARK, "")))
+    kinds = attempts("same-claims")
+    assert row["status"] == "UNKNOWN" and kinds[:2] == ["first", "search"] and "complete" not in kinds, (kinds, row)
 
     # Rewrite files. The verdict of the report has a fixed order.
     files = {"hard": (HARD, ONE), "wrong": (ADD, SUB), "right": (ADD, SWAPPED), "mixed": (MIXED, ONE)}
@@ -286,7 +342,7 @@ exec {sys.executable} "$@\"""")
 
 if __name__ == "__main__" and sys.argv[1] == "replay":
     # Replay makes no search. It accepts the evidence, and the verdict stays TIMEOUT.
-    for directory, verdict in (("stopped", "TIMEOUT"), ("decided", "REFUTED"), ("mixed", "REFUTED"), ("files", "REFUTED"), ("partial", "PARTIAL")):
+    for directory, verdict in (("stopped", "TIMEOUT"), ("decided", "REFUTED"), ("wide", "REFUTED"), ("late", "PROVED"), ("mixed", "REFUTED"), ("files", "REFUTED"), ("partial", "PARTIAL")):
         report = run("replay", "--strict", "--evidence", directory, code=0)
         assert (report["status"], report["summary"]["verdict"]) == ("ACCEPTED", verdict), report
     # The state of a replay belongs to the run that made the evidence. This replay checks each certificate.
@@ -309,6 +365,9 @@ if __name__ == "__main__" and sys.argv[1] == "replay":
         rejected("stopped", lambda text: text.replace('"status":"TIMEOUT"', f'"status":"{status}"'), message)
         rejected("files", lambda text: text.replace('"status":"TIMEOUT"', f'"status":"{status}"'), "rewrite report digest mismatch")
     rejected("stopped", lambda text: text.replace(REASON, "kernel did not discharge the complete claim"), "invalid unresolved proof diagnostic")
+    # One replay checks the claim that Lean accepted, with or without the slow step.
+    row = run("replay", "--strict", "late.gmir", code=0)
+    assert (row["status"], row["replay"]) == ("PROVED", "ACCEPTED"), row
     row = run("replay", "--strict", "mixed.gmir", code=0)
     assert (row["status"], row["forward"]["status"], row["replay"]) == ("REFUTED", "TIMEOUT", "ACCEPTED"), row
     Path("changed.gmir").write_text(Path("mixed.gmir").read_text().replace(REASON, "no proof"))
