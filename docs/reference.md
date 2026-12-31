@@ -145,7 +145,7 @@ together. See [the assumptions](supported.md#assumptions-behind-a-proved-result)
 
 `gmir verify`, `gmir prove` and `gmir export-lean` have two paths for a rewrite file:
 
-1. The rewrite path decides first. If it gives `PROVED` or `REFUTED`, that is the result.
+1. The rewrite path decides first. If it gives `PROVED` or `REFUTED`, that is the result. It never gives `LICENSED`.
 2. For `UNSUPPORTED` or `UNKNOWN`, and for a valid operation without semantics in the rewrite
    path, the driver writes the rewrite as two functions with the same inputs, facts and
    results. The path of [`gmir diff --interface`](#functions-with-a-virtual-interface) then
@@ -157,6 +157,9 @@ With `--equiv`, the second path tries only a direction without a verdict, and on
 | --- | --- |
 | `path` | `"function"` if the second path gave the answer. The rewrite path adds no field. |
 | `functionReason` | The reason of the second path, if both paths have no verdict and the rewrite path rejects the file. It is absent if the functions cannot state the file. |
+
+The rewrite path rejects the flags `contract`, `reassoc`, `arcp` and `afn`. If the second path has a model of
+the file, its verdict is the result, also for `UNKNOWN`. Such an open row has its reason in `licence.open`.
 
 The second path supports, for example, `G_FADD` with typed values, a divisor from `inputs` and
 `G_FREEZE` with arithmetic. The functions cannot state a file with one of these features, so
@@ -339,7 +342,8 @@ sees the expanded expression and not the flag. This step is part of the
 [trusted code](supported.md#what-a-proved-result-depends-on).
 
 Functions in `gmir diff` have more flags, for example `nsz` on floating-point
-arithmetic. [supported.md](supported.md)
+arithmetic, and `contract` and `arcp`, which permit a [rewrite](supported.md#fast-math-flags).
+[supported.md](supported.md)
 defines what each verdict in a function covers.
 
 ### Integral pointer addresses
@@ -712,7 +716,8 @@ these fields:
 | `functions` | One row for each changed function |
 | `functions[].status` | The verdict for the function |
 | `functions[].basis` | `function-theorem`, `two-function-theorems` or `function-refutation` if Lean decided the function. `incomplete` if one direction has no result. |
-| `functions[].conclusion` | `behavioral_refinement`, `behavioral_equivalence`, `counterexample` or `unresolved`. With `--total` it is `total_on_admissible_inputs`. |
+| `functions[].licence` | Only with the status `LICENSED`: `flags` lists the [fast-math flags](supported.md#fast-math-flags) that the proof uses. In an equivalence check, `reverse` has its own field. |
+| `functions[].conclusion` | `behavioral_refinement`, `behavioral_equivalence`, `licensed_refinement`, `licensed_equivalence`, `counterexample` or `unresolved`. With `--total` it is `total_on_admissible_inputs`. |
 | `functions[].reason` | Why there is no verdict |
 | `functions[].forwardStatus`, `reverse` | The two directions of an equivalence check |
 | `functions[].entryPolicy` | `gmir-entry-v2` if the result uses the [entry contract](supported.md#poison): each physical live-in register has a defined value. The `reverse` row has its own field. A proof without the field also holds for poison live-ins, with the exceptions in that section. |
@@ -925,8 +930,9 @@ Each command that makes proofs returns a `summary`.
 | --- | --- |
 | `verdict` | The verdict for the full request |
 | `proven`, `refuted`, `unknown`, `unsupported` | The number of units with each result |
+| `licensed` | The number of `LICENSED` units. The field is absent if there are none. |
 | `skipped` | Units without a comparison, for example unchanged functions in a PR |
-| `attempted` | `proven` + `refuted` + `unknown` |
+| `attempted` | `proven` + `licensed` + `refuted` + `unknown` |
 | `discovered` | All units |
 
 A unit is a rewrite or a changed function. The numbers do not tell you which part of a PR is
@@ -956,7 +962,7 @@ A certificate is a JSON file with the format `NativeRewrite/v1`, or
 | `binding` | The statement that the C++ driver made from the text |
 | `claim` | The Lean source of the proof or the counterexample |
 | `model` | The digests of the Lean sources of the model |
-| `result` | The status, and for a counterexample the `witness` and the failing `output` |
+| `result` | The status, for `LICENSED` the field `licence`, and for a counterexample the `witness` and the failing `output` |
 
 With `--equiv`, the certificate has these fields in `forward` and `reverse`. A direction
 without evidence is `null`.

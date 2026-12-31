@@ -140,18 +140,19 @@ a report with more than one comparison. Diagnostics go to standard error.
 | Verdict | Meaning | What you can rely on |
 | --- | --- | --- |
 | `PROVED` | Lean accepted a proof of the statement. | The statement holds for all inputs that satisfy the assumptions. See [the trusted base](#what-a-proved-result-depends-on) and [the assumptions](#assumptions-behind-a-proved-result). |
+| `LICENSED` | Lean accepted a proof that uses a rewrite which a fast-math flag of the old side permits. The field `licence` names each flag. | The new side gives a result that the old side permits under these flags. Without the flags the change can be wrong. See [fast-math flags](#fast-math-flags). |
 | `REFUTED` | Lean accepted a counterexample. | The statement is false in the model for the inputs in `witness`. The statement can be true if the real compiler has more facts than you gave. |
 | `UNKNOWN` | The tool read the input but found no proof and no counterexample. A Lean timeout and a size limit of the proof search also give this result. | Nothing. The change can be correct or wrong. |
 | `UNSUPPORTED` | The tool has no complete model for the input, the target or the shape of the program. | Nothing. `reason` names the first limit that the tool found. |
-| `PARTIAL` | Only in a summary: at least one comparison is `PROVED`, none is `REFUTED`, and at least one has a different result. An unchanged function in `verify --pr` or `review` also counts as a different result. | Only the comparisons that are `PROVED` themselves. |
+| `PARTIAL` | Only in a summary: at least one comparison is `PROVED` or `LICENSED`, none is `REFUTED`, and at least one has a different result. An unchanged function in `verify --pr` or `review` also counts as a different result. | Only the comparisons that are `PROVED` or `LICENSED` themselves. |
 | `EMPTY` | Only in a summary: there was nothing to prove. All functions are unchanged, or you used `--diff-only`. | No change in generic MIR was checked. |
 | `EXPECTATION_REFUTED` | Only in a summary of `verify --pr`: each refuted comparison is between a test input and its expected output. | The expected output in the test does not refine the test input. This says nothing about the output of a compiler. |
 | `INVALID_INPUT` | The input is not well formed, or LLVM did not accept it. For a rewrite file, `reason` gives the line in the file if the tool can find it. | Nothing. |
 | `TOOL_ERROR` | A tool failed, or one of the compilers of `gmir review` failed. | Nothing. |
 
 A summary of more than one comparison uses the first line that applies:
-`TOOL_ERROR`, `INVALID_INPUT`, `REFUTED`, `PROVED` or `PARTIAL`, `UNKNOWN`,
-`UNSUPPORTED`, `EMPTY`.
+`TOOL_ERROR`, `INVALID_INPUT`, `REFUTED`, `PARTIAL`, `LICENSED`, `PROVED`, `UNKNOWN`,
+`UNSUPPORTED`, `EMPTY`. A summary is `PROVED` only if no comparison is `LICENSED`.
 
 ### Other status values
 
@@ -186,13 +187,14 @@ has effects that are not in the proof.
 | 5 | `UNKNOWN` |
 | 6 | `PARTIAL` |
 | 7 | `EMPTY` |
+| 8 | `LICENSED` |
 
 **Without `--strict-ci`, exit code 0 does not mean `PROVED`.** Use
 `--strict-ci` in each script, or read the JSON.
 
 | Command | Without `--strict-ci` | With `--strict-ci` |
 | --- | --- | --- |
-| `gmir prove FILE` | 3 for `UNSUPPORTED`. 0 for `PROVED`, `REFUTED` and `UNKNOWN`. | The table above |
+| `gmir prove FILE` | 3 for `UNSUPPORTED`. 0 for `PROVED`, `LICENSED`, `REFUTED` and `UNKNOWN`. | The table above |
 | `gmir verify FILE...` | 1 for `TOOL_ERROR`, 2 for `INVALID_INPUT`, 3 for `UNSUPPORTED`. 0 for all other verdicts, also for `REFUTED`. | The table above |
 | `gmir diff`, `gmir pass`, `gmir offline` | 4 for `REFUTED`. 0 for all other verdicts. | The table above |
 | `gmir verify --mir-checks`, `gmir verify --pr`, `gmir review` | 4 for `REFUTED` and `EXPECTATION_REFUTED`. 0 for all other verdicts, also if a compiler failed. | The table above |
@@ -336,7 +338,7 @@ functions, no blocks and no physical registers. To check a real MIR file, use
 | Pointers | `p0` as a 64-bit integer address, but not with the `gfx1100` target. `p8` only with the `gfx1100` target. Other address spaces are `UNSUPPORTED`. |
 | Integer flags | `nuw`, `nsw`, `exact`, `nneg`, `disjoint` and `samesign` on the opcodes that have them in LLVM |
 | Pointer flags | `nuw`, `nusw` and `inbounds` on `G_PTR_ADD`. `inbounds` needs a pointer from `inputs`. |
-| Fast-math flags | `nnan` on `G_FNEG`, `G_FABS`, `G_FCOPYSIGN`, `G_FPEXT`, `G_FPTRUNC` and some minimum, maximum and clamp operations. `ninf` on `G_FNEG` and `G_FABS`. |
+| Fast-math flags | `nnan` on `G_FNEG`, `G_FABS`, `G_FCOPYSIGN`, `G_FPEXT`, `G_FPTRUNC` and some minimum, maximum and clamp operations. `ninf` on `G_FNEG` and `G_FABS`. The second path has more flags, see [fast-math flags](#fast-math-flags). |
 | Vector floating point | `G_FNEG` and `G_FABS`. Other operations need one of the closed patterns in the [reference](reference.md). |
 | Division | If the divisor is not a constant, the rewrite path usually answers `UNSUPPORTED` with a reason that starts with `unsupported divisor`, and the second path can decide the file. A constant divisor must not be zero. A constant divisor in a vector division must also not be -1 for a signed division. |
 | Memory, calls, control flow | Not supported. For an instruction with a memory operand, the reason starts with `unsupported rewrite effect` and the opcode. |
@@ -468,6 +470,7 @@ the theorem is `opaqueVerified`. This tier is available only for
 | Kind | Opcodes | What the tool can prove |
 | --- | --- | --- |
 | Function | `G_FSIN`, `G_FCOS`, `G_FTAN`, `G_FASIN`, `G_FACOS`, `G_FATAN`, `G_FATAN2`, `G_FSINH`, `G_FCOSH`, `G_FTANH`, `G_FSINCOS`, `G_FEXP`, `G_FEXP2`, `G_FEXP10`, `G_FLOG`, `G_FLOG2`, `G_FLOG10`, `G_FPOW`, `G_FPOWI` | The new code has the same application: equal opcode, type, flags and operand values. The change can remove an application without a use, move it, or replace two equal applications with one. |
+| Approximate function | `G_FDIV`, `G_FREM` and `G_FSQRT` with the flag `afn` | The same as for a function. |
 | Reduction with a free order | `G_VECREDUCE_FADD`, `G_VECREDUCE_FMUL`, `G_VECREDUCE_FMAX`, `G_VECREDUCE_FMIN`, `G_VECREDUCE_FMAXIMUM`, `G_VECREDUCE_FMINIMUM`, `G_VECREDUCE_FMAXIMUMNUM`, `G_VECREDUCE_FMINIMUMNUM` | The same as for a function. For the `FMAX` and `FMIN` forms, see also [vector reductions](#floating-point-reductions-and-g_fmodf). |
 | Ordered effect | `G_READ_REGISTER`, `G_WRITE_REGISTER`, `G_READCYCLECOUNTER`, `G_READSTEADYCOUNTER`, `G_VASTART`, `G_VAARG`, `G_DYN_STACKALLOC`, `G_STACKSAVE`, `G_STACKRESTORE`, `G_PREFETCH`, `G_FENCE`, `G_TRAP`, `G_UBSANTRAP`, `G_DEBUGTRAP`, `G_MEMCPY_INLINE` (see [block copies](#block-copies-and-fills)), `G_INTRINSIC_CONVERGENT_W_SIDE_EFFECTS` (barriers of AMDGPU), `G_GET_FPENV`, `G_SET_FPENV`, `G_RESET_FPENV`, `G_GET_FPMODE`, `G_SET_FPMODE`, `G_RESET_FPMODE`, `G_GET_ROUNDING`, `G_SET_ROUNDING` | Both sides have the same effects with equal attributes and operand values, in the same order. |
 
@@ -622,6 +625,56 @@ alias or range metadata, and if an atomic access has a flag such as `dereference
 
 `G_JUMP_TABLE` and `G_BRJT` are `UNSUPPORTED`. The model has only branches with two
 targets.
+
+### Fast-math flags
+
+These rules are for [real LLVM MIR](#input-form-2-real-llvm-mir), and for a rewrite file that the
+[second path](reference.md#the-two-paths-of-a-rewrite) decides. A flag permits more results for an
+instruction. The new side must give only results that the old side permits.
+
+| Flag | Model |
+| --- | --- |
+| `nnan`, `ninf` | Exact. The result is poison if an operand or the result is a NaN or an infinity. |
+| `nsz` | Exact. The sign of a zero is not specified. |
+| `contract` | A `G_FMUL` and a `G_FADD` or `G_FSUB` that uses its result can also be one `G_FMA`. Both instructions need the flag. |
+| `arcp` | `G_FDIV x, y` can also be `x * (1 / y)`, and the opposite. All instructions of the expression need the flag. |
+| `reassoc` | No model of its rewrites. The tool only checks that the flag is kept. |
+| `afn` | On `G_FDIV`, `G_FREM` and `G_FSQRT` the value is not known, so they are in the [preservation tier](#operations-without-a-bit-exact-meaning). On other operations the tool only checks that the flag is kept. |
+
+For example, this change is `LICENSED` with `"licence": {"flags": ["contract"]}`:
+
+```text
+%m:_(f32) = contract G_FMUL %x, %y
+%r:_(f32) = contract G_FADD %m, %z
+=>
+%r:_(f32) = contract G_FMA %x, %y, %z
+```
+
+- **`LICENSED` is not `PROVED`.** The proof uses a rewrite that the flag permits. If the two sides
+  have the same flags and the proof needs no such rewrite, the verdict is `PROVED`.
+- **A flag of the new side needs the same flag on the old side.** A new instruction with `contract`,
+  `reassoc`, `arcp` or `afn` needs an old instruction with the same operation, equal operands and this flag.
+  If the tool cannot show this, the verdict is `UNKNOWN`, and the reason names the instruction and
+  its flags. If the values of the two sides are different, the verdict can be `REFUTED`. A pass can
+  remove one of these flags, but not `afn` on an operation with an unknown value.
+- **`REFUTED` means that no permitted form of the old side gives the result.** Lean checks the
+  witness against each form.
+- **The opposite of a contraction is not a contraction.** A change from `G_FMA` to `G_FMUL` and
+  `G_FADD` is `REFUTED`, also with `contract`.
+- **`ninf` on a new `G_FMA` can be wrong.** The fused result can be infinite when the two separate
+  results are finite. With `ninf contract` on all instructions, the change of the example is `REFUTED`.
+- **No counterexample exists if the set of permitted forms is not complete.** This applies to
+  `reassoc` on the old side, to `arcp` on a nested division, to `arcp` and `contract` on
+  one expression, and to `contract` through an operation such as `G_FNEG` or `G_FPEXT`. The reason
+  names the flag.
+- **Equal instructions have their operands in the same order.** The tool does not
+  use `x + y = y + x` together with a kept flag. The result is `UNKNOWN`.
+- **The other flags must agree.** A new `G_FMA` or `G_FDIV` in place of two instructions needs `nnan` and `nsz`
+  exactly if both old instructions have them. For other combinations the result is usually `UNKNOWN`.
+- **Limits.** These flags need a function with one block and without a load or a store.
+  There is a limit of 4 rewrites on the new side and 24 on the old side. For a counterexample the limit
+  on the old side is 6. The flags also have no support on `G_FCOPYSIGN`, and on `G_FCMP` only `reassoc` has
+  an effect and is `UNSUPPORTED`.
 
 ### Floating-point reductions and `G_FMODF`
 
