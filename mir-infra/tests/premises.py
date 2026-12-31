@@ -11,7 +11,8 @@ import subprocess
 import sys
 
 gm = ".lake/build/bin/gmir"
-os.environ["GMIR_LLC"] = str(Path(__file__).resolve().parents[2] / ".build/llvm/out/bin/llc")
+root = Path(__file__).resolve().parents[2]
+os.environ["GMIR_LLC"] = str(root / ".build/llvm/out/bin/llc")
 SAME, OTHER, FREE = "satisfiable", "contradictory", "undecided"
 ADD, SWAPPED, SUB = "G_ADD %x, %y", "G_ADD %y, %x", "G_SUB %x, %y"
 
@@ -43,6 +44,8 @@ FILES = {
     "open": (rewrite("i32", "powerof2(%x)", "urange(%x, 5, 7)"), FREE, [2, 3]),
 }
 COUNTS = {SAME: 2, OTHER: 4, FREE: 1}
+# Each of these legal facts belongs to one lowering, and the tool has no check for it. The verdict does not depend on the check.
+CLOSED = [root / "examples" / name for name in ("readanylane.mir", "bf16-add.mir")]
 # The facts agree. The counterexample satisfies them.
 WRONG = rewrite("i32", "urange(%y, 5, 9)", new=SUB)
 
@@ -99,6 +102,10 @@ if __name__ == "__main__" and sys.argv[1] == "prove":
         assert (row["status"], row["replay"]) == ("PROVED", "ACCEPTED"), row
         check(row, status, detail)
     assert report["summary"]["premises"] == COUNTS, report["summary"]
+    report = run("verify", *CLOSED, "--strict-ci", "--output", "premise-closed")
+    for row in report["results"]:
+        assert (row["status"], row["replay"]) == ("PROVED", "ACCEPTED"), row
+        assert row["premises"] == {"status": FREE, "reason": "the tool has no check for these facts"}, row
     Path("premise-wrong.mir").write_text(WRONG)
     # Both directions have the same facts.
     row = run("prove", "premise-ranges.mir", "--equiv", "--strict-ci", "--certificate", "premise-ranges.gmir")
@@ -115,7 +122,8 @@ if __name__ == "__main__" and sys.argv[1] == "prove":
         check(row, None, None)
 
 if __name__ == "__main__" and sys.argv[1] == "replay":
-    for directory, premises in (("premise-files", COUNTS), ("premise-pair", {OTHER: 2}), ("premise-free", None)):
+    for directory, premises in (("premise-files", COUNTS), ("premise-closed", {FREE: 2}), ("premise-pair", {OTHER: 2}),
+                                ("premise-free", None)):
         report = run("replay", "--strict", "--evidence", directory)
         assert (report["status"], report["summary"].get("premises")) == ("ACCEPTED", premises), report
     for name in ("ranges", "one"):

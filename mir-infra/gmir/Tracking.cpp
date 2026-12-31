@@ -3766,6 +3766,11 @@ A factLines(StringRef Text, const V &Guard) {
   A Lines;
   if (Text.ltrim().starts_with("{") || isPolicyRewrite(Text))
     return Lines;
+  // The import reads these two facts without rewriteGuard, which rejects them.
+  // Each one is the complete guard of its rule.
+  auto Kind = arr(Guard)[0].getAsString();
+  if (Kind == "quietpayload" || Kind == "uniform")
+    return Lines;
   DiagnosticPlace Scope;
   SourceMap Map(Text);
   SmallVector<StringRef> Facts;
