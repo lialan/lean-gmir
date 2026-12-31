@@ -22,6 +22,25 @@ static bool isConstant(StringRef Op) {
   return Op == "G_CONSTANT" || Op == "G_FCONSTANT";
 }
 
+static std::string flagText(unsigned Flags) {
+  std::string Text;
+  for (auto [Flag, Name] : {std::pair(MachineInstr::FmNoNans, "nnan"),
+                            std::pair(MachineInstr::FmNoInfs, "ninf"),
+                            std::pair(MachineInstr::FmNsz, "nsz"),
+                            std::pair(MachineInstr::FmArcp, "arcp"),
+                            std::pair(MachineInstr::FmContract, "contract"),
+                            std::pair(MachineInstr::FmAfn, "afn"),
+                            std::pair(MachineInstr::FmReassoc, "reassoc")})
+    if (Flags & Flag) {
+      Text += (Text.empty() ? "" : " ") + std::string(Name);
+      Flags &= ~unsigned(Flag);
+    }
+  // The other flags have no name here.
+  if (Flags)
+    Text += (Text.empty() ? "" : " ") + std::to_string(Flags);
+  return Text;
+}
+
 bool needsFloatFlow(const Graph &G) {
   bool Memory = false, Float = false;
   for (auto [I, N] : llvm::enumerate(G.nodes)) {
@@ -278,6 +297,19 @@ bool Lowering::classify() {
     PartOf[I] = B.Items.back().Index;
     Parts[B.Items.back().Index].Rows.push_back(I);
   }
+  // Only an instruction that lower() copies into a part keeps its flags, and
+  // lowerFloatPart refuses a flag that has no meaning there. This test is for
+  // all other instructions, so a new opcode cannot lose a flag.
+  for (unsigned I = 0; I < G.nodes.size(); ++I)
+    if (unsigned Flags = num(G.mi(I), "flags"); Flags && !isDebugValue(G, I)) {
+      bool Physical = llvm::any_of(
+          operands(I), [](const V &Arg) { return obj(Arg).get("phys"); });
+      if (!PartOf.count(I) || Physical)
+        return fail("the flag " + flagText(Flags) + " of " + G.nodes[I].op +
+                        " has no model in a function with more than one block, "
+                        "a load or a store",
+                    I);
+    }
   for (unsigned B = 0; B < Blocks.size(); ++B) {
     auto &Info = Blocks[B];
     if (Info.Return) {
@@ -571,7 +603,7 @@ bool Lowering::runsLater(unsigned I, unsigned J) const {
 // and rewrite one copy. It can also move an instruction into a loop and unroll
 // the loop, and it can replace a load by the stored value. So these are also
 // second uses:
-// * A use in a loop, if the definition is outside of the loop.
+// * A use in a block that can run again before the definition runs again.
 // * A load that can read the value of a store.
 void Lowering::findUses() {
   Later.resize(Blocks.size());
@@ -587,47 +619,79 @@ void Lowering::findUses() {
   }
   unsigned N = G.nodes.size();
   std::vector<bool> Known(N);
+  // Can the block User run two times without a run of the block Def between?
+  auto Repeats = [&](unsigned User, unsigned Def) {
+    if (User == Def)
+      return false;
+    std::vector<bool> Seen(Blocks.size());
+    SmallVector<unsigned> Work{User};
+    while (!Work.empty())
+      for (unsigned To : Blocks[Work.pop_back_val()].Targets) {
+        if (To == User)
+          return true;
+        if (To == Def || Seen[To])
+          continue;
+        Seen[To] = true;
+        Work.push_back(To);
+      }
+    return false;
+  };
   for (unsigned I = 0; I < N; ++I) {
     const auto &Node = G.nodes[I];
     bool Loaded = false;
     if (Node.op == "G_STORE")
       for (unsigned J = 0; J < N; ++J)
         Loaded |= isPlainLoad(G.nodes[J].op) && runsLater(I, J);
-    unsigned User = Position.at(Node.bb);
-    for (const auto &Read : Node.inputs) {
-      unsigned From = Position.at(G.nodes[Read.def].bb);
+    const auto &Ops = operands(I);
+    for (unsigned K = 0; K < Ops.size(); ++K) {
+      auto Reg = reg(Ops[K]);
+      if (!Reg || flag(obj(Ops[K]), "def") || isDebugValue(G, I))
+        continue;
+      unsigned J = Def.at(*Reg), User = Node.bb;
       // A G_PHI reads its operand at the end of the other block.
-      bool Loop = !Node.phi && Later[User].count(User) &&
-                  !(Later[User].count(From) && Later[From].count(User));
-      if (Loaded || Loop)
-        Known[Read.def] = true;
+      if (Node.op == "G_PHI")
+        User = num(obj(Ops[K + 1]), "block");
+      if (Loaded || Repeats(Position.at(User), Position.at(G.nodes[J].bb)))
+        Known[J] = true;
     }
   }
   Twice = usedTwice(G, std::move(Known));
 }
 
 // LangRef permits a rewrite of an expression with instructions of several
-// blocks. No program of the claim has such a form, so there is no
+// blocks or iterations. No program of the claim has such a form, so there is no
 // counterexample if one instruction depends on another one with a common flag
-// that is not in its part. A loaded value depends on each value that a store
-// before the load writes.
+// on a path that leaves its part. Each execution is a finite graph of values,
+// and each path in it is a path here:
+// * A part has no cycle, and one run of a part has all values of a path that
+//   stays in it. Expander::findOpen has the rule for these paths.
+// * Each other path goes through a G_PHI, an access or another part. This
+//   includes each path to a later iteration, also from an instruction to
+//   itself. A loaded value depends on each value that a store before the load
+//   writes.
 std::string Lowering::openReason() const {
   unsigned N = G.nodes.size();
-  std::vector<std::set<unsigned>> Reach(N);
+  // The instructions with a flag on a path to each instruction.
+  std::vector<std::set<unsigned>> Inside(N), Across(N);
   std::vector<bool> FromConstant(N);
   bool Changed;
-  auto Merge = [&](unsigned I, unsigned J) {
-    size_t Size = Reach[I].size();
-    bool Constant = FromConstant[I];
-    Reach[I].insert(Reach[J].begin(), Reach[J].end());
-    if (rewriteFlags(G.mi(J)))
-      Reach[I].insert(J);
-    FromConstant[I] = FromConstant[I] || FromConstant[J];
-    Changed |= Reach[I].size() != Size || FromConstant[I] != Constant;
-  };
   auto Part = [&](unsigned I) {
     auto It = PartOf.find(I);
     return It == PartOf.end() ? ~0u : It->second;
+  };
+  auto Add = [&](std::set<unsigned> &To, const std::set<unsigned> &From) {
+    size_t Size = To.size();
+    To.insert(From.begin(), From.end());
+    Changed |= To.size() != Size;
+  };
+  auto Merge = [&](unsigned I, unsigned J) {
+    auto &To = Part(I) == ~0u || Part(I) != Part(J) ? Across[I] : Inside[I];
+    Add(Across[I], Across[J]);
+    Add(To, Inside[J]);
+    if (rewriteFlags(G.mi(J)))
+      Changed |= To.insert(J).second;
+    if (FromConstant[J] && !FromConstant[I])
+      FromConstant[I] = Changed = true;
   };
   // Lowering::lower copies a constant to each reader, so only a value that an
   // instruction computes from constants is of interest.
@@ -674,10 +738,10 @@ std::string Lowering::openReason() const {
       return "the flag " + std::string(Sum ? "contract" : "arcp") + " of " +
              G.nodes[I].op + " permits a rewrite with a constant";
     }
-    for (unsigned J : Reach[I])
-      if ((Flags & rewriteFlags(G.mi(J))) && (Part(J) != Part(I) || J == I))
+    for (unsigned J : Across[I])
+      if (Flags & rewriteFlags(G.mi(J)))
         return "a common flag of " + G.nodes[J].op + " and " + G.nodes[I].op +
-               " permits a rewrite across blocks or accesses";
+               " permits a rewrite across blocks, iterations or accesses";
   }
   return {};
 }

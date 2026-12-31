@@ -251,10 +251,10 @@ def choose(value, other="z"):
     return [f"%r:_(f32) = G_PHI %{other}(f32), %bb.0, %{value}(f32), %bb.1"]
 
 
-def loop(body):
+def loop(body, count="n", first=()):
     """The value %a is the sum of the last iteration."""
-    return ["%o:_(i32) = G_CONSTANT i32 1", "%t:_(i32) = G_CONSTANT i32 0", "G_BR %bb.1", "bb.1:",
-            "%a:_(f32) = G_PHI %z(f32), %bb.0, %r(f32), %bb.1", "%i:_(i32) = G_PHI %n(i32), %bb.0, %j(i32), %bb.1", *body,
+    return [*first, "%o:_(i32) = G_CONSTANT i32 1", "%t:_(i32) = G_CONSTANT i32 0", "G_BR %bb.1", "bb.1:",
+            "%a:_(f32) = G_PHI %z(f32), %bb.0, %r(f32), %bb.1", f"%i:_(i32) = G_PHI %{count}(i32), %bb.0, %j(i32), %bb.1", *body,
             "%j:_(i32) = G_SUB %i, %o", "%b:_(i1) = G_ICMP intpred(ne), %j(i32), %t", "G_BRCOND %b(i1), %bb.1", "G_BR %bb.2", "bb.2:"]
 
 
@@ -262,9 +262,34 @@ def fused_to(name):
     return [op("FMA", "x", "y", "z", to=name)]
 
 
+def times(number):
+    return f"%c:_(i32) = G_CONSTANT i32 {number}"
+
+
+def nested(first, body):
+    """The inner loop bb.2 runs two times. The outer loop has one iteration."""
+    return [times(2), "%o:_(i32) = G_CONSTANT i32 1", "%t:_(i32) = G_CONSTANT i32 0", "G_BR %bb.1",
+            "bb.1:", "%k:_(i32) = G_PHI %o(i32), %bb.0, %l(i32), %bb.3", *first, "G_BR %bb.2",
+            "bb.2:", "%a:_(f32) = G_PHI %z(f32), %bb.1, %r(f32), %bb.2", "%i:_(i32) = G_PHI %c(i32), %bb.1, %j(i32), %bb.2", *body,
+            "%j:_(i32) = G_SUB %i, %o", "%b:_(i1) = G_ICMP intpred(ne), %j(i32), %t", "G_BRCOND %b(i1), %bb.2", "G_BR %bb.3",
+            "bb.3:", "%l:_(i32) = G_SUB %k, %o", "%g:_(i1) = G_ICMP intpred(ne), %l(i32), %t", "G_BRCOND %g(i1), %bb.1", "G_BR %bb.4", "bb.4:"]
+
+
+def flagged(start):
+    """The flag nnan on the instruction that has this start."""
+    lines = [line.replace(start, start.replace("G_", "nnan G_") if "G_" in start else start.replace("COPY", "nnan COPY")) for line in EVERY]
+    assert lines != EVERY, start
+    return lines
+
+
 FUSED_SUM = fused_to("s")
+# The two forms of TWO_FORMS. The other names are in use in a loop.
+LOOP_FORMS = [number("u", "1.000000e+00"), op("FDIV", "x", "y", to="d"),
+              op("FDIV", "u", "y", to="v"), op("FMUL", "x", "v", to="e")]
 SPLIT_SUM = [op("FMUL", "x", "y", flags=C, to="m"), op("FADD", "m", "z", flags=C, to="s")]
 LOADED = [load("u"), op("FMUL", "u", "y", flags=C, to="m"), op("FADD", "m", "z", flags=C, to="s"), store("s")]
+# A function with each kind of instruction that the model reads without its flags.
+EVERY = [line.replace("contract ", "") for line in branch([load("u"), store("u")], SPLIT_SUM, choose("s"))]
 VOLATILE = load("w", "q", "volatile load (f32), addrspace 1")
 # Functions with more than one block, a load or a store. Each row has the form of CASES.
 FLOW = {
@@ -279,7 +304,7 @@ FLOW = {
              branch([op("FMUL", "x", "y", flags=C, to="k")], FUSED_SUM, choose("s", "k")), R, None),
     # LangRef permits a rewrite of two instructions in different blocks. The model does not have it.
     "across": (branch([op("FMUL", "x", "y", flags=C, to="m")], [op("FADD", "m", "z", flags=C, to="s")], choose("s")),
-               branch([], FUSED_SUM, choose("s")), N, "permits a rewrite across blocks or accesses"),
+               branch([], FUSED_SUM, choose("s")), N, "permits a rewrite across blocks, iterations or accesses"),
     "loop": (loop([op("FMUL", "a", "y", flags=C, to="m"), op("FADD", "m", "z", flags=C)]), loop([op("FMA", "a", "y", "z")]), L, [C]),
     "loop_wrong": (loop([op("FMUL", "a", "y", to="m"), op("FADD", "m", "z")]), loop([op("FMA", "a", "y", "z")]), R, None),
     # The operand of the rewrite is loaded, and its result is stored.
@@ -309,8 +334,37 @@ FLOW = {
                         [PLAIN_PRODUCT, op("FADD", "m", "z", to="s"), *fused_to("h"), store("h", "p"), load("u"), op("FSUB", "s", "u")], N,
                         "a different rewrite for each use"),
     "stores_exchanged": ([store("x", "p"), store("y"), op("FADD", "x", "y")], [store("y"), store("x", "p"), op("FADD", "x", "y")], R, None),
+    # The product of one iteration is an operand of the sum in the next one.
+    "loop_next": (loop([op("FADD", "a", "z", flags=C, to="e"), op("FMUL", "x", "y", flags=C)], "c", [times(2)]) + [store("e")],
+                  loop([op("FMA", "x", "y", "z", to="e"), op("FMUL", "x", "y", flags=C)], "c", [times(2)]) + [store("e")], N,
+                  "permits a rewrite across blocks, iterations or accesses"),
+    # The same, but the product goes through a store and a load.
+    "loop_memory": (loop([load("u"), op("FADD", "u", "z", flags=C), op("FMUL", "x", "y", flags=C, to="m"), store("m", "p")], "c", [times(2), store("x", "p")]),
+                    loop(["%r:_(f32) = G_PHI %d(f32), %bb.0, %e(f32), %bb.1", *fused_to("e"), PLAIN_PRODUCT, store("m", "p")], "c",
+                         [times(2), store("x", "p"), op("FADD", "x", "z", to="d")]), N, "permits a rewrite across blocks, iterations or accesses"),
+    # Each iteration can use another form of one quotient. The first use is through the back edge.
+    "loop_uses": (loop(["%g:_(f32) = G_PHI %z(f32), %bb.0, %v(f32), %bb.1", op("FSUB", "a", "g")], "c",
+                       [times(3), op("FDIV", "x", "y", flags=A, to="v")]),
+                  loop(["%g:_(f32) = G_PHI %z(f32), %bb.0, %h(f32), %bb.1", "%h:_(f32) = G_PHI %d(f32), %bb.0, %e(f32), %bb.1",
+                        op("FSUB", "a", "g")], "c", [times(3), *LOOP_FORMS]), N, "the flag arcp of G_FDIV permits a different rewrite for each use"),
+    "loop_nested": (nested([op("FDIV", "x", "y", flags=A, to="v")], [op("FSUB", "a", "v")]),
+                    nested(LOOP_FORMS, ["%h:_(f32) = G_PHI %d(f32), %bb.1, %e(f32), %bb.2", op("FSUB", "a", "h")]), N,
+                    "the flag arcp of G_FDIV permits a different rewrite for each use"),
+    # The flag of an instruction before the loop has no path to the sum.
+    "loop_other_flag": (loop([op("FMUL", "a", "y", to="m"), op("FADD", "m", "z")], "c", [times(1), op("FMUL", "x", "y", flags=C, to="e")]) + [store("e")],
+                        loop([op("FMA", "a", "y", "z")], "c", [times(1), op("FMUL", "x", "y", flags=C, to="e")]) + [store("e")], R, None),
     "volatile": ([VOLATILE, *LOADED], [VOLATILE, load("u"), op("FMA", "u", "y", "z", to="s"), store("s")], U, "a volatile access"),
 }
+# A flag that has no model is never ignored.
+FLOW |= {f"flag_{case}": (EVERY, flagged(start), U, f"the flag nnan of {name} has no model") for case, name, start in (
+    ("phi", "G_PHI", "%r:_(f32) = G_PHI"), ("load", "G_LOAD", "%u:_(f32) = G_LOAD"), ("store", "G_STORE", "G_STORE"),
+    ("jump", "G_BR", "G_BR %bb.1"), ("branch", "G_BRCOND", "G_BRCOND"), ("constant", "G_CONSTANT", "%t:_(i32) = G_CONSTANT"))}
+# With nsz, the sign of a zero that a G_PHI gives is not specified.
+CHOICE = choose("s", "x")
+FLOW["flag_phi_zero"] = (branch([], [op("FNEG", "x", to="s")], [line.replace("G_PHI", "nsz G_PHI") for line in CHOICE]),
+                         branch([], [op("FNEG", "x", to="s")], [line.replace("%r", "%a") for line in CHOICE] + [number("o", "0.000000e+00"), op("FADD", "a", "o")]),
+                         U, "the flag nsz of G_PHI has no model")
+FLOW["flag_old_phi"] = (*FLOW["flag_phi"][1::-1], *FLOW["flag_phi"][2:])
 EQUIV = {
     # Forward and reverse status, and the status of the two directions together.
     "quotient": (QUOTIENT, inverse(A), L, L, L),
@@ -318,6 +372,20 @@ EQUIV = {
     "fuse": (separate(C), fused(C), L, R, R),
     "reassociate": (*CASES["reassociate"][:2], L, L, L),
 }
+
+
+def successors(lines):
+    """The text of the successors of each block. A block without a jump goes to the next one."""
+    blocks = [line for line in lines if line.startswith("bb.")]
+    edges = {block: set() for block in blocks}
+    for line in lines:
+        if line in edges:
+            block = line
+        elif "G_BR" in line:
+            edges[block].update(re.findall(r"%bb\.\d+", line))
+    for block, following in zip(blocks, blocks[1:]):
+        edges[block] = edges[block] or {"%" + following[:-1]}
+    return {block: ", ".join(sorted(names)) for block, names in edges.items() if names}
 
 
 def body(name, lines):
@@ -330,9 +398,7 @@ def body(name, lines):
     if name in FLOW:
         # A function without %r returns no value.
         used = set(re.findall(r"%(\w+)", " ".join(lines)))
-        edges = {"bb.0:": "%bb.1, %bb.2", "bb.1:": "%bb.2"} if "bb.1:" in lines else {}
-        if "loop" in name:
-            edges = {"bb.0:": "%bb.1", "bb.1:": "%bb.1, %bb.2"}
+        edges = successors(["bb.0:", *lines])
         result = ["$vgpr16 = COPY %r(f32)", "S_ENDPGM 0, implicit $vgpr16"] if "r" in used else ["S_ENDPGM 0"]
         entry = [f"%{x}:_({ty}) = COPY {at}" for x, ty, at in (("x", "f32", "$vgpr0"), ("y", "f32", "$vgpr1"), ("z", "f32", "$vgpr2"), ("n", "i32", "$vgpr3"),
                  ("p", "p1", "$vgpr4_vgpr5"), ("q", "p1", "$vgpr6_vgpr7")) if x in used]
