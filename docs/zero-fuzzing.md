@@ -25,11 +25,16 @@ CaDiCaL solver of the Lean toolchain gets the statement that no permitted result
 of the old side allows the result of the new side (c). Its local search and its
 random decisions are off. The driver reduces the first model to the least model
 in a fixed order of the bits. The result can be larger than the least model in
-two cases. First, the number of queries has a fixed limit that depends only on
-the size of the circuit. Above it the remaining bits come from the last model.
+three cases. First, the number of queries has a limit. Its default depends only
+on the size of the circuit. Above it the remaining bits come from the last model.
 Second, each reduction query stops after 4000 conflicts. A bit whose query stops
-in this way keeps its value from the last model. No limit uses the time, so each
-run gives the same answer. The generated file adds the answer as definitions.
+in this way keeps its value from the last model. Third, the time limit of the
+Lean process can stop the reduction. The driver then uses the last model that
+the process printed. So the value of a witness can differ between two runs. The
+time does not decide between PROVED and REFUTED: it can only stop the reduction,
+or give UNKNOWN before the first model or before the end of the kernel check. The
+field `witnessSearch` of the result names the limit that stopped the reduction.
+A second process puts the model into the claim as definitions, without a query.
 The theorem after them uses the original programs and the original checker, and
 the kernel must accept it. An unsatisfiable query, an exhausted conflict budget and an
 operation without a circuit give an error. The claim then has no refutation and
@@ -48,11 +53,13 @@ verdict is `solver cadical not found at` and the path.
 | `fpSelectWitness` in `Driver.cpp` | one fixed input for each form of a lane, with a fixed signaling NaN | b, c | `Separate.lanes` encodes the comparison, the select and the maximum of each lane over one unknown input and the choice of the new side. `FPSelect.mismatch` checks the lane for each source choice. |
 | `emitConditions` in `Conditions.cpp` | removed earlier | b, c | State the inequality of both complete blocks over the entry registers for the Lean bit vector solver. Take the least model. The kernel checks the model against `Program` with the original ordering, flags and condition codes. |
 
-Replay of a rewrite, of a floating-point claim and of a condition uses the
-recorded assignment without a query. The certificate of a floating-point claim
-records the choices of the new side in `choices`. For the other claims replay
-generates the same file again. That file has the query, and the kernel checks
-its answer again.
+Replay makes no query. The claim of a rewrite, of a floating-point program and of
+a condition contains the recorded assignment. The certificate of a floating-point
+claim records the choices of the new side in `choices`. Each other claim has one
+line with the recorded model of its query. Replay generates the claim again with
+this line, compares it with the recorded claim, and the Lean kernel checks the
+witness on the original programs. So replay accepts each witness that the kernel
+accepts, and not only the least one.
 
 ### Permitted sites in the C++ driver
 

@@ -28,6 +28,8 @@ GENERATORS = set("random _random secrets urandom getrandom rand randbits randbyt
 # One normalized statement per entry. Only the concrete site (or a data
 # field with a forbidden spelling) can match, never an import or generator.
 EXCEPTIONS = {
+    ("GMIR/Separate/Circuit.lean", "free", "04e1a9e2abfdd3349a2ebcb4"): "docs/zero-fuzzing.md, C++ driver: the variables of the circuit that no gate defines",
+    ("GMIR/Separate/Circuit.lean", "decode", "8acce833358940dce1c8f942"): "docs/zero-fuzzing.md, C++ driver: execute each gate of the circuit for the model of the search",
     ("GMIR/Separate/Float.lean", "normalize", "e193d47069530b2a73ed36f6"): "docs/zero-fuzzing.md, C++ driver: one circuit step for each bit of the shift distance",
     ("GMIR/Separate/Float.lean", "remainder", "49461c7d4edd936d3bfcbf3a"): "docs/zero-fuzzing.md, C++ driver: one circuit step for each quotient bit",
     ("GMIR/Separate/Float.lean", "squareRootOf", "7153bb73da145389a9124233"): "docs/zero-fuzzing.md, C++ driver: one circuit step for each result bit",

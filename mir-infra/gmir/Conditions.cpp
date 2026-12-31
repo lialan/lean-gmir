@@ -295,11 +295,23 @@ def fcmp (order : BitVec 4) : NZCV :=
   ⟨order == 4, order == 1, order != 4, order == 8⟩
 )";
 
-// Take the least solution in the order of the entry registers. Then the
-// witness does not depend on the choices of the solver.
+// Reduce the first solution to the least one in the order of the entry
+// registers. The driver starts the search and the check in two processes, see
+// GMIR/Separate/Circuit.lean. A model has 64 bits for each register.
 static constexpr StringLiteral ConditionSolver = R"(
-open Lean Meta Elab in
+def size := 64 * inputs.length
+def encode (model : List (Nat × Nat)) : Nat :=
+  inputs.foldr (fun i n => n <<< 64 + (model.lookup i).getD 0) 0
+def decode (n : Nat) : List (Nat × Nat) :=
+  inputs.zipIdx.map fun (i, k) => (i, n >>> (64 * k) % 2 ^ 64)
+open Lean Meta Elab GMIR.Separate in
 def solve : TermElabM (List (Nat × Nat)) := do
+  let limit ← match ← mode.get with
+    | .record size' model =>
+      unless size' == size do throwError "no separating input"
+      return decode model
+    | .propose limit => pure limit
+    | .solve => pure none
   let goal ← mkFreshExprSyntheticOpaqueMVar
     (mkApp2 (mkConst ``agrees) (mkConst ``before) (mkConst ``after))
   let (goals, _) ← runTactic goal.mvarId! (← `(tactic|
@@ -330,16 +342,25 @@ def solve : TermElabM (List (Nat × Nat)) := do
               (·.2.bv.toNat)).getD 0)
     let some first ← query [] | throwError "no separating input"
     let mut model := first
+    found size (encode model)
     let mut fixed := []
+    let mut queries := limit
+    let mut stop := none
     for i in inputs.eraseDups do
       let mut low := 64
       while low > 0 do
         low := low - 1
         let value := (model.lookup i).getD 0 >>> low
         if value % 2 == 1 then
-          if let some smaller ← query ((i, low, value - 1) :: fixed) then
-            model := smaller
+          if queries == some 0 then
+            stop := some .queries
+          else
+            queries := queries.map (· - 1)
+            if let some smaller ← query ((i, low, value - 1) :: fixed) then
+              model := smaller
+              found size (encode model)
       fixed := (i, 0, (model.lookup i).getD 0) :: fixed
+    finish stop
     return model
 end Search
 open Lean Elab Command in
@@ -355,7 +376,8 @@ void emitConditions(raw_ostream &OS, const O &Binding, bool Refute,
   OS << "import GMIR.Machine.Conditions\nimport Lean.Util.CollectAxioms\n"
         "import Lean.Elab.Command\n";
   if (Search)
-    OS << "import Lean.Elab.Tactic.BVDecide\nimport Lean.Elab.Tactic.Meta\n"
+    OS << "import GMIR.Separate.Circuit\nimport "
+          "Lean.Elab.Tactic.BVDecide\nimport Lean.Elab.Tactic.Meta\n"
           "import Lean.Meta.Tactic.BVDecide.TacticContext\n"
           "import Lean.Meta.Tactic.Grind.Main\nimport Std.Tactic.BVDecide\n";
   OS << "open GMIR GMIR.Machine.Conditions\n"

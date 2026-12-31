@@ -26,8 +26,12 @@ struct Options {
   std::string Profile = "auto";
   Strings sources;
   OfflineInput Offline;
-  static constexpr unsigned MaxLeanSeconds = 90;
-  unsigned LeanSeconds = MaxLeanSeconds;
+  static constexpr unsigned DefaultLeanSeconds = 90;
+  // The limit of one Lean process.
+  unsigned LeanSeconds = DefaultLeanSeconds;
+  // The limit of the queries that make a witness smaller. The default depends
+  // on the size of the query, see leastModel in GMIR/Separate/Circuit.lean.
+  std::optional<unsigned> WitnessQueries;
   bool Total = false;
   bool forward = false, replay = false, diffOnly = false, strict = false;
 };

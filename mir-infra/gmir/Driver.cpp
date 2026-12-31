@@ -259,6 +259,85 @@ static std::optional<A> printedList(StringRef Response, StringRef Key) {
     return std::move(*List);
   return std::nullopt;
 }
+// The query of a claim uses the module GMIR.Separate. A line of this
+// form before the claim selects what the call does, see `Mode` there.
+constexpr StringLiteral SetMode = "run_cmd GMIR.Separate.";
+static std::pair<StringRef, StringRef> splitImports(StringRef Claim) {
+  auto Rest = Claim;
+  while (Rest.starts_with("import "))
+    Rest = Rest.split('\n').second;
+  return {Claim.drop_back(Rest.size()), Rest};
+}
+static bool hasQuery(StringRef Claim) {
+  return splitImports(Claim).second.contains("GMIR.Separate");
+}
+static std::string insertMode(StringRef Claim, const Twine &Mode) {
+  auto [Imports, Body] = splitImports(Claim);
+  return (Imports + SetMode + Mode + Body).str();
+}
+// A model is the size of its query and the bits of its free variables.
+static bool isModel(StringRef Text) {
+  auto [Size, Bits] = Text.split(' ');
+  return !Size.empty() && llvm::all_of(Size, isDigit) &&
+         Bits.consume_front("0x") && !Bits.empty() &&
+         llvm::all_of(Bits, [](char C) { return isHexDigit(C); });
+}
+// The last model that a search printed. The time limit can cut the last line.
+static std::string lastModel(StringRef Response) {
+  std::string Model;
+  while (Response.contains('\n')) {
+    auto [Line, Rest] = Response.split('\n');
+    if (Line.consume_front("MODEL ") && isModel(Line))
+      Model = Line.str();
+    Response = Rest;
+  }
+  return Model;
+}
+// Put the model of the saved claim into the claim that replay generates. The
+// caller compares the two texts, and the kernel checks the claim again. Replay
+// makes no search, so a query without a model gives an empty claim.
+static std::string restoreModel(std::string Claim, StringRef Saved) {
+  if (!hasQuery(Claim))
+    return Claim;
+  auto Line = splitImports(Saved).second.split('\n').first;
+  if (Line.consume_front(SetMode) && Line.consume_front("record ") &&
+      isModel(Line))
+    return insertMode(Claim, "record " + Line + "\n");
+  return {};
+}
+// The values of the field "witnessSearch".
+constexpr StringLiteral LeastWitness = "least";
+constexpr StringLiteral OpenSearch = "not proved least: ";
+constexpr StringLiteral SearchLimits[] = {"time limit", "query limit",
+                                          "conflict limit", "solver failure"};
+static std::string searchState(StringRef Response, bool Timeout) {
+  auto State = Response.rsplit("SEARCH ").second.split('\n').first;
+  if (State == "least")
+    return LeastWitness.str();
+  return (OpenSearch + SearchLimits[State == "queries"     ? 1
+                                    : State == "conflicts" ? 2
+                                    : Timeout              ? 0
+                                                           : 3])
+      .str();
+}
+// Name the limit of the search in a row with a witness. Replay makes no search,
+// so it takes the recorded value and can only check its form.
+static void addSearch(O &Row, StringRef Claim, StringRef Search,
+                      const O *Saved) {
+  if (!Saved) {
+    if (!Search.empty())
+      Row["witnessSearch"] = Search.str();
+    return;
+  }
+  if (!hasQuery(Claim) && !Saved->get("witnessSearch"))
+    return;
+  auto Text = str(*Saved, "witnessSearch");
+  StringRef Limit = Text;
+  require(Limit == LeastWitness || (Limit.consume_front(OpenSearch) &&
+                                    llvm::is_contained(SearchLimits, Limit)),
+          "invalid search state of a witness");
+  Row["witnessSearch"] = Text;
+}
 static O openWitness(const Twine &Why) {
   return O{{"refutation", true},
            {"timeout", false},
@@ -330,7 +409,7 @@ struct Session {
     fs::remove(path);
     save(path, Source);
     auto log = opt.tmp / "response";
-    int Status = execute(args, log, path, 120);
+    int Status = execute(args, log, path, Seconds + 30);
     Result = readFile(log.native());
     if (Status == 124)
       return KernelResult::Timeout;
@@ -339,13 +418,34 @@ struct Session {
       return KernelResult::Rejected;
     return KernelResult::Checked;
   }
+  // Check a claim. If it has a query, one process searches for the model, and
+  // a second one checks the claim with the last model that the first one
+  // printed. So a counterexample stays if the time limit ends the search.
+  // `Claim` then contains the model, and `Search` has the state of the search.
+  KernelResult solve(std::string &Claim, std::string &Result,
+                     std::string &Search, bool Total, unsigned Seconds) {
+    Search.clear();
+    if (!hasQuery(Claim))
+      return kernel(Claim, Result, Total, Seconds);
+    auto Limit = opt.WitnessQueries
+                     ? "(some " + std::to_string(*opt.WitnessQueries) + ")"
+                     : std::string("none");
+    auto Check = kernel(insertMode(Claim, "propose " + Limit + "\n"), Result,
+                        Total, Seconds);
+    auto Model = lastModel(Result);
+    if (Model.empty())
+      return Check;
+    Search = searchState(Result, Check == KernelResult::Timeout);
+    Claim = insertMode(Claim, "record " + Model + "\n");
+    return kernel(Claim, Result, Total, Seconds);
+  }
   // Solve for one lane, its input and its choice. The claim then checks the
   // lane against every source choice. A failed query leaves the witness empty.
   // Record a timeout or a missing solver in `Failures`.
-  A laneWitness(const A &Pairs, A &Failures) {
-    std::string Response;
-    bool Timeout = kernel(laneQuery(Pairs), Response, false,
-                          opt.LeanSeconds) == KernelResult::Timeout;
+  A laneWitness(const A &Pairs, A &Failures, std::string &Search) {
+    std::string Response, Query = laneQuery(Pairs);
+    bool Timeout = solve(Query, Response, Search, false, opt.LeanSeconds) ==
+                   KernelResult::Timeout;
     auto Witness = json::parse(
         StringRef(Response).split("LANE ").second.split('\n').first);
     if (Witness && Witness->getAsArray())
@@ -496,7 +596,9 @@ struct Session {
     bool CFG = binding.getArray("blocks");
     bool Total = opt.Total && !local;
     // The composition budget does not apply to independent value claims.
-    unsigned Seconds = local ? Options::MaxLeanSeconds : opt.LeanSeconds;
+    unsigned Seconds =
+        local ? std::max(Options::DefaultLeanSeconds, opt.LeanSeconds)
+              : opt.LeanSeconds;
     bool TimedOut = false;
     bool Opaque = opaquePrograms(binding);
     if (Total) {
@@ -568,10 +670,13 @@ struct Session {
         Claim += totalClaim(binding, Negative, Cycles);
       if (Opaque && !Claim.empty())
         Claim += opaqueClaim(binding);
+      if (recorded)
+        Claim = restoreModel(std::move(Claim), expected);
       if (Claim.empty() || (recorded && Claim != expected))
         continue;
-      std::string response;
-      auto Result = kernel(Claim, response, Total, Seconds);
+      std::string response, Search;
+      auto Result = recorded ? kernel(Claim, response, Total, Seconds)
+                             : solve(Claim, response, Search, Total, Seconds);
       if (Result != KernelResult::Checked) {
         TimedOut |= Result == KernelResult::Timeout;
         Failures.push_back(O{{"refutation", Negative},
@@ -663,6 +768,8 @@ struct Session {
         auto w = json::parse(value);
         require(bool(w) && arr(*w).size() == 2, "witness feedback");
         row["witness"] = std::move(*w);
+        addSearch(row, Claim, Search,
+                  recorded ? &savedEntry(binding, reverse, local) : nullptr);
         // The choices of the new side let replay skip the query.
         if (Choices)
           row["choices"] = A(*Choices);
@@ -763,9 +870,10 @@ struct Session {
     O Row;
     bool FPSelect = Dag.getString("model") == "fpSelect";
     A LaneWitness, Failures;
+    std::string Search;
     if (FPSelect) {
       if (!Replay && !opt.replay)
-        LaneWitness = laneWitness(array(Dag, "outputs"), Failures);
+        LaneWitness = laneWitness(array(Dag, "outputs"), Failures, Search);
       else if (Replay &&
                object(obj(Saved), "result").getString("status") == "REFUTED")
         LaneWitness = A(array(object(obj(Saved), "result"), "witness"));
@@ -857,7 +965,9 @@ struct Session {
       if (Replay && str(obj(Saved), "claim") != Claim)
         continue;
       std::string Response;
-      auto Check = kernel(Claim, Response, false, opt.LeanSeconds);
+      auto Check = Replay || (Negative && FPSelect)
+                       ? kernel(Claim, Response, false, opt.LeanSeconds)
+                       : solve(Claim, Response, Search, false, opt.LeanSeconds);
       if (Check != KernelResult::Checked) {
         require(Check == KernelResult::Timeout || !Response.empty(),
                 "Lean bridge failed without diagnostics");
@@ -940,6 +1050,9 @@ struct Session {
         Row["output"] = Slot;
         Row["witness"] = std::move(*Witness);
       }
+      if (Negative)
+        addSearch(Row, Claim, Search,
+                  Replay ? &object(obj(Saved), "result") : nullptr);
       V Evidence = O{{"format", "NativeRewrite/v1"},
                      {"rewrite", Text.str()},
                      {"rewriteHash", sha(Text)},
@@ -1245,10 +1358,14 @@ struct Session {
       auto Claim = Source(Replay && Concrete);
       if (Claim.empty())
         continue;
+      if (Replay)
+        Claim = restoreModel(std::move(Claim), str(obj(Saved), "claim"));
       require(!Replay || str(obj(Saved), "claim") == Claim,
               "rewrite claim mismatch");
-      std::string Response;
-      auto Check = kernel(Claim, Response, false, opt.LeanSeconds);
+      std::string Response, Search;
+      auto Check = Replay
+                       ? kernel(Claim, Response, false, opt.LeanSeconds)
+                       : solve(Claim, Response, Search, false, opt.LeanSeconds);
       if (Check != KernelResult::Checked) {
         require(Check == KernelResult::Timeout || !Response.empty(),
                 "Lean bridge failed without diagnostics");
@@ -1298,6 +1415,7 @@ struct Session {
         if (FP)
           Row["choices"] = std::move(Choices);
         reportWitness(Row, Form, Witness, Response);
+        addSearch(Row, Claim, Search, Result);
       }
       V Evidence = O{{"format", "NativeRewrite/v1"},
                      {"path", "function"},
@@ -2507,6 +2625,8 @@ struct Session {
               item["status"] = "REGION_REFUTED";
               item["claim"] = field(row, "claim");
               item["witness"] = field(row, "witness");
+              if (const auto *Search = row.get("witnessSearch"))
+                item["witnessSearch"] = *Search;
             } else if (kind != "UNKNOWN" &&
                        array(obj(*d), "nodes").size() <= 128) {
               auto [it, fresh] = localClaims.try_emplace(statement);
@@ -2951,12 +3071,46 @@ struct Session {
   }
 };
 
+// Read the limits of a search. Each command that starts Lean accepts them.
+static std::vector<char *> searchOptions(Options &Opt, ArrayRef<char *> Args) {
+  std::vector<char *> Rest;
+  bool Seen[2] = {};
+  for (; !Args.empty(); Args = Args.drop_front()) {
+    StringRef Name = Args.front();
+    bool Time = Name == "--lean-seconds";
+    if (!Time && Name != "--witness-queries") {
+      Rest.push_back(Args.front());
+      continue;
+    }
+    require(!std::exchange(Seen[Time], true), "duplicate " + Name);
+    require(Time || Opt.command != "replay",
+            "replay makes no search: --witness-queries");
+    Args = Args.drop_front();
+    unsigned Value;
+    bool Valid = !Args.empty() &&
+                 llvm::all_of(StringRef(Args.front()), isDigit) &&
+                 !StringRef(Args.front()).getAsInteger(10, Value) &&
+                 Value <= 1000000 && (Value || !Time);
+    require(Valid, Name + (Time ? " expects an integer from 1 to 1000000"
+                                : " expects an integer from 0 to 1000000"));
+    if (Time)
+      Opt.LeanSeconds = Value;
+    else
+      Opt.WitnessQueries = Value;
+  }
+  return Rest;
+}
+
 int mainImpl(int argc, char **argv) {
   if (argc == 2 &&
       (StringRef(argv[1]) == "--help" || StringRef(argv[1]) == "-h")) {
     outs() << "usage: gmir COMMAND [OPTIONS]\n"
               "  analyze, check, eval, prove, export-lean, verify, review, "
-              "validate, pass, diff, offline, replay, extract-combine\n";
+              "validate, pass, diff, offline, replay, extract-combine\n"
+              "Limits of a proof or a counterexample search:\n"
+              "  --lean-seconds N     time for each Lean process (default 90)\n"
+              "  --witness-queries N  queries that make a witness smaller "
+              "(default: at most 400, 0: keep the first one)\n";
     return 0;
   }
   require(argc >= 3, "expected a command and arguments (see gmir --help)");
@@ -3045,8 +3199,11 @@ int mainImpl(int argc, char **argv) {
     unsigned Seconds;
     require(!StringRef(Limit).getAsInteger(10, Seconds) && Seconds > 0,
             "GMIR_LEAN_SECONDS must be a positive integer");
-    o.LeanSeconds = std::min(Seconds, Options::MaxLeanSeconds);
+    o.LeanSeconds = std::min(Seconds, Options::DefaultLeanSeconds);
   }
+  auto Rest = searchOptions(o, ArrayRef(argv, argc));
+  argv = Rest.data();
+  argc = Rest.size();
   ArrayRef<char *> Args(argv + 2, argc - 2);
   bool VerifyFiles =
       o.command == "verify" && llvm::none_of(Args, [](StringRef Arg) {

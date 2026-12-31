@@ -818,8 +818,12 @@ It never executes code from the evidence directory. The local compiler,
 C++ projector, Lean installation and built libraries are trusted inputs.
 Hashes bind the evidence to those inputs and do not authenticate its author.
 
-`GMIR_LEAN_SECONDS` can lower the 90-second limit on each whole-function
-Lean attempt. A reduced limit is recorded in v3 capture and offline
+`--lean-seconds N` sets the limit on each whole-function Lean process. The
+default is 90 seconds. The environment variable `GMIR_LEAN_SECONDS` can only
+lower this default, and the option has priority over it. `--witness-queries N`
+limits the queries that make a counterexample smaller. See
+[Limits of a search](../docs/reference.md#limits-of-a-search). A reduced
+time limit is recorded in v3 capture and offline
 requests and applied again on strict replay. A timeout without a checked
 claim yields UNKNOWN with reason `verifier-timeout`. Independent local
 claims retain their own budget. Strict replay rejects a timed-out check

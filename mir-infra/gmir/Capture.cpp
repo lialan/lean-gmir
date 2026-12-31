@@ -574,7 +574,9 @@ V request(const Options &o) {
         o.Offline.Build.empty() ? "CaptureRequest/v2" : "OfflineRequest/v2";
     Request["total"] = true;
   }
-  if (!o.diffOnly && o.LeanSeconds < Options::MaxLeanSeconds) {
+  // A lower limit can cause a timeout, so the evidence records it. A higher
+  // limit causes none, and a replay can get it again as an option.
+  if (!o.diffOnly && o.LeanSeconds < Options::DefaultLeanSeconds) {
     Request["format"] =
         o.Offline.Build.empty() ? "CaptureRequest/v3" : "OfflineRequest/v3";
     Request["leanSeconds"] = o.LeanSeconds;
@@ -705,7 +707,7 @@ Run capture(const Options &o, const O &req, O &Failure) {
   if (Limited) {
     unsigned Seconds = num(req, "leanSeconds");
     require(!flag(req, "diffOnly") && Seconds > 0 &&
-                Seconds < Options::MaxLeanSeconds,
+                Seconds < Options::DefaultLeanSeconds,
             "invalid Lean budget");
   }
   bool ValidRequest =

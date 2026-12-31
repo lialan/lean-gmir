@@ -510,8 +510,7 @@ V prepareComparison(const Options &Opt, const O *Saved,
             "equivalence requires proof mode");
     Base.Profile = str(*Saved, "semanticProfile");
     Base.LeanSeconds = num(*Saved, "leanSeconds");
-    require(Base.LeanSeconds && Base.LeanSeconds <= Options::MaxLeanSeconds,
-            "invalid PR proof budget");
+    require(Base.LeanSeconds, "invalid PR proof budget");
   }
   if (Pass) {
     Base.command = "pass";

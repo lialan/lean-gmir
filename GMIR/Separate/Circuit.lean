@@ -247,8 +247,13 @@ def problem (s : State) : Problem where
   body := s.clauses.foldl (init := "") fun text c =>
     c.foldl (fun text l => text ++ toString l ++ " ") text ++ "0\n"
 
-/-- An exhausted conflict budget and an unsatisfiable query both give no model. -/
-def Problem.solve (p : Problem) (facts : Array Lit) (conflicts := 400000) : IO (Option Model) :=
+/-- `unknown` is the result of a query that used all its conflicts. -/
+inductive Found
+  | model (m : Model)
+  | none
+  | unknown
+
+def Problem.solve (p : Problem) (facts : Array Lit) (conflicts := 400000) : IO Found :=
   IO.FS.withTempFile fun file path => do
     file.putStr s!"p cnf {p.size} {p.count + facts.size}\n"
     file.putStr p.body
@@ -261,48 +266,145 @@ def Problem.solve (p : Problem) (facts : Array Lit) (conflicts := 400000) : IO (
     let found ← IO.Process.output
       { cmd := solver.toString, args := options ++ #["-c", toString conflicts, path.toString] }
     if found.exitCode != 10 then
-      if found.exitCode == 20 || found.exitCode == 0 then return none
+      if found.exitCode == 20 then return .none
+      if found.exitCode == 0 then return .unknown
       throw <| IO.userError s!"SAT solver: {found.exitCode} {found.stderr}"
     let mut model := Array.replicate (p.size + 1) false
     for line in found.stdout.splitOn "\n" do
       if line.startsWith "v " then
         for item in (line.drop 2).toString.splitOn " " do
           if let some n := item.toNat? then model := model.set! n true
-    return some model
+    return .model model
+
+/-! ## Models of a search
+
+The driver starts a search and the check of its answer in two processes. The
+first process prints each model that it finds. So the driver has the last model
+also if the time limit ends the search. The second process gets this model as a
+number and makes no query. The kernel checks the claim there.
+-/
+
+/-- The reason why a model is not proved to be the least one. -/
+inductive Stop
+  | queries
+  | conflicts
+
+inductive Mode
+  /-- Solve and go on with the claim. -/
+  | solve
+  /-- Print each model and end the process after the search. The number is the
+      limit of the queries that make the model smaller. -/
+  | propose (queries : Option Nat)
+  /-- Use this model of a query with `size` variables. -/
+  | record (size model : Nat)
+  deriving Inhabited
+
+initialize mode : IO.Ref Mode ← IO.mkRef .solve
+
+def propose {m : Type → Type} [MonadLiftT IO m] (queries : Option Nat) : m Unit :=
+  (mode.set (.propose queries) : IO Unit)
+def record {m : Type → Type} [MonadLiftT IO m] (size model : Nat) : m Unit :=
+  (mode.set (.record size model) : IO Unit)
+
+/-- Print a line at once. Lean keeps the output of a command until the command
+    ends, but only in the thread of the command. -/
+def printNow (line : String) : IO Unit := do
+  let task ← IO.asTask (prio := .dedicated) do
+    let out ← IO.getStdout
+    out.putStrLn line
+    out.flush
+  IO.ofExcept task.get
+
+/-- The model that the search has now. -/
+def found (size model : Nat) : IO Unit := do
+  if let .propose _ := ← mode.get then
+    printNow s!"MODEL {size} 0x{String.ofList (Nat.toDigits 16 model)}"
+
+/-- The end of the search. The process of a search has no other task. -/
+def finish (stop : Option Stop) : IO Unit := do
+  if let .propose _ := ← mode.get then
+    printNow <| "SEARCH " ++ match stop with
+      | none => "least"
+      | some .queries => "queries"
+      | some .conflicts => "conflicts"
+    IO.Process.exit 0
+
+/-- The variables that no gate defines have all the information of a model. -/
+def State.free (s : State) : Array Nat := Id.run do
+  let mut gate := Array.replicate (s.size + 1) false
+  for (_, z) in s.gates do gate := gate.set! z.natAbs true
+  return (Array.range (s.size + 1)).filter fun n => n > 1 && !gate[n]!
+
+def State.encode (s : State) (m : Model) : Nat :=
+  s.free.foldr (fun n x => 2 * x + (if m[n]?.getD false then 1 else 0)) 0
+
+/-- Execute the gates. A gate comes after its operands. -/
+def State.decode (s : State) (model : Nat) : Model := Id.run do
+  let mut gates := Array.replicate (s.size + 1) (none : Option (Lit × Lit))
+  for (ab, z) in s.gates do gates := gates.set! z.natAbs (some ab)
+  let mut m : Model := (Array.replicate (s.size + 1) false).set! 1 true
+  let mut rest := model
+  for n in [2:s.size + 1] do
+    if let some (a, b) := gates[n]! then
+      m := m.set! n (m.lit a && m.lit b)
+    else
+      m := m.set! n (rest % 2 == 1)
+      rest := rest / 2
+  return m
+
+/-- The state of the reduction. `stop` is empty while each query had an answer. -/
+structure Reduction where
+  model : Model
+  facts : Array Lit
+  queries : Nat
+  stop : Option Stop := none
 
 /-- The least value of the bits of one word, high bits first. `failed` says that
     not all of the bits can be zero. A query without an answer keeps the model. -/
-def Problem.lower (p : Problem) (bits : Array Lit) (failed : Bool) :
-    StateT (Model × Array Lit × Nat) IO Unit := do
-  let (model, facts, queries) ← get
-  if !bits.any model.lit || queries == 0 then
-    set (model, facts ++ bits.map fun l => if model.lit l then l else -l, queries)
+def Problem.lower (p : Problem) (report : Model → IO Unit) (bits : Array Lit) (failed : Bool) :
+    StateT Reduction IO Unit := do
+  let r ← get
+  if !bits.any r.model.lit || r.queries == 0 then
+    set { r with
+      facts := r.facts ++ bits.map fun l => if r.model.lit l then l else -l
+      stop := if bits.any r.model.lit then some .queries else r.stop }
     return
-  let zero ← if failed then pure none else p.solve (facts ++ bits.map (- ·)) 4000
-  let queries := if failed then queries else queries - 1
-  if let some m := zero then
-    set (m, facts ++ bits.map (- ·), queries)
-  else if h : bits.size ≤ 1 then
-    set (model, facts ++ bits, queries)
+  let zero ← if failed then pure .none else p.solve (r.facts ++ bits.map (- ·)) 4000
+  let r := if failed then r else { r with queries := r.queries - 1 }
+  if let .model m := zero then
+    report m
+    set { r with model := m, facts := r.facts ++ bits.map (- ·) }
+    return
+  let r := if let .unknown := zero then { r with stop := some (r.stop.getD .conflicts) } else r
+  if h : bits.size ≤ 1 then
+    set { r with facts := r.facts ++ bits }
   else
-    set (model, facts, queries)
+    set r
     let half := bits.size / 2
-    p.lower (bits.extract half bits.size) false
-    let high := (bits.extract half bits.size).any (← get).1.lit
-    p.lower (bits.extract 0 half) !high
+    p.lower report (bits.extract half bits.size) false
+    let high := (bits.extract half bits.size).any (← get).model.lit
+    p.lower report (bits.extract 0 half) !high
 termination_by bits.size
 
 /-- Reduce the model to the least one in the order of `keys`. When each step has
     an answer, the result does not depend on the decisions of the solver. The
-    limit of queries depends on the size of the circuit only. A bit without an
-    answer keeps its value in the last model, so such a result is not always the
-    least one. The solver options make it the same in each run. -/
-def Problem.leastModel (p : Problem) (facts : Array Lit) (keys : Array (Array Lit)) :
-    IO (Option Model) := do
-  let some first ← p.solve facts | return none
-  let queries := min 400 (24000000 / (p.count + 1))
-  let reduce : StateT (Model × Array Lit × Nat) IO Unit := keys.forM (p.lower · false)
-  let (_, model, _) ← reduce (first, facts, queries)
-  return some model
+    default limit of queries depends on the size of the circuit only. A bit
+    without an answer keeps its value in the last model, so such a result is not
+    proved to be the least one. -/
+def leastModel (s : State) (goal : Lit) (keys : Array (Array Lit)) : IO (Option Model) := do
+  let limit ← match ← mode.get with
+    | .record size model =>
+      let m := s.decode model
+      return if size == s.size && m.lit goal then some m else none
+    | .propose limit => pure limit
+    | .solve => pure none
+  let p := problem s
+  let .model first ← p.solve #[goal] | return none
+  let report (m : Model) := found s.size (s.encode m)
+  report first
+  let queries := limit.getD (min 400 (24000000 / (p.count + 1)))
+  let (_, r) ← (keys.forM (p.lower report · false)) { model := first, facts := #[goal], queries }
+  finish r.stop
+  return some r.model
 
 end GMIR.Separate

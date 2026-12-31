@@ -19,7 +19,7 @@ def run():
             path.write_bytes(source)
             cmd = ["lake", "env", "lean", str(path)]
             limit = int(sys.argv[2]) if len(sys.argv) == 3 else 90
-            if not 1 <= limit <= 90:
+            if limit < 1:
                 return 2
         elif sys.argv[1:] == ["trust"]:
             cmd = ["lake", "env", "lean", "tests/Trust.lean"]

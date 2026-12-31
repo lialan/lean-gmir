@@ -25,7 +25,7 @@ def answer {α : Type} (build : S (Lit × Array (Array Lit) × (Model → α))) 
   | .ok (((goal, keys, read), _), s) =>
     if goal == -1 then missing
     let keys := keys.map (·.filter fun l => l.natAbs > 1)
-    let some model ← (problem s).leastModel #[goal] keys | missing
+    let some model ← leastModel s goal keys | missing
     return read model
 
 def literals (x : Word) : Array Lit := x.map (·.v)

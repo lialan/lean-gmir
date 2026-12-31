@@ -438,11 +438,12 @@ These limits also apply:
   `llvm/test/CodeGen/`. If a PR changes only C++ code or TableGen files, there
   is nothing to compare and the result is `UNSUPPORTED`. The builds of LLVM
   need Linux and `bubblewrap`.
-- **Time.** Lean has at most 90 seconds for each claim. A vector function inside
+- **Time.** Lean has 90 seconds for each claim by default. The option
+  [`--lean-seconds`](reference.md#limits-of-a-search) changes this limit. A vector function inside
   the limits can use this time two times, for a proof and for a counterexample,
   before the result is `UNKNOWN`. A function outside the limits gets `UNKNOWN`
   immediately, for example with the reason `rule interface limit` or
-  `poison case split limit`. `GMIR_LEAN_SECONDS` can decrease the limit of 90
+  `poison case split limit`. `GMIR_LEAN_SECONDS` can decrease the default of 90
   seconds but cannot increase it.
 
 ## Opcodes
