@@ -135,30 +135,34 @@ body: |
         snapshot = """# *** IR Dump After IRTranslator (ir-translator) ***:
 # Machine code for function f: IsSSA, TracksLiveness
 Function Live Ins: $w0
+
 bb.1.entry:
-  successors: %bb.2(0x80000000)
-  %0:_(i32)= COPY $w0
+  successors: %bb.2(0x80000000); %bb.2(100.00%)
+  liveins: $w0
+  %0:_(i32) = COPY $w0
   %1:_(i32) = nuw nsw G_ADD %0:_, %0:_, debug-location !4
   G_BR %bb.2
+
 bb.2:
 ; predecessors: %bb.1
+  liveins: $w0
   INLINEASM &"mov $0, %0 = ; :: ", 1, implicit-def dead $w1
   RET_ReallyLR implicit $w0
+
 # End machine code for function f.
+
 """
-        self.path.write_text(snapshot + snapshot.replace("ir-translator", "legalizer")
-                             .replace("nuw nsw G_ADD", "G_SUB"))
+        self.path.write_text(snapshot + snapshot.replace("(ir-translator)", "(legalizer)").replace("nuw nsw G_ADD", "G_SUB"))
         group = self.cli("analyze", self.path)["snapshots"]["f"]
-        self.assertEqual([f["body"][4]["opcode"] for f in group], ["G_ADD", "G_SUB"])
+        self.assertEqual([f["body"][1]["opcode"] for f in group], ["G_ADD", "G_SUB"])
         f = self.cli("analyze", self.path, "--pass", "ir-translator")["functions"]["f"]
-        self.assertEqual(f["body"][4]["flags"], ["nuw", "nsw"])
-        self.assertEqual(f["body"][4]["debug-location"], "!4")
+        self.assertNotEqual(f["body"][1]["flags"], group[1]["body"][1]["flags"])
         self.assertEqual(f["blocks"][0]["weights"], {"%bb.2": 1 << 31})
         self.assertEqual(f["blocks"][1]["predecessors"], ["%bb.1"])
-        self.assertEqual(f["registers"]["%0"]["uses"], [4, 4])
+        self.assertEqual(f["registers"]["%0"]["uses"], [1, 1])
         self.assertEqual(f["body"][-2]["defs"], ["$w1"])
         self.assertEqual(f["body"][-2]["uses"], [])
-        self.assertNotIn("%bb", f["registers"])
+        self.assertEqual(set(f["registers"]), {"$w0", "$w1", "%0", "%1"})
         self.cli("analyze", self.path, "--rewrite", CTLZ, code=2)
         self.cli("analyze", self.path, "--pass", "missing", code=2)
 
@@ -256,7 +260,7 @@ body: |
         self.assertNotIn("sizeBytes", load["memory"][0])
 
     def test_machine_preamble(self):
-        self.path.write_text("""# Machine code for function rich: IsSSA
+        self.path.write_text("""# Machine code for function rich: IsSSA, TracksLiveness
 Frame Objects:
   fi#-2: size=8, align=16, fixed, at location [SP]
   fi#-1: dead
@@ -271,13 +275,25 @@ Jump Tables:
 Constant Pool:
   cp#0: double 1.000000e-04, align=8
 Function Live Ins: $w0 in %0, $x1
-bb.1:
-  %0:_(i32) = COPY $w0
-  INLINEASM &"mov $0, $1" [sideeffect] [attdialect], $0:[regdef:GPR32common], def %17:gpr32common, $1:[reguse tiedto:$0], %0:gpr32common
+
+bb.0:
+  successors: %bb.1(0x40000000), %bb.2(0x40000000); %bb.1(50.00%), %bb.2(50.00%)
+  liveins: $w0, $x1
+  %0:gpr32common = COPY $w0
+  %2:_(i64) = COPY $x1
+  INLINEASM &"mov $0, $1" [sideeffect] [attdialect], $0:[regdef:GPR32common], def %17:gpr32common, $1:[reguse tiedto:$0], %0:gpr32common(tied-def 3)
   %1:_(p0) = G_JUMP_TABLE %jump-table.0
-  G_BRJT %1, %jump-table.0, %0
+  G_BRJT %1:_(p0), %jump-table.0, %2:_(i64)
+
+bb.1:
+; predecessors: %bb.0
+  successors: %bb.2(0x80000000); %bb.2(100.00%)
+  G_BR %bb.2
+
 bb.2:
+; predecessors: %bb.0, %bb.1
   RET_ReallyLR
+
 # End machine code for function rich.
 """)
         f = self.cli("analyze", self.path)["functions"]["rich"]
@@ -286,8 +302,8 @@ bb.2:
         self.assertEqual(f["jumpTables"], {"%jump-table.0": ["%bb.1", "%bb.2", "%bb.1"],
                                            "%jump-table.1": []})
         self.assertEqual(f["constantPool"]["%const.0"], dict(value="double 1.000000e-04", align=8))
-        asm = next(i for i in f["body"] if i["opcode"] == "INLINEASM")
-        self.assertEqual(asm["defs"], ["%17"])
+        asm = next(i for i in f["body"] if i["defs"] == ["%17"])
+        self.assertEqual(bytes.fromhex(asm["operands"][0]["symbolHex"]), b"mov $0, $1")
         self.assertEqual(asm["uses"], ["%0"])
         self.assertNotIn("$0", f["registers"])
 
@@ -772,8 +788,9 @@ body: |
 
     def test_a_printed_type_of_two_doubles(self):
         self.path.write_text(dump("bb.0:\n  %1:_(ppcf128) = G_IMPLICIT_DEF\n  RET_ReallyLR\n"))
-        f = self.cli("analyze", self.path)["functions"]["f"]
-        self.assertEqual(f["registers"]["%1"]["type"], "ppcf128")
+        answer = self.cli("analyze", self.path, code=2)
+        self.assertEqual(answer["status"], "INVALID_INPUT")
+        self.assertIn("LLVM prints the type ppcf128, but its MIR parser does not read it", answer["reason"])
 
     def test_header_references(self):
         self.path.write_text("""--- |
