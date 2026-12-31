@@ -18,6 +18,28 @@ theorem smin3_signed {w : Nat} (a b c : BitVec w) :
   refine ⟨_, rfl, ?_⟩
   simp only [smin_toInt]
 
+/-- LLVM: "out = max(a, b, c) a, b, and c are signed ints" (AMDGPUInstrInfo.td). -/
+def smax3 {w : Nat} (a b c : Value w) : Value w :=
+  Op.smax.eval (Op.smax.eval a b) c
+
+/-- The unsigned minimum of three values. -/
+def umin3 {w : Nat} (a b c : Value w) : Value w :=
+  Op.umin.eval (Op.umin.eval a b) c
+
+/-- LLVM: "out = max(a, b, c) a, b and c are unsigned ints" (AMDGPUInstrInfo.td). -/
+def umax3 {w : Nat} (a b c : Value w) : Value w :=
+  Op.umax.eval (Op.umax.eval a b) c
+
+/-- Independent specification in the signed and in the unsigned integer order, including ties. -/
+theorem extreme3_order {w : Nat} (a b c : BitVec w) :
+    (∃ x, smax3 (.val a) (.val b) (.val c) = .val x ∧ x.toInt = max (max a.toInt b.toInt) c.toInt) ∧
+    (∃ x, umin3 (.val a) (.val b) (.val c) = .val x ∧ x.toNat = min (min a.toNat b.toNat) c.toNat) ∧
+    (∃ x, umax3 (.val a) (.val b) (.val c) = .val x ∧ x.toNat = max (max a.toNat b.toNat) c.toNat) := by
+  refine ⟨⟨_, rfl, ?_⟩, ⟨_, rfl, ?_⟩, ⟨_, rfl, ?_⟩⟩
+  · simp only [smax_toInt]
+  · simp only [umin_toNat]
+  · simp only [umax_toNat]
+
 /-- One choice for both occurrences gives the binary minimum for every pick. -/
 theorem smin3_repeat {w : Nat} (u b : BitVec w) :
     smin3 (.val u) (.val b) (.val u) = Op.smin.eval (.val u) (.val b) := by

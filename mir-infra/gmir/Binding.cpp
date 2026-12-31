@@ -705,7 +705,8 @@ struct Scalar {
       if (op.empty() && num(mi, "flags")) {
         O Plain = mi;
         Plain["flags"] = 0;
-        if (valueOpcode(scalarOp(Plain)) || isScan(n.op) || convertedByte(n.op))
+        if (valueOpcode(scalarOp(Plain)) || isScan(n.op) ||
+            convertedByte(n.op) || !extremeOfThree(n.op).empty())
           return fail("unsupported " + n.op + ": instruction flags");
       }
       // The division can trap. The other opcodes have an unspecified rounding
@@ -2142,8 +2143,8 @@ struct Scalar {
           return fail("requires scalar FP bounds with preserved denormals");
         }
         bool Median = gpu && (w == 16 || w == 32) &&
-                      (n.op == "G_AMDGPU_SMED3" || n.op == "G_AMDGPU_UMED3" ||
-                       n.op == "G_AMDGPU_FMED3");
+                      (isIntegerMedian(n.op) || n.op == "G_AMDGPU_FMED3" ||
+                       !extremeOfThree(n.op).empty());
         uint64_t bits;
         if (inreg &&
             (StringRef(op).split(':').second.getAsInteger(10, bits) ||
@@ -2745,8 +2746,7 @@ static bool isFloatOperation(const O &Facts, const Node &N, bool ReadFP,
     return true;
   if (AArch64 && !fpExtreme(N.op).empty())
     return !StringRef(N.op).ends_with("_IEEE");
-  if (Selection && (isFPSelection(N.op) || N.op == "G_AMDGPU_SMED3" ||
-                    N.op == "G_AMDGPU_UMED3"))
+  if (Selection && (isFPSelection(N.op) || isIntegerMedian(N.op)))
     return true;
   if (!fpExtreme(N.op).empty())
     return Facts.getObject("amdgpu") && flag(object(Facts, "amdgpu"), "ieee");

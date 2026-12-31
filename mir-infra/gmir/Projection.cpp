@@ -184,7 +184,7 @@ static A project(const Graph &old, const Graph &now, const O &plan,
         unsigned Arity =
             isAssertion(Op) || Op == "G_TRUNC" || Op == "G_ZEXT" || isScan(Op)
                 ? 1
-            : Op == "G_AMDGPU_SMED3" || Op == "G_AMDGPU_UMED3"
+            : isIntegerMedian(Op) || !extremeOfThree(Op).empty()
                 ? 3
                 : arr(raw[2]).size();
         if (!ok || Op == "COPY" || Op == "G_CONSTANT_FOLD_BARRIER" ||

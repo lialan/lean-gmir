@@ -455,16 +455,14 @@ V appendScalar(A &nodes, StringRef tagged, const A &widths, const A &args) {
     auto Bits = push("G_AND", A{32}, A{Shifted, Word(255)});
     return push("G_UITOFP", A(widths), A{Bits});
   }
-  if (op == "G_AMDGPU_SMIN3" || op == "G_AMDGPU_UMIN3" ||
-      op == "G_AMDGPU_SMAX3" || op == "G_AMDGPU_UMAX3") {
+  if (StringRef Binary = extremeOfThree(op); !Binary.empty()) {
     require(args.size() == 3 && widths.size() == 1,
             "invalid three-input min/max");
-    auto Binary = ("G_" + op.drop_front(9).drop_back()).str();
     auto Pair = push(Binary, A(widths), A{args[0], args[1]});
     return push(Binary, A(widths), A{Pair, args[2]});
   }
   // This is AMDGPUGMIR.median for all argument orders, including poison.
-  if (op == "G_AMDGPU_SMED3" || op == "G_AMDGPU_UMED3") {
+  if (isIntegerMedian(op)) {
     bool Signed = op == "G_AMDGPU_SMED3";
     StringRef Min = Signed ? "G_SMIN" : "G_UMIN";
     StringRef Max = Signed ? "G_SMAX" : "G_UMAX";

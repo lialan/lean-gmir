@@ -915,6 +915,22 @@ unsigned emitExpansions(raw_ostream &S, const O &Binding, const A &Programs) {
           << " _\n";
         continue;
       }
+      if (isIntegerMedian(Op) || !extremeOfThree(Op).empty()) {
+        unsigned Width = integer(Inst[1]);
+        if (!Seen.emplace(Op, Width).second)
+          continue;
+        std::string Meaning = Op == "G_AMDGPU_SMED3" ? "median true"
+                              : Op == "G_AMDGPU_UMED3"
+                                  ? "median false"
+                                  : Op.drop_front(9).lower();
+        S << "theorem expansion" << Count++ << " (e : Env) : (";
+        emitInstruction(S, Inst);
+        S << " : Inst).e.eval e = AMDGPUGMIR." << Meaning;
+        for (const auto &Arg : arr(Inst[4]))
+          S << " (e.read " << Width << " " << arr(Arg)[2] << ")";
+        S << " := rfl\n";
+        continue;
+      }
       // A conversion of a byte is the only node with a shift, a mask and a
       // conversion.
       if (Op != "G_UITOFP" || I < 2 || arr(Code[I - 2])[0] != Inst[0])

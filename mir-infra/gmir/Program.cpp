@@ -999,7 +999,15 @@ void emitInstruction(raw_ostream &s, const A &mi) {
     s << ")⟩";
     return;
   }
-  if (op == "G_AMDGPU_SMED3" || op == "G_AMDGPU_UMED3") {
+  if (StringRef Binary = extremeOfThree(op); !Binary.empty()) {
+    auto &Args = arr(mi[4]);
+    std::string Name = Binary.drop_front(2).lower();
+    s << ".bin ." << Name << " (.bin ." << Name << " (.input "
+      << arr(Args[0])[2] << ") (.input " << arr(Args[1])[2] << ")) (.input "
+      << arr(Args[2])[2] << ")⟩";
+    return;
+  }
+  if (isIntegerMedian(op)) {
     auto &Args = arr(mi[4]);
     StringRef Order = op == "G_AMDGPU_SMED3" ? "s" : "u";
     auto Pair = [&] {

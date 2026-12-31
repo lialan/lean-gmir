@@ -1,6 +1,7 @@
-"""Check the integer and conversion opcodes of AMDGPU in functions: bit scans and byte conversions."""
+"""Check the integer and conversion opcodes of AMDGPU in functions: bit scans, byte conversions, and three operands."""
 import json
 from pathlib import Path
+import re
 import subprocess
 import sys
 
@@ -9,6 +10,10 @@ evidence = Path("amdgpu-opcode-evidence")
 X, WIDE = ["%x:_(i32) = COPY $vgpr0"], ["%x:_(i64) = COPY $vgpr0_vgpr1"]
 HIGH, LOW, BYTE = "G_AMDGPU_FFBH_U32", "G_AMDGPU_FFBL_B32", "G_AMDGPU_CVT_F32_UBYTE"
 PROVED, REFUTED = "PROVED", "REFUTED"
+FLOAT = "unsupported G_AMDGPU_FMIN3"
+MEANING = {HIGH: "AMDGPUGMIR.scan false", LOW: "AMDGPUGMIR.scan true", BYTE: "AMDGPUGMIR.ubyte ",
+           "G_AMDGPU_SMED3": "AMDGPUGMIR.median true", "G_AMDGPU_UMED3": "AMDGPUGMIR.median false",
+           **{f"G_AMDGPU_{op}3": f"AMDGPUGMIR.{op.lower()}3" for op in ("SMIN", "SMAX", "UMIN", "UMAX")}}
 
 
 def constant(name, value, ty="i32"):
@@ -63,10 +68,43 @@ def bytes_():
            [*X, constant("k", 32), "%p:_(i32) = G_LSHR %x, %k(i32)", f"%r:_(s32) = {BYTE}0 %p"], REFUTED, "s32")
 
 
+def three():
+    """The minimum, the maximum and the median of three integers, with one order for all operands."""
+    for width in (16, 32):
+        ty = f"i{width}"
+        entry = [f"%{n}{'w' if width == 16 else ''}:_(i32) = COPY $vgpr{k}" for k, n in enumerate("xyz")]
+        leave = []
+        if width == 16:
+            entry += [f"%{n}:_(i16) = G_TRUNC %{n}w(i32)" for n in "xyz"]
+            leave = ["%o:_(i32) = G_SEXT %r(i16)"]
+        out = "%o" if width == 16 else "%r"
+
+        def side(*lines):
+            return [*entry, *(line.replace(" = ", f":_({ty}) = ", 1) for line in lines), *leave, f"$vgpr0 = COPY {out}(i32)"]
+        for op, other in (("SMIN", "SMAX"), ("SMAX", "UMAX"), ("UMIN", "SMIN"), ("UMAX", "UMIN")):
+            name, target = f"{op.lower()}3_{width}", f"G_AMDGPU_{op}3"
+            # The generic side has another order of the operands.
+            yield name, side(f"%t = G_{op} %y, %z", f"%r = G_{op} %x, %t"), side(f"%r = {target} %x, %y, %z"), PROVED
+            yield f"{name}_repeat", side(f"%r = G_{op} %x, %y"), side(f"%r = {target} %x, %y, %x"), PROVED
+            yield f"{name}_lost", side(f"%t = G_{op} %x, %y", f"%r = G_{op} %t, %z"), side(f"%r = {target} %x, %y, %x"), REFUTED
+            yield f"{name}_other", side(f"%r = {target} %x, %y, %z"), side(f"%r = G_AMDGPU_{other}3 %x, %y, %z"), REFUTED
+        for sign, bounds in (("S", ("-7", "12")), ("U", ("7", "12"))):
+            name, target = f"{sign.lower()}med3_{width}", f"G_AMDGPU_{sign}MED3"
+            low, high = (f"%{n} = G_CONSTANT {ty} {v}" for n, v in zip(("l", "h"), bounds))
+            clamp = side(low, high, f"%t = G_{sign}MAX %x, %l", f"%r = G_{sign}MIN %t, %h")
+            yield name, clamp, side(low, high, f"%r = {target} %x, %l, %h"), PROVED
+            yield f"{name}_order", side(f"%r = {target} %x, %y, %z"), side(f"%r = {target} %z, %x, %y"), PROVED
+            yield (f"{name}_other", side(f"%r = {target} %x, %y, %z"),
+                   side(f"%r = G_AMDGPU_{'U' if sign == 'S' else 'S'}MED3 %x, %y, %z"), REFUTED)
+
+
 def gaps():
     """Forms that LLVM does not give a meaning, or that the binding does not read."""
     yield "scan_flag", f"%r:_(i32) = nsw {HIGH} %x(i32)", f"unsupported {HIGH}: instruction flags"
     yield "scan_narrow", f"%t:_(i16) = G_TRUNC %x(i32)\n%r:_(i32) = {LOW} %t(i16)", f"{LOW} requires an operand of 32 or 64 bits"
+    yield "minimum_flag", "%r:_(i32) = nsw G_AMDGPU_SMIN3 %x, %x, %x", "unsupported G_AMDGPU_SMIN3: instruction flags"
+    # LLVM does not state the result of the floating-point forms for a NaN.
+    yield "float_minimum", "%f:_(f32) = G_BITCAST %x\n%g:_(f32) = G_AMDGPU_FMIN3 %f, %f, %f\n%r:_(i32) = G_BITCAST %g", FLOAT
     yield "byte_flag", f"%r:_(i32) = nneg {BYTE}0 %x", f"unsupported {BYTE}0: instruction flags"
 
 
@@ -75,8 +113,9 @@ def module(functions):
     text += "".join(f"  define void @{name}() #0 {{ ret void }}\n" for name in functions)
     text += '  attributes #0 = { "target-cpu"="gfx1250" }\n...\n'
     for name, (lines, ty) in functions.items():
-        body = [*lines, f"$vgpr0 = COPY %r({ty})", "S_ENDPGM 0, implicit $vgpr0"]
-        entry = "    liveins: $vgpr0_vgpr1\n" if WIDE[0] in body else "    liveins: $vgpr0\n"
+        body = [*lines, *([] if lines[-1].startswith("$vgpr0") else [f"$vgpr0 = COPY %r({ty})"]), "S_ENDPGM 0, implicit $vgpr0"]
+        live = re.findall(r" = COPY (\$\w+)", "\n".join(body))
+        entry = f"    liveins: {', '.join(live)}\n" if live else ""
         text += f"---\nname: {name}\nbody: |\n  bb.0:\n{entry}" + "".join(f"    {line}\n" for line in body) + "...\n"
     return text
 
@@ -89,7 +128,7 @@ def run(*args, code):
 
 def pairs():
     found = {}
-    for name, old, new, want, *ty in (*scans(), *bytes_()):
+    for name, old, new, want, *ty in (*scans(), *bytes_(), *three()):
         found[name] = (old, new, want, ty[0] if ty else "i32")
     return found
 
@@ -116,7 +155,7 @@ if __name__ == "__main__" and sys.argv[1] == "prove":
         # The certificate states that the code of the target opcode has the meaning of the library.
         claim = (evidence / row["claim"]).read_text()
         code = "\n".join(new)
-        for opcode, meaning in ((HIGH, "AMDGPUGMIR.scan false"), (LOW, "AMDGPUGMIR.scan true"), (BYTE, "AMDGPUGMIR.ubyte ")):
+        for opcode, meaning in MEANING.items():
             assert opcode not in code or meaning in claim, (name, meaning)
     assert {name: (rows[name]["status"], rows[name]["reason"]) for name in unsupported} == {
         name: ("UNSUPPORTED", reason) for name, reason in unsupported.items()}

@@ -125,6 +125,19 @@ inline bool isIntToFP(StringRef Op) {
 inline bool isScan(StringRef Op) {
   return Op == "G_AMDGPU_FFBH_U32" || Op == "G_AMDGPU_FFBL_B32";
 }
+// The generic operation of an integer minimum or maximum of three values:
+// AMDGPUGMIR.smin3, smax3, umin3 and umax3.
+inline StringRef extremeOfThree(StringRef Op) {
+  return StringSwitch<StringRef>(Op)
+      .Case("G_AMDGPU_SMIN3", "G_SMIN")
+      .Case("G_AMDGPU_SMAX3", "G_SMAX")
+      .Case("G_AMDGPU_UMIN3", "G_UMIN")
+      .Case("G_AMDGPU_UMAX3", "G_UMAX")
+      .Default("");
+}
+inline bool isIntegerMedian(StringRef Op) {
+  return Op == "G_AMDGPU_SMED3" || Op == "G_AMDGPU_UMED3";
+}
 // The byte that G_AMDGPU_CVT_F32_UBYTE0 to UBYTE3 converts to binary32.
 inline std::optional<unsigned> convertedByte(StringRef Op) {
   unsigned Byte;
