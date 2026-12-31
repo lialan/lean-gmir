@@ -21,7 +21,7 @@ class NoFuzzing(unittest.TestCase):
             result = subprocess.run([sys.executable, "-B", "-S", script, "--stale"],
                                     capture_output=True, text=True)
             self.assertEqual(result.returncode, 1)
-            self.assertIn("integration/worker.py:0: stale exception", result.stderr)
+            self.assertIn("mir-infra/gmir/RunOptions.cpp:0: stale exception", result.stderr)
             self.assertIn("<missing source>", result.stderr)
 
     def test_lean_roots(self):

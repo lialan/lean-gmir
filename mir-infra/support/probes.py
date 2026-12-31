@@ -41,7 +41,7 @@ class Probe:
     licence: bool = False           # `change` needs a fast-math flag of the first side, on each path
 
 
-# Categories. Each opcode of integration/opcodes.txt is in exactly one of them.
+# Categories. Each opcode of opcodes.txt is in exactly one of them.
 CATEGORIES = {
     "Integer arithmetic": "ABDS ABDU ABS ADD CLMUL CLMULH CLMULR MUL SAVGCEIL SAVGFLOOR SMAX SMIN SMULFIX SMULH SUB UAVGCEIL "
                           "UAVGFLOOR UMAX UMIN UMULFIX UMULH",

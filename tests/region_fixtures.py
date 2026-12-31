@@ -6,7 +6,6 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
-import sys
 
 if __package__:  # loaded as tests.region_fixtures
     from .library_isolation import COMMAND_LIMIT, real_library_check, real_library_checks  # noqa: F401 (used as fx.<name>)
@@ -17,9 +16,6 @@ ROOT = Path(__file__).resolve().parents[1]
 BIN = ROOT / ".lake/build/bin/gmir"
 # The compiler for the tests that run one. A check script sets LLC, because llc is often not on PATH.
 LLC = os.environ.get("LLC") or shutil.which("llc")
-for p in ("integration", "region-core/python"):
-    if str(ROOT / p) not in sys.path:
-        sys.path.insert(0, str(ROOT / p))
 
 LAYOUT = "e-p:64:64-p1:64:64-p2:32:32-p3:32:32-p4:64:64-p5:32:32-n32:64-S32-A5-G1"
 

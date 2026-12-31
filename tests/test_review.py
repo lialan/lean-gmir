@@ -25,17 +25,14 @@ class Review(unittest.TestCase):
 
     @real_library_check
     def test_no_catalog(self):
-        for name in ("bot/catalog.json", "bot/rules", "integration/pr_snapshots.py"):
+        for name in ("bot/catalog.json", "bot/rules"):
             self.assertFalse((review.ROOT/name).exists(), name)
         self.assertFalse(list((review.ROOT/"examples").rglob("*.zip")))
         help_text = subprocess.check_output([review.GMIR, "verify", "--help"], text=True)
         self.assertNotIn("--snapshot", help_text)
-        for name in ("integration/live_pr.py", "integration/verify.py", "integration/cli.py",
-                     "integration/gisel.py", "integration/live_slices.py",
-                     "integration/live_ir.py", "integration/compilers.py", "bot/review.py"):
-            code = (review.ROOT/name).read_text()
-            self.assertNotRegex(code, r"""['"](?:[1-9]\d{5}|[0-9a-f]{40}|[0-9a-f]{64})['"]""")
-            self.assertNotRegex(code, r"pr_snapshots|catalog\.json|fingerprint\(|examples/")
+        code = (review.ROOT/"bot/review.py").read_text()
+        self.assertNotRegex(code, r"""['"](?:[1-9]\d{5}|[0-9a-f]{40}|[0-9a-f]{64})['"]""")
+        self.assertNotRegex(code, r"pr_snapshots|catalog\.json|fingerprint\(|examples/")
 
     def test_bad_evidence(self):
         text = "example"

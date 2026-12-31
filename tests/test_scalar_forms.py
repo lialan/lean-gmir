@@ -20,7 +20,7 @@ FAMILIES = {family: ["G_" + op for op in ops.split()] for family, ops in {
     "Carryless multiply": "CLMUL CLMULH CLMULR",
     "Fixed point": "SMULFIX UMULFIX SMULFIXSAT UMULFIXSAT SDIVFIX UDIVFIX SDIVFIXSAT UDIVFIXSAT",
     "Structure": "MERGE_VALUES UNMERGE_VALUES BITCAST"}.items()}
-# The pinned revision does not have these opcodes (integration/opcodes.txt).
+# The pinned revision does not have these opcodes (mir-infra/support/opcodes.txt).
 ABSENT = {"G_UMULL", "G_SMULL"}
 # No scalar entry is open.
 OPEN = {}
@@ -31,7 +31,7 @@ PAIRS = {op for op in FAMILIES["Overflow and wide results"] if op[-1] in "OE"}
 class Forms(unittest.TestCase):
 
     def test_each_opcode_is_listed_once_and_is_in_the_pin(self):
-        pinned = set((fx.ROOT / "integration/opcodes.txt").read_text().split())
+        pinned = set((fx.ROOT / "mir-infra/support/opcodes.txt").read_text().split())
         ops = [op for family in FAMILIES.values() for op in family]
         self.assertEqual(len(ops), len(set(ops)))
         self.assertEqual(set(ops) - pinned, ABSENT)

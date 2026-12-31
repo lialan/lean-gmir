@@ -298,10 +298,10 @@ def provenance():
 
 def plan(only="", paths=PATHS):
     """The opcodes and one row for each probe and path. A row has no result here."""
-    names = (ROOT / "integration/opcodes.txt").read_text().split()
+    names = (ROOT / "mir-infra/support/opcodes.txt").read_text().split()
     category = probes.category()
     if set(category) != set(names):
-        sys.exit(f"probes.py and integration/opcodes.txt are different: {sorted(set(category) ^ set(names))}")
+        sys.exit(f"probes.py and opcodes.txt are different: {sorted(set(category) ^ set(names))}")
     made = probes.build(lambda name: (ROOT / "examples" / f"{name}.mir").read_text())
     wanted = [n for n in names if re.search(only, n)]
     for path in PATHS:

@@ -14,7 +14,7 @@ from worker import native_run
 DUMP_TYPE = r"(bf16|ppcf128|p[0-9]+|[isf][1-9][0-9]*|<[^<>]+>)"
 # Both printers include register classes/banks, but usually omit the LLT.
 REPORT = re.compile(rf"(?:(?:internal|dead|undef|early-clobber|renamable) )*({REGISTER}):[\w.]+(?:\({DUMP_TYPE}\))?\s+(.+)")
-GENERIC = set(Path(__file__).with_name("opcodes.txt").read_text().splitlines())
+GENERIC = set((Path(__file__).resolve().parents[1] / "mir-infra/support/opcodes.txt").read_text().splitlines())
 BLOCK_REF = r'(%bb\.\d+)(?:\.(?:[\w.$-]+|"(?:[^"\\]|\\.)*"))?'
 INTEGER = {"KnownBits", "SignBits", "IsKnownNeverZero"}
 FLOAT = {"FPClasses", "SignBitKnown"}

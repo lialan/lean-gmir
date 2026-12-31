@@ -15,7 +15,6 @@ import re
 import sys
 import unittest
 
-import region_fixtures  # noqa: F401 (sets the module path)
 
 HERE = Path(__file__).resolve().parent
 sys.path.append(str(HERE.parent))     # As in `python3 -m unittest` from the root: some tests import `bot` and `tests`.

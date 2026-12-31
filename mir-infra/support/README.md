@@ -1,7 +1,7 @@
 # Opcode support table
 
 `matrix.py` measures what the public `gmir` executable supports for each generic opcode of
-[integration/opcodes.txt](../../integration/opcodes.txt). It writes `docs/opcode-matrix.json` with each result and
+[opcodes.txt](opcodes.txt). It writes `docs/opcode-matrix.json` with each result and
 `docs/opcode-matrix.md` with one row for each opcode.
 
 ## Run it

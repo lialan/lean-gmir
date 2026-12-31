@@ -10,7 +10,7 @@ DEFS = "llvm/include/llvm/Support/TargetOpcodes.def"
 
 
 def inventory(llvm=None):
-    data = (ROOT / "integration/opcodes.txt").read_bytes()
+    data = (ROOT / "mir-infra/support/opcodes.txt").read_bytes()
     require(hashlib.sha256(data).hexdigest() ==
             "950f9a992255d2550934b01ce8034ae45ba31ec6de62ce0f68dde29efa1d6643",
             "changed generic opcode snapshot")
