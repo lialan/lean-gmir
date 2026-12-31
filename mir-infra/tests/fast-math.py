@@ -102,9 +102,6 @@ CASES |= {
     "subset": ([op("FMUL", "x", "y", flags="contract reassoc arcp")], [op("FMUL", "x", "y", flags="contract arcp")], P, None),
     "not_subset": ([op("FMUL", "x", "y", flags="contract")], [op("FMUL", "x", "y", flags="contract afn")], N,
                    "each rewrite flag of the new G_FMUL: contract afn"),
-    # The set of the results of a reassociation has no model.
-    "reassociate": ([op("FADD", "x", "y", flags="reassoc", to="m"), op("FADD", "m", "z", flags="reassoc")],
-                    [op("FADD", "y", "z", flags="reassoc", to="m"), op("FADD", "x", "m", flags="reassoc")], N, "the flag reassoc of G_FADD"),
     # An approximate value is not known. The same operation has the same value.
     "approximate": ([op("FDIV", "x", "y", flags="afn"), NEGATED], [op("FDIV", "x", "y", flags="afn")], P, "opaqueVerified"),
     "approximate_other": ([op("FDIV", "x", "y", flags="afn")], WRONG, N, "value of an operation is not known: G_FDIV with the flag afn"),
@@ -130,24 +127,76 @@ CASES |= {
     "constant_factor": ([THIRD, op("FMUL", "x", "i", flags=A)], [THREE, op("FDIV", "x", "c")], N, "by the reciprocal of a constant"),
     "approximate_root": ([op("FSQRT", "x", flags="afn")], [op("FSQRT", "x")], N, "G_FSQRT"),
 }
+
+
+def chain(name, *steps, flags="reassoc"):
+    """Each step is a result and two operands. An operation name in the step replaces the common one."""
+    return [op(step[3] if len(step) > 3 else name, step[1], step[2], flags=flags, to=step[0]) for step in steps]
+
+
+S = "reassoc"
+LEFT, RIGHT = (("m", "x", "y"), ("r", "m", "z")), (("m", "y", "z"), ("r", "x", "m"))
+LEFT4, PAIRS = (("m", "x", "y"), ("n", "m", "z"), ("r", "n", "v")), (("m", "x", "v"), ("n", "z", "y"), ("r", "m", "n"))
+ONE, TWO, SUM = number("a", "1.000000e+00"), number("b", "2.000000e+00"), number("c", "3.000000e+00")
+CASES |= {
+    # Each grouping and each order of a chain of one operation is permitted.
+    "reassociate": (chain("FADD", *LEFT), chain("FADD", *RIGHT), L, [S]),
+    "reassociate_drop": (chain("FADD", *LEFT), chain("FADD", *RIGHT, flags=""), L, [S]),
+    "reassociate_product": (chain("FMUL", *LEFT), chain("FMUL", *RIGHT), L, [S]),
+    "reassociate_four": (chain("FADD", *LEFT4), chain("FADD", *PAIRS), L, [S]),
+    "reassociate_four_back": (chain("FMUL", *PAIRS), chain("FMUL", *LEFT4), L, [S]),
+    "reassociate_double": (chain("FADD", *LEFT), chain("FADD", *RIGHT), L, [S]),
+    "reassociate_vector": (chain("FMUL", *LEFT), chain("FMUL", *RIGHT), L, [S]),
+    # The example of the LLVM Language Reference.
+    "reassociate_reference_double": ([op("FMUL", "x", "y", flags="contract reassoc", to="m"), op("FMUL", "m", "z", flags="contract reassoc arcp")],
+                                     chain("FMUL", *RIGHT, flags="contract reassoc"), L, [S]),
+    "reassociate_order": (chain("FADD", ("r", "x", "y")), chain("FADD", ("r", "y", "x")), L, [S]),
+    "reassociate_cancel": ([*chain("FADD", ("m", "x", "y"), ("n", "m", "y", "FSUB")), op("FNEG", "n")], [op("FNEG", "x")], N, "the flag reassoc of G_F"),
+    "reassociate_twice": (chain("FADD", ("r", "x", "x")), [TWO, *chain("FMUL", ("r", "x", "b"))], N, "the flag reassoc of G_FADD"),
+    "reassociate_repeated": (chain("FADD", ("m", "x", "y"), ("r", "m", "x")), chain("FADD", ("m", "x", "x"), ("r", "m", "y")), L, [S]),
+    "reassociate_subtract": (chain("FADD", ("m", "x", "y", "FSUB"), ("r", "m", "z")), chain("FADD", ("m", "x", "z"), ("r", "m", "y", "FSUB")), L, [S]),
+    "reassociate_minus_minus": (chain("FSUB", ("m", "y", "z"), ("r", "x", "m")), chain("FSUB", ("m", "x", "z", "FADD"), ("r", "m", "y")), L, [S]),
+    # The new side has the rounded sum of the two constants.
+    "reassociate_constants": ([ONE, TWO, *chain("FADD", ("m", "x", "a"), ("r", "m", "b"))], [SUM, *chain("FADD", ("r", "x", "c"))], L, [S]),
+    # The other flags: a new operation keeps a rewrite flag or nsz only if each old operation has it.
+    "reassociate_flags": (chain("FADD", *LEFT, flags="nsz contract reassoc"), chain("FADD", *RIGHT, flags="nsz contract reassoc"), L, [S]),
+    "reassociate_new_flag": (chain("FADD", *LEFT), chain("FADD", *RIGHT, flags="contract reassoc"), N, "contract reassoc"),
+    "reassociate_new_nsz": ([*chain("FADD", LEFT[0]), *chain("FADD", LEFT[1], flags="nsz reassoc")], chain("FADD", *RIGHT, flags="nsz reassoc"), N,
+                            "the flag reassoc of G_FADD"),
+    "reassociate_drop_nnan": (chain("FADD", *LEFT, flags="nnan ninf reassoc"), chain("FADD", *RIGHT), L, [S]),
+    # The sum of y and z can be infinite if the two old sums are finite.
+    "reassociate_keep_ninf": (chain("FADD", *LEFT, flags="ninf reassoc"), chain("FADD", *RIGHT, flags="ninf reassoc"), N,
+                              "the flag reassoc of G_FADD"),
+    "reassociate_and_fuse": ([op("FMUL", "x", "y", flags="contract reassoc", to="m"), *chain("FADD", ("n", "m", "z"), ("r", "n", "v"), flags="contract reassoc")],
+                             [*chain("FADD", ("s", "z", "v")), op("FMA", "x", "y", "s")], L, [C, S]),
+    # Each instruction of the chain needs the flag, and the new side must have the same operands.
+    "reassociate_part": ([op("FADD", "x", "y", to="m"), op("FADD", "m", "z", flags=S)], chain("FADD", *RIGHT, flags=""), N, "the flag reassoc of G_FADD"),
+    "reassociate_top": ([op("FADD", "x", "y", flags=S, to="m"), op("FADD", "m", "z")], chain("FADD", *RIGHT, flags=""), N, "the flag reassoc of G_FADD"),
+    "reassociate_operand": (chain("FADD", *LEFT), chain("FADD", ("m", "y", "z"), ("r", "y", "m")), N, "the flag reassoc of G_FADD"),
+    "reassociate_sign": (chain("FADD", *LEFT), chain("FADD", ("m", "y", "z", "FSUB"), ("r", "x", "m")), N, "the flag reassoc of G_FADD"),
+    "reassociate_mixed": (chain("FADD", ("m", "x", "y", "FMUL"), ("r", "m", "z")), chain("FADD", ("m", "y", "z"), ("r", "x", "m", "FMUL")), N, "the flag reassoc of G_F"),
+    "reassociate_distribute": (chain("FADD", ("m", "x", "z", "FMUL"), ("n", "y", "z", "FMUL"), ("r", "m", "n")),
+                               chain("FADD", ("m", "x", "y"), ("r", "m", "z", "FMUL")), N, "the flag reassoc of G_F"),
+}
 EQUIV = {
     # Forward and reverse status, and the status of the two directions together.
     "quotient": (QUOTIENT, inverse(A), L, L, L),
     "kept": ([op("FADD", "x", "y", flags=C), NEGATED], [op("FADD", "x", "y", flags=C)], P, P, P),
     "fuse": (separate(C), fused(C), L, R, R),
+    "reassociate": (*CASES["reassociate"][:2], L, L, L),
 }
 
 
 def body(name, lines):
     """The function reads only the inputs that it uses. The name of the case can select a type with 64 bits."""
-    ty = {"fuse_double": "f64", "fuse_vector": "<2 x f32>"}.get(name, "f32")
+    ty = "f64" if name.endswith("_double") else "<2 x f32>" if name.endswith("_vector") else "f32"
 
     def register(at):
         return f"$vgpr{at}" if ty == "f32" else f"$vgpr{2 * at}_vgpr{2 * at + 1}"
 
     used = set(re.findall(r"%(\w+)", " ".join(lines)))
-    entry = [f"%{x}:_({ty}) = COPY {register(at)}" for at, x in enumerate("xyz") if x in used]
-    return ["bb.0:", "liveins: " + ", ".join(f"$vgpr{i}" for i in range(6)), *entry, *(line.replace("(f32)", f"({ty})") for line in lines),
+    entry = [f"%{x}:_({ty}) = COPY {register(at)}" for at, x in enumerate("xyzv") if x in used]
+    return ["bb.0:", "liveins: " + ", ".join(f"$vgpr{i}" for i in range(8)), *entry, *(line.replace("(f32)", f"({ty})") for line in lines),
             f"{register(16)} = COPY %r({ty})", f"S_ENDPGM 0, implicit {register(16)}"]
 
 
@@ -222,6 +271,7 @@ if __name__ == "__main__" and sys.argv[1] == "prove":
     assert summary["verdict"] == L and summary["proven"] == 0, summary
     _, summary = compare("mixed", {name: CASES[name] for name in ("fuse", "contract_kept")}, 8, "--forward")
     assert summary["verdict"] == L and summary["proven"] == 1, summary
+    compare("regrouped", {"reassociate": CASES["reassociate"]}, 8, "--forward")
     _, summary = compare("partial", {name: CASES[name] for name in ("fuse", "not_subset")}, 6, "--forward")
     assert summary["verdict"] == "PARTIAL", summary
     rows, _ = compare("both", EQUIV, 4)
@@ -243,7 +293,7 @@ if __name__ == "__main__" and sys.argv[1] == "prove":
         assert row.get("licence") == ({"flags": detail} if status == L else None), (name, row)
 
 if __name__ == "__main__" and sys.argv[1] == "replay":
-    for directory in ("licence", "only", "mixed", "partial", "both", "files"):
+    for directory in ("licence", "only", "regrouped", "mixed", "partial", "both", "files"):
         assert run("replay", "--strict", "--evidence", directory, code=0)["status"] == "ACCEPTED", directory
     # A changed answer, a changed flag, a changed theorem and a changed input have no acceptance.
     rejected("only", "report.json", lambda text: text.replace('"LICENSED"', '"PROVED"'), "mismatch")
@@ -251,3 +301,7 @@ if __name__ == "__main__" and sys.argv[1] == "replay":
     rejected("only", "claim-0.lean", lambda text: text.replace("usesLicence certificates = true", "usesLicence certificates = false"),
              "missing witness")
     rejected("only", "right.mir", lambda text: text.replace("G_FMA %x, %y, %z", "G_FMA %x, %z, %y"), "mismatch")
+    rejected("regrouped", "report.json", lambda text: text.replace('"flags":["reassoc"]', '"flags":["contract"]'), "mismatch")
+    rejected("regrouped", "claim-0.lean", lambda text: text.replace("Site), GMIR.Reassoc.Permitted", "Site), s = s ∨ GMIR.Reassoc.Permitted"),
+             "missing witness")
+    rejected("regrouped", "right.mir", lambda text: text.replace("G_FADD %y, %z", "G_FADD %y, %x"), "mismatch")

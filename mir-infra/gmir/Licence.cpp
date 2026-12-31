@@ -14,6 +14,8 @@
 // GMIR/Licence.lean has the theorem for the set of results, and GMIR/Match.lean
 // checks the selection and the links that this file proposes. A wrong proposal
 // can lose a proof but cannot make one.
+// For reassoc, GMIR/Reassoc.lean also checks that the second expression is a
+// grouping of the same operands.
 // A counterexample needs more: this file must know each permitted form of the
 // old side. findOpen makes this decision, and Lean does not check it.
 namespace mir {
@@ -23,6 +25,8 @@ static constexpr unsigned Reassoc = MachineInstr::FmReassoc;
 static constexpr unsigned Afn = MachineInstr::FmAfn;
 // Temporary registers are above the ones of expandSites.
 static constexpr unsigned FirstTemp = 8192, FirstEntry = 1u << 20;
+// The operations of a second grouping are instructions of the program.
+static constexpr unsigned FirstGrouped = 1u << 16;
 // A register that the function returns gets its own name. So its entry value
 // stays readable.
 static constexpr unsigned OutputShift = 1u << 21;
@@ -91,8 +95,10 @@ std::string withFlags(StringRef Op, bool NNaN, bool NInf, bool NSZ) {
 
 // One rewrite in the expanded program.
 struct Choice {
-  // The register of the choice, and the flag that permits the rewrite.
-  unsigned Reg, Flag;
+  // The register of the choice, the flag that permits the rewrite, and the
+  // register of the select.
+  unsigned Reg, Flag, Result, Width;
+  bool Sum;
 };
 
 struct Side {
@@ -104,6 +110,26 @@ struct Side {
   std::string Open;
   std::string Unsupported;
 };
+
+// The rounded result, if it does not depend on a mode or on a choice.
+std::optional<APInt> constantResult(StringRef Op, const fltSemantics &Format,
+                                    const APInt &X, const APInt &Y) {
+  APFloat Value(Format, X), Other(Format, Y);
+  auto Near = APFloat::rmNearestTiesToEven;
+  if (Op == "G_FADD")
+    Value.add(Other, Near);
+  else if (Op == "G_FSUB")
+    Value.subtract(Other, Near);
+  else if (Op == "G_FMUL")
+    Value.multiply(Other, Near);
+  else
+    Value.divide(Other, Near);
+  if (!Value.isNormal())
+    return std::nullopt;
+  return Value.bitcastToAPInt();
+}
+
+bool isSum(StringRef Op) { return Op == "G_FADD" || Op == "G_FSUB"; }
 
 APInt literal(const A &Arg) {
   return APInt(integer(Arg[1]), *Arg[2].getAsString(), 16);
@@ -126,6 +152,8 @@ class Expander {
   const A Insts;
   std::map<unsigned, unsigned> Def, Flags;
   std::map<unsigned, std::string> Names;
+  // The register of the second grouping of an instruction.
+  std::map<unsigned, unsigned> Grouped;
   unsigned Next = FirstTemp;
   A Out;
 
@@ -245,6 +273,8 @@ class Expander {
         Result.push_back(
             {mark(MI, Value, "G_FDIV", flags(I) & flags(*J)), Arcp});
       }
+    if (auto It = Grouped.find(I); It != Grouped.end())
+      Result.push_back({A{"read", MI[1], It->second}, Reassoc});
     return Result;
   }
 
@@ -362,6 +392,9 @@ public:
         Flags[I] = integer(arr(Row)[1]);
         Names[I] = arr(Row)[2].getAsString()->str();
       }
+    if (const auto *Rows = P.getArray("grouped"))
+      for (const auto &Row : *Rows)
+        Grouped[integer(arr(Row)[0])] = integer(arr(Row)[1]);
     for (auto [I, Step] : llvm::enumerate(Insts))
       if (!Def.emplace(integer(arr(Step)[2]), I).second)
         S.Unsupported = "a register with two definitions";
@@ -408,9 +441,9 @@ public:
       Value = mark(Like, std::move(Value), Mnemonic, Licence);
       for (auto [K, Other] : llvm::enumerate(Others)) {
         unsigned Pick = Next++;
-        S.Choices.push_back({Pick, Other.Flag});
         Out.push_back(A{Like[0], 1, Pick, "pick", A{}});
         unsigned To = K + 1 == Others.size() ? Dst : Next++;
+        S.Choices.push_back({Pick, Other.Flag, To, Width, isSum(Mnemonic)});
         Out.push_back(A{Like[0], Width, To, "G_SELECT",
                         A{A{"read", 1, Pick}, Other.Value, Value}});
         Value = A{"read", Width, To};
@@ -435,6 +468,7 @@ public:
     findOpen();
     S.Program["insts"] = std::move(Out);
     S.Program.erase("licences");
+    S.Program.erase("grouped");
     S.Code = expandSites(S.Program, Env, /*Single=*/true);
   }
 };
@@ -535,6 +569,8 @@ struct Match {
   std::set<unsigned> Marks;
   // The choices for which the old side takes the second expression.
   std::set<unsigned> Taken;
+  // The new register that each old register has as its value.
+  std::map<unsigned, unsigned> Value;
 };
 
 Match match(const Side &Old, const Target &New, const A &Outputs,
@@ -542,7 +578,7 @@ Match match(const Side &Old, const Target &New, const A &Outputs,
   Match Result;
   raw_string_ostream Fixes(Result.Fixes), Links(Result.Links);
   ListSeparator FixComma(","), LinkComma(",");
-  std::map<unsigned, unsigned> Value;
+  auto &Value = Result.Value;
   std::map<unsigned, APInt> Constant;
   std::map<unsigned, const A *> Select;
   std::map<unsigned, unsigned> Flag;
@@ -617,23 +653,23 @@ Match match(const Side &Old, const Target &New, const A &Outputs,
     Links << LinkComma << ".copy " << *Found;
     Value[Dst] = *Found;
   };
-  // A division of two constants gives the reciprocal of a second expression.
+  // An operation on two constants gives a constant of the new side: the
+  // reciprocal of a second expression, or a part of a second grouping.
   auto Fold = [&](const A &MI) -> bool {
-    if (MI[3] != "G_FDIV")
+    auto Op = *MI[3].getAsString();
+    if (Op != "G_FDIV" && Op != "G_FMUL" && !isSum(Op))
       return false;
     auto X = Constant.find(readReg(arr(MI[4])[0]));
     auto Y = Constant.find(readReg(arr(MI[4])[1]));
     if (X == Constant.end() || Y == Constant.end())
       return false;
     unsigned Width = integer(MI[1]);
-    APFloat Quotient(semantics(MI, Width), X->second);
-    Quotient.divide(APFloat(Quotient.getSemantics(), Y->second),
-                    APFloat::rmNearestTiesToEven);
-    if (!Quotient.isNormal())
+    auto Quotient =
+        constantResult(Op, semantics(MI, Width), X->second, Y->second);
+    if (!Quotient)
       return false;
     for (const auto &[Reg, C] : New.Constant)
-      if (C.first == Width && C.second == Quotient.bitcastToAPInt() &&
-          New.root(Reg) == Reg) {
+      if (C.first == Width && C.second == *Quotient && New.root(Reg) == Reg) {
         Links << LinkComma << ".fold 0 " << New.Def.at(Reg);
         Value[integer(MI[2])] = Reg;
         Constant.emplace(integer(MI[2]), C.second);
@@ -694,7 +730,15 @@ Match match(const Side &Old, const Target &New, const A &Outputs,
       }
       continue;
     }
+    if (MI[3] == "flip" && !Same(MI)) {
+      // The instruction can also keep the sign of a zero operand.
+      Fixes << FixComma << ".drop";
+      Copy(Dst, readReg(arr(MI[4])[0]));
+      continue;
+    }
     Fixes << FixComma << ".keep";
+    if (MI[3] == "flip")
+      continue;
     if (MI[3] == "G_CONSTANT")
       Constant.emplace(Dst, literal(arr(arr(MI[4])[0])));
     if (MI[3] == "COPY") {
@@ -799,6 +843,290 @@ static Match bestMatch(const Side &Old, const A &NewCode, const A &Outputs) {
   return First;
 }
 
+namespace {
+// The flag reassoc permits each grouping and each order of a chain of G_FADD
+// and G_FSUB, or of G_FMUL. This class looks for the grouping of the new side.
+// It adds the operations to the old side as instructions with the common flags
+// of the chain, and Lean checks that the two groupings have the same operands
+// (GMIR/Reassoc.lean).
+class Regrouping {
+  struct Leaf {
+    V Arg;
+    // The value that the chain subtracts.
+    bool Negative;
+    std::optional<unsigned> Root;
+    std::optional<APInt> Constant;
+    // The new registers of the two factors, if the value is a product that can
+    // become a part of a G_FMA.
+    std::optional<std::pair<unsigned, unsigned>> Factors;
+  };
+  struct Chain {
+    SmallVector<Leaf> Leaves;
+    unsigned Flags = ~0u;
+    bool NSZ = true;
+  };
+
+  const O &Program;
+  const A &Insts;
+  std::map<unsigned, unsigned> Def, Flags;
+  std::map<unsigned, A> Names;
+  // The second grouping of an instruction, and the flags of its operations. An
+  // operation is A{opcode, left, right}, and an operand is A{"read", ...}.
+  struct Grouping {
+    V Tree = nullptr;
+    unsigned Flags = 0;
+    bool NSZ = false;
+  };
+  std::map<unsigned, Grouping> Found;
+
+  // The instruction that defines the operand, without the copies.
+  std::optional<unsigned> definition(const V &Arg) const {
+    unsigned Reg = readReg(Arg);
+    while (true) {
+      auto It = Def.find(Reg);
+      if (It == Def.end())
+        return std::nullopt;
+      const auto &MI = arr(Insts[It->second]);
+      if (MI[3] != "COPY")
+        return It->second;
+      Reg = readReg(arr(MI[4])[0]);
+    }
+  }
+  static StringRef base(const A &MI) {
+    return MI[3].getAsString()->split('!').first;
+  }
+  // A new operation that can be a part of a sum or of a product.
+  static bool extends(StringRef Op, bool Sum) {
+    return Sum ? isSum(Op) || Op == "G_FMA" : Op == "G_FMUL";
+  }
+  // The same kind of a chain: a sum or a product of one format.
+  bool joins(unsigned I, const A &Like) const {
+    auto It = Flags.find(I);
+    const auto &MI = arr(Insts[I]);
+    auto Op = base(MI);
+    return It != Flags.end() && (It->second & Reassoc) &&
+           (isSum(Op) || Op == "G_FMUL") && isSum(Op) == isSum(base(Like)) &&
+           MI[1] == Like[1] && MI.size() == Like.size();
+  }
+  // The new register that has the value of the operand.
+  std::optional<unsigned> root(const V &Arg, const Match &M) const {
+    unsigned Reg = readReg(Arg);
+    if (auto It = M.Value.find(Reg); It != M.Value.end())
+      return It->second;
+    return Def.count(Reg) ? std::nullopt : std::optional(Reg);
+  }
+  void collect(unsigned I, bool Negative, const Match &M, Chain &C) const {
+    const auto &MI = arr(Insts[I]);
+    C.Flags &= Flags.at(I);
+    C.NSZ &= Operation(MI).NSZ;
+    for (auto [Slot, Arg] : llvm::enumerate(arr(MI[4]))) {
+      bool Sign = Negative != (Slot && base(MI) == "G_FSUB");
+      auto J = definition(Arg);
+      if (J && joins(*J, MI)) {
+        collect(*J, Sign, M, C);
+        continue;
+      }
+      Leaf L{Arg, Sign, root(Arg, M), std::nullopt, std::nullopt};
+      if (J && isSum(base(MI)) && base(arr(Insts[*J])) == "G_FMUL" &&
+          Flags.count(*J) && (Flags.at(*J) & Contract)) {
+        const auto &Args = arr(arr(Insts[*J])[4]);
+        auto X = root(Args[0], M), Y = root(Args[1], M);
+        if (X && Y)
+          L.Factors = {*X, *Y};
+      }
+      if (J && arr(Insts[*J])[3] == "G_CONSTANT")
+        L.Constant = literal(arr(arr(arr(Insts[*J])[4])[0]));
+      C.Leaves.push_back(std::move(L));
+    }
+  }
+
+  // The register without the marks, the tests and the zero signs of the flags.
+  static unsigned bare(const Target &New, unsigned Reg) {
+    while (true) {
+      Reg = New.root(Reg);
+      auto It = New.Def.find(Reg);
+      if (It == New.Def.end())
+        return Reg;
+      const auto &MI = arr(New.Code[It->second]);
+      if (MI[3] == "guard")
+        Reg = readReg(arr(MI[4]).back());
+      else if (MI[3] == "mark" || MI[3] == "flip")
+        Reg = readReg(arr(MI[4])[0]);
+      else
+        return Reg;
+    }
+  }
+  // Read the new expression until each leaf has one use.
+  static std::optional<V> build(const Target &New, unsigned Reg, bool Negative,
+                                const A &Like, SmallVector<Leaf> &Leaves) {
+    Reg = New.root(Reg);
+    if (auto It = New.Def.find(Reg);
+        It != New.Def.end() && arr(New.Code[It->second])[3] == "flip")
+      return build(New, readReg(arr(arr(New.Code[It->second])[4])[0]), Negative,
+                   Like, Leaves);
+    auto Use = [&](SmallVector<Leaf>::iterator L) {
+      V Arg = L->Arg;
+      Leaves.erase(L);
+      return Arg;
+    };
+    for (auto L = Leaves.begin(); L != Leaves.end(); ++L)
+      if (L->Root == Reg && L->Negative == Negative)
+        return Use(L);
+    bool Sum = isSum(base(Like));
+    unsigned Width = integer(Like[1]);
+    if (auto C = New.Constant.find(Reg);
+        C != New.Constant.end() && C->second.first == Width)
+      return fold(C->second.second, Negative, Like, Leaves);
+    auto It = New.Def.find(bare(New, Reg));
+    if (It == New.Def.end())
+      return std::nullopt;
+    const auto &MI = arr(New.Code[It->second]);
+    auto Op = base(MI);
+    if (!extends(Op, Sum) || MI[1] != Like[1])
+      return std::nullopt;
+    const auto &Args = arr(MI[4]);
+    if (Op == "G_FMA") {
+      // The flag contract permits this form of the sum of a product.
+      unsigned X = New.root(readReg(Args[0])), Y = New.root(readReg(Args[1]));
+      auto L = llvm::find_if(Leaves, [&](const Leaf &L) {
+        return L.Factors && L.Negative == Negative &&
+               (L.Factors == std::pair(X, Y) || L.Factors == std::pair(Y, X));
+      });
+      if (L == Leaves.end())
+        return std::nullopt;
+      V Product = Use(L);
+      auto Rest = build(New, readReg(Args[2]), Negative, Like, Leaves);
+      if (!Rest)
+        return std::nullopt;
+      return A{"G_FADD", std::move(Product), std::move(*Rest)};
+    }
+    auto Left = build(New, readReg(Args[0]), Negative, Like, Leaves);
+    if (!Left)
+      return std::nullopt;
+    auto Right = build(New, readReg(Args[1]), Negative != (Op == "G_FSUB"),
+                       Like, Leaves);
+    if (!Right)
+      return std::nullopt;
+    return A{Op.str(), std::move(*Left), std::move(*Right)};
+  }
+  // All constants of the chain together give one constant of the new side.
+  static std::optional<V> fold(const APInt &Result, bool Negative,
+                               const A &Like, SmallVector<Leaf> &Leaves) {
+    SmallVector<Leaf> Constants, Others;
+    for (const auto &L : Leaves)
+      (L.Constant ? Constants : Others).push_back(L);
+    auto First = llvm::find_if(
+        Constants, [&](const Leaf &L) { return L.Negative == Negative; });
+    if (Constants.size() < 2 || First == Constants.end())
+      return std::nullopt;
+    const auto &Format = semantics(Like, integer(Like[1]));
+    V Tree = First->Arg;
+    APInt Value = *First->Constant;
+    for (auto L = Constants.begin(); L != Constants.end(); ++L) {
+      if (L == First)
+        continue;
+      StringRef Op = !isSum(base(Like))        ? "G_FMUL"
+                     : L->Negative == Negative ? "G_FADD"
+                                               : "G_FSUB";
+      auto Next = constantResult(Op, Format, Value, *L->Constant);
+      if (!Next)
+        return std::nullopt;
+      Value = *Next;
+      Tree = A{Op.str(), std::move(Tree), L->Arg};
+    }
+    if (Value != Result)
+      return std::nullopt;
+    Leaves = std::move(Others);
+    return Tree;
+  }
+
+public:
+  explicit Regrouping(const O &P) : Program(P), Insts(array(P, "insts")) {
+    for (auto [I, Step] : llvm::enumerate(Insts))
+      Def[integer(arr(Step)[2])] = I;
+    if (const auto *Rows = P.getArray("licences"))
+      for (const auto &Row : *Rows) {
+        Flags[integer(arr(Row)[0])] = integer(arr(Row)[1]);
+        Names[integer(arr(Row)[0])] = arr(Row);
+      }
+  }
+
+  // Find one more chain that has another grouping on the new side.
+  bool find(const Match &M, const Target &New) {
+    std::set<unsigned> Inner;
+    for (const auto &Step : Insts)
+      for (const auto &Arg : arr(arr(Step)[4]))
+        if (auto J = definition(Arg);
+            J && Flags.count(*J) && Def.count(integer(arr(Step)[2])) &&
+            joins(Def.at(integer(arr(Step)[2])), arr(Insts[*J])))
+          Inner.insert(*J);
+    std::set<unsigned> Matched;
+    for (const auto &[Old, Root] : M.Value)
+      Matched.insert(Root);
+    for (const auto &[I, Licence] : Flags) {
+      const auto &MI = arr(Insts[I]);
+      auto Known = M.Value.find(integer(MI[2]));
+      if (!joins(I, MI) || Inner.count(I) || Found.count(I) ||
+          (Known != M.Value.end() && New.Live.count(Known->second)))
+        continue;
+      Chain C;
+      collect(I, /*Negative=*/false, M, C);
+      for (const auto &[Reg, At] : New.Def) {
+        auto Op = base(arr(New.Code[At]));
+        if (!New.Live.count(Reg) || Matched.count(Reg) ||
+            !extends(Op, isSum(base(MI))))
+          continue;
+        auto Leaves = C.Leaves;
+        auto Tree = build(New, Reg, /*Negative=*/false, MI, Leaves);
+        if (!Tree || !Leaves.empty())
+          continue;
+        Found[I] = Grouping{std::move(*Tree), C.Flags, C.NSZ};
+        return true;
+      }
+    }
+    return false;
+  }
+
+  // The program with the operations of each second grouping.
+  O program() const {
+    O Result = Program;
+    A Code, Licences, Grouped;
+    unsigned Next = FirstGrouped;
+    for (auto [I, Step] : llvm::enumerate(Insts)) {
+      const auto &MI = arr(Step);
+      if (auto It = Found.find(I); It != Found.end()) {
+        const auto &G = It->second;
+        std::function<V(const V &)> Emit = [&](const V &Tree) -> V {
+          const auto &Node = arr(Tree);
+          if (Node[0] == "read")
+            return Tree;
+          A Args{Emit(Node[1]), Emit(Node[2])};
+          auto Op = Node[0].getAsString()->str();
+          // A new sum can be infinite if the old sums are finite. So the new
+          // operations have no nnan and no ninf.
+          A New{MI[0], MI[1], Next, withFlags(Op, false, false, G.NSZ),
+                std::move(Args)};
+          if (MI.size() > 5)
+            New.push_back(MI[5]);
+          Licences.push_back(A{Code.size(), G.Flags, Op});
+          Code.push_back(std::move(New));
+          return A{"read", MI[1], Next++};
+        };
+        V Root = Emit(G.Tree);
+        Grouped.push_back(A{Code.size(), arr(Root)[2]});
+      }
+      if (auto It = Names.find(I); It != Names.end())
+        Licences.push_back(A{Code.size(), It->second[1], It->second[2]});
+      Code.push_back(Step);
+    }
+    Result["insts"] = std::move(Code);
+    Result["licences"] = std::move(Licences);
+    Result["grouped"] = std::move(Grouped);
+    return Result;
+  }
+};
+} // namespace
+
 static LicencePlan makePlan(const O &Binding) {
   LicencePlan P;
   const auto &Programs = array(Binding, "effects");
@@ -819,6 +1147,19 @@ static LicencePlan makePlan(const O &Binding) {
   if (Outputs != observed(P.Old.Program)) {
     P.Unsupported = "different outputs under fast-math flags";
     return P;
+  }
+  if (obj(Programs[0]).get("licences")) {
+    A Code = fixChoices(P.New, 0);
+    Target New(Code, Outputs);
+    Regrouping R(obj(Programs[0]));
+    while (R.find(bestMatch(P.Old, Code, Outputs), New)) {
+      P.Old = {};
+      Expander(P.Old, R.program()).run(Env, /*Expand=*/true);
+      if (P.Old.Choices.size() > MaxOldChoices * 4)
+        P.Unsupported = "too many rewrites under fast-math flags";
+      if (!P.Unsupported.empty())
+        return P;
+    }
   }
   P.Equal = true;
   for (unsigned K = 0; K < 1u << P.New.Choices.size(); ++K) {
@@ -862,7 +1203,7 @@ A licenceFlags(const O &Binding) {
   auto P = makePlan(Binding);
   if (!P.Equal)
     return Names;
-  for (unsigned Flag : {Contract, Arcp})
+  for (unsigned Flag : {Contract, Reassoc, Arcp})
     if (P.Matches.front().Used & Flag)
       Names.push_back(flagNames(Flag));
   return Names;
@@ -893,6 +1234,21 @@ static void emitMask(raw_ostream &OS, const Side &S) {
       OS << (Regs.count(integer(arr(Step)[2])) ? "true" : "false");
     });
   OS << "]";
+}
+
+// Lean computes the leaves of the two groupings and the steps between them.
+static void emitGroupings(raw_ostream &OS, const Side &Old) {
+  SmallVector<const Choice *> Sites;
+  for (const auto &C : Old.Choices)
+    if (C.Flag == Reassoc)
+      Sites.push_back(&C);
+  OS << "theorem groupingsPermitted : ∀ s ∈ ([";
+  interleaveComma(Sites, OS, [&](const Choice *C) {
+    OS << "⟨" << C->Width << "," << C->Result << ","
+       << (C->Sum ? "true" : "false") << "⟩";
+  });
+  OS << "] : List GMIR.Reassoc.Site), GMIR.Reassoc.Permitted beforeA s :=\n"
+        "  GMIR.Reassoc.permitted_of_sites (by decide +kernel)\n";
 }
 
 static void emitCertificates(raw_ostream &OS, ArrayRef<Match> Matches) {
@@ -943,6 +1299,7 @@ bool emitLicensed(raw_ostream &OS, const O &Binding, bool Negative,
       emitCanonicalization(OS, Plain, false, nullptr, nullptr);
       OS << "end Plain\n";
       Print("before", P.Old);
+      emitGroupings(OS, P.Old);
       OS << "abbrev afterP := Plain.afterP\n";
       emitCertificates(OS, M);
       bool Defined = Plain.getString("entryPolicy") == EntryPolicy;
@@ -961,6 +1318,7 @@ bool emitLicensed(raw_ostream &OS, const O &Binding, bool Negative,
     }
     Print("before", P.Old);
     Print("after", P.New);
+    emitGroupings(OS, P.Old);
     emitCertificates(OS, P.Matches);
     if (unsigned Used = P.Matches.front().Used)
       OS << "-- This proof uses a rewrite that these flags of the old side "

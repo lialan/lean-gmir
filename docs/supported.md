@@ -674,7 +674,7 @@ instruction. The new side must give only results that the old side permits.
 | `nsz` | Exact. The sign of a zero is not specified. |
 | `contract` | A `G_FMUL` and a `G_FADD` or `G_FSUB` that uses its result can also be one `G_FMA`. Both instructions need the flag. |
 | `arcp` | `G_FDIV x, y` can also be `x * (1 / y)`, and the opposite. All instructions of the expression need the flag. LLVM also permits `x / (y / z)` as `x * (z / y)`, and the opposite. The tool has no model of this rewrite, and the verdict is `UNKNOWN`. |
-| `reassoc` | No model of its rewrites. The tool only checks that the flag is kept. |
+| `reassoc` | A chain of `G_FADD` and `G_FSUB`, or a chain of `G_FMUL`, can have each other grouping and each other order of the same operands. All instructions of the chain need the flag. LLVM permits more rewrites. For these the verdict is `UNKNOWN`. |
 | `afn` | On `G_FDIV`, `G_FREM` and `G_FSQRT` the value is not known, so they are in the [preservation tier](#operations-without-a-bit-exact-meaning). On other operations the tool only checks that the flag is kept. |
 
 For example, this change is `LICENSED` with `"licence": {"flags": ["contract"]}`:
@@ -684,6 +684,16 @@ For example, this change is `LICENSED` with `"licence": {"flags": ["contract"]}`
 %r:_(f32) = contract G_FADD %m, %z
 =>
 %r:_(f32) = contract G_FMA %x, %y, %z
+```
+
+This change is `LICENSED` with `"licence": {"flags": ["reassoc"]}`:
+
+```text
+%m:_(f32) = reassoc G_FADD %x, %y
+%r:_(f32) = reassoc G_FADD %m, %z
+=>
+%m:_(f32) = reassoc G_FADD %y, %z
+%r:_(f32) = reassoc G_FADD %x, %m
 ```
 
 - **`LICENSED` is not `PROVED`.** The proof uses a rewrite that the flag permits. If the two sides
@@ -697,6 +707,18 @@ For example, this change is `LICENSED` with `"licence": {"flags": ["contract"]}`
 - **`REFUTED` means that no permitted form of the old side gives the result.** Lean checks the
   witness against each form that the model has. The C++ driver decides if the model has all permitted forms.
   Lean does not check this decision.
+- **`reassoc` has a certificate and no counterexample.** The driver looks for the grouping of the new side. Lean
+  checks that the two groupings have the same operands with the same signs, so that a sequence of associative and commutative
+  steps goes from one to the other. If two or more constants of the chain are one constant on the new side, it must be their
+  rounded sum or product. With `reassoc` on the old side a difference is never `REFUTED`. If there is no certificate, the verdict
+  is `UNKNOWN`, and the reason names `reassoc`.
+- **`reassoc` has no model of these changes:** a factor that moves out of a sum (`x * z + y * z` as `(x + y) * z`), a
+  repeated sum as a product (`x + x` as `2 * x`), a pair that cancels (`x + y - y` as `x`), and a chain that goes through
+  `G_FNEG` or a reduction.
+- **The new operations of a chain keep a flag only if all old operations have it.** This is the rule for `nsz` and for the
+  rewrite flags. If `contract` is also on all instructions, a product in the chain can become a part of a `G_FMA`, and the
+  field `licence` names the two flags. `nnan` and `ninf` on a new grouping give `UNKNOWN`: a new part of the sum can be
+  infinite or a NaN when the old parts are finite. Without `nnan` and `ninf` on the new side, the change can be `LICENSED`.
 - **The opposite of a contraction is not a contraction.** A change from `G_FMA` to `G_FMUL` and
   `G_FADD` is `REFUTED`, also with `contract`.
 - **`ninf` on a new `G_FMA` can be wrong.** The fused result can be infinite when the two separate
@@ -713,7 +735,8 @@ For example, this change is `LICENSED` with `"licence": {"flags": ["contract"]}`
   The set is never complete with `reassoc` or `afn` on the old side, with `arcp` and a constant divisor or factor, or
   with `arcp nsz` on a division. It is also not complete if only one instruction of a pair has `nsz`.
 - **Equal instructions have their operands in the same order.** The tool does not
-  use `x + y = y + x` together with a kept flag. The result is `UNKNOWN`.
+  use `x + y = y + x` together with a kept flag. The result is `UNKNOWN`. With `reassoc` on `G_FADD` or `G_FMUL`, the order is a rewrite
+  that the flag permits.
 - **The other flags must agree.** A new `G_FMA` or `G_FDIV` in place of two instructions needs `nnan` and `nsz`
   exactly if both old instructions have them. For other combinations the result is usually `UNKNOWN`.
 - **Limits.** These flags need a function with one block and without a load or a store.

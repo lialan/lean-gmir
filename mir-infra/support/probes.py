@@ -440,6 +440,11 @@ def build(example):
     separate = "%m:_(f32) = contract G_FMUL %x, %y", "%r:_(f32) = contract G_FADD %m, %z"
     add("FMA", "f32, from G_FMUL and G_FADD with contract", ("f32",) * 3, separate, "f32", licence=True,
         change=(separate, ("%r:_(f32) = contract OP %x, %y, %z",)), mutant=(separate, ("%r:_(f32) = contract OP %x, %z, %y",)))
+    # A wrong grouping has no counterexample, because the tool does not have each rewrite that reassoc permits.
+    for name in ("FADD", "FMUL"):
+        add(name, "f32, another grouping with reassoc", ("f32",) * 3, separate, "f32", licence=True, mutant=None,
+            change=(("%m:_(f32) = reassoc OP %x, %y", "%r:_(f32) = reassoc OP %m, %z"),
+                    ("%m:_(f32) = reassoc OP %y, %z", "%r:_(f32) = reassoc OP %x, %m")))
     divide = ("%r:_(f32) = arcp OP %x, %y",)
     # A rewrite file has no G_FCONSTANT on the path that decides this change.
     inverse = ("%k:_(i32) = G_CONSTANT i32 1065353216", "%o:_(f32) = G_BITCAST %k(i32)", "%i:_(f32) = arcp OP %o, %{}",

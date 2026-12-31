@@ -1910,7 +1910,7 @@ std::string effectSource(const O &b, bool negative, const A *Inputs,
   unsigned Expansions = Context ? 0 : emitExpansions(s, b, array(b, "effects"));
   s << "open Lean\nrun_cmd do\n  for theoremName in [``programVerified";
   if (isLicensed(b) && !negative)
-    s << ", ``licenceUse";
+    s << ", ``licenceUse, ``groupingsPermitted";
   if (b.get("sharedPicks"))
     s << ", ``Shared.programVerified, ``Shared.verified";
   if (b.get("volatilePrefix"))
