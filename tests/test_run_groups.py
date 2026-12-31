@@ -313,7 +313,7 @@ class Always(Project):
         in LEAN_PATH, and an inherited LEAN_PATH can name a directory outside the state.
         """
         env = {k: v for k, v in os.environ.items() if k not in run_groups.DROPPED}
-        env.update(PYTHONPATH="tests:region-core/tests", PYTHONDONTWRITEBYTECODE="1")
+        env.update(PYTHONPATH="tests", PYTHONDONTWRITEBYTECODE="1")
         lean = subprocess.run(["lean", "--print-prefix"], cwd=HERE.parent, capture_output=True, text=True, check=True)
         known = tuple(os.path.realpath(x) + "/" for x in (
             HERE.parent, lean.stdout.strip(), sysconfig.get_path("stdlib"), tempfile.gettempdir(), "/dev", "/proc"))
@@ -340,7 +340,7 @@ class Always(Project):
     def test_the_list_has_no_test_of_replay_tampering_or_the_audit(self):
         about = re.compile(r"strict\(|--strict\b|test_\w*(replay|strict|refuse)|tamper|forge|corrupt|audit|\baxioms\b"
                            r"|leanchecker|mutant|mock\.patch|\bevidence\b|eventRefs|\bbind\(|check_binding\(|BindingError", re.I)
-        texts = {p.stem: p.read_text() for d in ("tests", "region-core/tests") for p in (HERE.parent / d).glob("test_*.py")}
+        texts = {p.stem: p.read_text() for p in HERE.glob("test_*.py")}
         for module in run_groups.REUSABLE:
             with self.subTest(module):
                 self.assertNotRegex(texts[module], about)

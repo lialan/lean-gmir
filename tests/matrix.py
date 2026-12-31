@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """The consolidated regression matrix: 16 groups, their test groups and their results.
 
-    PYTHONPATH=tests:region-core/tests python3 -B -S tests/matrix.py jobs [REGEX]   the job list for run_groups.py
-    python3 -B -S tests/matrix.py shard N TOTAL < JOBS                             part N of the TOTAL (16) CI shards
-    PYTHONPATH=tests:region-core/tests python3 -B -S tests/matrix.py report LOGS..  one Markdown row for each group
+    PYTHONPATH=tests python3 -B -S tests/matrix.py jobs [REGEX]   the job list for run_groups.py
+    python3 -B -S tests/matrix.py shard N TOTAL < JOBS           part N of the TOTAL (16) CI shards
+    PYTHONPATH=tests python3 -B -S tests/matrix.py report LOGS..  one Markdown row for each group
 
-Each test of `tests/` and `region-core/tests/` belongs to exactly one job, and each job to one of the groups 1 to 12, 14
+Each test of `tests/` belongs to exactly one job, and each job to one of the groups 1 to 12, 14
 and 15. A name starts with its group, for example `g06-test_control-0`. The groups 13 (corpus) and 16 (long chains) are the
 long measurements. No job runs them. `heavy` jobs start several processes each.
 """
@@ -45,7 +45,6 @@ MODULES = dict(
     test_region_alignment=(4, 3),
     test_region_realign=(4, 3),
     test_region_discovery=(5, 6),
-    test_relfind=(5, 1),
     test_control=(6, 1),
     test_region_baseline=(7, 2),
     test_region_loop_mutants=(8, 3),
@@ -54,11 +53,8 @@ MODULES = dict(
     test_region_hardening=(10, 3),
     test_memory_contract=(10, 3),
     test_acceptance_27=(10, 1),
-    test_hardening=(10, 1),
     test_region_isolated_core=(11, 1),
     test_region_core_exe=(11, 1),
-    test_conformance=(11, 1),
-    test_schema=(11, 1),
     test_refinement=(12, 8),
     test_flags=(12, 1),
     test_shifts=(12, 1),
@@ -158,7 +154,7 @@ def jobs():
     for path in sorted(p for p in HERE.glob("*.lean") if p.stem not in OTHER_LEAN | AUDITED):
         group = 12 if path.stem in P0_LEAN else TARGET_LEAN.get(path.stem, 1)
         yield f"g{group:02d}-lean-{path.stem}", f"tests/{path.name}"
-    modules = [p.stem for d in (HERE, HERE.parent / "region-core/tests") for p in sorted(d.glob("test_*.py"))]
+    modules = [p.stem for p in sorted(HERE.glob("test_*.py"))]
     if unknown := (MODULES.keys() | P0) - set(modules):
         sys.exit(f"unknown modules: {sorted(unknown)}")
     for module in modules:

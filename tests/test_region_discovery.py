@@ -2,8 +2,7 @@
 
 Every case runs the real `gmir diff` and `gmir replay --evidence DIR --strict`.
 No test gives the pipeline a relation, an invariant, a rank or a function name.
-The abstract half is `region-core/tests/test_relfind.py`; the Lean half is
-`tests/RegionDiscovery.lean`.
+The abstract half is `tests/RegionDiscovery.lean`.
 """
 from pathlib import Path
 import re
@@ -224,7 +223,7 @@ class RD03(Tables):
 
         This is the mask of LLVM lanes. A write under EXEC, the mask of the hardware lanes, stays out of scope: no generic
         opcode of the pin has it, so it is no GMIR value (docs/verification-scope.md). The abstract case is RD03 of
-        region-core/tests/test_relfind.py.
+        tests/RegionDiscovery.lean.
         """
         self.run_table(discovery_cases.masks())
 

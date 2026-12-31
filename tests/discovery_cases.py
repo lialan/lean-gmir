@@ -1,4 +1,4 @@
-"""MIR pairs for the cases RD03 and RD05 of region-core/tests/test_relfind.py: name -> (old side, new side, expected).
+"""MIR pairs for the cases RD03 and RD05 of tests/RegionDiscovery.lean: name -> (old side, new side, expected).
 
 RD03 has a write for each lane of a fixed-length vector under a mask of LLVM lanes. EXEC is the mask of the hardware lanes, and
 no generic opcode reads it. RD05 reads one address before and after a store to an address that can be the same.

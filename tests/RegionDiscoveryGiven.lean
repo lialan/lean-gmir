@@ -8,7 +8,7 @@ RD01–RD08 of plan 02, section 3.9: "given relations can be checked".
 
 This file is the hand-written Lean half of the acceptance. The relations are
 given, not discovered. The discovered half is `tests/RegionDiscovery.lean`,
-which `region-core/python/region_core/discovery/relfind.py` generates, and
+which the relation search of the retired Python driver wrote, and
 `tests/test_region_discovery.py`. Each section below proves the given
 relation for all inputs and refutes the wrong variants that the row names.
 

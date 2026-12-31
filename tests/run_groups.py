@@ -117,7 +117,7 @@ class Job:
         else:
             # -u: the output of a test cannot come after the last line of unittest.
             self.argv = [sys.executable, "-B", "-S", "-u", "-m", "unittest", "-v", *self.what]
-            self.env = dict(PYTHONPATH="tests:region-core/tests")
+            self.env = dict(PYTHONPATH="tests")
         self.reusable = bool(self.env) and all(x.split(".")[0] in REUSABLE for x in self.what)
 
 

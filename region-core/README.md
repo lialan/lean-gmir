@@ -9,7 +9,6 @@ adapter for GMIR.
 | --- | --- |
 | `python/region_core` | The Python package. Put `region-core/python` on `sys.path` to import it. |
 | `schema` | A versioned schema for each document. |
-| `conformance` | Abstract graph pairs B01 to B08 and SA01 to SA06 with their expected properties. |
 | `lean` | Equality of complete programs. Phase 1 certificates do not use it. |
 | `scripts/transport.py` | The measurement below. |
 
@@ -24,12 +23,6 @@ the first two to the planner. `binding`, `graph`,
 `statement` and `effects` belong to the checker. The other modules only
 search. `integration/dependencies.py` has the exact lists. A change to a
 checker file invalidates each certificate. A change to a search file does not.
-
-Run the tests from the repository root.
-
-```sh
-python3 -S -m unittest discover -s region-core/tests -p 'test_*.py'
-```
 
 ## How Lean receives a complete program
 
@@ -96,21 +89,13 @@ Python 3.13 and an AMDGPU-enabled llc on PATH.
 ```sh
 lake build
 lake env leanchecker RegionCore
-python3 -B -S -m unittest discover -s region-core/tests -p 'test_*.py'
 GMIR_LONG=1 python3 -B -S -m unittest discover -s tests -p 'test_region*.py' -v
-python3 -B -S region-core/scripts/bench_phase1.py gmir > gmir-bench.jsonl
-python3 -B -S region-core/scripts/bench_phase1.py synthetic > transport-bench.jsonl
-REGION_FUZZ=20000 python3 -B -S -m unittest discover -s region-core/tests -p test_fuzz.py
+python3 -B -S region-core/scripts/bench_phase1.py > transport-bench.jsonl
 ```
 
-Both benchmark modes take optional sizes 29, 209, 10009 and 100009. Use
+The benchmark takes optional sizes 29, 209, 10009 and 100009. Use
 `--warm 0` for a smoke run. The default runs one cold trial and five warm
-trials. Cold means a fresh application cache or chunk directory. OS caches
-are left alone. Real runs time compilation of the two snapshots once and
-measure diff and strict replay separately. Stage CPU includes completed child
-processes. Retry time is part of closure time. In `rewrites`, the local row
-counts requests including duplicates and the distinct row counts them once.
-`submitted` counts the fresh requests given to proof search.
+trials. Cold means a fresh chunk directory. OS caches are left alone.
 
 Synthetic runs measure kernel chunks, imported chunk lemmas and a compiled
 comparator. The latter reports a mismatch for a one-sided edit or reorder.

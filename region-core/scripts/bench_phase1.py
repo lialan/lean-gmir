@@ -1,4 +1,4 @@
-"""Measure real GMIR runs or synthetic Lean chunk transport. Run from the repository root."""
+"""Measure synthetic Lean chunk transport. Run from the repository root."""
 import argparse
 import hashlib
 import json
@@ -13,8 +13,6 @@ import time
 import transport
 
 ROOT = transport.ROOT
-GMIR = ROOT / ".lake/build/bin/gmir"
-FIXTURES = ROOT / "tests/gmir/fixtures/24.0.0git"
 
 
 def measure(argv, *, env=None, cwd=ROOT, expected=0):
@@ -36,30 +34,6 @@ print(json.dumps([r.returncode, time.monotonic()-start, usage.ru_utime+usage.ru_
 def emit(**values):
     print(json.dumps(dict(platform=platform.platform(), cpuCount=os.cpu_count(),
                           threads=os.environ.get("LEAN_NUM_THREADS"), **values)), flush=True)
-
-
-def real(folder, size, warm):
-    n = (size - 9) // 2
-    identity = json.loads((FIXTURES / "identity.json").read_text())
-    source = folder / "input.mir"
-    source.write_bytes(subprocess.check_output([sys.executable, ROOT / "tests/gmir/gen_chain.py", str(n)]))
-    before, after = folder / "before.mir", folder / "after.mir"
-    captures = [measure(["llc", *identity["flags"], "-run-pass=" + name, source, "-o", path])
-                for name, path in (("none", before), ("amdgpu-postlegalizer-combiner", after))]
-    env = dict(os.environ, GMIR_CACHE=str(folder / "cache"))
-    for trial in range(warm + 1):
-        out = folder / f"out{trial}"
-        verify = measure([GMIR, "diff", before, after, "--forward", "--output", out], env=env)
-        replay = measure([GMIR, "replay", "--evidence", out, "--strict"], env=env)
-        report = json.loads((out / "report.json").read_text())
-        row = report["functions"]["long_chain"]
-        if row["beforeInstructions"] != size or len(row["regions"]) != 1:
-            raise RuntimeError("unexpected chain size or number of changed regions")
-        timing = json.loads((out / "timing.jsonl").read_text().splitlines()[-1])
-        emit(kind="gmir", instructions=size, trial=trial, capture=captures if trial == 0 else None,
-             verify=verify, strictReplay=replay, stages=timing, composition=None,
-             status=row["status"], local=row["regions"][0], rewrites=report["rewrites"],
-             cache=report["cache"], bindingChecks=row["bindingChecks"])
 
 
 def parts(rows, width):
@@ -131,7 +105,6 @@ def synthetic(folder, size, warm):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode", choices=("gmir", "synthetic"))
     parser.add_argument("sizes", type=int, nargs="*")
     parser.add_argument("--warm", type=int, default=5)
     args = parser.parse_args()
@@ -139,4 +112,4 @@ if __name__ == "__main__":
         parser.error("use a nonnegative warm count and sizes 29 209 10009 100009")
     for size in args.sizes or transport.SIZES:
         with tempfile.TemporaryDirectory() as tmp:
-            (real if args.mode == "gmir" else synthetic)(Path(tmp), size, args.warm)
+            synthetic(Path(tmp), size, args.warm)
