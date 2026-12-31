@@ -1490,7 +1490,10 @@ def contract : MemoryContract := ⟨[]⟩
 theorem verified (s : Regs) (m : MemoryState) :
     fixedExit exitTerm )" << (Opens ? "openCode" : "beforeCode")
       << R"( s m = fixedExit exitTerm afterCode s m := by
-  simp (config := {maxSteps := 500000}) [)"
+  first
+  | exact fixedExit.twin (by decide +kernel) s m
+  | skip
+    simp (config := {maxSteps := 500000}) [)"
       << (Opens ? "openCode" : "beforeCode") << R"(, afterCode)"
       << Definitions
       << R"(, fixedExit.nil, fixedExit.det, fixedExit.store, fixedExit.load, fixedExit.shiftLiteral,
