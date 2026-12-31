@@ -305,14 +305,12 @@ Replay does not do these checks:
 - **`pre` facts are assumed.** The tool does not check that LLVM can prove a
   fact, or that LLVM applies the rewrite only when the fact holds. Facts that
   `gmir analyze` copies from LLVM are also assumptions.
-- **The tool does not check that the `pre` facts can be true together.** If no
+- **`pre` facts that contradict each other give an empty proof.** If no
   input satisfies them, the statement is empty and the result is `PROVED`. For
   example, `pre defined(%x) && zero(%x) && nonzero(%x)` gives `PROVED` for a
-  rewrite of `%x` to `%x + 1`. The reader rejects only some conflicts in one
-  fact, for example an empty range. To test your facts, use `gmir eval` with an input that must
-  satisfy them, and give the known bits of each value. For example,
-  `{"%y": ["00", "00000000"]}` gives a value and its bit pattern. The output
-  field `guard` must be `true`.
+  rewrite of `%x` to `%x + 1`. The verdict and the exit code do not show this. Read the
+  [field `premises`](reference.md#can-the-facts-be-true-together): `contradictory` means that no input
+  with defined values satisfies the facts.
 - **The physical live-in registers of a function are defined.** `gmir diff`,
   `gmir pass` and the other function commands do not check a poison live-in
   register. The section [Poison](#poison) has the rule and its exceptions.

@@ -50,6 +50,18 @@ struct RewriteFunctions {
   V Guard = nullptr;
 };
 RewriteFunctions rewriteFunctions(StringRef Text);
+/// The line of each fact of a rewrite in the order of \p Guard. Empty if the
+/// text has another form.
+A factLines(StringRef Text, const V &Guard);
+/// The facts of a guard in their order.
+A guardFacts(const V &Guard);
+/// Lean source that looks for a defined input that satisfies the facts. Empty
+/// if the facts have no such check.
+std::string premiseQuery(const V &Guard, const A &Widths);
+/// The proof that the input \p Answer satisfies the facts, or that the facts at
+/// the positions \p Answer contradict each other.
+std::string premiseClaim(const V &Guard, const A &Widths, bool Possible,
+                         const A &Answer);
 // Bind one direction of a rewrite on the function path.
 O bindRewriteFunctions(const Options &Opt, StringRef Text, bool Reverse);
 // The status and the reason of a rejected rewrite, or an empty object.

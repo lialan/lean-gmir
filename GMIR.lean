@@ -188,6 +188,8 @@ import GMIR.Licence
 import GMIR.Match
 import GMIR.Reassoc
 import GMIR.Separate.Licence
+import GMIR.Premises
+import GMIR.Separate.Premises
 def GMIR.checkedRules := GMIR.catalog ++ GMIR.integers ++ GMIR.tuples ++
   GMIR.fixedCasts ++ GMIR.fixedSelects ++ GMIR.flagless ++ GMIR.shifts ++ GMIR.comparisons ++ GMIR.conversions ++ GMIR.extended ++ GMIR.maskFolds ++ GMIR.lowRules ++ GMIR.parts ++ GMIR.folds ++ GMIR.narrow ++
   [8,16,32,64].flatMap GMIR.coverFolds ++ GMIR.combined ++ GMIR.trailingRules ++ GMIR.selectRules ++

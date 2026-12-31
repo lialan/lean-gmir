@@ -138,8 +138,34 @@ legalizer patterns](#check-a-legalizer-rewrite).
 | `sdivfits(%x, %y, 32)` | Both inputs are defined and fit signed i32. Division must be safe at both widths |
 | `defined(%x) && zero(%y)` | Both predicates hold |
 
-The tool assumes the `pre` facts. It does not check that they can all be true
-together. See [the assumptions](supported.md#assumptions-behind-a-proved-result).
+The tool assumes the `pre` facts. See
+[the assumptions](supported.md#assumptions-behind-a-proved-result).
+
+#### Can the facts be true together?
+
+A proof says nothing if its facts contradict each other. A result with a proof or a
+counterexample has the field `premises` if the claim has a `pre` fact, known bits on an operand or a
+fact in an interface file. The field changes no verdict and no exit code.
+
+| `status` | Meaning | Other fields |
+| --- | --- | --- |
+| `satisfiable` | The Lean kernel checked one input that satisfies all facts. | `values` has the value of each input lane. For `REFUTED`, `basis` is `counterexample`: the witness satisfies the facts. |
+| `contradictory` | The Lean kernel checked that no input with defined values satisfies the facts. The result says nothing about such an input. | `facts` has the lines that contradict each other, and `core` has their positions in the guard. |
+| `undecided` | The tool has no answer. | `reason` has the cause. If the solver found a contradiction that Lean cannot prove, `facts` has the lines. |
+
+```json
+"premises": {
+  "status": "contradictory",
+  "core": [0, 2],
+  "facts": ["line 2: pre urange(%x, 1, 5)", "line 4: pre urange(%x, 9, 12)"],
+  "reason": "no input with defined values satisfies these facts: the result says nothing about such an input"
+}
+```
+
+The check uses only inputs with defined values, because a poison input satisfies most facts. A solver
+query gives the input or the facts, and Lean then checks a proof without a query. Each of the two steps has
+one sixth of the time of `--lean-seconds`, but at least 10 seconds. A result without a proof and without a
+counterexample does not have the field. The field `premises` of the summary counts the results for each status.
 
 ### The two paths of a rewrite
 
@@ -697,7 +723,8 @@ a different input.
 
 An input can be any value of its type, poison included, unless a `pre` line limits it. A `pre` line
 has the meaning that it has in a rewrite. If the lines contradict each other, each claim is true
-and the status is `PROVED`, as for a rewrite. One file applies to all functions of the pair.
+and the status is `PROVED`, as for a rewrite. The field
+[`premises`](#can-the-facts-be-true-together) shows this. One file applies to all functions of the pair.
 Memory, physical registers, effects and operations without a bit-exact meaning are outside the
 interface.
 
@@ -1003,6 +1030,11 @@ A certificate is a JSON file with the format `NativeRewrite/v1`, or
 | `claim` | The Lean source of the proof or the counterexample |
 | `model` | The digests of the Lean sources of the model |
 | `result` | The status, for `LICENSED` the field `licence`, and for a counterexample the `witness` and the failing `output` |
+
+If the claim has facts, the certificate has the field `premises` with the answer and its Lean proof in `claim`. An
+evidence directory of `gmir diff --interface` has this proof in `premises.lean`. Replay makes the proof
+again from the facts and the recorded answer, compares it, and gives it to Lean. An `undecided` answer has no
+proof, so replay accepts it without a check.
 
 With `--equiv`, the certificate has these fields in `forward` and `reverse`. A direction
 without evidence is `null`. If a time limit ended a direction, the field `open` has the reason. Replay does

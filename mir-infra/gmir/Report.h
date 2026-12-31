@@ -33,6 +33,17 @@ struct Verdict {
                                                              : 0;
     return Timeouts ? 9 : unknown ? 5 : unsupported ? 3 : 7;
   }
+  // Count the answers of the premise checks. A claim without premises has none.
+  static void countPremises(V &Summary, const O &Row) {
+    const auto *Premises = Row.getObject("premises");
+    if (!Premises)
+      return;
+    auto &Counts = *Summary.getAsObject()
+                        ->try_emplace("premises", O{})
+                        .first->second.getAsObject();
+    auto Status = str(*Premises, "status");
+    Counts[Status] = Counts.getInteger(Status).value_or(0) + 1;
+  }
   V summary(unsigned ExpectationRefutations = 0) const {
     static const char *labels[] = {
         "PROVED",  "TOOL_ERROR", "INVALID_INPUT", "UNSUPPORTED", "REFUTED",

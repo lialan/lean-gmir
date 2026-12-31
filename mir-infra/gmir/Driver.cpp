@@ -1587,9 +1587,152 @@ struct Session {
   // names, and makes no new search.
   enum class Paths { Rewrite, Function, Fallback };
 
+  // The answers for the facts of earlier claims, and the claims about facts
+  // that the kernel checked in this process.
+  std::map<std::string, O> PremiseAnswers;
+  std::set<std::string> PremiseClaims;
+
+  // Check that the facts of a claim can be true together. The status is
+  // "satisfiable" or "contradictory" after a check in the kernel, else
+  // "undecided". This changes no verdict. Replay makes no query.
+  O checkPremises(const V &Guard, const A &Widths, const A &Lines,
+                  const O *Saved) {
+    auto Facts = guardFacts(Guard);
+    // Name each line one time, also if it gives facts for many lanes.
+    auto Name = [&](O &Answer, const A &Core) {
+      A Names;
+      for (const auto &Index : Core) {
+        auto I = Index.getAsUINT64().value_or(Facts.size());
+        require(I < Facts.size(), "invalid position of a premise");
+        V Text = Lines.size() == Facts.size() ? Lines[I] : V(bytes(Facts[I]));
+        if (!llvm::is_contained(Names, Text))
+          Names.push_back(std::move(Text));
+      }
+      Answer["facts"] = std::move(Names);
+    };
+    auto Decide = [&](bool Possible, const A &Values) {
+      O Answer{{"status", Possible ? "satisfiable" : "contradictory"},
+               {Possible ? "values" : "core", A(Values)},
+               {"claim", premiseClaim(Guard, Widths, Possible, Values)}};
+      if (!Possible) {
+        Answer["reason"] = "no input with defined values satisfies these "
+                           "facts: the result says nothing about such an input";
+        Name(Answer, Values);
+      }
+      return Answer;
+    };
+    std::string Response;
+    if (Saved) {
+      auto Status = str(*Saved, "status");
+      if (Status == "undecided") {
+        O Answer{{"status", Status}, {"reason", field(*Saved, "reason")}};
+        auto Reason = str(*Saved, "reason");
+        require(!Reason.empty() && !StringRef(Reason).contains('\n'),
+                "invalid reason of an undecided premise check");
+        if (const auto *Core = Saved->getArray("core")) {
+          Answer["core"] = A(*Core);
+          Name(Answer, *Core);
+        }
+        return Answer;
+      }
+      bool Possible = Status == "satisfiable";
+      require(Possible || Status == "contradictory",
+              "invalid status of the premises");
+      auto Answer =
+          Decide(Possible, array(*Saved, Possible ? "values" : "core"));
+      auto Claim = str(Answer, "claim");
+      require(str(*Saved, "claim") == Claim, "premise claim mismatch");
+      if (PremiseClaims.insert(Claim).second)
+        require(replayClaim(Claim, Response, false, opt.LeanSeconds) ==
+                    KernelResult::Checked,
+                "premise claim rejected");
+      return Answer;
+    }
+    auto Query = premiseQuery(Guard, Widths);
+    if (Query.empty())
+      return O{{"status", "undecided"},
+               {"reason", "the tool has no check for these facts"}};
+    auto [It, Fresh] = PremiseAnswers.try_emplace(Query);
+    auto &Answer = It->second;
+    if (!Fresh)
+      return Answer;
+    // The check gets a small part of the time of the claim.
+    unsigned Seconds = std::max(10u, opt.LeanSeconds / 6);
+    auto Open = [&](StringRef Reason) {
+      Answer["status"] = "undecided";
+      Answer["reason"] = Unfinished.empty()
+                             ? Reason.str()
+                             : "the check did not finish in its limit of " +
+                                   std::to_string(Seconds) +
+                                   " seconds, or Lean stopped";
+      Answer.erase("claim");
+      return Answer;
+    };
+    kernel(Query, Response, false, Seconds);
+    auto Values = printedList(Response, "VALUES ");
+    auto Core = printedList(Response, "CORE ");
+    if (!Values && !Core)
+      return Open("the solver gave no answer");
+    Answer = Decide(Values.has_value(), Values ? *Values : *Core);
+    auto Claim = str(Answer, "claim");
+    if (kernel(Claim, Response, false, Seconds) != KernelResult::Checked) {
+      Answer.erase("values");
+      return Open(Values ? "Lean did not accept the input of the solver"
+                         : "the solver found no input with defined values that "
+                           "satisfies these facts, but Lean has no proof");
+    }
+    PremiseClaims.insert(Claim);
+    return Answer;
+  }
+  // The counterexample of a refuted claim satisfies the facts.
+  static O refutedPremises() {
+    return O{{"status", "satisfiable"}, {"basis", "counterexample"}};
+  }
+
+  // Decide a rewrite, and check its facts if the answer has evidence.
   O rewriteGoal(StringRef Text, bool Equiv, const V &Saved, V &Certificate,
                 bool Explain, bool BatchReplay = false,
                 Paths Use = Paths::Rewrite) {
+    V Proof(Saved), Recorded(nullptr);
+    if (auto *Fields = Proof.getAsObject())
+      if (auto *Premises = Fields->get("premises")) {
+        Recorded = std::move(*Premises);
+        Fields->erase("premises");
+      }
+    auto Row = rewriteSides(Text, Equiv, Proof, Certificate, Explain,
+                            BatchReplay, Use);
+    auto *Evidence = Certificate.getAsObject();
+    if (!Evidence)
+      return Row;
+    const auto *Side = Evidence;
+    if (Equiv)
+      Side = Evidence->getObject("forward") ? Evidence->getObject("forward")
+                                            : Evidence->getObject("reverse");
+    // Both directions have the same facts.
+    const auto &Binding = object(*Side, "binding");
+    const auto *Dag = Binding.getObject("dag");
+    const auto *Guard = Dag ? Dag->get("guard") : Binding.get("guard");
+    if (Guard && arr(*Guard)[0] != "true") {
+      const auto &Widths =
+          Dag ? array(*Dag, "inputs") : array(Binding, "widths");
+      auto Premises =
+          str(Row, "status") == "REFUTED"
+              ? refutedPremises()
+              : checkPremises(*Guard, Widths, factLines(Text, *Guard),
+                              Saved == V(nullptr) ? nullptr : &obj(Recorded));
+      (*Evidence)["premises"] = O(Premises);
+      Premises.erase("claim");
+      Row["premises"] = std::move(Premises);
+    }
+    const auto *Rebuilt = Evidence->get("premises");
+    require(Saved == V(nullptr) ||
+                (Rebuilt ? *Rebuilt : V(nullptr)) == Recorded,
+            "premise evidence mismatch");
+    return Row;
+  }
+
+  O rewriteSides(StringRef Text, bool Equiv, const V &Saved, V &Certificate,
+                 bool Explain, bool BatchReplay, Paths Use) {
     auto Decide = [&](bool Reverse, const V &Proof, V &Result) {
       return Use == Paths::Function || usesFunctionPath(Proof)
                  ? functionDirection(Text, Reverse, Proof, Result, Explain)
@@ -2154,6 +2297,8 @@ struct Session {
       Rows.push_back(std::move(Row));
     }
     auto Totals = Summary.summary();
+    for (const auto &Row : Rows)
+      Verdict::countPremises(Totals, obj(Row));
     auto &Counts = *Totals.getAsObject();
     Counts["requestedScope"] = "supplied rewrites";
     Counts["coverage"] = double(num(Counts, "attempted")) / Rows.size();
@@ -2296,10 +2441,51 @@ struct Session {
     }
     Verdict Summary;
     Summary.add(O{{str(Row, "status"), 1}});
-    Row["summary"] = Summary.summary();
+    auto Totals = Summary.summary();
+    Verdict::countPremises(Totals, Row);
+    Row["summary"] = std::move(Totals);
     bool Unsupported = Row.getString("status") == "UNSUPPORTED";
     outs() << V(std::move(Row)) << '\n';
     return opt.strict || (!Replay && Unsupported) ? Summary.status() : 0;
+  }
+  // The lines of an interface apply to each function of the pair, so all the
+  // functions have the same answer and one file with its proof.
+  void interfacePremises(O &Row, StringRef Status, const O &Interface,
+                         const A &Lines) {
+    const auto &Guard = field(Interface, "guard");
+    if (arr(Guard)[0] == "true")
+      return;
+    auto Reverse = Row.getObject("reverse");
+    auto Is = [&](StringRef Verdict) {
+      return Status == Verdict || Row.getString("forwardStatus") == Verdict ||
+             (Reverse && Reverse->getString("status") == Verdict);
+    };
+    if (Is("REFUTED")) {
+      Row["premises"] = refutedPremises();
+      return;
+    }
+    if (!Is("PROVED") && !Is("LICENSED"))
+      return;
+    constexpr StringLiteral File = "premises.lean";
+    O Saved;
+    if (opt.replay) {
+      if (SavedReport == V(nullptr))
+        SavedReport = load(opt.out / "report.json");
+      const auto &Runs = array(obj(SavedReport), "runs");
+      require(Runs.size() == 1, "expected one replay run");
+      Saved = object(object(object(obj(Runs[0]), "functions"), Function),
+                     "premises");
+      if (str(Saved, "status") != "undecided")
+        Saved["claim"] = readFile((opt.out / File.str()).native());
+    }
+    auto Premises = checkPremises(Guard, array(Interface, "widths"), Lines,
+                                  opt.replay ? &Saved : nullptr);
+    if (auto Claim = Premises.getString("claim")) {
+      if (opt.replay || !fs::exists(opt.out / File.str()))
+        artifact(opt, File.str(), *Claim);
+      Premises.erase("claim");
+    }
+    Row["premises"] = std::move(Premises);
   }
   V runOne() {
     SavedReport = nullptr;
@@ -2481,8 +2667,13 @@ struct Session {
     std::set<std::string> seen;
     bool RepeatedFunction = false;
     O InterfaceSpec;
-    if (auto Text = obj(req).getString("interface"))
+    A InterfaceLines;
+    if (auto Text = obj(req).getString("interface")) {
       InterfaceSpec = parseInterface(o, *Text);
+      if (auto *Lines = InterfaceSpec.getArray("lines"))
+        InterfaceLines = std::move(*Lines);
+      InterfaceSpec.erase("lines");
+    }
     for (unsigned i = 0; i < pairs.size(); i++) {
       auto &p = r.pairs[i];
       auto InterfaceGap = InterfaceSpec.empty()
@@ -2897,6 +3088,8 @@ struct Session {
         row["uniqueGoals"] = distinct.size();
         row["regions"] = std::move(results);
       }
+      if (InterfaceSpec.get("guard"))
+        interfacePremises(row, status, InterfaceSpec, InterfaceLines);
       row["status"] = status;
       functions[fn] = std::move(row);
       counts[status] = counts.getInteger(status).value_or(0) + 1;
@@ -2954,6 +3147,8 @@ struct Session {
     Verdict v;
     v.add(counts);
     auto summary = v.summary();
+    for (const auto &Entry : object(run, "functions"))
+      Verdict::countPremises(summary, obj(Entry.second));
     V result = O{{"format", "NativeEvidence/v1"},
                  {"engine", "llvm-cpp"},
                  {"request", sha(bytes(req))},

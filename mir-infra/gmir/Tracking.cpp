@@ -3762,6 +3762,30 @@ RewriteFunctions rewriteFunctions(StringRef Text) {
   return Result;
 }
 
+A factLines(StringRef Text, const V &Guard) {
+  A Lines;
+  if (Text.ltrim().starts_with("{") || isPolicyRewrite(Text))
+    return Lines;
+  DiagnosticPlace Scope;
+  SourceMap Map(Text);
+  SmallVector<StringRef> Facts;
+  SmallVector<unsigned> FactLines;
+  auto Expanded = expandLiterals(Text, Map, 1, Facts, FactLines);
+  Rewrite Rule(Expanded, Map, /*Proof=*/true);
+  if (Rule.Selected)
+    return Lines;
+  Rule.Conditions.append(Facts);
+  Rule.ConditionLines.append(FactLines);
+  std::vector<SourcePlace> Places;
+  if (rewriteGuard(Rule, Map, Places) == Guard)
+    for (const auto &Place : Places) {
+      StringRef Line = Place.Text;
+      Line.consume_front(" at ");
+      Lines.push_back(Line.str());
+    }
+  return Lines;
+}
+
 static void annotateRewrite(const Options &Opt, const O &Function,
                             StringRef Text, ArrayRef<std::string> TargetArgs) {
   DiagnosticPlace Scope;

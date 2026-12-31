@@ -70,7 +70,9 @@ static O entryFacts(const Options &Opt, const A &Names, const A &Inputs,
     return O{{"reason", field(Error, "reason")}};
   }
   const auto &Dag = object(Checked, "dag");
-  return O{{"guard", field(Dag, "guard")}, {"widths", field(Dag, "inputs")}};
+  return O{{"guard", field(Dag, "guard")},
+           {"widths", field(Dag, "inputs")},
+           {"lines", factLines(Text, field(Dag, "guard"))}};
 }
 
 O parseInterface(const Options &Opt, StringRef Text) {
@@ -419,6 +421,7 @@ O bindRewriteFunctions(const Options &Opt, StringRef Text, bool Reverse) {
   auto Interface = parseInterface(Job, Form.Interface);
   if (auto Reason = Interface.getString("reason"))
     return O{{"reason", Reason->str()}};
+  Interface.erase("lines");
   // The driver wrote the interface, so a difference is a defect of the driver
   // and not a property of the file.
   if (field(Interface, "guard") != Form.Guard)
