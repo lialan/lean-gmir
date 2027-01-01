@@ -1280,7 +1280,8 @@ these conditions hold:
   each side has one load, and the new load reads only bytes of the old load. On AMDGPU the new load can read the complete
   [aligned block](#input-form-2-real-llvm-mir) of the old load.
 - Each address of these accesses is one pointer plus constants (`G_PTR_ADD`, `G_CONSTANT`). In a split the constants differ.
-  With one load on each side they are equal. A `COPY` of an address between virtual registers is `UNSUPPORTED`.
+  With one load on each side they are equal, unless the two addresses are constants, for example 0 and 12. A `COPY` of an
+  address between virtual registers is `UNSUPPORTED`.
 - The usual model gives `UNSUPPORTED`.
 
 The Lean kernel checks the rest with `dividedOK` (`GMIR/MemorySplit.lean`): the old side permits each byte, the old accesses
@@ -1313,6 +1314,8 @@ Limits:
 
 - On AMDGPU, the new loads can read the complete [aligned block](#input-form-2-real-llvm-mir) of an old load. If the sides
   differ only in such bytes, the result is `UNKNOWN`. So a load of `s24` that becomes a load of `s32` is `UNKNOWN`.
+- One poison byte in memory makes the complete loaded lane poison. So the result is `UNKNOWN` if a lane of the new load is
+  wider than a lane of the result, for example a load of `<8 x s16>` that becomes a load of `<4 x s32>` and a `G_BITCAST`.
 - A function with `G_ANYEXT`, or with a load that leaves high bits undefined, can be `PROVED` but not `REFUTED`. On the
   old side, this instruction must be the last one before the result. The reason of an `UNKNOWN` then names `G_ANYEXT`.
 - A volatile or atomic access, a store to constant memory, `G_IMPLICIT_DEF` and `G_FREEZE` are `UNSUPPORTED`.
