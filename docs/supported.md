@@ -643,7 +643,7 @@ These limits also apply:
   address spaces 0, 1, 3, 4 (loads only) and 5, and for the AArch64 address space
   0. If a function has a load or a store, a pointer in a different address space
   gives `UNSUPPORTED`. A pointer that an AMDGPU function only stores is an exception: it needs no
-  memory model for its address space.
+  memory model for its address space. A load from address space 6 is a second exception, see the item below.
   On AMDGPU, the function can read the pointer from VGPRs or from SGPRs. A live-in
   has one defined value, so an overlap of two different views is `UNSUPPORTED`.
 - **Pointers as stored values.** An AMDGPU function can store an integral pointer or a vector
@@ -660,6 +660,16 @@ These limits also apply:
   - No access and no `G_PTR_ADD` uses it. The model has no statement about the memory that a loaded pointer names. Such a
     function is `UNSUPPORTED`.
   - The two sides do not have pointers to different address spaces in one result.
+- **Address space 6 (32-bit constant).** A load through such a pointer is a load from
+  address space 4, as in the legalizer of LLVM. The pointer gives the low 32 bits of
+  the address. The function gives the high 32 bits (`highBitsOf32BitAddress` under
+  `machineFunctionInfo`). The MIR parser of LLVM takes a missing key as 0, also if the
+  function has the attribute `"amdgpu-32bit-address-high-bits"`. A sum in address
+  space 6 wraps at 32 bits. A load that goes around the end of address space 6 has
+  undefined behavior. The function must have one block. The only other uses of the
+  pointer are `COPY`, `G_PTRTOINT`, `G_INTTOPTR`, `G_PTR_ADD` without `nusw` and
+  `inbounds`, and a `G_ADDRSPACE_CAST` to address space 4. Each other function with an
+  access in address space 6 is `UNSUPPORTED`, for example with a store or a volatile load.
 - **Flat memory with local or private memory.** A flat pointer (address space 0) can
   name the same byte as a local (3) or private (5) pointer. The model has no
   statement about such an alias. If the two functions together access address space
@@ -669,7 +679,9 @@ These limits also apply:
   The two must be equal, because the type decides which memory the instruction accesses. If they are different, the result is
   `UNSUPPORTED`. LLVM accepts such MIR for a plain access, but only tests that are written by hand usually have it. One form is an
   exception: both functions start with the same volatile load from the same unspecified address, and the claim is about each value that
-  this load can give. Also a pointer in space 4 with a memory operand in space 1, or the reverse, is `UNSUPPORTED`.
+  this load can give. The second exception is a load through the cast of a pointer in address space 6: the legalizer keeps the space 6 in
+  the memory operand, and the pointer has the space 4. The model gives the space 4 to both. Also a pointer in space 4 with a memory
+  operand in space 1, or the reverse, is `UNSUPPORTED`.
   The tool knows the address operand of each operation that a model of the memory accepts, and of `G_PREFETCH`, `G_VASTART` and
   `G_VAARG`. The limit is not for another operation that has a memory operand, for example a barrier. A claim can only say that the two
   sides have the same such operation with the same memory operand, and it has no address.

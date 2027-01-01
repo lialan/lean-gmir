@@ -147,6 +147,44 @@ def reloads(first, last):
 # No global pointer can name private memory. So the store keeps the loaded bytes.
 RELOADS = {"reload_p5_store_p1": reloads(5, 1), "reload_p3_store_p5": reloads(3, 5)}
 RELOADS_WRONG = {"reload_p5_store_p5": reloads(5, 5)}
+
+
+def entry(space, scalar, change=None, pointer=2):
+    """A store through a pointer that one COPY reads from an SGPR or from a VGPR pair."""
+    def body(ty, w):
+        wide, file = space < 3, "sgpr" if scalar else "vgpr"
+        source = f"${file}{pointer}_{file}{pointer + 1}" if wide else f"${file}{pointer}"
+        at = f", addrspace {space}" if space else ""
+        return [f"%x:_(p{space}) = COPY {source}", "%v:_(s32) = COPY $vgpr1",
+                *([f"%k:_(s32) = G_CONSTANT i32 {change}", "%n:_(s32) = G_ADD %v, %k"] if change is not None else []),
+                f"G_STORE %{'v' if change is None else 'n'}(s32), %x(p{space}) :: (store (s32){at})", "SI_RETURN"]
+    return body
+
+
+def scalar_load(change=None):
+    """A load through a pointer in two SGPRs."""
+    def body(ty, w):
+        lines = ["%x:_(p1) = COPY $sgpr2_sgpr3", "%a:_(s32) = G_LOAD %x(p1) :: (load (s32), addrspace 1)"]
+        if change is not None:
+            lines += [f"%k:_(s32) = G_CONSTANT i32 {change}", "%b:_(s32) = G_OR %a, %k"]
+        return [*lines, f"$vgpr0 = COPY %{'a' if change is None else 'b'}(s32)", "SI_RETURN implicit $vgpr0"]
+    return body
+
+
+# One side has an addition of zero, and the wrong side changes the value or the pointer register.
+RELOADS |= {
+    "reload_entry_p0": (0, 64, entry(0, False, 0), entry(0, False)),
+    **{f"reload_scalar_p{space}": (space, 32 if space > 2 else 64, entry(space, True, 0), entry(space, True)) for space in (0, 1, 3, 5)},
+    "reload_scalar_load": (1, 64, scalar_load(0), scalar_load()),
+}
+RELOADS_WRONG |= {
+    "reload_entry_p0": (0, 64, entry(0, False), entry(0, False, 1)),
+    "reload_scalar_p1": (1, 64, entry(1, True), entry(1, True, pointer=4)),
+    "reload_scalar_p3": (3, 32, entry(3, True), entry(3, True, pointer=3)),
+    "reload_scalar_load": (1, 64, scalar_load(), scalar_load(1)),
+}
+
+
 def only(space):
     """One side that uses only one address space."""
     def body(ty, w):
@@ -229,12 +267,69 @@ def load(ty, w):
     return [*add("a", "x", ty, w, 4), "%r:_(s32) = G_LOAD %a(p2) :: (load (s32), addrspace 2)"]
 
 
+# The upper half of each address in address space 6. The MIR parser reads it only from the key under `machineFunctionInfo`.
+HIGH = -32768
+
+
+def short(op="G_LOAD", size=32, align=None, pointer="x", offset=0):
+    """A load through a pointer in address space 6."""
+    def body(ty, w):
+        lines = add("a", pointer, ty, w, offset) if offset else []
+        at = f", align {align}" if align else ""
+        return [*lines, f"%r:_(s32) = {op} %{'a' if offset else pointer}(p6) :: (load (s{size}){at}, addrspace 6)"]
+    return body
+
+
+def joined(op="G_LOAD", size=32, align=None, pointer="x", offset=0, late=0, high=HIGH):
+    """The same load after the legalizer. `offset` is a sum with 32 bits, and `late` is a sum with 64 bits."""
+    def body(ty, w):
+        lines = add("a", pointer, ty, w, offset) if offset else []
+        lines.append(f"%j:_(s32) = G_PTRTOINT %{'a' if offset else pointer}(p6)")
+        lines += ["%l:_(s64) = G_ZEXT %j(s32)"] if high is None else [f"%h:_(s32) = G_CONSTANT i32 {high}", "%l:_(s64) = G_MERGE_VALUES %j(s32), %h(s32)"]
+        at = f", align {align}" if align else ""
+        return [*lines, "%q:_(p4) = G_INTTOPTR %l(s64)", *(add("p", "q", "p4", 64, late) if late else []),
+                f"%r:_(s32) = {op} %{'p' if late else 'q'}(p4) :: (load (s{size}){at}, addrspace 6)"]
+    return body
+
+
+def cast(ty, w):
+    return ["%p:_(p4) = G_ADDRSPACE_CAST %x(p6)", "%r:_(s32) = G_LOAD %p(p4) :: (load (s32), addrspace 6)"]
+
+
+SHORT = {
+    "load_p6": (6, 32, short(), joined()),
+    "load_sext": (6, 32, short("G_SEXTLOAD", 8), joined("G_SEXTLOAD", 8)),
+    "load_zext": (6, 32, short("G_ZEXTLOAD", 16), joined("G_ZEXTLOAD", 16)),
+    # The last address of the access can be after the end of address space 6 only if the alignment is too small.
+    "load_unaligned": (6, 32, short("G_SEXTLOAD", 16, 1), joined("G_SEXTLOAD", 16, 1)),
+    "load_offset": (6, 32, short(offset=8), joined(offset=8)),
+    "load_cast": (6, 32, short(), cast),
+}
+SHORT_ZERO = {"load_low": (6, 32, short(), joined(high=None)), "load_low_sext": (6, 32, short("G_SEXTLOAD", 8), joined("G_SEXTLOAD", 8, high=None))}
+SHORT_WRONG = {
+    "load_sext_to_zext": (6, 32, short("G_SEXTLOAD", 8), joined("G_ZEXTLOAD", 8)),
+    "load_zext_to_sext": (6, 32, short("G_ZEXTLOAD", 16), joined("G_SEXTLOAD", 16)),
+    "load_high_bits": (6, 32, short(), joined(high=None)),
+    "load_other_high_bits": (6, 32, short(), joined(high=HIGH + 1)),
+    "load_pointer": (6, 32, short(), joined(pointer="y")),
+    # The sum in address space 6 has 32 bits, and the sum in address space 4 goes to the next high bits.
+    "load_carry": (6, 32, short(offset=8), joined(late=8)),
+}
+# Only the access in address space 6 is undefined for the last address, and it is on the new side.
+SHORT_END = {"load_end": (6, 32, joined("G_ZEXTLOAD", 16, 1), short("G_ZEXTLOAD", 16, 1))}
+
+
 OPEN = {
     "cast_p3_to_p5": (3, 32, other_space("%z:_(p5) = G_ADDRSPACE_CAST %x(p3)"), "unsupported pointer use"),
     "store_p3_to_p5": (3, 32, store("integer"), "unresolved effect"),
     "fat_p7": (7, 160, copy, "non-integral pointer in address space 7"),
     "resource_p8": (8, 128, copy, "non-integral pointer in address space 8"),
     "load_p2": (2, 32, load, "no memory model for address space 2"),
+    "store_p6": (6, 32, store("integer"), "no memory model for address space 6"),
+    "load_volatile_p6": (6, 32, lambda ty, w: [line.replace("(load", "(volatile load") for line in short()(ty, w)],
+                         "no memory model for address space 6"),
+    # The memory operand says address space 6, but the address does not come from such a pointer.
+    "load_p4_as_p6": (6, 32, short(), "no memory model for address space 6"),
 }
 
 
@@ -244,7 +339,10 @@ def function(name, space, w, body, gpu):
     n = w // 32
     if name.startswith(("store", "reload", "extend")):
         inputs = {"store": "", "reload": ", $vgpr1, " + PAIR, "extend": ", $vgpr1, $vgpr2, $vgpr3"}
-        lines = ["liveins: $vgpr0" + inputs[name.split("_")[0]], *body(ty, w)]
+        live = "$vgpr0" + inputs[name.split("_")[0]]
+        if name.startswith("reload_scalar"):
+            live = "$vgpr1, $sgpr2_sgpr3" + ", $sgpr4_sgpr5" * (w == 64)
+        lines = ["liveins: " + live, *body(ty, w)]
         return f"---\nname: {name}\nbody: |\n  bb.0:\n" + "".join(f"    {line}\n" for line in lines) + "...\n"
     if gpu:
         reg = lambda k: "$" + "_".join(f"vgpr{i}" for i in range(k * n, (k + 1) * n))
@@ -258,7 +356,7 @@ def function(name, space, w, body, gpu):
     return f"---\nname: {name}\nbody: |\n  bb.0:\n" + "".join(f"    {line}\n" for line in lines) + "...\n"
 
 
-def diff(cases, out, code, gpu='"target-cpu"="gfx1100"'):
+def diff(cases, out, code, gpu='"target-cpu"="gfx1100"', high=0):
     paths = []
     triple = "amdgcn-amd-amdhsa" if gpu else "aarch64"
     for side in (0, 1):
@@ -266,6 +364,8 @@ def diff(cases, out, code, gpu='"target-cpu"="gfx1100"'):
         text += "".join(f"  define void @{n}(){' #0' if gpu else ''} {{ ret void }}\n" for n in cases)
         text += (f"  attributes #0 = {{ {gpu} }}\n" if gpu else "") + "...\n"
         text += "".join(function(name, space, w, bodies[side], gpu) for name, (space, w, *bodies) in cases.items())
+        if high:
+            text = text.replace("\nbody: |", f"\nmachineFunctionInfo:\n  highBitsOf32BitAddress: {high & 0xffffffff}\nbody: |")
         paths.append(Path(f"{out}-{side}.mir"))
         paths[-1].write_text(text)
     proc = subprocess.run([gm, "diff", *paths, "--forward", "--strict-ci", "--output", out], capture_output=True, text=True)
@@ -293,7 +393,8 @@ def check_wrong(rows):
     assert x != y and (old, new) == (y, x), rows["equal_p3"]["witness"]
 
 
-names = [Path(f"spaces-{part}") for part in ("gpu", "wrong", "arm", "reload", "reload-wrong", "extend", "extend-wrong")]
+names = [Path(f"spaces-{part}") for part in ("gpu", "wrong", "arm", "reload", "reload-wrong", "extend", "extend-wrong",
+                                             "short", "short-zero", "short-wrong")]
 WAVE32 = '"target-cpu"="gfx1250" "target-features"="+wavefrontsize32"'
 if sys.argv[1] == "prove":
     check_lists()
@@ -304,6 +405,12 @@ if sys.argv[1] == "prove":
     check_right(diff(EXTENDS, names[5], 0, WAVE32))
     for name, row in [*diff(RELOADS_WRONG, names[4], 4, WAVE32).items(), *diff(EXTENDS_WRONG, names[6], 4, WAVE32).items()]:
         assert (row["status"], row["scope"], row["theorem"]) == ("REFUTED", "Function", "programVerified"), (name, row)
+    check_right(diff(SHORT, names[7], 0, WAVE32, HIGH))
+    check_right(diff(SHORT_ZERO, names[8], 0, WAVE32))
+    for name, row in diff(SHORT_WRONG, names[9], 4, WAVE32, HIGH).items():
+        assert (row["status"], row["scope"], row["theorem"]) == ("REFUTED", "Function", "programVerified"), (name, row)
+    row = diff(SHORT_END, Path("spaces-short-end"), 5, WAVE32, HIGH)["load_end"]
+    assert (row["status"], row["reason"]) == ("UNKNOWN", "kernel did not discharge the complete claim"), row
     for name, row in diff(MIXED, Path("spaces-mixed"), 3, WAVE32).items():
         space = MIXED[name][0]
         assert (row["status"], row["reason"]) == ("UNSUPPORTED", f"address spaces 0 and {space} can name the same memory"), (name, row)
@@ -317,6 +424,10 @@ if sys.argv[1] == "prove":
     cases = {name: (space, w, body, changed(body)) for name, (space, w, body, _) in OPEN.items()}
     # The new side stores to the same number in a different memory.
     cases["store_p3_to_p5"] = (3, 32, store("integer"), store("integer", space=5))
+    cases["store_p6"] = (6, 32, store("offset"), store("integer"))
+    cases["load_p4_as_p6"] = (6, 32, short(), lambda ty, w: [
+        "%i:_(s32) = COPY $vgpr0", "%l:_(s64) = G_ZEXT %i(s32)", "%p:_(p4) = G_INTTOPTR %l(s64)",
+        "%r:_(s32) = G_LOAD %p(p4) :: (load (s32), addrspace 6)"])
     rows = diff(cases, Path("spaces-open"), 3)
     for name, row in rows.items():
         assert (row["status"], row["reason"]) == ("UNSUPPORTED", OPEN[name][-1]), (name, row)

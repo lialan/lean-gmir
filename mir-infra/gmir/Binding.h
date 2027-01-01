@@ -288,6 +288,10 @@ std::optional<ExpandedPair> selectDivided(const Pair &P, const O &Analysis);
 // function loads such a pointer. An address keeps its pointer type.
 std::optional<ExpandedPair> selectPointerValues(const Pair &P,
                                                 const O &Analysis);
+// The pair with each load from address space 6 as a load from address space 4,
+// if the two sides have no other use of these pointers that needs a model.
+std::optional<ExpandedPair> expandShortPointers(const Pair &P,
+                                                const O &Analysis);
 // The number of an instruction and the reason, if a value that depends on a
 // register without a value has more than one use, and splitUndefined does not
 // give each use another value.

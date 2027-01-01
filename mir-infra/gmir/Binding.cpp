@@ -1882,6 +1882,17 @@ static V bindFlags(const Pair &P, const O &Analysis, O &Location,
   return Checked;
 }
 
+static V bindPointers(const Pair &P, const O &Analysis, O &Location,
+                      StringRef Profile, bool ComposeRegions) {
+  auto Expanded = expandShortPointers(P, Analysis);
+  if (!Expanded)
+    return bindFlags(P, Analysis, Location, Profile, ComposeRegions);
+  auto Binding = bindFlags(Expanded->Pairing, Expanded->Analysis, Location,
+                           Profile, /*ComposeRegions=*/false);
+  restoreLocation(Binding, Location, *Expanded, P);
+  return Binding;
+}
+
 // Are the two functions equal if each virtual register has the number of its
 // first operand? This test is trusted: bindGMIR uses it to select a claim for
 // two equal functions (docs/supported.md).
@@ -2063,9 +2074,11 @@ static std::optional<unsigned> addressOperand(StringRef Name, unsigned Access) {
 // accesses, and most models read the memory operand. So a claim needs equal
 // address spaces. The verifier of LLVM has this rule only for the block
 // operations. One real pass does not keep the two equal: the legalizer makes a
-// pointer of the space 6 a pointer of the space 4. No model has the space 6.
-// Return the first instruction of an AMDGPU function that does not obey the
-// rule.
+// pointer of the space 6 a pointer of the space 4. bindGMIR() gives the facts
+// after expandShortPointers() if this function accepts the pair: each access
+// through the cast of such a pointer then has the space 4 in the type and in
+// the memory operand. Return the first instruction of an AMDGPU function that
+// does not obey the rule.
 static std::optional<std::pair<unsigned, std::string>>
 findSpaceError(const O &Facts) {
   if (!Triple(str(Facts, "triple")).isAMDGCN())
@@ -2224,6 +2237,7 @@ static bool isBound(const V &Binding) {
 V bindGMIR(const Pair &P, const O &Analysis, O &Location, StringRef Profile,
            bool ComposeRegions) {
   UndefinedReading Readings[2];
+  bool Divides = false;
   auto Bind = [&](bool EveryOld, bool EveryNew, O &Place) -> V {
     UndefinedReading Again[2];
     auto Split = splitUndefined(P, Analysis, {EveryOld, EveryNew}, Again);
@@ -2231,7 +2245,8 @@ V bindGMIR(const Pair &P, const O &Analysis, O &Location, StringRef Profile,
       for (unsigned Side : {0u, 1u})
         Readings[Side] = Again[Side];
     if (!Split)
-      return bindFlags(P, Analysis, Place, Profile, ComposeRegions);
+      return bindPointers(P, Analysis, Place, Profile, ComposeRegions);
+    Divides = true;
     if (!Split->Unsupported.empty()) {
       Place = std::move(Split->Location);
       return O{{"kind", "UNSUPPORTED"}, {"reason", Split->Unsupported}};
@@ -2266,11 +2281,21 @@ V bindGMIR(const Pair &P, const O &Analysis, O &Location, StringRef Profile,
   // that this load can give. LLVM's tests have it with a memory operand that
   // does not name the space of the pointer.
   bool SameRead = Memory && Memory->getString("model") == "volatile-fp-choice";
+  auto Differs = [](const UndefinedReading &R) { return R.Every || R.Trap; };
+  // The expansion refuses a pair with another access to the space 6, and then
+  // this check reads the captured functions. It also reads them if a claim can
+  // be about the functions from splitUndefined(), which have no expansion.
+  std::optional<ExpandedPair> Short;
+  if (!Divides && !Differs(Readings[0]) && !Differs(Readings[1]))
+    Short = expandShortPointers(P, Analysis);
+  const Pair &Accesses = Short ? Short->Pairing : P;
   for (bool New : {false, true})
-    if (auto Error = SameRead ? std::nullopt
-                              : findSpaceError(object(obj(New ? P.now : P.old),
-                                                      "facts"))) {
-      Locate(New, Error->first);
+    if (auto Error =
+            SameRead
+                ? std::nullopt
+                : findSpaceError(object(
+                      obj(New ? Accesses.now : Accesses.old), "facts"))) {
+      Locate(New, Short ? Short->Origin[New].at(Error->first) : Error->first);
       return O{{"kind", "UNSUPPORTED"}, {"reason", Error->second}};
     }
   // bindRegisterBytes counts the uses of each byte.
@@ -2285,7 +2310,6 @@ V bindGMIR(const Pair &P, const O &Analysis, O &Location, StringRef Profile,
                {"reason", str(object(Location, "instruction"), "mnemonic") +
                               ": " + Shared->second}};
     }
-  auto Differs = [](const UndefinedReading &R) { return R.Every || R.Trap; };
   if (!Differs(Readings[0]) && !Differs(Readings[1]))
     return Binding;
   bool New = !Differs(Readings[0]);

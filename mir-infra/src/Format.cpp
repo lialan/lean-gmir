@@ -243,7 +243,7 @@ unsigned snapshotVersion(const O &Facts) {
   unsigned Number;
   require(Version.consume_front("MachineSnapshot/v") &&
               !Version.starts_with("0") && !Version.getAsInteger(10, Number) &&
-              Number >= 1 && Number <= 21,
+              Number >= 1 && Number <= 22,
           "snapshot version");
   return Number;
 }
@@ -328,6 +328,8 @@ static void checkSnapshot(const O &S) {
         }
       }
       num(GPU, "waveSize");
+      if (Version >= 22)
+        num(GPU, "constant32High");
       num(GPU, "ldsSize");
       num(GPU, "ldsLimit");
       str(GPU, "dynamicAlign");

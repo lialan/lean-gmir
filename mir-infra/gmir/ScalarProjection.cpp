@@ -545,7 +545,8 @@ bool Scalar::project(const Graph &g, bool old, A &results, std::string &ret) {
     if (mi.get("ranges")) {
       for (const auto &Arg : a) {
         unsigned Reg = num(obj(Arg), "vreg");
-        if (!Straight || !values.count(Reg) || !pointers.count(Reg))
+        if (!Straight || !values.count(Reg) ||
+            (!pointers.count(Reg) && !mi.get("shortPointer")))
           return fail("pointer of a block operation");
       }
       source.push_back(A{i, "ranges"});
