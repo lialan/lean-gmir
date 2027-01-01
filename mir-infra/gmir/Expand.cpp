@@ -2994,6 +2994,12 @@ std::optional<ExpandedPair> expandShortPointers(const Pair &P,
     moveGaps(Analysis, E, Side, Gaps);
     Result.Origin[Side] = E.Origin;
     V &Endpoint = Side ? Result.Pairing.now : Result.Pairing.old;
+    // The model of a load accepts a pointer in a VGPR only after the bank
+    // selection. Before it, a bank for the new pointer would refuse the pair.
+    auto Properties = str(Facts, "properties");
+    if (StringRef(Properties).contains("Legalized") &&
+        StringRef(Properties).contains("RegBankSelected"))
+      E.addBanks();
     auto Steps = E.finish();
     // The address is a computed value.
     Steps["straightMemory"] = true;

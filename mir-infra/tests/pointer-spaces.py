@@ -319,6 +319,50 @@ SHORT_WRONG = {
 SHORT_END = {"load_end": (6, 32, joined("G_ZEXTLOAD", 16, 1), short("G_ZEXTLOAD", 16, 1))}
 
 
+def banked(body, reg="$vgpr0", lines=(), **banks):
+    """The body after bank selection. `banks` has each register that is not in a VGPR. The address %x is a COPY of `reg`."""
+    def result(ty, w):
+        text = "\n".join([*(lines or [f"%x:_(p6) = COPY {reg}"]), *body(ty, w)])
+        for name, bank in banks.items():
+            assert f"%{name}:_(" in text, name
+            text = text.replace(f"%{name}:_(", f"%{name}:{bank}(")
+        return text.replace(":_(", ":vgpr(").split("\n")
+    return result
+
+
+def kept(ty, w):
+    """The address stays in address space 6. Only an unused constant is new."""
+    return [*short()(ty, w), "%n:_(s32) = G_CONSTANT i32 0"]
+
+
+MOVED = ["%v:_(p6) = COPY $vgpr0", "%x:_(p6) = COPY %v(p6)"]
+SGPR = {"x": "sgpr", "j": "sgpr", "h": "sgpr", "l": "sgpr", "q": "sgpr"}
+# A function with a name that ends in `_before` has banks, but not the property RegBankSelected.
+BANKED = {
+    "load_vgpr": (banked(short()), banked(joined())),
+    "load_vgpr_offset": (banked(short(offset=8)), banked(joined(offset=8))),
+    "load_vgpr_unaligned": (banked(short("G_SEXTLOAD", 16, 1)), banked(joined("G_SEXTLOAD", 16, 1))),
+    "load_vgpr_kept": (banked(short()), banked(kept)),
+    "load_vgpr_kept_before": (banked(short()), banked(kept)),
+    # A uniform address and one load for each lane.
+    "load_sgpr_kept": (banked(short(), "$sgpr0", x="sgpr"), banked(kept, "$sgpr0", x="sgpr")),
+}
+BANKED_WRONG = {
+    "load_high_bits": (banked(short()), banked(joined(high=None))),
+    "load_sgpr_sext_to_zext": (banked(short("G_SEXTLOAD", 8), "$sgpr0", x="sgpr"), banked(short("G_ZEXTLOAD", 8), "$sgpr0", x="sgpr")),
+}
+BANKED_OPEN = {
+    "load_result": (banked(short(), "$sgpr0", x="sgpr", r="sgpr"), banked(joined(), "$sgpr0", **SGPR, r="sgpr"),
+                    "SGPR result of a memory access"),
+    # This pair is right, but the list of operations with an SGPR result does not have G_PTRTOINT.
+    "load_sgpr": (banked(short(), "$sgpr0", x="sgpr"), banked(joined(), "$sgpr0", **SGPR),
+                  "SGPR result of an operation that is not known to be uniform: G_PTRTOINT"),
+    "load_moved": (banked(short()), banked(joined(), lines=MOVED, **SGPR), "lane-varying input to scalar bank"),
+    "load_moved_before": (banked(short()), banked(joined(), lines=MOVED, **SGPR), "lane-varying input to scalar bank"),
+    "load_moved_word": (banked(short()), banked(joined(), j="sgpr"), "lane-varying input to scalar bank"),
+}
+
+
 OPEN = {
     "cast_p3_to_p5": (3, 32, other_space("%z:_(p5) = G_ADDRSPACE_CAST %x(p3)"), "unsupported pointer use"),
     "store_p3_to_p5": (3, 32, store("integer"), "unresolved effect"),
@@ -333,8 +377,16 @@ OPEN = {
 }
 
 
+def banked_function(name, lines):
+    text = "".join(f"    {line}\n" for line in ["liveins: $sgpr0, $vgpr0", *lines, "$vgpr0 = COPY %r(s32)", "S_ENDPGM 0, implicit $vgpr0"])
+    selected = "" if name.endswith("_before") else "legalized: true\nregBankSelected: true\n"
+    return f"---\nname: {name}\n{selected}body: |\n  bb.0:\n{text}...\n"
+
+
 def function(name, space, w, body, gpu):
     ty = f"p{space}"
+    if any(f":{bank}(" in line for bank in ("sgpr", "vgpr") for line in body(ty, w)):
+        return banked_function(name, body(ty, w))
     out = "s32" if name.startswith("load") else "p5" if name.startswith("cast") else ty
     n = w // 32
     if name.startswith(("store", "reload", "extend")):
@@ -394,7 +446,7 @@ def check_wrong(rows):
 
 
 names = [Path(f"spaces-{part}") for part in ("gpu", "wrong", "arm", "reload", "reload-wrong", "extend", "extend-wrong",
-                                             "short", "short-zero", "short-wrong")]
+                                             "short", "short-zero", "short-wrong", "short-bank", "short-bank-wrong")]
 WAVE32 = '"target-cpu"="gfx1250" "target-features"="+wavefrontsize32"'
 if sys.argv[1] == "prove":
     check_lists()
@@ -409,6 +461,12 @@ if sys.argv[1] == "prove":
     check_right(diff(SHORT_ZERO, names[8], 0, WAVE32))
     for name, row in diff(SHORT_WRONG, names[9], 4, WAVE32, HIGH).items():
         assert (row["status"], row["scope"], row["theorem"]) == ("REFUTED", "Function", "programVerified"), (name, row)
+    with_space = lambda rows: {name: (6, 32, *row[:2]) for name, row in rows.items()}
+    check_right(diff(with_space(BANKED), names[10], 0, WAVE32, HIGH))
+    for name, row in diff(with_space(BANKED_WRONG), names[11], 4, WAVE32, HIGH).items():
+        assert (row["status"], row["scope"], row["theorem"]) == ("REFUTED", "Function", "programVerified"), (name, row)
+    for name, row in diff(with_space(BANKED_OPEN), Path("spaces-short-bank-open"), 3, WAVE32, HIGH).items():
+        assert (row["status"], row["reason"]) == ("UNSUPPORTED", BANKED_OPEN[name][-1]), (name, row)
     row = diff(SHORT_END, Path("spaces-short-end"), 5, WAVE32, HIGH)["load_end"]
     assert (row["status"], row["reason"]) == ("UNKNOWN", "kernel did not discharge the complete claim"), row
     for name, row in diff(MIXED, Path("spaces-mixed"), 3, WAVE32).items():

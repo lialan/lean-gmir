@@ -679,6 +679,9 @@ These limits also apply:
   pointer are `COPY`, `G_PTRTOINT`, `G_INTTOPTR`, `G_PTR_ADD` without `nusw` and
   `inbounds`, and a `G_ADDRSPACE_CAST` to address space 4. Each other function with an
   access in address space 6 is `UNSUPPORTED`, for example with a store or a volatile load.
+  After the bank selection, the address of the load can be in an SGPR or a VGPR, and the
+  result must be in a VGPR. The bank rule refuses a `G_PTRTOINT` with an SGPR result, so the
+  form that the legalizer makes is `UNSUPPORTED` if its address is in an SGPR.
 - **Flat memory with local or private memory.** A flat pointer (address space 0) can
   name the same byte as a local (3) or private (5) pointer. The model has no
   statement about such an alias. If the two functions together access address space
