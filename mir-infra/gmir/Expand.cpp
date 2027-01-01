@@ -3192,7 +3192,7 @@ static std::optional<ExpandedPair::ObjectRows> takeInBounds(O &Facts,
   auto Define = Addresses.definition(Root);
   if (!Define)
     return std::nullopt;
-  ExpandedPair::ObjectRows Result{*Define, {}, {}};
+  ExpandedPair::ObjectRows Result{*Define, {}, {}, {}, {}};
   for (auto [I, Row] : llvm::enumerate(*Facts.getArray("mi"))) {
     auto &MI = *Row.getAsObject();
     if (str(MI, "mnemonic") != "G_PTR_ADD" || !num(MI, "flags"))
@@ -3207,8 +3207,16 @@ static std::optional<ExpandedPair::ObjectRows> takeInBounds(O &Facts,
     auto Base = PlainAddresses::source(MI, 1);
     if (!Base || Addresses.place(*Base).first != Root)
       return std::nullopt;
-    if (Used)
+    if (Used) {
       Result.InBounds.push_back(I);
+      // An offset of 0 has no condition.
+      auto Sum = PlainAddresses::source(MI, 0);
+      auto End = Sum ? Addresses.place(*Sum) : std::pair(Root, uint64_t(0));
+      auto Start = Addresses.place(*Base);
+      if (Sum && End.first == Root && End != Start)
+        for (uint64_t Offset : {Start.second, End.second})
+          Result.Ends.emplace_back(Offset, 0);
+    }
     // LangRef, getelementptr: inbounds implies nusw.
     MI["flags"] = Flags & ~(unsigned(MachineInstr::InBounds) |
                             unsigned(MachineInstr::NoUSWrap));
@@ -3259,6 +3267,8 @@ std::optional<ExpandedPair> selectDivided(const Pair &P, const O &Analysis) {
                                Sides[Side]->front().Root);
       if (!Rows)
         return std::nullopt;
+      for (const auto &Access : *Sides[Side])
+        Rows->Accesses.emplace_back(Access.Offset, Access.Bytes);
       (*Result.Object)[Side] = std::move(*Rows);
     }
   }

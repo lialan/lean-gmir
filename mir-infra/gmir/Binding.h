@@ -212,6 +212,9 @@ const A *opaquePrograms(const O &Binding);
 // The registers of a claim with the inputs of the function, and the two
 // registers with the bounds of an object.
 inline constexpr unsigned EntryBase = 1 << 20, ObjectBase = 1 << 21;
+// A counterexample states an object with less than this number of bytes. The
+// kernel looks at each byte, and 5000 bytes need about one second.
+inline constexpr unsigned ObjectLimit = 1 << 14;
 struct ExpandedPair {
   Pair Pairing;
   O Analysis, Location;
@@ -228,9 +231,12 @@ struct ExpandedPair {
   std::string Unproved;
   // The divided form with `inbounds`, for each side: the instruction that
   // defines the pointer, the sums with `inbounds`, and the sums with a flag.
+  // `Ends` and `Accesses` have ranges that the object contains if the side has
+  // no undefined behavior: the offset from the pointer and the size.
   struct ObjectRows {
     unsigned Root;
     std::vector<unsigned> InBounds, Kept;
+    std::vector<std::pair<uint64_t, uint64_t>> Ends, Accesses;
   };
   std::optional<std::array<ObjectRows, 2>> Object;
 };

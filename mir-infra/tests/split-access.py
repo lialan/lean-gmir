@@ -108,6 +108,12 @@ STORES = {
     "store_volatile": ([store("x", "s32", volatile="volatile ")], [*high(), *at(2), DOWN, UP], S, None),
 }
 IN = "nuw inbounds "
+
+
+def far(offset, high="%b", low="%a"):
+    return [LOW, *at(offset, "t", "inbounds "), *at(2 - offset, base="%t"), HIGH, *join(high, low)]
+
+
 # The flag inbounds (GMIR/MemoryObjects.lean). An old access of n bytes at %p shows that %p + k is in the object for 0 <= k <= n. A
 # counterexample states the object, and each flag of its new side holds.
 OBJECTS = {
@@ -134,9 +140,14 @@ OBJECTS = {
     "in_past": (WHOLE, [LOW, *at(5, "t", "inbounds "), *at(-3, base="%t"), HIGH, *join()], N, P),
     "in_before": (WHOLE, [LOW, *at(-1, "t", "inbounds "), *at(3, base="%t"), HIGH, *join()], N, P),
     "in_wraps": (WHOLE, [LOW, *at(4, "t", "inbounds "), *at(-2, flags=IN, base="%t"), HIGH, *join()], N, P),
+    # The object of a counterexample has less than 16384 bytes and contains both ends of a sum with inbounds.
+    "in_far": (WHOLE, far(5000, "%a", "%b"), R, R),
+    "in_far_right": (WHOLE, far(5000), N, P),
+    "in_too_far": (WHOLE, far(20000, "%a", "%b"), N, N),
     # The object of a counterexample contains the aligned block of the old load.
     "in_block": (SHORTER, [LOW, *at(2, flags=IN), HIGH, *join()[:2], *MASKED], N, P),
     "in_extended": (SMALL, [load("a", "s16", **SHORT), *at(2, flags=IN), load("b", "s8", base="%q"), *join()], P, None),
+    "in_extended_wrong": (SMALL, [load("a", "s16", **SHORT), *at(2, flags=IN), load("b", "s8", base="%q"), *join(by=8)], N, None),
     # A sum without a use has no effect.
     "in_unused": (WHOLE, [LOW, *at(2, flags=IN), HIGH, *join(), *at(9, "t", "inbounds ")], P, P),
     # The claim has one object, for the pointer of the accesses.
@@ -222,8 +233,12 @@ def check(target, report):
             assert bool(objects) == (side.get("status") == R and name in OBJECTS | OBJECT_STORES), (name, side)
         if name in ("block", "in_block") and found[0] == N:
             assert "aligned block" in row["reason"], row
-        if name in ("in_past", "in_before", "in_wraps", "in_base", "in_store_past"):
-            assert "G_PTR_ADD with inbounds" in row["reason"], row
+        if name in ("in_past", "in_before", "in_wraps", "in_base", "in_store_past", "in_far_right"):
+            assert "G_PTR_ADD with inbounds" in row["reason"] and "16384" not in row["reason"], row
+        if name in ("extended_wrong", "in_extended_wrong", "block_extended"):
+            assert "undefined high bits" in row["reason"], row
+        if name == "in_too_far":
+            assert all("less than 16384 bytes" in side["reason"] and "need 20000 bytes" in side["reason"] for side in (row, row["reverse"])), row
 
 
 if __name__ == "__main__" and sys.argv[1] == "prove":

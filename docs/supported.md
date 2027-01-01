@@ -1164,10 +1164,13 @@ A counterexample states one object, in the field [`inputPremises`](reference.md)
 
 Limits:
 
+- The search accepts only an object with less than 16384 bytes, because the kernel looks at each byte. The object contains both
+  ends of each sum with `inbounds`, so a far offset can need more. Then the result is `UNKNOWN`, and the reason has the two sizes.
+
 - On AMDGPU, the new loads can read the complete [aligned block](#input-form-2-real-llvm-mir) of an old load. If the sides
   differ only in such bytes, the result is `UNKNOWN`.
 - A function with `G_ANYEXT`, or with a load that leaves high bits undefined, can be `PROVED` but not `REFUTED`. On the
-  old side, this instruction must be the last one before the result.
+  old side, this instruction must be the last one before the result. The reason of an `UNKNOWN` then names `G_ANYEXT`.
 - A volatile or atomic access, a store to constant memory, `G_IMPLICIT_DEF` and `G_FREEZE` are `UNSUPPORTED`.
 
 ### Block copies and fills

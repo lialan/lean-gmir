@@ -137,11 +137,13 @@ def grantsBlocks (old new : Path) : S Lit := do
               all ← andL all (← orL (-(← same.must)) (← reads.must))
   return all
 
-/-- The object of `MemoryProgram.objectState`. -/
+/-- The object of `MemoryProgram.objectState`. The kernel looks at each byte of the object, so the query asks for less than `limit`
+    bytes. -/
 structure ObjectPremise where
   object : ObjectOf
   kept : List Nat
   blocks : Bool
+  limit : Nat
 
 /-- The checks of the accesses write to the registers of the sums. So each sum of `kept` also goes to a register that no other
     instruction uses. -/
@@ -153,15 +155,12 @@ def ObjectPremise.keep (P : ObjectPremise) (code : List MemoryInst) : List Memor
         [i, .pure (.det ⟨d.w, copies + d.dst, .input d.dst⟩)] else [i]
     | _ => [i]
 
-/-- The kernel looks at each byte of the object, so the query asks for a small one. -/
-def objectLimit : Nat := 1024
-
 /-- `ObjectOf.Legal` and `MemoryProgram.objectState` for the executions. `places` has the places of all accesses. -/
 def objectState (P : ObjectPremise) (places : List Place) (file : File) (old new : Array Path) : S Lit := do
   let o := P.object
   let lo := (← file.read o.w o.lo).x
   let hi := (← file.read o.w o.hi).x
-  let mut all ← allL #[← (← anyB lo).must, ← (← less hi lo).not.must, ← (← below (← sub hi lo) objectLimit).must]
+  let mut all ← allL #[← (← anyB lo).must, ← (← less hi lo).not.must, ← (← below (← sub hi lo) P.limit).must]
   for p in new do
     for r in P.kept do all ← andL all (← orL (-p.cond) (← (← p.regs.read o.w (ObjectPremise.copies + r)).ok.must))
   let lo := resize lo addressBits

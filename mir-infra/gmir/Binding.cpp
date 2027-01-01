@@ -4353,6 +4353,25 @@ static V bindSteps(const Pair &P, const O &Analysis, O &Location,
   return Binding;
 }
 
+// The smallest size of an object for a counterexample: it contains both ends of
+// each sum with `inbounds`, and the accesses of the old side.
+static uint64_t
+neededObject(const std::array<ExpandedPair::ObjectRows, 2> &Sides, unsigned Old,
+             unsigned Width) {
+  auto Ranges = Sides[Old].Accesses;
+  for (const auto &Side : Sides)
+    Ranges.insert(Ranges.end(), Side.Ends.begin(), Side.Ends.end());
+  int64_t First = INT64_MAX, Last = INT64_MIN;
+  for (auto [Offset, Bytes] : Ranges) {
+    int64_t Start = SignExtend64(Offset, Width), End;
+    if (AddOverflow<int64_t>(Start, Bytes, End))
+      End = INT64_MAX;
+    First = std::min(First, Start);
+    Last = std::max(Last, End);
+  }
+  return std::min<uint64_t>(uint64_t(Last) - uint64_t(First), INT64_MAX);
+}
+
 // Put the object of the pointer into the binding: the register of the function
 // entry with the pointer, and the registers of the sums. There is no object if
 // the pointer is not one register of the function entry.
@@ -4398,10 +4417,13 @@ static bool stateObject(O &Binding, const ExpandedPair &Expanded) {
       List->push_back(std::move(Registers));
     }
   }
-  Binding["object"] = O{{"root", *Root},
-                        {"width", *Width},
-                        {"inbounds", std::move(InBounds)},
-                        {"kept", std::move(Kept)}};
+  Binding["object"] =
+      O{{"root", *Root},
+        {"width", *Width},
+        {"inbounds", std::move(InBounds)},
+        {"kept", std::move(Kept)},
+        {"needs", A{neededObject(*Expanded.Object, 0, *Width),
+                    neededObject(*Expanded.Object, 1, *Width)}}};
   return true;
 }
 
@@ -4610,7 +4632,7 @@ void reverseEffects(O &Binding) {
   auto &Effects = *Binding.getArray("effects");
   std::swap(Effects[0], Effects[1]);
   if (auto *Object = Binding.getObject("object"))
-    for (const char *Key : {"inbounds", "kept"}) {
+    for (const char *Key : {"inbounds", "kept", "needs"}) {
       auto &Sums = *Object->getArray(Key);
       std::swap(Sums[0], Sums[1]);
     }

@@ -30,6 +30,9 @@ A hiddenSpaces(const O &Binding);
 // behavior of the new side? The new side can access a hidden space, or need a
 // permission or an alignment that the old side does not give.
 bool findsUndefinedEnd(const O &Binding);
+// A split access with a G_ANYEXT, or with a load that is smaller than its
+// result. This form has no counterexample then.
+bool hasOpenParts(const O &Binding);
 // Does this side have a load with an alignment greater than its size? Only the
 // block of such a load has more bytes than the load, see MemoryEffect.block.
 bool hasAlignedLoad(const O &Binding, unsigned Side);

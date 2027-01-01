@@ -978,15 +978,33 @@ struct Session {
     if (isLicensed(Binding))
       if (auto Reason = licenceReason(Binding); !Reason.empty())
         return Reason;
+    if (hasOpenParts(Binding))
+      return "no proof, and no counterexample because the search has no rule "
+             "for a split access with undefined high bits: G_ANYEXT, or a load "
+             "that is smaller than its result";
+    const auto *Object = Binding.getObject("object");
+    bool Flagged = Object && !arr(array(*Object, "inbounds")[1]).empty();
+    std::string NoProof = "no proof";
+    if (Flagged)
+      NoProof += " that the old side always accesses the bytes up to the "
+                 "address of a new G_PTR_ADD with inbounds";
+    // The query has no answer for a larger object.
+    if (uint64_t Needs = Object ? integer(array(*Object, "needs")[0]) : 0;
+        Needs >= ObjectLimit)
+      return (NoProof +
+              ", and no counterexample because the search accepts only objects "
+              "with less than " +
+              Twine(ObjectLimit) +
+              " bytes, and the flags with inbounds and the old accesses need " +
+              Twine(Needs) + " bytes")
+          .str();
     if (readsBlocks(Binding) && readsMoreBytes(Binding))
       return "no proof, and no counterexample in which the new side can read "
              "the aligned block of a load: AMDGPU can read more bytes than the "
              "old side reads";
-    if (const auto *Object = Binding.getObject("object"))
-      if (!arr(array(*Object, "inbounds")[1]).empty())
-        return "no proof that the old side always accesses the bytes up to the "
-               "address of a new G_PTR_ADD with inbounds, and no "
-               "counterexample in which each flag of the new side holds";
+    if (Flagged)
+      return NoProof + ", and no counterexample in which each flag of the new "
+                       "side holds";
     if (!hiddenSpaces(Binding).empty())
       return "no proof, and no counterexample because the final private memory "
              "of a kernel or a shader is not an observation";

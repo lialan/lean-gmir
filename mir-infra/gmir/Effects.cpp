@@ -1017,7 +1017,8 @@ static void emitMemoryQuery(raw_ostream &S, const O &Binding, StringRef Source,
     S << inputPremise(Binding, "entryContract", /*Entries=*/true).Query;
   if (Object)
     S << " (object := some ⟨object, afterKept, "
-      << (readsBlocks(Binding) ? "true" : "false") << "⟩)";
+      << (readsBlocks(Binding) ? "true" : "false") << ", " << ObjectLimit
+      << "⟩)";
   S << "\n";
   if (Blocks)
     S << "theorem blocksReadable : MemoryProgram.grantsBlocks contract beforeP "
@@ -2062,6 +2063,11 @@ A hiddenSpaces(const O &Binding) {
   const auto *Memory = Binding.getObject("memory");
   const auto *Hidden = Memory ? Memory->getArray("hidden") : nullptr;
   return Hidden ? *Hidden : A{};
+}
+bool hasOpenParts(const O &Binding) {
+  return Binding.get("divided") &&
+         llvm::any_of(array(Binding, "effects"),
+                      [](const V &Side) { return hasAnyExt(obj(Side)); });
 }
 bool findsUndefinedEnd(const O &Binding) {
   return Binding.get("separateReads") || Binding.get("divided") ||
