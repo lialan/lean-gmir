@@ -551,6 +551,14 @@ These limits also apply:
   `UNSUPPORTED`, because LLVM does not specify the rounding.
 - **Frame.** No stack objects, no calls, no tail calls, no variable arguments. One
   exception is a local value proof, which does not give a verdict for the function.
+- **Scalar width.** At most 2048 bits in an AMDGPU function, for example `s512` and
+  `s1024`, and at most 256 bits for other targets. One access to memory has at most
+  256 bits in each lane. A wide scalar is one value with one poison state. Lean can
+  reach its time limit for a wide scalar with arithmetic on many parts, and the
+  result is then `UNKNOWN` or `TIMEOUT`.
+- **Failed passes.** If a pass cannot change a function completely, LLVM sets the property
+  `FailedISel`, for example for `unable to legalize instruction`. Such a function is no
+  result of the pass, and LLVM does not use it. So it is always `UNSUPPORTED`.
 - **Fixed vectors.** 2 to 64 lanes for each register, at most 256 lanes in all
   live-in registers and at most 128 result lanes. The tool finds lanes that do
   the same calculation, proves that calculation one time, and Lean applies the
@@ -586,7 +594,8 @@ These limits also apply:
   between pointers in one address space. `G_PTRMASK` has no vector form.
   `G_ADDRSPACE_CAST` is `UNSUPPORTED`, because its result depends on the target.
   For a non-integral address space, the reason is
-  `non-integral pointer in address space` and the number.
+  `non-integral pointer in address space` and the number. An integral pointer
+  from a `G_IMPLICIT_DEF` has arbitrary bits, the same as an integer.
 - **Fields of registers.** `G_EXTRACT` and `G_INSERT` have a model at each bit offset if the field is smaller than the
   register and does not go past its end. The register and the field can be scalars or fixed vectors with different lane
   widths. Bit 0 is the least significant bit of lane 0. Each result lane depends only on the lanes that give it bits, so a
@@ -615,7 +624,13 @@ These limits also apply:
   memory operand in space 1, and the reverse, if the two functions have no store
   and all their memory operands have the same space. Global and constant pointers
   with the same bits name the same byte. The claim uses the space of the memory
-  operand.
+  operand. A pointer that an AMDGPU function only stores is a second exception: it needs no
+  memory model for its address space.
+- **Pointers as stored values.** An AMDGPU function can store an integral pointer or a vector
+  of them if it comes from a VGPR, has no register bank and has no other use than `G_STORE`,
+  `G_BITCAST` or `G_PTRTOINT`. The model stores the bits of the pointer and no provenance.
+  The store must have all bits of the pointer. A pointer that is also an address
+  cannot be a stored value.
 - **Flat memory with local or private memory.** A flat pointer (address space 0) can
   name the same byte as a local (3) or private (5) pointer. The model has no
   statement about such an alias. If the two functions together access address space
@@ -1180,7 +1195,8 @@ these conditions hold:
 - Both functions have one block.
 - One side has one load or one store. The other side has two or more accesses of the same kind, and each one is smaller. Or
   each side has one load, and the new load reads only bytes of the old load. On AMDGPU the new load can read the complete
-  [aligned block](#input-form-2-real-llvm-mir) of the old load.
+  [aligned block](#input-form-2-real-llvm-mir) of the old load. Or each side has one store of the same bytes, and the stored values have
+  different numbers of lanes, for example `s64` and `<2 x s32>`.
 - Each address of these accesses is one pointer plus constants (`G_PTR_ADD`, `G_CONSTANT`). In a split the constants differ.
   With one load on each side they are equal, unless the two addresses are constants, for example 0 and 12. A `COPY` of an
   address between virtual registers is `UNSUPPORTED`.

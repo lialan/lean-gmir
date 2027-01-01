@@ -3268,6 +3268,17 @@ static bool isReshaped(ArrayRef<PlainAccess> Old, ArrayRef<PlainAccess> New) {
          Old[0].Offset == New[0].Offset && New[0].Bytes <= Old[0].Block;
 }
 
+// The number of lanes of the first store, as text. Empty for a scalar.
+static std::string storedLanes(const V &Endpoint) {
+  for (const auto &Row : array(object(obj(Endpoint), "facts"), "mi"))
+    if (str(obj(Row), "mnemonic") == "G_STORE") {
+      auto Type = str(obj(array(obj(Row), "memory")[0]), "llt");
+      auto [Lanes, Element] = StringRef(Type).split(" x ");
+      return Element.empty() ? std::string() : Lanes.str();
+    }
+  return {};
+}
+
 std::optional<ExpandedPair> selectDivided(const Pair &P, const O &Analysis) {
   std::optional<std::vector<PlainAccess>> Sides[2];
   for (unsigned Side : {0u, 1u}) {
@@ -3279,7 +3290,14 @@ std::optional<ExpandedPair> selectDivided(const Pair &P, const O &Analysis) {
     if (!Sides[Side])
       return std::nullopt;
   }
-  if (!isDivided(*Sides[0], *Sides[1]) && !isReshaped(*Sides[0], *Sides[1]))
+  // One store of the same bytes, where the two values have other lanes. The
+  // claim compares the bytes in memory and not the lanes.
+  const auto &Old = *Sides[0], &New = *Sides[1];
+  bool Regrouped = Old.size() == 1 && New.size() == 1 && Old[0].Store &&
+                   New[0].Store && Old[0].Bytes == New[0].Bytes &&
+                   Old[0].Offset == New[0].Offset &&
+                   storedLanes(P.old) != storedLanes(P.now);
+  if (!isDivided(Old, New) && !isReshaped(Old, New) && !Regrouped)
     return std::nullopt;
   ExpandedPair Result{P, {}, {}, {}, {}, {}};
   bool InBounds = false;
