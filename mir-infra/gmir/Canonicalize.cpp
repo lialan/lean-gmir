@@ -449,7 +449,9 @@ A freeResultSigns(const O &Binding) {
     }
   };
   const auto *Sides = Binding.getArray("effects");
-  if (!Sides || Sides->empty())
+  // A common store context has an array of steps on each side, without
+  // the instruction flags of a floating-point program.
+  if (!Sides || Sides->empty() || !Sides->front().getAsObject())
     return {};
   const auto &Old = obj(Sides->front());
   if (Old.get("insts"))
