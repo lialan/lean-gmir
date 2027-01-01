@@ -7,7 +7,7 @@
 #ifndef GMIR_ACCESSROWS_H
 #define GMIR_ACCESSROWS_H
 
-#include "Binding.h"
+#include "Infra.h"
 
 namespace mir {
 V recordAccesses(V Binding);

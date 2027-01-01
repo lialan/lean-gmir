@@ -1,7 +1,8 @@
 #pragma once
-#include "Binding.h"
+#include "Infra.h"
 #include "llvm/ADT/STLFunctionalExtras.h"
 #include <filesystem>
+#include <optional>
 namespace llvm {
 class APInt;
 class DataLayout;

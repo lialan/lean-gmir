@@ -4,6 +4,7 @@
 //
 //===----------------------------------------------------------------------===//
 #include "LeanWorker.h"
+#include "Driver.h"
 #include "LLVMPin.h"
 #include "llvm/Support/Endian.h"
 

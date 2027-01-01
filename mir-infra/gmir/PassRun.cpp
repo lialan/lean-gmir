@@ -21,7 +21,7 @@ namespace mir {
 // Write the fixed target values of an interface into the binding. The captured
 // facts have the target of the parser, and a claim does not name these values.
 static void stateInterfaceTarget(const Options &Opt, const std::string &Name,
-                          O &Binding) {
+                                 O &Binding) {
   if (Opt.replay) {
     auto Saved = load(Opt.out / Name);
     checkInterfaceTarget(obj(Saved));

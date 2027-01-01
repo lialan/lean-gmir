@@ -4,12 +4,12 @@
 //
 //===----------------------------------------------------------------------===//
 #include "RewriteRun.h"
-#include "RewriteEvidence.h"
 #include "Diagnostic.h"
 #include "Licence.h"
 #include "Projection.h"
 #include "ProofRun.h"
 #include "Report.h"
+#include "RewriteEvidence.h"
 #include "Workers.h"
 #include "llvm/ADT/APInt.h"
 #include "llvm/ADT/STLExtras.h"

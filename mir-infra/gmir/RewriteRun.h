@@ -7,9 +7,10 @@
 #ifndef GMIR_REWRITERUN_H
 #define GMIR_REWRITERUN_H
 
-#include "Driver.h"
+#include "Infra.h"
 
 namespace mir {
+struct Options;
 struct CommandChecks;
 struct Evidence;
 

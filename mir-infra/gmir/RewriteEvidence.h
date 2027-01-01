@@ -7,7 +7,7 @@
 #ifndef GMIR_REWRITEEVIDENCE_H
 #define GMIR_REWRITEEVIDENCE_H
 
-#include "Driver.h"
+#include "Infra.h"
 
 namespace mir {
 std::string pathFailure(int Code, StringRef Error);

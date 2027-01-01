@@ -7,6 +7,7 @@
 #ifndef GMIR_TRACKING_H
 #define GMIR_TRACKING_H
 
+#include "Binding.h"
 #include "Driver.h"
 
 namespace mir {

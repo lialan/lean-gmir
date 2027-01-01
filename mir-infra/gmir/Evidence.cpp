@@ -4,6 +4,7 @@
 //
 //===----------------------------------------------------------------------===//
 #include "Evidence.h"
+#include "Binding.h"
 #include "Workers.h"
 #include <unistd.h>
 

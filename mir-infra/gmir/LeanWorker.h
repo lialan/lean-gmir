@@ -7,9 +7,10 @@
 #ifndef GMIR_LEANWORKER_H
 #define GMIR_LEANWORKER_H
 
-#include "Driver.h"
+#include "Infra.h"
 
 namespace mir {
+struct Options;
 V askWorker(const Options &Opt, StringRef Method, A Items);
 } // namespace mir
 

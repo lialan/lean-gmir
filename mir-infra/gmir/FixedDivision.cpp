@@ -4,6 +4,7 @@
 //
 //===----------------------------------------------------------------------===//
 
+#include "Binding.h"
 #include "Driver.h"
 #include "llvm/ADT/APInt.h"
 #include "llvm/ADT/StringExtras.h"
