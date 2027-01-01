@@ -9,9 +9,11 @@ gm = ".lake/build/bin/gmir"
 evidence = Path("amdgpu-opcode-evidence")
 X, WIDE = ["%x:_(i32) = COPY $vgpr0"], ["%x:_(i64) = COPY $vgpr0_vgpr1"]
 HIGH, LOW, BYTE = "G_AMDGPU_FFBH_U32", "G_AMDGPU_FFBL_B32", "G_AMDGPU_CVT_F32_UBYTE"
+SIGN = "G_INTRINSIC intrinsic(@llvm.amdgcn.sffbh)"
 PROVED, REFUTED = "PROVED", "REFUTED"
 FLOAT = "unsupported G_AMDGPU_FMIN3"
-MEANING = {HIGH: "AMDGPUGMIR.scan false", LOW: "AMDGPUGMIR.scan true", BYTE: "AMDGPUGMIR.ubyte ",
+NARROW = "llvm.amdgcn.sffbh requires an operand and a result of 32 bits"
+MEANING = {HIGH: "AMDGPUGMIR.scan false", LOW: "AMDGPUGMIR.scan true", SIGN: "AMDGPUGMIR.signScan ", BYTE: "AMDGPUGMIR.ubyte ",
            "G_AMDGPU_SMED3": "AMDGPUGMIR.median true", "G_AMDGPU_UMED3": "AMDGPUGMIR.median false",
            **{f"G_AMDGPU_{op}3": f"AMDGPUGMIR.{op.lower()}3" for op in ("SMIN", "SMAX", "UMIN", "UMAX")}}
 
@@ -40,6 +42,29 @@ def scans():
     quotient = [*X, "%y:_(i32) = COPY $vgpr1", "%q:_(i32) = G_UDIV %x, %y"]
     yield "of_quotient", *([*quotient, f"%r:_(i32) = {op} %q(i32)"] for op in (HIGH, LOW)), REFUTED
     yield "directions", [*X, f"%r:_(i32) = {HIGH} %x(i32)"], [*X, f"%r:_(i32) = {LOW} %x(i32)"], REFUTED
+
+
+def signs():
+    """llvm.amdgcn.sffbh counts the equal bits at the top, and gives -1 if all bits are equal."""
+    scan, cap, one = f"%n:_(i32) = {SIGN}, %x(i32)", constant("k", 32), constant("o", 1)
+    legal = [*X, scan, cap, "%m:_(i32) = G_UMIN %n, %k", one, "%r:_(i32) = G_SUB %m, %o"]
+    count = [*X, "%r:_(i32) = G_CTLS %x(i32)"]
+    yield "sign_cap", count, legal, PROVED
+    yield "sign_back", legal, count, PROVED
+    # Only the inputs 0 and -1 give another result.
+    yield "sign_raw", count, [*X, scan, one, "%r:_(i32) = G_SUB %n, %o"], REFUTED
+    yield "sign_wrong_cap", count, [*X, scan, constant("k", 31), *legal[3:]], REFUTED
+    yield "sign_lost", count, [*X, scan, cap, "%r:_(i32) = G_UMIN %n, %k"], REFUTED
+    yield "sign_unsigned", [*X, f"%r:_(i32) = {SIGN}, %x(i32)"], [*X, f"%r:_(i32) = {HIGH} %x(i32)"], REFUTED
+    for name, value in (("zero", 0), ("ones", -1)):
+        yield f"sign_of_{name}", [constant("r", -1)], [constant("x", value), f"%r:_(i32) = {SIGN}, %x(i32)"], PROVED
+    # The legalizer extends a narrow operand and subtracts the added sign bits.
+    half = [*X, "%h:_(i16) = G_TRUNC %x(i32)"]
+    wide = [*half, "%w:_(i32) = G_SEXT %h(i16)", scan.replace("%x", "%w"), *legal[2:5], "%c:_(i32) = G_SUB %m, %o"]
+    for name, bits, want in (("sign_narrow", 16, PROVED), ("sign_narrow_lost", 15, REFUTED)):
+        yield name, [*half, "%r:_(i32) = G_CTLS %h(i16)"], [*wide, constant("d", bits), "%r:_(i32) = G_SUB %c, %d"], want
+    yield ("sign_poison", [*X, f"%r:_(i32) = {SIGN}, %x(i32)"],
+           [*X, constant("k", 32), "%p:_(i32) = G_LSHR %x, %k(i32)", f"%r:_(i32) = {SIGN}, %p(i32)"], REFUTED)
 
 
 def bytes_():
@@ -105,6 +130,8 @@ def gaps():
     """Forms that LLVM does not give a meaning, or that the binding does not read."""
     yield "scan_flag", f"%r:_(i32) = nsw {HIGH} %x(i32)", f"unsupported {HIGH}: instruction flags"
     yield "scan_narrow", f"%t:_(i16) = G_TRUNC %x(i32)\n%r:_(i32) = {LOW} %t(i16)", f"{LOW} requires an operand of 32 or 64 bits"
+    yield "sign_wide", f"%w:_(i64) = G_ZEXT %x(i32)\n%n:_(i64) = {SIGN}, %w(i64)\n%r:_(i32) = G_TRUNC %n(i64)", NARROW
+    yield "sign_half", f"%h:_(i16) = G_TRUNC %x(i32)\n%n:_(i16) = {SIGN}, %h(i16)\n%r:_(i32) = G_ANYEXT %n(i16)", NARROW
     yield "minimum_flag", "%r:_(i32) = nsw G_AMDGPU_SMIN3 %x, %x, %x", "unsupported G_AMDGPU_SMIN3: instruction flags"
     # LLVM does not state the result of the floating-point forms for a NaN.
     yield "float_minimum", "%f:_(f32) = G_BITCAST %x\n%g:_(f32) = G_AMDGPU_FMIN3 %f, %f, %f\n%r:_(i32) = G_BITCAST %g", FLOAT
@@ -137,7 +164,7 @@ def run(*args, code):
 
 def pairs():
     found = {}
-    for name, old, new, want, *ty in (*scans(), *bytes_(), *three()):
+    for name, old, new, want, *ty in (*scans(), *signs(), *bytes_(), *three()):
         found[name] = (old, new, want, ty[0] if ty else "i32")
     return found
 

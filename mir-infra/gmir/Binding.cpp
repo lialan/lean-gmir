@@ -205,7 +205,7 @@ static bool preservesDenormals(const O &Facts, unsigned Width) {
              "ieee";
 }
 
-static bool preservesIEEE(const O &Facts, unsigned Width) {
+bool preservesIEEE(const O &Facts, unsigned Width) {
   return preservesDenormals(Facts, Width) &&
          (Facts.get("interface") || flag(object(Facts, "amdgpu"), "ieee"));
 }
@@ -941,9 +941,10 @@ struct Scalar {
       bool Div = isDivision(n.op) || DivRem;
       bool Lane = Wave && n.op == "G_INTRINSIC_CONVERGENT";
       bool Part = StringRef(op).starts_with(FrexpPrefix);
-      bool Context = !Part && (Group || Workitem) && n.op == "G_INTRINSIC";
+      bool Context = (Group || Workitem) && op == "G_INTRINSIC";
       bool TP = ThreadPointer && op == "G_INTRINSIC";
       bool Orc = XLen && op == "G_ORC_B";
+      bool Sffbh = gpu && op == SignScan;
       // Compare the full representation only for integral pointers in the
       // same address space. The lane and width checks still apply below.
       bool PointerEquality = false;
@@ -957,7 +958,7 @@ struct Scalar {
       bool ScalarBFE = Banked && (n.op == "S_BFE_I32" || n.op == "S_BFE_U32");
       bool SetPC = IsReturn && n.op == "S_SETPC_B64_return";
       if ((Site || Store || Load || Div || Lane || Context || Part || Frexp ||
-           Orc || TP || SetPC || ScalarBFE) &&
+           Orc || Sffbh || TP || SetPC || ScalarBFE) &&
           (flag(mi, "bundlePred") || flag(mi, "bundleSucc") ||
            flag(mi, "debug") || flag(mi, "load") != Load ||
            flag(mi, "store") != Store || flag(mi, "call") ||
@@ -1071,7 +1072,7 @@ struct Scalar {
                    j + 1 == a.size() && o.getString("imm") &&
                    !num(o, "targetFlags")) {
           continue;
-        } else if ((Context || Lane || Part || Orc || TP) && j == 1 &&
+        } else if ((Context || Lane || Part || Orc || Sffbh || TP) && j == 1 &&
                    o.getString("intrinsic") && o.getInteger("intrinsicID") &&
                    !num(o, "targetFlags")) {
           continue;
@@ -1765,6 +1766,14 @@ struct Scalar {
             (w != 32 && w != 64) || w > XLen)
           return fail("unsupported RISC-V intrinsic or type");
         ref = appendScalar(nodes, op, A{w}, A{values.at(*Src)});
+      } else if (Sffbh) {
+        auto Src = obj(a[2]).getInteger("vreg");
+        if (!Src || !values.count(*Src) || !IntegerOperands.count(*Src) ||
+            !IntegerOperands.count(d) || Count != 1 || w != 32 ||
+            Shapes.at(*Src).Count != 1 || width.at(*Src) != 32)
+          return fail("llvm.amdgcn.sffbh requires an operand and a result of "
+                      "32 bits");
+        ref = appendScalar(nodes, op, A{32}, A{values.at(*Src)});
       } else if (TP) {
         if (Count != 1 || w != XLen || !FullIndexPointers.count(d) ||
             pointers.at(d) != 0 || a.size() != 2 || num(mi, "flags") ||
@@ -2411,7 +2420,8 @@ struct Scalar {
           return fail("unsupported floating selection shape or flags");
         bool Bound = !Extreme && !Selection && isFPBound(n.op);
         bool Canon = n.op == "G_FCANONICALIZE";
-        bool FMA = FPProgram && (n.op == "G_FMA" || n.op == "G_FMAD");
+        bool FMA = FPProgram &&
+                   (n.op == "G_FMA" || n.op == "G_FMAD" || n.op == DivFmas);
         bool Reciprocal = FPProgram && isReciprocal(n.op);
         // The device selects one result that LLVM does not give. So an old site
         // does not permit each result of the model.
@@ -3060,9 +3070,10 @@ static bool isFloatOperation(const O &Facts, const Node &N, bool ReadFP,
          N.op == "G_CONSTANT" || N.op == "G_BITCAST" || N.op == "G_TRUNC" ||
          N.op == "G_ZEXT" || N.op == "G_ANYEXT" || N.op == "G_XOR" ||
          N.op == "G_AND" || N.op == "G_FMA" || N.op == "G_FMAD" ||
-         N.op == "G_FNEG" || N.op == "G_FABS" || N.op == "G_FPEXT" ||
-         N.op == "G_FPTRUNC" || N.op == "G_FCANONICALIZE" ||
-         N.op == "G_FSQRT" || !fpRounding(N.op).empty() || isIntToFP(N.op) ||
+         N.op == DivFmas || N.op == "G_FNEG" || N.op == "G_FABS" ||
+         N.op == "G_FPEXT" || N.op == "G_FPTRUNC" ||
+         N.op == "G_FCANONICALIZE" || N.op == "G_FSQRT" ||
+         !fpRounding(N.op).empty() || isIntToFP(N.op) ||
          !fpArithmetic(N.op).empty() || isFPToInt(N.op) || N.op == "G_SELECT" ||
          N.op == "G_SEXT" || N.op == "G_SEXT_INREG" || N.op == "G_LSHR" ||
          N.op == "G_SHL" || N.op == "G_OR" || N.op == "G_ADD" ||
@@ -3335,7 +3346,7 @@ static V bindModel(const Pair &P, const O &Analysis, O &Location,
           s.Group = true;
         else if (StringRef(scalarOp(*G, I)).starts_with(FrexpPrefix))
           Frexp = true;
-        else
+        else if (scalarOp(*G, I) != SignScan)
           return gap("unsupported AMDGPU intrinsic");
       }
       if ((gpu || AArch64) && N.op == "COPY") {
@@ -4565,8 +4576,8 @@ static void restoreLocation(V &Binding, O &Location,
 }
 
 static V bindSteps(const Pair &P, const O &Analysis, O &Location,
-                   StringRef Profile, bool ComposeRegions) {
-  auto Expanded = expandOperations(P, Analysis);
+                   StringRef Profile, bool ComposeRegions, bool Exact) {
+  auto Expanded = expandOperations(P, Analysis, Exact);
   if (!Expanded)
     return bindExpanded(P, Analysis, Location, Profile, ComposeRegions);
   auto IsUnsupported = [](const V &B) {
@@ -4604,6 +4615,8 @@ static V bindSteps(const Pair &P, const O &Analysis, O &Location,
     }
     Result["atomics"] = std::move(*Expanded->Atomics);
   }
+  if (!Expanded->Launch.empty() && !IsUnsupported(Binding))
+    Result["launch"] = std::move(Expanded->Launch);
   if (!Expanded->FreeOrder.empty())
     Result["freeOrder"] = std::move(Expanded->FreeOrder);
   if (Expanded->OpenRanges)
@@ -4613,6 +4626,66 @@ static V bindSteps(const Pair &P, const O &Analysis, O &Location,
         "a copy moves each part of its source as one value, so a "
         "part with an undefined byte is undefined";
   return Binding;
+}
+
+// If the steps of an exact intrinsic have no binding, the preservation tier can
+// still compare the two functions. This needs no value of the intrinsic. The
+// second attempt is a complete one for all other operations, with the same
+// expansions, limits and notes.
+static V bindIntrinsics(const Pair &P, const O &Analysis, O &Location,
+                        StringRef Profile, bool ComposeRegions) {
+  auto Binding = bindSteps(P, Analysis, Location, Profile, ComposeRegions,
+                           /*Exact=*/true);
+  if (str(obj(Binding), "kind") != "UNSUPPORTED")
+    return Binding;
+  auto Expanded = expandOperations(P, Analysis);
+  if (!Expanded || !Expanded->Intrinsics)
+    return Binding;
+  O Place;
+  auto Kept = bindSteps(P, Analysis, Place, Profile, ComposeRegions,
+                        /*Exact=*/false);
+  if (str(obj(Kept), "kind") == "UNSUPPORTED")
+    return Binding;
+  Location = std::move(Place);
+  return Kept;
+}
+
+bool isLaunch(const O &Binding, const A &Inputs) {
+  const auto *Launch = Binding.getArray("launch");
+  if (!Launch)
+    return true;
+  const auto &Entry = array(Binding, "entry");
+  if (Entry.size() != Inputs.size())
+    return false;
+  for (const auto &Input : *Launch) {
+    auto Name = str(obj(Input), "reg");
+    for (auto [Port, Value] : llvm::zip_equal(Entry, Inputs)) {
+      const auto *Names = Port.getAsArray();
+      auto Read = Names && !Names->empty() ? (*Names)[0].getAsString()
+                                           : std::optional<StringRef>();
+      if (!Read)
+        return false;
+      SmallVector<StringRef> Parts;
+      Read->split(Parts, '_');
+      if (!llvm::is_contained(Parts, Name))
+        continue;
+      // A part of a wider register has no number here.
+      auto Word = Value.getAsUINT64();
+      if (Parts.size() != 1 || !Word)
+        return false;
+      uint64_t Rest = *Word;
+      for (const auto &Field : array(obj(Input), "fields")) {
+        uint64_t Mask = integer(arr(Field)[0]);
+        uint64_t Number = (*Word & Mask) >> llvm::countr_zero(Mask);
+        if (Number > uint64_t(integer(arr(Field)[1])))
+          return false;
+        Rest &= ~Mask;
+      }
+      if (Rest)
+        return false;
+    }
+  }
+  return true;
 }
 
 // The smallest size of an object for a counterexample: it contains both ends of
@@ -4696,7 +4769,7 @@ static bool stateObject(O &Binding, const ExpandedPair &Expanded) {
 // such a function.
 static V bindFlags(const Pair &P, const O &Analysis, O &Location,
                    StringRef Profile, bool ComposeRegions) {
-  auto Binding = bindSteps(P, Analysis, Location, Profile, ComposeRegions);
+  auto Binding = bindIntrinsics(P, Analysis, Location, Profile, ComposeRegions);
   if (str(obj(Binding), "kind") != "UNSUPPORTED")
     return Binding;
   // The pair of the next call has no loaded pointer that is only a value.
@@ -4797,8 +4870,8 @@ V bindGMIR(const Pair &P, const O &Analysis, O &Location, StringRef Profile,
       Place = std::move(Split->Location);
       return O{{"kind", "UNSUPPORTED"}, {"reason", Split->Unsupported}};
     }
-    auto Binding = bindSteps(Split->Pairing, Split->Analysis, Place, Profile,
-                             ComposeRegions);
+    auto Binding = bindIntrinsics(Split->Pairing, Split->Analysis, Place,
+                                  Profile, ComposeRegions);
     restoreLocation(Binding, Place, *Split, P);
     return Binding;
   };

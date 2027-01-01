@@ -237,6 +237,7 @@ def moded (op : FPModed) (f : FPFormat) (x y z : Word) : M Outcome := do
   | .root => root f x
   | .fma => fused f x y z
   | .read => return (← isNaN f x, x)
+  | .divFmas => throw "the scaled multiply and add has no circuit"
 
 /-- `FPWide.outcomes`. -/
 def wideOutcomes (o : FPWide) (x y z : Word) (coin : Coin) : M (Array (Bit × Outcome)) := do
@@ -282,7 +283,7 @@ def wideOperands (o : FPWide) (x y z : Word) : M (Array NaNOperand) := do
   | .extreme op _ | .extremeIn _ _ op _ =>
     let ins ← nanOperands f #[x, y]
     return if op.rule == .ieee then ins.map fun (n, _, p) => (n, tt, p) else ins
-  | .fma _ | .moded _ _ .fma _ | .integral _ _ (.med3 _) _ => nanOperands f #[x, y, z]
+  | .fma _ | .moded _ _ .fma _ | .moded _ _ .divFmas _ | .integral _ _ (.med3 _) _ => nanOperands f #[x, y, z]
   | .moded _ _ (.arith _) _ => nanOperands f #[x, y]
   | .moded .. | .integral .. => nanOperands f #[x]
 

@@ -1,7 +1,8 @@
 # Third-party notices
 
-The license of this project is the [MIT license](LICENSE). The content in the
-tables below is copied or derived from the
+The license of this project is the [MIT license](LICENSE). The last
+section names content from rocjitsu. The content in the other tables is copied
+or derived from the
 [LLVM Project](https://github.com/llvm/llvm-project). It stays under the Apache
 License v2.0 with LLVM Exceptions
 (`SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception`).
@@ -69,3 +70,38 @@ Some data files also quote LLVM. `tests/data/float-forms.json` quotes single lin
 lists `mir-infra/tests/mir-*.txt` give
 the paths, function names and `RUN` lines of LLVM tests. The LLVM license applies
 to the quoted text.
+
+## rocjitsu arithmetic models
+
+These parts follow definitions of `lean-rj-arith`, at the commit
+`30ccaa4bfec9b91752ea7ec1a473c90ba8d68914`. This project wrote them with its own number format and its own operations.
+
+| Path | Derived from |
+| --- | --- |
+| `GMIR/FPFused.lean`, `FPFormat.divFmas` | `divisionFmas` in `RjArith/Amdgpu/Fp/Div.lean` |
+| `mir-infra/gmir/Expand.cpp`, the functions `divisionScale`, `divisionSum` and `divisionFixup` | `divisionScale`, `divisionFmas` and `fixupValue` in `RjArith/Amdgpu/Fp/Div.lean` |
+| `mir-infra/gmir/Expand.cpp`, the function `legacyProduct` | `legacyMulValue` in `RjArith/Amdgpu/Fp/Legacy.lean` |
+| `mir-infra/gmir/Expand.cpp`, the function `fraction` | `looseValue` in `RjArith/Amdgpu/Math/Unary.lean` and `fract` in `RjArith/Amdgpu/Fp/Fp64.lean` |
+
+That library is under the MIT license. It contains material from the rocjitsu arithmetic library, which is part of
+ROCm/rocm-systems, under the same license:
+
+```text
+Copyright (c) 2026 The lean-rj-arith authors
+Copyright (c) 2025-2026 Advanced Micro Devices, Inc.
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of this software and
+associated documentation files (the "Software"), to deal in the Software without restriction, including
+without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the
+following conditions:
+
+The above copyright notice and this permission notice shall be included in all copies or substantial
+portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT
+LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO
+EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER
+IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE
+USE OR OTHER DEALINGS IN THE SOFTWARE.
+```

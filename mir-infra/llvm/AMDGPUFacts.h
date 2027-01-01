@@ -35,6 +35,28 @@ inline llvm::json::Value amdgpuFacts(const llvm::MachineFunction &MF) {
         json::Object{{"reg", ST.getRegisterInfo()->getName(X.getRegister())},
                      {"mask", X.getMask()},
                      {"max", ST.getMaxWorkitemID(F, 0)}};
+  // The number of the workitem in each dimension: the input register, the field
+  // in it, and the largest number that the launch gives.
+  json::Array WorkitemIDs;
+  const auto &Args = Info->getArgInfo();
+  const ArgDescriptor *IDs[] = {&Args.WorkItemIDX, &Args.WorkItemIDY,
+                                &Args.WorkItemIDZ};
+  for (unsigned Dim = 0; Dim < 3; ++Dim) {
+    if (!IDs[Dim]->isRegister() || AMDGPU::isShader(F.getCallingConv()) ||
+        F.hasFnAttribute(
+            ("amdgpu-no-workitem-id-" + Twine("xyz"[Dim])).str())) {
+      WorkitemIDs.push_back(nullptr);
+      continue;
+    }
+    json::Array Units;
+    for (auto Unit : ST.getRegisterInfo()->regunits(IDs[Dim]->getRegister()))
+      Units.push_back(unsigned(Unit));
+    WorkitemIDs.push_back(json::Object{
+        {"reg", ST.getRegisterInfo()->getName(IDs[Dim]->getRegister())},
+        {"units", std::move(Units)},
+        {"mask", IDs[Dim]->getMask()},
+        {"max", ST.getMaxWorkitemID(F, Dim)}});
+  }
   const auto Mode = Info->getMode();
   return json::Object{
       {"ieee", bool(Mode.IEEE)},
@@ -44,6 +66,7 @@ inline llvm::json::Value amdgpuFacts(const llvm::MachineFunction &MF) {
       {"fp64FP16Input", denormalModeKindName(Mode.FP64FP16Denormals.Input)},
       {"fp64FP16Output", denormalModeKindName(Mode.FP64FP16Denormals.Output)},
       {"workitemX", std::move(Preload)},
+      {"workitemIDs", std::move(WorkitemIDs)},
       {"waveSize", ST.getWavefrontSize()},
       {"wholeWave", Info->isWholeWaveFunction()},
       {"initWholeWave", Info->hasInitWholeWave()},

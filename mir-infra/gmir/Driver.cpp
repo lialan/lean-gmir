@@ -1388,6 +1388,17 @@ struct Session {
           continue;
         }
       }
+      // A launch limits the numbers of the workitem, and the claim does not.
+      if (Negative && binding.get("launch")) {
+        auto Printed = printedList(response, "WITNESS ").value_or(A{});
+        const auto *Values =
+            Printed.size() == 2 ? Printed[0].getAsArray() : nullptr;
+        if (!Values || !isLaunch(binding, *Values)) {
+          Failures.push_back(
+              openWitness("no launch gives these numbers of the workitem"));
+          continue;
+        }
+      }
       if (Negative && Facts.ResultBits && !isRegion(binding, local)) {
         auto Printed = printedList(response, "WITNESS ").value_or(A{});
         auto Ends = printedList(response, "ENDS ").value_or(A{});
@@ -4025,8 +4036,8 @@ struct Session {
           // Copy each key that limits a claim or its assumptions.
           for (const auto *Key :
                {"wave", "ldsSize", "workitemX", "frexp", "sourceNumberChoices",
-                "opaque", "freeOrder", "openRanges", "copies", "atomics",
-                "interface", "inputs", "undeclaredBits", "ranged"})
+                "opaque", "launch", "freeOrder", "openRanges", "copies",
+                "atomics", "interface", "inputs", "undeclaredBits", "ranged"})
             if (const auto *Context = b.get(Key))
               reverse[Key] = *Context;
           auto &programs = array(b, "programs");
@@ -4062,8 +4073,9 @@ struct Session {
             "openRanges", "copies", "atomics", "approximate"})
         if (const auto *Context = obj(binding).get(Key))
           row[Key] = *Context;
-      // The names of the operations are not in the expression graph.
-      if (row.get("opaque"))
+      // The names of the operations and the limits of a launch are not in the
+      // expression graph.
+      if (row.get("opaque") || obj(binding).get("launch"))
         row["semanticKey"] = sha(bytes(binding));
       if (const auto *Wave = obj(binding).getObject("wave")) {
         row["wave"] = O(*Wave);
