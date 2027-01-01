@@ -3533,7 +3533,12 @@ struct Session {
     }
     // Workers inherit the completed library audit and the local theorems
     // available at dispatch. Collect diagnostics and evidence in input order.
-    unsigned Jobs = o.diffOnly || !InterfaceSpec.empty() ? 1 : functionJobs();
+    // The functions of an interface with facts share one premise check and the
+    // file premises.lean. See interfacePremises. Two workers would both write
+    // the file, and their checks could have different answers.
+    const auto *Premises = InterfaceSpec.getArray("facts");
+    unsigned Jobs =
+        o.diffOnly || (Premises && !Premises->empty()) ? 1 : functionJobs();
     auto Record = [&](const std::string &Name, O Row) {
       auto Status = str(Row, "status");
       functions[Name] = std::move(Row);

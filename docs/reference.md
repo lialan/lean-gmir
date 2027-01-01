@@ -1043,7 +1043,8 @@ do not make the two checks and do not use the store. Each distinct rewrite in a 
 once. Results follow input order, including repeated files. Set `GMIR_JOBS` to a number from 1 to 4
 to choose the worker limit. The default is up to four workers.
 Use `GMIR_JOBS=1` for serial imports and checks, for example when running many commands at once.
-Comparisons with an explicit interface stay serial.
+A comparison with `--interface` checks its functions serially if the interface file has at least one entry fact
+(a `pre` line), because these functions share the check of the facts and the file `premises.lean`.
 
 Each search and each check of a claim is one fresh Lean process that loads its imports from the compiled
 library. No state of an earlier process is used. `GMIR_JOBS` also applies to strict replay.

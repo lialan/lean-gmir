@@ -15,6 +15,7 @@ all functions of the pair. Memory, physical registers, effects and operations wi
 outside the interface."""
 import hashlib
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -88,6 +89,14 @@ GROUPS = {
         "xor": (*XOR, P, R),
         "wrong": ("%r:_(i8) = G_SUB %y, %x", "", ("%r", "%x"), R, R),
         "choice": ("%r:_(i8) = G_FREEZE %x", "%r:_(i8) = G_FREEZE %y", "%r", U, "entry facts with a nondeterministic operation"),
+    }),
+    # The first function makes no check of the facts, so the other functions share the first one. Runs with --forward.
+    "shared_facts": ("inputs %x:_(i8), %y:_(i8)\npre zero(%y)\nret i8", {
+        "wrong": (ADD.format(""), "", ("%r", "%x"), R, None),
+        "xor": (*XOR, P, None),
+        "add": ("%r:_(i8) = G_ADD %x, %y", "", ("%r", "%x"), P, None),
+        "or": ("%r:_(i8) = G_OR %x, %y", "", ("%r", "%x"), P, None),
+        "sub": ("%r:_(i8) = G_SUB %x, %y", "", ("%r", "%x"), P, None),
     }),
     "weak": ("inputs %x:_(i8), %y:_(i8)\npre required(%y, 0xfe)\nret i8", {"weak": (*XOR, R, R)}),
     "knownbits": ("inputs %x:_(i8)\npre %x KnownBits:01??10??\nret i8", {
@@ -267,7 +276,7 @@ def same_answers():
         assert claims[0].get(key) == claims[1].get(key), key
 
 
-def command(name):
+def command(name, output=None):
     """Write the files of one group and give the arguments of its check."""
     interface, pairs = GROUPS[name]
     names = [entry.strip() for entry in interface.split("\n")[0].removeprefix("inputs ").split(", ")]
@@ -284,8 +293,9 @@ def command(name):
         path.write_text(text)
     limits = Path(f"interface-{name}.txt")
     limits.write_text(interface + "\n")
-    return [gm, "diff", *map(str, paths), "--interface", str(limits), "--strict-ci", "--output", f"interface-{name}",
-            *(["--forward"] if name in ("forward", "generic", "parser") else [])]
+    return [gm, "diff", *map(str, paths), "--interface", str(limits), "--strict-ci",
+            "--output", output or f"interface-{name}",
+            *(["--forward"] if name in ("forward", "shared_facts", "generic", "parser") else [])]
 
 
 def check(name, result):
@@ -319,10 +329,28 @@ def check(name, result):
     assert result.returncode == code, (name, result.returncode)
 
 
+def serial(name, result):
+    """One job gives the same exit code, rows and evidence as the default number of jobs."""
+    found = subprocess.run(command(name, f"interface-{name}-serial"), stdout=subprocess.PIPE, env=dict(os.environ, GMIR_JOBS="1"))
+    assert found.returncode == result.returncode, (name, found.returncode)
+    rows, files = [], []
+    for output, text in ((f"interface-{name}", result.stdout), (f"interface-{name}-serial", found.stdout)):
+        rows.append(json.loads(text)["runs"][0]["functions"])
+        # The captures contain the path of a temporary directory, and these files contain digests of the captures.
+        files.append({path.name: path.read_bytes() for path in Path(output).iterdir()
+                      if path.name not in ("input.run", "right.run", "machine.json", "report.json")})
+    assert rows[0] == rows[1], (name, rows)
+    assert files[0] == files[1], (name, [file for file in files[0].keys() | files[1].keys() if files[0].get(file) != files[1].get(file)])
+
+
 if __name__ == "__main__":
     if sys.argv[1] == "prove":
         for name in GROUPS:
-            check(name, subprocess.run(command(name), stdout=subprocess.PIPE))
+            result = subprocess.run(command(name), stdout=subprocess.PIPE)
+            check(name, result)
+            # Only the functions of an interface without facts have workers.
+            if name in ("bytes", "shared_facts"):
+                serial(name, result)
         same_answers()
     else:
         for name in ("bytes", "facts", "amdgpu"):
