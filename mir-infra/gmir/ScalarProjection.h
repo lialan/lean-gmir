@@ -84,7 +84,7 @@ struct Scalar {
                      unsigned W, unsigned Count, unsigned Def,
                      const std::map<unsigned, unsigned> &Widths,
                      std::map<unsigned, V> &Values);
-  bool pickWitnesses(A &PickWitnesses);
+  bool pickWitnesses(const A &Old, const A &New, A &PickWitnesses);
   bool freezeWitnesses(V &Binding, const A &Widths,
                        std::map<unsigned, V> &Witnesses);
   bool project(const Graph &g, bool old, A &results, std::string &ret);

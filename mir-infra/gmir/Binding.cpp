@@ -990,7 +990,7 @@ static V bindModel(const Pair &P, const O &Analysis, O &Location,
                                    s.Wave || s.Vector || Effects.Frexp))
     return gap("unsupported minnum choice context");
   A PickWitnesses;
-  if (!s.pickWitnesses(PickWitnesses))
+  if (!s.pickWitnesses(x, y, PickWitnesses))
     return gap(s.error);
   // The interface already fixes the type of each result.
   if (AArch64 && !Interface && !s.ReturnOp.empty() &&

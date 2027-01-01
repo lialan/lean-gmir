@@ -67,7 +67,21 @@ bool Scalar::projectChoice(bool old, bool Pick, StringRef Op, const A &Operands,
   return true;
 }
 
-bool Scalar::pickWitnesses(A &PickWitnesses) {
+bool Scalar::pickWitnesses(const A &Old, const A &New, A &PickWitnesses) {
+  // A source pick that the function returns must be the returned target coin.
+  std::map<unsigned, unsigned> Returned;
+  auto Choice = [&](const V &Output) -> std::optional<unsigned> {
+    const auto *Ref = Output.getAsArray();
+    if (!Ref || Ref->size() != 3 || (*Ref)[0] != "in" ||
+        integer((*Ref)[1]) < inputs.size())
+      return std::nullopt;
+    return integer((*Ref)[1]) - inputs.size();
+  };
+  for (auto [Source, Target] : llvm::zip(Old, New)) {
+    auto Pick = Choice(Source), Coin = Choice(Target);
+    if (Pick && Coin && *Coin < CoinWidths.size())
+      Returned.emplace(*Pick, *Coin);
+  }
   // Reuse target lanes cyclically when a vector of independent picks
   // shrinks. The target coins remain independent and universally quantified.
   for (unsigned I = 0; I < PickWidths.size(); ++I) {
@@ -79,6 +93,8 @@ bool Scalar::pickWitnesses(A &PickWitnesses) {
     // Legalization widens a pick. The low bits of the wider coin are also an
     // arbitrary word. Lean checks each use of this candidate witness.
     unsigned Coin = CoinWidths.empty() ? 0 : I % CoinWidths.size();
+    if (auto It = Returned.find(I); It != Returned.end())
+      Coin = It->second;
     if (CoinWidths.empty() || integer(CoinWidths[Coin]) < Width)
       return fail("incompatible choice sites");
     PickWitnesses.push_back(A{"in", inputs.size() + Coin, CoinWidths[Coin]});
