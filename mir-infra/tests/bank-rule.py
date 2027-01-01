@@ -118,7 +118,7 @@ NO_MODEL = "unsupported AMDGPU intrinsic"
 # An SGPR result of an operation that is not in the list, and the reason. The model refuses some of these operations before this rule.
 OTHER = {
     "work_item_x": (NOT_LISTED + "llvm.amdgcn.workitem.id.x", [ID.format("x")]),
-    "work_item_y": (NO_MODEL, [ID.format("y")]), "work_item_z": (NO_MODEL, [ID.format("z")]),
+    **{f"work_item_{x}": (NOT_LISTED + f"llvm.amdgcn.workitem.id.{x}", [ID.format(x)]) for x in "yz"},
     "local_size": (NOT_LISTED + "llvm.amdgcn.groupstaticsize", ["%b:sgpr(i32) = G_INTRINSIC intrinsic(@llvm.amdgcn.groupstaticsize)"]),
     "lane_count": (NO_MODEL, [S, "%b:sgpr(i32) = G_INTRINSIC intrinsic(@llvm.amdgcn.mbcnt.lo), %s(i32), %s(i32)"]),
     "ballot": ("unsupported convergent intrinsic", [S, T, "%c:vcc(i1) = G_ICMP intpred(eq), %s(i32), %t", "%b:sgpr(i32) = G_INTRINSIC_CONVERGENT intrinsic(@llvm.amdgcn.ballot), %c(i1)"]),
@@ -223,6 +223,8 @@ UNLISTED = {f"{start}_{name}": changed(lines) for start in ("early", "later") fo
     "early_id_store": plain([ID.format("x"), *POINTER, "G_STORE %b(i32), %p(p1) :: (store (i32), addrspace 1)"]),
 }
 REASONS = {f"{start}_{name}": reason for start in ("early", "later") for name, (reason, _) in OTHER.items()} | {
+    # The steps of these two intrinsics read the entry register of a lane.
+    "later_work_item_y": "lane-varying input to scalar bank", "later_work_item_z": "lane-varying input to scalar bank",
     "later_clock": "unsupported register banks for G_READCYCLECOUNTER", "later_rounding": "unsupported register banks for G_GET_ROUNDING",
     **dict.fromkeys(("early_id", "early_id_old", "early_id_shift", "early_id_store"), OTHER["work_item_x"][0]), "early_twice": "incomplete coverage"}
 # The new side gives the value of one lane to all lanes. So the two sides are equal for the first active lane, and can be different for another lane.
