@@ -2868,11 +2868,11 @@ static bool isFloatOperation(const O &Facts, const Node &N, bool ReadFP,
          N.op == "G_MERGE_VALUES" || N.op == "G_UNMERGE_VALUES" ||
          N.op == "G_BUILD_VECTOR" || N.op == "G_CONCAT_VECTORS" ||
          N.op == "S_ENDPGM" || N.op == "SI_RETURN" ||
-         N.op == "G_EXTRACT_VECTOR_ELT" || N.op == "G_IS_FPCLASS" ||
-         N.op == "G_FCMP" || N.op == "G_ICMP" || N.op == "S_NOP" ||
-         N.op == "G_IMPLICIT_DEF" || N.op == "IMPLICIT_DEF" ||
-         N.op == "G_FREEZE" || isOpaqueFunction(N.op) || isOpaqueEvent(N.op) ||
-         convertedByte(N.op);
+         N.op == "SI_RETURN_TO_EPILOG" || N.op == "G_EXTRACT_VECTOR_ELT" ||
+         N.op == "G_IS_FPCLASS" || N.op == "G_FCMP" || N.op == "G_ICMP" ||
+         N.op == "S_NOP" || N.op == "G_IMPLICIT_DEF" ||
+         N.op == "IMPLICIT_DEF" || N.op == "G_FREEZE" ||
+         isOpaqueFunction(N.op) || isOpaqueEvent(N.op) || convertedByte(N.op);
 }
 
 std::set<std::string> registerUnits(StringRef Name) {
@@ -3103,7 +3103,7 @@ static V bindModel(const Pair &P, const O &Analysis, O &Location,
             obj(Ops[1]).getInteger("intrinsicID") == Intrinsic::thread_pointer)
           s.ThreadPointer = true;
       }
-      if (gpu && N.op == "G_INTRINSIC") {
+      if (gpu && N.op == "G_INTRINSIC" && !G->mi(I).get("opaque")) {
         const auto &Ops = array(G->mi(I), "operands");
         if (Ops.size() == 2 && obj(Ops[1]).getInteger("intrinsicID") ==
                                    Intrinsic::amdgcn_workitem_id_x)
@@ -3447,7 +3447,8 @@ static V bindModel(const Pair &P, const O &Analysis, O &Location,
                    (HasSelection(old) || HasSelection(now));
   auto FPCode = [ReadFP, Selection, AArch64](const Graph &G) {
     return llvm::all_of(G.nodes, [&](const Node &N) {
-      return isFloatOperation(G.facts, N, ReadFP, Selection, AArch64);
+      return G.mi(&N - G.nodes.data()).get("opaque") ||
+             isFloatOperation(G.facts, N, ReadFP, Selection, AArch64);
     });
   };
   auto HasCanon = [](const Graph &G) {
@@ -4265,10 +4266,13 @@ static V bindExpanded(const Pair &P, const O &Analysis, O &Location,
     return Binding;
   auto &Result = *Binding.getAsObject();
   auto Name = *Opaque->Operations.front().getAsString();
+  // The claim of this tier is about each entry state. So do not permit a
+  // proof that needs defined live-in registers.
+  Result.erase("entryPolicy");
   bool Special = false;
   for (const auto *Key :
        {"wave", "frexp", "sourceNumberChoices", "reverseDag", "workitemX",
-        "ldsSize", "entryPolicy", "memory", "ranged"})
+        "ldsSize", "memory", "ranged"})
     Special |= Result.get(Key) != nullptr;
   if (Special ||
       !(Found == "Rule" || (Found == "Choice" && isFPChoiceProgram(Result))))
