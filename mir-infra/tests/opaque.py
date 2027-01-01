@@ -112,6 +112,13 @@ LOG, LOG2 = target("log"), target("log", result="s")
 ESTIMATE = "log exp2 sin cos rcp rsq sqrt rsq.clamp rcp.legacy".split()
 
 
+def packed(first="h0", second="h1"):
+    """Two lanes of one register. G_BITCAST combines the poison of the result lanes."""
+    return ["%u:_(<2 x f16>) = COPY $vgpr5", "%b0:_(f16), %b1:_(f16) = G_UNMERGE_VALUES %u(<2 x f16>)", target("log", "%b0", "l0", ty="f16"),
+            target("log", "%b1", "l1", ty="f16"), "%h0:_(f16) = G_FADD %l0, %b1", "%h1:_(f16) = G_FADD %l1, %b0",
+            f"%w:_(<2 x f16>) = G_BUILD_VECTOR %{first}(f16), %{second}(f16)", "%z:_(i32) = G_BITCAST %w(<2 x f16>)"]
+
+
 def epilog(case):
     """The same function as the main part of a shader."""
     return *([line.replace("S_ENDPGM 0, ", "SI_RETURN_TO_EPILOG ") for line in side] for side in case[:2]), *case[2:]
@@ -136,6 +143,7 @@ FUNCTIONS = {
     "target_and_function": pair([SIN, target("log", "%r", "s")], None, ["s"]),
     "target_double_sign": pair([LOG, "%a:_(f32) = G_FNEG %r", "%b:_(f32) = G_FNEG %a"], [LOG], (["b"], ["r"])),
     "target_epilog": epilog(pair([LOG, ADD], None, ["a"])),
+    "target_packed": pair(packed(), None, [("z", "i32")]),
     "merged": pair([SIN, SIN2], [SIN], (["r", "s"], ["r", "r"])),
     "unused": pair([SIN, COS], [SIN], ["r"]),
     "reordered": pair([SIN, COS], [COS, SIN], ["r", "s"]),
@@ -211,6 +219,7 @@ OPEN = {
     "target_result": pair([LOG, ADD], [LOG, ADD.replace("FADD", "FSUB")], ["a"], "UNKNOWN", VALUE + "G_INTRINSIC llvm.amdgcn.log"),
     "target_epilog_result": epilog(pair([LOG, ADD], [LOG, ADD.replace("FADD", "FSUB")], ["a"], "UNKNOWN",
                                         VALUE + "G_INTRINSIC llvm.amdgcn.log")),
+    "target_lanes_exchanged": pair(packed(), packed("h1", "h0"), [("z", "i32")], "UNKNOWN", VALUE + "G_INTRINSIC llvm.amdgcn.log"),
     "target_wrong_neighbor": pair([LOG], None, ["r"], "UNKNOWN", VALUE + "G_INTRINSIC llvm.amdgcn.log", second=WRONG),
     # The generic operation has more accuracy than the intrinsic. The tool does not compare two different operations.
     "target_lowering": pair(["%r:_(f32) = afn G_FLOG2 %x"], [target("log", flags="afn ")], ["r"], "UNKNOWN",

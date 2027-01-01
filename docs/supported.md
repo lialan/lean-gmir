@@ -1016,6 +1016,8 @@ For these operations:
   table has no memory access, has no side effect and is not convergent.
 - **A lowering to another operation is `UNKNOWN`**, for example `G_FLOG2` to
   `llvm.amdgcn.log`. The tool does not know how the two values are related.
+- **The claim is about each entry state**, also with poison in a live-in register. So
+  the row has no field `entryPolicy`.
 - **One application does not become two.** LLVM permits a different NaN for each
   application, so a new duplicate is `UNKNOWN`.
 - **A changed flag is `UNKNOWN`**, also when the change removes the flag. The
