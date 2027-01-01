@@ -9,14 +9,26 @@ struct Canonical {
   std::map<std::string, unsigned> keys;
   std::map<unsigned, V> seen;
   A FreezeMasks;
+  unsigned intern(V Entry) {
+    auto [Pos, Fresh] = keys.emplace(bytes(Entry), nodes.size());
+    if (Fresh)
+      nodes.push_back(std::move(Entry));
+    return Pos->second;
+  }
   // Explicit postorder stack keeps long single-use chains off the C++
   // call stack. Arguments are still interned left-to-right.
   V visit(const V &Root, const std::map<unsigned, V> &Inputs = {}) {
     auto Leaf = [&](const V &Ref) -> V {
       if (!Inputs.empty() && arr(Ref)[0] == "in") {
         auto It = Inputs.find(integer(arr(Ref)[1]));
-        if (It != Inputs.end())
+        if (It != Inputs.end()) {
+          // A wider input replaces a narrow one with its low bits.
+          const auto &New = arr(It->second);
+          if (New[0] == "in" && New[2] != arr(Ref)[2])
+            return A{"n",
+                     intern(A{"G_TRUNC", A{arr(Ref)[2]}, A{V(It->second)}}), 0};
           return It->second;
+        }
       }
       return Ref;
     };
@@ -50,10 +62,7 @@ struct Canonical {
       for (auto &Arg : Args)
         Converted.push_back(canonical(Arg));
       V Entry = A{Node[0], Node[1], std::move(Converted)};
-      auto [Pos, Fresh] = keys.emplace(bytes(Entry), nodes.size());
-      if (Fresh)
-        nodes.push_back(std::move(Entry));
-      seen.emplace(Index, A{"n", Pos->second, 0});
+      seen.emplace(Index, A{"n", intern(std::move(Entry)), 0});
       Worklist.pop_back();
     }
     return canonical(Root);

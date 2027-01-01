@@ -13,6 +13,7 @@
 #include "llvm/Support/MathExtras.h"
 #include "llvm/TargetParser/Triple.h"
 #include <array>
+#include <numeric>
 #include <optional>
 namespace mir {
 // LLT is printed by LLVM in the capture. Preserve the view in both the
@@ -72,6 +73,80 @@ A regroupLanes(A &Nodes, const A &Source, unsigned InputWidth,
     }
   }
   return Lanes;
+}
+
+namespace {
+// Size bits of a lane that has Width bits, from the bit Low.
+struct FieldPiece {
+  V Lane;
+  unsigned Width, Low, Size;
+};
+} // namespace
+
+// Concatenate the pieces of one result lane, lowest first. The lane is poison
+// only if a lane with one of these bits is poison.
+static V joinPieces(A &Nodes, ArrayRef<FieldPiece> Pieces, unsigned W) {
+  auto Word = [](const APInt &Value) -> V {
+    SmallString<64> Bits;
+    Value.toStringUnsigned(Bits, 16);
+    unsigned Digits = (Value.getBitWidth() + 3) / 4;
+    return A{"lit", Value.getBitWidth(),
+             std::string(Digits - Bits.size(), '0') + Bits.str().lower()};
+  };
+  auto Slice = [&](const FieldPiece &P) -> V {
+    if (P.Size == P.Width)
+      return P.Lane;
+    if (P.Size >= 8 && P.Width % P.Size == 0 && P.Low % P.Size == 0)
+      return regroupLanes(Nodes, A{P.Lane}, P.Width, P.Size)[P.Low / P.Size];
+    V Bits = P.Lane;
+    if (P.Low)
+      Bits = appendScalar(Nodes, "G_LSHR", A{P.Width},
+                          A{Bits, Word(APInt(32, P.Low))});
+    return appendScalar(Nodes, "G_TRUNC", A{P.Size}, A{Bits});
+  };
+  if (Pieces.size() == 1)
+    return Slice(Pieces[0]);
+  // An insertion keeps the other bits of its source lane in their places.
+  // lowerInsert gives a mask for such a field, and words for a field of words.
+  unsigned Unit = W, At = 0;
+  bool Keeps = false;
+  for (const auto &P : Pieces) {
+    Unit = std::gcd(Unit, std::gcd(P.Width, std::gcd(P.Low, P.Size)));
+    Keeps |= P.Width == W && P.Low == At;
+    At += P.Size;
+  }
+  if (Unit >= (Keeps ? 32 : 8)) {
+    A Parts;
+    for (const auto &P : Pieces) {
+      auto Units = regroupLanes(Nodes, A{P.Lane}, P.Width, Unit);
+      for (unsigned K = P.Low / Unit; K < (P.Low + P.Size) / Unit; ++K)
+        Parts.push_back(Units[K]);
+    }
+    return appendScalar(Nodes, "G_MERGE_VALUES", A{W}, Parts);
+  }
+  V Kept(nullptr);
+  APInt Mask(W, 0);
+  A Terms;
+  At = 0;
+  for (const auto &P : Pieces) {
+    if (P.Width == W && P.Low == At) {
+      Kept = P.Lane;
+      Mask.setBits(At, At + P.Size);
+    } else {
+      auto Bits = appendScalar(Nodes, "G_ZEXT", A{W}, A{Slice(P)});
+      if (At)
+        Bits = appendScalar(Nodes, "G_SHL", A{W}, A{Bits, Word(APInt(32, At))});
+      Terms.push_back(std::move(Bits));
+    }
+    At += P.Size;
+  }
+  if (!Mask.isZero())
+    Terms.insert(Terms.begin(),
+                 appendScalar(Nodes, "G_AND", A{W}, A{Kept, Word(Mask)}));
+  V Result = Terms[0];
+  for (const auto &Term : llvm::drop_begin(Terms))
+    Result = appendScalar(Nodes, "G_OR", A{W}, A{Result, Term});
+  return Result;
 }
 
 unsigned pointerWidth(StringRef Type, StringRef Layout) {
@@ -900,6 +975,7 @@ struct Scalar {
                               n.op == "G_PTRTOINT" || n.op == "G_INTTOPTR" ||
                               n.op == "G_CONSTANT" || n.op == "G_PTRMASK" ||
                               (n.op == "G_EXTRACT_VECTOR_ELT" && j < 2) ||
+                              n.op == "G_EXTRACT" || n.op == "G_INSERT" ||
                               (Pick && FixedVector(o)));
           if (!memory && !RawPointer && o.get("vreg") &&
               pointers.count(num(o, "vreg"))) {
@@ -1776,13 +1852,16 @@ struct Scalar {
           Lanes.push_back(arr(arr(Src)[1])[*K % N]);
         }
         ref = A{"lanes", std::move(Lanes)};
-      } else if (n.op == "G_EXTRACT" && a.size() == 3 && x.get("vreg") &&
-                 Shapes.at(num(x, "vreg")).Count == 1) {
+      } else if (n.op == "G_EXTRACT" && Count == 1 && a.size() == 3 &&
+                 x.get("vreg") && Shapes.at(num(x, "vreg")).Count == 1) {
         unsigned Src = num(x, "vreg"), Bits = width.at(Src), Start;
         auto Offset = obj(a[2]).getString("imm");
-        if (Count != 1 || w >= Bits || !values.count(Src) || !Offset ||
+        if (w >= Bits || !values.count(Src) || !Offset ||
             Offset->getAsInteger(10, Start) || Start > Bits - w)
           return fail("scalar extract shape or range");
+        // A piece of a pointer is not a pointer in another address space.
+        if (pointers.count(d) && pointers.count(Src))
+          return fail("pointer field in another pointer");
         ref = values.at(Src);
         if (Start)
           ref = appendScalar(nodes, "G_LSHR", A{Bits},
@@ -1797,29 +1876,80 @@ struct Scalar {
         auto Offset = obj(a.back()).getString("imm");
         if (a.size() != (Insert ? 4 : 3) || !x.get("vreg") ||
             (Insert && !obj(a[2]).get("vreg")) || !Offset ||
-            Offset->getAsInteger(10, Start) || (Bits && Start % w))
-          return fail("unaligned vector field");
+            Offset->getAsInteger(10, Start))
+          return fail("field operands");
         if (Bits && !Little)
           return fail("bit field in a big-endian data layout");
-        if (Bits)
-          Start /= w;
         unsigned Src = num(x, "vreg"),
                  Part = Insert ? num(obj(a[2]), "vreg") : d;
         unsigned N = Shapes.at(Src).Count, Size = Shapes.at(Part).Count;
-        if (!values.count(Src) || width[Src] != w || width[Part] != w ||
-            Size >= N || Start > N - Size ||
-            (!Bits && (Size < 2 || Start % Size)) ||
-            (Insert && (Count != N || !values.count(Part))))
-          return fail("vector field shape or range");
-        const auto &Source = arr(arr(values.at(Src))[1]);
+        bool Whole =
+            !(Bits && Start % w) && width[Src] == w && width[Part] == w;
+        if (Bits) {
+          // MachineVerifier.cpp, G_EXTRACT and G_INSERT: the field is smaller
+          // than the register and does not go past its end.
+          unsigned Total = N * width[Src], Field = Size * width[Part];
+          if (!values.count(Src) || Field >= Total || Start > Total - Field ||
+              (Insert && (Count != N || width[Src] != w ||
+                          !SameElementType(Src) || !values.count(Part))))
+            return fail("vector field shape or range");
+          // LegalizerHelper::lowerExtract and lowerInsert move the bits of an
+          // integral pointer as an integer. A pointer in a pointer must be a
+          // complete lane of the same address space.
+          unsigned Other = Insert ? Part : Src;
+          if (pointers.count(d) && pointers.count(Other) &&
+              (!Whole || !SameElementType(Other)))
+            return fail("pointer field in another pointer");
+        }
         A Lanes;
-        for (unsigned K = 0; K < Count; ++K) {
-          if (!Insert || K < Start || K >= Start + Size) {
-            Lanes.push_back(Source[Insert ? K : Start + K]);
-            continue;
+        if (Bits && !Whole) {
+          // The registers are little-endian, so bit B of a register is bit
+          // B % W of the lane B / W.
+          SmallVector<FieldPiece, 4> Pieces;
+          auto Read = [&](unsigned Reg, unsigned Bit, unsigned Left) {
+            unsigned W = width.at(Reg);
+            const auto &Value = values.at(Reg);
+            while (Left) {
+              unsigned Lane = Bit / W, Low = Bit % W;
+              unsigned Taken = std::min(Left, W - Low);
+              Pieces.push_back(
+                  {Shapes.at(Reg).Count == 1 ? Value : arr(arr(Value)[1])[Lane],
+                   W, Low, Taken});
+              Bit += Taken;
+              Left -= Taken;
+            }
+          };
+          unsigned Stop = Start + Size * width[Part];
+          for (unsigned First = 0; First < Count * w; First += w) {
+            Pieces.clear();
+            if (Insert) {
+              unsigned From = std::clamp(Start, First, First + w);
+              unsigned To = std::clamp(Stop, First, First + w);
+              Read(Src, First, From - First);
+              Read(Part, From - Start, To - From);
+              Read(Src, To, First + w - To);
+            } else {
+              Read(Src, Start + First, w);
+            }
+            Lanes.push_back(joinPieces(nodes, Pieces, w));
           }
-          const auto &Value = values.at(Part);
-          Lanes.push_back(Size == 1 ? Value : arr(arr(Value)[1])[K - Start]);
+        } else {
+          if (Bits)
+            Start /= w;
+          if (!values.count(Src) || width[Src] != w || width[Part] != w ||
+              Size >= N || Start > N - Size ||
+              (!Bits && (Size < 2 || Start % Size)) ||
+              (Insert && (Count != N || !values.count(Part))))
+            return fail("vector field shape or range");
+          const auto &Source = arr(arr(values.at(Src))[1]);
+          for (unsigned K = 0; K < Count; ++K) {
+            if (!Insert || K < Start || K >= Start + Size) {
+              Lanes.push_back(Source[Insert ? K : Start + K]);
+              continue;
+            }
+            const auto &Value = values.at(Part);
+            Lanes.push_back(Size == 1 ? Value : arr(arr(Value)[1])[K - Start]);
+          }
         }
         ref = Count == 1 ? Lanes[0] : V(A{"lanes", std::move(Lanes)});
       } else if (n.op == "G_BUILD_VECTOR" || n.op == "G_BUILD_VECTOR_TRUNC" ||
@@ -3586,10 +3716,13 @@ static V bindModel(const Pair &P, const O &Analysis, O &Location,
       PickWitnesses.push_back(A{"lit", Width, std::string(Width / 4, 'f')});
       continue;
     }
-    if (s.CoinWidths.empty() || s.CoinWidths[I % s.CoinWidths.size()] != Width)
+    // Legalization widens a pick. The low bits of the wider coin are also an
+    // arbitrary word. Lean checks each use of this candidate witness.
+    unsigned Coin = s.CoinWidths.empty() ? 0 : I % s.CoinWidths.size();
+    if (s.CoinWidths.empty() || integer(s.CoinWidths[Coin]) < Width)
       return gap("incompatible choice sites");
     PickWitnesses.push_back(
-        A{"in", s.inputs.size() + I % s.CoinWidths.size(), Width});
+        A{"in", s.inputs.size() + Coin, s.CoinWidths[Coin]});
   }
   // The interface already fixes the type of each result.
   if (AArch64 && !Interface && !s.ReturnOp.empty() &&
