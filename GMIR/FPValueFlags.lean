@@ -37,6 +37,25 @@ theorem select_rejected_arm {w m : Nat} {c : Value 1} {x y : Value w}
       rw [h]
       trivial
 
+/-- The result for operands that the kernel can evaluate. A number does not depend on the choice or on the environment. -/
+theorem closed_arith_site {env : FPEnv} {f : FPFormat} {op : FPArithOp} {old x y : Value f.width} {n : Nat}
+    (h : (match x, y with
+      | .val a, .val b => (f.arithExact op a.toNat b.toNat).any fun r => decide (old = .val (BitVec.ofNat f.width r))
+      | _, _ => false) = true) :
+    Refines old (siteValue₂ f.width (arithRun env op f) n x y) := by
+  cases x with
+  | poison => cases h
+  | val a => cases y with
+    | poison => cases h
+    | val b =>
+      cases e : f.arithExact op a.toNat b.toNat with
+      | none => simp [e] at h
+      | some r =>
+        have run : arithRun env op f a.toNat b.toNat n = r := arithExact_run e env n
+        have same : old = .val (BitVec.ofNat f.width r) := by simpa [e] using h
+        rw [siteValue₂, run, same]
+        exact Refines.refl _
+
 /-- Evaluate an intermediate constant, including a NaN whose payload is independent of the environment. -/
 theorem chosen_arith_site {env : FPEnv} {f : FPFormat} {op : FPArithOp} {x y : BitVec f.width} {n : Nat}
     (h : (nanFixed f (f.arithExact op x.toNat y.toNat) [x.toNat, y.toNat] n).isSome = true) :

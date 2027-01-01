@@ -2412,9 +2412,16 @@ struct Scalar {
         bool Bound = !Extreme && !Selection && isFPBound(n.op);
         bool Canon = n.op == "G_FCANONICALIZE";
         bool FMA = FPProgram && (n.op == "G_FMA" || n.op == "G_FMAD");
+        bool Reciprocal = FPProgram && isReciprocal(n.op);
+        // The device selects one result that LLVM does not give. So an old site
+        // does not permit each result of the model.
+        if (Reciprocal && old)
+          return fail("unsupported " + n.op + " on the old side");
+        if (Reciprocal && (num(mi, "flags") || Count != 1 || w != 32))
+          return fail("unsupported " + n.op + " shape or flags");
         bool UnaryFP =
             FPProgram && (n.op == "G_FSQRT" || n.op == "G_AMDGPU_CLAMP" ||
-                          !fpRounding(n.op).empty());
+                          !fpRounding(n.op).empty() || Reciprocal);
         bool Arithmetic = UnaryFP || Extreme || Selection ||
                           (FPProgram && !fpArithmetic(n.op).empty());
         if (Extreme && BFloatRegisters.count(d) &&
@@ -3070,6 +3077,24 @@ static bool isFloatOperation(const O &Facts, const Node &N, bool ReadFP,
          isOpaqueFunction(N.op) || isOpaqueEvent(N.op) || convertedByte(N.op);
 }
 
+// The other operations of a lowered integer conversion or division. Each
+// integer operation has the same term as in a function without floating-point
+// operations.
+static bool isConversionStep(const Graph &G, const Node &N) {
+  if (N.op != "G_FLDEXP")
+    return N.op == "G_UMIN" || N.op == "G_MUL" || N.op == "G_UMULH" ||
+           N.op == "G_ASHR" || N.op == "G_FSHL" || N.op == "G_FSHR" ||
+           N.op == "G_ROTL" || N.op == "G_ROTR" || N.op == "G_UADDO" ||
+           N.op == "G_USUBO" || N.op == "G_UADDE" || N.op == "G_USUBE" ||
+           isScan(N.op) || isReciprocal(N.op);
+  // The term keeps the payload of a NaN, and LLVM permits other payloads. The
+  // result of an integer conversion is not a NaN.
+  return !num(G.mi(&N - G.nodes.data()), "flags") &&
+         llvm::any_of(N.inputs, [&](const Read &R) {
+           return R.operand == 1 && isIntToFP(G.nodes[R.def].op);
+         });
+}
+
 std::set<std::string> registerUnits(StringRef Name) {
   return Scalar::units(Name);
 }
@@ -3660,10 +3685,16 @@ static V bindModel(const Pair &P, const O &Analysis, O &Location,
   };
   bool Selection = gpu && str(f, "cpu") == "gfx1250" &&
                    (HasSelection(old) || HasSelection(now));
-  auto FPCode = [ReadFP, Selection, AArch64](const Graph &G) {
+  auto HasConversion = [](const Graph &G) {
+    return llvm::any_of(G.nodes, [](const Node &N) { return isIntToFP(N.op); });
+  };
+  // No other model has a conversion, so this changes no answer of one.
+  bool Conversion = gpu && (HasConversion(old) || HasConversion(now));
+  auto FPCode = [ReadFP, Selection, AArch64, Conversion](const Graph &G) {
     return llvm::all_of(G.nodes, [&](const Node &N) {
       return G.mi(&N - G.nodes.data()).get("opaque") ||
-             isFloatOperation(G.facts, N, ReadFP, Selection, AArch64);
+             isFloatOperation(G.facts, N, ReadFP, Selection, AArch64) ||
+             (Conversion && isConversionStep(G, N));
     });
   };
   auto HasCanon = [](const Graph &G) {
@@ -3841,7 +3872,11 @@ static V bindModel(const Pair &P, const O &Analysis, O &Location,
                     (HasSign(old) || HasSign(now)) && FPCode(old) &&
                     FPCode(now);
   if (s.FPProgram || PackedSign) {
-    if (old.nodes.size() > 128 || now.nodes.size() > 128)
+    // The limit is for the time of a proof and has no effect on the meaning.
+    // The lowering of a division of two 64-bit lanes has more than 300
+    // operations.
+    unsigned Limit = Conversion ? 512 : 128;
+    if (old.nodes.size() > Limit || now.nodes.size() > Limit)
       return gap("floating-point program limit");
     // The scalar projection validates the interface only. Keep every
     // floating-point site in the independently lowered choice programs.
@@ -3850,7 +3885,7 @@ static V bindModel(const Pair &P, const O &Analysis, O &Location,
     A Programs{program(old, s.ports, left, false, ReadFP, true),
                program(now, s.ports, right, false, ReadFP, true)};
     for (const auto &P : Programs)
-      if (array(obj(P), "insts").size() > 128)
+      if (array(obj(P), "insts").size() > Limit)
         return gap("floating-point lane limit");
     auto Env = fpEnvironment(a, str(P.identity, "fn"), Selection);
     if (!Env || Env != fpEnvironment(b, str(P.identity, "fn"), Selection))
@@ -3891,6 +3926,10 @@ static V bindModel(const Pair &P, const O &Analysis, O &Location,
               {"widths", std::move(s.inputs)},
               {"exit", left},
               {"effects", std::move(Programs)}};
+    if (auto Site = llvm::find_if(
+            now.nodes, [](const Node &N) { return isReciprocal(N.op); });
+        Site != now.nodes.end())
+      Binding["approximate"] = A{Site->op};
     if (ReadFP) {
       Binding["kind"] = "Memory";
       Binding["profile"] = "amdgpu-fp-volatile/v1";
@@ -4836,7 +4875,7 @@ std::string undefinedReason(StringRef Uses) {
 bool selectsSource(const O &Binding) {
   return Binding.getString("frexp") == "source-specialization" ||
          Binding.get("sourceNumberChoices") || Binding.get("freeOrder") ||
-         Binding.get("openRanges");
+         Binding.get("openRanges") || Binding.get("approximate");
 }
 
 bool needsReverseBinding(const O &Binding) {

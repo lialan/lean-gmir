@@ -1002,6 +1002,10 @@ struct Session {
     if (Binding.get("openRanges"))
       return "no proof, and no counterexample because equal ranges have two "
              "rules: G_MEMCPY_INLINE";
+    if (const auto *Sites = Binding.getArray("approximate"))
+      return "no proof, and no counterexample because the result of an "
+             "approximate operation is not known: " +
+             Sites->front().getAsString()->str();
     if (isLicensed(Binding))
       if (auto Reason = licenceReason(Binding); !Reason.empty())
         return Reason;
@@ -1176,6 +1180,13 @@ struct Session {
       row["reason"] = "unconstrained equal ranges of G_MEMCPY_INLINE";
       return "UNKNOWN";
     }
+    if (const auto *Sites = binding.getArray("approximate"); Sites && reverse) {
+      require(!recorded, "cannot replay an approximate operation of the old "
+                         "side");
+      row["reason"] = "unconstrained result of " +
+                      Sites->front().getAsString()->str() + " on the old side";
+      return "UNKNOWN";
+    }
     if (Specialized && reverse) {
       require(!recorded, "cannot replay a specialized target frexp");
       row["reason"] = "unconstrained target frexp results";
@@ -1222,6 +1233,9 @@ struct Session {
         return false;
       // The same is true for one selected order of a reduction.
       if (binding.get("freeOrder") || binding.get("openRanges"))
+        return false;
+      // The model has more results than the device.
+      if (binding.get("approximate"))
         return false;
       const auto *Atomics = binding.getObject("atomics");
       return !Atomics || !Atomics->get("open");
@@ -2018,7 +2032,7 @@ struct Session {
       Row["reason"] = field(Binding, "reason");
       return Row;
     }
-    Row["reason"] = Binding.get("freeOrder")
+    Row["reason"] = Binding.get("freeOrder") || Binding.get("approximate")
                         ? undischarged(Binding)
                         : "neither proof nor counterexample checked";
     if (isLicensed(Binding)) {
@@ -4043,8 +4057,9 @@ struct Session {
         }
       } else
         row["reason"] = str(obj(binding), "reason");
-      for (const auto *Key : {"ldsSize", "workitemX", "frexp", "opaque",
-                              "freeOrder", "openRanges", "copies", "atomics"})
+      for (const auto *Key :
+           {"ldsSize", "workitemX", "frexp", "opaque", "freeOrder",
+            "openRanges", "copies", "atomics", "approximate"})
         if (const auto *Context = obj(binding).get(Key))
           row[Key] = *Context;
       // The names of the operations are not in the expression graph.
