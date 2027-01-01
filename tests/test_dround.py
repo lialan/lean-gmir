@@ -154,8 +154,9 @@ def controls():
         clamp_output_only=((), literal(0), unary(CLAMP, 1), REFUTED),
         median_input_only=((), literal(0), med3(1, 0, ONE), PROVED),
         clamp_input_only=((), literal(0), unary(CLAMP, 1), PROVED),
-        shared_pick=((), shared(False), shared(True), PROVED),
-        wrong_shared_pick=((), literal(0), shared(False), REFUTED),
+        # Each use of an undefined register can read another value, and no model of this IMPLICIT_DEF has that.
+        shared_pick=((), shared(False), shared(True), "undefined: %0 has three uses"),
+        wrong_shared_pick=((), literal(0), shared(False), "undefined: %0 has three uses"),
         median_dynamic=((), literal(HALF), med3(HALF, 0, TWO), "target-model: " + MED + ": fp-environment"),
         clamp_dynamic=((), literal(HALF), unary(CLAMP, HALF), "target-model: " + CLAMP + ": fp-environment"),
     )

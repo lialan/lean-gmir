@@ -9,6 +9,10 @@ sys.path.insert(0, str(root / "tests"))
 import float_minmax_cases as modes
 
 gm = ".lake/build/bin/gmir"
+# One IMPLICIT_DEF register is in several operands. TargetOpcodes.def: each use "may observe a different value". No model of
+# G_FMAD has that.
+REFUSED = {"fmad_lack_" + name: register for register, names in (("%0", ("split", "one", "fuse", "same")), ("%1", ("factors", "factors_back")))
+           for name in names}
 
 
 def check_modes():
@@ -26,11 +30,11 @@ def check_modes():
     assert len(rows) == 178 and rows.keys() == cases.keys()
     for name, row in rows.items():
         want = cases[name][3]
-        if want == modes.LIMIT:
-            # Merging two independent reads can reuse the target choice.
-            # Splitting one shared read still needs a universal exclusion proof.
-            want = "PROVED" if name == "fmad_lack_fuse" else "UNKNOWN"
-        elif want is None:
+        if name in REFUSED:
+            reason = f"IMPLICIT_DEF: {REFUSED[name]} depends on a register without a value, and it has more than one use"
+            assert (row["status"], row["reason"]) == ("UNSUPPORTED", reason), (name, row)
+            continue
+        if want is None:
             want = "UNKNOWN"
         elif want not in ("PROVED", "REFUTED"):
             want = "UNSUPPORTED"
@@ -48,14 +52,6 @@ def check_modes():
     assert row["environment"]["fp32Input"] == "positivezero"
     # The operands are constants and the new side has no choice, so there is only one witness.
     assert [end[2] for end in row["witness"][1]] == [[0x80000001], [0x80000000]]
-    for name, counts in (("fmad_lack_split", (1, 2)), ("fmad_lack_fuse", (2, 1))):
-        binding = json.loads(Path("modes", f"binding-{rows[name]['index']}.json").read_bytes())
-        for program, count in zip(binding["effects"], counts, strict=True):
-            picks = [mi[2] for mi in program["insts"] if mi[3] == "G_IMPLICIT_DEF"]
-            assert len(set(picks)) == len(picks) == count
-            mul, add = [mi for mi in program["insts"] if mi[3] in ("G_FMUL", "G_FADD")]
-            assert mul[4][0][2] == picks[0] and add[4][1][2] == picks[-1]
-            assert (mul[0] == add[0]) == (count == 1)
 
 
 if sys.argv[1] == "prove":

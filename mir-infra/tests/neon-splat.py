@@ -19,12 +19,10 @@ def run(path, code, *args):
 def check_splats():
     path = source / "postlegalizer-lowering-shuffle-splat.mir"
     command = next(line[7:] for line in path.read_text().splitlines() if line.startswith("# RUN: "))
-    rows = run("splat", 6, "pass", path, "--run", command)
-    assert len(rows) == 15
-    # The new code uses the result of an insert into an undefined vector two times, and one of its lanes has no value. There is
-    # no proof if each use reads another value.
-    row = rows.pop("not_all_zeros_with_undefs")
-    assert row["status"] == "UNKNOWN" and "in each LLVM reading of an undefined value: new G_INSERT_VECTOR_ELT" in row["reason"], row
+    rows = run("splat", 0, "pass", path, "--run", command)
+    # In "not_all_zeros_with_undefs" the new code uses an insert into an undefined vector two times. Each use reads only the lane
+    # that has a value, so the undefined lane does not count.
+    assert len(rows) == 15 and "not_all_zeros_with_undefs" in rows
     for row in rows.values():
         assert row["scope"] == "Function" and row["status"] == "PROVED", row
         assert row["direction"] == "new_refines_old" and row["pairCheck"] == "pass"
@@ -91,4 +89,4 @@ else:
         if name == "controls":
             assert replay["summary"]["refuted"] == 1 and replay["summary"]["unknown"] == 1
         else:
-            assert replay["summary"]["proven"] == 14 and replay["summary"]["unknown"] == 1
+            assert replay["summary"]["proven"] == 15 and replay["summary"]["unknown"] == 0

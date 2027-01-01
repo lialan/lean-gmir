@@ -50,12 +50,16 @@ def check_proofs():
 
 
 def check_rotates(report):
-    assert report["counts"] == {"PROVED": 9}
+    assert report["counts"] == {"PROVED": 8, "UNKNOWN": 1}
     run, = report["runs"]
     rows = run["functions"]
     assert set(rows) == {"rotl_s32", "rotl_s64", "rotr_s32", "rotr_s64",
                          "test_rotl_v4s32", "test_rotr_v4s32", "test_rotl_v4s32_const",
                          "test_rotl_v4s32_const_zero_mod_bw", "test_rotl_v4s32_const_undef"}
+    # The new code reads the undefined amount in a subtraction and in a mask. Each use can read another value, so the two
+    # shifts can have amounts that do not belong together.
+    row = rows.pop("test_rotl_v4s32_const_undef")
+    assert row["status"] == "UNKNOWN" and "in each LLVM reading of an undefined value: new G_BUILD_VECTOR" in row["reason"], row
     for name, row in rows.items():
         assert row["status"] == "PROVED" and row["basis"] == "function-theorem"
         assert row["pairCheck"] == "pass" and row["direction"] == "new_refines_old"
@@ -63,12 +67,6 @@ def check_rotates(report):
         if "v4s32" in name:
             binding = json.loads(Path(f"rotate/binding-{row['index']}.json").read_bytes())
             assert len(binding["dag"]["outputs"]) == 4
-            if name.endswith("_undef"):
-                assert binding["fixChoices"] == "paired"
-                for side in binding["effects"]:
-                    assert sum(inst[3] == "G_IMPLICIT_DEF" for inst in side["insts"]) == 1
-                claim = (Path("rotate") / row["claim"]).read_text()
-                assert claim.count(".pick 32 ") == 2 and "ChoicesSim.planned" in claim
 
 
 def check_counterexamples():
@@ -168,9 +166,10 @@ body: |
 if sys.argv[1] == "prove":
     check_counterexamples()
     check_proofs()
-    check_rotates(json.loads(subprocess.check_output(
-        [gm, "pass", source / "legalize-rotr-rotl.mir", "--strict-ci", "--no-cache",
-         "--output", "rotate"])))
+    result = subprocess.run([gm, "pass", source / "legalize-rotr-rotl.mir", "--strict-ci", "--no-cache",
+                             "--output", "rotate"], stdout=subprocess.PIPE)
+    assert result.returncode == 6, result.stdout
+    check_rotates(json.loads(result.stdout))
 else:
     for path in ("bit-negative", "bit-ops", "rotate"):
         result = json.loads(subprocess.check_output(

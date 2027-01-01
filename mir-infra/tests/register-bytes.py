@@ -75,8 +75,8 @@ def check_models():
     umov = files[1].read_text()
     wrong = Path("wrong-umov-lane.mir")
     wrong.write_text(umov.replace("UMOVvi8 %13, 1", "UMOVvi8 %13, 2"))
-    # Both low bytes match. A single ANYEXT cannot choose both the original
-    # high bytes of W0 and the zeros introduced by UMOV.
+    # Both low bytes match. The old side returns one G_ANYEXT two times, and the high bytes of the new results differ. This is
+    # wrong if the G_ANYEXT has one value. In the other LLVM reading each use can have other high bits, so there is no verdict.
     shared = Path("shared-extension.mir")
     shared.write_text(umov.replace("$w1 = COPY %7(i32)", "$w1 = COPY %6(i32)")
                       .replace("$w1 = COPY %7\n", "$w1 = COPY %0\n"))
@@ -133,13 +133,14 @@ liveins: $d0
     assert [r["status"] for r in rows[5:]] == ["PROVED", "REFUTED"]
     rows = rows[:5]
     assert [r["forward"]["status"] for r in rows] == [
-        "PROVED", "PROVED", "REFUTED", "REFUTED", "PROVED"]
+        "PROVED", "PROVED", "REFUTED", "UNKNOWN", "PROVED"]
     assert [r["reverse"]["status"] for r in rows] == ["PROVED"] + ["REFUTED"] * 4
     assert rows[1]["reverse"]["witness"][0]["targetChoice"] == 1
     assert rows[2]["forward"]["witness"][0]["inputByte"] == 2
-    inputs, conflict = rows[3]["forward"]["witness"]
-    assert inputs["inputByte"] == 1
-    assert conflict == {"first": 1, "second": 5, "expected": 0, "actual": 1}
+    assert rows[3]["forward"]["reason"].endswith("old G_ANYEXT: the result has high bits without a value, and they have more than one use")
+    inputs, conflict = rows[3]["reverse"]["witness"]
+    assert inputs["targetChoice"] == 1
+    assert conflict == {"first": 1, "second": 1, "expected": 0, "actual": 1}
 
 
 def replay(row):
@@ -148,7 +149,8 @@ def replay(row):
     assert result["status"] == row["status"] and result["replay"] == "ACCEPTED"
     if row["file"] == "shared-extension.mir":
         saved = json.loads(cert.read_bytes())
-        saved["forward"]["binding"]["dag"]["source"][5] = -4
+        # Give the two uses of the G_ANYEXT separate high bytes. Only the reverse direction has a claim.
+        saved["reverse"]["binding"]["dag"]["target"][5] = -4
         forged = models / "split.gmir"
         forged.write_text(json.dumps(saved, sort_keys=True, separators=(",", ":"),
                                      ensure_ascii=False) + "\n")

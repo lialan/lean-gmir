@@ -52,10 +52,15 @@ def check_folds():
 def check_controls():
     cases = fixtures.Production.cases
     rows = compare("rounding", fixtures.Production.texts(cases), 4)
-    assert len(rows) == 48 and rows.keys() == cases.keys()
+    assert len(rows) == 53 and rows.keys() == cases.keys()
     for name, row in rows.items():
         if name.endswith("_dynamic"):
             assert row["status"] == "UNSUPPORTED" and "environment" in row["reason"], row
+        elif cases[name][-1].startswith("undefined: "):
+            assert row["status"] == "UNSUPPORTED", row
+            assert row["reason"] == "IMPLICIT_DEF: %0 depends on a register without a value, and it has more than one use", row
+        elif cases[name][-1].startswith("proof: "):
+            assert row["status"] == "UNKNOWN" and row["reason"], row
         else:
             check(row, cases[name][-1])
     for op, want in fixtures.TIES.items():
@@ -74,12 +79,8 @@ def check_controls():
         ("median_zero", [[0], [0x80000000]]),
         ("median_output_only", [[0], [1]]),
         ("clamp_output_only", [[0], [1]]),
-        ("wrong_shared_pick", [[0], [1]]),
     ):
         assert [end[2] for end in rows[name]["witness"][1]] == expected
-    claim = Path("rounding", rows["shared_pick"]["claim"]).read_text()
-    assert claim.count(".base (.pick ") == 2
-    assert claim.count("(.med3 .gfx1250) .single) 1 0 0 0") == 2
 
 
 def check_selection():

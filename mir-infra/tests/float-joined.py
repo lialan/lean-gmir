@@ -11,6 +11,9 @@ import float_cases
 import mode_cases
 
 gm = ".lake/build/bin/gmir"
+# One IMPLICIT_DEF register is in several operands. TargetOpcodes.def: each use "may observe a different value". No model of
+# these instructions has that.
+REFUSED = {"fmad_same", "fmad_shared_wrong", "lanes_same", "lanes_wrong", "one_read", "one_read_wrong"}
 
 
 def check():
@@ -35,21 +38,15 @@ def check():
             # Flushed inputs give zero. Gradual inputs give two subnormal units.
             assert row["status"] == "UNKNOWN" and row["reason"], row
             continue
+        if name in REFUSED:
+            assert row["status"] == "UNSUPPORTED", row
+            assert row["reason"] == "IMPLICIT_DEF: %0 depends on a register without a value, and it has more than one use", row
+            continue
         assert row["status"] == ("PROVED" if cases[name][2] else "REFUTED"), row
         assert row["scope"] == "Function" and row["theorem"] == "programVerified"
     for flag, value in (("nnan", 0x7fc00000), ("ninf", 0x7f800000)):
         old, new = rows["assume_" + flag]["witness"][1]
         assert old[2] == [value] and new[2] == [None]
-    claim = Path("joined", f"claim-{rows['one_read']['index']}.lean").read_text()
-    assert claim.count(".ieee .read .single") == 2
-    binding = json.loads(Path("joined", f"binding-{rows['lanes_same']['index']}.json").read_bytes())
-    for program in binding["effects"]:
-        assert len(program["observations"]) == 2
-        picks = [mi[2] for mi in program["insts"] if mi[3] == "G_IMPLICIT_DEF"]
-        assert len(set(picks)) == len(picks) == 2
-        adds = [mi for mi in program["insts"] if mi[3] == "G_FADD"]
-        assert [[arg[2] for arg in mi[4]] for mi in adds] == [[p, p] for p in picks]
-        assert [mi[4][0][2] for mi in program["insts"] if mi[3] == "G_FREEZE"] == [mi[2] for mi in adds]
 
 
 if sys.argv[1] == "prove":

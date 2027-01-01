@@ -15,9 +15,11 @@ if sys.argv[1] == "prove":
                              "--output", name], stdout=subprocess.PIPE)
     assert result.returncode == 6, result.stdout
     report = json.loads(result.stdout)
-    assert report["counts"] == {"PROVED": 11, "UNSUPPORTED": 9}
+    assert report["counts"] == {"PROVED": 16, "UNSUPPORTED": 4}
     rows = report["runs"][0]["functions"]
-    for suffix in ("cst", "fpcst", "merge_incompatible_types_but_same_size", "zext_to_zext"):
+    for suffix in ("cst", "fpcst", "merge_incompatible_types_but_same_size", "zext_to_zext",
+                   # These return undefined values, and each of them has one use.
+                   "merge", "merge_3ops", "build_vector", "buildvector_3ops", "bitcast_merge"):
         row = rows["test_combine_unmerge_" + suffix]
         assert row["status"] == "PROVED" and row["pairCheck"] == "pass", row
         assert row["scope"] == "Function" and row["theorem"] == "programVerified"
