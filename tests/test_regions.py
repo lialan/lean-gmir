@@ -572,7 +572,7 @@ class NativeBatch(unittest.TestCase):
 
         cases = load_cases.build()
         names = ("repeat_zero", "repeat_mixed", "repeat_any", "repeat_any_split",
-                 "repeat_any_split_wide", "repeat_volatile")
+                 "repeat_any_split_wide", "repeat_zero_split", "repeat_zero_split_wide", "repeat_volatile")
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             out = root / "out"
@@ -593,17 +593,22 @@ class NativeBatch(unittest.TestCase):
                 row = rows[name]
                 merged, split = (row, row["reverse"]) if name == "repeat_any" else (row["reverse"], row)
                 self.assertEqual(merged.get("forwardStatus", merged["status"]), "PROVED", row)
-                self.assertEqual(split.get("forwardStatus", split["status"]), "REFUTED", row)
+                self.assertEqual(split.get("forwardStatus", split["status"]), "UNKNOWN", row)
+                self.assertIn("each LLVM reading", split["reason"])
+                self.assertNotIn("witness", split)
+            for name in ("repeat_zero_split", "repeat_zero_split_wide"):
+                split = rows[name]
+                self.assertEqual(split["forwardStatus"], "REFUTED", split)
                 self.assertEqual(split["scope"], "Function")
                 self.assertEqual(split["ends"], {"old": "returns", "new": "returns"})
                 self.assertEqual(split["witness"][1],
-                                 [[0], [0xff00 if name == "repeat_any_split" else 0xffffff00]])
+                                 [[0], [0xff00 if name == "repeat_zero_split" else 0xffffff00]])
                 self.assertIn("MemoryProgram.not_refinesOn_through", (out / split["claim"]).read_text())
             self.assertEqual(rows["repeat_volatile"]["status"], "UNSUPPORTED")
             replay = gmir("replay", "--strict", "--evidence", out, timeout=fx.COMMAND_LIMIT)
             self.assertEqual(replay.returncode, 0, replay.stderr)
             self.assertEqual(json.loads(replay.stdout)["status"], "ACCEPTED")
-            binding = out / f"binding-{rows['repeat_any_split_wide']['index']}.json"
+            binding = out / f"binding-{rows['repeat_zero_split_wide']['index']}.json"
             changed = json.loads(binding.read_bytes())
             loads = changed["effects"][1]["loads"]
             self.assertNotEqual(loads[0][2], loads[1][2])

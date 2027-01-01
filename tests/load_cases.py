@@ -264,11 +264,13 @@ def build():
     pair("repeat_mixed", "%a = zload i32 s8 %p\n%b = load i8 %p\n%d = zext i32 %b\n%r = sub i32 %a, %d",
          "%a = zload i32 s8 %p\n%r = sub i32 %a, %a", PROVED)
     pair("repeat_any", "%a = load i32 s8 %p\n%b = load i32 s8 %p\n%r = sub i32 %a, %b", "%a = load i32 s8 %p\n%r = sub i32 %a, %a", PROVED)
-    pair("repeat_any_split", "%a = load i16 s8 %p\n%r = sub i16 %a, %a", "%a = load i16 s8 %p\n%b = load i16 s8 %p\n%r = sub i16 %a, %b",
-         REFUTED, ty="i16")
-    # The kernel does not run the source with each of its 2^24 choices. It compares the target with a program without a choice (c4881361).
-    pair("repeat_any_split_wide", "%a = load i32 s8 %p\n%r = sub i32 %a, %a",
-         "%a = load i32 s8 %p\n%b = load i32 s8 %p\n%r = sub i32 %a, %b", REFUTED)
+    # Splitting is wrong for a stable choice, but each use may also choose its own high bits.
+    for ty, suffix in (("i16", ""), ("i32", "_wide")):
+        split = f"%a = load {ty} s8 %p\n%b = load {ty} s8 %p\n%r = sub {ty} %a, %b"
+        pair("repeat_any_split" + suffix, f"%a = load {ty} s8 %p\n%r = sub {ty} %a, %a", split, "UNKNOWN", ty=ty)
+        # Fix the source high bits so that the difference is zero under both readings.
+        pair("repeat_zero_split" + suffix, f"%a = load {ty} s8 %p\n%b = trunc i8 %a\n%d = zext {ty} %b\n%r = sub {ty} %d, %d",
+             split, REFUTED, ty=ty)
     # The second load reads the same bytes, so it needs no other permission, also if nothing uses its value.
     both("repeat_dead", "%r = load i32 %p", "%r = load i32 %p\n%b = load i32 %p")
     both("repeat_unused", "%a = load i32 %p", "%a = load i32 %p\n%b = load i32 %p", "%x")

@@ -839,8 +839,8 @@ static void addLiveEntries(const O &Stream,
 }
 
 // A repeated load reads the same bytes, but extending loads can choose
-// different high bits. Match all source extensions to one target choice
-// and check that this single execution accounts for every observation.
+// different high bits. Match source extensions to target choices and check that
+// the resulting execution accounts for every observation.
 static void emitRepeatedReadProof(raw_ostream &S, const O &Binding,
                                   unsigned Kill, bool Split) {
   const auto &Streams = array(Binding, "effects");
@@ -886,21 +886,26 @@ theorem front : MemorySim {} {} [.access beforeRead] [.access afterRead] {} load
     << (hasAnyExt(New) ? " afterSites" : " (after.map ChoiceInst.det)")
     << " ins outs := by\n  apply ChoiceValid.of_coins\n  intro so sn h _ _ "
        "ns\n  refine ⟨[";
-  bool TargetChoice = hasAnyExt(New);
-  unsigned Index = 0;
-  for (const auto &MI : array(New, "insts")) {
+  // Match the last extensions in order. Splitting the uses of an extending
+  // load can leave its original extension unused before the fresh choices.
+  SmallVector<unsigned> Coins;
+  for (auto [Index, MI] : enumerate(array(New, "insts")))
     if (arr(MI)[3] == "G_ANYEXT")
-      break;
-    ++Index;
-  }
-  unsigned I = 0;
-  for (const auto &MI : array(Old, "insts")) {
-    if (I++)
+      Coins.push_back(Index);
+  unsigned Remaining = llvm::count_if(array(Old, "insts"), [](const V &MI) {
+    return arr(MI)[3] == "G_ANYEXT";
+  });
+  for (auto [I, MI] : enumerate(array(Old, "insts"))) {
+    if (I)
       S << ",";
-    if (arr(MI)[3] == "G_ANYEXT" && TargetChoice)
+    if (arr(MI)[3] == "G_ANYEXT" && !Coins.empty()) {
+      unsigned Index =
+          Coins[Coins.size() - std::min<size_t>(Remaining, Coins.size())];
       S << "ns[" << Index << "]?.getD 0";
-    else
+      --Remaining;
+    } else {
       S << "0";
+    }
   }
   S << "], ?_⟩\n  simp only [" << (hasAnyExt(Old) ? "beforeSites" : "before")
     << ", " << (hasAnyExt(New) ? "afterSites" : "after")
@@ -939,6 +944,11 @@ theorem front : MemorySim {} {} [.access beforeRead] [.access afterRead] {} load
     S << R"(  rcases h with ⟨h1|h1,h2|h2⟩ <;> simp_all [refines_iff] <;>
     simp_all [refines_iff, anyext, sub, strict, resizeVal]
 )";
+    if (Coins.size() > 1) {
+      const auto &Read = arr(array(New, "loads")[0]);
+      S << "  all_goals cases sn " << Read[3] << " " << Read[2]
+        << " <;> simp <;> bv_decide\n";
+    }
   }
   S << R"(theorem programVerified : beforeP.Refines contract afterP :=
   MemoryProgram.refines_of_blocks (fun _ => {}) (fun _ => {}) (by decide +kernel)

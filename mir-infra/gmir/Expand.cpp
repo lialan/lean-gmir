@@ -2730,6 +2730,16 @@ struct Expander {
           return Emit(TargetOpcode::G_ANYEXT, "G_ANYEXT", Reg, Type, Source,
                       Block);
       auto Shape = integerShape(Type, 1024);
+      // Keep one memory access. Each use can choose fresh high bits while
+      // preserving the loaded bits and propagating poison.
+      if (From == Reg && Is(Def.at(Reg), "G_LOAD") && Shape.Count == 1 &&
+          StringRef(Type).starts_with("i") && Bits.isShiftedMask() &&
+          Bits.isNegative() && !Bits.isAllOnes()) {
+        auto Low = "i" + std::to_string(Bits.countr_zero());
+        unsigned Raw =
+            Emit(TargetOpcode::G_TRUNC, "G_TRUNC", Reg, Low, From, Block);
+        return Emit(TargetOpcode::G_ANYEXT, "G_ANYEXT", Reg, Type, Raw, Block);
+      }
       auto Lane = "i" + std::to_string(Shape.Width);
       auto Word = Shape.Count == 1
                       ? Lane
