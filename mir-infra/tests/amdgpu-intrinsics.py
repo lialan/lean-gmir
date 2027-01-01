@@ -54,6 +54,71 @@ def constant(name, value, ty):
     return f"%{name}:_({ty}) = G_CONSTANT {ty} {value}"
 
 
+def literal(name, bits, ty):
+    width = 32 if ty == "f32" else 64
+    return [constant(f"{name}w", bits - (1 << width) if bits >> width - 1 else bits, f"i{width}"), f"%{name}:_({ty}) = G_BITCAST %{name}w"]
+
+
+def power(exponent, ty):
+    return 127 + exponent << 23 if ty == "f32" else 1023 + exponent << 52
+
+
+def flag_rows(ty):
+    """The condition bit of div.scale for operands where the AMD manuals and rocjitsu agree: numerator, denominator, bit."""
+    far, infinity = (96, power(128, ty)) if ty == "f32" else (768, power(1024, ty))
+    yield "far", power(far, ty), power(0, ty), 1
+    yield "not_far", power(far - 1, ty), power(0, ty), 0
+    yield "near", power(-far, ty), power(0, ty), 1
+    yield "not_near", power(1 - far, ty), power(0, ty), 0
+    yield "numerator_infinity", infinity, power(0, ty), 1
+    yield "numerator_nan", infinity | 1, power(0, ty), 1
+
+
+def disputed():
+    """The AMD manuals and rocjitsu give different values, and there is no evidence of the hardware: the condition bit of div.scale
+    for a zero operand, or for a denominator that is an infinity or a NaN; and div.fixup for a NaN as the quotient of two
+    numbers. No verdict depends on such a value. An equal call on both sides keeps its value."""
+    for entry, ty in ((SINGLE, "f32"), (DOUBLE, "f64")):
+        width = 32 if ty == "f32" else 64
+        sign, infinity, one = 1 << width - 1, power(128 if ty == "f32" else 1024, ty), power(0, ty)
+        nan = infinity | 1 << (22 if ty == "f32" else 51)
+        zext = "%r:_(i32) = G_ZEXT %c(i1)"
+        for name, x, y in (("first", 0, one), ("first_minus", sign, one), ("second", one, 0), ("second_minus", one, sign), ("both", 0, 0),
+                           ("zero_infinity", 0, infinity), ("infinity", one, infinity), ("infinity_minus", one, sign | infinity),
+                           ("nan", one, nan), ("two_nans", nan, nan), ("subnormal_zero", 1, 0)):
+            operands = [*literal("x", x, ty), *literal("y", y, ty)]
+            for k in (0, 1):
+                for bit in (0, 1):
+                    yield f"bit_{name}_{k}_{bit}_{ty}", [*operands, scale("q", "c", k, ty), zext], [constant("r", bit, "i32")], "UNKNOWN", "i32"
+        # Each operand of the function can be a zero.
+        two = entry[:2]
+        for name, operands in (("free", two), ("free_numerator", [two[0], *literal("y", one, ty)]),
+                               ("free_denominator", [*literal("x", one, ty), two[1]])):
+            call = [*operands, scale("q", "c", 1, ty), zext]
+            for bit in (0, 1):
+                yield f"bit_{name}_{bit}_{ty}", call, [*operands, constant("r", bit, "i32")], "UNKNOWN", "i32"
+        call = [*two, scale("q", "c", 1, ty), zext]
+        yield f"bit_steps_{ty}", [*two, *scale_steps(ty, 1, "flag")], call, "UNKNOWN", "i32"
+        yield f"bit_operand_{ty}", call, [line.replace("%y(" + ty + "), 1", "%y(" + ty + "), 0") for line in call], "UNKNOWN", "i32"
+        # The call is equal, and the code after it changes in a valid way. The tier compares the operands as registers.
+        after = ["%b:_(i32) = G_ZEXT %c(i1)", constant("m", 1, "i32"), "%r:_(i32) = G_AND %b, %m"]
+        yield f"bit_kept_{ty}", call, [*call[:-1], *after], PROVED, "i32"
+        yield f"bit_kept_wrong_{ty}", call, [*call[:-1], *after[:2], "%r:_(i32) = G_XOR %b, %m"], "UNKNOWN", "i32"
+        fixup = intrinsic("div.fixup", "%x", "%y", "%z", ty=ty)
+        numbers = [*literal("y", power(1, ty), ty), *literal("z", one, ty)]
+        for name, x in (("quiet", nan), ("quiet_minus", sign | nan), ("signaling", infinity | 1)):
+            for answer, bits in (("infinity", infinity), ("nan", nan), ("zero", 0)):
+                yield (f"quotient_{name}_{answer}_{ty}", [*literal("x", x, ty), *numbers, fixup], literal("r", bits, ty), "UNKNOWN", ty)
+        # The two operands can be numbers, and the quotient can be a NaN.
+        yield f"quotient_operands_{ty}", [*literal("x", nan, ty), *entry[1:], fixup], [*entry[1:], *literal("r", infinity, ty)], "UNKNOWN", ty
+        yield f"quotient_steps_{ty}", [*entry, *fixup_steps(ty)], [*entry, fixup], "UNKNOWN", ty
+        yield f"quotient_overflow_{ty}", [*entry, *fixup_steps(ty, overflow=False)], [*entry, fixup], "UNKNOWN", ty
+        trip = [f"%b:_(i{width}) = G_BITCAST %v", f"%r:_({ty}) = G_BITCAST %b"]
+        yield f"quotient_kept_{ty}", [*entry, fixup], [*entry, fixup.replace("%r:", "%v:"), *trip], PROVED, ty
+        # A side that does not read the same inputs has no binding in the tier.
+        yield f"quotient_no_input_{ty}", [*entry, fixup], literal("r", infinity, ty), "UNSUPPORTED", ty
+
+
 def flags():
     """A flag is a promise about the operands and the result. The new side can have the same flags, and it cannot add one."""
     for name, args in (("fract", ("%x",)), ("fmul.legacy", ("%x", "%y"))):
@@ -201,8 +266,6 @@ def division():
         two = entry[:2]
         # The immediate selects the operand that gets the factor.
         yield f"scale_operand_{ty}", [*two, scale("r", "c", 0, ty)], [*two, scale("r", "c", 1, ty)], REFUTED, ty
-        # Both calls have the same condition.
-        yield (f"scale_flag_{ty}", *([*two, scale("s", "c", k, ty), f"%r:_(i32) = G_ZEXT %c(i1)"] for k in (0, 1)), PROVED, "i32")
         yield f"fmas_plain_{ty}", [*entry, f"%r:_({ty}) = G_FMA %x, %y, %z"], [*entry, *fmas("false", ty)], PROVED, ty
         # The same call with a copy of an operand, for each condition.
         test, real = f"%t:_(i1) = G_FCMP floatpred(olt), %x({ty}), %y", intrinsic("div.fmas", "%x", "%y", "%z", "%t", ty=ty)
@@ -217,15 +280,18 @@ def division():
                                  ("subnormal", {"subnormal": False}), ("zero", {"default": False}), ("constant", {"default": "constant"}),
                                  ("below", {"below": False})):
                 yield f"scale_{name}_{k}_{ty}", [*two, *scale_steps(ty, k, **change)], real, REFUTED, ty
-        flag = [*two, scale("s", "c", 1, ty), "%r:_(i32) = G_ZEXT %c(i1)"]
-        yield f"flag_steps_{ty}", [*two, *scale_steps(ty, 1, "flag")], flag, PROVED, "i32"
-        for name in ("far", "near"):
-            yield f"flag_{name}_{ty}", [*two, *scale_steps(ty, 1, "flag", **{name: 1})], flag, REFUTED, "i32"
-        yield f"fixup_steps_{ty}", [*entry, *fixup_steps(ty)], [*entry, intrinsic("div.fixup", "%x", "%y", "%z", ty=ty)], PROVED, ty
+        for name, x, y, want in flag_rows(ty):
+            for k in (0, 1):
+                call = [*literal("x", x, ty), *literal("y", y, ty), scale("q", "c", k, ty), "%r:_(i32) = G_ZEXT %c(i1)"]
+                for bit in (0, 1):
+                    yield f"flag_{name}_{k}_{bit}_{ty}", call, [constant("r", bit, "i32")], PROVED if bit == want else REFUTED, "i32"
+        # The quotient is a number. The value for a NaN as the quotient is open.
+        entry = [*literal("x", power(1, ty), ty), *entry[1:]]
         fixup = [*entry, intrinsic("div.fixup", "%x", "%y", "%z", ty=ty)]
+        yield f"fixup_steps_{ty}", [*entry, *fixup_steps(ty)], fixup, PROVED, ty
         # The masks of the NaNs, the infinities and the zeros are 3, 516 and 96.
         for name, change in (("nan", {"special": 612}), ("infinity", {"special": 99}), ("no_zero", {"special": 519}),
-                             ("underflow", {"far": 1}), ("overflow", {"overflow": False})):
+                             ("underflow", {"far": 1})):
             yield f"fixup_{name}_{ty}", [*entry, *fixup_steps(ty, **change)], fixup, REFUTED, ty
         swapped = [*entry, intrinsic("div.fixup", "%x", "%z", "%y", ty=ty)]
         yield f"fixup_operands_{ty}", fixup, swapped, REFUTED, ty
@@ -369,6 +435,7 @@ def files():
         rows = [(key, "gfx1250", row[side], row[3]) for key, row in known.items()]
         rows += [(key, cpu, lines if side else [*SINGLE, number("r", "0.0")], "f32") for key, cpu, lines, _ in stepless]
         rows += [(key, "gfx1250", row[side], row[2]) for key, *row in weak()]
+        rows += [(key, "gfx1250", row[side], row[3]) for key, *row in disputed()]
         Path(name).write_text(module(rows))
     for side, name in enumerate(("both-before.mir", "both-after.mir")):
         Path(name).write_text(module([(key, "gfx1250", row[side], row[4]) for key, *row in both()]))
@@ -392,8 +459,15 @@ if __name__ == "__main__" and sys.argv[1] == "prove":
     for name, _, _, _, proved in weak():
         if (rows[name]["status"] == PROVED) != proved or rows[name]["status"] == "UNSUPPORTED":
             wrong[name] = rows[name]["status"], rows[name].get("reason")
+    for name, _, _, want, _ in disputed():
+        row = rows[name]
+        reason = f"value of an operation is not known: G_INTRINSIC llvm.amdgcn.div.{'scale' if name.startswith('bit') else 'fixup'}"
+        if want == "UNSUPPORTED":
+            reason = "llvm.amdgcn.div.fixup: a quotient that can be a NaN"
+        if row["status"] != want or row.get("witness") or want != PROVED and reason not in row["reason"]:
+            wrong[name] = row["status"], row.get("reason")
     assert not wrong, wrong
-    assert rows.keys() == known.keys() | {name for name, *_ in (*stepless, *weak())}
+    assert rows.keys() == known.keys() | {name for name, *_ in (*stepless, *weak(), *disputed())}
     # The scaled sum is the one operation of the library that no generic opcode has.
     claim = (evidence / rows["fmas_condition_f32"]["claim"]).read_text()
     assert ".divFmas" in claim

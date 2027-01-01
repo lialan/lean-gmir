@@ -1288,8 +1288,20 @@ These opcodes have a full meaning. The three columns are the function path of
   If the new side has a constant in place of this NaN, only the positive NaN with a payload of zeros has a proof. Another
   permitted NaN is `UNKNOWN`.
   `div.fixup` is the division of its third operand by its second operand if this division has a NaN result. So the payload of its first
-  operand, the quotient, is not in the set. If the two operands are numbers that are not zero, a quotient that is a NaN gives an infinity
-  or a zero with the sign of the division. This is the rule of the rocjitsu model. LLVM does not state it.
+  operand, the quotient, is not in the set.
+  Two values of these instructions are not known, because the AMD manuals and the rocjitsu model give different ones, LLVM states none,
+  and there is no evidence of the hardware. No `PROVED` or `REFUTED` depends on them:
+  - The condition bit, the second result of `div.scale`, if an operand is a zero, or if the denominator is an infinity or a NaN. The
+    manuals give 0. The model uses the exponents of the operands and can give 1.
+  - The result of `div.fixup`, if the quotient is a NaN and the two other operands are numbers that are not zero. The manuals give a NaN.
+    The model gives an infinity or a zero.
+
+  The tool knows that an operand is not in these classes only if it is a constant, also through a `COPY`, a `G_ZEXT` or a `G_BITCAST`. If
+  such a value is possible, the intrinsic has no full meaning in the function, and the [preservation
+  tier](#operations-without-a-bit-exact-meaning) applies: an equal intrinsic on the two sides can be `PROVED`, and a change of it is
+  `UNKNOWN`, or `UNSUPPORTED` if the two sides do not read the same inputs. A `div.scale` whose condition bit has no use keeps its full meaning.
+  The limits of the exponents in `div.scale`, its factors and those of `div.fmas`, the zero of `div.fixup` for a quotient that is too
+  small, and the limit of `fract` below 1 follow the rocjitsu model. The text of the manuals is different there.
   The payloads that the target adds are an assumption: those of an intrinsic are the payloads of the generic operation that gives the
   NaN in the model. This is `G_FSUB` for `fract`, `G_FMUL` for `fmul.legacy`, `G_FMA` for `div.fmas` with a false condition, `G_FDIV`
   for `div.fixup`, and `G_FADD` for `div.scale`.

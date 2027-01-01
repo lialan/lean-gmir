@@ -448,6 +448,42 @@ struct Expander {
     return true;
   }
 
+  // The sources for two values of the division steps disagree, and there is no
+  // evidence of the hardware. So no verdict can depend on these values: the
+  // function gets no exact meaning, and the preservation tier can compare it.
+  //
+  // The condition bit of V_DIV_SCALE. The AMD manuals (RDNA3, MI300, CDNA4)
+  // give 0 if an operand is a zero, and also if the denominator is an infinity
+  // or a NaN, because then no case of their list applies. rocjitsu decides the
+  // bit from the two exponent fields and can give 1. For a numerator that is an
+  // infinity or a NaN, the two sources agree.
+  //
+  // V_DIV_FIXUP with a NaN as the quotient, if the two other operands are
+  // numbers that are not zero. The manuals give the NaN with the sign of the
+  // division, and rocjitsu gives an infinity or a zero.
+  enum : unsigned { IsZero = 1, IsInfinity = 2, IsNaN = 4, IsOther = 8 };
+  // The classes that the value of `Reg` can have.
+  unsigned classes(const Format &F, unsigned Reg) const {
+    auto Bits = constant(Reg, /*Float=*/true);
+    if (!Bits)
+      return IsZero | IsInfinity | IsNaN | IsOther;
+    uint64_t Magnitude = Bits->getLoBits(F.Width - 1).getLimitedValue();
+    uint64_t Infinity = uint64_t(2 * F.Bias + 1) << F.Fraction;
+    return !Magnitude              ? IsZero
+           : Magnitude == Infinity ? IsInfinity
+           : Magnitude > Infinity  ? IsNaN
+                                   : IsOther;
+  }
+  bool hasOpenBit(const Format &F, ArrayRef<unsigned> Regs) const {
+    return !array(Types.at(Regs[1]), "usesNoDbg").empty() &&
+           ((classes(F, Regs[2]) & IsZero) ||
+            (classes(F, Regs[3]) & (IsZero | IsInfinity | IsNaN)));
+  }
+  bool hasOpenQuotient(const Format &F, ArrayRef<unsigned> Regs) const {
+    return (classes(F, Regs[1]) & IsNaN) && (classes(F, Regs[2]) & IsOther) &&
+           (classes(F, Regs[3]) & IsOther);
+  }
+
   // V_DIV_FMAS, `divisionFmas`. The name after the colon is the operation
   // FPModed.divFmas of GMIR/FPModed.lean.
   bool divisionSum(ArrayRef<unsigned> Regs) {
@@ -698,10 +734,16 @@ struct Expander {
     case Intrinsic::amdgcn_fmul_legacy:
       return legacyProduct(*F, Flags, *Regs);
     case Intrinsic::amdgcn_div_scale:
+      if (hasOpenBit(*F, *Regs))
+        return fail(Name + ": the condition bit for an operand that can be a "
+                           "zero, or a denominator that can be an infinity or "
+                           "a NaN");
       return divisionScale(*F, *Choice == "1", *Regs);
     case Intrinsic::amdgcn_div_fmas:
       return divisionSum(*Regs);
     default:
+      if (hasOpenQuotient(*F, *Regs))
+        return fail(Name + ": a quotient that can be a NaN");
       return divisionFixup(*F, *Regs);
     }
   }
@@ -813,8 +855,9 @@ struct Expander {
     return true;
   }
 
-  // The value of a constant, also through a copy or a zero extension.
-  std::optional<APInt> constant(unsigned Reg) const {
+  // The value of a constant, also through a copy or a zero extension. With
+  // `Float`, also the bits of a floating-point constant.
+  std::optional<APInt> constant(unsigned Reg, bool Float = false) const {
     for (unsigned Depth = 0; Depth < 8; ++Depth) {
       const O *Def = nullptr;
       for (const auto &Row : array(Facts, "mi")) {
@@ -830,7 +873,7 @@ struct Expander {
         return std::nullopt;
       const auto &Arg = obj(array(*Def, "operands")[1]);
       auto Name = str(*Def, "mnemonic");
-      if (Name == "G_CONSTANT") {
+      if (Name == "G_CONSTANT" || (Float && Name == "G_FCONSTANT")) {
         unsigned Width = num(Arg, "width");
         APInt Value;
         if (!Width || StringRef(str(Arg, "bits")).getAsInteger(16, Value))
@@ -838,7 +881,9 @@ struct Expander {
         return Value.zextOrTrunc(std::max(Width, 64u));
       }
       auto Next = Arg.getInteger("vreg");
-      if (!Next || num(Arg, "sub") || (Name != "COPY" && Name != "G_ZEXT") ||
+      if (!Next || num(Arg, "sub") ||
+          (Name != "COPY" && Name != "G_ZEXT" &&
+           !(Float && Name == "G_BITCAST")) ||
           num(*Def, "flags"))
         return std::nullopt;
       Reg = *Next;
