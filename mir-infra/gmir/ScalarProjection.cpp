@@ -840,63 +840,9 @@ bool Scalar::project(const Graph &g, bool old, A &results, std::string &ret) {
       // retains each lane's choice and Lean checks all fixes together.
       if (FixChoices) {
         unsigned Count = Shapes.at(d).Count;
-        A Lanes;
-        for (unsigned K = 0; K < Count; ++K) {
-          // Mirror ChoiceRegion.coined in instruction and lane order.
-          // A target pick contributes its whole word, an extension only
-          // the high bits. Keep these separate from physical live-ins.
-          unsigned W = width[d];
-          bool Coined = PairedChoices && !old;
-          // Match independent source picks to target picks in order.
-          // The plan must prove that each reused target coin is defined.
-          bool SourcePick = PairedChoices && old && Pick;
-          auto &Widths = SourcePick ? PickWidths : CoinWidths;
-          unsigned CoinWidth = SourcePick && WidePick ? WidePick : W;
-          V Coin = A{"in", inputs.size() + Widths.size(), CoinWidth};
-          if (Coined || SourcePick)
-            Widths.push_back(CoinWidth);
-          if (CoinWidth != W) {
-            if (CoinWidth < W)
-              return fail("narrow target choice");
-            Coin = appendScalar(nodes, "G_TRUNC", A{W}, A{Coin});
-          }
-          if (Pick) {
-            if (Coined || SourcePick)
-              Lanes.push_back(std::move(Coin));
-            else
-              Lanes.push_back(A{"lit", W, std::string((W + 3) / 4, '0')});
-            continue;
-          }
-          auto &Input = values.at(num(obj(a[1]), "vreg"));
-          auto &Arg = Count == 1 ? Input : arr(arr(Input)[1])[K];
-          if (n.op == "G_FREEZE") {
-            if (old) {
-              if (arr(Arg)[0] != "in" ||
-                  integer(arr(Arg)[1]) >= inputs.size())
-                return fail("expected a frozen input lane");
-              Coin = A{"in", inputs.size() + SourceFreezes.size(), W};
-              SourceFreezes.push_back(Arg);
-            } else {
-              FrozenOperands.emplace(integer(arr(Coin)[1]), Arg);
-            }
-            Lanes.push_back(std::move(Coin));
-            continue;
-          }
-          auto Result = appendScalar(
-              nodes, old && SignWitness ? "G_SEXT" : "G_ZEXT", A{W}, A{Arg});
-          if (Coined) {
-            unsigned Low = width.at(num(obj(a[1]), "vreg"));
-            SmallString<32> Mask;
-            APInt::getHighBitsSet(W, W - Low).toStringUnsigned(Mask, 16);
-            auto High =
-                appendScalar(nodes, "G_AND", A{W},
-                             A{Coin, A{"lit", W, Mask.str().lower()}});
-            Result = appendScalar(nodes, "G_OR", A{W}, A{Result, High});
-          }
-          Lanes.push_back(std::move(Result));
-        }
-        values.emplace(d, Count == 1 ? Lanes[0]
-                                     : V(A{"lanes", std::move(Lanes)}));
+        if (!projectChoice(old, Pick, n.op, a, width[d], Count, d, width,
+                           values))
+          return false;
       } else
         values.emplace(d, A{"pick", i, width[d]});
       source.push_back(A{i, d, values.at(d)});

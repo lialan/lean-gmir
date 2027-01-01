@@ -77,6 +77,13 @@ struct Scalar {
     error = reason.str();
     return false;
   }
+  bool projectChoice(bool old, bool Pick, StringRef Op, const A &Operands,
+                     unsigned W, unsigned Count, unsigned Def,
+                     const std::map<unsigned, unsigned> &Widths,
+                     std::map<unsigned, V> &Values);
+  bool pickWitnesses(A &PickWitnesses);
+  bool freezeWitnesses(V &Binding, const A &Widths,
+                       std::map<unsigned, V> &Witnesses);
   bool project(const Graph &g, bool old, A &results, std::string &ret);
 };
 } // namespace mir

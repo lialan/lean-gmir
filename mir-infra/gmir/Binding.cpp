@@ -1114,20 +1114,9 @@ static V bindModel(const Pair &P, const O &Analysis, O &Location,
   if (!s.NumberChoices.empty() &&
       (s.choice || s.memory || s.Division || s.Wave || s.Vector || Frexp))
     return gap("unsupported minnum choice context");
-  // Reuse target lanes cyclically when a vector of independent picks
-  // shrinks. The target coins remain independent and universally quantified.
   A PickWitnesses;
-  for (unsigned I = 0; I < s.PickWidths.size(); ++I) {
-    unsigned Width = integer(s.PickWidths[I]);
-    if (s.IndexPicks.count(I)) {
-      PickWitnesses.push_back(A{"lit", Width, std::string(Width / 4, 'f')});
-      continue;
-    }
-    if (s.CoinWidths.empty() || s.CoinWidths[I % s.CoinWidths.size()] != Width)
-      return gap("incompatible choice sites");
-    PickWitnesses.push_back(
-        A{"in", s.inputs.size() + I % s.CoinWidths.size(), Width});
-  }
+  if (!s.pickWitnesses(PickWitnesses))
+    return gap(s.error);
   // The interface already fixes the type of each result.
   if (AArch64 && !Interface && !s.ReturnOp.empty() &&
       OldLast.shape != NewLast.shape)
@@ -1368,38 +1357,14 @@ static V bindModel(const Pair &P, const O &Analysis, O &Location,
       if (s.CoinWidths.size() > 32 || Widths.size() > PlanLimit ||
           x.size() > 64)
         return gap(s.FixChoices ? "choice rule budget" : "memory rule budget");
-      // Each source freeze chooses one matching target coin for all uses.
-      // Target instruction order can differ from source order.
       std::map<unsigned, V> Witnesses;
       if (!PickWitnesses.empty()) {
         for (unsigned I = 0; I < PickWitnesses.size(); ++I)
           Witnesses.emplace(s.inputs.size() + I, PickWitnesses[I]);
         (*Binding.getAsObject())["pickWitnesses"] = std::move(PickWitnesses);
       }
-      A Sites;
-      for (const auto &Arg : s.SourceFreezes) {
-        auto It = llvm::find_if(s.FrozenOperands, [&](const auto &Site) {
-          return Site.second == Arg;
-        });
-        if (It == s.FrozenOperands.end())
-          return gap("unmatched source freeze");
-        unsigned Mask = 1u << std::distance(s.FrozenOperands.begin(), It);
-        Sites.push_back(A{It->first, Mask, Arg});
-        Witnesses.emplace(s.inputs.size() + Witnesses.size(),
-                          A{"in", It->first, Widths[It->first]});
-      }
-      if (!Sites.empty())
-        (*Binding.getAsObject())["sourceFreezes"] = std::move(Sites);
-      if (!s.FrozenOperands.empty() &&
-          obj(Binding).getString("fixExtensions") == "return") {
-        A FreezeInputs;
-        for (const auto &[Coin, Arg] : s.FrozenOperands) {
-          if (arr(Arg)[0] != "in" || integer(arr(Arg)[1]) >= s.inputs.size())
-            return gap("expected a frozen input lane");
-          FreezeInputs.push_back(A{Coin, arr(Arg)[1]});
-        }
-        (*Binding.getAsObject())["freezeInputs"] = std::move(FreezeInputs);
-      }
+      if (!s.freezeWitnesses(Binding, Widths, Witnesses))
+        return gap(s.error);
       Canonical Encoder{s.nodes};
       auto Dag = Encoder.dag(Widths, Roots, s.FrozenOperands, Witnesses);
       if (!Encoder.FreezeMasks.empty())
