@@ -169,12 +169,16 @@ OBJECT_STORES = {
     "in_store_past": (WORD, [*high(), DOWN, *at(5, "t", "inbounds "), *at(-3, base="%t"), UP], N, P),
 }
 LOADS |= OBJECTS
-# A flat pointer.
+# A flat pointer, and a constant pointer with a memory operand for global memory.
 ENTRIES = {
     "flat_halves": (WHOLE, [LOW, *at(2, flags=IN), HIGH, *join()], P, P),
     "flat_exchanged": (WHOLE, [LOW, *at(2, flags=IN), HIGH, *join("%a", "%b")], R, R),
     "flat_offset": (WHOLE, [LOW, *at(1, flags=IN), load("b", "s16", base="%q", **SHORT), *join()], R, R),
     "flat_lost": (WHOLE, [LOW, *at(2, flags=IN), load("b", "s8", base="%q", **SHORT), *join()], R, R),
+    "constant_halves": (WHOLE, [LOW, *at(2, flags="nuw "), HIGH, *join()], P, P),
+    "constant_exchanged": (WHOLE, [LOW, *at(2), HIGH, *join("%a", "%b")], R, R),
+    "constant_offset": (WHOLE, [LOW, *at(1), load("b", "s16", base="%q", **SHORT), *join()], R, R),
+    "constant_other": (WHOLE, [LOW, *at(2), load("b", "s16", base="%q", align=2, space="4", **SHORT), *join()], S, None),
 }
 LOADS |= ENTRIES
 STORES |= {
@@ -196,6 +200,9 @@ def body(name, lines, target):
     if name.startswith("flat_"):
         entry = "%p:_(p0) = COPY $vgpr6_vgpr7"
         lines = [line.replace("(p1)", "(p0)").replace("addrspace 1", "addrspace 0") for line in lines]
+    if name.startswith("constant_"):
+        entry = "%p:_(p4) = COPY $vgpr6_vgpr7"
+        lines = [line.replace("(p1)", "(p4)") for line in lines]
     for space in "35":
         if f"_space_{space}" in name:
             entry = f"%p:_(p{space}) = COPY $vgpr6"

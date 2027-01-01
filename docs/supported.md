@@ -600,7 +600,12 @@ These limits also apply:
 - **Address spaces in memory.** Loads and stores have a model for the AMDGPU
   address spaces 0, 1, 3, 4 (loads only) and 5, and for the AArch64 address space
   0. If a function has a load or a store, a pointer in a different address space
-  gives `UNSUPPORTED`.
+  gives `UNSUPPORTED`. The memory operand must have the address space of the
+  pointer. There is one exception for AMDGPU: a pointer in space 4 can have a
+  memory operand in space 1, and the reverse, if the two functions have no store
+  and all their memory operands have the same space. Global and constant pointers
+  with the same bits name the same byte. The claim uses the space of the memory
+  operand.
 - **Flat memory with local or private memory.** A flat pointer (address space 0) can
   name the same byte as a local (3) or private (5) pointer. The model has no
   statement about such an alias. If the two functions together access address space

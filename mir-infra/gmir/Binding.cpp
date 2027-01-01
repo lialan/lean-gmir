@@ -214,6 +214,8 @@ struct Scalar {
   bool Straight = false;
   // One access and its parts, see selectDivided.
   bool Divided = false;
+  // All accesses are loads, and their memory operands have one address space.
+  bool SharedSpace = false;
   unsigned VolatilePrefix = 0;
   bool Reads = false, FinalStore = false, OneSidedRead = false;
   bool Mixed = false;
@@ -438,6 +440,15 @@ struct Scalar {
         FinalStore && (!Reads || Straight) && snapshotVersion(f) >= 10;
     std::set<unsigned> ScalarBooleans, EntryCopies, IEEERegisters, RawFP;
     std::set<unsigned> BFloatRegisters;
+    // AMDGPU pointers to global and constant memory have the same bits and name
+    // the same bytes. If all memory operands have one space, and no access
+    // writes, the permissions of the other space have no use.
+    auto SameBytes = [&](const O &Mem, unsigned Space) {
+      unsigned Named = num(Mem, "addressSpace");
+      return Named == Space ||
+             (SharedSpace && num(Mem, "flags") == MachineMemOperand::MOLoad &&
+              ((Named == 1 && Space == 4) || (Named == 4 && Space == 1)));
+    };
     // The MMO offset describes provenance, not an addition to the address
     // operand. LLVM already accounts for it in getAlign(). Do not infer
     // permissions or disjointness from IR objects. Exclude frame objects.
@@ -1204,7 +1215,7 @@ struct Scalar {
             values.count(Dst) || !Type.Width || Type.Count != Result.Count ||
             (n.op == "G_LOAD" ? Type.Width > Result.Width
                               : Type.Width >= Result.Width) ||
-            (!FPProgram && num(Mem, "addressSpace") != pointers.at(Ptr)) ||
+            (!FPProgram && !SameBytes(Mem, pointers.at(Ptr))) ||
             (num(Mem, "flags") != MachineMemOperand::MOLoad &&
              (FinalStore || Mixed || pointers.at(Ptr) != 1 ||
               num(Mem, "flags") != (MachineMemOperand::MOLoad |
@@ -3170,6 +3181,7 @@ static V bindModel(const Pair &P, const O &Analysis, O &Location,
         return gap(
             ("address spaces 0 and " + Twine(AS) + " can name the same memory")
                 .str());
+    s.SharedSpace = Spaces.size() == 1 && !s.memory;
   }
   if (s.Straight && ((AnyExt && !s.Divided) || s.choice || s.Wave ||
                      s.Workitem || s.Group || Frexp || (!gpu && !AArch64)))
