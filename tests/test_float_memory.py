@@ -79,10 +79,12 @@ class Tampering(float_pairs.Pairs, unittest.TestCase):
             d = Path(tmp)
             rows = self.report(d, pairs)
             self.verdicts(rows, pairs)
-            if pairs.keys() <= cases.LIMITS.keys():
-                return      # A known limit: there is no counterexample that this test can change.
-            for row in rows.values():
-                self.assertEqual(row["memory"]["interference"], "no-other-agent")
+            for name in pairs.keys() - cases.LIMITS.keys():
+                self.assertEqual(rows[name]["memory"]["interference"], "no-other-agent")
+            # `verdicts` fails if a known limit gets a verdict. With a counterexample, the check of the changed evidence below runs again.
+            if rows["joint_two_choices"]["status"] != "REFUTED":
+                self.assertIn("joint_two_choices", cases.LIMITS)
+                return
 
             def common(report):
                 report["runs"][0]["functions"]["joint_two_choices"]["witness"][-1] = []

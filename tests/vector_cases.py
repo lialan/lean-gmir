@@ -19,9 +19,11 @@ def lanes_of(ty):
 
 
 SAME = "NO_GMIR_CHANGE"
-# Known limits (docs/supported.md, "`G_IMPLICIT_DEF`, `G_FREEZE` and `G_ANYEXT`"): correct pairs without a verdict. The two sides differ in the text only.
+# Known limits (docs/supported.md, "`G_IMPLICIT_DEF`, `G_FREEZE` and `G_ANYEXT`"): correct pairs without a verdict.
 LIMITS = {"c03_freeze_then_splat": Limit(PROVED, "UNSUPPORTED", "unsupported vector profile"),
-          **dict.fromkeys(("c03_one_lane_is_one_read", "c03_one_read_is_one_lane"),
+          "c03_one_read_to_undefined": Limit(PROVED, "UNSUPPORTED", "requires integer LLT and modeled bank"),
+          **dict.fromkeys(("c03_one_lane_is_one_read", "c03_one_read_is_one_lane", "c03_one_read_to_two_registers",
+                           "c03_one_read_to_two_reads", "c03_one_read_to_two_lanes"),
                           Limit(PROVED, "UNSUPPORTED", "requires single-block effect-free SSA"))}
 Q0, Q1 = "$vgpr0_vgpr1_vgpr2_vgpr3", "$vgpr4_vgpr5_vgpr6_vgpr7"
 INPUTS = {"a": ("<4 x i32>", Q0), "b": ("<4 x i32>", Q1), "x": ("i32", "$vgpr8"), "y": ("i32", "$vgpr9"),
@@ -269,7 +271,7 @@ def choices():
     undefined = "%r:_(<2 x i2>) = G_IMPLICIT_DEF\n"
     lane = undefined.replace("%r", "%v") + "%z:_(i32) = G_CONSTANT i32 1\n%f:_(i2) = G_EXTRACT_VECTOR_ELT %v(<2 x i2>), %z(i32)\n"
     zero = "%f:_(i2) = G_CONSTANT i2 0\n"
-    # An IMPLICIT_DEF register: one value for all operands of one instruction, another one for each other instruction or register.
+    # An IMPLICIT_DEF register: each operand that reads it has its own value, also two operands of one instruction.
     each = "%u:vgpr_32(i2) = IMPLICIT_DEF\n"
     once, registers = each + pair.format("%u(i2), %u(i2)"), each + "%q:vgpr_32(i2) = IMPLICIT_DEF\n" + pair.format("%u(i2), %q(i2)")
     mix = "%r:_(<2 x i2>) = G_SHUFFLE_VECTOR %{}(<2 x i2>), %{}, shufflemask({})\n"
@@ -281,14 +283,14 @@ def choices():
         c03_two_freezes_to_splat=(apart, splat, True), c03_two_freezes_are_a_vector_freeze=(apart, vector, True),
         c03_vector_freeze_is_two_freezes=(vector, apart, True), c03_undefined_to_splat=(undefined, splat, True),
         c03_splat_to_undefined=(splat, undefined, False),
-        c03_undefined_to_one_read=(undefined, once, True), c03_one_read_to_undefined=(once, undefined, False),
-        c03_two_registers_to_one_read=(registers, once, True), c03_one_read_to_two_registers=(once, registers, False),
-        c03_two_reads_to_one_read=(reads, once, True), c03_one_read_to_two_reads=(once, reads, False),
+        c03_undefined_to_one_read=(undefined, once, True), c03_one_read_to_undefined=(once, undefined, True),
+        c03_two_registers_to_one_read=(registers, once, True), c03_one_read_to_two_registers=(once, registers, True),
+        c03_two_reads_to_one_read=(reads, once, True), c03_one_read_to_two_reads=(once, reads, True),
         c03_one_read_to_splat=(once, splat, True), c03_splat_to_one_read=(splat, once, False),
         c03_one_lane_is_one_read=(lanes.format("u", "u", "0, 2"), once, True),
         c03_one_read_is_one_lane=(once, lanes.format("u", "u", "0, 2"), True),
         c03_two_lanes_to_one_read=(lanes.format("u", "u", "0, 3"), once, True),
-        c03_one_read_to_two_lanes=(once, lanes.format("u", "u", "0, 3"), False),
+        c03_one_read_to_two_lanes=(once, lanes.format("u", "u", "0, 3"), True),
         c03_undefined_lane=(lane + pair.format("%f(i2), %x(i2)"), zero + pair.format("%f(i2), %x(i2)"), True),
         c03_undefined_lane_back=(zero + pair.format("%f(i2), %x(i2)"), lane + pair.format("%f(i2), %x(i2)"), False))
     def body(name, code):

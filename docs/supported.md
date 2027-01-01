@@ -194,7 +194,7 @@ These forms are `UNSUPPORTED` if a value that depends on an undefined value has 
 
 Two more forms with one choice for two lanes are `UNSUPPORTED`, also if the pair is correct. For one `G_FREEZE` in a `G_BUILD_VECTOR` with
 equal operands, changed to a `G_SPLAT_VECTOR`, the reason is `unsupported vector profile`. For a `G_BUILD_VECTOR` or a `G_SHUFFLE_VECTOR` that
-reads one `IMPLICIT_DEF` two times, the reason can be `requires single-block effect-free SSA`.
+reads one `IMPLICIT_DEF` two times, the reason is `requires single-block effect-free SSA` or `requires integer LLT and modeled bank`.
 
 For selected AArch64 register transfers, there is no counterexample that needs one undefined byte of the old side in two places. A rewrite file with
 a `G_ANYEXT` matches only lowerings that use its result one time, or that replace its high bits.
