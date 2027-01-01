@@ -33,6 +33,9 @@ bool findsUndefinedEnd(const O &Binding);
 // A split access with a G_ANYEXT, or with a load that is smaller than its
 // result. This form has no counterexample then.
 bool hasOpenParts(const O &Binding);
+// A split access together with a G_IMPLICIT_DEF. This form has no
+// counterexample.
+bool hasPickedParts(const O &Binding);
 // Does this side have a load with an alignment greater than its size? Only the
 // block of such a load has more bytes than the load, see MemoryEffect.block.
 bool hasAlignedLoad(const O &Binding, unsigned Side);

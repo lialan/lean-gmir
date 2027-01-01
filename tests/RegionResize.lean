@@ -143,3 +143,27 @@ example : ∃ (s : Regs) (m m' : MemoryState) (z z' : World), m'.access = m.acce
 -- 28C14: the rule of the function theorem. Only the summary says what the region does to the memory.
 example {D D' : Rel} {J J' : MemRel} {A : List MemoryInst} (ok : (frameOK D (outputs A) [] [] [] [] D' &&
     (J.region ((accesses A).map (Access.through J.facts)) (outputs A)).implies J') = true) : MemorySim D J A [] D' J' := .region ok
+
+/-! ## Arbitrary values together with a memory access (GMIR/MemoryPicks.lean) -/
+
+def half (r : Nat) : MemoryEffect := { kind := .load, place := .space 1, aw := 64, addr := 50, size := 2, align := 2, w := 16, reg := r }
+def joined (high low : Nat) : List MemoryInst :=
+  [.pure (.det ⟨32, 20, .merge (.more (.input (n := 16) low) (.last (.input (n := 16) high)))⟩),
+   .pure (.det ⟨32, 40, .input (n := 32) 20⟩)]
+def sides : List MemoryInst → List MemoryInst → Bool := dividedOK [(64, 50)] [(32, 40)]
+
+-- The old choice takes the value of the new choice, which can also be known.
+example : sides (.access (half 1) :: .pure (.pick 16 2) :: joined 2 1) (.access (half 3) :: .pure (.pick 16 4) :: joined 4 3) = true := by
+  decide +kernel
+example : sides (.access (half 1) :: .pure (.pick 16 2) :: joined 2 1)
+    (.access (half 3) :: .pure (.det ⟨16, 4, .lit 7⟩) :: joined 4 3) = true := by decide +kernel
+-- A new choice cannot become a known value, and a loaded value cannot become a choice.
+example : sides (.access (half 1) :: .pure (.det ⟨16, 2, .lit 7⟩) :: joined 2 1)
+    (.access (half 3) :: .pure (.pick 16 4) :: joined 4 3) = false := by decide +kernel
+example : sides (.access (half 1) :: .pure (.pick 16 2) :: joined 2 1) (.access (half 3) :: .pure (.pick 16 4) :: joined 3 4) = false := by
+  decide +kernel
+-- One old choice has two uses: one new choice is correct, and two independent new choices are not.
+example : sides (.access (half 1) :: .pure (.pick 16 2) :: joined 2 2) (.access (half 3) :: .pure (.pick 16 4) :: joined 4 4) = true := by
+  decide +kernel
+example : sides (.access (half 1) :: .pure (.pick 16 2) :: joined 2 2)
+    (.access (half 3) :: .pure (.pick 16 4) :: .pure (.pick 16 5) :: joined 4 5) = false := by decide +kernel

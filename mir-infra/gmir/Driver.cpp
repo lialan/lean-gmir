@@ -1005,6 +1005,10 @@ struct Session {
     if (isLicensed(Binding))
       if (auto Reason = licenceReason(Binding); !Reason.empty())
         return Reason;
+    if (hasPickedParts(Binding))
+      return "no proof, and no counterexample because the search has no rule "
+             "for an arbitrary value together with a memory access: "
+             "G_IMPLICIT_DEF";
     if (hasOpenParts(Binding))
       return "no proof, and no counterexample because the search has no rule "
              "for a split access with undefined high bits: G_ANYEXT, or a load "

@@ -1,4 +1,5 @@
 import GMIR.MemoryBulk
+import GMIR.MemoryPicks
 import GMIR.MemoryReads
 import GMIR.MemorySites
 import GMIR.MemoryFlow
@@ -158,6 +159,153 @@ theorem MemRel.sourceSide_sound {D : Rel} : ∀ {A : List MemoryInst} {J J' : Me
       · cases e
     · cases e
 
+/-! ## The old side with given choices -/
+
+def MemoryInst.sets (p : Nat × Nat) : MemoryInst → Bool
+  | .pure i => i.def == p
+  | .access e => e.kind != .store && (e.w, e.reg) == p
+
+theorem MemoryInst.run_unset {i : MemoryInst} {x y : World} {n : Nat} (e : i.run x n = some y) {p : Nat × Nat}
+    (h : i.sets p = false) : y.regs p.1 p.2 = x.regs p.1 p.2 := by
+  cases i with
+  | pure i =>
+    obtain ⟨s, es, rfl⟩ := Option.map_eq_some_iff.1 e
+    exact ChoiceInst.run_keep es fun c => by simp [MemoryInst.sets, ← c] at h
+  | access a =>
+    simp only [MemoryInst.run, MemoryEffect.run] at e
+    split at e
+    · cases e
+    · split at e
+      · split at e
+        · rename_i kind
+          cases e
+          refine Regs.set_other _ _ _ _ _ _ fun ⟨b, c⟩ => ?_
+          simp [MemoryInst.sets, kind, ← b, ← c] at h
+        · cases e; rfl
+        · cases e
+      · cases e
+
+theorem MemoryRuns.unset_all {A : List MemoryInst} {p : Nat × Nat} (h : (A.all fun i => !i.sets p) = true) {x y : World}
+    (run : MemoryRuns A x (some y)) : y.regs p.1 p.2 = x.regs p.1 p.2 := by
+  induction A generalizing x with
+  | nil => cases run; rfl
+  | cons i A ih =>
+    simp only [List.all_cons, Bool.and_eq_true, Bool.not_eq_true'] at h
+    cases run with
+    | cons e rest => rw [ih h.2 rest, MemoryInst.run_unset e h.1]
+
+/-- The registers with an arbitrary value that no later instruction writes. -/
+def pickedRegs : List MemoryInst → List (Nat × Nat)
+  | [] => []
+  | .pure (.pick w d) :: A => if A.all fun i => !i.sets (w, d) then (w, d) :: pickedRegs A else pickedRegs A
+  | _ :: A => pickedRegs A
+
+theorem MemRel.sourceSide_cons {D : Rel} {i : MemoryInst} {A : List MemoryInst} {J J' : MemRel}
+    (e : MemRel.sourceSide D (i :: A) J = some J') :
+    ∃ J₁, MemRel.sourceSide D [i] J = some J₁ ∧ MemRel.sourceSide D A J₁ = some J' := by
+  cases i with
+  | pure i =>
+    simp only [MemRel.sourceSide] at e ⊢
+    split at e
+    · rename_i ok; exact ⟨_, ite_eq_left ok, e⟩
+    · cases e
+  | access a =>
+    simp only [MemRel.sourceSide] at e ⊢
+    split at e
+    · split at e
+      · rename_i kind ok; exact ⟨_, ite_eq_left ok, e⟩
+      · cases e
+    · split at e
+      · rename_i kind ok; exact ⟨_, ite_eq_left ok, e⟩
+      · cases e
+    · cases e
+
+/-- **The old side alone, with each given value of its choices.** It is undefined, or it ends in the relation, and each register of
+`pickedRegs` has its given value. -/
+theorem MemRel.sourceSide_chosen {D : Rel} (c : Nat → Nat → Nat) {sn : Regs} {mn : MemoryState} : ∀ {A : List MemoryInst}
+    {J J' : MemRel} {x : World}, MemRel.sourceSide D A J = some J' → D.Holds x.regs sn → J.Holds x.regs x.mem mn →
+      MemoryRuns A x none ∨ ∃ y, MemoryRuns A x (some y) ∧ D.Holds y.regs sn ∧ J'.Holds y.regs y.mem mn ∧
+        ∀ p ∈ pickedRegs A, y.regs p.1 p.2 = .val (BitVec.ofNat p.1 (c p.1 p.2))
+  | [], J, J', x, e, hd, hj => by
+    cases e
+    exact .inr ⟨x, .nil x, hd, hj, fun p m => (nomatch m)⟩
+  | i :: A, J, J', x, e, hd, hj => by
+    obtain ⟨J₁, e₁, e₂⟩ := MemRel.sourceSide_cons e
+    -- One step, with the given value if it is a choice.
+    have step : MemoryRuns (i :: A) x none ∨ ∃ n y, i.run x n = some y ∧ D.Holds y.regs sn ∧ J₁.Holds y.regs y.mem mn ∧
+        ∀ w d, i = .pure (.pick w d) → y.regs w d = .val (BitVec.ofNat w (c w d)) := by
+      by_cases pick : ∃ w d, i = .pure (.pick w d)
+      · obtain ⟨w, d, rfl⟩ := pick
+        simp only [MemRel.sourceSide] at e₁
+        split at e₁
+        · rename_i ok
+          simp only [Bool.and_eq_true] at ok
+          cases e₁
+          have run : (ChoiceInst.pick w d).run x.regs (c w d) = some (x.regs.set w d (.val (BitVec.ofNat w (c w d)))) := rfl
+          refine .inr ⟨c w d, ⟨_, x.mem⟩, by simp only [MemoryInst.run, run]; rfl,
+            hd.frame ok.1 (Regs.keep_one x.regs w d _) (fun _ _ _ => rfl) (by simp) (by simp) (by simp),
+            hj.after run ok.2, fun w' d' eq => ?_⟩
+          cases eq
+          exact Regs.set_same _ _ _ _
+        · cases e₁
+      · rcases MemRel.sourceSide_sound e₁ x.regs sn x.mem mn hd hj _ (.nil _) with u | ⟨y, z, run, eq, hd', hj'⟩
+        · refine .inl ?_
+          cases u with
+          | trap t => exact .trap t
+          | cons _ rest => cases rest
+        · cases eq
+          cases run with
+          | cons t rest =>
+            cases rest
+            exact .inr ⟨_, y, t, hd', hj', fun w d eq => absurd ⟨w, d, eq⟩ pick⟩
+    rcases step with u | ⟨n, y, run, hd', hj', own⟩
+    · exact .inl u
+    rcases MemRel.sourceSide_chosen c e₂ hd' hj' with u | ⟨z, rest, hdz, hjz, vals⟩
+    · exact .inl (.cons run u)
+    refine .inr ⟨z, .cons run rest, hdz, hjz, fun p m => ?_⟩
+    unfold pickedRegs at m
+    split at m
+    · cases m
+    · rename_i w d A' eq
+      cases eq
+      split at m
+      · rename_i still
+        rcases List.mem_cons.1 m with rfl | m
+        · rw [MemoryRuns.unset_all (p := (w, d)) still rest]
+          exact own w d rfl
+        · exact vals p m
+      · exact vals p m
+    · rename_i eq
+      cases eq
+      exact vals p m
+
+/-- Both sides have arbitrary values. The old side runs first, with the values that `findTies` gives its choices. -/
+def tiedOK (D D' : Rel) (outs : List (Nat × Nat × Nat)) (A B : List MemoryInst) (J : MemRel) : Bool :=
+  let n := A.length + 1
+  let P := pickedRegs A
+  let T := findTies D n P J outs B
+  match tiedAll D n P T 0 B [] (J.tie P T) with
+  | none => false
+  | some (E, J₁) => weaveFrameOK D D' (J.tie P T) n E outs && J₁.implies {}
+
+theorem tiedOK_sound {D D' : Rel} {outs : List (Nat × Nat × Nat)} {A B : List MemoryInst} {J : MemRel}
+    (ej : MemRel.sourceSide D A {} = some J) (ok : tiedOK D D' outs A B J = true) : MemorySim D {} A B D' {} := by
+  unfold tiedOK at ok
+  dsimp only at ok
+  generalize findTies D (A.length + 1) (pickedRegs A) J outs B = T at ok
+  split at ok
+  · cases ok
+  rename_i E J₁ e
+  simp only [Bool.and_eq_true] at ok
+  intro so sn mo mn hd hj r run
+  -- The choices of the new side fix the choices of the old side.
+  obtain ⟨ns, rfl⟩ := run.numbers
+  rcases MemRel.sourceSide_chosen (x := ⟨so, mo⟩) (tied T ns) ej hd hj with u | ⟨x, runs, hd', hj', vals⟩
+  · exact .inl u
+  obtain ⟨y, ey, hk, hy⟩ := tiedAll_sound (ns := ns) vals hd' (hj'.tie vals) (.start x.regs sn) e
+  rw [List.drop_zero] at ey
+  exact .inr ⟨x, y, runs, ey, weaveFrame_sound hd' (hj'.tie vals) hk ok.1, hy.weaken ok.2⟩
+
 /-! ## The copies at the end -/
 
 /-- The pairs of the registers that the last copies read. -/
@@ -218,7 +366,8 @@ theorem copies_sound : ∀ {A B : List MemoryInst} {D D' : Rel}, copies D A B = 
 
 /-! ## The complete block -/
 
-/-- The new side after the old side. One old extension can be the last instruction: it takes the high bits of the new result. -/
+/-- The new side after the old side. One old extension can be the last instruction: it takes the high bits of the new result. If
+the old side has arbitrary values, `tiedOK` selects them. -/
 def wovenOK (D D' : Rel) (outs : List (Nat × Nat × Nat)) (A B : List MemoryInst) : Bool :=
   let n := A.length + 1
   match A.getLast? with
@@ -233,9 +382,10 @@ def wovenOK (D D' : Rel) (outs : List (Nat × Nat × Nat)) (A B : List MemoryIns
     | _, _ => false
   | _ => match MemRel.sourceSide D A {} with
     | none => false
-    | some J => match fuse D n B [] J with
-      | none => false
-      | some (E, J₁) => weaveFrameOK D D' J n E outs && J₁.implies {}
+    | some J => if (pickedRegs A).isEmpty then match fuse D n B [] J with
+        | none => false
+        | some (E, J₁) => weaveFrameOK D D' J n E outs && J₁.implies {}
+      else tiedOK D D' outs A B J
 
 theorem wovenOK_sound {D D' : Rel} {outs : List (Nat × Nat × Nat)} {A B : List MemoryInst}
     (ok : wovenOK D D' outs A B = true) : MemorySim D {} A B D' {} := by
@@ -254,8 +404,10 @@ theorem wovenOK_sound {D D' : Rel} {outs : List (Nat × Nat × Nat)} {A B : List
   · split at ok
     · cases ok
     · rename_i J ej
-      have := (MemRel.sourceSide_sound ej).append (MemorySim.weave (B := B) _ outs ok)
-      rwa [List.append_nil] at this
+      split at ok
+      · have := (MemRel.sourceSide_sound ej).append (MemorySim.weave (B := B) _ outs ok)
+        rwa [List.append_nil] at this
+      · exact tiedOK_sound ej ok
 
 /-- `entry` has the registers of the entry that a side can read. `k` is the number of the copies at the end. -/
 def dividedOK (entry obs : List (Nat × Nat)) (A B : List MemoryInst) : Bool :=
