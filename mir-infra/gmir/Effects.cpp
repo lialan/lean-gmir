@@ -1609,6 +1609,58 @@ static void emitInsideObject(raw_ostream &S, const O &Object,
   List("afterKept", array(Object, "kept")[1]);
 }
 
+// The live-ins that joinEntryLanes selected are parts of one wide value, and
+// each program first takes them from it (GMIR/MemoryJoined.lean). The wide
+// value is in a register that no program has.
+static void emitJoinedLanes(raw_ostream &S, const O &Binding,
+                            const std::string (&Tags)[2]) {
+  const auto &Widths = array(Binding, "widths");
+  const auto &Lanes = array(Binding, "joined");
+  unsigned Start = integer(Lanes[0]), Count = integer(Lanes[1]);
+  unsigned Width = integer(Widths[Start]);
+  const auto *Object = Binding.getObject("object");
+  auto Lane = (Twine(Width) + " " + Twine(Count) + " " + Twine(first + Start) +
+               " " + Twine(first - 1))
+                  .str();
+  S << "def contract : MemoryContract := {frames := []}\n";
+  emitEntryContract(S, Widths);
+  S << "def lanes : List MemoryInst := joinedLanes " << Lane
+    << "\ndef entries : List (Nat × Nat) := [(" << Width * Count << ","
+    << first - 1 << ")";
+  for (auto [I, W] : llvm::enumerate(Widths))
+    if (I < Start || I >= Start + Count)
+      S << ",(" << W << "," << first + I << ")";
+  S << "]\n";
+  auto Programs = [&](StringRef Suffix, StringRef Code) {
+    for (unsigned Side : {0u, 1u}) {
+      StringRef Name = Side ? "after" : "before";
+      S << "def " << Name << Suffix << " : MemoryProgram := ⟨[⟨lanes ++ "
+        << Name << Code << ", .ret \"" << Tags[Side]
+        << "\" obs⟩], by decide +kernel, by decide +kernel⟩\n";
+    }
+  };
+  Programs("Lanes", "Code");
+  S << R"(theorem verified : dividedOK entries obs (lanes ++ beforeCode) (lanes ++ afterCode) = true := by decide +kernel
+theorem lanesVerified : beforeLanes.Refines contract afterLanes :=
+  MemoryProgram.refines_of_divided (A:=lanes ++ beforeCode) (B:=lanes ++ afterCode) entries verified
+)";
+  if (Object) {
+    Programs("Joined", "Inside");
+    S << R"(theorem covered : object.coveredOK beforeSums afterSums (lanes ++ beforeCode) (lanes ++ afterCode) = true := by decide +kernel
+theorem joinedVerified : beforeJoined.Refines contract afterJoined :=
+  MemoryProgram.refines_of_object object beforeSums afterSums lanesVerified
+    (by kernel_rfl) (by kernel_rfl) covered
+)";
+  }
+  StringRef Code = Object ? "Inside" : "Code";
+  S << "theorem programVerified : beforeP.RefinesOn contract afterP "
+       "(GMIR.EntryContract.Holds entryContract) :=\n"
+    << "  MemoryProgram.refinesOn_of_joined (A:=before" << Code << ") (B:=after"
+    << Code << ") " << Lane << "\n    "
+    << (Object ? "joinedVerified" : "lanesVerified")
+    << " entryContract (by decide +kernel)\n";
+}
+
 // Preserve the exact positions of all stores. In particular a division
 // between two writes can still trap, and the two pointers can alias.
 static void emitOrderedStores(raw_ostream &S, const O &Binding, bool Negative) {
@@ -1710,6 +1762,10 @@ static void emitOrderedStores(raw_ostream &S, const O &Binding, bool Negative) {
     emitInsideObject(S, *Object, Tags);
   if (Negative)
     return;
+  if (Divided && Binding.get("joined")) {
+    emitJoinedLanes(S, Binding, Tags);
+    return;
+  }
   if (Divided) {
     S << "def contract : MemoryContract := {frames := []}\n"
          "def entries : List (Nat × Nat) := [";
@@ -2133,6 +2189,29 @@ A hiddenSpaces(const O &Binding) {
   const auto *Memory = Binding.getObject("memory");
   const auto *Hidden = Memory ? Memory->getArray("hidden") : nullptr;
   return Hidden ? *Hidden : A{};
+}
+// A claim about divided stores with the premise that each live-in is defined.
+// The longest run of live-ins with one width becomes the parts of one value.
+std::optional<O> joinEntryLanes(const O &Binding) {
+  if (!Binding.get("divided") || Binding.get("interface") ||
+      Binding.get("undeclaredBits") || Binding.get("wave") ||
+      Binding.get("volatilePrefix") || Binding.get("atomics"))
+    return {};
+  const auto &Widths = array(Binding, "widths");
+  unsigned Best = 0, Count = 0;
+  for (unsigned I = 0, E = Widths.size(), End; I < E; I = End) {
+    for (End = I + 1; End < E && Widths[End] == Widths[I];)
+      ++End;
+    if (integer(Widths[I]) < 64 && End - I > Count) {
+      Best = I;
+      Count = End - I;
+    }
+  }
+  if (Count < 2)
+    return {};
+  O Result = Binding;
+  Result["joined"] = A{Best, Count};
+  return Result;
 }
 bool hasOpenParts(const O &Binding) {
   return Binding.get("divided") &&

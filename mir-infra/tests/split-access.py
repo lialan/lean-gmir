@@ -292,6 +292,32 @@ STORES |= {
     "pick_store_vector_known": ([CUT, pick("u"), built("l"), store("v", V6, type=V6, align=16)], [pick("v", V6), *CUTS], N, None),
     "pick_store_volatile": (MIXED, [*MIXED[:3], store("m", "s32", align=4, volatile="volatile ")], S, None),
 }
+# The lanes of a live-in vector. Each live-in has a value, so a word of two lanes is not poison (GMIR/MemoryJoined.lean).
+H4 = "<4 x s16>"
+LANES, QUAD = f"%v:_({H2}) = COPY $vgpr8", f"%v:_({H4}) = COPY $vgpr8_vgpr9"
+LANE_STORE = [LANES, store("v", H2, type=H2, align=4)]
+QUADS = [QUAD, f"%y:_({V2}) = G_BITCAST %v({H4})", f"%a:_(s32), %b:_(s32) = G_UNMERGE_VALUES %y({V2})"]
+# One lane can be poison, because the sum can wrap.
+WRAPPED = [LANES, f"%c:_(s16), %d:_(s16) = G_UNMERGE_VALUES %v({H2})", "%e:_(s16) = nuw G_ADD %c, %d", f"%w:_({H2}) = G_BUILD_VECTOR %e(s16), %d"]
+ENTRY_LANES = {
+    "entry_lanes": (LANE_STORE, [LANES, f"%w:_(s32) = G_BITCAST %v({H2})", store("w", "s32", align=4)], P, P),
+    "entry_lanes_exchanged": (LANE_STORE, [LANES, *swapped(H2, I16), f"%y:_(s32) = G_BITCAST %w({H2})", store("y", "s32", align=4)], R, R),
+    "entry_lanes_aligned": ([LANES, store("v", H2, type=H2, align=2)], LANE_STORE[:1] + [f"%w:_(s32) = G_BITCAST %v({H2})", store("w", "s32", align=4)], R, P),
+    "entry_lanes_poison": ([*WRAPPED, store("w", H2, type=H2, align=4)], [*WRAPPED, f"%y:_(s32) = G_BITCAST %w({H2})", store("y", "s32", align=4)], R, N),
+    # No proof for the merge: %p + 4 can wrap, and the proof does not use a flag of the old side for this.
+    "entry_lanes_split": ([QUAD, store("v", H4, type=H4, align=4)], [*QUADS, store("a", "s32", align=4), *at(4), store("b", "s32", base="%q", align=4)], P, N),
+    "entry_lanes_split_exchanged": ([QUAD, store("v", H4, type=H4, align=4)],
+                                    [*QUADS, store("b", "s32", align=4), *at(4), store("a", "s32", base="%q", align=4)], R, R),
+    "in_entry_lanes": ([QUAD, store("v", H4, type=H4, align=4)],
+                       [*QUADS, store("a", "s32", align=4), *at(4, flags=IN), store("b", "s32", base="%q", align=4)], P, N),
+    "in_entry_lanes_past": ([QUAD, store("v", H4, type=H4, align=4)],
+                            [*QUADS, store("a", "s32", align=4), *at(12, "t", "inbounds "), *at(-8, base="%t"), store("b", "s32", base="%q", align=4)], N, N),
+}
+STORES |= ENTRY_LANES
+# Two words of the entry in one scalar. In the second function the list of live-ins does not have them, so they can be poison.
+WORDS = ["%a:_(s32) = COPY $w2", "%b:_(s32) = COPY $w3"]
+WORD_STORES = [*WORDS, f"%v:_({V2}) = G_BUILD_VECTOR %a(s32), %b", store("v", V2, type=V2, align=8)], [*WORDS, "%v:_(s64) = G_MERGE_VALUES %a(s32), %b", store("v", "s64", type="s64", align=8)]
+ENTRY_WORDS = {"entry_words": (*WORD_STORES, P, P), "entry_words_undeclared": (*WORD_STORES, N, P)}
 VECTORS = {
     "vector": (VECTOR, [*PARTS, f"%r:_({V4}) = G_CONCAT_VECTORS %a, %b"], P, P),
     "vector_exchanged": (VECTOR, [*PARTS, f"%r:_({V4}) = G_CONCAT_VECTORS %b, %a"], R, R),
@@ -318,21 +344,24 @@ def body(name, lines, target):
     if "_space_0" in name:
         entry = f"%p:_(p0) = COPY {'$sgpr6_sgpr7' if 'scalar' in name else '$vgpr6_vgpr7'}"
         lines = [line.replace("p1)", "p0)").replace(", addrspace 1", "") for line in lines]
-    if name in STORES:
+    if name in STORES or name in ENTRY_WORDS:
         entry += f"\n  %x:_(s32) = COPY {'$w1' if target else scalar}"
         end = ["RET_ReallyLR" if target else "S_ENDPGM 0"]
     elif name in VECTORS:
         end = ["$vgpr0_vgpr1_vgpr2_vgpr3 = COPY %r", "S_ENDPGM 0, implicit $vgpr0_vgpr1_vgpr2_vgpr3"]
     else:
         end = [f"{scalar} = COPY %r", ("RET_ReallyLR" if target else "S_ENDPGM 0,") + f" implicit {scalar}"]
-    lives = ", ".join(line.split("COPY ")[1] for line in [*entry.splitlines(), *lines] if "COPY $" in line)
-    return f"---\nname: {name}\nbody: |\n  bb.0:\n  liveins: {lives}\n  {entry}\n" + "".join(f"  {line}\n" for line in [*lines, *end]) + "...\n"
+    lives = ", ".join(line.split("COPY ")[1] for line in [*entry.splitlines(), *lines] if "COPY $" in line and not (name == "entry_words_undeclared" and line in WORDS))
+    # The machine verifier accepts an undeclared read only without liveness.
+    tracked = "tracksRegLiveness: false\n" if name == "entry_words_undeclared" else ""
+    return f"---\nname: {name}\n{tracked}body: |\n  bb.0:\n  liveins: {lives}\n  {entry}\n" + "".join(f"  {line}\n" for line in [*lines, *end]) + "...\n"
 
 
 # The AArch64 functions show that the proof has no condition about the target. The aligned block has one: only AMDGPU can read it.
 CASES = LOADS | STORES | VECTORS, {
     **{name: (LOADS | STORES)[name] for name in ("halves", "exchanged", "store_halves", "store_exchanged", "in_halves", "in_exchanged",
                                                             "in_store_halves", "in_store_lost", "in_past", "lanes", "lanes_exchanged")},
+    **ENTRY_WORDS,
     # Only AMDGPU can read the aligned block, so this target has no such pair.
     "widened": (OPEN, WHOLE, S, None),
     "block": (SHORTER, COVER, R, P),
@@ -363,6 +392,9 @@ def check(target, report):
         assert found[0] == wants[0] and wants[1] in (None, found[1]), (name, wants, row)
         if found[0] == P:
             assert "refines_of_divided" in (evidence[target] / row["claim"]).read_text(), row
+        # Only the lanes of the entry need the contract.
+        if found[0] == P:
+            assert ("entryPolicy" in row) == (name in ("entry_lanes", "entry_lanes_split", "in_entry_lanes", "entry_words")), (name, row)
         if found[0] == R:
             assert row["scope"] == "Function" and row["witness"], row
         for side in (row, row.get("reverse", {})):

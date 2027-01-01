@@ -1214,8 +1214,11 @@ static V bindModel(const Pair &P, const O &Analysis, O &Location,
       B["storeFormat"] = s.Straight         ? "StraightMemory/v1"
                          : left == "memory" ? "OrderedStores/v1"
                                             : "OrderedStores/v2";
-      if (s.Divided)
+      if (s.Divided) {
         B["divided"] = true;
+        if (s.UndeclaredBits)
+          B["undeclaredBits"] = true;
+      }
       if (s.VolatilePrefix) {
         A Prefix;
         for (unsigned I = 0; I < s.VolatilePrefix; ++I)

@@ -26,6 +26,7 @@ void emitCanonicalization(raw_ostream &S, const O &Binding, bool Negative,
                           const A *WitnessInputs, const A *WitnessChoices);
 // The address spaces whose final bytes are no observation of a counterexample.
 A hiddenSpaces(const O &Binding);
+std::optional<O> joinEntryLanes(const O &Binding);
 // Does the search for a counterexample of this memory claim also find undefined
 // behavior of the new side? The new side can access a hidden space, or need a
 // permission or an alignment that the old side does not give.

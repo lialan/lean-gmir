@@ -1605,6 +1605,10 @@ Limits:
   differ only in such bytes, the result is `UNKNOWN`. So a load of `s24` that becomes a load of `s32` is `UNKNOWN`.
 - One poison byte in memory makes the complete loaded lane poison. So the result is `UNKNOWN` if a lane of the new load is
   wider than a lane of the result, for example a load of `<8 x s16>` that becomes a load of `<4 x s32>` and a `G_BITCAST`.
+- A store of lanes as larger words, for example `<8 x s16>` as `<4 x s32>`, needs the
+  [entry contract](#poison), because one poison lane makes the word poison. It is `PROVED` with the contract if the lanes are
+  live-in registers of one width, less than 64 bits, next to each other in the list of inputs (`GMIR/MemoryJoined.lean`). The
+  tool joins only the longest such group. A lane that an instruction of the function makes has no such proof.
 - A function with `G_ANYEXT`, or with a load that leaves high bits undefined, can be `PROVED` but not `REFUTED`. On the
   old side, this instruction must be the last one before the result. The reason of an `UNKNOWN` then names `G_ANYEXT`.
 - A function with `G_IMPLICIT_DEF` can be `PROVED` but not `REFUTED`. The reason of an `UNKNOWN` then names `G_IMPLICIT_DEF`.

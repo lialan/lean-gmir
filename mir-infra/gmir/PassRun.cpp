@@ -490,7 +490,8 @@ struct PassRun : ProofRun {
     // counterexample with defined live-ins, assume the entry contract.
     std::optional<O> Restricted;
     if (!Total && !local)
-      Restricted = assumeEntryPolicy(binding);
+      Restricted = binding.getArray("effects") ? joinEntryLanes(binding)
+                                               : assumeEntryPolicy(binding);
     std::optional<unsigned> Deferred;
     for (auto Step : {Attempt::Proof, Attempt::Refutation, Attempt::Cycle,
                       Attempt::LongProof, Attempt::AssumedProof}) {
@@ -539,7 +540,8 @@ struct PassRun : ProofRun {
       auto Claim = binding.get("selected") && !Registers
                        ? selectedSource(binding, Negative, Inputs)
                    : binding.getArray("effects")
-                       ? effectSource(binding, Negative, Inputs, Choices)
+                       ? effectSource(Assumed ? *Restricted : binding, Negative,
+                                      Inputs, Choices)
                    : Negative && !binding.get("ranged") &&
                            (Total || CFG || binding.getObject("slice") ||
                             TrapSearch || Stated || Pointers)
