@@ -321,7 +321,7 @@ of them, the answer is `TIMEOUT`, also if a different attempt failed for a diffe
 | `CHECKED` | `gmir check` | The rewrite is well formed. No proof was attempted. |
 | `EVALUATED` | `gmir eval` | The tool calculated both sides for the inputs that you gave. |
 | `ANALYZED` | `gmir analyze` | The tool read the MIR. The facts in the output come from LLVM and are not proved. |
-| `ACCEPTED` | `gmir replay --strict --evidence` | The replay accepted the evidence. Read the verdict in `summary`: accepted evidence can contain `REFUTED`, `TIMEOUT` or `UNKNOWN`. |
+| `ACCEPTED` | `gmir replay --strict --evidence` | The replay accepted the evidence. Read the verdict in `summary`: accepted evidence can contain `REFUTED`, `TIMEOUT` or `UNKNOWN`. Also read [what it means](#what-accepted-evidence-means). |
 | `REPLAY_REJECTED` | `gmir replay CERTIFICATE`, on standard error | The certificate does not agree with the input, the model or the tool. |
 | `REPLAY_INCOMPLETE` | `gmir replay`, `gmir prove` and `gmir verify`, on standard error | A replay did not finish. A time limit ended a process, Lean stopped, or Lean could not read its library because another process was building it. This says nothing about the evidence. The reason names the cause. |
 | `LEAN_LIBRARY` | each command that starts a new proof, on standard error | Lean could not load a file of the library. The reason names the file. The usual cause is a `lake build` in the same directory. The command stops with exit code 2 and gives no verdict, because this says nothing about the claim. |
@@ -472,9 +472,41 @@ Replay does not do these checks:
   build. This evidence has no digest of LLVM.
 - It does not check that the compiled Lean library agrees with the Lean sources.
   Run `lake build` after you change a source file.
-- It does not search again for a proof of an `UNKNOWN` result.
+- It does not search again for a proof or a counterexample of a row without a verdict, for example `UNKNOWN` or
+  `TIMEOUT`. See the next section.
+- It does not check that the evidence answers your question. See the next section.
 - It does not check that the MIR came from the compiler that you think it came
   from. `gmir diff` compares the two files that you give.
+
+### What accepted evidence means
+
+If `gmir replay --strict --evidence DIR` accepts evidence, Lean has checked each `PROVED`, `LICENSED` and `REFUTED`
+result in it again, for the question that the evidence itself states. Exit code 0 means only that the evidence agrees
+with itself and with the tool. It is also the exit code for evidence with `REFUTED` rows and with rows without a verdict.
+`--strict-ci` is the same as `--strict` for a replay: it does not change the exit code.
+
+Evidence has no signature, and its question and its input files are in the same directory. A person who can change this
+directory can thus change the question, and can remove an answer. Replay accepts these changes of correct evidence:
+
+- A `REFUTED` row becomes `UNKNOWN`, its claim is deleted, and the counts agree with the new row.
+- A `REFUTED` row becomes `TIMEOUT` in the same way.
+- A `TOOL_ERROR` row becomes `UNKNOWN`, with the model of the function from another run.
+- The request of a comparison in both directions becomes a request for one direction, and the results of the other
+  direction are deleted. A function that is `PROVED` from old to new and `REFUTED` from new to old is then `PROVED`.
+
+Replay does not accept an `UNSUPPORTED` row for a function that has a model, because it makes the model again. It also
+does not accept a verdict without a claim that Lean accepts.
+
+So a replay does not prove these two things:
+
+- **That the question is your question.** The field `question` of the output has the command, the direction, the pass, the target and the
+  SHA-256 digests of the input files. Compare them with your request and with your files, for example with `sha256sum`.
+- **That a row without a verdict has no counterexample and no error.** The field `notChecked` has the number of these
+  rows and their names.
+
+For a release check, make the evidence yourself with `gmir diff --strict-ci`. Then a row without a verdict gives an
+[exit code](#exit-codes) that is not 0. If you can only replay evidence from another person, compare the question, and read
+each row in `notChecked` as an open question. The [reference](reference.md#the-output-of-a-replay) has the fields.
 
 ## Assumptions behind a `PROVED` result
 
