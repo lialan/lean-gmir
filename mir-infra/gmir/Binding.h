@@ -243,6 +243,8 @@ struct ExpandedPair {
   bool OpenRanges = false, WideCopy = false;
   // A side has an AMDGPU intrinsic with steps in generic opcodes.
   bool Intrinsics = false;
+  // The words of a launch in the input registers of the workitem numbers.
+  A Launch;
   // The accesses of a function with an atomic access, if both sides have equal
   // ones. `Unproved` has the reason if they are different.
   std::optional<O> Atomics;

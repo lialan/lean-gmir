@@ -112,18 +112,19 @@ def division():
     yield "fixup_poison", [*zero, "%r:_(f32) = G_FDIV %z, %o"], [*zero, *poison, intrinsic("div.fixup", "%p", "%o", "%z")], REFUTED, "f32"
 
 
+def packed(amount, mask=1023):
+    return ["%w:_(i32) = COPY $vgpr31", f"%k:_(i32) = G_CONSTANT i32 {amount}", "%s:_(i32) = G_LSHR %w, %k",
+            f"%m:_(i32) = G_CONSTANT i32 {mask}", "%r:_(i32) = G_AND %s, %m"]
+
+
 def workitem():
     """The packed form has three fields of 10 bits in $vgpr31. The unpacked form has one register for each number."""
-    def shifted(amount, mask):
-        return ["%w:_(i32) = COPY $vgpr31", f"%k:_(i32) = G_CONSTANT i32 {amount}", "%s:_(i32) = G_LSHR %w, %k(i32)",
-                f"%m:_(i32) = G_CONSTANT i32 {mask}", "%r:_(i32) = G_AND %s, %m"]
-
     for dim, amount in (("y", 10), ("z", 20)):
         real = [f"%r:_(i32) = G_INTRINSIC intrinsic(@llvm.amdgcn.workitem.id.{dim})"]
-        yield f"workitem_{dim}_packed", real, shifted(amount, 1023), PROVED, "i32"
-        yield f"workitem_{dim}_back", shifted(amount, 1023), real, PROVED, "i32"
-        yield f"workitem_{dim}_field", real, shifted(amount - 1, 1023), REFUTED, "i32"
-    yield "workitem_y_narrow", ["%r:_(i32) = G_INTRINSIC intrinsic(@llvm.amdgcn.workitem.id.y)"], shifted(10, 511), REFUTED, "i32"
+        yield f"workitem_{dim}_packed", real, packed(amount, 1023), PROVED, "i32"
+        yield f"workitem_{dim}_back", packed(amount, 1023), real, PROVED, "i32"
+        yield f"workitem_{dim}_field", real, packed(amount - 1, 1023), REFUTED, "i32"
+    yield "workitem_y_narrow", ["%r:_(i32) = G_INTRINSIC intrinsic(@llvm.amdgcn.workitem.id.y)"], packed(10, 511), REFUTED, "i32"
 
 
 def wave():
@@ -133,13 +134,34 @@ def wave():
 
 
 def launches():
-    """The launch permits 256, 8 and 4 workitems in the three dimensions. The attribute has no meaning in the proof, so a
+    """The launch permits 256, 8 and 4 workitems in the three dimensions. The attribute has no meaning in the claim. So a
     wrong change is not PROVED, and it can be UNKNOWN."""
     for dim, reg, bound in (("x", "$vgpr0", 8), ("y", "$vgpr1", 3), ("z", "$vgpr2", 2)):
         real = [f"%r:_(i32) = G_INTRINSIC intrinsic(@llvm.amdgcn.workitem.id.{dim})"]
         for name, width in (("exact", bound), ("short", bound - 1)):
             yield (f"launch_{dim}_{name}", real, [f"%w:_(i32) = COPY {reg}", f"%r:_(i32) = G_ASSERT_ZEXT %w, {width}"],
                    "i32", name == "exact")
+    # LLVM has no G_ASSERT_ZEXT for a packed field. A number above 7 is not a counterexample.
+    for dim, amount in (("y", 10), ("z", 20)):
+        real = [f"%r:_(i32) = G_INTRINSIC intrinsic(@llvm.amdgcn.workitem.id.{dim})"]
+        yield f"packed_{dim}", packed(amount), real, "i32", True
+        yield f"packed_{dim}_back", real, packed(amount), "i32", True
+        yield f"packed_{dim}_wrong", real, packed(amount - 1), "i32", False
+
+
+def impossible():
+    """Without an attribute, the launch gives at most 1023 in each dimension, and 0 in the other bits of a packed register.
+    A difference for another word is not a counterexample. It is also not a proof."""
+    for dim, reg in (("y", "$vgpr1"), ("z", "$vgpr2")):
+        real = [f"%r:_(i32) = G_INTRINSIC intrinsic(@llvm.amdgcn.workitem.id.{dim})"]
+        plain = [f"%r:_(i32) = COPY {reg}"]
+        yield f"free_{dim}", plain, real, "UNKNOWN", "i32"
+        yield f"free_{dim}_back", real, plain, PROVED, "i32"
+        yield f"free_{dim}_wrong", real, [constant("r", 5, "i32")], REFUTED, "i32"
+    real = ["%r:_(i32) = G_INTRINSIC intrinsic(@llvm.amdgcn.workitem.id.z)"]
+    top = ["%w:_(i32) = COPY $vgpr31", "%k:_(i32) = G_CONSTANT i32 20", "%r:_(i32) = G_LSHR %w, %k"]
+    yield "workitem_top", top, real, "UNKNOWN", "i32"
+    yield "workitem_top_back", real, top, "UNKNOWN", "i32"
 
 
 def scaled():
@@ -153,7 +175,7 @@ def weak():
 
 
 def pairs():
-    return {name: row for name, *row in (*fract(), *legacy(), *flags(), *division(), *workitem(), *wave())}
+    return {name: row for name, *row in (*fract(), *legacy(), *flags(), *division(), *workitem(), *wave(), *impossible())}
 
 
 def gaps():
@@ -171,18 +193,20 @@ def module(functions):
     text = '--- |\n  target triple = "amdgcn-amd-amdhsa"\n'
     cpus = sorted({cpu for _, cpu, _, _ in functions})
     for name, cpu, _, _ in functions:
-        size = ' "amdgpu-flat-work-group-size"="8192,8192" !reqd_work_group_size !0' if name.startswith("launch") else ""
+        size = ' "amdgpu-flat-work-group-size"="8192,8192" !reqd_work_group_size !0' if name.startswith(("launch", "packed")) else ""
         text += f"  define void @{name}() #{cpus.index(cpu)}{size} {{ ret void }}\n"
     text += "".join(f'  attributes #{k} = {{ "target-cpu"="{cpu}" }}\n' for k, cpu in enumerate(cpus)) + "  !0 = !{i32 256, i32 8, i32 4}\n...\n"
     for name, _, lines, ty in functions:
         out = "$vgpr0_vgpr1" if ty == "f64" else "$vgpr0"
         live = ", ".join(re.findall(r" = COPY (\$\w+)", "\n".join(lines)))
         body = [*lines, f"{out} = COPY %r({ty})", f"SI_RETURN implicit {out}"]
-        fields = [("$vgpr0", ""), ("$vgpr1", ""), ("$vgpr2", "")] if name.startswith("launch") else [
+        fields = [("$vgpr0", ""), ("$vgpr1", ""), ("$vgpr2", "")] if name.startswith(("launch", "free")) else [
             ("$vgpr31", f", mask: {1023 << k}") for k in (0, 10, 20)]
         mode = "machineFunctionInfo:\n  mode:\n    ieee: true\n    fp32-input-denormals: true\n    fp32-output-denormals: true\n"
         mode += "  argumentInfo:\n" + "".join(f"    workItemID{dim}: {{ reg: '{reg}'{mask} }}\n"
                                               for dim, (reg, mask) in zip("XYZ", fields))
+        # Both sides of a pair have the same inputs.
+        live = "$vgpr0, $vgpr1, $vgpr2" if name.startswith("free") else live
         live = f"    liveins: {live}\n" if live else ""
         text += f"---\nname: {name}\n{mode}body: |\n  bb.0:\n{live}" + "".join(f"    {line}\n" for line in body) + "...\n"
     return text

@@ -1693,6 +1693,8 @@ static V bindSteps(const Pair &P, const O &Analysis, O &Location,
     }
     Result["atomics"] = std::move(*Expanded->Atomics);
   }
+  if (!Expanded->Launch.empty() && !IsUnsupported(Binding))
+    Result["launch"] = std::move(Expanded->Launch);
   if (!Expanded->FreeOrder.empty())
     Result["freeOrder"] = std::move(Expanded->FreeOrder);
   if (Expanded->OpenRanges)

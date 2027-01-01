@@ -1211,7 +1211,8 @@ These opcodes have a full meaning. The three columns are the function path of
   is a NaN that LangRef permits for the operation. The intrinsic and its steps in generic opcodes have the same meaning.
   The search for a counterexample does not have the scaled sum of `div.fmas`. So a wrong change of it is `UNKNOWN`.
 - **The number of a workitem.** The limit of the launch must be one less than a power of two. Without an input register in the
-  function information, the result is `UNSUPPORTED`.
+  function information, the result is `UNSUPPORTED`. A launch gives no number above its limit, and 0 in the other bits of a
+  packed register. A difference for another word is not a counterexample, and the result is `UNKNOWN`.
 - **`G_AMDGPU_FMED3`.** For `gfx1250`, a function can have any three operands, but no flag on the instruction.
   An exchange of the first two operands is `PROVED` if one of these two is a constant number. It is `REFUTED` if the three
   operands are inputs, also with a NaN constant in place of an input: three NaNs give the payload of the first operand. Other
