@@ -179,7 +179,7 @@ if sys.argv[1] == "prove":
     # The exit code is 1 with and without --strict-ci, also if a function is REFUTED.
     result = run(1, "diff", OLD, NEW, "--output", failed, table=BROKEN)
     assert result.stderr.count("[TOOL_ERROR]") == 4, result.stderr
-    assert "[LEAN_STOPPED] Lean stopped with exit status 137" in result.stderr, result.stderr
+    assert "[LEAN_STOPPED]: Lean stopped with exit status 137" in result.stderr, result.stderr
     check_failed(json.loads(result.stdout), failed, good)
     serial = Path("tool-error-serial")
     check_failed(json.loads(run(1, "diff", OLD, NEW, "--strict-ci", "--output", serial, jobs=1, table=BROKEN).stdout), serial, good)
