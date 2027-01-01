@@ -786,7 +786,9 @@ EQUIV = {
     # Forward and reverse status, and the status of the two directions together.
     "quotient": (QUOTIENT, inverse(A), L, L, L),
     "kept": ([op("FADD", "x", "y", flags=C), NEGATED], [op("FADD", "x", "y", flags=C)], P, P, P),
-    "fuse": (separate(C), fused(C), L, R, R),
+    # A new G_FMA with the flag permits forms that have no model, so there is no counterexample for the reverse direction.
+    "fuse": (separate(C), fused(C), L, N, N),
+    "fuse_plain": (separate(C), fused(), L, R, R),
     "reassociate": (*CASES["reassociate"][:2], L, L, L),
 }
 
@@ -972,7 +974,9 @@ if __name__ == "__main__" and sys.argv[1] == "prove":
         row = rows[name]
         assert (row["forwardStatus"], row["reverse"]["status"], row["status"]) == (forward, reverse, status), (name, row)
         assert ("licence" in row, "licence" in row["reverse"]) == (forward == L, reverse == L), (name, row)
-        if status != R:
+        if status == N:
+            assert FORMS in row["reverse"]["reason"] and row["conclusion"] == "unresolved", (name, row)
+        elif status != R:
             assert row["conclusion"] == ("licensed_equivalence" if status == L else "behavioral_equivalence"), (name, row)
     for name, (old, new, _, _) in FILES.items():
         Path(f"file-{name}.mir").write_text(rewrite(name, old, new))

@@ -15,6 +15,8 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[2]
 CENSUS = ROOT / "tests/gmir/fixtures/24.0.0git/census.json"
+# The input has a COPY of a pointer from VGPR to SGPR. The pointer can be different in each lane, so the AMDGPU bank rule refuses it.
+REFUSED = {"replaceRegWith_requires_copy": "lane-varying input to scalar bank"}
 
 
 def main():
@@ -102,7 +104,10 @@ def main():
                 structure = record["structural"]
                 if structure["gaps"] or not structure["regions"] or not structure["ports"]:
                     errors.append([path, fn, "incomplete structural coverage", structure])
-                if binding["kind"] in ("UNKNOWN", "UNSUPPORTED", "NO_GMIR_CHANGE"):
+                if fn in REFUSED:
+                    if (binding["kind"], binding.get("reason")) != ("UNSUPPORTED", REFUSED[fn]):
+                        errors.append([path, fn, "different answer", binding["kind"], binding.get("reason")])
+                elif binding["kind"] in ("UNKNOWN", "UNSUPPORTED", "NO_GMIR_CHANGE"):
                     errors.append([path, fn, "missing binding", binding["kind"]])
                 rows.append(dict(file=path, source=rev, function=fn, status=record["status"],
                                  structural=structure,

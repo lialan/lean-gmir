@@ -30,7 +30,8 @@ def check_splats():
     index = rows["splat_8xi8"]["index"]
     binding = json.loads(Path(f"splat/binding-{index}.json").read_bytes())
     before = binding["effects"][0]["insts"]
-    assert sum(inst[3] == "G_IMPLICIT_DEF" for inst in before) == 8
+    # The insert and the shuffle read %undef, and each of them has its own 8 lanes.
+    assert sum(inst[3] == "G_IMPLICIT_DEF" for inst in before) == 16
     assert [inst[4] for inst in before if inst[3] == "G_TRUNC"] == [[["read", 32, 0]]]
     assert ["G_TRUNC", [8], [["in", 0, 32]]] in binding["dag"]["nodes"]
 

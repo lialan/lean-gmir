@@ -96,7 +96,7 @@ EXCEPTIONS = {
     ("mir-infra/tests/capture.sh", "", "b01f9d8e389cb43526682062"): "capture the pinned AArch64 shuffle-to-insert MIR file",
     ("mir-infra/tests/census.py", "main", "b88bbeea7bab2f578f6ebed7"): "run the compiler pass on a frozen census file",
     ("mir-infra/tests/census.py", "main", "29a345ed17d3fcad10bf1060"): "strictly replay the evidence for that census file",
-    ("mir-infra/tests/census.py", "main", "bb19ef37a209bd609d90a325"): "serialize coverage and diagnostics for the frozen function names",
+    ("mir-infra/tests/census.py", "main", "110f3852efc3db3cc07e709a"): "serialize coverage and diagnostics for the frozen function names",
     ("mir-infra/tests/file-diff.py", "", "88af498947827f74651cef6b"): "strict replay of recorded file differences and verdicts",
     ("mir-infra/tests/file-diff.py", "", "7e14b978164dc0ef7f15839a"): "strict replay of recorded file differences and verdicts",
     ("mir-infra/tests/file-diff.py", "", "2af5b1e5d8ffc08c2100f2ea"): "strict replay of recorded file differences and verdicts",
