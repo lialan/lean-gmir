@@ -683,7 +683,15 @@ These limits also apply:
   in `llvm.amdgcn.readlane` must be a `COPY` of a physical SGPR. The rule is about each instruction of the input. It also applies if the
   result has no use, and if the operand is undefined: an undefined `VGPR` value can be different in each lane. The rule does not depend on the
   property `RegBankSelected`. If one register of a function has a bank or a class, a register without them can be different in each lane.
-  Selected functions have their own model, which has no `SGPR`. The rule includes pointers.
+  Selected functions have their own model, which has no `SGPR`.
+  - **Pointers with a bank.** The bank rule is the same for a pointer. A pointer, or a vector of pointers, can have the bank `SGPR` or `VGPR`.
+    The item **Pointers** above gives the address spaces and the widths. These operations have a model: `COPY`, `G_BITCAST` (also to
+    another address space), `G_CONSTANT`, `G_INTTOPTR`, `G_PTRTOINT`, `G_PTR_ADD`, `G_PTRMASK`, `G_SELECT`, `G_ICMP` with `eq` or `ne`,
+    `G_MERGE_VALUES`, `G_UNMERGE_VALUES`, `G_BUILD_VECTOR`, `G_CONCAT_VECTORS` and `G_EXTRACT_VECTOR_ELT`. The limits are:
+    - `G_PTRTOINT` and `G_PTRMASK` are not in the closed list, so their result must have the bank `VGPR`.
+    - `G_ICMP` with another predicate, `G_ADDRSPACE_CAST`, `G_ASSERT_ALIGN` and `G_INSERT_VECTOR_ELT` of a pointer are `UNSUPPORTED`. So are a
+      `G_FREEZE` of a pointer and an undefined pointer.
+    - A function with a load, a store or an atomic operation cannot have a vector of pointers. The reason is `unsupported pointer vector`.
   - Loads, stores and sequential atomic operations are supported in functions with one block. `PROVED` says: for each active lane, the
     new results and the new memory refine the old ones. The other lanes are other agents, see [the assumptions](#assumptions-behind-a-proved-result).
   - The address of a load with a `VGPR` result can have the bank `SGPR` or `VGPR`. With `SGPR`, each lane reads the same address.
