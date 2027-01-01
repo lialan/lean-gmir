@@ -700,7 +700,8 @@ struct Scalar {
       if (mi.get("ranges")) {
         for (const auto &Arg : a) {
           unsigned Reg = num(obj(Arg), "vreg");
-          if (!Straight || !values.count(Reg) || !pointers.count(Reg))
+          if (!Straight || !values.count(Reg) ||
+              (!pointers.count(Reg) && !mi.get("shortPointer")))
             return fail("pointer of a block operation");
         }
         source.push_back(A{i, "ranges"});
@@ -4467,6 +4468,17 @@ static V bindFlags(const Pair &P, const O &Analysis, O &Location,
   return Checked;
 }
 
+static V bindPointers(const Pair &P, const O &Analysis, O &Location,
+                      StringRef Profile, bool ComposeRegions) {
+  auto Expanded = expandShortPointers(P, Analysis);
+  if (!Expanded)
+    return bindFlags(P, Analysis, Location, Profile, ComposeRegions);
+  auto Binding = bindFlags(Expanded->Pairing, Expanded->Analysis, Location,
+                           Profile, /*ComposeRegions=*/false);
+  restoreLocation(Binding, Location, *Expanded, P);
+  return Binding;
+}
+
 // Are the two functions equal if each virtual register has the number of its
 // first operand? This test is trusted: bindGMIR uses it to select a claim for
 // two equal functions (docs/supported.md).
@@ -4528,7 +4540,7 @@ V bindGMIR(const Pair &P, const O &Analysis, O &Location, StringRef Profile,
       for (unsigned Side : {0u, 1u})
         Readings[Side] = Again[Side];
     if (!Split)
-      return bindFlags(P, Analysis, Place, Profile, ComposeRegions);
+      return bindPointers(P, Analysis, Place, Profile, ComposeRegions);
     if (!Split->Unsupported.empty()) {
       Place = std::move(Split->Location);
       return O{{"kind", "UNSUPPORTED"}, {"reason", Split->Unsupported}};

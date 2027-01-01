@@ -45,6 +45,7 @@ inline llvm::json::Value amdgpuFacts(const llvm::MachineFunction &MF) {
       {"fp64FP16Output", denormalModeKindName(Mode.FP64FP16Denormals.Output)},
       {"workitemX", std::move(Preload)},
       {"waveSize", ST.getWavefrontSize()},
+      {"constant32High", Info->get32BitAddressHighBits()},
       {"wholeWave", Info->isWholeWaveFunction()},
       {"initWholeWave", Info->hasInitWholeWave()},
       {"ldsSize", Info->getLDSSize()},

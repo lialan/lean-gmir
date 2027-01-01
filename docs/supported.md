@@ -600,9 +600,19 @@ These limits also apply:
 - **Address spaces in memory.** Loads and stores have a model for the AMDGPU
   address spaces 0, 1, 3, 4 (loads only) and 5, and for the AArch64 address space
   0. If a function has a load or a store, a pointer in a different address space
-  gives `UNSUPPORTED`.
+  gives `UNSUPPORTED`. The next item has the one exception.
   On AMDGPU, the function can read the pointer from VGPRs or from SGPRs. A live-in
   has one defined value, so an overlap of two different views is `UNSUPPORTED`.
+- **Address space 6 (32-bit constant).** A load through such a pointer is a load from
+  address space 4, as in the legalizer of LLVM. The pointer gives the low 32 bits of
+  the address. The function gives the high 32 bits (`highBitsOf32BitAddress` under
+  `machineFunctionInfo`). The MIR parser of LLVM takes a missing key as 0, also if the
+  function has the attribute `"amdgpu-32bit-address-high-bits"`. A sum in address
+  space 6 wraps at 32 bits. A load that goes around the end of address space 6 has
+  undefined behavior. The function must have one block. The only other uses of the
+  pointer are `COPY`, `G_PTRTOINT`, `G_INTTOPTR`, `G_PTR_ADD` without `nusw` and
+  `inbounds`, and a `G_ADDRSPACE_CAST` to address space 4. Each other function with an
+  access in address space 6 is `UNSUPPORTED`, for example with a store or a volatile load.
 - **Flat memory with local or private memory.** A flat pointer (address space 0) can
   name the same byte as a local (3) or private (5) pointer. The model has no
   statement about such an alias. If the two functions together access address space
