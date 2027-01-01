@@ -38,9 +38,10 @@ structure Split where
 
 /-- A `flip` of the old side can make two paths, one for each sign of the zero (`each`, and `few` with a small limit). With
     `loose`, it makes the sign a free bit and no second path. With `apart`, a flip that only the claim of a counterexample has
-    (`isAddedFlip`) reads no zero, so it does nothing. -/
+    (`isAddedFlip`) reads no zero, so it does nothing. With `numbers`, each other `flip` of the old side also reads no zero, unless
+    it reads a constant zero. -/
 inductive Signs
-  | each | few | loose | apart
+  | each | few | loose | apart | numbers
   deriving BEq
 
 structure State where
@@ -51,6 +52,11 @@ structure State where
   /-- The parts of the results of floating-point operations. -/
   splits : Std.HashMap Word Split := {}
   signs : Signs := .each
+
+/-- The conflicts of the first query. The forms `apart` and `numbers` come after the limits of the others, and the wrong pairs
+    that they decide need at most about 6000. If no entry exists, a query can use all its conflicts, and 400000 take more than a
+    minute. -/
+def State.conflicts (s : State) : Nat := if s.signs == .apart || s.signs == .numbers then 30000 else 400000
 
 abbrev M := StateT State (Except String)
 
@@ -271,7 +277,7 @@ inductive Found
   | none
   | unknown
 
-def Problem.solve (p : Problem) (facts : Array Lit) (conflicts := 400000) : IO Found :=
+def Problem.solve (p : Problem) (facts : Array Lit) (conflicts : Nat) : IO Found :=
   IO.FS.withTempFile fun file path => do
     file.putStr s!"p cnf {p.size} {p.count + facts.size}\n"
     file.putStr p.body
@@ -428,7 +434,7 @@ def leastModel (s : State) (goal : Lit) (keys : Array (Array Lit)) : IO (Option 
     | .propose limit => pure limit
     | .solve => pure none
   let p := problem s
-  let first ← match ← p.solve #[goal] with
+  let first ← match ← p.solve #[goal] s.conflicts with
     | .model m => pure m
     | .none => return none
     | .unknown => throw (IO.userError "conflicts")

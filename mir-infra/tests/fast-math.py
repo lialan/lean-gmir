@@ -459,9 +459,12 @@ SIGN = "a zero result with nsz: "
 MINUS, SWITCHED = op("FNEG", "m"), difference(first="z", second="x", to="r")
 INVERTED = op("FNEG", "m", to="n")
 KEPT, DOUBLED, SAME = "$vgpr0 = COPY %m(f32)", "$vgpr0 = COPY %d(f32)", "%r:_(f32) = COPY %x(f32)"
-READS = difference("nsz"), op("FDIV", "y", "m", to="d"), INVERTED, KEPT, "$vgpr1 = COPY %d(f32)", "$vgpr2 = COPY %n(f32)"
-LESS, ARM, NEGATED_Y = test("floatpred(olt)", right="y"), "%m:_(f32) = nsz G_SELECT %b(i1), %x, %y", op("FNEG", "y", to="o")
 ZERO, PLUS = number("k", "0.000000e+00"), op("FADD", "m", "k")
+READS = ZERO, difference("nsz", "k", "x"), op("FDIV", "y", "m", to="d"), INVERTED, KEPT, "$vgpr1 = COPY %d(f32)", "$vgpr2 = COPY %n(f32)"
+LANES = [ZERO, "%o:_(<2 x f32>) = G_BUILD_VECTOR %k(f32), %k(f32)", "%w:_(<2 x f32>) = G_BUILD_VECTOR %x(f32), %y(f32)",
+         "%u:_(<2 x f32>) = G_BUILD_VECTOR %z(f32), %z(f32)", "%m:_(<2 x f32>) = nsz G_FSUB %o, %w", "%d:_(<2 x f32>) = G_FDIV %u, %m",
+         "$vgpr0_vgpr1 = COPY %m(<2 x f32>)", "$vgpr2_vgpr3 = COPY %d(<2 x f32>)"]
+LESS, ARM, NEGATED_Y = test("floatpred(olt)", right="y"), "%m:_(f32) = nsz G_SELECT %b(i1), %x, %y", op("FNEG", "y", to="o")
 FLAGGED = {"product": ("FMUL", "xy"), "quotient": ("FDIV", "xy"), "fused": ("FMA", "xyz")}
 CASES |= {
     "sign_negated": ([difference("nsz"), MINUS], [SWITCHED], N, SIGN + "G_FSUB"),
@@ -513,6 +516,8 @@ CASES |= {
     "sign_many_kept": ([difference("nsz"), op("FSUB", "m", "y", flags="nsz")], [difference(first="z", second="x"), op("FSUB", "m", "y")], R, None),
     # Here the search stops at a limit in each form that has the free signs. Then it finds an entry where no free sign reads a zero.
     "sign_many_reads": ([*READS, *top("m")], [*READS, *top("m", 30)], R, None),
+    # With two lanes, the signs of the operands make too many paths too. The constant is the only zero operand of the entry.
+    "sign_many_lanes": (*([*LANES, f"%t:_(<2 x f32>) = {last}", "$vgpr4_vgpr5 = COPY %t(<2 x f32>)", SAME] for last in ("G_FNEG %m", "G_FABS %w")), R, None),
     "sign_bf16": (brain("nsz G_FADD %a, %b"), brain("G_FADD %a, %b"), U, "requires IEEE floating LLT"),
 }
 

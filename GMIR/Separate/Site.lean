@@ -291,6 +291,13 @@ def wideOperands (o : FPWide) (x y z : Word) : M (Array NaNOperand) := do
     observation read. The flips for the operands of an instruction with `nsz` write other registers. -/
 def isAddedFlip (dst : Nat) : Bool := (2 ^ 14 ≤ dst && dst < 2 ^ 15) || 2 ^ 18 ≤ dst
 
+/-- In the form of this query, this `flip` of the old side reads no zero. `zero` says that its operand is one. -/
+def needsNumber (dst : Nat) (zero : Bit) : M Bool := do
+  match (← get).signs with
+  | .apart => return isAddedFlip dst
+  | .numbers => return isAddedFlip dst || (← zero.must) != 1
+  | _ => return false
+
 /-- The results of a floating-point instruction that is not `base`, for its
     operands. `none` is an instruction whose results are not known. -/
 def siteResults (i : FPInst) (read : Reader) (coin : Coin) : M Alternatives := do
@@ -334,9 +341,10 @@ def siteResults (i : FPInst) (read : Reader) (coin : Coin) : M Alternatives := d
     guarded #[x, y, z] out
   | .mark (.flip f) d s => do
     let x ← read f.width s
-    if coin.isNone && isAddedFlip d && (← get).signs == .apart then return #[(1, x)]
-    let other := x.x.pop.push (msb x.x).not
     let zero ← isZero f x.x
+    if coin.isNone then
+      if ← needsNumber d zero then return #[(1, x)]
+    let other := x.x.pop.push (msb x.x).not
     match coin with
     | none =>
       if (← get).signs == .loose then

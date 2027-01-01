@@ -319,8 +319,8 @@ def step (new : Bool) (index : Spot) (item : Item) (p : Path) : S (Array Path) :
         | _ => throw s!"choice bit {k}"
       else none
     if let .mark (.flip f) d s := i then
-      if !new && (← (get : M State)).signs == .apart && isAddedFlip d then
-        clause #[-p.cond, -(← (← isZero f (← p.regs.read f.width s).x).may)]
+      let zero ← isZero f (← p.regs.read f.width s).x
+      if !new && (← needsNumber d zero) then clause #[-p.cond, -(← zero.may)]
     let results ← siteResults i p.regs.read coin
     (← results.mapM fun (l, v) => return { p with
       cond := ← andL p.cond l, regs := p.regs.insert i.def (← v.under rule) }).filterM fun q => return q.cond != -1
