@@ -226,9 +226,8 @@ bool Scalar::project(const Graph &g, bool old, A &results, std::string &ret) {
         ((PointerBits && Ptr) ||
          (AArch64 && StoreAddress && Ptr && l == "p0") ||
          (gpu && PtrWidth &&
-          (l == "p1" || (FinalStore && (!Reads || Straight) && l == "p0") ||
-           (StoreAddress && Ptr && (l == "p3" || l == "p5")) ||
-           (Reads && (!FinalStore || Straight))))) &&
+          (Reads || l == "p1" || (FinalStore && l == "p0") ||
+           (StoreAddress && Ptr && (l == "p3" || l == "p5"))))) &&
         field(o, "class") == V(nullptr) &&
         (field(o, "bank") == V(nullptr) ||
          (AArch64 && fitsAArch64Bank(o, PtrLanes, PtrWidth)) ||
@@ -953,7 +952,7 @@ bool Scalar::project(const Graph &g, bool old, A &results, std::string &ret) {
           StringRef(str(m, "align")).getAsInteger(10, align) || !align ||
           (align & (align - 1)))
         return fail("unsupported store");
-      if (Straight && pointers.at(ptr) == 4)
+      if (FinalStore && pointers.at(ptr) == 4)
         return fail("store to constant memory");
       if (Mixed && (SawStore || pointers.at(ptr) == 4 ||
                     !EntryCopies.count(v) || !EntryCopies.count(ptr)))

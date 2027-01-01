@@ -162,6 +162,35 @@ MIXED = {"reload_p5_store_p0": reloads(5, 0), "reload_p3_store_p0": reloads(3, 0
          "reload_sides_p0_p5": (5, 32, only(0), only(5))}
 
 
+def extends(first, last, **wrong):
+    """A load, a calculation and a last store. The new side puts the extension into the load."""
+    def make(new):
+        def body(ty, w):
+            change = wrong if new else {}
+            lines, at = [], lambda space: f", addrspace {space}" if space else ""
+            for name, space, (low, high) in (("x", first, ("$vgpr0", "$vgpr1")), ("y", last, ("$vgpr2", "$vgpr3"))):
+                if GLOBAL.get(space):
+                    lines += [f"%{name}l:_(s32) = COPY {low}", f"%{name}h:_(s32) = COPY {high}",
+                              f"%{name}:_(p{space}) = G_MERGE_VALUES %{name}l(s32), %{name}h(s32)"]
+                else:
+                    lines.append(f"%{name}:_(p{space}) = COPY {low}")
+            memory = f"%x(p{first}) :: (load (s8){at(first)})"
+            lines += [f"%s:_(s32) = {change.get('load', 'G_SEXTLOAD')} {memory}"] if new else [f"%b:_(s8) = G_LOAD {memory}", "%s:_(s32) = G_SEXT %b(s8)"]
+            return [*lines, f"%d:_(s32) = {change.get('value', 'G_ADD')} %s, %s",
+                    f"G_STORE %d(s32), %{change.get('address', 'y')}(p{last}) :: (store (s32){at(last)})", "SI_RETURN"]
+        return body
+    return first, 32, make(False), make(True)
+
+
+# The address spaces with 64-bit pointers.
+GLOBAL = {space: True for space in (0, 1, 4)}
+EXTENDS = {f"extend_p{first}_p{last}": extends(first, last) for first, last in ((0, 0), (1, 1), (3, 3), (5, 5), (4, 1), (4, 0), (1, 0), (3, 1), (1, 5), (5, 3))}
+EXTENDS_WRONG = {f"extend_{kind}_p{space}": extends(space, space, **change) for space in (0, 3, 5) for kind, change in
+                 (("zero", {"load": "G_ZEXTLOAD"}), ("value", {"value": "G_MUL"}), ("address", {"address": "x"}))}
+MIXED["extend_p5_p0"], MIXED["extend_p3_p0"] = extends(5, 0), extends(3, 0)
+CONSTANT = {"extend_p4_p4": extends(4, 4), "extend_p1_p4": extends(1, 4)}
+
+
 def compare_spaces(ty, w):
     """LLVM has no comparison between two address spaces."""
     return ["%q:_(p5) = COPY $vgpr1", f"%c:_(s1) = G_ICMP intpred(eq), %x({ty}), %q", f"%r:_({ty}) = G_SELECT %c(s1), %x, %y"]
@@ -184,8 +213,9 @@ def function(name, space, w, body, gpu):
     ty = f"p{space}"
     out = "s32" if name.startswith("load") else "p5" if name.startswith("cast") else ty
     n = w // 32
-    if name.startswith(("store", "reload")):
-        lines = ["liveins: $vgpr0" + (", $vgpr1, " + PAIR) * name.startswith("reload"), *body(ty, w)]
+    if name.startswith(("store", "reload", "extend")):
+        inputs = {"store": "", "reload": ", $vgpr1, " + PAIR, "extend": ", $vgpr1, $vgpr2, $vgpr3"}
+        lines = ["liveins: $vgpr0" + inputs[name.split("_")[0]], *body(ty, w)]
         return f"---\nname: {name}\nbody: |\n  bb.0:\n" + "".join(f"    {line}\n" for line in lines) + "...\n"
     if gpu:
         reg = lambda k: "$" + "_".join(f"vgpr{i}" for i in range(k * n, (k + 1) * n))
@@ -234,7 +264,7 @@ def check_wrong(rows):
     assert x != y and (old, new) == (y, x), rows["equal_p3"]["witness"]
 
 
-names = [Path(f"spaces-{part}") for part in ("gpu", "wrong", "arm", "reload", "reload-wrong")]
+names = [Path(f"spaces-{part}") for part in ("gpu", "wrong", "arm", "reload", "reload-wrong", "extend", "extend-wrong")]
 WAVE32 = '"target-cpu"="gfx1250" "target-features"="+wavefrontsize32"'
 if sys.argv[1] == "prove":
     check_lists()
@@ -242,11 +272,14 @@ if sys.argv[1] == "prove":
     check_wrong(diff(GPU_WRONG, names[1], 4))
     check_right(diff(ARM, names[2], 0, gpu=None))
     check_right(diff(RELOADS, names[3], 0, WAVE32))
-    for name, row in diff(RELOADS_WRONG, names[4], 4, WAVE32).items():
+    check_right(diff(EXTENDS, names[5], 0, WAVE32))
+    for name, row in [*diff(RELOADS_WRONG, names[4], 4, WAVE32).items(), *diff(EXTENDS_WRONG, names[6], 4, WAVE32).items()]:
         assert (row["status"], row["scope"], row["theorem"]) == ("REFUTED", "Function", "programVerified"), (name, row)
     for name, row in diff(MIXED, Path("spaces-mixed"), 3, WAVE32).items():
         space = MIXED[name][0]
         assert (row["status"], row["reason"]) == ("UNSUPPORTED", f"address spaces 0 and {space} can name the same memory"), (name, row)
+    for name, row in diff(CONSTANT, Path("spaces-constant"), 3, WAVE32).items():
+        assert (row["status"], row["reason"]) == ("UNSUPPORTED", "store to constant memory"), (name, row)
     assert "Type mismatch in generic instruction" in diff({"compare": (3, 32, compare_spaces, copy)}, Path("spaces-compare"), 2)
     changed = lambda body: lambda ty, w: [*body(ty, w), "%n:_(s32) = G_CONSTANT i32 0"]
     cases = {name: (space, w, body, changed(body)) for name, (space, w, body, _) in OPEN.items()}
