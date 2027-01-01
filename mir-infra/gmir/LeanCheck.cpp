@@ -42,7 +42,7 @@ static std::string unfinished(const Strings &Bridge, const fs::path &Tmp,
   // it does not accept the text. Each other status shows a process that
   // stopped.
   if (Status > 2)
-    return "Lean stopped with exit status " + std::to_string(Status);
+    return StoppedLean.str() + std::to_string(Status);
   // Lake removes the file of a module before it compiles the module again.
   // Lean then reports the import, which is the first line of each claim.
   auto Message = Response.split('\n').first.split(".lean:1:0: error: ").second;

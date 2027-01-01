@@ -312,7 +312,7 @@ EXCEPTIONS = {
     ("GMIR/Worker.lean", "evaluate", "c5dcf03f050d495ae0f80b81"): "decode one user input, solver model or certificate witness",
     ("GMIR/Worker.lean", "resultOf", "1d7746ae8c44e456d4441472"): "dispatch a user query, certificate row or solver witness",
     ("GMIR/Worker.lean", "request", "4e47a6f333bff401459936ba"): "dispatch user-supplied protocol operands or certificate rows",
-    ("GMIR/Worker.lean", "parse", "0ec03f5aadae1be8b8336cf3"): "decode a user-supplied protocol frame",
+    ("GMIR/Worker.lean", "parse", "70d74bc4cfbc8b7d8f24fab1"): "decode a user-supplied protocol frame",
     ("GMIR/X86.lean", "lane", "9fdad89bafeb2d964ec1dc80"): "single lane arithmetic on the supplied user operands",
     ("Main.lean", "main", "d85413e268d2a02cff75f1a0"): "dispatch user-supplied worker commands",
     ("tests/Context.lean", "bind", "18d07850427a024fe41d2c8a"): "bind the supplied user definition in the expression environment",

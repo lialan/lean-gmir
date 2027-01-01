@@ -45,11 +45,16 @@ static bool isOtherRevision(const Options &Opt, StringRef Model) {
 // Lean checked a counterexample, but its text has an unexpected form. The claim
 // stays open, and the other claims of the run keep their verdicts.
 constexpr StringLiteral NoWitness = "the counterexample cannot be shown: ";
+static bool isStopReason(StringRef Reason) {
+  unsigned Status;
+  return Reason.consume_front(StoppedLean) && !Reason.getAsInteger(10, Status);
+}
 // The reason of an unresolved claim. A checked counterexample stays one with
 // more time, so its reason is first. Then a time limit is the cause if it ended
-// one attempt or more, because a larger limit can change the answer.
+// one attempt or more, because a larger limit can change the answer. After
+// that, an attempt in which Lean stopped.
 std::string searchReason(const A &Failures, StringRef Otherwise) {
-  std::string Limit;
+  std::string Limit, Stop;
   for (const auto &Failure : Failures) {
     auto Response = obj(Failure).getString("response").value_or("");
     auto Detail = Response.split(NoWitness).second.split('\n').first;
@@ -58,8 +63,11 @@ std::string searchReason(const A &Failures, StringRef Otherwise) {
     if (obj(Failure).getBoolean("timeout").value_or(false) &&
         Limit != LeanLimit)
       Limit = (Response == BindLimit ? BindLimit : LeanLimit).str();
+    auto Last = Response.rsplit('\n').second;
+    if (isStopReason(Last))
+      Stop = Last.str();
   }
-  return Limit.empty() ? Otherwise.str() : Limit;
+  return !Limit.empty() ? Limit : !Stop.empty() ? Stop : Otherwise.str();
 }
 // Earlier versions gave UNKNOWN if the solver was missing. Such evidence has no
 // answer for the claim, so replay does not accept or reject it.
@@ -70,6 +78,8 @@ void requireSearch(StringRef Reason) {
 }
 // A reason that depends on the run of a search and not on the claim.
 bool isSearchReason(StringRef Reason) {
+  if (isStopReason(Reason))
+    return true;
   return Reason.consume_front(NoWitness) && !Reason.empty() &&
          !Reason.contains('\n');
 }
@@ -364,6 +374,12 @@ KernelResult ProofRun::checkLean(const std::string &Source, std::string &Result,
                                  bool Total, unsigned Seconds) {
   auto Check = askLean(bridge, opt.tmp, Source, Result, Total, Seconds);
   Unfinished = std::move(Check.Unfinished);
+  if (isStopReason(Unfinished)) {
+    // searchReason reads the last line of an attempt.
+    Result += "\n" + Unfinished;
+    if (!opt.replay && !IsOwnReplay)
+      Diagnostic("proof", "LEAN_STOPPED", opt.source.native()).emit(Unfinished);
+  }
   return Check.Result;
 }
 // The diagnostic if a program did not start, or if Lean could not load its
@@ -493,9 +509,9 @@ A ProofRun::laneWitness(const A &Pairs, A &Failures, std::string &Search) {
   if (Witness && Witness->getAsArray())
     return std::move(*Witness->getAsArray());
   llvm::consumeError(Witness.takeError());
-  if (Timeout)
+  if (Timeout || !Unfinished.empty())
     Failures.push_back(
-        O{{"refutation", true}, {"timeout", true}, {"response", Response}});
+        O{{"refutation", true}, {"timeout", Timeout}, {"response", Response}});
   return {};
 }
 void ProofRun::audit(bool Replay) {

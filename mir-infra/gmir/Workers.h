@@ -25,6 +25,13 @@ void setWorkerScratch(const fs::path &Dir);
 const fs::path &workerScratch();
 void cleanupWorkers();
 
+/// Stop this process when \p Parent, which started it, ends for any reason.
+/// Only Linux has this function. On other systems it does nothing.
+void endWithParent(pid_t Parent);
+/// Call \p Run, which starts one command and waits for it. When it returns, or
+/// when this process ends, no process of the command stays.
+int runGroup(function_ref<int(std::string &)> Run, std::string &Error);
+
 unsigned functionJobs();
 /// Return zero in the child, its PID in the parent, or -1 on failure.
 /// The parent queues each successful fork before returning.

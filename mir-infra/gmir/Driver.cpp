@@ -7,6 +7,7 @@
 #include "llvm/Support/FileSystem.h"
 #include "llvm/Support/MemoryBuffer.h"
 #include <algorithm>
+#include <csignal>
 #include <cstdlib>
 #include <cstring>
 #include <utility>
@@ -344,4 +345,16 @@ int mainImpl(int argc, char **argv) {
 } // namespace
 
 } // namespace mir
-int main(int argc, char **argv) { return mir::mainImpl(argc, argv); }
+int main(int argc, char **argv) {
+  // A process can inherit that SIGCHLD is ignored. Then the system reaps each
+  // child itself, and its status and its number are lost.
+  ::signal(SIGCHLD, SIG_DFL);
+  // The program gmir gives its process number. No other process may use it.
+  if (const char *Parent = std::getenv("GMIR_PARENT")) {
+    int PID;
+    if (!llvm::StringRef(Parent).getAsInteger(10, PID))
+      mir::endWithParent(PID);
+    ::unsetenv("GMIR_PARENT");
+  }
+  return mir::mainImpl(argc, argv);
+}

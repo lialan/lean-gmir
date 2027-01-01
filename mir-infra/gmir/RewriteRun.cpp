@@ -1172,9 +1172,11 @@ struct RewriteRun : ProofRun {
     require(fs::create_directory(Dir, Error), "replay directory");
     auto Log = Dir / "log", Answer = Dir / "answer";
     outs().flush();
+    pid_t Parent = ::getpid();
     pid_t Child = ::fork();
     require(Child >= 0, "cannot start the process of a replay");
     if (!Child) {
+      endWithParent(Parent);
       IsOwnReplay = true;
       // The exit of the child removes only its own files.
       opt.tmp = Dir / "files";

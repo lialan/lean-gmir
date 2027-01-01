@@ -1059,6 +1059,17 @@ A comparison with `--interface` checks its functions serially if the interface f
 Each search and each check of a claim is one fresh Lean process that loads its imports from the compiled
 library. No state of an earlier process is used. `GMIR_JOBS` also applies to strict replay.
 
+### When a run ends early
+
+If a signal stops `gmir`, the processes that it started also stop: the workers, Lean, the solver and the compilers. This is true for
+`SIGINT` (Ctrl-C), `SIGTERM`, `SIGHUP` and `SIGKILL`, for a signal to the process group of `gmir`, and if only one of these processes
+stops. A stopped run gives no report. It can leave temporary files with the names `gmir-native-*` and `lean-gmir-*` in `TMPDIR`, and an
+incomplete `--output` directory.
+
+This needs Linux, where a process can ask for a signal when its parent ends. On other systems, a signal to `gmir` does not stop the
+other processes. There, only Lean and the solver stop early, when the process that started Lean ends. In all other cases, each process
+ends at its own time limit.
+
 ### Results that depend on an undefined value
 
 LLVM has two readings for the result of an instruction with an undefined operand, and for the high bits of a `G_ANYEXT`

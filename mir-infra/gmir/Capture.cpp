@@ -2,6 +2,7 @@
 #include "Driver.h"
 #include "LLVMPin.h"
 #include "TextMIR.h"
+#include "Workers.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/Support/Path.h"
@@ -41,7 +42,11 @@ int runCommand(const Strings &Args, fs::path Output, fs::path Input,
     Variables.assign(Environment->begin(), Environment->end());
     Env = Variables;
   }
-  return sys::ExecuteAndWait(*Program, Argv, Env, IO, Timeout, 0, &Error);
+  return runGroup(
+      [&](std::string &Text) {
+        return sys::ExecuteAndWait(*Program, Argv, Env, IO, Timeout, 0, &Text);
+      },
+      Error);
 }
 int execute(Strings Args, fs::path Output, fs::path Input, unsigned Timeout) {
   std::string Error;

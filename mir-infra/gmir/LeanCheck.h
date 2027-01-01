@@ -23,6 +23,10 @@ inline constexpr llvm::StringLiteral NoSolver =
 inline constexpr llvm::StringLiteral LostLibrary =
     "Lean cannot load the library, or another process builds it: ";
 
+// A signal N that stops Lean gives the status 128 + N.
+inline constexpr llvm::StringLiteral StoppedLean =
+    "Lean stopped with exit status ";
+
 struct LeanCheck {
   KernelResult Result;
   std::string Unfinished;

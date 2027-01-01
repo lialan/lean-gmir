@@ -14,6 +14,10 @@
 #include <fcntl.h>
 #include <fstream>
 #include <limits>
+#include <signal.h>
+#ifdef __linux__
+#include <sys/prctl.h>
+#endif
 #include <sys/wait.h>
 #include <unistd.h>
 #include <utility>
@@ -104,15 +108,85 @@ bool hasPendingStatement(const std::set<std::string> &Statements) {
   });
 }
 
+void endWithParent(pid_t Parent) {
+#ifdef __linux__
+  // The parent can end before the call, and then no signal comes.
+  if (!::prctl(PR_SET_PDEATHSIG, SIGKILL) && ::getppid() != Parent)
+    ::raise(SIGKILL);
+#endif
+}
+
+// A command can start other processes, and a signal to this process does not
+// reach them. So a child process leads a group of its own, calls Run there,
+// and stops the group at the end. The system tells it if this process ends.
+int runGroup(function_ref<int(std::string &)> Run, std::string &Error) {
+#ifdef __linux__
+  int Signal, Pipe[2];
+  if (::prctl(PR_GET_PDEATHSIG, &Signal) || ::pipe2(Pipe, O_CLOEXEC))
+    return Run(Error);
+  pid_t Parent = ::getpid();
+  pid_t Child = ::fork();
+  if (Child < 0) {
+    ::close(Pipe[0]);
+    ::close(Pipe[1]);
+    return Run(Error);
+  }
+  if (!Child) {
+    ::close(Pipe[0]);
+    // Before this call, a signal to group 0 reaches the callers.
+    if (::setpgid(0, 0))
+      ::_exit(127);
+    ::signal(SIGTERM, [](int) { ::kill(0, SIGKILL); });
+    ::prctl(PR_SET_PDEATHSIG, SIGTERM);
+    if (::getppid() != Parent)
+      ::_exit(127);
+    std::string Text;
+    int Status = Run(Text);
+    Text.insert(0, reinterpret_cast<const char *>(&Status), sizeof(Status));
+    // The text is shorter than the buffer of a pipe.
+    if (::write(Pipe[1], Text.data(), Text.size()) < 0)
+      ::_exit(127);
+    ::kill(0, SIGKILL);
+  }
+  ::close(Pipe[1]);
+  std::string Answer;
+  char Buffer[512];
+  ssize_t Size;
+  while ((Size = ::read(Pipe[0], Buffer, sizeof(Buffer))) != 0)
+    if (Size > 0)
+      Answer.append(Buffer, Size);
+    else if (errno != EINTR)
+      break;
+  ::close(Pipe[0]);
+  // If something else stopped the child, its group can still run. The child is
+  // not reaped yet, so no other group has its number.
+  ::kill(-Child, SIGKILL);
+  while (::waitpid(Child, nullptr, 0) < 0 && errno == EINTR)
+    ;
+  int Status = -2;
+  if (Answer.size() < sizeof(Status)) {
+    Error = "its supervisor stopped";
+    return Status;
+  }
+  std::memcpy(&Status, Answer.data(), sizeof(Status));
+  Error = Answer.substr(sizeof(Status));
+  return Status;
+#else
+  return Run(Error);
+#endif
+}
+
 // Keep diagnostics private until the parent reaches this input.
 pid_t startWorker(const fs::path &Dir, StringRef Name,
                   std::set<std::string> Statements) {
   outs().flush();
+  pid_t Parent = ::getpid();
   pid_t Child = ::fork();
   if (Child > 0)
     Workers.push_back({Child, {Dir, Name.str()}, std::move(Statements), {}});
   if (Child)
     return Child;
+  endWithParent(Parent);
   Workers.clear();
   Scratch.clear();
   Diagnostic::OnFatal = nullptr;

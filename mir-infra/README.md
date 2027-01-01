@@ -841,6 +841,11 @@ retrying the search. A missing proof or counterexample fails replay.
 The bridge source is part of the model identity,
 so proof packages from before this bridge change require regeneration.
 
+No process may stay after a run. On Linux, `gmir-native`, each worker and each supervisor of a command ask for a signal
+when their parent ends (`endWithParent` and `runGroup` in `gmir/Workers.cpp`). The supervisor and its command are a
+process group, and the supervisor stops the group. Lean has a session of its own because of its time limit. In that
+session, a process of the bridge holds one end of a pipe and stops the session when the bridge ends.
+
 Native witness arrays use JSON integers through `2^64 - 1` and decimal
 strings for larger unsigned bit patterns. This preserves all bits across
 the LLVM JSON reader and strict replay. Evidence generated before this

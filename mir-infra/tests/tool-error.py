@@ -15,7 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tests"))
 import legal_pairs
 
 gm = ".lake/build/bin/gmir"
-honest, failed = Path("tool-error-honest"), Path("tool-error-failed")
+honest, failed, stopped = Path("tool-error-honest"), Path("tool-error-failed"), Path("tool-error-stopped")
 OLD, NEW = Path("tool-error-old.mir"), Path("tool-error-new.mir")
 FORWARD, BACKWARD = "new_refines_old", "old_refines_new"
 
@@ -44,7 +44,11 @@ if "kernel" in sys.argv[1:]:
                 # The real bridge starts this lake.
                 os.environ["PATH"] = os.path.join(root, "lake") + ":" + os.environ["PATH"]
                 break
-            os.kill(os.getpid() if process == "bridge" else os.getppid(), signal.SIGKILL)
+            victim = os.getpid() if process == "bridge" else os.getppid()
+            if process == "worker" and sys.platform == "linux":
+                # There, the parent only watches this command. The worker is its parent.
+                victim = int(open(f"/proc/{victim}/stat").read().rsplit(")", 1)[1].split()[1])
+            os.kill(victim, signal.SIGKILL)
             sys.exit(1)
         result = subprocess.run(command, input=data, stdout=subprocess.PIPE)
         if result.returncode == 0 and b"KERNEL_CHECKED" in result.stdout:
@@ -103,8 +107,9 @@ def check_failed(report, directory, reference):
         assert rows[name] == want[name], name
         for path in files(want, honest)[name]:
             assert (directory / path).read_bytes() == (honest / path).read_bytes(), path
-    # Lean gave no answer, but the tool did not fail.
-    assert rows["lean"]["status"] == "UNKNOWN" and not rows["lean"].get("witness"), rows["lean"]
+    # Lean gave no answer, but the tool did not fail. The reason names the signal: 128 + 9.
+    assert (rows["lean"]["status"], rows["lean"]["reason"]) == ("UNKNOWN", "Lean stopped with exit status 137"), rows["lean"]
+    assert not rows["lean"].get("witness"), rows["lean"]
     begin = {name: f"error of the tool in the direction {way}: " for name, way in
              dict(bridge=FORWARD, worker=FORWARD, later=BACKWARD, later_wrong=BACKWARD).items()}
     end = dict(later=f"; the direction {FORWARD} ended with PROVED", later_wrong=f"; the direction {FORWARD} ended with REFUTED")
@@ -174,9 +179,13 @@ if sys.argv[1] == "prove":
     # The exit code is 1 with and without --strict-ci, also if a function is REFUTED.
     result = run(1, "diff", OLD, NEW, "--output", failed, table=BROKEN)
     assert result.stderr.count("[TOOL_ERROR]") == 4, result.stderr
+    assert "[LEAN_STOPPED] Lean stopped with exit status 137" in result.stderr, result.stderr
     check_failed(json.loads(result.stdout), failed, good)
     serial = Path("tool-error-serial")
     check_failed(json.loads(run(1, "diff", OLD, NEW, "--strict-ci", "--output", serial, jobs=1, table=BROKEN).stdout), serial, good)
+    # A run in which only Lean stops has an answer for each function.
+    rows = json.loads(run(4, "diff", OLD, NEW, "--output", stopped, jobs=2, table=dict(lean=BROKEN["lean"])).stdout)["runs"][0]["functions"]
+    assert rows["lean"]["status"] == "UNKNOWN", rows["lean"]
     # The first and the last function, and a function that is REFUTED without the error.
     for name, jobs in (("first", 4), ("wrong", 1), ("last", 4)):
         check_binding(name, jobs, good)
@@ -212,6 +221,9 @@ else:
     assert f"mismatched binding-{index}.json" in forged(honest, append(f"binding-{index}.json"))
     assert text in forged(honest, hide)
     forged(failed, invent)
+    # A replay makes no search again, so it keeps the exit status of Lean. Another text is not a reason of the tool.
+    assert json.loads(run(0, "replay", "--strict", "--evidence", stopped).stdout)["status"] == "ACCEPTED"
+    assert "invalid unresolved proof diagnostic" in forged(stopped, lambda copy: edit_row(copy, "lean", lambda r: r.update(reason="Lean stopped")))
     # An error in the model of a function is no answer, and the switch is not for a replay.
     assert text.replace("bridge", "wrong") in forged(Path("tool-error-binding-wrong-1"), lambda copy: None)
     result = run(2, "replay", "--strict", "--evidence", honest, switch="first")

@@ -223,5 +223,7 @@ def mainWith (hw : Hardware) (args : List String) : IO UInt32 := do
   let native := root / ".build/mir/gmir-native"
   unless ← native.pathExists do
     throw (IO.userError "build the LLVM backend with sh mir-infra/bootstrap.sh")
-  let child ← IO.Process.spawn { cmd := native.toString, args := args.toArray }
+  -- The driver ends with this process, also if a signal stops this process.
+  let parent := toString (← IO.Process.getPID)
+  let child ← IO.Process.spawn { cmd := native.toString, args := args.toArray, env := #[("GMIR_PARENT", some parent)] }
   child.wait

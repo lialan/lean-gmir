@@ -6,7 +6,6 @@ import signal
 import subprocess
 import sys
 import tempfile
-import time
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -36,39 +35,69 @@ def solver():
     return not_started(path, f"exit status {status}") if status in (126, 127) else 0
 
 
-def wait_for_exit(child, limit):
-    # With no pipes, Python 3.13 sleeps up to 50 ms between checks for exit.
-    # A Linux pidfd wakes immediately. Keep the same deadline if unavailable.
-    deadline = time.monotonic() + limit
-    if hasattr(os, "pidfd_open"):
-        try:
-            fd = os.pidfd_open(child.pid)
-            try:
-                poll = select.poll()
-                poll.register(fd, select.POLLIN)
-                poll.poll(max(0, deadline - time.monotonic()) * 1000)
-            finally:
-                os.close(fd)
-        except OSError:
-            pass
-    return child.wait(timeout=max(0, deadline - time.monotonic()))
+def watch(cmd, directory, alive, answer):
+    """Start Lean in the process group of this process. Write its status, or stop the group if the bridge ends first."""
+    try:
+        os.setsid()
+        # Lean writes the input of the solver to TMPDIR. At the limit it cannot remove the file, so the directory is private.
+        child = subprocess.Popen(cmd, cwd=ROOT, stdin=subprocess.DEVNULL, env=dict(os.environ, TMPDIR=directory))
+    except OSError as error:
+        os.write(answer, f"!{error.strerror}".encode())
+        return
+    poll = select.poll()
+    poll.register(alive, select.POLLIN)
+    wait = None
+    try:
+        poll.register(os.pidfd_open(child.pid), select.POLLIN)
+    except (AttributeError, OSError):
+        # Without a pidfd, look at the process each 50 ms.
+        wait = 50
+    while child.poll() is None:
+        if any(fd == alive for fd, _ in poll.poll(wait)):
+            os.killpg(0, signal.SIGKILL)
+    os.write(answer, str(child.returncode).encode())
 
 
 def invoke(cmd, limit, directory):
-    # Lean writes the input of the solver to TMPDIR. At the limit it cannot remove the file, so the directory is private.
-    child = subprocess.Popen(cmd, cwd=ROOT, stdin=subprocess.DEVNULL, start_new_session=True,
-                             env=dict(os.environ, TMPDIR=directory))
+    """Return the status of the command, or 124 at the limit. No process of the command stays, also if a signal ends the bridge.
+
+    lake starts lean, and lean starts the solver. They are in a session of their own, with a process that watches them. Only the bridge
+    holds the end `bridge` of a pipe, so the other end reports that the bridge ended, for each cause."""
+    alive, bridge = os.pipe()
+    answer, result = os.pipe()
+    watcher = os.fork()
+    if not watcher:
+        try:
+            os.close(bridge)
+            watch(cmd, directory, alive, result)
+        finally:
+            os._exit(0)
+    os.close(alive)
+    os.close(result)
     try:
-        return wait_for_exit(child, limit)
-    except subprocess.TimeoutExpired:
-        return 124
+        if not select.select([answer], [], [], limit)[0]:
+            return 124
+        status = os.read(answer, 4096).decode()
     finally:
-        if child.poll() is None:
-            os.killpg(child.pid, signal.SIGKILL)
-            child.wait()
+        # Also after an answer, a process that Lean started can still run. So stop the group each time, and reap the watcher last: until
+        # then the system keeps its number, and no other process or group can have it. At an early interrupt the group does not exist.
+        # macOS gives EPERM, and not ESRCH, for a group in which each process ended.
+        for stop in (os.kill, os.killpg):
+            try:
+                stop(watcher, signal.SIGKILL)
+            except (ProcessLookupError, PermissionError):
+                pass
+        os.waitpid(watcher, 0)
+    if status.startswith("!"):
+        return not_started(cmd[0], status[1:])
+    # Without a status, something stopped the process that watches. A signal N gives 128 + N, as in a shell.
+    code = int(status) if status else -signal.SIGKILL
+    return code if code >= 0 else 128 - code
 
 
 def run():
+    # A process can inherit that SIGCHLD is ignored. Then the system reaps each child itself, and its status and its number are lost.
+    signal.signal(signal.SIGCHLD, signal.SIG_DFL)
     if sys.argv[1:] == ["solver"]:
         return solver()
     # A file that stays must not change the status of the run.
@@ -94,10 +123,7 @@ def run():
             limit = 1800
         else:
             return 2
-        try:
-            status = invoke(cmd, limit, directory)
-        except OSError as error:
-            return not_started(cmd[0], error.strerror)
+        status = invoke(cmd, limit, directory)
         # A shell gives these two if it cannot start a program. LLVM would report them for Python.
         return not_started(cmd[0], f"exit status {status}") if status in (126, 127) else status
 
