@@ -246,6 +246,19 @@ bool Lowering::classify() {
     if (N.op == "G_PHI") {
       if (!(Ops.size() & 1) || !reg(Ops[0]))
         return fail("unsupported G_PHI", I);
+      // The MIR verifier accepts two entries for one predecessor, also with
+      // different values. Then the edge has no one value.
+      auto Value = [&](unsigned K) {
+        return std::make_tuple(reg(Ops[K]), num(obj(Ops[K]), "sub"),
+                               flag(obj(Ops[K]), "undef"));
+      };
+      std::map<unsigned, unsigned> Entries;
+      for (unsigned K = 1; K + 1 < Ops.size(); K += 2) {
+        unsigned First =
+            Entries.try_emplace(num(obj(Ops[K + 1]), "block"), K).first->second;
+        if (Value(First) != Value(K))
+          return fail("a G_PHI with two values for one predecessor", I);
+      }
       B.Phis.push_back(I);
       continue;
     }

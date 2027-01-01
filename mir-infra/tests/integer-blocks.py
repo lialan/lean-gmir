@@ -87,6 +87,10 @@ CASES = {
     # A wrong change does not get a proof.
     "swapped_phi": (diamond(left=(), right=(), phi="%x(s64), %bb.1, %y(s64), %bb.2"),
                     diamond(left=(), right=(), phi="%y(s64), %bb.1, %x(s64), %bb.2"), "REFUTED", ""),
+    # The MIR verifier accepts two entries for one predecessor. Two different values give the edge no one value.
+    "phi_twice": (diamond(), diamond(left=halves(), phi="%s(s64), %bb.1, %d(s64), %bb.2, %s(s64), %bb.1"), "PROVED", ""),
+    "phi_two_values": (diamond(), diamond(phi="%x(s64), %bb.1, %d(s64), %bb.2, %s(s64), %bb.1"), "UNSUPPORTED",
+                       "a G_PHI with two values for one predecessor"),
     "other_condition": (diamond(), diamond(test=TEST.replace("(eq)", "(ne)")), "REFUTED", ""),
     "other_arm": (diamond(), diamond(left=halves("%yl")), "REFUTED", ""),
     "other_end": (straight(*WRITE), straight(*SPLIT[:-1], "$vgpr0_vgpr1 = COPY %x(s64)"), "REFUTED", ""),

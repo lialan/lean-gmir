@@ -1563,6 +1563,8 @@ blocks, registers and the denormal mode:
 - A pass can replace the operations of a block by other ones. The proof has one rule for each block. It uses only the
   values that the two sides have in common at the start of the block. A pass that splits a `G_PHI` into parts gets no proof,
   and the verdict is `UNKNOWN`.
+- A `G_PHI` with two different entries for one predecessor gives `UNSUPPORTED`. Two equal entries are permitted. This limit
+  also applies to the functions of the section above.
 - The condition of `G_BRCOND` has one bit.
 - The function ends with `S_ENDPGM`, `SI_RETURN` or `S_SETPC_B64`, or at the end of the last block.
 
