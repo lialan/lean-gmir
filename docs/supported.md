@@ -1398,6 +1398,7 @@ These opcodes have a full meaning. The three columns are the function path of
     `UNKNOWN` for the other CPUs.
   - All divisions of one function must have the same width. The old side can have only these operations, `COPY`, `G_TRUNC` of an
     input and an extension of a result. If not, the result is `UNKNOWN`. `G_SDIVREM` and `G_UDIVREM` have no proof.
+  - The theorems are for instructions without a flag. With a flag such as `nsz` or `nnan` on the new side they do not apply.
 - **`G_AMDGPU_MAD_U64_U32`.** The model is `G_UADDO` of the third operand and the product of the two extended operands. The
   operands are scalar. An instruction flag gives `UNSUPPORTED`.
 - **The floating-point intrinsics.** These limits are for the full meaning. A function outside them can still be in the
@@ -1537,11 +1538,11 @@ funnel shifts, the rotates, `G_AMDGPU_FFBH_U32`, `G_AMDGPU_FFBL_B32`, `G_AMDGPU_
 `llvm.amdgcn.sffbh`. They have the same meaning as in an integer function. `G_FLDEXP` is permitted if it has no flag and its
 first operand is the result of an integer conversion, because this value is not a NaN.
 
-The AMDGPU lowerings of a conversion between an integer of 33 to 64 bits and a floating-point value are `PROVED` for each input:
-`G_UITOFP` and `G_SITOFP` to `f16`, `f32` and `f64`, and `G_FPTOUI` and `G_FPTOSI` from `f32` and `f64`. The old side can have
-only these operations, `COPY`, `G_TRUNC` of an input and `G_ANYEXT` of a result. If not, the result is usually `UNKNOWN`. A wrong lowering is
-`REFUTED` or `UNKNOWN`. If the function has two conversions to `f16`, the proof uses the
-[entry contract](#poison), because one register holds the two results.
+The AMDGPU lowerings of a conversion between an integer of 33 to 64 bits and a floating-point value are `PROVED` for each
+input: `G_UITOFP` and `G_SITOFP` to `f16`, `f32` and `f64`, and `G_FPTOUI` and `G_FPTOSI` from `f32` and `f64`. The old side
+can have only these operations, `COPY`, `G_TRUNC` of an input and `G_ANYEXT` of a result, and no instruction has a flag. If
+not, the result is usually `UNKNOWN`. A wrong lowering is `REFUTED` or `UNKNOWN`. If the function has two conversions to
+`f16`, the proof uses the [entry contract](#poison), because one register holds the two results.
 
 A conversion in two steps can have no verdict. For example, `G_UITOFP` from `i32` to `f64` with a `G_FPTRUNC` to `f32` is
 `UNKNOWN` in place of one `G_UITOFP` to `f32`.

@@ -62,6 +62,35 @@ def added(low="G_UADDO", high="G_UADDE", carry="%c"):
             f"%l:_(i32), %c:_(i1) = {low} %a, %k", f"%h:_(i32), %d:_(i1) = {high} %b, %m, {carry}", "%r:_(f32) = G_UITOFP %h(i32)"]
 
 
+def flagged(new, flags=("nsz", "nnan", "ninf")):
+    """The function with one flag on one of its floating-point instructions."""
+    for k, line in enumerate(new):
+        result, _, rest = line.partition(" = ")
+        op = rest.split(" ")[0]
+        if op in ("G_FADD", "G_UITOFP", "G_FLDEXP"):
+            for flag in flags:
+                yield f"{op[2:].lower()}_{k}_{flag}", [*new[:k], f"{result} = {flag} {rest}", *new[k + 1:]]
+
+
+def flags():
+    """A flag gives poison or the other zero. The theorems for the lowerings have no flag, so they must not apply.
+    The suite integer-lowering has the same for the other lowerings."""
+    old = "%r:_(f64) = G_UITOFP %x(i64)"
+    for name, new in flagged(halves()):
+        op, _, flag = name.split("_")
+        # For the input 0, nsz permits the result -0.0. The binding refuses nsz on a conversion.
+        # A G_FLDEXP with a flag has no model, and the preservation tier has it.
+        want = "UNSUPPORTED" if (op, flag) == ("uitofp", "nsz") else REFUTED if (op, flag) == ("fadd", "nsz") else UNKNOWN
+        yield f"wide_f64_{name}", [*WIDE, old], [*WIDE, *new], want, "f64"
+
+
+def reads():
+    """A volatile load before the conversion. Its claim also compares the two loads."""
+    load = ["%p:_(p1) = G_IMPLICIT_DEF", "%x:_(i64) = G_LOAD %p(p1) :: (volatile load (s64), addrspace 1)"]
+    yield "read_f64", [*load, "%r:_(f64) = G_UITOFP %x(i64)"], [*load, *halves()], UNKNOWN, "f64"
+    yield "read_f64_scale", [*load, "%r:_(f64) = G_UITOFP %x(i64)"], [*load, *halves(31)], UNKNOWN, "f64"
+
+
 def carries():
     # The high word of x - 2, after the addition of the two words of -2.
     wide = ["%k:_(i64) = G_CONSTANT i64 -2", "%w:_(i64) = G_ADD %x, %k", "%l:_(i32), %h:_(i32) = G_UNMERGE_VALUES %w(i64)",
@@ -95,14 +124,14 @@ def products():
         yield f"mad_{name}", [*WIDE, *exact, *high], [*WIDE, *mad(**options), *high], REFUTED, "f32"
     zero = constant("o", 0, "i64")
     yield "mad_sum", [*WIDE, *exact, *high], [*WIDE, zero, *mad(third="%o"), *high], REFUTED, "f32"
-    # The high bits of a G_ANYEXT have no value. The low word of the sum does not read them, and the high word and the carry do.
-    for name, part in (("low", ["%l:_(i32), %h:_(i32) = G_UNMERGE_VALUES %w(i64)", "%t:_(i32) = G_ADD %l, %l"]),
-                       ("high", ["%l:_(i32), %h:_(i32) = G_UNMERGE_VALUES %w(i64)", "%t:_(i32) = G_ADD %h, %h"]),
+    # The high bits of a G_ANYEXT have no value, and the high word and the carry of the sum read them. The low word does not: the
+    # suite integer-lowering has the 64-bit divisions of LLVM with this operand.
+    for name, part in (("high", ["%l:_(i32), %h:_(i32) = G_UNMERGE_VALUES %w(i64)", "%t:_(i32) = G_ADD %h, %h"]),
                        ("carry", ["%n:_(i32) = G_ZEXT %c(i1)", "%t:_(i32) = G_ADD %n, %n"])):
         use = [*part, "%r:_(f32) = G_UITOFP %t(i32)"]
         old = [words, "%x1:_(i64) = G_ZEXT %b(i32)", *exact[1:4], "%w:_(i64), %c:_(i1) = G_UADDO %p, %x1", *use]
         new = [words, "%x1:_(i64) = G_ANYEXT %b(i32)", *mad(third="%x1")[1:], *use]
-        yield f"mad_open_{name}", [*WIDE, *old], [*WIDE, *new], PROVED if name == "low" else UNKNOWN, "f32"
+        yield f"mad_open_{name}", [*WIDE, *old], [*WIDE, *new], REFUTED, "f32"
     yield "mad_carry_sum", [*WIDE, *exact, *carry], [*WIDE, zero, *mad(third="%o"), *carry], REFUTED, "f32"
 
 
@@ -171,7 +200,7 @@ def run(*args, code):
 
 
 def main():
-    known = {name: (old, new, want, ty[0] if ty else "i32") for name, old, new, want, *ty in (*conversions(), *carries(), *products(), *divisions())}
+    known = {name: (old, new, want, ty[0] if ty else "i32") for name, old, new, want, *ty in (*conversions(), *flags(), *reads(), *carries(), *products(), *divisions())}
     opaque = {name: (old, new, want, "f32") for name, old, new, want in kept()}
     for side, path in enumerate(("division-before.mir", "division-after.mir")):
         Path(path).write_text(module({name: (row[side], row[3]) for name, row in (known | opaque).items()}))
@@ -183,7 +212,7 @@ def main():
         row = rows[name]
         # The speed of the computer decides between UNKNOWN and TIMEOUT.
         found = UNKNOWN if row["status"] == "TIMEOUT" else row["status"]
-        if found != want or (want != UNKNOWN and row["scope"] != "Function"):
+        if found != want or (want in (PROVED, REFUTED) and row["scope"] != "Function"):
             wrong[name] = row["status"], row.get("reason")
             continue
         site = any(RCP in line for line in new)

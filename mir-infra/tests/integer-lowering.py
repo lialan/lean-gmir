@@ -56,34 +56,57 @@ DEVICES = ("amdgpu11.00", "amdgpu12.01")
 CASES = {"amdgpu9.00": (lambda: (*conversions(), *divisions()), DIVISIONS_32), "amdgpu11.00": (divisions, set()),
          "amdgpu12.01": (words(16, 32), set()), "amdgpu11.50": (words(32), DIVISIONS_32), "amdgpu6.00": (words(64), set())}
 
-# One changed instruction: CPU, function, old text, new text and the occurrence. Some differences are only in the accuracy of the
-# result of a reciprocal. The model of gfx900 has more results than the device, so these rows have no counterexample.
+# One changed instruction: target, function, old text, new text, the occurrence and the verdict. The search for a counterexample has
+# no rule for the reciprocal, not even for the result of a device. So a changed division is UNKNOWN.
 CHANGES = (
-    ("amdgpu9.00", "u64_f32", "= G_UITOFP", "= G_SITOFP", 0, None),
-    ("amdgpu9.00", "u64_f32", "i32 32", "i32 31", 0, None),
-    ("amdgpu9.00", "s64_f32", "= G_SITOFP", "= G_UITOFP", 0, None),
-    ("amdgpu9.00", "s64_f32", "= G_ADD", "= G_SUB", 0, None),
-    ("amdgpu9.00", "s64_f16", "= G_SITOFP", "= G_UITOFP", 0, None),
-    ("amdgpu9.00", "s33_f32", "= G_SITOFP", "= G_UITOFP", 0, None),
-    ("amdgpu9.00", "s64_f64", "= G_SITOFP", "= G_UITOFP", 0, None),
-    ("amdgpu9.00", "u64_f64", "= G_UITOFP", "= G_SITOFP", 1, None),
-    ("amdgpu9.00", "f32_u64", "= G_FFLOOR", "= G_FCEIL", 0, None),
-    ("amdgpu9.00", "f32_s64", "= G_FFLOOR", "= G_FCEIL", 0, None),
-    ("amdgpu9.00", "f32_s64", "= G_USUBO", "= G_UADDO", 0, None),
-    ("amdgpu9.00", "f64_s64", "= G_FPTOSI", "= G_FPTOUI", 0, None),
-    ("amdgpu9.00", "f64_u64", "= G_FFLOOR", "= G_FCEIL", 0, None),
-    ("amdgpu9.00", "udiv_16", "intpred(uge)", "intpred(ugt)", 0, None),
-    ("amdgpu9.00", "udiv_64", "= G_UADDE", "= G_USUBE", 0, None),
-    ("amdgpu9.00", "srem_64", "= G_XOR", "= G_OR", 0, None),
-    ("amdgpu11.00", "udiv_16", "intpred(uge)", "intpred(ugt)", 0, None),
-    ("amdgpu11.00", "udiv_32", "intpred(uge)", "intpred(ugt)", 0, None),
-    ("amdgpu11.00", "udiv_32", "f0x4F7FFFFE", "f0x4F800000", 0, None),
-    ("amdgpu11.00", "srem_32", "= G_XOR", "= G_OR", 0, None),
-    ("amdgpu11.00", "udiv_32", "i32 1\n", "i32 0\n", 0, None),
-    ("amdgpu12.01", "urem_32", "intpred(uge)", "intpred(ugt)", 1, None),
-    ("amdgpu11.50", "udiv_32", "f0x4F7FFFFE", "f0x4F800000", 0, None),
-    ("amdgpu6.00", "udiv_64", "= G_UMULH", "= G_MUL", 0, None),
+    ("amdgpu9.00", "u64_f32", "= G_UITOFP", "= G_SITOFP", 0, REFUTED),
+    ("amdgpu9.00", "u64_f32", "i32 32", "i32 31", 0, REFUTED),
+    ("amdgpu9.00", "s64_f32", "= G_SITOFP", "= G_UITOFP", 0, REFUTED),
+    ("amdgpu9.00", "s64_f32", "= G_ADD", "= G_SUB", 0, REFUTED),
+    ("amdgpu9.00", "s64_f16", "= G_SITOFP", "= G_UITOFP", 0, REFUTED),
+    ("amdgpu9.00", "s33_f32", "= G_SITOFP", "= G_UITOFP", 0, REFUTED),
+    ("amdgpu9.00", "s64_f64", "= G_SITOFP", "= G_UITOFP", 0, REFUTED),
+    ("amdgpu9.00", "u64_f64", "= G_UITOFP", "= G_SITOFP", 1, REFUTED),
+    ("amdgpu9.00", "f32_u64", "= G_FFLOOR", "= G_FCEIL", 0, REFUTED),
+    ("amdgpu9.00", "f32_s64", "= G_FFLOOR", "= G_FCEIL", 0, REFUTED),
+    ("amdgpu9.00", "f32_s64", "= G_USUBO", "= G_UADDO", 0, REFUTED),
+    ("amdgpu9.00", "f64_s64", "= G_FPTOSI", "= G_FPTOUI", 0, REFUTED),
+    ("amdgpu9.00", "f64_u64", "= G_FFLOOR", "= G_FCEIL", 0, REFUTED),
+    ("amdgpu9.00", "udiv_16", "intpred(uge)", "intpred(ugt)", 0, UNKNOWN),
+    ("amdgpu9.00", "udiv_64", "= G_UADDE", "= G_USUBE", 0, UNKNOWN),
+    ("amdgpu9.00", "srem_64", "= G_XOR", "= G_OR", 0, UNKNOWN),
+    ("amdgpu11.00", "udiv_16", "intpred(uge)", "intpred(ugt)", 0, UNKNOWN),
+    ("amdgpu11.00", "udiv_32", "intpred(uge)", "intpred(ugt)", 0, UNKNOWN),
+    ("amdgpu11.00", "udiv_32", "f0x4F7FFFFE", "f0x4F800000", 0, UNKNOWN),
+    ("amdgpu11.00", "srem_32", "= G_XOR", "= G_OR", 0, UNKNOWN),
+    ("amdgpu11.00", "udiv_32", "i32 1\n", "i32 0\n", 0, UNKNOWN),
+    ("amdgpu12.01", "urem_32", "intpred(uge)", "intpred(ugt)", 1, UNKNOWN),
+    ("amdgpu11.50", "udiv_32", "f0x4F7FFFFE", "f0x4F800000", 0, UNKNOWN),
+    ("amdgpu6.00", "udiv_64", "= G_UMULH", "= G_MUL", 0, UNKNOWN),
 )
+
+
+# One flag on the first instruction with the opcode. A flag gives poison or the other zero, and the theorems for the lowerings have no
+# flag. So none of these functions can be PROVED by them.
+FLAGGED = {("amdgpu9.00", "u64_f32"): ("G_UITOFP", "G_FLDEXP"), ("amdgpu9.00", "s64_f16"): ("G_SITOFP", "G_FLDEXP", "G_FPTRUNC"),
+           ("amdgpu9.00", "u64_f64"): ("G_UITOFP", "G_FLDEXP", "G_FADD"),
+           ("amdgpu9.00", "f64_u64"): ("G_INTRINSIC_TRUNC", "G_FMUL", "G_FFLOOR", "G_FMA", "G_FPTOUI"),
+           ("amdgpu9.00", "udiv_16"): ("G_UITOFP", "G_AMDGPU_RCP_IFLAG", "G_FMUL", "G_FPTOUI"),
+           ("amdgpu9.00", "udiv_64"): ("G_UITOFP", "G_FADD", "G_FMUL", "G_INTRINSIC_TRUNC"),
+           ("amdgpu11.00", "udiv_32"): ("G_UITOFP", "G_AMDGPU_RCP_IFLAG", "G_FMUL", "G_FPTOUI", "G_SELECT")}
+# With x = 0, nsz permits -0.0. The value 2^63 - 1 is an infinity in f16, and ninf makes it poison.
+WRONG = {("u64_f64", "G_FADD", "nsz"), ("s64_f16", "G_FPTRUNC", "nsz"), ("s64_f16", "G_FPTRUNC", "ninf")}
+
+
+def flagged(name, op, flag):
+    """The verdict of a function with a flag. The binding refuses some flags. A G_FLDEXP with a flag has no model: the preservation tier has it."""
+    if op in ("G_AMDGPU_RCP_IFLAG", "G_FPTOUI", "G_SELECT") or (op in ("G_UITOFP", "G_SITOFP") and flag == "nsz"):
+        return "UNSUPPORTED"
+    return REFUTED if (name, op, flag) in WRONG else UNKNOWN
+
+
+CHANGES += tuple((cpu, name, f"= {op} ", f"= {flag} {op} ", 0, flagged(name, op, flag))
+                 for (cpu, name), ops in FLAGGED.items() for op in ops for flag in ("nsz", "nnan", "ninf"))
 
 
 def run(*args, code):

@@ -2522,6 +2522,14 @@ static void emitCertificates(raw_ostream &OS, StringRef Name,
   OS << "]\n";
 }
 
+bool isPlainProgram(const O &Program) {
+  return !Program.get("loads") &&
+         none_of(array(Program, "insts"), [](const V &Step) {
+           StringRef Op = *arr(Step)[3].getAsString();
+           return Op.contains('!') && !isDeviceReciprocal(Op);
+         });
+}
+
 bool emitExchanged(raw_ostream &OS, const O &Binding) {
   const auto &Programs = array(Binding, "effects");
   const auto *Env = Binding.getObject("environment");

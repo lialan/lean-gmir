@@ -163,6 +163,8 @@ bool emitDivision(raw_ostream &OS, const O &Binding) {
   const auto &Programs = array(Binding, "effects");
   const auto &Old = obj(Programs[0]);
   const auto &New = obj(Programs[1]);
+  if (!isPlainProgram(Old) || !isPlainProgram(New))
+    return false;
   const auto &Widths = array(Binding, "widths");
   const auto &Code = array(Old, "insts");
   OldSide Side;

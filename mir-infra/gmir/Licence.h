@@ -21,6 +21,10 @@ unsigned licensedRow(const O &Binding);
 // The proof for two functions without a rewrite flag that differ only in the
 // order of the operands of commutative operations. False if this is not so.
 bool emitExchanged(raw_ostream &OS, const O &Binding);
+// Can a proof use the instructions of the program as they are? False for an
+// instruction flag, because only expandSites puts the meaning of a flag into the
+// checked program, and false for a memory read, which needs another conclusion.
+bool isPlainProgram(const O &Program);
 // DivisionProof.cpp. The proof for integer divisions that the new side computes
 // with an approximate reciprocal. False if the old side has another operation or
 // if no theorem gives the value of the lowering.
