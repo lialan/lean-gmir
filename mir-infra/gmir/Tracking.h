@@ -11,6 +11,7 @@
 
 namespace mir {
 std::string printFields(const O &Reg, bool FP);
+unsigned rewriteWidth(StringRef Type, unsigned MaxWidth = 256);
 IntegerShape rewriteShape(StringRef Type, unsigned MaxWidth = 256);
 unsigned parseClasses(StringRef Value);
 void annotateRewrite(const Options &Opt, const O &Function, StringRef Text,
