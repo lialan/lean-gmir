@@ -3,15 +3,13 @@
 #include "Licence.h"
 #include "Preserved.h"
 #include "Projection.h"
+#include "ScalarEffects.h"
 #include "ScalarProjection.h"
 #include "llvm/ADT/APInt.h"
 #include "llvm/ADT/StringExtras.h"
-#include "llvm/CodeGen/MachineMemOperand.h"
 #include "llvm/CodeGen/MachineOperand.h"
 #include "llvm/IR/DataLayout.h"
 #include "llvm/IR/InstrTypes.h"
-#include "llvm/IR/Intrinsics.h"
-#include "llvm/IR/IntrinsicsAMDGPU.h"
 #include "llvm/Support/MathExtras.h"
 #include "llvm/TargetParser/Triple.h"
 #include <array>
@@ -624,223 +622,12 @@ static V bindModel(const Pair &P, const O &Analysis, O &Location,
       return gap("unsupported control or effect");
   }
   Scalar s;
-  bool AnyExt = false, Frexp = false, SourceFrexp = false;
-  unsigned OldLoads = 0, NewLoads = 0;
-  s.Straight = f.get("straightMemory");
-  s.Divided = f.get("divided");
-  if (gpu || s.Straight)
-    for (auto *g : {&old, &now})
-      for (auto &n : g->nodes) {
-        s.Wave |= gpu && n.op == "G_INTRINSIC_CONVERGENT";
-        if (isPlainLoad(n.op))
-          ++(g == &old ? OldLoads : NewLoads);
-      }
-  for (auto *G : {&old, &now})
-    for (unsigned I = 0; I < G->nodes.size(); ++I) {
-      const auto &N = G->nodes[I];
-      s.memory |= (gpu || AArch64) && N.op == "G_STORE";
-      s.choice |= N.op == "G_IMPLICIT_DEF" || N.op == "G_FREEZE";
-      AnyExt |= N.op == "G_ANYEXT";
-      s.Division |= isDivision(N.op) || isDivRem(N.op);
-      if (N.op == "G_FFREXP") {
-        // The source may specialize unspecified non-finite results. A
-        // target choice would require quantifying over every exponent.
-        if (G == &now)
-          return gap("unconstrained target frexp results");
-        Frexp = SourceFrexp = true;
-      }
-      if (XLen && N.op == "G_INTRINSIC") {
-        const auto &Ops = array(G->mi(I), "operands");
-        if (Ops.size() == 2 &&
-            obj(Ops[1]).getInteger("intrinsicID") == Intrinsic::thread_pointer)
-          s.ThreadPointer = true;
-      }
-      if (gpu && N.op == "G_INTRINSIC") {
-        const auto &Ops = array(G->mi(I), "operands");
-        if (Ops.size() == 2 && obj(Ops[1]).getInteger("intrinsicID") ==
-                                   Intrinsic::amdgcn_workitem_id_x)
-          s.Workitem = true;
-        else if (Ops.size() == 2 && obj(Ops[1]).getInteger("intrinsicID") ==
-                                        Intrinsic::amdgcn_groupstaticsize)
-          s.Group = true;
-        else if (StringRef(scalarOp(*G, I)).starts_with(FrexpPrefix))
-          Frexp = true;
-        else
-          return gap("unsupported AMDGPU intrinsic");
-      }
-      if ((gpu || AArch64) && N.op == "COPY") {
-        const auto &Ops = array(G->mi(I), "operands");
-        if (Ops.size() == 2 && obj(Ops[1]).get("phys")) {
-          auto Name = str(obj(Ops[1]), "phys");
-          s.EntryReads[Name][G == &old] = I;
-          // A dead entry COPY can be absent on either side. Seed the common
-          // lane layout before projecting the source, then validate every
-          // actual read against that layout in project().
-          if (auto Reg = obj(Ops[0]).getInteger("vreg")) {
-            const auto &Attrs = arr(G->RegisterAttrs.at(*Reg));
-            auto Shape = integerShape(Attrs[0].getAsString().value_or(""));
-            if (Shape.Count > 1 && Shape.Width)
-              s.EntryViews.emplace(Name, Shape);
-          }
-        }
-      }
-    }
-  unsigned OldEnd = old.executableEnd(), NewEnd = now.executableEnd();
-  if (!OldEnd || !NewEnd)
-    return gap("missing executable instruction");
-  const auto &OldLast = old.nodes[OldEnd - 1], &NewLast = now.nodes[NewEnd - 1];
-  auto EndsWithStore = [](const Graph &G, unsigned End) {
-    const auto &Op = G.nodes[End - 1].op;
-    if (Op != "SI_RETURN" && Op != "S_ENDPGM" && Op != "RET_ReallyLR")
-      return Op == "G_STORE";
-    unsigned Prev = G.skipDebugValues(End - 1);
-    return Prev && G.nodes[Prev - 1].op == "G_STORE";
-  };
-  if (BankSelection && (s.memory || OldLoads || NewLoads || s.Workitem))
-    return gap("unsupported bank selection context");
-  bool WaveExtensions = s.Wave && AnyExt && !s.choice;
-  s.Reads = OldLoads || NewLoads;
-  bool TerminalStores =
-      EndsWithStore(old, OldEnd) && EndsWithStore(now, NewEnd);
-  if (AArch64 && s.memory &&
-      (OldLast.op != "RET_ReallyLR" || NewLast.op != "RET_ReallyLR" || AnyExt ||
-       s.choice))
-    return gap("unsupported AArch64 store context");
-  s.FinalStore = s.Straight || (gpu ? TerminalStores : s.memory);
-  // A flat address can name a byte of local or private memory. The memory
-  // model has separate bytes for these spaces, and it rejects a program with
-  // both (coherent in GMIR/MemoryEffect.lean). Give the reason before the
-  // proof. Accesses on different sides count also.
-  if (gpu) {
-    std::set<unsigned> Spaces;
-    for (const auto *G : {&old, &now})
-      for (unsigned I = 0; I < G->nodes.size(); ++I)
-        for (const auto &Mem : array(G->mi(I), "memory"))
-          Spaces.insert(num(obj(Mem), "addressSpace"));
-    for (unsigned AS : {3u, 5u})
-      if (Spaces.count(0) && Spaces.count(AS))
-        return gap(
-            ("address spaces 0 and " + Twine(AS) + " can name the same memory")
-                .str());
-  }
-  if (s.Straight && ((AnyExt && !s.Divided) || s.choice || s.Wave ||
-                     s.Workitem || s.Group || Frexp || (!gpu && !AArch64)))
-    return gap("a nondeterministic operation or a context value together with "
-               "an indexed access or a block operation");
-  // The single-store proof may only move a total computation into its prefix.
-  auto MultipleStores = [](const Graph &G) {
-    return llvm::count_if(G.nodes,
-                          [](const Node &N) { return N.op == "G_STORE"; }) > 1;
-  };
-  if (s.FinalStore && !s.Straight && !s.Reads && !AnyExt && !s.Workitem &&
-      !s.Group && !s.Wave && s.Division &&
-      field(a, "module") == field(b, "module")) {
-    s.VolatilePrefix = commonVolatilePrefix(old, now);
-    if (s.VolatilePrefix) {
-      for (const auto *G : {&old, &now})
-        for (unsigned I = s.VolatilePrefix; I < G->nodes.size(); ++I)
-          if (G->nodes[I].op == "G_IMPLICIT_DEF" ||
-              G->nodes[I].op == "G_FREEZE")
-            return gap("choice after volatile prefix");
-      s.choice = false;
-    }
-  }
-  // Keep interleaved stores and trapping arithmetic in execution order.
-  s.OrderedStores =
-      s.Straight ||
-      (s.FinalStore && !s.Reads && !s.choice && !AnyExt && !s.Workitem &&
-       (!TerminalStores || s.Division || MultipleStores(old) ||
-        MultipleStores(now)));
-  if (s.FinalStore && s.Reads && AnyExt &&
-      field(a, "module") == field(b, "module")) {
-    auto Context = bindStoreContext(old, now);
-    if (Context.getAsObject())
-      return Context;
-  }
-  if (s.memory && !wave32 && !s.FinalStore)
-    return gap("unsupported store profile");
-  s.Mixed = s.Reads && s.memory && !s.FinalStore;
-  if (s.Mixed && (!OldLoads || !NewLoads || OldLoads > 2 || NewLoads > 2 ||
-                  (OldLoads == 2 && NewLoads == 2) || AnyExt))
-    return gap("unsupported mixed memory profile");
-  if (s.Reads && !s.FinalStore) {
-    s.OneSidedRead = !OldLoads || !NewLoads;
-    // Separate programs bind their own raw load registers. Only the
-    // ordered effects can establish that both reads use the same bytes.
-    s.RepeatedRead =
-        (OldLoads == 2 && NewLoads == 1) || (OldLoads == 1 && NewLoads == 2);
-    s.LoadChoice = AnyExt;
-    // Try the target's extension for a single read. Lean validates the
-    // candidate on the complete source stream, including all uses.
-    s.SignWitness = NewLoads == 1 && llvm::any_of(now.nodes, [](const auto &N) {
-                      return N.op == "G_SEXTLOAD";
-                    });
-  } else if (s.FinalStore) {
-    // The candidate DAG tracks dependencies only. The store simulation
-    // checks both original choice streams, including arbitrary high bits.
-    s.LoadChoice = AnyExt;
-  } else {
-    s.choice |= AnyExt;
-  }
-  // An unconstrained address can be matched before the volatile request.
-  // Keep the MMO space even when an anonymous MMO uses the default space.
-  // project() checks the pointer type and its single use independently.
-  auto PickedRead = [](const Graph &G) {
-    if (G.nodes.size() < 3 || G.nodes[0].op != "G_IMPLICIT_DEF" ||
-        G.nodes[1].op != "G_LOAD")
-      return false;
-    const auto &Pick = array(G.mi(0), "operands");
-    const auto &Args = array(G.mi(1), "operands");
-    const auto &Memory = array(G.mi(1), "memory");
-    if (Pick.size() != 1 || Args.size() != 2 || Memory.size() != 1 ||
-        !obj(Pick[0]).get("vreg") ||
-        obj(Pick[0]).getInteger("vreg") != obj(Args[1]).getInteger("vreg"))
-      return false;
-    const auto &Mem = obj(Memory[0]);
-    return num(Mem, "flags") ==
-               (MachineMemOperand::MOLoad | MachineMemOperand::MOVolatile) &&
-           field(Mem, "object") == V(nullptr) && str(Mem, "offset") == "0" &&
-           num(Mem, "addressSpace") <= 1;
-  };
-  bool ReadFP = !s.memory && OldLoads == 1 && NewLoads == 1 &&
-                PickedRead(old) && PickedRead(now) &&
-                field(old.mi(1), "memory") == field(now.mi(1), "memory");
-  s.memory |= s.Reads;
-  if ((s.choice && s.memory && !ReadFP) ||
-      (s.Division && (s.choice || (s.memory && !s.OrderedStores))))
-    return gap("mixed effects");
-  if (Frexp && (s.memory || s.Wave || s.Group || s.Workitem || s.Division))
-    return gap("unsupported frexp context");
-  if (s.Wave || s.Group || s.Workitem) {
-    const auto *GPU = f.getObject("amdgpu");
-    if (!GPU || !h.getObject("amdgpu") || *GPU != object(h, "amdgpu") ||
-        (s.memory && !(s.Workitem && s.FinalStore && !s.Reads)) || s.Division ||
-        (s.Group && (s.Wave || s.choice)) ||
-        (s.Workitem && (s.Group || s.Wave || s.choice)))
-      return gap("missing or different intrinsic context");
-    if (s.Workitem) {
-      const auto *X = GPU->getObject("workitemX");
-      if (!X || num(*X, "mask") != 1023 || num(*X, "max") != 1023 ||
-          (str(*X, "reg") != "VGPR31" && str(*X, "reg") != "VGPR0"))
-        return gap("missing workitem X preload or range");
-      s.Preload = str(*X, "reg");
-      s.EntryReads.try_emplace(s.Preload);
-    }
-    // selectGroupStaticSize gives a number for two operating systems only. The
-    // code for the others has a symbol, and the linker gives its value.
-    if (s.Group && !flag(*GPU, "immediateSize"))
-      return gap("the size of the local memory is a symbol for the target "
-                 "triple " +
-                 Target);
-    if (s.Group && (flag(*GPU, "localGlobals") || flag(*GPU, "ldsAttribute") ||
-                    str(*GPU, "dynamicAlign") != "1" ||
-                    num(*GPU, "ldsSize") > num(*GPU, "ldsLimit") ||
-                    num(*GPU, "ldsSize") > 327680))
-      return gap("unresolved static LDS size");
-    if (s.Wave && num(*GPU, "waveSize") != 32 && num(*GPU, "waveSize") != 64)
-      return gap("unsupported wave width");
-  }
-  if (s.Wave && AnyExt) {
+  ScalarEffects Effects{gpu, AArch64, wave32, BankSelection, XLen};
+  if (auto Result = Effects.select(s, old, now, P))
+    return std::move(*Result);
+  const auto &OldLast = old.nodes[Effects.OldEnd - 1];
+  const auto &NewLast = now.nodes[Effects.NewEnd - 1];
+  if (s.Wave && Effects.AnyExt) {
     auto Extensions = [](const Graph &G) {
       return llvm::count_if(G.nodes,
                             [](const Node &N) { return N.op == "G_ANYEXT"; });
@@ -859,7 +646,8 @@ static V bindModel(const Pair &P, const O &Analysis, O &Location,
                       !HasSite(old, "G_IMPLICIT_DEF") &&
                       !HasSite(old, "G_FREEZE") && !HasSite(now, "G_FREEZE");
     s.FixChoices = s.PairedChoices =
-        TargetPick || (WaveExtensions && After && (Before != 1 || After != 1));
+        TargetPick ||
+        (Effects.WaveExtensions && After && (Before != 1 || After != 1));
   }
   bool CanPairSites = false;
   if (s.choice && !s.Wave) {
@@ -878,8 +666,9 @@ static V bindModel(const Pair &P, const O &Analysis, O &Location,
                  old.nodes.end() - Src != now.nodes.end() - Dst;
     // A widened implicit definition can supply a narrower source pick.
     // Require one target coin and check its width again after projection.
-    if (!Vector && AnyExt && Before && After && Src->op == "G_IMPLICIT_DEF" &&
-        Dst->op == "G_IMPLICIT_DEF" && llvm::count_if(now.nodes, IsSite) == 1) {
+    if (!Vector && Effects.AnyExt && Before && After &&
+        Src->op == "G_IMPLICIT_DEF" && Dst->op == "G_IMPLICIT_DEF" &&
+        llvm::count_if(now.nodes, IsSite) == 1) {
       const auto &Args = array(now.mi(Dst - now.nodes.begin()), "operands");
       if (Args.size() == 1)
         for (const auto &Reg : array(h, "vregs"))
@@ -887,8 +676,9 @@ static V bindModel(const Pair &P, const O &Analysis, O &Location,
             s.WidePick =
                 integerShape(obj(Reg).getString("llt").value_or("")).Width;
     }
-    s.PairedChoices = (Vector || Frexp || Moved || s.WidePick || PairSites) &&
-                      Before && After;
+    s.PairedChoices =
+        (Vector || Effects.Frexp || Moved || s.WidePick || PairSites) &&
+        Before && After;
     s.FixChoices = Before != After || s.PairedChoices;
     auto IsFreeze = [](const Node &N) { return N.op == "G_FREEZE"; };
     unsigned OldFreezes = llvm::count_if(old.nodes, IsFreeze);
@@ -897,13 +687,14 @@ static V bindModel(const Pair &P, const O &Analysis, O &Location,
     bool Picks = Before && After && !OldFreezes && !NewFreeze;
     bool Freezes =
         OldFreezes && NewFreeze && !Before && !After && NewFreezes <= 32;
-    CanPairSites = !PairSites && !Vector && !AnyExt && (Picks || Freezes);
+    CanPairSites =
+        !PairSites && !Vector && !Effects.AnyExt && (Picks || Freezes);
     if (OldFreezes) {
       // Use the deterministic target word for a single returned freeze.
       // Keep the common-tail cut when both sides still have a freeze.
       s.PairedChoices = false;
       s.FixChoices = OldFreezes == 1 && !NewFreeze && !Before && !After &&
-                     !Vector && !Frexp;
+                     !Vector && !Effects.Frexp;
     } else if (NewFreeze) {
       // For insertion, quantify target coins and specialize source extensions.
       s.FixChoices = s.PairedChoices = llvm::none_of(
@@ -997,7 +788,7 @@ static V bindModel(const Pair &P, const O &Analysis, O &Location,
   // Retain the final event and all of its inputs. No other instruction
   // may follow it or depend on unmodeled state from it.
   if (gpu && (OldLast.op == "S_NOP" || NewLast.op == "S_NOP")) {
-    if ((s.memory && !ReadFP) || s.Wave || OldLast.op != "S_NOP" ||
+    if ((s.memory && !Effects.ReadFP) || s.Wave || OldLast.op != "S_NOP" ||
         NewLast.op != "S_NOP" || OldLast.shape != NewLast.shape)
       return gap("different or unsupported implicit observation");
     s.NopExit = true;
@@ -1016,9 +807,9 @@ static V bindModel(const Pair &P, const O &Analysis, O &Location,
   };
   bool Selection = gpu && str(f, "cpu") == "gfx1250" &&
                    (HasSelection(old) || HasSelection(now));
-  auto FPCode = [ReadFP, Selection, AArch64](const Graph &G) {
+  auto FPCode = [&Effects, Selection, AArch64](const Graph &G) {
     return llvm::all_of(G.nodes, [&](const Node &N) {
-      return isFloatOperation(G.facts, N, ReadFP, Selection, AArch64);
+      return isFloatOperation(G.facts, N, Effects.ReadFP, Selection, AArch64);
     });
   };
   auto HasCanon = [](const Graph &G) {
@@ -1085,11 +876,11 @@ static V bindModel(const Pair &P, const O &Analysis, O &Location,
     return gap("unsupported floating selection context");
   if (s.FPProgram && s.choice)
     s.FixChoices = true;
-  if (ReadFP && !s.FPProgram)
+  if (Effects.ReadFP && !s.FPProgram)
     return gap("unsupported volatile continuation");
   s.gpu = gpu;
   s.XLen = XLen;
-  if (s.ThreadPointer && (s.choice || AnyExt || s.Division || s.memory))
+  if (s.ThreadPointer && (s.choice || Effects.AnyExt || s.Division || s.memory))
     return gap("unsupported RISC-V thread pointer context");
   s.InsertReturn = XLen && s.choice && f.getString("features") == "+v" &&
                    llvm::any_of(old.nodes, [](const Node &N) {
@@ -1112,14 +903,14 @@ static V bindModel(const Pair &P, const O &Analysis, O &Location,
     s.ReturnOp = OldLast.op;
   }
   if (gpu &&
-      (flag(old.mi(OldEnd - 1), "return") ||
-       flag(now.mi(NewEnd - 1), "return")) &&
+      (flag(old.mi(Effects.OldEnd - 1), "return") ||
+       flag(now.mi(Effects.NewEnd - 1), "return")) &&
       OldLast.op != NewLast.op)
     return gap("different return instruction");
   // Only the claim of a deterministic function has a statement about ranges.
   s.ProvesRange = !Interface && !s.FPProgram && !s.choice && !s.memory &&
-                  !s.Division && !Frexp && !s.Wave && !s.Group && !s.Workitem &&
-                  !s.ThreadPointer;
+                  !s.Division && !Effects.Frexp && !s.Wave && !s.Group &&
+                  !s.Workitem && !s.ThreadPointer;
   A x, y;
   std::string left, right;
   bool OldOK = s.project(old, true, x, left);
@@ -1132,8 +923,8 @@ static V bindModel(const Pair &P, const O &Analysis, O &Location,
   if (!s.Ranged.empty() && s.Vector)
     return gap(*s.Ranged.begin() + ": the range of its operands has no claim "
                                    "in a function with vectors");
-  if (!s.NumberChoices.empty() &&
-      (s.choice || s.memory || s.Division || s.Wave || s.Vector || Frexp))
+  if (!s.NumberChoices.empty() && (s.choice || s.memory || s.Division ||
+                                   s.Wave || s.Vector || Effects.Frexp))
     return gap("unsupported minnum choice context");
   A PickWitnesses;
   if (!s.pickWitnesses(PickWitnesses))
@@ -1142,12 +933,14 @@ static V bindModel(const Pair &P, const O &Analysis, O &Location,
   if (AArch64 && !Interface && !s.ReturnOp.empty() &&
       OldLast.shape != NewLast.shape)
     return gap("different return operands");
-  if (AArch64 && !s.Straight && s.memory && left == "memory" && !TerminalStores)
+  if (AArch64 && !s.Straight && s.memory && left == "memory" &&
+      !Effects.TerminalStores)
     return gap("nonterminal store without register outputs");
   if (left != right || (!s.OrderedStores && x.size() != y.size()))
     return gap("return register");
   auto AttachFrexp = [&](O &Binding) {
-    Binding["frexp"] = SourceFrexp ? "source-specialization" : "intrinsics";
+    Binding["frexp"] =
+        Effects.SourceFrexp ? "source-specialization" : "intrinsics";
   };
   auto AttachWorkitem = [&](O &Binding) {
     auto Info = object(object(f, "amdgpu"), "workitemX");
@@ -1186,10 +979,10 @@ static V bindModel(const Pair &P, const O &Analysis, O &Location,
       return gap("floating-point program limit");
     // The scalar projection validates the interface only. Keep every
     // floating-point site in the independently lowered choice programs.
-    if (ReadFP && s.PacksLanes)
+    if (Effects.ReadFP && s.PacksLanes)
       return gap("packed inputs after volatile read");
-    A Programs{program(old, s.ports, left, false, ReadFP, true),
-               program(now, s.ports, right, false, ReadFP, true)};
+    A Programs{program(old, s.ports, left, false, Effects.ReadFP, true),
+               program(now, s.ports, right, false, Effects.ReadFP, true)};
     for (const auto &P : Programs)
       if (array(obj(P), "insts").size() > 128)
         return gap("floating-point lane limit");
@@ -1232,7 +1025,7 @@ static V bindModel(const Pair &P, const O &Analysis, O &Location,
               {"widths", std::move(s.inputs)},
               {"exit", left},
               {"effects", std::move(Programs)}};
-    if (ReadFP) {
+    if (Effects.ReadFP) {
       Binding["kind"] = "Memory";
       Binding["profile"] = "amdgpu-fp-volatile/v1";
       Binding["memory"] = O{{"model", "volatile-fp-choice"},
@@ -1242,7 +1035,7 @@ static V bindModel(const Pair &P, const O &Analysis, O &Location,
     }
     if (auto Problem = licenceProblem(Binding); !Problem.empty())
       return gap(Problem);
-    if (ReadFP && isLicensed(Binding))
+    if (Effects.ReadFP && isLicensed(Binding))
       return gap("a rewrite flag after a volatile read");
     // An interface input can be poison. Never assume a defined entry.
     if (s.PacksLanes && !Interface && !s.UndeclaredBits)
@@ -1337,7 +1130,7 @@ static V bindModel(const Pair &P, const O &Analysis, O &Location,
       B["regions"] = A{};
       return Binding;
     }
-    if (Frexp) {
+    if (Effects.Frexp) {
       if (!s.FixChoices)
         return gap("unresolved frexp choices");
       AttachFrexp(*Binding.getAsObject());
@@ -1351,11 +1144,12 @@ static V bindModel(const Pair &P, const O &Analysis, O &Location,
     // Different access requirements need separate memory programs, even
     // when the loaded values have the same width.
     // For a removed read, also check the continuation against the DAG.
-    const auto &Effects = array(obj(Binding), "effects");
+    const auto &Programs = array(obj(Binding), "effects");
     bool SameWidth = s.Mixed && !s.RepeatedRead &&
-                     arr(array(obj(Effects[0]), "loads")[0])[3] ==
-                         arr(array(obj(Effects[1]), "loads")[0])[3];
-    if (Binding.getAsObject()->get("separateReads") && NewLoads && !SameWidth) {
+                     arr(array(obj(Programs[0]), "loads")[0])[3] ==
+                         arr(array(obj(Programs[1]), "loads")[0])[3];
+    if (Binding.getAsObject()->get("separateReads") && Effects.NewLoads &&
+        !SameWidth) {
       (*Binding.getAsObject())["regions"] = A{};
       return Binding;
     }
@@ -1451,7 +1245,7 @@ static V bindModel(const Pair &P, const O &Analysis, O &Location,
   }
   auto dag = encoder.dag(s.inputs, roots);
   auto LocalRegions =
-      Interface || Frexp || s.Wave || s.Group || s.Workitem ||
+      Interface || Effects.Frexp || s.Wave || s.Group || s.Workitem ||
               s.ThreadPointer || f.get("opaqueSlots") || !s.Ranged.empty()
           ? A{}
           : projectRegions(old, now, Analysis, s.origins, s.nodes,
@@ -1613,7 +1407,7 @@ static V bindModel(const Pair &P, const O &Analysis, O &Location,
       return gap("minnum choice requires whole program");
     Result["sourceNumberChoices"] = std::move(s.NumberChoices);
   }
-  if (Frexp)
+  if (Effects.Frexp)
     AttachFrexp(Result);
   if (s.Division)
     Result["reverseDag"] = std::move(Reverse);

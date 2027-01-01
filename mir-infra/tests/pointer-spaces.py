@@ -21,7 +21,7 @@ def check_lists():
     assert re.findall(r"\d+", driver) == re.findall(r"\d+", model), (driver, model)
     # The spaces that a flat pointer can reach and that have their own bytes in the model.
     flat = re.search(r"a == 0 && \(([^()]+)\)", lean.split("theorem coherent_spaces ")[1])[1]
-    refused = re.search(r"for \(unsigned AS : \{([^}]+)\}\)\s+if \(Spaces\.count\(0\)", (ROOT / "mir-infra/gmir/Binding.cpp").read_text())[1]
+    refused = re.search(r"for \(unsigned AS : \{([^}]+)\}\)\s+if \(Spaces\.count\(0\)", (ROOT / "mir-infra/gmir/ScalarEffects.cpp").read_text())[1]
     assert re.findall(r"\d+", flat) == re.findall(r"\d+", refused), (flat, refused)
 
 
