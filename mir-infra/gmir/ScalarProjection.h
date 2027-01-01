@@ -34,6 +34,8 @@ struct Scalar {
   // One access and its parts, or one store with other lanes. See
   // selectDivided.
   bool Divided = false;
+  // Each G_IMPLICIT_DEF is a choice of the divided programs.
+  bool DividedPicks = false;
   unsigned VolatilePrefix = 0;
   bool Reads = false, FinalStore = false, OneSidedRead = false;
   bool Mixed = false;

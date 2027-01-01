@@ -848,6 +848,11 @@ static bool hasAnyExt(const O &Stream) {
   return llvm::any_of(array(Stream, "insts"),
                       [](const V &MI) { return arr(MI)[3] == "G_ANYEXT"; });
 }
+static bool hasPick(const O &Stream) {
+  return llvm::any_of(array(Stream, "insts"), [](const V &MI) {
+    return arr(MI)[3] == "G_IMPLICIT_DEF";
+  });
+}
 
 // The entry registers that the observed values of one side depend on.
 static void addLiveEntries(const O &Stream,
@@ -1659,6 +1664,8 @@ static void emitOrderedStores(raw_ostream &S, const O &Binding, bool Negative) {
         const auto &Src = arr(arr(MI[4])[0]);
         Code << ".pure (.anyext " << Src[1] << " " << MI[1] << " " << MI[2]
              << " " << Src[2] << ") :: ";
+      } else if (MI[3] == "G_IMPLICIT_DEF") {
+        Code << ".pure (.pick " << MI[1] << " " << MI[2] << ") :: ";
       } else {
         Code << ".pure (.det ";
         emitInstruction(Code, MI);
@@ -2000,11 +2007,6 @@ V effectBinding(bool choice, A &streams, const A &inputs, const A &widths,
       {"widths", A(widths)},
       {"exit", Exit.str()}};
   if (FixChoices) {
-    auto HasPick = [](const O &P) {
-      return llvm::any_of(array(P, "insts"), [](const V &I) {
-        return arr(I)[3] == "G_IMPLICIT_DEF";
-      });
-    };
     auto HasFreeze = [](const O &P) {
       return llvm::any_of(array(P, "insts"),
                           [](const V &I) { return arr(I)[3] == "G_FREEZE"; });
@@ -2017,15 +2019,15 @@ V effectBinding(bool choice, A &streams, const A &inputs, const A &widths,
       if (!returnsFreeze(l))
         return nullptr;
       b["fixChoices"] = "returned-freeze";
-    } else if ((HasPick(l) || hasAnyExt(l)) && (HasPick(r) || hasAnyExt(r))) {
-      if (HasPick(l) && !hasAnyExt(r) &&
+    } else if ((hasPick(l) || hasAnyExt(l)) && (hasPick(r) || hasAnyExt(r))) {
+      if (hasPick(l) && !hasAnyExt(r) &&
           (!hasAnyExt(l) || !returnedExtensions(l).empty()))
         b["fixChoices"] = "paired";
-      else if (!HasPick(l))
+      else if (!hasPick(l))
         b["fixExtensions"] = "paired";
       else
         return nullptr;
-    } else if (HasPick(l) || HasPick(r)) {
+    } else if (hasPick(l) || hasPick(r)) {
       b["fixChoices"] = "zero";
       // A zero source pick does not force the high bits of a later
       // extension. Choose them from the corresponding target output.
@@ -2111,6 +2113,11 @@ bool hasOpenParts(const O &Binding) {
          llvm::any_of(array(Binding, "effects"),
                       [](const V &Side) { return hasAnyExt(obj(Side)); });
 }
+bool hasPickedParts(const O &Binding) {
+  return Binding.get("divided") &&
+         llvm::any_of(array(Binding, "effects"),
+                      [](const V &Side) { return hasPick(obj(Side)); });
+}
 bool findsUndefinedEnd(const O &Binding) {
   return Binding.get("separateReads") || Binding.get("divided") ||
          !hiddenSpaces(Binding).empty();
@@ -2177,7 +2184,8 @@ std::string effectSource(const O &b, bool negative, const A *Inputs,
     if (FinalStore && negative && hasAnyExt(obj(array(b, "effects")[0])))
       return {};
     // The evidence of this form has no place for a choice of the new side.
-    if (b.get("divided") && negative && hasAnyExt(obj(array(b, "effects")[1])))
+    if (b.get("divided") && negative &&
+        (hasAnyExt(obj(array(b, "effects")[1])) || hasPickedParts(b)))
       return {};
     if (Ordered)
       emitOrderedStores(s, b, negative);

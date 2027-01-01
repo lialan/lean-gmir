@@ -93,6 +93,15 @@ std::optional<V> ScalarEffects::select(Scalar &S, const Graph &Old,
                                        const Graph &New, const Pair &P) {
   if (auto Result = scan(S, Old, New))
     return Result;
+  // dividedOK has a rule for an arbitrary value, but not for a frozen one.
+  auto HasFreeze = [](const Graph &G) {
+    return llvm::any_of(G.nodes,
+                        [](const Node &N) { return N.op == "G_FREEZE"; });
+  };
+  if (S.Divided && S.choice && !HasFreeze(Old) && !HasFreeze(New)) {
+    S.choice = false;
+    S.DividedPicks = true;
+  }
   OldEnd = Old.executableEnd();
   NewEnd = New.executableEnd();
   if (!OldEnd || !NewEnd)

@@ -2251,8 +2251,8 @@ V bindGMIR(const Pair &P, const O &Analysis, O &Location, StringRef Profile,
       Place = std::move(Split->Location);
       return O{{"kind", "UNSUPPORTED"}, {"reason", Split->Unsupported}};
     }
-    auto Binding = bindIntrinsics(Split->Pairing, Split->Analysis, Place,
-                                  Profile, ComposeRegions);
+    auto Binding = bindFlags(Split->Pairing, Split->Analysis, Place, Profile,
+                             ComposeRegions);
     restoreLocation(Binding, Place, *Split, P);
     return Binding;
   };

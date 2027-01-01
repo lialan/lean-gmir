@@ -546,6 +546,7 @@ def fuseOne (D : Rel) (n : Nat) (E : List Fresh) (J : MemRel) : MemoryInst → O
       some (⟨i.w, i.dst, (i.e.root (rootAt D J E)).or (nuwRoot D J E i), i.e.weave (bitsAt D J n E)⟩ :: E, J)
   | .pure (.anyext v w d a) =>
     some (⟨w, d, none, (bitsAt D J n E v a).map (·.extend v w)⟩ :: E, J)
+  | .pure (.pick w d) => some (⟨w, d, none, some (.make [] w fun _ => .any)⟩ :: E, J)
   | .pure _ => none
   | .access e =>
     match e.spot (rootAt D J E) with
@@ -592,6 +593,12 @@ theorem fuseOne_sound {D : Rel} {n : Nat} {E E' : List Fresh} {J J' : MemRel} {i
     refine hk.push (by simp) fun g eg => ?_
     obtain ⟨f, ef, rfl⟩ := Option.map_eq_some_iff.1 eg
     exact Weave.extend_down (bits _ _ f ef) _
+  · rename_i w d
+    cases e
+    refine ⟨⟨t.set w d (.val (BitVec.ofNat w c)), mn⟩, rfl, ?_, hj⟩
+    refine hk.push (by simp) fun g eg => ?_
+    cases eg
+    exact fun _ => ⟨_, rfl, fun i hi => by rw [Weave.bit_make hi]; trivial⟩
   · cases e
   · rename_i a
     split at e
