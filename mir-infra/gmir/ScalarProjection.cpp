@@ -1322,7 +1322,8 @@ bool Scalar::project(const Graph &g, bool old, A &results, std::string &ret) {
                           StringRef(str(x, "phys")).starts_with("X");
       // The entry contract gives each live-in tuple one defined value. An
       // SGPR has the same value in each lane, and the claim of one lane
-      // holds for each value.
+      // holds for each value. So an address in an SGPR is the same address for
+      // each lane.
       bool EntryPointer = gpu && n.op == "COPY" && x.get("phys") &&
                           !registerUnits(str(x, "phys")).empty();
       bool ComputeAddress = StoreAddress && FullIndexPointers.count(d) &&
@@ -1339,12 +1340,8 @@ bool Scalar::project(const Graph &g, bool old, A &results, std::string &ret) {
            !EntryPointer) ||
           end || (ScalarBooleans.count(d) && n.op != "G_ICMP"))
         return fail("memory operands");
-      // An address in an SGPR is the same address for each lane.
-      StringRef Entry = x.getString("phys").value_or("");
       if (!merge && !ComputeAddress && !PointerInput && !PointerCopy &&
-          !EntryPointer && pointers.count(d) &&
-          (n.op != "COPY" || !(Entry.starts_with("VGPR") ||
-                               (gpu && Entry.starts_with("SGPR"))))) {
+          !EntryPointer && pointers.count(d)) {
         bool Computes = n.op == "G_CONSTANT" || n.op == "G_PTR_ADD" ||
                         n.op == "G_INTTOPTR";
         std::string Property = "a pointer result in a function with a "

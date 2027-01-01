@@ -771,7 +771,8 @@ These limits also apply:
   - Loads, stores and sequential atomic operations are supported in functions with one block. `PROVED` says: for each active lane, the
     new results and the new memory refine the old ones. The other lanes are other agents, see [the assumptions](#assumptions-behind-a-proved-result).
   - The address of a load with a `VGPR` result can have the bank `SGPR` or `VGPR`. With `SGPR`, each lane reads the same address.
-    A 64-bit pointer in two SGPRs must come from a `G_MERGE_VALUES` of two words. A 32-bit pointer can come from one SGPR.
+    A 64-bit pointer can come from a `COPY` of two SGPRs, for example `$sgpr0_sgpr1`, or from a `G_MERGE_VALUES` of two words.
+    A 32-bit pointer can come from one SGPR.
   - The address and the value of a store can have different banks. Each active lane does its own store with the values of this lane.
     The same is true for the address and the values of an atomic operation with a `VGPR` result.
   - A load or an atomic operation with an `SGPR` result is `UNSUPPORTED`, with the reason `SGPR result of a memory access`. It accesses the
