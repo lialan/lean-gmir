@@ -59,6 +59,25 @@ jobs:
         with: {fetch-depth: 0, persist-credentials: false}
       - uses: ./.github/actions/prepare
         with: {tests: 'false'}
+      # Lake compares the content of each source with the recorded hash, so it builds only what changed.
+      - name: Restore the Lean build
+        id: lake
+        uses: actions/cache/restore@v4
+        with:
+          path: .lake
+          key: lean-v1-${{ hashFiles('lean-toolchain', 'lake-manifest.json') }}-${{ hashFiles('lakefile.toml', '*.lean', 'GMIR/**/*.lean', 'region-core/lean/**/*.lean') }}
+          restore-keys: lean-v1-${{ hashFiles('lean-toolchain', 'lake-manifest.json') }}-
+      # Lake keeps the output of a deleted module, and the library check reads each output.
+      - name: Remove the outputs of deleted modules
+        if: steps.lake.outputs.cache-matched-key != ''
+        run: |
+          echo "restored ${{ steps.lake.outputs.cache-matched-key }}"
+          find .lake/build/lib/lean .lake/build/ir -type f | while read -r file; do
+            module="${file#.lake/build/lib/lean/}"; module="${module#.lake/build/ir/}"; module="${module%%.*}"
+            test -f "$module.lean" || test -f "region-core/lean/$module.lean" || rm -v "$file"
+          done
+          find .lake/build -type d -empty -delete
+      # Always build. The cache only makes this step shorter.
       - name: Build
         run: |
           mkdir -p .build
@@ -67,6 +86,13 @@ jobs:
           tar -cf - .lake | zstd -q -T0 -o lake.tar.zst
       - uses: actions/upload-artifact@v4
         with: {name: lake, path: lake.tar.zst, retention-days: 2, compression-level: 0}
+      # Each branch can read a cache of main.
+      - name: Save the Lean build
+        if: steps.lake.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main'
+        uses: actions/cache/save@v4
+        with:
+          path: .lake
+          key: ${{ steps.lake.outputs.cache-primary-key }}
 
   native:
     # Only build, package and upload. The jobs after this one check the product. It uses no output of the job lean.
