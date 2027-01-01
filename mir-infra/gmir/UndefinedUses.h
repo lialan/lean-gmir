@@ -151,6 +151,9 @@ struct UndefinedUses {
   // The amount of a shift, if it is a constant in the range.
   std::optional<unsigned> shiftAmount(const Row &R, unsigned K) const;
 
+  // G_AMDGPU_MAD_U64_U32 with the types of its definition.
+  bool isScalarMad(const Row &R) const;
+
   // The bits of result `D` that depend on an undefined value. All bits, if the
   // opcode does not say more.
   APInt dependentBits(const Row &R, unsigned D, const BitSets &Sets) const;

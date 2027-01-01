@@ -433,7 +433,7 @@ static bool isConversionStep(const Graph &G, const Node &N) {
            N.op == "G_ASHR" || N.op == "G_FSHL" || N.op == "G_FSHR" ||
            N.op == "G_ROTL" || N.op == "G_ROTR" || N.op == "G_UADDO" ||
            N.op == "G_USUBO" || N.op == "G_UADDE" || N.op == "G_USUBE" ||
-           isScan(N.op) || isReciprocal(N.op) ||
+           isScan(N.op) || isReciprocal(N.op) || isWideMad(N.op) ||
            (N.op == "G_INTRINSIC" &&
             scalarOp(G.mi(&N - G.nodes.data())) == SignScan);
   // The term keeps the payload of a NaN, and LLVM permits other payloads. The

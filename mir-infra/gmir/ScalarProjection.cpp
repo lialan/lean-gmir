@@ -620,7 +620,8 @@ bool Scalar::project(const Graph &g, bool old, A &results, std::string &ret) {
     bool Frexp = n.op == "G_FFREXP";
     bool DivRem = isDivRem(n.op);
     bool Pair = isOverflowPair(n.op) || Frexp || DivRem;
-    unsigned DefCount = Pair ? 2 : split && !a.empty() ? a.size() - 1 : 1;
+    bool Mad = isWideMad(n.op);
+    unsigned DefCount = Pair || Mad ? 2 : split && !a.empty() ? a.size() - 1 : 1;
     bool end = gpu && n.op == "S_ENDPGM";
     bool Nop = NopExit && i + 1 == End;
     bool IsReturn = (!ReturnOp.empty() || end) && i + 1 == End;
@@ -1944,6 +1945,27 @@ bool Scalar::project(const Graph &g, bool old, A &results, std::string &ret) {
         else
           ref = std::move(Result);
       }
+    } else if (Mad) {
+      auto Second = x.getInteger("vreg");
+      if (num(mi, "flags") || a.size() != 5 || Count != 1 || w != 64 ||
+          !IntegerOperands.count(d) || !Second || *Second == d ||
+          values.count(*Second) || width.at(*Second) != 1 ||
+          Shapes.at(*Second).Count != 1)
+        return fail("unsupported " + n.op + " shape or flags");
+      A Args;
+      for (unsigned J = 2; J < 5; ++J) {
+        auto Src = obj(a[J]).getInteger("vreg");
+        if (!Src || !values.count(*Src) || Shapes.at(*Src).Count != 1 ||
+            width.at(*Src) != (J == 4 ? 64 : 32))
+          return fail("unsupported " + n.op + " operands");
+        const auto &Value = values.at(*Src);
+        Args.push_back(J == 4 ? Value
+                              : appendScalar(nodes, "G_ZEXT", A{64}, A{Value}));
+      }
+      auto Product = appendScalar(nodes, "G_MUL", A{64}, A{Args[0], Args[1]});
+      ref = A{"n", nodes.size(), 0};
+      values.emplace(*Second, A{"n", nodes.size(), 1});
+      nodes.push_back(A{"G_UADDO", A{64, 1}, A{std::move(Product), Args[2]}});
     } else if (Pair) {
       auto Second = x.getInteger("vreg");
       if (a.size() != (Frexp                            ? 3

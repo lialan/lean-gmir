@@ -174,7 +174,7 @@ The tool uses this rule for each bit of a register:
 - All bits of a `G_IMPLICIT_DEF` are undefined. Of a `G_ANYEXT`, and of a `G_LOAD` from a type that is smaller than its result, only the
   high bits are undefined.
 - The tool finds the bits of each result that depend on an undefined bit. For example, `G_AND` with a constant removes bits, and `G_ADD`
-  depends on each lower bit. A constant is a `G_CONSTANT`, also through `COPY`, `G_BUILD_VECTOR`, `G_ZEXT`, `G_SEXT` or `G_TRUNC` without
+  depends on each lower bit. The sum of a `G_AMDGPU_MAD_U64_U32` has the same rule, and its carry depends on all bits. A constant is a `G_CONSTANT`, also through `COPY`, `G_BUILD_VECTOR`, `G_ZEXT`, `G_SEXT` or `G_TRUNC` without
   flags. If the tool has no rule for an opcode, or the instruction has a flag such as `nuw`, all bits of the result depend.
 - A use counts only if it reads a bit that depends. A `G_TRUNC` to the low bits of a `G_ANYEXT` does not count, because LLVM must keep these
   bits.
@@ -1368,6 +1368,7 @@ These opcodes have a full meaning. The three columns are the function path of
 | `G_INTRINSIC` with `llvm.amdgcn.fract`, `fmul.legacy`, `div.scale`, `div.fmas` or `div.fixup` | The value of the instruction that LLVM selects. | with limits | no | no |
 | `G_AMDGPU_CVT_F32_UBYTE0` to `UBYTE3` | The selected byte of a 32-bit value as an unsigned number, converted to `f32`. The conversion is exact. | yes | yes | yes |
 | `G_AMDGPU_RCP_IFLAG` | An approximate reciprocal of an `f32` value, with an error of at most 1 ulp. It is exact if the rounded reciprocal is 1. | new side only | no | no |
+| `G_AMDGPU_MAD_U64_U32` | The 65-bit sum of a 64-bit value and the product of two 32-bit values: 64 bits and the carry. | yes | no | no |
 | `G_AMDGPU_SMIN3`, `G_AMDGPU_SMAX3`, `G_AMDGPU_UMIN3`, `G_AMDGPU_UMAX3` | The minimum or the maximum of three integers of 16 or 32 bits. | yes | yes | yes |
 | `G_AMDGPU_SMED3`, `G_AMDGPU_UMED3` | The median of three integers of 16 or 32 bits. | yes | yes | yes |
 | `G_AMDGPU_FMED3` | The median of three `f16` or `f32` values. | with limits | no | with limits |
@@ -1381,6 +1382,8 @@ These opcodes have a full meaning. The three columns are the function path of
   `approximate`. There is no counterexample, so a wrong lowering is `UNKNOWN`. The lowering of a `G_UDIV` or
   `G_UREM` is `UNKNOWN` too. With the opcode on the old side, or with an instruction flag, the function has no such model. It can
   still be in the [preservation tier](#operations-without-a-bit-exact-meaning).
+- **`G_AMDGPU_MAD_U64_U32`.** The model is `G_UADDO` of the third operand and the product of the two extended operands. The
+  operands are scalar. An instruction flag gives `UNSUPPORTED`.
 - **The floating-point intrinsics.** These limits are for the full meaning. A function outside them can still be in the
   [preservation tier](#operations-without-a-bit-exact-meaning), and its result is then `PROVED` or `UNKNOWN`. If the function
   is also outside the limits of that tier, the result is `UNSUPPORTED` with the limit of the full meaning as the reason.
@@ -1434,7 +1437,7 @@ These opcodes have a full meaning. The three columns are the function path of
   register bank selection.
 
 The tool has no rule for these opcodes, and a function with one of them is `UNSUPPORTED`:
-`G_AMDGPU_FMIN3`, `G_AMDGPU_FMAX3`, `G_AMDGPU_CVT_PK_I16_I32`, `G_AMDGPU_MAD_U64_U32`, `G_AMDGPU_MAD_I64_I32`,
+`G_AMDGPU_FMIN3`, `G_AMDGPU_FMAX3`, `G_AMDGPU_CVT_PK_I16_I32`, `G_AMDGPU_MAD_I64_I32`,
 `G_AMDGPU_S_MUL_U64_U32` and `G_AMDGPU_S_MUL_I64_I32`. The same is true in a function for each
 `G_AMDGPU_` opcode that this page does not name. LLVM does not say which result `G_AMDGPU_FMIN3` and `G_AMDGPU_FMAX3` have for a NaN.
 

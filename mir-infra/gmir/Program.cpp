@@ -434,6 +434,28 @@ V program(const Graph &g, const std::map<std::string, unsigned> &entry,
                         width.at(p)});
       continue;
     }
+    if (isWideMad(g.nodes[i].op)) {
+      auto Source = [&](unsigned J) {
+        unsigned Src = num(obj(ops[J]), "vreg");
+        return V(A{"read", width.at(Src), reg.at(Src)});
+      };
+      auto Append = [&](StringRef Op, unsigned Width, A Args) {
+        unsigned Dst = insts.size();
+        insts.push_back(A{i, Width, Dst, Op, std::move(Args)});
+        return Dst;
+      };
+      unsigned First = Append("G_ZEXT", 64, A{Source(2)});
+      unsigned Second = Append("G_ZEXT", 64, A{Source(3)});
+      unsigned Product =
+          Append("G_MUL", 64, A{A{"read", 64, First}, A{"read", 64, Second}});
+      for (unsigned Slot : {0u, 1u}) {
+        reg.emplace(num(obj(ops[Slot]), "vreg"),
+                    Append("G_UADDO", Slot ? 1 : 64,
+                           A{A{"read", 64, Product}, Source(4)}));
+        insts.back().getAsArray()->push_back(Slot);
+      }
+      continue;
+    }
     if (isOverflowPair(g.nodes[i].op) || isDivRem(g.nodes[i].op) ||
         g.nodes[i].op == "G_FFREXP") {
       // Keep each result in its own contiguous lane range. Both projections

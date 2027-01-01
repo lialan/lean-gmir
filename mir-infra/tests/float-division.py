@@ -79,6 +79,32 @@ def carries():
     yield "carry_wide", [*WIDE, *wide], [*WIDE, *added()], UNKNOWN, "f32"
 
 
+def products():
+    """SIInstructions.td, G_AMDGPU_MAD_64_32: the 65-bit sum of a 64-bit value and the product of two 32-bit values."""
+    words = "%a:_(i32), %b:_(i32) = G_UNMERGE_VALUES %x(i64)"
+    high, carry = ["%l:_(i32), %h:_(i32) = G_UNMERGE_VALUES %w(i64)", "%r:_(f32) = G_UITOFP %h(i32)"], ["%r:_(f32) = G_UITOFP %c(i1)"]
+    exact = [words, "%za:_(i64) = G_ZEXT %a(i32)", "%zb:_(i64) = G_ZEXT %b(i32)", "%p:_(i64) = G_MUL %za, %zb",
+             "%w:_(i64), %c:_(i1) = G_UADDO %p, %x"]
+
+    def mad(first="%a", second="%b", third="%x"):
+        return [words, f"%w:_(i64), %c:_(i1) = G_AMDGPU_MAD_U64_U32 {first}(i32), {second}, {third}"]
+    yield "mad_high", [*WIDE, *exact, *high], [*WIDE, *mad(), *high], PROVED, "f32"
+    yield "mad_carry", [*WIDE, *exact, *carry], [*WIDE, *mad(), *carry], PROVED, "f32"
+    for name, options in (("square", {"second": "%a"}), ("other", {"first": "%b"})):
+        yield f"mad_{name}", [*WIDE, *exact, *high], [*WIDE, *mad(**options), *high], REFUTED, "f32"
+    zero = constant("o", 0, "i64")
+    yield "mad_sum", [*WIDE, *exact, *high], [*WIDE, zero, *mad(third="%o"), *high], REFUTED, "f32"
+    # The high bits of a G_ANYEXT have no value. The low word of the sum does not read them, and the high word and the carry do.
+    for name, part in (("low", ["%l:_(i32), %h:_(i32) = G_UNMERGE_VALUES %w(i64)", "%t:_(i32) = G_ADD %l, %l"]),
+                       ("high", ["%l:_(i32), %h:_(i32) = G_UNMERGE_VALUES %w(i64)", "%t:_(i32) = G_ADD %h, %h"]),
+                       ("carry", ["%n:_(i32) = G_ZEXT %c(i1)", "%t:_(i32) = G_ADD %n, %n"])):
+        use = [*part, "%r:_(f32) = G_UITOFP %t(i32)"]
+        old = [words, "%x1:_(i64) = G_ZEXT %b(i32)", *exact[1:4], "%w:_(i64), %c:_(i1) = G_UADDO %p, %x1", *use]
+        new = [words, "%x1:_(i64) = G_ANYEXT %b(i32)", *mad(third="%x1")[1:], *use]
+        yield f"mad_open_{name}", [*WIDE, *old], [*WIDE, *new], PROVED if name == "low" else UNKNOWN, "f32"
+    yield "mad_carry_sum", [*WIDE, *exact, *carry], [*WIDE, zero, *mad(third="%o"), *carry], REFUTED, "f32"
+
+
 def divided(convert="G_UITOFP", factor="f0x4F7FFFFE", rounds=2, step=1, rem=False):
     """AMDGPULegalizerInfo.cpp, legalizeUnsignedDIV_REM32Impl."""
     code = [f"%f:_(f32) = {convert} %y(i32)", f"%a:_(f32) = {RCP} %f(f32)", single("c", factor), "%m:_(f32) = G_FMUL %a, %c",
@@ -144,7 +170,7 @@ def run(*args, code):
 
 
 def main():
-    known = {name: (old, new, want, ty[0] if ty else "i32") for name, old, new, want, *ty in (*conversions(), *carries(), *divisions())}
+    known = {name: (old, new, want, ty[0] if ty else "i32") for name, old, new, want, *ty in (*conversions(), *carries(), *products(), *divisions())}
     opaque = {name: (old, new, want, "f32") for name, old, new, want in kept()}
     for side, path in enumerate(("division-before.mir", "division-after.mir")):
         Path(path).write_text(module({name: (row[side], row[3]) for name, row in (known | opaque).items()}))

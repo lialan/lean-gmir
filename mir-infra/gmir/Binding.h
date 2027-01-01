@@ -39,6 +39,11 @@ inline bool isOverflowPair(StringRef Op) {
          Op == "G_UADDE" || Op == "G_SADDE" || Op == "G_USUBE" ||
          Op == "G_SSUBE";
 }
+// The 65-bit sum of a 64-bit value and the product of two 32-bit values: the
+// low 64 bits and the carry (SIInstructions.td, G_AMDGPU_MAD_64_32, and
+// AMDGPURegisterBankInfo::applyMappingMAD_64_32). The product has 64 bits, so
+// the model is G_UADDO of the product and the third operand.
+inline bool isWideMad(StringRef Op) { return Op == "G_AMDGPU_MAD_U64_U32"; }
 inline bool isDivRem(StringRef Op) {
   return Op == "G_SDIVREM" || Op == "G_UDIVREM";
 }

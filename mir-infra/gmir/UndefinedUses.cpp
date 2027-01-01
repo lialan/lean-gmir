@@ -173,6 +173,17 @@ std::optional<unsigned> UndefinedUses::shiftAmount(const Row &R,
   return Amount.getZExtValue();
 }
 
+bool UndefinedUses::isScalarMad(const Row &R) const {
+  if (!isWideMad(R.Op) || R.Defs.size() != 2 || R.Uses.size() != 3)
+    return false;
+  auto Is = [&](const std::vector<std::string> &Values, unsigned Width) {
+    auto S = shape(Values);
+    return S.known() && S.Count == 1 && S.Width == Width;
+  };
+  return Is(R.Defs[0], 64) && Is(R.Defs[1], 1) && Is(R.Uses[0], 32) &&
+         Is(R.Uses[1], 32) && Is(R.Uses[2], 64);
+}
+
 APInt UndefinedUses::dependentBits(const Row &R, unsigned D,
                                    const BitSets &Sets) const {
   auto Result = shape(R.Defs[D]);
@@ -243,6 +254,15 @@ APInt UndefinedUses::dependentBits(const Row &R, unsigned D,
             lane(In[Lane >= Source.Count], Width, Lane % Source.Count),
             K * Width);
     return Bits;
+  }
+  // A bit of the sum depends on the same bit and the lower bits of each
+  // operand. The carry depends on all bits.
+  if (isScalarMad(R) && !R.Flags) {
+    unsigned First = Size;
+    for (const auto &Part : In)
+      if (!Part.isZero())
+        First = std::min(First, Part.countr_zero());
+    return D ? Whole : APInt::getBitsSetFrom(Size, First);
   }
   if (!sameLanes(R) || !isLaneWise(R.Op)) {
     // One condition selects all lanes.
@@ -389,6 +409,11 @@ APInt UndefinedUses::readBits(const Row &R, unsigned U,
   }
   if (R.Op == "G_SELECT" && R.Uses.size() == 3 && U && Size == Result.size())
     return Out[0];
+  if (isScalarMad(R))
+    return Out[1].isZero()
+               ? APInt::getLowBitsSet(Size,
+                                      std::min(Size, Out[0].getActiveBits()))
+               : All;
   if (!sameLanes(R))
     return All;
   for (unsigned K = 0; K < Source.Count; ++K)
