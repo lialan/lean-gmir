@@ -164,11 +164,22 @@ def space(line, pointer):
     return line.replace("%p(p1)", f"%{pointer}(p{number})").replace(", addrspace 1", f", addrspace {number}" if number else "")
 
 
+def packed(new="y", compare="x"):
+    """The form of AMDGPULegalizerInfo::legalizeAtomicCmpXChg."""
+    return [f"%v:_(<2 x i32>) = G_BUILD_VECTOR %{new}(i32), %{compare}(i32)",
+            "%r:_(i32) = G_AMDGPU_ATOMIC_CMPXCHG %p(p1), %v(<2 x i32>) :: (load store acq_rel monotonic (s32), addrspace 1)"]
+
+
 NEGATED = ["%zero:_(i32) = G_CONSTANT i32 0", "%n:_(i32) = G_SUB %zero, %x", update("ADD", "n")]
+SUCCESS = "%s:_(i1) = G_ICMP intpred(eq), %r(i32), %x"
+BOTH = ["S_ENDPGM 0, implicit %r(i32), implicit %s(i1)"]
 EQUAL |= {
     "scalar_global": (scalar([update("SUB")]), scalar(NEGATED), "PROVED", ""),
     "scalar_local": (scalar([space(update("SUB"), "l")]), scalar([*NEGATED[:2], space(NEGATED[2], "l")]), "PROVED", ""),
     "scalar_flat": (scalar([space(update("SUB"), "f")]), scalar([*NEGATED[:2], space(NEGATED[2], "f")]), "PROVED", ""),
+    "packed": (scalar([cmpxchg()]), scalar(packed()), "PROVED", ""),
+    "packed_success": (scalar([cmpxchg(True)], BOTH), scalar([*packed(), SUCCESS], BOTH), "PROVED", ""),
+    "packed_vgpr": pair([cmpxchg()], packed()),
 }
 # The usual output of the legalizer of AArch64, for an operation with 8 bits.
 ARM_ENTRY = ["bb.0:", "liveins: $x0, $w1, $w2", "%p:_(p0) = COPY $x0", "%x:_(i32) = COPY $w1", "%y:_(i32) = COPY $w2", *SMALL]
@@ -204,6 +215,8 @@ WRONG |= {
     "scalar_pointer": (scalar([update("ADD")]), scalar([update("ADD", pointer="q")]), "REFUTED", ""),
     "scalar_old_value": (scalar([update("ADD")], OLD_VALUE), scalar([update("ADD", result="o"), "%r:_(i32) = G_ADD %o, %x"], OLD_VALUE),
                          "REFUTED", ""),
+    "packed_swapped": (scalar([cmpxchg()]), scalar(packed(new="x", compare="y")), "REFUTED", ""),
+    "packed_inverted": (scalar([cmpxchg(True)], BOTH), scalar([*packed(), SUCCESS.replace("(eq)", "(ne)")], BOTH), "REFUTED", ""),
 }
 ACCESSES = ": the order, the number or the attributes of the memory accesses is different"
 TWICE = [update("ADD", "one"), update("ADD", "one", result="s")]

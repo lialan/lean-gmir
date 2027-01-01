@@ -52,7 +52,8 @@ bool isBlock(StringRef Op) {
 }
 
 static bool isAtomicUpdate(StringRef Op) {
-  return Op.starts_with("G_ATOMICRMW_") || Op.starts_with("G_ATOMIC_CMPXCHG");
+  return Op.starts_with("G_ATOMICRMW_") || Op.starts_with("G_ATOMIC_CMPXCHG") ||
+         Op == "G_AMDGPU_ATOMIC_CMPXCHG";
 }
 static bool isAtomic(const O &MI) {
   return isAtomicUpdate(str(MI, "mnemonic")) ||
@@ -1991,11 +1992,26 @@ struct Expander {
   // of one thread. A failed cmpxchg writes the old value again, which is the
   // same memory. IRTranslator drops `weak`, and the opcode has no place for it.
   // So the comparison is exact: LangRef, "If the cmpxchg operation is strong".
+  // G_AMDGPU_ATOMIC_CMPXCHG has the same meaning. Its last operand is a vector
+  // with the new value in lane 0 and the compared value in lane 1:
+  // AMDGPULegalizerInfo::legalizeAtomicCmpXChg and SIInstructions.td.
   bool atomic(const O &MI) {
     StringRef Op = *MI.getString("mnemonic");
-    bool Exchange = Op.starts_with("G_ATOMIC_CMPXCHG");
+    bool Packed = Op == "G_AMDGPU_ATOMIC_CMPXCHG";
+    bool Exchange = Packed || Op.starts_with("G_ATOMIC_CMPXCHG");
     unsigned Defs = Op == "G_ATOMIC_CMPXCHG_WITH_SUCCESS" ? 2 : 1;
     auto Regs = registers(MI, Defs);
+    if (Packed && Regs && Regs->size() == 3) {
+      auto Lanes = integerShape(type(Regs->back()), 128);
+      if (Lanes.Count != 2 || Lanes.Width != bits(type(Regs->front())) ||
+          Types.at(Regs->back()).getObject("pointer"))
+        return fail("unsupported operands");
+      unsigned New = clone(Regs->front()), Expected = clone(Regs->front());
+      emit(TargetOpcode::G_UNMERGE_VALUES, "G_UNMERGE_VALUES", 0,
+           {New, Expected}, Regs->back());
+      Regs->back() = Expected;
+      Regs->push_back(New);
+    }
     if (!Regs || Regs->size() != Defs + (Exchange ? 3 : 2))
       return fail("unsupported operands");
     auto Mem =
