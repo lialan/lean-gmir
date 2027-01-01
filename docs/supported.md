@@ -601,6 +601,8 @@ These limits also apply:
   address spaces 0, 1, 3, 4 (loads only) and 5, and for the AArch64 address space
   0. If a function has a load or a store, a pointer in a different address space
   gives `UNSUPPORTED`.
+  On AMDGPU, the function can read the pointer from VGPRs or from SGPRs. A live-in
+  has one defined value, so an overlap of two different views is `UNSUPPORTED`.
 - **Flat memory with local or private memory.** A flat pointer (address space 0) can
   name the same byte as a local (3) or private (5) pointer. The model has no
   statement about such an alias. If the two functions together access address space
@@ -1263,6 +1265,8 @@ finds an input for which one thread shows the difference.
 
 Special cases:
 
+- **A block without a terminator.** If the last instruction is an atomic operation that
+  writes, the final memory is the observed result.
 - **Floating-point operations.** These are `FADD`, `FSUB`, `FMAX`, `FMIN`, `FMAXIMUM`,
   `FMINIMUM`, `FMAXIMUMNUM` and `FMINIMUMNUM`. LLVM permits more than one result, for
   example a different NaN. So the written value is not known, and both sides must have the

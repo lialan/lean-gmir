@@ -710,6 +710,9 @@ struct Scalar {
         for (const auto &Arg : a)
           if (!Straight || !values.count(num(obj(Arg), "vreg")))
             return fail("operand of an atomic access");
+        // The function ends after this access, as after a last G_STORE.
+        if (SawStore && i + 1 == End && writes.empty())
+          ret = "memory";
         source.push_back(A{i, "access"});
         continue;
       }
@@ -1315,7 +1318,8 @@ struct Scalar {
       // AArch64 can return registers after the last store. In that case
       // validate the full return sequence below.
       if (FinalStore && IsReturn &&
-          (!(AArch64 || Straight) || writes.empty())) {
+          (!(AArch64 || Straight) || writes.empty()) &&
+          !(Straight && end && a.size() > 1)) {
         if (!SawStore || !writes.empty() ||
             (end ? a.size() != 1 || obj(a[0]).getString("imm") != "0"
                  : n.op != ReturnOp || !a.empty()))
@@ -1468,17 +1472,21 @@ struct Scalar {
         bool PointerInput = AArch64 && StoreAddress && pointers.count(d) &&
                             n.op == "COPY" && x.get("phys") &&
                             StringRef(str(x, "phys")).starts_with("X");
+        // The entry contract gives each live-in tuple one defined value. An
+        // SGPR has the same value in each lane, and the claim of one lane
+        // holds for each value.
+        bool EntryPointer = gpu && n.op == "COPY" && x.get("phys") &&
+                            !units(str(x, "phys")).empty();
         bool ComputeAddress = StoreAddress && FullIndexPointers.count(d) &&
                               (n.op == "G_CONSTANT" || n.op == "G_PTR_ADD" ||
                                n.op == "G_INTTOPTR");
         if ((merge && pointers.count(d) && w != 64) ||
             (FinalStore && pointers.count(d) && !pointers.at(d) && !merge &&
-             !ComputeAddress && !PointerInput) ||
+             !ComputeAddress && !PointerInput && !EntryPointer) ||
             end || (ScalarBooleans.count(d) && n.op != "G_ICMP"))
           return fail("memory operands");
-        if (!merge && !ComputeAddress && !PointerInput && pointers.count(d) &&
-            (n.op != "COPY" || !x.get("phys") ||
-             !StringRef(str(x, "phys")).starts_with("VGPR"))) {
+        if (!merge && !ComputeAddress && !PointerInput && !EntryPointer &&
+            pointers.count(d)) {
           bool Computes = n.op == "G_CONSTANT" || n.op == "G_PTR_ADD" ||
                           n.op == "G_INTTOPTR";
           std::string Property = "a pointer result in a function with a "
@@ -1501,7 +1509,7 @@ struct Scalar {
                pointers.count(num(obj(a[k]), "vreg")) &&
                !(ComputeAddress && n.op == "G_PTR_ADD" && k == 1)) ||
               (obj(a[k]).get("phys") && pointers.count(d) && !PointerInput &&
-               pairReg(str(obj(a[k]), "phys")) != (w == 64)))
+               32 * units(str(obj(a[k]), "phys")).size() != w))
             return fail("pointer use");
       }
       unsigned Count = Shapes.at(d).Count;

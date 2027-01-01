@@ -949,7 +949,9 @@ V program(const Graph &g, const std::map<std::string, unsigned> &entry,
                 (Straight || arr(insts.back())[3] == "G_STORE"),
             "missing terminal store");
     O Result{{"insts", std::move(insts)},
-             {"terminal", Last.op == "G_STORE" ? "fallthrough" : Last.op},
+             {"terminal", Last.op == "G_STORE" || g.mi(End - 1).get("access")
+                              ? "fallthrough"
+                              : Last.op},
              {"observations", A{}}};
     if (!Loads.empty())
       Result["loads"] = std::move(Loads);
