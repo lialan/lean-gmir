@@ -266,6 +266,15 @@ std::string fpProgramOp(const O &MI) {
   return Op;
 }
 
+// True gives G_AMDGPU_RCP_IFLAG the exact result of the device on the CPUs of
+// hasDeviceResult. False keeps each result within 1 ulp for each CPU. The only
+// source of the last bit is rcpF32Bits, the rocjitsu model for gfx1100 and
+// gfx1201. No hardware measurement of each operand is known, so this is off
+// until the owner accepts the source. The proofs of division and remainder of
+// 25 to 32 bits depend on it: without it they are UNKNOWN. The constant
+// DEVICE_RESULT of tests/integer-lowering.py must have the same value.
+static constexpr bool UseDeviceReciprocal = false;
+
 // The meaning rests on the rocjitsu model of the reciprocal. Its source says that
 // it reproduces each normalized reciprocal "captured on physical gfx1100 and
 // gfx1201" (math/rcp_model.h). Other CPUs of the same generations have no such
@@ -273,7 +282,7 @@ std::string fpProgramOp(const O &MI) {
 // The quiet bit of a NaN result depends on the IEEE mode. So the operand must
 // be the result of an integer conversion, which is not a NaN.
 static bool hasDeviceResult(const Graph &G, const Node &N) {
-  return isReciprocal(N.op) &&
+  return UseDeviceReciprocal && isReciprocal(N.op) &&
          is_contained({"gfx1100", "gfx1201"}, str(G.facts, "cpu")) &&
          N.inputs.size() == 1 && N.inputs[0].def < G.nodes.size() &&
          isIntToFP(G.nodes[N.inputs[0].def].op);

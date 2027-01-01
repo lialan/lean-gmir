@@ -9,6 +9,8 @@ evidence = Path("float-division-evidence")
 PROVED, REFUTED, UNKNOWN = "PROVED", "REFUTED", "UNKNOWN"
 RCP = "G_AMDGPU_RCP_IFLAG"
 OPEN = f"no proof, and no counterexample because the result of an approximate operation is not known: {RCP}"
+# The reason for a division of 25 to 32 bits. gfx1250 has no device model of the reciprocal.
+NEEDS_DEVICE = OPEN.replace("no proof", f"no proof because a division of 25 to 32 bits needs the device model of {RCP}, which is not in use for this CPU")
 X, XY = ["%x:_(i32) = COPY $vgpr0"], ["%x:_(i32) = COPY $vgpr0", "%y:_(i32) = COPY $vgpr1"]
 WIDE = ["%x:_(i64) = COPY $vgpr0_vgpr1"]
 
@@ -208,7 +210,7 @@ def main():
     rows = report["runs"][0]["functions"]
     assert rows.keys() == known.keys() | opaque.keys()
     wrong = {}
-    for name, (_, new, want, _) in known.items():
+    for name, (old, new, want, _) in known.items():
         row = rows[name]
         # The speed of the computer decides between UNKNOWN and TIMEOUT.
         found = UNKNOWN if row["status"] == "TIMEOUT" else row["status"]
@@ -218,7 +220,7 @@ def main():
         site = any(RCP in line for line in new)
         assert row.get("approximate") == ([RCP] if site else None), (name, row)
         if site and row["status"] == UNKNOWN:
-            assert row["reason"] == OPEN, (name, row)
+            assert row["reason"] == (NEEDS_DEVICE if any("G_UDIV" in line or "G_UREM" in line for line in old) else OPEN), (name, row)
         if want == PROVED:
             claim = (evidence / row["claim"]).read_text()
             assert (f'.call "{RCP}" 32 32 32 Reciprocal.run' in claim) == site, name

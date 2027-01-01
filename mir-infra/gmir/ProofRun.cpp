@@ -254,10 +254,17 @@ std::string undischarged(const O &Binding) {
   if (Binding.get("openRanges"))
     return "no proof, and no counterexample because equal ranges have two "
            "rules: G_MEMCPY_INLINE";
-  if (const auto *Sites = Binding.getArray("approximate"))
-    return "no proof, and no counterexample because the result of an "
-           "approximate operation is not known: " +
-           Sites->front().getAsString()->str();
+  if (const auto *Sites = Binding.getArray("approximate")) {
+    std::string Name = Sites->front().getAsString()->str();
+    return (lacksDeviceModel(Binding)
+                ? "no proof because a division of 25 to 32 bits needs the "
+                  "device model of " +
+                      Name + ", which is not in use for this CPU"
+                : std::string("no proof")) +
+           ", and no counterexample because the result of an approximate "
+           "operation is not known: " +
+           Name;
+  }
   if (shortObjects(Binding))
     return "no proof, and no counterexample because the search does not know "
            "the limit of 32 bits for the object of a pointer in address space "

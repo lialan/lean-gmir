@@ -139,6 +139,11 @@ std::string OldSide::term(const OldValue &Value) const {
   llvm_unreachable("unknown value");
 }
 
+// The lowering of 32 bits is not right for each result within 1 ulp if the
+// operation has more than 24 bits. So its proof needs the device model of the
+// reciprocal (UseDeviceReciprocal in ScalarOps.cpp).
+bool needsDeviceModel(unsigned Width) { return Width > 24 && Width <= 32; }
+
 std::string list(unsigned Size, const std::map<unsigned, std::string> &Coins) {
   std::string Text;
   raw_string_ostream OS(Text);
@@ -151,6 +156,17 @@ std::string list(unsigned Size, const std::map<unsigned, std::string> &Coins) {
   return Text;
 }
 } // namespace
+
+bool lacksDeviceModel(const O &Binding) {
+  const auto *Programs = Binding.getArray("effects");
+  return Binding.get("approximate") && Programs &&
+         any_of(array(obj((*Programs)[0]), "insts"), [](const V &Step) {
+           const auto &MI = arr(Step);
+           return is_contained({"G_UDIV", "G_SDIV", "G_UREM", "G_SREM"},
+                               *MI[3].getAsString()) &&
+                  needsDeviceModel(integer(MI[1]));
+         });
+}
 
 bool emitDivision(raw_ostream &OS, const O &Binding) {
   // With the results of a device, the 32-bit lowering is right for each
@@ -170,12 +186,12 @@ bool emitDivision(raw_ostream &OS, const O &Binding) {
   OldSide Side;
   if (!Side.read(Code, Widths.size()))
     return false;
-  // One lowering for the function. A wider operation than 24 bits needs the
-  // lowering of 64 bits, because the one of 32 bits is not right for each
-  // permitted result of the reciprocal.
+  // One lowering for the function. From 25 to 32 bits the missing premise is
+  // the device model of the reciprocal, and lacksDeviceModel gives the row this
+  // reason. An operation of 33 to 64 bits has the lowering of 64 bits.
   const auto &First = *Side.find(Side.Divisions[0]);
   unsigned Narrow = First.Width;
-  if ((Narrow > 24 && Narrow <= 32 && !Device) || Narrow > (Device ? 32 : 64))
+  if ((needsDeviceModel(Narrow) && !Device) || Narrow > (Device ? 32 : 64))
     return false;
   for (unsigned Reg : Side.Divisions)
     if (Side.find(Reg)->Width != Narrow)

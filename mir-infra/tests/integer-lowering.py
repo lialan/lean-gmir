@@ -49,12 +49,17 @@ def words(*widths):
 
 
 # For each target: the functions without a proof. The CPU gfx900 has G_AMDGPU_MAD_U64_U32, and gfx600 has not.
-# The result of the reciprocal instruction is known for gfx1100 and gfx1201 only. Without it, the lowering of 32 bits has no
-# proof, also on gfx1150, which is a CPU of the same generation.
+# DEVICE_RESULT must have the value of UseDeviceReciprocal in mir-infra/gmir/ScalarOps.cpp. True: gfx1100 and gfx1201 have the exact
+# result of the reciprocal instruction, and their lowerings of 32 bits are PROVED. False: each CPU has the set of 1 ulp, and the
+# lowerings of 32 bits have no proof. gfx1150 is a CPU of the same generation without this result, so it is the same for both values.
+DEVICE_RESULT = False
 DIVISIONS_32 = {f"{op}_32" for op in ("udiv", "urem", "sdiv", "srem")}
-DEVICES = ("amdgpu11.00", "amdgpu12.01")
-CASES = {"amdgpu9.00": (lambda: (*conversions(), *divisions()), DIVISIONS_32), "amdgpu11.00": (divisions, set()),
-         "amdgpu12.01": (words(16, 32), set()), "amdgpu11.50": (words(32), DIVISIONS_32), "amdgpu6.00": (words(64), set())}
+DEVICES = ("amdgpu11.00", "amdgpu12.01") if DEVICE_RESULT else ()
+OPEN_ON_DEVICE = set() if DEVICE_RESULT else DIVISIONS_32
+NEEDS_DEVICE = (f"no proof because a division of 25 to 32 bits needs the device model of {RCP}, which is not in use for this CPU, "
+                f"and no counterexample because the result of an approximate operation is not known: {RCP}")
+CASES = {"amdgpu9.00": (lambda: (*conversions(), *divisions()), DIVISIONS_32), "amdgpu11.00": (divisions, OPEN_ON_DEVICE),
+         "amdgpu12.01": (words(16, 32), OPEN_ON_DEVICE), "amdgpu11.50": (words(32), DIVISIONS_32), "amdgpu6.00": (words(64), set())}
 
 # One changed instruction: target, function, old text, new text, the occurrence and the verdict. The search for a counterexample has
 # no rule for the reciprocal, not even for the result of a device. So a changed division is UNKNOWN.
@@ -147,6 +152,8 @@ def main():
         for name, row in rows.items():
             if row["status"] != (UNKNOWN if name in open_rows else PROVED):
                 wrong[cpu, name] = row["status"], row.get("reason")
+            elif name in open_rows:
+                assert row["reason"] == NEEDS_DEVICE, (cpu, row)
             division = "div" in name or "rem" in name
             field = "deviceResult" if cpu in DEVICES and name.endswith(("_16", "_32")) else "approximate"
             assert row.get("approximate", row.get("deviceResult")) == ([RCP] if division else None), (cpu, row)

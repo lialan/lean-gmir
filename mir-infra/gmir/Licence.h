@@ -29,6 +29,9 @@ bool isPlainProgram(const O &Program);
 // with an approximate reciprocal. False if the old side has another operation or
 // if no theorem gives the value of the lowering.
 bool emitDivision(raw_ostream &OS, const O &Binding);
+// True if the old side has a division of 25 to 32 bits and the reciprocal of the
+// new side has no device model. emitDivision has no proof for it.
+bool lacksDeviceModel(const O &Binding);
 // ConversionProof.cpp. The proof for conversions of 64-bit integers that the new
 // side computes with conversions of 32 bits. False if the old side has another
 // operation or if the new side has such a conversion too.

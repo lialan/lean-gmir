@@ -1382,7 +1382,10 @@ These opcodes have a full meaning. The three columns are the function path of
   `approximate`. There is no counterexample, so a wrong lowering is `UNKNOWN`. With the opcode on the old side, or with an
   instruction flag, the function has no such model. It can still be in the
   [preservation tier](#operations-without-a-bit-exact-meaning).
-- **`G_AMDGPU_RCP_IFLAG` on `gfx1100` and `gfx1201`.** If the operand is the result of an integer conversion, the result is the
+- **The device result of `G_AMDGPU_RCP_IFLAG` on `gfx1100` and `gfx1201` is implemented, and it is off.** So each CPU has the
+  limit of 1 ulp above. The constant `UseDeviceReciprocal` in `mir-infra/gmir/ScalarOps.cpp` turns it on. It is off because its
+  only source is the rocjitsu model, and no hardware measurement of each operand is known. The rest of this item is the
+  behavior with the constant on. If the operand is the result of an integer conversion, the result is the
   one of the device. This meaning rests on the rocjitsu model of `V_RCP_IFLAG_F32`. `GMIR/DeviceReciprocal.lean` has a copy of the
   function, and `tests/machine/ReciprocalBridge.lean` proves that each lane of the modeled instruction has this value for each
   operand that is not a NaN. No proof connects the model with the device. The source of the model says that it reproduces each
@@ -1393,9 +1396,10 @@ These opcodes have a full meaning. The three columns are the function path of
   that the old side permits. The inputs of the function have defined values, and the report has the field `entryPolicy`.
   - An operation of at most 24 bits, and an operation of 33 to 64 bits: `PROVED` for each result of the reciprocal in the limit
     of 1 ulp.
-  - An operation of 25 to 32 bits: `PROVED` with the result of the device. With the limit of 1 ulp the lowering is not right.
-    For example, 4294967295 / 16777217 is 511 in place of 255 if the reciprocal of 2^24 is 1 ulp too large. So the result is
-    `UNKNOWN` for the other CPUs.
+  - An operation of 25 to 32 bits: `UNKNOWN`, and the reason names the device model as the missing premise. With the limit of
+    1 ulp the lowering is not right. For example, 4294967295 / 16777217 is 511 in place of 255 if the reciprocal of 2^24 is
+    1 ulp too large. With `UseDeviceReciprocal` on, the result is `PROVED` on `gfx1100` and `gfx1201`, and it is `UNKNOWN` on the
+    other CPUs.
   - All divisions of one function must have the same width. The old side can have only these operations, `COPY`, `G_TRUNC` of an
     input and an extension of a result. If not, the result is `UNKNOWN`. `G_SDIVREM` and `G_UDIVREM` have no proof.
   - The theorems are for instructions without a flag. With a flag such as `nsz` or `nnan` on the new side they do not apply.
