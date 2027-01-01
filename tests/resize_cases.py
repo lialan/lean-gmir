@@ -139,7 +139,8 @@ def build():
     pair("merge_load_beyond", beyond.format(4), "%v = load i32 %p\n%r = and i32 %v, 65535", "UNKNOWN")
     pair("merge_load_hole", hole.format(4), "%v = load i32 %p\n%r = and i32 %v, 4278190335", "UNKNOWN")
     pair("merge_load_beyond_short", beyond.format(2), "%v = load i32 %p, align 2\n%r = and i32 %v, 65535", REFUTED)
-    pair("merge_load_hole_short", hole.format(1), "%v = load i32 %p, align 1\n%r = and i32 %v, 4278190335", REFUTED)
+    # The bytes between two accesses of one pointer are in one object, so the new side can read them (grantsSpans).
+    pair("merge_load_hole_short", hole.format(1), "%v = load i32 %p, align 1\n%r = and i32 %v, 4278190335", "UNKNOWN")
     pair("merge_between", HALVES + "store i16 %lo, %p, align 4\n%r = load i16 %a2\nstore i16 %hi, %a2",
          "store i32 %x, %p\n%a2 = %p + 2\n%r = load i16 %a2", REFUTED, ty="i16")
     pair("merge_between_apart", HALVES + "store i16 %lo, %p, align 4\n%a8 = %p + 8\n%r = load i16 %a8\nstore i16 %hi, %a2",

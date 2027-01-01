@@ -299,26 +299,29 @@ def MemoryEffect.block (e : MemoryEffect) : Nat :=
     if e.size < largest && (e.size != 12 || wideSpace) && wide ≤ e.align then max e.size wide else e.size
   | _, _, _ => e.size
 
-/-- The loads of one execution and their addresses. The last one can be undefined. -/
-def loadsIn : List MemoryInst → List Nat → World → List (MemoryEffect × Nat)
+/-- The accesses of one execution and their addresses. The last one can be undefined. -/
+def accessesIn : List MemoryInst → List Nat → World → List (MemoryEffect × Nat)
   | [], _, _ => []
   | i :: rest, ns, x =>
     let here := match i with
-      | .access e => if e.kind == .load then ((e.cell x.regs).map (e, ·)).toList else []
+      | .access e => ((e.cell x.regs).map (e, ·)).toList
       | .pure _ => []
     here ++ match i.run x (ns.headD 0) with
       | none => []
-      | some y => loadsIn rest ns.tail y
+      | some y => accessesIn rest ns.tail y
 
-def MemoryProgram.loads (p : MemoryProgram) : List (List Nat) → MemoryConfig → List (MemoryEffect × Nat)
+def MemoryProgram.accesses (p : MemoryProgram) : List (List Nat) → MemoryConfig → List (MemoryEffect × Nat)
   | [], _ => []
   | ns :: rest, c =>
     match p.blocks[c.pc]? with
     | none => []
-    | some b => loadsIn b.insts ns c.world ++
+    | some b => accessesIn b.insts ns c.world ++
       match p.next ns c with
-      | .next d => MemoryProgram.loads p rest d
+      | .next d => MemoryProgram.accesses p rest d
       | _ => []
+
+def MemoryProgram.loads (p : MemoryProgram) (coins : List (List Nat)) (c : MemoryConfig) : List (MemoryEffect × Nat) :=
+  (p.accesses coins c).filter (·.1.kind == .load)
 
 /-- The entry state of the evidence lets the new side read the block of each load of the old side. This holds for each byte that
     an ordinary load of the new side reads in the same address space, so the number, the sizes and the addresses of the new
@@ -329,6 +332,40 @@ def MemoryProgram.grantsBlocks (C : MemoryContract) (old new : MemoryProgram) (w
   (old.loads (w.coins.map fun _ => []) start).all fun (e, a) => added.all fun (f, b) =>
     e.place != f.place || (List.range f.size).all fun i =>
       b + i < a || a + e.block ≤ b + i || start.world.mem.allows 1 f.place.view (b + i) 1
+
+/-! ## The bytes between two accesses
+
+LangRef, "Allocated Objects": no object crosses the end of the address space, its size is not more than the largest signed
+integer of the index type, and objects cannot "have holes". "Pointer Aliasing Rules": a pointer plus an offset stays based on
+the same object, and an access through it outside the object is undefined. So if the old side accesses two bytes of one object,
+each byte between them is a byte of this object, and it can be read.
+
+The tool also assumes that an object is writable as a whole or not at all. LangRef has no sentence that says this. The only
+read-only memory that it defines is a global `constant`, and that is a complete variable.
+
+The refinement of `MemoryProgram` has no objects. A proof holds without these facts. A counterexample must satisfy them. -/
+
+/-- `origins` gives a group to an old access, by its position in the imported function (`MemoryEffect.origin`). The accesses of
+    one group use pointers into one object. A byte is between two accesses of a group if one of them starts at or before the byte,
+    and one of them ends after it. The entry state of the evidence lets an ordinary load of the new side read such a byte. It
+    lets an ordinary store of the new side write such a byte if an old access of the group is a store. The accesses of a group
+    are in less than one half of the address space. The choices of the old side are 0 here. A wrong group can only reject a
+    counterexample. -/
+def MemoryProgram.grantsSpans (C : MemoryContract) (origins : List (Nat × Nat)) (old new : MemoryProgram) (w : MemoryWitness) :
+    Bool :=
+  let start := init (w.entry C)
+  let known := (old.accesses (w.coins.map fun _ => []) start).filterMap fun (e, a) =>
+    (origins.lookup e.origin).map fun group => ((group, e.place), e, a)
+  (known.all fun (group, e, a) => known.all fun (group', _, a') => group != group' || 2 * (a + e.size - a') < 2 ^ e.aw) &&
+  (new.accesses w.coins start).all fun (f, b) => f.order != .plain || (List.range f.size).all fun i =>
+    (known.map (·.1)).eraseDups.all fun group =>
+      let near := known.filter (·.1 == group)
+      let between := group.2 == f.place && near.any (fun (_, _, a) => a ≤ b + i) &&
+        near.any fun (_, e, a) => b + i < a + e.size
+      !between || match f.kind with
+        | .load => start.world.mem.allows 1 f.place.view (b + i) 1
+        | .store => !near.any (·.2.1.kind == .store) || start.world.mem.allows 2 f.place.view (b + i) 1
+        | _ => true
 
 theorem MemoryProgram.not_refinesOn_of_refutes {C : MemoryContract} {old new : MemoryProgram} {w : MemoryWitness}
     {A : Regs → Prop} (legal : A (entryRegs w.regs))

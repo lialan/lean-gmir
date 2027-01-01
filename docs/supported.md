@@ -718,6 +718,20 @@ These limits also apply:
   subtarget never makes are `UNKNOWN` and not `REFUTED`. A wrong value is `REFUTED`. If the value is right, the result
   is `UNKNOWN`, because the claim of a proof is for each memory. Outside such a block, and on other targets, a byte that
   only the new side reads can be a counterexample.
+- **Bytes between two accesses of one pointer.** LangRef says that an allocated object cannot "have holes", does not cross
+  the end of the address space, and has a size of at most the largest signed integer of the index type. So if the old side
+  accesses two bytes of one object, it can also access each byte between them. A counterexample must agree with this, and
+  Lean checks it (`spansPermitted` in the claim). Two accesses are in one object if they have the same address space and
+  their pointers come from the same entry registers through `COPY`, `G_PTR_ADD`, `G_PTRMASK`, or a `G_MERGE_VALUES` of these
+  registers in the same order. A pointer from `G_INTTOPTR`, a load, a `G_SELECT` or a `G_PHI` is not in this rule.
+  - The new side can read each byte between two old accesses, with a load that is not volatile and not atomic.
+  - The new side can write such a byte only if one of these old accesses is a store. **This is an assumption of the tool and
+    not a sentence of LangRef:** an allocated object is writable as a whole or not at all. So if the old side writes one
+    byte of an object, a counterexample cannot depend on a missing write permission for another byte of it. The only
+    read-only memory that LangRef defines is a global `constant`, and that is a complete variable. The attribute `writable`
+    speaks only about the first bytes of a pointer argument.
+  - A wrong value, a changed byte, and an access before the first or after the last old access are still `REFUTED`. If
+    the value is right, the result is `UNKNOWN`, because the claim of a proof is for each memory.
 - **A load on one side only.** A load has undefined behavior if its address has no
   permission or a wrong alignment. In a function with one block and without a store, a
   new version that adds an ordinary load is `REFUTED`, also if nothing uses the value.

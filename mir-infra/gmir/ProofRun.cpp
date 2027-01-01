@@ -278,6 +278,11 @@ std::string undischarged(const O &Binding) {
     return "no proof, and no counterexample in which the new side can read "
            "the aligned block of a load: AMDGPU can read more bytes than the "
            "old side reads";
+  if (joinsAccesses(Binding) &&
+      *array(Binding, "objectHoles")[0].getAsBoolean())
+    return "no proof, and no counterexample in which the new side can access "
+           "the bytes between two accesses of the old side: the pointers of "
+           "these accesses are in one object";
   if (Flagged)
     return NoProof + ", and no counterexample in which each flag of the new "
                      "side holds";

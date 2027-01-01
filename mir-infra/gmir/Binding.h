@@ -292,6 +292,18 @@ std::optional<ExpandedPair> selectPointerValues(const Pair &P,
 // if the two sides have no other use of these pointers that needs a model.
 std::optional<ExpandedPair> expandShortPointers(const Pair &P,
                                                 const O &Analysis);
+// The accesses that use pointers into one object: copies, sums and masks of the
+// same entry registers, in one address space. Each row has the number of the
+// instruction and the number of the group. A group is here only if it can have
+// bytes between its accesses, or if it has loads and stores. This selects the
+// condition of a counterexample (MemoryProgram.grantsSpans in
+// GMIR/MemoryRefute.lean). An error here cannot give PROVED, and a missing or a
+// wrong row cannot give a REFUTED that is not there without this condition.
+struct ObjectAccesses {
+  A Groups;
+  bool Hole = false;
+};
+ObjectAccesses objectAccesses(const O &Facts);
 // The number of an instruction and the reason, if a value that depends on a
 // register without a value has more than one use, and splitUndefined does not
 // give each use another value.

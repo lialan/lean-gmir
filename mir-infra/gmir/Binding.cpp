@@ -1509,6 +1509,24 @@ static StringRef jumpTableUse(const Pair &P) {
   return {};
 }
 
+// See objectAccesses. The binding of the other direction keeps the key.
+static void recordObjects(V &Binding, const Pair &P) {
+  auto &B = *Binding.getAsObject();
+  if (str(B, "kind") != "Memory" || !B.getArray("effects") ||
+      B.getString("entryPolicy") != EntryPolicy)
+    return;
+  A Groups, Holes;
+  for (const V *Endpoint : {&P.old, &P.now}) {
+    auto Found = objectAccesses(object(obj(*Endpoint), "facts"));
+    Groups.push_back(std::move(Found.Groups));
+    Holes.push_back(Found.Hole);
+  }
+  if (arr(Groups[0]).empty() && arr(Groups[1]).empty())
+    return;
+  B["objectAccesses"] = std::move(Groups);
+  B["objectHoles"] = std::move(Holes);
+}
+
 // The model of functions with floating-point operations and with blocks or
 // memory is the last one. So it changes no answer of another model.
 static V bindPrograms(const Pair &P, const O &Analysis, O &Location,
@@ -1517,6 +1535,7 @@ static V bindPrograms(const Pair &P, const O &Analysis, O &Location,
   auto Binding =
       bindModel(P, Analysis, Location, Profile, ComposeRegions, Flow);
   requireRanges(Binding);
+  recordObjects(Binding, P);
   if (!Flow || str(obj(Binding), "kind") != "UNSUPPORTED")
     return recordAccesses(std::move(Binding));
   Graph Old(P.old), Now(P.now);
@@ -2398,8 +2417,9 @@ void reverseEffects(O &Binding) {
       auto &Sums = *Object->getArray(Key);
       std::swap(Sums[0], Sums[1]);
     }
-  if (auto *Cuts = Binding.getArray("cuts"))
-    std::swap((*Cuts)[0], (*Cuts)[1]);
+  for (const char *Key : {"cuts", "objectAccesses", "objectHoles"})
+    if (auto *Sides = Binding.getArray(Key))
+      std::swap((*Sides)[0], (*Sides)[1]);
   if (const auto *Dag = Binding.getObject("dag")) {
     A Roots;
     for (const auto &Pair : array(*Dag, "outputs"))

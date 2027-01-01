@@ -2741,6 +2741,60 @@ static bool isArbitraryStore(ArrayRef<PlainAccess> Old,
          });
 }
 
+ObjectAccesses objectAccesses(const O &Facts) {
+  struct Access {
+    unsigned Row, Bytes;
+    bool Store;
+    std::pair<unsigned, uint64_t> Place;
+  };
+  Expander Pointers(Facts);
+  PlainAddresses Addresses(Facts);
+  std::map<std::pair<std::string, unsigned>, std::vector<Access>> Groups;
+  for (auto [I, Row] : llvm::enumerate(array(Facts, "mi"))) {
+    const auto &MI = obj(Row);
+    bool Store = flag(MI, "store");
+    unsigned Bytes;
+    if ((!Store && !flag(MI, "load")) || array(MI, "memory").size() != 1)
+      continue;
+    const auto &Mem = obj(array(MI, "memory")[0]);
+    auto Reg = PlainAddresses::source(MI, 1);
+    if (!Reg || !Pointers.Types.count(*Reg) ||
+        !Pointers.Types.at(*Reg).getObject("pointer") ||
+        Mem.getString("bytes").value_or("").getAsInteger(10, Bytes))
+      continue;
+    if (auto Origin = Pointers.origin(*Reg))
+      Groups[{*Origin, num(Mem, "addressSpace")}].push_back(
+          {unsigned(I), Bytes, Store, Addresses.place(*Reg)});
+  }
+  ObjectAccesses Result;
+  unsigned Group = 0;
+  for (auto &Entry : Groups) {
+    auto &Accesses = Entry.second;
+    unsigned Stores =
+        llvm::count_if(Accesses, [](const Access &A) { return A.Store; });
+    // The distance of two addresses is known only from one root.
+    bool Hole = llvm::any_of(Accesses, [&](const Access &A) {
+      return A.Place.first != Accesses[0].Place.first;
+    });
+    llvm::sort(Accesses, [](const Access &A, const Access &B) {
+      return A.Place.second < B.Place.second;
+    });
+    uint64_t End = Accesses[0].Place.second;
+    for (const auto &A : Accesses) {
+      Hole |= A.Place.second > End;
+      End = std::max(End, A.Place.second + A.Bytes);
+    }
+    if (Accesses.size() < 2 ||
+        (!Hole && (!Stores || Stores == Accesses.size())))
+      continue;
+    Result.Hole |= Hole;
+    for (const auto &A : Accesses)
+      Result.Groups.push_back(V(json::Array{A.Row, Group}));
+    ++Group;
+  }
+  return Result;
+}
+
 std::optional<ExpandedPair> selectDivided(const Pair &P, const O &Analysis) {
   std::optional<std::vector<PlainAccess>> Sides[2];
   for (unsigned Side : {0u, 1u}) {

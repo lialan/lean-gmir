@@ -78,10 +78,12 @@ structure Path where
   clean : Bit := tt
   regs : File := {}
   stores : Array Stored := #[]
-  loads : Array (Address × MemoryEffect) := #[]
+  accesses : Array (Address × MemoryEffect) := #[]
   pc : Nat := 0
   /-- The return that ended this path. -/
   ended : Option Jump := none
+
+def Path.loads (p : Path) : Array (Address × MemoryEffect) := p.accesses.filter (·.2.kind == .load)
 
 def Path.byte (p : Path) (store : Nat) (addr : Address) : S Val := do
   let written := p.stores.filter (·.store == store)
@@ -110,13 +112,13 @@ def access (new : Bool) (e : MemoryEffect) (p : Path) : S Path := do
   for i in [0:e.size] do
     let c ← entryCell store (word, i)
     fine ← Bit.and fine (← permitted e c)
-  let p := { p with trap := ← Bit.or p.trap fine.not }
+  let p := { p with trap := ← Bit.or p.trap fine.not, accesses := p.accesses.push ((word, 0), e) }
   if e.kind == .load then
     let bytes ← (Array.range e.size).mapM fun i => p.byte store (word, slot e.big e.size i)
     let ok ← allB (bytes.map Val.ok)
     let v : Val := ⟨ok, resize (bytes.foldl (fun x b => x ++ b.x) #[]) e.w⟩
     let clean ← if new then Bit.and p.clean (← Bit.or p.trap ok) else pure p.clean
-    return { p with regs := p.regs.insert (e.w, e.reg) v, clean, loads := p.loads.push ((word, 0), e) }
+    return { p with regs := p.regs.insert (e.w, e.reg) v, clean }
   let v ← p.regs.read e.w e.reg
   let bytes := (Array.range e.size).map fun i =>
     ⟨store, (word, i), ⟨v.ok, resize (drop v.x (8 * slot e.big e.size i)) 8⟩⟩
@@ -135,6 +137,37 @@ def grantsBlocks (old new : Path) : S Lit := do
             if same != ff then
               let reads ← permitted f (← entryCell f.place.store (b.1, b.2 + i))
               all ← andL all (← orL (-(← same.must)) (← reads.must))
+  return all
+
+/-- The word of an address plus a number of bytes. -/
+def Address.plus (a : Address) (n : Nat) : S Word := do
+  GMIR.Separate.plus (← get).words[a.1]! (a.2 + n : Nat)
+
+/-- `MemoryProgram.grantsSpans` for two executions. -/
+def grantsSpans (origins : List (Nat × Nat)) (old new : Path) : S Lit := do
+  let used ← andL old.cond new.cond
+  let known := old.accesses.filterMap fun (a, e) => (origins.lookup e.origin).map fun group => ((group, e.place), a, e)
+  let mut all := 1
+  for (group, a, e) in known do
+    for (group', a', e') in known do
+      -- One access does not wrap, and neither do the lanes of one vector.
+      if group == group' && e.origin != e'.origin then
+        let last ← a.plus e.size
+        let first ← a'.plus 0
+        let near ← anyB #[← less last first, ← below (← sub last first) (2 ^ (e.aw - 1))]
+        all ← andL all (← orL (-old.cond) (← near.must))
+  for (b, f) in new.accesses do
+    if f.order == .plain then
+      for group in (known.map (·.1)).toList.eraseDups do
+        let near := known.filter (·.1 == group)
+        if group.2 == f.place && (f.kind == .load || near.any (·.2.2.kind == .store)) then
+          for i in [0:f.size] do
+            let byte ← b.plus i
+            let first ← anyB (← near.mapM fun (_, a, _) => return (← less byte (← a.plus 0)).not)
+            let last ← anyB (← near.mapM fun (_, a, e) => do less byte (← a.plus e.size))
+            let c ← entryCell f.place.store (b.1, b.2 + i)
+            let fine ← permitted { f with size := 1 } c
+            all ← andL all (← anyL #[-used, -(← (← Bit.and first last).must), ← fine.must])
   return all
 
 /-- The object of `MemoryProgram.objectState`. The kernel looks at each byte of the object, so the query asks for less than `limit`

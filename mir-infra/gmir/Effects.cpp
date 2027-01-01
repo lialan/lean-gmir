@@ -1036,6 +1036,14 @@ theorem allows : mid.Refines contract beforeP :=
 static void emitMemoryQuery(raw_ostream &S, const O &Binding, StringRef Source,
                             bool Normal) {
   const auto *X = Binding.getObject("workitemX");
+  bool Joins = !Normal && joinsAccesses(Binding);
+  if (Joins) {
+    S << "def origins : List (Nat × Nat) := [";
+    for (auto [I, Row] :
+         llvm::enumerate(arr(array(Binding, "objectAccesses")[0])))
+      S << (I ? ", " : "") << "(" << arr(Row)[0] << ", " << arr(Row)[1] << ")";
+    S << "]\n";
+  }
   S << "run_cmd GMIR.Separate.solveMemory contract " << Source << " afterP [";
   for (auto [I, W] : llvm::enumerate(array(Binding, "widths"))) {
     S << (I ? "," : "") << "⟨" << W << "," << first + I << ",";
@@ -1058,7 +1066,12 @@ static void emitMemoryQuery(raw_ostream &S, const O &Binding, StringRef Source,
     S << " (object := some ⟨object, afterKept, "
       << (readsBlocks(Binding) ? "true" : "false") << ", " << ObjectLimit
       << "⟩)";
+  if (Joins)
+    S << " (origins := origins)";
   S << "\n";
+  if (Joins)
+    S << "theorem spansPermitted : MemoryProgram.grantsSpans contract origins "
+         "beforeP afterP witness = true := by decide +kernel\n";
   if (Blocks)
     S << "theorem blocksReadable : MemoryProgram.grantsBlocks contract beforeP "
          "afterP witness = true := by decide +kernel\n";
@@ -2122,6 +2135,10 @@ bool findsUndefinedEnd(const O &Binding) {
   return Binding.get("separateReads") || Binding.get("divided") ||
          !hiddenSpaces(Binding).empty();
 }
+bool joinsAccesses(const O &Binding) {
+  const auto *Groups = Binding.getArray("objectAccesses");
+  return Groups && !arr((*Groups)[0]).empty() && findsUndefinedEnd(Binding);
+}
 std::string effectSource(const O &b, bool negative, const A *Inputs,
                          const A *Choices) {
   bool memory = str(b, "kind") == "Memory";
@@ -2214,8 +2231,9 @@ std::string effectSource(const O &b, bool negative, const A *Inputs,
       << (negative
               ? (findsUndefinedEnd(b) ? "``targetEnding" : "``returnsNormally")
               : "``verified");
-  if (StringRef(source).contains("\ntheorem blocksReadable :"))
-    s << ", ``blocksReadable";
+  for (StringRef Name : {"blocksReadable", "spansPermitted"})
+    if (StringRef(source).contains(("\ntheorem " + Name + " :").str()))
+      s << ", ``" << Name;
   if (b.getString("frexp") == "source-specialization")
     s << ", ``AMDGCN.frexpSpecialize";
   for (unsigned I = 0; I < Expansions; ++I)
