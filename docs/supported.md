@@ -1299,9 +1299,14 @@ These opcodes have a full meaning. The three columns are the function path of
   The tool knows that an operand is not in these classes only if it is a constant, also through a `COPY`, a `G_ZEXT` or a `G_BITCAST`. If
   such a value is possible, the intrinsic has no full meaning in the function, and the [preservation
   tier](#operations-without-a-bit-exact-meaning) applies: an equal intrinsic on the two sides can be `PROVED`, and a change of it is
-  `UNKNOWN`, or `UNSUPPORTED` if the two sides do not read the same inputs. A `div.scale` whose condition bit has no use keeps its full meaning.
+  `UNKNOWN`. The result is `UNSUPPORTED`, also for an equal intrinsic, if the two sides do not read the same inputs or if the two files
+  have different LLVM IR modules. This tier compares the intrinsic only in one module, because its value can depend on the attributes there.
+  A `div.scale` whose condition bit has no use keeps its full meaning. Each instruction that reads the bit is a use, also if nothing reads
+  the result of that instruction. So a correct change of the first result is `UNKNOWN` if the function has, for example, an unused
+  `G_ZEXT` of the bit.
   The limits of the exponents in `div.scale`, its factors and those of `div.fmas`, the zero of `div.fixup` for a quotient that is too
-  small, and the limit of `fract` below 1 follow the rocjitsu model. The text of the manuals is different there.
+  small, and the limit of `fract` below 1 follow the rocjitsu model. The text of the manuals is different there. This includes the
+  condition bit: for the numerator `0x0d000001` and the denominator 1.0, a bit of 1 is `PROVED`, but the text of the manuals gives 0.
   The payloads that the target adds are an assumption: those of an intrinsic are the payloads of the generic operation that gives the
   NaN in the model. This is `G_FSUB` for `fract`, `G_FMUL` for `fmul.legacy`, `G_FMA` for `div.fmas` with a false condition, `G_FDIV`
   for `div.fixup`, and `G_FADD` for `div.scale`.
