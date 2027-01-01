@@ -90,6 +90,8 @@ class Lowering {
     std::optional<unsigned> Condition;
     std::vector<std::pair<std::string, unsigned>> Writes;
     std::optional<unsigned> Return;
+    // The last block can end the function without a return.
+    bool End = false;
   };
   std::vector<Block> Blocks;
   // The position of a block in the function, for its number.
@@ -165,8 +167,8 @@ bool Lowering::registers() {
     const auto &R = obj(Item);
     unsigned Reg = num(R, "vreg");
     if (field(R, "class") != V(nullptr) || field(R, "bank") != V(nullptr))
-      return fail("a register class or bank in a function with floating-point "
-                  "operations and with blocks or memory");
+      return fail("a register class or bank in a function with more than one "
+                  "block, a load or a store");
     IntegerShape Shape;
     if (const auto *Ptr = R.getObject("pointer")) {
       if (!flag(*Ptr, "integral") || Ptr->get("lanes"))
@@ -213,6 +215,9 @@ bool Lowering::classify() {
     const auto &MI = G.mi(I);
     const auto &Ops = operands(I);
     auto &B = Blocks[Position.at(N.bb)];
+    if (N.op == "S_SETPC_B64")
+      return fail("S_SETPC_B64: an indirect branch without a resolved target",
+                  I);
     if (B.Return || (!B.Targets.empty() && N.op != "G_BR"))
       return fail("unexpected terminator", I);
     if (MI.get("opaque") || isApproximate(MI))
@@ -322,6 +327,12 @@ bool Lowering::classify() {
     }
   for (unsigned B = 0; B < Blocks.size(); ++B) {
     auto &Info = Blocks[B];
+    // A function with one block has the same exit (Program.cpp): a caller sees
+    // the physical registers that the block writes.
+    Info.End = !Info.Return && Info.Targets.empty() && B + 1 == Blocks.size() &&
+               array(obj(List[B]), "succ").empty();
+    if (Info.End)
+      continue;
     if (Info.Return) {
       if (!Info.Targets.empty())
         return fail("unexpected terminator", *Info.Return);
@@ -577,7 +588,7 @@ bool Lowering::lower(const Part &P, A Observations, StringRef Tag, O &Result) {
         return fail("more than 256 input lanes of a part");
   auto &Insts = *Program.getArray("insts");
   if (Insts.size() > 128)
-    return fail("floating-point lane limit");
+    return fail("more than 128 operations on lanes in a part of a block");
   for (auto &Step : Insts) {
     auto &MI = *Step.getAsArray();
     if (auto It = Rename.find(integer(MI[2])); It != Rename.end())
@@ -799,10 +810,11 @@ bool Lowering::run(O &Result) {
           !access(Item.Index, Accesses[Item.Index], Info.Items[K - 1].Index))
         return false;
     O Jump;
-    if (Info.Return) {
-      const auto &Ops = operands(*Info.Return);
+    if (Info.Return || Info.End) {
+      static const A None;
+      const auto &Ops = Info.End ? None : operands(*Info.Return);
       auto &R = Returns[B];
-      R.Tag = G.nodes[*Info.Return].op;
+      R.Tag = Info.End ? "fallthrough" : G.nodes[*Info.Return].op;
       unsigned Loc = FirstEntry + 257;
       auto Observe = [&](unsigned Reg, StringRef Name) {
         if (!isLiteral(Reg))
@@ -834,7 +846,7 @@ bool Lowering::run(O &Result) {
           Used.insert(obj(Ops[K]).getString("phys").value_or("").str());
         for (const auto &[Name, Reg] : Info.Writes)
           Written.insert(Name);
-        if (Used != Written)
+        if (!Info.End && Used != Written)
           return fail("different return operands and output registers",
                       *Info.Return);
         // The order of the copies has no meaning.
@@ -843,7 +855,7 @@ bool Lowering::run(O &Result) {
           Observe(Reg, Name);
       }
       if (Loc > FirstEntry + 512)
-        return fail("more than 255 output lanes", *Info.Return);
+        return fail("more than 255 output lanes", Info.Return);
       Jump["return"] = R.Tag;
     } else {
       A Targets;
@@ -984,11 +996,10 @@ V bindFloatFlow(const Graph &Old, const Graph &Now, bool &New,
     return std::pair(Jump.getString("return"), std::move(Targets));
   };
   if (Before.size() != After.size())
-    return Gap("different control flow next to a floating-point operation");
+    return Gap("different control flow");
   for (auto [L, R] : llvm::zip_equal(Before, After))
     if (Shape(L) != Shape(R))
-      return Gap("different control flow or return registers next to a "
-                 "floating-point operation");
+      return Gap("different control flow or return registers");
   unsigned Count = Before.size();
   std::string Exit;
   for (const auto &Block : Before)
