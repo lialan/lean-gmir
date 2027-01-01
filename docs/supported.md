@@ -603,6 +603,8 @@ These limits also apply:
   gives `UNSUPPORTED`. The next item has the one exception.
   On AMDGPU, the function can read the pointer from VGPRs or from SGPRs. A live-in
   has one defined value, so an overlap of two different views is `UNSUPPORTED`.
+  This is also so for a flat pointer (address space 0), for example of
+  [divided accesses](#split-and-merged-accesses) and of a last store.
 - **Address space 6 (32-bit constant).** A load through such a pointer is a load from
   address space 4, as in the legalizer of LLVM. The pointer gives the low 32 bits of
   the address. The function gives the high 32 bits (`highBitsOf32BitAddress` under
