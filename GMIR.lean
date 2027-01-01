@@ -119,6 +119,7 @@ import GMIR.FPArithRules
 import GMIR.FPReciprocal
 import GMIR.DivisionWords
 import GMIR.DeviceDivision
+import GMIR.WideConvertRules
 import GMIR.FPExtreme
 import GMIR.FPExtremeMode
 import GMIR.Commute

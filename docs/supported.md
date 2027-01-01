@@ -1530,10 +1530,15 @@ In a function these limits apply:
 
 On AMDGPU, a function with one of these conversions, with `G_FPTOSI` or with `G_FPTOUI` can also have the integer operations
 of a lowered conversion or division: `G_UMIN`, `G_MUL`, `G_UMULH`, `G_ASHR`, `G_UADDO`, `G_UADDE`, `G_USUBO`, `G_USUBE`, the
-funnel shifts, the rotates, `G_AMDGPU_FFBH_U32`, `G_AMDGPU_FFBL_B32` and `llvm.amdgcn.sffbh`. They have the same meaning as in an integer function. `G_FLDEXP` is permitted if it has no flag and its
-first operand is the result of an integer conversion, because this value is not a NaN. The lowering of a conversion from
-`i64` gets a proof if the operand is a constant. For each other operand the result is `UNKNOWN`, or `REFUTED` if the
-lowering is wrong.
+funnel shifts, the rotates, `G_AMDGPU_FFBH_U32`, `G_AMDGPU_FFBL_B32`, `G_AMDGPU_MAD_U64_U32` and the intrinsic
+`llvm.amdgcn.sffbh`. They have the same meaning as in an integer function. `G_FLDEXP` is permitted if it has no flag and its
+first operand is the result of an integer conversion, because this value is not a NaN.
+
+The AMDGPU lowerings of a conversion between an integer of 33 to 64 bits and a floating-point value are `PROVED` for each input:
+`G_UITOFP` and `G_SITOFP` to `f16`, `f32` and `f64`, and `G_FPTOUI` and `G_FPTOSI` from `f32` and `f64`. The old side can have
+only these operations, `COPY`, `G_TRUNC` of an input and `G_ANYEXT` of a result. If not, the result is usually `UNKNOWN`. A wrong lowering is
+`REFUTED` or `UNKNOWN`. If the function has two conversions to `f16`, the proof uses the
+[entry contract](#poison), because one register holds the two results.
 
 A conversion in two steps can have no verdict. For example, `G_UITOFP` from `i32` to `f64` with a `G_FPTRUNC` to `f32` is
 `UNKNOWN` in place of one `G_UITOFP` to `f32`.

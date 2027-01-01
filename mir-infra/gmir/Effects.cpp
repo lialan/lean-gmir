@@ -2335,7 +2335,8 @@ std::string effectSource(const O &b, bool negative, const A *Inputs,
     } else if (isLicensed(b)) {
       if (!emitLicensed(s, b, negative, Inputs, Choices))
         return {};
-    } else if (negative || (!emitExchanged(s, b) && !emitDivision(s, b))) {
+    } else if (negative || (!emitExchanged(s, b) && !emitDivision(s, b) &&
+                            !emitConversion(s, b))) {
       emitCanonicalization(s, b, negative, Inputs, Choices);
     }
   } else if (Context) {

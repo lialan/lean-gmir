@@ -50,6 +50,7 @@ EXCEPTIONS = {
     ("mir-infra/gmir/Licence.cpp", "emitFloatFlow", "22482c9155f5c909e2e93e26"): "docs/zero-fuzzing.md, Permitted sites in the C++ driver: the entry contract of the claim",
     ("mir-infra/gmir/Licence.cpp", "emitFloatFlow", "5327bd25e8488976c2f28d47"): "docs/zero-fuzzing.md, Permitted sites in the C++ driver: the final bytes at the addresses of the witness, for the report",
     ("mir-infra/gmir/Canonicalize.cpp", "emitCanonicalization", "43baf70ca3ec6b08a5bd3144"): "docs/zero-fuzzing.md, Permitted sites in the C++ driver: the entry contract of the claim",
+    ("mir-infra/gmir/ConversionProof.cpp", "emitConversion", "43baf70ca3ec6b08a5bd3144"): "docs/zero-fuzzing.md, Permitted sites in the C++ driver: the entry contract of the claim",
     ("mir-infra/gmir/DivisionProof.cpp", "emitDivision", "43baf70ca3ec6b08a5bd3144"): "docs/zero-fuzzing.md, Permitted sites in the C++ driver: the entry contract of the claim",
     ("mir-infra/gmir/Canonicalize.cpp", "emitCanonicalization", "688d5d96a457a174038a39c7"): "docs/zero-fuzzing.md, Permitted sites in the C++ driver: the source choice for a known NaN result, from a list that is complete by FPOp.fixed_choices",
     ("mir-infra/gmir/Canonicalize.cpp", "emitCanonicalization", "7ce7a9543f0dbed94886e419"): "docs/zero-fuzzing.md, Permitted sites in the C++ driver: the source choice for a known NaN result, from a list that is complete by nanFixed_choices",

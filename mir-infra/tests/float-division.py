@@ -46,8 +46,9 @@ def conversions():
         entry = [constant("x", bits, "i64")]
         yield f"{name}_f32", [*entry, single_], [*entry, *normalized()], PROVED, "f32"
         yield f"{name}_f64", [*entry, double], [*entry, *halves()], PROVED, "f64"
-    # The search has no rule for the complete lowering.
-    yield "wide_f32", [*WIDE, single_], [*WIDE, *normalized()], UNKNOWN, "f32"
+    # The proof for each operand is a theorem of GMIR/WideConvert.lean.
+    yield "wide_f32", [*WIDE, single_], [*WIDE, *normalized()], PROVED, "f32"
+    yield "wide_f64", [*WIDE, double], [*WIDE, *halves()], PROVED, "f64"
     for name, options in (("signed", {"convert": "G_SITOFP"}), ("limit", {"limit": 31, "scale": 32}),
                           ("sticky", {"sticky": False}), ("scale", {"scale": 33})):
         yield f"wide_f32_{name}", [*WIDE, single_], [*WIDE, *normalized(**options)], REFUTED, "f32"

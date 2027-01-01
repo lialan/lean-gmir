@@ -25,6 +25,10 @@ bool emitExchanged(raw_ostream &OS, const O &Binding);
 // with an approximate reciprocal. False if the old side has another operation or
 // if no theorem gives the value of the lowering.
 bool emitDivision(raw_ostream &OS, const O &Binding);
+// ConversionProof.cpp. The proof for conversions of 64-bit integers that the new
+// side computes with conversions of 32 bits. False if the old side has another
+// operation or if the new side has such a conversion too.
+bool emitConversion(raw_ostream &OS, const O &Binding);
 bool emitLicensed(raw_ostream &OS, const O &Binding, bool Negative,
                   const A *Inputs, const A *Choices);
 // The registers of the instructions that a rewrite adds to a program. The

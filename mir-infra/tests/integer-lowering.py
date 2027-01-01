@@ -1,0 +1,158 @@
+"""Check the AMDGPU lowerings of integer division and of conversions of 64-bit integers, for each input.
+
+The positive tests are the outputs of the legalizer for one generic instruction. Each negative test changes one instruction of
+such an output."""
+import json
+from pathlib import Path
+import subprocess
+import sys
+
+gm = ".lake/build/bin/gmir"
+PROVED, REFUTED, UNKNOWN = "PROVED", "REFUTED", "UNKNOWN"
+RCP = "G_AMDGPU_RCP_IFLAG"
+REGISTERS = {32: ("$vgpr0", "$vgpr1"), 64: ("$vgpr0_vgpr1", "$vgpr2_vgpr3")}
+
+
+def function(name, width, lines, result, source="s"):
+    """`lines` computes %r from %x and %y. `source` is the letter of their type."""
+    size = 64 if width > 32 else 32
+    regs = REGISTERS[size][: 2 if any("%y" in line for line in lines) else 1]
+    out = REGISTERS[int(result[1:])][0]
+    body = [f"%{n}:_({source}{size}) = COPY {reg}" for n, reg in zip("xy", regs)]
+    body += [*lines, f"{out} = COPY %r({result})"]
+    return f"---\nname: {name}\nbody: |\n  bb.0:\n    liveins: {', '.join(regs)}\n" + "".join(f"    {line}\n" for line in body) + "...\n"
+
+
+def conversions():
+    for sign, to_float, to_int in (("u", "G_UITOFP", "G_FPTOUI"), ("s", "G_SITOFP", "G_FPTOSI")):
+        for size in (32, 64):
+            yield f"{sign}64_f{size}", 64, [f"%r:_(f{size}) = {to_float} %x(s64)"], f"f{size}"
+            yield f"f{size}_{sign}64", size, [f"%r:_(i64) = {to_int} %x(f{size})"], "i64", "f"
+        yield f"{sign}64_f16", 64, [f"%h:_(f16) = {to_float} %x(s64)", "%r:_(s32) = G_ANYEXT %h(f16)"], "s32"
+        yield f"{sign}33_f32", 64, ["%n:_(s33) = G_TRUNC %x(s64)", f"%r:_(f32) = {to_float} %n(s33)"], "f32"
+        yield f"f32_{sign}33", 32, [f"%n:_(i33) = {to_int} %x(f32)", "%r:_(i64) = G_ANYEXT %n(i33)"], "i64", "f"
+
+
+def divisions():
+    for op in ("UDIV", "UREM", "SDIV", "SREM"):
+        for width in (16, 32, 33, 64):
+            size, name = 64 if width > 32 else 32, f"{op.lower()}_{width}"
+            if width == size:
+                yield name, width, [f"%r:_(s{size}) = G_{op} %x, %y"], f"s{size}"
+            else:
+                yield name, width, [f"%{n}:_(s{width}) = G_TRUNC %{v}(s{size})" for n, v in zip("ab", "xy")] + [
+                    f"%d:_(s{width}) = G_{op} %a, %b", f"%r:_(s{size}) = G_ANYEXT %d(s{width})"], f"s{size}"
+
+
+def words(*widths):
+    return lambda: (case for case in divisions() if case[1] in widths)
+
+
+# For each target: the functions without a proof. The CPU gfx900 has G_AMDGPU_MAD_U64_U32, and gfx600 has not.
+# The result of the reciprocal instruction is known for gfx1100 and gfx1201 only. Without it, the lowering of 32 bits has no
+# proof, also on gfx1150, which is a CPU of the same generation.
+DIVISIONS_32 = {f"{op}_32" for op in ("udiv", "urem", "sdiv", "srem")}
+DEVICES = ("amdgpu11.00", "amdgpu12.01")
+CASES = {"amdgpu9.00": (lambda: (*conversions(), *divisions()), DIVISIONS_32), "amdgpu11.00": (divisions, set()),
+         "amdgpu12.01": (words(16, 32), set()), "amdgpu11.50": (words(32), DIVISIONS_32), "amdgpu6.00": (words(64), set())}
+
+# One changed instruction: CPU, function, old text, new text and the occurrence. Some differences are only in the accuracy of the
+# result of a reciprocal. The model of gfx900 has more results than the device, so these rows have no counterexample.
+CHANGES = (
+    ("amdgpu9.00", "u64_f32", "= G_UITOFP", "= G_SITOFP", 0, None),
+    ("amdgpu9.00", "u64_f32", "i32 32", "i32 31", 0, None),
+    ("amdgpu9.00", "s64_f32", "= G_SITOFP", "= G_UITOFP", 0, None),
+    ("amdgpu9.00", "s64_f32", "= G_ADD", "= G_SUB", 0, None),
+    ("amdgpu9.00", "s64_f16", "= G_SITOFP", "= G_UITOFP", 0, None),
+    ("amdgpu9.00", "s33_f32", "= G_SITOFP", "= G_UITOFP", 0, None),
+    ("amdgpu9.00", "s64_f64", "= G_SITOFP", "= G_UITOFP", 0, None),
+    ("amdgpu9.00", "u64_f64", "= G_UITOFP", "= G_SITOFP", 1, None),
+    ("amdgpu9.00", "f32_u64", "= G_FFLOOR", "= G_FCEIL", 0, None),
+    ("amdgpu9.00", "f32_s64", "= G_FFLOOR", "= G_FCEIL", 0, None),
+    ("amdgpu9.00", "f32_s64", "= G_USUBO", "= G_UADDO", 0, None),
+    ("amdgpu9.00", "f64_s64", "= G_FPTOSI", "= G_FPTOUI", 0, None),
+    ("amdgpu9.00", "f64_u64", "= G_FFLOOR", "= G_FCEIL", 0, None),
+    ("amdgpu9.00", "udiv_16", "intpred(uge)", "intpred(ugt)", 0, None),
+    ("amdgpu9.00", "udiv_64", "= G_UADDE", "= G_USUBE", 0, None),
+    ("amdgpu9.00", "srem_64", "= G_XOR", "= G_OR", 0, None),
+    ("amdgpu11.00", "udiv_16", "intpred(uge)", "intpred(ugt)", 0, None),
+    ("amdgpu11.00", "udiv_32", "intpred(uge)", "intpred(ugt)", 0, None),
+    ("amdgpu11.00", "udiv_32", "f0x4F7FFFFE", "f0x4F800000", 0, None),
+    ("amdgpu11.00", "srem_32", "= G_XOR", "= G_OR", 0, None),
+    ("amdgpu11.00", "udiv_32", "i32 1\n", "i32 0\n", 0, None),
+    ("amdgpu12.01", "urem_32", "intpred(uge)", "intpred(ugt)", 1, None),
+    ("amdgpu11.50", "udiv_32", "f0x4F7FFFFE", "f0x4F800000", 0, None),
+    ("amdgpu6.00", "udiv_64", "= G_UMULH", "= G_MUL", 0, None),
+)
+
+
+def run(*args, code):
+    result = subprocess.run([gm, *args], capture_output=True, text=True)
+    assert result.returncode in code, (args, result.returncode, result.stdout[:2000], result.stderr[:2000])
+    return json.loads(result.stdout)
+
+
+def split(text):
+    """The module part and the functions of a MIR file."""
+    module, *functions = text.split("--- |")[-1].split("\n---\n")
+    return "--- |" + module, {part.split("\n")[0].removeprefix("name:").strip(): part for part in functions}
+
+
+def header(module, count):
+    """The module with one IR function for each changed function."""
+    lines = [line for line in module.split("\n") if line.startswith("  target ")]
+    functions = [f"  define void @case{k}() {{ unreachable }}" for k in range(count)]
+    return "\n".join(["--- |", *lines, *functions, "..."])
+
+
+def legalize(cpu, functions):
+    """The rows of the legalizer for a CPU, and the two captured files."""
+    source, evidence = Path(f"lowering-{cpu}.mir"), Path(f"lowering-{cpu}")
+    source.write_text("".join(function(*case) for case in functions))
+    report = run("pass", source, "--pass", "legalizer", "--run",
+                 f"llc -mtriple={cpu}-mesa-mesa3d -O0 -run-pass=legalizer %s", "--forward", "--output", evidence, code=(0,))
+    result, = report["runs"]
+    return result["functions"], [(evidence / name).read_text() for name in ("old.mir", "new.mir")]
+
+
+def main():
+    wrong, files = {}, {}
+    for cpu, (cases, open_rows) in CASES.items():
+        functions = tuple(cases())
+        rows, files[cpu] = legalize(cpu, functions)
+        assert rows.keys() == {case[0] for case in functions}
+        for name, row in rows.items():
+            if row["status"] != (UNKNOWN if name in open_rows else PROVED):
+                wrong[cpu, name] = row["status"], row.get("reason")
+            division = "div" in name or "rem" in name
+            field = "deviceResult" if cpu in DEVICES and name.endswith(("_16", "_32")) else "approximate"
+            assert row.get("approximate", row.get("deviceResult")) == ([RCP] if division else None), (cpu, row)
+            assert not division or field in row and row["entryPolicy"] == "gmir-entry-v2", (cpu, row)
+    assert not wrong, json.dumps({" ".join(key): value for key, value in wrong.items()}, indent=1)
+    for cpu, (before, after) in files.items():
+        changes = [change for change in CHANGES if change[0] == cpu]
+        (module, old), (_, new) = split(before), split(after)
+        sides = ["", ""]
+        for number, (_, name, text, other, place, _) in enumerate(changes):
+            assert text in new[name], (cpu, name, text)
+            pieces = new[name].split(text)
+            changed = text.join(pieces[:place + 1]) + other + text.join(pieces[place + 1:])
+            for side, body in enumerate((old[name], changed)):
+                sides[side] += "\n---\n" + body.replace(f"{name}\n", f"case{number}\n", 1)
+        for side, name in enumerate(("before", "after")):
+            Path(f"{name}-{cpu}.mir").write_text(header(module, len(changes)) + sides[side])
+        report = run("diff", f"before-{cpu}.mir", f"after-{cpu}.mir", "--forward", "--output", f"changed-{cpu}", code=(0, 4))
+        rows = report["runs"][0]["functions"]
+        for number, change in enumerate(changes):
+            row = rows[f"case{number}"]
+            found = UNKNOWN if row["status"] == "TIMEOUT" else row["status"]
+            if found != change[-1]:
+                wrong[change] = row["status"], row.get("reason")
+    assert not wrong, json.dumps({" ".join(map(str, key)): value for key, value in wrong.items()}, indent=1)
+
+
+if sys.argv[1] == "prove":
+    main()
+else:
+    for cpu in CASES:
+        assert run("replay", "--strict", "--evidence", f"lowering-{cpu}", code=(0,))["status"] == "ACCEPTED"

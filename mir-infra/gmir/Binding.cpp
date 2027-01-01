@@ -845,20 +845,17 @@ static V bindModel(const Pair &P, const O &Analysis, O &Location,
   bool Selection = gpu && str(f, "cpu") == "gfx1250" &&
                    (HasSelection(old) || HasSelection(now));
   auto HasConversion = [](const Graph &G) {
-    return llvm::any_of(G.nodes, [](const Node &N) { return isIntToFP(N.op); });
-  };
-  auto HasTruncation = [](const Graph &G) {
-    return llvm::any_of(G.nodes, [](const Node &N) { return isFPToInt(N.op); });
+    return llvm::any_of(G.nodes, [](const Node &N) {
+      return isIntToFP(N.op) || isFPToInt(N.op);
+    });
   };
   // No other model has a conversion, so this changes no answer of one.
   bool Conversion = gpu && (HasConversion(old) || HasConversion(now));
-  bool Steps =
-      Conversion || (gpu && (HasTruncation(old) || HasTruncation(now)));
-  auto FPCode = [&Effects, Selection, AArch64, Steps](const Graph &G) {
+  auto FPCode = [&Effects, Selection, AArch64, Conversion](const Graph &G) {
     return llvm::all_of(G.nodes, [&](const Node &N) {
       return G.mi(&N - G.nodes.data()).get("opaque") ||
              isFloatOperation(G.facts, N, Effects.ReadFP, Selection, AArch64) ||
-             (Steps && isConversionStep(G, N));
+             (Conversion && isConversionStep(G, N));
     });
   };
   auto HasCanon = [](const Graph &G) {
@@ -1124,9 +1121,21 @@ static V bindModel(const Pair &P, const O &Analysis, O &Location,
       return gap(Problem);
     if (Effects.ReadFP && isLicensed(Binding))
       return gap("a rewrite flag after a volatile read");
+    // The lowering of a conversion puts two results of 16 bits into one
+    // register. A poison operand of one of them makes the register poison.
+    bool PacksHalves =
+        Conversion &&
+        llvm::count_if(array(obj(array(Binding, "effects")[0]), "insts"),
+                       [](const V &Step) {
+                         const auto &MI = arr(Step);
+                         StringRef Op = *MI[3].getAsString();
+                         return isIntToFP(Op.split('!').first) &&
+                                integer(MI[1]) == 16 &&
+                                integer(arr(arr(MI[4])[0])[1]) > 32;
+                       }) > 1;
     // An interface input can be poison. Never assume a defined entry.
     // The theorems for a division with a reciprocal have defined operands.
-    if ((s.PacksLanes || Binding.get("approximate") ||
+    if ((s.PacksLanes || PacksHalves || Binding.get("approximate") ||
          Binding.get("deviceResult")) &&
         !Interface && !s.UndeclaredBits)
       Binding["entryPolicy"] = EntryPolicy;
