@@ -250,6 +250,15 @@ STORES |= {
 STORES |= OBJECT_STORES
 CUT = "%l:_(s16) = G_TRUNC %x(s32)"
 KNOWN = store("l", "s16", type="s16", align=4)
+V6 = "<6 x s16>"
+CUTS = [f"%y:_(<3 x s32>) = G_BITCAST %v({V6})", "%a:_(s32), %b:_(s32), %c:_(s32) = G_UNMERGE_VALUES %y(<3 x s32>)",
+        f"%w:_({V2}) = G_BUILD_VECTOR %a(s32), %b", store("w", V2, type=V2, align=16), *at(8), store("c", "s32", base="%q", align=8)]
+
+
+def built(first):
+    return f"%v:_({V6}) = G_BUILD_VECTOR %{first}(s16), %u, %u, %u, %u, %u"
+
+
 MIXED = [CUT, pick("u"), merge("u", "l", "m"), store("m", "s32", align=4)]
 STORES |= {
     "pick_store": (MIXED, [CUT, KNOWN, pick("v"), *at(2), store("v", "s16", type="s16", base="%q", align=2)], P, None),
@@ -263,6 +272,12 @@ STORES |= {
     "pick_store_one": (MIXED, [CUT, pick("v"), merge("v", "l", "m"), store("m", "s32", align=4)], P, None),
     "pick_store_one_changed": (MIXED, [CUT, pick("v"), merge("l", "v", "m"), store("m", "s32", align=4)], N, None),
     "pick_store_one_aligned": ([*MIXED[:3], store("m", "s32", align=2)], MIXED, N, None),
+    # A vector with arbitrary lanes, and its parts. A part can be a vector too.
+    "pick_store_vector": ([pick("v", V6), store("v", V6, type=V6, align=16)], [pick("v", V6), *CUTS], P, None),
+    # Each use of a G_IMPLICIT_DEF reads its own value, so the old lanes are independent too.
+    "pick_store_vector_uses": ([pick("u"), built("u"), store("v", V6, type=V6, align=16)], [pick("v", V6), *CUTS], P, None),
+    # The old lane 0 is known, and the new one is arbitrary.
+    "pick_store_vector_known": ([CUT, pick("u"), built("l"), store("v", V6, type=V6, align=16)], [pick("v", V6), *CUTS], N, None),
     "pick_store_volatile": (MIXED, [*MIXED[:3], store("m", "s32", align=4, volatile="volatile ")], S, None),
 }
 VECTORS = {

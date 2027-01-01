@@ -238,9 +238,10 @@ def storeTies (D : Rel) (n : Nat) (P : List (Nat × Nat)) (J : MemRel) : Nat →
           | some (w, v, q) => addTies P T (fun t => (J.weave n w v).bit (8 * q + t)) (fun t => f.bit (8 * slot e.big l.size i + t)) 8
           | none => T) T
         | _, _ => T
+      -- A vector access is also one access to its complete range. It can need the ties, so the search continues after it.
       match fuseOne D n E J x with
       | some (E', _) => storeTies D n P J (i + 1) B E' T
-      | none => (T, E)
+      | none => storeTies D n P J (i + 1) B (if e.kind == .store then E else ⟨e.w, e.reg, none, none⟩ :: E) T
     | x => match fuseOne D n E J x with
       | some (E', _) => storeTies D n P J (i + 1) B E' T
       | none => (T, E)
