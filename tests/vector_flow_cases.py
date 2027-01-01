@@ -149,7 +149,7 @@ def together(out):
     pair("both_other_lane", shared, (255, 255), REFUTED)
 
 
-CONTROLS = ("supported", "supported_load", "float_lanes")
+CONTROLS = ("supported", "supported_word", "volatile_word", "pointers", "supported_load", "float_lanes")
 
 
 def outside():
@@ -177,7 +177,8 @@ def outside():
         scalable=("G_ADD %s, %s", scalable, None), scalable_splat=("G_SPLAT_VECTOR %x(i32)", scalable, None),
         wrong_flag=("exact G_ADD %a, %b", V4, None), flag_of_logic=("nuw G_AND %a, %b", V4, None), float_lanes=("G_FADD %a, %b", V4, None),
         compress=("G_VECTOR_COMPRESS %a, %m(<4 x i1>), %b", V4, None), pointers=("G_PTRTOINT %w(<2 x p1>)", "<2 x i64>", None),
-        volatile=("G_LOAD %g(p1) :: (volatile load (<4 x s32>), addrspace 1)", V4, None))
+        volatile=("G_LOAD %g(p1) :: (volatile load (<4 x s32>), addrspace 1)", V4, None),
+        volatile_word=("G_LOAD %g(p1) :: (volatile load (s32), addrspace 1)", "i32", None))
     made = {"m": op("m", "G_TRUNC %b(<4 x i32>)", "<4 x i1>")}
     out = {}
 
@@ -185,12 +186,16 @@ def outside():
         before = "".join(text for n, text in made.items() if f"%{n}" in re.findall(r"%\w+", code))
         used = [n for n in given if n == "u" or f"%{n}" in re.findall(r"%\w+", before + code)]
         head = [f"%{n}:_({given[n][0]}) = COPY {given[n][1]}" for n in used] + before.splitlines() + [f"%r:_({to}) = {code}"]
-        return [fx.number([*head, *change, "$vgpr21 = COPY %t(i32)", f"S_ENDPGM 0, implicit %r({to}), implicit $vgpr21"])
+        # The driver refuses an exit with a virtual and a physical result, so %r goes to a register if its type has one.
+        place = {V4: "$vgpr24_vgpr25_vgpr26_vgpr27", "<2 x i64>": "$vgpr24_vgpr25_vgpr26_vgpr27", "i32": "$vgpr24"}.get(to)
+        last = [f"{place} = COPY %r({to})"] * bool(place) + [f"S_ENDPGM 0, implicit $vgpr21, implicit {place or f'%r({to})'}"]
+        return [fx.number([*head, *change, "$vgpr21 = COPY %t(i32)", *last])
                 for change in (["%t = G_MUL %u, #2"], ["%k = G_CONSTANT i32 1", "%t = G_SHL %u, %k(i32)"])]
     for name, (code, to, error) in rows.items():
         out[name] = *both(code, to), error
     out["supported"] = *both("G_ADD %a, %b", V4), None
     out["supported_load"] = *both("G_LOAD %g(p1) :: (load (<4 x s32>), addrspace 1)", V4), None
+    out["supported_word"] = *both("G_LOAD %g(p1) :: (load (s32), addrspace 1)", "i32"), None
     return out
 
 

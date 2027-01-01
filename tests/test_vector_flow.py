@@ -89,7 +89,7 @@ class Production(test_vector.Production):
     def test_forms_outside_the_model(self):
         """27C19: the same function with a form of the model has a proof, so the form is the reason of each refusal.
 
-        The memory model of Phase 2.8 gives the ordinary vector load a meaning. The volatile load stays outside.
+        An ordinary load and a volatile load of one word have a proof. The volatile vector load has no model.
         """
         cases = vector_flow_cases.outside()
         illegal = {n: cases.pop(n) for n in list(cases) if cases[n][2] is not None}
