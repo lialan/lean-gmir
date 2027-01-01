@@ -2,6 +2,7 @@
 #include "Preserved.h"
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/CodeGen/MachineInstr.h"
+#include "llvm/IR/IntrinsicsAMDGPU.h"
 // Operations without a bit-exact meaning in LLVM. Each result becomes a read of
 // a slot, an entry value of the ordinary function proof. GMIR/Opaque.lean
 // proves the claim about the operations from that proof. Lean checks the match
@@ -18,6 +19,36 @@ bool isOpaqueFunction(StringRef Op) {
       "G_VECREDUCE_FMIN", "G_VECREDUCE_FMAXIMUM", "G_VECREDUCE_FMINIMUM",
       "G_VECREDUCE_FMAXIMUMNUM", "G_VECREDUCE_FMINIMUMNUM"};
   return Names.count(Op) || Op == InBoundsCheck;
+}
+
+// Each intrinsic here is a PureIntrinsic in IntrinsicsAMDGPU.td: it does not
+// access memory, has no side effect and is not convergent. Its result depends
+// only on the operands, the CPU and the floating-point mode. Do not add an
+// intrinsic that reads another state or another lane.
+static bool isOpaqueIntrinsic(const O &MI) {
+  const auto &Ops = array(MI, "operands");
+  if (str(MI, "mnemonic") != "G_INTRINSIC" || Ops.size() < 2)
+    return false;
+  switch (obj(Ops[1]).getInteger("intrinsicID").value_or(0)) {
+  case Intrinsic::amdgcn_cos:
+  case Intrinsic::amdgcn_exp2:
+  case Intrinsic::amdgcn_fdiv_fast:
+  case Intrinsic::amdgcn_fma_legacy:
+  case Intrinsic::amdgcn_log:
+  case Intrinsic::amdgcn_rcp:
+  case Intrinsic::amdgcn_rcp_legacy:
+  case Intrinsic::amdgcn_rsq:
+  case Intrinsic::amdgcn_rsq_clamp:
+  case Intrinsic::amdgcn_sin:
+  case Intrinsic::amdgcn_sqrt:
+    return true;
+  default:
+    return false;
+  }
+}
+static bool isOpaqueValue(const O &MI) {
+  return isOpaqueFunction(str(MI, "mnemonic")) || isApproximate(MI) ||
+         isOpaqueIntrinsic(MI);
 }
 
 // A named register can be the mode register, and a target intrinsic can write
@@ -135,9 +166,21 @@ struct Side {
       if (auto Imm = Op.getString("imm"))
         OS << " " << *Imm;
       else if (auto Intrinsic = Op.getString("intrinsic")) {
-        if (!keepsExecutionMask(*Intrinsic))
+        bool Pure = isOpaqueIntrinsic(MI);
+        if (!Pure && !keepsExecutionMask(*Intrinsic))
           return fail(I, *Intrinsic + " can have an effect without a model");
         OS << " " << *Intrinsic << "#" << num(Op, "intrinsicID");
+        // The instruction that computes the result is different for each CPU,
+        // and it reads the mode register.
+        if (Pure) {
+          const auto &Mode = object(G.facts, "amdgpu");
+          OS << " " << str(G.facts, "cpu");
+          for (const auto *Key :
+               {"fp32Input", "fp32Output", "fp64FP16Input", "fp64FP16Output"})
+            OS << " " << str(Mode, Key);
+          for (const auto *Key : {"ieee", "dx10Clamp"})
+            OS << " " << Key << "=" << flag(Mode, Key);
+        }
       } else if (G.nodes[I].op == "G_READ_REGISTER" ||
                  G.nodes[I].op == "G_WRITE_REGISTER") {
         auto Reg = registerName(I);
@@ -187,7 +230,7 @@ struct Side {
       const auto &N = G.nodes[I];
       const auto &MI = G.mi(I);
       const auto &Ops = array(MI, "operands");
-      if (isOpaqueFunction(N.op) || isApproximate(MI) || isOpaqueEvent(N.op)) {
+      if (isOpaqueValue(MI) || isOpaqueEvent(N.op)) {
         if (isOpaqueEvent(N.op)) {
           First = First.value_or(I);
           Last = I;
@@ -321,6 +364,9 @@ struct Side {
           Uses.empty())
         return fail(I, "unsupported operands");
       Lanes = Shapes.at(Defs[0]).Count;
+      // IntrinsicsAMDGPU.td gives no meaning to a vector operand.
+      if (Lanes != 1 && G.nodes[I].op == "G_INTRINSIC")
+        return fail(I, "unsupported vector operand");
       for (unsigned Reg : Defs)
         if (Types.at(Reg) != Types.at(Defs[0]))
           return fail(I, "unsupported operands");
@@ -410,12 +456,16 @@ std::optional<OpaquePair> bindOpaque(const Pair &P) {
   for (const auto *G : {&Old, &New})
     for (auto [I, N] : llvm::enumerate(G->nodes)) {
       bool Approximate = isApproximate(G->mi(I));
-      Pure |= isOpaqueFunction(N.op) || Approximate;
+      bool Intrinsic = isOpaqueIntrinsic(G->mi(I));
+      Pure |= isOpaqueValue(G->mi(I));
       Events |= isOpaqueEvent(N.op);
       if (Approximate)
         Names.insert(N.op + " with the flag afn");
       else if (N.op == InBoundsCheck)
         Names.insert("G_PTR_ADD with the flag inbounds");
+      else if (Intrinsic)
+        Names.insert(N.op + " " +
+                     str(obj(array(G->mi(I), "operands")[1]), "intrinsic"));
       else if (isOpaqueFunction(N.op) || isOpaqueEvent(N.op))
         Names.insert(N.op);
       else if (flag(G->mi(I), "load") || flag(G->mi(I), "store") ||

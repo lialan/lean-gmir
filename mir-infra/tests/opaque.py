@@ -101,6 +101,22 @@ HALF = "%b:_(i16) = G_TRUNC %n(i32)", "%g:_(f16) = G_BITCAST %b(i16)"
 RESULT = "%d:_(i16) = G_BITCAST %h(f16)", "%e:_(i32) = G_ZEXT %d(i16)"
 STORE = "G_STORE %n(i32), %p(p1) :: (store (s32), addrspace 1)"
 
+
+
+def target(name, args="%x", result="r", flags="", ty="f32"):
+    """A pure intrinsic of AMDGPU. LLVM gives no bit-exact meaning to most of these."""
+    return f"%{result}:_({ty}) = {flags}G_INTRINSIC intrinsic(@llvm.amdgcn.{name}), {args}"
+
+
+LOG, LOG2 = target("log"), target("log", result="s")
+ESTIMATE = "log exp2 sin cos rcp rsq sqrt rsq.clamp rcp.legacy".split()
+
+
+def epilog(case):
+    """The same function as the main part of a shader."""
+    return *([line.replace("S_ENDPGM 0, ", "SI_RETURN_TO_EPILOG ") for line in side] for side in case[:2]), *case[2:]
+
+
 # The operation is kept, and the other instructions change in a valid way.
 FUNCTIONS = {
     **{op.lower(): pair([f"%r:_(f32) = G_{op} %x"], None, ["r"]) for op in UNARY},
@@ -108,6 +124,18 @@ FUNCTIONS = {
     "fpow": pair(["%r:_(f32) = nnan ninf G_FPOW %x, %y"], None, ["r"]),
     "fpowi": pair(["%r:_(f32) = G_FPOWI %x, %n(i32)"], None, ["r"]),
     "fsincos": pair(["%r:_(f32), %s:_(f32) = G_FSINCOS %x"], None, ["r", "s"]),
+    **{"target_" + name.replace(".", "_"): pair([target(name)], None, ["r"]) for name in ESTIMATE},
+    "target_fdiv_fast": pair([target("fdiv.fast", "%x, %y")], None, ["r"]),
+    "target_fma_legacy": pair([target("fma.legacy", "%x, %y, %x")], None, ["r"]),
+    "target_flags": pair([target("rcp", flags="nnan contract afn ")], None, ["r"]),
+    "target_merged": pair([LOG, LOG2], [LOG], (["r", "s"], ["r", "r"])),
+    "target_unused": pair([LOG, target("exp2", result="s")], [LOG], ["r"]),
+    "target_reordered": pair([LOG, target("exp2", result="s")], [target("exp2", result="s"), LOG], ["r", "s"]),
+    "target_nested": pair([LOG, target("exp2", "%r", "s")], None, ["s"]),
+    "target_arithmetic": pair([LOG, ADD], None, ["a"]),
+    "target_and_function": pair([SIN, target("log", "%r", "s")], None, ["s"]),
+    "target_double_sign": pair([LOG, "%a:_(f32) = G_FNEG %r", "%b:_(f32) = G_FNEG %a"], [LOG], (["b"], ["r"])),
+    "target_epilog": epilog(pair([LOG, ADD], None, ["a"])),
     "merged": pair([SIN, SIN2], [SIN], (["r", "s"], ["r", "r"])),
     "unused": pair([SIN, COS], [SIN], ["r"]),
     "reordered": pair([SIN, COS], [COS, SIN], ["r", "s"]),
@@ -174,6 +202,19 @@ OPEN = {
     "swapped_results": pair(["%r:_(f32), %s:_(f32) = G_FSINCOS %x"], None, (["r", "s"], ["s", "r"]), "UNKNOWN", VALUE + "G_FSINCOS"),
     "duplicated": pair([SIN], [SIN, SIN2], (["r", "r"], ["r", "s"]), "UNKNOWN", VALUE + "G_FSIN"),
     "wrong_neighbor": pair([SIN], None, ["r"], "UNKNOWN", VALUE + "G_FSIN", second=WRONG),
+    "target_other": pair([LOG], [target("exp2")], ["r"], "UNKNOWN", VALUE + "G_INTRINSIC llvm.amdgcn.exp2 G_INTRINSIC llvm.amdgcn.log"),
+    "target_operand": pair([LOG], [target("log", "%y")], ["r"], "UNKNOWN", VALUE + "G_INTRINSIC llvm.amdgcn.log"),
+    "target_added_flag": pair([LOG], [target("log", flags="nnan ")], ["r"], "UNKNOWN", VALUE + "G_INTRINSIC llvm.amdgcn.log"),
+    "target_exchanged": pair([target("fdiv.fast", "%x, %y")], [target("fdiv.fast", "%y, %x")], ["r"], "UNKNOWN",
+                             VALUE + "G_INTRINSIC llvm.amdgcn.fdiv.fast"),
+    "target_duplicated": pair([LOG], [LOG, LOG2], (["r", "r"], ["r", "s"]), "UNKNOWN", VALUE + "G_INTRINSIC llvm.amdgcn.log"),
+    "target_result": pair([LOG, ADD], [LOG, ADD.replace("FADD", "FSUB")], ["a"], "UNKNOWN", VALUE + "G_INTRINSIC llvm.amdgcn.log"),
+    "target_epilog_result": epilog(pair([LOG, ADD], [LOG, ADD.replace("FADD", "FSUB")], ["a"], "UNKNOWN",
+                                        VALUE + "G_INTRINSIC llvm.amdgcn.log")),
+    "target_wrong_neighbor": pair([LOG], None, ["r"], "UNKNOWN", VALUE + "G_INTRINSIC llvm.amdgcn.log", second=WRONG),
+    # The generic operation has more accuracy than the intrinsic. The tool does not compare two different operations.
+    "target_lowering": pair(["%r:_(f32) = afn G_FLOG2 %x"], [target("log", flags="afn ")], ["r"], "UNKNOWN",
+                            VALUE + "G_FLOG2 G_INTRINSIC llvm.amdgcn.log"),
     "event_removed": pair([FENCE], [], [], "UNKNOWN", "G_FENCE" + ORDER),
     "event_added": pair([], [FENCE], [], "UNKNOWN", "G_FENCE" + ORDER),
     "event_duplicated": pair([FENCE], [FENCE, FENCE], [], "UNKNOWN", "G_FENCE" + ORDER),
@@ -206,6 +247,21 @@ REFUSED = {
                                   "G_SET_ROUNDING can change the floating-point mode that G_FADD uses"),
     "rounding_and_function": pair([ROUND, SIN], [SIN, ROUND], ["r"], "UNSUPPORTED",
                                   "G_SET_ROUNDING can change the floating-point mode that G_FSIN uses"),
+    "rounding_and_target": pair([ROUND, LOG], [LOG, ROUND], ["r"], "UNSUPPORTED",
+                                "G_SET_ROUNDING can change the floating-point mode that G_INTRINSIC uses"),
+    "target_and_store": pair([LOG, STORE], None, ["r"], "UNSUPPORTED", "G_INTRINSIC llvm.amdgcn.log together with a memory access"),
+    "target_and_division": pair([LOG, DIVIDE], None, ["r", ("q", "i32")], "UNSUPPORTED",
+                                "G_INTRINSIC llvm.amdgcn.log together with a division: G_UDIV"),
+    "target_vector": pair(["%w:_(<2 x f32>) = G_INTRINSIC intrinsic(@llvm.amdgcn.log), %v",
+                           "%r:_(f32), %s:_(f32) = G_UNMERGE_VALUES %w(<2 x f32>)"], None, ["r"], "UNSUPPORTED",
+                          "unsupported vector operand"),
+    # An intrinsic that reads another state or another lane has no place in the list.
+    "target_state": pair([target("workitem.id.y", "").replace(", ", "").replace("f32", "i32")], None, [("r", "i32")],
+                         "UNSUPPORTED", "unsupported AMDGPU intrinsic"),
+    "target_state_and_log": pair([LOG, target("wavefrontsize", "", "q").replace(", ", "").replace("f32", "i32")], None,
+                                 ["r", ("q", "i32")], "UNSUPPORTED", "unsupported AMDGPU intrinsic"),
+    "target_lane": pair([LOG, "%q:_(i32) = G_INTRINSIC_CONVERGENT intrinsic(@llvm.amdgcn.readfirstlane), %n"], None,
+                        ["r", ("q", "i32")], "UNSUPPORTED", "lane-local exit"),
     "fence_and_store": pair([FENCE, STORE], [STORE, FENCE], [], "UNSUPPORTED", "G_FENCE together with a memory access"),
     "function_and_store": pair([SIN, STORE], None, ["r"], "UNSUPPORTED", "G_FSIN together with a memory access"),
     "function_and_freeze": pair([SIN, "%a:_(i32) = G_FREEZE %n"], None, ["r", ("a", "i32")], "UNSUPPORTED",
@@ -237,7 +293,7 @@ SCALAR = {
 }
 LINUX = dict(head="--- |\n  target triple = \"aarch64-linux-gnu\"\n", tail="...\n")
 
-BOTH = {name: {**FUNCTIONS, **EVENTS}[name] for name in ("fsin", "fence")}
+BOTH = {name: {**FUNCTIONS, **EVENTS}[name] for name in ("fsin", "fence", "target_log")}
 
 SETS = (("functions", FUNCTIONS, 0), ("events", EVENTS, 0), ("open", OPEN, 6), ("refused", REFUSED, 3), ("aarch64", SCALAR, 0, LINUX),
         ("both", BOTH, 0, dict(options=())))

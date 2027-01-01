@@ -3103,7 +3103,7 @@ static V bindModel(const Pair &P, const O &Analysis, O &Location,
             obj(Ops[1]).getInteger("intrinsicID") == Intrinsic::thread_pointer)
           s.ThreadPointer = true;
       }
-      if (gpu && N.op == "G_INTRINSIC") {
+      if (gpu && N.op == "G_INTRINSIC" && !G->mi(I).get("opaque")) {
         const auto &Ops = array(G->mi(I), "operands");
         if (Ops.size() == 2 && obj(Ops[1]).getInteger("intrinsicID") ==
                                    Intrinsic::amdgcn_workitem_id_x)
@@ -3447,7 +3447,8 @@ static V bindModel(const Pair &P, const O &Analysis, O &Location,
                    (HasSelection(old) || HasSelection(now));
   auto FPCode = [ReadFP, Selection, AArch64](const Graph &G) {
     return llvm::all_of(G.nodes, [&](const Node &N) {
-      return isFloatOperation(G.facts, N, ReadFP, Selection, AArch64);
+      return G.mi(&N - G.nodes.data()).get("opaque") ||
+             isFloatOperation(G.facts, N, ReadFP, Selection, AArch64);
     });
   };
   auto HasCanon = [](const Graph &G) {
