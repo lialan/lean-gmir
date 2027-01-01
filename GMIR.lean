@@ -116,6 +116,7 @@ import GMIR.FPCompareCast
 import GMIR.FPFold
 import GMIR.FPArith
 import GMIR.FPArithRules
+import GMIR.FPReciprocal
 import GMIR.FPExtreme
 import GMIR.FPExtremeMode
 import GMIR.Commute
