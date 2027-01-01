@@ -77,10 +77,12 @@ bool Scalar::pickWitnesses(A &PickWitnesses) {
       PickWitnesses.push_back(A{"lit", Width, std::string(Width / 4, 'f')});
       continue;
     }
-    if (CoinWidths.empty() || CoinWidths[I % CoinWidths.size()] != Width)
+    // Legalization widens a pick. The low bits of the wider coin are also an
+    // arbitrary word. Lean checks each use of this candidate witness.
+    unsigned Coin = CoinWidths.empty() ? 0 : I % CoinWidths.size();
+    if (CoinWidths.empty() || integer(CoinWidths[Coin]) < Width)
       return fail("incompatible choice sites");
-    PickWitnesses.push_back(
-        A{"in", inputs.size() + I % CoinWidths.size(), Width});
+    PickWitnesses.push_back(A{"in", inputs.size() + Coin, CoinWidths[Coin]});
   }
   return true;
 }
