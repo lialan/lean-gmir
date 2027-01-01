@@ -421,7 +421,10 @@ Replay does not do these checks:
   are in the MIR. It does not check that the pass was permitted to add them.
 - **Execution is sequential.** The model has one execution context, or one wave
   on AMDGPU. A result says nothing about other threads, other waves or
-  concurrent changes to memory.
+  concurrent changes to memory. For a function with a memory access, the claim is
+  about one active lane. The other lanes of the wave count as other agents: they do
+  not change the memory that this lane reads, and they do not observe an intermediate
+  state.
 - **A pointer is an integer address.** The rewrite form has no pointer
   provenance, no alias analysis and no memory. An address comparison can be
   correct for integers and still not permit a memory optimization.

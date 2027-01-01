@@ -64,7 +64,9 @@ Rules for each claim with a memory access:
 
 1. The contract names its interference assumption: no other agent changes the memory that
    the function reads, and no other agent observes an intermediate state. The assumption is
-   a part of the evidence identity (28G06, 28D12).
+   a part of the evidence identity (28G06, 28D12). For a function with a memory access, the
+   claim is about one active lane. The other lanes of the wave count as other agents: they do
+   not change the memory that this lane reads, and they do not observe an intermediate state.
 2. The assumption is a condition of the claim. It is not a fact about the program. Do not
    infer from an address space that global or LDS memory is private.
 3. No command, report or cache turns a sequential proof into a concurrent claim (28D13).

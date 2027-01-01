@@ -20,6 +20,7 @@ both stores and returns is one choice.
 
 **Scope.** One execution context. The claim assumes that no other agent changes the memory between two
 steps, and that no other agent sees an intermediate state. It is no claim about concurrent execution.
+On AMDGPU the context is one active lane, and the other lanes of the wave are other agents.
 -/
 
 namespace GMIR
