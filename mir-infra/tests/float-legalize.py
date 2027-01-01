@@ -24,9 +24,11 @@ def check(op, report, proven, unknown, unsupported):
                 assert row["reason"]
                 continue
             if row["status"] in ("UNKNOWN", "TIMEOUT"):
-                # The new function makes the two words of a 64-bit integer with FMA and joins them.
+                # The new function makes the two words of a 64-bit integer with FMA and joins them, or it converts
+                # the words or the normalized value of such an integer.
                 reason = "did not discharge" if row["status"] == "UNKNOWN" else "time limit of a Lean process"
-                assert name.endswith(("s64", "s33")) and reason in row["reason"] and "claim" not in row, row
+                wide = name.endswith(("s64", "s33")) if op.startswith("fp") else "s64_to_" in name or "s33_to_" in name
+                assert wide and reason in row["reason"] and "claim" not in row, row
                 continue
             assert row["scope"] == "Function" and row["theorem"] == "programVerified"
             assert row["status"] == "PROVED", row
@@ -41,7 +43,7 @@ def check(op, report, proven, unknown, unsupported):
         assert rows[f"test_{op}_v2s32_to_v2s32"]["status"] == "PROVED"
 
 
-for op, proven, unknown, unsupported in (("sitofp", 26, 0, 10), ("uitofp", 24, 0, 10),
+for op, proven, unknown, unsupported in (("sitofp", 26, 2, 8), ("uitofp", 24, 10, 0),
                                          ("fptosi", 34, 2, 10), ("fptoui", 34, 8, 4)):
     if sys.argv[1] == "prove":
         result = subprocess.run([gm, "pass", source / f"legalize-{op}.mir", "--forward",
