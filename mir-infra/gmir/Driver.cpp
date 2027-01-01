@@ -1,5 +1,6 @@
 #include "Diagnostic.h"
 #include "IRFacts.h"
+#include "LeanCheck.h"
 #include "LibraryStore.h"
 #include "Licence.h"
 #include "Projection.h"
@@ -572,88 +573,13 @@ struct Session {
   }
   Strings bridge = {"python3", "-I", "-S",
                     (opt.root / "mir-infra/lean_bridge.py").string()};
-  enum class KernelResult { Checked, Rejected, Timeout };
-  // The bridge gives this status if it cannot start `lake`.
-  static constexpr int NotStarted = 125;
-  static constexpr StringLiteral NoStart = "Lean did not start: ";
-  static std::string startError(int Status, StringRef Response) {
-    auto Program = Response.split("lean-gmir: cannot start ").second;
-    if (Status == NotStarted && !Program.empty())
-      return (NoStart + Program.split('\n').first).str();
-    return (NoStart + "exit status " + Twine(Status) +
-            " of lake env lean --version, and standard error has the cause")
-        .str();
-  }
-  // The cause if Lean did not start. `lake` without a toolchain has the exit
-  // status of a refused claim. But Lean names the file in each message about a
-  // claim, so ask for the version if there is no such message.
-  std::string missingLean(int Status, StringRef Response) {
-    if (Status == NotStarted)
-      return startError(Status, Response);
-    if ((Status != 1 && Status != 2) || Response.contains(".lean:"))
-      return {};
-    auto Args = bridge;
-    Args.push_back("version");
-    auto Output = opt.tmp / "version";
-    std::string Error;
-    Status = runCommand(Args, Output, {}, 150, {}, Error);
-    return Status ? startError(Status, readFile(Output.native()))
-                  : std::string();
-  }
-  // Lean and `requireSolver` give this text if the solver did not start.
-  static constexpr StringLiteral NoSolver = "solver cadical did not start: ";
   // Why the last Lean process ended before it could decide the claim.
   std::string Unfinished;
-  static constexpr StringLiteral LostLibrary =
-      "Lean cannot load the library, or another process builds it: ";
-  std::string unfinished(int Status, StringRef Response) {
-    if (auto Cause = missingLean(Status, Response); !Cause.empty())
-      return Cause;
-    auto Solver = Response.split(NoSolver).second.split('\n').first;
-    if (Status && !Solver.empty())
-      return (NoSolver + Solver).str();
-    // Lean exits with 1 if it refuses a claim, and the bridge exits with 2 if
-    // it does not accept the text. Each other status shows a process that
-    // stopped.
-    if (Status > 2)
-      return "Lean stopped with exit status " + std::to_string(Status);
-    // Lake removes the file of a module before it compiles the module again.
-    // Lean then reports the import, which is the first line of each claim.
-    auto Message =
-        Response.split('\n').first.split(".lean:1:0: error: ").second;
-    if (Status && (Message.starts_with("object file '") ||
-                   Message.starts_with("failed to read file '")))
-      return (LostLibrary + Message).str();
-    return {};
-  }
-  // Start Lean one time. `Unfinished` tells if Lean had no answer.
-  KernelResult askLean(const std::string &Source, std::string &Result,
-                       bool Total, unsigned Seconds) {
-    auto args = bridge;
-    args.push_back("kernel");
-    args.push_back(std::to_string(Seconds));
-    auto path = opt.tmp / "task.lean";
-    fs::remove(path);
-    save(path, Source);
-    auto log = opt.tmp / "response";
-    // The bridge ends Lean at the limit. The second limit ends the bridge.
-    std::string Error;
-    int Status = runCommand(args, log, path, Seconds + 30, {}, Error);
-    bool Expired = isExpired(Status, Error);
-    require(Status >= 0 || Expired,
-            describeCrash(args.front(), Status, Error, Seconds + 30));
-    Result = readFile(log.native());
-    Unfinished = Status == 124 || Expired
-                     ? "time limit of " + std::to_string(Seconds) +
-                           " seconds of a Lean process: increase it with "
-                           "--lean-seconds"
-                     : unfinished(Status, Result);
-    if (Status == 124 || Expired)
-      return KernelResult::Timeout;
-    if (Status || !StringRef(Result).ends_with(Total ? "TOTAL_KERNEL_CHECKED\n"
-                                                     : "KERNEL_CHECKED\n"))
-      return KernelResult::Rejected;
-    return KernelResult::Checked;
+  KernelResult checkLean(const std::string &Source, std::string &Result,
+                         bool Total, unsigned Seconds) {
+    auto Check = askLean(bridge, opt.tmp, Source, Result, Total, Seconds);
+    Unfinished = std::move(Check.Unfinished);
+    return Check.Result;
   }
   // The diagnostic if a program did not start, or if Lean could not load its
   // library. This is an error of the installation and no answer for a claim.
@@ -709,7 +635,7 @@ struct Session {
   KernelResult kernel(const std::string &Source, std::string &Result,
                       bool Total, unsigned Seconds) {
     requireSolver();
-    auto Check = askLean(Source, Result, Total, Seconds);
+    auto Check = checkLean(Source, Result, Total, Seconds);
     requireInstallation();
     if (Accepted && Check == KernelResult::Checked)
       Accepted->try_emplace(claimKey(Source, Total, Seconds), Result);
@@ -751,7 +677,7 @@ struct Session {
         return KernelResult::Checked;
       }
     }
-    auto Check = askLean(Claim, Result, Total, Seconds);
+    auto Check = checkLean(Claim, Result, Total, Seconds);
     if (!Unfinished.empty())
       stopReplay(Unfinished);
     return Check;
@@ -799,7 +725,7 @@ struct Session {
       return;
     auto Limit = [&](int Status, StringRef Step, unsigned Seconds,
                      const fs::path &Output) {
-      auto Cause = missingLean(Status, readFile(Output.native()));
+      auto Cause = missingLean(bridge, opt.tmp, Status, readFile(Output.native()));
       if (!Cause.empty() && Replay)
         stopReplay(Cause);
       require(Cause.empty(), Cause);
@@ -2318,7 +2244,7 @@ struct Session {
       Answer.erase("claim");
       return Answer;
     };
-    askLean(Query, Response, false, Seconds);
+    checkLean(Query, Response, false, Seconds);
     RequireInstallation();
     auto Values = printedList(Response, "VALUES ");
     auto Core = printedList(Response, "CORE ");
@@ -2326,7 +2252,7 @@ struct Session {
       return Open("the solver gave no answer");
     Answer = Decide(Values.has_value(), Values ? *Values : *Core);
     auto Claim = str(Answer, "claim");
-    auto Check = askLean(Claim, Response, false, Seconds);
+    auto Check = checkLean(Claim, Response, false, Seconds);
     RequireInstallation();
     if (Check != KernelResult::Checked) {
       Answer.erase("values");

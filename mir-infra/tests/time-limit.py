@@ -514,6 +514,7 @@ if __name__ == "__main__" and sys.argv[1] == "replay":
             ("build", f'echo "Claim.lean:1:0: error: {MISSING}"; exit 1', MISSING),
             ("crash", "exit 139", "Lean stopped with exit status 139"),
             ("start", 'echo "lean-gmir: cannot start lake: no such file"; exit 125', "Lean did not start: lake: no such file"),
+            ("malformed", 'echo "unexpected response"; exit 0', None),
             ("refusal", 'echo "Claim.lean:9:0: error: unsolved goals"; exit 1', None)):
         env = bridge(name, script)
         for evidence in (["--evidence", "decided"], ["--evidence", "files"], ["mixed.gmir"]):
