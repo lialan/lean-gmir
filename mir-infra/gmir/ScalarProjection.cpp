@@ -1178,8 +1178,8 @@ bool Scalar::project(const Graph &g, bool old, A &results, std::string &ret) {
                          pointers.count(*From) &&
                          pointers.at(*From) == pointers.at(d);
       if ((merge && pointers.count(d) && w != 64) ||
-          (FinalStore && pointers.count(d) && !pointers.at(d) && !merge &&
-           !ComputeAddress && !PointerInput && !PointerCopy) ||
+          (FinalStore && !Divided && pointers.count(d) && !pointers.at(d) &&
+           !merge && !ComputeAddress && !PointerInput && !PointerCopy) ||
           end || (ScalarBooleans.count(d) && n.op != "G_ICMP"))
         return fail("memory operands");
       // An address in an SGPR is the same address for each lane.
