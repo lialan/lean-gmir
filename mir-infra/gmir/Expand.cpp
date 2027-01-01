@@ -2768,6 +2768,8 @@ ObjectAccesses objectAccesses(const O &Facts) {
     unsigned Row, Bytes;
     bool Store;
     std::pair<unsigned, uint64_t> Place;
+    // The index width of the captured pointer, if the address has another one.
+    std::optional<unsigned> Width;
   };
   Expander Pointers(Facts);
   PlainAddresses Addresses(Facts);
@@ -2789,9 +2791,18 @@ ObjectAccesses objectAccesses(const O &Facts) {
     if ((num(Mem, "flags") & MachineMemOperand::MOVolatile) ||
         num(Mem, "success"))
       continue;
-    if (auto Origin = Pointers.origin(*Reg))
+    auto Place = Addresses.place(*Reg);
+    auto Origin = Pointers.origin(*Reg);
+    std::optional<unsigned> Width;
+    if (const auto *Short = Pointers.Types.at(*Reg).getObject("shortOrigin")) {
+      Origin = str(*Short, "origin");
+      Place.first = num(*Short, "root");
+      StringRef(str(*Short, "offset")).getAsInteger(10, Place.second);
+      Width = num(*Short, "width");
+    }
+    if (Origin)
       Groups[{*Origin, num(Mem, "addressSpace")}].push_back(
-          {unsigned(I), Bytes, Store, Addresses.place(*Reg)});
+          {unsigned(I), Bytes, Store, Place, Width});
   }
   ObjectAccesses Result;
   unsigned Group = 0;
@@ -2815,8 +2826,12 @@ ObjectAccesses objectAccesses(const O &Facts) {
         (!Hole && (!Stores || Stores == Accesses.size())))
       continue;
     Result.Hole |= Hole;
-    for (const auto &A : Accesses)
-      Result.Groups.push_back(V(json::Array{A.Row, Group}));
+    for (const auto &A : Accesses) {
+      json::Array Row{A.Row, Group};
+      if (A.Width)
+        Row.push_back(*A.Width);
+      Result.Groups.push_back(V(std::move(Row)));
+    }
     ++Group;
   }
   return Result;
@@ -2890,6 +2905,7 @@ namespace {
 class ShortPointers {
   static constexpr unsigned Short = 6, Constant = 4;
   Expander &E;
+  PlainAddresses Addresses;
   unsigned High;
 
   std::optional<unsigned> space(unsigned Reg) const {
@@ -2971,6 +2987,17 @@ class ShortPointers {
         Row["shortPointer"] = true;
       }
       unsigned Full = pointer();
+      // objectAccesses cannot follow the address through G_INTTOPTR. So keep
+      // the entry register of the captured pointer. The name with the space is
+      // not equal to the origin of another pointer.
+      if (auto Origin = E.origin(Address)) {
+        auto [Root, Offset] = Addresses.place(Address);
+        E.Types.at(Full)["shortOrigin"] =
+            O{{"origin", "addrspace 6 " + *Origin},
+              {"root", Root},
+              {"offset", std::to_string(Offset)},
+              {"width", 32}};
+      }
       E.emit(TargetOpcode::G_INTTOPTR, "G_INTTOPTR", 0, Full,
              complete(Address));
       (*(*MI.getArray("operands"))[1].getAsObject())["vreg"] = Full;
@@ -2982,7 +3009,8 @@ class ShortPointers {
   }
 
 public:
-  ShortPointers(Expander &E, unsigned High) : E(E), High(High) {}
+  ShortPointers(Expander &E, unsigned High)
+      : E(E), Addresses(E.Facts), High(High) {}
 
   static bool isAccess(const O &MI) {
     return llvm::any_of(array(MI, "memory"), [](const V &Mem) {

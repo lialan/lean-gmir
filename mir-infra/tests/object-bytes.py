@@ -88,6 +88,12 @@ def kernel(*middle):
 
 
 SIX = [*load("a", 8, 0, "%z", 6), *load("b", 8, 9, "%z", 6)]
+UPPER = [*load("a", 8, 2, "%z", 6), *load("b", 8, 9, "%z", 6)]
+CAST = ["%y:_(p4) = G_ADDRSPACE_CAST %z"]
+CASTS = [*load("a", 8, 0, "%y", 4), *load("b", 8, 9, "%y", 4)]
+# The kernel stores a byte that the old side reads, or the byte in the hole.
+KEPT = store("%a", "h", 8, base="%w")
+HOLE = store("%d", "h", 8, base="%w")
 VOLATILE = [*load("a", 8, kind="volatile load"), *load("b", 8, 3)]
 VOLATILES = [*load("a", 8, 0, "%w", kind="volatile load"), *load("b", 8, 3, "%w", kind="volatile load")]
 
@@ -135,9 +141,14 @@ CASES = {
     "volatile_old": (1, [*VOLATILE, *ZERO], read(32), S, None,
                      "unsupported G_PTR_ADD: computed address in a function without a store"),
     "kernel_volatile": (1, kernel(*VOLATILES), kernel(*VOLATILES, *load("d", 8, 1, "%w")), S, None, "unsupported load"),
-    # Known wrong answer, W68. Wanted: no REFUTED. The new read at %z + 7 is between the old reads at %z and %z + 9. The address
-    # of a pointer of address space 6 comes from an integer, so the rule does not find the object.
-    "kernel_six": (6, kernel(*SIX), kernel(*SIX, *load("d", 8, 7, "%z", 6)), R, N, "undefined"),
+    # A pointer of address space 6. The tool makes its address from an integer, and the object is that of the captured pointer.
+    "kernel_six": (6, kernel(*SIX), kernel(*SIX, *load("d", 8, 7, "%z", 6)), N, N, BETWEEN),
+    "kernel_six_cast": (6, kernel(*SIX), kernel(*SIX, *CAST, *load("d", 8, 7, "%y", 4)), N, N, BETWEEN),
+    "kernel_six_value": (6, kernel(*SIX, *KEPT), kernel(*SIX, *load("d", 8, 7, "%z", 6), *HOLE), R, R, "returns"),
+    "kernel_six_before": (6, kernel(*UPPER), kernel(*UPPER, *load("d", 8, 1, "%z", 6)), R, N, "undefined"),
+    "kernel_six_after": (6, kernel(*SIX), kernel(*SIX, *load("d", 8, 10, "%z", 6)), R, N, "undefined"),
+    # Known wrong answer, W68. Wanted: no REFUTED. The rule does not follow a cast to address space 4.
+    "kernel_six_old_cast": (6, kernel(*CAST, *CASTS), kernel(*CAST, *CASTS, *load("d", 8, 7, "%y", 4)), R, N, "undefined"),
     "store_between_loads": (1, [*BYTES, *reads(0, 3)], [*BYTES, *store("%x8", "c", 8, 1), *reads(0, 3)], S, None, MIXED),
 }
 
@@ -185,7 +196,7 @@ if __name__ == "__main__" and sys.argv[1] == "replay":
     report = run("replay", "--strict", "--evidence", evidence, code=0)
     assert (report["status"], report["summary"]["verdict"]) == ("ACCEPTED", "REFUTED"), report
     # The groups come from the functions, so the evidence cannot lose or add a row.
-    number = list(json.loads((evidence / "report.json").read_text())["runs"][0]["functions"]).index("last_byte_out")
+    number = json.loads((evidence / "report.json").read_text())["runs"][0]["functions"]["last_byte_out"]["index"]
     path = evidence / f"binding-{number}.json"
     text = path.read_text()
     groups = json.loads(text)["objectAccesses"][0]
@@ -195,4 +206,14 @@ if __name__ == "__main__" and sys.argv[1] == "replay":
         binding["objectAccesses"][0] = changed
         path.write_text(json.dumps(binding, sort_keys=True, separators=(",", ":")) + "\n")
         run("replay", "--strict", "--evidence", evidence, code=2)
+    path.write_text(text)
+    # The index width of a pointer of address space 6 also comes from the function.
+    number = json.loads((evidence / "report.json").read_text())["runs"][0]["functions"]["kernel_six_before"]["index"]
+    path = evidence / f"binding-{number}.json"
+    text = path.read_text()
+    binding = json.loads(text)
+    assert {row[2] for row in binding["objectAccesses"][0]} == {32}, binding
+    binding["objectAccesses"][0] = [row[:2] for row in binding["objectAccesses"][0]]
+    path.write_text(json.dumps(binding, sort_keys=True, separators=(",", ":")) + "\n")
+    run("replay", "--strict", "--evidence", evidence, code=2)
     path.write_text(text)

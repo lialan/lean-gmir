@@ -248,10 +248,10 @@ def ordered (xs : List (Nat × Nat × Nat)) : List (Nat × Nat × Nat) :=
 
 /-- With `normal`, the new side has no undefined behavior. With `blocks`, it can read the block of each load of the old
     side. With `origins`, it can access the bytes between the accesses of one group of the old side. With `object`, the state
-    has an object for the pointer, and the accesses are at `places`. -/
+    has an object for the pointer, and the accesses are at `places`. `widths` has the index width of a group. -/
 def memoryForms (old new : List Straight) (entries : List Entry) (normal := false) (fuel := 1)
     (hidden : List Nat := []) (blocks := false) (pointers : Option PointerPremise := none)
-    (signs := Signs.each) (origins : List (Nat × Nat) := []) (object : Option ObjectPremise := none)
+    (signs := Signs.each) (origins widths : List (Nat × Nat) := []) (object : Option ObjectPremise := none)
     (places : List Place := []) : IO MemoryAnswer :=
   answer (signs := signs) do
     let i ← inputs entries false pointers
@@ -265,7 +265,7 @@ def memoryForms (old new : List Straight) (entries : List Entry) (normal := fals
         for q in after do goal ← andL goal (← grantsBlocks p q)
     unless origins.isEmpty do
       for p in before do
-        for q in after do goal ← andL goal (← grantsSpans origins p q)
+        for q in after do goal ← andL goal (← grantsSpans origins widths p q)
     if let some P := object then goal ← andL goal (← objectState P places i.file before after)
     let s ← get
     let writes := (before ++ after).flatMap (·.stores.map fun x => (x.store, x.addr))
@@ -290,12 +290,13 @@ def memoryForms (old new : List Straight) (entries : List Entry) (normal := fals
        (writes.toList.map fun (st, a) => (st, place m a)).eraseDups))
 
 def memory (old new : MemoryProgram) (entries : List Entry) (normal := false) (fuel := 1)
-    (hidden : List Nat := []) (blocks := false) (origins : List (Nat × Nat) := []) (pointers : Option PointerPremise := none)
-    (object : Option ObjectPremise := none) : IO MemoryAnswer :=
+    (hidden : List Nat := []) (blocks := false) (origins widths : List (Nat × Nat) := [])
+    (pointers : Option PointerPremise := none) (object : Option ObjectPremise := none) : IO MemoryAnswer :=
   let form (p : MemoryProgram) (code : List MemoryInst → List MemoryInst := id) :=
     p.blocks.map fun b => ⟨(code b.insts).map memoryItem, b.term⟩
   memoryForms (form old) (form new (object.elim id (·.keep))) entries normal fuel hidden blocks pointers
-    (origins := origins) (object := object) (places := (accessPlaces (old.blocks ++ new.blocks)).eraseDups)
+    (origins := origins) (widths := widths) (object := object)
+    (places := (accessPlaces (old.blocks ++ new.blocks)).eraseDups)
 
 def floatingMemoryItem : FPMemoryInst → Item
   | .fp i => .site i

@@ -1037,12 +1037,21 @@ static void emitMemoryQuery(raw_ostream &S, const O &Binding, StringRef Source,
                             bool Normal) {
   const auto *X = Binding.getObject("workitemX");
   bool Joins = !Normal && joinsAccesses(Binding);
+  std::string Short;
+  raw_string_ostream Sizes(Short);
   if (Joins) {
     S << "def origins : List (Nat × Nat) := [";
     for (auto [I, Row] :
          llvm::enumerate(arr(array(Binding, "objectAccesses")[0])))
       S << (I ? ", " : "") << "(" << arr(Row)[0] << ", " << arr(Row)[1] << ")";
     S << "]\n";
+    // The index width of a group, if a row has it.
+    std::map<int64_t, int64_t> Widths;
+    for (const auto &Row : arr(array(Binding, "objectAccesses")[0]))
+      if (arr(Row).size() == 3)
+        Widths.emplace(integer(arr(Row)[1]), integer(arr(Row)[2]));
+    for (auto [I, Item] : llvm::enumerate(Widths))
+      Sizes << (I ? ", (" : "(") << Item.first << ", " << Item.second << ")";
   }
   S << "run_cmd GMIR.Separate.solveMemory contract " << Source << " afterP [";
   for (auto [I, W] : llvm::enumerate(array(Binding, "widths"))) {
@@ -1068,10 +1077,14 @@ static void emitMemoryQuery(raw_ostream &S, const O &Binding, StringRef Source,
       << "⟩)";
   if (Joins)
     S << " (origins := origins)";
+  if (!Short.empty())
+    S << " (widths := [" << Short << "])";
   S << "\n";
   if (Joins)
     S << "theorem spansPermitted : MemoryProgram.grantsSpans contract origins "
-         "beforeP afterP witness = true := by decide +kernel\n";
+         "beforeP afterP witness"
+      << (Short.empty() ? "" : " [" + Short + "]")
+      << " = true := by decide +kernel\n";
   if (Blocks)
     S << "theorem blocksReadable : MemoryProgram.grantsBlocks contract beforeP "
          "afterP witness = true := by decide +kernel\n";

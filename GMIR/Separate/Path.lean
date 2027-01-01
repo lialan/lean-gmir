@@ -144,7 +144,7 @@ def Address.plus (a : Address) (n : Nat) : S Word := do
   GMIR.Separate.plus (← get).words[a.1]! (a.2 + n : Nat)
 
 /-- `MemoryProgram.grantsSpans` for two executions. -/
-def grantsSpans (origins : List (Nat × Nat)) (old new : Path) : S Lit := do
+def grantsSpans (origins widths : List (Nat × Nat)) (old new : Path) : S Lit := do
   let used ← andL old.cond new.cond
   let known := old.accesses.filterMap fun (a, e) => (origins.lookup e.origin).map fun group => ((group, e.place), a, e)
   let mut all := 1
@@ -154,7 +154,7 @@ def grantsSpans (origins : List (Nat × Nat)) (old new : Path) : S Lit := do
       if group == group' && e.origin != e'.origin then
         let last ← a.plus e.size
         let first ← a'.plus 0
-        let near ← anyB #[← less last first, ← below (← sub last first) (2 ^ (e.aw - 1))]
+        let near ← anyB #[← less last first, ← below (← sub last first) (2 ^ ((widths.lookup group.1).getD e.aw - 1))]
         all ← andL all (← orL (-old.cond) (← near.must))
   for (b, f) in new.accesses do
     if f.order == .plain then

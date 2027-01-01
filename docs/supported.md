@@ -740,8 +740,11 @@ These limits also apply:
     complete variable. The attribute `writable` speaks only about the first bytes of a pointer argument.
   - A wrong value, a changed byte, and an access before the first or after the last old access are still `REFUTED`. If
     the value is right, the result is `UNKNOWN`, because the claim of a proof is for each memory.
-  - **Known wrong answer (W68): a pointer of address space 6.** The tool makes its address from an integer, so this rule does
-    not apply yet. A new read between two old accesses of such a pointer can still be `REFUTED`, although it is permitted.
+  - A pointer of address space 6 has the object of its entry register, through `COPY` and `G_PTR_ADD`. Its index has 32
+    bits. LangRef permits an object of at most half of the index range, so two accesses of the old side that are farther
+    apart, for example because an address wraps at 32 bits, give no counterexample.
+  - **Known wrong answer (W68): the old side reads through a `G_ADDRSPACE_CAST` from address space 6.** The rule does not
+    follow the cast. So a new read between two such accesses can still be `REFUTED`, although it is permitted.
 - **A load on one side only.** A load has undefined behavior if its address has no
   permission or a wrong alignment. In a function with one block and without a store, a
   new version that adds an ordinary load is `REFUTED`, also if nothing uses the value.

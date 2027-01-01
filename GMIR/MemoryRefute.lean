@@ -349,14 +349,16 @@ The refinement of `MemoryProgram` has no objects. A proof holds without these fa
     one group use pointers into one object. A byte is between two accesses of a group if one of them starts at or before the byte,
     and one of them ends after it. The entry state of the evidence lets an ordinary load of the new side read such a byte. It
     lets an ordinary store of the new side write such a byte if an old access of the group is a store. The accesses of a group
-    are in less than one half of the address space. The choices of the old side are 0 here. A wrong group can only reject a
-    counterexample. -/
-def MemoryProgram.grantsSpans (C : MemoryContract) (origins : List (Nat × Nat)) (old new : MemoryProgram) (w : MemoryWitness) :
-    Bool :=
+    are in less than one half of the address space. `widths` gives the index width to a group whose captured pointer has another
+    one than the address in the program: a pointer of address space 6 has 32 bits. The choices of the old side are 0 here. A
+    wrong group or a wrong width can only reject a counterexample or omit this condition. -/
+def MemoryProgram.grantsSpans (C : MemoryContract) (origins : List (Nat × Nat)) (old new : MemoryProgram) (w : MemoryWitness)
+    (widths : List (Nat × Nat) := []) : Bool :=
   let start := init (w.entry C)
   let known := (old.accesses (w.coins.map fun _ => []) start).filterMap fun (e, a) =>
     (origins.lookup e.origin).map fun group => ((group, e.place), e, a)
-  (known.all fun (group, e, a) => known.all fun (group', _, a') => group != group' || 2 * (a + e.size - a') < 2 ^ e.aw) &&
+  (known.all fun (group, e, a) => known.all fun (group', _, a') =>
+    group != group' || 2 * (a + e.size - a') < 2 ^ (widths.lookup group.1).getD e.aw) &&
   (new.accesses w.coins start).all fun (f, b) => f.order != .plain || (List.range f.size).all fun i =>
     (known.map (·.1)).eraseDups.all fun group =>
       let near := known.filter (·.1 == group)

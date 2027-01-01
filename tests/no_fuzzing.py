@@ -245,7 +245,7 @@ EXCEPTIONS = {
     ("GMIR/MemoryObjects.lean", "sumsDefined", "05d99369f514531cb8994b1e"): "the sums with a flag in one certificate execution",
     ("GMIR/MemoryRefute.lean", "grantsBlocks", "c9686b0ab951a8072ab05658"): "each byte of the new loads of one certificate execution",
     ("GMIR/MemoryRefute.lean", "accessesIn", "b898aef8a712b15e425f0f96"): "the accesses of one execution along recorded choices",
-    ("GMIR/MemoryRefute.lean", "grantsSpans", "3d4993b51ebbf328d2055ba5"): "each byte of the new accesses of one certificate execution",
+    ("GMIR/MemoryRefute.lean", "grantsSpans", "874e85eaf736ae32ab2bda18"): "each byte of the new accesses of one certificate execution",
     ("GMIR/MemoryRefute.lean", "refutes", "9eea4b6f36343f0d1a2cae24"): "exact solver model or certificate witness checked against both original programs",
     ("GMIR/MemoryRefute.lean", "outcomes", "739e4372b3978b270ca8603d"): "all instruction outcomes from a certificate world via MemoryInst.run_mem",
     ("GMIR/MemoryRefute.lean", "allMemoryRuns", "1aae3c75104f13590410c0f5"): "all outcomes from a certificate world via MemoryRuns.mem_all",
