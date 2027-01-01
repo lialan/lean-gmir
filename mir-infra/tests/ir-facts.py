@@ -1126,7 +1126,7 @@ SPACES = dict(word=doubled(["liveins: $vgpr0", "%1:_(i32) = COPY $vgpr0"]), glob
 
 # A real big-endian target. The operations on scalar values do not depend on the byte order.
 W0 = ["$w0 = COPY %9(i32)", "RET_ReallyLR implicit $w0"]
-VECTOR, FIELD, MEMORY = (x + " in a big-endian data layout" for x in ("vector", "bit field", "memory access"))
+VECTOR, MEMORY = (x + " in a big-endian data layout" for x in ("vector", "memory access"))
 PAIR = ["liveins: $d0", "%0:_(<2 x i32>) = COPY $d0"]
 WIDE = ["liveins: $x0", "%0:_(i64) = COPY $x0"]
 WORDS = ["liveins: $w0, $w1", "%0:_(i32) = COPY $w0", "%1:_(i32) = COPY $w1"]
@@ -1140,7 +1140,8 @@ BIG = {
     "unmerge": ([*WIDE, "%9:_(i32), %2:_(i32) = G_UNMERGE_VALUES %0(i64)", *W0], LOW, P, None),
     "merge": ([*WORDS, "%2:_(i64) = G_MERGE_VALUES %0(i32), %1(i32)", "%9:_(i32) = G_TRUNC %2(i64)", *W0],
               [*WORDS, "%9:_(i32) = COPY %0(i32)", *W0], P, None),
-    "extract": ([*WIDE, "%9:_(i32) = G_EXTRACT %0(i64), 0", *W0], LOW, U, FIELD),
+    # The bit offset of a G_EXTRACT from a scalar counts from the lowest bit for each byte order. See lowerExtract in LLVM.
+    "extract": ([*WIDE, "%9:_(i32) = G_EXTRACT %0(i64), 0", *W0], LOW, P, None),
     "store": ([*STORED, "G_STORE %1(i32), %0(p0) :: (store (i32))", "RET_ReallyLR"],
               [*STORED, "%2:_(i16) = G_TRUNC %1(i32)", "%3:_(i32) = G_CONSTANT i32 16", "%4:_(i32) = G_LSHR %1, %3(i32)", "%5:_(i16) = G_TRUNC %4(i32)",
                "%6:_(i64) = G_CONSTANT i64 2", "%7:_(p0) = G_PTR_ADD %0, %6(i64)", "G_STORE %2(i16), %0(p0) :: (store (i16), align 4)",

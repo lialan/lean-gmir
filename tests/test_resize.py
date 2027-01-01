@@ -49,7 +49,8 @@ class Merged(TablePairs, unittest.TestCase):
         for name in self.known(*ends):
             end = ends[name]
             self.assertEqual(self.rows[name]["function"]["ends"]["new"], end, name)
-            self.assertEqual(bool(self.witness(name)[1]["probes"]), end == "returns", name)
+            # The claim of one access against its parts also shows the bytes that the old side writes before the undefined access.
+            self.assertEqual(bool(self.witness(name)[1]["probes"]), end == "returns" or name == "merge_weak_aligned", name)
         for name, needed in (("merge_load_beyond_short", (0, 1)), ("merge_load_hole_short", (0, 3))):
             inputs, memory = self.witness(name)
             base = inputs["$vgpr0_vgpr1"]

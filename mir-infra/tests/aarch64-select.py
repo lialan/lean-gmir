@@ -43,9 +43,12 @@ if sys.argv[1] == "prove":
         assert rows[name]["theorem"] == "programVerified"
         assert rows[name]["scope"] == "Function"
     test.write_text(test.read_text().replace(":gpr(i32)", ":fpr(i32)"))
-    subprocess.check_call([gm, "verify", "--mir-checks", test, "--diff-only",
-                           "--output", "select-fpr"], stdout=subprocess.DEVNULL)
-    assert json.loads(Path("select-fpr/binding-0.json").read_text())["kind"] == "UNSUPPORTED"
+    report = json.loads(subprocess.check_output([gm, "verify", "--mir-checks", test, "--diff-only", "--output", "select-fpr"]))
+    # The register bank FPR has a model for a value of at most 128 bits.
+    rows = report["runs"][0]["functions"]
+    assert len(rows) == 5
+    for row in rows.values():
+        assert json.loads(Path(f"select-fpr/binding-{row['index']}.json").read_text())["kind"] == "Rule", row
     path = source.with_name("combine-select-zero.mir")
     command, = [line[7:] for line in path.read_text().splitlines() if line.startswith("# RUN: ")]
     report = json.loads(subprocess.check_output(

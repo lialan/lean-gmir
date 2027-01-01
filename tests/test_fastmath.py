@@ -339,6 +339,11 @@ class Combiner(unittest.TestCase):
             for name in ("fuse_f32", "fuse_f16"):
                 with self.subTest(name, want=want):
                     row, again = rows[name], replays[name]
+                    if (name, want) == ("fuse_f16", REFUTED):
+                        # A caller reads only the 16 bits of `half`. The counterexample of the search differs in the other bits too.
+                        self.assertEqual((row["status"], again["status"], again["claim"]["status"]), ("UNKNOWN", "ACCEPTED", "UNKNOWN"), row)
+                        self.assertIn("the results can be equal in the 16 bits of the IR result type", row["reason"])
+                        continue
                     self.assertEqual((row["status"], row["scope"]), (want, "Function"), row)
                     self.assertEqual((again["status"], again["claim"]["status"], again["function"]["status"]), ("ACCEPTED", want, want), again)
         rows = found[0][0]

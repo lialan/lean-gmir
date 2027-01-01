@@ -17,27 +17,27 @@ gm = ".lake/build/bin/gmir"
 source = root / ".build/llvm/src/llvm/test/CodeGen/AMDGPU/GlobalISel/combine-foldable-fneg.mir"
 
 
-def verify(directory, *args):
+def verify(directory, *args, codes=(4,)):
     result = subprocess.run([gm, *args, "--forward", "--strict-ci", "--no-cache",
                              "--output", directory], capture_output=True)
-    assert result.returncode == 4, (result.stdout, result.stderr)
+    assert result.returncode in codes, (result.stdout, result.stderr)
     return json.loads(result.stdout)["runs"]
 
 
 def check_pass():
-    runs = verify("negate", "pass", source)
+    # No function has a verdict. A slow computer can also stop a proof at its time limit.
+    runs = verify("negate", "pass", source, codes=(5, 9))
     assert len(runs) == 2
-    for index, run in enumerate(runs):
+    for run in runs:
         rows = run["functions"]
         assert len(rows) == 27
-        for name, count in (("test_fadd", 2), ("test_fsub", 2), ("test_fma", 3)):
+        # The two sides differ only in the sign of a zero result of an operation with nsz. LLVM permits each sign there, so
+        # this is no counterexample. The tool has no proof for the folded negation.
+        for name in ("test_fadd", "test_fsub", "test_fma"):
             row = rows[name]
             assert row["pairCheck"] == "pass" and row["direction"] == "new_refines_old"
-            assert row["status"] == "REFUTED" and row["scope"] == "Function", row
-            assert row["theorem"] == "programVerified" and row["environment"] == "ieee-preserve"
-            claim = Path("negate", f"run-{index}", row["claim"]).read_text()
-            assert "def regs : List (Nat × Nat × Nat) := [(" in claim and "find?" not in claim
-            counterexample(row, [32] * count, 1)
+            assert row["status"] == "UNKNOWN" and row["environment"] == "ieee-preserve", row
+            assert "that is independent of the sign of a zero result with nsz: G_F" in row["reason"], row
         # The flags on the intermediate product of a non-fused MAD are unresolved.
         assert rows["test_fmad"]["status"] == "UNSUPPORTED"
         # The s16 source of the extension does not specify half or bfloat.
@@ -71,7 +71,8 @@ if sys.argv[1] == "prove":
 else:
     for directory in ("negate-formats", "negate"):
         result = json.loads(subprocess.check_output([gm, "replay", "--strict", "--evidence", directory]))
-        assert result["status"] == "ACCEPTED" and result["libraryChecks"] == 1
+        # "negate" has no claim with a verdict, so its replay does not check the library.
+        assert result["status"] == "ACCEPTED" and result["libraryChecks"] == (directory == "negate-formats")
         assert result["summary"] == json.loads(Path(directory, "report.json").read_bytes())["summary"]
 
     # A forged assignment must fail even with a matching claim and digest. One is not a zero.

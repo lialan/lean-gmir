@@ -43,7 +43,8 @@ class Translation(unittest.TestCase):
                 self.check_struct_stride(layout, [(12, "REFUTED"), (16, "PROVED")])
 
     def test_escaped_width_stride(self):
-        self.check_struct_stride(r"e-i064:64-\6964:32", [(12, "PROVED"), (16, "REFUTED")])
+        # The last entry for i64 is the escaped one. Its alignment contradicts the target, and it changes the stride.
+        self.check_refused(r"e-i064:64-\6964:32", "the data layout of the file contradicts the target triple: the alignment of a type")
 
     def test_last_layout_stride(self):
         declarations = 'target datalayout = "e-i064:64-\\6964:32"\ntarget datalayout="e-i64:64"'
@@ -65,10 +66,26 @@ class Translation(unittest.TestCase):
     def check_struct_stride(self, layout, cases):
         self.check_struct_declarations(f'target datalayout = "{layout}"', cases)
 
+    def check_refused(self, layout, reason):
+        source, dump = self.struct_texts(f'target datalayout = "{layout}"')
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp)
+            (d/"test.ll").write_text(source)
+            (d/"test.mir").write_text(dump)
+            result = json.loads(subprocess.check_output([BIN, "validate", d/"test.ll", d/"test.mir", "--output", d/"out"]))
+            self.assertEqual(result["counts"], {"UNSUPPORTED": 1})
+            row = json.loads((d/"out/report.json").read_text())["functions"]["addresses"]
+            self.assertEqual(row["reason"], reason)
+
     def check_struct_declarations(self, declarations, cases):
+        source, dump = self.struct_texts(declarations)
+        self.check_stride(source, dump, cases)
+
+    @staticmethod
+    def struct_texts(declarations):
         source = declarations + "\n" + IR.replace("i32,", "{i8, i64},").replace("i64 3", "i64 1")
         dump = DUMP.replace('target datalayout = "e-i64:64"', declarations.replace("\n", "\n  "))
-        self.check_stride(source, dump, cases)
+        return source, dump
 
     def check_stride(self, ir_text, mir_text, cases):
         with tempfile.TemporaryDirectory() as tmp:
