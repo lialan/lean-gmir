@@ -1125,7 +1125,10 @@ static V bindModel(const Pair &P, const O &Analysis, O &Location,
     if (Effects.ReadFP && isLicensed(Binding))
       return gap("a rewrite flag after a volatile read");
     // An interface input can be poison. Never assume a defined entry.
-    if (s.PacksLanes && !Interface && !s.UndeclaredBits)
+    // The theorems for a division with a reciprocal have defined operands.
+    if ((s.PacksLanes || Binding.get("approximate") ||
+         Binding.get("deviceResult")) &&
+        !Interface && !s.UndeclaredBits)
       Binding["entryPolicy"] = EntryPolicy;
     return Binding;
   }

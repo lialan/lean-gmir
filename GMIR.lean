@@ -117,7 +117,8 @@ import GMIR.FPFold
 import GMIR.FPArith
 import GMIR.FPArithRules
 import GMIR.FPReciprocal
-import GMIR.DeviceReciprocalBound
+import GMIR.DivisionWords
+import GMIR.DeviceDivision
 import GMIR.FPExtreme
 import GMIR.FPExtremeMode
 import GMIR.Commute

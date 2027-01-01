@@ -81,6 +81,7 @@ names this section.
 | `inferIndexTarget` in `mir-infra/llvm/Tracking.h` | f | One bit of a set for each LLVM target that knows the register or the opcode name. |
 | `leanSource`, `emitCanonicalization`, `emitAssignment`, `emitConditions`, `bindConditions`, `totalClaim` | f | These definitions put the answer of a query or the recorded certificate into the claim. The kernel checks them. |
 | `emitFixedProof`, `emitReadProof` | f | `input` converts the answer of the query to registers. The address of a volatile request is the declared alignment, which is legal for the request, and the reply comes from the query. |
+| `emitDivision` in `DivisionProof.cpp` | f | `inputs` lists the width and the number of each entry register for the entry contract. It has no value. |
 | `makePlan` in `Licence.cpp` | f | A fast-math flag permits a finite number of other forms of the new function. The loop compares the instructions of each form with the old function. It has no operand value. |
 | `outputList` in `Licence.cpp` | f | The same for each part of a function with blocks, loads and stores. |
 | `emitFloatFlow` in `Licence.cpp` | b, c | `solveFloatingMemory` gives the entry values, the choices of the new side and the addresses of the bytes to compare. `FPMemoryProgram.refutedOn_of_refutes` checks the witness for all choices of the old side. The report prints the bytes at these addresses. |

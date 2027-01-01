@@ -1386,6 +1386,15 @@ These opcodes have a full meaning. The three columns are the function path of
   one of the device. rocjitsu has a model that was compared with each normalized operand on these two devices, and
   `GMIR/DeviceReciprocal.lean` has its table. Each of these results is also in the limit of 1 ulp. The report has the field
   `deviceResult` in place of `approximate`. Another CPU has no such comparison, and it keeps the limit.
+- **The lowering of a division** (`G_UDIV`, `G_UREM`, `G_SDIV`, `G_SREM`) through the reciprocal. The proof is for all operands
+  that the old side permits. The inputs of the function have defined values, and the report has the field `entryPolicy`.
+  - An operation of at most 24 bits, and an operation of 33 to 64 bits: `PROVED` for each result of the reciprocal in the limit
+    of 1 ulp.
+  - An operation of 25 to 32 bits: `PROVED` with the result of the device. With the limit of 1 ulp the lowering is not right.
+    For example, 4294967295 / 16777217 is 511 in place of 255 if the reciprocal of 2^24 is 1 ulp too large. So the result is
+    `UNKNOWN` for the other CPUs.
+  - All divisions of one function must have the same width. The old side can have only these operations, `COPY`, `G_TRUNC` of an
+    input and an extension of a result. If not, the result is `UNKNOWN`. `G_SDIVREM` and `G_UDIVREM` have no proof.
 - **`G_AMDGPU_MAD_U64_U32`.** The model is `G_UADDO` of the third operand and the product of the two extended operands. The
   operands are scalar. An instruction flag gives `UNSUPPORTED`.
 - **The floating-point intrinsics.** These limits are for the full meaning. A function outside them can still be in the
