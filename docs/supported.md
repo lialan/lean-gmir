@@ -578,7 +578,8 @@ These limits also apply:
   `s1024`, and at most 256 bits for other targets. One access to memory has at most
   256 bits in each lane. A wide scalar is one value with one poison state. Lean can
   reach its time limit for a wide scalar with arithmetic on many parts, and the
-  result is then `UNKNOWN` or `TIMEOUT`.
+  result is then `UNKNOWN` or `TIMEOUT`. In a rewrite file (`gmir verify FILE`), the limit
+  is 256 bits for each target.
 - **Failed passes.** If a pass cannot change a function completely, LLVM sets the property
   `FailedISel`, for example for `unable to legalize instruction`. Such a function is no
   result of the pass, and LLVM does not use it. So it is always `UNSUPPORTED`.
@@ -628,9 +629,11 @@ These limits also apply:
   poison lane does not change the other lanes. An integral pointer gives and takes its bits in the same way as `G_PTRTOINT`
   and `G_INTTOPTR`, if the function has no memory access. If the register and the field are both pointers, the field must be
   one or more complete lanes of the same address space. If not, the reason is `pointer field in another pointer`.
-- **Undefined values of another width.** A `G_IMPLICIT_DEF` of the old side can get the low bits of a wider
-  `G_IMPLICIT_DEF` of the new side. Lean proves the complete function for this choice. If the matching
-  `G_IMPLICIT_DEF` of the new side is narrower, or if there is none, the reason is `incompatible choice sites`.
+- **Undefined values of another width.** If each side has one `G_IMPLICIT_DEF` with one use, the widths can be different. The
+  value of the old side is then the low bits or the zero extension of the value of the new side, and Lean proves the complete
+  function for this choice. With more than one undefined value, one of the old side can get the low bits of a wider one of the
+  new side. If the matching one of the new side is narrower, the reason is `incompatible choice sites`. A `G_IMPLICIT_DEF` with
+  two uses counts as two values, because each use can have its own value.
 - **Flags of `G_PTR_ADD`.** `nuw` has its full meaning, the same as `nuw` on `G_ADD`: the result is poison if the
   unsigned sum of the address and the offset wraps. A function with floating-point operations refuses it. `nusw` and `inbounds` have a model for one pointer in a function
   with one block and without a memory access, a call, an undefined value or a virtual interface. `inbounds` also has a model for
@@ -654,8 +657,9 @@ These limits also apply:
 - **Pointers as stored values.** An AMDGPU function can store an integral pointer or a vector
   of them if it comes from a VGPR, has no register bank and has no other use than `G_STORE`,
   `G_BITCAST` or `G_PTRTOINT`. The model stores the bits of the pointer and no provenance.
-  The store must have all bits of the pointer. A pointer that is also an address
-  cannot be a stored value.
+  The store must have all bits of the pointer. One virtual register cannot be
+  a stored value and also an address. Two `COPY` instructions of the same entry register are
+  permitted, one for the value and one for the address.
 - **A loaded pointer.** In an AMDGPU function with one block, a pointer or a fixed vector of pointers from a `G_LOAD` can be a
   value: the bits that the data layout gives to its address space. Each address space with integral pointers of 32 or 64 bits
   is permitted for such a value. These conditions hold for the pointer and for each pointer that depends on it:
@@ -1565,6 +1569,19 @@ blocks, registers and the denormal mode:
   and the verdict is `UNKNOWN`.
 - A `G_PHI` with two different entries for one predecessor gives `UNSUPPORTED`. Two equal entries are permitted. This limit
   also applies to the functions of the section above.
+- If a block contains a `G_ANYEXT`, a `G_FREEZE` or a `G_IMPLICIT_DEF`, and a result needs its value, the rule for one block
+  gives no proof. So a correct change of this block is `UNKNOWN`.
+- These are the operations that the function can have, with `COPY`, `G_CONSTANT`, `G_PHI` and the branches:
+  - `G_ADD`, `G_SUB`, `G_MUL`, `G_AND`, `G_OR`, `G_XOR`, `G_SHL`, `G_LSHR`, `G_ASHR`
+  - `G_SMIN`, `G_SMAX`, `G_UMIN`, `G_UMAX`, `G_ICMP`, `G_SELECT`
+  - `G_UADDO`, `G_UADDE`, `G_USUBO`, `G_USUBE`
+  - `G_ZEXT`, `G_SEXT`, `G_ANYEXT`, `G_TRUNC`, `G_SEXT_INREG`, `G_FREEZE`, `G_IMPLICIT_DEF`
+  - `G_BITCAST`, `G_MERGE_VALUES`, `G_UNMERGE_VALUES`, `G_EXTRACT`, `G_INSERT`, `G_CONCAT_VECTORS`, `G_BUILD_VECTOR`,
+    `G_EXTRACT_VECTOR_ELT`
+  - `G_PTR_ADD`, `G_PTRTOINT`, `G_INTTOPTR`
+
+  With another operation, the result is `UNSUPPORTED`, and the reason is usually `requires single-block effect-free SSA`. For
+  example, the legalizer makes a `G_UMULH` from a `G_MUL` with 64 bits.
 - The condition of `G_BRCOND` has one bit.
 - The function ends with `S_ENDPGM`, `SI_RETURN` or `S_SETPC_B64`, or at the end of the last block.
 
