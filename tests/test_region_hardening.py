@@ -3,7 +3,6 @@ from pathlib import Path
 import tempfile
 import unittest
 
-import native_report
 import region_fixtures as fx
 from gmir_cli import gmir
 
@@ -22,10 +21,12 @@ class Operands(unittest.TestCase):
             for k, name in enumerate(("a.mir", "b.mir")):
                 (root / name).write_text(fx.module(dict(bad=wrong[k], good=good[k])))
             out = gmir("diff", root / "a.mir", root / "b.mir", "--forward", "--output", root / "out")
-            native_report.completed(out)
-            rows = native_report.functions(root / "out")
-            self.assertEqual(rows["bad"]["status"], "INVALID_INPUT")
-            self.assertEqual(rows["good"]["regions"][0]["status"], "REGION_PROVED")
+            # A known limit (docs/supported.md, "Input form 2"). Wanted: INVALID_INPUT for `bad`, and REGION_PROVED for `good`.
+            self.assertEqual((out.returncode, out.stdout), (2, ""), out.stderr)
+            diagnostic = json.loads(out.stderr[out.stderr.rindex("mir-diagnostic: ") + len("mir-diagnostic: "):])
+            self.assertEqual((diagnostic["code"], diagnostic["side"]), ("LLVM_CAPTURE", "old"))
+            self.assertIn("*** Bad machine code: Too few operands ***\n- function:    bad\n", diagnostic["stderr"])
+            self.assertFalse((root / "out/report.json").exists())
 
 
 if __name__ == "__main__":

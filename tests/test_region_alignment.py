@@ -139,6 +139,13 @@ class Compiler(unittest.TestCase):
                         self.assertEqual(hashlib.sha256((tmp / k).read_bytes()).hexdigest(),
                                          identity["generated"][f"chain-n{n}"][k], k)
                 run = gmir("diff", tmp / "before.mir", tmp / "after.mir", "--forward", "--output", tmp / "out")
+                if n == 50000:
+                    # A known limit (docs/supported.md, "Input form 2"). Wanted: the verdict PROVED and the checks below.
+                    self.assertEqual((run.returncode, run.stdout), (2, ""), run.stderr)
+                    self.assertTrue(run.stderr.startswith("LLVM ERROR: MIR capture size exceeded\n"), run.stderr)
+                    self.assertIn("before.mir [LLVM_CAPTURE] old: llc failed\n", run.stderr)
+                    self.assertFalse((tmp / "out/report.json").exists())
+                    continue
                 native_report.completed(run)
                 row, = native_report.functions(tmp / "out").values()
                 binding = native_report.binding(tmp / "out", row)

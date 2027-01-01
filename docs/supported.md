@@ -528,6 +528,12 @@ These limits also apply:
 
 - **LLVM revision.** The MIR must be valid for the pinned revision above. MIR from
   another revision can fail if the syntax or an opcode is different.
+- **An invalid function stops the command.** LLVM reads the complete file. If it rejects one function, for example with
+  `Bad machine code: Too few operands`, the command stops with the diagnostic `LLVM_CAPTURE` and exit code 2. There is no report,
+  and the other functions of the file get no answer.
+- **Size of a function.** The captured facts of one function can have at most 64 MiB, and the facts of a file at most 512 MiB. In a
+  chain of integer operations, the limit for a function is at about 50,000 instructions. Over the limit, the command stops with
+  the text `MIR capture size exceeded`, the diagnostic `LLVM_CAPTURE` and exit code 2.
 - **Program state.** The functions must be in SSA form. Both sides must have the
   same triple, CPU, features and data layout. Both sides must be at compatible
   stages of the pipeline.

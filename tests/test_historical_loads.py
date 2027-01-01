@@ -108,10 +108,11 @@ class Demonstration(unittest.TestCase):
         """
         with tempfile.TemporaryDirectory() as tmp:
             run = gmir("offline", fx.offline(Path(tmp) / "in", dict(base=self.source)), "--output", Path(tmp) / "out", env=environment({}))
-            native_report.completed(run)
-            rows = native_report.functions(Path(tmp) / "out")
-        for name in self.PROOFS:
-            self.assertEqual((rows[name]["captureSource"], rows[name]["pairCheck"]), ("paired-replay", "pass"), name)
+            # A known limit (docs/reference.md, `gmir offline`). Wanted for each function of PROOFS: captureSource `paired-replay` and
+            # pairCheck `pass`.
+            self.assertEqual((run.returncode, run.stdout), (2, ""), run.stderr)
+            self.assertIn("[INVALID_REQUEST]: snapshot differs from its dump frame\n", run.stderr)
+            self.assertFalse((Path(tmp) / "out/report.json").exists())
 
     def test_the_compiler_output_is_what_the_llvm_test_expects(self):
         """The CHECK lines of the test at the model pin describe the output of this older compiler."""

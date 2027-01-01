@@ -864,7 +864,11 @@ the verdict is `EMPTY`.
 and use `gmir diff`.
 
 `gmir offline DIRECTORY` reads a directory with a `capture.json` and saved MIR snapshots. It
-needs no compiler run and no network.
+needs no compiler run and no network. The directory can also have the log of the pass. Then the two
+dumps of the pass in the log must have the same text as the snapshots. If a snapshot has a register with
+a name, such as `%k`, the compiler can print a number in the log that the snapshot does not have. The command then
+stops with the text `snapshot differs from its dump frame`, the diagnostic `INVALID_REQUEST` and exit code 2. Without the
+log, the same snapshots can get their verdicts.
 
 ### Compare a single MIR combiner pass
 
@@ -924,7 +928,8 @@ The command does these steps:
 
 1. It fetches the current LLVM `main`, the head of the PR and their merge base.
 2. It applies the difference between the merge base and the head to `main`. If the patch does not apply, the
-   command stops with the diagnostic `PATCH_CONFLICT` and exit code 2.
+   command stops with the diagnostic `PATCH_CONFLICT` and exit code 2. This is also the answer for a PR that `main`
+   has already.
 3. It selects each changed `.ll` and `.mir` file below `llvm/test/CodeGen/`. All other files
    go to `skipped`.
 4. It builds `llc` for `main` and for the patched tree in a sandbox. The first build for a
