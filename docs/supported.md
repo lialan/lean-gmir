@@ -217,7 +217,7 @@ a report with more than one comparison. Diagnostics go to standard error.
 | `PARTIAL` | Only in a summary: at least one comparison is `PROVED` or `LICENSED`, none is `REFUTED`, and at least one has a different result. An unchanged function in `verify --pr` or `review` also counts as a different result. | Only the comparisons that are `PROVED` or `LICENSED` themselves. |
 | `EMPTY` | Only in a summary: there was nothing to prove. All functions are unchanged, or you used `--diff-only`. | No change in generic MIR was checked. |
 | `EXPECTATION_REFUTED` | Only in a summary of `verify --pr`: each refuted comparison is between a test input and its expected output. | The expected output in the test does not refine the test input. This says nothing about the output of a compiler. |
-| `INVALID_INPUT` | The input is not well formed, or LLVM did not accept it. For a rewrite file, `reason` gives the line in the file if the tool can find it. | Nothing. |
+| `INVALID_INPUT` | The input is not well formed, or LLVM did not accept it. See [Invalid and unsupported inputs](#invalid-and-unsupported-inputs). For a rewrite file, `reason` gives the line in the file if the tool can find it. | Nothing. |
 | `TOOL_ERROR` | A tool failed, or one of the compilers of `gmir review` failed. In a comparison of two files, one function can have this status. See [an error in one function](#an-error-in-one-function). | Nothing. |
 
 A summary of more than one comparison uses the first line that applies:
@@ -248,6 +248,28 @@ function and makes its model, also ends the command.
 
 A replay never makes such a row: each error rejects the evidence. Evidence with a `TOOL_ERROR` row is also rejected, because it has no answer
 for this function. Make the evidence again.
+
+### Invalid and unsupported inputs
+
+The result is `INVALID_INPUT` if the MIR parser or the verifier of LLVM rejects the input, or if the text is not well
+formed in the rewrite form or in the JSON form of this tool. The result is `UNSUPPORTED` if LLVM accepts the input, and
+the tool has no model of it or the input is over a limit of the tool.
+
+These parts of a rewrite file are `INVALID_INPUT`:
+
+- text that the tool or LLVM cannot parse, a name without a definition, or an unknown fact name;
+- a flag that occurs two times on one instruction, for example `nuw nuw G_ADD`;
+- a wrong number of operands or results, but not for an intrinsic, because LLVM does not count its operands in MIR;
+- an opcode that the LLVM of this tool has for no target, or a predicate word that LLVM does not have;
+- a scalar width of 0, or of more than 65535 bits, which is the largest width of LLVM;
+- a 16-bit floating-point operand with the type `s16`, which does not name a format.
+
+LLVM accepts each flag on each opcode, and its combiners write such MIR. For example, the fold of `nuw nsw G_ADD` into a
+select of constants gives `nuw nsw G_SELECT`. LLVM also accepts a floating-point predicate on `G_ICMP` and an integer
+predicate on `G_FCMP`. So these instructions are `UNSUPPORTED` if the tool has no model of them. The tool does not
+ignore a flag in a rewrite file: a flag without a model can make the result poison. This includes `nnan` on an integer
+`G_OR`. `gmir diff` ignores only this one flag on `G_OR`, because the lowering of `G_FCOPYSIGN` writes it. So a `PROVED`
+of `gmir diff` does not say that a new `nnan` on `G_OR` is correct.
 
 ### Time limits
 
@@ -1363,7 +1385,7 @@ The result type of `G_CTPOP`, `G_CTLZ`, `G_CTTZ`, `G_CTLS` and of the forms with
 largest possible count. For `G_CTPOP`, `G_CTLZ` and `G_CTTZ` this is the width of the operand. For `G_CTLS` and the
 `_ZERO_POISON` forms it is the width minus one. For example, `G_CTPOP` of an `i32` value needs at least 6 result bits, and
 `G_CTLZ_ZERO_POISON` needs at least 5. If the type is too small, the reason is `count result too narrow`. The
-status is `UNSUPPORTED` for a function and `INVALID_INPUT` for a rewrite file. In a rewrite file, a literal operand
+status is `UNSUPPORTED`. In a rewrite file, a literal operand
 is permitted if its count fits.
 
 ### Truth values of more than one bit

@@ -15,6 +15,7 @@
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/ADT/StringSwitch.h"
 #include "llvm/CodeGen/MachineInstr.h"
+#include "llvm/IR/InstrTypes.h"
 #include "llvm/IR/IntrinsicsAMDGPU.h"
 #include "llvm/IR/IntrinsicsRISCV.h"
 #include "llvm/Support/Regex.h"
@@ -75,6 +76,8 @@ struct SourcePlace {
 };
 struct SourcePlaces {
   std::vector<SourcePlace> Nodes, Facts;
+  // The parser and the verifier of LLVM accepted the instructions.
+  bool Checked = false;
 };
 
 // Skip the flags that precede an opcode.
@@ -451,7 +454,9 @@ unsigned rewriteWidth(StringRef Type, unsigned MaxWidth) {
     require(Type.consume_front("i") || Type.consume_front("s"),
             "expected scalar rewrite type instead of '" + Type + "'");
   unsigned W;
-  require(!Type.getAsInteger(10, W) && W, "invalid scalar width " + Type);
+  // MIRParser (verifyScalarSize) accepts a width of at most 16 bits.
+  require(!Type.getAsInteger(10, W) && W && W <= 65535,
+          "invalid scalar width " + Type);
   if (W > MaxWidth)
     unsupportedRewrite(
         ("scalar width " + Type + ", the maximum is " + Twine(MaxWidth)).str());
@@ -463,6 +468,11 @@ unsigned rewriteWidth(StringRef Type, unsigned MaxWidth) {
                 {"reason", DiagnosticPlace::describe(Reason)}})
          << '\n';
   std::exit(3);
+}
+
+void requireModel(bool OK, const Twine &Reason) {
+  if (!OK)
+    unsupportedRewrite(Reason.str());
 }
 
 static bool isPointer(StringRef Type) {
@@ -772,7 +782,13 @@ std::string hexBits(const APInt &Bits) {
          StringRef(Hex).lower();
 }
 
-static std::string locateDecodeError(const Options &Opt, const O &Dag,
+// The cause of an error of the decoder. Operation is true if it is in an
+// operation and not in a fact.
+struct DecodeError {
+  std::string Text;
+  bool Operation = false;
+};
+static DecodeError locateDecodeError(const Options &Opt, const O &Dag,
                                      StringRef Reason,
                                      const SourcePlaces &Statement);
 
@@ -792,11 +808,30 @@ workerBatch(const Options &Opt, StringRef Method, A Items,
     if (!Row.getAsObject() || !obj(Row).get("diagnostic"))
       continue;
     auto Reason = str(obj(Row), "reason");
-    bool Unsupported = obj(Row).getString("diagnostic") == "unsupported" ||
-                       Reason == "expression budget";
     auto Text = Locate ? Locate(I, Reason) : std::string();
-    if (Text.empty())
-      Text = locateDecodeError(Opt, Dag, Reason, Statement);
+    DecodeError Error;
+    if (Text.empty()) {
+      Error = locateDecodeError(Opt, Dag, Reason, Statement);
+      Text = std::move(Error.Text);
+    }
+    // The diagnostic of the decoder does not tell a wrong statement from a
+    // correct one without a rule. Only the second one is a limit of the tool.
+    // LLVM has not read the JSON form. It accepts an operation with one of the
+    // reasons below.
+    bool Unsupported =
+        Error.Operation
+            ? Statement.Checked ||
+                  llvm::is_contained({"bitfield range", "floating width",
+                                      "floating predicate", "comparison width",
+                                      "count result too narrow",
+                                      "expression budget"},
+                                     Reason) ||
+                  StringRef(Text).starts_with("no scalar semantics") ||
+                  StringRef(Text).starts_with("unsupported ")
+            : obj(Row).getString("diagnostic") == "unsupported" ||
+                  Reason == "expression budget";
+    if (Unsupported && StringRef(Text).starts_with("invalid "))
+      Text.replace(0, strlen("invalid"), "unsupported");
     O Answer{{"status", Unsupported ? "UNSUPPORTED" : "INVALID_INPUT"},
              {"reason", std::move(Text)}};
     if (Opt.command == "verify")
@@ -1102,7 +1137,7 @@ static std::string describeWidths(const A &Node) {
 
 // The decoder gives only the first reason, without its operation. Decode each
 // operation and each fact alone to find the one with the same reason.
-static std::string locateDecodeError(const Options &Opt, const O &Dag,
+static DecodeError locateDecodeError(const Options &Opt, const O &Dag,
                                      StringRef Reason,
                                      const SourcePlaces &Statement) {
   const auto &Widths = array(Dag, "inputs"), &Nodes = array(Dag, "nodes");
@@ -1186,7 +1221,7 @@ static std::string locateDecodeError(const Options &Opt, const O &Dag,
       Batch.push_back(std::move(Item));
     }
     if (Batch.empty())
-      return Meaning;
+      return {Meaning};
     auto Rows = askWorker(Opt, "validate", std::move(Batch));
     for (auto [I, Row] : llvm::enumerate(arr(Rows))) {
       if (obj(Row).getString("reason") != Reason)
@@ -1212,11 +1247,11 @@ static std::string locateDecodeError(const Options &Opt, const O &Dag,
       Place.use();
       Meaning = DiagnosticPlace::describe(Meaning);
       DiagnosticPlace::clear();
-      return Meaning;
+      return {Meaning, Node != nullptr};
     }
     First = Last;
   }
-  return Meaning;
+  return {Meaning};
 }
 
 unsigned parseClasses(StringRef Value) {
@@ -1489,10 +1524,11 @@ struct RewritePointers {
   V address(A &Nodes, const V &Base, const V &Offset, bool Mask,
             unsigned Flags) {
     using MI = MachineInstr;
-    require(Mask ? !Flags
-                 : !(Flags & ~(unsigned(MI::NoUWrap) | unsigned(MI::NoUSWrap) |
-                               unsigned(MI::InBounds))),
-            "invalid pointer flags");
+    requireModel(
+        Mask ? !Flags
+             : !(Flags & ~(unsigned(MI::NoUWrap) | unsigned(MI::NoUSWrap) |
+                           unsigned(MI::InBounds))),
+        "unsupported pointer flags");
     auto Value =
         appendScalar(Nodes, Mask ? "G_AND" : "G_ADD", A{64}, A{Base, Offset});
     auto Result = Value;
@@ -1596,7 +1632,7 @@ static void checkPointerTypes(StringRef Op, StringRef Out,
            Op == "G_SPLAT_VECTOR" || Op == "G_SHUFFLE_VECTOR" ||
            Op == "G_ASSERT_ALIGN")
     Valid = Ptr && llvm::all_of(Types, isPointer);
-  require(Valid, "invalid pointer signature for " + Op);
+  requireModel(Valid, "unsupported pointer signature for " + Op);
 }
 
 // A buffer resource is a descriptor. Only the low index bits participate
@@ -1605,28 +1641,29 @@ static V lowerBuffer(StringRef Op, StringRef Out, ArrayRef<StringRef> Types,
                      const A &Widths, const A &Args, A &Nodes) {
   auto Word = [](StringRef T) { return T == "i64" || T == "s64"; };
   if (Op == "G_PTRMASK") {
-    require(Out == "p8" && Widths.size() == 1 && Types.size() == 2 &&
-                Types[0] == "p8" && (Types[1] == "i48" || Types[1] == "s48"),
-            "invalid buffer mask");
+    requireModel(Out == "p8" && Widths.size() == 1 && Types.size() == 2 &&
+                     Types[0] == "p8" &&
+                     (Types[1] == "i48" || Types[1] == "s48"),
+                 "unsupported buffer mask");
     auto Ext = appendScalar(Nodes, "G_ZEXT", A{128}, A{Args[1]});
     auto Pad = hexBits(APInt::getHighBitsSet(128, 128 - 48));
     auto Mask = appendScalar(Nodes, "G_OR", A{128}, A{Ext, A{"lit", 128, Pad}});
     return appendScalar(Nodes, "G_AND", A{128}, A{Args[0], Mask});
   }
   if (Op == "COPY") {
-    require(Out == "p8" && Widths.size() == 1 && Types.size() == 1 &&
-                Types[0] == "p8",
-            "invalid buffer copy");
+    requireModel(Out == "p8" && Widths.size() == 1 && Types.size() == 1 &&
+                     Types[0] == "p8",
+                 "unsupported buffer copy");
     return Args[0];
   }
   if (Op == "G_MERGE_VALUES")
-    require(Out == "p8" && Widths.size() == 1 && Types.size() == 2 &&
-                llvm::all_of(Types, Word),
-            "invalid buffer merge");
+    requireModel(Out == "p8" && Widths.size() == 1 && Types.size() == 2 &&
+                     llvm::all_of(Types, Word),
+                 "unsupported buffer merge");
   else if (Op == "G_UNMERGE_VALUES")
-    require(Word(Out) && Widths == A{64, 64} && Types.size() == 1 &&
-                Types[0] == "p8",
-            "invalid buffer split");
+    requireModel(Word(Out) && Widths == A{64, 64} && Types.size() == 1 &&
+                     Types[0] == "p8",
+                 "unsupported buffer split");
   else
     unsupportedRewrite("unsupported buffer operation");
   return appendScalar(Nodes, Op, Widths, Args);
@@ -1644,7 +1681,7 @@ struct FrozenLanes {
   std::map<unsigned, unsigned> ReadChoices;
 
   void read(A &Groups, A &Args) {
-    require(Groups.size() == Args.size(), "invalid freeze operands");
+    requireModel(Groups.size() == Args.size(), "unsupported freeze operands");
     for (unsigned K = 0; K < Groups.size(); ++K) {
       auto &Lanes = *Groups[K].getAsArray();
       for (auto &Lane : Lanes)
@@ -1657,28 +1694,29 @@ struct FrozenLanes {
   A lower(StringRef Op, IntegerShape Result, const A &Groups) {
     A Values;
     if (Op == "G_IMPLICIT_DEF") {
-      require(Groups.empty(), "unexpected undef operand");
+      requireModel(Groups.empty(), "unexpected undef operand");
       for (unsigned I = 0; I < Result.Count; ++I)
         Values.push_back(A{"undef", Result.Width});
       return Values;
     }
-    require(Groups.size() == 1 && arr(Groups[0]).size() == Result.Count,
-            "invalid freeze lane count");
+    requireModel(Groups.size() == 1 && arr(Groups[0]).size() == Result.Count,
+                 "unsupported freeze lane count");
     for (const auto &Item : arr(Groups[0])) {
       const auto &Lane = arr(Item);
       if (Op == "G_TRUNC") {
         if (Lane[0] != "frozen")
           unsupportedRewrite("expected truncation of a frozen value");
-        require(Result.Width < integer(Lane[4]), "invalid frozen truncation");
+        requireModel(Result.Width < integer(Lane[4]),
+                     "unsupported frozen truncation");
         Values.push_back(A{"frozen", Lane[1], Lane[2], Lane[3], Result.Width});
       } else if (Lane[0] == "frozen") {
-        require(Lane[4] == Result.Width, "inconsistent freeze width");
+        requireModel(Lane[4] == Result.Width, "inconsistent freeze width");
         Values.push_back(Item);
       } else {
         bool Read = Lane[0] == "read", Undef = Lane[0] == "undef";
         if (Lane[0] != "in" && !Read && !Undef)
           unsupportedRewrite("expected a live-in or implicit definition");
-        require(Lane.back() == Result.Width, "invalid freeze width");
+        requireModel(Lane.back() == Result.Width, "unsupported freeze width");
         unsigned Choice = Choices;
         if (Read && !Every)
           Choice =
@@ -1744,43 +1782,45 @@ static A lowerFPSelect(const O &MI, const A &Groups, IntegerShape Result) {
   if (Flags && !(Select && Flags == MachineInstr::FmNsz))
     unsupportedRewrite("unsupported binary32 flags");
   if (Op == "G_CONSTANT") {
-    require(Result.Count == 1 && Result.Width == 32 && Operands.size() == 2 &&
-                num(obj(Operands[1]), "width") == 32,
-            "expected binary32 constant");
+    requireModel(Result.Count == 1 && Result.Width == 32 &&
+                     Operands.size() == 2 &&
+                     num(obj(Operands[1]), "width") == 32,
+                 "expected binary32 constant");
     return A{APInt(32, str(obj(Operands[1]), "bits"), 16).getZExtValue()};
   }
   A Lanes;
   if (Op == "G_BUILD_VECTOR") {
-    require(Result.Width == 32 && Groups.size() == Result.Count,
-            "expected constant vector");
+    requireModel(Result.Width == 32 && Groups.size() == Result.Count,
+                 "expected constant vector");
     for (const auto &Group : Groups) {
-      require(arr(Group).size() == 1, "expected scalar element");
+      requireModel(arr(Group).size() == 1, "expected scalar element");
       Lanes.push_back(integer(arr(Group).front()));
     }
     return Lanes;
   }
   if (!Select && !Compare && Op != "G_FMAXIMUM")
     unsupportedRewrite("unsupported binary32 instruction " + Op);
-  require(Result.Width == (Compare ? 1u : 32u) &&
-              Groups.size() == (Select ? 3u : 2u) &&
-              Operands.size() == (Op == "G_FMAXIMUM" ? 3u : 4u) &&
-              llvm::all_of(Groups,
-                           [&](const V &Group) {
-                             return arr(Group).size() == Result.Count;
-                           }),
-          "invalid binary32 operands");
+  requireModel(Result.Width == (Compare ? 1u : 32u) &&
+                   Groups.size() == (Select ? 3u : 2u) &&
+                   Operands.size() == (Op == "G_FMAXIMUM" ? 3u : 4u) &&
+                   llvm::all_of(Groups,
+                                [&](const V &Group) {
+                                  return arr(Group).size() == Result.Count;
+                                }),
+               "unsupported binary32 operands");
   for (unsigned I = 0; I < Result.Count; ++I) {
     const auto &Input = arr(Groups[Select ? 2 : 0])[I];
-    require(Input == V(A{"in", I, 32}), "expected corresponding input lane");
+    requireModel(Input == V(A{"in", I, 32}),
+                 "expected corresponding input lane");
     unsigned Bits = integer(arr(Groups[1])[I]);
     if (Compare) {
       unsigned Mask = num(obj(Operands[1]), "predicate");
-      require(Mask < 16, "invalid floating predicate");
+      requireModel(Mask < 16, "unsupported floating predicate");
       Lanes.push_back(A{"cmp", Bits, Mask});
     } else if (Select) {
       const auto &Test = arr(arr(Groups[0])[I]);
-      require(Test.size() == 3 && Test[0] == "cmp" && Test[1] == Bits,
-              "select must use the compared constant");
+      requireModel(Test.size() == 3 && Test[0] == "cmp" && Test[1] == Bits,
+                   "select must use the compared constant");
       Lanes.push_back(A{Bits, Test[2], bool(Flags)});
     } else {
       Lanes.push_back(A{Bits});
@@ -1871,7 +1911,8 @@ static A lowerRewrite(const O &Function, const RewriteSide &Side,
       Buffer |= It->second == "p8";
       WordResults &= It->second == "i64" || It->second == "s64";
       auto Shape = rewriteShape(It->second, MaxWidth);
-      require(Shape.Count == Result.Count, "inconsistent definition lanes");
+      requireModel(Shape.Count == Result.Count,
+                   "inconsistent definition lanes");
       Widths.push_back(Shape.Width);
     }
     const auto &Operands = array(MI, "operands");
@@ -1897,6 +1938,12 @@ static A lowerRewrite(const O &Function, const RewriteSide &Side,
           Args.push_back(Values.at(*Name).front());
         }
       } else {
+        // The LLVM verifier does not compare the predicate with the opcode.
+        bool Integer = MO.getString("integerPredicate").has_value();
+        requireModel(!MO.getInteger("predicate") ||
+                         (Op != "G_ICMP" && Op != "G_FCMP") ||
+                         Integer == (Op == "G_ICMP"),
+                     "unsupported predicate of the other kind on " + Op);
         bool Known =
             (Op == "G_SHUFFLE_VECTOR" && MO.getArray("shuffleMask") &&
              num(MO, "operand") == 3 && !num(MO, "targetFlags")) ||
@@ -1925,7 +1972,7 @@ static A lowerRewrite(const O &Function, const RewriteSide &Side,
       continue;
     }
     if (FPSelect) {
-      require(Defs.size() == 1, "expected one binary32 definition");
+      requireModel(Defs.size() == 1, "expected one binary32 definition");
       Values.emplace(*Defs.front().getAsString(),
                      lowerFPSelect(MI, Groups, Result));
       continue;
@@ -1943,7 +1990,7 @@ static A lowerRewrite(const O &Function, const RewriteSide &Side,
           (Defs.size() > 1 && llvm::any_of(Defs, [&](const V &Def) {
              return Side.Types.at(*Def.getAsString()) != Out;
            })))
-        unsupportedRewrite("invalid insert flags or results");
+        unsupportedRewrite("unsupported insert flags or results");
       auto Code = Op;
       if (Op == "G_ICMP")
         Code = scalarOp(MI);
@@ -1954,7 +2001,7 @@ static A lowerRewrite(const O &Function, const RewriteSide &Side,
             num(obj(Operands.back()), "targetFlags") ||
             (Down && obj(Operands[1]).getInteger("intrinsicID") !=
                          Intrinsic::riscv_vslide1down_mask))
-          unsupportedRewrite("invalid slide intrinsic or policy");
+          unsupportedRewrite("unsupported slide intrinsic or policy");
         if (Down)
           Code = "G_VSLIDE1DOWN_VL";
       }
@@ -1974,12 +2021,12 @@ static A lowerRewrite(const O &Function, const RewriteSide &Side,
       if (!scalableFactor(Out) || Defs.size() != 1)
         unsupportedRewrite("non-pointwise scalable result");
       if (Op == "G_SPLAT_VECTOR") {
-        require(!num(MI, "flags") && ArgTypes.size() == 1 &&
-                    !scalableFactor(ArgTypes[0]) &&
-                    isPointer(Out) == isPointer(ArgTypes[0]),
-                "invalid scalable splat");
+        requireModel(!num(MI, "flags") && ArgTypes.size() == 1 &&
+                         !scalableFactor(ArgTypes[0]) &&
+                         isPointer(Out) == isPointer(ArgTypes[0]),
+                     "unsupported scalable splat");
         unsigned W = rewriteShape(ArgTypes[0]).Width;
-        require(W >= Result.Width, "narrow splat operand");
+        requireModel(W >= Result.Width, "narrow splat operand");
         auto Lane = W == Result.Width
                         ? Args[0]
                         : appendScalar(Nodes, "G_TRUNC", Widths, Args);
@@ -2036,7 +2083,7 @@ static A lowerRewrite(const O &Function, const RewriteSide &Side,
       if (num(MI, "flags"))
         unsupportedRewrite("flags in freeze region");
       if (Op == "G_FREEZE" || Op == "G_IMPLICIT_DEF" || Op == "G_TRUNC") {
-        require(Defs.size() == 1, "invalid frozen definition");
+        requireModel(Defs.size() == 1, "unsupported frozen definition");
         Values.emplace(*Defs.front().getAsString(),
                        LanesByChoice.lower(Op, Result, Groups));
         continue;
@@ -2064,13 +2111,13 @@ static A lowerRewrite(const O &Function, const RewriteSide &Side,
     if (!Buffer && (HasPointerResult || llvm::any_of(ArgTypes, isPointer) ||
                     Op == "G_PTR_ADD" || Op == "G_PTRMASK" ||
                     Op == "G_INTTOPTR" || Op == "G_PTRTOINT")) {
-      require(Defs.size() == 1, "invalid pointer result count");
+      requireModel(Defs.size() == 1, "unsupported pointer result count");
       checkPointerTypes(Op, Out, ArgTypes);
       if (Op == "G_PTR_ADD" || Op == "G_PTRMASK" || Op == "G_INTTOPTR" ||
           Op == "G_PTRTOINT") {
         A Lanes;
         for (const auto &Group : Groups)
-          require(arr(Group).size() == Result.Count, "pointer lane count");
+          requireModel(arr(Group).size() == Result.Count, "pointer lane count");
         unsigned W = rewriteShape(ArgTypes[0]).Width;
         for (unsigned K = 0; K < Result.Count; ++K) {
           const auto &Base = arr(Groups[0])[K];
@@ -2079,7 +2126,7 @@ static A lowerRewrite(const O &Function, const RewriteSide &Side,
                                              Op == "G_PTRMASK",
                                              num(MI, "flags")));
           else {
-            require(!num(MI, "flags"), "invalid pointer cast flags");
+            requireModel(!num(MI, "flags"), "unsupported pointer cast flags");
             Lanes.push_back(
                 W == Result.Width
                     ? Base
@@ -2103,21 +2150,21 @@ static A lowerRewrite(const O &Function, const RewriteSide &Side,
           str(obj(Operands[3]), "imm").empty() ||
           StringRef(str(obj(Operands[3]), "imm")).getAsInteger(10, Scale) ||
           Scale > Result.Width - unsigned(StringRef(Op).starts_with("G_S")))
-        unsupportedRewrite("invalid fixed-point division");
+        unsupportedRewrite("unsupported fixed-point division");
       Args.push_back(A{"lit", 32, hexBits(APInt(32, Scale))});
     }
     if (Op == "G_FABS" || Op == "G_FNEG") {
       unsigned Flags = num(MI, "flags");
       if (Flags & ~(MachineInstr::FmNoNans | MachineInstr::FmNoInfs))
         unsupportedRewrite("unsupported floating sign flags");
-      require(Defs.size() == 1 && Groups.size() == 1 &&
-                  arr(Groups[0]).size() == Result.Count &&
-                  rewriteShape(ArgTypes[0]).Width == Result.Width &&
-                  (Result.Width == 32 || Result.Width == 64 ||
-                   (Result.Width == 16 &&
-                    (Out == "f16" || Out.ends_with(" x f16>")) &&
-                    ArgTypes[0] == Out)),
-              "invalid floating sign type");
+      requireModel(Defs.size() == 1 && Groups.size() == 1 &&
+                       arr(Groups[0]).size() == Result.Count &&
+                       rewriteShape(ArgTypes[0]).Width == Result.Width &&
+                       (Result.Width == 32 || Result.Width == 64 ||
+                        (Result.Width == 16 &&
+                         (Out == "f16" || Out.ends_with(" x f16>")) &&
+                         ArgTypes[0] == Out)),
+                   "unsupported floating sign type");
       auto Code = Op + (Flags & MachineInstr::FmNoNans ? "!nnan" : "");
       A Lanes;
       for (const auto &Lane : arr(Groups[0])) {
@@ -2138,25 +2185,27 @@ static A lowerRewrite(const O &Function, const RewriteSide &Side,
           return arr(Group).size() > 1;
         })) {
       if (Op == "G_BITCAST")
-        require(ArgTypes.size() == 1 &&
-                    ArgTypes[0] != Side.Types.at(*Defs.front().getAsString()),
-                "bitcast must change the type");
+        requireModel(ArgTypes.size() == 1 &&
+                         ArgTypes[0] !=
+                             Side.Types.at(*Defs.front().getAsString()),
+                     "bitcast must change the type");
       if (Op == "G_UNMERGE_VALUES") {
-        require(!num(MI, "flags") && Groups.size() == 1 && Defs.size() >= 2,
-                "invalid vector unmerge");
+        requireModel(!num(MI, "flags") && Groups.size() == 1 &&
+                         Defs.size() >= 2,
+                     "unsupported vector unmerge");
         auto Src = rewriteShape(ArgTypes[0], MaxWidth);
-        require(Src.Count > 1 &&
-                    Src.Count * Src.Width ==
-                        Defs.size() * Result.Count * Result.Width &&
-                    (Result.Count == 1 || Src.Width == Result.Width),
-                "invalid vector unmerge shape");
+        requireModel(Src.Count > 1 &&
+                         Src.Count * Src.Width ==
+                             Defs.size() * Result.Count * Result.Width &&
+                         (Result.Count == 1 || Src.Width == Result.Width),
+                     "unsupported vector unmerge shape");
         if (Src.Width % Result.Width && Result.Width % Src.Width)
           unsupportedRewrite("unaligned vector unmerge");
         auto Parts =
             regroupLanes(Nodes, arr(Groups[0]), Src.Width, Result.Width);
         unsigned K = 0;
         for (auto [I, Def] : llvm::enumerate(Defs)) {
-          require(Widths[I] == Widths[0], "unmerge element width");
+          requireModel(Widths[I] == Widths[0], "unmerge element width");
           A Lanes;
           for (unsigned J = 0; J < Result.Count; ++J)
             Lanes.push_back(Parts[K++]);
@@ -2176,19 +2225,20 @@ static A lowerRewrite(const O &Function, const RewriteSide &Side,
       continue;
     }
     if (Buffer) {
-      require(!num(MI, "flags") && (Op != "G_UNMERGE_VALUES" || WordResults),
-              "invalid buffer result or flags");
+      requireModel(!num(MI, "flags") &&
+                       (Op != "G_UNMERGE_VALUES" || WordResults),
+                   "unsupported buffer result or flags");
       Ref = lowerBuffer(Op, Out, ArgTypes, Widths, Args, Nodes);
     } else if (Op == "G_IMPLICIT_DEF" && !GFX1100) {
       if (num(MI, "flags") || Defs.size() != 1 || !Args.empty())
-        unsupportedRewrite("invalid implicit definition");
+        unsupportedRewrite("unsupported implicit definition");
       Ref = appendScalar(Nodes, Op, Widths, Args);
     } else if (Op == "G_ANYEXT" && !GFX1100) {
       // Keep the choice visible until a quantified theorem matches both
       // complete roots. Never pass this node to the deterministic decoder.
       if (num(MI, "flags") || Defs.size() != 1 || ArgTypes.size() != 1 ||
           rewriteWidth(ArgTypes.front()) >= Result.Width)
-        unsupportedRewrite("invalid G_ANYEXT");
+        unsupportedRewrite("unsupported G_ANYEXT");
       Ref = appendScalar(Nodes, Op, Widths, Args);
     } else if (Op == "G_ANYEXT") {
       // GMIR.paddedMask allows a zero fill only if every use overwrites
@@ -2205,12 +2255,13 @@ static A lowerRewrite(const O &Function, const RewriteSide &Side,
                arr(Args[0])[0] == "lit") {
       const auto &Lit = arr(Args[0]);
       APInt Bits(integer(Lit[1]), *Lit[2].getAsString(), 16);
-      require(Bits.getBitWidth() < Result.Width, "invalid constant extension");
+      requireModel(Bits.getBitWidth() < Result.Width,
+                   "unsupported constant extension");
       Ref = A{"lit", Result.Width, hexBits(Bits.zext(Result.Width))};
     } else if (Op == "G_CONSTANT") {
-      require(!num(MI, "flags") && Operands.size() == 2 &&
-                  num(obj(Operands[1]), "width") == integer(Widths[0]),
-              "invalid rewrite constant");
+      requireModel(!num(MI, "flags") && Operands.size() == 2 &&
+                       num(obj(Operands[1]), "width") == integer(Widths[0]),
+                   "unsupported rewrite constant");
       Ref = A{"lit", Widths[0],
               hexBits(APInt(integer(Widths[0]), str(obj(Operands[1]), "bits"),
                             16))};
@@ -2218,7 +2269,7 @@ static A lowerRewrite(const O &Function, const RewriteSide &Side,
       if (!GFX1100 || Defs.size() != 1 || num(MI, "flags") || Out != "i32" ||
           ArgTypes.size() != 1 || ArgTypes.front() != "i32" ||
           Operands.size() != (LaneRead ? 3 : 2))
-        unsupportedRewrite("invalid lane read");
+        unsupportedRewrite("unsupported lane read");
       if (LaneRead && (obj(Operands[1]).getInteger("intrinsicID") !=
                            Intrinsic::amdgcn_readfirstlane ||
                        obj(Operands[1]).getString("intrinsic") !=
@@ -2229,19 +2280,19 @@ static A lowerRewrite(const O &Function, const RewriteSide &Side,
           LaneRead ? "G_INTRINSIC_CONVERGENT:llvm.amdgcn.readfirstlane" : Op,
           Widths, Args);
     } else if (Op == "G_INTRINSIC" && scalarOp(MI) == "G_ORC_B") {
-      require(
+      requireModel(
           !GFX1100 && Defs.size() == 1 && Args.size() == 1 &&
               (Out == "i32" || Out == "s32" || Out == "i64" || Out == "s64") &&
               (ArgTypes.front().starts_with("i") ||
                ArgTypes.front().starts_with("s")) &&
               ArgTypes.front().drop_front() == Out.drop_front(),
-          "invalid ORC.B type or target");
+          "unsupported ORC.B type or target");
       Ref = appendScalar(Nodes, "G_ORC_B", Widths, Args);
     } else if (Op == "G_INTRINSIC") {
       require(GFX1100, "missing target declaration for intrinsic");
-      require(Defs.size() == 1 && !num(MI, "flags") &&
-                  Operands.size() == Args.size() + 2,
-              "invalid intrinsic operands or flags");
+      requireModel(Defs.size() == 1 && !num(MI, "flags") &&
+                       Operands.size() == Args.size() + 2,
+                   "unsupported intrinsic operands or flags");
       // MIRParser resolves the intrinsic ID. The hook records LLVM's base
       // name for that ID. AMDGCN.decode checks the overload and signature.
       auto Name = str(obj(Operands[1]), "intrinsic");
@@ -2249,7 +2300,7 @@ static A lowerRewrite(const O &Function, const RewriteSide &Side,
            Name == "llvm.amdgcn.cvt.pk.bf8.f32") &&
           (Out != "i32" ||
            ArgTypes != ArrayRef<StringRef>({"f32", "f32", "i32", "i32"})))
-        unsupportedRewrite("invalid packed conversion signature");
+        unsupportedRewrite("unsupported packed conversion signature");
       if (!ArgTypes.empty() && rewriteWidth(ArgTypes.front()) == 16)
         require(ArgTypes.front() == "f16", "ambiguous intrinsic format");
       Ref = appendScalar(
@@ -2258,21 +2309,26 @@ static A lowerRewrite(const O &Function, const RewriteSide &Side,
     } else if (Op == "G_BITCAST" || Op == "COPY" ||
                Op == "G_CONSTANT_FOLD_BARRIER") {
       auto ResultType = Side.Types.at(*Defs.front().getAsString());
-      require(!num(MI, "flags") && Defs.size() == 1 && Args.size() == 1 &&
-                  rewriteShape(ArgTypes[0], MaxWidth).Width ==
-                      integer(Widths[0]) &&
-                  ((Op == "G_BITCAST") == (ArgTypes[0] != ResultType)),
-              "invalid scalar copy or bitcast");
+      requireModel(!num(MI, "flags") && Defs.size() == 1 && Args.size() == 1 &&
+                       rewriteShape(ArgTypes[0], MaxWidth).Width ==
+                           integer(Widths[0]) &&
+                       ((Op == "G_BITCAST") == (ArgTypes[0] != ResultType)),
+                   "unsupported scalar copy or bitcast");
       Ref = Args[0];
     } else {
       auto Code = scalarOp(MI);
       unsigned Flags = num(MI, "flags");
+      // A combine can copy the flags of an instruction to another opcode, for
+      // example nsw from G_ADD to G_SELECT. LLVM accepts this MIR, and a flag
+      // without a model can make the result poison. So do not drop it.
       if (Code.empty() || !StringRef(Op).starts_with("G_") ||
           Op == "G_IMPLICIT_DEF" || Op == "G_FREEZE")
-        unsupportedRewrite("unsupported standalone operation " + Op);
+        unsupportedRewrite((Flags ? "unsupported standalone flags on "
+                                  : "unsupported standalone operation ") +
+                           Op);
       // Standalone rewrites do not inherit legalization flags.
-      require(Op != "G_OR" || !(num(MI, "flags") & MachineInstr::FmNoNans),
-              "invalid floating-point flag on integer OR");
+      requireModel(Op != "G_OR" || !(Flags & MachineInstr::FmNoNans),
+                   "unsupported floating-point flag on integer OR");
       if (isFPBound(Op)) {
         if (Defs.size() != 1 || !validFPBound(Op, Result.Width, Args) ||
             !Out.starts_with("f") ||
@@ -2299,15 +2355,15 @@ static A lowerRewrite(const O &Function, const RewriteSide &Side,
         NumericBounds.insert(*Defs.front().getAsString());
       }
       if (HasImmediate && Op != "G_IS_FPCLASS") {
-        require(Operands.size() == (Op == "G_INSERT" ? 4 : 3) &&
-                    obj(Operands.back()).getString("imm"),
-                "invalid immediate on " + Op);
+        requireModel(Operands.size() == (Op == "G_INSERT" ? 4 : 3) &&
+                         obj(Operands.back()).getString("imm"),
+                     "unsupported immediate on " + Op);
         Code += ":" + str(obj(Operands.back()), "imm");
       }
       if (Op == "G_FCMP") {
-        require(Operands.size() == 4 &&
-                    obj(Operands[1]).getInteger("predicate"),
-                "invalid floating predicate");
+        requireModel(Operands.size() == 4 &&
+                         obj(Operands[1]).getInteger("predicate"),
+                     "unsupported floating predicate");
         unsigned Pred = num(obj(Operands[1]), "predicate");
         // scalarOp encodes a numeric program predicate. Decode.instruction
         // requires a name and has no fast-math operand.
@@ -2326,14 +2382,14 @@ static A lowerRewrite(const O &Function, const RewriteSide &Side,
           StringRef(Op).starts_with("G_F") && Op != "G_FSHL" && Op != "G_FSHR";
       if (Op == "G_FLDEXP" || Op == "G_FFREXP") {
         bool Split = Op == "G_FFREXP";
-        require(ArgTypes.size() == (Split ? 1 : 2) &&
-                    Defs.size() == (Split ? 2 : 1),
-                "invalid floating scale arity");
+        requireModel(ArgTypes.size() == (Split ? 1 : 2) &&
+                         Defs.size() == (Split ? 2 : 1),
+                     "unsupported floating scale arity");
         CheckFormat(ArgTypes.front());
         auto Exponent =
             Split ? Side.Types.at(*Defs[1].getAsString()) : ArgTypes[1];
-        require(Exponent.starts_with("i") || Exponent.starts_with("s"),
-                "expected integer exponent");
+        requireModel(Exponent.starts_with("i") || Exponent.starts_with("s"),
+                     "expected integer exponent");
       } else if (FP || Op == "G_IS_FPCLASS")
         for (auto Type : ArgTypes)
           CheckFormat(Type);
@@ -2341,7 +2397,7 @@ static A lowerRewrite(const O &Function, const RewriteSide &Side,
           Op == "G_SITOFP" || Op == "G_UITOFP")
         CheckFormat(Side.Types.at(*Defs.front().getAsString()));
       if (Op == "G_UBFX" || Op == "G_SBFX") {
-        require(Args.size() == 3, "invalid bitfield operands");
+        requireModel(Args.size() == 3, "unsupported bitfield operands");
         if (arr(Args[1])[0] != "lit" || arr(Args[2])[0] != "lit")
           unsupportedRewrite("standalone bitfield requires constant bounds");
       }
@@ -2843,9 +2899,61 @@ static SourcePlaces canonicalPlaces(const Canonical &Graph,
   return Places;
 }
 
+// MIRParser does not read the JSON form, so check the names here. An opcode
+// that LLVM has for a target is correct, also if the tool has no model of it.
+static bool isOpcode(const Options &Opt, StringRef Op) {
+  bool Generic = StringSwitch<bool>(Op)
+#undef HANDLE_TARGET_OPCODE
+#undef HANDLE_TARGET_OPCODE_MARKER
+#define HANDLE_TARGET_OPCODE(OPC) .Case(#OPC, true)
+#define HANDLE_TARGET_OPCODE_MARKER(IDENT, OPC)
+#include "llvm/Support/TargetOpcodes.def"
+#undef HANDLE_TARGET_OPCODE
+#undef HANDLE_TARGET_OPCODE_MARKER
+                     // The name of this tool for an intrinsic of RISC-V.
+                     .Case("G_ORC_B", true)
+                     .Default(false);
+  if (Generic)
+    return true;
+  // Only mir-llc has the instruction tables of the targets.
+  auto Source = Opt.tmp / "opcode.mir", Output = Opt.tmp / "opcode.txt",
+       Log = Opt.tmp / "opcode.log";
+  fs::remove(Source);
+  save(Source, "---\nname: f\n...\n");
+  std::string Error;
+  int Status = runCommand(
+      {(Opt.bin / "mir-llc").string(), "-run-pass=none",
+       "-mir-value-tracking=index", "-mir-infer-index-target",
+       ("-mir-find-opcode=" + Op).str(), Source.string(), "-o", "/dev/null"},
+      Output, {}, 180, Log, Error);
+  auto Answer = Status ? std::string() : readFile(Output.native());
+  require(Answer == "known\n" || Answer == "unknown\n",
+          "cannot read the opcodes of LLVM: " +
+              describeCrash("mir-llc", Status, Error, 180));
+  return Answer == "known\n";
+}
+
+// LLVM has no other words for a predicate.
+static void checkPredicate(StringRef Op) {
+  auto [Name, Word] = Op.split(':');
+  bool Integer = Name == "G_ICMP";
+  if (!Integer && Name != "G_FCMP")
+    return;
+  bool Words[2] = {false, false};
+  for (unsigned P = CmpInst::FIRST_FCMP_PREDICATE;
+       P <= CmpInst::LAST_FCMP_PREDICATE; ++P)
+    Words[0] |= CmpInst::getPredicateName(CmpInst::Predicate(P)) == Word;
+  for (unsigned P = CmpInst::FIRST_ICMP_PREDICATE;
+       P <= CmpInst::LAST_ICMP_PREDICATE; ++P)
+    Words[1] |= CmpInst::getPredicateName(CmpInst::Predicate(P)) == Word;
+  require(Words[0] || Words[1], "unknown predicate in " + Op);
+  requireModel(Words[Integer],
+               "unsupported predicate of the other kind on " + Name);
+}
+
 // Numeric JSON is a named scalar SSA dialect. Resolve references separately
 // for each side before interning the observable DAG, just as for MIR input.
-static O bindJSONRewrite(StringRef Text, bool Reverse,
+static O bindJSONRewrite(const Options &Opt, StringRef Text, bool Reverse,
                          SourcePlaces &Statement) {
   if (Text.size() > 65536)
     unsupportedRewrite("rewrite too large: the maximum is 65536 bytes for the "
@@ -2909,7 +3017,8 @@ static O bindJSONRewrite(StringRef Text, bool Reverse,
   };
   auto Width = [](const V &Value) {
     unsigned W = integer(Value);
-    require(W, "expected positive width");
+    // No scalar type of LLVM has a larger width.
+    require(W && W <= 65535, "invalid width " + Twine(W));
     if (W > 256)
       unsupportedRewrite("width above 256: " + utostr(W));
     return W;
@@ -2988,8 +3097,10 @@ static O bindJSONRewrite(StringRef Text, bool Reverse,
         Width(W);
       if (Op == "G_LOAD" || Op == "G_STORE")
         unsupportedRewrite(("unsupported rewrite effect " + Op).str());
+      require(isOpcode(Opt, Op.split(':').first), "unknown operation " + Op);
       if (!Op.starts_with("G_"))
         unsupportedRewrite(("unsupported opcode " + Op).str());
+      checkPredicate(Op);
       A Args;
       for (const auto &Arg : arr(Stmt[3]))
         Args.push_back(Ref(Arg, Side));
@@ -3069,8 +3180,9 @@ static O bindJSONRewrite(StringRef Text, bool Reverse,
                    3)
             .Cases({"masks", "srange", "urange", "udivfits", "sdivfits"}, 4)
             .Default(0);
-    if (!Size)
-      unsupportedRewrite(("unsupported guard " + Op).str());
+    // The conjunction is a list. Only its first member is a fact.
+    requireModel(Op != "and" || G.size() != 3, "unsupported guard " + Op);
+    require(Size, "unsupported guard " + Op);
     require(G.size() == Size, "guard shape: " + Op + " expects " +
                                   Twine(Size - 1) + " arguments");
     unsigned I = Input(G[1]);
@@ -3107,7 +3219,7 @@ static O bindRewrite(const Options &Opt, StringRef Text, bool Reverse,
   DiagnosticPlace Scope;
   SourceMap Map(Text);
   if (Text.ltrim().starts_with("{")) {
-    auto Binding = bindJSONRewrite(Text, Reverse, Statement);
+    auto Binding = bindJSONRewrite(Opt, Text, Reverse, Statement);
     return selectRewriteProof(Opt, std::move(Binding), Statement);
   }
   if (Text.ltrim().starts_with("interleave ") ||
@@ -3238,7 +3350,7 @@ static O bindRewrite(const Options &Opt, StringRef Text, bool Reverse,
       if (Rule.Conditions.size() != 1 || Name != "quietpayload" ||
           !Second.consume_back(")") || Rule.Inputs.size() != 2 ||
           First.trim() != Rule.Inputs[0] || Second.trim() != Rule.Inputs[1])
-        unsupportedRewrite("invalid bfloat payload premise");
+        unsupportedRewrite("unsupported bfloat payload premise");
       Guard = A{"quietpayload", 0, 1};
       DiagnosticPlace::clear();
     }
@@ -3385,6 +3497,7 @@ static O bindRewrite(const Options &Opt, StringRef Text, bool Reverse,
     unsupportedRewrite("too many instructions: the maximum is 64 scalar "
                        "operations on both sides");
   Statement = canonicalPlaces(Graph, Places.Nodes);
+  Statement.Checked = true;
   Statement.Facts = std::move(Places.Facts);
   (*Dag.getAsObject())["guard"] = std::move(Guard);
   O Binding{{"dag", std::move(Dag)}, {"inputs", std::move(Names)}};
@@ -3566,7 +3679,15 @@ RewriteFunctions rewriteFunctions(StringRef Text) {
     return Decline("target line");
   Rule.Conditions.append(Facts);
   Rule.ConditionLines.append(FactLines);
+  // The model of a function ignores nnan on an integer OR, because the lowering
+  // of G_FCOPYSIGN writes it. LLVM can take from the flag that the result is
+  // not a NaN. So a file that adds the flag must not get a verdict without it.
+  static const Regex NoNaNOr(
+      "=([[:space:]]+[a-z]+)*[[:space:]]+nnan"
+      "([[:space:]]+[a-z]+)*[[:space:]]+G_OR[[:space:]]");
   for (auto &Side : Rule.Sides) {
+    if (NoNaNOr.match(Side.Body))
+      return Decline("nnan on an integer OR");
     for (auto [Name, Type] : Side.Types)
       if (StringRef(Type).contains("vscale"))
         return Decline("scalable type " + Type);

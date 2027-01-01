@@ -166,7 +166,7 @@ ret %e
             self.path.write_text(bad)
             self.assertEqual(self.cli("check",self.path,code=3)["status"],"UNSUPPORTED")
         self.path.write_text(text.replace("i48","i47"))
-        self.cli("check",self.path,code=2)
+        self.cli("check",self.path,code=3)
         self.path.write_text((EX/"ptrmask-p8.mir").read_text().replace("-281474976710656","0"))
         self.write_certificate(self.evidence(self.path, "REFUTED")["certificate"])
         self.assertEqual(self.cli("replay", self.path)["status"], "REFUTED")
@@ -182,7 +182,7 @@ ret %e
         for width in (0,65):
             text = (EX/"bfe-width.mir").read_text().replace("i32 0, i32 64",f"i32 0, i32 {width}")
             self.path.write_text(text)
-            self.cli("check",self.path,code=2)
+            self.cli("check",self.path,code=3)
 
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -253,9 +253,12 @@ ret %1, %2 ; keep both
                     (s,t), = self.cli("eval", self.path, "--inputs", assignment_file)["outputs"]
                     self.assertNotEqual(t, "poison")
                     self.assertEqual(s, t if x == good else "poison")
-        for op in ("nuw nuw G_ADD", "inbounds G_ADD", "exact G_ADD", "samesign G_ADD"):
+        # Only a repeated flag is an error. LLVM accepts each flag on each instruction, and its combiners write such
+        # MIR: the fold of "nuw nsw G_ADD" into a select of constants gives "nuw nsw G_SELECT". So the other files are
+        # correct, and the tool has no model of them.
+        for op, code in [("nuw nuw G_ADD", 2), ("inbounds G_ADD", 3), ("exact G_ADD", 3), ("samesign G_ADD", 3)]:
             self.path.write_text(f"%r:_(i8) = {op} %x(i8), i8 1\nret %r\n=>\nret %x\n")
-            self.cli("check", self.path, code=2)
+            self.cli("check", self.path, code=code)
 
     @real_library_check
     def test_flag_direction(self):
@@ -663,9 +666,9 @@ ret %r
                          [["fffffff8"]*2])
         for old, new, code in [("G_PTRMASK", "G_ADD", 2), ("p0", "p1", 3),
                                ("G_INTTOPTR %x(i32)", "G_CONSTANT i64 0", 2),
-                               ("i64 -4", "i32 -4", 2), ("G_PTRTOINT", "G_INTTOPTR", 2),
+                               ("i64 -4", "i32 -4", 3), ("G_PTRTOINT", "G_INTTOPTR", 2),
                                ("ret %r\n=>", "ret %q\n=>", 2),
-                               ("G_PTRMASK", "nsw G_PTR_ADD", 2),
+                               ("G_PTRMASK", "nsw G_PTR_ADD", 3),
                                ("G_PTRMASK", "inbounds G_PTR_ADD", 3)]:
             self.path.write_text(text.replace(old, new))
             self.cli("check", self.path, code=code)
@@ -674,9 +677,6 @@ ret %r
         for stmt in ("%r:_(i32) = G_BITCAST %x(i32)",
                      "%r:_(<2  x i8>) = G_BITCAST %x(<2 x i8>)",
                      "%r:_(i32) = G_ADD %x(i32), %y(f32)",
-                     "%r:_(p0) = G_PTRMASK %p(p0), %m(f64)",
-                     "%r:_(f64) = G_PTRTOINT %p(p0)",
-                     "%r:_(<2 x p0>) = G_INTTOPTR %x(<2 x f64>)",
                      "%r:_(i32) = G_UMULL i16 2, %x(f16)",
                      "%r:_(i32) = G_SMULL i16 2, %x(f16)",
                      "%r:_(s16) = G_SMULL %x(i8), %x",
@@ -690,6 +690,13 @@ ret %r
             with self.subTest(stmt=stmt):
                 self.path.write_text(f"{stmt}\nret %r\n=>\n{stmt}\nret %r\n")
                 self.assertEqual(self.cli("check",self.path,code=2)["status"], "INVALID_INPUT")
+        # The verifier of LLVM accepts these types.
+        for stmt in ("%r:_(p0) = G_PTRMASK %p(p0), %m(f64)",
+                     "%r:_(f64) = G_PTRTOINT %p(p0)",
+                     "%r:_(<2 x p0>) = G_INTTOPTR %x(<2 x f64>)"):
+            with self.subTest(stmt=stmt):
+                self.path.write_text(f"{stmt}\nret %r\n=>\n{stmt}\nret %r\n")
+                self.assertEqual(self.cli("check",self.path,code=3)["status"], "UNSUPPORTED")
         for stmt in ("%r:_(f32) = G_BITCAST %x(i32)",
                      "%r:_(<2 x i16>) = G_BITCAST %x(<2 x f16>)",
                      "%r:_(s32) = G_ADD %x(i32), %y(s32)",
@@ -838,10 +845,12 @@ ret %r, %c, %a
             self.path.write_text(changed)
             self.assertEqual(self.cli("check", self.path, code=3)["status"], "UNSUPPORTED")
             self.reject(dict(cert, rewrite=changed))
-        for bad in [text.split("\n",1)[1], text.replace("intrinsic(@", "intrinsic("),
-                    text.replace("), %x, %y", "), %x")]:
+        for bad in [text.split("\n",1)[1], text.replace("intrinsic(@", "intrinsic(")]:
             self.path.write_text(bad)
             self.assertEqual(self.cli("check", self.path, code=2)["status"], "INVALID_INPUT")
+        # LLVM does not count the operands of an intrinsic in MIR.
+        self.path.write_text(text.replace("), %x, %y", "), %x"))
+        self.assertEqual(self.cli("check", self.path, code=3)["status"], "UNSUPPORTED")
 
     @real_library_check
     def test_intrinsic_signedness(self):
@@ -1179,7 +1188,7 @@ ret i32 255
         self.assertEqual(self.cli("eval", case, "--inputs", self.path)["outputs"][0][0],
                          "000000ff0000ff00")
         case.write_text(case.read_text().replace("i64", "i16"))
-        self.assertEqual(self.cli("check", case, code=2)["status"], "INVALID_INPUT")
+        self.assertEqual(self.cli("check", case, code=3)["status"], "UNSUPPORTED")
         case.write_text((EX/"min3-known.mir").read_text().replace("%x, %y, %z", "%x, %y"))
         self.assertEqual(self.cli("check", case, code=2)["status"], "INVALID_INPUT")
 

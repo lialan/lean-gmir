@@ -39,11 +39,27 @@ static cl::opt<std::string> Tracking("mir-value-tracking", cl::Hidden);
 // backends. Let MIRParser check the entire file under the unique match.
 static cl::opt<bool> InferIndexTarget("mir-infer-index-target", cl::Hidden);
 static cl::opt<bool> IndexDump("mir-index-dump", cl::Hidden);
+// Only tell if a target of this build has an opcode with this name.
+static cl::opt<std::string> FindOpcode("mir-find-opcode", cl::Hidden);
 static bool InferredTarget;
 static bool GenericDump;
 static std::optional<DataLayout> DeclaredLayout;
 
+[[noreturn]] static void findOpcode(StringRef Name) {
+  bool Found = false;
+  for (const Target &T : TargetRegistry::targets()) {
+    std::unique_ptr<MCInstrInfo> MII(T.createMCInstrInfo());
+    for (unsigned I = 0, E = MII ? MII->getNumOpcodes() : 0; I < E; ++I)
+      Found |= MII->getName(I) == Name;
+  }
+  outs() << (Found ? "known\n" : "unknown\n");
+  outs().flush();
+  std::_Exit(0);
+}
+
 static StringRef inferIndexTarget(StringRef Text, StringRef Layout) {
+  if (!FindOpcode.empty())
+    findOpcode(FindOpcode);
   if (!Layout.empty()) {
     auto Parsed = DataLayout::parse(Layout);
     if (!Parsed)

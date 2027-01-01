@@ -81,22 +81,22 @@ cases = {
     # The Lean decoder answers "unsupported", "cast", "select" and "arity".
     "unsupported": (both("%r:_(f32) = G_FADD %x(f32), %y(f32)\nret %r\n"), "UNSUPPORTED",
                     "no scalar semantics: G_FADD with operand types f32, f32 and result type f32 at line 1"),
-    "cast": (both("%r:_(f32) = G_FSQRT %x(f32)\nret %r\n"), "INVALID_INPUT",
+    "cast": (both("%r:_(f32) = G_FSQRT %x(f32)\nret %r\n"), "UNSUPPORTED",
              "no scalar semantics: G_FSQRT with operand type f32 and result type f32 at line 1"),
     "cast-width": (statements([["%s", "G_TRUNC", [32], ["%b"]]], "%s"), "INVALID_INPUT",
                    "invalid cast widths: G_TRUNC with operand width 8 and result width 32 in source statement 1"),
     "cast-source": bad_cast("source"),
     "cast-target": bad_cast("target"),
-    "select": (both("; comment\n%r:_(f32) = G_FMA %x(f32), %y(f32), %z(f32)\nret %r\n"), "INVALID_INPUT",
+    "select": (both("; comment\n%r:_(f32) = G_FMA %x(f32), %y(f32), %z(f32)\nret %r\n"), "UNSUPPORTED",
                "no scalar semantics: G_FMA with operand types f32, f32, f32 and result type f32 at line 2"),
     "arity": (statements([["%s", "G_ADD", [32], ["%x"] * 4]], "%s"), "INVALID_INPUT",
               "invalid operand count 4, expected 2: G_ADD with operand widths 32, 32, 32, 32 "
               "and result width 32 in source statement 1"),
-    # The decoder knows these opcodes. Only the count or the width is wrong.
-    "select-operands": (statements([["%s", "G_SELECT", [32], ["%x"] * 2]], "%s"), "UNSUPPORTED",
+    # The decoder knows these opcodes. Only the count or the width is wrong. A wrong count is an error in the file.
+    "select-operands": (statements([["%s", "G_SELECT", [32], ["%x"] * 2]], "%s"), "INVALID_INPUT",
                         "invalid operand count 2, expected 3: G_SELECT with operand widths 32, 32 "
                         "and result width 32 in source statement 1"),
-    "result-count": (statements([["%s", "G_UADDO", [32], ["%x"] * 2]], "%s"), "UNSUPPORTED",
+    "result-count": (statements([["%s", "G_UADDO", [32], ["%x"] * 2]], "%s"), "INVALID_INPUT",
                      "invalid result count 1, expected 2: G_UADDO with operand widths 32, 32 "
                      "and result width 32 in source statement 1"),
     "conversion-width": (both("%r:_(f32) = G_SITOFP %x(i128)\nret %r\n"), "UNSUPPORTED",
@@ -124,6 +124,48 @@ cases = {
                    "unsupported value fact NewFact at line 1: ret %x(i32) NewFact:1"),
     "guard-name": ("inputs %x:_(i8)\npre frob(%x, 1)\nret %x\n=>\nret %x\n", "INVALID_INPUT",
                    "unsupported guard frob at line 2: pre frob(%x, 1)"),
+    "flag-twice": (both("%r:_(i8) = nuw nuw G_ADD %x(i8), %y(i8)\nret %r\n"), "INVALID_INPUT",
+                   "duplicate or malformed flag nuw at line 1: %r:_(i8) = nuw nuw G_ADD %x(i8), %y(i8)"),
+    # LLVM accepts each flag and each predicate on each opcode, and a combine can copy the flags of an instruction to
+    # another opcode (CombinerHelper::applyFoldBinOpIntoSelect). So these files are correct, but they have no model.
+    "flag-pointer": (both("%r:_(i8) = inbounds G_ADD %x(i8), %y(i8)\nret %r\n"), "UNSUPPORTED",
+                     "unsupported standalone flags on G_ADD with operand types i8, i8 and result type i8 at line 1"),
+    "flag-vector": (both("%r:_(<2 x i8>) = exact G_ADD %x(<2 x i8>), %y(<2 x i8>)\nret %r\n"), "UNSUPPORTED",
+                    "unsupported standalone flags on G_ADD with operand types <2 x i8>, <2 x i8> and result type <2 x i8> at line 1"),
+    "flag-target": ("ret %x(i8)\n=>\n%r:_(i16) = nneg G_SEXT %x(i8)\n%t:_(i8) = G_TRUNC %r\nret %t\n", "UNSUPPORTED",
+                    "unsupported standalone flags on G_SEXT with operand type i8 and result type i16 at line 3"),
+    "flag-select": ("inputs %c:_(i1), %x:_(i8), %y:_(i8)\n"
+                    "%r:_(i8) = G_SELECT %c, %x, %y\nret %r\n=>\n%r:_(i8) = nuw nsw G_SELECT %c, %x, %y\nret %r\n", "UNSUPPORTED",
+                    "unsupported standalone flags on G_SELECT with operand types i1, i8, i8 and result type i8 at line 5"),
+    "flag-median": ("%r:_(i32) = G_AMDGPU_SMED3 %x(i32), %y(i32), %z(i32)\nret %r\n=>\n"
+                    "%r:_(i32) = nsw G_AMDGPU_SMED3 %x(i32), %y(i32), %z(i32)\nret %r\n", "UNSUPPORTED",
+                    "unsupported standalone flags on G_AMDGPU_SMED3 with operand types i32, i32, i32 and result type i32 at line 4"),
+    # The path of gmir diff ignores this flag, so it does not get the file.
+    "flag-or": ("%r:_(i32) = G_OR %x(i32), i32 2143289344\nret %r\n=>\n"
+                "%r:_(i32) = nnan G_OR %x(i32), i32 2143289344\nret %r\n", "UNSUPPORTED",
+                "unsupported floating-point flag on integer OR: G_OR with operand types i32, i32 and result type i32 at line 4"),
+    "predicate-float": ("inputs %x:_(i8), %y:_(i8)\n" + both("%r:_(i1) = G_ICMP floatpred(oeq), %x(i8), %y\nret %r\n"), "UNSUPPORTED",
+                        "unsupported predicate of the other kind on G_ICMP with operand types i8, i8 and result type i1 at line 2"),
+    "predicate-integer": ("inputs %x:_(f32), %y:_(f32)\n" + both("%r:_(i1) = G_FCMP intpred(eq), %x(f32), %y\nret %r\n"), "UNSUPPORTED",
+                          "unsupported predicate of the other kind on G_FCMP with operand types f32, f32 and result type i1 at line 2"),
+    # No scalar type of LLVM has this width.
+    "width-llvm": (both("%r:_(i70000) = G_ADD %x(i70000), %y(i70000)\nret %r\n"), "INVALID_INPUT",
+                   "invalid scalar width 70000 at line 1: %r:_(i70000) = G_ADD %x(i70000), %y(i70000)"),
+    "json-opcode": (statements([["%s", "G_FOO", [32], ["%x"] * 2]], "%s"), "INVALID_INPUT",
+                    "unknown operation G_FOO in source statement 1"),
+    "json-target-opcode": (statements([["%s", "G_AMDGPU_FOO", [32], ["%x"] * 2]], "%s"), "INVALID_INPUT",
+                           "unknown operation G_AMDGPU_FOO in source statement 1"),
+    "json-plain-opcode": (statements([["%s", "FOO", [32], ["%x"] * 2]], "%s"), "INVALID_INPUT",
+                          "unknown operation FOO in source statement 1"),
+    # AArch64 has this opcode.
+    "json-zip": (statements([["%s", "G_ZIP1", [32], ["%x"] * 2]], "%s"), "UNSUPPORTED",
+                 "no scalar semantics: G_ZIP1 with operand widths 32, 32 and result width 32 in source statement 1"),
+    "json-predicate": (statements([["%s", "G_ICMP:foo", [1], ["%x"] * 2]], "%s"), "INVALID_INPUT",
+                       "unknown predicate in G_ICMP:foo in source statement 1"),
+    "json-width": (statements([["%s", "G_ADD", [70000], ["%x"] * 2]], "%s"), "INVALID_INPUT",
+                   "invalid width 70000: G_ADD in source statement 1"),
+    "json-cast": (statements([["%s", "G_FSQRT", [32], ["%x"]]], "%s"), "UNSUPPORTED",
+                  "no scalar semantics: G_FSQRT with operand width 32 and result width 32 in source statement 1"),
     # A bfloat infinity is 0x7f80. The class test in Lean reads 16 bits as IEEE half, where 0x7f80 is a NaN.
     "class-bfloat": ("inputs %x:_(bf16)\npre fpclasses(%x, 516)\n%b:_(i16) = G_BITCAST %x(bf16)\n"
                      "%m:_(i16) = G_AND %b, i16 0x7fff\n%r:_(i1) = G_ICMP intpred(eq), %m(i16), i16 0x7f80\nret %r\n"

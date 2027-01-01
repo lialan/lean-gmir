@@ -144,17 +144,19 @@ def check_inputs():
         "unsupported intrinsic: G_INTRINSIC @llvm.amdgcn.rcp with operand type i32 "
         "and result type i32 at line 10")
     malformed.write_text(intrinsic.replace("), %x, %y", "), %x"))
-    assert run("check", malformed, code=2) == {
-        "status": "INVALID_INPUT",
-        "reason": "invalid intrinsic signature: G_INTRINSIC @llvm.amdgcn.mul.i24 "
+    assert run("check", malformed, code=3) == {
+        "status": "UNSUPPORTED",
+        "reason": "unsupported intrinsic signature: G_INTRINSIC @llvm.amdgcn.mul.i24 "
                   "with operand type i32 and result type i64 at line 4"}
     orc = (examples / "orc-b.mir").read_text()
     assert run("check", examples / "orc-b.mir")["dag"]["nodes"][0] == [
         "G_ORC_B", [32], [["in", 0, 32]]]
     Path("wrong-byte.mir").write_text(orc.replace("0000ff00", "00000000"))
     Path("wrong-sign.mir").write_text(intrinsic.replace("mulhi.i24", "mulhi.u24"))
+    malformed.write_text(intrinsic.split("\n", 1)[0] + "\n" + orc)
+    result = run("check", malformed, code=3)
+    assert result["status"] == "UNSUPPORTED" and "unsupported ORC.B type or target" in result["reason"]
     for text, reason in (
-        (intrinsic.split("\n", 1)[0] + "\n" + orc, "invalid ORC.B type or target"),
         (intrinsic.split("\n", 1)[1], "missing target"),
         (intrinsic.replace("target ", "target x\ntarget "), "invalid target"),
         (rule.read_text().replace("nuw", "nuw nuw"), "duplicate"),
@@ -382,7 +384,7 @@ def buffer_inputs():
         bad.write_text(unsupported)
         assert run("check", bad, code=3)["status"] == "UNSUPPORTED"
     bad.write_text(text.replace("i48", "i47"))
-    assert run("check", bad, code=2)["status"] == "INVALID_INPUT"
+    assert run("check", bad, code=3)["status"] == "UNSUPPORTED"
     wide = (examples / "ptrmask-p8.mir").read_text()
     Path("bad-mask.mir").write_text(wide.replace("-281474976710656", "0"))
     args = Path("inputs.json")
@@ -458,9 +460,11 @@ def scale_inputs():
     args.write_text(json.dumps({"%x": "ff800001", "%s": "ffff"}))
     result = run("eval", examples / "ldexp-sext.mir", "--inputs", args)
     assert result["outputs"] == [["ff800001"] * 2], result
-    for invalid in (scale.replace("i16", "f16"), split.replace("f16", "s16")):
-        Path("invalid-scale.mir").write_text(invalid)
-        assert run("check", "invalid-scale.mir", code=2)["status"] == "INVALID_INPUT"
+    # The verifier of LLVM accepts an exponent of a floating-point type. Only this tool needs a format for s16.
+    for text, status, code in ((scale.replace("i16", "f16"), "UNSUPPORTED", 3),
+                               (split.replace("f16", "s16"), "INVALID_INPUT", 2)):
+        Path("invalid-scale.mir").write_text(text)
+        assert run("check", "invalid-scale.mir", code=code)["status"] == status
 
     # Two independent target choices cannot both match a repeated exponent.
     site = "%m:_(f16), %e:_(i16) = G_FFREXP %x"

@@ -1112,16 +1112,9 @@ struct RewriteRun : ProofRun {
     return Row;
   }
 
-  // The rewrite path has no semantics for this file. It calls some operations
-  // without a scalar meaning an invalid input, although LLVM accepts them.
+  // The rewrite path has no semantics for this file.
   static bool lacksSemantics(const O &Error) {
-    auto Status = Error.getString("status");
-    auto Reason = Error.getString("reason").value_or("");
-    return Status == "UNSUPPORTED" ||
-           (Status == "INVALID_INPUT" &&
-            (Reason.starts_with("no scalar semantics: ") ||
-             Reason.starts_with("unsupported vector reduction: ") ||
-             Reason.starts_with("unsupported standalone operation ")));
+    return Error.getString("status") == "UNSUPPORTED";
   }
 
   // Add the reason of the function path to a rejection of the rewrite path. A

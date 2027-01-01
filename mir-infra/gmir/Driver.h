@@ -51,6 +51,9 @@ struct Options {
 int runBatch(Options &Opt, std::vector<unsigned> Numbers);
 std::string hexBits(const APInt &Bits);
 [[noreturn]] void unsupportedRewrite(StringRef Reason);
+// A check of an instruction that the parser and the verifier of LLVM accepted.
+// It is not an error in the input, so a refusal is a limit of the tool.
+void requireModel(bool OK, const Twine &Reason);
 O inspectRewrite(const Options &Opt, StringRef Rewrite, StringRef Inputs);
 O bindRewrite(const Options &Opt, StringRef Text, bool Reverse = false);
 O parseInterface(const Options &Opt, StringRef Text);

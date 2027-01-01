@@ -9,8 +9,7 @@ interface.py) and tries the path of gmir diff --interface. These fields tell whi
     functionReason   the reason of the function path, next to the status and the reason of the rewrite path. It is
                      there only if the rewrite path rejects the file and the function path has no verdict.
 
-The rewrite path calls some operations without a scalar meaning INVALID_INPUT, for example G_FSQRT. The function path
-also tries these files.
+The function path tries each file for which the rewrite path has no model, for example a file with G_FSQRT.
 
 A file has no second path if the functions cannot state it: a target line, a scalable type, G_VSCALE, G_FCONSTANT, a
 numeric JSON statement, a policy, an interleave or a banks form, or an instruction that LLVM rejects for the
@@ -29,7 +28,7 @@ from refuted import counterexample
 
 gmir = Path(".lake/build/bin/gmir").resolve()
 examples = Path(__file__).resolve().parents[2] / "examples"
-P, R, U, N, I = "PROVED", "REFUTED", "UNSUPPORTED", "UNKNOWN", "INVALID_INPUT"
+P, R, U, N = "PROVED", "REFUTED", "UNSUPPORTED", "UNKNOWN"
 FLOATS = "inputs %x:_(f32), %y:_(f32)\n"
 BYTES = "inputs %x:_(i8), %y:_(i8)\n"
 SUBTRACT = "%r:_(f32) = nnan ninf nsz G_FSUB %x, %y\nret %r\n=>\n"
@@ -146,7 +145,7 @@ def decided(row, status, name):
 if __name__ == "__main__" and sys.argv[1] == "prove":
     for name, (text, *_) in (CASES | OPEN).items():
         path(name).write_text(text)
-    report = run("verify", *map(path, [*CASES, *OPEN]), "--output", "functions", code=2)
+    report = run("verify", *map(path, [*CASES, *OPEN]), "--output", "functions", code=0)
     rows = dict(zip([*CASES, *OPEN], report["results"], strict=True))
     for name, (_, status) in CASES.items():
         decided(rows[name], status, name)
@@ -164,7 +163,7 @@ if __name__ == "__main__" and sys.argv[1] == "prove":
     assert int(rows["choice-wide"]["witness"][0][1]) >> 127 == 1, rows["choice-wide"]
     for name, (_, reason, other) in OPEN.items():
         row = rows[name]
-        status = {"order": I, "exponent": N}.get(name, U)
+        status = N if name == "exponent" else U
         assert (row["status"], row["reason"], row.get("functionReason")) == (status, reason, other), (name, row)
         assert "path" not in row, (name, row)
     report = run("verify", *map(path, EQUIV), "--equiv", "--explain", "--output", "functions-equiv", code=0)
