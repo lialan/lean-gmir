@@ -37,23 +37,25 @@ def literals (x : Word) : Array Lit := x.map (·.v)
 /-- The old side has a `flip` for each read of a value with `nsz`, and each one can double the paths. If there are many, look
     first for an entry whose difference does not depend on the sign of a zero (`Signs.loose`), and then use all paths. If these
     forms stop at a limit, look for an entry where no added flip reads a zero (`Signs.apart`): there the flips do nothing. If the
-    flips of the operands still make too many paths, they read no zero either (`Signs.numbers`). A query that used all its
+    flips of the operands still make too many paths, they read no zero either (`Signs.numbers`). If `loose` used all its conflicts,
+    the query with all paths has a small limit too (`Signs.short`), and the forms after it follow. Another query that used all its
     conflicts has no repetition in another form. The error names the limit of the queries with the flips. -/
 def withSigns {α : Type} (signs : Bool) (query : Signs → IO α) : IO α := do
   unless signs do return ← query .each
   let mut why := nothing
   let mut last := nothing
-  for form in [Signs.few, .loose, .each, .apart, .numbers] do
-    if form == .each && why != "paths" || form == .numbers && last != "paths" then continue
+  for next in [Signs.few, .loose, .each, .apart, .numbers] do
+    if next == .each && why != "paths" || next == .numbers && last != "paths" then continue
+    let form := if next == .each && last == "conflicts" then .short else next
     match ← (query form).toBaseIO with
     | .ok x => return x
     | .error e =>
       let text := toString e
       unless [nothing, "paths", "conflicts", "circuit size"].contains text do throw e
-      if text == "conflicts" then throw e
+      if text == "conflicts" && form != .loose && form != .short then throw e
       last := text
       match form with
-      | .few | .each =>
+      | .few | .each | .short =>
         if text == nothing then throw e
         why := text
       | _ => pure ()

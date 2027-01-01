@@ -39,9 +39,9 @@ structure Split where
 /-- A `flip` of the old side can make two paths, one for each sign of the zero (`each`, and `few` with a small limit). With
     `loose`, it makes the sign a free bit and no second path. With `apart`, a flip that only the claim of a counterexample has
     (`isAddedFlip`) reads no zero, so it does nothing. With `numbers`, each other `flip` of the old side also reads no zero, unless
-    it reads a constant zero. -/
+    it reads a constant zero. `short` is `each` with a smaller limit of conflicts. -/
 inductive Signs
-  | each | few | loose | apart | numbers
+  | each | few | loose | short | apart | numbers
   deriving BEq
 
 structure State where
@@ -53,10 +53,14 @@ structure State where
   splits : Std.HashMap Word Split := {}
   signs : Signs := .each
 
-/-- The conflicts of the first query. The forms `apart` and `numbers` come after the limits of the others, and the wrong pairs
-    that they decide need at most about 6000. If no entry exists, a query can use all its conflicts, and 400000 take more than a
-    minute. -/
-def State.conflicts (s : State) : Nat := if s.signs == .apart || s.signs == .numbers then 30000 else 400000
+/-- The conflicts of the first query. If no entry exists, a query can use all its conflicts, and 400000 take more than a minute.
+    The smaller limits are about five times the conflicts that the known wrong pairs need, or more: 4417 with `loose`, 3176 with
+    `each` and 6018 with `numbers`. -/
+def State.conflicts (s : State) : Nat := match s.signs with
+  | .few | .each => 400000
+  | .loose => 23000
+  | .short => 20000
+  | .apart | .numbers => 30000
 
 abbrev M := StateT State (Except String)
 
