@@ -169,6 +169,18 @@ OBJECT_STORES = {
     "in_store_past": (WORD, [*high(), DOWN, *at(5, "t", "inbounds "), *at(-3, base="%t"), UP], N, P),
 }
 LOADS |= OBJECTS
+# A flat pointer.
+ENTRIES = {
+    "flat_halves": (WHOLE, [LOW, *at(2, flags=IN), HIGH, *join()], P, P),
+    "flat_exchanged": (WHOLE, [LOW, *at(2, flags=IN), HIGH, *join("%a", "%b")], R, R),
+    "flat_offset": (WHOLE, [LOW, *at(1, flags=IN), load("b", "s16", base="%q", **SHORT), *join()], R, R),
+    "flat_lost": (WHOLE, [LOW, *at(2, flags=IN), load("b", "s8", base="%q", **SHORT), *join()], R, R),
+}
+LOADS |= ENTRIES
+STORES |= {
+    "flat_store_halves": (WORD, [*high(), *at(2, flags=IN), DOWN, UP], P, P),
+    "flat_store_exchanged": (WORD, [*high(), *at(2, flags=IN), store("h", "s16", align=4), store("x", "s16", base="%q")], R, R),
+}
 STORES |= OBJECT_STORES
 VECTORS = {
     "vector": (VECTOR, [*PARTS, f"%r:_({V4}) = G_CONCAT_VECTORS %a, %b"], P, P),
@@ -181,6 +193,9 @@ def body(name, lines, target):
     entry = "%p:_(p0) = COPY $x0" if target else "%p:_(p1) = COPY $vgpr6_vgpr7"
     if target:
         lines = [line.replace("(p1)", "(p0)").replace(", addrspace 1", "") for line in lines]
+    if name.startswith("flat_"):
+        entry = "%p:_(p0) = COPY $vgpr6_vgpr7"
+        lines = [line.replace("(p1)", "(p0)").replace("addrspace 1", "addrspace 0") for line in lines]
     for space in "35":
         if f"_space_{space}" in name:
             entry = f"%p:_(p{space}) = COPY $vgpr6"
@@ -233,7 +248,7 @@ def check(target, report):
             assert row["scope"] == "Function" and row["witness"], row
         for side in (row, row.get("reverse", {})):
             objects = side.get("inputPremises", {}).get("objects")
-            assert bool(objects) == (side.get("status") == R and name in OBJECTS | OBJECT_STORES), (name, side)
+            assert bool(objects) == (side.get("status") == R and "inbounds" in str(CASES[target][name][:2])), (name, side)
         if name in ("block", "in_block") and found[0] == N:
             assert "aligned block" in row["reason"], row
         if name in ("in_past", "in_before", "in_wraps", "in_base", "in_store_past", "in_far_right"):

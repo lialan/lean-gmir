@@ -1472,8 +1472,8 @@ struct Scalar {
                               (n.op == "G_CONSTANT" || n.op == "G_PTR_ADD" ||
                                n.op == "G_INTTOPTR");
         if ((merge && pointers.count(d) && w != 64) ||
-            (FinalStore && pointers.count(d) && !pointers.at(d) && !merge &&
-             !ComputeAddress && !PointerInput) ||
+            (FinalStore && !Divided && pointers.count(d) && !pointers.at(d) &&
+             !merge && !ComputeAddress && !PointerInput) ||
             end || (ScalarBooleans.count(d) && n.op != "G_ICMP"))
           return fail("memory operands");
         if (!merge && !ComputeAddress && !PointerInput && pointers.count(d) &&
@@ -3711,7 +3711,8 @@ static V bindModel(const Pair &P, const O &Analysis, O &Location,
                  "without a given meaning");
     // planRule discharges paired choices per output, including split
     // scalar selects that no longer carry a vector LLT.
-    unsigned ProgramLimit = s.PairedChoices ? 256 : 128;
+    // A load of 32 bytes in parts of one byte has about 150 instructions.
+    unsigned ProgramLimit = s.PairedChoices || s.Divided ? 256 : 128;
     bool WidePlan = s.OrderedStores || (AArch64 && s.choice) ||
                     (s.Vector && (s.FinalStore || s.FixChoices)) ||
                     s.PairedChoices;
