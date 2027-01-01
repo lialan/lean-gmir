@@ -17,6 +17,8 @@ struct ScalarEffects {
   unsigned OldLoads = 0, NewLoads = 0, OldEnd = 0, NewEnd = 0;
   bool AnyExt = false, Frexp = false, SourceFrexp = false;
   bool WaveExtensions = false, TerminalStores = false, ReadFP = false;
+  // A division and a choice. Only the floating-point programs can have both.
+  bool DividedChoice = false;
 
   // Return an unsupported reason or a complete store binding when projection
   // should stop here. Otherwise S describes the profile to project.

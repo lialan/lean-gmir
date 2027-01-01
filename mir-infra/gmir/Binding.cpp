@@ -913,6 +913,10 @@ static V bindModel(const Pair &P, const O &Analysis, O &Location,
                 FPCode(old) && FPCode(now);
   if (XLen && HasOperation && BankedDouble(old) && BankedDouble(now))
     s.FPProgram = true;
+  // Only the programs with floating-point sites keep each trap and each choice
+  // of a side in the order of its instructions.
+  if (Effects.DividedChoice && !s.FPProgram)
+    return gap("mixed effects");
   if (Selection && !s.FPProgram)
     return gap("unsupported floating selection context");
   if (s.FPProgram && s.choice)

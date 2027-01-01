@@ -224,8 +224,9 @@ std::optional<V> ScalarEffects::select(Scalar &S, const Graph &Old,
            field(Old.mi(1), "memory") == field(New.mi(1), "memory");
   S.memory |= S.Reads;
   if ((S.choice && S.memory && !ReadFP) ||
-      (S.Division && (S.choice || (S.memory && !S.OrderedStores))))
+      (S.Division && S.memory && !S.OrderedStores))
     return gap("mixed effects");
+  DividedChoice = S.Division && S.choice;
   if (Frexp && (S.memory || S.Wave || S.Group || S.Workitem || S.Division))
     return gap("unsupported frexp context");
   if (S.Wave && S.memory)

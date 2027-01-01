@@ -596,6 +596,10 @@ These limits also apply:
   the function contains `G_IMPLICIT_DEF` or `G_FREEZE`, or stores a vector, the
   limit is usually 16 live-in lanes. A `G_BITCAST` that changes the width of the
   lanes needs a little-endian data layout.
+- **A division together with a choice.** A function with a division and a `G_ANYEXT`, `G_IMPLICIT_DEF` or `G_FREEZE` is
+  `UNSUPPORTED` with the reason `mixed effects`. An exception is a function that also has a floating-point operation. There
+  each side keeps its traps and its choices in the order of its instructions. A proof then needs a new side without a
+  trap. If the new side has a division that can trap, the result is `UNKNOWN` or `REFUTED`.
 - **Floating-point values in two registers.** AMDGPU passes an `f64` value in two
   32-bit registers. The function makes the value with `G_MERGE_VALUES` and
   splits the result with `G_UNMERGE_VALUES`. These two instructions and

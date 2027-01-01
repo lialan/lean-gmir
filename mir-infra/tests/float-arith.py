@@ -99,6 +99,31 @@ def check_epilog():
     assert all(row["scope"] == "Function" and row["theorem"] == "programVerified" for row in rows.values()), rows
 
 
+def check_division():
+    """A division and a choice next to a floating-point operation. Each side keeps its traps and its choices."""
+    def body(*code, sum="%2, %3"):
+        return ["%0:_(i32) = COPY $vgpr0", "%1:_(i32) = COPY $vgpr1", "%2:_(f32) = COPY $vgpr2", "%3:_(f32) = COPY $vgpr3",
+                "%4:_(i16) = G_TRUNC %0", "%5:_(i16) = G_TRUNC %1", *code, f"%9:_(f32) = G_FADD {sum}", "$vgpr0 = COPY %8(i32)", "$vgpr1 = COPY %9(f32)"]
+    divide, extend, unused = "%6:_(i16) = G_UDIV %4, %5", "%8:_(i32) = G_ANYEXT %6(i16)", "%8:_(i32) = G_ANYEXT %4(i16)"
+    old, known = body(divide, extend), body(divide, "%8:_(i32) = G_ZEXT %6(i16)")
+    more = "%10:_(i16) = G_CONSTANT i16 1", "%7:_(i16) = G_ADD %6, %10", "%8:_(i32) = G_ZEXT %7(i16)"
+    cases = {
+        "removed_trap": (body(divide, unused), body(unused, sum="%3, %2"), "PROVED"),
+        "added_trap": (body(unused), body(divide, unused, sum="%3, %2"), "REFUTED"),
+        "other_divisor": (old, body("%6:_(i16) = G_UDIV %5, %4", extend), "REFUTED"),
+        "other_result": (old, body(divide, *more), "REFUTED"),
+        "removed_division": (old, body("%8:_(i32) = G_CONSTANT i32 1"), "REFUTED"),
+        "added_choice": (known, old, "REFUTED"),
+        # The proof has no step for a trap of the new side.
+        "kept_trap": (old, known, "UNKNOWN"),
+    }
+    rows = json.loads(compare("division", {name: ((), *float_cases.live(a, b)) for name, (a, b, _) in cases.items()}, 4).stdout)
+    rows = rows["runs"][0]["functions"]
+    assert {name: row["status"] for name, row in rows.items()} == {name: case[2] for name, case in cases.items()}, rows
+    assert all(row["scope"] == "Function" and row["theorem"] == "programVerified" for name, row in rows.items() if name != "kept_trap"), rows
+    assert rows["added_trap"]["ends"] == {"old": "returns", "new": "undefined"}
+
+
 def check_legalizer():
     result = subprocess.run([gm, "pass", source, "--forward", "--strict-ci", "--no-cache",
                              "--output", "roots"], capture_output=True)
@@ -127,9 +152,10 @@ if sys.argv[1] == "prove":
     check_arithmetic()
     check_signed_zero()
     check_epilog()
+    check_division()
     check_legalizer()
 else:
-    for directory in ("arithmetic", "signed-zero", "epilog", "roots"):
+    for directory in ("arithmetic", "signed-zero", "epilog", "division", "roots"):
         result = json.loads(subprocess.check_output([gm, "replay", "--strict", "--evidence", directory]))
         assert result["status"] == "ACCEPTED" and result["libraryChecks"] == 1
         assert result["summary"] == json.loads(Path(directory, "report.json").read_bytes())["summary"]
