@@ -905,8 +905,10 @@ void emitValid(raw_ostream &S, const O &Dag, unsigned CoinCount,
       S << "    | (within 400 overflowWords; done)\n"
            "    | (within 200 wordArith; done)\n";
     else
-      S << "    | (within 200 wordArith; done)\n"
-           "    | (within 400 overflowWords; done)\n";
+      S << "    | (within 200 wordArith; done)\n";
+    // Without an overflow operation, overflowWords only takes time, up to 50 s.
+    if (!MultiplyOverflow && (Carry || Overflow))
+      S << "    | (within 400 overflowWords; done)\n";
     S << "  all_goals ";
   }
   // Simplify the widened operations and their truncations together,
